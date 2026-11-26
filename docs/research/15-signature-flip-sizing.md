@@ -136,5 +136,5 @@ Needed on a body for E1/E2/E4 reads to write nothing: every edgeuse has its UV t
 
 ## State
 
-Local worktree `sc-wt/cache-size-probe`, branch `cache-size-probe` (about 31 local scratch commits "probe rN", tags
-base, e1-done, e2-done, e3-done), never pushed to fork/origin; side ref `push/cache-size-probe` on the build server's the server clone. Server worktree removed (see final message).
+Local a local worktree, branch `cache-size-probe` (about 31 local scratch commits "probe rN", tags
+base, e1-done, e2-done, e3-done), never pushed to fork/origin; side ref `push/cache-size-probe` on the build server's solidcore clone. Server worktree removed (see final message).

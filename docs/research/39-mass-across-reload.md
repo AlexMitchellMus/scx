@@ -1,6 +1,6 @@
 # 39. Mass properties across the record round trip (cause: not geometry, order or trims alone; see 2b)
 
-Date 2026-11-24. Base da240580a4, scratch branch `cache-massreload-m` (local worktree sc-wt/cache-massreload-m; server worktree on the build server still present, a second corpus run with the trim-strip experiment was running when this was written: output on the build server `~/mr-out2.jsonl`). Nothing pushed to GitHub or the fork. Data and scripts: `count-kit/39-data/` (`out.jsonl` run 1, `an.py an2.py an3.py an4.py pairs.py`). Probe: `crates/smlib/src/zz.rs`, hook in `crates/kernel/src/native.rs` (export) and `body.rs` (rebuild note). Labels: MEASURED / READ / INFERRED.
+Date 2026-11-24. Base da240580a4, scratch branch `cache-massreload-m` (local a local worktree; server worktree on the build server still present, a second corpus run with the trim-strip experiment was running when this was written: output on the build server `~/mr-out2.jsonl`). Nothing pushed to GitHub or the fork. Data and scripts: `count-kit/39-data/` (`out.jsonl` run 1, `an.py an2.py an3.py an4.py pairs.py`). Probe: `crates/smlib/src/zz.rs`, hook in `crates/kernel/src/native.rs` (export) and `body.rs` (rebuild note). Labels: MEASURED / READ / INFERRED.
 
 Method (MEASURED setup): 63-design corpus through `solidcraft-cli run` (3 designs fail in the app as before). At every `body_from_smlib_ordered` export (native.rs:93) the probe measures a copy of the live SMLib body (accuracy 1e-8, 11 values), rebuilds it from the record exactly as `Body::smlib()` does (`Brep::from_record(record, true)`), measures that, and runs the experiments below. 474 exports (418 distinct records; 356 of them, 329 distinct, were later rebuilt by the app: same numbers as the full set).
 
@@ -58,4 +58,5 @@ Pairwise bit-identity of the 8 quantities (of 474):
 - Server worktree removed with `cargo xtask worktree-rm` and server logs deleted after copying (see end of file).
 
 ## Cleanup
-Server worktree `sc-wt/cache-massreload-m` removed with `cargo xtask worktree-rm`; server logs and outputs deleted after copying to `count-kit/39-data/`. The server side ref `push/cache-massreload-m` (in the server clone) and the local scratch worktree `sc-wt/cache-massreload-m` (no build output) remain. the build server `df -h /`: 879G, 648G used, 186G free (78%).
+
+Scratch branches, logs and their clean-up are recorded outside this repository.

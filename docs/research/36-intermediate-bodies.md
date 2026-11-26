@@ -196,8 +196,5 @@ Per feature kind (MEASURED; the tag is the feature being evaluated on that threa
   - `probe.patch`: the scratch instrumentation; never commit it.
 - `count-kit/zz_bodies_agg.py`: the aggregator. The fate split in section 1 was refined beyond that script by a one-off pass that sorts dropped bodies by which calls touched them.
 
-Disk (`df -h /`) at hand-back:
-- the build server: 879G, 579G used, 256G free (70%).
-- local: 1.7T, 1.4T used, 294G free (83%).
 
-The server worktree, its branch and its push ref were removed, and the server `/tmp` logs deleted. The local scratch worktree `sc-wt/cache-bodies-m` was kept; it has no build output.
+The server worktree, its branch and its push ref were removed, and the server `/tmp` logs deleted. The local scratch a local worktree was kept; it has no build output.

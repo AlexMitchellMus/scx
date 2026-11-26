@@ -228,5 +228,3 @@ Callers were not changed.
 
 ## Housekeeping
 
-- Server worktree `sc-wt/cache-tightbox-probe` is kept, as the only worktree. Its build output is trimmed: 3.4 G freed, 392 M left.
-- `df -h /`: the build server has 178G free of 879G (79%); this machine has 344G free of 1.7T (80%).

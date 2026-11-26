@@ -4,9 +4,8 @@ As of 2026-11-26. The stop of 11-25 was lifted for rewrite work when Brett assig
 rewrite on 11-26 (`04-decisions.md`). The solidcore branches below are still as they were left. Check every
 item against the repository before relying on it: solidcore's main moves by hundreds of commits a day.
 
-Repository: tangency-labs/solidcraft (kernel under `solidcore/`). Local worktrees are under
-`sc-wt/`. The build server is the build server (the build server); rules for using it are in
-`the agent rules` and `private notes`.
+Repository: tangency-labs/solidcraft (kernel under `solidcore/`). Machines, paths, local branches and
+raw data are kept outside this repository.
 
 ## 1. Merged
 
@@ -43,50 +42,23 @@ Repository: tangency-labs/solidcraft (kernel under `solidcore/`). Local worktree
 Four of ours were closed by other contributors' work within days. **Nobody in this session has verified
 those fixes against our reproductions.**
 
-## 4. Local branches, unpublished
+## 4. Local branches and clean-up
 
-All clean (nothing uncommitted) on 11-26. None is pushed to the fork.
+Local, unpublished branches of solidcore (the leaf splits, the #22387 fix, the tree-build change, the
+plane-trim carry held by Brett, and prototypes) and the clean-up they owe are tracked outside this
+repository, with the machines they live on.
 
-| Worktree / branch | Head | What | State |
-|---|---|---|---|
-| `cache-leaf-split` | a2bbe62eed | Binormal evaluation takes `&Brep`; one mutable helper preserves main's order | Reviewed, fixed; all 283 golden units unchanged. Recommended for publishing; not decided |
-| `cache-leaf-split-2` | 53a7f14856 | Same split for normalised evaluation, stacked on the first | All 283 unchanged; **not reviewed** |
-| `cache-leaf3-walk` | 2c7fe37f57 | The containment walk as a resumable sequence | All 283 unchanged; **not reviewed**; based on `cache-leaf-split-2` |
-| `cache-tangent-field-gap` | fb43804db0 | Fix for #22387: a curve without positions is skipped in two gap measurements | Test strengthened, fails on main; full golden run started on the build server and **its results were never read** |
-| `cache-tree-no-gapfix` | f011958b61 | The tree build no longer welds corners; merges the fix above | **Unfinished, nothing blessed.** 80 rows in 10 units on its old base; main has since moved 1,145 commits and deleted some pinned tests, so the table must be recounted |
-| `cache-plane-trims` | c4c600450f | The app's import keeps plane trims the record holds | Reviewed and ready. **Held by Brett** until records are exact |
-| `cache-settle` | 3229ce995c | A "prepare" operation and mark in the kernel; ops layer calls it | Works, but the mark does not survive a proof or a tree build on main. Superseded as a design |
-| `cache-c2-bounds`, `cache-trim-raise-one-rule` | | The two parked drafts | |
-
-Prototypes (scratch, with temporary switches and counters; for reading, not for merging):
-`cache-lazytrim-a` (branch `zz-lazytrim`: lazy trims and trees), `cache-tree-slot-probe`
-(`zz-tree-slot-s`: explicit settle and read-only trees), `cache-trimsplit-a` and its fit-to-budget
-successor, `cache-nogapfix` (the welding experiment), `cache-tanfield`, and the measurement trees
-`cache-bodies-m`, `cache-rectrims-m`, `cache-massreload-m`, `cache-finsvol-m`, `cache-trimcost-m`,
-`cache-reads23-*`, `cache-leaf*-m`.
-
-## 5. Left to clean up
-
-- About 54 `cache-*` worktrees on this machine; most are scratch.
-- On the build server: scratch worktrees and side refs `push/cache-*` in `the server clone`; logs under
-  `a scratch directory`; three build directories the removal tool refused because they are outside its
-  allowed locations (`sc-wt/cache-tree-no-gapfix/solidcore/bin-exp`, `bin-test-branch`,
-  `bin-test-main`, about 17 GB).
-- Remove worktrees only with `cargo xtask worktree-rm` (see the agent rules). Never `rm -rf`.
-- This machine hit a disk quota on 11-26, which blocked every command until space was released. Builders
-  had run cargo locally against instructions.
-
-## 6. If work resumes, in this order
+## 5. If work on solidcore resumes, in this order
 
 1. Read `04-decisions.md`.
-2. Re-base before anything else: every local branch is days behind a main that moves fast.
-3. Read the unread golden results for `cache-tangent-field-gap`, or rerun them.
-4. Get reviews for `cache-leaf-split-2` and `cache-leaf3-walk`.
-5. Recount `cache-tree-no-gapfix`'s moved rows on current main; finish the derivations.
+2. Re-base every local branch: main moves fast.
+3. Read or rerun the goldens for the #22387 fix.
+4. Get reviews for the second leaf split and the containment walk.
+5. Recount the moved rows of the tree-build change on current main; finish the derivations.
 6. Produce report 48 (why proofs are 38% of regeneration).
 7. Check whether the four issues closed by others are really fixed, using our reproductions.
 
-## 7. The rewrite: phase 0 (started 2026-11-26)
+## 6. The rewrite: phase 0 (started 2026-11-26)
 
 Local only (no GitHub remote). Licence: Apache-2.0 throughout, decided 11-26; code is moved from the
 pinned solidcore with derivation headers (`06-licence-and-source.md`).
@@ -103,4 +75,6 @@ pinned solidcore with derivation headers (`06-licence-and-source.md`).
 | Interval arithmetic into `scx-num`; review fixes | `crates/scx-num`, `research/53-interval-and-algo.md` | done 11-26: 148 unit, 11 enclosure, 10 property, 1 libm-table tests; difftest 303 tests, 0 mismatches, 97.11% of regions; one non-enclosure found (overflow to NaN), not changed |
 | Layer 1 started: `scx-algo` | `crates/scx-algo`, `research/53-interval-and-algo.md` sections 5 and 8 | `polynomial` moved 11-26, bit-identical; the local solvers 11-26 with generic errors (owner's design), 0 mismatches with failures injected at every call; Krawczyk (with `inverse4`) and `hash_table` (over `Tolerances`) 11-26, 0 mismatches. Step 2 done |
 
-Builds and tests run on the build server, never on the editing machine. The clone is `solidcorex`, the git remote is `the build server`, and pushes use updateInstead, so the server tree must be clean. Every cargo command goes through `the slot script <name> nice -n 10 cargo ...`. Format fixes are made by `cargo fmt` there, brought back as a patch and committed here. `Cargo.lock` is committed. The pinned solidcore that the difftest builds against is `sc-wt/scx-pin` on both machines.
+Builds and tests run on a build server, never on the editing machine. The difftest builds against a
+read-only checkout of solidcore at the pin, `../sc-wt/scx-pin` beside this repository (its build script
+refuses any other commit). `Cargo.lock` is committed.

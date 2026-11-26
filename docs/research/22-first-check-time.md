@@ -233,11 +233,4 @@ each; there are 306,508 of them (193,214 pieces + 113,294 new endpoints).
 
 ## 7. Scratch state added (nothing removed from the existing scratch worktree)
 
-Local: worktree `sc-wt/cache-chk1-time`, branch `cache-chk1-time` (7 local commits on top of
-f5cb999796; never pushed to GitHub). Server2: worktree `sc-wt/cache-chk1-time` (branch `cache-chk1-time`,
-refreshed from side ref `push/cache-chk1-time` in `the server clone`), with its own `solidcore/bin` (copied from
-`cache-vfgap-scratch` and rebuilt, about 3.4 GB), logs `a log in the server home`, `a log in the server home`,
-`a log in the server home`, `a log in the server home`, `a log in the server home`. The `cache-vfgap-scratch` worktrees, local and on
-the build server, are untouched. To rerun: `CHK_SCEN=<substring> CHK_RUNS=5 cargo test --profile goldens -p solidcore
---test zz_chk1_probe -- --nocapture --test-threads 1 zz_chk_phases|zz_chk_timing|zz_chk_firstuse` through the slot
-wrapper (`CHK_SLOWN`, `CHK_SLOWONLY` select the slow-call list).
+Scratch branches, logs and their clean-up are recorded outside this repository.

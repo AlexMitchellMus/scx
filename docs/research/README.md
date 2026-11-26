@@ -7,7 +7,7 @@ several reports were corrected by later ones, and one run was contaminated.
 Conventions used in the reports: "main" is tangency-labs/solidcraft `main` at the commit the report
 names. Timings are indicative unless the report says otherwise (shared server, often single runs);
 counts are exact. Raw data, probes and logs are NOT copied here: they are under
-`private notes` (`count-kit/`, `scratch*/`, `perf-*`, `logs/`), 200 MB.
+a data directory kept outside this repository (`count-kit/`, `scratch*/`, `perf-*`, `logs/`), 200 MB.
 
 ## First investigation: where caches and hidden writes are
 

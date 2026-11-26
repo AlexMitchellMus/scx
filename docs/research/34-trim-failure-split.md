@@ -2,9 +2,9 @@
 
 Local measurement only. Nothing was pushed to GitHub or the fork, nothing was filed or commented.
 - Base: `zz-tree-slot-s` (it has the per-test, thread-local switch `zz_lazy::set` and counters; `zz-lazytrim` has process-wide statics). It descends from `zz-lazytrim` (variant L's acceptance and the item-1 Line-on-Plane carry).
-- Branch `cache-trimsplit-a` (local, worktree `sc-wt/cache-trimsplit-a`, head 50a78ecab7); server side ref `push/cache-trimsplit-a`, server worktree of the same name (build output trimmed).
+- Branch `cache-trimsplit-a` (local, a local worktree, head 50a78ecab7); server side ref `push/cache-trimsplit-a`, server worktree of the same name (build output trimmed).
 - Labels: MEASURED (counted on the build server), READ (from the code, file:line), INFERRED (reasoned).
-- Raw logs and the classifier: `private notes` (`ts-*.log` one line per trim, `an.py`).
+- Raw logs and the classifier: kept outside this repository (`ts-*.log` one line per trim, `an.py`).
 - Code of the probe (all scratch, gated behind the probe's own calls): `solidcore/src/zz_split.rs`, hooks in `topology/edgeuse/p3.rs`, test `solidcore-convert/tests/zz_split_probe.rs`.
 
 ## Answer
@@ -171,4 +171,3 @@ Net (INFERRED): the common UV point could be had from vertex plus surface for a 
 - Seam, pole and crease flags are heuristics; they were false on all 24 failing trims, so the SINGULAR class is empty by that test, not proved empty.
 - Not measured: trims in bodies outside this variant set, the stage-2 reads, the cost of a refit on main.
 
-Disk: the build server `df -h /` after trimming: 235 GB free (72% used); local 265 GB free (84% used). Build output of the server worktree trimmed (387 MB left); the local worktree has no build output.

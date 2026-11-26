@@ -4,7 +4,7 @@ Branch `cache-leaf-split` (local only, from main `dd955acde5`), five commits:
 `4aee8129ce` (the split), `1e1f9429fe` (unused imports), `c81dbcf933` (shared borrows at calls clippy flagged;
 options by value), `6531c0bcda` (named bindings, fmt of three golden units) and, after the independent review
 (`reviews/review-leaf-split.md`), `a2bbe62eed` (two-stage read in upstream's order, one mutable helper at every
-site, contract tests). Server2 side refs `push/cache-leaf-split-1` .. `-5` (tip `-5`). Scratch, never on the
+site, contract tests). Build-server side refs `push/cache-leaf-split-1` .. `-5` (tip `-5`). Scratch, never on the
 branch: `push/cache-leaf-split-m2` (instrumented main), `-mb2` (instrumented `4aee8129ce`) and `-mc1`
 (instrumented `a2bbe62eed`, interval edits).
 
@@ -269,7 +269,7 @@ Commits on local `cache-leaf-split-2`, based on `cache-leaf-split` 6531c0bcda:
 - `a8fd01bdfa` merge of `cache-leaf-split` a2bbe62eed (no rebase), which takes the binormal's shape;
 - `53a7f14856` rustfmt.
 
-Server2 ref: `push/cache-leaf-split-2-4`.
+Build-server ref: `push/cache-leaf-split-2-4`.
 
 - `normalized_evaluate(k, &Brep, eu, t, parameter_space, want_first_deriv, uv_trim_required)` is the
   shared form.

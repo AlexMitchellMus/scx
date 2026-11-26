@@ -92,5 +92,5 @@ hold. Such a body's measured properties change within tolerance on reload, and i
 change by far more than tolerance (0.5 mm here). Either compare cached mass values with a tolerance
 scaled by face tolerance × area, or make the record carry the offset definition.
 
-Scratch: branch `cache-finsvol-m` (local and the the build server side ref only; never pushed to GitHub or
-the fork). The the build server worktree has been removed.
+Scratch: branch `cache-finsvol-m` (local and the build server side ref only; never pushed to GitHub or
+the fork). The build-server worktree has been removed.

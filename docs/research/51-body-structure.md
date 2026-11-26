@@ -435,11 +435,9 @@ pub enum Origin { FromEdge(EdgeId), FromVertex(VertexId), FromFace(OperandFace),
 
 - **Prototype** (std only; about 2 minutes on the build server):
 
-      rsync -a --exclude target prototypes/body-structure/ the build server:a scratch directory
-      SC_BG=1 the slot script scx-body nice -n 10 cargo test --release \
-          --manifest-path a scratch directory --target-dir a scratch directory
-      SC_BG=1 the slot script scx-body nice -n 10 cargo run --release --bin body-bench \
-          --manifest-path ... --target-dir ... -- all > prototype-bench.tsv
+      cargo test --release --manifest-path prototypes/body-structure/Cargo.toml
+      cargo run --release --manifest-path prototypes/body-structure/Cargo.toml --bin body-bench \
+          -- all > prototype-bench.tsv
 
   The output is `51-data/prototype-bench.tsv`, with a header per section. Its `shared_frac` column
   is 1 - (bytes retained by the new body) / (bytes of the old body).
