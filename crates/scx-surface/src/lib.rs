@@ -31,11 +31,16 @@
 //!   lying on it ([`CurveSurfaceHit`]); closed forms, a NURBS pair `Unsupported` (63 SU6).
 //!   [`curve_on_surface`] is its answer for a curve stated to lie on the kind, read as
 //!   whether it does ([`OnSurface`]), the roots skipped where a closed-form bound proves it.
+//! - [`plane_bound`]: how far a piece of one plane, over its box, lies from another plane, in
+//!   closed form; planes that cross at an angle or face each other are typed ([`NotNear`])
+//!   (research 74 §42.5, §46).
 //! - [`project_curve`] and [`drop_curve`]: a curve projected onto a kind along a direction,
 //!   or dropped onto it square to it, in closed form, or a typed refusal naming the fitter
 //!   ([`ProjectError::NeedsFitter`]) (research 75 SF1).
 //! - [`pcurve_of`]: the exact pcurve of a curve lying on a surface, checked by lifting, or a
-//!   typed [`PcurveError`] (63 D10, §4.11).
+//!   typed [`PcurveError`] (63 D10, §4.11); [`pcurve_of_projection`]: the pcurve of a curve's
+//!   closest-point projection onto a surface it stands near, for a writer that certifies
+//!   the gap it leaves (research 74 §40).
 //! - [`certificate`]: proofs that a NURBS curve or surface is within a bound of a circle or
 //!   an analytic kind, a curve's turn about an axis, and the loft's span bound, each a typed
 //!   [`certificate::Proof`] or bound (research 75 §4, MK10).
@@ -83,6 +88,7 @@ mod invert;
 mod meet;
 mod nurbs_hits;
 mod nurbs_invert;
+mod one_plane;
 mod pcurve;
 mod plane;
 mod procedural;
@@ -111,7 +117,8 @@ pub use hull::{Hull, Hulls};
 pub use intersect::{Contact, CurveSurfaceHit, OnSurface, curve_on_surface, intersect_curve};
 pub use invert::{Closest, Foot, Inversion};
 pub use meet::{Meet, MeetError, points_meet};
-pub use pcurve::{Check, CurveKind, PcurveError, SurfaceKind, pcurve_of};
+pub use one_plane::{CREASE, NotNear, plane_bound};
+pub use pcurve::{Check, CurveKind, PcurveError, SurfaceKind, pcurve_of, pcurve_of_projection};
 pub use plane::Plane;
 pub use procedural::{
     Definition, Extrusion, Motion, Procedural, ProceduralError, RadialLaw, Revolution, Screw, Sweep,
@@ -119,7 +126,7 @@ pub use procedural::{
 pub use project::{ProjectError, Projected, drop_curve, project_curve};
 pub use recognize::{Recognized, Written, recognize, recognize_written};
 pub use sphere::Sphere;
-pub use surface::Surface;
+pub use surface::{NormalBend, Surface};
 pub use torus::Torus;
 pub use trough::{Half, MARGIN, Trough, TroughError, facing_trough};
 pub use volume_map::{
