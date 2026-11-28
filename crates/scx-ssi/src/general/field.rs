@@ -69,12 +69,14 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{About, ParamAxis};
-use scx_surface::Surface;
+use scx_surface::{Pole, Surface};
 
 use super::implicit::Implicit;
 use super::net::{Net, up};
 use super::pieces::{Candidates, boxes_apart};
-use super::traced::{Branch, Certificate, End, Ends, Node, NodeKind, OnSurface, Rim, Traced};
+use super::traced::{
+    Branch, Certificate, End, Ends, Node, NodeKind, OnSurface, Rim, Touch, Traced,
+};
 use crate::analytic::{Contact, Overlap};
 use crate::error::SsiError;
 
@@ -87,6 +89,13 @@ const MAX_VERTICES: usize = 4096;
 
 /// The steps of the bisection that places a clip point on a chord.
 const CLIP_STEPS: usize = 40;
+
+/// The Newton steps of the critical test's least point (module docs, "Critical cells").
+const NEWTON_STEPS: usize = 8;
+
+/// The part of the tolerance a critical cell's zero box is grown by, for the rounding of
+/// the surface point it is centred at.
+const ROUNDING: f64 = 1e-6;
 
 /// `2^MAX_LEVEL`, the grid's scale.
 #[allow(clippy::cast_precision_loss)]
@@ -385,7 +394,36 @@ enum Class {
     Coincident(Vec<Overlap>),
     /// A graph over `s` (`true`: `g_t` signed) or over `t`.
     Graph(bool),
+    /// A critical cell holding a contact and no other zero ([`Near`]).
+    Touch(Near),
     Split,
+}
+
+/// A critical cell's contact: `g` (or `-g`) is convex over the square, every exact zero
+/// of the field in it lies in `zeros`, and the surfaces are proved within the coincidence
+/// at `uv` (module docs).
+#[derive(Clone, Debug)]
+struct Near {
+    /// The square in the net side's uv.
+    rect: Extent2d,
+    /// The square's box.
+    bbox: Extent3d,
+    /// The deepest point found, in the net side's uv.
+    uv: Point2,
+    /// `|g| / W^k` there, an upper bound.
+    depth: f64,
+    /// A box holding every zero of the exact field over the square, `None` when it has
+    /// none (a gap within the coincidence).
+    zeros: Option<Extent3d>,
+}
+
+/// What the critical test of a square finds.
+enum Critical {
+    /// No zero of the exact field, and no point proved within the coincidence.
+    Clear,
+    Touch(Near),
+    /// A contact whose zeros are small but not yet proved within the coincidence.
+    Refine,
 }
 
 /// A port: one crossing of the zero set with an edge segment, shared by the squares on
@@ -450,6 +488,8 @@ struct Cell<'a> {
 /// order.
 struct CellOut {
     arcs: Vec<ArcOut>,
+    /// The critical cells' contacts, in the squares' order.
+    touches: Vec<Near>,
     overlaps: Vec<Overlap>,
     /// Each port's point in uv and its matching slack, for linking across pieces.
     ports: BTreeMap<PortKey, (Point2, f64)>,
@@ -497,12 +537,9 @@ impl Cell<'_> {
         {
             return Ok((Class::Drop, Some(bbox)));
         }
-        if within(&q.g, &q.wk, self.b.coincident) {
-            // A whole piece within the coincidence is a coincident patch; a part of one is
-            // where the surfaces touch or run tangent within it (row SM6b), refused here.
-            if q.level > 0 {
-                return Err(unresolved(&bbox));
-            }
+        let band = within(&q.g, &q.wk, self.b.coincident);
+        // A whole piece within the coincidence is a coincident patch.
+        if band && q.level == 0 {
             if let Some(o) = self.overlap(&uv, budget, stop)? {
                 return Ok((Class::Coincident(o), Some(bbox)));
             }
@@ -510,14 +547,144 @@ impl Cell<'_> {
         if self.runs_along_the_rim(q) {
             return Err(unresolved(&bbox));
         }
-        let class = if strict_sign(&q.g.deriv_v()).is_some() {
-            Class::Graph(true)
-        } else if strict_sign(&q.g.deriv_u()).is_some() {
-            Class::Graph(false)
+        match self.critical(q, &uv, &bbox) {
+            Some(Critical::Clear) => return Ok((Class::Drop, Some(bbox))),
+            Some(Critical::Touch(n)) => return Ok((Class::Touch(n), Some(bbox))),
+            Some(Critical::Refine) => return Ok((Class::Split, Some(bbox))),
+            None => {}
+        }
+        if strict_sign(&q.g.deriv_v()).is_some() {
+            return Ok((Class::Graph(true), Some(bbox)));
+        }
+        if strict_sign(&q.g.deriv_u()).is_some() {
+            return Ok((Class::Graph(false), Some(bbox)));
+        }
+        // A part of a piece within the coincidence that is neither a graph nor a critical
+        // cell: where the surfaces run tangent within it, or touch to a higher order.
+        if band {
+            return Err(unresolved(&bbox));
+        }
+        Ok((Class::Split, Some(bbox)))
+    }
+
+    /// The critical test (module docs, "Critical cells"): when the Hessian of `g` (or of
+    /// `-g`) is proved positive definite over the square, with `lambda` a bound of its
+    /// least eigenvalue, `g >= a + grad . d + lambda |d|^2 / 2` about any point `y` of the
+    /// square, so the exact zeros (where `g <= exact W^k`) lie in a disc about `y - grad /
+    /// lambda`. `None`: the Hessian is not proved definite, or the zeros are not small.
+    fn critical(&self, q: &Square, uv: &Extent2d, bbox: &Extent3d) -> Option<Critical> {
+        let g = &q.g;
+        let (gs, gt) = (g.deriv_u(), g.deriv_v());
+        let (gss, gst, gtt) = (gs.deriv_u(), gs.deriv_v(), gt.deriv_v());
+        let (a, b, c) = (range(&gss), range(&gst), range(&gtt));
+        let sigma = if a.lo > 0.0 && c.lo > 0.0 {
+            1.0
+        } else if a.hi < 0.0 && c.hi < 0.0 {
+            -1.0
         } else {
-            Class::Split
+            return None;
         };
-        Ok((class, Some(bbox)))
+        let flip = |x: Ivl| if sigma > 0.0 { x } else { Ivl::new(-x.hi, -x.lo) };
+        let (a, b, c) = (flip(a), flip(b), flip(c));
+        let det = a * c - b * b;
+        if det.lo <= 0.0 {
+            return None;
+        }
+        let lambda = (det / (a + c)).lo;
+        if !(lambda > 0.0 && lambda.is_finite()) {
+            return None;
+        }
+        // The least point of `sigma g` by Newton from the middle, kept in the square: any
+        // point serves the bound, a good one makes it tight.
+        let at = |b: &Bounded, y: [f64; 2]| b.f.eval(y[0], y[1]);
+        let mut y = [0.5_f64, 0.5];
+        for _ in 0..NEWTON_STEPS {
+            let (fs, ft) = (at(&gs, y), at(&gt, y));
+            let (fss, fst, ftt) = (at(&gss, y), at(&gst, y), at(&gtt, y));
+            let d = fss * ftt - fst * fst;
+            if !(d.abs() > 0.0 && d.is_finite()) {
+                break;
+            }
+            let ds = (ftt * fs - fst * ft) / d;
+            let dt = (fss * ft - fst * fs) / d;
+            let next = [(y[0] - ds).clamp(0.0, 1.0), (y[1] - dt).clamp(0.0, 1.0)];
+            if !(next[0].is_finite() && next[1].is_finite()) || next == y {
+                break;
+            }
+            y = next;
+        }
+        let ivl_at = |b: &Bounded| -> Ivl {
+            let (du, dv) = b.f.degrees();
+            let e = casteljau_err(b, du + dv);
+            flip(Ivl::from(at(b, y)) + Ivl::new(-e, e))
+        };
+        let (h, hs, ht) = (ivl_at(g), ivl_at(&gs), ivl_at(&gt));
+        // `grad` is taken at the middles of its intervals; the rest of each is `eps`, which
+        // costs at most `eps |d| <= eps sqrt 2` over the unit square.
+        let (ms, mt) = (hs.mid(), ht.mid());
+        let spread = |x: Ivl, m: f64| (Ivl::from(x.hi) - Ivl::from(m)).hi.max((Ivl::from(m) - Ivl::from(x.lo)).hi);
+        let eps = ((Ivl::from(spread(hs, ms)) + Ivl::from(spread(ht, mt))) * Ivl::from(2.0).sqrt()).hi;
+        let lam = Ivl::from(lambda);
+        let a0 = Ivl::from(h.lo) - Ivl::from(eps);
+        let wk_hi = range(&q.wk).hi;
+        let t = Ivl::from(self.b.exact) * Ivl::from(wk_hi);
+        // The disc: centre `y - grad / lambda`, radius^2 `|grad|^2 / lambda^2 + 2 (t - a0) / lambda`.
+        let (ms_i, mt_i) = (Ivl::from(ms), Ivl::from(mt));
+        let r2 = (ms_i * ms_i + mt_i * mt_i) / (lam * lam) + Ivl::from(2.0) * (t - a0) / lam;
+        let cs = Ivl::from(y[0]) - ms_i / lam;
+        let ct = Ivl::from(y[1]) - mt_i / lam;
+        // The coincidence at `y`: `|g| <= coincident W^k`.
+        let w = {
+            let (du, dv) = q.wk.f.degrees();
+            let e = casteljau_err(&q.wk, du + dv);
+            Ivl::from(at(&q.wk, y)) - Ivl::from(e)
+        };
+        let depth = (Ivl::from(h.mag()) / w).hi;
+        let proved = w.lo > 0.0
+            && self.b.coincident > 0.0
+            && (Ivl::from(h.mag()) - Ivl::from(self.b.coincident) * w).hi < 0.0;
+        let to_uv = |st: [f64; 2]| {
+            Point2::new(
+                lerp(uv.x_min(), uv.x_max(), st[0]),
+                lerp(uv.y_min(), uv.y_max(), st[1]),
+            )
+        };
+        let near = |zeros| Near {
+            rect: *uv,
+            bbox: *bbox,
+            uv: to_uv(y),
+            depth,
+            zeros,
+        };
+        if r2.hi < 0.0 {
+            return Some(if proved {
+                Critical::Touch(near(None))
+            } else {
+                Critical::Clear
+            });
+        }
+        // The disc's radius in 3D: `|S(x) - S(z)| <= k |x - z|` over the square, with `k`
+        // from the piece's bounds of `|S_u|` and `|S_v|` and the square's sides in uv.
+        let r = r2.sqrt().hi
+            + (Ivl::from(cs.hi) - Ivl::from(cs.lo)).hi.max((Ivl::from(ct.hi) - Ivl::from(ct.lo)).hi);
+        let (hu, hv) = (Ivl::from(uv.x_max()) - Ivl::from(uv.x_min()), Ivl::from(uv.y_max()) - Ivl::from(uv.y_min()));
+        let (ju, jv) = (Ivl::from(self.j[0]) * hu, Ivl::from(self.j[1]) * hv);
+        let k = (ju * ju + jv * jv).sqrt().hi;
+        // Every zero is within `2 r` of the square's point nearest the centre.
+        let x0 = [cs.mid().clamp(0.0, 1.0), ct.mid().clamp(0.0, 1.0)];
+        let reach = (Ivl::from(2.0) * Ivl::from(r) * Ivl::from(k)).hi;
+        if !(reach.is_finite() && 2.0 * reach <= self.tol) {
+            return None;
+        }
+        let p = self.ns.point(to_uv(x0));
+        let zeros = grow(&Extent3d::from_corners(p, p)?, up(reach + self.tol * ROUNDING))
+            .and_then(|z| z.intersect(*bbox));
+        Some(match zeros {
+            Some(z) if proved => Critical::Touch(near(Some(z))),
+            Some(_) => Critical::Refine,
+            None if proved => Critical::Touch(near(None)),
+            None => Critical::Clear,
+        })
     }
 
     /// Whether `|g|` is within the coincidence all along an edge of `q` on the extent's
@@ -1172,6 +1339,7 @@ fn trace_cell(
     let mut graph: Vec<(Square, bool)> = Vec::new();
     let mut boxes: Vec<Option<Extent3d>> = Vec::new();
     let mut overlaps = Vec::new();
+    let mut touches = Vec::new();
     let mut memo = Memo::default();
     loop {
         while let Some(q) = todo.pop() {
@@ -1179,6 +1347,7 @@ fn trace_cell(
             match class {
                 Class::Drop => {}
                 Class::Coincident(o) => overlaps.extend(o),
+                Class::Touch(n) => touches.push(((q.i, q.j, q.level), n)),
                 Class::Graph(over_s) => {
                     graph.push((q, over_s));
                     boxes.push(bbox);
@@ -1201,8 +1370,10 @@ fn trace_cell(
         boxes = sorted_boxes;
         match cell.assemble(&graph, &mut memo) {
             Assembled::Arcs(arcs, ports) => {
+                touches.sort_by_key(|(k, _)| *k);
                 return Ok(CellOut {
                     arcs,
+                    touches: touches.into_iter().map(|(_, n)| n).collect(),
                     overlaps,
                     ports,
                 });
@@ -1669,7 +1840,7 @@ fn runs(
     let periods = [out.fs.domain().u.period(), out.fs.domain().v.period()];
     let mut result = Vec::new();
     for (mut vs, ends) in pieces {
-        let jumps = seam_jumps(&vs, periods);
+        let jumps = seam_jumps(out, &vs, periods, chain.sag);
         if jumps.is_empty() {
             result.push((vs, ends, closed && all_inside));
             continue;
@@ -1682,7 +1853,7 @@ fn runs(
                 vs.push(f);
             }
         }
-        let jumps = seam_jumps(&vs, periods);
+        let jumps = seam_jumps(out, &vs, periods, chain.sag);
         let mut cur: Vec<Placed> = Vec::new();
         let mut start = ends.first().copied().unwrap_or(Cut::RimField);
         let mut first_node = None;
@@ -1691,7 +1862,7 @@ fn runs(
             if jumps.contains(&k)
                 && let Some(next) = vs.get(k + 1)
             {
-                let (end_v, start_v) = seam_cut(out, v, next, periods, chain.sag)?;
+                let (end_v, start_v, kind) = seam_cut(out, v, next, periods, chain.sag)?;
                 let node = nodes.len();
                 let uvs = if out.nside == 0 {
                     [end_v.uv, end_v.q]
@@ -1701,7 +1872,7 @@ fn runs(
                 nodes.push(Node {
                     point: end_v.p,
                     uv: uvs,
-                    kind: NodeKind::Seam,
+                    kind,
                 });
                 first_node.get_or_insert(node);
                 cur.push(end_v);
@@ -1736,16 +1907,60 @@ fn runs(
 
 /// The indices `k` where the field uv jumps by more than half a period from vertex `k` to
 /// `k + 1`.
-fn seam_jumps(vs: &[Placed], periods: [Option<f64>; 2]) -> Vec<usize> {
+fn seam_jumps(out: &Out<'_>, vs: &[Placed], periods: [Option<f64>; 2], sag: f64) -> Vec<usize> {
     let [pu, pv] = periods;
     vs.windows(2)
         .enumerate()
         .filter(|(_, w)| {
             matches!(w, [a, b] if pu.is_some_and(|p| (b.q.x - a.q.x).abs() > 0.5 * p)
-                || pv.is_some_and(|p| (b.q.y - a.q.y).abs() > 0.5 * p))
+                || pv.is_some_and(|p| (b.q.y - a.q.y).abs() > 0.5 * p)
+                || pole_on(out, a, b, periods, sag).is_some())
         })
         .map(|(k, _)| k)
         .collect()
+}
+
+/// The field side's poles and apexes: where an iso line of `u` collapses to one point.
+fn field_poles(fs: &Surface) -> Vec<Pole> {
+    match fs {
+        Surface::Sphere(s) => s.poles().to_vec(),
+        Surface::Cone(c) => vec![c.pole()],
+        Surface::Torus(t) => t.pole().into_iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The pole the chord from `a` to `b` passes through, when the field uv's step over it is
+/// too large for its chord (more than an eighth of a period): the pole, the chord parameter
+/// nearest it, and its distance from the chord. A pole is taken when that distance is
+/// within the chord's own bound to the intersection.
+fn pole_on(
+    out: &Out<'_>,
+    a: &Placed,
+    b: &Placed,
+    periods: [Option<f64>; 2],
+    sag: f64,
+) -> Option<(Pole, f64, f64)> {
+    let [pu, pv] = periods;
+    let unwrap =
+        |x: f64, near: f64, p: Option<f64>| p.map_or(x, |p| x - p * ((x - near) / p).round());
+    let bq = Point2::new(unwrap(b.q.x, a.q.x, pu), unwrap(b.q.y, a.q.y, pv));
+    let step = (bq - a.q).length();
+    if !(pu.is_some_and(|p| step > 0.125 * p) || pv.is_some_and(|p| step > 0.125 * p)) {
+        return None;
+    }
+    let d = b.p - a.p;
+    let dd = d.dot(d);
+    let reach = up(a.err.max(b.err) + sag);
+    field_poles(out.fs).into_iter().find_map(|pole| {
+        let t = if dd > 0.0 {
+            ((pole.point - a.p).dot(d) / dd).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let dist = (a.p + d * t - pole.point).length();
+        (dist <= reach).then_some((pole, t, dist))
+    })
 }
 
 /// The two sides of the seam crossing between `a` and `b`: the end of the piece before (on
@@ -1756,7 +1971,26 @@ fn seam_cut(
     b: &Placed,
     periods: [Option<f64>; 2],
     sag: f64,
-) -> Result<(Placed, Placed), SsiError> {
+) -> Result<(Placed, Placed, NodeKind), SsiError> {
+    if let Some((pole, t, dist)) = pole_on(out, a, b, periods, sag) {
+        // Through a pole: the branch is cut there, each side keeping its own `u` (the
+        // pole's is any), at the pole's `v`.
+        let uv = a.uv + (b.uv - a.uv) * t;
+        let p = out.ns.point(uv);
+        let end = Placed {
+            uv,
+            p,
+            q: clamp_to(Point2::new(a.q.x, pole.v), out.fe),
+            inside: true,
+            err: up(a.err.max(b.err) + sag),
+            residual: up((p - pole.point).length().max(dist)),
+        };
+        let start = Placed {
+            q: clamp_to(Point2::new(b.q.x, pole.v), out.fe),
+            ..end
+        };
+        return Ok((end, start, NodeKind::Pole));
+    }
     let [pu, pv] = periods;
     let unwrap =
         |x: f64, near: f64, p: Option<f64>| p.map_or(x, |p| x - p * ((x - near) / p).round());
@@ -1797,7 +2031,7 @@ fn seam_cut(
         q: clamp_to(q + shift, fe),
         ..end
     };
-    Ok((end, start))
+    Ok((end, start, NodeKind::Seam))
 }
 
 /// The second-partial bound of the field side over the uv box of `qs`.
@@ -1937,6 +2171,86 @@ fn branch(
     }))
 }
 
+/// The touches of the critical cells (module docs, "Critical cells"): the cells whose boxes
+/// lie within the coincidence of each other are one contact, answered at its deepest point;
+/// one whose zeros span more than the coincidence, that a traced arc enters, or whose point
+/// lies outside the field side's extent is refused where it lies.
+fn touches(
+    out: &Out<'_>,
+    near: &[Near],
+    arcs: &[ArcOut],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Touch>, SsiError> {
+    // An arc in a critical cell: the cell claimed every zero there, so the two disagree.
+    for n in near {
+        let slack = n.rect.max_dimension() * ROUNDING;
+        if arcs
+            .iter()
+            .any(|a| a.verts.iter().any(|(uv, _)| n.rect.contains_point(*uv, slack)))
+        {
+            return Err(unresolved(&n.bbox));
+        }
+    }
+    let mut parent: Vec<usize> = (0..near.len()).collect();
+    for (i, a) in near.iter().enumerate() {
+        for (j, b) in near.iter().enumerate().skip(i + 1) {
+            if !a.bbox.are_disjoint(&b.bbox, tol) {
+                let (ri, rj) = (root(&mut parent, i), root(&mut parent, j));
+                if let Some(p) = parent.get_mut(ri.max(rj)) {
+                    *p = ri.min(rj);
+                }
+            }
+        }
+    }
+    let mut out_touches = Vec::new();
+    for g in 0..near.len() {
+        if root(&mut parent, g) != g {
+            continue;
+        }
+        let members: Vec<&Near> = (0..near.len())
+            .filter(|&k| root(&mut parent, k) == g)
+            .filter_map(|k| near.get(k))
+            .collect();
+        let zeros = members
+            .iter()
+            .filter_map(|n| n.zeros)
+            .reduce(Extent3d::union);
+        if let Some(z) = zeros {
+            let d = z.size();
+            let diag = (Ivl::from(d.x) * Ivl::from(d.x)
+                + Ivl::from(d.y) * Ivl::from(d.y)
+                + Ivl::from(d.z) * Ivl::from(d.z))
+            .sqrt()
+            .hi;
+            if diag > tol {
+                return Err(unresolved(&z));
+            }
+        }
+        let Some(deepest) = members
+            .iter()
+            .copied()
+            .reduce(|a, b| if b.depth < a.depth { b } else { a })
+        else {
+            continue;
+        };
+        let p = out.place(deepest.uv, 0.0, budget, stop)?;
+        if !p.inside {
+            return Err(unresolved_at(p.p, tol));
+        }
+        out_touches.push(Touch {
+            point: p.p,
+            uv: if out.nside == 0 {
+                [p.uv, p.q]
+            } else {
+                [p.q, p.uv]
+            },
+        });
+    }
+    Ok(out_touches)
+}
+
 /// Where the surfaces meet, by the field path (module docs), when a side has an implicit
 /// form; `Ok(None)` when neither has one.
 pub(crate) fn trace(
@@ -1993,6 +2307,7 @@ pub(crate) fn trace(
     let mut arcs = Vec::new();
     let mut ports = BTreeMap::new();
     let mut overlaps = Vec::new();
+    let mut near = Vec::new();
     for (id, (uv, bbox, partners)) in order.into_iter().enumerate() {
         let refuse = || unresolved(&bbox);
         let net = Net::of(ns, &uv).ok_or_else(refuse)?;
@@ -2025,10 +2340,12 @@ pub(crate) fn trace(
         arcs.extend(o.arcs);
         ports.extend(o.ports);
         overlaps.extend(o.overlaps);
+        near.extend(o.touches);
     }
     let chains = link(ns, ne, &arcs, &ports)?;
     let out = Out { ns, fs, fe, nside };
     let mut traced = Traced::default();
+    traced.touches = touches(&out, &near, &arcs, tol, budget, stop)?;
     for chain in &chains {
         if chain.verts.len() < 2 {
             continue;

@@ -26,7 +26,8 @@ use scx_nurbs::Approach;
 use scx_surface::{Closed, Cone, Cylinder, Plane, Sphere, Surface, Torus};
 use scx_testkit::rat::Rat;
 use scx_testkit::ssi_truth::{
-    Surf, Truth, cylinders_parallel, cylinders_perpendicular, sphere_sphere, torus_plane_parallel,
+    Surf, Truth, cylinders_parallel, cylinders_perpendicular, sphere_sphere, tiny_loop,
+    torus_plane_parallel,
 };
 
 use super::{nurbs_sphere_and_plane, tpipe};
@@ -625,4 +626,101 @@ fn a_curve_along_a_knot_line_is_traced_once() {
         trace(&whole, &mut Budget::unlimited()),
         Err(SsiError::Unresolved { .. })
     ));
+}
+
+// --- critical cells ---------------------------------------------------------------------
+
+/// The SM0 truths with one touch each, by the field path: an analytic sphere against a
+/// NURBS sphere tangent outside it, a torus against a NURBS plane on its outer equator, and
+/// a sphere against a NURBS plane at its pole.
+fn touch_cases() -> Vec<(&'static str, [(Surface, Extent2d); 2], Point3)> {
+    let z = |o: [f64; 3]| frame(o, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let mut out = Vec::new();
+
+    let t = sphere_sphere([0.0; 3], 2.0, [3.75, 0.0, 0.0], 1.75).unwrap();
+    let s1 = Surface::Sphere(Sphere::new(z([0.0; 3]), mm(2.0), Sense::Forward).unwrap());
+    let s2 = Surface::Sphere(Sphere::new(z([3.75, 0.0, 0.0]), mm(1.75), Sense::Forward).unwrap());
+    out.push((
+        "spheres tangent",
+        [
+            (s1, rect(0.0, 0.0, 1.0, 1.0)),
+            nurbs(&s2, rect(0.0, 0.0, 1.0, 1.0)),
+        ],
+        p3(t.touches[0]),
+    ));
+
+    let t = torus_plane_parallel(3.0, 1.0, 4.0).unwrap();
+    let torus = Surface::Torus(Torus::new(z([0.0; 3]), mm(3.0), mm(1.0), Sense::Forward).unwrap());
+    let plane = Surface::Plane(Plane::new(frame(
+        [0.0, 4.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [1.0, 0.0, 0.0],
+    )));
+    out.push((
+        "torus on a plane",
+        [
+            (torus, rect(0.0, 0.0, 1.0, 1.0)),
+            nurbs(&plane, rect(-5.0, -2.0, 5.0, 2.0)),
+        ],
+        p3(t.touches[0]),
+    ));
+
+    let t = tiny_loop(3.0, 0.0).unwrap();
+    let sphere = Surface::Sphere(Sphere::new(z([0.0; 3]), mm(3.0), Sense::Forward).unwrap());
+    let top = Surface::Plane(Plane::new(z([0.0, 0.0, 3.0])));
+    out.push((
+        "sphere on a plane",
+        [
+            (sphere, rect(0.0, 0.0, 1.0, 1.0)),
+            nurbs(&top, rect(-2.0, -2.0, 2.5, 2.5)),
+        ],
+        p3(t.touches[0]),
+    ));
+    out
+}
+
+/// Each touch truth is one touch within the accuracy of the truth's point, its uv on both
+/// sides on it, with no branch; either order of the operands gives the same point.
+#[test]
+fn the_field_path_answers_the_sm0_touches() {
+    for (name, pair, at) in touch_cases() {
+        let [(a, ae), (b, be)] = &pair;
+        for swapped in [false, true] {
+            let t = if swapped {
+                intersect(b, be, a, ae, acc(), res(), &mut Budget::unlimited(), &Stop::new())
+            } else {
+                trace(&pair, &mut Budget::unlimited())
+            }
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            assert!(t.branches.is_empty() && t.nodes.is_empty(), "{name}: {t:?}");
+            assert_eq!(t.touches.len(), 1, "{name}: {:?}", t.touches);
+            let touch = &t.touches[0];
+            assert!(dist(touch.point, at) <= ACC, "{name}: {:?}", touch.point);
+            let sides = if swapped { [b, a] } else { [a, b] };
+            for (s, uv) in sides.iter().zip(touch.uv) {
+                assert!(dist(s.point(uv), touch.point) <= ACC, "{name}");
+            }
+        }
+    }
+}
+
+/// Spheres a gap apart: within the coincidence a touch at the gap, past it nothing.
+#[test]
+fn a_gap_within_the_coincidence_is_a_touch_and_past_it_nothing() {
+    let z = |o: [f64; 3]| frame(o, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    for (gap, touches) in [(1e-7, 1), (1e-5, 0)] {
+        let s1 = Surface::Sphere(Sphere::new(z([0.0; 3]), mm(2.0), Sense::Forward).unwrap());
+        let c = 3.75 + gap;
+        let s2 = Surface::Sphere(Sphere::new(z([c, 0.0, 0.0]), mm(1.75), Sense::Forward).unwrap());
+        let pair = [
+            (s1, rect(0.0, 0.0, 1.0, 1.0)),
+            nurbs(&s2, rect(0.0, 0.0, 1.0, 1.0)),
+        ];
+        let t = trace(&pair, &mut Budget::unlimited()).unwrap_or_else(|e| panic!("{gap}: {e:?}"));
+        assert!(t.branches.is_empty(), "{gap}");
+        assert_eq!(t.touches.len(), touches, "{gap}: {:?}", t.touches);
+        if let Some(p) = t.touches.first() {
+            assert!(dist(p.point, Point3::new(2.0, 0.0, 0.0)) <= ACC, "{gap}: {:?}", p.point);
+        }
+    }
 }
