@@ -103,7 +103,7 @@ const fn conic_frame(curve: &Curve) -> Option<&Frame> {
         Curve::Ellipse(c) => Some(c.frame()),
         Curve::Parabola(c) => Some(c.frame()),
         Curve::Hyperbola(c) => Some(c.frame()),
-        Curve::Line(_) | Curve::Nurbs(_) => None,
+        _ => None,
     }
 }
 
@@ -223,11 +223,7 @@ fn swapped(c: AlongCrossings) -> AlongCrossings {
         .overlaps
         .into_iter()
         .map(|o| {
-            let (lo, hi) = if o.b[0] <= o.b[1] {
-                (0, 1)
-            } else {
-                (1, 0)
-            };
+            let (lo, hi) = if o.b[0] <= o.b[1] { (0, 1) } else { (1, 0) };
             AlongOverlap {
                 a: [pick(o.b, lo), pick(o.b, hi)],
                 b: [pick(o.a, lo), pick(o.a, hi)],
@@ -319,7 +315,9 @@ impl Pair<'_, '_> {
         let level = self.cut(b, over_b, base, *local.y(), *local.x())?;
         for hit in level {
             match hit {
-                CurveSurfaceHit::Point { t, point, contact, .. } => {
+                CurveSurfaceHit::Point {
+                    t, point, contact, ..
+                } => {
                     let (q, _) = self.lens.image(point);
                     if (q.x - p.x).abs() <= zone {
                         out.meets.push(end_meet(a, over_a, t, point, contact));
@@ -328,7 +326,9 @@ impl Pair<'_, '_> {
                 CurveSurfaceHit::Overlap { t } => {
                     for h in self.cut(b, t, base, *local.x(), *local.y())? {
                         match h {
-                            CurveSurfaceHit::Point { t, point, contact, .. } => {
+                            CurveSurfaceHit::Point {
+                                t, point, contact, ..
+                            } => {
                                 out.meets.push(end_meet(a, over_a, t, point, contact));
                             }
                             CurveSurfaceHit::Overlap { t } => out.overlaps.push(AlongOverlap {
@@ -386,8 +386,7 @@ fn end_meet(a: &Curve, over_a: Extent1d, t: f64, on_b: Point3, contact: Contact)
     let near = match a {
         Curve::Line(l) => {
             let dir = l.direction();
-            ((on_b - l.origin()).dot(dir) / dir.length_squared())
-                .clamp(over_a.min(), over_a.max())
+            ((on_b - l.origin()).dot(dir) / dir.length_squared()).clamp(over_a.min(), over_a.max())
         }
         _ => over_a.min(),
     };
@@ -437,9 +436,10 @@ fn tidy(mut c: AlongCrossings, zone: f64, a: &Curve, b: &Curve) -> AlongCrossing
         if inside {
             continue;
         }
-        if let Some(same) = meets.iter_mut().find(|k| {
-            k.on_a.distance(m.on_a) <= zone && k.on_b.distance(m.on_b) <= zone
-        }) {
+        if let Some(same) = meets
+            .iter_mut()
+            .find(|k| k.on_a.distance(m.on_a) <= zone && k.on_b.distance(m.on_b) <= zone)
+        {
             same.multiplicity = same.multiplicity.max(m.multiplicity);
             same.exact &= m.exact;
             continue;

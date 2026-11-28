@@ -204,7 +204,7 @@ pub(crate) fn pieces(curve: &Curve, t0: f64, t1: f64, lens: &Lens) -> Result<Vec
                 lens,
             ))
         }
-        Curve::Nurbs(_) => Err(NoImage::Pending),
+        _ => Err(NoImage::Pending),
     }
 }
 
@@ -536,8 +536,13 @@ mod tests {
         check(view, &p, -3.0, 2.0);
         check(view, &p, 0.25, 0.5);
         let h = Curve::Hyperbola(
-            scx_curve::Hyperbola::new(f, Length::from_mm(1.5), Length::from_mm(0.6), Sense::Forward)
-                .unwrap(),
+            scx_curve::Hyperbola::new(
+                f,
+                Length::from_mm(1.5),
+                Length::from_mm(0.6),
+                Sense::Forward,
+            )
+            .unwrap(),
         );
         check(view, &h, -2.5, 3.0);
         check(view, &h, 0.1, 0.2);

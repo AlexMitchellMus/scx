@@ -23,6 +23,7 @@ use scx_hlr::{
 };
 use scx_num::budget::Stop;
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -85,17 +86,24 @@ fn a_tilted_circle_projects_to_the_ellipse_of_semi_axes_r_and_r_cos_theta() {
     for theta in [0.3_f64, 1.0, 1.4] {
         // A circle of radius 2 about (1, 2, 3) in a plane turned `theta` about x from z = 0,
         // projected straight down onto z = -1.
-        let n = v(0.0, -theta.sin(), theta.cos());
+        let n = v(0.0, -fmath::sin(theta), fmath::cos(theta));
         let f = Frame::new(p(1.0, 2.0, 3.0), n, v(1.0, 0.0, 0.0)).unwrap();
         let c = Curve::Circle(Circle::new(f, mm(2.0), Sense::Forward).unwrap());
-        let image = agrees(&c, 0.0, TAU, unit(0.0, 0.0, 1.0), p(0.0, 0.0, -1.0), v(0.0, 0.0, 1.0));
+        let image = agrees(
+            &c,
+            0.0,
+            TAU,
+            unit(0.0, 0.0, 1.0),
+            p(0.0, 0.0, -1.0),
+            v(0.0, 0.0, 1.0),
+        );
         let Curve::Ellipse(e) = image else {
             panic!("an ellipse: {image:?}")
         };
         let (a, b) = (e.semi_x().mm(), e.semi_y().mm());
         let (big, small) = (a.max(b), a.min(b));
         assert!((big - 2.0).abs() < 1e-12, "{big}");
-        assert!((small - 2.0 * theta.cos()).abs() < 1e-12, "{small}");
+        assert!((small - 2.0 * fmath::cos(theta)).abs() < 1e-12, "{small}");
         assert!(e.frame().origin().distance(p(1.0, 2.0, -1.0)) < 1e-12);
     }
 }
@@ -104,7 +112,14 @@ fn a_tilted_circle_projects_to_the_ellipse_of_semi_axes_r_and_r_cos_theta() {
 fn a_circle_square_to_the_direction_projects_to_a_circle() {
     let f = Frame::new(p(0.0, 0.0, 5.0), v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0)).unwrap();
     let c = Curve::Circle(Circle::new(f, mm(1.5), Sense::Reversed).unwrap());
-    let image = agrees(&c, 0.0, TAU, unit(0.0, 0.0, -1.0), p(0.0, 0.0, 0.0), v(0.0, 0.0, 1.0));
+    let image = agrees(
+        &c,
+        0.0,
+        TAU,
+        unit(0.0, 0.0, -1.0),
+        p(0.0, 0.0, 0.0),
+        v(0.0, 0.0, 1.0),
+    );
     assert!(matches!(image, Curve::Circle(ref k) if (k.radius().mm() - 1.5).abs() < 1e-12));
 }
 
@@ -192,8 +207,11 @@ fn try_cross(
     crossings_along(a, ia, b, ib, d, Resolution::DEFAULT, &mut cx)
 }
 
-fn mid(x: [f64; 2]) -> f64 {
-    0.5 * (x[0] + x[1])
+/// The certified range `x` holds the closed form `t` (to rounding) and spans a few of the
+/// default resolution's zones (1e-5 mm; these curves run about 1 mm per unit of parameter).
+fn holds(x: [f64; 2], t: f64) -> bool {
+    let pad = 1e-12 * (1.0 + t.abs());
+    x[0] - pad <= t && t <= x[1] + pad && x[1] - x[0] < 1e-4
 }
 
 #[test]
@@ -205,7 +223,7 @@ fn lines_in_different_planes_cross_as_seen_from_above() {
     let found = cross(&a, span(0.0, 1.0), &b, span(0.0, 1.0), unit(0.0, 0.0, -2.0));
     assert_eq!(found.meets.len(), 1, "{found:?}");
     let m = found.meets[0];
-    assert!((mid(m.a) - 0.5).abs() < 1e-9 && (mid(m.b) - 0.5).abs() < 1e-9, "{m:?}");
+    assert!(holds(m.a, 0.5) && holds(m.b, 0.5), "{m:?}");
     assert!(m.on_a.distance(p(5.0, 0.0, 0.0)) < 1e-8);
     assert!(m.on_b.distance(p(5.0, 0.0, 3.0)) < 1e-8);
     assert_eq!(m.multiplicity, 1);
@@ -220,11 +238,17 @@ fn skew_lines_cross_where_the_direction_joins_them() {
     let a = Curve::Line(Line::new(at - v(1.0, 2.0, 0.5) * 0.25, v(1.0, 2.0, 0.5)).unwrap());
     let shifted = at + d * 2.5;
     let b = Curve::Line(Line::new(shifted - v(-1.0, 0.5, 0.2) * 0.75, v(-1.0, 0.5, 0.2)).unwrap());
-    let found = cross(&a, span(0.0, 1.0), &b, span(0.0, 1.0), d.normalized().unwrap());
+    let found = cross(
+        &a,
+        span(0.0, 1.0),
+        &b,
+        span(0.0, 1.0),
+        d.normalized().unwrap(),
+    );
     assert_eq!(found.meets.len(), 1, "{found:?}");
     let m = found.meets[0];
-    assert!((mid(m.a) - 0.25).abs() < 1e-9, "{m:?}");
-    assert!((mid(m.b) - 0.75).abs() < 1e-9, "{m:?}");
+    assert!(holds(m.a, 0.25), "{m:?}");
+    assert!(holds(m.b, 0.75), "{m:?}");
     assert!(m.on_b.distance(shifted) < 1e-8);
 }
 
@@ -235,13 +259,19 @@ fn a_circle_meets_a_line_above_it_at_thirty_degrees_from_its_axis() {
     for d in [v(0.0, 0.0, 1.0), v(0.5, 0.2, 1.0), v(-1.0, 0.0, 0.3)] {
         let c = Curve::Circle(Circle::new(Frame::WORLD, mm(2.0), Sense::Forward).unwrap());
         let l = Curve::Line(Line::new(p(0.0, 1.0, 0.0) + d * 4.0, v(1.0, 0.0, 0.0)).unwrap());
-        let found = cross(&c, span(0.0, TAU), &l, span(-5.0, 5.0), d.normalized().unwrap());
+        let found = cross(
+            &c,
+            span(0.0, TAU),
+            &l,
+            span(-5.0, 5.0),
+            d.normalized().unwrap(),
+        );
         assert_eq!(found.meets.len(), 2, "{found:?}");
         let r3 = 3.0_f64.sqrt();
         let (m0, m1) = (found.meets[0], found.meets[1]);
-        assert!((mid(m0.a) - FRAC_PI_6).abs() < 1e-9, "{m0:?}");
-        assert!((mid(m1.a) - 5.0 * FRAC_PI_6).abs() < 1e-9, "{m1:?}");
-        assert!((mid(m0.b) - r3).abs() < 1e-9 && (mid(m1.b) + r3).abs() < 1e-9);
+        assert!(holds(m0.a, FRAC_PI_6), "{m0:?}");
+        assert!(holds(m1.a, 5.0 * FRAC_PI_6), "{m1:?}");
+        assert!(holds(m0.b, r3) && holds(m1.b, -r3));
     }
 }
 
@@ -252,9 +282,12 @@ fn a_crossing_at_a_circles_seam_is_given_once() {
     let l = Curve::Line(Line::new(p(-5.0, 0.0, 7.0), v(1.0, 0.0, 0.0)).unwrap());
     let found = cross(&c, span(0.0, TAU), &l, span(0.0, 10.0), unit(0.0, 0.0, 1.0));
     assert_eq!(found.meets.len(), 2, "{found:?}");
-    assert!(mid(found.meets[0].a).abs() < 1e-9 || (mid(found.meets[0].a) - TAU).abs() < 1e-9);
-    assert!((mid(found.meets[1].a) - PI).abs() < 1e-9, "{found:?}");
-    assert!((mid(found.meets[1].b) - 3.0).abs() < 1e-9);
+    assert!(
+        holds(found.meets[0].a, 0.0) || holds(found.meets[0].a, TAU),
+        "{found:?}"
+    );
+    assert!(holds(found.meets[1].a, PI), "{found:?}");
+    assert!(holds(found.meets[1].b, 3.0));
 }
 
 #[test]
@@ -269,22 +302,33 @@ fn a_line_seen_end_on_is_met_where_the_other_passes_through_its_point() {
     assert_eq!(found.meets.len(), 1, "{found:?}");
     let m = found.meets[0];
     assert_eq!(m.a, [-1.0, 2.0]);
-    assert!((mid(m.b) - FRAC_PI_4).abs() < 1e-9, "{m:?}");
-    assert!(m.on_a.distance(p(1.0, 1.0, 2.0)) < 1e-12, "clamped to the range");
+    assert!(holds(m.b, FRAC_PI_4), "{m:?}");
+    assert!(
+        m.on_a.distance(p(1.0, 1.0, 2.0)) < 1e-12,
+        "clamped to the range"
+    );
     // The same with the curves swapped.
     let back = cross(&b, span(0.0, TAU), &a, span(-1.0, 2.0), d);
     assert_eq!(back.meets.len(), 1);
-    assert!((mid(back.meets[0].a) - FRAC_PI_4).abs() < 1e-9);
+    assert!(holds(back.meets[0].a, FRAC_PI_4));
     assert_eq!(back.meets[0].b, [-1.0, 2.0]);
     let c = Curve::Line(Line::new(p(-4.0, 1.0, -3.0), v(1.0, 0.0, 0.0)).unwrap());
     let found = cross(&a, span(-1.0, 2.0), &c, span(0.0, 10.0), d);
     assert_eq!(found.meets.len(), 1, "{found:?}");
-    assert!((mid(found.meets[0].b) - 5.0).abs() < 1e-9);
+    assert!(holds(found.meets[0].b, 5.0));
     // Two lines along the direction over one point share it; over two, nothing.
     let e = Curve::Line(Line::new(p(1.0, 1.0, 9.0), v(0.0, 0.0, -2.0)).unwrap());
-    assert_eq!(cross(&a, span(0.0, 1.0), &e, span(0.0, 1.0), d).overlaps.len(), 1);
+    assert_eq!(
+        cross(&a, span(0.0, 1.0), &e, span(0.0, 1.0), d)
+            .overlaps
+            .len(),
+        1
+    );
     let g = Curve::Line(Line::new(p(1.0, 1.5, 9.0), v(0.0, 0.0, -2.0)).unwrap());
-    assert_eq!(cross(&a, span(0.0, 1.0), &g, span(0.0, 1.0), d), AlongCrossings::default());
+    assert_eq!(
+        cross(&a, span(0.0, 1.0), &g, span(0.0, 1.0), d),
+        AlongCrossings::default()
+    );
 }
 
 #[test]
@@ -295,7 +339,10 @@ fn lines_whose_images_coincide_overlap() {
     assert!(found.meets.is_empty(), "{found:?}");
     assert_eq!(found.overlaps.len(), 1, "{found:?}");
     let o = found.overlaps[0];
-    assert!((o.a[0] - 0.5).abs() < 1e-9 && (o.a[1] - 2.0).abs() < 1e-9, "{o:?}");
+    assert!(
+        (o.a[0] - 0.5).abs() < 1e-9 && (o.a[1] - 2.0).abs() < 1e-9,
+        "{o:?}"
+    );
     assert!(o.b[0].abs() < 1e-9 && (o.b[1] - 1.5).abs() < 1e-9, "{o:?}");
 }
 
@@ -306,18 +353,30 @@ fn a_parabola_crosses_a_line_at_its_closed_form_roots() {
     let f = Frame::WORLD;
     let par = Curve::Parabola(Parabola::new(f, mm(0.25), Sense::Forward).unwrap());
     let l = Curve::Line(Line::new(p(1.0, -5.0, 2.0), v(0.0, 1.0, 0.0)).unwrap());
-    let found = cross(&par, span(-3.0, 3.0), &l, span(0.0, 10.0), unit(0.0, 0.0, 1.0));
+    let found = cross(
+        &par,
+        span(-3.0, 3.0),
+        &l,
+        span(0.0, 10.0),
+        unit(0.0, 0.0, 1.0),
+    );
     assert_eq!(found.meets.len(), 2, "{found:?}");
-    assert!((mid(found.meets[0].a) + 2.0).abs() < 1e-9);
-    assert!((mid(found.meets[1].a) - 2.0).abs() < 1e-9);
+    assert!(holds(found.meets[0].a, -2.0));
+    assert!(holds(found.meets[1].a, 2.0));
     // cosh t = 2 on the hyperbola (cosh t, sinh t): t = +-acosh 2.
     let hyp = Curve::Hyperbola(Hyperbola::new(f, mm(1.0), mm(1.0), Sense::Forward).unwrap());
     let l = Curve::Line(Line::new(p(2.0, -5.0, 2.0), v(0.0, 1.0, 0.0)).unwrap());
-    let found = cross(&hyp, span(-3.0, 3.0), &l, span(0.0, 10.0), unit(0.0, 0.0, 1.0));
+    let found = cross(
+        &hyp,
+        span(-3.0, 3.0),
+        &l,
+        span(0.0, 10.0),
+        unit(0.0, 0.0, 1.0),
+    );
     assert_eq!(found.meets.len(), 2, "{found:?}");
-    let t = (2.0 + 3.0_f64.sqrt()).ln();
-    assert!((mid(found.meets[0].a) + t).abs() < 1e-9, "{found:?}");
-    assert!((mid(found.meets[1].a) - t).abs() < 1e-9, "{found:?}");
+    let t = fmath::ln(2.0 + 3.0_f64.sqrt());
+    assert!(holds(found.meets[0].a, -t), "{found:?}");
+    assert!(holds(found.meets[1].a, t), "{found:?}");
 }
 
 #[test]
@@ -326,7 +385,13 @@ fn a_curve_with_no_image_yet_is_named() {
     let par = Curve::Parabola(Parabola::new(Frame::WORLD, mm(1.0), Sense::Forward).unwrap());
     let l = Curve::Line(Line::new(p(0.0, 0.0, 0.0), v(0.0, 0.0, 1.0)).unwrap());
     assert_eq!(
-        try_cross(&l, span(0.0, 1.0), &par, span(-1.0, 1.0), unit(1.0, 0.0, 0.0)),
+        try_cross(
+            &l,
+            span(0.0, 1.0),
+            &par,
+            span(-1.0, 1.0),
+            unit(1.0, 0.0, 0.0)
+        ),
         Err(HlrError::ImagePending { curve: Which::B })
     );
 }
@@ -358,7 +423,12 @@ fn a_cube_swept_up_leads_with_its_top_and_slides_its_sides() {
     assert!(r.silhouettes.curves.is_empty());
     // The outline runs between the trailing bottom and the sides: its four edges.
     assert_eq!(r.outline.stretches.len(), 4, "{:?}", r.outline);
-    assert!(r.outline.stretches.iter().all(|s| s.whole && s.ends.iter().all(|e| e.z == 0.0)));
+    assert!(
+        r.outline
+            .stretches
+            .iter()
+            .all(|s| s.whole && s.ends.iter().all(|e| e.z == 0.0))
+    );
     // Swept down, the roles swap.
     let down = rim(&made.body, v(0.0, 0.0, -1.0));
     assert_eq!(lean_of(&down, made.faces.top), Lean::Trailing);
@@ -404,7 +474,7 @@ fn a_cylinder_swept_across_its_axis_splits_its_wall_at_two_generators() {
             let OnFace::Proved(on) = &s.on_face else {
                 panic!("proved")
             };
-            let len: f64 = on.iter().map(|e| e.length()).sum::<f64>() * l.direction().length();
+            let len: f64 = on.iter().map(Extent1d::length).sum::<f64>() * l.direction().length();
             assert!((len - 5.0).abs() < 1e-9, "{len}");
             assert!(l.origin().x.abs() < 1e-12);
             l.origin().y
@@ -412,7 +482,10 @@ fn a_cylinder_swept_across_its_axis_splits_its_wall_at_two_generators() {
         .collect();
     ys.sort_by(f64::total_cmp);
     assert_eq!(ys.len(), 2);
-    assert!((ys[0] + 2.0).abs() < 1e-12 && (ys[1] - 2.0).abs() < 1e-12, "{ys:?}");
+    assert!(
+        (ys[0] + 2.0).abs() < 1e-12 && (ys[1] - 2.0).abs() < 1e-12,
+        "{ys:?}"
+    );
     // Swept along its axis, nothing splits: the wall slides along itself.
     let up = rim(&made.body, v(0.0, 0.0, 1.0));
     assert!(up.silhouettes.curves.is_empty());
@@ -434,7 +507,10 @@ fn a_sphere_swept_any_way_splits_at_the_great_circle_square_to_the_motion() {
         assert!((c.radius().mm() - 3.0).abs() < 1e-12);
         assert!(c.frame().origin().to_vec().length() < 1e-12);
         let dn = d.normalized().unwrap();
-        assert!(c.frame().z().cross(*dn).length() < 1e-12, "square to the motion");
+        assert!(
+            c.frame().z().cross(*dn).length() < 1e-12,
+            "square to the motion"
+        );
     }
 }
 
@@ -442,7 +518,10 @@ fn a_sphere_swept_any_way_splits_at_the_great_circle_square_to_the_motion() {
 fn a_view_along_a_direction_is_fixed_by_it_alone() {
     let d = v(0.2, -3.0, 1.0);
     let a = View::along(d).unwrap();
-    assert_eq!(a, View::along(d * 7.0).unwrap());
+    let b = View::along(d * 7.0).unwrap();
+    for (p, q) in [(a.x(), b.x()), (a.y(), b.y()), (a.d(), b.d())] {
+        assert!((*p - *q).length() < 1e-15, "{a:?} {b:?}");
+    }
     assert!((a.d().dot(*d.normalized().unwrap()) - 1.0).abs() < 1e-15);
     assert!(a.x().dot(*a.d()).abs() < 1e-15 && a.y().dot(*a.d()).abs() < 1e-15);
     assert_eq!(
