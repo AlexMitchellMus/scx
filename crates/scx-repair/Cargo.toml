@@ -14,12 +14,16 @@ publish.workspace = true
 scx-brep = { path = "../scx-brep" }
 scx-curve = { path = "../scx-curve" }
 scx-num = { path = "../scx-num" }
+# scx-nurbs's Approach: the side a NURBS normal is read from (the rebuild's sense).
+scx-nurbs = { path = "../scx-nurbs" }
 scx-surface = { path = "../scx-surface" }
 
 [dev-dependencies]
 # The items are defects scx-check reports; the tests hold each heal to the check.
 scx-check = { path = "../scx-check" }
 scx-mass = { path = "../scx-mass" }
+# The rebuild's tests put faces on NURBS forms and perturb them.
+scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 scx-testkit = { path = "../scx-testkit", features = ["bodies"] }
 
 [lints]

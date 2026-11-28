@@ -7,10 +7,10 @@
 
 use core::fmt;
 
-use scx_brep::{EdgeId, Entity, FaceId, FinishCause, VertexId};
+use scx_brep::{EdgeId, Entity, FaceId, FinishCause, PcurveWriteError, VertexId};
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
-use scx_surface::Bracket;
+use scx_surface::{Bracket, SurfaceError};
 
 /// Why a repair did not finish.
 #[derive(Debug, Clone, PartialEq)]
@@ -44,6 +44,72 @@ pub enum RepairCause {
     OtherDocument,
     /// A heal item cannot be done.
     Heal(HealCause),
+    /// A proved face cannot be put on its analytic surface.
+    Rebuild(RebuildCause),
+}
+
+/// Why a face the rebuild proved analytic cannot be put on that surface. The face is kept.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum RebuildCause {
+    /// The face's pcurves cannot be written on the analytic surface.
+    Pcurve {
+        /// The face.
+        face: FaceId,
+        /// The writer's cause.
+        cause: PcurveWriteError,
+    },
+    /// A use's pcurve, projected, leaves a gap past its edge's reach: it would need a
+    /// larger accuracy, which the rebuild never grows.
+    EdgeOff {
+        /// The face.
+        face: FaceId,
+        /// The edge.
+        edge: EdgeId,
+        /// The certified gap.
+        gap: Bracket,
+        /// The edge's reach.
+        allowed: Length,
+    },
+}
+
+impl RebuildCause {
+    /// The kind.
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Pcurve { .. } => ErrorKind::Unsupported,
+            Self::EdgeOff { .. } => ErrorKind::Refused,
+        }
+    }
+
+    /// A stable name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Pcurve { .. } => "pcurve",
+            Self::EdgeOff { .. } => "edge_off",
+        }
+    }
+}
+
+impl fmt::Display for RebuildCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Pcurve { face, cause } => {
+                write!(f, "{face}: pcurves not written on the analytic surface: {cause}")
+            }
+            Self::EdgeOff {
+                face,
+                edge,
+                gap,
+                allowed,
+            } => {
+                write!(f, "{face}: {edge}'s projected pcurve is past its reach: ")?;
+                bracket(f, gap, *allowed)
+            }
+        }
+    }
 }
 
 /// Why one heal item cannot be done. Each names the entity it is at; the refused causes say
@@ -148,6 +214,8 @@ pub enum RepairDefect {
     Draft,
     /// The healed draft did not finish, though every edit was certified.
     Finish(Box<FinishCause>),
+    /// A surface query refused what the repair gave it (an extent within the domain).
+    Surface(SurfaceError),
 }
 
 impl HealCause {
@@ -197,6 +265,7 @@ impl RepairCause {
         match self {
             Self::OtherDocument => ErrorKind::Refused,
             Self::Heal(c) => c.kind(),
+            Self::Rebuild(c) => c.kind(),
         }
     }
 
@@ -206,6 +275,7 @@ impl RepairCause {
         match self {
             Self::OtherDocument => "other_document",
             Self::Heal(c) => c.name(),
+            Self::Rebuild(c) => c.name(),
         }
     }
 }
@@ -233,6 +303,7 @@ impl RepairError {
             Self::Cancelled => "cancelled",
             Self::Defect(RepairDefect::Draft) => "draft",
             Self::Defect(RepairDefect::Finish(_)) => "finish",
+            Self::Defect(RepairDefect::Surface(_)) => "surface",
         }
     }
 }
@@ -317,6 +388,7 @@ impl fmt::Display for RepairCause {
                 f.write_str("the body was finished under another document's resolution")
             }
             Self::Heal(c) => c.fmt(f),
+            Self::Rebuild(c) => c.fmt(f),
         }
     }
 }
@@ -339,6 +411,9 @@ impl fmt::Display for RepairError {
             Self::Defect(RepairDefect::Draft) => f.write_str("the draft refused an edit"),
             Self::Defect(RepairDefect::Finish(cause)) => {
                 write!(f, "the healed body did not finish: {cause}")
+            }
+            Self::Defect(RepairDefect::Surface(cause)) => {
+                write!(f, "a surface query refused the repair's input: {cause}")
             }
         }
     }
