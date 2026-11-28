@@ -118,7 +118,25 @@ pub enum HealCause {
         /// The face.
         face: FaceId,
     },
-    /// A loop would be left with fewer than three uses: a sliver face, a later heal's item.
+    /// The two edges of a sliver (a face bounded by two edges between the same two vertices)
+    /// are not certified within the kept edge's reach of each other: collapsing it would move
+    /// the face across the removed edge farther than the kept edge records.
+    NotCoincident {
+        /// The sliver face.
+        face: FaceId,
+        /// The edge the collapse would keep.
+        keep: EdgeId,
+        /// The edge it would remove.
+        gone: EdgeId,
+        /// The bound on how far the two curves stray from each other.
+        bound: Bracket,
+        /// The kept edge's reach.
+        allowed: Length,
+    },
+    /// A loop would be left with fewer than three uses and is not a sliver the heal
+    /// collapses: two uses of one edge, a face of several loops, neither edge a line, a
+    /// sliver sharing an edge or a face with another sliver or an earlier item's edit, or an
+    /// edge left with more than two uses.
     Sliver {
         /// The face.
         face: FaceId,
@@ -160,7 +178,8 @@ impl HealCause {
             | Self::OffFace { .. }
             | Self::EndOffVertex { .. }
             | Self::NotClear { .. }
-            | Self::NeighbourShort { .. } => ErrorKind::Refused,
+            | Self::NeighbourShort { .. }
+            | Self::NotCoincident { .. } => ErrorKind::Refused,
             Self::NeighbourKind { .. }
             | Self::FaceKind { .. }
             | Self::Sliver { .. }
@@ -180,6 +199,7 @@ impl HealCause {
             Self::EndOffVertex { .. } => "end_off_vertex",
             Self::NotClear { .. } => "not_clear",
             Self::NeighbourShort { .. } => "neighbour_short",
+            Self::NotCoincident { .. } => "not_coincident",
             Self::NeighbourKind { .. } => "neighbour_kind",
             Self::FaceKind { .. } => "face_kind",
             Self::Sliver { .. } => "sliver",
@@ -298,11 +318,27 @@ impl fmt::Display for HealCause {
                 write!(f, "{edge}: re-ended, not longer than its reach: ")?;
                 bracket(f, length, *allowed)
             }
+            Self::NotCoincident {
+                face,
+                keep,
+                gone,
+                bound,
+                allowed,
+            } => {
+                write!(
+                    f,
+                    "{face}: a sliver whose {keep} and {gone} are not coincident: "
+                )?;
+                bracket(f, bound, *allowed)
+            }
             Self::NeighbourKind { edge } => {
                 write!(f, "{edge}: at the cluster and not a line to re-end")
             }
             Self::FaceKind { face } => write!(f, "{face}: at the cluster and not a plane"),
-            Self::Sliver { face } => write!(f, "{face}: a loop would keep fewer than three uses"),
+            Self::Sliver { face } => write!(
+                f,
+                "{face}: a loop would keep fewer than three uses, not as a sliver to collapse"
+            ),
             Self::LoopVanishes { face } => write!(f, "{face}: a loop would be squeezed whole"),
             Self::Pinch { face } => write!(f, "{face}: a loop would pass the survivor twice"),
             Self::NotFinite { at } => write!(f, "{at}: a rebuilt curve or an enclosure overflows"),
