@@ -57,6 +57,7 @@ mod imprint_curves;
 mod imprint_op;
 mod intersect;
 mod merge;
+mod nary;
 mod pairs;
 mod pinch;
 mod planar;
@@ -71,6 +72,7 @@ pub use imprint_curves::{Cut, CutRefusal, CutRegion, CutUnsupported, Imprinted, 
 pub use imprint_op::{Imprint, imprint};
 pub use intersect::intersect;
 pub use merge::{Cells, Merged, merge};
+pub use nary::boolean_all;
 pub use planar::planar;
 pub use section::{SectionRefusal, SectionUnsupported, face_section, section};
 
