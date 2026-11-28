@@ -9,6 +9,17 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+# scx-surface's volume maps and their surface and curve images; scx-brep's draft writes them.
+scx-brep = { path = "../scx-brep" }
+scx-num = { path = "../scx-num" }
+scx-surface = { path = "../scx-surface" }
+
+[dev-dependencies]
+# The truths: closed-form volume and area through scx-mass, the contract through scx-check.
+scx-check = { path = "../scx-check" }
+scx-curve = { path = "../scx-curve" }
+scx-mass = { path = "../scx-mass" }
+scx-testkit = { path = "../scx-testkit", features = ["bodies"] }
 
 [lints]
 workspace = true

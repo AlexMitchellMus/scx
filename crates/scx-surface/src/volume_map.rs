@@ -813,5 +813,9 @@ fn twist_image(t: &Twist, s: &Surface) -> Image {
     }
 }
 
+mod curve;
+
+pub use curve::{CurveImage, Reparam};
+
 #[cfg(test)]
 mod tests;
