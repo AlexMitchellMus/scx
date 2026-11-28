@@ -186,11 +186,7 @@ fn bend_then_unbend_is_the_identity() {
     for b in [body, rod] {
         let bent = run(&b, &bend(10.0)).unwrap();
         let back = run(&bent, &unbend(10.0)).unwrap();
-        let chained = run(
-            &b,
-            &VolumeMap::Chain(Arc::from([bend(10.0), unbend(10.0)])),
-        )
-        .unwrap();
+        let chained = run(&b, &VolumeMap::Chain(Arc::from([bend(10.0), unbend(10.0)]))).unwrap();
         for out in [&back, &chained] {
             assert_eq!(counts(out), counts(&b));
             for (v, w) in b.vertices().zip(out.vertices()) {
@@ -278,11 +274,7 @@ fn unbending_across_the_cut_is_refused() {
     }
     // A bent sector that wraps past the cut once unbent from a rotated frame: the rim
     // circles cross it.
-    let bent = run(
-        &block([3.0, -10.0, 0.0], [2.0, 20.0, 1.0]),
-        &bend(4.0),
-    )
-    .unwrap();
+    let bent = run(&block([3.0, -10.0, 0.0], [2.0, 20.0, 1.0]), &bend(4.0)).unwrap();
     let turned = Frame::new(skew().origin(), *skew().z(), -*skew().x()).unwrap();
     let across = VolumeMap::Unbend(Bend::new(turned, mm(4.0)).unwrap());
     match run(&bent, &across) {

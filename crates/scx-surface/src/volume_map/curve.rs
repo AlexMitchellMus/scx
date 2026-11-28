@@ -34,8 +34,8 @@ use scx_num::interval::Ivl;
 use scx_num::trig::Ranged;
 
 use super::{
-    ALIGNED, Bend, CUT_MARGIN, NotExact, Twist, VolumeMap, dir_local, dir_world, norm, sign,
-    small, to_local, to_world, turned,
+    ALIGNED, Bend, CUT_MARGIN, NotExact, Twist, VolumeMap, dir_local, dir_world, norm, sign, small,
+    to_local, to_world, turned,
 };
 use super::{bend_local, twist_local, unbend_local};
 
@@ -229,7 +229,11 @@ impl LocalCircle {
             let [ep, eq, ew] = e;
             p * ep + q * eq + w * ew
         };
-        let (c0, a, b) = (dot(self.c), self.r * dot(self.x), self.r * self.s * dot(self.y));
+        let (c0, a, b) = (
+            dot(self.c),
+            self.r * dot(self.x),
+            self.r * self.s * dot(self.y),
+        );
         least_wave(c0, a, b, over)
     }
 
@@ -242,9 +246,13 @@ impl LocalCircle {
             dir_world(m, turned(self.z, sin, cos)),
             dir_world(m, turned(self.x, sin, cos)),
         )?;
-        Circle::new(frame, scx_num::units::Length::from_mm(self.r), sense(self.s))
-            .ok()
-            .map(Curve::Circle)
+        Circle::new(
+            frame,
+            scx_num::units::Length::from_mm(self.r),
+            sense(self.s),
+        )
+        .ok()
+        .map(Curve::Circle)
     }
 }
 
@@ -276,9 +284,12 @@ fn least_wave(c0: f64, a: f64, b: f64, over: Extent1d) -> f64 {
 /// `x` and `y` turned by the angle of `(sin, cos)` (a rigid motion of a line's points).
 fn turned_line(m: &Frame, l: &LocalLine, sin: f64, cos: f64, dv: f64) -> Option<Curve> {
     let [a, b, w] = turned(l.o, sin, cos);
-    Line::new(to_world(m, [a, b + dv, w]), dir_world(m, turned(l.t, sin, cos)))
-        .ok()
-        .map(Curve::Line)
+    Line::new(
+        to_world(m, [a, b + dv, w]),
+        dir_world(m, turned(l.t, sin, cos)),
+    )
+    .ok()
+    .map(Curve::Line)
 }
 
 /// `|v|` within the bend's range `pi d`, to the cut's margin.

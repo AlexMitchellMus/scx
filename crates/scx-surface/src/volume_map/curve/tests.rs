@@ -98,15 +98,35 @@ fn bend_rules_hold_the_map() {
     let (_, p) = holds(&m, &line([3.0, 1.5, 0.2], [0.5, 0.0, 1.0]), over(-1.0, 2.0));
     assert!(p.is_same());
     // Along +y and -y: circles about the axis, the angle v / d.
-    let (c, p) = holds(&m, &line([3.0, 0.5, -1.0], [0.0, 2.0, 0.0]), over(-1.0, 1.5));
+    let (c, p) = holds(
+        &m,
+        &line([3.0, 0.5, -1.0], [0.0, 2.0, 0.0]),
+        over(-1.0, 1.5),
+    );
     assert!(matches!(c, Curve::Circle(k) if k.sense() == Sense::Forward));
-    assert!((p.scale() - 1.0).abs() <= 1e-15 && (p.shift() - 0.25).abs() <= 1e-15, "{p:?}");
-    let (c, p) = holds(&m, &line([3.0, 0.5, -1.0], [0.0, -2.0, 0.0]), over(-1.0, 1.5));
+    assert!(
+        (p.scale() - 1.0).abs() <= 1e-15 && (p.shift() - 0.25).abs() <= 1e-15,
+        "{p:?}"
+    );
+    let (c, p) = holds(
+        &m,
+        &line([3.0, 0.5, -1.0], [0.0, -2.0, 0.0]),
+        over(-1.0, 1.5),
+    );
     assert!(matches!(c, Curve::Circle(k) if k.sense() == Sense::Reversed));
-    assert!((p.scale() - 1.0).abs() <= 1e-15 && (p.shift() + 0.25).abs() <= 1e-15, "{p:?}");
+    assert!(
+        (p.scale() - 1.0).abs() <= 1e-15 && (p.shift() + 0.25).abs() <= 1e-15,
+        "{p:?}"
+    );
     // A circle in the plane v = -2, its centre off the axis by more than its radius.
     for sense in [Sense::Forward, Sense::Reversed] {
-        let k = circle([4.0, -2.0, 1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 1.0], 1.5, sense);
+        let k = circle(
+            [4.0, -2.0, 1.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 1.0],
+            1.5,
+            sense,
+        );
         let (_, p) = holds(&m, &k, over(0.3, 0.3 + TAU));
         assert!(p.is_same());
     }
@@ -139,14 +159,26 @@ fn bend_refuses_the_axis_and_past_pi_d() {
     // A circle in v = 0 reaching through the axis: its least u is 0.5 - 1.
     refused_as(
         &m,
-        &circle([0.5, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], 1.0, Sense::Forward),
+        &circle(
+            [0.5, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            1.0,
+            Sense::Forward,
+        ),
         over(0.0, TAU),
         NotExact::MeetsAxis,
     );
     // The arc of it kept to u > 0 is exact: t in [-1, 1] about the x direction.
     holds(
         &m,
-        &circle([0.5, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], 1.0, Sense::Forward),
+        &circle(
+            [0.5, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+            1.0,
+            Sense::Forward,
+        ),
         over(-1.0, 1.0),
     );
     // A line leaning in both u and v bends to a spiral: no rule.
@@ -177,7 +209,11 @@ fn unbend_rules_hold_the_map() {
     let l = line([e[0], e[1], 0.0], [e[0], e[1], 1.0]);
     holds(&m, &l, over(0.0, 3.0));
     // A line parallel to the axis.
-    holds(&m, &line([-1.0, -1.0, 0.0], [0.0, 0.0, 2.0]), over(-1.0, 1.0));
+    holds(
+        &m,
+        &line([-1.0, -1.0, 0.0], [0.0, 0.0, 2.0]),
+        over(-1.0, 1.0),
+    );
     // A circle in the half-plane at -1 rad, off the axis.
     let e = [(-1.0_f64).cos(), (-1.0_f64).sin()];
     let k = circle(
@@ -231,10 +267,20 @@ fn twist_rules_hold_the_map() {
     let m = twist(5.0);
     let (c, _) = holds(&m, &line([0.0, 0.0, 1.0], [0.0, 0.0, 1.0]), over(-2.0, 2.0));
     assert_eq!(c, line([0.0, 0.0, 1.0], [0.0, 0.0, 1.0]));
-    holds(&m, &line([1.0, 2.0, 1.3], [1.0, -0.5, 0.0]), over(-2.0, 2.0));
     holds(
         &m,
-        &circle([1.0, 2.0, -0.4], [0.0, 0.0, -1.0], [1.0, 1.0, 0.0], 0.8, Sense::Forward),
+        &line([1.0, 2.0, 1.3], [1.0, -0.5, 0.0]),
+        over(-2.0, 2.0),
+    );
+    holds(
+        &m,
+        &circle(
+            [1.0, 2.0, -0.4],
+            [0.0, 0.0, -1.0],
+            [1.0, 1.0, 0.0],
+            0.8,
+            Sense::Forward,
+        ),
         over(0.0, 4.0),
     );
     // Parallel to the axis, off it: a helix.
@@ -253,7 +299,13 @@ fn chains_compose_and_bend_then_unbend_is_the_identity() {
         (line([3.0, 0.5, -1.0], [0.0, -2.0, 0.0]), over(-1.0, 1.5)),
         (line([3.0, 1.5, 0.2], [0.5, 0.0, 1.0]), over(-1.0, 2.0)),
         (
-            circle([4.0, -2.0, 1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 1.0], 1.5, Sense::Forward),
+            circle(
+                [4.0, -2.0, 1.0],
+                [0.0, 1.0, 0.0],
+                [1.0, 0.0, 1.0],
+                1.5,
+                Sense::Forward,
+            ),
             over(0.0, 6.0),
         ),
     ] {

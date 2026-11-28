@@ -35,7 +35,8 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
-    Brep, Edge, EdgeId, EdgeShape, Entity, FaceId, FinishCause, Finished, PcurveWriteError,
+    Brep, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FinishCause, Finished, Loop,
+    PcurveWriteError,
 };
 use scx_num::budget::{Budget, Exhausted, Stopped};
 use scx_num::cert::{Basis, Cert, Recorded};
@@ -190,9 +191,7 @@ impl DeformError {
         match why {
             NotExact::MeetsAxis => Self::Refused(DeformRefusal::MeetsAxis { face, edge }),
             NotExact::OnCut => Self::Refused(DeformRefusal::OnCut { face, edge }),
-            NotExact::OutsideDomain => {
-                Self::Refused(DeformRefusal::OutsideDomain { face, edge })
-            }
+            NotExact::OutsideDomain => Self::Refused(DeformRefusal::OutsideDomain { face, edge }),
             // `NoRule`, and any cause VM1 adds later, is an image not built yet.
             _ => match edge {
                 Some(edge) => Self::Unsupported(DeformUnsupported::Curve { face, edge }),
@@ -273,7 +272,7 @@ fn has_domain(map: &VolumeMap) -> bool {
     match map {
         VolumeMap::Bend(_) | VolumeMap::Unbend(_) => true,
         VolumeMap::Chain(maps) => maps.iter().any(has_domain),
-        _ => false,
+        VolumeMap::Twist(_) => false,
     }
 }
 
@@ -431,7 +430,7 @@ pub fn deform(body: &Brep, map: &VolumeMap, cx: &mut Cx<'_>) -> Result<Done<NoIt
             .loops()
             .next()
             .into_iter()
-            .flat_map(|l| l.uses())
+            .flat_map(Loop::uses)
             .find_map(|u| match &u.edge().geometry().shape {
                 EdgeShape::Curve { curve, interval } => Some(curve.point(interval.mid())),
                 EdgeShape::Collapsed => None,
@@ -492,7 +491,7 @@ pub fn deform(body: &Brep, map: &VolumeMap, cx: &mut Cx<'_>) -> Result<Done<NoIt
     let mut bounds = Vec::new();
     for f in faces.iter().filter(|f| !f.rewrite) {
         let mut b = Vec::new();
-        for u in body.face(f.id).into_iter().flat_map(|v| v.uses()) {
+        for u in body.face(f.id).into_iter().flat_map(Face::uses) {
             let edge = u.edge().id();
             b.push(
                 scaled(u.record().bound.as_ref(), edges.grow(edge), zone)
