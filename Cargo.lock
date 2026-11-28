@@ -661,11 +661,13 @@ name = "scx-make"
 version = "0.1.0"
 dependencies = [
  "scx-algo",
+ "scx-boolean",
  "scx-brep",
  "scx-curve",
  "scx-mass",
  "scx-num",
  "scx-nurbs",
+ "scx-nurbs-surface",
  "scx-planar",
  "scx-record",
  "scx-surface",
