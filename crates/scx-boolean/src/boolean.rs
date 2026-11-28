@@ -9,7 +9,7 @@ use crate::build::build;
 use crate::cells::Rule;
 use crate::classify::classify;
 use crate::contact::{Span, Touched, interferences};
-use crate::error::{BooleanError, BooleanRefusal};
+use crate::error::{BooleanDefect, BooleanError, BooleanRefusal};
 use crate::faceface::{FaceFace, face_face};
 use crate::geom::{Operands, Side};
 use crate::given::{Given, Incidences};
@@ -65,7 +65,49 @@ pub fn boolean(
     op: BooleanOp,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
+    if core::ptr::eq(a, b) {
+        return same_body(a, op, cx);
+    }
     run(a, b, &Rule::of(op), &Incidences::NONE, cx)
+}
+
+/// `a` combined with itself: the closed form, with no stage run (75 §7, BO20). A union or an
+/// intersection of a body with itself is the body (ids kept, `changes` empty), and the
+/// difference is the empty body, every entity of `a` removed. Only the same `&Brep` counts:
+/// a copy is another operand and goes through the pipeline.
+fn same_body(a: &Brep, op: BooleanOp, cx: &Cx<'_>) -> Result<Done<NoItems>, BooleanError> {
+    if a.resolution() != cx.doc.resolution() {
+        return Err(BooleanError::Refused(BooleanRefusal::OtherDocument {
+            operand: Side::A.operand(),
+        }));
+    }
+    let mut draft = a.edit();
+    if op == BooleanOp::Subtract {
+        let faces: Vec<_> = a.faces().map(|f| f.id()).collect();
+        let edges: Vec<_> = a.edges().map(|e| e.id()).collect();
+        let vertices: Vec<_> = a.vertices().map(|v| v.id()).collect();
+        let shells: Vec<_> = a.shells().map(|s| s.id()).collect();
+        let regions: Vec<_> = a.regions().map(|r| r.id()).collect();
+        for f in faces {
+            draft.remove_face(f);
+        }
+        for e in edges {
+            draft.remove_edge(e);
+        }
+        for v in vertices {
+            draft.remove_vertex(v);
+        }
+        for s in shells {
+            draft.remove_shell(s);
+        }
+        for r in regions {
+            draft.remove_region(r);
+        }
+    }
+    let (body, changes) = draft
+        .finish(cx.doc)
+        .map_err(|_| BooleanError::Defect(BooleanDefect::Build))?;
+    Ok(Done::new(body, changes, Report::empty(0)))
 }
 
 /// The selection `rule` over the cells of `a` and `b`, built in `a.edit()` as [`boolean`]
