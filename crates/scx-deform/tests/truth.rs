@@ -6,6 +6,8 @@
 //! helix is refused by name; each domain refusal names the face and edge; and the contract
 //! holds on every result.
 
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+
 use std::f64::consts::PI;
 use std::sync::Arc;
 

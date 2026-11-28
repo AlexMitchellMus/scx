@@ -205,7 +205,8 @@ fn unbend_rules_hold_the_map() {
         holds(&m, &k, over(5.5, 7.5));
     }
     // A line in the half-plane at 2 rad, leaning off the axis.
-    let e = [2.0_f64.cos(), 2.0_f64.sin()];
+    let (sn, cs) = fmath::sin_cos(2.0);
+    let e = [cs, sn];
     let l = line([e[0], e[1], 0.0], [e[0], e[1], 1.0]);
     holds(&m, &l, over(0.0, 3.0));
     // A line parallel to the axis.
@@ -215,7 +216,8 @@ fn unbend_rules_hold_the_map() {
         over(-1.0, 1.0),
     );
     // A circle in the half-plane at -1 rad, off the axis.
-    let e = [(-1.0_f64).cos(), (-1.0_f64).sin()];
+    let (sn, cs) = fmath::sin_cos(-1.0);
+    let e = [cs, sn];
     let k = circle(
         [3.0 * e[0], 3.0 * e[1], 0.0],
         [-e[1], e[0], 0.0],
