@@ -5,9 +5,10 @@
 //! - [`heal`] does each [`Item`] only when every edit it makes is certified within the
 //!   accuracies the body records, so the result is valid by construction and no accuracy
 //!   grows. RP1 builds the short-edge [`Cluster`]: vertices within coincidence joined by
-//!   edges, merged at one point, on lines and planes exactly. RP3 builds the [`Sliver`]: a
-//!   face of two edges within coincidence, collapsed onto one of them, and the sliver a
-//!   cluster leaves, collapsed with it.
+//!   edges, merged at one point, on lines and planes exactly. RP2 re-ends NURBS edges by
+//!   their end control points and cuts their [`EmptyPieces`], certified on the check's gaps.
+//!   RP3 builds the [`Sliver`]: a face of two edges within coincidence, collapsed onto one
+//!   of them, and the sliver a cluster leaves, collapsed with it.
 //! - Items are in order and an [`OnItemFailure`] says what a failing one does (01 §5.2).
 //! - Errors are [`RepairError`] in 01 §5.1's shape; an item's cause is a [`HealCause`].
 
@@ -16,5 +17,5 @@ mod heal;
 mod sliver;
 
 pub use error::{HealCause, RepairCause, RepairDefect, RepairError};
-pub use heal::{Cluster, Item, OnItemFailure, heal, items};
+pub use heal::{Cluster, EmptyPieces, Item, OnItemFailure, heal, items};
 pub use sliver::Sliver;
