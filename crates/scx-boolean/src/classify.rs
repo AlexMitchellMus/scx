@@ -5,7 +5,9 @@
 //! other operand, out of it, or on it (on a face of it, within coincidence). The answer is
 //! one per *component*: the pieces of one operand joined across edges where the operands do
 //! not meet. Where they meet an edge has fins of both operands (a section, a lying piece,
-//! an edge one shares along the other's), so the components stop there.
+//! an edge one shares along the other's), so the components stop there. A collapsed edge
+//! (a pole) joins nothing: it is one point, and a section ending there parts the pieces
+//! that share it.
 //!
 //! - **Coincident pieces first.** A piece of a face stage 4 found coincident with a face of
 //!   the other operand is classified by a point inside it: on that face (or another
@@ -93,6 +95,13 @@ pub(crate) fn classify(
     let mut met = BTreeSet::new();
     let mut set = Joins::new(owner.keys().copied());
     for e in m.draft.edges() {
+        // A collapsed edge (a pole) is one point: faces using it meet there and nowhere
+        // else along it, so it joins nothing. A section ending at the pole (a plane through
+        // a sphere's axis, a box's edge through its pole) leaves a piece on each side using
+        // the pole's edge, and joining them there would make one component of both.
+        if matches!(e.shape(), Some(EdgeShape::Collapsed)) {
+            continue;
+        }
         let mut sides = e.fins().map(|f| side_of(f.face));
         let first = sides.next().flatten();
         let mixed = cuts.contains(&e.id()) || sides.any(|s| s != first);
