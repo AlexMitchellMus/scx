@@ -947,20 +947,6 @@ impl<'a> State<'a> {
             return Err(sliver());
         }
         let rk = keep.reach;
-        match apart(&keep, &gone, reversed, rk, budget, self.stop) {
-            Apart::Within => {}
-            Apart::Beyond(bound) => {
-                return Err(HealCause::NotCoincident {
-                    face: f,
-                    keep: keep.id,
-                    gone: gone.id,
-                    bound,
-                    allowed: Length::from_mm(rk),
-                });
-            }
-            Apart::Short => return Ok(None),
-            Apart::NotFinite => return Err(HealCause::NotFinite { at: f.into() }),
-        }
         let mut pcurves = BTreeMap::new();
         if !across.is_empty() {
             let Curve::Line(line) = keep.curve else {
@@ -988,6 +974,21 @@ impl<'a> State<'a> {
                 }
                 pcurves.insert(face.id(), (pcurve, keep.over));
             }
+        }
+        // The coincidence last: it is the one search; the rest is closed form.
+        match apart(&keep, &gone, reversed, rk, budget, self.stop) {
+            Apart::Within => {}
+            Apart::Beyond(bound) => {
+                return Err(HealCause::NotCoincident {
+                    face: f,
+                    keep: keep.id,
+                    gone: gone.id,
+                    bound,
+                    allowed: Length::from_mm(rk),
+                });
+            }
+            Apart::Short => return Ok(None),
+            Apart::NotFinite => return Err(HealCause::NotFinite { at: f.into() }),
         }
         Ok(Some(Collapse {
             face: f,

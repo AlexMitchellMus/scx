@@ -195,6 +195,21 @@ pub(crate) fn apart(
             None => Apart::NotFinite,
         };
     }
+    // A line kept against a curve: the curve's midpoint off the line's carrier is a floor
+    // under the gap, in closed form. Past the allowance it refuses at once, where the
+    // search would spend its budget proving the same from below.
+    if let Some(line) = keep.line() {
+        if budget.charge(1).is_err() {
+            return Apart::Short;
+        }
+        match off_line(line, gone) {
+            Some(floor) if floor > allowed => {
+                return Bracket::new(floor, f64::INFINITY).map_or(Apart::NotFinite, Apart::Beyond);
+            }
+            Some(_) => {}
+            None => return Apart::NotFinite,
+        }
+    }
     let one_way = |a: &Side<'_>, b: &Side<'_>, budget: &mut Budget| {
         curve_curve_gap(
             a.curve,
@@ -259,6 +274,24 @@ pub(crate) fn lines_apart(
     let at = |s: f64, t: f64| norm(a.point_over(Ivl::from(s)) - b.point_over(Ivl::from(t)));
     let (g0, g1) = (at(ia.min(), b0)?, at(ia.max(), b1)?);
     Bracket::new(0.0, g0.max(g1))
+}
+
+/// A lower bound on the distance from `side`'s curve at its parameter midpoint to the
+/// carrier of `line`, enclosed; `None` when it overflows. No point of the line is nearer,
+/// so it is a floor under the gap both ways.
+fn off_line(line: &Line, side: &Side<'_>) -> Option<f64> {
+    let half = Ivl::from(0.5);
+    let mid = Ivl::from(side.over.min()) * half + Ivl::from(side.over.max()) * half;
+    let w = side.curve.point_over(mid) - line.point_over(Ivl::from(0.0));
+    let d = line.direction().map(Ivl::from);
+    let c = scx_num::vector3d::Vec3::new(
+        w.y * d.z - w.z * d.y,
+        w.z * d.x - w.x * d.z,
+        w.x * d.y - w.y * d.x,
+    );
+    let len = |v: scx_num::vector3d::Vec3<Ivl>| (v.x * v.x + v.y * v.y + v.z * v.z).sqrt();
+    let n = len(c) / len(d);
+    (n.lo.is_finite() && n.hi.is_finite()).then_some(n.lo.max(0.0))
 }
 
 /// The enclosed length of `v`'s upper end; `None` when it overflows.
