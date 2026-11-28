@@ -715,7 +715,11 @@ fn an_edit_then_nothing_is_the_edit() {
         let (body, first) = done(d);
         let (after, next) = done(body.edit());
         assert!(next.is_empty());
-        assert_eq!(first.clone().then(next, &after, |o| o), first, "keep_left {keep_left}");
+        assert_eq!(
+            first.clone().then(next, &after, |o| o),
+            first,
+            "keep_left {keep_left}"
+        );
     }
 }
 

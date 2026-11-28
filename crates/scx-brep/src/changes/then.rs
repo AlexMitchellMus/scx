@@ -31,22 +31,30 @@ impl Changes {
         let mut vertices = compose(self.vertices, next.vertices, &resolve, &operand);
         let t = body.tables();
         let vertex_start = start(&vertices);
-        vertices.split = splits(&vertices, |v| t.vertices.get(v).is_some(), |v| PieceKey {
-            bound: Vec::new(),
-            at: t
-                .vertices
-                .get(v)
-                .map_or_else(Vec::new, |r| vec![r.point.x, r.point.y, r.point.z]),
-            sides: Vec::new(),
-        });
+        vertices.split = splits(
+            &vertices,
+            |v| t.vertices.get(v).is_some(),
+            |v| PieceKey {
+                bound: Vec::new(),
+                at: t
+                    .vertices
+                    .get(v)
+                    .map_or_else(Vec::new, |r| vec![r.point.x, r.point.y, r.point.z]),
+                sides: Vec::new(),
+            },
+        );
         let face = |f: FaceId| face_lineage(&faces, f);
-        edges.split = splits(&edges, |e| t.edges.get(e).is_some(), |e| {
-            edge_key(t, vertex_start, &vertices, &face, e)
-        });
+        edges.split = splits(
+            &edges,
+            |e| t.edges.get(e).is_some(),
+            |e| edge_key(t, vertex_start, &vertices, &face, e),
+        );
         let edge_start = start(&edges);
-        faces.split = splits(&faces, |f| t.faces.get(f).is_some(), |f| {
-            face_key(t, edge_start, &edges, f)
-        });
+        faces.split = splits(
+            &faces,
+            |f| t.faces.get(f).is_some(),
+            |f| face_key(t, edge_start, &edges, f),
+        );
         Self {
             faces,
             edges,
@@ -201,7 +209,12 @@ fn compose<I: Tracked>(
     // A kept survivor's merge: the first body's entities it absorbed, and what the new
     // ones it took in came from.
     let mut survivors: BTreeSet<I> = absorbed.keys().copied().collect();
-    survivors.extend(extra.keys().copied().filter(|&y| !new(y) && at(y) == Some(y)));
+    survivors.extend(
+        extra
+            .keys()
+            .copied()
+            .filter(|&y| !new(y) && at(y) == Some(y)),
+    );
     let merged: Vec<Merge<I>> = survivors
         .into_iter()
         .filter_map(|s| {

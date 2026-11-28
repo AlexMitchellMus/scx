@@ -25,8 +25,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{
-    Brep, Document, EdgeGeom, EdgeShape, EdgeUse, Entity, FaceId, Fin, LoopRecord, Origin, RegionId,
-    ShellId, ShellRecord, UseGeom, UvSide, VertexId, VertexRecord,
+    Brep, Document, EdgeGeom, EdgeShape, EdgeUse, Entity, FaceId, Fin, LoopRecord, Origin,
+    RegionId, ShellId, ShellRecord, UseGeom, UvSide, VertexId, VertexRecord,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Sense;
@@ -238,7 +238,10 @@ impl Labels<'_> {
             (Side::A, c) => {
                 let face = ops.a.face(of).ok_or_else(defect)?;
                 let cell = |fs| self.region(ops.a, face.shell(fs).region().id());
-                let mut s = [cell(scx_brep::FaceSide::Front)?, cell(scx_brep::FaceSide::Back)?];
+                let mut s = [
+                    cell(scx_brep::FaceSide::Front)?,
+                    cell(scx_brep::FaceSide::Back)?,
+                ];
                 match c {
                     Class::In(_) => s = s.map(|m| m.union(t)),
                     Class::Out(_) => {}

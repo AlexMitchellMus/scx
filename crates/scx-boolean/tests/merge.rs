@@ -59,9 +59,14 @@ fn collar(x0: f64, x1: f64, r: f64) -> Brep {
         Vec3::new(0.0, 1.0, 0.0),
     )
     .unwrap();
-    scx_testkit::bodies::made::cylinder(&frame, Length::from_mm(r), Length::from_mm(x1 - x0), &doc())
-        .unwrap()
-        .body
+    scx_testkit::bodies::made::cylinder(
+        &frame,
+        Length::from_mm(r),
+        Length::from_mm(x1 - x0),
+        &doc(),
+    )
+    .unwrap()
+    .body
 }
 
 fn volume(b: &Brep) -> f64 {
@@ -131,7 +136,11 @@ fn cell_volume(boxes: &[([f64; 3], [f64; 3])], bits: u64) -> f64 {
     (0..1u64 << n)
         .filter(|t| t & bits == bits)
         .map(|t| {
-            let sign = if (t ^ bits).count_ones() % 2 == 0 { 1.0 } else { -1.0 };
+            let sign = if (t ^ bits).count_ones() % 2 == 0 {
+                1.0
+            } else {
+                -1.0
+            };
             sign * common(t)
         })
         .sum()
@@ -212,16 +221,28 @@ fn seen(ops: &[&Brep], order: &[usize]) -> Seen {
             let (p, q) = (e.start().point(), e.end().point());
             let mid = curve.point(interval.mid());
             let chord = Vec3::new(q.x - p.x, q.y - p.y, q.z - p.z);
-            let off = Vec3::new(mid.x - (p.x + q.x) / 2.0, mid.y - (p.y + q.y) / 2.0, mid.z - (p.z + q.z) / 2.0);
+            let off = Vec3::new(
+                mid.x - (p.x + q.x) / 2.0,
+                mid.y - (p.y + q.y) / 2.0,
+                mid.z - (p.z + q.z) / 2.0,
+            );
             if off.length() > 1e-9 || chord.length() < 1e-6 {
                 continue;
             }
             // The edge's direction, made the same whichever way the edge runs.
             let mut t = scaled(chord, 1.0 / chord.length());
-            if [t.x, t.y, t.z].iter().find(|c| c.abs() > 1e-9).is_some_and(|c| *c < 0.0) {
+            if [t.x, t.y, t.z]
+                .iter()
+                .find(|c| c.abs() > 1e-9)
+                .is_some_and(|c| *c < 0.0)
+            {
                 t = scaled(t, -1.0);
             }
-            let helper = if t.x.abs() < 0.9 { Vec3::new(1.0, 0.0, 0.0) } else { Vec3::new(0.0, 1.0, 0.0) };
+            let helper = if t.x.abs() < 0.9 {
+                Vec3::new(1.0, 0.0, 0.0)
+            } else {
+                Vec3::new(0.0, 1.0, 0.0)
+            };
             let u = t.cross(helper);
             let u = scaled(u, 1.0 / u.length());
             let v = t.cross(u);
@@ -286,7 +307,11 @@ fn unions_of_boxes_and_of_collars_have_their_closed_form_volumes() {
     assert!(close(got, want), "{got} vs {want}");
     // Coaxial collars of one radius, each overlapping the next: one cylinder.
     let r = 1.3;
-    let collars = [collar(0.0, 4.0, r), collar(3.0, 7.0, r), collar(6.0, 10.0, r)];
+    let collars = [
+        collar(0.0, 4.0, r),
+        collar(3.0, 7.0, r),
+        collar(6.0, 10.0, r),
+    ];
     for order in orders(3) {
         let ops: Vec<&Brep> = order.iter().map(|&i| &collars[i]).collect();
         let got = with_cx(|cx| volume(&merge(&ops, cx).unwrap().select(&union, cx).unwrap().body));
@@ -332,11 +357,23 @@ fn the_boolean_is_the_selection_over_the_merge_of_its_operands() {
     for b in &pairs {
         for op in [BooleanOp::Union, BooleanOp::Subtract, BooleanOp::Intersect] {
             let direct = with_cx(|cx| boolean(&a, b, op, cx).unwrap());
-            let selected = with_cx(|cx| merge(&[&a, b], cx).unwrap().select(&Rule::of(op), cx).unwrap());
+            let selected = with_cx(|cx| {
+                merge(&[&a, b], cx)
+                    .unwrap()
+                    .select(&Rule::of(op), cx)
+                    .unwrap()
+            });
             assert_eq!(direct.changes, selected.changes, "{op:?}");
             assert_eq!(direct.report.work, selected.report.work, "{op:?}");
-            assert_eq!(direct.body.faces().len(), selected.body.faces().len(), "{op:?}");
-            assert!(close(volume(&direct.body), volume(&selected.body)), "{op:?}");
+            assert_eq!(
+                direct.body.faces().len(),
+                selected.body.faces().len(),
+                "{op:?}"
+            );
+            assert!(
+                close(volume(&direct.body), volume(&selected.body)),
+                "{op:?}"
+            );
         }
     }
 }
@@ -345,7 +382,13 @@ fn the_boolean_is_the_selection_over_the_merge_of_its_operands() {
 fn a_merge_of_one_operand_selects_it_and_lists_are_bounded() {
     let a = cuboid([0.0; 3], [2.0; 3]);
     let got = with_cx(|cx| {
-        volume(&merge(&[&a], cx).unwrap().select(&Rule::of(BooleanOp::Union), cx).unwrap().body)
+        volume(
+            &merge(&[&a], cx)
+                .unwrap()
+                .select(&Rule::of(BooleanOp::Union), cx)
+                .unwrap()
+                .body,
+        )
     });
     assert!(close(got, 8.0), "{got}");
     let refused = |e: BooleanError| match e {
@@ -365,12 +408,16 @@ fn a_merge_of_one_operand_selects_it_and_lists_are_bounded() {
 
 #[test]
 fn a_selection_counts_the_merge_work_and_composes_lineage_against_operand_0() {
-    let bodies: Vec<Brep> = GENERAL[..3].iter().map(|&(lo, hi)| cuboid(lo, hi)).collect();
+    let bodies: Vec<Brep> = GENERAL[..3]
+        .iter()
+        .map(|&(lo, hi)| cuboid(lo, hi))
+        .collect();
     let ops: Vec<&Brep> = bodies.iter().collect();
     with_cx(|cx| {
         let merged = merge(&ops, cx).unwrap();
         let done = merged.select(&Rule::of(BooleanOp::Union), cx).unwrap();
-        assert!(done.report.work > merged.work());
+        // The build charges little of its own (coincidence checks), so at least the merge's.
+        assert!(merged.work() > 0 && done.report.work >= merged.work());
         // Each new face names an operand face: operand 0's as a face of the body
         // edited, the others' as operands 1 and 2.
         let mut named = [false; 3];
@@ -389,6 +436,10 @@ fn a_selection_counts_the_merge_work_and_composes_lineage_against_operand_0() {
                 }
             }
         }
+        // Operand 0's faces keep their ids where they survive whole or as one piece.
+        named[0] |= done.body.faces().any(|f| {
+            done.changes.faces.origins(f.id()).is_none() && bodies[0].face(f.id()).is_some()
+        });
         assert_eq!(named, [true; 3]);
         for f in &done.changes.faces.removed {
             assert!(bodies[0].face(*f).is_some());

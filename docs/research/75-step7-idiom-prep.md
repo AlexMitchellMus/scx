@@ -3823,6 +3823,166 @@ refusal by place. Every result also passes `scx_check::contract`.
 `boolean` steps; the intermediates' faces are what the later steps read (the cost BB1 will
 measure against BO12's merge). Four blocks: three steps, summed work equal to the hand sum.
 
+### 13.44 BO12 as built (11-28)
+
+`scx_boolean::merge(operands, cx) -> Merged`, `Merged::select(rule, cx)`, `Merged::cells(cx)`
+in `scx-boolean/src/merge.rs`; `Changes::then` in `scx-brep/src/changes/then.rs`. `boolean`
+(through `combine`) is `merge(&[a, b])` then the selection `Rule::of(op)`.
+
+**Shape.**
+- **Cells by a fold.** `merge` folds the operands a tool at a time. The merge of operands
+  `0..k` is a *walls body*: the selection `WALLS` (every cell in some operand solid, every
+  face between two solid cells of different membership kept, `Faces::Walls`), so each cell
+  is its own region and each region carries its cell's `Membership`. Stages 1 to 6 of that
+  body against operand `k` cut every cell in two. A piece of the walls body lies between its
+  two regions' cells, with bit `k` added on both sides (the piece is in `k`), neither (out)
+  or the side `k`'s material faces (`On`); a piece of `k` lies in one region of the walls
+  body, bit `k` added on its material side (`cells::Labels::sides`). The pick is the one of
+  two operands generalised: sides of different solidity are a boundary (material on the
+  solid side), sides of equal solidity stay only if the rule's `Faces` asks
+  (`cells::pick`). For two plain operands this is exactly the old pick (checked case by case:
+  `In`, `Out`, `On{same}`, `On{opposite}` for each side), so `boolean` is unchanged.
+- **Lazy.** The last operand's stages 1 to 6 are kept unbuilt in `Merged` (`Meet`: the
+  imprint, the classes and the touches). Each `select` builds from a copy of them;
+  `boolean` hands the merge over (`into_select`) and copies nothing. `Merged::cells` is the
+  walls selection with each region's membership.
+- **Work.** One budget covers the merge (all its steps). A selection opens a fresh budget,
+  charges the merge's work first, then its own build: its report counts both. For two
+  operands the charges are the ones `boolean` made before, in the same order, so the work
+  units are identical (measured below).
+- **Lineage over every operand.** Each fold step's `Changes` are composed with the fold's so
+  far by `Changes::then` (scx-brep): what one step makes and the next removes is in neither;
+  a later origin naming an earlier step's new entity stands for that entity's origins, and
+  one naming a merge survivor for it and what it took in; the step's operand 1 is renumbered
+  to the fold's operand `k`; splits are re-derived from the composed origins and ordered by
+  the same piece keys as within one edit. A selection's changes are against operand 0,
+  operand `k`'s entities named as operand `k`.
+- **Refusals.** `NoOperands` (empty list) and `TooManyOperands { count }` (over 64, the bits a
+  `Membership` holds). `OtherDocument` names the operand by its place, before any step. An
+  error while operand `k` is merged names operand `k` for the tool's entities and operand 0
+  for the fold body's (`BooleanError::at_step`).
+- **One operand.** `merge(&[a])` merges `a` against an empty body, so `select` and `cells`
+  work uniformly (its union is `a`).
+
+**Geometry alone (the proof).** (1) A cell's membership is the set of operands whose material
+holds its points: each step decides bit `k` of a piece from the piece's class against `k`
+(in, out, on), and of a region from where its pieces lie, never from `k`'s place in the list,
+and the bits from earlier steps are carried by region, which is a set of points. So the
+memberships of the final cells are a function of the point sets, and any order of the operands
+gives the same cells with the same memberships once the bits are renumbered. (2) The radial
+order of the faces about an edge is the cyclic order of their fins' angles about the edge's
+tangent (`pinch`), which is a property of the faces' geometry at the edge; which fin the sort
+starts from, and so which operand contributed it, rotates the cycle and does not reorder it.
+(3) The ids differ by order (the fold names entities in the order it makes them), so the
+claim is up to ids. The test `four_boxes_make_the_same_cells_and_radial_orders_in_every_order`
+checks both: across all 24 orders of four boxes it compares the multiset of cell memberships
+(renumbered to the input boxes) and, for every straight edge with three or more fins, the
+cyclic ring of cells met on a small circle round the edge's midpoint (taken by point
+classification, independent of the build's own radial sort). The build also checks it
+internally: `region_cells` refuses (`Defect(Build)`) when two faces bounding one region
+disagree on its membership, which is what a wrong radial order would produce.
+
+**Tests.**
+- `tests/merge.rs` (8, all new):
+  - three boxes in general position, in all 6 orders: each of the 7 cells, selected alone
+    (`Rule` solid on that membership), has its closed-form volume;
+  - boxes sharing planes (coincident faces between operands): the same;
+  - four boxes in all 24 orders: every nonempty cell present, the same count of regions per
+    membership (renumbered to the input) and the same cyclic ring of cells about every edge of three or more fins (the proof
+    above);
+  - the union of four boxes in general position (volume by inclusion-exclusion over the 15
+    intersections) and of coaxial collars (pi r^2 10), in every order;
+  - two blocks with a collar between them, overlapping (2) and as a ring, in all 24 orders
+    of the four operands (432 + pi r^2 8);
+  - `boolean` equals `merge(&[a, b])` then `select(&Rule::of(op))` for three tool shapes and
+    the three operations: equal changes, work, faces and volume;
+  - one operand: its union is it (volume 8); an empty list is `NoOperands` and 65
+    operands `TooManyOperands { count: 65 }`;
+  - a selection's work is at least the merge's, and its changes name operand 0's faces by
+    their own ids and operands 1 and 2's as those operands.
+- `scx-brep/src/changes/tests.rs` (2 new, for `Changes::then`): an edit then an empty edit is
+  the edit; what one edit makes and the next removes is in neither, the next's new face
+  derived from it names the first body's face, and that face's split is re-derived.
+- No test removed. The existing `boolean` suites (algebra, given, horn, mass_memo, recipes,
+  section, the unit tests) pass unchanged.
+
+**Measured (throwaway counters, not committed).** Two operands: every Boolean of the
+scx-boolean suites before (main at the branch point) and after, by `Report.work`: algebra
+2681 Booleans, 1 918 233 units both; recipes 258, 80 390 both; mass_memo 221, 53 599 both;
+given, horn and section equal; the unit tests common to both equal per test. No two-operand
+Boolean got slower in work units. The difftest slice is unchanged (below).
+
+n operands, `boolean_all`'s fold against `merge` then `select`, same volumes and faces in
+every case:
+
+| Case | fold | merge + select |
+|---|---|---|
+| chain of 2 blocks, union | 622 | 622 |
+| chain of 3 | 1 244 | 8 086 |
+| chain of 5 | 2 488 | 34 654 |
+| chain of 8 | 4 354 | 103 606 |
+| three cubes, union / subtract / intersect | 260 / 274 / 242 | 8 513 each |
+| plate less two bores | 75 | 17 622 |
+| three disjoint cylinders | 6 | 6 |
+| 3 x 3 grid of blocks, union | 4 857 | 161 776 |
+| plate less four bores | 146 | 89 118 |
+
+The stages are cheap per step (a step of 16 against 6 faces: interfere 244, face-face 720,
+imprint 66, classify 22). About 95% of the merge's work is the walls build signing every
+shell of every intermediate: `cells::shells` hands `pinch::nest` no known signs, so each
+shell's sign is a volume integral (`scx_mass::volume_sign`), 1.6k to 1.9k units a shell. The
+fold's intermediates are manifold and never take that path.
+
+**Choices, for and against.**
+- A fold a tool at a time, not every operand imprinted on every other at once. For: stages 1
+  to 6 are reused as they are (two bodies), the walls body is an ordinary `Brep` with regions,
+  and two operands are the old `boolean` exactly. Against: n - 1 builds of intermediate
+  bodies, each signing its shells (the cost above); an all-pairs imprint would build once but
+  needs a stage 5 over many bodies, which does not exist.
+- `Merged` lazy (last stages unbuilt) rather than eager `body`, `changes` and `cells` fields
+  as 75 §6 sketched. For: `boolean` builds once, not a walls body and then a selection, so
+  its work is unchanged; several selections share one merge. Against: `Merged` borrows the
+  operands, and the cells body costs a build when asked (`Merged::cells`).
+- `select(&Rule)` rather than a `keep` closure over memberships. For: `Rule` already says both
+  which cells are solid and which faces between cells stay (BO25's `Faces`), so one type
+  serves `boolean`, the walls body and the non-regularised selections. Against: the n-ary
+  intersection needs a closure (`m == all bits`); `Rule::of(Intersect)` is two-operand only.
+- Errors at a step name operand `k` for the tool's entities and operand 0 for the fold
+  body's, rather than a new error naming the step. For: the caller's own numbering. Against:
+  an entity of the walls body is named as operand 0 even when an earlier tool made it.
+- A coincidence onto an entity the first edit made is dropped in `Changes::then`. For: it
+  names nothing of the first body, which is what the composed changes are against. Against:
+  a caller loses that a later operand lay on an earlier one's face; the coincidence of the
+  earlier operand with the body is still kept.
+- One operand merges against an empty body. For: `select` and `cells` need no special case.
+  Against: one stage run against nothing (cheap: three disjoint cylinders, which meet
+  nothing either, cost 6 units).
+- `boolean_all` stays the fold, not a selection over `merge` (75 §7 said both become
+  selections). For: the fold is 5 to 600 times less work on every case measured and its
+  bodies are the same. Against: its changes are the last step's only; its documentation now
+  points to `merge` + `select` for lineage over every operand. BB1 measures the two again
+  once the follow-up below lands.
+
+**Deviations from 75.** `Merged` has no public `body`, `changes` or `cells` fields (lazy,
+above); `select` takes a `Rule`; `Merged::cells` returns `Cells { done, regions }`, the walls
+body with each region's membership; `boolean_all` not routed through the merge.
+
+**Open.**
+- Shell signs in the walls build: the fold knows them (a cell cut by operand `k` gives shells
+  whose side is known from the cell's) and the mirrored pairs, so `pinch::nest` could be given
+  them and skip the volume integrals. Expected to remove most of the merge's work; then BB1
+  decides between the fold and the merge for `boolean_all`.
+- Void shells nested in a cell on points (BO25's nesting) are untested beyond the collar ring.
+- A helper for the n-ary intersection rule (`Rule::all(n)` or similar), so callers do not
+  write the closure.
+- Sheet and lamina operands (not solids) are not merge inputs yet; the merge's operands are
+  solids, laminas appear only as selected faces.
+
+**Proposed 04 row.** | 11-28 | `merge` is a fold a tool at a time over walls bodies, lazy
+until a selection; `boolean` is its two-operand selection with unchanged work; `boolean_all`
+stays a balanced fold until the walls build stops signing shells by volume | (coordinator) |
+75 §13.44: the fold is 5-600 times cheaper today; the merge gives lineage over every operand |
+
 ### 13.45 MK12b as built (11-28)
 
 `scx_make::{blend_edges, fillet_sheets, fillet_crossing, Fillet, SectionBlendDefinition, point_frames, open_section_turns, section_frames, section_frames_outward}` and their types live in `crates/scx-make/src/sheet_blend/` (one module tree; `blend.rs` from MK12 is unchanged). scx-make gains the `scx-boolean` dependency, which layers.txt allows. It reuses MK12's `section_blend`, MK10c's `span_bound`, BO13b's `imprint_curves` and MK15's `face`. Nothing on an existing path changed.

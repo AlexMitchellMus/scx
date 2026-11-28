@@ -137,8 +137,9 @@ pub fn merge<'a>(operands: &[&'a Brep], cx: &mut Cx<'_>) -> Result<Merged<'a>, B
     let (&first, rest) = operands
         .split_first()
         .ok_or(BooleanError::Refused(BooleanRefusal::NoOperands))?;
-    let bit = Membership::of(count.max(2) - 1)
-        .ok_or(BooleanError::Refused(BooleanRefusal::TooManyOperands { count }))?;
+    let bit = Membership::of(count.max(2) - 1).ok_or(BooleanError::Refused(
+        BooleanRefusal::TooManyOperands { count },
+    ))?;
     for (i, body) in operands.iter().enumerate() {
         same_document(body, number(i), cx)?;
     }
@@ -308,7 +309,13 @@ impl Fold<'_> {
             &mut budget,
             cx.stop,
         )
-        .map_err(|e| if self.count > 2 { e.at_step(self.last) } else { e })?;
+        .map_err(|e| {
+            if self.count > 2 {
+                e.at_step(self.last)
+            } else {
+                e
+            }
+        })?;
         let changes = compose(self.changes.clone(), built.changes, &built.body, self.last);
         Ok((
             Done::new(built.body, changes, Report::empty(budget.used())),
