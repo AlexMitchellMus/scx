@@ -10,7 +10,7 @@ use crate::cells::{Labels, Rule};
 use crate::classify::{Classes, classify};
 use crate::contact::{Span, Touched, interferences};
 use crate::error::{BooleanError, BooleanRefusal};
-use crate::faceface::{FaceFace, Touch, face_face};
+use crate::faceface::{FaceFace, face_face};
 use crate::geom::{Operands, Side};
 use crate::given::{Given, Incidences};
 use crate::imprint::{Imprint, imprint};
@@ -53,8 +53,9 @@ pub enum NoItems {}
 /// - [`BooleanUnsupported::Pcurve`] where a face's new loops need a pcurve with no exact
 ///   form (a fitted one).
 /// - [`BooleanUnsupported::NonManifold`] where two kept faces leave an edge in one
-///   direction (tangent along it), where a touch inside a face falls on a piece's
-///   boundary, or where an operand is non-manifold at a place a query reads.
+///   direction with tied bends, where a tangent line or circle ends inside a kept face,
+///   where a touch inside a face falls on a piece's boundary, or where an operand is
+///   non-manifold at a place a query reads.
 /// - [`BooleanUnsupported::Nesting`] where the result's connected sets of faces nest in a
 ///   way other than cavities of one set.
 /// - [`BooleanError::Exhausted`] when `cx`'s budget runs out, [`BooleanError::Cancelled`]
@@ -114,12 +115,17 @@ pub(crate) fn staged(
     }
     let mut budget = cx.budget();
     let ops = Operands { a, b };
-    let (met, found, ff) = meet(ops, facts, *cx.doc, &mut budget, cx.stop)?;
+    let (met, found) = meet(ops, facts, *cx.doc, &mut budget, cx.stop)?;
+    let Meet {
+        imprinted,
+        classes,
+        ff,
+    } = met;
     let built = build(
         ops,
-        met.imprinted,
-        &met.touches,
-        &met.classes,
+        imprinted,
+        &ff,
+        &classes,
         rule,
         Labels::PLAIN,
         false,
@@ -154,7 +160,8 @@ pub(crate) fn same_document(
 pub(crate) struct Meet {
     pub(crate) imprinted: Imprint,
     pub(crate) classes: Classes,
-    pub(crate) touches: Vec<Touch>,
+    /// What stage 4 found, which the build reads again (touches, tangent contacts).
+    pub(crate) ff: FaceFace,
 }
 
 /// Stages 1 to 6 over `ops`, with what stages 1 to 4 found.
@@ -164,7 +171,7 @@ pub(crate) fn meet(
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(Meet, Interference, FaceFace), BooleanError> {
+) -> Result<(Meet, Interference), BooleanError> {
     let given = Given::of(ops, facts)?;
     let found = interfere_given(ops, &given, budget, stop)?;
     given.judge_edges(ops, &found, budget, stop)?;
@@ -175,9 +182,9 @@ pub(crate) fn meet(
     let met = Meet {
         imprinted,
         classes,
-        touches: ff.touches.clone(),
+        ff,
     };
-    Ok((met, found, ff))
+    Ok((met, found))
 }
 
 /// Where the operands meet: stages 1 to 3, with what they read of the faces.

@@ -165,7 +165,7 @@ pub fn merge<'a>(operands: &[&'a Brep], cx: &mut Cx<'_>) -> Result<Merged<'a>, B
             tool: Membership::of(i + 1).ok_or_else(build_defect)?,
         };
         let at = |e: BooleanError| e.at_step(k);
-        let (met, _, _) = meet(ops, &Incidences::NONE, doc, &mut budget, cx.stop).map_err(at)?;
+        let (met, _) = meet(ops, &Incidences::NONE, doc, &mut budget, cx.stop).map_err(at)?;
         let Built {
             body,
             changes,
@@ -173,7 +173,7 @@ pub fn merge<'a>(operands: &[&'a Brep], cx: &mut Cx<'_>) -> Result<Merged<'a>, B
         } = build(
             ops,
             met.imprinted,
-            &met.touches,
+            &met.ff,
             &met.classes,
             &WALLS,
             labels,
@@ -192,7 +192,7 @@ pub fn merge<'a>(operands: &[&'a Brep], cx: &mut Cx<'_>) -> Result<Merged<'a>, B
         a: left.get(),
         b: tool.get(),
     };
-    let (met, _, _) = meet(ops, &Incidences::NONE, doc, &mut budget, cx.stop)
+    let (met, _) = meet(ops, &Incidences::NONE, doc, &mut budget, cx.stop)
         .map_err(|e| if count > 2 { e.at_step(last) } else { e })?;
     Ok(Merged {
         meet: met,
@@ -300,7 +300,7 @@ impl Fold<'_> {
         let built = build(
             ops,
             meet.imprinted,
-            &meet.touches,
+            &meet.ff,
             &meet.classes,
             rule,
             labels,
