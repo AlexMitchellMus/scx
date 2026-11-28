@@ -3333,3 +3333,88 @@ stay. The step-7 audit of what assumed minor < major follows.
   `scx-tess` curved gains a horn torus in `primitives` (closed, chord, crack and volume checks
   at three chords, two frames); `scx-boolean` horn.rs (four tests). The recipe `torus-horn`
   is `Built` with its closed-form truth; the difftest adapter drops its `HornTorus` arm.
+
+### 13.36 DF1 as built (11-28)
+
+`scx_deform::deform(&Brep, &VolumeMap, &mut Cx) -> Result<Done<NoItems>, DeformError>` on VM1's maps (§13.31), with the curve images VM1 left out. Topology, ids, senses and fins are kept; nothing is stitched. The public API:
+- `scx_deform::{deform, NoItems, DeformError, DeformRefusal, DeformUnsupported, DeformDefect}`.
+  - `DeformError::{Refused, Unsupported, Exhausted { limit }, Cancelled, Defect}`, with `kind()` and `name()`.
+  - `DeformRefusal::{MeetsAxis, OnCut, OutsideDomain} { face, edge: Option<EdgeId> }`.
+  - `DeformUnsupported::{Surface { face }, Curve { face, edge }, Wire { edge }, Loopless { face }, Pcurve { face, cause }}`.
+  - `DeformDefect::{Pcurve, Overflow { entity }, Finish}`.
+- In `scx_surface`:
+  - `VolumeMap::curve_image(&Curve, Extent1d) -> CurveImage`, with `CurveImage::{Exact { curve, interval, param: Reparam }, NotExact(NotExact)}`;
+  - `Reparam` (`t' = scale t + shift`, `scale > 0`, `SAME`, `apply`, `extent`);
+  - `VolumeMap::stretch(&Extent3d) -> Option<f64>`, a bound on the Jacobian's largest singular value over a box.
+
+The curve rules, in the map's frame. Each is a test on kind and placing within `ALIGNED`, never a sample:
+- Bend:
+  - a line in a plane `v = v0` turns rigidly (same parameter);
+  - a line along `y` becomes the circle about the axis at radius `u`, with parameter `|t_v| / d` and the sense of `t_v`;
+  - a circle in a plane `v = v0` turns rigidly.
+  - Both ends are checked against `|v| <= pi d` (`OutsideDomain`) and `u > 0` (`MeetsAxis`).
+- Unbend:
+  - a line coplanar with the axis is laid flat;
+  - a circle in a plane holding the axis turns rigidly;
+  - a coaxial circle in a square plane becomes the line `(r, d phi, w)`, with the same parameter.
+  - Ends at the cut give `OnCut`. A line meeting the axis gives `MeetsAxis`.
+- Twist:
+  - a line on the axis is itself;
+  - a line in a square plane turns;
+  - a circle square to the axis turns.
+  - Any other line, a ruling off the axis included, is a helix: `NoRule`.
+- A chain composes the steps' curves, intervals and parameters.
+
+Decisions.
+- **Curve images live in `scx-surface` beside `image`, not in `scx-deform`.**
+  - For: they are geometry of the map (01 §1.1). VM2 and PK4 extend the same table, and the deform crate holds only the body operation (§5.5).
+  - Against: this adds public API to `scx-surface` before VM2's design. VM2 may want a fit fallback in the same return type, but `NotExact` leaves room for it.
+- **The domain is checked on the boundary edges, not on the face's interior.**
+  - The bend's domain (`u > 0`, `|v| <= pi d`) is convex in the coordinates its rules read. Each surface rule that reaches the axis refuses by itself (the bent cylinder needs `u_c > rho`). A loop winding round the unbend's axis crosses its cut.
+  - For: no sampling, one test per edge end.
+  - Against: the argument is per rule, so a new surface rule must keep it (noted in the module docs).
+- **`near` is the middle of the first curved edge of the face's outer loop.**
+  - For: it is fixed by the face alone and lies on it.
+  - Against: a face with no curved edge has no point. Under a bend or unbend that gives `Unsupported(Loopless)`; the twist reads no point.
+- **Pcurves are kept only where the face's uv is `Same` and every edge keeps its parameter**, because then `S'(p(t)) = M(C(t)) = C'(t)`. Otherwise `Draft::write_pcurves` writes them again from the new edges, and an `Unsupported` writer cause becomes `Unsupported(Pcurve)`.
+  - For: correct by construction.
+  - Against: a bent block's four moved faces are written again (about a third of its time, below).
+- **Accuracy grows by `stretch` over the entity's box, by `Draft::transform`'s rule.** A certificate becomes `Unproven` and a bound under the resolution stays `None`. A chain's stretch carries its enclosure in the steps' own coordinates while they share a frame.
+  - Without that, a world box turned back into a skew frame reached the unbend's axis, and bend-then-unbend as a chain was refused `MeetsAxis`. That was found by the identity test.
+  - Against: steps in different frames still pass through a world box, so they can over-refuse near the axis (open question 2).
+- **Budget:** one unit per face, edge and vertex, and one per use whose pcurve is written again. The stop flag is polled per face.
+- **Refusals name the first face, in id order, whose loop meets the edge.** Wire edges with no rule are `Unsupported(Wire)`.
+
+Truths (`scx-deform/tests/truth.rs`, 9 tests, all with `scx_check::contract` on the result and in a frame off every world axis):
+- A block at `u in [8, 12]`, `v in [-6, 6]`, `w in [0, 3]` bent at `d = 10` is the annular sector: volume 144 and area 192 through `scx-mass` to `1e-9`, and every vertex equals `map`.
+- A sector past half a turn (5 rad) has volume 40.
+- A rod of radius 1 at `u = 10`, bent at `d = 8`, is the torus sector: `10 pi * 1.25` and `2 pi * 10 * 1.25 + 2 pi` (Pappus).
+- Bend then unbend is the identity for the block and the rod, as two calls and as a chain. Vertices agree to `1e-12`, and volume and area are equal.
+- A coaxial cylinder twisted: its wall's image is itself (`Exact`, `Moved`). The body is refused `Unsupported(Curve)` at its seam, a helix, named by a face that uses it.
+- Refusals: through the axis (`MeetsAxis`), past `pi d` (`OutsideDomain`), and across the unbend's cut (`OnCut`). Each names a face of the body and an edge of that face.
+- A budget of 5 gives `Exhausted { limit: 5 }`. A set stop gives `Cancelled`.
+
+The curve-rule tests (`volume_map/curve/tests.rs`, 7) check, for every rule, that `curve'(param(t)) = map(curve(t))` at 9 points to `1e-12` relative, plus the refusals, chains and the stretch bound against `push` on a grid.
+
+Work, throwaway counters and a release timer on the main box (median of 2,000):
+
+| case | faces / edges / vertices | surface rules | curve rules | pcurve rewrites | time |
+|---|---|---|---|---|---|
+| block, bend | 6 / 12 / 8 | 6 | 12 | 4 | 38 us |
+| block, bend then unbend chain | 6 / 12 / 8 | 12 | 24 | 4 | 26 us |
+| bent block, unbend | 6 / 12 / 8 | 6 | 12 | 4 | 22 us |
+| rod, bend | 3 / 3 / 2 | 3 | 3 | 1 | 15 us |
+| rod, chain | 3 / 3 / 2 | 6 | 6 | 1 | 13 us |
+
+That is one surface rule per face and one curve rule per edge, for each step of a chain; there are no samples. The first row includes warm-up. For scale, the contract check on the bent block takes about 0.94 ms. The pin has no body deform to compare against; its 6x6 exactness grid per face (§2) is replaced by one predicate per face.
+
+Deviations from §5.5:
+- Faces and edges with no exact image are typed `Unsupported`, not the procedural in-volume kind (PK4, DF2).
+- The refusals add `OnCut` and `OutsideDomain` to `MeetsAxis`.
+- "A coaxial cylinder twisted is itself" holds for the surface. A body with a seam ruling is refused, because the ruling's image is a helix and there is no curve kind for it.
+- The crate depends on `scx-num` as well as brep and surface (the base layer).
+
+Open questions:
+1. A helix curve kind, or VM2's certified fit (FT3's `fit_within` is now on main), for twisted rulings. Without one, no testkit body survives a twist.
+2. Chains whose steps have different frames get a looser stretch box, and can be refused `MeetsAxis` near the axis when the body is valid. Should the stretch bound move to a per-edge closed form?
+3. A face with no curved edge (a whole sphere or torus) under a bend has no `near`. The face's surface could supply one.
