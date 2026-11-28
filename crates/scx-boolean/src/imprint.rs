@@ -71,7 +71,7 @@ const CHORD: f64 = 1.0 / 64.0;
 const SAMPLES: usize = 16;
 
 /// What the imprint built: the draft, and where each operand face went.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Imprint {
     /// `a.edit()`, cut, with `b`'s faces copied in.
     pub(crate) draft: Draft,

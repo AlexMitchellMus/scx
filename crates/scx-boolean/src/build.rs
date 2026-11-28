@@ -43,7 +43,7 @@ use scx_nurbs::Approach;
 use scx_ssi::analytic::{self, Intersection};
 use scx_surface::Closed;
 
-use crate::cells::{self, Rule, pick};
+use crate::cells::{self, Labels, Membership, Rule, pick};
 use crate::classify::{Classes, Joins, material_back};
 use crate::error::{BooleanDefect, BooleanError};
 use crate::faceface::Touch;
@@ -67,6 +67,8 @@ struct Kept {
     of: FaceId,
     back: bool,
     both: Option<bool>,
+    /// The cells on its (front, back) sides.
+    cells: [Membership; 2],
 }
 
 impl Kept {
@@ -79,7 +81,16 @@ impl Kept {
     }
 }
 
-/// Selects, merges and finishes `m`'s draft for `rule`.
+/// A built result, with the cell each region is when asked for.
+pub(crate) struct Built {
+    pub(crate) body: Brep,
+    pub(crate) changes: Changes,
+    pub(crate) cells: Option<BTreeMap<RegionId, Membership>>,
+}
+
+/// Selects, merges and finishes `m`'s draft for `rule`, `a`'s regions the cells `labels`
+/// says; with the cell of each of the result's regions where `cells` (a selection whose
+/// regions are each one cell: the merge's walls).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build(
     ops: Operands<'_>,
@@ -87,23 +98,29 @@ pub(crate) fn build(
     touches: &[Touch],
     cls: &Classes,
     rule: &Rule<'_>,
+    labels: Labels<'_>,
+    cells: bool,
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(Brep, Changes), BooleanError> {
+) -> Result<Built, BooleanError> {
     let mut kept: BTreeMap<FaceId, Kept> = BTreeMap::new();
     for (&f, &(side, of)) in &cls.owner {
         let c = cls.class.get(&f).copied().ok_or_else(defect)?;
-        match pick(rule, side, c) {
-            Some(p) => {
-                let back = material_back(ops.of(side), of)? != p.flip;
+        let back = material_back(ops.of(side), of)?;
+        let picked = labels
+            .sides(ops, side, of, c, back)?
+            .and_then(|sides| Some((sides, pick(rule, sides, back)?)));
+        match picked {
+            Some((sides, p)) => {
                 kept.insert(
                     f,
                     Kept {
                         side,
                         of,
-                        back,
+                        back: p.back,
                         both: p.both,
+                        cells: sides,
                     },
                 );
             }
@@ -148,7 +165,31 @@ pub(crate) fn build(
     if body.bounding_box().is_none() && body.faces().next().is_some() {
         return Err(defect());
     }
-    Ok((body, changes))
+    let cells = cells.then(|| region_cells(&body, &kept)).transpose()?;
+    Ok(Built {
+        body,
+        changes,
+        cells,
+    })
+}
+
+/// The cell of each of `body`'s regions, read from the kept faces bounding it: every face
+/// of a region must say one cell, and the outside none.
+fn region_cells(
+    body: &Brep,
+    kept: &BTreeMap<FaceId, Kept>,
+) -> Result<BTreeMap<RegionId, Membership>, BooleanError> {
+    let mut cells = BTreeMap::from([(body.outside().id(), Membership::NONE)]);
+    for face in body.faces() {
+        let k = kept.get(&face.id()).ok_or_else(defect)?;
+        for (fs, m) in [FaceSide::Front, FaceSide::Back].into_iter().zip(k.cells) {
+            let r = face.shell(fs).region().id();
+            if *cells.entry(r).or_insert(m) != m {
+                return Err(defect());
+            }
+        }
+    }
+    Ok(cells)
 }
 
 const fn defect() -> BooleanError {

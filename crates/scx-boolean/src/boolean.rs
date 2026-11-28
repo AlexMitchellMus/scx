@@ -2,18 +2,18 @@
 //! [`boolean`]: the operation's signature, and the stages built so far.
 
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, FaceId};
+use scx_brep::{Brep, Document, FaceId, Operand};
 use scx_num::budget::{Budget, Stop};
 
 use crate::build::build;
-use crate::cells::Rule;
-use crate::classify::classify;
+use crate::cells::{Labels, Rule};
+use crate::classify::{Classes, classify};
 use crate::contact::{Span, Touched, interferences};
 use crate::error::{BooleanError, BooleanRefusal};
-use crate::faceface::{FaceFace, face_face};
+use crate::faceface::{FaceFace, Touch, face_face};
 use crate::geom::{Operands, Side};
 use crate::given::{Given, Incidences};
-use crate::imprint::imprint;
+use crate::imprint::{Imprint, imprint};
 use crate::pairs::face_pairs;
 use crate::points::{Point, merge};
 
@@ -65,7 +65,7 @@ pub fn boolean(
     op: BooleanOp,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
-    run(a, b, &Rule::of(op), &Incidences::NONE, cx)
+    combine(a, b, &Rule::of(op), cx)
 }
 
 /// The selection `rule` over the cells of `a` and `b`, built in `a.edit()` as [`boolean`]
@@ -73,6 +73,9 @@ pub fn boolean(
 /// and the walls, laminas and sheets its [`Faces`](crate::Faces) keep (BO25). A result may
 /// so hold faces with solid on both sides (each cell its own region) or void on both (a
 /// lamina, or a sheet with free edges). [`Rule::of`] is the regularised Boolean.
+///
+/// It is the selection of `rule` over the [`merge`] of `[a, b]` (BO12), and does the same
+/// work.
 ///
 /// # Errors
 ///
@@ -83,7 +86,7 @@ pub fn combine(
     rule: &Rule<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
-    run(a, b, rule, &Incidences::NONE, cx)
+    crate::merge::merge(&[a, b], cx)?.into_select(rule, cx)
 }
 
 /// [`combine`] with `facts` stated ([`crate::boolean_given`]): no facts is [`combine`].
@@ -106,37 +109,75 @@ pub(crate) fn staged(
     facts: &Incidences,
     cx: &mut Cx<'_>,
 ) -> Result<(Done<NoItems>, (Interference, FaceFace)), BooleanError> {
-    let res = cx.doc.resolution();
     for (side, body) in Side::BOTH.into_iter().zip([a, b]) {
-        if body.resolution() != res {
-            return Err(BooleanError::Refused(BooleanRefusal::OtherDocument {
-                operand: side.operand(),
-            }));
-        }
+        same_document(body, side.operand(), cx)?;
     }
     let mut budget = cx.budget();
     let ops = Operands { a, b };
-    let given = Given::of(ops, facts)?;
-    let found = interfere_given(ops, &given, &mut budget, cx.stop)?;
-    given.judge_edges(ops, &found, &mut budget, cx.stop)?;
-    let ff = face_face(ops, &found, &mut budget, cx.stop)?;
-    given.judge_faces(&ff)?;
-    let imprinted = imprint(ops, &found, &ff, *cx.doc, &mut budget, cx.stop)?;
-    let classes = classify(ops, &ff, &imprinted, &mut budget, cx.stop)?;
-    let (body, changes) = build(
+    let (met, found, ff) = meet(ops, facts, *cx.doc, &mut budget, cx.stop)?;
+    let built = build(
         ops,
-        imprinted,
-        &ff.touches,
-        &classes,
+        met.imprinted,
+        &met.touches,
+        &met.classes,
         rule,
+        Labels::PLAIN,
+        false,
         *cx.doc,
         &mut budget,
         cx.stop,
     )?;
     Ok((
-        Done::new(body, changes, Report::empty(budget.used())),
+        Done::new(built.body, built.changes, Report::empty(budget.used())),
         (found, ff),
     ))
+}
+
+/// Refuses an operand finished under another resolution than `cx.doc`'s.
+pub(crate) fn same_document(
+    body: &Brep,
+    operand: Operand,
+    cx: &Cx<'_>,
+) -> Result<(), BooleanError> {
+    if body.resolution() == cx.doc.resolution() {
+        Ok(())
+    } else {
+        Err(BooleanError::Refused(BooleanRefusal::OtherDocument {
+            operand,
+        }))
+    }
+}
+
+/// What a selection is built from: stages 1 to 6 over two operands, the left one imprinted
+/// with the right's faces and every piece classified.
+#[derive(Debug, Clone)]
+pub(crate) struct Meet {
+    pub(crate) imprinted: Imprint,
+    pub(crate) classes: Classes,
+    pub(crate) touches: Vec<Touch>,
+}
+
+/// Stages 1 to 6 over `ops`, with what stages 1 to 4 found.
+pub(crate) fn meet(
+    ops: Operands<'_>,
+    facts: &Incidences,
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Meet, Interference, FaceFace), BooleanError> {
+    let given = Given::of(ops, facts)?;
+    let found = interfere_given(ops, &given, budget, stop)?;
+    given.judge_edges(ops, &found, budget, stop)?;
+    let ff = face_face(ops, &found, budget, stop)?;
+    given.judge_faces(&ff)?;
+    let imprinted = imprint(ops, &found, &ff, doc, budget, stop)?;
+    let classes = classify(ops, &ff, &imprinted, budget, stop)?;
+    let met = Meet {
+        imprinted,
+        classes,
+        touches: ff.touches.clone(),
+    };
+    Ok((met, found, ff))
 }
 
 /// Where the operands meet: stages 1 to 3, with what they read of the faces.
