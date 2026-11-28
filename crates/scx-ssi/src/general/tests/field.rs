@@ -27,7 +27,7 @@ use scx_surface::{Closed, Cone, Cylinder, Plane, Sphere, Surface, Torus};
 use scx_testkit::rat::Rat;
 use scx_testkit::ssi_truth::{
     Surf, Truth, cylinders_parallel, cylinders_perpendicular, sphere_sphere, tiny_loop,
-    torus_plane_parallel,
+    torus_plane_parallel, viviani,
 };
 
 use super::{nurbs_sphere_and_plane, tpipe};
@@ -404,16 +404,24 @@ fn the_field_path_traces_the_sm0_truths() {
     for case in cases() {
         let t = trace(&case.pair, &mut Budget::unlimited())
             .unwrap_or_else(|e| panic!("{}: {e:?}", case.name));
-        assert!(!t.branches.is_empty(), "{}", case.name);
-        assert!(
-            t.touches.is_empty() && t.coincident.is_empty(),
-            "{}",
-            case.name
-        );
         assert!(
             t.nodes
                 .iter()
                 .all(|n| matches!(n.kind, NodeKind::Seam | NodeKind::Pole)),
+            "{}",
+            case.name
+        );
+        holds(&case, &t);
+    }
+}
+
+/// The branches of `t` against the truth of `case`: on both surfaces within their
+/// certificates, the pcurves within theirs, every truth sample within the accuracy of a
+/// chord; no touch or coincident piece.
+fn holds(case: &Case, t: &Traced) {
+        assert!(!t.branches.is_empty(), "{}", case.name);
+        assert!(
+            t.touches.is_empty() && t.coincident.is_empty(),
             "{}",
             case.name
         );
@@ -468,7 +476,6 @@ fn the_field_path_traces_the_sm0_truths() {
             "{}: a truth sample {far} from the trace",
             case.name
         );
-    }
 }
 
 // --- coincidence ------------------------------------------------------------------------
@@ -722,5 +729,83 @@ fn a_gap_within_the_coincidence_is_a_touch_and_past_it_nothing() {
         if let Some(p) = t.touches.first() {
             assert!(dist(p.point, Point3::new(2.0, 0.0, 0.0)) <= ACC, "{gap}: {:?}", p.point);
         }
+    }
+}
+
+// --- nodes ------------------------------------------------------------------------------
+
+/// The SM0 figure eights, each with its node: Viviani's curve (an analytic sphere and a
+/// NURBS cylinder tangent to it at the node; the curve passes through the sphere's poles
+/// too) and the torus's spiric figure eight (a plane at `big - small` from its axis and a
+/// NURBS torus).
+fn node_cases() -> Vec<(Case, Point3)> {
+    let mut out = Vec::new();
+    let t = viviani(1.0).unwrap();
+    // Seams away from the node at (2, 0, 0).
+    let sphere = Surface::Sphere(
+        Sphere::new(frame([0.0; 3], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]), mm(2.0), Sense::Forward)
+            .unwrap(),
+    );
+    let cyl = Surface::Cylinder(
+        Cylinder::new(
+            frame([1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [-1.0, 0.0, 0.0]),
+            mm(1.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    out.push((
+        truth_case(
+            "viviani",
+            [(sphere, rect(0.0, 0.0, 1.0, 1.0)), nurbs(&cyl, rect(0.0, -2.5, TAU, 2.5))],
+            &t,
+            |_| true,
+            |p| p,
+        ),
+        p3(t.nodes[0].point),
+    ));
+    let t = torus_plane_parallel(3.0, 1.0, 2.0).unwrap();
+    let torus = Surface::Torus(
+        Torus::new(frame([0.0; 3], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]), mm(3.0), mm(1.0), Sense::Forward)
+            .unwrap(),
+    );
+    let plane = Surface::Plane(Plane::new(frame(
+        [0.0, 2.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [1.0, 0.0, 0.0],
+    )));
+    out.push((
+        truth_case(
+            "torus figure eight",
+            [(plane, rect(-5.0, -2.0, 5.0, 2.0)), nurbs(&torus, rect(0.0, 0.0, 1.0, 1.0))],
+            &t,
+            |_| true,
+            |p| p,
+        ),
+        p3(t.nodes[0].point),
+    ));
+    out
+}
+
+/// A figure eight is traced with a crossing node at its node: the branches meet there and
+/// hold to the truth as any branch does.
+#[test]
+fn the_field_path_answers_the_sm0_nodes() {
+    for (case, at) in node_cases() {
+        let t = trace(&case.pair, &mut Budget::unlimited())
+            .unwrap_or_else(|e| panic!("{}: {e:?}", case.name));
+        let crossings: Vec<_> = t
+            .nodes
+            .iter()
+            .filter(|n| matches!(n.kind, NodeKind::Crossing))
+            .collect();
+        assert_eq!(crossings.len(), 1, "{}: {:?}", case.name, t.nodes);
+        assert!(
+            dist(crossings[0].point, at) <= ACC,
+            "{}: {:?}",
+            case.name,
+            crossings[0].point
+        );
+        holds(&case, &t);
     }
 }

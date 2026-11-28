@@ -233,6 +233,14 @@ fn casteljau_err(b: &Bounded, levels: usize) -> f64 {
     up(b.err + gamma(3 * levels + 6) * b.f.max_abs_coefficient())
 }
 
+/// The length of a box's diagonal, an upper bound.
+fn diagonal(b: &Extent3d) -> f64 {
+    let d = b.size();
+    (Ivl::from(d.x) * Ivl::from(d.x) + Ivl::from(d.y) * Ivl::from(d.y) + Ivl::from(d.z) * Ivl::from(d.z))
+        .sqrt()
+        .hi
+}
+
 /// A box grown by `r` on every side, rounded outward.
 fn grow(b: &Extent3d, r: f64) -> Option<Extent3d> {
     let dn = |x: f64| (Ivl::from(x) - Ivl::from(r)).lo;
@@ -396,6 +404,9 @@ enum Class {
     Graph(bool),
     /// A critical cell holding a contact and no other zero ([`Near`]).
     Touch(Near),
+    /// A saddle cell within the coincidence in 3D, with its box: its crossings meet at
+    /// one point.
+    Node(Extent3d),
     Split,
 }
 
@@ -559,12 +570,31 @@ impl Cell<'_> {
         if strict_sign(&q.g.deriv_u()).is_some() {
             return Ok((Class::Graph(false), Some(bbox)));
         }
+        // A saddle: at most one critical point, and no loop. Split until the square is
+        // within the coincidence in 3D, then it is a node cell.
+        if self.saddle(q) {
+            if diagonal(&bbox) <= 0.5 * self.tol {
+                return Ok((Class::Node(bbox), Some(bbox)));
+            }
+            return Ok((Class::Split, Some(bbox)));
+        }
         // A part of a piece within the coincidence that is neither a graph nor a critical
         // cell: where the surfaces run tangent within it, or touch to a higher order.
         if band {
             return Err(unresolved(&bbox));
         }
         Ok((Class::Split, Some(bbox)))
+    }
+
+    /// Whether the Hessian of `g` is proved indefinite over the square (its determinant
+    /// negative for every symmetric matrix in the entries' ranges): the gradient is then
+    /// one to one on the square, so `g` has at most one critical point there, a saddle,
+    /// and its zero set no loop.
+    fn saddle(&self, q: &Square) -> bool {
+        let (gs, gt) = (q.g.deriv_u(), q.g.deriv_v());
+        let (a, b, c) = (range(&gs.deriv_u()), range(&gs.deriv_v()), range(&gt.deriv_v()));
+        let det = a * c - b * b;
+        det.hi < 0.0
     }
 
     /// The critical test (module docs, "Critical cells"): when the Hessian of `g` (or of
@@ -1018,17 +1048,22 @@ impl Cell<'_> {
 // ---------------------------------------------------------------------------------------
 // Assembly.
 
-/// Which squares failed in an assembly pass (to split), else the arcs.
+/// Which squares failed in an assembly pass (to split: graph squares, then node
+/// squares), else the arcs; or a node group refused where it lies.
 enum Assembled {
     Arcs(Vec<ArcOut>, BTreeMap<PortKey, (Point2, f64)>),
-    Failed(Vec<usize>),
+    Failed(Vec<usize>, Vec<usize>),
+    Refused(Extent3d),
 }
+
+/// The `line` of a node's port key: no grid line has it.
+const NODE_LINE: u64 = u64::MAX;
 
 impl Cell<'_> {
     /// The cut points of each grid line: every graph square's corners on it.
-    fn cuts(graph: &[(Square, bool)]) -> BTreeMap<(bool, u64), Vec<u64>> {
+    fn cuts<'q>(squares: impl Iterator<Item = &'q Square>) -> BTreeMap<(bool, u64), Vec<u64>> {
         let mut cuts: BTreeMap<(bool, u64), Vec<u64>> = BTreeMap::new();
-        for (q, _) in graph {
+        for q in squares {
             let [s0, s1, t0, t1] = q.grid();
             for t in [t0, t1] {
                 cuts.entry((true, t)).or_default().extend([s0, s1]);
@@ -1082,8 +1117,13 @@ impl Cell<'_> {
     }
 
     /// Every graph square's arcs, or the squares that failed.
-    fn assemble(&self, graph: &[(Square, bool)], memo: &mut Memo) -> Assembled {
-        let cuts = Self::cuts(graph);
+    fn assemble(
+        &self,
+        graph: &[(Square, bool)],
+        nodes: &[(Square, Extent3d)],
+        memo: &mut Memo,
+    ) -> Assembled {
+        let cuts = Self::cuts(graph.iter().map(|(q, _)| q).chain(nodes.iter().map(|(q, _)| q)));
         let mut arcs = Vec::new();
         let mut failed = Vec::new();
         let mut ports = BTreeMap::new();
@@ -1106,11 +1146,122 @@ impl Cell<'_> {
                 None => failed.push(k),
             }
         }
-        if failed.is_empty() {
+        let failed_nodes = match self.node_arcs(nodes, memo, &cuts, &mut arcs, &mut ports) {
+            Ok(f) => f,
+            Err(b) => return Assembled::Refused(b),
+        };
+        if failed.is_empty() && failed_nodes.is_empty() {
             Assembled::Arcs(arcs, ports)
         } else {
-            Assembled::Failed(failed)
+            Assembled::Failed(failed, failed_nodes)
         }
+    }
+
+    /// The arcs of the node cells (module docs, "Critical cells"): the cells whose boxes
+    /// meet are one node; each crossing of the group's outer edges is joined to the node
+    /// by a chord, both ends within the group's box of the intersection. A group of more
+    /// than the coincidence, or with crossings inside it but none out, is refused; the
+    /// cells whose edges have no crossings decided are returned to split.
+    fn node_arcs(
+        &self,
+        nodes: &[(Square, Extent3d)],
+        memo: &mut Memo,
+        cuts: &BTreeMap<(bool, u64), Vec<u64>>,
+        arcs: &mut Vec<ArcOut>,
+        ports: &mut BTreeMap<PortKey, (Point2, f64)>,
+    ) -> Result<Vec<usize>, Extent3d> {
+        let mut failed = Vec::new();
+        let mut crossings: Vec<Vec<Crossing>> = Vec::with_capacity(nodes.len());
+        for (k, (q, _)) in nodes.iter().enumerate() {
+            let [s0, s1, t0, t1] = q.grid();
+            let found = [
+                self.edge(memo, cuts, true, t0, s0, s1),
+                self.edge(memo, cuts, true, t1, s0, s1),
+                self.edge(memo, cuts, false, s0, t0, t1),
+                self.edge(memo, cuts, false, s1, t0, t1),
+            ];
+            if found.iter().any(Option::is_none) {
+                failed.push(k);
+            }
+            crossings.push(found.into_iter().flatten().flatten().collect());
+        }
+        if !failed.is_empty() {
+            return Ok(failed);
+        }
+        let mut parent: Vec<usize> = (0..nodes.len()).collect();
+        for (i, (_, a)) in nodes.iter().enumerate() {
+            for (j, (_, b)) in nodes.iter().enumerate().skip(i + 1) {
+                if !a.are_disjoint(b, 0.0) {
+                    let (ri, rj) = (root(&mut parent, i), root(&mut parent, j));
+                    if let Some(p) = parent.get_mut(ri.max(rj)) {
+                        *p = ri.min(rj);
+                    }
+                }
+            }
+        }
+        for g in 0..nodes.len() {
+            if root(&mut parent, g) != g {
+                continue;
+            }
+            let members: Vec<usize> = (0..nodes.len())
+                .filter(|&k| root(&mut parent, k) == g)
+                .collect();
+            let Some(bbox) = members
+                .iter()
+                .filter_map(|&k| nodes.get(k).map(|n| n.1))
+                .reduce(Extent3d::union)
+            else {
+                continue;
+            };
+            let err = diagonal(&bbox);
+            if err > self.tol {
+                return Err(bbox);
+            }
+            // A crossing seen from two cells of the group is inside it.
+            let mut seen: BTreeMap<PortKey, (usize, Crossing)> = BTreeMap::new();
+            for &k in &members {
+                for c in crossings.get(k).into_iter().flatten() {
+                    seen.entry(c.key).or_insert((0, *c)).0 += 1;
+                }
+            }
+            let outer: Vec<Crossing> = seen.values().filter(|(n, _)| *n == 1).map(|(_, c)| *c).collect();
+            if outer.is_empty() {
+                if seen.is_empty() {
+                    continue;
+                }
+                return Err(bbox);
+            }
+            let Some((first, _)) = nodes.get(g) else {
+                continue;
+            };
+            let [s0, s1, t0, t1] = first.grid().map(|x| x as f64 / SCALE);
+            let at = self.uv_at([0.5 * (s0 + s1), 0.5 * (t0 + t1)]);
+            let key = PortKey {
+                cell: self.id,
+                horizontal: false,
+                line: NODE_LINE,
+                a: first.i,
+                b: first.j,
+                index: first.level as usize,
+            };
+            let reach = members
+                .iter()
+                .filter_map(|&k| nodes.get(k).and_then(|(q, _)| self.square_uv(q)))
+                .reduce(Extent2d::union)
+                .map_or(0.0, |r| r.max_dimension());
+            ports.insert(key, (at, reach));
+            for c in outer {
+                let uv = self.uv_at(c.st);
+                ports.insert(c.key, (uv, self.slack(&c.key, uv)));
+                arcs.push(ArcOut {
+                    verts: vec![(uv, err), (at, err)],
+                    ports: [c.key, key],
+                    sag: 0.0,
+                    d2: self.d2,
+                });
+            }
+        }
+        Ok(failed)
     }
 
     /// How far the same crossing seen from the next piece may lie: twice the end window,
@@ -1338,6 +1489,7 @@ fn trace_cell(
     }];
     let mut graph: Vec<(Square, bool)> = Vec::new();
     let mut boxes: Vec<Option<Extent3d>> = Vec::new();
+    let mut nodes: Vec<(Square, Extent3d)> = Vec::new();
     let mut overlaps = Vec::new();
     let mut touches = Vec::new();
     let mut memo = Memo::default();
@@ -1348,6 +1500,7 @@ fn trace_cell(
                 Class::Drop => {}
                 Class::Coincident(o) => overlaps.extend(o),
                 Class::Touch(n) => touches.push(((q.i, q.j, q.level), n)),
+                Class::Node(b) => nodes.push((q, b)),
                 Class::Graph(over_s) => {
                     graph.push((q, over_s));
                     boxes.push(bbox);
@@ -1368,7 +1521,8 @@ fn trace_cell(
             .collect();
         graph = sorted;
         boxes = sorted_boxes;
-        match cell.assemble(&graph, &mut memo) {
+        nodes.sort_by_key(|(q, _)| (q.i, q.j, q.level));
+        match cell.assemble(&graph, &nodes, &mut memo) {
             Assembled::Arcs(arcs, ports) => {
                 touches.sort_by_key(|(k, _)| *k);
                 return Ok(CellOut {
@@ -1378,7 +1532,17 @@ fn trace_cell(
                     ports,
                 });
             }
-            Assembled::Failed(failed) => {
+            Assembled::Refused(b) => return Err(unresolved(&b)),
+            Assembled::Failed(failed, failed_nodes) => {
+                let mut keep_nodes = Vec::with_capacity(nodes.len());
+                for (k, (sq, b)) in nodes.drain(..).enumerate() {
+                    if failed_nodes.contains(&k) {
+                        split_into(cell, &sq, Some(b), &mut todo)?;
+                    } else {
+                        keep_nodes.push((sq, b));
+                    }
+                }
+                nodes = keep_nodes;
                 let mut keep = Vec::with_capacity(graph.len());
                 let mut keep_boxes = Vec::with_capacity(graph.len());
                 for (k, (sq, b)) in graph.drain(..).zip(boxes.drain(..)).enumerate() {
@@ -1464,6 +1628,8 @@ enum Open {
     /// Where a square beside it was dropped by its box: outside the field side's extent,
     /// which the clip must confirm.
     Loose,
+    /// At a node, named by its port's root.
+    Node(usize),
 }
 
 /// A chain of arcs: vertices in the net side's uv with their distance bounds, closed or
@@ -1513,7 +1679,26 @@ fn link(
         uv.x == ne.x_min() || uv.x == ne.x_max() || uv.y == ne.y_min() || uv.y == ne.y_max()
     };
     let outer = |k: &PortKey| k.line == 0 || k.line == 1_u64 << MAX_LEVEL;
+    let is_node = |i: usize| keys.get(i).is_some_and(|k| k.line == NODE_LINE);
     let mut parent: Vec<usize> = (0..keys.len()).collect();
+    // One node seen from two pieces (it lies on their common edge) is one node.
+    for i in 0..keys.len() {
+        let Some((ki, (pi, si))) = info(i).filter(|_| is_node(i)) else {
+            continue;
+        };
+        for j in i + 1..keys.len() {
+            let Some((kj, (pj, sj))) = info(j).filter(|_| is_node(j)) else {
+                continue;
+            };
+            let d = (pi.x - pj.x).abs() + (pi.y - pj.y).abs();
+            if kj.cell != ki.cell && d <= si + sj {
+                let (ri, rj) = (root(&mut parent, i), root(&mut parent, j));
+                if let Some(p) = parent.get_mut(ri.max(rj)) {
+                    *p = ri.min(rj);
+                }
+            }
+        }
+    }
     let mut bridged = vec![false; keys.len()];
     for i in 0..keys.len() {
         let Some((ki, (pi, si))) = info(i) else {
@@ -1563,8 +1748,13 @@ fn link(
             incident.entry(r).or_default().push((ai, end));
         }
     }
+    let node_root = |r: usize| is_node(r);
     for (r, list) in &incident {
-        if list.len() > 2 {
+        if node_root(*r) && list.len() % 2 == 1 {
+            let at = info(*r).map_or_else(|| ne.mid(), |(_, (p, _))| p);
+            return Err(unresolved_at(ns.point(at), 0.0));
+        }
+        if list.len() > 2 && !node_root(*r) {
             let at = info(*r).map_or_else(|| ne.mid(), |(_, (p, _))| p);
             return Err(unresolved_at(ns.point(at), 0.0));
         }
@@ -1573,12 +1763,22 @@ fn link(
     let mut used = vec![false; arcs.len()];
     let mut chains = Vec::new();
     // The ends first (in port order), then the loops.
+    let stops = |r: usize, l: &[(usize, usize)]| {
+        if node_root(r) {
+            l.len() != 2
+        } else {
+            l.len() == 1
+        }
+    };
     let starts: Vec<(usize, usize, usize)> = incident
         .iter()
-        .filter(|(_, l)| l.len() == 1)
-        .filter_map(|(r, l)| l.first().map(|&(a, e)| (*r, a, e)))
+        .filter(|(r, l)| stops(**r, l))
+        .flat_map(|(r, l)| l.iter().map(|&(a, e)| (*r, a, e)))
         .collect();
     let end_kind = |r: usize| {
+        if node_root(r) {
+            return Open::Node(r);
+        }
         info(r).map_or(
             Open::Loose,
             |(_, (p, _))| if on_rim(p) { Open::Rim } else { Open::Loose },
@@ -1613,6 +1813,7 @@ fn link(
             };
             let next = incident
                 .get(&rn)
+                .filter(|l| !(node_root(rn) && l.len() != 2))
                 .and_then(|l| l.iter().find(|&&(x, _)| x != a || l.len() == 1).copied());
             match next {
                 Some((na, ne_)) if na != a && used.get(na) == Some(&false) => {
@@ -1625,12 +1826,22 @@ fn link(
                 }
             }
         }
-        chains.push(Chain {
-            verts,
-            ends: Some([end_kind(r), end_kind(last_root)]),
-            sag,
-            d2,
-        });
+        // A chain from a node back to it within the node's reach is inside the node.
+        let inside_node = r == last_root
+            && node_root(r)
+            && info(r).is_some_and(|(_, (p, s))| {
+                verts
+                    .iter()
+                    .all(|(v, _)| (v.x - p.x).abs() + (v.y - p.y).abs() <= 2.0 * s)
+            });
+        if !inside_node {
+            chains.push(Chain {
+                verts,
+                ends: Some([end_kind(r), end_kind(last_root)]),
+                sag,
+                d2,
+            });
+        }
     }
     for a0 in 0..arcs.len() {
         if used.get(a0) != Some(&false) {
@@ -1701,6 +1912,8 @@ enum Cut {
     RimNet,
     RimField,
     Seam(usize),
+    /// At a crossing node ([`NodeKind::Crossing`]), by its index.
+    Node(usize),
 }
 
 /// The context of the output stage.
@@ -1781,6 +1994,7 @@ fn runs(
     out: &Out<'_>,
     chain: &Chain,
     nodes: &mut Vec<Node>,
+    crossings: &mut BTreeMap<usize, usize>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Run>, SsiError> {
@@ -1800,6 +2014,21 @@ fn runs(
     }
     let all_inside = placed.iter().all(|v| v.inside);
     let ends = chain.ends.unwrap_or([Open::Loose; 2]);
+    // The crossing node an end is at, numbered on first sight.
+    let mut node_at = |end: Option<&Open>, v: &Placed| -> Option<Cut> {
+        let &Open::Node(r) = end? else {
+            return None;
+        };
+        let n = *crossings.entry(r).or_insert_with(|| {
+            nodes.push(Node {
+                point: v.p,
+                uv: if out.nside == 0 { [v.uv, v.q] } else { [v.q, v.uv] },
+                kind: NodeKind::Crossing,
+            });
+            nodes.len() - 1
+        });
+        Some(Cut::Node(n))
+    };
     // Runs of inside vertices, clipped at each transition.
     let mut pieces: Vec<(Vec<Placed>, [Cut; 2])> = Vec::new();
     if closed && all_inside {
@@ -1814,7 +2043,7 @@ fn runs(
                         if ends.first() == Some(&Open::Loose) && !closed {
                             return Err(unresolved_at(v.p, 0.0));
                         }
-                        start = Cut::RimNet;
+                        start = node_at(ends.first(), v).unwrap_or(Cut::RimNet);
                     } else if let Some(prev) = placed.get(k - 1) {
                         cur.push(out.clip(v, prev, chain.sag, budget, stop)?);
                         start = Cut::RimField;
@@ -1833,7 +2062,11 @@ fn runs(
                 let at = cur.last().map_or(Point3::new(0.0, 0.0, 0.0), |v| v.p);
                 return Err(unresolved_at(at, 0.0));
             }
-            pieces.push((cur, [start, Cut::RimNet]));
+            let end = cur
+                .last()
+                .and_then(|v| node_at(ends.last(), v))
+                .unwrap_or(Cut::RimNet);
+            pieces.push((cur, [start, end]));
         }
     }
     // Seams.
@@ -2087,7 +2320,7 @@ fn branch(
     let to_end = |c: Cut| match c {
         Cut::RimNet => End::Rim(net_rim),
         Cut::RimField => End::Rim(field_rim),
-        Cut::Seam(n) => End::Node(n),
+        Cut::Seam(n) | Cut::Node(n) => End::Node(n),
     };
     let mut ends = cuts.map(to_end);
     // The orientation, at the middle chord.
@@ -2218,13 +2451,7 @@ fn touches(
             .filter_map(|n| n.zeros)
             .reduce(Extent3d::union);
         if let Some(z) = zeros {
-            let d = z.size();
-            let diag = (Ivl::from(d.x) * Ivl::from(d.x)
-                + Ivl::from(d.y) * Ivl::from(d.y)
-                + Ivl::from(d.z) * Ivl::from(d.z))
-            .sqrt()
-            .hi;
-            if diag > tol {
+            if diagonal(&z) > tol {
                 return Err(unresolved(&z));
             }
         }
@@ -2344,13 +2571,16 @@ pub(crate) fn trace(
     }
     let chains = link(ns, ne, &arcs, &ports)?;
     let out = Out { ns, fs, fe, nside };
-    let mut traced = Traced::default();
-    traced.touches = touches(&out, &near, &arcs, tol, budget, stop)?;
+    let mut traced = Traced {
+        touches: touches(&out, &near, &arcs, tol, budget, stop)?,
+        ..Traced::default()
+    };
+    let mut crossings = BTreeMap::new();
     for chain in &chains {
         if chain.verts.len() < 2 {
             continue;
         }
-        for (run, cuts, closed) in runs(&out, chain, &mut traced.nodes, budget, stop)? {
+        for (run, cuts, closed) in runs(&out, chain, &mut traced.nodes, &mut crossings, budget, stop)? {
             if let Some(b) = branch(&out, run, cuts, closed, chain)? {
                 traced.branches.push(b);
             }
