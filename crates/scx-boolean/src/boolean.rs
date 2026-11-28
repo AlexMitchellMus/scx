@@ -2,7 +2,7 @@
 //! [`boolean`]: the operation's signature, and the stages built so far.
 
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, FaceId};
+use scx_brep::{Brep, Edge, Face, FaceId, Region, Shell, Vertex};
 use scx_num::budget::{Budget, Stop};
 
 use crate::build::build;
@@ -83,11 +83,11 @@ fn same_body(a: &Brep, op: BooleanOp, cx: &Cx<'_>) -> Result<Done<NoItems>, Bool
     }
     let mut draft = a.edit();
     if op == BooleanOp::Subtract {
-        let faces: Vec<_> = a.faces().map(|f| f.id()).collect();
-        let edges: Vec<_> = a.edges().map(|e| e.id()).collect();
-        let vertices: Vec<_> = a.vertices().map(|v| v.id()).collect();
-        let shells: Vec<_> = a.shells().map(|s| s.id()).collect();
-        let regions: Vec<_> = a.regions().map(|r| r.id()).collect();
+        let faces: Vec<_> = a.faces().map(Face::id).collect();
+        let edges: Vec<_> = a.edges().map(Edge::id).collect();
+        let vertices: Vec<_> = a.vertices().map(Vertex::id).collect();
+        let shells: Vec<_> = a.shells().map(Shell::id).collect();
+        let regions: Vec<_> = a.regions().map(Region::id).collect();
         for f in faces {
             draft.remove_face(f);
         }
