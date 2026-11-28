@@ -3910,7 +3910,9 @@ disagree on its membership, which is what a wrong radial order would produce.
 scx-boolean suites before (main at the branch point) and after, by `Report.work`: algebra
 2681 Booleans, 1 918 233 units both; recipes 258, 80 390 both; mass_memo 221, 53 599 both;
 given, horn and section equal; the unit tests common to both equal per test. No two-operand
-Boolean got slower in work units. The difftest slice is unchanged (below).
+Boolean got slower in work units. Measured before main's BO22 merged; after it, `Meet` carries
+stage 4's `FaceFace` (BO22's build reads its sections) in place of a copy of its touches, no
+charge added, and the difftest slice passes against its recorded work (no bless).
 
 n operands, `boolean_all`'s fold against `merge` then `select`, same volumes and faces in
 every case:

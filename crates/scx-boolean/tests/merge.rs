@@ -136,7 +136,7 @@ fn cell_volume(boxes: &[([f64; 3], [f64; 3])], bits: u64) -> f64 {
     (0..1u64 << n)
         .filter(|t| t & bits == bits)
         .map(|t| {
-            let sign = if (t ^ bits).count_ones() % 2 == 0 {
+            let sign = if (t ^ bits).count_ones().is_multiple_of(2) {
                 1.0
             } else {
                 -1.0
@@ -250,10 +250,11 @@ fn seen(ops: &[&Brep], order: &[usize]) -> Seen {
             for k in 0..64 {
                 let a = f64::from(k) * 2.0 * PI / 64.0 + 0.01;
                 let s = 1e-3;
+                let (sa, ca) = scx_num::fmath::sin_cos(a);
                 let x = Point3::new(
-                    mid.x + s * (a.cos() * u.x + a.sin() * v.x),
-                    mid.y + s * (a.cos() * u.y + a.sin() * v.y),
-                    mid.z + s * (a.cos() * u.z + a.sin() * v.z),
+                    mid.x + s * (ca * u.x + sa * v.x),
+                    mid.y + s * (ca * u.y + sa * v.y),
+                    mid.z + s * (ca * u.z + sa * v.z),
                 );
                 if let Ok(PointClass::In(r)) =
                     classify_point(body, x, &mut Budget::unlimited(), &Stop::new())

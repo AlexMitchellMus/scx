@@ -145,14 +145,13 @@ pub fn merge<'a>(operands: &[&'a Brep], cx: &mut Cx<'_>) -> Result<Merged<'a>, B
     }
     let mut budget = cx.budget();
     let doc = *cx.doc;
-    let (middle, tool) = match rest.split_last() {
-        Some((&tool, middle)) => (middle, Held::Operand(tool)),
-        None => {
-            let (empty, _) = Draft::new()
-                .finish(&doc)
-                .map_err(|_| BooleanError::Defect(BooleanDefect::Build))?;
-            (rest, Held::Made(empty))
-        }
+    let (middle, tool) = if let Some((&tool, middle)) = rest.split_last() {
+        (middle, Held::Operand(tool))
+    } else {
+        let (empty, _) = Draft::new()
+            .finish(&doc)
+            .map_err(|_| BooleanError::Defect(BooleanDefect::Build))?;
+        (rest, Held::Made(empty))
     };
     let mut left = Held::Operand(first);
     let mut cells: Option<BTreeMap<RegionId, Membership>> = None;
@@ -278,6 +277,9 @@ impl Merged<'_> {
     }
 }
 
+/// A selection built, with the result's cells where they were asked for.
+type Selected = (Done<NoItems>, Option<BTreeMap<RegionId, Membership>>);
+
 impl Fold<'_> {
     /// The selection `rule` built from `meet`, with the result's cells where `cells`.
     fn built(
@@ -286,7 +288,7 @@ impl Fold<'_> {
         rule: &Rule<'_>,
         cells: bool,
         cx: &mut Cx<'_>,
-    ) -> Result<(Done<NoItems>, Option<BTreeMap<RegionId, Membership>>), BooleanError> {
+    ) -> Result<Selected, BooleanError> {
         let mut budget = cx.budget();
         budget.charge(self.work)?;
         let ops = Operands {

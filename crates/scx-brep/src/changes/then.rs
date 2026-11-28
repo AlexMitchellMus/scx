@@ -71,8 +71,6 @@ struct First {
 
 impl First {
     fn of(c: &Changes) -> Self {
-        let mut made = BTreeMap::new();
-        let mut taken = BTreeMap::new();
         fn kind<I: Tracked>(
             k: &EntityChanges<I>,
             made: &mut BTreeMap<Entity, Vec<Origin>>,
@@ -87,6 +85,8 @@ impl First {
                 }
             }
         }
+        let mut made = BTreeMap::new();
+        let mut taken = BTreeMap::new();
         kind(&c.faces, &mut made, &mut taken);
         kind(&c.edges, &mut made, &mut taken);
         kind(&c.vertices, &mut made, &mut taken);
@@ -203,7 +203,7 @@ fn compose<I: Tracked>(
                 (y, Origins::normal(o))
             })
             .collect();
-        c.sort_by(|a, b| a.0.cmp(&b.0));
+        c.sort_by_key(|a| a.0);
         c
     };
     // A kept survivor's merge: the first body's entities it absorbed, and what the new

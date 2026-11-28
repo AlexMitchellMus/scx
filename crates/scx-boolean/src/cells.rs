@@ -231,29 +231,32 @@ impl Labels<'_> {
             (Side::B, Class::On { .. }) => Ok(None),
             (Side::B, Class::In(r) | Class::Out(r)) => {
                 let m = self.region(ops.a, r)?;
-                let mut s = [m, m];
-                s[usize::from(back)] = m.union(t);
-                Ok(Some(s))
+                Ok(Some(with_tool([m, m], back, t)))
             }
             (Side::A, c) => {
                 let face = ops.a.face(of).ok_or_else(defect)?;
                 let cell = |fs| self.region(ops.a, face.shell(fs).region().id());
-                let mut s = [
+                let s = [
                     cell(scx_brep::FaceSide::Front)?,
                     cell(scx_brep::FaceSide::Back)?,
                 ];
-                match c {
-                    Class::In(_) => s = s.map(|m| m.union(t)),
-                    Class::Out(_) => {}
+                Ok(Some(match c {
+                    Class::In(_) => s.map(|m| m.union(t)),
+                    Class::Out(_) => s,
                     // The tool's material lies on `a`'s material side or the other.
-                    Class::On { same } => {
-                        let at = usize::from(same == back);
-                        s[at] = s[at].union(t);
-                    }
-                }
-                Ok(Some(s))
+                    Class::On { same } => with_tool(s, same == back, t),
+                }))
             }
         }
+    }
+}
+
+/// The cells either side of a face, `t` added on the back (`back`) or the front.
+fn with_tool([front, behind]: [Membership; 2], back: bool, t: Membership) -> [Membership; 2] {
+    if back {
+        [front, behind.union(t)]
+    } else {
+        [front.union(t), behind]
     }
 }
 
