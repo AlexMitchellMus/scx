@@ -68,12 +68,12 @@ fn run(
     a: &Brep,
     b: &Brep,
     op: BooleanOp,
-    doc: &Document,
+    doc: Document,
 ) -> Result<Done<scx_boolean::NoItems>, BooleanError> {
     let settings = Settings::new();
     let mut scratch = Scratch::new();
     let stop = Stop::new();
-    let mut cx = Cx::new(doc, &settings, &mut scratch, &stop, &NoTrace);
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     boolean(a, b, op, &mut cx)
 }
 
@@ -106,7 +106,7 @@ fn the_same_body_is_itself_under_union_and_intersection() {
     for (name, make, vol) in MAKERS {
         let a = make(&doc);
         for op in [BooleanOp::Union, BooleanOp::Intersect] {
-            let done = run(&a, &a, op, &doc).unwrap();
+            let done = run(&a, &a, op, doc).unwrap();
             assert!(done.changes.is_empty(), "{name} {op:?}: ids must be kept");
             assert_eq!(done.body.faces().len(), a.faces().len(), "{name} {op:?}");
             assert_eq!(done.body.edges().len(), a.edges().len(), "{name} {op:?}");
@@ -125,7 +125,7 @@ fn the_same_body_minus_itself_is_empty() {
     let doc = Document::default();
     for (name, make, _) in MAKERS {
         let a = make(&doc);
-        let done = run(&a, &a, BooleanOp::Subtract, &doc).unwrap();
+        let done = run(&a, &a, BooleanOp::Subtract, doc).unwrap();
         assert!(is_empty(&done.body), "{name}");
         assert!(
             !done.changes.faces.is_empty(),
@@ -160,9 +160,9 @@ fn equal_but_distinct_bodies_give_the_same_results() {
     for (name, make, vol) in MAKERS {
         let a = make(&doc);
         for (how, b) in [("clone", a.clone()), ("rebuilt", make(&doc))] {
-            assert!(!core::ptr::eq(&a, &b));
+            assert!(!core::ptr::eq(&raw const a, &raw const b));
             for op in [BooleanOp::Union, BooleanOp::Intersect] {
-                match run(&a, &b, op, &doc) {
+                match run(&a, &b, op, doc) {
                     Ok(done) => assert!(
                         near(volume(&done.body), vol),
                         "{name} {how} {op:?}: {}",
@@ -171,7 +171,7 @@ fn equal_but_distinct_bodies_give_the_same_results() {
                     Err(e) => panic!("{name} {how} {op:?}: {e:?}"),
                 }
             }
-            match run(&a, &b, BooleanOp::Subtract, &doc) {
+            match run(&a, &b, BooleanOp::Subtract, doc) {
                 Ok(done) => assert!(is_empty(&done.body), "{name} {how} subtract"),
                 Err(e) => panic!("{name} {how} subtract: {e:?}"),
             }
