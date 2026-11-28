@@ -133,8 +133,10 @@ pub enum BooleanUnsupported {
     /// A place the build or a query does not order (BO25 names them; the result's walls,
     /// laminas, pinches and touches inside a face are built):
     /// - two of the result's faces leaving an edge of three or more fins in one direction
-    ///   (tangent along it): their radial order needs their bends, which nothing measures
-    ///   yet; or one with no direction there (no normal at the edge's midpoint);
+    ///   (tangent along it) whose bends tie within their slack (BO22 orders the rest by
+    ///   bend); or one with no direction there (no normal at the edge's midpoint);
+    /// - a tangent line or circle that ends inside a kept face where the other side is kept
+    ///   too (BO22: it would be lost, the face's trace drops it as a dangling cut);
     /// - a touch inside a face whose point the face's region test puts on a piece's
     ///   boundary rather than inside one piece;
     /// - a point classification of an operand that met an edge or vertex where more than
@@ -142,6 +144,16 @@ pub enum BooleanUnsupported {
     NonManifold {
         /// The result's edge, or the operand's entity the classification met.
         at: Entity,
+    },
+    /// A face of a horn torus that the other operand cuts: its pole is one vertex with a
+    /// collapsed edge at each end of the face's `v` range (two lobes meeting), and the cut
+    /// face's trace keeps one collapsed edge per vertex. The trace would need the vertex's
+    /// star in two sheets of the face's uv.
+    HornPole {
+        /// The operand.
+        operand: Operand,
+        /// The face.
+        face: FaceId,
     },
     /// An edge of a planar Boolean's operand that is neither a line nor a circle.
     PlanarEdge {
@@ -321,6 +333,7 @@ impl BooleanError {
             Self::Unsupported(BooleanUnsupported::NonManifold { .. }) => "non_manifold",
             Self::Unsupported(BooleanUnsupported::Nesting) => "nesting",
             Self::Unsupported(BooleanUnsupported::Pcurve { .. }) => "no_exact_pcurve",
+            Self::Unsupported(BooleanUnsupported::HornPole { .. }) => "horn_pole",
             Self::Exhausted { .. } => "exhausted",
             Self::Cancelled => "cancelled",
             Self::Defect(BooleanDefect::NoFaceBox { .. }) => "no_face_box",
@@ -472,6 +485,10 @@ impl fmt::Display for BooleanError {
             Self::Unsupported(BooleanUnsupported::NonManifold { at }) => {
                 write!(f, "{at}: a non-manifold result is not built yet")
             }
+            Self::Unsupported(BooleanUnsupported::HornPole { operand, face }) => write!(
+                f,
+                "{operand}: {face}: a horn torus's face cut across its pole is not built yet"
+            ),
             Self::Unsupported(BooleanUnsupported::Nesting) => {
                 f.write_str("the result's surfaces nest in a way not placed yet")
             }
