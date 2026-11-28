@@ -144,7 +144,7 @@ fn make_volume(name: &str) -> f64 {
 fn the_shortcut_still_refuses_another_resolution() {
     let a = (MAKERS[0].1)(&Document::default());
     let other = Document::with_resolution(Resolution::new(Length::from_mm(1e-4)).unwrap());
-    let err = run(&a, &a, BooleanOp::Union, &other).unwrap_err();
+    let err = run(&a, &a, BooleanOp::Union, other).unwrap_err();
     assert!(matches!(
         err,
         BooleanError::Refused(BooleanRefusal::OtherDocument { .. })
