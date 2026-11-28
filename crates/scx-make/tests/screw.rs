@@ -1,0 +1,620 @@
+// Written for solidcorex. Apache-2.0.
+//! `screw` (research 75 MK6): a region turned about the frame's y axis while it rises along
+//! it, judged against closed forms.
+//!
+//! - The faces of the ops example: a square thread 1 x 1 from radius 5 to 6, two turns at
+//!   pitch 2, is 18 faces cut in pieces and 12 joined.
+//! - The volume is the axial flux of the field `z k` (its divergence is 1) through the
+//!   faces. The caps lie in meridian planes and the cylinders' normals are radial, so only
+//!   the procedural walls carry it, integrated from their definitions by Gauss quadrature
+//!   over each face's uv box. The truth is Pappus for a screw, `V = A (Theta r + int d)`:
+//!   the screw's map `(r, theta, z) -> (r + d(theta), theta, z + lambda theta)` keeps
+//!   volume but for the law's radial shift.
+//! - Every edge lies on the profile's screw surface: undone by the motion (the angle read
+//!   from the point, each whole turn tried), its points land on the profile.
+//! - A line along the axis sweeps a cylinder of its radius (plus a held law offset).
+//! - The law's offsets at its turns: the profile's corners at those turns.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::float_cmp
+)]
+
+use core::f64::consts::{PI, TAU};
+
+use scx_brep::{Brep, Document, EdgeShape};
+use scx_make::{LawPoint, MakeError, Refusal, Screw, ScrewFault, Walls, screw};
+use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
+use scx_planar::{Region, Segment};
+use scx_surface::{Definition, Motion, Surface};
+use scx_testkit::bodies::check::{Tolerance, violations};
+
+fn plain() -> Frame {
+    Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap()
+}
+
+/// A frame far from the origin, its axes along no coordinate direction.
+fn tilted() -> Frame {
+    Frame::new(
+        Point3::new(1250.0, -2125.0, 600.0),
+        Vec3::new(1.0, 2.0, 3.0),
+        Vec3::new(-3.0, 0.5, 1.0),
+    )
+    .unwrap()
+}
+
+/// A profile shape, for the region and the on-surface check.
+#[derive(Clone)]
+enum Seg {
+    Line([f64; 2], [f64; 2]),
+    /// About the centre, from start to end, counter-clockwise or not.
+    Arc([f64; 2], [f64; 2], [f64; 2], bool),
+    Circle([f64; 2], f64, bool),
+}
+
+impl Seg {
+    fn segment(&self) -> Segment {
+        let p = |a: [f64; 2]| Point2::new(a[0], a[1]);
+        let s = |ccw: bool| if ccw { Sense::Forward } else { Sense::Reversed };
+        match *self {
+            Self::Line(a, b) => Segment::line(p(a), p(b)),
+            Self::Arc(c, a, b, ccw) => Segment::arc(p(c), p(a), p(b), s(ccw)),
+            Self::Circle(c, r, ccw) => Segment::circle(p(c), r, s(ccw)),
+        }
+    }
+
+    /// The distance from `(x, y)` to the segment (an arc's whole circle).
+    fn dist(&self, x: f64, y: f64) -> f64 {
+        match *self {
+            Self::Line(a, b) => {
+                let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+                let t = (((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+                fmath::hypot(x - a[0] - t * dx, y - a[1] - t * dy)
+            }
+            Self::Arc(c, a, _, _) => {
+                let r = fmath::hypot(a[0] - c[0], a[1] - c[1]);
+                (fmath::hypot(x - c[0], y - c[1]) - r).abs()
+            }
+            Self::Circle(c, r, _) => (fmath::hypot(x - c[0], y - c[1]) - r).abs(),
+        }
+    }
+}
+
+fn polygon(p: &[[f64; 2]]) -> Vec<Seg> {
+    p.iter()
+        .zip(p.iter().cycle().skip(1))
+        .map(|(&a, &b)| Seg::Line(a, b))
+        .collect()
+}
+
+fn region(loops: &[Vec<Seg>]) -> Region {
+    Region::new(
+        loops[0].iter().map(Seg::segment).collect(),
+        loops[1..]
+            .iter()
+            .map(|h| h.iter().map(Seg::segment).collect())
+            .collect(),
+        Document::default().resolution(),
+    )
+    .unwrap()
+}
+
+/// The ops example's thread profile: 1 x 1 from radius 5 to 6.
+fn square() -> Vec<Seg> {
+    polygon(&[[5.0, 0.0], [6.0, 0.0], [6.0, 1.0], [5.0, 1.0]])
+}
+
+fn motion(pitch: f64, turns: f64, law: &[(f64, f64)], walls: Walls) -> Screw {
+    Screw {
+        pitch,
+        turns,
+        law: law
+            .iter()
+            .map(|&(turn, offset)| LawPoint { turn, offset })
+            .collect(),
+        walls,
+    }
+}
+
+/// The resolution's `approx`: the screw's certified gap is within it, and the paths (the
+/// net's rows) are within that gap of the definition.
+fn approx() -> f64 {
+    Document::default().resolution().approx().mm()
+}
+
+fn make(loops: &[Vec<Seg>], frame: &Frame, m: &Screw) -> Brep {
+    let b = screw(&region(loops), frame, m, &Document::default())
+        .unwrap()
+        .body;
+    // The paths are the net's rows, within `approx` of the definition (the certified gap),
+    // so the oracle reads at that: still well inside the resolution.
+    let tol = Tolerance {
+        space: approx(),
+        ..Tolerance::default()
+    };
+    let bad = violations(&b.edit(), tol);
+    assert!(bad.is_empty(), "{bad:?}");
+    b
+}
+
+fn refusal(loops: &[Vec<Seg>], m: &Screw) -> ScrewFault {
+    match screw(&region(loops), &plain(), m, &Document::default()) {
+        Err(MakeError::Refused(Refusal::Screw(f))) => f,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Gauss-Legendre nodes and weights on `[-1, 1]`, by Newton's method on `P_n`.
+fn gauss(n: usize) -> Vec<(f64, f64)> {
+    (0..n)
+        .map(|i| {
+            let mut x = fmath::cos(PI * (i as f64 + 0.75) / (n as f64 + 0.5));
+            let mut dp = 0.0;
+            for _ in 0..100 {
+                let (mut p0, mut p1) = (1.0, x);
+                for k in 2..=n {
+                    let k = k as f64;
+                    (p0, p1) = (p1, ((2.0 * k - 1.0) * x * p1 - (k - 1.0) * p0) / k);
+                }
+                dp = n as f64 * (x * p1 - p0) / (x * x - 1.0);
+                let dx = p1 / dp;
+                x -= dx;
+                if dx.abs() < 1e-16 {
+                    break;
+                }
+            }
+            (x, 2.0 / ((1.0 - x * x) * dp * dp))
+        })
+        .collect()
+}
+
+/// The volume: the flux of `((p - o) . k) k` out through the procedural faces (the caps'
+/// and cylinders' normals are square to `k`, so they carry none).
+fn volume(b: &Brep, frame: &Frame) -> f64 {
+    let (o, k) = (frame.origin(), *frame.y());
+    let g = gauss(10);
+    let mut total = 0.0;
+    for face in b.faces() {
+        let s = match face.surface() {
+            Surface::Procedural(s) => s.clone(),
+            Surface::Plane(_) | Surface::Cylinder(_) => continue,
+            other => panic!("{other:?}"),
+        };
+        let uv = face.uv_box().unwrap();
+        let (u0, u1) = (uv.x_min(), uv.x_max());
+        let (v0, v1) = (uv.y_min(), uv.y_max());
+        // Cells between the screw's stations (its angle is piecewise in `u`, with a kink
+        // at each) and four along `v` (an arc's or circle's quarter knots among them).
+        let Definition::Sweep(sweep) = s.definition() else {
+            panic!("not a sweep");
+        };
+        let Motion::Screw(screw) = sweep.motion() else {
+            panic!("not a screw");
+        };
+        let mut us: Vec<f64> = screw
+            .stations()
+            .iter()
+            .copied()
+            .filter(|&t| t > u0 && t < u1)
+            .collect();
+        us.insert(0, u0);
+        us.push(u1);
+        let nv = 4;
+        let dv = (v1 - v0) / nv as f64;
+        for w in us.windows(2) {
+            let du = w[1] - w[0];
+            for j in 0..nv {
+                let (cu, cv) = (w[0] + 0.5 * du, v0 + dv * (j as f64 + 0.5));
+                for &(x, wx) in &g {
+                    for &(y, wy) in &g {
+                        let p = Point2::new(cu + 0.5 * du * x, cv + 0.5 * dv * y);
+                        let jet = s.jet::<1>(p, [Approach::Above; 2]);
+                        let (q, su, sv) = (
+                            jet.get(0, 0).unwrap(),
+                            jet.get(1, 0).unwrap(),
+                            jet.get(0, 1).unwrap(),
+                        );
+                        let z = (Point3::ORIGIN + q - o).dot(k);
+                        total += wx * wy * 0.25 * du * dv * z * k.dot(su.cross(sv));
+                    }
+                }
+            }
+        }
+    }
+    total
+}
+
+fn assert_volume(b: &Brep, frame: &Frame, want: f64, what: &str) {
+    let got = volume(b, frame);
+    assert!(
+        (got - want).abs() <= 1e-9 * want.abs(),
+        "{what}: {got} vs {want}"
+    );
+}
+
+/// Where the motion takes the profile's `(x, y)` (on its own side of the axis) at angle
+/// `t`, with the law's offset `d`, as the closed form.
+fn helix(frame: &Frame, side: f64, pitch: f64, p: [f64; 2], t: f64, d: f64) -> Point3 {
+    let (k, e) = (*frame.y(), *frame.x() * side);
+    let (s, c) = fmath::sin_cos(t);
+    let radial = e * c + k.cross(e) * s;
+    frame.origin() + k * (p[1] + pitch * t / TAU) + radial * (side * p[0] + d)
+}
+
+/// The piecewise linear law at angle `t`, held beyond its ends.
+fn offset(law: &[(f64, f64)], t: f64) -> f64 {
+    let turn = t / TAU;
+    match law {
+        [] => 0.0,
+        [(t0, d0), ..] if turn <= *t0 => *d0,
+        [.., (t1, d1)] if turn >= *t1 => *d1,
+        _ => {
+            let i = law.windows(2).position(|w| turn <= w[1].0).unwrap();
+            let ((t0, d0), (t1, d1)) = (law[i], law[i + 1]);
+            d0 + (d1 - d0) * (turn - t0) / (t1 - t0)
+        }
+    }
+}
+
+/// Every edge's points (and every vertex) lie on the screw surface of a profile segment:
+/// undone by the motion at an angle read from the point (each whole turn tried), they land
+/// within `tol` of one.
+fn assert_on_screw(
+    b: &Brep,
+    frame: &Frame,
+    side: f64,
+    pitch: f64,
+    turns: f64,
+    law: &[(f64, f64)],
+    profile: &[Seg],
+    tol: f64,
+) {
+    let (o, k, e) = (frame.origin(), *frame.y(), *frame.x() * side);
+    let n = k.cross(e);
+    let undo = |p: Point3| {
+        let w = p - o;
+        let z = w.dot(k);
+        let (x, y) = (w.dot(e), w.dot(n));
+        let rho = fmath::hypot(x, y);
+        let phi = fmath::atan2(y, x).rem_euclid(TAU);
+        let mut best = f64::INFINITY;
+        let mut m = -1.0;
+        while m <= turns + 1.0 {
+            let t = (phi + TAU * m).clamp(0.0, TAU * turns);
+            let r = rho - offset(law, t);
+            let h = z - pitch * t / TAU;
+            for s in profile {
+                best = best.min(s.dist(side * r, h));
+            }
+            m += 1.0;
+        }
+        best
+    };
+    for edge in b.edges() {
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            continue;
+        };
+        for i in 0..=64 {
+            let t = interval.min() + (interval.max() - interval.min()) * f64::from(i) / 64.0;
+            let d = undo(curve.point(t));
+            assert!(d <= tol, "{:?} at {t}: {d}", edge.id());
+        }
+    }
+}
+
+fn faces(b: &Brep) -> usize {
+    b.faces().len()
+}
+
+#[test]
+fn the_ops_example_is_18_faces_in_pieces_and_12_joined() {
+    let pieces = make(&[square()], &plain(), &motion(2.0, 2.0, &[], Walls::Pieces));
+    assert_eq!(faces(&pieces), 18);
+    let joined = make(&[square()], &plain(), &motion(2.0, 2.0, &[], Walls::Joined));
+    assert_eq!(faces(&joined), 12);
+}
+
+#[test]
+fn a_square_thread_holds_pappus() {
+    for walls in [Walls::Pieces, Walls::Joined] {
+        let b = make(&[square()], &plain(), &motion(2.0, 2.0, &[], walls));
+        assert_volume(&b, &plain(), 4.0 * PI * 5.5, "square thread");
+    }
+}
+
+#[test]
+fn the_walls_lie_on_the_screw_surface() {
+    let res = approx();
+    for walls in [Walls::Pieces, Walls::Joined] {
+        let b = make(&[square()], &plain(), &motion(2.0, 2.0, &[], walls));
+        assert_on_screw(&b, &plain(), 1.0, 2.0, 2.0, &[], &square(), res);
+    }
+    let law = [(0.0, 0.0), (1.0, 0.5), (2.0, 0.0)];
+    let b = make(
+        &[square()],
+        &tilted(),
+        &motion(2.0, 2.0, &law, Walls::Joined),
+    );
+    assert_on_screw(&b, &tilted(), 1.0, 2.0, 2.0, &law, &square(), res);
+}
+
+/// A point of the profile sweeps a helix: each path edge follows its corner's closed form
+/// at the angle that is its parameter, within the resolution.
+#[test]
+fn a_point_sweeps_a_helix() {
+    let res = approx();
+    let corners = [[5.0, 0.0], [6.0, 0.0], [6.0, 1.0], [5.0, 1.0]];
+    let law = [(0.25, 0.0), (1.0, 0.5), (1.5, -0.25)];
+    for (frame, law) in [(plain(), &[][..]), (tilted(), &law[..])] {
+        let b = make(&[square()], &frame, &motion(2.0, 2.0, law, Walls::Pieces));
+        let mut paths = 0;
+        for edge in b.edges() {
+            let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                continue;
+            };
+            let at = |c: &[f64; 2], t: f64| {
+                (helix(&frame, 1.0, 2.0, *c, t, offset(law, t)) - curve.point(t)).length()
+            };
+            let (t0, t1) = (interval.min(), interval.max());
+            let Some(c) = corners
+                .iter()
+                .find(|c| at(c, t0) <= res && at(c, t1) <= res)
+            else {
+                continue;
+            };
+            paths += 1;
+            // The net's parameter is not the angle between stations, so each point is read
+            // for its own angle: its radius is the corner's moved by the law (exactly with no
+            // law, as the turn is exact; within the gap with one, whose offset is
+            // approximated) and its height the corner's lifted by that angle, within the gap.
+            let radial = if law.is_empty() { 1e-9 } else { res };
+            let (o, k, e) = (frame.origin(), *frame.y(), *frame.x());
+            let n = k.cross(e);
+            for i in 0..=64 {
+                let t = t0 + (t1 - t0) * f64::from(i) / 64.0;
+                let w = curve.point(t) - o;
+                let phi = fmath::atan2(w.dot(n), w.dot(e));
+                // The angle near the parameter's (they differ by far less than a turn).
+                let a = phi + TAU * ((t - phi) / TAU).round();
+                let d = offset(law, a);
+                let rho = fmath::hypot(w.dot(e), w.dot(n));
+                assert!(
+                    (rho - c[0] - d).abs() <= radial,
+                    "{:?} at {t}: radius {rho}",
+                    edge.id()
+                );
+                let h = w.dot(k) - 2.0 * a / TAU;
+                assert!(
+                    (h - c[1]).abs() <= res,
+                    "{:?} at {t}: height {h}",
+                    edge.id()
+                );
+            }
+        }
+        // Four corners' paths, each cut where the walls are.
+        assert!(paths >= 16, "{paths}");
+    }
+}
+
+/// The radius of each cylinder face, in order of the faces.
+fn cylinders(b: &Brep) -> Vec<f64> {
+    b.faces()
+        .filter_map(|f| match f.surface() {
+            Surface::Cylinder(c) => Some(c.radius().mm()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_line_along_the_axis_sweeps_its_cylinder() {
+    let m = screw(
+        &region(&[square()]),
+        &plain(),
+        &motion(2.0, 2.0, &[], Walls::Joined),
+        &Document::default(),
+    )
+    .unwrap();
+    let kind = |id| match m.body.face(id).unwrap().surface() {
+        Surface::Cylinder(c) => Some(c.radius().mm()),
+        _ => None,
+    };
+    // Segments 1 (x = 6) and 3 (x = 5) are along the axis; 0 and 2 are not.
+    let walls = &m.faces.walls[0];
+    assert_eq!(walls.iter().map(Vec::len).collect::<Vec<_>>(), [1, 4, 1, 4]);
+    assert!(walls[1].iter().all(|&f| kind(f) == Some(6.0)));
+    assert!(walls[3].iter().all(|&f| kind(f) == Some(5.0)));
+    assert!(kind(walls[0][0]).is_none() && kind(walls[2][0]).is_none());
+    assert_ne!(m.faces.start, m.faces.end);
+}
+
+/// The law moves the profile by its offsets at its turns; where it holds an offset the axial
+/// lines are cylinders of the moved radius.
+#[test]
+fn the_law_offsets_the_profile_at_its_turns() {
+    let law = [(0.0, 0.0), (0.5, 0.3), (1.5, 0.3), (2.0, -0.5)];
+    let b = make(
+        &[square()],
+        &plain(),
+        &motion(2.0, 2.0, &law, Walls::Joined),
+    );
+    let radii = cylinders(&b);
+    assert_eq!(radii.len(), 4, "{radii:?}");
+    for r in radii {
+        assert!((r - 5.3).abs() <= 1e-12 || (r - 6.3).abs() <= 1e-12, "{r}");
+    }
+    for &(turn, d) in &law {
+        let t = TAU * turn;
+        for c in [[5.0, 0.0], [6.0, 1.0]] {
+            let want = helix(&plain(), 1.0, 2.0, c, t, d);
+            let near = b
+                .vertices()
+                .map(|v| (v.point() - want).length())
+                .fold(f64::INFINITY, f64::min);
+            assert!(near <= 1e-12, "{turn} {c:?}: {near}");
+        }
+    }
+    // The volume: A (Theta r + int d): int d over the turn is
+    // 2 pi (0.5 * 0.15 + 1 * 0.3 + 0.5 * -0.1).
+    let int_d = TAU * (0.5 * 0.15 + 0.3 + 0.5 * (-0.1));
+    assert_volume(&b, &plain(), 4.0 * PI * 5.5 + int_d, "law");
+    assert_on_screw(&b, &plain(), 1.0, 2.0, 2.0, &law, &square(), approx());
+}
+
+#[test]
+fn left_hands_far_sides_and_tilts_keep_the_volume() {
+    let want = 2.5 * TAU * 5.5;
+    let mirrored = polygon(&[[-5.0, 0.0], [-5.0, 1.0], [-6.0, 1.0], [-6.0, 0.0]]);
+    for (loops, frame, pitch, side) in [
+        (vec![square()], plain(), -2.0, 1.0),
+        (vec![mirrored.clone()], plain(), 2.0, -1.0),
+        (vec![mirrored.clone()], tilted(), -1.5, -1.0),
+        (vec![square()], tilted(), 1.5, 1.0),
+    ] {
+        for walls in [Walls::Pieces, Walls::Joined] {
+            let b = make(&loops, &frame, &motion(pitch, 2.5, &[], walls));
+            assert_volume(&b, &frame, want, "hand/side/tilt");
+            assert_on_screw(&b, &frame, side, pitch, 2.5, &[], &loops[0], approx());
+        }
+    }
+}
+
+#[test]
+fn a_hole_sweeps_an_inner_wall() {
+    let outer = polygon(&[[5.0, 0.0], [7.0, 0.0], [7.0, 1.5], [5.0, 1.5]]);
+    let hole = polygon(&[[5.5, 0.5], [5.5, 1.0], [6.5, 1.0], [6.5, 0.5]]);
+    for walls in [Walls::Pieces, Walls::Joined] {
+        let b = make(
+            &[outer.clone(), hole.clone()],
+            &plain(),
+            &motion(2.0, 1.5, &[], walls),
+        );
+        let want = 1.5 * TAU * (3.0 - 0.5) * 6.0;
+        assert_volume(&b, &plain(), want, "hole");
+    }
+}
+
+/// A circle sweeps a coil (one wall, its seam the path of its one vertex); an arc's wall is
+/// procedural too.
+#[test]
+fn circles_and_arcs_sweep_coils() {
+    let r = 0.4;
+    let coil = vec![Seg::Circle([5.5, 0.5], r, true)];
+    for walls in [Walls::Pieces, Walls::Joined] {
+        let b = make(&[coil.clone()], &plain(), &motion(2.0, 3.0, &[], walls));
+        assert_eq!(faces(&b), 3);
+        assert_volume(&b, &plain(), 3.0 * TAU * PI * r * r * 5.5, "coil");
+        assert_on_screw(&b, &plain(), 1.0, 2.0, 3.0, &[], &coil, approx());
+    }
+    let law = [(0.0, 0.0), (2.0, 1.0)];
+    let b = make(
+        &[coil.clone()],
+        &tilted(),
+        &motion(-2.0, 2.0, &law, Walls::Joined),
+    );
+    // int d over the turn: 2 turns of a mean offset 0.5.
+    let want = PI * r * r * (2.0 * TAU * 5.5 + 2.0 * TAU * 0.5);
+    assert_volume(&b, &tilted(), want, "coil with law");
+    // A D: down the line x = 5, out round the half circle of radius 0.5.
+    let d = vec![
+        Seg::Line([5.0, 1.0], [5.0, 0.0]),
+        Seg::Arc([5.0, 0.5], [5.0, 0.0], [5.0, 1.0], true),
+    ];
+    let area = PI * 0.25 / 2.0;
+    let centroid = 5.0 + 2.0 / (3.0 * PI);
+    for walls in [Walls::Pieces, Walls::Joined] {
+        let b = make(&[d.clone()], &plain(), &motion(1.5, 1.25, &[], walls));
+        assert_volume(&b, &plain(), 1.25 * TAU * area * centroid, "D");
+        assert_on_screw(&b, &plain(), 1.0, 1.5, 1.25, &[], &d, approx());
+    }
+}
+
+#[test]
+fn a_partial_turn_may_be_taller_than_its_pitch() {
+    let b = make(
+        &[square()],
+        &plain(),
+        &motion(0.5, 0.75, &[], Walls::Pieces),
+    );
+    assert_volume(&b, &plain(), 0.75 * TAU * 5.5, "partial");
+}
+
+#[test]
+fn refusals() {
+    let sq = [square()];
+    let m = |pitch, turns, law: &[(f64, f64)]| motion(pitch, turns, law, Walls::Pieces);
+    assert!(matches!(
+        refusal(&sq, &m(f64::NAN, 1.0, &[])),
+        ScrewFault::Pitch { .. }
+    ));
+    assert!(matches!(
+        refusal(&sq, &m(0.0, 1.0, &[])),
+        ScrewFault::Pitch { .. }
+    ));
+    assert!(matches!(
+        refusal(&sq, &m(0.0, 1.0, &[(0.0, 0.0), (1.0, 0.0)])),
+        ScrewFault::Pitch { .. }
+    ));
+    assert!(matches!(
+        refusal(&sq, &m(2.0, 0.0, &[])),
+        ScrewFault::Turns { .. }
+    ));
+    assert!(matches!(
+        refusal(&sq, &m(2.0, f64::INFINITY, &[])),
+        ScrewFault::Turns { .. }
+    ));
+    assert_eq!(
+        refusal(&sq, &m(2.0, 1.0, &[(0.5, 0.0), (0.5, 1.0)])),
+        ScrewFault::Law { index: 1 }
+    );
+    assert_eq!(
+        refusal(&sq, &m(2.0, 1.0, &[(0.0, 0.0), (1.5, 1.0)])),
+        ScrewFault::Law { index: 1 }
+    );
+    assert_eq!(
+        refusal(&sq, &m(2.0, 1.0, &[(-0.1, 0.0)])),
+        ScrewFault::Law { index: 0 }
+    );
+    assert!(matches!(
+        refusal(&sq, &m(2.0, 1.0, &[(0.0, 0.0), (1.0, -5.0)])),
+        ScrewFault::Axis { .. }
+    ));
+    let touching = [polygon(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])];
+    assert!(matches!(
+        refusal(&touching, &m(2.0, 1.0, &[])),
+        ScrewFault::Axis { .. }
+    ));
+    let across = [polygon(&[[-1.0, 0.0], [1.0, 0.0], [1.0, 1.0], [-1.0, 1.0]])];
+    assert!(matches!(
+        refusal(&across, &m(2.0, 1.0, &[])),
+        ScrewFault::Axis { .. }
+    ));
+    assert_eq!(
+        refusal(&sq, &m(1.0, 1.0, &[])),
+        ScrewFault::Coils {
+            height: 1.0,
+            pitch: 1.0
+        }
+    );
+    assert!(matches!(
+        refusal(&sq, &m(2.0, 5000.0, &[])),
+        ScrewFault::TooFine { .. }
+    ));
+    let f = ScrewFault::Coils {
+        height: 1.0,
+        pitch: 1.0,
+    };
+    assert_eq!(f.name(), "coils");
+    assert_eq!(MakeError::Refused(Refusal::Screw(f)).name(), "screw");
+}
