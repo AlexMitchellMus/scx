@@ -3967,3 +3967,120 @@ Open questions:
 - **A NURBS curve against a NURBS surface.** This is deferred, as 77 §6.3 says.
 - **Degree-4p spans of high-degree curves.** These have not been measured for root-isolation
   depth. `RootLimits::DEFAULT` is used.
+
+### 13.53 FT7 as built (11-28)
+
+`crates/scx-surface/src/approximate.rs` (77 row FT7; 01 C10). It is a new module with tests in `approximate/tests.rs`. It reuses FT3's `Jet2`, the chord-bound argument and the constants `CLOSE` and `FLOOR_UNITS`, plus CN3's `interpolate_on` and NS4's `partials_over_piece`. No other crate is touched.
+
+Public API (re-exported at the crate root):
+
+- **`SurfaceFn<const D>`**, the source trait:
+  - `domain() -> Extent2d`;
+  - `breaks(ParamAxis) -> &[f64]`: where the source may not be twice differentiable;
+  - `eval<T: Trig>(u, v) -> [T; D]`: one code path for `f64`, `Ivl` and `Jet2`;
+  - a provided `partials_over(u: Ivl, v: Ivl) -> SurfaceJet<[Ivl; D], 2>`.
+
+  The default `partials_over` makes two `Jet2` evaluations. Each varies one direction and holds the other as an interval. The `(1, 1)` entry is the whole line and is never read. A procedural kind with a tighter enclosure overrides it; PK2's offset would use research 55's base-partials form.
+- **`SurfaceFnF64<const D>`**: `domain` and `eval(f64, f64)`.
+- **`approximate(&impl SurfaceFn<D>, &SurfaceAim, &mut Budget, &Stop) -> Result<Approximation<D>, ApproximateError>`**.
+- **`approximate_sampled`**, the same for an `f64`-only source. Every bound it returns is `Bound::Unproven { sampled }`.
+- **`SurfaceAim { within, degrees: (p, q) }`**.
+- **`Approximation { surface: NurbsSurface<D>, cells: Vec<CellBound>, bound, fits, ended: Ended }`**:
+  - `cells` lists every cell in u-major order;
+  - `CellBound { uv: Extent2d, bound: Bound }`;
+  - `Bound::{Certified { bound, method }, Unproven { sampled }}`;
+  - `Ended::{Within, Cap, Floor, NoRoom}`.
+- **`ApproximateError`**. Its variants are `Aim`, `Degree`, `Domain`, `SourceNotFinite`, `Knots`, `Fit`, `Surface`, `Exhausted`, `Stopped` and `Defect`, each with `kind()`, `name()`, a one-frame Display and `source()`.
+- **Named constants**:
+  - `MAX_CONTROL_POINTS = 65_536`: the cap over the whole net, 256 x 256;
+  - `MAX_PIECES = 64`: boxes per cell in the branch and bound;
+  - `SPLIT = 0.5`;
+  - `SAMPLE_STEPS = 4`: 5 x 5 samples a cell on the f64 path.
+
+Decisions.
+
+- **The surface is polynomial and clamped, interpolated at the Greville points.** Each net is CN3's tensor interpolation of the source at the Greville abscissae of both knot vectors. Every fit has simple interior knots, and the source's own breaks are not forced into the fit.
+  - For: this is one solve per round. Interpolating at the domain corners makes the rounding floor exact (see below), and the knots alone decide the fit.
+  - Against: it is a few times off the best fit for its spans, which least squares would get closer to. Least squares, though, would need a sampling density, and a looser aim's fit would then depend on it.
+- **The certificate is a branch and bound over uv boxes, research 55's interval Taylor model in tensor form.** On a box, with `g = F - S`, the bound is `|g| <= max |g(corners)| + hu^2/8 sup|g_uu| + hv^2/8 sup|g_vv|`.
+  - Why it holds: `g` minus its bilinear interpolant is the linear-interpolation error along `u`, plus the `v` error at the two `u` ends interpolated. Both kernels are sign-definite, so no mixed partial is needed. This is why the default `partials_over` may leave `(1, 1)` whole.
+  - The same bound is also taken on `|g|^2`, and so is the direct enclosure; the smallest of the three holds.
+  - The fit's partials come from NS4's centred Taylor form, so their excess falls as the cube of the box. This is FT3's lesson.
+  - The cell is cut first at the source's breaks. The worst box is then halved in the direction of its larger second-derivative term, and a child is never above its parent. It stops within the aim, within `CLOSE` of the largest `|g|` found at a point, or at `MAX_PIECES`.
+  - The method is `Method::Interval`.
+- **Several knots a round, per direction: the measured change from FT3.** Each cell's *rank* is the largest bound over its first boxes, which are its break-cut boxes before the branch and bound halves them. The rank does not depend on the aim, and it is at least the cell's certified bound.
+  - The rank is split into a `u` share and a `v` share as that box's two second-derivative terms are.
+  - A `u` span's rank is the largest `u` share over its column of cells, and a `v` span's rank the largest `v` share over its row.
+  - Every span whose rank is at least `SPLIT` times the largest of either direction is halved at its middle.
+  - The ranks depend only on the fit, which depends only on the knots. So the fit sequence is the same for every aim, and the aim decides only where the search stops: a looser aim's knots are among a tighter one's. This is tested in every ladder.
+  - Against greedy (FT3's one knot a round, `SPLIT = 1`):
+    - fits drop from O(spans) to O(log spans);
+    - evaluations drop 1.6 to 66 times (counts below);
+    - the cost is sometimes more spans than greedy reaches: the torus at 1e-6 has 32 x 57 against greedy's 32 x 32.
+  - `SPLIT = 0.25` was measured too. It halves the plane's evaluations at 1e-8, but on the torus it gives more spans at 1e-2 and 1e-8 (4 x 4 against 2 x 4, and 128 x 256 against 128 x 227). 0.5 is kept as the middle.
+- **One constant cap per fitter (77 Q6).** The cap is `MAX_CONTROL_POINTS` over the whole net, not a cap per direction. The search stops with `Ended::Cap` and the last fit before the next round would pass it.
+- **Two rules for the rounding floor, as in FT3.**
+  - The first stops on an aim under half the widest of the source's enclosures at the four domain corners. The fit interpolates there, and `g` is at least as wide as `F`.
+  - The second stops when a cell past the aim is within `FLOOR_UNITS` widths of its point enclosures.
+  - Either rule gives `Ended::Floor`.
+- **The f64-only path runs the same search on the measured values.** The grid, the interpolation and the halving are the same. Each cell's value is the largest `|F - S|` at 5 x 5 samples. Its shares are the second differences across the middle lines, which play the part of `h^2/8 |g''|`. The f64 path has no floor rule, and its bounds are never certified (01 C10).
+- **Against 01 C10.**
+  - `eval` is bounded by `Trig` (FT3's `CurveFn`), not by `JetScalar`, and returns `D` coordinates.
+  - The function returns `Approximation`, not a `(BSplineSurface, Vec<SpanCert>)` pair.
+  - The f64 path is its own trait and function, not a flag.
+  - The aim is an `f64` in the source's units.
+  - `breaks` is new.
+- **The budget is charged one unit per source evaluation.** A grid point and a point enclosure each cost one. A box costs two, because the default `partials_over` makes two jets.
+
+Tests (`approximate/tests.rs`, 12). Every certified cell is checked against the truth on a 9 x 9 grid: the f64 same-parameter `|F - S|`, and the closed-form distance from the analytic surface.
+
+- `an_affine_plane_is_one_cell_at_rounding`: one fit and one cell; the bound is under 1e-10.
+- `a_curved_plane_is_within_every_aim`, `a_sphere_is_within_every_aim` and `a_torus_is_within_every_aim`:
+  - the plane is checked against `|n . (S - o)|`, the sphere (r = 3) against `||S| - r|` and the torus (R = 5, r = 1.5) against the closed-form torus distance;
+  - each is run on a ladder of aims from 1e-1 down to 1e-4 (1e-3 for the torus);
+  - every result must be `Within` and certified, and each looser aim's knots must be among the tighter's.
+- `a_torus_at_degree_two_and_five`.
+- `an_f64_source_is_never_certified`: every cell is `Unproven`.
+- `a_break_cuts_the_certificate`: the source is `u |u|`, run with and without its break given.
+- `hostile_input_is_refused`: covers the aim, the degree, the domain, a source that is not finite, the budget and the stop flag.
+- `an_aim_under_the_rounding_is_the_floor`: one fit, `Floor`.
+- `the_cap_ends_the_search_with_the_last_fit`: a cap of 100 points.
+- `the_default_enclosure_holds_the_partials`: checked against central differences.
+- `errors_name_themselves`.
+
+No test was removed.
+
+Counts. Release build on the 24-core build box, single-threaded, cubic in both directions:
+
+- the plane is `Curved` on `[0, 2] x [-1, 1]`, quadratic in `v`, so it has one `v` span;
+- the sphere covers `[0, 1.5] x [-0.7, 0.7]`;
+- the torus covers `[0, 1.2] x [-1, 2]`.
+
+An evaluation is one point or one box jet. Every row ended `Within`.
+
+| source | aim | spans (u x v) | fits | evaluations | ms | greedy (SPLIT 1): spans, fits, evaluations |
+|---|---|---|---|---|---|---|
+| plane | 1e-2 | 8 x 1 | 4 | 786 | 7 | 6 x 1, 6, 1,278 |
+| plane | 1e-4 | 15 x 1 | 5 | 4,962 | 55 | 15 x 1, 15, 22,308 |
+| plane | 1e-6 | 66 x 1 | 9 | 67,202 | 539 | 61 x 1, 61, 694,804 |
+| plane | 1e-8 | 516 x 1 | 15 | 672,164 | 5,051 | 479 x 1, 479, 44,563,116 |
+| sphere | 1e-2 | 2 x 2 | 2 | 809 | 5 | 2 x 2, 3, 1,597 |
+| sphere | 1e-4 | 8 x 8 | 4 | 18,955 | 119 | 8 x 8, 15, 107,233 |
+| sphere | 1e-6 | 32 x 32 | 6 | 329,349 | 2,050 | 30 x 32, 61, 6,201,138 |
+| sphere | 1e-8 | 128 x 128 | 8 | 8,408,603 | 50,546 | 128 x 128, 255, 538,376,385 |
+| torus | 1e-2 | 2 x 4 | 3 | 1,991 | 12 | 2 x 3, 4, 3,919 |
+| torus | 1e-4 | 8 x 15 | 6 | 41,948 | 256 | 8 x 16, 23, 273,927 |
+| torus | 1e-6 | 32 x 57 | 10 | 890,060 | 5,375 | 32 x 32, 63, 8,304,619 |
+| torus | 1e-8 | 128 x 227 | 14 | 14,276,065 | 91,946 | did not finish in about 2 h (over 300 fits) |
+
+At these counts an evaluation costs about 6 to 8 us, and each cell is recertified every round.
+
+Open questions.
+
+- **Time per span (77 §9, for PK2-4).** Re-proving every cell on every fit dominates. At 1e-8, a cell costs about 3 ms over the search.
+  - The fit is a global interpolation, so every cell moves each round and none can be kept.
+  - A cell that is already within the aim could skip its branch and bound and be bounded once at the end. That would make the search aim-dependent again, which is the FT3 trade.
+  - Evaluating the cells in parallel would remove most of the wall time.
+- **Spans are slightly above greedy's at some aims** (the torus at 1e-6: 1,824 cells against 1,024). A last round that halves only the cells still past the aim, or a finer `SPLIT` near the stop, could close the gap. It needs measurement against PK2's sources.
+- **The default `partials_over` overestimates `F` near poles.** Both `Jet2` passes hold the other variable as an interval. No pole sources were measured; PK kinds that have one should override it.
+- **The source's breaks are not knots of the fit.** A C1 source converges only as `h^2` at its break. Making the breaks double knots of the fit is a CN3 question.

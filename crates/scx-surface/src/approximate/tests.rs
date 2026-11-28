@@ -1,0 +1,452 @@
+// Written for solidcorex. Apache-2.0.
+//! FT7's truths (77 row FT7): a plane, a sphere and a torus written as [`SurfaceFn`]s, every
+//! cell's bound judged against the closed form (the same-parameter distance from the source,
+//! and the distance from the analytic surface), and an `f64`-only source never certified.
+
+use super::*;
+use scx_num::budget::{Budget, Stop};
+use scx_num::interval::Ivl;
+use scx_num::trig::Trig;
+
+/// A closed-form surface: one evaluator over every scalar with sine and cosine.
+trait Form {
+    fn at<T: Trig>(&self, u: T, v: T) -> [T; 3];
+    /// The distance of a point from the analytic surface.
+    fn distance(&self, x: [f64; 3]) -> f64;
+}
+
+struct Analytic<F> {
+    uv: [f64; 4],
+    breaks: [Vec<f64>; 2],
+    f: F,
+}
+
+impl<F: Form> Analytic<F> {
+    fn new(uv: [f64; 4], f: F) -> Self {
+        Self {
+            uv,
+            breaks: [Vec::new(), Vec::new()],
+            f,
+        }
+    }
+}
+
+impl<F: Form> SurfaceFn<3> for Analytic<F> {
+    fn domain(&self) -> Extent2d {
+        let [a, b, c, d] = self.uv;
+        Extent2d::from_bounds(a, c, b, d).expect("a finite domain")
+    }
+    fn breaks(&self, axis: ParamAxis) -> &[f64] {
+        match axis {
+            ParamAxis::U => &self.breaks[0],
+            ParamAxis::V => &self.breaks[1],
+        }
+    }
+    fn eval<T: Trig>(&self, u: T, v: T) -> [T; 3] {
+        self.f.at(u, v)
+    }
+}
+
+/// The same source known only in `f64`.
+struct Floats<F>(Analytic<F>);
+
+impl<F: Form> SurfaceFnF64<3> for Floats<F> {
+    fn domain(&self) -> Extent2d {
+        SurfaceFn::domain(&self.0)
+    }
+    fn eval(&self, u: f64, v: f64) -> [f64; 3] {
+        self.0.f.at(u, v)
+    }
+}
+
+fn k<T: Trig>(x: f64) -> T {
+    T::lift(x)
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// `(u, v, 0)` tilted into the plane through `O` with normal `N`: affine, so a bilinear net
+/// holds it to rounding.
+struct Flat;
+
+/// The plane through `O` spanned by `E1`, `E2`, with a curved parameterisation.
+struct Curved;
+
+const O: [f64; 3] = [1.0, -2.0, 0.5];
+const E1: [f64; 3] = [0.6, 0.8, 0.0];
+const E2: [f64; 3] = [0.0, 0.0, 1.0];
+const N: [f64; 3] = [0.8, -0.6, 0.0];
+
+fn in_plane<T: Trig>(s: T, t: T) -> [T; 3] {
+    core::array::from_fn(|i| k::<T>(O[i]) + k::<T>(E1[i]) * s + k::<T>(E2[i]) * t)
+}
+
+impl Form for Flat {
+    fn at<T: Trig>(&self, u: T, v: T) -> [T; 3] {
+        in_plane(k::<T>(2.0) * u - v, u + k::<T>(3.0) * v)
+    }
+    fn distance(&self, x: [f64; 3]) -> f64 {
+        dot(N, core::array::from_fn(|i| x[i] - O[i])).abs()
+    }
+}
+
+impl Form for Curved {
+    fn at<T: Trig>(&self, u: T, v: T) -> [T; 3] {
+        let (s, c) = (k::<T>(2.0) * u).sin_cos();
+        in_plane(u + k::<T>(0.4) * s, v * v + u * v * c)
+    }
+    fn distance(&self, x: [f64; 3]) -> f64 {
+        Flat.distance(x)
+    }
+}
+
+/// The sphere of radius 3 about the origin, by longitude and latitude.
+struct Ball;
+
+const R_BALL: f64 = 3.0;
+
+impl Form for Ball {
+    fn at<T: Trig>(&self, u: T, v: T) -> [T; 3] {
+        let (su, cu) = u.sin_cos();
+        let (sv, cv) = v.sin_cos();
+        let r = k::<T>(R_BALL);
+        [r * cu * cv, r * su * cv, r * sv]
+    }
+    fn distance(&self, x: [f64; 3]) -> f64 {
+        (dot(x, x).sqrt() - R_BALL).abs()
+    }
+}
+
+/// The torus of radii 5 and 1.5 about `z`.
+struct Donut;
+
+const R_MAJOR: f64 = 5.0;
+const R_MINOR: f64 = 1.5;
+
+impl Form for Donut {
+    fn at<T: Trig>(&self, u: T, v: T) -> [T; 3] {
+        let (su, cu) = u.sin_cos();
+        let (sv, cv) = v.sin_cos();
+        let w = k::<T>(R_MAJOR) + k::<T>(R_MINOR) * cv;
+        [w * cu, w * su, k::<T>(R_MINOR) * sv]
+    }
+    fn distance(&self, x: [f64; 3]) -> f64 {
+        let rho = (x[0] * x[0] + x[1] * x[1]).sqrt() - R_MAJOR;
+        ((rho * rho + x[2] * x[2]).sqrt() - R_MINOR).abs()
+    }
+}
+
+/// `(u, v, u |u|)`: once differentiable across `u = 0`, its break.
+struct Kink;
+
+impl Form for Kink {
+    fn at<T: Trig>(&self, u: T, v: T) -> [T; 3] {
+        let (lo, hi) = u.ends();
+        let z = if lo >= 0.0 {
+            u * u
+        } else if hi <= 0.0 {
+            -(u * u)
+        } else {
+            (u * u).join(-(u * u))
+        };
+        [u, v, z]
+    }
+    fn distance(&self, x: [f64; 3]) -> f64 {
+        (x[2] - x[0] * x[0].abs()).abs()
+    }
+}
+
+fn aim(within: f64) -> SurfaceAim {
+    SurfaceAim {
+        within,
+        degrees: (3, 3),
+    }
+}
+
+fn run<F: Form>(f: &Analytic<F>, within: f64) -> Approximation<3> {
+    approximate(f, &aim(within), &mut Budget::unlimited(), &Stop::new()).expect("approximates")
+}
+
+/// The fit at `(u, v)` from the cell's own side.
+fn at(a: &Approximation<3>, cell: &CellBound, u: f64, v: f64) -> [f64; 3] {
+    let side = |x: f64, hi: f64| {
+        if x >= hi {
+            Approach::Below
+        } else {
+            Approach::Above
+        }
+    };
+    a.surface
+        .point([u, v], [side(u, cell.uv.x_max()), side(v, cell.uv.y_max())])
+        .expect("evaluates")
+}
+
+/// Every cell's bound against the truth on a 9 x 9 grid of it: the same-parameter distance
+/// from the source, and the distance from the analytic surface (at most the first). A sample
+/// is `f64`, so a few units of rounding are allowed above the bound.
+fn check_against_truth<F: Form>(f: &Analytic<F>, a: &Approximation<3>) {
+    let n = 8;
+    for cell in &a.cells {
+        let b = cell.bound.value();
+        let slack = b + 1e-12;
+        for i in 0..=n {
+            for j in 0..=n {
+                let u =
+                    cell.uv.x_min() + (cell.uv.x_max() - cell.uv.x_min()) * (i as f64 / n as f64);
+                let v =
+                    cell.uv.y_min() + (cell.uv.y_max() - cell.uv.y_min()) * (j as f64 / n as f64);
+                let s = at(a, cell, u, v);
+                let x = f.f.at(u, v);
+                let same: f64 = (0..3)
+                    .map(|c| (x[c] - s[c]) * (x[c] - s[c]))
+                    .sum::<f64>()
+                    .sqrt();
+                assert!(
+                    same <= slack,
+                    "same-parameter {same} over the bound {b} at ({u}, {v})"
+                );
+                let off = f.f.distance(s);
+                assert!(
+                    off <= slack,
+                    "off the surface by {off}, over the bound {b} at ({u}, {v})"
+                );
+            }
+        }
+    }
+}
+
+/// The interior knots of a fit, each direction.
+fn interior(a: &Approximation<3>) -> [Vec<f64>; 2] {
+    [ParamAxis::U, ParamAxis::V].map(|axis| {
+        let k = a.surface.knots(axis);
+        let p = a.surface.degree(axis);
+        k[p + 1..k.len() - p - 1].to_vec()
+    })
+}
+
+/// A ladder of aims: every result within its aim and certified, every bound holding against
+/// the truth, and each looser aim's knots among the tighter's.
+fn ladder<F: Form>(f: &Analytic<F>, aims: &[f64]) {
+    let mut last: Option<[Vec<f64>; 2]> = None;
+    for &w in aims {
+        let a = run(f, w);
+        assert_eq!(a.ended, Ended::Within, "aim {w}");
+        assert!(a.bound.is_certified());
+        assert!(a.bound.value() <= w, "aim {w}: bound {}", a.bound.value());
+        assert!(
+            a.cells
+                .iter()
+                .all(|c| c.bound.is_certified() && c.bound.value() <= w)
+        );
+        let spans = interior(&a).map(|k| k.len() + 1);
+        assert_eq!(a.cells.len(), spans[0] * spans[1]);
+        check_against_truth(f, &a);
+        let knots = interior(&a);
+        if let Some(prev) = &last {
+            for (loose, tight) in prev.iter().zip(&knots) {
+                assert!(
+                    loose.iter().all(|x| tight.contains(x)),
+                    "{loose:?} not in {tight:?}"
+                );
+            }
+        }
+        last = Some(knots);
+    }
+}
+
+#[test]
+fn an_affine_plane_is_one_cell_at_rounding() {
+    let f = Analytic::new([-1.0, 2.0, 0.0, 1.5], Flat);
+    let a = run(&f, 1e-9);
+    assert_eq!(a.ended, Ended::Within);
+    assert_eq!(a.fits, 1);
+    assert_eq!(a.cells.len(), 1);
+    assert!(a.bound.value() < 1e-10, "{:?}", a.bound);
+    check_against_truth(&f, &a);
+}
+
+#[test]
+fn a_curved_plane_is_within_every_aim() {
+    let f = Analytic::new([0.0, 2.0, -1.0, 1.0], Curved);
+    ladder(&f, &[1e-1, 1e-2, 1e-3, 1e-4]);
+}
+
+#[test]
+fn a_sphere_is_within_every_aim() {
+    let f = Analytic::new([0.0, 1.5, -0.7, 0.7], Ball);
+    ladder(&f, &[1e-1, 1e-2, 1e-3, 1e-4]);
+}
+
+#[test]
+fn a_torus_is_within_every_aim() {
+    let f = Analytic::new([0.0, 1.2, -1.0, 2.0], Donut);
+    ladder(&f, &[1e-1, 1e-2, 1e-3]);
+}
+
+#[test]
+fn a_torus_at_degree_two_and_five() {
+    let f = Analytic::new([0.0, 1.2, -1.0, 2.0], Donut);
+    for degrees in [(2, 2), (5, 2)] {
+        let a = approximate(
+            &f,
+            &SurfaceAim {
+                within: 1e-3,
+                degrees,
+            },
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .expect("approximates");
+        assert_eq!(a.ended, Ended::Within);
+        assert_eq!(a.surface.degree(ParamAxis::U), degrees.0);
+        assert_eq!(a.surface.degree(ParamAxis::V), degrees.1);
+        check_against_truth(&f, &a);
+    }
+}
+
+#[test]
+fn an_f64_source_is_never_certified() {
+    let f = Floats(Analytic::new([0.0, 1.5, -0.7, 0.7], Ball));
+    let a = approximate_sampled(&f, &aim(1e-4), &mut Budget::unlimited(), &Stop::new())
+        .expect("approximates");
+    assert_eq!(a.ended, Ended::Within);
+    assert!(!a.bound.is_certified());
+    assert!(
+        a.cells
+            .iter()
+            .all(|c| matches!(c.bound, Bound::Unproven { .. }))
+    );
+    assert!(a.bound.value() <= 1e-4);
+    // The certified search of the same surface reaches the same aim with at least as many
+    // cells: a sample can only miss distance.
+    let c = run(&f.0, 1e-4);
+    assert!(c.cells.len() >= a.cells.len());
+}
+
+#[test]
+fn a_break_cuts_the_certificate() {
+    let mut f = Analytic::new([-1.0, 1.3, 0.0, 1.0], Kink);
+    f.breaks[0] = vec![0.0, 0.0, 5.0];
+    let a = run(&f, 1e-3);
+    assert_eq!(a.ended, Ended::Within);
+    check_against_truth(&f, &a);
+    // Without the break the jets of a box across it join both sides: still sound.
+    let g = Analytic::new([-1.0, 1.3, 0.0, 1.0], Kink);
+    let b = run(&g, 1e-3);
+    check_against_truth(&g, &b);
+}
+
+#[test]
+fn hostile_input_is_refused() {
+    let f = Analytic::new([0.0, 1.5, -0.7, 0.7], Ball);
+    let go = |aim: SurfaceAim| approximate(&f, &aim, &mut Budget::unlimited(), &Stop::new());
+    for within in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        let e = go(aim(within)).expect_err("refused");
+        assert!(matches!(e, ApproximateError::Aim { .. }), "{e}");
+        assert_eq!(e.kind(), ErrorKind::Refused);
+    }
+    for degrees in [(0, 3), (3, MAX_DEGREE + 1)] {
+        let e = go(SurfaceAim {
+            within: 1e-3,
+            degrees,
+        })
+        .expect_err("refused");
+        assert!(matches!(e, ApproximateError::Degree { .. }), "{e}");
+    }
+    let flat = Analytic::new([0.0, 0.0, -0.7, 0.7], Ball);
+    let e = approximate(&flat, &aim(1e-3), &mut Budget::unlimited(), &Stop::new())
+        .expect_err("refused");
+    assert_eq!(e, ApproximateError::Domain);
+
+    struct Hole;
+    impl Form for Hole {
+        fn at<T: Trig>(&self, u: T, v: T) -> [T; 3] {
+            [u, v, k::<T>(1.0) / u]
+        }
+        fn distance(&self, _: [f64; 3]) -> f64 {
+            0.0
+        }
+    }
+    let e = approximate(
+        &Analytic::new([0.0, 1.0, 0.0, 1.0], Hole),
+        &aim(1e-3),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .expect_err("refused");
+    assert!(matches!(e, ApproximateError::SourceNotFinite { .. }), "{e}");
+
+    let e = approximate(&f, &aim(1e-6), &mut Budget::new(50), &Stop::new()).expect_err("runs out");
+    assert!(matches!(e, ApproximateError::Exhausted(_)), "{e}");
+    assert_eq!(e.kind(), ErrorKind::Exhausted);
+    let stop = Stop::new();
+    stop.set();
+    let e = approximate(&f, &aim(1e-6), &mut Budget::unlimited(), &stop).expect_err("stopped");
+    assert!(matches!(e, ApproximateError::Stopped(_)), "{e}");
+    assert_eq!(e.kind(), ErrorKind::Cancelled);
+}
+
+#[test]
+fn an_aim_under_the_rounding_is_the_floor() {
+    let f = Analytic::new([0.0, 1.5, -0.7, 0.7], Ball);
+    let a = run(&f, 1e-300);
+    assert_eq!(a.ended, Ended::Floor);
+    assert_eq!(a.fits, 1);
+    check_against_truth(&f, &a);
+}
+
+#[test]
+fn the_cap_ends_the_search_with_the_last_fit() {
+    let f = Analytic::new([0.0, 1.2, -1.0, 2.0], Donut);
+    let limits = Limits {
+        most: 100,
+        split: SPLIT,
+    };
+    let a = search(
+        &Certified::new(&f),
+        &aim(1e-8),
+        limits,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .expect("searches");
+    assert_eq!(a.ended, Ended::Cap);
+    let points =
+        (a.surface.knots(ParamAxis::U).len() - 4) * (a.surface.knots(ParamAxis::V).len() - 4);
+    assert!(points <= 100, "{points}");
+    check_against_truth(&f, &a);
+}
+
+#[test]
+fn the_default_enclosure_holds_the_partials() {
+    let f = Analytic::new([0.0, 1.2, -1.0, 2.0], Donut);
+    let (u, v) = (Ivl::new(0.3, 0.5), Ivl::new(-0.2, 0.1));
+    let j = f.partials_over(u, v);
+    // Central differences at the box's middle against the enclosures.
+    let (um, vm, h) = (0.4, -0.05, 1e-4);
+    let p = |a: f64, b: f64| f.f.at(a, b);
+    for c in 0..3 {
+        let fu = (p(um + h, vm)[c] - p(um - h, vm)[c]) / (2.0 * h);
+        let fv = (p(um, vm + h)[c] - p(um, vm - h)[c]) / (2.0 * h);
+        let fuu = (p(um + h, vm)[c] - 2.0 * p(um, vm)[c] + p(um - h, vm)[c]) / (h * h);
+        let fvv = (p(um, vm + h)[c] - 2.0 * p(um, vm)[c] + p(um, vm - h)[c]) / (h * h);
+        let holds = |x: Ivl, y: f64| x.lo - 1e-6 <= y && y <= x.hi + 1e-6;
+        assert!(holds(j.get(0, 0).unwrap()[c], p(um, vm)[c]));
+        assert!(holds(j.get(1, 0).unwrap()[c], fu));
+        assert!(holds(j.get(0, 1).unwrap()[c], fv));
+        assert!(holds(j.get(2, 0).unwrap()[c], fuu));
+        assert!(holds(j.get(0, 2).unwrap()[c], fvv));
+    }
+}
+
+#[test]
+fn errors_name_themselves() {
+    let e = ApproximateError::Aim { within: 0.0 };
+    assert_eq!(e.name(), "approximate_aim");
+    assert!(!e.to_string().is_empty());
+    let d = ApproximateError::Defect { why: "x" };
+    assert_eq!(d.kind(), ErrorKind::Defect);
+    assert!(std::error::Error::source(&d).is_none());
+}
