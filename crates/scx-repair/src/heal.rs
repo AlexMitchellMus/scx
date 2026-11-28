@@ -31,16 +31,18 @@
 //! vertices, whose curves' midpoints are within the larger edge reach of each other, is a
 //! sliver: the body records one curve twice. It collapses onto the edge it keeps (a line
 //! first, then the larger reach, then the lower id): the face goes, the other edge's use on
-//! the face across is moved to the kept edge, and the other edge goes. It is done only when:
+//! the face across is moved to the kept edge, and the other edge goes. Slivers come last,
+//! after the pieces and the clusters. It is done only when:
 //!
-//! - the two curves are within the kept edge's reach of each other both ways
-//!   ([`NotCoincident`]): two lines by their ends (the gap is affine), otherwise the
-//!   certified curve-to-curve gap both ways;
+//! - the kept edge is left with two uses, and the sliver shares no face or edge with an
+//!   earlier collapse or edit ([`SliverCause`]): what the pin does in a later round is
+//!   refused here, so one pass stays the fixpoint;
 //! - the face across is a plane ([`FaceKind`]), the kept edge a line ([`SliverCause`]), and
 //!   its pcurve there lifts within the smaller of its reach and the use's ([`OffFace`]);
-//! - the kept edge is left with two uses, and the sliver shares no face or edge with an
-//!   earlier collapse ([`SliverCause`]): what the pin does in a later round is refused here,
-//!   so one pass stays the fixpoint.
+//! - last, as the one search: the two curves are within the kept edge's reach of each other
+//!   both ways ([`NotCoincident`]). Two lines are bounded by their ends (the gap is affine);
+//!   a curve's midpoint off a kept line's carrier is a floor that refuses at once; otherwise
+//!   the certified curve-to-curve gap both ways.
 //!
 //! A cluster whose item would leave a loop of two lines it rebuilt collapses that loop the
 //! same way, within the item.
