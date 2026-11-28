@@ -8,9 +8,11 @@
 //!
 //! - **Faces.** The surface by [`VolumeMap::image`], `near` the middle of the first edge of
 //!   the face's outer loop that has a curve (a point of the face, fixed by the face alone).
-//! - **Edges.** The curve by [`VolumeMap::curve_image`], its interval by the image's
-//!   [`Reparam`](scx_surface::Reparam). A rule checks the edge against the map's domain
-//!   (the bend's `u > 0`, `|v| <= pi d`; the unbend's axis and cut).
+//! - **Edges.** The curve by VM2's rules alone ([`VolumeMap::exact_image_curve`]), its
+//!   interval by the image's [`CurveParam`](scx_surface::CurveParam). A rule checks the edge
+//!   against the map's domain (the bend's `u > 0`, `|v| <= pi d`; the unbend's axis and
+//!   cut). VM2's certified fit is not taken: a fitted edge has no pcurve the exact writer
+//!   makes.
 //! - **Vertices.** By [`VolumeMap::map`].
 //! - **Pcurves.** Kept where the face's image keeps its uv ([`Uv::Same`]) and every edge of
 //!   it keeps its parameter: then `S'(p(t)) = M(S(p(t))) = M(C(t)) = C'(t)`. Otherwise
@@ -28,7 +30,7 @@
 //! boundary is enough: each domain is convex in the coordinates its rules read (`u > 0`,
 //! `|v| <= pi d` is a half slab), and a loop winding round the unbend's axis crosses its
 //! cut. Where no rule names an exact image, [`DeformUnsupported`] names it: the in-volume
-//! procedural kind (PK4) or a certified fit (VM2) is its answer, not built here.
+//! procedural kind (PK4) is its answer, not built here.
 
 use core::fmt;
 use std::sync::Arc;
@@ -38,13 +40,15 @@ use scx_brep::{
     Brep, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FinishCause, Finished, Loop,
     PcurveWriteError,
 };
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Exhausted, Stopped};
 use scx_num::cert::{Basis, Cert, Recorded};
 use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Point3;
-use scx_surface::{CurveImage, Image, NotExact, Surface, Uv, VolumeMap};
+use scx_surface::{CurveImage, CurveNot, CurveParam, Image, NotExact, Surface, Uv, VolumeMap};
 
 /// A deformation has no items to skip: it finishes whole or fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,16 +191,49 @@ impl DeformError {
     }
 
     /// The face and edge a domain cause names, or the face alone.
-    fn not_exact(why: NotExact, face: FaceId, edge: Option<EdgeId>) -> Self {
+    fn not_exact(why: Why, face: FaceId, edge: Option<EdgeId>) -> Self {
         match why {
-            NotExact::MeetsAxis => Self::Refused(DeformRefusal::MeetsAxis { face, edge }),
-            NotExact::OnCut => Self::Refused(DeformRefusal::OnCut { face, edge }),
-            NotExact::OutsideDomain => Self::Refused(DeformRefusal::OutsideDomain { face, edge }),
-            // `NoRule`, and any cause VM1 adds later, is an image not built yet.
-            _ => match edge {
+            Why::MeetsAxis => Self::Refused(DeformRefusal::MeetsAxis { face, edge }),
+            Why::OnCut => Self::Refused(DeformRefusal::OnCut { face, edge }),
+            Why::OutsideDomain => Self::Refused(DeformRefusal::OutsideDomain { face, edge }),
+            Why::NoRule => match edge {
                 Some(edge) => Self::Unsupported(DeformUnsupported::Curve { face, edge }),
                 None => Self::Unsupported(DeformUnsupported::Surface { face }),
             },
+        }
+    }
+}
+
+/// Why a face's or an edge's image is not taken: VM1's and VM2's causes, as [`deform`] reads
+/// them.
+#[derive(Clone, Copy, Debug)]
+enum Why {
+    MeetsAxis,
+    OnCut,
+    OutsideDomain,
+    /// No rule names an exact image (or the span is not finite, which no finished edge has).
+    NoRule,
+}
+
+impl From<NotExact> for Why {
+    fn from(why: NotExact) -> Self {
+        match why {
+            NotExact::MeetsAxis => Self::MeetsAxis,
+            NotExact::OnCut => Self::OnCut,
+            NotExact::OutsideDomain => Self::OutsideDomain,
+            // `NoRule`, and any cause VM1 adds later, is an image not built yet.
+            _ => Self::NoRule,
+        }
+    }
+}
+
+impl From<CurveNot> for Why {
+    fn from(why: CurveNot) -> Self {
+        match why {
+            CurveNot::MeetsAxis => Self::MeetsAxis,
+            CurveNot::OnCut => Self::OnCut,
+            CurveNot::OutsideDomain => Self::OutsideDomain,
+            _ => Self::NoRule,
         }
     }
 }
@@ -345,7 +382,7 @@ impl Edges<'_> {
         &mut self,
         edge: Edge<'_, Finished>,
         budget: &mut Budget,
-        refuse: impl Fn(NotExact) -> DeformError,
+        refuse: impl Fn(Why) -> DeformError,
     ) -> Result<bool> {
         let id = edge.id();
         let at = id.index();
@@ -355,21 +392,23 @@ impl Edges<'_> {
         budget.charge(1)?;
         let g = edge.geometry();
         let (shape, same) = match &g.shape {
-            EdgeShape::Curve { curve, interval } => match self.map.curve_image(curve, *interval) {
-                CurveImage::Exact {
-                    curve,
-                    interval,
-                    param,
-                } => (EdgeShape::Curve { curve, interval }, param.is_same()),
-                CurveImage::NotExact(why) => return Err(refuse(why)),
-            },
+            EdgeShape::Curve { curve, interval } => {
+                match self.map.exact_image_curve(curve, *interval) {
+                    Ok(Some(CurveImage::Exact { curve, over, param })) => {
+                        forward(curve, over, param)
+                    }
+                    // No rule, or a kind of image VM2 adds later.
+                    Ok(_) => return Err(refuse(Why::NoRule)),
+                    Err(why) => return Err(refuse(why.into())),
+                }
+            }
             EdgeShape::Collapsed => (EdgeShape::Collapsed, true),
         };
         // A box the unbend has no bound on reaches its axis.
         let grow = edge
             .bounding_box()
             .and_then(|b| self.map.stretch(&b))
-            .ok_or_else(|| refuse(NotExact::MeetsAxis))?;
+            .ok_or_else(|| refuse(Why::MeetsAxis))?;
         let accuracy =
             scaled(g.accuracy.as_ref(), grow, self.zone).map_err(|()| overflow(id.into()))?;
         let (Some(slot), Some(g)) = (self.images.get_mut(at), self.grows.get_mut(at)) else {
@@ -386,6 +425,36 @@ impl Edges<'_> {
 
     fn grow(&self, id: EdgeId) -> f64 {
         self.grows.get(id.index()).copied().unwrap_or(1.0)
+    }
+}
+
+/// The edge's image running the edge's way: an image whose parameter runs against the
+/// source's (`CurveParam::Affine` with a negative scale) is reversed, `C'(s) = C(-s)` over
+/// the negated span, so the edge's vertices, senses and fins stay. The `bool` is whether
+/// the parameter is the source's.
+fn forward(curve: Curve, over: Extent1d, param: CurveParam) -> (EdgeShape, bool) {
+    match param {
+        CurveParam::Same => (
+            EdgeShape::Curve {
+                curve,
+                interval: over,
+            },
+            true,
+        ),
+        CurveParam::Affine { scale, .. } if scale < 0.0 => (
+            EdgeShape::Curve {
+                curve: curve.reversed(),
+                interval: over.negated(),
+            },
+            false,
+        ),
+        CurveParam::Affine { .. } => (
+            EdgeShape::Curve {
+                curve,
+                interval: over,
+            },
+            false,
+        ),
     }
 }
 
@@ -447,7 +516,7 @@ pub fn deform(body: &Brep, map: &VolumeMap, cx: &mut Cx<'_>) -> Result<Done<NoIt
         };
         let (surface, uv) = match map.image(face.surface(), near) {
             Image::Exact { surface, uv } => (surface, uv),
-            Image::NotExact(why) => return Err(DeformError::not_exact(why, id, None)),
+            Image::NotExact(why) => return Err(DeformError::not_exact(why.into(), id, None)),
         };
         let mut same = uv == Uv::Same;
         for u in face.uses() {

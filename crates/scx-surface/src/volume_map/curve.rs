@@ -1,649 +1,542 @@
 // Written for solidcorex. Apache-2.0.
-//! The images of lines and circles under a volume map (research 77 §5.2: "curve images:
-//! exact by rule"), and the most a map stretches a distance over a box.
+//! The images of curves under a [`VolumeMap`] (research 77 §5.2, VM2; 75 §13.34).
 //!
-//! [`VolumeMap::curve_image`] names the image of a curve over an interval when a rule on its
-//! kind and placing in the map's frame gives one, never by sampling, and otherwise
-//! [`CurveImage::NotExact`]. Each rule also checks the interval against the map's domain:
-//! the bend's `u > 0`, `|v| <= pi d`, and the unbend's axis and cut. Every map keeps a
-//! curve's direction, so a new parameter is `scale t + shift` with `scale > 0`
-//! ([`Reparam`]).
+//! A line and a circle get an exact image by rule where the rule's kind and frame say so
+//! (each a test within [`ALIGNED`](super::ALIGNED), never a sample); every other curve is
+//! refitted by [`fit_within`] to the caller's distance, with the certified bound of every
+//! span. The map's frame has the axis along its z.
 //!
-//! | map | curve (in the map's frame) | image | parameter |
-//! |---|---|---|---|
-//! | bend | line in a plane `v = v0` | the line turned by `v0 / d` | same |
-//! | bend | line along `y` at `u0 > 0` | circle of radius `u0` about the axis | `(\|t_v\| t +- v_o) / d` |
-//! | bend | circle in a plane `v = v0` | the circle turned by `v0 / d` | same |
-//! | unbend | circle about the axis, square to it | line along `y` at `u = r` | same |
-//! | unbend | line or circle in a plane holding the axis | the half-plane laid flat at `v = d theta0` | same |
-//! | twist | line on the axis | itself | same |
-//! | twist | line or circle in a plane square to the axis | turned by the plane's angle | same |
+//! | map | curve (in the map's frame) | image |
+//! |---|---|---|
+//! | bend | line along the axis, `\|v0\| <= pi d` | the line along the axis at `v0 / d` |
+//! | bend | line along `u` at `v0` | the line through the axis at `v0 / d` |
+//! | bend | line along `v` at `u0 > 0` | the circle of radius `u0` about the axis (the angle is the parameter) |
+//! | bend | circle in a plane `v = v0` | the circle in the plane through the axis at `v0 / d` |
+//! | twist | line on the axis; a line or a circle in a plane square to it | itself, or turned |
+//! | unbend | line along the axis | the line along the axis at `(r, d theta)` |
+//! | unbend | line through the axis, one side of it | the line along `u` at `d theta` |
+//! | unbend | circle about the axis in a plane square to it | the line along `v` at `u = r` |
+//! | unbend | circle in a plane holding the axis, off it | the circle in the plane `v = d theta` |
 //!
-//! Anything else, among them a line along the twist's axis off it (a helix) and a line the
-//! bend takes to a spiral, is [`NotExact::NoRule`]: VM2's certified fit or the in-volume
-//! kind.
+//! A rule's image is the same curve at the same parameter ([`CurveParam::Same`]) or the same
+//! points at an affine parameter ([`CurveParam::Affine`]).
 
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::PI;
+use std::sync::Arc;
 
 use scx_curve::{Circle, Curve, Line};
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
-use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
-use scx_num::frame::Frame;
-use scx_num::interval::Ivl;
-use scx_num::trig::Ranged;
+use scx_num::frame::{Frame, Sense};
+use scx_num::trig::Trig;
+use scx_num::units::Length;
+use scx_nurbs::fit::{CurveFn, Ended, FitAim, FitError, SpanBound, fit_within};
 
 use super::{
-    ALIGNED, Bend, CUT_MARGIN, NotExact, Twist, VolumeMap, dir_local, dir_world, norm, sign, small,
+    ALIGNED, Bend, Twist, VolumeMap, along_axis, dir_local, dir_world, norm, placed, sign, small,
     to_local, to_world, turned,
 };
-use super::{bend_local, twist_local, unbend_local};
 
-/// A curve's new parameter: `t' = scale t + shift`, `scale > 0`.
+/// How a curve's image is parametrised: the image at `s` is the map of the source at `t`.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Reparam {
-    scale: f64,
-    shift: f64,
+pub enum CurveParam {
+    /// `s = t`: the pcurves of the source carry over.
+    Same,
+    /// `s = scale t + shift`: the same points at another parameter (a negative scale runs the
+    /// other way).
+    Affine {
+        /// The parameter's scale.
+        scale: f64,
+        /// The parameter's shift.
+        shift: f64,
+    },
 }
 
-impl Reparam {
-    /// The parameter kept.
-    pub const SAME: Self = Self {
-        scale: 1.0,
-        shift: 0.0,
-    };
-
-    /// The factor, positive.
-    #[must_use]
-    pub const fn scale(&self) -> f64 {
-        self.scale
-    }
-
-    /// The offset.
-    #[must_use]
-    pub const fn shift(&self) -> f64 {
-        self.shift
-    }
-
-    /// Whether the parameter is kept exactly.
-    #[must_use]
-    pub fn is_same(&self) -> bool {
-        *self == Self::SAME
-    }
-
-    /// The new parameter of `t`.
-    #[must_use]
-    pub fn apply(&self, t: f64) -> f64 {
-        self.scale * t + self.shift
-    }
-
-    /// The new interval of `e`; `None` when it is not finite.
-    #[must_use]
-    pub fn extent(&self, e: Extent1d) -> Option<Extent1d> {
-        if self.is_same() {
-            return Some(e);
+impl CurveParam {
+    const fn parts(self) -> (f64, f64) {
+        match self {
+            Self::Same => (1.0, 0.0),
+            Self::Affine { scale, shift } => (scale, shift),
         }
-        Extent1d::new(self.apply(e.min()), self.apply(e.max()))
     }
 
-    /// This one, then `next`.
-    fn then(self, next: Self) -> Self {
-        if self.is_same() {
-            return next;
+    /// `self` first, then `then`.
+    fn then(self, then: Self) -> Self {
+        let ((k1, c1), (k2, c2)) = (self.parts(), then.parts());
+        if matches!((self, then), (Self::Same, Self::Same)) {
+            Self::Same
+        } else {
+            Self::Affine {
+                scale: k2 * k1,
+                shift: k2 * c1 + c2,
+            }
         }
-        if next.is_same() {
-            return self;
-        }
-        Self {
-            scale: next.scale * self.scale,
-            shift: next.scale * self.shift + next.shift,
-        }
+    }
+
+    fn over(self, e: Extent1d) -> Option<Extent1d> {
+        let (k, c) = self.parts();
+        Extent1d::spanning(k * e.min() + c, k * e.max() + c)
     }
 }
 
-/// The image of a curve over an interval under a volume map.
+/// A curve refitted within a distance, with what proves it.
 #[derive(Clone, Debug, PartialEq)]
+pub struct Fit {
+    /// The fit: a clamped B-spline on the source's span, so the same parameter.
+    pub curve: Curve,
+    /// The span.
+    pub over: Extent1d,
+    /// A bound of `|map(source(t)) - curve(t)|` over the span, within the aim.
+    pub bound: f64,
+    /// Every span of the fit's own bound, in order.
+    pub spans: Vec<SpanBound>,
+    /// How many fits the search made.
+    pub fits: usize,
+}
+
+/// The image of a curve over a span.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum CurveImage {
-    /// The image is this curve over this interval.
+    /// The image by rule: this curve, over this span of its parameter.
     Exact {
         /// The curve.
         curve: Curve,
-        /// The image of the interval: `param` of it.
-        interval: Extent1d,
-        /// `curve.point(param.apply(t))` is the map of the source's `point(t)`, to rounding.
-        param: Reparam,
+        /// The span, in the image's parameter.
+        over: Extent1d,
+        /// The image's parameter against the source's.
+        param: CurveParam,
     },
-    /// No exact image by rule, or the interval leaves the map's domain.
-    NotExact(NotExact),
+    /// No rule: the certified fit.
+    Fitted(Fit),
 }
 
-const fn refused(why: NotExact) -> CurveImage {
-    CurveImage::NotExact(why)
+/// Why [`VolumeMap::image_curve`] gives no image.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum CurveNot {
+    /// The span is not finite.
+    BadSpan,
+    /// The curve meets the axis of a bend (or an unbend), where the image is not of the rule's
+    /// kind.
+    MeetsAxis,
+    /// The curve crosses or lies on the unbend's cut at `pi`, where its image splits.
+    OnCut,
+    /// The curve lies outside the bend's domain `|v| <= pi d`.
+    OutsideDomain,
+    /// The fit's search ended with its bound past the aim.
+    Unproven {
+        /// The fit's bound, past the aim.
+        bound: f64,
+        /// Why the search stopped.
+        ended: Ended,
+    },
+    /// The fitter refused or stopped.
+    Fit(FitError),
 }
 
-/// The image built of `curve` (`None` where rounding left no curve: no rule).
-fn exact(curve: Option<Curve>, over: Extent1d, param: Reparam) -> CurveImage {
-    let Some(curve) = curve else {
-        return refused(NotExact::NoRule);
-    };
-    match param.extent(over) {
-        Some(interval) => CurveImage::Exact {
-            curve,
-            interval,
-            param,
-        },
-        None => refused(NotExact::NoRule),
+impl From<FitError> for CurveNot {
+    fn from(e: FitError) -> Self {
+        Self::Fit(e)
     }
 }
 
-/// A line placed in the map's frame: its local origin and velocity, the scale its positions
-/// are judged at and its interval's ends and middle.
-struct LocalLine {
-    o: [f64; 3],
-    t: [f64; 3],
-    speed: f64,
-    scale: f64,
-    ends: [f64; 2],
-    mid: f64,
+/// What a rule gives: the image, its span and its parameter, `None` when no rule applies.
+type Step = Option<(Curve, Extent1d, CurveParam)>;
+
+/// `map(curve(t))` over a span, for the fit.
+struct Mapped<'a> {
+    map: &'a VolumeMap,
+    curve: &'a Curve,
+    over: Extent1d,
+    breaks: Vec<f64>,
 }
 
-impl LocalLine {
-    fn new(m: &Frame, l: &Line, over: Extent1d) -> Self {
-        let o = to_local(m, l.origin());
-        let t = dir_local(m, l.direction());
-        let ends = [over.min(), over.max()];
-        let at = |s: f64| norm(add(o, t, s));
-        Self {
-            o,
-            t,
-            speed: norm(t),
-            scale: 1.0 + at(ends[0]).max(at(ends[1])),
-            ends,
-            mid: over.mid(),
-        }
+impl CurveFn<3> for Mapped<'_> {
+    fn domain(&self) -> Extent1d {
+        self.over
     }
 
-    fn at(&self, s: f64) -> [f64; 3] {
-        add(self.o, self.t, s)
+    fn breaks(&self) -> &[f64] {
+        &self.breaks
     }
 
-    /// The velocity's component `k` is rounding beside its length.
-    fn flat(&self, k: usize) -> bool {
-        self.t.get(k).is_some_and(|&c| small(c, self.speed))
+    fn eval<T: Trig>(&self, t: T) -> [T; 3] {
+        let q = self.map.map(self.curve.point_over(t));
+        [q.x, q.y, q.z]
     }
-}
-
-/// `o + s t`.
-fn add(o: [f64; 3], t: [f64; 3], s: f64) -> [f64; 3] {
-    let [a, b, c] = o;
-    let [x, y, z] = t;
-    [s * x + a, s * y + b, s * z + c]
-}
-
-/// A circle placed in the map's frame: its local centre and axes, radius and sense sign.
-struct LocalCircle {
-    c: [f64; 3],
-    x: [f64; 3],
-    y: [f64; 3],
-    z: [f64; 3],
-    r: f64,
-    s: f64,
-    scale: f64,
-}
-
-impl LocalCircle {
-    fn new(m: &Frame, c: &Circle) -> Self {
-        let f = c.frame();
-        let centre = to_local(m, f.origin());
-        let r = c.radius().mm();
-        Self {
-            c: centre,
-            x: dir_local(m, *f.x()),
-            y: dir_local(m, *f.y()),
-            z: dir_local(m, *f.z()),
-            r,
-            s: c.sense().sign(),
-            scale: 1.0 + norm(centre) + r,
-        }
-    }
-
-    /// The point at `t`.
-    fn at(&self, t: f64) -> [f64; 3] {
-        let (sin, cos) = fmath::sin_cos(t);
-        let (a, b) = (self.r * cos, self.r * self.s * sin);
-        let [cx, cy, cz] = self.c;
-        let [xx, xy, xz] = self.x;
-        let [yx, yy, yz] = self.y;
-        [
-            a * xx + b * yx + cx,
-            a * xy + b * yy + cy,
-            a * xz + b * yz + cz,
-        ]
-    }
-
-    /// The least over `over` of the point's component along the unit `e`:
-    /// `c.e + r (cos t x.e + s sin t y.e)`, in closed form.
-    fn least_along(&self, e: [f64; 3], over: Extent1d) -> f64 {
-        let dot = |a: [f64; 3]| {
-            let [p, q, w] = a;
-            let [ep, eq, ew] = e;
-            p * ep + q * eq + w * ew
-        };
-        let (c0, a, b) = (
-            dot(self.c),
-            self.r * dot(self.x),
-            self.r * self.s * dot(self.y),
-        );
-        least_wave(c0, a, b, over)
-    }
-
-    /// The circle carried by a rotation about the local z axis by the angle of `(sin, cos)`
-    /// then the shift `dv` along the local y: the same radius, sense and parameter.
-    fn turned(&self, m: &Frame, sin: f64, cos: f64, dv: f64) -> Option<Curve> {
-        let [a, b, w] = turned(self.c, sin, cos);
-        let frame = Frame::new(
-            to_world(m, [a, b + dv, w]),
-            dir_world(m, turned(self.z, sin, cos)),
-            dir_world(m, turned(self.x, sin, cos)),
-        )?;
-        Circle::new(
-            frame,
-            scx_num::units::Length::from_mm(self.r),
-            sense(self.s),
-        )
-        .ok()
-        .map(Curve::Circle)
-    }
-}
-
-const fn sense(s: f64) -> scx_num::frame::Sense {
-    if s > 0.0 {
-        scx_num::frame::Sense::Forward
-    } else {
-        scx_num::frame::Sense::Reversed
-    }
-}
-
-/// The least of `c0 + a cos t + b sin t` over `over`: `c0 - hypot(a, b)` where the trough
-/// `t = atan2(b, a) + pi` (plus whole turns) is inside, else the lesser end.
-fn least_wave(c0: f64, a: f64, b: f64, over: Extent1d) -> f64 {
-    let f = |t: f64| {
-        let (sin, cos) = fmath::sin_cos(t);
-        a * cos + b * sin + c0
-    };
-    let ends = f(over.min()).min(f(over.max()));
-    let trough = fmath::atan2(b, a) + PI;
-    let first = trough + TAU * ((over.min() - trough) / TAU).ceil();
-    if first <= over.max() {
-        ends.min(c0 - fmath::hypot(a, b))
-    } else {
-        ends
-    }
-}
-
-/// `x` and `y` turned by the angle of `(sin, cos)` (a rigid motion of a line's points).
-fn turned_line(m: &Frame, l: &LocalLine, sin: f64, cos: f64, dv: f64) -> Option<Curve> {
-    let [a, b, w] = turned(l.o, sin, cos);
-    Line::new(
-        to_world(m, [a, b + dv, w]),
-        dir_world(m, turned(l.t, sin, cos)),
-    )
-    .ok()
-    .map(Curve::Line)
-}
-
-/// `|v|` within the bend's range `pi d`, to the cut's margin.
-fn in_range(v: f64, d: f64) -> bool {
-    let reach = PI * d;
-    v.abs() <= CUT_MARGIN * reach + reach
-}
-
-fn bend_curve(b: &Bend, c: &Curve, over: Extent1d) -> CurveImage {
-    let (m, d) = (&b.frame, b.neutral);
-    match c {
-        Curve::Line(line) => {
-            let l = LocalLine::new(m, line, over);
-            let ends = l.ends.map(|s| l.at(s));
-            let [[u0, v0, _], [u1, v1, _]] = ends;
-            if !(in_range(v0, d) && in_range(v1, d)) {
-                return refused(NotExact::OutsideDomain);
-            }
-            let floor = ALIGNED * l.scale;
-            if l.flat(1) {
-                // In the plane v = vm: (u, vm, w) bends to (u, 0, w) turned by vm / d.
-                if u0 <= floor || u1 <= floor {
-                    return refused(NotExact::MeetsAxis);
-                }
-                let [_, vm, _] = l.at(l.mid);
-                let (sin, cos) = fmath::sin_cos(vm / d);
-                let [a, bb, w] = l.o;
-                let shifted = LocalLine {
-                    o: [a, bb - vm, w],
-                    ..l
-                };
-                return exact(turned_line(m, &shifted, sin, cos, 0.0), over, Reparam::SAME);
-            }
-            if l.flat(0) && l.flat(2) {
-                // Along y at (um, wm): the circle of radius um about the axis in w = wm,
-                // at the angle v / d.
-                let [um, _, wm] = l.at(l.mid);
-                if um <= floor {
-                    return refused(NotExact::MeetsAxis);
-                }
-                let [_, tv, _] = l.t;
-                let [_, ov, _] = l.o;
-                let s = sign(tv);
-                let frame = Frame::new(
-                    to_world(m, [0.0, 0.0, wm]),
-                    dir_world(m, [0.0, 0.0, 1.0]),
-                    dir_world(m, [1.0, 0.0, 0.0]),
-                );
-                let circle = frame.and_then(|f| {
-                    Circle::new(f, scx_num::units::Length::from_mm(um), sense(s))
-                        .ok()
-                        .map(Curve::Circle)
-                });
-                let param = Reparam {
-                    scale: tv.abs() / d,
-                    shift: s * ov / d,
-                };
-                return exact(circle, over, param);
-            }
-            refused(NotExact::NoRule)
-        }
-        Curve::Circle(circle) => {
-            let k = LocalCircle::new(m, circle);
-            if !super::along_axis(k.z, 1) {
-                return refused(NotExact::NoRule);
-            }
-            let [_, v0, _] = k.c;
-            if !in_range(v0, d) {
-                return refused(NotExact::OutsideDomain);
-            }
-            if k.least_along([1.0, 0.0, 0.0], over) <= ALIGNED * k.scale {
-                return refused(NotExact::MeetsAxis);
-            }
-            let (sin, cos) = fmath::sin_cos(v0 / d);
-            let shifted = LocalCircle {
-                c: {
-                    let [a, bb, w] = k.c;
-                    [a, bb - v0, w]
-                },
-                ..k
-            };
-            exact(shifted.turned(m, sin, cos, 0.0), over, Reparam::SAME)
-        }
-        _ => refused(NotExact::NoRule),
-    }
-}
-
-/// The angle `theta` of the half-plane at the horizontal unit `e`, refused on the cut.
-fn half_plane(e: [f64; 2]) -> Result<f64, NotExact> {
-    let [ex, ey] = e;
-    let theta = fmath::atan2(ey, ex);
-    if PI - theta.abs() <= ALIGNED * PI {
-        return Err(NotExact::OnCut);
-    }
-    Ok(theta)
-}
-
-fn unbend_curve(b: &Bend, c: &Curve, over: Extent1d) -> CurveImage {
-    let (m, d) = (&b.frame, b.neutral);
-    match c {
-        Curve::Line(line) => {
-            let l = LocalLine::new(m, line, over);
-            let [ox, oy, _] = l.o;
-            let [tx, ty, tw] = l.t;
-            // Coplanar with the axis: the horizontal origin and velocity are parallel.
-            if !small(ox * ty - oy * tx, l.speed * l.scale) {
-                return refused(NotExact::NoRule);
-            }
-            let [hx, hy, _] = l.at(l.mid);
-            let h = fmath::hypot(hx, hy);
-            if h <= ALIGNED * l.scale {
-                return refused(NotExact::MeetsAxis);
-            }
-            let e = [hx / h, hy / h];
-            let [ex, ey] = e;
-            let radial = |p: [f64; 3]| {
-                let [x, y, _] = p;
-                x * ex + y * ey
-            };
-            let floor = ALIGNED * l.scale;
-            if l.ends.iter().any(|&s| radial(l.at(s)) <= floor) {
-                return refused(NotExact::MeetsAxis);
-            }
-            let theta = match half_plane(e) {
-                Ok(t) => t,
-                Err(why) => return refused(why),
-            };
-            // (a e + w z) unbends to (a, d theta, w): a rigid motion of the half-plane.
-            let origin = [radial(l.o), d * theta, l.o[2]];
-            let velocity = [tx * ex + ty * ey, 0.0, tw];
-            exact(
-                Line::new(to_world(m, origin), dir_world(m, velocity))
-                    .ok()
-                    .map(Curve::Line),
-                over,
-                Reparam::SAME,
-            )
-        }
-        Curve::Circle(circle) => {
-            let k = LocalCircle::new(m, circle);
-            let [cx, cy, cw] = k.c;
-            if super::along_axis(k.z, 2) && small(cx, k.scale) && small(cy, k.scale) {
-                return unbend_coaxial(m, d, &k, cw, over);
-            }
-            let [zx, zy, zw] = k.z;
-            if !(small(zw, 1.0) && small(zx * cx + zy * cy, k.scale)) {
-                return refused(NotExact::NoRule);
-            }
-            // In a plane holding the axis, normal (zx, zy, 0): the face's half is the one the
-            // arc's middle is on.
-            let n = fmath::hypot(zx, zy);
-            let e0 = [-zy / n, zx / n];
-            let [px, py, _] = k.at(over.mid());
-            let side = px * e0[0] + py * e0[1];
-            if small(side, k.scale) {
-                return refused(NotExact::MeetsAxis);
-            }
-            let e = e0.map(|c| sign(side) * c);
-            if k.least_along([e[0], e[1], 0.0], over) <= ALIGNED * k.scale {
-                return refused(NotExact::MeetsAxis);
-            }
-            let theta = match half_plane(e) {
-                Ok(t) => t,
-                Err(why) => return refused(why),
-            };
-            let (sin, cos) = fmath::sin_cos(-theta);
-            exact(k.turned(m, sin, cos, d * theta), over, Reparam::SAME)
-        }
-        _ => refused(NotExact::NoRule),
-    }
-}
-
-/// A circle about the unbend's axis, square to it, at height `w`: the line `u = r` along y.
-fn unbend_coaxial(m: &Frame, d: f64, k: &LocalCircle, w: f64, over: Extent1d) -> CurveImage {
-    if k.r <= ALIGNED * k.scale {
-        return refused(NotExact::MeetsAxis);
-    }
-    let [xx, xy, _] = k.x;
-    let [yx, yy, _] = k.y;
-    // The angle about the axis is phi_x + sigma t.
-    let sigma = k.s * sign(xx * yy - xy * yx);
-    let phi_x = fmath::atan2(xy, xx);
-    let mid = over.mid();
-    let at_mid = sigma * mid + phi_x;
-    let wrapped = at_mid - TAU * (at_mid / TAU).round();
-    let phi0 = wrapped - sigma * mid;
-    let edge = PI - ALIGNED * PI;
-    let ends = [over.min(), over.max()].map(|t| sigma * t + phi0);
-    if ends.iter().any(|a| a.abs() >= edge) {
-        return refused(NotExact::OnCut);
-    }
-    exact(
-        Line::new(
-            to_world(m, [k.r, d * phi0, w]),
-            dir_world(m, [0.0, d * sigma, 0.0]),
-        )
-        .ok()
-        .map(Curve::Line),
-        over,
-        Reparam::SAME,
-    )
-}
-
-fn twist_curve(t: &Twist, c: &Curve, over: Extent1d) -> CurveImage {
-    let (m, rate) = (&t.frame, t.rate());
-    match c {
-        Curve::Line(line) => {
-            let l = LocalLine::new(m, line, over);
-            let [ox, oy, _] = l.o;
-            if l.flat(0) && l.flat(1) && small(ox, l.scale) && small(oy, l.scale) {
-                return exact(Some(c.clone()), over, Reparam::SAME);
-            }
-            if l.flat(2) {
-                let [_, _, wm] = l.at(l.mid);
-                let (sin, cos) = fmath::sin_cos(wm * rate);
-                return exact(turned_line(m, &l, sin, cos, 0.0), over, Reparam::SAME);
-            }
-            refused(NotExact::NoRule)
-        }
-        Curve::Circle(circle) => {
-            let k = LocalCircle::new(m, circle);
-            if !super::along_axis(k.z, 2) {
-                return refused(NotExact::NoRule);
-            }
-            let (sin, cos) = fmath::sin_cos(k.c[2] * rate);
-            exact(k.turned(m, sin, cos, 0.0), over, Reparam::SAME)
-        }
-        _ => refused(NotExact::NoRule),
-    }
-}
-
-/// `b` in `frame`'s coordinates, as intervals.
-fn local_box(frame: &Frame, b: &Extent3d) -> [Ivl; 3] {
-    let p = scx_num::vector3d::Point3::new(
-        Ivl::new(b.x_min(), b.x_max()),
-        Ivl::new(b.y_min(), b.y_max()),
-        Ivl::new(b.z_min(), b.z_max()),
-    );
-    to_local(frame, p)
-}
-
-fn reach(i: Ivl) -> f64 {
-    i.lo.abs().max(i.hi.abs())
 }
 
 impl VolumeMap {
-    /// The image of `c` over `over` when a rule on its kind and placing names one (the
-    /// module's table), with its interval and new parameter; [`CurveImage::NotExact`]
-    /// otherwise, or where the interval leaves the map's domain ([`NotExact::MeetsAxis`],
-    /// [`NotExact::OnCut`], [`NotExact::OutsideDomain`]). A chain composes its steps.
-    #[must_use]
-    pub fn curve_image(&self, c: &Curve, over: Extent1d) -> CurveImage {
+    /// The image of `curve` over `over`: exact by rule for a line or a circle where a rule
+    /// names it (the table of the module), else a cubic B-spline within `aim` mm of the map's
+    /// image at every parameter, its bound proved ([`fit_within`]). A chain is exact only when
+    /// every step is; otherwise the whole chain is fitted in one, not step by step.
+    ///
+    /// The span is the part of the curve the caller uses (a line or a circle has no end of
+    /// its own), and decides a half-plane's side (the unbend picks the nappe the span's
+    /// middle is on, as [`VolumeMap::image`]'s `near`).
+    ///
+    /// # Errors
+    ///
+    /// [`CurveNot::BadSpan`] for a span not finite; [`CurveNot::MeetsAxis`],
+    /// [`CurveNot::OnCut`] and [`CurveNot::OutsideDomain`] where a rule finds the image broken;
+    /// [`CurveNot::Unproven`] when the fit ends past `aim` (a curve across the unbend's cut
+    /// or axis never gets within); [`CurveNot::Fit`] for the fitter's refusals, the budget and
+    /// the stop flag.
+    pub fn image_curve(
+        &self,
+        curve: &Curve,
+        over: Extent1d,
+        aim: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<CurveImage, CurveNot> {
+        if !(over.min().is_finite() && over.max().is_finite()) {
+            return Err(CurveNot::BadSpan);
+        }
+        if let Some((curve, over, param)) = self.exact_curve(curve, over)? {
+            return Ok(CurveImage::Exact { curve, over, param });
+        }
+        let breaks = match curve {
+            Curve::Nurbs(n) => n
+                .knots()
+                .iter()
+                .copied()
+                .filter(|&k| over.min() < k && k < over.max())
+                .collect(),
+            _ => Vec::new(),
+        };
+        let source = Mapped {
+            map: self,
+            curve,
+            over,
+            breaks,
+        };
+        let aim = FitAim {
+            within: aim,
+            degree: 3,
+            start: None,
+            end: None,
+        };
+        let fitted = fit_within(&source, &aim, budget, stop)?;
+        if fitted.ended != Ended::Within {
+            return Err(CurveNot::Unproven {
+                bound: fitted.bound,
+                ended: fitted.ended,
+            });
+        }
+        Ok(CurveImage::Fitted(Fit {
+            curve: Curve::Nurbs(Arc::new(fitted.curve)),
+            over,
+            bound: fitted.bound,
+            spans: fitted.spans,
+            fits: fitted.fits,
+        }))
+    }
+
+    /// The image of `curve` over `over` by rule alone, `None` where no rule names one: what
+    /// [`VolumeMap::image_curve`] tries before it fits, for a caller that takes only exact
+    /// images (a deformed body's edges, which keep their pcurves by the parameter).
+    ///
+    /// # Errors
+    ///
+    /// As [`VolumeMap::image_curve`]'s rules: [`CurveNot::BadSpan`],
+    /// [`CurveNot::MeetsAxis`], [`CurveNot::OnCut`] and [`CurveNot::OutsideDomain`].
+    pub fn exact_image_curve(
+        &self,
+        curve: &Curve,
+        over: Extent1d,
+    ) -> Result<Option<CurveImage>, CurveNot> {
+        if !(over.min().is_finite() && over.max().is_finite()) {
+            return Err(CurveNot::BadSpan);
+        }
+        Ok(self
+            .exact_curve(curve, over)?
+            .map(|(curve, over, param)| CurveImage::Exact { curve, over, param }))
+    }
+
+    /// The rule's image of `curve` over `over`, or `None`: every step of a chain by rule.
+    fn exact_curve(&self, curve: &Curve, over: Extent1d) -> Result<Step, CurveNot> {
         match self {
-            Self::Bend(b) => bend_curve(b, c, over),
-            Self::Unbend(b) => unbend_curve(b, c, over),
-            Self::Twist(t) => twist_curve(t, c, over),
+            Self::Bend(b) => bend_curve(b, curve, over),
+            Self::Unbend(b) => unbend_curve(b, curve, over),
+            Self::Twist(t) => twist_curve(t, curve, over),
             Self::Chain(maps) => {
-                let mut curve = c.clone();
-                let mut interval = over;
-                let mut param = Reparam::SAME;
+                let mut at = (curve.clone(), over, CurveParam::Same);
                 for m in maps.iter() {
-                    match m.curve_image(&curve, interval) {
-                        CurveImage::Exact {
-                            curve: next,
-                            interval: i,
-                            param: p,
-                        } => {
-                            curve = next;
-                            interval = i;
-                            param = param.then(p);
-                        }
-                        not @ CurveImage::NotExact(_) => return not,
-                    }
+                    let Some((c, e, p)) = m.exact_curve(&at.0, at.1)? else {
+                        return Ok(None);
+                    };
+                    at = (c, e, at.2.then(p));
                 }
-                CurveImage::Exact {
-                    curve,
-                    interval,
-                    param,
+                Ok(Some(at))
+            }
+        }
+    }
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// The line through the local point `o` with the local velocity `d`, in the map's frame.
+fn line_at(map: &Frame, o: [f64; 3], d: [f64; 3]) -> Option<Curve> {
+    Line::new(to_world(map, o), dir_world(map, d))
+        .ok()
+        .map(Curve::Line)
+}
+
+/// The circle about the local point `o`, its local x and y axes `x` and `y` (orthonormal), the
+/// radius and sense of `src`.
+fn circle_at(
+    map: &Frame,
+    o: [f64; 3],
+    x: [f64; 3],
+    y: [f64; 3],
+    radius: Length,
+    sense: Sense,
+) -> Option<Curve> {
+    let z = cross(x, y);
+    let frame = Frame::new(to_world(map, o), dir_world(map, z), dir_world(map, x))?;
+    Circle::new(frame, radius, sense).ok().map(Curve::Circle)
+}
+
+fn done(curve: Option<Curve>, over: Extent1d, param: CurveParam) -> Result<Step, CurveNot> {
+    let Some(image) = param.over(over) else {
+        return Err(CurveNot::BadSpan);
+    };
+    Ok(curve.map(|c| (c, image, param)))
+}
+
+/// A line's local origin, velocity, the velocity's unit, and the scale positions are judged at.
+fn line_local(map: &Frame, l: &Line) -> ([f64; 3], [f64; 3], [f64; 3], f64) {
+    let o = to_local(map, l.origin());
+    let scale = 1.0 + norm(o);
+    let d = dir_local(map, l.direction());
+    let len = norm(d);
+    (o, d, d.map(|c| c / len), scale)
+}
+
+fn bend_curve(b: &Bend, curve: &Curve, over: Extent1d) -> Result<Step, CurveNot> {
+    let (m, d) = (&b.frame, b.neutral);
+    match curve {
+        Curve::Line(l) => {
+            let (o, dir, n, scale) = line_local(m, l);
+            let [ou, ov, ow] = o;
+            if along_axis(n, 2) {
+                if ov.abs() > PI * d {
+                    return Err(CurveNot::OutsideDomain);
                 }
+                let (s, c) = fmath::sin_cos(ov / d);
+                let image = line_at(m, [ou * c, ou * s, ow], dir);
+                return done(image, over, CurveParam::Same);
             }
+            if along_axis(n, 0) {
+                if ov.abs() > PI * d {
+                    return Err(CurveNot::OutsideDomain);
+                }
+                let (s, c) = fmath::sin_cos(ov / d);
+                let image = line_at(m, [ou * c, ou * s, ow], [dir[0] * c, dir[0] * s, 0.0]);
+                return done(image, over, CurveParam::Same);
+            }
+            if along_axis(n, 1) {
+                if ou <= ALIGNED * scale {
+                    return Err(CurveNot::MeetsAxis);
+                }
+                let speed = dir[1];
+                let (shift, scale) = (ov / d, speed / d);
+                let image = circle_at(
+                    m,
+                    [0.0, 0.0, ow],
+                    [1.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0],
+                    Length::from_mm(ou),
+                    Sense::Forward,
+                );
+                return done(image, over, CurveParam::Affine { scale, shift });
+            }
+            Ok(None)
         }
-    }
-
-    /// A bound on how much the map stretches a distance inside `b`: at least the largest
-    /// singular value of its Jacobian there. The bend's is `max(1, |u| / d)`, the unbend's
-    /// `max(1, d / r)` (`None` when `b` reaches the axis), the twist's at most
-    /// `1 + |2 pi / p| r` with `r` the distance to the axis, and a chain's the product over
-    /// its steps, each on an enclosure of the image so far. A chain carries that enclosure in
-    /// the steps' own coordinates while they share a frame, so a bend and its unbend in a
-    /// frame off the world axes see the bent box, not its world box turned back (which can
-    /// reach the axis). `None` when not finite.
-    #[must_use]
-    pub fn stretch(&self, b: &Extent3d) -> Option<f64> {
-        let mut at = Carried::World(*b);
-        let k = stretch_through(self, &mut at)?;
-        k.is_finite().then_some(k)
+        Curve::Circle(c) => {
+            let (o, z, _) = placed(m, c.frame(), c.radius().mm());
+            if !along_axis(z, 1) {
+                return Ok(None);
+            }
+            let [ou, ov, ow] = o;
+            if ov.abs() > PI * d {
+                return Err(CurveNot::OutsideDomain);
+            }
+            let (s, co) = fmath::sin_cos(ov / d);
+            // A vector of the plane `v = v0`, `(a, _, w)`, goes to `(a cos, a sin, w)`.
+            let r = |v: [f64; 3]| [v[0] * co, v[0] * s, v[2]];
+            let (x, y) = (dir_local(m, *c.frame().x()), dir_local(m, *c.frame().y()));
+            let image = circle_at(m, r([ou, 0.0, ow]), r(x), r(y), c.radius(), c.sense());
+            done(image, over, CurveParam::Same)
+        }
+        _ => Ok(None),
     }
 }
 
-/// An enclosure of the image so far: a world box, or a box in a step's coordinates.
-enum Carried {
-    World(Extent3d),
-    Local(Frame, [Ivl; 3]),
-}
-
-impl Carried {
-    /// The enclosure in `frame`'s coordinates; `None` when it is not finite.
-    fn local(&self, frame: &Frame) -> Option<[Ivl; 3]> {
-        match self {
-            Self::World(b) => Some(local_box(frame, b)),
-            Self::Local(f, c) if f == frame => Some(*c),
-            Self::Local(f, c) => {
-                let q = to_world(f, *c);
-                let b = Extent3d::from_bounds(q.x.lo, q.y.lo, q.z.lo, q.x.hi, q.y.hi, q.z.hi)?;
-                Some(local_box(frame, &b))
+fn twist_curve(t: &Twist, curve: &Curve, over: Extent1d) -> Result<Step, CurveNot> {
+    let m = &t.frame;
+    match curve {
+        Curve::Line(l) => {
+            let (o, dir, n, scale) = line_local(m, l);
+            let [ou, ov, ow] = o;
+            if along_axis(n, 2) {
+                // On the axis the twist only slides the line along itself.
+                return if small(ou, scale) && small(ov, scale) {
+                    done(Some(curve.clone()), over, CurveParam::Same)
+                } else {
+                    Ok(None)
+                };
             }
+            if small(n[2], 1.0) {
+                let (s, c) = fmath::sin_cos(ow * t.rate());
+                let image = line_at(m, turned(o, s, c), turned(dir, s, c));
+                return done(image, over, CurveParam::Same);
+            }
+            Ok(None)
         }
+        Curve::Circle(c) => {
+            let (o, z, _) = placed(m, c.frame(), c.radius().mm());
+            if !along_axis(z, 2) {
+                return Ok(None);
+            }
+            let (s, co) = fmath::sin_cos(o[2] * t.rate());
+            let (x, y) = (dir_local(m, *c.frame().x()), dir_local(m, *c.frame().y()));
+            let image = circle_at(
+                m,
+                turned(o, s, co),
+                turned(x, s, co),
+                turned(y, s, co),
+                c.radius(),
+                c.sense(),
+            );
+            done(image, over, CurveParam::Same)
+        }
+        _ => Ok(None),
     }
 }
 
-/// The stretch of `m` on `at`, moving `at` on to the image.
-fn stretch_through(m: &VolumeMap, at: &mut Carried) -> Option<f64> {
-    let (frame, c) = match m {
-        VolumeMap::Chain(maps) => {
-            let mut k = 1.0;
-            for step in maps.iter() {
-                k *= stretch_through(step, at)?;
+/// The angle `theta` into `(-pi, pi]`.
+fn wrapped(theta: f64) -> f64 {
+    let t = theta + PI;
+    t - 2.0 * PI * (t / (2.0 * PI)).floor() - PI
+}
+
+fn unbend_curve(b: &Bend, curve: &Curve, over: Extent1d) -> Result<Step, CurveNot> {
+    let (m, d) = (&b.frame, b.neutral);
+    match curve {
+        Curve::Line(l) => {
+            let (o, dir, n, scale) = line_local(m, l);
+            let [ox, oy, ow] = o;
+            if along_axis(n, 2) {
+                let r = fmath::hypot(ox, oy);
+                if small(r, scale) {
+                    return Err(CurveNot::MeetsAxis);
+                }
+                let theta = fmath::atan2(oy, ox);
+                if PI - theta.abs() <= ALIGNED * PI {
+                    return Err(CurveNot::OnCut);
+                }
+                return done(line_at(m, [r, d * theta, ow], dir), over, CurveParam::Same);
             }
-            return Some(k);
-        }
-        VolumeMap::Bend(b) | VolumeMap::Unbend(b) => (b.frame, at.local(&b.frame)?),
-        VolumeMap::Twist(t) => (t.frame, at.local(&t.frame)?),
-    };
-    let [x, y, _] = c;
-    let (k, next) = match m {
-        VolumeMap::Bend(b) => (1.0_f64.max(reach(x) / b.neutral), bend_local(c, b.neutral)),
-        VolumeMap::Unbend(b) => {
-            let r = (x.sqr() + y.sqr()).sqrt().lo;
-            if r.is_nan() || r <= 0.0 {
-                return None;
+            // A line square to the axis and through it, over one side of it.
+            let len = norm(dir);
+            if small(n[2], 1.0) && small(ox * n[1] - oy * n[0], scale) {
+                let s0 = ox * n[0] + oy * n[1];
+                let (sa, sb) = (s0 + len * over.min(), s0 + len * over.max());
+                if sa * sb <= 0.0 || small(sa.min(sb).abs(), scale) {
+                    return Err(CurveNot::MeetsAxis);
+                }
+                let side = sign(sa);
+                let theta = fmath::atan2(side * n[1], side * n[0]);
+                if PI - theta.abs() <= ALIGNED * PI {
+                    return Err(CurveNot::OnCut);
+                }
+                let image = line_at(m, [0.0, d * theta, ow], [1.0, 0.0, 0.0]);
+                return done(
+                    image,
+                    over,
+                    CurveParam::Affine {
+                        scale: side * len,
+                        shift: side * s0,
+                    },
+                );
             }
-            (1.0_f64.max(b.neutral / r), unbend_local(c, b.neutral))
+            Ok(None)
         }
-        VolumeMap::Twist(t) => {
-            let r = fmath::hypot(reach(x), reach(y));
-            (t.rate().abs() * r + 1.0, twist_local(c, t.rate()))
+        Curve::Circle(c) => {
+            let rho = c.radius().mm();
+            let (o, z, scale) = placed(m, c.frame(), rho);
+            let [ox, oy, ow] = o;
+            if !(along_axis(z, 2) && small(ox, scale) && small(oy, scale)) {
+                return unbend_flat_circle(m, d, c, o, z, scale, over);
+            }
+            let x = dir_local(m, *c.frame().x());
+            // `angle(t) = phi0 + eps t`: the circle runs about its own z, which is the map's
+            // z or its opposite.
+            let eps = sign(z[2]) * c.sense().sign();
+            let tm = over.mid();
+            let theta_m = wrapped(fmath::atan2(x[1], x[0]) + eps * tm);
+            let half = 0.5 * over.length() * (1.0 + ALIGNED);
+            if theta_m.abs() + half >= PI {
+                return Err(CurveNot::OnCut);
+            }
+            let image = line_at(m, [rho, d * (theta_m - eps * tm), ow], [0.0, d * eps, 0.0]);
+            done(image, over, CurveParam::Same)
         }
-        VolumeMap::Chain(_) => return None,
-    };
-    if next.iter().any(|i| !(i.lo.is_finite() && i.hi.is_finite())) {
-        return None;
+        _ => Ok(None),
     }
-    *at = Carried::Local(frame, next);
-    k.is_finite().then_some(k)
+}
+
+/// A circle in a plane holding the unbend's axis (local `o`, `z`), off it: the half-plane laid
+/// flat at `v = d theta`, a vector `a e + b z` of it going to `(a, 0, b)`, at the same
+/// parameter (the inverse of the bend's circle in a plane `v = v0`).
+fn unbend_flat_circle(
+    m: &Frame,
+    d: f64,
+    c: &Circle,
+    o: [f64; 3],
+    z: [f64; 3],
+    scale: f64,
+    over: Extent1d,
+) -> Result<Step, CurveNot> {
+    let [ox, oy, ow] = o;
+    if !(small(z[2], 1.0) && small(ox * z[0] + oy * z[1], scale)) {
+        return Ok(None);
+    }
+    // The plane's direction away from the axis, on the circle's centre's side.
+    let e0 = [-z[1], z[0]];
+    let len = fmath::hypot(e0[0], e0[1]);
+    let side = sign(ox * e0[0] + oy * e0[1]);
+    let e = [side * e0[0] / len, side * e0[1] / len];
+    let rho = ox * e[0] + oy * e[1];
+    if rho - c.radius().mm() <= ALIGNED * scale {
+        return Err(CurveNot::MeetsAxis);
+    }
+    let theta = fmath::atan2(e[1], e[0]);
+    if PI - theta.abs() <= ALIGNED * PI {
+        return Err(CurveNot::OnCut);
+    }
+    let flat = |v: [f64; 3]| [v[0] * e[0] + v[1] * e[1], 0.0, v[2]];
+    let (x, y) = (dir_local(m, *c.frame().x()), dir_local(m, *c.frame().y()));
+    let image = circle_at(
+        m,
+        [rho, d * theta, ow],
+        flat(x),
+        flat(y),
+        c.radius(),
+        c.sense(),
+    );
+    done(image, over, CurveParam::Same)
 }
 
 #[cfg(test)]
