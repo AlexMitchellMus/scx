@@ -45,8 +45,8 @@ use std::sync::Arc;
 
 use scx_brep::{
     Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, ExactLoop, FaceId, FaceRecord,
-    FitCause, FittedUse, Given, LoopRecord, Origin, PcurveWriteError, RegionId, ShellId, ShellRecord,
-    UseGeom, VertexId, VertexRecord,
+    FitCause, FittedUse, Given, LoopRecord, Origin, PcurveWriteError, RegionId, ShellId,
+    ShellRecord, UseGeom, VertexId, VertexRecord,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Recorded};
@@ -218,7 +218,7 @@ struct Build<'a> {
     made: Vec<EdgeId>,
     pieces: BTreeMap<(Side, FaceId), Vec<FaceId>>,
     /// The pcurves the general intersector traced for each operand face's sections, in
-    /// both senses (BO23c): the pcurve writer takes them in place of a fit.
+    /// both senses (`BO23c`): the pcurve writer takes them in place of a fit.
     given: BTreeMap<(Side, FaceId), Vec<Given>>,
 }
 

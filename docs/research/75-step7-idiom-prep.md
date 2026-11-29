@@ -8424,10 +8424,15 @@ on each face, and stage 5 writes it as given in place of a fit.
   every one of those uses was fitted (BO24). `slice_work.txt` is unchanged by the branch:
   blessing the base and the branch over `t_slice` and `t_ssi` writes the same file (it
   differs from the committed one in five planar recipes, all lower: a stale baseline, not
-  this change). The `nurbs` binary: TIMES.
+  this change). The `nurbs` binary: 26.6 s before for 7 runs (the Intersect lens only;
+  nearly all the fits), 15.7 s after for all 15 runs (19.8 s and 34 s on busier lanes). Timed per case
+  (throwaway): the 15 Booleans take 3.6 s together; the rest is the 8 volume checks the stage
+  test now makes (`scx_mass::volume` to 1e-9 on the NURBS results, 1 to 3.5 s each; at 1e-7
+  barely less). So stage 5's cost is gone, and the binary's time is now the mass
+  integrator's on NURBS faces, a separate cost.
 - **Decided: carry, not refit.** For: the intersector has already proved each pcurve to half
-  the zone; refitting recomputes a weaker copy at the fitter's cost, which was the binary's
-  26 s. Against: `Given` is a second way into the writer, and a given pcurve is trusted on
+  the zone; refitting recomputes a weaker copy at the fitter's cost, which was most of the
+  binary's 26 s. Against: `Given` is a second way into the writer, and a given pcurve is trusted on
   the caller's word (here faceface's certificate); the `bound` field keeps a record where
   the caller has one. Decided: keep the seam on a face with no period, rather than giving the
   NURBS twin a periodic domain: the twin's `u` is the face's box, and a period would be a
@@ -8435,4 +8440,8 @@ on each face, and stage 5 writes it as given in place of a fit.
 - **Tests.** `nurbs_faces_reach_their_stage` runs every case and checks the volume of each
   that closes (`now: None`). Removed on purpose: `nurbs_volumes` (ignored), whose volume
   check the stage test now makes.
-- **Open.** The bounded-`u` seam (`build`); the NURBS/NURBS `ssi_pair`.
+- **Algebra.** The two distributivity sections parked as `nurbsreach` (BO23 reaches them)
+  end as before on this branch: `Defect(LooseSection)` (sphere/cyl/cone) and
+  `Defect(Build)` (torus/sphere/turned); BO23c neither closes nor types them.
+- **Open.** The bounded-`u` seam (`build`); the NURBS/NURBS `ssi_pair`; the mass
+  integrator's cost on NURBS results; `nurbsreach`.

@@ -89,7 +89,7 @@ pub(crate) struct Section {
     pub(crate) ends: Option<[usize; 2]>,
     /// The curve's pcurve on `a`'s face's surface, then on `b`'s, on the curve's own
     /// parameter, where the general intersector traced and certified one that still holds
-    /// after the joins and turns of this stage (BO23c): stage 5 writes it where the surface
+    /// after the joins and turns of this stage (`BO23c`): stage 5 writes it where the surface
     /// has no exact pcurve, in place of a fit. `None` for the closed forms' curves (whose
     /// pcurves are exact) and for a side whose pcurve jumps (a seam crossed).
     pub(crate) pcurves: [Option<Curve2>; 2],
@@ -609,7 +609,10 @@ fn joined_on(a: &NurbsCurve<2>, b: &NurbsCurve<2>) -> Option<NurbsCurve<2>> {
 /// Whether the pcurve `n` ends in uv where it starts.
 fn closes(n: &NurbsCurve<2>) -> bool {
     let d = n.domain();
-    match (n.point(d.min(), Approach::Above), n.point(d.max(), Approach::Below)) {
+    match (
+        n.point(d.min(), Approach::Above),
+        n.point(d.max(), Approach::Below),
+    ) {
         (Ok(p), Ok(q)) => uv_meet(p, q),
         _ => false,
     }
@@ -1067,7 +1070,9 @@ impl Found {
             let Some(curve) = joined(&a.curve, &b.curve) else {
                 continue;
             };
-            let pcurves = [0, 1].map(|k| match (&a.pcurves[k], &b.pcurves[k]) {
+            let [pa, pb] = &a.pcurves;
+            let [qa, qb] = &b.pcurves;
+            let pcurves = [(pa, qa), (pb, qb)].map(|pq| match pq {
                 (Some(p), Some(q)) => joined_on(p, q),
                 _ => None,
             });

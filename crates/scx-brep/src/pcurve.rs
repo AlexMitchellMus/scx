@@ -1469,7 +1469,7 @@ impl Fitter<'_> {
 
 /// A use's pcurve its caller already holds ([`Draft::fitted_loops`]): the operand's own
 /// pcurve of a boundary piece, or the pcurve the general intersector traced and certified
-/// beside a section's 3D curve, on the same parameter (BO23c). The fitting writer takes it
+/// beside a section's 3D curve, on the same parameter (`BO23c`). The fitting writer takes it
 /// where it would otherwise fit: for a use of a curve edge with no exact pcurve, and for a
 /// collapsed edge at no pole the writer knows (a NURBS face's pole line), in place of the
 /// point it would write. It is moved by whole periods and joined like any other use;
