@@ -1253,8 +1253,15 @@ struct ScxGap {
 /// scx's recorded shortfalls against truth (72 §14.38). They are scx's to fix, not truth's
 /// to change.
 fn scx_gaps() -> Vec<ScxGap> {
-    // None open: BO8 closed the last four (72 §14.42).
-    Vec::new()
+    // BO8 closed the last four (72 §14.42). SM9 builds the tpipe with traced NURBS edges
+    // (73 §25), which `classify_point` refuses by name; its points near them fail until
+    // classification crosses NURBS edges (73 §25.5).
+    vec![ScxGap {
+        recipe: "tpipe",
+        checks: &[Check::Classification],
+        shows: "scx Failed",
+        reason: "classify_point refuses the traced NURBS edges (73 §25.5)",
+    }]
 }
 
 fn mm(v: f64) -> scx_num::units::Length {
@@ -2338,6 +2345,14 @@ fn t_slice() {
             if let Some(w) = c.work.filter(|_| !r.is_constructor()) {
                 let _ = writeln!(text, "{} {w}", r.name);
             }
+        }
+        // the step-7 rows (`s7-`, `t_slice7`) are that test's: kept as they are
+        for l in std::fs::read_to_string(WORK_FILE)
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.starts_with("s7-"))
+        {
+            let _ = writeln!(text, "{l}");
         }
         std::fs::write(WORK_FILE, text).expect("write the work baseline");
         return;

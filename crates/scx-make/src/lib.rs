@@ -37,10 +37,13 @@ mod face;
 mod face_nurbs;
 mod frames;
 pub mod loft;
+mod nurbs_form;
+mod patch;
 mod prism;
 mod radial;
 mod revolve;
 mod ruled;
+mod screw;
 mod sheet;
 mod sheet_blend;
 mod sphere;
@@ -58,10 +61,16 @@ pub use frames::{
     Corner, FrameError, G1_TANGENTS, MAX_PIECES, MAX_TURNS, Path, Piece, PieceFault, Rotation,
     Station, Stop, frames,
 };
+pub use patch::{
+    CoonsFaces, G1_ANGLE, GordonFaces, GordonFit, InnerJoin, MAX_CURVES, MAX_SIDES, MIN_CURVES,
+    MIN_SIDES, NSidedFaces, PatchError, PatchRefusal, PatchSide, PatchUnsupported, Tangency, coons,
+    gordon, n_sided,
+};
 pub use prism::{PrismFaces, prism};
 pub use radial::{RadialCone, RadialFaces, radial};
 pub use revolve::{RevolveFaces, RevolveSheetFaces, Turn, Wall, revolve, revolve_sheet};
 pub use ruled::{Join, RuledError, RuledRefusal, RuledSide, RuledUnsupported, Which, ruled};
+pub use screw::{LawPoint, Screw, ScrewFaces, ScrewFault, Walls, screw};
 pub use sheet::{SheetFaces, sheet};
 pub use sheet_blend::{
     BlendSide, Contact, EdgeBlend, Fillet, FilletCrossing, FilletSection, FilletSheets, Round,

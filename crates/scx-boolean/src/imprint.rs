@@ -26,7 +26,8 @@
 //!   left as its uv loops run counter-clockwise). Each cycle is written by
 //!   [`Draft::exact_loops`]; a counter-clockwise one in uv bounds a piece, a clockwise one
 //!   is a hole of the smallest piece around it. A pole the cycle passes gets the face's
-//!   collapsed edge there. `a`'s piece holding the face's first boundary use keeps its
+//!   collapsed edge there, and each further pass of it a new collapsed edge (a face uses
+//!   an edge once per sense). `a`'s piece holding the face's first boundary use keeps its
 //!   id.
 //! - **Lineage** (72 §5.6). `derive` from the face or edge cut for each new piece of `a`,
 //!   from `b`'s entity (as operand 1) for each copy, and from both faces for a section;
@@ -37,7 +38,7 @@
 //! were added (BO4 removes faces before the body is finished).
 
 use core::f64::consts::TAU;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::{
@@ -71,7 +72,7 @@ const CHORD: f64 = 1.0 / 64.0;
 const SAMPLES: usize = 16;
 
 /// What the imprint built: the draft, and where each operand face went.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Imprint {
     /// `a.edit()`, cut, with `b`'s faces copied in.
     pub(crate) draft: Draft,
@@ -838,7 +839,7 @@ impl Build<'_> {
     /// the first boundary use.
     #[expect(clippy::too_many_arguments, reason = "the face's read-only context")]
     fn trace(
-        &self,
+        &mut self,
         surface: &Surface,
         boundary: &[(EdgeId, Sense)],
         cuts: &[EdgeId],
@@ -923,15 +924,17 @@ impl Build<'_> {
             }
             cycles.push(cycle);
         }
-        // Each cycle in uv: its uses (a pole it passes gets the face's collapsed edge).
+        // Each cycle in uv: its uses (a pole it passes gets the face's collapsed edge, a
+        // pole it passes again a new one: [`pole_use`]).
         let mut rings: Vec<Ring> = Vec::new();
         for cycle in &cycles {
             let mut uses = Vec::with_capacity(cycle.len() + 1);
+            let mut passed = BTreeSet::new();
             for &h in cycle {
                 let x = halves.get(h).ok_or_else(trace_err)?;
                 uses.push((x.edge, x.sense));
-                if let Some(&pole) = poles.get(&x.to) {
-                    uses.push(pole);
+                if let Some(&(edge, sense)) = poles.get(&x.to) {
+                    uses.push((pole_use(&mut self.draft, &mut passed, edge, sense)?, sense));
                 }
             }
             let lr = self
@@ -1089,6 +1092,36 @@ fn interval_of(g: &EdgeGeom) -> Option<Extent1d> {
 }
 
 /// The error the pcurve writer's refusal of kind `kind` is at `operand`'s face `face`.
+/// The edge a face's use of the collapsed edge `edge` in `sense` takes, `seen` holding the
+/// face's uses of collapsed edges so far (each edge with whether it runs forward): `edge` the first time, a new collapsed edge at its
+/// vertex (derived from `edge`) each time after. A face passing a pole twice (the piece
+/// round a pole that sections end at, the face's seam between the passes) cannot use one
+/// edge twice in one sense: its two fins could not be told apart.
+pub(crate) fn pole_use(
+    draft: &mut Draft,
+    seen: &mut BTreeSet<(EdgeId, bool)>,
+    edge: EdgeId,
+    sense: Sense,
+) -> Result<EdgeId, BooleanError> {
+    let forward = sense == Sense::Forward;
+    if seen.insert((edge, forward)) {
+        return Ok(edge);
+    }
+    let v = draft
+        .edge(edge)
+        .ok_or(BooleanError::Defect(BooleanDefect::Draft))?
+        .geometry()
+        .ends[0];
+    let again = draft
+        .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [v, v]))
+        .map_err(draft_defect)?;
+    draft
+        .derive(again, Origin::Edge(edge))
+        .map_err(draft_defect)?;
+    seen.insert((again, forward));
+    Ok(again)
+}
+
 pub(crate) const fn loops_error(
     kind: scx_num::error::ErrorKind,
     operand: scx_brep::Operand,

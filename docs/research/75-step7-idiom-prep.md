@@ -2271,7 +2271,7 @@ Costs, release build on the build server, timed with throwaway timers:
   - The on-surface rail takes 1 segment in 6.7 us.
   - The free cubic rail takes 7 segments in 0.48 ms, about 70 us a segment.
   - The off-surface rail at a tolerance 5e-4 above the exact distance 0.5 takes 1,403 segments in 48 ms, about 34 us a segment. Each segment is one inversion of the rail's middle plus a diagonal of degree `du + dv` and its `max_ratio`. The segment count grows as the tolerance nears the true distance. MK10's caller should pass its loft tolerance, not the distance it expects.
-- **`recognize`:** the suite takes 10 to 12 ms on base 7c1b668 and 10 ms on the branch. No change is measurable on its tests: the halving that replaced the early exit is bounded by `NEAR` and the piece limit.
+- **`recognize`:** the suite takes 10 to 12 ms on base 8fe3f67 and 10 ms on the branch. No change is measurable on its tests: the halving that replaced the early exit is bounded by `NEAR` and the piece limit.
 
 ### 13.20 BR11b as built (11-28)
 
@@ -3823,6 +3823,168 @@ refusal by place. Every result also passes `scx_check::contract`.
 `boolean` steps; the intermediates' faces are what the later steps read (the cost BB1 will
 measure against BO12's merge). Four blocks: three steps, summed work equal to the hand sum.
 
+### 13.44 BO12 as built (11-28)
+
+`scx_boolean::merge(operands, cx) -> Merged`, `Merged::select(rule, cx)`, `Merged::cells(cx)`
+in `scx-boolean/src/merge.rs`; `Changes::then` in `scx-brep/src/changes/then.rs`. `boolean`
+(through `combine`) is `merge(&[a, b])` then the selection `Rule::of(op)`.
+
+**Shape.**
+- **Cells by a fold.** `merge` folds the operands a tool at a time. The merge of operands
+  `0..k` is a *walls body*: the selection `WALLS` (every cell in some operand solid, every
+  face between two solid cells of different membership kept, `Faces::Walls`), so each cell
+  is its own region and each region carries its cell's `Membership`. Stages 1 to 6 of that
+  body against operand `k` cut every cell in two. A piece of the walls body lies between its
+  two regions' cells, with bit `k` added on both sides (the piece is in `k`), neither (out)
+  or the side `k`'s material faces (`On`); a piece of `k` lies in one region of the walls
+  body, bit `k` added on its material side (`cells::Labels::sides`). The pick is the one of
+  two operands generalised: sides of different solidity are a boundary (material on the
+  solid side), sides of equal solidity stay only if the rule's `Faces` asks
+  (`cells::pick`). For two plain operands this is exactly the old pick (checked case by case:
+  `In`, `Out`, `On{same}`, `On{opposite}` for each side), so `boolean` is unchanged.
+- **Lazy.** The last operand's stages 1 to 6 are kept unbuilt in `Merged` (`Meet`: the
+  imprint, the classes and the touches). Each `select` builds from a copy of them;
+  `boolean` hands the merge over (`into_select`) and copies nothing. `Merged::cells` is the
+  walls selection with each region's membership.
+- **Work.** One budget covers the merge (all its steps). A selection opens a fresh budget,
+  charges the merge's work first, then its own build: its report counts both. For two
+  operands the charges are the ones `boolean` made before, in the same order, so the work
+  units are identical (measured below).
+- **Lineage over every operand.** Each fold step's `Changes` are composed with the fold's so
+  far by `Changes::then` (scx-brep): what one step makes and the next removes is in neither;
+  a later origin naming an earlier step's new entity stands for that entity's origins, and
+  one naming a merge survivor for it and what it took in; the step's operand 1 is renumbered
+  to the fold's operand `k`; splits are re-derived from the composed origins and ordered by
+  the same piece keys as within one edit. A selection's changes are against operand 0,
+  operand `k`'s entities named as operand `k`.
+- **Refusals.** `NoOperands` (empty list) and `TooManyOperands { count }` (over 64, the bits a
+  `Membership` holds). `OtherDocument` names the operand by its place, before any step. An
+  error while operand `k` is merged names operand `k` for the tool's entities and operand 0
+  for the fold body's (`BooleanError::at_step`).
+- **One operand.** `merge(&[a])` merges `a` against an empty body, so `select` and `cells`
+  work uniformly (its union is `a`).
+
+**Geometry alone (the proof).** (1) A cell's membership is the set of operands whose material
+holds its points: each step decides bit `k` of a piece from the piece's class against `k`
+(in, out, on), and of a region from where its pieces lie, never from `k`'s place in the list,
+and the bits from earlier steps are carried by region, which is a set of points. So the
+memberships of the final cells are a function of the point sets, and any order of the operands
+gives the same cells with the same memberships once the bits are renumbered. (2) The radial
+order of the faces about an edge is the cyclic order of their fins' angles about the edge's
+tangent (`pinch`), which is a property of the faces' geometry at the edge; which fin the sort
+starts from, and so which operand contributed it, rotates the cycle and does not reorder it.
+(3) The ids differ by order (the fold names entities in the order it makes them), so the
+claim is up to ids. The test `four_boxes_make_the_same_cells_and_radial_orders_in_every_order`
+checks both: across all 24 orders of four boxes it compares the multiset of cell memberships
+(renumbered to the input boxes) and, for every straight edge with three or more fins, the
+cyclic ring of cells met on a small circle round the edge's midpoint (taken by point
+classification, independent of the build's own radial sort). The build also checks it
+internally: `region_cells` refuses (`Defect(Build)`) when two faces bounding one region
+disagree on its membership, which is what a wrong radial order would produce.
+
+**Tests.**
+- `tests/merge.rs` (8, all new):
+  - three boxes in general position, in all 6 orders: each of the 7 cells, selected alone
+    (`Rule` solid on that membership), has its closed-form volume;
+  - boxes sharing planes (coincident faces between operands): the same;
+  - four boxes in all 24 orders: every nonempty cell present, the same count of regions per
+    membership (renumbered to the input) and the same cyclic ring of cells about every edge of three or more fins (the proof
+    above);
+  - the union of four boxes in general position (volume by inclusion-exclusion over the 15
+    intersections) and of coaxial collars (pi r^2 10), in every order;
+  - two blocks with a collar between them, overlapping (2) and as a ring, in all 24 orders
+    of the four operands (432 + pi r^2 8);
+  - `boolean` equals `merge(&[a, b])` then `select(&Rule::of(op))` for three tool shapes and
+    the three operations: equal changes, work, faces and volume;
+  - one operand: its union is it (volume 8); an empty list is `NoOperands` and 65
+    operands `TooManyOperands { count: 65 }`;
+  - a selection's work is at least the merge's, and its changes name operand 0's faces by
+    their own ids and operands 1 and 2's as those operands.
+- `scx-brep/src/changes/tests.rs` (2 new, for `Changes::then`): an edit then an empty edit is
+  the edit; what one edit makes and the next removes is in neither, the next's new face
+  derived from it names the first body's face, and that face's split is re-derived.
+- No test removed. The existing `boolean` suites (algebra, given, horn, mass_memo, recipes,
+  section, the unit tests) pass unchanged.
+
+**Measured (throwaway counters, not committed).** Two operands: every Boolean of the
+scx-boolean suites before (main at the branch point) and after, by `Report.work`: algebra
+2681 Booleans, 1 918 233 units both; recipes 258, 80 390 both; mass_memo 221, 53 599 both;
+given, horn and section equal; the unit tests common to both equal per test. No two-operand
+Boolean got slower in work units. Measured before main's BO22 merged; after it, `Meet` carries
+stage 4's `FaceFace` (BO22's build reads its sections) in place of a copy of its touches, no
+charge added, and the difftest slice passes against its recorded work (no bless).
+
+n operands, `boolean_all`'s fold against `merge` then `select`, same volumes and faces in
+every case:
+
+| Case | fold | merge + select |
+|---|---|---|
+| chain of 2 blocks, union | 622 | 622 |
+| chain of 3 | 1 244 | 8 086 |
+| chain of 5 | 2 488 | 34 654 |
+| chain of 8 | 4 354 | 103 606 |
+| three cubes, union / subtract / intersect | 260 / 274 / 242 | 8 513 each |
+| plate less two bores | 75 | 17 622 |
+| three disjoint cylinders | 6 | 6 |
+| 3 x 3 grid of blocks, union | 4 857 | 161 776 |
+| plate less four bores | 146 | 89 118 |
+
+The stages are cheap per step (a step of 16 against 6 faces: interfere 244, face-face 720,
+imprint 66, classify 22). About 95% of the merge's work is the walls build signing every
+shell of every intermediate: `cells::shells` hands `pinch::nest` no known signs, so each
+shell's sign is a volume integral (`scx_mass::volume_sign`), 1.6k to 1.9k units a shell. The
+fold's intermediates are manifold and never take that path.
+
+**Choices, for and against.**
+- A fold a tool at a time, not every operand imprinted on every other at once. For: stages 1
+  to 6 are reused as they are (two bodies), the walls body is an ordinary `Brep` with regions,
+  and two operands are the old `boolean` exactly. Against: n - 1 builds of intermediate
+  bodies, each signing its shells (the cost above); an all-pairs imprint would build once but
+  needs a stage 5 over many bodies, which does not exist.
+- `Merged` lazy (last stages unbuilt) rather than eager `body`, `changes` and `cells` fields
+  as 75 §6 sketched. For: `boolean` builds once, not a walls body and then a selection, so
+  its work is unchanged; several selections share one merge. Against: `Merged` borrows the
+  operands, and the cells body costs a build when asked (`Merged::cells`).
+- `select(&Rule)` rather than a `keep` closure over memberships. For: `Rule` already says both
+  which cells are solid and which faces between cells stay (BO25's `Faces`), so one type
+  serves `boolean`, the walls body and the non-regularised selections. Against: the n-ary
+  intersection needs a closure (`m == all bits`); `Rule::of(Intersect)` is two-operand only.
+- Errors at a step name operand `k` for the tool's entities and operand 0 for the fold
+  body's, rather than a new error naming the step. For: the caller's own numbering. Against:
+  an entity of the walls body is named as operand 0 even when an earlier tool made it.
+- A coincidence onto an entity the first edit made is dropped in `Changes::then`. For: it
+  names nothing of the first body, which is what the composed changes are against. Against:
+  a caller loses that a later operand lay on an earlier one's face; the coincidence of the
+  earlier operand with the body is still kept.
+- One operand merges against an empty body. For: `select` and `cells` need no special case.
+  Against: one stage run against nothing (cheap: three disjoint cylinders, which meet
+  nothing either, cost 6 units).
+- `boolean_all` stays the fold, not a selection over `merge` (75 §7 said both become
+  selections). For: the fold is 5 to 600 times less work on every case measured and its
+  bodies are the same. Against: its changes are the last step's only; its documentation now
+  points to `merge` + `select` for lineage over every operand. BB1 measures the two again
+  once the follow-up below lands.
+
+**Deviations from 75.** `Merged` has no public `body`, `changes` or `cells` fields (lazy,
+above); `select` takes a `Rule`; `Merged::cells` returns `Cells { done, regions }`, the walls
+body with each region's membership; `boolean_all` not routed through the merge.
+
+**Open.**
+- Shell signs in the walls build: the fold knows them (a cell cut by operand `k` gives shells
+  whose side is known from the cell's) and the mirrored pairs, so `pinch::nest` could be given
+  them and skip the volume integrals. Expected to remove most of the merge's work; then BB1
+  decides between the fold and the merge for `boolean_all`.
+- Void shells nested in a cell on points (BO25's nesting) are untested beyond the collar ring.
+- A helper for the n-ary intersection rule (`Rule::all(n)` or similar), so callers do not
+  write the closure.
+- Sheet and lamina operands (not solids) are not merge inputs yet; the merge's operands are
+  solids, laminas appear only as selected faces.
+
+**Proposed 04 row.** | 11-28 | `merge` is a fold a tool at a time over walls bodies, lazy
+until a selection; `boolean` is its two-operand selection with unchanged work; `boolean_all`
+stays a balanced fold until the walls build stops signing shells by volume | (coordinator) |
+75 §13.44: the fold is 5-600 times cheaper today; the merge gives lineage over every operand |
+
 ### 13.45 MK12b as built (11-28)
 
 `scx_make::{blend_edges, fillet_sheets, fillet_crossing, Fillet, SectionBlendDefinition, point_frames, open_section_turns, section_frames, section_frames_outward}` and their types live in `crates/scx-make/src/sheet_blend/` (one module tree; `blend.rs` from MK12 is unchanged). scx-make gains the `scx-boolean` dependency, which layers.txt allows. It reuses MK12's `section_blend`, MK10c's `span_bound`, BO13b's `imprint_curves` and MK15's `face`. Nothing on an existing path changed.
@@ -4267,6 +4429,72 @@ Tests (none removed):
   - An empty piece with one unit less than the budget it needs is `Exhausted { item: 0 }`.
 - **RP1's 8 tests in `tests/heal.rs` are unchanged and pass.**
 
+### 13.57 MK10 as built (11-28)
+
+`scx_make::loft` and `scx_make::loft_guided` (75 §7, row MK10; MK9's `align`, `align_banded` and `pair`, CN1's `CompatibleCurves`, CN4's `skin`, FT2's `grid_parameters` and MK10c's `span_bound` reused, nothing duplicated).
+
+API:
+- `loft(sections, &Loft, doc) -> Result<(Brep, LoftFaces), MakeError>`; `Loft { ends: [LoftEnd; 2] }`, `LoftEnd::{Free, Square { weight }}`.
+- `Section::new(frame, segments)`: a closed planar wire of lines and arcs in a frame.
+- `LoftFaces { start, end: Option<FaceId>, walls, certificate }`.
+- `loft_guided(sections, &Loft, &dyn Guides, tolerance: Accuracy, doc, budget, stop)` gives the same faces with `LoftCertificate { through, wires, spans: Vec<RailSpan>, raised: Vec<Raise> }`.
+  - `RailSpan { rail, wires: [usize; 2], nodes: [Node; 2], bound }`.
+- `Guides { rails(), nodes(&Wire), station(span, f, skin_row) }` with `RailNode { t, u }`, `Wire { curve, at: WireAt }` and `WireAt::{Section(k), Station { span, f }}`. It is the seam for MK10b: the rails and the stations come from the caller, and the loft only skins and certifies.
+- `MAX_WIRES` = 257.
+- Errors:
+  - `LoftError::{Refused(LoftRefusal), Pair, Unbounded { rail, span }, Exhausted, Stopped, Defect(LoftDefect)}`, under `MakeError::Loft`;
+  - `LoftRefusal::{TooFewSections, Open, Degenerate, NotFinite, Weight, NoSide, StepInPlane, Tolerance, Node, Guide}`;
+  - `LoftDefect::{Nurbs, Surface, Skin, Fit, Certificate, Matching}`.
+
+Decisions.
+- **The rail bound lives in the certificate and in `Raise` records.** Faces have no stored accuracy, so the bound of each span is returned in `RailSpan.bound`. Each wall whose bound is above the resolution is listed as `Raise { Entity::Face, before, after }`. Against: a caller that drops the certificate loses the bound. That is the same contract as MK12's `rail_bound`.
+- **The tolerance must be at least the resolution.** A smaller tolerance is `Refused(Tolerance)`, since no stored geometry can be closer than the resolution. Against: a caller that wants a tighter rail must change the document.
+- **Every span is recertified each round.** This deviates from 75 §4.4's local re-skin. A skin of degree 2 or more is global, so an added wire moves every span, and keeping the old bounds would be wrong. Against: the work grows with the rounds. On the bowed rail every span fails in every round anyway, so local recertification would save nothing there; the total is 1 + 2 + ... + 256 = 511 bounds.
+- **A station is the middle of its span** in the rail's parameter. Its `v` is the middle of the span's `v`.
+- **At the cap the loft raises instead of refusing.** When a span is still unproved at `MAX_WIRES` wires, the loft is returned with its proved bounds raised. `Unbounded { rail, span }` is kept for a span with no finite bound at all. Against: the result is less accurate than asked. The `Raise` says by how much.
+- **The square-end side comes from the means of the control points.** The held tangent is `weight * |Q - P| / dv` along the end's normal, on the side of the next section. A step at or below the resolution is `NoSide`, and a step in the end plane is `StepInPlane`.
+- **Sections are wound counter-clockwise by signed area**, so winding and facing do not change the solid.
+- **An all-circle loft starts at angle 0 of the carried frame.** MK9's pairing has nothing to align there.
+- **Walls are cut at quarter turns.** scx-brep's box encloses each edge in 4 parts. The interval enclosure of a whole rational span of more than a quarter turn reaches weight 0 and is infinite, so a face whose edge holds several conic spans has no box, and scx-mass reports `NoBox`. With the cut, the cylinder has 4 walls. Against: more faces than the pin. The real fix is boxes per span in scx-brep (open question).
+- **The rail seam is handled by `crossed`**, so a node past the rail's seam pairs with the right span.
+- **Plane walls (R5) are deferred.** Every wall is the skinned NURBS, even where the sections are coplanar.
+- **No FT1 shared-basis bound.** Skin, with CN4's certificate, is about 2% of a guided loft; `span_bound` is the hot path.
+
+Work (release, main box, throwaway timer):
+
+| case | per loft |
+|---|---|
+| circles, 3, free | 77.7 us |
+| circles, 3, square | 75.3 us |
+| squares, 2, square | 44.8 us |
+| square to circle | 54.5 us |
+| squares, 8, free | 71.1 us |
+| guided frustum (1 round, 2 wires, 1 span; skin 2.1 us, certificate 4.3 us) | 50.2 us |
+| guided bowed rail to the cap (9 rounds, 257 wires, 511 `span_bound` calls) | 34.8 ms |
+
+- On the bowed rail, skinning takes about 0.78 ms and the certificate about 32 to 34 ms, or about 64 us per `span_bound` (MK10c measured 34 to 70 us).
+- Added work on existing paths: none. The loft is new, and `face_records` in `assembly.rs` is a shared helper.
+
+Tests (`scx-make/tests/loft.rs`, 10; the truth is a closed form):
+- Stacked circles loft to the cylinder (volume 300π to `1e-9`, 4 walls, 6 faces) with free, square and mixed ends.
+- Shifted squares have their closed-form volume and centroids (800; x 7.55, 7 and 9 by Hermite with Gauss-Legendre).
+- Centred squares follow their end weights at 5 weight pairs to `1e-8`, and the volume is monotone in the weight.
+- A moved loft keeps its volume.
+- Unlike sections loft to valid solids: square to circle, and triangle to square.
+- Winding and facing do not matter.
+- Bad input is refused with its cause.
+- Similar sections on a straight rail are the frustum: bound at most `1e-6`, volume 7000/3, and the rail on the skin to `1e-9`.
+- On a bowed degree-2 rail at tolerance `1e-3`, the loft reaches `MAX_WIRES`; on every span the bound is at least the rail's signed distance from the wall's plane; walls 0 and 3 are raised.
+- A guided tolerance below the resolution is refused.
+- Pin ports judged against closed forms: `sweep.rs:1359`, `:1334` and `:1398` (the cylinder, the squares and the frustum), and `loft_rails.rs:147` (the straight rail).
+- No test was removed.
+
+Open questions:
+- Boxes per conic span in scx-brep, which would allow the walls to be whole and drop the quarter-turn cut.
+- Plane walls for coplanar sections (R5).
+- Local recertification when a skin is of degree 1, where a span only moves its neighbours.
+- A cheaper `span_bound`, since it is 90% or more of a guided loft.
+
 ### 13.58 RP5 as built (11-28)
 
 The sew within a gap, `scx_repair::sew`, over a widened `scx_stitch` (ST5's `sew`).
@@ -4412,3 +4640,1697 @@ difference through the full pipeline (no case was refused or failed).
 
 **Added work.** On the path where `a` and `b` are different, one pointer comparison. The
 same-body path does one entity walk of `a` for a difference and none for union or intersection.
+
+### 13.73 DF3 as built (11-28)
+
+The truth suite for deform and the volume maps; tests only, no change to a crate's source. Two files: `scx-surface/tests/volume_exact.rs` (the maps' derivatives against exact arithmetic) and `scx-deform/tests/jacobian.rs` (the deformed bodies against the Jacobian's closed forms). Together with DF1's nine truths (§13.60) and VM1's pin ports (`volume_map/tests.rs`: `pin_simple_truths`, `pin_frame_truths`, `pin_seam_takes_plus_pi`, `jacobian_matches_differences`, `map_then_inverse_is_identity`), they cover the truth row's references.
+
+Decisions.
+- **The finite-difference check is exact, not tolerant.** The step is `h = 2^-20`, a power of two, so `p +- h` is exact in rationals. `f(p +- h)` is formed in `scx_testkit::{Rat, Bound}` from certified enclosures of sine, cosine and square root (`Bound`'s Taylor series to 200 bits, plus a short series for the rational remainder of an angle that is not a double), and the angle difference of the unbend from `atan` of `cross / dot` of the two end vectors, again a certified series. The check therefore adds no rounding. What is left between the closed-form `push` and the difference is the difference's truncation `h^2 / 6 f'''`, stated per map and per direction in the test, plus `1e-13` for the closed form's own `f64` rounding. For: a wrong sign, a missing `1 / d` or a swapped column is order one, against a bound near `1e-13`. Against: the third-derivative bounds are by hand (bend: `(u + 1) / d^3` along `v`; twist: `rate^3` times the distance to the axis along `w`; unbend: `6 / r^2`, `24 d / r^3`), so a test written with too loose a bound would pass; `the_exact_difference_is_sharp` checks that the harness rejects a Jacobian off by `1e-3` relatively, by `1e-6` absolutely, or with a column swapped.
+- **The local coordinates are exact doubles** (`u, v = theta d, w` chosen as doubles, the frame axis-aligned with a double origin), so the difference's argument is not itself rounded. A skew frame is used where only closed-form comparisons are made (determinants, chain push, deform).
+- **The determinant is checked at three levels:** the map's own `jacobian` (`det = u / d` for the bend, `d / r` for the unbend, 1 for the twist, in three frames), a 3-point Gauss quadrature of that determinant over a block (exact: the integrand is linear in `u`), and `scx-mass` over the deformed body. All three equal `(u1^2 - u0^2) / 2d * dv * dw` (the bent block) or Pappus's `pi r^2 L c / d` (the rod).
+- **Bend then unbend is stated per vertex:** `64 eps ((|p| + 4) + (pi + 2) d + (|p| + 4) d / u)`, i.e. the angle `v / d` rounds to `eps pi`, is scaled back by `d`, and the local-frame conversion's `eps |p|` is seen at `1 / u`. Volume and area return to `1e-9` (the mass kernel's accuracy).
+
+Truths.
+
+| test | proves |
+|---|---|
+| `volume_exact::the_bend_jacobian_is_exact_to_the_differences_truncation` | `push`/`jacobian` of the bend equal the exact central difference, every column and component, over 4 neutral distances and 4 points (angles to 3 rad) |
+| `volume_exact::the_twist_jacobian_is_exact_to_the_differences_truncation` | the same for the twist, 4 pitches (one left-handed) and 3 points |
+| `volume_exact::the_unbend_jacobian_is_exact_to_the_differences_truncation` | the same for the unbend, with the radius and angle from certified square root and `atan` |
+| `volume_exact::the_exact_difference_is_sharp` | the harness fails a Jacobian off by `1e-3` relative, `1e-6` absolute or with the columns swapped |
+| `volume_exact::the_jacobian_determinant_is_u_over_d_one_and_d_over_r` | `det J` is `u / d`, 1 and `d / r` in the world, pin and skew frames |
+| `volume_exact::a_chains_push_is_the_product_of_its_steps_jacobians` | a three-step chain's push is the steps' pushes in order, and bend then unbend pushes every basis vector to itself |
+| `jacobian::a_bent_blocks_volume_is_the_integral_of_u_over_d` | six blocks (centred, off-centre, thin, far, wide, 2.5 rad): `scx-mass` of the bent body, the quadrature of `det J`, and the closed form agree; the volume ratio is the centroid's `u / d` |
+| `jacobian::a_bent_rods_volume_is_pappus` | four rods: volume `pi r^2 L c / d` and area `2 pi r L c / d + 2 pi r^2` |
+| `jacobian::the_unbend_takes_the_volume_back_by_d_over_r` | the unbent sector has the block's volume, and `det J` at its points is `d / r` |
+| `jacobian::the_bent_blocks_faces_are_exact_planes_and_coaxial_cylinders` | the four planes hold every vertex of their face to `1e-12` and the two cylinders are about the bend's axis with radii `u0`, `u1` |
+| `jacobian::bend_then_unbend_is_the_identity_to_the_stated_bound` | three blocks, as two calls and as a chain: every vertex within the bound above, volume and area to `1e-9` |
+
+Ports of the pin's map tests (truth row): `bend:1567, :1580` (`simple_map_rolls_planes`, `simple_derivatives_match_differences`), `twist:1078, :1089`, `unbend:1488, :1500` are VM1's `pin_*` tests and `jacobian_matches_differences` (central differences at `h = 1e-6`, `1e-6` tolerance); this suite replaces the pin's tolerance by the exact difference. `p1:2660` (`lifts_match_the_chain_rule_of_linear_maps`) and `p1:2918` (`wr45_lift_third_derivative_srf_matches_finite_differences`) test the pin's jet-lift functions for a surface in a volume, which the idiom port does not have (it composes closed forms by `push`); what they prove, the chain rule over compound maps, is `a_chains_push_is_the_product_of_its_steps_jacobians`. `p1:3053` (`wr45_compound_volume_and_srf_in_volume_end_to_end`) needs `SrfInVolume`, which is PK4/DF2's; its compound-map half is the same chain test, its surface half is VM1's `*_images_by_rule` tests. `bend:1775` (`wr59_wide_angle_pseudo_box_contains_image`) is VM1's `pin_wr59_boxes`.
+
+Runtime (release not needed; debug test profile, main box): the six `volume_exact` tests take 0.004 to 0.043 s each; the five `jacobian` tests 0.013 to 0.33 s (the rods, whose areas integrate a torus). Together under 0.7 s of test time. No source changed, so no added work.
+
+Defects found (cases of this suite that deform refuses though the body is valid; each is an `#[ignore]` test with its cause, not a loosened bound):
+1. `jacobian::a_thin_block_far_from_the_axis_is_bent`: a block `u in [30, 30.5]`, `w` 0.25 thick, at `d = 7` gives `Unsupported(Curve)`. `made::block` builds each edge's line from its vertices, whose direction leans off the axis by `eps |p| / length`; VM2's `ALIGNED` (16 eps) judges a direction alone, so a short edge far from the origin matches no rule, though its image would be right to `eps |p|`. A body from a STEP file has the same shape. The fix is to judge alignment by the position it moves the far end of the span (`angle * length <= ALIGNED * scale`), a VM2 change.
+2. `jacobian::a_small_bent_block_is_unbent`: a thin block at `u = 2`, `d = 0.4`, in the skew frame, bent and unbent (two calls, and as a chain), gives `MeetsAxis` from the stretch bound: the world box of an edge, turned back into the map's frame, reaches the axis. A sector of 2 rad at `u` 3 to 4, `d = 1`, is refused the same way when unbent in a second call (its chain passes). This is §13.60's open question 2 reached with bodies a third the size of DF1's.
+Neither is fixed here: both are in VM2's rules or DF1's `stretch` use, not a small change, and neither is a wrong result (each refuses by name). The identity and volume tests use cases clear of both.
+
+Open questions:
+1. Take the alignment test in VM2 as a length-weighted position test (defect 1)? It also governs the surface rules' `small(...)` tests and would need the same reading.
+2. Per-edge closed-form stretch (defect 2 and §13.60 question 2): a bound from the edge's own curve in the map's frame, not a world box.
+3. The `ignore`d tests are the acceptance for 1 and 2: remove the attribute when fixed.
+### 13.53 FT7 as built (11-28)
+
+`crates/scx-surface/src/approximate.rs` (77 row FT7; 01 C10). It is a new module with tests in `approximate/tests.rs`. It reuses FT3's `Jet2`, the chord-bound argument and the constants `CLOSE` and `FLOOR_UNITS`, plus CN3's `interpolate_on` and NS4's `partials_over_piece`. No other crate is touched.
+
+Public API (re-exported at the crate root):
+
+- **`SurfaceFn<const D>`**, the source trait:
+  - `domain() -> Extent2d`;
+  - `breaks(ParamAxis) -> &[f64]`: where the source may not be twice differentiable;
+  - `eval<T: Trig>(u, v) -> [T; D]`: one code path for `f64`, `Ivl` and `Jet2`;
+  - a provided `partials_over(u: Ivl, v: Ivl) -> SurfaceJet<[Ivl; D], 2>`.
+
+  The default `partials_over` makes two `Jet2` evaluations. Each varies one direction and holds the other as an interval. The `(1, 1)` entry is the whole line and is never read. A procedural kind with a tighter enclosure overrides it; PK2's offset would use research 55's base-partials form.
+- **`SurfaceFnF64<const D>`**: `domain` and `eval(f64, f64)`.
+- **`approximate(&impl SurfaceFn<D>, &SurfaceAim, &mut Budget, &Stop) -> Result<Approximation<D>, ApproximateError>`**.
+- **`approximate_sampled`**, the same for an `f64`-only source. Every bound it returns is `Bound::Unproven { sampled }`.
+- **`SurfaceAim { within, degrees: (p, q) }`**.
+- **`Approximation { surface: NurbsSurface<D>, cells: Vec<CellBound>, bound, fits, ended: Ended }`**:
+  - `cells` lists every cell in u-major order;
+  - `CellBound { uv: Extent2d, bound: Bound }`;
+  - `Bound::{Certified { bound, method }, Unproven { sampled }}`;
+  - `Ended::{Within, Cap, Floor, NoRoom}`.
+- **`ApproximateError`**. Its variants are `Aim`, `Degree`, `Domain`, `SourceNotFinite`, `Knots`, `Fit`, `Surface`, `Exhausted`, `Stopped` and `Defect`, each with `kind()`, `name()`, a one-frame Display and `source()`.
+- **Named constants**:
+  - `MAX_CONTROL_POINTS = 65_536`: the cap over the whole net, 256 x 256;
+  - `MAX_PIECES = 64`: boxes per cell in the branch and bound;
+  - `SPLIT = 0.5`;
+  - `SAMPLE_STEPS = 4`: 5 x 5 samples a cell on the f64 path.
+
+Decisions.
+
+- **The surface is polynomial and clamped, interpolated at the Greville points.** Each net is CN3's tensor interpolation of the source at the Greville abscissae of both knot vectors. Every fit has simple interior knots, and the source's own breaks are not forced into the fit.
+  - For: this is one solve per round. Interpolating at the domain corners makes the rounding floor exact (see below), and the knots alone decide the fit.
+  - Against: it is a few times off the best fit for its spans, which least squares would get closer to. Least squares, though, would need a sampling density, and a looser aim's fit would then depend on it.
+- **The certificate is a branch and bound over uv boxes, research 55's interval Taylor model in tensor form.** On a box, with `g = F - S`, the bound is `|g| <= max |g(corners)| + hu^2/8 sup|g_uu| + hv^2/8 sup|g_vv|`.
+  - Why it holds: `g` minus its bilinear interpolant is the linear-interpolation error along `u`, plus the `v` error at the two `u` ends interpolated. Both kernels are sign-definite, so no mixed partial is needed. This is why the default `partials_over` may leave `(1, 1)` whole.
+  - The same bound is also taken on `|g|^2`, and so is the direct enclosure; the smallest of the three holds.
+  - The fit's partials come from NS4's centred Taylor form, so their excess falls as the cube of the box. This is FT3's lesson.
+  - The cell is cut first at the source's breaks. The worst box is then halved in the direction of its larger second-derivative term, and a child is never above its parent. It stops within the aim, within `CLOSE` of the largest `|g|` found at a point, or at `MAX_PIECES`.
+  - The method is `Method::Interval`.
+- **Several knots a round, per direction: the measured change from FT3.** Each cell's *rank* is the largest bound over its first boxes, which are its break-cut boxes before the branch and bound halves them. The rank does not depend on the aim, and it is at least the cell's certified bound.
+  - The rank is split into a `u` share and a `v` share as that box's two second-derivative terms are.
+  - A `u` span's rank is the largest `u` share over its column of cells, and a `v` span's rank the largest `v` share over its row.
+  - Every span whose rank is at least `SPLIT` times the largest of either direction is halved at its middle.
+  - The ranks depend only on the fit, which depends only on the knots. So the fit sequence is the same for every aim, and the aim decides only where the search stops: a looser aim's knots are among a tighter one's. This is tested in every ladder.
+  - Against greedy (FT3's one knot a round, `SPLIT = 1`):
+    - fits drop from O(spans) to O(log spans);
+    - evaluations drop 1.6 to 66 times (counts below);
+    - the cost is sometimes more spans than greedy reaches: the torus at 1e-6 has 32 x 57 against greedy's 32 x 32.
+  - `SPLIT = 0.25` was measured too. It halves the plane's evaluations at 1e-8, but on the torus it gives more spans at 1e-2 and 1e-8 (4 x 4 against 2 x 4, and 128 x 256 against 128 x 227). 0.5 is kept as the middle.
+- **One constant cap per fitter (77 Q6).** The cap is `MAX_CONTROL_POINTS` over the whole net, not a cap per direction. The search stops with `Ended::Cap` and the last fit before the next round would pass it.
+- **Two rules for the rounding floor, as in FT3.**
+  - The first stops on an aim under half the widest of the source's enclosures at the four domain corners. The fit interpolates there, and `g` is at least as wide as `F`.
+  - The second stops when a cell past the aim is within `FLOOR_UNITS` widths of its point enclosures.
+  - Either rule gives `Ended::Floor`.
+- **The f64-only path runs the same search on the measured values.** The grid, the interpolation and the halving are the same. Each cell's value is the largest `|F - S|` at 5 x 5 samples. Its shares are the second differences across the middle lines, which play the part of `h^2/8 |g''|`. The f64 path has no floor rule, and its bounds are never certified (01 C10).
+- **Against 01 C10.**
+  - `eval` is bounded by `Trig` (FT3's `CurveFn`), not by `JetScalar`, and returns `D` coordinates.
+  - The function returns `Approximation`, not a `(BSplineSurface, Vec<SpanCert>)` pair.
+  - The f64 path is its own trait and function, not a flag.
+  - The aim is an `f64` in the source's units.
+  - `breaks` is new.
+- **The budget is charged one unit per source evaluation.** A grid point and a point enclosure each cost one. A box costs two, because the default `partials_over` makes two jets.
+
+Tests (`approximate/tests.rs`, 12). Every certified cell is checked against the truth on a 9 x 9 grid: the f64 same-parameter `|F - S|`, and the closed-form distance from the analytic surface.
+
+- `an_affine_plane_is_one_cell_at_rounding`: one fit and one cell; the bound is under 1e-10.
+- `a_curved_plane_is_within_every_aim`, `a_sphere_is_within_every_aim` and `a_torus_is_within_every_aim`:
+  - the plane is checked against `|n . (S - o)|`, the sphere (r = 3) against `||S| - r|` and the torus (R = 5, r = 1.5) against the closed-form torus distance;
+  - each is run on a ladder of aims from 1e-1 down to 1e-4 (1e-3 for the torus);
+  - every result must be `Within` and certified, and each looser aim's knots must be among the tighter's.
+- `a_torus_at_degree_two_and_five`.
+- `an_f64_source_is_never_certified`: every cell is `Unproven`.
+- `a_break_cuts_the_certificate`: the source is `u |u|`, run with and without its break given.
+- `hostile_input_is_refused`: covers the aim, the degree, the domain, a source that is not finite, the budget and the stop flag.
+- `an_aim_under_the_rounding_is_the_floor`: one fit, `Floor`.
+- `the_cap_ends_the_search_with_the_last_fit`: a cap of 100 points.
+- `the_default_enclosure_holds_the_partials`: checked against central differences.
+- `errors_name_themselves`.
+
+No test was removed.
+
+Counts. Release build on the 24-core build box, single-threaded, cubic in both directions:
+
+- the plane is `Curved` on `[0, 2] x [-1, 1]`, quadratic in `v`, so it has one `v` span;
+- the sphere covers `[0, 1.5] x [-0.7, 0.7]`;
+- the torus covers `[0, 1.2] x [-1, 2]`.
+
+An evaluation is one point or one box jet. Every row ended `Within`.
+
+| source | aim | spans (u x v) | fits | evaluations | ms | greedy (SPLIT 1): spans, fits, evaluations |
+|---|---|---|---|---|---|---|
+| plane | 1e-2 | 8 x 1 | 4 | 786 | 7 | 6 x 1, 6, 1,278 |
+| plane | 1e-4 | 15 x 1 | 5 | 4,962 | 55 | 15 x 1, 15, 22,308 |
+| plane | 1e-6 | 66 x 1 | 9 | 67,202 | 539 | 61 x 1, 61, 694,804 |
+| plane | 1e-8 | 516 x 1 | 15 | 672,164 | 5,051 | 479 x 1, 479, 44,563,116 |
+| sphere | 1e-2 | 2 x 2 | 2 | 809 | 5 | 2 x 2, 3, 1,597 |
+| sphere | 1e-4 | 8 x 8 | 4 | 18,955 | 119 | 8 x 8, 15, 107,233 |
+| sphere | 1e-6 | 32 x 32 | 6 | 329,349 | 2,050 | 30 x 32, 61, 6,201,138 |
+| sphere | 1e-8 | 128 x 128 | 8 | 8,408,603 | 50,546 | 128 x 128, 255, 538,376,385 |
+| torus | 1e-2 | 2 x 4 | 3 | 1,991 | 12 | 2 x 3, 4, 3,919 |
+| torus | 1e-4 | 8 x 15 | 6 | 41,948 | 256 | 8 x 16, 23, 273,927 |
+| torus | 1e-6 | 32 x 57 | 10 | 890,060 | 5,375 | 32 x 32, 63, 8,304,619 |
+| torus | 1e-8 | 128 x 227 | 14 | 14,276,065 | 91,946 | did not finish in about 2 h (over 300 fits) |
+
+At these counts an evaluation costs about 6 to 8 us, and each cell is recertified every round.
+
+Open questions.
+
+- **Time per span (77 §9, for PK2-4).** Re-proving every cell on every fit dominates. At 1e-8, a cell costs about 3 ms over the search.
+  - The fit is a global interpolation, so every cell moves each round and none can be kept.
+  - A cell that is already within the aim could skip its branch and bound and be bounded once at the end. That would make the search aim-dependent again, which is the FT3 trade.
+  - Evaluating the cells in parallel would remove most of the wall time.
+- **Spans are slightly above greedy's at some aims** (the torus at 1e-6: 1,824 cells against 1,024). A last round that halves only the cells still past the aim, or a finer `SPLIT` near the stop, could close the gap. It needs measurement against PK2's sources.
+- **The default `partials_over` overestimates `F` near poles.** Both `Jet2` passes hold the other variable as an interval. No pole sources were measured; PK kinds that have one should override it.
+- **The source's breaks are not knots of the fit.** A C1 source converges only as `h^2` at its break. Making the breaks double knots of the fit is a CN3 question.
+
+### 13.56 RP3 as built (11-28)
+
+**Built.** `crates/scx-repair/src/sliver.rs` and its use in `heal.rs`. The new item is
+`Item::Sliver(Sliver { face, keep, gone, reversed })`, last in `items`, after RP2's empty pieces
+and the clusters. A sliver whose edge an earlier item squeezed, rebuilt or reshaped (RP2) is
+refused `Sliver`. The new
+cause is `HealCause::NotCoincident { face, keep, gone, bound: Bracket, allowed: Length }`
+(Refused). `HealCause::Sliver` stays, for the slivers that are not collapsed. 13.15's `heal` is
+unchanged in signature, modes and budget rules.
+
+**What a sliver is.** It is a face of one loop with two uses of different curve edges between the
+same two different vertices, neither vertex in a cluster. The two curves' parameter midpoints must
+be within the larger of the two edges' reaches. That is the check's coincidence of two vertices,
+asked of the curves.
+
+**How it collapses.** It collapses onto the edge it keeps:
+- the face is removed;
+- the use of `gone` on the face across moves to `keep`, with its sense flipped when the two run
+  opposite ways, and its pcurve is `keep`'s line projected into the plane;
+- `gone` is merged into `keep`.
+
+A cluster whose item would leave a loop of two lines, both rebuilt by that item, collapses that
+loop within the item, on the rebuilt lines.
+
+**Certified.** A collapse is done only when all of these hold, checked in this order:
+- `keep` is left with two uses, and the face across does not already use it (`Sliver`);
+- every face across `gone` is a plane (`FaceKind`) and `keep` is a line (`Sliver`);
+- the moved pcurve lifts within `min(re_keep, rb_use)` of the line (`OffFace`), certified at both
+  ends as in 13.15;
+- `keep` and `gone` are within `keep`'s reach of each other both ways (`NotCoincident`). This
+  is the one search, so it runs last:
+  - two lines run in step differ affinely, so the bound is the larger enclosed end gap;
+  - for a line against a curve, the curve's midpoint off the line's carrier is an enclosed floor.
+    If the floor is past the reach, the sliver is refused at once, with the bracket
+    `[floor, inf)`;
+  - otherwise it is `curve_curve_gap` both ways, aimed against the reach.
+
+**Choices, with the case for and against.**
+
+1. **An item needs the midpoint screen.**
+   - For: a half-disc or any honest D face of two edges is a face, not a defect. Without the
+     screen, `Stop` mode would fail on valid bodies with `NotCoincident`. The pin leaves faces it
+     cannot prove and reports them, which for `Stop` amounts to the same as failing.
+   - Against: a sliver whose curves meet at the midpoint but split apart elsewhere is an item and
+     then refused, not left alone. The certificate, not the screen, decides it. So the screen is
+     only a filter, and it can let through a face the certificate then refuses.
+2. **Keep a line first, then the larger reach, then the lower id.**
+   - For: the face across must take `keep`'s pcurve, and only a line on a plane is certified in
+     closed form (13.15's rule 4). With a line kept, the arc's neighbour gets an exact line.
+   - Against: when the arc is the truer edge, the body loses the arc's curvature, within the
+     line's reach. A sliver of two curves is `Sliver` until RP2's gaps can carry a curve onto a
+     plane.
+3. **The pin's WouldGrow rule (`tol(gone) <= tol(keep)`) is not ported. The bound is against
+   `keep`'s reach.**
+   - For: the check asks whether the kept curve stands for the gone one within its own accuracy.
+     The gone edge's tolerance plays no part in that. No accuracy grows.
+   - Against: a gone edge with a wider tolerance than the kept one is collapsed here when the
+     curves are close, where the pin would refuse it. That is correct by the check.
+4. **No rounds. A sliver sharing a face or edge with an earlier collapse is refused `Sliver`.**
+   - For: one pass stays the fixpoint of `Skip` (13.15 choice 2). A collapse is certified
+     against the faces it edits as they stand.
+   - Against: the pin would do such a sliver in its next round. Two slivers side by side need two
+     heals. This answers 13.15's open question ("RP3 may need rounds back") with no: none of the
+     cases needs them.
+5. **A later cluster that squeezes or re-ends a collapsed edge is refused `NeighbourKind`.**
+   - For: the collapse's certificate holds for the curves it saw.
+   - Against: an order-dependent refusal. The items stay in the same order (clusters first) and
+     the same answer comes every time.
+6. **In-cluster collapse.**
+   - For: a chamfer's top pair is the cluster's own doing. Leaving it as `Sliver` (as 13.15 did)
+     left a valid-looking chamfered prism unhealed. The two lines are both this item's
+     rebuilds, so they are certified over the same parameter.
+   - Against: an item now removes a face and an edge it did not list. `Done.changes` names them.
+7. **Refuse by a closed-form floor before the search.**
+   - For: a search alone refused a D whose sagitta equals the chord's reach in 54,725 units and
+     about 170 ms. Proving a gap is too large needs a lower bound, and a sup-inf search reaches one
+     slowly. The midpoint's distance from the line's carrier is a floor that costs one unit, and a
+     D with a sagitta of three zones is refused in a few units.
+   - Against: the refusal's bracket has no finite upper end. A caller who wants the gap itself
+     asks `curve_curve_gap`. A sliver whose curves split apart away from the midpoint still goes
+     to the search.
+8. **The 1e-5 D's input volume is not tested.** `scx_mass::volume` at 1e-9 stops with
+   `StepControl` on the plane face whose loop has the 1e-5-sagitta arc. That is an open question
+   of the integrator, not of the heal. The healed body's volume is tested.
+
+**Tests.**
+- `tests/sliver.rs` (5, plus one unit test of the line bound):
+  - A D sliver (sagitta 1e-5, both reaches 1e-4) collapses onto its chord: 10/15/7 to 10/14/6.
+    The check is clean, the volume is A²H, the chord keeps two uses, and `reversed` is set.
+  - A half-disc (sagitta 0.5) is a face, not an item.
+  - A D with a sagitta of three zones, over a chord whose reach is the zone, is `NotCoincident`
+    by the floor. Its bracket starts past the allowance and encloses the true gap, `Skip` leaves
+    it unchanged, and the refusal costs under 100 units. (An earlier version of this test had the
+    sagitta equal to the reach. No certificate splits a gap that sits on the allowance, so it
+    was replaced; see the open questions.)
+  - The budget is typed at the item and the full budget is exact. The heal is deterministic.
+- `tests/heal.rs`:
+  - **Removed (on purpose):** `a_chamfer_heals_its_bottom_and_leaves_its_sliver_top`. It proved
+    that the top pair failed as `Unsupported(Sliver)` in `Stop`, `Collect` (item 1, round 1) and
+    `Skip` (bottom healed, one coincident pair left). That pair now heals.
+  - **Its replacements:** `a_chamfer_heals_to_the_prism`, in which every mode gives 8/12/6 at
+    A²H; and `a_chamfer_whose_top_cannot_follow_its_faces_fails_in_each_mode`, in which the top
+    ring at the zone fails `OffFace` and keeps the Stop/Collect/Skip coverage.
+  - **Changed:** `two_clusters_on_one_edge_certify_it_with_both_ends` used to expect two skipped
+    items. It now expects a clean `Stop` heal to the prism.
+  - **New:** `a_hair_step_box_heals_its_riser_away`, 12/18/8 to 10/15/7, with volume 1000 +
+    50·step.
+
+**Measured.** Release builds with throwaway timers, not committed. Each figure is the mean of
+2,000 runs, or 50 for the 4,096-gon. Main is the merge base.
+
+| body | `items` main / RP3 | `heal` work main / RP3 | `heal` time main / RP3 |
+|---|---|---|---|
+| hip roof | 0.70 / 0.78 us | 59 / 59 | 11.5 / 11.5 us |
+| one chamfer (Skip) | 1.33 / 1.41 us | 115 (1 skipped) / 127 (whole) | 17.8 / 20.0 us |
+| two chamfers (Skip) | 1.65 / 1.81 us | 215 (2 skipped) / 242 (whole) | 30.1 / 32.9 us |
+| 4,096-gon prism (no item) | 1,506 / 1,478 us | 20,480 / 20,480 | 2,088 / 2,039 us |
+
+- A body with no sliver does no added work. The sliver scan is in the noise against the cluster
+  scan.
+- A collapse costs 12 to 14 units, about 2 us, for two lines.
+- Rerun after merging main with RP2 and RP5 in, on a loaded machine: every work count above is
+  unchanged (59, 127, 242, 20,480; main 59, 115, 215, 20,480). The times were noisy on both
+  sides, so the table keeps the quiet run.
+- The D collapse (a line against an arc): 99 units, about 190 us, nearly all of it the
+  `curve_curve_gap` search. The D refused by the floor: 31 units, 2.6 us. The D on the allowance
+  (sagitta equal to reach): 54,725 units, 170 to 206 ms, bounded by the budget.
+
+**Open questions.**
+- A gap that sits on the allowance can be neither proved within nor proved beyond, so the search
+  runs until it has spent 54,725 units. The budget bounds it, but a cheaper stop would help, such
+  as a cap on the search's depth for each item that ends in `NotCoincident` with the bracket it
+  reached.
+- `scx_mass::volume` gives `StepControl` on a plane face bounded by an arc of 1e-5 sagitta
+  (choice 8).
+- A sliver of two curves stays `Sliver` until RP2's gaps can carry a curve's pcurve onto a plane
+  (choice 2).
+- RP5's `sew` and this collapse do not interact. `sew` joins open edges, and a sliver needs a
+  closed face of two uses.
+
+### 13.51 MK11 as built (11-28)
+
+`scx_make::coons` (four sides, one face) and `scx_make::n_sided` (three to 64 sides, a sheet
+of n faces round a centre). Code in `scx-make/src/patch/` (`mod.rs`, `coons.rs`,
+`n_sided.rs`, `join.rs`, unit tests in `tests.rs`); the exact-form reader moved from
+`ruled/nurbs.rs` to `scx-make/src/nurbs_form.rs` so both use it; tests in `tests/patch.rs`
+(10) and 5 unit tests. Gordon is MK11b and is not built here.
+
+- **Sides.** `PatchSide { curve, interval }`, the `RuledSide` shape. Each side's exact
+  NURBS form (line degree 1, circle rational quadratic arcs, NURBS restricted), others
+  `Unsupported::Form(k)`. Sides meet end to end in the order given, each either way: the
+  first is turned toward the second, each later one kept or reversed to run on; a join (the
+  closing one too) past the document's zone is `Refused(Gap { join, gap })`, a side whose
+  ends meet `Refused(Closed(k))`, an interval past its curve `Refused(Interval(k))`. Corners
+  are set to the middle of the two ends that meet (each moved at most half the gap), so a gap
+  under the zone is closed and the certificate covers the move.
+  - For: the pin's rule (it turns sides to run on), and one loop order is what a caller has.
+  - Against: an explicit per-side sense would be one fewer guess; a loop of two sides that
+    meet both ways within the zone is ambiguous. Kept the pin's rule; the ambiguity needs
+    sides shorter than the zone, which `Closed` refuses.
+- **Homogeneous Coons net by Greville abscissae.** Sides are worked as polynomial curves in
+  `(w P, w)`, opposite pairs made compatible by `CompatibleCurves` (knot insertion and degree
+  elevation, nothing moved), and the net written directly: `S_ij = lerp(b_i, t_i, xi_j) +
+  (1 - eta_i)(l_j - L_j) + eta_i (r_j - R_j)`. The `v = 0` row is the bottom bit for bit
+  (unit test on a rational cylinder); every border row or column is the side. A blended
+  weight not positive is `Unsupported(Weights)`; all weights 1 gives a polynomial surface.
+  - For: exact (no fitting, no sampling), the rational Coons patch of rational sides, one
+    pass over the net; the pin's Gordon (`gordon.rs`, the Boolean sum of control nets)
+    refuses rational curves, so arcs would not be exact there.
+  - Against: homogeneous blending is not the Coons patch of the projected curves where the
+    weights differ between opposite sides (the interior is a different, still smooth,
+    surface). The sides, which are what is given, are exact either way.
+- **Standard form (Moebius).** A rational side whose end weights are not 1 is
+  reparametrised by `s -> rho s / (1 + (rho - 1) s)`, `rho = (w0/wn)^(1/p)`: knots mapped,
+  control points scaled by the blossom `prod_j (1 + (rho - 1) s_(i+j))` and by `1/w0`. Same
+  point set; the corners are then weight 1, so corner snapping and the corner bilinear term
+  are exact. The certificate maps nodes back through `rho` to the given curve's parameter.
+  - For: without it a corner weight not 1 makes the bilinear corner term a homogeneous point
+    of the wrong weight, and the Coons sides would not meet the given curve.
+  - Against: the certificate's correspondence starts linear and the map is not, so the bound
+    proved for such a side is the zone's (9.9e-6 at d = 0.2), not near 0, though the sides
+    are exact to 1e-12 by sampling. Accepted: the certificate's contract is "within the
+    zone"; a Moebius-aware correspondence in `span_bound` is open.
+- **n-sided as n Coons patches round a centre, written as one sheet.** Each side split at
+  its (standard-form) middle into halves A and B sharing the middle's homogeneous point; the
+  centre is the mean of the middles; inner sides are lines from each middle to the centre;
+  patch `i` is the Coons net of `B_i`, `A_(i+1)`, the line to `i+1` reversed and the line to
+  `i`. The sheet is built in one `Draft` with the shared edges known (`iso` curves of the
+  patches, line pcurves over `[0, 1]`): nothing stitched, nothing compared by distance.
+  Three sides go through `n_sided`, not a degenerate Coons patch.
+  - For: the pin's construction (`n_sided.rs:276`), exact G0 by construction (the inner
+    edge's two uses are one homogeneous line), no collapsed corner as a 3-sided Coons patch
+    would have.
+  - Against: straight inner lines to the centroid do not follow a curved boundary, so a
+    sphere octant's interior is far from the sphere (below) and the inner joins are not G1.
+    A centre and inner curves fitted to the boundary's tangents (Gregory/Hosaka-Kimura) would
+    be G1 at the cost of being inexact or of higher degree; recorded open, not built (the
+    pin does not do it).
+- **Certificates.** Each side's distance from the patch by `span_bound` against the given
+  curve (75 §13.18) between the corners; for n-sided, half A on patch `k - 1` and half B on
+  patch `k`, the worse of the two. Returned per side in `CoonsFaces::sides` /
+  `NSidedFaces::sides`.
+- **G1 joins.** `Tangency::Within { angle }` or `Unproven { sampled }`, `G1_ANGLE` =
+  `PARALLEL_ANGLE_RAD` (0.5 deg). The inner side is cut at both patches' knots; per piece
+  (one budget unit, polls stop) the normals' angle at the middle is measured (past
+  `G1_ANGLE`: `Unproven` at once), then both normals are enclosed over the piece by
+  `partials_over` and the sine of their angle bounded by `|p x q|.hi / (|p| |q|).lo`; pieces
+  past `G1_ANGLE` halve to depth 10, then `Unproven`.
+  - For: never assumed; a proved bound or a measurement labelled as one.
+  - Against: the sine bound cannot prove angles near 90 deg (not wanted here) and the depth
+    limit may leave a truly tangent join `Unproven`; the measurement makes that visible.
+- **Errors.** `PatchError { Refused, Unsupported, Compatible, Surface, Certificate,
+  Exhausted, Stopped, Make, Defect }` with `kind()` and `name()`; `PatchRefusal { Gap,
+  Interval, Closed, Count }`, `PatchUnsupported { Form, Weights, Centre }` (centre within
+  the zone of a middle).
+- **Faces.** The Coons face is `scx_make::face` over the surface's whole domain
+  (`Bound::Box`, MK15b); the n-sided sheet writes the same iso-curve edges and line pcurves
+  itself, because its edges are shared.
+- **Measured against truth.** Four lines round a skew quadrilateral: the bilinear patch at 11 x 11 points to 1e-12,
+  certificates under 1e-12, `scx_check` Sheet. A planar quadrilateral (sides given reversed)
+  has half its diagonals' cross product as area, to 1e-9. Two arcs and two lines: every sample at radius `r` to 1e-12, `on_analytic` proves
+  the cylinder, area `pi r h / 2` to 1e-9; the same from a NURBS quarter in non-standard
+  weights `(1, c, d)`, `d` 0.2 and 4. Certificates at or above every sampled distance (searched and
+  refined) on four cubic bulges, one with a gap under the zone. A gap past it is `Gap` with
+  the right join and distance (the closing one too); 0, 1, 2 and 65 sides are `Count`. Flat regular pentagon: five faces,
+  area `5/2 r^2 sin 72 deg` to 1e-9, all five joins `Within` with a bound under 1e-9, `scx_check` Sheet. Sphere octant
+  from three quarter arcs, `r = 10`: sides on the sphere (certified, and sampled to 1e-9);
+  each face meets the centre at radius `r sqrt(2/3)` (closed form), worst radial
+  deviation measured 1.835 (the centre's, `r (1 - sqrt(2/3))`, 18% of `r`); `on_analytic` at half that distance refutes it (it cannot prove
+  deviations past `r/8`); all three joins
+  `Unproven`, sampled 0.204 rad (11.7 deg) at the pieces' middles, 0.207 by denser sampling. Stop and an empty budget give `Stopped` and
+  `Exhausted`.
+- **Work before and after.** Existing paths unchanged: the ruled reader is the same code
+  moved (`ruled` maps `FormFault` to its own errors), all prior scx-make tests pass. Added
+  work, by throwaway timers (release, 200 runs each, not committed): a Coons patch of four
+  lines 31 us and of the cylinder 38 us, 4 budget units each (one `span_bound` segment per
+  side); the flat pentagon 147 us, 15 units (10 segments, 5 join pieces); the sphere octant
+  95 us, 9 units (6 segments, 3 join pieces, each `Unproven` at its first measurement).
+- **Removed on purpose.** None.
+- Open: a Moebius-aware correspondence in `span_bound` (tight bounds for non-standard rational
+  sides); G1 inner curves for n-sided (Gregory-style centre and tangents); Gordon (MK11b).
+
+### 13.55 FT3b as built (11-28)
+
+`crates/scx-nurbs/src/fit/within.rs`, `eval_over.rs`, `basis.rs` (§13.34's two open questions: the `O(n^2)` search and the `derivs_over` factor). The public API is unchanged.
+
+- **The verdict, not the whole certificate, each round.** A round of the search needs every span's bound only for the fit it returns. Otherwise it needs three things: which span has the largest rank (the first of equals), whether that one is within the aim, and whether it is at the rounding. `Round::verdict` works out no more than that. `Round::spans` gives every span's bound for the fit returned, to the bit as before.
+  - Polynomial sources (FT1's bound of every span) and rational ones (FT1 ranks them; the closest-first tries as in §13.34) run the whole certificate as before. It is worked out once a round, so the fit returned no longer runs the rational tries a second time.
+  - Any other source: every span's branch and bound is started (`|g|` at each break enclosed once, shared by the two spans that meet there). Then the span whose bound so far is the largest (the first of equals) is stepped, again and again, until that span has finished. A span's bound so far never rises (a child is never above its parent), so the finished one's bound is at least every other span's final bound: it is the largest final bound and the first of equals. Ties are ordered as the certificate's `>` orders them (`-0.0` equal to `0.0`). If a bound so far is not a number, every span is run in full.
+  - When a held end's reach is not positive, the round halves the first or last span with no certificate at all, as before (its bounds were never read).
+- **`derivs_over` and `derivs_into` factors.** The factor `p! / (p - k)!` is now an exact `u128` product, checked (`31!` is under `2^128`). An `f64` gets the nearest double, the same bits as before wherever the old `usize` did not overflow. An interval gets an enclosure: the double itself when exact, else the double and its neighbour on the side of the integer. Before, the factor overflowed a `usize` from degree 21, and from degree 19 it was lifted as a point while not being exact. `TAYLOR_DEGREE` stays 18. Raising it is now sound but moves bits (open question).
+
+Decisions.
+- **Same bits, by construction.** Every fit, bound, count of fits and ending is the same as with every span certified every round. The search halves the same span every round, so knots still nest across aims by §13.34's argument, unchanged. Checked: a test-only `Work::Every` mode runs the old certificate-every-round search, and the two are compared to the bit. The bench also hashes every `Fitted` (all 30 cases below the same as on main).
+- **Against recertifying only the spans whose points moved.** The fit is a global least-squares fit, and a new knot moves every control point (in its last bits at least), so every span's bound moves. No span's old bound is the new one's bits.
+- **Against a local or banded refit.** Refitting a band around the new knot and keeping the rest leaves a different fit, not the least-squares one. Every span's bound and the later knots change. Measured need first.
+- **Against starting a span's branch and bound from last round's pieces.** It ends on different leaves, so a span's bound changes bits.
+- **Against trying the rational span of the largest rank first.** Built and measured: if the branch and bound cannot bring that span within the aim, the verdict is known without the closest-first tries. It saved under 6% at 1e-6 and 1e-8 and cost 10% more at 1e-4, where the closest-first tries stop sooner. Removed.
+- **Not several knots a round**: no nesting proof (§13.34).
+- **A budget or stop now runs out later.** Less work a round means a `Budget` that ran out before may now return a fit. Every fit returned is still one that the old search would have returned with a large enough budget.
+
+Tests (`fit/within_tests.rs`, `eval_over.rs`; none removed):
+- `the_verdicts_search_is_every_spans_to_the_bit`: `Debug` of the `Fitted` from the verdict search equals the certificate-every-round search, for no more evaluations. Cases:
+  - circle and helix, free and held, 1e-2 to 1e-6;
+  - involute capped at 12 (`Cap`);
+  - the pin's polynomial sources and the same as an opaque `CurveFn` (no `as_nurbs`: the branch and bound with breaks);
+  - the rational half circle, 1e-2 to 1e-8;
+  - the circle under its floor (`Floor`).
+- `falling_factorials_are_enclosed_to_max_degree`: `t^p` at 1 for degrees 3, 18-21, 25 and 31. The interval jet's derivatives enclose the exact `p! / (p - k)!` (rationals), and the `f64` jet and derivatives are its nearest double.
+
+Counts (release, cubic, single-threaded; evaluations per fit, a point or a piece each; spans and hashes unchanged; before / after):
+
+| source | aim | spans | evaluations per fit | ms |
+|---|---|---|---|---|
+| circle r 10, `[0, 2]` | 1e-2 / 1e-4 / 1e-6 / 1e-8 | 4 / 8 / 32 / 128 | 73 / 175 / 766 / 4208 to 71 / 139 / 628 / 3160 | 39 / 913 to 32 / 680 (1e-6 / 1e-8) |
+| same, held | same | same | 73 / 164 / 751 / 4178 to 71 / 141 / 618 / 3166 | 38 / 911 to 30 / 686 |
+| ellipse 10 x 4, `[-1, 2.5]` | same | 5 / 16 / 64 / 128 | 99 / 328 / 1534 / 4585 to 90 / 242 / 1194 / 2637 | 156 / 1005 to 119 / 557 |
+| helix r 5 pitch 2, `[0, 6]` | same | 8 / 32 / 64 / 256 | 130 / 543 / 1773 / 8627 to 117 / 451 / 1065 / 5615 | 151 / 3556 to 85 / 2064-2260 |
+| same, held | 1e-2 / 1e-4 / 1e-6 | 8 / 32 / 64 | 124 / 533 / 1747 to 107 / 448 / 1049 | 148 to 83 (1e-6) |
+| involute, `[0, 1.5]` | 1e-2 / 1e-4 / 1e-6 | 4 / 8 / 32 | 80 / 202 / 917 to 77 / 156 / 673 | 49 to 34 (1e-6) |
+| the circle as a 30-point cubic B-spline (FT1) | 1e-2 to 1e-8 | 4 / 8 / 32 / 151 | 23 / 41 / 149 / 685, unchanged | unchanged |
+| rational half circle r 10 (FT1, ranked) | 1e-2 to 1e-8 | 10 / 22 / 72 / 263 | 55 / 134 / 352 / 1196, unchanged | unchanged |
+
+The helix at 1e-8 is 2,208,625 evaluations in all before and 1,437,643 after. The milliseconds are from one loaded machine, single-threaded, so they move about 10% between runs; the evaluations are exact. The work left a round is the least-squares refit, its samples, starting every span's certificate (a point and a piece each) and refining the spans whose bound so far is above the largest final one, which near the end is most of them (their distances are within a few times of each other).
+
+Open questions.
+- The search is still `O(n^2)` in the spans: each round refits by least squares and starts every span's certificate. The savings are about a third on the analytic cases at 1e-8 and none for B-spline sources. A larger cut needs a different search, which changes the fits:
+  - ranking spans by something cheaper but independent of the aim (nesting holds if so);
+  - several knots a round (needs a nesting proof);
+  - a local refit.
+  Each wants its own analysis and adversarial analysis against the consumers' tests (FT5, FT7, VM2).
+- `TAYLOR_DEGREE` could rise to `MAX_DEGREE` now that the factor is enclosed: a tighter bound for degrees 19-31, at the cost of new bits for those degrees.
+
+### 13.48 DT4 as built (11-28)
+
+`t_slice7` (`scx-difftest/tests/diff/t_slice7.rs`) runs 48 cases over the built step-7 entries
+and constructors: `boolean`, `boolean_all`, `combine`, `boolean_given`, `imprint`,
+`imprint_curves`, `intersect`, `section`, `planar`, `prism`, `sheet`, `revolve`,
+`revolve_sheet`, `radial`, `torus`, `face`, `frames`, `section_blend`, `blend_edges`,
+`fillet_sheets`, plus the pin's solid `blend` and the #20408 records. Each side is judged
+against a closed form stated in the case (Pappus, cone and torus formulas, lens volumes,
+inclusion-exclusion, ellipse length by Simpson, frames by their torsion), never against the
+other side. The pin side is `solidcore-ops` (added as a difftest dependency and to xtask's
+`PINNED`); where it has no matching entry the case says why and runs scx alone (18 cases).
+
+Result: scx 45 pass, 1 known gap, 2 unreadable; pin 29 cases agree with truth, 2 findings.
+
+- **Pin defects** (`pin_defects::slice7`): `revolve` of a circle touching the axis (horn
+  torus, WR-590) ends `NotSolidBecause(Invalid)`, so volume and area have no answer.
+- **By design** (`slice7_by_design`): none needed; the entries the pin lacks are listed as
+  "no pin entry" with the reason.
+- **scx gap** (`slice7_scx_gaps`, fails when it stops failing): `intersect` of two equal
+  cylinders crossed at right angles stops at `Defect(LooseSection)`. Found by DT4; for the
+  Boolean's owner.
+- **#20408 records**: the pin reads both `.smb` files and its `union_copies` loses
+  pi r^2 l = pi 1.3^2 2 of the volume sum, one solid, inputs unchanged (agrees with truth).
+  scx has no SMLib record reader, so its side is `unreadable`; the same geometry runs in
+  `scx-boolean/tests/algebra.rs`.
+- **Work**: 23 `s7-` rows in `slice_work.txt` (`Report::work`, summed per case; a rise over
+  10% fails; `SCX_BLESS_WORK=1` rewrites only the `s7-` rows from t_slice7 and t_slice keeps
+  them). Nothing is counted in the crates. The pin has no work counter and is not compared.
+  Baseline for BB1: e.g. all-union-chain-5-boxes 2488, combine-symmetric-difference 8269,
+  planar-discs 235, imprint 92-108, section 29-88.
+- **Time**: t_slice7 about 6 s; t_slice about 50 s unchanged.
+
+Choices. Judging the pin through `solidcore-ops` rather than the kernel: for, it is the layer
+apps call and has `union_all`, `boolean2d`, `extrude_planar_regions`; against, some entries
+(frames, sections, fills) have no ops twin. Truth tolerance 1e-6 relative on both sides.
+Open: the sheet blends and `blend_edges` have no pin twin; a solid-fillet scx twin and an
+`.smb` reader would let the collar records run on both sides.
+
+### 13.68 BB1 as built (11-29)
+
+`crates/scx-bench/examples/step7_work.rs` (`cargo run --release -p scx-bench --example step7_work [r2|q4|q5]`)
+prints the three tables of §8.3 against the pin. Nothing is counted in a library: scx's
+`Report::work` and `Budget::used` are public values, the pin (read-only, no counter) is timed
+through `solidcore-ops`, and its retry is read from outside: `union_copies` retried exactly when
+one plain `boolean` of the same operands fails. scx-bench gains `solidcore-ops` and
+`solidcore-record` as dev-dependencies (both pin crates, in xtask's `PINNED`). The BO12 radial
+comparison counts came from a throwaway local patch of `pinch.rs`, run and reverted; they are
+not in the tree. Release build, one lane, wall time is the median of 1 to 9 runs. Operands of
+`blocks` rows are united before timing.
+
+**R2 (no retry).** 34 union rows: the 25 DT4 union recipes the example can build on both sides
+(extrusions skipped), 8 coaxial collar rows (bare and on blocks, overlap 2 and a ring, both
+operand orders, r = 1.3) and the #20408 records.
+- scx's work is 4 to 622 units, 0.09 to 0.8 ms. The pin's `union_copies` is 0.6 ms to 0.4 s, so
+  it costs 1.5 to 3,300 times scx's time on every case scx builds (seam-cylinder-sphere is the
+  largest: 0.41 s against 0.12 ms). Three recipes (`tpipe`, `seam-torus-box`,
+  `seam-vertex-torus-box`) are typed `Unsupported(SsiPair)` in scx, the DT3 outcome; the pin builds them
+  in 7 to 10 ms.
+- **The pin retried on one input only**: the #20408 records. One attempt fails and the whole
+  `union_copies` takes 3.9 s against 0.53 s for the failing attempt (7x). Every other row,
+  including both orders of each collar recipe, builds on the pin's first try, so the geometry
+  of the real case (swept parts) is what takes the retry, not a bare coaxial collar. scx cannot
+  read the records, so its side is the algebra suite's geometry (work 95, 0.23 ms).
+- **BO12's radial order**: over the whole R2 table `order_fins` ran 11 times, each on 4 fins,
+  6 angle comparisons, and no run of tied directions reached the curvature compare. So the
+  risk the plan names (comparisons per shared edge on the collars) is 6 per edge. No
+  recipe without a shared edge moved against the slice baseline (the `s7-`/T12 work rows
+  are unchanged; `t_slice` passes).
+
+**Q4 (fold against merge).** `boolean_all` against `merge` + `select(union)`, a chain of
+blocks overlapping their neighbours (work units, ms):
+
+| operands | fold | merge + select | pin `union_all` |
+|---|---|---|---|
+| 3 | 1,244 / 3.2 | 7,452 / 7.0 | 24.7 ms |
+| 5 | 2,488 / 4.2 | 32,752 / 28.1 | 46.9 ms |
+| 8 | 4,354 / 7.6 | 99,802 / 80.3 | 162 ms |
+| 16 | 9,330 / 16.1 | 449,322 / 348 | 162 ms |
+
+The fold stays: the merge is 6 to 48 times the work (and, at 16, twice the pin's time); the fold
+is linear in n. This answers Q4 for the union: BO12's open item (shell signs in the walls
+build) must remove most of the merge's work before it is a candidate; `boolean_all` should
+not be routed through it.
+
+**Q5 (loft pairing).** Two regular n-gons (radii 10 and 12, turned a little), scx `pair` against
+the pin's `match_loft_sections`; scx cells are `Budget::used` after the call; the pin's visited
+cells are not exposed, so the grid size `(n+1)^2` is given.
+
+| n | grid | path | scx cells charged | scx ms | pin ms |
+|---|---|---|---|---|---|
+| 10 | 121 | exact | 558 | 0.04 | 0.08 |
+| 100 | 10,201 | exact | 80,832 | 5.2 | 7.3 |
+| 1,000 | 1,002,001 | exact | 10,709,748 | 795 | 1,117 |
+| 2,000 | 4,004,001 | banded, `Unproven` | 3,000,999 | 203 | 273 |
+
+The branch is the pin's (`MAX_CELLS` 4e6 kept) and scx is 1.3 to 2 times faster on all four.
+The exact search charges about 11 cells per grid cell (the starts). The pin reaches its band at
+n = 2000 too and answers `Ok`; scx marks it `Unproven`. Corpus lofts were not counted: no
+loft corpus exists in the tree (the rig corpus's records are bodies, not sections), so "how
+many reach the band" stays open; with 4e6 cells needing 2,000 by 2,000 segments, none is
+expected.
+
+**Choices.** Wall time for the pin, because its work is not observable without editing it
+(for: the pin stays untouched and the numbers are what an app sees; against: wall time moves
+with load, so ratios above 1.5 are the finding, not the decimals). The example is not a gated
+test: tables, no thresholds (the work rule of `t_slice`/`t_slice7` is the gate).
+**Open.** Count lofts of a real corpus; the swept-part geometry of #20408 on the scx side
+needs the sweep (MK5/MK6) or an `.smb` reader.
+### 13.64 BO12b as built (11-29)
+
+**What.** The walls build of the merge (`cells::shells`, BO12 and BO25's non-regular
+selections) no longer signs every shell with a volume integral. `pinch::nest` takes a
+`Measure`: the regular build passes `Measure::Volume` and is unchanged; `cells::shells`
+passes `Measure::Support` and its mirrored pairs.
+
+- **Supporting plane** (`pinch::supported`). A planar face with one side in the shell, and
+  every other face of the shell in one closed half-space of its plane, signs the shell. A
+  face counts as inside when it lies in the plane, or when its box (grown by twice the
+  resolution, which covers the boxes' own growth) is inside. The open half-space beyond the
+  plane holds none of the shell, so the face's far side reaches infinity without crossing
+  the shell. The region's side is therefore the bounded one, and the shell is positive,
+  exactly when the region lies towards the rest of the shell.
+  - Candidates: for each of the six axis directions, the planar face reaching the shell's
+    box there whose normal lies closest to that axis. At most six tests, each charging one
+    unit per face.
+  - `None` on a curved extreme (a sphere), or a tilted plane whose neighbours' boxes cross
+    it. The volume integral is then measured as before.
+- **Mirrored pairs.** Two sets of sides on one list of faces, with no lamina among them,
+  bound one volume from either side. The second shell's sign is the first's turned over.
+- **Lost-contact check (a fix found on the way).** BO22's check refused a walls step
+  whenever a kept piece of a face existed while no kept piece used the lying or tangent
+  edge. In a walls step, the pieces round such an edge are often all dropped: they are
+  coincident with the last step's faces, which carry the edge. The check now refuses only
+  where a kept piece runs across the edge's midpoint (`build::loses`, one inversion per
+  piece, run only on the path that used to refuse). On main, every chain of boxes sharing
+  their side planes (chain 3 to 8, the 3x3 grid) failed `merge` with
+  `NonManifold { at: Face(0) }`. They now merge, with the closed-form volumes.
+
+**Measured** (throwaway `budget.used()` prints in `staged` and `Fold::built`, plus a
+throwaway comparison test; 0655da4 against this branch). In a throwaway build, every shortcut
+sign was also checked against `volume_sign` across the whole `scx-boolean` suite:
+
+- 1,225 shells were signed by a plane and 26 by a mirrored pair, with no mismatch.
+- 4 fell back to the integral (curved sheets in the section tests).
+
+| case | fold | merge + select before | after |
+|---|---|---|---|
+| chain 2 | 622 | 622 | 622 |
+| chain 3 | 1 244 | refused (lost contact) | 1 710 |
+| chain 4 | 1 866 | refused | 2 818 |
+| chain 5 | 2 488 | refused | 3 946 |
+| chain 8 | 4 354 | refused | 7 450 |
+| chain 5, intersect | 1 860 | refused | 3 930 |
+| three cubes (each op) | 242 to 274 | 8 513 | 401 |
+| plate less two bores | 75 | 17 622 | 112 |
+| three disjoint cylinders | 6 | 6 | 6 |
+| 3x3 grid | 4 857 | refused | 11 228 |
+| plate less four bores | 146 | 89 118 | 302 |
+
+- Before BO22 merged, BO12 measured the refused rows at 8 086 (chain 3) to 161 776 (grid).
+- Two-operand suites: unchanged in every file, both in Booleans and in units.
+  - algebra: 2,804 Booleans, 1,998,869 units.
+  - recipes: 258 / 80,390. mass_memo: 221 / 53,599. given: 23 / 5,041. horn: 15 / 334.
+  - section: 26 / 1,649. same_body: 24 / 8,160.
+- tests/merge.rs: 3,202,567 units, now 123,135.
+- The crate's own tests: 227,770 units, now 205,045. The fall is all in the non-manifold
+  selections (box in a box, cell by cell: 4,664 now 20; box on a box: 6,180 now 286).
+  Adding the support tests added 171.
+
+**boolean_all.** It stays the balanced fold. Merge + select is now 1.4 to 2.3 times the
+fold's work on every case, down from 5 to 600 times, but it is not at or below it. The
+remainder is the walls bodies themselves: each step meets the last walls body, which has
+more faces than the fold's regular intermediate (the interior walls), so stages 1 to 5 cost
+more. Sign work is now a few units per shell. The `boolean_all` docs give the new ratio.
+
+**Choices, for and against.**
+- A geometric sign test in `nest` rather than carrying signs from the fold (whole shells
+  of the last step or the tool). For: it covers cut cells too (the fold can carry a sign
+  only for a shell that survives whole), needs no bookkeeping across steps, and each
+  answer is self-contained. Against: curved extremes still fall back to the integral, and
+  it is a second way of signing to keep correct (the support tests check it against the
+  integral on blocks, an L, a cavity, a bore, a cylinder, a sphere and tilted blocks).
+- Only `cells::shells` uses it. For: two-operand totals must not change. Against: the
+  regular path would also gain where it measures (`whole_shell` misses), see Open.
+- Boxes, not exact face extents. For: they are cached and conservative, so a supported
+  answer is always right. Against: tilted planar neighbours fail the test needlessly.
+
+**Deviations.** The brief said to pass the fold's known signs. The plane test signs the
+same shells and the cut cells besides, so no signs are carried across steps. The
+lost-contact fix in `build.rs` was not in the brief; without it the n-operand table could
+not be measured.
+
+**Open.**
+- The regular build could use `Measure::Support` too. It would lower the two-operand work
+  where `whole_shell` misses; it was held back to keep the totals fixed.
+- Faces of a tilted body: an exact extent of each neighbour along the plane's normal
+  (vertices for straight edges, an edge bound for curves) would sign them without the
+  integral.
+- BB1 can now weigh the fold against the merge for `boolean_all` at 1.4 to 2.3 times
+  the work, against lineage over every operand.
+
+### 13.52 BO26 as built (11-28)
+
+The box `[0,2]^3` against a ball of radius 1.2 on its corner `(2,2,2)` gave
+`Defect(Seeds { operand: 1, face: 9 })` for all three Booleans (BO14's probe). The sphere's
+poles lie on its frame `z`, so with the axis along `z` or `x` a pole lies on a box face, on
+the section circle where the face cuts the sphere. Three faults showed up, one after the other:
+
+- **Classify joined through a pole.** The sphere pieces either side of the section both touch
+  the pole's collapsed edge. `classify` joined every piece sharing a draft edge, so the inside
+  and outside pieces were one class, and seeding failed. A collapsed edge is one point; a
+  section ending there parts the pieces that share it. `classify` now skips collapsed edges.
+- **A face passing one pole twice.** The piece around the pole passes the pole once on each
+  side of the seam. The trace gave it the face's collapsed edge both times, so the face used one
+  edge twice in one sense (`StructureCause::RepeatedUse`). Its two fins could not be told apart.
+  `imprint::pole_use` keeps the face's first use of the pole's edge. Each further use in the
+  same sense gets a new collapsed edge at the pole vertex, derived from the first
+  (`Origin::Edge`). The trace, the splice of one face and the `exact_loops` rewrite of a shifted
+  face all call it.
+- **Merge across a pole.** When the trace splits a region at the seam, the two pieces share
+  only the pole's edge. `merge` took them as twins across it and cancelled the edge, which left
+  a pole with no edge (`PoleNeedsEdge`). Now a collapsed edge is never a twin in `splice` and
+  never a merge seam in `merge`.
+
+The results now match closed forms (octant, quarter, half, caps and disc segments) and pass
+`scx_check::contract`. The cases are a ball on the corner, on an edge's middle, and on a face's
+centre, the last two with radius 0.9 or 0.99 (inside the half-width) and 1.01 (past it), each
+with the axis along `z` and along `x` (`tests/corner_ball.rs`). The corner case is bitwise
+deterministic over two runs.
+
+Rejected:
+
+- **Re-seaming the sphere so no pole lies on a section.** It would hide the fault for spheres
+  only. A torus or a cone's apex on a section would still meet it, and the result's sphere frame
+  would depend on the other operand.
+- **Treating the pole's two passes as one use.** A face's fins are `(face, sense)`, so the brep
+  cannot hold it.
+
+`Unsupported(SsiPair)`, as found by the probe. Every case is a missing SSI kind, not a dispatch
+bug; the closed-form pairs dispatch as they should:
+
+- **Plane against torus, plane parallel to the axis but not through it** (spiric section, a
+  quartic). Box against a torus with axis `z` at `(1,1,2)`, R 1, r 0.3, on face `y = 0`. The
+  same torus with the plane `z = 0` holding its axis direction. Offsets of it, at `z` 2.1 and
+  on the side `(2,1,1)`. A slab parallel to the axis at 0.5.
+- **Plane against torus, oblique** (quartic). Box against a tilted torus. A slab top
+  perpendicular to a tilted axis.
+- **Cylinder against sphere, off-axis** (quartic). Off-axis by 0.3. Tangent inside at 0.5.
+  (A sphere wholly inside the cylinder, `SsiPair` before BO22, now builds.)
+
+Measured: the Boolean's `report.work` over the probe's 31 building cases, each for ∪, − and ∩,
+before (main's `scx-boolean` sources) and after. Every one is unchanged: box-box 121,
+box-cylinder 41 and 78, box-sphere on a face 24, inside 148, tilted on the corner 94, on an
+edge 75, sphere-sphere 51/50/51, coaxial cylinder-sphere 53/10159/53, box-torus on the corner
+112, and the slab and cylinder-sphere variants. Only the corner ball's union, `Defect(Build)`
+before, does new work: 82, the same as its − and ∩. `pole_use` costs one set insert per pole
+pass, and one added edge only when a face passes a pole again. `spliced` now takes the imprint
+mutably for it. A refused first try (BO22's `Winds` retry) may leave pole edges that bound no
+face, and the `edges` sweep removes them.
+
+Open:
+
+- **A tilted ball cannot be checked.** With the poles off every face, every Boolean builds, but
+  the sphere pieces' oblique sections are `OnChart` pcurves. `Tree::build` (scx-brep
+  `boundary.rs`) encloses a piece by `uv_box(point_over)`, which is None for `OnChart`. The face
+  has no uv box, its region is unproved, and `contract` and the mass refuse it (`NoBox`,
+  `Undecided`). This was there before BO26. `corner_ball` holds the tilted runs to building
+  only.
+- **Seam on a section.** A ball on a face's centre past the half-width, with its axis along
+  `x`, has its seam meridian in the top face `z = 2`, on that face's section. The union's outer
+  piece wraps (`Defect(Build)`, `FaceWraps`). It is left out of `corner_ball`.
+- **`HornPole` on reuse.** A result face that passes a pole twice carries two collapsed edges at
+  one vertex. Used as an operand, the imprint refuses it as `HornPole`. The poles map should
+  take each pass's edge.
+- **One `seen` set per cycle in the trace.** A piece whose hole and outer loop both pass one
+  pole would use its edge twice. The set should be per face.
+- **Cost.** A slab top tangent to a torus along a circle (`z = 0.3`), `NonManifold` before
+  BO22, now builds, but its union costs 5961 work against 21 for − and ∩. Coaxial cylinder-sphere subtraction costs about 10k work, about 20k when tilted,
+  against about 50 for its union and intersection. This was there before BO26.
+
+### 13.65 RP4 as built (11-29)
+
+**Built.** Three changes, tests first among them:
+- `crates/scx-repair/tests/truths.rs` (20 tests) holds §8.2's truth row for the heal. It ports
+  the pin's ops heal tests (`solidcore-ops/tests/heal.rs`), all 17 except `:1402` (Q7), and adds
+  one defect of each kind at `10 acc`, `acc` and `acc / 10` plus two adjacent-cluster recipes
+  (Q8). Each heal is held to the row: the check is clean, no accuracy grew, the volume moved by at
+  most the area times the largest bound, and the counts are the closed form's.
+- The sliver coincidence search has its own cap (13.56's first open question). `apart` runs on
+  `Budget::new(SEARCH.min(remaining))` with `SEARCH = 1024` units, shared by both ways. When the
+  cap runs out, the bracket reached is judged against the reach, so a gap that sits on the
+  allowance ends `NotCoincident` with a bracket that straddles it. The op's budget still governs:
+  the search's units are charged to it afterwards, and running out there is `Exhausted`.
+- A cluster whose item squeezes a face's one loop whole now removes the face, when the face is a
+  plane (`FaceKind` otherwise). Before, this was `LoopVanishes`. The case is the pin's
+  triangular cap. Its region lies in the convex hull of its boundary, and every point of the
+  boundary is within the survivor's reach of the target (`TooLong` certified that), so the face is
+  a point the cluster records. Each edge's other use goes with its squeeze, so the shell stays
+  closed. `LoopVanishes` stays for a loop squeezed whole on a face of several loops, or one that
+  an earlier collapse touched.
+
+The public API is unchanged, apart from the doc lines on `NotCoincident` and `LoopVanishes`.
+
+**The recipes.** Each pin body is rebuilt from planar rings in the test. The pin sets one
+tolerance on an entity that is longer than that entity (a 3e-4 edge at 1e-3), and a draft here
+refuses that. So, as in 13.15, a short edge is recorded at 0.9 of its length and its vertices at
+twice it. The pin's body tolerance becomes the document's resolution. Volumes are measured on a
+dense polyline of each edge, because `scx_mass` refuses faces bounded by NURBS pcurves (13.47).
+Lines are exact; a bowed edge's error is its bow over 256².
+
+**Pin test to truth.**
+
+| pin test | truth here | differs from the pin |
+|---|---|---|
+| `a_hair_step_heals_to_one_edge_between_its_two_tops` | 12/18/8 heals to 10/15/7: 2 cluster items, 2 squeezed and 1 merged edge, 5 edges re-ended (8 uses), riser removed, volume 1000 + 50·step | the low variant (riser corners below the step) is refused "off a face" in the pin; here its corners are not within coincidence, so it is valid and given back |
+| `..._where_the_tolerance_covers_a_real_gap` | vertex 1 stands 2e-4 off its edges' ends at 1e-3. The check finds only the riser's ends, the heal gives 10/15/7, and the corner keeps its point and accuracy | the SMLib half is not ported |
+| `a_hair_step_with_a_triangular_cap_heals` | 14/21/9 heals to 10/15/7: 4 short edges squeezed with the cap face, riser collapsed; also with the gapped corner | needed the vanishing face (above) |
+| `a_spline_edge_with_a_piece_of_no_length_heals` | the 3e-8 middle piece is cut: 7 control points, domain [0, 2], 8/12/6, volume 1000 | none |
+| `a_piece_longer_than_its_edge_tolerance_is_not_cut`, `a_body_with_nothing_the_heal_takes_is_given_back_unchecked` | a 3e-7 piece on an edge at 1e-8 (resolution 1e-9) is no item; the body is given back with its knots | the pin refuses `PieceTooLong`; here no accuracy says the piece is a point, so it is not the heal's |
+| `a_body_that_passes_is_not_healed` | a step of 10 accuracies is a face; valid, given back, under 100 units | none |
+| `a_block_notched_twice_the_tolerance_deep_is_valid` | depths 2e-5, 2.1e-5, 5e-5 at accuracies 1e-5 and 1e-7: valid, 16/24/10, notch volume 500·depth, given back | none |
+| `a_u_whose_base_is_well_past_a_tight_tolerance_thick_is_valid` | bases 1.17e-6, 2e-6, 1e-5 at 1e-7: valid, closed-form volume, given back. With the edges at 1e-5 the check still passes and the heal gives it back | the pin's loose case is not in its test; here a thin wall is a wall (open question 2) |
+| `an_edge_a_hair_longer_than_its_tolerance_is_not_squeezed` | a riser at 0.999 of the corners' reach heals; at 1.001 it is an edge and given back. With the riser's edges at 0.499 of the step: `OffFace`, gap in (allowed, step/2]; at 0.501 it heals | the pin's refusal is on edge length; here coincidence is the vertices' reach and the edit's certificate decides |
+| `two_cuts_on_one_edge_are_bounded_by_their_sum` | two 3e-7 pieces at 4.5e-7: `PiecesSpread` with the sum, nothing cut (Skip leaves it); at 3e-6 both cut | the pin cuts the first and refuses the second; one item is one edit here (13.47) |
+| `a_sliver_wider_than_..._or_losing_the_larger_tolerance_is_not_collapsed` | a quadratic bowed 1.01 of the chord's reach is `NotCoincident` (bracket above the reach); at 0.99 it collapses to 10/14/6, volume 500. The riser with either side at 1.8·step collapses, keeping that side and its accuracy | the pin's `WouldGrow` refuses one side; here the larger reach is kept (13.56 choice 3) |
+| `the_sliver_collapse_stops_on_a_cancel_at_any_poll`, `squeeze_targets_stop_when_cancelled` | every budget below the hair step's whole work ends `Exhausted` at item 0 or 1, the whole work heals, and a set stop ends `Cancelled` | scx has budget units, not polls |
+| `a_sliver_with_a_nan_tolerance_is_not_collapsed` | `Accuracy::new(NaN)` and a negative are `None` | no body can record a NaN |
+| `a_cut_whose_curve_misses_its_vertex_is_refused_and_nothing_is_cut` | the two-span edge at 3e-6 with exact vertices: both cut, the curve ends on its vertices to the bit | the pin refuses `CutEnd`; a cut here keeps the end control points (13.47) |
+| `a_squeeze_whose_neighbour_misses_a_vertex_is_refused` | far vertices exact: heals, and every edge ends on an exact vertex to the bit | the pin refuses; a re-ended line starts at its far vertex's point (13.15) |
+
+**One defect at three sizes** (resolution 1e-9, acc 1e-6).
+- A hip roof's ridge (vertices and edges at `acc`, the ridge below its length): at `10 acc` it
+  is valid and given back. At `acc / 10` it heals to the pyramid, 5/8/5, volume 500/3. At `acc` it
+  heals, because coincidence is `<=`.
+- A bowed quadratic sliver (chord at `acc`, arc at `2 acc`, bowed by δ): at `10 acc` it is given
+  back (no item; the midpoints are past both reaches). At `acc / 10` it collapses to 10/14/6. At
+  `acc` it is the cap case: `NotCoincident`, in under 1,124 units.
+- An empty piece (spread δ): at `10 acc` it is no item. At `acc / 10` and at `acc` it is cut,
+  because the reach holds a spread equal to it.
+
+**Adjacent clusters (Q8).**
+- Two steps 10 steps apart: four clusters heal one after the other to 12/18/8 at the closed-form
+  volume.
+- Two steps 1.5 steps apart, nearer than the corners' reach: each side's four corners are one
+  cluster, with its target in the middle of the strip. That target is off the top below and the
+  top above by more than their edges' reach. Both clusters are refused `OffFace` before any edit,
+  and Skip gives the body back with two skipped. That is the Q8 mitigation: the interaction is a
+  typed cause checked before the edit, not a rollback.
+
+**Choices, with the case for and against.**
+
+1. **Cap the search per item at 1024 units, sharing the units between the two ways, and judge the
+   bracket reached.**
+   - For: on the D at the allowance it costs 1,056 units and 11.8 ms, against 54,725 units and
+     about 1 s before. A gap 1e-12 of the allowance away from it is still decided, since the
+     search costs about 75 units per decade of closeness. Gaps off the allowance spend what they
+     spent before.
+   - Against: a gap closer than about 1e-12 of the allowance, but truly inside it, is refused,
+     not collapsed. The refusal is typed and its bracket straddles the reach, so a caller can see
+     why.
+   - Against: the cap is a constant, not a setting. 01 forbids global knobs, and the op's budget
+     still bounds everything.
+2. **Charge the search to the op's budget after it runs, and give `Exhausted` if that fails.**
+   - For: `work` stays the true total, and a budget of `work - 1` is still `Exhausted` at the item
+     (tested).
+   - Against: the units reach the op's budget in one charge, not as they are spent. Capping the
+     search by `remaining` first keeps it from overshooting.
+3. **A face squeezed whole vanishes in the item; it is not refused.**
+   - For: the pin heals the cap, and the certificate is closed-form: a planar region lies in the
+     hull of its boundary. No new search and no new cause.
+   - Against: an item now removes a face that is not a sliver. `Done.changes.faces.removed` names
+     it.
+   - Against: curved faces still refuse (`FaceKind`). Their region is not in the boundary's hull.
+4. **Short edges sit below their length, vertices at twice it, as in 13.15.**
+   - For: a draft refuses an edge whose accuracy reaches past its own length. That is a truth
+     about the record, not about the heal.
+   - Against: the recipes are not the pin's numbers to the digit. Each port says what it changed.
+5. **Volumes on a polyline, not `scx_mass`.**
+   - For: `scx_mass` refuses NURBS-pcurve faces (13.47's open question). The polyline is exact on
+     lines and within `bow / 256²` on the bowed sliver, far inside the area-times-bound row.
+   - Against: it is test code that duplicates a measure. It goes when `scx_mass` takes these
+     faces.
+6. **The `acc` row is a fixed answer, not "either".**
+   - For: a deterministic heal has one answer at the boundary, and the test pins it: the ridge
+     and the piece heal, the sliver is refused at the cap. The helper still checks that a healed
+     body meets the row and that a refusal is typed `Refused` with the body untouched.
+   - Against: a later change to `<=` versus `<` at the boundary fails the test. That is the
+     intent.
+
+**Measured.** Release builds, throwaway timers, not committed.
+
+| case | work before / after | time before / after |
+|---|---|---|
+| D sliver on its allowance (chord 0.5S, arc 4S or 2S) | 54,725 / 1,056 (NotCoincident) | 0.97-1.08 s / 11.8 ms |
+| D at 0.5-0.99999 of it | 107, 107, 185, 225, 305, 397 (unchanged) | 0.33-1.6 ms (unchanged) |
+| D refused by the floor (1.00001, 1.001) | 31 / 31 | 7-20 us |
+| hip roof, one chamfer, two chamfers, hair step | 59, 127, 242, 134 (unchanged) | 64-114 us |
+| 4,096-gon prism | 20,480 (unchanged by construction: lines take the closed form) | |
+| hair step with cap | refused `LoopVanishes` / 197 (healed) | 142 us |
+| two steps 10 steps apart (4 clusters) | 260 | 217 us |
+| two steps 1.5 steps apart (Skip, 2 refused) | 150 | 34 us |
+
+- The vanish adds work only where the item was refused before: the check runs in the branch that
+  used to return `LoopVanishes`.
+- The table's bodies spend exactly what they spent on RP3.
+
+**Open questions.**
+- `SEARCH` is fixed at 1024 units. A body with many curved slivers at their allowances spends
+  up to 1024 units each, and the budget bounds the total. A per-call setting needs a reason
+  first.
+- A thin wall whose faces are closer than their edges' reach (the U at 1e-5) passes the check.
+  The heal has no item for it, and that looks right to me: a thin wall is a wall. If the record
+  claims the faces coincide, a sliver-of-faces item would be a new kind (not in 75).
+- A face of several loops squeezed whole by one item, or one an earlier collapse touched, is still
+  `LoopVanishes`. None of the pin's cases needs more.
+
+### 13.61 MK6 as built (11-28)
+
+`scx_make::screw(region, frame, &Screw, doc) -> Result<Made<ScrewFaces>, MakeError>` in
+`crates/scx-make/src/screw.rs` (row MK6), on PK3a's procedural sweep (§13.29). Ported from the
+pin's `screw_sweep` (`O/sweep.rs:1824-1871`, the radial law) and the app's joined walls
+(`join_spline_walls`).
+
+- `Screw { pitch, turns, law: Vec<LawPoint>, walls: Walls }`, `LawPoint { turn, offset }`,
+  `Walls::{Pieces, Joined}`. The region is in the frame's `x, y` plane and turns about the
+  frame's y axis, as for `revolve`; `pitch` is signed (positive right handed), `turns` need not
+  be whole, the law's points are in whole turns from the start (linear between, held past the
+  ends; no points, no law).
+- `ScrewFaces { start, end, walls: Vec<Vec<Vec<FaceId>>> }`: the caps, and each segment's wall
+  pieces by `[loop][segment][piece]` at the segment's given index.
+- `ScrewFault::{Pitch, Turns, Law, Axis, Coils, TooFine}` under the new
+  `Refusal::Screw(ScrewFault)` (`name()` "screw").
+- `scx_surface::Screw::path(p) -> NurbsCurve<3>`: the net's row through `p`, the edge both walls
+  beside a profile vertex share.
+- `assembly::face_records`: a face from hand-made loop records (the procedural walls'
+  pcurves are their uv rectangles' sides, `Line2`s).
+- `scx-nurbs` `point_over` and `jet_over` over a wide interval are taken about the piece's first
+  control point (below).
+
+**Walls.** One `scx_surface::Screw` carries every wall, so every wall's net has the same
+stations and a vertex's path (its row) is exactly the edge of both walls beside it. A line along
+the axis (its ends' radii within the zone) is an exact `Cylinder` on every piece where the law
+holds its offset; the rows lie on it exactly (the turn is exact in the net) and the placed lines
+are its rulings. Every other wall piece is the procedural sweep, a `uv` rectangle between two
+stations. Every wall breaks at the law's angles (the surface creases there). A cylinder face
+must stay under one turn, so with any cylinder the station nearest each half turn is a break too
+(skipped within an eighth of a turn of a law break): for every wall in `Pieces`, for the
+cylinder walls only in `Joined`, whose other walls run on with their paths split where a
+cylinder's are. The ops example (a 1 x 1 square from radius 5 to 6, two turns at pitch 2) is 18
+faces in `Pieces` (4 walls x 4 pieces + 2 caps) and 12 in `Joined` (2 cylinders x 4 + 2 helicoid
+walls x 1 + 2 caps). The caps are the region placed at each end, in the meridian planes.
+
+**Enclosures far from the origin (scx-nurbs).** The cylinder faces' chart pcurves are certified
+(`chart_check::certify`) through the rows' `jet_over::<Ivl>`. For a screw placed at
+`(1250, -2125, 600)` the enclosure of a radius-6 row over a box `1e-4` wide was 8 mm wide
+(true change 6e-4 mm), so the band walk ran out of boxes (`Undecided { check: Band }`): each basis
+interval's width was multiplied by `|P| ~ 2500`. A wide interval is now evaluated about the
+piece's first control point `o`, `C = o + sum R_i (P_i - o)` (exact, the rational basis sums
+to one; the differences taken in `Ivl`, so enclosed), and the derivatives are unchanged. A point
+(an `f64` or an interval of one value) is not shifted, so the bit-for-bit contract with
+`NurbsCurve::point` and `derivs` holds. New test
+`enclosures_do_not_grow_with_the_distance_from_the_origin`.
+
+**Truths tested** (`crates/scx-make/tests/screw.rs`, 11 tests, every body through the testkit
+oracle at the screw's `approx`):
+
+- `the_ops_example_is_18_faces_in_pieces_and_12_joined`;
+- `a_square_thread_holds_pappus`: volume `A (Theta r_bar)` = `4 pi 5.5` to `1e-9` relative, in
+  both modes (the flux of `z k` through every face by Gauss quadrature split at the stations;
+  scx-mass does not measure procedural faces yet);
+- `the_walls_lie_on_the_screw_surface` and, with laws, tilted frames, left hands, far sides,
+  holes, circles and arcs, every edge undone by the motion lands on its profile segment within
+  `approx`;
+- `a_point_sweeps_a_helix`: the corners' paths at radius `c + delta` (exact with no law) and
+  height `h + pitch theta / 2 pi` within `approx`, read at each point's own angle (the net's
+  parameter is not the angle between stations);
+- `a_line_along_the_axis_sweeps_its_cylinder`: the cylinders' radii, and the law's held
+  stretches making cylinders at `r + delta`;
+- `the_law_offsets_the_profile_at_its_turns`: the profile at each law point's turn is offset by
+  its value;
+- `left_hands_far_sides_and_tilts_keep_the_volume`, `a_hole_sweeps_an_inner_wall`,
+  `circles_and_arcs_sweep_coils`, `a_partial_turn_may_be_taller_than_its_pitch`, `refusals`.
+
+In scx-surface, `a_path_is_the_row_through_its_point`; in scx-nurbs, the enclosure test above.
+No test was removed.
+
+Decisions (analysis and adversarial pass):
+
+1. *The axis is the frame's y, the region in its `x, y` plane* (pin: an axis argument). For: the
+   same placement as `revolve`, so a profile drawn once serves both. Against: a caller with an
+   axis must build a frame.
+2. *The law in whole turns, an empty `Vec` for none* (pin: radians, an optional law). For: the
+   ops input is in turns and the turns already bound it; an empty law is no law, not a refusal.
+   Against: a caller with angles divides by `2 pi`.
+3. *`Joined` still breaks at the law's angles.* For: the surface creases there (the offset's
+   slope jumps), and a face across a crease is not smooth. Against: the app's joined walls
+   are one face per wall; with a law, ours are one per law stretch.
+4. *Cylinder half-turn breaks at the nearest station*, not at an exact half turn. For: the rows
+   and every wall's net share the stations, so no wall is split off its knots. Against: pieces
+   are not exactly half turns.
+5. *`Coils` is conservative*: with a whole turn or more, a profile no less tall than `|pitch|`
+   less the zone is refused, though a slanted profile might clear its next coil. For: the
+   exact test needs the profile's intersection with its lifted copy. Against: some valid
+   threads are refused (open).
+6. *The oracle reads at `approx`* (`res.approx()`: `5e-6` mm at the default resolution, where
+   the screw's gap is `4.8e-6` and the oracle's own default is `1e-7`). For: the paths are the
+   net's rows, within the certified gap of the definition; `approx` is within the resolution,
+   so no edge bound is recorded. Against: a check at the oracle's default would flag every
+   procedural edge.
+7. *The NURBS enclosure about a local origin* (above). For: a certified check's answer must
+   not depend on where a model is placed; it is exact, adds a subtraction per term on wide
+   intervals only, and measured faster (below). Against: it touches scx-nurbs, under every
+   certified check; tighter enclosures may now decide boxes that were undecided.
+
+Measured with throwaway timers (release, 20 builds or 2,000,000 calls each), the evaluator
+alternated after, before, after its change:
+`jet_over::<Ivl, 1>` of a two-piece rational degree-2 curve over boxes `0.01` wide, 0.77, 1.39,
+0.72 us per call at the origin and 0.70, 1.33, 0.65 us at `(1250, -2125, 600)`; the ops example's
+build 6.3, 35.1, 5.9 ms (`Pieces`), 6.4, 39.2, 6.2 ms (`Joined`); twenty turns `Joined` 64.6,
+366.0, 60.2 ms. The tighter enclosures decide the certify walk's boxes sooner, which is most of
+the build. The far-placed example did not build before (`Undecided { check: Band }`) and takes
+6.8, 5.9 ms after. Within the build: the motion 4.6 us (103 stations), a wall's sweep and
+procedural surface 197 us, a vertex's path 11 us (205 points); a full `revolve` of the same
+square 19 us. The screw is a new operation, so there is no before for it.
+
+Open questions:
+
+- An exact `Coils` test (the profile against its copy lifted by the pitch).
+- Build cost: the example takes about 6 ms, against 19 us for a revolve. The motion, sweeps
+  and paths are under 1 ms of it; the rest is the assembly, which certifies the cylinder
+  faces' chart pcurves along the long rows. A pcurve given from the helix's uv line with a
+  certified gap could replace that walk.
+- scx-mass for procedural faces (the volume test integrates itself).
+
+### 13.59 RP8 as built (11-28)
+
+The app's Repair Part as a step list, `scx_repair::repair`, composing the steps' changes with BO12's `Changes::then` (13.44; this branch first wrote its own composition, found main's after merging, and dropped it).
+
+Public API:
+- `scx_repair::repair(&Brep, &[Step], OnItemFailure, &mut Cx) -> Result<Done<StepCause>, RepairError>`.
+- `Step::{Heal, Sew { gap: Length }}` (non-exhaustive, `Copy`); `StepCause { step: usize, cause: RepairCause }` (the entry's cause for each skipped item, tagged by its place in the list).
+- `RepairError::Step { step, error: Box<RepairError> }`: the failing step's own error, `kind` and `name` those of the inner one. `RepairCause::NothingToRepair` (`Refused`). No change to `scx-brep`.
+
+How it runs. The steps go in order, each on the previous body; every step is the entry of the same name called with the list's `on_failure`. The settings' budget is the list's: each step gets what the steps before it left, so `Exhausted` names the failing step and its `work` counts the whole list. `report.work` is the sum of the entries'; the loop itself charges nothing. Warnings, skipped items and raises are the entries', in step order. Skip mode is the call's mode, so it carries across steps; under `Stop` and `Collect` the first failing step ends the call. A list in which no step changed anything and none left an item is `NothingToRepair` (the app's "nothing to repair" refusal that RP5 left here); an item left in Skip mode is something to repair that could not be done, so the body comes back.
+
+Composition. `repair` folds `done.changes` with `Changes::then(self, next, body, operand)`; `body` is the step's result. A step names its operands from 1 (a sew's pieces), so each step's operands are renumbered past the highest the earlier steps named (`operand(o) = o + base`, operand 0 kept), and two sews compose without a clash. Heal names none.
+
+Decisions.
+1. **Reuse BO12's `then`, not a second composition.** The first draft wrote `Changes::then(&self, &Changes)` with its own refusals; main's has splits from composed origins, operand renumbering and lineage through merges, so it was dropped with its tests (8 in `changes/tests/compose.rs`, which proved chained merges, made-then-removed, split pieces removed, refusals; the same truths are BO12's). For: one implementation. Against: `then` takes the final body, so the loop passes each step's result.
+2. **Operands are numbered by the list** (the renumber closure above). For: a sew's operand 1 in step 3 is not step 1's. Against: the numbers name nothing a caller holds; they only keep lineage entries distinct.
+3. **`on_failure` is one mode for the list**, not per step. For: it is what the pin's list meant ("a heal that cannot run is skipped and the steps below go on"), stated once. Against: a caller wanting Skip for the heal and Stop for the sew writes two calls.
+4. **Budget as a remainder** (as BO's fold, 13.44): a limit bounds the call. Against: a step's `Exhausted` item index is the step's, so the step is named by `RepairError::Step`.
+5. **Order matters and is the caller's.** A heal must come before a sew when a piece has a short-edge cluster: the stitch refuses a piece with two vertices within coincidence (`StitchRefusal::VerticesWithinCoincidence`), which comes back as `Step { step, Stitch(..) }`. The list does not reorder. For: the order is data. Against: the app's pin ran heal first by `heal_first`; the caller now writes `[Heal, Sew]`.
+6. **Extension point.** RP3's sliver collapse, RP6's `patch_holes` and RP7's `rebuild_analytic` are each a `Step` variant, one arm of the loop in `repair.rs` and one `RepairCause` variant; none was on main when this was built.
+
+Tests (`scx-repair/tests/repair.rs`, 7):
+- The box-and-lid fixture of `sew.rs` and the same gathered with a hip roof whose ridge is a cluster (zone 1e-4 mm). Eight orders (heal; sew; heal, sew; sew, heal; heal, heal, sew; sew, heal, sew; sew, sew; heal, sew, heal) on both, in Stop and Skip, each equal bit for bit (body, changes, warnings, skipped, raises, work) to the entries run and composed by hand, or equal as the same refusal (sew before heal on the roof).
+- The list's work is the sum of the entries'; a budget the heal fits in leaves the sew nothing and the list stops at step 1 with the sew's own `Exhausted`, `work` the heal's (a budget of exactly the total is not enough for the sew: its per-edge shares of a limited budget are smaller than unlimited work, so it leaves an `Undecided` item; a property of the entry).
+- Composed changes carried over faces, edges and vertices equal the two edits carried in turn.
+- Skip across steps: the sew's four `TooFar` items are tagged with step 1, the heal after it ran, two sews equal the entries by hand, the body keeps its eight open edges; Stop names step 1 with the lowest item; Collect gives four.
+- Nothing to repair for empty, heal-only and heal-sew lists on a closed block; another document, a set stop, determinism.
+
+Measured (`report.work`, box-and-lid plus hip roof, heal then sew within 0.08): heal 87, sew 239, list 326 = the sum. Before: no list; after: the loop charges nothing.
+
+Open questions:
+- Whether a `Remedy`-like type should choose a step order (a sew refused by a cluster naming a heal first).
+- Whether the list should stop early under `Skip` when a step leaves everything it was asked.
+
+### 13.78 SM9 as built (11-28)
+
+Stage 4 of the Boolean traces a pair of faces no closed form covers with the general intersector, where it used to refuse it as `Unsupported(SsiPair)` (research 73 §25, row SM9). No public signature changes; one enum arm is newly reachable:
+- `faceface.rs`: on a `General` pair, `apart` first, then `scx_ssi::general::intersect` over each face's uv box with whole periods replaced by the surface's period. An `SsiError` goes through `BooleanError::of_ssi`: budget and stop as themselves, every other cause `Unsupported(SsiPair { a, b, kinds, cause })`, so a refused pair stays a typed refusal carrying the intersector's own cause.
+- `Found::traced` takes a branch whose certificate is within `Resolution::approx()`, joins arcs at seam and pole nodes, closes a rim-to-rim branch whose ends meet, and refuses a looser branch `SsiError::Uncertified` at its start.
+- Stage 5 writes each traced curve's pcurves as `Curve2::OnChart`, exact on the analytic surface and certified by SM1b; the intersector's own uv B-splines are not used (deviation below).
+- `contact.rs`: a face whose boundary test cannot place a point and which is bounded by a NURBS edge is `Unsupported::Nurbs` at that edge (step 5's named work), not `Defect(UvUndecided)`.
+- `scx-nurbs` `point_over` and `jet_over` meet the basis-form enclosure with the centred form over a continuous span box, so SM1b's chart check and the face's uv box are tight on a curve of thirty thousand knots. No enclosure is wider than before; the f64 path is unchanged.
+
+Decisions.
+- **The bar is `approx()`, half the zone.** Edges are written with no accuracy. With the zone as the bar the later stages built bodies they then refused (`Defect(Build)`, the contract's `SignUndecided`, `LooseSection`), and tracing at half the resolution changed what touch means to the intersector. The tpipe passes at `4.99994e-6`; swapped it is refused `Uncertified` (open question 1).
+- **`OnChart` pcurves, not "certified uv" (deviation from row SM9).** Exact by construction on the five analytic kinds and what every other section already writes; the intersector's pcurves are a second approximation to its tolerance and remain the route for NURBS faces, which stage 4 still refuses.
+- **Tests judged on truth.** The tpipe is a `Built` boolean recipe with its truth volume. The algebra suite skips a point the classifier refuses for a NURBS edge and judges the rest, and judges on past the contract's `Mass(Unsupported(SignUndecided))` by the measures and points. One newly built case fails in the walls build and is listed in `KNOWN` under `build`: de-morgan torus/abut, where `pinch::nest`'s volume sign gets `SignUndecided` and maps it to `Defect(Build)`.
+
+Tests.
+- `scx-boolean/tests/recipes.rs`: `walls_meeting_in_a_traced_quartic_are_built` and `the_tpipe_swapped_has_the_same_volume_or_is_refused_uncertified`.
+- `scx-testkit`: tpipe `Built` (one region, one shell, genus 0, cells stated); counts 15 built, 0 non-manifold, 2 `SsiPair`.
+- `t_slice`: tpipe's work baseline (30,376) added; its classification is a recorded `ScxGap` (66 of 1,223 certain points, refused by `classify_point` at the NURBS edges).
+- `tests::apart::a_block_touching_a_torus_keeps_the_touching_pair` takes the intersector's cause (`Unresolved` or `Uncertified` at the touch); clear by half the coincidence the pair may be proved apart.
+- Removed on purpose: `tests::unsupported::tpipe_walls_of_unlike_radii_meet_in_a_quartic`, which proved the tpipe refused `Unsupported(SsiPair)` naming both walls in both orders; the pair is now built and its volume checked.
+
+Measured (best of five, release, main against SM9 on one machine): every closed-form recipe does the same `report.work`; the 31 others total 235.4 against 237.5 ms (plate-12 113.4 to 114.4, gear-60 81.5 to 81.8); cylinder-sphere and torus-sphere unchanged. tpipe `SsiPair` in 0.008 ms becomes built in 248 ms (work 30,376); the two torus-box refusals cost 0.3 ms instead of 0.01 ms (the intersector's attempt).
+
+Open questions (73 §25.5):
+1. A certification tolerance passed to `general::intersect`, so stage 4 can ask for `approx()` (the field path certifies to the zone).
+2. A block clear of a torus by half the coincidence is proved apart and the touch dropped; what the intersector owes a pair inside the resolution.
+3. `scx-mass` cannot sign some shells beside a traced edge (the contract twelve times in the algebra suite; `pinch::nest` once, typed `Defect`); `pinch`'s mass errors should keep `Unsupported`.
+4. `classify_point` across NURBS edges (244 algebra points skipped).
+
+### 13.62 DF1b as built (11-28)
+
+DF1b is the part of DF2 that needs no procedural kind (PK4): two VM2 line rules, so a body with slanted plane edges in planes of constant `v` (a wedge, a chamfered block) bends and unbends exactly. The fitted pcurve writer and the twisted seam stay with DF2 proper, since both need a decision on the fitted path.
+
+The public API:
+- Two VM2 rules in `scx_surface` (`volume_map/curve.rs`), both at the same parameter (`CurveParam::Same`):
+  - bend: a line in a plane `v = v0`, at a slant, with `u > 0` over its span, goes to the line in the plane through the axis at `v0 / d`. The bend turns that plane rigidly about the axis. `MeetsAxis` where the span reaches `u <= 0`, `OutsideDomain` past `|v0| <= pi d`;
+  - unbend: a line in a plane holding the axis, at a slant, on one side of it, goes to the line in the plane `v = d theta` (the inverse). The plane is read from the span's two ends, whose projections square to the axis must lie on one ray. So a line nearly along the axis is judged by where it is, not by a direction rounding cannot fix. `MeetsAxis` where an end is on the axis or the ends are on two sides of it, `OnCut` on the cut's half-plane, `None` off every such plane (fitted as before).
+- `scx_deform`: `DeformUnsupported::Loopless` is removed. `DeformDefect::NoPoint { face }` (name `no_point`) takes its place.
+
+Decisions.
+- **Loopless faces: no surface point and no box test, because a finished body has no such face.**
+  - The brief asked for `near` from the face's surface so loopless faces work. That was built (a surface point at the uv box's middle, and a box-against-domain test `VolumeMap::contains` in place of the boundary check). It was then removed, because no test body could be made.
+  - `finish` refuses a face with no loop (`FaceWithoutLoop`). A sphere bounded by its two poles alone, as two loops of one collapsed use each, is refused by `exact_loops` (`NoCurveUse`). A hand-written record would fail `finish`'s closure check (`LoopOpenInUv`): each pole use runs a whole period in `u` where the surface's `u` speed is zero.
+  - So every face of a `Brep` has a curved edge on its outer loop, and DF1's `Loopless` was unreachable. Its arm is now a typed defect.
+  - For: no dead path, no untested API.
+  - Against: if a later model admits seamless periodic faces (a whole torus with no seam), the surface point and the box test come back. They are about 60 lines, recorded here.
+- **The new rules are reached only after the existing ones fail**, for lines that returned `None` before. Every exact path DF1 took is unchanged (counts below).
+
+Truths (`scx-deform/tests/truth.rs`, now 11 tests, each with `contract` on the result and in a frame off every world axis):
+- A wedge (a trapezoid prism, profile (8, 0), (12, 0), (11, 3), (9, 3) in `(u, w)`, `v in [-6, 6]`) bent at `d = 10` is its Pappus solid.
+  - Volume is `A u_bar theta = 9 * 10 * 1.2 = 108`.
+  - Area is `18 + (40 + 20 + sqrt10 * 11.5 + sqrt10 * 8.5) * 1.2`: each wall's length times its centroid's `u` times `theta`, plus the two end trapezoids.
+  - Every vertex equals `map`. Unbend, as a call and as a chain, gives back the identity to `1e-12`, with equal volume and area.
+- A wedge whose slanted side runs from `u = 2` to `u = -1` is refused `MeetsAxis`, naming a face of the body and an edge of that face.
+
+Rule tests (`volume_map/curve/tests.rs`):
+- `a_slanted_line_in_a_plane_of_constant_v_is_a_line_under_the_bend_and_back`:
+  - in world and skew frames, the image against `map` along the line, and the unbend taking it back;
+  - `MeetsAxis` for a span reaching `u <= 0`, `OutsideDomain` past `pi d`.
+- `unbend_lays_a_slanted_line_holding_the_axis_flat`:
+  - spans on each side of the line's origin, and with the origin across the axis from the span;
+  - `MeetsAxis` across and onto the axis, `OnCut` on the cut;
+  - `None` for a skew line.
+
+No test was removed.
+
+Work, throwaway counters (surface-rule calls, curve-rule calls, pcurve uses written) and a release timer, median of 2,000 runs on the main box under load 25-40. Procedural evaluations are 0 everywhere: there is no procedural kind.
+
+| case | before (main) | after (df1b) |
+|---|---|---|
+| block, bend | 6 / 12 / 16, 92 us | 6 / 12 / 16, 89 us |
+| block, bend then unbend chain | 6 / 12 / 24, 71 us | 6 / 12 / 24, 76 us |
+| bent block, unbend | 6 / 12 / 24, 62 us | 6 / 12 / 24, 65 us |
+| rod, bend | 3 / 3 / 4, 43 us | 3 / 3 / 4, 39 us |
+| rod, chain | 3 / 3 / 4, 39 us | 3 / 3 / 4, 35 us |
+| wedge, bend | `curve_image_pending` after 2 / 5 / 0, 4 us | 6 / 12 / 16, 94 us |
+| wedge, chain | `curve_image_pending` after 2 / 5 / 0, 7 us | 6 / 12 / 24, 77 us |
+| bent wedge, unbend | (no bent wedge) | 6 / 12 / 24, 66 us |
+
+The DF1 cases' counts are identical, and their times move within the load's noise. The wedge costs what the block costs: one rule per face and edge, with the same pcurve writes. (§13.60's table counted pcurve-rewritten faces, 4 on the bent block; this one counts uses, 16.)
+
+Deviations:
+- No loopless-face path, for the reason above.
+- The fitted pcurve writer and the twisted seam are left to DF2 proper, as the coordinator directed.
+
+Open questions:
+1. DF1's open question 3 (loopless faces) is closed: no such face exists in a finished body.
+2. A line in no plane of constant `v` (its `v` changing along it, and `u` or `w` too) bends to a transcendental curve: a helix when `u` is constant, a spiral when `w` is. It has no rule, and it stays `Unsupported(Curve)` until DF2 proper takes the fit or PK4.
+
+#### Helix images: no helix kind (DF1 open question 1)
+
+Decided 11-28 (coordinator): there is no helix curve kind. A helix image stays VM2's certified FT3 fit, per 04 row 311 (curves stay `Nurbs` with a record). Whether DF2 takes that fit into a deform (a fitted edge and a fitted pcurve) is DF2 proper's question.
+
+For a helix kind:
+- Helices are common. They come from the twist of an axis-parallel line (any seam ruling), the bend of a slanted line in a plane `u = u0`, and MK6's screw edges.
+- An exact helix has zero bound and closed-form evaluation. The fit at `1e-6` costs 126 spans and 367,779 evaluations.
+- Its pcurve on a coaxial cylinder is an exact uv line.
+
+Against (decisive):
+- It reverses row 311 for curves.
+- It adds an arm to every `Curve` match: `Curve::Ellipse` alone is matched in 38 files.
+- Helix intersections are transcendental, so they would still need numeric solving.
+- STEP AP203/214 has no helix entity, so export would fit anyway.
+- It covers only helices: a bend of an oblique line, or a twist of an off-axis circle, still needs the fit. So the fit path is needed regardless, and a helix kind would be a second path beside it.
+
+Revisit if:
+- the fit's cost becomes significant in a real deform or screw workload; or
+- MK6 or SP6 import needs exact helices.
+
+### 13.72 BR12 as built (11-29)
+
+Every pcurve kind now has a certified enclosure over a parameter range. Before, `Tree::build`
+(scx-brep `boundary.rs`) boxed a piece by the interval evaluator, `point_over`, and the area
+sign used `jet_over` over an interval. For a NURBS pcurve both were too wide or infinite, and
+an `OnChart` pcurve went through its 3-D curve's interval evaluator.
+
+How it works.
+
+- **`Curve::enclose_over(a, b)` and `Curve::enclose_jet_over(a, b)`**, with the same pair on
+  `Curve2` and on `OnChart`, are the new public calls. They take a range `a < b`, not an
+  interval of `t`. Every other kind returns what `point_over` and `jet_over` (from above)
+  returned, bit for bit.
+- **A NURBS curve's control hull** (scx-curve `hull.rs`). On each knot span the range meets,
+  the Bezier points over the span's part of `[a, b]` are the blossom values
+  `f(a, ..., a, b, ..., b)`, each by de Boor's recurrence in `Ivl`. With every weight of a
+  piece positive, the box of the points divided by their weights holds the curve.
+  - The derivative is the hull of `p (Q[j+1] - Q[j]) / (b - a)`. For a rational piece it is
+    `(A' - w' C) / w`, each factor its own hull.
+  - A weight at or below zero, a range that is not finite, or a box that is not finite gives
+    `None`. The caller then keeps the interval evaluator's enclosure, so nothing is
+    loosened.
+- **`OnChart`** applies the chart's inverse to the 3-D curve's `enclose_over` (or
+  `enclose_jet_over`) box. The body of `jet_over` became `chart_jet`, which takes the 3-D jet
+  as given, so `jet_over` is the same code and bits as before. A 3-D box that meets the
+  chart's axis still encloses only in pieces. The halving already in `enclosed` and
+  `strip_box` handles that (13.40).
+- **Callers.**
+  - In scx-brep: `enclosed` in `Tree::build`, `halve` (a new `Seg::enclose_range`), the
+    generic arm of the area sign, and `cells.rs`'s edge box.
+  - In scx-mass: `strip_box`.
+
+Case for and against each choice.
+
+- **The hull rather than a tighter interval evaluator.**
+  - For: it is certified by convexity alone. It shrinks quadratically with the range, where
+    the interval evaluator shrinks linearly from a width set by the basis functions'
+    dependency. With positive weights it is never infinite, where an interval evaluation of a
+    rational span of more than a quarter turn reaches weight 0.
+  - Against: it costs `O(p^3)` per span and range, against `O(p^2)` for an interval de Boor.
+    A range over many spans joins one piece per span.
+  - Measured below: no change in the suites' total box cost.
+- **The derivative hull for the area sign.**
+  - For: it is the actual fix for the scx-repair truths' `NoBox`. There the boxes enclosed,
+    but the sign of the area stayed undecided. Over AREA_REFINE its interval went from
+    about ±4.5e9 to ±2.8e8, shrinking only as O(h). With the hull it decides at once.
+  - Against: the rational form, `(A' - w' C) / w`, is wider than the true derivative's hull,
+    because `C` and `w` are enclosed apart. It is sound, and it is tight enough here.
+- **A new pair of calls, not a change to `point_over`.**
+  - For: `point_over` takes an interval of `t`, which may come from another enclosure, and
+    its other callers keep their bits.
+  - Against: there are two ways to enclose a curve. The range form is the one for a
+    parameter range.
+- **Fallback, not refusal, for non-positive weights.**
+  - For: a piece the hull cannot hold is no worse than before.
+  - Against: such a piece can still leave a face without a box. None is in the suites.
+
+Workarounds removed.
+
+- **RP2's polylines** (13.47; `scx-repair/tests/truths.rs`, and RP4's copy in `ends.rs`).
+  `volume` and `area` are now `scx_mass::volume` and `scx_mass::area`.
+  - On the base (aefaf374), 7 of these tests fail `NoBox` with scx_mass: `a_cut_ends_on_its_exact_vertices`,
+    `two_cuts_on_one_edge_are_bounded_by_their_sum`, and 5 hip-roof heals in `ends.rs`.
+  - With BR12 all 27 pass.
+  - `truths.rs` asks for relative accuracy 1e-12.
+  - `ends.rs` asks for 1e-9. At 1e-12, the healed face of `a_nurbs_ridge_is_squeezed` (cubic
+    ridge and hips) stops with `StepControl`: the integration, not the box. The test's bound
+    is the area times the largest edge bound, about 1e-4 relative, so 1e-9 does not weaken
+    it. This is listed below.
+- **BO26's tilted ball** (13.52; `scx-boolean/tests/corner_ball.rs`). The tilted runs are
+  now judged by `contract` and the mass, like the others, and `try_run` lost its `checked`
+  flag.
+  - They also pass on the base. The hold was stale: by the base, the `OnChart` sections
+    already boxed (23 builds with `OnChart` or NURBS pieces, all boxed, in the base count).
+  - BR12 did not lift it; it only found it.
+- **MK10's quarter-turn walls** (13.57; `scx-make/src/loft/section.rs`, `quarter` removed).
+  The circle loft's cylinder is one wall and three faces, as in the pin. The test
+  `stacked_circles_loft_to_the_cylinder` now asserts 1 wall and 3 faces, not 4 and 6. Its
+  volume, area and certificate checks are unchanged and pass.
+  - This also passes on the base, so the cut was stale too. Most likely 13.40's halving had
+    already boxed these edges.
+  - The quarter-turn spans inside the loop curve (`loft/nurbs.rs`) and in `nurbs_form.rs`
+    stay. They are the conic's representation, since a rational quadratic arc needs less
+    than a half turn per span, not a box limit.
+
+Remaining.
+
+- **scx-mass at 1e-12 on the squeezed cubic ridge** gives `StepControl` (above). This is an
+  integration limit of a thin face, not a box limit.
+- **6 boundary builds in `scx-check`'s `contract.rs` have no box** in both counts. Their
+  sign is decided; they are the tests' faces whose region has no box by design. They are
+  unchanged.
+- **A NURBS piece with a weight at or below zero** keeps the interval evaluator's
+  enclosure.
+
+Before and after. The counts come from a throwaway timer and counter round
+`Boundary::made`, not committed. The run was `cargo test --release -p scx-mass -p
+scx-check -p scx-boolean` on one machine.
+
+| | box builds | time | failed | undecided | no box |
+|---|---|---|---|---|---|
+| base | 68,720 | 469.8 ms | 0 | 0 | 6 |
+| BR12 | 68,720 | 463.7 ms | 0 | 0 | 6 |
+
+- Builds with a NURBS or `OnChart` piece: 1,154 in 112.0 ms before and 1,155 in 109.8 ms
+  after (algebra 1,120 and 1,121; corner_ball 23; unit tests 11).
+- The added scx-repair binaries, which were not measurable before, take 431 builds in
+  4.9 ms.
+- No suite's count or cost moved beyond noise.
+
+Tests.
+
+- Added in scx-curve `hull.rs`:
+  - `the_hull_holds_the_curve_and_shrinks`: over a two-span cubic and a rational quarter
+    circle, the hull over four ranges holds 65 sampled points and derivatives each, and it
+    narrows by more than 5 times from a range of 0.1 to one of 0.01.
+  - `no_hull_without_positive_weights_or_a_range`.
+- Changed:
+  - `stacked_circles_loft_to_the_cylinder`, to one wall.
+  - `corner_ball`'s `judge`, to check the tilted runs.
+  - The truths' and ends' measures, to scx_mass.
+- No test was removed.
+
+### 13.74 RP5b as built (11-29)
+
+The sew's `TooFar` search over a grid, not all pairs (`scx-repair/src/sew.rs`, private; no API change).
+
+What changed. RP5 compared every pair of open edges' boxes (n(n-1)/2 budget charges) and ran the certified gap search on those within the ratio limit. Now `candidate_pairs(boxes, limit)` names the pairs: each open edge's box, grown by half the limit, is entered in a grid whose cell is the larger of the limit and the median box's longest side; two boxes within the limit share a cell. Pairs come out in `(i, j)` order from a set, so the loop that follows (the nearest partner by strict `<`, the first pair winning a tie, then the mutual and `i < j` rules) sees the same pairs in the same order as before and gives the same items. A box in more than 64 cells (a long edge) is paired with every other box. The box-distance test stays, so the grid is only a filter; the budget is charged per candidate pair, not per pair of the body.
+
+Decisions.
+1. **A grid, not a sweep over sorted boxes.** For: a sweep along one axis is quadratic for edges lined up on it (a row of patches), a grid is level in every direction; the cell size comes from the data, so the zone never decides it. Against: a median-sized cell is wrong for a body of very mixed edge lengths (long edges go to the all-pairs list; a body of mostly long edges is still quadratic).
+2. **The budget charges candidates.** For: the charge follows the work done. Against: `report.work` of a sew with a `TooFar` search drops (below), and a budget set just under the old work now suffices: the work is a metric, not a result.
+3. **The all-pairs scan stays in tests only.** `too_far_with` takes the pair source as an argument; production passes `candidate_pairs`, the unit tests pass every pair.
+
+Tests (unit, in `sew.rs`; the 8 sew tests and 7 repair tests unchanged and pass):
+- A split grid of n x n squares 0.05 mm apart (zone 1e-4, gap 0.01; 4 n² open edges, 2 n (n - 1) facing pairs): the items by the grid equal the items by all pairs, for n of 2, 4 and 8.
+- 300 scattered boxes (some long) over 6 rounds: the candidates in order, once the box test is applied, are exactly the pairs of boxes within the limit.
+- Candidates per open edge stay level as n grows (n of 4 and 16; 64 is an `#[ignore]` test, about 100 s).
+
+Measured (throwaway counts in the tests; the box-and-lid fixtures of `sew.rs` have 8 open edges and are unchanged):
+
+| n | open edges | pairs before | candidates after | `work` before | `work` after |
+|---|---|---|---|---|---|
+| 4 | 64 | 2,016 | 444 | 10,216 | 8,644 |
+| 16 | 1,024 | 523,776 | 6,804 | 690,376 | 173,404 |
+| 64 | 16,384 | 134,209,536 | 107,124 | 137,025,736 | 2,923,324 |
+
+`work` here is the too-far search's alone (pair charges plus gap searches). Candidates per open edge: 6.9, 6.6, 6.5.
+
+Open questions:
+- A body of mostly long open edges (a few large faces) stays quadratic in the long list; a bounding-volume tree would cover it.
+- The stitch's own cost on thousands of pieces is not measured here (the 64 x 64 test spends most of its 100 s building the patches).
+
+### 13.63 PK4 as built (11-28/29)
+
+PK4 (77 row PK4) adds the in-volume procedural kind: a surface carried through a volume map where no VM2 rule names an exact image.
+
+What was built:
+
+- **`scx_surface::InVolume`** and `Definition::InVolume(InVolume)`. The value holds the base surface, the `VolumeMap`, an affine `place` (the identity until the surface is transformed), a reversal flag per direction, the uv box the net covers, the aim, the fitted net and its bound.
+  - The definition is `S(u, v) = place(map(base(±u, ±v)))`. Its uv is the base's, each reversed direction negated, so a face's pcurves carry over unchanged (77's "the face's pcurves unchanged").
+  - `InVolume::new(base, map, over, aim, budget, stop)` fits the net once with FT7's `approximate` (bicubic, `SurfaceAim { within: aim }`) over `over`, the face's uv box. The bound is FT7's certified largest cell bound.
+- **`VolumeMap::image_over(s, near, over, aim, budget, stop)`** is the `NotExact -> InVolume` step that 75 §13.31 left to PK4.
+  - A rule's exact image is returned unchanged, with no fit and no budget spent.
+  - `NotExact::NoRule` becomes `Image::Exact { surface: Surface::Procedural(in-volume), uv: Uv::Same }`.
+  - A broken image (`MeetsAxis`, `OnCut`, `OutsideDomain`) is passed through: the in-volume kind does not mend a map that is invalid on the face.
+- **Points, enclosures and jets read the definition.**
+  - `eval<T: Trig>` cuts each direction of a box at the base's own breaks (an analytic kind's quarter arcs, a procedural base's cuts) and joins the pieces. A NURBS base cuts at its knots in the new `NurbsSurface::point_over`.
+  - The partials come from the same code run in `Ser`, a truncated two-variable Taylor series to total order 6 (`procedural/series.rs`). Past order 6 the partials are NaN.
+- **Two lower-level additions:**
+  - `scx_nurbs::KnotVector::values_over(span, u)`: the basis of one span over any `Ranged` scalar.
+  - `scx_nurbs_surface::NurbsSurface::point_over(uv, side)`: the point over any `Ranged` scalar, each direction cut at its knots. In `f64` it is `point` bit for bit.
+- **`reversed` and `transformed` do not refit.**
+  - `reversed` flips the direction, negates the box and reverses the net exactly, keeping the bound.
+  - `transformed` takes any finite affine map. The net's control points are mapped, and the bound grows to `|A|_F b + delta`. `|A|_F` is the Frobenius norm of the linear part, and `delta` is the largest gap, in outward intervals, between a mapped control point (a rational one through its weight) and its exact image.
+- **Errors:**
+  - `ProceduralError::Fit(ApproximateError)` carries the fit's own kind (`Refused`, `Exhausted`, `Cancelled`, ...) and is its `source`.
+  - `ProceduralError::NotWithin { bound, ended }` (`Exhausted`) is a search that ended past the aim (`Cap`, `Floor`, `NoRoom`).
+  - `to_nurbs` refuses the kind with `Inexact`, as for a sweep, and `invert` polishes against the definition as for a sweep.
+  - `ApproximateError::kind` became `const` so that `ProceduralError::kind` and `SurfaceError::kind` stay `const`.
+
+Decisions:
+
+- **The value is a struct, not 77's two-field variant `InVolume { base, map }`.**
+  - For: a reversed or transformed surface must stay the same surface without a refit. A NURBS-free definition needs the flips and the placement to do that. The net, its box and its aim belong to the value, as a sweep's do.
+  - Against: the variant is larger, and `Procedural` keeps its own copy of the net alongside the `Arc` in `InVolume`, so memory is duplicated (accepted for now).
+- **The aim is an `f64` in model units, as `image_curve` and FT7 take it, not a `Resolution`.** DF2 picks the face's value.
+- **One uniform bound.** FT7's per-cell bounds are not kept: `Procedural` has one bound. Per-cell bounds for `net_over` are a follow-up, if DF2's boxes show a need.
+- **Points read the definition, not the net (77 §9's row says "the net for every query within its bound").**
+  - For: measured, a definition point costs 0.05 to 0.11 us, about the net's 0.07 to 0.09 us, because the definition is the base's closed form plus the map's. Reading the net would only add its bound to every answer.
+  - Against: none was measured. Boxes, hulls and inversion use the net through PK1's `net_over` rule, as for the other kinds.
+- **The jets come from a forward series rather than the chain rule written out per map.**
+  - For: one evaluator serves points, intervals and jets, so they cannot disagree. Nested maps and chains need no new code.
+  - Against: about 1.2 to 4 us for a `jet<2>`, and the order is capped at 6.
+- **Nested in-volume bases are allowed**, with no flattening of a chain of in-volume surfaces into one map chain.
+- **`Image` gets no new variant.** It is not `non_exhaustive`, and `Exact { Procedural, Uv::Same }` says what the caller needs: an exact surface whose uv is unchanged.
+
+Tests:
+
+- `procedural/in_volume/tests.rs` has 8 tests, all against the closed form `map(base(uv))`:
+  - `bent_oblique_plane_is_its_definition`: a plane with normal `(1, 1, 1)` under a bend. It checks `NoRule`, points, the net within its bound at aim 1e-6 over many spans, an interval box enclosing samples, and jets to order 2 against central differences.
+  - `twisted_offset_cylinder_is_its_definition`: a cylinder off the twist axis, its box crossing quarter-arc breaks.
+  - `line_along_twist_axis_is_the_helix`: the plane `x = 3` under a twist. Each line `y = c` parallel to the axis maps to `(3 cos t - c sin t, 3 sin t + c cos t, z)`, `t = 2 pi z / p`, to 1e-12.
+  - `bend_then_unbend_is_the_base`: the chain bend then unbend gives the base's points to 1e-12.
+  - `reversed_and_transformed_map_every_point`: both reversals, through their uv map, keep the net within the bound and keep the jets. A shear-and-scale map, not a similarity, maps every point with the net within the grown bound.
+  - `image_over_keeps_the_rules`: a plane square to the bend axis and a cylinder coaxial with a twist stay exact (a plane, and the same cylinder with no budget spent). An oblique plane becomes the in-volume kind in the same uv.
+  - `nurbs_base_is_its_definition`: a bicubic-by-quadratic NURBS base, with jets at two points.
+  - `refusals_are_typed`: a negative aim gives `Fit(Aim)` `Refused`. A 10-unit budget gives `Fit(Exhausted)`. `to_nurbs` gives `Inexact`.
+- `series::series_partials_match_closed_forms`: `sin(uv)`, `sqrt`, `atan2`, `1/u`, `cosh`, and NaN past the order.
+- `scx-nurbs` `values_over_is_the_basis`: bit for bit against `basis`, an enclosure in intervals, and `None` off the spans.
+- `scx-nurbs-surface` `point_over_is_point_in_f64`: bit for bit, rational and not, inside and outside the domain.
+- `scx-nurbs-surface` `point_over_encloses_the_box`: boxes across knots, an infinite box, and NaN.
+- The map round trips and the map derivatives are VM1's tests and are not repeated.
+- The tests' aim is 1e-3, except the bent plane's 1e-6, so the debug build's fits take seconds. The three slowest take 7 to 13 s in debug.
+
+No test was removed.
+
+Measurements. Release build on the build box, on one core, `approximate` called directly on each truth's source. An evaluation is one point or one box jet (FT7's budget unit). Every row ended `Within`.
+
+| truth | box | aim | spans (u x v) | fits | evaluations | ms | ms per span |
+|---|---|---|---|---|---|---|---|
+| bent oblique plane | 4 x 4 | 1e-3 | 1 x 1 | 1 | 208 | 2.6 | 2.6 |
+| bent oblique plane | 4 x 4 | 1e-6 | 16 x 8 | 5 | 41,445 | 383 | 3.0 |
+| twisted offset cylinder | 0.6 turn x 3 | 1e-3 | 30 x 4 | 9 | 16,174 | 162 | 1.3 |
+| twisted offset cylinder | 0.6 turn x 3 | 1e-6 | 516 x 64 | 19 | 1,936,659 | 21,708 | 0.66 |
+| twisted plane (helix) | 2 x 10 | 1e-3 | 1 x 8 | 4 | 1,296 | 15 | 1.8 |
+| twisted plane (helix) | 2 x 10 | 1e-6 | 1 x 32 | 6 | 22,104 | 262 | 8.2 |
+| bend then unbend | 4 x 4 | 1e-3 | 2 x 1 | 2 | 1,188 | 13 | 6.7 |
+| bend then unbend | 4 x 4 | 1e-6 | 32 x 16 | 6 | 156,620 | 1,803 | 3.5 |
+| bent NURBS | unit | 1e-3 | 14 x 4 | 6 | 32,568 | 456 | 8.1 |
+| bent NURBS | unit | 1e-6 | 221 x 32 | 15 | 4,325,823 | 59,998 | 8.5 |
+
+Per query, on the surface built at 1e-6:
+
+| truth | definition point | net point | `jet<2>` | box enclosure |
+|---|---|---|---|---|
+| bent oblique plane | 0.05 us | 0.08 us | 1.2 us | 0.44 us |
+| twisted offset cylinder | 0.07 us | 0.09 us | 2.0 us | 0.70 us |
+| twisted plane | 0.05 us | 0.08 us | 1.3 us | 0.56 us |
+| bend then unbend | 0.08 us | 0.07 us | 2.2 us | 0.62 us |
+| bent NURBS | 0.11 us | 0.08 us | 4.1 us | 1.5 us |
+
+**Queries that fall through to the definition.**
+- By construction, every point, jet and enclosure query reads the definition. Box, hull and inversion queries inside the net's box read the net (PK1's rule).
+- 77 asks for this count on SP6's corpus. That corpus has no in-volume faces until DF2 builds them, so there is nothing to count yet.
+
+Deviations from 77:
+- The value's shape (above).
+- `Image` has no `Procedural` variant; `image_over` returns `Exact` with `Uv::Same`.
+- Points read the definition.
+- The aim is an `f64`.
+- No in-volume curve kind: an edge's image is VM2's certified fit (`image_curve`), as 75 §13.31 planned.
+
+Open questions:
+1. **The fit over-refines where the definition's enclosures are loose.**
+   - Bend then unbend is the identity on a plane, which one span fits. At 1e-6 FT7 still takes 32 x 16 spans.
+   - The offset cylinder twisted takes 516 x 64 spans at 1e-6. A cubic's error falls as `h^4`, so scaling its 30 x 4 at 1e-3 predicts about 170 x 23, and it takes about 3 times that each way.
+   - The cause is FT7's default `partials_over`: two `Jet2` passes with the other variable an interval. These lose the dependency through the map's and the arcs' rational formulas, so `sup |g_uu|` stays wide.
+   - An in-volume override is the lever: the map's jets over the base's hull, or a `Ser` over intervals. So is 75 §13.53's per-cell skip.
+   - The worst row costs 22 s at 1e-6. DF2 should measure its faces' aims before choosing.
+2. **Per-cell bounds.** If DF2's boxes need a tighter `net_over` than the largest cell's bound, `InVolume` should keep FT7's cells.
+3. **The duplicate net.** `Procedural` and `InVolume` each hold one: one `Arc` shared between them would halve the memory. That needs `Procedural`'s net to become an `Arc`, which touches PK1's kinds.
+4. **Which aim DF2 passes.** The face's tolerance, or the body's resolution. The rows above suggest 1e-6 on a 4 x 4 face is affordable for planes and costly for offset round faces until question 1 is solved.
+
+### 13.75 DF3b as built (11-29)
+
+Fixes the two false refusals DF3 left as ignored tests (§13.73). Both ignored tests are now plain tests in `scx-deform/tests/jacobian.rs`, strengthened to check the volume; no bound anywhere was loosened.
+
+**1. VM2's alignment is judged by position (`scx-surface`, `volume_map.rs`, `volume_map/curve.rs`).**
+- Cause: `made::block` (and any body built from vertices) gives each edge a line from the two vertices, so the direction leans off its axis by `eps |p| / length`. `ALIGNED` (16 eps) judged the direction's angle alone, so a short edge far from the origin (u 30, length 0.25) matched no rule and the body was `Unsupported(Curve)`.
+- Change: `leans_within(lean, reach, scale)` is `lean <= ALIGNED * max(1, scale / reach)`, i.e. the lean passes if its far end lands within `ALIGNED * scale` of the axis line (`lean * reach <= ALIGNED * scale`), and is never stricter than before. `reach` is the line's span (`|dir| * max |t|` over the edge's interval) or a circle's radius; `along_axis_over` applies it to the two off-axis components. Used for every line and circle direction test in the bend, twist and unbend curve rules (the unbend's plane-square and flat-circle tests too). Position tests (`small(.., scale)`) are untouched. The surface rules still judge a frame's axes by the angle: a frame is not built from vertices.
+- For: a long edge keeps the old bound exactly (`reach >= scale` gives the bare angle); only a short edge is let through, and its image is the map of the line itself, so the lean's effect on the far end is under `ALIGNED * scale` times the map's own stretch, below what the recorded accuracy already grows by. Against: the position tolerance scales with `scale` (the origin's distance), not the edge's size, so a very short edge far away accepts a lean that would be a visible angle (1e-8 over 1e-6 passes); the angle test would call that a different line. It is still within rounding of its own coordinates, which is what the vertices carry.
+- Test: `curve/tests.rs::alignment_is_judged_by_where_the_far_end_lands`: lean 6e-14 over a span of 0.25 at u 30 is a rule's image (ends equal the map of the line to 1e-12); the same lean over a span of 30 is `None`; lean 1e-6 over 0.25 is `None`. The lean is out of the plane `v = v0` so DF1b's slanted-line rule does not take it.
+
+**2. The stretch bound comes from the edge's own enclosure (`VolumeMap::stretch_curve`, `deform`).**
+- Cause: `deform` bounded an edge's stretch over `edge.bounding_box()`, a world box, which `stretch` turned into the map's frame. A world box of a tilted edge is wider than the edge in the map's frame; for a small sector in a skew frame (u 2, d 0.4) it contains the unbend's axis, and the body was `MeetsAxis` though no point of it is near the axis.
+- The brief proposed treating an on-axis point as degenerate but valid where det J >= 0. That does not apply: the unbend's det J is `d / r`, infinite on the axis, and the map is undefined there, so a box that truly reaches the axis stays `None`. The fix is to stop enclosing more than the edge: `stretch_curve(curve, over, pad)` takes the edge's points in the first step's frame from their local form (a line `o + t d`, a circle `o + r cos t x + r s sin t y`, the frame's rotation applied to the constants in `f64`, `16 eps` slack for it, then `pad` for the edge's accuracy and the zone, rounded outward), so the interval carries only the parameter and no dependency across the rotation (the rotation applied to an interval world point widens a skew line by its whole span). The chain's carried enclosure then runs as before. Other curve kinds return `None` and `deform` falls back to the world box, so no case that worked before is refused.
+- For: tight for lines and arcs; the unbend's axis is still refused where an edge truly reaches it (`stretch_curve` of a line on the axis is `None`). Against: an arc concentric with the axis is bounded by interval sine and cosine, which lose their tie (radius 2 over 1.5 rad gives `d / 0.14`, not the exact `d / 2`), so it is safe but loose.
+- Tests: `stretch/tests.rs::a_curves_own_enclosure_is_tighter_than_its_world_box` (a bend-then-unbend chain's world box is `None`, the line's own enclosure gives 5.0; a line on the axis is `None`; an arc's bound is finite and above 1); `jacobian::a_small_bent_block_is_unbent` (two calls, a chain, and a 2 rad sector; the unbent volume equals the block's) and `a_thin_block_far_from_the_axis_is_bent` (volume equals the closed form).
+
+**Added work** (release timer, 20,000 repeats, a 12-edge block at d = 10 in a skew frame; throwaway, not committed):
+
+| path, per body | before: cached box + `stretch` | after: `stretch_curve` |
+|---|---|---|
+| bend | 1.84 us | 1.49 us |
+| bend then unbend chain | 3.20 us | 2.89 us |
+
+That is, 12 line edges: each takes one local enclosure (three interval multiply-adds and widenings) instead of a cached box read and the rotation of an interval box into the frame (nine interval multiply-adds), then the same `stretch_through`. The first read of an uncached box costs more than either. Circles add one interval `sin_cos` per edge. In the curve rules, `leans_within` adds one division per axis test (two or four per line or circle), no allocation; no rule is tried that was not tried before, and the fallback to the world box runs only for kinds with no local form or a `None`. Nothing was timed on the alignment change; its count is the two to four comparisons above.
+
+**Tests run:** 329 in `scx-deform` and `scx-surface` pass (DF3's merge left 311 passing and 2 ignored), the two ignored among them; `diff t_surface` passes (5); no difftest group compares the volume maps (the pin's are ported as truths in `scx-surface`), so there is none further to run. `xtask fast` and workspace clippy were left to the coordinator's gate by instruction; clippy `-p scx-surface -p scx-deform --all-targets -D warnings` was run on the changed crates.
+
+Open questions:
+1. An arc about the unbend's axis has a loose bound (above). A closed form for `min r` over a circle in the map's frame would make it exact.
+2. Surfaces' frame alignment still uses the angle (`along_axis`). A surface built from vertex-derived frames far from the origin would need the same reading with its extent as the reach.
+### 13.77 BR12b as built (11-29)
+
+BR12 left scx-mass stopping with `StepControl` at relative accuracy 1e-12 on the healed
+face of `a_nurbs_ridge_is_squeezed` (13.72). BR12b finds the cause and removes it, and
+`scx-repair/tests/ends.rs` now measures at 1e-12.
+
+The cause.
+
+- It is the outer integral, the K7 rule over the face's pcurves, not the strip or the inner
+  integral. It fails on the squeezed ridge's pcurve, in its first knot span, by halving to
+  the depth bound (48) at a piece of width about 1e-15 near `t = 3.4e-14`.
+- The samples there are the integrand `-G d.x`. `G` and the point are stable, but the
+  pcurve's derivative `d.x`, about 1e-4, wanders by about 2e-14 between neighbouring
+  samples: 2e-10 of itself.
+- The derivative is `Σ N'_i P_i`. The ridge's control points are about 7 from the origin and
+  1e-4 apart, so the sum's terms are about `7 p / Δknot` and cancel to 1e-4. The sum keeps
+  the terms' rounding, about 1e-14, which no halving resolves.
+- The step control had no way to see it. The outer integrand reported no rounding, and its
+  error modelled the derivative's rounding as `gamma(8) |d|`, a relative bound, which is
+  10^5 times too small here. So the rules' difference (1.3e-29 on that piece) stayed above
+  both the accuracy's share (5e-32) and the rounding pass's `64 eps` of the integrand's
+  size (7.5e-33) at every depth.
+- The coordinator's three guesses: not a step floor fixed in parameter (the depth bound is
+  relative, by halving); close to the second, an estimate that stalls at rounding, but the
+  rounding is the pcurve derivative's cancellation, not the strip box's; not the knots (the
+  windows already end at every knot, and the curvature is resolved long before).
+
+What was built.
+
+- `derivative_rounding(curve, a, b)` in `face.rs` bounds a NURBS pcurve's derivative
+  rounding over a window from its control polygon: on a span `Σ |N'_i| <= 2 p / g`, `g` the
+  least `U[j + p] - U[j]` of the degree `p - 1` functions there, times the largest
+  coordinate of the span's `p + 1` points, times `gamma(4 p + 8)` (the basis recurrences and
+  the sum). A rational curve bounds the numerator's and the weight's derivatives alike and
+  adds the quotient's terms, each over the least weight. It is computed once per window, so
+  the samples pay one product each.
+- The outer integrand writes `|G| times that bound` as its samples' rounding, for NURBS
+  pcurves only. The kronrod rule already adds `2 half m` of a piece's largest rounding `m`
+  to its error.
+- `Tol::within_rounding`: where set, a piece also passes when the rules differ by at most
+  `SAMPLE_PASS = 4` times the half width times `m`. The weights of each rule sum to 2 on
+  `[-1, 1]`, so samples each off by at most `m` move the difference by at most `4 m half`.
+  Only the outer pcurve integral sets it.
+- 1e-12 is reachable on that face: the polygon rounding it adds to the stated error is far
+  below the request, and the test's volume and area checks pass. No typed "out of reach"
+  reason was needed.
+
+Choices.
+
+- **Bound the pcurve's rounding, do not change its evaluation.**
+  - For: the hodograph form (differences of points, which are exact for close points)
+    would remove the noise. But it changes the bits of every NURBS derivative in the
+    kernel, in scx-nurbs, far outside this task.
+  - Against: a thin pcurve far out still integrates to its rounding, not past it. Here
+    that is far below the request, so the certificate is honest and the request is met.
+- **Scope the new pass to the pcurve integral (`within_rounding`).**
+  - For: the first build applied it to every integral. The inner integrand's reported
+    rounding is a smooth size held by its largest, far above its values' noise. There the
+    pass fired 2.9 million times across scx-mass. Far-out faces stopped reaching the
+    noise retry and stated errors up to 500 times larger (`a_small_cube_very_far_out`
+    1.4e-6 to 7.3e-4). Scoped, scx-mass and scx-check are the same bits.
+  - Against: an integrand with a real noise bound elsewhere does not get the pass until it
+    is set there too.
+- **The polygon rounding always goes into the error, not only where the pass fires.**
+  - For: the derivative's rounding is real at every sample. The old `gamma(8) |d|` left it
+    out wherever the points are large against the derivative.
+  - Against: stated errors on faces with NURBS pcurves grow by a rounding-sized amount.
+    At 1e-9 the five hip-roof tests' summed stated errors grow by 1.2e-5 to 1.8e-4 of
+    themselves, and the two sliver tests' by at most 2e-10 of themselves. Values, steps
+    and strips are the same bits. This bound loosens on purpose: it was not honest before.
+- **A pass, not a retry at a coarser accuracy (the face's `reachable` path).**
+  - For: the noise belongs to a pcurve piece of one edge, not to the face's coordinates. A
+    retry would hold every piece of the face to the noise and loosen its whole error.
+  - Against: none found.
+
+Before and after. Throwaway counters (not committed), with each test counting
+kronrod calls, pieces (steps) and strip samples, and hashing every integral's value and
+error bits. Run: `cargo test --release -p scx-mass -p scx-repair -p scx-check`.
+
+| suite | calls | pieces (steps) | strip samples | sample passes |
+|---|---|---|---|---|
+| scx-mass, base | 556,642 | 5,459,052 | 10,878 | |
+| scx-mass, BR12b | 556,642 | 5,459,052 | 10,878 | 0 |
+| scx-check, base | 155 | 253 | 0 | |
+| scx-check, BR12b | 155 | 253 | 0 | 0 |
+| scx-repair, base (ends at 1e-9) | 88,560 | 98,790 | 12,656 | |
+| scx-repair, BR12b (ends at 1e-12) | 207,476 | 235,018 | 14,924 | 2,256 |
+
+- scx-mass and scx-check: every value and error is the same bits.
+- scx-repair: the whole change is the five hip-roof tests in `ends.rs` asking for 1e-12.
+  BR12b with `ends.rs` at 1e-9 has the base's calls, pieces, strips and value bits, with
+  error bits changed in those five tests and in the two sliver tests (above).
+- At 1e-12, per test (calls / pieces / strips / passes): cubic hips 21,769 / 24,721 /
+  1,176 / 0; rational hips 128,169 / 146,489 / 2,352 / 2,232; the squeezed ridge 21,897 /
+  24,849 / 1,176 / 24; a cluster on one hip 16,675 / 18,889 / 1,008 / 0; the empty piece
+  8,259 / 9,339 / 322 / 0. On the base the ridge stops with `StepControl`.
+
+Tests.
+
+- Added in scx-mass `kronrod.rs`: `noise_within_the_reported_rounding_passes`. A line plus
+  a deterministic noise of 1e-9, reported as rounding, asked for 1e-14. Without
+  `within_rounding` it is `Fail::Step`; with it it is accepted, and the stated error covers
+  the miss and stays within 16 times the noise.
+- Added in scx-mass `face.rs`:
+  - `a_short_pcurve_far_out_has_its_polygons_rounding`: a cubic Bezier 1e-4 long at
+    (5, 7.07). Over 999 samples the derivative misses by more than `gamma(8) |d|` (the old
+    model) and by less than the polygon bound, which is over 1000 times the old one.
+  - `the_bound_covers_weights_and_ends`: a rational curve's bound is at least its
+    polynomial one, a window past the domain is held to the end spans, and a window inside
+    one span is held by that span.
+- Changed: `ends.rs` measures volume and area at 1e-12, not 1e-9.
+- No test was removed.
+
+### 13.66 MK11b as built (11-29)
+
+Builder MK11b: `scx_make::gordon(us, vs, doc, budget, stop) -> Result<Made<GordonFaces>,
+PatchError>`, the Gordon surface of a network of u-curves and v-curves (row 981, the pin's
+`nurbs::gordon`), in `crates/scx-make/src/patch/gordon.rs`. It reuses MK11's machinery:
+`PatchSide`, each curve's exact NURBS form (`form_of`, extracted from `looped`), homogeneous
+`NurbsCurve<4>`, `CompatibleCurves`, `span_bound` certificates and the whole-domain face.
+`GordonFaces { face, us, vs, fit }` carries the face, one proved bound per given curve and
+`GordonFit::Exact` or `Refitted { points }`. `MIN_CURVES` 2 and `MAX_CURVES` 64 a family (the
+pin's limit). Coons' net writer moved into a shared `from_net` (positive weights or
+`Unsupported(Weights)`, polynomial when every weight is 1), which both use.
+
+- **Crossings: our own search.** No NURBS curve-curve intersector exists in the workspace,
+  so the crossings are found by subdividing both curves' parameters under `point_over::<Ivl>`
+  boxes: a pair further apart than the zone is dropped, the larger box halved until both
+  diagonals are within the zone; the leaves are grouped into runs touching on both curves,
+  and each run's crossing is the Gauss-Newton closest pair from its best leaf, clamped to the
+  run; a run whose pair is further than the zone apart is a near miss. One budget unit per
+  pair of boxes, polls stop. More than `MAX_LEAVES` (4096) leaves is `Touching { u, v }`
+  (curves running together).
+  - For: enclosures cannot miss a crossing within the zone; one search for lines, conics and
+    free curves; the budget bounds it.
+  - Against: a tangential crossing makes long runs and costs leaves; a general
+    curve-curve intersector (Step 5's, when it lands) should replace it.
+- **Network refusals.** `PatchRefusal::Curves { us, vs }` (family sizes),
+  `Crossings { u, v, count }` (not exactly one crossing), `Touching { u, v }`, `Order(i)`
+  (a curve's crossings neither rise nor fall), `Overhang(i)` (a curve runs past an outer
+  curve of the other family by more than the zone), `PastTolerance { bound }`; per-curve
+  indices count the u-curves first, then the v-curves. A curve whose crossings fall is
+  reversed, not refused.
+  - For: each refusal names the curve or pair at fault; reversing is lossless.
+  - Against: one combined index is less obvious than `(family, index)`; it matches
+    `Gap`'s join index style and keeps the enum small.
+  - Overhang is refused, not trimmed. For: trimming changes the given curve and would need a
+    subcurve proof. Against: networks drawn with overrun ends must be trimmed by the caller.
+- **Exact path.** Common parameters are the means of the curves' own crossing parameters,
+  ends exactly 0 and 1; each curve's parameter is mapped affinely onto `[0, 1]` (no standard
+  form). Where every curve meets its crossings at the common parameters within the zone, and
+  the homogeneous weights there are separable (`a_k w_C = b_l w_D`, checked to relative
+  1e-10), the curves are scaled by `a_k` and `b_l` and `S = L1 + L2 - T` is built in
+  homogeneous coordinates: `L1` the u-curves made compatible and skinned across `v`
+  (`interpolate_rows`, degree `min(3, m - 1)`), `L2` likewise across `u`, `T` the tensor
+  interpolant of the crossings at the same degrees and knots, the three made compatible and
+  summed. Every given curve is then the surface's iso-curve, certified between crossings
+  with the exact (affine) correspondence; a certificate past the zone falls to the refit.
+  - For: lines, quadrics, arcs and conics come back exactly, rational included; the scaling
+    is what makes arcs exact at their mid-points (weights `cos 45 deg` at both curves).
+  - Against: no standard form, so a rational curve's crossings must already sit at
+    compatible parameters; the pin also refuses rational curves.
+- **Refit path.** Otherwise both families are refitted: each curve is reparameterised by
+  the monotone cubic (Fritsch-Butland) from the common parameters to its own crossing
+  parameters, sampled at `points` a span (the crossings themselves at the middles of the two
+  curves' crossing points), and interpolated at its own degree as a polynomial curve
+  (`fit::interpolate`). Each given curve is certified against the surface with nodes at every
+  sample site (the map is not affine between crossings); the first failure doubles the
+  points, 8, 16, 32, 64, then `PastTolerance` with the worst bound of the last round.
+  - For: the certificate, not the fit, decides; the given curve is what is bounded.
+  - Against: the pin refits only the incompatible family (deviation): refitting both keeps
+    the crossings consistent at the common middles and costs one more fit per curve; a
+    rational network that fails the exact path is approximated polynomially.
+- **Errors.** `PatchError::Fit(SurfaceFitError)` (kind Defect, `patch_fit`): the skins' fits
+  should not fail on validated data.
+- **Measured against truth.** Lines on `z = x y` (middle v-curve given reversed): `Exact`,
+  sampled surface on `z = x y` to 1e-12. Parabolas on `z = x^2 - y^2` (v-curves at
+  `x = -1, 0.5, 1`, uneven): `Exact`, on the quadric to 1e-12. Three quarter arcs (`r = 2`,
+  `z = 0, 1, 3`) and three lines: `Exact`, radius 2 to 1e-12 over the patch. A slanted
+  quadratic v-curve on `z = x y` (crossings off the common parameters): `Refitted`, sampled
+  iso-curves at every given curve within the zone. A flat 4 x 4 square grid: its square.
+  Refusals: one curve a family `Curves`, a pair missing and crossing twice `Crossings` 0 and
+  2, `Order(0)`, `Overhang(1)`; stop and an empty budget `Stopped` and `Exhausted`.
+- **Work before and after.** Coons unchanged but for the shared `from_net` (same code moved);
+  all prior scx-make tests pass. Added work, by throwaway timers (release, 50 runs each, not
+  committed): a 3 x 3 network of lines 0.86 ms and 1723 budget units (`Exact`, net 3 x 3, worst bound 3.6e-14); the arcs-and-lines cylinder 2.25 ms, 4667 units (`Exact`); the slanted refit 49 ms, 2401 units (`Refitted { points: 8 }`, net 33 x 47, worst 3.9e-14); a flat 8 x 8 square grid 11.1 ms, 21102 units (`Exact`, net 8 x 8). The crossing search is nearly all of the units (about 190 box pairs a crossing, halving to the zone); the refit's time is its compatible skins and certificates with nodes at every site. Nothing existing pays any of it.
+- **Removed on purpose.** None.
+- Open: a Moebius-aware correspondence in `span_bound` is not needed here (the
+  correspondence is affine, no standard form) but would let rational networks off common
+  parameters stay exact; G1 inner curves (not touched; Gordon interpolates curves only);
+  trimming overhangs; overlapping curves are caught only by `MAX_LEAVES`; replacing the
+  crossing search by Step 5's curve-curve intersector, or switching it to Newton once a
+  run is isolated (it now halves to the zone, the bulk of the units).
+
+
+### 13.49 RP7 as built (11-28)
+
+`scx_repair::{rebuild_analytic, rebuild_items, Rebuild, FaceRebuild, Outcome, RebuildCause}` in `crates/scx-repair/src/rebuild.rs`, with `RepairCause::Rebuild` and `RepairDefect::Surface` in `error.rs`. scx-surface gains `candidates(surface, over, accuracy, budget, stop) -> Result<Vec<Candidate>, SurfaceError>` and `Candidate { analytic, sampled }` in `recognize.rs`. These are `recognize`'s first two steps (fit each kind, refine with Levenberg-Marquardt) without its cut-off or certificate; `recognize` itself is unchanged. The certificate (`certificate/kind.rs`) gains a bound for cone pieces at the apex (below). scx-brep gains `GeometryCause::face() -> Option<FaceId>`. scx-repair gains the dependency `scx-nurbs` (for `Approach`) and the dev-dependency `scx-nurbs-surface`.
+
+API:
+- `rebuild_analytic(body: &Brep, on_failure: OnItemFailure, cx: &mut Cx<'_>) -> Result<Rebuild, RepairError>`.
+- `Rebuild { done: Done<RebuildCause>, faces: Vec<FaceRebuild> }`.
+- `FaceRebuild { face, outcome, work }`.
+- `Outcome::{Rebuilt { surface, deviation }, NotInstalled { surface, deviation }, Refuted { candidate, at, by }, Undecided { candidate, bound }}`.
+- `rebuild_items(&Brep) -> Vec<FaceId>`: the NURBS faces, by id.
+- `RebuildCause::{Pcurve { face, cause: PcurveWriteError }, EdgeOff { face, edge, gap: Bracket, allowed }, Finish { face, cause: GeometryCause }}`, each with `kind()` and `name()`.
+
+Decisions.
+- **Only the certificate decides.** For each NURBS face, the surface restricted to the face's uv box (within its domain) gets `candidates` at the approximation tolerance (half the zone). Each candidate is reframed (below) and held to `certificate::on_analytic` at that tolerance, simplest kind first, and the first `Proved` is installed. If none is proved, the face is kept and reported with one of the candidates that failed: an undecided one if there is one, otherwise a refuted one, in each case the one with the least sampled distance. A `Refuted` outcome carries the certificate's witness `(at, by)`.
+  - For: a face is rebuilt only on a proof and refuted only by a witness, as 75 §6.5 asks. The samples only choose what to ask.
+  - Against: a refutation covers only the fitted candidates. It does not prove the face is no analytic kind at all, and the docs say so.
+  - Why not call `recognize`: it returns only a proved surface or `None`. Its cut-off (64 accuracies from a sample) drops a perturbed face before any certificate runs, so there would be no witness to report, and its frame is not the one the face needs.
+- **Plane included (deviation from 75's four kinds).** The candidate list starts with the plane, so a NURBS cap is rebuilt as a plane. This is the same certificate and costs one more candidate.
+  - Against: 75 named four kinds. A caller that wants only the curved kinds cannot ask for that; a filter can be added if RP8 needs one.
+- **The frame is the face's.** The certificate reads the kind's implicit form, which a turn about the axis does not change, but the uv chart does change with it.
+  - The cylinder, cone and torus keep their fitted axis and origin, with x pointing away from the face's middle point. A face less than a whole turn then sits inside one period, off the seam.
+  - The sphere's z goes through the face's pole, the point of a collapsed edge, so pole segments stay poles. With no pole, z is square to the middle point, which then sits on the equator.
+  - The sense matches the NURBS normal at the box's middle: the kind's forward normal in closed form, against that normal. For the cone the forward normal is `r - z tan(half_angle)`; for the torus it is `w - core`.
+  - For: the NURBS uv is the analytic uv only in the frame the form was built from (63 D13). Here the frame is chosen so the existing loops' winding and poles are kept.
+  - Against: the rebuilt face's uv is not the old NURBS uv, so pcurves are always rewritten (next item).
+- **Pcurves rewritten, no accuracy grows.** The surface is replaced by `edit_face`, and every use is written again by `Draft::write_pcurves_projecting`. That writer is exact where a closed form exists (lines and circles on the kind) and projected otherwise, with a certified gap. The search is allowed out to the largest edge reach plus the proved deviation.
+  - A projected gap past that edge's own reach is `EdgeOff`, and a writer refusal is `Pcurve`. Either way the face is kept: its old surface and loops are restored from the body's record, and the outcome is `NotInstalled`.
+  - A gap search that ends because the call's budget ran out or the call was stopped is `Exhausted` or `Cancelled` for the whole call, not an item failure.
+  - `RebuildCause::Pcurve`'s kind is the writer's own.
+- **A face the body's check refuses is put back, not the call failed.** The draft is finished once. If the check refuses it at a face the rebuild installed (`GeometryCause::face()`), that face is restored, its outcome becomes `NotInstalled` with `RebuildCause::Finish`, and the draft is finished again: at most once more per rebuilt face. A refusal anywhere else is a defect.
+  - The case found: a whole-turn wall bulged by a tenth of the tolerance is proved a cylinder, but the bulge tilts the fitted axis a little off the seam. The seam's two projected pcurves are then not one iso line, and the face spans more than a period (`FaceWraps`, whose slack is 1e-9 of the period).
+  - For: one face's geometry never sinks the other faces' rebuild, and the cause is typed and per face.
+  - Against: a finish per refused face. The check that refuses is `finish`'s, so the cause is known only after all items are installed, and under `Stop` it is the first the check reports, not necessarily the lowest item.
+- **The certificate proves a cone through its apex (scx-surface).** Before, a piece reaching the apex had no bound: the cone's factor `rho + s` vanishes there. Such a face was `Undecided` after `2^16` pieces (3 s for the apex test). The new bound for such a piece is its largest control point distance from the apex, each widened by its rounding. The apex is on the cone, and the piece lies inside its control points' hull because the weights are positive. The piece is halved only along the direction in which those distances vary most; halving round the apex leaves them where they are.
+  - For: a NURBS cone with its apex is proved, in a budget of a few hundred pieces (363 units for the whole face, against 65536 pieces undecided before). The bound is sound with no new tolerance.
+  - Against: near the apex the bound is the ball's, not the distance to the cone, so the deviation reported there is no tighter than the pieces' size.
+- **Verdicts are outcomes, not failures.** A refuted or undecided face is listed in `faces` and never appears in errors or `skipped`. Only a proved face that cannot be installed is an item failure, and `OnItemFailure` decides what happens: `Stop` returns the first cause, `Collect` returns `Items`, `Skip` lists it in `skipped`. This follows RP1's `heal`.
+- **Signature (deviation from 75 §6.5).** The call takes `on_failure` like RP1's `heal` (§13.15). It returns `Rebuild`, a `Done<RebuildCause>` plus the per-face verdicts. A bare `Done` cannot carry refuted and undecided faces without making them warnings or failures. RP8 takes `rebuild.done` for its step.
+  - Against: it is not the uniform `Done<C>` 75 sketched. RP8 has to unwrap one field.
+- **No retry, no ladder.** One candidate list, one certificate per candidate, one tolerance. A body with no proved face is given back as a clone with empty `Changes`; no draft is finished.
+- **Budget.** The call charges one unit per face up front, then `candidates`' 25 + 81 + 30 per refinement, the certificate's one unit per piece, and the pcurve writer's own charges. Each face's `work` is its share of that.
+
+Tests (14 in `scx-repair/tests/rebuild.rs` and 1 in scx-surface's certificate tests, `a_cone_through_its_apex_is_proved`: whole turn and part, both senses, proved at 5e-7 in under 4096 pieces, a wider angle refuted; all passing). Each curved face of a `made` body is put on its exact NURBS form over the face's box, so the truth is the closed form the body was made from. The frame is tilted (`z = (1, 2, 2)`, origin `(1, -2, 0.5)`). Every rebuilt body passes `scx_check` at `Scope::Import`, its volume and area match the closed forms to 1e-9 relative, and every deviation is within the approximation tolerance.
+- `a_nurbs_cylinder_is_rebuilt_as_the_cylinder`: radius and axis to 1e-9.
+- `every_face_of_a_nurbs_cylinder_is_rebuilt`: the caps come back as planes with the axis as normal.
+- `a_nurbs_frustum_is_rebuilt_as_the_cone` and `a_nurbs_cone_with_its_apex_is_rebuilt`: axis and half-angle.
+- `a_nurbs_sphere_is_rebuilt_as_the_sphere`: radius, centre and poles on the axis.
+- `a_nurbs_torus_is_rebuilt_as_the_torus`: major, minor, centre and axis.
+- `a_perturbed_cylinder_is_refuted_and_kept`: the middle control point is bulged by 1e-3 mm after a knot insertion. The outcome is `Refuted` with `by` above the tolerance, and the face and body are unchanged.
+- `a_perturbation_within_the_tolerance_is_rebuilt`: a NURBS cap bulged by a tenth of the tolerance is rebuilt as a plane.
+- `a_whole_turn_whose_fit_leaves_its_seam_is_not_installed`: the wall bulged by a tenth of the tolerance gives `Finish` with `FaceWraps` under `Stop`, `Items` under `Collect`, and `NotInstalled` under `Skip`, with the face and body unchanged.
+- `a_body_with_no_nurbs_face_is_given_back`: 3 units of work, empty changes.
+- `the_budget_and_stop_end_a_rebuild_typed`: the full budget less one gives `Exhausted` at item 0, and stop gives `Cancelled`.
+- `a_body_of_another_document_is_refused`.
+- `refuted_and_rebuilt_faces_mix_in_every_mode`: a perturbed wall and a NURBS cap. In all three modes the cap is rebuilt and the wall kept.
+- `rebuild_is_deterministic`.
+
+No test was removed. The app's rebuild runs on SMLib's refusal of a NURBS face (`A/repair.rs:11-14`), so its tests exercise that refusal path and are not ported. The truths here are closed forms.
+
+Measured (throwaway timers, release build, main box, 20 runs after one warm-up; no counters committed):
+| Body | Work (units) | Rebuild (ms) | Volume NURBS / rebuilt (ms) | Area NURBS / rebuilt (ms) | Check NURBS / rebuilt (ms) |
+|---|---|---|---|---|---|
+| Cylinder | 202 | 0.71 | 3.15 / 1.30 | 0.57 / 0.55 | 8.96 / 0.13 |
+| Frustum | 203 | 0.36 | 2.88 / 1.27 | 0.55 / 0.57 | 11.53 / 0.14 |
+| Cone with apex | 363 | 0.46 | 4.64 / 0.94 | 2.73 / 0.35 | 4.96 / 0.13 |
+| Sphere | 205 | 0.51 | 18.57 / 7.66 | 14.63 / 4.06 | 11.17 / 0.13 |
+| Torus | 246 | 0.58 | 20.18 / 7.89 | 0.24 / 0.16 | 42.85 / 0.05 |
+
+- Work is the curved face's share; the call adds one unit per face.
+- The cylinder bulged by 1e-3 mm costs 261 units and 0.64 ms and is refuted. Its nearest candidate is a cone with a near-zero angle, with the witness at uv (0, 0), `by` = 5.3e-5 mm.
+- Once rebuilt, the body is cheaper downstream: volume is 2 to 5 times faster, and the check is 35 to 800 times faster.
+- The certificate change adds work only to cone pieces that reach the apex (`s_min <= 0`). Every other piece takes the old path.
+
+Open:
+- `EdgeOff` and `Pcurve` are typed and handled, but no test body reaches them: every exact NURBS form here has closed-form pcurves on its kind. (`Finish` is reached and tested.)
+- A whole-turn face whose fit is off its seam: write the seam's two pcurves as one iso line of the kind when the seam's curve is within its reach of that line. That would install the face instead of keeping it; it belongs to the pcurve writer.
+- A filter on which kinds to rebuild (curved only), if RP8 wants one.
+- Faces of a sphere with two poles use the first pole for z; a face with a pole that is not the kind's pole is not handled by the frame choice and would come back `Pcurve` (`PoleNeedsEdge`).

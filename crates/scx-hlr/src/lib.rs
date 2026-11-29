@@ -24,7 +24,14 @@
 //! - [`outline`] and [`Scene::outlines`] (research 74 HL3): the stretches of each edge between
 //!   a face that faces the viewer and one that does not, found exactly (an edge's facing
 //!   changes only where it meets a silhouette plane), with their exact screen images.
+//!
+//! - [`plane_projection`], [`crossings_along`] and [`sweep_rim`] (research 74 HL5): a curve's
+//!   exact image projected along a direction onto a plane, where two curves cross as seen
+//!   along a direction, and a sweep tool's silhouettes, outline and face leans along its
+//!   motion (what make's solid sweep calls). [`View::along`] is a view fixed by its
+//!   direction alone.
 
+mod along;
 mod contour;
 mod error;
 mod freeform;
@@ -36,6 +43,10 @@ mod tolerance;
 mod view;
 mod visibility;
 
+pub use along::{
+    AlongCrossings, AlongMeet, AlongOverlap, FaceLean, Lean, LeanUnknown, Projected, SweepRim,
+    crossings_along, plane_projection, sweep_rim,
+};
 pub use contour::{Branch, TorusContour};
 pub use error::{BadView, HlrError};
 pub use freeform::{Refusal, Refused, TracedSilhouette, trace_silhouettes};

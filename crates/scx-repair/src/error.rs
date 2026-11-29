@@ -1,16 +1,17 @@
 // Written for solidcorex. Apache-2.0.
 //! [`RepairError`]: why a repair did not finish, in 01 §5.1's shape; [`HealCause`]: why
-//! one heal item cannot be done; [`SewCause`]: why a pair of open edges is not sewn.
+//! one heal item cannot be done; [`SewCause`]: why a pair of open edges is not sewn;
+//! [`RebuildCause`]: why a proved face is not rebuilt.
 //!
 //! A cause's kind is computed from its variant, never stored. Distances are millimetres; a
 //! [`Bracket`] holds the true value.
 
 use core::fmt;
 
-use scx_brep::{EdgeId, Entity, FaceId, FinishCause, VertexId};
+use scx_brep::{EdgeId, Entity, FaceId, FinishCause, GeometryCause, PcurveWriteError, VertexId};
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
-use scx_surface::Bracket;
+use scx_surface::{Bracket, SurfaceError};
 
 /// Why a repair did not finish.
 #[derive(Debug, Clone, PartialEq)]
@@ -34,6 +35,14 @@ pub enum RepairError {
     Cancelled,
     /// The method failed on a body it accepted: a bug.
     Defect(RepairDefect),
+    /// A step of [`repair`](crate::repair) failed, with `error` as the entry would have given
+    /// it. `Exhausted`'s `work` counts the whole list: the steps before it and this one.
+    Step {
+        /// The step's place in the list.
+        step: usize,
+        /// What it failed with; never a `Step`.
+        error: Box<RepairError>,
+    },
 }
 
 /// One failure of a repair.
@@ -56,6 +65,11 @@ pub enum RepairCause {
     Sew(SewCause),
     /// The stitch under a sew refused the body or cannot sew it yet (its cause says which).
     Stitch(scx_stitch::StitchError),
+    /// A proved face cannot be put on its analytic surface.
+    Rebuild(RebuildCause),
+    /// No step changed anything and none left an item: the steps list decides what an empty
+    /// repair is, and it is this refusal, not a body returned as it was.
+    NothingToRepair,
 }
 
 /// Why a pair of open edges is not sewn. Edges are the input body's.
@@ -139,6 +153,87 @@ impl SewCause {
     }
 }
 
+/// Why a face the rebuild proved analytic cannot be put on that surface. The face is kept.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum RebuildCause {
+    /// The face's pcurves cannot be written on the analytic surface.
+    Pcurve {
+        /// The face.
+        face: FaceId,
+        /// The writer's cause.
+        cause: PcurveWriteError,
+    },
+    /// A use's pcurve, projected, leaves a gap past its edge's reach: it would need a
+    /// larger accuracy, which the rebuild never grows.
+    EdgeOff {
+        /// The face.
+        face: FaceId,
+        /// The edge.
+        edge: EdgeId,
+        /// The certified gap.
+        gap: Bracket,
+        /// The edge's reach.
+        allowed: Length,
+    },
+    /// The face, its pcurves written, does not pass the body's check on the analytic
+    /// surface: for a face that goes all round, a seam whose pcurves are not one iso line
+    /// of the kind (its fitted axis a little off the seam) spans more than a period.
+    Finish {
+        /// The face.
+        face: FaceId,
+        /// The check's cause.
+        cause: GeometryCause,
+    },
+}
+
+impl RebuildCause {
+    /// The kind: the pcurve writer's own for [`Self::Pcurve`] (`Unsupported` where a fitted
+    /// pcurve would do, `Refused` where the topology needs a split, seam or pole edge).
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Pcurve { cause, .. } => cause.kind(),
+            Self::EdgeOff { .. } | Self::Finish { .. } => ErrorKind::Refused,
+        }
+    }
+
+    /// A stable name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Pcurve { .. } => "pcurve",
+            Self::EdgeOff { .. } => "edge_off",
+            Self::Finish { .. } => "finish",
+        }
+    }
+}
+
+impl fmt::Display for RebuildCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Pcurve { face, cause } => {
+                write!(
+                    f,
+                    "{face}: pcurves not written on the analytic surface: {cause}"
+                )
+            }
+            Self::EdgeOff {
+                face,
+                edge,
+                gap,
+                allowed,
+            } => {
+                write!(f, "{face}: {edge}'s projected pcurve is past its reach: ")?;
+                bracket(f, gap, *allowed)
+            }
+            Self::Finish { face, cause } => {
+                write!(f, "{face}: does not check on the analytic surface: {cause}")
+            }
+        }
+    }
+}
+
 /// Why one heal item cannot be done. Each names the entity it is at; the refused causes say
 /// what accuracy the item would need, which the heal never grows.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -212,12 +307,33 @@ pub enum HealCause {
         /// The face.
         face: FaceId,
     },
-    /// A loop would be left with fewer than three uses: a sliver face, a later heal's item.
+    /// The two edges of a sliver (a face bounded by two edges between the same two vertices)
+    /// are not certified within the kept edge's reach of each other: collapsing it would move
+    /// the face across the removed edge farther than the kept edge records. A gap the search
+    /// cannot tell from the reach within its cap (one sitting on it) ends here too, with the
+    /// bracket reached straddling the reach.
+    NotCoincident {
+        /// The sliver face.
+        face: FaceId,
+        /// The edge the collapse would keep.
+        keep: EdgeId,
+        /// The edge it would remove.
+        gone: EdgeId,
+        /// The bound on how far the two curves stray from each other.
+        bound: Bracket,
+        /// The kept edge's reach.
+        allowed: Length,
+    },
+    /// A loop would be left with fewer than three uses and is not a sliver the heal
+    /// collapses: two uses of one edge, a face of several loops, neither edge a line, a
+    /// sliver sharing an edge or a face with another sliver or an earlier item's edit, or an
+    /// edge left with more than two uses.
     Sliver {
         /// The face.
         face: FaceId,
     },
-    /// Every use of a loop would be squeezed.
+    /// Every use of a loop would be squeezed, and it is not a face's one loop whose every
+    /// edge the item squeezes (a face that vanishes with the cluster).
     LoopVanishes {
         /// The face.
         face: FaceId,
@@ -258,6 +374,8 @@ pub enum RepairDefect {
     Draft,
     /// The healed draft did not finish, though every edit was certified.
     Finish(Box<FinishCause>),
+    /// A surface query refused what the repair gave it (an extent within the domain).
+    Surface(SurfaceError),
     /// The stitch under a sew failed on its own.
     Stitch(Box<scx_stitch::StitchError>),
 }
@@ -273,6 +391,7 @@ impl HealCause {
             | Self::EndOffVertex { .. }
             | Self::NotClear { .. }
             | Self::NeighbourShort { .. }
+            | Self::NotCoincident { .. }
             | Self::PiecesSpread { .. } => ErrorKind::Refused,
             Self::NeighbourKind { .. }
             | Self::FaceKind { .. }
@@ -294,6 +413,7 @@ impl HealCause {
             Self::EndOffVertex { .. } => "end_off_vertex",
             Self::NotClear { .. } => "not_clear",
             Self::NeighbourShort { .. } => "neighbour_short",
+            Self::NotCoincident { .. } => "not_coincident",
             Self::NeighbourKind { .. } => "neighbour_kind",
             Self::FaceKind { .. } => "face_kind",
             Self::Sliver { .. } => "sliver",
@@ -311,8 +431,9 @@ impl RepairCause {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::OtherDocument | Self::Gap { .. } => ErrorKind::Refused,
+            Self::OtherDocument | Self::Gap { .. } | Self::NothingToRepair => ErrorKind::Refused,
             Self::Heal(c) => c.kind(),
+            Self::Rebuild(c) => c.kind(),
             Self::Sew(c) => c.kind(),
             Self::Stitch(e) => e.kind(),
         }
@@ -324,9 +445,11 @@ impl RepairCause {
         match self {
             Self::OtherDocument => "other_document",
             Self::Heal(c) => c.name(),
+            Self::Rebuild(c) => c.name(),
             Self::Gap { .. } => "gap",
             Self::Sew(c) => c.name(),
             Self::Stitch(e) => e.name(),
+            Self::NothingToRepair => "nothing_to_repair",
         }
     }
 }
@@ -341,12 +464,13 @@ impl RepairError {
             Self::Exhausted { .. } => ErrorKind::Exhausted,
             Self::Cancelled => ErrorKind::Cancelled,
             Self::Defect(_) => ErrorKind::Defect,
+            Self::Step { error, .. } => error.kind(),
         }
     }
 
     /// A stable name.
     #[must_use]
-    pub const fn name(&self) -> &'static str {
+    pub fn name(&self) -> &'static str {
         match self {
             Self::Cause(c) => c.name(),
             Self::Items(_) => "items",
@@ -354,7 +478,9 @@ impl RepairError {
             Self::Cancelled => "cancelled",
             Self::Defect(RepairDefect::Draft) => "draft",
             Self::Defect(RepairDefect::Finish(_)) => "finish",
+            Self::Defect(RepairDefect::Surface(_)) => "surface",
             Self::Defect(RepairDefect::Stitch(_)) => "stitch",
+            Self::Step { error, .. } => error.name(),
         }
     }
 }
@@ -420,6 +546,19 @@ impl fmt::Display for HealCause {
                 write!(f, "{edge}: re-ended, not longer than its reach: ")?;
                 bracket(f, length, *allowed)
             }
+            Self::NotCoincident {
+                face,
+                keep,
+                gone,
+                bound,
+                allowed,
+            } => {
+                write!(
+                    f,
+                    "{face}: a sliver whose {keep} and {gone} are not coincident: "
+                )?;
+                bracket(f, bound, *allowed)
+            }
             Self::NeighbourKind { edge } => {
                 write!(
                     f,
@@ -427,7 +566,10 @@ impl fmt::Display for HealCause {
                 )
             }
             Self::FaceKind { face } => write!(f, "{face}: at the cluster and not a plane"),
-            Self::Sliver { face } => write!(f, "{face}: a loop would keep fewer than three uses"),
+            Self::Sliver { face } => write!(
+                f,
+                "{face}: a loop would keep fewer than three uses, not as a sliver to collapse"
+            ),
             Self::LoopVanishes { face } => write!(f, "{face}: a loop would be squeezed whole"),
             Self::Pinch { face } => write!(f, "{face}: a loop would pass the survivor twice"),
             Self::PiecesSpread {
@@ -454,6 +596,7 @@ impl fmt::Display for RepairCause {
                 f.write_str("the body was finished under another document's resolution")
             }
             Self::Heal(c) => c.fmt(f),
+            Self::Rebuild(c) => c.fmt(f),
             Self::Gap { gap, limit } => write!(
                 f,
                 "a sew's gap of {:e} mm is not above zero and below {:e} mm",
@@ -462,6 +605,7 @@ impl fmt::Display for RepairCause {
             ),
             Self::Sew(c) => c.fmt(f),
             Self::Stitch(e) => e.fmt(f),
+            Self::NothingToRepair => f.write_str("no step found anything to repair"),
         }
     }
 }
@@ -512,7 +656,11 @@ impl fmt::Display for RepairError {
             Self::Defect(RepairDefect::Finish(cause)) => {
                 write!(f, "the healed body did not finish: {cause}")
             }
+            Self::Defect(RepairDefect::Surface(cause)) => {
+                write!(f, "a surface query refused the repair's input: {cause}")
+            }
             Self::Defect(RepairDefect::Stitch(e)) => write!(f, "the sew's stitch failed: {e}"),
+            Self::Step { step, error } => write!(f, "step {step}: {error}"),
         }
     }
 }

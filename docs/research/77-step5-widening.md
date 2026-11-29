@@ -639,3 +639,73 @@ rule of measuring added work before a change is ready).
 | 11-28 | Proposed | **Compatibility and skinning are exact and pure.** No knot snapping or averaging, no in-place mutation, no partial result on error; skin closure is the caller's `Skin::Closed`, refused with the gap if the ends are apart; Coons corners that miss are refused, not averaged | The pin's snapping and averaging move geometry unmeasured. Against: more knots on imported sections (counted, Q4) | 77 §4.3 |
 | 11-28 | Proposed | **Volume maps are closed forms with closed-form inverses**; exact images by a predicate on kind and frame (adds the twist's coaxial cylinder and cone); other faces the in-volume procedural kind, other curves certified fits | No point solve and no 6×6 sample. Against: none found beyond the narrow step-7 scope 04 already rules | 77 §5.2 |
 | 11-28 | Proposed | **The ray against NURBS**: a NURBS curve against an analytic kind by Bernstein substitution per span; an analytic curve against a NURBS surface by hull culling and Krawczyk through `global_solve`, undecided read as `Unclean`; a NURBS curve against a NURBS surface stays `Unsupported` by name | Certified and deterministic like the analytic arms. Against: many rays per body may want the pin's voxel grid; RY2 measures it on HL2 and ST3 | 77 §6.3, Q5 |
+
+## As built: RY3 (11-28)
+
+`scx-bodyq` `rays.rs`. `cast` no longer refuses a NURBS face or edge.
+
+- **Face hits.** `intersect_curve` answers a ray against a NURBS face (RY2). A
+  `SurfaceError::Undecided` there (a ray through a pole, a root the search cannot certify to the
+  resolution) makes `cast` return `Cast::Unclean`: the ray decides nothing and the next of the
+  thirteen is tried, as for a graze. It is not `Unsupported`. `NurbsIntersection` cannot arise
+  from a line, so the arm in `BodyqError::of_surface` stays for the other callers.
+- **Tube test.** The tube is a cylinder, so a NURBS edge against it is RY1's answer. `Undecided`
+  reads as "may be within coincidence": `meets` is true and the ray is unclean. The edge-id
+  parameter and the `Nurbs` refusal are gone from `Tube::meets`.
+- **Classification** needed no other change: `classify_point` reaches NURBS through `cast`,
+  `on_entity` (`Surface::invert`, already NURBS-capable) and `nearest_region`.
+- **Not touched.** `pick.rs` keeps its own refusal. Both of its arms (`NurbsIntersection` and
+  `Undecided` to `Nurbs`) read the same errors `cast` now handles, so BW5 can lift it the same
+  way (Undecided to a skipped sample or `Unclean`); it was left as asked. `contour.rs:171` is
+  `scx-hlr`, torus rims (HL2), and not this task.
+- **Truth test** (`tests/nurbs_cast.rs`): the block, cylinder and sphere of `common::primitives`
+  with every face rewritten as `Surface::to_nurbs` of itself over its uv box, classified at box
+  points and T10 probes (on faces, edges, vertices, seams, poles, and offsets of 1/2, 2 and 10
+  coincidences) against the analytic body. Every answer is equal, except within 4 coincidences
+  of a face, where `On` against `In` may differ.
+- **Found, not fixed (surface crate, not the cast).** `Surface::invert` on a NURBS face does not
+  finish for (a) points on a cylinder's axis or at a sphere's centre (every point of a ring is
+  nearest; 100 to 200 s a point in debug with an unlimited budget) and (b) any point of a body
+  1e4 from the origin (a NURBS plane at (12000, -8000, 5000) spends 300,000 units with no foot).
+  `classify_point` therefore reaches `Exhausted` there on NURBS faces. The test budgets each
+  NURBS classification at 100,000 units, counts those that run out, and leaves the far frame
+  out.
+
+## As built: RY3b (11-29)
+
+`Surface::invert` on a NURBS face (`scx-surface` `nurbs_invert.rs`) finished in neither case RY3
+found. Both causes were in the bound's refinement, not the surface.
+
+- **Rings (cylinder axis, sphere centre).** The distance bound `N_k / W_k` is exact along a
+  parameter where the distance is constant, so halving that parameter tightens nothing, yet the
+  split quartered a piece whose control polygon was about as long in both: after `v` converged,
+  the `u` halves multiplied (2^k pieces) while `v` went to the `h^2 <= eps` depth, about 1e5
+  pieces. Now `lower_bound_sq` also reports, for each parameter, whether its bound
+  coefficients are equal along it (within `1e-13` of the largest plus twice the error bound over
+  the least weight), and `split` halves only the other parameter when exactly one is flat. A hint
+  only: any split is sound, and when both or neither is flat the geometric rule is unchanged.
+- **Far frames.** The gap was `1e-12 (diagonal + distance)`, but the bounds are built from
+  `D = w P - q w` whose rounding is about an ulp of the largest coordinate, 1e-12 at 1e4, so no
+  piece could certify and every one refined to the ulp. The gap is now at least
+  `32 eps` of the largest coordinate in the patch boxes and the query (`NOISE`); it is the
+  smaller term for anything within about 1e2 of the origin, so those answers and works are
+  unchanged.
+- **Measured** (units per point, release; before then after): ordinary points near the origin
+  plane 65, cylinder 177 then 176, sphere 150 then 150; at (3.1, -2.7, 1.9) cylinder 187 then
+  186, sphere 70 then 70; at (12000, -8000, 5000) plane 56 then 47, cylinder and sphere ordinary
+  exhausted 300,000 units (0.4 s) then 133 and 140 (0.2 ms). Cylinder axis: exhausted 300,000
+  (1.2 s) then 87 (0.15 ms) at the origin, 207 and 235 in the other frames; sphere centre 3 to
+  235 as before. The far answers are within the noise floor (1.6e-12 at 1.2e4).
+- **Tests:** two in `scx-surface/tests/nurbs_invert.rs` (axis and centre in three frames, work
+  under 2,000 units; a far curved face against the analytic distance).
+- **RY3's truth tests:** the far frame is no longer skipped and every NURBS classification
+  finishes inside 100,000 units. The cylinder test is un-ignored and fast. The sphere test stays
+  ignored (about 300 s debug, 20 s release): not `invert` now, but rays and probes through the
+  sphere's poles, where the ray search runs to its fixed depth (RY2's `Undecided`). Open.
+- **The tpipe and the `algebra.rs` skips are not lifted.** SM9's refusal "by name" is
+  `Unsupported(Nurbs { at: Edge })` from `geom::edge_foot`: the nearest point of a NURBS
+  *curve* (`Curve::invert`, `Unsupported::NurbsInversion` in `scx-curve`), asked by the
+  on-boundary test for each edge near the point. RY3 and RY3b do not touch it. With RY3b's
+  surface fix and the edge skips removed, `algebra` passes but `t_slice` still fails on 66 of
+  1223 tpipe points with that error (203 calls), so the skips and the `ScxGap` stay. A certified
+  nearest point on a NURBS curve is the next row (RY4).

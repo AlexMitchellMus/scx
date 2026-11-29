@@ -72,6 +72,14 @@ pub enum BooleanRefusal {
         /// The face.
         face: FaceId,
     },
+    /// A [`merge`](crate::merge) of no operands: there are no cells to select.
+    NoOperands,
+    /// A [`merge`](crate::merge) of more operands than a [`Membership`](crate::Membership)
+    /// holds (64).
+    TooManyOperands {
+        /// How many were given.
+        count: usize,
+    },
     /// A fact stated to [`boolean_given`](crate::boolean_given) is not so: the Boolean's
     /// own test of it disagrees, or it names an entity its operand does not have.
     FalseFact {
@@ -298,6 +306,48 @@ pub enum BooleanDefect {
 }
 
 impl BooleanError {
+    /// This error from a merge's step whose tool (its operand 1) is the merge's `tool`: the
+    /// tool's number is the merge's. Operand 0 stays: the merge of the operands before.
+    pub(crate) fn at_step(mut self, tool: Operand) -> Self {
+        let swap = |o: &mut Operand| {
+            if o.raw() == 1 {
+                *o = tool;
+            }
+        };
+        match &mut self {
+            Self::Refused(
+                BooleanRefusal::VerticesWithinCoincidence { operand, .. }
+                | BooleanRefusal::OtherDocument { operand }
+                | BooleanRefusal::NotCoplanarSheet { operand, .. }
+                | BooleanRefusal::BadProfile { operand, .. },
+            )
+            | Self::Unsupported(
+                BooleanUnsupported::Nurbs { operand, .. }
+                | BooleanUnsupported::Chain { operand, .. }
+                | BooleanUnsupported::Pcurve { operand, .. }
+                | BooleanUnsupported::HornPole { operand, .. }
+                | BooleanUnsupported::PlanarEdge { operand, .. },
+            )
+            | Self::Defect(
+                BooleanDefect::NoFaceBox { operand, .. }
+                | BooleanDefect::NoUvBox { operand, .. }
+                | BooleanDefect::Surface { operand, .. }
+                | BooleanDefect::UvUndecided { operand, .. }
+                | BooleanDefect::NearWithoutBoundary { operand, .. }
+                | BooleanDefect::UndecidedSpan { operand, .. }
+                | BooleanDefect::LooseSpan { operand, .. }
+                | BooleanDefect::NoEdge { operand, .. }
+                | BooleanDefect::Trace { operand, .. }
+                | BooleanDefect::Loops { operand, .. }
+                | BooleanDefect::Piece { operand, .. }
+                | BooleanDefect::Seeds { operand, .. }
+                | BooleanDefect::Classify { operand, .. },
+            ) => swap(operand),
+            _ => {}
+        }
+        self
+    }
+
     /// The kind.
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
@@ -323,6 +373,8 @@ impl BooleanError {
             Self::Unsupported(BooleanUnsupported::PlanarEdge { .. }) => "planar_edge",
             Self::Unsupported(BooleanUnsupported::PlanarUndecided) => "planar_undecided",
             Self::Refused(BooleanRefusal::FalseFact { .. }) => "false_fact",
+            Self::Refused(BooleanRefusal::NoOperands) => "no_operands",
+            Self::Refused(BooleanRefusal::TooManyOperands { .. }) => "too_many_operands",
             Self::Refused(BooleanRefusal::Cut(_)) => "cut_refused",
             Self::Unsupported(BooleanUnsupported::Cut(_)) => "cut_unsupported",
             Self::Refused(BooleanRefusal::Section(_)) => "section_refused",
@@ -425,6 +477,10 @@ impl fmt::Display for BooleanError {
             }
             Self::Unsupported(BooleanUnsupported::PlanarUndecided) => {
                 f.write_str("the planar Boolean's crossings or result cannot be settled")
+            }
+            Self::Refused(BooleanRefusal::NoOperands) => f.write_str("no operands to merge"),
+            Self::Refused(BooleanRefusal::TooManyOperands { count }) => {
+                write!(f, "{count} operands: a merge takes at most 64")
             }
             Self::Refused(BooleanRefusal::FalseFact { fact }) => {
                 write!(f, "the stated {fact} is not so")

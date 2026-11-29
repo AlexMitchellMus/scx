@@ -71,6 +71,7 @@
 //! knots) are not kinds here; reading them is the reader's map, as STEP's is.
 
 mod any_curve;
+mod approximate;
 mod axial;
 pub mod certificate;
 mod chart_check;
@@ -102,6 +103,10 @@ mod trough;
 mod volume_map;
 
 pub use any_curve::{AnyCurve, CurveOnSurface};
+pub use approximate::{
+    ApproximateError, Approximation, Bound, CellBound, Ended, MAX_CONTROL_POINTS, MAX_PIECES,
+    SAMPLE_STEPS, SPLIT, SurfaceAim, SurfaceFn, SurfaceFnF64, approximate, approximate_sampled,
+};
 pub use axial::{AxialError, AxialPiece, Holds, axial_section, holds_axis};
 pub use closed::Closed;
 pub use cone::Cone;
@@ -121,10 +126,11 @@ pub use one_plane::{CREASE, NotNear, plane_bound};
 pub use pcurve::{Check, CurveKind, PcurveError, SurfaceKind, pcurve_of, pcurve_of_projection};
 pub use plane::Plane;
 pub use procedural::{
-    Definition, Extrusion, Motion, Procedural, ProceduralError, RadialLaw, Revolution, Screw, Sweep,
+    Definition, Extrusion, InVolume, Motion, Procedural, ProceduralError, RadialLaw, Revolution,
+    Screw, Sweep,
 };
 pub use project::{ProjectError, Projected, drop_curve, project_curve};
-pub use recognize::{Recognized, Written, recognize, recognize_written};
+pub use recognize::{Candidate, Recognized, Written, candidates, recognize, recognize_written};
 pub use sphere::Sphere;
 pub use surface::{NormalBend, Surface};
 pub use torus::Torus;

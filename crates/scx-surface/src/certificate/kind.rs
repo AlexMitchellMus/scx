@@ -161,7 +161,7 @@ pub(crate) fn prove(
             budget.charge(1).map_err(SurfaceError::Exhausted)?;
             stop.check().map_err(|_| SurfaceError::Stopped)?;
             pieces += 1;
-            let (b, halve) = match bound(&placed.local, &net, patch.degrees, acc)? {
+            let (b, halve, split) = match bound(&placed.local, &net, patch.degrees, acc)? {
                 Verdict::Refuted { corner, by } => {
                     let at = match corner {
                         0 => lo,
@@ -174,7 +174,11 @@ pub(crate) fn prove(
                         by: Length::from_mm(by),
                     });
                 }
-                Verdict::Bounded { bound, halve } => (bound, halve),
+                Verdict::Bounded {
+                    bound,
+                    halve,
+                    split,
+                } => (bound, halve, split),
             };
             if let Some(b) = b
                 && b <= acc
@@ -183,8 +187,8 @@ pub(crate) fn prove(
                 continue;
             }
             let m = lo.midpoint(hi);
-            let su = lo.x < m.x && m.x < hi.x;
-            let sv = lo.y < m.y && m.y < hi.y;
+            let su = lo.x < m.x && m.x < hi.x && split != Split::One(false);
+            let sv = lo.y < m.y && m.y < hi.y && split != Split::One(true);
             if !(halve && (su || sv) && pieces < MAX_PIECES) {
                 open = Some(match (open, b) {
                     (None, b) => b,
@@ -254,9 +258,21 @@ enum Verdict {
     /// The corner (`0` the lowest, `1` past it in `u`, `2` in `v`, `3` the highest) is at
     /// least `by` from the kind, `by` above the accuracy.
     Refuted { corner: usize, by: f64 },
-    /// The piece's bound (`None` where the bound's factor does not hold), and whether
-    /// halving may still prove it.
-    Bounded { bound: Option<f64>, halve: bool },
+    /// The piece's bound (`None` where the bound's factor does not hold), whether halving
+    /// may still prove it, and along which directions.
+    Bounded {
+        bound: Option<f64>,
+        halve: bool,
+        split: Split,
+    },
+}
+
+/// The directions a piece is halved along.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Split {
+    Both,
+    /// Only `u` (`true`) or only `v` (`false`).
+    One(bool),
 }
 
 /// The least and largest of `Z / w` over the piece: of its coefficients' quotients, each at
@@ -385,6 +401,7 @@ fn bound(
         return Ok(Verdict::Bounded {
             bound: None,
             halve: false,
+            split: Split::Both,
         });
     }
     let [x, y, z, w] = forms(net, degrees)?;
@@ -417,15 +434,13 @@ fn bound(
                 return Ok(Verdict::Bounded {
                     bound: None,
                     halve: true,
+                    split: Split::Both,
                 });
             };
             let s_min = (r + (k * zl).min(k * zh)) * (1.0 - 4.0 * EPS)
                 - 4.0 * EPS * (k * zl).abs().max((k * zh).abs());
             if !(s_min > 0.0) {
-                return Ok(Verdict::Bounded {
-                    bound: None,
-                    halve: true,
-                });
+                return Ok(apex_ball(net, degrees, r, k, acc));
             }
             let w2 = sq(&f.w)?;
             let g = defect(f.w.scale(r).add_scaled(&f.z, k))?;
@@ -469,12 +484,59 @@ fn bound(
         return Ok(Verdict::Bounded {
             bound: None,
             halve: false,
+            split: Split::Both,
         });
     }
     let bound = bd.filter(|&bd| bd < delta_max).map(|bd| up(bd * share));
     // A corner this close to the accuracy leaves the bound too little room to close.
     let halve = !bound.is_some_and(|b| b <= acc) && !(seen >= acc * (1.0 - NEAR));
-    Ok(Verdict::Bounded { bound, halve })
+    Ok(Verdict::Bounded {
+        bound,
+        halve,
+        split: Split::Both,
+    })
+}
+
+/// The bound of a cone piece that reaches its apex, where the radial factor fails: the
+/// apex is on the cone, so a point's distance from it is at most its distance from the
+/// apex, and the piece (positive weights) is inside its control points' hull, so at most
+/// the largest of theirs, each widened by its rounding ([`corner_slack`]). The piece is
+/// halved only along the direction in which the control points' distances from the apex
+/// vary most: along the other (round the apex) halving leaves the bound where it is.
+fn apex_ball(net: &[Hb], (du, dv): (usize, usize), r: f64, k: f64, acc: f64) -> Verdict {
+    let apex = -r / k;
+    let apex_slack = 4.0 * EPS * apex.abs();
+    let reach = |idx: usize| {
+        net.get(idx).map_or(f64::INFINITY, |hb| {
+            let (h, _) = hb;
+            let p = Vec3::new(h[0] / h[3], h[1] / h[3], h[2] / h[3]);
+            let d = Vec3::new(p.x, p.y, p.z - apex).length();
+            up(d * (1.0 + 4.0 * EPS) + corner_slack(Some(hb), p) + apex_slack)
+        })
+    };
+    let at = |i: usize, j: usize| reach(i * (dv + 1) + j);
+    let ball = (0..=du)
+        .flat_map(|i| (0..=dv).map(move |j| (i, j)))
+        .fold(0.0_f64, |m, (i, j)| m.max(at(i, j)));
+    // The largest spread of the reaches along each direction, the other held.
+    let spread = |along_u: bool| {
+        let (outer, inner) = if along_u { (dv, du) } else { (du, dv) };
+        (0..=outer)
+            .map(|o| {
+                let (lo, hi) = (0..=inner).fold((f64::INFINITY, 0.0_f64), |(lo, hi), n| {
+                    let d = if along_u { at(n, o) } else { at(o, n) };
+                    (lo.min(d), hi.max(d))
+                });
+                hi - lo
+            })
+            .fold(0.0_f64, f64::max)
+    };
+    let bound = ball.is_finite().then_some(ball);
+    Verdict::Bounded {
+        bound,
+        halve: !bound.is_some_and(|b| b <= acc),
+        split: Split::One(spread(true) >= spread(false)),
+    }
 }
 
 /// A lower bound of the distance of the local point `p` from the whole kind (the cone's

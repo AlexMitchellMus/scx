@@ -45,6 +45,11 @@ scx-tess = { path = "../scx-tess" }
 # The Boolean, run on the Boolean recipes (`t_slice`).
 scx-boolean = { path = "../scx-boolean" }
 
+# The pin's application operations (`solidcore-ops`: `boolean`, `union_all`, `imprint`, `boolean2d`,
+# `extrude_planar_regions`, `revolve`, `blend`, the primitives), the entries the step-7 outcome
+# difftest (`t_slice7`) sets beside scx's. Here only: no library depends on it.
+solidcore-ops = { path = "../../../sc-wt/scx-pin/solidcore/crates/solidcore-ops" }
+
 # The SMLib healer's count over the corpus records (`examples/heal_count.rs`): the pin's
 # conversion and STEP reader, and the readers of the rig corpus's record files.
 solidcore-convert = { path = "../../../sc-wt/scx-pin/solidcore/crates/solidcore-convert" }
