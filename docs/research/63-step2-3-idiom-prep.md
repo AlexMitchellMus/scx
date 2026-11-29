@@ -2868,8 +2868,8 @@ pub enum SurfaceError { .., Exhausted(Exhausted), Stopped, Defect { reason: &'st
   own name), `Stopped` (kind `Cancelled`) and `Defect { reason }` (kind `Defect`,
   `inversion_defect`: a patch's Bernstein form could not be built, a bug).
 - **Placement.** `Closest` lives in scx-surface, not scx-num: it names the kinds' parameters
-  (`AlongU`, a pole). Commit 99b897b carries only the scx-num half of c6b24fa (`Foot`,
-  `Inversion`, unchanged), with `Budget` and `Stop` from c57177f.
+  (`AlongU`, a pole). Commit 35eeccc carries only the scx-num half of 1463b2b (`Foot`,
+  `Inversion`, unchanged), with `Budget` and `Stop` from a359467.
 
 Tests (`tests/invert.rs`, 6; `tests/nurbs_invert.rs`, 8), against truth, not the pin: plane
 feet are projections; cylinder and sphere feet match double-double references; cone and

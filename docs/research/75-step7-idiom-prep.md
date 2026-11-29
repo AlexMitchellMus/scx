@@ -2271,7 +2271,7 @@ Costs, release build on the build server, timed with throwaway timers:
   - The on-surface rail takes 1 segment in 6.7 us.
   - The free cubic rail takes 7 segments in 0.48 ms, about 70 us a segment.
   - The off-surface rail at a tolerance 5e-4 above the exact distance 0.5 takes 1,403 segments in 48 ms, about 34 us a segment. Each segment is one inversion of the rail's middle plus a diagonal of degree `du + dv` and its `max_ratio`. The segment count grows as the tolerance nears the true distance. MK10's caller should pass its loft tolerance, not the distance it expects.
-- **`recognize`:** the suite takes 10 to 12 ms on base 7c1b668 and 10 ms on the branch. No change is measurable on its tests: the halving that replaced the early exit is bounded by `NEAR` and the piece limit.
+- **`recognize`:** the suite takes 10 to 12 ms on base 8fe3f67 and 10 ms on the branch. No change is measurable on its tests: the halving that replaced the early exit is bounded by `NEAR` and the piece limit.
 
 ### 13.20 BR11b as built (11-28)
 
@@ -5120,7 +5120,7 @@ passes `Measure::Support` and its mirrored pairs.
   `NonManifold { at: Face(0) }`. They now merge, with the closed-form volumes.
 
 **Measured** (throwaway `budget.used()` prints in `staged` and `Fold::built`, plus a
-throwaway comparison test; 223913f against this branch). In a throwaway build, every shortcut
+throwaway comparison test; 0655da4 against this branch). In a throwaway build, every shortcut
 sign was also checked against `volume_sign` across the whole `scx-boolean` suite:
 
 - 1,225 shells were signed by a plane and 26 by a mirrored pair, with no mismatch.

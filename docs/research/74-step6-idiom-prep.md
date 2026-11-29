@@ -4090,7 +4090,7 @@ Removed on purpose (each proved a placeholder that ST2 replaces):
 ### 32.6 Measurements
 
 Release build, best of 5, second build machine (load average 8 to 12). Before (main
-22c15d8) and after were run back to back by the same throwaway timer, not committed. Work is
+15f0bc7) and after were run back to back by the same throwaway timer, not committed. Work is
 `Report::work`. Before, the seam, cut and grid cases are not a stitch at all: main refuses them
 with `edges_pending`, so the "before" time there is the time to refuse.
 
@@ -4722,7 +4722,7 @@ are hard to build from analytic sheets (ST4).
 
 ### 36.6 Measurements
 
-Release, server-class machine, median of 7 runs, before (main fb937a8) and after interleaved in
+Release, server-class machine, median of 7 runs, before (main bb1cbaf) and after interleaved in
 two rounds; allocations by a counting allocator outside the repository; *work* is the bench's
 budget used, in its deterministic units (`Report::work`; unchanged, as the algorithm is).
 
