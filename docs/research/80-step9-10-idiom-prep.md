@@ -1287,3 +1287,197 @@ Questions that belong to the owner stay open.
 - It did not re-derive 76's corner census or 61's fallback list. It cites them.
 - It did not count swallows by kind beyond the §0 patterns. Some of the 194 in `FE/` may be
   benign reads of an optional.
+
+## 13. BL1 as built (11-29)
+
+BL1 adds `scx_surface::blend` (the definition and its certified station) and moves the
+interval patch jets from `scx-ssi` into `scx_surface::patch`, so the station can certify
+without depending upward. `scx-ssi` re-exports them and is otherwise unchanged.
+
+### 13.1 What exists
+
+- `Blend { supports: [Support; 2], spine: Curve, size: Size, section: Section }`, built by
+  `Blend::new` (refuses a size that is not positive and finite, `BlendError::SizeNotPositive`).
+  It derives `Debug`, `Clone` and `PartialEq`, it is `Send + Sync`, and it holds geometry only.
+- `Support { surface: Arc<Surface>, side: Side, rail: Curve2 }`. `Side::{Front, Back}` says
+  which side of `S_u x S_v` the ball lies on. The rail is the uv curve that seeds the foot at
+  each spine parameter (the edge's pcurve, or a traced contact curve), as the pin's definition
+  holds its rails.
+- `Size::{Constant(Length), ChordWidth(Length)}` (`#[non_exhaustive]`, room for BL17's laws).
+- `Section::{Chord, Circle, Smooth { order: SmoothOrder, fullness: Fullness }, Conic(Rho)}`
+  (`#[non_exhaustive]`). `SmoothOrder::{G2, G3, G4}`; `Fullness::EqualArea` (the default; the
+  enum is `#[non_exhaustive]` for BL2); `Rho::new` refuses ρ outside (0, 1) with
+  `SectionError::RhoOutOfRange`. The section is data only (R13): BL2 builds it.
+- `Blend::station_in(t, &mut StationCache) -> Result<Station, StationError>`.
+  `Station` holds `t`, the feet's parameters `uv`, the `feet`, the `centre`, the `radius`, the
+  proved box `proved: [Ivl; 4]` in `(u1, v1, u2, v2)`, and `bound`, the certified upper bound on
+  how far the centre and the feet lie from the exact ones (R16).
+- `StationCache<'b>`: four slots (`StationCache::SLOTS`, the pin's memo of four), owned by the
+  caller, keyed by the blend's identity (`ptr::eq` under the borrow `'b`) and `t`'s bits.
+  A different blend empties it.
+- `StationError::{ParamNotFinite { t }, NoFoot { t, support }, Undecided { t, residual }}`.
+  Each error type has `kind()`, `name()`, `Display` and `std::error::Error`.
+- `scx_surface::patch::{Patch, Jet, Jet1}`: `Patch::new(surface, &Extent2d)` as before, and the
+  new `Patch::at(surface, uv)`, which homes the patch at a point. `Jet` is now `Jet<T = Ivl>`
+  with public fields, so the station builds an `f64` jet with the same type.
+
+### 13.2 How the station is solved
+
+The system is the module's: `F(x) = [S1 + r m1 − S2 − r m2, (S1 + r m1 − C(t)) · C'(t)]` in
+`x = (u1, v1, u2, v2)`, with `m_i` the unit normal towards the ball. `ChordWidth(w)` puts
+`r = w / |m1 − m2|` into the system, so there are still four unknowns. It is written once,
+generic over `Trig` (implemented by `f64` and `Ivl`).
+
+1. Seed from the rails at `t`. Newton (`scx_algo::krawczyk::newton`) runs in `f64` on the
+   surfaces' own second-order jets.
+2. Home each support's `Patch` at Newton's foot. Precondition with the inverse of the
+   Jacobian's midpoints, then run `krawczyk_region` with `F` and its Jacobian enclosed over
+   boxes by the patch jets.
+3. A proved box gives the station: the value at Newton's root, and `bound`, the largest
+   distance from it to the enclosures of the two offset points and the two feet over the
+   proved box.
+
+Nothing falls back. A support with no normal at an iterate is `NoFoot`; a root Krawczyk does
+not prove is `Undecided`, carrying the point residual when it could be enclosed.
+
+### 13.3 Decisions, for and against
+
+- **`Definition::Blend` is not a `Procedural` variant yet.** The data type is
+  `scx_surface::blend::Blend`. It joins `Definition` with BL3, which builds the net that
+  `Procedural` evaluates. For: adding the variant now would need an arm that fails in
+  `Procedural::new` and in every evaluator, the failing default R1 forbids. Against: BL1's
+  row names `Definition::Blend`, and BL20 (record) needs the variant. BL20 already waits on
+  BL1 and is better placed after BL3.
+- **Patch jets moved to `scx-surface`.** For: the station needs interval jets of a support, and
+  they are surface geometry. Leaving them in `scx-ssi` would make `scx-surface` depend upward.
+  The move is mechanical; `scx-ssi` re-exports and its `dot`, `lift` and `mid` helpers stay
+  there. Against: the move touches compared code in `scx-ssi`, so `t_ssi` must stay green
+  (it does, §13.5).
+- **The rails are in the definition, and the station is a pure function of `(blend, t)`.** The
+  seed is the rail's point, never a cached neighbour's root. For: a cache hit equals a fresh
+  solve bit for bit, so the cache cannot change a result, and no inversion or budget is needed
+  to seed. Against: a rail far from the true contact costs Newton steps, and a rail on the wrong
+  branch gives the wrong station (certified as a root, but of the other branch). A traced rail
+  (BL6) is close by construction.
+- **The cache is keyed by the blend's identity, not equality.** For: an equality test over two
+  `Surface`s and two curves costs more than a solve's first step. Under the `'b` borrow the
+  blend cannot change while the cache refers to it. Against: two equal clones do not share
+  hits. Neither the trace nor a corner build uses two clones of one blend.
+- **`Undecided` carries `residual: Option<f64>`, not the plan's width.** For: the box width
+  means nothing when no box was proved; the residual at Newton's point says how far it is from
+  a root. Against: a caller wanting the width of a failed box gets nothing. No caller wants it.
+- **The spine is `scx_curve::Curve`.** For: no new type. Its jet and interval jet already
+  exist. Against: none known.
+- **`Fullness` has only `EqualArea`.** `MiddleRadius` comes with BL2, which builds sections.
+  `Rho` is checked now, so a bad conic is refused when the definition is made.
+- **Procedural supports have no `Patch` enclosure yet**, so their stations are `Undecided`,
+  not guessed. That is honest until the procedural kinds get interval jets.
+- **`bound` covers the centre and both feet.** One number, the largest of the four reaches,
+  since the trace and the certificate need all three points.
+
+### 13.4 Tests
+
+All are new; none were removed. `patch::tests::jets_hold_the_surface_partials` moved with
+the patch from `scx-ssi` to `scx-surface`, unchanged except for its imports.
+
+- `constant_round_between_planes_is_at_the_closed_form_centre`: three wedges (90°,
+  cos a = ±3/5) × three radii × four `t`. The centre is within `bound` of `(t, r cot(a/2), r)`,
+  `bound < 1e-9`, and the proved box holds the closed-form feet.
+- `square_edge_box_holds_the_exact_feet`: at the 90° wedge the frames are exact, and the box
+  holds the exact feet with no slack.
+- `chord_width_round_between_planes`: `r = w / (2 cos(a/2))`, and the centre is checked
+  against the closed form.
+- `cache_hit_equals_fresh_solve`: a hit equals a fresh solve bit for bit. A cache used with
+  another blend answers for that one. Past the four slots the oldest is replaced and the
+  answers do not change.
+- `blend_is_plain_shareable_data`: `Send + Sync`. A clone equals the original and still does
+  after a station is solved; a different size is unequal.
+- `round_between_plane_and_cylinder`: centre `(t, 2√(Rr), r)` and the cylinder's foot. The
+  rails are off the feet, so Newton does the work. The closed-form cylinder and its NURBS net
+  give the same stations to 1e-12.
+- `station_is_rigid_and_scale_invariant`: rotation, translation and uniform scaling by 2.5,
+  with the rails moved through the uv map and the spine's reparameterisation. The station
+  moves with the motion.
+- `a_foot_with_no_normal_names_its_support`: a rail held at a sphere's pole gives
+  `NoFoot { support: 1 }`.
+- `refusals_are_typed`: a size that is not positive, ρ outside (0, 1), and `t` not finite are
+  refused by type. Two facing parallel planes 1 mm apart with a radius-2 round have no
+  station, and the answer is `Undecided`.
+
+### 13.5 Measured (throwaway counters in `station.rs`, not committed; release)
+
+Best of one release run of 1,000 calls per row, on wedges with radius or chord width 2 mm.
+"Newton evals" are calls of the `f64` system with its Jacobian. "Interval evals" are enclosures
+of the system over a box: one at Newton's point (the residual and the preconditioner), then
+one each for Krawczyk's value and Jacobian.
+
+| case | solves per call | Newton evals per solve | interval evals per solve | µs per call |
+|---|---|---|---|---|
+| constant, fresh cache each call (3 wedges) | 1 | 2 | 3 | 22.8-24.7 |
+| chord width, fresh cache each call (3 wedges) | 1 | 2 | 3 | 25.3-25.7 |
+| constant, four `t` repeated with one cache | 0.004 | 2 | 3 | 0.09-0.10 |
+
+A cache hit costs about 0.1 µs, against 23 µs for a solve. Planes are linear in uv, so
+Newton takes one step and one check here; curved supports take more steps (§13.6).
+
+Before: there was no station in scx. The pin's station sits behind its four-slot memo; BL1
+keeps four slots, owned by the caller. A per-round count on the fillets corpus needs a caller
+(the trace, BL6), so it moves to BL6, which counts solves per round with and without the
+cache.
+
+### 13.6 Open
+
+- Newton steps on curved supports, and the cost of a solve on the fillets corpus, are counted
+  by BL6, which has the rails a trace gives.
+- BL3 adds `Definition::Blend` to `Procedural` once the net exists.
+- Procedural supports (offset, extrusion, revolution, blend-on-blend) need interval jets to
+  be certified. Until then they are `Undecided`.
+- A rail on the wrong branch is certified on the wrong branch. BL6's trace owns the choice of
+  branch, and its truth row should include a case where the branches are close.
+
+## 14. OF2a as built (11-29)
+
+`Surface::offset(d: Length) -> Result<(Surface, UvMap), OffsetError>` and the same method on `Plane`, `Cylinder`, `Cone`, `Sphere` and `Torus` (`scx-surface/src/offset.rs`; exported `OffsetError`, `Collapse`). It is the closed-form surface offset that 78's LO4 and this note's OF2 and OF1 call (ruling C). Exact by rule: each size is one sum; no fit, no sample, no allocation.
+
+**The map.** The offset by `d` is the surface of the points `p + d n(p)`, `n` the unit normal along `S_u x S_v` (the kind's own, so a reversed kind offsets the other way). The result is a surface of the same kind and the `UvMap` of the crate's edits (`reversed`, `transformed`): the offset's point at `map.apply(uv)` is the source's point at `uv` moved by `d n(uv)`. A pcurve of the source is a pcurve of the offset under it.
+
+| kind | the offset by `d` (`s` = the sense's sign) | uv map |
+|---|---|---|
+| plane | the frame moved `d` along its z, axes kept to the bit | identity |
+| cylinder | radius `r + s d` | `u` (arc length) scaled by `r' / r`, the angle kept; `v` identity |
+| sphere | radius `r + s d` | identity (fractions of a turn) |
+| cone | radius at `v = 0` is `r + s d cos(h)`; frame moved `-d sin(h)` along its z; slope and half-angle `h` the same | identity |
+| torus | minor radius `m + s d`; major and frame the same; the horn torus where `m'` equals the major radius exactly | identity |
+
+The cone's pair is derived from `S(u, v) = O + rho D + v s Z` and `n = c (s D - k Z)` (`c = cos h`, `k = tan h`, on the nappe `rho >= 0` the domain holds): moving by `d n` changes `rho` by `s c d` and the height by `-c k d = -d sin h`, which keeping `v` fixes as a radius change and an origin shift. It is the pin's `base_radius + cos(semi) d` and `-sin(semi) d` along the axis (`cone/p2.rs:946`), with the sense's sign on the radius only: the pin folds the sign into both because its z is already flipped; here the point reads `axes.z = s Z` and the normal reads `Z`, so the shift has none.
+
+**Where it is not a surface** (`OffsetError`, typed, with the exact place):
+- `Collapses { part: Radius, radius, at }` for a cylinder or sphere whose radius would be zero or less; `Tube` for a torus's minor radius; `Apex` for a cone whose radius at `v = 0` would be negative (zero builds). `radius` is the size the offset would have and `at` the signed distance at which it is exactly zero (`-s r`, and `-s r / cos h` for the cone), so a caller with a tolerance (the pin's `approx_tol_3d`) compares `radius` to it. 78's face-level `Collapses { face, radius, by }` is this with the face added.
+- `Spindle { major, minor }` (Unsupported) for a torus whose minor radius would pass the major: no such kind. Equality is the horn torus.
+- `NotFinite` (the distance), `Overflow` (a size or the origin), `Unsupported { surface }` for NURBS and procedural surfaces (PK2 and OF1's).
+
+**Decisions.**
+- **Exact zero, not the pin's tolerance.** The pin returns `None` below `approx_tol_3d`. A radius of `1e-9` is a surface; the caller who wants a tolerance reads `radius`. For: the surface function has no tolerance to pick. Against: every caller repeats the comparison; `at` and `radius` are there to make it one line.
+- **A cone is not truncated at its new apex.** The pin builds a cone truncated at the new apex when one end radius goes below tolerance. Here the cone is infinite, so the surface exists whatever `d`, except that the cone kind cannot place a negative radius at `v = 0` with the same uv (`Apex`). For any offset the part of the domain with `rho + s d cos h <= 0` has no image; `Cone::pole` of the result says where the new nappe starts. For: no extent invented; a face's own extent decides. Against: the face-level caller must check its `v` range against the pole, which the pin did by truncation. OF2 does that once for all kinds.
+- **A cylinder's offset carries a nontrivial `UvMap`.** Its `u` is arc length, so the same point has a different `u` on the offset. The first draft returned the surface alone and called the uv unchanged; `t_offset` found the cylinder wrong at 45 of 250 inputs. All five kinds return the map, so a caller does not special-case the cylinder.
+- **Signed by the surface's own normal** (not by the outward normal): a reversed kind offsets the other way. For: it is `p + d n`, whatever the sense. Against: a caller thinking in "grow the solid" must know the face's sense.
+
+**Tests.**
+- `scx-surface/tests/offset.rs` (8): every kind in both senses (cones of both signs of half-angle) at 865 points: the offset's point at `map.apply(uv)` equals `p + d n` to `1e-13 (1 + |p| + |d|)`, and its normal equals the source's; each size is its closed form to the bit; the offset of an offset is the offset by the sum; zero is the surface itself; a cylinder, sphere and torus collapse at their exact `at` (both senses, `0` and negative radii), a torus is horn at `m' = M` and `Spindle` past it, a cone collapses at `-r / cos h` (1% short builds, 1% past does not); non-finite distances and NURBS are refused with their kind and name.
+- `scx-difftest` `t_offset::offset_point`: against the pin's `create_offset_surface` on 250 specs (frames off every axis, both senses via the mirror, parameters on and off the breaks, `|d| <= 0.15` so nothing collapses or truncates): the same point at the same pin parameter to `1e-12` relative.
+
+**Added work** (release timer, 2,000,000 calls each, throwaway, not committed; a bare `Kind::new` of the same size is the baseline):
+
+| call | offset | bare constructor |
+|---|---|---|
+| plane | 23 ns | 1.5 ns |
+| cylinder | 12 ns | 5 ns |
+| sphere | 12 ns | 5 ns |
+| torus | 19 ns | 7 ns |
+| cone | 95 ns | 38 ns |
+
+Each is O(1): a sum or two, the constructor's checks, and for the cone one `fmath::sin_cos` (27 ns; it is the correctly rounded one, std is 9 ns) and, for the plane and cone, `Frame::from_axes`'s unit and square checks to keep the axes bit for bit. All five kinds are `Copy` (checked at compile time in the timer), so a call allocates nothing. There was no offset function before; the pin builds a copy and moves every NURB control point (a cone: one row per sweep control point).
+
+Open questions:
+1. `Cone::offset` could take the new-apex truncation as an option (`Reach`) so OF2 need not check the pole; left to OF2.
+2. The pin's offset of a surface of revolution is not here (a procedural kind, `OffsetError::Unsupported`); OF1 and PK2 decide whether a generator arc of a circle offsets in closed form (the pin's `revolution_offset_collapses`).

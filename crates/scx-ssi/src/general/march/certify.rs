@@ -365,7 +365,7 @@ impl March<'_, '_> {
 
     /// The test of the span from `a` to `b` (module docs).
     fn span(
-        &self,
+        &mut self,
         a: &Vert,
         b: &Vert,
         depth: u32,
@@ -546,12 +546,44 @@ impl March<'_, '_> {
         Ok(Some(Self::vert(&st, &fr, sign)))
     }
 
+    /// A vertex's terms of the span residual on surface `k` (the surface's point and tangent
+    /// defect there): a function of the vertex alone, kept because a vertex ends the spans
+    /// either side of it at every depth they are split to.
+    fn end_terms(&mut self, k: usize, n: &NurbsSurface<3>, v: &Vert) -> Option<(f64, f64)> {
+        let uv = *v.uv.get(k)?;
+        let vel = *v.vel.get(k)?;
+        let key = [
+            k as u64,
+            uv.x.to_bits(),
+            uv.y.to_bits(),
+            vel.x.to_bits(),
+            vel.y.to_bits(),
+            v.p.x.to_bits(),
+            v.p.y.to_bits(),
+            v.p.z.to_bits(),
+            v.t.x.to_bits(),
+            v.t.y.to_bits(),
+            v.t.z.to_bits(),
+            0,
+        ];
+        if let Some(&hit) = self.ends.get(&key) {
+            return Some(hit);
+        }
+        let j = jets::<1>(n, [iv(uv.x), iv(uv.y)], 0)?;
+        let s = part(&j, 0, 0)?;
+        let e = s - iv3(v.p - Point3::new(0.0, 0.0, 0.0));
+        let d = part(&j, 1, 0)? * iv(vel.x) + part(&j, 0, 1)? * iv(vel.y) - iv3(v.t);
+        let out = (mag3(e), mag3(d));
+        self.ends.insert(key, out);
+        Some(out)
+    }
+
     /// The residual `|S_k(p(t)) - c(t)|` of the span on surface `k`, bounded (module
     /// docs): the Hermite interpolant of its ends' values and derivatives plus the
     /// interpolation error, of order four where the surface is three times differentiable
     /// over the span's box, else of order two.
     fn residual(
-        &self,
+        &mut self,
         k: usize,
         a: &Vert,
         b: &Vert,
@@ -559,38 +591,9 @@ impl March<'_, '_> {
         c: &Hermite,
         delta: f64,
     ) -> Option<f64> {
-        let n = self.side(k).n.as_deref()?;
-        let end = |v: &Vert| -> Option<(f64, f64)> {
-            let uv = *v.uv.get(k)?;
-            let vel = *v.vel.get(k)?;
-            // A function of the vertex alone, asked again at every depth its spans split to.
-            let key = [
-                k as u64,
-                uv.x.to_bits(),
-                uv.y.to_bits(),
-                vel.x.to_bits(),
-                vel.y.to_bits(),
-                v.p.x.to_bits(),
-                v.p.y.to_bits(),
-                v.p.z.to_bits(),
-                v.t.x.to_bits(),
-                v.t.y.to_bits(),
-                v.t.z.to_bits(),
-                0,
-            ];
-            if let Some(&hit) = self.ends.borrow().get(&key) {
-                return Some(hit);
-            }
-            let j = jets::<1>(n, [iv(uv.x), iv(uv.y)], 0)?;
-            let s = part(&j, 0, 0)?;
-            let e = s - iv3(v.p - Point3::new(0.0, 0.0, 0.0));
-            let d = part(&j, 1, 0)? * iv(vel.x) + part(&j, 0, 1)? * iv(vel.y) - iv3(v.t);
-            let out = (mag3(e), mag3(d));
-            self.ends.borrow_mut().insert(key, out);
-            Some(out)
-        };
-        let (e0, d0) = end(a)?;
-        let (e1, d1) = end(b)?;
+        let n = self.side(k).n.clone()?;
+        let (e0, d0) = self.end_terms(k, &n, a)?;
+        let (e1, d1) = self.end_terms(k, &n, b)?;
         let ends = up(e0.max(e1) + up(4.0 / 27.0 * delta * (d0 + d1)));
         let bx = box2(pc);
         let dl = iv(delta);
@@ -603,7 +606,7 @@ impl March<'_, '_> {
         let d3v = three * (iv(6.0) / (dl * dl * dl));
         let (pa, pb) = (d1v.x, d1v.y);
         let (pcx, pcy) = (d2v.x, d2v.y);
-        if let Some(j) = jets::<4>(n, bx, 3) {
+        if let Some(j) = jets::<4>(&n, bx, 3) {
             let s = |i, m| part(&j, i, m);
             let (g, h) = (d3v.x, d3v.y);
             let sq = |x: Ivl| x * x;
@@ -626,7 +629,7 @@ impl March<'_, '_> {
             let d2 = delta * delta;
             return Some(up(ends + up(d2 * d2 / 384.0 * m4)));
         }
-        let j = jets::<2>(n, bx, 2)?;
+        let j = jets::<2>(&n, bx, 2)?;
         let s = |i, m| part(&j, i, m);
         let sq = |x: Ivl| x * x;
         let cb = c.b.map(|q| iv3(q - Point3::new(0.0, 0.0, 0.0)));
