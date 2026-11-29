@@ -1,0 +1,968 @@
+// Written for solidcorex. Apache-2.0.
+//! Hole patches (research 75 §6.5, RP6): each loop of a body's open edges filled by a face
+//! joined in place, over [`scx_make`]'s patches.
+//!
+//! **The holes.** A hole is a loop of open edges (one fin each, [`scx_stitch::open_edges`]),
+//! run against the senses the faces round it use them in, so the patch uses each edge the
+//! other way, as a closed body does. Open edges that meet three or more at a vertex, or
+//! that do not run on, are [`PatchCause::NotALoop`]: which loop is meant is not guessed.
+//! Holes are items in the order of their lowest edge.
+//!
+//! **A plane fill.** A loop certified within the zone of one plane is filled by a plane face
+//! ([`Fill::Plane`]): the plane of a circle or ellipse in the loop when there is one,
+//! otherwise the loop's Newell plane through its middle; each edge is bounded from it in
+//! closed form (a line by its ends, a conic by its centre and axes, a NURBS curve by its
+//! control points), every rounding counted. The face uses the loop's own edges, each use's
+//! pcurve exact where the writer has one and otherwise the projection with its certified
+//! gap ([`scx_brep::Draft::write_pcurves_projecting`]). That is exact and G0, and nothing
+//! else changes; the neighbours need not be planes (a cylinder's cap is a plane face on its
+//! circle).
+//!
+//! **MK11's patch.** Any other loop is filled by MK11's: four sides by [`scx_make::coons`]
+//! ([`Fill::Coons`]), three or five to 64 by [`scx_make::n_sided`] ([`Fill::NSided`]); its
+//! refusals (one or two sides, an ellipse) are [`PatchCause::Patch`]. Neighbours are not
+//! extended, as in the pin. The patch is joined in place, not stitched: its corners are the
+//! hole's vertices (each within the zone, the constructor's corner moves included); each
+//! hole edge takes the patch's side curve, its iso-curve to one rounding, so the patch's
+//! pcurves stay exact; an n-sided patch's halves replace the edge, its middle a new vertex;
+//! and each neighbour's pcurves are written again on the new curves. A neighbour the writer
+//! cannot put a NURBS curve on (a NURBS face, until BR9) is [`PatchCause::Pcurve`]. A patch
+//! that runs the hole the wrong way is turned over first ([`scx_brep::Draft::reverse_sheet`]).
+//!
+//! **Closed.** A body every hole of which closes is oriented as a solid by the stitch
+//! ([`scx_stitch::stitch`] of the one sheet, which joins nothing). The hole edges, faces
+//! and vertices keep their ids; an n-sided patch's halves replace their edge; the patch's
+//! entities are new.
+//!
+//! **G1.** MK11 makes the patch G0 to its curves; the tangent planes across each edge
+//! between a patch and its neighbour are then measured and, where they are near, proved:
+//! [`Join::tangency`] is [`Tangency::Within`] with a bound when the enclosures prove it
+//! within [`G1_ANGLE`](scx_make::G1_ANGLE), otherwise [`Tangency::Unproven`] with the
+//! largest angle sampled (R10). The patch is kept either way, as 01's hole fill does. A
+//! plane fill records no joins.
+
+mod tangency;
+
+use std::collections::{BTreeMap, BTreeSet, btree_map};
+
+use scx_brep::op::{Cx, Done, Report, Skipped};
+use scx_brep::{
+    Brep, Changes, Document, Draft, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, LoopRecord,
+    UseGeom, VertexId,
+};
+use scx_curve::Curve;
+use scx_make::{InnerJoin, PatchError, PatchSide, Tangency, coons, n_sided};
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_stitch::{StitchError, Want, open_edges, stitch};
+use scx_surface::{Plane, Surface};
+
+use crate::error::{PatchCause, RepairCause, RepairDefect, RepairError};
+use crate::heal::OnItemFailure;
+
+/// A patched body and what each hole became.
+#[derive(Debug, Clone)]
+pub struct Patched {
+    /// The body, its changes and its report: the orienting stitch's warnings and raises,
+    /// and the holes not patched in `report.skipped` under [`OnItemFailure::Skip`].
+    pub done: Done<PatchCause>,
+    /// Each hole patched, in item order.
+    pub holes: Vec<Hole>,
+}
+
+/// One hole, patched.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hole {
+    /// Its item index.
+    pub item: usize,
+    /// Its edges, the input body's, in loop order from the lowest.
+    pub edges: Vec<EdgeId>,
+    /// What filled it.
+    pub fill: Fill,
+    /// The result's faces of the patch.
+    pub faces: Vec<FaceId>,
+    /// The result's edges between the patch and its neighbours, in id order, with their
+    /// tangency; empty for [`Fill::Plane`].
+    pub joins: Vec<Join>,
+    /// The result's edges inside an n-sided patch, in the constructor's order, with the
+    /// tangency it proved.
+    pub inner: Vec<Join>,
+}
+
+/// What filled a hole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Fill {
+    /// A plane face: the loop is certified on one plane.
+    Plane,
+    /// A Coons patch of four sides.
+    Coons,
+    /// An n-sided patch of three or five to 64.
+    NSided,
+}
+
+/// An edge between two faces and their tangent planes across it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Join {
+    /// The result's edge.
+    pub edge: EdgeId,
+    /// The faces: the patch's first.
+    pub faces: [FaceId; 2],
+    /// The tangent planes across it.
+    pub tangency: Tangency,
+}
+
+/// `body`'s holes patched (see the [module](self)).
+///
+/// Items are the holes, in order of their lowest edge; `on_failure` says what a failing one
+/// does (01 §5.2). Under [`OnItemFailure::Skip`] the others are patched, each failure in
+/// `report.skipped` (round 1). A body with no open edge is returned as it is.
+///
+/// # Errors
+///
+/// - [`RepairCause::OtherDocument`] for a body finished under another resolution;
+///   [`RepairCause::Stitch`] for what the orienting stitch refuses;
+/// - by `on_failure`: [`RepairError::Cause`] with the lowest item's [`PatchCause`], or
+///   [`RepairError::Items`] with every one;
+/// - [`RepairError::Exhausted`] when the budget runs out, [`RepairError::Cancelled`] when
+///   `cx.stop` is set; [`RepairError::Defect`] for the stitch's, the patch constructor's or
+///   the draft's own failure.
+pub fn patch_holes(
+    body: &Brep,
+    on_failure: OnItemFailure,
+    cx: &mut Cx<'_>,
+) -> Result<Patched, RepairError> {
+    if body.resolution() != cx.doc.resolution() {
+        return Err(RepairError::Cause(RepairCause::OtherDocument));
+    }
+    let open = open_edges(body);
+    if open.is_empty() {
+        return Ok(Patched {
+            done: Done::new(body.clone(), Changes::default(), Report::empty(0)),
+            holes: Vec::new(),
+        });
+    }
+    let loops = loops(body, &open)?;
+    let stop_at_first = matches!(on_failure, OnItemFailure::Stop);
+    let mut budget = cx.budget();
+    let mut failed: Vec<Skipped<PatchCause>> = Vec::new();
+    let mut placed: Vec<(usize, Vec<EdgeId>, Placed)> = Vec::new();
+    let mut dr = body.edit();
+    for (item, lp) in loops.iter().enumerate() {
+        let at = budget.used();
+        // Each hole is tried on its own copy, kept only when the whole of it is placed.
+        let mut trial = dr.clone();
+        let made = match lp {
+            Ok(runs) => place(body, &mut trial, runs, *cx.doc, &mut budget, cx.stop),
+            Err(cause) => Err(Fail::Item(cause.clone())),
+        };
+        match made {
+            Ok(p) => {
+                dr = trial;
+                let edges = lp
+                    .as_ref()
+                    .map_or_else(|_| Vec::new(), |r| r.iter().map(|r| r.edge).collect());
+                placed.push((item, edges, p));
+            }
+            Err(Fail::Item(cause)) => {
+                failed.push(Skipped {
+                    item,
+                    round: 1,
+                    cause,
+                });
+                if stop_at_first {
+                    break;
+                }
+            }
+            Err(Fail::Error(e)) => return Err(at_item(e, item, at)),
+        }
+    }
+    let skipped = match on_failure {
+        OnItemFailure::Stop | OnItemFailure::Collect if !failed.is_empty() => {
+            return Err(if stop_at_first {
+                cause_of(failed)
+            } else {
+                RepairError::Items(
+                    failed
+                        .into_iter()
+                        .map(|s| Skipped {
+                            item: s.item,
+                            round: s.round,
+                            cause: RepairCause::Patch(s.cause),
+                        })
+                        .collect(),
+                )
+            });
+        }
+        _ => failed,
+    };
+    let Some(last) = placed.last().map(|p| p.0) else {
+        // Every hole skipped: the body as it is.
+        return Ok(Patched {
+            done: Done::new(
+                body.clone(),
+                Changes::default(),
+                Report::new(Vec::new(), skipped, Vec::new(), budget.used()),
+            ),
+            holes: Vec::new(),
+        });
+    };
+    let (joined, changes) = dr
+        .finish(cx.doc)
+        .map_err(|u| RepairError::Defect(RepairDefect::Finish(Box::new(u.cause))))?;
+    let (result, changes, warnings, raised, work) = if open_edges(&joined).is_empty() {
+        // Closed: the one sheet oriented as a solid, its ids kept.
+        let used = budget.used();
+        let st = stitch(&[&joined], Want::Closed, cx)
+            .map_err(|e| at_item(stitch_error(e), last, used))?;
+        let changes = changes.then(st.done.changes, &st.done.body, |o| o);
+        let report = st.done.report;
+        (
+            st.done.body,
+            changes,
+            report.warnings,
+            report.raised,
+            report.work,
+        )
+    } else {
+        (joined, changes, Vec::new(), Vec::new(), 0)
+    };
+    let mut holes = Vec::with_capacity(placed.len());
+    for (item, edges, p) in placed {
+        let at = budget.used();
+        let joins = if p.fill == Fill::Plane {
+            Vec::new()
+        } else {
+            neighbour_joins(&result, &p.faces, &mut budget, cx.stop)
+                .map_err(|e| at_item(e, item, at))?
+        };
+        holes.push(Hole {
+            item,
+            edges,
+            fill: p.fill,
+            faces: p.faces,
+            joins,
+            inner: p.inner,
+        });
+    }
+    Ok(Patched {
+        done: Done::new(
+            result,
+            changes,
+            Report::new(
+                warnings,
+                skipped,
+                raised,
+                work.saturating_add(budget.used()),
+            ),
+        ),
+        holes,
+    })
+}
+
+/// The lowest failure as the call's error.
+fn cause_of(failed: Vec<Skipped<PatchCause>>) -> RepairError {
+    failed
+        .into_iter()
+        .min_by_key(|s| (s.item, s.round))
+        .map_or(RepairError::Defect(RepairDefect::Draft), |s| {
+            RepairError::Cause(RepairCause::Patch(s.cause))
+        })
+}
+
+/// An exhaustion placed at `item`, after `work` units on the items below it.
+fn at_item(e: RepairError, item: usize, work: u64) -> RepairError {
+    match e {
+        RepairError::Exhausted { .. } => RepairError::Exhausted { item, work },
+        e => e,
+    }
+}
+
+/// The stitch's error as the repair's, as the sew maps it.
+fn stitch_error(e: StitchError) -> RepairError {
+    match e {
+        StitchError::Exhausted { .. } => RepairError::Exhausted { item: 0, work: 0 },
+        StitchError::Cancelled => RepairError::Cancelled,
+        StitchError::Defect(_) => RepairError::Defect(RepairDefect::Stitch(Box::new(e))),
+        e => RepairError::Cause(RepairCause::Stitch(e)),
+    }
+}
+
+/// A hole placed in the draft.
+struct Placed {
+    fill: Fill,
+    /// The patch's faces, the draft's ids (kept by the finish and the stitch).
+    faces: Vec<FaceId>,
+    /// An n-sided patch's inner joins, the draft's ids.
+    inner: Vec<Join>,
+}
+
+/// Why one hole was not placed.
+enum Fail {
+    /// The item's own failure.
+    Item(PatchCause),
+    /// The call's: the budget, the stop, a defect.
+    Error(RepairError),
+}
+
+/// The draft's own refusal: a bug, not the hole's.
+const fn defect() -> Fail {
+    Fail::Error(RepairError::Defect(RepairDefect::Draft))
+}
+
+/// One edge of a hole as the patch runs it.
+#[derive(Debug, Clone, Copy)]
+struct Run {
+    edge: EdgeId,
+    /// The patch's sense: against the face round the hole.
+    sense: Sense,
+    start: VertexId,
+    end: VertexId,
+}
+
+/// The holes: each connected set of open edges, a loop in the patch's senses from its
+/// lowest edge, or why it is not one; in order of the lowest edge.
+fn loops(body: &Brep, open: &[EdgeId]) -> Result<Vec<Result<Vec<Run>, PatchCause>>, RepairError> {
+    let mut runs: Vec<Run> = Vec::with_capacity(open.len());
+    for &id in open {
+        let e = body
+            .edge(id)
+            .ok_or(RepairError::Defect(RepairDefect::Draft))?;
+        let fin = e
+            .fins()
+            .next()
+            .ok_or(RepairError::Defect(RepairDefect::Draft))?;
+        let sense = fin.sense.reversed();
+        let [a, b] = e.ends();
+        let (start, end) = match sense {
+            Sense::Forward => (a, b),
+            Sense::Reversed => (b, a),
+        };
+        runs.push(Run {
+            edge: id,
+            sense,
+            start,
+            end,
+        });
+    }
+    let mut at: BTreeMap<VertexId, Vec<usize>> = BTreeMap::new();
+    for (i, r) in runs.iter().enumerate() {
+        at.entry(r.start).or_default().push(i);
+        if r.end != r.start {
+            at.entry(r.end).or_default().push(i);
+        }
+    }
+    let mut seen = vec![false; runs.len()];
+    let mut out = Vec::new();
+    // `open` is in id order, so each set is met at its lowest edge.
+    for first in 0..runs.len() {
+        if seen.get(first).copied().unwrap_or(true) {
+            continue;
+        }
+        let mut set = Vec::new();
+        let mut stack = vec![first];
+        if let Some(s) = seen.get_mut(first) {
+            *s = true;
+        }
+        while let Some(i) = stack.pop() {
+            set.push(i);
+            let Some(r) = runs.get(i) else { continue };
+            for v in [r.start, r.end] {
+                for &j in at.get(&v).map_or(&[][..], Vec::as_slice) {
+                    if let Some(s) = seen.get_mut(j)
+                        && !*s
+                    {
+                        *s = true;
+                        stack.push(j);
+                    }
+                }
+            }
+        }
+        set.sort_unstable();
+        out.push(chain(&runs, &set));
+    }
+    Ok(out)
+}
+
+/// One connected set of runs as a loop from its lowest: every vertex must have one run
+/// leaving and one arriving.
+fn chain(runs: &[Run], set: &[usize]) -> Result<Vec<Run>, PatchCause> {
+    let mut leaving: BTreeMap<VertexId, Vec<usize>> = BTreeMap::new();
+    let mut arriving: BTreeMap<VertexId, usize> = BTreeMap::new();
+    for &i in set {
+        let Some(r) = runs.get(i) else { continue };
+        leaving.entry(r.start).or_default().push(i);
+        *arriving.entry(r.end).or_default() += 1;
+        arriving.entry(r.start).or_default();
+        leaving.entry(r.end).or_default();
+    }
+    let edges = || {
+        set.iter()
+            .filter_map(|&i| runs.get(i).map(|r| r.edge))
+            .collect()
+    };
+    let bad = leaving
+        .iter()
+        .find(|(v, l)| l.len() != 1 || arriving.get(v).copied() != Some(1))
+        .map(|(v, _)| *v);
+    if let Some(vertex) = bad {
+        return Err(PatchCause::NotALoop {
+            edges: edges(),
+            vertex,
+        });
+    }
+    let mut out = Vec::with_capacity(set.len());
+    let mut i = set.first().copied().unwrap_or(0);
+    for _ in 0..set.len() {
+        let Some(&r) = runs.get(i) else { break };
+        out.push(r);
+        match leaving.get(&r.end).and_then(|l| l.first()) {
+            Some(&next) if next != set.first().copied().unwrap_or(0) => i = next,
+            _ => break,
+        }
+    }
+    if out.len() != set.len() {
+        // Every vertex has one run each way, so the set is one loop: a miss is a bug.
+        return Err(PatchCause::NotALoop {
+            edges: edges(),
+            vertex: out.last().map_or(VertexId::from_raw(0), |r| r.end),
+        });
+    }
+    Ok(out)
+}
+
+/// A pcurve writer's failure on `edges`' hole: the stop's, or the hole's.
+fn pcurve_fail(stop: &Stop, edges: &[EdgeId], cause: scx_brep::PcurveWriteError) -> Fail {
+    if stop.is_set() {
+        Fail::Error(RepairError::Cancelled)
+    } else {
+        Fail::Item(PatchCause::Pcurve {
+            edges: edges.to_vec(),
+            cause,
+        })
+    }
+}
+
+/// One hole filled in `t`: a plane face when the loop is certified on a plane, otherwise
+/// MK11's patch joined in place. On failure `t` is left part-edited, for the caller to drop.
+fn place(
+    body: &Brep,
+    t: &mut Draft,
+    runs: &[Run],
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Placed, Fail> {
+    let edges: Vec<EdgeId> = runs.iter().map(|r| r.edge).collect();
+    let mut sides = Vec::with_capacity(runs.len());
+    for r in runs {
+        let EdgeShape::Curve { curve, interval } = body.edge(r.edge).ok_or_else(defect)?.shape()
+        else {
+            return Err(defect());
+        };
+        sides.push((curve, *interval, r.sense));
+    }
+    stop.check()
+        .map_err(|_| Fail::Error(RepairError::Cancelled))?;
+    budget
+        .charge(1)
+        .map_err(|_| Fail::Error(RepairError::Exhausted { item: 0, work: 0 }))?;
+    // The patch's faces take the sides of the face round the hole.
+    let first = runs.first().ok_or_else(defect)?;
+    let round = body
+        .edge(first.edge)
+        .and_then(|e| e.fins().next())
+        .ok_or_else(defect)?
+        .face;
+    let face_sides = body.face(round).ok_or_else(defect)?.record().sides;
+    let zone = doc.resolution().zone();
+    if let Some(frame) = plane_of(&sides, zone.mm()) {
+        let uses = runs
+            .iter()
+            // A placeholder the writer replaces.
+            .map(|r| EdgeUse::new(r.edge, r.sense, UseGeom::Point(Point2::new(0.0, 0.0))))
+            .collect();
+        let face = t
+            .add_face(FaceRecord::new(
+                Surface::Plane(Plane::new(frame)),
+                face_sides,
+                vec![LoopRecord::new(uses)],
+            ))
+            .map_err(|_| defect())?;
+        t.write_pcurves_projecting(face, &doc, zone, budget, stop)
+            .map_err(|cause| pcurve_fail(stop, &edges, cause))?;
+        return Ok(Placed {
+            fill: Fill::Plane,
+            faces: vec![face],
+            inner: Vec::new(),
+        });
+    }
+    let patch: Vec<PatchSide> = sides
+        .iter()
+        .map(|(c, i, _)| PatchSide::new((*c).clone(), *i))
+        .collect();
+    let made = if let Ok(four) = <&[PatchSide; 4]>::try_from(patch.as_slice()) {
+        coons(four, &doc, budget, stop).map(|m| (m.body, Fill::Coons, Vec::new()))
+    } else {
+        n_sided(&patch, &doc, budget, stop).map(|m| (m.body, Fill::NSided, m.faces.joins))
+    };
+    let (sheet, fill, inner) = match made {
+        Ok(m) => m,
+        Err(PatchError::Exhausted(_)) => {
+            return Err(Fail::Error(RepairError::Exhausted { item: 0, work: 0 }));
+        }
+        Err(PatchError::Stopped) => return Err(Fail::Error(RepairError::Cancelled)),
+        Err(e @ (PatchError::Surface(_) | PatchError::Defect { .. })) => {
+            return Err(Fail::Error(RepairError::Defect(RepairDefect::Patch(
+                Box::new(e),
+            ))));
+        }
+        Err(cause) => return Err(Fail::Item(PatchCause::Patch { edges, cause })),
+    };
+    let faces = join_in(
+        body,
+        t,
+        &Sheet {
+            runs,
+            brep: sheet,
+            inner: &inner,
+            face_sides,
+        },
+        doc,
+        budget,
+        stop,
+    )?;
+    Ok(Placed {
+        fill,
+        faces: faces.0,
+        inner: faces.1,
+    })
+}
+
+/// MK11's patch of one hole, before it is joined.
+struct Sheet<'a> {
+    runs: &'a [Run],
+    brep: Brep,
+    /// An n-sided patch's inner joins; empty for a Coons patch.
+    inner: &'a [InnerJoin],
+    face_sides: [scx_brep::ShellId; 2],
+}
+
+/// Each border edge of the patch sheet with the hole's run it lies on.
+struct Border {
+    /// The sheet's edge.
+    edge: EdgeId,
+    /// The run's index.
+    run: usize,
+    /// Whether the sheet's face runs it the hole's way.
+    with: bool,
+}
+
+/// The sheet's vertices at the hole's corners (each within `zone` of exactly one), its
+/// border edges with their runs, and its middles by side.
+fn borders(
+    body: &Brep,
+    s: &Sheet<'_>,
+    m: &Brep,
+    zone: f64,
+) -> Result<(BTreeMap<VertexId, VertexId>, Vec<Border>), Fail> {
+    let mut corner: BTreeMap<VertexId, VertexId> = BTreeMap::new();
+    for v in m.vertices() {
+        let mut near = s.runs.iter().filter(|r| {
+            body.vertex(r.start)
+                .is_some_and(|b| (b.point() - v.point()).length() <= zone)
+        });
+        if let Some(r) = near.next() {
+            if near.next().is_some() {
+                return Err(defect());
+            }
+            corner.insert(v.id(), r.start);
+        }
+    }
+    // An n-sided patch's middle of side `i`: its inner edge `i`'s end that is not the centre.
+    let mut middle: BTreeMap<VertexId, usize> = BTreeMap::new();
+    for (i, j) in s.inner.iter().enumerate() {
+        let ends = m.edge(j.edge).ok_or_else(defect)?.ends();
+        let centre = s
+            .inner
+            .iter()
+            .find(|k| k.edge != j.edge)
+            .and_then(|k| m.edge(k.edge))
+            .map(scx_brep::Edge::ends)
+            .and_then(|k| ends.iter().copied().find(|v| k.contains(v)))
+            .ok_or_else(defect)?;
+        let mid = ends
+            .iter()
+            .copied()
+            .find(|v| *v != centre)
+            .ok_or_else(defect)?;
+        middle.insert(mid, i);
+    }
+    let mut out = Vec::new();
+    for e in m.edges() {
+        let mut fins = e.fins();
+        let (Some(fin), None) = (fins.next(), fins.next()) else {
+            continue;
+        };
+        let [p, q] = e.ends();
+        let run = match (
+            corner.get(&p),
+            corner.get(&q),
+            middle.get(&p),
+            middle.get(&q),
+        ) {
+            (Some(a), Some(b), None, None) => s
+                .runs
+                .iter()
+                .position(|r| (r.start, r.end) == (*a, *b) || (r.start, r.end) == (*b, *a)),
+            (Some(c), None, None, Some(&i)) | (None, Some(c), Some(&i), None) => s
+                .runs
+                .get(i)
+                .filter(|r| r.start == *c || r.end == *c)
+                .map(|_| i),
+            _ => None,
+        }
+        .ok_or_else(defect)?;
+        let r = s.runs.get(run).ok_or_else(defect)?;
+        let (from, to) = match fin.sense {
+            Sense::Forward => (p, q),
+            Sense::Reversed => (q, p),
+        };
+        let with = corner.get(&from) == Some(&r.start) || corner.get(&to) == Some(&r.end);
+        out.push(Border {
+            edge: e.id(),
+            run,
+            with,
+        });
+    }
+    let per_run = if s.inner.is_empty() { 1 } else { 2 };
+    if out.len() != s.runs.len() * per_run {
+        return Err(defect());
+    }
+    Ok((corner, out))
+}
+
+/// MK11's sheet joined into `t` at the hole (module docs): its faces and inner joins in the
+/// draft's ids.
+fn join_in(
+    body: &Brep,
+    t: &mut Draft,
+    s: &Sheet<'_>,
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<FaceId>, Vec<Join>), Fail> {
+    let zone = doc.resolution().zone().mm();
+    let edges: Vec<EdgeId> = s.runs.iter().map(|r| r.edge).collect();
+    let (corner, mut border) = borders(body, s, &s.brep, zone)?;
+    // A sheet that runs the hole the wrong way is turned over; its ids are kept.
+    let turned;
+    let m = if border.first().is_some_and(|b| !b.with) {
+        let mut d = s.brep.edit();
+        d.reverse_sheet(&doc).map_err(|_| defect())?;
+        turned = d.finish(&doc).map_err(|_| defect())?.0;
+        border = borders(body, s, &turned, zone)?.1;
+        &turned
+    } else {
+        &s.brep
+    };
+    if border.iter().any(|b| !b.with) {
+        return Err(defect());
+    }
+    // The sheet's vertices: the corners the hole's, the others new.
+    let mut vs = corner;
+    for v in m.vertices() {
+        if let btree_map::Entry::Vacant(slot) = vs.entry(v.id()) {
+            slot.insert(t.add_vertex(v.record().clone()).map_err(|_| defect())?);
+        }
+    }
+    let map_ends = |ends: [VertexId; 2]| -> Result<[VertexId; 2], Fail> {
+        Ok([
+            *vs.get(&ends[0]).ok_or_else(defect)?,
+            *vs.get(&ends[1]).ok_or_else(defect)?,
+        ])
+    };
+    let mut es: BTreeMap<EdgeId, EdgeId> = BTreeMap::new();
+    let mut touched: BTreeSet<FaceId> = BTreeSet::new();
+    for (i, r) in s.runs.iter().enumerate() {
+        let round = body
+            .edge(r.edge)
+            .and_then(|e| e.fins().next())
+            .ok_or_else(defect)?
+            .face;
+        touched.insert(round);
+        let mine: Vec<&Border> = border.iter().filter(|b| b.run == i).collect();
+        let old = body.edge(r.edge).ok_or_else(defect)?.ends();
+        let placeholder = UseGeom::Point(Point2::new(0.0, 0.0));
+        if let [one] = mine.as_slice() {
+            // The hole's edge takes the side's curve and direction.
+            let g = m.edge(one.edge).ok_or_else(defect)?.geometry();
+            let ends = map_ends(g.ends)?;
+            let flip = ends != old;
+            let h = t.edge_mut(r.edge).ok_or_else(defect)?;
+            h.shape = g.shape.clone();
+            h.ends = ends;
+            h.accuracy.clone_from(&g.accuracy);
+            t.edit_face(round, |f| {
+                for u in f.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                    if u.edge == r.edge {
+                        if flip {
+                            u.sense = u.sense.reversed();
+                        }
+                        u.geom = placeholder.clone();
+                    }
+                }
+            })
+            .ok_or_else(defect)?;
+            es.insert(one.edge, r.edge);
+        } else if let [a, b] = mine.as_slice() {
+            // The halves replace the hole's edge, round the face the other way: from the
+            // run's end to the middle, then to its start.
+            let mut halves = Vec::with_capacity(2);
+            for b in [a, b] {
+                let g = m.edge(b.edge).ok_or_else(defect)?.geometry();
+                let mut g = g.clone();
+                g.ends = map_ends(g.ends)?;
+                let ends = g.ends;
+                let x = t.add_edge(g).map_err(|_| defect())?;
+                es.insert(b.edge, x);
+                halves.push((x, ends));
+            }
+            halves.sort_by_key(|(_, ends)| !ends.contains(&r.end));
+            let uses: Vec<EdgeUse> = halves
+                .iter()
+                .enumerate()
+                .map(|(k, (x, ends))| {
+                    // The first leaves the run's end, the second arrives at its start.
+                    let forward = if k == 0 {
+                        ends[0] == r.end
+                    } else {
+                        ends[1] == r.start
+                    };
+                    let sense = if forward {
+                        Sense::Forward
+                    } else {
+                        Sense::Reversed
+                    };
+                    EdgeUse::new(*x, sense, placeholder.clone())
+                })
+                .collect();
+            let found = t
+                .edit_face(round, |f| {
+                    for l in &mut f.loops {
+                        if let Some(at) = l.uses.iter().position(|u| u.edge == r.edge) {
+                            l.uses.splice(at..=at, uses.iter().cloned());
+                            return true;
+                        }
+                    }
+                    false
+                })
+                .ok_or_else(defect)?;
+            if !found {
+                return Err(defect());
+            }
+            t.remove_edge(r.edge).ok_or_else(defect)?;
+        } else {
+            return Err(defect());
+        }
+    }
+    // The inner edges, new.
+    for e in m.edges() {
+        if let btree_map::Entry::Vacant(slot) = es.entry(e.id()) {
+            let mut g = e.geometry().clone();
+            g.ends = map_ends(g.ends)?;
+            slot.insert(t.add_edge(g).map_err(|_| defect())?);
+        }
+    }
+    // The neighbours' pcurves on the new curves.
+    for f in touched {
+        t.write_pcurves_projecting(f, &doc, doc.resolution().zone(), budget, stop)
+            .map_err(|cause| pcurve_fail(stop, &edges, cause))?;
+    }
+    // The patch's faces, their pcurves exact.
+    let mut fs: BTreeMap<FaceId, FaceId> = BTreeMap::new();
+    let mut faces = Vec::new();
+    for f in m.faces() {
+        let rec = f.record();
+        let mut loops = Vec::with_capacity(rec.loops.len());
+        for l in &rec.loops {
+            let mut l = l.clone();
+            for u in &mut l.uses {
+                u.edge = *es.get(&u.edge).ok_or_else(defect)?;
+            }
+            loops.push(l);
+        }
+        let x = t
+            .add_face(FaceRecord::new(rec.surface.clone(), s.face_sides, loops))
+            .map_err(|_| defect())?;
+        fs.insert(f.id(), x);
+        faces.push(x);
+    }
+    let inner = s
+        .inner
+        .iter()
+        .map(|j| {
+            Some(Join {
+                edge: *es.get(&j.edge)?,
+                faces: [*fs.get(&j.faces[0])?, *fs.get(&j.faces[1])?],
+                tangency: j.tangency,
+            })
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(defect)?;
+    Ok((faces, inner))
+}
+
+/// The plane the loop is certified within `zone` (mm) of, if there is one: a conic's in it,
+/// otherwise its Newell plane through the middle of its points; its normal is the loop's
+/// turning, so the loop runs counter-clockwise about it.
+fn plane_of(sides: &[(&Curve, Extent1d, Sense)], zone: f64) -> Option<Frame> {
+    // Points along the loop in the patch's order: each side at eight stations.
+    const STATIONS: usize = 8;
+    let mut pts: Vec<Point3> = Vec::with_capacity(sides.len() * STATIONS);
+    for (c, i, s) in sides {
+        for k in 0..STATIONS {
+            #[allow(clippy::cast_precision_loss)]
+            let f = k as f64 / STATIONS as f64;
+            let f = match s {
+                Sense::Forward => f,
+                Sense::Reversed => 1.0 - f,
+            };
+            pts.push(c.point(i.min() + (i.max() - i.min()) * f));
+        }
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let n = pts.len().max(1) as f64;
+    let mid = pts
+        .iter()
+        .fold(Vec3::new(0.0, 0.0, 0.0), |a, p| a + p.to_vec() * (1.0 / n))
+        .to_point();
+    let mut newell = Vec3::new(0.0, 0.0, 0.0);
+    for (k, p) in pts.iter().enumerate() {
+        let q = pts.get((k + 1) % pts.len()).copied().unwrap_or(*p);
+        newell += (*p - mid).cross(q - mid);
+    }
+    let conic = sides.iter().find_map(|(c, _, _)| match c {
+        Curve::Circle(k) => Some(*k.frame()),
+        Curve::Ellipse(k) => Some(*k.frame()),
+        _ => None,
+    });
+    let frame = if let Some(f) = conic {
+        let z: Vec3 = f.z().into();
+        let z = if newell.dot(z) < 0.0 { z * -1.0 } else { z };
+        Frame::new(f.origin(), z, f.x().into())?
+    } else {
+        let hint = pts
+            .iter()
+            .map(|p| *p - mid)
+            .max_by(|a, b| a.length().total_cmp(&b.length()))?;
+        Frame::new(mid, newell, hint)?
+    };
+    let o = frame.origin();
+    let z: Vec3 = frame.z().into();
+    for (c, i, _) in sides {
+        if off_plane(c, *i, o, z)?.partial_cmp(&zone) == Some(core::cmp::Ordering::Greater) {
+            return None;
+        }
+    }
+    Some(frame)
+}
+
+/// The interval enclosure of a point.
+fn point_ivl(p: Point3) -> Vec3<Ivl> {
+    Vec3::new(Ivl::from(p.x), Ivl::from(p.y), Ivl::from(p.z))
+}
+
+/// The interval enclosure of a vector.
+fn vec_ivl(v: Vec3) -> Vec3<Ivl> {
+    Vec3::new(Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z))
+}
+
+/// A certified upper bound (mm) of the distance from the plane through `o` with unit normal
+/// `z` of every point of `curve` over `interval`; `None` for a kind not bounded here (a
+/// parabola, a hyperbola, a NURBS curve whose interval leaves its domain or whose weights
+/// are not all positive). The frame's normal is unit to a few roundings: each distance is
+/// padded by `4 eps` times the point's distance from `o`.
+fn off_plane(curve: &Curve, interval: Extent1d, o: Point3, z: Vec3) -> Option<f64> {
+    let (oi, zi) = (point_ivl(o), vec_ivl(z));
+    let pad = |p: Vec3<Ivl>| 4.0 * f64::EPSILON * (p - oi).norm().hi;
+    let at = |p: Vec3<Ivl>| (p - oi).dot(zi).mag() + pad(p);
+    let bound = match curve {
+        Curve::Line(_) => {
+            let [a, b] = [interval.min(), interval.max()].map(|t| {
+                let p = curve.point_over(Ivl::new(t, t));
+                Vec3::new(p.x, p.y, p.z)
+            });
+            at(a).max(at(b))
+        }
+        Curve::Circle(k) => {
+            let f = k.frame();
+            let c = point_ivl(f.origin());
+            let r = Ivl::from(k.radius().mm());
+            let (x, y) = (vec_ivl(f.x().into()), vec_ivl(f.y().into()));
+            let (xn, yn) = (x.dot(zi) * r, y.dot(zi) * r);
+            at(c) + (xn * xn + yn * yn).sqrt().hi + 4.0 * f64::EPSILON * r.hi
+        }
+        Curve::Ellipse(k) => {
+            let f = k.frame();
+            let c = point_ivl(f.origin());
+            let (a, b) = (Ivl::from(k.semi_x().mm()), Ivl::from(k.semi_y().mm()));
+            let (x, y) = (vec_ivl(f.x().into()), vec_ivl(f.y().into()));
+            let (xn, yn) = (x.dot(zi) * a, y.dot(zi) * b);
+            at(c) + (xn * xn + yn * yn).sqrt().hi + 4.0 * f64::EPSILON * a.hi.max(b.hi)
+        }
+        Curve::Nurbs(n) => {
+            let d = n.domain();
+            if interval.min() < d.min() || interval.max() > d.max() {
+                return None;
+            }
+            if n.weights().is_some_and(|w| {
+                w.iter()
+                    .any(|&w| w.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater))
+            }) {
+                return None;
+            }
+            n.points()
+                .iter()
+                .map(|p| at(point_ivl(Point3::from_array(*p))))
+                .fold(0.0, f64::max)
+        }
+        _ => return None,
+    };
+    bound.is_finite().then_some(bound)
+}
+
+/// The edges between the patch's faces and others, in id order, with their tangency.
+fn neighbour_joins(
+    body: &Brep,
+    faces: &[FaceId],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Join>, RepairError> {
+    let mine: BTreeSet<FaceId> = faces.iter().copied().collect();
+    let mut pairs: BTreeMap<EdgeId, [FaceId; 2]> = BTreeMap::new();
+    for &f in faces {
+        let Some(face) = body.face(f) else { continue };
+        for u in face.record().loops.iter().flat_map(|l| &l.uses) {
+            let Some(e) = body.edge(u.edge) else { continue };
+            if let Some(other) = e.fins().map(|x| x.face).find(|g| !mine.contains(g)) {
+                pairs.entry(u.edge).or_insert([f, other]);
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(pairs.len());
+    for (edge, faces) in pairs {
+        if let Some(tangency) = tangency::across(body, edge, faces, budget, stop)? {
+            out.push(Join {
+                edge,
+                faces,
+                tangency,
+            });
+        }
+    }
+    Ok(out)
+}
