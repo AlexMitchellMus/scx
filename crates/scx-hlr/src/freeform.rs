@@ -252,11 +252,13 @@ pub fn trace_silhouettes(
     let d = *sight;
     let mut cells = Vec::new();
     for (&u0, &u1) in us.iter().zip(us.iter().skip(1)) {
+        let strip = strip(surface, u0, u1);
+        let cut = strip.as_ref().unwrap_or(surface);
         for (&v0, &v1) in vs.iter().zip(vs.iter().skip(1)) {
             let Some(uv) = Extent2d::from_bounds(u0, v0, u1, v1) else {
                 continue;
             };
-            let Some(g) = field(surface, &uv, d) else {
+            let Some(g) = field(cut, &uv, d) else {
                 return refused(Refusal::NoForm, surface.point(uv.mid()));
             };
             cells.push((uv, g));
@@ -280,6 +282,22 @@ pub fn trace_silhouettes(
         .into_iter()
         .filter_map(|chain| output(surface, chain))
         .collect()))
+}
+
+/// A NURBS surface restricted to `[u0, u1]` in `u` over its whole `v` domain, to cut a
+/// column of cells from. Restricting splits in `u` first, then in `v`, so a cell cut from
+/// the strip is the cell cut from the surface bit for bit: the strip is the surface after
+/// that cell's `u` splits, which are then no-ops at the strip's own ends. The `u` splits are
+/// made once per column, not once per cell, on the whole net (74 §53f). `None` for another
+/// kind of surface, whose cells are made from the surface itself, or where the strip fails
+/// (each cell then fails or not as it would).
+fn strip(s: &Surface, u0: f64, u1: f64) -> Option<Surface> {
+    let Surface::Nurbs(n) = s else {
+        return None;
+    };
+    let v = n.domain().y_interval();
+    let over = Extent2d::from_bounds(u0, v.min(), u1, v.max())?;
+    Some(Surface::Nurbs(Arc::new(s.to_nurbs(&over).ok()?)))
 }
 
 /// The distinct knots of `n` along `axis` strictly inside `[lo, hi]`, with the ends.
