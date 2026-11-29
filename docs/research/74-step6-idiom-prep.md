@@ -7185,6 +7185,134 @@ See the hand-back: fmt, clippy (`-D warnings`) and nextest for scx-planar, scx-b
 scx-bodyq, scx-testkit, scx-hlr and scx-make, doc tests for scx-planar and scx-bodyq, and
 difftest `t_slice` and `t_slice7`.
 
+## 48f. BW3f as built (11-29)
+
+§48's open question 1: when the nearest points of two parts form a continuum, `contact`'s
+best-first search closes only as cells shrink along it. The case is a frustum raised 0.5 off
+its countersink (the coaxial cones lie apart by a constant 0.224 along a whole circle). It
+cost 48,981 units, and under `Aim::Decide` its lower end reached only 0.00035 against the
+true 0.224. The fix is one more certified lower bound per pair, from the parts' profiles
+about a shared axis. Results stay certified, brackets only narrow, and no public API changed.
+
+### 48f.1 Cause
+
+`lower()` bounded a pair by the boxes' distance, the parts' ranges along the line between the
+boxes' middles, `level_gap` and `round_gap`. Each is tight only at a point. Along a circle of
+nearest points every pair of cells has boxes nearer than the surfaces, so the bound rises
+only as the cells shrink around the whole circle, and the search splits every pair along it.
+
+### 48f.2 What changed
+
+- New private module `contact/profile.rs`, `profile_gap(a, &box_a, b, &box_b) -> Option<f64>`,
+  added as one more term in `lower()`'s maximum (with the same `(1 - ROUND)` and rounding
+  slack as the others).
+- The map `p -> (rho, z)` about an axis is 1-Lipschitz, so two parts are at least as far apart
+  as their profiles in the half-plane. What each part maps to:
+  - a cone or cylinder cell, along a generator: a segment; a circle's piece: a point;
+  - a sphere cell, or a circle's piece through the sphere about its centre: a circle about a
+    point of the axis;
+  - a plane cell: its in-plane span `[near, far]` from the axis's foot, at a height;
+  - a line's piece: within its offset from the axis's plane of a segment.
+- Parts on axes that nearly agree are mapped onto one of them, less how far the two maps
+  differ over the part's box. Plane/plane pairs use their normals' gap in closed form.
+- **Face reach.** A plane cell whose side is not `Inside` may reach past its face's boundary,
+  for example the countersink's seat cell straddling the rim the nearest points run along.
+  Its span is narrowed to the face's reach from the foot `w`. The farthest point of a region
+  lies on its boundary, so `far = min(far, ceil)` always. The nearest lies on the boundary only
+  when `w` is off the face (`contains_uv(w) == Some(Outside)`), so only then
+  `near = max(near, floor)`. Per use: a circle pcurve gives `(|d - r|, d + r)`, a line its
+  segment's nearest point and farther end, other curves the box of `point_over`, a point use its
+  distance. Each widens by its use's `bound()` and by `16 ROUND` rounding slack, and when
+  `floor > ceil` the cell's own span is kept.
+- `profile_gap` returns `None` early when `a` maps to nothing, and takes the boxes `lower()`
+  already has, so pairs it cannot help cost one match.
+
+### 48f.3 Decisions (for and against)
+
+1. **A certified bound in `lower()`, not seeding the search from each surface's `closest`.**
+   - For: it prunes every pair along the continuum at once, so the search stops splitting
+     them; certified by construction (1-Lipschitz map, rounding slack), so the bracket only
+     narrows. One term covers cone/cone, cylinder/cylinder, cone/cylinder, plane/plane, and
+     spheres and circles against any of them.
+   - Against: a small cost on every pair `lower()` sees (48f.5).
+   - Rejected: seeding from `closest`. It improves the upper end (already tight here, 0.224),
+     not the lower end, which is where the work went.
+2. **Face reach from the face's pcurves.**
+   - For: closed form for lines and circles, the uses our countersinks, holes and posts have;
+     a box for the rest stays certified.
+   - Against: one pass over the face's uses per Flat pair with a rim.
+3. **Tried and dropped: stopping a plane cell where it runs out of its face along the axis
+   (`flat_runs_out`).** It measured no effect; the cost was the seat's cells reaching into the
+   hole, which face reach fixes.
+
+### 48f.4 Tests
+
+- New in `crates/scx-bodyq/tests/contact.rs` (23 tests, was 20), each checking the exact gap
+  is inside the bracket and a unit ceiling, in both orders where asymmetric:
+  - `a_frustum_raised_off_its_countersink_is_its_walls_gap` (ceiling 1,500);
+  - `a_ball_over_a_countersink_is_its_centres_gap_to_the_seat_less_its_radius` (2,000);
+  - `a_post_in_a_countersink_is_its_rims_gap_to_the_seat` (1,000).
+- Unit tests in `profile.rs` for segment/segment and segment/circle gaps.
+- No test removed.
+
+### 48f.5 Work (before / after)
+
+Budget units from release builds, single-threaded, with throwaway side-channel
+instrumentation (not committed). Base is coord-main at the branch point.
+
+`crates/scx-bodyq/tests/contact.rs` (every test not listed is unchanged):
+
+| Test | Before | After |
+|---|---|---|
+| peg through hole (two calls) | 12,392 / 508,844 | 1,054 / 1,866 |
+| sphere over a face (four calls) | 135,179 / 561 / 279,480 / 1,528 | 67,606 / 561 / 880 / 1,528 |
+| `sphere_faces_are_nearest_inside_their_surfaces` | 67,268 | 38,107 |
+| new countersink tests | – | frustum 944 (each order), ball 1,369, post 397 |
+| whole file | 1,011,197 | 121,201 |
+
+The nine interference cases, `contact` under `Aim::Decide` (allowance and width the
+resolution's coincidence zone), median of 5 interleaved runs on a shared build machine:
+
+| Case | Units | `contact` µs | `interference` µs |
+|---|---|---|---|
+| apart spheres | 0 → 0 | 19.8 → 20.5 | 1.7 → 1.5 |
+| apart boxes | 0 → 0 | 6.7 → 6.7 | 1.9 → 1.8 |
+| apart frustum | 48,981 → 789 | 183,429 → 10,248 (−94 %) | 182,261 → 9,946 (−95 %) |
+| touch box/box | 186 → 186 | 957 → 972 (+2 %) | 1,137 → 1,150 (+1 %) |
+| touch sphere/box | 371 → 327 | 2,602 → 2,489 (−4 %) | 2,958 → 2,851 (−4 %) |
+| touch frustum | 55 → 55 | 1,564 → 1,568 | 3,339 → 3,367 (+1 %) |
+| overlap spheres | 885 → 885 | 15,966 → 16,055 (+1 %) | 16,174 → 16,257 (+1 %) |
+| overlap boxes | 138 → 138 | 317 → 329 (+4 %) | 511 → 532 (+4 %) |
+| overlap frustum | 5,404 → 43 | 38,747 → 1,206 (−97 %) | 38,851 → 1,369 (−96 %) |
+
+The apart frustum's gap goes from [0.000349, 0.223607] to [0.083333, 0.223607]: under
+`Decide` the search stops once the pair is decided apart, and the lower end is now a third
+of the true gap rather than 0.16 % of it. Under a tight `Aim` the profile bound reaches the
+true gap; the frustum test's bracket holds 0.224 within 944 units.
+
+Where the units did not change, the time moves by at most +4 % (overlap boxes); a first
+version that recomputed the boxes and had no early return measured up to +6 % (overlap
+spheres, in an earlier and more loaded run), and passing `lower()`'s boxes in brought it here. The spread between runs on the shared
+machine is of the same size.
+
+### 48f.6 Deviations and open questions
+
+Deviation: the bound is used inside the search; the search is not seeded from each surface's
+`closest` (48f.3, 1).
+
+1. A cone or cylinder cell straddling a trim gets no reach narrowing: its generator segment
+   is the cell's, not the face's. No case here needed it.
+2. Face reach for pcurves other than lines and circles uses `point_over`'s box, which is
+   certified but loose.
+3. The residual cost (up to +4 % on unchanged cases) is one match per pair plus the profile
+   arithmetic for pairs on a shared axis. A per-pair cache of the turns would remove the repeat
+   for nodes popped more than once; not tried.
+
+### 48f.7 Checks
+
+See the hand-back: fmt, clippy `-p scx-bodyq --all-targets -D warnings`, nextest of
+`scx-bodyq`'s contact tests and the profile unit tests, and difftest `t_slice`.
+
 ## 49. BW8c as built (11-28)
 
 BW8b's open question 46.5.1: `faces_on_one_surface` grew by neighbours, so a chain of planes
