@@ -48,7 +48,7 @@ use crate::classify::{Classes, Joins, material_back};
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::faceface::FaceFace;
 use crate::geom::{Operands, Side, recorded};
-use crate::imprint::{Imprint, loops_error, ring, shoelace};
+use crate::imprint::{Imprint, loops_error, pole_use, ring, shoelace};
 use crate::pinch;
 
 /// Two uses' middles closer than this in uv are one place: a cut, not a seam.
@@ -298,6 +298,10 @@ fn merge(
         let Some(view) = m.draft.edge(e) else {
             continue;
         };
+        // A collapsed edge (a pole) is one point: faces meeting there alone stay apart.
+        if matches!(view.shape(), Some(EdgeShape::Collapsed)) {
+            continue;
+        }
         let fins: Vec<_> = view.fins().collect();
         let (Some(f0), Some(f1), 2) = (fins.first(), fins.get(1), fins.len()) else {
             continue;
@@ -441,7 +445,7 @@ type At = (FaceId, usize, usize);
 /// (BO22: a ruling cut through a periodic face rim to rim, the pieces joined again): then
 /// the seam stays and the pieces' own pcurves are kept.
 fn splice(
-    m: &Imprint,
+    m: &mut Imprint,
     faces: &[FaceId],
     survivor: FaceId,
     kept: &BTreeMap<FaceId, Kept>,
@@ -459,9 +463,10 @@ fn splice(
 
 /// [`splice`], keeping the seam where `seams`; the exact writer's refusal is returned for
 /// [`splice`] to read.
+/// A refused try may leave pole edges ([`pole_use`]) no face bounds; [`edges`] sweeps them.
 #[expect(clippy::too_many_lines, reason = "one walk over the group's loops")]
 fn spliced(
-    m: &Imprint,
+    m: &mut Imprint,
     faces: &[FaceId],
     survivor: FaceId,
     kept: &BTreeMap<FaceId, Kept>,
@@ -503,7 +508,9 @@ fn spliced(
         let (Some(&p), Some(&q), 2) = (at.first(), at.get(1), at.len()) else {
             continue;
         };
-        if p.0 == q.0 {
+        // A pole is no edge inside: the pieces meet there at a point, and the face goes on
+        // passing it (each pass its own collapsed edge, [`pole_use`]).
+        if p.0 == q.0 || is_collapsed(m, e) {
             continue;
         }
         let fins_inside = m
@@ -599,11 +606,17 @@ fn spliced(
                     .map(LoopRecord::new)
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let mut seen = BTreeSet::new();
+        for u in loops.iter_mut().flat_map(|l| l.uses.iter_mut()) {
+            if is_collapsed(m, u.edge) {
+                u.edge = pole_use(&mut m.draft, &mut seen, u.edge, u.sense)?;
+            }
+        }
         let area = |lp: &LoopRecord| shoelace(&ring(lp));
         loops.sort_by(|p, q| area(q).total_cmp(&area(p)));
         return Ok(Ok(loops));
     }
-    let seqs: Vec<Vec<(EdgeId, Sense)>> = cycles
+    let mut seqs: Vec<Vec<(EdgeId, Sense)>> = cycles
         .into_iter()
         .map(|c| {
             c.into_iter()
@@ -619,8 +632,21 @@ fn spliced(
                 .collect::<Result<Vec<_>, _>>()
         })
         .collect::<Result<_, _>>()?;
+    let mut seen = BTreeSet::new();
+    for (edge, sense) in seqs.iter_mut().flatten() {
+        if is_collapsed(m, *edge) {
+            *edge = pole_use(&mut m.draft, &mut seen, *edge, *sense)?;
+        }
+    }
     let view = m.draft.face(survivor).ok_or_else(defect)?;
     Ok(m.draft.exact_loops(view.surface(), &seqs, &doc))
+}
+
+/// Whether draft edge `e` is collapsed (a pole, or a lone vertex's).
+fn is_collapsed(m: &Imprint, e: EdgeId) -> bool {
+    m.draft
+        .edge(e)
+        .is_some_and(|v| matches!(v.shape(), Some(EdgeShape::Collapsed)))
 }
 
 /// Removes the edges no face bounds and refuses an edge one face bounds, unless `free`
