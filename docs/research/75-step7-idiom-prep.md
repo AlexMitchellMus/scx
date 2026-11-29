@@ -4412,3 +4412,82 @@ difference through the full pipeline (no case was refused or failed).
 
 **Added work.** On the path where `a` and `b` are different, one pointer comparison. The
 same-body path does one entity walk of `a` for a difference and none for union or intersection.
+
+### 13.52 BO26 as built (11-28)
+
+The box `[0,2]^3` against a ball of radius 1.2 on its corner `(2,2,2)` gave
+`Defect(Seeds { operand: 1, face: 9 })` for all three Booleans (BO14's probe). The sphere's
+poles lie on its frame `z`, so with the axis along `z` or `x` a pole lies on a box face, on
+the section circle where the face cuts the sphere. Three faults showed up, one after the other:
+
+- **Classify joined through a pole.** The sphere pieces either side of the section both touch
+  the pole's collapsed edge. `classify` joined every piece sharing a draft edge, so the inside
+  and outside pieces were one class, and seeding failed. A collapsed edge is one point; a
+  section ending there parts the pieces that share it. `classify` now skips collapsed edges.
+- **A face passing one pole twice.** The piece around the pole passes the pole once on each
+  side of the seam. The trace gave it the face's collapsed edge both times, so the face used one
+  edge twice in one sense (`StructureCause::RepeatedUse`). Its two fins could not be told apart.
+  `imprint::pole_use` keeps the face's first use of the pole's edge. Each further use in the
+  same sense gets a new collapsed edge at the pole vertex, derived from the first
+  (`Origin::Edge`). The trace, the splice of one face and the `exact_loops` rewrite of a shifted
+  face all call it.
+- **Merge across a pole.** When the trace splits a region at the seam, the two pieces share
+  only the pole's edge. `merge` took them as twins across it and cancelled the edge, which left
+  a pole with no edge (`PoleNeedsEdge`). Now a collapsed edge is never a twin in `splice` and
+  never a merge seam in `merge`.
+
+The results now match closed forms (octant, quarter, half, caps and disc segments) and pass
+`scx_check::contract`. The cases are a ball on the corner, on an edge's middle, and on a face's
+centre, the last two with radius 0.9 or 0.99 (inside the half-width) and 1.01 (past it), each
+with the axis along `z` and along `x` (`tests/corner_ball.rs`). The corner case is bitwise
+deterministic over two runs.
+
+Rejected:
+
+- **Re-seaming the sphere so no pole lies on a section.** It would hide the fault for spheres
+  only. A torus or a cone's apex on a section would still meet it, and the result's sphere frame
+  would depend on the other operand.
+- **Treating the pole's two passes as one use.** A face's fins are `(face, sense)`, so the brep
+  cannot hold it.
+
+`Unsupported(SsiPair)`, as found by the probe. Every case is a missing SSI kind, not a dispatch
+bug; the closed-form pairs dispatch as they should:
+
+- **Plane against torus, plane parallel to the axis but not through it** (spiric section, a
+  quartic). Box against a torus with axis `z` at `(1,1,2)`, R 1, r 0.3, on face `y = 0`. The
+  same torus with the plane `z = 0` holding its axis direction. Offsets of it, at `z` 2.1 and
+  on the side `(2,1,1)`. A slab parallel to the axis at 0.5.
+- **Plane against torus, oblique** (quartic). Box against a tilted torus. A slab top
+  perpendicular to a tilted axis.
+- **Cylinder against sphere, off-axis** (quartic). Off-axis by 0.3. Tangent inside at 0.5.
+  (A sphere wholly inside the cylinder, `SsiPair` before BO22, now builds.)
+
+Measured: the Boolean's `report.work` over the probe's 31 building cases, each for ∪, − and ∩,
+before (main's `scx-boolean` sources) and after. Every one is unchanged: box-box 121,
+box-cylinder 41 and 78, box-sphere on a face 24, inside 148, tilted on the corner 94, on an
+edge 75, sphere-sphere 51/50/51, coaxial cylinder-sphere 53/10159/53, box-torus on the corner
+112, and the slab and cylinder-sphere variants. Only the corner ball's union, `Defect(Build)`
+before, does new work: 82, the same as its − and ∩. `pole_use` costs one set insert per pole
+pass, and one added edge only when a face passes a pole again. `spliced` now takes the imprint
+mutably for it. A refused first try (BO22's `Winds` retry) may leave pole edges that bound no
+face, and the `edges` sweep removes them.
+
+Open:
+
+- **A tilted ball cannot be checked.** With the poles off every face, every Boolean builds, but
+  the sphere pieces' oblique sections are `OnChart` pcurves. `Tree::build` (scx-brep
+  `boundary.rs`) encloses a piece by `uv_box(point_over)`, which is None for `OnChart`. The face
+  has no uv box, its region is unproved, and `contract` and the mass refuse it (`NoBox`,
+  `Undecided`). This was there before BO26. `corner_ball` holds the tilted runs to building
+  only.
+- **Seam on a section.** A ball on a face's centre past the half-width, with its axis along
+  `x`, has its seam meridian in the top face `z = 2`, on that face's section. The union's outer
+  piece wraps (`Defect(Build)`, `FaceWraps`). It is left out of `corner_ball`.
+- **`HornPole` on reuse.** A result face that passes a pole twice carries two collapsed edges at
+  one vertex. Used as an operand, the imprint refuses it as `HornPole`. The poles map should
+  take each pass's edge.
+- **One `seen` set per cycle in the trace.** A piece whose hole and outer loop both pass one
+  pole would use its edge twice. The set should be per face.
+- **Cost.** A slab top tangent to a torus along a circle (`z = 0.3`), `NonManifold` before
+  BO22, now builds, but its union costs 5961 work against 21 for − and ∩. Coaxial cylinder-sphere subtraction costs about 10k work, about 20k when tilted,
+  against about 50 for its union and intersection. This was there before BO26.
