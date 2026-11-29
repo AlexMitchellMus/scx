@@ -1226,7 +1226,7 @@ Open questions:
 12. **Fit-point splines** (the tangent scale, the degree cap, chord length) are this crate's reading and flagged. For: AutoCAD's own fit uses a chord parameterisation; a curve through the points beats a raw record. Against: the curve is not the file's own; the tangent magnitude (the data's total chord length for a parameter on `[0, 1]`) is a guess of the speed.
 13. **Code pages: four tables, others typed.** For: ASCII, Latin 1, Windows 1252 and UTF-8 cover the files in the West; anything else is said, not guessed. Against: ANSI 932, 936, 1251 (Japanese, Chinese, Cyrillic files) decode to nothing here; a table each is a later row.
 14. **`Entity.line` is the line of the `0` group** (a group's place in binary), so ASCII and binary reads differ only there.
-15. **No extra work on the budget for reading.** The tokenizer's charge (1 per group and 1 per 64 bytes) is the budget of `read`: every later step is a constant per group (a record's groups are held once, each field found by one scan of the record). Against: a record with `n` groups looks up each of about ten fields in `O(n)`, so a `LWPOLYLINE` of a million vertices is ten scans: measured below at no cost that shows.
+15. **No extra work on the budget for reading.** The tokenizer's charge (1 per group and 1 per 64 bytes) is the budget of `read`: every later step is a constant per group (a record's groups are held once, each field found by one scan of the record). Against: a record with `n` groups looks up each of about ten fields in `O(n)`, so a `LWPOLYLINE` of a million vertices is ten scans: measured in 18.6 at no cost that shows.
 
 ### 18.5 Tests (`scx-dxf/tests/entities.rs`, 28; `tokens.rs` 15 unchanged)
 
@@ -1242,7 +1242,16 @@ Open questions:
 
 ### 18.6 Measured (release, throwaway timer in the ignored test `read_throughput_on_a_generated_file`, not a counter in the library)
 
-TIMINGS
+Best of 5, on the main build machine under other jobs' load (so the figures are upper bounds). The file is generated: LINE, ARC, CIRCLE and a 4-vertex bulged LWPOLYLINE per round, 40 layers, a handle on some.
+
+| Input | Bytes | Result | Time | Rate |
+|---|---|---|---|---|
+| ASCII, 1,000,000 groups | 8,279,096 | 108,112 entities | 47.5 ms | 174 MB/s |
+| binary, the same | 8,907,599 | 108,112 entities | 26.4 ms | 338 MB/s |
+| one `LWPOLYLINE`, 200,000 vertices (every third bulged), ASCII | 4,155,627 | 200,000 segments | 19.1 ms | 218 MB/s |
+| `expand`: a 50 by 50 array of a 10-line block, rotated 30 degrees | | 25,000 entities | 1.2 ms | |
+
+The tokenizer alone read 10 MB of ASCII in 15 ms (DX1), so the entity layer costs about twice the bare tokens on this mix (the bulge and arc arithmetic, the allocation of the geometry, the field scans). The 200,000-vertex polyline, whose ten scalar lookups each scan the whole record, costs no more per byte than the small entities.
 
 ### 18.7 Added work
 

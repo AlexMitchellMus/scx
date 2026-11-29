@@ -1737,7 +1737,13 @@ fn read_throughput_on_a_generated_file() {
     }
     // One polyline of 200,000 bulged vertices: each field found by a scan of the record.
     let verts: Vec<(f64, f64, f64)> = (0..200_000)
-        .map(|k| (f64::from(k), f64::from(k % 7), if k % 3 == 0 { 0.4 } else { 0.0 }))
+        .map(|k| {
+            (
+                f64::from(k),
+                f64::from(k % 7),
+                if k % 3 == 0 { 0.4 } else { 0.0 },
+            )
+        })
         .collect();
     let bytes = ascii(&ents(lw(&verts, false)));
     let mut best = f64::MAX;
@@ -1747,10 +1753,31 @@ fn read_throughput_on_a_generated_file() {
         best = best.min(t0.elapsed().as_secs_f64());
         std::hint::black_box(&d);
     }
-    println!("one polyline of 200000 vertices: {} bytes, {:.1} ms", bytes.len(), best * 1e3);
+    println!(
+        "one polyline of 200000 vertices: {} bytes, {:.1} ms",
+        bytes.len(),
+        best * 1e3
+    );
     // The expansion of a 50 x 50 array of a block of 10 lines.
-    let blocks = block("B", (0.0, 0.0), (0..10).flat_map(|k| line_ent((f64::from(k), 0.0), (f64::from(k), 1.0))).collect());
-    let d = ok(&file(vec![], blocks, insert("B", (0.0, 0.0), 1.0, 1.0, 30.0, vec![i(70, 50), i(71, 50), r(44, 12.0), r(45, 12.0)])));
+    let blocks = block(
+        "B",
+        (0.0, 0.0),
+        (0..10)
+            .flat_map(|k| line_ent((f64::from(k), 0.0), (f64::from(k), 1.0)))
+            .collect(),
+    );
+    let d = ok(&file(
+        vec![],
+        blocks,
+        insert(
+            "B",
+            (0.0, 0.0),
+            1.0,
+            1.0,
+            30.0,
+            vec![i(70, 50), i(71, 50), r(44, 12.0), r(45, 12.0)],
+        ),
+    ));
     let mut best = f64::MAX;
     let mut n = 0;
     for _ in 0..5 {
