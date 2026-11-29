@@ -827,6 +827,11 @@ dependencies = [
 [[package]]
 name = "scx-mesh"
 version = "0.1.0"
+dependencies = [
+ "scx-algo",
+ "scx-brep",
+ "scx-num",
+]
 
 [[package]]
 name = "scx-num"
