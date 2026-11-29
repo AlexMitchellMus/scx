@@ -836,7 +836,10 @@ dependencies = [
  "scx-algo",
  "scx-brep",
  "scx-curve",
+ "scx-make",
+ "scx-mass",
  "scx-num",
+ "scx-planar",
  "scx-surface",
  "scx-testkit",
 ]
