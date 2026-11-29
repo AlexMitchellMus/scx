@@ -280,6 +280,8 @@ fn the_gap_of_an_involute_pair_is_certified_on_curves_not_chords() {
         let _ = pair.gap_at(0.0, aim, &mut b, &Stop::new());
         b.used()
     };
+    // The oriented second-order box: 689,280 units at 1e-2 with axis-aligned boxes (79 §29).
+    assert!(work(1e-2) < 20_000, "{}", work(1e-2));
     assert!(work(1e-1) <= work(3e-2) && work(3e-2) <= work(1e-2));
     // The pieces are the exact flanks.
     assert!(matches!(pair.first.body.teeth(), 20));

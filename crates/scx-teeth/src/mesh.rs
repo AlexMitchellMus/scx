@@ -7,7 +7,9 @@
 // the curves: a branch and bound over pieces' parameter ranges on `Ivl` enclosures, ending when
 // the lower and the upper bound are an aim apart. The pin's point-to-chord measure (`Ring`,
 // the reach, the `MAX_POINTS`, `MOST_WORK` and 1e-9 caps, the chord crossing test) is gone with
-// the chains; the work is charged to a `Budget` instead. Where the pin gave a negative distance
+// the chains; the work is charged to a `Budget` instead. A range of a piece is bounded by its
+// box and by its extent along its own tangent and normal and the other's, from the mean value
+// form on the `Jet2` velocity (79 §30). Where the pin gave a negative distance
 // for an overlap, the result names the case (`Gap::Overlapping`, `Gap::Meeting`) and the
 // distance is the unsigned distance between the boundaries.
 //! The check: how close two placed parts come to each other, certified.
@@ -27,6 +29,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
+use scx_num::jet::Jet2;
 use scx_num::trig::Trig;
 use scx_num::vector2d::Point2;
 use scx_nurbs::fit::CurveFn;
@@ -707,7 +710,11 @@ impl Gap {
     }
 }
 
-/// A piece over a range of its parameter, as a box, with a point's box in the middle.
+/// A piece over a range of its parameter: its box, the box of the point in the middle, and the
+/// enclosure of its velocity over the range, so that its extent along any direction is
+/// bounded by the mean value form: `a . (P(u) - P(m)) = (u - m) a . P'(xi)`, which is second
+/// order in the range's width along the curve's own normal (the velocity's across-component
+/// varies by the curvature times the width), where a box is first order.
 #[derive(Clone, Copy)]
 struct Chunk<'a> {
     piece: &'a Placed,
@@ -715,22 +722,50 @@ struct Chunk<'a> {
     hi: f64,
     boxed: [Ivl; 2],
     mid: [Ivl; 2],
+    speed: [Ivl; 2],
+    /// `[lo, hi] - m`.
+    about: Ivl,
+    /// The unit direction of the velocity in the middle, and its normal.
+    axes: [P; 2],
 }
 
 impl<'a> Chunk<'a> {
     fn new(piece: &'a Placed, lo: f64, hi: f64) -> Self {
         let m = 0.5 * (lo + hi);
+        let jet: [Jet2; 2] = piece.eval(Jet2::variable(Ivl::new(lo, hi)));
+        let (speed, boxed) = ([jet[0].d1, jet[1].d1], [jet[0].f, jet[1].f]);
+        let v = [speed[0].mid(), speed[1].mid()];
+        let l = norm(v);
+        let t = if l.is_finite() && l > 0.0 {
+            [v[0] / l, v[1] / l]
+        } else {
+            [1.0, 0.0]
+        };
         Self {
             piece,
             lo,
             hi,
-            boxed: piece.eval(Ivl::new(lo, hi)),
+            boxed,
             mid: piece.eval(Ivl::from(m)),
+            speed,
+            about: Ivl::new(lo, hi) - Ivl::from(m),
+            axes: [t, [-t[1], t[0]]],
         }
     }
 
+    /// The extent of the piece's range along the unit direction `a`.
+    fn along(&self, a: P) -> Ivl {
+        let l = Ivl::from;
+        let by_box = l(a[0]) * self.boxed[0] + l(a[1]) * self.boxed[1];
+        let centre = l(a[0]) * self.mid[0] + l(a[1]) * self.mid[1];
+        let by_mean = centre + self.about * (l(a[0]) * self.speed[0] + l(a[1]) * self.speed[1]);
+        Ivl::new(by_box.lo.max(by_mean.lo), by_box.hi.min(by_mean.hi))
+    }
+
     fn size(&self) -> f64 {
-        fmath::hypot(width(self.boxed[0]), width(self.boxed[1]))
+        let [t, n] = self.axes;
+        let (a, b) = (self.along(t), self.along(n));
+        fmath::hypot(width(a), width(b))
     }
 
     fn halves(&self) -> [Self; 2] {
@@ -740,6 +775,21 @@ impl<'a> Chunk<'a> {
             Self::new(self.piece, m, self.hi),
         ]
     }
+}
+
+/// A lower bound of the distance between two ranges of pieces: the largest gap between their
+/// extents along the box's axes and each one's own tangent and normal (the unit directions
+/// are those of doubles, so a gap is taken off by eight roundings).
+fn separated(x: &Chunk<'_>, y: &Chunk<'_>) -> f64 {
+    let mut best = between(&x.boxed, &y.boxed).0;
+    for a in x.axes.into_iter().chain(y.axes) {
+        let (p, q) = (x.along(a), y.along(a));
+        let gap = (q.lo - p.hi).max(p.lo - q.hi);
+        if gap > 0.0 {
+            best = best.max(gap * (1.0 - 8.0 * f64::EPSILON));
+        }
+    }
+    best
 }
 
 fn width(i: Ivl) -> f64 {
@@ -841,7 +891,7 @@ fn take<'a>(
 ) {
     let (_, high) = between(&x.mid, &y.mid);
     *best = best.min(high);
-    let (low, _) = between(&x.boxed, &y.boxed);
+    let low = separated(&x, &y);
     if low + aim >= *best {
         *left_out = left_out.min(low);
     } else {
