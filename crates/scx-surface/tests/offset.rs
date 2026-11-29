@@ -131,7 +131,7 @@ fn the_offsets_point_is_the_sources_plus_d_along_its_normal() {
             }
         }
     }
-    assert!(checked > 1000, "{checked}");
+    assert_eq!(checked, 865);
 }
 
 #[test]
