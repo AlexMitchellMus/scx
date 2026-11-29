@@ -1238,7 +1238,10 @@ fn split_into(
     if at_floor || q.level >= MAX_LEVEL {
         return Err(match bbox {
             Some(b) => unresolved(&b),
-            None => unresolved_at(cell.ns.point(cell.uv.mid()), cell.uv.max_dimension()),
+            None => unresolved_at(
+                cell.ns.point(cell.uv.mid()),
+                cell.uv.x_length().max(cell.uv.y_length()),
+            ),
         });
     }
     let h = q.side() / 2;

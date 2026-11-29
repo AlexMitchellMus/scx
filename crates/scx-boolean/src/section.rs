@@ -268,8 +268,8 @@ fn sheet(
 ) -> Result<Done<NoItems>, BooleanError> {
     let mut budget = cx.budget();
     let ops = Operands { a: body, b: tool };
-    let found = interfere_only(ops, only, &mut budget, cx.stop)?;
-    let ff = face_face(ops, &found, &mut budget, cx.stop)?;
+    let mut found = interfere_only(ops, only, &mut budget, cx.stop)?;
+    let ff = face_face(ops, &mut found, &mut budget, cx.stop)?;
     if let Some(c) = ff.coincident.first() {
         return Err(unsupported(SectionUnsupported::InPlane(c.faces[0])));
     }
@@ -279,7 +279,11 @@ fn sheet(
 
 /// The block behind `plane` whose face on it reaches past `body`'s box on every side and
 /// whose other faces lie clear of the box, or `None` where the plane misses the box.
-fn tool(body: &Brep, plane: &Plane, doc: Document) -> Result<Option<Brep>, BooleanError> {
+pub(crate) fn tool(
+    body: &Brep,
+    plane: &Plane,
+    doc: Document,
+) -> Result<Option<Brep>, BooleanError> {
     let Some(bx) = body.bounding_box() else {
         return Ok(None);
     };

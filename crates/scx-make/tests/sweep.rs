@@ -137,7 +137,7 @@ fn polyline(points: &[Point3]) -> Vec<Piece> {
 }
 
 fn path(pieces: &[Piece]) -> Path {
-    Path::new(pieces, &doc()).unwrap()
+    Path::new(pieces, doc().resolution()).unwrap()
 }
 
 /// Line `[0, 0, 0] -> [0, 0, l1]`, then a quarter turn of radius `rho` about `+y` to

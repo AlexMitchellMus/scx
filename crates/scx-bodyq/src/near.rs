@@ -102,7 +102,7 @@ pub(crate) fn nearest_region(
             for u in face.uses() {
                 let edge = u.edge();
                 if edges_seen.insert(edge.id())
-                    && let Some((_, q, d)) = edge_foot(edge, p, budget)?
+                    && let Some((_, q, d)) = edge_foot(edge, p, budget, stop)?
                 {
                     offer(
                         &mut best,

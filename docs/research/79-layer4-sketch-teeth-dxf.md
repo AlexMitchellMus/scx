@@ -960,3 +960,125 @@ Open questions:
 - A `Value::as_str` or a code-page decoder, in the reader that learns `$DWGCODEPAGE`.
 - Whether the width guess should look further than the first group before settling.
 - Whether `proptest` belongs in `[external]` (decision 6).
+
+## 12. DX7 as built (11-29)
+
+`scx_num::fmath::{sind, cosd, sincosd}` (new `fmath/degrees.rs`): the sine and cosine of an angle in degrees.
+
+Public API: `sind(x: f64) -> f64`, `cosd(x: f64) -> f64`, `sincosd(x: f64) -> (f64, f64)`, all `#[must_use]`, total (NaN for NaN and infinities).
+
+Value. `sin(pi x / 180)` and `cos(pi x / 180)` of the exact double `x`, correctly rounded (nearest, ties to even). So:
+- **Exact at every multiple of 90 degrees of any size**: `sind(180) = +0`, `sind(270) = -1`, `cosd(90) = +0`, `cosd(180) = -1`, also for `1e300` where that is a multiple of 90 (the reduction below is exact). Zeros: `cosd`'s is `+0`; `sind` is odd, so `sind(-x) = -sind(x)` and `sind(-0) = -0`.
+- The rational values `sind(30) = 1/2`, `cosd(60) = 1/2` come out exact: `sin(pi q)` is rational for rational `q` only at 0, `+-1/2`, `+-1` (Niven), all doubles, so no result is a halfway point and rounding is decided.
+- An `ARC` of 0 to 90 degrees ends on `(r, 0)` and `(0, r)` exactly, which is DX2's need.
+
+Method (the full argument is the module's doc, in research 70's style).
+1. **Exact reduction in degrees.** `a = |x| = 90 n + r`, `|r| <= 45`, `r` a double with no rounding. Below `2^52`: `k = round(a fl(1/90))`, `r = a - 90 k` (one correction step when `|r| > 45`; `90 k` is exact since `90 k < 2^53`, and the difference is exact because `a`'s unit in the last place is at most 1/2 there). From `2^52`: `a` is an integer `m 2^s`, so `a mod 360` is `(m mod 360)(2^s mod 360) mod 360` in integers (`s <= 971`), and `n`, `r` come from the residue.
+2. **`y = r pi/180` as a double-double**: `pi/180` is the double-double `C` (relative error `2^-110`), `r C_hi` is one exact `two_prod`, plus `r C_lo`: `y` within `2^-103 |y|` of the true value, relative only (no absolute term, so tiny `y` loses nothing).
+3. **The existing kernels, unchanged**: `fast_sin`/`fast_cos` (error `2^-62`) with the Ziv test, then `Precise` (`2^-82.6`) with its ball test, then multi-precision (`accurate::sin_quadrant_deg`: `y` from the 640-bit `pi/2` over 90 times `r`, then the series). Their bounds were derived for a reduction error of `2^-104 |y| + 2^-127.3` (and a closeness to multiples of `pi/2` of `2^-66.4`): ours is `2^-103` relative and no closeness loss, so the test margins hold; the ball's radius is relative only.
+4. **Small arguments.** `cosd` is exactly `+-1` when `|r| < 2^-26` (`1 - y^2/2` rounds to 1). `sind` below `|r| < 2^-900` scales `r` by `2^200` (exact), forms `y` in range, and rounds scaled back through `dd::round_scaled_or`, also when the result is subnormal.
+
+A defect found in `dd::round_scaled` on the way, fixed here: its subnormal tie correction tested `lo * hi > 0.0`, and a product of a tiny `hi` and `lo` underflows to zero, so a tie whose `lo` said "below" rounded up. Replaced by comparing the signs (`lo != 0 && (lo > 0) == (hi > 0)`). Reached by `sind(8.58e-308)` (the true value 303121733222963.4858 grid units, `hi` alone exactly 963.5). The other users (`exp`, `powf` near the subnormals) give `hi` near 1, where the product does not underflow, so no result of theirs changes (the 540 `t_` difftest cases and the 342 `scx-num` and `scx-planar` tests pass unchanged).
+
+Decisions.
+1. **Correctly rounded for `pi x / 180`, not "exact at the multiples and within an ulp elsewhere".** For: one rule a caller can state, and it needs no new kernel: the reduction is exact and the existing proven kernels do the rest. Against: it costs the rounding tests (below).
+2. **The reduction is in degrees**, not `x * pi/180` then the radian reduction. For: `x * pi/180` rounds, so `sin` of it is not exact at 180 degrees (the case DXF needs); degrees are exact. Against: one reduction per function, not shared with `sin`.
+3. **`sincosd` shares the reduction and computes each value by its own quadrant**, as `sin_cos` does.
+4. **Cases for and against zero signs.** `+0` for `cosd` zeros, odd for `sind`. For: C's `sinpi`, `cospi` convention, and `sind` odd as `sin`. Against: `sind(180) = +0` while `sin(pi)` is not 0; unavoidable.
+5. **`proptest` is not used;** the tests are the same seeded generators as the rest of `fmath` (`fast_check`), so the wasm run covers them.
+
+Tests (in `fmath/degrees.rs`, so the wasm32 run covers them; 5):
+- 2,035 vectors from `docs/research/79-data/degrees_reference.py` (own code: exact rational reduction, Machin's `pi`, 200-digit series; nothing downloaded) match `sind`, `cosd`, `sincosd` bit for bit: every multiple of 15 and 30 degrees to `+-720`, `90 2^j` for every `j`, multiples of 90 up to `2^46 * 90`, 300 values within 6 ulps of multiples of 90, 500 uniform, 500 log-uniform from subnormals to `1e307`, 150 integers to `2^70`, 150 random bit patterns, and the edge doubles.
+- Exact at every `90 k` for `|k| <= 2000`, at `90 * 2^j` for `j` to 960, and the rational values at 30 degrees.
+- Oddness, evenness, zeros and NaN, and `sincosd` equal to the pair.
+- The reduction is exact (`90 n + r = a`, `|r| <= 45`, the residue form past `2^52`).
+- The three phases agree bit for bit on arguments of every scale (the double-double kernel against the multi-precision phase, and the dispatcher against both), including `|r| < 2^-900`.
+- wasm32-wasip1: `cargo test --target wasm32-wasip1 -p scx-num -p scx-algo -p scx-nurbs --lib`, with the vectors above: exit code 0; `scx-num` 229 passed (the 5 degrees tests among them, so the 2,035 vectors match bit for bit on wasm32), `scx-algo` 95, `scx-nurbs` 84, 0 failed.
+
+Measured (release, server build machine, 2 million arguments in `[-720, 720]` degrees, best of 5, ns per call): `sin` 18.4, `cos` 18.4 (the radian functions at the same angles) against `sind` 24.3, `cosd` 20.0, `sincosd` 32.3. About 1.1 to 1.3 times a radian call; the extra is the reduction and the product by `pi/180`.
+
+Open questions:
+- `tand` (and the inverse functions in degrees, `atan2d`) if DX2 or DX8 need them.
+- How often `sind` leaves the fast kernel for the double-double one (not counted here; `sin` does about 1.5% of arguments in `[-4, 4]`, and the test margin is the same).
+
+## 13. DX6 as built (11-29)
+
+`scx_planar::{EllipseArc2, EllipseArcError}` (`ellipse_arc.rs`), and `scx-curve` joins `scx-planar`'s dependencies (the layer table already has it below).
+
+Public API.
+- `EllipseArc2::new(centre: Point2, major: Vec2, ratio: f64, start: f64, end: f64) -> Result<Self, EllipseArcError>`: as DXF's `ELLIPSE` gives it (centre, the major semi-axis as a vector from the centre, minor over major, parameters in radians). The sweep is `end - start` modulo a turn into `(0, 2 pi]`.
+- `centre()`, `major()`, `ratio()`, `start()`, `sweep()`; `point(t)`, `start_point()`, `end_point()`; `bounding_box() -> Option<Extent2d>`; `residual(p) -> f64`; `to_curve() -> Result<(Ellipse2, Extent1d), EllipseArcError>`.
+- `EllipseArcError::{NotFinite, ZeroMajor, Ratio, ZeroSweep, Curve}` (all `Refused`, with `kind()`, `name()`, `Display`).
+
+Behaviour.
+- `P(t) = centre + major cos t + ratio perp(major) sin t` with `perp(x, y) = (-y, x)`, evaluated by `fmath::sin_cos` (the same bits everywhere), counter-clockwise. The values given are held as given and nothing is normalised.
+- **Box**: the hull of the two ends and of the arc's extreme points where the arc reaches them (`t = atan2(-ratio my, mx) + k pi` for `x`, `atan2(ratio mx, my) + k pi` for `y`), with values `centre +- hypot(mx, ratio my)` and `centre +- hypot(my, ratio mx)`, widened by 8 units in the last place of the arc's scale. A parameter slack of `1e-9` rad on membership is harmless: the curve is flat at an extreme.
+- **`residual(p)`** is `(u/a)^2 + (v/b)^2 - 1` along the axes; the `ellipse_support` conversion the application's reader needs is `to_curve` (the curve layer's `Ellipse2` and the parameter interval), whose `point(t)` is the arc's up to rounding.
+- A zero sweep (`end == start`) is a typed refusal: a whole ellipse is `0` to `2 pi`, as DXF writes it.
+
+Decisions.
+1. **Parameters as given, no normalisation of the axes** (a DXF `ELLIPSE` with ratio 1 is a circle: allowed, not converted to a `Segment::Arc`; the recognition is DX8's). For: lossless, and DX2 stays a data mapping. Against: a circle written as an ellipse is two types for one curve until DX8.
+2. **The box is widened, not certified.** For: the extremes are closed forms (an `atan2` and a `hypot`), so the box is the arc's true box to rounding, `8 ulp` of scale covering the roundings of `point` and `hypot`. Against: not a proof (an enclosure from `scx_curve`'s jets would be): the tests show it contains 2,001 samples of each of 3,000 random arcs.
+3. **`bounding_box` is `Option`** (overflow of a coordinate), not a panic or a NaN box.
+4. **`residual` is not a membership test.** Rounded evaluation; a caller deciding "on the ellipse" uses the resolution.
+
+Tests (`scx-planar/tests/ellipse_arc.rs`, 7): the axis points against closed forms (a 3-4-5 major axis, ratio 1/2); the sweep rules; the five refusals; 3,000 random arcs (scales `1e-3` to `1e4`) whose 41 points each satisfy the implicit equation within `1e-14` (largest scaled residual `5.1e-15`); the same arcs' boxes contain 2,001 samples each and exceed their extremes by less than the sampling's own miss; a whole ellipse and a quarter have the exact boxes; `to_curve` matches `Ellipse2::point` within `1e-13` of scale.
+
+Measured: `point` is one `sin_cos` and four multiply-adds; no counters are added to any other path.
+
+Open questions:
+- Whether a certified box (`scx_curve`'s enclosures) is wanted for the Boolean's profile tests.
+- DX8's recognition of an ellipse arc with ratio 1 as a circular arc.
+
+## 14. SK0 as built (11-29)
+
+`scx-num::trig` gains `pub trait Elem: Ring + Neg<Output = Self>` with the four functions of `Trig` (`sin_cos`, `sinh_cosh`, `sqrt`, `atan2`, the same signatures and `#[must_use]`s), and one blanket `impl<T: Trig> Elem for T` whose functions call the `Trig` ones (`#[inline]`). `Trig` and `Ranged` are unchanged, as are their impls for `f64`, `Ivl`, `Jet2` and scx-surface's `Ser`. A residual written over `T: Elem` runs on all four, and on a ring of points with derivatives that implements `Elem` alone (SK1's `Grad<N>`).
+
+Choices:
+
+1. **A blanket impl, not a supertrait.** The row's wording, `Trig = Elem + Ranged`, reads as `trait Trig: Elem + Ranged {}` with the functions moved onto `Elem`. That breaks callers, checked with rustc against both shapes: `<Ivl as Trig>::atan2(y, x)` (jet/interval.rs, volume_map tests) is E0576, `Trig::sin_cos(t)` (conic.rs, the trig tests) is E0782, and `x.sqrt()` on a concrete ring in a module that imports `Trig` but not `Elem` is E0599, since a supertrait's methods need the supertrait in scope. The blanket keeps `Trig`'s own methods, so every such caller reads as before, and makes every `Trig` ring an `Elem`: `Trig = Elem + Ranged` holds as sets of rings, not as a trait declaration. For: no caller changes (the row's truth); existing `Trig` paths do not pass through `Elem`, so their code is the same. Against: the four functions are declared twice (once per trait, with doc links between them); a module that imports both traits and calls one on a concrete ring must name the trait (`Trig::sqrt(x)`, E0034 otherwise; generic `T: Trig` or `T: Elem` code is unaffected), which today is no module; a ring that is `Ranged` and wants `Elem` must implement `Trig` (implementing `Elem` directly conflicts with the blanket), which is the intended shape anyway. A downstream ring (scx-sketch's `Grad`) implements `Elem` with no coherence conflict, since it is a local type that is not `Trig`.
+2. **Name `Elem`**, as 79 and the 04 rows use it. For: settled by the plan; short in bounds (`T: Elem`). Against: says less than `Transcendental`; the module doc and the trait doc say what it is.
+3. **`Elem: Ring + Neg`**, the same base as `Ranged`. A residual needs `lift` and the four operations; `Ring`'s two ranged functions (`range_ends`, `join_padded`) have point defaults, so a dual pays nothing for them.
+
+Tests (`scx-num/src/trig.rs`, 2 new; none removed; every existing test unchanged):
+- `a_dual_runs_a_residual_through_elem`: a one-variable forward dual that implements `Ring + Neg + Elem` and not `Ranged` runs a residual written over `T: Elem` (the distance to a point on an ellipse plus its polar angle minus a `sinh` term, so all four functions); value within 1e-14 and derivative within 1e-13 of the closed forms at four parameters.
+- `trig_rings_run_the_residual_as_trig`: the same residual over `f64` through `Elem` equals the `Trig`-written one bit for bit, over `Ivl` equals it exactly and encloses the `f64` value.
+
+Count: no work added. No existing path calls through `Elem`; the blanket functions are `#[inline]` forwards. Timing of a `Trig`-generic evaluator (`sin_cos`, `sinh_cosh`, `sqrt`, `atan2`) over `f64`, `Ivl` and `Jet2`, release, best of three rounds, before/after: the three monomorphised evaluators disassemble to the same instructions at the same addresses in both builds (355 lines, `diff` empty), so the change adds no instruction to a `Trig` path. Wall time on a loaded machine (2M calls, 0.5M for `Jet2`), best of three: `f64` 80.1 / 66.8 ns, `Ivl` 254.7 / 211.5 ns, `Jet2` 811.8 / 700.5 ns; the gap is load and warm-up (the "before" run went first, its first round at 172 / 593 / 1,746 ns), not code, as the identical disassembly shows. Same sums in both runs.
+
+## 16. TE1 as built (11-29)
+
+New crate `scx-teeth` (layers.txt after `scx-planar`, before `scx-dxf`), depending on `scx-num` and `scx-nurbs`. Derived from the pin's `teeth/involute.rs` (headers record the changes); the series module and its test are written here.
+
+Public API.
+- `series`: `inv(a) = fmath::tan(a) - a` and `roll_angle(u) = u - fmath::atan(u)` in f64 (re-exported at the root); `inv_over<T: Trig>` and `roll_angle_over<T: Trig>`, which take the series when `ends()` is a range (not one point) inside `[-1/4, 1/4]` (`SERIES_REACH`) and the closed form otherwise.
+- `InvoluteRack { module, teeth: u32, pressure_angle (radians), addendum, dedendum, shift, tip_round, thinning }` with `cut() -> Result<RackCut, TeethError>`. `RackCut` holds the worked-out tooth: `pitch_radius`, `base_radius`, `pitch`, `tip_radius`, `root_radius`, `tooth_thickness`, `is_undercut`, `tip_half_angle`, `half_angle_at(R) -> Result`, `flank_height(R)`, `flank() -> Flank`, `fillet() -> Fillet`.
+- `HubSpaces { module, teeth, pressure_angle, space_width, minor_radius, major_radius, fillet_radius }` with `form() -> Result<HubForm, TeethError>`. `HubForm`: the circles, `half_at_base`, `half_at_minor`, `form_radius`, `rolls`, `round_centre`, `flank() -> HubFlank`.
+- `Flank` (by the rack point's height `v`), `Fillet` (by the angle of rolling `phi`) and `HubFlank` (by the length unwound `L`): each a `CurveFn<2>` with one evaluator generic over `T: Trig` (no other bound, so SK0's trait split does not touch it), `breaks() = &[]`, and an f64 `point`.
+- `TeethError::Refused(TeethRefusal)` (with `kind()` = `ErrorKind::Refused`), `TeethRefusal` with `OutOfRange { what: Quantity, value, low, high }`, `Overflow` and eleven geometric causes, and `Quantity` naming the thirteen numbers.
+
+Decisions, with the case for and against.
+1. **The pressure angle is on the whole open quarter turn `(0, pi/2]` in radians, not the pin's `[1°, 50°]` in degrees.** For: both ends are geometric: at 0 the rack's flanks are vertical and the cotangent in the flank is infinite; `FRAC_PI_2` is below `pi/2` as a double, so the base circle never shrinks to a point, and every steep angle that cannot be cut is refused by its cause (89° and `FRAC_PI_2` are `TipRoundsOverlap` with the usual tool). Against: angles above 50° are untested in practice and reach a regime (long, nearly radial flanks) the pin never produced; nothing there is wrong, only unusual. Radians because the crate's other angles are radians; a caller with degrees converts once.
+2. **The pin's caps that were not geometric are gone** (module ≤ 1000, addendum/dedendum/shift/round ≤ 5 modules, `MAX_TEETH`, `MAX_LENGTH`), with **`Overflow`** for sizes past the doubles' range. For: R8 puts counts on the Budget, and TE1 runs no loop that needs one; the geometric refusals catch every shape that cannot be cut (a tall addendum is `PointedBelowTip`, a deep dedendum `RootInsideAxis`). Against: `Overflow` is a representational refusal, not a geometric one; it is the one non-geometric cause, kept because the alternative is a NaN in a public number. Two teeth deep enough to reach the axis are refused as `RootInsideAxis` (the pin refused any count below 3); a single tooth that can be cut is accepted.
+3. **No slacks on the comparisons.** The pin's `1e-9 m`, `1e-12 r` and `1 + 1e-12` are gone; every refusal is an exact comparison of closed forms. Against: a case on the boundary flips with the last bit; that is the truth of the doubles given, and TE2's Krawczyk join decides what it needs with intervals.
+4. **The flank stays in the pin's rack parametrization** `R(phi)(r + v, v cot a)`. It has no cancellation near the base circle (it is trigonometric in a linear `phi` and linear in `v`), so it needs no series, and its enclosures hold the f64 points (tested). The hub flank is polar, `sqrt(L^2 + rb^2) (cos psi, sin psi)` with `psi = c - roll_angle_over(L/rb)`. For: the Cartesian form `R(c - u) rb (1, u)` adds about `2 w sin` of the turn's width near the cusp, while the polar one with the series is 26,000 times narrower at `L = 1e-3` (7.6e-11 against 2.0e-6, measured). Against: two forms of one involute in one crate.
+5. **The series hold derivatives through a jet.** The tail term `Theta a^k + D (k(k-1)/2) a^(k-2) (a - c)^2` holds the value and both derivatives of the tail for any jet of the argument (the proof is in `series.rs`'s module doc; a test pushes `t` and `t^2` through and checks against the derivatives in closed form). Against: the second term widens a jet's value by `d k(k-1)/2 |a|^(k-2) (a - c)^2`, which is far below the tail itself (`k >= 23`).
+6. **The branch is chosen by `ends()` alone, with no label.** f64 and any ring of one point never take the series (`lo < hi` fails), so the f64 generic form is the closed form (`s/c - a`, within 2 ulp of `inv`, tested), and an `Ivl` or jet takes it only inside the reach. Against: an `Ivl` of zero width takes the closed form; it is then exactly the f64 value, which is right.
+7. **The f64 `inv` keeps `tan a - a`.** On `[1°, 50°]` the subtraction is exact (Sterbenz), so the error is at most half an ulp of `tan a` (written bound, tested at 4,001 points against a double-double Taylor reference: worst 0.500 ulp of `tan a`, 3,449 ulp of `inv` itself near 1°). Against: relative accuracy near 1° is about 4e-13. No output depends on more (the flank does not use `inv`; the tip half angle and hub half angles add it to numbers near 1).
+8. **The test reference is built in the test file** (Taylor series summed in double-double to `1e-40`), as §4.7's last row allowed instead of a named external tool. It is checked against two hand values. Against: it shares no code with the crate but its double-double arithmetic is the test's own; an error there would show as a disagreement with the half-ulp bound, which it does not.
+9. **`tip_round`, `module` and `thinning` are plain `f64`** (lengths in model units, as 01's units rule keeps geometry); `teeth` is a `u32`. Against: a `Length` type would catch mixed units at the call; none of the crate's neighbours uses one.
+10. **The undercut tooth is untrimmed in TE1.** The flank starts on the base circle at `v_base = -r sin^2 a`, and the fillet runs to the rack flank's tangent point; where they cross (and the fillet separation proof) is TE2's. `NoFlankLeft` is decided in closed form, `|P(v)|^2 = (r + v)^2 + (v cot a)^2` against the tip radius, and the tip half angle is the closed form `s/(2r) + inv a - roll_angle(sqrt(ra^2 - rb^2)/rb)` rather than the angle of a computed point.
+11. **The fillet uses `sqrt(w^2 + vc^2)`, not `hypot`**: `hypot` has no `Trig` form, and the values are lengths of model size where overflow cannot occur once `cut()` has checked them finite.
+12. **No Budget in TE1**: no loop in the crate runs on data. The pin's `MAX_*` counts that cap work belong to TE3's loops.
+13. **`scx-planar` is not yet a dependency**: TE1 uses nothing of it (cargo warns on an unused one); layers.txt already orders `scx-teeth` above it for TE3's outline.
+
+Tests (19; `tests/involute.rs` 13, `tests/series.rs` 6). Truths: the circles and thickness in closed form over ten cases (`rb = m z cos a / 2`, `s = m(pi/2 + 2x tan a) - thinning`); `inv(20°)` and its monotony; the flank in polar form is the involute at every sample (`angle = s/(2r) + inv a - inv(acos(rb/R))`, 1e-11), `half_angle_at` and `flank_height` agree; the flank normal is tangent to the base circle at every sample (`|P . T| = rb` from the jet's first derivative); each piece's `Ivl` enclosure holds its points over eight sub-ranges; the fillet meets the flank with a continuous tangent where the tooth is not undercut; a sharp rack undercuts exactly below `z_min = 2(h - x)/sin^2 a` (four racks, teeth 3 to 79); the rack rolled past the shaft touches every flank and fillet point and never passes through (the test's own rack model, 4,000 steps plus a ternary refinement) and cuts away an undercut flank's foot; every refusal by its cause (17 rack, 10 hub). The hub flank's involute form, end radii and normal tangency, and its enclosure narrower than the closed form near the base circle. Series: f64 `inv` within half an ulp of `tan a` on `[1°, 50°]`; f64 generic forms against the functions; the enclosures hold the reference and are narrower than the closed form's at 15 start/width pairs inside the reach (`a = 1e-3`, width `1e-6`: 1.0e-12 against 2.0e-6); across zero; past the reach the closed form bit for bit; jets hold the derivatives.
+
+From the pin's `teeth/tests/involute.rs`: the circles, `inv`, the polar-form check, the fillet's smooth join, the rack model and the refusals were ported as truths; the outline, hub-from-shaft (`hub_for`) and fillet-proof tests are TE2's and TE3's.
+
+Measured (release, server build machine, one flank point, 2 million points; throwaway timer, not committed): one flank point is 30 ns in f64, 108 ns over an `Ivl` (3.5 times) and 728 ns as a `Jet2` (value and two derivatives, 24 times); a fillet point 24 ns and 117 ns; a hub flank point 59 ns and 161 ns with the closed form, 467 ns over an `Ivl` where the series is taken (2.9 times the closed form, for an enclosure 26,000 times narrower). Steady rounds 2 to 4 of 5; the machine was loaded (load 42), so the absolute numbers are high and the ratios are the useful part. The pin's hand-written `bend`/`held` enclosures are replaced by the generic `Ivl` path; the count of interval evaluations is TE2's to measure against the pin's 4,296.
+
+Open questions:
+- Whether the pressure angle should stay on the whole quarter turn (decision 1) or keep a documented practical range in the ops layer only.
+- Whether `Overflow` should be one of `TeethRefusal`'s causes or a separate `TeethError` kind (decision 2).
+- TE2 should decide whether the external flank near the base circle (undercut cusp) wants a polar evaluator as the hub flank has; the rack form has no cancellation there, so measured widths suggest not.
