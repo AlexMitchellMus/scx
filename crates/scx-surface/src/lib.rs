@@ -151,7 +151,9 @@ pub use invert::{Closest, Foot, Inversion};
 pub use meet::{Meet, MeetError, points_meet};
 pub use offset::{Collapse, OffsetError};
 pub use one_plane::{CREASE, NotNear, plane_bound};
-pub use pcurve::{Check, CurveKind, PcurveError, SurfaceKind, pcurve_of, pcurve_of_projection};
+pub use pcurve::{
+    Check, CurveKind, PcurveError, SurfaceKind, near_form, pcurve_of, pcurve_of_projection,
+};
 pub use plane::Plane;
 pub use procedural::{
     BlendSurface, Definition, Extrusion, Fold, InVolume, MAX_FOLD_PIECES, Motion, NetProof, Offset,
