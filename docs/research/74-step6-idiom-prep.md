@@ -7294,7 +7294,7 @@ bisection steps.
   `StallWhy` to its refusals (`EdgeOn`, `AlongRim` → `AlongEdge`, `NoBound` → `NoForm`, else
   `Unresolved`). Net diff: −2,115 and +99 lines in the old files, plus the 1,426-line shared
   module.
-- **Layers.** `layers.txt` already lists `scx-ssi` (line 13) below `scx-hlr` (line 22), so the
+- **Layers.** `layers.txt` (bottom to top) already lists `scx-ssi` before `scx-hlr`, so the
   edge hlr → ssi needs no edit.
 - **`root1`.** Newton starts from the chord's root and stays inside the sign bracket: a step
   that would leave the bracket bisects instead. It stops when a step would move the place by no
