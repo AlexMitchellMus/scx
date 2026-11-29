@@ -298,6 +298,12 @@ pub(super) trait Rules: Sized {
     /// tolerance (by its box) is a node square (module docs).
     const CRITICAL: bool = false;
 
+    /// Whether a curve along a rim edge is answered as that edge ([`RimSpan`], research 73
+    /// §32) rather than refused: the field is within the margin all along the edge,
+    /// strictly monotone off it, and its zeros in the square lie within an eighth of the
+    /// tolerance of it in space.
+    const RIM: bool = false;
+
     /// The rules' critical test of a square with box `bbox`, after the rim test and before
     /// the graph test; `None` passes the square on.
     fn critical(&self, _cell: &Cell<'_, Self>, _q: &Square, _bbox: &Extent3d) -> Option<Critical> {
@@ -650,6 +656,26 @@ enum Class {
     Split,
     /// Split, its squares in a loop ([`Critical::Loop`]).
     Loop,
+    /// A rim square whose zeros are its rim edge ([`RimSpan`]).
+    Rim(RimSpan),
+}
+
+/// A span of a cell's rim edge that is the zero set of every square it bounds (research
+/// 73 §32): the field is within the rules' margin all along it ([`Rules::rim_within`]),
+/// and its quotient off the edge, `h = (g - g|edge) / d` (`d` the distance from the edge
+/// in the square's unit square), is strictly signed past its rounding. Every zero of the
+/// exact field in the square then lies within `strip` (in space) of the edge, and the
+/// field has the sign `sign` past that strip.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct RimSpan {
+    /// The cell's edge (`s = 0`, `s = 1`, `t = 0`, `t = 1`).
+    pub(super) edge: usize,
+    /// Where the span starts and ends along the edge, in the cell's unit square.
+    pub(super) along: [f64; 2],
+    /// How far from the edge (in space, an upper bound) the square's zeros may lie.
+    pub(super) strip: f64,
+    /// The field's sign inside the square past the strip.
+    pub(super) sign: i8,
 }
 
 /// A critical square's contact, as the rules' critical test finds it (the field path's:
@@ -755,6 +781,8 @@ pub(super) struct CellOut {
     pub(super) overlaps: Vec<Overlap>,
     /// Each port's point in uv and its matching slack, for linking across cells.
     pub(super) ports: BTreeMap<PortKey, (Point2, f64)>,
+    /// The rim squares' spans, in the squares' grid order ([`RimSpan`]).
+    pub(super) rims: Vec<RimSpan>,
 }
 
 impl<R: Rules> Cell<'_, R> {
@@ -811,7 +839,12 @@ impl<R: Rules> Cell<'_, R> {
             Screen::Keep(bbox) => (bbox, false),
             Screen::Band(bbox) => (bbox, true),
         };
-        if self.runs_along_the_rim(q) {
+        if let Some(k) = self.runs_along_the_rim(q) {
+            if R::RIM
+                && let Some(span) = self.rim_span(q, k)
+            {
+                return Ok((Class::Rim(span), bbox));
+            }
             return Err(self.stall(StallWhy::AlongRim, q, bbox));
         }
         if let Some(b) = &bbox {
@@ -845,11 +878,14 @@ impl<R: Rules> Cell<'_, R> {
         Ok((Class::Split, bbox))
     }
 
-    /// Whether the field is within the rules' margin all along an edge of `q` on the rim:
+    /// The first edge of `q` on the rim along which the field is within the rules' margin:
     /// the curve may then run along the rim, where the sign at the grid points (zero
-    /// counted positive) cannot see it, so the square is refused (a curve on the boundary,
-    /// research 73 §19). The edge's coefficients are the square's own: no arithmetic.
-    fn runs_along_the_rim(&self, q: &Square) -> bool {
+    /// counted positive) cannot see it, so the square is refused (research 73 §19) unless
+    /// the rules answer it as the edge ([`Rules::RIM`], [`Cell::rim_span`]). With those
+    /// rules an edge along which the field is strictly monotone is passed over: the field
+    /// has at most one zero on it, so the curve crosses the rim there and does not run
+    /// along it. The edge's coefficients are the square's own: no arithmetic.
+    fn runs_along_the_rim(&self, q: &Square) -> Option<usize> {
         let [s0, s1, t0, t1] = q.grid();
         let end = 1_u64 << MAX_LEVEL;
         let edge = |b: &Bounded, k: usize| -> Option<Bounded> {
@@ -864,13 +900,95 @@ impl<R: Rules> Cell<'_, R> {
             Some(Bounded { f, err: b.err })
         };
         let on = [s0 == 0, s1 == end, t0 == 0, t1 == end];
-        (0..4).any(|k| {
+        let monotone = |g: &Bounded, k: usize| {
+            R::RIM
+                && if k < 2 {
+                    strict_sign(&g.deriv_v()).is_some()
+                } else {
+                    strict_sign(&g.deriv_u()).is_some()
+                }
+        };
+        (0..4).find(|&k| {
             self.rim.get(k).copied().unwrap_or(false)
                 && on.get(k).copied().unwrap_or(false)
-                && edge(&q.g, k).is_some_and(|g| match &q.wk {
-                    Some(wk) => edge(wk, k).is_some_and(|wk| self.rules.rim_within(&g, Some(&wk))),
-                    None => self.rules.rim_within(&g, None),
+                && edge(&q.g, k).is_some_and(|g| {
+                    !monotone(&g, k)
+                        && match &q.wk {
+                            Some(wk) => {
+                                edge(wk, k).is_some_and(|wk| self.rules.rim_within(&g, Some(&wk)))
+                            }
+                            None => self.rules.rim_within(&g, None),
+                        }
                 })
+        })
+    }
+
+    /// The rim span of `q` along its rim edge `k` (research 73 §32), or `None` when the
+    /// quotient off the edge is not strictly signed or the strip it bounds is wider than
+    /// an eighth of the tolerance in space (the surfaces then meet at a small angle along
+    /// the rim, or the curve leaves it: refused as before).
+    ///
+    /// With the edge as the first row and `d` the distance from it, `g = g0 + d h` exactly,
+    /// where `g0` is the edge's restriction and `h`'s coefficients are
+    /// `n / (i + 1) (b_{i+1} - b_0)` (degree `n` across the edge). A zero at `d` has
+    /// `d |h| <= |g0| + err`, so `d <= (max |g0| + err) / min |h|`. The window a segment's
+    /// root is taken at its end within is a quarter of the tolerance; an eighth keeps
+    /// every zero on the square's other edges inside it.
+    fn rim_span(&self, q: &Square, k: usize) -> Option<RimSpan> {
+        let oriented = match k {
+            0 | 1 => q.g.clone(),
+            _ => transpose(&q.g)?,
+        };
+        let (n, m) = oriented.f.degrees();
+        if n == 0 {
+            return None;
+        }
+        let rows: Vec<Vec<f64>> = (0..=n).map(|i| row(&oriented.f, i)).collect();
+        let rows: Vec<Vec<f64>> = if k == 1 || k == 3 {
+            rows.into_iter().rev().collect()
+        } else {
+            rows
+        };
+        let first = rows.first()?;
+        let mut h = Vec::with_capacity(n * (m + 1));
+        for (i, r) in rows.iter().skip(1).enumerate() {
+            #[allow(clippy::cast_precision_loss)]
+            let f = n as f64 / (i + 1) as f64;
+            for (x, y) in r.iter().zip(first) {
+                h.push(f * (x - y));
+            }
+        }
+        let max_h = h.iter().fold(0.0_f64, |a, x| a.max(x.abs()));
+        #[allow(clippy::cast_precision_loss)]
+        let err = up(2.0 * n as f64 * oriented.err + gamma(4) * max_h);
+        let h = Bounded {
+            f: Bernstein2::new(n - 1, m, h).ok()?,
+            err,
+        };
+        let sign = strict_sign(&h)?;
+        let r = range(&h);
+        let least = if sign > 0 { r.lo } else { -r.hi };
+        let g0 = first.iter().fold(0.0_f64, |a, x| a.max(x.abs()));
+        let side = q.side() as f64 / SCALE;
+        let (jac, len) = if k < 2 {
+            (self.j.first().copied()?, self.uv.x_length())
+        } else {
+            (self.j.get(1).copied()?, self.uv.y_length())
+        };
+        let strip = (((Ivl::from(g0) + Ivl::from(oriented.err)) / Ivl::from(least))
+            * Ivl::from(side)
+            * Ivl::from(len)
+            * Ivl::from(jac))
+        .hi;
+        if strip.is_nan() || strip > 0.125 * self.tol {
+            return None;
+        }
+        let [s0, s1, t0, t1] = q.grid().map(|x| x as f64 / SCALE);
+        Some(RimSpan {
+            edge: k,
+            along: if k < 2 { [t0, t1] } else { [s0, s1] },
+            strip,
+            sign,
         })
     }
 }
@@ -1487,6 +1605,7 @@ pub(super) fn trace_cell<R: Rules>(
     let mut nodes: Vec<(Square, Extent3d)> = Vec::new();
     let mut overlaps = Vec::new();
     let mut touches = Vec::new();
+    let mut rims = Vec::new();
     let mut memo = Memo::default();
     loop {
         while let Some(q) = todo.pop() {
@@ -1502,6 +1621,7 @@ pub(super) fn trace_cell<R: Rules>(
                 }
                 Class::Split => split_into(cell, &q, bbox, false, &mut todo)?,
                 Class::Loop => split_into(cell, &q, bbox, true, &mut todo)?,
+                Class::Rim(span) => rims.push(((q.i, q.j, q.level), span)),
             }
         }
         // Squares in grid order, so the assembly does not depend on the work order.
@@ -1521,11 +1641,13 @@ pub(super) fn trace_cell<R: Rules>(
         match cell.assemble(&graph, &nodes, &mut memo) {
             Assembled::Arcs(arcs, ports) => {
                 touches.sort_by_key(|(k, _)| *k);
+                rims.sort_by_key(|(k, _)| *k);
                 return Ok(CellOut {
                     arcs,
                     touches: touches.into_iter().map(|(_, n)| n).collect(),
                     overlaps,
                     ports,
+                    rims: rims.into_iter().map(|(_, r)| r).collect(),
                 });
             }
             Assembled::Refused(b) => {
