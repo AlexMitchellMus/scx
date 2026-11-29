@@ -6822,11 +6822,11 @@ centroids (74's row asked for overlap by a planar Boolean, which this is).
 
 1. Cones, tori and NURBS pairs are `Unsettled`. Cones of one apex and angle chart as a
    plane sector; tori by `(R phi, r theta)` when both radii match. Wanted by a flush join on
-   countersinks?
+   countersinks? Cones and tori settled by BW3c (§48c).
 2. A round face bounded by two whole circles and no seam (a girdle from a constructor that
    splits no seam) is `Loops`: the chart needs a cut. None of ours make one.
 3. The overlay runs at `a`'s resolution; with bodies of different resolutions, the coarser
-   would be safer. Same for `within` vs res.
+   would be safer. Same for `within` vs res. Settled by BW3c (§48c): the coarser.
 4. flush join (step 7) wants an inside point per region; `scx_planar` gives regions, a point
    inside one is a follow-up there.
 5. `faces_within` has no cut cells, so a big face against many small ones bounds each small
@@ -6843,6 +6843,202 @@ exactly as before.
 ### 48b.8 Proposed 04 row
 
 | 11-29 | (For the owner's review) BW3b: `scx_bodyq::flush_contact(&Brep, &Brep, budget, stop) -> FlushContact { flush: Vec<Flush { a, b, chart, overlap: Vec<Region>, area }>, unsettled: Vec<Unsettled { a, b, why: FlushDoubt }> }` replaces the centroid test (`flush_contact_points`): candidates by `faces_within` (BW3's face trees and bounds, every pair within the coarser coincidence), one surface turned over decided in closed form for plane, cylinder and sphere pairs, the overlap by `scx_planar::boolean` in a millimetre chart of the first face (the second repeated a turn either way), area exact. Anything else is `Unsettled`, never guessed. The planar region Boolean moves from scx-boolean into scx-planar (`boolean`, `RegionOp`, `RegionPiece`, `RegionBooleanError`), which scx-boolean now calls. | For: the overlap is proved, not sampled (the pin took level faces side by side for flush and capped at 8); one copy of the region Boolean, reachable from bodyq's layer; deterministic answer and work; `contact` untouched. Against: cones, tori, NURBS and slanted pcurves on round faces are unsettled; scx-planar's public surface grows by the arrangement; a small copy of `face_region` in bodyq. | 74 §48b |
+
+## 48c. BW3c as built (11-29)
+
+BW3b's open questions 1 and 3: `flush_contact` now settles cone pairs and torus pairs in
+closed form, and runs the overlay at the coarser of the two bodies' resolutions. A frustum in
+a countersink and a torus in a matching concave seat now get exact areas. Before this change
+both came back `Unsettled(Surface)`.
+
+### 48c.1 What changed
+
+- `Chart` has two new variants, each with `place`:
+  - `Chart::Cone { frame, half_angle, scale }`. The chart is `(s phi, l)`: `l` is the distance
+    from the apex along the ruling and `s` is millimetres of `x` per radian. The frame sits at
+    the apex with its z into the nappe; the half-angle is unsigned.
+  - `Chart::Torus { frame, major, minor }`. The chart is `(R phi, r theta)`, with `theta`
+    measured round the tube from its outer equator toward z.
+- `Chart` is not `#[non_exhaustive]`, so a downstream exhaustive `match` breaks. No caller
+  outside bodyq matches on it.
+- **One surface.**
+  - Cones: the apexes must be within the coincidence, the axes must point into the nappe the
+    same way with tilt at most `CREASE`, and the half-angles must agree. The bound is
+    `|apex_a - apex_b| + (sin tilt + |alpha_a - alpha_b|) * reach <= within`.
+  - Tori: the bound is `|Oa - Ob| + sin tilt * reach + |Ra - Rb| + |ra - rb| <= within`.
+  - Both kinds need one face convex and one concave at the sampled point. On a cone this is
+    the normal against the off-axis direction. On a torus it is the normal against the
+    direction from the tube's centre circle.
+- **Overlap.**
+  - A cone's step map samples its points 1 mm and 2 mm from the axis, because the angle about
+    the axis is undefined at the apex. The cone's own `v` scales to `l` by
+    `1 / cos(alpha)`.
+  - A torus's step map uses both STEP angles.
+  - The second face is repeated a turn either way along x (`2 pi s` on a cone, `2 pi R` on a
+    torus). On a torus it is also repeated round the tube along y (`2 pi r`), keeping every
+    combination that overlaps the first face's span.
+- **Area.** It is Green's integral of `P dx` along each line of the overlap, exact for lines:
+  - cone: `P = -sin(alpha) y^2 / (2 s)`;
+  - torus: `P = -(y + (r^2 / R) sin(y / r))`.
+  The sphere's integral is unchanged, now written in the same form.
+- **Resolution.** `res` is the coarser of `a.resolution()` and `b.resolution()` (it was `a`'s),
+  matching the coincidence.
+
+### 48c.2 Decisions (for and against)
+
+1. **The cone chart is `(s phi, l)`, a rectangle like the cylinder's, not the plane sector
+   (the cone's development).** The sector is isometric, so its area would fall out of
+   `Region::area`. In it, circles about the axis become arcs about the apex, and rulings
+   become rays from the apex.
+   - For the rectangle:
+     - Rulings and circles are vertical and horizontal lines, as on the cylinder, so
+       `round_loops`, its axis snapping and the shift by whole turns are reused as they are.
+     - A turn is a translation. In the sector it is a rotation by `2 pi sin(alpha)` about the
+       apex.
+     - Copies never wrap. In the sector, once `sin(alpha) > 1/2`, a face plus a rotated copy
+       spans more than `2 pi`, so a copy can land on the first face where the faces do not
+       meet on the cone. That needs cuts the rectangle never needs.
+   - Against:
+     - The chart does not keep area, so the area needs its own integral (one line of Green,
+       as for the sphere).
+     - Near the apex the chart's x stretches against true length, so the coincidence along
+       x is looser there in true terms by `s / (l sin alpha)`. The scale is the first face's
+       radius at the middle of its uv box, so over the face this stays within its own span of
+       radii.
+   - Rejected: the sector with rotated copies cut at the seam angle. It needs arcs in the
+     round-loop path, rotation in place of `shifted`, and a wrap rule for `sin(alpha) > 1/2`,
+     about three times the code for the same answers.
+   - This departs from the task's wording ("a plane sector"); recorded for review.
+2. **The torus chart is `(R phi, r theta)` with shifts on both axes.**
+   - For:
+     - The same rectangle path again; both seams handled by translation.
+     - A full torus face and a half-tube seat overlap whole, whichever seam each has.
+   - Against:
+     - Up to nine copies of `b` where three did before, though only the copies whose spans
+       overlap are kept (one in the seat cases).
+     - A horn torus's pole is a collapsed edge, treated as the sphere's poles are; it is
+       untested.
+3. **A cone's step map samples away from the apex.**
+   - For: `v = 0` may be the apex (a cone of radius 0 at its origin, which `Cone::new`
+     allows), where `atan2` gives no angle; 1 and 2 mm from the axis are always on the nappe.
+   - Against: a cone whose face is millimetres from the apex and huge is sampled far from the
+     face. The map is affine and exact, so this costs only rounding.
+4. **Cone axes must point into the nappe the same way.**
+   - For: two cones with one apex, axis and angle but opposite nappes meet only at the apex.
+   - Against: none found.
+5. **The torus convexity test is taken from the tube's centre circle.**
+   - For: it is the tube's own inside/outside, and it holds on the inner half of the tube
+     (where the surface is saddle-shaped), not only on the outer half.
+   - Against: a point on the axis has no centre circle; a ring torus has none there, and a
+     horn torus's pole is never the sampled middle.
+6. **Overlay at the coarser resolution.**
+   - For: symmetric, like the coincidence; a body built coarser is not overlaid finer than
+     it was built.
+   - Against: a fine body against a coarse one accepts a looser overlay. This is the same
+     trade decision 7 of §48b made for the coincidence.
+
+### 48c.3 Tests
+
+`crates/scx-bodyq/tests/flush_contact.rs` has 13 tests (was 10). Every expectation is a
+closed form.
+
+- **A frustum in a countersink of its radii (1 to 2 over a height of 2).**
+  - `pi (r0 + r1) * slant = 3 pi sqrt 5`, either order, charted on the seat's cone.
+  - The top half of the hole (radii 1.5 to 2 over 1): `3.5 pi sqrt 1.25`.
+  - Not flush: the frustum raised 0.5, and a frustum with top radius 1.9 (another
+    half-angle).
+- **Cones base to base meet over a cap (`pi`).**
+  - The same frustum twice is not flush: both walls are convex.
+- **A torus (R 4, r 1) in a seat of its tube.**
+  - `2 pi^2 R r = 8 pi^2`, either order, charted on the seat's torus.
+  - Not flush: the torus raised 0.5, and a tube of 0.9.
+- **Two equal tori, both convex: not flush.**
+  - Also not flush: a torus tilted by 0.01 rad in the seat.
+
+Removed on purpose: `a_pair_on_surfaces_it_cannot_compare_is_unsettled`. It proved two things:
+
+- two identical frusta come back `Unsettled(Surface)`;
+- a cone's top cap against another's bottom gives `pi`.
+
+The first is now false by design: the walls are both convex, so they are not flush. The test
+`cones_meet_over_a_cap_and_not_wall_to_wall` now asserts that, and keeps the `pi` cap case.
+
+No testkit body reaches `Unsettled(Surface)` any more, because no constructor makes a NURBS
+face. The doubt path is still in the code but now has no test (open question 2).
+
+There are two new testkit bodies:
+
+- `countersink(frame, radii, height, outer)`, with
+  `CountersinkFaces { seat, top, bottom, outside }`;
+- `torus_seat(frame, major, [minor, outer minor])`, with
+  `TorusSeatFaces { seat, outside, inner_rim, outer_rim }`.
+
+Both are built with `Assembly` and checked by `finish`. The made module's note now lists
+three bodies with no scx-make twin.
+
+### 48c.4 Work (before / after)
+
+The measure is budget units of `flush_contact`, in a debug build, from throwaway
+instrumentation (a test printing `budget.used()`, deleted). "Before" is main with the new
+bodies; there, the cone and torus cases stop at `Unsettled(Surface)`.
+
+| Case | Before units | Flush / unsettled | After units | Flush / unsettled |
+|---|---|---|---|---|
+| box on box | 109 | 1 / 0 | 109 | 1 / 0 |
+| overlapping boxes (5-offset) | 57 | 0 / 0 | 57 | 0 / 0 |
+| offset 6 x 7 | 107 | 1 / 0 | 107 | 1 / 0 |
+| stacked posts | 439 | 1 / 0 | 439 | 1 / 0 |
+| peg through | 242 | 1 / 0 | 242 | 1 / 0 |
+| peg halfway | 121 | 1 / 0 | 121 | 1 / 0 |
+| thin peg | 35 | 0 / 0 | 35 | 0 / 0 |
+| ball in seat | 196 | 1 / 0 | 196 | 1 / 0 |
+| ball raised | 13 | 0 / 0 | 13 | 0 / 0 |
+| slab and L | 155 | 1 / 0 | 155 | 1 / 0 |
+| frustum in countersink | 33 | 0 / 6 | 53 | 1 / 0 |
+| countersink, frustum first | 33 | 0 / 6 | 53 | 1 / 0 |
+| half frustum in countersink | 27 | 0 / 5 | 46 | 1 / 0 |
+| frustum raised | 27 | 0 / 4 | 27 | 0 / 0 |
+| same frustum twice | 25 | 0 / 5 | 25 | 0 / 0 |
+| torus in seat | 17 | 0 / 4 | 191 | 1 / 0 |
+| seat, torus first | 17 | 0 / 4 | 36 | 1 / 0 |
+| torus raised | 17 | 0 / 4 | 17 | 0 / 0 |
+| same torus twice | 5 | 0 / 1 | 5 | 0 / 0 |
+
+- **Existing cases:** unchanged to the unit. The only change on their path is the
+  resolution, and both bodies there share one.
+- **Rejected pairs:** cost no more. The closed forms reject before any overlay.
+- **Added work:**
+  - Each new flush pair costs one overlay: 19 to 20 units for a cone pair.
+  - A torus pair costs 19 units with the full torus as `a`, and 174 with the seat as `a`.
+    Both runs place one copy of `b` (instrumented: one shift each way). The difference is
+    the planar Boolean's work on those two rectangles, which share three edges either way.
+    It depends on which operand is the smaller one, which is `scx_planar::boolean`'s and
+    not this change's (open question 1).
+
+### 48c.5 Deviations and open questions
+
+Deviation: the cone chart is the rectangle `(s phi, l)`, not the plane sector (decision 1).
+
+1. The planar Boolean's work depends on operand order (torus 174 against 19 units for the
+   same rectangles). Worth a look in scx-planar (whether the collinear-overlap handling
+   charges per atom pair along the shared edges) before flush join runs it on large faces.
+2. `Unsettled(Surface)` now has no test body: it needs a NURBS face in testkit, or a unit
+   test inside bodyq on a hand-built `Brep`.
+3. Cone faces that reach the apex (`cone(.., [r, 0], ..)` in a countersink to a point) are
+   charted, with the apex as the line `l = 0`, but are not tested.
+4. A horn torus seat is not tested.
+
+### 48c.6 Checks
+
+All three pass:
+
+- `cargo clippy -p scx-planar -p scx-boolean -p scx-bodyq -p scx-testkit --all-targets -D
+  warnings`;
+- `cargo nextest run` for the same crates;
+- `cargo test --doc -p scx-planar -p scx-bodyq`.
+
+There is no difftest. scx-boolean and scx-planar are untouched, and `flush_contact` is in
+no difftest group.
 
 ## 49. BW8c as built (11-28)
 
@@ -8121,7 +8317,6 @@ unedited; they still do.
 
 | 11-29 | (For the owner's review) HL6: drawings are done on the named list (testkit primitives, built Boolean recipes, the 480-file MFCAD sample): every part drawn with no `uncertain` span, the primitives equal to closed form (sphere circle, cylinder generators at plus and minus r, box-behind-box hidden length, every hole of a plate hiding the same arc). Testkit gains `plate`, `cut_sphere`, `wire`, `part`, `grid`; `scx-hlr` tries more probe points where `contains_uv` cannot tell | 3 parts wait on step 5 by name (torus, `tpipe`), and two defects are open: an edge's tangency with a silhouette is not always cut (4 of 60 views of the cut ball show a wrong stretch), and cuts are good to 1e-4 mm, not 1e-5 | 74 §55 |
 
-
 ## 55b. HL7 as built (11-29)
 
 HL7 closes §55.4's findings 1 and 2. They had different causes, neither of them a missed
@@ -8291,3 +8486,252 @@ noise, and the median ratio is 0.985. The wire edge reads +8 %, which is 0.1 µs
    the drawn ranges in `spans`, as every cut is, and `holds_exact` compares points, not only
    parameters. So it is harmless, but it is not normalised.
 3. §55.4 finding 3 (`contains_uv` `None` at a boundary vertex's level) is unchanged.
+
+## 55c. HL8 as built (11-29)
+
+§55.6 item 2: views of parts with a spherical face took 3 to 14 ms. Branch `hl8`, one commit
+in `scx-bodyq` and one in the `scx-hlr` example. No public API change.
+
+### 55c.1 Where the time went
+
+Nearly all of it was in `prepare`, in each body's tight box, on the sphere's face. `face_search`
+finds each side of a face's box by an interval search over the uv hull, and every cell it keeps
+asks `Face::side_of_cell`. On a sphere a side's maximum is usually inside the face, and the search
+converges there slowly, so it asks the region test hundreds of times. A callgrind profile of one
+sphere view put about 240 million instructions there. The drawing itself (`hidden_lines` on a
+prepared scene) is 2 to 5 µs, as §54.2 measured.
+
+This reconciles §55.6's two numbers. drawing_perf's "µs prepare" column reused one scratch
+across calls, so after the first call it timed a memo hit (0.8 µs), not the 7 ms a view pays
+cold. That column now prepares cold, with a fresh scratch each call.
+
+### 55c.2 What changed
+
+`face_search` (`crates/scx-bodyq/src/tight.rs`) gains a closed form on a sphere, `peak`. On a
+sphere, the only critical point of a coordinate that can be a largest value is the centre plus the
+radius along that axis. The opposite point is the least. Each side therefore takes:
+
+- an upper bound for the whole sphere (the centre's coordinate plus the radius, rounded up), met
+  with the loose box's side;
+- the face's own answer at that point, from `Face::contains_uv` at the point's foot:
+  - `Inside`: the side is that bound;
+  - `Outside`: the side is the edges' maximum;
+  - `Near` or no answer: the interval search runs as before.
+
+Both answers are certified, so no unproved shortcut is added. The surface kind is matched per
+side, so other surfaces pay only that match. A sphere side adds one inversion and one
+`contains_uv`.
+
+HL7's cut-root code in `scx-hlr` is not touched.
+
+### 55c.3 Measurements
+
+Release build on the main box, loaded (load 9 to 25), so times vary about ±15 % between runs.
+"view" is drawing_perf's µs per view, preparation included. "prepare" is a cold `prepare`
+measured by a throwaway harness (not committed), with a fresh scratch each call. "work" is
+drawing_perf's least complete budget. Every part's lines, spans, hidden and pending counts are the
+same before and after, on all 43 rows.
+
+| part | view µs | cold prepare µs | work |
+|---|---|---|---|
+| sphere | 13,136 -> 98 | 14,516 -> 172 | 815 -> 38 |
+| ball cut by a plane | 16,393 -> 1,939 | 20,151 -> 2,279 | 1,233 -> 399 |
+| sphere-and-box | 5,591 -> 198 | 4,816 -> 140 | 630 -> 316 |
+| tangent-sphere-box | 17,272 -> 225 | 13,535 -> 106 | 959 -> 274 |
+| seam-sphere-box | 18,647 -> 244 | 15,065 -> 101 | 959 -> 404 |
+| seam-box-sphere | 18,334 -> 240 | 15,762 -> 99 | 959 -> 404 |
+| off-seam-sphere-box | 14,674 -> 268 | 11,825 -> 104 | 848 -> 452 |
+| seam-sphere-sphere | 33,326 -> 223 | 28,537 -> 183 | 1,508 -> 90 |
+| seam-box-minus-sphere | 5,153 -> 330 | 3,949 -> 96 | 531 -> 531 |
+| seam-cylinder-sphere | 14,494 -> 278 | 14,409 -> 174 | 1,156 -> 578 |
+| off-seam-cylinder-sphere | 9,378 -> 263 | 11,239 -> 171 | 970 -> 572 |
+| seam-torus-sphere | 14,820 -> 160 | 17,178 -> 156 | 939 -> 284 |
+| block | 62.9 -> 61.6 | 15.9 -> 17.2 | 149 -> 149 |
+| cylinder | 173.2 -> 200.9 | 78.8 -> 91.6 | 534 -> 534 |
+| tpipe | 380,435 -> 292,349 | 256,602 -> 249,707 | 242,226 -> 242,226 |
+
+The table's block and cylinder after-rows were run while the lane was building. The same
+harness was then run back to back, before and after, twice each. Those runs, in µs per view:
+
+- block: 84.1 and 81.1 -> 82.9 and 72.6;
+- cylinder: 224.8 and 217.7 -> 222.4 and 199.7;
+- cone, torus, box-box-union and plate-4: also equal within noise.
+
+The tight-box cells (work units) of those parts are identical. The sphere rows' work is now
+mostly the drawing's. seam-box-minus-sphere's least budget is set by `hidden_lines`, so it does
+not move, but its prepare cells fall from 226 to 156.
+
+### 55c.4 Findings
+
+1. **The cut ball's +y side is loose, before and after.** The ball is cut by the plane y = 1 and
+   keeps y <= 1, so its true +y side is 1.0. The tight box gives 2.5, the sphere's own side. The
+   peak's foot (u = 1/4 on the equator) sits level with a boundary vertex on every ray
+   `contains_uv` tries, so it answers `None`. `side_of_cell` on a small cell round the foot also
+   answers `None`; that was tried and dropped. The interval search then cannot prove any cell
+   outside, and after about 1,000 cells it returns the same loose 2.5. That side is the ball's
+   remaining 1.9 ms. Fixing the boundary ray test in `scx-brep` would make the side exact and
+   the view about 0.1 ms. It is not in this task's scope; left open.
+2. **The T-pipe shares the place, not the cause.** 88 % of its view (250 of 292 ms) is the
+   cold `prepare`, not the `Pending::Curve` edges §55.6 named. That cost is the same tight-box
+   search, but on cylinder faces trimmed by the pipes' intersection curve: 1,124 cells at about
+   0.2 ms each. The sphere closed form does not apply, and it was not chased. Also, §55.5's
+   *warm* prepare of 53 ms means the memo does not serve the T-pipe's tight boxes. Some entry
+   misses or is never kept.
+
+### 55c.5 Tests
+
+`a_sphere_is_boxed_without_a_search` (`crates/scx-bodyq/tests/tight_box.rs`) boxes the made
+sphere to its closed form and bounds the work at 100 units (38 now, 815 before). The existing
+closed-form tests cover the `Inside` and `Outside` paths on tilted caps, the generated sphere
+and lunes, and the memo. They pass unedited. No test removed.
+
+### 55c.6 Gates (local)
+
+`cargo fmt --all --check`; `cargo clippy -p scx-bodyq -p scx-hlr --all-targets -- -D warnings`;
+`cargo nextest run -p scx-bodyq -p scx-hlr` (369 passed, 2 skipped). No difftest group compares
+`tight_box`: `t_slice` uses `scx_bodyq::classify_point` only, which does not call it.
+
+### 55c.7 Open
+
+1. The boundary ray test's `None` level with a vertex (finding 1). It makes the cut ball's +y
+   side loose and slow.
+2. The T-pipe's tight boxes: cold cost per cell on intersection-curve trims, and the warm memo
+   miss (finding 2).
+
+### 55c.8 Proposed 04 row
+
+| 11-29 | (For the owner's review) HL8: a sphere face's tight box side is found in closed form. The surface's extreme is the side when the face holds that point, and the edges' maximum when the face proves it outside. The interval search runs only where the region test cannot tell. Results unchanged on every named part | Sphere views 5-33 ms -> 0.1-0.3 ms (the cut ball 16 -> 1.9 ms); the cost was `prepare`'s cold tight box, not `hidden_lines`. Other surfaces unchanged (one kind match per side). drawing_perf's prepare column now cold. Open: the cut ball's +y side is loose where `contains_uv` cannot tell at a vertex level, and the T-pipe's 250 ms is the same tight-box search on intersection-curve trims (and a warm memo miss) | 74 §55c |
+
+## 55d. HL7b as built (11-29)
+
+HL7b closes §55b.5's items 1 and 2. A torus contour and a traced (freeform) silhouette now
+record where they meet their face's boundary edges, as the plane-cut silhouettes have since
+§55b, so the drawing cuts those edges at the meet itself. An `Overlap` hit's parameter on a
+closed edge is brought into the edge's interval. `Silhouette::meets` and `EdgeMeet` are now
+public (both `#[non_exhaustive]`), so the meets can be read and tested.
+
+### 55d.1 The torus contour's meets
+
+A torus face's candidates carry closed-form splits (`Splitter::Found`): a meridian edge at its
+angle, a parallel at `phi +- acos q` (§43). `trim` now takes each split's point on the
+candidate and inverts it onto every boundary edge (`Curve::invert_within` in the edge's
+interval). The edge is met where the foot is inside the interval and within the edge's
+`near`, the same distance test `plane_splits` uses. Both branches of the contour get both
+angles of a parallel, and at each angle only one branch is on the edge. The other branch's
+point lies off the edge and is rejected by the distance test.
+
+For: no change to `contour.rs` or to `Splitter`. A split at a vertex meets both edges there,
+which is correct, since the silhouette passes through the vertex. The test that rejects the
+other branch is the plane path's own.
+
+Against: each split is inverted against every rim, `rims x splits` inversions per candidate,
+where carrying the rim's index with each split would invert once. A torus face has a few
+rims and splits, and the inversions are closed form (a torus rim is always
+a circle, or `kind` leaves it `Undecided`). Each one is charged one work unit, so the cost is
+visible. Carrying the index would still need the branch test, and it would change the
+`Splitter` shape that HL3's outline shares.
+
+### 55d.2 The traced silhouette's meets
+
+`trim_traced` cuts the traced uv polyline at its crossings with the face's boundary segments
+(a line pcurve, or a degree-1 NURBS pcurve's control polygon). `boundary` now keeps, for
+each segment, its edge, the edge's parameters at its two ends (a pcurve shares its edge's
+parameter, `UseGeom::Pcurve`), and the pcurve with its interval. `crossing` returns the
+fraction along both segments. At a crossing, the new `Run::edge_meet` starts from the
+segment's lerped parameter. It brackets a sign change of `g = (S_u x S_v) . d` along the
+pcurve outward from there, at most 4 doublings from half a segment, within the pcurve's
+interval, and halves the bracket down to rounding. The root is the meet, in the edge's own
+parameter. With no sign change it records no meet: the traced curve only grazes the edge, or
+the crossing is the end of a collinear overlap. That crossing's cut then rests on the images,
+as before. Repeated meets (a crossing at a segment's shared end) are dropped.
+
+For: no change in `scx-ssi`. HL4d is working inside `zeros.rs` and SM6c is porting onto
+`field.rs`, and the meet is taken entirely on the hlr side as the brief asked. The edge's
+parameter is exact to rounding along the edge, and it does not depend on the trace's
+deviation (up to 1e-3 at the trace's accuracy).
+
+Against:
+- A meet costs about 55 evaluations of the surface's first jet: one at the start, two per
+  doubling, about 50 halvings. Each evaluation is charged one work unit.
+- If two silhouettes cross one edge within a few segment lengths, the bracket can catch the
+  other one's root. That point is still a true meet of the silhouette set with the edge, so
+  the cut is correct. The missed crossing falls back to the images, which is no worse than
+  before.
+- A curved pcurve (`Undecided::TrimCurve`) still gets no meets, as it gets no trim (HL4's
+  open item).
+
+The other place to take the meets was the trace's chain ends in `scx_ssi::general::zeros`.
+That would need a new public result from ssi, which is under change by two builders, and the
+ends still carry the trace's deviation. It was not taken.
+
+### 55d.3 The overlap's parameter
+
+`plane_splits` now passes an overlap end's edge parameter through `into_interval`. On a
+closed edge (a periodic curve) a parameter outside the edge's interval by whole periods is
+moved back into it. Any other parameter, or any parameter on an open edge, is left as it is.
+The cut was already harmless, since `spans` filters every cut by the drawn ranges. The meet
+parameter is now the edge's own, which is what the public `EdgeMeet` says it is.
+
+### 55d.4 Tests
+
+- `silhouettes.rs::a_cut_torus_contour_meets_its_parallels_in_closed_form`. Body: new
+  testkit `made::cut_torus` (R 4, r 1, cut at z 0.5: two parallels, one seam meridian, a flat
+  annulus). Views: 60 spread over the sphere, plus along and across the axis. Every meet on
+  each parallel equals `phi +- acos q` from the closed form. There are none where `|q| > 1`
+  or along the axis, and the count matches. The worst angle error is held under 1e-12.
+- `silhouettes.rs::a_traced_silhouette_meets_its_rims_where_the_normal_is_square_to_the_sight`.
+  Body: the polynomial extrusion of HL4's freeform test. Each traced generator has exactly two
+  meets, one on the bottom rim and one on the top. At each, `n . d` is under 1e-12 and the
+  point is within the trace's deviation of the traced end.
+- `silhouette::tests::a_closed_edges_parameter_is_brought_into_its_interval` (unit test).
+- No test was removed or changed.
+
+A drawing-level closed form, as in the cut ball's test, is not possible yet. Over all 60
+views, each parallel of the cut torus is one `Pending` span: the torus contour has no image
+(`Pending::TorusContour`), so the face's outline is unknown and every span behind its box
+waits on it. Measured with a temporary test, since deleted. The outer parallel's seen length
+has a closed form, `rho_o (2 pi - 2 acos k)` with `k = -tan a d_z / |d_h|`, ready for when
+the torus contour gets an image (step 5). The inner parallel can be hidden across the hole,
+and that depends on the contour's image.
+
+### 55d.5 Perf
+
+(Numbered §55d: HL8 took §55c on main while this was built. The rounds below ran before
+HL8 merged, so both sides use the warm `prepare` column.)
+
+`drawing_perf` over its 43 parts, five interleaved rounds of main (84899494) and HL7b, least
+µs per view (with prepare) of the five. Lines, spans, hidden and pending match on every
+part, and so does the work count: none of the 43 parts has a torus face with boundary rims
+or a traced silhouette that meets an edge, so no inversion or jet evaluation is added on
+them. The times move by -7.7% to +2.3% (median +0.8%); the -7.7% is the 1.2 µs wire edge.
+The spread is within the rounds' own noise on these parts.
+
+| part | µs per view before | after | work before = after |
+|---|---|---|---|
+| torus | 77.5 | 76.7 | 272 |
+| torus-minus-box | 88.1 | 89.2 | 566 |
+| seam-torus-sphere | 10550.2 | 10528.1 | 939 |
+| ball cut by a plane | 15085.6 | 15213.0 | 1233 |
+| tpipe | 229354.0 | 228411.3 | 242226 |
+| plate-12 | 95485.7 | 96692.1 | 210692 |
+| gear-60 | 24075.4 | 24404.9 | 89770 |
+| interleaved-grids-8 | 36271.7 | 36832.7 | 113365 |
+
+The added work falls on the new tests' bodies only: per torus candidate, one inversion per
+rim per split; per traced crossing with a sign change, about 55 jet evaluations.
+
+### 55d.6 Gates
+
+On the branch after merging main (84899494), before HL8 and HL4d's `zeros.rs` change merged: fmt clean; clippy `-p scx-hlr -p scx-testkit
+--all-targets -D warnings` clean; nextest `-p scx-hlr -p scx-testkit -p scx-boolean
+-p scx-make` 823 passed, 21 skipped; difftest `t_slice` 4 passed. After marking the two types
+`#[non_exhaustive]`: clippy clean, `scx-hlr` nextest 107 passed.
+After merging main again (b5a44f33, with HL8 and HL4d): fmt clean, clippy clean, the same
+nextest set 833 passed, 21 skipped, `t_slice` 4 passed.
+
+### 55d.7 Open
+
+1. The cut torus's drawing-level closed form waits on an image for the torus contour (step 5).
+2. A traced silhouette's crossing with a curved pcurve has neither a trim nor a meet (HL4's
+   `Undecided::TrimCurve`).
+3. §55.4 finding 3 (`contains_uv` returning `None` at a boundary vertex's level) is unchanged.
