@@ -4,7 +4,8 @@
 //! rod a torus sector, their volume and area in closed form through scx-mass; bend then
 //! unbend is the identity; a coaxial cylinder's twist is itself as a surface and its seam's
 //! helix is refused by name; each domain refusal names the face and edge; and the contract
-//! holds on every result.
+//! holds on every result. A wedge (slanted edges in the planes of constant `v`) bends
+//! to its Pappus volume and area and back to itself, and one reaching the axis is refused.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
@@ -19,9 +20,10 @@ use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Bend, Image, Twist, Uv, VolumeMap};
-use scx_testkit::bodies::made;
+use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -301,4 +303,72 @@ fn the_budget_and_the_stop_are_kept() {
         run_with(&body, &bend(10.0), &Settings::new(), &stop).err(),
         Some(DeformError::Cancelled)
     );
+}
+
+/// The prism of the polygon `profile` in the local `(u, w)` plane, over `v` in `[-h, h]`.
+fn prism(profile: &[[f64; 2]], h: f64) -> Brep {
+    let doc = Document::default();
+    // Its x along local u, its z along -v, so its y is local w.
+    let f = skew();
+    let frame = Frame::new(f.origin(), -*f.y(), *f.x()).unwrap();
+    let n = profile.len();
+    let segs = (0..n)
+        .map(|i| {
+            let (a, b) = (profile[i], profile[(i + 1) % n]);
+            Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
+        })
+        .collect();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    made::extrude(&region, &frame, Span::new(mm(-h), mm(h)), &doc)
+        .unwrap()
+        .body
+}
+
+/// A trapezoid in `(u, w)`: bottom `u in [8, 12]` at `w = 0`, top `[9, 11]` at `w = 3`.
+const WEDGE: [[f64; 2]; 4] = [[8.0, 0.0], [12.0, 0.0], [11.0, 3.0], [9.0, 3.0]];
+
+#[test]
+fn a_bent_wedge_is_its_pappus_solid_and_unbends_to_itself() {
+    // v in [-6, 6] at d = 10: 1.2 rad. Every cross-section turns about the axis, so the
+    // volume is A u_bar theta and each wall's area is its side's length times its centroid's
+    // u times theta (Pappus); the ends keep the trapezoid's area.
+    let body = prism(&WEDGE, 6.0);
+    let bent = run(&body, &bend(10.0)).unwrap();
+    assert_eq!(counts(&bent), counts(&body));
+    let theta = 1.2;
+    let area_profile = (4.0 + 2.0) / 2.0 * 3.0;
+    close(vol(&bent), area_profile * 10.0 * theta, "volume");
+    let slant = 10.0_f64.sqrt();
+    let walls = (4.0 * 10.0 + 2.0 * 10.0 + slant * 11.5 + slant * 8.5) * theta;
+    close(surface_area(&bent), 2.0 * area_profile + walls, "area");
+    for (v, w) in body.vertices().zip(bent.vertices()) {
+        assert!(w.point().distance(bend(10.0).map(v.point())) <= 1e-12);
+    }
+    // Back by the unbend, as two calls and as a chain.
+    let back = run(&bent, &unbend(10.0)).unwrap();
+    let chained = run(
+        &body,
+        &VolumeMap::Chain(Arc::from([bend(10.0), unbend(10.0)])),
+    )
+    .unwrap();
+    for out in [&back, &chained] {
+        assert_eq!(counts(out), counts(&body));
+        for (v, w) in body.vertices().zip(out.vertices()) {
+            assert!(w.point().distance(v.point()) <= 1e-12, "{v:?} vs {w:?}");
+        }
+        close(vol(out), vol(&body), "volume");
+        close(surface_area(out), surface_area(&body), "area");
+    }
+}
+
+#[test]
+fn a_wedge_reaching_the_axis_is_refused() {
+    // A slanted side running from u = 2 to u = -1: the bend folds it.
+    let body = prism(&[[2.0, 0.0], [5.0, 0.0], [5.0, 3.0], [-1.0, 3.0]], 1.0);
+    match run(&body, &bend(10.0)) {
+        Err(DeformError::Refused(DeformRefusal::MeetsAxis { face, edge })) => {
+            named(&body, face, edge);
+        }
+        other => panic!("{other:?}"),
+    }
 }

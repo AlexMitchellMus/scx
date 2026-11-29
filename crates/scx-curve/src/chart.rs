@@ -41,7 +41,8 @@ use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::jet::CurveJet2;
+use scx_num::interval::Ivl;
+use scx_num::jet::{CurveJet, CurveJet2};
 use scx_num::math::EFF_ZERO;
 use scx_num::trig::Trig;
 use scx_num::units::Length;
@@ -317,11 +318,47 @@ impl OnChart {
     /// and for `D >= 16`; an interval meeting several arcs holds each arc's values.
     #[must_use]
     pub fn jet_over<T: Trig, const D: usize>(&self, t: T, side: Approach) -> CurveJet2<D, T> {
+        if D + 1 > TERMS {
+            return undefined_jet();
+        }
+        self.chart_jet(t, self.curve.jet_over::<T, D>(t, side), side)
+    }
+
+    /// An enclosure of the uv over `[a, b]`, `a < b`: the chart's inverse of the 3-D curve's
+    /// [`Curve::enclose_over`] (a NURBS curve's control hull), lifted by the reference over
+    /// the range. The inverse holds every arc the box meets, so it holds the uv of every
+    /// point in the box.
+    #[must_use]
+    pub fn enclose_over(&self, a: f64, b: f64) -> Point2<Ivl> {
+        let c = CurveJet {
+            point: self.curve.enclose_over(a, b),
+            d: [],
+        };
+        self.chart_jet::<Ivl, 0>(Ivl::new(a, b), c, Approach::Above)
+            .point
+    }
+
+    /// An enclosure of the uv and its first derivative over `[a, b]`, `a < b`, as
+    /// [`OnChart::enclose_over`]: through the 3-D curve's [`Curve::enclose_jet_over`].
+    #[must_use]
+    pub fn enclose_jet_over(&self, a: f64, b: f64) -> CurveJet2<1, Ivl> {
+        let c = self.curve.enclose_jet_over(a, b);
+        self.chart_jet(Ivl::new(a, b), c, Approach::Above)
+    }
+
+    /// The uv and its first `D` derivatives at `t` from the 3-D curve's jet `c` at `t`
+    /// ([`OnChart::jet_over`] with the jet given): over a box, an enclosure for every
+    /// 3-D point and derivative in `c`'s boxes.
+    fn chart_jet<T: Trig, const D: usize>(
+        &self,
+        t: T,
+        c: CurveJet<D, T>,
+        side: Approach,
+    ) -> CurveJet2<D, T> {
         let n = D + 1;
         if n > TERMS {
             return undefined_jet();
         }
-        let c = self.curve.jet_over::<T, D>(t, side);
         let f = self.chart.local();
         let l = T::lift;
         let zero = l(0.0);

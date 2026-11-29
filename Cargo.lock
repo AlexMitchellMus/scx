@@ -534,6 +534,8 @@ dependencies = [
  "scx-tess",
  "scx-testkit",
  "solidcore",
+ "solidcore-ops",
+ "solidcore-record",
 ]
 
 [[package]]
