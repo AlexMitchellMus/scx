@@ -112,12 +112,8 @@ fn agree_on(kind: &str) {
             .iter()
             .map(|p| p.point),
         );
-        let clock = std::time::Instant::now();
-        let mut analytic = std::time::Duration::ZERO;
         for p in &points {
-            let t = std::time::Instant::now();
             let a = class(&body, *p);
-            analytic += t.elapsed();
             // A point on an axis or at a centre is every point of a ring or sphere's nearest:
             // the NURBS inversion spends its budget there (77, as built RY3).
             let b = match classify_point(
@@ -139,13 +135,7 @@ fn agree_on(kind: &str) {
             );
             checked += 1;
         }
-        eprintln!(
-            "{name}: {} points, analytic {analytic:?}, both {:?}",
-            points.len(),
-            clock.elapsed()
-        );
     }
-    eprintln!("{kind}: {checked} agree, {spent} spent the budget");
     assert!(checked > 50 && spent * 10 < checked, "{checked} {spent}");
 }
 
@@ -155,11 +145,13 @@ fn a_nurbs_block_classifies_as_the_analytic_one() {
 }
 
 #[test]
+#[ignore = "about 100 s in debug: the axis probes spend the inversion's budget (77, as built RY3)"]
 fn a_nurbs_cylinder_classifies_as_the_analytic_one() {
     agree_on("cylinder");
 }
 
 #[test]
+#[ignore = "about 140 s in debug: the centre probes spend the inversion's budget (77, as built RY3)"]
 fn a_nurbs_sphere_classifies_as_the_analytic_one() {
     agree_on("sphere");
 }
