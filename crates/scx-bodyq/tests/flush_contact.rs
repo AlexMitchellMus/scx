@@ -4,7 +4,8 @@
 // closed form (an overlap's area, a centre), not the pin's output: the pin compared a face's
 // centroid with the other's plane and never asked whether the faces overlap.
 //! `flush_contact` (research 74 §6, §48b) against closed forms: coplanar blocks, a peg in a
-//! hole of its radius, a ball in a seat of its radius, and their near misses.
+//! hole of its radius, a ball in a seat of its radius, a frustum in a countersink, a torus in
+//! a seat of its tube (§48c), and their near misses.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -14,7 +15,7 @@
 
 use core::f64::consts::PI;
 
-use scx_bodyq::{BodyqError, Chart, FlushContact, FlushDoubt, flush_contact};
+use scx_bodyq::{BodyqError, Chart, FlushContact, flush_contact};
 use scx_brep::{Brep, Document, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
@@ -22,7 +23,8 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_testkit::bodies::made::{
-    Region, Segment, Span, block, bowl, cone, cylinder, extrude, sphere,
+    Region, Segment, Span, block, bowl, cone, countersink, cylinder, extrude, sphere, torus,
+    torus_seat,
 };
 
 fn doc() -> Document {
@@ -269,26 +271,94 @@ fn the_answer_and_its_work_are_the_same_each_time() {
     ));
 }
 
-/// Two cones stacked base to base meet over their caps' disc; a cone against a cone (the same
-/// cone, twice) is a pair this query does not settle, and says so rather than guess.
+/// A frustum in a countersink of its radii: flush over its wall, `pi (r0 + r1)` times the
+/// slant; a frustum on the same cone over part of the hole, over its own wall; raised, or
+/// of other radii, not at all.
 #[test]
-fn a_pair_on_surfaces_it_cannot_compare_is_unsettled() {
+fn a_frustum_in_a_countersink_of_its_radii_is_flush_over_its_wall() {
+    let sink = countersink(&Frame::WORLD, [mm(1.0), mm(2.0)], mm(2.0), mm(4.0), &doc()).unwrap();
+    let frustum = |z: f64, radii: [f64; 2], h: f64| {
+        cone(&at(0.0, 0.0, z), radii.map(mm), mm(h), &doc())
+            .unwrap()
+            .body
+    };
+    let whole = 3.0 * PI * 5.0_f64.sqrt();
+    let f = run(&sink.body, &frustum(0.0, [1.0, 2.0], 2.0));
+    one(&f, whole);
+    assert_eq!(f.flush[0].a, sink.faces.seat);
+    assert!(matches!(f.flush[0].chart, Chart::Cone { .. }), "{f:?}");
+    one(&run(&frustum(0.0, [1.0, 2.0], 2.0), &sink.body), whole);
+    // the top half of the hole: radii 1.5 to 2 over a height of 1
+    one(
+        &run(&sink.body, &frustum(1.0, [1.5, 2.0], 1.0)),
+        3.5 * PI * 1.25_f64.sqrt(),
+    );
+    assert!(
+        run(&sink.body, &frustum(0.5, [1.0, 2.0], 2.0))
+            .flush
+            .is_empty()
+    );
+    assert!(
+        run(&sink.body, &frustum(0.0, [1.0, 1.9], 2.0))
+            .flush
+            .is_empty()
+    );
+}
+
+/// Two cones stacked base to base meet over their caps' disc; the same cone twice is not
+/// flush: both walls are convex, so they cannot both be boundary there.
+#[test]
+fn cones_meet_over_a_cap_and_not_wall_to_wall() {
     let frustum = |z: f64| {
         cone(&at(0.0, 0.0, z), [mm(2.0), mm(1.0)], mm(2.0), &doc())
             .unwrap()
             .body
     };
-    let (a, b) = (frustum(0.0), frustum(0.0));
-    let f = flush_contact(&a, &b, &mut budget(), &Stop::new()).unwrap();
-    assert!(!f.unsettled.is_empty(), "{f:?}");
-    assert!(
-        f.unsettled.iter().all(|u| u.why == FlushDoubt::Surface),
-        "{f:?}"
-    );
-    // the caps are planes and are answered: b sits on a's top cap
+    let a = frustum(0.0);
+    assert!(run(&a, &frustum(0.0)).flush.is_empty());
+    // b sits on a's top cap
     let top = cone(&at(0.0, 0.0, 2.0), [mm(1.0), mm(0.5)], mm(1.0), &doc())
         .unwrap()
         .body;
-    let g = flush_contact(&a, &top, &mut budget(), &Stop::new()).unwrap();
-    one(&g, PI);
+    one(&run(&a, &top), PI);
+}
+
+/// A torus in a seat of its tube: flush over the lower half of the tube, `2 pi^2 R r`;
+/// raised, or of a thinner tube, not at all.
+#[test]
+fn a_torus_in_a_seat_of_its_tube_is_flush_over_the_lower_half() {
+    let seat = torus_seat(&Frame::WORLD, mm(4.0), [mm(1.0), mm(2.0)], &doc()).unwrap();
+    let ring = |z: f64, r: f64| {
+        torus(&at(0.0, 0.0, z), mm(4.0), mm(r), &doc())
+            .unwrap()
+            .body
+    };
+    let half = 2.0 * PI * PI * 4.0;
+    let f = run(&seat.body, &ring(0.0, 1.0));
+    one(&f, half);
+    assert_eq!(f.flush[0].a, seat.faces.seat);
+    assert!(matches!(f.flush[0].chart, Chart::Torus { .. }), "{f:?}");
+    one(&run(&ring(0.0, 1.0), &seat.body), half);
+    assert!(run(&seat.body, &ring(0.5, 1.0)).flush.is_empty());
+    assert!(run(&seat.body, &ring(0.0, 0.9)).flush.is_empty());
+}
+
+/// Two tori of one tube on one axis, both convex, are not flush; nor is a torus turned so
+/// its axis is tilted in the seat.
+#[test]
+fn tori_of_one_tube_both_convex_are_not_flush() {
+    let ring = |frame: &Frame| torus(frame, mm(4.0), mm(1.0), &doc()).unwrap().body;
+    assert!(
+        run(&ring(&Frame::WORLD), &ring(&Frame::WORLD))
+            .flush
+            .is_empty()
+    );
+    let seat = torus_seat(&Frame::WORLD, mm(4.0), [mm(1.0), mm(2.0)], &doc()).unwrap();
+    let tilted = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.01, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    assert!(run(&seat.body, &ring(&tilted)).flush.is_empty());
 }

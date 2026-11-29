@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0. Ported in idea from solidcore's `query/flush_contact.rs`
 // and the ops layer's `flush_contact_points` and `meets_each`; the method is new (research 74
-// §6, §48b).
+// §6, §48b, §48c).
 //! [`flush_contact`]: where two bodies lie face to face.
 //!
 //! Two faces are flush where their surfaces are one surface turned over (the outward
@@ -11,21 +11,26 @@
 //!    bounds) for the pairs of faces whose certified boxes come within the coincidence.
 //! 2. **One surface.** Each candidate pair is tested in closed form: two planes by
 //!    [`plane_bound`] with the second turned over; two cylinders by their axes' distance and
-//!    tilt and their radii; two spheres by their centres and radii. One convex and one
-//!    concave is required of round faces (a peg in a hole, a ball in a seat); two convex
-//!    faces of one radius on one axis cannot both be boundary there.
+//!    tilt and their radii; two spheres by their centres and radii; two cones by their
+//!    apexes, axes and half-angles; two tori by their centres, axes and radii. One convex
+//!    and one concave is required of round faces (a peg in a hole, a ball in a seat, a
+//!    frustum in a countersink, a ring in a groove); two convex faces of one surface cannot
+//!    both be boundary there.
 //! 3. **Overlap.** Both faces are drawn in a chart of the first face's surface: its plane's
-//!    frame; `(r phi, h)` about a cylinder's axis; `(r phi, r lat)` on a sphere, all in
+//!    frame; `(r phi, h)` about a cylinder's axis; `(r phi, r lat)` on a sphere; `(s phi, l)`
+//!    on a cone, `l` the distance from the apex; `(R phi, r theta)` on a torus, all in
 //!    millimetres. A round face's loops must be made of uses whose pcurves run along one uv
-//!    direction (circles about the axis, rulings, meridians, poles), which the chart takes
-//!    to straight lines. The second face is repeated a turn either way where its angles
-//!    could meet the first's, and the regions are intersected by `scx_planar::boolean`.
-//! 4. **Area.** A plane's and a cylinder's charts keep area; a sphere's area is
-//!    `-r * sum of the integral of sin(y / r) dx` round the overlap's loops.
+//!    direction (circles about the axis, rulings, meridians, poles, apexes), which the chart
+//!    takes to straight lines. The second face is repeated a turn either way where its
+//!    angles could meet the first's (round the tube too on a torus), and the regions are
+//!    intersected by `scx_planar::boolean` at the coarser of the bodies' resolutions.
+//! 4. **Area.** A plane's and a cylinder's charts keep area; on the others the area is
+//!    Green's integral of `P dx` round the overlap's loops, `P` an antiderivative of the
+//!    area element in `y` (§48b, §48c).
 //!
-//! A pair the closed forms do not reach (cones, tori, NURBS, a slanted pcurve on a round
-//! face, an overlay the certified crossings cannot settle) is answered as [`Unsettled`],
-//! never guessed.
+//! A pair the closed forms do not reach (NURBS, a slanted pcurve on a round face, an
+//! overlay the certified crossings cannot settle) is answered as [`Unsettled`], never
+//! guessed.
 
 use core::f64::consts::{PI, TAU};
 
@@ -37,8 +42,8 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::{Region, RegionBooleanError, RegionOp, Segment, boolean};
-use scx_surface::{CREASE, Plane, Surface, plane_bound};
+use scx_planar::{Loop, Region, RegionBooleanError, RegionOp, Segment, boolean};
+use scx_surface::{CREASE, Cone, Plane, Surface, plane_bound};
 
 use crate::contact::faces_within;
 use crate::error::{BodyqDefect, BodyqError};
@@ -63,7 +68,7 @@ pub struct Flush {
     pub b: FaceId,
     /// The chart the overlap is drawn in: of `a`'s surface.
     pub chart: Chart,
-    /// The overlap's regions in the chart, at the first body's resolution.
+    /// The overlap's regions in the chart, at the coarser of the bodies' resolutions.
     pub overlap: Vec<Region>,
     /// The overlap's area on the surface, in square millimetres.
     pub area: f64,
@@ -92,6 +97,28 @@ pub enum Chart {
         /// The radius, in millimetres.
         radius: f64,
     },
+    /// A cone: `(s phi, l)`, `phi` as a cylinder's, `l` the distance from the apex along the
+    /// ruling. Rulings are vertical lines and circles about the axis horizontal ones, as on a
+    /// cylinder; the area element is `l sin(half_angle) / s` per unit of chart area.
+    Cone {
+        /// The frame at the apex, its z along the axis into the nappe.
+        frame: Frame,
+        /// The half-angle between the axis and a ruling, radians, in `(0, pi/2)`.
+        half_angle: f64,
+        /// Millimetres of `x` per radian of `phi`: the first face's distance from the axis
+        /// at the middle of its uv box.
+        scale: f64,
+    },
+    /// A torus: `(R phi, r theta)`, `phi` as a cylinder's, `theta` round the tube from its
+    /// outer equator toward z.
+    Torus {
+        /// The frame at the centre.
+        frame: Frame,
+        /// The major radius `R`, in millimetres.
+        major: f64,
+        /// The minor radius `r`, in millimetres.
+        minor: f64,
+    },
 }
 
 impl Chart {
@@ -117,6 +144,41 @@ impl Chart {
                         + frame.y().as_vec() * (c * fmath::sin(phi))
                         + frame.z().as_vec() * (radius * fmath::sin(lat)))
             }
+            Self::Cone {
+                frame,
+                half_angle,
+                scale,
+            } => {
+                let phi = p.x / scale;
+                let c = p.y * fmath::sin(half_angle);
+                frame.origin()
+                    + (frame.x().as_vec() * (c * fmath::cos(phi))
+                        + frame.y().as_vec() * (c * fmath::sin(phi))
+                        + frame.z().as_vec() * (p.y * fmath::cos(half_angle)))
+            }
+            Self::Torus {
+                frame,
+                major,
+                minor,
+            } => {
+                let (phi, theta) = (p.x / major, p.y / minor);
+                let c = major + minor * fmath::cos(theta);
+                frame.origin()
+                    + (frame.x().as_vec() * (c * fmath::cos(phi))
+                        + frame.y().as_vec() * (c * fmath::sin(phi))
+                        + frame.z().as_vec() * (minor * fmath::sin(theta)))
+            }
+        }
+    }
+
+    /// The chart's frame.
+    const fn frame(&self) -> &Frame {
+        match self {
+            Self::Plane { frame }
+            | Self::Cylinder { frame, .. }
+            | Self::Sphere { frame, .. }
+            | Self::Cone { frame, .. }
+            | Self::Torus { frame, .. } => frame,
         }
     }
 }
@@ -136,8 +198,8 @@ pub struct Unsettled {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FlushDoubt {
-    /// The surfaces are not two planes, two cylinders or two spheres (cones, tori, NURBS,
-    /// or a NURBS face beside an analytic one), so no closed form says they are one.
+    /// The surfaces are not two of one analytic kind (plane, cylinder, sphere, cone, torus):
+    /// NURBS, or a NURBS face beside an analytic one, so no closed form says they are one.
     Surface,
     /// A face's boundary has an edge the chart does not take to a line or an arc: on a
     /// plane, an edge that is neither a line nor a circle; on a round face, a pcurve that
@@ -157,7 +219,7 @@ pub enum FlushDoubt {
 /// test, which compared a face's centroid with the other's plane and never asked whether
 /// the faces overlap).
 ///
-/// The coincidence is the coarser of the two bodies'. Work is [`faces_within`]'s walk, a
+/// The coincidence and the overlay's resolution are the coarser of the two bodies'. Work is [`faces_within`]'s walk, a
 /// unit per pair of atoms the overlays cross, and nothing for a pair the closed forms reject.
 ///
 /// # Errors
@@ -173,7 +235,11 @@ pub fn flush_contact(
     stop: &Stop,
 ) -> Result<FlushContact, BodyqError> {
     let within = coincidence(a, None).max(coincidence(b, None));
-    let res = a.resolution();
+    let res = if b.resolution().zone() > a.resolution().zone() {
+        b.resolution()
+    } else {
+        a.resolution()
+    };
     let mut out = FlushContact::default();
     for (ia, ib) in faces_within(a, b, within, budget, stop)? {
         stop.check()?;
@@ -245,7 +311,11 @@ fn one_surface(
     let analytic = |s: &Surface| {
         matches!(
             s,
-            Surface::Plane(_) | Surface::Cylinder(_) | Surface::Sphere(_)
+            Surface::Plane(_)
+                | Surface::Cylinder(_)
+                | Surface::Sphere(_)
+                | Surface::Cone(_)
+                | Surface::Torus(_)
         )
     };
     if analytic(sa) && analytic(sb) && core::mem::discriminant(sa) != core::mem::discriminant(sb) {
@@ -310,8 +380,85 @@ fn one_surface(
                 })
             }
         }
+        (Surface::Cone(ka), Surface::Cone(kb)) => {
+            let (Some((fra, aa)), Some((frb, ab)), Some(bx)) =
+                (tip(ka), tip(kb), fa.bounding_box())
+            else {
+                return Ok(Same::Doubt(FlushDoubt::Surface));
+            };
+            let (za, zb) = (fra.z().as_vec(), frb.z().as_vec());
+            let sin = za.cross(zb).length();
+            let reach = (bx.max() - bx.min()).length() + (bx.mid() - fra.origin()).length();
+            let gap = (frb.origin() - fra.origin()).length() + (sin + (aa - ab).abs()) * reach;
+            let off_axis = |p: Point3, f: &Frame| {
+                let v = p - f.origin();
+                let z = f.z().as_vec();
+                v - z * v.dot(z)
+            };
+            let convex = |p: Point3, n: Vec3, f: &Frame| n.dot(off_axis(p, f)) > 0.0;
+            let scale = off_axis(pa, &fra).length();
+            if sin > CREASE
+                || za.dot(zb) <= 0.0
+                || gap > within
+                || convex(pa, na, &fra) == convex(pb, nb, &frb)
+            {
+                Same::No
+            } else if scale > 0.0 {
+                Same::Yes(Chart::Cone {
+                    frame: fra,
+                    half_angle: aa,
+                    scale,
+                })
+            } else {
+                Same::Doubt(FlushDoubt::Surface)
+            }
+        }
+        (Surface::Torus(ta), Surface::Torus(tb)) => {
+            let (fra, frb) = (ta.frame(), tb.frame());
+            let (za, zb) = (fra.z().as_vec(), frb.z().as_vec());
+            let sin = za.cross(zb).length();
+            let Some(bx) = fa.bounding_box() else {
+                return Ok(Same::Doubt(FlushDoubt::Surface));
+            };
+            let d = frb.origin() - fra.origin();
+            let reach = (bx.max() - bx.min()).length() + (bx.mid() - fra.origin()).length();
+            let (big_a, ra) = (ta.major().mm(), ta.minor().mm());
+            let (big_b, rb) = (tb.major().mm(), tb.minor().mm());
+            let gap = d.length() + sin * reach + (big_a - big_b).abs() + (ra - rb).abs();
+            // Convex where the normal points away from the tube's centre circle.
+            let convex = |p: Point3, n: Vec3, f: &Frame, big: f64| {
+                let v = p - f.origin();
+                let z = f.z().as_vec();
+                let out = v - z * v.dot(z);
+                let len = out.length();
+                len > 0.0 && n.dot(v - out * (big / len)) > 0.0
+            };
+            if sin > CREASE
+                || gap > within
+                || convex(pa, na, fra, big_a) == convex(pb, nb, frb, big_b)
+            {
+                Same::No
+            } else {
+                Same::Yes(Chart::Torus {
+                    frame: *fra,
+                    major: big_a,
+                    minor: ra,
+                })
+            }
+        }
         _ => Same::No,
     })
+}
+
+/// A cone's apex frame (its z along the axis into the nappe, its x the cone's) and its
+/// unsigned half-angle.
+fn tip(k: &Cone) -> Option<(Frame, f64)> {
+    let f = k.frame();
+    let z = f.z().as_vec() * k.sense().sign();
+    let slope = fmath::tan(k.half_angle());
+    let apex = f.origin() + z * (-k.radius().mm() / slope);
+    let open = z * slope.signum();
+    Frame::new(apex, open, f.x().as_vec()).map(|frame| (frame, k.half_angle().abs()))
 }
 
 /// The overlap of `fa` and `fb` in `chart`: `Ok(Err(_))` for a pair the chart or the
@@ -334,17 +481,19 @@ fn overlap(
         (Err(why), _) | (_, Err(why)) => return Ok(Err(why)),
     };
     let shifts = match *chart {
-        Chart::Plane { .. } => vec![0.0],
+        Chart::Plane { .. } => vec![(0.0, 0.0)],
         Chart::Cylinder { radius, .. } | Chart::Sphere { radius, .. } => {
-            turns(&la, &lb, TAU * radius)
+            turns(&la, &lb, TAU * radius, None)
         }
+        Chart::Cone { scale, .. } => turns(&la, &lb, TAU * scale, None),
+        Chart::Torus { major, minor, .. } => turns(&la, &lb, TAU * major, Some(TAU * minor)),
     };
-    let Some(ra) = region(la, 0.0, res) else {
+    let Some(ra) = region(la, (0.0, 0.0), res) else {
         return Ok(Err(FlushDoubt::Loops));
     };
     let mut rb = Vec::with_capacity(shifts.len());
-    for dx in shifts {
-        let Some(r) = region(lb.clone(), dx, res) else {
+    for by in shifts {
+        let Some(r) = region(lb.clone(), by, res) else {
             return Ok(Err(FlushDoubt::Loops));
         };
         rb.push(r);
@@ -359,16 +508,39 @@ fn overlap(
     }
 }
 
-/// The shifts by whole turns (`period` long in the chart) that bring `b`'s loops over
-/// `a`'s along x.
-fn turns(a: &[Vec<Segment>], b: &[Vec<Segment>], period: f64) -> Vec<f64> {
+/// The shifts by whole turns (`period` long in the chart along x, and `round` along y on a
+/// torus) that bring `b`'s loops over `a`'s.
+fn turns(
+    a: &[Vec<Segment>],
+    b: &[Vec<Segment>],
+    period: f64,
+    round: Option<f64>,
+) -> Vec<(f64, f64)> {
+    let xs = periods(a, b, period, |p| p.x);
+    let ys = match round {
+        Some(period) => periods(a, b, period, |p| p.y),
+        None => vec![0.0],
+    };
+    xs.iter()
+        .flat_map(|&dx| ys.iter().map(move |&dy| (dx, dy)))
+        .collect()
+}
+
+/// The shifts by whole multiples of `period` along the coordinate `at` that bring `b`'s
+/// span over `a`'s.
+fn periods(
+    a: &[Vec<Segment>],
+    b: &[Vec<Segment>],
+    period: f64,
+    at: impl Fn(Point2) -> f64,
+) -> Vec<f64> {
     let span = |loops: &[Vec<Segment>]| {
         loops
             .iter()
             .flatten()
             .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), s| {
-                let (p, q) = (s.start(), s.end());
-                (lo.min(p.x).min(q.x), hi.max(p.x).max(q.x))
+                let (p, q) = (at(s.start()), at(s.end()));
+                (lo.min(p).min(q), hi.max(p).max(q))
             })
     };
     let ((alo, ahi), (blo, bhi)) = (span(a), span(b));
@@ -379,19 +551,19 @@ fn turns(a: &[Vec<Segment>], b: &[Vec<Segment>], period: f64) -> Vec<f64> {
     let last = ((ahi - blo) / period).ceil() as i64;
     (first..=last)
         .map(|k| k as f64 * period)
-        .filter(|dx| blo + dx < ahi && bhi + dx > alo)
+        .filter(|d| blo + d < ahi && bhi + d > alo)
         .collect()
 }
 
-/// `loops` moved `dx` along x as a region: the loop of greatest area outside, the rest
-/// holes; `None` when they are no region.
-fn region(loops: Vec<Vec<Segment>>, dx: f64, res: Resolution) -> Option<Region> {
-    let moved: Vec<Vec<Segment>> = if dx == 0.0 {
+/// `loops` moved by `by` as a region: the loop of greatest area outside, the rest holes;
+/// `None` when they are no region.
+fn region(loops: Vec<Vec<Segment>>, by: (f64, f64), res: Resolution) -> Option<Region> {
+    let moved: Vec<Vec<Segment>> = if by == (0.0, 0.0) {
         loops
     } else {
         loops
             .into_iter()
-            .map(|l| l.iter().map(|s| shifted(s, dx)).collect())
+            .map(|l| l.iter().map(|s| shifted(s, by)).collect())
             .collect()
     };
     let size =
@@ -407,9 +579,9 @@ fn region(loops: Vec<Vec<Segment>>, dx: f64, res: Resolution) -> Option<Region> 
     Region::new(outer, moved, res).ok()
 }
 
-/// `s` moved `dx` along x.
-fn shifted(s: &Segment, dx: f64) -> Segment {
-    let m = |p: Point2| Point2::new(p.x + dx, p.y);
+/// `s` moved by `(dx, dy)`.
+fn shifted(s: &Segment, (dx, dy): (f64, f64)) -> Segment {
+    let m = |p: Point2| Point2::new(p.x + dx, p.y + dy);
     match *s {
         Segment::Line { start, end } => Segment::line(m(start), m(end)),
         Segment::Arc {
@@ -499,6 +671,8 @@ fn step_of(surface: &Surface, uv: Point2) -> Option<Point2> {
     match surface {
         Surface::Cylinder(c) => Some(c.to_step(uv)),
         Surface::Sphere(s) => Some(s.to_step(uv)),
+        Surface::Cone(k) => Some(k.to_step(uv)),
+        Surface::Torus(t) => Some(t.to_step(uv)),
         _ => None,
     }
 }
@@ -508,14 +682,17 @@ fn of_step(surface: &Surface, step: Point2) -> Option<Point3> {
     match surface {
         Surface::Cylinder(c) => Some(c.point(c.from_step(step))),
         Surface::Sphere(s) => Some(s.point(s.from_step(step))),
+        Surface::Cone(k) => Some(k.point(k.from_step(step))),
+        Surface::Torus(t) => Some(t.point(t.from_step(step))),
         _ => None,
     }
 }
 
-/// A point's angle and height (or latitude) in a round chart, before scaling.
+/// A point's angle about the axis and its second coordinate in a round chart, before
+/// scaling: the height on a cylinder, the latitude on a sphere, the distance from the apex
+/// on a cone, the angle round the tube on a torus.
 fn angles(chart: &Chart, p: Point3) -> Point2 {
-    let (Chart::Cylinder { frame, .. } | Chart::Sphere { frame, .. } | Chart::Plane { frame }) =
-        chart;
+    let frame = chart.frame();
     let v = p - frame.origin();
     let (x, y, z) = (
         v.dot(frame.x().as_vec()),
@@ -523,7 +700,7 @@ fn angles(chart: &Chart, p: Point3) -> Point2 {
         v.dot(frame.z().as_vec()),
     );
     let phi = fmath::atan2(y, x);
-    match chart {
+    match *chart {
         Chart::Sphere { .. } => {
             let r = v.length();
             let s = if r > 0.0 {
@@ -533,6 +710,8 @@ fn angles(chart: &Chart, p: Point3) -> Point2 {
             };
             Point2::new(phi, fmath::asin(s))
         }
+        Chart::Cone { .. } => Point2::new(phi, v.length()),
+        Chart::Torus { major, .. } => Point2::new(phi, fmath::atan2(z, fmath::hypot(x, y) - major)),
         _ => Point2::new(phi, z),
     }
 }
@@ -543,30 +722,43 @@ fn wrap(x: f64) -> f64 {
     if w <= -PI { w + TAU } else { w }
 }
 
-/// The map from a round face's own angle and height (or latitude) to the chart: an angle
-/// turned and maybe reversed, a height moved and maybe reversed, found by placing three
-/// points of the face's surface in the chart (the surfaces share an axis, so the map is
-/// exact up to the coincidence).
+/// The map from a round face's own STEP angles and heights to the chart: an angle turned
+/// and maybe reversed, the second coordinate moved, scaled and maybe reversed, found by
+/// placing three points of the face's surface in the chart (the surfaces are one within the
+/// coincidence, so the map is exact up to it). A cone's points are taken 1 and 2 mm from
+/// the axis, clear of the apex, where the angle about the axis is undefined.
 fn step_map(chart: &Chart, surface: &Surface) -> Option<impl Fn(Point2) -> Point2> {
-    let (radius, sphere) = match *chart {
-        Chart::Cylinder { radius, .. } => (radius, false),
-        Chart::Sphere { radius, .. } => (radius, true),
-        Chart::Plane { .. } => return None,
+    // The x scale, the step height of the base point and the rise to the raised one.
+    let (sx, h0, rise) = match (*chart, surface) {
+        (Chart::Cylinder { radius, .. }, _) => (radius, 0.0, 1.0),
+        (Chart::Sphere { radius, .. }, _) => (radius, 0.0, 0.5),
+        (Chart::Cone { scale, .. }, Surface::Cone(k)) => {
+            let slope = fmath::tan(k.half_angle());
+            (scale, (1.0 - k.radius().mm()) / slope, 1.0 / slope)
+        }
+        (Chart::Torus { major, .. }, _) => (major, 0.0, 1.0),
+        _ => return None,
     };
-    let rise = if sphere { 0.5 } else { 1.0 };
     let at = |s: Point2| of_step(surface, s).map(|p| angles(chart, p));
-    let base = at(Point2::new(0.0, 0.0))?;
-    let turned = at(Point2::new(1.0, 0.0))?;
-    let raised = at(Point2::new(0.0, rise))?;
-    let sigma = if wrap(turned.x - base.x) >= 0.0 {
-        1.0
-    } else {
-        -1.0
+    let base = at(Point2::new(0.0, h0))?;
+    let turned = at(Point2::new(1.0, h0))?;
+    let raised = at(Point2::new(0.0, h0 + rise))?;
+    let sign = |d: f64| if d >= 0.0 { 1.0 } else { -1.0 };
+    let sigma = sign(wrap(turned.x - base.x));
+    // `y = eps + ys * (tau * (step - h0))`.
+    let (eps, ys, tau) = match (*chart, surface) {
+        (Chart::Cylinder { .. }, _) => (base.y, 1.0, sign(raised.y - base.y)),
+        (Chart::Sphere { radius, .. }, _) => (0.0, radius, sign(raised.y - base.y)),
+        (Chart::Cone { .. }, Surface::Cone(k)) => (
+            base.y,
+            1.0 / fmath::cos(k.half_angle()),
+            sign((raised.y - base.y) * rise),
+        ),
+        (Chart::Torus { minor, .. }, _) => (minor * base.y, minor, sign(wrap(raised.y - base.y))),
+        _ => return None,
     };
-    let tau = if raised.y >= base.y { 1.0 } else { -1.0 };
-    let (delta, eps) = (base.x, if sphere { 0.0 } else { base.y });
-    let scale = if sphere { radius } else { 1.0 };
-    Some(move |s: Point2| Point2::new(radius * (delta + sigma * s.x), scale * (eps + tau * s.y)))
+    let delta = base.x;
+    Some(move |s: Point2| Point2::new(sx * (delta + sigma * s.x), eps + ys * (tau * (s.y - h0))))
 }
 
 /// A round face's loops in `chart`: each use's pcurve must be a uv line along one
@@ -650,25 +842,47 @@ fn far(p: Point2, q: Point2, within: f64) -> bool {
     (p.x - q.x).abs() > within || (p.y - q.y).abs() > within
 }
 
-/// The area on the surface of a region in `chart`.
+/// The area on the surface of a region in `chart`: by Green, the integral of `P dx` round
+/// its loops, `-dP/dy` the area element per unit of chart area (the overlap's segments are
+/// lines).
 fn area(chart: &Chart, r: &Region) -> f64 {
-    let Chart::Sphere { radius, .. } = *chart else {
-        return r.area();
-    };
-    // Green: the area element r^2 cos(lat) dphi dlat is cos(y / r) dx dy, the curl of
-    // (-r sin(y / r), 0).
-    let loops = core::iter::once(r.outer()).chain(r.holes());
-    let mut sum = 0.0;
-    for l in loops {
-        for s in l.segments() {
-            let (p, q) = (s.start(), s.end());
+    // The integral of `P dx` along the line from `p` to `q`.
+    let piece: Box<dyn Fn(Point2, Point2) -> f64> = match *chart {
+        Chart::Plane { .. } | Chart::Cylinder { .. } => return r.area(),
+        // The element `cos(lat)`: `P = -r sin(y / r)`.
+        Chart::Sphere { radius, .. } => Box::new(move |p: Point2, q: Point2| {
             let (dx, dy) = (q.x - p.x, q.y - p.y);
-            sum += if dy.abs() <= f64::EPSILON * radius {
+            if dy.abs() <= f64::EPSILON * radius {
                 -radius * fmath::sin(p.y / radius) * dx
             } else {
                 -radius * radius * dx / dy * (fmath::cos(p.y / radius) - fmath::cos(q.y / radius))
-            };
+            }
+        }),
+        // The element `l sin(a) / s`: `P = -sin(a) y^2 / (2 s)`, and `y^2` along the line
+        // averages to `(p^2 + p q + q^2) / 3`.
+        Chart::Cone {
+            half_angle, scale, ..
+        } => {
+            let c = fmath::sin(half_angle) / (2.0 * scale);
+            Box::new(move |p: Point2, q: Point2| {
+                -c * (q.x - p.x) * (p.y * p.y + p.y * q.y + q.y * q.y) / 3.0
+            })
         }
-    }
-    sum
+        // The element `1 + (r / R) cos(y / r)`: `P = -(y + (r^2 / R) sin(y / r))`.
+        Chart::Torus { major, minor, .. } => Box::new(move |p: Point2, q: Point2| {
+            let (dx, dy) = (q.x - p.x, q.y - p.y);
+            let k = minor * minor / major;
+            let wave = if dy.abs() <= f64::EPSILON * minor {
+                fmath::sin(p.y / minor) * dx
+            } else {
+                minor * dx / dy * (fmath::cos(p.y / minor) - fmath::cos(q.y / minor))
+            };
+            -(0.5 * (p.y + q.y) * dx + k * wave)
+        }),
+    };
+    core::iter::once(r.outer())
+        .chain(r.holes())
+        .flat_map(Loop::segments)
+        .map(|s| piece(s.start(), s.end()))
+        .sum()
 }
