@@ -23,8 +23,8 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings, Skipped};
 use scx_brep::{
-    Brep, Carry, Changes, Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId,
-    FaceRecord, LoopRecord, RegionId, ShellRecord, UseGeom, VertexId, VertexRecord, carry,
+    Brep, Carry, Changes, Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceRecord,
+    LoopRecord, RegionId, ShellRecord, UseGeom, VertexId, VertexRecord, carry,
 };
 use scx_curve::{Curve, Line};
 use scx_num::budget::Stop;
@@ -54,12 +54,6 @@ fn with_cx<T>(d: &Document, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let stop = Stop::new();
     let mut cx = Cx::new(d, &settings, &mut scratch, &stop, &NoTrace);
     f(&mut cx)
-}
-
-fn block(d: &Document) -> Brep {
-    made::block(&Frame::WORLD, [10.0, 20.0, 30.0].map(Length::from_mm), d)
-        .unwrap()
-        .body
 }
 
 /// `body`'s faces, each its own sheet, the top (`top`) moved by `lift` in z.
@@ -302,9 +296,13 @@ fn by_hand(
         raised.extend(rep.2);
         work += rep.3;
     }
+    let changes = changes.unwrap_or_default();
+    if changes.is_empty() && skipped.is_empty() && raised.is_empty() {
+        return Err(RepairError::Cause(RepairCause::NothingToRepair));
+    }
     Ok(Done::new(
         body,
-        changes.unwrap(),
+        changes,
         scx_brep::op::Report::new(warnings, skipped, raised, work),
     ))
 }
@@ -348,8 +346,17 @@ fn the_fixtures_have_work_for_each_step() {
     assert_eq!(scx_repair::items(&b).len(), 1);
     let h = with_cx(&d, |cx| heal(&b, OnItemFailure::Stop, cx)).unwrap();
     assert!(!h.changes.is_empty() && h.report.work > 0);
-    let s = with_cx(&d, |cx| {
+    // A cluster in a piece makes the sew refuse it (two vertices within coincidence), so the
+    // heal goes first.
+    let r = with_cx(&d, |cx| {
         sew(&b, Length::from_mm(0.08), OnItemFailure::Stop, cx)
+    });
+    assert!(
+        matches!(r, Err(RepairError::Cause(RepairCause::Stitch(_)))),
+        "{r:?}"
+    );
+    let s = with_cx(&d, |cx| {
+        sew(&h.body, Length::from_mm(0.08), OnItemFailure::Stop, cx)
     })
     .unwrap();
     assert!(!s.changes.is_empty() && open_edges(&s.body).is_empty());
@@ -369,6 +376,7 @@ fn the_step_list_equals_the_entries_composed_by_hand_in_every_order() {
         ("sew, sew", vec![g, g]),
         ("heal, sew, heal", vec![Step::Heal, g, Step::Heal]),
     ];
+    let mut agreed = (0, 0);
     for (label, b) in [("both", both(0.05, &d)), ("lidded", lidded(0.05, &d))] {
         for (name, steps) in &orders {
             for mode in [OnItemFailure::Stop, OnItemFailure::Skip] {
@@ -376,13 +384,21 @@ fn the_step_list_equals_the_entries_composed_by_hand_in_every_order() {
                 let hand = by_hand(&b, steps, mode, &d);
                 let list = listed(&b, steps, mode, &d);
                 match (list, hand) {
-                    (Ok(l), Ok(h)) => assert_equal(&l, &h, &what),
-                    (Err(l), Err(h)) => assert_eq!(l, h, "{what}"),
+                    (Ok(l), Ok(h)) => {
+                        assert_equal(&l, &h, &what);
+                        agreed.0 += 1;
+                    }
+                    (Err(l), Err(h)) => {
+                        assert_eq!(l, h, "{what}");
+                        agreed.1 += 1;
+                    }
                     (l, h) => panic!("{what}: {l:?} against {h:?}"),
                 }
             }
         }
     }
+    // Both the results and the refusals are compared, and neither set is empty.
+    assert!(agreed.0 >= 8 && agreed.1 >= 4, "{agreed:?}");
 }
 
 #[test]
@@ -405,13 +421,28 @@ fn the_list_adds_no_work_and_the_whole_budget_bounds_it() {
         let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
         repair(&b, &steps, OnItemFailure::Stop, &mut cx)
     };
-    assert_eq!(run(total).unwrap().report.work, total);
-    // Each step alone fits in `total - 1`; the list does not.
-    assert!(h.report.work < total && s.report.work < total);
-    match run(total - 1).unwrap_err() {
+    assert_eq!(run(u64::MAX).unwrap().report.work, total);
+    // The heal fits in its own work and leaves the sew nothing: the list stops at the sew,
+    // as the entry alone does with that budget, and names it.
+    match run(h.report.work).unwrap_err() {
         RepairError::Step { step, error } => {
             assert_eq!(step, 1);
-            assert!(matches!(*error, RepairError::Exhausted { work, .. } if work >= h.report.work));
+            let alone = {
+                let settings = Settings::new().with_budget(0);
+                let mut scratch = Scratch::new();
+                let stop = Stop::new();
+                let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+                sew(&h.body, Length::from_mm(0.08), OnItemFailure::Stop, &mut cx).unwrap_err()
+            };
+            // The entry alone spends nothing before its first item; the list adds the heal's.
+            assert_eq!(
+                *error,
+                RepairError::Exhausted {
+                    item: 0,
+                    work: h.report.work
+                }
+            );
+            assert!(matches!(alone, RepairError::Exhausted { item: 0, work: 0 }));
         }
         e => panic!("{e:?}"),
     }
@@ -443,6 +474,15 @@ impl Carry<BTreeSet<u32>> for Union {
     }
 }
 
+fn turn<I: scx_brep::Tracked>(
+    own: &BTreeMap<I, BTreeSet<u32>>,
+    a: &scx_brep::EntityChanges<I>,
+    b: &scx_brep::EntityChanges<I>,
+) -> BTreeMap<I, BTreeSet<u32>> {
+    let mid = carry(a, own, &[], &Union);
+    carry(b, &mid, &[], &Union)
+}
+
 fn tags<I: Ord + Copy>(ids: impl Iterator<Item = (I, u32)>) -> BTreeMap<I, BTreeSet<u32>> {
     ids.map(|(i, n)| (i, BTreeSet::from([n]))).collect()
 }
@@ -450,7 +490,6 @@ fn tags<I: Ord + Copy>(ids: impl Iterator<Item = (I, u32)>) -> BTreeMap<I, BTree
 #[test]
 fn composed_changes_carry_as_the_two_edits_in_turn() {
     let d = doc(ZONE);
-    let b = both(0.05, &d);
     let g = Length::from_mm(0.08);
     let run = |body: &Brep, s: Step| match s {
         Step::Heal => {
@@ -464,7 +503,11 @@ fn composed_changes_carry_as_the_two_edits_in_turn() {
                 .changes
         }
     };
-    for order in [[Step::Heal, gap(0.08)], [gap(0.08), Step::Heal]] {
+    // The cluster must go before the sew (see above); the sew then the heal is the box alone.
+    for (b, order) in [
+        (both(0.05, &d), [Step::Heal, gap(0.08)]),
+        (lidded(0.05, &d), [gap(0.08), Step::Heal]),
+    ] {
         let mid = match order[0] {
             Step::Heal => {
                 with_cx(&d, |cx| heal(&b, OnItemFailure::Stop, cx))
@@ -482,12 +525,6 @@ fn composed_changes_carry_as_the_two_edits_in_turn() {
         let f0 = tags(b.faces().map(|f| (f.id(), f.id().raw())));
         let e0 = tags(b.edges().map(|e| (e.id(), e.id().raw())));
         let v0 = tags(b.vertices().map(|v| (v.id(), v.id().raw())));
-        let turn = |own: &BTreeMap<_, _>,
-                    a: &scx_brep::EntityChanges<_>,
-                    b2: &scx_brep::EntityChanges<_>| {
-            let mid = carry(a, own, &[], &Union);
-            carry(b2, &mid, &[], &Union)
-        };
         assert_eq!(
             carry(&c.faces, &f0, &[], &Union),
             turn(&f0, &c1.faces, &c2.faces)
@@ -508,10 +545,10 @@ fn skip_carries_across_steps_and_stop_names_the_step() {
     let d = doc(ZONE);
     let b = both(0.05, &d);
     // The lid is 0.05 away and the gap 0.01: four pairs too far, each step by its place.
-    let steps = [gap(0.01), Step::Heal, gap(0.01)];
+    let steps = [Step::Heal, gap(0.01), Step::Heal];
     let done = listed(&b, &steps, OnItemFailure::Skip, &d).unwrap();
     let at: Vec<usize> = done.report.skipped.iter().map(|s| s.cause.step).collect();
-    assert_eq!(at, vec![0, 0, 0, 0, 2, 2, 2, 2]);
+    assert_eq!(at, vec![1, 1, 1, 1]);
     assert!(
         done.report
             .skipped
@@ -530,7 +567,7 @@ fn skip_carries_across_steps_and_stop_names_the_step() {
     let first = done.report.skipped[0].cause.cause.clone();
     assert_eq!(
         listed(&b, &steps, OnItemFailure::Stop, &d).unwrap_err(),
-        step(0, RepairError::Cause(first))
+        step(1, RepairError::Cause(first))
     );
     match listed(&b, &[Step::Heal, gap(0.01)], OnItemFailure::Collect, &d).unwrap_err() {
         RepairError::Step { step: 1, error } => {
@@ -538,6 +575,15 @@ fn skip_carries_across_steps_and_stop_names_the_step() {
         }
         e => panic!("{e:?}"),
     }
+    // Two sews that each cut the body into operands do not compose as one edit.
+    let lid = lidded(0.05, &d);
+    assert_eq!(
+        listed(&lid, &[gap(0.01), gap(0.01)], OnItemFailure::Skip, &d).unwrap_err(),
+        step(
+            1,
+            RepairError::Cause(RepairCause::Compose(scx_brep::ComposeError::Operands))
+        )
+    );
 }
 
 #[test]
