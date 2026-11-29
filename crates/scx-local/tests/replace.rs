@@ -6,9 +6,13 @@
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope};
-use scx_local::{ReplaceError, ReplaceRefusal, ReplaceUnsupported, Replaced, replace_faces};
+use scx_local::{
+    LocalCause, LocalError, LocalRefusal, ReplaceRefusal, ReplaceUnsupported, Replaced,
+    replace_faces,
+};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
@@ -36,7 +40,7 @@ fn with_cx<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
     f(&mut cx)
 }
 
-fn replace(b: &Brep, with: &[(FaceId, Surface)]) -> Result<Done<Replaced>, ReplaceError> {
+fn replace(b: &Brep, with: &[(FaceId, Surface)]) -> Result<Done<Replaced>, LocalError> {
     with_cx(|cx| replace_faces(b, with, cx))
 }
 
@@ -169,7 +173,9 @@ fn top_below_the_bottom_does_not_close() {
     assert!(
         matches!(
             e,
-            ReplaceError::Refused(ReplaceRefusal::GapDoesNotClose { .. })
+            LocalError::Refused(LocalRefusal::Replace(
+                ReplaceRefusal::GapDoesNotClose { .. }
+            ))
         ),
         "{e:?}"
     );
@@ -184,7 +190,9 @@ fn cone_past_its_apex() {
     let e = replace(&m.body, &[(m.faces.wall, wall)]).unwrap_err();
     assert_eq!(
         e,
-        ReplaceError::Refused(ReplaceRefusal::ConePastApex { face: m.faces.wall })
+        LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::ConePastApex {
+            face: m.faces.wall
+        }))
     );
 }
 
@@ -196,7 +204,10 @@ fn cone_closing_the_top_rim() {
     let wall = Surface::Cone(Cone::new(frame_at(0.0, 1.0), mm(5.0), a, Sense::Forward).unwrap());
     let e = replace(&m.body, &[(m.faces.wall, wall)]).unwrap_err();
     assert!(
-        matches!(e, ReplaceError::Refused(ReplaceRefusal::ClosesBand { .. })),
+        matches!(
+            e,
+            LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::ClosesBand { .. }))
+        ),
         "{e:?}"
     );
 }
@@ -215,7 +226,9 @@ fn seam_on_a_plane_opens() {
     let e = replace(&m.body, &[(m.faces.wall, flat)]).unwrap_err();
     assert_eq!(
         e,
-        ReplaceError::Refused(ReplaceRefusal::SeamOpens { face: m.faces.wall })
+        LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::SeamOpens {
+            face: m.faces.wall
+        }))
     );
 }
 
@@ -233,7 +246,9 @@ fn nurbs_surface_is_unsupported_by_name() {
     let e = replace(&m.body, &[(m.faces.top, n)]).unwrap_err();
     assert_eq!(
         e,
-        ReplaceError::Unsupported(ReplaceUnsupported::NotAnalytic { face: m.faces.top })
+        LocalError::Unsupported(LocalCause::Replace(ReplaceUnsupported::NotAnalytic {
+            face: m.faces.top
+        }))
     );
 }
 
@@ -254,7 +269,7 @@ fn tangent_meet_is_unsupported() {
     assert!(
         matches!(
             e,
-            ReplaceError::Unsupported(ReplaceUnsupported::TangentMeet { .. })
+            LocalError::Unsupported(LocalCause::Replace(ReplaceUnsupported::TangentMeet { .. }))
         ),
         "{e:?}"
     );
@@ -273,6 +288,29 @@ fn a_face_named_twice_is_refused() {
     .unwrap_err();
     assert_eq!(
         e,
-        ReplaceError::Refused(ReplaceRefusal::Repeated { face: m.faces.top })
+        LocalError::Refused(LocalRefusal::Replace(ReplaceRefusal::Repeated {
+            face: m.faces.top
+        }))
     );
+}
+
+#[test]
+fn errors_are_the_crates_one_type_with_computed_kinds() {
+    // A face the body does not hold is the crate's shared refusal, not a replace cause.
+    let m = block();
+    let nine = FaceId::from_raw(99);
+    let e = replace(&m.body, &[(nine, plane(11.0, 1.0))]).unwrap_err();
+    assert_eq!(e, LocalError::Refused(LocalRefusal::NoFace(nine)));
+    assert_eq!(e.kind(), ErrorKind::Refused);
+    let Surface::Plane(p) = plane(12.0, 1.0) else {
+        panic!()
+    };
+    let over = Extent2d::from_intervals(
+        Extent1d::new(-20.0, 20.0).unwrap(),
+        Extent1d::new(-20.0, 20.0).unwrap(),
+    );
+    let n = Surface::Nurbs(std::sync::Arc::new(p.to_nurbs(&over).unwrap()));
+    let e = replace(&m.body, &[(m.faces.top, n)]).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Unsupported);
+    assert_eq!(LocalError::Stopped.kind(), ErrorKind::Cancelled);
 }

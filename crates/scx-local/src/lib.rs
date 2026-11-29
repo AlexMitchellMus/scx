@@ -12,8 +12,8 @@
 //! - [`untrim`] (LO7): a face's holes taken away and its outer loop put back on the natural
 //!   boundary of its surface.
 //!
-//! Every operation takes `&Brep`, builds one [`Draft`](scx_brep::Draft) and does not run the
-//! result contract (research 78 R11).
+//! Every operation takes `&Brep`, builds one [`Draft`](scx_brep::Draft), does not run the
+//! result contract (research 78 R11) and fails with the crate's one [`LocalError`].
 
 pub mod dome;
 mod error;
@@ -21,12 +21,8 @@ mod remove;
 mod replace;
 mod untrim;
 
-pub use dome::{
-    DomeDefect, DomeError, DomeRefusal, DomeShape, DomeUnsupported, Domed, Profile, dome,
-};
+pub use dome::{DomeDefect, DomeRefusal, DomeShape, DomeUnsupported, Domed, Profile, dome};
 pub use error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 pub use remove::{NoItems, Removal, remove_faces};
-pub use replace::{
-    ReplaceDefect, ReplaceError, ReplaceRefusal, ReplaceUnsupported, Replaced, replace_faces,
-};
+pub use replace::{ReplaceRefusal, ReplaceUnsupported, Replaced, replace_faces};
 pub use untrim::{Holes, LoopId, Untrim, Untrimmed, untrim};
