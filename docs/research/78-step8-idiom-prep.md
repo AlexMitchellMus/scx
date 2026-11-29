@@ -1518,3 +1518,72 @@ Recommendation: step 8 matches the pin's forms.
   planes and cylinders (Q6), or 3MF (Q7, deferred).
 - It did not check the testkit's recipes for step-8 coverage. LO10, ME10, SH7 and TA5 add what is
   missing.
+
+## 12. SH1 as built (11-29)
+
+Branch `sh1`. `scx-sheetmetal` depends on `scx-planar` and `scx-num` (allowed edges: planar, algo;
+algo is added by SH4 when the box tree is first used, not before). About 1,300 lines with tests.
+
+**What it is.** `Sheet::new(thickness: Length, rule: BendRule, roll: RollNeutral, parts: SheetParts)
+-> Result<Sheet, Refusal>` is the one gate. A `Sheet` that exists is immutable and has passed every
+check; its parts (`Panel`, `Joint`, `Anchor`, `Bend`, `Rip`, `Corner`, `Cut`) are plain data until
+they are given to it. The checks run in a documented order and the first failure is the one
+returned: work limits, thickness, each panel, each joint (anchors, panels, kind), corners and cuts.
+
+- `PanelId`, `JointId`: `u32` newtypes, `new(index)`, `index()`, `Display`. `Sheet::panel_ids()`
+  and `joint_ids()` give them in order. A sheet that does not have the id answers `NoPanel` or
+  `NoJoint`.
+- `Material { Inside, Outside }` replaces `material_inward: bool`; `BendSide { TowardMaterial,
+  AwayFromMaterial }` replaces `toward_material: bool`.
+- `BendRule` (K from 0 to 1, checked where made) and `RollNeutral` (the same bounds; `Default` is
+  0.5; Q9). `RollNeutral::neutral_offset(material, thickness)` is the closed form SH2's chart
+  reads: `+K T` outside, `-(1-K) T` inside. `BendRule::allowance(bend, thickness)` is `θ(R + K T)`;
+  `Bend::setback(thickness)` is the pin's.
+- `Refusal` is the pin's, kept `Copy`, with ids in place of `usize`. `SheetError { Refused,
+  Unsupported(SheetCause) }` wraps it with `kind()` (01 §5: `TooLarge` is `Exhausted`).
+
+**Truth.** The rule refusals are judged against the stated bounds, not the pin's output: thickness
+must be above 0 and finite (NaN, 0, -0, negative, both infinities, `-MIN_POSITIVE` refused;
+`MIN_POSITIVE` builds); K must be in the closed interval [0, 1] (NaN, -0.1, 1.5, `1 + ε`, both
+infinities refused; 0 and 1 build and the bracket's zone is `θ(R + K T)` wide at both, the pin's
+closed form). The same bounds apply to the roll K. The pin's own cases are a subset. Setback is
+checked against `(R+T) tan(θ/2)` and `R tan(θ/2)`.
+
+**Choices, with cases for and against.**
+
+1. *Plain data parts and one gate, or validating constructors for each part.* Chosen: one gate.
+   For: every refusal names a `JointId`/`PanelId`, which exists only once the part sits in a
+   sheet; no state is checked twice; the sheet is the only type develop and fold take. Against:
+   a loose `Bend` with NaN fields can be held; it cannot reach develop. Adversary: constructors
+   would make `Anchor` unrepresentable when non-unit, but then `NotUnit` loses its joint id and
+   zero-length directions need a second error type.
+2. *`RollNeutral { pub k }` (the plan's shape) or a private field behind `new`.* Chosen: private
+   with a checked `new` and `Default`. For: a roll K of 7 or NaN is then no sheet, with
+   `RuleRefusal::RollK` (new, an extension of the pin's `RuleRefusal`), instead of reaching a
+   chart. Against: one line longer than the plan's struct.
+3. *Where thickness is checked.* Thickness stays a `Length` on `Sheet::new` (checked there,
+   `Thickness`); the K values are checked where `BendRule` and `RollNeutral` are made, so
+   `RuleRefusal::KFactor` is returned from `BendRule::new` rather than `Sheet::new`. Against: the
+   pin refused both from `develop`. For: the sheet is never built with one, so fold and develop
+   cannot meet it.
+4. *Panel region.* `Option<scx_planar::Region>` for now (lines and arcs, validated). The pin's
+   `Region2` holds conics and cubics; SH2 decides how far to widen it (Q10), and `Panel` may
+   gain a variant then. Rip `curves` (exact edge segments) are left out for the same reason; SH2
+   adds them with its 2-D curve kinds.
+5. *`ZoneEnds` carries `length`* (the pin's `Bend.length`): it is what the zone ends are
+   measured within. Radii, lap, relief and corner sizes are `Length`; angles and surface
+   parameters stay `f64` (there is no angle type in `scx-num`).
+6. *`SheetError::Defect` is not built.* Nothing in SH1 can fault; SH3 adds it with the first
+   code that can (the enum is `#[non_exhaustive]`). `Unsupported(CurvedAcross)` is defined for
+   SH3's `panel_across`.
+7. *Extensions to `Refusal`* beyond the pin: `NoJoint` (a corner naming a missing joint, which the
+   pin indexed unchecked) and `RollK`.
+
+**Not in SH1.** `Lap::cuts` (the miter's closed form) moves with SH3, which reads it; charts,
+Hermite, develop, fold, 2-D curve kinds; `ConeApex`, `CutUnplaced`, `ConeSpiral`, `Rip*Outline`,
+`TornEnd`, `OutlineEnd`, `OutlineFit`, `NoFrame` and `Roots` are carried as variants for the rows
+that raise them.
+
+**Work added.** None on any existing path (a new crate's first code). `Sheet::new` is linear in
+panels, joints, corners and cuts; at the work limits (10,000 panels, 20,000 joints) the tests
+build in under a second.
