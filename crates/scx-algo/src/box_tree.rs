@@ -1,7 +1,8 @@
 // Written for solidcorex (docs/01-architecture.md §2 layer table, §10.1 item 8). Apache-2.0.
 //! A box tree: a static bounding-box hierarchy over a slice of boxes, for the candidate
 //! searches of the layers above (which faces may meet a box, which pairs of faces may
-//! meet).
+//! meet). [`BoxTree::refit`] moves one item's box and keeps the shape, for a search over
+//! boxes that change as it runs (mesh reduction's guard).
 //!
 //! The contract is exact: [`BoxTree::overlapping`] reports item `i` exactly when
 //! `boxes[i].are_disjoint(q, tol)` is false, and [`BoxTree::pairs`] reports `(i, j)` exactly
@@ -136,6 +137,47 @@ pub struct BoxTree<B> {
     order: Vec<usize>,
     /// The items with a NaN bound, tested one by one.
     unplaced: Vec<usize>,
+    /// Each node's parent and each item's leaf, for [`BoxTree::refit`]; found on the first
+    /// refit, so a tree that is never refitted does not hold them.
+    links: Option<Links>,
+}
+
+/// No node: the root's parent, an unplaced item's leaf.
+const NONE: usize = usize::MAX;
+
+/// Where each node and item sits in a tree.
+#[derive(Debug, Clone)]
+struct Links {
+    /// Each node's parent, [`NONE`] for the root.
+    parent: Vec<usize>,
+    /// Each item's leaf, [`NONE`] for an unplaced item.
+    leaf: Vec<usize>,
+}
+
+impl Links {
+    fn of<B>(nodes: &[Node<B>], order: &[usize], items: usize) -> Self {
+        let mut parent = vec![NONE; nodes.len()];
+        let mut leaf = vec![NONE; items];
+        for (k, n) in nodes.iter().enumerate() {
+            match n.children {
+                Some((a, b)) => {
+                    for c in [a, b] {
+                        if let Some(p) = parent.get_mut(c) {
+                            *p = k;
+                        }
+                    }
+                }
+                None => {
+                    for &i in order.get(n.start..n.end).unwrap_or(&[]) {
+                        if let Some(l) = leaf.get_mut(i) {
+                            *l = k;
+                        }
+                    }
+                }
+            }
+        }
+        Self { parent, leaf }
+    }
 }
 
 fn has_nan<B: Bounds>(b: &B) -> bool {
@@ -321,6 +363,7 @@ impl<B: Bounds> BoxTree<B> {
             nodes: Vec::with_capacity(order.len()),
             order,
             unplaced,
+            links: None,
         };
         let mut keys = Keys::new(boxes);
         if let Some(root) = tree.node(0, tree.order.len()) {
@@ -352,6 +395,45 @@ impl<B: Bounds> BoxTree<B> {
     #[must_use]
     pub fn bounds(&self) -> Option<B> {
         self.nodes.first().map(|n| n.bounds)
+    }
+
+    /// Replaces item `item`'s box by `b`, keeping the tree's shape: its leaf's box and every
+    /// ancestor's are taken again, so the contract holds for the new boxes (an answer is
+    /// exact; only the work to find it depends on how far boxes moved from where the tree
+    /// was built). O(depth) a refit, after one O(n) pass on the first.
+    ///
+    /// Returns `false`, changing nothing, when `item` is not an item or `b` has a NaN bound
+    /// (which no extent holds; a union cannot hold it).
+    #[must_use]
+    pub fn refit(&mut self, item: usize, b: B) -> bool {
+        if has_nan(&b) {
+            return false;
+        }
+        let Some(slot) = self.boxes.get_mut(item) else {
+            return false;
+        };
+        *slot = b;
+        let links = match &self.links {
+            Some(links) => links,
+            None => self
+                .links
+                .insert(Links::of(&self.nodes, &self.order, self.boxes.len())),
+        };
+        let mut k = links.leaf.get(item).copied().unwrap_or(NONE);
+        while let Some(n) = self.nodes.get(k) {
+            let bounds = match n.children {
+                Some((a, c)) => match (self.nodes.get(a), self.nodes.get(c)) {
+                    (Some(x), Some(y)) => Some(x.bounds.union(&y.bounds)),
+                    _ => None,
+                },
+                None => union_of(&self.boxes, self.order.get(n.start..n.end).unwrap_or(&[])),
+            };
+            if let (Some(bounds), Some(n)) = (bounds, self.nodes.get_mut(k)) {
+                n.bounds = bounds;
+            }
+            k = links.parent.get(k).copied().unwrap_or(NONE);
+        }
+        true
     }
 
     /// The items `order[start..end]` as a leaf, or `None` when there are none.
@@ -880,6 +962,37 @@ mod tests {
                     .collect();
                 assert_eq!(tree.self_pairs(tol), selfp);
             }
+        }
+    }
+
+    #[test]
+    fn refitted_queries_match_brute_force() {
+        let mut rng = Rng::new(Rng::DEFAULT_SEED);
+        let mut space = Overlaps::new();
+        for n in [1, 4, 5, 17, 200] {
+            let mut boxes = random_boxes(&mut rng, n);
+            let mut tree = BoxTree::new(&boxes);
+            let queries = random_boxes(&mut rng, 30);
+            for round in 0..4 {
+                // Move a third of the boxes anywhere: some grow, some shrink, some jump.
+                let moved = random_boxes(&mut rng, n);
+                for (i, b) in moved.into_iter().enumerate() {
+                    if (i + round) % 3 == 0 {
+                        boxes[i] = b;
+                        assert!(tree.refit(i, b));
+                    }
+                }
+                for q in &queries {
+                    let want = brute(&boxes, q, 0.0);
+                    assert_eq!(tree.overlapping_in(q, 0.0, &mut space), want.as_slice());
+                }
+                let selfp: Vec<_> = brute_pairs(&boxes, &boxes, 0.0)
+                    .into_iter()
+                    .filter(|&(i, j)| i < j)
+                    .collect();
+                assert_eq!(tree.self_pairs(0.0), selfp, "n {n} round {round}");
+            }
+            assert!(!tree.refit(n, boxes[0]));
         }
     }
 

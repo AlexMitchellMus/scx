@@ -13,6 +13,9 @@
 //!   / [`mesh_hausdorff`] (mesh to mesh) by certified branch and bound over the box tree,
 //!   and [`prove_fit`] against a stated [`Fit`]. A search the budget or [`MAX_PIECES`] ends
 //!   first is [`Proof::Unproven`], stating no deviation.
+//! - [`reduce`] (task ME7): endpoint collapses under boundary, crease, seam, fold and exact
+//!   crossing guards, towards a [`Target`]; with [`Report::Deviation`] a certified upper
+//!   bound on the Hausdorff distance to the input, else none (ruling J).
 //! - Errors are [`MeshError`] in 01 §5.1's shape.
 //!
 //! Exact orientation in space, which the later mesh tasks decide by, is
@@ -22,6 +25,7 @@ mod closed;
 mod distance;
 mod error;
 mod mesh;
+mod reduce;
 mod weld;
 
 pub use distance::{
@@ -30,4 +34,5 @@ pub use distance::{
 };
 pub use error::{Corner, MeshCause, MeshError, MeshRefusal};
 pub use mesh::{TriMesh, TriangleId, VertexId};
+pub use reduce::{Reduced, Report, Target, reduce};
 pub use weld::{Weld, weld};
