@@ -1,0 +1,14 @@
+# Written for solidcorex.
+[package]
+name = "scx-blend"
+description = "Fillet and chamfer on the new fillet system"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
