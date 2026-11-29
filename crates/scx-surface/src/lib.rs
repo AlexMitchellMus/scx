@@ -13,10 +13,13 @@
 //! - [`Surface`]: every kind as one value (the five, and a NURBS surface and a
 //!   [`Procedural`] behind an `Arc`), dispatched by `match` with the kind's bits (63 §4.7).
 //! - [`Procedural`]: a generator revolved ([`Revolution`]), extruded ([`Extrusion`]) or
-//!   swept by a screw ([`Sweep`], [`Motion::Screw`], [`Screw`], [`RadialLaw`]), its
-//!   [`Definition`] evaluated in closed form and its rational net built once, within a
-//!   stated bound: the rounding, and for a sweep the certified gap of its net (research 75
-//!   §13.27, §13.29).
+//!   swept by a screw ([`Sweep`], [`Motion::Screw`], [`Screw`], [`RadialLaw`]) or along a
+//!   path in its rotation-minimising frame ([`Motion::Path`], [`PathMotion`]), its
+//!   [`Definition`] evaluated in closed form and its net built once, within a stated bound:
+//!   the rounding, and for a sweep the certified gap of its net (research 75 §13.27, §13.29;
+//!   77 `PK3b`), a path sweep's possibly past its aim ([`NetProof`]).
+//! - [`frames`]: `MK7a`'s stations of a path of lines, arcs and helices, the rotation-minimising
+//!   frame in closed form (research 75 `MK7a`), read by the path sweep and by `scx-make`.
 //! - Inversion: each analytic kind's `closest` (a [`Closest`]: one foot or a set) and
 //!   `invert` against a uv domain ([`Inversion`] of a [`Foot`]) are closed forms and the
 //!   global nearest; [`Surface::invert`] adds a NURBS surface's, a certified search over its
@@ -24,6 +27,9 @@
 //! - Edits by value: `reversed` and `transformed` on each kind and on [`Surface`], with the
 //!   [`UvMap`] from the original's parameters to the edit's, and [`Surface::restrict`]
 //!   (63 SU7).
+//! - [`extend`]: a surface over a wider face domain, exactly (78 LO1): an analytic kind is
+//!   itself, a NURBS surface continued by its end pieces, a procedural one by its
+//!   definition; each continued end a [`Joint`] with its reported [`Continuity`].
 //! - [`Closed`]: a closed-form answer or [`Closed::General`] (research 63 D6), shared with
 //!   `scx-ssi`.
 //! - [`intersect_curve`]: where a line, circle or ellipse meets a kind, every point in
@@ -31,6 +37,9 @@
 //!   lying on it ([`CurveSurfaceHit`]); closed forms, a NURBS pair `Unsupported` (63 SU6).
 //!   [`curve_on_surface`] is its answer for a curve stated to lie on the kind, read as
 //!   whether it does ([`OnSurface`]), the roots skipped where a closed-form bound proves it.
+//! - Offset: [`Surface::offset`] and each analytic kind's `offset`, the surface of the points
+//!   `p + d n(p)` as the same kind with the same uv, in closed form, or a typed
+//!   [`OffsetError`] where it collapses (research 80 `OF2a`).
 //! - [`plane_bound`]: how far a piece of one plane, over its box, lies from another plane, in
 //!   closed form; planes that cross at an angle or face each other are typed ([`NotNear`])
 //!   (research 74 §42.5, §46).
@@ -41,9 +50,17 @@
 //!   typed [`PcurveError`] (63 D10, §4.11); [`pcurve_of_projection`]: the pcurve of a curve's
 //!   closest-point projection onto a surface it stands near, for a writer that certifies
 //!   the gap it leaves (research 74 §40).
+//! - [`fit_pcurve`] and [`spline_pcurve`]: a B-spline pcurve fitted in uv where there is no
+//!   exact one, each span accepted by its certified 3-D gap from the edge ([`pcurve_edge_gap`])
+//!   at the edge's parameter, or a typed [`PcurveFitError`] (research 75 FT5).
 //! - [`certificate`]: proofs that a NURBS curve or surface is within a bound of a circle or
 //!   an analytic kind, a curve's turn about an axis, and the loft's span bound, each a typed
 //!   [`certificate::Proof`] or bound (research 75 §4, MK10).
+//! - [`blend`]: the blend definition (two supports, a spine, a size and a section) and its
+//!   station, certified by Krawczyk's test, with the station memo owned by the caller
+//!   (research 80 row BL1).
+//! - [`patch`]: a piece's own formula and certified enclosures of its point and partials to
+//!   order 2 over any uv box (research 73 §4.4), read by the blend's station and by `scx-ssi`.
 //! - [`AnyCurve`]: a free [`Curve`](scx_curve::Curve), or a [`CurveOnSurface`] (a uv curve on
 //!   a shared [`Surface`]) with its point and its jet by the chain rule (63 §4.10).
 //!
@@ -73,6 +90,7 @@
 mod any_curve;
 mod approximate;
 mod axial;
+pub mod blend;
 pub mod certificate;
 mod chart_check;
 mod closed;
@@ -82,6 +100,9 @@ mod cylinder;
 mod edit;
 mod enclose;
 mod error;
+mod extend;
+mod fit_pcurve;
+pub mod frames;
 mod gap;
 mod hull;
 mod intersect;
@@ -89,7 +110,9 @@ mod invert;
 mod meet;
 mod nurbs_hits;
 mod nurbs_invert;
+mod offset;
 mod one_plane;
+pub mod patch;
 mod pcurve;
 mod plane;
 mod procedural;
@@ -114,6 +137,10 @@ pub use cylinder::Cylinder;
 pub use edit::UvMap;
 pub use enclose::Along;
 pub use error::{Size, SurfaceError};
+pub use extend::{Continuity, Extended, Joint, extend};
+pub use fit_pcurve::{
+    FittedPcurve, PCURVE_DEGREE, PcurveAim, PcurveFit, PcurveFitError, fit_pcurve, spline_pcurve,
+};
 pub use gap::{
     Aim, Bracket, GapError, Short, curve_curve_gap, curve_surface_gap, pcurve_edge_gap,
     point_curve_gap, vertex_curve_gap,
@@ -122,15 +149,16 @@ pub use hull::{Hull, Hulls};
 pub use intersect::{Contact, CurveSurfaceHit, OnSurface, curve_on_surface, intersect_curve};
 pub use invert::{Closest, Foot, Inversion};
 pub use meet::{Meet, MeetError, points_meet};
+pub use offset::{Collapse, OffsetError};
 pub use one_plane::{CREASE, NotNear, plane_bound};
 pub use pcurve::{Check, CurveKind, PcurveError, SurfaceKind, pcurve_of, pcurve_of_projection};
 pub use plane::Plane;
 pub use procedural::{
-    Definition, Extrusion, InVolume, Motion, Procedural, ProceduralError, RadialLaw, Revolution,
-    Screw, Sweep,
+    Definition, Extrusion, InVolume, Motion, NetProof, PathMotion, Procedural, ProceduralError,
+    RadialLaw, Revolution, Screw, Sweep,
 };
 pub use project::{ProjectError, Projected, drop_curve, project_curve};
-pub use recognize::{Recognized, Written, recognize, recognize_written};
+pub use recognize::{Candidate, Recognized, Written, candidates, recognize, recognize_written};
 pub use sphere::Sphere;
 pub use surface::{NormalBend, Surface};
 pub use torus::Torus;
@@ -159,6 +187,8 @@ const _: () = {
     const fn ok<T: Send + Sync>() {}
     ok::<Plane>();
     ok::<PcurveError>();
+    ok::<PcurveFit>();
+    ok::<PcurveFitError>();
     ok::<Cylinder>();
     ok::<Cone>();
     ok::<Sphere>();
