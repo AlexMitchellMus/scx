@@ -17,7 +17,8 @@
 
 use std::collections::BTreeMap;
 
-use scx_brep::{EdgeId, EdgeShape, Face, FaceId, UvSide, VertexId};
+use scx_brep::{EdgeId, EdgeShape, Entity, Face, FaceId, UvSide, VertexId};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
@@ -28,7 +29,7 @@ use scx_surface::{
     Contact as HitContact, CurveSurfaceHit, OnSurface, curve_on_surface, intersect_curve,
 };
 
-use crate::error::{BooleanDefect, BooleanError};
+use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::geom::{Operands, Side, edge_foot, face_foot, recorded};
 use crate::given::{Given, Lies, false_fact, of_edge_face};
 
@@ -457,7 +458,7 @@ fn vf(
     }
     let fside = side.other();
     match foot.side {
-        None => Err(undecided(fside, f)),
+        None => Err(undecided(fc, fside, f)),
         Some(UvSide::Outside) => Ok(None),
         Some(s) => {
             let near = boundary_near(ops, touched, fside, f, foot.point, acc, budget)?;
@@ -555,7 +556,7 @@ fn ef(
                 point,
                 contact,
             } => {
-                let s = fc.contains_uv(uv).ok_or_else(|| undecided(fside, f))?;
+                let s = fc.contains_uv(uv).ok_or_else(|| undecided(fc, fside, f))?;
                 if s == UvSide::Outside {
                     continue;
                 }
@@ -657,11 +658,29 @@ fn boundary_near(
     })
 }
 
-const fn undecided(side: Side, face: FaceId) -> BooleanError {
-    BooleanError::Defect(BooleanDefect::UvUndecided {
-        operand: side.operand(),
-        face,
-    })
+/// The boundary test of face `face` of `side` could not place a point. A face bounded by a
+/// NURBS edge (a traced intersection, 73 §25) is the step 5 work [`BooleanUnsupported::Nurbs`]
+/// names, refused at that edge; otherwise the method failed.
+fn undecided(fc: Face<'_>, side: Side, face: FaceId) -> BooleanError {
+    let nurbs = fc.uses().map(scx_brep::Use::edge).find(|e| {
+        matches!(
+            e.shape(),
+            EdgeShape::Curve {
+                curve: Curve::Nurbs(_),
+                ..
+            }
+        )
+    });
+    match nurbs {
+        Some(e) => BooleanError::Unsupported(BooleanUnsupported::Nurbs {
+            operand: side.operand(),
+            at: Entity::Edge(e.id()),
+        }),
+        None => BooleanError::Defect(BooleanDefect::UvUndecided {
+            operand: side.operand(),
+            face,
+        }),
+    }
 }
 
 const fn near_without(side: Side, face: FaceId) -> BooleanError {

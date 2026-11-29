@@ -345,17 +345,15 @@ fn candidate_pairs(boxes: &[Extent3d], limit: f64) -> Vec<(usize, usize)> {
     for (i, b) in boxes.iter().enumerate() {
         let lo = [b.x_min(), b.y_min(), b.z_min()].map(|v| at(v - grow));
         let hi = [b.x_max(), b.y_max(), b.z_max()].map(|v| at(v + grow));
-        let span: Option<[(i64, i64); 3]> = (|| {
-            let mut out = [(0, 0); 3];
-            for k in 0..3 {
-                let (l, h) = (lo[k], hi[k]);
-                if !(l.is_finite() && h.is_finite() && l.abs() < 1e15 && h.abs() < 1e15) {
-                    return None;
-                }
-                out[k] = (l as i64, h as i64);
+        let mut span = [(0_i64, 0_i64); 3];
+        let finite = span.iter_mut().zip(lo).zip(hi).all(|((s, l), h)| {
+            let ok = l.is_finite() && h.is_finite() && l.abs() < 1e15 && h.abs() < 1e15;
+            if ok {
+                *s = (l as i64, h as i64);
             }
-            Some(out)
-        })();
+            ok
+        });
+        let span = finite.then_some(span);
         let Some(span) = span else {
             big.push(i);
             continue;
@@ -418,6 +416,8 @@ mod tests {
     use scx_testkit::bodies::made;
 
     use super::{SewCause, candidate_pairs, too_far_with};
+
+    type Pairs = fn(&[Extent3d], f64) -> Vec<(usize, usize)>;
 
     const ZONE: f64 = 1e-4;
     const SIDE: f64 = 10.0;
@@ -494,7 +494,7 @@ mod tests {
         let stop = Stop::new();
         let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
         let sewn = sew_within(&body, Length::from_mm(gap), Want::Closed, &mut cx).unwrap();
-        let run = |pairs: fn(&[Extent3d], f64) -> Vec<(usize, usize)>| {
+        let run = |pairs: Pairs| {
             let mut b = Budget::unlimited();
             let r = too_far_with(&sewn, gap, limit, &mut b, &stop, pairs).unwrap();
             (r, b.used())
@@ -580,18 +580,16 @@ mod tests {
             let stop = Stop::new();
             let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
             let sewn = sew_within(&body, Length::from_mm(0.01), Want::Closed, &mut cx).unwrap();
-            let counted = std::cell::Cell::new(0_usize);
-            let boxes = std::cell::Cell::new(0_usize);
+            let seen = std::sync::Mutex::new((0_usize, 0_usize));
             let mut b = Budget::unlimited();
             let r = too_far_with(&sewn, 0.01, limit, &mut b, &stop, |bx, l| {
                 let c = candidate_pairs(bx, l);
-                counted.set(c.len());
-                boxes.set(bx.len());
+                *seen.lock().unwrap() = (c.len(), bx.len());
                 c
             })
             .unwrap();
             assert_eq!(r.len(), 2 * n * (n - 1));
-            let (c, m) = (counted.get(), boxes.get());
+            let (c, m) = *seen.lock().unwrap();
             let all = m * (m - 1) / 2;
             println!("  {n}, {m}, {c}, {all}, {}", b.used());
             assert!(c < all || n == 4);
