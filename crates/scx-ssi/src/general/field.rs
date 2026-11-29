@@ -1403,7 +1403,7 @@ impl Cell<'_> {
                 .iter()
                 .filter_map(|&k| nodes.get(k).and_then(|(q, _)| self.square_uv(q)))
                 .reduce(Extent2d::union)
-                .map_or(0.0, |r| r.max_dimension());
+                .map_or(0.0, |r| r.x_length().max(r.y_length()));
             ports.insert(key, (at, reach));
             for c in outer {
                 let uv = self.uv_at(c.st);
