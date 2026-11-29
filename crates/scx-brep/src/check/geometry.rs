@@ -23,7 +23,7 @@
 use std::sync::Arc;
 
 use scx_num::cert::Recorded;
-use scx_num::domain::ParamDomain;
+use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::units::{Length, Resolution};
@@ -35,7 +35,7 @@ use scx_surface::{Pole, Surface};
 use super::{Sel, each};
 use crate::finish::GeometryCause;
 use crate::id::{EdgeId, FaceId};
-use crate::record::{EdgeGeom, EdgeShape, EdgeUse, FaceRecord, UseGeom};
+use crate::record::{EdgeGeom, EdgeShape, EdgeUse, FaceRecord, LoopRecord, UseGeom};
 use crate::tables::Tables;
 
 /// Segments per edge and per use: `SEGMENTS + 1` samples, the ends exact.
@@ -51,7 +51,7 @@ const PROBES: usize = 10;
 
 /// The slack, relative to the period, on the span of a face's loops in a closed direction:
 /// the rounding of a pcurve's ends at a seam, not a distance.
-pub(crate) const WRAP_SLACK: f64 = 1e-9;
+const WRAP_SLACK: f64 = 1e-9;
 
 /// How far an entity may stand from what it stands for.
 pub(super) fn reach(recorded: Option<&Arc<Recorded>>, res: Resolution) -> f64 {
@@ -240,9 +240,8 @@ fn face_check(
         rings.push(ring);
     }
     for (direction, (d, h)) in [dom.u, dom.v].iter().zip(hull).enumerate() {
-        if let (Some(period), Some((lo, hi))) = (d.period(), h)
-            && hi - lo > period * (1.0 + WRAP_SLACK)
-            && widest_row(&rings, direction) > period * (1.0 + WRAP_SLACK)
+        if let (Some(period), Some(h)) = (d.period(), h)
+            && too_wide(period, h, &rings, direction)
         {
             return Err(GeometryCause::FaceWraps {
                 face: id,
@@ -251,6 +250,53 @@ fn face_check(
         }
     }
     Ok(())
+}
+
+/// Whether loops whose samples span `(lo, hi)` along the closed direction `k` of period
+/// `period`, and whose rings are `rings`, cover some row more than once: the face wraps.
+fn too_wide(period: f64, (lo, hi): (f64, f64), rings: &[Vec<Point2>], k: usize) -> bool {
+    hi - lo > period * (1.0 + WRAP_SLACK) && widest_row(rings, k) > period * (1.0 + WRAP_SLACK)
+}
+
+/// Per direction of `domain`, whether `loops` (their uses' pcurves; a point use adds its
+/// point, as `use_check` does) wrap there as the check finds it ([`GeometryCause::FaceWraps`]), from the same
+/// samples: for a writer to change only a face the check would refuse.
+pub(crate) fn wraps(domain: UvDomain, loops: &[LoopRecord]) -> [bool; 2] {
+    let mut hull: [Option<(f64, f64)>; 2] = [None, None];
+    let rings: Vec<Vec<Point2>> = loops
+        .iter()
+        .map(|l| {
+            let mut ring = Vec::with_capacity(l.uses.len() * SEGMENTS);
+            for u in &l.uses {
+                let uvs = match &u.geom {
+                    UseGeom::Point(p) => {
+                        ring.push(*p);
+                        continue;
+                    }
+                    UseGeom::Pcurve { curve, interval } => {
+                        params(*interval).map(|t| curve.point(t))
+                    }
+                };
+                match u.sense {
+                    Sense::Forward => ring.extend(uvs.iter().take(SEGMENTS)),
+                    Sense::Reversed => ring.extend(uvs.iter().rev().take(SEGMENTS)),
+                }
+            }
+            ring
+        })
+        .collect();
+    for uv in rings.iter().flatten() {
+        for (h, x) in hull.iter_mut().zip([uv.x, uv.y]) {
+            *h = Some(h.map_or((x, x), |(lo, hi)| (lo.min(x), hi.max(x))));
+        }
+    }
+    let mut out = [false; 2];
+    for (k, (d, h)) in [domain.u, domain.v].iter().zip(hull).enumerate() {
+        if let (Some(period), Some(h), Some(o)) = (d.period(), h, out.get_mut(k)) {
+            *o = too_wide(period, h, &rings, k);
+        }
+    }
+    out
 }
 
 /// The widest the face is along the closed direction `k` (`0` for `u`) at any one value

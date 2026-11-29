@@ -34,7 +34,13 @@
 //!
 //! # The solve
 //!
-//! `I` falls as `w` rises, and is continuous for `w < 1` (no pole reaches `[0, 1]`). A
+//! `I` falls strictly as `w` rises, and is continuous for `w < 1` (no pole reaches
+//! `[0, 1]`). The fall is proved, not sampled (research 80, "BL3 as built"): with
+//! `v = 1 - w > 0`, `p = t u` in `[0, 1/4]` and `q = v + (1 - v)^2 p`, the integrand is
+//! `p^(n+1) / D^2` times `g = v^2 ((n+2) q + p (1 - v^2)) / q^2`, and
+//! `dg/dv = v P / q^3` with `P` a cubic in `v` whose coefficients are all `>= 0` for
+//! `p <= 1/4` (the `v^2` one strictly, its discriminant in `p` being `8 (n+2) (1-n) < 0`).
+//! So the integrand falls in `w` at every point, `I' < 0`, and a root is unique. A
 //! bracket `[lo, hi]` with `I(lo) > T > I(hi)` is grown below `-1` as the pin's, and
 //! Newton's steps on the seed stay inside it (a step out bisects). The last iterate `w` is
 //! proved by two certified integrals: `I(w - d) > T > I(w + d)` puts the root in
@@ -426,7 +432,8 @@ pub(crate) fn equal_area_weight(n: usize, u: f64) -> Result<Weight, WeightFailur
             integrals += 1;
             let (above, _) = certified(n, hi, tol).ok_or(WeightFailure::Undecided)?;
             if (above - target).hi < 0.0 {
-                // I is continuous on [lo, hi] and crosses T there; it falls, so once
+                // I is continuous on [lo, hi] and crosses T there; it falls strictly (module
+                // docs), so once
                 return Ok(Weight {
                     w,
                     proved: Ivl::new(lo, hi),

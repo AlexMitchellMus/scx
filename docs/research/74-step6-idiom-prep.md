@@ -7040,6 +7040,151 @@ All three pass:
 There is no difftest. scx-boolean and scx-planar are untouched, and `flush_contact` is in
 no difftest group.
 
+## 48d. BW3d as built (11-29)
+
+§48c's open question 1: the torus overlay cost 174 units with the seat as `a` and 19 with
+the full torus as `a`, for the same two rectangles. The cause is general and sits in
+`scx_planar::crossings`, not in the planar Boolean's sweep, so the fix is there. Results are
+unchanged and every flush case now costs the same in either order.
+
+### 48d.1 Cause
+
+`crossings` takes one curve as implicit and walks the other's parameter range, halving each
+piece until it is decided. The choice between two curves of one rank (two lines, or two
+conics that are not flat) was by their numbers' bit key, which is arbitrary in geometry.
+
+When two collinear lines overlap and the shorter one is parameterised, its root piece lies
+wholly on the longer, and the overlap is reported at once (1 unit). When the longer one is
+parameterised, the implicit function is zero on the inside part of its range, and the
+halving runs down to the resolution at the shorter line's end (about 79 units).
+
+The Boolean's `cut` crosses every atom pair `i < j`, so the pair set is the same either way.
+Swapping the operands mirrors the chart, which flips which line has the smaller key. With
+side-channel counts per pair:
+
+- seat as `a`: two pairs (a short edge lying on a long edge, sharing an end) cost 79 each,
+  174 in all;
+- torus as `a`: the same configuration came out with the short edge parameterised and cost
+  1, 19 in all.
+
+### 48d.2 What changed
+
+- Between curves of one rank, `crossings` takes the longer one as implicit, measured by the
+  squared diagonal of its control points' box (`Rat::reach`, private). Ties fall back to the
+  key. The rule is still symmetric in `(a, b)`, so swapping the curves repeats the same
+  computation bit for bit (the existing `swapping_the_curves_swaps_the_brackets_and_repeats_bit_for_bit`
+  passes).
+- No public API changed. Only the work `crossings` does changes: the brackets it reports are
+  the same closed forms, and every test passes.
+
+### 48d.3 Decisions (for and against)
+
+1. **Fixed in `crossings`, not by ordering operands in `flush_contact`.**
+   - For: the cost was in every caller of `crossings` that meets a line lying on a longer
+     one: the planar Boolean, the hidden-line views, split and imprint. One rule fixes all of
+     them, and the Boolean needs no ordering.
+   - Against: it touches a shared path, so difftest applies and the work moves in callers
+     outside this task (48d.5).
+   - Rejected: canonicalising the operand order in `flush_contact`. It hides the cost for one
+     caller and leaves the asymmetry in the Boolean.
+2. **Length by the control points' box, not arc length.**
+   - For: one pass over the points, no evaluation, and it contains the curve for every
+     rational form we chart. For two lines it is their squared length.
+   - Against: for conics the box can overstate a short, strongly curved arc. That only moves
+     which one is walked, never the answer.
+3. **Longer implicit, not shorter.**
+   - For: the walked curve's range is cut by where it leaves the other. When the walked curve
+     lies wholly on the other, there is nothing to halve.
+   - Against: a short curve crossing near a long curve's end can need more pieces when the
+     short one is walked (48d.5, the hlr increases).
+
+### 48d.4 Tests
+
+- New in `crates/scx-bodyq/tests/flush_contact.rs` (14 tests, was 13):
+  `a_face_on_a_nurbs_surface_is_unsettled`. A box's bottom is replaced by its plane's NURBS
+  image (the same points, in the same uv) and set on another box's top. Every pair reported
+  has `FlushDoubt::Surface`, the bottom on the top among them, and nothing is flush. This
+  closes §48c's open question 2 without a new testkit body. Cones on different apexes do not
+  reach the doubt: they are told apart in closed form (`Same::No`).
+- No test removed.
+
+### 48d.5 Work (before / after)
+
+The measure is budget units in a debug build, from throwaway instrumentation (an append to a
+file per process in `flush_contact` and `crossings`, deleted). "Before" is main with the new
+test; the same 1449 tests pass on both sides.
+
+`flush_contact`, every case:
+
+| Case | Before units | After units | Flush / unsettled |
+|---|---|---|---|
+| box on box | 109 | 109 | 1 / 0 |
+| overlapping boxes, two placings | 89, 85 | 89, 85 | 0 / 0 |
+| offset boxes, four cases | 107, 37, 88, 261 | 107, 37, 88, 261 | 1, 1, 1, 0 / 0 |
+| every flush pair in order (slab and L, three more) | 155, 37, 107, 107 | 71, 37, 107, 107 | 1 / 0 |
+| stacked posts, two cases | 439, 223 | 431, 219 | 1 / 0 |
+| peg through | 242 | 113 | 1 / 0 |
+| peg halfway, both orders | 121, 117 | 119, 119 | 1 / 0 |
+| thin peg, peg apart | 35, 23 | 35, 23 | 0 / 0 |
+| ball in seat, both orders | 196, 195 | 32, 32 | 1 / 0 |
+| ball raised, both orders | 13, 13 | 13, 13 | 0 / 0 |
+| frustum in countersink, both orders | 53, 53 | 53, 53 | 1 / 0 |
+| half frustum, raised, other angle | 46, 27, 33 | 46, 27, 33 | 1, 0, 0 / 0 |
+| cones: walls, cap | 25, 423 | 25, 415 | 0, 1 / 0 |
+| torus in seat, both orders | **191, 36** | **36, 36** | 1 / 0 |
+| torus raised, both orders | 17, 17 | 17, 17 | 0 / 0 |
+| tori both convex, thinner tube | 5, 17 | 5, 17 | 0 / 0 |
+| faces apart (two) | 1, 1 | 1, 1 | 0 / 0 |
+| same answer each time (peg, twice) | 242, 242 | 113, 113 | 1 / 0 |
+| face on a NURBS surface (new) | 91 | 91 | 0 / 5 |
+
+The torus is 36 both ways: §48c's 174 and 19 were the overlay's share of these 191 and 36.
+Every case that had an order gap now has none (torus, ball, peg halfway).
+
+`crossings`, over the 12 crates that call it (planar, boolean, bodyq, hlr, make, local,
+check, sheetmetal, tess, teeth, dxf, testkit): 1,513,680 units before, 1,225,017 after
+(-19 %), over 161,214 and 160,908 calls. 44 of 93 tests that call it changed:
+
+- Down (36 tests), the largest:
+  - hlr `the_named_parts_draw_with_no_uncertain_span`: 568,533 to 400,131;
+  - hlr `a_few_hundred_placements_draw_as_one`: 657,985 to 565,577;
+  - hlr `a_stopped_call_and_a_small_budget_say_so`: 200,340 to 177,369.
+- Planar-Boolean cases (scx-boolean `planar::tests`), all down:
+  - `a_corner_cut_is_an_l`: 150 to 36;
+  - `a_sheet_seen_from_below`: 872 to 856;
+  - `a_disc_inside_a_disc_and_a_ring`: 1024 to 1016;
+  - `an_operand_of_two_faces`: 303 to 297;
+  - `rectangles_touching_at_a_corner_stay_two_faces`: 172 to 168;
+  - `tangent_discs_are_undecided`: 229 to 227.
+- Up (8 tests), each a short curve crossing near a long one's end, where walking the short
+  curve now takes more pieces:
+  - hlr `a_short_budget_never_draws_complete`: 12,887 to 13,293 (+3 %);
+  - hlr `two_touching_boxes_draw_their_shared_edges_seen`: 558 to 850;
+  - hlr `an_edge_no_face_uses_is_drawn_like_any_other`: 239 to 430;
+  - planar `swapping_the_curves_swaps_the_brackets_and_repeats_bit_for_bit`: 1,944 to 2,124;
+  - hlr `a_cylinder_has_its_generators_at_plus_and_minus_r_from_the_axis`: 9,298 to 9,421;
+  - planar `a_crossing_near_an_arcs_end_is_narrowed_on_both_curves`: 120 to 208;
+  - hlr `the_cut_balls_rim_is_cut_where_it_touches_the_outline`: 3,939 to 4,010;
+  - hlr `a_sphere_with_an_inner_loop_keeps_its_interior_and_its_outline`: 2,896 to 2,922.
+
+### 48d.6 Deviations and open questions
+
+Deviation: fixed in `crossings` rather than by an operand order in `flush_contact` (the brief
+allowed either; the cause is general).
+
+1. Partial overlaps, where each line runs past the other, still halve to the resolution at
+   both ends whichever is walked. Reporting a collinear overlap from the end points in closed
+   form would remove that too.
+2. The 8 increases are crossings near an end of the longer curve. A rule that also weighs
+   where the curves meet might keep both gains; not tried.
+3. The choice changed for conic pairs too (all tests pass, totals down).
+
+### 48d.7 Checks
+
+See the hand-back: fmt, clippy (`-D warnings`) and nextest for scx-planar, scx-boolean,
+scx-bodyq, scx-testkit, scx-hlr and scx-make, doc tests for scx-planar and scx-bodyq, and
+difftest `t_slice` and `t_slice7`.
+
 ## 49. BW8c as built (11-28)
 
 BW8b's open question 46.5.1: `faces_on_one_surface` grew by neighbours, so a chain of planes
@@ -8057,6 +8202,95 @@ clippy `-p scx-ssi -p scx-hlr --all-targets -D warnings`, nextest on both crates
 
 | 11-29 | (For the owner's review) **HL4e: assemble's column work without allocation, columns and Newton's two evaluations side by side.** An arc reuses one set of buffers for its vertices; the column polynomial is evaluated over whole coefficient rows; Newton's value and derivative run as two de Casteljau chains level by level. Every value sees the same IEEE operations in the same order (74 §53e.3), so points, bounds and deviations are identical bit for bit and §53c's proof is untouched | For: 1.5 to 2.1 times faster per call on §53's large cases (assemble 2.2 to 2.7 times), zero mismatches over 229,128 vertices, two unit tests pin the bit identity. Against: forty lines more; the vertex bound now relies on the row form keeping `eval1`'s order. Derivative from the second-to-last level and a warm start were not built: both move places for a small gain | 74 §53e |
 
+## 53f. HL4f as built (11-29)
+
+HL4f speeds up `scx-hlr`'s output and its per-cell field, which §53e.6 left as about half of each large case, without changing what either computes. Every point, knot and deviation is the same bit for bit.
+
+### 53f.1 Where the time went
+
+The profile used callgrind instruction counts plus a throwaway build with wall-clock timers, on main (251bc5c5) at 1e-6. The box was loaded, so the shares matter more than the totals.
+
+| case | points | field µs | `trace_zeros` µs | output µs | of output: points / knots / curves |
+|---|---|---|---|---|---|
+| sphere | 56,071 | 119 | 10,264 | 11,863 | 4,906 / 110 / 6,842 |
+| torus | 90,534 | 227 | 17,296 | 18,771 | 7,918 / 183 / 10,668 |
+| bump | 22,534 | 126 | 6,846 | 4,969 | 2,312 / 48 / 2,609 |
+| cylinder | 9,738 | 26 | 1,751 | 1,561 | 703 / 18 / 840 |
+| small loop | 3,361 | 774 | 805 | 628 | 324 / 7 / 297 |
+
+- **The field is not the large cost on the large cases.** Their few cells cost 0.1 to 0.2 ms. On the small loop it is 35 to 40 % of a call: its sheet has 9×9 knot cells, and each cell is cut from the whole surface.
+- **Output was as large as `trace_zeros`.** About 60 % of it went to building the two polylines, not to evaluating points. `KnotVector::new` and the two `NurbsCurve::new` calls each walk the knot vector: `check_multiplicity` once, `breakpoints` in each curve's continuity check. They found each knot's run with `partition_point` over the whole remaining tail. That is a binary search per knot across up to 90,000 knots, mostly cache misses: about 38 ns a knot a pass, three passes per chain.
+- Instruction counts understate this. The searches were about 9 % of instructions but about 30 % of time, because their cost is memory latency.
+- **Allocation and conversion are not the cost.** The `[f64; 3]` and `[f64; 2]` copies in `output` are under 1 %.
+- **Point evaluation is the library's tuned path.** It goes through `NurbsSurface::point`: span search, basis, tensor product. It costs about 87 ns and about 1,160 instructions a point. The vertex parameters are all distinct, so `eval_many`'s shared basis does not help.
+
+### 53f.2 What changed (no API change)
+
+1. **A knot's run found by galloping** (`scx-nurbs` `knots.rs`). The private `run_length(knots)` returns `knots.partition_point(|&k| k <= knots[0])`: the probe doubles from the front (1, 2, 4, …), then a binary search runs inside the last gap. A run of `m` costs `O(log m)` reads near the front, not `O(log n)` reads across the whole tail. `check_multiplicity` and `breakpoints` both use it. It serves every caller of `KnotVector::new` and `NurbsCurve::new`, not only HLR.
+2. **Each column of cells cut from its strip** (`scx-hlr` `freeform.rs`). For a `Surface::Nurbs`, `trace_silhouettes` restricts the surface once per `u` column to `[u0, u1]` by its whole `v` domain. Each cell of the column is then restricted from that strip, not from the surface. Before, every cell split the whole net twice in `u`. Analytic surfaces build each cell directly from their closed form, so they keep the old path. If the strip fails, the cells are cut from the surface as before.
+
+`field.rs` (open question 3 of §53e) was looked at and left alone. It has no column or root loop of its own: its vertices already go through `trace_cell` and assemble, which use §53e's buffers. Its critical-point Newton runs a fixed number of steps on `Bernstein2::eval` and does not show in the profile. The `Rules` trait, the sweep, the step count, the stopping rules and the bounds are unchanged.
+
+### 53f.3 Why the bits are the same
+
+- **`run_length` is logic only.** It returns the same count as the search it replaces, and it computes no floats. `check_multiplicity` and `breakpoints` see the same runs, so they accept the same vectors and return the same breakpoints. The unit test `a_run_is_the_full_search` checks it against `partition_point` for runs of 1 to 40 with tails of 0, 1, 2 and 7.
+- **The strip is the cell's own intermediate state.** `restrict` splits at the `u` ends first, then at the `v` ends, keeping the right or left piece each time.
+  - The strip's restriction makes exactly a cell's two `u` splits on the same surface. Its `v` interval is the whole domain, so it makes no `v` split. So the strip is, bit for bit, the cell's restriction after its `u` splits.
+  - Cutting the cell from the strip finds the strip's `u` ends exactly equal to the cell's, so it makes no `u` split. It then makes the same `v` splits on the same net as before.
+  - Exact end equality holds because `field` already required each restricted cell's domain to equal its extent bit for bit.
+  - A strip that fails falls back to the surface. Any failure in a `v` split happens on the same net either way.
+- The unit test `a_cell_from_its_strip_is_the_cell_from_the_surface` (`tests/freeform.rs`) checks the restriction equality on a sheet with a close knot pair, at the domain's ends and inside it.
+
+The checks:
+
+- The `Debug` text of the whole output of all five §53 cases at 1e-3 and 1e-6 was hashed on main and on the branch: all ten match. `Debug` prints every float as its shortest round-trip form, so equal text means equal bits.
+- drawing_perf's lines, spans, hidden, pending and work units are equal on all 43 parts.
+
+### 53f.4 Cases for and against, and what was not built
+
+- **Built, `run_length`.** For: it removes the largest piece of output, with no float or output change, in a crate every curve goes through. Against: a dozen lines in place of a one-line search.
+- **Built, the strip.** For: on the small loop, `restrict` drops from 6.31 M to 2.45 M instructions, about 11 % of the call, with the output identical by construction. Against: one more surface clone per column, and the identity rests on `restrict`'s split order, which the unit test pins.
+- **Not built, a faster point evaluation.** At about 87 ns a point, it is now the largest piece outside `trace_zeros`. Sharing work between consecutive vertices, for example span lookup from the previous vertex, would be bit-identical, but it belongs in `scx-nurbs-surface`'s evaluator as a change of its own. Evaluating fewer points changes the output.
+- **Not built, building `NurbsCurve` without its checks.** Output's knots are increasing by construction, so the checks could be skipped. That would need an unchecked constructor beside the checked one. With galloping the checks cost about 0.1 ms on the largest case.
+
+### 53f.5 Measurements
+
+Old is main 251bc5c5, new is the branch. Each is a separate release build of the same throwaway driver. Times are the best of three alternating rounds of 20 on the main box. Points and outputs are identical (53f.3).
+
+| case | acc | ms old → new | speed-up |
+|---|---|---|---|
+| sphere | 1e-3 | 1.44 → 1.09 | 1.32 |
+| sphere | 1e-6 | 21.95 → 15.60 | 1.41 |
+| cylinder | 1e-3 | 0.15 → 0.13 | 1.15 |
+| cylinder | 1e-6 | 3.55 → 2.47 | 1.44 |
+| torus | 1e-3 | 4.58 → 3.67 | 1.25 |
+| torus | 1e-6 | 33.74 → 25.09 | 1.34 |
+| bump | 1e-3 | 1.31 → 1.13 | 1.16 |
+| bump | 1e-6 | 10.28 → 8.53 | 1.21 |
+| small loop | 1e-3 | 0.90 → 0.68 | 1.32 |
+| small loop | 1e-6 | 2.08 → 1.57 | 1.32 |
+
+A timer build split sphere 1e-6's output curve construction: 6,842 µs before, 723 µs after (the knot vector alone 2,137 → 88). Torus went from 10,668 to 837, and bump from 2,609 to 150.
+
+**drawing_perf, all 43 parts** (`cargo run --release -p scx-hlr --example drawing_perf`; old and new run alternately, best of three):
+
+- Work units are identical on every part, and so are lines, spans, hidden and pending.
+- Time per view, summed over the parts: 499.9 → 491.4 ms (0.98). Prepare: 284.8 → 278.1 ms. These parts are analytic, so they meet the change only through general curve construction.
+- Per part, the ratios run from 0.89 to 1.10. The spread is noise on a loaded box: the parts above 1.02 are under 0.35 ms a view, and both slower and faster parts repeat across rounds.
+- The large parts: plate-4 4.01 → 3.62 ms, plate-12 114.8 → 110.3 ms, tpipe 293.6 → 290.2 ms, gear-60 28.6 → 29.1 ms, interleaved-grids-8 42.0 → 41.5 ms.
+
+### 53f.6 Where the time goes now
+
+On sphere 1e-6, `trace_zeros` is about two thirds of a call and point evaluation most of the rest. Curve construction is under 5 %. The next target inside HLR is point evaluation (53f.4). Inside `trace_zeros` it is the Newton step count, which changes the output (53e.4).
+
+### 53f.7 Gates
+
+fmt; clippy `-p scx-nurbs -p scx-ssi -p scx-hlr --all-targets -D warnings`; nextest on `scx-nurbs`, `scx-nurbs-surface`, `scx-surface`, `scx-ssi` and `scx-hlr`; `cargo test -p scx-difftest --release --test diff t_ssi`. Results are in the hand-back.
+
+### 53f.8 Proposed 04 row
+
+| 11-29 | (For the owner's review) **HL4f: a knot's run found by galloping, and each column of HLR cells cut from its strip.** `KnotVector::new` and `NurbsCurve::new` found each knot's run by searching the whole remaining tail, about 38 ns a knot a pass on a long polyline. They now gallop from the front (`run_length`, the same count). `trace_silhouettes` restricts a NURBS surface once per `u` column, and cuts that column's cells from the strip. `restrict` splits `u` before `v`, so each cell is the same bit for bit (74 §53f.3) | For: §53's cases 1.15 to 1.44 times faster with output identical (ten hashes), output curve construction about ten times cheaper, `restrict` on the small loop 6.31 M → 2.45 M instructions; drawing_perf work units identical on all 43 parts. Against: a dozen lines in `knots.rs` for a one-line search; the cell identity rests on `restrict`'s split order, pinned by a unit test. A faster point evaluation and an unchecked curve constructor were not built | 74 §53f |
+
 ## 54. HL5b as built (11-29)
 
 HL5b answers open question 2 of §47.6. The question was whether `sweep_rim`'s extra cost
@@ -8735,6 +8969,156 @@ nextest set 833 passed, 21 skipped, `t_slice` 4 passed.
 2. A traced silhouette's crossing with a curved pcurve has neither a trim nor a meet (HL4's
    `Undecided::TrimCurve`).
 3. §55.4 finding 3 (`contains_uv` returning `None` at a boundary vertex's level) is unchanged.
+
+## 55e. HL8b as built (11-29)
+
+§55c.7's two open items: the T-pipe's 250 ms tight boxes, and the cut ball's +y side, loose
+where `contains_uv` cannot tell. Branch `hl8b`, one commit in `scx-bodyq` and `scx-brep`. No
+public API change.
+
+### 55e.1 The T-pipe: where the time went
+
+A throwaway harness (not committed) timed each of the T-pipe's tight boxes alone, cold and then
+warm, on one scratch. Every face is cheap: the cylinders take 430 and 298 cells in 58 and 52 µs,
+the planes 132 cells in under 2 µs. Nearly all of `prepare` is one edge, the pipes' intersection
+curve. The boolean hands it over as a degree-1 NURBS with 30,233 points, a polyline. Its box took
+160 cells and 269 ms cold, about 1.7 ms a cell. Each cell asks the curve's interval enclosure
+over the cell's parameter span, and over a polyline that walks every segment the span covers, so
+the early, wide cells read thousands of segments each.
+
+**The memo does not miss.** Three `prepare` calls on one scratch took 246 ms, then 0.20 and
+0.20 ms, and the warm calls added no entries and gave the same boxes. §55.5's "warm 53 ms" was
+the old drawing_perf column: it reused one scratch over at least five calls, so it averaged one
+cold 250 ms call with four 0.2 ms ones. §55c.2 already made that column cold. The warm call's
+0.2 ms is almost all this edge too (53 µs per box). The memo key holds the curve, so a lookup
+clones and compares 30,000 points.
+
+### 55e.2 The T-pipe: what changed
+
+`curve_max` (`crates/scx-bodyq/src/tight.rs`) gains a closed form on a polyline,
+`polyline_max`. It covers a non-rational degree-1 NURBS whose interval lies in its knot range.
+On `[a, b]` a coordinate's largest value is the larger of:
+
+- the enclosures at `a` and `b`, which the search already starts from;
+- the control points whose knots lie strictly inside `(a, b)`. These are the polyline's corners,
+  and they are read exactly.
+
+Each segment is a convex combination of its two control points, so no point of the curve lies
+beyond its segment's ends. `KnotVector` refuses an interior multiplicity above the degree, so the
+curve has no jump between segments. The result is therefore a certified upper bound. It is also
+the true maximum up to the end enclosures' rounding, so it is never looser than the search,
+whose answer is at least the true maximum and at least those same end enclosures. The charge is
+one unit for the ends and one for every 256 corners read, so the work stays proportional to what
+is read. Rational and higher-degree curves still use the search.
+
+### 55e.3 The cut ball: the boundary ray test
+
+`Face::contains_uv` (`crates/scx-brep/src/boundary.rs`) counts the boundary's crossings of a
+ray from the point. An endpoint level with the point leaves the ray undecided. It tried four
+rays, `+u`, `-u`, `+v` and `-v`, and answered `None` when all four were undecided. The cut ball's
+peak foot (u = 1/4 on the equator) is level with a boundary vertex both in `u` and in `v`.
+
+`side_at` now tries eight rays. Rays 4 to 7 are the four quarter turns followed by the oblique
+map `(x, y) -> (x + k y, y - k x)`, with `k` = 0.618033988749894... (the golden ratio's
+inverse). The map is linear with determinant `1 + k²` > 0, so winding numbers keep. It is
+applied in interval arithmetic to the query point, the piece boxes and the segment ends, so
+every turned box still encloses the turned piece and every crossing test is certified as before.
+
+The oblique rays are tried only after all four axis rays are undecided. An answer that was
+given before is therefore given the same way, and the only change is `None` to a certified
+answer. The shared budget of 4,096 box evaluations is unchanged, so a query costs no more than
+its cap. `Face::side_of_cell` calls the same routine and gains the same.
+
+With the foot told `Outside`, §55c's closed form gives the cut ball's +y side as the edges'
+maximum, the cut circle's top: 1.0 instead of 2.5.
+
+### 55e.4 Measurements
+
+Release drawing_perf on the main box, before (main `ba94033f`) and after run back to back.
+"prepare" is the cold column (§55c.2). Lines, spans, hidden and pending counts are the same on
+all 44 rows, and the work column differs only on the cut ball.
+
+| part | µs prepare | µs per view | work |
+|---|---|---|---|
+| tpipe | 253,464 -> 458 | 284,362 -> 31,790 | 242,226 -> 242,226 |
+| ball cut by a plane | 1,836 -> 149 | 1,978 -> 251 | 399 -> 318 |
+| block | 17.0 -> 16.7 | 65.3 -> 58.8 | 149 -> 149 |
+| cylinder | 77.7 -> 85.0 | 163.2 -> 167.8 | 534 -> 534 |
+| plate-12 | 11,039 -> 11,776 | 109,585 -> 109,745 | 210,692 -> 210,692 |
+| gear-60 | 1,326 -> 1,363 | 28,228 -> 28,219 | 89,770 -> 89,770 |
+| interleaved-grids-8 | 1,137 -> 1,207 | 40,984 -> 43,230 | 113,365 -> 113,365 |
+
+The other 37 rows are within the same noise (the machine was loaded). The work column is unchanged on
+every other part, so their least budgets are untouched.
+
+Tight-box cells (budget units) from the harness:
+
+| entity | units before | units after | cold µs before | cold µs after |
+|---|---|---|---|---|
+| T-pipe intersection edge (30,233 points) | 160 | 714 | 268,970 | 308 |
+| T-pipe cylinder face 0 (edges replayed) | 430 | 984 | 58.5 | 55.3 |
+| T-pipe cylinder face 5 (edges replayed) | 298 | 852 | 51.7 | 51.9 |
+| T-pipe circles, lines, planes | 132 / 6 / 132 | unchanged | | |
+| T-pipe `prepare`, one scratch, calls 1 / 2 / 3 | | | 246,554 / 201 / 196 | 520 / 202 / 200 |
+| cut ball sphere face (edges replayed) | §55c: about 1,000 searched cells on +y | 178 (its two edges' 38 + 140, no search) | | 91.7 |
+
+A face's units include its edges', replayed from the memo. The polyline edge's units rise
+from 160 to 714 because the charge now follows what is read: 6 sides x (1 + 30,233 / 256).
+At about 0.4 µs a unit that matches its 308 µs. Before, 160 units stood for 269 ms.
+
+The T-pipe's view is now `hidden_lines` (§55.6's `Pending::Curve` edges). Its work column is
+set there, which is why it does not move.
+
+### 55e.5 Findings
+
+1. **A polyline from the boolean.** The T-pipe's intersection curve is 30,233 points. That is
+   upstream (step 5's intersection output) and was not touched here. The tight box no longer
+   pays for it, but the memo's 53 µs per warm lookup and every other consumer still do.
+2. **Before the oblique rays, a `None` needed only a shared line.** A point level with
+   vertices on its `u` and `v` lines was enough, and such a point is common on symmetric models.
+   Now a `None` also needs a vertex on one of the four fixed oblique rays from the point, or the
+   budget spent, or the point within the `Near` depth of a piece.
+3. **The work column's least budget.** The cut ball's 399 -> 318 is the tight box's cells
+   falling to the edges' 178 replayed units, with no search. The view's least budget is now set by
+   `hidden_lines`.
+
+### 55e.6 Tests
+
+- `a_polyline_is_boxed_at_its_corners` (`crates/scx-bodyq/tests/tight_box.rs`) boxes an edge on
+  a 3,001-point polyline over a span that starts and ends inside segments. The truth is the
+  enclosed end points and the 2,940 corners between them, to the zone. The work is exactly
+  6 × (1 + 2,940 / 256) = 72 units.
+- `a_cut_ball_is_boxed_to_its_cut` (same file) checks that `contains_uv` tells the cut ball's
+  +y foot `Outside`, and boxes the body to [-r, -r, -r, r, 1, r] within two zones, at most 300
+  units on the sphere face.
+- `a_point_level_with_vertices_on_every_axis_ray_is_told` (`crates/scx-brep/src/boundary.rs`)
+  uses a diamond whose four vertices lie on the axis rays from its centre. It checks that each
+  side's end enclosure is level with the centre, that the centre is `Inside`, and that it is
+  `Outside` when the loop is reversed (a hole).
+
+With `RAYS` set back to 4, the cut-ball and diamond tests fail (`None` instead of `Outside` and
+`Inside`). No test removed or edited.
+
+### 55e.7 Gates (local)
+
+`cargo fmt --all --check`; `cargo clippy -p scx-bodyq -p scx-hlr -p scx-brep --all-targets --
+-D warnings`; `cargo nextest run -p scx-bodyq -p scx-hlr -p scx-brep -p scx-boolean` (777
+passed, 8 skipped; `scx-boolean` is the main `contains_uv` user), and again `-p scx-bodyq -p
+scx-brep` after the last test edit (417 passed, 1 skipped); `cargo test -p scx-difftest --test
+diff t_slice` (4 passed: `t_slice` and `t_slice7`, the groups that reach `contains_uv` through
+`scx_bodyq::classify_point`).
+
+### 55e.8 Open
+
+1. The boolean's 30,000-point intersection polyline (finding 1): a fitted curve, or a coarser
+   one with a certified distance, would serve every consumer.
+2. The memo's key clones and compares whole curves. A cheaper key (an id plus a version) would
+   remove the 53 µs warm lookup on large curves.
+3. The T-pipe's remaining 32 ms is `hidden_lines` on its three `Pending::Curve` edges.
+
+### 55e.9 Proposed 04 row
+
+| 11-29 | (For the owner's review) HL8b: a polyline edge's tight box side is its largest corner or end, read in closed form, and the boundary ray test tries four oblique rays after the four axis ones, so a point level with vertices on both its lines is told. Results unchanged, or tighter where the test answered `None` before (the cut ball's +y side, 2.5 -> 1.0) | T-pipe view 284 -> 32 ms, prepare 253 -> 0.5 ms (the cost was one 30,233-point intersection polyline, 1.7 ms per cell; the memo was not missing, §55.5's "warm" was one cold call in a five-call mean). Cut ball view 2.0 -> 0.25 ms. The polyline edge's budget units rise 160 -> 714, as the charge now follows the corners read (one unit per 256); counts and the work column unchanged elsewhere. Open: the boolean's 30k-point polyline, the memo's whole-curve key, the T-pipe's `Pending::Curve` drawing | 74 §55e |
 
 ## 56. BW7 as built (11-29)
 

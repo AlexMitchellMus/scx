@@ -85,6 +85,46 @@ impl ParamShift {
     pub fn extent(self, e: Extent1d) -> Option<Extent1d> {
         Extent1d::new(self.apply(e.min()), self.apply(e.max()))
     }
+
+    /// `(t + by) / stretch`, `None` unless `by` is finite and `stretch` positive and finite:
+    /// a shift read back from a record.
+    #[must_use]
+    pub fn try_affine(by: f64, stretch: f64) -> Option<Self> {
+        (by.is_finite() && stretch.is_finite() && stretch > 0.0).then_some(Self { by, stretch })
+    }
+
+    /// The original's parameter of the image's `s`: `s stretch - by`, the inverse of
+    /// [`Self::apply`] to a rounding or two (exact for [`Self::NONE`]).
+    #[must_use]
+    pub fn unapply(self, s: f64) -> f64 {
+        s * self.stretch - self.by
+    }
+
+    /// This shift and then `next`: `((t + by) / stretch + next.by) / next.stretch`, as one
+    /// shift (`by + stretch next.by` over `stretch next.stretch`); `next` itself after
+    /// [`Self::NONE`]. `None` where the sum or product overflows.
+    #[must_use]
+    pub fn then(self, next: Self) -> Option<Self> {
+        Self::try_affine(
+            self.by + self.stretch * next.by,
+            self.stretch * next.stretch,
+        )
+    }
+
+    /// A domain on the original moved onto the image: each end by [`Self::apply`], a period
+    /// divided by `stretch`. `None` where a moved end or period is not finite.
+    #[must_use]
+    pub fn domain(self, d: ParamDomain) -> Option<ParamDomain> {
+        match d {
+            ParamDomain::Periodic { period, base, .. } => {
+                ParamDomain::periodic(period / self.stretch, self.apply(base))
+            }
+            ParamDomain::Bounded(e) => self.extent(e).map(ParamDomain::Bounded),
+            ParamDomain::AtLeast { from, .. } => ParamDomain::at_least(self.apply(from)),
+            ParamDomain::AtMost { to, .. } => ParamDomain::at_most(self.apply(to)),
+            ParamDomain::Unbounded => Some(ParamDomain::Unbounded),
+        }
+    }
 }
 
 /// The NURBS curve over `e`, split at each end of `e` inside its domain: the same

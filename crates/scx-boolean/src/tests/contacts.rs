@@ -146,9 +146,6 @@ struct Point {
     built: Vec<(BooleanOp, bool, f64)>,
     /// What the pin's operation builds: its volume, and its form (see [`form`]).
     touch: (f64, (usize, Vec<usize>, usize)),
-    /// A pair with no closed-form intersection: every operation is `SsiPair` until step 5,
-    /// which builds them (and then the touch is built as above).
-    ssi: bool,
 }
 
 fn point_contacts(doc: Document) -> Vec<Point> {
@@ -176,7 +173,6 @@ fn point_contacts(doc: Document) -> Vec<Point> {
             pin: UNION,
             built: apart(1000.0, sphere_v(3.0)),
             touch: two(1000.0, sphere_v(3.0)),
-            ssi: false,
         },
         Point {
             name: "seam-sphere-box",
@@ -185,7 +181,6 @@ fn point_contacts(doc: Document) -> Vec<Point> {
             pin: UNION,
             built: apart(sphere_v(7.5), box_v),
             touch: two(sphere_v(7.5), box_v),
-            ssi: false,
         },
         Point {
             name: "seam-box-sphere",
@@ -194,7 +189,6 @@ fn point_contacts(doc: Document) -> Vec<Point> {
             pin: UNION,
             built: apart(box_v, sphere_v(7.5)),
             touch: two(box_v, sphere_v(7.5)),
-            ssi: false,
         },
         Point {
             name: "off-seam-sphere-box",
@@ -203,7 +197,6 @@ fn point_contacts(doc: Document) -> Vec<Point> {
             pin: UNION,
             built: apart(sphere_v(7.5), box_v),
             touch: two(sphere_v(7.5), box_v),
-            ssi: false,
         },
         Point {
             name: "seam-sphere-sphere",
@@ -212,7 +205,6 @@ fn point_contacts(doc: Document) -> Vec<Point> {
             pin: UNION,
             built: apart(sphere_v(3.0), sphere_v(2.0)),
             touch: two(sphere_v(3.0), sphere_v(2.0)),
-            ssi: false,
         },
         Point {
             name: "seam-cylinder-sphere",
@@ -221,7 +213,6 @@ fn point_contacts(doc: Document) -> Vec<Point> {
             pin: UNION,
             built: apart(40.0 * PI, sphere_v(3.0)),
             touch: two(40.0 * PI, sphere_v(3.0)),
-            ssi: false,
         },
         Point {
             name: "off-seam-cylinder-sphere",
@@ -230,7 +221,6 @@ fn point_contacts(doc: Document) -> Vec<Point> {
             pin: UNION,
             built: apart(40.0 * PI, sphere_v(3.0)),
             touch: two(40.0 * PI, sphere_v(3.0)),
-            ssi: false,
         },
         Point {
             name: "seam-torus-sphere",
@@ -243,7 +233,6 @@ fn point_contacts(doc: Document) -> Vec<Point> {
             pin: UNION,
             built: apart(tor, sphere_v(2.0)),
             touch: two(tor, sphere_v(2.0)),
-            ssi: false,
         },
         Point {
             name: "seam-torus-box",
@@ -252,7 +241,6 @@ fn point_contacts(doc: Document) -> Vec<Point> {
             pin: UNION,
             built: apart(tor, 144.0),
             touch: two(tor, 144.0),
-            ssi: true,
         },
         Point {
             name: "seam-vertex-torus-box",
@@ -261,7 +249,6 @@ fn point_contacts(doc: Document) -> Vec<Point> {
             pin: UNION,
             built: apart(tor, 144.0),
             touch: two(tor, 144.0),
-            ssi: true,
         },
         Point {
             // The box less its inscribed sphere, which touches every face at its centre.
@@ -277,7 +264,6 @@ fn point_contacts(doc: Document) -> Vec<Point> {
             // One region bounded by the box and the ball's wall; the ball's inside is a
             // void of its own, meeting the outside only at the six points.
             touch: (1000.0 - sphere_v(5.0), (1, vec![2], 1)),
-            ssi: false,
         },
     ]
 }
@@ -290,19 +276,6 @@ fn point_contacts_are_built() {
     // one, passes the contract and has the closed-form volume.
     let doc = Document::default();
     for c in point_contacts(doc) {
-        if c.ssi {
-            for (which, swapped) in [
-                (UNION, false),
-                (SUBTRACT, false),
-                (SUBTRACT, true),
-                (INTERSECT, false),
-            ] {
-                let (a, b) = if swapped { (&c.b, &c.a) } else { (&c.a, &c.b) };
-                let e = op(a, b, which, doc).unwrap_err();
-                assert_eq!(e.name(), "ssi_pair", "{} {which:?}", c.name);
-            }
-            continue;
-        }
         touched(&c, doc);
         for (which, swapped, want) in c.built {
             let (a, b) = if swapped { (&c.b, &c.a) } else { (&c.a, &c.b) };

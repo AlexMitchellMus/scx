@@ -879,12 +879,13 @@ fn tilted_cap(frame: Frame, r: f64, c: f64, tilt: f64) -> Draft {
     d
 }
 
-/// 04 row 128, FT6: under a skew stretch the oblique cap's sphere becomes a NURBS face; the
+/// 04 row 128: under a skew stretch the oblique cap's sphere becomes a NURBS face; the
 /// rim's parameter shifts (its image is an ellipse on its principal axes) and its
-/// `OnChart` pcurve has no exact move, so it is fitted on the old sphere, certified, and
-/// the stretched body finishes with every pcurve on its edge within its reach.
+/// `OnChart` pcurve moves exactly, by a `ParamShift`, with nothing fitted. The moved use
+/// lies on its edge to 1e-12 and the stretched body finishes with every pcurve on its edge
+/// within its reach.
 #[test]
-fn a_stretch_refits_an_on_chart_pcurve() {
+fn a_stretch_moves_an_on_chart_pcurve_exactly() {
     let zone = doc().resolution().zone().mm();
     let stretch = Affine::from_axes(
         Vec3::new(2.0, 0.5, 0.0),
@@ -906,7 +907,8 @@ fn a_stretch_refits_an_on_chart_pcurve() {
         let mut d = b.edit();
         d.transform(&stretch, &doc()).unwrap();
         let (m, _) = d.finish(&doc()).unwrap_or_else(|e| panic!("{}", e.cause));
-        let mut fitted = 0;
+        let mut moved = 0;
+        let mut worst: f64 = 0.0;
         for f in m.faces() {
             for u in f.uses() {
                 let (
@@ -919,8 +921,11 @@ fn a_stretch_refits_an_on_chart_pcurve() {
                 else {
                     continue;
                 };
-                if matches!(pc, Curve2::Nurbs(_)) {
-                    fitted += 1;
+                assert!(!matches!(pc, Curve2::Nurbs(_)), "nothing is fitted");
+                let shifted =
+                    matches!(pc, Curve2::OnChart(o) if o.shift() != scx_curve::ParamShift::NONE);
+                if shifted {
+                    moved += 1;
                 }
                 let reach = u.bound().map_or(zone, |r| r.acc.length().mm().max(zone))
                     + u.edge()
@@ -930,6 +935,9 @@ fn a_stretch_refits_an_on_chart_pcurve() {
                     let t =
                         interval.min() + (interval.max() - interval.min()) * f64::from(k) / 400.0;
                     let miss = (f.surface().point(pc.point(t)) - curve.point(t)).length();
+                    if shifted {
+                        worst = worst.max(miss);
+                    }
                     assert!(
                         miss <= reach,
                         "face {}: misses by {miss} past {reach}",
@@ -938,6 +946,9 @@ fn a_stretch_refits_an_on_chart_pcurve() {
                 }
             }
         }
-        assert_eq!(fitted, 1, "the rim's use on the sphere is fitted");
+        assert_eq!(moved, 1, "the rim's use on the sphere is moved");
+        // Exact: the NURBS image keeps the sphere's uv, and the pcurve reads the old rim at
+        // the old parameter, so the gap is the roundings of the images alone.
+        assert!(worst <= 1e-12, "the moved rim misses by {worst}");
     }
 }

@@ -47,6 +47,7 @@ use scx_num::vector2d::Point2;
 use scx_nurbs::Approach;
 
 use crate::chart::OnChart;
+use crate::edit::ParamShift;
 use crate::error::CurveError;
 use crate::invert::{Foot, Inversion, POLISH_STEPS, place};
 
@@ -217,10 +218,19 @@ impl OnChart {
         Ok(place(self.closest(p, budget, stop)?, domain))
     }
 
-    /// The span searched: `over`, met with a bounded 3-D curve's domain where they meet.
+    /// The span searched: `over` on the pcurve's parameter, met with a bounded domain
+    /// where they meet.
     fn search_span(&self) -> (f64, f64) {
-        let (mut lo, mut hi) = (self.over().min(), self.over().max());
-        if let ParamDomain::Bounded(d) = self.curve().domain() {
+        let shift = self.shift();
+        let (mut lo, mut hi) = if shift == ParamShift::NONE {
+            (self.over().min(), self.over().max())
+        } else {
+            (
+                shift.apply(self.over().min()),
+                shift.apply(self.over().max()),
+            )
+        };
+        if let ParamDomain::Bounded(d) = self.domain() {
             let (a, b) = (lo.max(d.min()), hi.min(d.max()));
             if a < b {
                 (lo, hi) = (a, b);
