@@ -100,9 +100,10 @@ fn product(a: f64, b: f64) -> f64 {
     let (ba, bb) = (a.to_bits(), b.to_bits());
     let (ea, eb) = ((ba >> 52) & 0x7ff, (bb >> 52) & 0x7ff);
     // |a b| < 2^(ea + eb - 2044): under 2^-1075 (rounds to 0, no assist) for ea + eb <= 969;
-    // at least 2^-1022 (normal) for ea + eb >= 1024; subnormal inputs (e = 0) and
-    // infinities or NaNs (e = 0x7ff) take the floating product
-    if ea == 0 || eb == 0 || ea == 0x7ff || eb == 0x7ff || ea + eb <= 969 || ea + eb >= 1024 {
+    // at least 2^-1022 (normal) for ea + eb >= 1024, which takes in every infinity or NaN
+    // (e = 0x7ff); one range test lets nearly every product through, and subnormal inputs
+    // (e = 0) inside the range take the floating product too
+    if !(970..1024).contains(&(ea + eb)) || ea == 0 || eb == 0 {
         return a * b;
     }
     product_subnormal(a, b).unwrap_or(a * b)
