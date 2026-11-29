@@ -382,9 +382,10 @@ fn splice(
 
 /// [`splice`], keeping the seam where `seams`; the exact writer's refusal is returned for
 /// [`splice`] to read.
+/// A refused try may leave pole edges ([`pole_use`]) no face bounds; [`edges`] sweeps them.
 #[expect(clippy::too_many_lines, reason = "one walk over the group's loops")]
 fn spliced(
-    m: &Imprint,
+    m: &mut Imprint,
     faces: &[FaceId],
     survivor: FaceId,
     kept: &BTreeMap<FaceId, Kept>,

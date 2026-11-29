@@ -11,7 +11,7 @@
 //! round the pole passes it twice, the seam between. A tilted axis keeps the poles off
 //! every face, the regular case.
 //!
-//! Open (75 §13.34): with the tilted axis every Boolean builds, but its sphere pieces'
+//! Open (75 §13.52): with the tilted axis every Boolean builds, but its sphere pieces'
 //! oblique sections are `OnChart` pcurves whose region the face boundary cannot enclose
 //! (no uv box, region unproved), so `contract` and the mass refuse them: those runs are held
 //! to building only. And the face-centre ball past the half-width with its axis along x has
@@ -264,7 +264,7 @@ fn a_ball_on_a_face_s_centre_inside_the_half_width() {
 
 /// A ball of radius 1.01, just past the half-width, on the centre of the face `z = 2`: the
 /// half less half a cap at each of the four side faces, the disc less four segments, and a
-/// half disc of radius `sqrt(r^2 - 1)` on each side face. Open (75 §13.34): with the axis
+/// half disc of radius `sqrt(r^2 - 1)` on each side face. Open (75 §13.52): with the axis
 /// along x the seam lies on the top face's section and the union's piece wraps.
 #[test]
 fn a_ball_on_a_face_s_centre_past_the_half_width() {
