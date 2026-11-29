@@ -28,8 +28,8 @@ use super::{Blend, Fullness, Section, SectionError, SmoothOrder, Station};
 mod area;
 mod cells;
 mod feet;
-mod form;
-mod tay;
+pub(super) mod form;
+pub(super) mod tay;
 #[cfg(test)]
 mod tests;
 
@@ -62,11 +62,17 @@ impl SectionCurve {
     }
 }
 
+/// The absolute tolerance of the coefficients of `I`'s series in `w` (the integrals are of
+/// order 1).
+const DERIVATIVE_TOLERANCE: f64 = 1.0e-12;
+
 /// The equal-area weights one call has solved, by order and half angle: owned by the
 /// caller and dropped with it (R15). A weight found here is the same as a fresh solve's.
 #[derive(Debug, Clone, Default)]
 pub struct SectionMemo {
     roots: BTreeMap<(usize, u64), (f64, Ivl)>,
+    spans: BTreeMap<(usize, u64, u64), Option<Ivl>>,
+    derivs: BTreeMap<(usize, u64, u64), Option<tay::Tay<Ivl, 5>>>,
 }
 
 impl SectionMemo {
@@ -86,6 +92,51 @@ impl SectionMemo {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.roots.is_empty()
+    }
+
+    /// The series of the equal-area weight of order `n` along the variable `s` the cosine `x`
+    /// between the radii is a series of (the pin's `sm_GnInvert` over intervals): every
+    /// coefficient encloses the exact one at each point `x` covers, the weight's own proved
+    /// root over the half angles of the whole run being `w(0)`. `None` where the cosine
+    /// leaves `(-1, 1)`, a weight or an integral is not decided, or a coefficient is not
+    /// finite.
+    pub(super) fn weight_series(
+        &mut self,
+        n: usize,
+        x: [Ivl; cells::SERIES],
+    ) -> Option<[Ivl; cells::SERIES]> {
+        let u = tay::half_angle(&tay::Tay { c: x });
+        let target = tay::target(&u);
+        let u0 = u.at(0);
+        let key = (n, u0.lo.to_bits(), u0.hi.to_bits());
+        let proved = if let Some(&hit) = self.spans.get(&key) {
+            hit
+        } else {
+            let p = area::equal_area_weight_over(n, u0).ok().map(|w| w.proved);
+            self.spans.insert(key, p);
+            p
+        }?;
+        // `I`'s coefficients in `w` over the proved root, widened outward to a grid of
+        // 2^-36 so that the roots of the stations of one run (the same wedge, up to
+        // rounding) share one integral
+        let grid = 68_719_476_736.0_f64; // 2^36
+        let wide = Ivl::new(
+            (proved.lo * grid).floor() / grid,
+            (proved.hi * grid).ceil() / grid,
+        );
+        let key = (n, wide.lo.to_bits(), wide.hi.to_bits());
+        let d = if let Some(&hit) = self.derivs.get(&key) {
+            hit
+        } else {
+            let d = area::derivatives::<5>(n, wide, DERIVATIVE_TOLERANCE);
+            self.derivs.insert(key, d);
+            d
+        }?;
+        if !(d.at(1).hi < 0.0) {
+            return None;
+        }
+        let ws = tay::invert(&target, &d, wide);
+        ws.c.iter().all(|c| c.is_finite()).then_some(ws.c)
     }
 
     /// The equal-area weight of order `n` at half angle `u`, kept or solved.

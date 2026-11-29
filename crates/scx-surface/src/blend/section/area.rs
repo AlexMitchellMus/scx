@@ -54,8 +54,9 @@ use core::ops::{Add, Mul, Sub};
 
 use scx_num::eft::two_sum;
 use scx_num::interval::Ivl;
+use scx_num::ring::Ring;
 
-use super::tay::{Tay, area_integrand, area_parts, target_enclosed};
+use super::tay::{Tay, area_integrand, area_parts, target_over};
 
 /// The rule's error allowed, relative to the target, spread over `[0, 1]` by width.
 const RELATIVE_TOLERANCE: f64 = 1.0e-14;
@@ -278,6 +279,137 @@ pub(crate) fn certified(n: usize, w: f64, tol: f64) -> Option<(Ivl, usize)> {
     sum.is_finite().then_some((sum, panels))
 }
 
+/// The Taylor coefficients `I^(m)(w) / m!` for `m < K`, enclosing them for every `w` of `w0`,
+/// with the absolute error of each coefficient's rule about `tol` per unit width; `None`
+/// where a pole is within reach of the disc the bound is taken on, past [`MAX_PANELS`], or
+/// where a value is not finite.
+///
+/// The rule is `certified`'s (Gauss-Legendre, 8 points, on dyadic panels) applied to the
+/// coefficient functions `c_m(t) = g_m(t)`, the coefficients of the integrand's series in
+/// `w` about `w0`, found at the nodes by the series ring. The rule's error for `c_m` is the
+/// same ellipse bound with `M` over the ellipse and, in `w`, over the disc of radius `rho`
+/// about `w0`: Cauchy gives `|c_m| <= M / rho^m`, and for `rho <= 1` and `m < K` that is at
+/// most `M / rho^(K-1)`.
+pub(crate) fn derivatives<const K: usize>(n: usize, w0: Ivl, tol: f64) -> Option<Tay<Ivl, K>> {
+    let gap = pole_gap(w0.lo)?.min(pole_gap(w0.hi)?);
+    // the disc stays a quarter of the way to the nearest pole, and inside the unit disc
+    let rho = (0.25 * gap).min(0.5);
+    if !(rho > 0.0) {
+        return None;
+    }
+    // a power of two at or below, so exact
+    let rho = f64::from_bits(rho.to_bits() & 0xFFF0_0000_0000_0000);
+    let rho_k = (0..K - 1).fold(Ivl::from(1.0), |p, _| p * Ivl::from(rho));
+    let disc = Ivl::new(-rho, rho);
+    let wbox = CBox {
+        re: w0 + disc,
+        im: disc,
+    };
+    let rule: [(Ivl, Ivl); 4] =
+        core::array::from_fn(|i| match (GAUSS_NODES.get(i), GAUSS_WEIGHTS.get(i)) {
+            (Some(&x), Some(&g)) => (rule_interval(x, NODE_SLACK), rule_interval(g, WEIGHT_SLACK)),
+            _ => (Ivl::whole(), Ivl::whole()),
+        });
+    let w_series = Tay::<Ivl, K>::of_terms(w0, Ivl::from(1.0));
+    let mut low: [Sum; K] = core::array::from_fn(|_| Sum::new());
+    let mut high: [Sum; K] = core::array::from_fn(|_| Sum::new());
+    let mut panels = 0_usize;
+    let k0 = f64::from(START_PANELS);
+    let mut todo: Vec<(f64, f64)> = (0..START_PANELS)
+        .rev()
+        .map(|i| (f64::from(i) / k0, f64::from(i + 1) / k0))
+        .collect();
+    while let Some((a, b)) = todo.pop() {
+        panels += 1;
+        if panels > MAX_PANELS {
+            return None;
+        }
+        let (mid, half) = (0.5 * (a + b), 0.5 * (b - a));
+        let Some(e) = series_rule_error(n, wbox, rho_k, mid, half, tol * (b - a)) else {
+            if b - a < NARROWEST_PANEL {
+                return None;
+            }
+            todo.push((mid, b));
+            todo.push((a, mid));
+            continue;
+        };
+        let (m, rest, h) = (Ivl::from(mid), Ivl::from(1.0 - mid), Ivl::from(half));
+        for (lo, hi) in low.iter_mut().zip(high.iter_mut()) {
+            lo.add(-e);
+            hi.add(e);
+        }
+        for (x, g) in rule {
+            let hx = h * x;
+            for (t, u) in [(m - hx, rest + hx), (m + hx, rest - hx)] {
+                let (num, den) = area_parts(
+                    n,
+                    Tay::<Ivl, K>::constant(t),
+                    Tay::<Ivl, K>::constant(u),
+                    w_series,
+                    <Tay<Ivl, K> as Ring>::lift,
+                );
+                let f = num / (den * den);
+                for (k, (lo, hi)) in low.iter_mut().zip(high.iter_mut()).enumerate() {
+                    let term = g * h * f.at(k);
+                    if !term.is_finite() {
+                        return None;
+                    }
+                    lo.add(term.lo);
+                    hi.add(term.hi);
+                }
+            }
+        }
+    }
+    let mut out = Tay::<Ivl, K>::zero();
+    for (k, (lo, hi)) in low.iter().zip(&high).enumerate() {
+        let v = Ivl::new(lo.get().lo, hi.get().hi);
+        if !v.is_finite() {
+            return None;
+        }
+        out.set(k, v);
+    }
+    Some(out)
+}
+
+/// [`rule_error`] for the series coefficients of [`derivatives`]: the integrand's bound on
+/// the ellipse about `mid` with `w` over `wbox` (the disc about `w0`), over `rho^(K-1)`.
+fn series_rule_error(
+    n: usize,
+    wbox: CBox,
+    rho_k: Ivl,
+    mid: f64,
+    half: f64,
+    budget: f64,
+) -> Option<f64> {
+    let one = Ivl::from(1.0);
+    let h = Ivl::from(half);
+    for rho in RHOS {
+        let r = Ivl::from(rho);
+        let along = ((r + one / r) * Ivl::from(0.5) * h).hi;
+        let across = ((r - one / r) * Ivl::from(0.5) * h).hi;
+        let t = CBox {
+            re: Ivl::from(mid) + Ivl::new(-along, along),
+            im: Ivl::new(-across, across),
+        };
+        let u = CBox::real(1.0) - t;
+        let (num, den) = area_parts(n, t, u, wbox, CBox::real);
+        let near = den.least();
+        if near <= 0.0 || !near.is_finite() {
+            continue;
+        }
+        let big_m = Ivl::from(num.most()) / (Ivl::from(near) * Ivl::from(near)) / rho_k;
+        let r2 = r * r;
+        let r4 = r2 * r2;
+        let r8 = r4 * r4;
+        let r16 = r8 * r8;
+        let bound = Ivl::from(64.0) / Ivl::from(15.0) * big_m * h / ((r2 - one) * r16);
+        if bound.hi.is_finite() && bound.hi <= budget {
+            return Some(bound.hi);
+        }
+    }
+    None
+}
+
 /// How far the real poles of the integrand at `w` lie off `[0, 1]`: the roots of
 /// `1 - w t` and `1 - w + w t` are `1/w` and `1 - 1/w`. Infinite at `w = 0`, `None` when a
 /// pole is on `[0, 1]` or `w` is not finite.
@@ -355,10 +487,18 @@ pub(crate) enum WeightFailure {
 
 /// [`Weight`] of order `n` (2 to 4) at half angle `u` (module docs).
 pub(crate) fn equal_area_weight(n: usize, u: f64) -> Result<Weight, WeightFailure> {
-    if !(u > 0.0 && u < core::f64::consts::FRAC_PI_2) {
+    equal_area_weight_over(n, Ivl::from(u))
+}
+
+/// [`equal_area_weight`] for every half angle of `u` at once: the proof's `target` is the
+/// circle's integral enclosed over `u`, so `proved` holds the root at each of its points
+/// (`I` falls strictly, so `I(lo) > T > I(hi)` at the ends puts each root between). A point
+/// `u` is [`equal_area_weight`]; `w` is the root at the interval's middle target.
+pub(crate) fn equal_area_weight_over(n: usize, u: Ivl) -> Result<Weight, WeightFailure> {
+    if !(u.lo > 0.0 && u.hi < core::f64::consts::FRAC_PI_2) {
         return Err(WeightFailure::NoWedge);
     }
-    let target = target_enclosed(u);
+    let target = target_over(u);
     if !(target.lo.is_finite() && target.hi.is_finite() && target.lo > 0.0) {
         return Err(WeightFailure::Undecided);
     }
@@ -418,7 +558,8 @@ pub(crate) fn equal_area_weight(n: usize, u: f64) -> Result<Weight, WeightFailur
     }
     // the proof: I(w - d) > T > I(w + d), with d a few times the enclosure's width (the
     // rule's error and the arithmetic's) over the seed's slope, wider each try
-    let mut d = (4.0 * (tol + EVALUATION_WIDTH * t) / slope_seen.abs())
+    let spread = 0.5 * (target.hi - target.lo);
+    let mut d = (4.0 * (tol + EVALUATION_WIDTH * t + spread) / slope_seen.abs())
         .max(16.0 * f64::EPSILON * w.abs().max(f64::MIN_POSITIVE));
     let mut integrals = 0_usize;
     for _ in 0..PROOF_TRIES {

@@ -7,6 +7,8 @@
 //! serves its certificate, which is row BL3's); the Hermite curves along the rails are not
 //! ported (they build the surface, row BL3).
 
+use scx_num::ring::Ring;
+
 /// `C(p, i)`, exact for the degrees here (rounded to the nearest integer).
 fn binom(p: usize, i: usize) -> f64 {
     let mut c = 1.0_f64;
@@ -19,16 +21,16 @@ fn binom(p: usize, i: usize) -> f64 {
 /// The product of two Bernstein polynomials (degree `p + q`), each term
 /// `C(p, i) C(q, j) / C(p + q, i + j) a_i b_j` added into `r[i + j]`; an empty factor gives
 /// an empty product.
-pub(crate) fn bern_mul(a: &[f64], b: &[f64]) -> Vec<f64> {
+pub(crate) fn bern_mul<Z: Ring>(a: &[Z], b: &[Z]) -> Vec<Z> {
     let (Some(p), Some(q)) = (a.len().checked_sub(1), b.len().checked_sub(1)) else {
         return Vec::new();
     };
-    let mut r = vec![0.0; p + q + 1];
+    let mut r = vec![Z::lift(0.0); p + q + 1];
     for (i, &ai) in a.iter().enumerate() {
         for (j, &bj) in b.iter().enumerate() {
             let c = binom(p, i) * binom(q, j) / binom(p + q, i + j);
             if let Some(x) = r.get_mut(i + j) {
-                *x += c * ai * bj;
+                *x = *x + Z::lift(c) * ai * bj;
             }
         }
     }
@@ -36,8 +38,8 @@ pub(crate) fn bern_mul(a: &[f64], b: &[f64]) -> Vec<f64> {
 }
 
 /// `a^n` (the constant 1 for `n = 0`), multiplied up from 1.
-pub(crate) fn bern_pow(a: &[f64], n: usize) -> Vec<f64> {
-    let mut r = vec![1.0];
+pub(crate) fn bern_pow<Z: Ring>(a: &[Z], n: usize) -> Vec<Z> {
+    let mut r = vec![Z::lift(1.0)];
     for _ in 0..n {
         r = bern_mul(&r, a);
     }
@@ -51,26 +53,32 @@ pub(crate) fn bern_pow(a: &[f64], n: usize) -> Vec<f64> {
 /// `g_0k = (1-t)^(n+1) (1 - w t)^n (-t)^k (1 - w + w t)^(n-k)`,
 /// `g_1k = t^(n+1) (1 - w + w t)^n (t - 1)^k (1 - w t)^(n-k)`.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Form {
-    pub(crate) w: Vec<f64>,
-    pub(crate) g: [Vec<Vec<f64>>; 2],
+pub(crate) struct Form<Z = f64> {
+    pub(crate) w: Vec<Z>,
+    pub(crate) g: [Vec<Vec<Z>>; 2],
 }
 
 /// [`Form`] of order `n` at weight `w` (`w < 1`).
 pub(crate) fn form(n: usize, w: f64) -> Form {
-    let mut a = vec![0.0; n + 2];
-    let mut b = vec![0.0; n + 2];
+    form_in(n, w)
+}
+
+/// [`form`] in any ring: the weight a series, say, for a section along a spine.
+pub(crate) fn form_in<Z: Ring>(n: usize, w: Z) -> Form<Z> {
+    let (zero, one) = (Z::lift(0.0), Z::lift(1.0));
+    let mut a = vec![zero; n + 2];
+    let mut b = vec![zero; n + 2];
     if let Some(a0) = a.first_mut() {
-        *a0 = 1.0; // (1 - t)^(n+1)
+        *a0 = one; // (1 - t)^(n+1)
     }
     if let Some(bn) = b.last_mut() {
-        *bn = 1.0; // t^(n+1)
+        *bn = one; // t^(n+1)
     }
-    let one_minus_wt = [1.0, 1.0 - w];
-    let one_minus_w_p_wt = [1.0 - w, 1.0];
-    let minus_t = [0.0, -1.0];
-    let t_minus_1 = [-1.0, 0.0];
-    let ab: Vec<f64> = a.iter().zip(&b).map(|(&x, &y)| x + y).collect();
+    let one_minus_wt = [one, one - w];
+    let one_minus_w_p_wt = [one - w, one];
+    let minus_t = [zero, zero - one];
+    let t_minus_1 = [zero - one, zero];
+    let ab: Vec<Z> = a.iter().zip(&b).map(|(&x, &y)| x + y).collect();
     let mut weights = bern_mul(
         &bern_mul(&ab, &bern_pow(&one_minus_w_p_wt, n)),
         &bern_pow(&one_minus_wt, n),
@@ -87,13 +95,13 @@ pub(crate) fn form(n: usize, w: f64) -> Form {
             &bern_mul(&bern_pow(&t_minus_1, k), &bern_pow(&one_minus_wt, n - k)),
         ));
     }
-    let w0 = weights.first().copied().unwrap_or(1.0);
+    let w0 = weights.first().copied().unwrap_or(one);
     for x in &mut weights {
-        *x /= w0;
+        *x = *x / w0;
     }
     for gk in g0.iter_mut().chain(g1.iter_mut()) {
         for x in gk {
-            *x /= w0;
+            *x = *x / w0;
         }
     }
     Form {
