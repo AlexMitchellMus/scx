@@ -22,6 +22,7 @@
 mod cert;
 mod contact;
 mod cross;
+mod ellipse_arc;
 pub mod error;
 mod polyline;
 mod region;
@@ -29,6 +30,7 @@ mod segment;
 mod winding;
 
 pub use cross::{CrossError, Crossings, Curve2, Meet, Overlap, Pending, Which, crossings};
+pub use ellipse_arc::{EllipseArc2, EllipseArcError};
 pub use error::{Degenerate, LoopId, PlanarError, SegmentRef};
 pub use polyline::{
     PolylineClosest, PolylineCrossings, PolylineError, PolylineMeet, PolylineOverlap,

@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! `frames` (research 75 MK7a): where along a path, and turned how, a section is carried, in
+//! `frames` (research 75 `MK7a`): where along a path, and turned how, a section is carried, in
 //! closed form on lines, circular arcs and helices, with the least rotation at corners.
 //!
 //! **A station** is a point of the path, its unit tangent and a [`Rotation`]: the rotation
@@ -29,12 +29,16 @@
 //! whoever mitres. A piece that is not a line, arc or helix is not a [`Piece`]: a spline path
 //! needs a certified enclosure of its frame (step 5).
 //!
-//! Errors are a [`FrameError`], typed, apart from [`crate::MakeError`] (the sweep wraps it).
+//! Errors are a [`FrameError`], typed; `scx-make`'s sweep wraps it in its own error.
+//!
+//! Built in `scx-make` (`MK7a`) and moved down here for the procedural path sweep
+//! ([`crate::Motion::Path`], research 77 `PK3b`): one G1 rule and one set of closed forms for
+//! the B-rep sweep and the procedural surface. `scx-make` re-exports it.
 
 use core::fmt;
 
-use scx_brep::Document;
 use scx_num::fmath;
+use scx_num::units::Resolution;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 
 /// Two unit tangents closer than this are one: the procedural sweep's G1 rule.
@@ -105,7 +109,6 @@ impl Rotation {
 
 /// One piece of a path.
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[non_exhaustive]
 pub enum Piece {
     /// From `from` to `to`.
     Line {
@@ -142,16 +145,16 @@ pub enum Piece {
 
 /// The screw a curved piece is: foot of the start on the axis, axis, radius vector at the
 /// start, angle and rise.
-struct Screw {
-    foot: Point3,
-    axis: UnitVec3,
-    radial: Vec3,
-    angle: f64,
-    rise: f64,
+pub(crate) struct Screw {
+    pub(crate) foot: Point3,
+    pub(crate) axis: UnitVec3,
+    pub(crate) radial: Vec3,
+    pub(crate) angle: f64,
+    pub(crate) rise: f64,
 }
 
 impl Piece {
-    fn screw(&self) -> Option<Screw> {
+    pub(crate) fn screw(&self) -> Option<Screw> {
         let (centre, axis, start, angle, rise) = match *self {
             Self::Line { .. } => return None,
             Self::Arc {
@@ -222,7 +225,7 @@ impl Piece {
 
     /// Point, unit tangent and the transport from the piece's start at the fraction `f` of
     /// its length (of its angle, for a curved piece: the same).
-    fn at(&self, f: f64) -> Option<(Point3, UnitVec3, Rotation)> {
+    pub(crate) fn at(&self, f: f64) -> Option<(Point3, UnitVec3, Rotation)> {
         let Some(s) = self.screw() else {
             let Self::Line { from, to } = *self else {
                 return None;
@@ -273,26 +276,26 @@ pub struct Corner {
 
 /// A path measured: each piece with its start, length and the corner before it.
 #[derive(Debug, Clone, PartialEq)]
-struct Measured {
-    piece: Piece,
-    start: f64,
-    length: f64,
-    corner: Option<Corner>,
+pub(crate) struct Measured {
+    pub(crate) piece: Piece,
+    pub(crate) start: f64,
+    pub(crate) length: f64,
+    pub(crate) corner: Option<Corner>,
     /// The rotation across the corner before the piece (identity without one).
-    turn: Rotation,
+    pub(crate) turn: Rotation,
     half: Rotation,
 }
 
 /// A path: validated pieces end to end, each starting where the last ended.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Path {
-    pieces: Vec<Measured>,
+    pub(crate) pieces: Vec<Measured>,
     total: f64,
 }
 
 impl Path {
-    /// The path of `pieces`, each starting where the last ends (within the document's
-    /// resolution).
+    /// The path of `pieces`, each starting where the last ends (within the resolution's
+    /// zone).
     ///
     /// # Errors
     ///
@@ -300,11 +303,11 @@ impl Path {
     /// a piece that is not finite or has no length, radius or positive angle;
     /// [`FrameError::Gap`] for pieces that do not meet; [`FrameError::DoublesBack`] for a
     /// corner that turns the tangent a half turn.
-    pub fn new(pieces: &[Piece], doc: &Document) -> Result<Self, FrameError> {
+    pub fn new(pieces: &[Piece], res: Resolution) -> Result<Self, FrameError> {
         if pieces.is_empty() || pieces.len() > MAX_PIECES {
             return Err(FrameError::Pieces(pieces.len()));
         }
-        let zone = doc.resolution().zone().mm();
+        let zone = res.zone().mm();
         let mut out: Vec<Measured> = Vec::with_capacity(pieces.len());
         let mut run = 0.0;
         let mut last: Option<(Point3, UnitVec3)> = None;
@@ -359,20 +362,21 @@ impl Path {
         self.pieces.iter().filter_map(|m| m.corner.as_ref())
     }
 
-    /// Whether the path ends where it starts (within the document's resolution).
+    /// Whether the path ends where it starts (within the resolution's zone).
     #[must_use]
-    pub fn is_closed(&self, doc: &Document) -> bool {
+    pub fn is_closed(&self, res: Resolution) -> bool {
         let ends = self
             .pieces
             .first()
             .zip(self.pieces.last())
             .and_then(|(a, b)| Some((a.piece.at(0.0)?.0, b.piece.at(1.0)?.0)));
-        ends.is_some_and(|(a, b)| a.distance(b) <= doc.resolution().zone().mm())
+        ends.is_some_and(|(a, b)| a.distance(b) <= res.zone().mm())
     }
 
     /// The angle the unit tangent turns through along the pieces, corners not included
     /// (radians): an arc's angle, a helix's `angle a / sqrt(a^2 + b^2)`, a line's 0.
-    pub(crate) fn tangent_turn(&self) -> f64 {
+    #[must_use]
+    pub fn tangent_turn(&self) -> f64 {
         self.pieces
             .iter()
             .filter_map(|m| m.piece.screw())
@@ -389,7 +393,7 @@ impl Path {
 
     /// Each piece with the fraction of the path's length at which it starts and the corner
     /// before it (none for the first): what a sweep builds its walls from.
-    pub(crate) fn joints(&self) -> impl Iterator<Item = (&Piece, f64, Option<&Corner>)> + '_ {
+    pub fn joints(&self) -> impl Iterator<Item = (&Piece, f64, Option<&Corner>)> + '_ {
         self.pieces
             .iter()
             .map(|m| (&m.piece, m.start / self.total, m.corner.as_ref()))

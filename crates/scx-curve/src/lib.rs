@@ -46,6 +46,7 @@ mod conic;
 mod curve;
 mod edit;
 mod error;
+mod hull;
 mod invert;
 mod line;
 mod open_conic;

@@ -17,6 +17,7 @@ off-seam-cylinder-sphere 4
 seam-torus-sphere 9
 seam-sphere-sphere 9
 seam-box-minus-sphere 78
+tpipe 30376
 coplanar-offset-0 622
 coplanar-offset-0.1c 586
 coplanar-offset-0.5c 586
@@ -51,6 +52,7 @@ s7-imprint-crossing-boxes 92
 s7-imprint-resting-box-edges 99
 s7-imprint-resting-box-faces 108
 s7-meet-cylinder-through-plate 12
+s7-meet-equal-crossed-cylinders 29
 s7-meet-overlapping-cubes 42
 s7-planar-discs-subtract 235
 s7-planar-discs-union 235

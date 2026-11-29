@@ -61,10 +61,10 @@ fn torus_and_block(gap: f64) -> Case {
     )
     .unwrap();
     let (ta, bb) = (&t.body, &b.body);
-    let i = run(ta, bb).unwrap();
+    let mut i = run(ta, bb).unwrap();
     let f = face_face(
         Operands { a: ta, b: bb },
-        &i,
+        &mut i,
         &mut Budget::unlimited(),
         &Stop::new(),
     );
@@ -95,18 +95,25 @@ fn a_block_just_clear_of_a_torus_is_dropped_pair_by_pair() {
 /// Touching at `(x0, -3, 0)` (a point of the outer equator), or clear by half the
 /// coincidence, which is touching too: `sides[0]` is clear by `sqrt(x0^2 + 16) - 6.5`,
 /// about 0.53, and dropped; `sides[2]` (`y = -3`) holds the touch on its edge and is the
-/// first pair kept, refused for its spiric section. The refusal names the region the
-/// bisection could not clear: the touch lies in it.
+/// first pair kept. Since SM9 (73 §25) the general intersector answers the pair, and it
+/// refuses with its own cause at the touch: `Unresolved` with a region holding it, or
+/// `Uncertified` where the branch it traced through the tangency is not certified. Clear
+/// by half the coincidence it may instead prove the pair apart (an open question).
 #[test]
 fn a_block_touching_a_torus_keeps_the_touching_pair() {
     for gap in [0.0, 5e-6] {
         let Case { t, b, f, .. } = torus_and_block(gap);
+        // Clear by half the coincidence, the intersector proves the pair apart: a
+        // touch within the resolution answered as no contact (73 §25.5).
+        if gap > 0.0 && f.as_ref().is_ok_and(|f| *f == FaceFace::default()) {
+            continue;
+        }
         let e = f.unwrap_err();
         let BooleanError::Unsupported(BooleanUnsupported::SsiPair {
             a,
             b: fb,
             kinds,
-            cause: SsiError::Unresolved { at, size },
+            cause,
         }) = e
         else {
             panic!("gap {gap}: {e:?}");
@@ -118,18 +125,21 @@ fn a_block_touching_a_torus_keeps_the_touching_pair() {
         );
         let x0 = ((6.5 + gap) * (6.5 + gap) - 9.0).sqrt();
         let touch = pt([x0, -3.0, 0.0]);
-        assert!(
-            at.distance(touch) <= size.mm(),
-            "gap {gap}: {at:?} {size:?}"
-        );
-        // Eight halvings of the overlap: a piece well under the block's 1 mm depth.
-        assert!(size.mm() < 0.25, "gap {gap}: {size:?}");
+        match cause {
+            SsiError::Unresolved { at, size } => {
+                assert!(
+                    at.distance(touch) <= size.mm(),
+                    "gap {gap}: {at:?} {size:?}"
+                );
+                assert!(size.mm() < 0.25, "gap {gap}: {size:?}");
+            }
+            // The refusal names the start of the branch traced through the tangency.
+            SsiError::Uncertified { at } => {
+                assert!(at.distance(touch) <= 1e-3, "gap {gap}: {at:?}");
+            }
+            other => panic!("gap {gap}: {other:?}"),
+        }
         assert_eq!(e.name(), "ssi_pair");
-        assert!(
-            e.to_string()
-                .ends_with("is neither proved apart nor loop-free"),
-            "{e}"
-        );
     }
 }
 
@@ -143,14 +153,14 @@ fn cylinder_and_sphere(gap: f64) -> Result<FaceFace, BooleanError> {
     let c = cylinder(&frame([0.0; 3], Z, X), mm(2.0), mm(10.0), &doc).unwrap();
     let d = (5.0 + gap) / 2.0_f64.sqrt();
     let s = sphere(&frame([d, d, 5.0], Z, X), mm(3.0), &doc).unwrap();
-    let i = run(&c.body, &s.body).unwrap();
+    let mut i = run(&c.body, &s.body).unwrap();
     assert_eq!(i.pairs, vec![(c.faces.wall, s.faces.face)]);
     face_face(
         Operands {
             a: &c.body,
             b: &s.body,
         },
-        &i,
+        &mut i,
         &mut Budget::unlimited(),
         &Stop::new(),
     )

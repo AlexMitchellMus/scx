@@ -36,20 +36,25 @@
 
 use core::f64::consts::TAU;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use scx_algo::box_tree::BoxTree;
 use scx_brep::{EdgeId, Face, FaceId, UvSide, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
-use scx_num::units::{Accuracy, Length};
+use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Contact, Intersection, IntersectionCurve, Overlap};
+use scx_ssi::general::{self, End, Ends, NodeKind, OnSurface, Traced};
 use scx_surface::{Closed, Surface, SurfaceKind};
 
 use crate::boolean::Interference;
@@ -75,7 +80,8 @@ pub(crate) struct Section {
     pub(crate) t: Extent1d,
     /// How the surfaces meet along it.
     pub(crate) contact: Contact,
-    /// The merged points at the start and the end, by index into the stage-3 list; `None`
+    /// The merged points at the start and the end, by index into the merged points (stage
+    /// 3's, then the branch points stage 4 adds); `None`
     /// for a closed curve no merged point lies on, kept whole.
     pub(crate) ends: Option<[usize; 2]>,
 }
@@ -419,12 +425,15 @@ fn undecided(of: Of<'_>) -> BooleanError {
 }
 
 /// The pieces of the curve over `span` between the cuts (parameter, point index), each
-/// with its end points; `closed` for a whole turn of a conic. A stub at an open end that is
-/// within `reach` of the next cut is dropped (the cut is the end).
+/// with its end points; `closed` for a closed curve whose parameter runs on by `period`
+/// past its start (a conic's whole turn, or a closed B-spline [`turned`] to its first cut).
+/// A stub at an open end that is within `reach` of the next cut is dropped (the cut is the
+/// end).
 fn pieces(
     curve: &Curve,
     span: Extent1d,
     closed: bool,
+    period: f64,
     cuts: &[(f64, usize)],
     reach: f64,
 ) -> Vec<(Extent1d, [Option<usize>; 2])> {
@@ -440,7 +449,7 @@ fn pieces(
                         out.push((e, [Some(i), Some(j)]));
                     }
                 }
-                if let Some(e) = piece(tn, t0 + TAU) {
+                if let Some(e) = piece(tn, t0 + period) {
                     out.push((e, [Some(i_n), Some(i0)]));
                 }
             }
@@ -467,6 +476,9 @@ fn pieces(
 /// The parameter on `c` over `span` of a point within `reach` of it, or `None`: the
 /// inversion's foot inside the span, or an end of the span the point is at.
 fn cut_at(c: &Curve, span: &Extent1d, p: Point3, reach: f64) -> Option<f64> {
+    if let Curve::Nurbs(n) = c {
+        return nurbs_foot(n, span, p, reach);
+    }
     let inv = c.invert(p, Some(span)).ok()?;
     let f = inv.foot();
     if inv.is_inside() {
@@ -475,6 +487,132 @@ fn cut_at(c: &Curve, span: &Extent1d, p: Point3, reach: f64) -> Option<f64> {
     [span.min(), span.max()]
         .into_iter()
         .find(|&t| c.point(t).distance(p) <= reach)
+}
+
+/// The closed B-spline `c` (its end at its start) run from `t` round to `t` again: the part
+/// over `[t, end]`, then the part over `[start, t]` moved on by the domain's length
+/// ([`joined`]). The parameter of every point past `t` is unchanged. `None` where the split
+/// fails; a `t` at (or within rounding of) either end gives the curve itself.
+fn turned(c: &NurbsCurve<3>, t: f64) -> Option<NurbsCurve<3>> {
+    let d = c.domain();
+    // A cut within rounding of the closing point is that point: the curve as it is.
+    let near = 1e-12 * d.length();
+    if t <= d.min() + near || t >= d.max() - near {
+        return Some(c.clone());
+    }
+    let (head, tail) = c.split(t).ok()?;
+    joined(&tail, &head)
+}
+
+/// `a` then `b`, which starts where `a` ends: `b`'s parameter moved on to start at `a`'s
+/// end, joined there by a knot of multiplicity `p` (the curve is continuous there, as both
+/// pass through the joint). `b`'s first control point is dropped for `a`'s last; they are
+/// the one point the two meet at. `None` for unlike degrees or rational forms, or knots
+/// that do not form a vector.
+fn joined(a: &NurbsCurve<3>, b: &NurbsCurve<3>) -> Option<NurbsCurve<3>> {
+    let p = a.degree();
+    if b.degree() != p || a.is_rational() != b.is_rational() {
+        return None;
+    }
+    let (da, db) = (a.domain(), b.domain());
+    let shift = da.max() - db.min();
+    let (ak, bk) = (a.knots(), b.knots());
+    // `a`'s knots but its last `p + 1`, the joint `p` times, `b`'s past its first `p + 1`,
+    // moved on.
+    let mut knots: Vec<f64> = ak.get(..ak.len().checked_sub(p + 1)?)?.to_vec();
+    knots.extend(core::iter::repeat_n(da.max(), p));
+    knots.extend(bk.get(p + 1..)?.iter().map(|k| k + shift));
+    let kv = KnotVector::new(p, knots).ok()?;
+    let mut points: Vec<[f64; 3]> = a.points().to_vec();
+    points.extend(b.points().get(1..)?.iter().copied());
+    if a.is_rational() {
+        let mut w: Vec<f64> = a.weights()?.to_vec();
+        w.extend(b.weights()?.get(1..)?.iter().copied());
+        return NurbsCurve::new(kv, points, Some(w)).ok();
+    }
+    NurbsCurve::new(kv, points, None).ok()
+}
+
+/// The parameter of the point of the B-spline `n` over `span` nearest `p`, where it is
+/// within `reach` of `p`; `None` otherwise. Each knot span is searched apart: a line
+/// segment (degree 1, the field path's chords) by its exact foot, any other from each
+/// least of `SAMPLES` samples by Newton's method on `(C - p) . C'`, kept inside the span.
+fn nurbs_foot(n: &NurbsCurve<3>, span: &Extent1d, p: Point3, reach: f64) -> Option<f64> {
+    const SAMPLES: usize = 16;
+    let at = |t: f64| {
+        n.point(t, Approach::Above)
+            .ok()
+            .map(|[x, y, z]| Point3::new(x, y, z))
+    };
+    let (lo, hi) = (span.min(), span.max());
+    let mut breaks = vec![lo];
+    for &k in n.knots() {
+        if k > lo && k < hi && breaks.last().is_some_and(|&l| k > l) {
+            breaks.push(k);
+        }
+    }
+    breaks.push(hi);
+    let mut best: Option<(f64, f64)> = None;
+    let offer = |t: f64, best: &mut Option<(f64, f64)>| {
+        if let Some(q) = at(t) {
+            let d = q.distance(p);
+            if best.is_none_or(|(_, e)| d < e) {
+                *best = Some((t, d));
+            }
+        }
+    };
+    for w in breaks.windows(2) {
+        let &[a, b] = w else { continue };
+        if n.degree() == 1 {
+            let (Some(qa), Some(qb)) = (at(a), at(b)) else {
+                continue;
+            };
+            let ab = qb - qa;
+            let l2 = ab.dot(ab);
+            let s = if l2 > 0.0 {
+                ((p - qa).dot(ab) / l2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            offer(a + (b - a) * s, &mut best);
+            continue;
+        }
+        let ts: Vec<f64> = (0..=SAMPLES)
+            .map(|k| a + (b - a) * (k as f64 / SAMPLES as f64))
+            .collect();
+        let ds: Vec<f64> = ts
+            .iter()
+            .map(|&t| at(t).map_or(f64::INFINITY, |q| q.distance(p)))
+            .collect();
+        for (k, (&t0, &d0)) in ts.iter().zip(&ds).enumerate() {
+            let left = k.checked_sub(1).and_then(|i| ds.get(i)).copied();
+            let right = ds.get(k + 1).copied();
+            if left.is_some_and(|l| l < d0) || right.is_some_and(|r| r < d0) {
+                continue;
+            }
+            let mut t = t0;
+            for _ in 0..32 {
+                let Ok([c, d1, d2]) = n.derivs::<3>(t, Approach::Above) else {
+                    break;
+                };
+                let r = [c[0] - p.x, c[1] - p.y, c[2] - p.z];
+                let dot = |u: [f64; 3], v: [f64; 3]| u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+                let f = dot(r, d1);
+                let df = dot(d1, d1) + dot(r, d2);
+                if df.is_nan() || df <= 0.0 {
+                    break;
+                }
+                let next = (t - f / df).clamp(a, b);
+                let done = (next - t).abs() <= 1e-15 * (b - a).max(1.0);
+                t = next;
+                if done {
+                    break;
+                }
+            }
+            offer(t, &mut best);
+        }
+    }
+    best.filter(|&(_, d)| d <= reach).map(|(t, _)| t)
 }
 
 /// The oriented normal of `s` at `uv`; `None` at a cone's apex and on a NURBS surface.
@@ -716,7 +854,209 @@ fn apart(
     Ok(None)
 }
 
-/// Stage 4 over the stages before it.
+/// A pair's answer as this stage reads it, from the closed forms or the general
+/// intersector: curves (each with whether it is closed), isolated points and coincident
+/// pieces.
+struct Found {
+    curves: Vec<(IntersectionCurve, bool)>,
+    points: Vec<Point3>,
+    /// Where curves cross, the surfaces tangent there (two equal cylinders whose axes
+    /// meet): the curves are cut there, and the point is a vertex of each piece.
+    branches: Vec<Point3>,
+    coincident: Vec<Overlap>,
+}
+
+impl Found {
+    /// The closed forms' answer; `None` for a kind of answer this stage does not read.
+    fn closed(answer: Intersection) -> Option<Self> {
+        let (curves, points, branches, coincident) = match answer {
+            Intersection::Empty => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
+            Intersection::Coincident(pieces) => (Vec::new(), Vec::new(), Vec::new(), pieces),
+            Intersection::Pieces { curves, points } => (
+                curves
+                    .into_iter()
+                    .map(|c| {
+                        let closed = matches!(c.curve, Curve::Circle(_) | Curve::Ellipse(_))
+                            && c.span.length() >= FULL_TURN;
+                        (c, closed)
+                    })
+                    .collect(),
+                points.iter().map(|p| p.point).collect(),
+                points
+                    .iter()
+                    .filter(|p| p.contact == Contact::Tangent)
+                    .map(|p| p.point)
+                    .collect(),
+                Vec::new(),
+            ),
+            _ => return None,
+        };
+        Some(Self {
+            curves,
+            points,
+            branches,
+            coincident,
+        })
+    }
+
+    /// The general intersector's answer: each 3D B-spline over its knots' domain (its
+    /// pcurves are written in stage 5 from it, as every section's are), its touches and
+    /// coincident pieces. A seam or pole node splits a branch only because one surface's
+    /// uv is not continuous there; the 3D curve is, so the two arcs at such a node are
+    /// joined into one curve, and an arc that comes back to its own start is a closed loop.
+    /// Ends at crossings (and at any node not joined) are cut there by the merged points as
+    /// any curve's are, or the piece is loose. A branch whose certificate is looser than
+    /// `Resolution::approx` (half the zone) is refused `Uncertified`: the edge is written
+    /// with no accuracy, and with the whole zone as the bar the later stages built wrong
+    /// or undecided bodies (73 §25.2).
+    fn traced(t: Traced, res: Resolution) -> Result<Self, SsiError> {
+        let tol = res.approx();
+        let mut arcs: Vec<Arc3> = Vec::with_capacity(t.branches.len());
+        for b in t.branches {
+            let c = &b.certificate;
+            let loose = c.to_intersection > tol
+                || c.on_surface
+                    .iter()
+                    .any(|o| matches!(o, OnSurface::Within(w) if *w > tol));
+            if loose {
+                let d = b.curve.domain();
+                let at = b
+                    .curve
+                    .point(d.min(), Approach::Above)
+                    .map_or(Point3::ORIGIN, |[x, y, z]| Point3::new(x, y, z));
+                return Err(SsiError::Uncertified { at });
+            }
+            let node = |e: End| match e {
+                End::Node(k) => t.nodes.get(k).filter(|n| joins(n.kind)).map(|_| k),
+                End::Rim(_) => None,
+            };
+            let d = b.curve.domain();
+            let at = |t: f64| b.curve.point(t, Approach::Above).ok();
+            // Both ends on the boxes' rims at one point: the rim there is a periodic box's
+            // seam (the box is one period), which the curve crosses; in space it is a loop.
+            let (ends, closed) = match b.ends {
+                Ends::Open {
+                    start: End::Rim(_),
+                    end: End::Rim(_),
+                } => match (at(d.min()), at(d.max())) {
+                    (Some(p), Some(q)) if dist(p, q) <= tol.mm() => ([None, None], true),
+                    _ => ([None, None], false),
+                },
+                Ends::Open { start, end } => ([node(start), node(end)], false),
+                Ends::Closed => ([None, None], true),
+            };
+            arcs.push(Arc3 {
+                curve: Arc::unwrap_or_clone(b.curve),
+                contact: b.contact,
+                ends,
+                closed,
+            });
+        }
+        // Join at each seam or pole node met by exactly one arc's end and another's (or
+        // the same arc's) start, in node order.
+        for k in 0..t.nodes.len() {
+            let at_end: Vec<usize> = (0..arcs.len())
+                .filter(|&i| arcs.get(i).is_some_and(|a| a.ends[1] == Some(k)))
+                .collect();
+            let at_start: Vec<usize> = (0..arcs.len())
+                .filter(|&i| arcs.get(i).is_some_and(|a| a.ends[0] == Some(k)))
+                .collect();
+            let (&[i], &[j]) = (at_end.as_slice(), at_start.as_slice()) else {
+                continue;
+            };
+            if i == j {
+                if let Some(a) = arcs.get_mut(i) {
+                    a.ends = [None, None];
+                    a.closed = true;
+                }
+                continue;
+            }
+            let (Some(a), Some(b)) = (arcs.get(i), arcs.get(j)) else {
+                continue;
+            };
+            let Some(curve) = joined(&a.curve, &b.curve) else {
+                continue;
+            };
+            let merged = Arc3 {
+                curve,
+                contact: a.contact,
+                ends: [a.ends[0], b.ends[1]],
+                closed: false,
+            };
+            let (lo, hi) = (i.min(j), i.max(j));
+            arcs.remove(hi);
+            arcs.remove(lo);
+            arcs.insert(lo, merged);
+        }
+        let curves = arcs
+            .into_iter()
+            .map(|a| {
+                let span = a.curve.domain();
+                let c = IntersectionCurve {
+                    curve: Curve::Nurbs(Arc::new(a.curve)),
+                    span,
+                    contact: a.contact,
+                };
+                (c, a.closed)
+            })
+            .collect();
+        Ok(Self {
+            curves,
+            points: t.touches.into_iter().map(|p| p.point).collect(),
+            branches: t
+                .nodes
+                .iter()
+                .filter(|n| n.kind == NodeKind::Crossing)
+                .map(|n| n.point)
+                .collect(),
+            coincident: t.coincident,
+        })
+    }
+}
+
+/// The distance between two points given as coordinates.
+fn dist(p: [f64; 3], q: [f64; 3]) -> f64 {
+    Point3::new(p[0], p[1], p[2]).distance(Point3::new(q[0], q[1], q[2]))
+}
+
+/// A traced arc while seam and pole splits are joined: its curve, contact, the seam or
+/// pole node at each end (`None` for a rim, a crossing or a closed loop) and whether it
+/// is a closed loop.
+struct Arc3 {
+    curve: NurbsCurve<3>,
+    contact: Contact,
+    ends: [Option<usize>; 2],
+    closed: bool,
+}
+
+/// Whether a node splits a branch only for one surface's uv (a seam, a pole), so the arcs
+/// at it are one curve in space; a crossing is a vertex of the curves through it.
+const fn joins(kind: NodeKind) -> bool {
+    matches!(kind, NodeKind::Seam | NodeKind::Pole)
+}
+
+/// `uv` with each periodic direction it spans a whole period or more of replaced by the
+/// surface's own period, `[base, base + period]`. A face's box is a rounded-out enclosure,
+/// so a face that closes around the surface (a whole cylinder wall) has one a few ulps wider
+/// than the period, which the surface's NURBS image refuses. A face covers each point of
+/// its surface once, so the period covers it whole; the general intersector's answer is in
+/// 3D, so nothing downstream reads which window it was traced in.
+fn one_period(s: &Surface, uv: Extent2d) -> Extent2d {
+    let d = s.domain();
+    let axis = |dom: ParamDomain, e: Extent1d| match dom {
+        ParamDomain::Periodic { period, base, .. } if e.length() >= period => {
+            Extent1d::new(base, base + period).unwrap_or(e)
+        }
+        _ => e,
+    };
+    let (u, v) = (axis(d.u, uv.x_interval()), axis(d.v, uv.y_interval()));
+    Extent2d::from_bounds(u.min(), v.min(), u.max(), v.max()).unwrap_or(uv)
+}
+
+/// Stage 4 over the stages before it. A branch point of a pair (where its curves cross, the
+/// surfaces tangent there: two equal cylinders whose axes meet) that is inside both faces
+/// and at no merged point is a merged point too, added to `found`'s: the pieces of the
+/// curves end there ([`branches`]).
 ///
 /// # Errors
 ///
@@ -727,7 +1067,23 @@ fn apart(
 /// and [`BooleanError::Cancelled`].
 pub(crate) fn face_face(
     ops: Operands<'_>,
+    found: &mut Interference,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<FaceFace, BooleanError> {
+    let mut added = Vec::new();
+    let out = pairs(ops, found, &mut added, budget, stop)?;
+    found.points.extend(added);
+    Ok(out)
+}
+
+/// [`face_face`], the branch points made merged points into `added` (numbered after
+/// `found`'s).
+#[expect(clippy::too_many_lines, reason = "one pass over the pairs")]
+fn pairs(
+    ops: Operands<'_>,
     found: &Interference,
+    added: &mut Vec<Point>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<FaceFace, BooleanError> {
@@ -782,14 +1138,13 @@ pub(crate) fn face_face(
         ];
         let reach = ops.coincidence(pa.accuracy, pb.accuracy);
         let kinds = [SurfaceKind::of(sa), SurfaceKind::of(sb)];
-        // No closed form here (`General`, or an answer of a kind this stage does not read):
-        // the pair is dropped when its faces provably cannot touch, else refused, naming
-        // the first region `apart` could not clear. This is the tangent contact's third
-        // tier (BO22: stated facts, then the closed forms, then tracing): SM6b's tracer
-        // answers here, before `apart`, and the general intersector (73 row SM9) after it.
-        // Until then the refusal is `Unsupported(SsiPair)` with the region as its cause.
+        // No closed form here: the pair is dropped when its faces provably cannot touch
+        // (`apart`, a few hundred box tests), else the general intersector (73 row SM9)
+        // answers it, or refuses with its own cause. This is the tangent contact's third
+        // tier too (BO22: stated facts, then the closed forms, then tracing): a valley the
+        // intersector cannot trace is its `Untraced` or `Singular`.
         let undecided =
-            |budget: &mut Budget| -> Result<Option<BooleanError>, BooleanError> {
+            |budget: &mut Budget| -> Result<Option<Extent3d>, BooleanError> {
                 let xa = face_a.bounding_box().ok_or(BooleanError::Defect(
                     BooleanDefect::NoFaceBox {
                         operand: Side::A.operand(),
@@ -802,88 +1157,101 @@ pub(crate) fn face_face(
                         face: fb,
                     },
                 ))?;
-                Ok(apart(sa, xa, sb, xb, reach, budget)?.map(|x| {
-                    let cause = SsiError::Unresolved {
-                        at: x.mid(),
-                        size: Length::from_mm(x.max_length()),
-                    };
-                    BooleanError::of_ssi(cause, fa, fb, kinds)
-                }))
+                apart(sa, xa, sb, xb, reach, budget)
             };
-        let Closed::Solved(answer) = analytic::intersect(sa, &ua, sb, &ub, acc, res) else {
-            if let Some(e) = undecided(budget)? {
-                return Err(e);
-            }
-            continue;
-        };
+        let found_here =
+            if let Closed::Solved(answer) = analytic::intersect(sa, &ua, sb, &ub, acc, res) {
+                match Found::closed(answer) {
+                    Some(f) => f,
+                    // A kind of answer this stage does not read yet: refused at the first
+                    // region `apart` could not clear.
+                    None => match undecided(budget)? {
+                        Some(x) => {
+                            let cause = SsiError::Unresolved {
+                                at: x.mid(),
+                                size: Length::from_mm(x.max_length()),
+                            };
+                            return Err(BooleanError::of_ssi(cause, fa, fb, kinds));
+                        }
+                        None => continue,
+                    },
+                }
+            } else {
+                if undecided(budget)?.is_none() {
+                    continue;
+                }
+                let (wa, wb) = (one_period(sa, ua), one_period(sb, ub));
+                let traced = general::intersect(sa, &wa, sb, &wb, acc, res, budget, stop)
+                    .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?;
+                Found::traced(traced, res).map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?
+            };
         let worst = if pa.accuracy >= pb.accuracy {
             pa.accuracy
         } else {
             pb.accuracy
         };
-        match answer {
-            Intersection::Empty => {}
-            Intersection::Coincident(pieces) => {
-                let overlaps: Vec<Overlap> = pieces
-                    .into_iter()
-                    .filter(|o| has_width(sa, &o.on_a, reach))
-                    .collect();
-                if let Some(first) = overlaps.first() {
-                    out.coincident.push(Coincidence {
-                        faces: [fa, fb],
-                        same: same_sense(sa, sb, first),
-                        overlaps,
-                    });
+        let overlaps: Vec<Overlap> = found_here
+            .coincident
+            .into_iter()
+            .filter(|o| has_width(sa, &o.on_a, reach))
+            .collect();
+        if let Some(first) = overlaps.first() {
+            out.coincident.push(Coincidence {
+                faces: [fa, fb],
+                same: same_sense(sa, sb, first),
+                overlaps,
+            });
+        }
+        if found_here.curves.is_empty() && found_here.points.is_empty() {
+            continue;
+        }
+        let mut near = ix.through(fa, fb);
+        branches(
+            &of,
+            (&found_here.curves, &found_here.branches),
+            reach,
+            (&found.points, added),
+            &mut near,
+            budget,
+            stop,
+        )?;
+        for (c, closed) in &found_here.curves {
+            sections(
+                ops,
+                &ix,
+                [&found.points, added],
+                &near,
+                &of,
+                c,
+                *closed,
+                reach,
+                worst,
+                budget,
+                stop,
+                &mut out.sections,
+            )?;
+        }
+        for &p in &found_here.points {
+            // Kept when on both faces and inside one: a point on both boundaries is where
+            // their edges meet, a stage-3 point already.
+            let (mut outside, mut boundary) = (false, 0);
+            for o in &of {
+                match place(ops, &ix, *o, p, worst, budget, stop)? {
+                    Place::Outside => outside = true,
+                    Place::Boundary(_) => boundary += 1,
+                    Place::Inside | Place::Near => {}
                 }
             }
-            Intersection::Pieces { curves, points } => {
-                let near = ix.through(fa, fb);
-                for c in &curves {
-                    sections(
-                        ops,
-                        &ix,
-                        &found.points,
-                        &near,
-                        &of,
-                        c,
-                        reach,
-                        worst,
-                        budget,
-                        stop,
-                        &mut out.sections,
-                    )?;
-                }
-                for p in points {
-                    // Kept when on both faces and inside one: a point on both
-                    // boundaries is where their edges meet, a stage-3 point already.
-                    let (mut outside, mut boundary) = (false, 0);
-                    for o in &of {
-                        match place(ops, &ix, *o, p.point, worst, budget, stop)? {
-                            Place::Outside => outside = true,
-                            Place::Boundary(_) => boundary += 1,
-                            Place::Inside | Place::Near => {}
-                        }
-                    }
-                    if !outside && boundary < of.len() {
-                        let point = near.iter().copied().find(|&i| {
-                            found
-                                .points
-                                .get(i)
-                                .is_some_and(|q| q.at.distance(p.point) <= reach + q.gap)
-                        });
-                        out.touches.push(Touch {
-                            faces: [fa, fb],
-                            at: p.point,
-                            point,
-                        });
-                    }
-                }
-            }
-            // A kind of answer this stage does not read yet.
-            _ => {
-                if let Some(e) = undecided(budget)? {
-                    return Err(e);
-                }
+            if !outside && boundary < of.len() {
+                let point = near.iter().copied().find(|&i| {
+                    merged([&found.points, added], i)
+                        .is_some_and(|q| q.at.distance(p) <= reach + q.gap)
+                });
+                out.touches.push(Touch {
+                    faces: [fa, fb],
+                    at: p,
+                    point,
+                });
             }
         }
     }
@@ -899,15 +1267,83 @@ pub(crate) fn face_face(
     Ok(out)
 }
 
+/// The merged point `i`: stage 3's, then the branch points stage 4 adds.
+fn merged([found, added]: [&[Point]; 2], i: usize) -> Option<&Point> {
+    found
+        .get(i)
+        .or_else(|| i.checked_sub(found.len()).and_then(|k| added.get(k)))
+}
+
+/// The branch points of a pair's answer (the closed forms' tangent points, the general
+/// intersector's crossings) that end an open curve, lie inside both faces and at no merged
+/// point `near` lists: each a new merged point (no anchor, on both faces), pushed to
+/// `added` and to `near`. A branch point is where the curves cross, the surfaces tangent:
+/// four pieces end there and the faces get a vertex inside. One on a face's boundary is a
+/// stage-3 point already (an edge touching the other face there); one outside a face ends
+/// no kept piece.
+fn branches(
+    of: &[Of<'_>; 2],
+    (curves, points): (&[(IntersectionCurve, bool)], &[Point3]),
+    reach: f64,
+    (found, added): (&[Point], &mut Vec<Point>),
+    near: &mut Vec<usize>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), BooleanError> {
+    for &p in points {
+        let ends = |(c, closed): &(IntersectionCurve, bool)| {
+            !closed
+                && [c.span.min(), c.span.max()]
+                    .into_iter()
+                    .any(|t| c.curve.point(t).distance(p) <= reach)
+        };
+        if !curves.iter().any(ends) {
+            continue;
+        }
+        let at_merged = near.iter().any(|&i| {
+            merged([found, added.as_slice()], i).is_some_and(|q| q.at.distance(p) <= reach + q.gap)
+        });
+        if at_merged {
+            continue;
+        }
+        let mut on: [Vec<On>; 2] = Default::default();
+        let mut gap = 0.0_f64;
+        for (o, slot) in of.iter().zip(&mut on) {
+            let foot = face_foot(o.face, o.side, p, budget, stop)?;
+            if foot.side != Some(UvSide::Inside) {
+                break;
+            }
+            gap = gap.max(foot.distance);
+            slot.push(On::Face {
+                face: o.face.id(),
+                uv: foot.uv,
+            });
+        }
+        if on.iter().any(Vec::is_empty) {
+            continue;
+        }
+        near.push(found.len() + added.len());
+        added.push(Point {
+            at: p,
+            anchor: None,
+            gap,
+            on,
+            tangent: false,
+        });
+    }
+    Ok(())
+}
+
 /// The kept pieces of one curve of a pair, into `out`.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn sections(
     ops: Operands<'_>,
     ix: &Index,
-    points: &[Point],
+    points: [&[Point]; 2],
     near: &[usize],
     of: &[Of<'_>; 2],
     c: &IntersectionCurve,
+    closed: bool,
     reach: f64,
     acc: Option<Accuracy>,
     budget: &mut Budget,
@@ -916,11 +1352,9 @@ fn sections(
 ) -> Result<(), BooleanError> {
     let [oa, ob] = *of;
     let faces = [oa.face.id(), ob.face.id()];
-    let closed =
-        matches!(c.curve, Curve::Circle(_) | Curve::Ellipse(_)) && c.span.length() >= FULL_TURN;
     let mut cuts: Vec<(f64, usize)> = Vec::new();
     for &i in near {
-        let Some(p) = points.get(i) else {
+        let Some(p) = merged(points, i) else {
             continue;
         };
         budget.charge(1)?;
@@ -931,8 +1365,19 @@ fn sections(
     cuts.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
     // No dedup: `near` lists each point once (a face's points are pushed once per point), and
     // a point gives one cut, so two cuts at one point cannot arise here (§14.43).
-    for (t, ends) in pieces(&c.curve, c.span, closed, &cuts, reach) {
-        match judge(ops, ix, of, &c.curve, t, acc, budget, stop)? {
+    // A closed B-spline is turned to start at its first cut, so the piece across its
+    // closing point is one span, `[t_n, t_0 + length]`, as a conic's is `[t_n, t_0 + 2 pi]`.
+    let (curve, period) = match (&c.curve, closed, cuts.first()) {
+        (Curve::Nurbs(n), true, Some(&(t0, _))) => (
+            Curve::Nurbs(Arc::new(turned(n, t0).ok_or(BooleanError::Defect(
+                BooleanDefect::LooseSection { faces },
+            ))?)),
+            c.span.length(),
+        ),
+        _ => (c.curve.clone(), TAU),
+    };
+    for (t, ends) in pieces(&curve, c.span, closed, period, &cuts, reach) {
+        match judge(ops, ix, of, &curve, t, acc, budget, stop)? {
             Verdict::Drop | Verdict::Along(..) => {}
             Verdict::Keep => {
                 let ends = match ends {
@@ -944,7 +1389,7 @@ fn sections(
                 };
                 out.push(Section {
                     faces,
-                    curve: c.curve.clone(),
+                    curve: curve.clone(),
                     t,
                     contact: c.contact,
                     ends,
@@ -1020,7 +1465,7 @@ fn lying(
     } else {
         parts.accuracy
     };
-    for (t, ends) in pieces(curve, span.t, false, &cuts, reach) {
+    for (t, ends) in pieces(curve, span.t, false, TAU, &cuts, reach) {
         let along = match judge(ops, ix, &of, curve, t, worst, budget, stop)? {
             Verdict::Drop => continue,
             Verdict::Keep => None,

@@ -611,7 +611,7 @@ impl Tree {
                         } else {
                             let mut sum = Ivl::from(0.0);
                             for (a, b) in parts(lo, hi, k) {
-                                let j = curve.jet_over::<Ivl, 1>(Ivl::new(a, b), Approach::Above);
+                                let j = curve.enclose_jet_over(a, b);
                                 let [d] = j.d;
                                 let w = Ivl::from(b) - Ivl::from(a);
                                 sum = sum + w * (j.point.x - c) * d.y;
@@ -735,6 +735,14 @@ impl Seg<'_> {
         }
     }
 
+    /// An enclosure over `a..b`, `a < b`.
+    fn enclose_range(&self, a: f64, b: f64) -> P {
+        match self {
+            Self::Part(c, _) => c.enclose_over(a, b),
+            Self::Gap(..) => self.enclose(Ivl::new(a, b)),
+        }
+    }
+
     /// The start and end parameters of `a..b` in the walking direction.
     const fn ends(&self, a: f64, b: f64) -> (f64, f64) {
         match self {
@@ -758,7 +766,7 @@ fn halve(
         return Step::Undecided;
     }
     *budget -= 1;
-    let Some(bx) = uv_box(seg.enclose(Ivl::new(a, b))) else {
+    let Some(bx) = uv_box(seg.enclose_range(a, b)) else {
         return Step::Undecided;
     };
     match classify(rot(r, box_ivl(bx)), q) {
@@ -772,7 +780,7 @@ fn halve(
             )
         }
         Class::Meets => {
-            let m = 0.5 * (a + b);
+            let m = split(seg, a, b, r, q);
             if depth == 0 || !(a < m && m < b) {
                 return Step::Near;
             }
@@ -780,6 +788,22 @@ fn halve(
                 .then(|| halve(seg, m, b, r, q, depth - 1, budget))
         }
     }
+}
+
+/// Where to halve `a..b`: the middle, or the first of a few points beside it whose
+/// position is not level with `q`. The halves share that point as an end, and a shared end
+/// level with `q` leaves both undecided on this ray however far they are halved; the
+/// middle of an arc lands there whenever `q` sits on a dyadic angle, such as a cell edge
+/// at `u = o.x + R cos(pi/4)`. Any split is exact, so this only picks a decidable one.
+fn split(seg: &Seg<'_>, a: f64, b: f64, r: u8, q: (Ivl, Ivl)) -> f64 {
+    for f in [0.5, 0.375, 0.625, 0.4375, 0.5625] {
+        let m = a + f * (b - a);
+        let p = rot_p(r, seg.enclose(Ivl::from(m)));
+        if p.y.lo >= q.1.hi || p.y.hi < q.1.lo {
+            return m;
+        }
+    }
+    0.5 * (a + b)
 }
 
 /// What a piece or subtree adds to a winding number.
@@ -959,7 +983,7 @@ fn enclosed(
     depth: u32,
     out: &mut Vec<(f64, f64, Extent2d)>,
 ) -> Option<()> {
-    if let Some(bx) = uv_box(curve.point_over(Ivl::new(a, b))) {
+    if let Some(bx) = uv_box(curve.enclose_over(a, b)) {
         out.push((a, b, bx));
         return Some(());
     }
