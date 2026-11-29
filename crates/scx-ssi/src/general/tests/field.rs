@@ -637,10 +637,13 @@ fn a_curve_along_a_knot_line_is_traced_once() {
 
 // --- critical cells ---------------------------------------------------------------------
 
+/// A named pair and its touch point.
+type TouchCase = (&'static str, [(Surface, Extent2d); 2], Point3);
+
 /// The SM0 truths with one touch each, by the field path: an analytic sphere against a
 /// NURBS sphere tangent outside it, a torus against a NURBS plane on its outer equator, and
 /// a sphere against a NURBS plane at its pole.
-fn touch_cases() -> Vec<(&'static str, [(Surface, Extent2d); 2], Point3)> {
+fn touch_cases() -> Vec<TouchCase> {
     let z = |o: [f64; 3]| frame(o, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
     let mut out = Vec::new();
 
@@ -815,7 +818,7 @@ fn node_cases() -> Vec<(Case, Point3)> {
     // The same with the node inside a piece: the torus turned so that the node is at
     // `u = 0.6`, and cut to `v` in [0.15, 0.9] so that its arcs are not split at the inner
     // equator.
-    let (c, s) = (0.6 * TAU).sin_cos();
+    let (c, s) = fmath::sin_cos(0.6 * TAU);
     let torus = Surface::Torus(
         Torus::new(
             frame([0.0; 3], [0.0, 0.0, 1.0], [c, s, 0.0]),
@@ -831,7 +834,7 @@ fn node_cases() -> Vec<(Case, Point3)> {
         [1.0, 0.0, 0.0],
     )));
     let tube = |p: Point3| {
-        let a = p.z.atan2(p.x.hypot(p.y) - 3.0) / TAU;
+        let a = fmath::atan2(p.z, fmath::hypot(p.x, p.y) - 3.0) / TAU;
         a.rem_euclid(1.0)
     };
     out.push((

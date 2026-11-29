@@ -616,10 +616,11 @@ impl Cell<'_> {
         }
         let band = within(&q.g, &q.wk, self.b.coincident);
         // A whole piece within the coincidence is a coincident patch.
-        if band && q.level == 0 {
-            if let Some(o) = self.overlap(&uv, budget, stop)? {
-                return Ok((Class::Coincident(o), Some(bbox)));
-            }
+        if band
+            && q.level == 0
+            && let Some(o) = self.overlap(&uv, budget, stop)?
+        {
+            return Ok((Class::Coincident(o), Some(bbox)));
         }
         if self.runs_along_the_rim(q) {
             return Err(unresolved(&bbox));
@@ -639,7 +640,7 @@ impl Cell<'_> {
         }
         // A saddle: at most one critical point, and no loop. Split until the square is
         // within the coincidence in 3D, then it is a node cell.
-        if self.saddle(q) {
+        if Self::saddle(q) {
             if diagonal(&bbox) <= 0.5 * self.tol {
                 return Ok((Class::Node(bbox), Some(bbox)));
             }
@@ -657,15 +658,15 @@ impl Cell<'_> {
     /// negative for every symmetric matrix in the entries' ranges): the gradient is then
     /// one to one on the square, so `g` has at most one critical point there, a saddle,
     /// and its zero set no loop.
-    fn saddle(&self, q: &Square) -> bool {
-        let [a, b, c] = self.hessian(q);
+    fn saddle(q: &Square) -> bool {
+        let [a, b, c] = Self::hessian(q);
         let det = a * c - b * b;
         det.hi < 0.0
     }
 
     /// Bounds of `g_ss`, `g_st` and `g_tt` over the square: its own, narrowed by those
     /// carried from the square it was split from (`Square::hess`).
-    fn hessian(&self, q: &Square) -> [Ivl; 3] {
+    fn hessian(q: &Square) -> [Ivl; 3] {
         let (gs, gt) = (q.g.deriv_u(), q.g.deriv_v());
         let own = [
             range(&gs.deriv_u()),
@@ -694,7 +695,7 @@ impl Cell<'_> {
         let g = &q.g;
         let (gs, gt) = (g.deriv_u(), g.deriv_v());
         let (gss, gst, gtt) = (gs.deriv_u(), gs.deriv_v(), gt.deriv_v());
-        let [a, b, c] = self.hessian(q);
+        let [a, b, c] = Self::hessian(q);
         let sigma = if a.lo > 0.0 && c.lo > 0.0 {
             1.0
         } else if a.hi < 0.0 && c.hi < 0.0 {
@@ -1732,7 +1733,7 @@ fn split_into(
         });
     }
     let h = q.side() / 2;
-    let [a, b, c] = cell.hessian(q);
+    let [a, b, c] = Cell::hessian(q);
     let quarter = |x: Ivl| Ivl::new(0.25 * x.lo, 0.25 * x.hi);
     let hess = Some([quarter(a), quarter(b), quarter(c)]);
     // Pushed in reverse, so they are taken lower-left first.
@@ -2614,10 +2615,11 @@ fn touches(
             .iter()
             .filter_map(|n| n.zeros)
             .reduce(Extent3d::union);
-        if let Some(z) = zeros {
-            if diagonal(&z) > tol && !members.iter().any(|n| n.wide) {
-                return Err(unresolved(&z));
-            }
+        if let Some(z) = zeros
+            && diagonal(&z) > tol
+            && !members.iter().any(|n| n.wide)
+        {
+            return Err(unresolved(&z));
         }
         let proved = members
             .iter()

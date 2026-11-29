@@ -252,18 +252,17 @@ fn a_refusal_at_a_touch_names_the_touch() {
     );
     // Two NURBS spheres touching at (1, 0, 0) (as analytic spheres the field path answers
     // the touch: `the_sm0_truths_decide_spheres_and_parallel_cylinders`).
-    for (a, b) in [(
+    let (a, b) = (
         nurbs_sphere([0.0; 3], 1.0),
         nurbs_sphere([2.0, 0.0, 0.0], 1.0),
-    )] {
-        let Err(SsiError::Unresolved { at, size }) = run(&a, &b) else {
-            panic!("not refused")
-        };
-        assert!(
-            (at - Point3::new(1.0, 0.0, 0.0)).length() <= size.mm() + 2.0 * (2.0 * TOL).sqrt(),
-            "{at:?} {size:?}"
-        );
-    }
+    );
+    let Err(SsiError::Unresolved { at, size }) = run(&a, &b) else {
+        panic!("not refused")
+    };
+    assert!(
+        (at - Point3::new(1.0, 0.0, 0.0)).length() <= size.mm() + 2.0 * (2.0 * TOL).sqrt(),
+        "{at:?} {size:?}"
+    );
 }
 
 #[test]
@@ -501,7 +500,7 @@ fn the_tolerance_is_the_coincidence() {
     );
     let p = kept.touches[0].point;
     assert!(
-        (p.x - (1.0 + 0.5e-7)).abs() <= 1e-6 && p.y.hypot(p.z) <= 1e-6,
+        (p.x - (1.0 + 0.5e-7)).abs() <= 1e-6 && scx_num::fmath::hypot(p.y, p.z) <= 1e-6,
         "{p:?}"
     );
 }
