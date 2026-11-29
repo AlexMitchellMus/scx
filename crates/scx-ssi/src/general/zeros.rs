@@ -1029,8 +1029,12 @@ impl<R: Rules> Cell<'_, R> {
     }
 }
 
-/// The root in `[0, 1]` of a monotone 1D polynomial by bisection; the end of the smaller
-/// value when its ends have one sign.
+/// The root in `[0, 1]` of a monotone 1D polynomial; the end of the smaller value when its
+/// ends have one sign. Newton's method from the chord's root, kept inside the bracket the
+/// signs give (a step that would leave it bisects instead), run until a step would move
+/// the place by no more than the rounding of `[0, 1]` or the bracket cannot shrink: as close as
+/// bisection to the end, in a few evaluations. Any place is certified: the caller bounds
+/// the distance at the place returned from the field's value there.
 fn root1(c: &[f64]) -> f64 {
     let (f0, f1) = (
         c.first().copied().unwrap_or(0.0),
@@ -1045,22 +1049,43 @@ fn root1(c: &[f64]) -> f64 {
     if (f0 > 0.0) == (f1 > 0.0) {
         return if f0.abs() <= f1.abs() { 0.0 } else { 1.0 };
     }
+    // The derivative's Bernstein coefficients: n (c_{i+1} - c_i).
+    let n = c.len().saturating_sub(1) as f64;
+    let dc: Vec<f64> = c
+        .windows(2)
+        .filter_map(|w| match w {
+            [a, b] => Some(n * (b - a)),
+            _ => None,
+        })
+        .collect();
     let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
     let low_positive = f0 > 0.0;
+    let mut x = f0 / (f0 - f1);
+    if !(x > lo && x < hi) {
+        x = 0.5;
+    }
     for _ in 0..64 {
-        let mid = 0.5 * (lo + hi);
-        if !(mid > lo && mid < hi) {
-            break;
-        }
-        let f = eval1(c, mid);
+        let f = eval1(c, x);
         if f == 0.0 {
-            return mid;
+            return x;
         }
         if (f > 0.0) == low_positive {
-            lo = mid;
+            lo = x;
         } else {
-            hi = mid;
+            hi = x;
         }
+        let d = eval1(&dc, x);
+        let mut next = x - f / d;
+        if (next - x).abs() <= f64::EPSILON {
+            return x;
+        }
+        if !(next > lo && next < hi) {
+            next = 0.5 * (lo + hi);
+            if !(next > lo && next < hi) {
+                return next;
+            }
+        }
+        x = next;
     }
     0.5 * (lo + hi)
 }
