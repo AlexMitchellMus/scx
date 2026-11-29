@@ -56,7 +56,7 @@ fn lifted(v: Vec3<Ser>) -> V {
 /// The point and the unit normal on the side `sign` of `s` at `x + (du, dv)`, `du` and `dv`
 /// series in `e` with no constant term; `None` for a kind with no formula over `R` or where
 /// the box leaves the home piece.
-fn offset(s: &Surface, near: Point2, sign: f64, at: [Ser; 2], du: R, dv: R) -> Option<(V, V)> {
+fn offset(s: &Surface, near: Point2, sign: f64, at: [Ser; 2], du: &R, dv: &R) -> Option<(V, V)> {
     if !station::in_piece(s, near, at[0].value(), at[1].value()) {
         return None;
     }
