@@ -1338,3 +1338,97 @@ The difftest groups `t_transform`, `t_pcurve_write`, `t_pcurve`, `t_curve` and `
 ### Open
 
 - None blocking. If a kind with no exact move ever needs moving, the question of (a) reopens. It should then come with the same before/after counts.
+
+## OF2 as built (11-29)
+
+`Surface::offset` now routes the kinds with no closed form onto `PK2`'s `Definition::Offset`
+(research 80 `OF2`, the surface half), and the two consumers that refused a NURBS or
+procedural surface take the same path.
+
+- **API.** One signature for every kind: `Surface::offset(&self, d: Length, over: Extent2d,
+  aim: f64, &mut Budget, &Stop) -> Result<(Surface, UvMap), OffsetError>`. A plane,
+  cylinder, cone, sphere or torus is `OF2a`'s closed form, and `over`, `aim`, the budget and the
+  stop are not read (the tests assert zero budget units). A NURBS or procedural surface is
+  `Surface::Procedural` of `Offset::new(base, d, over, aim, ..)` in the same uv, so the map is
+  the identity. Zero is the surface itself at no cost. `OffsetError::Unsupported { surface }`
+  is gone; `OffsetError::Definition(ProceduralError)` carries `PK2`'s refusal (a fold over the
+  box, the fit, the nesting limit, the budget, the stop) with its kind and source, name
+  `offset_definition`.
+- **Folding.** An offset of an offset that is neither transformed nor reversed, whose fold
+  check proved its box clear and whose box holds the new box, is the offset of its base by the
+  sum. Why it is exact: for `O = B + d N`, `O_u x O_v = det(I - d S)(B_u x B_v)` with `S` the
+  shape operator, and `det(I - d S) = (1 - k1 d)(1 - k2 d) = Phi / W^4`, which `PK2`'s fold check
+  proves above zero over the box. So `O`'s unit normal is `B`'s wherever the check holds, and
+  `O + e N_O = B + (d + e) N_B` there, for any base, not only the closed forms. This corrects
+  `PK2`'s note above ("a nested offset of a non-planar base is not in general an offset of the
+  base by the sum"): it is, wherever the inner offset is regular, and the pin folds nested
+  offsets the same way (`procedural.rs` table). Back by the whole distance gives the base
+  itself at no cost. Outside the proved box (or past `Unproven { fold: Undecided }`) the
+  offset nests as `PK2` built it.
+- **Blend.** `Blend::offset(d, aim, &mut Budget, &Stop)`: the identity `r' = r - s_0 d` holds
+  on every support kind, so a NURBS or procedural support now offsets to its definition over
+  its own box (`domain().working(Clamp::Sample, Clamp::Sample)`, the knots' domain or the
+  procedural surface's) where it was `NoIdentity { cause: Support { .. } }`. That cause is
+  removed. A blend on analytic supports reads none of the new arguments.
+- **STEP.** `OFFSET_SURFACE` on a basis made exactly as an analytic kind (directly, or as an
+  exact offset of one) is the closed-form offset (O(1), no budget), with the distance along
+  the basis's normal as ISO 10303-42 states it; a collapse is `GeomCause::Offset` (a typed
+  `Bad`). A basis made only within a deviation (a recognition, whose normal the deviation does
+  not bound), a B-spline basis, and a NURBS or procedural basis still wait
+  (`Waits::OffsetSurface`), before any fit is paid for: such a face would wait at
+  `Waits::PcurveFit` anyway, so building the procedural offset first would spend `PK2`'s cost on
+  a face the importer cannot use.
+
+Measured (release, throwaway timer in the same binary, not committed; one machine, loaded):
+
+| case (aim 1e-3 unless stated) | before | after |
+| --- | --- | --- |
+| plane / cylinder / cone / sphere / torus offset, ns per call (main's `Surface::offset` against this branch's, separate runs) | 18-18.5 / 8.4-9.4 / 56-60 / 7.9-8.6 / 13.8-15.0 | 18.3-20.5 / 10.6-11.5 / 57-64 / 11.5-13.3 / 15.5-16.2 |
+| biquadratic NURBS, box 0.25..0.5 squared, d 0.125 | `Unsupported` | 118 ms, 1,710 units (aim 1e-2: 75 ms, 1,068) |
+| same, its whole box 0..1 squared | `Unsupported` | 3.65 s, 51,639 units |
+| offset of that offset by -0.04, folded (box held) | `Unsupported` | 84 ms, 1,256 units |
+| same, nested (wider box, not folded) | `Unsupported` | 2.17 s, 6,214 units |
+| back by the whole distance | `Unsupported` | 0.4 µs, 0 units |
+| revolution of a leaning line, box 0.05..0.15 x 0.25..0.75, d 0.3 | `Unsupported` | 11.8 ms, 287 units |
+| NURBS cylinder r 1 moved 1.5 inward (fold) | `Unsupported` | 0.13 ms, 1 unit, `SelfIntersecting` |
+| blend support: NURBS plane over -10..10, whole box, d 0.5 | `NoIdentity` | 15 ms, 456 units |
+| STEP `OFFSET_SURFACE` on a plane | `Waits` | O(1), 0 units |
+
+No path that was cheap before pays `PK2`'s cost: the analytic arms and every blend on analytic
+supports read no budget, and STEP builds only closed forms. The analytic dispatch is 1 to 4 ns
+slower per call (cylinder and sphere the most, against 8-9 ns): the wider signature, with the
+non-analytic path already out of line (keeping it inline was the same or worse; marking the
+dispatcher `#[inline]` made the cylinder 17 ns). Budget units on these arms are zero before and
+after. An offset is made once per face, so this is not on a per-point path. The 8-15 s sphere case of `PK2` is
+not on any path here (a sphere offsets in closed form); the costly cases are new capability,
+and folding keeps a second offset at the cost of one (84 ms against 2.17 s nested).
+
+Choices (for and against):
+
+- **One signature with a box, aim, budget and stop.** For: one honest signature per op; an
+  analytic caller passes them and they cost nothing. Against: every analytic caller now names
+  arguments it does not use; a separate analytic-only function would read cleaner there but
+  would be a second signature for the same op.
+- **The non-analytic path out of line.** For: keeps the analytic dispatch small. Against: the
+  dispatch is still 1 to 4 ns slower than main's (above); passing `over` by reference or an
+  analytic-only fast path are untried.
+- **Folding only on a proved box.** For: exact by the derivation above. Against: a nested
+  offset on a box wider than the first's check costs a second level (2.49 s against 126 ms);
+  the caller can pass the same box to both.
+- **Blend supports offset over their whole box.** For: the support's own domain is what the
+  blend reads, and no caller passes a narrower one yet. Against: a large support fits more
+  than the blend needs (the biquadratic's whole box is 3.65 s against 118 ms for a sixteenth of
+  it); `OF6` should pass the box the blend's rails reach.
+- **STEP non-analytic bases still wait.** For: the face could not be used until its edges'
+  pcurves are fitted. Against: once `Waits::PcurveFit` is closed, this is a one-line change.
+
+Open:
+
+- **`offset_surface`, the `OF7` brep front** (the pin's 4 `offset_surface.rs` tests: box planes,
+  cylinder side, a ball closing, bad arguments) needs edges on `Definition::Offset` faces:
+  either a curve-on-surface kind or a certified curve fit for each edge's image. Not built.
+- **`certified_offset_net`, the other `OF7` front**, would be `Procedural::net()` and `bound()` of
+  the offset rebuilt at the caller's tolerance; not added as a separate function until a
+  caller (an export with no offset kind) needs it.
+- **`OF2`'s brep half** (`scx_offset::offset_faces` with a distance per face) is not built; this
+  is the per-kind surface step it calls.

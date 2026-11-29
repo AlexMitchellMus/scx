@@ -18,20 +18,27 @@
     clippy::disallowed_methods
 )]
 
-use std::sync::Arc;
-
+use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{
-    Collapse, Cone, Cylinder, OffsetError, Plane, Sphere, Surface, SurfaceKind, Torus, UvMap,
-};
+use scx_surface::{Collapse, Cone, Cylinder, OffsetError, Plane, Sphere, Surface, Torus, UvMap};
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
+}
+
+/// [`Surface::offset`] of an analytic kind: the box, the aim and the budget are not read, so
+/// nothing is charged (a NURBS or procedural surface's offset is `offset_definition.rs`'s).
+fn off(s: &Surface, d: Length) -> Result<(Surface, UvMap), OffsetError> {
+    let mut budget = Budget::new(1_000);
+    let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let made = s.offset(d, over, 1e-3, &mut budget, &Stop::new());
+    assert_eq!(budget.used(), 0, "{s:?}");
+    made
 }
 
 /// A frame leaning off every world axis.
@@ -109,7 +116,7 @@ fn the_offsets_point_is_the_sources_plus_d_along_its_normal() {
     let mut checked = 0;
     for (s, uvs) in kinds() {
         for d in [-0.7, -0.1, 0.0, 0.3, 1.0] {
-            let (off, map) = s.offset(mm(d)).unwrap();
+            let (off, map) = off(&s, mm(d)).unwrap();
             for &uv in &uvs {
                 let want = point(&s, uv) + normal(&s, uv) * d;
                 let got = point(&off, map.apply(uv));
@@ -179,9 +186,9 @@ fn each_size_is_its_closed_form_to_the_bit() {
 fn an_offset_of_an_offset_is_the_offset_by_the_sum() {
     for (s, uvs) in kinds() {
         let (a, b) = (0.4, -0.15);
-        let (first, m1) = s.offset(mm(a)).unwrap();
-        let (twice, m2) = first.offset(mm(b)).unwrap();
-        let (once, m) = s.offset(mm(a + b)).unwrap();
+        let (first, m1) = off(&s, mm(a)).unwrap();
+        let (twice, m2) = off(&first, mm(b)).unwrap();
+        let (once, m) = off(&s, mm(a + b)).unwrap();
         for &uv in &uvs {
             let err = point(&twice, m2.apply(m1.apply(uv))).distance(point(&once, m.apply(uv)));
             assert!(err <= 1e-12, "{s:?} at {uv:?}: {err:e}");
@@ -192,7 +199,7 @@ fn an_offset_of_an_offset_is_the_offset_by_the_sum() {
 #[test]
 fn zero_is_the_surface_itself() {
     for (s, _) in kinds() {
-        let (same, map) = s.offset(mm(0.0)).unwrap();
+        let (same, map) = off(&s, mm(0.0)).unwrap();
         assert_eq!((same, map), (s, UvMap::IDENTITY));
     }
 }
@@ -219,39 +226,39 @@ fn a_cylinder_and_a_sphere_collapse_at_their_radius() {
         // Radius 2: the surface reaches the axis at a distance of 2 toward the inside.
         let c = Surface::Cylinder(Cylinder::new(skew(), mm(2.0), sense).unwrap());
         collapses(
-            c.offset(mm(2.0 * toward)),
+            off(&c, mm(2.0 * toward)),
             Collapse::Radius,
             0.0,
             2.0 * toward,
         );
         collapses(
-            c.offset(mm(3.0 * toward)),
+            off(&c, mm(3.0 * toward)),
             Collapse::Radius,
             -1.0,
             2.0 * toward,
         );
         let just = 2.0 * (1.0 - 1e-9) * toward;
-        let ok = c.offset(mm(just)).unwrap().0;
+        let ok = off(&c, mm(just)).unwrap().0;
         assert!(matches!(&ok, Surface::Cylinder(k) if k.radius().mm() > 0.0));
         let sp = Surface::Sphere(Sphere::new(skew(), mm(3.0), sense).unwrap());
         collapses(
-            sp.offset(mm(3.0 * toward)),
+            off(&sp, mm(3.0 * toward)),
             Collapse::Radius,
             0.0,
             3.0 * toward,
         );
         // The other way never collapses.
-        assert!(c.offset(mm(-toward * 1e6)).is_ok());
+        assert!(off(&c, mm(-toward * 1e6)).is_ok());
     }
 }
 
 #[test]
 fn a_torus_collapses_at_its_tube_and_turns_horn_then_spindle() {
     let t = Surface::Torus(Torus::new(skew(), mm(4.0), mm(1.0), Sense::Forward).unwrap());
-    collapses(t.offset(mm(-1.0)), Collapse::Tube, 0.0, -1.0);
-    collapses(t.offset(mm(-2.0)), Collapse::Tube, -1.0, -1.0);
+    collapses(off(&t, mm(-1.0)), Collapse::Tube, 0.0, -1.0);
+    collapses(off(&t, mm(-2.0)), Collapse::Tube, -1.0, -1.0);
     // Minor radius up to 4 exactly: the horn torus, its pole on the frame's origin.
-    match t.offset(mm(3.0)).unwrap().0 {
+    match off(&t, mm(3.0)).unwrap().0 {
         Surface::Torus(h) => {
             assert_eq!((h.major().mm(), h.minor().mm()), (4.0, 4.0));
             assert!(h.pole().is_some());
@@ -259,7 +266,7 @@ fn a_torus_collapses_at_its_tube_and_turns_horn_then_spindle() {
         other => panic!("{other:?}"),
     }
     // Past it, a spindle torus, which is no kind here.
-    let e = t.offset(mm(3.5)).unwrap_err();
+    let e = off(&t, mm(3.5)).unwrap_err();
     assert_eq!(
         e,
         OffsetError::Spindle {
@@ -270,9 +277,9 @@ fn a_torus_collapses_at_its_tube_and_turns_horn_then_spindle() {
     assert_eq!(e.kind(), ErrorKind::Unsupported);
     // Reversed: the signs turn.
     let r = Surface::Torus(Torus::new(skew(), mm(4.0), mm(1.0), Sense::Reversed).unwrap());
-    collapses(r.offset(mm(1.0)), Collapse::Tube, 0.0, 1.0);
+    collapses(off(&r, mm(1.0)), Collapse::Tube, 0.0, 1.0);
     assert!(matches!(
-        r.offset(mm(-3.5)),
+        off(&r, mm(-3.5)),
         Err(OffsetError::Spindle { .. })
     ));
 }
@@ -283,8 +290,8 @@ fn a_cone_collapses_where_its_apex_passes_the_circle() {
     let c = Surface::Cone(Cone::new(skew(), mm(1.0), half, Sense::Forward).unwrap());
     let at = -1.0 / half.cos();
     // Short of it the radius at v = 0 is positive; past it, the apex crossed.
-    assert!(c.offset(mm(at * 0.99)).is_ok());
-    match c.offset(mm(at * 1.01)) {
+    assert!(off(&c, mm(at * 0.99)).is_ok());
+    match off(&c, mm(at * 1.01)) {
         Err(OffsetError::Collapses {
             part: Collapse::Apex,
             radius,
@@ -296,16 +303,16 @@ fn a_cone_collapses_where_its_apex_passes_the_circle() {
     }
     // Reversed: the sign turns.
     let r = Surface::Cone(Cone::new(skew(), mm(1.0), half, Sense::Reversed).unwrap());
-    assert!(r.offset(mm(-at * 0.99)).is_ok());
+    assert!(off(&r, mm(-at * 0.99)).is_ok());
     assert!(matches!(
-        r.offset(mm(-at * 1.01)),
+        off(&r, mm(-at * 1.01)),
         Err(OffsetError::Collapses {
             part: Collapse::Apex,
             ..
         })
     ));
     // The offset's apex is where the closed form puts it: the new nappe starts at -r'/k.
-    let o = match c.offset(mm(-0.4)).unwrap().0 {
+    let o = match off(&c, mm(-0.4)).unwrap().0 {
         Surface::Cone(k) => k,
         other => panic!("{other:?}"),
     };
@@ -321,7 +328,7 @@ fn a_cone_collapses_where_its_apex_passes_the_circle() {
 fn the_rest_are_refused_by_name() {
     for d in [f64::NAN, f64::INFINITY] {
         for (s, _) in kinds() {
-            let e = s.offset(mm(d)).unwrap_err();
+            let e = off(&s, mm(d)).unwrap_err();
             assert!(matches!(e, OffsetError::NotFinite { .. }), "{e:?}");
             assert_eq!(
                 (e.kind(), e.name()),
@@ -329,21 +336,4 @@ fn the_rest_are_refused_by_name() {
             );
         }
     }
-    let nurbs = Surface::Nurbs(Arc::new(
-        Plane::new(skew())
-            .to_nurbs(&Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap())
-            .unwrap(),
-    ));
-    let e = nurbs.offset(mm(1.0)).unwrap_err();
-    assert_eq!(
-        e,
-        OffsetError::Unsupported {
-            surface: SurfaceKind::Nurbs
-        }
-    );
-    assert_eq!(
-        (e.kind(), e.name()),
-        (ErrorKind::Unsupported, "offset_unsupported_kind")
-    );
-    let _ = format!("{e}");
 }
