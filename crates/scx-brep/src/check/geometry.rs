@@ -197,6 +197,7 @@ fn face_check(
             *h = Some(h.map_or((x, x), |(lo, hi)| (lo.min(x), hi.max(x))));
         }
     };
+    let mut rings: Vec<Vec<Point2>> = Vec::with_capacity(face.loops.len());
     for (lp, l) in face.loops.iter().enumerate() {
         let mut joints: Vec<Joint> = Vec::with_capacity(l.uses.len());
         // The loop's samples in its own direction, each use's last left to the next.
@@ -236,10 +237,12 @@ fn face_check(
                 return Err(GeometryCause::LoopOrientation { face: id, lp });
             }
         }
+        rings.push(ring);
     }
     for (direction, (d, h)) in [dom.u, dom.v].iter().zip(hull).enumerate() {
         if let (Some(period), Some((lo, hi))) = (d.period(), h)
             && hi - lo > period * (1.0 + WRAP_SLACK)
+            && widest_row(&rings, direction) > period * (1.0 + WRAP_SLACK)
         {
             return Err(GeometryCause::FaceWraps {
                 face: id,
@@ -248,6 +251,62 @@ fn face_check(
         }
     }
     Ok(())
+}
+
+/// The widest the face is along the closed direction `k` (`0` for `u`) at any one value
+/// of the other: the length of the row inside its loops, each loop a closed polygon of its
+/// samples (`closure` holds them closed in uv). A face whose loops' hull spans more than a
+/// period may still cover each row once: a seam sheared along the face (a cylinder's seam
+/// twisted to a helix) makes its strip a parallelogram, a period wide in every row. It
+/// overlaps itself only where a row is wider than a period.
+///
+/// The row's length is the signed sum of where the loops' segments cross it (`+` going up
+/// the other direction, `-` going down: a counter-clockwise outer loop's right side less its
+/// left, each hole taking its own width off), linear in the row between two samples' rows,
+/// so its largest is at a sample's row: read at two inner points of each gap and carried
+/// to its ends. Rows within a billionth of the height are taken as one, so no read falls
+/// across a segment flat to rounding.
+fn widest_row(rings: &[Vec<Point2>], k: usize) -> f64 {
+    let split = |p: &Point2| if k == 0 { (p.x, p.y) } else { (p.y, p.x) };
+    let mut rows: Vec<f64> = rings.iter().flatten().map(|p| split(p).1).collect();
+    rows.sort_by(f64::total_cmp);
+    // Rows nearer than a billionth of the face's height are one: between them lie only
+    // segments flat to rounding (a rim's samples), whose crossings rounding decides.
+    let tol = match (rows.first(), rows.last()) {
+        (Some(lo), Some(hi)) => (hi - lo) * 1e-9,
+        _ => 0.0,
+    };
+    rows.dedup_by(|b, a| *b - *a <= tol);
+    let sum = |c: f64| -> f64 {
+        let mut s = 0.0;
+        for ring in rings {
+            let n = ring.len();
+            for i in 0..n {
+                let (Some(p), Some(q)) = (ring.get(i), ring.get((i + 1) % n)) else {
+                    continue;
+                };
+                let ((pa, pb), (qa, qb)) = (split(p), split(q));
+                if (pb <= c) != (qb <= c) {
+                    let x = pa + (c - pb) / (qb - pb) * (qa - pa);
+                    s += if qb > pb { x } else { -x };
+                }
+            }
+        }
+        s
+    };
+    let mut widest = 0.0_f64;
+    for w in rows.windows(2) {
+        let &[lo, hi] = w else { continue };
+        let (s1, s2) = (sum(lo + 0.25 * (hi - lo)), sum(lo + 0.75 * (hi - lo)));
+        let step = 0.5 * (s2 - s1);
+        let ends = [(s1 - step).abs(), (s2 + step).abs()];
+        // A row not finite reads as wider than any period.
+        if !ends.iter().all(|e| e.is_finite()) {
+            return f64::INFINITY;
+        }
+        widest = ends.into_iter().fold(widest, f64::max);
+    }
+    widest
 }
 
 /// Twice the signed area of the closed polygon `ring`.
@@ -614,5 +673,45 @@ mod tests {
             Err(GeometryCause::PoleNotVertex { at, .. }) if at == 0.5
         ));
         assert_eq!(oracle(&through), (false, true));
+    }
+
+    #[test]
+    fn a_sheared_strip_is_a_period_wide_in_every_row_and_two_turns_are_two() {
+        // A cylinder's wall with its seam twisted to a helix: a parallelogram a period wide,
+        // sheared 7.5 along it over a height of 3, its hull wider than the period.
+        let period = 4.0 * core::f64::consts::PI;
+        let p = |u: f64, v: f64| Point2::new(u, v);
+        let strip = vec![
+            p(0.0, 0.0),
+            p(period, 0.0),
+            p(period + 7.5, 3.0),
+            p(7.5, 3.0),
+        ];
+        let w = widest_row(&[strip], 0);
+        assert!((w - period).abs() < 1e-12 * period, "{w}");
+        // Its rims sampled flat to rounding still read one row each.
+        let rim = vec![
+            p(0.0, 0.0),
+            p(0.5 * period, -4e-16),
+            p(period, 0.0),
+            p(period + 7.5, 3.0),
+            p(7.5, 3.0),
+        ];
+        let w = widest_row(&[rim], 0);
+        assert!((w - period).abs() < 1e-9 * period, "{w}");
+        // Twice round, unsheared: every row two periods wide.
+        let twice = vec![
+            p(0.0, 0.0),
+            p(2.0 * period, 0.0),
+            p(2.0 * period, 3.0),
+            p(0.0, 3.0),
+        ];
+        let w = widest_row(&[twice], 0);
+        assert!((w - 2.0 * period).abs() < 1e-12 * period, "{w}");
+        // A hole takes its width off its rows; the same read across `v` (direction 1).
+        let outer = vec![p(0.0, 0.0), p(3.0, 0.0), p(3.0, period), p(0.0, period)];
+        let hole = vec![p(1.0, 1.0), p(1.0, 2.0), p(2.0, 2.0), p(2.0, 1.0)];
+        let w = widest_row(&[outer, hole], 1);
+        assert!((w - period).abs() < 1e-12 * period, "{w}");
     }
 }
