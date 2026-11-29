@@ -111,6 +111,8 @@ fn product(a: f64, b: f64) -> f64 {
 
 /// [`product`] in integers, for normal `a`, `b` with `969 < ea + eb < 1024`; `None` where
 /// the product is not under the normal range after all.
+#[cold]
+#[inline(never)]
 fn product_subnormal(a: f64, b: f64) -> Option<f64> {
     let (ma, ea) = significand_exponent(a.abs());
     let (mb, eb) = significand_exponent(b.abs());
@@ -142,6 +144,8 @@ fn shift_rounded(q: u128, sh: u64, odd: impl Fn(u128) -> bool) -> u128 {
 
 /// [`widening`] for a positive finite `a` under [`WIDEN_TINY`], in integers; `None` where the
 /// exponents leave the cases worked out (never for these constants).
+#[cold]
+#[inline(never)]
 fn widening_tiny(a: f64) -> Option<f64> {
     let (ma, ea) = significand_exponent(a);
     let (mc, ec) = significand_exponent(WIDEN_REL);
@@ -419,6 +423,8 @@ impl Ivl {
 
     /// The running minimum and maximum of the four end products, any NaN among them the
     /// whole line.
+    #[cold]
+    #[inline(never)]
     fn four_products(self, b: Self) -> Self {
         let p0 = product(self.lo, b.lo);
         let rest = [
