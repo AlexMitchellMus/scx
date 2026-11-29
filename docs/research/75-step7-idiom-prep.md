@@ -6660,19 +6660,22 @@ The sign of each unknown shell is found in this order:
 1. the known sign (`whole_shell`);
 2. a mirrored pair;
 3. a planar face whose plane supports the shell (`supported`);
-4. only then `volume_sign`.
+4. BO15's connected-set rule (`by_component`), which came in from main during this work and
+   now runs in both builds;
+5. only then `volume_sign`.
 
 The holding test (a point in a shell, where the boxes leave a choice) is unchanged; it
 was not the cost.
 
 **Correct.** The plane sign uses cached, conservative boxes, so a supported answer is never
 wrong where the boxes hold. A throwaway build also measured `volume_sign` for every shell
-the plane signed and panicked on any mismatch. It ran over the scx-boolean suite and the
-`t_slice` difftests: 1,258 shells were signed by a plane, with no mismatch. Every outcome and
+signed by a plane or by its connected set, and panicked on any mismatch. It ran over the
+scx-boolean suite and the `t_slice` difftests: 1,312 shells were signed by a plane and 8 by
+a connected set, with no mismatch. Every outcome and
 every result's shell count is unchanged.
 
-**Measured** (the Boolean's `report.work`; a throwaway probe test, not committed; 55a839ce
-against this branch). Each cell gives intersect / ∪ / − / ∩; cylinders are length 6, crossed
+**Measured** (the Boolean's `report.work`; a throwaway probe test, not committed; main at
+36428612 against this branch). Each cell gives intersect / ∪ / − / ∩; cylinders are length 6, crossed
 along `x` and `y`:
 
 | case | before | after |
@@ -6685,15 +6688,18 @@ along `x` and `y`:
 | cylinder along `x` − slab 1 thick | 12 / 43 / 6 545 / 43 | − 49 |
 | block − cylinder (one shell) | 12 / 41 / 41 / 41 | same |
 | block − sphere inside (cavity, known signs) | 0 / 3 / 3 / 3 | same |
-| sphere r 1.5 − slab | 14 / 51 / 39 719 / 51 | same (falls back) |
+| sphere r 1.5 − slab | 14 / 51 / 39 719 / 51 | − 39 731 (falls back) |
 
 `slice_work.txt`, blessed before and after: every row is unchanged except
 `s7-combine-symmetric-difference`, 8 269 → 157. The committed row is lowered to match.
+The sphere − slab rise of 12 is the connected-set pass, which costs one charge of the faces
+and edges and settles nothing there: in the regular build each piece's two shells are a
+mirrored pair, which that rule leaves to its partner.
 
 **Choices, for and against.**
 - **Reuse the plane test rather than add a point classification first.** For: it is
   already written and was checked against the integral by BO12b on 1,251 shells and here on
-  1,258. It costs one unit per face per candidate (at most six) and needs no new code path.
+  1,312. It costs one unit per face per candidate (at most six) and needs no new code path.
   Against: a shell with no planar face at its box's extreme still pays the integral.
 - **One way of signing for both builds (`Measure` removed).** For: no setter-like mode, and
   one rule to keep correct. Against: the two-operand totals now move, but only downwards and
