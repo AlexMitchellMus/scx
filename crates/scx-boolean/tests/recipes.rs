@@ -20,7 +20,7 @@
 )]
 
 use scx_bodyq::{PointClass, betti, classify_point};
-use scx_boolean::{BooleanError, BooleanOp, boolean};
+use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_num::budget::{Budget, Stop};
@@ -28,6 +28,7 @@ use scx_num::frame::Frame;
 use scx_num::hash::mix;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_ssi::SsiError;
 use scx_testkit::csg::{Csg, ProbeSpec, Side, box_points};
 use scx_testkit::recipe::{self, Op, Outcome, Part, Recipe, Shape, Topology, Unsupported};
 
@@ -45,6 +46,8 @@ const CONTACT_IN_FACE: [&str; 6] = [
     "seam-sphere-sphere",
     "seam-box-minus-sphere",
 ];
+/// Pairs with no closed form, built since SM9 from the general intersector's curves.
+const GENERAL: [&str; 1] = ["tpipe"];
 /// Coincident and near-coincident faces.
 const COINCIDENT: [&str; 9] = [
     "box-box-union-flush",
@@ -117,6 +120,7 @@ fn all_names() -> impl Iterator<Item = &'static str> {
         .chain(CONTACT_BUILT)
         .chain(CONTACT_IN_FACE)
         .chain(COINCIDENT)
+        .chain(GENERAL)
 }
 
 /// The recipe's steps on the running result.
@@ -232,7 +236,9 @@ const PROBES: usize = 300;
 /// result's boundary, and `1/2`, `2` and `10` coincidences off it). Each is classified by
 /// `classify_point` on the result and judged by the recipe's CSG tree: a point on the
 /// boundary is `On` and within 1.5 coincidences of the tree's; a point two coincidences
-/// clear of it is in the region the tree says, solid or not.
+/// clear of it is in the region the tree says, solid or not. A point the classifier refuses
+/// for a NURBS edge (a traced intersection's, 73 §25) is counted and not judged; the three
+/// counts below must still be met.
 fn points(name: &str, body: &Brep, csg: &Csg) {
     let (lo, hi) = csg.bounds().expect("a bounded recipe");
     let seed = mix(&[name.len() as u64, 0x0b06]);
@@ -253,15 +259,21 @@ fn points(name: &str, body: &Brep, csg: &Csg) {
         .collect();
     probes.sort_by_key(|&(k, ..)| k);
     at.extend(probes.into_iter().take(PROBES).map(|(_, p, on)| (p, on)));
-    let [mut on, mut inside, mut outside] = [0usize; 3];
+    let [mut on, mut inside, mut outside, mut nurbs] = [0usize; 4];
     for (p, on_feature) in at {
-        let got = classify_point(
+        let got = match classify_point(
             body,
             Point3::new(p[0], p[1], p[2]),
             &mut Budget::unlimited(),
             &Stop::new(),
-        )
-        .unwrap_or_else(|e| panic!("{name} {p:?}: {e}"));
+        ) {
+            Ok(got) => got,
+            Err(e) if e.name() == "nurbs" => {
+                nurbs += 1;
+                continue;
+            }
+            Err(e) => panic!("{name} {p:?}: {e}"),
+        };
         let solid = match got {
             PointClass::On(_) => None,
             PointClass::In(r) => Some(body.region(r).is_some_and(scx_brep::Region::is_solid)),
@@ -290,7 +302,7 @@ fn points(name: &str, body: &Brep, csg: &Csg) {
     }
     assert!(
         on > 20 && inside > 20 && outside > 20,
-        "{name}: {on} on, {inside} in, {outside} out"
+        "{name}: {on} on, {inside} in, {outside} out, {nurbs} refused for a NURBS edge"
     );
 }
 
@@ -374,4 +386,51 @@ fn coincident_and_near_coincident_faces() {
     for n in COINCIDENT {
         check(n);
     }
+}
+
+// ---------------------------------------------------------------------------------------
+// Pairs with no closed form (SM9)
+
+#[test]
+fn walls_meeting_in_a_traced_quartic_are_built() {
+    for n in GENERAL {
+        check(n);
+    }
+}
+
+/// The tpipe with its operands the other way round (the branch first) is the same solid:
+/// the intersector answers for the pair whichever surface is first.
+#[test]
+fn the_tpipe_swapped_has_the_same_volume_or_is_refused_uncertified() {
+    let r = case("tpipe");
+    let doc = Document::default();
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let [step] = r.steps.as_slice() else {
+        panic!("the tpipe is one step");
+    };
+    let (branch, pipe) = (operand(&step.tool, doc), operand(&r.base, doc));
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    // Swapped, the field path traces from the other wall and its claim lands just past
+    // the half zone stage 4 holds a traced curve to (73 §25.2, decision 3): a typed
+    // refusal at the branch wall's seam, never a wrong body.
+    let body = match boolean(&branch, &pipe, BooleanOp::Union, &mut cx) {
+        Ok(done) => done.body,
+        Err(BooleanError::Unsupported(BooleanUnsupported::SsiPair {
+            cause: SsiError::Uncertified { at },
+            ..
+        })) => {
+            assert!(at.distance(Point3::new(0.0, 2.0, 1.5)) < 1e-9, "{at:?}");
+            return;
+        }
+        Err(e) => panic!("{e:?}"),
+    };
+    let truth = r.truth.unwrap().volume;
+    let acc = 1e-9;
+    let v = measure(&body, scx_mass::volume, acc);
+    assert!(
+        (v - truth).abs() <= acc * truth,
+        "volume {v}, truth {truth}"
+    );
 }

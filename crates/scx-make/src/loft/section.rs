@@ -33,7 +33,7 @@
 //!   that section's perimeter shares. It is started where its vertices line up best with the
 //!   section's. A loft of circles only keeps each circle whole, started at the carried x axis.
 
-use core::f64::consts::{FRAC_PI_2, TAU};
+use core::f64::consts::TAU;
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -520,47 +520,7 @@ pub(super) fn matched(
     if n == 0 || placed.iter().any(|p| p.pieces.len() != n) {
         return Err(LoftError::Defect(LoftDefect::Matching));
     }
-    quarter(&mut placed, n);
     Ok(placed)
-}
-
-/// Cuts every wall whose arcs turn more than a quarter into equal walls of at most a quarter
-/// turn, each section's piece alike, so that each wall's rows are single conic spans.
-///
-/// The boundary's box of a pcurve is made of a few enclosures per edge; over a whole conic
-/// span such an enclosure of the weights reaches zero and the box is lost, so an edge (and
-/// so a wall) of several spans would leave its face without a box.
-fn quarter(placed: &mut [Placed], n: usize) {
-    let counts: Vec<usize> = (0..n)
-        .map(|j| {
-            placed
-                .iter()
-                .filter_map(|p| match p.pieces.get(j) {
-                    Some(Piece::Arc { sweep, .. }) => {
-                        Some((sweep.abs() / FRAC_PI_2 - 1e-9).ceil().max(1.0) as usize)
-                    }
-                    _ => None,
-                })
-                .max()
-                .unwrap_or(1)
-        })
-        .collect();
-    if counts.iter().all(|&m| m == 1) {
-        return;
-    }
-    for p in placed.iter_mut() {
-        let mut out = Vec::with_capacity(counts.iter().sum());
-        for (piece, &m) in p.pieces.iter().zip(&counts) {
-            let mut rest = *piece;
-            for k in 0..m - 1 {
-                let (head, tail) = rest.split(1.0 / (m - k) as f64);
-                out.push(head);
-                rest = tail;
-            }
-            out.push(rest);
-        }
-        p.pieces = out;
-    }
 }
 
 /// Pairs each section that is not a circle with the last one before it that is not, cutting

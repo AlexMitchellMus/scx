@@ -1,7 +1,10 @@
 // Written for solidcorex. Apache-2.0.
 //! The pin's Boolean cases that are out of scope for step 4, as expected-`Unsupported`
 //! tests: each names the faces and the kinds of the pair whose surfaces meet in a curve
-//! with no closed form here (72 §5.2), the quartics that step 5's marcher answers.
+//! with no closed form here (72 §5.2), the quartics that step 5's marcher answers. Stage 4
+//! calls the general intersector on such a pair since SM9 (73 §25), so a case stays here
+//! only while that refuses it, with its typed cause: the pin's `tpipe` is built now and is
+//! judged on its truth with the testkit's recipes (`tests/recipes.rs`).
 //!
 //! Every case here is `SsiPair`, a real cause: none reaches `Stage(Imprint)`, so none
 //! of these tests changes when BO3 removes that variant. The operands are the pin's
@@ -20,7 +23,7 @@ use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
 use scx_ssi::SsiError;
 use scx_surface::SurfaceKind;
-use scx_testkit::bodies::made::{block, cylinder, torus};
+use scx_testkit::bodies::made::{block, torus};
 
 use super::{call, pt};
 use crate::{BooleanError, BooleanUnsupported};
@@ -66,29 +69,6 @@ fn expect_ssi_pair(a: &Brep, b: &Brep, faces: [FaceId; 2], kinds: [SurfaceKind; 
     let (rev, kr, swapped) = pair(call(b, a, doc, &settings));
     assert_eq!((rev, kr), ([faces[1], faces[0]], [kinds[1], kinds[0]]));
     assert_eq!(swapped, cause);
-}
-
-/// The pin's `tpipe`: an R=2 pipe along z from -10 to 10 and an r=1.5 branch from the axis
-/// out along +y to 10. Radii unlike, axes crossing at right angles: the walls meet in a
-/// quartic (the saddle curve), closed form only for equal radii. The walls are both id 0,
-/// so theirs is the first pair (the planar pairs after it are not reached).
-#[test]
-fn tpipe_walls_of_unlike_radii_meet_in_a_quartic() {
-    let doc = Document::default();
-    let a = cylinder(&frame([0.0, 0.0, -10.0], Z, X), mm(2.0), mm(20.0), &doc).unwrap();
-    let b = cylinder(
-        &frame([0.0; 3], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
-        mm(1.5),
-        mm(10.0),
-        &doc,
-    )
-    .unwrap();
-    expect_ssi_pair(
-        &a.body,
-        &b.body,
-        [a.faces.wall, b.faces.wall],
-        [SurfaceKind::Cylinder, SurfaceKind::Cylinder],
-    );
 }
 
 /// The pin's `seam-torus-box` and `seam-vertex-torus-box`: the same torus and a block

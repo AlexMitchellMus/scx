@@ -13,6 +13,7 @@
 //! - [`sew`] makes one of each pair of open edges within a gap, over `scx-stitch` (RP5): the
 //!   kept edge's accuracy is the certified gap, recorded; a pair past it is
 //!   [`SewCause::TooFar`].
+//! - [`repair`] runs [`Step`]s in order and composes their changes: the app's Repair Part (RP8).
 //! - Items are in order and an [`OnItemFailure`] says what a failing one does (01 §5.2).
 //! - [`rebuild_analytic`] (RP7) puts each NURBS face a certificate proves a plane, cylinder,
 //!   cone, sphere or torus on that surface, its pcurves written again; a refuted or
@@ -23,11 +24,13 @@
 mod error;
 mod heal;
 mod rebuild;
+mod repair;
 mod sew;
 mod sliver;
 
 pub use error::{HealCause, RebuildCause, RepairCause, RepairDefect, RepairError, SewCause};
 pub use heal::{Cluster, EmptyPieces, Item, OnItemFailure, heal, items};
 pub use rebuild::{FaceRebuild, Outcome, Rebuild, rebuild_analytic, rebuild_items};
+pub use repair::{Step, StepCause, repair};
 pub use sew::sew;
 pub use sliver::Sliver;
