@@ -911,3 +911,33 @@ fn random_sections() {
     assert!(tally.iter().all(|&n| n > 10), "{tally:?}");
     assert!(branches > 15, "{branches} hyperbola pieces");
 }
+
+/// Ported from the pin (81 §9): a radius-3 wall cut by the plane `x = 3 - 1e-6`, which
+/// crosses it at `+-acos(1 - 1e-6 / 3)` (0.0468 degrees). A wall swept from 0.04 degrees
+/// (to 0.06 or to 80) holds the crossing at `(d, +sqrt(9 - d^2))` and not the tangent line
+/// at 0, which lies outside it; its mirror holds the other crossing.
+#[test]
+fn a_narrow_wall_past_the_tangent_line_keeps_its_crossing() {
+    let d: f64 = 3.0 - 1e-6;
+    let y = (9.0 - d * d).sqrt();
+    let pl = big_plane(p(d, 0.0, 0.0), v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0));
+    for (from, to, sign) in [(0.04, 0.06, 1.0), (0.04, 80.0, 1.0), (-80.0, -0.04, -1.0)] {
+        let u = [f64::to_radians(from), f64::to_radians(to)];
+        let c = cylinder(world(), 3.0, Sense::Forward, u, [0.0, 12.0]);
+        let name = format!("wall {from} {to}");
+        let got = check(&name, &c, &pl, Expect::Truth);
+        assert_eq!(
+            kinds(&got),
+            vec![(Class::Line, Contact::Transversal)],
+            "{name}"
+        );
+        let Some(Intersection::Pieces { curves, .. }) = got.as_solved() else {
+            panic!("{name}");
+        };
+        let q = curves[0].curve.point(curves[0].span.min());
+        assert!(
+            (q.x - d).abs() <= 1e-9 && (q.y - sign * y).abs() <= 1e-9,
+            "{name}: {q:?}"
+        );
+    }
+}
