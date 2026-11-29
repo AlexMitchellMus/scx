@@ -331,8 +331,8 @@ impl Blend {
         let probe = Ivl::new(t - 0.5 * PROBE, t + 0.5 * PROBE);
         let radius: [f64; 4] =
             core::array::from_fn(|i| sweep(0.5 * PROBE * at4(dx, i).abs(), at4(x, i)));
-        let rate = station::contraction_over(self, probe, x, radius)
-            .map_or(f64::INFINITY, |q| q / PROBE);
+        let rate =
+            station::contraction_over(self, probe, x, radius).map_or(f64::INFINITY, |q| q / PROBE);
         Ok(RailKnot {
             station: *s,
             dx,
@@ -385,7 +385,10 @@ impl Blend {
         let radius: [f64; 4] = core::array::from_fn(|i| {
             let (p, q) = (a.station.proved()[i], b.station.proved()[i]);
             let m = at4(mid, i);
-            sweep((p.lo.min(q.lo) - m).abs().max((p.hi.max(q.hi) - m).abs()), m)
+            sweep(
+                (p.lo.min(q.lo) - m).abs().max((p.hi.max(q.hi) - m).abs()),
+                m,
+            )
         });
         let Some(ov) = station::over_box(self, ts, mid, radius) else {
             return Err(if self.crosses(xa, xb, mid) {
