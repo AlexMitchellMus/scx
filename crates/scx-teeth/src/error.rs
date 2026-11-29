@@ -113,6 +113,20 @@ pub enum Quantity {
     TipClearance,
     /// The least gap kept between a hub's tips and the start of its shaft's flanks.
     FormClearance,
+    /// A major diameter (the tips of a shaft's teeth, the bottoms of a hub's spaces).
+    MajorDiameter,
+    /// A minor diameter (the bottoms of a shaft's spaces, the tips of a hub's teeth).
+    MinorDiameter,
+    /// The width of a straight-sided tooth between its flanks.
+    ToothWidth,
+    /// The angle between the two flanks of a serration's tooth, in degrees.
+    FlankAngle,
+    /// How far down a flank a tip's chamfer starts.
+    ChamferSize,
+    /// The gap between a straight-sided shaft's major circle and its hub's spaces.
+    MajorClearance,
+    /// The gap between a straight-sided shaft's minor circle and its hub's teeth.
+    MinorClearance,
 }
 
 /// Why the numbers describe teeth that cannot exist.
@@ -143,7 +157,8 @@ pub enum TeethRefusal {
     TipRoundsOverlap,
     /// The tip circle is not above the point where the flank begins: no flank is left.
     NoFlankLeft,
-    /// The two flanks of a tooth meet below the tip circle.
+    /// The two flanks of a tooth meet below the tip circle (for a straight-sided tooth, or a
+    /// chamfer or round takes the whole of its tip).
     PointedBelowTip,
     /// An undercutting root fillet never crosses the flank: every box of the two curves'
     /// parameters was shown to hold no crossing.
@@ -168,6 +183,26 @@ pub enum TeethRefusal {
     /// A hub's root rounds reach its shaft's tip corners with the hub turned on the shaft as
     /// far as the side clearance lets it.
     HubRoundsReachTips,
+    /// A straight-sided tooth's minor diameter is not below its major diameter.
+    MinorNotBelowMajor,
+    /// A straight flank never meets the major or the minor circle.
+    FlankMissesCircles,
+    /// The chamfer at a tip reaches past the major circle.
+    ChamferTooLarge,
+    /// The round at a tip's (or a hub space's root's) corner does not fit between the flank
+    /// and the major circle.
+    OuterRoundTooLarge,
+    /// The flanks of neighbouring straight-sided teeth meet at or before the minor circle.
+    TeethMeetAtRoot,
+    /// A hub's teeth, kept the minor clearance off the shaft's minor circle, reach past the
+    /// shaft's major circle.
+    MinorClearanceTooLarge,
+    /// A hub's root rounds come closer to its shaft's tip corners than the smallest clearance.
+    HubRootRoundsTooClose,
+    /// A hub's tip rounds come closer to its shaft's root corners than the smallest clearance.
+    HubTipsTooClose,
+    /// The hub touches its shaft at no turn within a pitch.
+    TurnsFreely,
 }
 
 impl fmt::Display for Quantity {
@@ -190,6 +225,13 @@ impl fmt::Display for Quantity {
             Self::HubAddendum => "hub addendum",
             Self::TipClearance => "tip clearance",
             Self::FormClearance => "form clearance",
+            Self::MajorDiameter => "major diameter",
+            Self::MinorDiameter => "minor diameter",
+            Self::ToothWidth => "tooth width",
+            Self::FlankAngle => "flank angle",
+            Self::ChamferSize => "chamfer size",
+            Self::MajorClearance => "major clearance",
+            Self::MinorClearance => "minor clearance",
         })
     }
 }
@@ -226,6 +268,23 @@ impl fmt::Display for TeethRefusal {
             Self::HubRoundsReachTips => {
                 f.write_str("the hub's root rounds would reach the shaft's tip corners")
             }
+            Self::MinorNotBelowMajor => f.write_str("the minor diameter is not below the major"),
+            Self::FlankMissesCircles => {
+                f.write_str("the flank never meets the major or minor circle")
+            }
+            Self::ChamferTooLarge => f.write_str("the chamfer reaches past the major circle"),
+            Self::OuterRoundTooLarge => f.write_str("the round at the major circle does not fit"),
+            Self::TeethMeetAtRoot => f.write_str("neighbouring teeth meet at the root"),
+            Self::MinorClearanceTooLarge => {
+                f.write_str("the hub's teeth reach past the shaft's major circle")
+            }
+            Self::HubRootRoundsTooClose => {
+                f.write_str("the hub's root rounds come closer to the shaft than the clearance")
+            }
+            Self::HubTipsTooClose => {
+                f.write_str("the hub's tips come closer to the shaft than the clearance")
+            }
+            Self::TurnsFreely => f.write_str("the hub turns on its shaft without touching"),
         }
     }
 }
