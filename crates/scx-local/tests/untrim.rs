@@ -212,7 +212,8 @@ fn quarter_with_window() -> (Brep, FaceId, f64) {
 #[test]
 fn a_quarter_cylinder_is_whole_again() {
     let (b, f, window) = quarter_with_window();
-    assert!(rel(total_area(&b), 100.0 * PI - window) < 1e-10);
+    let (got, want) = (total_area(&b), 100.0 * PI - window);
+    assert!(rel(got, want) < 1e-10, "{got} vs {want}");
     let r = run(&b, f, Untrim::Holes(Holes::All)).unwrap();
     assert_eq!(class(&r.done.body), Class::Sheet);
     assert!(rel(total_area(&r.done.body), 100.0 * PI) < 1e-10);

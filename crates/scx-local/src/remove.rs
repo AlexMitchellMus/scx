@@ -28,7 +28,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, Draft, EdgeId, FaceId, RegionId, ShellId, ShellRecord, VertexId};
+use scx_brep::{
+    Brep, Draft, EdgeId, Face, FaceId, Region, RegionId, Shell, ShellId, ShellRecord, VertexId,
+};
 
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 
@@ -151,12 +153,6 @@ pub(crate) fn open_up(
 /// The faces left, in connected pieces (two faces that share a vertex are one piece), each
 /// piece's faces ascending and the pieces by their lowest face.
 fn pieces_of(body: &Brep, removed: &BTreeSet<FaceId>) -> Vec<Vec<FaceId>> {
-    let kept: Vec<FaceId> = body
-        .faces()
-        .map(|f| f.id())
-        .filter(|f| !removed.contains(f))
-        .collect();
-    let mut root: Vec<usize> = (0..kept.len()).collect();
     fn find(root: &mut [usize], mut i: usize) -> usize {
         while let Some(&p) = root.get(i) {
             if p == i {
@@ -170,6 +166,12 @@ fn pieces_of(body: &Brep, removed: &BTreeSet<FaceId>) -> Vec<Vec<FaceId>> {
         }
         i
     }
+    let kept: Vec<FaceId> = body
+        .faces()
+        .map(Face::id)
+        .filter(|f| !removed.contains(f))
+        .collect();
+    let mut root: Vec<usize> = (0..kept.len()).collect();
     let mut first: BTreeMap<VertexId, usize> = BTreeMap::new();
     for (i, &f) in kept.iter().enumerate() {
         let Some(face) = body.face(f) else { continue };
@@ -225,27 +227,26 @@ fn flatten(draft: &mut Draft, body: &Brep, pieces: &[Vec<FaceId>]) -> Result<(),
                     .get(s)
                     .is_some_and(|c| c.len() == 1 && c.contains(&i))
         });
-        let shell = match shared {
-            Some(s) => s,
-            None => {
-                let s = draft.add_shell(ShellRecord::new(RegionId::OUTSIDE))?;
-                for &f in piece {
-                    let face = draft
-                        .face_mut(f)
-                        .ok_or(scx_brep::Absent { entity: f.into() })?;
-                    face.sides = [s, s];
-                }
-                s
+        let shell = if let Some(s) = shared {
+            s
+        } else {
+            let s = draft.add_shell(ShellRecord::new(RegionId::OUTSIDE))?;
+            for &f in piece {
+                let face = draft
+                    .face_mut(f)
+                    .ok_or_else(|| scx_brep::Absent { entity: f.into() })?;
+                face.sides = [s, s];
             }
+            s
         };
         keep.insert(shell);
     }
-    for s in body.shells().map(|s| s.id()) {
+    for s in body.shells().map(Shell::id) {
         if !keep.contains(&s) {
             draft.remove_shell(s);
         }
     }
-    for r in body.regions().map(|r| r.id()) {
+    for r in body.regions().map(Region::id) {
         if r != RegionId::OUTSIDE {
             draft.remove_region(r);
         }

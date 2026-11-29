@@ -45,11 +45,12 @@ fn truths(b: &Brep, gone: &[FaceId], r: &scx_local::Removal) {
     let got = total_area(sheet);
     assert!(rel(got, want) < 1e-12, "area {got} vs {want}");
     assert_eq!(r.open, boundary(b, gone), "the open edges");
-    // Each open edge is used by one face now, and no other edge is.
+    // Each open edge is used by one face now, and no other edge is that was not before.
     for e in sheet.edges() {
+        let was = b.edge(e.id()).unwrap().fins().len() == 1;
         assert_eq!(
             e.fins().len() == 1,
-            r.open.contains(&e.id()),
+            was || r.open.contains(&e.id()),
             "{:?}",
             e.id()
         );

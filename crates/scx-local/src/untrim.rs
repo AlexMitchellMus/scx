@@ -8,7 +8,7 @@
 //!   are: the same edges (the same ids), vertices and pcurves. The pin rebuilds them because
 //!   it works on a mapped copy; here nothing is copied, so nothing is lost.
 //! - **The outer loop** ([`Untrim::Outer`]) is replaced by the boundary of the surface's
-//!   natural box, made by `scx_make::face`: iso-lines, exact on every kind (MK15, MK15b),
+//!   natural box, made by `scx_make::face`: iso-lines, exact on every kind (MK15, `MK15b`),
 //!   with their exact pcurves, grafted into the draft as new edges and vertices. The box is
 //!   a NURBS surface's own domain, and for an analytic surface the box of the old outer
 //!   loop in uv (the union of its trims' boxes, as the pin takes it).
@@ -29,7 +29,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, Draft, EdgeId, EdgeUse, FaceId, LoopRecord, VertexId};
+use scx_brep::{Brep, Draft, EdgeId, EdgeUse, Face, FaceId, LoopRecord, VertexId};
 use scx_make::{Bound, MakeError, face};
 use scx_num::extent2d::Extent2d;
 use scx_surface::Surface;
@@ -184,11 +184,7 @@ pub fn untrim(
 
     let mut draft = body.edit();
     if copied_out {
-        let others: BTreeSet<FaceId> = body
-            .faces()
-            .map(|f| f.id())
-            .filter(|&f| f != face)
-            .collect();
+        let others: BTreeSet<FaceId> = body.faces().map(Face::id).filter(|&f| f != face).collect();
         open_up(&mut draft, body, &others)?;
     }
     let mut loops: Vec<LoopRecord> = Vec::with_capacity(1 + stay.len());
@@ -215,7 +211,7 @@ pub fn untrim(
     }
     draft
         .edit_face(face, |r| r.loops = loops)
-        .ok_or(scx_brep::Absent {
+        .ok_or_else(|| scx_brep::Absent {
             entity: face.into(),
         })?;
     // What no face uses now goes, and the vertices only those edges ended at.
@@ -271,26 +267,24 @@ fn graft(draft: &mut Draft, (made, face): &(Brep, FaceId)) -> Result<LoopRecord,
     let mut edges: BTreeMap<EdgeId, EdgeId> = BTreeMap::new();
     let mut uses = Vec::with_capacity(outer.uses.len());
     for u in &outer.uses {
-        let new = match edges.get(&u.edge) {
-            Some(&e) => e,
-            None => {
-                let edge = made.edge(u.edge).ok_or_else(defect)?;
-                let mut geom = edge.geometry().clone();
-                for end in &mut geom.ends {
-                    *end = match vertices.get(end) {
-                        Some(&v) => v,
-                        None => {
-                            let record = made.vertex(*end).ok_or_else(defect)?.record().clone();
-                            let v = draft.add_vertex(record)?;
-                            vertices.insert(*end, v);
-                            v
-                        }
-                    };
-                }
-                let e = draft.add_edge(geom)?;
-                edges.insert(u.edge, e);
-                e
+        let new = if let Some(&e) = edges.get(&u.edge) {
+            e
+        } else {
+            let edge = made.edge(u.edge).ok_or_else(defect)?;
+            let mut geom = edge.geometry().clone();
+            for end in &mut geom.ends {
+                *end = if let Some(&v) = vertices.get(end) {
+                    v
+                } else {
+                    let record = made.vertex(*end).ok_or_else(defect)?.record().clone();
+                    let v = draft.add_vertex(record)?;
+                    vertices.insert(*end, v);
+                    v
+                };
             }
+            let e = draft.add_edge(geom)?;
+            edges.insert(u.edge, e);
+            e
         };
         let mut used = EdgeUse::new(new, u.sense, u.geom.clone());
         used.bound.clone_from(&u.bound);
