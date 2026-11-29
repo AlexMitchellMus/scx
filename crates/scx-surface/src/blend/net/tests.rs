@@ -1,8 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! The blend net's truths (row BL3): the bound is at least the sampled distance on every
 //! span; a cylinder round's net is within its bound of the cylinder (and a rim round's of
-//! its torus); an edit certifies only the spans it touches; a Gⁿ section is unproven by
-//! name.
+//! its torus); an edit certifies only the spans it touches; a Gⁿ section is certified by
+//! the feet's series (row `BL3b`), and unproven by name where it has none.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
@@ -209,6 +209,35 @@ fn the_bound_is_at_least_the_sampled_distance() {
     }
 }
 
+/// Truth row: a Gⁿ net's bound is at least the sampled distance on every span, on a
+/// straight spine, a turning one and a bore's rim.
+#[test]
+fn a_smooth_bound_is_at_least_the_sampled_distance() {
+    let cases = [
+        (
+            square(1.0, g(SmoothOrder::G2), x_line(1.0)),
+            run(0.0, 2.0),
+            1e-7,
+        ),
+        (
+            square(1.0, g(SmoothOrder::G3), bent(1.0)),
+            run(0.2, 0.5),
+            1e-4,
+        ),
+    ];
+    for (b, along, tol) in cases {
+        let n = net(&b, along, tol);
+        let mut memo = super::SectionMemo::new();
+        for (w, s) in n.knots.windows(2).zip(n.spans()) {
+            let SpanProof::Certified { bound } = s.proof() else {
+                panic!("unproven {s:?}");
+            };
+            let seen = super::sampled(&b, n.layout, &w[0], &w[1], &mut memo);
+            assert!(seen <= bound, "{seen} > {bound}");
+        }
+    }
+}
+
 /// A conic section's net is certified too.
 #[test]
 fn a_conic_net_is_certified() {
@@ -248,13 +277,13 @@ fn an_edit_recertifies_only_the_touched_spans() {
     );
 }
 
-/// A Gⁿ section has no series yet: every span unproven, by name, with a small sampled
-/// distance; a spent budget names the budget.
+/// A section with no series is unproven, by name, with a small sampled distance (a Gⁿ round
+/// of a fullness the series does not solve for); a spent budget names the budget.
 #[test]
 fn undecided_spans_are_named() {
     let section = Section::Smooth {
         order: SmoothOrder::G2,
-        fullness: Fullness::EqualArea,
+        fullness: Fullness::MiddleRadius(mm(2.0)),
     };
     let n = net(&square(1.0, section, x_line(1.0)), run(0.0, 1.0), 1e-4);
     assert_eq!(n.undecided(), Some(Undecided::NoSeries));
@@ -281,4 +310,62 @@ fn undecided_spans_are_named() {
         b.to_nurbs(run(1.0, 1.0), 1e-6, &mut Budget::unlimited(), &Stop::new()),
         Err(super::NetError::Refused)
     );
+}
+
+fn g(order: SmoothOrder) -> Section {
+    Section::Smooth {
+        order,
+        fullness: Fullness::EqualArea,
+    }
+}
+
+/// A Gⁿ round between two planes on a straight spine is certified, in one span (its control
+/// points do not move along the spine, so the Hermite interpolant is exact), and its bound is
+/// at least the sampled distance (truth row).
+#[test]
+fn a_smooth_round_on_a_straight_spine_is_certified() {
+    for order in [SmoothOrder::G2, SmoothOrder::G3, SmoothOrder::G4] {
+        let b = square(1.0, g(order), x_line(1.0));
+        let n = net(&b, run(0.0, 3.0), 1e-7);
+        assert_eq!(n.undecided(), None, "{order:?}");
+        let bound = n.bound().unwrap();
+        assert!(bound <= 1e-7, "{order:?}: {bound}");
+        assert_eq!(n.spans().len(), 1, "{order:?}");
+    }
+}
+
+/// A Gⁿ round on a turning spine (the planes meet at a right angle along an edge the spine
+/// leaves) is certified, with the bound over the sampled distance on every span.
+#[test]
+fn a_smooth_round_on_a_turning_spine_is_certified() {
+    let b = square(1.0, g(SmoothOrder::G2), bent(1.0));
+    // the planes' edge is a line, but this spine turns away from it: the stations' planes
+    // turn, and the section changes along the run
+    let n = net(&b, run(0.2, 0.7), 1e-4);
+    assert_eq!(n.undecided(), None);
+    let bound = n.bound().unwrap();
+    assert!(bound <= 1e-4, "{bound}");
+    for s in n.spans() {
+        let SpanProof::Certified { bound } = s.proof() else {
+            panic!("{s:?}");
+        };
+        assert!(bound.is_finite() && bound >= 0.0);
+    }
+}
+
+/// A Gⁿ round between a plane and a cylinder (the bore's rim, a turning spine on a curved
+/// support) is certified over the whole turn's span it is run on.
+#[test]
+fn a_smooth_rim_is_certified() {
+    let mut b = rim();
+    b = Blend::new(
+        b.supports().clone(),
+        b.spine().clone(),
+        b.size(),
+        g(SmoothOrder::G2),
+    )
+    .unwrap();
+    let n = net(&b, run(0.3, 0.8), 1e-3);
+    assert_eq!(n.undecided(), None);
+    assert!(n.bound().unwrap() <= 1e-3);
 }

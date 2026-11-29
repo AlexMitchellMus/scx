@@ -30,6 +30,7 @@ use scx_mass::{Mass, MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_planar::{Region, Segment};
@@ -772,4 +773,83 @@ fn refuses_a_closed_path_that_turns_the_profile() {
         matches!(e, MakeError::Refused(Refusal::ClosedTurned { .. })),
         "{e:?}"
     );
+}
+
+/// A quarter turn about +y round `centre` from `start`, which turns a heading of +z to +x
+/// (and +x to -z, -z to -x, -x to +z).
+fn corner(centre: Point3, start: Point3) -> Piece {
+    Piece::Arc {
+        centre,
+        axis: unit(0.0, 1.0, 0.0),
+        start,
+        angle: FRAC_PI_2,
+    }
+}
+
+/// The area of the square of side `s` with its corners rounded to radius `r`.
+fn rounded_square_area(s: f64, r: f64) -> f64 {
+    s * s - (4.0 - PI) * r * r
+}
+
+/// Its perimeter.
+fn rounded_square_perimeter(s: f64, r: f64) -> f64 {
+    4.0 * (s - 2.0 * r) + TAU * r
+}
+
+/// A 3 x 2 bar round the closed 40 x 40 square path with corners of radius 3, reaching 2
+/// inside the path and 1 outside: clear of the corners' centres, so one closed sweep. The
+/// frame between the rounded squares of side 42 (corner radius 4) and 36 (radius 1), 2
+/// thick, in closed form.
+#[test]
+fn a_bar_round_a_rounded_square_clear_of_its_bends_is_the_frame_between_them() {
+    let pieces = [
+        line(Point3::ORIGIN, p3(0.0, 0.0, 34.0)),
+        corner(p3(3.0, 0.0, 34.0), p3(0.0, 0.0, 34.0)),
+        line(p3(3.0, 0.0, 37.0), p3(37.0, 0.0, 37.0)),
+        corner(p3(37.0, 0.0, 34.0), p3(37.0, 0.0, 37.0)),
+        line(p3(40.0, 0.0, 34.0), p3(40.0, 0.0, 0.0)),
+        corner(p3(37.0, 0.0, 0.0), p3(40.0, 0.0, 0.0)),
+        line(p3(37.0, 0.0, -3.0), p3(3.0, 0.0, -3.0)),
+        corner(p3(3.0, 0.0, 0.0), p3(3.0, 0.0, -3.0)),
+    ];
+    // Inside the path is +x at the start.
+    let bar = polygon(&[[-1.0, -1.0], [2.0, -1.0], [2.0, 1.0], [-1.0, 1.0]]);
+    let (b, f) = make(&[bar], &pieces);
+    assert!(f.start.is_none() && f.end.is_none());
+    assert_closed(&b, 0, 2);
+    let (outer, inner) = (
+        rounded_square_area(42.0, 4.0),
+        rounded_square_area(36.0, 1.0),
+    );
+    let volume = 2.0 * (outer - inner);
+    let area = 2.0 * (outer - inner)
+        + 2.0 * (rounded_square_perimeter(42.0, 4.0) + rounded_square_perimeter(36.0, 1.0));
+    assert_mass(&b, [volume, area], "rounded frame");
+}
+
+/// A circle of radius `s / 10` round a mitred L of two arms of `s`, at s = 1e4, 1e5 and
+/// 1e6 with the document's resolution scaled with it: four faces (two walls, two caps), a
+/// closed solid, and the straight tube's volume and area, `π r² 2s` and
+/// `2π r 2s + 2π r²` (the mitre plane bisects the corner).
+#[test]
+fn a_mitred_elbow_builds_at_any_size() {
+    for s in [1e4, 1e5, 1e6] {
+        let r = 0.1 * s;
+        let d = Document::with_resolution(Resolution::new(Length::from_mm(1e-8 * s)).unwrap());
+        let profile = Region::new(
+            vec![Segment::circle(Point2::new(0.0, 0.0), r, Sense::Forward)],
+            vec![],
+            d.resolution(),
+        )
+        .unwrap();
+        let pieces = polyline(&[Point3::ORIGIN, p3(0.0, 0.0, s), p3(s, 0.0, s)]);
+        let path = Path::new(&pieces, d.resolution()).unwrap();
+        let m = sweep(&profile, &plain(), &path, &PLAIN, &d).unwrap_or_else(|e| panic!("{s}: {e}"));
+        assert_eq!(m.body.faces().len(), 4, "{s}");
+        let bad = violations(&m.body.edit(), Tolerance::default());
+        assert!(bad.is_empty(), "{s}: {bad:?}");
+        assert_eq!(m.body.shells().len(), 2, "{s}");
+        let want = [PI * r * r * 2.0 * s, TAU * r * 2.0 * s + TAU * r * r];
+        assert_mass(&m.body, want, &format!("elbow at {s}"));
+    }
 }

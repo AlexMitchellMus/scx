@@ -8235,6 +8235,81 @@ No tests were removed.
     It now stops at Subtract with `Unsupported(Mass(SignUndecided))`, which is the mass
     stage, not the pcurves (open).
 
+### 13.85b BO23b as built (11-29): stage 2's seam sliver on NURBS cylinders
+
+The cheapest of 13.85's blockers: the cylinder cases (`bicylinder` and `tpipe` with the pipe
+written as NURBS) stopped at stage 2 as `nurbs`, the curve-NURBS search (`nurbs_hits`)
+answering `Undecided` for the branch cylinder's seam line against the NURBS pipe.
+
+- **Why the search could not decide.** The pipe's twin is `to_nurbs` over the face's uv box,
+  whose `u` end is the turn `4 pi` (radius 2, arc-length `u`) rounded out by 2e-14. Since
+  `to_nurbs` accepts a turn plus that rounding, `Arcs::bezier` opened a fifth span from the
+  break at `4 pi` to the box's end: a patch 2e-14 wide (11 ulps) at the seam. The seam line
+  crosses the pipe at `(2, 0, 1.5)`, exactly on the seam, so the root lies on that sliver's
+  edge. The patch next to it proves the crossing; on the sliver, Krawczyk's box grown by an
+  eighth is 2.5e-15 wide in `u`, about one ulp, so it cannot contract, the box reaches the
+  floor and the whole call ends `Undecided`. Nothing was wrong with the line or with the
+  mapping (`of_edge_face` reads `Undecided` as `nurbs` correctly; it is an unclean answer,
+  not an empty one).
+- **Fix: no sliver span from rounding.** `Arcs::bezier` now lets the arc before a break run
+  on to an end that is past the break by no more than the slack `to_nurbs` allows past a turn
+  (`4 eps (max(|lo|, |hi|) + length)`), at either end. The arc's `tau` is affine in `t`, so
+  the arc's own formula past its break is as exact as it is before it; the weights `1 + x y`
+  stay positive. A box within the slack of the turn now gives the four spans the exact turn
+  gives. The ray is unchanged.
+- **Decided: fix the image, not the ray.** For: the sliver is a defect of the image (a patch
+  of no geometric size, which every consumer of the twin pays for: the ray, the patch
+  enclosure, the hulls); the arcs are the one place that makes it; the change is local and
+  exact. Against: a NURBS surface from a file can still carry a sliver knot span, and the ray
+  would still be `Undecided` on a root at its edge. That case is left open (below): the ray
+  could skip a box whose roots another patch has already proved, but that needs the proved
+  boxes shared across patches, a larger change.
+- **Work added.** None measurable: two comparisons per `bezier` call. A twin over a rounded
+  box now has the exact turn's four spans, not five, so the ray's work on it is the exact
+  box's. Throwaway count (`Budget::used`, radius-2 cylinder twin, `u` 2e-14 past the
+  turn): the seam line 419 units then `Undecided` before, 363 and two crossings after (the
+  exact box: 363 both times); a line off the seam 39 units in all four runs; 14 `u` knots
+  before, 12 after. `slice_work.txt` is byte-identical with
+  `SCX_BLESS_WORK=1` over `t_slice` and `t_ssi`.
+- **Where each case stops**, before BO23b, after it on c6555ed7, and after the merge of
+  main (which brought BO24's fit of a pcurve with no closed form, §13.86):
+
+  | case | before | BO23b | merged with BO24 |
+  | --- | --- | --- | --- |
+  | spheres NURBS/analytic; cap | stage 5 `no_exact_pcurve` | same | stage 5 `imprint_loops` |
+  | spheres analytic/NURBS; turned | stage 5 `no_exact_pcurve` | same | stage 5 `imprint_trace` |
+  | spheres NURBS/NURBS; analytic sphere against NURBS block | stage 4 `ssi_pair` | same | same |
+  | bicylinder NURBS pipe; tpipe NURBS pipe | stage 2 `nurbs` (`Undecided` at the seam) | stage 5 `no_exact_pcurve` | stage 5 `imprint_loops` |
+  | bicylinder both NURBS | stage 2 `nurbs` | stage 4 `ssi_pair` `Unresolved` 8e-6 at `(2, 0, 1.5)`: both seams | same |
+
+  With BO24 the pcurves on the NURBS faces are fitted, and the loops then fail as defects,
+  as §13.85's own fitter attempt did (`LoopOpen` with the seam on the circle, `Trace` with
+  it turned away). The test run (both tests' binary) takes 26 s after the merge, against
+  0.5 s before it: the fits.
+- **Tests.** `scx-curve` `arcs::a_turn_rounded_past_its_breaks_opens_no_sliver_span` (four
+  spans, no sliver, end points on the circle, for the exact turn, `hi` 2e-14 past it, and
+  both ends past). `scx-surface` `nurbs_hits::a_line_through_the_seam_of_a_box_rounded_past_the_turn_crosses_it`
+  (two crossings at the radius; `Undecided` before the fix). Removed on purpose: none.
+- **Stage 5 on the sphere twins: not built, the route found.** The sections a NURBS face
+  meets come from `general::intersect` as `Curve::Nurbs` branches, each with a certified
+  pcurve on both surfaces (`Branch::pcurves`, bounded by `Certificate::on_surface`).
+  `faceface`'s `traced` keeps only the 3D curve, and stage 5 recomputes each pcurve: the
+  exact writer's `pcurve_of` has no closed form for any curve on a NURBS surface
+  (`closed_form` and `on_chart` both answer none there), so it was `NeedsFit`, and since
+  BO24 the fitter fits it. Two exact routes: (A) keep the branch's pcurve on each face and
+  let the draft take a given pcurve for an (edge, surface) use, judged by the certificate as
+  the edge's accuracy is; (B) give a NURBS twin the chart of the analytic kind it is the
+  image of, in the same uv (proved by rebuilding the image and comparing nets), so
+  `on_chart` answers. (A) is general (every NURBS face, not only twins), reuses proved data
+  and drops the fits' cost; (B) only serves twins and adds a recognition per chart call.
+  Recommended: (A), as its own task (`scx-brep` pcurve writer API, `faceface` and the
+  imprint carry the pcurves). Either way the loop defects come next: a closed NURBS face
+  whose `u` is bounded needs its seam treated as the analytic face's is (the writer's
+  periods come from `domain().u.period()`, none for a NURBS twin), or the twin a periodic
+  domain.
+- **Open.** The NURBS/NURBS cases' seam `ssi_pair`; a file's sliver knot span in the ray;
+  stage 5 (A); stage 6 still not reached.
+
 ### 13.87 BO24b as built (11-29): the cost of the fitted pcurves
 
 **What.** BO24's sphere-pole Boolean at a=0.7 took 2.98G instructions and 24,463 work.

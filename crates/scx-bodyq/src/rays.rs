@@ -15,7 +15,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Contact, CurveSurfaceHit, Cylinder, Surface, SurfaceError, intersect_curve};
 
 use crate::error::{BodyqDefect, BodyqError};
-use crate::geom::{ABOVE, coincidence, recorded, segment_distance, slab};
+use crate::geom::{ABOVE, coincidence, loose, may_reach, recorded, segment_distance, slab};
 
 /// The ray directions, tried in this order (72 §12.4 row 2).
 ///
@@ -219,6 +219,13 @@ pub(crate) fn cast(
         }
         if let EdgeShape::Curve { curve, interval } = edge.shape() {
             let ce = coincidence(body, recorded(edge.accuracy()));
+            // A traced edge's spans' control boxes, grown by coincidence, that the ray
+            // misses before the horizon rule the edge out without the intersection.
+            if !may_reach(curve, interval, ce, budget, |b| {
+                slab(&loose(b, p, horizon), p, d, horizon).is_some()
+            })? {
+                continue;
+            }
             if tube.meets(curve, interval, ce, body, budget, stop)? {
                 return Ok(Cast::Unclean);
             }

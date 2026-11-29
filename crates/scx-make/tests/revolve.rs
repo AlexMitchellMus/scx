@@ -659,3 +659,31 @@ fn walls_follow_the_segments_as_given() {
     };
     assert_eq!(c.radius(), Length::from_mm(2.0));
 }
+
+/// A rectangle against the axis drawn with two extra vertices on its axis side (six
+/// vertices, three segments on the axis): each axis segment sweeps nothing, so there is no
+/// zero-area wall, and the solid is the cylinder of Pappus's volume and area.
+#[test]
+fn a_profile_with_vertices_along_the_axis_sweeps_no_zero_area_wall() {
+    let (r, h) = (3.0, 7.0);
+    let p = polygon(&[
+        [0.0, 0.0],
+        [r, 0.0],
+        [r, h],
+        [0.0, h],
+        [0.0, 2.0 * h / 3.0],
+        [0.0, h / 3.0],
+    ]);
+    for frame in [plain(), tilted()] {
+        for t in [Turn::Full, quarter(0.0)] {
+            let (body, faces) = make(core::slice::from_ref(&p), &frame, t);
+            let want = pappus(r * h, r / 2.0, 1.0, r * r / 2.0 * 2.0 + h * r, t);
+            assert_mass(&body, &frame, want, &format!("cylinder {t:?}"));
+            assert_eq!(
+                wall_kinds(&body, &faces.walls[0]),
+                ["plane", "cylinder", "plane", "axis", "axis", "axis"]
+            );
+            assert_closed_solid(&body, 0);
+        }
+    }
+}

@@ -142,8 +142,8 @@ fn cases(doc: Document) -> Vec<Case> {
     let unit = 4.0 / 3.0 * PI;
     let (s0, s1) = (ball([0.0; 3], 1.0, doc), ball([1.0, 0.0, 0.0], 1.0, doc));
     for (tag, a, b, now) in [
-        ("nurbs/analytic", all(&s0), s1.clone(), "no_exact_pcurve"),
-        ("analytic/nurbs", s0.clone(), all(&s1), "no_exact_pcurve"),
+        ("nurbs/analytic", all(&s0), s1.clone(), "imprint_loops"),
+        ("analytic/nurbs", s0.clone(), all(&s1), "imprint_trace"),
         ("nurbs/nurbs", all(&s0), all(&s1), "ssi_pair"),
     ] {
         for (which, want) in [
@@ -171,7 +171,7 @@ fn cases(doc: Document) -> Vec<Case> {
         b: s1.clone(),
         which: BooleanOp::Intersect,
         want: lens,
-        now: "no_exact_pcurve",
+        now: "imprint_trace",
     });
     // A unit NURBS sphere cut by a block's face x = 1/2: a cap of height 1/2.
     let cap = PI * 0.25 * (3.0 - 0.5) / 3.0;
@@ -181,7 +181,7 @@ fn cases(doc: Document) -> Vec<Case> {
         b: cuboid([0.5, -2.0, -2.0], [3.0, 2.0, 2.0], doc),
         which: BooleanOp::Intersect,
         want: cap,
-        now: "no_exact_pcurve",
+        now: "imprint_loops",
     });
     out.push(Case {
         name: "sphere cap, nurbs block",
@@ -192,9 +192,7 @@ fn cases(doc: Document) -> Vec<Case> {
         now: "ssi_pair",
     });
     // Perpendicular cylinders of radii 1.5 and 2 (the tpipe radii), long enough that the
-    // ends are clear: their common volume is the bicylinder's. These stop before stage 4:
-    // the analytic cylinder's edges against the NURBS pipe (stage 2) end in the curve-NURBS
-    // search's `Undecided`, which reads as `nurbs`.
+    // ends are clear: their common volume is the bicylinder's.
     let bi = bicylinder_volume(1.5, 2.0).unwrap();
     let pipe = cyl([0.0, 0.0, -6.0], Z, X, 2.0, 12.0, doc);
     let branch = cyl([-6.0, 0.0, 0.0], X, [0.0, 0.0, 1.0], 1.5, 12.0, doc);
@@ -204,7 +202,7 @@ fn cases(doc: Document) -> Vec<Case> {
         b: branch.clone(),
         which: BooleanOp::Intersect,
         want: bi,
-        now: "nurbs",
+        now: "imprint_loops",
     });
     out.push(Case {
         name: "bicylinder nurbs both",
@@ -212,7 +210,7 @@ fn cases(doc: Document) -> Vec<Case> {
         b: curved(&branch),
         which: BooleanOp::Intersect,
         want: bi,
-        now: "nurbs",
+        now: "ssi_pair",
     });
     // tpipe: pipe radius 2 length 20, branch radius 1.5 length 10 from the axis.
     let tp = t_union_volume(2.0, 20.0, 1.5, 10.0).unwrap();
@@ -224,17 +222,18 @@ fn cases(doc: Document) -> Vec<Case> {
         b: branch,
         which: BooleanOp::Union,
         want: tp,
-        now: "nurbs",
+        now: "imprint_loops",
     });
     out
 }
 
-/// Each case stops where BO23 leaves it, with a typed refusal: a NURBS face against an
-/// analytic one is intersected now (stage 4 on the general intersector) and stops at the
-/// pcurves of the section on the NURBS face (stage 5 writes exact pcurves only); two NURBS
-/// faces stop in the general intersector at a seam or a knot. The cylinder cases stop
-/// earlier, at stage 2's edge against the NURBS pipe. Before BO23 every case was
-/// refused at stage 4 as `nurbs`.
+/// Each case stops where BO23 and BO24 leave it: a NURBS face against an analytic one is
+/// intersected (stage 4 on the general intersector) and its section's pcurve on the NURBS
+/// face is fitted (stage 5, BO24's fit), but the loops on the closed NURBS face then fail as
+/// a defect (`imprint_loops`, `imprint_trace`; 75 §13.85 met the same with the fitter: an
+/// arc ending on the seam of a twin whose `u` is bounded, not periodic); two NURBS faces
+/// stop in the general intersector at a seam (`ssi_pair`). Before BO23 every case was refused at stage 4 as
+/// `nurbs`; before the arc fix (75 §13.85b) the NURBS cylinders stopped at stage 2.
 #[test]
 fn nurbs_faces_reach_their_stage() {
     let doc = Document::default();
