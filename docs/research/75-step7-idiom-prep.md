@@ -4719,13 +4719,11 @@ of n faces round a centre). Code in `scx-make/src/patch/` (`mod.rs`, `coons.rs`,
   (unit test on a rational cylinder); every border row or column is the side. A blended
   weight not positive is `Unsupported(Weights)`; all weights 1 gives a polynomial surface.
   - For: exact (no fitting, no sampling), the rational Coons patch of rational sides, one
-    pass over the net; the pin's `gordon.rs:866` boundary sum does the same in three
-    surfaces added after compatibility, which costs three nets and two more compatibility
-    passes.
+    pass over the net; the pin's Gordon (`gordon.rs`, the Boolean sum of control nets)
+    refuses rational curves, so arcs would not be exact there.
   - Against: homogeneous blending is not the Coons patch of the projected curves where the
     weights differ between opposite sides (the interior is a different, still smooth,
-    surface). The sides, which are what is given, are exact either way; truth over pin, and
-    the pin blends homogeneously too.
+    surface). The sides, which are what is given, are exact either way.
 - **Standard form (Moebius).** A rational side whose end weights are not 1 is
   reparametrised by `s -> rho s / (1 + (rho - 1) s)`, `rho = (w0/wn)^(1/p)`: knots mapped,
   control points scaled by the blossom `prod_j (1 + (rho - 1) s_(i+j))` and by `1/w0`. Same
