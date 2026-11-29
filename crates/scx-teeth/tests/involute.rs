@@ -13,7 +13,7 @@
 // ternary refinement. Added: the closed-form radii and thickness over every case, the flank
 // normal tangent to the base circle, the undercut limit of a sharp rack, the enclosures over
 // intervals and the hub flank's involute form (TE1's test of the series' narrowing near the
-// base circle went with the series in TE3, 79 §22).
+// base circle went with the series in TE3, 79 §24).
 // Outline, hub-from-shaft and fillet-proof tests are TE2's and TE3's.
 //! Truths of the involute tooth, judged by closed forms.
 #![allow(clippy::panic)] // a test helper names the case it fails on

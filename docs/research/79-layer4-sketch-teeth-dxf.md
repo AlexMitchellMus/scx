@@ -1547,3 +1547,86 @@ The non-ignored corpus tests take 0.07 s and 0.17 s (debug).
 1. A real-file tier (Q11): a named permissively licensed set, with licence and provenance recorded per file, would add the oddities the generators lack.
 2. DX3's and DX4's writer (`read(write(p))` identity) will want the same `Shape`s; `entity_groups` is the shape-to-groups writer to share.
 3. Fit-point splines are checked only to pass through their points (the truth for the curve between them is the interpolation's, not the file's).
+
+## 24. TE3 as built (11-29)
+
+`scx-teeth` now makes the outline of a toothed part: one tooth of exact pieces, repeated by exact rotation, for a shaft and for the broached hub that fits it. It depends on `scx-planar` for `Segment` (layers.txt already orders it below). New module `outline.rs`, derived from the pin's `outline.rs` at 03e16c9e; `hub_for` and `HubFit` are in `hub.rs` (from the pin's `involute.rs`). Headers record the changes.
+
+Public API.
+- `Outline`: private fields; `teeth()`, `tooth() -> &[Piece]`, `gap() -> f64`, `turn(k) -> [cos, sin]`. Built only by the crate. (79 §3.7 had pub fields; private ones keep the gap a proof of the pieces it covers.)
+- `Piece` (`#[non_exhaustive]`): `Segment(scx_planar::Segment)`, `Flank(Flank, Side)`, `Fillet(Fillet, Side)`, `HubFlank(HubFlank, Side)`; `start()`, `end()`. `Side { Lower, Upper }`: lower is the curve mirrored in the x axis and run as its parameter rises, upper the curve as given and run as its parameter falls. Both run counter-clockwise.
+- `RackCut::outline()`, `HubForm::outline()`, and `external(rack, budget, stop)`, `hub(rack, fit, budget, stop)`.
+- `HubFit { side_clearance, hub_addendum, tip_clearance, hub_fillet_radius, form_clearance }` (the pin's `Fit`) and `hub_for(&RackCut, &HubFit) -> Result<HubSpaces, TeethError>`.
+- `RackCut::pressure_angle()` and `RackCut::form_radius()` (the radius of the join).
+- `TeethRefusal` gains `HubReachesFillet` and `HubRoundsReachTips`. `Quantity` gains `SideClearance`, `HubAddendum`, `TipClearance` and `FormClearance`.
+- Removed: `pub mod series` (`inv_over`, `roll_angle_over`, `SERIES_REACH`). `inv` and `roll_angle` stay at the root, from a private module.
+
+The tooth.
+- The window runs from `-pi/z` to `pi/z`: the middle of one space to the middle of the next (for a hub, the middle of one of its teeth to the next). Its ends come from `sincosd(180/z)`, so they are mirrors bit for bit.
+- External: half root arc, lower fillet, lower flank, tip arc, upper flank, upper fillet, half root arc. The root arcs are left out only where the rack's tip rounds meet (`uc == pitch/2`).
+- Hub: half minor arc, lower hub flank, lower round, root arc, upper round, upper hub flank, half minor arc. With sharp corners there are no rounds; where the rounds meet there is no root arc.
+- All arcs are `Segment::arc(.., Sense::Forward)`, with ends computed once in `f64`.
+
+Decisions, with the case for and against.
+1. **The rotation is exact.** `turn(k)` reduces `j = k mod z`, mirrors to `z - j` when `2j > z`, and takes `sincosd(360 j / z)` (360 j < 2^41 is exact; one rounding in the quotient). So the turn depends only on `k mod z`, the turns to `k` and `z - k` are mirrors bit for bit, and quarter and half turns are exact. For: the `2pi/z` symmetry is a property of the definition, not of a sampled chain. Against: each turn is one correctly rounded `sincosd`, not a product of one-tooth turns. Its error does not grow with `k`, which is the point.
+2. **Closure is a proved bound, reported.** `gap()` bounds the distance between the true ends of each pair of neighbouring pieces, and between the last end and the next tooth's first start turned by the enclosure of `2pi/z`. The curve ends are enclosed over `Ivl` through the pieces' own evaluators. No allowance refuses; `Overflow` only if a point or the gap is not finite. Measured: at most `1e-13` of the outer radius on every test case and on the 1,500+ accepted plausible shafts (asserted at `1e-13` on the named cases, `1e-12` on the random ones). For: it replaces the pin's `1e-9 (1 + size)` join check with the arithmetic's own uncertainty. Against: a caller who wants a threshold applies it.
+3. **No fixed loops remain in TE3.** The row's `0..200` was the join (gone in TE2). `ARC_ROUNDS` (64 chords per arc) and the `0..80` crossing tree belong to the points view, which is TE6's. The outline's own work is constant per tooth, so there is nothing to put on the Budget: `external` and `hub` take one only for the cut.
+4. **`hub_for` keeps the pin's rules without its slack or caps.**
+   - `minor = r - hub_addendum m`, `space_width = s + side`, `major = ra + tip`.
+   - `HubReachesFillet` when `minor < form_radius + form` (exact compare).
+   - Then `form()`.
+   - Where the rounds reach past the hub's form radius and the shaft's tips are beyond it: `HubRoundsReachTips` when `tip_half + side/(2r) > centre_angle + acos((ra^2 + c^2 - rho^2)/(2 ra c))`. That is, the turned tip corner lies inside the round's circle.
+   - Dropped: the pin's `1 + 1e-12` on the reach, the 5-module cap on the hub addendum, and the length caps.
+   - For: each refusal is a stated geometric cause, and the tests find each boundary exactly. Against: at the boundary the decision is within a few ulps.
+5. **The clearance truth, as stated and tested.** On every radius where both flanks exist, the hub's flank is the shaft's turned by exactly `side/(2r)`. They are the same involute, so the gap along the common normal is `rb side/(2r)` everywhere on the flanks: the pin's "play" `side cos a / 2`. The hub's tips keep the form clearance: `minor - form_radius >= form`, with equality to a few ulps at the largest hub addendum accepted. Reading "hub minus shaft clearance equals the stated form clearance on the flanks" this way is mine; say if a different statement was meant.
+6. **The series are removed (TE2's open question).** See the measurement.
+7. **`NotProved` stays on `ErrorKind::Unsupported`**, as asked.
+
+Measured. The series against the closed form `u - atan2(u, 1)` for `HubFlank`. Throwaway harness, release build, not committed. `scx_nurbs::fit::fit_within` at degree 3 on the spline-shaft hub (module 1.5, 20 teeth, 30°), varying the minor radius:
+
+| minor | aim | spans | evals series / closed | ms series / closed |
+|---|---|---|---|---|
+| `rb` (from the base circle) | 1e-6 | 16 | 6,004 / 6,226 | 13.7 / 10.6 |
+| `rb` | 1e-9 | 126 | 556,398 / 563,775 | 1,308 / 1,020 |
+| `1.001 rb` | 1e-9 | 64 | 132,520 / 136,855 | 284 / 250 |
+| `1.01 rb` | 1e-9 | 64 | 140,263 / 143,203 | 287 / 257 |
+| `1.03 rb` | 1e-6 / 1e-9 | as above | identical | identical |
+| typical (`r - 0.75`) | 1e-6 / 1e-9 | 8 / 32 | identical | identical |
+
+- The series save 1 to 4% of evaluations and cost 10 to 30% more time where they act. The span counts are the same.
+- They act only below `u = 1/4`, a minor radius under about `1.03 rb`. Typical hubs never take them.
+- A single point's enclosure (the outline's gap proof) never takes them.
+- The enclosure over a short range is far narrower with them (over the first `1e-3` of a domain from the base circle, 3.4e-6 against 1.9e-2), but the fit's certificate does not need that.
+- So they go, with their five tests (below) and about 160 lines. TE1 decision 4's 26,000-times narrowing is true and unused.
+
+Work added per outline: constant per tooth. External: 2 `f64` piece evaluations to place the arcs, 8 for the finite check, 8 `Ivl` evaluations for the gap, and 1 `Ivl` `sin_cos` for the seam. Hub: 2, 4 and 4, and 2 `f64` `sin_cos` for the round centres. The pin's outline sampled every piece to points (up to 64 chords per arc and the curves to a tolerance) and built the crossing tree. That is TE6's view now.
+
+Tests: 38 in all (32 before). `tests/outline.rs` adds 10. `tests/series.rs` adds 1: `roll_angle` within half an ulp of `atan u` on `(0, 1/4]` against the double-double reference.
+- Truths:
+  - The turn is exact: periodic, mirrored bit for bit, exact quarter and half turns, and inside the `Ivl` enclosure of the true `2pi k/z` (z from 6 to 4,096, and `u32::MAX` teeth where accepted).
+  - Every outline is a closed chain from root to tip (9 shafts). The kinds are in order, every joint and the seam are within `gap() <= 1e-13 ra`, the window's ends are mirrors, the radii are `rf..ra`, and the area is counter-clockwise. The polar angle may turn back on an undercut fillet, so the pin's angle order is checked by area instead.
+  - A hub outline is a closed chain with rounds that touch, for rounds 0.3, 0 and 0.05. Each round meets the flank at right angles to the radius (tangent) and touches the major circle, `|c| + rho = major`.
+  - The hub's flank stands off the shaft's by `side/(2r)` at every radius (8 shafts × 4 clearances, `1e-12`).
+  - The form clearance is met exactly at its limit (bisection on the hub addendum, 8 shafts × 3 clearances).
+  - The rounds are refused exactly where they reach the turned tip corner. This is the pin's three (side, tip) cases. At the bisected limit the corner is `rho` from the round's centre to `1e-9`, and `1e-6` past it is `HubRoundsReachTips`.
+- Ported by cause:
+  - `a_hub_follows_its_shaft`, with the refusals now named.
+  - The crossing test: `involute_outlines_are_accepted_only_when_they_do_not_cross_themselves`. It uses the pin's grid and the `x12` shaft (refused), and 1,000 random shafts rather than 3,000, each traced against a dense-sample oracle within the tooth and against the next tooth.
+  - `plausible_numbers_give_sound_outlines_or_a_refusal`, with more than 1,500 accepted.
+  - A hostile sweep through `external`, `hub`, `hub_for` and the outlines, including 0, 1 and `u32::MAX` teeth on a finite Budget.
+- Removed on purpose, with the series:
+  - `the_series_hold_the_closed_form_and_are_narrower_near_zero` proved the series held the closed form and were narrower near zero.
+  - `the_series_hold_across_zero_and_away_from_it_the_closed_form_is_kept` proved the switch to the series was sound across zero, and that away from zero the closed form was kept.
+  - `jets_through_the_series_hold_the_derivatives` proved the tail bound held the jet's derivatives.
+  - `f64_generic_forms_match_the_functions` proved the generic forms equal `inv` and `roll_angle` over `f64`. `HubFlank` now writes `u - atan2(u, 1)`, which is `roll_angle` bit for bit since both `atan`s are correctly rounded.
+  - `near_the_base_circle_the_hub_flank_enclosure_is_narrower` proved the flank's enclosure narrower with the series.
+- Pin tests not ported, by owner:
+  - Points, chords, `radii`, tolerances, the crossing tree (`Ring`), `outline_crossings` and spline views: TE6.
+  - Pairs, `through_a_cycle`, mesh gaps and the round-reach pair checks: TE5.
+  - The planner's word lists in `hostile.rs`: not truths.
+
+Open questions:
+1. No proof that an accepted outline does not cross itself. Fillets are proved apart (TE2), and the oracle finds no crossing on 1,000+ shafts. A certified piece-to-piece check would be TE5's curve distance.
+2. The full round (`uc == pitch/2` exactly) is reachable only by exact arithmetic, so the no-root-arc branch is untested. When `uc` is a few ulps below it, the root arc is a few ulps long. A consumer must read a `Forward` arc whose ends are within rounding as short, not as a full circle.
+3. Decision 5's reading of the clearance truth.
+4. `NotProved` stays on `Unsupported` (TE2's question, still open).
