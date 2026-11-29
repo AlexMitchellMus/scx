@@ -758,6 +758,7 @@ dependencies = [
  "scx-num",
  "scx-nurbs",
  "scx-planar",
+ "scx-testkit",
 ]
 
 [[package]]
