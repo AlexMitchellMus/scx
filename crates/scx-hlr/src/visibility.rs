@@ -40,6 +40,7 @@ use scx_planar::{CrossError, crossings};
 use scx_surface::{CurveSurfaceHit, Plane, Surface, SurfaceError, intersect_curve};
 
 use crate::error::HlrError;
+use crate::outline::Faces;
 use crate::project::{Lens, NoImage, Piece, meet, pieces};
 use crate::scene::Scene;
 use crate::silhouette::{OnFace, SilhouetteCurve, Undecided, Unsupported, of_body, rims};
@@ -119,8 +120,8 @@ pub enum Visibility {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum Pending {
-    /// The curve itself has no exact image here: a NURBS curve, a parabola or a hyperbola
-    /// (step 5's planar widening).
+    /// The curve itself has no exact image here: a NURBS curve, or a parabola or hyperbola
+    /// seen edge-on (step 5's planar widening).
     Curve,
     /// The curve is a torus contour, whose crossings wait on step 5's general plane-curve
     /// intersections.
@@ -313,7 +314,7 @@ impl<'a> Work<'a, '_> {
             let lens = *at(&self.lenses, i)?;
             self.edges(i, body, &lens);
             let found = of_body(
-                body,
+                &mut Faces::new(body),
                 &lens.local,
                 self.budget,
                 self.stop,

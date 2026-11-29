@@ -4090,7 +4090,7 @@ Removed on purpose (each proved a placeholder that ST2 replaces):
 ### 32.6 Measurements
 
 Release build, best of 5, second build machine (load average 8 to 12). Before (main
-22c15d8) and after were run back to back by the same throwaway timer, not committed. Work is
+15f0bc7) and after were run back to back by the same throwaway timer, not committed. Work is
 `Report::work`. Before, the seam, cut and grid cases are not a stitch at all: main refuses them
 with `edges_pending`, so the "before" time there is the time to refuse.
 
@@ -4722,7 +4722,7 @@ are hard to build from analytic sheets (ST4).
 
 ### 36.6 Measurements
 
-Release, server-class machine, median of 7 runs, before (main fb937a8) and after interleaved in
+Release, server-class machine, median of 7 runs, before (main bb1cbaf) and after interleaved in
 two rounds; allocations by a counting allocator outside the repository; *work* is the bench's
 budget used, in its deterministic units (`Report::work`; unchanged, as the algorithm is).
 
@@ -5182,6 +5182,141 @@ The sphere is the exception of 39.3.2.
 ### 39.6 Proposed 04 row
 
 | 11-28 | (For the owner's review) ST4: truth tests for the stitch. Every testkit recipe (block, prism, cylinder, cone, sphere, torus, holed, cavity) and cube Booleans exploded to faces and stitched back is the same solid: counts, closed-form volume and area, `contract`; a sheet moved 0.45 of the coincidence stitches and 1.1 leaves the typed `NotSolid { Open }`; permuted input gives identical geometry. Found: a join 0.5 to 1.0 of the coincidence off the face is `Unsupported(Fit)` (rows ST4a, ST4b follow) | stitch → boolean, → check (dev only) | 74 §39 |
+
+## 40. ST4a as built (11-28)
+
+A join the stitch proved within the coincidence (the zone, `Resolution::coincidence`) but
+past the exact pcurve writer's tolerance (`Resolution::approx`, half the zone) is no longer
+refused `Unsupported(Edges { why: Fit })`: the absorbed face keeps its geometry and its use of
+the kept edge gets the pcurve of the kept curve's closest-point projection onto the face, the
+use's bound recording the certified gap that pcurve's image leaves from the curve. Changed:
+`scx-surface` (`pcurve_of_projection`), `scx-brep` (`Draft::write_pcurves_projecting`,
+`Projected`, `PcurveWriteError::Gap`), `scx-stitch` (`glue` writes through it; `raise_edge`) and `scx-stitch/tests/truth.rs`.
+
+### 40.1 The ruling (ruled 11-28 by the coordinator, for review)
+
+Do not move the face's geometry; write the absorbed face's pcurve as the kept curve's
+closest-point projection; record the measured, certified gap, bounded by the zone. Upheld as
+built. For: the face is the input's, and its surface stays exact (no edit of a face to fit an
+edge it was only proved near); the gap is a number the reader of the body can check, carried
+on the use where the disagreement is (one face's surface against one edge's curve); a join
+within the writer's tolerance writes what it wrote before (no projection is tried). Against:
+the edge-face consistency of the result is the zone's, not `approx`'s, so a later consumer
+that assumes `approx` for every use must read the use's bound (the brep check and
+`scx-check`'s gaps already do); moving the face (ST4's open question 1, first branch) would
+keep the writer's tolerance but changes geometry by up to the zone and is a face edit with its
+own raise. No evidence was found that the second is more correct.
+
+### 40.2 Decisions
+
+1. **The bound is on the use, not the edge** (`EdgeUse::bound`, `Certified` with
+   `Claim::PcurveOnSurface`, `Method::Interval`). For: the gap is between one use's pcurve image
+   and the edge's curve; the edge's other uses stay exact. Against: a reader asking "how far is
+   this edge from its faces" must also read the uses; `raise_edge` covers the case where that
+   matters (below).
+2. **The gap is recorded even where it is below the zone.** For: the claim is what was
+   proved, not a flag; the truth tests read it. Against: a record per projected use (one `Arc`).
+3. **Search width zone/64** (`Aim::Width`). For: the bound is the perturbation plus at most a
+   64th of the zone (the planar test checks `0.9 Z ..= 0.9 Z + Z/64`); a narrower aim costs work
+   for no decision. Against: a gap within Z/64 of the zone could be reported above it and raise.
+4. **The projection's reach is the allowance plus the absorbed edge's reach** (`near` in
+   `glue`). It can exceed the zone (an input edge already measured); a gap past the kept edge's
+   reach then raises the kept edge, `Measured`, to the gap, reported in `raised` with an
+   `AccuracyRaised` warning. For: nothing is refused that the join proved; the report says
+   where accuracy grew. Against: the raise is not exercised by a test (no corpus case has a
+   measured input edge joined past the zone).
+5. **Exact pcurves are tried first.** `write_pcurves_projecting` writes each use as
+   `write_pcurves` does and projects only where that would refuse `NeedsFit` or `OffSurface`.
+   For: every join within tolerance is unchanged, zero added projection or gap calls (measured,
+   40.4). Against: none found.
+6. **A use written again unchanged keeps its bound.** A face is rewritten once per join that
+   touches it; a use whose edge id, curve bits and pcurve bits equal the previous record's keeps
+   its `Arc` bound and is not searched again. For: the gap calls per face fall from 1+2+…+k to k.
+   Against: the comparison is by bits, so a rewrite that changes a pcurve by rounding certifies
+   again (correct, only slower).
+7. **The mass enclosure's trim boxes: main's fix kept.** A chart pcurve over a wide trim
+   encloses the cylinder's axis, where the chart angle is undefined; the whole-trim box was
+   `None` and the enclosure refused `Sign { NoBox }` (the cylinder wall moved 0.45 of the zone,
+   in tolerance, no projection, is refused at the merge base). The branch boxed the trim in 8
+   equal parts; BO10b's `strip_box` (halvings to 64 pieces) landed on main for the same cause
+   meanwhile, and the merge takes main's, so this step changes nothing in `scx-mass`. The
+   cylinder cases pass on it.
+8. **A pole is one nearest point.** `Closest::AlongU` is both a pole (one point at every `u`) and
+   an axis circle (a set); `nearest` takes it as the surface's pole (`Sphere::poles`,
+   `Cone::pole`, `Torus::pole`) whose `v` it is, and refuses a circle `NoClosedForm`. A sphere's
+   meridian projected pole to pole needed it. (A first try compared the points at `u = 0` and
+   `u = π`, which a cylinder's arc-length `u` of radius `1/(2k)` wraps onto the same point.)
+
+### 40.3 Tests
+
+- `scx-stitch/tests/truth.rs`: `a_sheet_at_nine_tenths_of_the_coincidence_stitches` un-ignored
+  (each block face, out and in, 0.9 Z: counts, volume and area to the move, `contract`);
+  `a_join_past_the_pcurve_tolerance_is_typed` **replaced on purpose** by
+  `a_join_past_the_pcurve_tolerance_records_its_certified_gap`: it proved a top face moved 0.9 Z
+  was `Unsupported(Fit)`, which is the behaviour this step removes; the new test proves the same
+  move stitches with four certified use bounds in `0.9 Z ..= 0.9 Z + Z/64`, no edge accuracy and
+  no edge raise, and `contract` holds. `curved_sheets_at_nine_tenths_of_the_coincidence_stitch`
+  (new): a cylinder wall quarter moved 0.9 Z off the axis and a sphere lune grown by 0.9 Z about
+  the centre stitch to the solid, closed-form volume and area to the move, every certified bound
+  within the zone. The perturbation tests run at 0.9 Z (`INSIDE`); `permuted_perturbed_sheets_give_the_same_bits`
+  also runs with one face moved `INSIDE` (every other face at 0.4 Z cannot go to 0.9 Z: two
+  adjacent faces each moved 0.9 Z leave their shared edge `0.9 √2 Z` apart, past the zone).
+- `scx-surface` `pcurve::tests`: `a_curve_off_the_surface_is_given_its_projection` (plane,
+  cylinder, sphere incl. a pole-to-pole meridian, torus; the pcurve image on each sample's
+  nearest point) and `a_projection_it_cannot_give_is_typed` (beyond reach `NotOnSurface`; a
+  cone's ruling off by 9e-6 `Inexact`; a cylinder's axis `NoClosedForm`).
+- No test removed besides the replaced one.
+
+### 40.4 Measurements
+
+Throwaway counters (not committed) in `pcurve_of_projection` (proj), the certified gap search
+(gap calls; gapwork is the budget it spent) and `write_pcurves_projecting` (writes); release
+build, the branch against the merge base, run alternately three times on one host, median ms
+of 30 stitches (stitch) and of the enclosure's volume (mass). Counts were the same in every run.
+The cases: a block's top face moved; block 5 (300 joins) with face 0 moved; a sphere of four
+lunes with one grown about the centre; a cylinder of four walls with one moved off the axis;
+each by 0, 0.45 and 0.9 of the zone.
+
+| case | joins | proj | gap | gapwork | stitch ms (branch / base) | mass ms (branch / base) |
+|---|---|---|---|---|---|---|
+| block1 top 0.45 | 12 | 0 | 0 | 0 | 0.48 / 0.48 | 0.04 / 0.04 |
+| block1 top 0.9 | 12 | 10 | 4 | 20 | 0.49 / refused `Fit` | 0.04 / — |
+| block5 face0 0 | 300 | 0 | 0 | 0 | 10.95 / 10.96 | 1.02 / 1.01 |
+| block5 face0 0.45 | 300 | 0 | 0 | 0 | 10.96 / 10.93 | 1.02 / 1.02 |
+| block5 face0 0.9 | 300 | 2 | 2 | 10 | 10.97 / refused `Fit` | 1.01 / — |
+| sphere4 lune 0 | 4 | 0 | 0 | 0 | 29.2 / 57.6 | 31.5 / 31.4 |
+| sphere4 lune 0.45 | 4 | 0 | 0 | 0 | 72.9 / 100.6 | 31.5 / 31.4 |
+| sphere4 lune 0.9 | 4 | 3 | 1 | 9 | 122.6 / refused `Fit` | 31.5 / — |
+| cyl4 wall 0 | 12 | 0 | 0 | 0 | 25.1 / 25.0 | 3.33 / 3.33 |
+| cyl4 wall 0.45 | 12 | 0 | 0 | 0 | 50.2 / refused `NoBox` | 3.41 / — |
+| cyl4 wall 0.9 | 12 | 10 | 6 | 606 | 71.1 / refused `Fit` | 3.43 / — |
+
+Read: in tolerance (0 and 0.45) the branch makes no projection and no gap search, and its
+times are the base's; the sphere's faster times come from main merged since the base (ST4b's
+candidates), not from this step. Past the tolerance the added work is a projection per use the
+exact writer refuses and a gap search per projected use that changed: before decision 6 the
+same cases searched 10 (block1, gapwork 50) and 10 (cyl4, gapwork 914) times; after, 4 and 6.
+The cylinder's 0.9 case costs 21 ms over its 0.45 case (the gap search on its arcs and the
+chart's projection), the sphere's 50 ms. The counts were taken on the branch before the last
+commit (`nearest`'s pole test now reads the surface's poles; same counts expected, the sphere
+case passes on the final commit).
+
+### 40.5 Open questions
+
+1. A cone's ruling (and chart) keeps the height, so off the cone it misses the nearest point by
+   `d tan` of the half-angle: a cone join past `approx` stays `Unsupported(Fit)`. A projected
+   form for the cone (the ruling through the foot) would close it.
+2. Which edge is kept is the join's (lead piece) choice; keeping the one whose projection
+   leaves the smaller gap would shrink the recorded bounds. Not measured.
+3. The testkit sphere's lunes carry `Measured` pole-use bounds of the zone, which a scaling
+   transform scales (to 1.000009e-5 at 0.9 Z growth); a transform scaling an input's bound is
+   right for a measured distance, but the stitch then sees it as past the zone. Harmless here;
+   worth a look when transforms are reviewed.
+4. `raise_edge` has no test (decision 4).
+
+### 40.6 Proposed 04 row
+
+| 11-28 | (For the owner's review) ST4a: a stitch join proved within the coincidence but past the exact pcurve tolerance is written, not refused: the absorbed face keeps its geometry, its use of the kept edge gets the kept curve's closest-point projection (`scx_surface::pcurve_of_projection`, `Draft::write_pcurves_projecting`), and the use's bound records the certified gap (`PcurveOnSurface`, interval search to a 64th of the zone); a gap past the kept edge's reach raises it, reported. Exact pcurves are tried first (joins in tolerance unchanged, zero added calls); unchanged uses keep their bound. Cones stay `Unsupported(Fit)` past `approx` | stitch → boolean, → check | 74 §40 |
 
 ## 41. ST4b as built (11-28)
 
@@ -5999,3 +6134,837 @@ outside it (a block face: 4 edge feet, each one budget unit).
 ### 45.6 Proposed 04 row
 
 | 11-28 | (For the owner's review) BW9: the query and measure map (74 §45): every `query.rs` and non-mass `measure.rs` pin function has a line naming its scx function. Ported (`scx_bodyq`): `edge_at`, `edge_distance`, `edge_closest_point`, `face_uv`, `outward_normal`, `face_contains`, `faces_at`, `faces_against`, `closest_to_point` (`Nearest::exact`), `face_line_hits`, `face_line_nearest`, `rim_edges`, `turn_to_parallel` (against a `Near`, typed `ParallelTurnError`); (`scx_planar`) `polyline_crossings`, `polyline_closest`, `tangent_segment_circle`, `tangent_circles`. No `accept`/`tol` parameter: coincidence of the entity. The rest map to existing functions or to BW3, BW5, HL3. Closed-form tests (20). No new Cargo edge. |
+## 46. BW8b as built (11-28)
+
+`scx_bodyq::faces_on_one_surface`, the one entry of the 74 §1.3 ledger that §44 left open, in
+`crates/scx-bodyq/src/one_surface.rs`. ST5's one-plane proof (§42.5) moves down to
+`scx_surface::plane_bound` (`crates/scx-surface/src/one_plane.rs`) and both crates call it. 9
+tests in `crates/scx-bodyq/tests/one_surface.rs`, 5 unit tests moved with the proof; nothing
+removed.
+
+```rust
+pub fn faces_on_one_surface(body: &Brep, seeds: &[FaceId], keep: &[EdgeId],
+                            budget: &mut Budget, stop: &Stop) -> Result<OneSurface, BodyqError>;
+#[non_exhaustive] pub struct OneSurface { pub faces: Vec<FaceId>, pub stopped: Vec<Stopped> }
+#[non_exhaustive] pub struct Stopped { pub edge: EdgeId, pub from: FaceId,
+                                       pub to: Option<FaceId>, pub why: NotCrossed }
+#[non_exhaustive] pub enum NotCrossed { Fins(usize), Shells, Sense, Surface(NotOneSurface) }
+#[non_exhaustive] pub enum NotOneSurface { Kind, Crease, Opposite, Apart(Length), NoBox }
+
+// scx-surface
+pub const CREASE: f64 = 1.0e-3;
+pub fn plane_bound(a: &Plane, b: &Plane, bx: &Extent3d) -> Result<f64, NotNear>;
+#[non_exhaustive] pub enum NotNear { Crease, Opposite }
+```
+
+### 46.1 The layer question
+
+`scx-stitch` depends on `scx-bodyq` (ST3), so `scx-bodyq` cannot call `merge.rs`. The proof is a
+function of two `Plane`s and a box, so it moves to `scx-surface`, the lowest crate both reach
+(`Plane` and `Extent3d` are already there; `scx-brep` is not needed, the face's box is the
+caller's). No new Cargo edge anywhere. In `merge.rs` `plane_deviation`, `CREASE` and the unit
+tests are gone; `plane_against` calls `plane_bound` and maps `NotNear::Crease` to
+`NotOneSurface::Kind` (a crease is still not reported by `merge_faces`) and `Opposite` to
+`Opposite`, so ST5's answers and bits are unchanged: its 15 `sew` tests and the unit tests pass,
+the four moved unit tests (same plane on another frame 0, offset, tilt, opposite) and one new
+one (a right angle is a `Crease`) now sit with the function. The order is as ST5's: crease
+first (sine above 1e-3, whichever way the normals point), then opposite.
+
+### 46.2 Decided: the API
+
+"One surface" is ST5's, as the coordinator ruled (04, BW8): surfaces `==` are one surface (a
+cylinder split into faces); two planes are one when each face's box is within
+`Resolution::approx` of the other's plane (`plane_bound` both ways, the larger reported);
+anything else is `Kind`. The shape of the answer was the choice.
+
+| Choice | For | Against |
+|---|---|---|
+| **Grow from seeds across edges** (taken; the pin's `faces_on_one_surface(order, faces, keep_edges)`) | The pin's own use: a click names a face, the application wants the face it belongs to; faces on one surface that do not touch are two places, not one; reads only edges, never a pair of faces that share none (2 pairs a face, as ST5); `keep` is the pin's split line to leave alone; the stopping edges are free to report | A caller who wants every group calls once per unassigned face (each call re-proves its own wall; total work stays 4 units a face) |
+| Group all faces (`-> Vec<Vec<FaceId>>`) | One call for a whole body | Answers a question nobody has asked yet; no `keep`; a caller wanting one face's wall pays for all; the same work as growing from every face with the cache shared, so it can be added over this function later with no change to it |
+| Face against face (`one_surface(a, b) -> Result<(), NotOneSurface>`) | Smallest | Does not say that the faces touch or that the outward side continues; the caller rebuilds the growth |
+| Same surface anywhere in the body (all faces with `==` or near surface) | Finds a hole's wall across a gap | Not what the pin did; two distinct pockets on one plane are two surfaces to a user |
+
+An edge leads from a face to the one across it only if every one of these holds, each a typed
+reason when it does not (`Stopped`, once per edge, the first reached face named):
+
+- a curve edge of exactly **two fins** on two different faces (`Fins(n)` for one fin, a wire
+  edge, or three or more: a partition between solids is not crossed). A seam (one face twice) and
+  a collapsed pole edge are not edges between faces and are not listed;
+- the two faces bound the **same shells** (`Shells`: the record's `sides`, as ST5);
+- the fins run **opposite senses**, so the outward side continues (`Sense`);
+- the faces are **on one surface** (`Surface(why)`).
+
+This is the pin's rule (an edge of the face, the face across, `Continues::Proved`) with ST5's
+proof in place of the pin's G-continuity test: a rounded block's tangent faces are not one
+surface and are not grown here; the caller who wants a smooth face chain uses
+`tangent_all_along`/`continuity` (BW4) over the same edges.
+
+Adversarial pass on the result:
+
+- *Order.* Seeds first, deduplicated, in the order given; then faces as reached (breadth first,
+  each face's edges in its use order). Deterministic, and the pin's order. A caller who wants id
+  order sorts. A test checks the same call gives the same answer and work.
+- *A face reached across one edge and refused across another.* Fine: each edge is decided once
+  and the proof is symmetric (both directions), so whichever face reaches it first gives the
+  answer. The face is in if any path of proved edges leads to it.
+- *Chains.* A row of planes each within `approx` of the next but drifting would add up if the
+  proof were pair against pair. It is: growth follows edges, each proved against the neighbour
+  only. ST5 avoids this by proving every member against the group's one plane. Here no plane is
+  made, so the risk is real, and the cost of fixing it is a second pass (prove each face
+  against the seed's surface). Left as the pin has it and listed as an open question (46.5.1);
+  the walls of a body that came from a real part are `==` or exact.
+- *Crossing at a crease with no reported reason.* `merge_faces` hides creases (it reports
+  near misses); here every edge that stops the growth is listed, a crease as `Crease`, so a
+  block wall lists its `4n` rim edges. They cost one proof each.
+  A caller filters on `why`.
+- *Planes facing each other.* `Opposite` is reachable only where `Sense` already passed: two
+  planes of opposite normals whose fins run opposite senses are a face whose surface was turned
+  over without turning its loops, which `check` reports as a body fault. Not built as a body
+  test (no valid body has it); the function is tested on the planes (`opposite_normals_are_opposite`).
+- *Non-plane kinds.* A quadric on another frame is `Kind`, as ST5 says (46.5.2). `==` is the
+  only proof for them. Procedural and NURBS surfaces are `==` or `Kind`: no `Unsupported`, as
+  nothing is read from them.
+- *A face with no box* (`NoBox`): a face reaching infinity cannot be boxed; typed.
+
+### 46.3 Tests (closed forms; no pin output)
+
+1. `a_subdivided_block_grows_to_its_six_walls`: blocks of 2, 3, 5 steps (seeds 0 to 3, each face
+   on its own frame, 24 to 150 faces), growing from every unassigned face gives six walls of
+   `n^2` faces, every member on one plane (normals and offsets to 1e-9), no face twice, the `4n`
+   rim edges each `Surface(Crease)`, and the work exactly `4 n (n + 1)` units a wall.
+2. `a_cylinder_split_into_faces_grows_to_its_wall`: cylinders of 2, 3 and 7 wall faces grow from
+   one to all `n`, and the `2n` cap arcs stop it as `Surface(Kind)` (a cylinder is not a plane).
+3. `a_cylinder_on_another_frame_is_not_proved`: the wall moved 0.25 along its axis is the same
+   surface in space and not `==`: typed `Kind` (the two edges into it, and the cap arcs), and
+   its neighbours, which are `==`, still join.
+4. `near_misses_are_measured_against_the_resolution`: a face moved 0.4 approx along its normal
+   stays in its wall; one tilted 0.3 approx stays; one moved 1.6 approx (past `approx`, under
+   the zone that `finish` accepts; the pcurve writer refuses beyond `approx`, §39.3.1, so the
+   body keeps its pcurves) is alone and its two inner edges are `Apart` with the bound, 1.6 approx
+   to 1% (a pure offset is its own bound).
+5. `an_edge_kept_is_not_crossed`: the two split lines of a quadrant, kept, leave the seed alone
+   and are not reported.
+6. `an_edge_of_three_faces_is_not_crossed`: stacked blocks, edges of three fins are `Fins(3)`
+   with `to: None`.
+7. `seeds_come_first_and_are_not_repeated` (order, duplicates, the same call twice the same
+   answer and work, no seeds no growth), `a_seed_the_body_does_not_hold_is_refused`
+   (`NoEntity`), `a_small_budget_is_exhausted_and_leaves_nothing`.
+8. In `scx-surface`: the plane bound on another frame (<1e-15), a parallel offset (the offset to
+   1e-12), a tilt (1x to 1.5x the angle over the extent), opposite normals, a right angle.
+
+The pin's test (`a_pick_grows_across_a_split_line_but_not_a_kept_one`: a cube whose top is
+split in halves, a half grows to the other and to nothing across the box's edges, and with the
+split line kept it stays alone) is the first and fifth tests on the testkit's block, whose
+walls of 2 steps are four quadrants (the box's edges stop as `Crease`, the kept lines as
+nothing).
+
+### 46.4 Measured (throwaway timer and the budget's own count; not committed; release build)
+
+Growing one wall of a subdivided block, and growing from every face:
+
+| steps | faces | wall faces | work, one wall | per wall face | one wall | all faces as seeds: work | time |
+|---|---|---|---|---|---|---|---|
+| 2 | 24 | 4 | 24 | 6.0 | 82 us | 96 | 85 us |
+| 5 | 150 | 25 | 120 | 4.8 | 162 us | 600 | 418 us |
+| 10 | 600 | 100 | 440 | 4.4 | 480 us | 2,400 | 1.8 ms |
+| 20 | 2,400 | 400 | 1,680 | 4.2 | 1.7 ms | 9,600 | 7.7 ms |
+
+Four units a face: each edge is read once (2 edges a face, one unit) and proved once (one unit);
+that is ST5's 2 candidate pairs per face, and the proof calls are `plane_bound` twice per pair. No
+face pair that shares no edge is read. Time is linear, 3 to 4 us a face at 10 steps and up (boxes and proofs; the
+smaller bodies carry the fixed cost of the first box read). Nothing is added to any
+existing path: `merge_faces` makes the same calls to the same arithmetic (its 15 `sew` tests
+and its recipe tests unchanged).
+
+### 46.5 Open
+
+1. A chain of planes each within `approx` of its neighbour but drifting is grown through (46.2).
+   `merge_faces` prevents it by proving each member against the group's one plane. A second
+   pass here, proving every face of the grown set against the seed's surface, would cost one
+   more proof a face and refuse the drift; not built because a body whose own faces drift is
+   already `check`'s to flag and the growth of the pin was by neighbours.
+2. Quadrics on different frames (cylinder, cone, sphere, torus) and opposite-sense planes are
+   `Kind` and `Opposite`: ST5's open question 3. The same proof as the planes over the axis
+   (`facing_cylinders`/`wall_frame` already have the closed forms) would admit them; no
+   recipe or NIST body asks.
+3. `faces_on_one_surface` takes `&Brep` and not `&mut Cx`: no memo is kept (the face boxes are
+   a local map; `Face::bounding_box` is the body's own cache).
+4. A grouping of every face (`surface_groups`) can be added over this function with a shared edge
+   cache; not asked for.
+
+### 46.6 Proposed 04 row
+
+| 11-28 | (For the owner's review) BW8b: `scx_bodyq::faces_on_one_surface(&Brep, seeds, keep, budget, stop) -> OneSurface { faces, stopped }`: the seeds and every face reached across a curve edge of two fins, on two faces of the same shells, run opposite senses, whose surfaces are `==` or two planes proved within `Resolution::approx` (ST5's rule, 74 §42.5); each edge that did not lead on is a `Stopped { edge, from, to, why }` with `NotCrossed::{Fins(n), Shells, Sense, Surface(NotOneSurface::{Kind, Crease, Opposite, Apart(Length), NoBox})}`; `keep` edges are not crossed. The proof moves from `scx-stitch` to `scx_surface::plane_bound` (`NotNear::{Crease, Opposite}`, `CREASE`), which both crates call; `merge_faces` answers are unchanged. Growth is by neighbours as the pin's, so a chain of planes each within `approx` of the next is grown through (open); quadrics on other frames and opposite planes are typed, not merged. Measured 4 work units and 3 to 4 us a face, 2 edge proofs per face, none for faces that share no edge | Amends ST5 (the proof lives in `scx-surface`); no new Cargo edge | 74 §46 |
+
+## 47. HL5 as built (11-28)
+
+Projection along a direction and the rim a whole-body sweep needs, in
+`crates/scx-hlr/src/along.rs`. This covers the 74 §1.3 rows "`plane_projection` / `curve_crossings`
+along a view direction" and "the sweep tool's silhouette", and it is the hlr side of 75 MK8. It
+reuses HL1's silhouettes, HL2's exact images (`project::pieces`) and HL3's outline and face
+states. No new Cargo edge: hlr → planar (HL2) and hlr → surface are already there.
+
+### 47.1 Public API
+
+```rust
+pub enum Projected { Curve { curve: Curve, shift: ParamShift }, Point(Point3), Flat(Line) }
+pub fn plane_projection(curve: &Curve, along: UnitVec3, onto: &Plane) -> Result<Projected, HlrError>;
+
+pub struct AlongCrossings { pub meets: Vec<AlongMeet>, pub overlaps: Vec<AlongOverlap> }
+pub struct AlongMeet { pub a: [f64; 2], pub b: [f64; 2], pub on_a: Point3, pub on_b: Point3,
+                       pub multiplicity: u32, pub exact: bool }
+pub struct AlongOverlap { pub a: [f64; 2], pub b: [f64; 2] }
+pub fn crossings_along(a: &Curve, over_a: Extent1d, b: &Curve, over_b: Extent1d, along: UnitVec3,
+                       res: Resolution, cx: &mut Cx<'_>) -> Result<AlongCrossings, HlrError>;
+
+pub enum Lean { Leading, Trailing, Along, Split, Sheet, Inside, Unsupported(Why), Unknown(LeanUnknown) }
+pub enum LeanUnknown { Silhouette(Undecided), NoEdge, Unplaced }
+pub struct FaceLean { pub face: FaceId, pub lean: Lean }
+pub struct SweepRim { pub silhouettes: Silhouettes, pub outline: Outline, pub faces: Vec<FaceLean> }
+pub fn sweep_rim(tool: &Brep, along: UnitVec3, cx: &mut Cx<'_>) -> Result<SweepRim, HlrError>;
+
+impl View { pub fn along(direction: Vec3) -> Result<View, HlrError>; }
+// HlrError gains Projected(CurveError), ImagePending { curve: Which }, Crossing(CrossError),
+// EndOn(SurfaceError); BadView gains InPlane.
+```
+
+`Lean` and `LeanUnknown` are `non_exhaustive`. `sweep_rim` emits the phases `hlr.silhouettes`,
+`hlr.outline` and `hlr.lean` under one budget, and charges one unit per face for the leans.
+
+### 47.2 Method
+
+- **`plane_projection`.** A parallel projection along `d` onto the plane through `q` with normal
+  `n` is the affine map `P(p) = p - ((p - q) . n / (d . n)) d`. Its linear part has columns
+  `e_i - d (e_i . n) / (d . n)` and its translation is `d (q . n) / (d . n)`. So the image is
+  `Curve::transformed`'s exact image under that `Affine`, with the `ParamShift` it returns. A line
+  stays a line, a circle or ellipse becomes an ellipse (a circle when its plane is square to
+  `d`), a parabola stays a parabola, a hyperbola stays a hyperbola, and a NURBS curve gets its
+  mapped control points. This is the pin's `plane_projection`, which built a NURBS image for
+  every conic.
+  Two images are not curves, and both are named:
+  - a line along `d` is `Point`;
+  - a conic whose plane holds `d` (`|z . d| <= PARALLEL`) is `Flat(Line)`, the line through the
+    image of its centre along the longer image of its frame's x and y.
+  A direction in the plane (`|d . n| <= PARALLEL`) is refused with `BadView::InPlane`.
+- **`crossings_along`** is the pin's `curve_crossings` with a direction. Both curves go through
+  one `Lens` (the `View::along` screen, origin at `a`'s start). If both have images, each pair of
+  image pieces whose boxes meet within the zone is crossed by `scx_planar::crossings` (PL6,
+  certified and complete), and both sides' brackets map back through each piece's `Map`. `on_a`
+  and `on_b` are the 3-D points at the brackets' middles.
+  - A line seen end on has a point for an image. The other curve is cut by the plane through the
+    line that holds the screen's x (`intersect_curve`). Hits whose image is level with the point
+    within the zone are kept. An overlap with that plane (a curve in it) is cut again by the plane
+    through the line that holds the screen's y.
+  - A tangency is multiplicity 2 with `exact: false`.
+  - Two lines both seen end on overlap over their whole ranges if their points coincide within
+    the zone.
+  - `tidy` merges overlaps that join and drops meets inside an overlap. A meet found twice (at a
+    piece joint, or at a closed curve's seam) is given once, keeping the larger multiplicity.
+  - A curve with no exact image yet is `ImagePending { curve: Which }`. That is a NURBS curve, or
+    a parabola or hyperbola seen edge on.
+- **Open conics get images.** `project::pieces` now gives a parabola one rational quadratic
+  Bézier (weight 1, apex `p(t0) + p'(t0) (t1 - t0) / 2`, `Map::Linear`). A hyperbola gets pieces of
+  half-span at most 1, each a rational quadratic with weight `cosh h`, apex
+  `o + (a cosh m x + b sinh m y) / cosh h`, and the new `Map::Hyperbolic`
+  (`t = m + ln((1 + x) / (1 - x))`, `x = tanh(h/2)(2s - 1)`). HL2's hidden lines and HL3's
+  outline images therefore have fewer `Pending` curves: only NURBS curves and edge-on open conics
+  remain.
+- **`sweep_rim`** computes `View::along(d)`, then HL1's silhouettes and HL3's outline in that
+  view, then one lean per face. HL3's face state (recognised quadric, rims, outward side) is shared
+  through `FaceState::of`. A face's lean is found in this order:
+  - a sheet face or an inner face is answered directly;
+  - a silhouette on it whose place is `Undecided` gives `Unknown(Silhouette)`;
+  - a proved silhouette stretch of positive length whose midpoint lies on the face gives `Split`;
+  - otherwise the sign of `n . d` at the midpoint of its first rim, with HL3's hair step when that
+    point is edge on (`lean_near`), decides between `Leading`, `Trailing` and `Along`. The sign is
+    constant on a face that no silhouette crosses.
+  HL3's `faces` is now `lean_near(..) > FACING`, which leaves its answers unchanged.
+- **`View::along`** needs no up. The silhouettes and outline along `d` do not depend on the
+  screen's turn about it, so the up is the world axis least aligned with `d` (x, then y, then z).
+
+### 47.3 Cases for and against
+
+1. *The curve projection lives in hlr, not planar (74 §1.3 said "planar (curves)").* For:
+   planar is 2-D. The 3-D map, the end-on line and the lift back to two 3-D curves need
+   scx-curve and scx-surface, which sit above planar, and hlr already has the exact image
+   machinery (HL2). Against: a caller that only crosses curves takes the hlr crate. It is small,
+   and make takes it anyway for MK8.
+2. *Exact images through `Curve::transformed`, not the pin's NURBS for every conic.* For: the
+   kind is kept, the image is exact, and its parameter is a closed-form shift. Against: nothing
+   found.
+3. *An end-on line is cut by planes, not sampled or refused.* For: it is exact
+   (`intersect_curve` is complete for analytic curves) and covers the common sweep case of an edge
+   along the motion. Against: two planes for a curve lying in the first one, and a NURBS other
+   curve follows `intersect_curve`'s NURBS support.
+4. *`sweep_rim` is a translation's rim only.* For: only a translation moves every point the same
+   way, and that is the case where the rim is the parallel silhouette. Against: MK8's rotational and
+   screw sweeps need `n . v(p) = 0` with `v(p) = w x (p - o) + h w`. The pin approximates that by
+   viewing along the tangent at the box centre's path, which is wrong in general:
+   - a cube turning about the x axis: the rim on its top face is the line `y = 0`, not an edge;
+   - a sphere about an axis off its centre: the rim is the great circle normal to the centre's
+     velocity, and the pin's view direction gives it only when that tangent is that velocity.
+   This is left to MK8 as an open question (47.6).
+5. *A face's lean comes from silhouette midpoints plus one rim point, not samples.* For: on a face
+   no silhouette crosses, `n . d` has one sign (the silhouette is its zero set), so one point
+   decides it. Against: a face with neither a boundary edge nor a proved silhouette is
+   `Unknown(NoEdge)`. A closed smooth face always has a silhouette in every direction, so no test
+   reaches it.
+6. *The 3-D `along: None` crossing (two curves meeting in space) is not here.* It belongs to
+   scx-curve (the pin's `curve_crossings` with no direction) and is out of HL5's scope.
+
+**PL6 fix found by these tests.** `scx_planar::crossings` stopped refining a simple root at the
+first halving point whose value it could not sign. A root exactly at a dyadic parameter (two
+symmetric lines; HL5's skew-lines case, where one root is at 3/4) therefore came back as a bracket
+of half the curve (`b = [0.5, 1.0]`), with the other side's bracket about 0.01 wide. `refine` now
+narrows such a root from both sides by point values (`straddle`, two bisections of at most
+`MAX_DEPTH` steps). The brackets hold the truth and are a few zones wide (`[0.249994, 0.250006]`,
+`[0.749996, 0.750004]`). There is a new planar test,
+`a_crossing_at_a_halving_point_is_narrowed_to_the_resolution`. All PL6 and HL2 tests are unchanged.
+
+### 47.4 Tests (`crates/scx-hlr/tests/along.rs`, 18; truth is closed form)
+
+- Projection, every point of the image checked against `P(p)` at 65 parameters:
+  - a circle tilted by θ is the ellipse with semi-axes `r` and `r cos θ`, about the projected
+    centre;
+  - a circle square to `d` is a circle;
+  - a line, circle, ellipse, parabola and hyperbola projected obliquely keep their kind;
+  - a line along `d` is the `Point`;
+  - an edge-on circle lies on its `Flat` line;
+  - `InPlane` is refused.
+- Crossings, checked by certified brackets holding the closed form:
+  - the pin's case (lines at `z = 0` and `z = 3` along `-z`, `a = b = 0.5`);
+  - skew lines joined by `2.5 d` (`a = 0.25`, `b = 0.75`, `on_b` the moved point);
+  - a circle against a line lifted along `d` in three directions (`π/6`, `5π/6`, `±√3`);
+  - a meet at a circle's seam given once;
+  - an end-on line against a circle (`π/4`, both orders) and against a line, two end-on lines over
+    one point (an overlap) and over two (nothing);
+  - coincident images (an overlap `[0.5, 2] / [0, 1.5]`);
+  - a parabola at `t = ±2` and a hyperbola at `±acosh 2`;
+  - an edge-on parabola is `ImagePending { curve: B }`.
+- Sweep rim:
+  - a cube along `+z` (top `Leading`, bottom `Trailing`, sides `Along`, four bottom edges of
+    outline, no silhouettes), with the roles swapped along `-z`;
+  - a cube along its diagonal (three `Leading`, three `Trailing`, six outline stretches);
+  - a cylinder across its axis (wall `Split` at the generators `y = ±2`, each over the height 5,
+    caps `Along`) and along it (wall `Along`, caps lead and trail);
+  - a sphere in three directions (`Split`, one great circle of radius 3 normal to `d`);
+  - `View::along` fixed by the direction alone, with zero refused.
+- `project.rs` unit test `open_conic_images_map_back_to_their_parameters` (parabola and hyperbola
+  pieces through their `Map`, edge-on parabola `Pending`). `along.rs` unit test
+  `swapping_twice_is_the_identity`.
+- No test removed. Updated: `Pending`/`NoImage` docs (open conics are no longer pending unless
+  edge on).
+
+### 47.5 Measurements
+
+These are throwaway timers in a release build, taking the mean of 2,000 calls after a warm-up, with
+a fresh `Scratch` per call. The direction is (0.3, 0.9, -0.2). "Before" is what a caller had
+until now, HL1's `silhouettes` plus HL3's `outline` in one view. "After" is `sweep_rim`, which
+adds `View::along` and the lean pass.
+
+| Tool | before (µs) | after (µs) | added |
+|---|---|---|---|
+| block (6 planes) | 66.9 | 87.5 | +20.6 (+31 %) |
+| cylinder (2 planes, 1 wall) | 139.6 | 161.0 | +21.4 (+15 %) |
+| cone (frustum) | 205.9 | 232.8 | +26.9 (+13 %) |
+| sphere | 0.49 | 0.88 | +0.39 |
+| torus | 0.83 | 1.32 | +0.49 |
+
+The added work is one face state (quadric recognition, rims, outward side) and at most one
+`lean_near` per face, about 3.5 µs a face. It is linear in faces. No existing caller's work
+changes: `silhouettes`, `outline` and `hidden_lines` run the same code, and HL3's `faces` is the
+same test through `lean_near`. `crossings_along` costs 8.9 µs for a line pair, 24.7 µs for a
+circle against a line (two image pieces crossed), and 2.6 µs for an end-on line against a circle
+(two plane cuts). The PL6 fix adds work only when a split value is unsigned. Before the fix,
+that case stopped at once with a wrong-width bracket. Now it runs at most `2 MAX_DEPTH` point
+evaluations, about 40 in the skew-lines case. A root at a signed split costs the same as before.
+
+### 47.6 Open questions
+
+1. **MK8's rotational and screw rim.** `n . (w x (p - o) + h w) = 0` is a closed form on planes
+   (a line), and on cylinders and spheres about a parallel axis. A general quadric under rotation
+   gives a quartic. Should hlr own a `turn_rim(tool, axis, pitch)` built like HL1 (curves per face,
+   exact where closed form, typed `Pending` otherwise)? Or should MK8 keep the pin's
+   tangent-at-the-centre view and accept its known error? I recommend the first, so that MK8 does
+   not port a wrong rim.
+2. `sweep_rim` runs the quadric recognition per face three times (HL1, HL3 and the lean pass). A
+   shared per-face cache across the three passes would remove two of them. The cost is in 47.5.
+3. `crossings_along` with a NURBS curve waits on step 5's NURBS images (as HL2 and HL3 do).
+
+### 47.7 Proposed 04 row
+
+| 11-28 | (For the owner's review) HL5: projection along a direction and the sweep tool's rim (74 §47), in `scx_hlr`.
+- `plane_projection(curve, along, onto) -> Projected { Curve { curve, shift }, Point, Flat(Line) }`: the exact image under the projection's affine map, of the same kind. A direction in the plane is refused with `BadView::InPlane`.
+- `crossings_along(a, over_a, b, over_b, along, res, cx) -> AlongCrossings`: certified meets with both parameters and 3-D points, plus overlaps. It uses PL6 over the exact images. A line seen end on is found by plane cuts. A curve with no image yet is `ImagePending { curve }`.
+- `sweep_rim(tool, along, cx) -> SweepRim { silhouettes, outline, faces: Vec<FaceLean> }`, with each face `Leading`, `Trailing`, `Along`, `Split` or typed unknown.
+- `View::along(d)` needs no up.
+- Parabola and hyperbola images are exact, so HL2 and HL3 have fewer `Pending` curves.
+- PL6 fix: a root at an unsigned halving point is narrowed from both sides, where it used to be a half-curve bracket.
+
+Translation only: a turn's or a screw's rim (`n . v(p) = 0`) is MK8's open question. | For: exact images keep the kind and a closed-form parameter. Crossings are certified, with no samples or tolerance but the resolution. MK8 gets the split curves, the outline and the face leans in one call and one budget. Against: `sweep_rim` adds about 3.5 µs per face (+13-31 % over silhouettes plus outline), because it recognises each face's quadric a third time. NURBS curves and edge-on open conics wait on step 5. The rotational rim is not built. | 74 §47 |
+
+## 49. BW8c as built (11-28)
+
+BW8b's open question 46.5.1: `faces_on_one_surface` grew by neighbours, so a chain of planes
+each within `Resolution::approx` of the next but drifting overall was grown through, and the
+result could hold faces not on one surface. Ruled (truth over pin): the growth holds its
+promise, every face returned is proved on its seed's surface. In
+`crates/scx-bodyq/src/one_surface.rs`; no new Cargo edge, `scx-surface` unchanged.
+
+```rust
+#[non_exhaustive] pub enum NotCrossed { Fins(usize), Shells, Sense, Surface(NotOneSurface),
+                                        Drift { seed: FaceId, why: NotOneSurface } }
+```
+
+### 49.1 What is proved
+
+Each face carries the seed its growth came from (a seed is its own). When an edge passes the
+neighbour proof (the BW8b rules, unchanged) and the face across is not yet in the set, that face is
+proved against the seed's surface: `==` surfaces pass; two planes by one `plane_bound(face's
+plane, seed's plane, face's box)` (the face's box against the seed's unbounded plane, so the
+seed's box is not read); `Kind`, `Crease`, `Opposite`, `Apart(bound)`, `NoBox` as BW8b. A face
+that fails is not added and the edge is a `Stopped { to: Some(face), why: Drift { seed, why } }`.
+A face refused is remembered per (seed, face), so a second edge into it costs no second proof.
+The edge is decided once as before. Faces of several seeds each keep their own seed: a face is
+checked against the seed of the first growth to reach it.
+
+### 49.2 Decided: a new `NotCrossed::Drift`, not `Surface(Apart(..))`
+
+| Choice | For | Against |
+|---|---|---|
+| **New `Drift { seed, why }`** (taken) | The edge itself is fine (neighbours are within approx); the fault is the accumulated distance from the seed, and a caller cannot tell that from `Surface(Apart)`, which means "these two faces are apart"; `why` can be `Crease` or `Opposite` too (cumulative tilt past `CREASE` is possible: the neighbours' sine is under 1e-3, the seed's is not), so reusing `Surface(Crease)` would claim a crease between the two faces that does not exist; names the seed (several seeds) | One more variant for a caller that matches exhaustively (the enum is `non_exhaustive`, so none can; BW8b is one day old) |
+| Reuse `Surface(Apart(..))` | No new variant | Wrong claim about the edge's two faces: `Apart(l)` with `l > approx` between faces that were just proved within approx; a block wall's rim edges (`Surface(Crease)`, every one of `4n`) and drift stops are indistinguishable to a caller filtering on `why`; no seed named |
+
+Adversarial: a caller who filters "rim edges" on `Surface(Crease)` is not affected by drift stops
+(they are `Drift`), which is the point. A caller who wants every stop that is not a pair fault
+matches `Drift { .. }`. A single-seed growth with `from == seed` repeats the neighbour proof
+(one more `plane_bound`, identical answer: never a `Drift`); it is kept uniform rather than special-cased,
+costing one unit.
+
+### 49.3 Tests (closed forms)
+
+`a_drifting_chain_stops_where_the_cumulative_bound_is_crossed`: a wall of 10 by 10 faces,
+column `i` tilted `i d` about a line at the wall's edge with `d = 0.17 approx` (each pair a column
+apart is under 0.7 approx; the neighbour test passes everywhere, so BW8b would return all 100).
+Column `c` is off the seed's plane (column 0) by `c d (x_c + r)` (`x_c` the centre's distance from the pivot,
+`r` the half diagonal of the face's box). The growth returns exactly the columns under the first `c` whose bound
+exceeds `approx` (`first * 10` faces), and every stopped edge into the next column is `Drift { seed, Apart(l) }`
+with `approx < l < 1.3 * bound(first)`. The other nine tests stay green; the only change in them is the work
+count in `a_subdivided_block_grows_to_its_six_walls`: `4 n (n + 1) + n^2 - 1` a wall (one proof for each
+face reached beyond the seed).
+
+### 49.4 Measured (budget's count, release; timer throwaway, machine loaded)
+
+Growing one wall, work units, before and after:
+
+| steps | wall faces | before | after | per face before / after |
+|---|---|---|---|---|
+| 5 | 25 | 120 | 144 | 4.8 / 5.8 |
+| 10 | 100 | 440 | 539 | 4.4 / 5.4 |
+| 20 | 400 | 1,680 | 2,079 | 4.2 / 5.2 |
+
+One extra proof a face (`n^2 - 1`), as ruled. Time measured on a loaded machine was noisy
+(10 steps: 24 us before, 44 us after; 20 steps: 206 us, 284 us; one run each of 200 loops): treat it as
+at most +40% on a wall of all-distinct frames, where every face costs a box read, a `plane_bound` and a map
+insert more. A body whose faces share a surface (`==`) pays only a comparison. No other path changes.
+
+### 49.5 Open
+
+1. The bound is the same conservative one as ST5's (the offset at the face's centre plus the angle times the half
+   diagonal), so a face is refused up to 1.5x early; the drift stop is at that bound, not at the true largest
+   deviation.
+2. A face already in the set is not re-proved against another seed that also reaches it (two seeds that are not
+   on one surface and a face between them); first growth wins. The caller sees both seeds in `faces` and can
+   call once per seed.
+
+### 49.6 Proposed 04 row
+
+| 11-28 | (For the owner's review) BW8c: `scx_bodyq::faces_on_one_surface` now proves every grown face on its seed's surface (`scx_surface::plane_bound` of the face's box against the seed's plane, `==` passes), closing BW8b's drift: a chain of planes each within `Resolution::approx` of the next stops where the cumulative bound is crossed. A face that fails is a new typed `NotCrossed::Drift { seed, why: NotOneSurface }` (not `Surface(Apart)`: the edge's two faces are within approx, `why` may also be `Crease`/`Opposite` against the seed). Measured one more proof a face (4.4 to 5.4 work units on a 100-face wall). | For: truth over pin, the growth keeps its promise; one proof a face; `merge_faces` already does the same by proving each member against the group's plane. Against: +1 work unit a face; an early stop up to 1.5x by the conservative bound; first seed wins for a face two seeds reach | 74 §49 |
+
+## 50. ST6 as built (11-28)
+
+`scx_stitch::rebase(body, to, cx) -> Result<Rebased, StitchError>` and
+`WarningKind::AccuracyPastResolution` (in `scx-brep`, `#[non_exhaustive]`, so no caller breaks).
+`Rebased { done: Done<NoItems>, report: RebaseReport }`; `RebaseReport { from, to, past, recorded }`.
+
+### 50.1 What it does
+
+1. Two vertices of the body within the coincidence at `to` are `Refused(VerticesWithinCoincidence)`,
+   naming the pair, lower id first. The test is ST1's grid (`points::identify`, one operand), with each
+   vertex's reach `max(accuracy, to.zone)` and the accuracy of an unrecorded vertex read as the old
+   resolution, which is the bound its stamp promised.
+2. Every vertex, edge and face whose accuracy is past `to.zone` is warned. A face's accuracy is
+   derived from its uses' pcurve bounds, so the face is warned for its worst use bound.
+3. An entity with no recorded accuracy that is past `to` gets the old resolution recorded as its
+   accuracy, `Basis::Stated`. For a vertex or edge that is the record; for a face it is each of its
+   uses with no bound. An entity with a recorded accuracy keeps it and its basis.
+4. Nothing else moves. Ids, topology and geometry are kept, so `changes` is empty. The result is
+   finished under `Document::with_resolution(to)`; `cx.doc` is not read, because the stamp is the
+   one thing a rebase changes (09 §3).
+
+### 50.2 Choices, for and against
+
+- **Coarser identifies nothing (74 §4.3 step 8 says "identified by the same rules").** For: in one
+  body the rules say a pair of one operand's vertices within coincidence is `Refused`, so there is
+  nothing left to identify; identification across bodies is `stitch`/`sew`, which the caller runs
+  after. Against: a coarser resolution could close a gap between two edges of one body; but `sew`
+  does that, with its proof, and the rebase would otherwise decide joins under the stitch's
+  refusals.
+- **A stated accuracy for an unrecorded entity.** For: an unrecorded entity says "within the old
+  resolution", a fact that stops being "within" when the stamp moves finer; dropping it would
+  silently claim a tighter body, and keeping it unrecorded would too. Against: `Basis::Stated`
+  reads as "from a file". There is no "inherited" basis; adding one touches `scx-num`, which this
+  task does not. Change if a basis is added.
+- **Coarser keeps recorded accuracies below the new resolution.** For: no information is lost, and
+  a round trip back keeps them. Against: the record is then redundant; harmless.
+- **No `Raise`.** The accuracy is not grown, only recorded; the warning is the signal.
+- **Past, not raised, is never an error** (09 §3: lost accuracy is never a failure).
+
+### 50.3 Tests (`tests/rebase.rs`, 7)
+
+Coarser keeps topology, ids, points, with no warning and empty changes; same resolution is the body
+again; the block's vertices (1 apart) are refused at `to = 1.0` and `5.0`, and fine at `0.999`;
+finer than the stamp warns all 8 vertices, 12 edges and 6 faces and records 1e-5 `Stated` on each
+(26); a recorded 1e-4 vertex is kept with its basis, silent at 1e-3 and warned at 1e-5; the round
+trip 1e-5 to 1e-3 to 1e-5 leaves points, surfaces, edge shapes and ends equal (accuracy 1e-3
+recorded on all 26); determinism of report and work.
+
+### 50.4 Work
+
+Added work is only for rebase; no existing path changed. Per call: one unit per vertex (clearance
+grid, plus the grid's own charges), one per vertex, edge and face in the walk. Block (8 vertices,
+12 edges, 6 faces): 26 units for the walk plus the grid's 8 and its pair tests; the existing
+operations' work is unchanged (the new `WarningKind` variant adds no code to them).
+
+### 50.5 Proposed 04 row
+
+| 11-28 | (For the owner's review) ST6: `scx_stitch::rebase(&Brep, Resolution, &mut Cx) -> Result<Rebased, StitchError>` and `WarningKind::AccuracyPastResolution`. Two vertices within the new coincidence are `Refused(VerticesWithinCoincidence)`; entities whose accuracy is past the new resolution are warned and, where unrecorded, recorded as the old resolution with `Basis::Stated`; ids, topology and geometry are kept (empty changes), and the result is stamped `to`. Coarser identifies nothing in one body (74 §50.2). Against: `Stated` stands in for a missing inherited basis. For: no silent claim of a tighter body. | ST6 |
+
+## 51. BW5 as built (11-28)
+
+`scx_bodyq::pick(&Brep, origin, direction, EntityKind, aperture, &mut Budget, &Stop) ->
+Result<Vec<RayPicked>, BodyqError>` in `crates/scx-bodyq/src/pick.rs`; `RayPicked { entity, depth,
+distance, at }`. It is `pick_at` for a ray (74 §44): the same aperture (plus the entity's
+coincidence), `EntityKind` of face, edge or vertex (`NotPickable` otherwise), a batch-free answer
+where an empty one is a ray that picks nothing, and the order is by (depth, id) where `pick_at`'s
+is by (distance, id). `rays::cast` was not the building block after all: it answers a region
+(one clean ray), `pick` needs every place, so it reads `intersect_curve` directly.
+
+### 51.1 What is a hit
+
+The ray is the half-line from the origin as far as the body's box reaches (plus the aperture).
+
+- **Face.** One hit at each crossing or touch of the face as trimmed (distance 0, `at` the
+  crossing), by `intersect_curve` of the ray with the surface over the face's uv box and
+  `contains_uv` not `Outside`; an overlap (the ray lies in the face) is a hit at its start. A face
+  with no crossing that the ray passes within the aperture of has one hit at each dip toward its
+  surface (sphere, cylinder, cone, torus: the ray meets the surface offset by the aperture, which
+  is a surface of the same kind; between the meetings the foot's distance is minimised by a fixed
+  60-step golden section and the foot must be in the face), else one hit at the nearest approach
+  of its boundary edges (what a plane has: a ray that does not cross a trimmed plane comes nearest
+  on its boundary).
+- **Edge.** One hit for each stretch of its curve within the aperture of the ray: the curve meets
+  the thin cylinder about the ray (`intersect_curve`), and a bracket about each meeting is
+  minimised for the distance to the ray. The solver reports a transversal crossing of a tube
+  thinner than its tolerance as one tangent point, not an entry and an exit, so no pairing is
+  assumed: each meeting has the bracket from the middle before it to the middle after, and a
+  least at a shared middle counts only if the distance rises on both sides (two brackets finding
+  one dip are merged within 1e-6).
+- **Vertex.** One hit at its nearest approach (closed form).
+
+### 51.2 Decisions
+
+- **One hit per crossing, one per uncrossed face.** For: a cylinder wall crossed twice is two
+  places at two depths, which is what a caller who steps through the body wants (the pin's
+  `face_hits_by_ray` listed faces, losing the second). Against: an uncrossed near face gives one
+  hit, a crossed one gives hits only at crossings, so a face crossed and also grazed elsewhere
+  shows only the crossings. The nearest approach of a crossed face is distance 0 anyway.
+- **Depth is along the ray from its origin, not along the face's normal.** Ties are exact ties in
+  `f64` then by `Entity`; a ray up the shared edge of two faces (a cube's, tested) gives both at
+  the same depth, the lower id first. Against: two depths 1e-16 apart order by depth, not id; a
+  tolerance sort is not a total order, so the caller who wants a looser tie groups by coincidence.
+- **The aperture is for edges and surfaces, not a looser crossing.** A crossing outside the trim
+  by less than the aperture is found by the face's boundary edge within the aperture, not by
+  widening the uv box.
+- **NURBS.** The surface intersection already answers a crossing (a flat patch is a test), so a
+  NURBS face the ray crosses has its hit. What step 5 owns is the dip: a NURBS or procedural
+  face the ray reaches the box of, with no crossing, has no offset surface to meet, so
+  `Unsupported(Nurbs { at: Face })` names it (the same for a NURBS edge by the tube
+  intersection). Against: a ray whose box meets a NURBS face but is far from it is refused
+  rather than answered empty; the face's box is the only cheap test, and a certified distance
+  from a ray to a NURBS surface is what step 5 builds.
+- **Not covered.** A ray running parallel to a face at a standoff within the aperture with no
+  crossing is picked at the boundary where it leaves the face, not where it first comes over it;
+  a cone with an offset past its apex is not tried (`Cone::new` refuses it).
+- **No new error variant.** `Unsupported::Nurbs` names the face or edge, which is the missing
+  piece's place; the module doc names step 5.
+
+### 51.3 Tests (`tests/pick.rs`, 11)
+
+Closed forms: a z ray through the block gives bottom and top at 3 and 4.5, a slanted ray leaves
+at the least coordinate time; a ray along x through the cylinder at y 0.3 gives 5 -/+ sqrt(1.35)
+on the one wall, along the axis the two caps and, at aperture 1.25, the wall as a third; a sphere
+at 5 -/+ sqrt(1.4) and along a slanted diagonal at 3.7 and 6.3; a torus at 2.4, 3.6, 6.4, 7.6
+(four) and at z = 0.3 the chords sqrt(0.27) about 3 and 7, none through the hole; a ray passing
+cylinder (0.05), sphere (0.05), torus (0.05, two places 3 and 7) and cone (0.05 / sqrt(1.2025))
+misses is empty just under the distance and one hit (two for the torus) just over, depth and
+foot checked; a ray 0.03 beside a block face picks that face, bottom and top at 0.03; ties by id
+along a face's own edge; edges at 3 and 4.5, vertices at the same depths, and a wide aperture
+reaching the neighbouring corners; a circular rim crossed at 3.8 and 6.2; a NURBS patch crossed
+(a hit) and passed beside (typed refusal naming it); the refusals, determinism of hits and
+work, and a one-unit budget exhausting.
+
+### 51.4 Work (before / after)
+
+No existing path is changed, so there is no before: the pin's three functions were a face box
+walk plus a sample march. Per ray (units of the budget; wall time in a debug build): block
+face ray 4 units (0.6 ms); cylinder 2 (0.3 ms); sphere 2 (1.0 ms); torus four hits 2 (3.7 ms);
+torus grazing at aperture 0.06 272 (23 ms, 61 golden steps for each of two brackets, a foot a
+step); cylinder grazing 138 (0.5 ms); edge picks 6 to 14 units. The golden section is a fixed 60
+steps, so a grazing face costs about 70 units a dip; a closed-form foot of the dip per kind would
+be one, left open.
+
+### 51.5 Proposed 04 row
+
+| 11-28 | (For the owner's review) BW5: `scx_bodyq::pick(&Brep, origin, direction, EntityKind, aperture, budget, stop) -> Vec<RayPicked>` returns every face, edge or vertex within the aperture of a ray, with its depth, sorted by (depth, id): a face at each crossing, else at each dip toward its surface or its nearest boundary approach; an edge at each stretch within the aperture; the pin's three nearest-or-list ray functions and their tolerances are dropped. A NURBS face passed near without a crossing is `Unsupported(Nurbs)` naming it, never sampled. | For: a ray through a cylinder or torus has every place it meets it (two, four), ordered the way a caller steps; one aperture is the only looseness; exact on analytic geometry. Against: the dip is a fixed 60-step search (70 units a dip); a ray parallel to a face at a standoff is picked at where it leaves it; a NURBS face near the ray is refused though far from it. | 74 §51 |
+
+## 52. BW10 as built (11-28)
+
+Five new public functions in `crates/scx-bodyq/src/{comb,curvature,face_chain,sheet_seam}.rs`, on
+BW4's proof:
+
+```rust
+pub fn edge_comb(body: &Brep, edge: EdgeId, teeth: usize, budget: &mut Budget, stop: &Stop)
+    -> Result<Vec<Tooth>, BodyqError>;
+pub fn iso_comb(body: &Brep, face: FaceId, running: Running, fixed: f64, span: [f64; 2],
+                teeth: usize, budget: &mut Budget, stop: &Stop) -> Result<Vec<Tooth>, BodyqError>;
+pub struct Tooth { pub at: f64, pub point: Point3, pub curvature: Vec3 }
+pub enum Running { U, V }
+
+pub fn principal_curvatures(body: &Brep, face: FaceId, p: Point3, budget: &mut Budget,
+                            stop: &Stop) -> Result<Principal, BodyqError>;
+pub struct Principal { point, uv, normal, k1, k2, gaussian, mean, d1, d2 }
+
+pub fn tangent_face_chain_ordered(body: &Brep, faces: &[FaceId], angle: f64,
+                                  budget: &mut Budget, stop: &Stop) -> Result<FaceChain, BodyqError>;
+pub struct FaceChain { pub faces: Vec<FaceId>, pub undecided: Vec<Undecided> }
+pub struct Undecided { pub edge: EdgeId, pub why: Doubt }
+pub enum Doubt { Straddles { at: f64, angle: Ivl }, Unsupported(BodyqUnsupported) }
+
+pub fn sheet_seams(sheets: &[&Brep], zone: Length, tol: &ContinuityTolerances,
+                   budget: &mut Budget, stop: &Stop) -> Result<SheetSeams, BodyqError>;
+pub struct SheetSeams { pub seams: Vec<SheetSeam>, pub unproved: Vec<SheetMeet> }
+pub struct SheetSeam { pub meet: SheetMeet, pub along: [[f64; 2]; 2], pub same_sense: bool,
+                       pub continuity: Continuity }
+pub struct SheetMeet { pub sheets: [usize; 2], pub edges: [EdgeId; 2] }
+```
+
+New refusals: `BodyqRefusal::Count` (fewer than two teeth), `Singular { face }` (no normal or
+curvature at the foot); new defect `BodyqDefect::Gap { edge }`. BW4's `continuity` is split into
+`claims_of` and `along` so a seam between two bodies runs the same proof; `Faces::between` and
+`Edge::across` in `along.rs` build the faces of any two surfaces. Nothing BW4 returns changes.
+
+### 52.1 Method
+
+- **Combs.** A tooth is a point and a curvature vector. Along an edge it is `kappa N`,
+  `(C' x C'') x C' / |C'|^4`, from the curve's jet. Along a parameter line it is the normal curvature
+  times the unit normal, `(n . S_tt / |S_t|^2) n`, from the surface's jet to the second order; the
+  vector does not depend on the sign of `n`. Stations are even steps of the parameter, the ends
+  included; a closed edge's end is its start, so it takes `teeth` steps. A station with no tangent
+  is left out, and every tooth names its parameter, so a gap in the comb is visible. One unit a
+  station. **A pole is found relatively.** Along a sphere's parallel at the pole `|S_u|` is
+  `6e-17 r`, not 0 (`cos(pi / 2)`): an exact-zero test would give a tooth of length `1e16`. The
+  partials are taken not to span a plane when the shorter is under `1e-12` of the longer, or they
+  are parallel to that relative bound.
+- **Principal curvatures.** The foot (`face_uv`: closed form on the analytic kinds, one unit), the
+  jet there, and the second form in the orthonormal tangent frame `e1 = S_u / |S_u|`,
+  `e2 = n x e1`, as the symmetric matrix `-II(e_i, e_j)`. Its eigenvalues are `k1 >= k2` and its
+  eigenvectors the directions, `theta = atan2(2b, a - d) / 2`. At an umbilic the directions are the
+  frame's. **Sign: convex positive against the outward normal**, the natural normal where neither
+  side is solid (a sheet). A sphere reads `+1/r`, a cylinder `1/r` and `0`, a torus's inner
+  equator `+1/r` round the tube and `-1/(R - r)` along it. Both faces solid is
+  `NoMaterialSide`. This answers BW4's open question 4 the other way: BW4's drop is a
+  normal-section bend against the normal (a sphere is `-1/r`) because it is a *difference across an
+  edge*; a comb or a reading of one face wants the convex sign. The two never meet in one type.
+- **The pin chose the nearest face** among all faces of a sheet. Here the caller names the face
+  (`closest_to_point` already finds it): one function that scans every face would be a second
+  place that picks, and hides which face answered.
+- **Face chain.** Seeds first (each once, in order); then from each reached face its edges in id
+  order, each decided once (cache) by `tangent_all_along` at the caller's angle under the one
+  budget; a smooth (proved `Tangent`) edge adds each face of its fins. `NotTangent` and an edge
+  with fewer than two fins or collapsed join nothing and are not listed. **An edge the proof cannot
+  settle is named, not an error.** `Undecided` (`Doubt::Straddles`) and `Unsupported` (`Doubt::
+  Unsupported`: a NURBS face, three faces at an edge) are listed once in `undecided`; the pin lost
+  the whole chain on a refusal of a NURBS face.
+- **Sheet seams.** A seam is a run along which two sheets' boundary edges (curve edges with one
+  fin) lie together within `zone`. Each curve's two ends are dropped on the other
+  (`Curve::invert` on the interval; a foot off the interval is replaced by the nearer end); an end
+  within the zone *lands*, and each curve's run is the span of its landing ends and of the other's
+  landing ends' feet. Fewer than two distinct landing ends, or a run under `1e-9` of the interval,
+  is no seam (a corner touch). The run is *proved* when each curve over its run stays within the
+  zone of the other, certified by `curve_curve_gap(.., Aim::Against(zone))` both ways under the
+  budget; otherwise the pair is in `unproved`. A proved run is measured by BW4's proof over the
+  first sheet's curve across the run, between the two faces, the second face read on the side that
+  agrees across the seam (the fins running opposite ways along the run). The sense of the second
+  curve against the first is read from the two tangents at the middle of the run, so a whole
+  circle needs no guess at which end its seam foot falls on.
+  - **A proof, not stations.** The pin measured stations by the nearest point of each surface to a
+    guess, reporting five measures at each. BW4 replaced that by proved orders and measured drops
+    (74 §25), and a seam is the same `Continuity`. So `continuity_report`, whose station list this
+    replaces, is not ported: `continuity` per edge and `sheet_seams` are its two halves.
+  - **No `unmeasured`.** The pin listed seams whose faces had no orientation or no station. A fin's
+    sense is always known here, and the proof has no stations to lose.
+  - **The pin's loop rule is not ported.** A run that would wrap past a closed curve's seam does
+    not fit one interval; it is `unproved`, never `Apart`. Two closed curves that touch at their
+    seam points only have all four ends landing, a run of the whole of each, and the gap proof
+    fails: `unproved`, not a seam and not silence.
+
+### 52.2 Cases for and against
+
+- **Teeth are `usize`, with `Count` below 2; the pin's 2000 cap is dropped.** For: the budget is
+  the bound. Against: a caller can ask for a million teeth and get them (and pay).
+- **`Tooth` has `at`.** For: an omitted station is visible. Against: a tooth of an edge comb
+  and of an iso comb mean different parameters.
+- **Convex-positive principal curvatures against BW4's section drop sign.** See above. For: each
+  matches its use and the pin. Against: two signs in one crate; both are documented and each
+  test pins its own.
+- **`FaceChain::undecided` holds `Doubt`, not a bare edge.** For: a caller can tell a straddle
+  (loosen the angle) from an unsupported face (nothing to loosen). Against: one more type.
+- **Seams: `unproved` covers refuted and open runs alike.** For: from the ends, the curves may
+  part between them, whether the proof or the refutation said so. Against: a caller cannot tell a
+  certain non-seam from an undecided one; the refuted case is a different edge that happens to
+  share two end points.
+- **Seams are proved against `zone`, measured from the first sheet's curve.** The faces' own
+  gap is surface to surface at that curve's point, so a second edge that bulges inside the zone is
+  not measured on its own curve. For: one curve, one parameter, as BW4. Against: G0 does not see
+  an edge that is `zone` off the other.
+
+### 52.3 Tests
+
+**`tests/curvature.rs` (9).** The circle comb is `1/R` towards the axis at 12 distinct stations
+(the start once); a straight edge combs to zeros with both ends; the cylinder's parameter lines
+bend `1/R` round and `0` along; a sphere's poles have no tooth on a meridian or a parallel and
+the rest read `1/r`; refusals (`Count`, `NotFinite`, `Collapsed`), one unit a station,
+`Exhausted`, `Cancelled`; principal curvatures of a cylinder (`1/R`, `0`, directions round and
+along, the foot), a sphere (`+1/r` twice), a pole (`Singular`) and a torus inner and outer
+equator (`+1/r`, `-1/(R - r)`, Gaussian `-1/(r (R - r))`).
+
+**`tests/face_chain.rs` (6).** A stadium's four walls chain from one and its caps do not; a box and
+a can chain nowhere (the can's seam is smooth and joins its wall to itself); picks come first, once
+each; two walls 0.3 degrees apart chain at 0.5, not at 0.2, and at 0.3 the edge is named
+`Straddles`; a NURBS face is named `Unsupported(Nurbs)` and the chain stops short of it; angle
+refusals, `NoEntity`, equal work for equal runs, `Exhausted`, `Cancelled`.
+
+**`tests/sheet_seams.rs` (8).** Two coplanar rectangles on one plane are G4 by identity; on two
+frames the same plane is proved G4 by the series; a rectangle shifted by half meets over `[0.5, 1]`
+of each edge; a corner touch, a gap and a single sheet have no seam; a bulged edge is `unproved` at
+a zone of 0.1 and a G4 seam at 0.5; **a plane tangent to a quarter pipe is G1 and its jump is 1/r
+for either plane normal and either order** (this fails if the second face is read on the wrong
+side: the angle would be pi); a disc capping a tube meets it on the whole circle, G0 proved, G1
+refuted at pi/2; tolerance refusals, equal work, `Exhausted`, `Cancelled`.
+
+**Not ported, with what each proved:**
+
+| pin test | what it proved | where |
+|---|---|---|
+| `continuity_report` tests (`edge_continuity_*`) | the station list over a body's edges | BW4: `continuity` proves an edge, with the same box, stadium and cylinder cases |
+| `a_disc_capping_a_tube_meets_it_at_stations_on_the_circle` | stations on the circle | here, as the proof along the circle |
+| the kernel's `principal_curvatures_*` on NURBS | the second form of a spline | NURBS faces: step 5 |
+| `iso_comb` on a NURBS surface | the same | the jet takes a NURBS surface; no test until a made one exists |
+
+### 52.4 Costs (release, local box, mean of 50 runs)
+
+| case | units | time |
+|---|---|---|
+| `sheet_seams` tube and disc, zone 1e-6 (whole circle) | 11,401 | 32.5 ms |
+| plane tangent to a quarter pipe, zone 1e-6 | 115 | 0.56 ms |
+| two coplanar rectangles, zone 1e-3 | 66 | 0.059 ms |
+| `edge_comb`, `iso_comb`, `principal_curvatures` | 1 a station / 1 | not measured (a jet each) |
+
+The tube is dominated by the gap proof on a full circle at a zone of 1e-6 (and G0 at 1e-6 mm, as in
+74 §25.4). No existing path changed: `continuity` is the same code split in two, and `Edge::of`
+builds its faces through `Faces::between`; the BW4 tests pass unchanged. Before: n/a for the new
+functions.
+
+### 52.5 Deviations
+
+- Not ported: `continuity_report` (replaced by BW4's proof, §52.1), the pin's `unmeasured` and the
+  nearest-face scan of `principal_curvatures` (the caller names the face).
+- `(&mut Budget, &Stop)` on all five, as BW4 (R8).
+- `Tooth` carries its parameter; the pin's combs had only point and vector.
+- Pole handling by a relative bound, not an exact zero (§52.1).
+
+### 52.6 Open questions
+
+1. Should `sheet_seams` take a sheet's *face* boundary as well as one-fin edges, for a sheet that
+   is part of a closed body (an open shell cut from one)? Today only one-fin curve edges are tried.
+2. NURBS edge curves and faces: `Curve::invert` and the field wait on step 5 and SU6b; a seam over a
+   NURBS curve is `Unsupported(Nurbs)`.
+3. Should the run proof use a zone looser than the G0 tolerance? Today both are the caller's.
+4. A run that wraps past a closed curve's seam is `unproved`: should the run be two intervals?
+
+### 52.7 Proposed 04 row
+
+| 11-28 | (For the owner's review) **BW10: combs, principal curvatures, sheet seams and the tangent face chain in scx-bodyq.** `edge_comb`, `iso_comb` give a `Tooth { at, point, curvature }` per station (a station with no tangent or at a pole is left out, found relatively); `principal_curvatures(body, face, p, ..) -> Principal` signs convex positive against the outward normal (BW4's drops keep their section sign); `tangent_face_chain_ordered(body, faces, angle, ..) -> FaceChain { faces, undecided }` joins faces across edges proved tangent and names the edges it cannot settle instead of failing; `sheet_seams(&[&Brep], zone, tol, ..) -> SheetSeams { seams, unproved }` finds the runs where separate sheets' boundary edges lie together (certified both ways by `curve_curve_gap`) and measures each with BW4's proof, the second face read on the agreeing side. `continuity_report` is replaced by BW4's `continuity`. New refusals `Count`, `Singular`; defect `Gap`. Edges: none | A seam is a proved run and a measured order of contact, not nine stations; no failing default for a pole or a NURBS face. Against: the run's wrap past a closed seam is `unproved`; the tube seam costs 11,401 units at a zone of 1e-6 | 74 §52 |
+
+## 54. HL5b as built (11-29)
+
+HL5b answers open question 2 of §47.6. The question was whether `sweep_rim`'s extra cost
+(about 3.5 µs a face) came from recognising each face's quadric three times. It does not, and
+§47.5's reading of its own table was wrong. The quadric is cheap: for every analytic face it is
+a clone and two boxes, and a block's six faces together cost about 1 µs. Almost all of the lean
+pass, and almost all of HL3's `outline`, was the face containment test that `FaceState::lean`
+ran on every call.
+
+### 54.1 What changed (crate-private; no public API change)
+
+- **`outline::Faces`** finds each face's closed forms (`FaceState`: quadric, rims, material
+  side) once per body. The silhouettes, the outline and the sweep's leans read the same
+  states. `silhouette::of_body` and `outline::of_body` take `&mut Faces` instead of the body.
+  `silhouettes`, `outline`, `Scene::{silhouettes, outlines, hidden_lines}` build one per call
+  and body. `sweep_rim` builds one and passes it to all three passes. Planes are still not
+  asked for in a silhouettes-only call.
+- **`FaceState::lean`** returns a `Leaning { lean, normal, within }`. It no longer says
+  whether the foot is on the face. `FaceState::holds(&Leaning)` asks that question, and only
+  where the answer is read: the two side steps of an edge-on face in `lean_near` (asked only
+  for a side that would win), and `sweep_rim`'s split test.
+  - The point `lean_near` judges lies on an edge. Its foot is on the face's boundary, where
+    `Face::contains_uv` refines to its budget and answers `Near`, never `Inside`. The old
+    code paid for that answer on every outline stretch and every lean, then dropped it.
+- Results are unchanged: the same decisions, read in the same order. The 79 scx-hlr tests
+  pass unedited.
+
+### 54.2 Measurements
+
+Release build, the same harness as §47.5 (mean of 2,000 calls, direction (0.3, 0.9, −0.2);
+`hidden_lines` mean of 200 on a one-body scene). Time is in µs. Recognitions are calls of
+`Run::quadric` per call, counted by a side-channel counter that is not committed.
+
+| body | `silhouettes` | `outline` | `sweep_rim` | `hidden_lines` | recognitions: `sweep_rim` |
+|---|---|---|---|---|---|
+| block (6) | 0.08 -> 0.03 | 75.4 -> 4.2 | 89.5 -> 4.3 | 53.7 -> 54.9 | 12 -> 6 |
+| cylinder (3) | 9.8 -> 9.8 | 144.6 -> 11.3 | 167.7 -> 21.3 | 85.9 -> 77.2 | 7 -> 3 |
+| cone (3) | 7.1 -> 6.1 | 198.6 -> 7.8 | 227.6 -> 14.5 | 86.7 -> 80.2 | 7 -> 3 |
+| sphere (1) | 0.44 -> 0.48 | 0.12 -> 0.11 | 0.98 -> 0.87 | 2.03 -> 2.02 | 2 -> 1 |
+| torus (1) | 0.99 -> 0.98 | 0.09 -> 0.08 | 1.51 -> 1.43 | 1.61 -> 1.63 | 2 -> 1 |
+
+- `sweep_rim` now costs what silhouettes plus outline cost, within noise. §47's +13-31 %
+  is gone.
+- HL3's `outline` is 13 to 25 times faster, and `sweep_rim` 8 to 21 times.
+- HL1 and HL2 are unchanged within noise. Each already recognised a face once per call
+  (`silhouettes`: curved faces only; `hidden_lines`: through its one silhouettes pass).
+- Before the change, a separate timing split the lean calls of `outline` plus `sweep_rim` on
+  the block (54 calls per iteration) as 4.6 µs in `invert` and 383 µs in `contains_uv`.
+
+### 54.3 Open
+
+1. `Scene` could keep one `Faces` per body across views, since the states do not depend on
+   the view. Drawing many views of one scene would then recognise each face once in all. It
+   needs interior mutability (or a `&mut Scene`) and budget charging at first use; not built.
+2. HL2's rays rebuild each face's rims per ray (`visibility.rs`, `rims(face, &tol)`). They
+   could read the same `Faces`. HL2's time is not dominated by this on the primitives; not
+   measured further.
+
+### 54.4 Proposed 04 row
+
+| 11-29 | (For the owner's review) HL5b: in `scx-hlr`, a face's closed forms (quadric, rims, material side) are found once per body and call (`Faces`) and read by the silhouettes, the outline and a sweep's leans. Whether a lean's foot lies on the face is a separate question (`FaceState::holds`), asked only where its answer is read. No public API change; results unchanged | `outline` 13-25x and `sweep_rim` 8-21x faster on the primitives (block 75 -> 4.2 and 89 -> 4.3 µs); one recognition per face. §47's cost was the containment test on edge points, not recognition. Against: states are not yet kept across views of one `Scene` (open) | 74 §54 |

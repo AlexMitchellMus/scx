@@ -2494,3 +2494,364 @@ budget units (survey: one per box or solve; march: one per step tried):
   3.7 minutes in debug, the workspace's slowest, from the vertex count above and the survey
   run five times per case. They are well within `cargo xtask fast`, and SM8's coarser steps
   cut both.
+
+## 24. SM8 as built (11-28)
+
+SM8 proves the march's answer (row SM8, §4.7, §4.8). A branch is now one C1 cubic B-spline
+with its two pcurves on the same knot vector, and each span's residual on each surface and
+its distance to the intersection are enclosed, not estimated. A span neither proof bounds
+below the resolution is `SsiError::Uncertified` there. The march steps by the span bound
+(`h ~ (384 tol / kappa^3)^(1/4)`), the follow-up named in 23.4: 90 to 170 times fewer
+vertices, and every case of SM7's table 2 to 4 times faster but the spheres, whose time is
+the survey's.
+
+### 24.1 What exists
+
+- **`general/march.rs`** (module docs hold the method).
+  - **The step.** `h` is the least of the turn bound, the Hermite span's deviation
+    `kappa^3 h^4 / 384 <= FIT tol` with `FIT = 1/8`, a tenth of the extents and twice the
+    last step. The chord-deviation bound `kappa h^2 / 8 <= tol` is gone.
+  - **The answer.** Per span the cubic Hermite of its ends' points with their unit
+    tangents, on a parameter of the span's length estimated from chord and turn
+    (`span_length`). The pcurves take the uv velocities of the same tangents on the same
+    parameter. Every inner knot is doubled: `[0 x4, t_1 x2, ..., T x4]`, C1. The 3D curve
+    and both pcurves share the knots; vertices within the resolution are merged as before.
+  - **Fritsch-Carlson** (`certify.rs`, `limit`). Where a pcurve span's Bézier points leave
+    the range it may cover (the extent, cut at the nearest knot line on each side where the
+    surface is less than three times differentiable: `cell`), both ends' velocity
+    components on that axis are cut by Fritsch-Carlson's rule, so the span is monotone
+    between them. A vertex keeps the least cut of its two spans. The limit runs again
+    after every round of splits, and a span whose ends changed is tested again.
+  - **Closed branches on a seam** (`closing`). A closed branch ends at its first vertex.
+    Where that vertex lies on a periodic seam, it ends on the seam's side nearer the last
+    vertex, so no pcurve span crosses the whole period.
+  - **Seeds at the new step length** (decision 7). Three changes keep every seed met
+    where SM7's short steps met it by accident:
+    - The span into a node: an arc that reaches a node within two steps ends with one span
+      from its last vertex to the node. The seeds on that span are now used, as a step's
+      are (a piece-edge seed lay on it, and was marched again from the node's far side:
+      `Stalled` on Steinmetz at `1e-6`). If the node is farther than one step, the march
+      steps halfway first, so that span is within a step's bound (it was 1.7 steps on
+      `y23_t2_ex3`, 7.7e-6 off a seed at a coincidence of `1e-6`).
+    - The first step from a node is at most half the distance to the nearest other node,
+      so the next node is met, never stepped past (`y23_t2_ex3`, two nodes 0.04 apart).
+    - A step is rejected and halved when a seed lies beside its span, nearer than a 64th
+      of the chord but farther than four coincidences: the span is off the curve by more
+      than its bound allowed (curvature rising across the step), and the seed would be
+      passed and found used later (`y23_t2_ex3`, 7.3e-6 at `1e-6`).
+- **`general/march/certify.rs`** (new): `certify(vertices, closed) -> Result<(vertices,
+  Certificate), SsiError>`, per branch, `pub(super)`.
+  - **Residual** (`residual`), on each surface, of `e(t) = S(p(t)) - c(t)`: the Hermite
+    interpolant of the ends' `e` and `e'`, at most `max |e_i| + 4 delta (|e_0'| + |e_1'|) /
+    27`, plus `delta^4 / 384 sup |e''''|`. `e''''` is enclosed by the chain rule from the
+    surface's partials to order four over the span's uv box (`partials_over`, with knot lines
+    crossed at least three times differentiable) and the pcurve's Bézier derivatives. Where
+    a knot line inside the box leaves the surface less smooth, the order-two form
+    `delta^2 / 8 (sup |e''| + sup |H''|)` is used. A knot line the ends straddle is first
+    cut by a vertex solved on it (`straddle`, `knot_vert`).
+  - **Distance** (`krawczyk`): a parametric Krawczyk test on the four offsets of the pcurves'
+    points, for `S_A - S_B = 0` and `n . ((S_A + S_B) / 2 - c(t)) = 0`, with `n` the chord's
+    direction (the ends' tangents' sum where the chord is under about `1e-12`). The
+    residuals and the Jacobian are enclosed over the uv boxes widened by the test's radius.
+    When it closes, every `c(t)` has a unique intersection point on its plane within the
+    residual plus the Jacobian times the radius.
+  - **Splitting.** A span is proved when both residuals are within the coincidence and the
+    distance within four. Otherwise it is split at a vertex solved on the plane across its
+    middle, and tested again.
+  - **Beside a crossing node.** The normals agree at the node, so the test cannot close on a
+    span that ends there, and closes only loosely beside it. Such a span is bounded by the
+    node's own bound plus its farthest Bézier point's distance from the node. From six
+    splits on, a span keeps the looser bound it has: the test's, or the node's once that
+    is within a quarter of a thousand coincidences (or `2 sqrt(gamma_64)` times the points'
+    size). It also keeps the node's when the span is no nearer the node than its own length,
+    so no split halves it, within `sqrt(tol reach)` (`reach` the points' size). Below the
+    resolution, or at 60 splits, a span with no bound at all is `Uncertified`.
+  - **The certificate** is the greatest of the spans' bounds plus the rounding of the
+    points' size, per claim.
+  - **Budget.** One unit per span tested and per vertex solved.
+- **`SsiError::Uncertified`** (SM3's variant) is now returned, at the span's middle.
+  `Basis::Certified` is unchanged: the body layer stores these certificates under it
+  (`traced.rs`).
+
+### 24.2 Decisions, for and against
+
+1. **C1 cubic Hermite on doubled knots, not a C2 fit.**
+   - For: each span is fixed by its two vertices alone, so a span is proved, split and
+     proved again without touching its neighbours. The march's points and tangents are
+     already on the curve to the corrector's tolerance.
+   - Against: two knots per vertex, so the control net is twice the vertex count, and the
+     curve is C1, not C2.
+   - Change if: a consumer needs C2 (a later knot removal can merge spans whose joins are
+     C2 within the coincidence).
+2. **`FIT = 1/8` of the coincidence for the step's span bound.** Measured at a half, an
+   eighth and a sixteenth: SM7's five quick cases total 23,549, 22,917 and 23,804 units.
+   - For: the residual enclosure overestimates the true deviation (the `sup |e''''|` over
+     a box, and the ends' term), so a coarser step splits more spans, each split a solved
+     vertex and two more tests. An eighth is the least total, and the best on Steinmetz.
+   - Against: the optimum is flat, within 4%, and may differ on other curves.
+3. **Fritsch-Carlson only where a span would leave its cell.** Inside the cell the Hermite
+   is left alone: its uv overshoot is within the surface's domain and the residual bounds
+   it. At the extent or at a low-continuity knot line an overshoot would evaluate the
+   surface where the enclosure is not valid.
+4. **The Krawczyk plane's normal falls back to the tangents' sum.** A knot vertex at `pi` on
+   the T-pipe left a span of 6.6e-13, whose chord has no direction to `1e-12`. The test
+   failed there and the span was `Uncertified`, in four unit tests of the general path.
+5. **Beside a crossing node the bound is the node's plus the reach, capped.**
+   - For: no proof of distance closes at a point where the normals agree, and halving the
+     span does not halve that bound. Without a stopping rule, splitting ran to the
+     resolution.
+   - Against: Steinmetz claims `9.0e-7` at a coincidence of `1e-9`, where SM7's estimate
+     claimed `8.8e-9`. The points are as close as before: the claim is looser, not the
+     curve.
+   - Change if: a node-aware enclosure is built (the relative form's quadratic about the
+     node bounds the distance by `|x|^2`, not `|x|`).
+6. **The closing vertex takes the seam's side nearer the last vertex.** The torus test
+   took 294 s in debug: a loop started on the torus's `u = 0` seam closed at `u = 0` after
+   a last vertex at `u = 0.993`, so its last pcurve span crossed the whole period. The
+   knot cuts then filled it with far-side vertices.
+7. **Seeds are met by the span, with the step shortened where they would be missed.**
+   - For: linking stays by identity (SM7's decision): each seed is used once, by the span
+     that passes it. The span bound is an estimate from the curvature at the step's start,
+     so a span can be off the curve by more than `NEAR` coincidences where the curvature
+     rises; the guard catches the case that matters, a seed beside the span.
+   - Against: a seed scan over a wider box per step tried (no units), and one step more per
+     node approach. A seed of another branch within a 64th of the chord also shortens the
+     step, until the chord is 64 times its distance.
+   - Change if: the bound takes the curvature's derivative, so the span is within it by
+     construction.
+
+### 24.3 Tests
+
+No test was removed. Changed:
+
+- `tests/march.rs`:
+  - The branches are sampled per span of the B-spline (128 per span for the accuracy
+    test, 8 for the torus), not at their control points.
+  - `every_branch_is_on_the_truth_and_covers_it`: the pcurves share the curve's knots,
+    the pcurve claim is at most `1e-8` (was `1e-6`), pcurve points at 16 per span are within
+    it, and `to_intersection` is at most `1e-8`, or `1e-6` for a branch ending at a crossing
+    node (decision 5).
+  - Debug builds run fewer cases. The accuracy test runs a tiny loop (`delta` 1e-3) and
+    cylinders (1, 2, 0.3) at `1e-9`; the bits test the two tiny loops and those cylinders;
+    the budget test the cylinders in place of the spheres; the closed-curve test without
+    the spheres; the torus test two heights of three. The spheres' survey alone takes about
+    a minute unoptimised. Release builds run every case.
+- `general/tests.rs`: `points` samples eight per span and the ends.
+- `general/tests/apart.rs`: `touching_and_crossing_pairs_are_never_dropped` takes
+  `Uncertified` as a refusal where it lies, as `Unresolved` is: surfaces within the
+  coincidence of tangent along a curve.
+
+Debug times (`cargo nextest`, loaded machine): the accuracy test 19.5 s (was 2.5 minutes),
+bits 9.5 s (was 3.7 minutes), torus 11.4 s, the rest under 5 s.
+
+### 24.4 Measured (release, throwaway timer, not committed)
+
+The SM10 corpus (113 cases, release, run back to back with main at the branch's base): no
+verdict changes, pass 63, refused 44 (singular 5, unresolved 38, untraced 1), failed 6
+(incomplete 1, wrong topology 5), and no certificate fails. Times are noisy on a loaded
+machine: the 76 timed cases but `y23_t2_ex3` take 3.9 s before against 4.1 s; `y23_t2_ex3`
+takes 7.2 s against 10.0 s, all of it in `certify` beside its four crossing nodes (about a
+thousand failed Krawczyk tests per arc, decision 5), while its claim falls from `3.7e-6` to
+`3.6e-7`.
+
+Per pair, as 23.4 (`intersect` end to end at `1e-9`):
+
+| case | pin, `strip` off / on | before (main) | `sm8` | units, before / `sm8` (survey + march) | vertices, before / `sm8` | claim, `sm8` |
+| --- | --- | --- | --- | --- | --- | --- |
+| sphere and sphere | 0.71 / 1.05 ms | 2.78 s | 2.66 s | 212,056 / 128,345 (126,222 + 2,123) | 85,887 / 865 | 4.0e-9 |
+| tiny loop, `delta` 0.5 | 0.21 / 0.63 ms | 166 ms | 56 ms | 91,765 / 3,055 (1,301 + 1,754) | 90,489 / 746 | 3.7e-9 |
+| tiny loop, `delta` 1e-3 | 0.12 / 0.46 ms | 47 ms | 23 ms | 20,602 / 1,499 (1,051 + 448) | 19,552 / 225 | 1.9e-9 |
+| cylinders 1, 2, offset 0.3 | 0.41 / 0.50 ms | 288 ms | 69 ms | 148,236 / 4,231 (2,432 + 1,799) | 145,828 / 898 | 1.5e-9 |
+| cylinders 1, 2, offset 1.6 | | 243 ms | 61 ms | 122,492 / 3,833 (2,441 + 1,392) | 120,076 / 694 | 2.4e-9 |
+| Steinmetz 1.5, 1.5 | | 420 ms | 166 ms | 193,992 / 10,325 (7,360 + 2,965) | 186,642 / 1,317 | 9.0e-7 |
+
+Before is local main at the branch's base, the same harness, run back to back. Vertices
+for `sm8` are the spans' ends (half the control points); the claim is the greatest
+`to_intersection`.
+
+- **The march is now the smaller part.** Its units fall 40 to 90 times (1,754 against
+  90,464 on the large tiny loop) and the vertices 90 to 170 times; the survey's units,
+  unchanged, are now most of every case. Time falls 2 to 4 times but on the spheres.
+- **The spheres are the survey's.** Their survey takes 126k units and about 2.8 s in
+  `plans` (SM5's), unchanged by this branch; the march is 2.1k units.
+- **The claims.** Every case but Steinmetz claims within `4e-9`. Steinmetz claims `9.0e-7`
+  (decision 5).
+
+### 24.5 Open
+
+- **The spheres' survey** (24.4): 2.8 s of `plans` against the pin's 1 ms, SM5's or
+  SM11's.
+- **The claim beside a crossing node** (decision 5), up to `sqrt(tol reach)`.
+- **`certify` beside crossing nodes** (24.4): `y23_t2_ex3` spends about 2.8 s more in
+  failed Krawczyk tests at the node concessions; a cheaper test before splitting there.
+- **Two knots per vertex** (decision 1), if a consumer wants fewer.
+
+## 25. SM9 as built (11-28)
+
+SM9 puts the general intersector into the Boolean (row SM9). Stage 4 now traces a pair of
+faces that no closed form covers, where it used to refuse it as `Unsupported(SsiPair)`. A
+pair the intersector refuses stays a typed refusal: `SsiPair` carries the intersector's own
+`SsiError`, as SM3 made it. The tpipe (two cylinder walls of unlike radii meeting in a
+quartic) now builds, and its volume is judged on the testkit's truth.
+
+### 25.1 What exists
+
+- **`scx-boolean` `faceface.rs`, stage 4.** On a pair `analytic::intersect` does not solve:
+  - `apart` first, as before, so a pair whose faces provably cannot touch is dropped
+    without tracing.
+  - Then `general::intersect` over each face's uv box, with each periodic direction that
+    spans a whole period replaced by the surface's period (`one_period`). A face's box is a
+    rounded-out enclosure, so a whole cylinder wall's box is a few ulps wider than the
+    period, which the surface's NURBS image refuses.
+  - An `SsiError` becomes `BooleanError::of_ssi` (budget and stop as themselves, every
+    other cause `Unsupported(SsiPair { a, b, kinds, cause })`).
+- **`Found::traced`** turns `Traced` into stage 4's sections:
+  - **The certificate is checked against the resolution.** A branch whose
+    `to_intersection`, or either surface's `OnSurface::Within`, exceeds
+    `Resolution::approx()` is refused `SsiError::Uncertified` at its start. Stage 4's edges
+    are written with no accuracy, so a looser curve would be a gap no record holds.
+  - **Seam and pole nodes are joined.** Such a node splits a branch only because one
+    surface's uv is not continuous there; the 3D curve is. Where exactly one arc ends at
+    the node and exactly one starts there, the two are joined (`joined`: knots
+    concatenated with a knot of multiplicity `p` at the join, C0), or, when they are the
+    same arc, it becomes a closed loop.
+  - **Rim ends that meet are closed.** An open branch from a rim to a rim whose two ends
+    are within `approx()` of each other is a closed loop cut at a seam of one face's
+    one-period box. This is the tpipe's case: the branch wall's seam.
+  - **Crossing nodes are not joined.** Their arcs' ends are cut by the merged points, as
+    any section's are.
+  - Touches and coincident pieces pass through as the closed forms' do.
+- **Cuts on a B-spline** (`nurbs_foot`, used by `cut_at` and `turned`): per knot span, the
+  exact foot on a degree-1 segment, else 16 samples and Newton on `(C - p) . C'`, accepted
+  within the reach. `turned` snaps a cut within `1e-12` of the length to the end (a cut at
+  `t = 1.3e-19` was refused before, giving `LooseSection`).
+- **Stage 5** writes the traced curve's pcurves as every section's: `pcurve_of` gives the
+  exact `Curve2::OnChart` of the 3D curve on each analytic surface, certified by SM1b's
+  interval subdivision. The intersector's own B-spline pcurves are not used (25.2,
+  decision 4).
+- **`scx-nurbs` `eval_over.rs`: centred interval enclosures.** `point_over` and `jet_over`
+  now meet the basis-form enclosure with the centred form `C(m) + C'(B) (B - m)` and keep
+  the intersection. The basis form has the dependency problem: over a narrow parameter box
+  its width is about the box's width times the control points' size, not the curve's
+  change. The centred form is used where it is valid, a box with no interior knot of
+  multiplicity above the degree (`spread`), and the f64 path is unchanged (a point is not
+  spread).
+
+### 25.2 Decisions
+
+1. **`apart` then `general::intersect`, not `scx_ssi::intersect`.** Stage 4 has already
+   tried the closed forms (`analytic::intersect`) and owns the `apart` test that drops a
+   pair with no contact (BO2b's follow-up, 04 BO5). Calling the general intersector
+   directly runs neither twice.
+2. **One-period boxes** (above). For: a whole wall is traced once. Against: none found;
+   the answer is in 3D, so nothing downstream reads the window.
+3. **The certificate bound is `approx()`, half the zone** (`5e-6` at the default
+   resolution). The tpipe's claim is `4.99994e-6`, inside it but close: the field path
+   certifies to its coincidence tolerance, the zone, not to the bar stage 4 holds it to.
+   Swapped (branch union pipe) the claim lands just past the bar and the pair is refused
+   `Uncertified` at the branch wall's seam, a typed refusal, not a wrong body. Two looser
+   and two other bars were tried and rejected:
+   - the whole zone (the bound an edge with no accuracy may have): the algebra suite then
+     built bodies the later stages refused (`Defect(Build)`, the contract's
+     `SignUndecided`, `LooseSection` on crossed cylinders), and the torus touch was lost;
+   - tracing at half the resolution (`Resolution::new(approx)`): it changes what touch and
+     coincidence mean to the intersector, and the torus touch was lost the same way.
+   The fix belongs in the intersector: a certification tolerance the caller passes (25.5).
+4. **Pcurves from `OnChart`, not the intersector's B-spline pcurves.** A deviation from
+   row SM9's "certified uv". `OnChart` is exact by construction on an analytic surface and
+   certified by SM1b; it is what every other section's pcurve already is, so stage 5 needs
+   no second path. The intersector's pcurves would be a second approximation, certified
+   only to the tolerance, on surfaces with exact charts. They remain the way for NURBS
+   faces, which stage 4 still refuses (`Unsupported::Nurbs`).
+5. **The centred form in `scx-nurbs`.** A change outside `scx-boolean`, needed twice:
+   - SM1b's chart check (`certify`) ran out of its `1 << 14` boxes on the tpipe's curve,
+     because the basis-form enclosures forced boxes of about `1.7e-4` on a curve of 30,235
+     knots (`Undecided { check: Band }`);
+   - the face boundary's uv box (`scx-brep` `Boundary`) needs a finite and tight
+     `Curve2::point_over`, or the face has no box and the build fails `Defect(Build)`.
+   The centred form is the textbook remedy. It is only met with the basis form, so no
+   enclosure is wider than before.
+6. **Tests judged on truth.** BO5's tpipe test (an expected `Unresolved(SsiPair)`) is
+   removed on purpose. The tpipe joins the testkit's boolean recipes as `Built`, with its
+   truth volume `102.5 pi - tpipe_overlap()`, checked to `1e-9` relative; swapped, the
+   same volume or the typed `Uncertified` of decision 3. The torus-box cases stay `Unsupported(SsiPair)`, as the intersector still
+   refuses them; their tests are kept.
+
+7. **A face bounded by a traced edge.** Two readers of a result still refuse NURBS
+   edges, and SM9 types them rather than calling them failures:
+   - the Boolean's own contact test (`contact.rs`), when its boundary test cannot place a
+     point on a face, now answers `Unsupported::Nurbs` at the face's NURBS edge (step 5's
+     work, already named) and keeps `Defect(UvUndecided)` for every other face;
+   - the algebra suite's point classifier (`scx_bodyq::classify_point`) refuses NURBS
+     edges by name; such a point is skipped and the rest are judged, as `recipes.rs`
+     already counts them. The contract's `Mass(Unsupported(SignUndecided))` on a body with
+     a traced edge is judged on by the measures and points, not failed (25.5).
+
+### 25.3 Tests
+
+- `scx-boolean` `tests/recipes.rs`: `walls_meeting_in_a_traced_quartic_are_built` (the
+  `GENERAL` recipes checked as every recipe is: topology, validity, volume) and
+  `the_tpipe_swapped_has_the_same_volume_or_is_refused_uncertified` (branch union pipe:
+  the truth volume, or `Uncertified` at `(0, 2, 1.5)`, decision 3).
+- `scx-boolean` `tests::apart::a_block_touching_a_torus_keeps_the_touching_pair`: the
+  cause is now the intersector's (`Unresolved` holding the touch, or `Uncertified` within
+  `1e-3` of it); clear by half the coincidence the pair may be proved apart (25.5).
+- `scx-boolean` `tests/algebra.rs`: classifier refusals of NURBS edges skip the point; the
+  contract's `SignUndecided` is judged on (decision 7).
+- `scx-testkit` `recipe/boolean.rs`: tpipe's outcome is `Built` (one solid region, one
+  shell, genus 0); `tests/recipe.rs` counts 15 built, 0 non-manifold, 2 `SsiPair`.
+- `scx-difftest` `t_slice`: tpipe's work baseline (30,376) is in `slice_work.txt`, and its
+  classification is a recorded `ScxGap`: 66 of its 1,223 certain points fail because
+  `classify_point` refuses the traced NURBS edges (25.5); volume and the rest pass.
+- Removed: `tests::unsupported::tpipe_walls_of_unlike_radii_meet_in_a_quartic`, which
+  proved the tpipe was refused as `Unsupported(SsiPair)` naming the two walls, in both
+  operand orders. It is
+  removed on purpose: the pair is now built and its volume checked.
+
+### 25.4 Measured
+
+A throwaway timer (not committed) ran every testkit boolean recipe with operands, best of
+five, release build, twice each on the same machine at main and at SM9; the faster run of
+each is given.
+
+| Recipe | main | SM9 |
+|---|---|---|
+| tpipe | `SsiPair`, 0.008 ms | built, 248 ms, work 30,376 |
+| seam-torus-box | `SsiPair`, 0.012 ms | `SsiPair` (the intersector's cause), 0.34 ms |
+| seam-vertex-torus-box | `SsiPair`, 0.014 ms | `SsiPair`, 0.28 ms |
+| seam- and off-seam-cylinder-sphere, seam-torus-sphere | built (closed forms) | the same, same work, 0.97-1.01 times |
+| the other 31 recipes (closed forms) | 235.4 ms in all | 237.5 ms in all; every work count the same |
+
+The closed-form recipes do the same work, unit for unit: stage 4's new arm is reached only
+by `General` pairs. Their times differ by 0.96 to 1.08 times on the small cases (under
+0.4 ms, noise on a shared machine) and by 1.00 to 1.01 times on the four large ones
+(plate-12 113.4 to 114.4 ms, gear-60 81.5 to 81.8 ms). A refused torus-box pair now costs
+the intersector's attempt, about 0.3 ms. The tpipe's 248 ms covers the trace, its
+certificates (a curve of 30,235 knots, about 15,000 cubic spans) and the chart checks of
+its pcurves; it was not split further.
+
+### 25.5 Open
+
+1. **A certification tolerance the caller passes (SM8, SM6a).** The field path certifies a
+   branch to its coincidence tolerance, the zone, while stage 4 needs half of it. The
+   tpipe's forward claim (`4.99994e-6`) passes by a hair and the swapped order is refused.
+   `general::intersect` taking the bound to certify to would let stage 4 ask for
+   `approx()` and get it, or a refusal that says so.
+2. **A touch within the resolution proved apart.** The block clear of the torus by half
+   the coincidence (`5e-6`) is proved apart by the intersector and the pair is dropped,
+   where the closed forms would report a touch within coincidence. The result is two
+   bodies `5e-6` apart, below the resolution. Which answer the SSI owes a pair inside the
+   resolution is the intersector's contract (SM4, SM6a), not stage 4's.
+3. **Signing a shell beside a traced edge.** `scx-mass`'s volume enclosure answers
+   `Unsupported(SignUndecided)` on some results bounded by a traced edge (a curve of many
+   thousand spans): the contract, twelve times over the algebra suite, on bodies whose
+   measures and points agree with the oracle and the laws, and the walls build's `pinch::nest` on the de-morgan
+   torus/abut case, which maps it to `Defect(Build)` (now in `KNOWN` with BO10b's other
+   build case). Typing `pinch`'s mass errors (an `Unsupported` stays one) and a sign by
+   support plane for such a shell are the follow-ups; `pinch.rs` is BO12b's, left alone.
+4. **The classifier across NURBS edges.** `scx_bodyq::classify_point` still refuses a
+   point whose ray meets a NURBS edge (244 points over the algebra suite, skipped). Each
+   such body is still judged by its measures and its other points.
+5. **The torus-box pairs** stay refused by the intersector (`Unresolved` at the
+   tangency, or `Uncertified` for the branch through it): SM6b's touches and SM7's
+   valleys.

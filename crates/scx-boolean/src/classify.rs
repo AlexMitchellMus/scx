@@ -5,7 +5,9 @@
 //! other operand, out of it, or on it (on a face of it, within coincidence). The answer is
 //! one per *component*: the pieces of one operand joined across edges where the operands do
 //! not meet. Where they meet an edge has fins of both operands (a section, a lying piece,
-//! an edge one shares along the other's), so the components stop there.
+//! an edge one shares along the other's), so the components stop there. A collapsed edge
+//! (a pole) joins nothing: it is one point, and a section ending there parts the pieces
+//! that share it.
 //!
 //! - **Coincident pieces first.** A piece of a face stage 4 found coincident with a face of
 //!   the other operand is classified by a point inside it: on that face (or another
@@ -50,10 +52,10 @@ use crate::imprint::{Imprint, ring};
 /// Where a piece of one operand lies against the other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Class {
-    /// In the other's material.
-    In,
-    /// Out of it.
-    Out,
+    /// In the other's material: in this solid region of it.
+    In(RegionId),
+    /// Out of it: in this void region of it (its outside or a cavity).
+    Out(RegionId),
     /// On a face of it, within coincidence.
     On {
         /// Whether the two operands' materials lie on one side of the face.
@@ -62,7 +64,7 @@ pub(crate) enum Class {
 }
 
 /// What the classification found.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Classes {
     /// Each draft face's operand face, by side.
     pub(crate) owner: BTreeMap<FaceId, (Side, FaceId)>,
@@ -93,11 +95,23 @@ pub(crate) fn classify(
     let mut met = BTreeSet::new();
     let mut set = Joins::new(owner.keys().copied());
     for e in m.draft.edges() {
+        // A collapsed edge (a pole) is one point: faces using it meet there and nowhere
+        // else along it, so it joins nothing. A section ending at the pole (a plane through
+        // a sphere's axis, a box's edge through its pole) leaves a piece on each side using
+        // the pole's edge, and joining them there would make one component of both.
+        if matches!(e.shape(), Some(EdgeShape::Collapsed)) {
+            continue;
+        }
         let mut sides = e.fins().map(|f| side_of(f.face));
         let first = sides.next().flatten();
         let mixed = cuts.contains(&e.id()) || sides.any(|s| s != first);
         if mixed {
             met.insert(e.id());
+            continue;
+        }
+        // A collapsed edge (a sphere's pole) is a point: the pieces round it meet there
+        // alone, and a cut through the pole leaves pieces of either class round it.
+        if matches!(e.shape(), Some(EdgeShape::Collapsed)) {
             continue;
         }
         let mut fins = e.fins();
@@ -397,11 +411,11 @@ fn by_middles(
 }
 
 /// In or out, by the other operand's region `r`.
-fn class_of(other: &Brep, r: RegionId) -> Class {
+pub(crate) fn class_of(other: &Brep, r: RegionId) -> Class {
     if other.region(r).is_some_and(scx_brep::Region::is_solid) {
-        Class::In
+        Class::In(r)
     } else {
-        Class::Out
+        Class::Out(r)
     }
 }
 

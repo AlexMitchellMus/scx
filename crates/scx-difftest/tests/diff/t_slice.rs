@@ -1253,8 +1253,15 @@ struct ScxGap {
 /// scx's recorded shortfalls against truth (72 §14.38). They are scx's to fix, not truth's
 /// to change.
 fn scx_gaps() -> Vec<ScxGap> {
-    // None open: BO8 closed the last four (72 §14.42).
-    Vec::new()
+    // BO8 closed the last four (72 §14.42). SM9 builds the tpipe with traced NURBS edges
+    // (73 §25), which `classify_point` refuses by name; its points near them fail until
+    // classification crosses NURBS edges (73 §25.5).
+    vec![ScxGap {
+        recipe: "tpipe",
+        checks: &[Check::Classification],
+        shows: "scx Failed",
+        reason: "classify_point refuses the traced NURBS edges (73 §25.5)",
+    }]
 }
 
 fn mm(v: f64) -> scx_num::units::Length {
@@ -1477,6 +1484,8 @@ fn scx_topology(b: &scx_brep::Brep, t: &Topology) -> Verdict {
     let mut kept: Vec<Vec<[scx_brep::VertexId; 2]>> = vec![Vec::new(); faces.len()];
     let mut ends: BTreeSet<(usize, scx_brep::VertexId)> = BTreeSet::new();
     let mut edges = 0i64;
+    // Faces with a kept edge: a point loop alone does not cut a torus (BO22's sphere touch).
+    let mut cut = vec![false; faces.len()];
     // A touch inside a face (BO25) is a loop of one collapsed edge, or, where it falls on a
     // seam or a pole, a vertex of those: truth counts it as a vertex of each sheet it is in
     // and a point loop of each patch.
@@ -1509,6 +1518,7 @@ fn scx_topology(b: &scx_brep::Brep, t: &Topology) -> Verdict {
         }
         for &f in &fins {
             kept[f].push(e.ends());
+            cut[f] = true;
         }
         if let [a, c] = fins.as_slice()
             && faces[*a].surface() == faces[*c].surface()
@@ -1538,8 +1548,7 @@ fn scx_topology(b: &scx_brep::Brep, t: &Topology) -> Verdict {
                 .len() as i64
         })
         .collect();
-    let genus_f =
-        |i: usize| i64::from(bounds[i] == 0 && matches!(faces[i].surface(), Surface::Torus(_)));
+    let genus_f = |i: usize| i64::from(!cut[i] && matches!(faces[i].surface(), Surface::Torus(_)));
     let fsum: i64 = (0..faces.len())
         .map(|i| 2 - 2 * genus_f(i) - bounds[i])
         .sum();
@@ -2336,6 +2345,14 @@ fn t_slice() {
             if let Some(w) = c.work.filter(|_| !r.is_constructor()) {
                 let _ = writeln!(text, "{} {w}", r.name);
             }
+        }
+        // the step-7 rows (`s7-`, `t_slice7`) are that test's: kept as they are
+        for l in std::fs::read_to_string(WORK_FILE)
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.starts_with("s7-"))
+        {
+            let _ = writeln!(text, "{l}");
         }
         std::fs::write(WORK_FILE, text).expect("write the work baseline");
         return;

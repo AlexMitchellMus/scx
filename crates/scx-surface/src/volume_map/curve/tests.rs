@@ -306,6 +306,69 @@ fn unbend_rules() {
 }
 
 #[test]
+fn a_circle_in_a_plane_holding_the_axis_is_laid_flat_by_the_unbend() {
+    let d = 2.0;
+    let f = skew();
+    let m = unbend(f, d);
+    let at_ = |x: f64, y: f64, w: f64| f.origin() + *f.x() * x + *f.y() * y + *f.z() * w;
+    // The half-plane at 2.2 rad holds the centre, 2 from the axis; the plane's normal is
+    // square to it and to the axis. Either normal, either sense.
+    let (s, c) = fmath::sin_cos(2.2);
+    let normal = *f.x() * -s + *f.y() * c;
+    for (z, sense) in [(normal, Sense::Forward), (-normal, Sense::Reversed)] {
+        let cf = Frame::new(at_(2.0 * c, 2.0 * s, 0.4), z, *f.z()).unwrap();
+        let circle = Curve::Circle(Circle::new(cf, mm(1.5), sense).unwrap());
+        let img = assert_exact(&m, &circle, span(0.0, 2.0 * PI));
+        assert!(matches!(
+            img,
+            CurveImage::Exact {
+                curve: Curve::Circle(_),
+                param: CurveParam::Same,
+                ..
+            }
+        ));
+        // The bend takes it back.
+        if let CurveImage::Exact { curve, over, .. } = &img {
+            let back = assert_exact(&bend(f, d), curve, *over);
+            assert!((at(&back, 1.0) - circle.point(1.0)).length() <= 1e-12);
+        }
+    }
+    // Reaching the axis, and on the cut.
+    let cf = Frame::new(at_(2.0 * c, 2.0 * s, 0.4), normal, *f.z()).unwrap();
+    let wide = Curve::Circle(Circle::new(cf, mm(2.5), Sense::Forward).unwrap());
+    assert!(matches!(
+        m.exact_image_curve(&wide, span(0.0, 1.0)),
+        Err(CurveNot::MeetsAxis)
+    ));
+    let cf = Frame::new(at_(-2.0, 0.0, 0.4), *f.y(), *f.z()).unwrap();
+    let cut = Curve::Circle(Circle::new(cf, mm(1.0), Sense::Forward).unwrap());
+    assert!(matches!(
+        m.exact_image_curve(&cut, span(0.0, 1.0)),
+        Err(CurveNot::OnCut)
+    ));
+}
+
+#[test]
+fn exact_image_curve_takes_only_the_rules() {
+    // A circle no rule names is `None`, and nothing of the budget is spent on a fit.
+    let m = bend(world(), 4.0);
+    let cf = Frame::new(
+        p(3.0, 0.0, 1.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let c = Curve::Circle(Circle::new(cf, mm(1.0), Sense::Forward).unwrap());
+    assert_eq!(m.exact_image_curve(&c, span(0.0, 1.0)), Ok(None));
+    let l = line(p(3.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+    let (rule, _) = image(&m, &l, span(0.0, 1.0), 1e-6);
+    assert_eq!(
+        m.exact_image_curve(&l, span(0.0, 1.0)),
+        Ok(Some(rule.unwrap()))
+    );
+}
+
+#[test]
 fn a_general_line_under_an_unbend_is_fitted() {
     let m = unbend(world(), 2.0);
     // Off the axis, in the x > 0 half, with a z rise.
@@ -385,4 +448,89 @@ fn a_nurbs_curve_is_fitted_breaking_at_its_knots() {
     let c = Curve::Nurbs(Arc::new(n));
     let fit = assert_fitted(&m, &c, span(0.0, 3.0), 1e-6);
     eprintln!("nurbs under twist: spans {}", fit.spans.len());
+}
+
+#[test]
+fn a_slanted_line_in_a_plane_of_constant_v_is_a_line_under_the_bend_and_back() {
+    let d = 3.0;
+    for f in [world(), skew()] {
+        let m = bend(f, d);
+        let at_ = |u: f64, v: f64, w: f64| f.origin() + *f.x() * u + *f.y() * v + *f.z() * w;
+        // A wedge's edge: u falls as w rises, in the plane v = 2 (inside pi d).
+        let dir = *f.x() * -1.0 + *f.z() * 3.0;
+        let src = line(at_(4.0, 2.0, 0.0), dir);
+        let img = assert_exact(&m, &src, span(0.0, 1.0));
+        let CurveImage::Exact {
+            curve: ref bent @ Curve::Line(_),
+            over,
+            param: CurveParam::Same,
+        } = img
+        else {
+            panic!("a line at the same parameter: {img:?}")
+        };
+        // The unbend lays it back, at the same parameter again, from either end's side.
+        let back = assert_exact(&unbend(f, d), bent, over);
+        assert!(matches!(
+            back,
+            CurveImage::Exact {
+                curve: Curve::Line(_),
+                param: CurveParam::Same,
+                ..
+            }
+        ));
+        for t in samples(over, 16) {
+            assert!(dist(at(&back, t), src.point(t)) <= 1e-12 * 8.0);
+        }
+        // Reaching u <= 0 over the span, or past pi d, is refused.
+        assert_eq!(
+            m.exact_image_curve(&src, span(0.0, 5.0)),
+            Err(CurveNot::MeetsAxis)
+        );
+        let far = line(at_(4.0, 10.0, 0.0), dir);
+        assert_eq!(
+            m.exact_image_curve(&far, span(0.0, 1.0)),
+            Err(CurveNot::OutsideDomain)
+        );
+    }
+}
+
+#[test]
+fn unbend_lays_a_slanted_line_holding_the_axis_flat() {
+    let d = 2.0;
+    let f = skew();
+    let m = unbend(f, d);
+    let at_ = |x: f64, y: f64, w: f64| f.origin() + *f.x() * x + *f.y() * y + *f.z() * w;
+    // In the half-plane at 45 degrees, rising, on either end's side of the line's origin.
+    let dir = *f.x() * 0.5 + *f.y() * 0.5 + *f.z() * 2.0;
+    for over in [span(0.2, 2.0), span(1.0, 3.0)] {
+        let img = assert_exact(&m, &line(at_(0.5, 0.5, 0.3), dir), over);
+        assert!(matches!(
+            img,
+            CurveImage::Exact {
+                curve: Curve::Line(_),
+                param: CurveParam::Same,
+                ..
+            }
+        ));
+    }
+    // The origin across the axis from the span: the image is the same line's.
+    assert_exact(&m, &line(at_(-1.0, -1.0, 0.0), dir), span(3.0, 4.0));
+    // Across the axis, onto it, and on the cut.
+    let l = line(at_(0.5, 0.5, 0.3), dir);
+    assert_eq!(
+        m.exact_image_curve(&l, span(-2.0, 2.0)),
+        Err(CurveNot::MeetsAxis)
+    );
+    assert_eq!(
+        m.exact_image_curve(&l, span(-1.0, 1.0)),
+        Err(CurveNot::MeetsAxis)
+    );
+    let cut = line(at_(-1.0, 0.0, 0.0), *f.x() * -1.0 + *f.z());
+    assert_eq!(
+        m.exact_image_curve(&cut, span(0.0, 1.0)),
+        Err(CurveNot::OnCut)
+    );
+    // Off every plane holding the axis: no rule, fitted as before.
+    let skewed = line(at_(1.0, 0.5, 0.0), *f.x() + *f.y() + *f.z() * 0.5);
+    assert_eq!(m.exact_image_curve(&skewed, span(0.0, 2.0)), Ok(None));
 }

@@ -15,7 +15,7 @@ use scx_num::frame::Frame;
 use scx_num::vector3d::Point3;
 
 use crate::error::HlrError;
-use crate::outline::{self, Outline};
+use crate::outline::{self, Faces, Outline};
 use crate::silhouette::{Silhouettes, of_body};
 use crate::view::{View, place_point};
 
@@ -91,7 +91,13 @@ impl Scene<'_> {
             let local = view
                 .in_frame(frame)
                 .ok_or(HlrError::BadPlacement { body: i })?;
-            let found = of_body(body, &local, &mut budget, cx.stop, cx.trace)?;
+            let found = of_body(
+                &mut Faces::new(body),
+                &local,
+                &mut budget,
+                cx.stop,
+                cx.trace,
+            )?;
             let curves = found
                 .curves
                 .into_iter()
@@ -119,7 +125,13 @@ impl Scene<'_> {
             let local = view
                 .in_frame(frame)
                 .ok_or(HlrError::BadPlacement { body: i })?;
-            let found = outline::of_body(body, &local, &mut budget, cx.stop, cx.trace)?;
+            let found = outline::of_body(
+                &mut Faces::new(body),
+                &local,
+                &mut budget,
+                cx.stop,
+                cx.trace,
+            )?;
             out.push(found.placed(frame));
         }
         Ok(out)

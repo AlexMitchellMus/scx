@@ -3,7 +3,7 @@
 
 use core::f64::consts::PI;
 
-use scx_brep::{Brep, EdgeId, EdgeShape, Entity, Face, FaceSide, RegionId, UvSide};
+use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceSide, RegionId, UvSide};
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -14,7 +14,7 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Contact, CurveSurfaceHit, Cylinder, Surface, SurfaceError, intersect_curve};
 
-use crate::error::{BodyqDefect, BodyqError, BodyqUnsupported};
+use crate::error::{BodyqDefect, BodyqError};
 use crate::geom::{ABOVE, coincidence, recorded, segment_distance, slab};
 
 /// The ray directions, tried in this order (72 §12.4 row 2).
@@ -125,7 +125,7 @@ pub(crate) fn cast(
         let se = face
             .uv_box()
             .ok_or_else(|| BodyqError::Defect(BodyqDefect::NoUvBox { face: face.id() }))?;
-        let found = intersect_curve(
+        let found = match intersect_curve(
             &curve,
             &ce,
             face.surface(),
@@ -133,8 +133,13 @@ pub(crate) fn cast(
             body.resolution(),
             budget,
             stop,
-        )
-        .map_err(|e| BodyqError::of_surface(e, face.id()))?;
+        ) {
+            Ok(found) => found,
+            // A NURBS face the search cannot decide a box of (a ray through a pole, a
+            // root it cannot certify): the ray decides nothing, and the next is tried.
+            Err(SurfaceError::Undecided { .. }) => return Ok(Cast::Unclean),
+            Err(e) => return Err(BodyqError::of_surface(e, face.id())),
+        };
         for h in found {
             let hit = match h {
                 CurveSurfaceHit::Point { t, uv, contact, .. } => {
@@ -214,7 +219,7 @@ pub(crate) fn cast(
         }
         if let EdgeShape::Curve { curve, interval } = edge.shape() {
             let ce = coincidence(body, recorded(edge.accuracy()));
-            if tube.meets(id, curve, interval, ce, body, budget, stop)? {
+            if tube.meets(curve, interval, ce, body, budget, stop)? {
                 return Ok(Cast::Unclean);
             }
         }
@@ -248,7 +253,6 @@ impl Tube {
     #[allow(clippy::too_many_arguments)]
     fn meets(
         &self,
-        edge: EdgeId,
         curve: &Curve,
         interval: &Extent1d,
         c: f64,
@@ -259,7 +263,7 @@ impl Tube {
         let ray = BodyqError::Defect(BodyqDefect::Ray);
         let cyl = Cylinder::new(self.frame, Length::from_mm(c), Sense::Forward).map_err(|_| ray)?;
         let se = Extent2d::from_bounds(0.0, 0.0, 2.0 * PI * c, self.horizon).ok_or(ray)?;
-        let hits = intersect_curve(
+        let hits = match intersect_curve(
             curve,
             interval,
             &Surface::Cylinder(cyl),
@@ -267,15 +271,15 @@ impl Tube {
             body.resolution(),
             budget,
             stop,
-        )
-        .map_err(|e| match e {
-            SurfaceError::Exhausted(x) => BodyqError::of_budget(x),
-            SurfaceError::Stopped => BodyqError::Cancelled,
-            SurfaceError::NurbsIntersection => BodyqError::Unsupported(BodyqUnsupported::Nurbs {
-                at: Entity::Edge(edge),
-            }),
-            _ => ray,
-        })?;
+        ) {
+            Ok(hits) => hits,
+            // A root of a NURBS edge the search cannot certify apart from the tube: it may
+            // be within coincidence of the ray, so the ray decides nothing.
+            Err(SurfaceError::Undecided { .. }) => return Ok(true),
+            Err(SurfaceError::Exhausted(x)) => return Err(BodyqError::of_budget(x)),
+            Err(SurfaceError::Stopped) => return Err(BodyqError::Cancelled),
+            Err(_) => return Err(ray),
+        };
         Ok(!hits.is_empty())
     }
 }

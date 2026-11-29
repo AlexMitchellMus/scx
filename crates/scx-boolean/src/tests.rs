@@ -29,8 +29,11 @@ mod cleanup;
 mod contacts;
 mod face_face;
 mod imprint;
+mod nary;
 mod nonmanifold;
 mod stage6;
+mod support;
+mod tangent;
 mod unsupported;
 mod whole;
 

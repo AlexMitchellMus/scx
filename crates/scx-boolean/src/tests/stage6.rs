@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, RegionId};
 use scx_num::budget::{Budget, Stop};
 
 use super::face_face::{X, Z, cyl};
@@ -13,7 +13,7 @@ use super::whole::{area, checked, face_from, near, volume};
 use super::{cuboid, run};
 use crate::classify::{Class, check_seed, classify};
 use crate::faceface::face_face;
-use crate::geom::Operands;
+use crate::geom::{Operands, Side};
 use crate::imprint::imprint;
 use crate::{BooleanDefect, BooleanError, BooleanOp};
 
@@ -36,9 +36,11 @@ fn a_wrong_seed_is_a_seeds_defect() {
     let met = BTreeSet::new();
     let (mut caught, mut unchecked) = (0, Vec::new());
     for (&p, &class) in &c.class {
+        let other = if c.owner[&p].0 == Side::A { &b } else { &a };
+        let solid = other.regions().find(|r| r.is_solid()).unwrap().id();
         let flipped = match class {
-            Class::In => Class::Out,
-            Class::Out => Class::In,
+            Class::In(_) => Class::Out(RegionId::OUTSIDE),
+            Class::Out(_) => Class::In(solid),
             Class::On { .. } => continue,
         };
         let side = c.owner[&p].0;

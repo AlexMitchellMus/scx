@@ -1,0 +1,565 @@
+// Written for solidcorex. Apache-2.0.
+//! Patches bounded by given curves (research 75 MK11; the pin's `surface::boundary` and
+//! `surface::n_sided`): the Coons patch of four curves, one face, and the n-sided patch of
+//! three to 64, a sheet of n four-sided faces round a centre written with its shared sides
+//! known, so nothing is stitched.
+//!
+//! **The curves.** Each [`PatchSide`] is a curve over an interval. The sides meet end to end
+//! round one loop in the order given, each running either way: it is turned to run on from
+//! the one before (the pin's rule). Every join must be within the document's zone, otherwise
+//! [`PatchRefusal::Gap`] names it with its distance. Each side takes its exact NURBS form (a
+//! line's degree 1, a circle's rational quadratic arcs, a NURBS curve restricted); other
+//! kinds are [`PatchUnsupported::Form`].
+//!
+//! **Made compatible exactly.** The forms are worked in homogeneous coordinates `(w P, w)` as
+//! polynomial curves in four dimensions, so a rational side is blended as its numerator and
+//! weight together (the rational Coons patch). Each is mapped affinely onto `[0, 1]`; a
+//! rational side whose end weights are not 1 is put in standard form by the rational linear
+//! change of parameter that makes them 1 (the same point set, its homogeneous points scaled
+//! by the blossom of the denominator); its corner points are set to the corner, the middle
+//! of the two ends that meet there (each moved at most half the join's gap). Opposite sides
+//! are then made compatible by knot insertion and degree elevation
+//! ([`CompatibleCurves`](scx_nurbs::CompatibleCurves)), nothing moved.
+//!
+//! **The Coons net.** With the bottom `b(u)` and top `t(u)` on one knot vector `U`, the left
+//! `l(v)` and right `r(v)` on `V`, the patch `S = R_v + R_u - B` (the two ruled surfaces less
+//! the bilinear map of the corners) is written straight onto `U x V`: a function linear in
+//! `v` has the Greville abscissae `xi_j` as its B-spline coefficients, so
+//! `S_ij = (1 - xi_j) b_i + xi_j t_i + (1 - eta_i) (l_j - L_j) + eta_i (r_j - R_j)`, where `L_j`
+//! and `R_j` are the side's own ends blended by `xi_j`. Every row and column at the border is
+//! the side itself: bit for bit along `v = 0` and `v = 1`, to one rounding along `u = 0` and
+//! `u = 1`.
+//!
+//! **Certified.** The distance between each given curve and the patch is bounded by
+//! [`span_bound`](scx_surface::certificate::span_bound) between the corners (75 §13.18), every
+//! rounding counted; it covers the corner moves too. Across the n-sided patch's inner sides
+//! G0 holds by construction (one edge, both faces' sides the same homogeneous line) and the
+//! tangent planes are compared by interval enclosures ([`Tangency`]): proved within
+//! [`G1_ANGLE`] or reported [`Tangency::Unproven`], never assumed.
+//!
+//! The face is bounded by `face` (MK15b): the Coons patch's face is `face` over the surface's
+//! whole domain, and the n-sided sheet writes the same iso-curve edges and line pcurves.
+
+mod coons;
+mod join;
+mod n_sided;
+
+#[cfg(test)]
+mod tests;
+
+use core::fmt;
+use std::sync::Arc;
+
+use scx_brep::{Document, EdgeId, FaceId};
+use scx_curve::Curve;
+use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
+use scx_num::units::{Accuracy, Length};
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
+use scx_nurbs::{Approach, KnotVector, NurbsCurve, NurbsError};
+use scx_nurbs_surface::NurbsSurfaceError;
+use scx_surface::SurfaceError;
+use scx_surface::certificate::{Node, SpanBound, span_bound};
+
+use crate::error::MakeError;
+use crate::nurbs_form::{FormFault, exact_form};
+
+pub use join::G1_ANGLE;
+
+/// The fewest sides of an n-sided patch.
+pub const MIN_SIDES: usize = 3;
+/// The most sides of an n-sided patch (the pin's limit).
+pub const MAX_SIDES: usize = 64;
+
+/// A curve and the interval of it that is one side of a patch.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PatchSide {
+    /// The curve.
+    pub curve: Curve,
+    /// The interval of its parameter.
+    pub interval: Extent1d,
+}
+
+impl PatchSide {
+    /// The side along `curve` over `interval`.
+    #[must_use]
+    pub const fn new(curve: Curve, interval: Extent1d) -> Self {
+        Self { curve, interval }
+    }
+}
+
+/// A Coons patch's face and how far each given curve is from it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CoonsFaces {
+    /// The face.
+    pub face: FaceId,
+    /// For each side in the order given, the proved bound of the distance between the curve
+    /// and the patch's side.
+    pub sides: [SpanBound; 4],
+}
+
+/// The tangent planes of two faces across their shared edge.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Tangency {
+    /// Proved: at every point of the edge the two faces' normals are at most `angle`
+    /// (radians) apart, `angle <= G1_ANGLE`.
+    Within {
+        /// The proved bound.
+        angle: f64,
+    },
+    /// Not proved within [`G1_ANGLE`]: the enclosures stayed wider than it within their
+    /// limit, or the normals are apart by more at a sampled point. `sampled` is the largest
+    /// angle measured between the two normals at the pieces' middles (a measurement, not a
+    /// bound).
+    Unproven {
+        /// The largest measured angle (radians).
+        sampled: f64,
+    },
+}
+
+/// An inner side of an n-sided patch: the edge two faces share.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InnerJoin {
+    /// The edge, from a side's middle to the centre.
+    pub edge: EdgeId,
+    /// The two faces, the one whose `u = 0` side it is first.
+    pub faces: [FaceId; 2],
+    /// Their tangent planes across it.
+    pub tangency: Tangency,
+}
+
+/// An n-sided patch's faces, certificates and inner joins.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NSidedFaces {
+    /// One face per side: face `i` runs from side `i`'s middle to side `i + 1`'s.
+    pub faces: Vec<FaceId>,
+    /// For each side in the order given, the proved bound of the distance between the curve
+    /// and the two faces' sides it is.
+    pub sides: Vec<SpanBound>,
+    /// The inner sides, `joins[i]` from side `i`'s middle to the centre.
+    pub joins: Vec<InnerJoin>,
+}
+
+/// Which input is wrong.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum PatchRefusal {
+    /// Side `join`'s end and the next side's start (the last's, the first's) are further
+    /// apart than the zone, whichever way the next runs.
+    Gap {
+        /// The side before the join.
+        join: usize,
+        /// The least distance between the ends.
+        gap: Length,
+    },
+    /// A side's interval is not finite, or not inside its NURBS curve's domain.
+    Interval(usize),
+    /// A side's two ends are within the zone of each other.
+    Closed(usize),
+    /// An n-sided patch of fewer than [`MIN_SIDES`] or more than [`MAX_SIDES`] sides.
+    Count {
+        /// The number given.
+        given: usize,
+    },
+}
+
+/// What this build does not make.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum PatchUnsupported {
+    /// A side with no exact NURBS form here (an ellipse, a parabola, a hyperbola).
+    Form(usize),
+    /// The blended weights of a rational patch are not all positive.
+    Weights,
+    /// An n-sided patch's centre (the mean of the sides' middles) is within the zone of a
+    /// side's middle.
+    Centre,
+}
+
+/// Why no patch was made.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum PatchError {
+    /// The input is wrong.
+    Refused(PatchRefusal),
+    /// The input is valid but this build does not make it.
+    Unsupported(PatchUnsupported),
+    /// The forms could not be made compatible, or put in standard form, exactly.
+    Compatible(NurbsError),
+    /// The constructor's own fault: the net was refused as a surface.
+    Surface(NurbsSurfaceError),
+    /// A certificate's own error.
+    Certificate(SurfaceError),
+    /// The budget ran out.
+    Exhausted(Exhausted),
+    /// The stop was set.
+    Stopped,
+    /// The face's or the finished body's constructor refused.
+    Make(MakeError),
+    /// The constructor's own fault.
+    Defect {
+        /// Where.
+        why: &'static str,
+    },
+}
+
+impl PatchError {
+    /// The kind.
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Refused(_) => ErrorKind::Refused,
+            Self::Unsupported(_) => ErrorKind::Unsupported,
+            Self::Compatible(e) => e.kind(),
+            Self::Certificate(e) => e.kind(),
+            Self::Exhausted(e) => e.kind(),
+            Self::Stopped => ErrorKind::Cancelled,
+            Self::Make(e) => e.kind(),
+            Self::Surface(_) | Self::Defect { .. } => ErrorKind::Defect,
+        }
+    }
+
+    /// The stable name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Refused(PatchRefusal::Gap { .. }) => "patch_gap",
+            Self::Refused(PatchRefusal::Interval(_)) => "patch_interval",
+            Self::Refused(PatchRefusal::Closed(_)) => "patch_closed_side",
+            Self::Refused(PatchRefusal::Count { .. }) => "patch_side_count",
+            Self::Unsupported(PatchUnsupported::Form(_)) => "patch_curve_form",
+            Self::Unsupported(PatchUnsupported::Weights) => "patch_weights",
+            Self::Unsupported(PatchUnsupported::Centre) => "patch_centre",
+            Self::Compatible(_) => "patch_not_compatible",
+            Self::Surface(_) => "patch_surface",
+            Self::Certificate(_) => "patch_certificate",
+            Self::Exhausted(_) => "patch_exhausted",
+            Self::Stopped => "patch_stopped",
+            Self::Make(e) => e.name(),
+            Self::Defect { .. } => "patch_defect",
+        }
+    }
+}
+
+impl fmt::Display for PatchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Refused(r) => write!(f, "patch: refused: {r:?}"),
+            Self::Unsupported(u) => write!(f, "patch: unsupported: {u:?}"),
+            Self::Compatible(e) => write!(f, "patch: the sides cannot be made compatible: {e}"),
+            Self::Surface(e) => write!(f, "patch: the net is not a surface: {e}"),
+            Self::Certificate(e) => write!(f, "patch: certificate: {e}"),
+            Self::Exhausted(e) => write!(f, "patch: {e}"),
+            Self::Stopped => write!(f, "patch: stopped"),
+            Self::Make(e) => write!(f, "patch: {e:?}"),
+            Self::Defect { why } => write!(f, "patch: internal defect: {why}"),
+        }
+    }
+}
+
+impl core::error::Error for PatchError {}
+
+impl From<MakeError> for PatchError {
+    fn from(e: MakeError) -> Self {
+        Self::Make(e)
+    }
+}
+
+impl From<SurfaceError> for PatchError {
+    fn from(e: SurfaceError) -> Self {
+        match e {
+            SurfaceError::Exhausted(x) => Self::Exhausted(x),
+            SurfaceError::Stopped => Self::Stopped,
+            other => Self::Certificate(other),
+        }
+    }
+}
+
+const fn defect(why: &'static str) -> PatchError {
+    PatchError::Defect { why }
+}
+
+pub use coons::coons;
+pub use n_sided::n_sided;
+
+/// A homogeneous point `(w x, w y, w z, w)`.
+type H = [f64; 4];
+
+/// A side ready for the net: its given form turned to run round the loop (the rail the
+/// certificate reads), and the working curve: homogeneous, on `[0, 1]`, in standard form,
+/// its ends the loop's corners with weight 1.
+struct Side {
+    rail: NurbsCurve<3>,
+    work: NurbsCurve<4>,
+    /// The standard form's parameter change: the unit parameter is
+    /// `rho s / (1 + (rho - 1) s)` at the working parameter `s`.
+    rho: f64,
+}
+
+impl Side {
+    /// The rail's parameter at the working parameter `s`.
+    fn rail_at(&self, s: f64) -> f64 {
+        let d = self.rail.domain();
+        let u = if self.rho == 1.0 {
+            s
+        } else {
+            self.rho * s / (1.0 + (self.rho - 1.0) * s)
+        };
+        if s == 1.0 {
+            d.max()
+        } else {
+            d.min() + (d.max() - d.min()) * u
+        }
+    }
+}
+
+/// The curve's point at `t`.
+fn at(c: &NurbsCurve<3>, t: f64) -> Result<Point3, PatchError> {
+    c.point(t, Approach::Above)
+        .map(Point3::from_array)
+        .map_err(PatchError::Compatible)
+}
+
+/// The ends of a curve.
+fn ends(c: &NurbsCurve<3>) -> Result<[Point3; 2], PatchError> {
+    let d = c.domain();
+    Ok([at(c, d.min())?, at(c, d.max())?])
+}
+
+/// `sides` as forms, turned to run round one loop, put in standard form on `[0, 1]` and met
+/// at their corners (module docs).
+fn looped(sides: &[PatchSide], zone: f64) -> Result<Vec<Side>, PatchError> {
+    let mut forms = Vec::with_capacity(sides.len());
+    for (k, s) in sides.iter().enumerate() {
+        if !(s.interval.min().is_finite() && s.interval.max().is_finite()) {
+            return Err(PatchError::Refused(PatchRefusal::Interval(k)));
+        }
+        let f = exact_form(&s.curve, s.interval).map_err(|f| match f {
+            FormFault::Nurbs(e) => PatchError::Compatible(e),
+            FormFault::Unsupported => PatchError::Unsupported(PatchUnsupported::Form(k)),
+            FormFault::Interval => PatchError::Refused(PatchRefusal::Interval(k)),
+            FormFault::Defect(why) => defect(why),
+        })?;
+        let [a, b] = ends(&f)?;
+        if a.distance(b) <= zone {
+            return Err(PatchError::Refused(PatchRefusal::Closed(k)));
+        }
+        forms.push(f);
+    }
+    let gap = |join, d: f64| {
+        PatchError::Refused(PatchRefusal::Gap {
+            join,
+            gap: Length::from_mm(d),
+        })
+    };
+    // The first runs towards an end of the second.
+    let (Some(first), Some(second)) = (forms.first(), forms.get(1)) else {
+        return Err(PatchError::Refused(PatchRefusal::Count {
+            given: sides.len(),
+        }));
+    };
+    let ([a0, a1], [b0, b1]) = (ends(first)?, ends(second)?);
+    let near = |p: Point3| p.distance(b0).min(p.distance(b1));
+    if near(a1) > zone {
+        if near(a0) <= zone {
+            if let Some(f) = forms.first_mut() {
+                *f = f.reversed();
+            }
+        } else {
+            return Err(gap(0, near(a1).min(near(a0))));
+        }
+    }
+    let mut prev = ends(forms.first().ok_or(defect("a first side"))?)?[1];
+    for (k, f) in forms.iter_mut().enumerate().skip(1) {
+        let [s, e] = ends(f)?;
+        let (ds, de) = (s.distance(prev), e.distance(prev));
+        if ds <= zone {
+        } else if de <= zone {
+            *f = f.reversed();
+        } else {
+            return Err(gap(k - 1, ds.min(de)));
+        }
+        prev = ends(f)?[1];
+    }
+    let start = ends(forms.first().ok_or(defect("a first side"))?)?[0];
+    let closing = prev.distance(start);
+    if closing > zone {
+        return Err(gap(forms.len() - 1, closing));
+    }
+    // The corners: corner k is where side k starts.
+    let n = forms.len();
+    let mut corners = Vec::with_capacity(n);
+    for k in 0..n {
+        let (Some(before), Some(this)) = (forms.get((k + n - 1) % n), forms.get(k)) else {
+            return Err(defect("a corner's sides"));
+        };
+        let (e, s) = (ends(before)?[1], ends(this)?[0]);
+        corners.push(e.lerp(s, 0.5));
+    }
+    let mut out = Vec::with_capacity(n);
+    for (k, rail) in forms.into_iter().enumerate() {
+        let (Some(&p), Some(&q)) = (corners.get(k), corners.get((k + 1) % n)) else {
+            return Err(defect("a side's corners"));
+        };
+        let (work, rho) = standard(&unit(&homogeneous(&rail)?)?)?;
+        let work = with_ends(&work, lift(p, 1.0), lift(q, 1.0))?;
+        out.push(Side { rail, work, rho });
+    }
+    Ok(out)
+}
+
+/// `p` with weight `w`, homogeneous.
+const fn lift(p: Point3, w: f64) -> H {
+    [p.x * w, p.y * w, p.z * w, w]
+}
+
+/// The point of a homogeneous point.
+fn project(h: H) -> Point3 {
+    let [x, y, z, w] = h;
+    Point3::new(x / w, y / w, z / w)
+}
+
+/// `c` as a polynomial curve of its homogeneous points (unit weights where polynomial).
+fn homogeneous(c: &NurbsCurve<3>) -> Result<NurbsCurve<4>, PatchError> {
+    let points: Vec<H> = match (c.weighted_points(), c.weights()) {
+        (Some(wp), Some(w)) => wp
+            .iter()
+            .zip(w)
+            .map(|(p, &w)| [p[0], p[1], p[2], w])
+            .collect(),
+        _ => c.points().iter().map(|p| [p[0], p[1], p[2], 1.0]).collect(),
+    };
+    NurbsCurve::new(c.knot_vector().clone(), points, None).map_err(PatchError::Compatible)
+}
+
+/// `c` with its parameter mapped affinely onto `[0, 1]`, the ends exactly 0 and 1.
+fn unit<const D: usize>(c: &NurbsCurve<D>) -> Result<NurbsCurve<D>, PatchError> {
+    let d = c.domain();
+    let (a, b) = (d.min(), d.max());
+    if a == 0.0 && b == 1.0 {
+        return Ok(c.clone());
+    }
+    let knots: Vec<f64> = c
+        .knots()
+        .iter()
+        .map(|&k| {
+            if k <= a {
+                0.0
+            } else if k >= b {
+                1.0
+            } else {
+                (k - a) / (b - a)
+            }
+        })
+        .collect();
+    let kv = KnotVector::new(c.degree(), knots).map_err(PatchError::Compatible)?;
+    NurbsCurve::new(kv, c.points().to_vec(), c.weights().map(<[f64]>::to_vec))
+        .map_err(PatchError::Compatible)
+}
+
+/// The homogeneous curve `c` on `[0, 1]` in standard form, its end weights 1, and the
+/// parameter change's `rho`: at the new parameter `s` it is the old one's
+/// `rho s / (1 + (rho - 1) s)`, so the homogeneous curve is the old one's times
+/// `(1 + (rho - 1) s)^p` and its control points the old ones' times the blossom of that
+/// factor at their knots, `prod_j (1 + (rho - 1) s_(i + j))`. With
+/// `rho = (w_0 / w_n)^(1/p)` the end weights become equal, then 1 by one scaling.
+fn standard(c: &NurbsCurve<4>) -> Result<(NurbsCurve<4>, f64), PatchError> {
+    let pts = c.points();
+    let (Some(first), Some(last)) = (pts.first(), pts.last()) else {
+        return Err(defect("a curve without points"));
+    };
+    let (w0, wn) = (first[3], last[3]);
+    if w0 == 1.0 && wn == 1.0 {
+        return Ok((c.clone(), 1.0));
+    }
+    let p = c.degree();
+    if w0 == wn {
+        let scaled = pts.iter().map(|q| q.map(|x| x / w0)).collect();
+        let c = NurbsCurve::new(c.knot_vector().clone(), scaled, None)
+            .map_err(PatchError::Compatible)?;
+        return Ok((c, 1.0));
+    }
+    let rho = scx_num::fmath::powf(w0 / wn, 1.0 / p as f64);
+    let knots: Vec<f64> = c
+        .knots()
+        .iter()
+        .map(|&u| {
+            if u <= 0.0 {
+                0.0
+            } else if u >= 1.0 {
+                1.0
+            } else {
+                u / (rho - (rho - 1.0) * u)
+            }
+        })
+        .collect();
+    let mut out = Vec::with_capacity(pts.len());
+    for (i, q) in pts.iter().enumerate() {
+        let mut lambda = 1.0;
+        for j in 1..=p {
+            let s = knots
+                .get(i + j)
+                .copied()
+                .ok_or(defect("a knot of a control point"))?;
+            lambda *= 1.0 + (rho - 1.0) * s;
+        }
+        out.push(q.map(|x| x * lambda / w0));
+    }
+    let kv = KnotVector::new(p, knots).map_err(PatchError::Compatible)?;
+    let c = NurbsCurve::new(kv, out, None).map_err(PatchError::Compatible)?;
+    Ok((c, rho))
+}
+
+/// `c` with its first and last control points `start` and `end`.
+fn with_ends(c: &NurbsCurve<4>, start: H, end: H) -> Result<NurbsCurve<4>, PatchError> {
+    let mut pts = c.points().to_vec();
+    if let Some(f) = pts.first_mut() {
+        *f = start;
+    }
+    if let Some(l) = pts.last_mut() {
+        *l = end;
+    }
+    NurbsCurve::new(c.knot_vector().clone(), pts, None).map_err(PatchError::Compatible)
+}
+
+/// The proved bound of the distance between the side's rail between the working parameters
+/// `s0` and `s1` and `surface` between `uv0` and `uv1`.
+fn side_bound(
+    surface: &scx_nurbs_surface::NurbsSurface<3>,
+    side: &Side,
+    s: [f64; 2],
+    uv: [Point2; 2],
+    zone: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<SpanBound, PatchError> {
+    let a = Node {
+        t: side.rail_at(s[0]),
+        uv: uv[0],
+    };
+    let b = Node {
+        t: side.rail_at(s[1]),
+        uv: uv[1],
+    };
+    Ok(span_bound(surface, &side.rail, a, b, zone, budget, stop)?)
+}
+
+/// The larger of two bounds; unbounded if either is.
+fn worse(a: SpanBound, b: SpanBound) -> SpanBound {
+    match (a, b) {
+        (SpanBound::Bounded(x), SpanBound::Bounded(y)) => SpanBound::Bounded(x.max(y)),
+        _ => SpanBound::Unbounded,
+    }
+}
+
+/// The document's zone as the certificate's target.
+fn target(doc: Document) -> Result<Accuracy, PatchError> {
+    Accuracy::new(doc.resolution().zone()).ok_or(defect("the zone as an accuracy"))
+}
+
+/// The surface as the kind a face holds.
+fn held(s: scx_nurbs_surface::NurbsSurface<3>) -> scx_surface::Surface {
+    scx_surface::Surface::Nurbs(Arc::new(s))
+}

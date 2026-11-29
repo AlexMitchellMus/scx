@@ -12,6 +12,8 @@ use scx_planar::{PlanarError, SegmentRef};
 use scx_surface::SurfaceError;
 
 use crate::frames::FrameError;
+use crate::loft::LoftError;
+use crate::screw::ScrewFault;
 use crate::sweep::{LawFault, Needed};
 
 /// Which size of a constructor is meant.
@@ -127,6 +129,8 @@ pub enum Refusal {
     },
     /// A sweep's laws or rails are out of range, or do not place the profile.
     Law(LawFault),
+    /// A screw's motion is refused.
+    Screw(ScrewFault),
     /// A revolve's profile reaches more than the resolution across the axis, so the body
     /// would pass through itself: `at` is the first segment that does.
     CrossesAxis {
@@ -204,7 +208,8 @@ pub enum Unsupported {
         /// The index of the second.
         second: usize,
     },
-    /// A face on a NURBS surface: its iso-curves are not extracted exactly yet.
+    /// A face on a NURBS surface whose boundary meets itself (a seam of a closed surface, a side
+    /// collapsed to a point), or that has an end of its domain no knot insertion reaches.
     NurbsFace,
     /// The construction needs a surface kind this build does not have yet (step 5's).
     NeedsKind {
@@ -272,6 +277,8 @@ pub enum MakeError {
     Defect(Defect),
     /// A table ran out of ids.
     Full(TableFull),
+    /// A loft was not made ([`loft`](crate::loft::loft)), with its own cause.
+    Loft(LoftError),
 }
 
 impl MakeError {
@@ -285,6 +292,7 @@ impl MakeError {
             Self::Unsupported(_) => ErrorKind::Unsupported,
             Self::Defect(_) => ErrorKind::Defect,
             Self::Full(_) => ErrorKind::Exhausted,
+            Self::Loft(e) => e.kind(),
         }
     }
 
@@ -306,6 +314,7 @@ impl MakeError {
             Self::Refused(Refusal::UvBox { .. }) => "uv_box",
             Self::Unsupported(Unsupported::NurbsFace) => "nurbs_face",
             Self::Refused(Refusal::Law(_)) => "sweep_law",
+            Self::Refused(Refusal::Screw(_)) => "screw",
             Self::Unsupported(Unsupported::NeedsKind { .. }) => "needs_kind",
             Self::Unsupported(Unsupported::RailsAtCorner) => "rails_at_corner",
             Self::Refused(Refusal::CrossesAxis { .. }) => "crosses_axis",
@@ -329,6 +338,7 @@ impl MakeError {
             Self::Defect(Defect::Finish(_)) => "finish",
             Self::Defect(Defect::NoSolid) => "no_solid",
             Self::Full(_) => "table_full",
+            Self::Loft(e) => e.name(),
         }
     }
 }
@@ -383,9 +393,13 @@ impl fmt::Display for MakeError {
                 "the uv box u {u:?}, v {v:?} is empty, longer than a period or past the surface's domain"
             ),
             Self::Unsupported(Unsupported::NurbsFace) => {
-                write!(f, "a face on a NURBS surface is not made yet")
+                write!(
+                    f,
+                    "a face on a NURBS surface whose boundary meets itself is not made yet"
+                )
             }
             Self::Refused(Refusal::Law(e)) => write!(f, "the sweep's laws: {e}"),
+            Self::Refused(Refusal::Screw(e)) => write!(f, "the screw: {e}"),
             Self::Unsupported(Unsupported::NeedsKind { kind }) => {
                 write!(
                     f,
@@ -452,6 +466,7 @@ impl fmt::Display for MakeError {
             Self::Defect(Defect::Finish(c)) => write!(f, "the draft is not a body: {c}"),
             Self::Defect(Defect::NoSolid) => write!(f, "a solid face was written to a sheet"),
             Self::Full(e) => e.fmt(f),
+            Self::Loft(e) => e.fmt(f),
         }
     }
 }
@@ -469,10 +484,17 @@ impl core::error::Error for MakeError {
             }
             Self::Refused(Refusal::Path(e)) | Self::Defect(Defect::Station(e)) => Some(e),
             Self::Full(e) => Some(e),
+            Self::Loft(e) => Some(e),
             Self::Refused(_)
             | Self::Unsupported(_)
             | Self::Defect(Defect::PlaneFrame | Defect::Interval | Defect::NoSolid) => None,
         }
+    }
+}
+
+impl From<LoftError> for MakeError {
+    fn from(e: LoftError) -> Self {
+        Self::Loft(e)
     }
 }
 
