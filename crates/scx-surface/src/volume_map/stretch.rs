@@ -85,7 +85,9 @@ fn local_curve_box(frame: &Frame, curve: &Curve, span: Ivl) -> Option<[Ivl; 3]> 
             let o = local_of(frame, l.origin());
             let d = dir_local(frame, l.direction());
             let e = slack(o) + slack(d) * span.lo.abs().max(span.hi.abs());
-            Some([0, 1, 2].map(|k| widen(lift(o[k]) + span * lift(d[k]), e)))
+            let at = |o: f64, d: f64| widen(lift(o) + span * lift(d), e);
+            let ([ox, oy, oz], [dx, dy, dz]) = (o, d);
+            Some([at(ox, dx), at(oy, dy), at(oz, dz)])
         }
         Curve::Circle(c) => {
             let o = local_of(frame, c.frame().origin());
@@ -96,10 +98,11 @@ fn local_curve_box(frame: &Frame, curve: &Curve, span: Ivl) -> Option<[Ivl; 3]> 
             let r = c.radius().mm();
             let (sn, cs) = span.sin_cos();
             let e = slack(o) + 2.0 * r * slack(x).max(slack(y));
-            Some([0, 1, 2].map(|k| {
-                let p = lift(o[k]) + lift(r * x[k]) * cs + lift(r * c.sense().sign() * y[k]) * sn;
-                widen(p, e)
-            }))
+            let ry = r * c.sense().sign();
+            let at =
+                |o: f64, x: f64, y: f64| widen(lift(o) + lift(r * x) * cs + lift(ry * y) * sn, e);
+            let ([ox, oy, oz], [xx, xy, xz], [yx, yy, yz]) = (o, x, y);
+            Some([at(ox, xx, yx), at(oy, xy, yy), at(oz, xz, yz)])
         }
         _ => None,
     }
