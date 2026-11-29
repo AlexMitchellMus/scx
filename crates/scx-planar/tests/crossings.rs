@@ -542,3 +542,42 @@ fn swapping_the_curves_swaps_the_brackets_and_repeats_bit_for_bit() {
         }
     }
 }
+
+#[test]
+fn a_crossing_at_a_halving_point_is_narrowed_to_the_resolution() {
+    // The images of HL5's skew lines: a's root is near 1/4, b's exactly at 3/4, a point
+    // the halving splits at, where the value is not signed. Each side's bracket holds its
+    // truth and is no wider than the resolution's share of the curve.
+    let a = line(
+        p(0.0, 0.0),
+        p(2.042_648_719_947_570_7, 1.038_068_498_171_75),
+    );
+    let b = line(
+        p(0.106_774_819_451_804_89, 0.982_012_799_270_475_7),
+        p(0.645_291_300_165_255_5, 0.018_685_232_967_091_46),
+    );
+    for (x, y) in [(&a, &b), (&b, &a)] {
+        let found = cross(x, y);
+        assert_eq!(found.meets.len(), 1, "{found:?}");
+        let m = found.meets[0];
+        check_on_both(x, y, &m);
+        for (t, c) in [(m.a, x), (m.b, y)] {
+            let len = dist(eval(c, 0.0), eval(c, 1.0));
+            assert!((t[1] - t[0]) * len <= 4.0 * RES, "{m:?}");
+        }
+    }
+    // Two lines crossing at both halves exactly.
+    let found = cross(
+        &line(p(-1.0, 0.0), p(1.0, 0.0)),
+        &line(p(0.0, -1.0), p(0.0, 1.0)),
+    );
+    let m = found.meets[0];
+    assert!(
+        m.a[0] <= 0.5 && 0.5 <= m.a[1] && m.a[1] - m.a[0] <= 2.0 * RES,
+        "{m:?}"
+    );
+    assert!(
+        m.b[0] <= 0.5 && 0.5 <= m.b[1] && m.b[1] - m.b[0] <= 2.0 * RES,
+        "{m:?}"
+    );
+}

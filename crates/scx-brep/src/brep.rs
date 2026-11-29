@@ -265,7 +265,6 @@ impl Brep {
         self.t.vertices.slots()
     }
 
-    #[cfg(test)]
     pub(crate) const fn tables(&self) -> &Tables {
         &self.t
     }
