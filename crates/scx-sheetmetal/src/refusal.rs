@@ -9,6 +9,7 @@
 //! | `Refusal::NoPanel` for anchors and cuts only | also [`Refusal::NoJoint`], for a corner's joints |
 //! | one `Refusal` | wrapped by [`SheetError`], with `Unsupported` for valid input not yet measured and `Defect` for the method's own faults |
 //! | a duplicate anchor read from its first entry | [`Refusal::AnchoredTwice`] |
+//! | `Refusal::Roots(n)`: a root count other than the pieces' | the panel it is about: [`Refusal::Unrooted`], [`Refusal::RootedTwice`]; and [`Refusal::OtherDevelopment`] for a development of another sheet |
 //! | a corner relief with no zone, a relief no wider than 0: nothing cut | [`Refusal::Corner`], [`JointRefusal::ReliefWidth`] |
 //! | `JointRefusal::NoDirection`, `NotUnit` read at `develop` | the same, read once by [`Sheet::new`](crate::Sheet::new) |
 //!
@@ -48,8 +49,14 @@ pub enum Refusal {
     TooLarge,
     /// The sheet's thickness, K-factor or roll K, and which.
     Rule(RuleRefusal),
-    /// The fold takes one place in space for each of the flat's pieces: how many it has.
-    Roots(usize),
+    /// The fold's roots place this panel twice: two roots on it, or a second root in a piece
+    /// the first already placed.
+    RootedTwice(PanelId),
+    /// No root reaches this panel's piece: the first such panel.
+    Unrooted(PanelId),
+    /// The development handed to the fold is not this sheet's: it lays out another number of
+    /// panels.
+    OtherDevelopment,
     /// The development's call anchors one panel twice.
     AnchoredTwice(PanelId),
     /// A corner relief, by its place in [`Sheet::corners`](crate::Sheet::corners), that is not
@@ -234,7 +241,9 @@ impl fmt::Display for Refusal {
             Self::Joint { joint, why } => write!(f, "joint {joint}: {why:?}"),
             Self::TooLarge => write!(f, "past the development's work limit"),
             Self::Rule(why) => write!(f, "rule: {why:?}"),
-            Self::Roots(n) => write!(f, "{n} pieces need {n} roots"),
+            Self::RootedTwice(i) => write!(f, "panel {i} rooted twice"),
+            Self::Unrooted(i) => write!(f, "panel {i} has no root"),
+            Self::OtherDevelopment => write!(f, "the development is not this sheet's"),
             Self::AnchoredTwice(i) => write!(f, "panel {i} anchored twice"),
             Self::Corner(c) => write!(f, "corner {c}: its relief is not cut"),
         }
