@@ -6,8 +6,9 @@ use scx_num::fmath;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Vec3;
-use scx_planar::Region;
 
+use crate::outline::Outline;
+use crate::seg::Seg;
 use crate::sheet::{JointId, PanelId};
 
 /// Where a joint lies on one of its panels: a straight line in the panel's parameters, through
@@ -168,13 +169,15 @@ pub enum Relief {
 
 /// How a rip parts two panels along the edge they share: every panel is cut back from it,
 /// square to it on its own surface, by as much as its lap asks.
-///
-/// The pin's exact `curves` (lines, arcs and free-form spans) come with SH2's 2-D curve kinds.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Rip {
     /// The edge on each panel `(a, b)`, in its parameters: the same points of it, in order from
     /// the joint's start to its end. Two make a straight edge.
     pub edges: (Vec<Point2>, Vec<Point2>),
+    /// The edge on each panel `(a, b)` exactly, where its source knows it: segments in the
+    /// panel's parameters, end to end from the joint's start to its end. Empty where only the
+    /// points are known.
+    pub curves: (Vec<Seg>, Vec<Seg>),
     /// How far the sheet turns across the edge at each of those points (radians, from the `a`
     /// panel to the `b` one, positive toward the material): 0 where it would run straight on.
     pub turns: Vec<f64>,
@@ -226,5 +229,5 @@ pub struct Cut {
     /// The panel whose flat chart the region is drawn in.
     pub panel: PanelId,
     /// What is cut.
-    pub region: Region,
+    pub region: Outline,
 }
