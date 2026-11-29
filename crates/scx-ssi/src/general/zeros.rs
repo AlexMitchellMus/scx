@@ -361,18 +361,54 @@ fn transpose(b: &Bounded) -> Option<Bounded> {
 /// relies on each level being one convex combination with at most three roundings
 /// (research 74 §53c).
 fn eval1(c: &[f64], t: f64) -> f64 {
-    let mut w = c.to_vec();
-    let n = w.len();
-    for level in 1..n {
-        for k in 0..n - level {
-            if let (Some(&a), Some(&b)) = (w.get(k), w.get(k + 1))
-                && let Some(x) = w.get_mut(k)
-            {
-                *x = (1.0 - t) * a + t * b;
-            }
-        }
+    eval1_in(c.iter().copied(), t, &mut Vec::new())
+}
+
+/// [`eval1`] of the coefficients `c` with `w` as its working row (its contents are
+/// replaced): the same operations in the same order, so the same bits, without allocating
+/// once `w` has room (research 74 §53e).
+fn eval1_in(c: impl IntoIterator<Item = f64>, t: f64, w: &mut Vec<f64>) -> f64 {
+    w.clear();
+    w.extend(c);
+    let r = 1.0 - t;
+    for m in (1..w.len()).rev() {
+        casteljau_level(w, m, r, t);
     }
     w.first().copied().unwrap_or(0.0)
+}
+
+/// One de Casteljau level: the first `m` values of `w` become `r * w[k] + t * w[k + 1]`.
+fn casteljau_level(w: &mut [f64], m: usize, r: f64, t: f64) {
+    let mut level = w.iter_mut().take(m + 1);
+    if let Some(mut a) = level.next() {
+        for b in level {
+            *a = r * *a + t * *b;
+            a = b;
+        }
+    }
+}
+
+/// [`eval1`] of `c` and of `d` at `t` together, with `w` and `wd` as their working rows:
+/// each sees [`eval1`]'s operations in its order (the same bits), level by level side by
+/// side so that the two chains overlap (research 74 §53e).
+fn eval1_pair(c: &[f64], d: &[f64], t: f64, w: &mut Vec<f64>, wd: &mut Vec<f64>) -> (f64, f64) {
+    w.clear();
+    w.extend_from_slice(c);
+    wd.clear();
+    wd.extend_from_slice(d);
+    let r = 1.0 - t;
+    for m in (1..w.len().max(wd.len())).rev() {
+        if m < w.len() {
+            casteljau_level(w, m, r, t);
+        }
+        if m < wd.len() {
+            casteljau_level(wd, m, r, t);
+        }
+    }
+    (
+        w.first().copied().unwrap_or(0.0),
+        wd.first().copied().unwrap_or(0.0),
+    )
 }
 
 /// The two halves of the 1D polynomial `c` split at `t`, each on `[0, 1]`.
@@ -435,8 +471,47 @@ fn column(b: &Bernstein2, j: usize) -> Vec<f64> {
 /// The 1D polynomial in the second parameter at first parameter `s`, each column by
 /// [`eval1`] (a vertex's bound relies on it: research 74 §53c).
 fn at_first(b: &Bernstein2, s: f64) -> Vec<f64> {
-    let (_, dv) = b.degrees();
-    (0..=dv).map(|j| eval1(&column(b, j), s)).collect()
+    let mut out = Vec::new();
+    at_first_in(b, s, &mut out, &mut Vec::new());
+    out
+}
+
+/// [`at_first`] into `out` (its contents are replaced), with `w` as working space. The
+/// columns are evaluated together, level by level over whole rows: each column sees
+/// [`eval1`]'s operations in [`eval1`]'s order, so the values are the same bits (research
+/// 74 §53e).
+fn at_first_in(b: &Bernstein2, s: f64, out: &mut Vec<f64>, w: &mut Vec<f64>) {
+    let (du, dv) = b.degrees();
+    let row = dv + 1;
+    w.clear();
+    w.extend_from_slice(b.coefficients());
+    let r = 1.0 - s;
+    // Level by level, the first `m` rows become `r * row[k] + s * row[k + 1]`.
+    for m in (1..=du).rev() {
+        let mut level = w.chunks_exact_mut(row).take(m + 1);
+        if let Some(mut a) = level.next() {
+            for b in level {
+                for (x, y) in a.iter_mut().zip(b.iter()) {
+                    *x = r * *x + s * *y;
+                }
+                a = b;
+            }
+        }
+    }
+    out.clear();
+    out.extend(w.iter().take(row).copied());
+}
+
+/// The buffers an arc's column roots reuse from vertex to vertex.
+#[derive(Default)]
+struct Columns {
+    /// The column at a vertex's first parameter.
+    col: Vec<f64>,
+    /// Its derivative's coefficients.
+    dc: Vec<f64>,
+    /// Working rows: [`at_first_in`]'s and the column's, and the derivative's.
+    w: Vec<f64>,
+    wd: Vec<f64>,
 }
 
 /// The 1D polynomial in the first parameter at second parameter `t`.
@@ -1022,12 +1097,14 @@ impl<R: Rules> Cell<'_, R> {
             if over_s { [x, y] } else { [y, x] }
         };
         let mut verts = Vec::with_capacity(n + 1);
+        let mut cols = Columns::default();
         let (la, lb) = (local(&a), local(&b));
         verts.push((self.uv_at(a.st), err_at(la.0, la.1)));
         for i in 1..n {
             let sig = sa + (sb - sa) * (i as f64 / n as f64);
-            let col = at_first(&p.f, sig);
-            let (tau, g) = root1(&col);
+            let Columns { col, dc, w, wd } = &mut cols;
+            at_first_in(&p.f, sig, col, w);
+            let (tau, g) = root1(col, dc, w, wd);
             verts.push((self.uv_at(to_st(sig, tau)), bound(g)));
         }
         verts.push((self.uv_at(b.st), err_at(lb.0, lb.1)));
@@ -1049,8 +1126,8 @@ impl<R: Rules> Cell<'_, R> {
 ///
 /// Returns the place and `c`'s value there as [`eval1`] computes it (research 74 §53c: with
 /// the column computed by [`at_first`], that value is within the field's 2D evaluation
-/// bound of the field).
-fn root1(c: &[f64]) -> (f64, f64) {
+/// bound of the field). `dc`, `w` and `wd` are buffers (their contents are replaced).
+fn root1(c: &[f64], dc: &mut Vec<f64>, w: &mut Vec<f64>, wd: &mut Vec<f64>) -> (f64, f64) {
     let (f0, f1) = (
         c.first().copied().unwrap_or(0.0),
         c.last().copied().unwrap_or(0.0),
@@ -1071,13 +1148,11 @@ fn root1(c: &[f64]) -> (f64, f64) {
     }
     // The derivative's Bernstein coefficients: n (c_{i+1} - c_i).
     let n = c.len().saturating_sub(1) as f64;
-    let dc: Vec<f64> = c
-        .windows(2)
-        .filter_map(|w| match w {
-            [a, b] => Some(n * (b - a)),
-            _ => None,
-        })
-        .collect();
+    dc.clear();
+    dc.extend(c.windows(2).filter_map(|pair| match pair {
+        [a, b] => Some(n * (b - a)),
+        _ => None,
+    }));
     let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
     let low_positive = f0 > 0.0;
     let mut x = f0 / (f0 - f1);
@@ -1085,7 +1160,8 @@ fn root1(c: &[f64]) -> (f64, f64) {
         x = 0.5;
     }
     for _ in 0..64 {
-        let f = eval1(c, x);
+        // The derivative is not needed when `f` is zero; taking it alongside is cheaper.
+        let (f, d) = eval1_pair(c, dc, x, w, wd);
         if f == 0.0 {
             return (x, f);
         }
@@ -1094,7 +1170,6 @@ fn root1(c: &[f64]) -> (f64, f64) {
         } else {
             hi = x;
         }
-        let d = eval1(&dc, x);
         let mut next = x - f / d;
         if (next - x).abs() <= f64::EPSILON {
             return (x, f);
@@ -1102,13 +1177,13 @@ fn root1(c: &[f64]) -> (f64, f64) {
         if !(next > lo && next < hi) {
             next = 0.5 * (lo + hi);
             if !(next > lo && next < hi) {
-                return (next, eval1(c, next));
+                return (next, eval1_in(c.iter().copied(), next, w));
             }
         }
         x = next;
     }
     let x = 0.5 * (lo + hi);
-    (x, eval1(c, x))
+    (x, eval1_in(c.iter().copied(), x, w))
 }
 
 /// Traces one cell: classifies squares, splitting as needed, and assembles the graph
@@ -1470,3 +1545,6 @@ pub(super) fn link(
     }
     Ok(chains)
 }
+
+#[cfg(test)]
+mod tests;
