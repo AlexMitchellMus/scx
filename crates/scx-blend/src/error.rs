@@ -1,0 +1,215 @@
+// Written for solidcorex. Apache-2.0.
+//! Why a chain is not traced: one typed cause per refusal (research 62 §10).
+
+use core::fmt;
+
+use scx_brep::{EdgeId, FaceId, VertexId};
+use scx_num::budget::{Exhausted, Stopped};
+use scx_num::error::ErrorKind;
+use scx_surface::blend::{BlendError, RailError, StationError};
+
+/// Why [`crate::Chain::new`], [`crate::sides`] or [`crate::trace`] gives no answer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum TraceError {
+    /// The chain names no edge.
+    EmptyChain,
+    /// An edge id is not in the body.
+    NoEdge {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// An edge appears twice in the chain.
+    Repeated {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// Two consecutive edges of the chain share no vertex.
+    Gap {
+        /// The edge after the gap.
+        edge: EdgeId,
+    },
+    /// Two consecutive edges turn at their shared vertex: a chain is tangent-continuous.
+    NotSmooth {
+        /// The vertex.
+        vertex: VertexId,
+    },
+    /// The edge has no curve (it is collapsed to a point).
+    Collapsed {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// The edge does not have exactly two fins on two faces (a laminar edge, a seam, or a
+    /// non-manifold edge).
+    NotTwoFaces {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// The faces meet tangent and continue each other across the edge: there is no wedge
+    /// for a ball.
+    Smooth {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// The faces fold back onto each other (a cusp) and agree to second order there: the
+    /// side of each the ball lies on does not show.
+    Osculating {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// The faces fold back onto each other (a cusp, or a wedge too narrow for its feet to
+    /// be placed): the side of each is decided, but no first station can be seeded in it.
+    KnifeEdge {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// A face's surface has no normal (or no foot) where the edge or a seed lies on it.
+    NoFoot {
+        /// The edge.
+        edge: EdgeId,
+        /// The face.
+        face: FaceId,
+    },
+    /// The first station's foot lies outside its face: the face is narrower than the
+    /// ball's reach at the edge's middle.
+    StartsOutside {
+        /// The edge.
+        edge: EdgeId,
+        /// The face.
+        face: FaceId,
+    },
+    /// A face's region is not proved, so a rail cannot be told against it.
+    RegionUnproved {
+        /// The face.
+        face: FaceId,
+    },
+    /// A station along the edge is not certified (the step is not halved: research 80
+    /// R11, R12).
+    Station {
+        /// The edge.
+        edge: EdgeId,
+        /// The cause.
+        cause: StationError,
+    },
+    /// A span of the rails along the edge is not certified (the step is not halved).
+    Rail {
+        /// The edge.
+        edge: EdgeId,
+        /// The cause.
+        cause: RailError,
+    },
+    /// The blend definition is refused (a size not finite and above zero).
+    Blend {
+        /// The cause.
+        cause: BlendError,
+    },
+    /// The budget ran out.
+    Exhausted(Exhausted),
+    /// The caller stopped the trace.
+    Stopped,
+}
+
+impl TraceError {
+    /// The cause's kind (research 62 §10).
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::EmptyChain
+            | Self::NoEdge { .. }
+            | Self::Repeated { .. }
+            | Self::Gap { .. }
+            | Self::NotSmooth { .. }
+            | Self::Collapsed { .. }
+            | Self::NotTwoFaces { .. }
+            | Self::Smooth { .. }
+            | Self::StartsOutside { .. }
+            | Self::Blend { .. } => ErrorKind::Refused,
+            Self::Osculating { .. }
+            | Self::KnifeEdge { .. }
+            | Self::NoFoot { .. }
+            | Self::RegionUnproved { .. }
+            | Self::Station { .. }
+            | Self::Rail { .. } => ErrorKind::Unsupported,
+            Self::Exhausted(_) => ErrorKind::Exhausted,
+            Self::Stopped => ErrorKind::Cancelled,
+        }
+    }
+
+    /// A stable name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::EmptyChain => "trace_empty_chain",
+            Self::NoEdge { .. } => "trace_no_edge",
+            Self::Repeated { .. } => "trace_repeated",
+            Self::Gap { .. } => "trace_gap",
+            Self::NotSmooth { .. } => "trace_not_smooth",
+            Self::Collapsed { .. } => "trace_collapsed",
+            Self::NotTwoFaces { .. } => "trace_not_two_faces",
+            Self::Smooth { .. } => "trace_smooth",
+            Self::Osculating { .. } => "trace_osculating",
+            Self::KnifeEdge { .. } => "trace_knife_edge",
+            Self::NoFoot { .. } => "trace_no_foot",
+            Self::StartsOutside { .. } => "trace_starts_outside",
+            Self::RegionUnproved { .. } => "trace_region_unproved",
+            Self::Station { .. } => "trace_station",
+            Self::Rail { .. } => "trace_rail",
+            Self::Blend { .. } => "trace_blend",
+            Self::Exhausted(_) => "trace_exhausted",
+            Self::Stopped => "trace_stopped",
+        }
+    }
+}
+
+impl fmt::Display for TraceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EmptyChain => write!(f, "the chain names no edge"),
+            Self::NoEdge { edge } => write!(f, "edge {edge:?} is not in the body"),
+            Self::Repeated { edge } => write!(f, "edge {edge:?} appears twice in the chain"),
+            Self::Gap { edge } => write!(f, "edge {edge:?} does not meet the edge before it"),
+            Self::NotSmooth { vertex } => write!(f, "the chain turns at vertex {vertex:?}"),
+            Self::Collapsed { edge } => write!(f, "edge {edge:?} has no curve"),
+            Self::NotTwoFaces { edge } => write!(f, "edge {edge:?} is not between two faces"),
+            Self::Smooth { edge } => write!(f, "the faces are smooth across edge {edge:?}"),
+            Self::Osculating { edge } => {
+                write!(f, "the faces osculate at the cusp of edge {edge:?}")
+            }
+            Self::KnifeEdge { edge } => {
+                write!(
+                    f,
+                    "edge {edge:?} is a knife edge: no first station can be seeded"
+                )
+            }
+            Self::NoFoot { edge, face } => {
+                write!(f, "face {face:?} has no foot or normal at edge {edge:?}")
+            }
+            Self::StartsOutside { edge, face } => {
+                write!(
+                    f,
+                    "the first foot on face {face:?} at edge {edge:?} is outside it"
+                )
+            }
+            Self::RegionUnproved { face } => write!(f, "face {face:?}'s region is not proved"),
+            Self::Station { edge, cause } => write!(f, "along edge {edge:?}: {cause}"),
+            Self::Rail { edge, cause } => write!(f, "along edge {edge:?}: {cause}"),
+            Self::Blend { cause } => write!(f, "{cause}"),
+            Self::Exhausted(e) => write!(f, "{e}"),
+            Self::Stopped => write!(f, "the trace was stopped"),
+        }
+    }
+}
+
+impl std::error::Error for TraceError {}
+
+impl From<Exhausted> for TraceError {
+    fn from(e: Exhausted) -> Self {
+        Self::Exhausted(e)
+    }
+}
+
+impl From<Stopped> for TraceError {
+    fn from(_: Stopped) -> Self {
+        Self::Stopped
+    }
+}

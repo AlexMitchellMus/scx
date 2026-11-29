@@ -3,7 +3,9 @@
 
 use core::convert::Infallible;
 
-use scx_algo::krawczyk::{Invert, krawczyk_region, newton};
+use scx_algo::krawczyk::{
+    Invert, contraction, krawczyk_region, newton, plus_c_times, start_minus_y,
+};
 use scx_num::interval::Ivl;
 use scx_num::trig::{Ranged, Trig};
 use scx_num::vector2d::Point2;
@@ -130,8 +132,17 @@ fn uvs(x: [f64; 4]) -> [Point2; 2] {
     [Point2::new(u1, v1), Point2::new(u2, v2)]
 }
 
-/// The station of `blend` at `t` (the parent module's docs).
+/// The station of `blend` at `t` (the parent module's docs), seeded at the rails.
 pub(super) fn solve(blend: &Blend, t: f64) -> Result<Station, StationError> {
+    let [s1, s2] = blend.supports();
+    let [r1, r2] = [s1.rail().point(t), s2.rail().point(t)];
+    solve_from(blend, t, [r1.x, r1.y, r2.x, r2.y])
+}
+
+/// The station of `blend` at `t`, Newton started at the feet's parameters `start`
+/// (`u1, v1, u2, v2`) in place of the rails' points: the trace seeds each station from the
+/// rail it is building (row BL6).
+pub(super) fn solve_from(blend: &Blend, t: f64, start: [f64; 4]) -> Result<Station, StationError> {
     if !t.is_finite() {
         return Err(StationError::ParamNotFinite { t });
     }
@@ -139,8 +150,6 @@ pub(super) fn solve(blend: &Blend, t: f64) -> Result<Station, StationError> {
     let surfaces = [s1.surface(), s2.surface()];
     let signs = [s1.side().sign(), s2.side().sign()];
     let size = blend.size();
-    let [r1, r2] = [s1.rail().point(t), s2.rail().point(t)];
-    let start = [r1.x, r1.y, r2.x, r2.y];
 
     // the spine at t: in f64 for Newton, enclosed for the proof
     let sj = blend.spine().jet::<1>(t, Approach::Above);
@@ -353,3 +362,150 @@ fn reach(b: Vec3<Ivl>, p: Point3) -> f64 {
     };
     Vec3::new(e(b.x, p.x), e(b.y, p.y), e(b.z, p.z)).norm().hi
 }
+
+/// The station's system over `ts` about `x`, each support's patch homed at `x`: the
+/// function [`over`] proves on, for [`over_box`] and [`contraction_over`].
+fn system_over(
+    blend: &Blend,
+    ts: Ivl,
+    x: [f64; 4],
+) -> Option<impl Fn([Ivl; 4]) -> Option<Value<Ivl>> + '_> {
+    let [s1, s2] = blend.supports();
+    let surfaces = [s1.surface(), s2.surface()];
+    let signs = [s1.side().sign(), s2.side().sign()];
+    let size = blend.size();
+    let si = blend.spine().jet_over::<Ivl, 1>(ts, Approach::Above);
+    let ci = Vec3::new(si.point.x, si.point.y, si.point.z);
+    let di = pick1(&si.d);
+    let [h1, h2] = uvs(x);
+    let (p1, p2) = (Patch::at(surfaces[0], h1)?, Patch::at(surfaces[1], h2)?);
+    Some(move |y: [Ivl; 4]| -> Option<Value<Ivl>> {
+        let [u1, v1, u2, v2] = y;
+        if !(in_piece(surfaces[0], h1, u1, v1) && in_piece(surfaces[1], h2, u2, v2)) {
+            return None;
+        }
+        let a = foot(&p1.jet(u1, v1)?, signs[0]);
+        let b = foot(&p2.jet(u2, v2)?, signs[1]);
+        let v = system(&a, &b, size, ci, di);
+        value_finite(&v).then_some(v)
+    })
+}
+
+/// The box about `x` of radii `radius`.
+fn boxed(x: [f64; 4], radius: [f64; 4]) -> [Ivl; 4] {
+    core::array::from_fn(|i| {
+        let (m, r) = (at(x, i), at(radius, i));
+        Ivl::new(m - r, m + r)
+    })
+}
+
+fn at(v: [f64; 4], i: usize) -> f64 {
+    v.get(i).copied().unwrap_or(f64::NAN)
+}
+
+/// The Jacobian's rows from its columns.
+fn rows_of(columns: &[[Ivl; 4]; 4]) -> [[Ivl; 4]; 4] {
+    core::array::from_fn(|r| {
+        core::array::from_fn(|c| {
+            columns
+                .get(c)
+                .and_then(|col| col.get(r))
+                .copied()
+                .unwrap_or_else(Ivl::whole)
+        })
+    })
+}
+
+/// [`over`] with the first box given: Krawczyk's test over `ts` on the box about `x` of
+/// radii `radius`, widened (only the components where `K` pokes out, by the rule of
+/// `krawczyk_region`'s second widening) for at most [`BOX_STEPS`] steps. A span knows the
+/// box its feet sweep (its end stations' proved boxes), where Newton's step at its middle
+/// does not: the step there is the Hermite middle's error, far smaller than the sweep, and
+/// a search grown from it by 1.5 a step does not reach the sweep in its steps.
+pub(super) fn over_box(blend: &Blend, ts: Ivl, x: [f64; 4], radius: [f64; 4]) -> Option<Over> {
+    let value = system_over(blend, ts, x)?;
+    let c_inv = point_columns(value(x.map(Ivl::from)).as_ref())?.inverse_of_columns()?;
+    let start = centred_start(blend, ts, x, &c_inv, value(x.map(Ivl::from))?.f)?;
+    let mut radius = radius;
+    for _ in 0..BOX_STEPS {
+        if !radius.iter().all(|r| r.is_finite()) {
+            return None;
+        }
+        let y = boxed(x, radius);
+        let rows = rows_of(&value(y)?.columns);
+        let (cm, _) = contraction(&c_inv, &rows);
+        let delta: [Ivl; 4] = core::array::from_fn(|i| {
+            y.get(i).copied().unwrap_or_else(Ivl::whole) - Ivl::from(at(x, i))
+        });
+        let k = plus_c_times(start, &cm, &delta);
+        let out: [bool; 4] = core::array::from_fn(|i| match (k.get(i), y.get(i)) {
+            (Some(a), Some(b)) => !(a.lo > b.lo && a.hi < b.hi),
+            _ => true,
+        });
+        if !out.contains(&true) {
+            let root: [Ivl; 4] = core::array::from_fn(|i| match (k.get(i), y.get(i)) {
+                (Some(a), Some(b)) => Ivl::new(a.lo.max(b.lo), a.hi.min(b.hi)),
+                _ => Ivl::whole(),
+            });
+            let columns = value(root)?.columns;
+            return Some(Over { root, columns });
+        }
+        for (i, r) in radius.iter_mut().enumerate() {
+            if out.get(i) == Some(&true) {
+                let (ki, m) = (k.get(i).copied().unwrap_or_else(Ivl::whole), at(x, i));
+                let reach = (ki.lo - m).abs().max((ki.hi - m).abs());
+                *r = 1.5 * reach.max(*r) + 1e-12 * (1.0 + m.abs());
+            }
+        }
+    }
+    None
+}
+
+/// Krawczyk's first sum `x - C F(x, ts)` over the run `ts`, the tighter of two enclosures:
+/// `F` with the spine enclosed over `ts` (`wide`), and the centred form
+/// `F(x, t_m) + (C F_t(x, ts)) (ts - t_m)`, `t_m` the middle. The centred form multiplies
+/// by the preconditioner before the run's width, so the feet's motion along the spine,
+/// `-C F_t`, about the true rate, enters once; enclosing the spine's point and tangent over
+/// the run apart loses that the two move together, and where the system is ill-conditioned
+/// (a ball nearly as wide as the rim it rounds) `C` magnifies the loss many times.
+fn centred_start(
+    blend: &Blend,
+    ts: Ivl,
+    x: [f64; 4],
+    c_inv: &[[f64; 4]; 4],
+    wide: [Ivl; 4],
+) -> Option<[Ivl; 4]> {
+    let mid = x.map(Ivl::from);
+    let wide = start_minus_y(mid, c_inv, &wide);
+    let tm = ts.mid();
+    let at_mid = system_over(blend, Ivl::from(tm), x)?(mid)?.f;
+    let slope = super::net::system_slope(blend, ts, x)?;
+    let dt = ts - Ivl::from(tm);
+    let rate = start_minus_y([Ivl::from(0.0); 4], c_inv, &slope);
+    let centred = start_minus_y(mid, c_inv, &at_mid);
+    Some(core::array::from_fn(|i| {
+        let (w, c, r) = (wide[i], centred[i], rate[i]);
+        let c = c + r * dt;
+        let (lo, hi) = (w.lo.max(c.lo), w.hi.min(c.hi));
+        if lo <= hi { Ivl::new(lo, hi) } else { c }
+    }))
+}
+
+/// Krawczyk's contraction `||I - C F'||` (rows' sums) for the system over `ts` on the box
+/// about `x` of radii `radius`, `C` the inverse of `F'` at `x`: below 1 where the test on
+/// that box can pass. The trace sizes its steps by its growth.
+pub(super) fn contraction_over(
+    blend: &Blend,
+    ts: Ivl,
+    x: [f64; 4],
+    radius: [f64; 4],
+) -> Option<f64> {
+    let value = system_over(blend, ts, x)?;
+    let c_inv = point_columns(value(x.map(Ivl::from)).as_ref())?.inverse_of_columns()?;
+    let rows = rows_of(&value(boxed(x, radius))?.columns);
+    let (_, q) = contraction(&c_inv, &rows);
+    q.is_finite().then_some(q)
+}
+
+/// The steps [`over_box`] widens for, as `krawczyk_region`'s.
+const BOX_STEPS: usize = 8;

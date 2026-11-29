@@ -1,0 +1,889 @@
+// Written for solidcorex. Apache-2.0.
+//! The trace (row BL6): a constant-size round's rails along a chain, marched by certified
+//! spans and ended where each rail leaves its face (the crate docs).
+
+// `!(x < bound)` is the test that refutes a NaN too.
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
+
+use std::sync::Arc;
+
+use scx_brep::{Brep, EdgeId, FaceId, UvSide, VertexId};
+use scx_curve::{Curve, Curve2, Line2};
+use scx_num::budget::{Budget, Stop};
+use scx_num::domain::ParamDomain;
+use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
+use scx_num::jet::SurfaceJet;
+use scx_num::units::Length;
+use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
+use scx_surface::blend::{
+    Blend, ExactRound, RailKnot, RailSpan, Section, Side, Size, Station, Support, rail_curve,
+};
+
+use crate::TraceError;
+use crate::chain::{Chain, ROUNDING, curve_of, decide_sides, read};
+
+const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
+
+/// The depth of the halving that tells a span's cell against a face where the whole cell is
+/// not proved inside: a search for the first point outside, not a retry (the span stands).
+const CELL_DEPTH: u32 = 3;
+
+/// The share of the tolerance the step rule aims the Hermite remainder at.
+const AIM: f64 = 0.5;
+
+/// The most the spine's tangent or a support's normal along a rail turns over one span, in
+/// radians: the step rule's second limit (`Tracer::step`).
+const TURN: f64 = 0.125;
+
+/// The contraction a step aims its span's box test at: [`RailKnot::rate`] times the step.
+const CONTRACTION: f64 = 0.15;
+
+/// How a rail ends at one end of its run.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum TraceEnd {
+    /// It leaves its face: the face holds the rail's point at the first parameter of
+    /// `bracket` (along the march) and not at the second, which is where the rail ends, its
+    /// foot within the tolerance of the first's.
+    Boundary {
+        /// The parameters inside and outside, in the order the march met them.
+        bracket: [f64; 2],
+    },
+    /// The chain runs on into its next edge at this vertex.
+    Join {
+        /// The vertex.
+        vertex: VertexId,
+    },
+    /// The trace cannot continue (the spine run out of its reach past an open end with the
+    /// rail still on its face, or a station past the edge's end not certified): the rail
+    /// ends at `t`, inside its face.
+    RunsOut {
+        /// The last parameter reached.
+        t: f64,
+    },
+}
+
+/// One edge's traced round: the blend with its traced rails, the certified spans, and each
+/// rail's run and ends.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Run {
+    edge: EdgeId,
+    faces: [FaceId; 2],
+    blend: Blend,
+    spans: Vec<RailSpan>,
+    rails: [[f64; 2]; 2],
+    ends: [[TraceEnd; 2]; 2],
+    exact: Option<ExactRound>,
+}
+
+impl Run {
+    /// The edge (the spine is its curve, by its own parameter).
+    #[must_use]
+    pub const fn edge(&self) -> EdgeId {
+        self.edge
+    }
+
+    /// The faces, in the order of the edge's fins: support `i` is face `i`'s surface.
+    #[must_use]
+    pub const fn faces(&self) -> [FaceId; 2] {
+        self.faces
+    }
+
+    /// The blend, its rails the traced ones.
+    #[must_use]
+    pub const fn blend(&self) -> &Blend {
+        &self.blend
+    }
+
+    /// The certified spans, in increasing spine parameter, covering both rails' runs.
+    #[must_use]
+    pub fn spans(&self) -> &[RailSpan] {
+        &self.spans
+    }
+
+    /// Each rail's run of spine parameters, start and end.
+    #[must_use]
+    pub const fn rails(&self) -> [[f64; 2]; 2] {
+        self.rails
+    }
+
+    /// How each rail ends, at its run's start and end.
+    #[must_use]
+    pub const fn ends(&self) -> [[TraceEnd; 2]; 2] {
+        self.ends
+    }
+
+    /// The analytic surface the round is, where it is one ([`Blend::exact`]): a chord on a
+    /// circle is a cone, a ball along a line a cylinder (a function of the definition).
+    #[must_use]
+    pub const fn exact(&self) -> Option<ExactRound> {
+        self.exact
+    }
+
+    /// A certified upper bound on the distance from a stored rail's point to the exact foot,
+    /// over both rails' runs.
+    #[must_use]
+    pub fn bound(&self) -> f64 {
+        let mut b = 0.0_f64;
+        for s in &self.spans {
+            let [a, z] = s.t();
+            for (j, run) in self.rails.iter().enumerate() {
+                let [lo, hi] = *run;
+                if lo <= a && z <= hi {
+                    b = b.max(s.bound().get(j).copied().unwrap_or(f64::INFINITY));
+                }
+            }
+        }
+        b
+    }
+}
+
+/// A chain's traced rounds, one run per edge, in chain order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Trace {
+    runs: Vec<Run>,
+}
+
+impl Trace {
+    /// The runs.
+    #[must_use]
+    pub fn runs(&self) -> &[Run] {
+        &self.runs
+    }
+}
+
+/// The constant-size round of `radius` and `section` along `chain` of `body`, its rails
+/// within about `tolerance` of the exact feet (the crate docs). Each work unit is one
+/// station, one rail knot, one span (two) or one cell.
+///
+/// # Errors
+///
+/// The [`TraceError`] causes: the knife-edge rule's ([`TraceError::Smooth`],
+/// [`TraceError::Osculating`], [`TraceError::KnifeEdge`]), a first foot outside its face or
+/// on another root, a station or span along an edge not certified (never retried with a
+/// smaller step), the blend definition's, the budget's and the stop's.
+pub fn trace(
+    body: &Brep,
+    chain: &Chain,
+    radius: Length,
+    section: Section,
+    tolerance: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Trace, TraceError> {
+    let links = chain.links();
+    let n = links.len();
+    let mut runs = Vec::with_capacity(n);
+    for (k, link) in links.iter().enumerate() {
+        let has_prev = k > 0 || chain.is_closed();
+        let has_next = k + 1 < n || chain.is_closed();
+        let (start_join, end_join) = if link.is_forward() {
+            (has_prev, has_next)
+        } else {
+            (has_next, has_prev)
+        };
+        let edge = body
+            .edge(link.edge())
+            .ok_or_else(|| TraceError::NoEdge { edge: link.edge() })?;
+        let joins = [
+            start_join.then(|| edge.start().id()),
+            end_join.then(|| edge.end().id()),
+        ];
+        runs.push(run(
+            body,
+            link.edge(),
+            joins,
+            radius,
+            section,
+            tolerance.mm(),
+            budget,
+            stop,
+        )?);
+    }
+    Ok(Trace { runs })
+}
+
+/// One edge's leg in one direction: its spans in march order, each rail's exit, and the
+/// last parameter reached.
+struct Leg {
+    spans: Vec<RailSpan>,
+    exits: [Option<[f64; 2]>; 2],
+    reached: f64,
+    out: bool,
+}
+
+struct Tracer<'a> {
+    body: &'a Brep,
+    edge: EdgeId,
+    faces: [FaceId; 2],
+    blend: Blend,
+    edge_t: [f64; 2],
+    tol: f64,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run(
+    body: &Brep,
+    e: EdgeId,
+    joins: [Option<VertexId>; 2],
+    radius: Length,
+    section: Section,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Run, TraceError> {
+    let (curve, [ta, tb]) = curve_of(body, e)?;
+    let tm = 0.5 * (ta + tb);
+    let r = radius.mm();
+    let reading = read(body, e, tm, budget, stop)?;
+    let (sides, cusp) = decide_sides(body, e, &reading, r)?;
+    if cusp {
+        return Err(TraceError::KnifeEdge { edge: e });
+    }
+    // the wedge the ball sits in: its feet `r / tan(theta / 2)` from the edge
+    let [b0, b1] = reading.into;
+    let theta = fmath::acos(b0.dot(b1).clamp(-1.0, 1.0));
+    let d = r / fmath::tan(0.5 * theta);
+    if !(d.is_finite() && d >= 0.0) {
+        return Err(TraceError::KnifeEdge { edge: e });
+    }
+    // WR-609: the trace reaches twice the feet's distance plus the radius past an open end
+    let reach = 2.0 * d + r;
+
+    let mut seeds = [Point2::ORIGIN; 2];
+    let mut supports = Vec::with_capacity(2);
+    for (k, face_id) in reading.faces.iter().enumerate() {
+        let face = body
+            .face(*face_id)
+            .ok_or(TraceError::NotTwoFaces { edge: e })?;
+        if !face.is_region_proved() {
+            return Err(TraceError::RegionUnproved { face: *face_id });
+        }
+        let s = face.surface();
+        let at = reading.uv.get(k).copied().unwrap_or(Point2::ORIGIN);
+        let w = reading.into.get(k).copied().unwrap_or(b0);
+        budget.charge(1)?;
+        let seed = s
+            .invert(reading.p + w * d, Some(at), None, budget, stop)
+            .map_err(|_| TraceError::NoFoot {
+                edge: e,
+                face: *face_id,
+            })?
+            .foot()
+            .at;
+        if let Some(slot) = seeds.get_mut(k) {
+            *slot = seed;
+        }
+        let side = sides.get(k).copied().unwrap_or(Side::Front);
+        supports.push(Support::new(Arc::new(s.clone()), side, placeholder(seed)?));
+    }
+    let [s0, s1] =
+        <[Support; 2]>::try_from(supports).map_err(|_| TraceError::NotTwoFaces { edge: e })?;
+    let size = Size::Constant(radius);
+    let seed_blend = Blend::new([s0.clone(), s1.clone()], curve.clone(), size, section)
+        .map_err(|cause| TraceError::Blend { cause })?;
+    let tracer = Tracer {
+        body,
+        edge: e,
+        faces: reading.faces,
+        blend: seed_blend,
+        edge_t: [ta, tb],
+        tol,
+    };
+
+    // the first station, on the seeded root, inside both faces
+    budget.charge(1)?;
+    let first = tracer
+        .blend
+        .station_from(tm, seeds)
+        .map_err(|cause| TraceError::Station { edge: e, cause })?;
+    for (k, (foot, face)) in first.feet().iter().zip(reading.faces).enumerate() {
+        if !((*foot - reading.p).length() <= reach) {
+            return Err(TraceError::StartsOutside { edge: e, face });
+        }
+        let uv = first.uv().get(k).copied().unwrap_or(Point2::ORIGIN);
+        match tracer.point_side(k, uv)? {
+            UvSide::Inside | UvSide::Near => {}
+            UvSide::Outside => return Err(TraceError::StartsOutside { edge: e, face }),
+        }
+    }
+    budget.charge(1)?;
+    let k0 = tracer
+        .blend
+        .rail_knot(&first)
+        .map_err(|cause| TraceError::Rail { edge: e, cause })?;
+
+    let speed = |t: f64| curve.jet::<1>(t, Approach::Above).d[0].length();
+    // an open spine that turns back on itself (an arc past half a turn) is continued no
+    // further than where its ends' tangent lines meet: past that it holds points twice
+    let low = curve.jet::<1>(ta, Approach::Above);
+    let high = curve.jet::<1>(tb, Approach::Below);
+    let closing = closing_extension((low.point, low.d[0]), (high.point, high.d[0]));
+    let limit = |join: Option<VertexId>, t: f64, dir: f64| match join {
+        Some(_) => t,
+        None => t + dir * closing.map_or_else(|| reach / speed(t), |c| c.min(reach / speed(t))),
+    };
+    let [start_join, end_join] = joins;
+    let fwd = tracer.march(&k0, 1.0, limit(end_join, tb, 1.0), budget, stop)?;
+    let bwd = tracer.march(&k0, -1.0, limit(start_join, ta, -1.0), budget, stop)?;
+
+    let mut spans: Vec<RailSpan> = bwd.spans.iter().rev().copied().collect();
+    spans.extend(fwd.spans.iter().copied());
+    let end_of = |leg: &Leg, j: usize, join: Option<VertexId>| -> (f64, TraceEnd) {
+        match leg.exits.get(j).copied().flatten() {
+            Some(bracket) => (bracket[1], TraceEnd::Boundary { bracket }),
+            None => match (join, leg.out) {
+                (Some(vertex), false) => (leg.reached, TraceEnd::Join { vertex }),
+                _ => (leg.reached, TraceEnd::RunsOut { t: leg.reached }),
+            },
+        }
+    };
+    let mut rails = [[tm; 2]; 2];
+    let mut ends = [[TraceEnd::RunsOut { t: tm }; 2]; 2];
+    let mut curves = Vec::with_capacity(2);
+    for (j, (run, end)) in rails.iter_mut().zip(ends.iter_mut()).enumerate() {
+        let (lo, e0) = end_of(&bwd, j, start_join);
+        let (hi, e1) = end_of(&fwd, j, end_join);
+        *run = [lo, hi];
+        *end = [e0, e1];
+        let own: Vec<RailSpan> = spans
+            .iter()
+            .filter(|s| {
+                let [a, b] = s.t();
+                lo <= a && b <= hi
+            })
+            .copied()
+            .collect();
+        let seed = seeds.get(j).copied().unwrap_or(Point2::ORIGIN);
+        let c = match rail_curve(&own, j) {
+            Some(c) => c,
+            None => placeholder(seed)?,
+        };
+        curves.push(c);
+    }
+    let [c0, c1] =
+        <[Curve2; 2]>::try_from(curves).map_err(|_| TraceError::NotTwoFaces { edge: e })?;
+    let blend = Blend::new(
+        [
+            Support::new(s0.shared().clone(), s0.side(), c0),
+            Support::new(s1.shared().clone(), s1.side(), c1),
+        ],
+        curve.clone(),
+        size,
+        section,
+    )
+    .map_err(|cause| TraceError::Blend { cause })?;
+    let exact = blend.exact();
+    Ok(Run {
+        edge: e,
+        faces: reading.faces,
+        blend,
+        spans,
+        rails,
+        ends,
+        exact,
+    })
+}
+
+/// How far past its ends, in its parameter, a curve leaving `low` against its derivative
+/// and `high` along it can be continued before the continuations meet (the pin's
+/// `closing_extension`, WR-609's lesson): the tangent lines are nearest the lengths
+/// `((B - A) x b) . n / n . n` and `((B - A) x a) . n / n . n` on, `n = a x b`, each taken
+/// to the parameter by its end's speed, the lesser returned. `None` where they do not both
+/// run on towards the meeting (a line, an arc of at most half a turn), are parallel, or the
+/// curve is closed.
+fn closing_extension(low: (Point3, Vec3), high: (Point3, Vec3)) -> Option<f64> {
+    let ((pa, da), (pb, db)) = (low, high);
+    let (sa, sb) = (da.length(), db.length());
+    if !(sa > 0.0 && sb > 0.0) {
+        return None;
+    }
+    let w = pb - pa;
+    if !(w.length() > ROUNDING * (1.0 + pa.to_vec().length())) {
+        return None;
+    }
+    let a = da * (-1.0 / sa);
+    let b = db * (1.0 / sb);
+    let n = a.cross(b);
+    let nn = n.dot(n);
+    if !(nn > 0.0) {
+        return None;
+    }
+    let s = w.cross(b).dot(n) / nn;
+    let t = w.cross(a).dot(n) / nn;
+    (s > 0.0 && t > 0.0).then(|| (s / sa).min(t / sb))
+}
+
+/// The factor the next step may be of the previous one, whose span's certified bound was
+/// `bound`: `(aim / bound)^(1/4)`, at most 2. A span's bound grows at least as the step's
+/// fourth power (the Hermite remainder), so this aims the next span at `aim` from the
+/// evidence of the last: its fourth coefficient enclosed over its whole box, which can be
+/// far above the knot's. The factor is continuous in the bound, so a span just under the
+/// aim does not let the next double past it. Decided before the next span is solved; the
+/// previous span stands with its bound (R16), it is not redone.
+fn grow(aim: f64, bound: f64) -> f64 {
+    if bound.is_finite() && bound > 0.0 {
+        fmath::powf(aim / bound, 0.25).min(2.0)
+    } else if bound == 0.0 {
+        2.0
+    } else {
+        0.5
+    }
+}
+
+/// A span's certified bound in space, over both rails.
+fn worst(span: &RailSpan) -> f64 {
+    let [a, b] = span.bound();
+    a.max(b)
+}
+
+/// How fast the spine's unit tangent turns at `t`, per unit of `t`: `|C' x C''| / |C'|^2`
+/// (infinite where the spine has no direction).
+fn spine_turn(spine: &Curve, t: f64) -> f64 {
+    let j = spine.jet::<2>(t, Approach::Above);
+    let [d1, d2] = j.d;
+    let s2 = d1.length_squared();
+    let w = d1.cross(d2).length() / s2;
+    if w.is_nan() { f64::INFINITY } else { w }
+}
+
+/// How fast a support's unit normal turns along a rail moving at `duv` through the point of
+/// `jet`, per unit of `t`: at most `|n'| / |n|` with `n = S_u x S_v` (infinite where the
+/// surface has no normal there).
+fn normal_turn(jet: &SurfaceJet<Vec3, 2>, duv: [f64; 2]) -> f64 {
+    let g = |i, j| {
+        jet.get(i, j)
+            .unwrap_or(Vec3::new(f64::NAN, f64::NAN, f64::NAN))
+    };
+    let (su, sv) = (g(1, 0), g(0, 1));
+    let [du, dv] = duv;
+    let dsu = g(2, 0) * du + g(1, 1) * dv;
+    let dsv = g(1, 1) * du + g(0, 2) * dv;
+    let n = su.cross(sv);
+    let w = (dsu.cross(sv) + su.cross(dsv)).length() / n.length();
+    if w.is_nan() { f64::INFINITY } else { w }
+}
+
+/// A rail standing in before the trace has built one: the line through the seed.
+fn placeholder(seed: Point2) -> Result<Curve2, TraceError> {
+    Line2::new(seed, Vec2::new(1.0, 0.0))
+        .map(Curve2::Line)
+        .map_err(|_| TraceError::Stopped)
+}
+
+impl Tracer<'_> {
+    fn face(&self, j: usize) -> Result<scx_brep::Face<'_>, TraceError> {
+        let id = self
+            .faces
+            .get(j)
+            .copied()
+            .ok_or(TraceError::NotTwoFaces { edge: self.edge })?;
+        self.body
+            .face(id)
+            .ok_or(TraceError::NotTwoFaces { edge: self.edge })
+    }
+
+    /// `cell` moved by whole periods of face `j`'s surface towards the face's uv box.
+    fn wrap(&self, j: usize, cell: Extent2d) -> Result<Extent2d, TraceError> {
+        let face = self.face(j)?;
+        let Some(window) = face.uv_box() else {
+            return Ok(cell);
+        };
+        let domain = face.surface().domain();
+        let shift = |d: ParamDomain, mid: f64, lo: f64| -> f64 {
+            d.period().map_or(0.0, |p| -((mid - lo) / p).floor() * p)
+        };
+        let m = cell.mid();
+        let du = shift(domain.u, m.x, window.x_min());
+        let dv = shift(domain.v, m.y, window.y_min());
+        if du == 0.0 && dv == 0.0 {
+            return Ok(cell);
+        }
+        Ok(Extent2d::from_bounds(
+            cell.x_min() + du,
+            cell.y_min() + dv,
+            cell.x_max() + du,
+            cell.y_max() + dv,
+        )
+        .unwrap_or(cell))
+    }
+
+    fn point_side(&self, j: usize, uv: Point2) -> Result<UvSide, TraceError> {
+        let face = self.face(j)?;
+        let cell = Extent2d::from_point(uv)
+            .ok_or_else(|| TraceError::RegionUnproved { face: face.id() })?;
+        let p = self.wrap(j, cell)?.mid();
+        // a face whose region cannot tell the point is near its boundary there
+        Ok(self.face(j)?.contains_uv(p).unwrap_or(UvSide::Near))
+    }
+
+    fn cell_side(&self, j: usize, cell: Extent2d) -> Result<UvSide, TraceError> {
+        let c = self.wrap(j, cell)?;
+        Ok(self.face(j)?.side_of_cell(c).unwrap_or(UvSide::Near))
+    }
+
+    /// The span between two knots, in increasing parameter.
+    fn span(&self, a: &RailKnot, b: &RailKnot) -> Result<RailSpan, scx_surface::blend::RailError> {
+        if a.t() < b.t() {
+            self.blend.rail_span(a, b)
+        } else {
+            self.blend.rail_span(b, a)
+        }
+    }
+
+    /// The next step's length from `k`, the least of three rules decided at the knot:
+    ///
+    /// - the Hermite remainder `h^4 / 16 |x_4|` aimed at a share of the tolerance, per
+    ///   unknown, through the support's partials there;
+    /// - the turn: the spine's tangent and each support's normal along the rail turn by at
+    ///   most [`TURN`] over the span, so the span's Krawczyk box sees the system's Jacobian
+    ///   vary by a bounded share;
+    /// - the contraction: [`RailKnot::rate`] times the step at most [`CONTRACTION`], so the
+    ///   span's box test, run on the box its feet sweep, contracts.
+    ///
+    /// The march then caps it by the previous span ([`grow`]). A span the test still refuses
+    /// is a typed error; it is not retried smaller.
+    fn step(&self, k: &RailKnot) -> f64 {
+        let x = k.x();
+        let dx = k.velocity();
+        let fourth = k.fourth();
+        let aim = AIM * self.tol;
+        let mut h = f64::INFINITY;
+        let mut rate = spine_turn(self.blend.spine(), k.t());
+        for (j, support) in self.blend.supports().iter().enumerate() {
+            let at = |v: [f64; 4], i: usize| v.get(2 * j + i).copied().unwrap_or(0.0);
+            let uv = Point2::new(at(x, 0), at(x, 1));
+            let jet = support.surface().jet::<2>(uv, ABOVE);
+            let partials = [jet.get(1, 0), jet.get(0, 1)];
+            for (i, p) in partials.iter().enumerate() {
+                let scale = p.map_or(f64::INFINITY, Vec3::length);
+                let f = fourth.get(2 * j + i).copied().unwrap_or(f64::INFINITY);
+                let hi = fmath::powf(16.0 * aim / (f * scale), 0.25);
+                if hi.is_finite() || hi.is_nan() {
+                    h = h.min(if hi.is_nan() { 0.0 } else { hi });
+                }
+            }
+            rate = rate.max(normal_turn(&jet, [at(dx, 0), at(dx, 1)]));
+        }
+        if rate > 0.0 {
+            h = h.min(TURN / rate);
+        }
+        h.min(CONTRACTION / k.rate())
+    }
+
+    fn station_at(
+        &self,
+        a: &RailKnot,
+        b: &RailKnot,
+        t: f64,
+        budget: &mut Budget,
+    ) -> Result<Station, TraceError> {
+        budget.charge(1)?;
+        self.blend
+            .station_from(t, RailKnot::between(a, b, t))
+            .map_err(|cause| TraceError::Station {
+                edge: self.edge,
+                cause,
+            })
+    }
+
+    fn inside_edge(&self, t: f64) -> bool {
+        let [a, b] = self.edge_t;
+        a <= t && t <= b
+    }
+
+    /// The march from `k0` along `dir` to `limit`, or until both rails have left their
+    /// faces.
+    fn march(
+        &self,
+        k0: &RailKnot,
+        dir: f64,
+        limit: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Leg, TraceError> {
+        let mut cur = *k0;
+        let mut h_prev: Option<(f64, f64)> = None;
+        let mut open = [true, true];
+        let mut leg = Leg {
+            spans: Vec::new(),
+            exits: [None, None],
+            reached: k0.t(),
+            out: false,
+        };
+        while open.iter().any(|&o| o) && (limit - cur.t()) * dir > 0.0 {
+            stop.check()?;
+            let rem = (limit - cur.t()).abs();
+            let mut h = self.step(&cur);
+            if let Some((p, b)) = h_prev {
+                h = h.min(p * grow(AIM * self.tol, b));
+            }
+            let t1 = if h >= rem { limit } else { cur.t() + dir * h };
+            let next = self.knot_at(&cur, t1, budget);
+            let (knot, span) = match next {
+                Ok(x) => x,
+                Err(err) if !self.inside_edge(t1) => {
+                    // past the edge's end the trace runs out where it cannot continue
+                    let _ = err;
+                    leg.out = true;
+                    break;
+                }
+                Err(err) => return Err(err),
+            };
+            // each open rail's exit in this span; the march is cut at the first along it,
+            // and every rail whose exit is not past the cut ends there with its own bracket
+            let mut found: [Option<([f64; 2], Station)>; 2] = [None, None];
+            for (j, slot) in found.iter_mut().enumerate() {
+                if open.get(j).copied().unwrap_or(false) {
+                    *slot = self.exit(j, &cur, &knot, &span, dir, budget)?;
+                }
+            }
+            let mut first: Option<(usize, [f64; 2], Station)> = None;
+            for (j, f) in found.iter().enumerate() {
+                if let Some((bracket, st)) = f {
+                    let earlier = first
+                        .as_ref()
+                        .is_none_or(|(_, b, _)| (bracket[1] - b[1]) * dir < 0.0);
+                    if earlier {
+                        first = Some((j, *bracket, *st));
+                    }
+                }
+            }
+            if let Some((j, bracket, st)) = first {
+                budget.charge(1)?;
+                let kout = self
+                    .blend
+                    .rail_knot(&st)
+                    .map_err(|cause| TraceError::Rail {
+                        edge: self.edge,
+                        cause,
+                    })?;
+                budget.charge(2)?;
+                let cut = self.span(&cur, &kout).map_err(|cause| TraceError::Rail {
+                    edge: self.edge,
+                    cause,
+                })?;
+                for (i, f) in found.iter().enumerate() {
+                    let ends_here = match f {
+                        Some((b, _)) if i != j => (b[1] - bracket[1]) * dir <= 0.0,
+                        _ => i == j,
+                    };
+                    let bracket_i = f.as_ref().map_or(bracket, |(b, _)| *b);
+                    if let (true, Some(x), Some(o)) =
+                        (ends_here, leg.exits.get_mut(i), open.get_mut(i))
+                    {
+                        *x = Some(bracket_i);
+                        *o = false;
+                    }
+                }
+                h_prev = Some(((kout.t() - cur.t()).abs(), worst(&cut)));
+                leg.spans.push(cut);
+                cur = kout;
+            } else {
+                h_prev = Some(((knot.t() - cur.t()).abs(), worst(&span)));
+                leg.spans.push(span);
+                cur = knot;
+            }
+            leg.reached = cur.t();
+        }
+        Ok(leg)
+    }
+
+    /// The certified knot at `t1` seeded from `cur`, and the span to it.
+    fn knot_at(
+        &self,
+        cur: &RailKnot,
+        t1: f64,
+        budget: &mut Budget,
+    ) -> Result<(RailKnot, RailSpan), TraceError> {
+        budget.charge(1)?;
+        let st = self
+            .blend
+            .station_from(t1, cur.ahead(t1 - cur.t()))
+            .map_err(|cause| TraceError::Station {
+                edge: self.edge,
+                cause,
+            })?;
+        let rail = |cause| TraceError::Rail {
+            edge: self.edge,
+            cause,
+        };
+        budget.charge(1)?;
+        let knot = self.blend.rail_knot(&st).map_err(rail)?;
+        budget.charge(2)?;
+        let span = self.span(cur, &knot).map_err(rail)?;
+        Ok((knot, span))
+    }
+
+    /// Where rail `j` first leaves its face in the span `cur..knot` (along `dir`): the
+    /// bracket and the station at its outside end, or `None` where it stays on the face.
+    fn exit(
+        &self,
+        j: usize,
+        cur: &RailKnot,
+        knot: &RailKnot,
+        span: &RailSpan,
+        dir: f64,
+        budget: &mut Budget,
+    ) -> Result<Option<([f64; 2], Station)>, TraceError> {
+        let cell = span.cells().get(j).copied();
+        if let Some(c) = cell
+            && self.cell_side(j, c)? == UvSide::Inside
+        {
+            return Ok(None);
+        }
+        let (a, b) = if dir > 0.0 { (cur, knot) } else { (knot, cur) };
+        self.first_exit(
+            j,
+            a,
+            b,
+            cur.t(),
+            knot.t(),
+            *knot.station(),
+            CELL_DEPTH,
+            budget,
+        )
+    }
+
+    /// The first point of `from..to` (along the march; `from` on the face) where rail `j`
+    /// is proved outside its face, bracketed; `end` is the station at `to` where known.
+    #[allow(clippy::too_many_arguments)]
+    fn first_exit(
+        &self,
+        j: usize,
+        a: &RailKnot,
+        b: &RailKnot,
+        from: f64,
+        to: f64,
+        end: Station,
+        depth: u32,
+        budget: &mut Budget,
+    ) -> Result<Option<([f64; 2], Station)>, TraceError> {
+        budget.charge(1)?;
+        let sub = [from.min(to), from.max(to)];
+        let side = match self.blend.rail_cells(a, b, sub) {
+            Some(cells) => match cells.get(j) {
+                Some(c) => self.cell_side(j, *c)?,
+                None => UvSide::Near,
+            },
+            None => UvSide::Near,
+        };
+        let uv = |s: &Station| s.uv().get(j).copied().unwrap_or(Point2::ORIGIN);
+        match side {
+            UvSide::Inside => Ok(None),
+            UvSide::Outside => self.bracket(j, a, b, from, to, end, budget).map(Some),
+            UvSide::Near if depth == 0 => {
+                if end.t() == to && self.point_side(j, uv(&end))? == UvSide::Outside {
+                    self.bracket(j, a, b, from, to, end, budget).map(Some)
+                } else {
+                    Ok(None)
+                }
+            }
+            UvSide::Near => {
+                let m = 0.5 * (from + to);
+                let sm = self.station_at(a, b, m, budget)?;
+                if let Some(x) = self.first_exit(j, a, b, from, m, sm, depth - 1, budget)? {
+                    return Ok(Some(x));
+                }
+                self.first_exit(j, a, b, m, to, end, depth - 1, budget)
+            }
+        }
+    }
+
+    /// Halves `[from, to]` (rail `j` on its face at `from`, proved off it somewhere in the
+    /// span) until the feet at its ends are within the tolerance: the bracket and the
+    /// station at its outside end.
+    #[allow(clippy::too_many_arguments)]
+    fn bracket(
+        &self,
+        j: usize,
+        a: &RailKnot,
+        b: &RailKnot,
+        from: f64,
+        to: f64,
+        end: Station,
+        budget: &mut Budget,
+    ) -> Result<([f64; 2], Station), TraceError> {
+        let foot = |s: &Station| s.feet().get(j).copied();
+        let uv = |s: &Station| s.uv().get(j).copied().unwrap_or(Point2::ORIGIN);
+        let mut lo = self.station_at(a, b, from, budget)?;
+        let mut hi = if end.t() == to {
+            end
+        } else {
+            self.station_at(a, b, to, budget)?
+        };
+        // the outside end must be proved off the face; where `to` is not, the first point
+        // proved off lies between (the cell said so): halve towards it
+        for _ in 0..64 {
+            let gap = match (foot(&lo), foot(&hi)) {
+                (Some(p), Some(q)) => (q - p).length(),
+                _ => 0.0,
+            };
+            let hi_out = self.point_side(j, uv(&hi))? == UvSide::Outside;
+            if hi_out && gap <= self.tol {
+                break;
+            }
+            let m = 0.5 * (lo.t() + hi.t());
+            if m == lo.t() || m == hi.t() {
+                break;
+            }
+            let sm = self.station_at(a, b, m, budget)?;
+            if self.point_side(j, uv(&sm))? == UvSide::Outside {
+                hi = sm;
+            } else if hi_out {
+                lo = sm;
+            } else {
+                // neither end proved off: the cell's outside part lies beyond the middle
+                lo = sm;
+            }
+        }
+        Ok(([lo.t(), hi.t()], hi))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    /// The unit circle's point and derivative at angle `a`.
+    fn on_circle(a: f64) -> (Point3, Vec3) {
+        let (s, c) = fmath::sin_cos(a);
+        (Point3::new(c, s, 0.0), Vec3::new(-s, c, 0.0))
+    }
+
+    #[test]
+    fn a_line_that_does_not_turn_back_has_no_meeting() {
+        let d = Vec3::new(1.0, 0.0, 0.0);
+        let low = (Point3::new(0.0, 0.0, 0.0), d);
+        let high = (Point3::new(5.0, 0.0, 0.0), d);
+        assert_eq!(closing_extension(low, high), None);
+    }
+
+    #[test]
+    fn an_arc_of_at_most_half_a_turn_keeps_its_extension() {
+        assert_eq!(closing_extension(on_circle(0.0), on_circle(2.0)), None);
+        assert_eq!(
+            closing_extension(on_circle(0.0), on_circle(core::f64::consts::PI)),
+            None
+        );
+    }
+
+    #[test]
+    fn an_arc_past_half_a_turn_meets_where_its_tangents_cross() {
+        // three quarters of a turn: the tangents at angles 0 and 3 pi / 2 meet at (1, -1),
+        // a unit length (and parameter) past each end
+        let c = closing_extension(on_circle(0.0), on_circle(1.5 * core::f64::consts::PI));
+        assert!((c.unwrap() - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_closed_curve_is_not_extended_to_a_meeting() {
+        let tau = core::f64::consts::TAU;
+        assert_eq!(closing_extension(on_circle(0.0), on_circle(tau)), None);
+    }
+}
