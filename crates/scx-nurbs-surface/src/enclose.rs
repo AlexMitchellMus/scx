@@ -78,6 +78,10 @@ const STACK: usize = 512;
 /// The smaller stack tier: a bicubic surface in three dimensions needs 136.
 const SMALL: usize = 144;
 
+/// The smallest stack tier: a biquadratic surface in three dimensions (the conics' and the
+/// quadrics' NURBS form) needs 81.
+const TINY: usize = 96;
+
 impl<const D: usize> NurbsSurface<D> {
     /// The partials `S^(a,b)`, `a + b <= N`, of the polynomial piece on the spans `span =
     /// [u span, v span]` over the box `uv = [u range, v range]`, enclosed: each interval
@@ -166,30 +170,37 @@ impl<const D: usize> NurbsSurface<D> {
             self.knot_vector(ParamAxis::V).degree(),
         );
         let lay = Layout::new(p, q, D);
-        // The scratch is zeroed whole, so the smaller stack tier is a third of the work for
-        // the bicubic surface in three dimensions (136 entries) that most callers meet.
-        if lay.total <= SMALL {
-            let mut buf = [IZ; SMALL];
-            self.piece_in::<N>(
-                span,
-                uv,
-                about,
-                lay,
-                buf.get_mut(..lay.total).unwrap_or_default(),
-            )
+        // The scratch is zeroed whole, so the smaller stack tiers are a fraction of the work
+        // for the biquadratic (81 entries) and bicubic (136) surfaces in three dimensions
+        // that most callers meet.
+        if lay.total <= TINY {
+            self.piece_on_stack::<N, TINY>(span, uv, about, lay)
+        } else if lay.total <= SMALL {
+            self.piece_on_stack::<N, SMALL>(span, uv, about, lay)
         } else if lay.total <= STACK {
-            let mut buf = [IZ; STACK];
-            self.piece_in::<N>(
-                span,
-                uv,
-                about,
-                lay,
-                buf.get_mut(..lay.total).unwrap_or_default(),
-            )
+            self.piece_on_stack::<N, STACK>(span, uv, about, lay)
         } else {
             let mut buf = vec![IZ; lay.total];
             self.piece_in::<N>(span, uv, about, lay, &mut buf)
         }
+    }
+
+    /// [`NurbsSurface::piece_in`] with a zero scratch of `M >= lay.total` entries on the stack.
+    fn piece_on_stack<const N: usize, const M: usize>(
+        &self,
+        span: [usize; 2],
+        uv: [Ivl; 2],
+        about: About<D>,
+        lay: Layout,
+    ) -> Result<SurfaceJet<[Ivl; D], N>> {
+        let mut buf = [IZ; M];
+        self.piece_in::<N>(
+            span,
+            uv,
+            about,
+            lay,
+            buf.get_mut(..lay.total).unwrap_or_default(),
+        )
     }
 
     /// The enclosure in the scratch `buf` (`lay.total` long, zero).
