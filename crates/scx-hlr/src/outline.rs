@@ -147,7 +147,7 @@ pub fn outline(body: &Brep, view: &View, cx: &mut Cx<'_>) -> Result<Outline, Hlr
 
 /// Which way a face's normal out of the material lies against its surface's natural one.
 #[derive(Clone, Copy)]
-enum Outward {
+pub(crate) enum Outward {
     /// `n` times this sign.
     Sign(f64),
     /// Seen from both sides.
@@ -157,11 +157,11 @@ enum Outward {
 }
 
 /// One face's closed forms.
-struct FaceState<'a> {
-    face: Face<'a>,
-    quadric: Quadric,
-    rims: Vec<Rim<'a>>,
-    outward: Outward,
+pub(crate) struct FaceState<'a> {
+    pub(crate) face: Face<'a>,
+    pub(crate) quadric: Quadric,
+    pub(crate) rims: Vec<Rim<'a>>,
+    pub(crate) outward: Outward,
     res: Resolution,
 }
 
@@ -199,23 +199,7 @@ pub(crate) fn of_body(
                 for &f in &faces {
                     if let Entry::Vacant(slot) = cache.entry(f) {
                         let Some(face) = body.face(f) else { continue };
-                        let mut run = Run {
-                            face,
-                            res: body.resolution(),
-                            budget,
-                            stop,
-                        };
-                        let made = match run.quadric()? {
-                            Ok(quadric) => Ok(FaceState {
-                                face,
-                                rims: rims(face, &quadric.tol),
-                                outward: outward(face),
-                                res: body.resolution(),
-                                quadric,
-                            }),
-                            Err(why) => Err(why),
-                        };
-                        slot.insert(made);
+                        slot.insert(FaceState::of(face, body.resolution(), budget, stop)?);
                     }
                 }
                 let mut states = Vec::with_capacity(2);
@@ -379,9 +363,35 @@ fn cuts_of(
     Ok(Ok(out))
 }
 
-impl FaceState<'_> {
-    /// The normal out of the material at the body point `p` of the face, as `n · v`.
-    fn lean(
+impl<'a> FaceState<'a> {
+    /// The closed forms of `face`, or why it has none.
+    pub(crate) fn of(
+        face: Face<'a>,
+        res: Resolution,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Result<Self, Why>, HlrError> {
+        let mut run = Run {
+            face,
+            res,
+            budget,
+            stop,
+        };
+        Ok(match run.quadric()? {
+            Ok(quadric) => Ok(Self {
+                face,
+                rims: rims(face, &quadric.tol),
+                outward: outward(face),
+                res,
+                quadric,
+            }),
+            Err(why) => Err(why),
+        })
+    }
+
+    /// The normal out of the material at the body point `p` of the face, as `n · v`, whether
+    /// `p`'s foot is proved inside the face, and the surface's normal there.
+    pub(crate) fn lean(
         &self,
         p: Point3,
         v: Vec3,
@@ -426,23 +436,38 @@ impl FaceState<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<bool>, HlrError> {
+        Ok(self
+            .lean_near(curve, t, view, budget, stop)?
+            .map(|s| s > FACING))
+    }
+
+    /// How the face leans toward the viewer (`n · v` of its normal out of the material) at
+    /// the point `t` of `curve`, which lies on it, or a hair inside where it is edge-on
+    /// there; `None` where it cannot be placed. Minus infinity for a face between two
+    /// solids.
+    pub(crate) fn lean_near(
+        &self,
+        curve: &Curve,
+        t: f64,
+        view: &View,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>, HlrError> {
         let v = -*view.d();
         let jet = curve.jet::<1>(t, Approach::Above);
         let (p, [along]) = (jet.point, jet.d);
         let Some((s, _, n)) = self.lean(p, v, budget, stop)? else {
             return Ok(None);
         };
-        if s == f64::NEG_INFINITY {
-            return Ok(Some(false));
-        }
-        if s.abs() > EDGE_ON {
-            return Ok(Some(s > FACING));
+        if s == f64::NEG_INFINITY || s.abs() > EDGE_ON {
+            return Ok(Some(s));
         }
         // Edge-on at the edge: a step to either side finds how the face leans a hair
         // inside it; a side off the face does not count, and the side that leans more is
         // the face's.
+        // An edge with no direction across it on the face: taken for edge-on.
         let Some(across) = n.cross(along).normalized() else {
-            return Ok(Some(false));
+            return Ok(Some(0.0));
         };
         let step = self.quadric.tol.size() * STEP;
         let mut best = s;
@@ -454,7 +479,7 @@ impl FaceState<'_> {
                 best = lean;
             }
         }
-        Ok(Some(best > FACING))
+        Ok(Some(best))
     }
 }
 
@@ -472,8 +497,8 @@ pub struct StretchImage {
 pub struct Images {
     /// The images, in the outline's order.
     pub images: Vec<StretchImage>,
-    /// Edges whose curve has no exact image yet (a NURBS curve, a parabola or hyperbola:
-    /// step 5).
+    /// Edges whose curve has no exact image yet (a NURBS curve, or a parabola or hyperbola
+    /// seen edge-on: step 5).
     pub pending: Vec<EdgeId>,
 }
 

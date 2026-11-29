@@ -611,6 +611,15 @@ dependencies = [
 [[package]]
 name = "scx-deform"
 version = "0.1.0"
+dependencies = [
+ "scx-brep",
+ "scx-check",
+ "scx-curve",
+ "scx-mass",
+ "scx-num",
+ "scx-surface",
+ "scx-testkit",
+]
 
 [[package]]
 name = "scx-difftest"
@@ -638,6 +647,7 @@ dependencies = [
  "serde_json",
  "solidcore",
  "solidcore-convert",
+ "solidcore-ops",
  "solidcore-record",
  "solidcore-step",
 ]
@@ -664,6 +674,7 @@ dependencies = [
  "scx-algo",
  "scx-boolean",
  "scx-brep",
+ "scx-check",
  "scx-curve",
  "scx-mass",
  "scx-num",
@@ -754,6 +765,7 @@ dependencies = [
  "scx-num",
  "scx-nurbs",
  "scx-nurbs-surface",
+ "scx-stitch",
  "scx-surface",
  "scx-testkit",
 ]

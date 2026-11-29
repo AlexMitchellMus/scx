@@ -50,10 +50,10 @@ use crate::imprint::{Imprint, ring};
 /// Where a piece of one operand lies against the other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Class {
-    /// In the other's material.
-    In,
-    /// Out of it.
-    Out,
+    /// In the other's material: in this solid region of it.
+    In(RegionId),
+    /// Out of it: in this void region of it (its outside or a cavity).
+    Out(RegionId),
     /// On a face of it, within coincidence.
     On {
         /// Whether the two operands' materials lie on one side of the face.
@@ -62,7 +62,7 @@ pub(crate) enum Class {
 }
 
 /// What the classification found.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Classes {
     /// Each draft face's operand face, by side.
     pub(crate) owner: BTreeMap<FaceId, (Side, FaceId)>,
@@ -402,11 +402,11 @@ fn by_middles(
 }
 
 /// In or out, by the other operand's region `r`.
-fn class_of(other: &Brep, r: RegionId) -> Class {
+pub(crate) fn class_of(other: &Brep, r: RegionId) -> Class {
     if other.region(r).is_some_and(scx_brep::Region::is_solid) {
-        Class::In
+        Class::In(r)
     } else {
-        Class::Out
+        Class::Out(r)
     }
 }
 

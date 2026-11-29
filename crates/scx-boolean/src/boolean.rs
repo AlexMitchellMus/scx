@@ -2,18 +2,18 @@
 //! [`boolean`]: the operation's signature, and the stages built so far.
 
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, FaceId};
+use scx_brep::{Brep, Document, Edge, Face, FaceId, Operand, Region, Shell, Vertex};
 use scx_num::budget::{Budget, Stop};
 
 use crate::build::build;
-use crate::cells::Rule;
-use crate::classify::classify;
+use crate::cells::{Labels, Rule};
+use crate::classify::{Classes, classify};
 use crate::contact::{Span, Touched, interferences};
-use crate::error::{BooleanError, BooleanRefusal};
+use crate::error::{BooleanDefect, BooleanError, BooleanRefusal};
 use crate::faceface::{FaceFace, face_face};
 use crate::geom::{Operands, Side};
 use crate::given::{Given, Incidences};
-use crate::imprint::imprint;
+use crate::imprint::{Imprint, imprint};
 use crate::pairs::face_pairs;
 use crate::points::{Point, merge};
 
@@ -53,8 +53,9 @@ pub enum NoItems {}
 /// - [`BooleanUnsupported::Pcurve`] where a face's new loops need a pcurve with no exact
 ///   form (a fitted one).
 /// - [`BooleanUnsupported::NonManifold`] where two kept faces leave an edge in one
-///   direction (tangent along it), where a touch inside a face falls on a piece's
-///   boundary, or where an operand is non-manifold at a place a query reads.
+///   direction with tied bends, where a tangent line or circle ends inside a kept face,
+///   where a touch inside a face falls on a piece's boundary, or where an operand is
+///   non-manifold at a place a query reads.
 /// - [`BooleanUnsupported::Nesting`] where the result's connected sets of faces nest in a
 ///   way other than cavities of one set.
 /// - [`BooleanError::Exhausted`] when `cx`'s budget runs out, [`BooleanError::Cancelled`]
@@ -65,7 +66,49 @@ pub fn boolean(
     op: BooleanOp,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
-    run(a, b, &Rule::of(op), &Incidences::NONE, cx)
+    if core::ptr::eq(a, b) {
+        return same_body(a, op, cx);
+    }
+    combine(a, b, &Rule::of(op), cx)
+}
+
+/// `a` combined with itself: the closed form, with no stage run (75 §7, BO20). A union or an
+/// intersection of a body with itself is the body (ids kept, `changes` empty), and the
+/// difference is the empty body, every entity of `a` removed. Only the same `&Brep` counts:
+/// a copy is another operand and goes through the pipeline.
+fn same_body(a: &Brep, op: BooleanOp, cx: &Cx<'_>) -> Result<Done<NoItems>, BooleanError> {
+    if a.resolution() != cx.doc.resolution() {
+        return Err(BooleanError::Refused(BooleanRefusal::OtherDocument {
+            operand: Side::A.operand(),
+        }));
+    }
+    let mut draft = a.edit();
+    if op == BooleanOp::Subtract {
+        let faces: Vec<_> = a.faces().map(Face::id).collect();
+        let edges: Vec<_> = a.edges().map(Edge::id).collect();
+        let vertices: Vec<_> = a.vertices().map(Vertex::id).collect();
+        let shells: Vec<_> = a.shells().map(Shell::id).collect();
+        let regions: Vec<_> = a.regions().map(Region::id).collect();
+        for f in faces {
+            draft.remove_face(f);
+        }
+        for e in edges {
+            draft.remove_edge(e);
+        }
+        for v in vertices {
+            draft.remove_vertex(v);
+        }
+        for s in shells {
+            draft.remove_shell(s);
+        }
+        for r in regions {
+            draft.remove_region(r);
+        }
+    }
+    let (body, changes) = draft
+        .finish(cx.doc)
+        .map_err(|_| BooleanError::Defect(BooleanDefect::Build))?;
+    Ok(Done::new(body, changes, Report::empty(0)))
 }
 
 /// The selection `rule` over the cells of `a` and `b`, built in `a.edit()` as [`boolean`]
@@ -73,6 +116,9 @@ pub fn boolean(
 /// and the walls, laminas and sheets its [`Faces`](crate::Faces) keep (BO25). A result may
 /// so hold faces with solid on both sides (each cell its own region) or void on both (a
 /// lamina, or a sheet with free edges). [`Rule::of`] is the regularised Boolean.
+///
+/// It is the selection of `rule` over the [`merge`] of `[a, b]` (BO12), and does the same
+/// work.
 ///
 /// # Errors
 ///
@@ -83,7 +129,7 @@ pub fn combine(
     rule: &Rule<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
-    run(a, b, rule, &Incidences::NONE, cx)
+    crate::merge::merge(&[a, b], cx)?.into_select(rule, cx)
 }
 
 /// [`combine`] with `facts` stated ([`crate::boolean_given`]): no facts is [`combine`].
@@ -106,37 +152,81 @@ pub(crate) fn staged(
     facts: &Incidences,
     cx: &mut Cx<'_>,
 ) -> Result<(Done<NoItems>, (Interference, FaceFace)), BooleanError> {
-    let res = cx.doc.resolution();
     for (side, body) in Side::BOTH.into_iter().zip([a, b]) {
-        if body.resolution() != res {
-            return Err(BooleanError::Refused(BooleanRefusal::OtherDocument {
-                operand: side.operand(),
-            }));
-        }
+        same_document(body, side.operand(), cx)?;
     }
     let mut budget = cx.budget();
     let ops = Operands { a, b };
-    let given = Given::of(ops, facts)?;
-    let found = interfere_given(ops, &given, &mut budget, cx.stop)?;
-    given.judge_edges(ops, &found, &mut budget, cx.stop)?;
-    let ff = face_face(ops, &found, &mut budget, cx.stop)?;
-    given.judge_faces(&ff)?;
-    let imprinted = imprint(ops, &found, &ff, *cx.doc, &mut budget, cx.stop)?;
-    let classes = classify(ops, &ff, &imprinted, &mut budget, cx.stop)?;
-    let (body, changes) = build(
+    let (met, found) = meet(ops, facts, *cx.doc, &mut budget, cx.stop)?;
+    let Meet {
+        imprinted,
+        classes,
+        ff,
+    } = met;
+    let built = build(
         ops,
         imprinted,
-        &ff.touches,
+        &ff,
         &classes,
         rule,
+        Labels::PLAIN,
+        false,
         *cx.doc,
         &mut budget,
         cx.stop,
     )?;
     Ok((
-        Done::new(body, changes, Report::empty(budget.used())),
+        Done::new(built.body, built.changes, Report::empty(budget.used())),
         (found, ff),
     ))
+}
+
+/// Refuses an operand finished under another resolution than `cx.doc`'s.
+pub(crate) fn same_document(
+    body: &Brep,
+    operand: Operand,
+    cx: &Cx<'_>,
+) -> Result<(), BooleanError> {
+    if body.resolution() == cx.doc.resolution() {
+        Ok(())
+    } else {
+        Err(BooleanError::Refused(BooleanRefusal::OtherDocument {
+            operand,
+        }))
+    }
+}
+
+/// What a selection is built from: stages 1 to 6 over two operands, the left one imprinted
+/// with the right's faces and every piece classified.
+#[derive(Debug, Clone)]
+pub(crate) struct Meet {
+    pub(crate) imprinted: Imprint,
+    pub(crate) classes: Classes,
+    /// What stage 4 found, which the build reads again (touches, tangent contacts).
+    pub(crate) ff: FaceFace,
+}
+
+/// Stages 1 to 6 over `ops`, with what stages 1 to 4 found.
+pub(crate) fn meet(
+    ops: Operands<'_>,
+    facts: &Incidences,
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Meet, Interference), BooleanError> {
+    let given = Given::of(ops, facts)?;
+    let found = interfere_given(ops, &given, budget, stop)?;
+    given.judge_edges(ops, &found, budget, stop)?;
+    let ff = face_face(ops, &found, budget, stop)?;
+    given.judge_faces(&ff)?;
+    let imprinted = imprint(ops, &found, &ff, doc, budget, stop)?;
+    let classes = classify(ops, &ff, &imprinted, budget, stop)?;
+    let met = Meet {
+        imprinted,
+        classes,
+        ff,
+    };
+    Ok((met, found))
 }
 
 /// Where the operands meet: stages 1 to 3, with what they read of the faces.

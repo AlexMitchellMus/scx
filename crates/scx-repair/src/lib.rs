@@ -1,11 +1,18 @@
 // Written for solidcorex. Apache-2.0.
-//! Certified repair of bodies (research 75, tasks RP1-RP8): [`heal`] with items per defect;
-//! later, sewing within a gap, hole patches and analytic rebuild, none needing Booleans.
+//! Certified repair of bodies (research 75, tasks RP1-RP8): [`heal`] with items per defect,
+//! [`sew`] within a gap; [`rebuild_analytic`];
+//! later, hole patches; none needing Booleans.
 //!
 //! - [`heal`] does each [`Item`] only when every edit it makes is certified within the
 //!   accuracies the body records, so the result is valid by construction and no accuracy
 //!   grows. RP1 builds the short-edge [`Cluster`]: vertices within coincidence joined by
-//!   edges, merged at one point, on lines and planes exactly.
+//!   edges, merged at one point, on lines and planes exactly. RP2 re-ends NURBS edges by
+//!   their end control points and cuts their [`EmptyPieces`], certified on the check's gaps.
+//!   RP3 builds the [`Sliver`]: a face of two edges within coincidence, collapsed onto one
+//!   of them, and the sliver a cluster leaves, collapsed with it.
+//! - [`sew`] makes one of each pair of open edges within a gap, over `scx-stitch` (RP5): the
+//!   kept edge's accuracy is the certified gap, recorded; a pair past it is
+//!   [`SewCause::TooFar`].
 //! - Items are in order and an [`OnItemFailure`] says what a failing one does (01 §5.2).
 //! - [`rebuild_analytic`] (RP7) puts each NURBS face a certificate proves a plane, cylinder,
 //!   cone, sphere or torus on that surface, its pcurves written again; a refuted or
@@ -16,7 +23,11 @@
 mod error;
 mod heal;
 mod rebuild;
+mod sew;
+mod sliver;
 
-pub use error::{HealCause, RebuildCause, RepairCause, RepairDefect, RepairError};
-pub use heal::{Cluster, Item, OnItemFailure, heal, items};
+pub use error::{HealCause, RebuildCause, RepairCause, RepairDefect, RepairError, SewCause};
+pub use heal::{Cluster, EmptyPieces, Item, OnItemFailure, heal, items};
 pub use rebuild::{FaceRebuild, Outcome, Rebuild, rebuild_analytic, rebuild_items};
+pub use sew::sew;
+pub use sliver::Sliver;
