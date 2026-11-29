@@ -7,7 +7,8 @@
 //! | `usize` panel and joint numbers | [`PanelId`], [`JointId`] |
 //! | `Refusal::Rule(Thickness \| KFactor)`; the roll's K was a constant | the same, plus [`RuleRefusal::RollK`] |
 //! | `Refusal::NoPanel` for anchors and cuts only | also [`Refusal::NoJoint`], for a corner's joints |
-//! | one `Refusal` | wrapped by [`SheetError`], with `Unsupported` for valid input not yet measured |
+//! | one `Refusal` | wrapped by [`SheetError`], with `Unsupported` for valid input not yet measured and `Defect` for the method's own faults |
+//! | a duplicate anchor read from its first entry | [`Refusal::AnchoredTwice`] |
 //! | `JointRefusal::NoDirection`, `NotUnit` read at `develop` | the same, read once by [`Sheet::new`](crate::Sheet::new) |
 //!
 //! Every refusal is `Copy`.
@@ -16,6 +17,7 @@ use core::fmt;
 
 use scx_num::error::ErrorKind;
 
+use crate::outline::OutlineFault;
 use crate::sheet::{JointId, PanelId};
 
 /// Why a sheet is not built ([`Sheet::new`](crate::Sheet::new)), laid out or folded.
@@ -47,6 +49,8 @@ pub enum Refusal {
     Rule(RuleRefusal),
     /// The fold takes one place in space for each of the flat's pieces: how many it has.
     Roots(usize),
+    /// The development's call anchors one panel twice.
+    AnchoredTwice(PanelId),
 }
 
 /// Why a panel is not laid out.
@@ -82,7 +86,7 @@ pub enum JointRefusal {
     BendRange,
     /// A half turn anchored at its virtual sharp, which it has none of.
     HalfTurnSharp,
-    /// A bend zone whose ends are not finite.
+    /// A bend zone whose ends are not finite, or one of whose edges ends before it starts.
     ZoneEnds,
     /// A bend on the edge of a roll: not laid out yet.
     BendOnRoll,
@@ -131,6 +135,46 @@ pub enum RuleRefusal {
 pub enum SheetCause {
     /// A width across a curved panel is not measured yet (the pin answered 0.0).
     CurvedAcross(PanelId),
+    /// A rip: the development lays out rips from SH4.
+    Rip(JointId),
+    /// A bend relief other than none or a notch (a slot, an obround, a tear or a free end): the
+    /// development lays them out from SH4.
+    Relief(JointId),
+    /// A corner relief, by its place in [`Sheet::corners`](crate::Sheet::corners): the
+    /// development cuts them from SH4.
+    Corner(usize),
+    /// A curve other than a line or an arc of a panel's outline that reaches into the band a
+    /// bend takes from it, where the panel keeps its tail: its crossings with the band are
+    /// SH4's.
+    CurveInBand {
+        /// The bend.
+        joint: JointId,
+        /// The panel.
+        panel: PanelId,
+    },
+}
+
+/// A result the method built that fails its own check: a fault of the method (or of arithmetic
+/// past its range), never of the sheet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SheetDefect {
+    /// A bend's zone whose outline is not one.
+    Zone {
+        /// The bend.
+        joint: JointId,
+        /// What is wrong with it.
+        fault: OutlineFault,
+    },
+    /// What a bend takes from a panel, whose outline is not one.
+    Trim {
+        /// The bend.
+        joint: JointId,
+        /// The panel.
+        panel: PanelId,
+        /// What is wrong with it.
+        fault: OutlineFault,
+    },
 }
 
 /// Why an operation on a sheet gives no answer.
@@ -141,17 +185,20 @@ pub enum SheetError {
     Refused(Refusal),
     /// Valid, and not taken yet.
     Unsupported(SheetCause),
+    /// The method failed its own check.
+    Defect(SheetDefect),
 }
 
 impl SheetError {
     /// What the caller can do about it (01 §5): a [`Refusal::TooLarge`] is a work limit, every
-    /// other refusal is the sheet's.
+    /// other refusal is the sheet's, and a defect is the method's.
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Refused(Refusal::TooLarge) => ErrorKind::Exhausted,
             Self::Refused(_) => ErrorKind::Refused,
             Self::Unsupported(_) => ErrorKind::Unsupported,
+            Self::Defect(_) => ErrorKind::Defect,
         }
     }
 }
@@ -172,6 +219,7 @@ impl fmt::Display for Refusal {
             Self::TooLarge => write!(f, "past the development's work limit"),
             Self::Rule(why) => write!(f, "rule: {why:?}"),
             Self::Roots(n) => write!(f, "{n} pieces need {n} roots"),
+            Self::AnchoredTwice(i) => write!(f, "panel {i} anchored twice"),
         }
     }
 }
@@ -183,6 +231,25 @@ impl fmt::Display for SheetError {
             Self::Unsupported(SheetCause::CurvedAcross(p)) => {
                 write!(f, "panel {p}: width across a curved panel is not measured")
             }
+            Self::Unsupported(SheetCause::Rip(j)) => write!(f, "joint {j}: rips are not laid out"),
+            Self::Unsupported(SheetCause::Relief(j)) => {
+                write!(f, "joint {j}: this bend relief is not laid out")
+            }
+            Self::Unsupported(SheetCause::Corner(c)) => {
+                write!(f, "corner {c}: corner reliefs are not cut")
+            }
+            Self::Unsupported(SheetCause::CurveInBand { joint, panel }) => write!(
+                f,
+                "joint {joint}: a curve of panel {panel} in the bend's band is not measured"
+            ),
+            Self::Defect(SheetDefect::Zone { joint, fault }) => {
+                write!(f, "joint {joint}: defect, zone outline {fault:?}")
+            }
+            Self::Defect(SheetDefect::Trim {
+                joint,
+                panel,
+                fault,
+            }) => write!(f, "joint {joint}: defect, trim of panel {panel} {fault:?}"),
         }
     }
 }

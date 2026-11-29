@@ -6656,7 +6656,7 @@ as `Near`; the scx-brep split change (48.5).
 
 1. `closest_to_curve` (45.5 q1): an edge piece is already a curve part; a curve probe could be a
    list of pieces against a body's tree, without a wire body. Which shape?
-2. `flush_contact` (BW3b) and `thin_places` (BW7) build on this search; not started.
+2. `flush_contact` (BW3b, built: §48b) and `thin_places` (BW7, not started) build on this search.
 3. Level bounds for torus and cone (a torus about its axis is a circle of circles).
 4. The line search's cost bound: worst case 80 projections per witness; not yet seen to matter.
 5. `side_at` can still be `None` where all four axis rays are level with real vertices; kept as
@@ -6672,6 +6672,177 @@ use those crates (`t_bodies`, `t_slice`, `t_mass`, `t_transform`, `t_pcurve_writ
 ### 48.8 Proposed 04 row
 
 | 11-28 | (For the owner's review) BW3: `scx_bodyq::contact(&Brep, &Brep, Aim, budget, stop) -> Contact { closest: BoundaryGap { gap: Bracket, witness }, interiors }` and `faces_contact` (the port of `closest_faces`): one best-first search over face-tree nodes, face cells and edge pieces of both bodies, bounded by certified boxes, ranges along the joining line, a round part's reach and the gap between round parts' axes or centres; a cell straddling its face's edge whose partials prove no interior least is set aside and the body's edges join; witnessed by projections with a line search. Interiors by shell classification, probes and separating planes; `Undecided` when unproved. Short of the aim is `ContactError::Short` with what was reached. | For: proved brackets on every surface kind with `box_over`/`range_along`; a least on an edge (peg in a hole) and a tangency (sphere on a face) close in bounded memory; deterministic answer and work. Against: no torus or cone level bound; a domain-end cell is never set aside; bringing edges in doubles the pops on block cases (still under 1 ms). | 74 §48 |
+
+## 48b. BW3b as built (11-29)
+
+`scx_bodyq::flush_contact(&Brep, &Brep, &mut Budget, &Stop) -> Result<FlushContact, BodyqError>`:
+every pair of a face of `a` and a face of `b` whose surfaces are one surface turned over within
+the coincidence, with the regions where they overlap and the overlap's area. It replaces the
+pin's `flush_contact_points` (solidcore `query/flush_contact.rs`, ops `contact.rs`), which took
+planar faces only, called two faces flush when their normals were opposite and one centroid lay
+within `max(1e-4 * span, 1e-3)` of the other's plane, never asked whether the faces overlap, and
+returned at most 8 centroids.
+
+### 48b.1 What it returns
+
+- `FlushContact { flush: Vec<Flush>, unsettled: Vec<Unsettled> }`, both in order of face ids.
+- `Flush { a, b, chart: Chart, overlap: Vec<Region>, area }`: the overlap is a set of
+  `scx_planar::Region`s in the chart of `a`'s face; `Chart::{Plane { frame }, Cylinder { frame,
+  radius }, Sphere { frame, radius }}` with `place(Point2) -> Point3`. Charts are in millimetres:
+  the plane's `(x, y)`; `(r phi, h)` about the cylinder's axis; `(r phi, r lat)` on the sphere.
+- `Unsettled { a, b, why: FlushDoubt }`, `FlushDoubt::{Surface, Edge, Loops, Overlay}`
+  (`#[non_exhaustive]`): a pair that may be flush but the closed forms do not settle.
+- Errors: `Exhausted`, `Cancelled`, `EmptyBody`, and the new `BodyqDefect::Overlay { face }`
+  (the overlay's pieces did not close).
+
+### 48b.2 How
+
+1. **Candidates: `faces_within` (new, `contact.rs`).** The two face trees walked together by
+   BW3's `tops`, `lower` and `split`, keeping every pair of whole-face cells whose certified
+   boxes come within the coincidence; nodes split larger first; no cell is cut. `contact` and
+   its search are not touched (the diff of `contact.rs` is the added function only).
+2. **One surface, in closed form.** Planes by `plane_bound` with the second turned over (it
+   refuses planes whose normals do not point against each other, so coplanar faces facing the
+   same way are not flush); cylinders by the axes' tilt (at most `CREASE`), offset and the radii
+   (`off + sin * (reach + |d|) + |ra - rb| <= within`); spheres by `|Oa - Ob| + |ra - rb|`. Round
+   faces must be one convex and one concave at a sampled point (outward normals): two convex
+   faces of one radius on one axis cannot both be boundary there.
+3. **Overlap.** Plane faces: the loops' 3D lines and circles in the plane's frame (the logic
+   of scx-boolean's `face_region`). Round faces: each use's pcurve must be a uv line
+   (`Line` or `AngleLine`); its ends go through an affine map from the face's own surface
+   steps (`to_step`) to the chart, found from three surface points, and each step must run
+   along one chart axis (snapped to it; the closing step must already be). `b`'s regions are
+   repeated a turn (`2 pi r`) either way where their angles could meet `a`'s, so a seam in a
+   different place does not split the answer. The overlay is `scx_planar::boolean(..,
+   Intersect)`.
+4. **Area.** Plane and cylinder charts keep area (`Region::area`); the sphere's overlap is
+   `-r * sum of the integral of sin(y / r) dx` round its loops (Green's theorem on the chart).
+
+### 48b.3 Decisions (for and against)
+
+1. **The region Boolean moved into scx-planar** (`scx_planar::boolean`, `RegionOp`,
+   `RegionPiece`, `RegionBooleanError`, with `Atom`, `Bbox`, `point_on`). bodyq sits below
+   scx-boolean (01), so it could not call scx-boolean's planar arrangement. For: one copy of the
+   certified arrangement; it was already pure region code (regions in, regions out); scx-boolean
+   keeps a thin `overlay` that maps errors and face indices. Against: scx-planar grows by about
+   1050 lines and a public surface it did not have; scx-boolean's planar tests now exercise code
+   in another crate. Rejected: copying it into bodyq (two copies of the hardest code to keep
+   right); a separate lift task first (BW3b would have waited on it with no other user).
+2. **`faces_within`, a second walk beside `contact`'s search.** For: `contact`'s best-first
+   search wants the nearest pair and stops; flush wants every pair within a distance, which is
+   a plain walk; reusing `tops`/`lower`/`split` keeps one face tree and one bound. Against: two
+   walks over the same tree to maintain. A flag on `search` was rejected: it would put a
+   second meaning into the hot loop BW3 measured.
+3. **Closed forms for one surface, `Unsettled` beyond them.** For: planes, cylinders and
+   spheres are the cases a flush join meets (stacked blocks, a peg in a hole, a ball seat), and
+   a closed form decides them exactly; a guess on a cone or NURBS pair would be the centroid
+   test again. Against: cones, tori and NURBS pairs come back unsettled; a caller must handle
+   them (flush join can fall back to the full Boolean).
+4. **Charts in millimetres (arc length), not radians.** For: one resolution for the planar
+   overlay in every chart, and plane and cylinder areas fall out of `Region::area`. Against:
+   the sphere chart does not keep area, so its area needs its own integral.
+5. **The pcurve-to-chart affine map, not `atan2` of 3D points.** For: a face's uv steps are
+   already continuous across its own seam, so no unwrapping heuristics; exact for lines in uv.
+   Against: only uv-line pcurves (circles, rulings, meridians, poles) are taken; a slanted or
+   curved pcurve on a round face is `Edge`.
+6. **Shifted copies a turn either way.** For: the overlap of two faces whose seams differ is
+   whole in `a`'s chart without cutting either face. Against: up to three copies of `b`'s region
+   in the overlay (more crossings); a face more than a turn wide (none from our constructors)
+   would need more.
+7. **The coincidence is the coarser of the two bodies'.** For: symmetric, and a body built
+   coarser cannot be held to a finer tolerance than it was built to. Against: a fine body
+   against a coarse one accepts a looser flush than its own resolution. The overlay uses `a`'s
+   resolution (open question 3).
+8. **Plane loops built in bodyq** (a copy of scx-boolean's `face_region` logic, about 50 lines)
+   because bodyq cannot depend on scx-boolean and scx-planar has no brep. For: no layer change.
+   Against: two copies of a small function; moving it to bodyq and having scx-boolean call it
+   is a follow-up.
+9. **`meets_each` is not ported.** The pin's ops `meets_each` loops a contact test over
+   tools; callers loop `contact(..)` themselves. For: one query, no list form. Against: none
+   found.
+
+### 48b.4 Tests
+
+`crates/scx-bodyq/tests/flush_contact.rs`, 10 tests, every expectation a closed form:
+
+- the pin's case, a 10 x 20 x 10 box on another: one pair, area 200, centre `(5, 10, 10)`;
+- the pin's other case, boxes overlapping in volume: none; and coplanar faces facing the same
+  way: none;
+- plates 0.5 apart, and a top and a bottom level but side by side (the pin's centroid test
+  took those for flush): none;
+- offset boxes: 6 x 7 = 42, a 3-box on a 10-box 9, side by side 35, an edge only none;
+- stacked posts: the disc `4 pi`; a narrower post `pi`;
+- a peg in a hole of its radius: `2 pi r L` = `2 pi` through the plate, `pi` halfway, either
+  order; `0.999` radius none; off axis by 0.001 none;
+- a ball in a bowl seat of its radius: `2 pi r^2` = `50 pi`, either order; raised by 1 or
+  radius 4: none;
+- every pair answered in order of face ids;
+- determinism of answer and work; a budget of 3 gives `Exhausted`;
+- two cones: the walls come back `Unsettled(Surface)`; a cone's cap on another's: `pi`.
+
+New testkit body: `scx_testkit::bodies::made::bowl` (`BowlFaces { seat, rim, outside }`), a
+hemispherical shell: seat (sphere, reversed), outside (sphere), rim (plane annulus); the module's
+"same as scx-make" note records the exception. None removed.
+
+### 48b.5 Work (before / after)
+
+Budget units of `flush_contact` (debug build; one unit per pair of tree parts bounded,
+per face cell made, and per overlay crossing pair). Before: the query did not exist (the pin's
+centroid test had no budget).
+
+| Case | Units | Flush | Unsettled |
+|---|---|---|---|
+| box on box (10 x 20 x 10) | 109 | 1 | 0 |
+| boxes overlapping in volume | 89 | 0 | 0 |
+| plates 0.5 apart | 1 | 0 | 0 |
+| top and bottom level, side by side | 1 | 0 | 0 |
+| offset boxes, 6 x 7 overlap | 107 | 1 | 0 |
+| stacked posts | 439 | 1 | 0 |
+| peg through a plate's hole | 242 | 1 | 0 |
+| peg halfway in | 121 | 1 | 0 |
+| peg 0.999 in a hole of 1 | 35 | 0 | 0 |
+| ball in a seat | 196 | 1 | 0 |
+| ball raised 1 in the seat | 13 | 0 | 0 |
+
+Every test runs in under 0.15 s. Shared code:
+
+- `contact` and `faces_contact`: no change (`faces_within` is an added function; no line of
+  the search changed), so BW3's counts (48.4) stand; the contact tests pass unchanged.
+- scx-boolean's planar Boolean: the arrangement moved crate, not changed; `t_slice` with
+  `SCX_BLESS_WORK=1` rewrote `slice_work.txt` with every row's work the same (three rows only
+  reordered; the file was restored). Added work: `imprint_curves` collects each boundary
+  segment's atoms through `Atom::split`, which returns a `Vec`, one small allocation per
+  segment where the old code pushed into one buffer; no budget change.
+
+### 48b.6 Deviations and open questions
+
+Deviations: the region Boolean lifted into scx-planar (decision 1); `meets_each` not ported
+(decision 9); a testkit body (`bowl`) with no scx-make twin; overlap as regions plus area, not
+centroids (74's row asked for overlap by a planar Boolean, which this is).
+
+1. Cones, tori and NURBS pairs are `Unsettled`. Cones of one apex and angle chart as a
+   plane sector; tori by `(R phi, r theta)` when both radii match. Wanted by a flush join on
+   countersinks?
+2. A round face bounded by two whole circles and no seam (a girdle from a constructor that
+   splits no seam) is `Loops`: the chart needs a cut. None of ours make one.
+3. The overlay runs at `a`'s resolution; with bodies of different resolutions, the coarser
+   would be safer. Same for `within` vs res.
+4. flush join (step 7) wants an inside point per region; `scx_planar` gives regions, a point
+   inside one is a follow-up there.
+5. `faces_within` has no cut cells, so a big face against many small ones bounds each small
+   face against the whole big face's box; fine for flush (exact tests follow), not measured on
+   a large part.
+
+### 48b.7 Checks
+
+`cargo clippy -p scx-planar -p scx-boolean -p scx-bodyq -p scx-testkit --all-targets -D
+warnings`; `cargo nextest run` for the same crates; `cargo test --doc -p scx-planar -p
+scx-bodyq`; difftest `t_slice` (both the slice groups use scx-boolean), with the work rows
+exactly as before.
+
+### 48b.8 Proposed 04 row
+
+| 11-29 | (For the owner's review) BW3b: `scx_bodyq::flush_contact(&Brep, &Brep, budget, stop) -> FlushContact { flush: Vec<Flush { a, b, chart, overlap: Vec<Region>, area }>, unsettled: Vec<Unsettled { a, b, why: FlushDoubt }> }` replaces the centroid test (`flush_contact_points`): candidates by `faces_within` (BW3's face trees and bounds, every pair within the coarser coincidence), one surface turned over decided in closed form for plane, cylinder and sphere pairs, the overlap by `scx_planar::boolean` in a millimetre chart of the first face (the second repeated a turn either way), area exact. Anything else is `Unsettled`, never guessed. The planar region Boolean moves from scx-boolean into scx-planar (`boolean`, `RegionOp`, `RegionPiece`, `RegionBooleanError`), which scx-boolean now calls. | For: the overlap is proved, not sampled (the pin took level faces side by side for flush and capped at 8); one copy of the region Boolean, reachable from bodyq's layer; deterministic answer and work; `contact` untouched. Against: cones, tori, NURBS and slanted pcurves on round faces are unsettled; scx-planar's public surface grows by the arrangement; a small copy of `face_region` in bodyq. | 74 §48b |
 
 ## 49. BW8c as built (11-28)
 
@@ -7861,3 +8032,174 @@ unedited; they still do.
 ### 55.8 Proposed 04 row
 
 | 11-29 | (For the owner's review) HL6: drawings are done on the named list (testkit primitives, built Boolean recipes, the 480-file MFCAD sample): every part drawn with no `uncertain` span, the primitives equal to closed form (sphere circle, cylinder generators at plus and minus r, box-behind-box hidden length, every hole of a plate hiding the same arc). Testkit gains `plate`, `cut_sphere`, `wire`, `part`, `grid`; `scx-hlr` tries more probe points where `contains_uv` cannot tell | 3 parts wait on step 5 by name (torus, `tpipe`), and two defects are open: an edge's tangency with a silhouette is not always cut (4 of 60 views of the cut ball show a wrong stretch), and cuts are good to 1e-4 mm, not 1e-5 | 74 §55 |
+
+
+## 55b. HL7 as built (11-29)
+
+HL7 closes §55.4's findings 1 and 2. They had different causes, neither of them a missed
+root: finding 1 is a touch the rounded images do not hold, fixed in `scx-hlr`; finding 2 is a
+loose parameter bracket on the implicit conic, fixed in `scx-planar`. The cut ball's rim test is
+no longer ignored, and every closed-form length in `drawings.rs` is now held to 2e-5 mm (was 5e-4).
+
+### 55b.1 Finding 1: the touch at a silhouette's end
+
+Along `(0.27, 0.86, 0.425)` the rim's image and the silhouette's image meet at the silhouette's
+range end (silhouette parameter 7.8313, the end of its last image piece). The rim lies on the
+sphere, so the two images touch there, a double root. Checked in exact rational arithmetic on the
+two pieces as rounded: the rim's implicit form at the silhouette piece's end is +7.57e-15 and
+rises away from it, so the rounded images miss by about 2e-15 mm and the double root lies just
+past the piece's end. `crossings` is right to report no meet there under its contract ("two
+curves merely closer than the resolution without meeting meet nowhere"). The suspected PL6 bug
+is not one.
+
+The visibility does change there for a structural reason: a silhouette ends where it meets a
+boundary edge of its face, and on the far side of that meet the face no longer hides the edge.
+That point is already found in closed form. `silhouette::plane_splits` trims the silhouette by
+intersecting each boundary edge with the silhouette's plane (`intersect_curve`), and the hit
+carries the edge's own parameter `t`. So:
+
+- `Silhouette` gains a crate-private `meets: Vec<EdgeMeet>` (`EdgeMeet { edge, t }`), filled by
+  `plane_splits` for each split it keeps (a `Point` hit's `t`, both ends of an `Overlap`).
+- `visibility::gather` cuts each drawn edge of the body at its meets (`Item::cuts`), and also
+  records them in `Item::exact`.
+- `image_cuts` drops an image meet's cut on a curve when the meet's bracket, mapped to the
+  curve's parameter, holds one of that curve's exact cuts, or lies within a zone of one
+  (`Item::holds_exact`). Without this the 2D cut sat 7.5e-6 to 1.4e-5 beside the exact cut, and
+  the sliver between them was called seen: its hiding chord was under the coincidence distance.
+  The seen length was then off by up to 3.1e-5 mm. With it the worst over 59 views is 2.7e-15 mm.
+
+Work added: no new intersection. `plane_splits` already computed each meet; a body now builds
+one `BTreeMap` from edge to drawn item, and `holds_exact` is a scan of 0 to 2 exact cuts for each
+image meet of an edge. Items with no exact cuts pay one empty-slice check.
+
+Tests: `the_cut_balls_rim_is_cut_where_it_touches_the_outline` loses its `#[ignore]`. It still
+checks the visibility at 9 points of every span in 60 views, now 0 wrong (was 4). It also holds
+the rim's seen length to the closed form `rho (2 pi - 2 acos k)`, with
+`k = -cut sight.y / (rho |sight across y|)` (whole when `sight.y < 0`), to `CUT_ERROR`. The one
+view with `sight.y = 0` is left out of the length check: there the rim lies in the cut disc's
+own plane, which hides its far half by the closed-face convention (§55.4 finding 4's rule).
+
+Decision: `meets` is a `pub(crate)` field on the public `Silhouette`, not a public one.
+
+- For: drawing is its only reader, and the field records an internal fact about the trim (which
+  edge, at which of its parameters). A public field would be API to keep for no outside user.
+- Against: a struct with a private field cannot be built by a struct literal outside the crate.
+  No crate does so (`scx-hlr` builds them itself); `Silhouette` already comes only from
+  `silhouettes`. A caller that wants where a silhouette ends still has the curve's ranges.
+- Adversarial: should the cut instead come from `crossings` reporting a touch within the
+  resolution at a curve's end? That would bend its contract for every caller (Booleans, lofts)
+  to suit one. It would also still be a 2D bracket, where the 3D meet is exact. Rejected.
+
+Not covered: a torus silhouette (`TorusContour`) and a traced freeform silhouette are trimmed
+without `plane_splits` and record no meets. Their touches still rely on the images, so they can
+show the same miss. Torus contours wait on step 5 anyway. A traced curve's ends could record
+their edge parameters the same way (open, 55b.5).
+
+### 55b.2 Finding 2: the implicit conic's parameter near an arc's end
+
+On the plate at tilt `tan 0.9`, 3 of the 6 holes' bottom circles were cut 8.8e-5 rad (1.8e-4 mm)
+from the closed-form end of the seen arc. The cut is where the bottom circle's image crosses the
+top circle's image, a transversal crossing about 6e-4 rad past a quarter-turn piece joint. The
+meet's `at` point was right to the resolution. On the curve whose root was isolated the bracket
+was 1e-7 wide, but on the implicit curve it was `[2.7e-4, 5.0e-4]`.
+
+The implicit conic's parameter was read only as `t = sqrt(g2) / (sqrt(g0) + sqrt(g2))`, from the
+barycentric coordinates `g0, g1, g2` (going as `(1 - t)^2`, `2 w t (1 - t)`, `t^2`). Near `t = 0`,
+`g2` is quadratic in `t`, so the square root turns an interval of `g2` into a bracket of `t`
+about `1/t` times wider. The bracket was certified, only loose. Its midpoint was the cut.
+
+Fix in `scx-planar::cross` (`Job::b_range`): the bracket is now the common part of three forms
+that agree on the conic: the square roots as before, `t = g1 / (g1 + 2 w g0)` (linear at `t = 0`)
+and `t = 2 w g2 / (g1 + 2 w g2)` (linear at `t = 1`). Each holds the meet, so their common part
+does too. If the common part were empty (inconsistent intervals), the square-root bracket is
+kept. The shared `u / (u + v)` rounding moved out as `share`, unchanged.
+
+Result on the plate (hidden length against `2 pi r - 2 r acos(s / 2r)`, all six holes, five tilts):
+worst 5.0e-6 mm, from 1.9e-4. `CUT_ERROR` goes from 5e-4 to 2e-5 mm (a cut at each end, each to
+the resolution).
+
+New test `a_crossing_near_an_arcs_end_is_narrowed_on_both_curves` (`scx-planar`): two circles of
+radius 2, centres 2.7 apart, placed so one crossing is 3e-4 past a quarter-turn joint. In both
+orders, each meet's two brackets must span no more than 4 resolutions of chord, and each `at`
+must hold the closed-form point. It fails before the fix (the implicit bracket spans about
+1e-3).
+
+Other users of `crossings`: `scx-boolean` (`planar.rs`, `imprint_curves.rs`) and `scx-make`
+(`patch/gordon.rs`). A bracket only narrows, and every bracket still holds its meet, so a caller
+that reads the bracket or its midpoint gets a nearer value. Their tests and the planar-region
+difftest group (`t_slice`) were run (55b.4). Work added: two more interval quotients for each
+meet on a conic, and no new halving.
+
+### 55b.3 Perf
+
+`drawing_perf` (release, one view along `(1, -2, 0.5)`), before (main at the branch point) and
+after, run alternately five times each on one machine. Each figure is the least of the five.
+The work is the least complete budget, so it is exact. The work and the line, span, hidden and
+pending counts are the same for all 42 parts. Time changes run from -3.7 % to +0.1 %, all within
+noise, and the median ratio is 0.985. The wire edge reads +8 %, which is 0.1 µs of rounding at
+1.2 µs. No part regresses beyond noise, with or without tangencies.
+
+| part | spans | hidden | µs per view before | after | change | work before | after |
+|---|---|---|---|---|---|---|---|
+| block | 14 | 5 | 58.9 | 58.6 | -0.5% | 149 | 149 |
+| cylinder | 6 | 2 | 151.9 | 149.4 | -1.6% | 534 | 534 |
+| cone | 6 | 2 | 154.1 | 150.7 | -2.2% | 518 | 518 |
+| cone to an apex | 3 | 0 | 89.4 | 87.4 | -2.2% | 270 | 270 |
+| sphere | 1 | 0 | 11921.2 | 11565.6 | -3.0% | 815 | 815 |
+| torus | 2 | 0 | 80.2 | 78.4 | -2.2% | 272 | 272 |
+| plate with 6 holes | 66 | 51 | 1468.1 | 1435.3 | -2.2% | 3348 | 3348 |
+| ball cut by a plane | 2 | 0 | 15911.4 | 15453.3 | -2.9% | 1233 | 1233 |
+| wire edge | 1 | 0 | 1.2 | 1.3 | +8.3% | 6 | 6 |
+| box-cyl-hole | 24 | 14 | 265.5 | 261.2 | -1.6% | 678 | 678 |
+| box-box-union | 39 | 19 | 239.4 | 237.8 | -0.7% | 705 | 705 |
+| box-box-difference | 27 | 14 | 153.7 | 153.4 | -0.2% | 468 | 468 |
+| box-box-intersection | 14 | 5 | 55.5 | 55.4 | -0.2% | 145 | 145 |
+| box-box-union-flush | 28 | 11 | 178.9 | 178.7 | -0.1% | 475 | 475 |
+| sphere-and-box | 4 | 2 | 3952.7 | 3852.1 | -2.5% | 630 | 630 |
+| coplanar-union | 23 | 10 | 113.4 | 112.9 | -0.4% | 325 | 325 |
+| torus-minus-box | 4 | 0 | 92.1 | 89.5 | -2.8% | 566 | 566 |
+| tangent-sphere-box | 17 | 6 | 11852.2 | 11519.6 | -2.8% | 959 | 959 |
+| seam-sphere-box | 17 | 7 | 12625.5 | 12190.6 | -3.4% | 959 | 959 |
+| seam-box-sphere | 17 | 7 | 12584.8 | 12179.5 | -3.2% | 959 | 959 |
+| off-seam-sphere-box | 19 | 8 | 10464.7 | 10077.8 | -3.7% | 848 | 848 |
+| seam-sphere-sphere | 4 | 2 | 23395.7 | 22542.8 | -3.6% | 1508 | 1508 |
+| seam-box-minus-sphere | 19 | 10 | 3639.4 | 3524.4 | -3.2% | 531 | 531 |
+| tpipe | 12 | 3 | 236952.2 | 232253.9 | -2.0% | 242226 | 242226 |
+| seam-cylinder-sphere | 9 | 4 | 10236.4 | 10006.7 | -2.2% | 1156 | 1156 |
+| off-seam-cylinder-sphere | 9 | 3 | 6761.2 | 6661.1 | -1.5% | 970 | 970 |
+| seam-torus-sphere | 3 | 0 | 10854.3 | 10709.3 | -1.3% | 939 | 939 |
+| coplanar-offset-0 | 14 | 5 | 63.7 | 63.6 | -0.2% | 166 | 166 |
+| coplanar-offset-0.1c | 14 | 5 | 85.7 | 85.0 | -0.8% | 236 | 236 |
+| coplanar-offset-0.5c | 14 | 5 | 76.8 | 76.5 | -0.4% | 215 | 215 |
+| coplanar-offset-4c | 28 | 11 | 183.1 | 182.7 | -0.2% | 532 | 532 |
+| coplanar-offset-10c | 28 | 11 | 180.1 | 179.4 | -0.4% | 502 | 502 |
+| crease-3c | 36 | 18 | 278.8 | 276.5 | -0.8% | 977 | 977 |
+| crease-10c | 36 | 18 | 284.2 | 283.5 | -0.2% | 999 | 999 |
+| corner-contact-union | 28 | 10 | 139.7 | 139.8 | +0.1% | 381 | 381 |
+| edge-contact-union | 32 | 14 | 216.3 | 213.3 | -1.4% | 696 | 696 |
+| disjoint-union | 28 | 10 | 114.6 | 112.9 | -1.5% | 292 | 292 |
+| box-cavity | 34 | 25 | 184.4 | 179.8 | -2.5% | 630 | 630 |
+| plate-4 | 148 | 123 | 3386.7 | 3298.9 | -2.6% | 8688 | 8688 |
+| plate-12 | 1454 | 1301 | 97171.7 | 96140.1 | -1.1% | 210692 | 210692 |
+| gear-60 | 974 | 543 | 24935.3 | 24340.4 | -2.4% | 89770 | 89770 |
+| interleaved-grids-4 | 331 | 228 | 6179.9 | 6122.2 | -0.9% | 17099 | 17099 |
+| interleaved-grids-8 | 1253 | 890 | 37280.9 | 37136.0 | -0.4% | 113365 | 113365 |
+
+### 55b.4 Gates (local)
+
+- `cargo fmt --all --check`: clean.
+- `cargo clippy -p scx-planar -p scx-hlr --all-targets -- -D warnings`: clean.
+- `cargo nextest run -p scx-planar -p scx-hlr -p scx-boolean -p scx-make --no-fail-fast`
+  (every user of `crossings`): `663 tests run: 663 passed (21 slow), 7 skipped`.
+- `cargo test -p scx-difftest --test diff t_slice` (compares `crossings` through the slices):
+  `test result: ok. 4 passed; 0 failed`, run on the merge with main; the commit after it
+  changes only a type alias and two test-side libm calls.
+
+### 55b.5 Open
+
+1. A traced (freeform) silhouette's ends on boundary edges, and a torus contour's, record no
+   `meets`. Their touch with the edge still depends on the images.
+2. An `Overlap` hit on a closed edge can carry a parameter past `2 pi`. The cut is filtered by
+   the drawn ranges in `spans`, as every cut is, and `holds_exact` compares points, not only
+   parameters. So it is harmless, but it is not normalised.
+3. §55.4 finding 3 (`contains_uv` `None` at a boundary vertex's level) is unchanged.

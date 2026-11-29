@@ -322,6 +322,17 @@ fn bends_are_checked() {
     let mut b = bend(1.0, Datum::Sharp);
     b.ends.far.1 = f64::NAN;
     assert_eq!(with(b), Err(joint_refusal(JointRefusal::ZoneEnds)));
+    // An edge that ends before it starts.
+    for (near, far) in [((60.0, 40.0), (0.0, 100.0)), ((0.0, 100.0), (60.0, 40.0))] {
+        let mut b = bend(1.0, Datum::Sharp);
+        b.ends.near = near;
+        b.ends.far = far;
+        assert_eq!(
+            with(b),
+            Err(joint_refusal(JointRefusal::ZoneEnds)),
+            "{near:?} {far:?}"
+        );
+    }
     // A bend on a roll is not laid out yet.
     let mut p = bracket_parts();
     p.panels[1].surface = Surface::Cylinder {

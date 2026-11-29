@@ -6645,6 +6645,76 @@ Open:
 - **`HornPole` on reuse** (§13.52 open) was not taken. It is in the imprint's pole map, not in
   stage 4.
 
+### 13.71b BO27b as built (11-29)
+
+**What.** A subtract that leaves more than one piece spent about 6k to 40k work against
+about 50 for its union and intersection. Examples: the crossed cylinders (§13.71),
+cylinder − block, and BO26's coaxial cylinder − sphere (§13.52). All of it went to
+`build::shells` → `pinch::nest`, which signed each piece's shells by a volume integral.
+`whole_shell` signs only a set that is an operand shell whole, and a cut piece never is.
+BO12b's supporting-plane sign (§13.64) was used only by the walls build, held back from
+the regular build to keep two-operand totals fixed. `nest` now always tries it before the
+integral, and `pinch::Measure` is gone.
+
+The sign of each unknown shell is found in this order:
+1. the known sign (`whole_shell`);
+2. a mirrored pair;
+3. a planar face whose plane supports the shell (`supported`);
+4. BO15's connected-set rule (`by_component`), which came in from main during this work and
+   now runs in both builds;
+5. only then `volume_sign`.
+
+The holding test (a point in a shell, where the boxes leave a choice) is unchanged; it
+was not the cost.
+
+**Correct.** The plane sign uses cached, conservative boxes, so a supported answer is never
+wrong where the boxes hold. A throwaway build also measured `volume_sign` for every shell
+signed by a plane or by its connected set, and panicked on any mismatch. It ran over the
+scx-boolean suite and the `t_slice` difftests: 1,312 shells were signed by a plane and 8 by
+a connected set, with no mismatch. Every outcome and
+every result's shell count is unchanged.
+
+**Measured** (the Boolean's `report.work`; a throwaway probe test, not committed; main at
+36428612 against this branch). Each cell gives intersect / ∪ / − / ∩; cylinders are length 6, crossed
+along `x` and `y`:
+
+| case | before | after |
+|---|---|---|
+| equal crossed, r 1, four frames | 29-53 / 57-112 / 10 653-11 574 / 57-112 | − 63-117, rest same |
+| equal crossed, r 1.7, four frames | 29-53 / 60-112 / 12 672-14 212 / 60-112 | − 66-117, rest same |
+| unequal 1/0.7 and offset 1/0.5/0.3 (frames that build) | 11 555-27 506 | same (one piece: nothing to nest) |
+| cylinder r 1 − block 4³, axis through | 12 / 43 / 6 232 / 43 | − 49 |
+| cylinder − sphere r 1.5, coaxial | 21 / 59 / 10 437 / 59 | − 65 |
+| cylinder along `x` − slab 1 thick | 12 / 43 / 6 545 / 43 | − 49 |
+| block − cylinder (one shell) | 12 / 41 / 41 / 41 | same |
+| block − sphere inside (cavity, known signs) | 0 / 3 / 3 / 3 | same |
+| sphere r 1.5 − slab | 14 / 51 / 39 719 / 51 | − 39 731 (falls back) |
+
+`slice_work.txt`, blessed before and after: every row is unchanged except
+`s7-combine-symmetric-difference`, 8 269 → 157. The committed row is lowered to match.
+The sphere − slab rise of 12 is the connected-set pass, which costs one charge of the faces
+and edges and settles nothing there: in the regular build each piece's two shells are a
+mirrored pair, which that rule leaves to its partner.
+
+**Choices, for and against.**
+- **Reuse the plane test rather than add a point classification first.** For: it is
+  already written and was checked against the integral by BO12b on 1,251 shells and here on
+  1,312. It costs one unit per face per candidate (at most six) and needs no new code path.
+  Against: a shell with no planar face at its box's extreme still pays the integral.
+- **One way of signing for both builds (`Measure` removed).** For: no setter-like mode, and
+  one rule to keep correct. Against: the two-operand totals now move, but only downwards and
+  only where the integral ran.
+
+**Open.**
+- **Sphere − slab still pays the integral (39 719).** Each cap has a planar face at its box's
+  extreme, but the cap's sphere face box is loose: its uv box spans the sphere's latitudes,
+  so the box crosses the plane and the test cannot decide. An exact extent of the face
+  along the plane's normal (the boundary's extent, plus the surface's own extreme points
+  where they lie inside the face) would sign it. So would a ray-parity point test as a
+  second tier. Either is a follow-up.
+- Tilted bodies (§13.64 open) are unchanged: tilted planar neighbours' boxes fail the test
+  needlessly and fall back.
+
 ### 13.69 MK10b as built (11-29)
 
 The rail lofts and the two-rail sweep now plug into MK10's `Guides` seam (13.57). The guided loop

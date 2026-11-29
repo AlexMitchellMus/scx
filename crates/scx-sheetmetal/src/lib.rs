@@ -23,27 +23,47 @@
 //!   a cone's follows every curve but its rulings and its circles by cubic pieces proved within
 //!   an [`Aim`] ([`hermite`]). No chords.
 //!
-//! Development and fold are SH3 onwards. The types are the ones those rows read:
-//! [`Sheet::roll`] with [`RollNeutral::neutral_offset`] gives a roll's neutral surface,
-//! [`BendRule::allowance`] and [`Bend::setback`] a bend's flat width and anchor offset.
+//! SH3 lays a sheet out flat ([`develop`]):
+//!
+//! - every panel on its neutral surface by its [`Chart`], the joints' anchors with it;
+//! - each piece the bends and seams hold together laid out by a breadth-first walk from its
+//!   anchored panel, or its panel with the most material (each area worked out once), each panel
+//!   placed by a [`Rigid2`] so that a bend's zone ([`BendRule::allowance`], [`Bend::setback`])
+//!   fits between its panels; the free pieces laid beside the anchored ones;
+//! - each bend's zone, and what it takes from its panels ([`Trim`]); a joint that closes a loop
+//!   reported as a [`Mismatch`]; all of it a [`Development`] returned by value.
+//!
+//! [`JointFrame`] and [`BendMap`] are a joint's frame in the flat and where a bend at its sharp
+//! carries its panels' material into the zone. Rips, corner reliefs and the reliefs past a
+//! notch are [`SheetCause`]s until SH4.
 
+mod bend;
 mod chart;
+mod develop;
 pub mod hermite;
 mod joint;
 mod outline;
 mod refusal;
+mod rigid;
 mod rule;
 mod seg;
 mod sheet;
 mod surface;
 
+pub use bend::{BendMap, JointFrame, Side};
 pub use chart::{Aim, Chart, Flat, Followed};
+pub use develop::{
+    Development, EDGE_TOL, EdgeFrom, FlatPanel, Mismatch, PIECE_GAP, REACH_TOL, Trim, Zone, develop,
+};
 pub use joint::{
-    Anchor, Bend, BendSide, Corner, CornerRelief, Cut, Datum, Joint, JointKind, Lap, Relief, Rip,
-    Tail, ZoneEnds,
+    Anchor, Bend, BendSide, Corner, CornerRelief, Cut, Datum, Joint, JointKind, LAP_ALONG_TOL, Lap,
+    Relief, Rip, Tail, ZoneEnds,
 };
 pub use outline::{Outline, OutlineError, OutlineFault};
-pub use refusal::{JointRefusal, PanelRefusal, Refusal, RuleRefusal, SheetCause, SheetError};
+pub use refusal::{
+    JointRefusal, PanelRefusal, Refusal, RuleRefusal, SheetCause, SheetDefect, SheetError,
+};
+pub use rigid::Rigid2;
 pub use rule::{BendRule, RollNeutral};
 pub use seg::{ARC_RADIUS_TOL, MAX_BEZIER_DEGREE, Measure, Seg, SegFault};
 pub use sheet::{JointId, MAX_JOINTS, MAX_PANELS, PanelId, Sheet, SheetParts};
