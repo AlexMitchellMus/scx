@@ -77,10 +77,9 @@ fn pin_point(o: &Off) -> [f64; 3] {
     let k = Kernel::default();
     let (surface, origin, z, at) = pin::build(&o.spec, &k);
     let d = if o.spec.reversed { -o.d } else { o.d };
-    let off = surface
-        .create_offset_surface(&k, d, 1e-6)
-        .unwrap()
-        .expect("the pin offsets this surface");
+    let Some(off) = surface.create_offset_surface(&k, d, 1e-6).unwrap() else {
+        panic!("the pin offsets this surface");
+    };
     let flags = EvaluateFlags {
         u_side: pin::side(o.spec.above.0),
         v_side: pin::side(o.spec.above.1),
