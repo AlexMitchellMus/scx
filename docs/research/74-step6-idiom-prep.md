@@ -8442,6 +8442,8 @@ On the branch after merging main (84899494), before HL8 and HL4d's `zeros.rs` ch
 --all-targets -D warnings` clean; nextest `-p scx-hlr -p scx-testkit -p scx-boolean
 -p scx-make` 823 passed, 21 skipped; difftest `t_slice` 4 passed. After marking the two types
 `#[non_exhaustive]`: clippy clean, `scx-hlr` nextest 107 passed.
+After merging main again (b5a44f33, with HL8 and HL4d): fmt clean, clippy clean, the same
+nextest set 833 passed, 21 skipped, `t_slice` 4 passed.
 
 ### 55d.7 Open
 
