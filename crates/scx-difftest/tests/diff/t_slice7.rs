@@ -2093,7 +2093,13 @@ fn cases_sheet_blend() -> Vec<Case7> {
             scx: || {
                 let (a, b) = corner();
                 match with_cx(|cx| {
-                    scx_make::fillet_sheets(&a, &b, scx_make::FilletSection::Radius(mm(5.0)), cx)
+                    scx_make::fillet_sheets(
+                        &a,
+                        &b,
+                        scx_surface::blend::Size::Constant(mm(5.0)),
+                        scx_surface::blend::Section::Circle,
+                        cx,
+                    )
                 }) {
                     Ok(f) => {
                         let mut run = Run7::new();

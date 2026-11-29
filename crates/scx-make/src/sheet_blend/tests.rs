@@ -18,7 +18,8 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_planar::{Region, Segment};
-use scx_surface::{Cylinder, Plane, Surface};
+use scx_surface::blend::{Fullness, Section, Size, SmoothOrder};
+use scx_surface::{Cylinder, Definition, NetProof, Plane, Surface};
 
 use super::*;
 use crate::{Bound, EndOrder, block, face, sheet};
@@ -121,7 +122,14 @@ fn close(a: f64, b: f64, tol: f64) {
 #[test]
 fn a_right_corner_rounds_to_a_quarter_cylinder() {
     let (a, b) = corner();
-    let f = Fillet::between(&a, &b, FilletSection::Radius(Length::from_mm(5.0)), &doc()).unwrap();
+    let f = Fillet::between(
+        &a,
+        &b,
+        Size::Constant(Length::from_mm(5.0)),
+        Section::Circle,
+        &doc(),
+    )
+    .unwrap();
     assert_eq!(f.round, Round::Cylinder);
     close(f.setback.mm(), 5.0, 1e-12);
     // The quarter of a radius-5 cylinder 10 long.
@@ -163,11 +171,13 @@ fn a_chord_gives_the_radius_through_the_angle() {
     let f = Fillet::between(
         &a,
         &b,
-        FilletSection::Chord(Length::from_mm(5.0 * SQRT_2)),
+        Size::ChordWidth(Length::from_mm(5.0 * SQRT_2)),
+        Section::Circle,
         &doc(),
     )
     .unwrap();
     close(f.radius.mm(), 5.0, 1e-12);
+    assert_eq!(f.round, Round::Cylinder);
 }
 
 #[test]
@@ -184,7 +194,14 @@ fn an_open_corner_spans_pi_less_its_angle() {
     let n = v(s, 0.0, -c); // normal of the second plane, its x along the interior
     let b = flat(p(0.0, 0.0, 0.0), n, v(c, 0.0, s), [0.0, 20.0], [-10.0, 0.0]);
     let r = 4.0;
-    let f = Fillet::between(&a, &b, FilletSection::Radius(Length::from_mm(r)), &doc()).unwrap();
+    let f = Fillet::between(
+        &a,
+        &b,
+        Size::Constant(Length::from_mm(r)),
+        Section::Circle,
+        &doc(),
+    )
+    .unwrap();
     let theta = 2.0 * PI / 3.0;
     close(f.setback.mm(), r / scx_num::fmath::tan(theta / 2.0), 1e-12);
     // Every corner of the round lies on a contact line.
@@ -202,8 +219,16 @@ fn an_open_corner_spans_pi_less_its_angle() {
 #[test]
 fn fillet_sheets_cuts_both_sheets_back_to_the_contacts() {
     let (a, b) = corner();
-    let done = with_cx(|cx| fillet_sheets(&a, &b, FilletSection::Radius(Length::from_mm(5.0)), cx))
-        .unwrap();
+    let done = with_cx(|cx| {
+        fillet_sheets(
+            &a,
+            &b,
+            Size::Constant(Length::from_mm(5.0)),
+            Section::Circle,
+            cx,
+        )
+    })
+    .unwrap();
     for s in &done.sheets {
         assert_eq!(s.faces().count(), 1);
         close(area_of(s), 15.0 * 10.0, 1e-8);
@@ -223,11 +248,9 @@ fn fillet_sheets_cuts_both_sheets_back_to_the_contacts() {
     }
 }
 
-#[test]
-fn a_ring_on_a_tube_rounds_to_a_torus_quarter() {
-    // The annulus `10 <= r <= 20` at `z = 0` and the tube `r = 10`, `0 <= z <= 10`, sharing
-    // the circle `r = 10, z = 0`: interiors outward and up. The ball of radius 5 rolls round
-    // at radius 15, height 5.
+/// The annulus `10 <= r <= 20` at `z = 0` and the tube `r = 10`, `0 <= z <= 10`, sharing
+/// the circle `r = 10, z = 0`: interiors outward and up.
+fn ring_and_tube() -> (Brep, Brep) {
     let d = doc();
     let o = Point2::new(0.0, 0.0);
     let ring = Region::new(
@@ -245,7 +268,21 @@ fn a_ring_on_a_tube_rounds_to_a_torus_quarter() {
     let b = face(&Surface::Cylinder(cyl), &bx([lo.x, hi.x], [lo.y, hi.y]), &d)
         .unwrap()
         .body;
-    let f = Fillet::between(&a, &b, FilletSection::Radius(Length::from_mm(5.0)), &d).unwrap();
+    (a, b)
+}
+
+#[test]
+fn a_ring_on_a_tube_rounds_to_a_torus_quarter() {
+    let d = doc();
+    let (a, b) = ring_and_tube();
+    let f = Fillet::between(
+        &a,
+        &b,
+        Size::Constant(Length::from_mm(5.0)),
+        Section::Circle,
+        &d,
+    )
+    .unwrap();
     assert_eq!(f.round, Round::Torus);
     let (big, r) = (15.0, 5.0);
     // 2 pi r times the integral of (R + r cos v) over the quarter from v = pi to 3 pi / 2.
@@ -264,8 +301,16 @@ fn a_ring_on_a_tube_rounds_to_a_torus_quarter() {
     close(rb, 10.0, 1e-12);
     close(zb, 5.0, 1e-12);
     // The tube's side is curved: cutting it back waits for the curve imprint.
-    let e = with_cx(|cx| fillet_sheets(&a, &b, FilletSection::Radius(Length::from_mm(5.0)), cx))
-        .unwrap_err();
+    let e = with_cx(|cx| {
+        fillet_sheets(
+            &a,
+            &b,
+            Size::Constant(Length::from_mm(5.0)),
+            Section::Circle,
+            cx,
+        )
+    })
+    .unwrap_err();
     assert_eq!(
         e,
         SheetBlendError::Unsupported(SheetBlendUnsupported::CurvedImprint)
@@ -297,7 +342,8 @@ fn crossing_planes_round_the_quadrant_chosen() {
             &a,
             &b,
             [SheetSide::Front, SheetSide::Front],
-            FilletSection::Radius(r),
+            Size::Constant(r),
+            Section::Circle,
             cx,
         )
     })
@@ -323,7 +369,8 @@ fn crossing_planes_round_the_quadrant_chosen() {
             &a,
             &b,
             [SheetSide::Back, SheetSide::Front],
-            FilletSection::Radius(r),
+            Size::Constant(r),
+            Section::Circle,
             cx,
         )
     })
@@ -337,8 +384,9 @@ fn crossing_planes_round_the_quadrant_chosen() {
 fn the_fillet_refusals_name_the_input() {
     let (a, b) = corner();
     let d = doc();
-    let fillet = |a: &Brep, b: &Brep, s| Fillet::between(a, b, s, &d).unwrap_err();
-    let r5 = FilletSection::Radius(Length::from_mm(5.0));
+    let fillet =
+        |a: &Brep, b: &Brep, s: (Size, Section)| Fillet::between(a, b, s.0, s.1, &d).unwrap_err();
+    let r5 = (Size::Constant(Length::from_mm(5.0)), Section::Circle);
     // Flat continuation: `z = 0` on both sides of the y axis.
     let left = flat(
         p(0.0, 0.0, 0.0),
@@ -364,15 +412,16 @@ fn the_fillet_refusals_name_the_input() {
         SheetBlendError::Refused(SheetBlendRefusal::NoSharedEdge)
     );
     // Sizes.
-    let zero = FilletSection::Radius(Length::from_mm(0.0));
+    let zero = (Size::Constant(Length::from_mm(0.0)), Section::Circle);
     assert!(matches!(
         fillet(&a, &b, zero),
         SheetBlendError::Refused(SheetBlendRefusal::Size { .. })
     ));
-    let g2 = FilletSection::Curvature(Length::from_mm(5.0));
+    // A chord or conic section is not a round here.
+    let chord = (Size::Constant(Length::from_mm(5.0)), Section::Chord);
     assert_eq!(
-        fillet(&a, &b, g2),
-        SheetBlendError::Unsupported(SheetBlendUnsupported::Curvature)
+        fillet(&a, &b, chord),
+        SheetBlendError::Unsupported(SheetBlendUnsupported::Section)
     );
     // A solid.
     let solid = block(&Frame::WORLD, [1.0, 1.0, 1.0].map(Length::from_mm), &d)
@@ -390,7 +439,7 @@ fn the_fillet_refusals_name_the_input() {
         [0.0, 3.0],
         [0.0, 10.0],
     );
-    let e = with_cx(|cx| fillet_sheets(&short, &b, r5, cx)).unwrap_err();
+    let e = with_cx(|cx| fillet_sheets(&short, &b, r5.0, r5.1, cx)).unwrap_err();
     assert!(
         matches!(
             e,
@@ -407,7 +456,8 @@ fn the_fillet_refusals_name_the_input() {
         [0.0, 20.0],
         [0.0, 10.0],
     );
-    let e = with_cx(|cx| fillet_crossing(&a, &up, [SheetSide::Front; 2], r5, cx)).unwrap_err();
+    let e =
+        with_cx(|cx| fillet_crossing(&a, &up, [SheetSide::Front; 2], r5.0, r5.1, cx)).unwrap_err();
     assert_eq!(e, SheetBlendError::Refused(SheetBlendRefusal::NoCrossing));
     assert_eq!(e.name(), "sheet_blend_no_crossing");
 }
@@ -632,4 +682,115 @@ fn section_frames_outward_leave_square_to_the_edge() {
     // In the plane, the frames ask for `leave` as given.
     let g = section_frames(&a, &[ea], v(1.0, 0.0, 0.0), 3, 0.5).unwrap();
     assert_eq!(g.len(), 3);
+}
+
+fn g2() -> Section {
+    Section::Smooth {
+        order: SmoothOrder::G2,
+        fullness: Fullness::EqualArea,
+    }
+}
+
+/// How fast the round leaves a sheet of the right corner (`z = 0` at `v = 0`,
+/// `x = 0` at `v = 1`): the distances `h` and `h / 2` along `v` from its foot, as a ratio.
+fn leave_ratio(s: &Surface, u: f64, from_start: bool, h: f64) -> f64 {
+    let at = |d: f64| {
+        let v = if from_start { d } else { 1.0 - d };
+        let q = s.point(Point2::new(u, v));
+        if from_start { q.z.abs() } else { q.x.abs() }
+    };
+    at(h) / at(0.5 * h)
+}
+
+#[test]
+fn a_curvature_round_is_a_rolling_blend_of_contact_order_3() {
+    let (a, b) = corner();
+    let d = doc();
+    let r = Length::from_mm(5.0);
+    let f = Fillet::between(&a, &b, Size::Constant(r), g2(), &d).unwrap();
+    assert_eq!(f.round, Round::Rolling);
+    assert_eq!(f.order, 3);
+    close(f.radius.mm(), 5.0, 0.0);
+    close(f.setback.mm(), 5.0, 1e-12);
+    // A Gⁿ span's series is not built: the net is unproven, by name, not certified.
+    assert!(
+        matches!(f.proof, NetProof::Unproven { .. }),
+        "{:?}",
+        f.proof
+    );
+    let face = f.made.body.face(f.made.faces).unwrap();
+    let Surface::Procedural(p) = face.surface() else {
+        panic!("not a procedural surface");
+    };
+    assert!(matches!(p.definition(), Definition::Blend(_)));
+    let u = {
+        let dom = p.net().domain();
+        0.5 * (dom.x_interval().min() + dom.x_interval().max())
+    };
+    // The feet are the circle's contacts (5, y, 0) and (0, y, 5).
+    let (q0, q1) = (
+        face.surface().point(Point2::new(u, 0.0)),
+        face.surface().point(Point2::new(u, 1.0)),
+    );
+    close(q0.x, 5.0, 1e-9);
+    close(q0.z, 0.0, 1e-9);
+    close(q1.x, 0.0, 1e-9);
+    close(q1.z, 5.0, 1e-9);
+    // Contact of order 3: the distance from each sheet falls at least as the cube of the
+    // step (a circle's falls as the square, so halving the step divides it by 4). Between
+    // two planes the cubic term vanishes too and it falls as the fourth power, as in the
+    // pin's `two_planes_meet_the_section_at_order_n_plus_2`: halving divides it by 16.
+    for from_start in [true, false] {
+        let ratio = leave_ratio(face.surface(), u, from_start, 0.02);
+        assert!((ratio - 16.0).abs() < 0.8, "{from_start}: {ratio}");
+    }
+    // The round stays in the corner's square.
+    for i in 0..=10 {
+        let q = face.surface().point(Point2::new(u, f64::from(i) / 10.0));
+        assert!(
+            q.x > -1e-9 && q.x < 5.0 + 1e-9 && q.z > -1e-9 && q.z < 5.0 + 1e-9,
+            "{q:?}"
+        );
+    }
+    // Along its edge, it is the same at every station.
+    let (lo, hi) = (
+        face.surface().point(Point2::new(u, 0.5)),
+        face.surface().point(Point2::new(u + 3.0, 0.5)),
+    );
+    close(lo.x, hi.x, 1e-9);
+    close(lo.z, hi.z, 1e-9);
+    // The sheets cut back to the contacts as for a circular round.
+    let done = with_cx(|cx| fillet_sheets(&a, &b, Size::Constant(r), g2(), cx)).unwrap();
+    for s in &done.sheets {
+        close(area_of(s), 15.0 * 10.0, 1e-8);
+    }
+    assert_eq!(done.fillet.round, Round::Rolling);
+}
+
+#[test]
+fn a_chord_width_on_a_ring_is_the_same_torus() {
+    // The ring and tube of `a_ring_on_a_tube_rounds_to_a_torus_quarter`, sized by the width
+    // 5 sqrt 2 between the contacts (a right angle: radius 5) instead of by the radius.
+    let (a, b) = ring_and_tube();
+    let f = Fillet::between(
+        &a,
+        &b,
+        Size::ChordWidth(Length::from_mm(5.0 * SQRT_2)),
+        Section::Circle,
+        &doc(),
+    )
+    .unwrap();
+    assert_eq!(f.round, Round::Torus);
+    close(f.radius.mm(), 5.0, 1e-12);
+}
+
+#[test]
+fn a_rolling_round_along_a_whole_circle_waits_for_the_seam() {
+    let (a, b) = ring_and_tube();
+    let e =
+        Fillet::between(&a, &b, Size::Constant(Length::from_mm(5.0)), g2(), &doc()).unwrap_err();
+    assert_eq!(
+        e,
+        SheetBlendError::Make(crate::MakeError::Unsupported(crate::Unsupported::NurbsFace))
+    );
 }

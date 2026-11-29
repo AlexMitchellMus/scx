@@ -74,10 +74,10 @@ pub use ruled::{Join, RuledError, RuledRefusal, RuledSide, RuledUnsupported, Whi
 pub use screw::{LawPoint, Screw, ScrewFaces, ScrewFault, Walls, screw};
 pub use sheet::{SheetFaces, sheet};
 pub use sheet_blend::{
-    BlendSide, Contact, EdgeBlend, Fillet, FilletCrossing, FilletSection, FilletSheets, Round,
-    Seam, SeamGap, SectionBlendDefinition, SheetBlendError, SheetBlendRefusal,
-    SheetBlendUnsupported, SheetSide, blend_edges, fillet_crossing, fillet_sheets,
-    open_section_turns, point_frames, section_frames, section_frames_outward,
+    BlendSide, Contact, EdgeBlend, Fillet, FilletCrossing, FilletSheets, Round, Seam, SeamGap,
+    SectionBlendDefinition, SheetBlendError, SheetBlendRefusal, SheetBlendUnsupported, SheetSide,
+    blend_edges, fillet_crossing, fillet_sheets, open_section_turns, point_frames, section_frames,
+    section_frames_outward,
 };
 pub use sphere::{SphereFaces, sphere};
 pub use sweep::{
