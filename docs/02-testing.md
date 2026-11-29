@@ -289,6 +289,25 @@ traced faces (8.3) or points judged in parallel inside a case.
 Reserving each part's eight threads keeps the runner from oversubscribing cores, but a part's few
 uneven cases leave most of those threads idle, and the binary's wall time rose to 1454 s. It is not set.
 
+### 8.5 Verified means a truth test, not the pin (proposed, TV1, 11-30)
+
+Proposed for ruling; the measurements and task rows are in research 83.
+
+1. **The difftest is a smoke detector until the switch.** It keeps running, and a new
+   disagreement with the pin is a reason to look. Agreement with the pin is not evidence that scx
+   is right, and a difftest entry alone never closes a behaviour.
+2. **A behaviour counts as verified only when a truth test checks it.** A truth test checks a
+   closed form, a higher-precision or exact reference, an invariant, a metamorphic relation or a
+   census. It builds and runs without the pin, in the scx crate or `scx-testkit`, never in
+   `scx-difftest`. It must not assert a number copied from the pin's output.
+3. **Truth oracles that live in the difftest move out.** `TruthDefect` judges, `pin_truths` and
+   `pin_geom_truths` count once they run in a native test (research 83, TV13). A `PinDefect`
+   entry counts only when its property check moves the same way.
+4. **Nothing may be C-pin at the switch.** In research 81's inventory, every C-pin row becomes
+   C-truth (a native truth test named and read), G, D or N before the switch. C-truth rows that
+   rest on a similarity guess are sorted (TV12) before they count.
+5. **New ports follow this from now on.** A port whose only check is a difftest entry is not done.
+
 ### 8.1 Benchmarks (`scx-bench`)
 
 Added 11-27 (proposed; 04 §3). scx against the pin, case by case: wall time with criterion,
