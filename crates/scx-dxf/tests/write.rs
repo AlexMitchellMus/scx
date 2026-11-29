@@ -1034,3 +1034,72 @@ fn the_file_is_sections_the_reader_reads() {
     assert!(w.text.starts_with("  0\nSECTION\n  2\nHEADER\n"));
     assert!(w.text.ends_with("  0\nEOF\n"));
 }
+
+// ---- DX2's reader reads what the writer writes ----------------------------------------------
+
+#[test]
+fn the_entity_reader_reads_the_written_geometry_back() {
+    use scx_dxf::{Geometry, read};
+    use scx_planar::Segment;
+    let pieces = [
+        Seg2::Line {
+            a: p(0.1, 0.2),
+            b: p(3.3, -4.4),
+        },
+        Seg2::Arc {
+            centre: p(1.0, 1.0),
+            radius: 2.0,
+            start: 0.0,
+            sweep: FRAC_PI_2,
+        },
+        Seg2::Arc {
+            centre: p(5.0, 5.0),
+            radius: 1.5,
+            start: 0.0,
+            sweep: TAU,
+        },
+        Seg2::Conic {
+            a: p(5.0, 0.0),
+            apex: p(5.0, 2.0),
+            b: p(0.0, 2.0),
+            w: FRAC_1_SQRT_2,
+        },
+    ];
+    let o = WriteOptions {
+        join: None,
+        ..opts(Version::R2000)
+    };
+    let w = write_dxf(&[PlanarPath::Open(&pieces)], &o).unwrap();
+    let (mut b, s) = (Budget::unlimited(), Stop::new());
+    let d = read(w.text.as_bytes(), &mut b, &s).unwrap();
+    assert_eq!(d.entities.len(), 4);
+    assert!(d.skipped.is_empty());
+    let geo: Vec<&Geometry> = d.entities.iter().map(|e| &e.geometry).collect();
+    let Geometry::Segment(Segment::Line { start, end }) = geo[0] else {
+        panic!("{:?}", geo[0])
+    };
+    assert_eq!((*start, *end), (p(0.1, 0.2), p(3.3, -4.4)));
+    assert!(matches!(geo[1], Geometry::Segment(Segment::Arc { .. })));
+    let Geometry::Segment(Segment::Circle { centre, radius, .. }) = geo[2] else {
+        panic!("{:?}", geo[2])
+    };
+    assert_eq!((*centre, *radius), (p(5.0, 5.0), 1.5));
+    assert!(matches!(geo[3], Geometry::Ellipse(_)));
+    // A closed joined run comes back as one closed path.
+    let w = write_dxf(
+        &[PlanarPath::Open(&square(5e-5))],
+        &WriteOptions {
+            join: Some(res(1e-4)),
+            ..opts(Version::R12)
+        },
+    )
+    .unwrap();
+    let d = read(w.text.as_bytes(), &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let [e] = d.entities.as_slice() else {
+        panic!("{:?}", d.entities)
+    };
+    let Geometry::Path(path) = &e.geometry else {
+        panic!("{:?}", e.geometry)
+    };
+    assert!(path.closed && path.segments.len() == 4);
+}

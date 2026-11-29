@@ -9,6 +9,7 @@
 //! | `Refusal::NoPanel` for anchors and cuts only | also [`Refusal::NoJoint`], for a corner's joints |
 //! | one `Refusal` | wrapped by [`SheetError`], with `Unsupported` for valid input not yet measured and `Defect` for the method's own faults |
 //! | a duplicate anchor read from its first entry | [`Refusal::AnchoredTwice`] |
+//! | a corner relief with no zone, a relief no wider than 0: nothing cut | [`Refusal::Corner`], [`JointRefusal::ReliefWidth`] |
 //! | `JointRefusal::NoDirection`, `NotUnit` read at `develop` | the same, read once by [`Sheet::new`](crate::Sheet::new) |
 //!
 //! Every refusal is `Copy`.
@@ -51,6 +52,9 @@ pub enum Refusal {
     Roots(usize),
     /// The development's call anchors one panel twice.
     AnchoredTwice(PanelId),
+    /// A corner relief, by its place in [`Sheet::corners`](crate::Sheet::corners), that is not
+    /// cut: one of its bends has no zone, the two run alike, or its size is not above 0.
+    Corner(usize),
 }
 
 /// Why a panel is not laid out.
@@ -70,6 +74,8 @@ pub enum PanelRefusal {
     /// is proved to follow it. One that needs more pieces than a curve takes is followed, its
     /// bound recorded (04, 11-26), where the pin refused it.
     ConeSpiral,
+    /// A cone flattened past a full turn round its apex, so that the flat overlaps itself.
+    ConeOverlap,
 }
 
 /// Why a joint is not laid out.
@@ -116,6 +122,12 @@ pub enum JointRefusal {
     OutlineFit,
     /// An anchor with no frame on its panel's surface.
     NoFrame,
+    /// A search for where curves cross that reached its limit: how many pairs of pieces it
+    /// tests, or how finely it splits them, before a crossing is placed. A work limit.
+    CrossingsUnresolved,
+    /// A bend relief that cuts nothing: a slot or an obround no wider than 0 (its depth past the
+    /// zone is clamped at 0, so the zone itself is still cut).
+    ReliefWidth,
 }
 
 /// Which of the sheet's rule values is refused.
@@ -133,25 +145,9 @@ pub enum RuleRefusal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SheetCause {
-    /// A width across a curved panel is not measured yet (the pin answered 0.0).
+    /// A width across a curved panel, which a bend relief beside it runs on past, is not
+    /// measured (the pin answered 0.0).
     CurvedAcross(PanelId),
-    /// A rip: the development lays out rips from SH4.
-    Rip(JointId),
-    /// A bend relief other than none or a notch (a slot, an obround, a tear or a free end): the
-    /// development lays them out from SH4.
-    Relief(JointId),
-    /// A corner relief, by its place in [`Sheet::corners`](crate::Sheet::corners): the
-    /// development cuts them from SH4.
-    Corner(usize),
-    /// A curve other than a line or an arc of a panel's outline that reaches into the band a
-    /// bend takes from it, where the panel keeps its tail: its crossings with the band are
-    /// SH4's.
-    CurveInBand {
-        /// The bend.
-        joint: JointId,
-        /// The panel.
-        panel: PanelId,
-    },
 }
 
 /// A result the method built that fails its own check: a fault of the method (or of arithmetic
@@ -175,6 +171,20 @@ pub enum SheetDefect {
         /// What is wrong with it.
         fault: OutlineFault,
     },
+    /// A panel cut back by its rips, whose outline is not one.
+    Panel {
+        /// The panel.
+        panel: PanelId,
+        /// What is wrong with it.
+        fault: OutlineFault,
+    },
+    /// A corner relief's outline, by the corner's place, that is not one.
+    Corner {
+        /// The corner's place in [`Sheet::corners`](crate::Sheet::corners).
+        corner: usize,
+        /// What is wrong with it.
+        fault: OutlineFault,
+    },
 }
 
 /// Why an operation on a sheet gives no answer.
@@ -195,7 +205,13 @@ impl SheetError {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::Refused(Refusal::TooLarge) => ErrorKind::Exhausted,
+            Self::Refused(
+                Refusal::TooLarge
+                | Refusal::Joint {
+                    why: JointRefusal::CrossingsUnresolved,
+                    ..
+                },
+            ) => ErrorKind::Exhausted,
             Self::Refused(_) => ErrorKind::Refused,
             Self::Unsupported(_) => ErrorKind::Unsupported,
             Self::Defect(_) => ErrorKind::Defect,
@@ -220,6 +236,7 @@ impl fmt::Display for Refusal {
             Self::Rule(why) => write!(f, "rule: {why:?}"),
             Self::Roots(n) => write!(f, "{n} pieces need {n} roots"),
             Self::AnchoredTwice(i) => write!(f, "panel {i} anchored twice"),
+            Self::Corner(c) => write!(f, "corner {c}: its relief is not cut"),
         }
     }
 }
@@ -231,17 +248,6 @@ impl fmt::Display for SheetError {
             Self::Unsupported(SheetCause::CurvedAcross(p)) => {
                 write!(f, "panel {p}: width across a curved panel is not measured")
             }
-            Self::Unsupported(SheetCause::Rip(j)) => write!(f, "joint {j}: rips are not laid out"),
-            Self::Unsupported(SheetCause::Relief(j)) => {
-                write!(f, "joint {j}: this bend relief is not laid out")
-            }
-            Self::Unsupported(SheetCause::Corner(c)) => {
-                write!(f, "corner {c}: corner reliefs are not cut")
-            }
-            Self::Unsupported(SheetCause::CurveInBand { joint, panel }) => write!(
-                f,
-                "joint {joint}: a curve of panel {panel} in the bend's band is not measured"
-            ),
             Self::Defect(SheetDefect::Zone { joint, fault }) => {
                 write!(f, "joint {joint}: defect, zone outline {fault:?}")
             }
@@ -250,6 +256,12 @@ impl fmt::Display for SheetError {
                 panel,
                 fault,
             }) => write!(f, "joint {joint}: defect, trim of panel {panel} {fault:?}"),
+            Self::Defect(SheetDefect::Panel { panel, fault }) => {
+                write!(f, "panel {panel}: defect, ripped outline {fault:?}")
+            }
+            Self::Defect(SheetDefect::Corner { corner, fault }) => {
+                write!(f, "corner {corner}: defect, relief outline {fault:?}")
+            }
         }
     }
 }
