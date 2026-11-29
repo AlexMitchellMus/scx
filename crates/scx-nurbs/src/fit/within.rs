@@ -279,9 +279,10 @@ pub struct Certified {
     /// A bound of the caller's distance over the span, every rounding included; not negative.
     pub bound: f64,
     /// A distance the span is known to reach, at most `bound` (zero when not known). Once
-    /// any span of a fit is known past the aim the fit is not the last, so a certificate may
-    /// leave the bounds of that round loose or infinite: the search then ranks every span by
-    /// this, and halves the one known furthest past.
+    /// any span of a fit is known past the aim, or not proved within it, the fit is not the
+    /// last, so a certificate may leave the bounds of that round loose or infinite: where any
+    /// span is known past or any bound is infinite, the search ranks every span by this and
+    /// halves the one known furthest.
     pub lower: f64,
     /// How it was proved.
     pub method: Method,
@@ -948,9 +949,12 @@ fn plugged<const D: usize, C: SpanCertificate<D>>(
         }
         .into());
     }
-    // A span known past the aim makes the round not the last: the spans then rank by what
-    // they are known to reach, as their bounds may be left loose or infinite.
-    let past = bounds.iter().any(|c| c.lower > within);
+    // A span known past the aim makes the round not the last, and so does one not proved
+    // within it, after which a certificate may leave the rest unproven (an infinite bound):
+    // the spans then rank by what they are known to reach.
+    let past = bounds
+        .iter()
+        .any(|c| c.lower > within || c.bound == f64::INFINITY);
     let ranks = bounds
         .iter()
         .map(|c| if past { c.lower } else { c.bound })

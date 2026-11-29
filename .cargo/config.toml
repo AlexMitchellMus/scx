@@ -1,3 +1,9 @@
 # Written for solidcorex.
 [alias]
 xtask = "run --quiet --package xtask --"
+
+# Link with mold where it is installed, else as rustc would by default (docs/research/82).
+# A path with a slash is relative to the directory holding `.cargo`. Other targets (wasm32,
+# aarch64, macOS, Windows) are untouched.
+[target.x86_64-unknown-linux-gnu]
+linker = ".cargo/link-x86_64-linux.sh"

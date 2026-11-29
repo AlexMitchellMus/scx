@@ -1057,29 +1057,49 @@ impl SpanCertificate<2> for EdgeGap<'_> {
             allowance: within,
             width: CLOSE * within,
         };
-        spans
+        // The spans are proved nearest the aim first (by what the samples saw, the first of
+        // equals first). One not proved within it makes the round not the last, so the rest
+        // are left unproven (infinite), ranked by what was seen: the search halves the span
+        // known to reach furthest (BO24b; the trait allows it).
+        let mut order: Vec<(usize, f64)> = seen.iter().copied().enumerate().collect();
+        order.sort_by(|&(i, a), &(j, b)| b.total_cmp(&a).then(i.cmp(&j)));
+        let mut out: Vec<Certified> = seen
             .iter()
-            .map(|span| {
+            .map(|&lower| Certified {
+                bound: f64::INFINITY,
+                lower,
+                method: Method::Interval,
+                floor: false,
+            })
+            .collect();
+        for (k, _) in order {
+            let (Some(span), Some(slot)) = (spans.get(k), out.get_mut(k)) else {
+                continue;
+            };
+            *slot =
                 match pcurve_edge_gap(self.surface, &pcurve, self.curve, span, aim, budget, stop) {
-                    Ok(b) => Ok(Certified {
+                    Ok(b) => Certified {
                         bound: b.upper(),
                         lower: b.lower(),
                         method: Method::Interval,
                         floor: false,
-                    }),
+                    },
                     Err(GapError::Undecided {
                         reached,
                         why: Short::Precision,
-                    }) => Ok(Certified {
+                    }) => Certified {
                         bound: reached.upper(),
                         lower: reached.lower(),
                         method: Method::Interval,
                         floor: true,
-                    }),
-                    Err(e) => Err(e.into()),
-                }
-            })
-            .collect()
+                    },
+                    Err(e) => return Err(e.into()),
+                };
+            if slot.bound > within {
+                break;
+            }
+        }
+        Ok(out)
     }
 }
 

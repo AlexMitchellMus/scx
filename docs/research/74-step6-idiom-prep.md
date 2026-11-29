@@ -10291,3 +10291,177 @@ boxes near shared corners, so the cells refine toward each corner.
 ### 58.7 Proposed 04 row
 
 | 11-29 | Ruled 11-29 (coordinator), for review | CF3b: before the depth search, `scx-check`'s crossing pass tries a short-cut in uv. Item ends within the allowance of a scored face's boundary curve end are cut off. The rest is read in cells by `Face::side_of_cell`, through a plane's frame (projected feet) or, for equal surfaces, the boundary edge's pcurve (at most 64 cells an item). Every item outside settles the pair clean; otherwise the search runs on every item unchanged. Accepted. | For: findings and brackets identical on all 78 testkit bodies and the poking truths. Torus 3x3 Full 412,897 to 1,071 units (Import 423). Block, cylinder, cone and sphere are within 1.7x Import. Against: coincident curved surfaces with different frames still go to the search. T-junctions are unhandled. Slanted edges near corners refine (tri sheet 3x3 703 to 5,088). | 74 §58 |
+
+## 59. BQ-classify as built (11-29)
+
+Classifying a point against a body whose faces are bounded by traced intersection edges
+(many-span NURBS 3D curves, `OnChart` pcurves) was slow, and its work units did not track
+its time. The cost sat in two places, both for traced edges: `edge_foot` in `on_entity`, and
+the tube test of each edge in `cast`.
+
+### 59.1 What changed (crate-private; no public API change)
+
+- `geom::may_reach(curve, interval, reach, budget, near)`. It answers `false` only when the
+  curve is NURBS, the interval lies in its domain, and `near` rejects the control-point box of every knot span the interval meets, grown by `reach`.
+  The box is built with `min`/`max` over the stored points and grown with outward rounding.
+  A rejected span's piece lies in the convex hull of its points (weights are positive by
+  `NurbsCurve`'s construction), so it keeps more than `reach` from anything `near` accepts.
+  Any other curve answers `true` and goes to the exact test as before. It costs one unit for each 32 spans scanned, and at least one.
+- `on_entity` skips an edge whose grown span boxes all miss the point. The reach is
+  coincidence, so the edge cannot be the one the point lies on.
+- `cast` skips an edge whose span boxes, grown by coincidence, all miss the ray before the
+  horizon (`slab`). Each box is first loosened by 1e-9 of the largest coordinate in play,
+  so the floating-point slab test cannot miss by rounding. A skipped edge cannot meet the
+  tube.
+- `edge_foot` charges `1 + spans`, where `spans` counts the knot spans of positive length
+  that the interval meets. Before, it charged 1 while the NURBS inversion enclosed every
+  span before charging its own search.
+
+### 59.2 Measurements
+
+Case associativity-intersection boxA/cyl/cone, release, 1000 points per side, throwaway
+timers (removed). The verdict hashes over the 1000 points of each side are identical
+before and after.
+
+| | before (main) | after |
+|---|---|---|
+| classify, side 1 | 52.2 s, 69,599 units/point | 7.9 s, 1,995 units/point |
+| classify, side 2 | 50.4 s, 67,881 units/point | 8.1 s, 1,936 units/point |
+| on_entity, side 1 | 30.2 s (edge feet 24.8 s over 425 calls) | 5.4 s (edge feet never reached) |
+| cast, side 1 | 22.0 s (tube 20.4 s over 546 calls) | 2.4 s (tube 32 calls, under 1 ms) |
+| whole case CPU (user) | 133.7 s | 45.3 s |
+
+Units per point fall by 35 times and time by 6.5 times, so units now track time much more
+closely. What remains in classify is the face's `contains_uv` (5.2 of 7.9 s on side 1),
+which is the uv boundary tree. Contract takes about 11 s per side and is unchanged; it is
+now about half the case.
+
+### 59.3 Decisions
+
+1. **Reject by span control boxes, not by a hull of the whole edge or an exact distance.**
+   For: exact by the convex hull property, so verdicts cannot change, only the time to reach
+   them. It costs a few comparisons per span, against an inversion that encloses every span
+   in blossom form. A box per span is tight on a traced edge, whose spans are short. Against:
+   it is a linear scan over the spans, with no tree, so an edge of thousands of spans near the
+   point still pays the scan, plus the full search after it. A cached per-edge span tree
+   would make the scan logarithmic, but no measured case needs one yet.
+2. **One unit per 32 spans scanned.** For: a span box is about a thirtieth of one inversion
+   step, measured as the ratio of times. Against: the ratio is a measurement on one machine;
+   the charge is a constant, not derived.
+3. **`edge_foot` charges per span.** For: the inversion's per-span setup was the unmetered
+   time (24.8 s for 425 calls before). Against: it raises the work counts of any caller that
+   reaches a NURBS edge foot. Boolean work goldens (`slice_work.txt`) are checked by the
+   `t_slice` difftest group.
+4. **Tried and dropped: cutting the uv boundary pieces at the pcurve's knots.** It made
+   `contains_uv` nearly free (5.2 s to under 1 ms on side 1), but the face's boundary build
+   and its area refinement grew with the piece count. Whole-case CPU went from 45.3 to
+   50.9 s and peak RSS from 110 to 173 MB. The change is not on the branch. A better shape is
+   a per-piece hull that is cheaper to refine, or knot cuts only for queries and not for the
+   area. Left open.
+
+### 59.4 Open
+
+1. Contract (`scx_mass::volume_sign`, the certified flux enclosure in `enclose.rs`) now takes
+   about 11 of the 45 s on this case per side. That belongs to the scx-mass owner. The likely
+   costs are the gap strips and cell splits of traced edges.
+2. `contains_uv` against traced faces (see 59.3 item 4).
+
+### 59.5 Tests
+
+`geom::tests`:
+
+- far spans are ruled out and near ones kept, on a 100-span polyline with the work charged
+  (4 units for 100 spans);
+- a knot at the interval's end keeps both spans beside it;
+- curves that cannot be proved answer `true`: an interval past the domain, and an analytic
+  line;
+- `spans_meeting` counts the open overlap.
+
+No tests were removed.
+
+## 60. MS1 as built (11-29)
+
+The certified volume sign (`scx_mass::volume_sign`, the flux engine in `enclose.rs`) that
+the contract runs on each shell took about 10 s per side of boxA/cyl/cone, about half the
+case. All of that time went into the engine's setup. Two pcurves traced over NURBS edges of
+75,560 and 56,215 knots split each of the two curved faces into one column per knot. The
+setup therefore evaluates 527,146 cells: a span and a strip per column. That is four times
+the cell cap, so `run` stops at once with `CellCap`, and the sign stays undecided, as it
+did before. Over the setup, each cell asked for its pcurve's Taylor coefficients about 3.5
+times, and its edge's 1.5 times. The box and the middle of each column were computed again
+for the ranges, the series and the remainder, and again for the use's strip over the same
+column.
+
+### 60.1 What changed (crate-private; no public API change)
+
+- `patch::JET`, set to 4. For any `n <= JET`, `coeffs2` and `coeffs3` already read one
+  jet of order `JET`. Their first `n + 1` coefficients are therefore those of the call at
+  `JET`, bit for bit. The two `take` helpers moved to module level unchanged.
+- `Recent`. The engine keeps the last four coefficient sets at `JET` for its pcurves, and
+  four more for its edges. Each set is keyed by the curve's address and the bits of the
+  parameter interval, and is cut to the degree asked. `Engine::coeffs` and
+  `Engine::target` route `Piece::coeffs` and `target_at` through it whenever
+  `n <= JET`. The sets sit behind a `Mutex`, because the cell evaluators read
+  through `&self` and the workspace bans `RefCell`. The engine runs on one thread, so the
+  lock is never contended. Higher orders (a span raised to `ORDER`) are computed as before.
+- Setup evaluates each use's strip cell over a column right after its piece's spans over
+  that column, so the strip cell finds their coefficients still kept. Pieces are paired to
+  strips by `strip_of_piece`: same pcurve, same range, first not yet taken. A piece's
+  columns depend only on those, so both get the same columns. Charging and insertion are
+  unchanged: after every column, in strip order, each strip is charged as before and its
+  kept value is inserted. A failed evaluation is held and returned at its own turn. Only
+  the value is kept, since a fresh strip cell's remainder is zero and it splits along `t`.
+  Strip cell evaluation is split into `strip` (charge, then value) and `strip_value`.
+
+### 60.2 Measurements
+
+Case associativity-intersection boxA/cyl/cone, release. Base and new binaries alternated
+three times on one machine, timed with throwaway timers (removed). Each side's enclosure
+`v` is bit-identical (`[-7.921442817047013e3, 7.763283179817669e3]`), as are the cell
+count (527,146), the work charged and the verdict (`SignUndecided`, shell 0, both sides).
+The case still passes.
+
+| | before (main) | after |
+|---|---|---|
+| contract, side 1 / side 2 (best of 3) | 10.15 s / 10.45 s | 5.95 s / 5.96 s |
+| work units per side | 16,077,942 | 16,077,942 |
+| pcurve coefficient calls per side | 1,845,050 | 527,168 |
+| edge coefficient calls per side | 790,768 | 527,168 |
+| whole case CPU (user, best of 3) | 27.9 s | 19.4 s |
+| peak RSS | 120 MB | 123 MB |
+
+What remains of the 6 s is the surface series (`patch::eval`, four per column, about half)
+and the two jets per column that cannot be shared.
+
+### 60.3 Decisions
+
+1. **Share the coefficients, not change the enclosure.** For: the cut is exact. The engine
+   computes the same intervals in the same order, so `v`, the cells, the work and every
+   verdict are unchanged by construction, and the measurement confirms this bit for bit.
+   Against: it leaves the actual defect alone. A shell beside a traced edge of many
+   thousand spans gets more setup cells than the cap, so the sign is never refined and stays
+   undecided (73 §25.5 item 3). Making it decidable needs coarser columns over a traced
+   pcurve, which changes `v` and possibly verdicts. That is open, below.
+2. **No early stop when setup would pass the cap.** For: `run` checks the decision before
+   the cap, so the setup's own enclosure can still decide a sign. Stopping before
+   evaluating would turn such a decided sign into `SignUndecided`. Against: in this case
+   the whole setup is wasted work, about 6 s per side, all charged.
+3. **Evaluate strips early but charge them in the old order.** For: the meter sees the same
+   charges in the same order, so exhaustion, cancellation and errors arrive at the same
+   cell as before. Against: an evaluation can now run ahead of a charge that would fail, so
+   a run that exhausts its budget during a face's strips does a little extra uncharged work
+   first. Cancellation is still checked at every span charge in between.
+5. **A lock rather than `&mut` plumbing.** For: the span and strip closures borrow the face
+   data through `&self`, and the lock keeps that shape. Against: about a million
+   uncontended lock/unlock pairs per side (well under 0.1 s), plus a lock that exists only to
+   satisfy the borrow checker. Threading `&mut Recent` through the evaluators by disjoint
+   field borrows would drop it.
+4. **A four-slot memo keyed by curve address and parameter bits, not a map.** For: one
+   column's box and middle are all that recur, so the memo is a few hundred bytes and needs
+   no hashing. Against: it relies on the setup pairing a strip with its piece. A strip whose
+   pcurve has no piece falls back to the old path, at the old cost.
+
+Open: coarser setup columns for a traced pcurve, for example one cell per run of knots
+enclosed by its control hull, so the cap leaves room to refine. That change can turn an
+undecided sign into a decided one, and the coordinator should rule on it before anyone
+builds it.

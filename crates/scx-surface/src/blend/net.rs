@@ -75,6 +75,7 @@ use super::{Blend, Section, SectionError, Size, Station, StationError};
 use crate::Surface;
 
 mod ser;
+mod smooth;
 
 pub(super) use ser::K;
 use ser::{D1, Ser};
@@ -89,8 +90,9 @@ const SAMPLE_V: [f64; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Undecided {
-    /// The section has no series yet: a Gⁿ section's control points come from the feet's
-    /// jets and its weight, whose series along the spine is not built (row `BL3b`).
+    /// The section has no series: a Gⁿ section on a NURBS or procedural support (no formula
+    /// over the series ring), or one whose fullness is not equal area (a weight the series
+    /// does not solve for).
     NoSeries,
     /// A NURBS support's knot line meets the feet over the span: the piece's polynomial
     /// would be read past its end, and the support is only `C2` across it.
@@ -285,6 +287,9 @@ struct Feet<T> {
     f: [Vec3<T>; 2],
     c: Vec3<T>,
     r: T,
+    /// The unit normals towards the ball at the feet: the radii are `-r m`, which a series
+    /// over a span holds without the span's own travel (`f - c` would double it).
+    m: [Vec3<T>; 2],
 }
 
 fn lifted<T: Ring>(v: Vec3) -> Vec3<T> {
@@ -341,10 +346,16 @@ fn controls<T: Field>(layout: Layout, feet: &Feet<T>, o: Vec3) -> Option<Vec<Hom
 
 fn station_feet(s: &Station) -> Feet<f64> {
     let [f1, f2] = s.feet();
+    let (f, c, r) = (
+        [f1 - Point3::ORIGIN, f2 - Point3::ORIGIN],
+        s.centre() - Point3::ORIGIN,
+        s.radius(),
+    );
     Feet {
-        f: [f1 - Point3::ORIGIN, f2 - Point3::ORIGIN],
-        c: s.centre() - Point3::ORIGIN,
-        r: s.radius(),
+        f,
+        c,
+        r,
+        m: f.map(|p| (c - p) * (1.0 / r)),
     }
 }
 
@@ -458,6 +469,7 @@ fn system_series(
         f: [p1, p2],
         c: (o1 + o2) * Ser::lift(0.5),
         r,
+        m: [m1, m2],
     };
     f.iter().all(Ser::is_finite).then_some((f, feet))
 }
@@ -468,14 +480,43 @@ fn dot_ivl(a: [f64; 4], b: [Ivl; 4]) -> Ivl {
         .fold(Ivl::from(0.0), |s, (&x, y)| s + Ivl::from(x) * y)
 }
 
+/// The control points of `layout` over the span `sol` is about, relative to `o`, enclosed
+/// (series in the spine parameter).
+fn exact_controls(
+    blend: &Blend,
+    layout: Layout,
+    sol: &Solved,
+    o: Vec3,
+    memo: &mut SectionMemo,
+) -> Result<Vec<Hom<Ser>>, smooth::Fail> {
+    match layout {
+        Layout::Smooth(n) => smooth::controls(blend, n, sol, o, memo),
+        _ => controls(layout, &sol.feet, o).ok_or(smooth::Fail::NoSeries),
+    }
+}
+
+/// The station's series over a span: the feet's parameters, the feet and ball, the spine's
+/// point and tangent, and the homes of the supports' patches.
+struct Solved {
+    x: [Ser; 4],
+    feet: Feet<Ser>,
+    spine: (Vec3<Ser>, Vec3<Ser>),
+    homes: [Point2; 2],
+}
+
 /// The station's series over `ts` (module docs, step 2), from the box and Jacobian `ov`
-/// Krawczyk's test proved about `home`.
-fn station_series(blend: &Blend, ts: Ivl, home: [f64; 4], ov: &Over) -> Option<Feet<Ser>> {
+/// Krawczyk's test proved about `home`, with the series of the feet's parameters.
+fn station_solved(blend: &Blend, ts: Ivl, home: [f64; 4], ov: &Over) -> Option<Solved> {
     let [a, b, c, d] = home;
     let homes = [Point2::new(a, b), Point2::new(c, d)];
     let spine = spine_series(blend.spine(), ts);
     let x = feet_series(blend, homes, &spine, ov)?;
-    system_series(blend, homes, &x, &spine).map(|(_, feet)| feet)
+    system_series(blend, homes, &x, &spine).map(|(_, feet)| Solved {
+        x,
+        feet,
+        spine,
+        homes,
+    })
 }
 
 /// The feet's parameters' Taylor coefficients `x_0 ..= x_4` about each `t` of `ts`, per
@@ -582,8 +623,8 @@ fn knot(blend: &Blend, layout: Layout, t: f64, memo: &mut SectionMemo) -> Result
     let x = station_x(&s);
     let ts = Ivl::from(t);
     let exact = station::over(blend, ts, x)
-        .and_then(|ov| station_series(blend, ts, x, &ov))
-        .and_then(|feet| controls(layout, &feet, Vec3::new(0.0, 0.0, 0.0)))
+        .and_then(|ov| station_solved(blend, ts, x, &ov))
+        .and_then(|sol| exact_controls(blend, layout, &sol, Vec3::new(0.0, 0.0, 0.0), memo).ok())
         .filter(|c| c.len() == layout.controls())
         .map(|c| {
             let v = c.iter().map(|h| h.map(|s| s.at(0))).collect::<Vec<_>>();
@@ -687,8 +728,15 @@ fn crosses(blend: &Blend, a: &Knot, b: &Knot, x: [f64; 4]) -> bool {
 }
 
 /// The certificate of the span `a..b` (module docs).
-fn certify(blend: &Blend, layout: Layout, a: &Knot, b: &Knot, tolerance: f64) -> Cert {
-    if matches!(layout, Layout::Smooth(_)) {
+fn certify(
+    blend: &Blend,
+    layout: Layout,
+    a: &Knot,
+    b: &Knot,
+    tolerance: f64,
+    memo: &mut SectionMemo,
+) -> Cert {
+    if matches!(layout, Layout::Smooth(_)) && !smooth::has_series(blend) {
         return Cert::Failed(Undecided::NoSeries);
     }
     let (Some((qa, da)), Some((qb, db))) = (&a.exact, &b.exact) else {
@@ -711,12 +759,14 @@ fn certify(blend: &Blend, layout: Layout, a: &Knot, b: &Knot, tolerance: f64) ->
             Cert::Over
         };
     };
-    let Some(feet) = station_series(blend, ts, x, &ov) else {
+    let Some(sol) = station_solved(blend, ts, x, &ov) else {
         return Cert::Over;
     };
     let o = sm.centre() - Point3::ORIGIN;
-    let Some(exact) = controls(layout, &feet, o) else {
-        return Cert::Failed(Undecided::NoSeries);
+    let exact = match exact_controls(blend, layout, &sol, o, memo) {
+        Ok(c) => c,
+        Err(smooth::Fail::NoSeries) => return Cert::Failed(Undecided::NoSeries),
+        Err(smooth::Fail::Over) => return Cert::Over,
     };
     let h = Ivl::from(b.t) - Ivl::from(a.t);
     let h3 = h / Ivl::from(3.0);
@@ -1010,7 +1060,7 @@ fn finish(
         let cert = if out_of_budget {
             Cert::Failed(Undecided::Budget)
         } else {
-            certify(blend, layout, &p.lo, &p.hi, tolerance)
+            certify(blend, layout, &p.lo, &p.hi, tolerance, memo)
         };
         let split = |why: Undecided, sampled: f64| -> bool {
             p.depth < MAX_DEPTH && why != Undecided::Budget && !(sampled <= tolerance)

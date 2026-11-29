@@ -8310,6 +8310,80 @@ answering `Undecided` for the branch cylinder's seam line against the NURBS pipe
 - **Open.** The NURBS/NURBS cases' seam `ssi_pair`; a file's sliver knot span in the ray;
   stage 5 (A); stage 6 still not reached.
 
+### 13.87 BO24b as built (11-29): the cost of the fitted pcurves
+
+**What.** BO24's sphere-pole Boolean at a=0.7 took 2.98G instructions and 24,463 work.
+Callgrind by function showed where it went:
+- 98% was in `EdgeGap::certify` → `pcurve_edge_gap`.
+- The fitter made 37 fits. 34 of them were turned down by the sampled pre-check, which
+  is cheap. The last three rounds (35, 36 and 37 spans, 108 span proofs) ran the
+  interval proof, at about 65 search pieces per span.
+- 69% was the natural (direct) bound, `Surface::box_over`. On a sphere that cuts each
+  box into 4 × 4 parts. It ran 19.8k times, once per `over` and once per `gap_at`, and
+  never beat the jet bound (0 of about 13k `over` calls).
+
+Three changes, none in the fitter's search or its aim:
+- (A) `PcurveField::gap_at` evaluates the kind's interval formula on each arc the
+  one-point uv box meets and hulls the results. Before, it cut that box, a few
+  roundings wide, into `box_over`'s 16 parts. NURBS and procedural faces keep `direct`.
+- (B) `PcurveField::over` takes the natural bound only where it could be the smaller
+  one. Its magnitude is at least `|C(a) − C(b)| − max(|g(a)|, |g(b)|)`, because its
+  boxes hold `S(p(a))` and `C(b)`. When the jet bound is no larger than that, the min
+  is the jet bound, and the natural bound is not computed.
+- (C) `EdgeGap::certify` proves spans in the order of what the samples saw, nearest
+  the aim first. It stops at the first span not proved within the aim. The rest keep
+  `bound = ∞` with `lower` set to the seen value. In scx-nurbs `plugged`, a round with
+  an infinite bound now ranks spans by `lower`, as it already did for a span known past
+  the aim. The `Certified.lower` doc says so.
+
+**Decisions.**
+- *(A)*
+  - For: the result is the same enclosure up to rounding (the same formula `box_over`
+    uses per part), at 1 to 4 evaluations instead of 16.
+  - Against: the brackets can move at rounding level for every caller of
+    `pcurve_edge_gap` (scx-brep pcurve, scx-check gaps, scx-repair ends). The checks
+    below found no change.
+- *(B)*
+  - For: the result is exact. `min` gives the same value whether the natural bound is
+    computed or not.
+  - Against: two extra curve evaluations per piece. This is cheap next to a box
+    evaluation, and the cylinder cases show no cost.
+- *(C)*
+  - For: a failing round used to prove all of its spans. Now it stops at the first
+    failure, usually the first span tried. A round that passes still proves every
+    span, so the accepted fit and its bound are unchanged (bit-identical:
+    4.964527424477461e-6 at a=0.7, 37 fits).
+  - Against: a round that stops early hands the search seen values instead of proved
+    lowers. The pole run still made the same number of fits, but on other edges the
+    search could pick a different span to halve. Such a fit is still certified in
+    full before it is accepted.
+- *Rejected: reusing one fit across the three ops.* Separate `boolean` calls share no
+  state, and adding a cache across calls is out of scope.
+- *Rejected: a better starting knot layout.* 34 of 37 rounds are already the
+  sample-rejected cheap path. After (A)–(C) the cost is in the three proved rounds, and
+  a better start would save at most the sample rounds.
+- *Out of scope: fits on NURBS faces* (BO23c replaces them with SSI pcurves).
+
+**Results** (release build, same machine for both; I − B is callgrind's instructions
+minus building the bodies; work is the Boolean's budget units).
+
+| Case | Work before → after | I − B before → after |
+|---|---|---|
+| sphere pole a=0.3, ∩/−/∪ | 7120 → 7120 | 576.6M / 575.6M / 576.1M → 203.9M / 202.9M / 203.4M |
+| sphere pole a=0.7, ∩/−/∪ | 24463 → 20213 | 2984.4M / 2983.4M / 2983.9M → 419.5M / 418.6M / 419.0M |
+| equal cylinders offset 0.3, ∩ hints 0–3 | 26131 / 26160 / 32011 / 26159, same | 4050.0M / 5764.4M / 6664.1M / 5261.8M, same within 3k |
+| same, − / ∪ (unaffected) | 26130 / 26131, same | 4048.8M / 4049.3M, same within 3k |
+| cylinders r 0.7, ∩ / − (unaffected) | 16203 / 16202, same | 2586.5M / 2430.0M, same within 3k |
+| torus with cylinder, ∩ / ∪ (unaffected) | 39469, same | 5913.2M / 5660.4M, same within 6k |
+
+- The pole edge's bounds are unchanged: 4.9756e-6 (a=0.3) and 4.9645e-6 (a=0.7),
+  proved, with no raise. The volume tests in `fitted_pcurves.rs` pass unchanged.
+- The work drop at a=0.7 is the gap search's budget for the span proofs that (C) skips.
+- What is left at a=0.7 is mostly the jet bound per piece (sphere `Jet2` evaluation and
+  the pcurve's `jet_over`) in the three proved rounds.
+
+**Tests.** No tests were added or removed.
+
 ### 13.85c BO23c as built (11-29): the intersector's pcurves carried to stage 5
 
 13.85b's route (A): a section from `general::intersect` keeps its branch's certified pcurve
