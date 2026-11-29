@@ -71,6 +71,7 @@ fn point(s: &Surface, uv: scx_num::vector2d::Point2) -> scx_num::vector3d::Point
     }
 }
 
+#[allow(clippy::expect_used)] // a pin refusal here is a broken case table
 fn pin_point(o: &Off) -> [f64; 3] {
     use solidcore::Kernel;
     use solidcore::nurbs::b_spline_surface_n_lib::EvaluateFlags;

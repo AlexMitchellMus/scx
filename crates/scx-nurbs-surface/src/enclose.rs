@@ -71,6 +71,9 @@ const IZ: Ivl = Ivl::new(0.0, 0.0);
 /// order of [`scx_nurbs`]'s small basis width, 8), 8 KiB.
 const STACK: usize = 512;
 
+/// The smaller stack tier: a bicubic surface in three dimensions needs 136.
+const SMALL: usize = 144;
+
 impl<const D: usize> NurbsSurface<D> {
     /// The partials `S^(a,b)`, `a + b <= N`, of the polynomial piece on the spans `span =
     /// [u span, v span]` over the box `uv = [u range, v range]`, enclosed: each interval
@@ -159,7 +162,18 @@ impl<const D: usize> NurbsSurface<D> {
             self.knot_vector(ParamAxis::V).degree(),
         );
         let lay = Layout::new(p, q, D);
-        if lay.total <= STACK {
+        // The scratch is zeroed whole, so the smaller stack tier is a third of the work for
+        // the bicubic surface in three dimensions (136 entries) that most callers meet.
+        if lay.total <= SMALL {
+            let mut buf = [IZ; SMALL];
+            self.piece_in::<N>(
+                span,
+                uv,
+                about,
+                lay,
+                buf.get_mut(..lay.total).unwrap_or_default(),
+            )
+        } else if lay.total <= STACK {
             let mut buf = [IZ; STACK];
             self.piece_in::<N>(
                 span,

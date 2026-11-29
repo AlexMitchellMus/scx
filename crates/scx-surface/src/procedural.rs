@@ -77,6 +77,7 @@ use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 use crate::approximate::{ApproximateError, Ended};
 use crate::edit::{UvMap, similar};
 use crate::error::SurfaceError;
+use crate::extend::within;
 use crate::invert::{self, Closest, Inversion, Periods};
 
 mod in_volume;
@@ -1597,6 +1598,179 @@ impl Procedural {
     }
 }
 
+// ---------------------------------------------------------------- extension
+
+/// A NURBS generator's failed continuation, as the surface's error along `axis`.
+fn edit_error(axis: ParamAxis) -> impl Fn(scx_nurbs::NurbsError) -> SurfaceError {
+    move |cause| SurfaceError::Nurbs(NurbsSurfaceError::Edit { axis, cause })
+}
+
+impl Profile {
+    /// The generator over a range that covers `to` (direction `axis` of the surface), with
+    /// the old ends a NURBS generator was continued past; `None` where `to` lies in the
+    /// direction's domain already. A line's range is widened; a conic's goes to the whole
+    /// quarter arcs that cover it, at most a turn (the same conic, exactly); a NURBS
+    /// generator is continued by its end pieces ([`NurbsCurve::extended`]).
+    fn extended(
+        &self,
+        axis: ParamAxis,
+        to: Extent1d,
+    ) -> Result<Option<(Self, Vec<f64>)>, SurfaceError> {
+        let domain = self.domain();
+        if within(domain, to) {
+            return Ok(None);
+        }
+        let outside = SurfaceError::OutsideDomain {
+            axis,
+            min: to.min(),
+            max: to.max(),
+        };
+        let wide = self.range.union(to);
+        match &self.shape {
+            // A whole turn holds every `to` up to a period long; past that, no conic does.
+            _ if domain.period().is_some() => Err(outside),
+            Shape::Closed(Closed::Line { .. }) => Ok(Some((
+                Self {
+                    shape: self.shape.clone(),
+                    range: wide,
+                },
+                Vec::new(),
+            ))),
+            Shape::Closed(Closed::Conic { .. }) => {
+                let (k0, k1) = ((4.0 * wide.min()).floor(), (4.0 * wide.max()).ceil());
+                if k1 - k0 > 4.0 {
+                    return Err(outside);
+                }
+                let range = Extent1d::new(k0 / 4.0, k1 / 4.0).ok_or(outside)?;
+                let shape = self.shape.clone();
+                Ok(Some((Self { shape, range }, Vec::new())))
+            }
+            Shape::Nurbs(n) => {
+                let c = n.extended(to).map_err(edit_error(axis))?;
+                let (lo, hi) = (self.range.min(), self.range.max());
+                let joints = [(to.min() < lo).then_some(lo), (to.max() > hi).then_some(hi)];
+                let range = c.domain();
+                Ok(Some((
+                    Self {
+                        shape: Shape::Nurbs(Arc::new(c)),
+                        range,
+                    },
+                    joints.into_iter().flatten().collect(),
+                )))
+            }
+        }
+    }
+}
+
+/// The joints an extension left: each continued NURBS generator end, as (direction, old end).
+type Joints = Vec<(ParamAxis, f64)>;
+
+impl Procedural {
+    /// The same surface over a domain that covers `to`, with the joints a continued NURBS
+    /// generator left (direction, old end): a revolution's generator, an extrusion's
+    /// generator and `v`, a sweep's generator, each by its definition ([`Profile`]'s
+    /// rules); `None` where `to` lies in the domain.
+    ///
+    /// # Errors
+    ///
+    /// `Refused`: [`SurfaceError::OutsideDomain`] for more than a period of a periodic
+    /// direction (a revolution's turn, a conic's whole turn) or more than a turn of a conic
+    /// generator; `Unsupported`: [`SurfaceError::NotExtendable`] past a sweep's turn or a
+    /// surface carried through a volume map; [`SurfaceError::Nurbs`] for a NURBS generator
+    /// whose continuation is refused; [`SurfaceError::Procedural`] where the extended
+    /// definition's net cannot be built (overflow, [`ProceduralError::TooFine`]).
+    pub(crate) fn extended(&self, to: Extent2d) -> Result<Option<(Self, Joints)>, SurfaceError> {
+        let (tu, tv) = (to.x_interval(), to.y_interval());
+        let d = self.domain();
+        let outside = |axis: ParamAxis, e: Extent1d| SurfaceError::OutsideDomain {
+            axis,
+            min: e.min(),
+            max: e.max(),
+        };
+        let mut joints = Vec::new();
+        let mut note = |axis: ParamAxis, at: Vec<f64>| {
+            joints.extend(at.into_iter().map(|t| (axis, t)));
+        };
+        let def = match &self.def {
+            Definition::Revolution(r) => {
+                if !within(d.u, tu) {
+                    return Err(outside(ParamAxis::U, tu));
+                }
+                r.profile.extended(ParamAxis::V, tv)?.map(|(profile, at)| {
+                    note(ParamAxis::V, at);
+                    Definition::Revolution(Revolution {
+                        profile,
+                        ..r.clone()
+                    })
+                })
+            }
+            Definition::Extrusion(e) => {
+                let profile = e.profile.extended(ParamAxis::U, tu)?;
+                let v = (!within(ParamDomain::Bounded(e.v), tv)).then(|| e.v.union(tv));
+                if profile.is_none() && v.is_none() {
+                    None
+                } else {
+                    let profile = profile.map_or_else(
+                        || e.profile.clone(),
+                        |(p, at)| {
+                            note(ParamAxis::U, at);
+                            p
+                        },
+                    );
+                    Some(Definition::Extrusion(Extrusion {
+                        profile,
+                        along: e.along,
+                        v: v.unwrap_or(e.v),
+                    }))
+                }
+            }
+            Definition::Sweep(sw) => {
+                if !within(d.u, tu) {
+                    return Err(SurfaceError::NotExtendable {
+                        axis: ParamAxis::U,
+                        kind: "sweep",
+                    });
+                }
+                match sw.profile.extended(ParamAxis::V, tv)? {
+                    None => None,
+                    Some((profile, at)) => {
+                        let spans = sw.screw().spans();
+                        let points = profile.controls(FRAC_1_SQRT_2, None).pts.len();
+                        if (2 * spans + 1).saturating_mul(points) > MAX_NET_POINTS {
+                            return Err(SurfaceError::Procedural(ProceduralError::TooFine {
+                                spans,
+                            }));
+                        }
+                        note(ParamAxis::V, at);
+                        Some(Definition::Sweep(Sweep {
+                            profile,
+                            motion: sw.motion.clone(),
+                        }))
+                    }
+                }
+            }
+            Definition::InVolume(_) => {
+                for (axis, dom, e) in [(ParamAxis::U, d.u, tu), (ParamAxis::V, d.v, tv)] {
+                    if !within(dom, e) {
+                        return Err(SurfaceError::NotExtendable {
+                            axis,
+                            kind: "surface carried through a volume map",
+                        });
+                    }
+                }
+                None
+            }
+        };
+        match def {
+            None => Ok(None),
+            Some(def) => Ok(Some((
+                Self::new(def).map_err(SurfaceError::Procedural)?,
+                joints,
+            ))),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2488,5 +2662,98 @@ mod tests {
         let e = SurfaceError::Procedural(ProceduralError::Inexact { bound: 1e-7 });
         assert_eq!(e.kind(), ErrorKind::Unsupported);
         assert!(!ProceduralError::ZeroPitch.to_string().is_empty());
+    }
+
+    fn boxed(u0: f64, v0: f64, u1: f64, v1: f64) -> Extent2d {
+        Extent2d::from_bounds(u0, v0, u1, v1).unwrap()
+    }
+
+    fn extended(p: &Procedural, to: Extent2d) -> (Procedural, Joints) {
+        p.extended(to).unwrap().unwrap()
+    }
+
+    /// A line generator is widened: the extended cone is the cone `r = 2 - z / 3` past its
+    /// old `v`, the same surface on it.
+    #[test]
+    fn an_extended_line_revolution_is_its_cone() {
+        let c = cone();
+        let (e, joints) = extended(&c, boxed(0.0, -0.5, 1.0, 1.5));
+        assert!(joints.is_empty());
+        assert_eq!(e.domain().v, ParamDomain::Bounded(ext(-0.5, 1.5)));
+        for i in 0..=20 {
+            for j in 0..=20 {
+                let uv = Point2::new(f64::from(i) / 20.0, -0.5 + 2.0 * f64::from(j) / 20.0);
+                let p = e.point(uv);
+                let r = fmath::hypot(p.x, p.y);
+                assert!((r - (2.0 - p.z / 3.0)).abs() <= 1e-14 * 8.0, "{uv:?}");
+                if (0.0..=1.0).contains(&uv.y) {
+                    assert_eq!(p, c.point(uv), "the same surface on the old domain");
+                }
+            }
+        }
+    }
+
+    /// A NURBS generator is continued by its end pieces (a joint at each old end) and an
+    /// extrusion's `v` widened: the same surface, bit for bit on the old domain.
+    #[test]
+    fn an_extended_nurbs_extrusion_is_the_same_surface() {
+        let along = Vec3::new(1.0, -2.0, 0.5);
+        let x = Extrusion::new(&bezier(), ext(0.0, 1.0), along, ext(-1.0, 2.0)).unwrap();
+        let s = Procedural::new(x).unwrap();
+        let (e, joints) = extended(&s, boxed(-0.5, -2.0, 1.5, 3.0));
+        assert_eq!(joints, vec![(ParamAxis::U, 0.0), (ParamAxis::U, 1.0)]);
+        let d = e.domain();
+        assert_eq!(d.u, ParamDomain::Bounded(ext(-0.5, 1.5)));
+        assert_eq!(d.v, ParamDomain::Bounded(ext(-2.0, 3.0)));
+        for i in 0..=20 {
+            for j in 0..=10 {
+                let uv = Point2::new(-0.5 + 2.0 * f64::from(i) / 20.0, -2.0 + f64::from(j) / 2.0);
+                let (p, q) = (e.point(uv), s.point(uv));
+                if (0.0..=1.0).contains(&uv.x) {
+                    assert_eq!(p, q, "bit for bit on the old domain at {uv:?}");
+                } else {
+                    assert!((p - q).length() <= 1e-12, "the end piece at {uv:?}");
+                }
+            }
+        }
+        // Only `v`: no joint.
+        let (_, joints) = extended(&s, boxed(0.0, -3.0, 1.0, 2.0));
+        assert!(joints.is_empty());
+    }
+
+    /// A conic generator goes out to whole quarter arcs (here a whole turn, so periodic), the
+    /// same conic; more than a turn, or more than a revolution's period, is refused.
+    #[test]
+    fn an_extended_conic_revolution_keeps_its_conic() {
+        let f = Frame::new(
+            Point3::new(4.0, 1.0, 2.0),
+            Vec3::new(0.2, 1.0, 0.1),
+            Vec3::X,
+        )
+        .unwrap();
+        let circle = Curve::Circle(Circle::new(f, Length::from_mm(1.0), Sense::Reversed).unwrap());
+        let s = rev(&circle, ext(-FRAC_PI_2, core::f64::consts::PI));
+        assert_eq!(s.domain().v, ParamDomain::Bounded(ext(-0.25, 0.5)));
+        let (e, joints) = extended(&s, boxed(0.0, -0.25, 1.0, 0.7));
+        assert!(joints.is_empty());
+        assert_eq!(e.domain().v.period(), Some(1.0));
+        let form = s.closed_form().unwrap();
+        for i in 0..=16 {
+            for j in 0..=24 {
+                let uv = Point2::new(f64::from(i) / 16.0, -0.25 + 0.95 * f64::from(j) / 24.0);
+                let want = form.eval(uv.x, uv.y, uv);
+                assert!((e.point(uv) - want).length() <= 1e-13 * 8.0, "{uv:?}");
+            }
+        }
+        let refused = |to: Extent2d, axis: ParamAxis| {
+            let err = s.extended(to).unwrap_err();
+            assert!(
+                matches!(err, SurfaceError::OutsideDomain { axis: a, .. } if a == axis),
+                "{err:?}"
+            );
+        };
+        refused(boxed(0.0, -0.6, 1.0, 0.7), ParamAxis::V);
+        refused(boxed(-0.1, 0.0, 1.0, 0.5), ParamAxis::U);
+        assert!(s.extended(boxed(0.2, -0.25, 1.2, 0.5)).unwrap().is_none());
     }
 }

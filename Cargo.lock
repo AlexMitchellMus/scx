@@ -761,6 +761,7 @@ dependencies = [
 name = "scx-hlr"
 version = "0.1.0"
 dependencies = [
+ "scx-algo",
  "scx-bodyq",
  "scx-brep",
  "scx-curve",
@@ -775,6 +776,18 @@ dependencies = [
 [[package]]
 name = "scx-local"
 version = "0.1.0"
+dependencies = [
+ "scx-brep",
+ "scx-check",
+ "scx-curve",
+ "scx-make",
+ "scx-mass",
+ "scx-num",
+ "scx-nurbs",
+ "scx-nurbs-surface",
+ "scx-planar",
+ "scx-surface",
+]
 
 [[package]]
 name = "scx-make"
@@ -854,6 +867,7 @@ name = "scx-planar"
 version = "0.1.0"
 dependencies = [
  "scx-algo",
+ "scx-curve",
  "scx-num",
  "scx-testkit",
 ]

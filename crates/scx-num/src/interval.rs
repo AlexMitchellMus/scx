@@ -389,6 +389,22 @@ impl Sub for Ivl {
 impl Mul for Ivl {
     type Output = Self;
     fn mul(self, b: Self) -> Self {
+        // A point factor (an exact net coordinate, a weight): the four products are two,
+        // each twice. The min and max, the NaN test and the signed zeros come out as the four
+        // give them, bit for bit (`point_times` the order argument).
+        if b.lo == b.hi {
+            return point_times(self, b.lo);
+        }
+        if self.lo == self.hi {
+            return point_times(b, self.lo);
+        }
+        self.general_product(b)
+    }
+}
+
+impl Ivl {
+    /// The product by the four end products, whatever the factors.
+    fn general_product(self, b: Self) -> Self {
         let p0 = product(self.lo, b.lo);
         let rest = [
             product(self.lo, b.hi),
@@ -408,6 +424,20 @@ impl Mul for Ivl {
     }
 }
 
+/// `x * [c, c]`, the bits of the general product: its four products are `x.lo c, x.lo c,
+/// x.hi c, x.hi c` (or `c x.lo, c x.lo, ...`, the same values: IEEE multiplication
+/// commutes), so the running minimum and maximum over them is the one over `x.lo c, x.hi c`
+/// (`cmin` and `cmax` keep the first of equal values, and a repeated value changes neither),
+/// and any NaN among them is a NaN among these. `c` is not NaN here (`c == c`).
+#[inline]
+fn point_times(x: Ivl, c: f64) -> Ivl {
+    let (p0, p1) = (product(x.lo, c), product(x.hi, c));
+    if p1.is_nan() {
+        return Ivl::whole();
+    }
+    Ivl::checked(cmin(p0, p1), cmax(p0, p1))
+}
+
 impl Div for Ivl {
     type Output = Self;
     fn div(self, b: Self) -> Self {
@@ -422,6 +452,58 @@ impl Div for Ivl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A product with a point factor is the four-product one bit for bit, on random and
+    /// special ends (signed zeros, infinities, NaN, subnormals), the point on either side.
+    #[test]
+    fn a_point_factor_gives_the_general_product_bit_for_bit() {
+        let specials = [
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+            f64::MIN_POSITIVE,
+            -f64::MIN_POSITIVE / 4.0,
+            1e-300,
+            -1e-300,
+            1e300,
+            -1e300,
+            5e-324,
+        ];
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut pool: Vec<f64> = specials.to_vec();
+        for _ in 0..60 {
+            let m = (next() >> 11) as f64 / (1_u64 << 53) as f64 - 0.5;
+            let e = (next() % 80) as i32 - 40;
+            pool.push(m * crate::fmath::powi(2.0, e * 8));
+        }
+        let same = |a: Ivl, b: Ivl| {
+            let (x, y) = (a * b, a.general_product(b));
+            assert!(
+                x.lo.to_bits() == y.lo.to_bits() && x.hi.to_bits() == y.hi.to_bits(),
+                "{a:?} * {b:?}: {x:?} against {y:?}"
+            );
+        };
+        for &c in &pool {
+            for &l in &pool {
+                for &h in &pool {
+                    let x = Ivl { lo: l, hi: h };
+                    let pt = Ivl { lo: c, hi: c };
+                    same(x, pt);
+                    same(pt, x);
+                }
+            }
+        }
+    }
 
     /// The integer product is the floating one bit for bit, over every pair of binades
     /// whose product can be subnormal (random significands and signs, a fixed seed), on
