@@ -14,7 +14,7 @@
 // refusing the loft. A rail crossing a station's plane more than once is refused, as in the
 // pin. Errors are typed.
 
-//! [`loft_rails`]: a loft held to one or more rails (research 75 §4.1; task MK10b).
+//! [`loft_rails`]: a loft held to one or more rails (research 75 §4.1; task `MK10b`).
 //!
 //! The sections are matched and skinned as [`loft`](super::loft)'s: that skin is the *plain
 //! loft*. Each rail meets each section where it crosses the section's plane, at a point of
@@ -109,7 +109,7 @@ pub fn loft_rails(
     if !(1..=MAX_RAILS).contains(&rails.len()) {
         return Err(LoftError::Refused(LoftRefusal::Rails { count: rails.len() }).into());
     }
-    check_tolerance(tolerance, doc)?;
+    check_tolerance(tolerance, *doc)?;
     let mut plan = Plan::new(sections, how, *doc, budget, stop)?;
     if rails.len() >= 3 {
         plan.curves = refine(&plan.curves, WARP_SPANS.max(rails.len()))?;
@@ -213,9 +213,9 @@ impl<'a> Railed<'a> {
         }
         let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
         for q in plan.curves.points() {
-            for i in 0..3 {
-                lo[i] = lo[i].min(q[i]);
-                hi[i] = hi[i].max(q[i]);
+            for ((l, h), &x) in lo.iter_mut().zip(hi.iter_mut()).zip(q.iter()) {
+                *l = l.min(x);
+                *h = h.max(x);
             }
         }
         let size = Point3::from_array(lo).distance(Point3::from_array(hi));
@@ -448,7 +448,7 @@ fn centroid(c: &NurbsCurve<3>, span: usize) -> Result<Point3, LoftError> {
         for (x, wt) in GAUSS_8 {
             let [p, dp] = c.derivs::<2>(mid + half * x, Approach::Above)?;
             let ds = wt * half * Vec3::from_array(dp).length();
-            sum = sum + Vec3::from_array(p) * ds;
+            sum += Vec3::from_array(p) * ds;
             length += ds;
         }
     }
@@ -507,7 +507,7 @@ fn station_map(
     if two {
         let lean = lead / ap.length();
         for (col, e) in m.iter_mut().zip([Vec3::X, Vec3::Y, Vec3::Z]) {
-            *col = *col + dir * (lean * e.dot(u0));
+            *col += dir * (lean * e.dot(u0));
         }
     }
     let shift = if two { Vec3::ZERO } else { dir * lead };
@@ -520,6 +520,7 @@ fn station_map(
 
 #[cfg(test)]
 mod tests {
+    use scx_num::fmath;
     use scx_num::vector2d::Point2;
     use scx_num::vector3d::{Point3, Vec3};
 
@@ -538,8 +539,8 @@ mod tests {
             r,
             from,
             sweep,
-            a: Point2::new(r * from.cos(), r * from.sin()),
-            b: Point2::new(r * (from + sweep).cos(), r * (from + sweep).sin()),
+            a: Point2::new(r * fmath::cos(from), r * fmath::sin(from)),
+            b: Point2::new(r * fmath::cos(from + sweep), r * fmath::sin(from + sweep)),
         };
         let q = core::f64::consts::FRAC_PI_2;
         let placed = Placed {
@@ -555,7 +556,7 @@ mod tests {
             .unwrap();
         for i in 0..=40 {
             let angle = core::f64::consts::TAU * f64::from(i) / 40.0;
-            let p = Point3::new(r * angle.cos(), r * angle.sin(), 2.0);
+            let p = Point3::new(r * fmath::cos(angle), r * fmath::sin(angle), 2.0);
             let (u, on, d) = on_section(&placed, p);
             assert!(d < 1e-12 && on.distance(p) < 1e-12, "{i}: {d}");
             let at = point_at(&curve, u).unwrap();
