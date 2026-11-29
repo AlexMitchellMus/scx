@@ -918,3 +918,77 @@ fn the_field_path_answers_the_sm0_nodes_or_refuses_at_the_node() {
         holds(&case, &t);
     }
 }
+
+/// A plane touching a torus's outside where its box's seam rim runs (`u = 0`, `v = 0`)
+/// or at `u = 1/4` on the rim `v = 0`: the touch is certified as one isolated point at
+/// the truth, in both operand orders and at two resolutions, with no branch. Before
+/// `SM9c` the corner square stalled along the rim (73 §32): the critical test ran after the
+/// rim check, and a rim edge strictly signed but within the coincidence was taken for a
+/// curve along it.
+#[test]
+fn a_touch_on_a_seam_rim_is_certified() {
+    let z = |o: [f64; 3]| frame(o, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    for (big, small) in [(3.0, 1.0), (5.0, 1.5)] {
+        let d = big + small;
+        let torus =
+            Surface::Torus(Torus::new(z([0.0; 3]), mm(big), mm(small), Sense::Forward).unwrap());
+        let planes = [
+            (
+                Surface::Plane(Plane::new(frame(
+                    [0.0, d, 0.0],
+                    [0.0, 1.0, 0.0],
+                    [1.0, 0.0, 0.0],
+                ))),
+                Point3::new(0.0, d, 0.0),
+            ),
+            (
+                Surface::Plane(Plane::new(frame(
+                    [d, 0.0, 0.0],
+                    [1.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0],
+                ))),
+                Point3::new(d, 0.0, 0.0),
+            ),
+        ];
+        let pe = rect(-3.0, -3.0, 3.0, 3.0);
+        let te = rect(0.0, 0.0, 1.0, 1.0);
+        for (plane, at) in planes {
+            for r in [1e-9, 1e-5] {
+                let res = Resolution::new(mm(r)).unwrap();
+                let a = Accuracy::new(mm(ACC)).unwrap();
+                let zone = scx_num::units::coincident(res, a, a);
+                for swapped in [false, true] {
+                    let ((s0, e0), (s1, e1)) = if swapped {
+                        ((&plane, &pe), (&torus, &te))
+                    } else {
+                        ((&torus, &te), (&plane, &pe))
+                    };
+                    let t = intersect(
+                        s0,
+                        e0,
+                        s1,
+                        e1,
+                        [a, a],
+                        res,
+                        zone,
+                        &mut Budget::unlimited(),
+                        &Stop::new(),
+                    )
+                    .unwrap_or_else(|e| panic!("{big} {at:?} res {r} swapped {swapped}: {e:?}"));
+                    let case = format!("{big} {at:?} res {r} swapped {swapped}");
+                    assert!(
+                        t.branches.is_empty(),
+                        "{case}: {} branches",
+                        t.branches.len()
+                    );
+                    assert_eq!(t.touches.len(), 1, "{case}: {:?}", t.touches);
+                    assert!(
+                        dist(t.touches[0].point, at) <= ACC,
+                        "{case}: {:?}",
+                        t.touches
+                    );
+                }
+            }
+        }
+    }
+}

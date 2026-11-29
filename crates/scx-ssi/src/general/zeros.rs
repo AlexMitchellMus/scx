@@ -811,9 +811,9 @@ impl<R: Rules> Cell<'_, R> {
             Screen::Keep(bbox) => (bbox, false),
             Screen::Band(bbox) => (bbox, true),
         };
-        if self.runs_along_the_rim(q) {
-            return Err(self.stall(StallWhy::AlongRim, q, bbox));
-        }
+        // Any answer of the critical test puts the square's zeros in a disc about one
+        // point, so no curve runs along its rim: a touch on the rim is found (or refined
+        // toward) as one inside, before the rim is refused.
         if let Some(b) = &bbox {
             match self.rules.critical(self, q, b) {
                 Some(Critical::Clear | Critical::Signed) => return Ok((Class::Drop, bbox)),
@@ -822,6 +822,9 @@ impl<R: Rules> Cell<'_, R> {
                 Some(Critical::Loop) => return Ok((Class::Loop, bbox)),
                 None => {}
             }
+        }
+        if self.runs_along_the_rim(q) {
+            return Err(self.stall(StallWhy::AlongRim, q, bbox));
         }
         if strict_sign(&q.g.deriv_v()).is_some() {
             return Ok((Class::Graph(true), bbox));

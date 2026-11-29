@@ -340,7 +340,9 @@ impl Rules for FieldRules<'_> {
     }
 
     fn rim_within(&self, g: &Bounded, wk: Option<&Bounded>) -> bool {
-        wk.is_some_and(|wk| within(g, wk, self.b.coincident))
+        // An edge signed past the exact threshold holds no zero, so no curve runs along
+        // it however close the surfaces come there (beside a touch on the rim).
+        wk.is_some_and(|wk| within(g, wk, self.b.coincident) && !signed_past(g, wk, self.b.exact))
     }
 
     fn at_floor(&self, _: f64, bbox: Option<&Extent3d>) -> bool {
