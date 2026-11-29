@@ -1910,3 +1910,66 @@ Tests (12, all in `tests/straight.rs`; the pin's 11 are by cause):
 Removed on purpose: the pin's `spline_pair`, `serration_pair` and its play-by-trying (turn the hub in a `Body` mesh until the gap closes) tests: they proved the same play against the meshed gap, and the mesh and `Pair` are TE5's. Their truth (play equals where the gap closes) is kept above against an oracle built here (exact segment distance).
 
 Open. (1) TE5 should replace `ON_PIECE` and `GRAZE` with a certified contact test. (2) Whether `PointedBelowTip` should split for a round or chamfer that takes the tip.
+
+## 29. TE5 as built (11-29)
+
+`scx_teeth` now has `mesh` (`Body`, `gap`), `pair` (`Pair`, `Part`, `Motion`) and `master` (master splines), all on the exact pieces of TE3 and TE4; `straight` gains `spline_pair`, `serration_pair` and a turning play that no longer uses TE4's tolerances. Derived from the pin's `mesh.rs`, `pair.rs` and `master_spline.rs` at 03e16c9e (headers record the changes).
+
+Public API.
+- `mesh`: `Material`, `Body` (`of_outline`, `from_segments`, `turned`, `placed`, `reach`, `teeth`, `material`), `gap(a, b, aim, budget, stop) -> Result<Gap, TeethError>`, `Gap { Apart { low, high, at }, Overlapping { low, high, at }, Meeting { within } }` with `low`, `high`, `is_apart`.
+- `pair`: `Part { body, axis }`, `Motion`, `Pair { first, second, motion, second_start, cycle }` with `second_at`, `gap_at`, `gap_with_hub_turned`, `through`, `through_a_cycle`, and `Gaps { least, least_at }`.
+- `master`: `Form`, `Circle`, `Span`, `Placement`, `MasterSpline`, `placement`, `replaced_period`, `master_pair`, `master_spline`, `MOST_ANGLE`.
+- `straight`: `spline_pair`, `serration_pair`, `Play { turn, gap }`, `play_of_pair`, and `turning_play` / `serration_play` now `(shaft, fit, aim, budget, stop) -> Play`. `ON_PIECE`, `GRAZE` and `first_touch` are gone.
+- New `Quantity` values (`Aim`, `Turn`, `Steps`, `Angle`, `Tooth`) and `TeethRefusal` causes (`PartsOverlap`, `NoCornerOnCircle`, `NotAShaftAndHub`).
+
+The certified distance. A part is its outline's pieces, each with its tooth's exact turn (`Placed`); the part's own placement is `sin_cos` of an angle plus a shift, so the placed part is the one those doubles define. `gap` returns an interval `[low, high]` with `high - low <= aim` (plus a widening of 128 eps of the parts' size and the arcs' stored-end deviation, both measured) for the distance between the two boundaries.
+- Lines and arcs against lines and arcs: closed forms on the doubles (ends to the other piece, the stationary points of the interiors along the line of centres and the foot of a perpendicular, crossings give 0). A clearance along a flank, between concentric arcs, or between two lines at any angle is then found at once, whatever the aim.
+- Any other piece (involute flank, fillet, hub flank): a branch and bound over ranges of its parameter on `Ivl` enclosures of the piece evaluated by the same `CurveFn` evaluator that gave its points, nearest lower bound first, ending when the nearest unvisited lower bound is within the aim of the best upper bound (a point pair's `Ivl` box). Each split is a unit of the `Budget`.
+- Which side: where `low > 0` the boundaries do not cross, so one lies wholly in the other's region or outside it; a winding number of the other's polyline (cut until the point is more than four chord sags away) says which, and for the material (`Inside`, `Outside`) gives `Apart` or `Overlapping`. A point too near the loop to tell, and any `low = 0` (a crossing, a touch, a gap below the widening), is `Meeting { within }`.
+
+Decisions, with the case for and against.
+1. **Unsigned interval, three cases, not the pin's signed distance.** The pin gave a negative depth for an overlap, from points in material, and the depth was only as good as the reach. For: every case is certified, nothing is guessed from a reach. Against: an overlap's depth is not given (a caller wanting one turns the part back until `Apart`).
+2. **Closed forms for lines and arcs, branch and bound only for the curves.** A first version ran the branch and bound for every piece: parallel lines at a diagonal, and concentric arcs, stay within the aim of their least distance along their whole length, so the ranges to split were as many as their length over the aim, and in pairs (5 million units gone before a 6-tooth spline's play). For: the straight and circular parts, which TE4 made, cost nothing per aim. Against: the closed forms are on doubles and widened, not on enclosures; and two involute curves at a constant offset (a hub's flank on its shaft's) still cost ranges in pairs, about length times clearance over aim squared: the 20-tooth involute pair of the tests, clearance about 0.026 along every flank, costs 0 units at aim `1e-1`, 4 at `3e-2` (the aim is the clearance: the first bound ends it) and 689,280 at `1e-2` (13 s in a debug build); a second-order box (the mean-value form on a jet, oriented along the curve) would make it the square root.
+3. **The turning play is a certified search, not a closed-form first contact.** The distance `low` at a turn bounds how far the hub may turn: no point of it moves more than `low` for `low / reach` radians, `reach` the hub's farthest radius (an `Ivl` bound). So each step is a certified clear turn and the search ends where `low <= aim`: `Play { turn, gap }` says the hub is clear for every turn short of `turn` and within `gap` of touching there. Turning the other way is the same by symmetry. For: no tolerance on where on a piece the contact lies (TE4's `ON_PIECE` = 1e-9 and `GRAZE` = 1e-12 are gone), and it follows the pieces it is given (rounds included). Against: it gives a lower bound of the turn only; the true play is at most `gap` over the contact's speed above it (about `aim / 10` radians here, tested against the closed form). It costs more than the pin's first contact (below).
+4. **The master spline works on a list of placed pieces, not an `Outline`.** A flank or fillet cannot be rebuilt at another angle: its tooth's turn is data of the piece (`Placed::turn`), so keeping a piece and turning it is the same thing. `Outline` stays the one-tooth type of TE3 and TE4; a master body is one tooth all the way round (`teeth() == 1`, cycle a whole turn). A period starts at the first piece whose start is on the circle within 64 eps (the pin took `1e-6 (1 + r)` and the nearest); the replacing arc runs between two stored joints, and a neighbouring arc about the axis on the same circle (16 eps) is joined into it. For: nothing is rebuilt, so nothing drifts. Against: `Body::turned` composes the tooth turn with the placement turn in doubles (two roundings), where the pin turned each piece once.
+5. **`gap_with_hub_turned` is the way to turn a hub on its shaft.** `Pair` with `Motion::Turning { ratio: 1.0 }` turns both parts, as in the pin (the gap does not change), so the play and the master truths turn the hub by `second_start`.
+6. **No caps.** The pin's `MAX_POINTS`, `MOST_WORK`, `MOST_TURNING_WORK`, `MAX_STEPS`, `MAX_LENGTH` and the reach are gone: the aim is the caller's, the work is a `Budget`, and a part placed where there is no number is `Overflow`.
+
+Measured (throwaway timers and counters, release build, never committed). The turning play of TE4's 6-tooth 28/23 spline, fit 0.05 / 0.3 / 0.2 with rounds 0.2 / 0.3:
+
+| Case | TE4 (first contact, closed form) | TE5 aim 1e-6 | TE5 aim 1e-9 |
+|---|---|---|---|
+| sharp | 0.43 ms | 0.92 ms, 6 gaps | 1.17 ms, 9 gaps |
+| chamfered, rounded root | 0.94 ms | 1.25 ms, 7 gaps | 1.64 ms, 10 gaps |
+| rounded tip and root | 0.83 ms | 1.25 ms, 7 gaps | 1.76 ms, 10 gaps |
+
+The play is 1.5 to 2.2 times as slow as TE4's. The work it adds: a certified gap per step (6 to 10), each the closed forms over the pieces whose bounding circles come nearer than the best upper bound (about 120 microseconds a gap, from the ends' distances first so most of the 54 x 54 pairs are skipped by their circles), one winding number of each outline's polyline, and a body's own deviation and size worked out once at construction. A first version with no circle prune and the winding test at the gap's tolerance cost 14 to 300 ms for the same play (the polyline cut to the distance of the contact); the winding now cuts only until the test point is four sags clear. The plausible-grid test, which asks the play of one fit in eight, is 10 s in a debug build. TE4's `first_touch` was never certified; this one is, at the cost above, and gains the pair's gap at every turn as a by-product.
+
+Tests (`tests/pair.rs`, 9; `tests/straight.rs` as before with the play on the new function):
+- Truths of `gap`: two circles apart, a circle in an opening (apart) and in a solid (overlapping), crossing circles (meeting), squares side to side and corner to corner, each the closed form within the aim; no aim and a spent budget refused.
+- The gap of a pair with stated clearance `c` is `c` within the aim: spline and serration pairs with all three clearances `c` (0.02, 0.05, 0.3 and 0.02, 0.05), the interval holds `c` and is no wider than twice the aim; with unequal clearances, the least.
+- Turning: the hub is apart at 0.9 of the play and not at 1.05 of it, either way; the pair looks the same at a pitch.
+- An involute pair (the spline shaft of 79 §26, side clearance 0.06): the gap is certified on the curves and holds `side cos(a) / 2`; a coarser aim's interval holds the tighter one; the work grows as the aim falls.
+- The master tooth fits one way only: both forms, four angles each, the pair is apart with the clearance kept at the fit and not apart at any of the five other pitches; the arcs are a pitch long on the stated circles; an ordinary pair fits at every pitch. `placement` against hand values (100 degrees on 6 teeth: tooth 2, middle 2, turn -20 degrees; wide tooth: 1, 1.5, +10), refusals, a shaft and hub in the wrong places refused.
+- Removed on purpose: the pin's `pairs.rs` and `measure*.rs` tests of the chord measure's reach, work cap and crossing test (they proved properties of point chains and their caps, which are gone), and `master_spline.rs`'s tests that held a master outline's `Role`s and point chains. Their truths (the clearance is kept, the tooth fits one way, the arcs are on the circle) are the ones above, by cause.
+
+Open. (1) A second-order box for two curves at a constant offset (the mean-value form on jets, oriented along the curve) would cut the work on involute pairs at fine aims from length times clearance over aim squared to about its square root; until then an involute pair is measured at an aim near its clearance, a straight one at any aim. (2) Whether `Meeting { within }` should say a crossing from a touch. (3) A master spline of an involute shaft is checked here by its gap only; TE6's section views will show it as a body.
+
+## 30. TE5b as built (11-29)
+
+`mesh::gap`'s branch and bound bounds a range of a piece by more than its axis-aligned box. Each `Chunk` keeps the `Jet2` of the piece over the range (the value and the velocity's enclosure) and the unit tangent and normal at its middle. Its extent along any unit direction `a` is the intersection of the box's and the mean value form `a . P(m) + [lo - m, hi - m] (a . P')`: with `a` the curve's own normal, `a . P'` varies by curvature times the range's width, so the extent is second order in the width where a box is first order. The lower bound of two ranges is the largest gap of their extents along the box's axes and the two chunks' tangents and normals (a gap is taken off by eight roundings, the axes being doubles). Nothing else changed: the upper bounds are the midpoints', the closed forms for lines and arcs are as in 79 §29.
+
+For: two curves at a constant offset (a hub's flank on its shaft's) are separated by their common normal at every range, so once the ranges are `sqrt(aim / curvature)` wide every pair is within the aim of the best bound and none is split further. Against: each range costs a `Jet2` evaluation (a few `Ivl` evaluations) where a box cost one; the SAT bound is only as good as the tangent is near the curve's direction, so a range with a vanishing velocity (a cusp, `Jet2` whole) falls back to the box.
+
+Measured (units are `Budget` charges, the 20-tooth involute pair of the tests, clearance about 0.026; time is the whole `the_gap_of_an_involute_pair...` test, three aims and a tight and loose gap, the optimized test profile):
+
+| Aim | 79 §29 (boxes) | oriented |
+|---|---|---|
+| 1e-1 | 0 | 0 |
+| 3e-2 | 4 | 7 |
+| 1e-2 | 689,280 | 2,264 |
+| test time | 1.99 s | 0.63 s |
+
+The spline turning play (lines and arcs only, no branch and bound) is untouched: 1.2 to 1.8 ms (TE5: 0.9 to 1.8 ms; a run-to-run spread). Every `tests/pair.rs` and `tests/straight.rs` test passes unchanged; `tests/pair.rs` now asserts under 20,000 units at aim `1e-2`.
+
+Open. Pieces are still searched on the aim itself: a pair of curves that are not parallel but graze (the work is then the square root of the aim as for any second-order bound) is not measured.

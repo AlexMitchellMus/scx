@@ -7950,7 +7950,7 @@ depth or order switch was added.
 **Follow-ups.**
 - FT7d: subtract FT7's fit term by term inside the Taylor form, so the fit's own enclosure
   no longer floors the bound at `h^3` where the error falls as `h^4`. This should help every
-  row, not just the dependent sources, and is the bigger win. It is recorded, not done.
+  row, not just the dependent sources, and is the bigger win. Done in FT7d (§13.79b).
 - A predictor of failure that keeps both gains is open; the failed first-box takes remain
   the slow rows' only added work.
 - Q2 (a per-cell bound) did not fall out cheaply and is not done.
@@ -7963,3 +7963,349 @@ depth or order switch was added.
 - `interval_series_hold_the_point_series` (series): the interval series holds the point
   series.
 - No test removed.
+
+### 13.79b FT7d as built (11-29)
+
+FT7d does PK4b's first follow-up (§13.79): the certificate subtracts FT7's fit term by term
+inside the Taylor form, so the fit's own enclosure no longer floors the bound at `h^3` where
+the error falls as `h^4`.
+
+**What changed.**
+- `SurfaceFn::partials_over_tight(u, v, about, at)` is replaced by
+  `SurfaceFn::partials_over_deep(u, v) -> Option<SurfaceJet<[Ivl; D], 4>>` (default `None`):
+  the source's partials over the box to total order 4, nothing more. The Taylor form moved
+  out of the source and into the certificate, which is the only place both `F` and `S` are
+  known. `InVolume`'s source gives its series over the box (order 4, coefficient `(i, j)`
+  times `i! j!`).
+- `g_taylor` in `approximate.rs` assembles `g = F - S` about the box's centre. Below total
+  order 4 each coefficient is `(F^(i,j)(m) - S^(i,j)(m)) / (i! j!)`, both partials enclosed at
+  the point (`partials_over` at the centre and `partials_over_piece::<3>` at the centre), so
+  the difference is a narrow point interval and, where the fit matches `F`'s low-order terms,
+  near zero. The order-4 remainder is `F`'s deep enclosure less `S`'s over the box
+  (`partials_over_piece::<4>`). Each partial `(a, b)` of `g` is the form's derivative,
+  `O(h^(4-a-b))` wide. It is met with `diff(F_over, S_over)` at order 3 and 4 and with the
+  default difference.
+- What a box keeps (`Certified::taken`) is the source's part only (`Deep { at, over }`): `S`
+  changes with every refit, so the fit's jets are recomputed per take.
+- A new gate, `REACH` = 64: a box whose default bound is past 64 times what the search needs
+  does not take (first boxes, which need 0, still always do, so the rank stays independent
+  of the aim). `TIGHTEN` and the inherited failure are unchanged.
+
+**Why the gate (counts, throwaway side channel).** Without it FT7d's takes help far more
+often than PK4b's (bent-NURBS 1e-3: 282 of 294 takes helped, against 0 of 24), so children
+take too, and each deep series on that source costs about 0.21-0.25 ms, about 4 default
+boxes. That row was +9% (187 / 171 ms, best of 3) although it used 31% fewer evaluations.
+Bucketing every take by `was / need`: across all ten rows no take with the default bound
+more than `2^7` times the need brought the box within the need; such a box is halved whatever
+the take gives, and its deep series is not reused by its children (other boxes). Candidates,
+one binary per variant, interleaved with main, best of 3:
+
+| row | aim | no gate | 128 | 64 | 32 |
+|---|---|---|---|---|---|
+| bent-nurbs | 1e-3 | +8% | -3% | -2% | -14% |
+| bent-nurbs | 1e-6 | -34% | -50% | -52% | -36% |
+| identity | 1e-6 | -32% | -44% | -51% | -5% (4x2) |
+| twisted-cyl | 1e-6 | -74% | -74% | -77% | -77% |
+
+At 32 the boxes 32-64 times past the need, many of which a take decides, are halved instead
+(identity 1e-6 back to 4x2 and 7,055 evaluations); 128 and 64 are close, and 64 is lowest or
+within noise everywhere. Against: a box past the reach with a large gain is halved where a
+take might have decided it; the counts show none on these rows, and the halves take. A
+reach depends on need, as the existing test does, and not on the box's depth or order.
+
+**Cases for and against moving the form into the certificate.** For: the term-by-term
+subtraction needs `S`'s point jet and box jet beside `F`'s, which a source never sees; the
+source's hook gets simpler (no `about`, no `at`); any source with a deep enclosure gains,
+not only the in-volume image. Against: each take now costs two NURBS piece jets per refit
+as well (`sfit`, about 0.01 ms per take), and a source can no longer meet its own form with
+private knowledge (none does).
+
+**Headroom and soundness (true error, 240 x 240 grid).** Every row's true error is below its
+bound and its aim; twisted-cyl 1e-6 at 78x8 is 3.3e-7 (bound 9.8e-7), bent-NURBS 1e-6 at
+40x8 4.6e-7, bent-plane 1e-6 at 8x4 3.9e-7, helix 1e-6 at 1x32 3.8e-7. The span sequences
+change where the rank (the first boxes' bound) changes: twisted-cyl 1e-3 31x2 to 18x2 and
+1e-6 139x16 to 78x8, identity 1e-6 4x2 to 3x2. Bent-NURBS 1e-6 goes from 34x4 to 40x8:
+more spans, but fewer evaluations and less time, since the rank now splits it in `v` early
+and each cell is certified with fewer boxes. Identity's true error is about 1e-14; its bound
+stays at the order-4 remainder's width (the deep series of a bend-unbend).
+
+**Measured.** Two binaries (main's take path is replaced, so it cannot be a switch in one),
+run alternately per row, best of 3, light lane; the FT7d binary is the `REACH` sweep's at 64.
+Every row ends Within with a certified bound.
+
+| row | aim | main spans / evals / ms | FT7d spans / evals / ms | time |
+|---|---|---|---|---|
+| bent-plane | 1e-3 | 1x1 / 66 / 0.9 | 1x1 / 34 / 0.4 | -56% |
+| bent-plane | 1e-6 | 8x4 / 2,424 / 22.8 | 8x4 / 1,718 / 18.7 | -18% |
+| twisted-cyl | 1e-3 | 31x2 / 3,531 / 38.7 | 18x2 / 1,555 / 21.2 | -45% |
+| twisted-cyl | 1e-6 | 139x16 / 126,289 / 1,296 | 78x8 / 27,745 / 301 | -77% |
+| helix | 1e-3 | 1x8 / 682 / 5.3 | 1x8 / 310 / 4.2 | -21% |
+| helix | 1e-6 | 1x32 / 2,464 / 19.2 | 1x32 / 1,334 / 12.4 | -35% |
+| identity | 1e-3 | 2x1 / 816 / 14.3 | 2x1 / 696 / 9.4 | -34% |
+| identity | 1e-6 | 4x2 / 6,333 / 110 | 3x2 / 3,564 / 54 | -51% |
+| bent-nurbs | 1e-3 | 8x2 / 6,791 / 149 | 8x2 / 4,427 / 146 | -2% |
+| bent-nurbs | 1e-6 | 34x4 / 83,142 / 3,716 | 40x8 / 52,019 / 1,777 | -52% |
+
+Added work: per take, one `partials_over_piece::<3>` at the centre, one `::<4>` over the box
+and the form (about 0.02 ms together on bent-NURBS 1e-6, 13,196 takes: 245 ms of 2,264 ms in
+boxes before the gate); the deep series replaces PK4b's tight series at the same cost. The
+evaluation counts charge a take 2 units as before.
+
+**Tests.**
+- Removed on purpose: `taylor_forms_hold_the_partials` (in_volume). It proved PK4b's source
+  forms (`partials_over_tight`) held every partial to order 3 over four truths' boxes and
+  were no wider than the box series; the source no longer builds a form.
+- `deep_enclosures_hold_the_partials` (in_volume, replaces it): over the same four truths,
+  the deep enclosures hold the point series' partials to total order 4 on a 6 x 6 grid, and a
+  non-finite box gives `None`.
+- `the_taylor_form_of_the_difference_holds_it_and_cancels_the_source` (approximate): for a
+  torus and the torus plus a known cubic, `g_taylor` holds `g`'s closed-form partials to
+  order 3 at points of the box; its value is under 1% of the width of the difference of
+  the enclosures over the box where `g` is zero, and under 10% where it is the cubic (about
+  the cubic's own variation across the box).
+
+**Follow-ups.**
+- Identity and bent-NURBS are held by the deep series' own width (interval dependency in
+  the bend-unbend); a narrower order-4 remainder (subdividing only the remainder) is open.
+- `s` (order 3 over the box) and `s_over` (order 4) are two piece jets where one would do on
+  a take; folding them needs the default path to compute order 4, which costs the boxes that
+  never take.
+
+### 13.85 BO23 as built (11-29): stage 4 on NURBS faces; stages 5-6 not reached
+
+BO23 was asked for whole (row BO23: stage 4 on `General`, stage 5 pcurves by the fitter,
+stage 6 classify by step 5's ray; acceptance 73 §9's truths as Boolean volumes). Both
+prerequisites exist on main (the fitter FT1-FT7, the NURBS ray RY1-RY3b). What is built is
+stage 4; stage 5 was tried and left out, and the acceptance is not met. This section
+records what was measured so the next task starts from it.
+
+- **Stage 4 reads NURBS faces.** `faceface::pairs` refused any NURBS face as
+  `Unsupported(Nurbs)` before the closed forms; now only a procedural face is refused there
+  (the general intersector has no patch enclosure for one), and a NURBS face goes to the
+  closed forms (all `General` for NURBS) and then to `general::intersect` as SM9's pairs do.
+- **Windows cut back to bounded domains.** `one_period` now also cuts each bounded uv
+  direction of the window to the surface's domain. A face's uv box is a rounded-out
+  enclosure a few ulps past the domain (`[-2.2e-16, 1.0000000000000004]` on the NURBS
+  sphere); past its knots a NURBS surface has no cells, so the patch enclosure refused the
+  whole pair (`Unresolved` of the face box's size, 6.28 on a unit sphere), and an analytic
+  sphere's NURBS image refused a `v` past its poles (the field path's second-partial bound,
+  `Unresolved` of size 0 on the circle). Analytic recipes are unchanged: `slice_work.txt`
+  is byte-identical with `SCX_BLESS_WORK=1` over `t_slice` and `t_ssi`.
+- **Field path: a closed run closed twice.** `general::field::branch` appended a closed
+  run's first vertex even when the run already ended on it; the zero-length span made the
+  knot vector refuse and the branch came back `Unresolved` of size 0. It now appends only
+  when the last vertex differs (the NURBS sphere turned so its seam is off the circle).
+- **Where each case stops** (`crates/scx-boolean/tests/nurbs.rs`, test
+  `nurbs_faces_reach_their_stage`; before BO23 every one was `nurbs` at stage 4):
+
+  | case (NURBS twin of the analytic face, same uv) | stops at |
+  | --- | --- |
+  | unit spheres 1 apart, NURBS/analytic and analytic/NURBS (seam on or off the circle) | stage 5, `no_exact_pcurve` |
+  | NURBS sphere cut by a block face x = 1/2 (cap) | stage 5, `no_exact_pcurve` |
+  | bicylinder r 2 / 1.5 and tpipe, NURBS pipe; bicylinder both NURBS | stage 2, `nurbs`: an analytic edge against the NURBS pipe, the curve-NURBS search `Undecided` (t 0.2, 0.667) |
+  | spheres NURBS/NURBS | stage 4, `ssi_pair` `Uncertified` at (0.5, 0, 0.866): on the circle at a seam |
+  | analytic sphere against a NURBS block | stage 4, `ssi_pair` `Uncertified` on the circle at the block's plane face |
+
+  `nurbs_volumes` (ignored) judges each against its closed form (lens `5 pi/12`, cap
+  `pi/4 * 2.5/3`, bicylinder 26.1131656, tpipe 308.9567) and is the acceptance once stage 5
+  passes.
+- **Stage 5 by the fitter: tried, not kept.** A fallback was wired at the imprint's loop
+  writers: the exact writer first, and on `NeedsFit` the fitting writer (`fitted_loops`,
+  and a one-loop `fitted_loop` beside `exact_loop`), refusing any fit that would raise its
+  edge since the Boolean reports no raises. Measured on the mixed sphere pair: each face's
+  fit took 80-160 s (74 fits in the search for one circle arc; bound 4.8e-6 mm, proved,
+  no raise) and then failed: with the seam on the circle `LoopOpen` gap 1.0 (the NURBS twin
+  is closed but its u is bounded, not periodic, so an arc ending on the seam is placed on
+  the far side), with the seam turned away `Defect(Trace)` after the fits. A case that
+  refused at once as `no_exact_pcurve` would instead have run minutes into a defect, so
+  the fallback is not on the branch.
+- **Not reached:** stage 6's classify against NURBS faces (the ray, RY3) was never reached
+  by any case.
+- **Removed on purpose.** None.
+- **Open, in order:** (1) the fitter's cost on a NURBS sphere's circle arc (74 fits, 80 s
+  and more; FT6's search); (2) seam placement for a closed NURBS face whose domain is
+  bounded (the pcurve writer and the imprint's trace need the face to be treated as
+  closed in u, or the twin given a periodic domain); (3) the `Trace` defect after the fits
+  with the seam away; (4) NURBS/NURBS `Uncertified` and `Unresolved` at seams and knots in
+  `general::intersect`; (5) stage 2's curve-NURBS search (`nurbs_hits`) leaving a box
+  `Undecided` for the branch cylinder's edges against the NURBS pipe (after main's
+  `to_nurbs` turn and slack; before that merge these reached stage 5, and both-NURBS
+  stopped at stage 4 `Unresolved` 8e-6 at both circles' knot u = 1/2); then the fallback goes back in and `nurbs_volumes` is un-ignored.
+
+### 13.86 BO24 as built (11-29)
+
+**What.** The Boolean's imprint used to refuse `Unsupported(Pcurve)` when a cut curve
+on an analytic face had no closed-form pcurve. It now fits that pcurve with FT5/FT6.
+Each fit is accepted only when its certified bound is within the edge's recorded
+accuracy (D10's sum: the edge's reach plus the zone). No tolerance is raised.
+
+**API.**
+- `scx_brep::Draft::fitted_loops_alone(surface, loops, doc, budget, stop)`. This is
+  FT6's `fitted_loops` without the final placement. It returns the exact loops and
+  the `FittedUse`s, so the imprint's own ring builder can place them. One `Fitter`
+  serves every loop, so a cut shared by two cycles is fitted once. `fitted_loops` is
+  now this function followed by `placed`.
+- The loop placer has a new private step, `unturned`. A loop that passes a pole twice,
+  where one pass takes a whole turn, closes with that pass as no turn: the pole
+  segment becomes a point and the later uses shift back by whole periods. Before, this
+  loop was `PcurveWriteError::Winds`.
+- In `scx-boolean`, `imprint::certified` refuses `Unsupported(Pcurve)` if any fit is
+  unproven or would raise a tolerance. `imprint::loops_error` maps a writer error to
+  the Boolean's error: the fitter's `Exhausted` becomes the Boolean's budget, `Stopped`
+  becomes `Cancelled`, kind Unsupported becomes `Unsupported(Pcurve)`, and anything
+  else is `Defect(Loops)`. `face` (the shared case) and `trace` both use the fitting
+  writer.
+- In `build::join_edges`, `apply_join` now returns `bool`. It skips a join whose joined
+  curve the exact writer refuses as Unsupported (a band of half a period or more). It
+  restores the kept edge's shape and ends, and the pieces keep their pcurves.
+
+**Decisions.**
+- *D1. Certified fits only, no silent raise.* `certified` refuses any fit with
+  `!proved` or `raise.is_some()`.
+  - For: the brief forbids raising a tolerance silently, and every fit is held to the
+    edge's own accuracy.
+  - Against: some bodies the fitter could carry at a coarser tolerance stay refused.
+  - Rejected alternative: reporting the raise through a `Report.raised` field. That
+    would make a mode the caller must read, and no caller asks for it yet.
+- *D2. Skip the join rather than fit the wide-band joined curve.*
+  - The case: on the offset-axis cylinders the two arcs of a cut each have an exact
+    pcurve, but their joined curve's angle band is half a period or more. FT5 refuses
+    that band (`WideBand`), and the exact writer refuses it as `NeedsFit`.
+  - For: keeping the two pieces is exact, costs nothing, and is the same body.
+  - Against: the result keeps one extra vertex and edge on that seam.
+  - Rejected alternative: splitting the band inside the fitter. That is a larger change
+    to FT5 and buys only a cosmetic merge.
+- *D3. `unturned`.*
+  - The case: a plane through a sphere's pole cuts a cap whose loop passes the pole
+    twice. The placer's zero gap means a whole turn (`toward`), so one pass winds and
+    the loop failed as `Winds`.
+  - For: `unturned` is only reached where `Winds` was returned before, so a loop that
+    closed before is unchanged. It acts only on a collapsed pole use whose turn is
+    exactly the whole winding.
+  - Against: a loop that really winds (a band around the axis) and also passes a pole
+    could be unwound wrongly. Such a loop passes no pole, so this was judged
+    unreachable, and the face check would catch it.
+- *D4. One fitter across cycles.*
+  - For: a shared cut is fitted once and gets the same pcurve on both sides.
+  - Against: none found; the budget is counted once either way.
+
+**Results** (release build; I − B is callgrind's instructions minus building the
+bodies; work is the Boolean's budget units).
+
+| Case | Before | After | I − B before → after |
+|---|---|---|---|
+| plane through sphere pole, a=0.3, ∩/−/∪ | `Unsupported(Pcurve)` | ok, 7120 work | 2.26M → 639.5M / 638.4M / 638.9M |
+| same, a=0.7, ∩/−/∪ | `Unsupported(Pcurve)` | ok, 24463 work | 2.29M → 3309.1M / 3308.0M / 3308.4M |
+| equal cylinders, axes offset 0.3, ∩, hint 0 | `Unsupported(Pcurve)` | ok, 26131 work | 3029.8M → 4304.0M |
+| same, hint 1 / 2 / 3 | `Unsupported(Pcurve)` | ok, 26160 / 32011 / 26159 | 3545.7M → 6116.0M; 3753.3M → 7076.1M; 3285.9M → 5552.5M |
+| same, − and ∪ (unaffected) | ok 26130 / 26131 | same | within 4k of 4302.8M / 4303.3M |
+| cylinders r 0.7, ∩ / − (unaffected) | ok 16203 / 24481 | same | within 2.3k of 2724.5M / 4193.5M |
+| torus with cylinder, ∩ / ∪ (unaffected) | ok 39469 | same | within 2.5k of 6071.0M / 5800.1M |
+
+- Volumes are checked against truth, not against the pin.
+  - Sphere cap: πk²(3r−k)/3 for −, 4πr³/3 − cap for ∩, 4000 + cap for ∪, within 1e-7.
+  - Offset cylinders, ∩: Simpson quadrature of the lens area along the axis gives
+    4.834111291866555, matched within 1e-5 (got 4.834111212).
+- The pole edge's fitted bound is 4.98e-6 (a=0.3) and 4.96e-6 (a=0.7), proved, with no
+  raise.
+- The cylinder case fits nothing: its pcurves are exact, and only the join was refused.
+- In a release sweep of the 69 explore runs, all 59 cases not listed above had the same
+  outcome and work before and after. They cover crossed cylinders across radii and
+  hints, torus with cylinder (including the 12.6M-work case), and torus with sphere,
+  which stays `Unresolved`.
+- The extra cost on lifted cases is the Boolean finishing where it used to refuse; the
+  fitter's share is small next to SSI.
+
+**Tests.** `crates/scx-boolean/tests/fitted_pcurves.rs`:
+- `a_plane_through_a_sphere_pole_cuts_its_cap`: r=2, a ∈ {0.3, 0.7}, all three ops.
+- `equal_cylinders_with_offset_axes_meet_quadrature`: four hints, ∩.
+
+No tests were removed.
+
+**Open.**
+- No torus case was lifted. Its cut curves either have exact `OnChart` pcurves or stop
+  earlier in SSI as `Unresolved`.
+- `splice` still uses the exact writer. Its `NeedsFit` stays a safe
+  `Unsupported(Pcurve)`, and no case here reaches it.
+- The two ignored `sliver` tests (BO22's) still fail.
+  - `pie_slices_whose_arcs_run_along_each_other_without_crossing_meet_in_the_wedge`
+    fails as before: Intersect is `Defect(Piece)`.
+  - `pie_slices_with_off_centre_arcs_and_overlapping_walls_meet_in_the_wedge` moved
+    forward. Its Intersect was `Unsupported(Pcurve)` and now passes its volume check.
+    It now stops at Subtract with `Unsupported(Mass(SignUndecided))`, which is the mass
+    stage, not the pcurves (open).
+
+### 13.85b BO23b as built (11-29): stage 2's seam sliver on NURBS cylinders
+
+The cheapest of 13.85's blockers: the cylinder cases (`bicylinder` and `tpipe` with the pipe
+written as NURBS) stopped at stage 2 as `nurbs`, the curve-NURBS search (`nurbs_hits`)
+answering `Undecided` for the branch cylinder's seam line against the NURBS pipe.
+
+- **Why the search could not decide.** The pipe's twin is `to_nurbs` over the face's uv box,
+  whose `u` end is the turn `4 pi` (radius 2, arc-length `u`) rounded out by 2e-14. Since
+  `to_nurbs` accepts a turn plus that rounding, `Arcs::bezier` opened a fifth span from the
+  break at `4 pi` to the box's end: a patch 2e-14 wide (11 ulps) at the seam. The seam line
+  crosses the pipe at `(2, 0, 1.5)`, exactly on the seam, so the root lies on that sliver's
+  edge. The patch next to it proves the crossing; on the sliver, Krawczyk's box grown by an
+  eighth is 2.5e-15 wide in `u`, about one ulp, so it cannot contract, the box reaches the
+  floor and the whole call ends `Undecided`. Nothing was wrong with the line or with the
+  mapping (`of_edge_face` reads `Undecided` as `nurbs` correctly; it is an unclean answer,
+  not an empty one).
+- **Fix: no sliver span from rounding.** `Arcs::bezier` now lets the arc before a break run
+  on to an end that is past the break by no more than the slack `to_nurbs` allows past a turn
+  (`4 eps (max(|lo|, |hi|) + length)`), at either end. The arc's `tau` is affine in `t`, so
+  the arc's own formula past its break is as exact as it is before it; the weights `1 + x y`
+  stay positive. A box within the slack of the turn now gives the four spans the exact turn
+  gives. The ray is unchanged.
+- **Decided: fix the image, not the ray.** For: the sliver is a defect of the image (a patch
+  of no geometric size, which every consumer of the twin pays for: the ray, the patch
+  enclosure, the hulls); the arcs are the one place that makes it; the change is local and
+  exact. Against: a NURBS surface from a file can still carry a sliver knot span, and the ray
+  would still be `Undecided` on a root at its edge. That case is left open (below): the ray
+  could skip a box whose roots another patch has already proved, but that needs the proved
+  boxes shared across patches, a larger change.
+- **Work added.** None measurable: two comparisons per `bezier` call. A twin over a rounded
+  box now has the exact turn's four spans, not five, so the ray's work on it is the exact
+  box's. Throwaway count (`Budget::used`, radius-2 cylinder twin, `u` 2e-14 past the
+  turn): the seam line 419 units then `Undecided` before, 363 and two crossings after (the
+  exact box: 363 both times); a line off the seam 39 units in all four runs; 14 `u` knots
+  before, 12 after. `slice_work.txt` is byte-identical with
+  `SCX_BLESS_WORK=1` over `t_slice` and `t_ssi`.
+- **Where each case stops**, before BO23b, after it on c6555ed7, and after the merge of
+  main (which brought BO24's fit of a pcurve with no closed form, §13.86):
+
+  | case | before | BO23b | merged with BO24 |
+  | --- | --- | --- | --- |
+  | spheres NURBS/analytic; cap | stage 5 `no_exact_pcurve` | same | stage 5 `imprint_loops` |
+  | spheres analytic/NURBS; turned | stage 5 `no_exact_pcurve` | same | stage 5 `imprint_trace` |
+  | spheres NURBS/NURBS; analytic sphere against NURBS block | stage 4 `ssi_pair` | same | same |
+  | bicylinder NURBS pipe; tpipe NURBS pipe | stage 2 `nurbs` (`Undecided` at the seam) | stage 5 `no_exact_pcurve` | stage 5 `imprint_loops` |
+  | bicylinder both NURBS | stage 2 `nurbs` | stage 4 `ssi_pair` `Unresolved` 8e-6 at `(2, 0, 1.5)`: both seams | same |
+
+  With BO24 the pcurves on the NURBS faces are fitted, and the loops then fail as defects,
+  as §13.85's own fitter attempt did (`LoopOpen` with the seam on the circle, `Trace` with
+  it turned away). The test run (both tests' binary) takes 26 s after the merge, against
+  0.5 s before it: the fits.
+- **Tests.** `scx-curve` `arcs::a_turn_rounded_past_its_breaks_opens_no_sliver_span` (four
+  spans, no sliver, end points on the circle, for the exact turn, `hi` 2e-14 past it, and
+  both ends past). `scx-surface` `nurbs_hits::a_line_through_the_seam_of_a_box_rounded_past_the_turn_crosses_it`
+  (two crossings at the radius; `Undecided` before the fix). Removed on purpose: none.
+- **Stage 5 on the sphere twins: not built, the route found.** The sections a NURBS face
+  meets come from `general::intersect` as `Curve::Nurbs` branches, each with a certified
+  pcurve on both surfaces (`Branch::pcurves`, bounded by `Certificate::on_surface`).
+  `faceface`'s `traced` keeps only the 3D curve, and stage 5 recomputes each pcurve: the
+  exact writer's `pcurve_of` has no closed form for any curve on a NURBS surface
+  (`closed_form` and `on_chart` both answer none there), so it was `NeedsFit`, and since
+  BO24 the fitter fits it. Two exact routes: (A) keep the branch's pcurve on each face and
+  let the draft take a given pcurve for an (edge, surface) use, judged by the certificate as
+  the edge's accuracy is; (B) give a NURBS twin the chart of the analytic kind it is the
+  image of, in the same uv (proved by rebuilding the image and comparing nets), so
+  `on_chart` answers. (A) is general (every NURBS face, not only twins), reuses proved data
+  and drops the fits' cost; (B) only serves twins and adds a recognition per chart call.
+  Recommended: (A), as its own task (`scx-brep` pcurve writer API, `faceface` and the
+  imprint carry the pcurves). Either way the loop defects come next: a closed NURBS face
+  whose `u` is bounded needs its seam treated as the analytic face's is (the writer's
+  periods come from `domain().u.period()`, none for a NURBS twin), or the twin a periodic
+  domain.
+- **Open.** The NURBS/NURBS cases' seam `ssi_pair`; a file's sliver knot span in the ray;
+  stage 5 (A); stage 6 still not reached.

@@ -4196,7 +4196,79 @@ within the margin.
   the strip, with the strip as the vertex bound.
 - **SM6f**: the survey design of 34.5.
 
-## 35. SM6f: two patches whose rims are shared, on the survey path (11-29)
+## 35. IV2 as built (11-29)
+
+Row IV2, the follow-up to §33: make `Ivl::mul` and `point_times` cheaper across crates
+(36% and 19% of `spheres` after IV1), and settle whether `ders_basis` needs its work array
+cleared. Every change is bit for bit: the 30 hashed march and invert results are identical
+across all four builds below (the same hash as main's).
+
+### 35.1 What changed (one commit each, measured in order)
+
+1. **ders**: `NurbsSurface::homogeneous` no longer clears `work` between the u and the v
+   `ders_basis` calls. `ders_basis` writes every slot before it reads it in the same call:
+   step `j` writes `ndu` row and column `j` and `left[j]`, `right[j]`; for each `r`, `a[0][0]`
+   is written first; row `s1` is read only at the entries step `kk - 1` wrote; row `s2` is
+   read only after it is written. This was checked by simulating the index flow for every
+   degree from 0 to 63, which found no read before a write. The test
+   `work_contents_never_reach_the_bases` runs degrees 0 to 12 at the span ends and middles
+   with `work` holding zeros, NaN and `[-3.5, 7.25]`, and gets the same bits each time. The
+   first zeroing, inside `scratch()`, stays: safe Rust needs the array initialised, and the
+   rest of the scratch needs zeros anyway.
+2. **cold**: `product_subnormal`, `widening_tiny` and `Ivl::four_products` are marked
+   `#[cold] #[inline(never)]`. They are the rare paths: a subnormal product, a tiny widening,
+   and a factor that is infinite, NaN or out of order. The hot paths that inline into their
+   callers are smaller as a result.
+3. **pt**: `point_times` makes one NaN test on both products and then rounds directly,
+   instead of testing `p1` and then going through `checked`. It is the same: a NaN `p0` with
+   a number `p1` reached `checked` as `cmin`'s first argument. `Ivl::times_point(c)` names
+   `self * Ivl::from(c)` for every `c`, including NaN. It serves the net sums in `homogeneous`
+   (`n.times_point(x)`), where `point_times` now partly inlines. The point-factor test also
+   checks `times_point` against the four products over its whole pool, NaN included.
+
+### 35.2 Instructions (callgrind, millions; base is main 68e6b223)
+
+| case | tol | base | ders | cold | pt | base to pt |
+|---|---|---|---|---|---|---|
+| `tiny0.5` | 1e-6 | 227.3 | 227.0 | 222.6 | 215.2 | -5.3 % |
+| `tiny0.5` | 1e-9 | 485.6 | 485.1 | 476.6 | 462.5 | -4.8 % |
+| `tiny1e-3` | 1e-6 | 143.0 | 142.9 | 140.0 | 135.5 | -5.3 % |
+| `tiny1e-3` | 1e-9 | 188.8 | 188.6 | 185.1 | 179.3 | -5.0 % |
+| `spheres` | 1e-6 | 21964.5 | 21947.5 | 21482.6 | 20794.5 | -5.3 % |
+| `spheres` | 1e-9 | 22409.8 | 22392.5 | 21919.6 | 21219.8 | -5.3 % |
+| `cyl0.3` | 1e-6 | 390.1 | 389.6 | 382.2 | 370.3 | -5.1 % |
+| `cyl0.3` | 1e-9 | 694.8 | 694.1 | 681.9 | 662.9 | -4.6 % |
+| `cyl1.6` | 1e-6 | 359.9 | 359.5 | 352.6 | 341.5 | -5.1 % |
+| `cyl1.6` | 1e-9 | 599.4 | 598.8 | 588.1 | 571.4 | -4.7 % |
+| `cyl0` | 1e-6 | 1030.2 | 1029.0 | 1008.8 | 977.7 | -5.1 % |
+| `cyl0` | 1e-9 | 1558.9 | 1557.3 | 1529.2 | 1486.2 | -4.7 % |
+| `Surface::invert` | | 7052.2 | 7052.2 | 7052.2 | 7050.5 | -0.02 % |
+
+On `spheres` at 1e-6, `point_times` drops from 3,449 to 1,363 million on its own (the rest
+moves into `homogeneous`, net -1,170 million). `mul` itself drops from 7,100 to 6,869 million,
+about 104 million calls at about 66 instructions each.
+
+### 35.3 What stays: `mul` out of line
+
+`mul` is `#[inline]`, so each calling crate gets its own copy. LLVM still declines to inline it
+under the default release profile: its body (the nine sign cases, each with two `product`
+range tests and two widenings) is over the inline threshold. LTO would not change this, since
+the copy is already local to the caller; what is missing is the threshold, not visibility.
+The call itself is a small part of the 66 instructions. Most of the cost is the arithmetic
+the certificate needs: the finite test, the sign dispatch, two products with their subnormal
+guard, and two outward roundings. The options that would inline it, all outside this row:
+
+- `#[inline(always)]` on `mul`. It is denied by the workspace lints (`clippy::inline_always`
+  under pedantic).
+- A raised LLVM inline threshold for release, `-C llvm-args=-inline-threshold=N`
+  (rustflags). That is a profile or rustflags change, which belongs to XT3.
+- `codegen-units = 1` and `lto = "fat"` (XT3) only help where a function is not `#[inline]`,
+  so they do not inline `mul`. They may still help the callers' code around it.
+
+A sign-case `point_times` was not tried: it has only two products and a `cmin`/`cmax`
+pair, and its NaN and ordering tests are what make it the general product's bits.
+
+## 36. SM6f: two patches whose rims are shared, on the survey path (11-29)
 
 `y23_t6_ex5` is a dome over an arched sheet: two biquadratic Bézier patches with the same
 eight boundary control points and different centres. They meet along their four rims and
@@ -4206,7 +4278,7 @@ tangent. This row answers such pairs before the survey runs, in
 `crates/scx-ssi/src/general/shared.rs`, called from `general::intersect` after the closed
 forms and the apartness proof and before the valleys. No API change.
 
-### 35.1 The proof (a cone, not 34.5's tube)
+### 36.1 The proof (a cone, not 34.5's tube)
 
 The two patches are on one basis: same degrees, the same clamped knots, the same weights
 (or none). Then `E(p) = S_A(p) - S_B(p) = Σ ΔP_ij R_ij(p)` with `ΔP = P^A - P^B`. Split
@@ -4266,7 +4338,7 @@ in the caller's order. Certificates:
   `round = γ(64) (reach + slope · span)`.
 - `to_intersection = δ + e + round`.
 
-### 35.2 Why not 34.5's tube
+### 36.2 Why not 34.5's tube
 
 34.5 bounded the normals' angle away from 0 over a tube around each proved rim. At
 `ex5`'s corners two rims meet, `E` vanishes to second order (`ΔP_11 B_1(u) B_1(v)`), and
@@ -4275,7 +4347,7 @@ proof cannot close there. The cone test needs no angle. It asks only that the in
 control-point differences stay on one side of `S_B`'s tangent plane: for `ex5`, the angle
 between `B`'s normal and `ΔP_11` stays in `[97.7°, 179.7°]` over the whole domain.
 
-### 35.3 Adversarial analysis
+### 36.3 Adversarial analysis
 
 - **The strip is wider than `e` at the corners, and must be.** `ex5`'s rims are not bit
   for bit equal: one corner differs by `2.2e-16` in `z`. Where two tangent surfaces meet
@@ -4312,7 +4384,7 @@ between `B`'s normal and `ΔP_11` stays in `[97.7°, 179.7°]` over the whole do
   max over a fixed set. The answer does not depend on the budget once the budget is
   enough.
 
-### 35.4 Restrictions (deviations from 34.5, for review)
+### 36.4 Restrictions (deviations from 34.5, for review)
 
 - Same basis only: no reversal, degree elevation or knot insertion to a common basis.
   `ex5` needs none.
@@ -4322,7 +4394,7 @@ between `B`'s normal and `ΔP_11` stays in `[97.7°, 179.7°]` over the whole do
 - `ex6`'s inversion onto the other surface's inside is not taken: not cheap. It needs
   34.5 (1b) and a pcurve on `B` that is not `A`'s.
 
-### 35.5 Tests
+### 36.5 Tests
 
 `general/tests/shared.rs`:
 
@@ -4334,7 +4406,7 @@ between `B`'s normal and `ΔP_11` stays in `[97.7°, 179.7°]` over the whole do
 - A corner moved by `tol / 4`: rims not shared, so `None` before any pair is tested
   (budget used 0).
 
-### 35.6 Measurements
+### 36.6 Measurements
 
 SM10 corpus, release, on one build machine. `b2e690f8` is main (SM6e merged); `sm6f` is
 that plus this change. Timings are from one run each; counts are deterministic.
@@ -4363,10 +4435,10 @@ six `t2` cases, and `t6_ex4` and `ex6`). Each is stopped by the rim test
 (`e > tol / 8`), after one pass over the control points and before any interval work.
 Every other count is identical case by case.
 
-### 35.7 Open
+### 36.7 Open
 
 - `ex6`: rims of each patch inside the other (34.5 (1b)), with a pcurve on `B` by
   inversion.
 - Common bases by reversal, elevation and knot insertion; partly shared rims, with seeds
   at the strip's wall for interior curves that reach a rim (34.5 (3)).
-- A certificate method for set bounds that are not Krawczyk (35.3).
+- A certificate method for set bounds that are not Krawczyk (36.3).

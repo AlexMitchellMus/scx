@@ -1,13 +1,13 @@
 // Written for solidcorex. Apache-2.0.
 //! Step 1: the boundary entity a point lies on, if any.
 
-use scx_brep::{Brep, EdgeId, Entity, UvSide, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, Entity, UvSide, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
 use scx_num::vector3d::Point3;
 
 use crate::error::BodyqError;
-use crate::geom::{coincidence, edge_foot, face_foot, recorded};
+use crate::geom::{coincidence, edge_foot, face_foot, may_reach, recorded};
 
 /// The vertex, else the edge, else the face `p` lies on within coincidence, each the lowest
 /// id of its dimension; `None` when it lies on none.
@@ -64,8 +64,16 @@ pub(crate) fn on_entity(
         if on_edge.is_some() {
             continue;
         }
+        let c = coincidence(body, recorded(edge.accuracy()));
+        // A traced edge's foot is a search over every span: first rule out, by its spans'
+        // control boxes, an edge that cannot come within coincidence.
+        if let EdgeShape::Curve { curve, interval } = edge.shape()
+            && !may_reach(curve, interval, c, budget, |b| b.contains_point(p, 0.0))?
+        {
+            continue;
+        }
         if let Some((_, _, d)) = edge_foot(edge, p, budget, stop)?
-            && d <= coincidence(body, recorded(edge.accuracy()))
+            && d <= c
         {
             on_edge = Some(id);
         }

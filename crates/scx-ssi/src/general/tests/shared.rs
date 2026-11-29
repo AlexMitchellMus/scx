@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! Two patches on one basis whose rims are shared (research 73 §35, row `SM6f`).
+//! Two patches on one basis whose rims are shared (research 73 §36, row `SM6f`).
 
 use std::sync::Arc;
 

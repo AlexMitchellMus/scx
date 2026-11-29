@@ -80,6 +80,7 @@
 //! table and cell. The work goes to a fresh budget of `cx`'s settings and polls `cx.stop`.
 
 mod clearance;
+mod cross;
 mod error;
 mod findings;
 mod gaps;
@@ -340,34 +341,65 @@ struct Leaving {
 /// with solid and void sectors by turns (see the crate doc); `zone` is the body's
 /// resolution, how far a lift may stand from the edge where no accuracy is recorded.
 fn radial(edge: Edge<'_>, zone: f64) -> bool {
+    leavings(edge, zone).is_some_and(|(tan, fins)| is_radial(tan, &fins))
+}
+
+/// How the two faces of a two-fin edge meet at its middle (CF3, the contact classifier
+/// `FacesCross` asks first).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Fold {
+    /// The faces leave the edge in directions more than `TIED` apart: a crease or a smooth
+    /// joint, the faces meeting along the edge and nowhere near it.
+    Apart,
+    /// The faces leave in one direction (a fold), and their bends part by more than both
+    /// slacks: they separate at second order.
+    Parted,
+    /// The faces leave in one direction and their bends tie: they agree to second order
+    /// and the classifier cannot say which lies where.
+    Tied,
+}
+
+/// The [`Fold`] of a two-fin edge, by the leaving test [`radial`] uses; `None` when a fin's
+/// leaving cannot be read (no tangent or normal at the middle, a use with no pcurve) or the
+/// edge has not two fins.
+pub(crate) fn fold(edge: Edge<'_>, zone: f64) -> Option<Fold> {
+    let (tan, fins) = leavings(edge, zone)?;
+    let [a, b] = fins[..] else {
+        return None;
+    };
+    let theta = fmath::atan2(a.d.cross(b.d).dot(tan), a.d.dot(b.d));
+    Some(if theta.abs() > TIED {
+        Fold::Apart
+    } else if (b.bend - a.bend).abs() > a.slack + b.slack {
+        Fold::Parted
+    } else {
+        Fold::Tied
+    })
+}
+
+/// Each fin's [`Leaving`] at the middle of `edge`'s interval, in the edge's order, with the
+/// unit tangent there; `None` where one cannot be read.
+fn leavings(edge: Edge<'_>, zone: f64) -> Option<(Vec3, Vec<Leaving>)> {
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
-        return false;
+        return None;
     };
     let s = 0.5 * (interval.min() + interval.max());
-    let Some(tan) = curve.tangent_dir(s, Approach::Above) else {
-        return false;
-    };
-    let tan = tan.as_vec();
+    let tan = curve.tangent_dir(s, Approach::Above)?.as_vec();
     let rho = edge
         .accuracy()
         .map_or(zone, |r| r.acc.length().mm().max(zone));
     let mut fins = Vec::with_capacity(edge.fins().len());
     for u in edge.uses() {
         let UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
-            return false;
+            return None;
         };
         let surface = u.face().surface();
         let uv = pc.point(s);
-        let Some(n) = surface.normal(uv, [Approach::Above; 2]) else {
-            return false;
-        };
-        let Some(d) = (n.as_vec().cross(tan) * u.sense().sign()).normalized() else {
-            return false;
-        };
-        let d = d.as_vec();
-        let Some(bend) = surface.normal_curvature(uv, [Approach::Above; 2], d) else {
-            return false;
-        };
+        let n = surface.normal(uv, [Approach::Above; 2])?;
+        let d = (n.as_vec().cross(tan) * u.sense().sign())
+            .normalized()?
+            .as_vec();
+        let bend = surface.normal_curvature(uv, [Approach::Above; 2], d)?;
         // The sector after the fin: the front of a forward use, the back of a reversed one.
         let side = match u.sense() {
             Sense::Forward => FaceSide::Front,
@@ -383,7 +415,7 @@ fn radial(edge: Edge<'_>, zone: f64) -> bool {
             solid: u.face().shell(side).region().is_solid(),
         });
     }
-    is_radial(tan, &fins)
+    Some((tan, fins))
 }
 
 /// The test of the crate doc on each fin's leaving, in the edge's order, about the unit

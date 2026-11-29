@@ -137,7 +137,7 @@ pub fn intersect(
     }
     let tol = found.tolerance();
     // Two patches on one basis whose rims are shared meet along the rims alone, when the
-    // proof of 73 §35 closes; the survey would refuse at their corners.
+    // proof of 73 §36 closes; the survey would refuse at their corners.
     if let Some(t) = shared::shared_rims([a, b], [ae, be], tol, swap, budget, stop)? {
         return Ok(t);
     }

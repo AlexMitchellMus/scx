@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! The survey path's rim answer for two NURBS patches on one basis whose four rims are
-//! shared (research 73 §35, row `SM6f`).
+//! shared (research 73 §36, row `SM6f`).
 //!
 //! Two patches with the same degrees, knots and weights, whose boundary control rows agree
 //! within `e`, meet along their four rims: by partition of unity each rim of the first is
@@ -9,7 +9,7 @@
 //! proves instead that the rims are the whole intersection, to within a strip `δ`, and
 //! answers the four rims as branches.
 //!
-//! # The proof (73 §35.1)
+//! # The proof (73 §36.1)
 //!
 //! Write `E(p) = S_A(p) - S_B(p) = Σ ΔP_ij R_ij(p)` on the common rational basis `R_ij`,
 //! split into the rim rows' part `E_K` (`|E_K| <= e`) and the interior's `E_I`. A point of
