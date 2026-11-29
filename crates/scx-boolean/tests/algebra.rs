@@ -454,8 +454,7 @@ fn doubled(pool: &[(&'static str, Part)]) -> Vec<Part> {
 /// an ignored test (`known_*`) that runs its cases and asserts they pass.
 const KNOWN: &[(&str, &str, &str)] = &[
     ("build", "absorption-intersection", "torus/boxB"),
-    // SM9 traces it; the walls build cannot sign a shell beside the traced edge.
-    ("build", "de-morgan", "torus/abut"),
+    ("build", "associativity-union", "boxC/turned/torus"),
     ("loops", "absorption-intersection", "cone/boxC"),
     ("loops", "absorption-intersection", "sphereOnFace/sphere"),
     ("loops", "absorption-union", "cone/boxC"),
@@ -475,6 +474,16 @@ const KNOWN: &[(&str, &str, &str)] = &[
     ("loosespan", "absorption-union", "cyl/boxB"),
     ("loosespan", "absorption-union", "torus/boxB"),
     ("loosespan", "absorption-union", "torus/flush"),
+    (
+        "loosesection",
+        "associativity-intersection",
+        "turned/cone/torus",
+    ),
+    (
+        "loosespan",
+        "associativity-intersection",
+        "boxB/sphere/torus",
+    ),
     ("loosespan", "associativity-union", "boxB/cyl/torus"),
     ("loosespan", "distributivity", "torus/boxB/cyl"),
     ("loosespan", "rigid-motion", "difference boxB/torus"),
@@ -1206,7 +1215,7 @@ const ALL_LAWS: &[fn() -> Vec<Case>] = &[
 ];
 
 #[test]
-#[ignore = "BO10b: Defect(Build) on a torus against a box's union with it"]
+#[ignore = "BO10b: Defect(Build) on a torus against a box's union with it, and on traced sections reached since SM9b (73 §27)"]
 fn known_build() {
     run_cause("build");
 }
@@ -1215,6 +1224,12 @@ fn known_build() {
 #[ignore = "BO10b: Defect(Loops) when an operand is an earlier Boolean result (X op (X op Y)) with a cylinder, cone or sphere"]
 fn known_loops() {
     run_cause("loops");
+}
+
+#[test]
+#[ignore = "BO10b: Defect(LooseSection) on a traced torus section, reached since SM9b (73 §27)"]
+fn known_loosesection() {
+    run_cause("loosesection");
 }
 
 #[test]

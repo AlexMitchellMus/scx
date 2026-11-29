@@ -1,0 +1,1298 @@
+// Written for solidcorex. Apache-2.0.
+//! The blend's net (row BL3): the surface of a [`Blend`] over a run of spine parameters as
+//! one rational NURBS surface, with a certificate per span ([`Blend::to_nurbs`]).
+//!
+//! # The net
+//!
+//! `u` is the spine parameter `t`, `v` the section's own parameter `tau` on `[0, 1]`. Down
+//! `v` the net is the section's exact rational form ([`Section`]): a line for a chord, a
+//! rational quadratic for a circle or a conic, two quadratics for a circle past 120° at
+//! some station, the degree `3n + 1` form for a Gⁿ section. Each of its homogeneous control
+//! points `Q_j(t) = (w_j P_j, w_j)` is a smooth function of `t`, and along `u` the net holds
+//! the cubic Hermite interpolant of each `Q_j` between the stations at the span ends, as a
+//! cubic Bézier per span (`b_1 = Q(a) + h Q'(a) / 3`, `b_2 = Q(b) - h Q'(b) / 3`): the
+//! interior knots have multiplicity 3 and the net is `C1` along `u` by construction. A
+//! station's values and derivatives are the middles of enclosures, so no fit is retried.
+//!
+//! # The certificate per span (04 row 93)
+//!
+//! Over a span `[a, b]` of width `h`:
+//!
+//! 1. Krawczyk's test with the spine enclosed over `[a, b]` proves a box `X` of the feet's
+//!    parameters holding the station's root at every `t` of the span
+//!    (`super::station::over`).
+//! 2. The station's Taylor series about each `t` of the span, `x(t + s) = Σ x_k s^k`, is
+//!    enclosed order by order to `k = 4`: with every coefficient below `k` known and `x_k`
+//!    set to zero, the system's coefficient `k` is `c_k`, and `x_k = -J^-1 c_k` for `J` the
+//!    Jacobian, enclosed over `X` and the span. The solve is the interval form of Neumaier's
+//!    preconditioned bound: `Y = mid(J)^-1`, `E = I - Y J`, `e = |E|_inf < 1`,
+//!    `rho = |Y c|_inf / (1 - e)`, `x_k in -Y c + E [-rho, rho]` ([`ser`] carries the
+//!    series' arithmetic). Each support is read through its own formula (an analytic kind)
+//!    or its knot span's polynomial (NURBS, refused where `X` meets a knot line).
+//! 3. The control points `Q_j` are built from the feet, centre and radius as series, about
+//!    the span's own origin `O` (so no far-away coordinate inflates them), and the Hermite
+//!    remainder bounds the interpolant's gap: `|Q - H| <= h^4 / 16 |q_4|` for `q_4` the
+//!    enclosed coefficient 4.
+//! 4. The stored control data (`f64`) are compared with the exact Hermite data's Bézier
+//!    coefficients (enclosed from the end stations), so every rounding is held.
+//! 5. With `dX_j` and `dw_j` the gaps of the homogeneous points and weights, `R` a bound of
+//!    the exact control points' distance from `O` and `w~` the least stored weight,
+//!    `|N - C| <= (max dX_j + R max dw_j) / w~` at every `(t, tau)` of the span.
+//!
+//! A span over the tolerance is bisected. A span is [`SpanProof::Unproven`], with the
+//! distance sampled at 3 × 5 points and the cause by name ([`Undecided`]), where the
+//! certificate cannot be reached: a Gⁿ section (its feet's series in two variables is not
+//! yet built), a support's knot line crossed by the feet, the bisection floor, the budget.
+//!
+//! # Edits
+//!
+//! [`BlendNet::edited`] gives the net over another run of the same blend: every span inside
+//! the new run is kept with its certificate, and only the spans the new ends cut or add are
+//! certified ([`BlendNet::recertified`]).
+
+// `!(x < bound)` is the test that refutes a NaN too.
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
+
+use core::fmt;
+
+use scx_algo::krawczyk::Invert;
+use scx_curve::Curve;
+use scx_num::budget::{Budget, Stop, Stopped};
+use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
+use scx_num::interval::Ivl;
+use scx_num::ring::Ring;
+use scx_num::trig::Ranged;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3, sqrt};
+use scx_nurbs::{Approach, KnotVector};
+use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError};
+
+use super::section::SectionMemo;
+use super::station::{self, Over};
+use super::{Blend, Section, SectionError, Size, Station, StationError};
+use crate::Surface;
+
+mod ser;
+
+use ser::{D1, K, Ser};
+
+/// The bisections below a first span, at most.
+const MAX_DEPTH: usize = 12;
+/// The sampled parameters per span along `u` (fractions of the span) and along `v`.
+const SAMPLE_U: [f64; 3] = [0.25, 0.5, 0.75];
+const SAMPLE_V: [f64; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
+
+/// Why a span's certificate was not reached ([`SpanProof::Unproven`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Undecided {
+    /// The section has no series yet: a Gⁿ section's control points come from the feet's
+    /// jets and its weight, whose series along the spine is not built (row `BL3b`).
+    NoSeries,
+    /// A NURBS support's knot line meets the feet over the span: the piece's polynomial
+    /// would be read past its end, and the support is only `C2` across it.
+    Break,
+    /// The bisection floor was reached with the bound still over the tolerance, or with
+    /// Krawczyk's test still failing.
+    Floor,
+    /// The work budget ran out before the span was certified.
+    Budget,
+}
+
+impl Undecided {
+    /// The cause's stable name.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::NoSeries => "no_series",
+            Self::Break => "break",
+            Self::Floor => "floor",
+            Self::Budget => "budget",
+        }
+    }
+}
+
+/// A span's certificate.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SpanProof {
+    /// Every point of the net over the span is within `bound` of the blend's surface at the
+    /// same `(t, tau)`, every rounding included.
+    Certified {
+        /// The bound.
+        bound: f64,
+    },
+    /// Not certified: the largest distance found at the sampled points (not a bound), and
+    /// why.
+    Unproven {
+        /// The largest sampled distance.
+        sampled: f64,
+        /// Why the certificate was not reached.
+        why: Undecided,
+    },
+}
+
+/// One span of the net: its run of spine parameters and its certificate.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpanBound {
+    along: Extent1d,
+    uv: Extent2d,
+    proof: SpanProof,
+}
+
+impl SpanBound {
+    /// The span's spine parameters.
+    #[must_use]
+    pub const fn along(&self) -> Extent1d {
+        self.along
+    }
+
+    /// The span's region of the net's uv: its spine parameters by `[0, 1]`.
+    #[must_use]
+    pub const fn uv(&self) -> Extent2d {
+        self.uv
+    }
+
+    /// The certificate.
+    #[must_use]
+    pub const fn proof(&self) -> SpanProof {
+        self.proof
+    }
+}
+
+/// Why no net was built.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum NetError {
+    /// The run is not finite or has no width, or the tolerance is not finite and positive.
+    Refused,
+    /// The station at a span end has no root ([`Blend::station_in`]).
+    Station(StationError),
+    /// The section at a span end cannot be built ([`Blend::section_at`]).
+    Section(SectionError),
+    /// The net's control data overflow, or a weight is not positive.
+    Net(NurbsSurfaceError),
+    /// The caller's stop flag was set.
+    Stopped,
+}
+
+impl NetError {
+    /// The kind (62 §10).
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Refused => ErrorKind::Refused,
+            Self::Station(e) => e.kind(),
+            Self::Section(e) => e.kind(),
+            Self::Net(e) => e.kind(),
+            Self::Stopped => ErrorKind::Cancelled,
+        }
+    }
+
+    /// The cause's stable name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Refused => "blend_net_refused",
+            Self::Station(_) => "blend_net_station",
+            Self::Section(_) => "blend_net_section",
+            Self::Net(_) => "blend_net_overflow",
+            Self::Stopped => "stopped",
+        }
+    }
+}
+
+impl fmt::Display for NetError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Refused => write!(f, "the blend's run or tolerance is refused"),
+            Self::Station(e) => write!(f, "a span end has no station: {e}"),
+            Self::Section(e) => write!(f, "a span end has no section: {e}"),
+            Self::Net(e) => write!(f, "the blend's net cannot be built: {e}"),
+            Self::Stopped => write!(f, "stopped"),
+        }
+    }
+}
+
+impl std::error::Error for NetError {}
+
+impl From<Stopped> for NetError {
+    fn from(_: Stopped) -> Self {
+        Self::Stopped
+    }
+}
+
+/// The net's form down `v` (module docs).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Layout {
+    Chord,
+    Arc,
+    TwoArcs,
+    Conic(f64),
+    Smooth(usize),
+}
+
+impl Layout {
+    /// The control points down `v`.
+    const fn controls(self) -> usize {
+        match self {
+            Self::Chord => 2,
+            Self::Arc | Self::Conic(_) => 3,
+            Self::TwoArcs => 5,
+            Self::Smooth(n) => 3 * n + 2,
+        }
+    }
+
+    /// The knot vector down `v`.
+    fn knots(self) -> (usize, Vec<f64>) {
+        if self == Self::TwoArcs {
+            (2, vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0])
+        } else {
+            let p = self.controls() - 1;
+            let mut k = vec![0.0; p + 1];
+            k.extend(core::iter::repeat_n(1.0, p + 1));
+            (p, k)
+        }
+    }
+}
+
+/// A homogeneous control point `(w P, w)`.
+type Hom<T> = [T; 4];
+/// A knot's control points and their derivatives along `t`, enclosed.
+type Enclosed = (Vec<Hom<Ivl>>, Vec<Hom<Ivl>>);
+
+/// A scalar the sections' formulas run in: `f64` at a station, [`Ser`] over a span.
+trait Field: Ring + core::ops::Neg<Output = Self> {
+    fn root(self) -> Self;
+}
+
+impl Field for f64 {
+    fn root(self) -> Self {
+        sqrt(self)
+    }
+}
+
+impl Field for Ser {
+    fn root(self) -> Self {
+        self.sqrt()
+    }
+}
+
+/// A station's feet, centre and radius in a scalar.
+struct Feet<T> {
+    f: [Vec3<T>; 2],
+    c: Vec3<T>,
+    r: T,
+}
+
+fn lifted<T: Ring>(v: Vec3) -> Vec3<T> {
+    Vec3::new(T::lift(v.x), T::lift(v.y), T::lift(v.z))
+}
+
+fn hom<T: Ring>(p: Vec3<T>, w: T) -> Hom<T> {
+    [p.x * w, p.y * w, p.z * w, w]
+}
+
+/// The apex where the tangents at `c + a` and `c + b` meet, and `cos(theta / 2)`.
+fn apex<T: Field>(c: Vec3<T>, a: Vec3<T>, b: Vec3<T>, r: T) -> (Vec3<T>, T) {
+    let m = a + b;
+    let mm = m.dot(m);
+    let half = mm.root() / (T::lift(2.0) * r);
+    (c + m * (T::lift(2.0) * r * r / mm), half)
+}
+
+/// The control points of `layout` at the feet `feet`, about the origin `o`; `None` for a
+/// Gⁿ section (read from [`Blend::section_at`]).
+fn controls<T: Field>(layout: Layout, feet: &Feet<T>, o: Vec3) -> Option<Vec<Hom<T>>> {
+    let o = lifted::<T>(o);
+    let one = T::lift(1.0);
+    let [f1, f2] = feet.f;
+    let (c, r) = (feet.c, feet.r);
+    let (a, b) = (f1 - c, f2 - c);
+    let (f1, f2, c) = (f1 - o, f2 - o, c - o);
+    Some(match layout {
+        Layout::Chord => vec![hom(f1, one), hom(f2, one)],
+        Layout::Arc => {
+            let (p, h) = apex(c, a, b, r);
+            vec![hom(f1, one), hom(p, h), hom(f2, one)]
+        }
+        Layout::Conic(k) => {
+            let (p, _) = apex(c, a, b, r);
+            vec![hom(f1, one), hom(p, T::lift(k)), hom(f2, one)]
+        }
+        Layout::TwoArcs => {
+            let m = a + b;
+            let mid = m * (r / m.dot(m).root());
+            let (p1, h1) = apex(c, a, mid, r);
+            let (p2, h2) = apex(c, mid, b, r);
+            vec![
+                hom(f1, one),
+                hom(p1, h1),
+                hom(c + mid, one),
+                hom(p2, h2),
+                hom(f2, one),
+            ]
+        }
+        Layout::Smooth(_) => return None,
+    })
+}
+
+fn station_feet(s: &Station) -> Feet<f64> {
+    let [f1, f2] = s.feet();
+    Feet {
+        f: [f1 - Point3::ORIGIN, f2 - Point3::ORIGIN],
+        c: s.centre() - Point3::ORIGIN,
+        r: s.radius(),
+    }
+}
+
+/// The control points of the section at the station `s`, in `f64`.
+fn section_controls(
+    blend: &Blend,
+    layout: Layout,
+    s: &Station,
+    memo: &mut SectionMemo,
+) -> Result<Vec<Hom<f64>>, NetError> {
+    if let Some(c) = controls(layout, &station_feet(s), Vec3::new(0.0, 0.0, 0.0)) {
+        return Ok(c);
+    }
+    let curve = blend.section_at(s, memo).map_err(NetError::Section)?;
+    let c = curve.curve();
+    let w = c.weights();
+    Ok(c.points()
+        .iter()
+        .enumerate()
+        .map(|(j, &[x, y, z])| {
+            let wj = w.and_then(|w| w.get(j)).copied().unwrap_or(1.0);
+            [x * wj, y * wj, z * wj, wj]
+        })
+        .collect())
+}
+
+// ------------------------------------------------------------------- the series solve
+
+/// The surface `s` and its first partials as series, at the feet's series `u`, `v`; `None`
+/// where the box leaves the home piece or the kind has no formula over a ring.
+fn surface_series(s: &Surface, near: Point2, u: Ser, v: Ser) -> Option<[Vec3<Ser>; 3]> {
+    if !station::in_piece(s, near, u.value(), v.value()) {
+        return None;
+    }
+    let (du, dv) = (D1::variable(u, 0), D1::variable(v, 1));
+    let p: [D1<Ser>; 3] = match s {
+        Surface::Plane(k) => k.eval(du, dv, near).to_array(),
+        Surface::Cylinder(k) => k.eval(du, dv, near).to_array(),
+        Surface::Cone(k) => k.eval(du, dv, near).to_array(),
+        Surface::Sphere(k) => k.eval(du, dv, near).to_array(),
+        Surface::Torus(k) => k.eval(du, dv, near).to_array(),
+        Surface::Nurbs(n) => n.point_over([du, dv], [Approach::Above; 2]),
+        Surface::Procedural(_) => return None,
+    };
+    let [x, y, z] = p;
+    Some([
+        Vec3::new(x.f, y.f, z.f),
+        Vec3::new(x.u, y.u, z.u),
+        Vec3::new(x.v, y.v, z.v),
+    ])
+}
+
+/// The spine's point and derivative as series over `ts`.
+fn spine_series(spine: &Curve, ts: Ivl) -> (Vec3<Ser>, Vec3<Ser>) {
+    let j = spine.jet_over::<Ivl, K>(ts, Approach::Above);
+    let fact = [1.0, 1.0, 2.0, 6.0, 24.0];
+    let coef = |k: usize| -> Vec3<Ivl> {
+        let d =
+            j.d.get(k)
+                .copied()
+                .unwrap_or_else(|| Vec3::new(Ivl::whole(), Ivl::whole(), Ivl::whole()));
+        let f = Ivl::from(fact.get(k).copied().unwrap_or(f64::NAN));
+        Vec3::new(d.x / f, d.y / f, d.z / f)
+    };
+    let p = j.point;
+    let c = |pick: fn(Vec3<Ivl>) -> Ivl, at: Ivl| -> Ser {
+        Ser::of(core::array::from_fn(|k| match k.checked_sub(1) {
+            None => at,
+            Some(k1) => {
+                pick(coef(k1)) * Ivl::from(fact.get(k1).copied().unwrap_or(f64::NAN))
+                    / Ivl::from(fact.get(k).copied().unwrap_or(f64::NAN))
+            }
+        }))
+    };
+    let point = Vec3::new(c(|v| v.x, p.x), c(|v| v.y, p.y), c(|v| v.z, p.z));
+    let d =
+        |pick: fn(Vec3<Ivl>) -> Ivl| -> Ser { Ser::of(core::array::from_fn(|k| pick(coef(k)))) };
+    (point, Vec3::new(d(|v| v.x), d(|v| v.y), d(|v| v.z)))
+}
+
+/// The station's system at the feet's series `x`: its value and the feet.
+fn system_series(
+    blend: &Blend,
+    homes: [Point2; 2],
+    x: &[Ser; 4],
+    spine: &(Vec3<Ser>, Vec3<Ser>),
+) -> Option<([Ser; 4], Feet<Ser>)> {
+    let [s1, s2] = blend.supports();
+    let [u1, v1, u2, v2] = *x;
+    let [h1, h2] = homes;
+    let foot = |s: &super::Support, near, u, v| -> Option<(Vec3<Ser>, Vec3<Ser>)> {
+        let [p, su, sv] = surface_series(s.surface(), near, u, v)?;
+        let n = su.cross(sv);
+        let k = Ser::lift(s.side().sign()) / n.dot(n).sqrt();
+        Some((p, n * k))
+    };
+    let (p1, m1) = foot(s1, h1, u1, v1)?;
+    let (p2, m2) = foot(s2, h2, u2, v2)?;
+    let r = match blend.size() {
+        Size::Constant(l) => Ser::lift(l.mm()),
+        Size::ChordWidth(w) => {
+            let g = m1 - m2;
+            Ser::lift(w.mm()) / g.dot(g).sqrt()
+        }
+    };
+    let (o1, o2) = (p1 + m1 * r, p2 + m2 * r);
+    let (c, d) = *spine;
+    let g = o1 - o2;
+    let f = [g.x, g.y, g.z, (o1 - c).dot(d)];
+    let feet = Feet {
+        f: [p1, p2],
+        c: (o1 + o2) * Ser::lift(0.5),
+        r,
+    };
+    f.iter().all(Ser::is_finite).then_some((f, feet))
+}
+
+fn dot_ivl(a: [f64; 4], b: [Ivl; 4]) -> Ivl {
+    a.iter()
+        .zip(b)
+        .fold(Ivl::from(0.0), |s, (&x, y)| s + Ivl::from(x) * y)
+}
+
+/// The station's series over `ts` (module docs, step 2), from the box and Jacobian `ov`
+/// Krawczyk's test proved about `home`.
+fn station_series(blend: &Blend, ts: Ivl, home: [f64; 4], ov: &Over) -> Option<Feet<Ser>> {
+    let [a, b, c, d] = home;
+    let homes = [Point2::new(a, b), Point2::new(c, d)];
+    let spine = spine_series(blend.spine(), ts);
+    let y = ov
+        .columns
+        .map(|col| col.map(Ivl::mid))
+        .inverse_of_columns()?;
+    // E = I - Y J, J by columns: (Y J)[i][k] = row i of Y . column k of J
+    let mut e = [[Ivl::from(0.0); 4]; 4];
+    for (i, (er, yr)) in e.iter_mut().zip(&y).enumerate() {
+        for (k, (ek, col)) in er.iter_mut().zip(&ov.columns).enumerate() {
+            let id = if i == k { 1.0 } else { 0.0 };
+            *ek = Ivl::from(id) - dot_ivl(*yr, *col);
+        }
+    }
+    let norm = e
+        .iter()
+        .map(|r| {
+            r.iter()
+                .fold(Ivl::from(0.0), |s, x| s + Ivl::from(x.mag()))
+                .hi
+        })
+        .fold(0.0_f64, f64::max);
+    if !(norm < 1.0) {
+        return None;
+    }
+    let mut x = ov.root.map(Ser::constant);
+    for k in 1..K {
+        let (f, _) = system_series(blend, homes, &x, &spine)?;
+        let ck = f.map(|s| s.at(k));
+        let yc = y.map(|r| dot_ivl(r, ck));
+        let top = yc.iter().fold(0.0_f64, |m, v| m.max(v.mag()));
+        let rho = (Ivl::from(top) / (Ivl::from(1.0) - Ivl::from(norm))).hi;
+        let ball = Ivl::new(-rho, rho);
+        for ((xi, yci), er) in x.iter_mut().zip(yc).zip(&e) {
+            let spread = er.iter().fold(Ivl::from(0.0), |s, &eik| s + eik * ball);
+            let v = -yci + spread;
+            if !v.is_finite() {
+                return None;
+            }
+            if let Some(slot) = xi.c.get_mut(k) {
+                *slot = v;
+            }
+        }
+    }
+    system_series(blend, homes, &x, &spine).map(|(_, feet)| feet)
+}
+
+// ------------------------------------------------------------------- the stations
+
+/// A span end: its station's feet parameters and the section's control points, with their
+/// derivatives along `t`, as stored (`f64`) and, where the series was reached, enclosed.
+#[derive(Debug, Clone, PartialEq)]
+struct Knot {
+    t: f64,
+    x: [f64; 4],
+    q: Vec<Hom<f64>>,
+    dq: Vec<Hom<f64>>,
+    exact: Option<Enclosed>,
+}
+
+fn station_x(s: &Station) -> [f64; 4] {
+    let [p, q] = s.uv();
+    [p.x, p.y, q.x, q.y]
+}
+
+/// The span end at `t`: from the station's series at the point where it is reached, else
+/// the section's control points with central differences.
+fn knot(blend: &Blend, layout: Layout, t: f64, memo: &mut SectionMemo) -> Result<Knot, NetError> {
+    let s = station::solve(blend, t).map_err(NetError::Station)?;
+    let x = station_x(&s);
+    let ts = Ivl::from(t);
+    let exact = station::over(blend, ts, x)
+        .and_then(|ov| station_series(blend, ts, x, &ov))
+        .and_then(|feet| controls(layout, &feet, Vec3::new(0.0, 0.0, 0.0)))
+        .filter(|c| c.len() == layout.controls())
+        .map(|c| {
+            let v = c.iter().map(|h| h.map(|s| s.at(0))).collect::<Vec<_>>();
+            let d = c.iter().map(|h| h.map(|s| s.at(1))).collect::<Vec<_>>();
+            (v, d)
+        });
+    if let Some((v, d)) = &exact {
+        let q = v.iter().map(|h| h.map(Ivl::mid)).collect();
+        let dq = d.iter().map(|h| h.map(Ivl::mid)).collect();
+        return Ok(Knot { t, x, q, dq, exact });
+    }
+    let q = section_controls(blend, layout, &s, memo)?;
+    let step = 1.0e-5 * t.abs().max(1.0);
+    let mut side = |dt: f64| -> Option<Vec<Hom<f64>>> {
+        let s = station::solve(blend, t + dt).ok()?;
+        section_controls(blend, layout, &s, memo).ok()
+    };
+    let (lo, hi) = (side(-step), side(step));
+    let diff = |a: &[Hom<f64>], b: &[Hom<f64>], h: f64| -> Vec<Hom<f64>> {
+        a.iter()
+            .zip(b)
+            .map(|(p, q)| {
+                core::array::from_fn(|i| {
+                    (q.get(i).copied().unwrap_or(0.0) - p.get(i).copied().unwrap_or(0.0)) / h
+                })
+            })
+            .collect()
+    };
+    let dq = match (lo, hi) {
+        (Some(l), Some(h)) => diff(&l, &h, 2.0 * step),
+        (None, Some(h)) => diff(&q, &h, step),
+        (Some(l), None) => diff(&l, &q, step),
+        (None, None) => vec![[0.0; 4]; q.len()],
+    };
+    Ok(Knot {
+        t,
+        x,
+        q,
+        dq,
+        exact: None,
+    })
+}
+
+/// The stored Bézier coefficients of the span `a..b`, per control point down `v`: the one
+/// rule the net is built by and the certificate reads.
+fn coefs(a: &Knot, b: &Knot) -> [Vec<Hom<f64>>; 4] {
+    let h3 = (b.t - a.t) / 3.0;
+    let step = |q: &[Hom<f64>], dq: &[Hom<f64>], s: f64| -> Vec<Hom<f64>> {
+        q.iter()
+            .zip(dq)
+            .map(|(p, d)| {
+                core::array::from_fn(|i| {
+                    p.get(i).copied().unwrap_or(f64::NAN)
+                        + s * d.get(i).copied().unwrap_or(f64::NAN)
+                })
+            })
+            .collect()
+    };
+    [
+        a.q.clone(),
+        step(&a.q, &a.dq, h3),
+        step(&b.q, &b.dq, -h3),
+        b.q.clone(),
+    ]
+}
+
+/// Every stored weight of the span positive and every value finite.
+fn coefs_valid(c: &[Vec<Hom<f64>>; 4]) -> bool {
+    c.iter()
+        .flatten()
+        .all(|h| h.iter().all(|x| x.is_finite()) && h.get(3).is_some_and(|&w| w > 0.0))
+}
+
+// ------------------------------------------------------------------- the certificate
+
+/// What one span's certificate came to.
+enum Cert {
+    Within(f64),
+    Over,
+    Failed(Undecided),
+}
+
+fn mag3(v: [Ivl; 3]) -> Ivl {
+    v.iter()
+        .fold(Ivl::from(0.0), |s, x| s + Ivl::from(x.mag()).sqr())
+        .sqrt()
+}
+
+/// Whether the hull of the feet's parameters at `a`, `b` and `x` leaves a NURBS support's
+/// home piece.
+fn crosses(blend: &Blend, a: &Knot, b: &Knot, x: [f64; 4]) -> bool {
+    let hull = |i: usize| {
+        let pick = |v: [f64; 4]| v.get(i).copied().unwrap_or(f64::NAN);
+        let (p, q, r) = (pick(a.x), pick(b.x), pick(x));
+        Ivl::new(p.min(q).min(r), p.max(q).max(r))
+    };
+    let [s1, s2] = blend.supports();
+    let [h0, h1, h2, h3] = x;
+    !(station::in_piece(s1.surface(), Point2::new(h0, h1), hull(0), hull(1))
+        && station::in_piece(s2.surface(), Point2::new(h2, h3), hull(2), hull(3)))
+}
+
+/// The certificate of the span `a..b` (module docs).
+fn certify(blend: &Blend, layout: Layout, a: &Knot, b: &Knot, tolerance: f64) -> Cert {
+    if matches!(layout, Layout::Smooth(_)) {
+        return Cert::Failed(Undecided::NoSeries);
+    }
+    let (Some((qa, da)), Some((qb, db))) = (&a.exact, &b.exact) else {
+        return Cert::Failed(Undecided::Break);
+    };
+    let stored = coefs(a, b);
+    if !coefs_valid(&stored) {
+        return Cert::Over;
+    }
+    let mid = 0.5 * (a.t + b.t);
+    let Ok(sm) = station::solve(blend, mid) else {
+        return Cert::Over;
+    };
+    let x = station_x(&sm);
+    let ts = Ivl::new(a.t, b.t);
+    let Some(ov) = station::over(blend, ts, x) else {
+        return if crosses(blend, a, b, x) {
+            Cert::Failed(Undecided::Break)
+        } else {
+            Cert::Over
+        };
+    };
+    let Some(feet) = station_series(blend, ts, x, &ov) else {
+        return Cert::Over;
+    };
+    let o = sm.centre() - Point3::ORIGIN;
+    let Some(exact) = controls(layout, &feet, o) else {
+        return Cert::Failed(Undecided::NoSeries);
+    };
+    let h = Ivl::from(b.t) - Ivl::from(a.t);
+    let h3 = h / Ivl::from(3.0);
+    let h4 = (h.sqr().sqr() / Ivl::from(16.0)).hi;
+    let shift = |p: Hom<Ivl>| -> Hom<Ivl> {
+        let [x, y, z, w] = p;
+        [
+            x - w * Ivl::from(o.x),
+            y - w * Ivl::from(o.y),
+            z - w * Ivl::from(o.z),
+            w,
+        ]
+    };
+    let add = |p: Hom<Ivl>, d: Hom<Ivl>, s: Ivl| -> Hom<Ivl> {
+        core::array::from_fn(|i| {
+            p.get(i).copied().unwrap_or_else(Ivl::whole)
+                + s * d.get(i).copied().unwrap_or_else(Ivl::whole)
+        })
+    };
+    let (mut dx, mut dw, mut reach, mut least) = (
+        Ivl::from(0.0),
+        Ivl::from(0.0),
+        Ivl::from(0.0),
+        f64::INFINITY,
+    );
+    for (j, q) in exact.iter().enumerate() {
+        let [x, y, z, w] = q.map(|s| s.at(0));
+        if !(w.lo > 0.0) {
+            return Cert::Over;
+        }
+        reach = reach.hull(mag3([x / w, y / w, z / w]));
+        let [x4, y4, z4, w4] = q.map(|s| s.at(4));
+        let e4x = Ivl::from(mag3([x4, y4, z4]).hi) * Ivl::from(h4);
+        let e4w = Ivl::from(w4.mag()) * Ivl::from(h4);
+        let (Some(&pa), Some(&pda), Some(&pb), Some(&pdb)) =
+            (qa.get(j), da.get(j), qb.get(j), db.get(j))
+        else {
+            return Cert::Failed(Undecided::Break);
+        };
+        let hermite = [
+            shift(pa),
+            shift(add(pa, pda, h3)),
+            shift(add(pb, pdb, -h3)),
+            shift(pb),
+        ];
+        for (s, e) in stored.iter().zip(hermite) {
+            let Some(&n) = s.get(j) else {
+                return Cert::Over;
+            };
+            let n = shift(n.map(Ivl::from));
+            least = least.min(n[3].lo);
+            let [ex, ey, ez, ew] = e;
+            let gx = mag3([n[0] - ex, n[1] - ey, n[2] - ez]) + e4x;
+            let gw = Ivl::from((n[3] - ew).mag()) + e4w;
+            dx = dx.hull(gx);
+            dw = dw.hull(gw);
+        }
+    }
+    if !(least > 0.0) {
+        return Cert::Over;
+    }
+    let bound = ((Ivl::from(dx.hi) + Ivl::from(reach.hi) * Ivl::from(dw.hi)) / Ivl::from(least)).hi;
+    if !bound.is_finite() {
+        return Cert::Over;
+    }
+    if bound <= tolerance {
+        Cert::Within(bound)
+    } else {
+        Cert::Over
+    }
+}
+
+/// The rational form of `layout` at `tau` from homogeneous control points.
+fn eval_layout(layout: Layout, ctrl: &[Hom<f64>], tau: f64) -> Option<Vec3> {
+    let (pts, s) = match layout {
+        Layout::TwoArcs if tau <= 0.5 => (ctrl.get(..3)?, 2.0 * tau),
+        Layout::TwoArcs => (ctrl.get(2..)?, 2.0 * tau - 1.0),
+        _ => (ctrl, tau),
+    };
+    let mut work: Vec<Hom<f64>> = pts.to_vec();
+    let n = work.len();
+    for level in 1..n {
+        for i in 0..n - level {
+            let (Some(&p), Some(&q)) = (work.get(i), work.get(i + 1)) else {
+                return None;
+            };
+            if let Some(slot) = work.get_mut(i) {
+                *slot = core::array::from_fn(|k| {
+                    (1.0 - s) * p.get(k).copied().unwrap_or(f64::NAN)
+                        + s * q.get(k).copied().unwrap_or(f64::NAN)
+                });
+            }
+        }
+    }
+    let [x, y, z, w] = *work.first()?;
+    Some(Vec3::new(x / w, y / w, z / w))
+}
+
+/// The homogeneous control points down `v` of the span's net at `s` in `[0, 1]`.
+fn net_row(c: &[Vec<Hom<f64>>; 4], s: f64) -> Vec<Hom<f64>> {
+    let r = 1.0 - s;
+    let b = [r * r * r, 3.0 * r * r * s, 3.0 * r * s * s, s * s * s];
+    let [c0, ..] = c;
+    (0..c0.len())
+        .map(|j| {
+            core::array::from_fn(|k| {
+                c.iter()
+                    .zip(b)
+                    .map(|(row, bi)| {
+                        bi * row
+                            .get(j)
+                            .and_then(|h| h.get(k))
+                            .copied()
+                            .unwrap_or(f64::NAN)
+                    })
+                    .sum()
+            })
+        })
+        .collect()
+}
+
+/// The largest distance between the net and the blend at the span's sample points.
+fn sampled(blend: &Blend, layout: Layout, a: &Knot, b: &Knot, memo: &mut SectionMemo) -> f64 {
+    let c = coefs(a, b);
+    let mut most = 0.0_f64;
+    for &s in &SAMPLE_U {
+        let t = a.t + s * (b.t - a.t);
+        let Ok(st) = station::solve(blend, t) else {
+            return f64::INFINITY;
+        };
+        let Ok(exact) = section_controls(blend, layout, &st, memo) else {
+            return f64::INFINITY;
+        };
+        let row = net_row(&c, s);
+        for &tau in &SAMPLE_V {
+            match (
+                eval_layout(layout, &exact, tau),
+                eval_layout(layout, &row, tau),
+            ) {
+                (Some(p), Some(q)) => most = most.max((p - q).length()),
+                _ => return f64::INFINITY,
+            }
+        }
+    }
+    if most.is_nan() { f64::INFINITY } else { most }
+}
+
+// ------------------------------------------------------------------- the net
+
+/// A blend's net over a run of spine parameters, with its spans' certificates (module
+/// docs).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BlendNet {
+    blend: Blend,
+    along: Extent1d,
+    tolerance: f64,
+    layout: Layout,
+    knots: Vec<Knot>,
+    spans: Vec<SpanBound>,
+    recertified: usize,
+    net: NurbsSurface<3>,
+}
+
+/// A span to decide: its ends, its certificate where kept, and its bisections so far.
+struct Piece {
+    lo: Knot,
+    hi: Knot,
+    kept: Option<SpanProof>,
+    depth: usize,
+}
+
+impl Blend {
+    /// The blend's surface over `along` (spine parameters) as one rational NURBS surface,
+    /// `u` the spine parameter and `v` the section's on `[0, 1]`, each span certified
+    /// within `tolerance` or [`SpanProof::Unproven`] by name (module docs). The budget is
+    /// charged one unit per span certificate tried; spans past it are unproven.
+    ///
+    /// # Errors
+    ///
+    /// [`NetError::Refused`] for a run not finite or with no width or a tolerance not
+    /// finite and positive; [`NetError::Station`] or [`NetError::Section`] where a span end
+    /// has none; [`NetError::Net`] on overflow; [`NetError::Stopped`].
+    pub fn to_nurbs(
+        &self,
+        along: Extent1d,
+        tolerance: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<BlendNet, NetError> {
+        check(along, tolerance)?;
+        let mut memo = SectionMemo::new();
+        let cuts = cuts(self.spine(), along);
+        let mut layout = match self.section() {
+            Section::Chord => Layout::Chord,
+            Section::Circle => Layout::Arc,
+            Section::Conic(rho) => Layout::Conic(rho.get() / (1.0 - rho.get())),
+            Section::Smooth { order, .. } => Layout::Smooth(super::section::order_of(order)),
+        };
+        if layout == Layout::Arc && wide_angle(self, &cuts) {
+            layout = Layout::TwoArcs;
+        }
+        let knots = cuts
+            .iter()
+            .map(|&t| knot(self, layout, t, &mut memo))
+            .collect::<Result<Vec<_>, _>>()?;
+        let pieces = knots
+            .windows(2)
+            .filter_map(|w| match w {
+                [lo, hi] => Some(Piece {
+                    lo: lo.clone(),
+                    hi: hi.clone(),
+                    kept: None,
+                    depth: 0,
+                }),
+                _ => None,
+            })
+            .collect();
+        finish(
+            self, along, tolerance, layout, pieces, budget, stop, &mut memo,
+        )
+    }
+}
+
+fn check(along: Extent1d, tolerance: f64) -> Result<(), NetError> {
+    let ok = along.min().is_finite()
+        && along.max().is_finite()
+        && along.min() < along.max()
+        && tolerance.is_finite()
+        && tolerance > 0.0;
+    if ok { Ok(()) } else { Err(NetError::Refused) }
+}
+
+/// The first span ends: the run's ends and a NURBS spine's knots inside it.
+fn cuts(spine: &Curve, along: Extent1d) -> Vec<f64> {
+    let (t0, t1) = (along.min(), along.max());
+    let mut out = vec![t0];
+    if let Curve::Nurbs(n) = spine {
+        let mut last = t0;
+        for &k in n.knots() {
+            if k > last && k < t1 {
+                out.push(k);
+                last = k;
+            }
+        }
+    }
+    out.push(t1);
+    out
+}
+
+/// Whether a circle's arc passes 120° at a first span end or middle.
+fn wide_angle(blend: &Blend, cuts: &[f64]) -> bool {
+    let mids = cuts.windows(2).filter_map(|w| match w {
+        [a, b] => Some(0.5 * (a + b)),
+        _ => None,
+    });
+    cuts.iter().copied().chain(mids).any(|t| {
+        station::solve(blend, t).is_ok_and(|s| {
+            let f = station_feet(&s);
+            let [f1, f2] = f.f;
+            let m = (f1 - f.c) + (f2 - f.c);
+            sqrt(m.dot(m)) / (2.0 * f.r) < 0.55
+        })
+    })
+}
+
+/// Every piece decided (bisected where over the tolerance), then the net built.
+fn finish(
+    blend: &Blend,
+    along: Extent1d,
+    tolerance: f64,
+    layout: Layout,
+    pieces: Vec<Piece>,
+    budget: &mut Budget,
+    stop: &Stop,
+    memo: &mut SectionMemo,
+) -> Result<BlendNet, NetError> {
+    let mut stack: Vec<Piece> = pieces.into_iter().rev().collect();
+    let mut done: Vec<(Knot, Knot, SpanProof)> = Vec::new();
+    let mut recertified = 0;
+    let mut out_of_budget = false;
+    while let Some(p) = stack.pop() {
+        stop.check()?;
+        if let Some(kept) = p.kept {
+            done.push((p.lo, p.hi, kept));
+            continue;
+        }
+        recertified += 1;
+        if !out_of_budget && budget.charge(1).is_err() {
+            out_of_budget = true;
+        }
+        let cert = if out_of_budget {
+            Cert::Failed(Undecided::Budget)
+        } else {
+            certify(blend, layout, &p.lo, &p.hi, tolerance)
+        };
+        let split = |why: Undecided, sampled: f64| -> bool {
+            p.depth < MAX_DEPTH && why != Undecided::Budget && !(sampled <= tolerance)
+        };
+        let proof = match cert {
+            Cert::Within(bound) => SpanProof::Certified { bound },
+            Cert::Over => if p.depth < MAX_DEPTH {
+                None
+            } else {
+                let s = sampled(blend, layout, &p.lo, &p.hi, memo);
+                Some(SpanProof::Unproven {
+                    sampled: s,
+                    why: Undecided::Floor,
+                })
+            }
+            .map_or_else(
+                || {
+                    bisect(
+                        blend,
+                        layout,
+                        p.lo.clone(),
+                        p.hi.clone(),
+                        p.depth,
+                        &mut stack,
+                        memo,
+                    )
+                    .err()
+                },
+                |pr| Some(Some(pr)),
+            )
+            .map_or(SpanProof::Certified { bound: f64::NAN }, |x| {
+                x.unwrap_or(SpanProof::Certified { bound: f64::NAN })
+            }),
+            Cert::Failed(why) => {
+                let s = sampled(blend, layout, &p.lo, &p.hi, memo);
+                if split(why, s) {
+                    match bisect(
+                        blend,
+                        layout,
+                        p.lo.clone(),
+                        p.hi.clone(),
+                        p.depth,
+                        &mut stack,
+                        memo,
+                    ) {
+                        Ok(()) => SpanProof::Certified { bound: f64::NAN },
+                        Err(_) => SpanProof::Unproven { sampled: s, why },
+                    }
+                } else {
+                    SpanProof::Unproven { sampled: s, why }
+                }
+            }
+        };
+        // A NaN certified bound marks a piece bisected (its halves are on the stack).
+        if matches!(proof, SpanProof::Certified { bound } if bound.is_nan()) {
+            recertified -= 1;
+            continue;
+        }
+        done.push((p.lo, p.hi, proof));
+    }
+    build(blend, along, tolerance, layout, &done, recertified)
+}
+
+/// The halves of `lo..hi` pushed, the lower on top; where the middle has no station, the
+/// span unproven at the floor.
+fn bisect(
+    blend: &Blend,
+    layout: Layout,
+    lo: Knot,
+    hi: Knot,
+    depth: usize,
+    stack: &mut Vec<Piece>,
+    memo: &mut SectionMemo,
+) -> Result<(), Option<SpanProof>> {
+    let mid = 0.5 * (lo.t + hi.t);
+    if !(mid > lo.t && mid < hi.t) {
+        let s = sampled(blend, layout, &lo, &hi, memo);
+        return Err(Some(SpanProof::Unproven {
+            sampled: s,
+            why: Undecided::Floor,
+        }));
+    }
+    let Ok(m) = knot(blend, layout, mid, memo) else {
+        let s = sampled(blend, layout, &lo, &hi, memo);
+        return Err(Some(SpanProof::Unproven {
+            sampled: s,
+            why: Undecided::Floor,
+        }));
+    };
+    stack.push(Piece {
+        lo: m.clone(),
+        hi,
+        kept: None,
+        depth: depth + 1,
+    });
+    stack.push(Piece {
+        lo,
+        hi: m,
+        kept: None,
+        depth: depth + 1,
+    });
+    Ok(())
+}
+
+/// The net of the decided spans, in order.
+fn build(
+    blend: &Blend,
+    along: Extent1d,
+    tolerance: f64,
+    layout: Layout,
+    done: &[(Knot, Knot, SpanProof)],
+    recertified: usize,
+) -> Result<BlendNet, NetError> {
+    let cols = layout.controls();
+    let mut ku = Vec::new();
+    let mut weighted = Vec::new();
+    let mut weights = Vec::new();
+    let mut knots: Vec<Knot> = Vec::new();
+    let mut spans = Vec::new();
+    let refuse = |e| NetError::Net(e);
+    for (i, (lo, hi, proof)) in done.iter().enumerate() {
+        let c = coefs(lo, hi);
+        if !coefs_valid(&c) || c.iter().any(|r| r.len() != cols) {
+            return Err(NetError::Net(NurbsSurfaceError::BadWeights(
+                scx_nurbs_surface::WeightCause::NotPositive {
+                    row: 3 * i,
+                    col: 0,
+                    weight: f64::NAN,
+                },
+            )));
+        }
+        if i == 0 {
+            ku.extend([lo.t; 4]);
+            knots.push(lo.clone());
+        } else {
+            ku.extend([lo.t; 3]);
+        }
+        let skip = usize::from(i != 0);
+        for row in c.iter().skip(skip) {
+            for &[x, y, z, w] in row {
+                weighted.push([x, y, z]);
+                weights.push(w);
+            }
+        }
+        knots.push(hi.clone());
+        spans.push(SpanBound {
+            along: Extent1d::new(lo.t, hi.t).ok_or(NetError::Refused)?,
+            uv: Extent2d::from_bounds(lo.t, 0.0, hi.t, 1.0).ok_or(NetError::Refused)?,
+            proof: *proof,
+        });
+    }
+    let last = knots.last().map_or(f64::NAN, |k| k.t);
+    ku.extend([last; 4]);
+    let rows = weighted.len() / cols.max(1);
+    let (pv, kv) = layout.knots();
+    let ku = KnotVector::new(3, ku).map_err(|cause| {
+        refuse(NurbsSurfaceError::BadKnots {
+            axis: scx_nurbs_surface::ParamAxis::U,
+            cause,
+        })
+    })?;
+    let kv = KnotVector::new(pv, kv).map_err(|cause| {
+        refuse(NurbsSurfaceError::BadKnots {
+            axis: scx_nurbs_surface::ParamAxis::V,
+            cause,
+        })
+    })?;
+    let net = NurbsSurface::from_homogeneous(
+        ku,
+        kv,
+        Net::new(rows, cols, weighted).map_err(refuse)?,
+        Net::new(rows, cols, weights).map_err(refuse)?,
+    )
+    .map_err(refuse)?;
+    Ok(BlendNet {
+        blend: blend.clone(),
+        along,
+        tolerance,
+        layout,
+        knots,
+        spans,
+        recertified,
+        net,
+    })
+}
+
+impl BlendNet {
+    /// The blend.
+    #[must_use]
+    pub const fn blend(&self) -> &Blend {
+        &self.blend
+    }
+
+    /// The run of spine parameters.
+    #[must_use]
+    pub const fn along(&self) -> Extent1d {
+        self.along
+    }
+
+    /// The tolerance asked.
+    #[must_use]
+    pub const fn tolerance(&self) -> f64 {
+        self.tolerance
+    }
+
+    /// The net.
+    #[must_use]
+    pub const fn net(&self) -> &NurbsSurface<3> {
+        &self.net
+    }
+
+    /// The spans in order, each with its certificate.
+    #[must_use]
+    pub fn spans(&self) -> &[SpanBound] {
+        &self.spans
+    }
+
+    /// The spans certified (or found unproven) by the call that made this net; the rest
+    /// were kept from the net it edited.
+    #[must_use]
+    pub const fn recertified(&self) -> usize {
+        self.recertified
+    }
+
+    /// The largest certified bound when every span is certified; `None` where one is not.
+    #[must_use]
+    pub fn bound(&self) -> Option<f64> {
+        self.spans.iter().try_fold(0.0_f64, |m, s| match s.proof {
+            SpanProof::Certified { bound } => Some(m.max(bound)),
+            SpanProof::Unproven { .. } => None,
+        })
+    }
+
+    /// The first unproven span's cause, `None` when every span is certified.
+    #[must_use]
+    pub fn undecided(&self) -> Option<Undecided> {
+        self.spans.iter().find_map(|s| match s.proof {
+            SpanProof::Unproven { why, .. } => Some(why),
+            SpanProof::Certified { .. } => None,
+        })
+    }
+
+    /// The net of the same blend over `along`: the spans inside it kept with their
+    /// certificates, the spans its ends cut or add certified ([`BlendNet::recertified`]).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Blend::to_nurbs`].
+    pub fn edited(
+        &self,
+        along: Extent1d,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, NetError> {
+        check(along, self.tolerance)?;
+        let (t0, t1) = (along.min(), along.max());
+        let blend = &self.blend;
+        let mut memo = SectionMemo::new();
+        let mut pieces = Vec::new();
+        let first = self.knots.first().map_or(f64::NAN, |k| k.t);
+        let last = self.knots.last().map_or(f64::NAN, |k| k.t);
+        // new spans below the old run, cut at the spine's knots
+        let fresh = |lo: f64, hi: f64, pieces: &mut Vec<Piece>, memo: &mut SectionMemo| {
+            let ext = Extent1d::new(lo, hi).ok_or(NetError::Refused)?;
+            let ks = cuts(blend.spine(), ext)
+                .into_iter()
+                .map(|t| knot(blend, self.layout, t, memo))
+                .collect::<Result<Vec<_>, _>>()?;
+            for w in ks.windows(2) {
+                if let [a, b] = w {
+                    pieces.push(Piece {
+                        lo: a.clone(),
+                        hi: b.clone(),
+                        kept: None,
+                        depth: 0,
+                    });
+                }
+            }
+            Ok::<(), NetError>(())
+        };
+        if t0 < first {
+            fresh(t0, first.min(t1), &mut pieces, &mut memo)?;
+        }
+        for (w, span) in self.knots.windows(2).zip(&self.spans) {
+            let [a, b] = w else { continue };
+            if b.t <= t0 || a.t >= t1 {
+                continue;
+            }
+            let lo = if a.t < t0 {
+                knot(blend, self.layout, t0, &mut memo)?
+            } else {
+                a.clone()
+            };
+            let hi = if b.t > t1 {
+                knot(blend, self.layout, t1, &mut memo)?
+            } else {
+                b.clone()
+            };
+            let kept = (lo.t == a.t && hi.t == b.t).then_some(span.proof);
+            pieces.push(Piece {
+                lo,
+                hi,
+                kept,
+                depth: 0,
+            });
+        }
+        if t1 > last {
+            fresh(last.max(t0), t1, &mut pieces, &mut memo)?;
+        }
+        finish(
+            blend,
+            along,
+            self.tolerance,
+            self.layout,
+            pieces,
+            budget,
+            stop,
+            &mut memo,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests;

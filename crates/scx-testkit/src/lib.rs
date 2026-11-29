@@ -55,6 +55,7 @@ pub mod csg;
 pub mod curve_surface;
 pub mod data;
 pub mod dd;
+pub mod dxf;
 pub mod exact;
 pub mod mesh;
 pub mod mp;
