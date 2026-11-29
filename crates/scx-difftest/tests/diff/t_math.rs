@@ -307,34 +307,81 @@ diff!(centroid_and_mean_radius_overflow, |i: usize| {
         m::math::centroid_and_mean_radius(&pts)
     })
 });
-diff!(unit_2d, |v: P| m::math::unit_2d(v));
-diff!(unit_between_2d, |a: P, b: P| m::math::unit_between_2d(a, b));
-diff!(left_normal_between_2d, |a: P, b: P| {
-    m::math::left_normal_between_2d(a, b)
-});
-diff!(tangent_arc_centre_2d, |a: P, b: P, d: P| {
-    m::math::tangent_arc_centre_2d(a, b, d)
-});
-diff!(bisector_centre_2d, |a: P, b: P, p: P| {
-    m::math::bisector_centre_2d(a, b, p)
-});
-diff!(is_square_to_radius_2d, |c: P, p: P, d: P| {
-    m::math::is_square_to_radius_2d(c, p, d)
+// The 2D arc helpers: scx refuses with typed causes decided exactly where the pin uses
+// floors (`pin_arc`); each scx body is mapped to the pin's shape, so the two compare.
+diff!(unit_2d, pin_defect = crate::pin_arc::unit_2d, |v: P| {
+    m::math::unit_2d(v)
 });
 diff!(
+    unit_between_2d,
+    pin_defect = crate::pin_arc::unit_between_2d,
+    |a: P, b: P| m::math::unit_between_2d(a, b).ok(),
+    m::math::unit_between_2d(a, b)
+);
+diff!(
+    left_normal_between_2d,
+    pin_defect = crate::pin_arc::left_normal_between_2d,
+    |a: P, b: P| m::math::left_normal_between_2d(a, b).ok(),
+    m::math::left_normal_between_2d(a, b)
+);
+diff!(
+    tangent_arc_centre_2d,
+    pin_defect = crate::pin_arc::tangent_arc_centre_2d,
+    |a: P, b: P, d: P| {
+        m::math::tangent_arc_centre_2d(a, b, crate::pin_arc::unit_dir(d))
+            .ok()
+            .map(|c| (c.centre, c.radius))
+    },
+    m::math::tangent_arc_centre_2d(a, b, crate::pin_arc::unit_dir(d))
+);
+diff!(
+    bisector_centre_2d,
+    pin_defect = crate::pin_arc::bisector_centre_2d,
+    |a: P, b: P, p: P| m::math::bisector_centre_2d(a, b, p).ok().map(|c| c.point),
+    m::math::bisector_centre_2d(a, b, p)
+);
+// The pin answers `false` where `p` is on the centre: scx's `Coincident`.
+diff!(
+    is_square_to_radius_2d,
+    pin_defect = crate::pin_arc::is_square_to_radius_2d,
+    |c: P, p: P, d: P| {
+        match m::math::is_square_to_radius_2d(c, p, crate::pin_arc::unit_dir(d)) {
+            Ok(b) => Some(b),
+            Err(m::math::ArcRefusal::Coincident) => Some(false),
+            Err(_) => None,
+        }
+    },
+    Some(m::math::is_square_to_radius_2d(
+        c,
+        p,
+        crate::pin_arc::unit_dir(d)
+    ))
+);
+diff!(
     circumcentre_2d,
-    |a: P, b: P, c: P| m::math::circumcentre_2d(a, b, c)
+    pin_defect = crate::pin_arc::circumcentre_2d,
+    |a: P, b: P, c: P| m::math::circumcentre_2d(a, b, c).ok().map(|c| c.point),
+    m::math::circumcentre_2d(a, b, c)
 );
 diff!(
     three_point_circle_2d,
     pin_defect = crate::pin_defects::three_point_circle_2d,
-    |a: P, b: P, c: P| m::math::three_point_circle_2d(a, b, c)
+    |a: P, b: P, c: P| {
+        m::math::three_point_circle_2d(a, b, c)
+            .ok()
+            .map(|a| (a.circle.centre, a.circle.radius, a.sweep))
+    },
+    m::math::three_point_circle_2d(a, b, c)
 );
 diff!(
     arc_third_point_2d,
+    pin_defect = crate::pin_arc::arc_third_point_2d,
     |a: P, b: P, h: P, r: Option<f64>, sw: Option<f64>| {
         m::math::arc_third_point_2d(a, b, h, r, sw)
-    }
+            .ok()
+            .map(|c| c.point)
+    },
+    m::math::arc_third_point_2d(a, b, h, r, sw)
 );
 
 diff!(constants, || [

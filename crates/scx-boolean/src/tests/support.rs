@@ -22,8 +22,14 @@ fn signs(body: &Brep) -> Vec<(ShellId, Option<Sign>)> {
             if let Some(got) = got {
                 assert_eq!(got, want, "{:?}", s.id());
             }
-            // A unit a face for each of at most six planes tried.
-            assert!(budget.used() <= 6 * s.faces().count() as u64);
+            // For each of at most six planes tried, a unit a face, and for each neighbour
+            // whose box crosses the plane, a unit an edge and one for each of at most 341
+            // uv parts (`reach`, four levels of quarters).
+            let reach: u64 = s
+                .faces()
+                .map(|(f, _)| 1 + 341 + f.loops().map(|l| l.uses().count()).sum::<usize>() as u64)
+                .sum();
+            assert!(budget.used() <= 6 * reach);
             (s.id(), got)
         })
         .collect()
@@ -103,7 +109,8 @@ fn curved_extremes_and_tilted_blocks_fall_back_or_agree() {
     .unwrap()
     .body;
     assert_eq!(found(&ball), 0);
-    // A block tilted off every axis: its neighbours' boxes cross each face's plane.
+    // A block tilted off every axis: its neighbours' boxes cross each face's plane, but
+    // their edges' ends do not (`reach`).
     let tilted = block(
         &frame([0.0; 3], [1.0, 1.0, 1.0], [1.0, -1.0, 0.0]),
         [Length::from_mm(1.0); 3],
@@ -111,7 +118,7 @@ fn curved_extremes_and_tilted_blocks_fall_back_or_agree() {
     )
     .unwrap()
     .body;
-    signs(&tilted);
+    assert_eq!(found(&tilted), 2);
     // Turned about z only: the top and bottom still support it.
     let turned = block(
         &frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 1.0, 0.0]),
@@ -121,4 +128,37 @@ fn curved_extremes_and_tilted_blocks_fall_back_or_agree() {
     .unwrap()
     .body;
     assert_eq!(found(&turned), 2);
+}
+
+#[test]
+fn sphere_caps_are_signed_by_their_cut_planes() {
+    // A sphere less a slab through its middle: each cap's sphere face has a box that
+    // crosses its cut plane (its uv box spans latitudes it does not reach), but its
+    // circle edge lies in the plane and its partials along the normal keep the parts of
+    // its uv box away from a critical point except at the cap's pole, beyond the plane.
+    // A slab tilted to the sphere's axis still falls back: the partial enclosures over
+    // the parts that straddle the cut circle are too wide to rule out a critical point.
+    let doc = Document::default();
+    let ball = sphere(
+        &frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        Length::from_mm(1.5),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let slab = block(
+        &frame([-0.5, -4.0, -4.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        [
+            Length::from_mm(1.0),
+            Length::from_mm(8.0),
+            Length::from_mm(8.0),
+        ],
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let caps = subtract(&ball, &slab);
+    let s = signs(&caps);
+    assert_eq!(s.len(), 4);
+    assert_eq!(found(&caps), 4);
 }

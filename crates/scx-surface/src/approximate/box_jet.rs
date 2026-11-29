@@ -29,15 +29,12 @@ use scx_num::jet::SurfaceJet;
 use scx_num::ring::Ring;
 use scx_num::trig::{Ranged, Trig};
 
-/// The total order a [`BoxJet`] holds.
-pub(super) const ORDER: usize = 3;
-
-const W: usize = ORDER + 1;
-
-/// `F^(i,j) / (i! j!)` for `i + j <= 3`, each enclosed over a box (module docs).
+/// `F^(i,j) / (i! j!)` for `i + j < W`, each enclosed over a box (module docs): total order
+/// `W - 1`, by default 3 (`partials_over`'s); order 4 for an offset's base (its normal's
+/// partials to order 3 need the base's to order 4) and 2 at a box's centre.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct BoxJet {
-    /// `c[i][j]`, zero past `i + j > ORDER`.
+pub(crate) struct BoxJet<const W: usize = 4> {
+    /// `c[i][j]`, zero past `i + j >= W`.
     c: [[Ivl; W]; W],
 }
 
@@ -51,7 +48,10 @@ fn is_zero(x: Ivl) -> bool {
     x.lo == 0.0 && x.hi == 0.0
 }
 
-impl BoxJet {
+impl<const W: usize> BoxJet<W> {
+    /// The total order held.
+    const ORDER: usize = W - 1;
+
     /// The constant enclosed by `x`.
     fn constant(x: Ivl) -> Self {
         let mut c = [[zero(); W]; W];
@@ -60,7 +60,7 @@ impl BoxJet {
     }
 
     /// The variable `u` (`axis` 0) or `v` (1) over `t`: slope one.
-    pub(super) fn variable(t: Ivl, axis: usize) -> Self {
+    pub(crate) fn variable(t: Ivl, axis: usize) -> Self {
         let mut out = Self::constant(t);
         if axis == 0 {
             out.c[1][0] = Ivl::from(1.0);
@@ -84,12 +84,54 @@ impl BoxJet {
         self.c[0][0]
     }
 
-    /// The partials `F^(i,j)` of the coordinates of `x`, `i + j <= 3`.
-    pub(super) fn partials<const D: usize>(x: &[Self; D]) -> SurfaceJet<[Ivl; D], 3> {
+    /// The partials `F^(i,j)` of the coordinates of `x`, `i + j <= N`: whole past the order
+    /// held.
+    pub(crate) fn partials<const D: usize, const N: usize>(
+        x: &[Self; D],
+    ) -> SurfaceJet<[Ivl; D], N> {
         SurfaceJet::from_fn(|i, j| {
+            if i + j > Self::ORDER {
+                return [Ivl::whole(); D];
+            }
             let scale = Ivl::from(factorial(i) * factorial(j));
             x.map(|x| x.at(i, j) * scale)
         })
+    }
+
+    /// The same function's jet to total order `V - 1`, its coefficients past `W - 1` whole.
+    pub(crate) fn to_order<const V: usize>(self) -> BoxJet<V> {
+        let mut c = [[zero(); V]; V];
+        for (i, row) in c.iter_mut().enumerate() {
+            for (j, o) in row.iter_mut().enumerate().take(V - i) {
+                *o = if i + j < W {
+                    self.at(i, j)
+                } else {
+                    Ivl::whole()
+                };
+            }
+        }
+        BoxJet { c }
+    }
+
+    /// `∂/∂u` (`axis` 0) or `∂/∂v` (1) to total order `V - 1`, exact to order `W - 2`, its
+    /// coefficients past that whole: `V = W - 1` keeps all it can.
+    pub(crate) fn partial<const V: usize>(&self, axis: usize) -> BoxJet<V> {
+        let mut c = [[zero(); V]; V];
+        for (i, row) in c.iter_mut().enumerate() {
+            for (j, o) in row.iter_mut().enumerate().take(V - i) {
+                let (from, k) = if axis == 0 {
+                    ((i + 1, j), i + 1)
+                } else {
+                    ((i, j + 1), j + 1)
+                };
+                *o = if from.0 + from.1 < W {
+                    self.at(from.0, from.1) * Ivl::from(k as f64)
+                } else {
+                    Ivl::whole()
+                };
+            }
+        }
+        BoxJet { c }
     }
 
     /// `Σ_k f[k] (self - self(0))^k`, `f[k]` an enclosure of the `k`-th Taylor coefficient
@@ -97,8 +139,8 @@ impl BoxJet {
     fn compose(self, f: [Ivl; W]) -> Self {
         let mut h = self;
         h.c[0][0] = zero();
-        let mut out = Self::constant(f[ORDER]);
-        for &fk in f.iter().take(ORDER).rev() {
+        let mut out = Self::constant(f.last().copied().unwrap_or_else(zero));
+        for &fk in f.iter().take(Self::ORDER).rev() {
             out = out * h;
             out.c[0][0] = out.c[0][0] + fk;
         }
@@ -119,7 +161,7 @@ impl BoxJet {
         self.compose(f)
     }
 
-    /// `∂/∂u` (`axis` 0) or `∂/∂v` (1): exact to order 2, the order-3 terms zero (unknown).
+    /// `∂/∂u` (`axis` 0) or `∂/∂v` (1): exact to order `W - 2`, the top terms zero (unknown).
     fn derivative(&self, axis: usize) -> Self {
         let mut out = Self::constant(zero());
         for (i, row) in out.c.iter_mut().enumerate() {
@@ -129,7 +171,7 @@ impl BoxJet {
                 } else {
                     ((i, j + 1), j + 1)
                 };
-                if from.0 + from.1 <= ORDER {
+                if from.0 + from.1 <= Self::ORDER {
                     *o = self.at(from.0, from.1) * Ivl::from(k as f64);
                 }
             }
@@ -138,12 +180,28 @@ impl BoxJet {
     }
 }
 
-/// `k!` for `k <= ORDER`, exact.
+/// `k!` for `k` up to 18, exact.
 fn factorial(k: usize) -> f64 {
     (1..=k).fold(1.0, |acc, i| acc * i as f64)
 }
 
-impl Add for BoxJet {
+/// The Taylor coefficients `f^(k) / k!`, `k < W`, of a function whose derivatives cycle
+/// through `cycle` (`f^(k) = cycle[k % 4]`), its value `value`: `k = 0, 1` as they are, past
+/// that times `1 / k!` (`1 / 2` exact, the rest enclosed).
+fn taylor<const W: usize>(value: Ivl, cycle: [Ivl; 4]) -> [Ivl; W] {
+    let mut f = [zero(); W];
+    for (k, fk) in f.iter_mut().enumerate() {
+        let d = cycle.get(k % 4).copied().unwrap_or(value);
+        *fk = match k {
+            0 | 1 => d,
+            2 => d * Ivl::from(0.5),
+            _ => d * (Ivl::from(1.0) / Ivl::from(factorial(k))),
+        };
+    }
+    f
+}
+
+impl<const W: usize> Add for BoxJet<W> {
     type Output = Self;
     fn add(mut self, o: Self) -> Self {
         for (i, (row, orow)) in self.c.iter_mut().zip(&o.c).enumerate() {
@@ -155,7 +213,7 @@ impl Add for BoxJet {
     }
 }
 
-impl Sub for BoxJet {
+impl<const W: usize> Sub for BoxJet<W> {
     type Output = Self;
     fn sub(mut self, o: Self) -> Self {
         for (i, (row, orow)) in self.c.iter_mut().zip(&o.c).enumerate() {
@@ -168,7 +226,7 @@ impl Sub for BoxJet {
 }
 
 /// Exact: every coefficient negated.
-impl Neg for BoxJet {
+impl<const W: usize> Neg for BoxJet<W> {
     type Output = Self;
     fn neg(mut self) -> Self {
         for row in &mut self.c {
@@ -180,7 +238,7 @@ impl Neg for BoxJet {
     }
 }
 
-impl Mul for BoxJet {
+impl<const W: usize> Mul for BoxJet<W> {
     type Output = Self;
     fn mul(self, o: Self) -> Self {
         // Exact zeros (the variables' and constants' terms, `compose`'s constant term) are
@@ -206,7 +264,7 @@ impl Mul for BoxJet {
     }
 }
 
-impl Div for BoxJet {
+impl<const W: usize> Div for BoxJet<W> {
     type Output = Self;
     fn div(self, o: Self) -> Self {
         // A constant divisor divides each coefficient.
@@ -229,14 +287,14 @@ impl Div for BoxJet {
     }
 }
 
-impl Ring for BoxJet {
+impl<const W: usize> Ring for BoxJet<W> {
     fn lift(d: f64) -> Self {
         Self::constant(Ivl::from(d))
     }
 }
 
 /// [`Jet2`](scx_num::jet::Jet2)'s (module docs).
-impl Ranged for BoxJet {
+impl<const W: usize> Ranged for BoxJet<W> {
     fn ends(self) -> (f64, f64) {
         self.value().ends()
     }
@@ -273,20 +331,19 @@ impl Ranged for BoxJet {
     }
 }
 
-impl Trig for BoxJet {
+impl<const W: usize> Trig for BoxJet<W> {
     fn sin_cos(self) -> (Self, Self) {
         let (s, c) = self.value().sin_cos();
-        let (half, sixth) = (Ivl::from(0.5), Ivl::from(1.0) / Ivl::from(6.0));
-        let fs = [s, c, -(s * half), -(c * sixth)];
-        let fc = [c, -s, -(c * half), s * sixth];
+        // The derivatives of sine cycle s, c, -s, -c; of cosine c, -s, -c, s.
+        let fs = taylor(s, [s, c, -s, -c]);
+        let fc = taylor(c, [c, -s, -c, s]);
         (self.compose(fs), self.compose(fc))
     }
 
     fn sinh_cosh(self) -> (Self, Self) {
         let (s, c) = self.value().sinh_cosh();
-        let (half, sixth) = (Ivl::from(0.5), Ivl::from(1.0) / Ivl::from(6.0));
-        let fs = [s, c, s * half, c * sixth];
-        let fc = [c, s, c * half, s * sixth];
+        let fs = taylor(s, [s, c, s, c]);
+        let fc = taylor(c, [c, s, c, s]);
         (self.compose(fs), self.compose(fc))
     }
 
