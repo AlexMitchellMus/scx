@@ -35,10 +35,12 @@ three counts (Q5, TE7, 04 row 2).**
   - `K/teeth/shaft_spline.rs`: the planning half "knows numbers and outlines, not a body, a
     command or a cut".
 - *`scx-features` computes no geometry.* 01:128 defines it as feature compositions that
-  "compute no geometry itself". Yet `O/shaft_spline.rs` (864 lines) computes geometry:
-  `cutter_section`, `space_section`, `space_region`, `chamfer_section`, `chamfer_plane`,
-  `off_cylinder`, `outline_points` and `bezier_pieces`. Moving the planning there breaks the
-  01 row that 79 is amending.
+  "compute no geometry itself". Yet the planning and seat code computes geometry: sections,
+  seat frames and gaps. Moving the planning there breaks the 01 row that 79 is amending.
+  (Corrected during the 79 revision: `O/shaft_spline.rs`'s `cutter_section`, `space_section`,
+  `off_cylinder` and similar entries are thin wrappers that call `kernel::seat` and
+  `kernel::section`, e.g. :159, :182, :216. The geometry is in the kernel `teeth` module, so
+  the conclusion stands.)
 
 *Fix.*
 

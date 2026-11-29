@@ -1,5 +1,25 @@
 # 79 - Layer 4: the idiom hunt ahead of `scx-sketch`, `scx-teeth` and `scx-dxf`
 
+> **Revised 11-29 after review** (`review-79.md`, plus the coordinator's rulings on 78-80). What
+> changed:
+>
+> - `round_face` stays in `scx-bodyq`, where BW11 already ported it. `seat` and `shaft_spline`
+>   planning stay in `scx-teeth`, where their geometry is computed. Nothing moves to
+>   `scx-features` (§3.1, §3.7, Q5).
+> - The f64 "cancellation" claim for `inv` and `u - atan u` is dropped. The stated gain is tighter
+>   enclosures near the base circle (§3.2, §3.3).
+> - TE2 solves the 2×2 system `fillet(phi) = flank(v)`. The old `g(phi)` is undefined below the
+>   base circle.
+> - The task table has new prerequisite rows:
+>   - SK0: the `Trig`/`Ranged` split in `scx-num`;
+>   - TE0: the `Ivl` soundness basis;
+>   - DX6 to DX9: elliptical arcs, degree trig, the recognition port and end-joining.
+> - SK2 now stays in `scx-num`. SK3 is split. DX1 is described as it is being built.
+> - Added: a capability ledger (§1.3) and a proposed 06 entry for code derived from the
+>   application (§9.1).
+> - The seven 04 rows are amended to the review's verdicts, and the open questions are marked
+>   answered.
+
 Written for solidcorex, 2026-11-29. Step 5 of 01 §10.2 (01:1354) widens the geometry of layers
 1 to 4. It names three crates that nobody has started. All three sit on `scx-planar` (01:88-90):
 
@@ -23,7 +43,7 @@ note gives:
 6. what `scx-planar`, `scx-num`, `scx-algo` and `scx-nurbs` already provide;
 7. the proposed Rust shape.
 
-§1 gives the rulings shared by the three crates. §2 to §4 are the crate sections. §5 is the task
+§1 gives the rulings shared by the three crates and the capability ledger (§1.3). §2 to §4 are the crate sections. §5 is the task
 table and its graph. §6 gives the truth tests per task, §7 the open questions, §8 the case against
 this plan, §9 the proposed 04 rows and §10 what this note did not do.
 
@@ -61,7 +81,7 @@ this plan, §9 the proposed 04 rows and §10 what this note did not do.
 | Teeth (all of `K/teeth*`) | `teeth.rs` (175) and 13 files under `K/teeth/` | 11,812 in files, 24,715 with `K/teeth/tests/` | 72 (fit 23, shaft_spline 20, outline 11, bspline 4, seat 3, five others 2 or fewer each) | 65 | 130 in `K/teeth/tests/` (~12,900 lines) |
 | DXF (pin) | `O/dxf.rs` (8), `O/dxf/{import 20, export 182, export/bounds 129}`, `K/prism/{arc_conversion 1,305, bounds 111, transform 71}` | 1,826 | 0 | 6 | 10 of the 73 in `K/prism/tests.rs` touch conversion |
 | DXF (application) | `AI/dxf.rs` (4,172) and `AI/dxf/*` (1,214), `AI/dxf_out.rs` (3,625) and `AI/dxf_out/*` (4,480), `AI/sketch2d.rs` (83) | 13,574 | 20 in `AI/dxf.rs` | — | 113 in `dxf.rs`, 70 in `dxf_out.rs`, 25 in `crates/io/tests/dxf_paths.rs` |
-| Sketch solver (application) | `AS/` (`solver.rs` 4,546, `wire_solve.rs` 2,076, `linalg.rs`, `sparse.rs`, `redundancy.rs`, `decompose.rs`, …) | 51,908 | not counted | — | not counted |
+| Sketch solver (application) | `AS/` (`solver.rs` 4,546, `wire_solve.rs` 2,076, `linalg.rs` 335, `sparse.rs` 449, `redundancy.rs` 245, `decompose.rs` 1,103, `loci.rs` 1,393, `construct.rs` 351, `profiles.rs` 3,704, `offset.rs` 475, …) | 51,159 (`find crates/sketch/src -name '*.rs' \| xargs wc -l`; the first draft's 51,908 had no stated method) | not counted | — | not counted |
 
 The teeth files, non-test lines (to the first `#[cfg(test)]`) / swallows / literals:
 `teeth.rs` 120/1/2, `bound.rs` 421/0/3, `bspline.rs` 206/1/0 (510 with tests), `fit.rs` 1,244/11/6
@@ -93,7 +113,7 @@ include a few test-gated helpers, such as `bspline.rs:209` (MEASURED).
 ### 1.2 Rulings for these crates (JUDGED)
 
 - **R1. No fixed epsilon decides a branch.** A branch is decided either by an exact predicate
-  (`scx-planar`'s orientation and in-circle tests, READ) or by a certified enclosure. The
+  (`scx-num/src/predicates.rs`'s orientation and in-circle tests, READ) or by a certified enclosure. The
   resolution (04) is the only length scale, and it is an input.
 - **R2. Typed errors with the 04 kinds** (Refused, Unsupported, Exhausted, Cancelled, Defect),
   each with a cause enum. No `String` reasons, no `Option` for a refusal, and no NaN default.
@@ -108,7 +128,52 @@ include a few test-gated helpers, such as `bspline.rs:209` (MEASURED).
   and carries its certified bound. It is never the stored value.
 - **R6. Truth over pin.** Where the pin's value is approximate and an exact or better-rounded one
   is correct, the result changes. The difftest records the difference as `better` and gives the
-  closed form that decides it (04, 11-27).
+  closed form that decides it (04, 11-27). A `better` label needs an output difference beyond
+  rounding that a difftest can show. A form that only tightens an enclosure is not labelled
+  `better`; it is justified by the convergence it buys (§3.3).
+- **R7. Accuracy is reported only as a certified upper bound.** Where no bound is certified,
+  nothing is reported (coordinator ruling J).
+- **R8. Counts are work, not refusals.** Caps such as `MAX_TEETH`, `MAX_CURVE_POINTS`,
+  `MAX_ENTITIES` and `MAX_BLOCK_DEPTH` become Budget charges (`Exhausted`), not `Refused`.
+  Only a geometric impossibility is refused, and it carries the cause that makes it so (04: valid
+  input never refused).
+
+### 1.3 Capability ledger (READ the pin's pub items, ops entries and application callers; JUDGED homes)
+
+"Row" is the task in §5 or an existing row. "Not ported" means the capability is a workaround that
+the rulings remove, and the reason is given.
+
+| Pin capability | Called from | scx home | Row or replacement |
+|---|---|---|---|
+| `Dual`, `Num`, `V<T>` (`K/eval/constraint.rs:8-60`) | `AS/wire_solve.rs:797-839` (seeding), `AS/wire_dual.rs` (re-export only) | `scx_sketch::Grad<N>` over the split `scx-num` traits | SK0, SK1 |
+| residuals `size`, `unit`, `circumcenter`, `circumradius`, `point_on_line`, `point_on_circle`, `plane_distance`, `plane_angle`, `plane_reversed`, `plane_angle_residual` (`K/eval/constraint.rs:235-310`) | wire solve | `scx_sketch` residuals over `T` | SK1 |
+| `weight` (:236) | wire solve | a per-iteration constant of the solve (Q3) | SK1 |
+| `O/constraint.rs`: `of`, `point_on_curve`, `circle_points`, `arc_circle_points`, `same_plane`, `plane_normal`, `plane_point` | `AD/project.rs:2166`, wire solve | `scx_sketch`; `same_plane` decided exactly or with the resolution as input | SK1 |
+| `O/sketch_arc.rs`: `unit_between`, `left_normal_between`, `tangent_arc_centre`, `bisector_centre`, `is_square_to_radius`, `circumcentre`, `three_point_circle`, `arc_third_point` over `K/math.rs:1140-1300` | UI inference, tools, dimensions | `scx_num` `_2d` helpers, already present (`scx-num/src/math.rs:1089-1290`; `three_point_circle_2d` already exact), reworked in place; `scx-sketch` re-exports | SK2 |
+| 2-D solver: LM core (`AS/solver.rs`, `linalg.rs`, `sparse.rs`) | application | `scx_sketch::solve` | SK3a |
+| constructive decomposition (`AS/decompose.rs`, `loci.rs`, `construct.rs`) | application | `scx_sketch` | SK3b |
+| least motion ("small steps preferred", `pinned` elimination; `AS/solver.rs` module doc) | application | an objective option of `solve` | SK3c |
+| sketch profiles: loop finding (`AS/profiles.rs`) | application | `scx_planar` (regions from a sketch's curves) | SK3d |
+| sketch offset (`AS/offset.rs`) | application | `scx_planar` offset of a region (01's planar row), not `scx-sketch` | out of 79; recorded for the planar row |
+| redundancy and rank (`AS/redundancy.rs`) | application | `scx_sketch` | SK4 |
+| `teeth::involute` (`inv`, `External`, `Flank`, `Fillet`, `HubFlank`, bend/held/off) | ops `shaft_spline`, convert, record | `scx_teeth` exact pieces | TE1, TE2 |
+| `teeth::bound` (proved series enclosures) | teeth | replaced by `Trig` over `Ivl` once TE0 settles the soundness basis; ported otherwise | TE0, TE1 |
+| `teeth::outline` (`Role`, `Piece` incl. `Spline { degree, knots, control }`, `Outline`, `points`, `points_of`, `space_section`) | ops, application | `scx_teeth::Outline`; `Piece::Spline` becomes the `nurbs` view, not a piece | TE3, TE6 |
+| `teeth::straight` (straight-sided splines, serrations, hubs, pairs, play) | ops | `scx_teeth` | TE4 |
+| `teeth::master_spline`, `teeth::pair`, `teeth::mesh` | ops | `scx_teeth` | TE5 |
+| `teeth::section` (`outline_loop`, `cutter_section`, `space_region`, `chamfer_section`, `chamfer_plane`, `tooth_at`) | ops `shaft_spline` | `scx_teeth` (2-D sections; plane frames from `scx-num`) | TE6 |
+| `teeth::fit`, `teeth::bspline` | teeth | not ported: FT3 `fit_within` gives certified spans | TE6 |
+| `teeth::shaft_spline` (`SplineNumbers`, `plan`, `fit_to_shaft_within`, `module_for_major_radius`, `same_size`, `tool_margin`, `cutter_radius`) | ops `shaft_spline` | `scx_teeth` (planning from numbers) | TE8 |
+| `teeth::seat` (`RoundFace`, `SeatFrame`, `seat_frame`, `start_candidates`, `off_cylinder`, `axis_gap`, `chord_gap`, …) | ops `shaft_spline`, `teeth::round_face` | `scx_teeth`; one `SeatFrame` type shared with `scx-bodyq` | TE8 |
+| `teeth::round_face` | ops `round_face`, `A/round_face.rs` | `scx_bodyq::round_face` | built (BW11, 74 §34; 01:229) |
+| ops `shaft_spline` (864 lines: wrappers over `teeth::seat`, `teeth::section`, `teeth::shaft_spline` plus record conversion) | application | `scx-features` composes the cut and delegates the geometry to `scx-teeth` (01:245 unchanged) | step 8 |
+| `K/prism/arc_conversion.rs` (`admit_path`, `path_shapes`, `recognized_path`, `exact_piece`, `arc_degrees_certified`, `encoded_scalar`, writer-side `bulge_arc`, `bulged_edge_points`, `EllipseSupport`) | ops `dxf::export`, `dxf::import` | `scx_planar` | DX3 (needs DX8) |
+| `K/prism/{bounds, transform}.rs`; ops `dxf::export::bounds` (`union_bounds`, `supporting_circle`, `ellipse_bounds`, `bulged_bounds`, …) | ops | `scx_planar` exact boxes | DX3 |
+| ops `dxf::import`: `scale_point`, `collapsed_coordinate`, `ellipse_support` | application reader | `scx_dxf` (scaling exact or reported; collapse decided exactly) and `scx_planar::EllipseArc2` | DX2, DX6 |
+| loop recognition used by conversion (`loop_circle`, `loop_ellipse`, `conic_ellipse`; `profile::{Loop2, Seg2}`) | `arc_conversion.rs` | `scx_planar` (01 assigns loop recognition there) | DX8 |
+| application reader `AI/dxf.rs`, `AI/dxf/*`, `AI/sketch2d.rs` (reader `bulge_arc`) | application | `scx_dxf::read` | DX1, DX2 |
+| application writer `AI/dxf_out.rs`, `AI/dxf_out/*` | application | `scx_dxf::write` | DX4 |
+| DXF insert end-joining and simplify (`crates/engine/src/cmd/sketch_import.rs:478`: `tolerance` default 1e-4 mm, clamp 1e-9..10; Douglas-Peucker `simplify`) | application | `scx_planar` join (gap as input, each join reported) and simplify as an option | DX9 |
 
 ## 2. `scx-sketch`
 
@@ -153,8 +218,9 @@ include a few test-gated helpers, such as `bspline.rs:209` (MEASURED).
 | `:136` | `sqrt` derivative set to 0 below `1e-150` | tolerance fallback (a wrong derivative, not a refusal) |
 | `:142` | `atan2` derivative dropped when `r2 <= 1e-300` | tolerance fallback |
 | `:236` | `weight(l) = T::num(l.val().max(1e-9))` drops the derivative of the weight and floors it | silent approximation (JUDGED: a Gauss-Newton scaling, but undocumented as such) |
-| `:242`, `:262` | `unit` and `point_on_line` floor the length at `1e-12` | tolerance fallback |
-| `:291` | `plane_reversed` with `-1e-9 * max(len, 1)` | fixed epsilon decides a sign |
+| `:242`, `:262` | `unit` and `point_on_line` floor the length at `1e-12`; `point_on_line`'s `(p-a)×d / max(|d|, 1e-12)` (:259-264) has no limit as `b → a` (it depends on the direction of approach) | tolerance fallback; no limit exists |
+| `:246` onward | `circumcenter`, `circumradius` unguarded: collinear points give inf/NaN, and `point_on_circle`'s doc says "collinear circle points yield nonfinite residuals, which the caller's solver rejects" | NaN residual path |
+| `:291` | `plane_reversed` (f64 only, not generic; :288-292) with `-1e-9 * max(len, 1)` | fixed epsilon decides a sign |
 | `:310` | `plane_angle_residual` switches formula at `pi/2 - 1e-9` and returns a `Vec<T>` whose length depends on the branch | fixed epsilon; shape changes with value |
 | `:341-350` | `same_plane` with a `1e-6` mm height | fixed epsilon |
 | `O/constraint.rs:22` | `point_on_curve` returns `vec![T::num(f64::NAN)]` for malformed operands | failing default (NaN residual) |
@@ -166,9 +232,14 @@ include a few test-gated helpers, such as `bspline.rs:209` (MEASURED).
 | `AS/solver.rs:7` | central differences | sample standing in for a derivative |
 
 - **Already ported here.** `scx-num/src/math.rs:1089-1290` already holds `unit_2d` …
-  `arc_third_point_2d`, transliterated with the pin's epsilons. They are checked by
-  `scx-difftest/tests/diff/t_math.rs` (READ). The hazards above are therefore in this repository
-  now, not only in the pin.
+  `arc_third_point_2d`. They are checked by `scx-difftest/tests/diff/t_math.rs` (READ).
+  - `three_point_circle_2d` is already exact: expansions, one rounding, sweep
+    `2 atan2(|a×b|, -(a·b))`, no `asin`. It is recorded as `pin_defects::three_point_circle_2d`
+    in `scx-difftest`.
+  - The other helpers keep the pin's `1e-9`/`1e-12`/`1e-6`, so those hazards are in this
+    repository now.
+  - `crates/scx-algo/tests/xplat_pin.rs` calls `circumcentre_2d` and `three_point_circle_2d`.
+    `scx-algo` cannot dev-depend on a crate above it, so the helpers cannot leave `scx-num`.
 
 ### 2.3 Truths and tests (READ)
 
@@ -185,14 +256,19 @@ include a few test-gated helpers, such as `bspline.rs:209` (MEASURED).
 - Central differences cost `2n` residual evaluations per Jacobian. A forward dual of width `N`
   costs one evaluation of `N`-wide arithmetic per `N` columns (JUDGED). The pin's fixed `N = 18`
   is enough for one constraint's local variables. A whole sketch's Jacobian is assembled by
-  seeding each constraint's own variables, which is what `AS/wire_dual.rs` does (READ).
+  seeding each constraint's own variables, which is what `AS/wire_solve.rs:797-839` does (READ;
+  `AS/wire_dual.rs` only re-exports the kernel `Dual`).
 - Dense LM is `O(n³)` up to 4,000 variables per component (`AS/solver.rs:48`). The sparse path
   exists in `AS/sparse.rs`. A port keeps both and chooses by fill (JUDGED).
 
 ### 2.5 What is already here (READ)
 
-- `scx_num::Ring` (lift for `f64` and `Ivl`), `Point2<T>`/`Vec2<T>` generic, `Trig` over `f64`,
-  `Ivl` and the jets, and `fmath`.
+- `scx_num::Ring` (lift for `f64` and `Ivl`), `Point2<T>`/`Vec2<T>`/`Point3<T>`/`Vec3<T>` generic
+  (`UnitVec2` and `UnitVec3` are not), and `fmath`.
+- `Trig` over `f64`, `Ivl` and `Jet2` only. **`Trig: Ranged`**, and `Ranged` requires `ends`, `clip`,
+  `join`, `undefined`, `gap` and `sqr`. Those mean nothing for a forward dual, so `Grad` cannot
+  implement `Trig` until the two are split (SK0). `Trig` itself has only `sin_cos`, `sinh_cosh`,
+  `sqrt` and `atan2`.
 - `scx_num::jet`: fixed-order jets in one or two variables. There is **no `n`-variable gradient
   dual**.
 - `scx_algo::LocalSolveNd<const N>` (closure solver with a `jacobian`), the global solve and
@@ -204,15 +280,18 @@ include a few test-gated helpers, such as `bspline.rs:209` (MEASURED).
 
 ```rust
 // scx-sketch
-/// Forward gradient over N seeded variables; Trig and Ring like f64 and Ivl.
+/// Forward gradient over N seeded variables. `Elem` is the transcendental half of today's
+/// `Trig`, split from `Ranged` by SK0 (name to be settled there).
 pub struct Grad<const N: usize> { pub v: f64, pub d: [f64; N] }
-impl<const N: usize> Trig for Grad<N> { /* fmath values, exact derivative rules */ }
+impl<const N: usize> Elem for Grad<N> { /* fmath values, exact derivative rules */ }
 
 /// Residuals written once over T: f64 for values, Grad for Jacobians, Ivl for certificates.
-pub fn point_on_line<T: Trig>(p: Point3<T>, a: Point3<T>, b: Point3<T>) -> [T; 3];
-pub fn plane_angle<T: Trig>(start: Point3<T>, end: Point3<T>, n: UnitVec3<T>) -> Angle<T>;
+pub fn point_on_line<T: Elem>(p: Point3<T>, a: Point3<T>, b: Point3<T>)
+    -> Result<[T; 3], Degenerate>;
+pub fn plane_angle<T: Elem>(start: Point3<T>, end: Point3<T>, n: Vec3<T>) -> Angle<T>; // n unit by contract
 
-/// Arc arithmetic with typed causes decided by exact predicates.
+/// Arc arithmetic with typed causes decided by exact predicates (in scx-num, beside the
+/// existing `_2d` helpers; re-exported by scx-sketch).
 pub fn tangent_arc(from: Point2, dir: UnitVec2, through: Point2) -> Result<Circle2, ArcRefusal>;
 pub fn three_point_arc(a: Point2, b: Point2, c: Point2) -> Result<Arc2, ArcRefusal>;
 pub enum ArcRefusal { Coincident, Collinear, ChordAlongTangent, SweepNotProper }
@@ -226,9 +305,12 @@ pub enum SolveError { Exhausted { best: Values, residual: f64 }, Cancelled,
 ```
 
 - **Residual degeneracy without floors.**
-  - `point_on_line` uses the unnormalised cross product scaled by `|b-a|` once, so it stays
-    defined, with exact derivatives, as `|b-a|` goes to 0 (the residual then measures distance to
-    `a`; JUDGED).
+  - `point_on_line` with `a == b` has no limit: the unnormalised cross product vanishes for every
+    `p`, and the normalised one depends on the direction of approach. It is `Degenerate`, decided
+    exactly (`a == b`). Below that the residual is evaluated as is, and conditioning is recorded
+    only as a certified bound (R7).
+  - `circumcenter`/`circumradius` with collinear points (`orient` of the three is 0, exactly) are
+    `Degenerate`, not inf or NaN.
   - `sqrt` and `atan2` at 0 take the one-sided limit only where it exists. Otherwise the residual
     reports `Degenerate`, and the solver drops the row for that step with a record (JUDGED).
 - **`weight`** becomes an explicit per-iteration constant: frozen at the step's start, so it has
@@ -239,9 +321,12 @@ pub enum SolveError { Exhausted { best: Values, residual: f64 }, Cancelled,
     (04: valid input never refused, a lost accuracy recorded).
   - The `asin` clamp goes away: the half-sweep is `atan2(half-chord, sagitta-side)`, which is
     total.
-- **The `_2d` helpers move out of `scx-num`** into `scx-sketch` with these signatures. The
-  difftest keeps the pin comparison and records the refusal-band differences as `better`
-  (§6, SK2).
+- **The `_2d` helpers stay in `scx-num`** and are reworked there to these signatures. The reason is
+  that `scx-algo`'s xplat test calls them and cannot reach a crate above it. `scx-sketch`
+  re-exports them.
+  - The rework builds on the already exact `three_point_circle_2d`.
+  - The difftest keeps the pin comparison. A refusal-band difference is recorded `better` only
+    where the exact predicate decides a case that the pin's epsilon got wrong (§6, SK2).
 
 ## 3. `scx-teeth`
 
@@ -267,7 +352,8 @@ pub enum SolveError { Exhausted { best: Values, residual: f64 }, Cancelled,
     one, using `bound.rs`'s own rounded series.
 - **The approximations are all in representation and search**, not in the curves (JUDGED from
   the above):
-  1. **The output is samples.** `Piece::Curve { points }` (`outline.rs:32`) holds a flank as a
+  1. **The output is samples.** `Piece::Curve { points }` (`outline.rs:59`; the enum starts at
+     `:31` and also has `Spline { degree, knots, control }`) holds a flank as a
      point chain whose chords are certified within the tolerance (`outline::sampled`,
      `outline.rs:894`, starting from 8 pieces and halving). `MAX_CURVE_POINTS` is 50,000 and
      `MAX_OUTLINE_POINTS` 8e6.
@@ -278,12 +364,20 @@ pub enum SolveError { Exhausted { best: Values, residual: f64 }, Cancelled,
      then 200 bisections, then a `1e-9·(1 + r)` closure check (`involute.rs:558-588`).
   4. **The arc count is proved by a loop**: `ARC_ROUNDS` 64 rounds of sag bounds
      (`outline.rs:291, :324`).
-- **Planning and bodies.**
+- **Planning and the seat** (corrected after review).
   - `shaft_spline.rs` plans a spline from `SplineNumbers` into a `SplinePlan` and refuses with
-    `PlanRefusal` naming the quantity.
-  - `round_face.rs` (774) and `seat.rs` (355) read the **exact body** ("What a body has on and
-    past a round face of it, read from the exact body"). They cannot live in a crate that depends
-    only on `scx-planar` (JUDGED: they go to `scx-features`, Q5).
+    `PlanRefusal` naming the quantity. Its module doc says the planning half "knows numbers and
+    outlines, not a body, a command or a cut".
+  - `seat.rs` (355): "A round face is plain numbers ([`RoundFace`])". It holds seat frames, start
+    candidates and axis and chord gaps from numbers.
+  - `round_face.rs` (774) reads no body either: "The body itself is not read here. A caller that
+    holds it (`solidcore-ops`) answers probes". It is **already ported** as
+    `crates/scx-bodyq/src/round_face.rs` (BW11, 74 §34; 01:229), with its own `SeatFrame`.
+  - None of the three reads a body, so all of them can sit low. `seat` and `shaft_spline` planning
+    stay in `scx-teeth`, where their geometry is computed (01:209 unchanged; coordinator ruling K).
+  - Ops `O/shaft_spline.rs` is a wrapper: each entry converts records and calls
+    `kernel::seat::…`, `kernel::section::…` or the planner (e.g. :159, :182, :216). It is what 01
+    sends to `scx-features` (01:245), and it computes nothing itself.
   - `section.rs` turns outlines into profile segments for sweeps, with Bézier pieces whose degree
     is lowered within the tolerance. `mesh::gap` measures how close two placed parts come (point
     to chord), and `Pair::through_a_cycle` checks the fit.
@@ -297,14 +391,16 @@ pub enum SolveError { Exhausted { best: Values, residual: f64 }, Cancelled,
   - The application, through `A/services.rs` (`shaft_spline`) and `A/round_face.rs`; then
     `AD/{shaft_spline, eval_shaft_spline, walk, document}.rs` and the engine's
     `schema/shaft_spline.rs` and `cmd/shaft_spline.rs`.
-  - 01 sends `shaft_spline` to `scx-features` (01:128).
+  - 01 sends ops `shaft_spline` to `scx-features` (01:245), and the kernel `teeth` module, planning
+    and seat included, to `scx-teeth` (01:209).
 
 ### 3.2 Idiom hazards (READ)
 
 | Where | What | Class |
 |---|---|---|
-| `K/teeth/involute.rs:43` | `inv(a) = a.tan() - a`: cancellation for small `a` (`inv a ≈ a³/3`; at `a = 1e-3` about 6 of 16 digits lost, JUDGED) | precision loss near the base circle |
-| `involute.rs:934` | `roll/rb - atan(roll/rb)`: the same cancellation near the cusp | precision loss |
+| `K/teeth/involute.rs:42-43` | `inv(a) = a.tan() - a`. In f64 this loses relative accuracy of `inv` only: `base()` holds `a` in [1°, 50°], and `inv` is summed only with `s/(2r) = O(pi/z)` (`half_angle` :544, `half_at_base` :1017). The absolute error, about eps·a, is absorbed and no output moves beyond rounding. Over `Ivl` the dependency between `tan a` and `a` widens the enclosure to O(w), not O(a²w) | loose enclosure near the base circle (not an f64 precision defect; corrected after review) |
+| `involute.rs:91-98, :932-935` | `roll - roll.atan()`, `roll/rb - atan(roll/rb)`: the same; f64 results are added to `half_at_base`, and the interval form widens near the cusp | loose enclosure |
+| `teeth.rs:165-172`; `base()` | `MAX_TEETH` 2,000, `MAX_CURVE_POINTS` 50,000, `MAX_OUTLINE_POINTS` 8e6 as refusals; pressure angle held to [1°, 50°] | work caps as refusals (R8); a domain needing a geometric argument |
 | `involute.rs:43, :74, :186, :278, :1221`; `straight.rs:172` | platform `tan`, `sin_cos`, `acos` | not cross-platform (R4) |
 | `involute.rs:558-588` | join by a 4,096-step scan: a double crossing inside one step is missed; then 200 bisections; then `1e-9·(1 + r)` | sample standing in for a proof; fixed epsilon |
 | `fit.rs:555, :1150, :1183` | `unwrap_or(f64::NAN)` on knot and solution reads | failing default |
@@ -326,10 +422,10 @@ pub enum SolveError { Exhausted { best: Values, residual: f64 }, Cancelled,
 | Quantity | Closed form | Pin | Verdict |
 |---|---|---|---|
 | Involute of the base circle | `x = rb(cos t + t sin t)`, `y = rb(sin t - t cos t)`; polar `r = rb/cos a`, `theta = inv a` | exact, by rack height (`Flank`) or unwound length (`HubFlank`) | keep the parameterisations (they suit the rack and the hub); evaluate with `fmath` over `Trig` |
-| `inv a = tan a - a` | `a³/3 + 2a⁵/15 + 17a⁷/315 + 62a⁹/2835 + …` for small `a` | `tan a - a` | **change**: series below a threshold chosen by a written rounding bound, `tan a - a` above (R6) |
-| `L/rb - atan(L/rb)` | `u³/3 - u⁵/5 + u⁷/7 - …` with `u = L/rb` | direct | **change**, as for `inv` |
+| `inv a = tan a - a` | `a³/3 + 2a⁵/15 + 17a⁷/315 + 62a⁹/2835 + …`. The coefficients are positive, so a truncation needs a written tail bound (from the Bernoulli form, valid for \|a\| < pi/2) | `tan a - a` | **f64: keep** `fmath` `tan a - a` (no output difference beyond rounding). **Generic `T`: change**: below a cut-off the series with its tail bound added to the enclosure, for tight `Ivl`/jet enclosures. Over `Ivl` the branch is chosen from `ends()`; both branches are sound, so the choice affects only tightness. No `better` label (R6) |
+| `L/rb - atan(L/rb)` | `u³/3 - u⁵/5 + u⁷/7 - …` with `u = L/rb`: alternating for \|u\| < 1, so the first omitted term bounds the truncation | direct | as for `inv`: f64 keeps the direct form; the generic evaluator uses the series near the cusp |
 | Trochoid root fillet | the rack tip round's envelope (above) | exact | keep |
-| Fillet-flank join, undercut | a root of `g(phi) = angle(F(phi)) - half(|F(phi)|)` | scan, bisect, `1e-9` check | **change**: Krawczyk on `g` over `Ivl` with `bend`'s enclosures; `NoJoin` only when proved absent |
+| Fillet-flank join, undercut | a root of `fillet(phi) - flank(v) = 0` in `(phi, v)`. The first draft's `g(phi) = angle(F(phi)) - half(\|F(phi)\|)` is undefined below the base circle, because `half_angle` is `None` there (:544), and that is exactly where undercut fillets run | scan of 4,096 steps, 200 bisections, `1e-9·(1+r)` check (:558-588) | **change**: 2×2 Krawczyk over `Ivl` boxes in `(phi, v)`, where both curves are defined; `NoJoin` only when every box is excluded |
 | Base, pitch, tip, root radii; tooth thickness `s = m(pi/2 + 2x tan a)` | closed forms | closed forms (`involute.rs:686-781`) | keep; truths for TE1 |
 | The flank as a curve | transcendental: no exact rational form exists | point chain, or a fitted B-spline | **change**: the exact `CurveFn<2>` is the piece; points and NURBS are views with bounds (R5) |
 
@@ -358,8 +454,9 @@ pub enum SolveError { Exhausted { best: Values, residual: f64 }, Cancelled,
   consumer (section, mesh gap, sweep) then works on pieces, not points.
 - `fit.rs` samples at `tol/40` and refits greedily. FT3's `fit_within` certifies each span from
   the source's jets instead (READ: 05's FT3 row, "every span certified").
-- The join costs 4,096 + 200 evaluations per tooth form. A Krawczyk solve on `g` is typically
-  under 20 interval evaluations (JUDGED).
+- The join costs 4,096 + 200 evaluations per tooth form. A 2×2 Krawczyk is expected to take tens
+  of interval evaluations once the enclosures are tight near the base circle (JUDGED; this is what
+  the series forms in §3.3 buy). TE2 measures the count against the pin's before going ready.
 - `mesh::gap` on point chains is point-to-chord. On exact pieces it is a certified curve distance
   (Bézier-hull or Krawczyk), whose cost is set by the aim rather than by the chain length.
 
@@ -368,9 +465,22 @@ pub enum SolveError { Exhausted { best: Values, residual: f64 }, Cancelled,
 - `scx_nurbs::fit::fit_within` on any `CurveFn<D>` (FT3, built 11-28): `eval<T: Trig>`,
   `domain`, `breaks`. A teeth piece implements `CurveFn<2>` and gets a certified NURBS at any aim
   for free. FT1's `deviation` and FT2's interpolation are built too.
-- `scx_num::Trig` over `f64`, `Ivl` and the jets. This replaces `bound.rs` (421 lines) and the
-  hand-written `bend`/`held`/`off` enclosures: the jet of the generic evaluator over `Ivl` is the
-  enclosure.
+- `scx_num::Trig` over `f64`, `Ivl` and `Jet2`. It can replace `bound.rs` (421 lines) and the
+  hand-written `bend`/`held`/`off` enclosures (the jet of the generic evaluator over `Ivl` is the
+  enclosure) **only once TE0 settles the soundness basis**:
+  - `bound.rs` encloses `sin`, `cos` and `atan` by its own rounded series, which is proved.
+  - `scx-num/src/trig.rs` says `Ivl` soundness "rests on fmath's accuracy, which is measured, not
+    proved".
+  - Research 70 records proofs of `fmath`'s correct rounding.
+
+  Either the `trig.rs` sentence is stale, or the replacement would weaken the fillet-separation
+  proof.
+- `scx_bodyq::round_face` (BW11), with its `SeatFrame`: the pin's `teeth::round_face`, already
+  here.
+- There is no procedural 2-D curve in `scx-planar`: `Region` and `Segment` take lines, arcs and
+  circles, and `Curve2` takes lines, conics and Béziers. 77 plans `scx-surface` `Procedural` with a
+  NURBS net. So exactness ends at `scx-teeth`'s 2-D pieces, and bodies take the `nurbs` view with
+  its certified bound until `scx-planar` accepts a procedural curve.
 - `scx_algo` Krawczyk, for the join. `scx_planar::Segment` (lines, arcs, circles) for the
   straight-sided teeth and the arcs of involute teeth.
 
@@ -397,15 +507,26 @@ pub fn nurbs(o: &Outline, aim: &FitAim, budget: &mut Budget, stop: &Stop)
 
 pub enum TeethError { Refused(TeethRefusal), Exhausted, Cancelled, Defect(&'static str) }
 pub enum TeethRefusal { OutOfRange { what: Quantity, value: f64, low: f64, high: f64 },
-    NoJoin, FilletsCross, PiecesDoNotJoin }
+    NoJoin, FilletsCross, PiecesDoNotJoin }   // geometric causes only; counts go on the Budget (R8)
+
+// Planning and the seat, from numbers (TE8)
+pub fn plan(n: &SplineNumbers) -> Result<SplinePlan, TeethError>;
+pub fn seat_frame(face: &RoundFace, pick: Point3, start: Option<Point3>) -> Result<SeatFrame, TeethError>;
 ```
 
-- **Moved out** (Q5): `round_face.rs`, `seat.rs` and `shaft_spline.rs` (planning, defaults,
-  body measures) go to `scx-features`. `bspline.rs` and `fit.rs` are not ported: `scx-nurbs`
-  replaces them. `bound.rs` is not ported: `Trig` over `Ivl` replaces it.
-- **What remains to port** is about 6,900 non-test lines: involute, outline, straight,
-  master_spline, mesh, pair, section and teeth.rs (MEASURED from §0's table, JUDGED to shrink
-  further once pieces are exact).
+- **Nothing moves to `scx-features`** (Q5, corrected after review).
+  - `round_face.rs` is already in `scx-bodyq`.
+  - `seat.rs` and `shaft_spline.rs`'s planning stay in `scx-teeth` (TE8).
+  - **One `SeatFrame`.** `scx-bodyq` already defines one. TE8 moves it down to `scx-teeth` and
+    `scx-bodyq` imports it. The edge `scx-bodyq → scx-teeth` is legal, because `scx-teeth` sits
+    after `scx-planar` and before `scx-bodyq` in layers.txt. This keeps one type, not two.
+- **Not ported.** `bspline.rs` and `fit.rs`: `scx-nurbs` replaces them. `bound.rs`: `Trig` over
+  `Ivl` replaces it once TE0 is settled; otherwise it is ported as the proof source for `Ivl` trig.
+- **What remains to port** is about 7,200 non-test lines: involute (672, a lower bound), outline
+  1,561, straight 1,232, section 700, mesh 723, master_spline 595, pair 221, teeth.rs 120, seat
+  355 and shaft_spline 1,039 (MEASURED from §0's table; JUDGED to shrink once pieces are exact).
+- **Where exactness ends.** The pieces are exact in 2-D. Bodies take the `nurbs` view with its
+  certified bound (77) until a procedural 2-D curve is accepted by `scx-planar`.
 
 ## 4. `scx-dxf`
 
@@ -417,12 +538,16 @@ pub enum TeethRefusal { OutOfRange { what: Quantity, value: f64, low: f64, high:
   against a caller's scalar encoding … Moved from SolidCraft's DXF writer and reader without
   changing arithmetic."
   - `admit_path` (:182), `path_shapes` (:216), `recognized_path` (:256), `exact_piece` (:327),
-    `bulge_arc` (:1152), `bulged_edge_points` (:1211), `arc_fields_finite` (:1250);
+    `bulge_arc` (:1152, writer side: refuses `|b| > 1`, used at :836, :1221 and `AI/dxf_out.rs:429`),
+    `bulged_edge_points` (:1211), `arc_fields_finite` (:1250);
     `MAX_PATH_ITEMS` 200,000 (:152).
   - `arc_degrees_certified` (:441) and `gamma_lower` (:870) carry a rounding certificate for arcs
     written in degrees. `encoded_scalar` (:598) checks that a value survives the file's decimal
     encoding.
   - 01 assigns arc conversion to `scx-planar` (01, `prism` row).
+  - It imports `profile::{Loop2, Seg2, MAX_BEZIER_DEGREE}` and `recognition::{conic_ellipse,
+    loop_circle, loop_ellipse, …}`. 01 assigns loop recognition to `scx-planar` too, but none is
+    ported yet (DX8).
 - **The reader and writer are application code**, hand-written with no DXF crate.
   - Reader `AI/dxf.rs` (4,172) and `AI/dxf/{source_import, text_entity, text_value}`:
     - ASCII only; binary is refused (:32-33), and DWG is detected and refused (:35-37).
@@ -432,10 +557,19 @@ pub enum TeethRefusal { OutOfRange { what: Quantity, value: f64, low: f64, high:
     - The OCS: a non-default extrusion is "admitted as neutral … but projection refused"
       (test :2430).
     - Units: `$INSUNITS` read by `units_scale` (:69).
+    - Elevation (group 30) and thickness (39) are refused (tests :2430, :2855).
+    - Group values are taken as UTF-8 strings. Files before R2007 are code-page encoded
+      (`$DWGCODEPAGE`), and there is no decoding.
   - Writer `AI/dxf_out.rs` (3,625) and `AI/dxf_out/*`: R12-style lines, circles, arcs and points,
     with free-form curves as polylines. The flat pattern adds ELLIPSE and SPLINE. Profiles are
     documented in the pin's `docs/formats/dxf-profiles.md`.
-  - `AI/sketch2d.rs`: `MAX_DRAWING_BYTES` 64 MiB (:61), `MAX_ENTITIES` 1e6 (:59), `bulge_arc`.
+  - `AI/sketch2d.rs`: `MAX_DRAWING_BYTES` 64 MiB (:61), `MAX_ENTITIES` 1e6 (:59), and the reader's
+    `bulge_arc` (:65). It handles any bulge, makes a line for `|b| < 1e-12`, and returns `None` for a
+    chord under `1e-12`. This is a different function from the writer's in `arc_conversion.rs`.
+  - Inserting a drawing into a sketch (`crates/engine/src/cmd/sketch_import.rs:478`) joins ends
+    within `tolerance` (default 1e-4 mm, clamped to 1e-9..10). It can also simplify line runs by
+    Douglas-Peucker. Real files rarely close exactly, and `Region::new` decides closure on the
+    exact points.
 - **Callers.** `A/services.rs` re-exports `dxf`. The sheet-metal flat pattern export has 4 kernel
   cases (`cov-export-dxf-*.json`).
 
@@ -443,7 +577,7 @@ pub enum TeethRefusal { OutOfRange { what: Quantity, value: f64, low: f64, high:
 
 | Where | What | Class |
 |---|---|---|
-| `AI/dxf.rs:69-78` | `units_scale`: codes 1, 2, 5, 6 mapped; **0, 4, unknown and every other code (3 miles, 7 km, 8 µin, 9 mil, 10 yd, 13 µm, 14 dm, …) become 1.0 = mm** | failing default (silent unit change) |
+| `AI/dxf.rs:69-78` | `units_scale`: codes 1 → 25.4, 2 → 304.8, 5 → 10, 6 → 1000; everything else → 1.0 = mm. Code 4 (mm) is correctly 1.0. **0, unknown and the other codes (3 miles, 7 km, 8 µin, 9 mil, 10 yd, 13 µm, 14 dm, …) silently become mm** | failing default (silent unit change) |
 | `AI/dxf.rs:72` | the parse failure of the units value dropped by `.ok()` into the default | swallow |
 | `AI/dxf.rs:187, :197` | absent paper-space flag taken as 0; absent layer as `"0"` | DXF's own defaults (JUDGED: correct per the format, keep as named defaults) |
 | `AI/dxf.rs:826` | group defaults `(230, 1.0)` etc. | format defaults (keep, named) |
@@ -453,6 +587,10 @@ pub enum TeethRefusal { OutOfRange { what: Quantity, value: f64, low: f64, high:
 | `K/prism/arc_conversion.rs:1152` | `bulge_arc -> Option<Seg2>` | `Option` for a refusal |
 | `AI/dxf.rs:32-37` | binary DXF refused | valid input refused (04: never refused) |
 | `AI/dxf.rs` test :2430 | a non-default extrusion (OCS) refused for projection | valid input refused for `(0,0,-1)`, which is an exact mirror (JUDGED) |
+| `AI/dxf.rs` tests :2430, :2855 | elevation (30) and thickness (39) refused | valid input refused |
+| `AI/sketch2d.rs:65` | `|b| < 1e-12` taken as a line; chord `< 1e-12` gives `None` | fixed epsilon; `Option` for a refusal |
+| reader | names and text taken as UTF-8; no `$DWGCODEPAGE` | valid pre-R2007 files refused or names corrupted |
+| `crates/engine/src/cmd/sketch_import.rs:478` | end-joining with a fixed default tolerance, in the application | a library mechanism held by the application |
 | reader | each group pair held as `(i32, String)` | allocation per group (perf, §4.4) |
 
 ### 4.3 Truths and tests (READ, JUDGED)
@@ -483,16 +621,27 @@ pub enum TeethRefusal { OutOfRange { what: Quantity, value: f64, low: f64, high:
   Béziers) and `Region::new` (validated, oriented loops).
 - `scx_nurbs::NurbsCurve<2>` with checked constructors, and FT2 interpolation (for SPLINE fit
   points).
-- `scx-p21`, a format reader with typed errors and a nightly fuzz rule (01:1288): the pattern to
-  copy.
+- `scx-p21`, a format reader with typed errors: the pattern to copy. 01:1288 states a fuzz rule
+  for readers, but the repository has no fuzz harness, and layers.txt's `[external]` list is
+  empty. DX1 uses `proptest` property tests instead (a popular dev-dependency).
+- **Missing** (each a new row):
+  - an elliptical arc type: no `EllipseArc2` in `scx-planar` (DX6);
+  - degree-argument trig: `fmath` has no `sind`/`cosd`. DXF ARCs store angles in degrees and no
+    endpoints, so without exact multiples of 90° an `ARC 0..90` does not end exactly on its
+    neighbour (DX7);
+  - the loop recognition that arc conversion imports (DX8);
+  - end-joining (DX9).
 
 ### 4.6 Proposed shape (JUDGED)
 
 ```rust
 // scx-dxf (depends on scx-planar, scx-nurbs, scx-num)
 pub fn read(bytes: &[u8], budget: &mut Budget, stop: &Stop) -> Result<Drawing, DxfError>;
-pub struct Drawing { pub units: Units, pub entities: Vec<Entity>, pub blocks: Blocks,
-                     pub skipped: Vec<Skipped> }       // TEXT, HATCH, … returned, not dropped
+pub struct Drawing { pub units: Units, pub code_page: Option<CodePage>, pub entities: Vec<Entity>,
+                     pub blocks: Blocks, pub skipped: Vec<Skipped> } // TEXT, HATCH, … returned raw
+pub struct Entity { pub geometry: Geometry, pub layer: RawName, pub elevation: f64,
+                    pub thickness: f64, pub extrusion: Vec3 }        // never refused for these
+pub struct RawName(pub Vec<u8>);                       // bytes; decoded by the code page on request
 pub enum Units { Unitless, Known { code: u16, metres_per_unit: f64 } } // no silent mm
 pub enum Geometry { Segment(Segment), Ellipse(EllipseArc2), Spline(NurbsCurve<2>),
                     Path(Vec<Segment>) }               // bulged polylines as exact arcs
@@ -503,205 +652,260 @@ pub fn write(paths: &[Path2], style: &WriteStyle, budget: &mut Budget, stop: &St
     -> Result<Vec<u8>, WriteError>;                    // certified encoding, from scx-planar
 ```
 
-- **Reading.** ASCII and binary are both read (the binary format is documented and small; Q7).
-  DWG is `Unsupported(Dwg)`.
+- **Reading.** ASCII first, then binary (the binary format is documented and small; Q7). DWG is
+  `Unsupported(Dwg)`. Values are raw bytes, so a code-page file is never refused and its names are
+  never corrupted.
+- **Bulges.** Any bulge is read. `b == 0` exactly is a line. A sweep above 180° (`|b| > 1`) is
+  valid. A zero chord is a typed refusal of that vertex pair.
+- **Elevation and thickness** are returned, never refused: elevation as a z offset, thickness as an
+  attribute.
+- **ARC angles** go through DX7's degree trig, so quadrant endpoints are exact.
+- **Joining** is not the reader's job. `scx_planar::join` (DX9) takes the gap as an input
+  (resolution-based by default), reports each join, and is the step between `read` and
+  `Region::new`.
 - **The OCS.** Extrusion `(0,0,±1)` is exact. Any other extrusion is
   `Unsupported(OutOfPlane { normal })` naming the entity (Q8).
 - **Units.** Returned as read. The caller decides how to place them (Q10).
 - **Arc conversion and the encoding certificate** live in `scx-planar` (01), ported from
   `K/prism/arc_conversion.rs` with typed refusals. `scx-dxf` calls them.
-- **Never panics** on any input. It is fuzzed nightly from the testkit generators (01:1288).
+- **Never panics** on any input. DX1 proves this by `proptest` over random and mutated byte
+  streams, with size and work on the Budget.
 
 ### 4.7 Corpus candidates (JUDGED; nothing downloaded; each licence to be confirmed from the source before any file is taken)
 
 | Source | Licence as recalled | Use |
 |---|---|---|
-| Generated recipes in `scx-testkit` | ours | **primary**: every entity kind, units, OCS, nesting, bulges, hostile inputs, by generator, so fuzz and corpus share one source |
-| ezdxf (Python library) test and example files | MIT (to confirm) | files the library writes and reads in its tests; only files whose provenance is the project itself |
-| `dxf` Rust crate test files | MIT (to confirm) | small conformance snippets |
-| Files written by FreeCAD or LibreCAD | the software is copyleft; files *we* write with it are ours (JUDGED; 04's rule covers code, not output) | interop round trips, generated locally; no code read |
+| Generated recipes in `scx-testkit` | ours | **primary**: every entity kind, units, OCS, nesting, bulges, hostile inputs, by generator, so the property tests and the corpus share one source |
+| ezdxf (Python library) test and example files | MIT (to confirm) | **per file**: a project's licence covers what the project wrote. Test directories often hold user-submitted or vendor-produced drawings of unknown origin, and those are out |
+| `dxf` Rust crate test files | MIT (to confirm) | small conformance snippets, provenance checked per file |
+| Files written by FreeCAD or LibreCAD | the software is copyleft; the geometry we write with it is ours (JUDGED; 04's rule covers code, not output) | interop round trips generated locally. Exporters can embed header and table content copied from bundled template files (style, linetype and hatch tables), so each exporter's output is checked for template-sourced sections, or cut down to the entity section. Installing either is a system-package install and needs approval first |
 | AutoCAD DXF Reference (Autodesk) | proprietary document, freely published | cited as the specification only; no files |
-| NIST or other public-domain drawing sets | public domain where stated (to confirm per file) | real drawings, if any are DXF |
+| Public-domain drawing sets | none named | not planned on until a named set with a stated licence is found |
+| A 50-digit reference for TE1's `inv` test | none named | needs a named source or tool, with its licence, before TE1's test is written; otherwise the series' own tail bound with rational arithmetic is the reference |
 
 Everything without a permissive licence that we can confirm (NC, ND, SA or terms-of-service
-bound) is out (04, 11-27). No candidate above is taken until its licence is read and recorded
-next to the files.
+bound) is out (04, 11-27). No candidate above is taken until its licence and provenance are read
+and recorded next to **each file**.
 
 ## 5. Task table
 
-Model: Opus where a correctness argument is the work, Sonnet where the work is porting, mapping or
-plumbing. "Edges" names each new Cargo dependency; each must be legal under layers.txt.
+Revised 11-29 after review. Model: Opus where a correctness argument is the work, Sonnet where the
+work is porting, mapping or plumbing. "Edges" names each new Cargo dependency, and each must be
+legal under layers.txt.
+
+None of these rows needs unbuilt step-5 or step-7 work: no general SSI march, no Boolean stage, no
+pcurve fitter on NURBS. FT1, FT2 and FT3 are built. So no row is split into an analytic part now
+and a NURBS part later (coordinator ruling I).
 
 | Id | Crate | Work | Needs | Edges | Model |
 |---|---|---|---|---|---|
-| SK1 | sketch | Create the crate (layers.txt after `scx-planar`). `Grad<const N>` implementing `Ring` and `Trig` with `fmath` values and exact derivative rules (no `1e-150`/`1e-300` cut-offs; a typed `Degenerate` where the limit does not exist). The residual library (§2.1's functions) written once over `T: Trig` for `f64`, `Ivl` and `Grad`; `point_on_curve` refuses malformed operands by type; `plane_angle_residual` has one shape | — | sketch → num, planar | Opus |
-| SK2 | sketch | Arc arithmetic: move `scx-num/src/math.rs:1089-1290` into `scx-sketch` as `Result<_, ArcRefusal>`, decided by exact predicates; total `atan2` half-sweeps in place of the `asin` clamp; ill-conditioned arcs returned with their conditioning recorded; `t_math` difftest kept and its band differences recorded `better` | — | (SK1's) | Sonnet |
-| SK3 | sketch | The 2-D solve (if Q1 says yes): LM over SK1's residuals with exact `Grad` Jacobians, dense and sparse paths by fill, components by union-find in a deterministic order, Budget and Stop, typed `SolveError`; penalty weights (`SLIDE_WEIGHT`, `MIRROR_AXIS_WEIGHT`) replaced by exact elimination where a constraint is linear | SK1, Q1 | sketch → algo | Opus |
-| SK4 | sketch | Rank and redundancy: the Jacobian's numerical rank with its gap reported, redundant and conflicting rows named (`AS/redundancy.rs`'s job) | SK3 | — | Sonnet |
-| TE1 | teeth | Create the crate (layers.txt after `scx-planar`). `Flank`, `Fillet` and `HubFlank` as exact `CurveFn<2>` over `T: Trig` (`fmath`); cancellation-free `inv` and `u - atan u` by series below a threshold set by a written bound; radii and thickness closed forms; `TeethRefusal` with a `Quantity` enum. `bound.rs` and the hand-written `bend`/`held`/`off` replaced by `Ivl` evaluation | — (FT3 built) | teeth → num, nurbs, planar | Opus |
-| TE2 | teeth | The fillet-flank join and the undercut by Krawczyk on `g(phi)` over `Ivl` (replacing the scan at `involute.rs:558`); `NoJoin` only when proved; the fillet separation proof (`involute.rs:396`) ported over the generic evaluator | TE1 | teeth → algo | Opus |
-| TE3 | teeth | `Outline` of exact `Piece`s, repeated by exact rotation; external and hub (broached) forms; all fixed loops (`0..200`, `0..80`, `ARC_ROUNDS`) on the Budget; port the `basics`, `involute` and `hostile` tests that assert truths, by cause | TE1, TE2 | — | Opus |
+| SK0 | num | Split the transcendental half of `Trig` (`sin_cos`, `sinh_cosh`, `sqrt`, `atan2`) from `Ranged` into its own trait (`Elem`, name settled here), so a forward dual can implement it. Keep `Trig = Elem + Ranged` for `f64`, `Ivl` and `Jet2`, so no `T: Trig` caller changes. Run the wasm32-wasip1 tests (scx-num change) | — | — | Opus |
+| SK1 | sketch | Create the crate (layers.txt after `scx-planar`). `Grad<const N>` implementing `Ring` and `Elem` with `fmath` values and exact derivative rules: no `1e-150`/`1e-300` cut-offs; a typed `Degenerate` where the limit does not exist (coincident line points, collinear circle points, decided exactly); `var(i)` with `i >= N` a typed or compile-time error. The residual library (§1.3's rows) written once over `T: Elem` for `f64`, `Ivl` and `Grad`. `point_on_curve` refuses malformed operands by type. `plane_angle_residual` has one shape. `plane_reversed` generic. `weight` frozen per iteration | SK0 | sketch → num, planar | Opus |
+| SK2 | num | Arc arithmetic reworked **in place** in `scx-num/src/math.rs:1089-1290`, because `scx-algo`'s xplat test calls it. `Result<_, ArcRefusal>` decided by exact predicates. Total `atan2` half-sweeps in place of the `asin` clamp. Built on the already exact `three_point_circle_2d`. Ill-conditioned arcs returned, with conditioning only as a certified bound (R7). `t_math` difftest kept; a band difference is labelled `better` only where the predicate decides a case the pin's epsilon got wrong. `scx-sketch` re-exports the helpers when SK1 lands. Run the wasm32-wasip1 tests | — | — | Sonnet |
+| SK3a | sketch | The 2-D solve core: LM over SK1's residuals with exact `Grad` Jacobians, dense and sparse paths by fill, components by union-find in a deterministic order, Budget and Stop, typed `SolveError` | SK1 | sketch → algo | Opus |
+| SK3b | sketch | Constructive decomposition and elimination ahead of LM (`AS/decompose.rs`, `loci.rs`, `construct.rs`). Penalty weights (`SLIDE_WEIGHT`, `MIRROR_AXIS_WEIGHT`) replaced by exact elimination where a constraint is linear | SK3a | — | Opus |
+| SK3c | sketch | Least motion as an objective option of `solve` ("small steps preferred", `pinned` elimination) | SK3a | — | Sonnet |
+| SK3d | planar | Profiles: regions found from a sketch's curves (`AS/profiles.rs`), on `scx_planar::Region` | DX9 (shared joining) | — | Sonnet |
+| SK4 | sketch | Rank and redundancy: the Jacobian's numerical rank with its gap reported as a certified bound or not at all, redundant and conflicting rows named (`AS/redundancy.rs`'s job) | SK3a | — | Sonnet |
+| TE0 | num (docs + tests) | Settle the soundness basis of `Trig` over `Ivl`. Either show it uses research 70's proved `fmath` rounding (and correct `trig.rs`'s "measured, not proved"), or record it as measured. If it is measured, `bound.rs`'s proved series is ported as the enclosure source for TE1/TE2 | — | — | Opus |
+| TE1 | teeth | Create the crate (layers.txt after `scx-planar`). `Flank`, `Fillet` and `HubFlank` as exact `CurveFn<2>` over `T: Trig` (`fmath`). f64 `inv` keeps `fmath` `tan a - a`. The generic evaluator uses, near the base circle, the `inv` series with a written tail bound and the alternating `u - atan u` series, branch chosen from `ends()` over `Ivl`: tighter enclosures, no `better` label. Radii and thickness closed forms. `TeethRefusal` with a `Quantity` enum, geometric causes only; `MAX_*` counts on the Budget (R8). The pressure-angle domain argued as geometric or widened | — (FT3 built); TE0 before `bound.rs` is dropped | teeth → num, nurbs, planar | Opus |
+| TE2 | teeth | The fillet-flank join and the undercut by a 2×2 Krawczyk on `fillet(phi) - flank(v) = 0` over `Ivl` boxes (replacing the scan at `involute.rs:558-588`). `NoJoin` only when every box is excluded. The fillet separation proof (`involute.rs:396`) ported over the generic evaluator. Interval-evaluation count measured against the pin's 4,296 | TE1, TE0 | teeth → algo | Opus |
+| TE3 | teeth | `Outline` of exact `Piece`s, repeated by exact rotation. External and hub (broached) forms. All fixed loops (`0..200`, `0..80`, `ARC_ROUNDS`) on the Budget. Port the `basics`, `involute` and `hostile` tests that assert truths, by cause | TE1, TE2 | — | Opus |
 | TE4 | teeth | Straight-sided splines and serrations (`straight.rs`) on `scx_planar::Segment`, exact; `acos` through `fmath` | TE3 (the `Outline` type) | — | Sonnet |
 | TE5 | teeth | Master splines, `Pair` and `mesh::gap` on exact pieces (a certified curve distance, not point to chord) | TE3, TE4 | — | Sonnet |
-| TE6 | teeth | Views: `section` to `scx-planar` segments; `points` by certified chords (`outline::sampled` kept as a view); `nurbs` by FT3 `fit_within` with each span's bound. `fit.rs` and `bspline.rs` not ported; their pin-output tests listed as removed, with what each proved | TE3 | — | Sonnet |
-| TE7 | docs | Amend 01: `round_face`, `seat` and `shaft_spline` planning to `scx-features`; `scx-teeth`'s row to "spline (and later gear) tooth outlines" and its line count to ~6,900; the `InvoluteRack::standard` defaults named there | — | — | Sonnet |
-| DX1 | dxf | Create the crate (layers.txt after `scx-planar`). Zero-copy tokenizer for ASCII and binary DXF; sections, tables, blocks, entities; `DxfError { line, cause }`; size and work on the Budget; a fuzz target from testkit generators (01:1288) | — | dxf → num, planar, nurbs | Sonnet |
-| DX2 | dxf | Entities to geometry: LINE, CIRCLE, ARC, LWPOLYLINE and POLYLINE bulges as exact arcs, ELLIPSE, SPLINE (control points as given; fit points by FT2 interpolation, flagged), INSERT with exact transforms and lazy expansion, OCS `(0,0,±1)`, full `$INSUNITS` table returned as `Units`, other entities in `skipped` | DX1 | — | Sonnet |
-| DX3 | planar | Arc conversion and the scalar-encoding certificate in `scx-planar`, ported from `K/prism/arc_conversion.rs`, `bounds.rs` and `transform.rs`: typed `PathRefusal` causes, the resolution in place of the `1e-9` mm floor, `bulge_arc` as a `Result`; port the ten conversion tests | — | — | Opus |
+| TE6 | teeth | Views: `section` (`outline_loop`, `cutter_section`, `space_region`, `chamfer_section`) to `scx-planar` segments. `points` by certified chords (`outline::sampled` kept as a view). `nurbs` by FT3 `fit_within` with each span's bound; `Piece::Spline` becomes this view. `fit.rs` and `bspline.rs` not ported; each removed pin-output test listed with what it proved, and the removal stated as deliberate. Span counts measured against the pin's | TE3 | — | Sonnet |
+| TE7 | docs | Amend 01: `scx-teeth`'s line count to ~7,200 (round_face excluded, already in `scx-bodyq`); its description to "spline (and later gear) tooth outlines, their planning and seats"; the `InvoluteRack::standard` defaults named. Correct the `scx-planar` row's dependencies (it depends on `scx-algo` and `scx-num`, not `curve`) | — | — | Sonnet |
+| TE8 | teeth | `seat.rs` and `shaft_spline.rs` planning ported into `scx-teeth`: `SplineNumbers` to `SplinePlan` with `InvoluteRack::standard`'s defaults named once (replacing the literals at `shaft_spline.rs:494-514, :699-730`); seat frames, start candidates and gaps from numbers. `scx-bodyq`'s `SeatFrame` moves down to `scx-teeth` and `scx-bodyq` imports it (one type) | TE3 | bodyq → teeth | Sonnet |
+| TE9 | teeth | External and internal spur gears from the same rack generator (Q4). Truths: base radius, contact ratio, `z_min`. Helical gears are left to `scx-features` sweeps | TE3 | — | Opus |
+| DX1 | dxf | **Being built.** Create the crate (layers.txt after `scx-planar`). Tokenizer over the input bytes with values kept as raw bytes (no UTF-8 assumption); sections, tables, blocks, entities; `DxfError { line, cause }`; size, entity count and nesting depth as Budget limits (`Exhausted`), not refusals; `proptest` no-panic properties over random and mutated byte streams in place of a fuzz target (no fuzz harness exists). Binary DXF after ASCII (Q7) | — | dxf → num, planar, nurbs | Sonnet |
+| DX6 | planar | `EllipseArc2` (centre, major axis, ratio, parameter range) with exact evaluation, boxes and the conversion `ellipse_support` needs | — | — | Sonnet |
+| DX7 | num | Degree-argument `sind`, `cosd` (and `sincosd`) in `fmath`: exact at multiples of 90°, correctly rounded elsewhere by argument reduction in degrees, cross-platform; proofs in research 70's style. Run the wasm32-wasip1 tests | — | — | Opus |
+| DX8 | planar | Loop recognition and profile types that arc conversion imports: `Loop2`, `Seg2`, `MAX_BEZIER_DEGREE`, `loop_circle`, `loop_ellipse`, `conic_ellipse` (01 assigns recognition to `scx-planar`) | DX6 | — | Opus |
+| DX9 | planar | End-joining: pieces whose ends lie within a stated gap (resolution-based default) are joined, each join reported with its gap; optional Douglas-Peucker simplify within a stated distance. The step between a reader and `Region::new` | — | — | Sonnet |
+| DX2 | dxf | Entities to geometry: LINE; CIRCLE; ARC through DX7 (exact quadrant ends); LWPOLYLINE and POLYLINE with any bulge as exact arcs (`b == 0` a line; zero chord a typed refusal); ELLIPSE as `EllipseArc2`; SPLINE (control points as given; fit points by FT2 interpolation, flagged); INSERT with exact transforms and lazy expansion; OCS `(0,0,±1)` exact; elevation and thickness returned; the full `$INSUNITS` table returned as `Units`; names decoded by `$DWGCODEPAGE` on request; other entities returned raw in `skipped` | DX1, DX6, DX7 | — | Sonnet |
+| DX3 | planar | Arc conversion and the scalar-encoding certificate in `scx-planar`, ported from `K/prism/arc_conversion.rs`, `bounds.rs` and `transform.rs`: typed `PathRefusal` causes, the resolution in place of the `1e-9` mm floor, the writer-side `bulge_arc` as a `Result` (kept distinct from DX2's reader semantics); port the ten conversion tests | DX8 | — | Opus |
 | DX4 | dxf | Writer: paths to R12 and R2000 entities through DX3's certified encoding; free-form curves as SPLINE (or polylines within an aim when the profile asks); round-trip property tests | DX1, DX3 | — | Sonnet |
-| DX5 | testkit | The DXF corpus: generators for every entity kind, units code, OCS, nesting depth, bulge and hostile case; `read ∘ write` identity; external files only after a recorded licence check (§4.7, Q11) | — (generators); Q11 (files) | — | Sonnet |
+| DX5 | testkit | The DXF corpus: generators for every entity kind, units code, OCS, elevation, thickness, code page, nesting depth, bulge (including `|b| > 1`) and hostile case; `read ∘ write` identity; external files only with licence and provenance recorded per file (§4.7, Q11) | — (generators) | — | Sonnet |
 
 ### 5.1 Graph
 
 ```
-SK1 ──> SK3 ──> SK4          (SK3 also waits on Q1)
-SK2
-TE1 ──> TE2 ──> TE3 ──> TE4 ──> TE5
-                  └───> TE6  (FT3 built)
+SK0 ──> SK1 ──> SK3a ─┬> SK3b
+                      ├> SK3c
+                      └> SK4
+SK2                           (re-exported by SK1 when it lands)
+DX9 ──> SK3d
+TE0 ──────────┐
+TE1 ──────────┴> TE2 ──> TE3 ─┬> TE4 ──> TE5
+                              ├> TE6  (FT3 built)
+                              ├> TE8
+                              └> TE9
 TE7
-DX1 ──> DX2
-DX1 ─┬> DX4
-DX3 ─┘
-DX5 (generators now; files after Q11)
+DX1 (being built) ──┬────────────> DX2
+DX6 ─┬──────────────┤
+DX7 ─┼──────────────┘
+     └> DX8 ──> DX3 ──┐
+DX1 ──────────────────┴> DX4
+DX5 (generators now; files per Q11)
 ```
 
-- **Can start now:** SK1, SK2, TE1, TE7, DX1, DX3, and DX5's generators. That is 7 of 16 rows.
-- **Waits:** SK3 on SK1 and Q1; SK4 on SK3; TE2 on TE1; TE3 on TE1 and TE2; TE4 and TE6 on TE3;
-  TE5 on TE3 and TE4; DX2 on DX1; DX4 on DX1 and DX3; DX5's external files on Q11.
-- **Critical path:** TE1 → TE2 → TE3 → TE6 (the teeth views feed `scx-features`' gear and spline
-  bodies).
-- **Nothing here waits on an unbuilt step-5 row:** FT1, FT2 and FT3 are built (05, READ).
+- **Can start now** (revised): SK0, SK2, TE0, TE1, TE7, DX6, DX7, DX9 and DX5's generators. DX1 is
+  already in progress. DX8 follows DX6.
+- **Waits:**
+  - SK1 on SK0; SK3a on SK1; SK3b, SK3c and SK4 on SK3a; SK3d on DX9;
+  - TE2 on TE1 and TE0; TE3 on TE2; TE4, TE6, TE8 and TE9 on TE3; TE5 on TE3 and TE4;
+  - DX2 on DX1, DX6 and DX7; DX8 on DX6; DX3 on DX8; DX4 on DX1 and DX3.
+- **Critical paths:**
+  - teeth: TE0/TE1 → TE2 → TE3 → TE6 (the views feed `scx-features`' spline bodies);
+  - dxf: DX6 → DX8 → DX3 → DX4.
 
 ## 6. Truth tests per task
 
 | Task | Truths | Pin tests to port |
 |---|---|---|
-| SK1 | `Grad` derivatives against the exact symbolic derivative at random points, and at offsets of 1e6 (the #10608 case) to rounding; residuals zero on constructed solutions; one residual body gives the same value for `f64`, `Grad.v` and inside the `Ivl` | `K/eval/tests.rs:2063, :2094` |
-| SK2 | the circle through three points passes through each, checked exactly in rationals; a tangent arc's centre on the normal; sweeps of `pi/2`, `pi`, `3pi/2`; collinear points refused only when `orient2d == 0` | `O/sketch_arc.rs`'s 6 tests, tightened from `1e-9` to rounding bounds |
-| SK3 | a triangle with three distances solves to the closed-form triangle; a rigid-motion invariance (moving every start point moves the solution identically); the same system solved twice gives the same bits; inconsistent distances report `Inconsistent` with the rows | none from the pin (application tests, sorted as truth or output) |
+| SK0 | every existing `T: Trig` test passes unchanged; a type implementing only `Elem` compiles against the residual bounds | none |
+| SK1 | `Grad` derivatives against the exact symbolic derivative at random points, and at offsets of 1e6 (the #10608 case) to rounding; residuals zero on constructed solutions; one residual body gives the same value for `f64`, `Grad.v` and inside the `Ivl`; `a == b` and collinear circle points give `Degenerate`, never NaN | `K/eval/tests.rs:2063, :2094` |
+| SK2 | the circle through three points passes through each, checked exactly in rationals; a tangent arc's centre on the normal; sweeps of `pi/2`, `pi`, `3pi/2`; collinear points refused only when `orient2d == 0`; `xplat_pin` still passes | `O/sketch_arc.rs`'s 6 tests, tightened from `1e-9` to rounding bounds |
+| SK3a | a triangle with three distances solves to the closed-form triangle; rigid-motion invariance (moving every start point moves the solution identically); the same system solved twice gives the same bits; inconsistent distances report `Inconsistent` with the rows | none from the pin (application tests, sorted as truth or output) |
+| SK3b | a system that is fully constructive solves with zero LM iterations to the constructed values | none |
+| SK3c | with least motion on, an under-constrained point moves the minimum distance to satisfy a new constraint (closed form for one point and one line) | none |
+| SK3d | regions found from a closed set of segments equal the hand-built `Region`s | `AS/profiles.rs` tests asserting geometry |
 | SK4 | a square with one redundant distance reports that row; a free point reports two degrees of freedom | none |
-| TE1 | base radius `m z cos a / 2`; tooth thickness at the pitch circle `m(pi/2 + 2x tan a)`; the flank normal tangent to the base circle at every sample; `inv` against a 50-digit reference at `a` from 1e-8 to 1.2 within a written ulp bound | `K/teeth/tests/involute.rs` truths |
-| TE2 | the undercut appears exactly below `z_min = 2(h - x)/sin²a` (sharp rack, addendum coefficient `h`); the join lies on both curves inside its Krawczyk box | `involute` join tests |
+| TE0 | the `Ivl` enclosures of `sin`, `cos` and `atan` contain the exact values at the hard cases recorded in research 70 | `K/teeth/bound.rs` tests |
+| TE1 | base radius `m z cos a / 2`; tooth thickness at the pitch circle `m(pi/2 + 2x tan a)`; the flank normal tangent to the base circle at every sample; f64 `inv` against a reference over the pin's domain [1°, 50°] within a written ulp bound (reference per §4.7's last row); the series enclosures contain the closed form and are narrower than the closed form's interval near the base circle | `K/teeth/tests/involute.rs` truths |
+| TE2 | the undercut appears exactly below `z_min = 2(h - x)/sin²a` (sharp rack, addendum coefficient `h`); the join lies on both curves inside its Krawczyk box; `NoJoin` only with every box excluded | `involute` join tests |
 | TE3 | `2pi/z` rotational symmetry exact; closed outline; hub minus shaft clearance equals the stated form clearance on the flanks | `basics`, `hostile` by cause |
 | TE4 | straight flanks parallel to the stated offset; serration angle exact | `straight` tests asserting geometry |
 | TE5 | the gap of a pair with stated clearance `c` is `c` within the aim; the master tooth fits one way only | `pair`, `mesh`, `master_spline` truths |
 | TE6 | every `points` chord within the aim of the exact piece; every `nurbs` span's bound holds against the exact piece at dense parameters | `fit` tests that assert a bound (the rest listed as removed) |
-| DX1 | random byte streams never panic; valid files from generators parse to their recipe | none (new) |
-| DX2 | bulge `b` gives sweep `4 atan b`; INSERT scale and rotation compose exactly; units convert by the spec's table; OCS `(0,0,-1)` mirrors x | `crates/io/tests/dxf_paths.rs` truths |
+| TE8 | the plan's module from a major radius inverts `module_for_major_radius`; a seat frame's origin lies on the face's axis at its end; the standard defaults equal the cited standard's values | `shaft_spline` and seat tests asserting geometry |
+| TE9 | base radius, contact ratio of a standard pair, undercut below `z_min` | none (textbook) |
+| DX1 | random and mutated byte streams never panic (`proptest`); valid files from generators parse to their recipe; oversized input gives `Exhausted` | none (new) |
+| DX6 | the ellipse arc's points satisfy the implicit equation to rounding; its box contains dense samples | none |
+| DX7 | `sind`/`cosd` exact at every multiple of 90° over a wide range; correctly rounded against a reference elsewhere; identical bits on wasm32 | none |
+| DX8 | a loop of arcs forming a circle is recognised as that circle; an ellipse polygon from its exact points is recognised within its certificate | `K/prism/tests.rs` recognition cases |
+| DX9 | ends within the gap join, ends outside do not, each join reported with its gap; simplify keeps every input point within the stated distance | `sketch_import` tests asserting geometry |
+| DX2 | bulge `b` gives sweep `4 atan b` for every `b` including `|b| > 1`; INSERT scale and rotation compose exactly; units convert by the spec's table; OCS `(0,0,-1)` mirrors x; ARC 0..90 ends exactly at `(r, 0)` and `(0, r)` from its centre; elevation and thickness returned | `crates/io/tests/dxf_paths.rs` truths |
 | DX3 | the arc-degree certificate holds on quadrant edges and wraparound; an encoded scalar round-trips | `K/prism/tests.rs:2666-3010` |
 | DX4 | `read(write(p)) = p` on exact pieces the encoding carries | the writer tests asserting geometry |
 | DX5 | (the corpus is the truth source for DX1-DX4) | — |
 
 ## 7. Open questions
 
-**Q1. Does the 2-D constraint solver come into `scx-sketch`?** The pin holds only residuals and
-arc arithmetic. The solver (51,908 lines with the model) is application code.
+All answered 11-29: the review's recommendations, accepted by coordinator ruling L, with rulings
+K and B to I applied. None is left for the owner.
 
-- Recommend: yes for the numeric core (LM, exact Jacobians, components, rank: SK3 and SK4,
-  roughly `solver.rs`, `linalg.rs`, `sparse.rs` and `redundancy.rs`). The model, dimensions and
-  inference stay in the application. A library that exposes all CAD mechanisms (04) includes
-  solving.
-- Against: it widens the kernel past the pin, and the application's solver carries UI policy
-  (slide and mirror weights, "small steps preferred").
-- Mitigation: port only what is policy-free. Weights become exact elimination or caller-supplied
-  priorities.
+**Q1. Does the 2-D constraint solver come into `scx-sketch`?** **Answered: yes.**
 
-**Q2. The width of the gradient dual.**
+- The library exposes all mechanisms (04), and the application switches once at the end, so the
+  solver must exist in the library.
+- It is ported as separately gated rows (SK3a to SK3d, SK4), and the residual library stays usable
+  on its own.
+- Constructive decomposition and least motion are mechanisms, not UI policy, and are included.
+- The model, dimensions and inference stay in the application.
 
-- Recommend: `Grad<const N>` with per-constraint seeding (as `AS/wire_dual.rs`). The Jacobian is
-  assembled sparse.
-- Against: a const width wastes lanes for small constraints.
-- Mitigation: `N` is chosen per residual family at compile time.
+**Q2. The width of the gradient dual.** **Answered:** `Grad<const N>`, with N chosen per
+residual family at compile time, not the pin's global 18.
 
-**Q3. `weight`'s dropped derivative.**
+- `var(i)` with `i >= N` is an error. The pin silently ignores it (`K/eval/constraint.rs:57-61`).
+- Per-constraint seeding is as in `AS/wire_solve.rs:797-839`, and the Jacobian is assembled
+  sparse.
+- Measure the cost before choosing a sparse seeded form.
 
-- Recommend: freeze the weight at each step's start and document it as Gauss-Newton scaling.
-- Against: the full derivative converges faster near the solution.
-- Mitigation: measure both on SK3's truths before choosing; the frozen form is the default.
+**Q3. `weight`'s dropped derivative.** **Answered:** freeze the weight at each step's start and
+document it as Gauss-Newton scaling. Do not differentiate through `max`. Measure the full
+derivative on SK3a's truths before changing the default.
 
-**Q4. Gears.** The pin has splines only.
+**Q4. Gears.** **Answered: yes, as a later row (TE9).**
 
-- Recommend: `scx-teeth`'s rack generator makes spur gears with a few more lines (same flank and
-  fillet), so add external and internal spur gears after TE3 as a later row. Helical gears are a
-  sweep in `scx-features`.
-- Against: scope beyond the pin with no difftest oracle.
-- Mitigation: the truths are textbook closed forms.
+- Spur and internal involute gears are standard CAD features (04: all mechanisms).
+- The truths are textbook closed forms.
+- Helical gears come from `scx-features` sweeps.
+- TE9 does not block the spline port.
 
-**Q5. `round_face`, `seat` and `shaft_spline` planning go to `scx-features`.**
+**Q5. `round_face`, `seat` and `shaft_spline` planning to `scx-features`?** **Answered: no**
+(coordinator ruling K).
 
-- Recommend: yes. They read bodies, and `scx-teeth` depends only on `scx-planar` (01).
-- Against: splits one pin module across two crates.
-- Mitigation: TE7 records the split in 01.
+- `round_face` is already in `scx-bodyq`.
+- `seat` and the planning compute their geometry from numbers and stay in `scx-teeth` (TE8).
+- `scx-features` composes ops `shaft_spline`'s cut and computes no geometry (01:128, 01:245).
 
-**Q6. Where the standard spline defaults live.**
+**Q6. Where the standard spline defaults live.** **Answered:** `InvoluteRack::standard(module,
+teeth)` in `scx-teeth` names them once (30°, 0.5, 0.85, 0.4).
 
-- Recommend: `InvoluteRack::standard(module, teeth)` in `scx-teeth` names them once (30°, 0.5,
-  0.85, 0.4). `scx-features`' planner calls it.
-- Against: a standard can change between editions.
-- Mitigation: the constructor cites its standard edition in its doc.
+- The constructor cites the standard and its edition.
+- TE8 replaces the repeated literals at `K/teeth/shaft_spline.rs:494-514, :699-730`.
 
-**Q7. Binary DXF.**
+**Q7. Binary DXF.** **Answered: read it**, at low priority after ASCII. It is valid input. The
+tokenizer works on bytes, so both forms share the entity layer.
 
-- Recommend: read it. It is valid input (04: never refused) and the format is documented.
-- Against: little real use.
-- Mitigation: one tokenizer back end; the entities are shared.
+**Q8. OCS extrusions other than `(0,0,±1)`.** **Answered:** `Unsupported(OutOfPlane { normal })`,
+with the raw entity returned. The arbitrary-axis transform is a later row. Elevation and thickness
+are separate and never refused.
 
-**Q8. OCS extrusions other than `(0,0,±1)`.**
+**Q9. TEXT, MTEXT, HATCH, DIMENSION.** **Answered:** returned raw in `skipped`, never dropped.
 
-- Recommend: `Unsupported(OutOfPlane { normal })`. The crate's contract is 2-D paths.
-- Against: a 3-D caller loses those entities.
-- Mitigation: the raw entity is returned in `skipped` with its normal, and a later 3-D reader can
-  take it.
+- HATCH boundary loops are geometry and are worth parsing early.
+- Text layout stays in the application.
 
-**Q9. TEXT, MTEXT, HATCH, DIMENSION.**
+**Q10. Unknown or zero `$INSUNITS`.** **Answered:** `Units::Unitless`, with the full code table
+mapped.
 
-- Recommend: not geometry here. They are returned as raw entities in `skipped`, never silently
-  dropped. The application keeps text handling.
-- Against: the application's `text_entity` code goes unported.
-- Mitigation: it is application policy (fonts and layout).
+- Code 4 (mm) was already correct in the pin. The defect is the other codes defaulting to mm.
+- A documented `Units::or_millimetres()` helper serves the application's convention.
 
-**Q10. Unknown or zero `$INSUNITS`.**
-
-- Recommend: `Units::Unitless`, returned. The caller chooses, and the application keeps its mm
-  convention explicitly.
-- Against: every caller must decide.
-- Mitigation: a documented `Units::or_millimetres()` helper.
-
-**Q11. External corpus files.**
-
-- Recommend: generated recipes first (DX5). External files only after each licence is read and
-  recorded (§4.7).
-- Against: real-world quirks (odd group orders, vendor extensions) come from real files.
-- Mitigation: the fuzz target covers malformed input. Interop files we write ourselves with other
-  software are ours.
+**Q11. External corpus files.** **Answered:** generated recipes first (DX5). External files only
+with licence and provenance recorded per file, and exporter output checked for template content
+(§4.7). No tool is installed without approval.
 
 ## 8. Against this plan
 
 - **Exact pieces cost every consumer a curve kind.** Section, sweep and export must handle `Flank`
-  and `Fillet` rather than points. Answer: they consume `CurveFn<2>` through FT3 or through
-  chords, both views already built. The kernel's consumers in step 8 (`scx-features`) take a
-  procedural 2-D curve once.
-- **Changing `inv` changes bits.** The difftest will show differences near the base circle.
-  Answer: R6. The closed-form series decides, and the change is recorded `better`.
-- **Taking the solver (Q1) is the largest item and the least pinned.** If Q1 says no, `scx-sketch`
-  is SK1 and SK2 only, and that is a complete crate.
+  and `Fillet` rather than points.
+  - Answer: exactness ends at `scx-teeth`'s 2-D pieces. `scx-planar` and bodies take the `nurbs`
+    view with its certified bound (77's `Procedural` holds a NURBS net) or certified chords.
+  - A procedural 2-D curve in `scx-planar` is a later decision, not assumed here.
+- **The series forms change no f64 bits.** f64 `inv` keeps `tan a - a`. The series serve only the
+  interval and jet evaluators, where they tighten enclosures near the base circle. TE2 must show
+  that this cuts its evaluation count, or the series are not worth their code.
+- **Taking the solver (Q1) is the largest item and the least pinned.** SK3a to SK3d are gated
+  separately. Without them, `scx-sketch` is SK1 plus the re-exported SK2, and that is a complete
+  crate.
 - **`scx-dxf` has no pin oracle for parsing.** The difftest judges only DX3 (arc conversion).
   Answer: DX5's generators and the round-trip property are the truth, as for `scx-p21`.
-- **Dropping `fit.rs` loses the pin's tuned knot placement for teeth.** Answer: FT3's certified
-  fit replaces it. TE6 measures span counts against the pin's on the same outlines before ready
-  (the perf rule).
+- **Dropping `fit.rs` loses the pin's tuned knot placement for teeth.** Answer: FT3's certified fit
+  replaces it. TE6 measures span counts against the pin's on the same outlines before ready (the
+  perf rule).
+- **Moving `SeatFrame` down (TE8) touches a built crate.** Answer: one type is the point. The edge
+  is legal, and `scx-bodyq`'s users see a re-export.
 
-## 9. Proposed 04 rows (for review)
+## 9. Proposed 04 rows (amended 11-29 after review)
 
 | date | status | decision | why/against | ref |
 |---|---|---|---|---|
-| 11-29 | Proposed 11-29, for review | **Tooth flanks and fillets are exact.** `scx-teeth` holds involute flanks, hub flanks and trochoid fillets as exact `CurveFn<2>` pieces evaluated with `fmath` over `Trig`; `inv a` and `u - atan u` are evaluated without cancellation; point chains and B-splines are views carrying their bounds | The pin's curves are exact but stored as samples or fits; the involute has no rational form. Against: every consumer handles a procedural curve (§8) | 79 §3 |
-| 11-29 | Proposed 11-29, for review | **`scx-teeth` is outlines only.** `round_face`, `seat` and spline planning go to `scx-features`; `fit.rs`, `bspline.rs` and `bound.rs` are replaced by `scx-nurbs` and `scx-num`, not ported | They read bodies, or duplicate built crates. Against: one pin module splits in two | 79 §3.7, TE7 |
-| 11-29 | Proposed 11-29, for review | **Sketch residuals are written once over `Trig`.** `f64` for values, `Grad<N>` for exact Jacobians, `Ivl` for certificates; no derivative cut-offs, no NaN residuals, no central differences | #10608: numeric differences lose digits far from the origin. Against: dual arithmetic costs more per evaluation | 79 §2 |
-| 11-29 | Proposed 11-29, for review | **Sketch arc arithmetic returns typed refusals decided exactly.** The `_2d` arc helpers move from `scx-num` to `scx-sketch`; coincidence and collinearity by exact predicates; ill-conditioned arcs returned with the accuracy recorded | Fixed `1e-9`/`1e-12`/`1e-6` epsilons decide unit-bearing quantities. Against: refusal bands differ from the pin's | 79 §2.6, SK2 |
-| 11-29 | Proposed 11-29, for review | **The DXF reader refuses nothing valid and invents no units.** ASCII and binary read; DWG `Unsupported`; units returned as read (`Unitless` when absent); OCS `(0,0,±1)` exact, others `Unsupported` with the normal; unhandled entities returned, not dropped; typed errors with the line; never panics | The application maps unknown units to mm and refuses binary and mirrored entities. Against: callers must choose units | 79 §4 |
-| 11-29 | Proposed 11-29, for review | **Arc conversion and the encoding certificate live in `scx-planar`** with typed causes and the resolution in place of the `1e-9` mm floor | 01 already assigns arc conversion there; DXF and others call it | 79 §4.1, DX3 |
-| 11-29 | Proposed 11-29, for review | **The DXF corpus is generated recipes plus permissively licensed files** whose licence is read and recorded beside them; specifications are cited, not copied | 04's licence bar (11-27). Against: fewer real-world quirks | 79 §4.7, DX5 |
+| 11-29 | Proposed 11-29, amended after review | **Tooth flanks and fillets are exact in 2-D.** `scx-teeth` holds involute flanks, hub flanks and trochoid fillets as exact `CurveFn<2>` pieces evaluated with `fmath` over `Trig`. Near the base circle the generic evaluator uses the `inv` series (with a written tail bound) and the alternating `u - atan u` series for tight enclosures; f64 keeps `tan a - a`. Point chains and B-splines are views carrying certified bounds; bodies take the `nurbs` view until `scx-planar` accepts a procedural 2-D curve | The pin's curves are exact but stored as samples or fits, and the involute has no rational form. The series buy Krawczyk convergence, not f64 digits (no output moves). Against: two forms per quantity | 79 §3.3, §3.7, TE1, TE2 |
+| 11-29 | Proposed 11-29, amended after review | **`scx-teeth` holds outlines, their planning and seats; nothing moves to `scx-features`.** `round_face` stays in `scx-bodyq` (built); `seat` and `shaft_spline` planning port into `scx-teeth`, with one `SeatFrame` shared with `scx-bodyq`; `fit.rs` and `bspline.rs` are replaced by `scx-nurbs`; `bound.rs` is replaced by `Trig` over `Ivl` only if TE0 shows that enclosure is proved | None of the three reads a body (their module docs), and `scx-features` computes no geometry (01:128). Against: `scx-bodyq` gains an edge to `scx-teeth` | 79 §3.1, §3.7, TE0, TE8 |
+| 11-29 | Proposed 11-29, amended after review | **Sketch residuals are written once over the transcendental trait split from `Ranged`.** `f64` for values, `Grad<N>` for exact Jacobians, `Ivl` for certificates; no derivative cut-offs, no NaN residuals, no central differences; coincident line points and collinear circle points are a typed `Degenerate`, decided exactly | #10608: numeric differences lose digits far from the origin; `Grad` cannot implement `Ranged`. Against: dual arithmetic costs more per evaluation; an `scx-num` trait change | 79 §2, SK0, SK1 |
+| 11-29 | Proposed 11-29, amended after review | **Sketch arc arithmetic returns typed refusals decided exactly, in `scx-num`.** The `_2d` helpers stay in `scx-num` (`scx-algo`'s xplat test uses them) and are reworked in place, building on the already exact `three_point_circle_2d`; coincidence and collinearity by exact predicates; conditioning reported only as a certified bound | Fixed `1e-9`/`1e-12`/`1e-6` epsilons decide unit-bearing quantities. Against: refusal bands differ from the pin's | 79 §2.6, SK2 |
+| 11-29 | Proposed 11-29, amended after review | **The DXF reader refuses nothing valid and invents no units.** Values are raw bytes, with names decoded by `$DWGCODEPAGE` on request; ASCII then binary; DWG `Unsupported`; units returned as read (`Unitless` when absent, the full code table mapped); any bulge (including above 1); ARC angles through exact degree trig; elevation and thickness returned; OCS `(0,0,±1)` exact, others `Unsupported` with the normal and raw entity; unhandled entities returned raw; size and work on the Budget; typed errors with the line; never panics (property-tested). End-joining is a separate `scx-planar` step with the gap as input | The application maps unknown units to mm and refuses binary, mirrored, elevated and thick entities; real files do not close exactly. Against: callers must choose units and a gap | 79 §4, DX1, DX2, DX7, DX9 |
+| 11-29 | Proposed 11-29, amended after review | **Arc conversion and the encoding certificate live in `scx-planar`**, with typed causes, the resolution in place of the `1e-9` mm floor, and the loop recognition it imports ported first; the writer-side `bulge_arc` stays distinct from the reader's | 01 already assigns arc conversion and recognition there; DXF and others call it | 79 §4.1, DX3, DX8 |
+| 11-29 | Proposed 11-29, amended after review | **The DXF corpus is generated recipes plus permissively licensed files** whose licence and provenance are read and recorded beside **each file**; exporter output checked for template-sourced content; no tool installed without approval; specifications cited, not copied | 04's licence bar (11-27); a project's licence covers only what it wrote. Against: fewer real-world quirks | 79 §4.7, DX5 |
+
+### 9.1 Proposed 06 entry: code derived from the application
+
+To add under 06's "Rules that follow":
+
+- **Files derived from SolidCraft application code** (the pin repository's `crates/*`, licensed
+  "MIT OR Apache-2.0" at its workspace root) may be ported into Apache-2.0 crates, taking the
+  Apache-2.0 side of the dual grant.
+  - Each such file carries a derivation header naming the application source path and the pin
+    commit, the attribution "derived from SolidCraft, MIT OR Apache-2.0", and a statement of
+    changes.
+  - The root `NOTICE` gains a line for SolidCraft's copyright.
+  - Nothing under the pin repository's `LICENSE-BRAND` (brand assets) is taken, and anything
+    listed in its `THIRD-PARTY-LICENSES` is checked before a file is ported.
+  - This covers SK3a to SK3d and SK4 (`crates/sketch`), DX1, DX2 and DX4 (`crates/io`), and DX9
+    (`crates/engine`).
 
 ## 10. What this note did not do
 
@@ -709,5 +913,8 @@ arc arithmetic. The solver (51,908 lines with the model) is application code.
 - It did not read copyleft code. The DXF corpus candidates were not visited or downloaded, and
   their licences are recalled, not confirmed.
 - It did not sort the 130 teeth tests one by one into truth and pin-output. TE1, TE3 and TE6 will.
-- It did not read the application's sketch solver beyond its constants, its module docs and its
-  use of the duals.
+- It did not read the application's sketch solver beyond its constants, its module docs, its file
+  sizes and its use of the duals.
+- The 11-29 revision applied `review-79.md`'s blocking and should-fix findings and the
+  coordinator's rulings. Its new claims (§1.3, §2.2, §3.1, §4.1, §4.2) were read at the pin with
+  grep and sed.
