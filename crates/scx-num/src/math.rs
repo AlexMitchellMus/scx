@@ -1059,11 +1059,6 @@ fn sub_2d([ax, ay]: [f64; 2], [bx, by]: [f64; 2]) -> [f64; 2] {
     [ax - bx, ay - by]
 }
 
-/// The dot product.
-fn dot_2d([ax, ay]: [f64; 2], [bx, by]: [f64; 2]) -> f64 {
-    ax * bx + ay * by
-}
-
 /// The length.
 fn length_2d([x, y]: [f64; 2]) -> f64 {
     crate::fmath::hypot(x, y)
@@ -1074,212 +1069,567 @@ fn left_2d([x, y]: [f64; 2]) -> [f64; 2] {
     [-y, x]
 }
 
-/// `at + along * k`.
-fn along_2d([x, y]: [f64; 2], [dx, dy]: [f64; 2], k: f64) -> [f64; 2] {
-    [x + dx * k, y + dy * k]
+/// Not upstream: why a 2-D arc helper has no answer. Each cause is decided exactly from the
+/// input doubles (equal doubles, the exact sign of a determinant), never against a length or
+/// area floor: a valid arc, however ill-conditioned, is returned with a certified bound on
+/// its rounding error instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ArcRefusal {
+    /// An input is infinite or NaN.
+    NotFinite,
+    /// Two points that must differ are the same point (equal doubles).
+    Coincident,
+    /// The three points are on one line: `orient2d` of them is zero, exactly.
+    Collinear,
+    /// The direction runs along the chord, exactly: no circle through both points touches it.
+    ChordAlongTangent,
+    /// The direction is the zero vector.
+    NoDirection,
+    /// The sweep is not in `(0, 2 pi)`.
+    SweepNotProper,
+    /// The radius is under half the chord (or negative): no arc of it joins the ends.
+    RadiusTooSmall,
+    /// Neither a radius nor a sweep was given.
+    NoSize,
+    /// The result is beyond the doubles' range.
+    Unrepresentable,
 }
 
-/// The point halfway between `a` and `b`.
-fn midpoint_2d([ax, ay]: [f64; 2], [bx, by]: [f64; 2]) -> [f64; 2] {
-    [(ax + bx) * 0.5, (ay + by) * 0.5]
+impl ArcRefusal {
+    /// What the caller does next: [`ErrorKind::Refused`](crate::error::ErrorKind::Refused).
+    #[must_use]
+    pub const fn kind(&self) -> crate::error::ErrorKind {
+        crate::error::ErrorKind::Refused
+    }
+
+    /// The cause's stable name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::NotFinite => "arc_not_finite",
+            Self::Coincident => "arc_coincident",
+            Self::Collinear => "arc_collinear",
+            Self::ChordAlongTangent => "arc_chord_along_tangent",
+            Self::NoDirection => "arc_no_direction",
+            Self::SweepNotProper => "arc_sweep_not_proper",
+            Self::RadiusTooSmall => "arc_radius_too_small",
+            Self::NoSize => "arc_no_size",
+            Self::Unrepresentable => "arc_unrepresentable",
+        }
+    }
 }
 
-/// Not upstream: `v` made unit, `None` for a vector no longer than `1e-9` or not finite.
+impl core::fmt::Display for ArcRefusal {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::NotFinite => "an arc input is not finite",
+            Self::Coincident => "two points of the arc coincide",
+            Self::Collinear => "the three points are on one line",
+            Self::ChordAlongTangent => "the direction runs along the chord",
+            Self::NoDirection => "the direction is the zero vector",
+            Self::SweepNotProper => "the sweep is not in (0, 2 pi)",
+            Self::RadiusTooSmall => "the radius is under half the chord",
+            Self::NoSize => "neither a radius nor a sweep was given",
+            Self::Unrepresentable => "the arc is beyond the doubles' range",
+        })
+    }
+}
+
+impl std::error::Error for ArcRefusal {}
+
+/// Not upstream: a point a 2-D arc helper constructs, and a certified upper bound on the
+/// distance of each coordinate from the true point's (the exact construction from the input
+/// doubles).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ArcPoint2 {
+    /// The point.
+    pub point: [f64; 2],
+    /// The bound on each coordinate's error.
+    pub bound: f64,
+}
+
+/// Not upstream: a circle a 2-D arc helper constructs, with certified upper bounds on the
+/// errors of its centre's coordinates and of its radius against the true circle's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ArcCircle2 {
+    /// The centre.
+    pub centre: [f64; 2],
+    /// The radius.
+    pub radius: f64,
+    /// The bound on each centre coordinate's error.
+    pub centre_bound: f64,
+    /// The bound on the radius's error.
+    pub radius_bound: f64,
+}
+
+/// Not upstream: the circle through three points and the sweep of the arc through them,
+/// with a certified upper bound on the sweep's error.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ThreePointArc2 {
+    /// The circle.
+    pub circle: ArcCircle2,
+    /// The sweep (radians, in `(0, 2 pi)`) of the arc from the first point to the second
+    /// that passes through the third.
+    pub sweep: f64,
+    /// The bound on the sweep's error.
+    pub sweep_bound: f64,
+}
+
+/// The relative error bound of a value rounded once from a double-double within a relative
+/// `2^-90` or so of the exact value: half an ulp (`2^-53`) and that, taken as `2^-52`.
+const ROUNDED_ONCE: f64 = f64::EPSILON;
+
+/// The bound on a three-point sweep's error: `2 atan2(y, x)` with `y` and `x` each within a
+/// relative `2^-53 + 2^-99` of the exact values (each moves the angle by at most that,
+/// `|x dy - y dx| / (x^2 + y^2) <= max relative error`), `atan2` correctly rounded (half an ulp
+/// of at most `pi`, `2^-52`), doubled: under `2 (2^-53 + 2^-52 + 2^-98)`, so `2^-50`.
+const SWEEP_BOUND: f64 = 4.0 * f64::EPSILON;
+
+/// The tolerance of [`is_square_to_radius_2d`]: the sine of the largest angle between the
+/// direction and the tangent that still counts as square (the pin's `1e-6`; dimensionless).
+pub const SQUARE_TOL: f64 = 1e-6;
+
+/// [`ROUNDED_ONCE`] of `|v|`, plus the subnormals' absolute step (twice, for the product's
+/// own rounding there).
+fn rounded_once_bound(v: f64) -> f64 {
+    ROUNDED_ONCE * v.abs() + 2.0 * f64::from_bits(1)
+}
+
+/// `Err(NotFinite)` unless every coordinate is finite.
+fn arc_finite(points: &[[f64; 2]]) -> Result<(), ArcRefusal> {
+    if points.iter().flatten().all(|v| v.is_finite()) {
+        Ok(())
+    } else {
+        Err(ArcRefusal::NotFinite)
+    }
+}
+
+/// `p - q`, exactly.
+fn exact_sub_2d(p: [f64; 2], q: [f64; 2]) -> [crate::expansion::Expansion; 2] {
+    use crate::expansion::Expansion as X;
+    [X::difference(p[0], q[0]), X::difference(p[1], q[1])]
+}
+
+/// `|v|^2`, exactly.
+fn exact_len2(v: &[crate::expansion::Expansion; 2]) -> crate::expansion::Expansion {
+    let [x, y] = v;
+    x.mul(x).add(&y.mul(y))
+}
+
+/// `num / den` rounded once, `Err(Unrepresentable)` beyond the doubles.
+fn round_ratio(
+    num: &crate::expansion::Expansion,
+    den: crate::expansion::Approx,
+) -> Result<f64, ArcRefusal> {
+    let v = num.approx().div(den).round();
+    if v.is_finite() {
+        Ok(v)
+    } else {
+        Err(ArcRefusal::Unrepresentable)
+    }
+}
+
+/// Not upstream: `v` made unit, `None` only for the zero vector or one not finite. Scaled by
+/// its larger component first, so neither the length nor the quotients overflow or underflow;
+/// each component within a couple of ulps.
 #[must_use]
 pub fn unit_2d(v: [f64; 2]) -> Option<[f64; 2]> {
     let [x, y] = v;
-    let length = length_2d(v);
-    (length > 1e-9 && length.is_finite()).then_some([x / length, y / length])
+    if !(x.is_finite() && y.is_finite()) || (x == 0.0 && y == 0.0) {
+        return None;
+    }
+    let s = x.abs().max(y.abs());
+    let w = [x / s, y / s];
+    let length = length_2d(w);
+    Some([w[0] / length, w[1] / length])
 }
 
-/// Not upstream: the unit direction from `from` to `to`, `None` where they coincide.
-#[must_use]
-pub fn unit_between_2d(from: [f64; 2], to: [f64; 2]) -> Option<[f64; 2]> {
-    unit_2d(sub_2d(to, from))
+/// Not upstream: the unit direction from `from` to `to`. `Coincident` exactly when they are
+/// the same point: the difference of two distinct finite doubles is never zero, so every
+/// other pair has a direction, however close.
+///
+/// # Errors
+///
+/// [`ArcRefusal::NotFinite`], [`ArcRefusal::Coincident`].
+pub fn unit_between_2d(from: [f64; 2], to: [f64; 2]) -> Result<[f64; 2], ArcRefusal> {
+    arc_finite(&[from, to])?;
+    if from == to {
+        return Err(ArcRefusal::Coincident);
+    }
+    let mut d = sub_2d(to, from);
+    if !d.iter().all(|v| v.is_finite()) {
+        // Halving is exact at the sizes whose difference overflows.
+        d = sub_2d(to.map(|v| v * 0.5), from.map(|v| v * 0.5));
+    }
+    unit_2d(d).ok_or(ArcRefusal::Coincident)
 }
 
-/// Not upstream: the unit direction from `from` to `to` turned a quarter turn counter-clockwise,
-/// `None` where they coincide.
-#[must_use]
-pub fn left_normal_between_2d(from: [f64; 2], to: [f64; 2]) -> Option<[f64; 2]> {
+/// Not upstream: the unit direction from `from` to `to` turned a quarter turn
+/// counter-clockwise ([`unit_between_2d`]).
+///
+/// # Errors
+///
+/// As [`unit_between_2d`].
+pub fn left_normal_between_2d(from: [f64; 2], to: [f64; 2]) -> Result<[f64; 2], ArcRefusal> {
     unit_between_2d(from, to).map(left_2d)
 }
 
-/// Not upstream: the centre and radius of the circle through `from` and `other` that touches the
-/// unit direction `dir` at `from`. `None` when the points are within `1e-9` or `dir` runs along the
-/// chord (no such circle).
-#[must_use]
+/// Not upstream: the circle through `from` and `other` that touches the direction `dir` at
+/// `from` (any length: only its direction counts).
+///
+/// For `w = from - other` and `n = dir` turned a quarter turn counter-clockwise, the centre
+/// is `from - n |w|^2 / (2 n . w)` and the radius `|n| |w|^2 / (2 |n . w|)`, computed exactly
+/// in expansions and each rounded once (`n . w` zero exactly is the only refusal on the
+/// chord, so a direction a hair off the chord gives its huge, valid circle).
+///
+/// # Errors
+///
+/// [`ArcRefusal::NotFinite`]; [`ArcRefusal::NoDirection`] for a zero `dir`;
+/// [`ArcRefusal::Coincident`] for `from == other`; [`ArcRefusal::ChordAlongTangent`] when
+/// `dir` runs along the chord exactly; [`ArcRefusal::Unrepresentable`].
 pub fn tangent_arc_centre_2d(
     from: [f64; 2],
     other: [f64; 2],
     dir: [f64; 2],
-) -> Option<([f64; 2], f64)> {
-    let w = sub_2d(from, other);
-    let length = length_2d(w);
-    if length <= 1e-9 {
-        return None;
+) -> Result<ArcCircle2, ArcRefusal> {
+    use crate::expansion::Expansion as X;
+    arc_finite(&[from, other, dir])?;
+    if dir == [0.0, 0.0] {
+        return Err(ArcRefusal::NoDirection);
     }
-    // The centre lies on the normal at `from`, as far from it as it is from `other`:
-    // |from + n t - other|^2 = t^2.
-    let n = left_2d(dir);
-    let k = dot_2d(n, w);
-    if k.abs() <= 1e-9 * length {
-        return None;
+    if from == other {
+        return Err(ArcRefusal::Coincident);
     }
-    let t = -dot_2d(w, w) / (2.0 * k);
-    Some((along_2d(from, n, t), t.abs()))
+    let w = exact_sub_2d(from, other);
+    let n = [X::of(-dir[1]), X::of(dir[0])];
+    let k = n[0].mul(&w[0]).add(&n[1].mul(&w[1]));
+    if k.sign() == 0 {
+        return Err(ArcRefusal::ChordAlongTangent);
+    }
+    let w2 = exact_len2(&w);
+    let k2 = k.pow2(1);
+    let k2a = k2.approx();
+    let mut centre = [0.0; 2];
+    for ((c, &f), ni) in centre.iter_mut().zip(&from).zip(&n) {
+        *c = round_ratio(&X::of(f).mul(&k2).sub(&ni.mul(&w2)), k2a)?;
+    }
+    let w2a = w2.approx();
+    let radius = exact_len2(&n)
+        .approx()
+        .mul(w2a)
+        .mul(w2a)
+        .div(k2a.mul(k2a))
+        .sqrt()
+        .round();
+    if !radius.is_finite() {
+        return Err(ArcRefusal::Unrepresentable);
+    }
+    Ok(ArcCircle2 {
+        centre,
+        radius,
+        centre_bound: rounded_once_bound(centre[0]).max(rounded_once_bound(centre[1])),
+        radius_bound: rounded_once_bound(radius),
+    })
 }
 
-/// Not upstream: the point of the perpendicular bisector of the chord `start`-`end` nearest `p`
-/// (the centre of the arc through both ends that has it). `None` when the ends coincide.
-#[must_use]
-pub fn bisector_centre_2d(start: [f64; 2], end: [f64; 2], p: [f64; 2]) -> Option<[f64; 2]> {
-    let mid = midpoint_2d(start, end);
-    let n = left_2d(unit_between_2d(start, end)?);
-    Some(along_2d(mid, n, dot_2d(n, sub_2d(p, mid))))
-}
-
-/// Not upstream: whether the unit direction `dir` at `p` is square to the radius from `centre`
-/// (within a millionth). `false` where `p` is on `centre`.
-#[must_use]
-pub fn is_square_to_radius_2d(centre: [f64; 2], p: [f64; 2], dir: [f64; 2]) -> bool {
-    unit_between_2d(centre, p).is_some_and(|radial| dot_2d(dir, radial).abs() <= 1e-6)
-}
-
-/// Not upstream: the centre of the circle through `a`, `b` and `c`. `None` for points on one
-/// line (or not finite).
-#[must_use]
-pub fn circumcentre_2d(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> Option<[f64; 2]> {
-    let [abx, aby] = sub_2d(b, a);
-    let [acx, acy] = sub_2d(c, a);
-    let ab2 = abx * abx + aby * aby;
-    let ac2 = acx * acx + acy * acy;
-    let d = 2.0 * (abx * acy - aby * acx);
-    if !d.is_finite() || d.abs() < 1e-12 {
-        return None;
+/// Not upstream: the point of the perpendicular bisector of the chord `start`-`end` nearest
+/// `p` (the centre of the arc through both ends that has it): for `c = end - start` and
+/// `m = start + end`, `(m |c|^2 + c' (c' . (2 p - m))) / (2 |c|^2)` with `c'` the chord turned
+/// a quarter turn, exactly in expansions and rounded once.
+///
+/// # Errors
+///
+/// [`ArcRefusal::NotFinite`], [`ArcRefusal::Coincident`] (`start == end`),
+/// [`ArcRefusal::Unrepresentable`].
+pub fn bisector_centre_2d(
+    start: [f64; 2],
+    end: [f64; 2],
+    p: [f64; 2],
+) -> Result<ArcPoint2, ArcRefusal> {
+    use crate::expansion::Expansion as X;
+    arc_finite(&[start, end, p])?;
+    if start == end {
+        return Err(ArcRefusal::Coincident);
     }
-    let [ax, ay] = a;
-    let centre = [
-        ax + (acy * ab2 - aby * ac2) / d,
-        ay + (abx * ac2 - acx * ab2) / d,
+    let [cx, cy] = exact_sub_2d(end, start);
+    let turned = [cy.neg(), cx.clone()];
+    let m = [
+        X::of(start[0]).add(&X::of(end[0])),
+        X::of(start[1]).add(&X::of(end[1])),
     ];
-    centre.iter().all(|v| v.is_finite()).then_some(centre)
+    let q = [
+        X::of(p[0]).pow2(1).sub(&m[0]),
+        X::of(p[1]).pow2(1).sub(&m[1]),
+    ];
+    let along = turned[0].mul(&q[0]).add(&turned[1].mul(&q[1]));
+    let c2 = exact_len2(&[cx, cy]);
+    let den = c2.pow2(1).approx();
+    let mut point = [0.0; 2];
+    for ((v, mi), ti) in point.iter_mut().zip(&m).zip(&turned) {
+        *v = round_ratio(&mi.mul(&c2).add(&ti.mul(&along)), den)?;
+    }
+    Ok(ArcPoint2 {
+        point,
+        bound: rounded_once_bound(point[0]).max(rounded_once_bound(point[1])),
+    })
 }
 
-/// Not upstream: the circle through `s`, `e` and `t`: its centre, radius and the sweep (radians)
-/// of the arc from `s` to `e` that passes through `t`. `None` for points on one line (twice
-/// the signed area of the triangle under `1e-12`), a chord or radius at most `1e-9`, a
-/// result that is not finite, or an input that is not finite.
+/// Not upstream: whether the direction `dir` at `p` is square to the radius from `centre`:
+/// the sine of the angle between `dir` and the tangent at most [`SQUARE_TOL`], decided exactly
+/// (`(dir . w)^2 <= SQUARE_TOL^2 |dir|^2 |w|^2` for `w = p - centre`, in expansions). `dir`
+/// may have any length.
+///
+/// # Errors
+///
+/// [`ArcRefusal::NotFinite`], [`ArcRefusal::NoDirection`] (`dir` zero),
+/// [`ArcRefusal::Coincident`] (`p == centre`: no radius).
+pub fn is_square_to_radius_2d(
+    centre: [f64; 2],
+    p: [f64; 2],
+    dir: [f64; 2],
+) -> Result<bool, ArcRefusal> {
+    use crate::expansion::Expansion as X;
+    arc_finite(&[centre, p, dir])?;
+    if dir == [0.0, 0.0] {
+        return Err(ArcRefusal::NoDirection);
+    }
+    if p == centre {
+        return Err(ArcRefusal::Coincident);
+    }
+    let w = exact_sub_2d(p, centre);
+    let d = [X::of(dir[0]), X::of(dir[1])];
+    let dw = d[0].mul(&w[0]).add(&d[1].mul(&w[1]));
+    let tol = X::of(SQUARE_TOL);
+    let room = tol.mul(&tol).mul(&exact_len2(&d)).mul(&exact_len2(&w));
+    Ok(room.sub(&dw.mul(&dw)).sign() >= 0)
+}
+
+/// The exact parts of the circle through `s`, `e` and `t`: `a = s - t`, `b = e - t`,
+/// `cross = a x b`, `d = 2 cross`, `|a|^2`, `|b|^2`, and the centre's offset from `t` times
+/// `d`, `n = (|a|^2 b - |b|^2 a)^perp`.
+struct CircleParts {
+    a: [crate::expansion::Expansion; 2],
+    b: [crate::expansion::Expansion; 2],
+    cross: crate::expansion::Expansion,
+    d: crate::expansion::Expansion,
+    a2: crate::expansion::Expansion,
+    b2: crate::expansion::Expansion,
+    n: [crate::expansion::Expansion; 2],
+}
+
+/// [`CircleParts`] of three distinct points not on one line (`orient2d`, exactly).
+fn circle_parts(s: [f64; 2], e: [f64; 2], t: [f64; 2]) -> Result<CircleParts, ArcRefusal> {
+    arc_finite(&[s, e, t])?;
+    if s == e || s == t || e == t {
+        return Err(ArcRefusal::Coincident);
+    }
+    let pt = |[x, y]: [f64; 2]| Point2::new(x, y);
+    if crate::predicates::orient2d(pt(s), pt(e), pt(t)) == core::cmp::Ordering::Equal {
+        return Err(ArcRefusal::Collinear);
+    }
+    let a = exact_sub_2d(s, t);
+    let b = exact_sub_2d(e, t);
+    let cross = a[0].mul(&b[1]).sub(&a[1].mul(&b[0]));
+    let d = cross.pow2(1);
+    let (a2, b2) = (exact_len2(&a), exact_len2(&b));
+    let n = [
+        b[1].mul(&a2).sub(&a[1].mul(&b2)),
+        a[0].mul(&b2).sub(&b[0].mul(&a2)),
+    ];
+    Ok(CircleParts {
+        a,
+        b,
+        cross,
+        d,
+        a2,
+        b2,
+        n,
+    })
+}
+
+/// The centre `(t d + n) / d` of [`CircleParts`], each coordinate rounded once.
+fn circle_centre(parts: &CircleParts, t: [f64; 2]) -> Result<[f64; 2], ArcRefusal> {
+    use crate::expansion::Expansion as X;
+    let da = parts.d.approx();
+    let mut centre = [0.0; 2];
+    for ((c, &ti), ni) in centre.iter_mut().zip(&t).zip(&parts.n) {
+        *c = round_ratio(&X::of(ti).mul(&parts.d).add(ni), da)?;
+    }
+    Ok(centre)
+}
+
+/// Not upstream: the centre of the circle through `a`, `b` and `c`, exactly as
+/// [`three_point_circle_2d`] has it (rounded once).
+///
+/// # Errors
+///
+/// [`ArcRefusal::NotFinite`], [`ArcRefusal::Coincident`] (two of the points equal),
+/// [`ArcRefusal::Collinear`] (`orient2d` zero, exactly), [`ArcRefusal::Unrepresentable`].
+pub fn circumcentre_2d(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> Result<ArcPoint2, ArcRefusal> {
+    let point = circle_centre(&circle_parts(a, b, c)?, c)?;
+    Ok(ArcPoint2 {
+        point,
+        bound: rounded_once_bound(point[0]).max(rounded_once_bound(point[1])),
+    })
+}
+
+/// Not upstream: the circle through `s`, `e` and `t`: its centre, radius and the sweep
+/// (radians) of the arc from `s` to `e` that passes through `t`. Refused only for points
+/// that coincide or are on one line, both decided exactly (`orient2d`), or a circle beyond
+/// the doubles' range: three points a hair off a line give their huge, valid circle.
 ///
 /// Computed exactly from the points, in expansions with unbounded exponents
-/// (`crate::expansion`), each decision exact and each result rounded once at the end (from
-/// a double-double), so every result is within a rounding error or two of the true
-/// circle's however ill-conditioned the points (one at `1e300` beside two at `1e-300`,
-/// three nearly on a line). For `a = s - t`, `b = e - t` and `d = 2 a x b`: the centre is
-/// `(t d + (|a|^2 b - |b|^2 a)^perp) / d`; the radius is `|a| |b| |e - s| / |d|`; the sweep
-/// is twice the angle at `t` away from the chord, `2 atan2(|a x b|, -(a . b))` (the
-/// inscribed angle at `t` subtends the other arc). The pin computes the centre in plain
-/// `f64` and the sweep as `2 asin` of the half chord over the radius, wrong by up to O(1)
-/// on such points (`scx-difftest`'s `pin_defects::three_point_circle_2d`).
-#[must_use]
+/// (`crate::expansion`), each result rounded once at the end (from a double-double), so
+/// every result is within its certified bound (`2^-52` relative, `2^-50` on the sweep) of
+/// the true circle's however ill-conditioned the points (one at `1e300` beside two at
+/// `1e-300`, three nearly on a line). For `a = s - t`, `b = e - t` and `d = 2 a x b`: the
+/// centre is `(t d + (|a|^2 b - |b|^2 a)^perp) / d`; the radius is `|a| |b| |e - s| / |d|`;
+/// the sweep is twice the angle at `t` away from the chord, `2 atan2(|a x b|, -(a . b))` (the
+/// inscribed angle at `t` subtends the other arc), total for every such triple. The pin
+/// computes the centre in plain `f64` and the sweep as `2 asin` of the half chord over the
+/// radius, wrong by up to O(1) on such points (`scx-difftest`'s
+/// `pin_defects::three_point_circle_2d`).
+///
+/// # Errors
+///
+/// As [`circumcentre_2d`].
 pub fn three_point_circle_2d(
     s: [f64; 2],
     e: [f64; 2],
     t: [f64; 2],
-) -> Option<([f64; 2], f64, f64)> {
-    use crate::expansion::Expansion as X;
-    if !s.iter().chain(&e).chain(&t).all(|v| v.is_finite()) {
-        return None;
+) -> Result<ThreePointArc2, ArcRefusal> {
+    let parts = circle_parts(s, e, t)?;
+    let c2 = exact_len2(&exact_sub_2d(e, s));
+    let da = parts.d.approx();
+    let radius = parts
+        .a2
+        .approx()
+        .mul(parts.b2.approx())
+        .mul(c2.approx())
+        .div(da.mul(da))
+        .sqrt()
+        .round();
+    if !radius.is_finite() {
+        return Err(ArcRefusal::Unrepresentable);
     }
-    let diff = |p: [f64; 2], q: [f64; 2]| [X::difference(p[0], q[0]), X::difference(p[1], q[1])];
-    let ([ax, ay], [bx, by], [cx, cy]) = (diff(s, t), diff(e, t), diff(e, s));
-    let cross = ax.mul(&by).sub(&ay.mul(&bx));
-    let d = cross.pow2(1);
-    if d.abs().sub(&X::of(1e-12)).sign() < 0 {
-        return None;
-    }
-    let sq = |x: &X, y: &X| x.mul(x).add(&y.mul(y));
-    let (a2, b2, c2) = (sq(&ax, &ay), sq(&bx, &by), sq(&cx, &cy));
-    let floor = X::of(1e-9).mul(&X::of(1e-9));
-    let (a2a, b2a, c2a, da) = (a2.approx(), b2.approx(), c2.approx(), d.approx());
-    // The chord above 1e-9 (|c|^2 above 1e-18 exactly: decided exactly when near it).
-    let chord_long = c2a
-        .clearly_below(floor.approx())
-        .map_or_else(|| c2.sub(&floor).sign() > 0, |below| !below);
-    if !chord_long || !c2a.sqrt().round().is_finite() {
-        return None;
-    }
-    // r^2 = |a|^2 |b|^2 |c|^2 / d^2, above 1e-18 (decided exactly when near it).
-    let r2 = a2a.mul(b2a).mul(c2a).div(da.mul(da));
-    let radius_long = r2.clearly_below(floor.approx()).map_or_else(
-        || {
-            let num = a2.mul(&b2).mul(&c2);
-            num.sub(&floor.mul(&d.mul(&d))).sign() > 0
+    let centre = circle_centre(&parts, t)?;
+    let [ax, ay] = &parts.a;
+    let [bx, by] = &parts.b;
+    let dot = ax.mul(bx).add(&ay.mul(by));
+    let (y, x) = parts.cross.abs().approx().together(dot.neg().approx());
+    Ok(ThreePointArc2 {
+        circle: ArcCircle2 {
+            centre,
+            radius,
+            centre_bound: rounded_once_bound(centre[0]).max(rounded_once_bound(centre[1])),
+            radius_bound: rounded_once_bound(radius),
         },
-        |below| !below,
-    );
-    if !radius_long {
-        return None;
-    }
-    let r = r2.sqrt().round();
-    // The centre's offset from t, times d, exactly.
-    let n = [by.mul(&a2).sub(&ay.mul(&b2)), ax.mul(&b2).sub(&bx.mul(&a2))];
-    let mut centre = [0.0; 2];
-    for ((c, &ti), ni) in centre.iter_mut().zip(&t).zip(&n) {
-        *c = X::of(ti).mul(&d).add(ni).approx().div(da).round();
-    }
-    if !(r.is_finite() && centre.iter().all(|v| v.is_finite())) {
-        return None;
-    }
-    let dot = ax.mul(&bx).add(&ay.mul(&by));
-    let (y, x) = cross.abs().approx().together(dot.neg().approx());
-    Some((centre, r, 2.0 * crate::fmath::atan2(y, x)))
+        sweep: 2.0 * crate::fmath::atan2(y, x),
+        sweep_bound: SWEEP_BOUND,
+    })
 }
 
-/// Not upstream: the third point of the arc from `s` to `e` for the cursor `h` with a radius or a
-/// sweep (radians; the sweep wins when both are given): on the arc of that size whose middle is
-/// nearest the cursor. A radius picks among the minor and major arcs on either side of the chord;
-/// a sweep takes the cursor's side. `None`: no such arc (a radius under half the chord, a sweep
-/// outside `(0, 2 pi)`, neither given, or coincident ends).
-#[must_use]
+/// Not upstream: the third point (the middle) of the arc from `s` to `e` for the cursor `h`
+/// with a radius or a sweep (radians; the sweep wins when both are given).
+///
+/// A sweep takes the cursor's side of the chord (`orient2d(s, e, h)`, exactly; a cursor on
+/// the chord's line takes the left), and the middle is `(s + e + c' tan(sweep / 4)) / 2` for
+/// the chord `c = e - s` turned a quarter turn, `c'`: total for every sweep in `(0, 2 pi)`
+/// (the double nearest `2 pi` is below it), exact in expansions but for `tan`'s one rounding.
+/// A radius picks, among the minor and major arcs on either side of the chord, the one
+/// whose middle is nearest the cursor (the first on a tie): the middle is `r +- k` (and the
+/// negations) along the unit normal from the chord's midpoint, `k = sqrt(r^2 - |c|^2 / 4)`
+/// from expansions, the small one as `(|c|^2 / 4) / (r + k)` (no cancellation).
+///
+/// # Errors
+///
+/// [`ArcRefusal::NotFinite`] (a point, or a radius used, not finite);
+/// [`ArcRefusal::Coincident`] (`s == e`); [`ArcRefusal::SweepNotProper`];
+/// [`ArcRefusal::NoSize`] (neither given); [`ArcRefusal::RadiusTooSmall`] (`4 r^2 < |c|^2`
+/// exactly, or `r` negative); [`ArcRefusal::Unrepresentable`].
 pub fn arc_third_point_2d(
     s: [f64; 2],
     e: [f64; 2],
     h: [f64; 2],
     radius: Option<f64>,
     sweep: Option<f64>,
-) -> Option<[f64; 2]> {
-    let chord = sub_2d(e, s);
-    let len = length_2d(chord);
-    let n = left_2d(unit_2d(chord)?);
-    let mid = midpoint_2d(s, e);
+) -> Result<ArcPoint2, ArcRefusal> {
+    use crate::expansion::Expansion as X;
+    arc_finite(&[s, e, h])?;
+    if s == e {
+        return Err(ArcRefusal::Coincident);
+    }
+    let [cx, cy] = exact_sub_2d(e, s);
+    let m = [X::of(s[0]).add(&X::of(e[0])), X::of(s[1]).add(&X::of(e[1]))];
+    let c2 = exact_len2(&[cx.clone(), cy.clone()]);
     if let Some(sweep) = sweep {
-        if !(sweep > 1e-9 && sweep < core::f64::consts::TAU - 1e-9) {
-            return None;
+        if sweep.is_nan() || sweep <= 0.0 || sweep > core::f64::consts::TAU {
+            return Err(ArcRefusal::SweepNotProper);
         }
-        let half = sweep * 0.5;
-        let r = len / (2.0 * crate::fmath::sin(half));
-        let side = if dot_2d(n, sub_2d(h, mid)) < 0.0 {
+        let pt = |[x, y]: [f64; 2]| Point2::new(x, y);
+        let side = if crate::predicates::orient2d(pt(s), pt(e), pt(h)) == core::cmp::Ordering::Less
+        {
             -1.0
         } else {
             1.0
         };
-        return Some(along_2d(
-            mid,
-            n,
-            side * r * 2.0 * crate::fmath::powi(crate::fmath::sin(half * 0.5), 2),
-        ));
+        let tan = side * crate::fmath::tan(sweep * 0.25);
+        let tx = X::of(tan);
+        let point = [
+            m[0].sub(&cy.mul(&tx)).pow2(-1).approx().round(),
+            m[1].add(&cx.mul(&tx)).pow2(-1).approx().round(),
+        ];
+        // tan within 2^-53 relative and the subnormals' step moves each coordinate by at
+        // most |c| / 2 times that.
+        let tan_error = X::of(ROUNDED_ONCE * tan.abs() + f64::from_bits(1)).approx();
+        let bound = rounded_once_bound(point[0]).max(rounded_once_bound(point[1]))
+            + c2.approx().sqrt().mul(tan_error).round();
+        return if point.iter().all(|v| v.is_finite()) && bound.is_finite() {
+            Ok(ArcPoint2 { point, bound })
+        } else {
+            Err(ArcRefusal::Unrepresentable)
+        };
     }
-    let r = radius?;
-    if !r.is_finite() || r * 2.0 < len - 1e-9 {
-        return None;
+    let r = radius.ok_or(ArcRefusal::NoSize)?;
+    if !r.is_finite() {
+        return Err(ArcRefusal::NotFinite);
     }
-    let k = (r * r - len * len * 0.25).max(0.0).sqrt();
-    [k + r, k - r, r - k, -k - r]
+    let rx = X::of(r);
+    // 4 k^2 = 4 r^2 - |c|^2
+    let k4 = rx.mul(&rx).pow2(2).sub(&c2);
+    if r < 0.0 || k4.sign() < 0 {
+        return Err(ArcRefusal::RadiusTooSmall);
+    }
+    let k = k4.pow2(-2).approx().sqrt().round();
+    let big = rx.add(&X::of(k)).approx();
+    let small = c2.pow2(-2).approx().div(big);
+    let length = c2.approx().sqrt();
+    // Half the offset along the chord turned a quarter turn, c' (offset / |c|), and the
+    // middle at half scale, so no step overflows unless the middle does: the offset is
+    // within 2^-52 |offset| of the true one (k's rounding and the quotient's), each half
+    // coordinate is rounded once, and doubling is exact.
+    let half = X::of(0.5).approx();
+    let turned = [cy.neg().approx(), cx.approx()];
+    let error = X::of(2.0 * ROUNDED_ONCE).approx();
+    // The pin's order: k + r, k - r, r - k, -k - r.
+    [(big, 1.0), (small, -1.0), (small, 1.0), (big, -1.0)]
         .into_iter()
-        .map(|d| along_2d(mid, n, d))
-        .filter(|p| p.iter().all(|v| v.is_finite()))
-        .min_by(|x, y| length_2d(sub_2d(*x, h)).total_cmp(&length_2d(sub_2d(*y, h))))
+        .filter_map(|(size, sign)| {
+            let mut point = [0.0; 2];
+            for ((v, mi), ti) in point.iter_mut().zip(&m).zip(turned) {
+                let offset = sign * ti.mul(size).div(length).mul(half).round();
+                if !offset.is_finite() {
+                    return None;
+                }
+                *v = 2.0 * mi.pow2(-2).add(&X::of(offset)).approx().round();
+            }
+            let bound = rounded_once_bound(point[0]).max(rounded_once_bound(point[1]))
+                + size.mul(error).round();
+            (point.iter().all(|v| v.is_finite()) && bound.is_finite())
+                .then_some(ArcPoint2 { point, bound })
+        })
+        .min_by(|x, y| length_2d(sub_2d(x.point, h)).total_cmp(&length_2d(sub_2d(y.point, h))))
+        .ok_or(ArcRefusal::Unrepresentable)
 }
 
 /// [`f64::next_up`], bit for bit, tested with float comparisons. std tests the bits as 64-bit

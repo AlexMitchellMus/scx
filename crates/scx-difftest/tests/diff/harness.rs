@@ -116,7 +116,7 @@ pub fn thresholds() -> Vec<f64> {
         ZONE_DEFAULT / 2.0,
         2.0 * ZONE_DEFAULT,
         PARALLEL_ANGLE_RAD,
-        1.0e-9, // the 2D helpers' length floor (`unit_2d`, `three_point_circle_2d`)
+        1.0e-9, // the pin's 2D arc helpers' length floor (`unit_2d`, `three_point_circle_2d`)
         // the pin's `SM_UNDEF_DOUBLE` sentinel (scx: none; an unset value is an `Option`)
         solidcore::math::UNDEF_DOUBLE,
         UNDERFLOW_ROOT,
