@@ -9179,6 +9179,17 @@ Run on the branch after merging main (fe02364d), at the final code commit:
 - difftest `t_slice`: 4 passed. It ran one commit earlier, on the same `scx-hlr` sources
   apart from the third test and formatting.
 
+After merging main again (eae12e54, with HL8b and SM9b):
+- fmt: clean.
+- clippy: clean.
+- `t_slice`: 4 passed.
+- nextest on the same four crates: 846 of 849 passed, none failed, including all of
+  `scx-hlr`'s 110. Three `scx-boolean::algebra` property tests (associativity of
+  intersection, distributivity, partition and inclusion-exclusion) were still running at
+  the 2400 s limit, on a machine at load 55-63. Before this merge the same three passed in
+  97-504 s. `scx-boolean` does not depend on `scx-hlr`, so the slowdown comes from main,
+  not from this branch.
+
 ### 55f.6 Open
 
 1. A meet whose bracket would cross a periodic pcurve's seam is not found. The bracket stays
