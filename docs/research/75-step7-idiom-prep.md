@@ -5658,7 +5658,7 @@ Open questions:
 - Whether a `Remedy`-like type should choose a step order (a sew refused by a cluster naming a heal first).
 - Whether the list should stop early under `Skip` when a step leaves everything it was asked.
 
-### 13.66 SM9 as built (11-28)
+### 13.78 SM9 as built (11-28)
 
 Stage 4 of the Boolean traces a pair of faces no closed form covers with the general intersector, where it used to refuse it as `Unsupported(SsiPair)` (research 73 §25, row SM9). No public signature changes; one enum arm is newly reachable:
 - `faceface.rs`: on a `General` pair, `apart` first, then `scx_ssi::general::intersect` over each face's uv box with whole periods replaced by the surface's period. An `SsiError` goes through `BooleanError::of_ssi`: budget and stop as themselves, every other cause `Unsupported(SsiPair { a, b, kinds, cause })`, so a refused pair stays a typed refusal carrying the intersector's own cause.
