@@ -196,8 +196,13 @@ impl BendMap {
         )
     }
 
+    /// How far each anchor lies from its panel's tangent line, toward the sharp (mm).
+    pub(crate) const fn setback(&self) -> f64 {
+        self.setback
+    }
+
     /// A panel's tangent line across the joint, and the way from it toward the sharp.
-    const fn side(&self, side: Side) -> (f64, f64) {
+    pub(crate) const fn side(&self, side: Side) -> (f64, f64) {
         match side {
             Side::A => (-self.setback, 1.0),
             Side::B => (self.width - self.setback, -1.0),
