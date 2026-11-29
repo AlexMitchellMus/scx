@@ -250,22 +250,19 @@ fn a_refusal_at_a_touch_names_the_touch() {
         (at - Point3::new(0.0, 0.0, 3.0)).length() <= size.mm() + 2.0 * (6.0 * TOL).sqrt(),
         "{at:?} {size:?}"
     );
-    // Two spheres touching at (1, 0, 0), as NURBS too.
-    for (a, b) in [
-        (sphere([0.0; 3], 1.0), sphere([2.0, 0.0, 0.0], 1.0)),
-        (
-            nurbs_sphere([0.0; 3], 1.0),
-            nurbs_sphere([2.0, 0.0, 0.0], 1.0),
-        ),
-    ] {
-        let Err(SsiError::Unresolved { at, size }) = run(&a, &b) else {
-            panic!("not refused")
-        };
-        assert!(
-            (at - Point3::new(1.0, 0.0, 0.0)).length() <= size.mm() + 2.0 * (2.0 * TOL).sqrt(),
-            "{at:?} {size:?}"
-        );
-    }
+    // Two NURBS spheres touching at (1, 0, 0) (as analytic spheres the field path answers
+    // the touch: `the_sm0_truths_decide_spheres_and_parallel_cylinders`).
+    let (a, b) = (
+        nurbs_sphere([0.0; 3], 1.0),
+        nurbs_sphere([2.0, 0.0, 0.0], 1.0),
+    );
+    let Err(SsiError::Unresolved { at, size }) = run(&a, &b) else {
+        panic!("not refused")
+    };
+    assert!(
+        (at - Point3::new(1.0, 0.0, 0.0)).length() <= size.mm() + 2.0 * (2.0 * TOL).sqrt(),
+        "{at:?} {size:?}"
+    );
 }
 
 #[test]
@@ -495,7 +492,17 @@ fn the_tolerance_is_the_coincidence() {
         &mut Budget::unlimited(),
         &Stop::new(),
     );
-    assert!(matches!(kept, Err(SsiError::Unresolved { .. })), "{kept:?}");
+    // Within the coincidence the gap is a touch, at the middle of the gap to within it.
+    let kept = kept.unwrap();
+    assert!(
+        kept.branches.is_empty() && kept.touches.len() == 1,
+        "{kept:?}"
+    );
+    let p = kept.touches[0].point;
+    assert!(
+        (p.x - (1.0 + 0.5e-7)).abs() <= 1e-6 && scx_num::fmath::hypot(p.y, p.z) <= 1e-6,
+        "{p:?}"
+    );
 }
 
 /// The cylinder of radius `r` about the line through `(x, 0)` along z, `|z| <= 4`.
@@ -513,7 +520,7 @@ fn cylinder_at(x: f64, r: f64) -> Part {
 }
 
 /// The research-73 truths (`ssi_truth`, row SM0) decide each pair: no contact is proved
-/// empty, a touch is refused where it lies, and a curve is never dropped (it is traced:
+/// empty, a touch is answered where it lies, and a curve is never dropped (it is traced:
 /// `field`).
 #[test]
 fn the_sm0_truths_decide_spheres_and_parallel_cylinders() {
@@ -546,10 +553,17 @@ fn the_sm0_truths_decide_spheres_and_parallel_cylinders() {
                 assert_eq!(out.map(|t| t.is_empty()), Ok(true), "spheres at {d}");
             }
         } else if d == 2.5 || d == 0.5 {
-            // A touch: refused where it lies (row SM6b).
+            // A touch: answered at the truth's point (row SM6c).
+            let t = out.unwrap_or_else(|e| panic!("spheres at {d}: {e:?}"));
             assert!(
-                matches!(out, Err(SsiError::Unresolved { .. })),
-                "spheres at {d}: {out:?}"
+                t.branches.is_empty() && t.touches.len() == 1,
+                "spheres at {d}: {t:?}"
+            );
+            let [x, y, z] = truth.touches[0];
+            let at = Point3::new(x, y, z);
+            assert!(
+                (t.touches[0].point - at).length() <= 1e-6,
+                "spheres at {d}: {t:?}"
             );
         } else {
             // A circle: never dropped (traced in `field`).

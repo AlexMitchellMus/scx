@@ -198,6 +198,44 @@ pub enum Lap {
     Cut(Length, Length),
 }
 
+/// How far the way into a panel must lean off the plane halfway between a mitre's panels before
+/// its cut is found by dividing by that lean: a half turn, whose panels lie back to back, cuts
+/// nothing.
+pub const LAP_ALONG_TOL: f64 = 1e-9;
+
+impl Lap {
+    /// What each panel `(a, b)` is cut back from the edge, square to it on its own surface,
+    /// where the sheet turns `turn` across it (radians, toward the material where above 0) and
+    /// is `thickness` thick.
+    ///
+    /// A [`Lap::Cut`] is its own. A [`Lap::Miter`] keeps each panel's metal `gap / 2` off the
+    /// plane halfway between the panels: in the `a` panel's frame at the edge (`y` toward its
+    /// material, `z` on toward `b`) that plane's normal toward `a` is `m = -σ (0, sin(t/2),
+    /// cos(t/2))`, `σ` the sign of `cos(t/2)`. Into `a` is `-z` and into `b`, turned by `t`, is
+    /// `(0, sin t, cos t)`; each leans `|cos(t/2)|` onto the plane's normal, and each panel's
+    /// material face lies `σ T sin(t/2)` further toward the plane, so both cut
+    /// `(gap / 2 + max(σ T sin(t/2), 0)) / |cos(t/2)|`: `T + gap / √2` round a square corner
+    /// toward the material, `gap / √2` away, `gap / 2` through a flat panel. Nothing where the
+    /// lean is [`LAP_ALONG_TOL`] or less.
+    #[must_use]
+    pub fn cuts(&self, turn: f64, thickness: Length) -> (Length, Length) {
+        match *self {
+            Self::Cut(a, b) => (a, b),
+            Self::Miter { gap } => {
+                let (sin, cos) = fmath::sin_cos(turn / 2.0);
+                let sigma = if cos < 0.0 { -1.0 } else { 1.0 };
+                let along = cos.abs();
+                let cut = if along > LAP_ALONG_TOL {
+                    ((gap.mm() / 2.0 + (sigma * thickness.mm() * sin).max(0.0)) / along).max(0.0)
+                } else {
+                    0.0
+                };
+                (Length::from_mm(cut), Length::from_mm(cut))
+            }
+        }
+    }
+}
+
 /// What is cut where two bends meet at a corner.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Corner {

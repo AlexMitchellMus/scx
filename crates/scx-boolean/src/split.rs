@@ -84,6 +84,30 @@ pub enum SplitRefusal {
     /// sheet on its boundary (the sheet misses it, or ends inside it), or has the sheet's
     /// front on one piece and its back on another.
     DoesNotDivide,
+    /// [`split_faces`](crate::split_faces) was asked no face.
+    NoFaces,
+    /// [`split_faces`](crate::split_faces) was given no tool.
+    NoTools,
+    /// A face asked of [`split_faces`](crate::split_faces) is not the body's.
+    NotBodyFace(FaceId),
+    /// A face asked of [`split_faces`](crate::split_faces) twice.
+    FaceTwice(FaceId),
+    /// No face is split, but tool `tool` (by index) ends inside `face`: its cut there
+    /// meets the face's boundary or another cut at one end only, so it cuts nothing off
+    /// (the pin's `ToolStopsShort`).
+    ToolStopsShort {
+        /// The tool, by index.
+        tool: usize,
+        /// The face it ends inside.
+        face: FaceId,
+    },
+    /// Two tools (by index, ascending) cut `face` along a shared stretch.
+    ToolsOverlap {
+        /// The tools.
+        tools: [usize; 2],
+        /// The face.
+        face: FaceId,
+    },
 }
 
 /// Why a split is not answered yet.
@@ -93,6 +117,15 @@ pub enum SplitUnsupported {
     /// The cutting surface is not a plane: a tool body bounded by a curved surface waits
     /// (its kind given).
     Surface(SurfaceKind),
+    /// Two tools' cuts (by index, ascending) may cross on `face`, where crossings are not
+    /// computed yet: neither tool face is a plane met by the other cut's line, circle or
+    /// ellipse in closed form, and the face is curved or a cut is not a line or a circle.
+    Crossing {
+        /// The tools.
+        tools: [usize; 2],
+        /// The face.
+        face: FaceId,
+    },
 }
 
 const fn refused(cause: SplitRefusal) -> BooleanError {
