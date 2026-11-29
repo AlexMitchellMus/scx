@@ -24,7 +24,9 @@
 // implementations are the pin's `inverse_of_columns2`, `3` and `4`, rounding unchanged,
 // and the `Inverse` alias is gone; `krawczyk_region` returns a `ProvedRoot { root, region }`
 // where the pin returned the pair `(root, region)` (research 57 M7); their bodies are
-// unchanged. `solve4` (so `inverse4`) reports a singular system
+// unchanged but for `krawczyk_region`'s second widening: where the pin's eight steps prove
+// nothing, it widens again from the same first step, only the components where `K` pokes
+// out (research 80, "`BL3c` as built"). `solve4` (so `inverse4`) reports a singular system
 // as `NumError::failed(OP, NumFailure::Singular { measure })` with `measure` the pivot, where
 // the pin reported `BlendFailure::SectionDegenerate(SectionDegeneracy::NormalsAgree)`: the same
 // class (`Degenerate`), operation and inputs; the text names the pivot in place of the
@@ -32,7 +34,8 @@
 // (`pub(crate)` at the pin; `Mat` and `smax` are private here). The tests take their `Result` from a
 // test alias over `NumError`. `Ivl`, `round_up`, `cmax` from `scx_num::interval`, `Ring`
 // from `scx_num::ring`, `TmN` from `scx_num::taylor_model`, `GnScalar` from
-// `scx_num::series`, `Vec3` from `scx_num::vector3d`. Results unchanged bit for bit.
+// `scx_num::series`, `Vec3` from `scx_num::vector3d`. Results unchanged bit for bit wherever
+// the pin proves a box; where it proves none, `krawczyk_region` may prove one.
 //! One Krawczyk step for a system of `N` equations in `N` unknowns, in rounded intervals, and
 //! the Newton root it is centred on (not upstream; moved from
 //! `offset::offset_executive::reach::net`, #15009, so that the blend code's copies can share
@@ -45,7 +48,15 @@
 //! the mean-value form holds along every segment [Neumaier 1990, §2.1]). [`krawczyk`] takes
 //! `C` (an approximate inverse of `F′` at `ỹ`, [`newton`]'s or a caller's), `F` at a point
 //! box and `F′` over a box as closures, starts from a box of twice Newton's step about `ỹ`
-//! and widens it (epsilon-inflation) for at most [`KRAWCZYK_STEPS`] steps. The small
+//! and widens it (epsilon-inflation) for at most [`KRAWCZYK_STEPS`] steps, every radius at
+//! once. Where those steps prove nothing, it widens again from the first step's `K` for at
+//! most [`KRAWCZYK_STEPS`] − 1 more, only the radii of the components where `K` is not
+//! strictly inside `Y`: a uniform widening grows `F′`'s enclosure, so `K`, in the
+//! components that were inside as fast as the box, and where an entry of `F′` coupling two
+//! unknowns passes through 0 the first rule never closes (research 80, "`BL3c` as built"). Any box
+//! with `K` strictly inside proves its root and its uniqueness, so the order of the widening
+//! is the only change; trying the first rule first keeps every box it proves to the bit.
+//! The small
 //! inverses take their matrices by columns, as the callers' `F′` closures give them.
 //!
 //! | Rust | Upstream |
@@ -57,7 +68,7 @@
 //! | [`KNumber`], [`start_minus_y`], [`plus_c_times`] | `K`'s two sums, in the same order, for the feet's Taylor-model tube (not upstream: #14405's, #15140) |
 //!
 //! Deviations: [`krawczyk`]'s centre, first box, widening and step count are #15009's as they
-//! were in `reach/net.rs`; its operator is the crate's one ([`contraction`], [`k_operator`],
+//! were in `reach/net.rs`, followed by the second widening above where they prove nothing; its operator is the crate's one ([`contraction`], [`k_operator`],
 //! the fork's `sm_GnEncloseOver` order, #15140), so its boxes differ from #15009's by
 //! roundings only (each operation rounds outward; the order of the terms changed, not the
 //! maths). [`contraction`], [`start_minus_y`] and [`plus_c_times`] take any [`KNumber`]:
@@ -128,7 +139,7 @@ pub fn inverse3(c: [Vec3; 3]) -> Option<[[f64; 3]; 3]> {
 
 /// Krawczyk's test about `mid` with the approximate inverse `c` (rows), `F` enclosed at a
 /// point box by `value` and `F′` over a box by `jacobian` (columns): the box proved to hold
-/// a root (module docs), or `None` where none is within [`KRAWCZYK_STEPS`] steps.
+/// a root (module docs), or `None` where neither widening proves one (module docs).
 ///
 /// # Errors
 ///
@@ -182,44 +193,149 @@ where
     };
     let cf: [Ivl; N] = c.map(|row| times(&row, &f));
     // the first box: twice Newton's step from the middle, and a little more
-    let mut radius = cf.map(|x| 2.0 * x.mag());
-    for (r, m) in radius.iter_mut().zip(&mid) {
+    let mut first = cf.map(|x| 2.0 * x.mag());
+    for (r, m) in first.iter_mut().zip(&mid) {
         *r = round_up(*r + 1e-12 * (1.0 + m.abs()));
     }
-    for _ in 0..KRAWCZYK_STEPS {
-        let mut y = mid.map(Ivl::from);
-        for ((yi, &m), &r) in y.iter_mut().zip(&mid).zip(&radius) {
-            if !r.is_finite() {
-                return Ok(None);
-            }
-            *yi = Ivl::new(m - r, m + r);
-        }
-        let Some(j) = jacobian(y)? else {
-            return Ok(None);
-        };
-        // the crate's one operator (#15140), in its order: `F′` by rows from the columns given
-        let rows: [[Ivl; N]; N] = core::array::from_fn(|r| {
-            core::array::from_fn(|col| j.get(col).and_then(|cl| cl.get(r)).copied().unwrap_or(ZERO))
-        });
-        let (cm, _) = contraction(&c, &rows);
-        let k = k_operator(&mid, &c, &f, &cm, &y);
-        let inside = k.iter().zip(&y).all(|(a, b)| a.lo > b.lo && a.hi < b.hi);
-        if inside {
-            let mut out = k;
-            for (o, b) in out.iter_mut().zip(&y) {
-                *o = Ivl::new(o.lo.max(b.lo), o.hi.min(b.hi));
-            }
-            return Ok(Some(ProvedRoot {
-                root: out,
-                region: y,
-            }));
-        }
-        for ((r, ki), &m) in radius.iter_mut().zip(&k).zip(&mid) {
-            let reach = (ki.lo - m).abs().max((ki.hi - m).abs());
-            *r = round_up(1.5 * reach.max(*r) + 1e-12 * (1.0 + m.abs()));
+    // #15009's widening first, so every box it proves is proved as before, to the bit; only
+    // where its steps run out, the widening of the components that poke out, from the same
+    // first step
+    let (k, y) = match attempt(&mid, &c, &f, first, &mut jacobian)? {
+        Attempt::Proved(p) => return Ok(Some(p)),
+        Attempt::Ended => return Ok(None),
+        Attempt::Out { k, y } => (k, y),
+    };
+    let rest = KRAWCZYK_STEPS - 1;
+    for growth in [Growth::Every, Growth::Out] {
+        let radius = grown(&mid, first, &k, &y, growth);
+        match inflate(&mid, &c, &f, radius, growth, rest, &mut jacobian)? {
+            Some(Attempt::Proved(p)) => return Ok(Some(p)),
+            Some(Attempt::Ended) => return Ok(None),
+            Some(Attempt::Out { .. }) | None => {}
         }
     }
     Ok(None)
+}
+
+/// One step of Krawczyk's test ([`krawczyk_region`]).
+enum Attempt<const N: usize> {
+    /// `K(Y)` strictly inside `Y`.
+    Proved(ProvedRoot<N>),
+    /// `F′` was not enclosed over `Y`, or a radius was not finite: no widening can help.
+    Ended,
+    /// `K(Y)` not strictly inside `Y`.
+    Out {
+        /// `K(Y)`.
+        k: [Ivl; N],
+        /// `Y`.
+        y: [Ivl; N],
+    },
+}
+
+/// How [`grown`] widens `Y` after a step whose `K` is not strictly inside it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Growth {
+    /// Every radius to 1.5 times the larger of its own and `K`'s reach from `mid`, and a
+    /// little more (#15009's rule).
+    Every,
+    /// Only the radii of the components where `K` is not strictly inside `Y`, by the same
+    /// rule; the others keep theirs (epsilon-inflation by component).
+    Out,
+}
+
+/// Krawczyk's test on the box about `mid` of radii `radius` ([`krawczyk_region`]).
+///
+/// # Errors
+///
+/// Those of `jacobian`.
+fn attempt<E, J, const N: usize>(
+    mid: &[f64; N],
+    c: &[[f64; N]; N],
+    f: &[Ivl; N],
+    radius: [f64; N],
+    jacobian: &mut J,
+) -> Result<Attempt<N>, E>
+where
+    J: FnMut([Ivl; N]) -> Result<Option<[[Ivl; N]; N]>, E>,
+{
+    let mut y = mid.map(Ivl::from);
+    for ((yi, &m), &r) in y.iter_mut().zip(mid).zip(&radius) {
+        if !r.is_finite() {
+            return Ok(Attempt::Ended);
+        }
+        *yi = Ivl::new(m - r, m + r);
+    }
+    let Some(j) = jacobian(y)? else {
+        return Ok(Attempt::Ended);
+    };
+    // the crate's one operator (#15140), in its order: `F′` by rows from the columns given
+    let rows: [[Ivl; N]; N] = core::array::from_fn(|r| {
+        core::array::from_fn(|col| j.get(col).and_then(|cl| cl.get(r)).copied().unwrap_or(ZERO))
+    });
+    let (cm, _) = contraction(c, &rows);
+    let k = k_operator(mid, c, f, &cm, &y);
+    let inside = k.iter().zip(&y).all(|(a, b)| a.lo > b.lo && a.hi < b.hi);
+    if !inside {
+        return Ok(Attempt::Out { k, y });
+    }
+    let mut out = k;
+    for (o, b) in out.iter_mut().zip(&y) {
+        *o = Ivl::new(o.lo.max(b.lo), o.hi.min(b.hi));
+    }
+    Ok(Attempt::Proved(ProvedRoot {
+        root: out,
+        region: y,
+    }))
+}
+
+/// The radii after a step from `radius` whose `K` was `k` over `y`, widened by `growth`.
+fn grown<const N: usize>(
+    mid: &[f64; N],
+    mut radius: [f64; N],
+    k: &[Ivl; N],
+    y: &[Ivl; N],
+    growth: Growth,
+) -> [f64; N] {
+    for (((r, ki), yi), &m) in radius.iter_mut().zip(k).zip(y).zip(mid) {
+        if growth == Growth::Out && ki.lo > yi.lo && ki.hi < yi.hi {
+            continue;
+        }
+        let reach = (ki.lo - m).abs().max((ki.hi - m).abs());
+        *r = round_up(1.5 * reach.max(*r) + 1e-12 * (1.0 + m.abs()));
+    }
+    radius
+}
+
+/// [`attempt`] from `radius`, widened by `growth` after each step that is out, for at most
+/// `steps` steps: the step that proved or ended, the last step where all were out, or
+/// `None` for no steps.
+///
+/// # Errors
+///
+/// Those of `jacobian`.
+fn inflate<E, J, const N: usize>(
+    mid: &[f64; N],
+    c: &[[f64; N]; N],
+    f: &[Ivl; N],
+    mut radius: [f64; N],
+    growth: Growth,
+    steps: usize,
+    jacobian: &mut J,
+) -> Result<Option<Attempt<N>>, E>
+where
+    J: FnMut([Ivl; N]) -> Result<Option<[[Ivl; N]; N]>, E>,
+{
+    let mut last = None;
+    for _ in 0..steps {
+        match attempt(mid, c, f, radius, jacobian)? {
+            Attempt::Out { k, y } => {
+                radius = grown(mid, radius, &k, &y, growth);
+                last = Some(Attempt::Out { k, y });
+            }
+            done => return Ok(Some(done)),
+        }
+    }
+    Ok(last)
 }
 
 /// The contraction of Krawczyk's operator for the preconditioner `y` (rows) and `F′` over a
@@ -591,5 +707,76 @@ mod tests {
             )))
         };
         assert_eq!(newton([0.0, 0.0], at).unwrap(), None);
+    }
+    /// `F = (x − y², y)` about `(1e-4, 1e-2)`, preconditioned by `F′`'s inverse there: its
+    /// root `(0, 0)`, and the partial `∂F₀/∂y = −2y` passes through 0 in every box round it.
+    #[allow(clippy::type_complexity)] // the closures' types
+    fn coupled() -> (
+        [f64; 2],
+        [[f64; 2]; 2],
+        impl Fn([Ivl; 2]) -> core::result::Result<Option<[Ivl; 2]>, ()> + Copy,
+        impl Fn([Ivl; 2]) -> core::result::Result<Option<[[Ivl; 2]; 2]>, ()> + Copy,
+    ) {
+        let mid = [1e-4, 1e-2];
+        let c = [[1.0, 2.0 * mid[1]], [0.0, 1.0]];
+        let value = |x: [Ivl; 2]| Ok(Some([x[0] - x[1] * x[1], x[1]]));
+        let jacobian = |x: [Ivl; 2]| {
+            Ok(Some([
+                [Ivl::from(1.0), Ivl::from(0.0)],
+                [Ivl::from(-2.0) * x[1], Ivl::from(1.0)],
+            ]))
+        };
+        (mid, c, value, jacobian)
+    }
+
+    /// Widening every radius never closes on [`coupled`]: `K`'s first component grows with
+    /// `y`'s radius squared, faster than its own radius. Widening only the component that
+    /// pokes out proves the root, unique in the region.
+    #[test]
+    fn widening_only_what_pokes_out_proves_a_coupled_root() {
+        let (mid, c, value, mut jacobian) = coupled();
+        let f = value(mid.map(Ivl::from)).unwrap().unwrap();
+        let mut first = [0.0; 2];
+        let cf = [f[0] + Ivl::from(c[0][1]) * f[1], f[1]];
+        for ((r, x), m) in first.iter_mut().zip(cf).zip(mid) {
+            *r = round_up(2.0 * x.mag() + 1e-12 * (1.0 + m.abs()));
+        }
+        let every = inflate(
+            &mid,
+            &c,
+            &f,
+            first,
+            Growth::Every,
+            KRAWCZYK_STEPS,
+            &mut jacobian,
+        );
+        assert!(matches!(every, Ok(Some(Attempt::Out { .. }))));
+        let p = krawczyk_region(mid, c, value, jacobian).unwrap().unwrap();
+        for (b, r) in p.root.iter().zip(&p.region) {
+            assert!(
+                b.lo <= 0.0 && 0.0 <= b.hi && r.lo < b.lo && b.hi < r.hi,
+                "{p:?}"
+            );
+        }
+    }
+
+    /// Where the first widening proves a box, the second is never tried: `x² − 2` about 1.4
+    /// proves on the first step, with one Jacobian call.
+    #[test]
+    fn a_box_the_first_widening_proves_is_unchanged() {
+        let mut calls = 0;
+        let p = krawczyk_region(
+            [1.4],
+            [[1.0 / 2.8]],
+            |x| Ok::<_, ()>(Some(value(x))),
+            |x| {
+                calls += 1;
+                Ok(Some(jacobian(x)))
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(calls, 1);
+        assert!(p.root[0].lo <= 2.0_f64.sqrt() && 2.0_f64.sqrt() <= p.root[0].hi);
     }
 }

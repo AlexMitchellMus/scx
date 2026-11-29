@@ -174,12 +174,12 @@ fn a_cylinder_rounds_net_is_within_bound_of_the_cylinder() {
 }
 
 /// The rim round's net (circle spine, a plane and a cylinder) is within its bound of the
-/// torus. The run keeps off `t = 0` and `pi / 2`, where a foot crosses an axis of the top's
-/// frame: there the feet's Krawczyk test does not close and those spans are unproven (80,
-/// "BL3 as built").
+/// torus over the whole turn, through `t = 0` and each quarter, where a foot crosses an axis
+/// of the top's frame and the feet's Krawczyk test closes only by widening what pokes out
+/// (80, "`BL3c` as built").
 #[test]
 fn a_rims_net_is_within_bound_of_its_torus() {
-    let n = net(&rim(), run(0.05, 1.5), 1e-6);
+    let n = net(&rim(), run(0.0, core::f64::consts::TAU), 1e-6);
     assert!(n.bound().is_some_and(|b| b <= 1e-6), "{:?}", n.spans());
     for (p, bound) in grid(&n, 5) {
         let rho = Vec2::new(p.x - 15.0, p.y - 15.0).length();
@@ -194,7 +194,7 @@ fn the_bound_is_at_least_the_sampled_distance() {
     let cases = [
         (square(1.0, Section::Circle, bent(1.0)), run(1.2, 1.9)),
         (square(1.0, Section::Chord, bent(1.0)), run(1.2, 1.9)),
-        (rim(), run(0.05, 1.5)),
+        (rim(), run(0.0, core::f64::consts::FRAC_PI_2)),
     ];
     for (b, along) in cases {
         let n = net(&b, along, 1e-5);
