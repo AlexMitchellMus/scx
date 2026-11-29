@@ -978,7 +978,7 @@ Method (the full argument is the module's doc, in research 70's style).
 3. **The existing kernels, unchanged**: `fast_sin`/`fast_cos` (error `2^-62`) with the Ziv test, then `Precise` (`2^-82.6`) with its ball test, then multi-precision (`accurate::sin_quadrant_deg`: `y` from the 640-bit `pi/2` over 90 times `r`, then the series). Their bounds were derived for a reduction error of `2^-104 |y| + 2^-127.3` (and a closeness to multiples of `pi/2` of `2^-66.4`): ours is `2^-103` relative and no closeness loss, so the test margins hold; the ball's radius is relative only.
 4. **Small arguments.** `cosd` is exactly `+-1` when `|r| < 2^-26` (`1 - y^2/2` rounds to 1). `sind` below `|r| < 2^-900` scales `r` by `2^200` (exact), forms `y` in range, and rounds scaled back through `dd::round_scaled_or`, also when the result is subnormal.
 
-A defect found in `dd::round_scaled` on the way, fixed here: its subnormal tie correction tested `lo * hi > 0.0`, and a product of a tiny `hi` and `lo` underflows to zero, so a tie whose `lo` said "below" rounded up. Replaced by comparing the signs (`lo != 0 && (lo > 0) == (hi > 0)`). Reached by `sind(8.58e-308)` (the true value 303121733222963.4858 grid units, `hi` alone exactly 963.5). The other users (`exp`, `powf` near the subnormals) give `hi` near 1, where the product does not underflow, so no result of theirs changes (the 540 difftest cases and the 233 fmath tests are unchanged).
+A defect found in `dd::round_scaled` on the way, fixed here: its subnormal tie correction tested `lo * hi > 0.0`, and a product of a tiny `hi` and `lo` underflows to zero, so a tie whose `lo` said "below" rounded up. Replaced by comparing the signs (`lo != 0 && (lo > 0) == (hi > 0)`). Reached by `sind(8.58e-308)` (the true value 303121733222963.4858 grid units, `hi` alone exactly 963.5). The other users (`exp`, `powf` near the subnormals) give `hi` near 1, where the product does not underflow, so no result of theirs changes (the 540 `t_` difftest cases and the 342 `scx-num` and `scx-planar` tests pass unchanged).
 
 Decisions.
 1. **Correctly rounded for `pi x / 180`, not "exact at the multiples and within an ulp elsewhere".** For: one rule a caller can state, and it needs no new kernel: the reduction is exact and the existing proven kernels do the rest. Against: it costs the rounding tests (below).
@@ -999,7 +999,7 @@ Measured (release, server build machine, 2 million arguments in `[-720, 720]` de
 
 Open questions:
 - `tand` (and the inverse functions in degrees, `atan2d`) if DX2 or DX8 need them.
-- Whether `sind` over `[-45, 45]` could skip the double-double path more often with a tuned fast kernel (it takes the `fast_sin` path about 98.5% of the time, as `sin` does).
+- How often `sind` leaves the fast kernel for the double-double one (not counted here; `sin` does about 1.5% of arguments in `[-4, 4]`, and the test margin is the same).
 
 ## 13. DX6 as built (11-29)
 
