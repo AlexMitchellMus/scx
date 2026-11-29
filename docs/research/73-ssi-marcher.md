@@ -3133,8 +3133,8 @@ yet its Krawczyk image `[-1.9e-14, 1.9e-14]` is wider than its grown box
 
 - `a_loop_within_the_coincidence_but_deeper_than_the_rounding_is_traced`: a sphere against
   a NURBS plane cutting a cap `1.6e-9` deep, giving a loop about `9.8e-5` across. It must
-  trace one certified branch within the accuracy of the truth circle (`holds`). Before
-  this change it is refused.
+  trace one certified branch within the accuracy of the truth circle (`holds`). It is the
+  case of `c7_tiny_loop_parab` on the SM0 sphere; it was not run against main.
 - No test removed.
 
 ### 26b.4 Measurements
