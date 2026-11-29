@@ -489,6 +489,93 @@ fn the_default_enclosure_holds_the_partials() {
     }
 }
 
+/// The torus with the cubic [`cubic`] added to its first coordinate: a "fit" whose
+/// difference from [`Donut`] is known in closed form.
+struct Bent;
+
+/// `0.3 u^3 - 0.2 u v^2 + 0.1 v + 0.05` and its partials to total order 3.
+fn cubic<T: Trig>(u: T, v: T) -> T {
+    k::<T>(0.3) * u * u * u - k::<T>(0.2) * u * v * v + k::<T>(0.1) * v + k::<T>(0.05)
+}
+
+fn cubic_partial(a: usize, b: usize, u: f64, v: f64) -> f64 {
+    match (a, b) {
+        (0, 0) => cubic(u, v),
+        (1, 0) => 0.9 * u * u - 0.2 * v * v,
+        (0, 1) => -0.4 * u * v + 0.1,
+        (2, 0) => 1.8 * u,
+        (1, 1) => -0.4 * v,
+        (0, 2) => -0.4 * u,
+        (3, 0) => 1.8,
+        (1, 2) => -0.4,
+        _ => 0.0,
+    }
+}
+
+impl Form for Bent {
+    fn at<T: Trig>(&self, u: T, v: T) -> [T; 3] {
+        let [x, y, z] = Donut.at(u, v);
+        [x + cubic(u, v), y, z]
+    }
+    fn distance(&self, _: [f64; 3]) -> f64 {
+        0.0
+    }
+}
+
+/// The jets [`g_taylor`] reads for `form` over the box `u x v`: its partials at the centre to
+/// order 3 and over the box to order 4.
+fn jets<F: Form>(
+    form: F,
+    (u, v): (Ivl, Ivl),
+    (cu, cv): (f64, f64),
+) -> (SurfaceJet<[Ivl; 3], 3>, SurfaceJet<[Ivl; 3], 4>) {
+    let f = Analytic::new([-1.0, 2.0, -1.0, 2.0], form);
+    let at = f.partials_over(Ivl::from(cu), Ivl::from(cv));
+    let over = BoxJet::partials(&f.eval(BoxJet::<5>::variable(u, 0), BoxJet::<5>::variable(v, 1)));
+    (at, over)
+}
+
+#[test]
+fn the_taylor_form_of_the_difference_holds_it_and_cancels_the_source() {
+    let (u, v) = (Ivl::new(0.3, 0.4), Ivl::new(-0.2, -0.1));
+    let (cu, cv) = (0.35, -0.15);
+    let (f_at, f_over) = jets(Donut, (u, v), (cu, cv));
+    let (s_at, s_over) = jets(Bent, (u, v), (cu, cv));
+    let (du, dv) = (u - Ivl::from(cu), v - Ivl::from(cv));
+    let deep = Deep {
+        at: f_at,
+        over: f_over,
+    };
+    let form = g_taylor(&deep, &s_at, &s_over, du, dv);
+    // `g = F - S` is `-cubic` in the first coordinate and zero in the others: the form holds
+    // its partials at every point of the box.
+    for a in 0..=3 {
+        for b in 0..=3 - a {
+            let g = form.get(a, b).expect("order 3");
+            for (x, y) in [(0.3, -0.2), (0.35, -0.15), (0.4, -0.1), (0.31, -0.13)] {
+                let want = [-cubic_partial(a, b, x, y), 0.0, 0.0];
+                for (c, w) in g.iter().zip(want) {
+                    assert!(
+                        c.lo <= w && w <= c.hi,
+                        "({a}, {b}) at ({x}, {y}): {c:?} vs {w}"
+                    );
+                }
+            }
+        }
+    }
+    // The torus's own terms cancel below order 4, so its value's form is far narrower than the
+    // difference of the enclosures over the box, which keep the torus's slope across it.
+    let width = |x: Ivl| x.hi - x.lo;
+    for c in 0..3 {
+        let plain = f_over.get(0, 0).unwrap()[c] - s_over.get(0, 0).unwrap()[c];
+        let taylor = form.get(0, 0).unwrap()[c];
+        assert!(
+            width(taylor) < 0.01 * width(plain),
+            "{c}: {taylor:?} vs {plain:?}"
+        );
+    }
+}
+
 #[test]
 fn errors_name_themselves() {
     let e = ApproximateError::Aim { within: 0.0 };

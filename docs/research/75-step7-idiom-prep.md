@@ -7950,7 +7950,7 @@ depth or order switch was added.
 **Follow-ups.**
 - FT7d: subtract FT7's fit term by term inside the Taylor form, so the fit's own enclosure
   no longer floors the bound at `h^3` where the error falls as `h^4`. This should help every
-  row, not just the dependent sources, and is the bigger win. It is recorded, not done.
+  row, not just the dependent sources, and is the bigger win. Done in FT7d (§13.79b).
 - A predictor of failure that keeps both gains is open; the failed first-box takes remain
   the slow rows' only added work.
 - Q2 (a per-cell bound) did not fall out cheaply and is not done.
@@ -7963,3 +7963,109 @@ depth or order switch was added.
 - `interval_series_hold_the_point_series` (series): the interval series holds the point
   series.
 - No test removed.
+
+### 13.79b FT7d as built (11-29)
+
+FT7d does PK4b's first follow-up (§13.79): the certificate subtracts FT7's fit term by term
+inside the Taylor form, so the fit's own enclosure no longer floors the bound at `h^3` where
+the error falls as `h^4`.
+
+**What changed.**
+- `SurfaceFn::partials_over_tight(u, v, about, at)` is replaced by
+  `SurfaceFn::partials_over_deep(u, v) -> Option<SurfaceJet<[Ivl; D], 4>>` (default `None`):
+  the source's partials over the box to total order 4, nothing more. The Taylor form moved
+  out of the source and into the certificate, which is the only place both `F` and `S` are
+  known. `InVolume`'s source gives its series over the box (order 4, coefficient `(i, j)`
+  times `i! j!`).
+- `g_taylor` in `approximate.rs` assembles `g = F - S` about the box's centre. Below total
+  order 4 each coefficient is `(F^(i,j)(m) - S^(i,j)(m)) / (i! j!)`, both partials enclosed at
+  the point (`partials_over` at the centre and `partials_over_piece::<3>` at the centre), so
+  the difference is a narrow point interval and, where the fit matches `F`'s low-order terms,
+  near zero. The order-4 remainder is `F`'s deep enclosure less `S`'s over the box
+  (`partials_over_piece::<4>`). Each partial `(a, b)` of `g` is the form's derivative,
+  `O(h^(4-a-b))` wide. It is met with `diff(F_over, S_over)` at order 3 and 4 and with the
+  default difference.
+- What a box keeps (`Certified::taken`) is the source's part only (`Deep { at, over }`): `S`
+  changes with every refit, so the fit's jets are recomputed per take.
+- A new gate, `REACH` = 64: a box whose default bound is past 64 times what the search needs
+  does not take (first boxes, which need 0, still always do, so the rank stays independent
+  of the aim). `TIGHTEN` and the inherited failure are unchanged.
+
+**Why the gate (counts, throwaway side channel).** Without it FT7d's takes help far more
+often than PK4b's (bent-NURBS 1e-3: 282 of 294 takes helped, against 0 of 24), so children
+take too, and each deep series on that source costs about 0.21-0.25 ms, about 4 default
+boxes. That row was +9% (187 / 171 ms, best of 3) although it used 31% fewer evaluations.
+Bucketing every take by `was / need`: across all ten rows no take with the default bound
+more than `2^7` times the need brought the box within the need; such a box is halved whatever
+the take gives, and its deep series is not reused by its children (other boxes). Candidates,
+one binary per variant, interleaved with main, best of 3:
+
+| row | aim | no gate | 128 | 64 | 32 |
+|---|---|---|---|---|---|
+| bent-nurbs | 1e-3 | +8% | -3% | -2% | -14% |
+| bent-nurbs | 1e-6 | -34% | -50% | -52% | -36% |
+| identity | 1e-6 | -32% | -44% | -51% | -5% (4x2) |
+| twisted-cyl | 1e-6 | -74% | -74% | -77% | -77% |
+
+At 32 the boxes 32-64 times past the need, many of which a take decides, are halved instead
+(identity 1e-6 back to 4x2 and 7,055 evaluations); 128 and 64 are close, and 64 is lowest or
+within noise everywhere. Against: a box past the reach with a large gain is halved where a
+take might have decided it; the counts show none on these rows, and the halves take. A
+reach depends on need, as the existing test does, and not on the box's depth or order.
+
+**Cases for and against moving the form into the certificate.** For: the term-by-term
+subtraction needs `S`'s point jet and box jet beside `F`'s, which a source never sees; the
+source's hook gets simpler (no `about`, no `at`); any source with a deep enclosure gains,
+not only the in-volume image. Against: each take now costs two NURBS piece jets per refit
+as well (`sfit`, about 0.01 ms per take), and a source can no longer meet its own form with
+private knowledge (none does).
+
+**Headroom and soundness (true error, 240 x 240 grid).** Every row's true error is below its
+bound and its aim; twisted-cyl 1e-6 at 78x8 is 3.3e-7 (bound 9.8e-7), bent-NURBS 1e-6 at
+40x8 4.6e-7, bent-plane 1e-6 at 8x4 3.9e-7, helix 1e-6 at 1x32 3.8e-7. The span sequences
+change where the rank (the first boxes' bound) changes: twisted-cyl 1e-3 31x2 to 18x2 and
+1e-6 139x16 to 78x8, identity 1e-6 4x2 to 3x2. Bent-NURBS 1e-6 goes from 34x4 to 40x8:
+more spans, but fewer evaluations and less time, since the rank now splits it in `v` early
+and each cell is certified with fewer boxes. Identity's true error is about 1e-14; its bound
+stays at the order-4 remainder's width (the deep series of a bend-unbend).
+
+**Measured.** Two binaries (main's take path is replaced, so it cannot be a switch in one),
+run alternately per row, best of 3, light lane; the FT7d binary is the `REACH` sweep's at 64.
+Every row ends Within with a certified bound.
+
+| row | aim | main spans / evals / ms | FT7d spans / evals / ms | time |
+|---|---|---|---|---|
+| bent-plane | 1e-3 | 1x1 / 66 / 0.9 | 1x1 / 34 / 0.4 | -56% |
+| bent-plane | 1e-6 | 8x4 / 2,424 / 22.8 | 8x4 / 1,718 / 18.7 | -18% |
+| twisted-cyl | 1e-3 | 31x2 / 3,531 / 38.7 | 18x2 / 1,555 / 21.2 | -45% |
+| twisted-cyl | 1e-6 | 139x16 / 126,289 / 1,296 | 78x8 / 27,745 / 301 | -77% |
+| helix | 1e-3 | 1x8 / 682 / 5.3 | 1x8 / 310 / 4.2 | -21% |
+| helix | 1e-6 | 1x32 / 2,464 / 19.2 | 1x32 / 1,334 / 12.4 | -35% |
+| identity | 1e-3 | 2x1 / 816 / 14.3 | 2x1 / 696 / 9.4 | -34% |
+| identity | 1e-6 | 4x2 / 6,333 / 110 | 3x2 / 3,564 / 54 | -51% |
+| bent-nurbs | 1e-3 | 8x2 / 6,791 / 149 | 8x2 / 4,427 / 146 | -2% |
+| bent-nurbs | 1e-6 | 34x4 / 83,142 / 3,716 | 40x8 / 52,019 / 1,777 | -52% |
+
+Added work: per take, one `partials_over_piece::<3>` at the centre, one `::<4>` over the box
+and the form (about 0.02 ms together on bent-NURBS 1e-6, 13,196 takes: 245 ms of 2,264 ms in
+boxes before the gate); the deep series replaces PK4b's tight series at the same cost. The
+evaluation counts charge a take 2 units as before.
+
+**Tests.**
+- Removed on purpose: `taylor_forms_hold_the_partials` (in_volume). It proved PK4b's source
+  forms (`partials_over_tight`) held every partial to order 3 over four truths' boxes and
+  were no wider than the box series; the source no longer builds a form.
+- `deep_enclosures_hold_the_partials` (in_volume, replaces it): over the same four truths,
+  the deep enclosures hold the point series' partials to total order 4 on a 6 x 6 grid, and a
+  non-finite box gives `None`.
+- `the_taylor_form_of_the_difference_holds_it_and_cancels_the_source` (approximate): for a
+  torus and the torus plus a known cubic, `g_taylor` holds `g`'s closed-form partials to
+  order 3 at points of the box, and its value is under 1% of the width of the difference of
+  the enclosures over the box.
+
+**Follow-ups.**
+- Identity and bent-NURBS are held by the deep series' own width (interval dependency in
+  the bend-unbend); a narrower order-4 remainder (subdividing only the remainder) is open.
+- `s` (order 3 over the box) and `s_over` (order 4) are two piece jets where one would do on
+  a take; folding them needs the default path to compute order 4, which costs the boxes that
+  never take.

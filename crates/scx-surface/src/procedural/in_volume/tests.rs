@@ -377,12 +377,11 @@ fn refusals_are_typed() {
     ));
 }
 
-/// FT7's tighter enclosures of the definition (research 75 §13.79): over boxes of each
-/// truth, the Taylor forms hold the value and every partial to total order 3 at points of the
-/// box, are no wider than the definition's series over the box, and for bend then unbend,
-/// where the series over the box repeats the box in every step, `F_uu` is under half as wide.
+/// FT7's deeper enclosures of the definition (research 75 "FT7d as built"): over boxes of
+/// each truth, they hold the value and every partial to total order 4 at points of the box;
+/// a box not finite has none.
 #[test]
-fn taylor_forms_hold_the_partials() {
+fn deep_enclosures_hold_the_partials() {
     let b = Bend::new(world(), Length::from_mm(10.0)).unwrap();
     let chain = VolumeMap::Chain(Arc::from(vec![VolumeMap::Bend(b), VolumeMap::Unbend(b)]));
     let u = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0]).unwrap();
@@ -397,26 +396,14 @@ fn taylor_forms_hold_the_partials() {
     let nurbs = Surface::Nurbs(Arc::new(
         NurbsSurface::new(u, v, Net::new(5, 3, pts).unwrap(), None).unwrap(),
     ));
-    // (base, map, box, whether F_uu is to be under half the series'): each box inside one
-    // piece of its base.
+    // (base, map, box): each box inside one piece of its base.
     let cases = [
-        (
-            oblique_plane(),
-            bend(10.0),
-            boxed(0.2, -0.7, 0.45, -0.45),
-            false,
-        ),
-        (
-            offset_cylinder(),
-            twist(40.0),
-            boxed(0.3, 0.2, 0.5, 0.4),
-            false,
-        ),
-        (oblique_plane(), chain, boxed(-1.0, 0.5, -0.75, 0.75), true),
-        (nurbs, bend(6.0), boxed(0.55, 0.1, 0.65, 0.2), false),
+        (oblique_plane(), bend(10.0), boxed(0.2, -0.7, 0.45, -0.45)),
+        (offset_cylinder(), twist(40.0), boxed(0.3, 0.2, 0.5, 0.4)),
+        (oblique_plane(), chain, boxed(-1.0, 0.5, -0.75, 0.75)),
+        (nurbs, bend(6.0), boxed(0.55, 0.1, 0.65, 0.2)),
     ];
-    let width = |e: Ivl| e.hi - e.lo;
-    for (base, map, over, halves) in &cases {
+    for (base, map, over) in &cases {
         let def = Def {
             base,
             map,
@@ -433,28 +420,15 @@ fn taylor_forms_hold_the_partials() {
                 breaks(base, ParamAxis::V, over.y_interval()),
             ],
         };
-        let about = [u.mid(), v.mid()];
-        let at = source.partials_over(Ivl::from(about[0]), Ivl::from(about[1]));
-        let t = source.partials_over_tight(u, v, about, &at).unwrap();
-        let orders = [
-            (0, 0),
-            (1, 0),
-            (0, 1),
-            (2, 0),
-            (1, 1),
-            (0, 2),
-            (3, 0),
-            (2, 1),
-            (1, 2),
-            (0, 3),
-        ];
+        let t = source.partials_over_deep(u, v).unwrap();
+        let orders = (0..=4).flat_map(|i| (0..=4 - i).map(move |j| (i, j)));
         for uv in grid(*over, 6) {
             let p = def.eval::<Ser<f64>, Top>(
-                Ser::<f64>::variable(uv.x, 1.0, 0, 3),
-                Ser::<f64>::variable(uv.y, 1.0, 1, 3),
+                Ser::<f64>::variable(uv.x, 1.0, 0, 4),
+                Ser::<f64>::variable(uv.y, 1.0, 1, 4),
                 ABOVE,
             );
-            for (i, j) in orders {
+            for (i, j) in orders.clone() {
                 let e = t.get(i, j).unwrap();
                 for (k, x) in [p.x, p.y, p.z].iter().enumerate() {
                     let x = x.partial(i, j);
@@ -467,22 +441,6 @@ fn taylor_forms_hold_the_partials() {
                 }
             }
         }
-        let q = series::<{ TAYLOR + 1 }>(&def, u, v);
-        for (i, j) in orders {
-            let e = t.get(i, j).unwrap();
-            for (k, q) in q.iter().enumerate() {
-                let direct = q.at(i, j) * Ivl::from(falling(i, i) * falling(j, j));
-                // A component that is zero up to rounding has no width to compare.
-                assert!(
-                    width(e[k]) <= width(direct) + 1e-12,
-                    "{i}{j}: {:?} {direct:?}",
-                    e[k]
-                );
-                if *halves && (i, j) == (2, 0) && width(direct) > 1e-9 {
-                    assert!(width(e[k]) < 0.5 * width(direct), "{:?} {direct:?}", e[k]);
-                }
-            }
-        }
     }
     // A box not finite has no enclosure.
     let def = Def {
@@ -491,18 +449,14 @@ fn taylor_forms_hold_the_partials() {
         place: &Affine::IDENTITY,
         flip: [false, false],
     };
-    let at = SurfaceJet::from_fn(|_, _| [Ivl::from(0.0); 3]);
-    let t = taylor_over(
-        &def,
-        Ivl::new(0.0, f64::INFINITY),
-        Ivl::new(0.0, 0.1),
-        [0.0, 0.05],
-        &at,
-    );
+    let source = Source {
+        def,
+        over: cases[0].2,
+        breaks: [Vec::new(), Vec::new()],
+    };
     assert!(
-        t.get(0, 0)
-            .unwrap()
-            .iter()
-            .all(|e| e.lo == f64::NEG_INFINITY)
+        source
+            .partials_over_deep(Ivl::new(0.0, f64::INFINITY), Ivl::new(0.0, 0.1))
+            .is_none()
     );
 }
