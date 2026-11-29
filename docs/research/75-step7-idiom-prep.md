@@ -5050,6 +5050,9 @@ API:
 - `fit_pcurve(&Curve, &Surface, over: Extent1d, PcurveAim, Resolution, &mut Budget, &Stop) ->
   Result<PcurveFit, PcurveFitError>`: `pcurve_of`'s exact pcurve where there is one
   (`PcurveFit::Exact(Curve2)`), otherwise the fit (`PcurveFit::Fitted(FittedPcurve)`).
+  Against 77 §2's sketch: no face extent (the face's own domain is read from the surface), the
+  aim a `PcurveAim` in mm as FT3's `FitAim` is, `res` for the exact pcurve and the axis, and
+  the exact pcurve returned rather than refused.
 - `spline_pcurve(...) -> Result<FittedPcurve, PcurveFitError>`: always fits (for a caller that
   needs a B-spline: a writer, a sweep).
 - `PcurveAim { within, degree }` with `PcurveAim::within(mm)` at `PCURVE_DEGREE = 3`.
