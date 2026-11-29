@@ -352,3 +352,117 @@ fn every_accuracy_is_held() {
         }
     }
 }
+
+/// The closed form of `m` under `x -> a x + d` (`a` by columns `axes`): the volume
+/// scales by `|det a|`, `F' = |det|(a F + V d)`, and
+/// `S' = |det|(a S a^T + d (a F)^T + (a F) d^T + V d d^T)`.
+fn mapped(m: &solid::Moments, axes: [[f64; 3]; 3], d: [f64; 3]) -> solid::Moments {
+    let a = |i: usize, j: usize| axes[j][i];
+    let det = (0..3)
+        .map(|j| {
+            a(0, j)
+                * (a(1, (j + 1) % 3) * a(2, (j + 2) % 3) - a(1, (j + 2) % 3) * a(2, (j + 1) % 3))
+        })
+        .sum::<f64>()
+        .abs();
+    let af: [f64; 3] = std::array::from_fn(|i| (0..3).map(|k| a(i, k) * m.first[k]).sum());
+    let first = std::array::from_fn(|i| det * (af[i] + m.volume * d[i]));
+    let second = std::array::from_fn(|i| {
+        std::array::from_fn(|j| {
+            let asa: f64 = (0..3)
+                .flat_map(|k| (0..3).map(move |l| (k, l)))
+                .map(|(k, l)| a(i, k) * m.second[k][l] * a(j, l))
+                .sum();
+            det * (asa + d[i] * af[j] + af[i] * d[j] + m.volume * d[i] * d[j])
+        })
+    });
+    solid::Moments {
+        volume: det * m.volume,
+        first,
+        second,
+    }
+}
+
+/// 04 row 128, FT6: a body of revolution under a map that is not a similarity (a stretch
+/// and a shear) finishes with its faces refitted; every use's pcurve has a certified gap
+/// from its edge's curve within D10's sum (the edge's reach and the zone), and the mass
+/// properties are the closed form carried through the map, to what that gap can move
+/// them (the sum times the area, times a length for each moment order).
+#[test]
+fn a_non_similar_map_keeps_the_closed_form() {
+    use scx_brep::{EdgeShape, UseGeom};
+    use scx_surface::{Aim, pcurve_edge_gap};
+    let doc = Document::default();
+    let zone = doc.resolution().zone().mm();
+    let axes = [[2.0, 0.0, 0.0], [0.3, 1.0, 0.0], [0.0, 0.1, 0.5]];
+    let d = [1.0, -2.0, 0.5];
+    let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
+    let map = Affine::from_axes(
+        v(axes[0]),
+        v(axes[1]),
+        v(axes[2]),
+        Point3::new(d[0], d[1], d[2]),
+    );
+    for kind in [Kind::Cylinder, Kind::Cone, Kind::Sphere, Kind::Torus] {
+        let name = kind.name();
+        let mut dr = generate(kind, 0, 2).unwrap().draft;
+        dr.transform(&map, &doc).unwrap();
+        let b = dr.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        // Every pcurve's certified gap is within D10's sum.
+        let mut sum_max: f64 = 0.0;
+        for f in b.faces() {
+            for u in f.uses() {
+                let (
+                    EdgeShape::Curve { curve, .. },
+                    UseGeom::Pcurve {
+                        curve: pc,
+                        interval,
+                    },
+                ) = (u.edge().shape(), u.geom())
+                else {
+                    continue;
+                };
+                let re = u
+                    .edge()
+                    .accuracy()
+                    .map_or(zone, |r| r.acc.length().mm().max(zone));
+                let sum = re + zone;
+                sum_max = sum_max.max(sum);
+                let gap = pcurve_edge_gap(
+                    f.surface(),
+                    pc,
+                    curve,
+                    interval,
+                    Aim::Width(zone / 8.0),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap();
+                assert!(gap.upper() <= sum, "{name}: gap {} past {sum}", gap.upper());
+            }
+        }
+        // The mass properties are the mapped closed form.
+        let want = mapped(&truth(kind, 2).moments, axes, d);
+        let m = measure(&b, 1e-9);
+        let len = 1.0 + 6.0;
+        let tol = sum_max * m.area;
+        let miss = |got: f64, want: f64, t: f64| {
+            assert!(
+                (got - want).abs() <= t,
+                "{name}: {got} against {want} (tol {t:e})"
+            )
+        };
+        miss(m.volume, want.volume, tol);
+        let first = [m.first.x, m.first.y, m.first.z];
+        for i in 0..3 {
+            miss(first[i], want.first[i], tol * len);
+        }
+        let s = m.second;
+        let got = [[s.xx, s.xy, s.zx], [s.xy, s.yy, s.yz], [s.zx, s.yz, s.zz]];
+        for i in 0..3 {
+            for j in 0..3 {
+                miss(got[i][j], want.second[i][j], tol * len * len);
+            }
+        }
+    }
+}

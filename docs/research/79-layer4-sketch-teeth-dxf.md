@@ -1194,7 +1194,7 @@ Open questions:
 - **libm replaced by `scx_num::fmath`** (`sin`, `acos`, `atan2`, `hypot`, `sin_cos`) and the FMA by `eft::fma`, so the recognition is the same on every target; the bits can differ from the pin's in the last place, so the tests judge by closed forms (1e-12) and exact stored-value rules, not by the pin's outputs.
 - **Not ported**: `certified_round_wall_turn` (a producer's helper for extruded walls, not read by arc conversion); `Seg2::{cubic_contains, spans, point_at, homogeneous}`, `Loop2::{signed_area, is_closed}` and `Region2` (areas are `Region`'s; DX3 reads none of them).
 
-### 18.3 Tests (`scx-planar/tests/recognition.rs`, 12), against closed forms
+### 18.3 Tests (`scx-planar/tests/recognition.rs`, 13), against closed forms
 
 - `a_bezier_has_a_degree_from_one_to_nine`, `segments_report_their_ends_and_reverse`.
 - `a_loop_of_arcs_forming_a_circle_is_that_circle`: 1 to 4 arcs, three centres and radii (to `1e12` at `(1e12, -1e12)`), six start phases, every rotation and both directions, and phases from different turns.
