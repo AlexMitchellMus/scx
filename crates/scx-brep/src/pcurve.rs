@@ -37,6 +37,7 @@ use core::fmt;
 use std::sync::Arc;
 
 use scx_curve::{AngleAxis, AngleLine2, AngleWave2, Curve2, Line2};
+use scx_num::budget::Exhausted;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::domain::UvDomain;
@@ -46,16 +47,18 @@ use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
-use scx_nurbs::Approach;
+use scx_nurbs::fit::FitError;
+use scx_nurbs::{Approach, NurbsCurve};
 use scx_surface::{
-    Aim, Bracket, GapError, PcurveError, Pole, Short, Surface, pcurve_edge_gap, pcurve_of,
-    pcurve_of_projection,
+    Aim, Bracket, GapError, PcurveAim, PcurveError, PcurveFitError, Pole, Short, Surface,
+    pcurve_edge_gap, pcurve_of, pcurve_of_projection, spline_pcurve,
 };
 
 use crate::document::Document;
 use crate::draft::Draft;
 use crate::error::Absent;
 use crate::id::{EdgeId, FaceId};
+use crate::op::Raise;
 use crate::record::{EdgeShape, EdgeUse, LoopRecord, UseGeom};
 
 /// Why the writer gave no pcurves. Nothing is written when it errs.
@@ -138,6 +141,13 @@ pub enum PcurveWriteError {
         /// The use.
         at: usize,
     },
+    /// The fitting writer could not fit the edge's pcurve ([`Draft::fitted_loops`]).
+    Fit {
+        /// The edge.
+        edge: EdgeId,
+        /// Why.
+        cause: FitCause,
+    },
     /// The gap a projected pcurve leaves from its edge's curve has no finite certified
     /// bound ([`Draft::write_pcurves_projecting`]): the search was stopped, or ended with
     /// nothing proved, or the geometry cannot be enclosed.
@@ -162,6 +172,7 @@ impl PcurveWriteError {
             }
             Self::Pcurve { cause, .. } => cause.kind(),
             Self::Gap { cause, .. } => cause.kind(),
+            Self::Fit { cause, .. } => cause.kind(),
             Self::Absent(_)
             | Self::Pending { .. }
             | Self::OffSurface { .. }
@@ -188,6 +199,7 @@ impl PcurveWriteError {
             Self::NoCurveUse { .. } => "pcurve_no_curve_use",
             Self::CollapsedRun { .. } => "pcurve_collapsed_run",
             Self::Gap { .. } => "pcurve_gap_unbounded",
+            Self::Fit { cause, .. } => cause.name(),
         }
     }
 }
@@ -227,6 +239,7 @@ impl fmt::Display for PcurveWriteError {
                 f,
                 "edge {edge}: the gap of its projected pcurve has no certified bound: {cause}"
             ),
+            Self::Fit { edge, cause } => write!(f, "edge {edge}: no fitted pcurve: {cause}"),
         }
     }
 }
@@ -259,7 +272,7 @@ impl Draft {
         let out = loops
             .iter()
             .enumerate()
-            .map(|(lp, uses)| self.loop_uses(surface, lp, uses, res, None))
+            .map(|(lp, uses)| self.loop_uses(surface, lp, uses, res, &mut Mode::Exact))
             .collect::<Result<Vec<_>, _>>()?;
         placed(surface, out)
     }
@@ -279,7 +292,7 @@ impl Draft {
         uses: &[(EdgeId, Sense)],
         doc: &Document,
     ) -> Result<ExactLoop, PcurveWriteError> {
-        self.loop_uses(surface, 0, uses, doc.resolution(), None)
+        self.loop_uses(surface, 0, uses, doc.resolution(), &mut Mode::Exact)
     }
 
     /// Writes every use of `face` with its exact pcurve from its edge, as
@@ -331,10 +344,14 @@ impl Draft {
     /// within `within` of the face (a stitch's coincidence) names that distance; whether a
     /// gap past the edge's reach is a raise is the caller's to say. All or nothing.
     ///
-    /// A seam whose two exact pcurves, iso lines, would leave the face spanning more than
-    /// a period (a surface's axis put slightly off the seam's line) is written as one iso
-    /// line pair where the uses joining it stand. The pair is the seam's pcurves only to
-    /// within a gap, so each of its two uses is certified and returned as a projected use is.
+    /// A face the body's check would refuse as wrapping (a surface's axis put slightly off
+    /// the seam's line, or a refit sphere's or torus's meridians off their circles) has its
+    /// seam written as one iso line pair where the uses joining it stand: a seam whose
+    /// pcurves are not iso lines first gets its near form (a meridian or parallel within
+    /// the seam's reach, [`scx_surface::near_form`]), and the uses joining it are turned
+    /// along the period to meet it. The pair and the turned uses are the curves' pcurves
+    /// only to within a gap, so each is certified and returned as a projected use is. A
+    /// face the check passes is not changed.
     ///
     /// The search runs on `budget`: one that runs out, or meets the precision floor, still
     /// leaves a certified bracket, and its upper end is what is recorded.
@@ -387,12 +404,21 @@ impl Draft {
         let mut flags = Vec::with_capacity(loops.len());
         let mut alone = Vec::with_capacity(loops.len());
         for (lp, uses) in loops.iter().enumerate() {
-            let mut l = self.loop_uses(&surface, lp, uses, res, Some(within.mm()))?;
+            let mut l = self.loop_uses(&surface, lp, uses, res, &mut Mode::Project(within.mm()))?;
             flags.push(core::mem::take(&mut l.projected));
             alone.push(l);
         }
         let mut written = placed(&surface, alone)?;
-        for (lp, i) in seam_pair(&surface, &mut written) {
+        // A circle off the face by up to the reach: its closed form, for a wrapping seam.
+        let near = |e: EdgeId, over: Extent1d| {
+            let Some(EdgeShape::Curve { curve, .. }) =
+                self.edge(e).and_then(super::view::Edge::shape)
+            else {
+                return None;
+            };
+            scx_surface::near_form(curve, &surface, over, within)
+        };
+        for (lp, i) in seam_pair(&surface, &mut written, &near) {
             if let Some(f) = flags.get_mut(lp).and_then(|f| f.get_mut(i)) {
                 *f = true;
             }
@@ -462,24 +488,25 @@ impl Draft {
         Ok(out)
     }
 
-    /// Loop `lp`'s uses, and the centre of their starts in uv; with `project`, a use with
-    /// no exact pcurve whose curve stands within that distance (mm) of the surface is
-    /// given its projection's, and marked.
+    /// Loop `lp`'s uses, and the centre of their starts in uv. A use with no exact pcurve
+    /// is refused under [`Mode::Exact`]; under [`Mode::Project`] one whose curve stands
+    /// within that distance (mm) of the surface is given its projection's, and marked;
+    /// under [`Mode::Fit`] it is fitted, and its bound recorded on the use.
     fn loop_uses(
         &self,
         surface: &Surface,
         lp: usize,
         uses: &[(EdgeId, Sense)],
         res: Resolution,
-        project: Option<f64>,
+        mode: &mut Mode<'_>,
     ) -> Result<ExactLoop, PcurveWriteError> {
         let zone = res.zone().mm();
         let domain = surface.domain();
         let periods = [domain.u.period(), domain.v.period()];
-        let items = uses
-            .iter()
-            .map(|&(edge, sense)| self.item(surface, edge, sense, res, project))
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut items = Vec::with_capacity(uses.len());
+        for &(edge, sense) in uses {
+            items.push(self.item(surface, edge, sense, res, mode)?);
+        }
         let n = items.len();
         let first = items
             .iter()
@@ -572,7 +599,11 @@ impl Draft {
         for (item, p) in items.iter().zip(placed) {
             let Some((geom, [s, _])) = p else { continue };
             sum += Vec2::new(s.x, s.y);
-            out.push(EdgeUse::new(item.edge, item.sense, geom));
+            let mut u = EdgeUse::new(item.edge, item.sense, geom);
+            if let Kind::Curve { bound, .. } = &item.kind {
+                u.bound.clone_from(bound);
+            }
+            out.push(u);
             projected.push(matches!(
                 item.kind,
                 Kind::Curve {
@@ -596,7 +627,7 @@ impl Draft {
         edge: EdgeId,
         sense: Sense,
         res: Resolution,
-        project: Option<f64>,
+        mode: &mut Mode<'_>,
     ) -> Result<Item, PcurveWriteError> {
         let zone = res.zone().mm();
         let reach = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.length().mm().max(zone));
@@ -612,27 +643,36 @@ impl Draft {
             Sense::Forward => [vertex(view.start()), vertex(view.end())],
             Sense::Reversed => [vertex(view.end()), vertex(view.start())],
         };
-        // The use's own bound is `None`: its reach is the zone.
-        let budget = |e: &Option<(Point3, f64)>| zone + re + e.map_or(0.0, |(_, rv)| rv);
-        let (start_budget, end_budget) = (budget(&ends[0]), budget(&ends[1]));
         let kind = match shape {
             EdgeShape::Curve { curve, interval } => {
                 let interval = *interval;
                 let exact = pcurve_of(curve, surface, interval, res);
-                let (pc, projected) = match (exact, project) {
-                    (Ok(pc), _) => (pc, false),
+                let (pc, projected, bound) = match (exact, mode) {
+                    (Ok(pc), _) => (pc, false, None),
                     (
                         Err(
                             PcurveError::NoClosedForm { .. }
                             | PcurveError::Inexact { .. }
-                            | PcurveError::NotOnSurface { .. },
+                            | PcurveError::NotOnSurface { .. }
+                            | PcurveError::CrossesPole { .. },
                         ),
-                        Some(within),
+                        Mode::Project(within),
                     ) => {
-                        let within = Length::from_mm(within);
+                        let within = Length::from_mm(*within);
                         let pc = pcurve_of_projection(curve, surface, interval, res, within)
                             .map_err(|cause| refusal(edge, cause, re))?;
-                        (pc, true)
+                        (pc, true, None)
+                    }
+                    (Err(cause), Mode::Fit(fitter)) => {
+                        // Only what the exact writer would call `NeedsFit` is fitted.
+                        let PcurveWriteError::NeedsFit { .. } = refusal(edge, cause, re) else {
+                            return Err(refusal(edge, cause, re));
+                        };
+                        let rec = view.accuracy().map(|r| r.acc.length().mm());
+                        let target = Target { zone, re, rec };
+                        let (pc, bound) =
+                            fitter.fit(edge, curve, surface, interval, res, target)?;
+                        (pc, false, bound)
                     }
                     (Err(cause), _) => return Err(refusal(edge, cause, re)),
                 };
@@ -640,6 +680,7 @@ impl Draft {
                     pc,
                     interval,
                     projected,
+                    bound,
                 }
             }
             EdgeShape::Collapsed => {
@@ -652,6 +693,13 @@ impl Draft {
                 Kind::Collapsed { pole }
             }
         };
+        // The use's own reach: the zone, or its fitted bound where that is past it.
+        let ru = match &kind {
+            Kind::Curve { bound: Some(b), .. } => b.acc.length().mm().max(zone),
+            _ => zone,
+        };
+        let budget = |e: &Option<(Point3, f64)>| ru + re + e.map_or(0.0, |(_, rv)| rv);
+        let (start_budget, end_budget) = (budget(&ends[0]), budget(&ends[1]));
         Ok(Item {
             edge,
             sense,
@@ -667,19 +715,21 @@ struct Item {
     edge: EdgeId,
     sense: Sense,
     kind: Kind,
-    /// The 3-D budget of the use's start and of its end: its own reach (the zone), its
-    /// edge's and its vertex's.
+    /// The 3-D budget of the use's start and of its end: its own reach (the zone, or a
+    /// fitted bound past it), its edge's and its vertex's.
     start_budget: f64,
     end_budget: f64,
 }
 
 enum Kind {
     /// An edge with a curve: its pcurve as `pcurve_of` gives it, in the base window, or
-    /// (`projected`) as `pcurve_of_projection` does.
+    /// (`projected`) as `pcurve_of_projection` does, or as the fitting writer fitted it,
+    /// with the `bound` it records on the use.
     Curve {
         pc: Curve2,
         interval: Extent1d,
         projected: bool,
+        bound: Option<Arc<Recorded>>,
     },
     /// A collapsed edge, at `pole` when its vertex is one of the surface's.
     Collapsed { pole: Option<Pole> },
@@ -754,113 +804,249 @@ fn use_ends(pc: &Curve2, interval: Extent1d, sense: Sense) -> [Point2; 2] {
     }
 }
 
+/// Where `pc` stands across direction `d` (`0` for `u`), if it is an iso line there: a
+/// [`Line2`] whose direction has no `d` component, or an [`AngleLine2`] of no rate whose
+/// angle runs along the other direction (a cylinder's ruling, a sphere's or torus's
+/// meridian, a torus's parallel).
+fn iso_at(pc: &Curve2, d: usize) -> Option<f64> {
+    match pc {
+        Curve2::Line(l) => {
+            let (o, v) = (l.origin(), l.direction());
+            let (c, across) = if d == 0 { (o.x, v.x) } else { (o.y, v.y) };
+            (across == 0.0).then_some(c)
+        }
+        Curve2::AngleLine(a) => {
+            let along = if d == 0 { AngleAxis::V } else { AngleAxis::U };
+            (a.axis() == along && a.rate() == 0.0).then_some(a.other())
+        }
+        _ => None,
+    }
+}
+
+/// The iso line `pc` ([`iso_at`] in `d`) put at `to` across `d`, the rest of it as it was.
+fn iso_moved(pc: &Curve2, d: usize, to: f64) -> Option<Curve2> {
+    iso_at(pc, d)?;
+    match pc {
+        Curve2::Line(l) => {
+            let o = l.origin();
+            let o = if d == 0 {
+                Point2::new(to, o.y)
+            } else {
+                Point2::new(o.x, to)
+            };
+            Line2::new(o, l.direction()).ok().map(Curve2::Line)
+        }
+        Curve2::AngleLine(a) => {
+            AngleLine2::new(a.arcs(), a.axis(), a.start(), a.sense(), to, a.rate())
+                .ok()
+                .map(Curve2::AngleLine)
+        }
+        _ => None,
+    }
+}
+
 /// A seam written as one iso line pair, where the face's uses would span more than a
 /// period across it. A face that turns once round a closed direction meets itself along a
-/// seam edge, used twice, once each way; where both its pcurves are lines across that
-/// direction (constant there) but not a period apart, or not where the uses joining them
-/// stand, the face spans more than a turn and the body's check refuses it. Such a pair is
-/// put at `c` and `c` plus the whole periods between them, `c` the mean, over both uses,
-/// of where the uses before and after each one meet it. Gives the moved uses as (loop,
-/// use), for their gaps to be certified as a projection's are.
+/// seam edge, used twice, once each way; where its pcurves are not iso lines across that
+/// direction a period apart, or not where the uses joining them stand, the face spans more
+/// than a turn and the body's check refuses it. A use of the pair that is not an iso line
+/// ([`iso_at`]: constant there) is given `near`'s closed form of its edge, when that is
+/// one: a circle standing off the face by up to the projection's reach is a meridian or
+/// parallel (scx-surface `near_form`) where its exact pcurve went through the chart. The
+/// pair is put at `c` and `c` plus the whole periods between them, `c` the mean, over both
+/// uses, of where the uses before and after each one meet it; then each use joining the
+/// pair that runs along the direction (a parallel, a cap's circle: [`along_to`], after
+/// `near` as for the pair) is turned along it to meet the pair where it now stands, so no
+/// row of the face is wider than the period by its ends' mismatch. Gives the changed uses
+/// as (loop, use), for their gaps to be certified as a projection's are (75 §13.81b).
 ///
-/// Only a face with such a pair has its uses' ends read, and only one that spans more than
-/// `period (1 + WRAP_SLACK)` there (the check's own test) is moved: a face the check
-/// passes is written as before.
-fn seam_pair(surface: &Surface, loops: &mut [LoopRecord]) -> Vec<(usize, usize)> {
+/// Only a face the check would refuse as wrapping there (`check::wraps`, the check's own
+/// test on the same samples) is changed: a face the check passes is written as before.
+fn seam_pair(
+    surface: &Surface,
+    loops: &mut [LoopRecord],
+    near: &dyn Fn(EdgeId, Extent1d) -> Option<Curve2>,
+) -> Vec<(usize, usize)> {
     let domain = surface.domain();
     let periods = [domain.u.period(), domain.v.period()];
     let mut moved = Vec::new();
-    for (d, period) in periods.iter().enumerate() {
+    // No edge used twice, once each way, in one loop: no seam, nothing to change, and the
+    // check's samples are not taken.
+    let seamed = loops.iter().any(|l| {
+        l.uses.iter().enumerate().any(|(i, a)| {
+            l.uses
+                .iter()
+                .skip(i + 1)
+                .any(|b| b.edge == a.edge && b.sense != a.sense)
+        })
+    });
+    if !seamed || periods.iter().all(Option::is_none) {
+        return moved;
+    }
+    // The check's verdict, taken again only after a change.
+    let mut wrapping: Option<[bool; 2]> = None;
+    // A direction's change can widen the other (its uses along that one turned), so the
+    // directions are taken again while one still wraps, at most twice round.
+    for (d, period) in periods.iter().enumerate().cycle().take(4) {
         let Some(period) = *period else { continue };
-        let iso = |g: &UseGeom| match g {
-            UseGeom::Pcurve {
-                curve: Curve2::Line(l),
-                ..
-            } => {
-                let (o, v) = (l.origin(), l.direction());
-                let (c, across) = if d == 0 { (o.x, v.x) } else { (o.y, v.y) };
-                (across == 0.0).then_some(c)
-            }
-            _ => None,
-        };
-        // The seam pairs: (loop, use) of each of an edge's two uses, both iso.
-        let mut pairs = Vec::new();
-        for (lp, l) in loops.iter().enumerate() {
-            for (i, a) in l.uses.iter().enumerate() {
-                if iso(&a.geom).is_none() {
-                    continue;
-                }
-                for (j, b) in l.uses.iter().enumerate().skip(i + 1) {
-                    if b.edge == a.edge && b.sense != a.sense && iso(&b.geom).is_some() {
-                        pairs.push((lp, i, j));
-                    }
-                }
-            }
-        }
-        if pairs.is_empty() {
-            continue;
-        }
         let at = |p: Point2| if d == 0 { p.x } else { p.y };
         let ends = |u: &EdgeUse| match &u.geom {
             UseGeom::Point(p) => [*p, *p],
             UseGeom::Pcurve { curve, interval } => use_ends(curve, *interval, u.sense),
         };
-        let all: Vec<Vec<[Point2; 2]>> = loops
-            .iter()
-            .map(|l| l.uses.iter().map(ends).collect())
-            .collect();
-        let (lo, hi) = all
-            .iter()
-            .flatten()
-            .flatten()
-            .map(|&p| at(p))
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), c| {
-                (lo.min(c), hi.max(c))
-            });
-        if hi - lo <= period * (1.0 + crate::check::WRAP_SLACK) {
+        let w = *wrapping.get_or_insert_with(|| crate::check::wraps(domain, loops));
+        if !w.get(d).copied().unwrap_or(false) {
             continue;
         }
-        for (lp, i, j) in pairs {
-            let Some(ends) = all.get(lp) else { continue };
-            let n = ends.len();
-            // Where the uses before and after use `k` meet it, in its own window.
-            let met = |k: usize, c: f64| {
-                let before = ends.get((k + n - 1) % n).map_or(c, |e| at(e[1]));
-                let after = ends.get((k + 1) % n).map_or(c, |e| at(e[0]));
+        wrapping = None;
+        // A use's pcurve, or `near`'s closed form of its edge lifted to where it stands.
+        let refit = |u: &EdgeUse| -> Option<Curve2> {
+            let UseGeom::Pcurve { curve, interval } = &u.geom else {
+                return None;
+            };
+            let n = near(u.edge, *interval)?;
+            let gap = curve.point(interval.min()) - n.point(interval.min());
+            shifted(&n, whole(gap, periods), periods)
+        };
+        let iso = |u: &EdgeUse| -> Option<(f64, Option<Curve2>)> {
+            let UseGeom::Pcurve { curve, .. } = &u.geom else {
+                return None;
+            };
+            if let Some(c) = iso_at(curve, d) {
+                return Some((c, None));
+            }
+            let n = refit(u)?;
+            iso_at(&n, d).map(|c| (c, Some(n)))
+        };
+        // The seam pairs: (loop, use) of each of an edge's two uses, both iso.
+        let mut pairs = Vec::new();
+        for (lp, l) in loops.iter().enumerate() {
+            for (i, a) in l.uses.iter().enumerate() {
+                let Some(ia) = iso(a) else { continue };
+                for (j, b) in l.uses.iter().enumerate().skip(i + 1) {
+                    if b.edge == a.edge
+                        && b.sense != a.sense
+                        && let Some(ib) = iso(b)
+                    {
+                        pairs.push((lp, (i, ia.clone()), (j, ib)));
+                    }
+                }
+            }
+        }
+        for (lp, (i, (ci, ni)), (j, (cj, nj))) in pairs {
+            let Some(l) = loops.get_mut(lp) else { continue };
+            let n = l.uses.len();
+            let met = |l: &LoopRecord, k: usize, c: f64| {
+                let before = l.uses.get((k + n - 1) % n).map_or(c, |u| at(ends(u)[1]));
+                let after = l.uses.get((k + 1) % n).map_or(c, |u| at(ends(u)[0]));
                 let near = |x: f64| x - (((x - c) / period).round() * period);
                 0.5 * (near(before) + near(after))
             };
-            let Some(l) = loops.get_mut(lp) else { continue };
-            let (Some(ci), Some(cj)) = (
-                l.uses.get(i).and_then(|u| iso(&u.geom)),
-                l.uses.get(j).and_then(|u| iso(&u.geom)),
-            ) else {
-                continue;
-            };
             let k = ((cj - ci) / period).round() * period;
-            let c = 0.5 * (met(i, ci) + met(j, cj) - k);
-            for (idx, to) in [(i, c), (j, c + k)] {
-                let Some(UseGeom::Pcurve {
-                    curve: Curve2::Line(line),
-                    ..
-                }) = l.uses.get_mut(idx).map(|u| &mut u.geom)
+            let c = 0.5 * (met(l, i, ci) + met(l, j, cj) - k);
+            for (idx, to, form) in [(i, c, ni), (j, c + k, nj)] {
+                let Some(UseGeom::Pcurve { curve, .. }) = l.uses.get_mut(idx).map(|u| &mut u.geom)
                 else {
                     continue;
                 };
-                let o = line.origin();
-                let o = if d == 0 {
-                    Point2::new(to, o.y)
-                } else {
-                    Point2::new(o.x, to)
-                };
-                if let Ok(n) = Line2::new(o, line.direction()) {
-                    *line = n;
-                    moved.push((lp, idx));
+                if let Some(form) = form {
+                    *curve = form;
+                }
+                if let Some(m) = iso_moved(curve, d, to) {
+                    *curve = m;
+                }
+                moved.push((lp, idx));
+                // The uses before and after, turned along `d` to meet it at `to`.
+                for (nb, end) in [((idx + n - 1) % n, 1), ((idx + 1) % n, 0)] {
+                    let Some(u) = l.uses.get(nb).cloned() else {
+                        continue;
+                    };
+                    let UseGeom::Pcurve {
+                        curve: pc,
+                        interval,
+                    } = &u.geom
+                    else {
+                        continue;
+                    };
+                    let t = match (end, u.sense) {
+                        (1, Sense::Forward) | (0, Sense::Reversed) => interval.max(),
+                        _ => interval.min(),
+                    };
+                    let here = at(pc.point(t));
+                    let goal = to + ((here - to) / period).round() * period;
+                    if here == goal {
+                        continue;
+                    }
+                    let turned =
+                        along_to(pc, d, t, goal).or_else(|| along_to(&refit(&u)?, d, t, goal));
+                    if let (Some(turned), Some(u)) = (turned, l.uses.get_mut(nb)) {
+                        u.geom = UseGeom::Pcurve {
+                            curve: turned,
+                            interval: *interval,
+                        };
+                        moved.push((lp, nb));
+                    }
                 }
             }
         }
     }
+    moved.sort_unstable();
+    moved.dedup();
     moved
+}
+
+/// `pc` turned along direction `d` to stand at `goal` there at `t`, if it runs along `d`:
+/// a [`Line2`] with no component across `d`, moved along it; an [`AngleLine2`] of no rate
+/// whose angle runs along `d`, its start angle moved (by secant steps on the arc
+/// parameter, which has no closed inverse) until `t` lands within rounding of `goal`.
+fn along_to(pc: &Curve2, d: usize, t: f64, goal: f64) -> Option<Curve2> {
+    let at = |p: Point2| if d == 0 { p.x } else { p.y };
+    match pc {
+        Curve2::Line(l) => {
+            let v = l.direction();
+            if (if d == 0 { v.y } else { v.x }) != 0.0 {
+                return None;
+            }
+            let step = goal - at(l.point(t));
+            let o = l.origin()
+                + if d == 0 {
+                    Vec2::new(step, 0.0)
+                } else {
+                    Vec2::new(0.0, step)
+                };
+            Line2::new(o, v).ok().map(Curve2::Line)
+        }
+        Curve2::AngleLine(a) => {
+            let along = if d == 0 { AngleAxis::U } else { AngleAxis::V };
+            if a.axis() != along || a.rate() != 0.0 {
+                return None;
+            }
+            let with = |start: f64| {
+                AngleLine2::new(a.arcs(), a.axis(), start, a.sense(), a.other(), 0.0).ok()
+            };
+            let miss = |l: &AngleLine2| goal - at(l.point(t));
+            let mut line = *a;
+            for _ in 0..8 {
+                let m = miss(&line);
+                if m == 0.0 {
+                    break;
+                }
+                // The arc parameter's rate in the angle, by the jet along `t`.
+                let v = line.jet::<1>(t, Approach::Above).d[0];
+                let rate = if d == 0 { v.x } else { v.y } * line.sense().sign();
+                if rate == 0.0 || !rate.is_finite() {
+                    return None;
+                }
+                let next = with(line.start() + m / rate)?;
+                if miss(&next).abs() >= m.abs() {
+                    break;
+                }
+                line = next;
+            }
+            Some(Curve2::AngleLine(line))
+        }
+        _ => None,
+    }
 }
 
 /// The whole periods nearest `gap`, per direction; 0 where a direction is not periodic.
@@ -870,8 +1056,9 @@ fn whole(gap: Vec2, periods: [Option<f64>; 2]) -> [f64; 2] {
 }
 
 /// `pc` moved by `m[i]` whole periods along u and v; `None` for a kind that has no exact
-/// move here (one `pcurve_of` gives only on a plane, which has no period).
-fn shifted(pc: &Curve2, m: [f64; 2], periods: [Option<f64>; 2]) -> Option<Curve2> {
+/// move here (one `pcurve_of` gives only on a plane, which has no period). A NURBS
+/// pcurve (a fitted one) moves its control points, exact up to their rounding.
+pub(crate) fn shifted(pc: &Curve2, m: [f64; 2], periods: [Option<f64>; 2]) -> Option<Curve2> {
     let tau = core::f64::consts::TAU;
     let d = Vec2::new(
         m[0] * periods[0].unwrap_or(0.0),
@@ -913,6 +1100,20 @@ fn shifted(pc: &Curve2, m: [f64; 2], periods: [Option<f64>; 2]) -> Option<Curve2
         }
         // The chart's periods are the surface's.
         Curve2::OnChart(o) => o.shifted(m).ok().map(Curve2::from),
+        Curve2::Nurbs(n) => {
+            let points = n
+                .points()
+                .iter()
+                .map(|&[x, y]| [x + d.x, y + d.y])
+                .collect();
+            NurbsCurve::new(
+                n.knot_vector().clone(),
+                points,
+                n.weights().map(<[f64]>::to_vec),
+            )
+            .ok()
+            .map(|c| Curve2::Nurbs(Arc::new(c)))
+        }
         _ => None,
     }
 }
@@ -1055,4 +1256,358 @@ fn nearest_first(loops: &mut [ExactLoop], domain: &UvDomain) -> Result<(), Pcurv
         *c += d;
     }
     Ok(())
+}
+
+/// How [`Draft::loop_uses`] treats a use with no exact pcurve.
+enum Mode<'a> {
+    /// It refuses ([`PcurveWriteError::NeedsFit`]).
+    Exact,
+    /// It projects a curve within this distance (mm), [`Draft::write_pcurves_projecting`].
+    Project(f64),
+    /// It fits, [`Draft::fitted_loops`].
+    Fit(Fitter<'a>),
+}
+
+/// The fitting writer's state over one face: the budget, the fits made so far (an edge
+/// used twice, a seam, is fitted once) and what it reports.
+struct Fitter<'a> {
+    budget: &'a mut Budget,
+    stop: &'a Stop,
+    done: Vec<(EdgeId, Curve2, Option<Arc<Recorded>>)>,
+    out: Vec<FittedUse>,
+}
+
+/// D10's parts for one edge (mm): the zone, the edge's reach (its recorded accuracy or
+/// the zone) and its recorded accuracy if it has one.
+#[derive(Clone, Copy)]
+struct Target {
+    zone: f64,
+    re: f64,
+    rec: Option<f64>,
+}
+
+impl Fitter<'_> {
+    /// `curve`'s pcurve on `surface` over `interval`, fitted to D10's aim: the
+    /// approximation tolerance (half the zone) plus the edge's recorded accuracy (a face
+    /// records none: its surface is exact). A curve off the surface by a certified `G` within the edge's reach and
+    /// the zone is fitted once more at the aim plus `G` (D10's third part). A search the
+    /// cap ends first still leaves certified span gaps: their largest is recorded,
+    /// `Unproven`.
+    fn fit(
+        &mut self,
+        edge: EdgeId,
+        curve: &scx_curve::Curve,
+        surface: &Surface,
+        interval: Extent1d,
+        res: Resolution,
+        t: Target,
+    ) -> Result<(Curve2, Option<Arc<Recorded>>), PcurveWriteError> {
+        if let Some((_, pc, bound)) = self.done.iter().find(|d| d.0 == edge) {
+            return Ok((pc.clone(), bound.clone()));
+        }
+        let fail = |cause| PcurveWriteError::Fit { edge, cause };
+        let aim = t.zone / 2.0 + t.rec.unwrap_or(0.0);
+        let mut g = 0.0;
+        let mut first = true;
+        let (fit, proved) = loop {
+            let within = aim + g;
+            let r = spline_pcurve(
+                curve,
+                surface,
+                interval,
+                PcurveAim::within(within),
+                res,
+                self.budget,
+                self.stop,
+            );
+            match r {
+                Ok(f) => break (f, true),
+                Err(PcurveFitError::Missed { fit, .. }) if fit.bound.is_finite() => {
+                    break (*fit, false);
+                }
+                Err(PcurveFitError::OffSurface { bracket })
+                    if first && bracket.upper() <= t.re + t.zone =>
+                {
+                    first = false;
+                    g = bracket.upper();
+                }
+                Err(PcurveFitError::CrossesPole { at }) => {
+                    return Err(PcurveWriteError::CrossesPole { edge, at });
+                }
+                Err(cause) => return Err(fail(FitCause::from_fit(&cause))),
+            }
+        };
+        let bound = fit.bound;
+        let acc = Accuracy::new(Length::from_mm(bound)).ok_or_else(|| fail(FitCause::NotFinite))?;
+        let cert = Cert {
+            claim: Claim::PcurveOnSurface,
+            bound: Length::from_mm(bound),
+            method: Method::Interval,
+            reads: Reads::NONE,
+        };
+        let basis = if proved {
+            Basis::Certified(cert)
+        } else {
+            Basis::Unproven(cert)
+        };
+        let recorded = (!proved || bound > t.zone).then(|| Arc::new(Recorded { acc, basis }));
+        // Lost accuracy is a raise past D10's sum, or wherever the bound is unproven.
+        let sum = t.re + t.zone + g;
+        let raise = (!proved || bound > sum)
+            .then(|| Accuracy::new(Length::from_mm(t.re)))
+            .flatten()
+            .map(|before| Raise {
+                entity: edge.into(),
+                before,
+                after: acc,
+            });
+        let pc = fit.curve();
+        self.out.push(FittedUse {
+            edge,
+            bound,
+            proved,
+            fits: fit.fits,
+            raise,
+        });
+        self.done.push((edge, pc.clone(), recorded.clone()));
+        Ok((pc, recorded))
+    }
+}
+
+/// An edge the fitting writer fitted ([`Draft::fitted_loops`]), once however many uses it
+/// has on the face.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FittedUse {
+    /// The edge.
+    pub edge: EdgeId,
+    /// The certified gap of its pcurve's image from its curve, `|S(p(t)) - C(t)|` (mm):
+    /// the largest of the fit's span bounds.
+    pub bound: f64,
+    /// Whether every span came within the aim (`Certified`); otherwise the search's cap
+    /// ended it first and the bound is recorded `Unproven` (77 §1.3).
+    pub proved: bool,
+    /// How many fits the search made.
+    pub fits: usize,
+    /// The edge's raise, where the bound is unproven or past D10's sum (the edge's reach,
+    /// the zone and a certified off-surface gap).
+    pub raise: Option<Raise>,
+}
+
+/// Why the fitting writer could not fit a pcurve: [`PcurveFitError`]'s causes, less the
+/// fit itself (a search the cap ended is recorded, not refused).
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum FitCause {
+    /// The interval is a single parameter or not finite.
+    EmptyInterval {
+        /// Its start.
+        at: f64,
+    },
+    /// The aim is not a positive distance (an accuracy not finite).
+    Aim {
+        /// The distance.
+        within: f64,
+    },
+    /// The curve is off the surface past the aim, by `bracket`.
+    OffSurface {
+        /// The distance's bracket.
+        bracket: Bracket,
+    },
+    /// The face is procedural.
+    ProceduralFace,
+    /// The curve's uv on a NURBS face jumps at `at`.
+    Jumps {
+        /// The curve's parameter.
+        at: f64,
+    },
+    /// A search inside the fit failed.
+    Defect {
+        /// What failed.
+        reason: &'static str,
+    },
+    /// The curve's angle spans half a period or more.
+    WideBand,
+    /// The curve ends on the surface's axis at `at`.
+    PoleTangent {
+        /// The curve's parameter.
+        at: f64,
+    },
+    /// The curve, its uv or the fit's bound is not finite.
+    NotFinite,
+    /// The fit's own cause.
+    Fit(FitError),
+    /// The budget ran out with no certified span.
+    Exhausted(Exhausted),
+    /// The caller stopped it.
+    Stopped,
+    /// The search ended with no finite bound.
+    Missed,
+}
+
+impl FitCause {
+    fn from_fit(e: &PcurveFitError) -> Self {
+        match *e {
+            PcurveFitError::EmptyInterval { at } => Self::EmptyInterval { at },
+            PcurveFitError::Aim { within } => Self::Aim { within },
+            PcurveFitError::OffSurface { bracket } => Self::OffSurface { bracket },
+            PcurveFitError::ProceduralFace => Self::ProceduralFace,
+            PcurveFitError::Jumps { at } => Self::Jumps { at },
+            PcurveFitError::Defect { reason } => Self::Defect { reason },
+            PcurveFitError::WideBand => Self::WideBand,
+            PcurveFitError::PoleTangent { at } => Self::PoleTangent { at },
+            PcurveFitError::Fit(f) => Self::Fit(f),
+            PcurveFitError::Exhausted(x) => Self::Exhausted(x),
+            PcurveFitError::Stopped => Self::Stopped,
+            PcurveFitError::Missed { .. } => Self::Missed,
+            // A pole crossing is the writer's own `CrossesPole`, mapped before this.
+            PcurveFitError::CrossesPole { .. } => Self::Defect {
+                reason: "pole crossing past the exact writer",
+            },
+            _ => Self::NotFinite,
+        }
+    }
+
+    /// The cause's kind (research 62 §10).
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::EmptyInterval { .. }
+            | Self::Aim { .. }
+            | Self::OffSurface { .. }
+            | Self::Jumps { .. }
+            | Self::WideBand
+            | Self::PoleTangent { .. }
+            | Self::NotFinite => ErrorKind::Refused,
+            Self::ProceduralFace | Self::Missed => ErrorKind::Unsupported,
+            Self::Fit(e) => e.kind(),
+            Self::Defect { .. } => ErrorKind::Defect,
+            Self::Exhausted(_) => ErrorKind::Exhausted,
+            Self::Stopped => ErrorKind::Cancelled,
+        }
+    }
+
+    /// The cause's stable name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::EmptyInterval { .. } => "fit_pcurve_interval_empty",
+            Self::Aim { .. } => "fit_pcurve_bad_aim",
+            Self::OffSurface { .. } => "fit_pcurve_off_surface",
+            Self::ProceduralFace => "fit_pcurve_procedural_face",
+            Self::Jumps { .. } => "fit_pcurve_jumps",
+            Self::Defect { .. } => "fit_pcurve_defect",
+            Self::WideBand => "fit_pcurve_wide_band",
+            Self::PoleTangent { .. } => "fit_pcurve_pole_tangent",
+            Self::NotFinite => "fit_pcurve_not_finite",
+            Self::Fit(e) => e.name(),
+            Self::Exhausted(_) => "fit_pcurve_exhausted",
+            Self::Stopped => "fit_pcurve_stopped",
+            Self::Missed => "fit_pcurve_missed",
+        }
+    }
+}
+
+impl fmt::Display for FitCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EmptyInterval { at } => write!(f, "interval at {at} is empty"),
+            Self::Aim { within } => write!(f, "aim {within} is not a positive distance"),
+            Self::OffSurface { bracket } => write!(
+                f,
+                "curve is off the surface by {}..{} mm, past the aim",
+                bracket.lower(),
+                bracket.upper()
+            ),
+            Self::ProceduralFace => f.write_str("fit on a procedural face is not built"),
+            Self::Jumps { at } => write!(f, "curve's uv on the NURBS face jumps at {at}"),
+            Self::Defect { reason } => write!(f, "fit failed inside: {reason}"),
+            Self::WideBand => f.write_str("curve's angle spans half a period or more"),
+            Self::PoleTangent { at } => write!(f, "curve ends on the surface's axis at {at}"),
+            Self::NotFinite => f.write_str("curve, uv or bound is not finite"),
+            Self::Fit(e) => write!(f, "{e}"),
+            Self::Exhausted(_) => f.write_str("budget ran out with no certified span"),
+            Self::Stopped => f.write_str("stopped"),
+            Self::Missed => f.write_str("search ended with no finite bound"),
+        }
+    }
+}
+
+impl Draft {
+    /// The loop records of a face on `surface` as [`Draft::exact_loops`] writes them,
+    /// except a use whose edge has no exact pcurve there (what `exact_loops` refuses as
+    /// [`PcurveWriteError::NeedsFit`]): that one gets a B-spline pcurve fitted to D10's
+    /// aim ([`spline_pcurve`]; research 77 §FT6, BR9), and its bound records the fit's
+    /// certified gap, `Certified`, or `Unproven` where the search's cap ended it first,
+    /// whenever that is past the zone. Each fitted edge is returned once, in loop order,
+    /// with its raise where the gap is past D10's sum or unproven. A use with an exact
+    /// pcurve does no fitting work: it is written as `exact_loops` writes it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Draft::exact_loops`], less `NeedsFit`, and [`PcurveWriteError::Fit`] where the
+    /// fit itself refuses (a NURBS face's uv that jumps, a procedural face, `stop` set
+    /// before any span was certified).
+    pub fn fitted_loops(
+        &self,
+        surface: &Surface,
+        loops: &[Vec<(EdgeId, Sense)>],
+        doc: &Document,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Vec<LoopRecord>, Vec<FittedUse>), PcurveWriteError> {
+        let res = doc.resolution();
+        let mut mode = Mode::Fit(Fitter {
+            budget,
+            stop,
+            done: Vec::new(),
+            out: Vec::new(),
+        });
+        let mut alone = Vec::with_capacity(loops.len());
+        for (lp, uses) in loops.iter().enumerate() {
+            alone.push(self.loop_uses(surface, lp, uses, res, &mut mode)?);
+        }
+        let Mode::Fit(fitter) = mode else {
+            unreachable!("the mode is set to fit above")
+        };
+        Ok((placed(surface, alone)?, fitter.out))
+    }
+
+    /// Writes every use of `face` as [`Draft::fitted_loops`] gives for the face's own
+    /// surface, edges and senses; the uses' edges and senses stay as they are. All or nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`PcurveWriteError::Absent`] for a face the draft does not hold; otherwise as
+    /// [`Draft::fitted_loops`]. The face is unchanged on error.
+    pub fn write_pcurves_fitting(
+        &mut self,
+        face: FaceId,
+        doc: &Document,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<FittedUse>, PcurveWriteError> {
+        let view = self.face(face).ok_or_else(|| Absent {
+            entity: face.into(),
+        })?;
+        let surface = view.surface().clone();
+        let loops: Vec<Vec<(EdgeId, Sense)>> = view
+            .record()
+            .loops
+            .iter()
+            .map(|l| l.uses.iter().map(|u| (u.edge, u.sense)).collect())
+            .collect();
+        let (written, fitted) = self.fitted_loops(&surface, &loops, doc, budget, stop)?;
+        self.edit_face(face, |rec| {
+            for (l, w) in rec.loops.iter_mut().zip(written) {
+                for (u, w) in l.uses.iter_mut().zip(w.uses) {
+                    u.geom = w.geom;
+                    u.bound = w.bound;
+                }
+            }
+        })
+        .ok_or_else(|| Absent {
+            entity: face.into(),
+        })?;
+        Ok(fitted)
+    }
 }

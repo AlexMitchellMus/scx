@@ -1063,3 +1063,278 @@ The spans and bounds:
   needs more (32 x 28 against 32 x 16), for 6.7x fewer evaluations.
 - **The cap retreat can add rounds near the cap.** The wire needed one. Each retreat round
   halves at least the top spans, so the search still ends.
+
+## FT6 as built (11-29)
+
+FT6 adds two things in `scx_brep`. The first is the fitting writer (BR9), which fits a missing pcurve to D10's aim. The second is the refit that lifts 04 row 128's `Unsupported`, so `Draft::transform` now takes a map that is not a similarity on a face of revolution. Both build on FT5's `spline_pcurve`.
+
+### What was built
+
+- **The fitting writer.** It adds two functions:
+  - `Draft::fitted_loops(surface, loops, doc, budget, stop) -> Result<(Vec<LoopRecord>, Vec<FittedUse>), PcurveWriteError>`
+  - `Draft::write_pcurves_fitting(face, doc, budget, stop) -> Result<Vec<FittedUse>, PcurveWriteError>`
+
+  They write each use as `exact_loops` does. A use that `exact_loops` would refuse as `NeedsFit` is fitted instead: no closed form, a closed form that misses, or a curve off the surface but within the edge's reach. The rules for such a use:
+  - **Aim.** The approximation tolerance (half the zone) plus the edge's recorded accuracy.
+  - **Off-surface gap (D10's G).** If FT5 refuses with `OffSurface` and the certified gap is within the edge's reach plus the zone, the writer fits once more at the aim plus that gap.
+  - **Unproven bounds.** A search that FT5's cap ends first (`Missed`) still has certified span bounds. Their largest is recorded as `Unproven` (77 §1.3).
+  - **Recorded bound.** The use's `bound` records the fit's certified gap whenever that gap is past the zone or unproven. The basis is `Cert { PcurveOnSurface, Interval }`, Certified or Unproven.
+  - **Joint budget.** The writer's joint budget reads that bound as the use's own reach.
+  - **Seams.** An edge used twice on a face, such as a seam, is fitted once.
+  - **Report.** Each fitted edge comes back once as a `FittedUse { edge, bound, proved, fits, raise }`. `raise` is a `Raise` from the edge's reach to the bound. It is set where the bound is unproven or past D10's sum: the edge's reach, plus the zone, plus G.
+  - **Refusals.** A fit that refuses outright is `PcurveWriteError::Fit { edge, cause: FitCause }`. A pole crossing stays `CrossesPole`.
+  - **Unchanged callers.** `exact_loops`, `exact_loop`, `write_pcurves` and `write_pcurves_projecting` keep their signatures and their work. The internal `Option<f64>` projection flag became a `Mode` enum: `Exact`, `Project(f64)` or `Fit(Fitter)`.
+- **The refit (04 row 128).** In `Draft::transform`, a face whose surface answers `NotSimilar` (cylinder, cone, sphere or torus under a stretch or shear) is refit:
+  1. **The NURBS face.** It becomes `to_nurbs` over the face's uv box, mapped exactly by the NURBS surface's own transform. D13 keeps the kind's uv, so the identity `UvMap` applies.
+  2. **The box.** It is the hull of every use's certified pcurve enclosure over 8 pieces. Where a periodic direction comes out wider than a turn, it is cut finer, at 64 and then 512 pieces. If it is still wider, the ends of the uses decide: a loop that winds a whole turn has exact ends one period apart. The box is then padded by 1/64 of its width where the domain has room, and clamped at a half turn's ends and at a cone's apex.
+  3. **Each use, in order:**
+     - It is kept where its edge's parameter did not shift.
+     - Otherwise it is moved onto the shifted parameter exactly, where its kind allows: `Line`, `AngleLine`/`AngleWave` with stretch 1, and `Nurbs` by its knots.
+     - Otherwise (an `OnChart` pcurve, for example) it is fitted. The fit is `spline_pcurve` of the old curve on the old analytic surface (the closed-form inverse, not the NURBS image's), aimed at the use's reach. It is moved by whole periods to the old pcurve's start, then reparametrized by its knots. Its bound is recorded under the same rules as the writer's.
+
+     The second step relies on `crate::pcurve::shifted`, which is now `pub(crate)` and gained a `Nurbs` arm. With it, `aligned` in transform covers `AngleWave` and `Nurbs` pcurves, which it used to refuse.
+  4. **New error.** `TransformError::Fit { face, edge, cause: PcurveFitError }`.
+
+### Truth and tests
+
+- **The truth test.** `scx-mass/tests/truth.rs` has `a_non_similar_map_keeps_the_closed_form`. It applies x -> A x + d to the cylinder, cone, sphere and torus, with A = [[2,0,0],[0.3,1,0],[0,0.1,0.5]] by columns, a stretch and two shears.
+  - Every use's `pcurve_edge_gap` upper bound, at width zone/8, is within D10's sum: the edge's reach plus the zone.
+  - Volume, first and second moments equal the closed form carried through the map: V' = |det| V, F' = |det| (A F + V d), S' = |det| (A S A^T + d (A F)^T + (A F) d^T + V d d^T). The tolerance is what the gap can move: the sum times the area, times a length per moment order.
+  - The pin's transform tests that assert volumes were not used as the judge.
+- **scx-brep, new tests:**
+  - `a_surface_of_revolution_is_refitted_under_a_map_not_similar`: the four kinds under diag(2,1,1) finish. Every point moves as the map takes it, and each pcurve lies on its moved edge.
+  - `a_stretch_refits_an_on_chart_pcurve`: an oblique spherical cap whose rim pcurve is `OnChart`, under a skew stretch. The rim's use is fitted and lies on its edge within its reach.
+  - `the_fitting_writer_fits_a_circle_on_a_nurbs_disk`: the cap's disk as a NURBS plane. The circle is fitted, certified and within zone/2, with no raise. The body finishes and passes the dense judge.
+  - `the_fitting_writer_fits_each_edge_once`: one edge in two loops is fitted once. A stopped search is `Fit`, `Cancelled`.
+- **Removed test, on purpose.** `a_surface_of_revolution_refuses_a_map_not_similar` proved that the stretch was refused as `Unsupported` `map_not_similar` and left the draft unchanged. That refusal is what this row lifts. The test above replaces it.
+
+### Costs
+
+All measured with throwaway counters, none committed.
+
+- **Existing work.** None added. Over `cargo nextest run -p scx-brep -p scx-mass` (214 tests), the writer fitted only in the new `fitted_loops` tests (5 calls), and the refit ran only in the new non-similar tests (23 faces, 3 of them fitted). The difftest groups `t_transform` and `t_pcurve_write` fitted nothing. The exact and projecting paths make the same `pcurve_of` calls as before. A similar map takes the same path as before.
+- **The refit with nothing to fit.** On the generated bodies, every cylinder, cone, sphere and torus pcurve is kept or moved exactly: `AngleLine`, seam `Line`s and the caps' `Ellipse2`. One body's transform is 13 to 47 µs, release.
+- **A fit in the refit.** The oblique cap's `OnChart` rim takes 77 to 142 ms for the transform, release, almost all of it in the fit at the zone. The writer's circle on a NURBS plane takes 35 to 39 ms: 32 fits and 98k to 113k budget units at an aim of 5e-6. That matches FT5's 78 spans and 718k units at 1e-6.
+- **The truth test's gap check.** It costs 1.4 s (sphere) and 7.4 s (torus) in release. That cost is in the test only.
+
+### Choices (for and against)
+
+- **`transform` keeps its signature. The refit's fits run on an internal unlimited budget.**
+  - For: no change for about 12 callers. The fit's span cap is constant, so it ends. The fit inverts the old analytic surface in closed form; inverting the NURBS image costs about 2.2 s per circle (FT4).
+  - Against: an unbudgeted search inside a map. A body with many oblique sections pays about 0.1 s per rim.
+  - Follow-up, not blocking: give `transform` a `Budget`/`Stop`, or reparametrize `OnChart` exactly. An `OnChart` reads the 3-D curve at its own parameter, so the shifted pcurve is that curve through the shift, which could be a new exact kind.
+- **A pair of signatures, not one.** The writer adds `fitted_loops` and `write_pcurves_fitting` next to the exact writers rather than making every caller pass a budget.
+  - For: exact callers (every constructor today) do no added work, and none needs a budget.
+  - Against: two signatures per operation. Under the honest-signatures goal this is a stepping stone. SP5 (`scx-step` `build.rs`, today `Pending { Waits::PcurveFit }`) and BO23 should move to `fitted_loops`. Once all callers have, the exact writer can become its `Mode::Exact` case.
+- **D10's "face accuracy" is zero.** A face records no accuracy (`FaceRecord` has none; its surface is exact), so the aim is approximation plus the edge's accuracy, plus G.
+  - Against: a future face accuracy (an offset, a refit image) would need to join the aim. That is one field in `Fitter`.
+- **`FitCause` is a Copy mirror of `PcurveFitError` without `Missed { fit }`.** `PcurveWriteError` is Copy and wrapped in about 100 places, and `Missed` carries a boxed fit.
+  - For: no API ripple. A `Missed` with a finite bound is recorded rather than refused anyway.
+  - Against: a second enum that must track FT5's variants. Its kinds and names are the same strings.
+- **The writer does not keep an earlier fit.** `write_pcurves_fitting` refits each call.
+  - For: simple and deterministic.
+  - Against: a face written twice fits twice. The projecting writer's same-bits rule could be borrowed when a caller needs it.
+
+### Open
+
+- An `OnChart` pcurve with an exact move would make the refit fit-free on every analytic face.
+- The writer's G retry runs once. A curve whose certified gap shrinks as the search refines could, rarely, need a second pass.
+
+## PK2 as built (11-29)
+
+`Definition::Offset` (`scx-surface` `procedural/offset.rs`, with `procedural/base.rs` for what
+it shares with `InVolume`, and `procedural/dual.rs`): a base `B` of any kind moved by `d` along
+its unit normal, `S(u, v) = place(B(±u, ±v) + d N(±u, ±v))`. Built on PK1's shape: the
+definition is the surface, the net is FT7's certified fit over the caller's box, and the uv is
+the base's, so pcurves carry over. Closed-form offsets of the analytic kinds (OF2a) are not
+here; an analytic base still makes a procedural offset, and the tests judge it by the closed
+form.
+
+- **API.** `Offset::new(base, distance: Length, over: Extent2d, aim, &mut Budget, &Stop) ->
+  Result<Offset, ProceduralError>`; accessors `base`, `distance`, `place`, `flip`, `over`,
+  `aim`, `net`, `bound`, `proof`. `OffsetProof::{Certified, Unproven { ended, fold }}`,
+  `Fold::{Clear, Undecided { at }}`, `MAX_FOLD_PIECES` (65,536). New errors
+  `ProceduralError::SelfIntersecting { at, radius }` (`Refused`) and `Nested { depth }`
+  (`Unsupported`).
+- **Evaluation.** A point, a jet or an interval enclosure reads the base and its first
+  partials in one evaluation of the base in a dual number `D1<T>` over the caller's scalar
+  (`f64`, `Ivl`, `Jet2`, `Ser`), so an enclosure over a box is 55's interval Taylor form, cut at
+  the base's breaks. A pole of the base (no normal) on the fit's grid is refused by the fit
+  (`Fit(SourceNotFinite)`), as 55 §3 expects.
+- **Fold check, by enclosure.** `Phi = W^4 (1 - k1 d)(1 - k2 d)` and `Psi = W^3 (1 - (k1 +
+  k2) d / 2)` are both positive exactly where both factors are (module docs give the forms in
+  the base's partials). The box is bisected breadth first; a piece is clear when, for each of
+  `Phi` and `Psi`, the natural enclosure or the centred one (the value at the middle plus the
+  gradient enclosure, from a `D1<Ivl>` read, times the half-widths) is above zero. A piece
+  whose middle has `W^2 > 0` but cannot be proved clear even as a point is refused, with the
+  least radius of curvature there. Nothing is sampled.
+- **Unproven.** Where the fit stops past the aim (77 §1.3, 04 rows 43 and 93) or the fold check
+  reaches `MAX_FOLD_PIECES` with a piece undecided (a near cusp), the offset is made and is
+  `Unproven`; its bound is still certified.
+- **Nesting.** A chain of bases may hold three offsets (through in-volume surfaces too); a
+  fourth is `Nested { depth: 4 }`. The depth is a type-level count (`Depth`, `Top`), so an
+  offset's read of its base is monomorphised a fixed number of times.
+- **Breaks fix.** `breaks()` of a fitted procedural base (in-volume or offset) now adds the
+  breaks of its own base, mapped through its flips, to its net's knots. A fitted base's
+  definition fails to be smooth where its base does (the sphere's quarter arcs), not only
+  at the knots. This was latent for an in-volume over an in-volume.
+
+Open choices, each with the case for and against:
+
+- **The centred form in the fold check.** For: the analytic kinds' interval forms in turn
+  parameters are loose (a torus's `W^2` encloses as [10909, 24732] over a hundredth of a turn
+  where the value is about 16642), and the natural form alone left a whole torus undecided
+  past any reasonable cap. The centred form's excess shrinks with the square of the piece.
+  Against: a second `D1<Ivl>` read per piece; measured cost is small (below).
+- **Requiring `Psi > 0` as well as `Phi > 0`.** For: `Phi > 0` alone admits both factors
+  negative, an everted offset (a sphere moved inward past its centre), which is regular but
+  has turned inside out. `Psi` separates the two. Against: it rules out an everted offset
+  that a caller might want as such; none is known.
+- **Cap 65,536 pieces.** For: a quarter-turn square needs about 600 pieces and a whole torus
+  about 16,000, so the cap holds every ordinary case with room; past it the answer is
+  `Unproven`, not a refusal. Against: a near cusp spends the whole cap (seconds in release)
+  before answering. A budget-proportional cap would let the caller choose.
+- **Nesting to three, not flattened.** For: the pin refuses an offset nested twice
+  (`offset_surface.rs:3694`); allowing it is more capable and still bounded. A nested offset of
+  a non-planar base is not in general an offset of the base by the sum (it is for the sphere,
+  plane, cylinder and torus, which the tests check), so flattening would be wrong in general.
+  Against: each level re-reads its base in a dual of the level above, so cost grows with depth.
+  Flattening the cases where it is exact (a single closed form) is OF2a's.
+- **No offset override of the fit's enclosure.** FT7's `SurfaceFn::partials_over` invites a
+  tighter enclosure for an offset. Before FT7c a centred second-order override (one `D1<Jet2>`
+  read per direction and a `Jet2` read at the middle) cut the sphere's fit from 143,729 to
+  97,597 budget units, but each unit cost about three times as much, so the build went from
+  3.3 s to 7.6 s (release, aim 1e-3); it was not kept. FT7c now applies a centred certificate
+  in the fitter itself over order-3 jets, and with it the sphere takes 92,087 units with no
+  override. Against: each order-3 enclosure costs more than the old `Jet2` one, so the debug
+  tests got slower (below); an offset-specific order-3 override is a possible follow-up. At
+  aim 1e-6 the pre-FT7c sphere took 283 s and stopped at the cap (`Unproven`, bound 5.5e-6).
+- **Flip and transform.** Reversing a direction negates that parameter of the base (the
+  points are kept, the surface's normal turns), so the distance keeps its sign against the
+  base's own normal. `transformed` keeps the definition in the base's frame and applies the map
+  to the result (`place`). Under a map that is not a similarity the image is no longer an
+  offset at the same distance, but the definition stays the image's exact definition and the
+  net's bound grows with the map. `distance()` is then the distance in the base's frame, not
+  in the image's.
+- **Self-intersection that is not local.** Two far parts of the offset meeting (a narrow neck)
+  are not decided; the fold check is a curvature test only. Open.
+
+Measured (release, throwaway timer, not committed):
+
+| case (box in turns, aim 1e-3) | build | budget units | knots | bound | fold check |
+| --- | --- | --- | --- | --- | --- |
+| sphere r 1, d 0.25, 0.05..0.45 x 0.15..0.85 | 8 to 15 s (noisy) | 92,087 | 31 x 43 | 9.99e-4, Certified | Clear, 292 units, 20 ms |
+| torus 4/1, d 0.25, same box | 8.4 s | 118,676 | 39 x 43 | under 1e-3, Certified | Clear, 3,144 units, 0.25 s |
+| plane, d 0.25 | 0.16 ms | 23 | | 4.6e-13, Certified | Clear, 1 unit |
+
+Per call: an offset point costs 71 to 148 ns on the sphere (the base point 20 to 46 ns), 95 ns
+on the torus and 48 ns on the plane; an interval enclosure over a box 2.0 to 3.1 µs (sphere),
+2.5 µs (torus), 0.8 µs (plane). Existing kinds, main against this branch on the same main
+(quietest pair): in-volume build 12.52 against 12.63 ms with 875 budget units on both, its point
+72.0 against 66.7 ns, its `Jet2` 2,566 against 2,663 ns, a revolution's interval enclosure 425
+against 410 ns; unchanged within noise. The offset tests take about 150 s in a debug build
+(the biquadratic base the longest; the pole refusal spends the whole fold cap before the fit
+refuses), against about 56 s before FT7c.
+
+## FT6b as built (11-29)
+
+FT6b gives `Draft::transform` an honest signature. FT6 left one search inside the map: an `OnChart` pcurve whose edge parameter shifts under a non-similarity was fitted by `spline_pcurve` on an internal unlimited budget. FT6b moves such a pcurve exactly instead, so `transform` does no budgeted work and keeps its `(map, doc)` signature truthfully.
+
+### The choice: an exact shifted `OnChart`, not a budgeted transform
+
+The two options were (a) give `transform` a `Budget`/`Stop` so a long refit can be stopped, or (b) carry a parameter shift in `OnChart` so no refit is needed.
+
+- **Why (b) is exact.** An `OnChart` is the chart's inverse of the 3-D curve at the curve's own parameter. Under a non-similarity the refit face is `to_nurbs` of the old surface, which keeps the kind's uv (D13). The edge's new parameter is s = (t + by)/stretch (`ParamShift`). So the new pcurve is the old one at t = stretch·s − by. That is the old pcurve read through an affine map. No approximation is involved.
+- **For (b):**
+  - Exact. The moved use lies on its edge to 1e-12 in the test, against a fit to the use's reach before. No fitted bound is recorded; the use keeps its old bound carried by the map, as every kept use does.
+  - Fast. Moving a pcurve is a few multiplies. The oblique-cap transform goes from 77–142 ms to 0.41–0.70 ms, the cost of the NURBS image and the box (measured below).
+  - Honest signature without ripple. `transform` keeps `(map, doc)` because nothing in it searches. About 12 callers need no budget.
+  - Smaller API. `TransformError::Fit` (added by FT6) is removed, and with it the transform's use of `spline_pcurve`, `PcurveAim`, `Budget` and `Stop`.
+  - Deterministic and record-stable. The shift is two numbers stored with the pcurve.
+- **Against (b):**
+  - `OnChart`, a public type, grows two fields (`shift`, and the stored `domain` it implies).
+  - A new record tag, `on_chart_shifted`. Old records read unchanged.
+  - Each shifted evaluation pays one multiply-add on the parameter plus a factor k^i on the i-th derivative. Unshifted pcurves take the old path, bit for bit.
+  - Only kinds with an exact move are covered. `AngleLine`/`AngleWave` under a stretch other than 1 are still refused as `PcurveKind`. That case is unreachable on a refit face: only a parabola's shift stretches, and a parabola's pcurve on a surface of revolution is `OnChart`. A future kind with no exact move would reopen the question.
+- **For (a):** general. Any future kind could be fitted, and a caller could stop a long transform.
+- **Against (a):**
+  - It threads a budget through about 12 callers for work that (b) shows is removable.
+  - The result stays approximate, with a recorded fitted bound.
+  - It stays slow: about 0.1 s per oblique rim.
+  - Under "fastest correct" and "one honest signature per op", a budget on an operation that need not search is the wrong shape.
+
+Decision: (b).
+
+### Why the shift lives in `OnChart`, not in an affine `Chart`
+
+An `OnChart`'s curve and chart can be stale relative to the current edge after earlier similar maps (only uv-preserving maps are applied to them). A reparametrization of the existing use's pcurve is correct whatever those hold. Changing the chart instead would also change what every other reader of the chart sees.
+
+### What was built
+
+- **`scx_curve::ParamShift`** gains:
+  - `try_affine(by, stretch) -> Option<Self>`: finite, stretch > 0.
+  - `unapply(s)`: the inverse of `apply`.
+  - `then(next) -> Option<Self>`: composition.
+  - `domain(ParamDomain) -> Option<ParamDomain>`: a domain moved by the shift.
+- **`scx_num::domain::ParamDomain::negated`**, total: the domain run backward.
+- **`scx_curve::OnChart`:**
+  - New fields `shift: ParamShift` (`NONE` from `new`) and `domain: ParamDomain`, the curve's domain moved by the shift.
+  - `reparametrized(shift) -> Result<Self>`: composes, `NotFinite(Origin)` on overflow.
+  - `shift()`.
+  - `domain()` is now `const` and returns the stored domain.
+  - `point`, `jet_over`, `enclose_over`, `enclose_jet_over`, `reversed`, `restrict`, `closest` and `invert` honour the shift.
+  - `over` and `reference` stay on the 3-D curve's parameter.
+  - Every unshifted path is guarded by `shift == NONE` and keeps its old arithmetic, so existing results are the same bits.
+- **`scx-record`:**
+  - Tag `on_chart_shifted` (9) writes the `on_chart` body plus `[by, stretch]`.
+  - A stretch that is not positive and finite is refused as `BadInterval` at the shift's offset.
+- **`scx-mass` `breaks`:** the 3-D curve's NURBS knots are moved through the shift.
+- **`scx_brep` `transform`:**
+  - `refit_use` keeps a pcurve with an unshifted parameter, and otherwise moves it with `reparametrized`, which now has an `OnChart` arm.
+  - Removed: the `spline_pcurve` fallback, the `Refitted` record, `TransformError::Fit`.
+
+### Tests
+
+- **Renamed and rewritten, on purpose:** `a_stretch_refits_an_on_chart_pcurve` became `a_stretch_moves_an_on_chart_pcurve_exactly`.
+  - The old test proved that the oblique cap's `OnChart` rim, under a skew stretch, was fitted as a NURBS pcurve and lay on its edge within its reach.
+  - The new one proves:
+    - no pcurve is a NURBS (nothing is fitted);
+    - exactly one use per frame is a shifted `OnChart`;
+    - that use lies on its edge to 1e-12;
+    - every use is still within its reach at 400 samples.
+- **New `scx-curve` unit tests (chart.rs):**
+  - `a_shifted_pcurve_is_the_pcurve_at_the_moved_parameter`: jets to order 2, derivatives scaled by k^i, to 1e-12.
+  - `a_shift_composes_and_reverses`.
+  - `shifted_intervals_enclose_the_values`.
+  - `a_shifted_pcurve_inverts_on_its_own_parameter`: domain and `closest` on s.
+- **`scx-record` round trip:** every third generated `OnChart` is shifted, reversed on odd draws. `on_chart_shifted` therefore round-trips to the bit in both encodings.
+- **Unchanged:** `a_non_similar_map_keeps_the_closed_form` (scx-mass truth) and FT6's other refit tests pass as before.
+
+### Costs
+
+Measured with a throwaway timer, none committed. Release build.
+
+| | before (FT6, main) | after (FT6b) |
+|---|---|---|
+| fits inside `transform`, scx-brep + scx-mass suites | 3 (all on the oblique-cap rims) | 0 |
+| oblique-cap transform (one `OnChart` rim moved; whole `transform` call, three frames, two runs) | 77–142 ms | 0.41–0.70 ms |
+| refit with nothing to fit | 13–47 µs | unchanged path |
+| unshifted `OnChart` evaluation | — | same code path (guarded), same bits |
+
+The difftest groups `t_transform`, `t_pcurve_write`, `t_pcurve`, `t_curve` and `t_mass` pass unchanged.
+
+### Choices (for and against)
+
+- **The domain is stored, not derived.** `domain()` stays a `const` accessor rather than computing `shift.domain(curve.domain())` on each call.
+  - For: no `Option` on a hot accessor; one computation per construction.
+  - Against: the stored value must be built the same way on every path. `reversed` and the record reader both go through `shift.domain(curve.domain())`, so a periodic base matches to the bit. `reversed` uses `0.0 - by` so a zero shift stays +0.
+- **The shift composes rather than replacing.** A pcurve shifted twice holds one composed shift.
+  - For: one affine map per evaluation, whatever the history.
+  - Against: composition rounds once per step. Each step is exact to an ulp of the shift's terms.
+- **`AngleLine`/`AngleWave` with stretch other than 1 stay a typed refusal.**
+  - For: unreachable today. Giving them a stretch field would be API with no caller.
+  - Against: a new non-similar case that reaches them would be refused rather than moved.
+
+### Open
+
+- None blocking. If a kind with no exact move ever needs moving, the question of (a) reopens. It should then come with the same before/after counts.

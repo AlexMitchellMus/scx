@@ -8,7 +8,8 @@
 //! - a network whose crossings are not at common parameters is refitted, its curves proved
 //!   within the zone and sampled on it;
 //! - a family's size, a pair not crossing or crossing twice, crossings out of order and a
-//!   curve past the outer curve are refused; the stop and the budget are honoured.
+//!   curve past the outer curve are refused, as are curves running together; the stop and
+//!   the budget are honoured.
 
 #![allow(
     clippy::unwrap_used,
@@ -295,6 +296,13 @@ fn a_pair_that_does_not_cross_once_is_refused() {
         refusal(&us, &vs),
         PatchRefusal::Crossings { count: 2, .. }
     ));
+}
+
+#[test]
+fn curves_running_together_are_refused() {
+    let (us, mut vs) = square(3);
+    vs[1] = line(p(0.0, 0.0, 0.0), p(1.0, 0.0, 0.0));
+    assert_eq!(refusal(&us, &vs), PatchRefusal::Touching { u: 0, v: 1 });
 }
 
 #[test]

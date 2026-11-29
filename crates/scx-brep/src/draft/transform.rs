@@ -28,8 +28,21 @@
 //!   `None`), kept as `None` at or under the resolution. A certificate read the old
 //!   geometry, so under any map but the identity it is kept as `Unproven`, scaled.
 //!
-//! A surface of revolution under a map that is not a similarity is refused by name
-//! (`map_not_similar`, [`ErrorKind::Unsupported`]) until its refit exists (BR9).
+//! - **Refit (04 row 128, FT6).** A cylinder, cone, sphere or torus under a map that is not
+//!   a similarity has no image of its kind. Its face becomes the exact NURBS image
+//!   `to_nurbs(box)` mapped by its control points, over the box of the face's uses (their
+//!   pcurves' certified enclosures, padded by 1/64 of the width where the domain has
+//!   room, at most a period in a turn, inside a half turn and on the apex's side of a cone),
+//!   with the identity `UvMap`: the image keeps the kind's uv (63 D13). So a pcurve whose
+//!   edge's parameter is unshifted is kept, `S'(p(t)) = A S(p(t)) = A C(t) = C'(t)`, and no
+//!   pcurve is fitted for it. A shifted one (a circle become an ellipse on its principal
+//!   axes) is moved onto the new parameter exactly (FT6b): a line's, an angle line's or
+//!   wave's coefficients, a NURBS curve's knots, and an `OnChart`'s own shift
+//!   ([`OnChart::reparametrized`](scx_curve::OnChart::reparametrized): the chart's uv of
+//!   the old curve at `stretch t' - by`). So no pcurve is fitted and no search runs: the
+//!   transform does no budgeted work. A procedural revolution stays refused (`map_not_similar`,
+//!   [`ErrorKind::Unsupported`]; 04 PK1), as does a face with no loops whose domain is
+//!   unbounded.
 //!
 //! The transform is all or nothing: every new record is made first and written only when
 //! all are, through the draft's writes, so each face's and edge's cells are reset and
@@ -43,15 +56,19 @@ use scx_curve::{
     AngleAxis, AngleLine2, AngleWave2, Circle2, Curve2, CurveError, Ellipse2, Hyperbola2, Line2,
     ParamShift,
 };
-use scx_num::cert::{Basis, Recorded};
-use scx_num::domain::UvDomain;
+use scx_num::cert::{Basis, Cert, Recorded};
+use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::frame::Sense;
+use scx_num::interval::Ivl;
 use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Vec3;
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::{PcurveError, Surface, SurfaceError, UvMap, pcurve_of};
 
 use super::Draft;
@@ -72,8 +89,10 @@ pub enum TransformError {
         /// The edge.
         edge: EdgeId,
     },
-    /// A face's surface refused the map: a surface of revolution under a map that is not a
-    /// similarity is [`SurfaceError::NotSimilar`], unsupported until its refit.
+    /// A face's surface refused the map, or its refit image could not be made: a procedural
+    /// revolution under a map that is not a similarity is [`SurfaceError::NotSimilar`]
+    /// (unsupported), as is an analytic face with no loops and an unbounded domain; a refit
+    /// box `to_nurbs` refuses gives its cause.
     Surface {
         /// The face.
         face: FaceId,
@@ -257,7 +276,7 @@ impl Bounds {
         if acc.mm() <= self.zone.mm() {
             return Ok(None);
         }
-        let scaled = |mut c: scx_num::cert::Cert| {
+        let scaled = |mut c: Cert| {
             c.bound = c.bound * self.grow;
             c
         };
@@ -296,8 +315,8 @@ impl Draft {
     ///
     /// [`TransformError`], leaving the draft unchanged: a map not finite or not proved
     /// regular, an edge with no curve, and a record whose edit refuses the map, among them
-    /// a surface of revolution under a map that is not a similarity (`map_not_similar`,
-    /// unsupported until its refit).
+    /// a procedural revolution under a map that is not a similarity (`map_not_similar`,
+    /// unsupported).
     pub fn transform(&mut self, a: &Affine, doc: &Document) -> Result<()> {
         if *a == Affine::IDENTITY {
             return Ok(());
@@ -366,10 +385,15 @@ impl Draft {
             .faces
             .iter()
             .map(|(id, f)| {
-                let (surface, uv) = f
-                    .surface
-                    .transformed(a)
-                    .map_err(|cause| TransformError::Surface { face: id, cause })?;
+                // A surface of revolution under a map that is not a similarity: its exact
+                // NURBS image over the box of its uses, in the same uv (module docs, Refit).
+                let (surface, uv, refit) = match f.surface.transformed(a) {
+                    Ok((s, uv)) => (s, uv, false),
+                    Err(SurfaceError::NotSimilar) => {
+                        (refit_image(id, f, a)?, UvMap::IDENTITY, true)
+                    }
+                    Err(cause) => return Err(TransformError::Surface { face: id, cause }),
+                };
                 let [[p, q], [r, s]] = uv.matrix();
                 let swap = mirror != (p * s - q * r < 0.0);
                 let loops = f
@@ -396,7 +420,11 @@ impl Draft {
                                 // document's resolution never fires.
                                 let res = Resolution::new(reach * 2.0)
                                     .unwrap_or_else(|| doc.resolution());
-                                let geom = use_image(id, u, image, &surface, &uv, res)?;
+                                let geom = if refit {
+                                    refit_use(id, u, image)?
+                                } else {
+                                    use_image(id, u, image, &surface, &uv, res)?
+                                };
                                 let mut out = EdgeUse::new(u.edge, u.sense, geom);
                                 out.bound = bound;
                                 Ok(out)
@@ -633,30 +661,257 @@ fn aligned(
     if m == [0.0, 0.0] {
         return Some(curve);
     }
-    let d = Vec2::new(m[0] * pu.unwrap_or(0.0), m[1] * pv.unwrap_or(0.0));
+    crate::pcurve::shifted(&curve, m, [pu, pv])
+}
+
+/// How much of its width a refit image's box reaches past its uses' on each side, where
+/// the kind's domain leaves room: slack for an edit that later works near the face's edge.
+const PAD: f64 = 1.0 / 64.0;
+
+/// How many pieces each use's pcurve is enclosed over, for its box: the first, and finer
+/// where the box comes out wider than a turn.
+const PIECES: [u32; 3] = [8, 64, 512];
+
+/// The relative rounding past a period a box may have and still be one turn.
+const TURN_SLACK: f64 = 1e-12;
+
+/// The NURBS image under `a` of a face's cylinder, cone, sphere or torus (module docs,
+/// Refit): `to_nurbs` over [`image_box`], in the kind's own uv, then the NURBS surface's
+/// own transform. Any other kind keeps `NotSimilar` (a procedural revolution, PK1).
+fn refit_image(face: FaceId, f: &FaceRecord, a: &Affine) -> Result<Surface> {
+    let refuse = |cause| TransformError::Surface { face, cause };
+    let analytic = matches!(
+        f.surface,
+        Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_)
+    );
+    if !analytic {
+        return Err(refuse(SurfaceError::NotSimilar));
+    }
+    let over = image_box(f).ok_or_else(|| refuse(SurfaceError::NotSimilar))?;
+    let n = f.surface.to_nurbs(&over).map_err(refuse)?;
+    let (image, _) = Surface::Nurbs(Arc::new(n)).transformed(a).map_err(refuse)?;
+    Ok(image)
+}
+
+/// The uv box a refit image covers: the certified enclosure of every use's pcurve and
+/// point, padded by [`PAD`] of its width where the domain has room (a turn's box at most
+/// one period, centred on the uses), and clamped to the domain's ends (a half turn's, a
+/// cone's apex). A face with no loops covers its domain where that is bounded or periodic
+/// in both directions; `None` where it is not (an unbounded face has no finite image).
+fn image_box(f: &FaceRecord) -> Option<Extent2d> {
+    let domain = f.surface.domain();
+    let over_turn = |d: &ParamDomain, e: Ivl| match *d {
+        ParamDomain::Periodic { period, .. } => e.hi - e.lo > period * (1.0 + TURN_SLACK),
+        _ => false,
+    };
+    // The enclosure of a curved pcurve is loose by its pieces' width: where a periodic
+    // direction comes out wider than a turn, cut finer (a face's true uv is at most one).
+    let mut hull = None;
+    for pieces in PIECES {
+        hull = uses_hull(f, pieces);
+        match hull {
+            Some([x, y]) if over_turn(&domain.u, x) || over_turn(&domain.v, y) => {}
+            _ => break,
+        }
+    }
+    let Some([x, y]) = hull else {
+        let whole = |d: &ParamDomain| match *d {
+            ParamDomain::Bounded(e) => Some(e),
+            ParamDomain::Periodic { period, base, .. } => Extent1d::new(base, base + period),
+            _ => None,
+        };
+        return Some(Extent2d::from_intervals(
+            whole(&domain.u)?,
+            whole(&domain.v)?,
+        ));
+    };
+    // Still wider than a turn: a loop that winds a whole turn (a cap's pole segment, a
+    // seam's two uses) has its ends a period apart, and they are exact; the face's uv is
+    // that turn.
+    let ends = ends_hull(f);
+    let turn = |d: &ParamDomain, e: Ivl, w: Option<Ivl>| match (*d, w) {
+        (ParamDomain::Periodic { period, .. }, Some(w)) if over_turn(d, e) => {
+            let width = w.hi - w.lo;
+            if (width - period).abs() <= period * TURN_SLACK {
+                w
+            } else {
+                e
+            }
+        }
+        _ => e,
+    };
+    let (x, y) = (
+        turn(&domain.u, x, ends.map(|e| e[0])),
+        turn(&domain.v, y, ends.map(|e| e[1])),
+    );
+    Some(Extent2d::from_intervals(
+        direction(&domain.u, x)?,
+        direction(&domain.v, y)?,
+    ))
+}
+
+/// The hull of every use's ends in uv (its point, or its pcurve's start and end).
+fn ends_hull(f: &FaceRecord) -> Option<[Ivl; 2]> {
+    let mut hull: Option<[Ivl; 2]> = None;
+    let mut take = |p: Point2| {
+        let (x, y) = (Ivl::from(p.x), Ivl::from(p.y));
+        hull = Some(match hull {
+            Some([hx, hy]) => [hx.hull(x), hy.hull(y)],
+            None => [x, y],
+        });
+    };
+    for u in f.loops.iter().flat_map(|l| &l.uses) {
+        match &u.geom {
+            UseGeom::Point(p) => take(*p),
+            UseGeom::Pcurve { curve, interval } => {
+                take(curve.point(interval.min()));
+                take(curve.point(interval.max()));
+            }
+        }
+    }
+    hull
+}
+
+/// The hull of every use's point and of its pcurve's enclosures over `pieces` equal
+/// pieces; `None` for a face with no uses.
+fn uses_hull(f: &FaceRecord, pieces: u32) -> Option<[Ivl; 2]> {
+    let mut hull: Option<[Ivl; 2]> = None;
+    let mut take = |x: Ivl, y: Ivl| {
+        hull = Some(match hull {
+            Some([hx, hy]) => [hx.hull(x), hy.hull(y)],
+            None => [x, y],
+        });
+    };
+    for u in f.loops.iter().flat_map(|l| &l.uses) {
+        match &u.geom {
+            UseGeom::Point(p) => take(Ivl::from(p.x), Ivl::from(p.y)),
+            UseGeom::Pcurve { curve, interval } => {
+                let (lo, hi) = (interval.min(), interval.max());
+                let at = |k: u32| lo + (hi - lo) * f64::from(k) / f64::from(pieces);
+                for k in 0..pieces {
+                    let b = curve.enclose_over(at(k), at(k + 1));
+                    take(b.x, b.y);
+                }
+            }
+        }
+    }
+    hull
+}
+
+/// One direction of [`image_box`]: the enclosure `e`, padded and clamped to `d`.
+fn direction(d: &ParamDomain, e: Ivl) -> Option<Extent1d> {
+    if !e.is_finite() {
+        return None;
+    }
+    let (lo, hi) = (e.lo, e.hi);
+    let pad = (hi - lo) * PAD;
+    let (lo, hi) = match *d {
+        ParamDomain::Periodic { period, .. } => {
+            // At most a period, centred on the uses; a box wider than a period is left
+            // for `to_nurbs` to refuse.
+            let slack = (period - (hi - lo)).max(0.0);
+            let grow = pad.min(0.5 * slack);
+            let (a, b) = (lo - grow, hi + grow);
+            if b - a <= period {
+                (a, b)
+            } else if hi - lo <= period * (1.0 + TURN_SLACK) {
+                // A whole turn, past it only by rounding.
+                (lo, lo + period)
+            } else {
+                (lo, hi)
+            }
+        }
+        ParamDomain::Bounded(r) => ((lo - pad).max(r.min()), (hi + pad).min(r.max())),
+        ParamDomain::AtLeast { from, .. } => ((lo - pad).max(from), hi + pad),
+        ParamDomain::AtMost { to, .. } => (lo - pad, (hi + pad).min(to)),
+        ParamDomain::Unbounded => (lo - pad, hi + pad),
+    };
+    Extent1d::new(lo, hi)
+}
+
+/// A use's image on its face's refit NURBS image, which keeps the old uv (module docs,
+/// Refit): the pcurve kept where the edge's parameter is unshifted, else moved onto the
+/// shifted parameter exactly ([`reparametrized`]).
+fn refit_use(face: FaceId, u: &EdgeUse, edge: &EdgeImage) -> Result<UseGeom> {
+    let (curve, interval) = match &u.geom {
+        UseGeom::Point(_) => return Ok(u.geom.clone()),
+        UseGeom::Pcurve { curve, interval } => (curve, *interval),
+    };
+    let shift = edge.shift;
+    if shift == ParamShift::NONE {
+        return Ok(u.geom.clone());
+    }
+    let moved = shift
+        .extent(interval)
+        .ok_or_else(|| TransformError::Overflow {
+            entity: u.edge.into(),
+        })?;
+    let curve =
+        reparametrized(curve, shift).ok_or(TransformError::PcurveKind { face, edge: u.edge })?;
+    Ok(UseGeom::Pcurve {
+        curve,
+        interval: moved,
+    })
+}
+
+/// `curve` on the edge's shifted parameter: `p'(t') = p(stretch t' - by)`, where the
+/// image's parameter is `t' = (t + by) / stretch` ([`ParamShift`]). Exact up to the
+/// rounding of the new coefficients for a line (any stretch), an angle line or an angle
+/// wave (stretch one: their angle runs at unit rate), a NURBS curve (its knots
+/// moved, where none two distinct meet) and an `OnChart` (its shift composed); `None` for
+/// any other kind or case. On a refit face no `None` is reached: only a parabola's
+/// parameter stretches, and a parabola's pcurve on a surface of revolution is an
+/// `OnChart` (the angle kinds are a circle's or an ellipse's).
+fn reparametrized(curve: &Curve2, shift: ParamShift) -> Option<Curve2> {
+    let (by, k) = (shift.by(), shift.stretch());
     match curve {
-        Curve2::Line(l) => Line2::new(l.origin() + d, l.direction())
-            .ok()
-            .map(Curve2::Line),
-        Curve2::AngleLine(l) => {
-            // The angle coordinate moves by whole turns, the other by the period itself.
-            let (turns, other) = match l.axis() {
-                AngleAxis::U => (m[0], d.y),
-                AngleAxis::V => (m[1], d.x),
-            };
-            AngleLine2::new(
-                l.arcs(),
-                l.axis(),
-                l.start() + turns * core::f64::consts::TAU,
-                l.sense(),
-                l.other() + other,
-                l.rate(),
+        Curve2::Line(l) => {
+            let d = l.direction();
+            Line2::new(l.origin() - d * by, d * k)
+                .ok()
+                .map(Curve2::Line)
+        }
+        Curve2::AngleLine(l) if k == 1.0 => AngleLine2::new(
+            l.arcs(),
+            l.axis(),
+            l.start() - l.sense().sign() * by,
+            l.sense(),
+            l.other() - l.rate() * by,
+            l.rate(),
+        )
+        .ok()
+        .map(Curve2::AngleLine),
+        Curve2::AngleWave(w) if k == 1.0 => {
+            // `c cos(t' - b) + d sin(t' - b)` in `cos t'` and `sin t'`.
+            let (c, d) = w.amplitudes();
+            let (cb, sb) = (fmath::cos(by), fmath::sin(by));
+            AngleWave2::new(
+                w.arcs(),
+                w.start() - w.sense().sign() * by,
+                w.sense(),
+                w.mean(),
+                c * cb - d * sb,
+                c * sb + d * cb,
             )
             .ok()
-            .map(Curve2::AngleLine)
+            .map(Curve2::AngleWave)
         }
-        // The chart's periods are the domain's.
-        Curve2::OnChart(o) => o.shifted(m).ok().map(Curve2::from),
+        Curve2::OnChart(o) => o.reparametrized(shift).ok().map(Curve2::from),
+        Curve2::Nurbs(n) => {
+            let knots: Vec<f64> = n.knots().iter().map(|&t| (t + by) / k).collect();
+            let kept = n
+                .knots()
+                .windows(2)
+                .zip(knots.windows(2))
+                .all(|(a, b)| matches!((a, b), ([a0, a1], [b0, b1]) if (a0 < a1) == (b0 < b1)));
+            if !kept {
+                return None;
+            }
+            let kv = KnotVector::new(n.knot_vector().degree(), knots).ok()?;
+            NurbsCurve::new(kv, n.points().to_vec(), n.weights().map(<[f64]>::to_vec))
+                .ok()
+                .map(|c| Curve2::Nurbs(Arc::new(c)))
+        }
         _ => None,
     }
 }
