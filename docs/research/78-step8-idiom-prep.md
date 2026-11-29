@@ -2459,6 +2459,106 @@ this to compare with; the pin's sweep evaluates the profile at 64 heights.
 **Open.** Should verification be certified (interval positions) instead of float within the
 resolution? Should the box tree come before TA2 or after a profile of real taper inputs?
 
+## ME11 as built (11-29)
+
+`scx-mesh` has the two-sided distance proof of §3.6 and R13. It is new code; nothing in the crate measured distance before, so every count below is added work.
+
+What was built:
+- `closed.rs` (private): closed-form point distances, each an enclosure `Reach { lo, hi }`. To a segment, a triangle (Ericson's regions), a plane, a cylinder, and an arc of a circle (foot point when it falls on the arc, ends otherwise).
+- `distance.rs` (private, re-exported):
+  - `vertex_distances(mesh, body, stop) -> Result<Vec<Distance>, MeshError>`: each vertex's enclosure to the body. One box-tree query per vertex, then a closed form per near face: the face's surface when the foot is inside the face (by `contains_uv`), else its edges. Warm-started from the previous vertex's bound.
+  - `face_to_mesh(body, mesh, Aim, &mut Budget, &Stop) -> Result<Proof, MeshError>`: one-sided Hausdorff from the faces to the mesh by branch and bound. Pieces are uv cells of a face (a convex polygon plus σ, the cell's sagitta). A piece's upper bound is the smaller of a Lipschitz bound (probe distance plus the piece's radius) and a clip bound, plus the pad and the face's accuracy. Its lower bound comes only from genuine probes. A max-heap by upper bound (then sequence number) splits the worst piece until the aim is met.
+  - `mesh_to_mesh(from, to, ...)` (pieces are triangles, split at the midpoint of the longest edge) and `mesh_hausdorff(a, b, ...)` (both ways on one budget), for ME7.
+  - `prove_fit(mesh, body, Fit, &Document, ...)`: both sides against a stated `Fit { deviation }`.
+  - `Aim::{Below(d), Within(w)}`; `Distance { lower, upper }`; `Proof::{Proven { deviation, lower }, Exceeds { at_least }, Unproven { why }}`; `Short::{Exhausted(Exhausted), PieceLimit, Precision}`; `MAX_PIECES = 2^20`, `CLIP_TRIANGLES = 48`.
+- `error.rs`:
+  - `MeshError::Unsupported(MeshCause)` with `MeshCause::{FaceKind { face }, EdgeKind { edge }, Unbounded { face }}`.
+  - `MeshError::Stopped` (kind `Cancelled`).
+  - `MeshRefusal::{DeviationBelowResolution, Empty}`.
+- Dependencies: `scx-curve`, `scx-surface` (both below layer 9; `cargo xtask layers` passes). Dev-dependency `scx-testkit`.
+
+The clip bound. The Lipschitz bound alone never gets below the piece's radius, so it cannot prove an exact fit. For each piece, the nearest triangles (by the probe's box-tree query, at most `CLIP_TRIANGLES`) cut the piece's polygon along their prism side planes. Each part lies over one triangle, or over none. Its bound is the smallest, over the owning triangle and the `BEST_OF = 8` nearest, of the largest vertex distance to that triangle's plane or edges. The distance to one triangle is convex, so its maximum over a convex part is at a vertex. Dropping a triangle only loosens the bound, which is why truncating to 48 is safe.
+
+Trimmed cells. A plane cell the face boundary crosses would otherwise be bounded over the whole cell, including uv area off the face. Its polygon becomes the hull of:
+- the corners not `Outside` by `contains_uv`;
+- each line edge's pcurve clipped to the cell (Liang–Barsky);
+- each arc's run in the cell, split at quarter turns and at the cell sides, each sub-arc held by its ends and its tangent apex at `r / cos(h)` with a relative pad of 1e-12.
+An empty hull drops the piece. An arc not in the face's plane falls back to the full cell.
+
+Split rule. A cell splits across u when the clip bound is the better one and σ is at least half the gap between the clip bound and the probe's lower bound (the curvature, not the size, keeps it open). Otherwise it splits across its longer side.
+
+Decisions.
+1. **The vertex side charges no budget.**
+   - For: it is one box-tree query and a closed form per near face per vertex, linear in the mesh with no search. `Stop` is polled every 1024 vertices.
+   - Against: a caller's budget does not bound the whole proof. 16,386 vertices took 887 ms on a loaded box (54 µs each), which is within what a stop poll covers.
+2. **Own `Distance` type in `Length`s,** not `Ivl`.
+   - For: callers get units; the type is the crate's public word for an enclosure.
+   - Against: one more pair type next to `Ivl`.
+3. **Pad of `2^-44` times the largest coordinate,** added to every closed form's upper bound and subtracted from every lower.
+   - For: covers the rounding of the f64 closed forms (each a few dozen operations) with margin; one rule for every shape.
+   - Against: not a proof of the rounding by itself. At a 1000 mm scale it is 6e-11 mm, six orders below the resolution, so the slack costs nothing visible.
+4. **Clip bound by prism partition, best of 8.** See above.
+   - For: it is what proves the exact cube at 1e-12 in 6 pieces; the Lipschitz bound alone never closes.
+   - Against: cost per piece (up to 48 triangles cut, `MAX_PARTS = 64`). Without the best-of-8 minimum a sliver part along a prism side was bounded by the far triangle at about 10 mm on a unit cube.
+5. **`CLIP_TRIANGLES` keeps the nearest 48 instead of refusing the clip.**
+   - For: at a fan hub (n = 256 prism caps) more than 32 triangles are near every probe, and refusing the clip left those pieces on the Lipschitz bound until the piece limit.
+   - Against: a fixed constant. It is safe at any value (fewer triangles only loosen), so it is a speed knob, not a correctness one.
+6. **Trimmed hull for boundary plane cells.**
+   - For: the prism-16 test went from 50,896 pieces to 3,456; prism 256 went from the piece limit (1,048,577 pieces, about 40 s) to 6,880 pieces.
+   - Against: planes only. A trimmed cylinder cell still bounds the full cell (wall cells are rarely trimmed in step 8's bodies).
+7. **Split across u by curvature.**
+   - For: on a cylinder wall the sagitta, not the cell's width, keeps the bound open; splitting the long side (often v) does nothing for it.
+   - Against: a heuristic order of splits. Any split order is correct; only the piece count changes.
+8. **`Unproven { Precision }` when a vertex's enclosure straddles the fit.**
+   - For: no deviation is stated that is not proven, as R13 asks.
+   - Against: it should be unreachable outside a pad-width band around the fit.
+9. **`MeshError::Stopped` is an error, not a `Short`.**
+   - For: the caller asked to stop; it matches `LocalError::Stopped` (LOe) and every other crate's kind `Cancelled`.
+   - Against: a stopped proof cannot report its partial bound.
+10. **Each root query is warm-started** from the previous root's bound plus the distance between probes.
+    - For: box-tree queries start small; the faces are walked in order.
+    - Against: none found; a bad hint only widens the first query.
+11. **Mesh side is vertices only,** as the 04 ruling says.
+    - For: a vertex's distance to the body is exact in closed form.
+    - Against: a triangle's interior can be farther from the body than its vertices (a concave body). The face side catches a body that bulges away from the mesh, not a mesh that bulges away from a concave body between its vertices. Open question 3.
+
+Truths (`tests/distance.rs`, 12 tests; plus unit tests in `closed.rs` and `distance.rs`):
+- `cube_mesh_against_the_cube_is_proven_at_zero`: vertex side ≤ 1e-11; face side `Below(1e-9)` proven with deviation ≤ 1e-11, lower 0, in 6 pieces; `prove_fit` at 1e-4 proven; `mesh_hausdorff` of the mesh with itself proven in 24 pieces.
+- `an_apex_displaced_by_d_inside_a_face_is_bounded_in_d_and_d_plus_slack`: one face's centre lifted by d = 0.01 as a pyramid. The vertex side is [d, d + 1e-11]; the face side encloses the exact 5d/√(25 + d²) within 1e-4; the fit at 2d is proven and at d/2 exceeds.
+- `a_face_moved_by_d_is_measured_as_d_from_the_face_side` (d = 0.25).
+- `an_inscribed_prism_against_its_cylinder_is_the_sagitta`: n = 16; both sides within 1e-3 of the sagitta; the fit at twice the sagitta is proven, at half it exceeds.
+- `sampled_mesh_to_mesh_oracle_never_exceeds_the_bound` (12 random octahedron pairs) and `sampled_face_oracle_never_exceeds_the_bound` (6 jittered cubes): an exact point-to-triangle oracle over dense samples is never above the reported upper bound, and the lower bound is within the grid spacing of the oracle's maximum.
+- `a_deviation_below_the_resolution_is_refused` (half the zone, NaN, infinity), `a_face_with_no_closed_form_is_unsupported_by_name` (a sphere), `an_empty_mesh_is_refused`, `a_spent_budget_is_unproven_with_no_deviation`, `a_stop_is_an_error`, `the_search_is_deterministic`.
+- No test is removed.
+
+Deviations from the plan's wording.
+- The prism truth is n = 16 with a slack of 1e-3, and the cube's fit is 1e-4. 1e-6 is below the 1e-5 resolution and is refused, as R13 says.
+- The exact oracle is a dense-sample oracle (exact point-to-triangle distance at every sample), since an exact Hausdorff between a face and a mesh has no closed form. It checks that no sample's true distance exceeds the bound; it is a lower bound on the true Hausdorff.
+- Faces are planes and cylinders, edges lines and circles. Other kinds are `Unsupported` by name; ME5's NURBS forms need the closed forms widened (follow-up).
+
+Counts (release, main box under load 60+; before is zero, as nothing existed):
+
+| case | result | pieces | box-tree queries (candidates) | time |
+|---|---|---|---|---|
+| cube, fit 1e-4 | proven, 1.14e-12 | 6 | 6 nearest (62), 6 clip (60) | 2.6 ms |
+| prism 16, fit 2·sagitta | proven | 172 | 172 nearest; clip 4,816 candidates | 181 ms |
+| prism 16, `Within(sag/10)` | proven | 572 | — | 307 ms |
+| prism 64, fit 2·sagitta | proven | 932 | — | 841 ms |
+| prism 64, `Within(sag/10)` | proven | 12,284 | — | 1.73 s |
+| prism 256 (1,024 triangles), fit 2·sagitta | proven, 7.46e-4 | 6,880 | 6,689 nearest (122k); clip 514k candidates | 6.0 s |
+| prism 256, `Within(sag/10)` | proven | 226,184 | — | 16.2 s |
+| Hausdorff prism 64 vs 65 | proven | 890 | — | 183 ms |
+| Hausdorff prism 256 vs 257 | proven | 2,052 | 2,052 nearest (1.39M) | 1.85 s |
+| vertex side, 34 / 514 / 16,386 vertices | — | — | one per vertex | 2.2 / 31.6 / 887 ms |
+
+Before the trimmed hull and the nearest-48 truncation, prism 256 and the 256 Hausdorff both hit the piece limit (about 40 s). No profile was taken (`perf` is not permitted on the box).
+
+Not done / open:
+1. **Per-piece cost.** About 0.9 ms a piece at n = 256. The fan triangles of a cap have long thin boxes that overlap many cells, so each clip query returns hundreds of candidates. Splitting fan triangles' boxes, or a tighter per-triangle bound before the clip, are the candidates. Follow-up branch, since nothing yet calls it.
+2. **Trimmed cylinder cells.** Wall cells at the cap boundary bound the full cell.
+3. **Triangle interiors on the mesh side.** The ruling's vertex side misses a mesh that leaves a concave body between vertices. A triangle-to-body branch and bound (the face side's machinery reversed) closes it; this needs a ruling on whether R13 asks for it.
+4. **NURBS and other face kinds** for ME5 and ME6's forms.
+
 ## SH4 as built (11-29)
 
 Branch `sh4`. `scx-sheetmetal` gains three modules: `cross` (where segments meet), `rip` (a
