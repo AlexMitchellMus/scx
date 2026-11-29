@@ -7,7 +7,8 @@
 //!   their derivatives;
 //! - [`bezier`]: binomials, Bernstein polynomials, Bezier degree elevation and subdivision;
 //! - [`NurbsCurve`]: a validated curve in `D` dimensions, polynomial or rational, with
-//!   evaluation, derivatives, knot insertion, splitting, reversal and degree elevation;
+//!   evaluation, derivatives, knot insertion, splitting, reversal, degree elevation and
+//!   continuation past its domain by its end pieces ([`NurbsCurve::extended`]);
 //! - [`CompatibleCurves`]: curves of one knot vector (a surface's net lines, skinning
 //!   sections), with the curve edits applied to all of them at once, bit for bit.
 //!
@@ -34,6 +35,7 @@ mod curves;
 pub mod deviation;
 mod error;
 mod eval_over;
+mod extend;
 pub mod fit;
 mod knots;
 mod point;
