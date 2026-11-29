@@ -7040,6 +7040,151 @@ All three pass:
 There is no difftest. scx-boolean and scx-planar are untouched, and `flush_contact` is in
 no difftest group.
 
+## 48d. BW3d as built (11-29)
+
+§48c's open question 1: the torus overlay cost 174 units with the seat as `a` and 19 with
+the full torus as `a`, for the same two rectangles. The cause is general and sits in
+`scx_planar::crossings`, not in the planar Boolean's sweep, so the fix is there. Results are
+unchanged and every flush case now costs the same in either order.
+
+### 48d.1 Cause
+
+`crossings` takes one curve as implicit and walks the other's parameter range, halving each
+piece until it is decided. The choice between two curves of one rank (two lines, or two
+conics that are not flat) was by their numbers' bit key, which is arbitrary in geometry.
+
+When two collinear lines overlap and the shorter one is parameterised, its root piece lies
+wholly on the longer, and the overlap is reported at once (1 unit). When the longer one is
+parameterised, the implicit function is zero on the inside part of its range, and the
+halving runs down to the resolution at the shorter line's end (about 79 units).
+
+The Boolean's `cut` crosses every atom pair `i < j`, so the pair set is the same either way.
+Swapping the operands mirrors the chart, which flips which line has the smaller key. With
+side-channel counts per pair:
+
+- seat as `a`: two pairs (a short edge lying on a long edge, sharing an end) cost 79 each,
+  174 in all;
+- torus as `a`: the same configuration came out with the short edge parameterised and cost
+  1, 19 in all.
+
+### 48d.2 What changed
+
+- Between curves of one rank, `crossings` takes the longer one as implicit, measured by the
+  squared diagonal of its control points' box (`Rat::reach`, private). Ties fall back to the
+  key. The rule is still symmetric in `(a, b)`, so swapping the curves repeats the same
+  computation bit for bit (the existing `swapping_the_curves_swaps_the_brackets_and_repeats_bit_for_bit`
+  passes).
+- No public API changed. Only the work `crossings` does changes: the brackets it reports are
+  the same closed forms, and every test passes.
+
+### 48d.3 Decisions (for and against)
+
+1. **Fixed in `crossings`, not by ordering operands in `flush_contact`.**
+   - For: the cost was in every caller of `crossings` that meets a line lying on a longer
+     one: the planar Boolean, the hidden-line views, split and imprint. One rule fixes all of
+     them, and the Boolean needs no ordering.
+   - Against: it touches a shared path, so difftest applies and the work moves in callers
+     outside this task (48d.5).
+   - Rejected: canonicalising the operand order in `flush_contact`. It hides the cost for one
+     caller and leaves the asymmetry in the Boolean.
+2. **Length by the control points' box, not arc length.**
+   - For: one pass over the points, no evaluation, and it contains the curve for every
+     rational form we chart. For two lines it is their squared length.
+   - Against: for conics the box can overstate a short, strongly curved arc. That only moves
+     which one is walked, never the answer.
+3. **Longer implicit, not shorter.**
+   - For: the walked curve's range is cut by where it leaves the other. When the walked curve
+     lies wholly on the other, there is nothing to halve.
+   - Against: a short curve crossing near a long curve's end can need more pieces when the
+     short one is walked (48d.5, the hlr increases).
+
+### 48d.4 Tests
+
+- New in `crates/scx-bodyq/tests/flush_contact.rs` (14 tests, was 13):
+  `a_face_on_a_nurbs_surface_is_unsettled`. A box's bottom is replaced by its plane's NURBS
+  image (the same points, in the same uv) and set on another box's top. Every pair reported
+  has `FlushDoubt::Surface`, the bottom on the top among them, and nothing is flush. This
+  closes §48c's open question 2 without a new testkit body. Cones on different apexes do not
+  reach the doubt: they are told apart in closed form (`Same::No`).
+- No test removed.
+
+### 48d.5 Work (before / after)
+
+The measure is budget units in a debug build, from throwaway instrumentation (an append to a
+file per process in `flush_contact` and `crossings`, deleted). "Before" is main with the new
+test; the same 1449 tests pass on both sides.
+
+`flush_contact`, every case:
+
+| Case | Before units | After units | Flush / unsettled |
+|---|---|---|---|
+| box on box | 109 | 109 | 1 / 0 |
+| overlapping boxes, two placings | 89, 85 | 89, 85 | 0 / 0 |
+| offset boxes, four cases | 107, 37, 88, 261 | 107, 37, 88, 261 | 1, 1, 1, 0 / 0 |
+| every flush pair in order (slab and L, three more) | 155, 37, 107, 107 | 71, 37, 107, 107 | 1 / 0 |
+| stacked posts, two cases | 439, 223 | 431, 219 | 1 / 0 |
+| peg through | 242 | 113 | 1 / 0 |
+| peg halfway, both orders | 121, 117 | 119, 119 | 1 / 0 |
+| thin peg, peg apart | 35, 23 | 35, 23 | 0 / 0 |
+| ball in seat, both orders | 196, 195 | 32, 32 | 1 / 0 |
+| ball raised, both orders | 13, 13 | 13, 13 | 0 / 0 |
+| frustum in countersink, both orders | 53, 53 | 53, 53 | 1 / 0 |
+| half frustum, raised, other angle | 46, 27, 33 | 46, 27, 33 | 1, 0, 0 / 0 |
+| cones: walls, cap | 25, 423 | 25, 415 | 0, 1 / 0 |
+| torus in seat, both orders | **191, 36** | **36, 36** | 1 / 0 |
+| torus raised, both orders | 17, 17 | 17, 17 | 0 / 0 |
+| tori both convex, thinner tube | 5, 17 | 5, 17 | 0 / 0 |
+| faces apart (two) | 1, 1 | 1, 1 | 0 / 0 |
+| same answer each time (peg, twice) | 242, 242 | 113, 113 | 1 / 0 |
+| face on a NURBS surface (new) | 91 | 91 | 0 / 5 |
+
+The torus is 36 both ways: §48c's 174 and 19 were the overlay's share of these 191 and 36.
+Every case that had an order gap now has none (torus, ball, peg halfway).
+
+`crossings`, over the 12 crates that call it (planar, boolean, bodyq, hlr, make, local,
+check, sheetmetal, tess, teeth, dxf, testkit): 1,513,680 units before, 1,225,017 after
+(-19 %), over 161,214 and 160,908 calls. 44 of 93 tests that call it changed:
+
+- Down (36 tests), the largest:
+  - hlr `the_named_parts_draw_with_no_uncertain_span`: 568,533 to 400,131;
+  - hlr `a_few_hundred_placements_draw_as_one`: 657,985 to 565,577;
+  - hlr `a_stopped_call_and_a_small_budget_say_so`: 200,340 to 177,369.
+- Planar-Boolean cases (scx-boolean `planar::tests`), all down:
+  - `a_corner_cut_is_an_l`: 150 to 36;
+  - `a_sheet_seen_from_below`: 872 to 856;
+  - `a_disc_inside_a_disc_and_a_ring`: 1024 to 1016;
+  - `an_operand_of_two_faces`: 303 to 297;
+  - `rectangles_touching_at_a_corner_stay_two_faces`: 172 to 168;
+  - `tangent_discs_are_undecided`: 229 to 227.
+- Up (8 tests), each a short curve crossing near a long one's end, where walking the short
+  curve now takes more pieces:
+  - hlr `a_short_budget_never_draws_complete`: 12,887 to 13,293 (+3 %);
+  - hlr `two_touching_boxes_draw_their_shared_edges_seen`: 558 to 850;
+  - hlr `an_edge_no_face_uses_is_drawn_like_any_other`: 239 to 430;
+  - planar `swapping_the_curves_swaps_the_brackets_and_repeats_bit_for_bit`: 1,944 to 2,124;
+  - hlr `a_cylinder_has_its_generators_at_plus_and_minus_r_from_the_axis`: 9,298 to 9,421;
+  - planar `a_crossing_near_an_arcs_end_is_narrowed_on_both_curves`: 120 to 208;
+  - hlr `the_cut_balls_rim_is_cut_where_it_touches_the_outline`: 3,939 to 4,010;
+  - hlr `a_sphere_with_an_inner_loop_keeps_its_interior_and_its_outline`: 2,896 to 2,922.
+
+### 48d.6 Deviations and open questions
+
+Deviation: fixed in `crossings` rather than by an operand order in `flush_contact` (the brief
+allowed either; the cause is general).
+
+1. Partial overlaps, where each line runs past the other, still halve to the resolution at
+   both ends whichever is walked. Reporting a collinear overlap from the end points in closed
+   form would remove that too.
+2. The 8 increases are crossings near an end of the longer curve. A rule that also weighs
+   where the curves meet might keep both gains; not tried.
+3. The choice changed for conic pairs too (all tests pass, totals down).
+
+### 48d.7 Checks
+
+See the hand-back: fmt, clippy (`-D warnings`) and nextest for scx-planar, scx-boolean,
+scx-bodyq, scx-testkit, scx-hlr and scx-make, doc tests for scx-planar and scx-bodyq, and
+difftest `t_slice` and `t_slice7`.
+
 ## 49. BW8c as built (11-28)
 
 BW8b's open question 46.5.1: `faces_on_one_surface` grew by neighbours, so a chain of planes
@@ -7969,6 +8114,94 @@ clippy `-p scx-ssi -p scx-hlr --all-targets -D warnings`, nextest on both crates
 
 | 11-29 | (For the owner's review) **HL4d: reject a signed cell before its setup.** `trace_zeros` skips a cell whose field is strictly signed before computing its partials' bounds or building it, charging the one unit and checking the stop its first square's drop did. Lazy partials' bounds are not built: every surviving cell uses them (74 §53d.3) | For: output, budget and interruption points unchanged, points and deviations identical; the small loop 2.05 times faster at 1e-3 (1.32 at 1e-6), its `derivative_bounds` time from 1.47 ms to 0.07 ms; no `Rules` or `field.rs` change. Against: a signed cell whose bounds would fail now gives no `NoBound` stall (correct: nothing there needs a bound); the large cases gain only tens to hundreds of µs. The small loop's time is now mostly in `scx-hlr`'s per-cell field (1.0 of 1.3 ms) | 74 §53d |
 
+## 53e. HL4e as built (11-29)
+
+HL4e makes assemble faster without changing what it computes. §53d.5 put assemble at 95 % or more of `trace_cell` on the large cases. Every point, every bound and every deviation is the same bit for bit.
+
+### 53e.1 Where the time went
+
+A timer build of main (6e0f5c96) split assemble into its parts. The timers add overhead, so the shares are what matter here:
+
+- Column work took over 90 % of assemble: the column polynomial at each interior vertex (`at_first`) and its root (`root1`), close to half each. Sphere 1e-6: 12.7 ms and 12.3 ms of 30.8 ms. Torus 1e-6: 19.6 and 20.4 of 47.8. Bump 1e-6: 7.1 and 7.7 of 17.5.
+- The vertex's uv and bound took about 5 %.
+- Edges and crossings, the arc setup (derivative ranges, step count), cuts and ports together took under 1 %.
+
+Fields are degree 5×4 (sphere), 2×5 (cylinder) and 5×5 (torus, bump, small loop). `root1` takes 3.9 to 5.0 Newton evaluations a vertex. Little of the time was arithmetic:
+
+- At degree 5×5, `at_first` built a fresh vector for each of its six columns, another for each de Casteljau working row, and one for the result.
+- `root1` built the derivative's coefficients and a working row for each evaluation.
+- That came to about twenty heap allocations a vertex, against about 190 lerps.
+
+### 53e.2 What changed (`scx-ssi`'s `general/zeros.rs` only; no API change)
+
+1. **Reused buffers.** An arc keeps one set of buffers (`Columns`: the column, its derivative's coefficients, two working rows) for all its vertices. `eval1_in` is `eval1` in a given working row. `eval1` itself is now a call to it.
+2. **Columns together.** `at_first_in` copies the coefficient array once and runs de Casteljau over whole rows: level by level, row `k` becomes `r · row k + s · row k+1`. The rows are contiguous, so the work vectorizes. Before, each strided column was gathered and evaluated alone.
+3. **Value and derivative together.** Newton's value and derivative come from `eval1_pair`, which runs the two de Casteljau chains level by level side by side, so they overlap. Before, they ran one after the other.
+
+`field.rs`, the `Rules` trait, the sweep, the step count, the stopping rules and the bounds are unchanged.
+
+### 53e.3 Why the bits are the same
+
+Each change keeps, for every value computed, the same sequence of IEEE operations on the same operands:
+
+- **Per element.** De Casteljau at level `L` sets `w[k] ← (1 − t)·w[k] + t·w[k+1]` for `k < n − L`, reading level `L − 1`'s values.
+  - `casteljau_level` walks `k` upward and reads `w[k+1]` before writing it, so it reads the same values.
+  - The row form does the same for each column `j` at once. Column `j`'s values are exactly the elements at `j`, and nothing mixes columns.
+  - `1 − t` is hoisted, which gives the same value.
+- **No contraction.** Rust does not fuse `a·b + c` into an FMA unless asked, and the workspace forbids `mul_add` outside the error-free transforms (01 §8.3). So `r·a + t·b` rounds three times on every target, as before.
+- **The extra derivative.** `eval1_pair` also computes the derivative when the value is exactly zero, and the derivative is then discarded. That is extra work, never a different value.
+
+So `at_first_in` returns the column `at_first` returned, and `root1` takes the same steps and returns the same place and value. §53c's proof, that the column value is within `casteljau_err` of the field, is about these exact operations, so it holds unchanged.
+
+The checks:
+
+- The instrumented build compared, at every interior vertex of every case and accuracy below (229,128 vertices), the new column and `(τ, g)` against main's code: zero bit mismatches.
+- The output points and the deviations compared equal as bits.
+- Two unit tests (`general/zeros/tests.rs`) pin it:
+  - `at_first_in` against one plain de Casteljau per column, for degrees 0–6 by 0–6 at seven places, including 0, 1 and 1e-9;
+  - `eval1_pair` and `eval1` against the same plain de Casteljau for lengths 1 to 8.
+
+### 53e.4 Cases for and against, and what was not built
+
+- **Built, the three bit-identical changes.** For: no question of correctness, no truth validation needed, the proof untouched. Against: about forty lines more in zeros.rs, and the bound now relies on the row form keeping `eval1`'s order, which the unit tests pin.
+- **Not built, the derivative from de Casteljau's second-to-last level** (`n·(w₁ − w₀)`, saving the second chain). Its derivative rounds differently, so Newton's places move in their last bits. They would stay certified, since the bound is taken where Newton stops, but output identity would be lost and need validating against truth. Once change 3 overlaps the chains, the derivative costs little, so the saving is small.
+- **Not built, a warm start from the previous vertex's τ.** This saves perhaps one Newton step in four. The objection is the same: places move, and the gain is smaller than what is left elsewhere (53e.5).
+
+### 53e.5 Measurements
+
+The build is the same binary, with main's column code (old) or the new one toggled. Times are the best of three alternating rounds of 20 on the main box. Evaluations, squares, vertices, points and deviations are identical, so they are not repeated from §53d.4.
+
+| case | acc | column vertices | ms old → new | speed-up | assemble µs old → new | column work µs old → new |
+|---|---|---|---|---|---|---|
+| sphere | 1e-3 | 3,510 | 1.85 → 1.14 | 1.63 | 1,209 → 531 | 1,092 → 417 |
+| sphere | 1e-6 | 73,498 | 38.3 → 18.4 | 2.08 | 28,468 → 10,475 | 26,233 → 8,342 |
+| cylinder | 1e-3 | 306 | 0.19 → 0.13 | 1.51 | 138 → 67 | 122 → 51 |
+| cylinder | 1e-6 | 9,732 | 5.22 → 2.96 | 1.76 | 4,102 → 1,741 | 3,807 → 1,477 |
+| torus | 1e-3 | 11,382 | 6.81 → 3.87 | 1.76 | 5,157 → 2,278 | 4,803 → 1,936 |
+| torus | 1e-6 | 90,486 | 52.8 → 30.4 | 1.73 | 40,004 → 17,413 | 37,229 → 14,675 |
+| bump | 1e-3 | 3,051 | 1.92 → 1.15 | 1.67 | 1,384 → 631 | 1,263 → 511 |
+| bump | 1e-6 | 33,711 | 17.7 → 9.21 | 1.92 | 16,025 → 6,684 | 14,892 → 5,613 |
+| small loop | 1e-3 | 102 | 0.80 → 0.77 | 1.04 | 88 → 62 | 45 → 19 |
+| small loop | 1e-6 | 3,350 | 2.64 → 1.79 | 1.47 | 1,536 → 695 | 1,407 → 569 |
+
+- Column work is 2.5 to 3.1 times faster on the large cases, about 115 to 165 ns a vertex instead of about 360 to 440.
+- Assemble is 2.2 to 2.7 times faster, and whole calls 1.5 to 2.1 times.
+- Step by step, on sphere 1e-6 (whole call): reused buffers 1.27×, then columns together 1.89×, then the pair 2.08×. Those are separate runs on a loaded box, so read them as rough.
+
+### 53e.6 Where the time goes now
+
+On the large cases `trace_zeros` is now about half of a call; the rest is `scx-hlr`'s field and output. Sphere 1e-6: 10.7 of 20.6 ms. Torus 1e-6: 18.0 of 33.5. Bump 1e-6: 6.9 of 11.0.
+
+Inside assemble, column work is still about 80 %. A further gain there means fewer Newton steps (53e.4) or fewer vertices, and either changes the output. The next large target is outside `zeros.rs`: `scx-hlr`'s per-cell field.
+
+### 53e.7 Gates
+
+clippy `-p scx-ssi -p scx-hlr --all-targets -D warnings`, nextest on both crates, and `cargo test -p scx-difftest --release --test diff t_ssi`: see the hand-back.
+
+### 53e.8 Proposed 04 row
+
+| 11-29 | (For the owner's review) **HL4e: assemble's column work without allocation, columns and Newton's two evaluations side by side.** An arc reuses one set of buffers for its vertices; the column polynomial is evaluated over whole coefficient rows; Newton's value and derivative run as two de Casteljau chains level by level. Every value sees the same IEEE operations in the same order (74 §53e.3), so points, bounds and deviations are identical bit for bit and §53c's proof is untouched | For: 1.5 to 2.1 times faster per call on §53's large cases (assemble 2.2 to 2.7 times), zero mismatches over 229,128 vertices, two unit tests pin the bit identity. Against: forty lines more; the vertex bound now relies on the row form keeping `eval1`'s order. Derivative from the second-to-last level and a warm start were not built: both move places for a small gain | 74 §53e |
+
 ## 54. HL5b as built (11-29)
 
 HL5b answers open question 2 of §47.6. The question was whether `sweep_rim`'s extra cost
@@ -8513,3 +8746,257 @@ and lunes, and the memo. They pass unedited. No test removed.
 ### 55c.8 Proposed 04 row
 
 | 11-29 | (For the owner's review) HL8: a sphere face's tight box side is found in closed form. The surface's extreme is the side when the face holds that point, and the edges' maximum when the face proves it outside. The interval search runs only where the region test cannot tell. Results unchanged on every named part | Sphere views 5-33 ms -> 0.1-0.3 ms (the cut ball 16 -> 1.9 ms); the cost was `prepare`'s cold tight box, not `hidden_lines`. Other surfaces unchanged (one kind match per side). drawing_perf's prepare column now cold. Open: the cut ball's +y side is loose where `contains_uv` cannot tell at a vertex level, and the T-pipe's 250 ms is the same tight-box search on intersection-curve trims (and a warm memo miss) | 74 §55c |
+
+## 55d. HL7b as built (11-29)
+
+HL7b closes §55b.5's items 1 and 2. A torus contour and a traced (freeform) silhouette now
+record where they meet their face's boundary edges, as the plane-cut silhouettes have since
+§55b, so the drawing cuts those edges at the meet itself. An `Overlap` hit's parameter on a
+closed edge is brought into the edge's interval. `Silhouette::meets` and `EdgeMeet` are now
+public (both `#[non_exhaustive]`), so the meets can be read and tested.
+
+### 55d.1 The torus contour's meets
+
+A torus face's candidates carry closed-form splits (`Splitter::Found`): a meridian edge at its
+angle, a parallel at `phi +- acos q` (§43). `trim` now takes each split's point on the
+candidate and inverts it onto every boundary edge (`Curve::invert_within` in the edge's
+interval). The edge is met where the foot is inside the interval and within the edge's
+`near`, the same distance test `plane_splits` uses. Both branches of the contour get both
+angles of a parallel, and at each angle only one branch is on the edge. The other branch's
+point lies off the edge and is rejected by the distance test.
+
+For: no change to `contour.rs` or to `Splitter`. A split at a vertex meets both edges there,
+which is correct, since the silhouette passes through the vertex. The test that rejects the
+other branch is the plane path's own.
+
+Against: each split is inverted against every rim, `rims x splits` inversions per candidate,
+where carrying the rim's index with each split would invert once. A torus face has a few
+rims and splits, and the inversions are closed form (a torus rim is always
+a circle, or `kind` leaves it `Undecided`). Each one is charged one work unit, so the cost is
+visible. Carrying the index would still need the branch test, and it would change the
+`Splitter` shape that HL3's outline shares.
+
+### 55d.2 The traced silhouette's meets
+
+`trim_traced` cuts the traced uv polyline at its crossings with the face's boundary segments
+(a line pcurve, or a degree-1 NURBS pcurve's control polygon). `boundary` now keeps, for
+each segment, its edge, the edge's parameters at its two ends (a pcurve shares its edge's
+parameter, `UseGeom::Pcurve`), and the pcurve with its interval. `crossing` returns the
+fraction along both segments. At a crossing, the new `Run::edge_meet` starts from the
+segment's lerped parameter. It brackets a sign change of `g = (S_u x S_v) . d` along the
+pcurve outward from there, at most 4 doublings from half a segment, within the pcurve's
+interval, and halves the bracket down to rounding. The root is the meet, in the edge's own
+parameter. With no sign change it records no meet: the traced curve only grazes the edge, or
+the crossing is the end of a collinear overlap. That crossing's cut then rests on the images,
+as before. Repeated meets (a crossing at a segment's shared end) are dropped.
+
+For: no change in `scx-ssi`. HL4d is working inside `zeros.rs` and SM6c is porting onto
+`field.rs`, and the meet is taken entirely on the hlr side as the brief asked. The edge's
+parameter is exact to rounding along the edge, and it does not depend on the trace's
+deviation (up to 1e-3 at the trace's accuracy).
+
+Against:
+- A meet costs about 55 evaluations of the surface's first jet: one at the start, two per
+  doubling, about 50 halvings. Each evaluation is charged one work unit.
+- If two silhouettes cross one edge within a few segment lengths, the bracket can catch the
+  other one's root. That point is still a true meet of the silhouette set with the edge, so
+  the cut is correct. The missed crossing falls back to the images, which is no worse than
+  before.
+- A curved pcurve (`Undecided::TrimCurve`) still gets no meets, as it gets no trim (HL4's
+  open item).
+
+The other place to take the meets was the trace's chain ends in `scx_ssi::general::zeros`.
+That would need a new public result from ssi, which is under change by two builders, and the
+ends still carry the trace's deviation. It was not taken.
+
+### 55d.3 The overlap's parameter
+
+`plane_splits` now passes an overlap end's edge parameter through `into_interval`. On a
+closed edge (a periodic curve) a parameter outside the edge's interval by whole periods is
+moved back into it. Any other parameter, or any parameter on an open edge, is left as it is.
+The cut was already harmless, since `spans` filters every cut by the drawn ranges. The meet
+parameter is now the edge's own, which is what the public `EdgeMeet` says it is.
+
+### 55d.4 Tests
+
+- `silhouettes.rs::a_cut_torus_contour_meets_its_parallels_in_closed_form`. Body: new
+  testkit `made::cut_torus` (R 4, r 1, cut at z 0.5: two parallels, one seam meridian, a flat
+  annulus). Views: 60 spread over the sphere, plus along and across the axis. Every meet on
+  each parallel equals `phi +- acos q` from the closed form. There are none where `|q| > 1`
+  or along the axis, and the count matches. The worst angle error is held under 1e-12.
+- `silhouettes.rs::a_traced_silhouette_meets_its_rims_where_the_normal_is_square_to_the_sight`.
+  Body: the polynomial extrusion of HL4's freeform test. Each traced generator has exactly two
+  meets, one on the bottom rim and one on the top. At each, `n . d` is under 1e-12 and the
+  point is within the trace's deviation of the traced end.
+- `silhouette::tests::a_closed_edges_parameter_is_brought_into_its_interval` (unit test).
+- No test was removed or changed.
+
+A drawing-level closed form, as in the cut ball's test, is not possible yet. Over all 60
+views, each parallel of the cut torus is one `Pending` span: the torus contour has no image
+(`Pending::TorusContour`), so the face's outline is unknown and every span behind its box
+waits on it. Measured with a temporary test, since deleted. The outer parallel's seen length
+has a closed form, `rho_o (2 pi - 2 acos k)` with `k = -tan a d_z / |d_h|`, ready for when
+the torus contour gets an image (step 5). The inner parallel can be hidden across the hole,
+and that depends on the contour's image.
+
+### 55d.5 Perf
+
+(Numbered §55d: HL8 took §55c on main while this was built. The rounds below ran before
+HL8 merged, so both sides use the warm `prepare` column.)
+
+`drawing_perf` over its 43 parts, five interleaved rounds of main (84899494) and HL7b, least
+µs per view (with prepare) of the five. Lines, spans, hidden and pending match on every
+part, and so does the work count: none of the 43 parts has a torus face with boundary rims
+or a traced silhouette that meets an edge, so no inversion or jet evaluation is added on
+them. The times move by -7.7% to +2.3% (median +0.8%); the -7.7% is the 1.2 µs wire edge.
+The spread is within the rounds' own noise on these parts.
+
+| part | µs per view before | after | work before = after |
+|---|---|---|---|
+| torus | 77.5 | 76.7 | 272 |
+| torus-minus-box | 88.1 | 89.2 | 566 |
+| seam-torus-sphere | 10550.2 | 10528.1 | 939 |
+| ball cut by a plane | 15085.6 | 15213.0 | 1233 |
+| tpipe | 229354.0 | 228411.3 | 242226 |
+| plate-12 | 95485.7 | 96692.1 | 210692 |
+| gear-60 | 24075.4 | 24404.9 | 89770 |
+| interleaved-grids-8 | 36271.7 | 36832.7 | 113365 |
+
+The added work falls on the new tests' bodies only: per torus candidate, one inversion per
+rim per split; per traced crossing with a sign change, about 55 jet evaluations.
+
+### 55d.6 Gates
+
+On the branch after merging main (84899494), before HL8 and HL4d's `zeros.rs` change merged: fmt clean; clippy `-p scx-hlr -p scx-testkit
+--all-targets -D warnings` clean; nextest `-p scx-hlr -p scx-testkit -p scx-boolean
+-p scx-make` 823 passed, 21 skipped; difftest `t_slice` 4 passed. After marking the two types
+`#[non_exhaustive]`: clippy clean, `scx-hlr` nextest 107 passed.
+After merging main again (b5a44f33, with HL8 and HL4d): fmt clean, clippy clean, the same
+nextest set 833 passed, 21 skipped, `t_slice` 4 passed.
+
+### 55d.7 Open
+
+1. The cut torus's drawing-level closed form waits on an image for the torus contour (step 5).
+2. A traced silhouette's crossing with a curved pcurve has neither a trim nor a meet (HL4's
+   `Undecided::TrimCurve`).
+3. §55.4 finding 3 (`contains_uv` returning `None` at a boundary vertex's level) is unchanged.
+
+## 56. BW7 as built (11-29)
+
+`scx_bodyq::thin_places(&Brep, below: Length, &mut Budget, &Stop) -> Result<Vec<ThinPlace>,
+ThinError>` in `crates/scx-bodyq/src/thin.rs`, new (the pin has no thin-place query).
+`ThinPlace { faces: [FaceId; 2], closest: BoundaryGap, under: Under, across: Across }`;
+`Under::{Proved, Level}`; `Across::{Material, Air, Undecided}`; `ThinError::{Short(Box<Cut>),
+Query(BodyqError)}` with `Cut { faces, reached: BoundaryGap, why: Short, found: Vec<ThinPlace> }`.
+It is built on BW3's `faces_contact` (§48); `contact.rs` is untouched.
+
+### 56.1 Behaviour
+
+- **The definition (Q4).** A thin place is a pair of one body's faces that share no edge and no
+  vertex and whose least distance is below `below`, with a certified bracket.
+- **Pairs.** Faces are taken in id order and every pair `i < j` is tried once. A pair whose faces
+  share a vertex (so every pair sharing an edge) is left out whole. A pair whose certified face
+  boxes are farther apart than `below` (the box distance less 8 ulps relative) is passed over at
+  no cost.
+- **Bracket.** Each remaining pair is one `faces_contact` call with `Aim::Decide { allowance:
+  below, width: coincidence }`. `Bracket::exceeds(below)` then says: above, not thin; at or under,
+  `Under::Proved`; undecided at the coincidence, `Under::Level` (reported, since it may be thin).
+- **Which side.** The region holding the witness's midpoint (`classify_point`) gives `Material`
+  (a thin wall) or `Air` (a narrow slot). A midpoint on the boundary (a witness along a third
+  face's rim, as on a slot's end cap) is tried again with the witness moved its own length square
+  to itself, four ways, kept only where both moved ends pass `face_contains` on their faces.
+  Still on the boundary, or no witness: `Undecided`.
+- **Budget.** All pairs share one budget, so the same body gives the same places and work. A
+  spent budget, `Stop`, or a bracket that cannot be cut finer gives `ThinError::Short` with the
+  pair it was on, what that pair reached, and the places found before it. A `below` that is not
+  finite and above zero is refused (`Tolerance`), and so is a body with no face (`EmptyBody`).
+
+### 56.2 Decisions
+
+- **Pairs that share a vertex are left out whole, not only near the shared edge (74 §2.3).** For:
+  "a pair of faces closer than `below` away from their common edge" needs a distance that leaves
+  out a neighbourhood of the edge, and how big a neighbourhood is a choice with no closed-form
+  truth (it scales with the dihedral angle). Whole exclusion is exact and matches Q4's wording
+  "opposite faces not sharing an edge". Against: a wedge thin near the edge its faces share, and a
+  thin fin made of two faces that meet at its tip, are not found (56.6 q1).
+- **The aim is a decision at `below`, not a width.** For: a pair well above `below` is decided
+  after a few pops, and only pairs near the threshold close to the coincidence. Against: a
+  reported place's bracket is only as narrow as the decision needed. A place proved under
+  `below` can be wider than the coincidence; callers wanting the gap itself call `faces_contact`
+  with a width.
+- **`Across` from the witness midpoint.** For: one point classification per place, and it tells
+  a thin wall from a narrow slot, which a "where is it thin" caller needs. Against: a curved gap
+  whose straight witness leaves the region between the faces can be misread; no case seen yet.
+- **The moved witness.** For: a witness on a slot's end cap rim, the closest points being on the
+  edges, left the slot `Undecided` on the first build; moving it square to itself puts the
+  midpoint inside the slot. Against: up to 8 `face_contains` and 4 extra classifications per
+  undecided place.
+- **`ThinError::Short` boxes its `Cut`.** `result_large_err` (the cut carries a `Vec` and a
+  `BoundaryGap`).
+
+### 56.3 Tests (`crates/scx-bodyq/tests/thin.rs`, 8; every truth a closed form)
+
+Every pair's bracket must hold the true gap to 1e-5 mm, be no wider, and have a witness no longer
+than its upper end.
+
+- **A slab** 10 x 10 x 0.5. With below 1 there is one place, top and bottom at 0.5, `Proved`,
+  `Material`. With below 0.4 there is none.
+- **Shared edges left out.** A block 10 x 7 x 0.5 with below 100 has exactly the three opposite
+  pairs, at 0.5, 10 and 7, all `Material`. The 12 pairs that share an edge are left out.
+- **At the threshold.** The slab with below 0.5 is `Proved` with its upper end at most 0.5, or
+  `Level` straddling it.
+- **A tube**, radii 5 and 4.5 and 20 long. There is one place, the two walls at 0.5 (coaxial;
+  BW3's level bound), `Material`.
+- **A slot** 2 wide, 4 deep and 30 long, in a block 20 x 10. With below 3 there are four `Air`
+  pairs at 2: the slot's walls, the two top faces, and each top face with the far slot wall. With
+  below 5 there are also three `Material` pairs at 4: the floor with the bottom, and each slot
+  wall with the bottom.
+- **Determinism.** The same places and the same work twice.
+- **A spent budget.** Half the full run's work gives `Short` with `Exhausted` and the places found
+  before it, a prefix of the full answer.
+- **Bad lengths.** 0, -1, NaN and infinity are each refused with `Tolerance`.
+
+### 56.4 Work (debug build, local box; units from the shared budget)
+
+| Body | Faces | below | Pairs tried | Units | Places | Time |
+|---|---|---|---|---|---|---|
+| slab | 6 | 1 | 1 | 13 | 1 | 3 ms |
+| slab | 6 | 0.4 | 0 (boxes apart) | 0 | 0 | 55 us |
+| slab | 6 | 0.5 | 1 | 13 | 1 | 5 ms |
+| block | 6 | 100 | 3 | 39 | 3 | 6 ms |
+| tube | 4 | 1 | 1 | 14 | 1 | 40 ms |
+| slot | 10 | 3 | - | 101 | 4 | 9 ms |
+| slot | 10 | 5 | - | 193 | 7 | 14 ms |
+
+The start is O(F²) box checks, which is nothing at these sizes but is the term that grows on a
+body of thousands of faces (56.6 q3). This is new code, so there is nothing before to compare.
+
+### 56.5 Deviations from 74
+
+- Pairs sharing a vertex or edge are left out whole, rather than only near the edge (56.2).
+- The leaf signature is `(&mut Budget, &Stop)`, not `&mut Cx`, as BW3.
+- The answer type is `ThinError` with `Cut` (the places found so far ride on `Short`).
+- `Across` is added.
+- Pairs come from O(F²) box checks, not a walk of the face tree against itself.
+
+### 56.6 Open questions
+
+1. Thin near a shared edge, such as a sharp wedge or a fin of two faces. Is it a distance that
+   leaves out a neighbourhood of the shared edge sized by the dihedral angle, or a separate
+   "sharp edge" query?
+2. A face thin against itself (one cylindrical face wrapped almost shut, a NURBS sheet folded
+   back) is not found, because self pairs are skipped. Is the self-distance away from the
+   face's own neighbourhood worth a search?
+3. The pairs: a self-walk of `Brep::face_tree` (pairs of nodes within `below`) in place of the
+   O(F²) start, once a body of thousands of faces wants it.
+4. `Across` reads one point. Should a curved gap whose witness leaves the region between the
+   faces be read along the witness?
+
+### 56.7 Checks
+
+`cargo nextest run -p scx-bodyq` (all pass), `cargo test --doc -p scx-bodyq`, and `cargo clippy
+-p scx-bodyq --all-targets -- -D warnings`, on the merged branch. No other crate changed.
+
+### 56.8 Proposed 04 row
+
+| 11-29 | (For the owner's review) BW7: `scx_bodyq::thin_places(&Brep, below, budget, stop) -> Vec<ThinPlace { faces, closest: BoundaryGap, under: Proved/Level, across: Material/Air/Undecided }>`, the pairs of one body's faces that share no edge or vertex and come within `below`. Each pair whose certified boxes come within `below` is decided against it by BW3's `faces_contact`; the witness midpoint's region says wall or slot. A short budget is `ThinError::Short` with the places found so far. | For: proved brackets from the contact search already trusted, closed-form truths (slab, tube, slot), and deterministic answer and work. Against: pairs sharing a vertex are left out whole, so a wedge thin near its edge and a face thin against itself are not found; the pairs come from an O(F²) start. | 74 §56 |

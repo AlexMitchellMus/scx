@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
-//! Laying a sheet out flat (research 78 §4.1, row SH3): each panel on its neutral surface, the
-//! pieces that bends and seams hold together laid out from their anchors, each bend's zone and
-//! what its panels give up to it, and the joints that close a loop.
+//! Laying a sheet out flat (research 78 §4.1 and §4.6, rows SH3 and SH4): each panel on its
+//! neutral surface, the pieces that bends and seams hold together laid out from their anchors,
+//! each bend's zone with its ends and reliefs and what its panels give up to it, the joints that
+//! close a loop, the rips that part panels and the reliefs cut at corners.
 //!
 //! | pin (`develop/layout.rs`, `flat.rs`) | here |
 //! |---|---|
@@ -12,20 +13,28 @@
 //! | `placements: Vec<Option<Rigid2>>` | every panel is placed: [`Development::placement`] |
 //! | a duplicate anchor read from its first entry | [`Refusal::AnchoredTwice`] |
 //! | a closing joint with no frame skipped | [`JointRefusal::NoDirection`] |
-//! | rips, corners, slot, obround, torn and outline reliefs | [`SheetCause`] until SH4 builds them |
+//! | a rip's new edge: a spline through its points; a crossing search out of steps: its midpoint | the closed form where one holds, else recorded [`FitBound::Unproven`] ([`Development::fits`]); a search past [`CROSSING_WORK`]: [`JointRefusal::CrossingsUnresolved`] |
+//! | torn and outline ends: splines checked at samples | cubic pieces with a proved bound, or the bound reached at the piece limit ([`Development::fits`]) |
+//! | a slot or an obround no wider than 0: recorded unrelieved | [`JointRefusal::ReliefWidth`] |
+//! | a corner relief whose zones are missing or run alike: skipped | [`Refusal::Corner`] |
+//! | a curve in a kept tail's band: its box read | its crossings with the band's lines and its points square to the bend |
 
 use core::f64::consts::TAU;
 
+use scx_num::budget::Budget;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::vector2d::{Point2, Vec2};
 
 use crate::bend::JointFrame;
 use crate::chart::{Aim, Flat};
+use crate::cross::{Unresolved, crossings, line_past, square_to};
 use crate::joint::{Anchor, Bend, Joint, JointKind, Relief, Tail};
 use crate::outline::Outline;
-use crate::refusal::{JointRefusal, Refusal, SheetCause, SheetDefect, SheetError};
+use crate::refusal::{JointRefusal, Refusal, SheetDefect, SheetError};
+use crate::relief::{corner_cut, obround, outline_end, panel_across, polygon, side_reach, torn};
 use crate::rigid::Rigid2;
+use crate::rip::{RipSide, cut_by_rips, rip_bands};
 use crate::seg::{Seg, arc_angles};
 use crate::sheet::{JointId, PanelId, Sheet};
 
@@ -42,6 +51,11 @@ const ZONE_WIDTH_TOL: f64 = 1e-12;
 /// The least gap between pieces laid side by side (mm); ten thicknesses where that is more.
 pub const PIECE_GAP: f64 = 5.0;
 
+/// How much work one development's searches for where curves cross may take: each pair of
+/// pieces tested and each split charges one. A work limit, never a truncation: past it the
+/// joint is refused ([`JointRefusal::CrossingsUnresolved`]).
+pub const CROSSING_WORK: u64 = 1 << 24;
+
 /// A sheet laid out flat.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Development {
@@ -53,6 +67,7 @@ pub struct Development {
     trims: Vec<Trim>,
     loops: Vec<Mismatch>,
     cuts: Vec<Outline>,
+    fits: Vec<Fit>,
     deviation: f64,
 }
 
@@ -116,6 +131,14 @@ impl Development {
         &self.cuts
     }
 
+    /// Each edge the layout follows rather than builds exactly, with how near it is proved to
+    /// what it stands for: a rip's new edge that is no closed form, and a zone's end torn or
+    /// following its panels' outlines.
+    #[must_use]
+    pub fn fits(&self) -> &[Fit] {
+        &self.fits
+    }
+
     /// The furthest any panel's flat outline lies from its neutral surface's image: 0 where
     /// every chart is exact (planes and rolls), the cones' proved bound otherwise.
     #[must_use]
@@ -141,6 +164,56 @@ pub struct FlatPanel {
 pub enum EdgeFrom {
     /// Segment `k` of the same loop of the panel's own region, or a piece of it.
     Own(usize),
+    /// The new edge a rip, by its joint, cuts the panel back to, or a piece of it.
+    Rip(JointId),
+}
+
+/// An edge the layout follows rather than builds exactly: the joint it is for, which edge, and
+/// how near it is to what it stands for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fit {
+    /// The rip or the bend.
+    pub joint: JointId,
+    /// Which edge.
+    pub what: Fitted,
+    /// How near.
+    pub bound: FitBound,
+}
+
+/// Which edge a [`Fit`] is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Fitted {
+    /// A rip's new edge on this panel.
+    Rip(PanelId),
+    /// A bend zone's end: 0 at the anchors' origin, 1 at the other.
+    ZoneEnd(usize),
+}
+
+/// How near a followed edge is to what it stands for (mm).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FitBound {
+    /// No point of it is further than this, proved.
+    Proven(f64),
+    /// Not proved: the bound reached where the pieces ran out ([`hermite::MAX_PIECES`]
+    /// (`crate::hermite::MAX_PIECES`)), or `None` where no bound is worked out (a rip's spline
+    /// through its points).
+    Unproven(Option<f64>),
+}
+
+impl FitBound {
+    /// The weaker of two bounds on one edge's parts: unproven if either is, and the larger.
+    #[must_use]
+    pub fn worse(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Proven(a), Self::Proven(b)) => Self::Proven(a.max(b)),
+            (Self::Unproven(None), _) | (_, Self::Unproven(None)) => Self::Unproven(None),
+            (
+                Self::Unproven(Some(a)) | Self::Proven(a),
+                Self::Unproven(Some(b)) | Self::Proven(b),
+            ) => Self::Unproven(Some(a.max(b))),
+        }
+    }
 }
 
 /// A bend's zone in the flat frame: its region, its edge on the `a` panel's side (`near`) and on
@@ -204,16 +277,30 @@ pub struct Mismatch {
 /// the panels' order but the last tie. A joint that closes a loop is laid out once, through the
 /// rest of the loop, and reported in [`Development::loops`].
 ///
+/// Each rip cuts its panels back once the pieces are placed (the zones read the panels uncut),
+/// and each corner relief is cut where its bends' zones' centre lines cross. A zone's end is
+/// straight across, torn along a plane ([`Relief::Tear`]) or follows its panels' outlines
+/// ([`Relief::Outline`]); a slot or an obround is cut past an end where the panel runs on.
+///
 /// # Errors
 /// - [`Refusal::NoPanel`] for an anchor on a panel the sheet does not have, and
 ///   [`Refusal::AnchoredTwice`] for a panel anchored twice;
-/// - [`SheetCause::Rip`], [`SheetCause::Corner`] and [`SheetCause::Relief`] for the parts SH4
-///   builds;
-/// - a panel's chart refusal ([`Refusal::Panel`]); [`JointRefusal::NoDirection`] where an
-///   anchor's direction has no length on the neutral surface or in the flat;
-/// - [`SheetCause::CurveInBand`] where a curve other than a line or an arc reaches into a kept
-///   tail's band, whose crossings SH4 builds;
-/// - [`SheetError::Defect`] where a zone or a trim the layout builds fails its own check.
+/// - a panel's chart refusal ([`Refusal::Panel`]), among them a cone flattened past a full
+///   turn ([`PanelRefusal::ConeOverlap`](crate::PanelRefusal::ConeOverlap));
+///   [`JointRefusal::NoDirection`] where an anchor's direction has no length on the neutral
+///   surface or in the flat;
+/// - a rip's refusal: [`JointRefusal::RipOffSurface`], [`JointRefusal::RipOffOutline`],
+///   [`JointRefusal::RipAgainstOutline`];
+/// - a zone end's: [`JointRefusal::TornEnd`], [`JointRefusal::OutlineEnd`],
+///   [`JointRefusal::OutlineFit`]; [`JointRefusal::ReliefWidth`] for a slot or an obround no
+///   wider than 0 where the panel runs on past the end;
+/// - [`Refusal::Corner`] for a corner relief that cannot be cut;
+/// - [`SheetCause::CurvedAcross`](crate::SheetCause::CurvedAcross) for a slot or an obround
+///   that runs on beside a curved panel;
+/// - [`JointRefusal::CrossingsUnresolved`] where the searches for crossings reach
+///   [`CROSSING_WORK`];
+/// - [`SheetError::Defect`] where a zone, a trim, a ripped panel or a corner relief the layout
+///   builds fails its own check.
 pub fn develop(
     sheet: &Sheet,
     anchors: &[(PanelId, Rigid2)],
@@ -228,7 +315,7 @@ pub fn develop(
             Some(slot) => *slot = Some(at),
         }
     }
-    not_yet(sheet)?;
+    let mut budget = Budget::new(CROSSING_WORK);
 
     // Every panel on its neutral surface, and the joints' anchors with it: from here on the
     // layout works on planar charts.
@@ -397,8 +484,10 @@ pub fn develop(
         trims: Vec::new(),
         loops: Vec::new(),
         cuts: Vec::new(),
+        fits: Vec::new(),
         deviation,
     };
+    let mut sides: Vec<Vec<RipSide>> = vec![Vec::new(); n_panels];
     for (((id, joint), offset), &followed) in
         sheet.joint_ids().zip(&joints).zip(&offsets).zip(&followed)
     {
@@ -421,11 +510,49 @@ pub fn develop(
                 angle: fits.inverse().then(&b).angle().abs(),
             });
         }
-        if let JointKind::Bend(bend) = &joint.kind {
-            let (zone, trims) = bend_zone(sheet, &out, id, joint, bend, &frame)?;
-            out.zones.extend(zone);
-            out.trims.extend(trims);
+        match &joint.kind {
+            JointKind::Bend(bend) => {
+                let built = bend_zone(sheet, &out, id, joint, bend, &frame, &mut budget)?;
+                out.zones.extend(built.zone);
+                out.trims.extend(built.trims);
+                out.fits.extend(built.fits);
+            }
+            JointKind::Rip(rip) => {
+                let panels = [joint.a.panel, joint.b.panel];
+                let bands = rip_bands(sheet, id, panels, rip)?;
+                // Each panel's loops run with its material on the left: the `a` panel's along
+                // the rip, the `b` panel's against it.
+                for ((band, place), (panel, along)) in bands
+                    .iter()
+                    .zip([a, b])
+                    .zip([(panels[0], true), (panels[1], false)])
+                {
+                    let Some(band) = band else { continue };
+                    if let Some(bound) = band.bound {
+                        out.fits.push(Fit {
+                            joint: id,
+                            what: Fitted::Rip(panel),
+                            bound,
+                        });
+                    }
+                    sides
+                        .get_mut(panel.index())
+                        .ok_or(Refusal::NoPanel(panel))?
+                        .push(RipSide::of(id, band, &place, along));
+                }
+            }
+            JointKind::Seam => {}
         }
+    }
+    for ((id, flat), sides) in sheet.panel_ids().zip(out.panels.iter_mut()).zip(&sides) {
+        if let Some(flat) = flat
+            && !sides.is_empty()
+        {
+            *flat = cut_by_rips(id, flat, sides, &mut budget)?;
+        }
+    }
+    for (index, corner) in sheet.corners().iter().enumerate() {
+        out.cuts.extend(corner_cut(&out.zones, corner, index)?);
     }
     for cut in sheet.cuts() {
         let place = out
@@ -434,31 +561,6 @@ pub fn develop(
         out.cuts.push(place.outline(&cut.region));
     }
     Ok(out)
-}
-
-/// The first part of `sheet` that SH4 builds: a rip, a corner, or a bend relief other than none
-/// or a notch.
-fn not_yet(sheet: &Sheet) -> Result<(), SheetError> {
-    for (id, joint) in sheet.joint_ids().zip(sheet.joints()) {
-        let cause = match &joint.kind {
-            JointKind::Rip(_) => SheetCause::Rip(id),
-            JointKind::Bend(bend) if !(plain(bend.relief.0) && plain(bend.relief.1)) => {
-                SheetCause::Relief(id)
-            }
-            JointKind::Bend(_) | JointKind::Seam => continue,
-        };
-        return Err(SheetError::Unsupported(cause));
-    }
-    if sheet.corners().is_empty() {
-        Ok(())
-    } else {
-        Err(SheetError::Unsupported(SheetCause::Corner(0)))
-    }
-}
-
-/// A relief SH3 lays out: none, or a notch.
-const fn plain(relief: Relief) -> bool {
-    matches!(relief, Relief::None | Relief::Notch)
 }
 
 /// The layout's walk over bends and seams: where each panel is placed, and which joints placed
@@ -545,9 +647,18 @@ fn piece_bounds(panels: &[Option<FlatPanel>], piece: &[PanelId]) -> Option<Exten
         .reduce(Extent2d::union)
 }
 
+/// What [`bend_zone`] builds for one bend.
+struct Built {
+    zone: Option<Zone>,
+    trims: Vec<Trim>,
+    fits: Vec<Fit>,
+}
+
 /// A bend's zone, and what it takes from its panels: each panel's band from its tangent line
 /// across its anchor and a thickness past it, along the zone and, where the panel's tail is
-/// trimmed or nothing of it lies beyond an end in the band, past that end.
+/// trimmed or nothing of it lies beyond an end in the band, past that end; with the slots and
+/// obrounds cut past an end where the panel runs on.
+#[allow(clippy::too_many_lines)]
 fn bend_zone(
     sheet: &Sheet,
     dev: &Development,
@@ -555,14 +666,20 @@ fn bend_zone(
     joint: &Joint,
     bend: &Bend,
     frame: &JointFrame,
-) -> Result<(Option<Zone>, Vec<Trim>), SheetError> {
+    budget: &mut Budget,
+) -> Result<Built, SheetError> {
     let thickness = sheet.thickness();
-    let width = sheet.rule().allowance(bend, thickness).mm();
+    let rule = sheet.rule();
+    let width = rule.allowance(bend, thickness).mm();
     let setback = bend.setback(thickness).mm();
+    let refused = |why: JointRefusal| Refusal::Joint { joint: id, why };
+    let unresolved = |Unresolved| refused(JointRefusal::CrossingsUnresolved);
     // Across the joint, from the `a` anchor: the `a` panel's tangent line, then the zone, then
     // the `b` panel's tangent line.
     let (near_line, far_line) = (-setback, width - setback);
     let (near, far) = (bend.ends.near, bend.ends.far);
+    let outer = |p: PanelId| dev.panel(p).map_or(&[][..], |f| f.outline.outer());
+    let mut fits = Vec::new();
     let zone = if width > 0.0 && (near.1 > near.0 || far.1 > far.0) {
         let (n0, n1, f0, f1) = (
             frame.at(near.0, near_line),
@@ -570,12 +687,52 @@ fn bend_zone(
             frame.at(far.0, far_line),
             frame.at(far.1, far_line),
         );
+        // Each end straight across, torn along its plane, or following the panels' outlines,
+        // with how near it is to what it follows.
+        let mut end = |relief: Relief, k: usize, (from, to): (f64, f64)| {
+            let (segs, bound) = match relief {
+                Relief::Tear { normal, offset } => {
+                    let (segs, bound) =
+                        torn(bend, thickness, rule, frame, (normal, offset), (from, to))
+                            .map_err(refused)?;
+                    (segs, Some(bound))
+                }
+                Relief::Outline => outline_end(
+                    bend,
+                    thickness,
+                    rule,
+                    frame,
+                    (outer(joint.a.panel), outer(joint.b.panel)),
+                    (from, to),
+                    budget,
+                )
+                .map_err(refused)?,
+                _ => (
+                    vec![Seg::Line {
+                        start: frame.at(from, near_line),
+                        end: frame.at(to, far_line),
+                    }],
+                    None,
+                ),
+            };
+            if let Some(bound) = bound {
+                fits.push(Fit {
+                    joint: id,
+                    what: Fitted::ZoneEnd(k),
+                    bound,
+                });
+            }
+            Ok::<_, Refusal>(segs)
+        };
         // Along the `a` side, up the end, back along the `b` side and down the start; an edge
         // of no length (a torn end's) left out.
-        let segs: Vec<Seg> = [(n0, n1), (n1, f1), (f1, f0), (f0, n0)]
-            .into_iter()
-            .filter(|(s, e)| s != e)
-            .map(|(start, end)| Seg::Line { start, end })
+        let up = end(bend.relief.1, 1, (near.1, far.1))?;
+        let down = end(bend.relief.0, 0, (near.0, far.0))?;
+        let segs: Vec<Seg> = core::iter::once(Seg::Line { start: n0, end: n1 })
+            .chain(up)
+            .chain(core::iter::once(Seg::Line { start: f1, end: f0 }))
+            .chain(down.iter().rev().map(Seg::reversed))
+            .filter(|s| !matches!(s, Seg::Line { start, end } if start == end))
             .collect();
         let region = Outline::new(segs, Vec::new()).map_err(|e| {
             SheetError::Defect(SheetDefect::Zone {
@@ -606,7 +763,7 @@ fn bend_zone(
     };
     let starts = (near.0, far.0);
     let ends = (near.1, far.1);
-    let relieved = |r: Relief| matches!(r, Relief::Notch);
+    let relieved = |r: Relief| matches!(r, Relief::Notch | Relief::Outline | Relief::Tear { .. });
     let bands = [
         (joint.a.panel, near, near_line, depth, bend.tails.0),
         (joint.b.panel, far, far_line, -depth, bend.tails.1),
@@ -621,43 +778,155 @@ fn bend_zone(
         // zone. Either way the cut is the same, and an end left on the panel's own edge would be
         // a rounding away from it, for the planar booleans to trip on.
         let reach = reach(flat);
-        let (s0, s1) = match tail {
-            Tail::Trim => (u0.min(u1) - reach, u0.max(u1) + reach),
+        let extent = match tail {
+            Tail::Trim => None,
             Tail::Keep => {
-                let Some((lo, hi)) = band_extent(&flat.outline, frame, line, depth)
-                    .map_err(|()| SheetCause::CurveInBand { joint: id, panel })
-                    .map_err(SheetError::Unsupported)?
-                else {
-                    continue;
-                };
-                (
+                band_extent(&flat.outline, frame, line, depth, budget).map_err(unresolved)?
+            }
+        };
+        // At an end that follows the panels' outlines, the panel's side there bounds what the
+        // zone takes: the band runs just past that side, square across, and no further, so that
+        // whatever of the panel lies on beyond a gap (a notch in the edge) keeps its band.
+        let mut side = |relief: Relief, u: f64, way: f64| match (relief, tail) {
+            (Relief::Outline, Tail::Keep) => {
+                Ok(
+                    side_reach(flat.outline.outer(), frame, (line, depth), u, way, budget)
+                        .map_err(refused)?
+                        .map(|x| x + way * REACH_TOL),
+                )
+            }
+            _ => Ok::<_, Refusal>(None),
+        };
+        let sides = (
+            side(bend.relief.0, u0, -1.0)?,
+            side(bend.relief.1, u1, 1.0)?,
+        );
+        let (s0, s1) = match (tail, extent) {
+            (Tail::Trim, _) => (u0.min(u1) - reach, u0.max(u1) + reach),
+            (Tail::Keep, None) => continue,
+            (Tail::Keep, Some((lo, hi))) => (
+                sides.0.unwrap_or_else(|| {
                     if lo >= u0 - EDGE_TOL || relieved(bend.relief.0) {
                         u0 - reach
                     } else {
                         u0
-                    },
+                    }
+                }),
+                sides.1.unwrap_or_else(|| {
                     if hi <= u1 + EDGE_TOL || relieved(bend.relief.1) {
                         u1 + reach
                     } else {
                         u1
-                    },
-                )
-            }
+                    }
+                }),
+            ),
         };
         if s1 > s0 {
+            // Past each end by what the tail asks, along the end's own line; square across just
+            // past a side the end follows.
             let (e0, e1) = (s0 - u0, s1 - u1);
+            let at_start = |across: f64| sides.0.unwrap_or_else(|| end_at(starts, across) + e0);
+            let at_end = |across: f64| sides.1.unwrap_or_else(|| end_at(ends, across) + e1);
             let corners = [
-                frame.at(end_at(starts, line) + e0, line),
-                frame.at(end_at(ends, line) + e1, line),
-                frame.at(end_at(ends, line + depth) + e1, line + depth),
-                frame.at(end_at(starts, line + depth) + e0, line + depth),
+                frame.at(at_start(line), line),
+                frame.at(at_end(line), line),
+                frame.at(at_end(line + depth), line + depth),
+                frame.at(at_start(line + depth), line + depth),
             ];
-            let polygon = corners
-                .iter()
-                .zip(corners.iter().cycle().skip(1))
-                .map(|(&start, &end)| Seg::Line { start, end })
-                .collect();
-            let region = Outline::new(polygon, Vec::new()).map_err(|e| {
+            let region = Outline::new(polygon(&corners), Vec::new()).map_err(|e| {
+                SheetError::Defect(SheetDefect::Trim {
+                    joint: id,
+                    panel,
+                    fault: e.fault,
+                })
+            })?;
+            let [c0, c1, ..] = corners;
+            trims.push(Trim {
+                panel,
+                joint: id,
+                region,
+                line: [c0, c1],
+            });
+        }
+        // A bend relief where the panel runs on past an end: a slot past the end, from inside
+        // the panel's tangent line out through the band, and on beside the zone and the other
+        // panel as far as that panel reaches across the joint, and the slot's width further, so
+        // that whatever of this panel lies beside them in the flat lets them go. Only what runs
+        // on inside the band takes one: an edge along the tangent line runs beside the zone.
+        if extent.is_none()
+            || !matches!(
+                (bend.relief.0, bend.relief.1),
+                (Relief::Slot { .. } | Relief::Obround { .. }, _)
+                    | (_, Relief::Slot { .. } | Relief::Obround { .. })
+            )
+        {
+            continue;
+        }
+        let sign = depth.signum();
+        let inner = band_extent(
+            &flat.outline,
+            frame,
+            line + sign * 2.0 * EDGE_TOL,
+            depth - sign * 2.0 * EDGE_TOL,
+            budget,
+        )
+        .map_err(unresolved)?;
+        let Some((lo, hi)) = inner else { continue };
+        let (other, beyond) = if depth > 0.0 {
+            (&joint.b, far_line)
+        } else {
+            (&joint.a, near_line)
+        };
+        let original = sheet.joint(id).ok_or(Refusal::NoJoint(id))?;
+        let anchor = if depth > 0.0 {
+            &original.b
+        } else {
+            &original.a
+        };
+        for (relief, u, out_dir) in [(bend.relief.0, u0, -1.0), (bend.relief.1, u1, 1.0)] {
+            let (w, d, round) = match relief {
+                Relief::Slot { width, depth } => (width.mm(), depth.mm(), false),
+                Relief::Obround { width, depth } => (width.mm(), depth.mm(), true),
+                _ => continue,
+            };
+            let runs_on = if out_dir < 0.0 {
+                lo < u - w - EDGE_TOL
+            } else {
+                hi > u + w + EDGE_TOL
+            };
+            if !runs_on {
+                continue;
+            }
+            if w.is_nan() || w <= 0.0 {
+                return Err(refused(JointRefusal::ReliefWidth).into());
+            }
+            let across = panel_across(sheet, other.panel, anchor)?;
+            let (s0, s1) = if out_dir < 0.0 {
+                (u - w, u)
+            } else {
+                (u, u + w)
+            };
+            // The other panel's anchor lies its setback back across the zone from its tangent
+            // line.
+            let past = beyond + sign * (across - setback + w);
+            let l1 = if depth > 0.0 {
+                (line + depth).max(past)
+            } else {
+                (line + depth).min(past)
+            };
+            let l0 = line - sign * d.max(0.0);
+            let corners = [
+                frame.at(s0, l0),
+                frame.at(s1, l0),
+                frame.at(s1, l1),
+                frame.at(s0, l1),
+            ];
+            let outline = if round {
+                obround(frame, (s0, s1), (l0, l1), sign)
+            } else {
+                polygon(&corners)
+            };
+            let region = Outline::new(outline, Vec::new()).map_err(|e| {
                 SheetError::Defect(SheetDefect::Trim {
                     joint: id,
                     panel,
@@ -673,7 +942,7 @@ fn bend_zone(
             });
         }
     }
-    Ok((zone, trims))
+    Ok(Built { zone, trims, fits })
 }
 
 /// How far a panel's material reaches: the diagonal of its outer loop's box, which bounds how
@@ -693,14 +962,19 @@ fn reach(flat: &FlatPanel) -> f64 {
 ///
 /// A line is clipped to the band. An arc gives its ends, its circle's points furthest along the
 /// joint and against it that it passes, and where it meets the band's lines, each in closed
-/// form. Any other curve lies in its control points' box: one whose box keeps out of the band
-/// gives nothing, and one whose box reaches into it is `Err(())`, for its crossings are SH4's.
+/// form. Any other curve whose control points' box keeps out of the band gives nothing; one
+/// whose box reaches into it gives its ends inside the band, its points square to the joint
+/// inside it ([`square_to`]), and where it crosses the band's lines ([`crossings`]).
+///
+/// # Errors
+/// [`Unresolved`] where a curve's search reaches its limit.
 fn band_extent(
     outline: &Outline,
     frame: &JointFrame,
     line: f64,
     depth: f64,
-) -> Result<Option<(f64, f64)>, ()> {
+    budget: &mut Budget,
+) -> Result<Option<(f64, f64)>, Unresolved> {
     let (lo, hi) = (
         line.min(line + depth) - EDGE_TOL,
         line.max(line + depth) + EDGE_TOL,
@@ -774,11 +1048,24 @@ fn band_extent(
                 let mut vs = s.control_points().into_iter().map(|p| frame.read(p).1);
                 let first = vs.next().unwrap_or(f64::NAN);
                 let (v_min, v_max) = vs.fold((first, first), |(a, b), v| (a.min(v), b.max(v)));
-                if v_max >= lo && v_min <= hi {
-                    return Err(());
+                if v_max < lo || v_min > hi {
+                    continue;
                 }
-                if v_min.is_nan() || v_max.is_nan() {
-                    return Err(());
+                let square = square_to(s, along, budget)?;
+                for p in [s.start(), s.end()]
+                    .into_iter()
+                    .chain(square.into_iter().map(|t| s.point_at(t)))
+                {
+                    let (u, v) = frame.read(p);
+                    if inside(v) {
+                        take(u);
+                    }
+                }
+                for level in [lo, hi] {
+                    let edge = line_past(s, frame.origin(), along, toward_b, level);
+                    for c in crossings(&[edge], core::slice::from_ref(s), budget)? {
+                        take(frame.read(c.at).0);
+                    }
                 }
             }
         }
