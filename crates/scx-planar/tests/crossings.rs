@@ -13,7 +13,7 @@ use core::f64::consts::{FRAC_1_SQRT_2, PI};
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
-use scx_num::fmath::{cos, hypot, sin};
+use scx_num::fmath::{acos, cos, hypot, sin};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_planar::{CrossError, Crossings, Curve2, Meet, Pending, Which, crossings};
@@ -590,7 +590,7 @@ fn a_crossing_near_an_arcs_end_is_narrowed_on_both_curves() {
     // quadratic in the parameter and loses it (research 74 §55b): each bracket must still be
     // no wider than the resolution's share of its curve, on whichever curve is implicit.
     let (r, d) = (2.0_f64, 2.7_f64);
-    let half = (d / (2.0 * r)).acos();
+    let half = acos(d / (2.0 * r));
     let alpha = PI / 2.0 + 3e-4 - half;
     let c2 = p(d * cos(alpha), d * sin(alpha));
     let truth = [alpha + half, alpha - half].map(|t| p(r * cos(t), r * sin(t)));

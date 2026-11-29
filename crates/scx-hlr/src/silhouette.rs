@@ -107,6 +107,9 @@ pub(crate) struct EdgeMeet {
     pub(crate) t: f64,
 }
 
+/// The splits on a silhouette curve and the edge meets found with them.
+type Splits = (Vec<f64>, Vec<EdgeMeet>);
+
 /// A silhouette curve, in closed form.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -525,7 +528,7 @@ impl Run<'_, '_> {
         frame: &Frame,
         rims: &[Rim<'_>],
         fbox: &Extent3d,
-    ) -> Result<Result<(Vec<f64>, Vec<EdgeMeet>), Undecided>, HlrError> {
+    ) -> Result<Result<Splits, Undecided>, HlrError> {
         let mut splits = Vec::new();
         let mut meets = Vec::new();
         for rim in rims {

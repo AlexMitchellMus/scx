@@ -929,7 +929,7 @@ fn the_cut_balls_rim_is_cut_where_it_touches_the_outline() {
         // sight looks towards +y and the point is on the far half (q . sight > 0). So the
         // seen arc is where cos(th - phi) < k, k = -cut sight.y / (rho |sight across y|),
         // of length rho (2 pi - 2 acos k); with the sight towards -y the rim is seen whole.
-        let across = sight.x.hypot(sight.z);
+        let across = fmath::hypot(sight.x, sight.z);
         let want = if sight.y <= 0.0 || across == 0.0 {
             TAU * rho
         } else {
