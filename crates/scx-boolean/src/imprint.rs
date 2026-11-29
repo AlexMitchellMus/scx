@@ -45,7 +45,7 @@ use std::sync::Arc;
 
 use scx_brep::{
     Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, ExactLoop, FaceId, FaceRecord,
-    FitCause, FittedUse, LoopRecord, Origin, PcurveWriteError, RegionId, ShellId, ShellRecord,
+    FitCause, FittedUse, Given, LoopRecord, Origin, PcurveWriteError, RegionId, ShellId, ShellRecord,
     UseGeom, VertexId, VertexRecord,
 };
 use scx_num::budget::{Budget, Stop};
@@ -139,6 +139,7 @@ pub(crate) fn imprint(
         lying: Vec::new(),
         made: Vec::new(),
         pieces: BTreeMap::new(),
+        given: BTreeMap::new(),
     };
     b.vertices(found)?;
     b.split(found)?;
@@ -216,6 +217,9 @@ struct Build<'a> {
     /// The draft edges made or rewritten here, whose ends `reach` checks.
     made: Vec<EdgeId>,
     pieces: BTreeMap<(Side, FaceId), Vec<FaceId>>,
+    /// The pcurves the general intersector traced for each operand face's sections, in
+    /// both senses (BO23c): the pcurve writer takes them in place of a fit.
+    given: BTreeMap<(Side, FaceId), Vec<Given>>,
 }
 
 impl Build<'_> {
@@ -520,6 +524,20 @@ impl Build<'_> {
             self.sections.push(e);
             self.cut.entry((Side::A, fa)).or_default().push(e);
             self.cut.entry((Side::B, fb)).or_default().push(e);
+            // Certified within half the zone (stage 4 refuses a looser branch), so no
+            // record, as a fit within the zone records none.
+            for (side, face, pc) in [(Side::A, fa, &s.pcurves[0]), (Side::B, fb, &s.pcurves[1])] {
+                let Some(pc) = pc else { continue };
+                for sense in [Sense::Forward, Sense::Reversed] {
+                    self.given.entry((side, face)).or_default().push(Given {
+                        edge: e,
+                        sense,
+                        pcurve: pc.clone(),
+                        interval: s.t,
+                        bound: None,
+                    });
+                }
+            }
         }
         Ok(())
     }
@@ -761,6 +779,26 @@ impl Build<'_> {
             return Ok(());
         }
         budget.charge(1)?;
+        // The pcurves the writer takes in place of a fit: the sections' traced ones, and on a
+        // NURBS face each boundary piece's own from the operand (its uv is the operand's: a
+        // seam's two uses stand a span apart, which no period of a bounded `u` moves).
+        let mut given = self.given.get(&(side, f)).cloned().unwrap_or_default();
+        if matches!(view.surface(), Surface::Nurbs(_)) {
+            for (p, s, u) in loops.iter().flatten() {
+                if p.shared {
+                    continue;
+                }
+                if let UseGeom::Pcurve { curve, interval } = restricted(p, *s, u).geom {
+                    given.push(Given {
+                        edge: p.edge,
+                        sense: *s,
+                        pcurve: curve,
+                        interval,
+                        bound: u.bound.clone(),
+                    });
+                }
+            }
+        }
         let written: Vec<(Vec<LoopRecord>, bool)> = if cuts.is_empty() {
             let lr = if shared {
                 let seq: Vec<Vec<(EdgeId, Sense)>> = loops
@@ -769,7 +807,7 @@ impl Build<'_> {
                     .collect();
                 let (lr, fitted) = self
                     .draft
-                    .fitted_loops(view.surface(), &seq, &self.doc, budget, stop)
+                    .fitted_loops(view.surface(), &seq, &given, &self.doc, budget, stop)
                     .map_err(|e| loops_error(&e, operand, f))?;
                 certified(&fitted, operand, f)?;
                 lr
@@ -807,6 +845,7 @@ impl Build<'_> {
                 &boundary,
                 &cuts,
                 &poles,
+                &given,
                 operand,
                 f,
                 budget,
@@ -850,6 +889,7 @@ impl Build<'_> {
         boundary: &[(EdgeId, Sense)],
         cuts: &[EdgeId],
         poles: &BTreeMap<VertexId, (EdgeId, Sense)>,
+        given: &[Given],
         operand: scx_brep::Operand,
         f: FaceId,
         budget: &mut Budget,
@@ -949,7 +989,7 @@ impl Build<'_> {
         // cycles (BO24).
         let (alone, fitted) = self
             .draft
-            .fitted_loops_alone(surface, &seqs, &self.doc, budget, stop)
+            .fitted_loops_alone(surface, &seqs, given, &self.doc, budget, stop)
             .map_err(|e| loops_error(&e, operand, f))?;
         certified(&fitted, operand, f)?;
         let mut rings: Vec<Ring> = Vec::with_capacity(alone.len());

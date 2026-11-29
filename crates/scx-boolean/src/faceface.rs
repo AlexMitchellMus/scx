@@ -40,7 +40,7 @@ use std::sync::Arc;
 
 use scx_algo::box_tree::BoxTree;
 use scx_brep::{EdgeId, Face, FaceId, UvSide, VertexId};
-use scx_curve::Curve;
+use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
@@ -87,6 +87,12 @@ pub(crate) struct Section {
     /// 3's, then the branch points stage 4 adds); `None`
     /// for a closed curve no merged point lies on, kept whole.
     pub(crate) ends: Option<[usize; 2]>,
+    /// The curve's pcurve on `a`'s face's surface, then on `b`'s, on the curve's own
+    /// parameter, where the general intersector traced and certified one that still holds
+    /// after the joins and turns of this stage (BO23c): stage 5 writes it where the surface
+    /// has no exact pcurve, in place of a fit. `None` for the closed forms' curves (whose
+    /// pcurves are exact) and for a side whose pcurve jumps (a seam crossed).
+    pub(crate) pcurves: [Option<Curve2>; 2],
 }
 
 /// An operand edge lying on a face of the other operand over a piece inside that face.
@@ -531,7 +537,7 @@ fn oblique_cut(
 /// over `[t, end]`, then the part over `[start, t]` moved on by the domain's length
 /// ([`joined`]). The parameter of every point past `t` is unchanged. `None` where the split
 /// fails; a `t` at (or within rounding of) either end gives the curve itself.
-fn turned(c: &NurbsCurve<3>, t: f64) -> Option<NurbsCurve<3>> {
+fn turned<const D: usize>(c: &NurbsCurve<D>, t: f64) -> Option<NurbsCurve<D>> {
     let d = c.domain();
     // A cut within rounding of the closing point is that point: the curve as it is.
     let near = 1e-12 * d.length();
@@ -547,7 +553,7 @@ fn turned(c: &NurbsCurve<3>, t: f64) -> Option<NurbsCurve<3>> {
 /// pass through the joint). `b`'s first control point is dropped for `a`'s last; they are
 /// the one point the two meet at. `None` for unlike degrees or rational forms, or knots
 /// that do not form a vector.
-fn joined(a: &NurbsCurve<3>, b: &NurbsCurve<3>) -> Option<NurbsCurve<3>> {
+fn joined<const D: usize>(a: &NurbsCurve<D>, b: &NurbsCurve<D>) -> Option<NurbsCurve<D>> {
     let p = a.degree();
     if b.degree() != p || a.is_rational() != b.is_rational() {
         return None;
@@ -561,7 +567,7 @@ fn joined(a: &NurbsCurve<3>, b: &NurbsCurve<3>) -> Option<NurbsCurve<3>> {
     knots.extend(core::iter::repeat_n(da.max(), p));
     knots.extend(bk.get(p + 1..)?.iter().map(|k| k + shift));
     let kv = KnotVector::new(p, knots).ok()?;
-    let mut points: Vec<[f64; 3]> = a.points().to_vec();
+    let mut points: Vec<[f64; D]> = a.points().to_vec();
     points.extend(b.points().get(1..)?.iter().copied());
     if a.is_rational() {
         let mut w: Vec<f64> = a.weights()?.to_vec();
@@ -569,6 +575,44 @@ fn joined(a: &NurbsCurve<3>, b: &NurbsCurve<3>) -> Option<NurbsCurve<3>> {
         return NurbsCurve::new(kv, points, Some(w)).ok();
     }
     NurbsCurve::new(kv, points, None).ok()
+}
+
+/// How far apart in uv (relative to the coordinates' size) two pcurve ends may stand and
+/// still be one point: the general intersector gives an arc's end at a node the node's uv,
+/// so ends that meet are the same bits but for rounding.
+const UV_MEET: f64 = 1e-12;
+
+/// Whether the uv points `p` and `q` are one point, within [`UV_MEET`].
+fn uv_meet(p: [f64; 2], q: [f64; 2]) -> bool {
+    let size = 1.0 + p[0].abs().max(p[1].abs());
+    (p[0] - q[0]).abs().max((p[1] - q[1]).abs()) <= UV_MEET * size
+}
+
+/// A branch's pcurve as a B-spline, where it is one (an exact chart inverse is not, and
+/// is carried no further: the surface it lies on has its exact pcurve).
+fn nurbs2(pc: Curve2) -> Option<NurbsCurve<2>> {
+    match pc {
+        Curve2::Nurbs(n) => Some(Arc::unwrap_or_clone(n)),
+        _ => None,
+    }
+}
+
+/// `a` then `b` as [`joined`] joins two arcs' 3D curves, where `b` starts where `a` ends in
+/// uv: across a seam of the surface the two jump by a period, and no pcurve is kept.
+fn joined_on(a: &NurbsCurve<2>, b: &NurbsCurve<2>) -> Option<NurbsCurve<2>> {
+    let (da, db) = (a.domain(), b.domain());
+    let end = a.point(da.max(), Approach::Below).ok()?;
+    let start = b.point(db.min(), Approach::Above).ok()?;
+    uv_meet(end, start).then(|| joined(a, b)).flatten()
+}
+
+/// Whether the pcurve `n` ends in uv where it starts.
+fn closes(n: &NurbsCurve<2>) -> bool {
+    let d = n.domain();
+    match (n.point(d.min(), Approach::Above), n.point(d.max(), Approach::Below)) {
+        (Ok(p), Ok(q)) => uv_meet(p, q),
+        _ => false,
+    }
 }
 
 /// The parameter of the point of the B-spline `n` over `span` nearest `p`, where it is
@@ -897,6 +941,9 @@ fn apart(
 /// pieces.
 struct Found {
     curves: Vec<(IntersectionCurve, bool)>,
+    /// Each curve's B-spline pcurves as [`Section::pcurves`] holds them, in `curves`'
+    /// order.
+    given: Vec<[Option<NurbsCurve<2>>; 2]>,
     points: Vec<Point3>,
     /// Where curves cross, the surfaces tangent there (two equal cylinders whose axes
     /// meet): the curves are cut there, and the point is a vertex of each piece.
@@ -930,6 +977,7 @@ impl Found {
             _ => return None,
         };
         Some(Self {
+            given: vec![[None, None]; curves.len()],
             curves,
             points,
             branches,
@@ -937,9 +985,10 @@ impl Found {
         })
     }
 
-    /// The general intersector's answer: each 3D B-spline over its knots' domain (its
-    /// pcurves are written in stage 5 from it, as every section's are), its touches and
-    /// coincident pieces. A seam or pole node splits a branch only because one surface's
+    /// The general intersector's answer: each 3D B-spline over its knots' domain, with the
+    /// pcurves traced beside it (stage 5 writes them where a surface has no exact pcurve;
+    /// a join keeps a side's only where both arcs' run on in uv, and a closed curve's only
+    /// where it closes in uv), its touches and coincident pieces. A seam or pole node splits a branch only because one surface's
     /// uv is not continuous there; the 3D curve is, so the two arcs at such a node are
     /// joined into one curve, and an arc that comes back to its own start is a closed loop.
     /// Ends at crossings (and at any node not joined) are cut there by the merged points as
@@ -984,8 +1033,10 @@ impl Found {
                 Ends::Open { start, end } => ([node(start), node(end)], false),
                 Ends::Closed => ([None, None], true),
             };
+            let [pa, pb] = b.pcurves;
             arcs.push(Arc3 {
                 curve: Arc::unwrap_or_clone(b.curve),
+                pcurves: [pa, pb].map(|p| nurbs2(p).filter(|n| n.domain() == d)),
                 contact: b.contact,
                 ends,
                 closed,
@@ -1016,8 +1067,13 @@ impl Found {
             let Some(curve) = joined(&a.curve, &b.curve) else {
                 continue;
             };
+            let pcurves = [0, 1].map(|k| match (&a.pcurves[k], &b.pcurves[k]) {
+                (Some(p), Some(q)) => joined_on(p, q),
+                _ => None,
+            });
             let merged = Arc3 {
                 curve,
+                pcurves,
                 contact: a.contact,
                 ends: [a.ends[0], b.ends[1]],
                 closed: false,
@@ -1044,6 +1100,19 @@ impl Found {
                 a.closed = true;
             }
         }
+        // A closed curve's pcurve is kept only where it closes in uv too: on a NURBS face
+        // whose `u` is bounded, a loop round the surface leaves across one rim and comes
+        // back across the other.
+        for a in &mut arcs {
+            if a.closed {
+                for p in &mut a.pcurves {
+                    if p.as_ref().is_some_and(|n| !closes(n)) {
+                        *p = None;
+                    }
+                }
+            }
+        }
+        let given = arcs.iter().map(|a| a.pcurves.clone()).collect();
         let curves = arcs
             .into_iter()
             .map(|a| {
@@ -1058,6 +1127,7 @@ impl Found {
             .collect();
         Ok(Self {
             curves,
+            given,
             points: t.touches.into_iter().map(|p| p.point).collect(),
             branches: t
                 .nodes
@@ -1080,6 +1150,9 @@ fn dist(p: [f64; 3], q: [f64; 3]) -> f64 {
 /// is a closed loop.
 struct Arc3 {
     curve: NurbsCurve<3>,
+    /// Its B-spline pcurves on the first and second surface, on its parameter; `None` for
+    /// one that is not a B-spline over the curve's domain, or that a join dropped.
+    pcurves: [Option<NurbsCurve<2>>; 2],
     contact: Contact,
     ends: [Option<usize>; 2],
     closed: bool,
@@ -1278,7 +1351,7 @@ fn pairs(
             budget,
             stop,
         )?;
-        for (c, closed) in &found_here.curves {
+        for ((c, closed), given) in found_here.curves.iter().zip(&found_here.given) {
             sections(
                 ops,
                 &ix,
@@ -1286,6 +1359,7 @@ fn pairs(
                 &near,
                 &of,
                 c,
+                given,
                 *closed,
                 reach,
                 worst,
@@ -1406,6 +1480,7 @@ fn sections(
     near: &[usize],
     of: &[Of<'_>; 2],
     c: &IntersectionCurve,
+    given: &[Option<NurbsCurve<2>>; 2],
     closed: bool,
     reach: f64,
     acc: Option<Accuracy>,
@@ -1456,6 +1531,14 @@ fn sections(
         ),
         _ => (c.curve.clone(), TAU),
     };
+    // Each pcurve turned with its curve, on the same parameter.
+    let pcurves = given.clone().map(|p| {
+        let p = match (closed, cuts.first()) {
+            (true, Some(&(t0, _))) => turned(&p?, t0)?,
+            _ => p?,
+        };
+        Some(Curve2::Nurbs(Arc::new(p)))
+    });
     for (t, ends) in pieces(&curve, c.span, closed, period, &cuts, reach) {
         match judge(ops, ix, of, &curve, t, acc, budget, stop)? {
             Verdict::Drop | Verdict::Along(..) => {}
@@ -1473,6 +1556,7 @@ fn sections(
                     t,
                     contact: c.contact,
                     ends,
+                    pcurves: pcurves.clone(),
                 });
             }
         }

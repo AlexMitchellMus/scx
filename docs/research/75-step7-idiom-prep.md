@@ -8309,3 +8309,56 @@ answering `Undecided` for the branch cylinder's seam line against the NURBS pipe
   domain.
 - **Open.** The NURBS/NURBS cases' seam `ssi_pair`; a file's sliver knot span in the ray;
   stage 5 (A); stage 6 still not reached.
+
+### 13.85c BO23c as built (11-29): the intersector's pcurves carried to stage 5
+
+13.85b's route (A): a section from `general::intersect` keeps its branch's certified pcurve
+on each face, and stage 5 writes it as given in place of a fit.
+
+- **API.** `scx-brep` gains `pcurve::Given { edge, sense, pcurve, interval, bound }`, a
+  pcurve the caller already holds for one use; `fitted_loops` and `fitted_loops_alone` take
+  `given: &[Given]` after `loops` and write a listed use's pcurve as given (the fitter is
+  not called for it), others as before. `write_pcurves_fitting` passes none.
+- **Carry.** `faceface`'s `traced` keeps each arc's two pcurves when they are NURBS on the
+  arc's own domain, joins them where the arcs join (when they meet in uv to 1e-12, else the
+  pcurve is dropped and that use is fitted as before), drops a closed arc's pcurve that does
+  not close, and turns them with the curve in `sections`. `Section::pcurves` carries them;
+  the imprint lists both senses on each face as `Given`s with no record: faceface refuses a
+  branch looser than half the zone, the fitter's own bar for writing no record. On a NURBS
+  face stage 5 also lists each uncut boundary piece's operand pcurve (`restricted`), with the
+  piece's record, so a closed NURBS face is never refitted from its 3D edges.
+- **Splice.** `build`'s `spliced` rewrote twin pieces "a period apart" into one face over
+  the seam; a NURBS twin has no period, so this ended `Unsupported(Pcurve)`. A face with no
+  period now keeps the seam (the twins stay edges).
+- **Where each case stops** (all three operations now run on the lens cases):
+
+  | case | before (2df7ed05) | BO23c |
+  | --- | --- | --- |
+  | spheres NURBS/analytic Union, Subtract | stage 5 `imprint_loops` | volume to 1e-6 |
+  | spheres NURBS/analytic Intersect; sphere cap | stage 5 `imprint_loops` | `build` (`LoopOpenInUv`, below) |
+  | spheres analytic/NURBS (3 ops); turned | stage 5 `imprint_trace` | volume to 1e-6 |
+  | spheres NURBS/NURBS; cap with NURBS block; bicylinder both | stage 4 `ssi_pair` | same |
+  | bicylinder NURBS pipe | stage 5 `imprint_loops` | `build` (`LoopOpenInUv`) |
+  | tpipe NURBS pipe | stage 5 `imprint_loops` | volume to 1e-6 |
+
+  Six cases (eight runs) now close on 73 §9's volume. The three `build` cases keep a piece
+  of the closed NURBS face that the seam crosses: the draft's closure check finds the loop
+  open in uv by the whole `u` range (1 on the sphere twin, `4 pi` on the pipe), the seam's
+  use and the circle's lying at opposite ends of the bounded `u`. That is the bounded-`u`
+  seam itself (13.85b's second item), not built here.
+- **Work.** Stage 5 on the nurbs test: 0 fits and 88 given uses (throwaway count); before,
+  every one of those uses was fitted (BO24). `slice_work.txt` is unchanged by the branch:
+  blessing the base and the branch over `t_slice` and `t_ssi` writes the same file (it
+  differs from the committed one in five planar recipes, all lower: a stale baseline, not
+  this change). The `nurbs` binary: TIMES.
+- **Decided: carry, not refit.** For: the intersector has already proved each pcurve to half
+  the zone; refitting recomputes a weaker copy at the fitter's cost, which was the binary's
+  26 s. Against: `Given` is a second way into the writer, and a given pcurve is trusted on
+  the caller's word (here faceface's certificate); the `bound` field keeps a record where
+  the caller has one. Decided: keep the seam on a face with no period, rather than giving the
+  NURBS twin a periodic domain: the twin's `u` is the face's box, and a period would be a
+  claim the surface does not make (a NURBS face from a file has none either).
+- **Tests.** `nurbs_faces_reach_their_stage` runs every case and checks the volume of each
+  that closes (`now: None`). Removed on purpose: `nurbs_volumes` (ignored), whose volume
+  check the stage test now makes.
+- **Open.** The bounded-`u` seam (`build`); the NURBS/NURBS `ssi_pair`.

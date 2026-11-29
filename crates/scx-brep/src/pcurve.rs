@@ -647,6 +647,14 @@ impl Draft {
             Sense::Forward => [vertex(view.start()), vertex(view.end())],
             Sense::Reversed => [vertex(view.end()), vertex(view.start())],
         };
+        let given = match &*mode {
+            Mode::Fit(f) => f
+                .given
+                .iter()
+                .find(|g| g.edge == edge && g.sense == sense)
+                .cloned(),
+            _ => None,
+        };
         let kind = match shape {
             EdgeShape::Curve { curve, interval } => {
                 let interval = *interval;
@@ -672,11 +680,15 @@ impl Draft {
                         let PcurveWriteError::NeedsFit { .. } = refusal(edge, cause, re) else {
                             return Err(refusal(edge, cause, re));
                         };
-                        let rec = view.accuracy().map(|r| r.acc.length().mm());
-                        let target = Target { zone, re, rec };
-                        let (pc, bound) =
-                            fitter.fit(edge, curve, surface, interval, res, target)?;
-                        (pc, false, bound)
+                        if let Some(g) = given {
+                            (g.pcurve, false, g.bound)
+                        } else {
+                            let rec = view.accuracy().map(|r| r.acc.length().mm());
+                            let target = Target { zone, re, rec };
+                            let (pc, bound) =
+                                fitter.fit(edge, curve, surface, interval, res, target)?;
+                            (pc, false, bound)
+                        }
                     }
                     (Err(cause), _) => return Err(refusal(edge, cause, re)),
                 };
@@ -694,7 +706,15 @@ impl Draft {
                         .flatten()
                         .find(|pole| (pole.point - p).length() <= zone + re + rv)
                 });
-                Kind::Collapsed { pole }
+                match given {
+                    Some(g) if pole.is_none() => Kind::Curve {
+                        pc: g.pcurve,
+                        interval: g.interval,
+                        projected: false,
+                        bound: g.bound,
+                    },
+                    _ => Kind::Collapsed { pole },
+                }
             }
         };
         // The use's own reach: the zone, or its fitted bound where that is past it.
@@ -1345,6 +1365,7 @@ enum Mode<'a> {
 struct Fitter<'a> {
     budget: &'a mut Budget,
     stop: &'a Stop,
+    given: &'a [Given],
     done: Vec<(EdgeId, Curve2, Option<Arc<Recorded>>)>,
     out: Vec<FittedUse>,
 }
@@ -1444,6 +1465,29 @@ impl Fitter<'_> {
         self.done.push((edge, pc.clone(), recorded.clone()));
         Ok((pc, recorded))
     }
+}
+
+/// A use's pcurve its caller already holds ([`Draft::fitted_loops`]): the operand's own
+/// pcurve of a boundary piece, or the pcurve the general intersector traced and certified
+/// beside a section's 3D curve, on the same parameter (BO23c). The fitting writer takes it
+/// where it would otherwise fit: for a use of a curve edge with no exact pcurve, and for a
+/// collapsed edge at no pole the writer knows (a NURBS face's pole line), in place of the
+/// point it would write. It is moved by whole periods and joined like any other use;
+/// `bound` is recorded on the use as it is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Given {
+    /// The edge.
+    pub edge: EdgeId,
+    /// The use's sense.
+    pub sense: Sense,
+    /// Its pcurve on the face's surface, over the edge's parameter (a collapsed edge's over
+    /// its own interval).
+    pub pcurve: Curve2,
+    /// The interval a collapsed edge's pcurve runs over; a curve edge's use runs over its
+    /// edge's interval.
+    pub interval: Extent1d,
+    /// The record it carries: `None` within the zone.
+    pub bound: Option<Arc<Recorded>>,
 }
 
 /// An edge the fitting writer fitted ([`Draft::fitted_loops`]), once however many uses it
@@ -1612,7 +1656,8 @@ impl Draft {
     /// certified gap, `Certified`, or `Unproven` where the search's cap ended it first,
     /// whenever that is past the zone. Each fitted edge is returned once, in loop order,
     /// with its raise where the gap is past D10's sum or unproven. A use with an exact
-    /// pcurve does no fitting work: it is written as `exact_loops` writes it.
+    /// pcurve does no fitting work: it is written as `exact_loops` writes it. A use
+    /// `given` names (by edge and sense) takes its [`Given`] pcurve instead of a fit.
     ///
     /// # Errors
     ///
@@ -1623,11 +1668,12 @@ impl Draft {
         &self,
         surface: &Surface,
         loops: &[Vec<(EdgeId, Sense)>],
+        given: &[Given],
         doc: &Document,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(Vec<LoopRecord>, Vec<FittedUse>), PcurveWriteError> {
-        let (alone, fitted) = self.fitted_loops_alone(surface, loops, doc, budget, stop)?;
+        let (alone, fitted) = self.fitted_loops_alone(surface, loops, given, doc, budget, stop)?;
         Ok((placed(surface, alone)?, fitted))
     }
 
@@ -1644,6 +1690,7 @@ impl Draft {
         &self,
         surface: &Surface,
         loops: &[Vec<(EdgeId, Sense)>],
+        given: &[Given],
         doc: &Document,
         budget: &mut Budget,
         stop: &Stop,
@@ -1652,6 +1699,7 @@ impl Draft {
         let mut mode = Mode::Fit(Fitter {
             budget,
             stop,
+            given,
             done: Vec::new(),
             out: Vec::new(),
         });
@@ -1689,7 +1737,7 @@ impl Draft {
             .iter()
             .map(|l| l.uses.iter().map(|u| (u.edge, u.sense)).collect())
             .collect();
-        let (written, fitted) = self.fitted_loops(&surface, &loops, doc, budget, stop)?;
+        let (written, fitted) = self.fitted_loops(&surface, &loops, &[], doc, budget, stop)?;
         self.edit_face(face, |rec| {
             for (l, w) in rec.loops.iter_mut().zip(written) {
                 for (u, w) in l.uses.iter_mut().zip(w.uses) {
