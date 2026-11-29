@@ -3782,6 +3782,30 @@ across all six builds below, and so is every enclosure.
 The basis commit is measured alone in its own column: -0.13% on `invert` and -0.1% to -0.6% on
 the march. Wall time was not taken, because both build machines were loaded the whole time.
 
+### 32.2b On current main (after SM12c), the numbers to read
+
+§32.2 was measured on the branch's base (4458f719). The merge with main brought SM12c's shared
+expansions and main's own `scratch()` tiers of 48, 144 and 512. IV1's 96 tier now sits between
+48 and 144 as `MID`. Main and the merged branch hash the same: 30 march and invert results,
+identical. They differ from §32.2's base, by SM12c's rounding (73 §31). Callgrind, millions,
+main a74cde5c against the merged iv1:
+
+| case | tol | main | iv1 | change |
+|---|---|---|---|---|
+| `tiny0.5` | 1e-6 | 255.9 | 227.3 | -11.1 % |
+| `tiny0.5` | 1e-9 | 544.4 | 485.9 | -10.7 % |
+| `tiny1e-3` | 1e-6 | 159.6 | 143.0 | -10.4 % |
+| `tiny1e-3` | 1e-9 | 210.9 | 188.9 | -10.5 % |
+| `spheres` | 1e-6 | 25021.9 | 21964.7 | -12.2 % |
+| `spheres` | 1e-9 | 25529.8 | 22410.3 | -12.2 % |
+| `cyl0.3` | 1e-6 | 432.2 | 390.2 | -9.7 % |
+| `cyl0.3` | 1e-9 | 765.6 | 695.3 | -9.2 % |
+| `cyl1.6` | 1e-6 | 399.4 | 360.0 | -9.9 % |
+| `cyl1.6` | 1e-9 | 661.5 | 599.8 | -9.3 % |
+| `cyl0` | 1e-6 | 1136.6 | 1030.4 | -9.3 % |
+| `cyl0` | 1e-9 | 1709.9 | 1559.5 | -8.8 % |
+| `Surface::invert` | | 7072.7 | 7066.0 | -0.1 % |
+
 ### 32.3 Where the spheres case goes now (tier build, 1e-9)
 
 - `Survey::plans` is 98% of the case.
