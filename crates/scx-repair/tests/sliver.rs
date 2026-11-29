@@ -353,6 +353,36 @@ fn a_sliver_wider_than_the_kept_reach_is_refused() {
 }
 
 #[test]
+fn a_sliver_on_its_allowance_is_refused_at_the_search_cap() {
+    // Sagitta exactly the chord's reach: the gap is the allowance, so no bracket, however
+    // fine, falls on one side of it. The search stops at its cap (1024 units, both ways)
+    // and the bracket reached, straddling the allowance, is not within it. Uncapped it ran
+    // to the op's budget (54,725 units here before the cap).
+    let b = d_prism(S, 0.5 * S, 2.0 * S);
+    assert_eq!(items(&b).len(), 1);
+    let err = run_heal(&b, OnItemFailure::Stop, u64::MAX).unwrap_err();
+    let RepairError::Cause(RepairCause::Heal(HealCause::NotCoincident { bound, allowed, .. })) =
+        &err
+    else {
+        panic!("{err:?}")
+    };
+    assert!((allowed.mm() - S).abs() <= 1e-18, "{allowed:?}");
+    assert!(bound.lower() <= S && bound.upper() >= S, "{bound:?}");
+    let done = run_heal(&b, OnItemFailure::Skip, u64::MAX).unwrap();
+    assert_eq!(done.report.skipped.len(), 1);
+    assert_eq!(counts(&done.body), (10, 15, 7));
+    let work = done.report.work;
+    assert!((1024..1024 + 100).contains(&work), "{work}");
+    // The same budget less one ends short, as any other charge: the op's budget, not the
+    // cap, ran out.
+    let err = run_heal(&b, OnItemFailure::Skip, work - 1).unwrap_err();
+    assert!(
+        matches!(err, RepairError::Exhausted { item: 0, .. }),
+        "{err:?}"
+    );
+}
+
+#[test]
 fn the_budget_and_stop_end_a_collapse_typed() {
     let b = d_prism(S, 10.0 * S, 10.0 * S);
     let full = run_heal(&b, OnItemFailure::Stop, u64::MAX)
