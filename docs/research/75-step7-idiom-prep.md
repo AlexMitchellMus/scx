@@ -7319,6 +7319,217 @@ Another option was to widen `WRAP_SLACK` to the zone over the radius. That was r
 
 Proposed 04 row: "RP7b (11-29): `Step::Rebuild` in RP8's list. The pin's order is heal, then rebuild, then sew; a sew first on a NURBS face ends `Unsupported(Fit)`. The writer puts a wrapping face's iso seam pair on one line where its joints stand, certified, so a fit off its seam installs. There is no change on a face the check passes."
 
+### 13.82 MK11d: sharing span certificates in the other callers (11-29)
+
+Builder MK11d, on 13.80's open item: share one `SpanCertificate` a rail in the other
+`span_bound` callers (`grep -rn span_bound crates/`): Coons' and the n-sided patch's sides
+(`patch/mod.rs` `side_bound`), the guided loft's `certify` (`loft/guide.rs`),
+`Blended::rail_bound` (`blend.rs`) and the sheet blend's `seam_gap` (`sheet_blend/edges.rs`).
+Measured first, then decided: **no code change**; this section records why.
+
+- **None of them bounds two spans of one rail.** Coons bounds each of its four sides once
+  (one rail, one span, the whole side); the n-sided patch bounds each side's two halves on
+  two different patches (two surfaces); the guided loft bounds each rail once on each span's
+  restricted skin (a different surface every span, and a new skin every round);
+  `rail_bound` and `seam_gap` bound one section or seam end to end. A certificate a rail
+  shares its patches, rail spans and forms across that rail's spans, and here there is
+  never a second span. 13.80's Open line ("could share one `SpanCertificate` a rail") was
+  wrong for these callers; Gordon's refit, nodes at every site along one curve, was the only
+  multi-span caller.
+- **What they do repeat, the surface, is a small share of their time.** Throwaway timers in
+  `span_bound` (release, not committed) over the callers' own tests: the time in
+  `patches(surface)`, the only work that depends on the surface alone and so could be shared
+  across rails, against the whole `span_bound` time:
+
+  | test (caller) | calls | `span_bound` | `patches` | control points (most) |
+  | --- | --- | --- | --- | --- |
+  | four lines, bilinear (Coons) | 4 | 27 us | 5 us | 4 |
+  | two arcs and two lines, cylinder (Coons) | 4 | 29 us | 6 us | 6 |
+  | rational sides, cylinder (Coons) | 8 | 21.3 ms | 16 us | 6 |
+  | side certificates vs sampling (Coons) | 4 | 46 us | 13 us | 16 |
+  | flat pentagon (n-sided) | 10 | 220 us | 25 us | 4 |
+  | sphere octant (n-sided) | 6 | 61 us | 14 us | 9 |
+  | bowed rail, every span (guided loft, 1 rail) | 511 | 6.0 ms | 1.26 ms | 20 |
+  | similar sections, frustum (guided loft) | 1 | 135 us | 6 us | 10 |
+  | rail bound per section (`rail_bound`) | 4 | 304 us | 43 us | 20 |
+  | sheet blends, three tests (`seam_gap`) | 2-4 | 36-97 us | 7-29 us | 10-30 |
+
+  Forms are at most 39 us in any test (the bowed rail's 511 calls). Everything else is the
+  segments' bounds and the node searches; the rational cylinder's 21 ms is its halvings'
+  node searches, not the patches.
+- **Decision: leave them on `span_bound`.**
+  - For (a surface-level share, `patches` once a surface for every rail on it): Coons would
+    save three of its four `patches` calls (10 us at most); a guided loft with several rails
+    would save `(r - 1) / r` of its `patches` time a span (at most about a fifth of its
+    certificate time on the bowed-rail figures); results would stay bit-identical (the
+    patches depend on the surface alone).
+  - Against: it is a second public type (or a `Cow` of patches inside `SpanCertificate`) for
+    microseconds; the measured guided-loft test has one rail, so it would gain nothing there;
+    the time that matters (the rational cylinder, the bowed rail's 511 spans) is in segments
+    and node searches, which no sharing touches. Taken against: not built.
+  - Not taken either: certifying the guided loft's spans on the whole skin with one
+    certificate a rail. The restricted skin's Bezier patches are not the whole skin's (the
+    wires are not at the skin's knots), so the bounds would change, not stay bit-identical.
+- **Overlap.** No cheap overlap proof falls out: these callers do not search crossings, and
+  the Gordon search's only early test would have to refuse long tangential runs, a policy
+  change rather than a proof. Overlapping curves stay `Touching` at `MAX_LEAVES` (13.80).
+- **Work before and after.** Unchanged (no code change); units and times as in the table.
+- **Removed on purpose.** None.
+- Open: if a many-rail guided loft or a many-side patch shows up in a profile, the
+  surface-level share above is the cheap step; the guided loft's real cost is its rounds
+  (every span re-certified on each round's new skin) and its node searches.
+
+### 13.83 BO19 as built (11-29)
+
+**What.** `scx_boolean::interference(a, b, cx) -> Result<Interference, BooleanError>`
+says whether two solids are apart, touching or overlapping. It returns a decided answer
+with its measure, never a body:
+- `Interference::Apart { gap: Bracket }`;
+- `Touch { at: Vec<Contact> }`, where `Contact::Flush(scx_bodyq::Flush)` is a patch of
+  faces lying on one another and `Contact::Near(scx_bodyq::Witness)` is the two nearest
+  points of a point or line contact;
+- `Overlap { depth: Bracket }`, where the depth is the shortest translation of `b` that
+  leaves the interiors disjoint.
+
+The pin has no such entry; an app ran a Boolean and looked at the result.
+
+**Idiom.** One answer type, typed refusals, no mode flags:
+- `InterferenceRefusal::NotSolid(operand)`: a sheet, a wire or an empty body has no
+  interior, and a sheet through a solid would read as touching. Another document's body
+  is `OtherDocument` as in every Boolean.
+- `InterferenceUnsupported`:
+  - `AtCoincidence { gap }`: the gap is the coincidence to within the floating point;
+  - `Unsettled { a, b, why: FlushDoubt }`: a face pair `flush_contact` cannot settle;
+  - `Query(BodyqUnsupported)`.
+- `BooleanDefect::Query(BodyqError)` and `BooleanDefect::Interference` carry what should
+  not happen.
+- The budget's units and `Stop` as everywhere. `Exhausted` and `Cancelled` keep their
+  own kinds.
+
+**Built (`interference.rs`).**
+- *Search.* One `scx_bodyq::contact` search (BW3's bounds) runs with
+  `Aim::Decide { allowance: coincidence, width: coincidence }`.
+  - Interiors disjoint and the gap's lower end above the coincidence: `Apart` with that
+    bracket. Nothing else runs.
+  - Gap's upper end within the coincidence: `Touch`. `flush_contact` (BW3c) names the
+    patches with a non-empty overlap; with none, the search's witness is the one contact.
+  - Interiors overlapping: `Overlap` with the depth below.
+- *Undecided.* Where the search says `Interiors::Undecided` (boundaries that meet with
+  no vertex or probe inside both and no separating plane, as a frustum seated in a
+  countersink), the regularised intersection decides. Stages 1 to 6 build it as
+  `boolean` does, and the interiors overlap when it has material. Material thinner than
+  the coincidence is none there, as in every Boolean, so the answer agrees with the
+  search's allowance. Otherwise the disjoint rules above apply.
+- *Depth bracket.*
+  - *Lower end.* Take a point inside both bodies. The candidates are the middle of the
+    two boxes' overlap, then a quarter of the overlap from it along each axis, and the
+    first inside both is used. The lower end is the sum of its clearances from the two
+    boundaries, less twice the coincidence. Balls of those radii about it lie in `a`
+    and in `b`, and two balls overlap until their centres are the sum of the radii
+    apart. A clearance is the least over the faces of:
+    - the exact distance where `closest_to_point` gives one;
+    - else the larger of the distances to the face's box and to its whole analytic
+      surface (each kind's closed-form `closest`).
+
+    With no candidate inside both, the lower end is 0.
+  - *Upper end.* The least push along a direction that parts the bodies' ranges. The
+    directions are the axes, the line between the boxes' middles, and the normals of
+    the planar faces meeting the overlap. A face's range along a direction is its
+    surface's certified `range_along`, met with its box's range.
+  - *Exactness.* Both ends are within a few coincidences of the depth for two spheres
+    along an axis and for boxes square to the axes, nested or not.
+
+**Adversarial.**
+- *"Use stages 1-2."* The first build proved overlap only by an edge of one body crossing
+  a face of the other (stages 1-2). The seated frustum has no such crossing: its
+  boundaries meet only along the seat and its edge circles. The lowered frustum's
+  crossings are all face against face. Stages 1-2 cannot decide either case, and the
+  seated one is the brief's own touching case. The Boolean decides both, and runs only
+  where the search could not (one in nine of the measured cases).
+- *"Touching is not proven disjoint by flush patches."* A patch shows the materials lie
+  on opposite sides of it, but only there. Nested cones need a global argument, and the
+  intersection is that argument.
+- *"The surface distance is not certified."* It is a float foot, and the lower end is
+  rounded down by twice the coincidence to cover it. A face's distance is at least its
+  surface's because the face is part of the surface. A cone's `closest` is the nearest
+  point on the domain's nappe, which is where its faces lie.
+- *"The box range can disagree with the surface range."* Both enclose the face, so they
+  meet. If floating point ever makes them disjoint, the surface range is kept.
+- *"Apart gaps are wide."* The bracket is the one that decided it. Two bodies decided
+  apart by their boxes report `[box gap, inf)`. This keeps the apart path at the bounds
+  test's cost. A caller wanting a narrow gap calls `scx_bodyq::contact` with
+  `Aim::Width`.
+
+**Truths (`tests/interference.rs`, 8 tests).**
+- `spheres_apart_bracket_their_distance`: r=1 at the origin against r=2 at three places
+  (along an axis, slantwise, 0.01 off contact), both orders. Each gap is the distance
+  between centres less the radii.
+- `spheres_overlapping_bracket_their_penetration`:
+  - equal spheres 1.5 apart: 0.5, width under 1e-4;
+  - three more cases, including r=3 holding the unit sphere off-centre: `r1 + r2 - d`,
+    lower end above 0, both orders.
+- `boxes_apart_bracket_their_distance`: face to face 1.5, edge to edge √2, corner to
+  corner √14.
+- `boxes_overlapping_bracket_their_penetration`: 0.5, 1.5 (nested) and 0.75, each width
+  under 1e-4, both orders.
+- `a_box_on_a_box_touches_over_their_overlap`: one `Flush`, area 1.5, `Chart::Plane`,
+  both orders.
+- `a_sphere_on_a_box_touches_at_a_point`: one `Near` whose two points are the tangent
+  point (1, 0.7, 1), on a face.
+- `a_frustum_in_a_countersink_touches_over_its_wall`:
+  - seated: one `Flush` on the seat, `Chart::Cone`, area `3π√5` (`π(r0 + r1)` times the
+    slant);
+  - raised 0.5: the gap holds `0.5 · sin` of the cone's half-angle, `0.25 · 2/√5`;
+  - lowered 0.5: the depth holds 0.5, since lifting it 0.5 seats it again.
+- `operands_with_no_solid_or_of_another_document_are_refused`: a wire either side is
+  `NotSolid(operand)`, named `interference_refused`. A body of another resolution is
+  `OtherDocument`.
+
+**Work.** Before BO19, the way to ask was a Boolean intersection, inspecting the result.
+A throwaway timer and units print (not committed) ran 20 calls per case in a debug build
+on the build server. "Search" is the bare `contact` call `interference` makes;
+"Intersect" is `boolean(a, b, Intersect)`. Units of different operations count different
+steps, so compare units only within a row's first two columns.
+
+| Case | Search units | Interference units | Search (µs) | Interference (µs) | Intersect units | Intersect (µs) |
+|---|---|---|---|---|---|---|
+| apart, spheres | 0 | 0 | 69 | 9 | 1 | 234 |
+| apart, boxes (edge to edge) | 0 | 0 | 29 | 15 | 6 | 279 |
+| apart, frustum raised 0.5 | 48,981 | 48,981 | 1,350,904 | 1,338,823 | 73 | 933 |
+| touch, box on box | 186 | 243 | 7,473 | 9,030 | 129 | 1,326 |
+| touch, sphere on box | 371 | 388 | 21,325 | 24,432 | 28 | 545 |
+| touch, frustum seated | 55 | 439 | 11,257 | 23,379 | 331 | 5,103 |
+| overlap, spheres | 885 | 907 | 136,037 | 138,428 | 33 | 3,993 |
+| overlap, boxes | 138 | 339 | 2,465 | 4,324 | 149 | 1,542 |
+| overlap, frustum lowered 0.5 | 5,404 | 5,540 | 295,517 | 297,452 | 91 | 2,093 |
+
+- *Apart.* Interference adds nothing to the search: 0 units more in all three cases. The
+  first two are decided by the boxes.
+- *Touching.* `flush_contact` adds 17 to 57 units (1.5 to 3 ms). The seated frustum's
+  Boolean adds 384 units and 12 ms.
+- *Overlapping.* The depth bracket adds 22 to 201 units (1.9 to 2.4 ms).
+- *The search dominates.* Where the boxes overlap, BW3's search takes 1.6 to 1,450 times
+  as long as the whole intersection. The worst is the raised frustum: two coaxial cones
+  whose nearest points form a whole circle, so branch and bound cannot prune, and the
+  lower end creeps up to 0.00035 against a gap of 0.224. That cost is the search's, not
+  this method's, and is the first open question.
+
+**Deviations.**
+- Undecided interiors go to the Boolean (stages 1 to 6), not stages 1-2 alone (above).
+- `Touch` lists flush patches, else the single nearest witness. Point or line contacts
+  next to a patch, or several separate point contacts, are not listed.
+
+**Open.**
+- BW3's search on coaxial or other degenerate nearest sets (a circle of feet): a closed
+  form for analytic pairs, or a pair gap from the surfaces' own `closest`, would turn
+  1.35 s into microseconds. This is a bodyq follow-up.
+- The depth's lower end is 0 when no candidate point lies inside both bodies (the
+  lowered frustum, whose overlap is a thin conical shell). The upper end there is the
+  axis push, 1.5 against 0.5.
+- Enumerate all point and line contacts, not only the nearest, if the app needs them.
+- An unsettled flush pair refuses the whole answer. It could instead return `Touch`
+  with the pair named as unsettled.
+
 ### 13.67 RP6 as built (11-28)
 
 `scx_repair::patch_holes(&Brep, OnItemFailure, &mut Cx) -> Result<Patched, RepairError>` fills each loop of a body's open edges: a plane face where the loop is certified on one plane, otherwise MK11's patch (§13.51) joined in place, with the tangency to each neighbour measured. The public API:
@@ -7389,63 +7600,3 @@ Open questions:
 1. Holes that touch at a vertex: split them by the faces' sense round the vertex, as a closed body's loops are, instead of refusing?
 2. The tangency reads both sides over the patch use's interval. Should `Join` carry each side's interval for a future fill whose sides are not the edge's curve?
 3. Should the drift resum in `scx-mass` also run once before `CellCap` is reported, so a cap is never the drift's?
-
-### 13.82 MK11d: sharing span certificates in the other callers (11-29)
-
-Builder MK11d, on 13.80's open item: share one `SpanCertificate` a rail in the other
-`span_bound` callers (`grep -rn span_bound crates/`): Coons' and the n-sided patch's sides
-(`patch/mod.rs` `side_bound`), the guided loft's `certify` (`loft/guide.rs`),
-`Blended::rail_bound` (`blend.rs`) and the sheet blend's `seam_gap` (`sheet_blend/edges.rs`).
-Measured first, then decided: **no code change**; this section records why.
-
-- **None of them bounds two spans of one rail.** Coons bounds each of its four sides once
-  (one rail, one span, the whole side); the n-sided patch bounds each side's two halves on
-  two different patches (two surfaces); the guided loft bounds each rail once on each span's
-  restricted skin (a different surface every span, and a new skin every round);
-  `rail_bound` and `seam_gap` bound one section or seam end to end. A certificate a rail
-  shares its patches, rail spans and forms across that rail's spans, and here there is
-  never a second span. 13.80's Open line ("could share one `SpanCertificate` a rail") was
-  wrong for these callers; Gordon's refit, nodes at every site along one curve, was the only
-  multi-span caller.
-- **What they do repeat, the surface, is a small share of their time.** Throwaway timers in
-  `span_bound` (release, not committed) over the callers' own tests: the time in
-  `patches(surface)`, the only work that depends on the surface alone and so could be shared
-  across rails, against the whole `span_bound` time:
-
-  | test (caller) | calls | `span_bound` | `patches` | control points (most) |
-  | --- | --- | --- | --- | --- |
-  | four lines, bilinear (Coons) | 4 | 27 us | 5 us | 4 |
-  | two arcs and two lines, cylinder (Coons) | 4 | 29 us | 6 us | 6 |
-  | rational sides, cylinder (Coons) | 8 | 21.3 ms | 16 us | 6 |
-  | side certificates vs sampling (Coons) | 4 | 46 us | 13 us | 16 |
-  | flat pentagon (n-sided) | 10 | 220 us | 25 us | 4 |
-  | sphere octant (n-sided) | 6 | 61 us | 14 us | 9 |
-  | bowed rail, every span (guided loft, 1 rail) | 511 | 6.0 ms | 1.26 ms | 20 |
-  | similar sections, frustum (guided loft) | 1 | 135 us | 6 us | 10 |
-  | rail bound per section (`rail_bound`) | 4 | 304 us | 43 us | 20 |
-  | sheet blends, three tests (`seam_gap`) | 2-4 | 36-97 us | 7-29 us | 10-30 |
-
-  Forms are at most 39 us in any test (the bowed rail's 511 calls). Everything else is the
-  segments' bounds and the node searches; the rational cylinder's 21 ms is its halvings'
-  node searches, not the patches.
-- **Decision: leave them on `span_bound`.**
-  - For (a surface-level share, `patches` once a surface for every rail on it): Coons would
-    save three of its four `patches` calls (10 us at most); a guided loft with several rails
-    would save `(r - 1) / r` of its `patches` time a span (at most about a fifth of its
-    certificate time on the bowed-rail figures); results would stay bit-identical (the
-    patches depend on the surface alone).
-  - Against: it is a second public type (or a `Cow` of patches inside `SpanCertificate`) for
-    microseconds; the measured guided-loft test has one rail, so it would gain nothing there;
-    the time that matters (the rational cylinder, the bowed rail's 511 spans) is in segments
-    and node searches, which no sharing touches. Taken against: not built.
-  - Not taken either: certifying the guided loft's spans on the whole skin with one
-    certificate a rail. The restricted skin's Bezier patches are not the whole skin's (the
-    wires are not at the skin's knots), so the bounds would change, not stay bit-identical.
-- **Overlap.** No cheap overlap proof falls out: these callers do not search crossings, and
-  the Gordon search's only early test would have to refuse long tangential runs, a policy
-  change rather than a proof. Overlapping curves stay `Touching` at `MAX_LEAVES` (13.80).
-- **Work before and after.** Unchanged (no code change); units and times as in the table.
-- **Removed on purpose.** None.
-- Open: if a many-rail guided loft or a many-side patch shows up in a profile, the
-  surface-level share above is the cheap step; the guided loft's real cost is its rounds
-  (every span re-certified on each round's new skin) and its node searches.

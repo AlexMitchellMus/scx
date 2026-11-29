@@ -6,6 +6,7 @@
 
 use core::fmt;
 
+use scx_bodyq::BodyqError;
 use scx_brep::{EdgeId, Entity, FaceId, Operand, VertexId};
 use scx_mass::{MassError, MassUnsupported};
 use scx_num::budget::{Exhausted, Stopped};
@@ -15,6 +16,7 @@ use scx_surface::{SurfaceError, SurfaceKind};
 
 use crate::given::Fact;
 use crate::imprint_curves::{CutRefusal, CutUnsupported};
+use crate::interference::{InterferenceRefusal, InterferenceUnsupported};
 use crate::section::{SectionRefusal, SectionUnsupported};
 use crate::split::{SplitRefusal, SplitUnsupported};
 
@@ -97,6 +99,8 @@ pub enum BooleanRefusal {
     /// A [`split`](crate::split) of a body that is not solids, by a sheet that is not one or
     /// does not divide the body.
     Split(SplitRefusal),
+    /// An [`interference`](crate::interference) refused.
+    Interference(InterferenceRefusal),
 }
 
 /// What this method does not answer yet.
@@ -187,6 +191,8 @@ pub enum BooleanUnsupported {
     Section(SectionUnsupported),
     /// A [`split`](crate::split) this method does not answer yet.
     Split(SplitUnsupported),
+    /// An [`interference`](crate::interference) this method does not answer yet.
+    Interference(InterferenceUnsupported),
     /// Two or more of the result's surfaces enclose each other in a way the shell
     /// placement does not decide: more than one outer surface with a cavity among them.
     Nesting,
@@ -314,6 +320,12 @@ pub enum BooleanDefect {
     /// The result's draft did not finish, or an edge of it bounds one face only: the
     /// classification or selection left it open.
     Build,
+    /// A body query an [`interference`](crate::interference) reads failed on valid
+    /// operands.
+    Query(BodyqError),
+    /// An [`interference`](crate::interference) lost what its search proved: no witness
+    /// for a gap within the coincidence, or no box for a body it found overlapping.
+    Interference,
 }
 
 impl BooleanError {
@@ -392,6 +404,8 @@ impl BooleanError {
             Self::Unsupported(BooleanUnsupported::Section(_)) => "section_unsupported",
             Self::Refused(BooleanRefusal::Split(_)) => "split_refused",
             Self::Unsupported(BooleanUnsupported::Split(_)) => "split_unsupported",
+            Self::Refused(BooleanRefusal::Interference(_)) => "interference_refused",
+            Self::Unsupported(BooleanUnsupported::Interference(_)) => "interference_unsupported",
             Self::Unsupported(BooleanUnsupported::Nurbs { .. }) => "nurbs",
             Self::Unsupported(BooleanUnsupported::Chain { .. }) => "chain",
             Self::Unsupported(BooleanUnsupported::SsiPair { .. }) => "ssi_pair",
@@ -418,6 +432,8 @@ impl BooleanError {
             Self::Defect(BooleanDefect::Seeds { .. }) => "classify_seeds",
             Self::Defect(BooleanDefect::Classify { .. }) => "classify_point",
             Self::Defect(BooleanDefect::Build) => "build",
+            Self::Defect(BooleanDefect::Query(_)) => "query",
+            Self::Defect(BooleanDefect::Interference) => "interference",
         }
     }
 
@@ -562,6 +578,24 @@ impl fmt::Display for BooleanError {
                     "tools {p} and {q} may cross on {face}, where crossings are not computed yet"
                 ),
             },
+            Self::Refused(BooleanRefusal::Interference(c)) => match c {
+                InterferenceRefusal::NotSolid(operand) => {
+                    write!(f, "{operand}: no solid region to interfere")
+                }
+            },
+            Self::Unsupported(BooleanUnsupported::Interference(c)) => match c {
+                InterferenceUnsupported::AtCoincidence { gap } => write!(
+                    f,
+                    "the gap [{}, {}] mm is the coincidence to within the floating point",
+                    gap.lower(),
+                    gap.upper()
+                ),
+                InterferenceUnsupported::Unsettled { a, b, why } => write!(
+                    f,
+                    "operand 0 {a} and operand 1 {b} may lie flush and it is not settled: {why:?}"
+                ),
+                InterferenceUnsupported::Query(u) => write!(f, "{}", BodyqError::Unsupported(u)),
+            },
             Self::Unsupported(BooleanUnsupported::Nurbs { operand, at }) => {
                 write!(f, "{operand}: {at}: NURBS geometry is not intersected yet")
             }
@@ -659,6 +693,10 @@ impl fmt::Display for BooleanError {
                 write!(f, "{operand}: {face}: a piece could not be placed")
             }
             Self::Defect(BooleanDefect::Build) => f.write_str("the result's draft did not close"),
+            Self::Defect(BooleanDefect::Query(e)) => write!(f, "a body query failed: {e}"),
+            Self::Defect(BooleanDefect::Interference) => {
+                f.write_str("the interference lost a witness or box its search proved")
+            }
         }
     }
 }
