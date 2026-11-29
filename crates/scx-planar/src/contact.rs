@@ -190,8 +190,12 @@ impl ArcG {
     }
 
     /// A direction from the centre strictly inside the arc.
+    ///
+    /// The quarter turn from the start is inside any arc of more than a quarter
+    /// turn, and is used when the ends are proved more than a quarter turn apart:
+    /// the sum of the unit ends cancels near a half circle and cannot be signed.
     fn mid_dir(&self) -> IP {
-        if self.full {
+        if self.full || self.u.dot(self.w).neg_sign() == Verdict::Yes {
             return self.u.perp();
         }
         let uh = self.u.scale(Iv::exact(1.0).div(self.u.norm2().sqrt()));

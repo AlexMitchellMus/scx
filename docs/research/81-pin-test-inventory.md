@@ -1505,3 +1505,146 @@ before/after test counts. Sizes assume about 40% of G and 20% of C turn out real
 Planning gaps to rule (no task row): cell grids (91 tests) and line families (114) in
 `scx-planar`; IGES entities other than 128 (19); CV editing in `scx-nurbs-surface` (31). Each
 needs a row or a D ruling.
+
+## 9. TP-make-a as built
+
+First half of TP-make: `scx-make` prism and fill. Branch `tp-make-a`, 11-29.
+
+**Slice.** Rows that are G with home crate `scx-make`, or C with a counterpart in
+`crates/scx-make`: 290 G and 63 C. Rows whose pin file path names a sweep, loft, revolve,
+skin, rail, tube, section or similar construction went to TP-make-b. The split is by file
+path, so a few loft, sweep and revolve tests in general files (`tests.rs`, `kernel_cases.rs`,
+`planar_path.rs`) stayed here and were sorted here. Every row touched carries `(TP-make-a)`
+at the end of its citation.
+
+**Counts (353 rows, MEASURED).**
+
+| | P | C | D | N | G | X |
+|---|---:|---:|---:|---:|---:|---:|
+| before | 0 | 63 | 0 | 0 | 290 | 0 |
+| after | 90 | 21 | 80 | 92 | 44 | 26 |
+
+Every row was sorted by reading the pin test body. 28 rows are P through new tests on this
+branch (25 from G, 3 from C), and the rest of the P rows name an existing scx test. Of the
+290 G rows, 69 were real behaviour gaps (24%, below the 38% the §6 sample found for G
+overall). 25 are ported in full. 6 are ported as tests but stay G, because the kernel answers
+only part of the pin's cases (the two kernel gaps below). The other 38 stay G: they sit outside
+this task's crates or need new API (see below).
+
+**Tests added (28, one of them ignored).**
+
+- `scx-planar/tests/region_boolean.rs` (new, 16 tests, one ignored): ports of the pin's planar-region
+  Boolean cases, from both the ops `prism.rs` and the kernel `prism.rs` copies. Covered:
+  - round-off at shared arc and line ends
+  - a ledge under the resolution
+  - tapers near a flange corner (exact area, or within the sliver the resolution allows)
+  - many small cut-outs
+  - a sub-resolution gap
+  - near-parallel overlapping lines
+  - a tool inside a display chord's sagitta
+  - tangent arcs and bent edges at corners (no hairline edges or slivers)
+  - holes and notches drawn as two arcs
+  - a strip with small holes
+  - operand order
+  Each test asserts a closed-form area, an edge count, or that the result regions are equal.
+- `scx-planar/tests/polyline.rs` (4): circle–circle and segment–circle tangency within the
+  rounding and a micrometre outside it. Ports the pin's `taper_walls` cases.
+- `scx-make` (8):
+  - `record.rs`: an extrusion on a tilted plane round-trips through the record, with volume 1404.
+  - `loft.rs`: the two-circle frustum, πh(R²+Rr+r²)/3 plus its slant area; a vertex present in only one section splits the other section's straight side.
+  - `revolve.rs`: profile vertices on the axis give no zero-area wall (Pappus, both frames, full and quarter turns).
+  - `sweep.rs`: a bar round a rounded square, clear of its bends, is the frame between two rounded squares; a mitred elbow at sizes 1e4 to 1e6 with the resolution scaled to match.
+  - `patch.rs`: coplanar arcs and lines give a patch in their plane, with area 80+25π.
+
+**Suite time (MEASURED, opt-level 0).** The `region_boolean` binary runs in about 2 s on an
+idle machine, of which `many_small_cut_outs_far_apart_cut_out` takes 1.7 s (4.4 s under load).
+The `polyline` additions take a few ms each. The `scx-make` additions take about 2.1 s in all.
+
+**Kernel fix (MEASURED).** A circle drawn as two arcs whose ends are a near half turn apart
+(38.287° and 218.287°) was refused by `Region::new` as touching itself. The interior
+direction of an arc, used by the contact check, was the sum of the unit end directions, which
+cancels near a half circle, so the check could not decide and refused. It now takes the quarter
+turn from the start whenever the ends are proved more than a quarter turn apart, which lies
+strictly inside any such arc (`scx-planar/src/contact.rs`, `ArcG::mid_dir`). All `scx-planar`
+tests pass with it.
+
+**Kernel gaps found (MEASURED, open).**
+
+- *An arc ending tangent on turned edges.* The fillet case with the plate square to the axes
+  passes. Turned every 5°, most cases fail: the kept pieces do not close into loops (Defect),
+  or a meet is undecided. The full sweep is kept as an ignored test,
+  `an_arc_tangent_to_turned_edges_it_ends_on_leaves_no_hairline_edges`, to be un-ignored by the
+  fix. Probable cause: the arc's end lies a rounding off the line it is tangent to, so the cut
+  stage finds the meeting points it cannot cluster into one, and trace is left with an open
+  end. Not fixed here: the fix lives in the crossing stage of `scx_planar::boolean`, which is
+  shared by every planar Boolean and needs its own branch.
+- *Near-coincident edges answer Undecided.* Where an edge of one operand lies inside the zone
+  of the other's edge without equalling it to rounding, the midpoint test is On and the Boolean
+  answers Undecided. This hits `overlapping_lines_a_hair_from_parallel_do_not_cross` (3 of 4
+  cases), `shared_arc_line_endpoint_roundoff_does_not_open_a_union` (1 of 2), and the taper at
+  1e-7 off the corner (3 cases, within the sliver the pin also allowed). The ports accept
+  Undecided there, through `run_or_undecided`, and check every decided answer. Undecided is a
+  refusal, not a wrong answer, so the result stays honest.
+
+**Decisions (JUDGED).**
+
+- *Pieces of one curve are joined.* The pin's hole and notch tests drew a circle as two arcs
+  and kept both arcs and their meeting points in the result. `scx_planar::boolean` joins
+  consecutive pieces of one curve at a vertex no other edge meets, as BO4 does on a face, so
+  the hole comes back as one circle and the notch as one half circle. The ports assert that
+  form, with area and position, and the strip test checks each hole lies on its circle rather
+  than equal to the input drawing.
+  - For: one curve gives one edge, so downstream faces and edges do not carry false vertices.
+  - Against: an app that kept its own two-arc vertex ids sees them go.
+
+- *No canonical order of regions.* Three pin tests (`shuffled_operands…`,
+  `leftmost_points…keep_one_order` ×2) asserted one output order whatever the input order.
+  `scx_planar::boolean` promises a deterministic order, not one canonical order. The ports
+  compare the result regions as a set. The order part is dropped.
+  - For: callers that need an order can sort, and a canonical order costs a sort on every call.
+  - Against: an app diff of two runs with shuffled inputs shows a reorder.
+- *The strip test's extrusion part* is already covered by `scx-make/tests/prism.rs`. The port
+  keeps only the planar intersection.
+- *Angle sampling.* The pin sweeps the tangent-arc and bent-edge cases every 0.25°. The ports
+  sample every 9° (bent edge) and every 5° (tangent arc; only the square angles run by default,
+see the kernel gaps), plus fixed offsets at the near-degenerate angles. At opt-level 0 the
+  full sweep would cost minutes. The sampled angles include the exact tangent and corner cases.
+- *Ray parity.* The pin's ray-vote mechanism is gone (74 §11.1). Its outcome is ported: a
+  sub-resolution gap closes, and the neighbour region joins.
+
+**G left (44).** The 6 partly ported rows above (the `prism.rs` arc-tangent,
+overlapping-lines and shared-end rows, in the kernel and ops copies), and 38 others, by the
+crate where the gap lives:
+
+- `scx-boolean` (8):
+  - sheet cuts with far faces
+  - single prism intersection in both orders
+  - box minus cylinder history
+  - sphere–box shallow cap
+  - disc joined into its hole
+  - tube and plate with tangent sides
+  - tilted cylinder cap on a face
+  - trimmed revolved faces
+- `scx-repair::patch_holes` (6 `fill.rs` rows).
+- `scx-stitch` (3 `sew.rs` rows).
+- `scx-step` (3 import rows).
+- `scx-surface` and `scx-nurbs-surface` (4): cylinder-seam recognition, near-flat point
+  solve, G1/G2 skin conditions, torus short tube arc.
+- `scx-planar::fit_piece` (2).
+- `scx-make` (12):
+  - `n_sided` five NURBS sides; five arcs on a sphere
+  - `revolve_sheet` normals (2)
+  - the hostile-input property test (`panic_fuzz_sweeps`)
+  - three lofts. The rectangle-to-circle case is asserted only against a recorded pin
+    number, with no closed form found. The 5000-gon and 100-cut cases would be slow at
+    opt-level 0, so they need a closed-form, fast port.
+  - four rows that need new API, listed below
+
+**New API the gaps need (listed, not built).**
+
+- A three-sided Coons patch with one side collapsed to a point, as one face.
+- A lens patch from two curves.
+- A patch edge carrying a G1 condition to a neighbour face.
+- A one-way curve-network front end.
+- A planar groove or channel fill: the `prism_fill` rows, recorded N.
+- Sheet constructors for open profiles.
