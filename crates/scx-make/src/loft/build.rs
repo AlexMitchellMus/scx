@@ -1,6 +1,11 @@
 // Derived from solidcore `solidcore/crates/solidcore-ops/src/sweep.rs` (the loft's
 // `skin_ends`) at commit 03e16c9ee766de5b9b1ced845e5149d62ff493b8.
-// Upstream record (verbatim from that file): Upstream: none (not in SMLib).
+// Upstream record (verbatim from that file): Sweeps: planar faces, extrusion (straight or
+// drafted), revolution, sweep along a path, loft through sections or to a point, the sweep
+// of a profile placed at stations, the screw sweep of a thread or coil, and curves
+// projected onto or sectioning a face (named by its record index through the body's
+// [`Order`]). Profiles, paths and sections are lists of [`Curve`]s; each sweep returns a
+// new body.
 // Changes: the skin is CN4's `skin` with the square ends held as derivative polygons on the
 // rows' weights (the pin's skin took them homogeneous); the body is written with its walls'
 // pcurves known, one wall per matched segment, instead of read back from a skin face.

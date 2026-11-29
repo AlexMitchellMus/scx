@@ -1,6 +1,10 @@
 // Derived from solidcore `solidcore/crates/solidcore/src/sweep/loft_rails.rs` (the station
 // loop of the rail loft) at commit 03e16c9ee766de5b9b1ced845e5149d62ff493b8.
-// Upstream record (verbatim from that file): Upstream: none (not in SMLib).
+// Upstream record (verbatim from that file): Upstream: none (not in SMLib). The station
+// maps are SolidCraft's (`crates/kernel/src/ loft_rails.rs` at 52afe21: `railed`,
+// `station_map`, `rail`, `centroid`), moved into the kernel so no application builds them;
+// the certificate and the placement of the stations are new (tangency-labs/solidcore#3140,
+// its hull case).
 // Changes: the rails' maps are the caller's ([`Guides`]), so MK10b's affine and warped
 // stations plug in without this loop knowing them; a span still unproved at the wire cap
 // raises its walls' accuracy (research 75 §4.6, R6) instead of `RailPastStationCap`; the
