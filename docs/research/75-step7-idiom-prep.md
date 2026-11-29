@@ -4412,3 +4412,43 @@ difference through the full pipeline (no case was refused or failed).
 
 **Added work.** On the path where `a` and `b` are different, one pointer comparison. The
 same-body path does one entity walk of `a` for a difference and none for union or intersection.
+
+### 13.73 DF3 as built (11-28)
+
+The truth suite for deform and the volume maps; tests only, no change to a crate's source. Two files: `scx-surface/tests/volume_exact.rs` (the maps' derivatives against exact arithmetic) and `scx-deform/tests/jacobian.rs` (the deformed bodies against the Jacobian's closed forms). Together with DF1's nine truths (§13.60) and VM1's pin ports (`volume_map/tests.rs`: `pin_simple_truths`, `pin_frame_truths`, `pin_seam_takes_plus_pi`, `jacobian_matches_differences`, `map_then_inverse_is_identity`), they cover the truth row's references.
+
+Decisions.
+- **The finite-difference check is exact, not tolerant.** The step is `h = 2^-20`, a power of two, so `p +- h` is exact in rationals. `f(p +- h)` is formed in `scx_testkit::{Rat, Bound}` from certified enclosures of sine, cosine and square root (`Bound`'s Taylor series to 200 bits, plus a short series for the rational remainder of an angle that is not a double), and the angle difference of the unbend from `atan` of `cross / dot` of the two end vectors, again a certified series. The check therefore adds no rounding. What is left between the closed-form `push` and the difference is the difference's truncation `h^2 / 6 f'''`, stated per map and per direction in the test, plus `1e-13` for the closed form's own `f64` rounding. For: a wrong sign, a missing `1 / d` or a swapped column is order one, against a bound near `1e-13`. Against: the third-derivative bounds are by hand (bend: `(u + 1) / d^3` along `v`; twist: `rate^3` times the distance to the axis along `w`; unbend: `6 / r^2`, `24 d / r^3`), so a test written with too loose a bound would pass; `the_exact_difference_is_sharp` checks that the harness rejects a Jacobian off by `1e-3` relatively, by `1e-6` absolutely, or with a column swapped.
+- **The local coordinates are exact doubles** (`u, v = theta d, w` chosen as doubles, the frame axis-aligned with a double origin), so the difference's argument is not itself rounded. A skew frame is used where only closed-form comparisons are made (determinants, chain push, deform).
+- **The determinant is checked at three levels:** the map's own `jacobian` (`det = u / d` for the bend, `d / r` for the unbend, 1 for the twist, in three frames), a 3-point Gauss quadrature of that determinant over a block (exact: the integrand is linear in `u`), and `scx-mass` over the deformed body. All three equal `(u1^2 - u0^2) / 2d * dv * dw` (the bent block) or Pappus's `pi r^2 L c / d` (the rod).
+- **Bend then unbend is stated per vertex:** `64 eps ((|p| + 4) + (pi + 2) d + (|p| + 4) d / u)`, i.e. the angle `v / d` rounds to `eps pi`, is scaled back by `d`, and the local-frame conversion's `eps |p|` is seen at `1 / u`. Volume and area return to `1e-9` (the mass kernel's accuracy).
+
+Truths.
+
+| test | proves |
+|---|---|
+| `volume_exact::the_bend_jacobian_is_exact_to_the_differences_truncation` | `push`/`jacobian` of the bend equal the exact central difference, every column and component, over 4 neutral distances and 4 points (angles to 3 rad) |
+| `volume_exact::the_twist_jacobian_is_exact_to_the_differences_truncation` | the same for the twist, 4 pitches (one left-handed) and 3 points |
+| `volume_exact::the_unbend_jacobian_is_exact_to_the_differences_truncation` | the same for the unbend, with the radius and angle from certified square root and `atan` |
+| `volume_exact::the_exact_difference_is_sharp` | the harness fails a Jacobian off by `1e-3` relative, `1e-6` absolute or with the columns swapped |
+| `volume_exact::the_jacobian_determinant_is_u_over_d_one_and_d_over_r` | `det J` is `u / d`, 1 and `d / r` in the world, pin and skew frames |
+| `volume_exact::a_chains_push_is_the_product_of_its_steps_jacobians` | a three-step chain's push is the steps' pushes in order, and bend then unbend pushes every basis vector to itself |
+| `jacobian::a_bent_blocks_volume_is_the_integral_of_u_over_d` | six blocks (centred, off-centre, thin, far, wide, 2.5 rad): `scx-mass` of the bent body, the quadrature of `det J`, and the closed form agree; the volume ratio is the centroid's `u / d` |
+| `jacobian::a_bent_rods_volume_is_pappus` | four rods: volume `pi r^2 L c / d` and area `2 pi r L c / d + 2 pi r^2` |
+| `jacobian::the_unbend_takes_the_volume_back_by_d_over_r` | the unbent sector has the block's volume, and `det J` at its points is `d / r` |
+| `jacobian::the_bent_blocks_faces_are_exact_planes_and_coaxial_cylinders` | the four planes hold every vertex of their face to `1e-12` and the two cylinders are about the bend's axis with radii `u0`, `u1` |
+| `jacobian::bend_then_unbend_is_the_identity_to_the_stated_bound` | three blocks, as two calls and as a chain: every vertex within the bound above, volume and area to `1e-9` |
+
+Ports of the pin's map tests (truth row): `bend:1567, :1580` (`simple_map_rolls_planes`, `simple_derivatives_match_differences`), `twist:1078, :1089`, `unbend:1488, :1500` are VM1's `pin_*` tests and `jacobian_matches_differences` (central differences at `h = 1e-6`, `1e-6` tolerance); this suite replaces the pin's tolerance by the exact difference. `p1:2660` (`lifts_match_the_chain_rule_of_linear_maps`) and `p1:2918` (`wr45_lift_third_derivative_srf_matches_finite_differences`) test the pin's jet-lift functions for a surface in a volume, which the idiom port does not have (it composes closed forms by `push`); what they prove, the chain rule over compound maps, is `a_chains_push_is_the_product_of_its_steps_jacobians`. `p1:3053` (`wr45_compound_volume_and_srf_in_volume_end_to_end`) needs `SrfInVolume`, which is PK4/DF2's; its compound-map half is the same chain test, its surface half is VM1's `*_images_by_rule` tests. `bend:1775` (`wr59_wide_angle_pseudo_box_contains_image`) is VM1's `pin_wr59_boxes`.
+
+Runtime (release not needed; debug test profile, main box): the six `volume_exact` tests take 0.004 to 0.043 s each; the five `jacobian` tests 0.013 to 0.33 s (the rods, whose areas integrate a torus). Together under 0.7 s of test time. No source changed, so no added work.
+
+Defects found (cases of this suite that deform refuses though the body is valid; each is an `#[ignore]` test with its cause, not a loosened bound):
+1. `jacobian::a_thin_block_far_from_the_axis_is_bent`: a block `u in [30, 30.5]`, `w` 0.25 thick, at `d = 7` gives `Unsupported(Curve)`. `made::block` builds each edge's line from its vertices, whose direction leans off the axis by `eps |p| / length`; VM2's `ALIGNED` (16 eps) judges a direction alone, so a short edge far from the origin matches no rule, though its image would be right to `eps |p|`. A body from a STEP file has the same shape. The fix is to judge alignment by the position it moves the far end of the span (`angle * length <= ALIGNED * scale`), a VM2 change.
+2. `jacobian::a_small_bent_block_is_unbent`: a thin block at `u = 2`, `d = 0.4`, in the skew frame, bent and unbent (two calls, and as a chain), gives `MeetsAxis` from the stretch bound: the world box of an edge, turned back into the map's frame, reaches the axis. A sector of 2 rad at `u` 3 to 4, `d = 1`, is refused the same way when unbent in a second call (its chain passes). This is §13.60's open question 2 reached with bodies a third the size of DF1's.
+Neither is fixed here: both are in VM2's rules or DF1's `stretch` use, not a small change, and neither is a wrong result (each refuses by name). The identity and volume tests use cases clear of both.
+
+Open questions:
+1. Take the alignment test in VM2 as a length-weighted position test (defect 1)? It also governs the surface rules' `small(...)` tests and would need the same reading.
+2. Per-edge closed-form stretch (defect 2 and §13.60 question 2): a bound from the edge's own curve in the map's frame, not a world box.
+3. The `ignore`d tests are the acceptance for 1 and 2: remove the attribute when fixed.
