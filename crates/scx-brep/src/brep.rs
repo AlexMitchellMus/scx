@@ -10,7 +10,7 @@ use std::sync::Arc;
 use scx_num::extent3d::Extent3d;
 use scx_num::units::Resolution;
 
-use crate::body::{BodyCells, Seed};
+use crate::body::{BodyCells, FaceTree, Seed};
 use crate::draft::Draft;
 use crate::id::{EdgeId, FaceId, IdMap, RegionId, ShellId, VertexId};
 use crate::record::{EdgeAdj, EdgeGeom, FaceRecord, ShellRecord};
@@ -213,6 +213,14 @@ impl Brep {
             .faces_meeting(b)
             .into_iter()
             .map(move |f| Finished::look(at.face(f)))
+    }
+
+    /// The face box tree [`faces_meeting`](Self::faces_meeting) walks, read-only: for a
+    /// query that descends two bodies' trees together (research 74 §48). Built on first
+    /// read.
+    #[must_use]
+    pub fn face_tree(&self) -> FaceTree<'_> {
+        self.cells.boxes(&self.t, self.resolution).face_tree()
     }
 
     /// Empties every cell: the body cells, and the cells of each record this body alone

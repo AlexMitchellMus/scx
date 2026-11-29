@@ -40,6 +40,7 @@ mod tables;
 mod touched;
 mod view;
 
+pub use body::{FaceNode, FaceTree};
 pub use boundary::UvSide;
 pub use brep::Brep;
 pub use changes::{
