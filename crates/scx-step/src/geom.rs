@@ -18,6 +18,7 @@
 use scx_curve::{Circle, CurveError};
 use scx_curve::{Curve, Ellipse, Hyperbola, Line, Parabola};
 use scx_num::budget::{Budget, Stop};
+use scx_num::domain::Clamp;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Accuracy;
 use scx_num::units::Length;
@@ -265,11 +266,46 @@ pub(crate) fn surface(
         }
         geom::Surface::Revolution { .. } => Err(NotMade::Waits(Waits::Revolution)),
         geom::Surface::Extrusion { .. } => Err(NotMade::Waits(Waits::Extrusion)),
-        geom::Surface::Offset { .. } => Err(NotMade::Waits(Waits::OffsetSurface)),
+        geom::Surface::Offset {
+            basis, distance, ..
+        } => offset(basis, *distance, rec),
         geom::Surface::DegenerateTorus { .. } => Err(NotMade::Waits(Waits::DegenerateTorus)),
         geom::Surface::RectangularTrimmed { .. } => Err(NotMade::Waits(Waits::TrimmedSurface)),
         _ => Err(NotMade::Waits(Waits::OtherSurface)),
     }
+}
+
+/// An `OFFSET_SURFACE` whose basis is made exactly as an analytic kind (directly, or as an
+/// exact offset of one): the closed-form offset ([`Surface::offset`], O(1)), the distance along
+/// the basis's normal as ISO 10303-42 states it. `self_intersect` is the writer's note and is
+/// not read: a collapse is refused by the offset itself. A basis made only within a deviation
+/// (a recognition) has a normal the deviation does not bound, and a NURBS or procedural basis
+/// would be the procedural offset, whose faces the importer cannot use until their edges'
+/// pcurves are fitted (`Waits::PcurveFit`), so both still wait, before any fit is paid for.
+fn offset(
+    basis: &geom::Surface,
+    distance: f64,
+    rec: &mut Recognize<'_>,
+) -> Result<(Surface, Option<Length>), NotMade> {
+    if matches!(basis, geom::Surface::BSpline(_)) {
+        return Err(NotMade::Waits(Waits::OffsetSurface));
+    }
+    let (base, dev) = surface(basis, rec)?;
+    let exact = dev.is_none_or(|d| d.mm() == 0.0);
+    if !exact || matches!(base, Surface::Nurbs(_) | Surface::Procedural(_)) {
+        return Err(NotMade::Waits(Waits::OffsetSurface));
+    }
+    let over = base.domain().working(Clamp::Sample, Clamp::Sample);
+    let (moved, _) = base
+        .offset(
+            Length::from_mm(distance),
+            over,
+            rec.accuracy.length().mm(),
+            rec.budget,
+            rec.stop,
+        )
+        .map_err(|e| NotMade::Bad(GeomCause::Offset(e)))?;
+    Ok((moved, dev))
 }
 
 #[cfg(test)]
@@ -517,26 +553,57 @@ mod tests {
         assert_eq!(surface(&torus(5.0), &mut rec).unwrap().1, None);
     }
 
+    /// An `OFFSET_SURFACE` on an analytic basis is the closed-form offset at no budget; a
+    /// collapse is the offset's own refusal; a basis made only within a deviation waits.
     #[test]
-    fn splines_and_swept_kinds_wait_by_name() {
+    fn an_offset_of_an_analytic_basis_is_its_closed_form() {
         let position = Placement {
             origin: [0.0, 0.0, 0.0],
             axis: None,
             ref_direction: None,
         };
-        let s = geom::Surface::Offset {
-            basis: std::sync::Arc::new(geom::Surface::Plane { position }),
-            distance: 1.0,
+        let offset = |basis: geom::Surface, distance: f64| geom::Surface::Offset {
+            basis: std::sync::Arc::new(basis),
+            distance,
             self_intersect: Logical::False,
         };
+        let mut budget = Budget::new(1);
         let mut rec = Recognize {
             accuracy: Accuracy::new(Length::from_mm(1e-3)).unwrap(),
-            budget: &mut Budget::unlimited(),
+            budget: &mut budget,
             stop: &Stop::new(),
         };
+        let (s, dev) = surface(&offset(geom::Surface::Plane { position }, 1.0), &mut rec).unwrap();
+        assert_eq!(dev, None);
+        let Surface::Plane(p) = &s else {
+            panic!("{s:?}")
+        };
+        assert_eq!(p.frame().origin(), Point3::new(0.0, 0.0, 1.0));
+        // A cone of angle zero is made exactly as its cylinder, so its offset is made.
+        let cone = geom::Surface::Cone {
+            position,
+            radius: 1.0,
+            semi_angle: 0.0,
+        };
+        let (s, _) = surface(&offset(cone.clone(), 0.5), &mut rec).unwrap();
+        assert!(
+            matches!(&s, Surface::Cylinder(c) if c.radius().mm() == 1.5),
+            "{s:?}"
+        );
+        assert!(matches!(
+            surface(&offset(cone, -2.0), &mut rec),
+            Err(NotMade::Bad(GeomCause::Offset(_)))
+        ));
+        // A torus within the accuracy of a sphere is a recognition: its offset waits.
+        let torus = geom::Surface::Torus {
+            position,
+            major_radius: 5e-4,
+            minor_radius: 2.0,
+        };
         assert_eq!(
-            surface(&s, &mut rec).map(|_| ()),
+            surface(&offset(torus, 1.0), &mut rec).map(|_| ()),
             Err(NotMade::Waits(Waits::OffsetSurface))
         );
+        assert_eq!(rec.budget.used(), 0);
     }
 }
