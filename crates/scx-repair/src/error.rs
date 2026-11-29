@@ -214,7 +214,9 @@ pub enum HealCause {
     },
     /// The two edges of a sliver (a face bounded by two edges between the same two vertices)
     /// are not certified within the kept edge's reach of each other: collapsing it would move
-    /// the face across the removed edge farther than the kept edge records.
+    /// the face across the removed edge farther than the kept edge records. A gap the search
+    /// cannot tell from the reach within its cap (one sitting on it) ends here too, with the
+    /// bracket reached straddling the reach.
     NotCoincident {
         /// The sliver face.
         face: FaceId,
@@ -235,7 +237,8 @@ pub enum HealCause {
         /// The face.
         face: FaceId,
     },
-    /// Every use of a loop would be squeezed.
+    /// Every use of a loop would be squeezed, and it is not a face's one loop whose every
+    /// edge the item squeezes (a face that vanishes with the cluster).
     LoopVanishes {
         /// The face.
         face: FaceId,
