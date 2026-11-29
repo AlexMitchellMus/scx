@@ -152,6 +152,7 @@ pub fn trace_zeros(
             id,
             uv,
             tol,
+            bar: tol,
             g,
             j,
             d2,
@@ -717,6 +718,9 @@ pub(super) struct Cell<'a, R> {
     pub(super) id: usize,
     pub(super) uv: Extent2d,
     pub(super) tol: f64,
+    /// The bound the caller asks of each arc's chords, at most `tol`: their sag is kept
+    /// within half of it (73 §27).
+    pub(super) bar: f64,
     pub(super) g: Bounded,
     /// `|S_u|` and `|S_v|` over the cell, upper bounds.
     pub(super) j: [f64; 2],
@@ -1328,7 +1332,7 @@ impl<R: Rules> Cell<'_, R> {
         let (h_sig, h_tau, j_tau) = if over_s { (wu, wv, jv) } else { (wv, wu, ju) };
         let lead = h_sig + phi1.mag() * h_tau;
         let k = up(phi2.mag() * h_tau * j_tau + lead * lead * self.d2);
-        let target = 0.5 * self.tol;
+        let target = 0.5 * self.bar;
         let length = (sb - sa).abs();
         let n = if k > 0.0 && length > 0.0 {
             (length * (k / (8.0 * target)).sqrt()).ceil()

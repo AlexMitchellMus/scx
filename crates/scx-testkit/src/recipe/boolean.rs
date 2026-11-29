@@ -10,8 +10,7 @@ use scx_num::fmath;
 use super::convex::{Hull, overlap};
 use super::{
     BoxFace, FaceOrigin, Invariant, Kind, Lineage, Op, Outcome, Part, Recipe, Shape, Truth,
-    Unsupported, block_at, built, cells, cylinder_at, frame_at, recipe, sphere_at, step, torus_at,
-    truth_of,
+    block_at, built, cells, cylinder_at, frame_at, recipe, sphere_at, step, torus_at, truth_of,
 };
 use crate::analytic::Frame;
 use crate::solid::{self, Hole};
@@ -567,7 +566,6 @@ pub(super) fn recipes(res: f64) -> Vec<Recipe> {
     );
 
     // --- boolean_api: pairs the analytic SSI has no closed form for (SS2, spiric) ---------
-    let ssi = |a: Kind, b: Kind| Outcome::Unsupported(Unsupported::SsiPair { kinds: [a, b] });
     // r = 2, h = 20 pipe plus an r = 1.5, h = 10 branch along +y from the axis; the branch's
     // overlap with the pipe is the quadrature above. The walls meet in one quartic loop
     // (the saddle curve), which the general intersector traces (SM9): one region, one
@@ -665,14 +663,17 @@ pub(super) fn recipes(res: f64) -> Vec<Recipe> {
     ] {
         let slab = block_at(origin, size);
         let t = sum_truth(&ring, &slab);
-        v.push(recipe(
-            name,
-            "boolean_api::point_contacts",
-            ring.clone(),
-            vec![step(Op::Union, slab)],
-            ssi(Kind::Plane, Kind::Torus),
-            t,
-        ));
+        v.push(
+            recipe(
+                name,
+                "boolean_api::point_contacts",
+                ring.clone(),
+                vec![step(Op::Union, slab)],
+                touching(1),
+                t,
+            )
+            .pinched(),
+        );
     }
 
     // --- near-coplanar fronts (boolean_coplanar_merge) --------------------------------------

@@ -31,7 +31,7 @@ pub use error::{SingularKind, SsiError};
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
-use scx_num::units::{Accuracy, Resolution};
+use scx_num::units::{Accuracy, Length, Resolution};
 use scx_surface::{Closed, Surface};
 
 /// Where two surfaces meet within their extents: by a closed form, or traced by the
@@ -60,11 +60,12 @@ pub fn intersect(
     be: &Extent2d,
     acc: [Accuracy; 2],
     res: Resolution,
+    within: Length,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Answer, SsiError> {
     match analytic::intersect(a, ae, b, be, acc, res) {
         Closed::Solved(i) => Ok(Answer::Closed(i)),
-        _ => general::intersect(a, ae, b, be, acc, res, budget, stop).map(Answer::Traced),
+        _ => general::intersect(a, ae, b, be, acc, res, within, budget, stop).map(Answer::Traced),
     }
 }
