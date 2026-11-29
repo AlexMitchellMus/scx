@@ -32,14 +32,17 @@ use super::{Hom, Solved, station};
 use crate::Surface;
 use crate::blend::section::SectionMemo;
 use crate::blend::section::form::form_in;
-use crate::blend::section::tay::{Tay, tay_sqrt_with};
+use crate::blend::section::tay::Tay;
 use crate::blend::{Blend, Fullness, Section};
 
 /// The coefficients of `e` kept: `e^0` to `e^4`, what the form of order 4 takes.
 const E: usize = 5;
 /// A series in `e` whose coefficients are series in the spine parameter.
 type R = Tay<Ser, E>;
-type V = Vec3<R>;
+/// The same cut to `N` coefficients of `e`: pass `j` of the iteration fixes `e^j` and reads
+/// only the coefficients up to it, so it runs at `N = j + 1`.
+type RN<const N: usize> = Tay<Ser, N>;
+type VN<const N: usize> = Vec3<RN<N>>;
 
 /// Why a span has no series.
 pub(super) enum Fail {
@@ -49,20 +52,67 @@ pub(super) enum Fail {
     Over,
 }
 
-fn lifted(v: Vec3<Ser>) -> V {
-    Vec3::new(R::constant(v.x), R::constant(v.y), R::constant(v.z))
+fn lifted<const N: usize>(v: Vec3<Ser>) -> VN<N> {
+    Vec3::new(RN::constant(v.x), RN::constant(v.y), RN::constant(v.z))
+}
+
+/// The first `N` coefficients of `d`.
+fn cut<const N: usize>(d: &R) -> RN<N> {
+    Tay {
+        c: core::array::from_fn(|i| d.at(i)),
+    }
+}
+
+/// `1 / b`, the constant term's reciprocal taken once (a quotient of series divides each
+/// coefficient by it).
+fn recip<const N: usize>(b: &RN<N>) -> RN<N> {
+    let r0 = Ser::lift(1.0) / b.at(0);
+    let mut q = RN::<N>::zero();
+    q.set(0, r0);
+    for i in 1..N {
+        let mut sum = Ser::lift(0.0);
+        for k in 1..=i {
+            sum = sum + b.at(k) * q.at(i - k);
+        }
+        q.set(i, -(sum * r0));
+    }
+    q
+}
+
+/// `sqrt(y)`: `r_0 = sqrt(y_0)`, `r_i = (y_i - sum_{k=1..i-1} r_k r_(i-k)) / (2 r_0)`, the
+/// division by `2 r_0` taken once.
+fn root<const N: usize>(y: &RN<N>) -> RN<N> {
+    let r0 = y.at(0).sqrt();
+    let half = Ser::lift(0.5) / r0;
+    let mut r = RN::<N>::zero();
+    r.set(0, r0);
+    for i in 1..N {
+        let mut sum = y.at(i);
+        for k in 1..i {
+            sum = sum - r.at(k) * r.at(i - k);
+        }
+        r.set(i, sum * half);
+    }
+    r
 }
 
 /// The point and the unit normal on the side `sign` of `s` at `x + (du, dv)`, `du` and `dv`
-/// series in `e` with no constant term; `None` for a kind with no formula over `R` or where
-/// the box leaves the home piece.
-fn offset(s: &Surface, near: Point2, sign: f64, at: [Ser; 2], du: &R, dv: &R) -> Option<(V, V)> {
+/// series in `e` with no constant term; `None` for a kind with no formula over the ring or
+/// where the box leaves the home piece.
+fn offset<const N: usize>(
+    s: &Surface,
+    near: Point2,
+    sign: f64,
+    at: [Ser; 2],
+    du: &RN<N>,
+    dv: &RN<N>,
+) -> Option<(VN<N>, VN<N>)> {
     if !station::in_piece(s, near, at[0].value(), at[1].value()) {
         return None;
     }
-    let (u, v) = (R::constant(at[0]) + *du, R::constant(at[1]) + *dv);
+    let (u, v) = (RN::constant(at[0]) + *du, RN::constant(at[1]) + *dv);
     let (u, v) = (D1::variable(u, 0), D1::variable(v, 1));
-    let p: [D1<R>; 3] = match s {
+    let p: [D1<RN<N>>; 3] = match s {
         Surface::Plane(k) => k.eval(u, v, near).to_array(),
         Surface::Cylinder(k) => k.eval(u, v, near).to_array(),
         Surface::Cone(k) => k.eval(u, v, near).to_array(),
@@ -77,7 +127,7 @@ fn offset(s: &Surface, near: Point2, sign: f64, at: [Ser; 2], du: &R, dv: &R) ->
         Vec3::new(x.v, y.v, z.v),
     );
     let n = su.cross(sv);
-    let k = R::lift(sign) / tay_sqrt_with(&n.dot(n), Ser::sqrt);
+    let k = recip(&root(&n.dot(n))) * RN::constant(Ser::lift(sign));
     Some((pt, n * k))
 }
 
@@ -121,6 +171,57 @@ fn inverse(m: &[[Ser; 4]; 4]) -> Option<[[Ser; 4]; 4]> {
     out.iter().flatten().all(Ser::is_finite).then_some(out)
 }
 
+/// What the iteration reads of the station: each support's surface, home piece, side and
+/// feet parameters, the spine's point and tangent, and the ball's radius.
+struct Ctx<'a> {
+    supports: [(&'a Surface, Point2, f64, [Ser; 2]); 2],
+    c: Vec3<Ser>,
+    d: Vec3<Ser>,
+    r: Ser,
+}
+
+/// Pass `j = N - 1` of the chord iteration: `delta` is right to `e^(j-1)`, and on return to
+/// `e^j`. The residual is taken at `N` coefficients, which is all its `e^j` reads.
+fn pass<const N: usize>(
+    ctx: &Ctx<'_>,
+    inv: &[[Ser; 4]; 4],
+    delta: &mut [R; 4],
+    j: usize,
+) -> Result<(), Fail> {
+    let [(s1, h1, g1, a1), (s2, h2, g2, a2)] = ctx.supports;
+    let [da, db, dc, dd] = delta.each_ref().map(cut::<N>);
+    let (p1, m1) = offset(s1, h1, g1, a1, &da, &db).ok_or(Fail::NoSeries)?;
+    let (p2, m2) = offset(s2, h2, g2, a2, &dc, &dd).ok_or(Fail::NoSeries)?;
+    let tau_r = RN::<N>::of_terms(ctx.r, ctx.r);
+    let v1 = p1 + m1 * tau_r;
+    let g = v1 - (p2 + m2 * tau_r);
+    let h = (v1 - lifted::<N>(ctx.c)).dot(lifted::<N>(ctx.d));
+    let f = [g.x.at(j), g.y.at(j), g.z.at(j), h.at(j)];
+    for (di, row) in delta.iter_mut().zip(inv) {
+        let mut step = Ser::lift(0.0);
+        for (&a, &fj) in row.iter().zip(&f) {
+            step = step + a * fj;
+        }
+        di.set(j, -step);
+    }
+    Ok(())
+}
+
+/// The feet's curves `F_i(1 + e)` at `delta`, to `N` coefficients: the jets `c_ik`.
+fn ends<const N: usize>(
+    ctx: &Ctx<'_>,
+    delta: &[R; 4],
+) -> Result<([Vec3<Ser>; E], [Vec3<Ser>; E]), Fail> {
+    let [(s1, h1, g1, a1), (s2, h2, g2, a2)] = ctx.supports;
+    let [da, db, dc, dd] = delta.each_ref().map(cut::<N>);
+    let (p1, _) = offset(s1, h1, g1, a1, &da, &db).ok_or(Fail::NoSeries)?;
+    let (p2, _) = offset(s2, h2, g2, a2, &dc, &dd).ok_or(Fail::NoSeries)?;
+    let jet = |p: &VN<N>| -> [Vec3<Ser>; E] {
+        core::array::from_fn(|k| Vec3::new(p.x.at(k), p.y.at(k), p.z.at(k)))
+    };
+    Ok((jet(&p1), jet(&p2)))
+}
+
 /// Whether the blend's Gⁿ section has a series at all: equal area, on supports the ring has
 /// formulas for.
 pub(super) fn has_series(blend: &Blend) -> bool {
@@ -157,24 +258,28 @@ pub(super) fn controls(
     let [u1, v1, u2, v2] = sol.x;
     let (a1, a2) = ([u1, v1], [u2, v2]);
     let (c, d) = sol.spine;
-    let (cs, ds) = (lifted(c), lifted(d));
-    let r = sol.feet.r;
+    let ctx = Ctx {
+        supports: [
+            (s1.surface(), h1, g1, [u1, v1]),
+            (s2.surface(), h2, g2, [u2, v2]),
+        ],
+        c,
+        d,
+        r,
+    };
 
     // J0 by columns in (u1, v1, u2, v2): the e^1 coefficient of each offset point along one
     // parameter, the first three rows the points' difference, the fourth the first foot's
     // component along the spine
-    let x = R::of_terms(Ser::lift(0.0), Ser::lift(1.0));
-    let o_r = R::zero();
+    let x = RN::<2>::of_terms(Ser::lift(0.0), Ser::lift(1.0));
+    let o_r = RN::<2>::zero();
     let mut jac = [[Ser::lift(0.0); 4]; 4];
     for k in 0..4 {
         let (du, dv) = if k % 2 == 0 { (x, o_r) } else { (o_r, x) };
-        let (surface, near, sign, at, by) = if k < 2 {
-            (s1.surface(), h1, g1, a1, 1.0)
-        } else {
-            (s2.surface(), h2, g2, a2, -1.0)
-        };
+        let (i, by) = if k < 2 { (0, 1.0) } else { (1, -1.0) };
+        let (surface, near, sign, at) = ctx.supports[i];
         let (p, m) = offset(surface, near, sign, at, &du, &dv).ok_or(Fail::NoSeries)?;
-        let w = p + m * R::constant(r);
+        let w = p + m * RN::constant(r);
         let g = Vec3::new(w.x.at(1), w.y.at(1), w.z.at(1));
         let h = if k < 2 { g.dot(d) } else { Ser::lift(0.0) };
         let col = [
@@ -191,40 +296,30 @@ pub(super) fn controls(
     }
     let inv = inverse(&jac).ok_or(Fail::Over)?;
 
-    // the chord iteration: each pass fixes one more coefficient of `e`
-    let tau_r = R::of_terms(r, r);
+    // the chord iteration: pass `j` fixes the coefficient `e^j`, the form of order `n` takes
+    // them to `e^n`
     let mut delta = [R::zero(); 4];
-    for _ in 1..E {
-        let [da, db, dc, dd] = delta;
-        let (p1, m1) = offset(s1.surface(), h1, g1, a1, &da, &db).ok_or(Fail::NoSeries)?;
-        let (p2, m2) = offset(s2.surface(), h2, g2, a2, &dc, &dd).ok_or(Fail::NoSeries)?;
-        let v1p = p1 + m1 * tau_r;
-        let g = v1p - (p2 + m2 * tau_r);
-        let h = (v1p - cs).dot(ds);
-        let f = [g.x, g.y, g.z, h];
-        for (di, row) in delta.iter_mut().zip(&inv) {
-            let mut step = R::zero();
-            for (&a, &fj) in row.iter().zip(&f) {
-                step = step + R::constant(a) * fj;
-            }
-            *di = *di - step;
-            di.set(0, Ser::lift(0.0));
+    for j in 1..=n {
+        match j {
+            1 => pass::<2>(&ctx, &inv, &mut delta, j)?,
+            2 => pass::<3>(&ctx, &inv, &mut delta, j)?,
+            3 => pass::<4>(&ctx, &inv, &mut delta, j)?,
+            _ => pass::<5>(&ctx, &inv, &mut delta, j)?,
         }
     }
-    let [da, db, dc, dd] = delta;
-    let (p1, _) = offset(s1.surface(), h1, g1, a1, &da, &db).ok_or(Fail::NoSeries)?;
-    let (p2, _) = offset(s2.surface(), h2, g2, a2, &dc, &dd).ok_or(Fail::NoSeries)?;
-    let jet = |p: &V, shift: bool| -> [Vec3<Ser>; E] {
-        core::array::from_fn(|k| {
-            let q = Vec3::new(p.x.at(k), p.y.at(k), p.z.at(k));
-            if k == 0 && shift {
-                q - Vec3::new(Ser::lift(o.x), Ser::lift(o.y), Ser::lift(o.z))
-            } else {
-                q
-            }
+    let (p1, p2) = match n {
+        2 => ends::<3>(&ctx, &delta)?,
+        3 => ends::<4>(&ctx, &delta)?,
+        _ => ends::<5>(&ctx, &delta)?,
+    };
+    let jet = |p: &[Vec3<Ser>; E]| -> [Vec3<Ser>; E] {
+        core::array::from_fn(|k| match (k, p.get(k)) {
+            (0, Some(&q)) => q - Vec3::new(Ser::lift(o.x), Ser::lift(o.y), Ser::lift(o.z)),
+            (_, Some(&q)) => q,
+            _ => Vec3::new(Ser::lift(0.0), Ser::lift(0.0), Ser::lift(0.0)),
         })
     };
-    let (c1, c2) = (jet(&p1, true), jet(&p2, true));
+    let (c1, c2) = (jet(&p1), jet(&p2));
     if !c1
         .iter()
         .chain(&c2)

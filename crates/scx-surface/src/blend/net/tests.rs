@@ -378,7 +378,10 @@ fn zz_probe() {
         fullness: Fullness::EqualArea,
     };
     let b = square(5.0, section, x_line(5.0));
-    let n: usize = std::env::var("ZZN").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let n: usize = std::env::var("ZZN")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(1);
     let t0 = std::time::Instant::now();
     let mut last = None;
     for _ in 0..n {
