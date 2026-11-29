@@ -25,8 +25,8 @@ fn imp(a: &Brep, b: &Brep) -> Result<(Imprint, u64), BooleanError> {
     let doc = Document::default();
     let ops = Operands { a, b };
     let mut budget = Budget::unlimited();
-    let i = run(a, b)?;
-    let f = face_face(ops, &i, &mut budget, &Stop::new())?;
+    let mut i = run(a, b)?;
+    let f = face_face(ops, &mut i, &mut budget, &Stop::new())?;
     let before = budget.used();
     let m = imprint(ops, &i, &f, doc, &mut budget, &Stop::new())?;
     Ok((m, budget.used() - before))
