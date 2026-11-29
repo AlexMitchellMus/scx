@@ -766,7 +766,7 @@ fn halve(
             )
         }
         Class::Meets => {
-            let m = 0.5 * (a + b);
+            let m = split(seg, a, b, r, q);
             if depth == 0 || !(a < m && m < b) {
                 return Step::Near;
             }
@@ -774,6 +774,22 @@ fn halve(
                 .then(|| halve(seg, m, b, r, q, depth - 1, budget))
         }
     }
+}
+
+/// Where to halve `a..b`: the middle, or the first of a few points beside it whose
+/// position is not level with `q`. The halves share that point as an end, and a shared end
+/// level with `q` leaves both undecided on this ray however far they are halved; the
+/// middle of an arc lands there whenever `q` sits on a dyadic angle, such as a cell edge
+/// at `u = o.x + R cos(pi/4)`. Any split is exact, so this only picks a decidable one.
+fn split(seg: &Seg<'_>, a: f64, b: f64, r: u8, q: (Ivl, Ivl)) -> f64 {
+    for f in [0.5, 0.375, 0.625, 0.4375, 0.5625] {
+        let m = a + f * (b - a);
+        let p = rot_p(r, seg.enclose(Ivl::from(m)));
+        if p.y.lo >= q.1.hi || p.y.hi < q.1.lo {
+            return m;
+        }
+    }
+    0.5 * (a + b)
 }
 
 /// What a piece or subtree adds to a winding number.
