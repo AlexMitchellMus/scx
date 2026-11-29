@@ -7362,7 +7362,8 @@ were on a busier box.
 ### 53b.5 Gates
 
 - `cargo clippy -p scx-ssi -p scx-hlr --all-targets -- -D warnings`: clean.
-- `cargo nextest run -p scx-ssi -p scx-hlr`: 184 passed, 1 skipped.
+- `cargo nextest run -p scx-ssi -p scx-hlr`: 184 passed, 1 skipped; after merging main, 196
+  passed, 2 skipped.
 - `cargo test -p scx-difftest --release --test diff t_ssi`: 2 passed.
 
 ### 53b.6 Open questions
