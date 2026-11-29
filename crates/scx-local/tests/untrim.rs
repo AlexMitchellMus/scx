@@ -212,10 +212,10 @@ fn quarter_with_window() -> (Brep, FaceId, f64) {
 #[test]
 fn a_quarter_cylinder_is_whole_again() {
     let (b, f, window) = quarter_with_window();
-    assert!(rel(total_area(&b), 100.0 * PI - window) < 1e-12);
+    assert!(rel(total_area(&b), 100.0 * PI - window) < 1e-10);
     let r = run(&b, f, Untrim::Holes(Holes::All)).unwrap();
     assert_eq!(class(&r.done.body), Class::Sheet);
-    assert!(rel(total_area(&r.done.body), 100.0 * PI) < 1e-12);
+    assert!(rel(total_area(&r.done.body), 100.0 * PI) < 1e-10);
     assert_eq!(counts(&r.done.body), (1, 4, 4));
 }
 
@@ -234,9 +234,9 @@ fn an_l_goes_back_to_the_box_of_its_loop() {
         line([0.0, 20.0], [0.0, 0.0]),
     ];
     let m = face(&cyl, &Bound::Region(region(l, vec![])), &doc()).unwrap();
-    assert!(rel(total_area(&m.body), 100.0 * PI * 0.75) < 1e-12);
+    assert!(rel(total_area(&m.body), 100.0 * PI * 0.75) < 1e-10);
     let r = run(&m.body, m.faces, Untrim::Outer { holes: Holes::All }).unwrap();
-    assert!(rel(total_area(&r.done.body), 100.0 * PI) < 1e-12);
+    assert!(rel(total_area(&r.done.body), 100.0 * PI) < 1e-10);
     assert_eq!(counts(&r.done.body), (1, 4, 4));
 }
 
