@@ -25,9 +25,10 @@
 //! pieces wholly ahead adds the change in "at or above" between its first start and its
 //! last end, which telescopes, so a whole subtree costs two endpoint tests; a piece whose
 //! box meets the point is bisected. An endpoint level with the point leaves the ray
-//! undecided, and the next of four rays (`+u`, `-u`, `+v`, `-v`) is tried. A piece still
-//! meeting the point at [`DEPTH`] halvings answers [`UvSide::Near`]. The query point is an
-//! interval, so a lift by a period is certified too.
+//! undecided, and the next ray is tried: `+u`, `-u`, `+v`, `-v`, then four oblique ones
+//! (`rot`), so a point level with vertices on both its `u` and `v` lines is still told. A
+//! piece still meeting the point at [`DEPTH`] halvings answers [`UvSide::Near`]. The query
+//! point is an interval, so a lift by a period is certified too.
 
 use core::cmp::Ordering;
 
@@ -68,6 +69,11 @@ const LEAF: usize = 4;
 const DEPTH: u32 = 48;
 /// Box evaluations one query may spend on halvings before it answers `None`.
 const BUDGET: u32 = 4096;
+/// Rays tried from a point: the four axis directions, then four oblique ones ([`rot`]).
+const RAYS: u8 = 8;
+/// The slope of the oblique rays against the axis ones: the golden ratio's inverse, far
+/// from any dyadic angle or small rational slope a model's vertices could share.
+const OBLIQUE: f64 = 0.618_033_988_749_894_9;
 /// Lifts by a period one query may try per axis.
 const MAX_LIFTS: i64 = 8;
 
@@ -630,9 +636,9 @@ impl Tree {
         Some(self.pieces.get(next as usize)?.start)
     }
 
-    /// Where the lifted point `q` lies, trying the four rays in turn.
+    /// Where the lifted point `q` lies, trying the rays in turn ([`rot`]).
     fn side_at(&self, rec: &FaceRecord, q: (Ivl, Ivl), budget: &mut u32) -> Option<UvSide> {
-        'rays: for r in 0..4 {
+        'rays: for r in 0..RAYS {
             let q = rot(r, q);
             let mut w = 0;
             for run in &self.runs {
@@ -900,18 +906,31 @@ const fn neg(x: Ivl) -> Ivl {
     Ivl::new(-x.hi, -x.lo)
 }
 
-/// Turn `r` of four (each a rotation, so winding numbers keep): the ray along `+x` in the
-/// turned plane is `+u`, `-u`, `+v`, `-v` in the face's.
-const fn rot(r: u8, (x, y): (Ivl, Ivl)) -> (Ivl, Ivl) {
-    match r {
+/// Turn `r` of [`RAYS`]: the ray along `+x` in the turned plane is, in the face's, `+u`,
+/// `-u`, `+v`, `-v` for the first four (exact quarter turns), and for the next four the same
+/// turned further by the oblique map `(x, y) -> (x + k y, y - k x)`, `k` = [`OBLIQUE`]. Each
+/// map is linear with a positive determinant (1, or `1 + k²`), so it keeps winding numbers,
+/// and the oblique one is taken in interval arithmetic, so the turned boxes and points
+/// enclose the true ones. An oblique ray is tried only where all four axis rays met an
+/// endpoint level with the point: a vertex or piece end on the same `u` or `v` line (a sphere's
+/// equator holding a cut circle's vertex, with the cut's centre on it). The oblique slope
+/// puts such a point level with the ray only by coincidence.
+fn rot(r: u8, (x, y): (Ivl, Ivl)) -> (Ivl, Ivl) {
+    let (x, y) = match r % 4 {
         0 => (x, y),
         1 => (neg(x), neg(y)),
         2 => (y, neg(x)),
         _ => (neg(y), x),
+    };
+    if r < 4 {
+        (x, y)
+    } else {
+        let k = Ivl::from(OBLIQUE);
+        (x + k * y, y - k * x)
     }
 }
 
-const fn rot_p(r: u8, p: P) -> P {
+fn rot_p(r: u8, p: P) -> P {
     let (x, y) = rot(r, (p.x, p.y));
     Point2::new(x, y)
 }
@@ -1263,6 +1282,36 @@ mod tests {
         assert_eq!(side(&hole, 0.5, 0.5), Some(UvSide::Outside));
         assert_eq!(side(&hole, 5.0, -3.0), Some(UvSide::Inside));
         assert_eq!(side(&hole, 1.0, 0.25), Some(UvSide::Near));
+    }
+
+    #[test]
+    fn a_point_level_with_vertices_on_every_axis_ray_is_told() {
+        // A diamond about (0.3, 0.7): a vertex lies on each of the four axis rays from the
+        // centre. A side's end is `a + (b - a)` in intervals, which holds `b` but is wider
+        // than a point here, so each axis ray meets an end level with the centre and is
+        // undecided; an oblique ray tells.
+        let pts = [(0.5, 0.7), (0.3, 0.9), (0.1, 0.7), (0.3, 0.5)];
+        let f = face(plane(), vec![polygon(&pts)]);
+        let ends: Vec<P> = f.loops[0].uses.iter().map(|u| pcurve_end(u, 1.0)).collect();
+        let level = |p: P| {
+            (p.y.lo <= 0.7 && 0.7 <= p.y.hi && p.y.lo < p.y.hi)
+                || (p.x.lo <= 0.3 && 0.3 <= p.x.hi && p.x.lo < p.x.hi)
+        };
+        assert!(ends.iter().all(|&p| level(p)), "{ends:?}");
+        assert_eq!(side(&f, 0.3, 0.7), Some(UvSide::Inside));
+        // The same diamond as a hole in the plane: the centre is outside.
+        let mut cw = pts;
+        cw.reverse();
+        let hole = face(plane(), vec![polygon(&cw)]);
+        assert_eq!(side(&hole, 0.3, 0.7), Some(UvSide::Outside));
+    }
+
+    /// The enclosure of use `u`'s pcurve at `t`.
+    fn pcurve_end(u: &EdgeUse, t: f64) -> P {
+        let UseGeom::Pcurve { curve, .. } = &u.geom else {
+            panic!("a point use");
+        };
+        curve.point_over(Ivl::from(t))
     }
 
     #[test]

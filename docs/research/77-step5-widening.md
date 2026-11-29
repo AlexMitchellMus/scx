@@ -1236,6 +1236,109 @@ against 410 ns; unchanged within noise. The offset tests take about 150 s in a d
 (the biquadratic base the longest; the pole refusal spends the whole fold cap before the fit
 refuses), against about 56 s before FT7c.
 
+## FT6b as built (11-29)
+
+FT6b gives `Draft::transform` an honest signature. FT6 left one search inside the map: an `OnChart` pcurve whose edge parameter shifts under a non-similarity was fitted by `spline_pcurve` on an internal unlimited budget. FT6b moves such a pcurve exactly instead, so `transform` does no budgeted work and keeps its `(map, doc)` signature truthfully.
+
+### The choice: an exact shifted `OnChart`, not a budgeted transform
+
+The two options were (a) give `transform` a `Budget`/`Stop` so a long refit can be stopped, or (b) carry a parameter shift in `OnChart` so no refit is needed.
+
+- **Why (b) is exact.** An `OnChart` is the chart's inverse of the 3-D curve at the curve's own parameter. Under a non-similarity the refit face is `to_nurbs` of the old surface, which keeps the kind's uv (D13). The edge's new parameter is s = (t + by)/stretch (`ParamShift`). So the new pcurve is the old one at t = stretch·s − by. That is the old pcurve read through an affine map. No approximation is involved.
+- **For (b):**
+  - Exact. The moved use lies on its edge to 1e-12 in the test, against a fit to the use's reach before. No fitted bound is recorded; the use keeps its old bound carried by the map, as every kept use does.
+  - Fast. Moving a pcurve is a few multiplies. The oblique-cap transform goes from 77–142 ms to 0.41–0.70 ms, the cost of the NURBS image and the box (measured below).
+  - Honest signature without ripple. `transform` keeps `(map, doc)` because nothing in it searches. About 12 callers need no budget.
+  - Smaller API. `TransformError::Fit` (added by FT6) is removed, and with it the transform's use of `spline_pcurve`, `PcurveAim`, `Budget` and `Stop`.
+  - Deterministic and record-stable. The shift is two numbers stored with the pcurve.
+- **Against (b):**
+  - `OnChart`, a public type, grows two fields (`shift`, and the stored `domain` it implies).
+  - A new record tag, `on_chart_shifted`. Old records read unchanged.
+  - Each shifted evaluation pays one multiply-add on the parameter plus a factor k^i on the i-th derivative. Unshifted pcurves take the old path, bit for bit.
+  - Only kinds with an exact move are covered. `AngleLine`/`AngleWave` under a stretch other than 1 are still refused as `PcurveKind`. That case is unreachable on a refit face: only a parabola's shift stretches, and a parabola's pcurve on a surface of revolution is `OnChart`. A future kind with no exact move would reopen the question.
+- **For (a):** general. Any future kind could be fitted, and a caller could stop a long transform.
+- **Against (a):**
+  - It threads a budget through about 12 callers for work that (b) shows is removable.
+  - The result stays approximate, with a recorded fitted bound.
+  - It stays slow: about 0.1 s per oblique rim.
+  - Under "fastest correct" and "one honest signature per op", a budget on an operation that need not search is the wrong shape.
+
+Decision: (b).
+
+### Why the shift lives in `OnChart`, not in an affine `Chart`
+
+An `OnChart`'s curve and chart can be stale relative to the current edge after earlier similar maps (only uv-preserving maps are applied to them). A reparametrization of the existing use's pcurve is correct whatever those hold. Changing the chart instead would also change what every other reader of the chart sees.
+
+### What was built
+
+- **`scx_curve::ParamShift`** gains:
+  - `try_affine(by, stretch) -> Option<Self>`: finite, stretch > 0.
+  - `unapply(s)`: the inverse of `apply`.
+  - `then(next) -> Option<Self>`: composition.
+  - `domain(ParamDomain) -> Option<ParamDomain>`: a domain moved by the shift.
+- **`scx_num::domain::ParamDomain::negated`**, total: the domain run backward.
+- **`scx_curve::OnChart`:**
+  - New fields `shift: ParamShift` (`NONE` from `new`) and `domain: ParamDomain`, the curve's domain moved by the shift.
+  - `reparametrized(shift) -> Result<Self>`: composes, `NotFinite(Origin)` on overflow.
+  - `shift()`.
+  - `domain()` is now `const` and returns the stored domain.
+  - `point`, `jet_over`, `enclose_over`, `enclose_jet_over`, `reversed`, `restrict`, `closest` and `invert` honour the shift.
+  - `over` and `reference` stay on the 3-D curve's parameter.
+  - Every unshifted path is guarded by `shift == NONE` and keeps its old arithmetic, so existing results are the same bits.
+- **`scx-record`:**
+  - Tag `on_chart_shifted` (9) writes the `on_chart` body plus `[by, stretch]`.
+  - A stretch that is not positive and finite is refused as `BadInterval` at the shift's offset.
+- **`scx-mass` `breaks`:** the 3-D curve's NURBS knots are moved through the shift.
+- **`scx_brep` `transform`:**
+  - `refit_use` keeps a pcurve with an unshifted parameter, and otherwise moves it with `reparametrized`, which now has an `OnChart` arm.
+  - Removed: the `spline_pcurve` fallback, the `Refitted` record, `TransformError::Fit`.
+
+### Tests
+
+- **Renamed and rewritten, on purpose:** `a_stretch_refits_an_on_chart_pcurve` became `a_stretch_moves_an_on_chart_pcurve_exactly`.
+  - The old test proved that the oblique cap's `OnChart` rim, under a skew stretch, was fitted as a NURBS pcurve and lay on its edge within its reach.
+  - The new one proves:
+    - no pcurve is a NURBS (nothing is fitted);
+    - exactly one use per frame is a shifted `OnChart`;
+    - that use lies on its edge to 1e-12;
+    - every use is still within its reach at 400 samples.
+- **New `scx-curve` unit tests (chart.rs):**
+  - `a_shifted_pcurve_is_the_pcurve_at_the_moved_parameter`: jets to order 2, derivatives scaled by k^i, to 1e-12.
+  - `a_shift_composes_and_reverses`.
+  - `shifted_intervals_enclose_the_values`.
+  - `a_shifted_pcurve_inverts_on_its_own_parameter`: domain and `closest` on s.
+- **`scx-record` round trip:** every third generated `OnChart` is shifted, reversed on odd draws. `on_chart_shifted` therefore round-trips to the bit in both encodings.
+- **Unchanged:** `a_non_similar_map_keeps_the_closed_form` (scx-mass truth) and FT6's other refit tests pass as before.
+
+### Costs
+
+Measured with a throwaway timer, none committed. Release build.
+
+| | before (FT6, main) | after (FT6b) |
+|---|---|---|
+| fits inside `transform`, scx-brep + scx-mass suites | 3 (all on the oblique-cap rims) | 0 |
+| oblique-cap transform (one `OnChart` rim moved; whole `transform` call, three frames, two runs) | 77–142 ms | 0.41–0.70 ms |
+| refit with nothing to fit | 13–47 µs | unchanged path |
+| unshifted `OnChart` evaluation | — | same code path (guarded), same bits |
+
+The difftest groups `t_transform`, `t_pcurve_write`, `t_pcurve`, `t_curve` and `t_mass` pass unchanged.
+
+### Choices (for and against)
+
+- **The domain is stored, not derived.** `domain()` stays a `const` accessor rather than computing `shift.domain(curve.domain())` on each call.
+  - For: no `Option` on a hot accessor; one computation per construction.
+  - Against: the stored value must be built the same way on every path. `reversed` and the record reader both go through `shift.domain(curve.domain())`, so a periodic base matches to the bit. `reversed` uses `0.0 - by` so a zero shift stays +0.
+- **The shift composes rather than replacing.** A pcurve shifted twice holds one composed shift.
+  - For: one affine map per evaluation, whatever the history.
+  - Against: composition rounds once per step. Each step is exact to an ulp of the shift's terms.
+- **`AngleLine`/`AngleWave` with stretch other than 1 stay a typed refusal.**
+  - For: unreachable today. Giving them a stretch field would be API with no caller.
+  - Against: a new non-similar case that reaches them would be refused rather than moved.
+
+### Open
+
+- None blocking. If a kind with no exact move ever needs moving, the question of (a) reopens. It should then come with the same before/after counts.
+
 ## OF2 as built (11-29)
 
 `Surface::offset` now routes the kinds with no closed form onto `PK2`'s `Definition::Offset`

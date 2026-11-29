@@ -26,10 +26,12 @@ use crate::profile::{Loop2, Seg2};
 
 /// The vector operations the recognition keeps from the pin's construction order (`hypot`'s
 /// overflow behaviour, the order of the products).
-trait Vector2 {
+pub(crate) trait Vector2 {
     fn is_finite(&self) -> bool;
     fn cross(self, rhs: Self) -> f64;
     fn length_hypot(self) -> f64;
+    fn perp(self) -> Self;
+    fn angle(self) -> f64;
 }
 
 impl Vector2 for Vec2 {
@@ -41,6 +43,12 @@ impl Vector2 for Vec2 {
     }
     fn length_hypot(self) -> f64 {
         fmath::hypot(self.x, self.y)
+    }
+    fn perp(self) -> Self {
+        Self::new(-self.y, self.x)
+    }
+    fn angle(self) -> f64 {
+        fmath::atan2(self.y, self.x)
     }
 }
 
@@ -1050,3 +1058,7 @@ pub fn loop_ellipse(lp: &Loop2) -> Option<LoopEllipse> {
         ratio,
     })
 }
+
+#[cfg(test)]
+#[path = "recognition_scalar_tests.rs"]
+mod scalar_tests;

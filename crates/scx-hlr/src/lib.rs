@@ -56,8 +56,8 @@ pub use outline::{
 };
 pub use scene::{Scene, prepare};
 pub use silhouette::{
-    Exactness, OnFace, Silhouette, SilhouetteCurve, Silhouettes, Undecided, Unsupported, Why,
-    silhouettes,
+    EdgeMeet, Exactness, OnFace, Silhouette, SilhouetteCurve, Silhouettes, Undecided, Unsupported,
+    Why, silhouettes,
 };
 pub use tolerance::{PARALLEL, ROUNDING};
 pub use view::View;

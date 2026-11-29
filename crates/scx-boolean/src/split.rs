@@ -101,7 +101,9 @@ pub enum SplitRefusal {
         /// The face it ends inside.
         face: FaceId,
     },
-    /// Two tools (by index, ascending) cut `face` along a shared stretch.
+    /// Two tools (by index, ascending) cut `face` along a shared stretch that is not the
+    /// whole of both cuts: one runs on past the other, or they overlap part way.
+    /// ([`split_faces`](crate::split_faces) makes cuts that are one stretch one edge.)
     ToolsOverlap {
         /// The tools.
         tools: [usize; 2],

@@ -153,11 +153,13 @@ pub use invert::{Closest, Foot, Inversion};
 pub use meet::{Meet, MeetError, points_meet};
 pub use offset::{Collapse, OffsetError};
 pub use one_plane::{CREASE, NotNear, plane_bound};
-pub use pcurve::{Check, CurveKind, PcurveError, SurfaceKind, pcurve_of, pcurve_of_projection};
+pub use pcurve::{
+    Check, CurveKind, PcurveError, SurfaceKind, near_form, pcurve_of, pcurve_of_projection,
+};
 pub use plane::Plane;
 pub use procedural::{
-    Definition, Extrusion, Fold, InVolume, MAX_FOLD_PIECES, Motion, NetProof, Offset, OffsetProof,
-    PathMotion, Procedural, ProceduralError, RadialLaw, Revolution, Screw, Sweep,
+    BlendSurface, Definition, Extrusion, Fold, InVolume, MAX_FOLD_PIECES, Motion, NetProof, Offset,
+    OffsetProof, PathMotion, Procedural, ProceduralError, RadialLaw, Revolution, Screw, Sweep,
 };
 pub use project::{ProjectError, Projected, drop_curve, project_curve};
 pub use recognize::{Candidate, Recognized, Written, candidates, recognize, recognize_written};

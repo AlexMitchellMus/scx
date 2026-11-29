@@ -55,6 +55,7 @@ mod given;
 mod imprint;
 mod imprint_curves;
 mod imprint_op;
+mod interference;
 mod intersect;
 mod merge;
 mod nary;
@@ -72,6 +73,9 @@ pub use error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported}
 pub use given::{Fact, Incidences, boolean_given};
 pub use imprint_curves::{Cut, CutRefusal, CutRegion, CutUnsupported, Imprinted, imprint_curves};
 pub use imprint_op::{Imprint, imprint};
+pub use interference::{
+    Contact, Interference, InterferenceRefusal, InterferenceUnsupported, interference,
+};
 pub use intersect::intersect;
 pub use merge::{Cells, Merged, merge};
 pub use nary::boolean_all;

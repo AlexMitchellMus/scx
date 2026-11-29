@@ -176,6 +176,23 @@ impl ParamDomain {
         to.is_finite().then_some(Self::AtMost { to })
     }
 
+    /// The domain of the parameter negated, `t -> -t`: each end negated and the sides
+    /// swapped, a period's start moved to `-(base + period)`. Exact: negation rounds
+    /// nothing, so every end stays finite.
+    #[must_use]
+    pub fn negated(self) -> Self {
+        match self {
+            Self::Periodic { period, base } => Self::Periodic {
+                period,
+                base: -(base + period),
+            },
+            Self::Bounded(e) => Self::Bounded(e.negated()),
+            Self::AtLeast { from } => Self::AtMost { to: -from },
+            Self::AtMost { to } => Self::AtLeast { from: -to },
+            Self::Unbounded => Self::Unbounded,
+        }
+    }
+
     /// The range of one period, for a periodic direction.
     #[must_use]
     pub fn period(&self) -> Option<f64> {
