@@ -199,7 +199,10 @@ mod tests {
             v(f64::MAX, f64::MAX, 0.0),
             v(f64::MIN_POSITIVE, f64::MIN_POSITIVE, 0.0),
         ));
-        assert!(same_direction(v(0.6, 0.0, 0.8), v(3.0, 0.0, 4.0)));
+        assert!(same_direction(v(0.75, 0.0, 1.0), v(3.0, 0.0, 4.0)));
+        // 0.6 and 0.8 are not 3/5 and 4/5 in binary: exactly, another direction (a seam,
+        // which keeps a vertex and never makes a wrong mesh).
+        assert!(!same_direction(v(0.6, 0.0, 0.8), v(3.0, 0.0, 4.0)));
         assert!(!same_direction(v(0.0, 0.0, 0.0), v(0.0, 0.0, 0.0)));
         assert!(!same_direction(v(0.0, 0.0, 1.0), v(0.0, 0.0, 0.0)));
         assert!(!same_direction(v(0.0, 0.0, 1.0), v(0.0, 0.0, -1.0)));

@@ -424,7 +424,7 @@ mod tests {
         let folded = tri([[2., 0., 0.], [0., 0., 0.], [0., 0., 1.]]);
         assert!(!conflicts([0, 1, 2], a, [1, 0, 3], folded));
         // The same three ids twice.
-        assert!(conflicts([0, 1, 2], a, [2, 1, 0], tri([a[2], a[1], a[0]])));
+        assert!(conflicts([0, 1, 2], a, [2, 1, 0], [a[2], a[1], a[0]]));
     }
 
     #[test]
