@@ -43,11 +43,17 @@
 //! not a closed form, records its bound ([`Fit`]); slots, obrounds and corner reliefs are cut,
 //! and one that cannot be is refused. Curves are crossed by pairs from a box tree, under a work
 //! limit ([`CROSSING_WORK`]).
+//!
+//! [`fold`] places a development's panels and bends in space from one root per piece: each
+//! panel's frame and the map between its flat and its surface ([`FoldedPanel`]), each bend's
+//! wrap round its axis and its inverse ([`Bent`]), and how far each loop's closing bend misses
+//! in space. Building the folded solid from them is a composition for a later layer.
 
 mod bend;
 mod chart;
 mod cross;
 mod develop;
+mod fold;
 pub mod hermite;
 mod joint;
 mod outline;
@@ -66,6 +72,7 @@ pub use develop::{
     CROSSING_WORK, Development, EDGE_TOL, EdgeFrom, Fit, FitBound, Fitted, FlatPanel, Mismatch,
     PIECE_GAP, REACH_TOL, Trim, Zone, develop,
 };
+pub use fold::{ACROSS_TOL, Bent, Fold, FoldedPanel, Unwrapped, fold};
 pub use joint::{
     Anchor, Bend, BendSide, Corner, CornerRelief, Cut, Datum, Joint, JointKind, LAP_ALONG_TOL, Lap,
     Relief, Rip, Tail, ZoneEnds,
@@ -74,7 +81,7 @@ pub use outline::{Outline, OutlineError, OutlineFault};
 pub use refusal::{
     JointRefusal, PanelRefusal, Refusal, RuleRefusal, SheetCause, SheetDefect, SheetError,
 };
-pub use rigid::Rigid2;
+pub use rigid::{FRAME_TOL, Rigid2, Rigid3};
 pub use rule::{BendRule, RollNeutral};
 pub use seg::{ARC_RADIUS_TOL, MAX_BEZIER_DEGREE, Measure, Seg, SegFault};
 pub use sheet::{JointId, MAX_JOINTS, MAX_PANELS, PanelId, Sheet, SheetParts};

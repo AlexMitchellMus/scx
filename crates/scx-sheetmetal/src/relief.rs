@@ -23,11 +23,11 @@ use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Vec3;
 
-use crate::bend::{BendMap, JointFrame, Side};
+use crate::bend::{BendMap, JointFrame, Side, Wrap};
 use crate::cross::{Unresolved, crossings, extremes, line_past, part, place_on, portion};
 use crate::develop::{EDGE_TOL, FitBound, Zone};
 use crate::hermite::{self, ROUNDING};
-use crate::joint::{Anchor, Bend, BendSide, Corner, CornerRelief};
+use crate::joint::{Anchor, Bend, Corner, CornerRelief};
 use crate::outline::Outline;
 use crate::refusal::{JointRefusal, Refusal, SheetCause, SheetDefect, SheetError};
 use crate::rip::with_ends;
@@ -42,31 +42,6 @@ pub(crate) const TEAR_TOL: f64 = 1e-3;
 /// How far (parameter) [`walk_from`] looks either side of where it starts to find the way into
 /// the band.
 const PROBE: f64 = 1e-4;
-
-/// Where a bend's sheet lies round its axis: the pin's `Wrap`.
-#[derive(Debug, Clone, Copy)]
-struct Wrap {
-    /// 1 where the bend turns toward the material, so the sheet runs round its outside; −1
-    /// where it turns away.
-    sign: f64,
-    /// The sheet's radius round the axis on the panels' side.
-    sheet: f64,
-    setback: f64,
-}
-
-impl Wrap {
-    /// The point `along` the joint, turned `phi` round the bend from the `a` panel's tangent
-    /// line, `depth` into the material, in the bend's frame at its `a` anchor.
-    fn at(&self, along: f64, phi: f64, depth: f64) -> Vec3 {
-        let rho = self.sheet - self.sign * depth;
-        let (s, c) = fmath::sin_cos(phi);
-        Vec3::new(
-            along,
-            self.sign * (self.sheet - rho * c),
-            rho * s - self.setback,
-        )
-    }
-}
 
 /// A torn end of a bend's zone in the flat, from `from` along the joint on the `a` panel's
 /// tangent line to `to` on the `b` panel's: at each turn `φ` round the bend, the length along
@@ -93,17 +68,8 @@ pub(crate) fn torn(
     (from, to): (f64, f64),
 ) -> Result<(Vec<Seg>, FitBound), JointRefusal> {
     let (t, theta) = (thickness.mm(), bend.angle);
-    let setback = bend.setback(thickness).mm();
-    let sign = match bend.side {
-        BendSide::TowardMaterial => 1.0,
-        BendSide::AwayFromMaterial => -1.0,
-    };
-    let wrap = Wrap {
-        sign,
-        sheet: bend.radius.mm() + if sign > 0.0 { t } else { 0.0 },
-        setback,
-    };
-    let neutral = bend.radius.mm() + rule.k() * t;
+    let wrap = Wrap::of(bend, thickness, rule);
+    let (setback, neutral, sign) = (wrap.setback, wrap.neutral, wrap.sign);
     let straight = vec![Seg::Line {
         start: frame.at(from, -setback),
         end: frame.at(to, theta * neutral - setback),
