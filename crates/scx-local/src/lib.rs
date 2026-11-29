@@ -3,5 +3,30 @@
 //! replace and delete faces with the gap healed, fillet identification and removal, untrim,
 //! extend, dome and the face draft.
 //!
-//! Empty until LO2: the crate exists so that its place in `layers.txt` (after `scx-repair`) is
-//! fixed before work starts (task LY3).
+//! Built so far:
+//!
+//! - [`remove_faces`] (LO2): faces taken away with the gap left open; a solid becomes a sheet.
+//! - [`replace_faces`] (LO3): analytic faces put on new analytic surfaces, the body closed
+//!   around them with its topology kept.
+//! - [`dome`] (LO9): a planar face raised into an exact rational cap on its own edges.
+//! - [`untrim`] (LO7): a face's holes taken away and its outer loop put back on the natural
+//!   boundary of its surface.
+//!
+//! Every operation takes `&Brep`, builds one [`Draft`](scx_brep::Draft) and does not run the
+//! result contract (research 78 R11).
+
+pub mod dome;
+mod error;
+mod remove;
+mod replace;
+mod untrim;
+
+pub use dome::{
+    DomeDefect, DomeError, DomeRefusal, DomeShape, DomeUnsupported, Domed, Profile, dome,
+};
+pub use error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
+pub use remove::{NoItems, Removal, remove_faces};
+pub use replace::{
+    ReplaceDefect, ReplaceError, ReplaceRefusal, ReplaceUnsupported, Replaced, replace_faces,
+};
+pub use untrim::{Holes, LoopId, Untrim, Untrimmed, untrim};
