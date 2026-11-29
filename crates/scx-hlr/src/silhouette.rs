@@ -29,6 +29,7 @@ use scx_brep::op::{Cx, Event, Trace};
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, UvSide};
 use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Stop};
+use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -80,6 +81,7 @@ pub enum Why {
 
 /// One silhouette curve of one face.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Silhouette {
     /// The face.
     pub face: FaceId,
@@ -90,7 +92,28 @@ pub struct Silhouette {
     pub accuracy: Exactness,
     /// The part of the curve on the face.
     pub on_face: OnFace,
+    /// Where the curve meets the face's boundary edges, found while it was trimmed: in
+    /// closed form against a plane or a torus's angles, or refined along the edge for a
+    /// traced curve (research 74 §55d). The curve's image only touches such an edge's image there (the
+    /// edge lies on the surface), and a touch at a curve's end is not certain to survive
+    /// the rounding of the two images, so the drawing cuts the edge here itself (research
+    /// 74 §55b).
+    pub meets: Vec<EdgeMeet>,
 }
+
+/// A point where a silhouette meets a boundary edge of its face: the edge and its own
+/// parameter there (within the edge's interval).
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct EdgeMeet {
+    /// The edge.
+    pub edge: EdgeId,
+    /// The edge's parameter.
+    pub t: f64,
+}
+
+/// The splits on a silhouette curve and the edge meets found with them.
+type Splits = (Vec<f64>, Vec<EdgeMeet>);
 
 /// A silhouette curve, in closed form.
 #[derive(Debug, Clone, PartialEq)]
@@ -424,7 +447,7 @@ impl Run<'_, '_> {
         };
         let mut out = Vec::with_capacity(candidates.len());
         for cand in candidates {
-            let on_face = self.trim(&cand, rims, uv, fbox, tol.near(None))?;
+            let (on_face, meets) = self.trim(&cand, rims, uv, fbox, tol.near(None))?;
             // A candidate wholly off the face is not one of its silhouettes.
             if matches!(&on_face, OnFace::Proved(p) if p.is_empty()) {
                 continue;
@@ -434,6 +457,7 @@ impl Run<'_, '_> {
                 curve: cand.curve,
                 accuracy,
                 on_face,
+                meets,
             });
         }
         Ok(Ok(out))
@@ -449,18 +473,25 @@ impl Run<'_, '_> {
         uv: &Extent2d,
         fbox: &Extent3d,
         near: f64,
-    ) -> Result<OnFace, HlrError> {
-        let splits = match &cand.splitter {
-            Splitter::Found(found) => found.clone(),
+    ) -> Result<(OnFace, Vec<EdgeMeet>), HlrError> {
+        let found = match &cand.splitter {
+            Splitter::Found(Ok(splits)) => {
+                let meets = self.found_meets(&cand.curve, splits, rims)?;
+                Ok((splits.clone(), meets))
+            }
+            Splitter::Found(Err(why)) => Err(*why),
             Splitter::Plane(frame) => self.plane_splits(&cand.curve, frame, rims, fbox)?,
         };
-        let splits = match splits {
+        let (splits, meets) = match found {
             Ok(s) => s,
             Err(why) => {
-                return Ok(OnFace::Undecided {
-                    over: cand.range,
-                    why,
-                });
+                return Ok((
+                    OnFace::Undecided {
+                        over: cand.range,
+                        why,
+                    },
+                    Vec::new(),
+                ));
             }
         };
         let face = self.face;
@@ -488,25 +519,61 @@ impl Run<'_, '_> {
         } else {
             open_pieces(cand.range, splits, &mut keep)?
         };
-        Ok(match pieces {
+        let on_face = match pieces {
             Some(p) => OnFace::Proved(p),
             None => OnFace::Undecided {
                 over: cand.range,
                 why: Undecided::Classification,
             },
-        })
+        };
+        Ok((on_face, meets))
+    }
+
+    /// The edge meets at closed-form splits (a torus's): each split's point, inverted onto
+    /// every boundary edge, meets the edges it lies on within their own interval and `near`
+    /// (a split comes from one edge, but the point may be a vertex shared with another; a
+    /// split of the contour's other branch lies off the edge and meets none).
+    fn found_meets(
+        &mut self,
+        curve: &SilhouetteCurve,
+        splits: &[f64],
+        rims: &[Rim<'_>],
+    ) -> Result<Vec<EdgeMeet>, HlrError> {
+        let face = self.face.id();
+        let mut meets = Vec::new();
+        for &t in splits {
+            let p = curve.point(t);
+            for rim in rims {
+                self.budget.charge(1)?;
+                let inv = rim
+                    .curve
+                    .invert_within(p, Some(&rim.interval), self.budget, self.stop)
+                    .map_err(|error| HlrError::Curve { face, error })?;
+                if let Inversion::Inside(foot) = inv
+                    && foot.distance <= rim.near
+                {
+                    meets.push(EdgeMeet {
+                        edge: rim.edge,
+                        t: foot.at,
+                    });
+                }
+            }
+        }
+        Ok(meets)
     }
 
     /// The parameters on `curve` where the boundary edges cross the plane of `frame` near
-    /// it.
+    /// it, and the edges' own parameters there (in the edge's interval: an overlap on a
+    /// closed edge may run past the end of its turn).
     fn plane_splits(
         &mut self,
         curve: &SilhouetteCurve,
         frame: &Frame,
         rims: &[Rim<'_>],
         fbox: &Extent3d,
-    ) -> Result<Result<Vec<f64>, Undecided>, HlrError> {
+    ) -> Result<Result<Splits, Undecided>, HlrError> {
         let mut splits = Vec::new();
+        let mut meets = Vec::new();
         for rim in rims {
             let hits = match plane_hits(
                 self.face.id(),
@@ -520,23 +587,41 @@ impl Run<'_, '_> {
                 Ok(h) => h,
                 Err(why) => return Ok(Err(why)),
             };
-            let mut at = |p: Point3| {
+            let mut at = |p: Point3, on_edge: f64| {
                 let (t, dist) = locate(curve, p);
                 if dist <= rim.near {
                     splits.push(t);
+                    meets.push(EdgeMeet {
+                        edge: rim.edge,
+                        t: into_interval(rim, on_edge),
+                    });
                 }
             };
             for hit in hits {
                 match hit {
-                    CurveSurfaceHit::Point { point, .. } => at(point),
+                    CurveSurfaceHit::Point { point, t, .. } => at(point, t),
                     CurveSurfaceHit::Overlap { t } => {
-                        at(rim.curve.point(t.min()));
-                        at(rim.curve.point(t.max()));
+                        at(rim.curve.point(t.min()), t.min());
+                        at(rim.curve.point(t.max()), t.max());
                     }
                 }
             }
         }
-        Ok(Ok(splits))
+        Ok(Ok((splits, meets)))
+    }
+}
+
+/// `t` on `rim`'s curve brought into the edge's own interval: a closed edge's parameter a
+/// whole number of periods outside it (an overlap piece across the start of the turn runs
+/// past its end) is moved back by those periods; any other is left as it is.
+fn into_interval(rim: &Rim<'_>, t: f64) -> f64 {
+    let (lo, hi) = (rim.interval.min(), rim.interval.max());
+    match rim.curve.domain() {
+        ParamDomain::Periodic { period, .. } if t < lo || t > hi => {
+            let w = lo + (t - lo).rem_euclid(period);
+            if w <= hi { w } else { t }
+        }
+        _ => t,
     }
 }
 
@@ -845,4 +930,31 @@ fn kept(
         }
     }
     Ok(Some(out))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    /// An overlap's parameter on a closed edge is brought into the edge's interval by whole
+    /// periods; one inside it, or on an edge that is not closed, is left as it is.
+    #[test]
+    fn a_closed_edges_parameter_is_brought_into_its_interval() {
+        let circle =
+            Curve::Circle(Circle::new(Frame::WORLD, Length::from_mm(2.0), Sense::Forward).unwrap());
+        let line = Curve::Line(Line::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)).unwrap());
+        let rim = |curve| Rim {
+            edge: EdgeId::from_raw(0),
+            curve,
+            interval: Extent1d::new(1.0, 1.0 + TAU).unwrap(),
+            near: 1e-9,
+        };
+        let (c, l) = (rim(&circle), rim(&line));
+        assert_eq!(into_interval(&c, 2.0), 2.0);
+        assert!((into_interval(&c, 2.0 + TAU) - 2.0).abs() < 1e-15);
+        assert!((into_interval(&c, 0.5) - (0.5 + TAU)).abs() < 1e-15);
+        assert_eq!(into_interval(&l, 0.5), 0.5);
+        assert_eq!(into_interval(&l, 2.0 + TAU), 2.0 + TAU);
+    }
 }
