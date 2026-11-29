@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! `sweep_two_rails` (research 75 MK10b), judged against closed forms: a line between two
+//! `sweep_two_rails` (research 75 `MK10b`), judged against closed forms: a line between two
 //! parallel line rails sweeps a planar strip exactly; diverging line rails scale a cubic
 //! profile in closed form (by the chord with `Scale`, only across with `Stretch`); a curved
 //! pair is certified within the tolerance with stations added; a closed profile, or one off
@@ -21,6 +21,7 @@ use scx_brep::Document;
 use scx_make::loft::{LoftError, LoftRefusal, RailSheet, sweep_two_rails};
 use scx_make::{Made, MakeError, RailFit};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::NurbsSurface;
@@ -52,10 +53,10 @@ const BUMP: [[f64; 3]; 4] = [
 /// The bump at the cubic's parameter `u`, its x scaled by `kx`, its z by `kz`, at y = `y`.
 fn bump_at(u: f64, kx: f64, kz: f64, y: f64) -> [f64; 3] {
     let b = [
-        (1.0 - u).powi(3),
-        3.0 * u * (1.0 - u).powi(2),
+        fmath::powi(1.0 - u, 3),
+        3.0 * u * (1.0 - u) * (1.0 - u),
         3.0 * u * u * (1.0 - u),
-        u.powi(3),
+        fmath::powi(u, 3),
     ];
     let mut q = [0.0, y, 0.0];
     for (w, c) in b.iter().zip(BUMP) {
@@ -107,7 +108,10 @@ fn bounds(m: &Made<RailSheet>) -> Vec<f64> {
 }
 
 fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
-    (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>().sqrt()
+    (0..3)
+        .map(|k| (a[k] - b[k]) * (a[k] - b[k]))
+        .sum::<f64>()
+        .sqrt()
 }
 
 fn line_rails(far_x: f64) -> [NurbsCurve<3>; 2] {

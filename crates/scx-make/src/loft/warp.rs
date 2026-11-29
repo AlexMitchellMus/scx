@@ -106,11 +106,11 @@ pub(super) fn warp_station(
         ss += s * s;
         st += s * t;
         tt += t * t;
-        bs = bs + (*q - q_mid) * s;
-        bt = bt + (*q - q_mid) * t;
+        bs += (*q - q_mid) * s;
+        bt += (*q - q_mid) * t;
     }
     let det = ss * tt - st * st;
-    if det.is_nan() || det <= 1e-10 * (ss + tt).powi(2).max(1e-300) {
+    if det.is_nan() || det <= 1e-10 * ((ss + tt) * (ss + tt)).max(1e-300) {
         return Err(LoftError::Refused(LoftRefusal::RailsInLine { span }));
     }
     let u = (bs * tt - bt * st) * (1.0 / det);
@@ -144,15 +144,15 @@ pub(super) fn warp_station(
         })
         .sum::<f64>()
         / n;
-    let c2 = width.max(tiny).powi(2);
+    let c2 = width.max(tiny) * width.max(tiny);
     // A point beside a smooth joint takes the field's first-order part about the joint, a
     // linear map, so the joint's three points stay in line and the station stays tangent
     // there: the field itself would bend them and crease the loft.
     let anchors = tangent_anchors(station, &moved, tiny);
     let phi = |x: Point3, centre: Point3, anchor: Option<Point3>| match anchor {
-        None => 1.0 / (x.distance(centre).powi(2) + c2).sqrt(),
+        None => 1.0 / (x.distance(centre) * x.distance(centre) + c2).sqrt(),
         Some(a) => {
-            let r2 = a.distance(centre).powi(2) + c2;
+            let r2 = a.distance(centre) * a.distance(centre) + c2;
             (1.0 - (a - centre).dot(x - a) / r2) / r2.sqrt()
         }
     };
@@ -176,7 +176,7 @@ pub(super) fn warp_station(
             .iter()
             .zip(&w)
             .fold(Vec3::ZERO, |d, (centre, wk)| d + *wk * phi(*p, *centre, *a));
-        *p = *p + d;
+        *p += d;
     }
     with_points(station, &moved)
 }
@@ -280,7 +280,7 @@ fn solve(m: Vec<Vec<f64>>, b: Vec<Vec3>) -> Option<Vec<Vec3>> {
                 for (x, y) in row.iter_mut().skip(c).zip(prow.iter().skip(c)) {
                     *x -= f * y;
                 }
-                *bv = *bv - *pb * f;
+                *bv -= *pb * f;
             }
         }
     }
@@ -290,7 +290,7 @@ fn solve(m: Vec<Vec<f64>>, b: Vec<Vec3>) -> Option<Vec<Vec3>> {
         let (row, bv) = rows.get(r)?;
         let mut acc = *bv;
         for (k, xj) in sol.iter().enumerate() {
-            acc = acc - *xj * row.get(n - 1 - k).copied()?;
+            acc -= *xj * row.get(n - 1 - k).copied()?;
         }
         let diag = row.get(r).copied()?;
         sol.push(acc * (1.0 / diag));

@@ -13,7 +13,7 @@
 // loft's, `min(3, wires - 1)`, not an option. Errors are typed.
 
 //! [`sweep_two_rails`]: one open profile swept along two rails (research 75 §4.1; task
-//! MK10b; the NURBS Book §10.4's birail).
+//! `MK10b`; the NURBS Book §10.4's birail).
 //!
 //! The profile starts on the first rail's start and ends on the second's. At the common
 //! parameter `f` of the rails (each rail's domain mapped linearly onto `[0, 1]`) the chord
@@ -88,7 +88,7 @@ pub fn sweep_two_rails(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Made<RailSheet>, MakeError> {
-    check_tolerance(tolerance, doc)?;
+    check_tolerance(tolerance, *doc)?;
     let res = doc.resolution().zone().mm();
     let birail = Birail::new(profile, rails, fit, res)?;
     let first = Start {
@@ -209,9 +209,9 @@ impl<'a> Birail<'a> {
         let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
         for q in &points {
             let q = q.to_array();
-            for i in 0..3 {
-                lo[i] = lo[i].min(q[i]);
-                hi[i] = hi[i].max(q[i]);
+            for ((l, h), &x) in lo.iter_mut().zip(hi.iter_mut()).zip(q.iter()) {
+                *l = l.min(x);
+                *h = h.max(x);
             }
         }
         let chord = s1.p - s0.p;
@@ -332,7 +332,7 @@ fn chord_frame(
     size: f64,
     f: f64,
 ) -> Result<(Vec3, Vec3), LoftError> {
-    if !(chord.length() > 1e-6 * size.max(1e-9)) {
+    if chord.length().is_nan() || chord.length() <= 1e-6 * size.max(1e-9) {
         return Err(LoftError::Refused(LoftRefusal::ChordShrinks { f }));
     }
     let across = chord
@@ -341,7 +341,7 @@ fn chord_frame(
         .as_vec();
     let mean = (t0 + t1) * 0.5;
     let along = mean - across * mean.dot(across);
-    if !(along.length() > 1e-6) {
+    if along.length().is_nan() || along.length() <= 1e-6 {
         return Err(LoftError::Refused(LoftRefusal::NoTravel { f }));
     }
     let along = along

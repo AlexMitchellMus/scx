@@ -108,7 +108,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use scx_algo::bernstein::{Bernstein2, Bounded, Half, RootLimits, bernstein_roots};
+use scx_algo::bernstein::Bounded;
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
@@ -129,15 +129,12 @@ use super::pieces::{Candidates, boxes_apart};
 use super::traced::{
     Branch, Certificate, End, Ends, Node, NodeKind, OnSurface, Rim, Touch, Traced,
 };
+use super::zeros::{
+    ArcOut, Cell, Chain, Critical, Halt, Near, Open, Rules, Screen, Square, StallAt, casteljau_err,
+    derivative_bounds, diagonal, lerp, link, range, rim, root, strict_sign, trace_cell,
+};
 use crate::analytic::{Contact, Overlap};
 use crate::error::SsiError;
-
-/// The finest square: `2^-MAX_LEVEL` of the piece. Grid coordinates are integers at this
-/// scale, so every square's corners are exact.
-const MAX_LEVEL: u32 = 48;
-
-/// The most vertices one arc of one square may need before the square is split instead.
-const MAX_VERTICES: usize = 4096;
 
 /// The steps of the bisection that places a clip point on a chord.
 const CLIP_STEPS: usize = 40;
@@ -148,152 +145,6 @@ const NEWTON_STEPS: usize = 8;
 /// The part of the tolerance a critical cell's zero box is grown by, for the rounding of
 /// the surface point it is centred at.
 const ROUNDING: f64 = 1e-6;
-
-/// `2^MAX_LEVEL`, the grid's scale.
-#[allow(clippy::cast_precision_loss)]
-const SCALE: f64 = (1_u64 << MAX_LEVEL) as f64;
-
-// ---------------------------------------------------------------------------------------
-// Small Bernstein tools.
-
-/// `+1` or `-1` when every value of `b` over the square is strictly of that sign, past its
-/// rounding bound; `None` otherwise.
-fn strict_sign(b: &Bounded) -> Option<i8> {
-    let lo = (Ivl::from(b.f.min_coefficient()) - Ivl::from(b.err)).lo;
-    let hi = (Ivl::from(b.f.max_coefficient()) + Ivl::from(b.err)).hi;
-    if lo > 0.0 {
-        Some(1)
-    } else if hi < 0.0 {
-        Some(-1)
-    } else {
-        None
-    }
-}
-
-/// An interval holding every value of `b` over the square.
-fn range(b: &Bounded) -> Ivl {
-    Ivl::new(
-        (Ivl::from(b.f.min_coefficient()) - Ivl::from(b.err)).lo,
-        (Ivl::from(b.f.max_coefficient()) + Ivl::from(b.err)).hi,
-    )
-}
-
-/// `b` with its parameters exchanged (the error bound is unchanged: no arithmetic).
-fn transpose(b: &Bounded) -> Option<Bounded> {
-    let (du, dv) = b.f.degrees();
-    let c = b.f.coefficients();
-    let mut out = Vec::with_capacity(c.len());
-    for j in 0..=dv {
-        for i in 0..=du {
-            out.push(*c.get(i * (dv + 1) + j)?);
-        }
-    }
-    Some(Bounded {
-        f: Bernstein2::new(dv, du, out).ok()?,
-        err: b.err,
-    })
-}
-
-/// The value at `t` of the 1D Bernstein polynomial `c` (de Casteljau).
-fn eval1(c: &[f64], t: f64) -> f64 {
-    let mut w = c.to_vec();
-    let n = w.len();
-    for level in 1..n {
-        for k in 0..n - level {
-            if let (Some(&a), Some(&b)) = (w.get(k), w.get(k + 1))
-                && let Some(x) = w.get_mut(k)
-            {
-                *x = (1.0 - t) * a + t * b;
-            }
-        }
-    }
-    w.first().copied().unwrap_or(0.0)
-}
-
-/// The two halves of the 1D polynomial `c` split at `t`, each on `[0, 1]`.
-fn split1(c: &[f64], t: f64) -> (Vec<f64>, Vec<f64>) {
-    let mut w = c.to_vec();
-    let n = w.len();
-    let mut left = Vec::with_capacity(n);
-    let mut right = Vec::with_capacity(n);
-    left.extend(w.first().copied());
-    right.extend(w.last().copied());
-    for level in 1..n {
-        for k in 0..n - level {
-            if let (Some(&a), Some(&b)) = (w.get(k), w.get(k + 1))
-                && let Some(x) = w.get_mut(k)
-            {
-                *x = (1.0 - t) * a + t * b;
-            }
-        }
-        left.extend(w.first().copied());
-        right.extend(w.get(n - level - 1).copied());
-    }
-    right.reverse();
-    (left, right)
-}
-
-/// The 1D polynomial `c` on `[a, b]` of `[0, 1]`, reparametrised to `[0, 1]`.
-fn restrict1(c: &[f64], a: f64, b: f64) -> Vec<f64> {
-    let mut p = c.to_vec();
-    if a > 0.0 {
-        p = split1(&p, a).1;
-    }
-    if b < 1.0 {
-        p = split1(&p, (b - a) / (1.0 - a)).0;
-    }
-    p
-}
-
-/// The row `i` (fixed first parameter index) of a 2D coefficient array.
-fn row(b: &Bernstein2, i: usize) -> Vec<f64> {
-    let (_, dv) = b.degrees();
-    b.coefficients()
-        .iter()
-        .skip(i * (dv + 1))
-        .take(dv + 1)
-        .copied()
-        .collect()
-}
-
-/// The column `j` (fixed second parameter index).
-fn column(b: &Bernstein2, j: usize) -> Vec<f64> {
-    let (_, dv) = b.degrees();
-    b.coefficients()
-        .iter()
-        .skip(j)
-        .step_by(dv + 1)
-        .copied()
-        .collect()
-}
-
-/// The 1D polynomial in the second parameter at first parameter `s`.
-fn at_first(b: &Bernstein2, s: f64) -> Vec<f64> {
-    let (_, dv) = b.degrees();
-    (0..=dv).map(|j| eval1(&column(b, j), s)).collect()
-}
-
-/// The 1D polynomial in the first parameter at second parameter `t`.
-fn at_second(b: &Bernstein2, t: f64) -> Vec<f64> {
-    let (du, _) = b.degrees();
-    (0..=du).map(|i| eval1(&row(b, i), t)).collect()
-}
-
-/// A bound of the rounding of evaluating or restricting `b` by de Casteljau along `levels`
-/// levels: each level is a convex combination with three roundings.
-fn casteljau_err(b: &Bounded, levels: usize) -> f64 {
-    up(b.err + gamma(3 * levels + 6) * b.f.max_abs_coefficient())
-}
-
-/// The length of a box's diagonal, an upper bound.
-fn diagonal(b: &Extent3d) -> f64 {
-    let d = b.size();
-    (Ivl::from(d.x) * Ivl::from(d.x)
-        + Ivl::from(d.y) * Ivl::from(d.y)
-        + Ivl::from(d.z) * Ivl::from(d.z))
-    .sqrt()
-    .hi
-}
 
 /// A box grown by `r` on every side, rounded outward.
 fn grow(b: &Extent3d, r: f64) -> Option<Extent3d> {
@@ -424,278 +275,116 @@ pub(crate) fn field_side(s: [&Surface; 2], e: [&Extent2d; 2]) -> Option<(usize, 
 }
 
 // ---------------------------------------------------------------------------------------
-// One net piece.
+// One net piece: the field path's rules for the shared trace ([`super::zeros`]).
 
-/// A square of a piece: corner `(i, j)` and side `2^-level`, in grid units of the piece's
-/// unit square (`s` along the net's u).
-#[derive(Clone, Debug)]
-struct Square {
-    i: u64,
-    j: u64,
-    level: u32,
-    g: Bounded,
-    wk: Bounded,
-    /// Bounds of `g_ss`, `g_st` and `g_tt` over the square in its own unit square, from
-    /// the square it was split from (a quarter of that one's: halving the sides quarters
-    /// the second derivatives exactly). They hold where `g`'s own rounding outgrows its
-    /// second derivatives, so a Hessian proved definite or indefinite stays proved.
-    hess: Option<[Ivl; 3]>,
-}
-
-impl Square {
-    /// The side in grid units.
-    const fn side(&self) -> u64 {
-        1_u64 << (MAX_LEVEL - self.level)
-    }
-
-    /// The corners in grid units: `[s0, s1, t0, t1]`.
-    const fn grid(&self) -> [u64; 4] {
-        let h = self.side();
-        [self.i, self.i + h, self.j, self.j + h]
-    }
-}
-
-/// How a square is taken.
-enum Class {
-    Drop,
-    Coincident(Vec<Overlap>),
-    /// A graph over `s` (`true`: `g_t` signed) or over `t`.
-    Graph(bool),
-    /// A critical cell holding a contact and no other zero ([`Near`]).
-    Touch(Near),
-    /// A saddle cell within the coincidence in 3D, with its box: its crossings meet at
-    /// one point.
-    Node(Extent3d),
-    Split,
-}
-
-/// A critical cell's contact: `g` (or `-g`) is convex over the square, every exact zero
-/// of the field in it lies in `zeros`, and the surfaces are proved within the coincidence
-/// at `uv` (module docs).
-#[derive(Clone, Debug)]
-struct Near {
-    /// The square in the net side's uv.
-    rect: Extent2d,
-    /// The square's box.
-    bbox: Extent3d,
-    /// The deepest point found, in the net side's uv.
-    uv: Point2,
-    /// `|g| / W^k` there, an upper bound.
-    depth: f64,
-    /// A box holding every zero of the exact field over the square, `None` when it has
-    /// none (a gap within the coincidence).
-    zeros: Option<Extent3d>,
-    /// `zeros` is wider than the tolerance only by the rounding of `g`: the field is not
-    /// proved negative anywhere, so any loop there is shallower than the rounding (module
-    /// docs, "Critical cells").
-    wide: bool,
-    /// The coincidence at `uv` is proved. A wide square whose depth is undecided (within
-    /// the rounding of the coincidence's bound) is answered only with a proved one.
-    proved: bool,
-}
-
-/// What the critical test of a square finds.
-enum Critical {
-    /// No zero of the exact field, and no point proved within the coincidence.
-    Clear,
-    Touch(Near),
-    /// A contact whose zeros are small but not yet proved within the coincidence.
-    Refine,
-}
-
-/// A port: one crossing of the zero set with an edge segment, shared by the squares on
-/// both sides of the segment.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct PortKey {
-    cell: usize,
-    /// Along a line of constant `t` (`true`) or of constant `s`.
-    horizontal: bool,
-    line: u64,
-    a: u64,
-    b: u64,
-    index: usize,
-}
-
-/// A crossing as an arc's end sees it: its port and its point in the piece's unit square.
-#[derive(Clone, Copy, Debug)]
-struct Crossing {
-    key: PortKey,
-    /// Along the edge, in the unit square.
-    along: f64,
-    st: [f64; 2],
-}
-
-/// A traced arc: its vertices in the net side's uv with each one's distance bound to the
-/// intersection (3D), its ends' ports, and the bounds its chain's certificate needs.
-#[derive(Clone, Debug)]
-struct ArcOut {
-    verts: Vec<(Point2, f64)>,
-    ports: [PortKey; 2],
-    /// The chord sag bound.
-    sag: f64,
-    /// The net side's second-partial bound over its piece.
-    d2: f64,
-}
-
-/// The fixed data of one piece's trace.
-struct Cell<'a> {
-    id: usize,
+/// The field path's side of one piece's trace: the screen by boxes and the sign proofs,
+/// the coincident patch, and the margins of the rim test and the vertex bounds.
+struct FieldRules<'a> {
     ns: &'a Surface,
     fs: &'a Surface,
     fe: &'a Extent2d,
-    uv: Extent2d,
     partners: Vec<Extent3d>,
     tol: f64,
     floor: f64,
-    g: Bounded,
     b: Bounds,
-    /// `|S_u|` and `|S_v|` over the piece, upper bounds.
-    j: [f64; 2],
-    /// The largest second partial's length over the piece.
-    d2: f64,
     /// The coincidence in the field side's uv (over an upper bound of its first partials),
     /// the slack of a piece of no width; 0 when no bound is found.
     field_slack: f64,
-    /// Which of the piece's edges (`s = 0`, `s = 1`, `t = 0`, `t = 1`) lie on the rim of the
-    /// net side's extent.
-    rim: [bool; 4],
 }
 
-/// What one piece gives: arcs (with their ports) and coincident regions, in net-then-field
-/// order.
-struct CellOut {
-    arcs: Vec<ArcOut>,
-    /// The critical cells' contacts, in the squares' order.
-    touches: Vec<Near>,
-    overlaps: Vec<Overlap>,
-    /// Each port's point in uv and its matching slack, for linking across pieces.
-    ports: BTreeMap<PortKey, (Point2, f64)>,
-}
+impl Rules for FieldRules<'_> {
+    type Error = SsiError;
 
-impl Cell<'_> {
-    fn u_at(&self, s: f64) -> f64 {
-        lerp(self.uv.x_min(), self.uv.x_max(), s)
-    }
-
-    fn v_at(&self, t: f64) -> f64 {
-        lerp(self.uv.y_min(), self.uv.y_max(), t)
-    }
-
-    fn uv_at(&self, st: [f64; 2]) -> Point2 {
-        let [s, t] = st;
-        Point2::new(self.u_at(s), self.v_at(t))
-    }
-
-    fn square_uv(&self, q: &Square) -> Option<Extent2d> {
-        let [s0, s1, t0, t1] = q.grid().map(|x| x as f64 / SCALE);
-        Extent2d::from_bounds(self.u_at(s0), self.v_at(t0), self.u_at(s1), self.v_at(t1))
-    }
-
-    /// Classifies a square (module docs).
-    fn classify(
+    fn screen(
         &self,
+        cell: &Cell<'_, Self>,
         q: &Square,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<(Class, Option<Extent3d>), SsiError> {
-        budget.charge(1)?;
-        stop.check()?;
-        let Some(uv) = self.square_uv(q) else {
-            return Ok((Class::Split, None));
+    ) -> Result<Screen, Halt<SsiError>> {
+        let Some(uv) = cell.square_uv(q) else {
+            return Ok(Screen::Split(None));
         };
         let Some(bbox) = self.ns.box_over(uv) else {
-            return Ok((Class::Split, None));
+            return Ok(Screen::Split(None));
+        };
+        let Some(wk) = &q.wk else {
+            return Ok(Screen::Split(Some(bbox)));
         };
         if self
             .partners
             .iter()
             .all(|p| boxes_apart(&bbox, p, self.tol))
-            || signed_past(&q.g, &q.wk, self.b.drop)
+            || signed_past(&q.g, wk, self.b.drop)
         {
-            return Ok((Class::Drop, Some(bbox)));
+            return Ok(Screen::Drop);
         }
-        let band = within(&q.g, &q.wk, self.b.coincident);
-        // A whole piece within the coincidence is a coincident patch.
-        if band
-            && q.level == 0
-            && let Some(o) = self.overlap(&uv, budget, stop)?
-        {
-            return Ok((Class::Coincident(o), Some(bbox)));
-        }
-        if self.runs_along_the_rim(q) {
-            return Err(unresolved(&bbox));
-        }
-        match self.critical(q, &uv, &bbox) {
-            Some(Critical::Clear) => return Ok((Class::Drop, Some(bbox))),
-            Some(Critical::Touch(n)) => return Ok((Class::Touch(n), Some(bbox))),
-            Some(Critical::Refine) => return Ok((Class::Split, Some(bbox))),
-
-            None => {}
-        }
-        if strict_sign(&q.g.deriv_v()).is_some() {
-            return Ok((Class::Graph(true), Some(bbox)));
-        }
-        if strict_sign(&q.g.deriv_u()).is_some() {
-            return Ok((Class::Graph(false), Some(bbox)));
-        }
-        // A saddle: at most one critical point, and no loop. Split until the square is
-        // within the coincidence in 3D, then it is a node cell.
-        if Self::saddle(q) {
-            if diagonal(&bbox) <= 0.5 * self.tol {
-                return Ok((Class::Node(bbox), Some(bbox)));
+        if within(&q.g, wk, self.b.coincident) {
+            // A whole piece within the coincidence is a coincident patch; a part of one is
+            // a touch or a node (the critical tests), else where the surfaces run tangent
+            // within it or touch to a higher order, refused.
+            if q.level == 0
+                && let Some(o) = self.overlap(&uv, budget, stop).map_err(Halt::Rule)?
+            {
+                return Ok(Screen::Take(o));
             }
-            return Ok((Class::Split, Some(bbox)));
+            return Ok(Screen::Band(Some(bbox)));
         }
-        // A part of a piece within the coincidence that is neither a graph nor a critical
-        // cell: where the surfaces run tangent within it, or touch to a higher order.
-        if band {
-            return Err(unresolved(&bbox));
-        }
-        Ok((Class::Split, Some(bbox)))
+        Ok(Screen::Keep(Some(bbox)))
     }
 
-    /// Whether the Hessian of `g` is proved indefinite over the square (its determinant
-    /// negative for every symmetric matrix in the entries' ranges): the gradient is then
-    /// one to one on the square, so `g` has at most one critical point there, a saddle,
-    /// and its zero set no loop.
-    fn saddle(q: &Square) -> bool {
-        let [a, b, c] = Self::hessian(q);
-        let det = a * c - b * b;
-        det.hi < 0.0
+    const CRITICAL: bool = true;
+
+    fn critical(&self, cell: &Cell<'_, Self>, q: &Square, bbox: &Extent3d) -> Option<Critical> {
+        let uv = cell.square_uv(q)?;
+        self.critical_test(cell, q, &uv, bbox)
     }
 
-    /// Bounds of `g_ss`, `g_st` and `g_tt` over the square: its own, narrowed by those
-    /// carried from the square it was split from (`Square::hess`).
-    fn hessian(q: &Square) -> [Ivl; 3] {
-        let (gs, gt) = (q.g.deriv_u(), q.g.deriv_v());
-        let own = [
-            range(&gs.deriv_u()),
-            range(&gs.deriv_v()),
-            range(&gt.deriv_v()),
-        ];
-        let Some(from) = q.hess else {
-            return own;
-        };
-        let mut out = own;
-        for (o, f) in out.iter_mut().zip(from) {
-            let (lo, hi) = (o.lo.max(f.lo), o.hi.min(f.hi));
-            if lo <= hi {
-                *o = Ivl::new(lo, hi);
-            }
+    fn exact(&self) -> f64 {
+        self.b.exact
+    }
+
+    fn rim_within(&self, g: &Bounded, wk: Option<&Bounded>) -> bool {
+        wk.is_some_and(|wk| within(g, wk, self.b.coincident))
+    }
+
+    fn at_floor(&self, _: f64, bbox: Option<&Extent3d>) -> bool {
+        bbox.is_none_or(|b| b.max_length() <= self.floor)
+    }
+}
+
+/// The error of a halted piece: a stall at its box when it has one, else at the piece's
+/// middle at the piece's size.
+fn piece_error(h: Halt<SsiError>, ns: &Surface, uv: &Extent2d) -> SsiError {
+    match h {
+        Halt::Stall(StallAt { bbox: Some(b), .. }) => unresolved(&b),
+        Halt::Stall(StallAt { bbox: None, .. }) => {
+            unresolved_at(ns.point(uv.mid()), uv.x_length().max(uv.y_length()))
         }
-        out
+        Halt::Exhausted(e) => e.into(),
+        Halt::Stopped => SsiError::Stopped,
+        Halt::Rule(e) => e,
     }
+}
 
+impl FieldRules<'_> {
     /// The critical test (module docs, "Critical cells"): when the Hessian of `g` (or of
     /// `-g`) is proved positive definite over the square, with `lambda` a bound of its
     /// least eigenvalue, `g >= a + grad . d + lambda |d|^2 / 2` about any point `y` of the
     /// square, so the exact zeros (where `g <= exact W^k`) lie in a disc about `y - grad /
     /// lambda`. `None`: the Hessian is not proved definite, or the zeros are not small.
-    fn critical(&self, q: &Square, uv: &Extent2d, bbox: &Extent3d) -> Option<Critical> {
+    fn critical_test(
+        &self,
+        cell: &Cell<'_, Self>,
+        q: &Square,
+        uv: &Extent2d,
+        bbox: &Extent3d,
+    ) -> Option<Critical> {
         let g = &q.g;
+        let wk = q.wk.as_ref()?;
         let (gs, gt) = (g.deriv_u(), g.deriv_v());
         let (gss, gst, gtt) = (gs.deriv_u(), gs.deriv_v(), gt.deriv_v());
-        let [a, b, c] = Self::hessian(q);
+        let [a, b, c] = q.hessian();
         let sigma = if a.lo > 0.0 && c.lo > 0.0 {
             1.0
         } else if a.hi < 0.0 && c.hi < 0.0 {
@@ -756,7 +445,7 @@ impl Cell<'_> {
             ((Ivl::from(spread(hs, ms)) + Ivl::from(spread(ht, mt))) * Ivl::from(2.0).sqrt()).hi;
         let lam = Ivl::from(lambda);
         let a0 = Ivl::from(h.lo) - Ivl::from(eps);
-        let wk_hi = range(&q.wk).hi;
+        let wk_hi = range(wk).hi;
         let t = Ivl::from(self.b.exact) * Ivl::from(wk_hi);
         // The disc: centre `y - grad / lambda`, radius^2 `|grad|^2 / lambda^2 + 2 (t - a0) / lambda`.
         let (ms_i, mt_i) = (Ivl::from(ms), Ivl::from(mt));
@@ -765,9 +454,9 @@ impl Cell<'_> {
         let ct = Ivl::from(y[1]) - mt_i / lam;
         // The coincidence at `y`: `|g| <= coincident W^k`.
         let w = {
-            let (du, dv) = q.wk.f.degrees();
-            let e = casteljau_err(&q.wk, du + dv);
-            Ivl::from(at(&q.wk, y)) - Ivl::from(e)
+            let (du, dv) = wk.f.degrees();
+            let e = casteljau_err(wk, du + dv);
+            Ivl::from(at(wk, y)) - Ivl::from(e)
         };
         let depth = (Ivl::from(h.mag()) / w).hi;
         let proved = w.lo > 0.0
@@ -820,7 +509,7 @@ impl Cell<'_> {
             Ivl::from(uv.x_max()) - Ivl::from(uv.x_min()),
             Ivl::from(uv.y_max()) - Ivl::from(uv.y_min()),
         );
-        let (ju, jv) = (Ivl::from(self.j[0]) * hu, Ivl::from(self.j[1]) * hv);
+        let (ju, jv) = (Ivl::from(cell.j[0]) * hu, Ivl::from(cell.j[1]) * hv);
         let k = (ju * ju + jv * jv).sqrt();
         let reach = (rho * k).hi;
         let p = self.ns.point(to_uv(y));
@@ -860,35 +549,6 @@ impl Cell<'_> {
             Some(_) => Critical::Refine,
             None if proved => Critical::Touch(near(None, false, true)),
             None => Critical::Clear,
-        })
-    }
-
-    /// Whether `|g|` is within the coincidence all along an edge of `q` on the extent's
-    /// rim: the curve then runs along the rim, where the sign at the grid points (zero
-    /// counted positive) cannot see it, so the square is refused (a curve on the boundary,
-    /// research 73 §19). The edge's coefficients are the square's own: no arithmetic.
-    fn runs_along_the_rim(&self, q: &Square) -> bool {
-        let c = self.b.coincident;
-        let [s0, s1, t0, t1] = q.grid();
-        let end = 1_u64 << MAX_LEVEL;
-        let edge = |b: &Bounded, k: usize| -> Option<Bounded> {
-            let (du, dv) = b.f.degrees();
-            let f = match k {
-                0 => Bernstein2::new(0, dv, row(&b.f, 0)),
-                1 => Bernstein2::new(0, dv, row(&b.f, du)),
-                2 => Bernstein2::new(du, 0, column(&b.f, 0)),
-                _ => Bernstein2::new(du, 0, column(&b.f, dv)),
-            }
-            .ok()?;
-            Some(Bounded { f, err: b.err })
-        };
-        let on = [s0 == 0, s1 == end, t0 == 0, t1 == end];
-        (0..4).any(|k| {
-            self.rim.get(k).copied().unwrap_or(false)
-                && on.get(k).copied().unwrap_or(false)
-                && edge(&q.g, k)
-                    .zip(edge(&q.wk, k))
-                    .is_some_and(|(g, wk)| within(&g, &wk, c))
         })
     }
 
@@ -1010,16 +670,6 @@ fn fmath_round(x: f64) -> f64 {
     x.round()
 }
 
-fn lerp(a: f64, b: f64, s: f64) -> f64 {
-    if s == 0.0 {
-        a
-    } else if s == 1.0 {
-        b
-    } else {
-        a + (b - a) * s
-    }
-}
-
 /// The convex polygon `poly` clipped to the rectangle `r` (Sutherland-Hodgman).
 fn clip_rect(poly: &[Point2], r: &Extent2d) -> Vec<Point2> {
     let mut out = poly.to_vec();
@@ -1075,986 +725,7 @@ fn polygon_area(p: &[Point2]) -> f64 {
 }
 
 // ---------------------------------------------------------------------------------------
-// Edge segments and their crossings.
-
-/// The crossings of one edge segment, by position along it in the unit square; `None`
-/// when they cannot be decided (the squares beside it are split).
-type Segment = Option<Vec<f64>>;
-
-/// The shared state of one piece's assembly: segment crossings and grid-point signs,
-/// computed once each.
-#[derive(Default)]
-struct Memo {
-    segments: BTreeMap<(bool, u64, u64, u64), Segment>,
-    signs: BTreeMap<(u64, u64), bool>,
-}
-
-impl Cell<'_> {
-    /// The sign of `g` at grid point `(s, t)` (zero counted positive), one value per point.
-    fn sign(&self, memo: &mut Memo, s: u64, t: u64) -> bool {
-        *memo
-            .signs
-            .entry((s, t))
-            .or_insert_with(|| self.g.f.eval(s as f64 / SCALE, t as f64 / SCALE) >= 0.0)
-    }
-
-    /// The crossings of the segment `[a, b]` of the line `line` (grid units), along it.
-    fn segment(&self, memo: &mut Memo, horizontal: bool, line: u64, a: u64, b: u64) -> Segment {
-        if let Some(s) = memo.segments.get(&(horizontal, line, a, b)) {
-            return s.clone();
-        }
-        let ends = if horizontal {
-            [self.sign(memo, a, line), self.sign(memo, b, line)]
-        } else {
-            [self.sign(memo, line, a), self.sign(memo, line, b)]
-        };
-        let out = self.crossings(horizontal, line, a, b, ends);
-        memo.segments.insert((horizontal, line, a, b), out.clone());
-        out
-    }
-
-    fn crossings(&self, horizontal: bool, line: u64, a: u64, b: u64, ends: [bool; 2]) -> Segment {
-        let c = line as f64 / SCALE;
-        let (fa, fb) = (a as f64 / SCALE, b as f64 / SCALE);
-        let full = if horizontal {
-            at_second(&self.g.f, c)
-        } else {
-            at_first(&self.g.f, c)
-        };
-        let e = restrict1(&full, fa, fb);
-        let (du, dv) = self.g.f.degrees();
-        let err = casteljau_err(&self.g, 2 * (du + dv));
-        let parity = ends.first() != ends.last();
-        let lo = e.iter().copied().fold(f64::INFINITY, f64::min);
-        let hi = e.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        if lo > err || hi < -err {
-            return (!parity).then(Vec::new);
-        }
-        // The window within which a root is taken at the segment's end: a quarter of the
-        // coincidence along the edge.
-        let (jac, len) = if horizontal {
-            (self.j.first().copied()?, self.uv.x_length())
-        } else {
-            (self.j.get(1).copied()?, self.uv.y_length())
-        };
-        let span = (fb - fa) * len * jac;
-        let w = if span > 0.0 {
-            (0.25 * self.tol / span).min(0.125)
-        } else {
-            0.125
-        };
-        let roots = bernstein_roots(&e, 0.0, 1.0, RootLimits::DEFAULT);
-        let mut near_end = [false; 2];
-        let mut inner = Vec::new();
-        for &x in &roots.places {
-            if x < w {
-                near_end[0] = true;
-            } else if x > 1.0 - w {
-                near_end[1] = true;
-            } else {
-                inner.push(x);
-            }
-        }
-        let mut local = if roots.isolated {
-            inner
-        } else {
-            match (inner.first(), inner.last()) {
-                (Some(&p), Some(&q)) if q - p <= 2.0 * w => {
-                    if parity {
-                        vec![0.5 * (p + q)]
-                    } else {
-                        Vec::new()
-                    }
-                }
-                (None, _) | (_, None) => Vec::new(),
-                _ => return None,
-            }
-        };
-        if local.len() % 2 != usize::from(parity) {
-            let (c0, c1) = (e.first()?.abs(), e.last()?.abs());
-            let at_start = match near_end {
-                [true, false] => true,
-                [false, true] => false,
-                _ => c0 <= c1,
-            };
-            let small = if at_start { c0 } else { c1 };
-            if !(near_end[0] || near_end[1] || small <= 4.0 * err) {
-                return None;
-            }
-            if at_start {
-                local.insert(0, 0.0);
-            } else {
-                local.push(1.0);
-            }
-        }
-        Some(local.into_iter().map(|x| lerp(fa, fb, x)).collect())
-    }
-}
-
-// ---------------------------------------------------------------------------------------
-// Assembly.
-
-/// Which squares failed in an assembly pass (to split: graph squares, then node
-/// squares), else the arcs; or a node group refused where it lies.
-enum Assembled {
-    Arcs(Vec<ArcOut>, BTreeMap<PortKey, (Point2, f64)>),
-    Failed(Vec<usize>, Vec<usize>),
-    Refused(Extent3d),
-}
-
-/// The `line` of a node's port key: no grid line has it.
-const NODE_LINE: u64 = u64::MAX;
-
-impl Cell<'_> {
-    /// The cut points of each grid line: every graph square's corners on it.
-    fn cuts<'q>(squares: impl Iterator<Item = &'q Square>) -> BTreeMap<(bool, u64), Vec<u64>> {
-        let mut cuts: BTreeMap<(bool, u64), Vec<u64>> = BTreeMap::new();
-        for q in squares {
-            let [s0, s1, t0, t1] = q.grid();
-            for t in [t0, t1] {
-                cuts.entry((true, t)).or_default().extend([s0, s1]);
-            }
-            for s in [s0, s1] {
-                cuts.entry((false, s)).or_default().extend([t0, t1]);
-            }
-        }
-        for v in cuts.values_mut() {
-            v.sort_unstable();
-            v.dedup();
-        }
-        cuts
-    }
-
-    /// The crossings of one square's edge `[a, b]` on `line`, in order along it.
-    fn edge(
-        &self,
-        memo: &mut Memo,
-        cuts: &BTreeMap<(bool, u64), Vec<u64>>,
-        horizontal: bool,
-        line: u64,
-        a: u64,
-        b: u64,
-    ) -> Option<Vec<Crossing>> {
-        let points = cuts.get(&(horizontal, line))?;
-        let mut stops: Vec<u64> = points.iter().copied().filter(|&x| x > a && x < b).collect();
-        stops.insert(0, a);
-        stops.push(b);
-        let mut out = Vec::new();
-        for w in stops.windows(2) {
-            let (&x, &y) = (w.first()?, w.last()?);
-            let found = self.segment(memo, horizontal, line, x, y)?;
-            let c = line as f64 / SCALE;
-            for (index, along) in found.into_iter().enumerate() {
-                out.push(Crossing {
-                    key: PortKey {
-                        cell: self.id,
-                        horizontal,
-                        line,
-                        a: x,
-                        b: y,
-                        index,
-                    },
-                    along,
-                    st: if horizontal { [along, c] } else { [c, along] },
-                });
-            }
-        }
-        Some(out)
-    }
-
-    /// Every graph square's arcs, or the squares that failed.
-    fn assemble(
-        &self,
-        graph: &[(Square, bool)],
-        nodes: &[(Square, Extent3d)],
-        memo: &mut Memo,
-    ) -> Assembled {
-        let cuts = Self::cuts(
-            graph
-                .iter()
-                .map(|(q, _)| q)
-                .chain(nodes.iter().map(|(q, _)| q)),
-        );
-        let mut arcs = Vec::new();
-        let mut failed = Vec::new();
-        let mut ports = BTreeMap::new();
-        for (k, (q, over_s)) in graph.iter().enumerate() {
-            match self.square_arcs(q, *over_s, memo, &cuts) {
-                Some(found) => {
-                    for a in &found {
-                        for (key, uv) in a
-                            .ports
-                            .iter()
-                            .zip([a.verts.first().map(|v| v.0), a.verts.last().map(|v| v.0)])
-                        {
-                            if let Some(uv) = uv {
-                                ports.insert(*key, (uv, self.slack(key, uv)));
-                            }
-                        }
-                    }
-                    arcs.extend(found);
-                }
-                None => failed.push(k),
-            }
-        }
-        let failed_nodes = match self.node_arcs(nodes, memo, &cuts, &mut arcs, &mut ports) {
-            Ok(f) => f,
-            Err(b) => return Assembled::Refused(b),
-        };
-        if failed.is_empty() && failed_nodes.is_empty() {
-            Assembled::Arcs(arcs, ports)
-        } else {
-            Assembled::Failed(failed, failed_nodes)
-        }
-    }
-
-    /// The arcs of the node cells (module docs, "Critical cells"): the cells whose boxes
-    /// meet are one node; each crossing of the group's outer edges is joined to the node
-    /// by a chord, both ends within the group's box of the intersection. A group of more
-    /// than the coincidence, or with crossings inside it but none out, is refused; the
-    /// cells whose edges have no crossings decided are returned to split.
-    fn node_arcs(
-        &self,
-        nodes: &[(Square, Extent3d)],
-        memo: &mut Memo,
-        cuts: &BTreeMap<(bool, u64), Vec<u64>>,
-        arcs: &mut Vec<ArcOut>,
-        ports: &mut BTreeMap<PortKey, (Point2, f64)>,
-    ) -> Result<Vec<usize>, Extent3d> {
-        let mut failed = Vec::new();
-        let mut crossings: Vec<Vec<Crossing>> = Vec::with_capacity(nodes.len());
-        for (k, (q, _)) in nodes.iter().enumerate() {
-            let [s0, s1, t0, t1] = q.grid();
-            let found = [
-                self.edge(memo, cuts, true, t0, s0, s1),
-                self.edge(memo, cuts, true, t1, s0, s1),
-                self.edge(memo, cuts, false, s0, t0, t1),
-                self.edge(memo, cuts, false, s1, t0, t1),
-            ];
-            if found.iter().any(Option::is_none) {
-                failed.push(k);
-            }
-            crossings.push(found.into_iter().flatten().flatten().collect());
-        }
-        if !failed.is_empty() {
-            return Ok(failed);
-        }
-        let mut parent: Vec<usize> = (0..nodes.len()).collect();
-        for (i, (_, a)) in nodes.iter().enumerate() {
-            for (j, (_, b)) in nodes.iter().enumerate().skip(i + 1) {
-                if !a.are_disjoint(b, 0.0) {
-                    let (ri, rj) = (root(&mut parent, i), root(&mut parent, j));
-                    if let Some(p) = parent.get_mut(ri.max(rj)) {
-                        *p = ri.min(rj);
-                    }
-                }
-            }
-        }
-        for g in 0..nodes.len() {
-            if root(&mut parent, g) != g {
-                continue;
-            }
-            let members: Vec<usize> = (0..nodes.len())
-                .filter(|&k| root(&mut parent, k) == g)
-                .collect();
-            let Some(bbox) = members
-                .iter()
-                .filter_map(|&k| nodes.get(k).map(|n| n.1))
-                .reduce(Extent3d::union)
-            else {
-                continue;
-            };
-            let err = diagonal(&bbox);
-            if err > self.tol {
-                return Err(bbox);
-            }
-            // A crossing seen from two cells of the group is inside it.
-            let mut seen: BTreeMap<PortKey, (usize, Crossing)> = BTreeMap::new();
-            for &k in &members {
-                for c in crossings.get(k).into_iter().flatten() {
-                    seen.entry(c.key).or_insert((0, *c)).0 += 1;
-                }
-            }
-            let outer: Vec<Crossing> = seen
-                .values()
-                .filter(|(n, _)| *n == 1)
-                .map(|(_, c)| *c)
-                .collect();
-            if outer.is_empty() {
-                if seen.is_empty() {
-                    continue;
-                }
-                return Err(bbox);
-            }
-            let Some((first, _)) = nodes.get(g) else {
-                continue;
-            };
-            let [s0, s1, t0, t1] = first.grid().map(|x| x as f64 / SCALE);
-            let at = self.uv_at([0.5 * (s0 + s1), 0.5 * (t0 + t1)]);
-            let key = PortKey {
-                cell: self.id,
-                horizontal: false,
-                line: NODE_LINE,
-                a: first.i,
-                b: first.j,
-                index: first.level as usize,
-            };
-            let reach = members
-                .iter()
-                .filter_map(|&k| nodes.get(k).and_then(|(q, _)| self.square_uv(q)))
-                .reduce(Extent2d::union)
-                .map_or(0.0, |r| r.x_length().max(r.y_length()));
-            ports.insert(key, (at, reach));
-            for c in outer {
-                let uv = self.uv_at(c.st);
-                ports.insert(c.key, (uv, self.slack(&c.key, uv)));
-                arcs.push(ArcOut {
-                    verts: vec![(uv, err), (at, err)],
-                    ports: [c.key, key],
-                    sag: 0.0,
-                    d2: self.d2,
-                });
-            }
-        }
-        Ok(failed)
-    }
-
-    /// How far the same crossing seen from the next piece may lie: twice the end window,
-    /// in uv, plus rounding.
-    fn slack(&self, key: &PortKey, uv: Point2) -> f64 {
-        let (jac, len) = if key.horizontal {
-            (self.j.first().copied().unwrap_or(0.0), self.uv.x_length())
-        } else {
-            (self.j.get(1).copied().unwrap_or(0.0), self.uv.y_length())
-        };
-        let window = if jac > 0.0 {
-            (0.5 * self.tol / jac).min(0.25 * len)
-        } else {
-            0.25 * len
-        };
-        window + 1e-12 * (1.0 + uv.x.abs() + uv.y.abs())
-    }
-
-    /// The arcs of one graph square (module docs), or `None` when its crossings do not
-    /// make a graph (it is split).
-    fn square_arcs(
-        &self,
-        q: &Square,
-        over_s: bool,
-        memo: &mut Memo,
-        cuts: &BTreeMap<(bool, u64), Vec<u64>>,
-    ) -> Option<Vec<ArcOut>> {
-        let [s0, s1, t0, t1] = q.grid();
-        // Bottom, top, left, right in the graph's orientation: bottom and top are the edges
-        // at the low and high end of the root's parameter.
-        let (bottom, top, left, right) = if over_s {
-            (
-                self.edge(memo, cuts, true, t0, s0, s1)?,
-                self.edge(memo, cuts, true, t1, s0, s1)?,
-                self.edge(memo, cuts, false, s0, t0, t1)?,
-                self.edge(memo, cuts, false, s1, t0, t1)?,
-            )
-        } else {
-            (
-                self.edge(memo, cuts, false, s0, t0, t1)?,
-                self.edge(memo, cuts, false, s1, t0, t1)?,
-                self.edge(memo, cuts, true, t0, s0, s1)?,
-                self.edge(memo, cuts, true, t1, s0, s1)?,
-            )
-        };
-        if left.len() > 1 || right.len() > 1 {
-            return None;
-        }
-        let mut events: Vec<Crossing> = bottom.into_iter().chain(top).collect();
-        events.sort_by(|x, y| x.along.total_cmp(&y.along));
-        // Two crossings of bottom and top at one place: not a graph that the sweep can
-        // read.
-        if events
-            .windows(2)
-            .any(|w| matches!(w, [x, y] if y.along - x.along <= 0.0 && x.key.horizontal == y.key.horizontal && x.key.line != y.key.line))
-        {
-            return None;
-        }
-        let mut pairs = Vec::new();
-        let mut open = left.first().copied();
-        for e in events {
-            match open.take() {
-                Some(start) => pairs.push((start, e)),
-                None => open = Some(e),
-            }
-        }
-        match (open, right.first().copied()) {
-            (Some(start), Some(end)) => pairs.push((start, end)),
-            (None, None) => {}
-            _ => return None,
-        }
-        let p = if over_s {
-            q.g.clone()
-        } else {
-            transpose(&q.g)?
-        };
-        let side = q.side() as f64 / SCALE;
-        let origin = if over_s {
-            [s0 as f64 / SCALE, t0 as f64 / SCALE]
-        } else {
-            [t0 as f64 / SCALE, s0 as f64 / SCALE]
-        };
-        let mut out = Vec::with_capacity(pairs.len());
-        for (a, b) in pairs {
-            out.push(self.arc(&p, &q.wk, over_s, side, origin, a, b)?);
-        }
-        Some(out)
-    }
-
-    /// The arc of a graph square from crossing `a` to crossing `b`: vertices at column
-    /// roots of `p` (the square's `g` with the graph's parameter first).
-    fn arc(
-        &self,
-        p: &Bounded,
-        wk: &Bounded,
-        over_s: bool,
-        side: f64,
-        origin: [f64; 2],
-        a: Crossing,
-        b: Crossing,
-    ) -> Option<ArcOut> {
-        let [o_sig, o_tau] = origin;
-        // A crossing's place in the square, (sigma, tau) in [0, 1]^2.
-        let local = |c: &Crossing| {
-            let [s, t] = c.st;
-            let (sig, tau) = if over_s { (s, t) } else { (t, s) };
-            (
-                ((sig - o_sig) / side).clamp(0.0, 1.0),
-                ((tau - o_tau) / side).clamp(0.0, 1.0),
-            )
-        };
-        let ((sa, _), (sb, _)) = (local(&a), local(&b));
-        let ps = p.deriv_u();
-        let pt = p.deriv_v();
-        let gt = range(&pt);
-        if !(gt.lo > 0.0 || gt.hi < 0.0) {
-            return None;
-        }
-        let gs = range(&ps);
-        let gss = range(&ps.deriv_u());
-        let gst = range(&ps.deriv_v());
-        let gtt = range(&pt.deriv_v());
-        let zero = Ivl::from(0.0);
-        let phi1 = zero - gs / gt;
-        let phi2 = zero - (gss + Ivl::from(2.0) * gst * phi1 + gtt * phi1 * phi1) / gt;
-        let [ju, jv] = self.j;
-        let (wu, wv) = (self.uv.x_length() * side, self.uv.y_length() * side);
-        let (h_sig, h_tau, j_tau) = if over_s { (wu, wv, jv) } else { (wv, wu, ju) };
-        let lead = h_sig + phi1.mag() * h_tau;
-        let k = up(phi2.mag() * h_tau * j_tau + lead * lead * self.d2);
-        let target = 0.5 * self.tol;
-        let length = (sb - sa).abs();
-        let n = if k > 0.0 && length > 0.0 {
-            (length * (k / (8.0 * target)).sqrt()).ceil()
-        } else {
-            1.0
-        };
-        if !n.is_finite() || n > MAX_VERTICES as f64 {
-            return None;
-        }
-        let n = (n as usize).max(1);
-        let step = length / n as f64;
-        let sag = up(k * step * step / 8.0);
-        let (du, dv) = p.f.degrees();
-        let eval_err = casteljau_err(p, du + dv);
-        let wk_max = range(wk).hi.max(0.0);
-        let m1 = gt.mig();
-        let err_at = |sig: f64, tau: f64| {
-            let g = p.f.eval(sig, tau).abs();
-            up((g + eval_err + self.b.exact * wk_max) / m1 * h_tau * j_tau)
-        };
-        let to_st = |sig: f64, tau: f64| {
-            let (x, y) = (o_sig + sig * side, o_tau + tau * side);
-            if over_s { [x, y] } else { [y, x] }
-        };
-        let mut verts = Vec::with_capacity(n + 1);
-        let (la, lb) = (local(&a), local(&b));
-        verts.push((self.uv_at(a.st), err_at(la.0, la.1)));
-        for i in 1..n {
-            let sig = sa + (sb - sa) * (i as f64 / n as f64);
-            let col = at_first(&p.f, sig);
-            let tau = root1(&col);
-            verts.push((self.uv_at(to_st(sig, tau)), err_at(sig, tau)));
-        }
-        verts.push((self.uv_at(b.st), err_at(lb.0, lb.1)));
-        Some(ArcOut {
-            verts,
-            ports: [a.key, b.key],
-            sag,
-            d2: self.d2,
-        })
-    }
-}
-
-/// The root in `[0, 1]` of a monotone 1D polynomial by bisection; the end of the smaller
-/// value when its ends have one sign.
-fn root1(c: &[f64]) -> f64 {
-    let (f0, f1) = (
-        c.first().copied().unwrap_or(0.0),
-        c.last().copied().unwrap_or(0.0),
-    );
-    if f0 == 0.0 {
-        return 0.0;
-    }
-    if f1 == 0.0 {
-        return 1.0;
-    }
-    if (f0 > 0.0) == (f1 > 0.0) {
-        return if f0.abs() <= f1.abs() { 0.0 } else { 1.0 };
-    }
-    let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
-    let low_positive = f0 > 0.0;
-    for _ in 0..64 {
-        let mid = 0.5 * (lo + hi);
-        if !(mid > lo && mid < hi) {
-            break;
-        }
-        let f = eval1(c, mid);
-        if f == 0.0 {
-            return mid;
-        }
-        if (f > 0.0) == low_positive {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    0.5 * (lo + hi)
-}
-
-/// Traces one piece: classifies squares, splitting as needed, and assembles the graph
-/// squares' arcs (module docs).
-fn trace_cell(
-    cell: &Cell<'_>,
-    wk: Bounded,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<CellOut, SsiError> {
-    let mut todo = vec![Square {
-        i: 0,
-        j: 0,
-        level: 0,
-        g: cell.g.clone(),
-        wk,
-        hess: None,
-    }];
-    let mut graph: Vec<(Square, bool)> = Vec::new();
-    let mut boxes: Vec<Option<Extent3d>> = Vec::new();
-    let mut nodes: Vec<(Square, Extent3d)> = Vec::new();
-    let mut overlaps = Vec::new();
-    let mut touches = Vec::new();
-    let mut memo = Memo::default();
-    loop {
-        while let Some(q) = todo.pop() {
-            let (class, bbox) = cell.classify(&q, budget, stop)?;
-            match class {
-                Class::Drop => {}
-                Class::Coincident(o) => overlaps.extend(o),
-                Class::Touch(n) => touches.push(((q.i, q.j, q.level), n)),
-                Class::Node(b) => nodes.push((q, b)),
-                Class::Graph(over_s) => {
-                    graph.push((q, over_s));
-                    boxes.push(bbox);
-                }
-                Class::Split => split_into(cell, &q, bbox, &mut todo)?,
-            }
-        }
-        // Squares in grid order, so the assembly does not depend on the work order.
-        let mut order: Vec<usize> = (0..graph.len()).collect();
-        order.sort_by_key(|&k| graph.get(k).map(|(q, _)| (q.i, q.j, q.level)));
-        let sorted: Vec<(Square, bool)> = order
-            .iter()
-            .filter_map(|&k| graph.get(k).cloned())
-            .collect();
-        let sorted_boxes: Vec<Option<Extent3d>> = order
-            .iter()
-            .filter_map(|&k| boxes.get(k).copied())
-            .collect();
-        graph = sorted;
-        boxes = sorted_boxes;
-        nodes.sort_by_key(|(q, _)| (q.i, q.j, q.level));
-        match cell.assemble(&graph, &nodes, &mut memo) {
-            Assembled::Arcs(arcs, ports) => {
-                touches.sort_by_key(|(k, _)| *k);
-                return Ok(CellOut {
-                    arcs,
-                    touches: touches.into_iter().map(|(_, n)| n).collect(),
-                    overlaps,
-                    ports,
-                });
-            }
-            Assembled::Refused(b) => return Err(unresolved(&b)),
-            Assembled::Failed(failed, failed_nodes) => {
-                let mut keep_nodes = Vec::with_capacity(nodes.len());
-                for (k, (sq, b)) in nodes.drain(..).enumerate() {
-                    if failed_nodes.contains(&k) {
-                        split_into(cell, &sq, Some(b), &mut todo)?;
-                    } else {
-                        keep_nodes.push((sq, b));
-                    }
-                }
-                nodes = keep_nodes;
-                let mut keep = Vec::with_capacity(graph.len());
-                let mut keep_boxes = Vec::with_capacity(graph.len());
-                for (k, (sq, b)) in graph.drain(..).zip(boxes.drain(..)).enumerate() {
-                    if failed.contains(&k) {
-                        split_into(cell, &sq.0, b, &mut todo)?;
-                    } else {
-                        keep.push(sq);
-                        keep_boxes.push(b);
-                    }
-                }
-                graph = keep;
-                boxes = keep_boxes;
-                // The segments the split squares cut change: decide them again.
-                memo.segments.clear();
-            }
-        }
-    }
-}
-
-/// Pushes the four quarters of `q` (to be classified), or refuses at the resolution.
-fn split_into(
-    cell: &Cell<'_>,
-    q: &Square,
-    bbox: Option<Extent3d>,
-    todo: &mut Vec<Square>,
-) -> Result<(), SsiError> {
-    let at_floor = bbox.is_none_or(|b| b.max_length() <= cell.floor);
-    if at_floor || q.level >= MAX_LEVEL {
-        return Err(match bbox {
-            Some(b) => unresolved(&b),
-            None => unresolved_at(
-                cell.ns.point(cell.uv.mid()),
-                cell.uv.x_length().max(cell.uv.y_length()),
-            ),
-        });
-    }
-    let h = q.side() / 2;
-    let [a, b, c] = Cell::hessian(q);
-    let quarter = |x: Ivl| Ivl::new(0.25 * x.lo, 0.25 * x.hi);
-    let hess = Some([quarter(a), quarter(b), quarter(c)]);
-    // Pushed in reverse, so they are taken lower-left first.
-    for (hu, hv, di, dj) in [
-        (Half::Upper, Half::Upper, h, h),
-        (Half::Lower, Half::Upper, 0, h),
-        (Half::Upper, Half::Lower, h, 0),
-        (Half::Lower, Half::Lower, 0, 0),
-    ] {
-        todo.push(Square {
-            i: q.i + di,
-            j: q.j + dj,
-            level: q.level + 1,
-            g: q.g.quarter(hu, hv),
-            wk: q.wk.quarter(hu, hv),
-            hess,
-        });
-    }
-    Ok(())
-}
-
-/// `|S_u|`, `|S_v|` and the largest second partial over `uv`, upper bounds.
-fn derivative_bounds(s: &Surface, uv: &Extent2d) -> Option<([f64; 2], f64)> {
-    let n = s.to_nurbs(uv).ok()?;
-    let jet = n
-        .partials_over::<2>(
-            [
-                Ivl::new(uv.x_min(), uv.x_max()),
-                Ivl::new(uv.y_min(), uv.y_max()),
-            ],
-            0,
-            About::Middle,
-        )
-        .ok()?;
-    let norm = |v: Option<[Ivl; 3]>| v.map(|[x, y, z]| Vec3::new(x, y, z).norm().hi);
-    let ju = norm(jet.get(1, 0))?;
-    let jv = norm(jet.get(0, 1))?;
-    let d2 = norm(jet.get(2, 0))?
-        .max(norm(jet.get(1, 1))?)
-        .max(norm(jet.get(0, 2))?);
-    (ju.is_finite() && jv.is_finite() && d2.is_finite()).then_some(([up(ju), up(jv)], up(d2)))
-}
-
-// ---------------------------------------------------------------------------------------
-// Linking and output.
-
-/// How a chain ends before the field side is placed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Open {
-    /// On the net side's extent boundary.
-    Rim,
-    /// Where a square beside it was dropped by its box: outside the field side's extent,
-    /// which the clip must confirm.
-    Loose,
-    /// At a node, named by its port's root.
-    Node(usize),
-}
-
-/// A chain of arcs: vertices in the net side's uv with their distance bounds, closed or
-/// with its ends.
-struct Chain {
-    verts: Vec<(Point2, f64)>,
-    ends: Option<[Open; 2]>,
-    sag: f64,
-    d2: f64,
-}
-
-/// A union-find root.
-fn root(parent: &mut [usize], mut x: usize) -> usize {
-    while let Some(&p) = parent.get(x) {
-        if p == x {
-            break;
-        }
-        let gp = parent.get(p).copied().unwrap_or(p);
-        if let Some(slot) = parent.get_mut(x) {
-            *slot = gp;
-        }
-        x = p;
-    }
-    x
-}
-
-/// Links the arcs of every piece into chains through their ports: exactly within a piece,
-/// by place (within both ports' slack, uniquely) across pieces.
-fn link(
-    ns: &Surface,
-    ne: &Extent2d,
-    arcs: &[ArcOut],
-    ports: &BTreeMap<PortKey, (Point2, f64)>,
-) -> Result<Vec<Chain>, SsiError> {
-    let keys: Vec<PortKey> = ports.keys().copied().collect();
-    let index: BTreeMap<PortKey, usize> = keys.iter().enumerate().map(|(i, k)| (*k, i)).collect();
-    let mut degree = vec![0_usize; keys.len()];
-    for a in arcs {
-        for k in &a.ports {
-            if let Some(d) = index.get(k).and_then(|&i| degree.get_mut(i)) {
-                *d += 1;
-            }
-        }
-    }
-    let info = |i: usize| keys.get(i).and_then(|k| ports.get(k).map(|v| (*k, *v)));
-    let on_rim = |uv: Point2| {
-        uv.x == ne.x_min() || uv.x == ne.x_max() || uv.y == ne.y_min() || uv.y == ne.y_max()
-    };
-    let outer = |k: &PortKey| k.line == 0 || k.line == 1_u64 << MAX_LEVEL;
-    let is_node = |i: usize| keys.get(i).is_some_and(|k| k.line == NODE_LINE);
-    let mut parent: Vec<usize> = (0..keys.len()).collect();
-    // One node seen from two pieces (it lies on their common edge) is one node.
-    for i in 0..keys.len() {
-        let Some((ki, (pi, si))) = info(i).filter(|_| is_node(i)) else {
-            continue;
-        };
-        for j in i + 1..keys.len() {
-            let Some((kj, (pj, sj))) = info(j).filter(|_| is_node(j)) else {
-                continue;
-            };
-            let d = (pi.x - pj.x).abs() + (pi.y - pj.y).abs();
-            if kj.cell != ki.cell && d <= si + sj {
-                let (ri, rj) = (root(&mut parent, i), root(&mut parent, j));
-                if let Some(p) = parent.get_mut(ri.max(rj)) {
-                    *p = ri.min(rj);
-                }
-            }
-        }
-    }
-    let mut bridged = vec![false; keys.len()];
-    for i in 0..keys.len() {
-        let Some((ki, (pi, si))) = info(i) else {
-            continue;
-        };
-        if degree.get(i) != Some(&1) || !outer(&ki) || on_rim(pi) || bridged.get(i) == Some(&true) {
-            continue;
-        }
-        let mut found = Vec::new();
-        for j in 0..keys.len() {
-            let Some((kj, (pj, sj))) = info(j) else {
-                continue;
-            };
-            if kj.cell == ki.cell || degree.get(j) != Some(&1) || !outer(&kj) {
-                continue;
-            }
-            let d = (pi.x - pj.x).abs() + (pi.y - pj.y).abs();
-            if d <= si.max(sj) {
-                found.push(j);
-            }
-        }
-        match found.as_slice() {
-            [] => {}
-            [j] => {
-                if bridged.get(*j) == Some(&true) {
-                    return Err(unresolved_at(ns.point(pi), si));
-                }
-                let (ri, rj) = (root(&mut parent, i), root(&mut parent, *j));
-                if let Some(slot) = parent.get_mut(rj) {
-                    *slot = ri;
-                }
-                for x in [i, *j] {
-                    if let Some(b) = bridged.get_mut(x) {
-                        *b = true;
-                    }
-                }
-            }
-            _ => return Err(unresolved_at(ns.point(pi), si)),
-        }
-    }
-    // Incidence by root.
-    let mut incident: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
-    for (ai, a) in arcs.iter().enumerate() {
-        for (end, k) in a.ports.iter().enumerate() {
-            let Some(&i) = index.get(k) else { continue };
-            let r = root(&mut parent, i);
-            incident.entry(r).or_default().push((ai, end));
-        }
-    }
-    let node_root = |r: usize| is_node(r);
-    for (r, list) in &incident {
-        if node_root(*r) && list.len() % 2 == 1 {
-            let at = info(*r).map_or_else(|| ne.mid(), |(_, (p, _))| p);
-            return Err(unresolved_at(ns.point(at), 0.0));
-        }
-        if list.len() > 2 && !node_root(*r) {
-            let at = info(*r).map_or_else(|| ne.mid(), |(_, (p, _))| p);
-            return Err(unresolved_at(ns.point(at), 0.0));
-        }
-    }
-    let port_root = |parent: &mut Vec<usize>, k: &PortKey| index.get(k).map(|&i| root(parent, i));
-    let mut used = vec![false; arcs.len()];
-    let mut chains = Vec::new();
-    // The ends first (in port order), then the loops.
-    let stops = |r: usize, l: &[(usize, usize)]| {
-        if node_root(r) {
-            l.len() != 2
-        } else {
-            l.len() == 1
-        }
-    };
-    let starts: Vec<(usize, usize, usize)> = incident
-        .iter()
-        .filter(|(r, l)| stops(**r, l))
-        .flat_map(|(r, l)| l.iter().map(|&(a, e)| (*r, a, e)))
-        .collect();
-    let end_kind = |r: usize| {
-        if node_root(r) {
-            return Open::Node(r);
-        }
-        info(r).map_or(
-            Open::Loose,
-            |(_, (p, _))| if on_rim(p) { Open::Rim } else { Open::Loose },
-        )
-    };
-    for (r, a0, e0) in starts {
-        if used.get(a0) == Some(&true) {
-            continue;
-        }
-        let mut verts: Vec<(Point2, f64)> = Vec::new();
-        let (mut a, mut from_end) = (a0, e0);
-        let (mut sag, mut d2) = (0.0_f64, 0.0_f64);
-        let last_root;
-        loop {
-            let Some(arc) = arcs.get(a) else {
-                return Err(unresolved_at(ns.point(ne.mid()), 0.0));
-            };
-            if let Some(u) = used.get_mut(a) {
-                *u = true;
-            }
-            sag = sag.max(arc.sag);
-            d2 = d2.max(arc.d2);
-            let mut vs = arc.verts.clone();
-            if from_end == 1 {
-                vs.reverse();
-            }
-            let skip = usize::from(!verts.is_empty());
-            verts.extend(vs.into_iter().skip(skip));
-            let other = arc.ports.get(1 - from_end).copied();
-            let Some(rn) = other.and_then(|k| port_root(&mut parent, &k)) else {
-                return Err(unresolved_at(ns.point(ne.mid()), 0.0));
-            };
-            let next = incident
-                .get(&rn)
-                .filter(|l| !(node_root(rn) && l.len() != 2))
-                .and_then(|l| l.iter().find(|&&(x, _)| x != a || l.len() == 1).copied());
-            match next {
-                Some((na, ne_)) if na != a && used.get(na) == Some(&false) => {
-                    a = na;
-                    from_end = ne_;
-                }
-                _ => {
-                    last_root = rn;
-                    break;
-                }
-            }
-        }
-        // A chain from a node back to it within the node's reach is inside the node.
-        let inside_node = r == last_root
-            && node_root(r)
-            && info(r).is_some_and(|(_, (p, s))| {
-                verts
-                    .iter()
-                    .all(|(v, _)| (v.x - p.x).abs() + (v.y - p.y).abs() <= 2.0 * s)
-            });
-        if !inside_node {
-            chains.push(Chain {
-                verts,
-                ends: Some([end_kind(r), end_kind(last_root)]),
-                sag,
-                d2,
-            });
-        }
-    }
-    for a0 in 0..arcs.len() {
-        if used.get(a0) != Some(&false) {
-            continue;
-        }
-        let mut verts: Vec<(Point2, f64)> = Vec::new();
-        let (mut a, mut from_end) = (a0, 0_usize);
-        let (mut sag, mut d2) = (0.0_f64, 0.0_f64);
-        while let Some(arc) = arcs.get(a) {
-            if let Some(u) = used.get_mut(a) {
-                *u = true;
-            }
-            sag = sag.max(arc.sag);
-            d2 = d2.max(arc.d2);
-            let mut vs = arc.verts.clone();
-            if from_end == 1 {
-                vs.reverse();
-            }
-            let skip = usize::from(!verts.is_empty());
-            verts.extend(vs.into_iter().skip(skip));
-            let other = arc.ports.get(1 - from_end).copied();
-            let Some(rn) = other.and_then(|k| port_root(&mut parent, &k)) else {
-                break;
-            };
-            let next = incident.get(&rn).and_then(|l| {
-                l.iter()
-                    .find(|&&(x, e)| (x, e) != (a, 1 - from_end))
-                    .copied()
-            });
-            match next {
-                Some((na, ne_)) if used.get(na) == Some(&false) => {
-                    a = na;
-                    from_end = ne_;
-                }
-                _ => break,
-            }
-        }
-        // The loop's last vertex is its first.
-        if verts.len() > 1 {
-            verts.pop();
-        }
-        chains.push(Chain {
-            verts,
-            ends: None,
-            sag,
-            d2,
-        });
-    }
-    Ok(chains)
-}
+// Placing and output.
 
 /// A vertex of a chain with the field side placed.
 #[derive(Clone, Copy, Debug)]
@@ -2738,34 +1409,33 @@ pub(crate) fn trace(
         let wk = net.weight_power(form.degree()).ok_or_else(refuse)?;
         let b = bounds(&form, &bbox, net.delta, tol).ok_or_else(refuse)?;
         let (j, d2) = derivative_bounds(ns, &uv).ok_or_else(refuse)?;
-        let cell = Cell {
-            id,
+        let piece = FieldRules {
             ns,
             fs,
             fe,
-            uv,
             partners,
             tol,
             floor,
-            g,
             b,
+            field_slack,
+        };
+        let cell = Cell {
+            id,
+            uv,
+            tol,
+            g,
             j,
             d2,
-            field_slack,
-            rim: [
-                uv.x_min() <= ne.x_min(),
-                uv.x_max() >= ne.x_max(),
-                uv.y_min() <= ne.y_min(),
-                uv.y_max() >= ne.y_max(),
-            ],
+            rim: rim(&uv, ne),
+            rules: &piece,
         };
-        let o = trace_cell(&cell, wk, budget, stop)?;
+        let o = trace_cell(&cell, Some(wk), budget, stop).map_err(|h| piece_error(h, ns, &uv))?;
         arcs.extend(o.arcs);
         ports.extend(o.ports);
         overlaps.extend(o.overlaps);
         near.extend(o.touches);
     }
-    let chains = link(ns, ne, &arcs, &ports)?;
+    let chains = link(ne, &arcs, &ports).map_err(|s| unresolved_at(ns.point(s.uv), s.size))?;
     let out = Out { ns, fs, fe, nside };
     let mut traced = Traced {
         touches: touches(&out, &near, &arcs, tol, budget, stop)?,

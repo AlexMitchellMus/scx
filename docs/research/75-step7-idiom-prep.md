@@ -5939,6 +5939,72 @@ Revisit if:
 - the fit's cost becomes significant in a real deform or screw workload; or
 - MK6 or SP6 import needs exact helices.
 
+### 13.76 DF2 as built (11-29)
+
+DF2 proper takes VM2's certified fit into a deform where no exact rule names an edge's image. The edge becomes the fitted curve, every use of it gets a pcurve within the same reach of the image surface, and a periodic face whose seam the twist shears to a helix finishes. FT5 (`spline_pcurve`, §13.54) landed on main while DF2 was built, so the one writer function, `fitted_pcurves`, takes FT5's spline directly. The interim writer (a degree-1 chord spline) was built first and is recorded below as the alternative weighed.
+
+The public API:
+- `scx_deform` adds no public item. `deform` now finishes where it returned `Unsupported(Curve)` for an edge that VM2 fits within the aim. It still returns `Unsupported(Curve)` where the fit is unproven (`CurveNot::Unproven`) or fails for a reason other than the budget or stop. A fit that runs out of budget returns `Exhausted`, and a stopped one returns `Cancelled`.
+- `scx_brep` `finish` (the geometry check) accepts a periodic face whose uv hull spans more than a period, provided every row across the periodic direction is at most a period wide (`widest_row`). Before, any hull wider than a period was `FaceWraps`.
+
+Decisions.
+- **The edge takes `VolumeMap::image_curve`, aimed at the resolution's approximation (`zone / 2`, 5e-6 mm by default).**
+  - For: the fit's bound plus the stretched zone is still a reach the checker answers. The aim is the one tolerance the document already names for approximations.
+  - Against: a fit costs evaluations and spans that an exact rule does not (counts below). A helix kind was weighed and declined in §13.62.
+- **A fitted edge's accuracy is the stretched reach plus the fit's bound.** The reach is the record's scaled accuracy, or `zone x max(stretch, 1)` for `None`. The basis becomes `Unproven` with the sum when the old one was certified, and `Measured` otherwise.
+  - For: the image curve is within `bound` of `M(C)`, which is within the stretched reach of the image faces, so the sum is a true reach.
+  - Against: the sum is not one certificate, so it is not `Certified`. A later re-certification could prove a tighter gap.
+- **The fitted writer is the projecting writer, then FT5's spline in place of each chart lift.**
+  - `Draft::write_pcurves_projecting` places the loop, which puts a seam's two uses a period apart, and gives each fitted use its closest-point pcurve: a closed form, or else the chart lift `Curve2::OnChart`.
+  - Each lift of a fitted edge is replaced by `spline_pcurve` at `PcurveAim::within(reach)` (degree 3), moved by whole periods so it starts where the lift starts. The writer's own placement moves pcurves by whole periods the same way. The use records the fit's certified bound (`PcurveOnSurface`, `Interval`). Where FT5 gives no fit (refused, missed, budget or stop), the lift stays with its own certified gap.
+  - Why not keep the lift: `contract` refused the twisted rod as `Undecided` at the DF2 base (before BR12). The region sign's area enclosure took a lift's derivative through the 3-D fit's spans and was too wide: [-77, 164] at the last refinement against a true 37.7. A spline is enclosed by its control hull.
+  - Alternative weighed (built first, replaced): a degree-1 spline through the lift's own points at doubling `n`, each certified by `pcurve_edge_gap`. It decides the region sign, since each piece is a line. But the helix's uv is not a line (next bullet), so the twisted seam needed 256 spans (gaps 0.053 at 1 span, 3.4e-4 at 64), where FT5's cubic needs 23. `fit_within` directly on the lift was also tried: its own certificate encloses the lift through the 3-D fit's spans and needed 186 fits.
+  - Against: FT5's fit costs more work than the chord spline on this seam (counts below), and the degree-3 spline's region sign rests on BR12's control-hull enclosure.
+- **The helix's uv is curved.** A cylinder's chart `u` is each quarter arc's half-angle parameter (`Arcs`: `tau = tan(phi/2)` about the arc's middle, linear in `u`), not the angle. So the twisted seam's pcurve is `u = u_mid + tan((phi(t) - phi_m)/2) / a` within each quarter: smooth across the breaks but curved, and no B-spline is exact. The untwisted rod's seam is a line in uv, one span.
+- **The seam: `FaceWraps` reads each row, not the hull.**
+  - A cylinder's seam twisted to a helix makes the wall a parallelogram in uv. For r = 2 and pitch 5 over height 3, it is a period (4 pi) wide in every row, sheared 7.5 along it, so its hull is 1.6 periods.
+  - The new check runs only where the hull exceeds a period. It sums the signed crossings of the loops' sample polygons across each row: right side minus left, holes subtracted. A row is linear between two samples' rows, so the check reads each gap at two inner points and carries them to its ends. Rows within 1e-9 of the height are merged, so that a rim sampled flat to rounding does not make a sliver row whose crossings rounding decides. The first version, without the merge, read 1.5 periods on the twisted wall.
+  - For: the two-turn wall is still refused (`face_wraps`, its rows two periods wide), and a sheared strip covers the cylinder once.
+  - Against: a sample-polygon test, like the hull it refines. A loop whose samples miss a row's excursion is read narrower, as the hull test was.
+- **A face whose uv is kept (`Uv::Same`) but has a fitted edge is rewritten.** The fitted edge's parameter is not the old one's image, so `S'(p(t)) = C'(t)` no longer holds for the old pcurve.
+
+Truths (`scx-deform/tests/truth.rs`, 12 tests, each with `contract` on the result and in a frame off every world axis):
+- `a_coaxial_cylinder_twisted_is_itself_and_its_seam_a_fitted_helix`: a rod of radius 2 and height 3 on the twist's axis (pitch 5).
+  - The wall and caps are exact images (`Uv::Moved`), and the counts are the same.
+  - The seam is a `Nurbs` helix within the aim of `map` at the same parameter, at 257 samples.
+  - The edge's accuracy is above that gap and at most `zone x stretch + aim`.
+  - Each use's pcurve is FT5's spline (`PCURVE_DEGREE`), its bound within the edge's reach.
+  - Vertices equal `map`. The volume `pi r^2 h` and area `2 pi r h + 2 pi r^2` hold within `2 pi r h x aim`.
+- `a_twisted_rod_untwisted_is_the_identity_to_the_bound`: twist then untwist, as two calls and as a chain.
+  - The seam comes back to its line within twice the aim for the two calls, and within the aim for the chain, which is fitted once.
+  - Vertices are within 1e-12. Volume and area are the rod's within `2 pi r h` times the bound.
+
+Unit test (`scx-brep` `check/geometry.rs`): `a_sheared_strip_is_a_period_wide_in_every_row_and_two_turns_are_two`. It covers the sheared parallelogram, the same with a rim flat to rounding, the two-turn wall, and a hole read across `v`.
+
+Removed on purpose: `a_coaxial_cylinder_twisted_is_itself_and_its_seam_is_refused`. It proved the twisted seam was refused as `Unsupported(Curve)` naming the wall and the seam. DF2 now fits the seam, and the first truth above takes its place, keeping its surface and count checks.
+
+Measurements (release, on a shared build machine, a throwaway test not committed; work is the deform's budget units, time per call and noisy at this load):
+
+| case | before (main b9dbcec7) | after |
+|---|---|---|
+| block bend | work 42, 35 us | work 42 |
+| rod bend | work 12, 24 us | work 12 |
+| rod unbend | work 12, 28 us | work 12 |
+| rod twist (r 2, h 3, pitch 5) | `Unsupported(Curve)` | work 34,442, 64 ms. The fit: 18,202 work, 36 ms, 32 fits, 32 spans, bound 1.8e-6, seam 39 knots (cubic). Pcurves: 16,240 work, two uses of 23 cubic spans |
+| twisted rod untwisted | (no twisted rod) | work 80,884, 0.76 s. The fit: 80,370 work, 0.70 s, 15 fits, 15 spans, bound 5.0e-6, seam 22 knots. Pcurves: 514 work, two uses of 1 span |
+| block across the unbend's cut | `Unsupported(Curve)` | `Unsupported(Curve)` (unchanged) |
+
+Exact paths keep their counts. With the interim chord writer, the twist's pcurves were 3,836 work but 256 spans per use. FT5's are 16,240 work and 23 spans.
+
+Deviations:
+- `finish` changed in `scx-brep` for the twisted seam (the brief named the seam, not where it is fixed).
+- The brief said FT5 was not on main. It landed during the work, so the writer takes it rather than staying an interim function.
+
+Open questions:
+1. FT3's fit of a fitted curve (the untwist) costs about 80k work and most of the deform's time for 15 spans, with its bound at the aim (5.0e-6 of 5e-6). A fit that reads the source spline's knots, or a looser first guess, would cut it. That is VM2/FT3 code, not changed here.
+2. Where FT5 gives no fit, the lift stays, and whether `contract` decides then rests on BR12's lift enclosure. No current truth reaches it.
+3. The cylinder chart's half-angle `u` makes a helix's pcurve curved. A rational quadratic pcurve per quarter would be exact. Whether that is worth a closed form in `pcurve_of` is for FT5's owner.
+
 ### 13.72 BR12 as built (11-29)
 
 Every pcurve kind now has a certified enclosure over a parameter range. Before, `Tree::build`
@@ -6702,3 +6768,167 @@ Open.
 - The four-rail case is the slowest (3.87 ms), against 113 us for one rail. Its sections are
   refined to eight spans and it takes a station, but how that time splits between the warp, the
   skin and the certificate is not measured yet.
+
+Lint fix (MK10c, 11-29): the rail files now pass clippy. They use `scx_num::fmath` for `sin`,
+`cos`, `hypot` and `powi` (01 §8.3), and plain products for squares; no result changed.
+
+### 13.70 BO15 as built (11-29)
+
+**What.** `scx_boolean::split(body, &Tool, cx) -> Result<Sides, BooleanError>` cuts a body
+in one pass and selects twice (§2.4, §2.6). The tool is `Tool::Surface(&Surface)` (a plane)
+or `Tool::Sheet { sheet, facing }`, whose sides are named by the face `facing`'s normal.
+`Sides { done, front, back }` is one walls body that holds both sides as solid regions,
+with the tool's pieces inside the body as the walls between them. `done` is a
+`Done<NoItems>`, so the pieces' origins (operand 0 the body, operand 1 the tool) stay
+readable. It replaces `split_body` (two Booleans on copies), `boolean_with_options(Slice)`
+and `split_body_by_sheet`.
+- Plane: the tool is section's block behind the plane, and the rule keeps the body's
+  cells as solids with walls. Cell A (body only) is the front, and the cell in both is
+  the back. A plane that misses the body leaves it whole, on the side of the box centre.
+- Sheet: faces are kept where both sides are in the body, with no cells. Each region is
+  named by the sheet pieces on its boundary, read from `changes.faces.origins`. The sheet
+  is turned to agree with `facing` by a walk across edges that two faces share.
+- Refusals, under `BooleanRefusal::Split(SplitRefusal)`:
+  - `NotSolid`.
+  - `NotSheet` and `NoFace(face)`.
+  - `Unoriented(face)` for a sheet reached both ways.
+  - `DoesNotDivide` for a region with no sheet piece, or named both ways. This covers a
+    short tool, a nick, and a sheet that misses.
+- A curved tool surface is `BooleanUnsupported::Split(SplitUnsupported::Surface(kind))`.
+
+**Truths (§8.2), tests/split.rs, 11 tests.**
+- vol(front) + vol(back) = vol(body), each side against its closed form. Cases:
+  - a box at an axis plane and at tilted and oblique planes;
+  - a cylinder (across and axial) and a sphere cap;
+  - torus halves and caps of a hollow ball (bodies bounded only by curved faces);
+  - a slotted body with two front regions;
+  - an L cut by its own face extended.
+- A half-space oracle on every vertex of each side.
+- The body is unchanged afterwards.
+- A box cut by an L sheet read from either face: the sides swap.
+- Refusals: not solid, a sphere tool, not a sheet, a face that is not the sheet's.
+- A sheet that ends inside the body or misses it does not divide the body. One that goes
+  across does.
+
+**Work (units, split against the pin's two Booleans: Subtract and Intersect with the
+block).**
+
+| case | split | two Booleans |
+|---|---|---|
+| cube, axis plane | 110 | 176 |
+| cube, tilted through the centre | 236 | 394 |
+| cube, tilted at a corner | 145 | 295 |
+| cube, oblique | 186 | 327 |
+| cylinder across | 37 | 54 |
+| cylinder axial | 94 | 160 |
+| sphere | 41 (17,473 before `by_component`) | 58 |
+| slotted body | 202 | 2,677 |
+| box by an L sheet | 142 | 244 |
+
+Two-operand totals are unchanged: `region_cells` charges nothing, and the regular build
+stays on `Measure::Volume` with its `whole_shell` signs, as the brief asked.
+
+**Choices, for and against.**
+- One walls body for both sides rather than two bodies. For: it is one pass, and the
+  sides share the wall faces, so a caller that wants two bodies copies regions out (BO15b
+  and its callers decide). Against: a caller must pick regions rather than take a body.
+- The plane case uses section's block rather than a half-space operand. For: the block
+  already exists and is tested (`section::tool` is now `pub(crate)`). Against: a far
+  corner of the block depends on the body's box, as in section.
+- `by_component` in `pinch::nest`, for shells that the supporting plane cannot sign. The
+  sphere split had an outside shell bounded only by the sphere face, which went to the
+  volume integral at 17,473 units. The rule works on each connected set of faces: exactly
+  one of the set's shells faces the unbounded part, and it is negative. Two cases sign a
+  shell:
+  - Every other shell of the set is signed: the shell is negative if no other shell is,
+    and positive if one is.
+  - Another shell of the set is negative, or the shell's box falls short of a vertex of
+    the set on some axis: the shell is positive, because the unbounded side's shell reaches
+    every extreme point of the set.
+
+  Passes repeat while they sign something, and each pass charges faces + edges. For: it
+  is exact topology plus conservative boxes, so a derived sign is never wrong. Against: it
+  is a third signing rule to keep correct. A throwaway check against `volume_sign` over the
+  whole scx-boolean suite agreed on every derived sign (8 of 8). It runs only under
+  `Measure::Support`, so only for `cells::shells` callers.
+
+**Deviations.**
+- `region_cells` (build.rs) used to demand that each region be a single cell, the
+  outside included. A split's outside region borders void cells of both kinds (outside
+  both operands, and in the block only). It now labels only solid regions by cell, and
+  requires each void region's faces to face cells that the rule leaves void. Merge tests
+  are unchanged.
+- `Sides` carries `done` rather than a bare body, and `Tool` borrows its surface or sheet.
+- Curved tool surfaces are not answered yet (unsupported, not refused). The plane is the
+  only surface the block covers.
+- Open question 2 (exact extents along the normal for tilted bodies) is not taken up.
+  The tilted cube splits needed no fallback, because the supporting plane or
+  `by_component` signed every shell. So it is listed below.
+
+**Open.**
+- Hollow-ball caps (the plane at z=4) still measure one shell by the integral, at 15,296
+  units. Neither rule settles it: another shell of its set is still pending, and its box
+  is not short of the set's vertices. Exact extents for curved faces (rather than boxes),
+  or carrying `whole_shell` signs into `cells::shells`, would sign it.
+- Open question 2, exact extents along the normal for tilted planar neighbours: a
+  follow-up, with the curved-extent case above.
+- Curved tool surfaces (a cylinder or sphere tool) need a block for the side behind the
+  surface, or the sheet path on a face of the surface.
+- Several tools in one pass (`split_faces`) is BO15b.
+
+### 13.81 RP7b as built (11-29)
+
+RP7b follows up three open questions from 13.49: the rebuild becomes a repair step, a whole-turn face whose fitted axis is off its seam now installs, and there is a search for a test that reaches `EdgeOff` or `Pcurve`.
+
+**Step.** `repair::Step::Rebuild` runs `rebuild_analytic` as one entry of the step list. Its result goes through `widen(done, step, RepairCause::Rebuild)`, like the other entries. Its `Done` is the list's, so a refuted or undecided face is neither a change nor an item. A face that is not installed is a `Skipped` item with `RepairCause::Rebuild` as its cause.
+
+**Order.** The order is decided by the caller's list, as for every step. The pin's Repair Part runs heal, then analytic rebuild, then sew, then hole patches (`A/repair.rs:9-21`), and the module docs say so. The rebuild goes before the sew for this reason: a sew writes the absorbed edge's pcurves by projection, and a projection has a closed form only on an analytic face. On a NURBS lid the sew alone ends `Stitch(Unsupported(Edges { why: Fit }))`. After `[Heal, Rebuild, Sew]` the lid is a plane again and the body is closed. The step list does not enforce this order.
+- For enforcing it: a caller could get the sew-first failure without knowing why.
+- Against enforcing it: RP8's runner says that order belongs to the list, and the error is typed and names `Fit`.
+
+**Seam line.** The fix is in `Draft::write_pcurves_projecting`, in a private pass called `seam_pair` that runs after `placed`.
+- **What was wrong.** 13.49 assumed the cause was a projected or `OnChart` seam that could not be shifted. That was wrong. Both of the seam's pcurves were exact `Line2` rulings. `ruling` takes the line's azimuth at the sample farthest from the axis. With the fitted axis off by about 1e-7 rad, that azimuth is about 1.2e-7 below where the caps' `AngleLine`s meet the seam's vertices. The face then spanned the period plus about 1e-8 relative, against the check's `WRAP_SLACK` of 1e-9, so the check gave `FaceWraps`.
+- **When the pass acts.** It acts only in a closed direction where a loop uses one edge twice, in opposite senses, with both pcurves iso lines across that direction. It then reads the uses' ends. It moves the pair only when those ends span more than `period * (1 + WRAP_SLACK)`, which is the check's own test. A face the check passes is therefore written exactly as before.
+- **Where the pair goes.** It goes to `c` and to `c` plus the whole periods between the two uses. `c` is the mean, over both uses, of where the uses before and after each one meet it.
+- **How it is certified.** The moved uses are flagged as projected. The existing certification then bounds their gap with `pcurve_edge_gap` and records it as a `Certified` `PcurveOnSurface` bound. Each moved use is returned in `Projected`.
+- **Within reach.** The rebuild's install holds each gap to the seam edge's reach. A gap past the reach would be `EdgeOff`. A search with no certified gap would be `Pcurve(Gap)`, and the face would keep its pcurves.
+
+For and against putting the pass in the writer rather than in `ruling`:
+- For the writer: `ruling` is exact by contract (`pcurve_of`) and has no vertices to align to. The writer sees the joints and can certify the move.
+- Against the writer: every caller of `write_pcurves_projecting` gets the pass, including the stitch's sew. That is harmless, because a face the pass moves is one the check would refuse anyway.
+
+Another option was to widen `WRAP_SLACK` to the zone over the radius. That was rejected because it would accept a face with uncertified seam pcurves.
+
+**Tests (scx-repair).**
+- `repair::the_rebuild_is_a_step_and_goes_before_the_sew`:
+  - Through the step runner against the entries called by hand: `[Rebuild]`, `[Rebuild, Sew]`, `[Sew, Rebuild]` and `[Heal, Rebuild, Sew]`, under `Stop` and `Skip`. Six lists end done and two end in the sew's error.
+  - The pin's order closes the body with the lid on a plane.
+  - The list's work is the sum of its entries' work.
+  - A sew first ends `Stitch(Unsupported(Edges { why: Fit }))`.
+- `rebuild::a_whole_turn_whose_fit_leaves_its_seam_is_put_on_one_seam_line` replaces `a_whole_turn_whose_fit_leaves_its_seam_is_not_installed`. The removal is on purpose. The old test proved that a wrapping face was refused, put back and reported as `Finish(FaceWraps)` in every mode. The same face now installs. The `Finish` path keeps its handling, but no test body reaches it now. The new test checks:
+  - `Rebuilt` as a cylinder, with the check clean;
+  - the seam's two uses are iso lines exactly one period apart, to rounding;
+  - each use has a certified bound above zero and within the zone.
+- `rebuild::a_whole_turn_off_its_seam_is_rebuilt_wherever_the_bulge_is`: a bulge at the middle and a bulge beside a cap (which tilts the axis), at 0.1, 0.5 and 0.9 of the tolerance. All six install and pass the check.
+- `rebuild::the_seam_line_is_written_only_with_its_gap_certified`: the install done by hand on the exact body with the fitted cylinder.
+  - With an unlimited budget, the two seam uses come back as `Projected`, each with a gap within the zone (1.87e-7 mm), and the draft finishes.
+  - With a budget of one unit, the search proves no finite upper end. The result is `PcurveWriteError::Gap(Undecided { why: Exhausted })` and the face keeps its loops.
+  - A set stop does not refuse here: the first bracket already meets the search's aim, so the search never checks the stop.
+
+**EdgeOff and Pcurve are still not reached through the rebuild.** A rebuild test reaches neither, and doing so is not cheap:
+- Under the proof's tolerance (approx = zone / 2), the seam gap stays below about half the deviation: 2.3e-7 mm for a 5e-7 mm bulge. That is a quarter of the zone at most, under the seam edge's reach (at least the zone). A bulge large enough to push the gap past the reach is refuted first.
+- A budget cut anywhere in the bulged case's 191 units ends `Exhausted`, never a partial bracket past the reach.
+- A stop ends the call `Cancelled` before the install.
+- The writer-level test reaches `PcurveWriteError::Gap`, which is the error the rebuild reports as `Pcurve`.
+
+**Measured** (throwaway counters, not committed), over the `scx-repair`, `scx-brep`, `scx-surface` and `scx-stitch` suites (598 tests):
+- `seam_pair` ran 11195 times, once per `write_pcurves_projecting`. Each run is one scan of the uses per closed direction, with no evaluation.
+- In 23 runs a face had a seam pair, so 4 uses' ends were read: 184 pcurve point evaluations in all.
+- 19 of those runs moved the pair, all of them in rebuilds of a face that would wrap.
+- Before the change: none of these, because the pass did not exist. The added work on a face with no seam pair is one scan. On a face with a seam pair that the check passes, it is 2 point evaluations per use.
+
+**Open.**
+- A seam whose caps meet it at different heights' azimuths gets the mean. The gap is still certified, but the face can still span past the period by the difference between those azimuths and be refused by the check. No body here reaches that case.
+- A seam pair on an `AngleLine` or `OnChart` seam (a sphere's or torus's meridian off its fit) is not handled. The pass takes only iso `Line2` pairs.
+
+Proposed 04 row: "RP7b (11-29): `Step::Rebuild` in RP8's list. The pin's order is heal, then rebuild, then sew; a sew first on a NURBS face ends `Unsupported(Fit)`. The writer puts a wrapping face's iso seam pair on one line where its joints stand, certified, so a fit off its seam installs. There is no change on a face the check passes."
