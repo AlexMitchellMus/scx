@@ -1,0 +1,199 @@
+// Written for solidcorex (docs/research/79-layer4-sketch-teeth-dxf.md §3.7, TE1).
+//! [`TeethError`]: why teeth could not be made. Every refusal names a geometric cause
+//! ([`TeethRefusal`]); counts that cap work go on the budget, not here (79 R8).
+
+use core::fmt;
+
+use scx_num::error::ErrorKind;
+
+/// Why teeth could not be made.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum TeethError {
+    /// The numbers describe teeth that cannot exist.
+    Refused(TeethRefusal),
+}
+
+impl TeethError {
+    /// The kind of failure, for callers that branch on the five kinds only.
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Refused(_) => ErrorKind::Refused,
+        }
+    }
+
+    /// The refusal, when it is one.
+    #[must_use]
+    pub const fn refusal(&self) -> Option<TeethRefusal> {
+        match self {
+            Self::Refused(r) => Some(*r),
+        }
+    }
+}
+
+impl From<TeethRefusal> for TeethError {
+    fn from(r: TeethRefusal) -> Self {
+        Self::Refused(r)
+    }
+}
+
+/// A number that a refusal by range names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Quantity {
+    /// The module, pitch diameter over count of teeth.
+    Module,
+    /// The count of teeth.
+    Teeth,
+    /// The pressure angle, in radians.
+    PressureAngle,
+    /// The addendum, in modules.
+    Addendum,
+    /// The dedendum, in modules.
+    Dedendum,
+    /// The profile shift, in modules.
+    Shift,
+    /// The radius of the rack's tip rounds, in modules.
+    TipRound,
+    /// What is taken from the tooth's thickness on the pitch circle.
+    Thinning,
+    /// The width of a hub's space on the pitch circle.
+    SpaceWidth,
+    /// The radius of a hub's tooth tips.
+    MinorRadius,
+    /// The radius of a hub's roots.
+    MajorRadius,
+    /// The radius of a hub's root rounds.
+    FilletRadius,
+    /// A radius asked about.
+    Radius,
+}
+
+/// Why the numbers describe teeth that cannot exist.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum TeethRefusal {
+    /// A number outside the range where the teeth it describes exist: `value` is not in
+    /// `low..=high` as each quantity's documentation states which ends are open.
+    OutOfRange {
+        /// Which number.
+        what: Quantity,
+        /// Its value.
+        value: f64,
+        /// The lowest value the quantity may approach.
+        low: f64,
+        /// The highest.
+        high: f64,
+    },
+    /// A size the numbers fix (a radius, a thickness, a turn) is beyond the doubles' range.
+    Overflow,
+    /// The tooth's thickness on the pitch circle is not between zero and the pitch.
+    ToothThickness,
+    /// The rack's tip round reaches above its tip: the round is larger than the depth.
+    RootAboveTipRound,
+    /// The root circle reaches the axis or past it.
+    RootInsideAxis,
+    /// The two tip rounds of a rack tooth overlap.
+    TipRoundsOverlap,
+    /// The tip circle is not above the point where the flank begins: no flank is left.
+    NoFlankLeft,
+    /// The two flanks of a tooth meet below the tip circle.
+    PointedBelowTip,
+    /// A hub's spaces are as wide as the pitch or wider.
+    SpacesAsWideAsPitch,
+    /// A hub's tooth tips lie inside the base circle, where there is no involute.
+    TipsBelowBase,
+    /// A hub's root rounds would reach its tooth tips: no flank is left.
+    RootsInsideRound,
+    /// A hub's spaces meet at the tips of its teeth: the teeth are pointed.
+    SpacesMeetAtTips,
+    /// The two root rounds of a hub's space overlap.
+    RootRoundsOverlap,
+}
+
+impl fmt::Display for Quantity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Module => "module",
+            Self::Teeth => "count of teeth",
+            Self::PressureAngle => "pressure angle",
+            Self::Addendum => "addendum",
+            Self::Dedendum => "dedendum",
+            Self::Shift => "profile shift",
+            Self::TipRound => "tip round",
+            Self::Thinning => "thinning",
+            Self::SpaceWidth => "space width",
+            Self::MinorRadius => "minor radius",
+            Self::MajorRadius => "major radius",
+            Self::FilletRadius => "fillet radius",
+            Self::Radius => "radius",
+        })
+    }
+}
+
+impl fmt::Display for TeethRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::OutOfRange {
+                what,
+                value,
+                low,
+                high,
+            } => write!(f, "{what} {value} is outside {low} to {high}"),
+            Self::Overflow => f.write_str("a size is beyond the range of doubles"),
+            Self::ToothThickness => f.write_str("the tooth's thickness is not between zero and the pitch"),
+            Self::RootAboveTipRound => f.write_str("the tip round is deeper than the rack"),
+            Self::RootInsideAxis => f.write_str("the root circle reaches the axis"),
+            Self::TipRoundsOverlap => f.write_str("the rack's tip rounds overlap"),
+            Self::NoFlankLeft => f.write_str("no flank is left below the tip circle"),
+            Self::PointedBelowTip => f.write_str("the tooth is pointed below the tip circle"),
+            Self::SpacesAsWideAsPitch => f.write_str("the hub's spaces are as wide as the pitch"),
+            Self::TipsBelowBase => f.write_str("the hub's tips are inside the base circle"),
+            Self::RootsInsideRound => f.write_str("the hub's root rounds reach its tips"),
+            Self::SpacesMeetAtTips => f.write_str("the hub's teeth are pointed"),
+            Self::RootRoundsOverlap => f.write_str("the hub's root rounds overlap"),
+        }
+    }
+}
+
+impl fmt::Display for TeethError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Refused(r) => r.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for TeethError {}
+
+/// `value` if finite and `low < value` (`low` open) and `value <= high`.
+pub(crate) fn above(what: Quantity, value: f64, low: f64, high: f64) -> Result<f64, TeethError> {
+    if value.is_finite() && value > low && value <= high {
+        Ok(value)
+    } else {
+        Err(out_of_range(what, value, low, high))
+    }
+}
+
+/// `value` if finite and `low <= value <= high`.
+pub(crate) fn within(what: Quantity, value: f64, low: f64, high: f64) -> Result<f64, TeethError> {
+    if value.is_finite() && value >= low && value <= high {
+        Ok(value)
+    } else {
+        Err(out_of_range(what, value, low, high))
+    }
+}
+
+pub(crate) const fn out_of_range(what: Quantity, value: f64, low: f64, high: f64) -> TeethError {
+    TeethError::Refused(TeethRefusal::OutOfRange {
+        what,
+        value,
+        low,
+        high,
+    })
+}
+
+pub(crate) const fn refused(why: TeethRefusal) -> TeethError {
+    TeethError::Refused(why)
+}
