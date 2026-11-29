@@ -2714,3 +2714,141 @@ outline hull. Crossing work appears only with rips, curved sides in a band and f
   need `square_to` on the polar angle.
 - `CROSSING_WORK`, `CROSSING_LIMIT` and `MITER_LIMIT` are not tuned. Only the test sheets were
   measured.
+
+## SH6 as built (11-29)
+
+Branch `sh6`. `scx-sheetmetal` gains four modules: `contour` (`offset_contour`), `bead` (a
+bead's section, footprint, crown, flank angle and its 26 faces with proved creases), `slit`
+(`tear_slit`) and `holes` (`Circle`, `same_circle`). It adds about 1,600 lines in the modules
+and 680 in tests, and no new dependencies. Nothing touches `fold` (SH5 runs in parallel), so
+the bead functions that need a `Fold` wait for it (deviations).
+
+**What it is.**
+
+- `offset_contour(segs, depth, thickness, side: ContourSide, smooth) -> Result<Vec<Seg>,
+  ContourRefusal>`. It moves a profile of lines and circular arcs by a depth through the sheet,
+  keeping it end to end. Every joint is a closed form. Two lines meet at
+  `corner + depth·(n₁ + n₂)/(1 + n₁·n₂)`. A line beside an arc meets where the shifted line
+  and the shifted circle cross nearest the corner, and two arcs where the two circles cross.
+  An arc's radius moves by the depth, and its ends stay on its circle. At a smooth joint the
+  shared point is the next arc's radial point, so every joint is one point. `ContourSide::{Right,
+  Left}` replaces `flip: bool`. It is not called `Side` because `bend::Side` already has that
+  name. Each refusal names its piece or joint: `Empty`, `NotFinite`, `Piece{fault}`,
+  `FreeForm`, `ZeroLength`, `TurnsBack`, `CornersMiss`, `LineTooShort`, `RadiusTooSmall`,
+  `ArcTooShort`.
+- Beads. `Bead { panel, start, end, from: BeadFrom::{Near, Far}, section: BeadSection }`.
+  - `BeadShape::new(b, t)` checks the section in the pin's order, and each refusal states the
+    value that would fit: `ShallowFlanks{min_depth}`, `NoCrown{min_width}`,
+    `TooShort{min_length}`, `GentleBend{rise}`, and so on.
+  - `footprint()`, `crown()`, `bead_footprint`, and `bead_flank_angle` (refuses `CrownWidth`).
+  - `faces() -> Result<(Vec<FormFace>, CreaseWork), BeadRefusal>` returns the 26 faces in the
+    panel's frame (chart x, chart y, depth): crown, three pieces each side, three each ramp, on
+    the `Skin::{Raised, Under}`. Each face carries a `BeadPart` label (`Crown`, `Across{side,
+    piece}`, `Along{end, piece}`) in place of the pin's index arithmetic and bools. Bends are
+    `FormSurface::Cylinder{origin, axis, radius}` and slopes and the crown are `Plane`.
+- Creases by the Hermite proof, not sampling. Where a bend meets the ramp's bend or slope, each
+  crease span is exactly `C + A cos s + B sin s` (a planar ellipse). A mitre of two equal bends
+  has `A = (r, r, 0)`, `B = (0, 0, r)`. An arc beside a slope has `A = (r, 0, 0)`,
+  `B = (0, k r, r)`. Two slopes meet in an exact `Line`. The proof steps:
+  - its fourth derivative is bounded in closed form by `σ_max([A B])·Δs⁴`, plus rounding;
+  - SH2's `hermite::even_steps` gives the piece count against `CREASE_TOL` (1e-7) less the
+    rounding slack;
+  - `hermite::remainder` gives the bound recorded on each `FormEdge::Chain{ctrl, bound}`;
+  - one `sin_cos` gives each point and rate;
+  - when the chain's ends are snapped to the shared vertices, the snap distance is added to the
+    bound;
+  - a span whose proved bound passes `CREASE_TOL` (rounding alone, on a huge bead) is refused as
+    `Crease{off}`.
+
+  There is no 1e-4 crease band: the pin accepted up to 1e-4 at 512 pieces. SH4's `cross` module
+  is not needed, because every crossing here is a closed form. The `hermite` scalars are reused,
+  and the cubic pieces are built in 3-D locally, since `hermite` is 2-D.
+- `tear_slit(from, to, depth, ends: &Anchor, at, outline, place) -> Option<[Point2; 2]>` and
+  `same_circle(Circle, Circle, tol)`: as the pin, over `Outline::outer` and named tolerances
+  (`ON_END`, `MIN_REACH`).
+
+**Truth** (`tests/{contour,bead,slit}.rs`, closed forms):
+
+- Contour:
+  - a sharp line-to-arc corner meets at `√80` / `√120` along, on the shifted circle r 9 / 11;
+  - two arcs meet at `(5 ± k, 5 ∓ k)`;
+  - two lines meet at `(9, 1)`;
+  - a 60° turn lies 0.7 from both lines on either side;
+  - refusals are tested by piece and joint;
+  - depth 0 returns the input.
+- Bead (the pin's `bead_tests.rs:73`, `:383`):
+  - the footprint is `2(5 + tan π/8)` wide about x 50, and runs from `40 − tan(β/2)` to
+    `360 + tan(β/2)`, with `β = atan(2/6)`, to 1e-12, counter-clockwise;
+  - the crown is `10 − 2(2 + 2 tan π/8)` by `320 − 2(6 + 2 tan β/2)`;
+  - `bead_flank_angle(2, 10, 6) = π/4`, and crowns of 10 and −1 are refused;
+  - the 26 faces are distinct by (part, skin), and the crown stands 2 and 1 out of its face on
+    either side;
+  - the left base bend's cylinder is at `x = 50 − xf`, r 1;
+  - on a diagonal bead, every crease's cubic pieces lie within their recorded bound of both
+    faces' own surfaces (cylinder or plane, 65 samples a piece), and every face loop closes;
+  - a 1e7-radius bead is refused as `Crease`.
+- Slit:
+  - a flange slit reaches from its depth back to the far corner;
+  - nothing reaches out where nothing should;
+  - `same_circle` within and past its tolerance.
+
+**Measured against the pin's samples** (side-channel count: a scratch patch ran the pin's loop
+on each span and was not committed). The pin starts at n = 2 pieces and doubles. Each round
+builds every piece from 6 point reads (two ends, plus two central-difference reads for each
+rate) and checks 3 samples a piece, 9 reads a piece a round, stopping when the sampled worst is
+≤ 1e-7. The `bead_tests.rs:73` bead (Near or Far; the diagonal bead is the same) has 8 curved
+spans:
+
+| | pieces | point reads (sin + cos) | per span (n) |
+|---|---|---|---|
+| pin (sampled, no bound) | 80 | 1,296, plus 432 Bézier evaluations | 8, 8, 16, 8, 8, 16, 8, 8 in 3–4 rounds |
+| here (proved) | 58 | 66 | 5, 8, 10, 6, 6, 10, 8, 5 in one pass |
+
+Every proved bound is between 6.1e-8 and 9.3e-8. On the span where the pin's own samples come
+nearest the tolerance (8.8e-8), the proof gives 9.3e-8 with the same 8 pieces.
+
+**Choices, with cases for and against.**
+
+1. *Hermite proof, not sampled doubling.* For: a bound, not an estimate. 20 times fewer reads
+   and fewer pieces on the truth bead. Against: the bound is conservative, since `σ_max` takes
+   the worst of the span; a span could get more pieces than a sharp estimate. Adversary: the
+   pin's samples at u = ¼, ½, ¾ can miss a worst point, so its 1e-7 is not a guarantee, and its
+   1e-4 band accepted 1,000 times the tolerance. Here the bound is a remainder theorem on an
+   exact closed form.
+2. *Exact rates, not central differences.* `B cos s − A sin s` is exact, while the pin's
+   `δ = 1e-5·Δs` difference carried about 1e-10 relative error into every control point.
+3. *Faces in the panel's frame, not mapped through a fold.* For: SH6 stays out of `fold.rs`.
+   Against: the pin's `bead_form` (faces on the folded part) waits for SH5. `Place` keeps the
+   orientation, so carrying the faces through a `Rigid3` is all that remains.
+4. *One point per contour joint.* The pin kept an arc's own angles at a smooth joint, so the
+   arc's end and its neighbour's could part by rounding. Here the joint is one point and the
+   arc's end sits on its circle. Against: an arc's sweep can change by rounding at such a joint
+   (kept nearest the drawn sweep).
+5. *Heights within `HEIGHT_TOL` (1e-9) merge,* as the pin's dedup. The profiles are G1, so
+   merging two breaks that close moves a crease end by at most that much, and the snap adds
+   that move to the bound.
+
+**Deviations from the pin.**
+
+- Not ported, and why:
+  - `bead_form`, `bead_outline` and `bead_note` wait on `Fold` (SH5);
+  - `bead_against`, `segment_in_region` and `line_in_chart` need containment over `Seg` and
+    `Rigid3`, so they follow SH5;
+  - `note_beside` is the drawing's layout (78 §4);
+  - the pin's slit test "as the application cut it" compared the function with itself and is
+    dropped.
+- Refusals where the pin returned a value: a free-form contour piece (the pin returned it
+  unshifted), a zero tangent read as no shift, a crease past 1e-7 (the pin accepted up to 1e-4),
+  and impossible internal states (`Unspanned`).
+- Types: `Cylinder` in place of the pin's padded `Extruded` skins. Enums (`BeadFrom`, `Skin`,
+  `CentreSide`, `BeadEnd`, `BeadPiece`) in place of bools and indices.
+
+**Work added.** No existing path calls the new modules. The bead's crease work is 66 `sin_cos`
+reads and 58 pieces, against the pin's 1,296 reads and 80 pieces (table above). `offset_contour`
+does one closed-form crossing per joint, as the pin did.
+
+**Open questions.**
+
+- Each crease span is an ellipse. An exact rational quadratic (one conic per span) would replace
+  the Hermite pieces with no bound at all, if the face's edge type takes conics.
+- `bead_form` and `bead_against` once SH5's `Fold` and `Rigid3` containment land.

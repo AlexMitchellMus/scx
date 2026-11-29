@@ -310,8 +310,10 @@ pub fn crossings(
         }
     }
     // Which curve is implicit: a line before a conic, a conic that is not flat before one
-    // that is, and between equals the smaller by its numbers, so (a, b) and (b, a) are the
-    // same computation.
+    // that is; between equals the longer (by its control points' box), so a curve lying
+    // on the other inside its range is one range, not a halving to the resolution at the
+    // other's end; and then the smaller by its numbers. So (a, b) and (b, a) are the same
+    // computation.
     let rank = |r: &Rat| match r.shape {
         Shape::Line => 0,
         Shape::Conic if !r.flat() => 1,
@@ -321,7 +323,13 @@ pub fn crossings(
     if ka == 2 && kb == 2 {
         return Err(CrossError::Pending(Pending::FlatPair));
     }
-    let a_implicit = ka < kb || (ka == kb && ra.key() < rb.key());
+    let a_implicit = ka < kb
+        || (ka == kb
+            && match rb.reach().total_cmp(&ra.reach()) {
+                core::cmp::Ordering::Less => true,
+                core::cmp::Ordering::Greater => false,
+                core::cmp::Ordering::Equal => ra.key() < rb.key(),
+            });
     let (param, implicit, pw) = if a_implicit {
         (&rb, &ra, Which::B)
     } else {
@@ -453,6 +461,25 @@ impl Rat {
             [p0, p1, p2] => orient(*p0, *p1, *p2) == 0,
             _ => true,
         }
+    }
+
+    /// The squared diagonal of the control points' box: the longer of two curves of one
+    /// rank is the implicit one.
+    fn reach(&self) -> f64 {
+        let (lo, hi) = self.points.iter().fold(
+            (
+                Point2::new(f64::INFINITY, f64::INFINITY),
+                Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY),
+            ),
+            |(lo, hi), p| {
+                (
+                    Point2::new(lo.x.min(p.x), lo.y.min(p.y)),
+                    Point2::new(hi.x.max(p.x), hi.y.max(p.y)),
+                )
+            },
+        );
+        let (dx, dy) = (hi.x - lo.x, hi.y - lo.y);
+        dx * dx + dy * dy
     }
 
     /// A total order on the numbers, to choose between two curves of one rank.

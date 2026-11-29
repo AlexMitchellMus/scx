@@ -15,11 +15,15 @@ use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2};
 use scx_num::Length;
-use scx_surface::Surface;
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::math::Affine;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::{Blend, Fullness, Rho, Section, Side, Size, SmoothOrder, Support};
+use scx_surface::{BlendSurface, Procedural, ProceduralError, Surface, SurfaceError};
 
 use crate::error::{ReadCause, ReadError, WriteError};
-use crate::geom::Record;
+use crate::geom::{Record, surface_at};
 use crate::tag::tags;
 use crate::wire::{Sink, Source};
 
@@ -202,4 +206,56 @@ impl Record for Blend {
         Self::new([a, b], spine, size, section)
             .map_err(|e| ReadError::new(at, ReadCause::Blend(Box::new(e))))
     }
+}
+
+// ---- a blend's face ----------------------------------------------------------------------
+
+/// A blend's face ([`BlendSurface`], row BL3): the blend, the run of spine parameters and the
+/// tolerance its net was built to, then the placement (its three axes and translation, 12
+/// numbers) and the two flips. The net and its certificates are not stored: reading builds
+/// the net again and certifies it, so the face read is the face written, to the bit, and no
+/// stored certificate can disagree with the definition.
+pub(crate) fn put_face<S: Sink>(w: &mut S, b: &BlendSurface) -> Result<(), WriteError> {
+    let base = b.base();
+    base.blend().put(w)?;
+    w.line();
+    let along = base.along();
+    w.f64(along.min())?;
+    w.f64(along.max())?;
+    w.f64(base.tolerance())?;
+    w.line();
+    let a = b.place();
+    for v in [a.x_axis(), a.y_axis(), a.z_axis(), a.translation_part()] {
+        w.f64(v.x)?;
+        w.f64(v.y)?;
+        w.f64(v.z)?;
+    }
+    let [fu, fv] = b.flip();
+    w.bool(fu);
+    w.bool(fv);
+    Ok(())
+}
+
+/// The face [`put_face`] wrote, its net built and certified again (no budget: the record
+/// was built once within one).
+pub(crate) fn take_face<R: Source>(r: &mut R, at: usize) -> Result<Surface, ReadError> {
+    let blend = Blend::take(r)?;
+    r.line();
+    let (t0, t1, tolerance) = (r.f64()?, r.f64()?, r.f64()?);
+    r.line();
+    let mut v = [Vec3::new(0.0, 0.0, 0.0); 4];
+    for slot in &mut v {
+        *slot = Vec3::new(r.f64()?, r.f64()?, r.f64()?);
+    }
+    let flip = [r.bool()?, r.bool()?];
+    let [x, y, z, o] = v;
+    let place = Affine::from_axes(x, y, z, Point3::ORIGIN + o);
+    let refused = |e: ProceduralError| surface_at(at)(SurfaceError::Procedural(e));
+    let along = Extent1d::new(t0, t1).ok_or_else(|| refused(ProceduralError::NotFinite))?;
+    let net = blend
+        .to_nurbs(along, tolerance, &mut Budget::unlimited(), &Stop::new())
+        .map_err(|e| refused(ProceduralError::BlendNet(e)))?;
+    let face = BlendSurface::placed(net, &place, flip).map_err(surface_at(at))?;
+    let p = Procedural::new(face).map_err(refused)?;
+    Ok(Surface::Procedural(Arc::new(p)))
 }
