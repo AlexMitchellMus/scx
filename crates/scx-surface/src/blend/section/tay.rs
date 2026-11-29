@@ -128,8 +128,17 @@ impl<S: Ring, const N: usize> Div for Tay<S, N> {
 
 /// `sqrt(y)`: `r_0 = sqrt(y_0)`, `r_i = (y_i - sum_{k=1..i-1} r_k r_(i-k)) / (2 r_0)`.
 pub(crate) fn tay_sqrt<S: TayScalar, const N: usize>(y: &Tay<S, N>) -> Tay<S, N> {
+    tay_sqrt_with(y, S::sqrt_s)
+}
+
+/// [`tay_sqrt`] with the root of the constant term given, for a coefficient ring that has
+/// one of its own (a series in another variable).
+pub(crate) fn tay_sqrt_with<S: Ring, const N: usize>(
+    y: &Tay<S, N>,
+    root: impl Fn(S) -> S,
+) -> Tay<S, N> {
     let mut r = Tay::zero();
-    r.set(0, y.at(0).sqrt_s());
+    r.set(0, root(y.at(0)));
     let two_r0 = S::lift(2.0) * r.at(0);
     for i in 1..N {
         let mut sum = y.at(i);
@@ -217,8 +226,14 @@ pub(crate) fn target<S: TayScalar, const N: usize>(u: &Tay<S, N>) -> Tay<S, N> {
 /// alternating series `sum_k (-1)^(k+1) 2k u^(2k+1) / (2k+1)!`, whose terms fall from the
 /// first (their ratio is `u^2 / (k (2k + 3))`), so the error is below the first term left
 /// out: the closed form cancels there.
+#[cfg(test)]
 pub(crate) fn target_enclosed(u: f64) -> Ivl {
-    let x = Ivl::from(u);
+    target_over(Ivl::from(u))
+}
+
+/// [`target_enclosed`] over every `u` of an interval inside `(0, pi/2)`.
+pub(crate) fn target_over(x: Ivl) -> Ivl {
+    let u = x.hi;
     let (s, c) = x.sin_cos_s();
     let num = if u < 1.0 {
         let u2 = x * x;

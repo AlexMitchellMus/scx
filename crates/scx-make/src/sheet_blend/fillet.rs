@@ -855,6 +855,15 @@ fn rolling_face(
     doc: Document,
 ) -> Result<(Made<FaceId>, NetProof), SheetBlendError> {
     let defect = |why| SheetBlendError::Defect { why };
+    // A whole turn's net meets its own seam, which the face refuses (MK15b): say so before
+    // certifying a turn of spans for it.
+    if matches!(across.curve, Curve::Circle(_))
+        && across.interval.length() >= core::f64::consts::TAU - res
+    {
+        return Err(SheetBlendError::Make(crate::MakeError::Unsupported(
+            crate::Unsupported::NurbsFace,
+        )));
+    }
     let net = blend
         .to_nurbs(across.interval, res, &mut Budget::unlimited(), &Stop::new())
         .map_err(SheetBlendError::Net)?;
