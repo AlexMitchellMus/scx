@@ -4182,3 +4182,107 @@ Open:
 - Open: a seam or pole on a NURBS face (merged and collapsed edges); iso-curves cached per
   `(axis, t)` when a region shares one.
 
+
+### 13.51 MK11 as built (11-28)
+
+`scx_make::coons` (four sides, one face) and `scx_make::n_sided` (three to 64 sides, a sheet
+of n faces round a centre). Code in `scx-make/src/patch/` (`mod.rs`, `coons.rs`,
+`n_sided.rs`, `join.rs`, unit tests in `tests.rs`); the exact-form reader moved from
+`ruled/nurbs.rs` to `scx-make/src/nurbs_form.rs` so both use it; tests in `tests/patch.rs`
+(10) and 5 unit tests. Gordon is MK11b and is not built here.
+
+- **Sides.** `PatchSide { curve, interval }`, the `RuledSide` shape. Each side's exact
+  NURBS form (line degree 1, circle rational quadratic arcs, NURBS restricted), others
+  `Unsupported::Form(k)`. Sides meet end to end in the order given, each either way: the
+  first is turned toward the second, each later one kept or reversed to run on; a join (the
+  closing one too) past the document's zone is `Refused(Gap { join, gap })`, a side whose
+  ends meet `Refused(Closed(k))`, an interval past its curve `Refused(Interval(k))`. Corners
+  are set to the middle of the two ends that meet (each moved at most half the gap), so a gap
+  under the zone is closed and the certificate covers the move.
+  - For: the pin's rule (it turns sides to run on), and one loop order is what a caller has.
+  - Against: an explicit per-side sense would be one fewer guess; a loop of two sides that
+    meet both ways within the zone is ambiguous. Kept the pin's rule; the ambiguity needs
+    sides shorter than the zone, which `Closed` refuses.
+- **Homogeneous Coons net by Greville abscissae.** Sides are worked as polynomial curves in
+  `(w P, w)`, opposite pairs made compatible by `CompatibleCurves` (knot insertion and degree
+  elevation, nothing moved), and the net written directly: `S_ij = lerp(b_i, t_i, xi_j) +
+  (1 - eta_i)(l_j - L_j) + eta_i (r_j - R_j)`. The `v = 0` row is the bottom bit for bit
+  (unit test on a rational cylinder); every border row or column is the side. A blended
+  weight not positive is `Unsupported(Weights)`; all weights 1 gives a polynomial surface.
+  - For: exact (no fitting, no sampling), the rational Coons patch of rational sides, one
+    pass over the net; the pin's `gordon.rs:866` boundary sum does the same in three
+    surfaces added after compatibility, which costs three nets and two more compatibility
+    passes.
+  - Against: homogeneous blending is not the Coons patch of the projected curves where the
+    weights differ between opposite sides (the interior is a different, still smooth,
+    surface). The sides, which are what is given, are exact either way; truth over pin, and
+    the pin blends homogeneously too.
+- **Standard form (Moebius).** A rational side whose end weights are not 1 is
+  reparametrised by `s -> rho s / (1 + (rho - 1) s)`, `rho = (w0/wn)^(1/p)`: knots mapped,
+  control points scaled by the blossom `prod_j (1 + (rho - 1) s_(i+j))` and by `1/w0`. Same
+  point set; the corners are then weight 1, so corner snapping and the corner bilinear term
+  are exact. The certificate maps nodes back through `rho` to the given curve's parameter.
+  - For: without it a corner weight not 1 makes the bilinear corner term a homogeneous point
+    of the wrong weight, and the Coons sides would not meet the given curve.
+  - Against: the certificate's correspondence starts linear and the map is not, so the bound
+    proved for such a side is the zone's (9.9e-6 at d = 0.2), not near 0, though the sides
+    are exact to 1e-12 by sampling. Accepted: the certificate's contract is "within the
+    zone"; a Moebius-aware correspondence in `span_bound` is open.
+- **n-sided as n Coons patches round a centre, written as one sheet.** Each side split at
+  its (standard-form) middle into halves A and B sharing the middle's homogeneous point; the
+  centre is the mean of the middles; inner sides are lines from each middle to the centre;
+  patch `i` is the Coons net of `B_i`, `A_(i+1)`, the line to `i+1` reversed and the line to
+  `i`. The sheet is built in one `Draft` with the shared edges known (`iso` curves of the
+  patches, line pcurves over `[0, 1]`): nothing stitched, nothing compared by distance.
+  Three sides go through `n_sided`, not a degenerate Coons patch.
+  - For: the pin's construction (`n_sided.rs:276`), exact G0 by construction (the inner
+    edge's two uses are one homogeneous line), no collapsed corner as a 3-sided Coons patch
+    would have.
+  - Against: straight inner lines to the centroid do not follow a curved boundary, so a
+    sphere octant's interior is far from the sphere (below) and the inner joins are not G1.
+    A centre and inner curves fitted to the boundary's tangents (Gregory/Hosaka-Kimura) would
+    be G1 at the cost of being inexact or of higher degree; recorded open, not built (the
+    pin does not do it).
+- **Certificates.** Each side's distance from the patch by `span_bound` against the given
+  curve (75 §13.18) between the corners; for n-sided, half A on patch `k - 1` and half B on
+  patch `k`, the worse of the two. Returned per side in `CoonsFaces::sides` /
+  `NSidedFaces::sides`.
+- **G1 joins.** `Tangency::Within { angle }` or `Unproven { sampled }`, `G1_ANGLE` =
+  `PARALLEL_ANGLE_RAD` (0.5 deg). The inner side is cut at both patches' knots; per piece
+  (one budget unit, polls stop) the normals' angle at the middle is measured (past
+  `G1_ANGLE`: `Unproven` at once), then both normals are enclosed over the piece by
+  `partials_over` and the sine of their angle bounded by `|p x q|.hi / (|p| |q|).lo`; pieces
+  past `G1_ANGLE` halve to depth 10, then `Unproven`.
+  - For: never assumed; a proved bound or a measurement labelled as one.
+  - Against: the sine bound cannot prove angles near 90 deg (not wanted here) and the depth
+    limit may leave a truly tangent join `Unproven`; the measurement makes that visible.
+- **Errors.** `PatchError { Refused, Unsupported, Compatible, Surface, Certificate,
+  Exhausted, Stopped, Make, Defect }` with `kind()` and `name()`; `PatchRefusal { Gap,
+  Interval, Closed, Count }`, `PatchUnsupported { Form, Weights, Centre }` (centre within
+  the zone of a middle).
+- **Faces.** The Coons face is `scx_make::face` over the surface's whole domain
+  (`Bound::Box`, MK15b); the n-sided sheet writes the same iso-curve edges and line pcurves
+  itself, because its edges are shared.
+- **Measured against truth.** Four lines round a skew quadrilateral: the bilinear patch at 11 x 11 points to 1e-12,
+  certificates under 1e-12, `scx_check` Sheet. A planar quadrilateral (sides given reversed)
+  has half its diagonals' cross product as area, to 1e-9. Two arcs and two lines: every sample at radius `r` to 1e-12, `on_analytic` proves
+  the cylinder, area `pi r h / 2` to 1e-9; the same from a NURBS quarter in non-standard
+  weights `(1, c, d)`, `d` 0.2 and 4. Certificates at or above every sampled distance (searched and
+  refined) on four cubic bulges, one with a gap under the zone. A gap past it is `Gap` with
+  the right join and distance (the closing one too); 0, 1, 2 and 65 sides are `Count`. Flat regular pentagon: five faces,
+  area `5/2 r^2 sin 72 deg` to 1e-9, all five joins `Within` with a bound under 1e-9, `scx_check` Sheet. Sphere octant
+  from three quarter arcs, `r = 10`: sides on the sphere (certified, and sampled to 1e-9);
+  each face meets the centre at radius `r sqrt(2/3)` (closed form), worst radial
+  deviation measured 1.835 (the centre's, `r (1 - sqrt(2/3))`, 18% of `r`); `on_analytic` at half that distance refutes it (it cannot prove
+  deviations past `r/8`); all three joins
+  `Unproven`, sampled 0.204 rad (11.7 deg) at the pieces' middles, 0.207 by denser sampling. Stop and an empty budget give `Stopped` and
+  `Exhausted`.
+- **Work before and after.** Existing paths unchanged: the ruled reader is the same code
+  moved (`ruled` maps `FormFault` to its own errors), all prior scx-make tests pass. Added
+  work, by throwaway timers (release, 200 runs each, not committed): a Coons patch of four
+  lines 31 us and of the cylinder 38 us, 4 budget units each (one `span_bound` segment per
+  side); the flat pentagon 147 us, 15 units (10 segments, 5 join pieces); the sphere octant
+  95 us, 9 units (6 segments, 3 join pieces, each `Unproven` at its first measurement).
+- **Removed on purpose.** None.
+- Open: a Moebius-aware correspondence in `span_bound` (tight bounds for non-standard rational
+  sides); G1 inner curves for n-sided (Gregory-style centre and tangents); Gordon (MK11b).
