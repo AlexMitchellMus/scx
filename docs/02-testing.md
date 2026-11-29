@@ -261,6 +261,34 @@ for incremental builds (less debug info to write and link) and leaves a target d
 40% the size. Against it: a debugger sees line numbers but not local variables; build a crate
 at `debug = true` locally when that is needed.
 
+### 8.4 Algebra laws split into parts (XT6, 11-30)
+
+Nine `scx-boolean` algebra laws are now modules of strided parts, each test sweeping every
+`parts`-th case of the law's list (`shards!` and `sweep_part` in `tests/algebra.rs`). Together
+the parts run the same cases, each case exactly once, with the same `KNOWN` skips. The part counts
+are commutativity of union 4, of intersection 5, inclusion-exclusion in volume 12, De Morgan 5,
+associativity of union 4, of intersection 9, distributivity 6, rigid motion 5 and determinism 2.
+Tests are named `<law>::part_<k>`. `.config/nextest.toml` starts the algebra binary at priority 80.
+
+Measured on the 32-core box, whole algebra binary, each run alone in its lane:
+
+| | tests | longest | 5th | 10th | over 60 s | user CPU s | wall s |
+|---|---|---|---|---|---|---|---|
+| before (15 tests) | 15 | 1013 | 787 | 162 | 11 | 14,714 | 1013 |
+| after, parts | 58 | 526 | 455 | 424 | 46 | 14,232 | 566 |
+| after, parts with `threads-required = 8` | 58 | 356 | | | | 10,796 | 1454 |
+
+**The 60 s goal cannot be met by splitting cases.** A case is one Boolean and its judging, on one
+thread. Over the 1,171 cases, 67 take more than 60 s and the longest takes 397 s
+(distributivity `cyl/sphere/cone`). Cases over 60 s hold 76% of the CPU, and cases over 10 s hold 97%. No
+split goes below the longest case. The suite's total, about 11,300 to 14,700 CPU s, also
+sets a floor of 350 to 460 s on 32 cores. Research 82's 150 to 200 s estimate summed wall times
+of tests that each run eight threads. Lower times need a cheaper case: the classifier on
+traced faces (8.3) or points judged in parallel inside a case.
+
+Reserving each part's eight threads keeps the runner from oversubscribing cores, but a part's few
+uneven cases leave most of those threads idle, and the binary's wall time rose to 1454 s. It is not set.
+
 ### 8.1 Benchmarks (`scx-bench`)
 
 Added 11-27 (proposed; 04 §3). scx against the pin, case by case: wall time with criterion,

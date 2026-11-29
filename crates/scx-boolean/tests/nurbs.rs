@@ -131,8 +131,9 @@ struct Case {
     b: Brep,
     which: BooleanOp,
     want: f64,
-    /// What the Boolean answers today ([`BooleanError::name`]): the stage that stops it.
-    now: &'static str,
+    /// What the Boolean answers today: `None` a body of the closed form's volume, else the
+    /// error ([`BooleanError::name`]) of the stage that stops it.
+    now: Option<&'static str>,
 }
 
 fn cases(doc: Document) -> Vec<Case> {
@@ -142,9 +143,9 @@ fn cases(doc: Document) -> Vec<Case> {
     let unit = 4.0 / 3.0 * PI;
     let (s0, s1) = (ball([0.0; 3], 1.0, doc), ball([1.0, 0.0, 0.0], 1.0, doc));
     for (tag, a, b, now) in [
-        ("nurbs/analytic", all(&s0), s1.clone(), "imprint_loops"),
-        ("analytic/nurbs", s0.clone(), all(&s1), "imprint_trace"),
-        ("nurbs/nurbs", all(&s0), all(&s1), "ssi_pair"),
+        ("nurbs/analytic", all(&s0), s1.clone(), None),
+        ("analytic/nurbs", s0.clone(), all(&s1), None),
+        ("nurbs/nurbs", all(&s0), all(&s1), Some("ssi_pair")),
     ] {
         for (which, want) in [
             (BooleanOp::Intersect, lens),
@@ -157,7 +158,13 @@ fn cases(doc: Document) -> Vec<Case> {
                 b: b.clone(),
                 which,
                 want,
-                now,
+                // The lens kept on the NURBS sphere, whose seam (+x) the circle crosses:
+                // the kept seam's uses and the circle's lie a whole `u` range apart.
+                now: if tag == "nurbs/analytic" && which == BooleanOp::Intersect {
+                    Some("build")
+                } else {
+                    now
+                },
             });
         }
     }
@@ -171,7 +178,7 @@ fn cases(doc: Document) -> Vec<Case> {
         b: s1.clone(),
         which: BooleanOp::Intersect,
         want: lens,
-        now: "imprint_trace",
+        now: None,
     });
     // A unit NURBS sphere cut by a block's face x = 1/2: a cap of height 1/2.
     let cap = PI * 0.25 * (3.0 - 0.5) / 3.0;
@@ -181,7 +188,7 @@ fn cases(doc: Document) -> Vec<Case> {
         b: cuboid([0.5, -2.0, -2.0], [3.0, 2.0, 2.0], doc),
         which: BooleanOp::Intersect,
         want: cap,
-        now: "imprint_loops",
+        now: Some("build"),
     });
     out.push(Case {
         name: "sphere cap, nurbs block",
@@ -189,7 +196,7 @@ fn cases(doc: Document) -> Vec<Case> {
         b: all(&cuboid([0.5, -2.0, -2.0], [3.0, 2.0, 2.0], doc)),
         which: BooleanOp::Intersect,
         want: cap,
-        now: "ssi_pair",
+        now: Some("ssi_pair"),
     });
     // Perpendicular cylinders of radii 1.5 and 2 (the tpipe radii), long enough that the
     // ends are clear: their common volume is the bicylinder's.
@@ -202,7 +209,7 @@ fn cases(doc: Document) -> Vec<Case> {
         b: branch.clone(),
         which: BooleanOp::Intersect,
         want: bi,
-        now: "imprint_loops",
+        now: Some("build"),
     });
     out.push(Case {
         name: "bicylinder nurbs both",
@@ -210,7 +217,7 @@ fn cases(doc: Document) -> Vec<Case> {
         b: curved(&branch),
         which: BooleanOp::Intersect,
         want: bi,
-        now: "ssi_pair",
+        now: Some("ssi_pair"),
     });
     // tpipe: pipe radius 2 length 20, branch radius 1.5 length 10 from the axis.
     let tp = t_union_volume(2.0, 20.0, 1.5, 10.0).unwrap();
@@ -222,57 +229,35 @@ fn cases(doc: Document) -> Vec<Case> {
         b: branch,
         which: BooleanOp::Union,
         want: tp,
-        now: "imprint_loops",
+        now: None,
     });
     out
 }
 
-/// Each case stops where BO23 and BO24 leave it: a NURBS face against an analytic one is
-/// intersected (stage 4 on the general intersector) and its section's pcurve on the NURBS
-/// face is fitted (stage 5, BO24's fit), but the loops on the closed NURBS face then fail as
-/// a defect (`imprint_loops`, `imprint_trace`; 75 §13.85 met the same with the fitter: an
-/// arc ending on the seam of a twin whose `u` is bounded, not periodic); two NURBS faces
-/// stop in the general intersector at a seam (`ssi_pair`). Before BO23 every case was refused at stage 4 as
-/// `nurbs`; before the arc fix (75 §13.85b) the NURBS cylinders stopped at stage 2.
+/// Each case runs all three operations and either closes on the closed-form volume (`now` is
+/// `None`, within 1e-6 relative) or stops at the named stage. A NURBS face against an analytic
+/// one takes the general intersector's certified branch pcurves as given (75 §13.85c), not
+/// fitted, and a bounded-`u` NURBS face keeps its seam when its pieces are spliced. Where a
+/// kept piece of a closed NURBS face is crossed by that seam, the result's draft does not
+/// close (`build`: the loop is open in uv by the whole `u` range). Two NURBS faces still
+/// stop in the general intersector at a seam (`ssi_pair`). Before BO23 every case
+/// was refused at stage 4 as `nurbs`; before 75 §13.85c the mixed cases failed at stage 5.
 #[test]
 fn nurbs_faces_reach_their_stage() {
     let doc = Document::default();
     let mut wrong = Vec::new();
     for c in cases(doc) {
-        // The lens cases differ only by the operation after stage 5; one of each order.
-        if c.name.starts_with("spheres") && c.which != BooleanOp::Intersect {
-            continue;
-        }
-        match run(&c.a, &c.b, c.which, doc) {
-            Err(e) if e.name() == c.now => {}
-            Err(e) => wrong.push(format!("{}: {e:?}", c.name)),
-            Ok(body) => wrong.push(format!("{}: a body of volume {:?}", c.name, volume(&body))),
+        match (run(&c.a, &c.b, c.which, doc), c.now) {
+            (Err(e), Some(now)) if e.name() == now => {}
+            (Err(e), _) => wrong.push(format!("{}: {e:?}", c.name)),
+            (Ok(body), None) => match volume(&body) {
+                Ok(v) if (v - c.want).abs() <= 1e-6 * c.want => {}
+                v => wrong.push(format!("{}: volume {v:?} want {}", c.name, c.want)),
+            },
+            (Ok(body), Some(_)) => {
+                wrong.push(format!("{}: a body of volume {:?}", c.name, volume(&body)));
+            }
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
-}
-
-/// BO23's acceptance (73 §9 as Boolean volumes): each case's volume against its closed
-/// form. Ignored until stage 5 fits the sections' pcurves on NURBS faces; it prints each.
-#[test]
-#[ignore = "BO23 acceptance: stage 5 does not fit pcurves yet"]
-fn nurbs_volumes() {
-    let doc = Document::default();
-    let only = std::env::var("BO23_ONLY").ok();
-    for c in cases(doc) {
-        if only.as_deref().is_some_and(|o| !c.name.contains(o)) {
-            continue;
-        }
-        let got = run(&c.a, &c.b, c.which, doc);
-        let v = got.as_ref().map_err(|e| format!("{e:?}")).and_then(volume);
-        println!("{}: {v:?} want {}", c.name, c.want);
-        if let Ok(v) = v {
-            assert!(
-                (v - c.want).abs() <= 1e-6 * c.want,
-                "{}: {v} want {}",
-                c.name,
-                c.want
-            );
-        }
-    }
 }
