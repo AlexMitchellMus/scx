@@ -1,0 +1,566 @@
+// Derived from solidcore `solidcore/crates/solidcore/src/sweep/loft_rails.rs` (`loft_rails`,
+// `station_map`, `centroid`, `interpolate_g` and the anchors of `Loft`) at commit
+// 03e16c9ee766de5b9b1ced845e5149d62ff493b8.
+// Upstream record (verbatim from that file): Upstream: none (not in SMLib). The station
+// maps are SolidCraft's (`crates/kernel/src/ loft_rails.rs` at 52afe21: `railed`,
+// `station_map`, `rail`, `centroid`), moved into the kernel so no application builds them;
+// the certificate and the placement of the stations are new (tangency-labs/solidcore#3140,
+// its hull case).
+// Changes: the sections are the loft's (matched, one curve each on `u` in `[0, n]`), so a
+// rail's guided point is the closest point of the section's pieces, read in closed form,
+// and its wire parameter is the curve's `u`; the plain loft is the loft's own skin through
+// the sections (its ends kept), not a curve per control point; the stations are placed and
+// certified by MK10's loop ([`Guides`]), which raises a wall unproved at the cap instead of
+// refusing the loft. A rail crossing a station's plane more than once is refused, as in the
+// pin. Errors are typed.
+
+//! [`loft_rails`]: a loft held to one or more rails (research 75 §4.1; task `MK10b`).
+//!
+//! The sections are matched and skinned as [`loft`](super::loft)'s: that skin is the *plain
+//! loft*. Each rail meets each section where it crosses the section's plane, at a point of
+//! the section within the document's resolution; that point's `u` is the rail's guided point
+//! there, and the step from the crossing to it is its nudge. A station `f` of the way across
+//! the span between two sections takes the plain loft's row there, the guided point at the
+//! `u` `f` of the way between the span's two (round the loop the shorter way), and the rail's
+//! crossing of the plane through that point square to the sections' normals turned `f` of the
+//! way, nudged by the nudges `f` of the way between. The station is the row moved so the
+//! guided points land on those points:
+//!
+//! - **One rail.** The row turns about the loft's direction and sizes about its middle (its
+//!   centroid by length), shifted along the loft as far as the rail leads or lags.
+//! - **Two rails.** The row moves with the first, turns and sizes with the line between them
+//!   ([`RailFit`]), and leans to follow the second.
+//! - **Three or more** ([`MAX_RAILS`] at most). The sections are first refined
+//!   ([`warp::refine`](super::warp)) and each station warped: one affine move fits the
+//!   guided points, an inverse-multiquadric field takes up the rest, solved through the curve.
+//!
+//! The loft's direction at a station is the central difference of the plain loft's middles
+//! over `1e-4` of the skin's parameter, the pin's convention. The maps move the row's control
+//! points and keep its weights, so the station keeps its form and its `u`: the rail's node
+//! on a station is the guided `u` and the crossing's parameter. MK10's loop
+//! ([`loft_guided`](super::loft_guided)) places the stations where its certificate asks.
+//!
+//! **Refused**, naming why: no rail or more than sixteen; a rail that does not cross a
+//! section's or station's plane once ([`LoftRefusal::RailCrossing`]); a rail crossing a
+//! section's plane away from the section; two rails at one point of a section; a station that
+//! shrinks to nothing (one rail through the middle, or two rails meeting); three or more
+//! rails along one line, or too close for the field's solve; and [`loft`](super::loft)'s own.
+
+use std::sync::Arc;
+
+use scx_brep::Document;
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
+use scx_num::units::Accuracy;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{Approach, NurbsCurve};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+
+use super::build::{Loft, LoftFaces, Plan};
+use super::error::{LoftError, LoftRefusal};
+use super::guide::{Guides, RailNode, Wire, WireAt, check_tolerance, guided};
+use super::section::{Piece, Placed, Section};
+use super::warp::{WARP_SPANS, point_at, points_of, refine, warp_station, with_points};
+use crate::Made;
+use crate::error::MakeError;
+use crate::sweep::rail::{Rail, crossing_at};
+use crate::sweep::{RailFit, apply, rail_map};
+
+/// The most rails a loft takes (the pin's `MAX_RAILS`).
+pub const MAX_RAILS: usize = 16;
+
+/// The eight-point Gauss-Legendre rule on `[-1, 1]` (the pin's centroid's).
+const GAUSS_8: [(f64, f64); 8] = [
+    (-0.960_289_856_497_536_3, 0.101_228_536_290_376_26),
+    (-0.796_666_477_413_626_7, 0.222_381_034_453_374_47),
+    (-0.525_532_409_916_329, 0.313_706_645_877_887_3),
+    (-0.183_434_642_495_649_8, 0.362_683_783_378_362),
+    (0.183_434_642_495_649_8, 0.362_683_783_378_362),
+    (0.525_532_409_916_329, 0.313_706_645_877_887_3),
+    (0.796_666_477_413_626_7, 0.222_381_034_453_374_47),
+    (0.960_289_856_497_536_3, 0.101_228_536_290_376_26),
+];
+
+/// The loft through `sections`, made `how`, held to `rails` (each a clamped NURBS curve
+/// crossing every section's plane once) within `tolerance`, the stations sized by `fit` for
+/// one or two rails (the [module](self)'s construction, placed and certified by
+/// [`loft_guided`](super::loft_guided)).
+///
+/// The work is [`loft_guided`](super::loft_guided)'s, with per station one row of the plain
+/// loft, a crossing per rail and, for one or two rails, two more rows for the direction; three
+/// or more rails add a field solve of the rails' count per station.
+///
+/// # Errors
+///
+/// [`MakeError::Loft`] with a [`LoftError`]: the refusals the [module](self) names,
+/// [`loft_guided`](super::loft_guided)'s and [`loft`](super::loft)'s.
+#[allow(clippy::too_many_arguments)] // the loft's inputs, the rails' and the run's
+pub fn loft_rails(
+    sections: &[Section],
+    how: &Loft,
+    rails: &[NurbsCurve<3>],
+    fit: RailFit,
+    tolerance: Accuracy,
+    doc: &Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Made<LoftFaces>, MakeError> {
+    if !(1..=MAX_RAILS).contains(&rails.len()) {
+        return Err(LoftError::Refused(LoftRefusal::Rails { count: rails.len() }).into());
+    }
+    check_tolerance(tolerance, *doc)?;
+    let mut plan = Plan::new(sections, how, *doc, budget, stop)?;
+    if rails.len() >= 3 {
+        plan.curves = refine(&plan.curves, WARP_SPANS.max(rails.len()))?;
+    }
+    let guides = Railed::new(&plan, rails, fit, doc.resolution().zone().mm())?;
+    guided(&plan, &guides, tolerance, *doc, budget, stop)
+}
+
+/// Where a rail meets a section: its parameter, the guided `u`, the point there and the
+/// nudge onto it from the rail's crossing.
+#[derive(Debug, Clone, Copy)]
+struct Anchor {
+    t: f64,
+    u: f64,
+    on: Point3,
+    nudge: Vec3,
+}
+
+/// The rails and the plain loft: [`Guides`] for [`loft_rails`].
+struct Railed<'a> {
+    rails: &'a [NurbsCurve<3>],
+    crossed: Vec<Rail>,
+    plain: NurbsSurface<3>,
+    v: Vec<f64>,
+    normals: Vec<Vec3>,
+    /// Per rail, per section.
+    anchors: Vec<Vec<Anchor>>,
+    fit: RailFit,
+    pieces: usize,
+    size: f64,
+    res: f64,
+}
+
+/// A station's construction before its map: its row of the plain loft, the plane's normal,
+/// and per rail the guided `u`, the crossing's parameter and the point to land on.
+struct Placing {
+    row: NurbsCurve<3>,
+    v: f64,
+    normal: Vec3,
+    us: Vec<f64>,
+    ts: Vec<f64>,
+    targets: Vec<Point3>,
+}
+
+impl<'a> Railed<'a> {
+    fn new(
+        plan: &Plan,
+        rails: &'a [NurbsCurve<3>],
+        fit: RailFit,
+        res: f64,
+    ) -> Result<Self, LoftError> {
+        let plain = plan.skin(&plan.curves, &plan.v)?.surface;
+        let mut normals: Vec<Vec3> = Vec::with_capacity(plan.placed.len());
+        for p in &plan.placed {
+            let prev = normals.last().copied().unwrap_or(p.n);
+            normals.push(if p.n.dot(prev) < 0.0 { -p.n } else { p.n });
+        }
+        let crossed: Vec<Rail> = rails
+            .iter()
+            .map(|r| Rail::Nurbs(Arc::new(r.clone())))
+            .collect();
+        let mut anchors = Vec::with_capacity(rails.len());
+        for (rail, r) in crossed.iter().enumerate() {
+            let mut per = Vec::with_capacity(plan.placed.len());
+            for (section, (p, n)) in plan.placed.iter().zip(&normals).enumerate() {
+                let fault = |fault| {
+                    LoftError::Refused(LoftRefusal::RailCrossing {
+                        rail,
+                        at: WireAt::Section(section),
+                        fault,
+                    })
+                };
+                let unit = n
+                    .normalized()
+                    .ok_or(LoftError::Refused(LoftRefusal::StepInPlane))?;
+                let (t, hit) = crossing_at(r, p.origin, unit, res).map_err(fault)?;
+                let (u, on, d) = on_section(p, hit);
+                if d.is_nan() || d > res {
+                    return Err(LoftError::Refused(LoftRefusal::OffSection {
+                        rail,
+                        section,
+                    }));
+                }
+                per.push(Anchor {
+                    t,
+                    u,
+                    on,
+                    nudge: on - hit,
+                });
+            }
+            anchors.push(per);
+        }
+        for (r, a) in anchors.iter().enumerate() {
+            for b in anchors.iter().skip(r + 1) {
+                for (section, (p, q)) in a.iter().zip(b).enumerate() {
+                    if p.on.distance(q.on) <= res {
+                        return Err(LoftError::Refused(LoftRefusal::RailsMeet { section }));
+                    }
+                }
+            }
+        }
+        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for q in plan.curves.points() {
+            for ((l, h), &x) in lo.iter_mut().zip(hi.iter_mut()).zip(q.iter()) {
+                *l = l.min(x);
+                *h = h.max(x);
+            }
+        }
+        let size = Point3::from_array(lo).distance(Point3::from_array(hi));
+        Ok(Self {
+            rails,
+            crossed,
+            plain,
+            v: plan.v.clone(),
+            normals,
+            anchors,
+            fit,
+            pieces: plan.pieces(),
+            size,
+            res,
+        })
+    }
+
+    /// The plain loft's row at `v`.
+    fn row(&self, v: f64) -> Result<NurbsCurve<3>, LoftError> {
+        Ok(self.plain.iso(ParamAxis::V, v)?)
+    }
+
+    /// The station `f` of the way across `span`, before its map.
+    fn placing(&self, span: usize, f: f64) -> Result<Placing, LoftError> {
+        let bad = LoftError::Refused(LoftRefusal::Guide { wire: span });
+        let (Some(&v0), Some(&v1), Some(&n0), Some(&n1)) = (
+            self.v.get(span),
+            self.v.get(span + 1),
+            self.normals.get(span),
+            self.normals.get(span + 1),
+        ) else {
+            return Err(bad);
+        };
+        let v = v0 + f * (v1 - v0);
+        let row = self.row(v)?;
+        let normal = (n0 + (n1 - n0) * f)
+            .normalized()
+            .ok_or(LoftError::Refused(LoftRefusal::Turning { span }))?;
+        let count = self.crossed.len();
+        let (mut us, mut ts, mut targets) = (
+            Vec::with_capacity(count),
+            Vec::with_capacity(count),
+            Vec::with_capacity(count),
+        );
+        for (rail, (r, anchors)) in self.crossed.iter().zip(&self.anchors).enumerate() {
+            let (Some(a0), Some(a1)) = (anchors.get(span), anchors.get(span + 1)) else {
+                return Err(bad);
+            };
+            let u = around(a0.u, a1.u, f, self.pieces);
+            let anchor = point_at(&row, u)?;
+            let (t, hit) = crossing_at(r, anchor, normal, self.res).map_err(|fault| {
+                LoftError::Refused(LoftRefusal::RailCrossing {
+                    rail,
+                    at: WireAt::Station { span, f },
+                    fault,
+                })
+            })?;
+            us.push(u);
+            ts.push(t);
+            targets.push(hit + a0.nudge * (1.0 - f) + a1.nudge * f);
+        }
+        Ok(Placing {
+            row,
+            v,
+            normal: normal.as_vec(),
+            us,
+            ts,
+            targets,
+        })
+    }
+
+    /// The plain loft's middle at `v` and its unit direction there: the central difference
+    /// of the middles over `1e-4` of the skin's parameter.
+    fn middle(
+        &self,
+        row: &NurbsCurve<3>,
+        v: f64,
+        span: usize,
+    ) -> Result<(Point3, Vec3), LoftError> {
+        let (Some(&first), Some(&last)) = (self.v.first(), self.v.last()) else {
+            return Err(LoftError::Refused(LoftRefusal::Shrinks { span }));
+        };
+        let h = 1e-4 * (last - first);
+        let ahead = centroid(&self.row((v + h).min(last))?, span)?;
+        let behind = centroid(&self.row((v - h).max(first))?, span)?;
+        let dir = (ahead - behind)
+            .normalized()
+            .ok_or(LoftError::Refused(LoftRefusal::Shrinks { span }))?;
+        Ok((centroid(row, span)?, dir.as_vec()))
+    }
+}
+
+impl Guides for Railed<'_> {
+    fn rails(&self) -> &[NurbsCurve<3>] {
+        self.rails
+    }
+
+    fn nodes(&self, wire: &Wire<'_>) -> Result<Vec<RailNode>, LoftError> {
+        match wire.at {
+            WireAt::Section(k) => self
+                .anchors
+                .iter()
+                .map(|a| {
+                    a.get(k)
+                        .map(|a| RailNode { t: a.t, u: a.u })
+                        .ok_or(LoftError::Refused(LoftRefusal::Guide { wire: k }))
+                })
+                .collect(),
+            WireAt::Station { span, f } => {
+                let p = self.placing(span, f)?;
+                Ok(p.ts
+                    .iter()
+                    .zip(&p.us)
+                    .map(|(&t, &u)| RailNode { t, u })
+                    .collect())
+            }
+        }
+    }
+
+    fn station(
+        &self,
+        span: usize,
+        f: f64,
+        _skin: &NurbsCurve<3>,
+    ) -> Result<NurbsCurve<3>, LoftError> {
+        let p = self.placing(span, f)?;
+        if p.targets.len() >= 3 {
+            return warp_station(&p.row, &p.us, &p.targets, p.normal, self.size, span);
+        }
+        let pairs: Vec<(Point3, Point3)> =
+            p.us.iter()
+                .zip(&p.targets)
+                .map(|(&u, &q)| Ok((point_at(&p.row, u)?, q)))
+                .collect::<Result<_, LoftError>>()?;
+        let (middle, dir) = self.middle(&p.row, p.v, span)?;
+        let map = station_map(&pairs, middle, dir, self.fit, self.size, span)?;
+        let moved: Vec<Point3> = points_of(&p.row)
+            .into_iter()
+            .map(|x| map.apply(x))
+            .collect();
+        with_points(&p.row, &moved)
+    }
+}
+
+/// The `u` `f` of the way from `u0` to `u1` round a closed loop of `n` pieces, the shorter
+/// way (the pin's `interpolate_g`).
+fn around(u0: f64, u1: f64, f: f64, n: usize) -> f64 {
+    let n = n as f64;
+    let mut d = u1 - u0;
+    if d > n / 2.0 {
+        d -= n;
+    } else if d < -n / 2.0 {
+        d += n;
+    }
+    (u0 + f * d).rem_euclid(n)
+}
+
+/// The closest point of `placed`'s loop to `q`: its `u` on the loft's curve (piece `j` on
+/// `[j, j + 1]`), the point, and its distance.
+fn on_section(placed: &Placed, q: Point3) -> (f64, Point3, f64) {
+    let d = q - placed.origin;
+    let p = Point2::new(d.dot(placed.a), d.dot(placed.s));
+    let mut best = (0.0, placed.origin, f64::INFINITY);
+    for (j, piece) in placed.pieces.iter().enumerate() {
+        let (share, u) = match *piece {
+            Piece::Line { a, b } => {
+                let ab = b - a;
+                let t = ((p - a).dot(ab) / ab.dot(ab)).clamp(0.0, 1.0);
+                (t, t)
+            }
+            Piece::Arc {
+                c,
+                from,
+                sweep,
+                a,
+                b,
+                ..
+            } => {
+                let turn = sweep.abs();
+                let w = p - c;
+                let theta = fmath::atan2(w.y, w.x);
+                let ahead = if sweep > 0.0 {
+                    (theta - from).rem_euclid(core::f64::consts::TAU)
+                } else {
+                    (from - theta).rem_euclid(core::f64::consts::TAU)
+                };
+                let phi = if ahead <= turn {
+                    ahead
+                } else if p.distance(a) <= p.distance(b) {
+                    0.0
+                } else {
+                    turn
+                };
+                (phi / turn, arc_u(turn, phi))
+            }
+        };
+        let on = placed.world(piece.point(share));
+        let dist = on.distance(q);
+        if dist < best.2 {
+            best = (j as f64 + u, on, dist);
+        }
+    }
+    best
+}
+
+/// The share of a piece's `[j, j + 1]` at the angle `phi` into an arc of `turn` radians as
+/// the loft writes it ([`nurbs`](super::nurbs)): equal conic arcs of at most a quarter turn,
+/// each of half-angle `h` and middle weight `cos h`, on which the angle `a` from the arc's
+/// bisector is at the parameter `s` with `tan(a / 2) = (2 s - 1) tan(h / 2)`.
+fn arc_u(turn: f64, phi: f64) -> f64 {
+    let m = (turn / core::f64::consts::FRAC_PI_2 - 1e-9).ceil().max(1.0);
+    let step = turn / m;
+    let k = (phi / step).floor().clamp(0.0, m - 1.0);
+    let h = step / 2.0;
+    let a = phi - k * step - h;
+    let s = ((fmath::tan(a / 2.0) / fmath::tan(h / 2.0) + 1.0) / 2.0).clamp(0.0, 1.0);
+    (k + s) / m
+}
+
+/// The centroid of `c` by length, each knot span by eight-point Gauss-Legendre (the pin's
+/// `centroid`); a station of no length, on `span`, is refused as shrinking.
+fn centroid(c: &NurbsCurve<3>, span: usize) -> Result<Point3, LoftError> {
+    let (mut sum, mut length) = (Vec3::ZERO, 0.0);
+    for w in c.knots().windows(2) {
+        let [a, b] = *w else { continue };
+        if b <= a {
+            continue;
+        }
+        let (mid, half) = (0.5 * (a + b), 0.5 * (b - a));
+        for (x, wt) in GAUSS_8 {
+            let [p, dp] = c.derivs::<2>(mid + half * x, Approach::Above)?;
+            let ds = wt * half * Vec3::from_array(dp).length();
+            sum += Vec3::from_array(p) * ds;
+            length += ds;
+        }
+    }
+    if length.is_nan() || length <= 0.0 {
+        return Err(LoftError::Refused(LoftRefusal::Shrinks { span }));
+    }
+    Ok((sum * (1.0 / length)).to_point())
+}
+
+/// An affine move: `x` goes to `to + m (x - from)`, `m` by its columns.
+struct Affine {
+    from: Point3,
+    to: Point3,
+    m: [Vec3; 3],
+}
+
+impl Affine {
+    fn apply(&self, x: Point3) -> Point3 {
+        self.to + apply(&self.m, x - self.from)
+    }
+}
+
+/// The move putting a station's guided points on the rails (`pairs`: each guided point with
+/// its rail's point), one or two, about the station's `middle`, the loft's unit direction
+/// there `dir`, `size` the loft's size (the pin's `station_map`; [module](self) docs).
+fn station_map(
+    pairs: &[(Point3, Point3)],
+    middle: Point3,
+    dir: Vec3,
+    fit: RailFit,
+    size: f64,
+    span: usize,
+) -> Result<Affine, LoftError> {
+    let shrinks = LoftError::Refused(LoftRefusal::Shrinks { span });
+    let (from, to, a, r, two) = match *pairs {
+        [(p, q)] => (middle, middle, p - middle, q - middle, false),
+        [(p1, q1), (p2, q2)] => (p1, q1, p2 - p1, q2 - q1, true),
+        _ => {
+            return Err(LoftError::Refused(LoftRefusal::Rails {
+                count: pairs.len(),
+            }));
+        }
+    };
+    let flat = |v: Vec3| v - dir * v.dot(dir);
+    let (ap, rp) = (flat(a), flat(r));
+    let tiny = 1e-6 * size.max(1e-9);
+    if !(ap.length() > tiny && rp.length() > tiny) {
+        return Err(shrinks);
+    }
+    let (Some(u0), Some(u1)) = (ap.normalized(), rp.normalized()) else {
+        return Err(shrinks);
+    };
+    let (u0, u1) = (u0.as_vec(), u1.as_vec());
+    let mut m = rail_map(dir, u0, dir, u1, rp.length() / ap.length(), fit);
+    let lead = (r - a).dot(dir);
+    if two {
+        let lean = lead / ap.length();
+        for (col, e) in m.iter_mut().zip([Vec3::X, Vec3::Y, Vec3::Z]) {
+            *col += dir * (lean * e.dot(u0));
+        }
+    }
+    let shift = if two { Vec3::ZERO } else { dir * lead };
+    Ok(Affine {
+        from,
+        to: to + shift,
+        m,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_num::fmath;
+    use scx_num::vector2d::Point2;
+    use scx_num::vector3d::{Point3, Vec3};
+
+    use super::super::nurbs::curves;
+    use super::super::section::{Piece, Placed};
+    use super::super::warp::point_at;
+    use super::on_section;
+
+    /// The closest point's `u` on a section of arcs (a quarter, a half and a three-quarter
+    /// turn, each written as conics) lands on the loft's curve at that point, to 1e-12.
+    #[test]
+    fn a_closest_point_u_is_the_curves_own_parameter() {
+        let r = 3.0;
+        let arc = |from: f64, sweep: f64| Piece::Arc {
+            c: Point2::new(0.0, 0.0),
+            r,
+            from,
+            sweep,
+            a: Point2::new(r * fmath::cos(from), r * fmath::sin(from)),
+            b: Point2::new(r * fmath::cos(from + sweep), r * fmath::sin(from + sweep)),
+        };
+        let q = core::f64::consts::FRAC_PI_2;
+        let placed = Placed {
+            origin: Point3::new(0.0, 0.0, 2.0),
+            a: Vec3::X,
+            s: Vec3::Y,
+            n: Vec3::Z,
+            pieces: vec![arc(0.0, q), arc(q, 0.5 * q), arc(1.5 * q, 2.5 * q)],
+        };
+        let curve = curves(core::slice::from_ref(&placed))
+            .unwrap()
+            .curve(0)
+            .unwrap();
+        for i in 0..=40 {
+            let angle = core::f64::consts::TAU * f64::from(i) / 40.0;
+            let p = Point3::new(r * fmath::cos(angle), r * fmath::sin(angle), 2.0);
+            let (u, on, d) = on_section(&placed, p);
+            assert!(d < 1e-12 && on.distance(p) < 1e-12, "{i}: {d}");
+            let at = point_at(&curve, u).unwrap();
+            assert!(at.distance(p) < 1e-12, "{i}: u {u} is {}", at.distance(p));
+        }
+    }
+}
