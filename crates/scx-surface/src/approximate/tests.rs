@@ -422,6 +422,52 @@ fn the_cap_ends_the_search_with_the_last_fit() {
 }
 
 #[test]
+fn a_cell_surely_past_the_aim_is_measured_to_the_end_when_the_search_stops() {
+    let f = Analytic::new([0.0, 1.2, -1.0, 2.0], Donut);
+    let limits = Limits {
+        most: 100,
+        split: SPLIT,
+    };
+    let source = Certified::new(&f);
+    let within = 1e-8;
+    let a = search(
+        &source,
+        &aim(within),
+        limits,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .expect("searches");
+    assert_eq!(a.ended, Ended::Cap);
+    // The first cell of the last fit, past the aim at a corner by far.
+    let first = a.cells.first().expect("a cell");
+    let cell = Cell {
+        u: (first.uv.x_min(), first.uv.x_max()),
+        v: (first.uv.y_min(), first.uv.y_max()),
+        spans: [3, 3],
+    };
+    let measure = |effort| {
+        source
+            .cell(
+                &a.surface,
+                cell,
+                within,
+                effort,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .expect("measures")
+    };
+    let (decided, tight) = (measure(Effort::Decide), measure(Effort::Tighten));
+    assert!(decided.early && !tight.early);
+    assert!(tight.bound.value() <= decided.bound.value());
+    assert!(tight.bound.value() > within);
+    // The same rank, so the same knots; the reported bound the tightened one.
+    assert_eq!(decided.rank.to_bits(), tight.rank.to_bits());
+    assert_eq!(first.bound.value().to_bits(), tight.bound.value().to_bits());
+}
+
+#[test]
 fn the_default_enclosure_holds_the_partials() {
     let f = Analytic::new([0.0, 1.2, -1.0, 2.0], Donut);
     let (u, v) = (Ivl::new(0.3, 0.5), Ivl::new(-0.2, 0.1));

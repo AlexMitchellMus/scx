@@ -1,8 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! A sheet's faces: the surface each lies on and its material in that surface's parameters.
 
+use crate::outline::Outline;
 use scx_num::units::Length;
-use scx_planar::Region;
 
 /// Which side of its surface a roll's or cone's material lies: toward the axis, or away.
 /// Replaces the pin's `material_inward: bool`.
@@ -44,8 +44,8 @@ pub enum Surface {
 /// drawn on the panel keeps its place on the surface. No region is a panel with no material of
 /// its own, which still carries the joints on it.
 ///
-/// The region is planar's lines and arcs; SH2 widens it to the conics and cubics a chart
-/// produces (Q10).
+/// Its outline may hold every [`Seg`](crate::Seg) kind, as the pin's panels do: lines, arcs,
+/// conics and Béziers (research 78 Q10, SH2 as built).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Panel {
     /// Its name, which orders panels of equal material.
@@ -53,5 +53,5 @@ pub struct Panel {
     /// The surface it lies on.
     pub surface: Surface,
     /// Its material, in its surface's parameters.
-    pub region: Option<Region>,
+    pub region: Option<Outline>,
 }

@@ -35,9 +35,11 @@ use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_repair::{
-    OnItemFailure, RepairCause, RepairError, SewCause, Step, StepCause, heal, repair, sew,
+    OnItemFailure, RepairCause, RepairError, SewCause, Step, StepCause, heal, rebuild_analytic,
+    repair, sew,
 };
 use scx_stitch::{Want, gather, open_edges, stitch};
+use scx_surface::certificate::Analytic;
 use scx_surface::{Plane, Surface, pcurve_of};
 use scx_testkit::bodies::made;
 
@@ -276,6 +278,26 @@ fn by_hand(
                         item: k.item,
                         round: k.round,
                         cause: wrap(RepairCause::Sew(k.cause)),
+                    })
+                    .collect::<Vec<_>>();
+                (
+                    r.body,
+                    r.changes,
+                    (r.report.warnings, sk, r.report.raised, r.report.work),
+                )
+            }
+            Step::Rebuild => {
+                let r = with_cx(d, |cx| rebuild_analytic(&body, mode, cx))
+                    .map_err(|e| step(i, e))?
+                    .done;
+                let sk = r
+                    .report
+                    .skipped
+                    .into_iter()
+                    .map(|k| Skipped {
+                        item: k.item,
+                        round: k.round,
+                        cause: wrap(RepairCause::Rebuild(k.cause)),
                     })
                     .collect::<Vec<_>>();
                 (
@@ -643,4 +665,103 @@ fn another_document_and_a_set_stop_are_refused_and_the_list_is_deterministic() {
     // The result is the closed pair of solids.
     assert!(open_edges(&one.body).is_empty());
     assert_eq!(counts(&one.body), (6 + 5, 12 + 8, 8 + 5));
+}
+
+/// `b` with the face whose plane stands highest (the lid) on its plane's exact NURBS form
+/// over the face's box: a face the rebuild proves a plane.
+fn nurbs_lid(b: &Brep, d: &Document) -> (Brep, scx_brep::FaceId) {
+    let height = |f: &scx_brep::Face<'_>| {
+        let bx = f.uv_box().unwrap();
+        let mid = |e: Extent1d| 0.5 * (e.min() + e.max());
+        let uv = scx_num::vector2d::Point2::new(mid(bx.x_interval()), mid(bx.y_interval()));
+        f.surface().point(uv).z
+    };
+    let top = b
+        .faces()
+        .max_by(|x, y| height(x).total_cmp(&height(y)))
+        .unwrap();
+    let id = top.id();
+    let n = top.surface().to_nurbs(&top.uv_box().unwrap()).unwrap();
+    let mut dr = b.edit();
+    dr.edit_face(id, |rec| rec.surface = Surface::Nurbs(Arc::new(n)))
+        .unwrap();
+    (dr.finish(d).map_err(|u| u.cause).unwrap().0, id)
+}
+
+#[test]
+fn the_rebuild_is_a_step_and_goes_before_the_sew() {
+    let d = doc(ZONE);
+    let (b, lid) = nurbs_lid(&lidded(0.05, &d), &d);
+    assert!(matches!(b.face(lid).unwrap().surface(), Surface::Nurbs(_)));
+    let g = gap(0.08);
+    let mut agreed = (0, 0);
+    for steps in [
+        vec![Step::Rebuild],
+        vec![Step::Rebuild, g],
+        vec![g, Step::Rebuild],
+        vec![Step::Heal, Step::Rebuild, g],
+    ] {
+        for mode in [OnItemFailure::Stop, OnItemFailure::Skip] {
+            let what = format!("{steps:?}, {mode:?}");
+            match (listed(&b, &steps, mode, &d), by_hand(&b, &steps, mode, &d)) {
+                (Ok(l), Ok(h)) => {
+                    assert_equal(&l, &h, &what);
+                    agreed.0 += 1;
+                }
+                (Err(l), Err(h)) => {
+                    assert_eq!(l, h, "{what}");
+                    agreed.1 += 1;
+                }
+                (l, h) => panic!("{what}: {l:?} against {h:?}"),
+            }
+        }
+    }
+    // Six lists end done and two (the sew first, under each mode) end in its error.
+    assert_eq!(agreed, (6, 2));
+    // The pin's order: the lid is a plane again, then sewn shut.
+    let done = listed(&b, &[Step::Heal, Step::Rebuild, g], OnItemFailure::Stop, &d).unwrap();
+    assert!(open_edges(&done.body).is_empty());
+    assert!(matches!(
+        done.body.face(lid).unwrap().surface(),
+        Surface::Plane(_)
+    ));
+    let alone = with_cx(&d, |cx| rebuild_analytic(&b, OnItemFailure::Stop, cx)).unwrap();
+    assert_eq!(alone.faces.len(), 1);
+    assert!(matches!(
+        alone.faces[0].outcome,
+        scx_repair::Outcome::Rebuilt {
+            surface: Analytic::Plane(_),
+            ..
+        }
+    ));
+    // The list's work is the entries'.
+    let sewn = with_cx(&d, |cx| {
+        sew(
+            &alone.done.body,
+            Length::from_mm(0.08),
+            OnItemFailure::Stop,
+            cx,
+        )
+    })
+    .unwrap();
+    let r = listed(&b, &[Step::Rebuild, g], OnItemFailure::Stop, &d).unwrap();
+    assert_eq!(r.report.work, alone.done.report.work + sewn.report.work);
+    // The sew first cannot write the absorbed edge's pcurve on the NURBS lid: a
+    // projection there has no closed form, so the stitch waits on the fitter.
+    let first = listed(&b, &[g], OnItemFailure::Skip, &d).unwrap_err();
+    let RepairError::Step { step: 0, error } = first else {
+        panic!("{first:?}")
+    };
+    assert!(
+        matches!(
+            *error,
+            RepairError::Cause(RepairCause::Stitch(scx_stitch::StitchError::Unsupported(
+                scx_stitch::StitchUnsupported::Edges {
+                    why: scx_stitch::EdgePending::Fit,
+                    ..
+                }
+            )))
+        ),
+        "{error:?}"
+    );
 }

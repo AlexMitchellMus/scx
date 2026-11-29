@@ -1005,17 +1005,7 @@ fn shells(
                 known.insert(*root, flip(s));
             }
         }
-        let measure = pinch::Measure::Volume;
-        pinch::nest(
-            &mut m.draft,
-            &all,
-            &mirrored,
-            &known,
-            measure,
-            doc,
-            budget,
-            stop,
-        )?;
+        pinch::nest(&mut m.draft, &all, &mirrored, &known, doc, budget, stop)?;
         unused(m, &claimed);
     }
     Ok(())
