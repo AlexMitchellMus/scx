@@ -151,8 +151,8 @@ fn radii_and_thickness_are_the_closed_forms() {
     for (name, e) in cases() {
         let c = cut(name, &e);
         let (m, z, a, x) = (e.module, f64::from(e.teeth), e.pressure_angle, e.shift);
-        let rb = m * z * a.cos() / 2.0;
-        let s = m * (PI / 2.0 + 2.0 * x * a.tan()) - e.thinning;
+        let rb = m * z * fmath::cos(a) / 2.0;
+        let s = m * (PI / 2.0 + 2.0 * x * fmath::tan(a)) - e.thinning;
         assert!(
             (c.base_radius() - rb).abs() <= 1e-14 * rb,
             "{name}: base radius"
@@ -340,7 +340,7 @@ fn a_sharp_rack_undercuts_below_the_closed_form_count() {
         (30.0, 0.85, -0.2),
     ] {
         let a = deg(pa);
-        let z_min = 2.0 * (ded - shift) / (a.sin() * a.sin());
+        let z_min = 2.0 * (ded - shift) / (fmath::sin(a) * fmath::sin(a));
         for teeth in 3..80_u32 {
             let e = InvoluteRack {
                 pressure_angle: a,
@@ -380,7 +380,7 @@ struct Rack {
 
 impl Rack {
     fn of(e: &InvoluteRack) -> Rack {
-        let (sin, cos) = e.pressure_angle.sin_cos();
+        let (sin, cos) = fmath::sin_cos(e.pressure_angle);
         let (m, pitch) = (e.module, PI * e.module);
         let thickness = pitch / 2.0 + 2.0 * e.shift * m * sin / cos - e.thinning;
         let (rho, depth) = (e.tip_round * m, (e.dedendum - e.shift) * m);
@@ -404,10 +404,13 @@ impl Rack {
     fn one_tooth(&self, u: f64, v: f64) -> f64 {
         let ray = |c: Point, dir: Point| {
             let t = ((u - c[0]) * dir[0] + (v - c[1]) * dir[1]).max(0.0);
-            (u - c[0] - t * dir[0]).hypot(v - c[1] - t * dir[1])
+            fmath::hypot(u - c[0] - t * dir[0], v - c[1] - t * dir[1])
         };
         let between =
-            (u - u.clamp(self.left[0], self.right[0].max(self.left[0]))).hypot(v - self.left[1]);
+            fmath::hypot(
+            u - u.clamp(self.left[0], self.right[0].max(self.left[0])),
+            v - self.left[1],
+        );
         let to_drawn_in = ray(self.left, [-self.sin, self.cos])
             .min(ray(self.right, [self.sin, self.cos]))
             .min(between);
@@ -423,7 +426,7 @@ impl Rack {
 
     /// The distance from a point of the shaft to the rack rolled to the angle `phi`.
     fn distance(&self, g: Point, phi: f64) -> f64 {
-        let (sn, cs) = phi.sin_cos();
+        let (sn, cs) = fmath::sin_cos(phi);
         let u = self.r * phi + (-g[0] * sn + g[1] * cs);
         let v = g[0] * cs + g[1] * sn - self.r;
         let u = u.rem_euclid(self.pitch);
@@ -435,7 +438,7 @@ impl Rack {
     /// The closest the rack ever comes to a point of the shaft while it rolls past.
     fn closest(&self, g: Point, window: f64) -> f64 {
         const STEPS: u32 = 4_000;
-        let middle = g[1].atan2(g[0]);
+        let middle = fmath::atan2(g[1], g[0]);
         let at = |i: u32| middle - window + 2.0 * window * f64::from(i) / f64::from(STEPS);
         let (mut best, mut best_i) = (f64::INFINITY, 0);
         for i in 0..=STEPS {
@@ -498,7 +501,7 @@ fn an_external_tooth_is_exactly_what_the_rack_leaves() {
         // The top of the tooth is never reached.
         let top = c.tip_half_angle();
         for a in samples(-top, top, 8) {
-            let (s, co) = a.sin_cos();
+            let (s, co) = fmath::sin_cos(a);
             let p = [c.tip_radius() * co, c.tip_radius() * s];
             assert!(
                 rack.closest(p, window) > -tolerance,
@@ -672,7 +675,7 @@ fn the_hub_flank_is_the_involute_of_the_base_circle() {
     };
     let rb = f.base_radius();
     let a = h.pressure_angle;
-    assert!((rb - h.module * f64::from(h.teeth) * a.cos() / 2.0).abs() < 1e-13 * rb);
+    assert!((rb - h.module * f64::from(h.teeth) * fmath::cos(a) / 2.0).abs() < 1e-13 * rb);
     let c = h.space_width / (2.0 * f.pitch_radius()) + inv(a);
     assert!((f.half_at_base() - c).abs() < 1e-15);
     assert!((f.half_at_minor() - (c - inv_at(rb, h.minor_radius))).abs() < 1e-13);
