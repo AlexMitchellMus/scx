@@ -57,6 +57,7 @@ mod t_pset;
 mod t_rest;
 mod t_rng;
 mod t_slice;
+mod t_slice7;
 mod t_solve;
 mod t_ssi;
 mod t_ssi_coaxial;

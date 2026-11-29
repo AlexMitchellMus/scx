@@ -3,7 +3,7 @@
 //! analytic source, or from a B-spline source's own exact evaluation), never against the pin's
 //! output. The pin's `within.rs` tests are ported; the analytic sources are new.
 
-use super::within::search;
+use super::within::{Unplugged, Work, search, search_by};
 use super::*;
 use crate::{Approach, KnotVector, NurbsCurve};
 use scx_num::budget::{Budget, Stop};
@@ -322,6 +322,114 @@ fn closed_forms_are_refitted_within_a_ladder_of_aims() {
     // Off the involute's cusp at 0, where its tangent vanishes.
     both!(Involute, 0.5, 2.0);
     both!(Parabola, -3.0, 3.0);
+}
+
+/// A B-spline seen only through [`CurveFn`]: no `as_nurbs`, so the branch and bound certifies
+/// it, cut at its knots.
+struct Opaque(NurbsCurve<3>);
+impl CurveFn<3> for Opaque {
+    fn domain(&self) -> Extent1d {
+        self.0.domain()
+    }
+    fn breaks(&self) -> &[f64] {
+        self.0.knots()
+    }
+    fn eval<T: Trig>(&self, t: T) -> [T; 3] {
+        self.0.point_over(t, Approach::Above)
+    }
+}
+
+/// The search that works out only what each round's verdict needs gives the same fit,
+/// bounds, count of fits and ending, to the bit, as the one that certifies every span every
+/// round, for no more evaluations; on every kind of certificate (FT1's alone, FT1's tightened
+/// for a rational source, the branch and bound alone, with and without breaks), free and held.
+#[test]
+fn the_verdicts_search_is_every_spans_to_the_bit() {
+    fn same<const D: usize>(
+        source: &impl CurveFn<D>,
+        aims: &[f64],
+        start: Option<[f64; D]>,
+        end: Option<[f64; D]>,
+        most: usize,
+    ) {
+        for &within in aims {
+            let aim = FitAim {
+                within,
+                degree: 3,
+                start,
+                end,
+            };
+            let run = |work| {
+                let mut budget = Budget::unlimited();
+                let none = None::<&mut Unplugged>;
+                let f = search_by(source, &aim, most, work, none, &mut budget, &Stop::new());
+                let f = f.unwrap();
+                (format!("{f:?}"), budget.used())
+            };
+            let ((every, every_used), (verdict, verdict_used)) =
+                (run(Work::Every), run(Work::Verdict));
+            assert_eq!(verdict, every, "{within}");
+            assert!(
+                verdict_used <= every_used,
+                "{within}: {verdict_used} > {every_used}"
+            );
+        }
+    }
+    let aims = [1e-2, 1e-4, 1e-6];
+    let circle = analytic(Circle, 0.0, 2.0);
+    let helix = analytic(Helix, 0.0, 6.0);
+    same(&circle, &aims, None, None, MAX_CONTROL_POINTS);
+    same(&helix, &aims, None, None, MAX_CONTROL_POINTS);
+    let ends = (tangent(&circle, 0.0), tangent(&circle, circle.hi));
+    same(
+        &circle,
+        &aims,
+        Some(ends.0),
+        Some(ends.1),
+        MAX_CONTROL_POINTS,
+    );
+    let ends = (tangent(&helix, 0.0), tangent(&helix, helix.hi));
+    same(
+        &helix,
+        &aims,
+        Some(ends.0),
+        Some(ends.1),
+        MAX_CONTROL_POINTS,
+    );
+    same(&analytic(Involute, 0.5, 2.0), &aims, None, None, 12);
+    for c in pin_sources() {
+        same(&c, &aims, None, None, MAX_CONTROL_POINTS);
+        same(&Opaque(c), &aims[..2], None, None, MAX_CONTROL_POINTS);
+    }
+    let h = core::f64::consts::FRAC_1_SQRT_2;
+    let r = 10.0;
+    let half = NurbsCurve::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0]).unwrap(),
+        vec![
+            [r, 0.0, 0.0],
+            [r, r, 0.0],
+            [0.0, r, 0.0],
+            [-r, r, 0.0],
+            [-r, 0.0, 0.0],
+        ],
+        Some(vec![1.0, h, 1.0, h, 1.0]),
+    )
+    .unwrap();
+    same(
+        &half,
+        &[1e-2, 1e-4, 1e-6, 1e-8],
+        None,
+        None,
+        MAX_CONTROL_POINTS,
+    );
+    // Under the floor: one fit, its every span still given.
+    same(
+        &analytic(Circle, 0.0, 2.0),
+        &[1e-17],
+        None,
+        None,
+        MAX_CONTROL_POINTS,
+    );
 }
 
 /// The source's tangent at `t`, from its jet at the point.

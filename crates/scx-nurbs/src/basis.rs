@@ -169,13 +169,15 @@ fn derivs_with<const M: usize, const N: usize>(
         }
     }
 
-    // Multiply through by p! / (p - k)!.
-    let mut factor = p;
+    // Multiply through by p! / (p - k)!, an exact integer in a `u128` to `MAX_DEGREE` (a
+    // `usize` overflowed from degree 21), rounded once.
+    let mut factor = u128::try_from(p).ok()?;
     for (k, row) in (1..).zip(derivs.iter_mut().take(order)) {
+        let f = factor as f64;
         for v in row.iter_mut().take(p + 1) {
-            *v *= factor as f64;
+            *v *= f;
         }
-        factor *= p - k;
+        factor = factor.checked_mul(u128::try_from(p - k).ok()?)?;
     }
     Some(())
 }
