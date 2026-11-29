@@ -263,7 +263,7 @@ fn every_face_of_a_nurbs_cylinder_is_rebuilt() {
 fn a_nurbs_frustum_is_rebuilt_as_the_cone() {
     let (r0, r1, h) = (3.0, 1.0, 4.0);
     let m = made::cone(&frame(), [mm(r0), mm(r1)], mm(h), &Document::default()).unwrap();
-    let slant = ((r0 - r1).powi(2) + h * h).sqrt();
+    let slant = ((r0 - r1) * (r0 - r1) + h * h).sqrt();
     let res = rebuilt(
         &m.body,
         &[m.faces.wall],
@@ -274,7 +274,7 @@ fn a_nurbs_frustum_is_rebuilt_as_the_cone() {
         panic!()
     };
     on_axis(c.frame(), &frame());
-    let half = ((r0 - r1) / h).atan();
+    let half = scx_num::fmath::atan((r0 - r1) / h);
     assert!((c.half_angle().abs() - half).abs() <= EXACT);
     // The radius at the frame's origin is the true cone's there.
     let t = (c.frame().origin() - frame().origin()).dot(frame().z().as_vec());
@@ -295,7 +295,7 @@ fn a_nurbs_cone_with_its_apex_is_rebuilt() {
         panic!()
     };
     on_axis(c.frame(), &frame());
-    assert!((c.half_angle().abs() - (r0 / h).atan()).abs() <= EXACT);
+    assert!((c.half_angle().abs() - scx_num::fmath::atan(r0 / h)).abs() <= EXACT);
 }
 
 #[test]

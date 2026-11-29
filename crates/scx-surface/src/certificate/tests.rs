@@ -366,7 +366,7 @@ fn a_cone_through_its_apex_is_proved() {
     let f = frame([1.5, -2.0, 0.7], [0.3, -0.4, 0.86]);
     for sense in [Sense::Forward, Sense::Reversed] {
         let c = Cone::new(f, mm(2.0), -0.6, sense).unwrap();
-        let apex = 2.0 / 0.6_f64.tan();
+        let apex = 2.0 / fmath::tan(0.6);
         for over in [ext((0.0, 1.0), (0.0, apex)), ext((0.1, 0.35), (1.0, apex))] {
             let s = Surface::Cone(c);
             let n = s.to_nurbs(&over).unwrap();
