@@ -961,7 +961,76 @@ Open questions:
 - Whether the width guess should look further than the first group before settling.
 - Whether `proptest` belongs in `[external]` (decision 6).
 
-## 12. SK0 as built (11-29)
+## 12. DX7 as built (11-29)
+
+`scx_num::fmath::{sind, cosd, sincosd}` (new `fmath/degrees.rs`): the sine and cosine of an angle in degrees.
+
+Public API: `sind(x: f64) -> f64`, `cosd(x: f64) -> f64`, `sincosd(x: f64) -> (f64, f64)`, all `#[must_use]`, total (NaN for NaN and infinities).
+
+Value. `sin(pi x / 180)` and `cos(pi x / 180)` of the exact double `x`, correctly rounded (nearest, ties to even). So:
+- **Exact at every multiple of 90 degrees of any size**: `sind(180) = +0`, `sind(270) = -1`, `cosd(90) = +0`, `cosd(180) = -1`, also for `1e300` where that is a multiple of 90 (the reduction below is exact). Zeros: `cosd`'s is `+0`; `sind` is odd, so `sind(-x) = -sind(x)` and `sind(-0) = -0`.
+- The rational values `sind(30) = 1/2`, `cosd(60) = 1/2` come out exact: `sin(pi q)` is rational for rational `q` only at 0, `+-1/2`, `+-1` (Niven), all doubles, so no result is a halfway point and rounding is decided.
+- An `ARC` of 0 to 90 degrees ends on `(r, 0)` and `(0, r)` exactly, which is DX2's need.
+
+Method (the full argument is the module's doc, in research 70's style).
+1. **Exact reduction in degrees.** `a = |x| = 90 n + r`, `|r| <= 45`, `r` a double with no rounding. Below `2^52`: `k = round(a fl(1/90))`, `r = a - 90 k` (one correction step when `|r| > 45`; `90 k` is exact since `90 k < 2^53`, and the difference is exact because `a`'s unit in the last place is at most 1/2 there). From `2^52`: `a` is an integer `m 2^s`, so `a mod 360` is `(m mod 360)(2^s mod 360) mod 360` in integers (`s <= 971`), and `n`, `r` come from the residue.
+2. **`y = r pi/180` as a double-double**: `pi/180` is the double-double `C` (relative error `2^-110`), `r C_hi` is one exact `two_prod`, plus `r C_lo`: `y` within `2^-103 |y|` of the true value, relative only (no absolute term, so tiny `y` loses nothing).
+3. **The existing kernels, unchanged**: `fast_sin`/`fast_cos` (error `2^-62`) with the Ziv test, then `Precise` (`2^-82.6`) with its ball test, then multi-precision (`accurate::sin_quadrant_deg`: `y` from the 640-bit `pi/2` over 90 times `r`, then the series). Their bounds were derived for a reduction error of `2^-104 |y| + 2^-127.3` (and a closeness to multiples of `pi/2` of `2^-66.4`): ours is `2^-103` relative and no closeness loss, so the test margins hold; the ball's radius is relative only.
+4. **Small arguments.** `cosd` is exactly `+-1` when `|r| < 2^-26` (`1 - y^2/2` rounds to 1). `sind` below `|r| < 2^-900` scales `r` by `2^200` (exact), forms `y` in range, and rounds scaled back through `dd::round_scaled_or`, also when the result is subnormal.
+
+A defect found in `dd::round_scaled` on the way, fixed here: its subnormal tie correction tested `lo * hi > 0.0`, and a product of a tiny `hi` and `lo` underflows to zero, so a tie whose `lo` said "below" rounded up. Replaced by comparing the signs (`lo != 0 && (lo > 0) == (hi > 0)`). Reached by `sind(8.58e-308)` (the true value 303121733222963.4858 grid units, `hi` alone exactly 963.5). The other users (`exp`, `powf` near the subnormals) give `hi` near 1, where the product does not underflow, so no result of theirs changes (the 540 `t_` difftest cases and the 342 `scx-num` and `scx-planar` tests pass unchanged).
+
+Decisions.
+1. **Correctly rounded for `pi x / 180`, not "exact at the multiples and within an ulp elsewhere".** For: one rule a caller can state, and it needs no new kernel: the reduction is exact and the existing proven kernels do the rest. Against: it costs the rounding tests (below).
+2. **The reduction is in degrees**, not `x * pi/180` then the radian reduction. For: `x * pi/180` rounds, so `sin` of it is not exact at 180 degrees (the case DXF needs); degrees are exact. Against: one reduction per function, not shared with `sin`.
+3. **`sincosd` shares the reduction and computes each value by its own quadrant**, as `sin_cos` does.
+4. **Cases for and against zero signs.** `+0` for `cosd` zeros, odd for `sind`. For: C's `sinpi`, `cospi` convention, and `sind` odd as `sin`. Against: `sind(180) = +0` while `sin(pi)` is not 0; unavoidable.
+5. **`proptest` is not used;** the tests are the same seeded generators as the rest of `fmath` (`fast_check`), so the wasm run covers them.
+
+Tests (in `fmath/degrees.rs`, so the wasm32 run covers them; 5):
+- 2,035 vectors from `docs/research/79-data/degrees_reference.py` (own code: exact rational reduction, Machin's `pi`, 200-digit series; nothing downloaded) match `sind`, `cosd`, `sincosd` bit for bit: every multiple of 15 and 30 degrees to `+-720`, `90 2^j` for every `j`, multiples of 90 up to `2^46 * 90`, 300 values within 6 ulps of multiples of 90, 500 uniform, 500 log-uniform from subnormals to `1e307`, 150 integers to `2^70`, 150 random bit patterns, and the edge doubles.
+- Exact at every `90 k` for `|k| <= 2000`, at `90 * 2^j` for `j` to 960, and the rational values at 30 degrees.
+- Oddness, evenness, zeros and NaN, and `sincosd` equal to the pair.
+- The reduction is exact (`90 n + r = a`, `|r| <= 45`, the residue form past `2^52`).
+- The three phases agree bit for bit on arguments of every scale (the double-double kernel against the multi-precision phase, and the dispatcher against both), including `|r| < 2^-900`.
+- wasm32-wasip1: `cargo test --target wasm32-wasip1 -p scx-num -p scx-algo -p scx-nurbs --lib`, with the vectors above: exit code 0; `scx-num` 229 passed (the 5 degrees tests among them, so the 2,035 vectors match bit for bit on wasm32), `scx-algo` 95, `scx-nurbs` 84, 0 failed.
+
+Measured (release, server build machine, 2 million arguments in `[-720, 720]` degrees, best of 5, ns per call): `sin` 18.4, `cos` 18.4 (the radian functions at the same angles) against `sind` 24.3, `cosd` 20.0, `sincosd` 32.3. About 1.1 to 1.3 times a radian call; the extra is the reduction and the product by `pi/180`.
+
+Open questions:
+- `tand` (and the inverse functions in degrees, `atan2d`) if DX2 or DX8 need them.
+- How often `sind` leaves the fast kernel for the double-double one (not counted here; `sin` does about 1.5% of arguments in `[-4, 4]`, and the test margin is the same).
+
+## 13. DX6 as built (11-29)
+
+`scx_planar::{EllipseArc2, EllipseArcError}` (`ellipse_arc.rs`), and `scx-curve` joins `scx-planar`'s dependencies (the layer table already has it below).
+
+Public API.
+- `EllipseArc2::new(centre: Point2, major: Vec2, ratio: f64, start: f64, end: f64) -> Result<Self, EllipseArcError>`: as DXF's `ELLIPSE` gives it (centre, the major semi-axis as a vector from the centre, minor over major, parameters in radians). The sweep is `end - start` modulo a turn into `(0, 2 pi]`.
+- `centre()`, `major()`, `ratio()`, `start()`, `sweep()`; `point(t)`, `start_point()`, `end_point()`; `bounding_box() -> Option<Extent2d>`; `residual(p) -> f64`; `to_curve() -> Result<(Ellipse2, Extent1d), EllipseArcError>`.
+- `EllipseArcError::{NotFinite, ZeroMajor, Ratio, ZeroSweep, Curve}` (all `Refused`, with `kind()`, `name()`, `Display`).
+
+Behaviour.
+- `P(t) = centre + major cos t + ratio perp(major) sin t` with `perp(x, y) = (-y, x)`, evaluated by `fmath::sin_cos` (the same bits everywhere), counter-clockwise. The values given are held as given and nothing is normalised.
+- **Box**: the hull of the two ends and of the arc's extreme points where the arc reaches them (`t = atan2(-ratio my, mx) + k pi` for `x`, `atan2(ratio mx, my) + k pi` for `y`), with values `centre +- hypot(mx, ratio my)` and `centre +- hypot(my, ratio mx)`, widened by 8 units in the last place of the arc's scale. A parameter slack of `1e-9` rad on membership is harmless: the curve is flat at an extreme.
+- **`residual(p)`** is `(u/a)^2 + (v/b)^2 - 1` along the axes; the `ellipse_support` conversion the application's reader needs is `to_curve` (the curve layer's `Ellipse2` and the parameter interval), whose `point(t)` is the arc's up to rounding.
+- A zero sweep (`end == start`) is a typed refusal: a whole ellipse is `0` to `2 pi`, as DXF writes it.
+
+Decisions.
+1. **Parameters as given, no normalisation of the axes** (a DXF `ELLIPSE` with ratio 1 is a circle: allowed, not converted to a `Segment::Arc`; the recognition is DX8's). For: lossless, and DX2 stays a data mapping. Against: a circle written as an ellipse is two types for one curve until DX8.
+2. **The box is widened, not certified.** For: the extremes are closed forms (an `atan2` and a `hypot`), so the box is the arc's true box to rounding, `8 ulp` of scale covering the roundings of `point` and `hypot`. Against: not a proof (an enclosure from `scx_curve`'s jets would be): the tests show it contains 2,001 samples of each of 3,000 random arcs.
+3. **`bounding_box` is `Option`** (overflow of a coordinate), not a panic or a NaN box.
+4. **`residual` is not a membership test.** Rounded evaluation; a caller deciding "on the ellipse" uses the resolution.
+
+Tests (`scx-planar/tests/ellipse_arc.rs`, 7): the axis points against closed forms (a 3-4-5 major axis, ratio 1/2); the sweep rules; the five refusals; 3,000 random arcs (scales `1e-3` to `1e4`) whose 41 points each satisfy the implicit equation within `1e-14` (largest scaled residual `5.1e-15`); the same arcs' boxes contain 2,001 samples each and exceed their extremes by less than the sampling's own miss; a whole ellipse and a quarter have the exact boxes; `to_curve` matches `Ellipse2::point` within `1e-13` of scale.
+
+Measured: `point` is one `sin_cos` and four multiply-adds; no counters are added to any other path.
+
+Open questions:
+- Whether a certified box (`scx_curve`'s enclosures) is wanted for the Boolean's profile tests.
+- DX8's recognition of an ellipse arc with ratio 1 as a circular arc.
+
+## 14. SK0 as built (11-29)
 
 `scx-num::trig` gains `pub trait Elem: Ring + Neg<Output = Self>` with the four functions of `Trig` (`sin_cos`, `sinh_cosh`, `sqrt`, `atan2`, the same signatures and `#[must_use]`s), and one blanket `impl<T: Trig> Elem for T` whose functions call the `Trig` ones (`#[inline]`). `Trig` and `Ranged` are unchanged, as are their impls for `f64`, `Ivl`, `Jet2` and scx-surface's `Ser`. A residual written over `T: Elem` runs on all four, and on a ring of points with derivatives that implements `Elem` alone (SK1's `Grad<N>`).
 
