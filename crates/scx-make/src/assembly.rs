@@ -6,8 +6,8 @@
 use std::collections::BTreeMap;
 
 use scx_brep::{
-    Absent, Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, RegionId,
-    ShellId, ShellRecord, VertexId, VertexRecord,
+    Absent, Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, LoopRecord,
+    RegionId, ShellId, ShellRecord, VertexId, VertexRecord,
 };
 use scx_curve::{Circle, Curve, Line};
 use scx_num::extent1d::Extent1d;
@@ -179,6 +179,20 @@ impl<'d> Assembly<'d> {
         Ok(self
             .draft
             .add_face(FaceRecord::new(surface, sides, records))?)
+    }
+
+    /// Adds the face on `surface` whose front is the outside and whose back is the solid, with
+    /// loops written out, pcurves and all: for a surface `Draft::exact_loops` has no pcurves
+    /// on, where the constructor knows them exactly (a loft's walls on its skin).
+    pub(crate) fn face_records(
+        &mut self,
+        surface: Surface,
+        loops: Vec<LoopRecord>,
+    ) -> Result<FaceId, MakeError> {
+        let sides = self.sides()?;
+        Ok(self
+            .draft
+            .add_face(FaceRecord::new(surface, sides, loops))?)
     }
 
     /// Adds a sheet face on `surface`, with `loops` (the first the outer one) of edges in
