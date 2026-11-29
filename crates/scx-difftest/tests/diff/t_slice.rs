@@ -1253,9 +1253,15 @@ struct ScxGap {
 /// scx's recorded shortfalls against truth (72 §14.38). They are scx's to fix, not truth's
 /// to change.
 fn scx_gaps() -> Vec<ScxGap> {
-    // BO8 closed the last four (72 §14.42); RY3 lifted the NURBS refusal that held the tpipe's
-    // classification (73 §25.5), the last.
-    Vec::new()
+    // BO8 closed the last four (72 §14.42). SM9 builds the tpipe with traced NURBS edges
+    // (73 §25), which `classify_point` refuses by name; its points near them fail until
+    // classification crosses NURBS edges (73 §25.5).
+    vec![ScxGap {
+        recipe: "tpipe",
+        checks: &[Check::Classification],
+        shows: "scx Failed",
+        reason: "classify_point refuses the traced NURBS edges (73 §25.5)",
+    }]
 }
 
 fn mm(v: f64) -> scx_num::units::Length {

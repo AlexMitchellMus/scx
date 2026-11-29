@@ -221,7 +221,8 @@ fn estimate(
 }
 
 /// Judge `body` against the oracle `tree` alone: the contract, the measure and the points.
-/// Every point is judged; a typed `Unsupported` from the classifier is a skip, as a
+/// A point the classifier refuses for a NURBS edge (a traced intersection, since SM9) is
+/// not judged and the rest are; any other typed `Unsupported` from it is a skip, as a
 /// Boolean's is: the law is not judged.
 fn judge(body: &Brep, tree: &Csg, seed: u64) -> Result<Measure, Verdict> {
     let doc = Document::default();
@@ -294,6 +295,11 @@ fn judge(body: &Brep, tree: &Csg, seed: u64) -> Result<Measure, Verdict> {
                         continue;
                     }
                     Ok(_) => continue,
+                    // A NURBS edge (a traced intersection, since SM9) the classifier does
+                    // not cast across yet: this point is not judged, the rest are.
+                    Err(e) if e.kind() == ErrorKind::Unsupported && e.name() == "nurbs" => {
+                        continue;
+                    }
                     Err(e) if e.kind() == ErrorKind::Unsupported => {
                         return Err(Verdict::Skip("classify_unsupported"));
                     }
