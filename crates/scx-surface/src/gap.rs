@@ -1011,6 +1011,20 @@ fn eval_jet(s: &Surface, u: Jet2, v: Jet2, near: Point2) -> Option<[Jet2; 3]> {
     Some([p.x, p.y, p.z])
 }
 
+/// The kind's formula over `u × v` on the arc holding `near`; `None` for a NURBS or
+/// procedural face.
+fn eval_ivl(s: &Surface, u: Ivl, v: Ivl, near: Point2) -> Option<[Ivl; 3]> {
+    let p = match s {
+        Surface::Plane(k) => k.eval(u, v, near),
+        Surface::Cylinder(k) => k.eval(u, v, near),
+        Surface::Cone(k) => k.eval(u, v, near),
+        Surface::Sphere(k) => k.eval(u, v, near),
+        Surface::Torus(k) => k.eval(u, v, near),
+        Surface::Nurbs(_) | Surface::Procedural(_) => return None,
+    };
+    Some([p.x, p.y, p.z])
+}
+
 /// `[|S over the uv box - C over t|]`: the direct bound, through [`Surface::box_over`].
 fn direct(s: &Surface, uv: Point2<Ivl>, c: [Ivl; 3]) -> Ivl {
     let b = Extent2d::from_corners(Point2::new(uv.x.lo, uv.y.lo), Point2::new(uv.x.hi, uv.y.hi))
@@ -1257,11 +1271,41 @@ fn vec3(v: Vec3) -> [Ivl; 3] {
 impl PcurveField<'_> {
     fn gap_at(&self, t: f64) -> Ivl {
         let ti = Ivl::from(t);
-        direct(
-            self.surface,
-            self.pcurve.point_over(ti),
-            ivl3(self.curve.point_over(ti)),
-        )
+        let uv = self.pcurve.point_over(ti);
+        let c = ivl3(self.curve.point_over(ti));
+        // The uv at one parameter is a box a few roundings wide: the kind's formula on each
+        // arc it meets encloses the surface over it as `box_over`'s parts would, without
+        // cutting a box that narrow into `box_over`'s many parts (BO24b).
+        let (Some(us), Some(vs)) = (on_arcs(self.arcs.0, uv.x), on_arcs(self.arcs.1, uv.y)) else {
+            return direct(self.surface, uv, c);
+        };
+        let mut hull: Option<[Ivl; 3]> = None;
+        for &ui in &us {
+            for &vi in &vs {
+                let Some(part) = eval_ivl(self.surface, ui, vi, Point2::new(ui.lo, vi.lo)) else {
+                    return direct(self.surface, uv, c);
+                };
+                hull = Some(match hull {
+                    None => part,
+                    Some(h) => [h[0].hull(part[0]), h[1].hull(part[1]), h[2].hull(part[2])],
+                });
+            }
+        }
+        match hull {
+            Some(h) => norm(sub3(h, c)),
+            None => direct(self.surface, uv, c),
+        }
+    }
+
+    /// A lower bound of [`direct`]'s bound over `[a, b]`: that box holds `S(p(a))` and the
+    /// curve's box holds `C(b)`, so it reaches at least `|C(a) - C(b)| - |S(p(a)) - C(a)|`,
+    /// and likewise from `b` (`BO24b`).
+    fn direct_at_least(&self, (a, ga): (f64, Ivl), (b, gb): (f64, Ivl)) -> f64 {
+        let ca = ivl3(self.curve.point_over(Ivl::from(a)));
+        let cb = ivl3(self.curve.point_over(Ivl::from(b)));
+        let chord = norm(sub3(ca, cb)).lo;
+        let low = round_down(chord - ga.hi.max(gb.hi));
+        if low.is_nan() { f64::NEG_INFINITY } else { low }
     }
 }
 
@@ -1303,11 +1347,13 @@ impl Field for PcurveField<'_> {
         }
         let p = self.pcurve.jet_over::<Ivl, 2>(i, Approach::Above);
         let c = self.curve.jet_over::<Ivl, 2>(i, Approach::Above);
-        let natural = direct(self.surface, p.point, ivl3(c.point)).mag();
-        let natural = if natural.is_nan() {
-            f64::INFINITY
-        } else {
-            natural
+        let natural = || {
+            let natural = direct(self.surface, p.point, ivl3(c.point)).mag();
+            if natural.is_nan() {
+                f64::INFINITY
+            } else {
+                natural
+            }
         };
         // The jets on each arc the uv box meets, hulled: at every `t` the point lies on one
         // of them, so the hull encloses `S(p(t))` and its derivatives there.
@@ -1315,7 +1361,7 @@ impl Field for PcurveField<'_> {
             on_arcs(self.arcs.0, p.point.x),
             on_arcs(self.arcs.1, p.point.y),
         ) else {
-            return natural;
+            return natural();
         };
         let mut s: Option<[Jet2; 3]> = None;
         for &ui in &us {
@@ -1323,7 +1369,7 @@ impl Field for PcurveField<'_> {
                 let u = Jet2::new(ui, p.d[0].x, p.d[1].x);
                 let v = Jet2::new(vi, p.d[0].y, p.d[1].y);
                 let Some(part) = eval_jet(self.surface, u, v, Point2::new(ui.lo, vi.lo)) else {
-                    return natural;
+                    return natural();
                 };
                 s = Some(match s {
                     None => part,
@@ -1332,11 +1378,18 @@ impl Field for PcurveField<'_> {
             }
         }
         let Some(s) = s else {
-            return natural;
+            return natural();
         };
         let cj = jets3(c.point, c.d[0], c.d[1]);
         let d = [s[0] - cj[0], s[1] - cj[1], s[2] - cj[2]];
-        vector_bound(d, (ga, gb), b - a).min(natural)
+        let jets = vector_bound(d, (ga, gb), b - a);
+        // The direct bound is the costlier and, on a piece short enough for the jets, the
+        // looser: it is taken only where it could be the smaller (BO24b).
+        if jets <= self.direct_at_least((a, ga), (b, gb)) {
+            jets
+        } else {
+            jets.min(natural())
+        }
     }
 }
 
