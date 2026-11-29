@@ -30,7 +30,7 @@ use scx_curve::{Curve, Curve2};
 use scx_num::frame::Sense;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
@@ -369,6 +369,63 @@ const PCURVE_ROUNDINGS: u32 = 8;
 /// the products, the normal's length.
 const EVAL_ROUNDINGS: u32 = 10;
 
+/// A bound of the rounding of a NURBS pcurve's derivative over `[a, b]`, from its control
+/// polygon (research 75 §13.77).
+///
+/// The derivative is the sum `Σ N'_i P_i` (over `w` and less `w' C` for a rational curve).
+/// Its terms are of the polygon's size over the knot gaps, not of the derivative's: where
+/// the points are close together and far from the origin they cancel, and the sum's rounding
+/// is that of the terms. On a span `Σ |N'_i| <= 2 p / g`, `g` the least gap
+/// `U[j + p] - U[j]` of the degree `p - 1` functions there; each term carries the basis
+/// recurrences' and the sum's roundings, `4 p + 8` in all. A rational curve's
+/// numerator and weight derivatives are bounded alike, and the quotient adds the point's
+/// rounding times the weight's derivative: each over the least weight. The largest over
+/// the spans `[a, b]` meets.
+fn derivative_rounding(curve: &NurbsCurve<2>, a: f64, b: f64) -> f64 {
+    let p = curve.degree();
+    let knots = curve.knots();
+    let points = curve.points();
+    let weights = curve.weights();
+    let Ok(rounds) = u32::try_from(4 * p + 8) else {
+        return f64::INFINITY;
+    };
+    let domain = curve.domain();
+    let (a, b) = (a.max(domain.min()), b.min(domain.max()));
+    let mut most = 0.0_f64;
+    for s in p..points.len() {
+        let (Some(&lo), Some(&hi)) = (knots.get(s), knots.get(s + 1)) else {
+            break;
+        };
+        if !(lo < hi && lo < b && hi > a) {
+            continue;
+        }
+        let gap = (s + 1 - p..=s)
+            .filter_map(|j| Some(knots.get(j + p)? - knots.get(j)?))
+            .fold(f64::INFINITY, f64::min);
+        let Some(near) = points.get(s - p..=s) else {
+            continue;
+        };
+        let reach = 2.0 * p as f64 / gap;
+        let size = near
+            .iter()
+            .fold(0.0_f64, |m, q| m.max(q[0].abs()).max(q[1].abs()));
+        let bound = match weights.and_then(|w| w.get(s - p..=s)) {
+            None => reach * size,
+            Some(w) => {
+                let (least, largest) = w
+                    .iter()
+                    .fold((f64::INFINITY, 0.0_f64), |(l, h), &x| (l.min(x), h.max(x)));
+                let weighted = near.iter().zip(w).fold(0.0_f64, |m, (q, x)| {
+                    m.max((q[0] * x).abs()).max((q[1] * x).abs())
+                });
+                reach * (weighted + size * largest) * (1.0 + largest / least) / least
+            }
+        };
+        most = most.max(bound);
+    }
+    gamma(rounds) * most
+}
+
 fn max_abs(v: Vec3) -> f64 {
     v.x.abs().max(v.y.abs()).max(v.z.abs())
 }
@@ -557,6 +614,7 @@ impl Inner<'_> {
             let tol = Tol {
                 accuracy: self.accuracy,
                 floor: floor.get(..n).unwrap_or_default(),
+                within_rounding: false,
             };
             kronrod::integrate(
                 &K15,
@@ -750,6 +808,14 @@ fn attempt(
             let tol = Tol {
                 accuracy: held,
                 floor: floor.get(..n).unwrap_or_default(),
+                within_rounding: true,
+            };
+            let noise = match p.path {
+                Path::Curve {
+                    curve: Curve2::Nurbs(c),
+                    ..
+                } => derivative_rounding(c, a, b),
+                _ => 0.0,
             };
             kronrod::integrate(
                 &K7,
@@ -785,6 +851,11 @@ fn attempt(
                             + gv.abs() * dd
                             + (pf + span * pu) * dq * dx;
                     }
+                    // A NURBS pcurve's derivative also carries its polygon's rounding, which
+                    // may be far above its own size: a rounding, as the step control reads it.
+                    for (r, gv) in out.rounding.iter_mut().zip(&g) {
+                        *r = gv.abs() * noise;
+                    }
                     Ok(())
                 },
             )
@@ -812,6 +883,7 @@ fn attempt(
                 let tol = Tol {
                     accuracy: held,
                     floor: floor.get(..n).unwrap_or_default(),
+                    within_rounding: false,
                 };
                 kronrod::integrate(
                     &K7,
@@ -888,4 +960,55 @@ fn attempt(
         value,
         error,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_nurbs::KnotVector;
+
+    /// A cubic Bezier pcurve `A + D t` far from the origin and short: its derivative is the
+    /// difference of points of the polygon's size, and its rounding is that size's, far above
+    /// the derivative's own (the squeezed ridge, research 75 §13.77). The polygon bound covers
+    /// what the evaluation misses by; the derivative's own size would not.
+    #[test]
+    fn a_short_pcurve_far_out_has_its_polygons_rounding() {
+        let (a, d) = ([5.0, 7.071_067_811_865_476], [1e-4, 0.0]);
+        let points: Vec<[f64; 2]> = (0..4)
+            .map(|i| {
+                let s = f64::from(i) / 3.0;
+                [a[0] + d[0] * s, a[1] + d[1] * s]
+            })
+            .collect();
+        let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let curve = NurbsCurve::new(knots, points, None).unwrap();
+        let bound = derivative_rounding(&curve, 0.0, 1.0);
+        // The polygon's own rounding moves the exact derivative `3 (P[1] - P[0])` and its
+        // kind by at most a few roundings of the points.
+        let placed = 6.0 * f64::EPSILON * 8.0;
+        let mut worst = 0.0_f64;
+        for i in 1..1000 {
+            let t = f64::from(i) / 1000.0;
+            let (_, [dt]) = curve.jet::<1>(t, Approach::Above).unwrap();
+            worst = worst.max((dt[0] - d[0]).abs()).max((dt[1] - d[1]).abs());
+        }
+        assert!(worst <= bound + placed, "{worst} against {bound}");
+        assert!(worst > gamma(PCURVE_ROUNDINGS) * d[0], "{worst}");
+        assert!(bound > 1000.0 * gamma(PCURVE_ROUNDINGS) * d[0], "{bound}");
+    }
+
+    /// A rational curve's bound is at least its polynomial one, and a window past its domain
+    /// is held to the end spans.
+    #[test]
+    fn the_bound_covers_weights_and_ends() {
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0]).unwrap();
+        let points = vec![[1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [-1.0, 1.0]];
+        let plain = NurbsCurve::new(knots.clone(), points.clone(), None).unwrap();
+        let rational = NurbsCurve::new(knots, points, Some(vec![1.0, 0.5, 2.0, 1.0])).unwrap();
+        let b = derivative_rounding(&plain, 0.0, 1.0);
+        assert!(b > 0.0 && b.is_finite());
+        assert!(derivative_rounding(&rational, 0.0, 1.0) >= b);
+        assert_eq!(derivative_rounding(&plain, -1.0, 2.0), b);
+        assert!(derivative_rounding(&plain, 0.0, 0.25) <= b);
+    }
 }
