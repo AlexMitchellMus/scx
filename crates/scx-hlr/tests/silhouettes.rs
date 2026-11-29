@@ -853,7 +853,7 @@ fn a_freeform_face_has_its_silhouette_traced() {
 }
 
 /// Each traced generator of the freeform extrusion meets the bottom and top rims, and each
-/// meet is the root of `n · d` along the rim itself (research 74 §55c), not the traced
+/// meet is the root of `n · d` along the rim itself (research 74 §55d), not the traced
 /// curve's end: the normal there is square to the sight to rounding, while the traced end
 /// is only within the curve's deviation of it.
 #[test]
@@ -913,7 +913,7 @@ fn spread(n: usize) -> Vec<Vec3> {
 /// its angle, so the meets are at `th = phi +- acos q`, `q = -d_z h / (m (rho - R))`, and
 /// there are none where `|q| > 1` (or `m = 0`, along the axis). Each meet is recorded on
 /// its parallel at that angle (the edge's own parameter), over 60 views spread over the
-/// sphere and the two special ones, along and across the axis (research 74 §55c).
+/// sphere and the two special ones, along and across the axis (research 74 §55d).
 #[test]
 fn a_cut_torus_contour_meets_its_parallels_in_closed_form() {
     let doc = Document::default();

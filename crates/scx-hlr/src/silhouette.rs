@@ -94,7 +94,7 @@ pub struct Silhouette {
     pub on_face: OnFace,
     /// Where the curve meets the face's boundary edges, found while it was trimmed: in
     /// closed form against a plane or a torus's angles, or refined along the edge for a
-    /// traced curve (research 74 §55c). The curve's image only touches such an edge's image there (the
+    /// traced curve (research 74 §55d). The curve's image only touches such an edge's image there (the
     /// edge lies on the surface), and a touch at a curve's end is not certain to survive
     /// the rounding of the two images, so the drawing cuts the edge here itself (research
     /// 74 §55b).
