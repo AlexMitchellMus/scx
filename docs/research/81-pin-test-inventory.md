@@ -1693,7 +1693,7 @@ turn from the start whenever the ends are proved more than a quarter turn apart,
 strictly inside any such arc (`scx-planar/src/contact.rs`, `ArcG::mid_dir`). All `scx-planar`
 tests pass with it.
 
-**Kernel gaps found (MEASURED, open).**
+**Kernel gaps found (MEASURED; both fixed by PX1, §11).**
 
 - *An arc ending tangent on turned edges.* The fillet case with the plate square to the axes
   passes. Turned every 5°, most cases fail: the kept pieces do not close into loops (Defect),
@@ -1737,7 +1737,7 @@ see the kernel gaps), plus fixed offsets at the near-degenerate angles. At opt-l
 - *Ray parity.* The pin's ray-vote mechanism is gone (74 §11.1). Its outcome is ported: a
   sub-resolution gap closes, and the neighbour region joins.
 
-**G left (44).** The 6 partly ported rows above (the `prism.rs` arc-tangent,
+**G left (44; 38 after PX1, §11).** The 6 partly ported rows above (the `prism.rs` arc-tangent,
 overlapping-lines and shared-end rows, in the kernel and ops copies), and 38 others, by the
 crate where the gap lives:
 
@@ -1773,3 +1773,89 @@ crate where the gap lives:
 - A one-way curve-network front end.
 - A planar groove or channel fill: the `prism_fill` rows, recorded N.
 - Sheet constructors for open profiles.
+
+## 11. PX1 as built (11-29)
+
+The crossing and cluster stage of `scx_planar::boolean`, for the two kernel gaps of §10.
+Branch `px1`, 11-29.
+
+**Decided counts (MEASURED, `region_boolean`, resolution 1e-7).**
+
+| set | cases | decided before | decided after |
+|---|---:|---:|---:|
+| arc tangent on turned edges (every 5°, r 2, 0.5, 25; subtract and intersect) | 438 | 161 (198 Defect, 79 Undecided) | 438 |
+| taper near a flange corner (13 offsets, both ways, three operations) | 78 | 75 (3 Undecided at d = 1e-7) | 78 |
+| overlapping lines a hair from parallel | 4 | 1 | 4 |
+| shared arc and line end round-off | 2 | 1 | 2 |
+
+Every decided answer passes the test's closed-form checks (edge count, shortest edge over
+0.5 for the fillet, area to 1e-9 or within the taper's sliver). No case is left Undecided in
+these sets, so no refusal had to be proved undecidable. The turned sweep is no longer
+ignored, and the tests now require every case decided (`run_or_undecided` is gone).
+
+**Fixes (three, MEASURED).**
+
+1. *A wide bracket put a meet in the middle of a line* (`cross.rs`, `eval_over`). Where the
+   value at a split is not signed and the piece is already below the resolution, `straddle`
+   cannot narrow and returns the whole piece, `[0, 1]`. Interval de Casteljau over `[0, 1]`
+   loses the terms' dependence and gives `[0, sum of the coefficients]`, so a line's range
+   values began at 0 and its parameter bracket was all of `[0, 1]`. The meet was then placed
+   at the line's midpoint, 100 mm from the true touch, and trace failed (Defect). The value
+   is now also cut to the coefficients' hull, which bounds a Bernstein polynomial over its
+   whole interval. Both are enclosures, so their common part is one; it only tightens. This
+   was the 198 Defect cases.
+2. *A meet a rounding before an atom's end* (`boolean.rs`, `to_end`). An arc tangent to a
+   line whose end lies `e` off the line (rotation round-off, about 1e-14) truly crosses it
+   `sqrt(2 r e)`, about 2e-7, before its end: further than the 1e-7 zone, so it was a vertex
+   of its own, and the hairline between had a midpoint that tests On (Undecided), or came
+   back as a 2e-7 edge. The meet now moves to an end of either atom when that end lies within
+   the zone of the other atom and so does the midpoint of the stretch between, to half the
+   zone. The two points are one at the resolution: the stretch between is within it of both
+   curves.
+3. *An atom's end on the other's edge* (`boolean.rs`, `lies_on`). An atom end within the zone
+   of another atom, between its ends, is also cut into that atom. The near-coincident pieces
+   then share their end vertices and group as one coincident piece, decided by membership
+   rather than by a midpoint test that reads On. This decided the overlapping-lines and
+   shared-end unions; without it they stay Undecided (measured).
+
+**Add-work (MEASURED, throwaway counters, not committed).**
+
+Summed over the 15 tests the `region_boolean` suite ran before this branch (the turned sweep
+excluded), before → after:
+
+| count | before | after |
+|---|---:|---:|
+| `crossings` calls | 8,465 | 8,465 |
+| budget units charged in the cut stage | 95,254 | 95,268 (+14) |
+| `eval_over` calls (each now also takes the hull of its few coefficients) | 223,205 | 223,189 |
+| pieces between cuts | 5,425 | 5,336 |
+| groups | 5,065 | 5,085 |
+| midpoint point tests | 6,552 | 6,606 (+54, 0.8%) |
+| `lies_on` tests (closed-form distance, no isolation) | 0 | 57,947 (12,468 true) |
+| `to_end` calls / meets moved | 0 | 4,098 / 358 |
+
+The new work is closed-form distance tests: four per pair of atoms that are crossed, and at
+most eight per meet. No new isolation runs. `scx-make` (265 tests) calls `crossings` 56 times
+and `eval_over` 68 times, the same before and after. It runs no planar Boolean, so its only
+added work is the 68 hull passes.
+
+**Decisions (JUDGED).**
+
+- *Snap to an atom's end, not polish harder.* For: the closed-form polish of a near tangency
+  is ill-conditioned (a square root of a near-zero discriminant moved a touch 2e-7 along the
+  line), and an end is an exact vertex already in the arrangement, so the snap adds no new
+  point. Against: a meet moves up to the length of a stretch that lies within the zone of
+  both curves, which can be more than the zone along the curve. The boundary still moves by
+  no more than the zone.
+- *Skip polish for tangencies* (a `settle` step keeping the isolation's point for meets of
+  multiplicity above one): built and measured, then removed. It changed no decided count
+  once `to_end` was in, so it is not kept.
+- *Hull in `eval_over` for every caller.* For: it is sound for any sub-interval, so the
+  derivative sign tests and the linear-root brackets also only tighten. Against: one more
+  pass over the coefficients per evaluation (counted above).
+- *Same fixes not carried to `scx-boolean`.* Its face splitting and curve imprinting polish
+  meets the same way (`Atom::polish`). Changing them touches difftest-compared crates and is
+  left open.
+
+**Inventory.** The 6 rows §10 left G (`prism.rs` arc-tangent, overlapping-lines and
+shared-end, in the kernel and ops copies) are now P. TP-make-a's G count goes from 44 to 38.
