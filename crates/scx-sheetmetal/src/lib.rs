@@ -44,17 +44,30 @@
 //! and one that cannot be is refused. Curves are crossed by pairs from a box tree, under a work
 //! limit ([`CROSSING_WORK`]).
 //!
+//! SH6 adds a contour flange's surfaces, beads, tear slits and holes:
+//!
+//! - [`offset_contour`] moves a profile of lines and arcs a depth through the sheet, every joint
+//!   a closed form, the material's side a [`ContourSide`]; a free-form piece is refused.
+//! - [`BeadShape`] checks a [`Bead`] and gives its footprint, its crown and its 26 faces in its
+//!   panel's frame; each crease is followed by cubic pieces from its closed form, proved within
+//!   [`CREASE_TOL`] by the Hermite remainder, or the bead is refused.
+//! - [`tear_slit`] is the cut a tear relief makes along a zone's end; [`same_circle`] whether two
+//!   circles are one hole.
+//!
 //! [`fold`] places a development's panels and bends in space from one root per piece: each
 //! panel's frame and the map between its flat and its surface ([`FoldedPanel`]), each bend's
 //! wrap round its axis and its inverse ([`Bent`]), and how far each loop's closing bend misses
 //! in space. Building the folded solid from them is a composition for a later layer.
 
+mod bead;
 mod bend;
 mod chart;
+mod contour;
 mod cross;
 mod develop;
 mod fold;
 pub mod hermite;
+mod holes;
 mod joint;
 mod outline;
 mod refusal;
@@ -64,15 +77,24 @@ mod rip;
 mod rule;
 mod seg;
 mod sheet;
+mod slit;
 mod surface;
 
+pub use bead::{
+    ANGLE_MARGIN, Bead, BeadEnd, BeadFrom, BeadPart, BeadPiece, BeadRefusal, BeadSection,
+    BeadShape, CREASE_TOL, CentreSide, CreaseWork, Crown, FormEdge, FormFace, FormSurface,
+    HEIGHT_TOL, MAX_CREASE_PIECES, MIN_BEAD_RADIUS, MIN_BEND_RISE, MIN_CROWN, MIN_LENGTH,
+    MIN_SLOPE, Skin, bead_flank_angle, bead_footprint,
+};
 pub use bend::{BendMap, JointFrame, Side};
 pub use chart::{Aim, Chart, Flat, Followed};
+pub use contour::{CONTOUR_TOL, ContourRefusal, ContourSide, PARALLEL_TOL, offset_contour};
 pub use develop::{
     CROSSING_WORK, Development, EDGE_TOL, EdgeFrom, Fit, FitBound, Fitted, FlatPanel, Mismatch,
     PIECE_GAP, REACH_TOL, Trim, Zone, develop,
 };
 pub use fold::{ACROSS_TOL, Bent, Fold, FoldedPanel, Unwrapped, fold};
+pub use holes::{Circle, same_circle};
 pub use joint::{
     Anchor, Bend, BendSide, Corner, CornerRelief, Cut, Datum, Joint, JointKind, LAP_ALONG_TOL, Lap,
     Relief, Rip, Tail, ZoneEnds,
@@ -85,4 +107,5 @@ pub use rigid::{FRAME_TOL, Rigid2, Rigid3};
 pub use rule::{BendRule, RollNeutral};
 pub use seg::{ARC_RADIUS_TOL, MAX_BEZIER_DEGREE, Measure, Seg, SegFault};
 pub use sheet::{JointId, MAX_JOINTS, MAX_PANELS, PanelId, Sheet, SheetParts};
+pub use slit::{MIN_REACH, ON_END, tear_slit};
 pub use surface::{Material, Panel, Surface};

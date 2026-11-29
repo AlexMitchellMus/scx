@@ -306,6 +306,7 @@ fn contacts_are_classified_and_answered_by_kind() {
         be,
         acc(),
         res(),
+        scx_num::units::coincident(res(), acc()[0], acc()[1]),
         &mut Budget::unlimited(),
         &Stop::new(),
     )
@@ -347,6 +348,7 @@ fn contacts_are_classified_and_answered_by_kind() {
         be,
         acc(),
         res(),
+        scx_num::units::coincident(res(), acc()[0], acc()[1]),
         &mut Budget::unlimited(),
         &Stop::new(),
     )
@@ -385,6 +387,7 @@ fn refusals(a: &(Surface, Extent2d), b: &(Surface, Extent2d)) -> [SsiError; 2] {
             be,
             acc(),
             res(),
+            scx_num::units::coincident(res(), acc()[0], acc()[1]),
             &mut Budget::new(200_000),
             &Stop::new(),
         )

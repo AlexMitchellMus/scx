@@ -7040,6 +7040,151 @@ All three pass:
 There is no difftest. scx-boolean and scx-planar are untouched, and `flush_contact` is in
 no difftest group.
 
+## 48d. BW3d as built (11-29)
+
+§48c's open question 1: the torus overlay cost 174 units with the seat as `a` and 19 with
+the full torus as `a`, for the same two rectangles. The cause is general and sits in
+`scx_planar::crossings`, not in the planar Boolean's sweep, so the fix is there. Results are
+unchanged and every flush case now costs the same in either order.
+
+### 48d.1 Cause
+
+`crossings` takes one curve as implicit and walks the other's parameter range, halving each
+piece until it is decided. The choice between two curves of one rank (two lines, or two
+conics that are not flat) was by their numbers' bit key, which is arbitrary in geometry.
+
+When two collinear lines overlap and the shorter one is parameterised, its root piece lies
+wholly on the longer, and the overlap is reported at once (1 unit). When the longer one is
+parameterised, the implicit function is zero on the inside part of its range, and the
+halving runs down to the resolution at the shorter line's end (about 79 units).
+
+The Boolean's `cut` crosses every atom pair `i < j`, so the pair set is the same either way.
+Swapping the operands mirrors the chart, which flips which line has the smaller key. With
+side-channel counts per pair:
+
+- seat as `a`: two pairs (a short edge lying on a long edge, sharing an end) cost 79 each,
+  174 in all;
+- torus as `a`: the same configuration came out with the short edge parameterised and cost
+  1, 19 in all.
+
+### 48d.2 What changed
+
+- Between curves of one rank, `crossings` takes the longer one as implicit, measured by the
+  squared diagonal of its control points' box (`Rat::reach`, private). Ties fall back to the
+  key. The rule is still symmetric in `(a, b)`, so swapping the curves repeats the same
+  computation bit for bit (the existing `swapping_the_curves_swaps_the_brackets_and_repeats_bit_for_bit`
+  passes).
+- No public API changed. Only the work `crossings` does changes: the brackets it reports are
+  the same closed forms, and every test passes.
+
+### 48d.3 Decisions (for and against)
+
+1. **Fixed in `crossings`, not by ordering operands in `flush_contact`.**
+   - For: the cost was in every caller of `crossings` that meets a line lying on a longer
+     one: the planar Boolean, the hidden-line views, split and imprint. One rule fixes all of
+     them, and the Boolean needs no ordering.
+   - Against: it touches a shared path, so difftest applies and the work moves in callers
+     outside this task (48d.5).
+   - Rejected: canonicalising the operand order in `flush_contact`. It hides the cost for one
+     caller and leaves the asymmetry in the Boolean.
+2. **Length by the control points' box, not arc length.**
+   - For: one pass over the points, no evaluation, and it contains the curve for every
+     rational form we chart. For two lines it is their squared length.
+   - Against: for conics the box can overstate a short, strongly curved arc. That only moves
+     which one is walked, never the answer.
+3. **Longer implicit, not shorter.**
+   - For: the walked curve's range is cut by where it leaves the other. When the walked curve
+     lies wholly on the other, there is nothing to halve.
+   - Against: a short curve crossing near a long curve's end can need more pieces when the
+     short one is walked (48d.5, the hlr increases).
+
+### 48d.4 Tests
+
+- New in `crates/scx-bodyq/tests/flush_contact.rs` (14 tests, was 13):
+  `a_face_on_a_nurbs_surface_is_unsettled`. A box's bottom is replaced by its plane's NURBS
+  image (the same points, in the same uv) and set on another box's top. Every pair reported
+  has `FlushDoubt::Surface`, the bottom on the top among them, and nothing is flush. This
+  closes §48c's open question 2 without a new testkit body. Cones on different apexes do not
+  reach the doubt: they are told apart in closed form (`Same::No`).
+- No test removed.
+
+### 48d.5 Work (before / after)
+
+The measure is budget units in a debug build, from throwaway instrumentation (an append to a
+file per process in `flush_contact` and `crossings`, deleted). "Before" is main with the new
+test; the same 1449 tests pass on both sides.
+
+`flush_contact`, every case:
+
+| Case | Before units | After units | Flush / unsettled |
+|---|---|---|---|
+| box on box | 109 | 109 | 1 / 0 |
+| overlapping boxes, two placings | 89, 85 | 89, 85 | 0 / 0 |
+| offset boxes, four cases | 107, 37, 88, 261 | 107, 37, 88, 261 | 1, 1, 1, 0 / 0 |
+| every flush pair in order (slab and L, three more) | 155, 37, 107, 107 | 71, 37, 107, 107 | 1 / 0 |
+| stacked posts, two cases | 439, 223 | 431, 219 | 1 / 0 |
+| peg through | 242 | 113 | 1 / 0 |
+| peg halfway, both orders | 121, 117 | 119, 119 | 1 / 0 |
+| thin peg, peg apart | 35, 23 | 35, 23 | 0 / 0 |
+| ball in seat, both orders | 196, 195 | 32, 32 | 1 / 0 |
+| ball raised, both orders | 13, 13 | 13, 13 | 0 / 0 |
+| frustum in countersink, both orders | 53, 53 | 53, 53 | 1 / 0 |
+| half frustum, raised, other angle | 46, 27, 33 | 46, 27, 33 | 1, 0, 0 / 0 |
+| cones: walls, cap | 25, 423 | 25, 415 | 0, 1 / 0 |
+| torus in seat, both orders | **191, 36** | **36, 36** | 1 / 0 |
+| torus raised, both orders | 17, 17 | 17, 17 | 0 / 0 |
+| tori both convex, thinner tube | 5, 17 | 5, 17 | 0 / 0 |
+| faces apart (two) | 1, 1 | 1, 1 | 0 / 0 |
+| same answer each time (peg, twice) | 242, 242 | 113, 113 | 1 / 0 |
+| face on a NURBS surface (new) | 91 | 91 | 0 / 5 |
+
+The torus is 36 both ways: §48c's 174 and 19 were the overlay's share of these 191 and 36.
+Every case that had an order gap now has none (torus, ball, peg halfway).
+
+`crossings`, over the 12 crates that call it (planar, boolean, bodyq, hlr, make, local,
+check, sheetmetal, tess, teeth, dxf, testkit): 1,513,680 units before, 1,225,017 after
+(-19 %), over 161,214 and 160,908 calls. 44 of 93 tests that call it changed:
+
+- Down (36 tests), the largest:
+  - hlr `the_named_parts_draw_with_no_uncertain_span`: 568,533 to 400,131;
+  - hlr `a_few_hundred_placements_draw_as_one`: 657,985 to 565,577;
+  - hlr `a_stopped_call_and_a_small_budget_say_so`: 200,340 to 177,369.
+- Planar-Boolean cases (scx-boolean `planar::tests`), all down:
+  - `a_corner_cut_is_an_l`: 150 to 36;
+  - `a_sheet_seen_from_below`: 872 to 856;
+  - `a_disc_inside_a_disc_and_a_ring`: 1024 to 1016;
+  - `an_operand_of_two_faces`: 303 to 297;
+  - `rectangles_touching_at_a_corner_stay_two_faces`: 172 to 168;
+  - `tangent_discs_are_undecided`: 229 to 227.
+- Up (8 tests), each a short curve crossing near a long one's end, where walking the short
+  curve now takes more pieces:
+  - hlr `a_short_budget_never_draws_complete`: 12,887 to 13,293 (+3 %);
+  - hlr `two_touching_boxes_draw_their_shared_edges_seen`: 558 to 850;
+  - hlr `an_edge_no_face_uses_is_drawn_like_any_other`: 239 to 430;
+  - planar `swapping_the_curves_swaps_the_brackets_and_repeats_bit_for_bit`: 1,944 to 2,124;
+  - hlr `a_cylinder_has_its_generators_at_plus_and_minus_r_from_the_axis`: 9,298 to 9,421;
+  - planar `a_crossing_near_an_arcs_end_is_narrowed_on_both_curves`: 120 to 208;
+  - hlr `the_cut_balls_rim_is_cut_where_it_touches_the_outline`: 3,939 to 4,010;
+  - hlr `a_sphere_with_an_inner_loop_keeps_its_interior_and_its_outline`: 2,896 to 2,922.
+
+### 48d.6 Deviations and open questions
+
+Deviation: fixed in `crossings` rather than by an operand order in `flush_contact` (the brief
+allowed either; the cause is general).
+
+1. Partial overlaps, where each line runs past the other, still halve to the resolution at
+   both ends whichever is walked. Reporting a collinear overlap from the end points in closed
+   form would remove that too.
+2. The 8 increases are crossings near an end of the longer curve. A rule that also weighs
+   where the curves meet might keep both gains; not tried.
+3. The choice changed for conic pairs too (all tests pass, totals down).
+
+### 48d.7 Checks
+
+See the hand-back: fmt, clippy (`-D warnings`) and nextest for scx-planar, scx-boolean,
+scx-bodyq, scx-testkit, scx-hlr and scx-make, doc tests for scx-planar and scx-bodyq, and
+difftest `t_slice` and `t_slice7`.
+
 ## 49. BW8c as built (11-28)
 
 BW8b's open question 46.5.1: `faces_on_one_surface` grew by neighbours, so a chain of planes
