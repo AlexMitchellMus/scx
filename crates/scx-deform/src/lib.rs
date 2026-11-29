@@ -367,7 +367,7 @@ fn widened(
     let scaled = scaled(rec, grow, zone)?;
     let base = scaled
         .as_ref()
-        .map_or(zone * grow.max(1.0), |r| r.acc.length());
+        .map_or_else(|| zone * grow.max(1.0), |r| r.acc.length());
     let total = base + Length::from_mm(bound);
     let acc = Accuracy::new(total).ok_or(())?;
     let basis = match scaled.map(|r| r.basis) {
@@ -389,13 +389,26 @@ struct EdgeImage {
     fitted: Option<(usize, f64)>,
 }
 
-/// A face's new surface, and how its pcurves are made again: not (`None`), by the exact
-/// writer (`Some(None)`), or by the fitted writer within the largest reach (mm) of its fitted
-/// edges, which it names (`Some(Some(..))`).
+/// A face's new surface, and how its pcurves are made again.
 struct FaceImage {
     id: FaceId,
     surface: Surface,
-    rewrite: Option<Option<(f64, Vec<EdgeId>)>>,
+    rewrite: Rewrite,
+}
+
+/// How a face's pcurves are made again.
+enum Rewrite {
+    /// Not: the face keeps its uv and every edge keeps its parameter.
+    Kept,
+    /// By the exact writer.
+    Exact,
+    /// By the fitted writer, within the largest reach (mm) of the face's fitted edges.
+    Fitted {
+        /// The largest reach.
+        within: f64,
+        /// The fitted edges.
+        edges: Vec<EdgeId>,
+    },
 }
 
 /// The images of `body`'s edges, by slot, with each one's stretch bound.
@@ -548,12 +561,12 @@ fn fitted_pcurves(
     draft: &mut scx_brep::Draft,
     face: FaceId,
     fitted_edges: &[EdgeId],
-    doc: &scx_brep::Document,
+    doc: scx_brep::Document,
     within: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> core::result::Result<(), PcurveWriteError> {
-    draft.write_pcurves_projecting(face, doc, Length::from_mm(within), budget, stop)?;
+    draft.write_pcurves_projecting(face, &doc, Length::from_mm(within), budget, stop)?;
     let Some(view) = draft.face(face) else {
         return Ok(());
     };
@@ -734,7 +747,11 @@ pub fn deform(body: &Brep, map: &VolumeMap, cx: &mut Cx<'_>) -> Result<Done<NoIt
         faces.push(FaceImage {
             id,
             surface,
-            rewrite: (!same).then_some(within),
+            rewrite: match within {
+                _ if same => Rewrite::Kept,
+                None => Rewrite::Exact,
+                Some((within, edges)) => Rewrite::Fitted { within, edges },
+            },
         });
     }
     // Wire edges, on no face.
@@ -763,7 +780,7 @@ pub fn deform(body: &Brep, map: &VolumeMap, cx: &mut Cx<'_>) -> Result<Done<NoIt
     }
     // The kept uses' bounds, scaled by their edges' stretch.
     let mut bounds = Vec::new();
-    for f in faces.iter().filter(|f| f.rewrite.is_none()) {
+    for f in faces.iter().filter(|f| matches!(f.rewrite, Rewrite::Kept)) {
         let mut b = Vec::new();
         for u in body.face(f.id).into_iter().flat_map(Face::uses) {
             let edge = u.edge().id();
@@ -808,16 +825,19 @@ pub fn deform(body: &Brep, map: &VolumeMap, cx: &mut Cx<'_>) -> Result<Done<NoIt
         }
     }
     for f in &faces {
-        let Some(within) = &f.rewrite else { continue };
+        if matches!(f.rewrite, Rewrite::Kept) {
+            continue;
+        }
         let uses = body.face(f.id).map_or(0, |v| v.uses().count());
         budget.charge(uses as u64)?;
-        match within {
-            None => draft.write_pcurves(f.id, cx.doc),
-            Some((within, fitted)) => fitted_pcurves(
+        match &f.rewrite {
+            Rewrite::Kept => continue,
+            Rewrite::Exact => draft.write_pcurves(f.id, cx.doc),
+            Rewrite::Fitted { within, edges } => fitted_pcurves(
                 &mut draft,
                 f.id,
-                fitted,
-                cx.doc,
+                edges,
+                *cx.doc,
                 *within,
                 &mut budget,
                 cx.stop,
