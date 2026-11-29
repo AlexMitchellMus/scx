@@ -192,9 +192,7 @@ fn cases(doc: Document) -> Vec<Case> {
         now: "ssi_pair",
     });
     // Perpendicular cylinders of radii 1.5 and 2 (the tpipe radii), long enough that the
-    // ends are clear: their common volume is the bicylinder's. These stop before stage 4:
-    // the analytic cylinder's edges against the NURBS pipe (stage 2) end in the curve-NURBS
-    // search's `Undecided`, which reads as `nurbs`.
+    // ends are clear: their common volume is the bicylinder's.
     let bi = bicylinder_volume(1.5, 2.0).unwrap();
     let pipe = cyl([0.0, 0.0, -6.0], Z, X, 2.0, 12.0, doc);
     let branch = cyl([-6.0, 0.0, 0.0], X, [0.0, 0.0, 1.0], 1.5, 12.0, doc);
@@ -204,7 +202,7 @@ fn cases(doc: Document) -> Vec<Case> {
         b: branch.clone(),
         which: BooleanOp::Intersect,
         want: bi,
-        now: "nurbs",
+        now: "no_exact_pcurve",
     });
     out.push(Case {
         name: "bicylinder nurbs both",
@@ -212,7 +210,7 @@ fn cases(doc: Document) -> Vec<Case> {
         b: curved(&branch),
         which: BooleanOp::Intersect,
         want: bi,
-        now: "nurbs",
+        now: "ssi_pair",
     });
     // tpipe: pipe radius 2 length 20, branch radius 1.5 length 10 from the axis.
     let tp = t_union_volume(2.0, 20.0, 1.5, 10.0).unwrap();
@@ -224,7 +222,7 @@ fn cases(doc: Document) -> Vec<Case> {
         b: branch,
         which: BooleanOp::Union,
         want: tp,
-        now: "nurbs",
+        now: "no_exact_pcurve",
     });
     out
 }
@@ -232,8 +230,7 @@ fn cases(doc: Document) -> Vec<Case> {
 /// Each case stops where BO23 leaves it, with a typed refusal: a NURBS face against an
 /// analytic one is intersected now (stage 4 on the general intersector) and stops at the
 /// pcurves of the section on the NURBS face (stage 5 writes exact pcurves only); two NURBS
-/// faces stop in the general intersector at a seam or a knot. The cylinder cases stop
-/// earlier, at stage 2's edge against the NURBS pipe. Before BO23 every case was
+/// faces stop in the general intersector at a seam or a knot. Before BO23 every case was
 /// refused at stage 4 as `nurbs`.
 #[test]
 fn nurbs_faces_reach_their_stage() {

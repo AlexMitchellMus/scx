@@ -8131,3 +8131,68 @@ records what was measured so the next task starts from it.
   `Undecided` for the branch cylinder's edges against the NURBS pipe (after main's
   `to_nurbs` turn and slack; before that merge these reached stage 5, and both-NURBS
   stopped at stage 4 `Unresolved` 8e-6 at both circles' knot u = 1/2); then the fallback goes back in and `nurbs_volumes` is un-ignored.
+
+### 13.85b BO23b as built (11-29): stage 2's seam sliver on NURBS cylinders
+
+The cheapest of 13.85's blockers: the cylinder cases (`bicylinder` and `tpipe` with the pipe
+written as NURBS) stopped at stage 2 as `nurbs`, the curve-NURBS search (`nurbs_hits`)
+answering `Undecided` for the branch cylinder's seam line against the NURBS pipe.
+
+- **Why the search could not decide.** The pipe's twin is `to_nurbs` over the face's uv box,
+  whose `u` end is the turn `4 pi` (radius 2, arc-length `u`) rounded out by 2e-14. Since
+  `to_nurbs` accepts a turn plus that rounding, `Arcs::bezier` opened a fifth span from the
+  break at `4 pi` to the box's end: a patch 2e-14 wide (11 ulps) at the seam. The seam line
+  crosses the pipe at `(2, 0, 1.5)`, exactly on the seam, so the root lies on that sliver's
+  edge. The patch next to it proves the crossing; on the sliver, Krawczyk's box grown by an
+  eighth is 2.5e-15 wide in `u`, about one ulp, so it cannot contract, the box reaches the
+  floor and the whole call ends `Undecided`. Nothing was wrong with the line or with the
+  mapping (`of_edge_face` reads `Undecided` as `nurbs` correctly; it is an unclean answer,
+  not an empty one).
+- **Fix: no sliver span from rounding.** `Arcs::bezier` now lets the arc before a break run
+  on to an end that is past the break by no more than the slack `to_nurbs` allows past a turn
+  (`4 eps (max(|lo|, |hi|) + length)`), at either end. The arc's `tau` is affine in `t`, so
+  the arc's own formula past its break is as exact as it is before it; the weights `1 + x y`
+  stay positive. A box within the slack of the turn now gives the four spans the exact turn
+  gives. The ray is unchanged.
+- **Decided: fix the image, not the ray.** For: the sliver is a defect of the image (a patch
+  of no geometric size, which every consumer of the twin pays for: the ray, the patch
+  enclosure, the hulls); the arcs are the one place that makes it; the change is local and
+  exact. Against: a NURBS surface from a file can still carry a sliver knot span, and the ray
+  would still be `Undecided` on a root at its edge. That case is left open (below): the ray
+  could skip a box whose roots another patch has already proved, but that needs the proved
+  boxes shared across patches, a larger change.
+- **Work added.** None measurable: two comparisons per `bezier` call. A twin over a rounded
+  box now has the exact turn's four spans, not five, so the ray's work on it is the exact
+  box's (throwaway count, `Budget::used` for the seam line and a line off it, rounded box
+  before and after, exact box: see the hand-back). `slice_work.txt` is byte-identical with
+  `SCX_BLESS_WORK=1` over `t_slice` and `t_ssi`.
+- **Where each case stops**, before BO23b and after (`nurbs_faces_reach_their_stage`):
+
+  | case | before | after |
+  | --- | --- | --- |
+  | spheres NURBS/analytic, analytic/NURBS, turned; cap | stage 5 `no_exact_pcurve` | same |
+  | spheres NURBS/NURBS; analytic sphere against NURBS block | stage 4 `ssi_pair` | same |
+  | bicylinder NURBS pipe; tpipe NURBS pipe | stage 2 `nurbs` (`Undecided` at the seam) | stage 5 `no_exact_pcurve` |
+  | bicylinder both NURBS | stage 2 `nurbs` | stage 4 `ssi_pair` `Unresolved` 8e-6 at `(2, 0, 1.5)`: both seams |
+
+- **Tests.** `scx-curve` `arcs::a_turn_rounded_past_its_breaks_opens_no_sliver_span` (four
+  spans, no sliver, end points on the circle, for the exact turn, `hi` 2e-14 past it, and
+  both ends past). `scx-surface` `nurbs_hits::a_line_through_the_seam_of_a_box_rounded_past_the_turn_crosses_it`
+  (two crossings at the radius; `Undecided` before the fix). Removed on purpose: none.
+- **Stage 5 on the sphere twins: not built, the route found.** The sections a NURBS face
+  meets come from `general::intersect` as `Curve::Nurbs` branches, each with a certified
+  pcurve on both surfaces (`Branch::pcurves`, bounded by `Certificate::on_surface`).
+  `faceface`'s `traced` keeps only the 3D curve, and stage 5's exact writer recomputes each
+  pcurve with `pcurve_of`, which has no closed form for any curve on a NURBS surface
+  (`closed_form` and `on_chart` both answer none there), hence `NeedsFit`. Two routes, neither
+  the fitter: (A) keep the branch's pcurve on each face and let the draft take a given pcurve
+  for an (edge, surface) use, judged by the certificate as the edge's accuracy is; (B) give a
+  NURBS twin the chart of the analytic kind it is the image of, in the same uv (proved by
+  rebuilding the image and comparing nets), so `on_chart` answers. (A) is general (every
+  NURBS face, not only twins) and reuses proved data; (B) only serves twins and adds a
+  recognition per chart call. Recommended: (A), as its own task (`scx-brep` pcurve writer
+  API, `faceface` and the imprint carry the pcurves). The face's own boundary edges on a twin
+  also need pcurves on the NURBS face; whether the draft keeps their recorded ones is to be
+  checked first.
+- **Open.** The NURBS/NURBS cases' seam `ssi_pair`; a file's sliver knot span in the ray;
+  stage 5 (A); stage 6 still not reached.

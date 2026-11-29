@@ -199,6 +199,34 @@ fn a_line_tangent_to_the_cylinder_touches_it_once() {
     }
 }
 
+/// The image of a cylinder over a uv box rounded a few ulps past the turn (a face's box, as
+/// the Boolean's NURBS twins take it): a line through the seam crosses it at the radius on
+/// both sides, not `Undecided` at a sliver patch past the seam (BO23b).
+#[test]
+fn a_line_through_the_seam_of_a_box_rounded_past_the_turn_crosses_it() {
+    let f = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let cyl: Surface = Cylinder::new(f, Length::from_mm(2.0), Sense::Forward)
+        .unwrap()
+        .into();
+    let b = bounds(&cyl, 6.0);
+    let u = b.x_interval();
+    let se = Extent2d::from_bounds(u.min(), -6.0, u.max() + 2e-14, 6.0).unwrap();
+    let s = Surface::from(cyl.to_nurbs(&se).unwrap());
+    let ce = Extent1d::new(0.0, 1.0).unwrap();
+    let got = points(&hits(&line([-6.0, 0.0, 1.5], [12.0, 0.0, 0.0]), &ce, &s, &se).unwrap());
+    assert_eq!(got.len(), 2, "{got:?}");
+    for ((t, p, contact), w) in got.iter().zip([1.0 / 3.0, 2.0 / 3.0]) {
+        assert_eq!(*contact, Contact::Crossing);
+        assert!((t - w).abs() * 12.0 <= 4.0 * TOL, "{t} vs {w}");
+        assert!((p.y.hypot(p.x) - 2.0).abs() <= 4.0 * TOL, "{p:?}");
+    }
+}
+
 /// `z = u v` over the unit square: the hyperbolic paraboloid, straight along each parameter.
 fn saddle() -> NurbsSurface<3> {
     let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
