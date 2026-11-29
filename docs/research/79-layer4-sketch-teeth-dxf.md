@@ -1547,3 +1547,77 @@ The non-ignored corpus tests take 0.07 s and 0.17 s (debug).
 1. A real-file tier (Q11): a named permissively licensed set, with licence and provenance recorded per file, would add the oddities the generators lack.
 2. DX3's and DX4's writer (`read(write(p))` identity) will want the same `Shape`s; `entity_groups` is the shape-to-groups writer to share.
 3. Fit-point splines are checked only to pass through their points (the truth for the curve between them is the interpolation's, not the file's).
+
+## 24. FT-fit as built (11-29): `scx_planar::fit`
+
+The fitter DX4 left open (79 §22.2 decision 2): a free-form planar piece as lines and circular arcs, with a *proved* two-sided bound. `scx_planar::{fit_piece, fit_path, FitOptions, Fitted, FittedPath, FitError}` (module `fit.rs`), and `PathStyle::Arcs` in DX3's `path_shapes` now calls it, so DX3 no longer refuses a free-form piece with `FreeFormNotFitted` when the caller asks for a fit.
+
+### 23.1 What exists
+
+- **`fit_piece(&Seg2, &FitOptions) -> Result<Fitted, FitError>`** for a `Conic`, a `Cubic` or a `Bezier` of degree up to 9 (positive weights). `FitOptions { aim: Resolution, max_pieces, max_work }` (`FitOptions::new(aim)`: 4,096 pieces, 4,000,000 boxes). `Fitted { pieces: Vec<Seg2> (lines and arcs), bound, tangent_gap, cuts, inflections }`.
+- **`fit_path(&[Seg2], &FitOptions) -> Result<FittedPath, (usize, FitError)>`**: lines and arcs pass through unchanged, each free-form piece is fitted, every output piece carries the index of the original piece.
+- **`FitError`** (`#[non_exhaustive]`, `kind()`, `name()`, `Display`): `NotFinite`, `NotFreeForm` (`Unsupported`), `Weight`, `Singular { t }` (no tangent), `AimUnreachable { at, best }`, `Budget` (`Exhausted`).
+- **`PathCause::Fit(FitError)`**: the arc style's refusal, naming the original piece. `PathCause` and `PathRefusal` lose `Eq` (a `FitError` holds an `f64`); nothing compared them with `Eq`.
+
+### 23.2 The method
+
+1. **Cut at inflections** (a cubic or a higher Bézier): sign changes of `cross(B', B'')` on a grid of `64 degree` samples, each bisected 80 times (a zero sample is skipped and the root found between the signed samples either side). A conic has none. The cut is for conditioning; the bound does not depend on it, so a missed close pair is only refined further.
+2. **Each range `[ta, tb]` tries, in turn,** one line (`P0 -> P1` when `P1` is on the tangent at `P0`), one arc (through `P0` and `P1`, tangent at `P0`, its end tangent within `1e-9` rad of the curve's), then a **G1 biarc** by the equal-tangent-length construction: with unit end tangents `T0`, `T1`, `V = P1 - P0`, `c = T0.T1`, `T = T0 + T1`, the junction is `J = (A + B) / 2` with `A = P0 + d T0`, `B = P1 - d T1` and `d` the positive root of `2 (1 - c) d^2 + 2 (V.T) d - V.V = 0` (taken as `V.V / (V.T + sqrt(...))` where that does not cancel). Both arcs are tangent to `AB` at `J` (`|AP0| = |AJ| = d`), so the biarc is G1 at `J`, an S-shape included. A candidate must have each arc sweep at most a quarter turn and the two together at most a half turn, so the chain is simple. Otherwise the range is halved (the tangent at the cut is the curve's, so the neighbours are G1).
+3. **Certified or refused.** A candidate's range is bounded as below; it is kept when the bound (plus a margin for the stored angles' trigonometry, 16 ulps of the arc's coordinate scale) is within the aim and the bound is under the least radius.
+
+### 23.3 The proved bound (two-sided)
+
+The curve over a range is held as interval homogeneous Bernstein controls (restricted to the range by interval de Casteljau, then halved exactly at `1/2`). On a piece of the range, the distance from the curve to the candidate is at most the least of:
+- **the carrier**, where the box of the piece's projected controls (which holds the piece: positive weights) lies in the arc's wedge, so the nearest point of the circle is on the arc (two interval cross products of the right sign): `|rho - r| <= |rho^2 - r^2| / r`, `rho^2 - r^2 = P / W^2`, `P = (X - cx W)^2 + (Y - cy W)^2 - r^2 W^2` (a Bernstein polynomial from the controls by interval products); the largest coefficient bounds `|P|` and the least weight control bounds `W`. A line: `f = N / W`, `N` linear in the controls.
+- **the end caps**: the distance to an end of the arc over the box.
+
+A piece is halved until its bound is within the aim (depth 34, or the work budget, ends it). That is *curve to arcs*. The other way is a projection argument: the chain is simple (sweeps above) and the aim is below its least radius, so the nearest-point map is continuous on the aim-tube of the chain; the curve lies in the tube and runs from one end of the chain to the other, so its image covers the chain: every point of the chain is within the aim of the curve. The trigonometry of the stored angles (`fmath`, about one ulp) is covered by the margin. `Fitted::bound` is the largest bound proved.
+
+Why the polynomial and not the interval enclosure of the points: the first version bounded `|rho - r|` from interval boxes of the curve and needed a box of width `aim / |B'|` everywhere (a circle's quarter at `1e-6` was out of budget); the residual polynomial is exactly zero for a circle and its Bernstein bound converges at the rate of the true residual, so a conic quarter on its circle is one box.
+
+### 23.4 Decisions, for and against
+
+- **Biarcs with the equal-tangent-length junction, not a search for the best one.** For: closed form, always exists for `V != 0`, G1, and the certificate does not care which biarc it is. Against: the one-parameter family has better members; a better junction would need fewer pieces (the counts below are not minimal, and dyadic halving costs up to a factor 2 more).
+- **One arc before a biarc, only with an end tangent within `1e-9`.** For: a circle's arc is one arc (the pin's truth), and G1 holds to that angle. Against: a curve that is a circle but for `1e-8` rad of tangent takes two arcs; `Fitted::tangent_gap` reports the angle used.
+- **The reverse direction is an argument, not a computation**; the tests measure it independently (below). For: a computed reverse bound would need the curve's closest point to each arc point (a root problem per arc); the projection argument costs one inequality (`bound < r`) and the simple chain. Against: its premise (the chain is simple) is why each arc is limited to a quarter turn and the pair to a half; wider arcs would need their own argument.
+- **Budget typed**: `max_pieces` and `max_work` refuse with `Budget` (`Exhausted`); an aim no halving to depth 34 reaches is `AimUnreachable`, never a silent coarser fit.
+- **Not done**: a closed free-form curve whose ends meet is fitted as an open piece (the ends are exact, the tangent at the seam is not forced to match); a piece with a cusp is refused (`Singular`) where it has none at the ends, and an interior cusp is not detected (the bound would fail there and the refinement runs to the depth limit: `AimUnreachable`).
+
+### 23.5 Tests (`scx-planar/tests/fit.rs`, 6, and one changed in `tests/arc_conversion.rs`)
+
+The pin's fitter is `prism::fit::fit_loop`, a mesh-node loop as a circle or a polygon (a tolerance, no proof; the conversion that calls it certifies afterwards): its truths (a circle fits back as a circle, a straight run is one side) are the first test. SolidCraft's free-form line and arc fitter is not in the pin ("not an analytic, uniform error certificate" in DX3's note), so the free-form tests are by truth:
+- `a_circles_arc_fits_back_as_one_arc`: quarter circles of radius 1, 7.5 and 0.01 (and centres off the origin) fit as one arc whose centre, radius and sweep are the circle's to `1e-12`, bound within the aim, `tangent_gap < 1e-9`, no cuts; a straight Bézier of 5 controls is one line.
+- `a_conic_quarter_fits_within_its_aim_with_the_pieces_the_method_proves`: an ellipse quarter (5 by 2), a parabola and a hyperbola (weight 2) at aims `1e-1` to `1e-6`: the bound is within the aim, finer aims never need fewer pieces, the measured deviation (600 curve points against the pieces, 13 points per piece against the curve, refined from every local minimum) is within the proved bound both ways, the pieces start and end at the curve's ends, meet to `1e-12` and are tangent-continuous to `1e-9`.
+- `a_bezier_with_an_inflection_is_cut_at_it`: the symmetric S cubic has one inflection, at `t = 1/2` to `1e-12`; arcs before it turn one way and after it the other; a piece ends at `(1.5, 0)`; a convex cubic has none; a degree-5 wave has at least two.
+- `the_bound_is_proved_on_random_curves_and_never_below_the_measured_deviation`: eight seeded random Béziers of degree 3 to 7 at aims `1e-2` to `1e-4`.
+- `refusals_are_typed` (a line, a negative weight, NaN, coincident controls, the two budgets, an aim of `1e-300`) and `a_path_passes_lines_and_arcs_through_and_names_the_source_piece`.
+- `arc_conversion.rs::admission_names_the_original_piece_and_the_style_has_no_floor` now expects the arc style to fit a cubic into lines and arcs (it expected `FreeFormNotFitted`) and an aim of `1e-300` to be `PathCause::Fit` naming piece 1.
+
+### 23.6 Counts against a polyline, and cost
+
+The pin has no free-form fitter to count against; the comparison is DX4's polyline within the same aim (the number of straight edges the flatness bound needs). Release build, throwaway timer in an uncommitted test, mean of 5 fits; "measured" is the two-sided deviation on the test's dense samples.
+
+| curve | aim | pieces (arcs) | polyline edges | proved bound | measured (curve to arcs / arcs to curve) | fit time |
+|---|---|---|---|---|---|---|
+| circle quarter, r = 1 | 1e-2 / 1e-4 / 1e-6 | 1 / 1 / 1 | 16 / 128 / 1,962 | 5.5e-3 / 8.6e-5 / 6.7e-7 | 2.2e-16 / 4.6e-16 | 34 / 32 / 45 us |
+| ellipse quarter 5 x 2 | 1e-2 | 8 (8) | 29 | 9.8e-3 | 4.5e-3 / 4.5e-3 | 0.49 ms |
+| | 1e-4 | 30 (30) | 256 | 1.0e-4 | 4.6e-5 / 4.6e-5 | 2.8 ms |
+| | 1e-6 | 148 (148) | 2,814 | 9.9e-7 | 4.8e-7 / 4.8e-7 | 17.5 ms |
+| parabola 4 x 4 | 1e-4 | 48 | 346 | 9.8e-5 | 4.9e-5 / 4.9e-5 | 4.6 ms |
+| | 1e-6 | 232 | 3,712 | 1.0e-6 | 4.9e-7 / 4.9e-7 | 24.7 ms |
+| hyperbola, w = 2 | 1e-4 | 64 | 296 | 9.9e-5 | 1.2e-5 / 1.2e-5 | 4.9 ms |
+| | 1e-6 | 252 | 3,242 | 1.0e-6 | 3.2e-7 / 3.2e-7 | 24.3 ms |
+| S cubic (one inflection) | 1e-4 | 60 | 310 | 1.0e-4 | 4.7e-5 / 4.7e-5 | 7.3 ms |
+| | 1e-6 | 256 | 3,144 | 1.0e-6 | 4.1e-7 / 4.1e-7 | 34 ms |
+| arch cubic | 1e-4 | 52 | 256 | 9.9e-5 | 4.7e-5 / 4.7e-5 | 6.5 ms |
+| | 1e-6 | 240 | 3,566 | 9.9e-7 | 4.6e-7 / 4.7e-7 | 33 ms |
+| quintic wave (two inflections) | 1e-4 | 80 | 314 | 1.0e-4 | 5.0e-5 / 5.0e-5 | 27 ms |
+| | 1e-6 | 348 | 3,814 | 1.0e-6 | 4.9e-7 / 4.9e-7 | 144 ms |
+
+Arcs take 4 to 19 times fewer pieces than straight edges (3.6 at `1e-2`, 8 to 19 at `1e-4` to `1e-6`) (a fit of `n` arcs is `O(aim^(-1/3))` against a polyline's `O(aim^(-1/2))`), at about 0.1 to 0.4 ms per piece to prove. The bound is about twice the measured deviation (the dyadic halving stops at the first piece that passes, so the typical piece is inside the aim by half; the bound is the worst piece, and near the ends the cap bound is first order in the box). A circle's quarter takes one box of its polynomial and about 30 near its ends (`34 us` to `45 us`), whatever the aim.
+
+Open questions:
+1. A wider arc (to a half turn) and a better junction would cut the counts; each needs its own simplicity argument.
+2. `FreeForm::Arcs { aim }` in DX4's writer (R12 has no SPLINE or ELLIPSE): the writer converts from pieces and would call `fit_path` before `exact_piece`; not wired.
+3. A closed curve's seam tangent and an interior cusp.
+
