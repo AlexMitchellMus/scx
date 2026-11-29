@@ -4090,7 +4090,7 @@ Removed on purpose (each proved a placeholder that ST2 replaces):
 ### 32.6 Measurements
 
 Release build, best of 5, second build machine (load average 8 to 12). Before (main
-22c15d8) and after were run back to back by the same throwaway timer, not committed. Work is
+15f0bc7) and after were run back to back by the same throwaway timer, not committed. Work is
 `Report::work`. Before, the seam, cut and grid cases are not a stitch at all: main refuses them
 with `edges_pending`, so the "before" time there is the time to refuse.
 
@@ -4722,7 +4722,7 @@ are hard to build from analytic sheets (ST4).
 
 ### 36.6 Measurements
 
-Release, server-class machine, median of 7 runs, before (main fb937a8) and after interleaved in
+Release, server-class machine, median of 7 runs, before (main bb1cbaf) and after interleaved in
 two rounds; allocations by a counting allocator outside the repository; *work* is the bench's
 budget used, in its deterministic units (`Report::work`; unchanged, as the algorithm is).
 
@@ -6906,3 +6906,65 @@ functions.
 ### 52.7 Proposed 04 row
 
 | 11-28 | (For the owner's review) **BW10: combs, principal curvatures, sheet seams and the tangent face chain in scx-bodyq.** `edge_comb`, `iso_comb` give a `Tooth { at, point, curvature }` per station (a station with no tangent or at a pole is left out, found relatively); `principal_curvatures(body, face, p, ..) -> Principal` signs convex positive against the outward normal (BW4's drops keep their section sign); `tangent_face_chain_ordered(body, faces, angle, ..) -> FaceChain { faces, undecided }` joins faces across edges proved tangent and names the edges it cannot settle instead of failing; `sheet_seams(&[&Brep], zone, tol, ..) -> SheetSeams { seams, unproved }` finds the runs where separate sheets' boundary edges lie together (certified both ways by `curve_curve_gap`) and measures each with BW4's proof, the second face read on the agreeing side. `continuity_report` is replaced by BW4's `continuity`. New refusals `Count`, `Singular`; defect `Gap`. Edges: none | A seam is a proved run and a measured order of contact, not nine stations; no failing default for a pole or a NURBS face. Against: the run's wrap past a closed seam is `unproved`; the tube seam costs 11,401 units at a zone of 1e-6 | 74 §52 |
+
+## 54. HL5b as built (11-29)
+
+HL5b answers open question 2 of §47.6. The question was whether `sweep_rim`'s extra cost
+(about 3.5 µs a face) came from recognising each face's quadric three times. It does not, and
+§47.5's reading of its own table was wrong. The quadric is cheap: for every analytic face it is
+a clone and two boxes, and a block's six faces together cost about 1 µs. Almost all of the lean
+pass, and almost all of HL3's `outline`, was the face containment test that `FaceState::lean`
+ran on every call.
+
+### 54.1 What changed (crate-private; no public API change)
+
+- **`outline::Faces`** finds each face's closed forms (`FaceState`: quadric, rims, material
+  side) once per body. The silhouettes, the outline and the sweep's leans read the same
+  states. `silhouette::of_body` and `outline::of_body` take `&mut Faces` instead of the body.
+  `silhouettes`, `outline`, `Scene::{silhouettes, outlines, hidden_lines}` build one per call
+  and body. `sweep_rim` builds one and passes it to all three passes. Planes are still not
+  asked for in a silhouettes-only call.
+- **`FaceState::lean`** returns a `Leaning { lean, normal, within }`. It no longer says
+  whether the foot is on the face. `FaceState::holds(&Leaning)` asks that question, and only
+  where the answer is read: the two side steps of an edge-on face in `lean_near` (asked only
+  for a side that would win), and `sweep_rim`'s split test.
+  - The point `lean_near` judges lies on an edge. Its foot is on the face's boundary, where
+    `Face::contains_uv` refines to its budget and answers `Near`, never `Inside`. The old
+    code paid for that answer on every outline stretch and every lean, then dropped it.
+- Results are unchanged: the same decisions, read in the same order. The 79 scx-hlr tests
+  pass unedited.
+
+### 54.2 Measurements
+
+Release build, the same harness as §47.5 (mean of 2,000 calls, direction (0.3, 0.9, −0.2);
+`hidden_lines` mean of 200 on a one-body scene). Time is in µs. Recognitions are calls of
+`Run::quadric` per call, counted by a side-channel counter that is not committed.
+
+| body | `silhouettes` | `outline` | `sweep_rim` | `hidden_lines` | recognitions: `sweep_rim` |
+|---|---|---|---|---|---|
+| block (6) | 0.08 -> 0.03 | 75.4 -> 4.2 | 89.5 -> 4.3 | 53.7 -> 54.9 | 12 -> 6 |
+| cylinder (3) | 9.8 -> 9.8 | 144.6 -> 11.3 | 167.7 -> 21.3 | 85.9 -> 77.2 | 7 -> 3 |
+| cone (3) | 7.1 -> 6.1 | 198.6 -> 7.8 | 227.6 -> 14.5 | 86.7 -> 80.2 | 7 -> 3 |
+| sphere (1) | 0.44 -> 0.48 | 0.12 -> 0.11 | 0.98 -> 0.87 | 2.03 -> 2.02 | 2 -> 1 |
+| torus (1) | 0.99 -> 0.98 | 0.09 -> 0.08 | 1.51 -> 1.43 | 1.61 -> 1.63 | 2 -> 1 |
+
+- `sweep_rim` now costs what silhouettes plus outline cost, within noise. §47's +13-31 %
+  is gone.
+- HL3's `outline` is 13 to 25 times faster, and `sweep_rim` 8 to 21 times.
+- HL1 and HL2 are unchanged within noise. Each already recognised a face once per call
+  (`silhouettes`: curved faces only; `hidden_lines`: through its one silhouettes pass).
+- Before the change, a separate timing split the lean calls of `outline` plus `sweep_rim` on
+  the block (54 calls per iteration) as 4.6 µs in `invert` and 383 µs in `contains_uv`.
+
+### 54.3 Open
+
+1. `Scene` could keep one `Faces` per body across views, since the states do not depend on
+   the view. Drawing many views of one scene would then recognise each face once in all. It
+   needs interior mutability (or a `&mut Scene`) and budget charging at first use; not built.
+2. HL2's rays rebuild each face's rims per ray (`visibility.rs`, `rims(face, &tol)`). They
+   could read the same `Faces`. HL2's time is not dominated by this on the primitives; not
+   measured further.
+
+### 54.4 Proposed 04 row
+
+| 11-29 | (For the owner's review) HL5b: in `scx-hlr`, a face's closed forms (quadric, rims, material side) are found once per body and call (`Faces`) and read by the silhouettes, the outline and a sweep's leans. Whether a lean's foot lies on the face is a separate question (`FaceState::holds`), asked only where its answer is read. No public API change; results unchanged | `outline` 13-25x and `sweep_rim` 8-21x faster on the primitives (block 75 -> 4.2 and 89 -> 4.3 µs); one recognition per face. §47's cost was the containment test on edge points, not recognition. Against: states are not yet kept across views of one `Scene` (open) | 74 §54 |

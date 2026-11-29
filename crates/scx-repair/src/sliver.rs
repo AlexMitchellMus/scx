@@ -21,7 +21,9 @@
 //!   Two lines are held at their ends: run over their own intervals in step, their
 //!   difference is affine in the parameter, so its largest value is at an end, and both
 //!   ends are enclosed in intervals; that bounds the Hausdorff distance both ways. Any other
-//!   pair goes to `scx_surface::curve_curve_gap`, both ways;
+//!   pair goes to `scx_surface::curve_curve_gap`, both ways, on a search budget of its own
+//!   capped at 1024 units: a gap on the reach, which no bracket separates from it, is
+//!   refused there with the bracket reached instead of spending the op's budget;
 //! - the kept edge is a line, and each face across `gone` is a plane its new use (the
 //!   line's projection over the kept edge's interval) lifts within the smaller of the kept
 //!   edge's and the use's reach of the line ([`OffFace`]), as a re-ended edge's does.
@@ -177,6 +179,13 @@ pub(crate) enum Apart {
     NotFinite,
 }
 
+/// The units one coincidence search may spend, both ways together. The search spends about
+/// 75 units per decade a gap sits closer to the allowance (a D sliver: 107 units at 0.9 of
+/// it, 397 at 0.99999), so this decides gaps to about `1e-12` of the allowance. A gap the
+/// search cannot tell from the allowance (one on it) spends this and is refused with the
+/// bracket it reached, where uncapped it spent the op's whole budget.
+pub(crate) const SEARCH: u64 = 1024;
+
 /// Whether `keep` and `gone` are within `allowed` of each other (both ways).
 pub(crate) fn apart(
     keep: &Side<'_>,
@@ -210,23 +219,30 @@ pub(crate) fn apart(
             None => return Apart::NotFinite,
         }
     }
-    let one_way = |a: &Side<'_>, b: &Side<'_>, budget: &mut Budget| {
-        curve_curve_gap(
+    // The search charges a budget of its own, capped at [`SEARCH`] units and at what the
+    // op has left. A gap sitting on the allowance keeps the bracket straddling it however
+    // finely it is cut: at the cap the bracket reached is the answer, and it is not within.
+    let mut search = Budget::new(SEARCH.min(budget.remaining()));
+    let mut worst: Option<Bracket> = None;
+    let mut capped = false;
+    for (a, b) in [(keep, gone), (gone, keep)] {
+        let found = curve_curve_gap(
             a.curve,
             &a.over,
             b.curve,
             &b.over,
             Aim::Against(allowed),
-            budget,
+            &mut search,
             stop,
-        )
-    };
-    let mut worst: Option<Bracket> = None;
-    for (a, b) in [(keep, gone), (gone, keep)] {
-        let bound = match one_way(a, b, budget) {
+        );
+        let bound = match found {
             Ok(bound) => bound,
             Err(GapError::Undecided { reached, why }) => match why {
-                Short::Exhausted(_) | Short::Stopped => return Apart::Short,
+                Short::Exhausted(_) => {
+                    capped = true;
+                    reached
+                }
+                Short::Stopped => return Apart::Short,
                 _ => reached,
             },
             Err(_) => return Apart::NotFinite,
@@ -240,9 +256,14 @@ pub(crate) fn apart(
                 }
             }
         });
-        if worst.is_some_and(|w| w.exceeds(allowed) != Some(false)) {
+        if capped || worst.is_some_and(|w| w.exceeds(allowed) != Some(false)) {
             break;
         }
+    }
+    // The op pays for the search. When that runs it out, the search stopped on the op's
+    // budget, not the cap: short, as any other charge.
+    if budget.charge(search.used()).is_err() {
+        return Apart::Short;
     }
     worst.map_or(Apart::NotFinite, |w| judge(w, allowed))
 }

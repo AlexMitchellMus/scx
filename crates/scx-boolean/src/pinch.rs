@@ -32,16 +32,17 @@ use std::f64::consts::TAU;
 
 use scx_bodyq::{BodyqError, PointClass, classify_point};
 use scx_brep::{
-    Brep, Document, Draft, EdgeId, EdgeShape, Entity, FaceId, Fin, RegionId, ShellId, ShellRecord,
-    UseGeom, VertexId,
+    Brep, Document, Draft, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Fin, RegionId, ShellId,
+    ShellRecord, UseGeom, VertexId,
 };
 use scx_mass::{MassError, Sign, volume_sign};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_surface::Surface;
 
 use crate::classify::inner_uv;
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
@@ -356,15 +357,26 @@ const fn nesting() -> BooleanError {
     BooleanError::Unsupported(BooleanUnsupported::Nesting)
 }
 
+/// How [`nest`] measures the sign of a shell it is not given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Measure {
+    /// By its signed volume.
+    Volume,
+    /// By a face whose plane supports it ([`supported`]), else by its signed volume.
+    Support,
+}
+
 /// Gives every shell in `shells` its region (see the module doc). `mirrored` lists the
-/// (material, void) pairs no link touched: the void's sign is the material's turned over.
-/// `known` holds the signs already settled (a set that is an operand shell whole); the
-/// rest are measured.
+/// pairs of shells on the two sides of one set of faces: the second's sign is the first's
+/// turned over. `known` holds the signs already settled (a set that is an operand shell
+/// whole); the rest are measured as `measure` says.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn nest(
     draft: &mut Draft,
     shells: &[ShellId],
     mirrored: &[(ShellId, ShellId)],
     known: &BTreeMap<ShellId, Sign>,
+    measure: Measure,
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
@@ -373,8 +385,12 @@ pub(crate) fn nest(
     let mirror: BTreeMap<ShellId, ShellId> = mirrored.iter().map(|&(m, v)| (v, m)).collect();
     let mut sign: BTreeMap<ShellId, Sign> = BTreeMap::new();
     for &s in shells.iter().filter(|s| !mirror.contains_key(s)) {
-        let v = match known.get(&s) {
-            Some(&v) => v,
+        let support = match (known.get(&s), measure) {
+            (Some(_), _) | (None, Measure::Volume) => None,
+            (None, Measure::Support) => supported(&body, s, budget)?,
+        };
+        let v = match known.get(&s).copied().or(support) {
+            Some(v) => v,
             None => volume_sign(&body, s, budget, stop).map_err(mass)?,
         };
         sign.insert(s, v);
@@ -463,6 +479,117 @@ pub(crate) fn nest(
         draft.shell_mut(s).ok_or_else(defect)?.region = r;
     }
     Ok(())
+}
+
+/// The sign of `shell` read off a face whose plane supports it, where one does: a planar
+/// face with one side in the shell, and every other face of the shell in one closed
+/// half-space of its plane (lying in the plane, or by its box, grown by twice the
+/// resolution for the boxes' own growth). The open half-space beyond holds none of the
+/// shell, so the face's far side reaches infinity without crossing it: the region's side
+/// of the face is the bounded side, and the shell positive, exactly where the region lies
+/// towards the rest of the shell. The candidates are, for each axis direction, the planar
+/// face reaching the shell's box there whose normal lies closest to that axis; each test
+/// charges a unit a face. `None` where no candidate supports the shell (a curved extreme,
+/// or a tilted plane whose neighbours' boxes cross it): the caller measures the volume.
+pub(crate) fn supported(
+    body: &Brep,
+    shell: ShellId,
+    budget: &mut Budget,
+) -> Result<Option<Sign>, BooleanError> {
+    struct Part<'b> {
+        face: scx_brep::Face<'b>,
+        side: FaceSide,
+        bbox: Extent3d,
+        plane: Option<(Vec3, f64)>,
+        lamina: bool,
+    }
+    let sh = body.shell(shell).ok_or_else(defect)?;
+    let mut sides: Vec<Part<'_>> = Vec::new();
+    for (face, side) in sh.faces() {
+        if let Some(other) = sides.iter_mut().find(|s| s.face.id() == face.id()) {
+            other.lamina = true;
+            continue;
+        }
+        let plane = match face.surface() {
+            Surface::Plane(p) => {
+                let n = p.frame().z().as_vec();
+                Some((n, n.dot(p.frame().origin().to_vec())))
+            }
+            _ => None,
+        };
+        sides.push(Part {
+            face,
+            side,
+            bbox: face.bounding_box().ok_or_else(defect)?,
+            plane,
+            lamina: false,
+        });
+    }
+    let Some(bbox) = sides.iter().map(|s| s.bbox).reduce(Extent3d::union) else {
+        return Err(defect());
+    };
+    let slack = body.resolution().xsect().mm();
+    let axes = |v: Vec3| v.to_array();
+    let (lo, hi) = (axes(bbox.min().to_vec()), axes(bbox.max().to_vec()));
+    let mut tried: Vec<FaceId> = Vec::new();
+    for (axis, (lo, hi)) in lo.into_iter().zip(hi).enumerate() {
+        for up in [true, false] {
+            let reaches = |s: &Part<'_>| {
+                let (a, b) = (axes(s.bbox.min().to_vec()), axes(s.bbox.max().to_vec()));
+                if up {
+                    b.get(axis).is_some_and(|&b| b >= hi - slack)
+                } else {
+                    a.get(axis).is_some_and(|&a| a <= lo + slack)
+                }
+            };
+            let lean = |n: Vec3| axes(n).get(axis).map_or(0.0, |c| c.abs());
+            let best = sides
+                .iter()
+                .filter(|s| !s.lamina && reaches(s))
+                .filter_map(|s| s.plane.map(|(n, _)| (s, lean(n))))
+                .filter(|&(_, l)| l > 0.0)
+                .reduce(|a, b| if b.1 > a.1 { b } else { a });
+            let Some((cand, _)) = best else { continue };
+            if tried.contains(&cand.face.id()) {
+                continue;
+            }
+            tried.push(cand.face.id());
+            budget.charge(sides.len() as u64)?;
+            let Some((n, d)) = cand.plane else { continue };
+            let (mut above, mut below) = (false, false);
+            for s in sides.iter().filter(|s| s.face.id() != cand.face.id()) {
+                let flat = s.plane.is_some_and(|(m, e)| {
+                    m.cross(n).dot(m.cross(n)) <= TIED * TIED
+                        && (if m.dot(n) > 0.0 { e - d } else { -e - d }).abs() <= slack
+                });
+                if flat {
+                    continue;
+                }
+                let (c, h) = (s.bbox.mid().to_vec(), s.bbox.size());
+                let reach = 0.5 * (n.x.abs() * h.x + n.y.abs() * h.y + n.z.abs() * h.z);
+                let at = n.dot(c) - d;
+                above |= at + reach > slack;
+                below |= at - reach < -slack;
+                if above && below {
+                    break;
+                }
+            }
+            // The shell lies behind the natural normal (`!above`) or before it (`!below`);
+            // all of it in the plane bounds nothing to tell by.
+            let behind = match (above, below) {
+                (false, true) => true,
+                (true, false) => false,
+                _ => continue,
+            };
+            let towards = (cand.side == FaceSide::Back) == behind;
+            return Ok(Some(if towards {
+                Sign::Positive
+            } else {
+                Sign::Negative
+            }));
+        }
+    }
+    Ok(None)
 }
 
 /// The innermost of shells that all hold one shell: the one with the smallest box (shells

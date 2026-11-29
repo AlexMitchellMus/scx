@@ -13,6 +13,7 @@ use scx_surface::SurfaceError;
 
 use crate::frames::FrameError;
 use crate::loft::LoftError;
+use crate::screw::ScrewFault;
 use crate::sweep::{LawFault, Needed};
 
 /// Which size of a constructor is meant.
@@ -128,6 +129,8 @@ pub enum Refusal {
     },
     /// A sweep's laws or rails are out of range, or do not place the profile.
     Law(LawFault),
+    /// A screw's motion is refused.
+    Screw(ScrewFault),
     /// A revolve's profile reaches more than the resolution across the axis, so the body
     /// would pass through itself: `at` is the first segment that does.
     CrossesAxis {
@@ -311,6 +314,7 @@ impl MakeError {
             Self::Refused(Refusal::UvBox { .. }) => "uv_box",
             Self::Unsupported(Unsupported::NurbsFace) => "nurbs_face",
             Self::Refused(Refusal::Law(_)) => "sweep_law",
+            Self::Refused(Refusal::Screw(_)) => "screw",
             Self::Unsupported(Unsupported::NeedsKind { .. }) => "needs_kind",
             Self::Unsupported(Unsupported::RailsAtCorner) => "rails_at_corner",
             Self::Refused(Refusal::CrossesAxis { .. }) => "crosses_axis",
@@ -395,6 +399,7 @@ impl fmt::Display for MakeError {
                 )
             }
             Self::Refused(Refusal::Law(e)) => write!(f, "the sweep's laws: {e}"),
+            Self::Refused(Refusal::Screw(e)) => write!(f, "the screw: {e}"),
             Self::Unsupported(Unsupported::NeedsKind { kind }) => {
                 write!(
                     f,

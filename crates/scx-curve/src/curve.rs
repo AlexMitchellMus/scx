@@ -21,6 +21,7 @@
 use std::sync::Arc;
 
 use scx_num::domain::ParamDomain;
+use scx_num::interval::Ivl;
 use scx_num::jet::{CurveJet, CurveJet2};
 use scx_num::trig::Trig;
 use scx_num::vector2d::{Point2, Vec2};
@@ -30,6 +31,7 @@ use scx_nurbs::{Approach, NurbsCurve};
 use crate::angle_line::{AngleLine2, AngleWave2};
 use crate::chart::OnChart;
 use crate::conic::{Circle, Circle2, Ellipse, Ellipse2};
+use crate::hull::hull;
 use crate::line::{Line, Line2};
 use crate::open_conic::{Hyperbola, Hyperbola2, Parabola, Parabola2};
 
@@ -193,6 +195,36 @@ impl Curve {
         dispatch!(self, c => c.jet_over(t), n => jet3(n.jet_over::<T, D>(t, side)))
     }
 
+    /// An enclosure of the points over `[a, b]`, `a < b`: a NURBS curve's control hull over
+    /// the range where its weights there are positive (crate `hull`), else
+    /// [`Curve::point_over`]'s.
+    #[must_use]
+    pub fn enclose_over(&self, a: f64, b: f64) -> Point3<Ivl> {
+        if let Self::Nurbs(n) = self
+            && let Some(h) = hull(n, a, b)
+        {
+            return point3(h.point);
+        }
+        self.point_over(Ivl::new(a, b))
+    }
+
+    /// An enclosure of the points and first derivatives over `[a, b]`, `a < b`, each
+    /// apart, as [`Curve::enclose_over`]: else [`Curve::jet_over`]'s from above (which holds
+    /// both sides at a knot inside the range).
+    #[must_use]
+    pub fn enclose_jet_over(&self, a: f64, b: f64) -> CurveJet<1, Ivl> {
+        if let Self::Nurbs(n) = self
+            && let Some(h) = hull(n, a, b)
+        {
+            let [x, y, z] = h.d;
+            return CurveJet {
+                point: point3(h.point),
+                d: [Vec3::new(x, y, z)],
+            };
+        }
+        self.jet_over::<Ivl, 1>(Ivl::new(a, b), Approach::Above)
+    }
+
     /// The point at each of `ts`, into `out`: `out[i]` is [`Curve::point`]`(ts[i])`, bit
     /// for bit (a NaN is a NaN; Rust leaves its sign and payload open). The kind is matched
     /// once, and a conic reads its frame's axes once.
@@ -270,6 +302,41 @@ impl Curve2 {
             n => jet2(n.jet_over::<T, D>(t, side)),
             a => a.jet_over(t, side)
         )
+    }
+
+    /// An enclosure of the points over `[a, b]`, `a < b`: a NURBS curve's control hull over
+    /// the range where its weights there are positive, an [`OnChart`]'s chart of its 3-D
+    /// curve's [`Curve::enclose_over`], else [`Curve2::point_over`]'s.
+    #[must_use]
+    pub fn enclose_over(&self, a: f64, b: f64) -> Point2<Ivl> {
+        match self {
+            Self::Nurbs(n) => match hull(n, a, b) {
+                Some(h) => point2(h.point),
+                None => self.point_over(Ivl::new(a, b)),
+            },
+            Self::OnChart(c) => c.enclose_over(a, b),
+            _ => self.point_over(Ivl::new(a, b)),
+        }
+    }
+
+    /// An enclosure of the points and first derivatives over `[a, b]`, `a < b`, each
+    /// apart, as [`Curve2::enclose_over`]: else [`Curve2::jet_over`]'s from above.
+    #[must_use]
+    pub fn enclose_jet_over(&self, a: f64, b: f64) -> CurveJet2<1, Ivl> {
+        match self {
+            Self::Nurbs(n) => match hull(n, a, b) {
+                Some(h) => {
+                    let [x, y] = h.d;
+                    CurveJet2 {
+                        point: point2(h.point),
+                        d: [Vec2::new(x, y)],
+                    }
+                }
+                None => self.jet_over::<Ivl, 1>(Ivl::new(a, b), Approach::Above),
+            },
+            Self::OnChart(c) => c.enclose_jet_over(a, b),
+            _ => self.jet_over::<Ivl, 1>(Ivl::new(a, b), Approach::Above),
+        }
     }
 
     /// The point at each of `ts`, into `out`, as [`Curve::eval_many`].
