@@ -5737,3 +5737,70 @@ Against (decisive):
 Revisit if:
 - the fit's cost becomes significant in a real deform or screw workload; or
 - MK6 or SP6 import needs exact helices.
+
+### 13.76 DF2 as built (11-29)
+
+DF2 proper takes VM2's certified fit into a deform where no exact rule names an edge's image. The edge becomes the fitted curve, every use of it gets a pcurve within the same reach of the image surface, and a periodic face whose seam the twist shears to a helix finishes. FT5's `fit_pcurve` is not on main, so the pcurve writer is one private function, `fitted_pcurves`, for it to take over.
+
+The public API:
+- `scx_deform` adds no public item. `deform` now finishes where it returned `Unsupported(Curve)` for an edge that VM2 fits within the aim. It still returns `Unsupported(Curve)` where the fit is unproven (`CurveNot::Unproven`) or fails for a reason other than the budget or stop. A fit that runs out of budget returns `Exhausted`, and a stopped one returns `Stopped`.
+- `scx_brep` `finish` (the geometry check) accepts a periodic face whose uv hull spans more than a period, provided every row across the periodic direction is at most a period wide (`widest_row`). Before, any hull wider than a period was `FaceWraps`.
+
+Decisions.
+- **The edge takes `VolumeMap::image_curve`, aimed at the resolution's approximation (`zone / 2`, 5e-6 mm by default).**
+  - For: the fit's bound plus the stretched zone is still a reach the checker answers. The aim is the one tolerance the document already names for approximations.
+  - Against: a fit costs evaluations and spans that an exact rule does not (counts below). A helix kind was weighed and declined in §13.62.
+- **A fitted edge's accuracy is the stretched reach plus the fit's bound.** The reach is the record's scaled accuracy, or `zone x max(stretch, 1)` for `None`. The basis becomes `Unproven` with the sum when the old one was certified, and `Measured` otherwise.
+  - For: the image curve is within `bound` of `M(C)`, which is within the stretched reach of the image faces, so the sum is a true reach.
+  - Against: the sum is not one certificate, so it is not `Certified`. A later re-certification (CB work) could prove a tighter gap.
+- **The fitted writer is the projecting writer, then a degree-1 spline in place of each chart lift.**
+  - `Draft::write_pcurves_projecting` places the loop, which puts a seam's two uses a period apart, and gives each fitted use its closest-point pcurve. That pcurve is a closed form, or else the chart lift `Curve2::OnChart`.
+  - A lift of a fitted edge is then replaced by a degree-1 B-spline through the lift's own points at `n` even steps, `n` a power of two up to 1024. Each step at least doubles `n`, aimed by the last gap at the square-root rate a chord's gap falls by. The first `n` whose certified gap (`pcurve_edge_gap`, the claim `PcurveOnSurface` records) is within the edge's reach is kept. Otherwise the lift stays.
+  - Why not keep the lift: `contract` refused the twisted rod as `Undecided`. The region sign's area enclosure `∮ (u - c) dv` takes a lift's derivative through the 3-D fit's spans by interval arithmetic, and that enclosure is too wide. At the last refinement (16 cuts per part) the wall's area was enclosed in [-77, 164] against a true 37.7, from [-1355, 1777] at one cut. A degree-1 spline has a constant derivative per piece, so the enclosure is as tight as for lines.
+  - Why not `fit_within` on the lift: its own certificate encloses the lift the same way. It needed 186 fits (and 186 spans) to prove a spline within half the reach, about 50 s in a debug test. The chord halving is judged only by the claim it records.
+  - The helix's uv is not a line. A cylinder's chart `u` is each quarter arc's half-angle parameter (`Arcs`: `tau = tan(phi/2)` about the arc's middle, linear in `u`), not the angle, so the lift is `u = u_mid + tan((phi(t) - phi_m)/2) / a` within each quarter: smooth across the breaks but curved, and no B-spline is exact. The twisted rod's seam (0.6 turn, 2.4 quarters) needed 256 spans, in three tries: certified gaps 0.053 at 1 span, 3.4e-4 at 64, and within the reach 5.2e-5 at 256. The untwisted rod's seam is a line in uv, one span.
+  - Against: 256 spans for a short helix where a degree-2 or degree-3 pcurve would take far fewer. The region sign takes a higher degree only through the mean value form, which a constant-derivative piece avoids, so degree 1 is the safe choice until FT5 or a tighter area form (open question 1). Past 1024 spans the lift stays, so `contract` may be undecided there.
+- **The seam: `FaceWraps` reads each row, not the hull.**
+  - A cylinder's seam twisted to a helix makes the wall a parallelogram in uv. For r = 2 and pitch 5 over height 3, it is a period (4 pi) wide in every row, sheared 7.5 along it, so its hull is 1.6 periods.
+  - The new check runs only where the hull exceeds a period. It sums the signed crossings of the loops' sample polygons across each row: right side minus left, holes subtracted. A row is linear between two samples' rows, so the check reads each gap at two inner points and carries them to its ends. Rows within 1e-9 of the height are merged, so that a rim sampled flat to rounding does not make a sliver row whose crossings rounding decides. The first version, without the merge, read 1.5 periods on the twisted wall.
+  - For: the two-turn wall is still refused (`face_wraps`, its rows two periods wide), and a sheared strip covers the cylinder once.
+  - Against: a sample-polygon test, like the hull it refines. A loop whose samples miss a row's excursion is read narrower, as the hull test was.
+- **A face whose uv is kept (`Uv::Same`) but has a fitted edge is rewritten.** The fitted edge's parameter is not the old one's image, so `S'(p(t)) = C'(t)` no longer holds for the old pcurve.
+
+Truths (`scx-deform/tests/truth.rs`, now 12 tests, each with `contract` on the result and in a frame off every world axis):
+- `a_coaxial_cylinder_twisted_is_itself_and_its_seam_a_fitted_helix`: a rod of radius 2 and height 3 on the twist's axis (pitch 5).
+  - The wall and caps are exact images (`Uv::Moved`), and the counts are the same.
+  - The seam is a `Nurbs` helix within the aim of `map` at the same parameter, at 257 samples.
+  - The edge's accuracy is above that gap and at most `zone x stretch + aim`.
+  - Each use's pcurve is a degree-1 spline whose bound is within the edge's reach.
+  - Vertices equal `map`. The volume `pi r^2 h` and area `2 pi r h + 2 pi r^2` hold within `2 pi r h x aim`.
+- `a_twisted_rod_untwisted_is_the_identity_to_the_bound`: twist then untwist, as two calls and as a chain.
+  - The seam comes back to its line within twice the aim for the two calls, and within the aim for the chain, which is fitted once.
+  - Vertices are within 1e-12. Volume and area are the rod's within `2 pi r h` times the bound.
+
+Unit test (`scx-brep` `check/geometry.rs`): `a_sheared_strip_is_a_period_wide_in_every_row_and_two_turns_are_two`. It covers the sheared parallelogram, the same with a rim flat to rounding, the two-turn wall, and a hole read across `v`.
+
+Removed on purpose: `a_coaxial_cylinder_twisted_is_itself_and_its_seam_is_refused`. It proved the twisted seam was refused as `Unsupported(Curve)` naming the wall and the seam. DF2 now fits the seam, and the first truth above takes its place, keeping its surface and count checks.
+
+Measurements (release, one machine, a throwaway test not committed; work is the deform's budget units, time per call):
+
+| case | before (e9f1d17c) | after |
+|---|---|---|
+| block bend | work 42, 35 us | work 42, 35 us |
+| rod bend | work 12, 23 us | work 12, 25 us |
+| rod unbend | work 12, 27 us | work 12, 27 us |
+| rod twist (r 2, h 3, pitch 5) | `Unsupported(Curve)` | work 22038, 56 ms: fit 18202 work, 37 ms, 32 fits, 32 spans, bound 1.8e-6; seam 39 knots (cubic); two uses of 256 spans each |
+| twisted rod untwisted | (no twisted rod) | work 94324, 432 ms: fit 89958 work, 409 ms, 16 fits, 16 spans, bound 5.0e-6; seam 23 knots; two uses of 1 span each |
+| block across the unbend's cut | `Unsupported(Curve)` | `Unsupported(Curve)` (unchanged) |
+
+Exact paths keep their counts. A fitted edge costs its fit (VM2's, unchanged here) plus about 4000 work for its pcurves. The untwist's fit is 5 times the twist's on half the spans: its source is the 32-span helix, and its bound is at the aim (4.998e-6 of 5e-6).
+
+Deviations:
+- The pcurve is not fitted to the image surface by a fit of its own (FT5 is not on main). It is the projecting writer's pcurve, with a lift replaced by a degree-1 spline through its points and certified by the claim it records.
+- `finish` changed in `scx-brep` for the twisted seam (the brief named the seam, not where it is fixed).
+
+Open questions:
+1. FT3's fit of a fitted curve (the untwist) costs 90k work and 0.4 s for 16 spans, with its bound at the aim. A looser search start, or a fit that reads the source spline's knots, would cut it. That is VM2's/FT3's code, not changed here.
+2. The region sign's area for a chart lift (any non-line, non-circle pcurve) uses the mean value form, and through a 3-D fit's spans it does not decide. Either the boundary gets a tighter form (midpoint with a third-derivative remainder converges quadratically), or every lift of a fitted curve is replaced as here. FT5 decides.
+3. Past 1024 spans the lift stays. No current truth reaches it. A longer helix (many turns at a tight reach) would be the first: spans grow with the length in quarters times the square root of curvature over reach.
+4. The cylinder chart's half-angle `u` makes a helix's pcurve curved. A chart whose `u` is the angle (or a rational quadratic pcurve per quarter) would make it exact, and FT5 should weigh that.

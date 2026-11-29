@@ -10,15 +10,19 @@
 //!   the face's outer loop that has a curve (a point of the face, fixed by the face alone).
 //!   A finished body has one on every face: `finish` refuses a face with no loop, and a
 //!   loop of pole uses alone is open in uv.
-//! - **Edges.** The curve by VM2's rules alone ([`VolumeMap::exact_image_curve`]), its
-//!   interval by the image's [`CurveParam`](scx_surface::CurveParam). A rule checks the edge
-//!   against the map's domain (the bend's `u > 0`, `|v| <= pi d`; the unbend's axis and
-//!   cut). VM2's certified fit is not taken: a fitted edge has no pcurve the exact writer
-//!   makes.
+//! - **Edges.** The curve by [`VolumeMap::image_curve`]: VM2's exact rule where one
+//!   names the image, its interval by the image's [`CurveParam`](scx_surface::CurveParam);
+//!   else VM2's certified fit (FT3) to the resolution's approximation, at the same
+//!   parameter, whose bound is added to the edge's recorded accuracy (a helix from the twist
+//!   of a seam, research 75 §13.76). A rule checks the edge against the map's domain (the
+//!   bend's `u > 0`, `|v| <= pi d`; the unbend's axis and cut).
 //! - **Vertices.** By [`VolumeMap::map`].
 //! - **Pcurves.** Kept where the face's image keeps its uv ([`Uv::Same`]) and every edge of
 //!   it keeps its parameter: then `S'(p(t)) = M(S(p(t))) = M(C(t)) = C'(t)`. Otherwise
-//!   written again from the new edges by [`Draft::write_pcurves`](scx_brep::Draft).
+//!   written again from the new edges by [`Draft::write_pcurves`](scx_brep::Draft), and on a
+//!   face with a fitted edge by the fitted writer, each such use within the edge's reach of
+//!   the image surface and its certified gap recorded (`fitted_pcurves`, the one place
+//!   FT5's `fit_pcurve` takes over).
 //! - **Sides and fins.** Kept: every map keeps orientation (the Jacobian's determinant is
 //!   `u / d`, `d / r` or one, all positive on the domain), so each face's front and each
 //!   edge's radial order stay.
@@ -31,8 +35,9 @@
 //! fold or tear: [`DeformRefusal`] names the face (and the edge) and the cause. Checking the
 //! boundary is enough: each domain is convex in the coordinates its rules read (`u > 0`,
 //! `|v| <= pi d` is a half slab), and a loop winding round the unbend's axis crosses its
-//! cut. Where no rule names an exact image, [`DeformUnsupported`] names it: the in-volume
-//! procedural kind (PK4) is its answer, not built here.
+//! cut. Where no rule names an exact image of a face, or an edge has neither a rule nor a
+//! fit proved within the aim, [`DeformUnsupported`] names it: the in-volume procedural kind
+//! (PK4) is its answer, not built here.
 
 use core::fmt;
 use std::sync::Arc;
@@ -40,16 +45,21 @@ use std::sync::Arc;
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
     Brep, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FinishCause, Finished, Loop,
-    PcurveWriteError,
+    PcurveWriteError, UseGeom,
 };
-use scx_curve::Curve;
-use scx_num::budget::{Budget, Exhausted, Stopped};
-use scx_num::cert::{Basis, Cert, Recorded};
+use scx_curve::{Curve, Curve2};
+use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
+use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::units::{Accuracy, Length};
-use scx_surface::{CurveImage, CurveNot, CurveParam, Image, NotExact, Surface, Uv, VolumeMap};
+use scx_nurbs::fit::FitError;
+use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_surface::{
+    Aim, CurveImage, CurveNot, CurveParam, GapError, Image, NotExact, Short, Surface, Uv,
+    VolumeMap, pcurve_edge_gap,
+};
 
 /// A deformation has no items to skip: it finishes whole or fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -343,74 +353,139 @@ fn scaled(
     Ok(Some(Arc::new(Recorded { acc, basis })))
 }
 
+/// A recorded bound widened by a fit's certified `bound` on top of the map's stretch: the
+/// image curve stands within the scaled reach (the record's, or the zone's for `None`) of
+/// the image faces, and the fit within `bound` of the image curve, so within their sum.
+/// The sum is not one certificate: a certificate becomes `Unproven` with the sum, any other
+/// basis `Measured`.
+fn widened(
+    rec: Option<&Arc<Recorded>>,
+    grow: f64,
+    zone: Length,
+    bound: f64,
+) -> core::result::Result<Option<Arc<Recorded>>, ()> {
+    let scaled = scaled(rec, grow, zone)?;
+    let base = scaled
+        .as_ref()
+        .map_or(zone * grow.max(1.0), |r| r.acc.length());
+    let total = base + Length::from_mm(bound);
+    let acc = Accuracy::new(total).ok_or(())?;
+    let basis = match scaled.map(|r| r.basis) {
+        Some(Basis::Certified(c) | Basis::Unproven(c)) => {
+            Basis::Unproven(Cert { bound: total, ..c })
+        }
+        _ => Basis::Measured,
+    };
+    Ok(Some(Arc::new(Recorded { acc, basis })))
+}
+
 /// An edge's new geometry.
 struct EdgeImage {
     shape: EdgeShape,
     accuracy: Option<Arc<Recorded>>,
-    /// Its parameter is kept.
+    /// Its parameter is kept and the curve is the exact image.
     same: bool,
+    /// The fit's span count and certified bound, for an edge whose image is VM2's fit.
+    fitted: Option<(usize, f64)>,
 }
 
-/// A face's new surface, and whether its pcurves are made again.
+/// A face's new surface, and how its pcurves are made again: not (`None`), by the exact
+/// writer (`Some(None)`), or by the fitted writer within the largest reach (mm) of its fitted
+/// edges, which it names (`Some(Some(..))`).
 struct FaceImage {
     id: FaceId,
     surface: Surface,
-    rewrite: bool,
+    rewrite: Option<Option<(f64, Vec<EdgeId>)>>,
 }
 
 /// The images of `body`'s edges, by slot, with each one's stretch bound.
 struct Edges<'m> {
     map: &'m VolumeMap,
     zone: Length,
+    /// The fit's aim, mm: the resolution's approximation tolerance.
+    aim: f64,
     images: Vec<Option<EdgeImage>>,
     grows: Vec<f64>,
 }
 
 impl Edges<'_> {
-    /// Images `edge` if it is not yet; `refuse` names a cause.
+    /// Images `edge` if it is not yet; `refuse` names a cause. Gives whether the edge
+    /// keeps its parameter and exact image, and its new reach (mm) when it is fitted.
     fn image(
         &mut self,
         edge: Edge<'_, Finished>,
         budget: &mut Budget,
+        stop: &Stop,
         refuse: impl Fn(Why) -> DeformError,
-    ) -> Result<bool> {
+    ) -> Result<(bool, Option<f64>)> {
         let id = edge.id();
         let at = id.index();
         if let Some(Some(done)) = self.images.get(at) {
-            return Ok(done.same);
+            let reach = done.fitted.map(|_| self.reach(done));
+            return Ok((done.same, reach));
         }
         budget.charge(1)?;
         let g = edge.geometry();
-        let (shape, same) = match &g.shape {
+        let (shape, same, fitted) = match &g.shape {
             EdgeShape::Curve { curve, interval } => {
-                match self.map.exact_image_curve(curve, *interval) {
-                    Ok(Some(CurveImage::Exact { curve, over, param })) => {
-                        forward(curve, over, param)
+                match self
+                    .map
+                    .image_curve(curve, *interval, self.aim, budget, stop)
+                {
+                    Ok(CurveImage::Exact { curve, over, param }) => {
+                        let (shape, same) = forward(curve, over, param);
+                        (shape, same, None)
                     }
-                    // No rule, or a kind of image VM2 adds later.
+                    // No rule: VM2's certified fit, on the source's span and parameter.
+                    Ok(CurveImage::Fitted(fit)) => (
+                        EdgeShape::Curve {
+                            curve: fit.curve,
+                            interval: fit.over,
+                        },
+                        false,
+                        Some((fit.spans.len(), fit.bound)),
+                    ),
+                    // A kind of image VM2 adds later.
                     Ok(_) => return Err(refuse(Why::NoRule)),
+                    Err(CurveNot::Fit(FitError::Exhausted(e))) => return Err(e.into()),
+                    Err(CurveNot::Fit(FitError::Stopped(e))) => return Err(e.into()),
                     Err(why) => return Err(refuse(why.into())),
                 }
             }
-            EdgeShape::Collapsed => (EdgeShape::Collapsed, true),
+            EdgeShape::Collapsed => (EdgeShape::Collapsed, true, None),
         };
         // A box the unbend has no bound on reaches its axis.
         let grow = edge
             .bounding_box()
             .and_then(|b| self.map.stretch(&b))
             .ok_or_else(|| refuse(Why::MeetsAxis))?;
-        let accuracy =
-            scaled(g.accuracy.as_ref(), grow, self.zone).map_err(|()| overflow(id.into()))?;
-        let (Some(slot), Some(g)) = (self.images.get_mut(at), self.grows.get_mut(at)) else {
-            return Err(overflow(id.into()));
-        };
-        *slot = Some(EdgeImage {
+        let accuracy = match fitted {
+            Some((_, bound)) => widened(g.accuracy.as_ref(), grow, self.zone, bound),
+            None => scaled(g.accuracy.as_ref(), grow, self.zone),
+        }
+        .map_err(|()| overflow(id.into()))?;
+        let image = EdgeImage {
             shape,
             accuracy,
             same,
-        });
+            fitted,
+        };
+        let reach = fitted.map(|_| self.reach(&image));
+        let (Some(slot), Some(g)) = (self.images.get_mut(at), self.grows.get_mut(at)) else {
+            return Err(overflow(id.into()));
+        };
+        *slot = Some(image);
         *g = grow;
-        Ok(same)
+        Ok((same, reach))
+    }
+
+    /// An image's reach, mm: its accuracy, at least the zone.
+    fn reach(&self, image: &EdgeImage) -> f64 {
+        let zone = self.zone.mm();
+        image
+            .accuracy
+            .as_ref()
+            .map_or(zone, |r| r.acc.length().mm().max(zone))
     }
 
     fn grow(&self, id: EdgeId) -> f64 {
@@ -448,6 +523,171 @@ fn forward(curve: Curve, over: Extent1d, param: CurveParam) -> (EdgeShape, bool)
     }
 }
 
+/// Writes every use of `face`, whose loops hold the edges `fitted` by VM2, each standing within
+/// `within` mm of the face's image surface: the one place the fitted pcurve is made, so
+/// FT5's `fit_pcurve` can take it over.
+///
+/// Until then, [`Draft::write_pcurves_projecting`](scx_brep::Draft) writes each such use as
+/// the pcurve of its curve's closest point on the surface (exact where `pcurve_of` has a
+/// closed form, else the chart lift [`Curve2::OnChart`]), places the loop (a seam's two uses
+/// a whole period apart), and records the certified gap `|S(p(t)) - C(t)|`. A chart lift is
+/// then replaced by a degree-1 spline through its points ([`straightened`]): its pieces have
+/// constant derivatives, so the face's region sign is decided from them as from lines, where
+/// a lift's derivative enclosures through the 3-D fit's spans are too wide to sign. The
+/// spline is kept only where its own certified gap is within `within`; otherwise the lift
+/// stays.
+fn fitted_pcurves(
+    draft: &mut scx_brep::Draft,
+    face: FaceId,
+    fitted: &[EdgeId],
+    doc: &scx_brep::Document,
+    within: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> core::result::Result<(), PcurveWriteError> {
+    draft.write_pcurves_projecting(face, doc, Length::from_mm(within), budget, stop)?;
+    let Some(view) = draft.face(face) else {
+        return Ok(());
+    };
+    let surface = view.surface().clone();
+    let width = doc.resolution().zone().mm() / 64.0;
+    let mut swaps = Vec::new();
+    for (l, lp) in view.record().loops.iter().enumerate() {
+        for (i, u) in lp.uses.iter().enumerate() {
+            let UseGeom::Pcurve {
+                curve: pc @ Curve2::OnChart(_),
+                interval,
+            } = &u.geom
+            else {
+                continue;
+            };
+            if !fitted.contains(&u.edge) {
+                continue;
+            }
+            let Some(EdgeShape::Curve { curve, .. }) = draft.edge(u.edge).and_then(Edge::shape)
+            else {
+                continue;
+            };
+            if let Some(w) =
+                straightened(&surface, pc, curve, *interval, within, width, budget, stop)
+            {
+                swaps.push((l, i, w));
+            }
+        }
+    }
+    if swaps.is_empty() {
+        return Ok(());
+    }
+    draft.edit_face(face, |rec| {
+        for (l, i, (geom, bound)) in swaps {
+            if let Some(u) = rec.loops.get_mut(l).and_then(|lp| lp.uses.get_mut(i)) {
+                u.geom = geom;
+                u.bound = Some(bound);
+            }
+        }
+    });
+    Ok(())
+}
+
+/// The most spans [`straightened`] tries (a power of two). A cylinder's chart `u` is each
+/// quarter arc's half-angle parameter, not the angle, so a helix's lift is curved in the uv: the
+/// twisted rod's seam needs 256 spans for the default resolution's reach.
+const MOST_SPANS: usize = 1024;
+
+/// `pc` as a degree-1 spline in the uv through its own points at `n` even steps of `over`,
+/// the first `n` of powers of two up to `MOST_SPANS` (each at least double the last, aimed by the
+/// last gap's square-root rate) whose certified gap from `curve` on
+/// `surface`, searched to `width`, is within `within`; and that gap as the use's recorded
+/// bound. `None` where no such `n` is found (or the budget runs out first): the caller keeps
+/// `pc` then, whose own gap is certified.
+///
+/// Each spline is judged by the claim it records ([`pcurve_edge_gap`]), not by a fit's own
+/// certificate: a fit to the lift would enclose the lift through the 3-D fit's spans, too
+/// widely to prove a chord within the reach (75 §13.76).
+fn straightened(
+    surface: &Surface,
+    pc: &Curve2,
+    curve: &Curve,
+    over: Extent1d,
+    within: f64,
+    width: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<(UseGeom, Arc<Recorded>)> {
+    let (lo, hi) = (over.min(), over.max());
+    let mut n = 1;
+    while n <= MOST_SPANS {
+        let at = |i: usize| {
+            if i == n {
+                hi
+            } else {
+                lo + (hi - lo) * (i as f64) / (n as f64)
+            }
+        };
+        let mut knots = vec![lo];
+        knots.extend((0..=n).map(at));
+        knots.push(hi);
+        let points = (0..=n)
+            .map(|i| {
+                let q = pc.point(at(i));
+                [q.x, q.y]
+            })
+            .collect();
+        let line = KnotVector::new(1, knots)
+            .and_then(|k| NurbsCurve::new(k, points, None))
+            .ok()
+            .map(|c| Curve2::Nurbs(Arc::new(c)))?;
+        let gap = match pcurve_edge_gap(
+            surface,
+            &line,
+            curve,
+            &over,
+            Aim::Width(width),
+            budget,
+            stop,
+        ) {
+            Ok(b) => b,
+            Err(GapError::Undecided {
+                reached,
+                why: Short::Exhausted(_) | Short::Precision,
+            }) => reached,
+            Err(_) => return None,
+        };
+        let bound = gap.upper();
+        if bound <= within {
+            let bound = Length::from_mm(bound);
+            let recorded = Recorded {
+                acc: Accuracy::new(bound)?,
+                basis: Basis::Certified(Cert {
+                    claim: Claim::PcurveOnSurface,
+                    bound,
+                    method: Method::Interval,
+                    reads: Reads::NONE,
+                }),
+            };
+            return Some((
+                UseGeom::Pcurve {
+                    curve: line,
+                    interval: over,
+                },
+                Arc::new(recorded),
+            ));
+        }
+        if budget.remaining() == 0 {
+            return None;
+        }
+        // A chord's gap falls as the square of the step on a smooth uv path: aim the next
+        // count at a quarter of the margin past the square-root estimate, at least doubling.
+        let guess = (n as f64) * (bound / within).sqrt() * 1.25;
+        n = if guess.is_finite() && guess < MOST_SPANS as f64 {
+            (guess.ceil() as usize).next_power_of_two().max(2 * n)
+        } else {
+            2 * n
+        };
+    }
+    None
+}
+
 fn overflow(entity: Entity) -> DeformError {
     DeformError::Defect(DeformDefect::Overflow { entity })
 }
@@ -469,13 +709,15 @@ fn overflow(entity: Entity) -> DeformError {
 ///   body has not), or a draft that does not finish.
 pub fn deform(body: &Brep, map: &VolumeMap, cx: &mut Cx<'_>) -> Result<Done<NoItems>> {
     let mut budget = cx.budget();
-    let zone = cx.doc.resolution().zone();
+    let res = cx.doc.resolution();
+    let zone = res.zone();
 
     // Every image first, faces in id order and each face's edges in loop order: the first
     // face whose loop meets an edge is the one a refusal names.
     let mut edges = Edges {
         map,
         zone,
+        aim: res.approx().mm(),
         images: Vec::new(),
         grows: vec![1.0; body.edge_slots()],
     };
@@ -500,23 +742,30 @@ pub fn deform(body: &Brep, map: &VolumeMap, cx: &mut Cx<'_>) -> Result<Done<NoIt
             Image::NotExact(why) => return Err(DeformError::not_exact(why.into(), id, None)),
         };
         let mut same = uv == Uv::Same;
+        let mut within: Option<(f64, Vec<EdgeId>)> = None;
         for u in face.uses() {
             let edge = u.edge();
             let eid = edge.id();
-            same &= edges.image(edge, &mut budget, |why| {
+            let (kept, reach) = edges.image(edge, &mut budget, cx.stop, |why| {
                 DeformError::not_exact(why, id, Some(eid))
             })?;
+            same &= kept;
+            if let Some(r) = reach {
+                let (w, fitted) = within.get_or_insert((r, Vec::new()));
+                *w = w.max(r);
+                fitted.push(eid);
+            }
         }
         faces.push(FaceImage {
             id,
             surface,
-            rewrite: !same,
+            rewrite: (!same).then_some(within),
         });
     }
     // Wire edges, on no face.
     for edge in body.edges() {
         let eid = edge.id();
-        edges.image(edge, &mut budget, |_| {
+        edges.image(edge, &mut budget, cx.stop, |_| {
             DeformError::Unsupported(DeformUnsupported::Wire { edge: eid })
         })?;
     }
@@ -539,7 +788,7 @@ pub fn deform(body: &Brep, map: &VolumeMap, cx: &mut Cx<'_>) -> Result<Done<NoIt
     }
     // The kept uses' bounds, scaled by their edges' stretch.
     let mut bounds = Vec::new();
-    for f in faces.iter().filter(|f| !f.rewrite) {
+    for f in faces.iter().filter(|f| f.rewrite.is_none()) {
         let mut b = Vec::new();
         for u in body.face(f.id).into_iter().flat_map(Face::uses) {
             let edge = u.edge().id();
@@ -583,10 +832,23 @@ pub fn deform(body: &Brep, map: &VolumeMap, cx: &mut Cx<'_>) -> Result<Done<NoIt
             }
         }
     }
-    for f in faces.iter().filter(|f| f.rewrite) {
+    for f in &faces {
+        let Some(within) = &f.rewrite else { continue };
         let uses = body.face(f.id).map_or(0, |v| v.uses().count());
         budget.charge(uses as u64)?;
-        draft.write_pcurves(f.id, cx.doc).map_err(|cause| {
+        match within {
+            None => draft.write_pcurves(f.id, cx.doc),
+            Some((within, fitted)) => fitted_pcurves(
+                &mut draft,
+                f.id,
+                fitted,
+                cx.doc,
+                *within,
+                &mut budget,
+                cx.stop,
+            ),
+        }
+        .map_err(|cause| {
             if cause.kind() == ErrorKind::Unsupported {
                 DeformError::Unsupported(DeformUnsupported::Pcurve { face: f.id, cause })
             } else {
