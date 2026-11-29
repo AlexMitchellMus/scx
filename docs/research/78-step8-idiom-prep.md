@@ -1606,6 +1606,187 @@ Open questions:
 - A sweep's turn continued by its screw's stations (decision 6), when a sweep neighbour shows up in LO10's count.
 - Whether `extend` should also take the face's current box and return only the new strips (cheaper for LO3's SSI). For now LO3 intersects the whole extended surface.
 
+## LO2 and LO7 as built (11-29)
+
+Branch `lo2`. `scx-local` has its first code: `remove.rs` (LO2), `untrim.rs` (LO7) and `error.rs`.
+Dependencies added: scx-brep, scx-make, scx-num and scx-surface (normal); scx-check, scx-curve,
+scx-mass, scx-nurbs, scx-nurbs-surface and scx-planar (dev). `layers.txt` lists crates in order
+and has no edge table, so it needed no edit; `cargo xtask layers` passes. 01's edge row for
+`scx-local` already names make, brep and surface.
+
+### What was built
+
+- **`remove_faces(&Brep, &[FaceId], &mut Cx) -> Result<Removal, LocalError>`.** One `Draft` from
+  `body.edit()`:
+  1. `Draft::remove_face` for each face named;
+  2. the edges only those faces used go, and the vertices only those edges ended at;
+  3. what is left becomes a sheet: both sides of each face are put in one shell of the outside
+     region (one shell for each connected piece), and the solid and void regions and their
+     shells go.
+
+  `Removal { done, open }`: `done` is the usual `Done`, `open` the edges that bounded a removed
+  face and a kept one, ascending. A face of a body that was a sheet already is not written when
+  its piece is still the shell it was in (the changes show it).
+- **`untrim(&Brep, FaceId, Untrim, &mut Cx) -> Result<Untrimmed, LocalError>`** with `Untrim::
+  {Outer { holes }, Holes(holes)}` and `Holes::{All, Kept(Vec<LoopId>)}`. `LoopId` is the loop's
+  place among the face's loops (0 is the outer one). One `Draft`, no copy:
+  - kept holes are carried into the face record as they are: the same edges (ids unchanged),
+    vertices and pcurves;
+  - the outer loop is replaced by the boundary of `scx_make::face` over the natural box: a NURBS
+    surface's own domain (MK15b), else the face's `uv_box()` (the hull of its outer loop, MK15).
+    Its vertices and edges are grafted into the draft as new entities, exact pcurves included;
+  - removed holes go with their edges unless another face uses one, and with the vertices only
+    they ended at;
+  - only the face's record is written; no other face is.
+  `Untrimmed { done, face, removed, kept, copied_out }`.
+- **A face of a solid is copied out**, as the pin does (`in_place: false`): the other faces are
+  taken away by the same routine as `remove_faces`, and the face, now a sheet of its own, is
+  untrimmed. The face keeps its id and the input is not touched.
+- **Errors** (`LocalError`): `Refused` (`OtherDocument`, `NoFaces`, `EveryFace`, `NoFace`,
+  `NotAHole`, `NoOuterLoop`, `NothingToUntrim`), `Unsupported` (`WireOrVertex`, `Boundary(MakeError)`,
+  `NoUvBox`, `SharedBoundary`), `Defect` (`Full`, `Absent`, `Make`, `Boundary`, `Finish`). Each
+  has a computed kind. No status number, no string.
+
+### Decisions, with cases for and against
+
+1. **`remove_faces` flattens the whole body to a sheet.**
+   - For: the pin's kernel has one body kind at a time and does the same; it is one rule, with no
+     question of which solid a region belongs to; a solid with a hollow, whose lining would
+     otherwise bound a solid that no longer exists, needs no case.
+   - Against: a body of two solids loses both when a face of one is taken. The caller who wants
+     one solid's faces removed splits first. Recorded in the module docs.
+2. **A body with a wire edge or a lone vertex is `Unsupported(WireOrVertex)`** rather than
+   guessing a shell for the wire. For: no guess. Against: a few legal bodies are refused; none
+   of the tasks' truths has one.
+3. **`Holes::Kept` names the holes that stay (78 §2.6), so `Holes::All` is `Kept(vec![])`.** To
+   untrim the outer loop and keep every hole one lists them all (`LoopId::holes_of` gives the
+   list). For: it follows 78's types, and a hole to keep is what the caller has in hand. Against:
+   "outer only" is longer to say than the pin's `Along(&[])`. A `Holes::None` variant would fix
+   that and is a one-line change.
+4. **A solid's face is copied out by reusing `remove_faces`'s routine on the same draft**, not by
+   a second construction. For: one tested routine, one draft, the face keeps its id. Against: the
+   draft does the removal's writes (counts below) before the face's own.
+5. **A sheet's outer loop is replaced only when no other face uses its edges**
+   (`Unsupported(SharedBoundary)`). For: the new boundary would not meet the neighbour, and the
+   sheet would come apart. Against: untrimming the outer boundary of one face of a connected sheet
+   is refused; the pin lets it through and leaves the neighbours.
+6. **The natural box of an analytic face is the hull of its outer loop (`Face::uv_box`),** as the
+   pin takes the union of its trims' boxes. For a disc on a plane that is the bounding square
+   (areas 400 and 400 - 16 pi, to 1e-12 relative). A hull of enclosures could be larger than the
+   exact span for a loop of arcs on a curved surface; every test here has an exact box. Not
+   measured further.
+
+### Truths (tests)
+
+All pass on the build machine. Areas are the closed forms to 1e-12 relative on planes and 1e-10 on
+curved faces.
+
+- `remove`: a box without its top is 5 faces, area 500, 4 open edges; two adjacent faces (shared
+  edge gone, 11 edges, 6 open); five faces round the bottom (one face, 4 edges, 4 vertices, area
+  100); four sides taken (two shells, 8 open edges); a sheet loses a face in place (no face is
+  rewritten); a cylinder's cap (area less the disc, one rim open); order and repeats do not
+  change the result; refusals. Every result: the check's class is `Sheet`; area = solid's less the
+  removed faces'; open edges = the independent boundary computation; the kept faces' surfaces and
+  loops equal the input's.
+- `untrim`: the pin's three: a sheet 20 x 20 with a round hole r 4 (400; 400 - 16 pi kept), a
+  block's top copied out (400), a quarter cylinder with a window (100 pi); a disc back to its box;
+  an L on a cylinder back to the box (100 pi); a flat NURBS patch with a hole back to its natural
+  domain (400 and 384); a kept hole's loop is equal to the input's (edge ids and pcurves); a
+  removed hole's edge and vertex are gone; the other face of a two-face sheet is equal to the
+  input's and the changes name one replaced face; the input is untouched; refusals.
+- **Removed on purpose, from the pin's tests:** `lists_out_of_id_order_untrim_the_face_asked`
+  proved that a mapped copy renumbered the record's indices; the loop here is a place in the face
+  record, so the case does not exist. The three `corpus_*` cases compared counts against the
+  pin's rig's raw record; counts here are asserted against the closed forms instead. `a_hole_of_
+  a_solid_stays_in_place` (an in-place untrim of a solid's hole is `Unsupported` in the pin): a
+  solid's face is copied out here, so the case is `a_solids_face_is_copied_out_as_a_sheet`.
+- A test caught a wrong expectation of mine: the cylinder's `u` is the pin's rational quarter
+  arcs, proportional to the angle at the quarters only, so a window's area is `r` times its
+  angle (read off the surface's points) times its height, not `du dv`.
+
+### Counts (throwaway `Changes` counters, not committed)
+
+Work added per call, in Draft writes (faces replaced / removed; edges created / removed;
+vertices created / removed). "Before" is the pin's: a whole-body copy for untrim
+(`O/untrim.rs:270-281`, and again when the face comes out) and a hole rebuild by making edges
+and deleting a split-off disc. Here no body is copied and no kept hole is rebuilt.
+
+| call | input | faces | edges | vertices |
+|---|---|---|---|---|
+| remove the top of a box | 6 faces, 12 edges | 5 replaced (sides), 1 removed | 0 | 0 |
+| remove 4 sides of a box | 6 faces, 12 edges | 2 replaced, 4 removed | 4 removed | 0 |
+| remove 1 more from a sheet | 5 faces, 12 edges | 0 replaced, 1 removed | 1 removed | 0 |
+| untrim, outer + hole kept (disc) | 1 face, 2 edges | 1 replaced | 4 created, 1 removed | 4 created, 1 removed |
+| untrim, outer + hole gone | 1 face, 2 edges | 1 replaced | 4 created, 2 removed | 4 created, 2 removed |
+| untrim, hole gone | 1 face, 2 edges | 1 replaced | 1 removed | 1 removed |
+| untrim a solid's top, hole gone | 4 faces, 6 edges | 1 replaced, 3 removed | 5 removed | 3 removed |
+
+`remove_faces` writes each kept face once (its sides) when the body was a solid, and nothing but
+the removals when it was a sheet already. It reads the input's removed faces' edges and each
+piece's faces once: linear in the faces and uses touched, with no search.
+
+### Not done
+
+- The corpus-case counts of the pin's `untrim` (rig raw counts) are not compared: LO10 does the
+  family's difftest.
+- No `Holes::None`, no lineage for the grafted outer loop (its edges and vertices are `Free`).
+- NURBS faces whose natural boundary meets itself (a seam) are `Unsupported(Boundary(..))`, as
+  MK15b says.
+
+## LO9 as built (11-29)
+
+`scx_local::dome` (`crates/scx-local/src/dome.rs` with `dome/{outline,star,spline,cap}.rs`), 19
+tests (14 of the pin's `O/dome_tests.rs` ported, plus a bottom-face dome, the MK15b pole check
+and three proof unit tests).
+
+- **API.** `dome(body: &Brep, face: FaceId, height: Length, shape: DomeShape, cx: &mut Cx)
+  -> Result<Done<Domed>, DomeError>`. `DomeShape::{Outward(Profile), Inward(Profile)}` with
+  `Profile::{Elliptical, Spherical}`: the plan's `Outward/Inward` replaces the pin's `reverse`
+  bool and the profile stays as the pin's `DomeShape`. `Inward` is `Unsupported(Inward)`.
+  `Domed` is an uninhabited skip cause. `DomeError::{Refused(DomeRefusal), Unsupported, Unproven
+  { edge, limit }, Defect, Stopped}`. It is a local error type because `LocalError` did not exist
+  when this was built; folding it in is a `From`.
+- **Built in one Draft of the input**, no stitch. The face goes; each smooth run of the outline
+  gets a cap face on the body's own edges and vertices; new are one meridian edge per corner
+  (one seam for a smooth outline), one collapsed pole edge per cap face, and the apex vertex.
+  Lineage: each cap face derives from the removed face.
+- **Circle and ellipse edges are replaced by their exact rational form** (same interval, same
+  ends). A cap pcurve on an angle-parametrised edge is not a line, and a NURBS surface has no
+  closed-form pcurve for it (`pcurve_of`). Lines and B-spline edges keep their curves; the cap's
+  pcurve there is an affine line. The faces beside a replaced edge get their pcurves again
+  (`Draft::write_pcurves`, OnChart on analytic walls). For: every cap use is an exact line. Against:
+  an edge's parameter changes (angle to rational); a caller holding a pcurve of the old edge must
+  re-read.
+- **Parametrisation by arc length.** The cap's `u` follows each edge's arc length. Without it
+  (u in edge-parameter lengths: a 20 mm line over `[0,1]` beside a 5 mm arc over a quarter
+  turn) `scx_mass::volume` of the slot dome was 5e-8 relative off the closed form, with a stated
+  error of 1e-10, at every requested accuracy; with it 6e-14. Finding for scx-mass: a speed jump at
+  a C0 knot of a rational face is not caught by its error estimate.
+- **Star proof.** The pin's, ported; the limit is `MAX_SUBDIVISIONS = 8` per span. New: a three-way
+  verdict. `Mixed` (proved not star: a span's end coefficients of opposite sign, trusted above 1e-9
+  of the span's largest, or two spans of opposite sign) is `Refused(NotStar)`; `Unproven` (limit
+  reached) is `DomeError::Unproven` naming the edge. The pin called both not-star. A negative
+  overall sign cannot happen (the cap runs counter-clockwise about the outward normal) and is
+  `Defect(Orientation)`.
+- **Other deviations from the pin.** Only `Surface::Plane` faces (a flat NURBS face is
+  `NotPlanar`). The centroid is by Gauss-Legendre (24 nodes per span) on Green's integrals, not
+  scx-mass (it has no face centroid). Faces between two solids or two voids are
+  `Refused(NotOnSolid)`. A flipped-sense face domes outward (sides swapped, traversal reversed).
+- **MK15b and the pole (note 23).** `scx_make::face` refused a NURBS side collapsed to a point
+  (`NurbsFace`); now it makes a pole: both ends one vertex, a collapsed edge, a line pcurve. The
+  dome does not call `face`, because `face` returns a separate sheet with its own edges and the cap
+  must share the body's. A test rebuilds each box-dome cap face with `face` on its own surface and
+  box and compares areas (1e-9). Seam closure (a whole smooth outline) stays unsupported in `face`.
+- **Counts.** Edges: scx counts the pole as an edge, the pin does not, so the circle top gains
+  2 edges (seam, pole) and the box top 8 (4 meridians, 4 poles); faces and vertices as the pin
+  (+0/+1 and +3/+1). Work per call (proof spans examined / cap control points): box 4/24,
+  pentagon 5/30, circle 4/27, teardrop 5/33, slot 7/45. Nothing existed before to compare with.
+  Test times in debug: 0.4 s to 3 s, all in `scx_mass`.
+- **Truth.** All volumes (2/3)Ah to 1e-9 relative (box, pentagon, slot, teardrop, half ellipsoid,
+  spherical cap), apex height exact, every sampled cap point below the apex, `scx_check` class
+  Solid. Unit tests: a double root stays `Unproven` after exactly `1 + 2 * 8` spans; a simple root
+  is `Mixed`.
+
 ## LO3 as built (11-29)
 
 `scx_local::replace_faces` is built for analytic faces among analytic neighbours. Faces are given new surfaces and the body is closed around them, with its topology kept: the faces, edges, vertices and loops stay, and only geometry moves.
@@ -1659,8 +1840,8 @@ Decisions.
    - For: an unchanged edge's curve is exact already, so the vertex lands on it with one curve-surface hit, and the unchanged neighbour keeps its curve bit for bit.
    - Against: where every edge at a vertex changes, the vertex comes from a new section meeting a third surface. That is still exact, but it is one SSI curve deeper.
 5. **The error type is local** (`ReplaceError`, like LO9's `DomeError`), not 78's shared `LocalError`.
-   - For: lo2 owns `error.rs`, and a local type keeps the branches apart.
-   - Against: 78 names one error for scx-local. It folds in when LO2 lands.
+   - For: LO2 owned `error.rs` while this was built, and a local type kept the branches apart.
+   - Against: 78 names one error for scx-local. LO2's `LocalError` is now on main, so `ReplaceError` and `DomeError` fold into it in one follow-up.
 
 Tests: `crates/scx-local/tests/replace.rs`, 14 tests. Volumes come from `scx-mass`, standing from `scx-check`.
 - A box top moved to a parallel plane, at d = 3, -4 and 0.5: the volume is `100(10 + d)`, the body is a valid solid, it has 6 faces and 12 edges, and the work is 8.
@@ -1691,7 +1872,7 @@ Work added: none on any existing path; only `replace_faces` does work. Per call,
 The pin's replace runs an extended whole-body offset and checks the body's standing before and after. Here, only the touched faces get pcurves, and only the touched edges are healed.
 
 Open questions:
-- Fold `ReplaceError` into `LocalError` when LO2 lands.
+- Fold `ReplaceError` (with LO9's `DomeError`) into LO2's `LocalError`.
 - Topology changes (a face that vanishes or a new face), under LO3 or a later row.
 - Seams on a new sphere or torus, and collapsed edges (poles) on a moving face, are `Unsupported`. They are taken up when LO10's count shows them.
 - `Orientation` is beyond 78's list. It should be confirmed or folded into a refusal.

@@ -12,6 +12,8 @@ publish.workspace = true
 # The Draft every operation writes, and the bodies it reads.
 scx-brep = { path = "../scx-brep" }
 scx-curve = { path = "../scx-curve" }
+# The faces' natural boundaries (MK15, MK15b): an untrimmed outer loop is made there.
+scx-make = { path = "../scx-make" }
 scx-nurbs = { path = "../scx-nurbs" }
 scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 scx-num = { path = "../scx-num" }
@@ -20,10 +22,10 @@ scx-ssi = { path = "../scx-ssi" }
 scx-surface = { path = "../scx-surface" }
 
 [dev-dependencies]
-# The tests hold each result to the check and to closed-form volumes.
+# The tests hold each result to the check and to closed-form areas and volumes.
 scx-check = { path = "../scx-check" }
-scx-make = { path = "../scx-make" }
 scx-mass = { path = "../scx-mass" }
+scx-planar = { path = "../scx-planar" }
 
 [lints]
 workspace = true
