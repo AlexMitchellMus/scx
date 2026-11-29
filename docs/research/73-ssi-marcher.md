@@ -2935,6 +2935,10 @@ is RY3b's and is left alone.
    They are typed defects, not wrong answers. They are left for BO10b, as that row's other
    cases are.
 
+   *Corrected 11-29 (32.6):* the count above is low. A bisect of the algebra suite's
+   slowdown found `within = res.approx()` changes at least seven associativity cases alone
+   from an immediate `ssi_pair` refusal to a trace, three of which pass.
+
 ### 27.3 Tests
 
 - `recipes::the_tpipe_swapped_has_the_same_volume` (renamed from the swapped refusal
@@ -3726,7 +3730,155 @@ The answer is the same, so it is equally correct. `y23_t2_ex3` keeps 109,679 uni
 - `certify`'s residual (`jets::<4>`, 5.5e9) is over the same box as the Krawczyk test's first
   partials, at a higher order; one expansion to order 4 could serve both.
 
-## 32. IV1 as built (11-29)
+## 32. SM9c as built (11-29)
+
+SM9c follows up what SM9b exposed (27.2, items 2 and 4; 27's open items). The three algebra
+cases SM9b put in `KNOWN` leave it: two build against the truth and one is refused with a
+typed cause. The field path certifies a plane's touch on a torus where the touch lies on the
+box's seam rim. tpipe's work drop under SM9b is explained.
+
+### 32.1 What exists
+
+- **The critical test runs before the rim check** (`Cell::classify`, zeros.rs). Every answer
+  of the critical test (`Touch`, `Clear`, a refinement) puts the square's zeros in a disc
+  about one point, so no curve can run along its rim. Before, a square whose rim edge lay
+  within the coincidence of both surfaces was refused `AlongRim` first. A touch on the rim
+  was never asked about, and the field stalled at depth above 0.
+- **An edge signed past the exact threshold holds no curve** (`rim_within`, field.rs). A rim
+  edge counts as one a curve may run along only when it is within the coincidence and its
+  field is not strictly signed past the exact bound. Beside a touch on the rim the surfaces
+  come within the coincidence, but the field there keeps one sign.
+- **A closed curve's lying cuts a period away** (`lying`, faceface.rs). Stage 2 reads a
+  closed curve's span in the face's surface box, so the span may sit whole periods from the
+  edge's interval. Each point that cuts the curve is now also taken `n` periods away,
+  `|n| <= PERIODS = 2`, where that falls in the span. Each piece is mapped back into the
+  edge's interval (whole periods) before `judge`, where the draft holds its pieces.
+- **An oblique cut** (`oblique_cut`, `sections`, faceface.rs). A merged point lies within
+  `d` of both surfaces, `d` = the reach plus the point's gap. Where the surfaces cross at
+  an angle it can stand further than `d` from their curve: within `d / s`, where
+  `s = sqrt((1 - |n1 . n2|) / 2)` is the sine of half the narrower angle between them. When
+  the plain cut (within `d` of the curve) finds nothing, the cut is looked for within
+  `OBLIQUE d = 16 d` (surfaces meeting at about 7 degrees). The normals are read at the
+  curve's nearest point, from each face's foot. The cut is kept when its distance times `s`
+  is at most `d`.
+- **Loops that touch at a vertex are joined** (`one_loop`, build.rs). `Draft::finish`
+  refuses two loops of one face through one vertex (`VertexOnTwoLoops`: the loops touch, so
+  they are one loop). Before the draft is finished, each face's two loops through one
+  vertex become one loop. The loop's walk runs to the vertex, round the other loop from it,
+  and on. The other loop's uv images are moved by the whole periods between the two ends at
+  the vertex, so the walk closes in uv: on a torus, whose parameters are in turns, the
+  second loop sat a turn away. A lone vertex's loop (one collapsed use) is left alone.
+- **`scx_brep::pcurve::moved_by_periods(surface, geom, m)`** (new public API). It returns a
+  use's image moved by `m` whole periods in u and v, or `None` where a direction is not
+  closed. `nearest_first` now uses the same private `moved`.
+
+### 32.2 The three cases
+
+| case | side | before (SM9b) | after |
+| --- | --- | --- | --- |
+| associativity-union boxC/turned/torus | `U(U(boxC, turned), torus)` | `Defect(Build)`, `VertexOnTwoLoops` | builds, judged (volume 655.1307) |
+| | `U(boxC, U(turned, torus))` | `Unsupported(nurbs)` | the same |
+| associativity-intersection boxB/sphere/torus | `I(I(boxB, sphere), torus)` | `Defect(LooseSpan)` | builds, judged (volume 2.93789) |
+| | `I(boxB, I(sphere, torus))` | `Unsupported(ssi_pair)` | the same |
+| associativity-intersection turned/cone/torus | `I(I(turned, cone), torus)` | `Defect(LooseSection)` | `Unsupported(ssi_pair)`, a later pair |
+| | `I(turned, I(cone, torus))` | `Unsupported(ssi_pair)` | the same |
+
+- **boxC/turned/torus.** The union's torus face is bounded by two loops that meet at one
+  vertex. The join makes them one loop, and the body builds with the truth volume.
+- **boxB/sphere/torus.** The torus's lying curve (a closed circle) had its span read one
+  turn beyond the edge interval. The points that cut it fell outside that span, so a loose
+  span stayed. With the shifted cuts the pieces are judged and the body builds.
+- **turned/cone/torus.** The merged point stood 1.92e-5 off the plane and 2.29e-5 off the
+  torus, 7.73e-5 from their curve, where the surfaces meet at 32.8 degrees. The plain cut
+  (within `3.29e-5`) missed it. The oblique bound is `3.29e-5 / 0.282 = 1.17e-4`, so the
+  point is a cut. The section then closes, and a later pair is refused by the general
+  intersector (`ssi_pair`), the same cause as the other side.
+
+`equiv` reports a failure before a skip, so each case left `KNOWN` once its failing side
+built or was refused typed. Both turned/cone/torus sides refuse, so that case is a skip.
+`known_loosesection` is removed on purpose: it proved that turned/cone/torus
+associativity-intersection hit `LooseSection`, and that cause now has no case.
+Running `known_loosespan` and `known_build` showed more of BO10b's cases now resolve. They
+are updated:
+
+- Four `loosespan` cases pass on this branch and leave `KNOWN` (main was not rerun to see
+  which change freed each): absorption-union cyl/boxB and
+  torus/flush, associativity-union boxB/cyl/torus, and distributivity torus/boxB/cyl. Their
+  sweeps assert them.
+- absorption-union torus/boxB gets past the loose span and fails `Defect(Build)`, so it
+  moves to `build`, beside absorption-intersection torus/boxB.
+- `known_loosespan` keeps the four rigid-motion boxB/torus cases (still `LooseSpan`), and
+  `known_build` the two absorption torus/boxB cases. Both ignore reasons are reworded to
+  match.
+
+### 32.3 The rim touch
+
+The test is `general::tests::field::a_touch_on_a_seam_rim_is_certified`. Planes `x = d` and
+`y = d` touch the torus `(big, small)` at `d = big + small`, for `(3, 1)` and `(5, 1.5)`,
+with the torus box `[0, 1]^2`. The touch is at torus uv `(0, 0)` (the box's corner, both seam
+rims) or `(0.25, 0)` (the `v = 0` rim). Each case runs in both operand orders and at
+resolutions `1e-9` and `1e-5`. All 16 answer no branch and one touch, within `2.2e-15` of the
+truth. Before SM9c each stalled `AlongRim` at the square holding the touch. The closed-form arm SM9b added for the
+torus-box recipes (27.1) still answers those recipes first.
+
+### 32.4 tpipe's work drop under SM9b
+
+SM9b's `general::intersect` work on tpipe fell from 30,334 to 23,454 units (the recipe from
+30,376 to 23,496); stages 1-3, imprint and classify are unchanged (7, 10, 7). The drop is in
+the field path's arcs. SM9b's sag target, half of `min(within, zone)`, is tighter, which
+raises each arc's vertex count by about `sqrt(2)`. On the coarse squares this passes
+`MAX_VERTICES = 4096` (5,506), so `arc` answers `None`. The square is split into four
+children ("failed graph" splits `[20, 0, 4, 0]` against `[20, 0, 0, 0]`), and each child's
+arc needs far fewer vertices. Control points fall from 30,233 to 23,337. The tighter target
+is thus cheaper here by accident. A lower vertex cap, splitting coarse squares sooner, may be
+a cheap win and is left open.
+
+### 32.5 Work, before and after
+
+`t_slice` was run with `SCX_BLESS_WORK=1` and left `slice_work.txt` unchanged: every built
+recipe's work (tpipe 23,496, the torus-box seam recipes, all others) is the same as main's.
+The unchanged work says no recipe takes the new branches: two loops of one face through one
+vertex, a lying closed curve read a period away, or a merged point the plain cut misses. The
+rim-touch reorder changes only squares the critical test answers. The `t_ssi` cases
+pass unchanged.
+
+The algebra sweeps run the new paths. Times are per test, run side by side in two rounds on
+the two build machines:
+
+| test | time |
+| --- | --- |
+| `absorption` | 284 s |
+| `associativity_of_union` | 423 s, 451 s (with boxB/cyl/torus back in the sweep) |
+| `associativity_of_intersection` | 1,476 s |
+| `distributivity_of_intersection_over_union` | 1,582 s |
+
+Both are in the 9-38 minute range main shows since SM9b and BO19, so SM9c neither speeds
+them up nor slows them down measurably.
+
+### 32.6 SM9b's `approx()`: intended, and the algebra suite's time
+
+A bisect of the algebra suite's slowdown (from about 1.5-8 minutes per test to 9-38) puts all
+of it on SM9b's `within = res.approx()` in stage 4's pairs. With the zone instead, the
+sweep takes 74 s against 722 s. `approx()` admits at least seven associativity cases that
+used to stop at once as `ssi_pair` (the certificate refused). Three of them now pass, and
+the time goes to the judge's classification of the traced bodies.
+
+Admitting those cases is what `approx()` is meant to do (27.2, decision 1). A curve
+certified to `approx()` is as close as the Boolean writes its edges. Refusing it because it
+misses the tighter zone is a refusal of a valid input, not a guard against a wrong answer.
+The suite is slower because it now builds and judges bodies it used to skip: more is checked,
+and nothing is checked worse. The fix is a cheaper judge, which is another builder's task,
+not a return to the zone. 27.2's item 4 counted four changed cases; associativity alone
+changes seven, and 27.2 now says so.
+
+### 32.7 Open
+
+- A lower `MAX_VERTICES` (32.4) is unmeasured.
+- The survey's edge solve is unchanged, and on its own it would still meet the double root
+  at a rim touch (27.2, item 2). The critical test now finds the touch before that solve is
+  asked.
+
+## 33. IV1 as built (11-29)
 
 Row IV1: make the march's interval arithmetic cheaper with every answer unchanged. HL4g's
 baseline (04, 11-29) put about 75% of the march's instructions in `Ivl::mul`, `Ivl::checked`,
@@ -3734,7 +3886,7 @@ baseline (04, 11-29) put about 75% of the march's instructions in `Ivl::mul`, `I
 bit: the 30 hashed march and invert results (curves, certificates, verdicts) are identical
 across all six builds below, and so is every enclosure.
 
-### 32.1 What changed (one commit each, measured in order)
+### 33.1 What changed (one commit each, measured in order)
 
 1. **basis**: `BasisJet::at` and `BasisDerivs::at` check finiteness over the `p + 1` values a
    row holds, not all `FULL` slots (HL4g's open point). Only `Surface::invert` reads these much.
@@ -3761,7 +3913,7 @@ across all six builds below, and so is every enclosure.
    the sum past 1,024. Two subnormal-input tests stay inside the range. The product is the same
    bits, checked by the existing per-binade-pair test.
 
-### 32.2 Instructions (callgrind, millions; `tests/march.rs` cases, tolerance as given)
+### 33.2 Instructions (callgrind, millions; `tests/march.rs` cases, tolerance as given)
 
 | case | tol | base | basis | inline | signs | tier | range | base to range |
 |---|---|---|---|---|---|---|---|---|
@@ -3782,12 +3934,12 @@ across all six builds below, and so is every enclosure.
 The basis commit is measured alone in its own column: -0.13% on `invert` and -0.1% to -0.6% on
 the march. Wall time was not taken, because both build machines were loaded the whole time.
 
-### 32.2b On current main (after SM12c), the numbers to read
+### 33.2b On current main (after SM12c), the numbers to read
 
-§32.2 was measured on the branch's base (4458f719). The merge with main brought SM12c's shared
+§33.2 was measured on the branch's base (4458f719). The merge with main brought SM12c's shared
 expansions and main's own `scratch()` tiers of 48, 144 and 512. IV1's 96 tier now sits between
 48 and 144 as `MID`. Main and the merged branch hash the same: 30 march and invert results,
-identical. They differ from §32.2's base, by SM12c's rounding (73 §31). Callgrind, millions,
+identical. They differ from §33.2's base, by SM12c's rounding (73 §31). Callgrind, millions,
 main a74cde5c against the merged iv1:
 
 | case | tol | main | iv1 | change |
@@ -3806,7 +3958,7 @@ main a74cde5c against the merged iv1:
 | `cyl0` | 1e-9 | 1709.9 | 1559.5 | -8.8 % |
 | `Surface::invert` | | 7072.7 | 7066.0 | -0.1 % |
 
-### 32.3 Where the spheres case goes now (tier build, 1e-9)
+### 33.3 Where the spheres case goes now (tier build, 1e-9)
 
 - `Survey::plans` is 98% of the case.
 - `Patch::jet` reaches `partials_over_piece::<2>` (56%) and `::<1>` (30%); `ders_basis` is
@@ -3816,7 +3968,7 @@ main a74cde5c against the merged iv1:
 - `mul`'s callers are `piece_in::<2>` (22%), `piece_in::<1>` (13%), `ders_basis` (8%) and the
   quotient (4%).
 
-### 32.4 Not done
+### 33.4 Not done
 
 - **A widening shortcut**: below `3e-301`, `|x| 2.3e-16 + 1e-300` is exactly `1e-300`, since
   the product is under half an ulp of `1e-300`. But ends near 0 sit at about `1e-300`, above
