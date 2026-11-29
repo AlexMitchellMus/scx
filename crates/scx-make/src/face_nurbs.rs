@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use scx_brep::{
     Document, Draft, EdgeGeom, EdgeShape, EdgeUse, FaceId, FaceRecord, LoopRecord, RegionId,
-    ShellRecord, UseGeom, VertexRecord,
+    ShellRecord, UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::{Curve, Curve2, Line2};
 use scx_num::extent1d::Extent1d;

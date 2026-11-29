@@ -1518,3 +1518,57 @@ Recommendation: step 8 matches the pin's forms.
   planes and cylinders (Q6), or 3MF (Q7, deferred).
 - It did not check the testkit's recipes for step-8 coverage. LO10, ME10, SH7 and TA5 add what is
   missing.
+
+## LO9 as built (11-29)
+
+`scx_local::dome` (`crates/scx-local/src/dome.rs` with `dome/{outline,star,spline,cap}.rs`), 19
+tests (14 of the pin's `O/dome_tests.rs` ported, plus a bottom-face dome, the MK15b pole check
+and three proof unit tests).
+
+- **API.** `dome(body: &Brep, face: FaceId, height: Length, shape: DomeShape, cx: &mut Cx)
+  -> Result<Done<Domed>, DomeError>`. `DomeShape::{Outward(Profile), Inward(Profile)}` with
+  `Profile::{Elliptical, Spherical}`: the plan's `Outward/Inward` replaces the pin's `reverse`
+  bool and the profile stays as the pin's `DomeShape`. `Inward` is `Unsupported(Inward)`.
+  `Domed` is an uninhabited skip cause. `DomeError::{Refused(DomeRefusal), Unsupported, Unproven
+  { edge, limit }, Defect, Stopped}`. It is a local error type because `LocalError` did not exist
+  when this was built; folding it in is a `From`.
+- **Built in one Draft of the input**, no stitch. The face goes; each smooth run of the outline
+  gets a cap face on the body's own edges and vertices; new are one meridian edge per corner
+  (one seam for a smooth outline), one collapsed pole edge per cap face, and the apex vertex.
+  Lineage: each cap face derives from the removed face.
+- **Circle and ellipse edges are replaced by their exact rational form** (same interval, same
+  ends). A cap pcurve on an angle-parametrised edge is not a line, and a NURBS surface has no
+  closed-form pcurve for it (`pcurve_of`). Lines and B-spline edges keep their curves; the cap's
+  pcurve there is an affine line. The faces beside a replaced edge get their pcurves again
+  (`Draft::write_pcurves`, OnChart on analytic walls). For: every cap use is an exact line. Against:
+  an edge's parameter changes (angle to rational); a caller holding a pcurve of the old edge must
+  re-read.
+- **Parametrisation by arc length.** The cap's `u` follows each edge's arc length. Without it
+  (u in edge-parameter lengths: a 20 mm line over `[0,1]` beside a 5 mm arc over a quarter
+  turn) `scx_mass::volume` of the slot dome was 5e-8 relative off the closed form, with a stated
+  error of 1e-10, at every requested accuracy; with it 6e-14. Finding for scx-mass: a speed jump at
+  a C0 knot of a rational face is not caught by its error estimate.
+- **Star proof.** The pin's, ported; the limit is `MAX_SUBDIVISIONS = 8` per span. New: a three-way
+  verdict. `Mixed` (proved not star: a span's end coefficients of opposite sign, trusted above 1e-9
+  of the span's largest, or two spans of opposite sign) is `Refused(NotStar)`; `Unproven` (limit
+  reached) is `DomeError::Unproven` naming the edge. The pin called both not-star. A negative
+  overall sign cannot happen (the cap runs counter-clockwise about the outward normal) and is
+  `Defect(Orientation)`.
+- **Other deviations from the pin.** Only `Surface::Plane` faces (a flat NURBS face is
+  `NotPlanar`). The centroid is by Gauss-Legendre (24 nodes per span) on Green's integrals, not
+  scx-mass (it has no face centroid). Faces between two solids or two voids are
+  `Refused(NotOnSolid)`. A flipped-sense face domes outward (sides swapped, traversal reversed).
+- **MK15b and the pole (note 23).** `scx_make::face` refused a NURBS side collapsed to a point
+  (`NurbsFace`); now it makes a pole: both ends one vertex, a collapsed edge, a line pcurve. The
+  dome does not call `face`, because `face` returns a separate sheet with its own edges and the cap
+  must share the body's. A test rebuilds each box-dome cap face with `face` on its own surface and
+  box and compares areas (1e-9). Seam closure (a whole smooth outline) stays unsupported in `face`.
+- **Counts.** Edges: scx counts the pole as an edge, the pin does not, so the circle top gains
+  2 edges (seam, pole) and the box top 8 (4 meridians, 4 poles); faces and vertices as the pin
+  (+0/+1 and +3/+1). Work per call (proof spans examined / cap control points): box 4/24,
+  pentagon 5/30, circle 4/27, teardrop 5/33, slot 7/45. Nothing existed before to compare with.
+  Test times in debug: 0.4 s to 3 s, all in `scx_mass`.
+- **Truth.** All volumes (2/3)Ah to 1e-9 relative (box, pentagon, slot, teardrop, half ellipsoid,
+  spherical cap), apex height exact, every sampled cap point below the apex, `scx_check` class
+  Solid. Unit tests: a double root stays `Unproven` after exactly `1 + 2 * 8` spans; a simple root
+  is `Mixed`.

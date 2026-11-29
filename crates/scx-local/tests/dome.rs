@@ -105,7 +105,9 @@ fn is_solid(body: &Brep) {
     let doc = doc();
     let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let class = scx_check::check(body, &mut cx, Scope::Import).unwrap().class;
+    let class = scx_check::check(body, &mut cx, Scope::Import)
+        .unwrap()
+        .class;
     assert_eq!(class, Class::Solid);
 }
 
@@ -138,7 +140,13 @@ fn quarter(centre: [f64; 2], r: f64, from: f64) -> Segment {
 
 /// The prism of `outer` from `z = 0` to `height`, and its top face.
 fn prism(outer: Vec<Segment>, height: f64) -> (Brep, FaceId) {
-    let made = extrude(&region(outer), &plain(), Span::new(mm(0.0), mm(height)), &doc()).unwrap();
+    let made = extrude(
+        &region(outer),
+        &plain(),
+        Span::new(mm(0.0), mm(height)),
+        &doc(),
+    )
+    .unwrap();
     (made.body, made.faces.end)
 }
 
@@ -192,7 +200,10 @@ fn the_cylinder() -> (Brep, FaceId, FaceId) {
 #[track_caller]
 fn volume_is(body: &Brep, exact: f64) {
     let v = volume(body);
-    assert!((v - exact).abs() <= exact * 1e-9, "volume {v:.12} vs {exact}");
+    assert!(
+        (v - exact).abs() <= exact * 1e-9,
+        "volume {v:.12} vs {exact}"
+    );
 }
 
 #[test]
@@ -202,7 +213,11 @@ fn a_box_top_domed_ten_millimetres_is_exact_and_valid() {
     // the block 6000 plus (2/3) * (30 * 20) * 10
     volume_is(&domed, 6000.0 + 4000.0);
     // the apex is exactly 10 above the top
-    assert!((top_z(&domed) - 20.0).abs() <= 1e-9, "top {}", top_z(&domed));
+    assert!(
+        (top_z(&domed) - 20.0).abs() <= 1e-9,
+        "top {}",
+        top_z(&domed)
+    );
     is_solid(&domed);
 }
 
@@ -283,7 +298,10 @@ fn a_bottom_face_domes_downward_along_its_outward_normal() {
     let made = block(&plain(), [mm(30.0), mm(20.0), mm(10.0)], &doc()).unwrap();
     let domed = run(&made.body, made.faces.bottom, 10.0, outward()).unwrap();
     volume_is(&domed, 6000.0 + 4000.0);
-    let low = domed.vertices().map(|v| v.point().z).fold(f64::MAX, f64::min);
+    let low = domed
+        .vertices()
+        .map(|v| v.point().z)
+        .fold(f64::MAX, f64::min);
     assert!((low + 10.0).abs() <= 1e-9, "apex {low}");
     is_solid(&domed);
 }
@@ -339,11 +357,19 @@ fn a_dome_height_that_is_not_positive_or_finite_is_refused() {
     let (b, top) = the_block();
     for h in [0.0, -1.0] {
         let err = run(&b, top, h, outward()).err();
-        assert_eq!(err, Some(DomeError::Refused(DomeRefusal::NonPositiveHeight)), "h {h}");
+        assert_eq!(
+            err,
+            Some(DomeError::Refused(DomeRefusal::NonPositiveHeight)),
+            "h {h}"
+        );
     }
     for h in [f64::NAN, f64::INFINITY] {
         let err = run(&b, top, h, outward()).err();
-        assert_eq!(err, Some(DomeError::Refused(DomeRefusal::NonFiniteHeight)), "h {h}");
+        assert_eq!(
+            err,
+            Some(DomeError::Refused(DomeRefusal::NonFiniteHeight)),
+            "h {h}"
+        );
     }
 }
 
@@ -351,7 +377,10 @@ fn a_dome_height_that_is_not_positive_or_finite_is_refused() {
 fn a_spherical_dome_needs_a_circular_face() {
     let (b, top) = the_block();
     let err = run(&b, top, 4.0, DomeShape::Outward(Profile::Spherical)).err();
-    assert_eq!(err, Some(DomeError::Refused(DomeRefusal::SphericalNeedsCircle)));
+    assert_eq!(
+        err,
+        Some(DomeError::Refused(DomeRefusal::SphericalNeedsCircle))
+    );
 }
 
 #[test]
@@ -362,7 +391,7 @@ fn an_inward_dome_is_not_supported_yet() {
 }
 
 /// Research 78's LO9 note 23: the cap face is a NURBS face whose outline edges are iso-lines
-/// and whose top is a pole. `scx_make::face` (MK15b) takes the cap's own surface over its whole
+/// and whose top is a pole. `scx_make::face` (`MK15b`) takes the cap's own surface over its whole
 /// domain, with the pole as a collapsed edge, and makes the same face: one more face's worth of
 /// proof that the dome's faces are ordinary faces of their surface.
 #[test]
@@ -372,7 +401,10 @@ fn the_cap_face_is_what_make_builds_on_its_surface_with_its_pole_edge() {
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let accuracy = RelAccuracy::new(1e-12).unwrap();
     let mut seen = 0;
-    for cap in domed.faces().filter(|f| matches!(f.surface(), Surface::Nurbs(_))) {
+    for cap in domed
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Nurbs(_)))
+    {
         let Surface::Nurbs(n) = cap.surface() else {
             unreachable!()
         };
@@ -384,15 +416,9 @@ fn the_cap_face_is_what_make_builds_on_its_surface_with_its_pole_edge() {
             .filter(|e| *e.shape() == EdgeShape::Collapsed)
             .count();
         assert_eq!(poles, 1);
-        let own = face_area(
-            cap,
-            accuracy,
-            &mut scratch,
-            &mut Budget::unlimited(),
-            &stop,
-        )
-        .unwrap()
-        .value;
+        let own = face_area(cap, accuracy, &mut scratch, &mut Budget::unlimited(), &stop)
+            .unwrap()
+            .value;
         let made = face_area(
             sheet.face(rebuilt.faces).unwrap(),
             accuracy,
