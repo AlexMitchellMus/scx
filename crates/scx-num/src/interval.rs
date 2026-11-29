@@ -111,6 +111,8 @@ fn product(a: f64, b: f64) -> f64 {
 
 /// [`product`] in integers, for normal `a`, `b` with `969 < ea + eb < 1024`; `None` where
 /// the product is not under the normal range after all.
+#[cold]
+#[inline(never)]
 fn product_subnormal(a: f64, b: f64) -> Option<f64> {
     let (ma, ea) = significand_exponent(a.abs());
     let (mb, eb) = significand_exponent(b.abs());
@@ -142,6 +144,8 @@ fn shift_rounded(q: u128, sh: u64, odd: impl Fn(u128) -> bool) -> u128 {
 
 /// [`widening`] for a positive finite `a` under [`WIDEN_TINY`], in integers; `None` where the
 /// exponents leave the cases worked out (never for these constants).
+#[cold]
+#[inline(never)]
 fn widening_tiny(a: f64) -> Option<f64> {
     let (ma, ea) = significand_exponent(a);
     let (mc, ec) = significand_exponent(WIDEN_REL);
@@ -409,6 +413,14 @@ impl Mul for Ivl {
 }
 
 impl Ivl {
+    /// `self * Ivl::from(c)`, bit for bit, for every `c`: a number takes the product's own
+    /// point case, and a NaN `c` gives NaN end products and the whole line either way.
+    #[must_use]
+    #[inline]
+    pub fn times_point(self, c: f64) -> Self {
+        point_times(self, c)
+    }
+
     /// The product by the factors' signs where both are finite and in order, else by the four
     /// end products: the same bits either way.
     #[inline]
@@ -419,6 +431,8 @@ impl Ivl {
 
     /// The running minimum and maximum of the four end products, any NaN among them the
     /// whole line.
+    #[cold]
+    #[inline(never)]
     fn four_products(self, b: Self) -> Self {
         let p0 = product(self.lo, b.lo);
         let rest = [
@@ -492,14 +506,16 @@ impl Ivl {
 /// x.hi c, x.hi c` (or `c x.lo, c x.lo, ...`, the same values: IEEE multiplication
 /// commutes), so the running minimum and maximum over them is the one over `x.lo c, x.hi c`
 /// (`cmin` and `cmax` keep the first of equal values, and a repeated value changes neither),
-/// and any NaN among them is a NaN among these. `c` is not NaN here (`c == c`).
+/// and any NaN among them is a NaN among these (a NaN `c` makes every one NaN).
 #[inline]
 fn point_times(x: Ivl, c: f64) -> Ivl {
     let (p0, p1) = (product(x.lo, c), product(x.hi, c));
-    if p1.is_nan() {
+    // A NaN `p0` with a number `p1` reaches `checked` as `cmin`'s first argument and makes
+    // it the whole line there; one test for both says the same.
+    if p0.is_nan() || p1.is_nan() {
         return Ivl::whole();
     }
-    Ivl::checked(cmin(p0, p1), cmax(p0, p1))
+    Ivl::new(round_down(cmin(p0, p1)), round_up(cmax(p0, p1)))
 }
 
 impl Div for Ivl {
@@ -573,7 +589,8 @@ mod tests {
     }
 
     /// A product with a point factor is the four-product one bit for bit, on random and
-    /// special ends (signed zeros, infinities, NaN, subnormals), the point on either side.
+    /// special ends (signed zeros, infinities, NaN, subnormals), the point on either side,
+    /// and so is [`Ivl::times_point`] (a NaN point among them).
     #[test]
     fn a_point_factor_gives_the_general_product_bit_for_bit() {
         let specials = [
@@ -619,6 +636,11 @@ mod tests {
                     let pt = Ivl { lo: c, hi: c };
                     same(x, pt);
                     same(pt, x);
+                    let (t, y) = (x.times_point(c), x.four_products(pt));
+                    assert!(
+                        t.lo.to_bits() == y.lo.to_bits() && t.hi.to_bits() == y.hi.to_bits(),
+                        "{x:?} times {c:?}: {t:?} against {y:?}"
+                    );
                 }
             }
         }
