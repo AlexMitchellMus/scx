@@ -136,12 +136,8 @@ fn offset<const N: usize>(
 fn minor(m: &[[Ser; 4]; 4], skip_r: usize, skip_c: usize) -> Ser {
     let pick = |skip: usize| -> [usize; 3] {
         let mut out = [0; 3];
-        let mut at = 0;
-        for i in (0..4).filter(|&i| i != skip) {
-            if let Some(slot) = out.get_mut(at) {
-                *slot = i;
-            }
-            at += 1;
+        for (slot, i) in out.iter_mut().zip((0..4).filter(|&i| i != skip)) {
+            *slot = i;
         }
         out
     };
@@ -162,7 +158,7 @@ fn minor(m: &[[Ser; 4]; 4], skip_r: usize, skip_c: usize) -> Ser {
 /// once; `None` where the determinant's value may hold zero or a coefficient is not finite.
 fn inverse(m: &[[Ser; 4]; 4]) -> Option<[[Ser; 4]; 4]> {
     let minors: [[Ser; 4]; 4] = core::array::from_fn(|r| core::array::from_fn(|c| minor(m, r, c)));
-    let sign = |i: usize, j: usize| Ser::lift(if (i + j) % 2 == 0 { 1.0 } else { -1.0 });
+    let sign = |i: usize, j: usize| Ser::lift(if (i + j).is_multiple_of(2) { 1.0 } else { -1.0 });
     let mut det = Ser::lift(0.0);
     for c in 0..4 {
         det = det + sign(0, c) * m.first()?.get(c).copied()? * minors.first()?.get(c).copied()?;
@@ -218,11 +214,11 @@ fn pass<const N: usize>(
     Ok(())
 }
 
+/// The two feet's jets `c_ik`, `k < E`.
+type Jets = ([Vec3<Ser>; E], [Vec3<Ser>; E]);
+
 /// The feet's curves `F_i(1 + e)` at `delta`, to `N` coefficients: the jets `c_ik`.
-fn ends<const N: usize>(
-    ctx: &Ctx<'_>,
-    delta: &[R; 4],
-) -> Result<([Vec3<Ser>; E], [Vec3<Ser>; E]), Fail> {
+fn ends<const N: usize>(ctx: &Ctx<'_>, delta: &[R; 4]) -> Result<Jets, Fail> {
     let [(s1, h1, g1, a1), (s2, h2, g2, a2)] = ctx.supports;
     let [da, db, dc, dd] = delta.each_ref().map(cut::<N>);
     let (p1, _) = offset(s1, h1, g1, a1, &da, &db).ok_or(Fail::NoSeries)?;
@@ -267,7 +263,6 @@ pub(super) fn controls(
     let [h1, h2] = sol.homes;
     let (g1, g2) = (s1.side().sign(), s2.side().sign());
     let [u1, v1, u2, v2] = sol.x;
-    let (a1, a2) = ([u1, v1], [u2, v2]);
     let (c, d) = sol.spine;
     let r = sol.feet.r;
     let ctx = Ctx {
@@ -289,7 +284,7 @@ pub(super) fn controls(
     for k in 0..4 {
         let (du, dv) = if k % 2 == 0 { (x, o_r) } else { (o_r, x) };
         let (i, by) = if k < 2 { (0, 1.0) } else { (1, -1.0) };
-        let (surface, near, sign, at) = ctx.supports[i];
+        let &(surface, near, sign, at) = ctx.supports.get(i).ok_or(Fail::Over)?;
         let (p, m) = offset(surface, near, sign, at, &du, &dv).ok_or(Fail::NoSeries)?;
         let w = p + m * RN::constant(r);
         let g = Vec3::new(w.x.at(1), w.y.at(1), w.z.at(1));
