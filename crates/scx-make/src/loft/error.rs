@@ -11,7 +11,9 @@ use scx_nurbs_surface::fit::SurfaceFitError;
 use scx_nurbs_surface::skin::SkinError;
 use scx_surface::SurfaceError;
 
+use super::guide::WireAt;
 use super::pair::PairError;
+use crate::sweep::RailFault;
 
 /// Which end of a loft.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -96,6 +98,70 @@ pub enum LoftRefusal {
         /// Which wire.
         wire: usize,
     },
+    /// A rail loft given no rail or more than [`MAX_RAILS`](super::MAX_RAILS).
+    Rails {
+        /// The count given.
+        count: usize,
+    },
+    /// A rail does not cross a wire's plane once.
+    RailCrossing {
+        /// Which rail.
+        rail: usize,
+        /// Which wire.
+        at: WireAt,
+        /// Why.
+        fault: RailFault,
+    },
+    /// A rail crosses a section's plane farther than the resolution from the section.
+    OffSection {
+        /// Which rail.
+        rail: usize,
+        /// Which section.
+        section: usize,
+    },
+    /// Two rails meet a section at one point (within the resolution).
+    RailsMeet {
+        /// Which section.
+        section: usize,
+    },
+    /// A station of one or two rails would shrink to nothing: one rail through the middle of
+    /// the loft, or two rails meeting.
+    Shrinks {
+        /// Between which sections (`span` and `span + 1`).
+        span: usize,
+    },
+    /// Three or more rails along one line at a station: no plane to fit them in.
+    RailsInLine {
+        /// Between which sections.
+        span: usize,
+    },
+    /// Three or more rails too close at a station for the warp's solve.
+    RailsTooClose {
+        /// Between which sections.
+        span: usize,
+    },
+    /// Two neighbouring sections face opposite ways: a station has no plane between them.
+    Turning {
+        /// Between which sections.
+        span: usize,
+    },
+    /// A two-rail sweep's profile ends where it starts.
+    ProfileClosed,
+    /// A two-rail sweep's profile does not start on one rail's start and end on the other's.
+    ProfileOffRails,
+    /// A two-rail sweep's rails start the opposite ways.
+    RailsOpposite,
+    /// A two-rail sweep's rails come together at the common parameter `f`.
+    ChordShrinks {
+        /// The common parameter.
+        f: f64,
+    },
+    /// A two-rail sweep has no direction of travel at the common parameter `f`: a rail with
+    /// no tangent, or the rails running along the line between them.
+    NoTravel {
+        /// The common parameter.
+        f: f64,
+    },
 }
 
 /// Something that went wrong inside the loft: our fault, never the input's.
@@ -173,6 +239,19 @@ impl LoftError {
             Self::Refused(LoftRefusal::Tolerance { .. }) => "loft_tolerance",
             Self::Refused(LoftRefusal::Node { .. }) => "loft_guide_node",
             Self::Refused(LoftRefusal::Guide { .. }) => "loft_guide",
+            Self::Refused(LoftRefusal::Rails { .. }) => "loft_rail_count",
+            Self::Refused(LoftRefusal::RailCrossing { .. }) => "loft_rail_crossing",
+            Self::Refused(LoftRefusal::OffSection { .. }) => "loft_rail_off_section",
+            Self::Refused(LoftRefusal::RailsMeet { .. }) => "loft_rails_meet",
+            Self::Refused(LoftRefusal::Shrinks { .. }) => "loft_station_shrinks",
+            Self::Refused(LoftRefusal::RailsInLine { .. }) => "loft_rails_in_line",
+            Self::Refused(LoftRefusal::RailsTooClose { .. }) => "loft_rails_too_close",
+            Self::Refused(LoftRefusal::Turning { .. }) => "loft_sections_turn",
+            Self::Refused(LoftRefusal::ProfileClosed) => "birail_profile_closed",
+            Self::Refused(LoftRefusal::ProfileOffRails) => "birail_profile_off_rails",
+            Self::Refused(LoftRefusal::RailsOpposite) => "birail_rails_opposite",
+            Self::Refused(LoftRefusal::ChordShrinks { .. }) => "birail_chord_shrinks",
+            Self::Refused(LoftRefusal::NoTravel { .. }) => "birail_no_travel",
             Self::Pair { cause, .. } => cause.name(),
             Self::Unbounded { .. } => "loft_unbounded",
             Self::Exhausted(_) => "exhausted",
@@ -228,6 +307,68 @@ impl fmt::Display for LoftError {
             Self::Refused(LoftRefusal::Guide { wire }) => write!(
                 f,
                 "the guide gave no node for wire {wire}, or a station unlike the sections"
+            ),
+            Self::Refused(LoftRefusal::Rails { count }) => {
+                write!(f, "a rail loft takes 1 to 16 rails, not {count}")
+            }
+            Self::Refused(LoftRefusal::RailCrossing { rail, at, fault }) => match at {
+                WireAt::Section(k) => write!(
+                    f,
+                    "rail {rail} does not cross section {k}'s plane once: {}",
+                    fault.name()
+                ),
+                WireAt::Station { span, f: share } => write!(
+                    f,
+                    "rail {rail} does not cross the plane of the station {share} of the way across span {span} once: {}",
+                    fault.name()
+                ),
+            },
+            Self::Refused(LoftRefusal::OffSection { rail, section }) => write!(
+                f,
+                "rail {rail} crosses section {section}'s plane away from the section"
+            ),
+            Self::Refused(LoftRefusal::RailsMeet { section }) => {
+                write!(f, "two rails meet section {section} at one point")
+            }
+            Self::Refused(LoftRefusal::Shrinks { span }) => write!(
+                f,
+                "a station on span {span} would shrink to nothing: a rail through its middle, or two rails meeting"
+            ),
+            Self::Refused(LoftRefusal::RailsInLine { span }) => {
+                write!(
+                    f,
+                    "the rails lie along one line at a station on span {span}"
+                )
+            }
+            Self::Refused(LoftRefusal::RailsTooClose { span }) => write!(
+                f,
+                "the rails are too close at a station on span {span} to warp it through them"
+            ),
+            Self::Refused(LoftRefusal::Turning { span }) => write!(
+                f,
+                "sections {span} and {} face opposite ways: no station plane between them",
+                span + 1
+            ),
+            Self::Refused(LoftRefusal::ProfileClosed) => {
+                write!(
+                    f,
+                    "a two-rail sweep's profile is closed: it takes open profiles"
+                )
+            }
+            Self::Refused(LoftRefusal::ProfileOffRails) => write!(
+                f,
+                "a two-rail sweep's profile does not run from one rail's start to the other's"
+            ),
+            Self::Refused(LoftRefusal::RailsOpposite) => {
+                write!(f, "a two-rail sweep's rails start the opposite ways")
+            }
+            Self::Refused(LoftRefusal::ChordShrinks { f: share }) => write!(
+                f,
+                "a two-rail sweep's rails come together at {share} of their length"
+            ),
+            Self::Refused(LoftRefusal::NoTravel { f: share }) => write!(
+                f,
+                "a two-rail sweep has no direction of travel at {share} of the rails' length"
             ),
             Self::Pair { section, cause } => {
                 write!(f, "pairing section {section} with the one before: {cause}")
