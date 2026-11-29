@@ -1157,7 +1157,15 @@ Open questions:
 
 ### 17.5 Added work
 
-Nothing existed before in `scx-planar` (the pin does this in the application). TIMING_HERE
+Nothing existed before in `scx-planar` (the pin does this in the application). Release build, throwaway timer in an uncommitted test (not committed), mean of 20 calls, a ring of `n` loose line pieces whose starts are nudged by 1e-6, joined at 1e-4 and then thinned within 0.01 (the ring has radius 20 and keeps 128 segments at every `n`):
+
+| n | `join` | `simplify` |
+|---|---|---|
+| 400 | 227 us | 39 us |
+| 4,000 | 2.50 ms | 405 us |
+| 40,000 | 26.2 ms | 3.88 ms |
+
+Both are linear in `n` (about 0.6 us per piece to join, 0.1 us per vertex to thin) on a drawing whose ends do not pile up.
 
 Open questions:
 1. The reader (DX1) reports units and layers, and a caller chooses the resolution. Whether pieces from different layers may join is the caller's (it passes one layer's pieces).

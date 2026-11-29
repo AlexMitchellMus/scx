@@ -12,6 +12,7 @@
     clippy::float_cmp
 )]
 
+use scx_num::fmath;
 use scx_num::hash::Rng;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
@@ -47,14 +48,11 @@ fn ends_within_the_gap_join_and_ends_outside_do_not() {
     assert!(j.chains[0].closed);
     assert_eq!(j.joins.len(), 4);
     let tighter = join(&sq, res(1e-6)).unwrap();
-    assert!(tighter.joins.is_empty());
-    assert_eq!(tighter.chains.len(), 4);
-    assert!(
-        tighter
-            .chains
-            .iter()
-            .all(|c| !c.closed && c.segments.len() == 1)
-    );
+    // Only the corner at the origin is exact, so only it joins.
+    assert_eq!(tighter.joins.len(), 1);
+    assert_eq!(tighter.joins[0].gap, 0.0);
+    assert_eq!(tighter.chains.len(), 3);
+    assert!(tighter.chains.iter().all(|c| !c.closed));
 }
 
 #[test]
@@ -270,7 +268,7 @@ fn every_input_point_stays_within_the_distance() {
         let pts: Vec<(f64, f64)> = (0..n)
             .map(|i| {
                 let x = i as f64 * 0.1;
-                (x, 3.0 * (x * 0.7).sin() + 0.02 * rng.next_signed_unit())
+                (x, 3.0 * fmath::sin(x * 0.7) + 0.02 * rng.next_signed_unit())
             })
             .collect();
         let run = polyline(&pts);
@@ -356,7 +354,7 @@ fn join_then_simplify_then_a_region() {
     let pts: Vec<Point2> = (0..n)
         .map(|i| {
             let a = core::f64::consts::TAU * f64::from(i) / f64::from(n);
-            p(20.0 * a.cos(), 20.0 * a.sin())
+            p(20.0 * fmath::cos(a), 20.0 * fmath::sin(a))
         })
         .collect();
     let mut pieces = Vec::new();
