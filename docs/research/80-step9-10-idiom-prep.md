@@ -1482,6 +1482,136 @@ Open questions:
 1. `Cone::offset` could take the new-apex truncation as an option (`Reach`) so OF2 need not check the pole; left to OF2.
 2. The pin's offset of a surface of revolution is not here (a procedural kind, `OffsetError::Unsupported`); OF1 and PK2 decide whether a generator arc of a circle offsets in closed form (the pin's `revolution_offset_collapses`).
 
+## 15. BL2 as built (11-29)
+
+BL2 adds the section generator to `scx_surface::blend` (`blend/section.rs` and its modules
+`area`, `feet`, `form`, `tay`). Nothing outside `blend` changes.
+
+**What exists.**
+- `Blend::section_at(&Station, &mut SectionMemo) -> Result<SectionCurve, SectionError>`: the
+  section of `Blend::section`'s shape between the station's feet, as a rational Bézier
+  `NurbsCurve<3>` on `[0, 1]` in the station's plane, in closed form.
+  - `Chord`: the line between the feet.
+  - `Circle`: the ball's arc, a rational quadratic with its apex where the tangents meet (two
+    arcs past 120°).
+  - `Conic(rho)`: the quadratic with the same ends and apex and middle weight `rho / (1 - rho)`.
+  - `Smooth { order, fullness }`: the pin's Gⁿ form, degree `3n + 1`, from the feet's jets to
+    order `n` (the feet as the ball shrinks, by a chord iteration in truncated series at the
+    station's Jacobian: `feet.rs`), so it meets each support with contact of order `n + 1`.
+- `SectionCurve { curve(), weight(), proved_weight() }`: for a Gⁿ section the weight and, for
+  `EqualArea`, the interval proved to hold the exact root (R16).
+- `SectionMemo`: the equal-area weights of one call, keyed by (order, half angle's bits), owned
+  by the caller (R15). A hit is the same bits as a fresh solve.
+- `Fullness::MiddleRadius(Length)` (BL1 left the enum `#[non_exhaustive]` for it); `Fullness`
+  is now `Copy` and `Default` (`EqualArea`).
+- `SectionError` gains `NoWedge { cos }`, `WeightUndecided { order, half_angle }`,
+  `MiddleRadiusUnreachable { radius }` (Refused), `NoJet { support }` and `NotFinite`
+  (Unsupported), each with its name and `Display`.
+
+**How the equal-area weight is solved** (`area.rs`). The weight is the root of `I(w) = T(u)`,
+`I` the exact integral over `[0, 1]` of the pin's rational integrand and `T` the circle's
+`(sin u - u cos u) / sin³ u` (enclosed; below `u = 1` by its alternating series).
+1. The bracket grows below `-1` as the pin's. Newton's steps (safeguarded by the bracket) use a
+   seed: Gauss-Legendre's 8-point rule in `f64` on panels graded towards the integrand's real
+   poles, with `I'` from a series in `w`.
+2. The last iterate `w` is proved by two certified integrals: `I(w - d) > T > I(w + d)`. `I` is
+   continuous for `w < 1` (no pole reaches `[0, 1]`) and falls, so the root is in
+   `[w - d, w + d]`. `d` starts at four times the enclosure's expected width over the seed's
+   slope and widens four times per failure (six tries).
+3. A certified integral is Gauss-Legendre's rule in `Ivl` on halved dyadic panels. The rule's
+   nodes and weights are double-double pairs within `1e-28` and `1e-26` of the exact ones (a test
+   proves it). The rule's error on a panel is at most `(64/15) M rho^-16 / (rho² - 1)` of the half
+   width (Trefethen 2008, Theorem 4.5), `M` bounding the integrand on the Bernstein ellipse,
+   from one evaluation of its numerator and denominator over a complex box holding the ellipse
+   (`rho` in 32, 16, 8, 4; a box meeting a pole, or a bound over budget, halves the panel). The
+   terms' ends are summed with their roundings kept (`two_sum`), and `t` and `1 - t` are formed
+   apart, so the width left is the integrand's own interval rounding (about `2e-14`).
+
+**Decisions, for and against.**
+- **The root of the exact integral, not of the pin's Simpson sum** (truth over pin). For: the
+  pin's weight is the root of a 2048-interval Simpson sum and bisection, so it is off the true
+  root in its last digits; this one is proved. Against: weights differ from the pin's by up to
+  `1e-10` relative (the test bounds it), so a section compared bit for bit with the pin would
+  differ. No difftest compares sections.
+- **Proof by bracketing, not interval Newton.** The first build proved the root by one interval
+  Newton step with `I'` enclosed over `W` by Taylor cells. It took 20-115 ms per solve
+  (230-430 cells of 60 µs). Bracketing needs no slope enclosure, and the Gauss-Legendre
+  enclosure needs about a hundred panels of nine evaluations. For: 100-300 times faster, and
+  the proof is the intermediate value theorem. Against: uniqueness rests on `I` falling, which
+  the tests check along the range but nothing proves for every `w`; the Newton step had proved
+  one root in `W`.
+- **The Taylor-cell integral is kept for the tests** (`cells.rs`, `#[cfg(test)]`). It shares
+  nothing with the shipped integral but the integrand, so each checks the other, and it takes
+  `w` as a series, which checks `I'` and the weight's series along the angle.
+- **No table.** The row allows a table to seed a certified refinement. For: a fresh solve costs
+  150-500 µs and the seed's Newton converges in 6-17 seed integrals from the bracket, so a table
+  would save little of the cost, which is the proof's. Against: a call that meets many distinct
+  angles pays a full solve per angle.
+- **The memo is the caller's, per call.** The pin's `blend_w_memo` lives on the kernel, cleared
+  per operation scope. Both give one solve per distinct (order, angle) in their scope.
+- **The middle-radius weight is not certified.** It is the Illinois root of the section's
+  middle radius minus the one asked for, a value with no enclosure (`proved_weight()` is `None`).
+  For: the middle radius is a design input, not a law to hold. Against: BL3's certificate takes
+  the weight as given in either case.
+- **Contact order is tested by Richardson**, the order read from distances at `h` and `h/2`, not
+  by the pin's exact-zero derivative checks. For: the section is in `f64`. Against: the floor
+  case reads between `n + 1` and `n + 2` (its `h^(n+1)` term is small), so its bound is wider.
+- **Left to BL3:** the pin's `GnAreaCells` and the section's certificate (the pin's ring-generic
+  form serves it), and the Hermite curves along the rails.
+
+**Tests** (`blend/section/tests.rs`, 19). Removed on purpose: the pin's
+`equal_area_thumbweights_are_solved_once_each` (`section.rs:2653`), which proved its kernel memo
+held one entry per angle; the memo is the caller's here and `memo_hit_equals_fresh_solve` checks
+what matters (a hit equals a fresh solve).
+- Truth row: `smooth_section_meets_its_supports_with_contact_of_order_n_plus_1` (plane-plane,
+  plane-cylinder, G2-G4); `smooth_section_bends_as_its_supports_do_at_the_feet` (Meusnier);
+  `equal_area_section_takes_off_the_circle_s_area` (three wedges, G2 and G4, two radii);
+  `middle_radius_is_the_reference_and_is_met` (1.38860 and the radius asked);
+  `conic_lies_on_its_implicit_equation`; `conic_of_weight_three_fifths_is_the_circle_there`;
+  `rho_root_two_less_one_at_a_square_edge_is_the_quarter_circle` (double-double);
+  `chord_is_the_chamfer_line`; `circle_is_the_ball_s_arc`.
+- Weight: `equal_area_weights_are_the_pin_s_to_its_quadrature` (the pin's values to `1e-10`,
+  proved width under `1e-11`, the area at 90° in the enclosure); `area_integral_and_its_derivative`
+  (series, difference, seed and both certified integrals agree; the enclosure under `5e-14`);
+  `gauss_rule_intervals_hold_the_exact_rule`; `weight_series_follows_the_angle`;
+  `target_is_the_cot_form`; `series_ring_and_functions` (the pin's `tay.rs`).
+- Others: `sections_run_foot_to_foot_in_the_station_plane`, `memo_hit_equals_fresh_solve`,
+  `section_is_rigid_and_scale_invariant`, `refusals_are_typed`.
+
+**Measured** (throwaway counters in `area.rs` and a timer, not committed; release, 20 solves
+per row, 200 calls per call row; wedges of 90° and cos a = ±3/5).
+
+| solve | seed integrals | certified panels (both integrals) | µs | proved width (relative) |
+|---|---|---|---|---|
+| G2, α 0.05 to 3.1 | 6-17 | 72-184 | 153-403 | 1.1e-12 to 8.5e-12 |
+| G3 | 7-13 | 104-200 | 225-439 | 1.1e-12 to 8.5e-12 |
+| G4 | 6-12 | 128-216 | 293-504 | 1.0e-12 to 8.5e-12 |
+
+| call | solves per call, fresh memo | µs | solves per call, one memo | µs |
+|---|---|---|---|---|
+| chord, circle, conic | 0 | 0.1 | 0 | 0.09-0.14 |
+| G2 equal area | 1 | 172-205 | 0 | 9.8 |
+| G4 equal area | 1 | 321-381 | 0 | 27.8 |
+| G2 middle radius 1.6 mm | 0 | 55-59 | 0 | 55-59 |
+
+Before: the pin solves each weight by about 55 bisection steps (with bracket growth), each a
+Simpson sum of 2049 integrand values: about 110,000 `f64` evaluations per solve, uncertified
+(not timed here; at the pin's per-value cost an estimate is 0.5-1 ms). Here a solve is 6-17
+seed integrals (each some 30-60 panels of 8 values in a two-term series) and two certified
+integrals (36-108 panels each of 8 interval values and at most four complex-box values): some
+2,000-4,000 evaluations. Solves per call are equal: one per distinct (order, angle) in the
+memo's scope, in the pin per operation, here per caller's memo. The first build of BL2 (Taylor
+cells, interval Newton) took 20-115 ms per solve; this one 150-500 µs. The middle radius went
+from 260 µs to 55 µs per call with Illinois in place of bisection.
+
+**Open.**
+1. Uniqueness of the root rests on `I` falling in `w`; a proof (or a certified sign of `I'` over
+   the bracket) would close it. The tests check the slope's sign along the range.
+2. The integrand's interval evaluation leaves about `2e-14` relative; a centred form would
+   narrow the proved width further if BL3 needs it.
+3. A G3 or G4 section between curved supports at a sharp wedge has not met the fillets corpus;
+   BL6's trace counts solves per round with the memo.
+
 ## 16. BL4 as built (11-29)
 
 `Blend::exact(&self) -> Option<ExactRound>` in `scx_surface::blend` (module `blend/exact.rs`). `ExactRound` is `#[non_exhaustive] { Plane, Cylinder, Cone, Sphere, Torus }`, each holding its kind, and `ExactRound::surface()` gives the `Surface`. Nothing is built or traced first. The predicate reads the definition only: each support at its rail's point at one spine parameter (the domain's middle), the section and the size. It takes the place of the pin's `c3_try_analytic` and of the exact-class flag the pin's blend carries. There is no flag and no fallback: the caller asks `exact()` and builds the analytic face, or builds the procedural blend.

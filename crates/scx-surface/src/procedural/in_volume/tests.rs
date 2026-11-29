@@ -439,7 +439,7 @@ fn taylor_forms_hold_the_partials() {
             (0, 3),
         ];
         for uv in grid(*over, 6) {
-            let p = def.eval(
+            let p = def.eval::<Ser<f64>, Top>(
                 Ser::<f64>::variable(uv.x, 1.0, 0, 3),
                 Ser::<f64>::variable(uv.y, 1.0, 1, 3),
                 ABOVE,

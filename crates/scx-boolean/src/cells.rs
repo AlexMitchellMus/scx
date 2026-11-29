@@ -436,17 +436,7 @@ pub(crate) fn shells(
             }
         }
         let known = BTreeMap::new();
-        let measure = pinch::Measure::Support;
-        pinch::nest(
-            &mut m.draft,
-            &all,
-            &mirrored,
-            &known,
-            measure,
-            doc,
-            budget,
-            stop,
-        )?;
+        pinch::nest(&mut m.draft, &all, &mirrored, &known, doc, budget, stop)?;
         unused(m, &claimed);
     }
     Ok(())

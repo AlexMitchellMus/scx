@@ -1,7 +1,10 @@
 // Written for solidcorex. Apache-2.0.
 //! The constructors' bodies for tests, a port of `scx-make`'s primitives and extrusion kept here
 //! so a layer below `scx-make` (layers.txt: tess, bodyq, check, boolean) can build its test
-//! bodies without depending on it (research 74 §16). Same API and same bodies, nothing more.
+//! bodies without depending on it (research 74 §16). Same API and same bodies, except three
+//! test bodies of its own, seats for `flush_contact`'s closed-form truths: [`bowl`] (a
+//! hemispherical seat, research 74 §48b), [`countersink`] (a conical one) and [`torus_seat`]
+//! (a half-toroidal one, both §48c).
 //!
 //! Constructors of bodies (research 72 §4, tasks MK1 and MK3): each takes a [`Frame`] and
 //! sizes, or a planar region ([`extrude`]), and returns a [`Made`], the finished body with a
@@ -32,8 +35,11 @@
 
 mod assembly;
 mod block;
+mod bowl;
 mod cone;
+mod countersink;
 mod cut_sphere;
+mod cut_torus;
 mod cylinder;
 mod error;
 mod extrude;
@@ -41,11 +47,15 @@ mod part;
 mod plate;
 mod sphere;
 mod torus;
+mod torus_seat;
 mod wire;
 
 pub use block::{BlockFaces, block};
+pub use bowl::{BowlFaces, bowl};
 pub use cone::{ConeFaces, cone};
+pub use countersink::{CountersinkFaces, countersink};
 pub use cut_sphere::{CutSphereFaces, cut_sphere};
+pub use cut_torus::{CutTorusFaces, cut_torus};
 pub use cylinder::{CylinderFaces, cylinder};
 pub use error::{Defect, Dimension, MakeError, Refusal, Unsupported};
 pub use extrude::{ExtrudeFaces, Span, extrude};
@@ -54,6 +64,7 @@ pub use plate::{Hole, plate};
 pub use scx_planar::{Region, Segment};
 pub use sphere::{SphereFaces, sphere};
 pub use torus::{TorusFaces, torus};
+pub use torus_seat::{TorusSeatFaces, torus_seat};
 pub use wire::wire;
 
 use scx_brep::Brep;
