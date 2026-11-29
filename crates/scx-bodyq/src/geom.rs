@@ -2,8 +2,6 @@
 //! The small closed forms the three steps share: coincidence, a face's foot, an edge's
 //! foot, the ray against a box.
 
-use core::cmp::Ordering;
-
 use scx_brep::{Brep, Edge, EdgeShape, Entity, Face, UvSide};
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
@@ -145,11 +143,11 @@ pub(crate) fn segment_distance(p: Point3, d: Vec3, len: f64, q: Point3) -> (f64,
 const SPANS_PER_UNIT: u64 = 32;
 
 /// Whether `curve` over `interval` may come within `reach` of what `near` accepts: `false`
-/// only when the curve is NURBS with every weight positive, `interval` lies in its domain,
-/// and `near` rejects the control-point box, grown by `reach`, of every knot span the
+/// only when the curve is NURBS, `interval` lies in its domain, and `near` rejects the control-point box, grown by `reach`, of every knot span the
 /// interval meets. Such a span's piece lies in the convex hull of its control points, so it
-/// keeps more than `reach` from anything `near` accepts. Any other curve, or a curve with a
-/// weight that is not positive, may reach (`true`): the caller asks the exact question.
+/// keeps more than `reach` from anything `near` accepts (a NURBS curve's weights are
+/// positive by construction). Any other curve may reach (`true`): the caller asks the exact
+/// question.
 ///
 /// The boxes are built from the stored points by `min`/`max` and grown with outward
 /// rounding, so they hold the exact grown hull; `near` must accept every box that holds a
@@ -169,13 +167,9 @@ pub(crate) fn may_reach(
     let Curve::Nurbs(n) = curve else {
         return Ok(true);
     };
-    let positive = |w: &f64| w.partial_cmp(&0.0) == Some(Ordering::Greater);
     // Past the domain the end pieces run on outside their hulls.
     let dom = n.domain();
-    if n.weights().is_some_and(|w| !w.iter().all(positive))
-        || interval.min() < dom.min()
-        || interval.max() > dom.max()
-    {
+    if interval.min() < dom.min() || interval.max() > dom.max() {
         return Ok(true);
     }
     let (p, knots, points) = (n.degree(), n.knots(), n.points());
@@ -251,14 +245,14 @@ mod tests {
     use super::*;
 
     /// A degree-1 NURBS polyline along x through `n + 1` points, `y` and `z` zero, its
-    /// knots `0..=n` with clamped ends, weights `w` if given.
-    fn polyline(n: usize, w: Option<Vec<f64>>) -> Curve {
+    /// knots `0..=n` with clamped ends.
+    fn polyline(n: usize) -> Curve {
         let mut knots = vec![0.0];
         knots.extend((0..=n).map(|i| i as f64));
         knots.push(n as f64);
         let k = KnotVector::new(1, knots).unwrap();
         let points = (0..=n).map(|i| [i as f64, 0.0, 0.0]).collect();
-        Curve::Nurbs(Arc::new(NurbsCurve::new(k, points, w).unwrap()))
+        Curve::Nurbs(Arc::new(NurbsCurve::new(k, points, None).unwrap()))
     }
 
     fn reach(c: &Curve, iv: (f64, f64), r: f64, q: Point3) -> (bool, u64) {
@@ -270,7 +264,7 @@ mod tests {
 
     #[test]
     fn far_spans_are_ruled_out_near_ones_kept() {
-        let c = polyline(100, None);
+        let c = polyline(100);
         // 1.5 off the line: out of reach 1, in reach 2.
         let q = Point3::new(50.5, 1.5, 0.0);
         assert_eq!(reach(&c, (0.0, 100.0), 1.0, q), (false, 4));
@@ -282,7 +276,7 @@ mod tests {
 
     #[test]
     fn a_knot_at_the_interval_end_keeps_both_spans() {
-        let c = polyline(4, None);
+        let c = polyline(4);
         // The interval ends at knot 2; the point is by the span after it.
         assert!(reach(&c, (0.0, 2.0), 0.1, Point3::new(2.05, 0.05, 0.0)).0);
     }
@@ -290,10 +284,7 @@ mod tests {
     #[test]
     fn unprovable_curves_may_reach() {
         let q = Point3::new(0.0, 100.0, 0.0);
-        let mut w = vec![1.0; 5];
-        w[2] = -1.0;
-        assert_eq!(reach(&polyline(4, Some(w)), (0.0, 4.0), 0.1, q), (true, 0));
-        assert!(reach(&polyline(4, None), (-1.0, 4.0), 0.1, q).0);
+        assert!(reach(&polyline(4), (-1.0, 4.0), 0.1, q).0);
         let line =
             Curve::Line(Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap());
         assert_eq!(reach(&line, (0.0, 4.0), 0.1, q), (true, 0));
@@ -301,7 +292,7 @@ mod tests {
 
     #[test]
     fn edge_spans_count_the_open_overlap() {
-        let Curve::Nurbs(n) = polyline(10, None) else {
+        let Curve::Nurbs(n) = polyline(10) else {
             unreachable!()
         };
         assert_eq!(spans_meeting(&n, &Extent1d::new(0.0, 10.0).unwrap()), 10);
