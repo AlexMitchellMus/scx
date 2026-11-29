@@ -7711,6 +7711,68 @@ The same binary, with uncommitted timers on `trace_zeros` as a whole, `classify`
 
 | 11-29 | (For the owner's review) **HL4c: a vertex's bound from its column's value.** `root1` returns the place and the column polynomial's computed value there; an arc's interior vertex is bounded from that value instead of a fresh 2D evaluation of the field. 74 §53c proves the column value is within the same `casteljau_err(p, du + dv)` of the field: two de Casteljau stages of `du` and `dv` levels with at most three roundings per level, weights non-negative and adding to 1, as the 2D evaluation is in the other order | For: the bound keeps its form and constant; places are unchanged bit for bit and every deviation is unchanged; 1.14 to 1.42 times faster on §53's sphere, cylinder, torus and bump. Against: a bound now moves by a few ulps of `\|g\| / m1` with the rounding path (larger at 40–54 % of vertices, by at most 6e-6 relative); its correctness rests on `at_first`/`eval1` keeping the de Casteljau form. Classification is not the small loop's cost (4–31 µs a call); per-cell setup is | 74 §53c |
 
+## 53d. HL4d as built (11-29)
+
+HL4d takes §53c.5's two candidates for the small loop's per-cell setup: computing a cell's partials' bounds (`derivative_bounds`) only when the cell is not rejected, and rejecting a cell whose field is strictly signed before the cell is built. The measurement below shows the first adds nothing to the second, so only the reject is built.
+
+### 53d.1 What changed (`scx-ssi`'s `general/zeros.rs` only; no API change)
+
+- `trace_zeros` tests each cell's field with `strict_sign` before anything else. A strictly signed cell charges one unit of the budget, checks the caller's stop and is skipped: no `derivative_bounds`, no `Cell`, no `trace_cell`. The cell's index still counts, so the ports of the other cells keep their ids.
+- The field path (`general/field.rs`, its own cell loop) and the `Rules` trait are unchanged.
+
+### 53d.2 What is proved, and where
+
+Nothing proved changes. The reject is the first step `trace_cell` already took, moved ahead of the setup:
+
+- `trace_cell` starts from one square, the whole cell with `g` as given. `classify` charges one unit, checks the stop, then calls the rules' screen. `Plain::screen`'s first test is `strict_sign(&q.g)`, which drops the square. A dropped square gives no arcs, ports or overlaps, so `trace_cell` returns empty and the cell adds nothing.
+- The reject runs the same test on the same `Bounded`, charges the same unit and checks the same stop in the same order. The output, the budget used and the points where an interruption can happen are the same. The `squares` column below is the budget used, and it is equal in every case.
+- Completeness is §53's: a strictly signed `Bounded` (every coefficient past `err` on one side) has no zero over its square, by the Bernstein convex hull and the rounding bound.
+- One outcome changes. A strictly signed cell whose `derivative_bounds` fails no longer stalls with `NoBound`: no output from that cell needs a bound. That is an answer where there was a refusal, and it is correct. None of the cases or tests reaches it.
+
+### 53d.3 Why the partials' bounds are not lazy as well
+
+A cell that survives the reject needs `j` almost at once. Any split asks `at_floor(size)`, and `size` uses `j`. Any edge segment that may carry a crossing sizes its end window from `j`. So do every port's slack and every vertex's bound. Laziness could only save a cell that is neither signed nor split and has no possible crossing.
+
+The instrumented build counted cells that touched `j`. In every case below the count equals the cells minus the rejected ones (sphere 6 of 6, cylinder 2 of 2, torus 12 of 12, bump 4 of 4, small loop 4 of 4). Laziness would save no call, and it would reshape `Cell`, which the field path builds too. It is not built.
+
+### 53d.4 Measurements
+
+The build is the same binary, with the reject toggled off ("eager", as main) or on. Times are the best of three alternating rounds of 20, on a loaded main box. Points are identical in every case, and so are deviations, evaluations, squares and curves.
+
+| case | acc | cells (rejected) | evals | squares | ms eager → reject | `derivative_bounds` µs eager → reject |
+|---|---|---|---|---|---|---|
+| sphere | 1e-3 | 8 (2) | 32,078 | 16 | 1.75 → 1.69 | 47 → 35 |
+| sphere | 1e-6 | 8 (2) | 572,028 | 72 | 31.9 → 33.1 | 78 → 52 |
+| cylinder | 1e-3 | 4 (2) | 3,042 | 4 | 0.19 → 0.19 | 15 → 8 |
+| cylinder | 1e-6 | 4 (2) | 96,162 | 12 | 5.30 → 5.28 | 15 → 8 |
+| torus | 1e-3 | 16 (4) | 108,596 | 24 | 7.84 → 6.97 | 177 → 187 |
+| torus | 1e-6 | 16 (4) | 721,541 | 136 | 60.6 → 54.8 | 405 → 316 |
+| bump | 1e-3 | 16 (12) | 27,964 | 36 | 5.96 → 5.72 | 402 → 99 |
+| bump | 1e-6 | 16 (12) | 282,432 | 64 | 30.4 → 29.7 | 271 → 84 |
+| small loop | 1e-3 | 81 (77) | 1,032 | 97 | 2.71 → 1.32 | 1,474 → 67 |
+| small loop | 1e-6 | 81 (77) | 32,199 | 97 | 5.70 → 4.33 | 1,455 → 68 |
+
+- The small loop is 2.05 times faster at 1e-3 and 1.32 times at 1e-6. 77 of its 81 cells are signed. Their `derivative_bounds` (a NURBS restriction and an interval jet each) was nearly all of the 1e-3 run's time inside `trace_zeros`.
+- On the large cases the saving is the last column, tens to hundreds of µs. The ms differences there are within the box's noise: sphere 1e-6 reads slower with two fewer calls and nothing added.
+
+### 53d.5 Where the time goes now (small loop, reject on, µs per call)
+
+| acc | total | `trace_zeros` | `derivative_bounds` | `trace_cell` (classify, assemble) | link | outside `trace_zeros` |
+|---|---|---|---|---|---|---|
+| 1e-3 | 1,287 | 261 | 67 | 181 (12, 142) | 6 | 1,026 |
+| 1e-6 | 4,315 | 2,466 | 68 | 2,373 (12, 2,334) | 16 | 1,849 |
+
+- At 1e-3 the small loop's time is now mostly outside `trace_zeros`: in `scx-hlr`'s per-cell field and its output. Classification stays negligible.
+- On the large cases assemble remains 95 % or more of `trace_cell`.
+
+### 53d.6 Gates
+
+clippy `-p scx-ssi -p scx-hlr --all-targets -D warnings`, nextest on both crates, and `cargo test -p scx-difftest --release --test diff t_ssi`: see the hand-back.
+
+### 53d.7 Proposed 04 row
+
+| 11-29 | (For the owner's review) **HL4d: reject a signed cell before its setup.** `trace_zeros` skips a cell whose field is strictly signed before computing its partials' bounds or building it, charging the one unit and checking the stop its first square's drop did. Lazy partials' bounds are not built: every surviving cell uses them (74 §53d.3) | For: output, budget and interruption points unchanged, points and deviations identical; the small loop 2.05 times faster at 1e-3 (1.32 at 1e-6), its `derivative_bounds` time from 1.47 ms to 0.07 ms; no `Rules` or `field.rs` change. Against: a signed cell whose bounds would fail now gives no `NoBound` stall (correct: nothing there needs a bound); the large cases gain only tens to hundreds of µs. The small loop's time is now mostly in `scx-hlr`'s per-cell field (1.0 of 1.3 ms) | 74 §53d |
+
 ## 54. HL5b as built (11-29)
 
 HL5b answers open question 2 of §47.6. The question was whether `sweep_rim`'s extra cost

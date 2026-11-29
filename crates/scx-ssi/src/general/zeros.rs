@@ -129,6 +129,14 @@ pub fn trace_zeros(
         at: s.uv,
     };
     for (id, (uv, g)) in cells.into_iter().enumerate() {
+        // A strictly signed cell has no zero, and its first square would be dropped
+        // unseen by anything else: charge that square and skip the partials' bounds and
+        // the cell (research 74 §53d).
+        if strict_sign(&g).is_some() {
+            budget.charge(1).map_err(Interrupted::Exhausted)?;
+            stop.check().map_err(|_| Interrupted::Stopped)?;
+            continue;
+        }
         let Some((j, d2)) = derivative_bounds(surface, &uv) else {
             return Ok(Err(Stall {
                 why: StallWhy::NoBound,
