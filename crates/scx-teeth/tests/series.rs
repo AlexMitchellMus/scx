@@ -1,13 +1,10 @@
-// Written for solidcorex (docs/research/79-layer4-sketch-teeth-dxf.md TE1 truths).
+// Written for solidcorex (docs/research/79-layer4-sketch-teeth-dxf.md TE1 truths; TE3 removed
+// the series' tests with the series, 79 §26).
 //! The involute's two functions against references built here: `tan a - a` and `u - atan u`
 //! summed in double-double arithmetic from their Taylor series, far past `f64`'s digits.
 
 use scx_num::eft::{two_prod, two_sum};
 use scx_num::fmath;
-use scx_num::interval::Ivl;
-use scx_num::jet::Jet2;
-use scx_num::trig::{Ranged, Trig};
-use scx_teeth::series::{inv_over, roll_angle_over};
 use scx_teeth::{inv, roll_angle};
 
 /// A double-double: `hi + lo`, `|lo| <= ulp(hi)/2`.
@@ -92,14 +89,6 @@ fn ulp(x: f64) -> f64 {
     f64::from_bits(x.to_bits() + 1) - x
 }
 
-fn contains(i: Ivl, x: f64) -> bool {
-    i.lo <= x && x <= i.hi
-}
-
-fn width(i: Ivl) -> f64 {
-    i.hi - i.lo
-}
-
 #[test]
 fn the_reference_is_right_where_it_can_be_checked() {
     // tan(1/4) - 1/4 = 0.0053419212210363 to sixteen places, and the reference agrees with
@@ -146,140 +135,19 @@ fn f64_inv_is_within_half_an_ulp_of_tan_on_one_to_fifty_degrees() {
     assert!(worst_inv_ulps <= 8192.0);
 }
 
+/// `roll_angle(u) = u - atan u`: `fmath::atan` is correctly rounded and on `(0, 1/4]` (where
+/// the reference converges) the subtraction is exact (Sterbenz, `u/2 <= atan u <= u`), so it
+/// is within half an ulp of `atan u` of the truth.
 #[test]
-fn f64_generic_forms_match_the_functions() {
-    for i in 1..=200 {
-        let a = 0.008 * f64::from(i);
-        let generic = inv_over(a);
+fn f64_roll_angle_is_within_half_an_ulp_of_atan_near_the_base_circle() {
+    let n = 4000;
+    for i in 1..=n {
+        let u = 0.25 * f64::from(i) / f64::from(n);
+        let err = Dd::of(roll_angle(u)).add(roll_reference(u).neg());
+        let err = (err.0 + err.1).abs();
         assert!(
-            (generic - inv(a)).abs() <= 2.0 * ulp(fmath::tan(a)),
-            "a = {a}"
+            err <= 0.5 * ulp(fmath::atan(u)) * (1.0 + 1e-9),
+            "u = {u}: {err}"
         );
-        assert_eq!(
-            roll_angle_over(a).to_bits(),
-            roll_angle(a).to_bits(),
-            "u = {a}"
-        );
-    }
-}
-
-/// The closed form `sin/cos - a` over an interval, as the generic form computes it away from
-/// zero.
-fn inv_closed(a: Ivl) -> Ivl {
-    let (s, c) = a.sin_cos();
-    s / c - a
-}
-
-fn roll_closed(u: Ivl) -> Ivl {
-    u - Ivl::atan2(u, Ivl::from(1.0))
-}
-
-const STARTS: [f64; 5] = [1e-3, 0.01, 0.1, 0.2, 0.249];
-const WIDTHS: [f64; 3] = [1e-9, 1e-6, 1e-3];
-
-#[test]
-fn the_series_hold_the_closed_form_and_are_narrower_near_zero() {
-    for &a in &STARTS {
-        for &w in &WIDTHS {
-            let i = Ivl::new(a, (a + w).min(0.25));
-            let (inv_s, roll_s) = (inv_over(i), roll_angle_over(i));
-            for k in 0..=8 {
-                let t = i.lo + (i.hi - i.lo) * f64::from(k) / 8.0;
-                let truth = inv_reference(t);
-                assert!(contains(inv_s, truth.0), "inv: {t} not in {inv_s:?}");
-                // The f64 functions are not the truth: each is within half an ulp of its
-                // correctly rounded `tan` or `atan` (an exact subtraction), and no closer.
-                let off = (Dd::of(inv(t)).add(truth.neg())).0.abs();
-                assert!(off <= 0.5 * ulp(fmath::tan(t)), "inv f64 at {t}: {off}");
-                let truth = roll_reference(t);
-                assert!(contains(roll_s, truth.0), "roll: {t} not in {roll_s:?}");
-                let off = (Dd::of(roll_angle(t)).add(truth.neg())).0.abs();
-                assert!(off <= 0.5 * ulp(fmath::atan(t)), "roll f64 at {t}: {off}");
-            }
-            let (inv_c, roll_c) = (inv_closed(i), roll_closed(i));
-            assert!(
-                width(inv_s) < width(inv_c),
-                "inv at {a} + {w}: {inv_s:?} vs {inv_c:?}"
-            );
-            assert!(
-                width(roll_s) < width(roll_c),
-                "roll at {a} + {w}: {roll_s:?} vs {roll_c:?}"
-            );
-            println!(
-                "a {a:e} w {w:e}: inv width {:.3e} vs closed {:.3e}; roll {:.3e} vs {:.3e}",
-                width(inv_s),
-                width(inv_c),
-                width(roll_s),
-                width(roll_c)
-            );
-        }
-    }
-}
-
-#[test]
-fn the_series_hold_across_zero_and_away_from_it_the_closed_form_is_kept() {
-    let i = Ivl::new(-0.1, 0.05);
-    let (s, r) = (inv_over(i), roll_angle_over(i));
-    for k in 0..=30 {
-        let t = -0.1 + 0.005 * f64::from(k);
-        assert!(contains(s, inv_reference(t).0), "{t}");
-        assert!(contains(r, roll_reference(t).0), "{t}");
-    }
-    // Past the reach of the series the closed form is taken, bit for bit.
-    let far = Ivl::new(0.3, 0.31);
-    assert_eq!(inv_over(far), inv_closed(far));
-    assert_eq!(roll_angle_over(far), roll_closed(far));
-}
-
-/// The derivatives a jet carries hold the true ones, for the variable itself and for an
-/// argument that is not affine in it (the tail's second-derivative term, module doc).
-#[test]
-fn jets_through_the_series_hold_the_derivatives() {
-    let tan = fmath::tan;
-    for &(t0, w) in &[(1e-3, 1e-6), (0.05, 1e-4), (0.2, 1e-3), (0.24, 5e-3)] {
-        let t = Ivl::new(t0, t0 + w);
-        // inv(t): (tan^2 t, 2 tan t sec^2 t); roll(t): (t^2/(1+t^2), 2t/(1+t^2)^2).
-        let j = inv_over(Jet2::variable(t));
-        let q = roll_angle_over(Jet2::variable(t));
-        // inv(t^2) and roll(t^2), with the chain rule.
-        let a = Jet2::variable(t).sqr();
-        let j2 = inv_over(a);
-        let q2 = roll_angle_over(a);
-        for k in 0..=8 {
-            let x = t.lo + (t.hi - t.lo) * f64::from(k) / 8.0;
-            let slack = 1e-15;
-            let near = |i: Ivl, v: f64| {
-                i.lo - slack * v.abs() - 1e-300 <= v && v <= i.hi + slack * v.abs() + 1e-300
-            };
-            let (tn, sec2) = (tan(x), 1.0 + tan(x) * tan(x));
-            assert!(near(j.d1, tn * tn), "inv' at {x}: {:?}", j.d1);
-            assert!(near(j.d2, 2.0 * tn * sec2), "inv'' at {x}: {:?}", j.d2);
-            let d = 1.0 + x * x;
-            assert!(near(q.d1, x * x / d), "roll' at {x}");
-            assert!(near(q.d2, 2.0 * x / (d * d)), "roll'' at {x}");
-            let y = x * x;
-            let (ty, sy) = (tan(y), 1.0 + tan(y) * tan(y));
-            assert!(
-                near(j2.d1, ty * ty * 2.0 * x),
-                "inv(t^2)' at {x}: {:?}",
-                j2.d1
-            );
-            let inv2 = 2.0 * ty * sy * 4.0 * x * x + ty * ty * 2.0;
-            assert!(
-                near(j2.d2, inv2),
-                "inv(t^2)'' at {x}: {:?} vs {inv2}",
-                j2.d2
-            );
-            let dy = 1.0 + y * y;
-            let roll2 = 2.0 * y / (dy * dy) * 4.0 * x * x + y * y / dy * 2.0;
-            assert!(
-                near(q2.d2, roll2),
-                "roll(t^2)'' at {x}: {:?} vs {roll2}",
-                q2.d2
-            );
-            assert!(near(q2.d1, y * y / dy * 2.0 * x), "roll(t^2)' at {x}");
-        }
-        let (lo, hi) = j.ends();
-        assert!(lo <= hi);
     }
 }

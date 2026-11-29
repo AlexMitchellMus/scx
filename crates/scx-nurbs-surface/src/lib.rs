@@ -51,7 +51,7 @@ mod surface;
 
 pub use bernstein::BernsteinForm;
 pub use compatible::CompatibleSurfaces;
-pub use enclose::About;
+pub use enclose::{About, Expansion};
 pub use error::{EnclosureCause, NetCause, NurbsSurfaceError, RestrictCause, WeightCause};
 pub use net::Net;
 pub use surface::{NurbsSurface, ParamAxis};
@@ -70,6 +70,7 @@ const _: () = {
     ok::<WeightCause>();
     ok::<EnclosureCause>();
     ok::<About<3>>();
+    ok::<Expansion<'static, 3, 2>>();
     ok::<CompatibleSurfaces<3>>();
     ok::<RestrictCause>();
     ok::<BernsteinForm<3>>();

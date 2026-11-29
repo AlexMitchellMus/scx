@@ -12,16 +12,23 @@ publish.workspace = true
 # scx-algo's box tree (the weld's pairs within a distance, the distance proof's nearest
 # triangles); scx-brep's document (the resolution a weld distance or a fit must reach) and
 # bodies (the faces a distance is measured to); scx-curve's and scx-surface's kinds (the
-# closed forms); scx-num's points, extents, intervals, budget and units.
+# closed forms); scx-num's points, extents, intervals, budget and units. scx-make's prism
+# (MK14) and scx-planar's regions: the body and profile an extrusion is recognised as.
 scx-algo = { path = "../scx-algo" }
 scx-brep = { path = "../scx-brep" }
 scx-curve = { path = "../scx-curve" }
+scx-make = { path = "../scx-make" }
 scx-num = { path = "../scx-num" }
+scx-planar = { path = "../scx-planar" }
 scx-surface = { path = "../scx-surface" }
 
 [dev-dependencies]
-# The bodies the distance proof's tests measure (a block, a cylinder).
+# The bodies the distance proof's tests measure (a block, a cylinder, an extruded L whose
+# region scx-planar builds).
+scx-planar = { path = "../scx-planar" }
 scx-testkit = { path = "../scx-testkit", features = ["bodies"] }
+# The recognised prisms' volumes, against the truth.
+scx-mass = { path = "../scx-mass" }
 
 [lints]
 workspace = true

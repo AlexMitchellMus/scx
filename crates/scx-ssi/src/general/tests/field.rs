@@ -754,6 +754,32 @@ fn a_gap_within_the_coincidence_is_a_touch_and_past_it_nothing() {
     }
 }
 
+/// A loop wider than the accuracy where the surfaces run within the coincidence: a sphere
+/// against a NURBS plane cutting a cap `1.6e-9` deep, a circle about `9.8e-5` across. The
+/// least point of the field is proved past its rounding, so the loop is traced (research 73
+/// §26b), not refused as a region of zeros nor answered as a touch.
+#[test]
+fn a_loop_within_the_coincidence_but_deeper_than_the_rounding_is_traced() {
+    let z = |o: [f64; 3]| frame(o, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let delta = 1.6e-9;
+    let t = tiny_loop(3.0, delta).unwrap();
+    let sphere = Surface::Sphere(Sphere::new(z([0.0; 3]), mm(3.0), Sense::Forward).unwrap());
+    let top = Surface::Plane(Plane::new(z([0.0, 0.0, 3.0 - delta])));
+    let case = truth_case(
+        "tiny loop",
+        [
+            (sphere, rect(0.0, 0.0, 1.0, 1.0)),
+            nurbs(&top, rect(-2.0, -2.0, 2.5, 2.5)),
+        ],
+        &t,
+        |_| true,
+        |p| p,
+    );
+    let traced = trace(&case.pair, &mut Budget::unlimited()).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(traced.branches.len(), 1, "{traced:?}");
+    holds(&case, &traced);
+}
+
 // --- nodes ------------------------------------------------------------------------------
 
 /// The SM0 figure eights, each with its node: Viviani's curve (an analytic sphere and a
@@ -896,7 +922,7 @@ fn the_field_path_answers_the_sm0_nodes_or_refuses_at_the_node() {
 /// A plane touching a torus's outside where its box's seam rim runs (`u = 0`, `v = 0`)
 /// or at `u = 1/4` on the rim `v = 0`: the touch is certified as one isolated point at
 /// the truth, in both operand orders and at two resolutions, with no branch. Before
-/// `SM9c` the corner square stalled along the rim (73 §31): the critical test ran after the
+/// `SM9c` the corner square stalled along the rim (73 §32): the critical test ran after the
 /// rim check, and a rim edge strictly signed but within the coincidence was taken for a
 /// curve along it.
 #[test]

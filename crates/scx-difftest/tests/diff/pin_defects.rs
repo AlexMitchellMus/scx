@@ -105,7 +105,13 @@ type Circle = Option<([f64; 2], f64, f64)>;
 /// plus an absolute `2^-1074`, through the pin's own formulas), on the centre, the radius or
 /// the sweep, passes a quarter of `Tol::DEFAULT`, or a decision it takes (the area against
 /// `1e-12`, the chord and the radius against `1e-9`, the long or short arc) is within its
-/// bound of the other side, or a step overflows.
+/// bound of the other side, or a step overflows; and where the pin refuses by one of those
+/// floors (scx refuses only points on one line or coincident, decided by `orient2d`, so a
+/// triple a hair off a line has its huge, valid circle).
+///
+/// Labelled better (listed in `docs/research/79-data/sk2-better.tsv`): 105 inputs the area
+/// floor refused, 27 the chord floor refused, and 49 where the pin's rounded sides of the
+/// chord took the wrong one of the long and short arcs.
 ///
 /// The pin computes `t - s` and `e - s` (exact to a rounding each), then the centre
 /// `s + (perp numerators) / d` in `f64`: the numerators and `d` cancel when the points are
@@ -248,7 +254,8 @@ fn pin_ill_conditioned(s: P, e: P, t: P) -> bool {
         e: d.e,
     };
     if d.v.abs() < 1e-12 && !abs_d.straddles(1e-12) {
-        return false;
+        // the pin refuses by its floor: a circle exists unless the points are on one line
+        return true;
     }
     let cx = sx.add(acy.mul(ab2).sub(aby.mul(ac2)).div(d));
     let cy = sy.add(abx.mul(ac2).sub(acx.mul(ab2)).div(d));
@@ -266,7 +273,8 @@ fn pin_ill_conditioned(s: P, e: P, t: P) -> bool {
         return true;
     }
     if len.v <= 1e-9 || r.v <= 1e-9 {
-        return false;
+        // the pin refuses by its floors: the circle exists
+        return true;
     }
     let (nx, ny) = (E::exact(0.0).sub(chy.div(len)), chx.div(len));
     let half = E::exact(0.5);
@@ -294,47 +302,37 @@ fn pin_ill_conditioned(s: P, e: P, t: P) -> bool {
 /// The true `three_point_circle_2d(s, e, t)`, in exact integers, each result rounded once
 /// (within `2^-51`): see [`three_point_circle_2d`].
 fn true_circle(s: P, e: P, t: P) -> Circle {
-    use core::cmp::Ordering::{Greater, Less};
+    use core::cmp::Ordering::Less;
     use scx_testkit::exact::{Int, ldexp, ratio, sqrt_ratio};
     if !s.iter().chain(&e).chain(&t).all(|v| v.is_finite()) {
         return None;
     }
     let ([sx, sy, ex, ey, tx, ty], u) = Int::of_doubles([s[0], s[1], e[0], e[1], t[0], t[1]]);
-    let ([thr_d, thr_l], v) = Int::of_doubles([1e-12, 1e-9]);
     let (ax, ay) = (sx.sub(&tx), sy.sub(&ty));
     let (bx, by) = (ex.sub(&tx), ey.sub(&ty));
     let (cx, cy) = (ex.sub(&sx), ey.sub(&sy));
     let cross = ax.mul(&by).sub(&ay.mul(&bx));
     let d = cross.add(&cross);
-    // twice the area at least 1e-12
-    if d.cmp_scaled(2 * u, &thr_d, v) == Less {
+    // on one line (or two points equal), exactly
+    if d.signum() == 0 {
         return None;
     }
     let sq = |x: &Int, y: &Int| x.mul(x).add(&y.mul(y));
-    let (a2, b2, c2) = (sq(&ax, &ay), sq(&bx, &by), sq(&cx, &cy));
-    // the chord above 1e-9, and finite
-    let thr_l2 = thr_l.mul(&thr_l);
+    let (a2, b2) = (sq(&ax, &ay), sq(&bx, &by));
     // A result is finite when below 2^1024 - 2^970 (halfway past the largest double), in
     // units of 2^w: decided exactly, as the rounding near it is not.
     let ([max, half], w) = Int::of_doubles([f64::MAX, ldexp(1.0, 970)]);
     let top = max.add(&half);
     let top2 = top.mul(&top);
     let clamp = |x: f64| x.clamp(-f64::MAX, f64::MAX);
-    if c2.cmp_scaled(2 * u, &thr_l2, 2 * v) != Greater || c2.cmp_scaled(2 * u, &top2, 2 * w) != Less
-    {
-        return None;
-    }
     // the centre's offset from t is N / d
     let nx = by.mul(&a2).sub(&ay.mul(&b2));
     let ny = ax.mul(&b2).sub(&bx.mul(&a2));
     // s - centre = (a d - N) / d, e - centre = (b d - N) / d
     let (px, py) = (ax.mul(&d).sub(&nx), ay.mul(&d).sub(&ny));
     let (qx, qy) = (bx.mul(&d).sub(&nx), by.mul(&d).sub(&ny));
-    // the radius above 1e-9, and finite: |p|^2 > 1e-18 d^2
+    // the radius finite
     let p2 = sq(&px, &py);
-    if p2.cmp_scaled(2 * u, &thr_l2.mul(&d.mul(&d)), 2 * v) != Greater {
-        return None;
-    }
     if p2.cmp_scaled(2 * u, &top2.mul(&d.mul(&d)), 2 * w) != Less {
         return None;
     }
@@ -5330,4 +5328,13 @@ pub fn r_wide() -> PinDefect<(f64, f64), scx_num::interval::Ivl> {
             }
         },
     }
+}
+
+// ---------------------------------------------------------------------------------------
+// The sheet-metal outcome difftest (`t_sheet`, research 78 SH7)
+
+/// The pin's contradictions of truth, found by `t_sheet`: the case and the quantity, as
+/// `PinDefect7`. An entry that covers no finding fails the run.
+pub fn sheet() -> Vec<PinDefect7> {
+    vec![]
 }

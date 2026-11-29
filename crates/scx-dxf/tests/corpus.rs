@@ -501,3 +501,208 @@ fn corpus_timings() {
         }
     }
 }
+
+// ---- DX10: the file model, and read(write(p)) through the corpus truth ----------------------
+
+use scx_dxf::{FileModel, Version, WriteOptions, write_shapes};
+use scx_num::hash::Rng;
+use scx_planar::{PathShape, Vertex};
+use scx_testkit::dxf::{
+    R12_STRUCTURE, R2000_STRUCTURE, check_structure, entity, entity_groups, pairs,
+};
+
+fn shape_of(x: &Expect) -> Option<PathShape> {
+    Some(match &x.shape {
+        Shape::Line { a, b } => PathShape::Line(p2(*a), p2(*b)),
+        Shape::Circle { c, r } => PathShape::Circle { c: p2(*c), r: *r },
+        Shape::Arc { c, r, a0, a1, .. } => PathShape::Arc {
+            c: p2(*c),
+            r: *r,
+            a0: *a0,
+            a1: *a1,
+        },
+        Shape::Path { verts, closed } => PathShape::BulgedPolyline {
+            vertices: verts
+                .iter()
+                .map(|(p, b)| Vertex {
+                    at: p2(*p),
+                    bulge: *b,
+                })
+                .collect(),
+            closed: *closed,
+        },
+        Shape::Ellipse {
+            c,
+            major,
+            ratio,
+            start,
+            end,
+        } => PathShape::Ellipse {
+            c: p2(*c),
+            major: scx_num::vector2d::Vec2::new(major[0], major[1]),
+            ratio: *ratio,
+            t0: *start,
+            t1: *end,
+        },
+        Shape::Spline {
+            degree,
+            knots,
+            ctrl,
+            weights,
+        } => PathShape::Spline {
+            degree: *degree as u8,
+            knots: knots.clone(),
+            ctrl: ctrl.iter().map(|c| p2(*c)).collect(),
+            weights: weights.clone(),
+        },
+        _ => return None,
+    })
+}
+
+/// A random entity of the kinds the writer writes, at height 0 with no thickness, up, on one layer.
+fn plain(rng: &mut Rng, kind: usize) -> Expect {
+    let mut e = entity(rng, kind);
+    e.z = 0.0;
+    e.thickness = 0.0;
+    e.down = false;
+    e.layer = "Walls".into();
+    e
+}
+
+fn parsed(p: &[(i32, String)]) -> Vec<(i32, String)> {
+    // Reals compare as numbers: the writer's `1.0E-7` is the testkit's `1e-7`.
+    p.iter()
+        .map(|(c, v)| match (c, v.parse::<f64>()) {
+            (0 | 1 | 2 | 3 | 8 | 100, _) | (_, Err(_)) => (*c, v.clone()),
+            (_, Ok(x)) => (*c, format!("{:?}", x.to_bits())),
+        })
+        .collect()
+}
+
+#[test]
+fn a_written_file_reads_back_to_the_corpus_truth_in_both_versions() {
+    let mut rng = Rng::new(0xD10);
+    for version in [Version::R12, Version::R2000] {
+        for round in 0..40 {
+            let kinds: &[usize] = if version == Version::R12 {
+                &[1, 2, 3, 4, 5]
+            } else {
+                &[1, 2, 3, 4, 5, 6, 7]
+            };
+            let want: Vec<Expect> = (0..8)
+                .map(|k| plain(&mut rng, kinds[(round + k) % kinds.len()]))
+                .collect();
+            let shapes: Vec<PathShape> = want.iter().filter_map(shape_of).collect();
+            let opts = WriteOptions {
+                version,
+                layer: "Walls",
+                ..WriteOptions::default()
+            };
+            let w = write_shapes(&shapes, &opts).unwrap();
+            let d = read(w.text.as_bytes(), &mut Budget::unlimited(), &Stop::new()).unwrap();
+            assert_eq!(d.entities.len(), want.len());
+            for (e, x) in d.entities.iter().zip(&want) {
+                check_entity(&d, e, x, &format!("{version:?} round {round}"));
+            }
+            // Beside the geometry, the groups: a line, circle or arc is the corpus's groups.
+            let ps = pairs(&w.text);
+            let at = ps
+                .windows(2)
+                .position(|q| q[0] == (0, "SECTION".into()) && q[1] == (2, "ENTITIES".into()))
+                .unwrap();
+            let body: Vec<(i32, String)> = ps[at + 2..]
+                .iter()
+                .take_while(|x| **x != (0, "ENDSEC".to_string()))
+                .filter(|(c, _)| !matches!(c, 5 | 330) && !(version == Version::R2000 && *c == 100))
+                .cloned()
+                .collect();
+            let simple: Vec<&Expect> = want.iter().collect();
+            if simple.iter().all(|x| {
+                matches!(
+                    x.shape,
+                    Shape::Line { .. } | Shape::Circle { .. } | Shape::Arc { .. }
+                )
+            }) {
+                let truth: Vec<(i32, String)> = want
+                    .iter()
+                    .flat_map(entity_groups)
+                    .map(|(c, v)| match v {
+                        scx_testkit::dxf::V::T(t) => (c, String::from_utf8(t).unwrap()),
+                        scx_testkit::dxf::V::I(n) => (c, n.to_string()),
+                        scx_testkit::dxf::V::R(x) => (c, format!("{x:?}")),
+                    })
+                    .collect();
+                assert_eq!(parsed(&body), parsed(&truth));
+            }
+        }
+    }
+}
+
+#[test]
+fn the_written_file_has_the_structure_the_reference_lists() {
+    let shape = [PathShape::Line(p2([0.0, 0.0]), p2([1.0, 1.0]))];
+    for (layer, units) in [("0", 0), ("Walls", 4), ("A-B C", 1), ("walls", 24)] {
+        let u = Units::from_code(units);
+        let o = WriteOptions {
+            version: Version::R2000,
+            layer,
+            units: u,
+            ..WriteOptions::default()
+        };
+        let w = write_shapes(&shape, &o).unwrap();
+        check_structure(&w.text, &R2000_STRUCTURE, &[layer], units)
+            .unwrap_or_else(|e| panic!("R2000 {layer}: {e}"));
+        let o = WriteOptions {
+            version: Version::R12,
+            layer,
+            units: u,
+            ..o
+        };
+        let w = write_shapes(&shape, &o).unwrap();
+        check_structure(&w.text, &R12_STRUCTURE, &[layer], units)
+            .unwrap_or_else(|e| panic!("R12 {layer}: {e}"));
+        // And the reader reads the whole thing: the units, the entity, the blocks.
+        let d = read(w.text.as_bytes(), &mut Budget::unlimited(), &Stop::new()).unwrap();
+        assert_eq!(d.units, u);
+        assert_eq!(d.entities.len(), 1);
+    }
+    // R2000 through DX2's reader: the two blocks, the header's version and units.
+    let w = write_shapes(
+        &shape,
+        &WriteOptions {
+            units: Units::from_code(6),
+            ..WriteOptions::default()
+        },
+    )
+    .unwrap();
+    let d = read(w.text.as_bytes(), &mut Budget::unlimited(), &Stop::new()).unwrap();
+    assert_eq!(d.version.as_ref().unwrap().0, b"AC1015");
+    assert!(d.blocks.find(b"*Model_Space").is_some() && d.blocks.find(b"*Paper_Space").is_some());
+    assert_eq!(d.units, Units::from_code(6));
+    // The structure checker has teeth: a handle twice, a dangling owner, a missing record.
+    let text = &w.text;
+    for (from, to) in [
+        ("  5\n100\n", "  5\n20\n"),
+        ("330\n1F\n", "330\n7777\n"),
+        ("ByLayer", "ByLayr"),
+        ("*Paper_Space\n", "*Paper_Spaces\n"),
+    ] {
+        let bad = text.replacen(from, to, 1);
+        assert_ne!(&bad, text, "{from}");
+        assert!(
+            check_structure(&bad, &R2000_STRUCTURE, &["0"], 6).is_err(),
+            "{from}"
+        );
+    }
+    // The bare form is DX4's: no tables, no blocks, no objects.
+    let bare = write_shapes(
+        &shape,
+        &WriteOptions {
+            file: FileModel::Entities,
+            ..WriteOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(check_structure(&bare.text, &R2000_STRUCTURE, &["0"], 0).is_err());
+    assert!(bare.text.len() < w.text.len() / 5);
+}

@@ -17,6 +17,9 @@
 //! one-sided slopes of `g / H^d` have opposite signs (a turning point no derivative's root
 //! shows). Runs of near events are read by the analytic arms' [`classify`]: one tangent at
 //! the nearest turning point, else a crossing at the one root, else a crossing at a lone end.
+//! On a plane, a span whose Bézier points all lie beyond twice `tol` on one side is far
+//! throughout (the hull): its equation is not built, and a knot between two such spans
+//! gives no probe, as every event there would be far and part nothing (74 §55g).
 //!
 //! **Overlaps.** A span whose `g` is zero within its coefficients' bound lies on the surface
 //! to rounding; the certified gap ([`curve_surface_gap`]) proves it within `tol` before it
@@ -104,9 +107,18 @@ pub(super) fn isolate(
     // Per span: whether it lies on the surface, and the end signs of its slope polynomial.
     let mut flat = Vec::with_capacity(spans.len());
     let mut slopes: Vec<(f64, f64)> = Vec::with_capacity(spans.len());
+    // Per span: whether it lies wholly beyond `tol` of a plane (and was not read).
+    let mut beyond = Vec::with_capacity(spans.len());
     for span in &spans {
         stop.check().map_err(|_| SurfaceError::Stopped)?;
         budget.charge(2).map_err(SurfaceError::Exhausted)?;
+        if matches!(target.shape, Shape::Plane) && beyond_plane(&span.net, 2.0 * tol) {
+            flat.push(false);
+            slopes.push((0.0, 0.0));
+            beyond.push(true);
+            continue;
+        }
+        beyond.push(false);
         let [x, y, z, h] = forms(&span.net)?;
         let g = equation(target.shape, &x, &y, &z, &h)?;
         if zero_within(&g) {
@@ -159,6 +171,11 @@ pub(super) fn isolate(
             continue;
         };
         let t = left.hi;
+        let skipped = |k: usize| beyond.get(k).copied().unwrap_or(false);
+        if skipped(i - 1) && skipped(i) {
+            // Far, between two far spans: it would only part runs that are already parted.
+            continue;
+        }
         events.push(Event::new(c, target, t, Kind::Probe, tol));
         let curved = |k: usize| !flat.get(k).copied().unwrap_or(true);
         if curved(i - 1) && curved(i) && a * b < 0.0 {
@@ -413,6 +430,21 @@ fn equation(
             defect(sq(&s)?.add_scaled(&b, -(4.0 * big * big)))
         }
     }
+}
+
+/// Whether a span lies wholly beyond `m` of the plane `Z = 0`, on one side: every Bézier
+/// point's `Z` beyond `m H` by its error bound, with every `H` positive. The curve is then in
+/// their hull (on a rational span, its point is `sum B_i Z_i / sum B_i H_i`, every term past
+/// `m`), so the span holds no root, no near event and no overlap, and every event it would
+/// give is far: [`isolate`] reads it as one far stretch without building its equation. `m`
+/// is twice the tolerance, so the curve's own point at the span's ends (rounded apart from
+/// the Bézier ends by far less) is far too.
+fn beyond_plane(net: &[Hb], m: f64) -> bool {
+    let side = |sign: f64| {
+        net.iter()
+            .all(|&([_, _, z, h], [_, _, ez, eh])| h - eh > 0.0 && sign * z - ez > m * (h + eh))
+    };
+    side(1.0) || side(-1.0)
 }
 
 /// Whether every coefficient of `f` is within its error bound of zero: the exact form may
