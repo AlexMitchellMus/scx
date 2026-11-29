@@ -10465,3 +10465,103 @@ Open: coarser setup columns for a traced pcurve, for example one cell per run of
 enclosed by its control hull, so the cap leaves room to refine. That change can turn an
 undecided sign into a decided one, and the coordinator should rule on it before anyone
 builds it.
+
+## 61. MS2 as built (11-30)
+
+The volume-sign engine (`scx_mass::volume_sign`, `enclose.rs`) set up one column per knot of
+a traced pcurve. On boxA/cyl/cone that came to 527,146 setup cells, four times
+`CELL_BUDGET`. `run` therefore stopped at `CellCap` straight after setup, about 6 s per side
+(§60), and the sign of shell 0 could never be decided. MS2 groups knots into coarser setup
+columns, so that setup stays well inside the cap and leaves room for refinement. It also
+replaces §60's lock with a memo passed by `&mut`.
+
+### 61.1 What changed (crate-private; no public API change)
+
+- `breaks::curve_joins` returns a pcurve's distinct interior knots along with the
+  continuity at each, `p - 1` minus one per repeat (saturating at 0). `curve_breaks` is now
+  its projection.
+- Setup counts every piece's and strip's columns across the shell first. If the total
+  would pass `SETUP_COLUMNS` (`CELL_BUDGET / 8`, 16,384), only every `every`-th knot
+  (`every = ceil(count / SETUP_COLUMNS)`) ends a column. Crossings of surface breaks and
+  range ends always end one. With `every = 1` the columns, the cells and `v` are the same
+  as before, bit for bit. The knots left inside are kept on the face data and handed to the
+  cells.
+- A cell across a join of continuity `k`, strictly inside the cell:
+  - **Span.** Taylor order `min(n, k)`. The remainder from the order-`n` coefficients over
+    the box needs the trim's `n`-th derivative to be absolutely continuous, so `n <= k`.
+    At `k = 0` the cell takes the range branch and splits along `t`.
+  - **Strip.** The Lipschitz branch (`|D(tm)| h + |D'| ∫|t - tm|`), which needs only `D`
+    to be continuous. `D'` is hulled over the pieces' jets across the knots.
+  - **Refinement.** It never raises the order of such a cell. It splits along `t` at the
+    middle join, so the joins halve with each split and the halves get their full order
+    back once no joins are left inside.
+- `Memo` holds the two recent-set stores and is passed `&mut` by disjoint field borrows
+  (`self.set` read, `self.memo` written). The `Mutex` and the `PoisonError` import are gone.
+- Tests:
+  - `a_join_is_as_smooth_as_its_multiplicity_leaves` (breaks).
+  - `grouped_columns_keep_every_other_end`.
+  - `a_cell_across_joins_holds_the_cells_between_them`. A quadratic trim with simple knots
+    and a jumping second derivative: the coarse cell must contain the sum of the fine cells
+    between its knots, and refinement must split at the middle knot. Without the order cap
+    this test fails, with an enclosure of 2.175 against a sum of 1.664.
+
+### 61.2 Measurements
+
+Case associativity-intersection boxA/cyl/cone, release, measured with throwaway timers
+(since removed) that call `volume_sign` per shell:
+
+| | before (main, §60) | after |
+|---|---|---|
+| contract per side | 6.0 s, then `SignUndecided` shell 0 | about 1.8 s, both shells decided |
+| `volume_sign` per shell call | 6 s to the cap | 0.8 to 1.0 s |
+| setup / final cells, shell 0 | 527,146 / 527,146 (cap) | 16,014 / 16,078 |
+| work units per call | 16,077,942 | 324,935 |
+| shell signs (truth) | undecided | 0 Negative (outside), 1 Positive (one-shell solid) |
+
+The case still passes.
+
+Whole algebra suite, 1,171 cases on 10 threads: the base and new binaries were each run once,
+side by side on one machine. 2,047 contract sides are common to both runs.
+- **Case verdicts.** Identical: 924 Pass, 2 Fail (both pre-existing build defects), and
+  the same skips.
+- **Contract results.** 103 sides moved from `SignUndecided` to `Ok`, across 62 cases
+  (83 on shell 0, 15 on shell 4, 5 on shell 7). No side moved the other way.
+- **Signs.** No decided sign flipped and none was lost. Every decided sign whose truth is
+  known from the region structure (outside shells Negative, one-shell solids Positive)
+  matches it, in both runs.
+- **Grouping.** 192 sign calls grouped (`every` from 3 to 60). Of these, 62 still reach the
+  cap undecided, in 44 cases (sphere, torus and turned pairs), from setups of 17.7k to
+  26.3k cells. In those calls refinement, not setup, now spends the cap.
+- **Cost.** Suite CPU went from 7,764 to 6,876 s, wall from 813 to 727 s, and peak RSS
+  from 948 to 429 MB. The biggest gains per case: de-morgan cyl/cone 183 to 76 s, and
+  associativity-intersection boxA/cyl/cone 153 to 62 s (contended wall time).
+
+### 61.3 Decisions
+
+1. **Group by count, not by the curve's bound.** For: equal-count grouping is simple and
+   predictable, keeps setup under an eighth of the cap whatever the knot count, and lets the
+   widest-first refinement find where the bound is loose. Every enclosure stays sound
+   whatever the grouping. Against: a column of quiet knots costs as much budget as a column
+   of busy ones. Sizing columns by a bound (the control hull's spread, say) could decide
+   some of the 62 calls that are still undecided. That is left open.
+2. **Cap the order at the join's continuity instead of hulling across it.** For: one rule,
+   `n <= k`, is exactly what the remainder needs, and the new test shows that without it
+   the enclosure is wrong. Against: across a C0 join the cell falls back to the range
+   branch, which is loose until the first split.
+3. **Split at the middle join, not at the parameter middle.** For: each split halves the
+   joins inside, so after `log2(every)` splits the cells are the old per-knot cells at full
+   order. Against: on unevenly spaced knots the halves can be lopsided in `t`.
+4. **Gate the grouping on the shell's total column count.** For: every shell that fitted
+   before (`every = 1`) gets the same cells and `v` bit for bit, and the 1,000-odd cases
+   without big traced pcurves are untouched. Against: one large pcurve coarsens every
+   piece in its shell, not only itself.
+5. **`&mut Memo` rather than the lock.** For: no lock exists only to satisfy the borrow
+   checker, and the evaluators state what they write. Against: `strip_value` became an
+   associated function that takes the set and the memo separately, and its closures take
+   the memo as a parameter.
+
+Open:
+- Strip Taylor across the edge curve's own knots, where they differ from the pcurve's, is
+  not split. This predates MS2.
+- Bound-sized grouping, or a larger refinement budget, for the 62 grouped calls that are
+  still undecided.

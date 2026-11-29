@@ -41,19 +41,45 @@ pub(crate) fn surface_breaks(s: &Surface, dir: Dir, lo: f64, hi: f64) -> Vec<f64
 /// A trim's own breaks strictly inside `(lo, hi)`: a NURBS curve's distinct knots. An angle
 /// curve's arc joins lie on its surface's break lines and are found as crossings.
 pub(crate) fn curve_breaks(c: &Curve2, lo: f64, hi: f64) -> Vec<f64> {
+    curve_joins(c, lo, hi).into_iter().map(|(t, _)| t).collect()
+}
+
+/// [`curve_breaks`], each with how smooth the trim is across it: a NURBS curve of degree
+/// `p` is `C^(p - m)` across a knot of multiplicity `m` (`0` when `m >= p`), a rational
+/// one too, its numerator and weight each being so.
+pub(crate) fn curve_joins(c: &Curve2, lo: f64, hi: f64) -> Vec<(f64, usize)> {
     match c {
-        Curve2::Nurbs(n) => inside(n.knots(), lo, hi),
-        // Its smoothness is its 3D curve's, at the parameter moved by its shift.
+        Curve2::Nurbs(n) => joins(n.knots(), n.degree(), lo, hi),
+        // Its smoothness is its 3D curve's, at the parameter moved by its shift (which
+        // keeps the knots' order).
         Curve2::OnChart(o) => match o.curve() {
-            Curve::Nurbs(n) if o.shift() == ParamShift::NONE => inside(n.knots(), lo, hi),
+            Curve::Nurbs(n) if o.shift() == ParamShift::NONE => {
+                joins(n.knots(), n.degree(), lo, hi)
+            }
             Curve::Nurbs(n) => {
                 let moved: Vec<f64> = n.knots().iter().map(|&k| o.shift().apply(k)).collect();
-                inside(&moved, lo, hi)
+                joins(&moved, n.degree(), lo, hi)
             }
             _ => Vec::new(),
         },
         _ => Vec::new(),
     }
+}
+
+/// The distinct values of the sorted `knots` of a degree-`p` curve strictly inside
+/// `(lo, hi)`, each with `p` less its multiplicity (at least `0`).
+fn joins(knots: &[f64], p: usize, lo: f64, hi: f64) -> Vec<(f64, usize)> {
+    let mut out: Vec<(f64, usize)> = Vec::new();
+    for &k in knots {
+        if !(lo < k && k < hi) {
+            continue;
+        }
+        match out.last_mut() {
+            Some((l, c)) if *l == k => *c = c.saturating_sub(1),
+            _ => out.push((k, p.saturating_sub(1))),
+        }
+    }
+    out
 }
 
 /// The distinct values of the sorted `knots` strictly inside `(lo, hi)`.
@@ -115,6 +141,18 @@ mod tests {
             inside(&[0.0, 0.0, 0.5, 0.5, 1.0, 2.0, 2.0], 0.0, 2.0),
             vec![0.5, 1.0]
         );
+    }
+
+    #[test]
+    fn a_join_is_as_smooth_as_its_multiplicity_leaves() {
+        let knots = [
+            0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.5, 1.5, 1.5, 2.0, 2.0, 2.0, 2.0,
+        ];
+        assert_eq!(
+            joins(&knots, 3, 0.0, 2.0),
+            vec![(0.5, 2), (1.0, 1), (1.5, 0)]
+        );
+        assert_eq!(joins(&knots, 3, 0.5, 1.5), vec![(1.0, 1)]);
     }
 
     #[test]
