@@ -1547,3 +1547,72 @@ The non-ignored corpus tests take 0.07 s and 0.17 s (debug).
 1. A real-file tier (Q11): a named permissively licensed set, with licence and provenance recorded per file, would add the oddities the generators lack.
 2. DX3's and DX4's writer (`read(write(p))` identity) will want the same `Shape`s; `entity_groups` is the shape-to-groups writer to share.
 3. Fit-point splines are checked only to pass through their points (the truth for the curve between them is the interpolation's, not the file's).
+
+## 24. DX10 as built (11-29)
+
+The file around the entities (`scx-dxf/src/file.rs`; `write.rs`), closing §22's open question 2: DX4 wrote entities only, and `write_dxf` and `write_shapes` now write, by default, a file with what the format needs besides them. TEXT and MTEXT (§22 open question 3) are not touched.
+
+### 24.1 What exists
+
+- **`WriteOptions { file: FileModel, units: Units, .. }`** (both new, `Copy` kept). `FileModel::Complete` is the default; `FileModel::Entities` is DX4's file unchanged in structure (a header and the entities). `units` is `$INSUNITS`; the default is `Units::Unitless` (0): the writer does not know what the numbers are, so it says so.
+- **R2000 (`AC1015`), complete**, in the reference's order:
+  - `HEADER`: `$ACADVER`, `$DWGCODEPAGE` (`ANSI_1252`: every byte written is ASCII), `$INSBASE`, `$HANDSEED`, `$CLAYER`, `$INSUNITS`, `$MEASUREMENT` (0 for the inch, foot, mile, microinch, mil, yard and the four US survey units, 1 for the rest of the table, absent for an unstated or unknown unit), and `$EXTMIN`/`$EXTMAX` when there are entities.
+  - `CLASSES`: `ACDBDICTIONARYWDFLT`, `ACDBPLACEHOLDER`, `LAYOUT`.
+  - `TABLES`, all nine, the empty ones included: `VPORT` (`*Active`, looking down on the extent, centred on it, a height of 1.1 times the larger of its height and width over 1.5, so the file opens zoomed to fit), `LTYPE` (`ByBlock`, `ByLayer`, `Continuous`), `LAYER` (`0` and the entities' layer, each with lineweight -3 and the `Normal` plot style), `STYLE` (`Standard`), `VIEW`, `UCS`, `APPID` (`ACAD`), `DIMSTYLE` (`Standard`; the record's handle is group 105), `BLOCK_RECORD` (`*Model_Space`, `*Paper_Space`, each naming its layout).
+  - `BLOCKS`: `*Model_Space` and `*Paper_Space`, each a `BLOCK` and an `ENDBLK` owned by its block record (the paper space's with group 67).
+  - `ENTITIES`: every entity carries its owner (group 330, the model-space block record).
+  - `OBJECTS`: the root dictionary (`ACAD_GROUP`, `ACAD_LAYOUT`, `ACAD_PLOTSTYLENAME`), an empty group dictionary, the layout dictionary with the `Model` and `Layout1` `LAYOUT` objects (each pointing at its block record, which points back), and the plot style dictionary (with default) holding the `Normal` placeholder.
+- **Handles.** The file model's are fixed below `0x100` (a layer after layer `0` from `0x30`); entities run from `0x100`; `$HANDSEED` is the next free one.
+- **R12 (`AC1009`), complete, is the minimal form kept**: `HEADER` (`$ACADVER`, `$INSBASE`, `$CLAYER`, `$INSUNITS`, the extent), `TABLES` with `LTYPE` (`CONTINUOUS`), `LAYER` (`0` and the entities' layer) and `STYLE` (`STANDARD`), `ENTITIES`, `EOF`. No handles, as before.
+- **`scx_testkit::dxf::{FileStructure, R2000_STRUCTURE, R12_STRUCTURE, check_structure, pairs}`**: the structure as data (sections in order, tables with the records each must hold, blocks, classes, root dictionary keys, layouts) and a checker that adds: counts in group 70 equal the records, `ENDTAB`/`ENDSEC`/`BLOCK`/`ENDBLK` balance, every entity's layer is in the layer table, handles are unique, every owner and pointer (330, 340, 350, 390) resolves, `$HANDSEED` is above every handle, every entity's owner is the model-space block record, the root dictionary reaches the layout dictionary and each layout is a `LAYOUT` whose block record points back, `Normal` is a plot style, and R12 has no handles.
+
+### 24.2 Where the truth comes from, and what it is not
+
+The structure is kept as data in the testkit from the format reference's list of what a drawing holds (the section order, the nine tables, the two blocks, the root dictionary and layouts), and cross-checked against the pin's writer, which opens in AutoCAD and records two lessons the reference states less plainly: a strict reader refuses a file that leaves an empty table out (the pin's #9144), and R2000 wants a lineweight and a plot style on every layer (hence `ACAD_PLOTSTYLENAME`, `Normal` and the `CLASSES`). No port of the pin's shape: its `Out` and handle scheme are its own; this writer's fixed handles and one-pass assembly are different.
+
+**Not verified against AutoCAD itself.** No AutoCAD, and no ODA or other consumer of the format, is available in this environment. What is checked is that the file is internally consistent by the checker above, that DX2's `read` reads it (the units, version, blocks and entities), and that it has the same structure as the pin's writer. Whether AutoCAD opens it without a repair message is for Brett to try: a file from `write_dxf` with one entity of each kind is the test.
+
+### 24.3 Decisions, for and against
+
+1. **`Complete` is the default, with `Entities` kept.** For: a caller who writes a file wants one that opens; the bare form is a test and diagnostic form. Against: the default output of every existing caller changes (4.4 KB more for R2000); tests and callers that read the section list had to follow (DX4's `entities` decoder now ignores the other sections and its section-list test names both forms).
+2. **One layer in the tables, the options' layer.** For: that is what the writer takes (one `layer` option); the table carries `0` and it. Against: a multi-layer drawing needs per-shape layers in the API, which is not here; the tables are written from a list so it is a small change.
+3. **The extent is a box that encloses, not a fit.** For: `$EXTMIN`/`$EXTMAX` and the `*Active` view need only hold the drawing (an arc's box is its disc's, an ellipse's the disc of its major semi-axis, a spline's its control hull, a bulge's the disc about the chord midpoint at the arc's radius plus the chord). Against: the view is larger than a fitted one for arcs; AutoCAD recomputes it on a zoom to extents.
+4. **Units are `Unitless` unless the caller says.** For: no invented unit (04's rule). Against: a caller that forgets writes a file that is unitless, which AutoCAD reads as the unit of its settings.
+5. **`$MEASUREMENT` only from known units.** For: no guess. Against: an unstated unit leaves the default (English).
+6. **The R12 minimal form has `$INSUNITS`.** For: units survive in R12 too (DX2 reads it). Against: a strict R12 reader may not know the variable; LibreCAD and QCAD write it in R12, and AutoCAD ignores unknown header variables, but this is not tried here.
+7. **A smaller `DIMSTYLE` than AutoCAD's own.** For: the pin writes a name and a flag, and AutoCAD fills the defaults (a long list copied from memory is a worse risk). Against: not tried here.
+8. **Layout object values** (sheet 420 by 297, plot flags 16, 32, 128, 512, 1024) are the pin's. For: they are known to open. Against: arbitrary; the layout is not meant to be printed from.
+
+### 24.4 Tests (`scx-dxf/tests/corpus.rs`, 2 new; `tests/write.rs`, 1 changed)
+
+- `a_written_file_reads_back_to_the_corpus_truth_in_both_versions`: 40 rounds per version of 8 random entities from `scx_testkit::dxf::entity` (R12: line, circle, arc, polylines; R2000 adds ellipse and spline, rational included), turned into `PathShape`s, written, read with DX2's `read` and compared with the corpus checker (`check_entity`: geometry, layer, elevation, thickness, normal; the quadrant arcs' exact ends, the bulge radius and sweep `4 atan b`), and where the round is lines, circles and arcs only, the written entity groups equal `entity_groups(truth)` numerically bit for bit after the handle, owner and subclass groups are removed.
+- `the_written_file_has_the_structure_the_reference_lists`: four (layer, units) pairs (`0` with 0, `Walls` with 4, `A-B C` with 1, `walls` with 24) in both versions against the structure data, read by `read` (units, version, the two blocks); the checker rejects a handle twice, a dangling owner, a missing record and a block record that does not point back; the bare form fails the structure and is under a fifth of the size.
+- `the_file_is_sections_the_reader_reads` (`write.rs`): the R2000 sections are `HEADER, CLASSES, TABLES, BLOCKS, ENTITIES, OBJECTS`; the bare form's are `HEADER, ENTITIES`.
+- 74 tests in `scx-dxf` pass (the 72 of before and these two), 288 with `scx-testkit`'s.
+
+### 24.5 Added bytes and time
+
+Release build, a throwaway timer in an uncommitted test (not committed), best of two runs on the main build machine under other jobs' load (the second run's times were about 1.5 times the first's, so only the differences between rows of one run mean anything). "Entities" is `FileModel::Entities`, "Complete" the default. Per entity inside a 1,000-entity file (bytes and microseconds), and the whole file of one entity:
+
+| R2000 entity | per entity: bytes | per entity: bytes, complete | file of one: bare | file of one: complete | fixed overhead |
+|---|---|---|---|---|---|
+| LINE | 100 | 107 | 403 B | 4,799 B | 4,396 B |
+| CIRCLE | 88 | 95 | 396 B | 4,778 B | 4,382 B |
+| ARC | 116 | 123 | 424 B | 4,806 B | 4,382 B |
+| ELLIPSE | 153 | 160 | 513 B | 4,923 B | 4,410 B |
+| SPLINE (cubic) | 269 | 276 | 571 B | 4,967 B | 4,396 B |
+| LWPOLYLINE, 10 vertices | 279 | 286 | 641 B | 5,051 B | 4,410 B |
+| R12 LINE | 64 | 64 | 314 B | 649 B | 335 B |
+| R12 CIRCLE / ARC | 50 / 66 | 50 / 66 | 305 / 321 B | 640 / 656 B | 335 B |
+| R12 POLYLINE, 10 vertices | 527 | 527 | 836 B | 1,171 B | 335 B |
+
+- **Fixed overhead** (the file model): about 4.4 KB for R2000, 335 B for R12, independent of the entities. Time: the whole file of one entity went from 4.5 us to 24.6 us (R2000 line) and 2.8 to 4.7 us (R12); about 20 us and 2 us in the run's own units (the earlier quieter run, before the pin's lessons were added, gave 13.6 us). It is paid once per file.
+- **Per entity**: R2000 +7 bytes (the `330` owner group, `330\n1F\n`); R12 +0. Time per entity inside a 1,000-entity file is the same to within the noise (R2000 line 1.42 us bare against 1.04 us complete in the one run; 0.77 and 0.77 in the quieter one). The extent bookkeeping (a box per entity, a handful of comparisons) is in both rows and is not separable from the noise. The header the bare form writes grew by `$INSBASE`, `$CLAYER`, `$INSUNITS` and the extent, so the bare file of one is 73 B larger than DX4's (330 B) and the DX4 per-entity table of §22.4 is unchanged to within 3 bytes.
+
+### 24.6 Open questions
+
+1. **Brett: open one file from `write_dxf` in AutoCAD** (R2000 and R12) and report any repair message; decisions 6 and 7 are the likeliest causes.
+2. Per-shape layers in the writer's API, and then one `LAYER` record each (decision 2).
+3. Linetypes beyond `Continuous` and layer colours (the pin has DASHED and HIDDEN with colour per layer).
+4. `$EXTMIN`/`$EXTMAX` and the view as a fit (certified boxes from `scx_planar`) rather than an enclosure.
+5. TEXT and MTEXT (§22 open question 3), the `STYLE` table's use by text, and the `\U+XXXX` encoding on the write side.
