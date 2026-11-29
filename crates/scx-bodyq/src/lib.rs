@@ -81,6 +81,10 @@
 //! two bodies' boundaries with a witness, and says whether their interiors overlap;
 //! [`faces_contact`] brackets it over chosen faces. One best-first search over pairs of
 //! face tree nodes, uv cells and edge pieces, under a budget.
+//!
+//! **Thin places** (research 74 Q4, as built in §56). [`thin_places`] lists the pairs of a
+//! body's faces, sharing no edge or vertex, that come closer than a length, each with
+//! [`faces_contact`]'s bracket and whether material or air lies between.
 
 mod along;
 mod betti;
@@ -113,6 +117,7 @@ mod sheet_seam;
 mod side;
 mod still;
 mod tangent;
+mod thin;
 mod tight;
 
 pub use betti::{Betti, betti};
@@ -163,6 +168,7 @@ pub use sheet_seam::{SheetMeet, SheetSeam, SheetSeams, sheet_seams};
 pub use side::{Along, Sides, side_at_touch, sides_along};
 pub use still::{Standing, Step, Stored, still_names};
 pub use tangent::{Tangency, tangent_all_along};
+pub use thin::{Across, Cut, ThinError, ThinPlace, Under, thin_places};
 pub use tight::{tight_body_box, tight_box, tight_box_charged};
 
 #[cfg(test)]
