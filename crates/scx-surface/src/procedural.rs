@@ -1675,8 +1675,8 @@ impl Procedural {
     ///
     /// `Refused`: [`SurfaceError::OutsideDomain`] for more than a period of a periodic
     /// direction (a revolution's turn, a conic's whole turn) or more than a turn of a conic
-    /// generator; `Unsupported`: [`SurfaceError::NotExtendable`] past a sweep's turn or a
-    /// surface carried through a volume map; [`SurfaceError::Nurbs`] for a NURBS generator
+    /// generator; `Unsupported`: [`SurfaceError::NotExtendable`] past a sweep's turn or
+    /// path or a surface carried through a volume map; [`SurfaceError::Nurbs`] for a NURBS generator
     /// whose continuation is refused; [`SurfaceError::Procedural`] where the extended
     /// definition's net cannot be built (overflow, [`ProceduralError::TooFine`]).
     pub(crate) fn extended(&self, to: Extent2d) -> Result<Option<(Self, Joints)>, SurfaceError> {
@@ -1734,12 +1734,15 @@ impl Procedural {
                 match sw.profile.extended(ParamAxis::V, tv)? {
                     None => None,
                     Some((profile, at)) => {
-                        let spans = sw.screw().spans();
-                        let points = profile.controls(FRAC_1_SQRT_2, None).pts.len();
-                        if (2 * spans + 1).saturating_mul(points) > MAX_NET_POINTS {
-                            return Err(SurfaceError::Procedural(ProceduralError::TooFine {
-                                spans,
-                            }));
+                        // A path sweep refits its net in `Self::new`, under the fit's cap.
+                        if let Some(screw) = sw.screw() {
+                            let spans = screw.spans();
+                            let points = profile.controls(FRAC_1_SQRT_2, None).pts.len();
+                            if (2 * spans + 1).saturating_mul(points) > MAX_NET_POINTS {
+                                return Err(SurfaceError::Procedural(ProceduralError::TooFine {
+                                    spans,
+                                }));
+                            }
                         }
                         note(ParamAxis::V, at);
                         Some(Definition::Sweep(Sweep {
