@@ -1,0 +1,482 @@
+// Written for solidcorex. Apache-2.0.
+//! Offsets under a draft, judged against closed forms (research 78 §7.1, TA1): a square's
+//! section, a disc's closing height, the incentre apex of a triangle, the hip-roof ridge
+//! of a rectangle, the inscribed apex of a quarter disc, the corner rules, the angle range,
+//! and events between loops.
+#![allow(clippy::panic, clippy::indexing_slicing)]
+
+use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI};
+
+use scx_num::fmath;
+use scx_num::units::Resolution;
+use scx_num::vector2d::Point2;
+use scx_planar::{
+    Corner, Draft, EventKind, LoopId, OffsetError, Region, Segment, SegmentRef, Sense, offset,
+};
+
+fn p(x: f64, y: f64) -> Point2 {
+    Point2::new(x, y)
+}
+
+fn polygon(pts: &[Point2]) -> Vec<Segment> {
+    pts.iter()
+        .zip(pts.iter().cycle().skip(1))
+        .map(|(a, b)| Segment::line(*a, *b))
+        .collect()
+}
+
+fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<Segment> {
+    polygon(&[p(x0, y0), p(x1, y0), p(x1, y1), p(x0, y1)])
+}
+
+fn region(outer: Vec<Segment>, holes: Vec<Vec<Segment>>) -> Region {
+    Region::new(outer, holes, Resolution::DEFAULT).unwrap_or_else(|e| panic!("region: {e}"))
+}
+
+fn draft(deg: f64) -> Draft {
+    Draft::new(deg.to_radians()).unwrap_or_else(|e| panic!("draft: {e}"))
+}
+
+fn close(a: f64, b: f64, tol: f64) -> bool {
+    (a - b).abs() <= tol
+}
+
+fn near(a: Point2, b: Point2, tol: f64) -> bool {
+    close(a.x, b.x, tol) && close(a.y, b.y, tol)
+}
+
+/// The start points of a loop's segments.
+fn starts(l: &[Segment]) -> Vec<Point2> {
+    l.iter().map(Segment::start).collect()
+}
+
+#[test]
+fn square_section_is_the_smaller_square() {
+    let a = 10.0;
+    let r = region(rect(0.0, 0.0, a, a), vec![]);
+    for deg in [5.0_f64, 10.0, 30.0, 45.0, 60.0] {
+        let dr = draft(deg);
+        let t = fmath::tan(deg.to_radians());
+        let o = offset(&r, dr, Corner::Extend);
+        for h in [0.5, 1.0, 2.0, 0.49 * a / t] {
+            let s = o.section(h).unwrap_or_else(|e| panic!("{deg} {h}: {e}"));
+            let side = a - 2.0 * h * t;
+            let d = h * t;
+            let want = [p(d, d), p(a - d, d), p(a - d, a - d), p(d, a - d)];
+            assert_eq!(s.outer.len(), 4);
+            for (got, want) in starts(&s.outer).iter().zip(want) {
+                assert!(near(*got, want, 1e-12), "{deg} {h}: {got:?} vs {want:?}");
+            }
+            let w = s.outer[1].start().x - s.outer[0].start().x;
+            assert!(close(w, side, 1e-12));
+        }
+        // The square closes to its centre at a / (2 tan θ).
+        let e = o.first_event().unwrap_or_else(|| panic!("{deg}: no event"));
+        assert!(close(e.height, a / (2.0 * t), 1e-12), "{deg}: {}", e.height);
+        assert!(e.proved && e.bracket[0] <= e.height && e.height <= e.bracket[1]);
+        match e.kind {
+            EventKind::Apex { point } => assert!(near(point, p(5.0, 5.0), 1e-12)),
+            k => panic!("{deg}: {k:?}"),
+        }
+    }
+}
+
+#[test]
+fn disc_closes_at_r_over_tan() {
+    let (c, rad) = (p(3.0, -2.0), 4.0);
+    let two_arcs = vec![
+        Segment::arc(c, p(7.0, -2.0), p(-1.0, -2.0), Sense::Forward),
+        Segment::arc(c, p(-1.0, -2.0), p(7.0, -2.0), Sense::Forward),
+    ];
+    for outer in [vec![Segment::circle(c, rad, Sense::Forward)], two_arcs] {
+        let r = region(outer, vec![]);
+        for deg in [10.0_f64, 30.0, 45.0, 80.0] {
+            let t = fmath::tan(deg.to_radians());
+            let o = offset(&r, draft(deg), Corner::Extend);
+            let e = o.first_event().unwrap_or_else(|| panic!("{deg}: no event"));
+            assert!(
+                close(e.height, rad / t, 1e-12 * rad / t),
+                "{deg}: {}",
+                e.height
+            );
+            assert!(e.proved);
+            match e.kind {
+                EventKind::Apex { point } => assert!(near(point, c, 1e-9)),
+                k => panic!("{deg}: {k:?}"),
+            }
+            // The section's radius is r - h tan θ.
+            let h = 0.5 * rad / t;
+            let s = o.section(h).unwrap_or_else(|e| panic!("{e}"));
+            for seg in &s.outer {
+                let q = seg.start();
+                let rr = fmath::hypot(q.x - c.x, q.y - c.y);
+                assert!(close(rr, rad - h * t, 1e-12), "{rr}");
+            }
+        }
+    }
+}
+
+#[test]
+fn triangle_closes_at_its_incentre() {
+    // issue_1449:215-216: the 3-4-5 triangle at 45° closes at (1, 1, 1).
+    let r = region(polygon(&[p(0.0, 0.0), p(4.0, 0.0), p(0.0, 3.0)]), vec![]);
+    let o = offset(&r, draft(45.0), Corner::Extend);
+    let e = o.first_event().unwrap_or_else(|| panic!("no event"));
+    assert!(close(e.height, 1.0, 1e-12), "{}", e.height);
+    match e.kind {
+        EventKind::Apex { point } => assert!(near(point, p(1.0, 1.0), 1e-12), "{point:?}"),
+        k => panic!("{k:?}"),
+    }
+    // A scalene triangle at 20°: the apex at its incentre, the inradius over tan θ.
+    let (a, b, c) = (p(0.0, 0.0), p(7.0, 1.0), p(2.0, 5.0));
+    let r = region(polygon(&[a, b, c]), vec![]);
+    let (la, lb, lc) = (b.distance(c), c.distance(a), a.distance(b));
+    let per = la + lb + lc;
+    let inc = p(
+        (la * a.x + lb * b.x + lc * c.x) / per,
+        (la * a.y + lb * b.y + lc * c.y) / per,
+    );
+    let area = 0.5 * ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)).abs();
+    let inr = 2.0 * area / per;
+    let t = fmath::tan(20.0_f64.to_radians());
+    let o = offset(&r, draft(20.0), Corner::Round);
+    let e = o.first_event().unwrap_or_else(|| panic!("no event"));
+    assert!(close(e.height, inr / t, 1e-12 * inr / t), "{}", e.height);
+    match e.kind {
+        EventKind::Apex { point } => assert!(near(point, inc, 1e-12), "{point:?} {inc:?}"),
+        k => panic!("{k:?}"),
+    }
+}
+
+#[test]
+fn strip_closes_to_its_ridge() {
+    // issue_1449: the strip 20 x 2 at 10° closes at z* = b / (2 t) along a ridge a - b long.
+    let (a, b) = (20.0, 2.0);
+    let r = region(rect(0.0, 0.0, a, b), vec![]);
+    let t = fmath::tan(10.0_f64.to_radians());
+    let o = offset(&r, draft(10.0), Corner::Extend);
+    let e = o.first_event().unwrap_or_else(|| panic!("no event"));
+    assert!(close(e.height, b / (2.0 * t), 1e-12), "{}", e.height);
+    match e.kind {
+        EventKind::Ridge { from, to } => {
+            let (lo, hi) = if from.x < to.x {
+                (from, to)
+            } else {
+                (to, from)
+            };
+            assert!(near(lo, p(1.0, 1.0), 1e-12), "{lo:?}");
+            assert!(near(hi, p(19.0, 1.0), 1e-12), "{hi:?}");
+        }
+        k => panic!("{k:?}"),
+    }
+}
+
+#[test]
+fn near_square_rectangle_ridge_or_apex() {
+    // issue_1449:340: the rectangle 2 x (2 + δ) at 45° closes at height 1; a ridge δ long
+    // when δ is above the resolution, an apex when below.
+    for (delta, ridge) in [(1e-3, true), (1e-12, false)] {
+        let r = region(rect(0.0, 0.0, 2.0 + delta, 2.0), vec![]);
+        let o = offset(&r, draft(45.0), Corner::Extend);
+        let e = o.first_event().unwrap_or_else(|| panic!("no event"));
+        assert!(close(e.height, 1.0, 1e-12), "{}", e.height);
+        match (e.kind, ridge) {
+            (EventKind::Ridge { from, to }, true) => {
+                assert!(close(from.distance(to), delta, 1e-12));
+                assert!(close(from.y, 1.0, 1e-12) && close(to.y, 1.0, 1e-12));
+            }
+            (EventKind::Apex { point }, false) => assert!(near(point, p(1.0, 1.0), 1e-9)),
+            (k, _) => panic!("{delta}: {k:?}"),
+        }
+    }
+}
+
+#[test]
+fn quarter_disc_closes_at_its_inscribed_centre() {
+    // issue_1449:322: R = 10 at 45°; the apex at (ρ, ρ), ρ = R sin45 / (1 + sin45).
+    let big = 10.0;
+    let outer = vec![
+        Segment::line(p(0.0, 0.0), p(big, 0.0)),
+        Segment::arc(p(0.0, 0.0), p(big, 0.0), p(0.0, big), Sense::Forward),
+        Segment::line(p(0.0, big), p(0.0, 0.0)),
+    ];
+    let r = region(outer, vec![]);
+    let h = FRAC_1_SQRT_2;
+    let rho = big * h / (1.0 + h);
+    for corner in [Corner::Extend, Corner::Tangent, Corner::Round] {
+        let o = offset(&r, draft(45.0), corner);
+        let e = o.first_event().unwrap_or_else(|| panic!("no event"));
+        assert!(
+            close(e.height, rho, 1e-12),
+            "{corner:?}: {} vs {rho}",
+            e.height
+        );
+        match e.kind {
+            EventKind::Apex { point } => {
+                assert!(near(point, p(rho, rho), 1e-9), "{point:?}");
+                // On the bisector at R / (1 + sin45) from the corner.
+                assert!(close(fmath::hypot(point.x, point.y), big / (1.0 + h), 1e-9));
+            }
+            k => panic!("{corner:?}: {k:?}"),
+        }
+    }
+}
+
+#[test]
+fn circular_segment_closes_at_its_inscribed_circle() {
+    // The segment of a circle of radius R cut by a chord at distance c from the centre:
+    // its inscribed circle has radius (R - c) / 2.
+    let (s, c) = (4.0, 3.0);
+    let big = fmath::hypot(s, c);
+    let centre = p(0.0, -c);
+    let outer = vec![
+        Segment::line(p(-s, 0.0), p(s, 0.0)),
+        Segment::arc(centre, p(s, 0.0), p(-s, 0.0), Sense::Forward),
+    ];
+    let r = region(outer, vec![]);
+    let o = offset(&r, draft(45.0), Corner::Extend);
+    let e = o.first_event().unwrap_or_else(|| panic!("no event"));
+    let want = (big - c) / 2.0;
+    assert!(close(e.height, want, 1e-12), "{} vs {want}", e.height);
+    match e.kind {
+        EventKind::Apex { point } => assert!(near(point, p(0.0, want), 1e-6), "{point:?}"),
+        k => panic!("{k:?}"),
+    }
+}
+
+#[test]
+fn outward_rectangle_keeps_its_corners() {
+    // issue_1449: the rectangle 20 x 10 at -10°: every corner moves out by o = h tan 10.
+    let r = region(rect(0.0, 0.0, 20.0, 10.0), vec![]);
+    let o = offset(&r, draft(-10.0), Corner::Extend);
+    assert!(o.first_event().is_none());
+    let h = 7.0;
+    let off = h * fmath::tan(10.0_f64.to_radians());
+    let s = o.section(h).unwrap_or_else(|e| panic!("{e}"));
+    let want = [
+        p(-off, -off),
+        p(20.0 + off, -off),
+        p(20.0 + off, 10.0 + off),
+        p(-off, 10.0 + off),
+    ];
+    assert_eq!(s.outer.len(), 4);
+    for (got, want) in starts(&s.outer).iter().zip(want) {
+        assert!(near(*got, want, 1e-12), "{got:?} vs {want:?}");
+    }
+    // Rounded corners: four lines and four quarter circles of radius o.
+    let o = offset(&r, draft(-10.0), Corner::Round);
+    let s = o.section(h).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(s.outer.len(), 8);
+    let arcs = s
+        .outer
+        .iter()
+        .filter(|g| matches!(g, Segment::Arc { .. }))
+        .count();
+    assert_eq!(arcs, 4);
+}
+
+#[test]
+fn the_sign_picks_the_side() {
+    let r = region(rect(0.0, 0.0, 6.0, 4.0), vec![]);
+    let area = |s: &[Segment]| {
+        starts(s)
+            .iter()
+            .zip(starts(s).iter().cycle().skip(1))
+            .map(|(a, b)| a.x * b.y - a.y * b.x)
+            .sum::<f64>()
+            / 2.0
+    };
+    let inward = offset(&r, draft(20.0), Corner::Extend);
+    let outward = offset(&r, draft(-20.0), Corner::Extend);
+    let si = inward.section(1.0).unwrap_or_else(|e| panic!("{e}"));
+    let so = outward.section(1.0).unwrap_or_else(|e| panic!("{e}"));
+    assert!(area(&si.outer) < 24.0 && area(&so.outer) > 24.0);
+    // A zero angle moves nothing and has no event.
+    let zero = offset(&r, draft(0.0), Corner::Extend);
+    assert!(zero.first_event().is_none());
+    let sz = zero.section(100.0).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(sz.outer, r.outer().segments());
+}
+
+#[test]
+fn angle_out_of_range_is_refused() {
+    for a in [
+        FRAC_PI_2,
+        -FRAC_PI_2,
+        100.0_f64.to_radians(),
+        PI,
+        f64::NAN,
+        f64::INFINITY,
+    ] {
+        match Draft::new(a) {
+            Err(e @ OffsetError::AngleOutOfRange { .. }) => {
+                assert_eq!(e.name(), "AngleOutOfRange");
+            }
+            other => panic!("{a}: {other:?}"),
+        }
+    }
+    assert!(Draft::new(89.9_f64.to_radians()).is_ok());
+    assert!(Draft::new(-89.9_f64.to_radians()).is_ok());
+}
+
+#[test]
+fn heights_past_the_event_are_refused() {
+    let r = region(rect(0.0, 0.0, 2.0, 2.0), vec![]);
+    let o = offset(&r, draft(45.0), Corner::Extend);
+    assert!(o.section(0.999).is_ok());
+    assert!(matches!(o.section(1.0), Err(OffsetError::PastEvent { .. })));
+    assert!(matches!(
+        o.section(-1.0),
+        Err(OffsetError::HeightOutOfRange { .. })
+    ));
+    assert!(matches!(
+        o.section(f64::NAN),
+        Err(OffsetError::HeightOutOfRange { .. })
+    ));
+}
+
+#[test]
+fn half_disc_outward_corner_rules() {
+    // The half disc of radius R drafted outward: Extend continues the line and the arc to
+    // their meet; Tangent adds a vertical piece at each corner; Round adds a quarter circle.
+    let big = 10.0;
+    let outer = vec![
+        Segment::line(p(-big, 0.0), p(big, 0.0)),
+        Segment::arc(p(0.0, 0.0), p(big, 0.0), p(-big, 0.0), Sense::Forward),
+    ];
+    let r = region(outer, vec![]);
+    let h = 3.0;
+    let d = h * fmath::tan(15.0_f64.to_radians());
+    for (corner, count) in [
+        (Corner::Extend, 2),
+        (Corner::Tangent, 4),
+        (Corner::Round, 4),
+    ] {
+        let o = offset(&r, draft(-15.0), corner);
+        assert!(
+            o.first_event().is_none(),
+            "{corner:?}: {:?}",
+            o.first_event()
+        );
+        let s = o.section(h).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(s.outer.len(), count, "{corner:?}: {:?}", s.outer);
+        let first = s.outer[0];
+        match corner {
+            // The line y = -d meets the circle of radius R + d.
+            Corner::Extend => {
+                let x = ((big + d) * (big + d) - d * d).sqrt();
+                assert!(near(first.end(), p(x, -d), 1e-12), "{first:?}");
+            }
+            // The line meets the arc's end tangent x = R + d.
+            Corner::Tangent => assert!(near(first.end(), p(big + d, -d), 1e-12)),
+            Corner::Round => assert!(near(first.end(), p(big, -d), 1e-12)),
+        }
+    }
+}
+
+#[test]
+fn concave_arc_corner_parts_under_extend() {
+    // A square whose left side is an arc bulging in, about (-5, 5): drafted outward, the
+    // bottom line y = -|d| and the arc's circle of radius √50 - |d| part at
+    // |d| = (√50 - 5) / 2. Tangent and Round never part.
+    let outer = vec![
+        Segment::line(p(0.0, 0.0), p(10.0, 0.0)),
+        Segment::line(p(10.0, 0.0), p(10.0, 10.0)),
+        Segment::line(p(10.0, 10.0), p(0.0, 10.0)),
+        Segment::arc(p(-5.0, 5.0), p(0.0, 10.0), p(0.0, 0.0), Sense::Reversed),
+    ];
+    let r = region(outer, vec![]);
+    let t = fmath::tan(30.0_f64.to_radians());
+    let want = (50.0_f64.sqrt() - 5.0) / 2.0 / t;
+    let o = offset(&r, draft(-30.0), Corner::Extend);
+    let e = o.first_event().unwrap_or_else(|| panic!("no event"));
+    assert!(close(e.height, want, 1e-9), "{} vs {want}", e.height);
+    assert!(matches!(e.kind, EventKind::Apart { .. }), "{:?}", e.kind);
+    for corner in [Corner::Tangent, Corner::Round] {
+        let o = offset(&r, draft(-30.0), corner);
+        if let Some(e) = o.first_event() {
+            assert!(
+                !matches!(e.kind, EventKind::Apart { .. }),
+                "{corner:?}: {e:?}"
+            );
+            assert!(e.height > want, "{corner:?}: {e:?}");
+        }
+    }
+}
+
+#[test]
+fn hole_meets_outer_loop() {
+    // A square hole 1 from the left side: both move 0.5 inward before they meet.
+    let hole = rect(1.0, 4.0, 3.0, 6.0);
+    let r = region(rect(0.0, 0.0, 10.0, 10.0), vec![hole]);
+    let o = offset(&r, draft(45.0), Corner::Extend);
+    let e = o.first_event().unwrap_or_else(|| panic!("no event"));
+    assert!(close(e.height, 0.5, 1e-12), "{}", e.height);
+    match e.kind {
+        EventKind::WallsMeet { at, between } => {
+            assert!(close(at.x, 0.5, 1e-12), "{at:?}");
+            let loops = [between[0].in_loop, between[1].in_loop];
+            assert!(loops.contains(&LoopId::Outer), "{between:?}");
+            assert!(
+                loops.iter().any(|l| matches!(l, LoopId::Hole(0))),
+                "{between:?}"
+            );
+        }
+        k => panic!("{k:?}"),
+    }
+    // The hole grows: at height 0.25 it is the square 1.5 wide.
+    let s = o.section(0.25).unwrap_or_else(|e| panic!("{e}"));
+    let hp = starts(&s.holes[0]);
+    let (xmin, xmax) = hp
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), q| {
+            (a.min(q.x), b.max(q.x))
+        });
+    assert!(close(xmax - xmin, 2.5, 1e-12));
+}
+
+#[test]
+fn disc_hole_touches_the_outer_side() {
+    // A hole of radius 1 at (3, 5): the gap of 2 closes when each has moved 1.
+    let hole = vec![Segment::circle(p(3.0, 5.0), 1.0, Sense::Reversed)];
+    let r = region(rect(0.0, 0.0, 10.0, 10.0), vec![hole]);
+    let t = fmath::tan(30.0_f64.to_radians());
+    let o = offset(&r, draft(30.0), Corner::Extend);
+    let e = o.first_event().unwrap_or_else(|| panic!("no event"));
+    assert!(close(e.height, 1.0 / t, 1e-12), "{}", e.height);
+    match e.kind {
+        EventKind::WallsMeet { at, between } => {
+            assert!(near(at, p(1.0, 5.0), 1e-9), "{at:?}");
+            assert!(between.contains(&SegmentRef {
+                in_loop: LoopId::Hole(0),
+                segment: 0
+            }));
+        }
+        k => panic!("{k:?}"),
+    }
+}
+
+#[test]
+fn notch_vertex_splits_the_far_side() {
+    // A U shape: the notch's inner corners move out as the region narrows; the arms close
+    // first (each is 2 wide: 1 / tan θ), before the base (3 high).
+    let outer = polygon(&[
+        p(0.0, 0.0),
+        p(8.0, 0.0),
+        p(8.0, 6.0),
+        p(6.0, 6.0),
+        p(6.0, 3.0),
+        p(2.0, 3.0),
+        p(2.0, 6.0),
+        p(0.0, 6.0),
+    ]);
+    let r = region(outer, vec![]);
+    let o = offset(&r, draft(45.0), Corner::Extend);
+    let e = o.first_event().unwrap_or_else(|| panic!("no event"));
+    assert!(close(e.height, 1.0, 1e-12), "{}", e.height);
+    assert!(
+        matches!(e.kind, EventKind::WallsMeet { .. }),
+        "{:?}",
+        e.kind
+    );
+}

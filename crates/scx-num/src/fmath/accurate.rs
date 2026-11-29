@@ -356,6 +356,24 @@ pub(super) fn sin_quadrant(x: f64, quarters: u32) -> f64 {
     })
 }
 
+/// `sin(a + quarters 90 deg)` for `a = 90 n + r` degrees, correctly rounded: `r` a nonzero
+/// double with `|r| <= 46`, `n` its quadrant. `y = r pi/180` in [`Big`] (`pi/2` truncated to
+/// `p` limbs, divided by 90, multiplied by `r`: each a unit or two of `2^(1 - 64p)`, far
+/// inside [`C`]), then the series.
+#[cold]
+#[inline(never)]
+pub(super) fn sin_quadrant_deg(n: u32, r: f64, quarters: u32) -> f64 {
+    ziv(C, |p| {
+        let y = Big::from_f64(r, p).mul(Big::constant(&PIO2_BIG, p).div_small(90));
+        match (n + quarters) & 3 {
+            0 => sin_series(y, p),
+            1 => cos_series(y, p),
+            2 => sin_series(y, p).neg(),
+            _ => cos_series(y, p).neg(),
+        }
+    })
+}
+
 /// `tan x`, correctly rounded, for a finite nonzero `x`.
 #[cold]
 #[inline(never)]

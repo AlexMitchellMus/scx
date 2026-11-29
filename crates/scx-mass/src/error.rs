@@ -65,6 +65,13 @@ pub enum MassRefusal {
         /// The edge.
         edge: EdgeId,
     },
+    /// A face that is not a plane bounded by straight edges ([`faceted_volume`]).
+    ///
+    /// [`faceted_volume`]: crate::faceted_volume
+    NotFaceted {
+        /// The face.
+        face: FaceId,
+    },
 }
 
 /// What this method does not measure yet.
@@ -147,6 +154,7 @@ impl MassError {
             Self::Refused(MassRefusal::NoShell { .. }) => "no_shell",
             Self::Refused(MassRefusal::NotOutward { .. }) => "not_outward",
             Self::Refused(MassRefusal::OpenBoundary { .. }) => "open_boundary",
+            Self::Refused(MassRefusal::NotFaceted { .. }) => "not_faceted",
             Self::Unsupported(MassUnsupported::VWrap { .. }) => "v_wrap",
             Self::Unsupported(MassUnsupported::NetWinding { .. }) => "net_winding",
             Self::Unsupported(MassUnsupported::NoBox { .. }) => "no_box",
@@ -182,6 +190,9 @@ impl fmt::Display for MassError {
             }
             Self::Refused(MassRefusal::OpenBoundary { edge }) => {
                 write!(f, "{edge}: its uses do not balance, the faces do not close")
+            }
+            Self::Refused(MassRefusal::NotFaceted { face }) => {
+                write!(f, "{face}: not a plane bounded by straight edges")
             }
             Self::Unsupported(MassUnsupported::VWrap { face }) => {
                 write!(f, "{face}: a loop winds round the v period")

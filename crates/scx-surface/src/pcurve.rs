@@ -79,7 +79,7 @@ const SAMPLES: usize = 9;
 const NEAR: f64 = 1e-6;
 
 /// The samples [`on_chart`] unwraps the angle across, ends included.
-const DENSE: usize = 64;
+pub(crate) const DENSE: usize = 64;
 
 /// How many times [`on_chart`] may halve a step that turns too fast (near the axis).
 const MAX_HALVINGS: usize = 40;
@@ -712,14 +712,14 @@ fn on_chart(
     }
 }
 
-fn coord(at: [f64; 2], k: usize) -> f64 {
+pub(crate) fn coord(at: [f64; 2], k: usize) -> f64 {
     at.get(k).copied().unwrap_or(f64::NAN)
 }
 
 /// Walk from `(t0, at0)` to the parameter `t1` (its point `p1`): push `t1`'s coordinates,
 /// each periodic one the period's copy nearest the previous, halving the step (to a depth of
 /// `MAX_HALVINGS`) while a periodic one turns by an eighth of its period or more.
-fn step(
+pub(crate) fn step(
     chart: &Chart,
     curve: &Curve,
     periods: [Option<f64>; 2],
@@ -759,7 +759,7 @@ fn step(
 /// The parameter inside the interval where the curve meets the surface's axis, within
 /// `tol`: each sample nearer the axis than both its neighbours and than the chord between
 /// them (so the curve might reach the axis between them) is refined by golden section.
-fn axis_crossing(
+pub(crate) fn axis_crossing(
     ts: &[f64; DENSE],
     points: &[Point3; DENSE],
     axes: &Axes,
@@ -1115,7 +1115,7 @@ fn ruling(
 
 /// `u` moved by whole periods into the window `[base, base + period)` of a periodic
 /// direction; unchanged otherwise.
-fn in_window(u: f64, window: ParamDomain) -> f64 {
+pub(crate) fn in_window(u: f64, window: ParamDomain) -> f64 {
     let ParamDomain::Periodic { period, base, .. } = window else {
         return u;
     };

@@ -1,0 +1,359 @@
+// Written for solidcorex. Apache-2.0.
+//! [`split`]: a solid cut in two by a surface or by a sheet, both sides from one pass
+//! (BO15; 75 §2.6, §7).
+//!
+//! **One pipeline (R1).** The split is stages 1 to 6 once, over the body and the tool, and
+//! one build that keeps every cell of the body solid with the tool's pieces inside it as
+//! walls: one body whose regions are the two sides, each a solid of its own, the faces
+//! between them shared. Nothing is copied per side and no Boolean is run twice (the pin's
+//! `split_body` slices two copies, `O/split.rs:483-484`).
+//!
+//! - **A plane** is the half-space behind it cut down to a block, as [`section`](crate::section)
+//!   makes it: the block's face on the plane reaches past the body's box on every side and its
+//!   other faces lie clear of it, so stage 1 pairs only that face with the body's. A cell in
+//!   the block is behind the plane, one out of it in front: the sides are read off the cells.
+//! - **A sheet** has no material, so its cells do not tell its sides apart. Its faces are
+//!   turned to agree with the face `facing` across the edges two of them share, and each wall
+//!   piece's region on its front side is in front of the sheet where its sheet face agrees
+//!   with `facing`, behind it where it is turned. A sheet that leaves a region of the body
+//!   with no wall piece on it, or one region on both sides, does not divide the body
+//!   ([`SplitRefusal::DoesNotDivide`]).
+//!
+//! The body is operand 0 of the result's lineage, the tool operand 1.
+
+use std::collections::BTreeMap;
+
+use scx_brep::op::{Cx, Done, Report};
+use scx_brep::{Brep, Document, Entity, FaceId, FaceSide, Operand, Origin, RegionId};
+use scx_num::budget::Budget;
+use scx_num::vector3d::Vec3;
+use scx_surface::{Plane, Surface, SurfaceKind};
+
+use crate::boolean::{NoItems, meet, same_document};
+use crate::build::{Built, build};
+use crate::cells::{Faces, Labels, Membership, Rule};
+use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
+use crate::geom::Operands;
+use crate::given::Incidences;
+use crate::section;
+
+/// What a body is cut by.
+#[derive(Debug, Clone, Copy)]
+pub enum Tool<'a> {
+    /// A surface, unbounded: a plane's front is the side its normal points to.
+    Surface(&'a Surface),
+    /// A sheet of the body's document, its sides named by face `facing`'s: in front is the
+    /// side that face's normal points to. Its other faces are read turned to agree with
+    /// `facing` across the edges two of them share.
+    Sheet {
+        /// The sheet: every face void on both sides.
+        sheet: &'a Brep,
+        /// The face whose normal names the sides.
+        facing: FaceId,
+    },
+}
+
+/// A body split in two: one body holding both sides, each side's regions listed.
+#[derive(Debug, Clone)]
+pub struct Sides {
+    /// The body, its solid regions the two sides with the tool's pieces between them as
+    /// walls (each used by a shell of either side), what changed and the work done.
+    pub done: Done<NoItems>,
+    /// The regions in front of the tool, ascending.
+    pub front: Vec<RegionId>,
+    /// The regions behind it, ascending.
+    pub back: Vec<RegionId>,
+}
+
+/// Why a split is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SplitRefusal {
+    /// The body is not solids: it has no solid region, or a face with solid or void on
+    /// both sides.
+    NotSolid,
+    /// The sheet has a solid region, or no face.
+    NotSheet,
+    /// `facing` is not a face of the sheet.
+    NoFace(FaceId),
+    /// The sheet's faces cannot all be turned to agree with `facing` (a face reached
+    /// turned both ways, or not reached across edges two faces share) where it cuts the
+    /// body: the face named.
+    Unoriented(FaceId),
+    /// The sheet does not divide the body: a region of the result has no piece of the
+    /// sheet on its boundary (the sheet misses it, or ends inside it), or has the sheet's
+    /// front on one piece and its back on another.
+    DoesNotDivide,
+}
+
+/// Why a split is not answered yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SplitUnsupported {
+    /// The cutting surface is not a plane: a tool body bounded by a curved surface waits
+    /// (its kind given).
+    Surface(SurfaceKind),
+}
+
+const fn refused(cause: SplitRefusal) -> BooleanError {
+    BooleanError::Refused(BooleanRefusal::Split(cause))
+}
+
+const fn defect() -> BooleanError {
+    BooleanError::Defect(BooleanDefect::Build)
+}
+
+/// `body` split by `tool`, built in `body.edit()` (75 §2.6): the regions in front of the
+/// tool and behind it, in one body, the tool's pieces inside the body walls between them.
+/// A plane that misses the body leaves it whole on one side and nothing on the other.
+///
+/// # Errors
+///
+/// - [`SplitRefusal`] (as [`BooleanRefusal::Split`]): a body that is not solids, a tool
+///   sheet that is not a sheet or lacks `facing`, a sheet that cannot be turned to agree
+///   with `facing` where it cuts, or that does not divide the body.
+/// - [`SplitUnsupported`] (as [`BooleanUnsupported::Split`]): a surface that is not a plane.
+/// - [`BooleanRefusal::OtherDocument`] for an operand of another resolution than
+///   `cx.doc`'s.
+/// - As [`combine`](crate::combine) otherwise: NURBS faces, pairs with no closed form, the
+///   budget, the stop flag, defects.
+pub fn split(body: &Brep, tool: &Tool<'_>, cx: &mut Cx<'_>) -> Result<Sides, BooleanError> {
+    solid(body)?;
+    same_document(body, Operand::from_raw(0), cx)?;
+    match *tool {
+        Tool::Surface(Surface::Plane(plane)) => by_plane(body, plane, cx),
+        Tool::Surface(other) => Err(BooleanError::Unsupported(BooleanUnsupported::Split(
+            SplitUnsupported::Surface(SurfaceKind::of(other)),
+        ))),
+        Tool::Sheet { sheet, facing } => {
+            same_document(sheet, Operand::from_raw(1), cx)?;
+            by_sheet(body, sheet, facing, cx)
+        }
+    }
+}
+
+/// Refuses a body that is not solids: every face solid on one side and void on the
+/// other, and some region solid.
+fn solid(body: &Brep) -> Result<(), BooleanError> {
+    let mut any = false;
+    for f in body.faces() {
+        let front = f.shell(FaceSide::Front).region().is_solid();
+        let back = f.shell(FaceSide::Back).region().is_solid();
+        if front == back {
+            return Err(refused(SplitRefusal::NotSolid));
+        }
+        any = true;
+    }
+    if any {
+        Ok(())
+    } else {
+        Err(refused(SplitRefusal::NotSolid))
+    }
+}
+
+fn in_body(m: Membership) -> bool {
+    m.contains(0)
+}
+
+/// The body whole, all on one side.
+fn whole(body: &Brep, front: bool, doc: Document) -> Result<Sides, BooleanError> {
+    let (out, changes) = body.edit().finish(&doc).map_err(|_| defect())?;
+    let regions: Vec<RegionId> = out
+        .regions()
+        .filter(|r| r.is_solid())
+        .map(scx_brep::Region::id)
+        .collect();
+    let (front, back) = if front {
+        (regions, Vec::new())
+    } else {
+        (Vec::new(), regions)
+    };
+    Ok(Sides {
+        done: Done::new(out, changes, Report::empty(0)),
+        front,
+        back,
+    })
+}
+
+/// The split by a plane: the cells in the block behind it are the back.
+fn by_plane(body: &Brep, plane: &Plane, cx: &mut Cx<'_>) -> Result<Sides, BooleanError> {
+    let doc = *cx.doc;
+    let Some(block) = section::tool(body, plane, doc)? else {
+        let n: Vec3 = plane.frame().z().as_vec();
+        let c = body.bounding_box().ok_or_else(defect)?.mid();
+        return whole(body, (c - plane.frame().origin()).dot(n) > 0.0, doc);
+    };
+    let rule = Rule {
+        solid: &in_body,
+        faces: Faces::Walls,
+    };
+    let mut budget = cx.budget();
+    let built = walls(
+        Operands { a: body, b: &block },
+        &rule,
+        true,
+        doc,
+        &mut budget,
+        cx,
+    )?;
+    let cells = built.cells.ok_or_else(defect)?;
+    let (mut front, mut back) = (Vec::new(), Vec::new());
+    for (r, m) in cells {
+        if !in_body(m) {
+            continue;
+        }
+        if m == Membership::A {
+            front.push(r);
+        } else if m == Membership::BOTH {
+            back.push(r);
+        } else {
+            return Err(defect());
+        }
+    }
+    Ok(Sides {
+        done: Done::new(built.body, built.changes, Report::empty(budget.used())),
+        front,
+        back,
+    })
+}
+
+/// Stages 1 to 6 over `ops` and the one build of `rule`.
+fn walls(
+    ops: Operands<'_>,
+    rule: &Rule<'_>,
+    cells: bool,
+    doc: Document,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Built, BooleanError> {
+    let (met, _) = meet(ops, &Incidences::NONE, doc, budget, cx.stop)?;
+    build(
+        ops,
+        met.imprinted,
+        &met.ff,
+        &met.classes,
+        rule,
+        Labels::PLAIN,
+        cells,
+        doc,
+        budget,
+        cx.stop,
+    )
+}
+
+/// Both sides in the body: a piece of the sheet inside it.
+fn both_in_body(m: Membership, o: Membership) -> bool {
+    m.contains(0) && o.contains(0)
+}
+
+/// The split by a sheet: each region named by the sheet pieces on its boundary.
+fn by_sheet(
+    body: &Brep,
+    sheet: &Brep,
+    facing: FaceId,
+    cx: &mut Cx<'_>,
+) -> Result<Sides, BooleanError> {
+    if sheet.faces().len() == 0 || sheet.regions().any(scx_brep::Region::is_solid) {
+        return Err(refused(SplitRefusal::NotSheet));
+    }
+    if sheet.face(facing).is_none() {
+        return Err(refused(SplitRefusal::NoFace(facing)));
+    }
+    let turned = turned(sheet, facing);
+    let doc = *cx.doc;
+    let rule = Rule {
+        solid: &in_body,
+        faces: Faces::Where(&both_in_body),
+    };
+    let mut budget = cx.budget();
+    let built = walls(
+        Operands { a: body, b: sheet },
+        &rule,
+        false,
+        doc,
+        &mut budget,
+        cx,
+    )?;
+    // Each region's side: `Some(true)` in front.
+    let mut side: BTreeMap<RegionId, bool> = BTreeMap::new();
+    let mut name = |r: RegionId, front: bool| -> Result<(), BooleanError> {
+        match side.insert(r, front) {
+            Some(was) if was != front => Err(refused(SplitRefusal::DoesNotDivide)),
+            _ => Ok(()),
+        }
+    };
+    for f in built.body.faces() {
+        let Some(origins) = built.changes.faces.origins(f.id()) else {
+            continue;
+        };
+        for o in origins {
+            let Origin::Operand(op, Entity::Face(of)) = *o else {
+                continue;
+            };
+            if op.raw() != 1 {
+                continue;
+            }
+            let Some(&t) = turned.get(&of) else {
+                return Err(refused(SplitRefusal::Unoriented(of)));
+            };
+            let t = t.ok_or_else(|| refused(SplitRefusal::Unoriented(of)))?;
+            name(f.shell(FaceSide::Front).region().id(), !t)?;
+            name(f.shell(FaceSide::Back).region().id(), t)?;
+        }
+    }
+    let (mut front, mut back) = (Vec::new(), Vec::new());
+    for r in built.body.regions().filter(|r| r.is_solid()) {
+        match side.get(&r.id()) {
+            Some(true) => front.push(r.id()),
+            Some(false) => back.push(r.id()),
+            None => return Err(refused(SplitRefusal::DoesNotDivide)),
+        }
+    }
+    Ok(Sides {
+        done: Done::new(built.body, built.changes, Report::empty(budget.used())),
+        front,
+        back,
+    })
+}
+
+/// Each face of `sheet` reached from `facing` across edges two faces share: `Some(true)`
+/// where it is turned against `facing`, `None` where it is reached both ways.
+fn turned(sheet: &Brep, facing: FaceId) -> BTreeMap<FaceId, Option<bool>> {
+    let mut out: BTreeMap<FaceId, Option<bool>> = BTreeMap::new();
+    out.insert(facing, Some(false));
+    let mut todo = vec![facing];
+    while let Some(f) = todo.pop() {
+        let Some(Some(t)) = out.get(&f).copied() else {
+            continue;
+        };
+        let Some(face) = sheet.face(f) else {
+            continue;
+        };
+        for l in face.loops() {
+            for u in l.uses() {
+                let e = u.edge();
+                let fins: Vec<_> = e.fins().collect();
+                let [p, q] = fins.as_slice() else {
+                    continue;
+                };
+                let (mine, other) = if p.face == f { (p, q) } else { (q, p) };
+                if other.face == f || mine.face != f {
+                    continue;
+                }
+                // Faces turned alike use a shared edge in opposite senses.
+                let want = t ^ (mine.sense == other.sense);
+                match out.get(&other.face).copied() {
+                    None => {
+                        out.insert(other.face, Some(want));
+                        todo.push(other.face);
+                    }
+                    Some(Some(w)) if w != want => {
+                        out.insert(other.face, None);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    out
+}

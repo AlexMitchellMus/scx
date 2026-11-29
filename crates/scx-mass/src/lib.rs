@@ -40,6 +40,9 @@
 //!   edge's curve by a strip and a corner fan (the `closure` module), so the faces bound one
 //!   closed surface; a use with none costs nothing extra. The closure's integration error
 //!   and the tube it cannot count are in the stated error.
+//! - **Faceted bodies.** [`faceted_volume`] measures a body whose faces are all planes
+//!   bounded by lines as the polygons' closed-form sum, formed exactly and rounded once,
+//!   and refuses any other body by its first curved face ([`MassRefusal::NotFaceted`]).
 //! - **Not yet.** A loop winding round a `v` period or `u` windings that do not cancel
 //!   ([`MassUnsupported`]).
 //!
@@ -52,6 +55,7 @@ mod edge;
 mod enclose;
 mod error;
 mod face;
+mod faceted;
 mod guard;
 mod integrand;
 mod kronrod;
@@ -68,4 +72,5 @@ pub use enclose::{
     volume_sign,
 };
 pub use error::{MassDefect, MassError, MassRefusal, MassUnsupported};
+pub use faceted::faceted_volume;
 pub use spec::{Estimate, Mass, MassErrors, MassSpec, RelAccuracy, Sym3};
