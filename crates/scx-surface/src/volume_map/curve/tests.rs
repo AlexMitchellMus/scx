@@ -534,3 +534,32 @@ fn unbend_lays_a_slanted_line_holding_the_axis_flat() {
     let skewed = line(at_(1.0, 0.5, 0.0), *f.x() + *f.y() + *f.z() * 0.5);
     assert_eq!(m.exact_image_curve(&skewed, span(0.0, 2.0)), Ok(None));
 }
+
+#[test]
+fn alignment_is_judged_by_where_the_far_end_lands() {
+    // Leaning out of the plane `v = v0`, where the slanted-line rule would take it. A short
+    // edge far from the origin, built from vertices, leans off the axis by
+    // eps |p| / length: over the angle's tolerance, within the position's. Along the axis at
+    // u = 30 under a bend of d = 4.
+    let m = bend(world(), 4.0);
+    let lean = |tilt: f64, over: Extent1d| {
+        let l = line(p(30.0, 1.0, 0.0), Vec3::new(0.0, tilt, 1.0));
+        m.exact_image_curve(&l, over)
+    };
+    // 6e-14 over 0.25 is 1.5e-14 of position, within 16 eps of 31.
+    assert!(matches!(lean(6e-14, span(0.0, 0.25)), Ok(Some(_))));
+    // The same lean over 30 is 1.8e-12 of position: a different line, no rule.
+    assert_eq!(lean(6e-14, span(0.0, 30.0)), Ok(None));
+    // A lean of 1e-6 is no alignment however short.
+    assert_eq!(lean(1e-6, span(0.0, 0.25)), Ok(None));
+    // The rule's image is the map of the line itself at its ends, to the lean's position.
+    let Ok(Some(CurveImage::Exact { curve, over, .. })) = lean(6e-14, span(0.0, 0.25)) else {
+        panic!("no image");
+    };
+    let l = line(p(30.0, 1.0, 0.0), Vec3::new(0.0, 6e-14, 1.0));
+    for t in [0.0, 0.25] {
+        let want = m.map(l.point(t));
+        assert!(dist(curve.point(t), want) <= 1e-12, "{t}");
+    }
+    let _ = over;
+}

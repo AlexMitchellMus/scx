@@ -1,16 +1,17 @@
 // Written for solidcorex. Apache-2.0.
 //! [`RepairError`]: why a repair did not finish, in 01 §5.1's shape; [`HealCause`]: why
-//! one heal item cannot be done; [`SewCause`]: why a pair of open edges is not sewn.
+//! one heal item cannot be done; [`SewCause`]: why a pair of open edges is not sewn;
+//! [`RebuildCause`]: why a proved face is not rebuilt.
 //!
 //! A cause's kind is computed from its variant, never stored. Distances are millimetres; a
 //! [`Bracket`] holds the true value.
 
 use core::fmt;
 
-use scx_brep::{EdgeId, Entity, FaceId, FinishCause, VertexId};
+use scx_brep::{EdgeId, Entity, FaceId, FinishCause, GeometryCause, PcurveWriteError, VertexId};
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
-use scx_surface::Bracket;
+use scx_surface::{Bracket, SurfaceError};
 
 /// Why a repair did not finish.
 #[derive(Debug, Clone, PartialEq)]
@@ -64,6 +65,8 @@ pub enum RepairCause {
     Sew(SewCause),
     /// The stitch under a sew refused the body or cannot sew it yet (its cause says which).
     Stitch(scx_stitch::StitchError),
+    /// A proved face cannot be put on its analytic surface.
+    Rebuild(RebuildCause),
     /// No step changed anything and none left an item: the steps list decides what an empty
     /// repair is, and it is this refusal, not a body returned as it was.
     NothingToRepair,
@@ -146,6 +149,87 @@ impl SewCause {
                 Entity::Edge(w) => (*edge).min(*w),
                 _ => *edge,
             },
+        }
+    }
+}
+
+/// Why a face the rebuild proved analytic cannot be put on that surface. The face is kept.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum RebuildCause {
+    /// The face's pcurves cannot be written on the analytic surface.
+    Pcurve {
+        /// The face.
+        face: FaceId,
+        /// The writer's cause.
+        cause: PcurveWriteError,
+    },
+    /// A use's pcurve, projected, leaves a gap past its edge's reach: it would need a
+    /// larger accuracy, which the rebuild never grows.
+    EdgeOff {
+        /// The face.
+        face: FaceId,
+        /// The edge.
+        edge: EdgeId,
+        /// The certified gap.
+        gap: Bracket,
+        /// The edge's reach.
+        allowed: Length,
+    },
+    /// The face, its pcurves written, does not pass the body's check on the analytic
+    /// surface: for a face that goes all round, a seam whose pcurves are not one iso line
+    /// of the kind (its fitted axis a little off the seam) spans more than a period.
+    Finish {
+        /// The face.
+        face: FaceId,
+        /// The check's cause.
+        cause: GeometryCause,
+    },
+}
+
+impl RebuildCause {
+    /// The kind: the pcurve writer's own for [`Self::Pcurve`] (`Unsupported` where a fitted
+    /// pcurve would do, `Refused` where the topology needs a split, seam or pole edge).
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Pcurve { cause, .. } => cause.kind(),
+            Self::EdgeOff { .. } | Self::Finish { .. } => ErrorKind::Refused,
+        }
+    }
+
+    /// A stable name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Pcurve { .. } => "pcurve",
+            Self::EdgeOff { .. } => "edge_off",
+            Self::Finish { .. } => "finish",
+        }
+    }
+}
+
+impl fmt::Display for RebuildCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Pcurve { face, cause } => {
+                write!(
+                    f,
+                    "{face}: pcurves not written on the analytic surface: {cause}"
+                )
+            }
+            Self::EdgeOff {
+                face,
+                edge,
+                gap,
+                allowed,
+            } => {
+                write!(f, "{face}: {edge}'s projected pcurve is past its reach: ")?;
+                bracket(f, gap, *allowed)
+            }
+            Self::Finish { face, cause } => {
+                write!(f, "{face}: does not check on the analytic surface: {cause}")
+            }
         }
     }
 }
@@ -290,6 +374,8 @@ pub enum RepairDefect {
     Draft,
     /// The healed draft did not finish, though every edit was certified.
     Finish(Box<FinishCause>),
+    /// A surface query refused what the repair gave it (an extent within the domain).
+    Surface(SurfaceError),
     /// The stitch under a sew failed on its own.
     Stitch(Box<scx_stitch::StitchError>),
 }
@@ -347,6 +433,7 @@ impl RepairCause {
         match self {
             Self::OtherDocument | Self::Gap { .. } | Self::NothingToRepair => ErrorKind::Refused,
             Self::Heal(c) => c.kind(),
+            Self::Rebuild(c) => c.kind(),
             Self::Sew(c) => c.kind(),
             Self::Stitch(e) => e.kind(),
         }
@@ -358,6 +445,7 @@ impl RepairCause {
         match self {
             Self::OtherDocument => "other_document",
             Self::Heal(c) => c.name(),
+            Self::Rebuild(c) => c.name(),
             Self::Gap { .. } => "gap",
             Self::Sew(c) => c.name(),
             Self::Stitch(e) => e.name(),
@@ -390,6 +478,7 @@ impl RepairError {
             Self::Cancelled => "cancelled",
             Self::Defect(RepairDefect::Draft) => "draft",
             Self::Defect(RepairDefect::Finish(_)) => "finish",
+            Self::Defect(RepairDefect::Surface(_)) => "surface",
             Self::Defect(RepairDefect::Stitch(_)) => "stitch",
             Self::Step { error, .. } => error.name(),
         }
@@ -507,6 +596,7 @@ impl fmt::Display for RepairCause {
                 f.write_str("the body was finished under another document's resolution")
             }
             Self::Heal(c) => c.fmt(f),
+            Self::Rebuild(c) => c.fmt(f),
             Self::Gap { gap, limit } => write!(
                 f,
                 "a sew's gap of {:e} mm is not above zero and below {:e} mm",
@@ -565,6 +655,9 @@ impl fmt::Display for RepairError {
             Self::Defect(RepairDefect::Draft) => f.write_str("the draft refused an edit"),
             Self::Defect(RepairDefect::Finish(cause)) => {
                 write!(f, "the healed body did not finish: {cause}")
+            }
+            Self::Defect(RepairDefect::Surface(cause)) => {
+                write!(f, "a surface query refused the repair's input: {cause}")
             }
             Self::Defect(RepairDefect::Stitch(e)) => write!(f, "the sew's stitch failed: {e}"),
             Self::Step { step, error } => write!(f, "step {step}: {error}"),
