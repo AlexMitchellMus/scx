@@ -2,8 +2,9 @@
 //! solidcorex layer 4: involute spline teeth. This first part is the tooth itself: the
 //! numbers of a rack-cut shaft ([`InvoluteRack`]) and a hub's spaces ([`HubSpaces`]), worked
 //! out in closed form ([`RackCut`], [`HubForm`]), and the exact pieces of a tooth's side
-//! ([`Flank`], [`Fillet`], [`HubFlank`]). The fillet-flank join of an undercut tooth (TE2),
-//! the outline (TE3) and its views follow.
+//! ([`Flank`], [`Fillet`], [`HubFlank`]), joined where the fillet meets the flank
+//! ([`Join`]: of an undercut tooth, a proved crossing) and with the root fillets proved apart.
+//! The outline (TE3) and its views follow.
 //!
 //! - Each piece is a [`CurveFn<2>`](scx_nurbs::fit::CurveFn): one evaluator, generic over
 //!   [`Trig`](scx_num::trig::Trig), gives the point in `f64` with
@@ -18,12 +19,15 @@
 
 mod error;
 mod hub;
+mod join;
 mod piece;
 mod rack;
+mod separation;
 pub mod series;
 
-pub use error::{Quantity, TeethError, TeethRefusal};
+pub use error::{Proof, Quantity, TeethError, TeethRefusal};
 pub use hub::{HubForm, HubSpaces};
+pub use join::Join;
 pub use piece::{Fillet, Flank, HubFlank};
 pub use rack::{InvoluteRack, RackCut};
 pub use series::{inv, roll_angle};

@@ -1280,3 +1280,64 @@ Open questions:
 1. DX4 chooses the real `ScalarEncoding` for DXF (a decimal spelling's round trip) and the `PathStyle::Arcs` fitter's place; neither exists here.
 2. `PathShape::BulgedPolyline` keeps the pin's rule that a closed run takes the closing flag only when its first vertex is its last end, bitwise; a path whose arcs end on computed points never closes. A writer that wants those closed passes the stored ends through `scx_planar::join` first (DX9).
 
+## 20. TE2 as built (11-29)
+
+`scx-teeth` now trims an undercut tooth where its root fillet crosses the flank, and proves the root fillets apart. It depends on `scx-algo` for Krawczyk's operator (layers.txt already orders `scx-algo` below it). New modules `join.rs` (derived from the pin's `Cut::crossing`) and `separation.rs` (derived from `involute.rs`'s separation proof and `bound.rs`), both at 03e16c9e; headers record the changes.
+
+Public API.
+- `InvoluteRack::cut(&self, budget: &mut Budget, stop: &Stop) -> Result<RackCut, TeethError>` (TE1's `cut()` took nothing). It works the tooth out, joins it, then proves the separation.
+- `RackCut::join() -> Join`. `Join::Tangent { phi, v }` is the rack flank's tangent point in closed form. `Join::Crossing { phi, v, proved: [Ivl; 2] }` is the middle of the box proved to hold the one root. `Join::at() -> (phi, v)`. `#[non_exhaustive]`.
+- `RackCut::flank()` and `fillet()` are trimmed at the join: the flank runs from the join's height, the fillet to the join's angle.
+- `TeethError` gains `NotProved(Proof)` (kind `Unsupported`), `Exhausted` and `Stopped`, with `From` for scx-num's budget types. `Proof` is `{ Join, FilletSeparation }`. `TeethRefusal` gains `NoJoin`, `CutThrough` and `FilletsCross`.
+
+How the join works.
+- The unknowns are the fillet's angle of rolling `phi` and the flank's height `v`. The search box is every angle of the fillet × the heights from the base circle up to the height its largest radius reaches (closed form over `Ivl`).
+- Boxes go on a stack, the box of least angle first. Each box is first narrowed: the flank's height at a radius is closed form on the flank's side of the cusp, `v = (sqrt((1 + k^2) q - k^2 r^2) - r)/(1 + k^2)`, `k = cot a`. So `v` is cut to the heights at the fillet's radii `q = |F(Phi)|^2` over the box's angles. The box is dropped where no height is left, or where the two pieces' polar angles over it differ by an amount strictly between 0 and 6 (that is not a whole number of turns).
+- On the narrowed box, widened by an eighth on each side, `G = F(phi) - P(v)` is evaluated as `Jet2` and Krawczyk's operator is formed about the middle.
+  - Dropped if `G` misses zero or `K ∩ Y` is empty.
+  - Proved if `K` lies strictly inside `Y`.
+  - Otherwise cut to `K ∩ Y` when that halves it, else halved along the larger image.
+- The least angle's proved root is the join. Its box is then tightened by the operator while it shrinks, at most 16 steps. `NoJoin` only when every box is dropped.
+- `NotProved(Join)` when a box cannot be halved, when a proved root's box meets the edge of the whole box, or when two roots' angles overlap.
+- Every piece evaluation (`Ivl` or `Jet2`) charges one unit and checks the stop.
+
+Decisions, with the case for and against.
+1. **The radius narrowing is what makes the 2×2 search cheap.** Without it, the fillet's long thin box in `(phi, v)` meets the flank's cusp. There `P'(v_base) = 0` and the Jacobian is singular. Over the 356 undercut cases of the corpus below, the plain search took median 484, p90 1,696 and max 123,526 units, and two cases ran past 200,000. With the narrowing: median 262, p90 442, max 2,640, none unproved. For: the narrowing is exact (closed form, outward-rounded) and adds no new kind of proof. The system the operator proves is still the 2×2 of the row. Against: `height_at` is a second form of the flank, by radius; it is used only to drop and cut boxes, never as the answer.
+2. **The undercut is decided over `Ivl`.** `v_tangent - v_base` is formed from the same doubles. Where rounding cannot order the tangent point and the base circle, the tooth is not undercut and is joined at `(phi_tangent, max(v_tangent, v_base))`. This happens at exactly `z_min` (30°, depth 1.25, 10 teeth): the exact f64 compare called that tooth undercut by one ulp, and the crossing then sits at the cusp, where no proof can work. For: the fillet and flank points there meet within `1e-12 r`, which is tested. It replaces the pin's slack `1e-12 r` with the arithmetic's own uncertainty, a few ulps. Against: a tooth undercut by a few ulps is reported as not undercut. The undercut is within rounding, so either answer is the doubles' truth.
+3. **The order of refusals differs from the pin.** The pin ran joined → separation → `NoFlankLeft` → `PointedBelowTip`. Here every closed-form refusal comes first, then the join, then `NoFlankLeft` on the join's height, then the separation. For: the cheap closed-form causes are named before any search. Against: an input that is both pointed and cut through is refused as `PointedBelowTip` here and as `CutThrough` by the pin.
+4. **The separation proof is ported over the generic evaluator.** The wedge `0 < theta < pi/z` is tested over the fillet's stretch with the Taylor form about the middle, intersected with the end forms. A stretch is halved where neither proves nor refuses. `MAX_SEPARATION_PIECES` is gone: the budget replaces it.
+5. **Budget and stop are parameters of `cut`.** The pin's fixed caps (4,096 scan steps, 200 bisections, the piece cap) are gone. A spent budget is `Exhausted` and a set stop is `Stopped`; the tests use `Budget::unlimited()`.
+6. **The series are not used in the join.** See the measurement below.
+
+Tests: 13 new, 32 in all (TE1 had 19): `tests/involute.rs` 13 → 20, plus 6 new unit tests.
+- Truths:
+  - The crossing lies on both curves inside its proved box: the box holds `(phi, v)`, the two enclosures over it overlap, the box is under `1e-12` in angle and `1e-12 r` in height, fillet points before the join are inside the tooth (`half_angle_at`) and just after are outside.
+  - The join's pieces meet within `1e-12 r`. An undercut join is a `Crossing` above the base circle; any other is a `Tangent` with a smooth tangent.
+  - A sharp rack just below `z_min` is joined with a proved crossing (three racks).
+  - At exactly `z_min` it is joined at the flank's foot (three cases).
+  - `z_min` itself stays TE1's test, teeth 3 to 79.
+  - `NoJoin` only with every box excluded: a unit test where the flank's radii never reach the fillet's.
+  - The cut-through boundary: four families bisected on shift; at ±1e-3 the kept tooth's fillet stays clear of the tooth's middle and the lost one's crosses it, by the test's own rolled-rack model. The bisection stops where the separation is `NotProved` within rounding of the touching shift.
+  - A deeply undercut tooth is `CutThrough`.
+  - A fillet near the wedge's edge is proved or named `NotProved`, never wrong.
+  - The separation decides as dense sampling does, over 880 corpus cases: more than 600 checked, none differing.
+  - A spent budget or a set stop ends the cut, the join and the separation.
+- Also: the external tooth is exactly what the rack leaves, with whole trimmed pieces checked.
+- Removed: none.
+
+Measured: 880 racks (teeth 6 to 80, pressure angles 14.5° to 30°, shifts −0.8 to 0.8, tip rounds 0 to 0.4); release build, throwaway harness, not committed. Units are piece evaluations.
+- **Join: 356 undercut racks.** Min 140, median 262, p90 442, max 2,640, mean 306. The pin's crossing is 4,296 point evaluations every time (4,096 scan steps and 200 bisections), each with a `half_angle` evaluation besides. That is about 16 times fewer evaluations at the median and 1.6 times fewer at the worst case. Each unit here is an `Ivl` or `Jet2` evaluation, and TE1 measured those at 3.5 and 24 times an f64 point. So at the median the join's arithmetic is about even with the pin's scan, and it returns a proved box instead of a `1e-9 (1 + r)` closure.
+- **Separation.** Median 26 units (not undercut) and 33 (undercut), max 78. The pin allowed up to 4,096 pieces.
+- **Wall time.** All 880 cut attempts (join and separation) took 0.14 s in total.
+- **§8, whether the series cut the count:** they do not, in TE2. Three variants of the narrowing's flank angle were run over the 356 joins:
+  - the flank's own `atan2` form: total 109,078 units;
+  - the involute angle from the radius with the series near the base circle: 108,862, which is 0.2% fewer and the same median and maximum;
+  - the same angle in closed form: 109,082.
+  - Why: the radius narrowing does the work, and the remaining boxes are small enough that the closed form's cancellation near the cusp costs almost nothing. The join keeps the flank's own form, which also needs no proof that `inv(a)` from the rounded `sin` and `cos` describes the same curve.
+  - The series' remaining user is `HubFlank` (TE1 decision 4: 26,000 times narrower at `L = 1e-3`). Whether they stay is for TE3's hub outline to show.
+- **TE1's open question** (a polar evaluator for the external flank near the cusp): not needed. The rack form plus the radius narrowing proves every corpus crossing, the nearest 1.6e-4 pitch radii above the base circle.
+
+Open questions:
+- Whether the series earn their code. They do not cut TE2's count (§8); they stay for `HubFlank` until TE3 measures the hub outline.
+- Decision 3's order: whether ops wants the pin's order of causes where two apply.
+- Whether `NotProved` should keep `ErrorKind::Unsupported`, or have a kind of its own.
