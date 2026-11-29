@@ -460,6 +460,39 @@ fn polish(p: &Atom, q: &Atom, at: Point2) -> Point2 {
         .unwrap_or(at)
 }
 
+/// Whether `e` lies within `zone` of atom `a`, between its ends. An atom's end there is a
+/// vertex of the other: a curve that crosses a line a rounding before ending on it (an arc
+/// tangent to it, `sqrt(2 r e)` away for an offset `e`) meets it at a point `2e-7` from its
+/// end, and the stretch between is within the resolution of both. Cut at the end too, the
+/// two atoms share that stretch as one piece, as a coincident one, rather than leave each
+/// a sliver whose midpoint tests on the other.
+fn lies_on(a: &Atom, e: Point2, zone: f64) -> bool {
+    match a.geo {
+        Geo::Line => {
+            let t = param(a, e);
+            let foot = Point2::new(a.a.x + t * (a.b.x - a.a.x), a.a.y + t * (a.b.y - a.a.y));
+            (0.0..=1.0).contains(&t) && dist(foot, e) <= zone
+        }
+        Geo::Arc { c, r, .. } => (dist(c, e) - r).abs() <= zone && param(a, e) <= param(a, a.b),
+    }
+}
+
+/// A meet moved to an end of either atom when the stretch between lies within the
+/// resolution of the other atom: the end on it, and the stretch's midpoint within half of
+/// `zone` (so a stretch of a line or an arc, its offset from the other near quadratic in
+/// it, stays within `zone`). The two cuts are one point at the resolution, though further
+/// apart than it; cut at both, they bound a hairline piece shared by the two atoms.
+fn to_end(p: &Atom, q: &Atom, pt: Point2, zone: f64) -> Point2 {
+    [(p, q, p.a), (p, q, p.b), (q, p, q.a), (q, p, q.b)]
+        .into_iter()
+        .filter(|&(own, other, e)| {
+            lies_on(other, e, zone) && lies_on(other, mid(own.geo, pt, e), 0.5 * zone)
+        })
+        .map(|(_, _, e)| e)
+        .min_by(|u, v| dist(*u, pt).total_cmp(&dist(*v, pt)))
+        .unwrap_or(pt)
+}
+
 /// Where the line of atom `l` meets the circle about `c` of radius `r`.
 fn line_circle(l: &Atom, c: Point2, r: f64) -> Vec<Point2> {
     let (dx, dy) = (l.b.x - l.a.x, l.b.y - l.a.y);
@@ -496,7 +529,10 @@ fn cut(
                 CrossError::Stopped(_) => RegionBooleanError::Stopped,
                 _ => RegionBooleanError::Undecided,
             })?;
-            let meets = found.meets.iter().map(|m| polish(p, q, m.at));
+            let meets = found
+                .meets
+                .iter()
+                .map(|m| to_end(p, q, polish(p, q, m.at), pad));
             let ends = found
                 .overlaps
                 .iter()
@@ -504,6 +540,11 @@ fn cut(
             for pt in meets.chain(ends) {
                 at.entry(i).or_default().push(pt);
                 at.entry(j).or_default().push(pt);
+            }
+            for (on, atom, end) in [(j, q, p.a), (j, q, p.b), (i, p, q.a), (i, p, q.b)] {
+                if lies_on(atom, end, pad) {
+                    at.entry(on).or_default().push(end);
+                }
             }
         }
     }

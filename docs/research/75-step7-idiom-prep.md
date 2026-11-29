@@ -8309,3 +8309,139 @@ answering `Undecided` for the branch cylinder's seam line against the NURBS pipe
   domain.
 - **Open.** The NURBS/NURBS cases' seam `ssi_pair`; a file's sliver knot span in the ray;
   stage 5 (A); stage 6 still not reached.
+
+### 13.87 BO24b as built (11-29): the cost of the fitted pcurves
+
+**What.** BO24's sphere-pole Boolean at a=0.7 took 2.98G instructions and 24,463 work.
+Callgrind by function showed where it went:
+- 98% was in `EdgeGap::certify` → `pcurve_edge_gap`.
+- The fitter made 37 fits. 34 of them were turned down by the sampled pre-check, which
+  is cheap. The last three rounds (35, 36 and 37 spans, 108 span proofs) ran the
+  interval proof, at about 65 search pieces per span.
+- 69% was the natural (direct) bound, `Surface::box_over`. On a sphere that cuts each
+  box into 4 × 4 parts. It ran 19.8k times, once per `over` and once per `gap_at`, and
+  never beat the jet bound (0 of about 13k `over` calls).
+
+Three changes, none in the fitter's search or its aim:
+- (A) `PcurveField::gap_at` evaluates the kind's interval formula on each arc the
+  one-point uv box meets and hulls the results. Before, it cut that box, a few
+  roundings wide, into `box_over`'s 16 parts. NURBS and procedural faces keep `direct`.
+- (B) `PcurveField::over` takes the natural bound only where it could be the smaller
+  one. Its magnitude is at least `|C(a) − C(b)| − max(|g(a)|, |g(b)|)`, because its
+  boxes hold `S(p(a))` and `C(b)`. When the jet bound is no larger than that, the min
+  is the jet bound, and the natural bound is not computed.
+- (C) `EdgeGap::certify` proves spans in the order of what the samples saw, nearest
+  the aim first. It stops at the first span not proved within the aim. The rest keep
+  `bound = ∞` with `lower` set to the seen value. In scx-nurbs `plugged`, a round with
+  an infinite bound now ranks spans by `lower`, as it already did for a span known past
+  the aim. The `Certified.lower` doc says so.
+
+**Decisions.**
+- *(A)*
+  - For: the result is the same enclosure up to rounding (the same formula `box_over`
+    uses per part), at 1 to 4 evaluations instead of 16.
+  - Against: the brackets can move at rounding level for every caller of
+    `pcurve_edge_gap` (scx-brep pcurve, scx-check gaps, scx-repair ends). The checks
+    below found no change.
+- *(B)*
+  - For: the result is exact. `min` gives the same value whether the natural bound is
+    computed or not.
+  - Against: two extra curve evaluations per piece. This is cheap next to a box
+    evaluation, and the cylinder cases show no cost.
+- *(C)*
+  - For: a failing round used to prove all of its spans. Now it stops at the first
+    failure, usually the first span tried. A round that passes still proves every
+    span, so the accepted fit and its bound are unchanged (bit-identical:
+    4.964527424477461e-6 at a=0.7, 37 fits).
+  - Against: a round that stops early hands the search seen values instead of proved
+    lowers. The pole run still made the same number of fits, but on other edges the
+    search could pick a different span to halve. Such a fit is still certified in
+    full before it is accepted.
+- *Rejected: reusing one fit across the three ops.* Separate `boolean` calls share no
+  state, and adding a cache across calls is out of scope.
+- *Rejected: a better starting knot layout.* 34 of 37 rounds are already the
+  sample-rejected cheap path. After (A)–(C) the cost is in the three proved rounds, and
+  a better start would save at most the sample rounds.
+- *Out of scope: fits on NURBS faces* (BO23c replaces them with SSI pcurves).
+
+**Results** (release build, same machine for both; I − B is callgrind's instructions
+minus building the bodies; work is the Boolean's budget units).
+
+| Case | Work before → after | I − B before → after |
+|---|---|---|
+| sphere pole a=0.3, ∩/−/∪ | 7120 → 7120 | 576.6M / 575.6M / 576.1M → 203.9M / 202.9M / 203.4M |
+| sphere pole a=0.7, ∩/−/∪ | 24463 → 20213 | 2984.4M / 2983.4M / 2983.9M → 419.5M / 418.6M / 419.0M |
+| equal cylinders offset 0.3, ∩ hints 0–3 | 26131 / 26160 / 32011 / 26159, same | 4050.0M / 5764.4M / 6664.1M / 5261.8M, same within 3k |
+| same, − / ∪ (unaffected) | 26130 / 26131, same | 4048.8M / 4049.3M, same within 3k |
+| cylinders r 0.7, ∩ / − (unaffected) | 16203 / 16202, same | 2586.5M / 2430.0M, same within 3k |
+| torus with cylinder, ∩ / ∪ (unaffected) | 39469, same | 5913.2M / 5660.4M, same within 6k |
+
+- The pole edge's bounds are unchanged: 4.9756e-6 (a=0.3) and 4.9645e-6 (a=0.7),
+  proved, with no raise. The volume tests in `fitted_pcurves.rs` pass unchanged.
+- The work drop at a=0.7 is the gap search's budget for the span proofs that (C) skips.
+- What is left at a=0.7 is mostly the jet bound per piece (sphere `Jet2` evaluation and
+  the pcurve's `jet_over`) in the three proved rounds.
+
+**Tests.** No tests were added or removed.
+
+### 13.85c BO23c as built (11-29): the intersector's pcurves carried to stage 5
+
+13.85b's route (A): a section from `general::intersect` keeps its branch's certified pcurve
+on each face, and stage 5 writes it as given in place of a fit.
+
+- **API.** `scx-brep` gains `pcurve::Given { edge, sense, pcurve, interval, bound }`, a
+  pcurve the caller already holds for one use; `fitted_loops` and `fitted_loops_alone` take
+  `given: &[Given]` after `loops` and write a listed use's pcurve as given (the fitter is
+  not called for it), others as before. `write_pcurves_fitting` passes none.
+- **Carry.** `faceface`'s `traced` keeps each arc's two pcurves when they are NURBS on the
+  arc's own domain, joins them where the arcs join (when they meet in uv to 1e-12, else the
+  pcurve is dropped and that use is fitted as before), drops a closed arc's pcurve that does
+  not close, and turns them with the curve in `sections`. `Section::pcurves` carries them;
+  the imprint lists both senses on each face as `Given`s with no record: faceface refuses a
+  branch looser than half the zone, the fitter's own bar for writing no record. On a NURBS
+  face stage 5 also lists each uncut boundary piece's operand pcurve (`restricted`), with the
+  piece's record, so a closed NURBS face is never refitted from its 3D edges.
+- **Splice.** `build`'s `spliced` rewrote twin pieces "a period apart" into one face over
+  the seam; a NURBS twin has no period, so this ended `Unsupported(Pcurve)`. A face with no
+  period now keeps the seam (the twins stay edges).
+- **Where each case stops** (all three operations now run on the lens cases):
+
+  | case | before (2df7ed05) | BO23c |
+  | --- | --- | --- |
+  | spheres NURBS/analytic Union, Subtract | stage 5 `imprint_loops` | volume to 1e-6 |
+  | spheres NURBS/analytic Intersect; sphere cap | stage 5 `imprint_loops` | `build` (`LoopOpenInUv`, below) |
+  | spheres analytic/NURBS (3 ops); turned | stage 5 `imprint_trace` | volume to 1e-6 |
+  | spheres NURBS/NURBS; cap with NURBS block; bicylinder both | stage 4 `ssi_pair` | same |
+  | bicylinder NURBS pipe | stage 5 `imprint_loops` | `build` (`LoopOpenInUv`) |
+  | tpipe NURBS pipe | stage 5 `imprint_loops` | volume to 1e-6 |
+
+  Six cases (eight runs) now close on 73 §9's volume. The three `build` cases keep a piece
+  of the closed NURBS face that the seam crosses: the draft's closure check finds the loop
+  open in uv by the whole `u` range (1 on the sphere twin, `4 pi` on the pipe), the seam's
+  use and the circle's lying at opposite ends of the bounded `u`. That is the bounded-`u`
+  seam itself (13.85b's second item), not built here.
+- **Work.** Stage 5 on the nurbs test: 0 fits and 88 given uses (throwaway count); before,
+  every one of those uses was fitted (BO24). `slice_work.txt` is unchanged by the branch:
+  blessing the base and the branch over `t_slice` and `t_ssi` writes the same file (it
+  differs from the committed one in five planar recipes, all lower: a stale baseline, not
+  this change). The `nurbs` binary: 26.6 s before for 7 runs (the Intersect lens only;
+  nearly all the fits), 15.7 s after for all 15 runs (19.8 s and 34 s on busier lanes). Timed per case
+  (throwaway): the 15 Booleans take 3.6 s together; the rest is the 8 volume checks the stage
+  test now makes (`scx_mass::volume` to 1e-9 on the NURBS results, 1 to 3.5 s each; at 1e-7
+  barely less). So stage 5's cost is gone, and the binary's time is now the mass
+  integrator's on NURBS faces, a separate cost.
+- **Decided: carry, not refit.** For: the intersector has already proved each pcurve to half
+  the zone; refitting recomputes a weaker copy at the fitter's cost, which was most of the
+  binary's 26 s. Against: `Given` is a second way into the writer, and a given pcurve is trusted on
+  the caller's word (here faceface's certificate); the `bound` field keeps a record where
+  the caller has one. Decided: keep the seam on a face with no period, rather than giving the
+  NURBS twin a periodic domain: the twin's `u` is the face's box, and a period would be a
+  claim the surface does not make (a NURBS face from a file has none either).
+- **Tests.** `nurbs_faces_reach_their_stage` runs every case and checks the volume of each
+  that closes (`now: None`). Removed on purpose: `nurbs_volumes` (ignored), whose volume
+  check the stage test now makes.
+- **Algebra.** The two distributivity sections parked as `nurbsreach` (BO23 reaches them)
+  end as before on this branch: `Defect(LooseSection)` (sphere/cyl/cone) and
+  `Defect(Build)` (torus/sphere/turned); BO23c neither closes nor types them.
+- **Open.** The bounded-`u` seam (`build`); the NURBS/NURBS `ssi_pair`; the mass
+  integrator's cost on NURBS results; `nurbsreach`.

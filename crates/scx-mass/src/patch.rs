@@ -123,44 +123,54 @@ fn nurbs(n: &NurbsSurface<3>, u: &Ser, v: &Ser, near: Point2) -> Result<P3, Patc
     }
 }
 
+/// The degree up to which [`coeffs2`] and [`coeffs3`] read one jet of this order: at
+/// `n <= JET` they are the first `n + 1` coefficients of the call at `JET`, bit for bit, so
+/// a caller holding that call's may truncate it rather than ask again.
+pub(crate) const JET: usize = 4;
+
+/// The `[u, v]` coefficients up to degree `D`, from a jet of order `D`; `n`
+/// below `D` takes the first `n + 1` (the same arithmetic, so the same bits).
+fn take2<const D: usize>(c: &Curve2, t: Ivl, n: usize) -> Vec<[Ivl; 2]> {
+    let j = c.jet_over::<Ivl, D>(t, Approach::Above);
+    let mut out = vec![[j.point.x, j.point.y]];
+    let mut fact = 1.0;
+    for (k, d) in j.d.iter().enumerate().take(n) {
+        fact *= (k + 1) as f64;
+        let f = Ivl::from(fact);
+        out.push([d.x / f, d.y / f]);
+    }
+    out
+}
+
+/// As [`take2`] for a 3-D curve.
+fn take3<const D: usize>(c: &Curve, t: Ivl, n: usize) -> Vec<[Ivl; 3]> {
+    let j = c.jet_over::<Ivl, D>(t, Approach::Above);
+    let mut out = vec![[j.point.x, j.point.y, j.point.z]];
+    let mut fact = 1.0;
+    for (k, d) in j.d.iter().enumerate().take(n) {
+        fact *= (k + 1) as f64;
+        let f = Ivl::from(fact);
+        out.push([d.x / f, d.y / f, d.z / f]);
+    }
+    out
+}
+
 /// A 2-D curve's Taylor coefficients at `t` (a point, or a box for the remainder's), up to
 /// degree `n <= 9`: `[u, v]` per degree.
 pub(crate) fn coeffs2(c: &Curve2, t: Ivl, n: usize) -> Vec<[Ivl; 2]> {
-    fn take<const D: usize>(c: &Curve2, t: Ivl, n: usize) -> Vec<[Ivl; 2]> {
-        let j = c.jet_over::<Ivl, D>(t, Approach::Above);
-        let mut out = vec![[j.point.x, j.point.y]];
-        let mut fact = 1.0;
-        for (k, d) in j.d.iter().enumerate().take(n) {
-            fact *= (k + 1) as f64;
-            let f = Ivl::from(fact);
-            out.push([d.x / f, d.y / f]);
-        }
-        out
-    }
-    if n <= 4 {
-        take::<4>(c, t, n)
+    if n <= JET {
+        take2::<JET>(c, t, n)
     } else {
-        take::<9>(c, t, n)
+        take2::<9>(c, t, n)
     }
 }
 
 /// A 3-D curve's Taylor coefficients at `t`, as [`coeffs2`].
 pub(crate) fn coeffs3(c: &Curve, t: Ivl, n: usize) -> Vec<[Ivl; 3]> {
-    fn take<const D: usize>(c: &Curve, t: Ivl, n: usize) -> Vec<[Ivl; 3]> {
-        let j = c.jet_over::<Ivl, D>(t, Approach::Above);
-        let mut out = vec![[j.point.x, j.point.y, j.point.z]];
-        let mut fact = 1.0;
-        for (k, d) in j.d.iter().enumerate().take(n) {
-            fact *= (k + 1) as f64;
-            let f = Ivl::from(fact);
-            out.push([d.x / f, d.y / f, d.z / f]);
-        }
-        out
-    }
-    if n <= 4 {
-        take::<4>(c, t, n)
+    if n <= JET {
+        take3::<JET>(c, t, n)
     } else {
-        take::<9>(c, t, n)
+        take3::<9>(c, t, n)
     }
 }
 

@@ -976,6 +976,10 @@ fn derivatives(f: &[Coef]) -> Vec<Poly> {
 /// interval parameter. Evaluated from the whole curve's coefficients, so a derivative's
 /// sign is judged at its true size, not at a small range's (where the `k`-th differences
 /// shrink as the range's width to the `k`).
+///
+/// Interval de Casteljau over a wide `[lo, hi]` loses the terms' dependence (over `[0, 1]`
+/// it gives `[0, sum]` of positive coefficients), so the result is cut to the coefficients'
+/// hull, which bounds the polynomial over all of `[0, 1]`: both enclose its values there.
 fn eval_over(c: &[Coef], lo: f64, hi: f64) -> Ivl {
     let t = Ivl::new(lo, hi);
     let u = Ivl::outward_ulp(1.0 - hi, 1.0 - lo);
@@ -987,7 +991,13 @@ fn eval_over(c: &[Coef], lo: f64, hi: f64) -> Ivl {
             .map(|(x, y)| x.mul_ulp(u).add_ulp(y.mul_ulp(t)))
             .collect();
     }
-    row.first().copied().unwrap_or(Ivl::whole())
+    match row.first() {
+        Some(v) => {
+            let h = hull(c);
+            Ivl::new(cmax(v.lo, h.lo), cmin(v.hi, h.hi))
+        }
+        None => Ivl::whole(),
+    }
 }
 
 /// The value at one parameter, by de Casteljau's steps in exact arithmetic while they

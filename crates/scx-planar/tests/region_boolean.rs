@@ -20,7 +20,7 @@ use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
-use scx_planar::{Region, RegionBooleanError, RegionOp, Segment, boolean};
+use scx_planar::{Region, RegionOp, Segment, boolean};
 
 const RES: f64 = 1e-7;
 
@@ -74,16 +74,13 @@ fn run(a: &[&Region], b: &[&Region], op: RegionOp) -> Vec<Region> {
         .collect()
 }
 
-/// [`run`], except that an edge lying within the zone of the other operand's edge without
-/// being equal to it to rounding (near-coincident or near-tangent) may be answered
-/// `Undecided` (`None`): the known gap of 81 §10. Any other error panics, and a decided
-/// answer is checked as usual.
-fn run_or_undecided(a: &[&Region], b: &[&Region], op: RegionOp, case: &str) -> Option<Vec<Region>> {
-    match boolean(a, b, op, res(), &mut Budget::unlimited(), &Stop::new()) {
-        Ok(out) => Some(out.into_iter().map(|piece| piece.region).collect()),
-        Err(RegionBooleanError::Undecided) => None,
-        Err(e) => panic!("{case} {op:?}: {e}"),
-    }
+/// [`run`], naming the case in the panic.
+fn run_case(a: &[&Region], b: &[&Region], op: RegionOp, case: &str) -> Vec<Region> {
+    boolean(a, b, op, res(), &mut Budget::unlimited(), &Stop::new())
+        .unwrap_or_else(|e| panic!("{case} {op:?}: {e}"))
+        .into_iter()
+        .map(|piece| piece.region)
+        .collect()
 }
 
 fn refs(v: &[Region]) -> Vec<&Region> {
@@ -221,9 +218,7 @@ fn shared_arc_line_endpoint_roundoff_does_not_open_a_union() {
         // 0.2 square less the quarter disc the arc cuts from it
         let want_b = 4.8 * 0.8 + 2.3 * 0.2 + 2.0 * (0.04 - PI * 0.04 / 4.0);
         assert!((b.area() - want_b).abs() < 1e-9, "{eps}: {}", b.area());
-        let Some(out) = run_or_undecided(&[&a], &[&b], RegionOp::Union, &format!("{eps}")) else {
-            continue;
-        };
+        let out = run_case(&[&a], &[&b], RegionOp::Union, &format!("{eps}"));
         assert_eq!(out.len(), 1, "{eps}: {out:?}");
         assert!(closed(out[0].outer().segments(), RES), "{eps}");
         assert!(out[0].holes().is_empty(), "{eps}");
@@ -412,7 +407,6 @@ fn a_taper_near_a_flange_corner_cuts_to_the_exact_area_or_within_its_sliver() {
                     &Stop::new(),
                 ) {
                     Ok(out) => out,
-                    Err(RegionBooleanError::Undecided) if d.abs() <= tx => continue,
                     Err(e) => {
                         failures.push(format!("d {d:e} along {along} {op:?}: {e}"));
                         continue;
@@ -540,34 +534,32 @@ fn overlapping_lines_a_hair_from_parallel_do_not_cross() {
         got.len() == want.len() && got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-6)
     };
     for meet in [10.0 - 5e-8, 7.0] {
-        if let Some(cut) = run_or_undecided(
+        let cut = run_case(
             &[&square],
             &[&quad(meet, -5.0)],
             RegionOp::Subtract,
             &format!("{meet}"),
-        ) {
-            assert_eq!(cut.len(), 1, "{meet}");
-            assert!(
-                same(&lengths(&cut[0]), &[10.0; 4]),
-                "{meet}: {:?}",
-                lengths(&cut[0])
-            );
-            assert!((cut[0].area() - 100.0).abs() < 1e-6, "{meet}");
-        }
-        if let Some(union) = run_or_undecided(
+        );
+        assert_eq!(cut.len(), 1, "{meet}");
+        assert!(
+            same(&lengths(&cut[0]), &[10.0; 4]),
+            "{meet}: {:?}",
+            lengths(&cut[0])
+        );
+        assert!((cut[0].area() - 100.0).abs() < 1e-6, "{meet}");
+        let union = run_case(
             &[&square],
             &[&quad(meet, 5.0)],
             RegionOp::Union,
             &format!("{meet}"),
-        ) {
-            assert_eq!(union.len(), 1, "{meet}");
-            assert!(
-                same(&lengths(&union[0]), &[4.0, 5.0, 5.0, 10.0, 10.0, 14.0]),
-                "{meet}: {:?}",
-                lengths(&union[0])
-            );
-            assert!((union[0].area() - 120.0).abs() < 1e-6, "{meet}");
-        }
+        );
+        assert_eq!(union.len(), 1, "{meet}");
+        assert!(
+            same(&lengths(&union[0]), &[4.0, 5.0, 5.0, 10.0, 10.0, 14.0]),
+            "{meet}: {:?}",
+            lengths(&union[0])
+        );
+        assert!((union[0].area() - 120.0).abs() < 1e-6, "{meet}");
     }
 }
 
@@ -635,28 +627,26 @@ fn arc_tangent_case(k: u32, r: f64) {
     let (plate, fillet) = plate_and_corner_fillet(theta, r, 0.4);
     let corner = r * r * (1.0 - FRAC_PI_4);
     let case = format!("{k} r {r}");
-    if let Some(out) = run_or_undecided(&[&plate], &[&fillet], RegionOp::Subtract, &case) {
-        assert_eq!(out.len(), 1, "{case}");
-        let lp = out[0].outer().segments();
-        let arcs = lp.iter().filter(|s| is_arc(s)).count();
-        assert!(
-            out[0].holes().is_empty() && lp.len() == 5 && arcs == 1 && shortest(lp) > 0.5,
-            "{case}: {} edges, shortest {:e}",
-            lp.len(),
-            shortest(lp)
-        );
-        assert!(
-            (out[0].area() - (200.0 * 37.0 - corner)).abs() < 1e-9,
-            "{case}"
-        );
-    }
-    if let Some(taken) = run_or_undecided(&[&plate], &[&fillet], RegionOp::Intersect, &case) {
-        assert!(
-            taken.len() == 1 && taken[0].outer().segments().len() == 3,
-            "{case}: {taken:?}"
-        );
-        assert!((taken[0].area() - corner).abs() < 1e-9, "{case}");
-    }
+    let out = run_case(&[&plate], &[&fillet], RegionOp::Subtract, &case);
+    assert_eq!(out.len(), 1, "{case}");
+    let lp = out[0].outer().segments();
+    let arcs = lp.iter().filter(|s| is_arc(s)).count();
+    assert!(
+        out[0].holes().is_empty() && lp.len() == 5 && arcs == 1 && shortest(lp) > 0.5,
+        "{case}: {} edges, shortest {:e}",
+        lp.len(),
+        shortest(lp)
+    );
+    assert!(
+        (out[0].area() - (200.0 * 37.0 - corner)).abs() < 1e-9,
+        "{case}"
+    );
+    let taken = run_case(&[&plate], &[&fillet], RegionOp::Intersect, &case);
+    assert!(
+        taken.len() == 1 && taken[0].outer().segments().len() == 3,
+        "{case}: {taken:?}"
+    );
+    assert!((taken[0].area() - corner).abs() < 1e-9, "{case}");
 }
 
 /// [`arc_tangent_case`] with the plate square to the axes, where the tangent points are
@@ -670,11 +660,10 @@ fn an_arc_tangent_to_the_edges_it_ends_on_leaves_no_hairline_edges() {
     }
 }
 
-/// [`arc_tangent_case`] with the plate turned every 5 degrees, as the pin swept it. Most
-/// turned cases fail today: the kept pieces do not close into loops, or a meet is
-/// undecided where the arc ends tangent on its edges a rounding off them.
+/// [`arc_tangent_case`] with the plate turned every 5 degrees, as the pin swept it. The
+/// arc's ends lie a rounding off the turned edges it is tangent to, so it crosses each about
+/// `2e-7` before its end: every case is decided, with no hairline edge.
 #[test]
-#[ignore = "kernel gap: an arc ending tangent on turned edges gives Defect (81 §10, open)"]
 fn an_arc_tangent_to_turned_edges_it_ends_on_leaves_no_hairline_edges() {
     for k in (0..=360).step_by(5) {
         for r in [2.0, 0.5, 25.0] {

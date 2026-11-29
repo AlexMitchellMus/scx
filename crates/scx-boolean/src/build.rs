@@ -510,6 +510,12 @@ fn spliced(
             .face(at.0)
             .and_then(|v| v.record().loops.get(at.1)?.uses.get(at.2).cloned())
     };
+    // A surface with no period (a NURBS face whose `u` is bounded, BO23c): twins at two
+    // places are a seam's two sides, which no period moves together, so the seam stays.
+    let periodic = m.draft.face(survivor).is_some_and(|v| {
+        let d = v.surface().domain();
+        d.u.period().is_some() || d.v.period().is_some()
+    });
     // The edges inside: both uses in the group, on two faces, at one place.
     let mut twin: BTreeMap<At, At> = BTreeMap::new();
     // A twin a period apart: the pieces meet across the face's seam, so the
@@ -551,7 +557,7 @@ fn spliced(
                 continue;
             };
             if mp.distance(mq) > SAME_UV {
-                if seams {
+                if seams || !periodic {
                     continue;
                 }
                 shifted = true;

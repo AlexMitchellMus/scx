@@ -712,12 +712,11 @@ fn a_curvature_round_is_a_rolling_blend_of_contact_order_3() {
     assert_eq!(f.order, 3);
     close(f.radius.mm(), 5.0, 0.0);
     close(f.setback.mm(), 5.0, 1e-12);
-    // A Gⁿ span's series is not built: the net is unproven, by name, not certified.
-    assert!(
-        matches!(f.proof, NetProof::Unproven { .. }),
-        "{:?}",
-        f.proof
-    );
+    // The feet's series certify the span: the net is within a bound of the blend's surface.
+    let NetProof::Certified { bound } = f.proof else {
+        panic!("{:?}", f.proof);
+    };
+    assert!(bound > 0.0 && bound <= 1e-5, "{bound}");
     let face = f.made.body.face(f.made.faces).unwrap();
     let Surface::Procedural(p) = face.surface() else {
         panic!("not a procedural surface");
