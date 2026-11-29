@@ -1,0 +1,387 @@
+// Written for solidcorex. Apache-2.0.
+//! The section generator (row BL2): a station's cross-section as a rational Bézier curve in
+//! closed form, in the plane of the station.
+//!
+//! - [`Section::Chord`]: the line between the feet.
+//! - [`Section::Circle`]: the ball's arc, a rational quadratic through the feet with its
+//!   apex where the tangents meet (two arcs past 120°).
+//! - [`Section::Conic`]: the quadratic with the same ends and apex and the middle weight
+//!   `rho / (1 - rho)`.
+//! - [`Section::Smooth`]: the Gⁿ section of the pin's generator (`super::section::form`), of
+//!   degree `3n + 1`, from the feet's jets to order `n` (`super::section::feet`), so that it
+//!   meets each support with contact of order `n + 1`. Its weight is the equal-area root
+//!   (`super::section::area`), proved, or the one giving the middle radius asked for.
+//!
+//! The weight is solved per (order, half angle) with no table and no cache in the
+//! definition; a [`SectionMemo`] the caller owns keeps one call's answers (R15).
+
+use std::collections::BTreeMap;
+
+use scx_num::interval::Ivl;
+use scx_num::ring::acos_clamped;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3, sqrt};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+
+use super::{Blend, Fullness, Section, SectionError, SmoothOrder, Station};
+
+mod area;
+#[cfg(test)]
+mod cells;
+mod feet;
+mod form;
+mod tay;
+#[cfg(test)]
+mod tests;
+
+/// A station's section: the curve from foot 0 to foot 1, and for a Gⁿ section its weight.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SectionCurve {
+    curve: NurbsCurve<3>,
+    weight: Option<f64>,
+    proved: Option<Ivl>,
+}
+
+impl SectionCurve {
+    /// The curve, on `[0, 1]`, from foot 0 to foot 1.
+    #[must_use]
+    pub const fn curve(&self) -> &NurbsCurve<3> {
+        &self.curve
+    }
+
+    /// A Gⁿ section's weight (the pin's thumbweight), `None` for the other sections.
+    #[must_use]
+    pub const fn weight(&self) -> Option<f64> {
+        self.weight
+    }
+
+    /// For an equal-area section, the interval proved to hold the exact equal-area weight
+    /// (R16); [`SectionCurve::weight`] lies in it.
+    #[must_use]
+    pub const fn proved_weight(&self) -> Option<Ivl> {
+        self.proved
+    }
+}
+
+/// The equal-area weights one call has solved, by order and half angle: owned by the
+/// caller and dropped with it (R15). A weight found here is the same as a fresh solve's.
+#[derive(Debug, Clone, Default)]
+pub struct SectionMemo {
+    roots: BTreeMap<(usize, u64), (f64, Ivl)>,
+}
+
+impl SectionMemo {
+    /// An empty memo.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The weights kept.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.roots.len()
+    }
+
+    /// No weight is kept.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.roots.is_empty()
+    }
+
+    /// The equal-area weight of order `n` at half angle `u`, kept or solved.
+    fn weight(&mut self, n: usize, u: f64) -> Result<(f64, Ivl), area::WeightFailure> {
+        let key = (n, u.to_bits());
+        if let Some(&hit) = self.roots.get(&key) {
+            return Ok(hit);
+        }
+        let w = area::equal_area_weight(n, u)?;
+        self.roots.insert(key, (w.w, w.proved));
+        Ok((w.w, w.proved))
+    }
+}
+
+/// The order `n` of a Gⁿ section.
+const fn order_of(o: SmoothOrder) -> usize {
+    match o {
+        SmoothOrder::G2 => 2,
+        SmoothOrder::G3 => 3,
+        SmoothOrder::G4 => 4,
+    }
+}
+
+fn vec(p: Point3) -> Vec3 {
+    p - Point3::ORIGIN
+}
+
+fn finite(v: Vec3) -> bool {
+    v.x.is_finite() && v.y.is_finite() && v.z.is_finite()
+}
+
+/// A Bézier curve of degree `points.len() - 1` on `[0, 1]`, rational with `weights`.
+fn bezier(points: &[Vec3], weights: Option<Vec<f64>>) -> Result<NurbsCurve<3>, SectionError> {
+    let degree = points.len().saturating_sub(1);
+    let mut knots = vec![0.0; degree + 1];
+    knots.extend(core::iter::repeat_n(1.0, degree + 1));
+    curve(degree, knots, points, weights)
+}
+
+fn curve(
+    degree: usize,
+    knots: Vec<f64>,
+    points: &[Vec3],
+    weights: Option<Vec<f64>>,
+) -> Result<NurbsCurve<3>, SectionError> {
+    if !points.iter().all(|&p| finite(p)) {
+        return Err(SectionError::NotFinite);
+    }
+    let kv = KnotVector::new(degree, knots).map_err(|_| SectionError::NotFinite)?;
+    let pts = points.iter().map(|p| [p.x, p.y, p.z]).collect();
+    NurbsCurve::new(kv, pts, weights).map_err(|_| SectionError::NotFinite)
+}
+
+/// The wedge of a station: the centre, the radii to the feet and the radius.
+struct Wedge {
+    c: Vec3,
+    a: Vec3,
+    b: Vec3,
+    r: f64,
+}
+
+impl Wedge {
+    fn of(station: &Station) -> Self {
+        let c = vec(station.centre());
+        let [f1, f2] = station.feet();
+        Self {
+            c,
+            a: vec(f1) - c,
+            b: vec(f2) - c,
+            r: station.radius(),
+        }
+    }
+
+    /// The cosine of the angle between the radii.
+    fn cos(&self) -> f64 {
+        self.a.dot(self.b) / (self.r * self.r)
+    }
+
+    /// Where the tangents at the ends of the radii `a` and `b` meet, and `cos(theta/2)` of
+    /// the angle `theta` between them, from `m = a + b`: `|m| = 2 r cos(theta/2)` and the
+    /// apex `c + 2 r^2 m / |m|^2`.
+    fn apex(&self, a: Vec3, b: Vec3) -> Result<(Vec3, f64), SectionError> {
+        let m = a + b;
+        let mm = m.dot(m);
+        let half = sqrt(mm) / (2.0 * self.r);
+        if !(half > 1.0e-12 && half < 1.0 - 1.0e-15) {
+            return Err(SectionError::NoWedge { cos: self.cos() });
+        }
+        Ok((self.c + m * (2.0 * self.r * self.r / mm), half))
+    }
+}
+
+impl Blend {
+    /// The section at `station` (a station of this blend): the curve between its feet of
+    /// [`Blend::section`]'s shape, using `memo` for the equal-area weights of this call.
+    ///
+    /// # Errors
+    ///
+    /// - [`SectionError::NoWedge`] where the radii to the feet coincide or are opposite (no
+    ///   apex) for a circle, conic or Gⁿ section.
+    /// - [`SectionError::WeightUndecided`] where the equal-area weight is not proved.
+    /// - [`SectionError::MiddleRadiusUnreachable`] where no weight gives the middle radius.
+    /// - [`SectionError::NoJet`] where a support's jet at its foot is missing or not finite,
+    ///   or the station's Jacobian is singular.
+    /// - [`SectionError::NotFinite`] where a control point is not finite.
+    pub fn section_at(
+        &self,
+        station: &Station,
+        memo: &mut SectionMemo,
+    ) -> Result<SectionCurve, SectionError> {
+        let [f1, f2] = station.feet();
+        let plain = |curve| SectionCurve {
+            curve,
+            weight: None,
+            proved: None,
+        };
+        match self.section() {
+            Section::Chord => Ok(plain(bezier(&[vec(f1), vec(f2)], None)?)),
+            Section::Circle => circle(&Wedge::of(station)).map(plain),
+            Section::Conic(rho) => {
+                let wedge = Wedge::of(station);
+                let (apex, _) = wedge.apex(wedge.a, wedge.b)?;
+                let k = rho.get() / (1.0 - rho.get());
+                let points = [vec(f1), apex, vec(f2)];
+                Ok(plain(bezier(&points, Some(vec![1.0, k, 1.0]))?))
+            }
+            Section::Smooth { order, fullness } => smooth(self, station, order, fullness, memo),
+        }
+    }
+}
+
+/// The ball's arc: one rational quadratic up to 120°, else two.
+fn circle(wedge: &Wedge) -> Result<NurbsCurve<3>, SectionError> {
+    let (c, a, b) = (wedge.c, wedge.a, wedge.b);
+    let (apex, half) = wedge.apex(a, b)?;
+    if half >= 0.5 {
+        return bezier(&[c + a, apex, c + b], Some(vec![1.0, half, 1.0]));
+    }
+    let m = a + b;
+    let mid = m * (wedge.r / sqrt(m.dot(m)));
+    let (apex1, h1) = wedge.apex(a, mid)?;
+    let (apex2, h2) = wedge.apex(mid, b)?;
+    let points = [c + a, apex1, c + mid, apex2, c + b];
+    let knots = vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0];
+    curve(2, knots, &points, Some(vec![1.0, h1, 1.0, h2, 1.0]))
+}
+
+/// The Gⁿ section of order `n` at weight `w` from the feet's jets.
+fn smooth_curve(
+    n: usize,
+    w: f64,
+    jets: &[[Vec3; feet::JETS]; 2],
+) -> Result<NurbsCurve<3>, SectionError> {
+    let form = form::form(n, w);
+    let [c1, c2] = jets;
+    let [g1, g2] = &form.g;
+    let points: Vec<Vec3> = form
+        .w
+        .iter()
+        .enumerate()
+        .map(|(j, &wj)| {
+            let mut p = Vec3::new(0.0, 0.0, 0.0);
+            for (gk, ck) in g1.iter().zip(c1).chain(g2.iter().zip(c2)) {
+                p += *ck * gk.get(j).copied().unwrap_or(0.0);
+            }
+            p * (1.0 / wj)
+        })
+        .collect();
+    bezier(&points, Some(form.w))
+}
+
+/// The radius of curvature of `curve` at its middle, `|P'|^3 / |P' x P''|`.
+fn middle_radius(curve: &NurbsCurve<3>) -> Option<f64> {
+    let [_, d1, d2] = curve.derivs::<3>(0.5, Approach::Above).ok()?;
+    let (d1, d2) = (Vec3::from(d1), Vec3::from(d2));
+    let s = sqrt(d1.dot(d1));
+    let k = d1.cross(d2);
+    let r = s * s * s / sqrt(k.dot(k));
+    r.is_finite().then_some(r)
+}
+
+/// The top of the weights a middle radius is sought in (the section shrinks into the
+/// corner as `w` rises to 1).
+const MIDDLE_TOP: f64 = 1.0 - 1.0e-9;
+/// The bottom (the section flattens towards the chord as `w` falls).
+const MIDDLE_BOTTOM: f64 = -1.0e6;
+/// The middle radius solve's steps at most.
+const MIDDLE_STEPS: usize = 200;
+
+fn smooth(
+    blend: &Blend,
+    station: &Station,
+    order: SmoothOrder,
+    fullness: Fullness,
+    memo: &mut SectionMemo,
+) -> Result<SectionCurve, SectionError> {
+    let n = order_of(order);
+    let wedge = Wedge::of(station);
+    let x = wedge.cos();
+    if !(x > -1.0 && x < 1.0) {
+        return Err(SectionError::NoWedge { cos: x });
+    }
+    let jets = feet::feet_jets(blend, station)
+        .map_err(|feet::NoJets(s)| SectionError::NoJet { support: s })?;
+    match fullness {
+        Fullness::EqualArea => {
+            let u = 0.5 * acos_clamped(x);
+            let (w, proved) = memo.weight(n, u).map_err(|f| match f {
+                area::WeightFailure::NoWedge => SectionError::NoWedge { cos: x },
+                area::WeightFailure::Undecided => SectionError::WeightUndecided {
+                    order,
+                    half_angle: u,
+                },
+            })?;
+            Ok(SectionCurve {
+                curve: smooth_curve(n, w, &jets)?,
+                weight: Some(w),
+                proved: Some(proved),
+            })
+        }
+        Fullness::MiddleRadius(radius) => {
+            let w = middle_weight(n, radius, &jets)?;
+            Ok(SectionCurve {
+                curve: smooth_curve(n, w, &jets)?,
+                weight: Some(w),
+                proved: None,
+            })
+        }
+    }
+}
+
+/// The weight whose section has the middle radius `radius`: the radius falls as the weight
+/// rises, so a bracket grown below `-1` holds it, and the Illinois method (regula falsi that
+/// halves a kept end's value when the same end moves twice) narrows it, bisecting a step
+/// that falls outside.
+fn middle_weight(
+    n: usize,
+    radius: Length,
+    jets: &[[Vec3; feet::JETS]; 2],
+) -> Result<f64, SectionError> {
+    let want = radius.mm();
+    let unreachable = SectionError::MiddleRadiusUnreachable { radius };
+    if !(want.is_finite() && want > 0.0) {
+        return Err(unreachable);
+    }
+    // the radius less the one asked for, at w
+    let gap = |w: f64| -> Result<f64, SectionError> {
+        let r = middle_radius(&smooth_curve(n, w, jets)?).ok_or(unreachable)?;
+        Ok(r - want)
+    };
+    let mut hi = MIDDLE_TOP;
+    let mut fhi = gap(hi)?;
+    if fhi > 0.0 {
+        return Err(unreachable);
+    }
+    let mut lo = -1.0_f64;
+    let mut flo = gap(lo)?;
+    while flo < 0.0 {
+        (hi, fhi) = (lo, flo);
+        lo = 2.0 * lo - 1.0;
+        if lo < MIDDLE_BOTTOM {
+            return Err(unreachable);
+        }
+        flo = gap(lo)?;
+    }
+    // which end moved last: 1 the low, -1 the high
+    let mut moved = 0_i8;
+    for _ in 0..MIDDLE_STEPS {
+        if hi - lo <= 1.0e-15 * (1.0 - lo) || flo == 0.0 || fhi == 0.0 {
+            break;
+        }
+        let mut mid = (lo * fhi - hi * flo) / (fhi - flo);
+        if !(mid > lo && mid < hi) {
+            mid = 0.5 * (lo + hi);
+        }
+        let f = gap(mid)?;
+        if f > 0.0 {
+            (lo, flo) = (mid, f);
+            if moved == 1 {
+                fhi *= 0.5;
+            }
+            moved = 1;
+        } else {
+            (hi, fhi) = (mid, f);
+            if moved == -1 {
+                flo *= 0.5;
+            }
+            moved = -1;
+        }
+    }
+    Ok(if flo == 0.0 {
+        lo
+    } else if fhi == 0.0 {
+        hi
+    } else {
+        0.5 * (lo + hi)
+    })
+}
