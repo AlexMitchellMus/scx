@@ -41,6 +41,7 @@ use scx_surface::{CurveSurfaceHit, Plane, Surface, SurfaceError, intersect_curve
 
 use crate::contour::{self, TorusContour};
 use crate::error::HlrError;
+use crate::outline::{FaceState, Faces};
 use crate::tolerance::{PARALLEL, ROUNDING, Tolerances};
 use crate::view::{View, place_point, place_vec};
 
@@ -173,18 +174,19 @@ pub enum Undecided {
 /// refuses a query; [`HlrError::Curve`] when a curve's coordinates overflow.
 pub fn silhouettes(body: &Brep, view: &View, cx: &mut Cx<'_>) -> Result<Silhouettes, HlrError> {
     let mut budget = cx.budget();
-    of_body(body, view, &mut budget, cx.stop, cx.trace)
+    of_body(&mut Faces::new(body), view, &mut budget, cx.stop, cx.trace)
 }
 
 /// [`silhouettes`] on a budget shared with other bodies.
 pub(crate) fn of_body(
-    body: &Brep,
+    faces: &mut Faces<'_>,
     view: &View,
     budget: &mut Budget,
     stop: &Stop,
     trace: &dyn Trace,
 ) -> Result<Silhouettes, HlrError> {
     trace.event(Event::Phase("hlr.silhouettes"));
+    let body = faces.body();
     let total = body.faces().len() as u64;
     let mut out = Silhouettes {
         curves: Vec::new(),
@@ -193,18 +195,25 @@ pub(crate) fn of_body(
     for (done, face) in (1u64..).zip(body.faces()) {
         stop.check()?;
         budget.charge(1)?;
-        let mut run = Run {
-            face,
-            res: body.resolution(),
-            budget,
-            stop,
-        };
-        match run.face(view)? {
-            Ok(mut curves) => out.curves.append(&mut curves),
-            Err(why) => out.unsupported.push(Unsupported {
-                face: face.id(),
-                why,
-            }),
+        // A plane has none: its closed forms are not asked for here.
+        if !matches!(face.surface(), Surface::Plane(_)) {
+            let found = match faces.state(face, budget, stop)? {
+                Err(why) => Err(*why),
+                Ok(state) => Run {
+                    face,
+                    res: body.resolution(),
+                    budget,
+                    stop,
+                }
+                .face(state, view)?,
+            };
+            match found {
+                Ok(mut curves) => out.curves.append(&mut curves),
+                Err(why) => out.unsupported.push(Unsupported {
+                    face: face.id(),
+                    why,
+                }),
+            }
         }
         trace.event(Event::Progress { done, total });
     }
@@ -356,29 +365,25 @@ impl Run<'_, '_> {
         }))
     }
 
-    /// The face's silhouettes, or why it has none computed.
-    fn face(&mut self, view: &View) -> Result<Result<Vec<Silhouette>, Why>, HlrError> {
-        let face = self.face;
-        let id = face.id();
-        if matches!(face.surface(), Surface::Plane(_)) {
-            return Ok(Ok(Vec::new()));
-        }
-        let q = match self.quadric()? {
-            Ok(q) => q,
-            Err(why) => return Ok(Err(why)),
-        };
+    /// The silhouettes of the face whose closed forms are `state`.
+    fn face(
+        &mut self,
+        state: &FaceState<'_>,
+        view: &View,
+    ) -> Result<Result<Vec<Silhouette>, Why>, HlrError> {
+        let id = self.face.id();
         let Quadric {
             surface,
             accuracy,
             tol,
             fbox,
             uv,
-        } = q;
-        let rims = rims(face, &tol);
-        let candidates = match &surface {
+        } = &state.quadric;
+        let (accuracy, rims) = (*accuracy, &state.rims);
+        let candidates = match surface {
             Surface::Plane(_) => Vec::new(),
-            Surface::Torus(t) => contour::candidates(id, t, view, &rims)?,
-            s => match ruled_or_round(id, s, view, &fbox)? {
+            Surface::Torus(t) => contour::candidates(id, t, view, rims)?,
+            s => match ruled_or_round(id, s, view, fbox)? {
                 Some(c) => c,
                 // A NURBS surface `recognize` left as one, or a kind added later.
                 None => return Ok(Err(Why::Freeform)),
@@ -386,7 +391,7 @@ impl Run<'_, '_> {
         };
         let mut out = Vec::with_capacity(candidates.len());
         for cand in candidates {
-            let on_face = self.trim(&cand, &rims, &uv, &fbox, tol.near(None))?;
+            let on_face = self.trim(&cand, rims, uv, fbox, tol.near(None))?;
             // A candidate wholly off the face is not one of its silhouettes.
             if matches!(&on_face, OnFace::Proved(p) if p.is_empty()) {
                 continue;
