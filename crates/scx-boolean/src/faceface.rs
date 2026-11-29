@@ -49,7 +49,9 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_ssi::SsiError;
-use scx_ssi::analytic::{self, Contact, Intersection, IntersectionCurve, Overlap};
+use scx_ssi::analytic::{
+    self, Contact, Intersection, IntersectionCurve, IntersectionPoint, Overlap,
+};
 use scx_surface::{Closed, Surface, SurfaceKind};
 
 use crate::boolean::Interference;
@@ -75,7 +77,8 @@ pub(crate) struct Section {
     pub(crate) t: Extent1d,
     /// How the surfaces meet along it.
     pub(crate) contact: Contact,
-    /// The merged points at the start and the end, by index into the stage-3 list; `None`
+    /// The merged points at the start and the end, by index into the merged points (stage
+    /// 3's, then the branch points stage 4 adds); `None`
     /// for a closed curve no merged point lies on, kept whole.
     pub(crate) ends: Option<[usize; 2]>,
 }
@@ -716,7 +719,10 @@ fn apart(
     Ok(None)
 }
 
-/// Stage 4 over the stages before it.
+/// Stage 4 over the stages before it. A branch point of a pair (where its curves cross, the
+/// surfaces tangent there: two equal cylinders whose axes meet) that is inside both faces
+/// and at no merged point is a merged point too, added to `found`'s: the pieces of the
+/// curves end there ([`branches`]).
 ///
 /// # Errors
 ///
@@ -727,7 +733,23 @@ fn apart(
 /// and [`BooleanError::Cancelled`].
 pub(crate) fn face_face(
     ops: Operands<'_>,
+    found: &mut Interference,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<FaceFace, BooleanError> {
+    let mut added = Vec::new();
+    let out = pairs(ops, found, &mut added, budget, stop)?;
+    found.points.extend(added);
+    Ok(out)
+}
+
+/// [`face_face`], the branch points made merged points into `added` (numbered after
+/// `found`'s).
+#[expect(clippy::too_many_lines, reason = "one pass over the pairs")]
+fn pairs(
+    ops: Operands<'_>,
     found: &Interference,
+    added: &mut Vec<Point>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<FaceFace, BooleanError> {
@@ -837,12 +859,21 @@ pub(crate) fn face_face(
                 }
             }
             Intersection::Pieces { curves, points } => {
-                let near = ix.through(fa, fb);
+                let mut near = ix.through(fa, fb);
+                branches(
+                    &of,
+                    (&curves, &points),
+                    reach,
+                    (&found.points, added),
+                    &mut near,
+                    budget,
+                    stop,
+                )?;
                 for c in &curves {
                     sections(
                         ops,
                         &ix,
-                        &found.points,
+                        [&found.points, added],
                         &near,
                         &of,
                         c,
@@ -866,9 +897,7 @@ pub(crate) fn face_face(
                     }
                     if !outside && boundary < of.len() {
                         let point = near.iter().copied().find(|&i| {
-                            found
-                                .points
-                                .get(i)
+                            merged([&found.points, added], i)
                                 .is_some_and(|q| q.at.distance(p.point) <= reach + q.gap)
                         });
                         out.touches.push(Touch {
@@ -899,12 +928,78 @@ pub(crate) fn face_face(
     Ok(out)
 }
 
+/// The merged point `i`: stage 3's, then the branch points stage 4 adds.
+fn merged<'p>([found, added]: [&'p [Point]; 2], i: usize) -> Option<&'p Point> {
+    found
+        .get(i)
+        .or_else(|| i.checked_sub(found.len()).and_then(|k| added.get(k)))
+}
+
+/// The branch points of a pair's answer that end a curve, lie inside both faces and at no
+/// merged point `near` lists: each a new merged point (no anchor, on both faces), pushed
+/// to `points`' second list and to `near`. A branch point is where the curves cross, the
+/// surfaces tangent: four pieces end there and the faces get a vertex inside. One on a
+/// face's boundary is a stage-3 point already (an edge touching the other face there);
+/// one outside a face ends no kept piece.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn branches(
+    of: &[Of<'_>; 2],
+    (curves, points): (&[IntersectionCurve], &[IntersectionPoint]),
+    reach: f64,
+    (found, added): (&[Point], &mut Vec<Point>),
+    near: &mut Vec<usize>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), BooleanError> {
+    for p in points.iter().filter(|p| p.contact == Contact::Tangent) {
+        let ends = |c: &IntersectionCurve| {
+            [c.span.min(), c.span.max()]
+                .into_iter()
+                .any(|t| c.curve.point(t).distance(p.point) <= reach)
+        };
+        if !curves.iter().any(ends) {
+            continue;
+        }
+        let at_merged = near.iter().any(|&i| {
+            merged([found, added.as_slice()], i).is_some_and(|q| q.at.distance(p.point) <= reach + q.gap)
+        });
+        if at_merged {
+            continue;
+        }
+        let mut on: [Vec<On>; 2] = Default::default();
+        let mut gap = 0.0_f64;
+        for (o, slot) in of.iter().zip(&mut on) {
+            let foot = face_foot(o.face, o.side, p.point, budget, stop)?;
+            if foot.side != Some(UvSide::Inside) {
+                break;
+            }
+            gap = gap.max(foot.distance);
+            slot.push(On::Face {
+                face: o.face.id(),
+                uv: foot.uv,
+            });
+        }
+        if on.iter().any(Vec::is_empty) {
+            continue;
+        }
+        near.push(found.len() + added.len());
+        added.push(Point {
+            at: p.point,
+            anchor: None,
+            gap,
+            on,
+            tangent: false,
+        });
+    }
+    Ok(())
+}
+
 /// The kept pieces of one curve of a pair, into `out`.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn sections(
     ops: Operands<'_>,
     ix: &Index,
-    points: &[Point],
+    points: [&[Point]; 2],
     near: &[usize],
     of: &[Of<'_>; 2],
     c: &IntersectionCurve,
@@ -920,7 +1015,7 @@ fn sections(
         matches!(c.curve, Curve::Circle(_) | Curve::Ellipse(_)) && c.span.length() >= FULL_TURN;
     let mut cuts: Vec<(f64, usize)> = Vec::new();
     for &i in near {
-        let Some(p) = points.get(i) else {
+        let Some(p) = merged(points, i) else {
             continue;
         };
         budget.charge(1)?;

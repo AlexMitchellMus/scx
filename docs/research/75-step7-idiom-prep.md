@@ -5260,3 +5260,66 @@ Open:
 - **Cost.** A slab top tangent to a torus along a circle (`z = 0.3`), `NonManifold` before
   BO22, now builds, but its union costs 5961 work against 21 for − and ∩. Coaxial cylinder-sphere subtraction costs about 10k work, about 20k when tilted,
   against about 50 for its union and intersection. This was there before BO26.
+
+### 13.71 BO27 as built (11-29)
+
+Two equal cylinders whose axes cross at right angles (the Steinmetz solid, DT4's
+`meet-equal-crossed-cylinders`) stopped at `Defect(LooseSection)` for `intersect` and for all
+three Booleans, whatever each frame's x direction. The SSI is right: for equal cylinders whose
+axes meet, `miller_goldman` gives the two ellipses cut by the bisecting planes, cuts them at the
+two branch points where they cross (the surfaces are tangent there), and returns the branch
+points as `Tangent` answer points. The fault was in stage 4: `sections` cuts a curve only at
+merged points, and a branch point inside both faces (on no edge) was none. Each ellipse piece
+ended there at no merged point, which is `LooseSection`.
+
+- **Branch points are merged points.** Stage 4 (`faceface::branches`) takes each `Tangent`
+  answer point of a pair that ends one of its curves, lies inside both faces (`face_foot`,
+  `UvSide::Inside`) and at no merged point the pair already has near. It makes it a merged point
+  with no anchor and on both faces (`On::Face`), numbered after stage 3's, and adds it to the
+  pair's near list, so the pieces end there. `face_face` now takes the `Interference` mutably and
+  appends these points to its list, so imprint makes each one a vertex inside both faces. Four
+  section edges meet at it, and the trace, the build and `contract` take that as it is. A branch
+  point on a face's boundary is a stage-3 point already (an edge touching the other face). One
+  outside a face ends no kept piece.
+
+The results match the closed forms and pass `scx_check::contract`
+(`tests/crossed_cylinders.rs`): ∩ volume `16 r^3 / 3` with area `16 r^2` and two vertices; ∪
+volume `2 pi r^2 L - 16 r^3 / 3` with area `2 (2 pi r L + 2 pi r^2) - 16 r^2`; and `a - b` volume
+`pi r^2 L - 16 r^3 / 3` with the area of `a`. These hold for r 1 and 1.7, over four pairs of
+frame x directions (seams crossing the sections, through the branch points, tilted, and mixed),
+and are bitwise deterministic over two runs. `a - b` is two pieces that touch at the two branch
+points; `pinch` links them as it should. DT4's case passes `t_slice7`, and its gap entry is
+gone.
+
+Rejected:
+
+- **Making the SSI return each ellipse uncut, with the branch points as plain points.** The
+  pieces would then be closed curves through a point where two faces' vertices must be. The
+  Boolean would still need the point as a merged point to split them, and the four pieces would
+  only be found later.
+- **Merging the branch point in stage 3.** Stage 3 sees edges against faces. A branch point
+  lies on no edge, so it is known only once the pair's surfaces are intersected.
+
+`Unsupported(SsiPair)`, as found by the probe. Every neighbour is the missing quartic
+cylinder-cylinder kind (no closed form, it needs a marched section), not a dispatch bug:
+unequal radii (1 against 0.7, and 0.99), axes offset with one cylinder through the other (1
+against 0.5, offset 0.3), and equal radii offset by 0.3. The test holds them to that refusal. No
+closed-form quadrature volume was taken, since none builds.
+
+Measured: the Boolean's `report.work`, before (main's `scx-boolean` sources) and after. The
+references do not change: cylinder against block 170/170/170, block against cylinder
+170/2942/170 (∪/−/∩). The 16 equal cases (four frames, by `intersect` and ∪/−/∩), all
+`LooseSection` before, now do work: `intersect` 29 to 53, ∪ and ∩ 57 to 112, and − about 10.7k
+to 11.6k. Stage 4 adds one filter over a pair's answer points. A branch point costs two
+`face_foot` calls, and only where one ends a curve.
+
+Open:
+
+- **Cost of nesting.** The − results cost about 200 times their ∪ and ∩. All of it is in
+  `build::shells` → `pinch::nest`, which measures volumes when a result has more than one shell
+  set (here two pieces). The block-minus-cylinder reference (2942 against 170) and BO26's coaxial
+  cylinder-sphere (§13.52) show the same cost, which predates BO27.
+- **Quartic cylinder-cylinder.** Unequal and offset crossings wait for the marched section
+  (SM6b/SM9).
+- **`HornPole` on reuse** (§13.52 open) was not taken. It is in the imprint's pole map, not in
+  stage 4.
