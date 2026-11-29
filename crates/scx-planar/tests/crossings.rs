@@ -581,3 +581,32 @@ fn a_crossing_at_a_halving_point_is_narrowed_to_the_resolution() {
         "{m:?}"
     );
 }
+
+#[test]
+fn a_crossing_near_an_arcs_end_is_narrowed_on_both_curves() {
+    // Two circles of radius 2 whose centres are 2.7 apart cross at `alpha +- acos(0.675)`
+    // on the first; `alpha` puts one crossing 3e-4 past the joint at a quarter turn, so it
+    // is 3e-4 from the end of a piece. A square root of the barycentric coordinate there is
+    // quadratic in the parameter and loses it (research 74 §55b): each bracket must still be
+    // no wider than the resolution's share of its curve, on whichever curve is implicit.
+    let (r, d) = (2.0_f64, 2.7_f64);
+    let half = (d / (2.0 * r)).acos();
+    let alpha = PI / 2.0 + 3e-4 - half;
+    let c2 = p(d * cos(alpha), d * sin(alpha));
+    let truth = [alpha + half, alpha - half].map(|t| p(r * cos(t), r * sin(t)));
+    let one = circle(p(0.0, 0.0), r, 0.0, 2.0 * PI);
+    let two = circle(c2, r, 0.0, 2.0 * PI);
+    for (x, y) in [(&one, &two), (&two, &one)] {
+        let meets = all_meets(x, y);
+        assert_eq!(meets.len(), 2, "{meets:?}");
+        for (i, j, m) in &meets {
+            let (a, b) = (&x[*i], &y[*j]);
+            check_on_both(a, b, m);
+            assert!(truth.iter().any(|t| dist(*t, m.at) <= 2.0 * RES), "{m:?}");
+            for (t, c) in [(m.a, a), (m.b, b)] {
+                let wide = dist(eval(c, t[0]), eval(c, t[1]));
+                assert!(wide <= 4.0 * RES, "{wide:e}: {m:?}");
+            }
+        }
+    }
+}
