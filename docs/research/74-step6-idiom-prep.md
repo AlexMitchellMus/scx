@@ -7969,6 +7969,94 @@ clippy `-p scx-ssi -p scx-hlr --all-targets -D warnings`, nextest on both crates
 
 | 11-29 | (For the owner's review) **HL4d: reject a signed cell before its setup.** `trace_zeros` skips a cell whose field is strictly signed before computing its partials' bounds or building it, charging the one unit and checking the stop its first square's drop did. Lazy partials' bounds are not built: every surviving cell uses them (74 §53d.3) | For: output, budget and interruption points unchanged, points and deviations identical; the small loop 2.05 times faster at 1e-3 (1.32 at 1e-6), its `derivative_bounds` time from 1.47 ms to 0.07 ms; no `Rules` or `field.rs` change. Against: a signed cell whose bounds would fail now gives no `NoBound` stall (correct: nothing there needs a bound); the large cases gain only tens to hundreds of µs. The small loop's time is now mostly in `scx-hlr`'s per-cell field (1.0 of 1.3 ms) | 74 §53d |
 
+## 53e. HL4e as built (11-29)
+
+HL4e makes assemble faster without changing what it computes. §53d.5 put assemble at 95 % or more of `trace_cell` on the large cases. Every point, every bound and every deviation is the same bit for bit.
+
+### 53e.1 Where the time went
+
+A timer build of main (6e0f5c96) split assemble into its parts. The timers add overhead, so the shares are what matter here:
+
+- Column work took over 90 % of assemble: the column polynomial at each interior vertex (`at_first`) and its root (`root1`), close to half each. Sphere 1e-6: 12.7 ms and 12.3 ms of 30.8 ms. Torus 1e-6: 19.6 and 20.4 of 47.8. Bump 1e-6: 7.1 and 7.7 of 17.5.
+- The vertex's uv and bound took about 5 %.
+- Edges and crossings, the arc setup (derivative ranges, step count), cuts and ports together took under 1 %.
+
+Fields are degree 5×4 (sphere), 2×5 (cylinder) and 5×5 (torus, bump, small loop). `root1` takes 3.9 to 5.0 Newton evaluations a vertex. Little of the time was arithmetic:
+
+- At degree 5×5, `at_first` built a fresh vector for each of its six columns, another for each de Casteljau working row, and one for the result.
+- `root1` built the derivative's coefficients and a working row for each evaluation.
+- That came to about twenty heap allocations a vertex, against about 190 lerps.
+
+### 53e.2 What changed (`scx-ssi`'s `general/zeros.rs` only; no API change)
+
+1. **Reused buffers.** An arc keeps one set of buffers (`Columns`: the column, its derivative's coefficients, two working rows) for all its vertices. `eval1_in` is `eval1` in a given working row. `eval1` itself is now a call to it.
+2. **Columns together.** `at_first_in` copies the coefficient array once and runs de Casteljau over whole rows: level by level, row `k` becomes `r · row k + s · row k+1`. The rows are contiguous, so the work vectorizes. Before, each strided column was gathered and evaluated alone.
+3. **Value and derivative together.** Newton's value and derivative come from `eval1_pair`, which runs the two de Casteljau chains level by level side by side, so they overlap. Before, they ran one after the other.
+
+`field.rs`, the `Rules` trait, the sweep, the step count, the stopping rules and the bounds are unchanged.
+
+### 53e.3 Why the bits are the same
+
+Each change keeps, for every value computed, the same sequence of IEEE operations on the same operands:
+
+- **Per element.** De Casteljau at level `L` sets `w[k] ← (1 − t)·w[k] + t·w[k+1]` for `k < n − L`, reading level `L − 1`'s values.
+  - `casteljau_level` walks `k` upward and reads `w[k+1]` before writing it, so it reads the same values.
+  - The row form does the same for each column `j` at once. Column `j`'s values are exactly the elements at `j`, and nothing mixes columns.
+  - `1 − t` is hoisted, which gives the same value.
+- **No contraction.** Rust does not fuse `a·b + c` into an FMA unless asked, and the workspace forbids `mul_add` outside the error-free transforms (01 §8.3). So `r·a + t·b` rounds three times on every target, as before.
+- **The extra derivative.** `eval1_pair` also computes the derivative when the value is exactly zero, and the derivative is then discarded. That is extra work, never a different value.
+
+So `at_first_in` returns the column `at_first` returned, and `root1` takes the same steps and returns the same place and value. §53c's proof, that the column value is within `casteljau_err` of the field, is about these exact operations, so it holds unchanged.
+
+The checks:
+
+- The instrumented build compared, at every interior vertex of every case and accuracy below (229,128 vertices), the new column and `(τ, g)` against main's code: zero bit mismatches.
+- The output points and the deviations compared equal as bits.
+- Two unit tests (`general/zeros/tests.rs`) pin it:
+  - `at_first_in` against one plain de Casteljau per column, for degrees 0–6 by 0–6 at seven places, including 0, 1 and 1e-9;
+  - `eval1_pair` and `eval1` against the same plain de Casteljau for lengths 1 to 8.
+
+### 53e.4 Cases for and against, and what was not built
+
+- **Built, the three bit-identical changes.** For: no question of correctness, no truth validation needed, the proof untouched. Against: about forty lines more in zeros.rs, and the bound now relies on the row form keeping `eval1`'s order, which the unit tests pin.
+- **Not built, the derivative from de Casteljau's second-to-last level** (`n·(w₁ − w₀)`, saving the second chain). Its derivative rounds differently, so Newton's places move in their last bits. They would stay certified, since the bound is taken where Newton stops, but output identity would be lost and need validating against truth. Once change 3 overlaps the chains, the derivative costs little, so the saving is small.
+- **Not built, a warm start from the previous vertex's τ.** This saves perhaps one Newton step in four. The objection is the same: places move, and the gain is smaller than what is left elsewhere (53e.5).
+
+### 53e.5 Measurements
+
+The build is the same binary, with main's column code (old) or the new one toggled. Times are the best of three alternating rounds of 20 on the main box. Evaluations, squares, vertices, points and deviations are identical, so they are not repeated from §53d.4.
+
+| case | acc | column vertices | ms old → new | speed-up | assemble µs old → new | column work µs old → new |
+|---|---|---|---|---|---|---|
+| sphere | 1e-3 | 3,510 | 1.85 → 1.14 | 1.63 | 1,209 → 531 | 1,092 → 417 |
+| sphere | 1e-6 | 73,498 | 38.3 → 18.4 | 2.08 | 28,468 → 10,475 | 26,233 → 8,342 |
+| cylinder | 1e-3 | 306 | 0.19 → 0.13 | 1.51 | 138 → 67 | 122 → 51 |
+| cylinder | 1e-6 | 9,732 | 5.22 → 2.96 | 1.76 | 4,102 → 1,741 | 3,807 → 1,477 |
+| torus | 1e-3 | 11,382 | 6.81 → 3.87 | 1.76 | 5,157 → 2,278 | 4,803 → 1,936 |
+| torus | 1e-6 | 90,486 | 52.8 → 30.4 | 1.73 | 40,004 → 17,413 | 37,229 → 14,675 |
+| bump | 1e-3 | 3,051 | 1.92 → 1.15 | 1.67 | 1,384 → 631 | 1,263 → 511 |
+| bump | 1e-6 | 33,711 | 17.7 → 9.21 | 1.92 | 16,025 → 6,684 | 14,892 → 5,613 |
+| small loop | 1e-3 | 102 | 0.80 → 0.77 | 1.04 | 88 → 62 | 45 → 19 |
+| small loop | 1e-6 | 3,350 | 2.64 → 1.79 | 1.47 | 1,536 → 695 | 1,407 → 569 |
+
+- Column work is 2.5 to 3.1 times faster on the large cases, about 115 to 165 ns a vertex instead of about 360 to 440.
+- Assemble is 2.2 to 2.7 times faster, and whole calls 1.5 to 2.1 times.
+- Step by step, on sphere 1e-6 (whole call): reused buffers 1.27×, then columns together 1.89×, then the pair 2.08×. Those are separate runs on a loaded box, so read them as rough.
+
+### 53e.6 Where the time goes now
+
+On the large cases `trace_zeros` is now about half of a call; the rest is `scx-hlr`'s field and output. Sphere 1e-6: 10.7 of 20.6 ms. Torus 1e-6: 18.0 of 33.5. Bump 1e-6: 6.9 of 11.0.
+
+Inside assemble, column work is still about 80 %. A further gain there means fewer Newton steps (53e.4) or fewer vertices, and either changes the output. The next large target is outside `zeros.rs`: `scx-hlr`'s per-cell field.
+
+### 53e.7 Gates
+
+clippy `-p scx-ssi -p scx-hlr --all-targets -D warnings`, nextest on both crates, and `cargo test -p scx-difftest --release --test diff t_ssi`: see the hand-back.
+
+### 53e.8 Proposed 04 row
+
+| 11-29 | (For the owner's review) **HL4e: assemble's column work without allocation, columns and Newton's two evaluations side by side.** An arc reuses one set of buffers for its vertices; the column polynomial is evaluated over whole coefficient rows; Newton's value and derivative run as two de Casteljau chains level by level. Every value sees the same IEEE operations in the same order (74 §53e.3), so points, bounds and deviations are identical bit for bit and §53c's proof is untouched | For: 1.5 to 2.1 times faster per call on §53's large cases (assemble 2.2 to 2.7 times), zero mismatches over 229,128 vertices, two unit tests pin the bit identity. Against: forty lines more; the vertex bound now relies on the row form keeping `eval1`'s order. Derivative from the second-to-last level and a warm start were not built: both move places for a small gain | 74 §53e |
+
 ## 54. HL5b as built (11-29)
 
 HL5b answers open question 2 of §47.6. The question was whether `sweep_rim`'s extra cost
@@ -8647,3 +8735,123 @@ nextest set 833 passed, 21 skipped, `t_slice` 4 passed.
 2. A traced silhouette's crossing with a curved pcurve has neither a trim nor a meet (HL4's
    `Undecided::TrimCurve`).
 3. §55.4 finding 3 (`contains_uv` returning `None` at a boundary vertex's level) is unchanged.
+
+## 56. BW7 as built (11-29)
+
+`scx_bodyq::thin_places(&Brep, below: Length, &mut Budget, &Stop) -> Result<Vec<ThinPlace>,
+ThinError>` in `crates/scx-bodyq/src/thin.rs`, new (the pin has no thin-place query).
+`ThinPlace { faces: [FaceId; 2], closest: BoundaryGap, under: Under, across: Across }`;
+`Under::{Proved, Level}`; `Across::{Material, Air, Undecided}`; `ThinError::{Short(Box<Cut>),
+Query(BodyqError)}` with `Cut { faces, reached: BoundaryGap, why: Short, found: Vec<ThinPlace> }`.
+It is built on BW3's `faces_contact` (§48); `contact.rs` is untouched.
+
+### 56.1 Behaviour
+
+- **The definition (Q4).** A thin place is a pair of one body's faces that share no edge and no
+  vertex and whose least distance is below `below`, with a certified bracket.
+- **Pairs.** Faces are taken in id order and every pair `i < j` is tried once. A pair whose faces
+  share a vertex (so every pair sharing an edge) is left out whole. A pair whose certified face
+  boxes are farther apart than `below` (the box distance less 8 ulps relative) is passed over at
+  no cost.
+- **Bracket.** Each remaining pair is one `faces_contact` call with `Aim::Decide { allowance:
+  below, width: coincidence }`. `Bracket::exceeds(below)` then says: above, not thin; at or under,
+  `Under::Proved`; undecided at the coincidence, `Under::Level` (reported, since it may be thin).
+- **Which side.** The region holding the witness's midpoint (`classify_point`) gives `Material`
+  (a thin wall) or `Air` (a narrow slot). A midpoint on the boundary (a witness along a third
+  face's rim, as on a slot's end cap) is tried again with the witness moved its own length square
+  to itself, four ways, kept only where both moved ends pass `face_contains` on their faces.
+  Still on the boundary, or no witness: `Undecided`.
+- **Budget.** All pairs share one budget, so the same body gives the same places and work. A
+  spent budget, `Stop`, or a bracket that cannot be cut finer gives `ThinError::Short` with the
+  pair it was on, what that pair reached, and the places found before it. A `below` that is not
+  finite and above zero is refused (`Tolerance`), and so is a body with no face (`EmptyBody`).
+
+### 56.2 Decisions
+
+- **Pairs that share a vertex are left out whole, not only near the shared edge (74 §2.3).** For:
+  "a pair of faces closer than `below` away from their common edge" needs a distance that leaves
+  out a neighbourhood of the edge, and how big a neighbourhood is a choice with no closed-form
+  truth (it scales with the dihedral angle). Whole exclusion is exact and matches Q4's wording
+  "opposite faces not sharing an edge". Against: a wedge thin near the edge its faces share, and a
+  thin fin made of two faces that meet at its tip, are not found (56.6 q1).
+- **The aim is a decision at `below`, not a width.** For: a pair well above `below` is decided
+  after a few pops, and only pairs near the threshold close to the coincidence. Against: a
+  reported place's bracket is only as narrow as the decision needed. A place proved under
+  `below` can be wider than the coincidence; callers wanting the gap itself call `faces_contact`
+  with a width.
+- **`Across` from the witness midpoint.** For: one point classification per place, and it tells
+  a thin wall from a narrow slot, which a "where is it thin" caller needs. Against: a curved gap
+  whose straight witness leaves the region between the faces can be misread; no case seen yet.
+- **The moved witness.** For: a witness on a slot's end cap rim, the closest points being on the
+  edges, left the slot `Undecided` on the first build; moving it square to itself puts the
+  midpoint inside the slot. Against: up to 8 `face_contains` and 4 extra classifications per
+  undecided place.
+- **`ThinError::Short` boxes its `Cut`.** `result_large_err` (the cut carries a `Vec` and a
+  `BoundaryGap`).
+
+### 56.3 Tests (`crates/scx-bodyq/tests/thin.rs`, 8; every truth a closed form)
+
+Every pair's bracket must hold the true gap to 1e-5 mm, be no wider, and have a witness no longer
+than its upper end.
+
+- **A slab** 10 x 10 x 0.5. With below 1 there is one place, top and bottom at 0.5, `Proved`,
+  `Material`. With below 0.4 there is none.
+- **Shared edges left out.** A block 10 x 7 x 0.5 with below 100 has exactly the three opposite
+  pairs, at 0.5, 10 and 7, all `Material`. The 12 pairs that share an edge are left out.
+- **At the threshold.** The slab with below 0.5 is `Proved` with its upper end at most 0.5, or
+  `Level` straddling it.
+- **A tube**, radii 5 and 4.5 and 20 long. There is one place, the two walls at 0.5 (coaxial;
+  BW3's level bound), `Material`.
+- **A slot** 2 wide, 4 deep and 30 long, in a block 20 x 10. With below 3 there are four `Air`
+  pairs at 2: the slot's walls, the two top faces, and each top face with the far slot wall. With
+  below 5 there are also three `Material` pairs at 4: the floor with the bottom, and each slot
+  wall with the bottom.
+- **Determinism.** The same places and the same work twice.
+- **A spent budget.** Half the full run's work gives `Short` with `Exhausted` and the places found
+  before it, a prefix of the full answer.
+- **Bad lengths.** 0, -1, NaN and infinity are each refused with `Tolerance`.
+
+### 56.4 Work (debug build, local box; units from the shared budget)
+
+| Body | Faces | below | Pairs tried | Units | Places | Time |
+|---|---|---|---|---|---|---|
+| slab | 6 | 1 | 1 | 13 | 1 | 3 ms |
+| slab | 6 | 0.4 | 0 (boxes apart) | 0 | 0 | 55 us |
+| slab | 6 | 0.5 | 1 | 13 | 1 | 5 ms |
+| block | 6 | 100 | 3 | 39 | 3 | 6 ms |
+| tube | 4 | 1 | 1 | 14 | 1 | 40 ms |
+| slot | 10 | 3 | - | 101 | 4 | 9 ms |
+| slot | 10 | 5 | - | 193 | 7 | 14 ms |
+
+The start is O(F²) box checks, which is nothing at these sizes but is the term that grows on a
+body of thousands of faces (56.6 q3). This is new code, so there is nothing before to compare.
+
+### 56.5 Deviations from 74
+
+- Pairs sharing a vertex or edge are left out whole, rather than only near the edge (56.2).
+- The leaf signature is `(&mut Budget, &Stop)`, not `&mut Cx`, as BW3.
+- The answer type is `ThinError` with `Cut` (the places found so far ride on `Short`).
+- `Across` is added.
+- Pairs come from O(F²) box checks, not a walk of the face tree against itself.
+
+### 56.6 Open questions
+
+1. Thin near a shared edge, such as a sharp wedge or a fin of two faces. Is it a distance that
+   leaves out a neighbourhood of the shared edge sized by the dihedral angle, or a separate
+   "sharp edge" query?
+2. A face thin against itself (one cylindrical face wrapped almost shut, a NURBS sheet folded
+   back) is not found, because self pairs are skipped. Is the self-distance away from the
+   face's own neighbourhood worth a search?
+3. The pairs: a self-walk of `Brep::face_tree` (pairs of nodes within `below`) in place of the
+   O(F²) start, once a body of thousands of faces wants it.
+4. `Across` reads one point. Should a curved gap whose witness leaves the region between the
+   faces be read along the witness?
+
+### 56.7 Checks
+
+`cargo nextest run -p scx-bodyq` (all pass), `cargo test --doc -p scx-bodyq`, and `cargo clippy
+-p scx-bodyq --all-targets -- -D warnings`, on the merged branch. No other crate changed.
+
+### 56.8 Proposed 04 row
+
+| 11-29 | (For the owner's review) BW7: `scx_bodyq::thin_places(&Brep, below, budget, stop) -> Vec<ThinPlace { faces, closest: BoundaryGap, under: Proved/Level, across: Material/Air/Undecided }>`, the pairs of one body's faces that share no edge or vertex and come within `below`. Each pair whose certified boxes come within `below` is decided against it by BW3's `faces_contact`; the witness midpoint's region says wall or slot. A short budget is `ThinError::Short` with the places found so far. | For: proved brackets from the contact search already trusted, closed-form truths (slab, tube, slot), and deterministic answer and work. Against: pairs sharing a vertex are left out whole, so a wedge thin near its edge and a face thin against itself are not found; the pairs come from an O(F²) start. | 74 §56 |

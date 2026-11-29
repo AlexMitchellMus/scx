@@ -10,11 +10,14 @@
 //!
 //! **The crossings** are found here by subdividing both curves' parameters under interval
 //! enclosures of their points (`point_over` on [`Ivl`]): a pair of pieces whose boxes are
-//! further apart than the zone holds no crossing and is dropped; the rest are halved until
-//! both boxes are within the zone. The pieces left are grouped into runs that touch on both
-//! curves, one run per crossing, and each run's crossing is the closest pair of points found
-//! from its closest piece by Gauss-Newton; a run whose closest pair is further apart than the
-//! zone is a near miss, not a crossing. Every pair of pieces is one unit of the budget.
+//! further apart than the zone holds no crossing and is dropped. A pair over which the
+//! squared distance is proved strictly convex (its Hessian's enclosure, from `jet_over`,
+//! positive definite) is kept whole: it has one closest pair, found by Gauss-Newton from
+//! anywhere in it. The rest are halved until both boxes are within the zone, and those small
+//! pieces are grouped into runs that touch on both curves, each run's closest pair found from
+//! its closest piece. A closest pair further apart than the zone is a near miss; closest pairs
+//! of one run joined by points all proved within the zone are one crossing. Every pair of
+//! pieces is one unit of the budget.
 //!
 //! **Exact where the crossings allow.** The common parameters are the means of the curves'
 //! own crossing parameters on `[0, 1]`, the ends exactly 0 and 1. Where every curve is within
@@ -34,7 +37,8 @@
 //! double up to `64` a span until every given curve is proved within the zone.
 //!
 //! **Certified.** Every given curve is bounded against the surface by
-//! [`span_bound`](scx_surface::certificate::span_bound): between its crossings on the exact
+//! [`span_bound`](scx_surface::certificate::span_bound) (one shared
+//! [`SpanCertificate`] a curve): between its crossings on the exact
 //! path (the correspondence is exact there, the curve being the surface's iso-curve with its
 //! parameter mapped affinely), between the refit's sample points otherwise (a monotone map is
 //! not linear between crossings). A surface not proved within the zone after the most points
@@ -43,6 +47,7 @@
 use scx_brep::Document;
 use scx_num::budget::{Budget, Stop};
 use scx_num::interval::Ivl;
+use scx_num::trig::Ranged;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
@@ -50,7 +55,7 @@ use scx_nurbs::fit::{self, End};
 use scx_nurbs::{Approach, CompatibleCurves, NurbsCurve};
 use scx_nurbs_surface::fit::{Edge, SurfaceFitError, interpolate, interpolate_rows};
 use scx_nurbs_surface::{CompatibleSurfaces, Net, NurbsSurface, ParamAxis};
-use scx_surface::certificate::{Node, SpanBound, span_bound};
+use scx_surface::certificate::{Node, SpanBound, SpanCertificate};
 
 use super::{
     H, PatchError, PatchRefusal, PatchSide, defect, form_of, from_net, held, homogeneous, lift,
@@ -74,6 +79,10 @@ const REFIT_MOST: usize = 64;
 const MAX_LEAVES: usize = 4096;
 /// The relative agreement of the weights' ratios on the exact path.
 const WEIGHT_AGREEMENT: f64 = 1e-10;
+/// The most Gauss-Newton steps of a closest pair.
+const CLOSEST_STEPS: usize = 64;
+/// The most halvings of one Gauss-Newton step.
+const CLOSEST_HALVINGS: usize = 40;
 
 /// How a Gordon surface was built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -362,6 +371,16 @@ fn common<'a>(own: impl Iterator<Item = &'a [f64]>, count: usize) -> Result<Vec<
 /// An interval of a curve's parameter.
 type Piece = (f64, f64);
 
+/// A pair of pieces the search keeps: `convex` where the squared distance is proved convex
+/// over it (one closest pair, found from anywhere in it), otherwise both pieces are within
+/// the zone.
+#[derive(Clone, Copy)]
+struct Leaf {
+    a: Piece,
+    b: Piece,
+    convex: bool,
+}
+
 /// The crossings of `a` and `b` within `zone`, as parameter pairs, or `None` past
 /// [`MAX_LEAVES`] pieces (module docs).
 fn crossings(
@@ -372,9 +391,68 @@ fn crossings(
     stop: &Stop,
 ) -> Result<Option<Vec<(f64, f64)>>, PatchError> {
     let span = |c: &NurbsCurve<3>| (c.domain().min(), c.domain().max());
+    let mut leaves = Vec::new();
+    if !search(a, b, zone, (span(a), span(b)), &mut leaves, budget, stop)? {
+        return Ok(None);
+    }
+    let mut out = Vec::new();
+    for run in runs(&leaves) {
+        // Candidates: one closest pair a convex leaf, one a run of small leaves.
+        let mut found: Vec<(f64, f64, f64)> = Vec::new();
+        let small: Vec<Leaf> = run.iter().copied().filter(|l| !l.convex).collect();
+        for leaf in run.iter().filter(|l| l.convex) {
+            found.extend(closest(a, b, &[*leaf])?);
+        }
+        for part in runs(&small) {
+            found.extend(closest(a, b, &part)?);
+        }
+        found.retain(|x| x.2 <= zone);
+        // Candidates joined by points all within the zone are one crossing.
+        let mut group: Vec<usize> = (0..found.len()).collect();
+        for i in 0..found.len() {
+            for j in i + 1..found.len() {
+                let (Some(&x), Some(&y)) = (found.get(i), found.get(j)) else {
+                    continue;
+                };
+                if joined(a, b, x, y, zone) {
+                    let (ri, rj) = (root(&group, i), root(&group, j));
+                    if let Some(g) = group.get_mut(ri.max(rj)) {
+                        *g = ri.min(rj);
+                    }
+                }
+            }
+        }
+        for i in 0..found.len() {
+            if root(&group, i) != i {
+                continue;
+            }
+            let best = (0..found.len())
+                .filter(|&j| root(&group, j) == i)
+                .filter_map(|j| found.get(j).copied())
+                .min_by(|x, y| x.2.total_cmp(&y.2));
+            if let Some((s, t, _)) = best {
+                out.push((s, t));
+            }
+        }
+    }
+    out.sort_by(|x, y| x.0.total_cmp(&y.0));
+    Ok(Some(out))
+}
+
+/// Subdivides `start` (module docs): a pair of pieces further apart than the zone is
+/// dropped, one whose squared distance is [`convex`] or whose pieces are both within the
+/// zone is kept in `leaves`, the rest halved. `false` past [`MAX_LEAVES`].
+fn search(
+    a: &NurbsCurve<3>,
+    b: &NurbsCurve<3>,
+    zone: f64,
+    start: (Piece, Piece),
+    leaves: &mut Vec<Leaf>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PatchError> {
     let boxed = |c: &NurbsCurve<3>, i: Piece| c.point_over(Ivl::new(i.0, i.1), Approach::Above);
-    let mut stack = vec![(span(a), span(b))];
-    let mut leaves: Vec<(Piece, Piece)> = Vec::new();
+    let mut stack = vec![start];
     while let Some((ia, ib)) = stack.pop() {
         budget.charge(1).map_err(PatchError::Exhausted)?;
         stop.check().map_err(|_| PatchError::Stopped)?;
@@ -400,10 +478,21 @@ fn crossings(
         let (da, db) = (diag(&ba), diag(&bb));
         let small_a = da <= zone || !splits(ia);
         let small_b = db <= zone || !splits(ib);
-        if small_a && small_b {
-            leaves.push((ia, ib));
+        let keep = if small_a && small_b {
+            Some(false)
+        } else if convex(a, b, ia, ib) {
+            Some(true)
+        } else {
+            None
+        };
+        if let Some(convex) = keep {
+            leaves.push(Leaf {
+                a: ia,
+                b: ib,
+                convex,
+            });
             if leaves.len() > MAX_LEAVES {
-                return Ok(None);
+                return Ok(false);
             }
         } else if !small_a && (small_b || db <= da) {
             let h = mid(ia);
@@ -415,15 +504,65 @@ fn crossings(
             stack.push((ia, (ib.0, h)));
         }
     }
-    // Runs: leaves touching on both curves.
+    Ok(true)
+}
+
+/// Whether `g(s, t) = |a(s) - b(t)|^2 / 2` is proved strictly convex over `ia x ib`: both
+/// curves once continuously differentiable there (no inner knot of multiplicity at their
+/// degree) and the enclosure of its Hessian
+/// `[[a'.a' + a''.F, -a'.b'], [-a'.b', b'.b' - b''.F]]`, `F = a - b`, positive definite for
+/// every matrix in it. Then `g` has one minimum over the pair, the points within any distance
+/// of each other are a convex set, and descent from anywhere in it finds the minimum.
+fn convex(a: &NurbsCurve<3>, b: &NurbsCurve<3>, ia: Piece, ib: Piece) -> bool {
+    let smooth = |c: &NurbsCurve<3>, i: Piece| {
+        c.knot_vector()
+            .breakpoints()
+            .all(|(k, count)| k <= i.0 || k >= i.1 || count < c.degree())
+    };
+    if !(smooth(a, ia) && smooth(b, ib)) {
+        return false;
+    }
+    let (pa, [a1, a2]) = a.jet_over::<Ivl, 2>(Ivl::new(ia.0, ia.1), Approach::Above);
+    let (pb, [b1, b2]) = b.jet_over::<Ivl, 2>(Ivl::new(ib.0, ib.1), Approach::Above);
+    let dot = |x: &[Ivl; 3], y: &[Ivl; 3]| x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
+    let sq = |x: &[Ivl; 3]| x[0].sqr() + x[1].sqr() + x[2].sqr();
+    let f = [pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]];
+    let h11 = sq(&a1) + dot(&a2, &f);
+    let h22 = sq(&b1) - dot(&b2, &f);
+    let h12 = dot(&a1, &b1);
+    if !(h11.lo > 0.0 && h22.lo > 0.0) {
+        return false;
+    }
+    let det = Ivl::from(h11.lo) * Ivl::from(h22.lo) - h12.sqr();
+    det.lo > 0.0
+}
+
+/// Whether every point between the candidates `x` and `y` (the box of their parameters) is
+/// proved within `zone`: then they are one crossing.
+fn joined(
+    a: &NurbsCurve<3>,
+    b: &NurbsCurve<3>,
+    x: (f64, f64, f64),
+    y: (f64, f64, f64),
+    zone: f64,
+) -> bool {
+    let ivl = |p: f64, q: f64| Ivl::new(p.min(q), p.max(q));
+    let pa = a.point_over(ivl(x.0, y.0), Approach::Above);
+    let pb = b.point_over(ivl(x.1, y.1), Approach::Above);
+    let far = (pa[0] - pb[0]).sqr() + (pa[1] - pb[1]).sqr() + (pa[2] - pb[2]).sqr();
+    far.hi <= zone * zone
+}
+
+/// The runs of `leaves`: those touching on both curves, grouped.
+fn runs(leaves: &[Leaf]) -> Vec<Vec<Leaf>> {
     let touch = |x: Piece, y: Piece| x.0 <= y.1 && y.0 <= x.1;
     let mut group: Vec<usize> = (0..leaves.len()).collect();
     for i in 0..leaves.len() {
         for j in i + 1..leaves.len() {
-            let (Some(&(xa, xb)), Some(&(ya, yb))) = (leaves.get(i), leaves.get(j)) else {
+            let (Some(x), Some(y)) = (leaves.get(i), leaves.get(j)) else {
                 continue;
             };
-            if touch(xa, ya) && touch(xb, yb) {
+            if touch(x.a, y.a) && touch(x.b, y.b) {
                 let (ri, rj) = (root(&group, i), root(&group, j));
                 if let Some(g) = group.get_mut(ri.max(rj)) {
                     *g = ri.min(rj);
@@ -431,7 +570,7 @@ fn crossings(
             }
         }
     }
-    let mut runs: Vec<(usize, Vec<(Piece, Piece)>)> = Vec::new();
+    let mut runs: Vec<(usize, Vec<Leaf>)> = Vec::new();
     for (i, &leaf) in leaves.iter().enumerate() {
         let r = root(&group, i);
         match runs.iter_mut().find(|(g, _)| *g == r) {
@@ -439,16 +578,7 @@ fn crossings(
             None => runs.push((r, vec![leaf])),
         }
     }
-    let mut out = Vec::new();
-    for (_, run) in runs {
-        if let Some(pair) = closest(a, b, &run)?
-            && pair.2 <= zone
-        {
-            out.push((pair.0, pair.1));
-        }
-    }
-    out.sort_by(|x, y| x.0.total_cmp(&y.0));
-    Ok(Some(out))
+    runs.into_iter().map(|(_, v)| v).collect()
 }
 
 /// The root of `i`'s group.
@@ -462,19 +592,23 @@ fn root(group: &[usize], mut i: usize) -> usize {
     i
 }
 
-/// The closest pair of points of `a` and `b` over a run of pieces: Gauss-Newton from the
-/// piece whose middles are closest, held within the run; the parameters and the distance.
+/// The closest pair of points of `a` and `b` over a run of leaves: Gauss-Newton from the
+/// leaf whose middles are closest, held within the run's box (a parameter at its end with
+/// its step outward is held there and the other solved alone) and the step halved until the
+/// distance falls; the parameters and the distance. Over one convex leaf this is its one
+/// minimum.
 fn closest(
     a: &NurbsCurve<3>,
     b: &NurbsCurve<3>,
-    run: &[(Piece, Piece)],
+    run: &[Leaf],
 ) -> Result<Option<(f64, f64, f64)>, PatchError> {
     let dist = |s: f64, t: f64| -> Result<f64, PatchError> {
         Ok(super::at(a, s)?.distance(super::at(b, t)?))
     };
     let mut best: Option<(f64, f64, f64)> = None;
     let (mut lo_a, mut hi_a, mut lo_b, mut hi_b) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
-    for &(ia, ib) in run {
+    for leaf in run {
+        let (ia, ib) = (leaf.a, leaf.b);
         lo_a = lo_a.min(ia.0);
         hi_a = hi_a.max(ia.1);
         lo_b = lo_b.min(ib.0);
@@ -488,7 +622,7 @@ fn closest(
     let Some((mut s, mut t, mut d)) = best else {
         return Ok(None);
     };
-    for _ in 0..32 {
+    for _ in 0..CLOSEST_STEPS {
         let (pa, [da]) = a
             .jet::<1>(s, Approach::Above)
             .map_err(PatchError::Compatible)?;
@@ -504,14 +638,30 @@ fn closest(
         if !(det.abs() > 0.0 && det.is_finite()) {
             break;
         }
-        let ds = -(bb * ga - ab * gb) / det;
-        let dt = -(aa * gb - ab * ga) / det;
-        let (ns, nt) = ((s + ds).clamp(lo_a, hi_a), (t + dt).clamp(lo_b, hi_b));
-        let nd = dist(ns, nt)?;
-        if nd.is_nan() || nd >= d {
-            break;
+        let (mut ds, mut dt) = (-(bb * ga - ab * gb) / det, -(aa * gb - ab * ga) / det);
+        let held = |x: f64, step: f64, lo: f64, hi: f64| {
+            (x <= lo && step < 0.0) || (x >= hi && step > 0.0)
+        };
+        match (held(s, ds, lo_a, hi_a), held(t, dt, lo_b, hi_b)) {
+            (true, true) => break,
+            (true, false) => (ds, dt) = (0.0, -gb / bb),
+            (false, true) => (ds, dt) = (-ga / aa, 0.0),
+            (false, false) => {}
         }
-        (s, t, d) = (ns, nt, nd);
+        let mut next = None;
+        for _ in 0..CLOSEST_HALVINGS {
+            let (ns, nt) = ((s + ds).clamp(lo_a, hi_a), (t + dt).clamp(lo_b, hi_b));
+            let nd = dist(ns, nt)?;
+            if nd < d {
+                next = Some((ns, nt, nd));
+                break;
+            }
+            (ds, dt) = (0.5 * ds, 0.5 * dt);
+        }
+        let Some(n) = next else {
+            break;
+        };
+        (s, t, d) = n;
     }
     Ok(Some((s, t, d)))
 }
@@ -734,20 +884,13 @@ fn bound(
             uv: Point2::new(u, v),
         }
     };
+    let mut certificate = SpanCertificate::new(surface, &strand.rail);
     let mut out = SpanBound::Bounded(Length::from_mm(0.0));
     for w in nodes.windows(2) {
         let [a, b] = w else {
             return Err(defect("a pair of nodes"));
         };
-        let got = span_bound(
-            surface,
-            &strand.rail,
-            node(*a),
-            node(*b),
-            accuracy,
-            budget,
-            stop,
-        )?;
+        let got = certificate.bound(node(*a), node(*b), accuracy, budget, stop)?;
         out = worse(out, got);
         if !matches!(out, SpanBound::Bounded(x) if x.mm() <= accuracy.length().mm()) {
             break;
@@ -938,7 +1081,54 @@ fn monotone(xs: &[f64], ys: &[f64], t: f64) -> Result<f64, PatchError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{monotone, samples};
+    use scx_num::budget::{Budget, Stop};
+    use scx_nurbs::{KnotVector, NurbsCurve};
+
+    use super::{crossings, monotone, samples};
+
+    /// The Bezier curve of `points`.
+    fn bezier(points: &[[f64; 3]]) -> NurbsCurve<3> {
+        let p = points.len() - 1;
+        let mut knots = vec![0.0; p + 1];
+        knots.extend(vec![1.0; p + 1]);
+        NurbsCurve::new(KnotVector::new(p, knots).unwrap(), points.to_vec(), None).unwrap()
+    }
+
+    #[test]
+    fn crossing_lines_are_one_convex_pair() {
+        let a = bezier(&[[0.0, 0.0, 0.0], [2.0, 1.0, 1.0]]);
+        let b = bezier(&[[0.0, 1.0, 0.0], [2.0, 0.0, 1.0]]);
+        let mut budget = Budget::unlimited();
+        let got = crossings(&a, &b, 1e-6, &mut budget, &Stop::new())
+            .unwrap()
+            .unwrap();
+        assert_eq!(budget.used(), 1);
+        assert_eq!(got.len(), 1);
+        assert!((got[0].0 - 0.5).abs() <= 1e-12 && (got[0].1 - 0.5).abs() <= 1e-12);
+    }
+
+    #[test]
+    fn a_crossing_on_a_split_is_found_once() {
+        // The parabola (2s - 1, (2s - 1)^2) is not convex against the line at the top level,
+        // so the search halves both at 1/2, where they cross.
+        let a = bezier(&[[-1.0, 1.0, 0.0], [0.0, -1.0, 0.0], [1.0, 1.0, 0.0]]);
+        let b = bezier(&[[0.0, -1.0, 0.0], [0.0, 1.0, 0.0]]);
+        let mut budget = Budget::unlimited();
+        let got = crossings(&a, &b, 1e-6, &mut budget, &Stop::new())
+            .unwrap()
+            .unwrap();
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!((got[0].0 - 0.5).abs() <= 1e-9 && (got[0].1 - 0.5).abs() <= 1e-9);
+        assert!(budget.used() < 100, "{}", budget.used());
+    }
+
+    #[test]
+    fn overlapping_curves_run_past_the_leaves() {
+        let a = bezier(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
+        let b = bezier(&[[0.5, 0.0, 0.0], [1.5, 0.0, 0.0]]);
+        let got = crossings(&a, &b, 1e-6, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        assert!(got.is_none());
+    }
 
     #[test]
     fn the_monotone_map_goes_through_its_points_and_rises() {
