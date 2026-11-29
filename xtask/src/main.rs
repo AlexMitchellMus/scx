@@ -173,12 +173,14 @@ fn bench(root: &Path) -> Result<String, String> {
 
 /// The crates the differential and bench crates may (alone) depend on: the pinned
 /// solidcore, its record crate (the Part 21 reader `scx-p21` is compared with), and its
-/// conversion and STEP reader (the healer count over STEP files, `examples/heal_count`).
+/// conversion and STEP reader (the healer count over STEP files, `examples/heal_count`), and
+/// its application operations (the step-7 difftest `t_slice7` sets them beside scx's entries).
 const PINNED: &[&str] = &[
     "solidcore",
     "solidcore-record",
     "solidcore-convert",
     "solidcore-step",
+    "solidcore-ops",
 ];
 
 fn layer_roles(root: &Path) -> Result<Layers, String> {

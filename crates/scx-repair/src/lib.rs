@@ -7,6 +7,8 @@
 //!   grows. RP1 builds the short-edge [`Cluster`]: vertices within coincidence joined by
 //!   edges, merged at one point, on lines and planes exactly. RP2 re-ends NURBS edges by
 //!   their end control points and cuts their [`EmptyPieces`], certified on the check's gaps.
+//!   RP3 builds the [`Sliver`]: a face of two edges within coincidence, collapsed onto one
+//!   of them, and the sliver a cluster leaves, collapsed with it.
 //! - [`sew`] makes one of each pair of open edges within a gap, over `scx-stitch` (RP5): the
 //!   kept edge's accuracy is the certified gap, recorded; a pair past it is
 //!   [`SewCause::TooFar`].
@@ -16,7 +18,9 @@
 mod error;
 mod heal;
 mod sew;
+mod sliver;
 
 pub use error::{HealCause, RepairCause, RepairDefect, RepairError, SewCause};
 pub use heal::{Cluster, EmptyPieces, Item, OnItemFailure, heal, items};
 pub use sew::sew;
+pub use sliver::Sliver;

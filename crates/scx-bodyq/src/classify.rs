@@ -31,9 +31,9 @@ pub enum PointClass {
 /// # Errors
 ///
 /// - [`BodyqError::Refused`] for a point with a coordinate that is not finite.
-/// - [`BodyqError::Unsupported`] when a NURBS face or edge comes near the point or a ray
-///   (step 5 builds their intersections), or when no ray is clean and the nearest boundary
-///   point is one where more than two regions meet.
+/// - [`BodyqError::Unsupported`] when no ray is clean and the nearest boundary point is one
+///   where more than two regions meet. A NURBS face or edge the ray cannot decide against
+///   makes that ray unclean; it is no refusal.
 /// - [`BodyqError::Exhausted`] when `budget` runs out and [`BodyqError::Cancelled`] when
 ///   `stop` is set; neither leaves anything behind.
 /// - [`BodyqError::Defect`] on a body whose geometry the method should take and cannot,

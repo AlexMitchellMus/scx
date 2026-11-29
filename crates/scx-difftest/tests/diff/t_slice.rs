@@ -2339,6 +2339,14 @@ fn t_slice() {
                 let _ = writeln!(text, "{} {w}", r.name);
             }
         }
+        // the step-7 rows (`s7-`, `t_slice7`) are that test's: kept as they are
+        for l in std::fs::read_to_string(WORK_FILE)
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.starts_with("s7-"))
+        {
+            let _ = writeln!(text, "{l}");
+        }
         std::fs::write(WORK_FILE, text).expect("write the work baseline");
         return;
     }

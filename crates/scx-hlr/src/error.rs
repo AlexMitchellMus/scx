@@ -9,6 +9,7 @@ use scx_brep::FaceId;
 use scx_curve::CurveError;
 use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
+use scx_planar::{CrossError, Which};
 use scx_surface::SurfaceError;
 
 /// Why a view cannot be built.
@@ -21,6 +22,9 @@ pub enum BadView {
     Up,
     /// Up is parallel to the direction of sight, so the screen's axes are not fixed.
     Parallel,
+    /// The direction of a projection lies in the plane projected onto (within
+    /// [`crate::PARALLEL`]), so it takes no point onto the plane.
+    InPlane,
 }
 
 /// Why hidden-line work ended.
@@ -55,6 +59,21 @@ pub enum HlrError {
     },
     /// A body query (the scene's tight box) failed.
     Bodyq(BodyqError),
+    /// A curve's projection could not be built (a coordinate overflowed, or a NURBS
+    /// curve's mapped points were refused).
+    Projected(CurveError),
+    /// One of two curves has no exact image on the screen yet: a NURBS curve, or a
+    /// parabola or hyperbola seen edge-on (step 5's planar widening).
+    ImagePending {
+        /// Which curve.
+        curve: Which,
+    },
+    /// The crossings of two curves' images were refused or are not settled
+    /// ([`scx_planar::crossings`]).
+    Crossing(CrossError),
+    /// Where a curve passes through the image of a line seen end on was refused: its
+    /// crossing with a plane through the line (`scx_surface::intersect_curve`).
+    EndOn(SurfaceError),
     /// The kernel's own fault: a state its types should rule out.
     Defect {
         /// What went wrong.
@@ -73,6 +92,10 @@ impl HlrError {
             Self::Surface { error, .. } => error.kind(),
             Self::Curve { error, .. } => error.kind(),
             Self::Bodyq(e) => e.kind(),
+            Self::Projected(e) => e.kind(),
+            Self::ImagePending { .. } => ErrorKind::Unsupported,
+            Self::Crossing(e) => e.kind(),
+            Self::EndOn(e) => e.kind(),
             Self::Defect { .. } => ErrorKind::Defect,
         }
     }
@@ -84,13 +107,27 @@ impl HlrError {
             Self::BadView(BadView::Direction) => "hlr_view_direction",
             Self::BadView(BadView::Up) => "hlr_view_up",
             Self::BadView(BadView::Parallel) => "hlr_view_parallel",
+            Self::BadView(BadView::InPlane) => "hlr_view_in_plane",
             Self::BadPlacement { .. } => "hlr_bad_placement",
             Self::Exhausted(e) => e.name(),
             Self::Stopped => Stopped.name(),
             Self::Surface { error, .. } => error.name(),
             Self::Curve { error, .. } => error.name(),
             Self::Bodyq(e) => e.name(),
+            Self::Projected(e) => e.name(),
+            Self::ImagePending { .. } => "hlr_image_pending",
+            Self::Crossing(e) => e.name(),
+            Self::EndOn(e) => e.name(),
             Self::Defect { .. } => "hlr_defect",
+        }
+    }
+
+    /// A plane cut's error for a line seen end on, with its budget and stop causes lifted.
+    pub(crate) fn end_on(error: SurfaceError) -> Self {
+        match error {
+            SurfaceError::Exhausted(e) => Self::Exhausted(e),
+            SurfaceError::Stopped => Self::Stopped,
+            error => Self::EndOn(error),
         }
     }
 
@@ -116,6 +153,17 @@ impl From<Stopped> for HlrError {
     }
 }
 
+impl From<CrossError> for HlrError {
+    /// The budget and stop causes lifted to this level; the rest kept.
+    fn from(e: CrossError) -> Self {
+        match e {
+            CrossError::Exhausted(e) => Self::Exhausted(e),
+            CrossError::Stopped(_) => Self::Stopped,
+            e => Self::Crossing(e),
+        }
+    }
+}
+
 impl From<BodyqError> for HlrError {
     fn from(e: BodyqError) -> Self {
         Self::Bodyq(e)
@@ -130,6 +178,9 @@ impl fmt::Display for HlrError {
             Self::BadView(BadView::Parallel) => {
                 f.write_str("the view's up is parallel to its direction")
             }
+            Self::BadView(BadView::InPlane) => {
+                f.write_str("the projection's direction lies in its plane")
+            }
             Self::BadPlacement { body } => {
                 write!(f, "body {body}'s placement leaves finite coordinates")
             }
@@ -138,6 +189,12 @@ impl fmt::Display for HlrError {
             Self::Surface { face, error } => write!(f, "face {face:?}: {error}"),
             Self::Curve { face, error } => write!(f, "face {face:?}: {error}"),
             Self::Bodyq(e) => write!(f, "{e}"),
+            Self::Projected(e) => write!(f, "the projected curve: {e}"),
+            Self::ImagePending { curve } => {
+                write!(f, "{curve} has no exact image yet (step 5)")
+            }
+            Self::Crossing(e) => write!(f, "{e}"),
+            Self::EndOn(e) => write!(f, "a curve against a line seen end on: {e}"),
             Self::Defect { reason } => write!(f, "hidden-line defect: {reason}"),
         }
     }
