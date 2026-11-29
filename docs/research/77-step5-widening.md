@@ -1311,3 +1311,40 @@ Choices, each with the case for and against:
   as the fold check already does: budget decides whether an answer comes, not which. A
   caller who wants less time passes a smaller budget and gets `Exhausted`. The cap stays
   65,536.
+
+Counts, release build, aim `1e-3`, one machine under heavy shared load (best of three
+runs; throwaway timers, not committed). Every case is `Certified` on both.
+
+| case | main b5a44f33 units | main time | main knots | PK2b units | PK2b time | PK2b knots |
+| --- | ---: | ---: | --- | ---: | ---: | --- |
+| sphere offset | 92,087 | 4.43 s | 31 x 43 | 92,870 | 2.04 s | 31 x 45 |
+| torus offset | 118,676 | 5.42 s | 39 x 43 | 121,533 | 2.94 s | 39 x 43 |
+| plane offset | 23 | 0.1 ms | | 27 | 0.1 ms | |
+| in-volume (PK2's case) | 875 | 10.6 ms | 11 x 9 | 875 | 8.1 ms | 11 x 9 |
+
+The plane's 4 extra units are the corner `W^2` reads. On the sphere, the fit's box reads
+went from 2,414 ms to 1,164 ms and its centre reads from 2,390 ms to 442 ms. The in-volume
+bound moved in its last digits (`9.106104479740323e-7` to `9.106104479739792e-7`).
+
+Debug test time. Four tests shrank their boxes or caps, each keeping the truth it checks:
+`a_near_cusp_is_unproven` builds through the private `Offset::capped` with a 1,024-piece cap
+(the cusp is still `Unproven`, the cap is what it proves, not its size); the biquadratic
+test's box is `(0.125, 0.125)..(0.625, 0.625)`; `nested_sphere_offsets_add` uses
+`(0.1, 0.4)..(0.15, 0.5)`; the pole refusal now stops at the first corner, under 100
+units, where it spent the 65,536-piece cap.
+
+Debug, nextest, per test (before: main's tests on the loaded build machine; after: the
+other build machine, lighter load, so the ratio overstates the gain):
+
+| test | before | after |
+| --- | ---: | ---: |
+| `nested_sphere_offsets_add` | 114 s | 8.8 s |
+| `biquadratic_offset_partials_match_closed_form` | 110 s | 5.7 s |
+| `a_near_cusp_is_unproven` | 77 s | 3.2 s |
+| `sphere_offsets_are_concentric_spheres` | 54 s | 8.1 s |
+| `torus_offsets_keep_the_tube_circle` | 50 s | 7.3 s |
+| `refusals_are_typed` | 42 s | 4.8 s |
+| `reversed_and_transformed_map_every_point` | 32 s | 4.9 s |
+| `offsets_past_the_least_radius_are_refused` | 12.6 s | 1.8 s |
+
+The slowest offset test went from about 150 s (PK2's figure) to under 10 s.

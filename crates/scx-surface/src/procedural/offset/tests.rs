@@ -527,7 +527,9 @@ fn box_jets_meet_the_dual_reading() {
         Point3::new(1.0, -2.0, 0.5),
     );
     let meets = |a: Ivl, b: Ivl| a.lo <= b.hi && b.lo <= a.hi;
-    let (u, v) = (Ivl::new(0.1, 0.13), Ivl::new(0.4, 0.44));
+    // A box of the size the fit reads (its cells are a few hundredths, its boxes less):
+    // over a wider one the order-3 quotients widen past use, soundly.
+    let (u, v) = (Ivl::new(0.1, 0.102), Ivl::new(0.4, 0.403));
     let all = [[false, false], [true, false], [false, true], [true, true]];
     // The sphere's latitude is a range, `[0, 1]`: negated, the box would leave it.
     for (base, flips) in [(&sphere, &all[..2]), (&torus, &all[..])] {
@@ -557,7 +559,7 @@ fn box_jets_meet_the_dual_reading() {
                         for j in 0..=3 - i {
                             let (w, o) = (dual.get(i, j).unwrap(), over.get(i, j).unwrap());
                             for k in 0..3 {
-                                assert!(o[k].hi - o[k].lo < 1e6, "{i} {j}: {:?}", o[k]);
+                                assert!(o[k].hi - o[k].lo < 1e5, "{i} {j}: {:?}", o[k]);
                                 assert!(
                                     meets(w[k], o[k]),
                                     "{flip:?} {i} {j}: {:?} {:?}",
