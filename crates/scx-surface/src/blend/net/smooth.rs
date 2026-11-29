@@ -60,7 +60,7 @@ fn offset(s: &Surface, near: Point2, sign: f64, at: [Ser; 2], du: R, dv: R) -> O
     if !station::in_piece(s, near, at[0].value(), at[1].value()) {
         return None;
     }
-    let (u, v) = (R::constant(at[0]) + du, R::constant(at[1]) + dv);
+    let (u, v) = (R::constant(at[0]) + *du, R::constant(at[1]) + *dv);
     let (u, v) = (D1::variable(u, 0), D1::variable(v, 1));
     let p: [D1<R>; 3] = match s {
         Surface::Plane(k) => k.eval(u, v, near).to_array(),
@@ -173,7 +173,7 @@ pub(super) fn controls(
         } else {
             (s2.surface(), h2, g2, a2, -1.0)
         };
-        let (p, m) = offset(surface, near, sign, at, du, dv).ok_or(Fail::NoSeries)?;
+        let (p, m) = offset(surface, near, sign, at, &du, &dv).ok_or(Fail::NoSeries)?;
         let w = p + m * R::constant(r);
         let g = Vec3::new(w.x.at(1), w.y.at(1), w.z.at(1));
         let h = if k < 2 { g.dot(d) } else { Ser::lift(0.0) };
@@ -196,8 +196,8 @@ pub(super) fn controls(
     let mut delta = [R::zero(); 4];
     for _ in 1..E {
         let [da, db, dc, dd] = delta;
-        let (p1, m1) = offset(s1.surface(), h1, g1, a1, da, db).ok_or(Fail::NoSeries)?;
-        let (p2, m2) = offset(s2.surface(), h2, g2, a2, dc, dd).ok_or(Fail::NoSeries)?;
+        let (p1, m1) = offset(s1.surface(), h1, g1, a1, &da, &db).ok_or(Fail::NoSeries)?;
+        let (p2, m2) = offset(s2.surface(), h2, g2, a2, &dc, &dd).ok_or(Fail::NoSeries)?;
         let v1p = p1 + m1 * tau_r;
         let g = v1p - (p2 + m2 * tau_r);
         let h = (v1p - cs).dot(ds);
@@ -212,8 +212,8 @@ pub(super) fn controls(
         }
     }
     let [da, db, dc, dd] = delta;
-    let (p1, _) = offset(s1.surface(), h1, g1, a1, da, db).ok_or(Fail::NoSeries)?;
-    let (p2, _) = offset(s2.surface(), h2, g2, a2, dc, dd).ok_or(Fail::NoSeries)?;
+    let (p1, _) = offset(s1.surface(), h1, g1, a1, &da, &db).ok_or(Fail::NoSeries)?;
+    let (p2, _) = offset(s2.surface(), h2, g2, a2, &dc, &dd).ok_or(Fail::NoSeries)?;
     let jet = |p: &V, shift: bool| -> [Vec3<Ser>; E] {
         core::array::from_fn(|k| {
             let q = Vec3::new(p.x.at(k), p.y.at(k), p.z.at(k));
