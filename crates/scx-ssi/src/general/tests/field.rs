@@ -565,10 +565,12 @@ fn a_parallel_plane_is_coincident_only_within_the_accuracy() {
 // --- the rim ----------------------------------------------------------------------------
 
 /// A plane through the edge `u = 0` of a NURBS plane: the curve runs along the rim, where
-/// the grid's signs cannot see it, so it is refused there and never dropped; the same plane
-/// a little inside crosses the patch and is traced.
+/// the grid's signs cannot see it, and is answered as that edge (research 73 §34): one
+/// branch from the corner `(0, 0)` to `(0, 2)`, every point on the wall within the
+/// tolerance. The same plane a little inside crosses the patch and is traced. (Before `SM6e`
+/// this pair was refused, research 73 §19; the refusal is replaced on purpose.)
 #[test]
-fn a_curve_along_the_rim_is_refused_not_dropped() {
+fn a_curve_along_the_rim_is_answered_as_the_edge() {
     let wall = |x: f64| {
         Surface::Plane(Plane::new(frame(
             [x, 0.0, 0.0],
@@ -579,13 +581,54 @@ fn a_curve_along_the_rim_is_refused_not_dropped() {
     let be = rect(0.0, 0.0, 2.0, 2.0);
     let we = rect(-1.0, -1.0, 3.0, 3.0);
     let on = [(wall(0.0), we), nurbs(&flat([0.0; 3]), be)];
-    match trace(&on, &mut Budget::unlimited()) {
-        Err(SsiError::Unresolved { .. }) => {}
-        other => panic!("{other:?}"),
-    }
+    let t = trace(&on, &mut Budget::unlimited()).unwrap();
+    assert_eq!(t.branches.len(), 1, "{t:?}");
+    let pts: Vec<Point3> = t.branches[0]
+        .curve
+        .points()
+        .iter()
+        .map(|&p| p3(p))
+        .collect();
+    assert!(
+        pts.iter().all(|p| p.x.abs() <= ACC && p.z.abs() <= ACC),
+        "{pts:?}"
+    );
+    let ys: Vec<f64> = pts.iter().map(|p| p.y).collect();
+    let (lo, hi) = ys
+        .iter()
+        .fold((f64::MAX, f64::MIN), |(a, b), &y| (a.min(y), b.max(y)));
+    assert!(lo.abs() <= ACC && (hi - 2.0).abs() <= ACC, "{lo} {hi}");
     let inside = [(wall(1e-3), we), nurbs(&flat([0.0; 3]), be)];
     let t = trace(&inside, &mut Budget::unlimited()).unwrap();
     assert_eq!(t.branches.len(), 1, "{t:?}");
+}
+
+/// A wall through the corner `(0, 0)` of a NURBS plane at a small angle to its edge
+/// `u = 0`: the curve leaves the rim by a few tolerances at the far end, so it is not the
+/// edge. Whatever squares near the corner answer as the rim, the result is never the
+/// edge alone and never empty: one branch on the wall, or a refusal.
+#[test]
+fn a_wall_at_a_small_angle_to_the_rim_is_not_answered_as_the_edge() {
+    let be = rect(0.0, 0.0, 2.0, 2.0);
+    let we = rect(-1.0, -1.0, 3.0, 3.0);
+    // The wall is `x = a y`: four tolerances off the edge at `y = 2`.
+    let a = 2.0 * ACC;
+    let wall = Surface::Plane(Plane::new(frame([0.0; 3], [1.0, -a, 0.0], [a, 1.0, 0.0])));
+    let pair = [(wall, we), nurbs(&flat([0.0; 3]), be)];
+    match trace(&pair, &mut Budget::unlimited()) {
+        Err(SsiError::Unresolved { .. }) => {}
+        Ok(t) => {
+            assert_eq!(t.branches.len(), 1, "{t:?}");
+            let pts: Vec<Point3> = t.branches[0]
+                .curve
+                .points()
+                .iter()
+                .map(|&p| p3(p))
+                .collect();
+            assert!(pts.iter().all(|p| (p.x - a * p.y).abs() <= ACC), "{pts:?}");
+        }
+        Err(other) => panic!("{other:?}"),
+    }
 }
 
 // --- determinism ------------------------------------------------------------------------
@@ -614,8 +657,9 @@ fn the_field_answer_is_the_same_bits_under_any_budget_that_suffices() {
 
 /// A plane through a NURBS torus's equators, which lie on knot lines: each circle is traced
 /// once, by the piece on whichever side the grid's signs see it. Over the whole torus the
-/// outer circle lies on the rim `v = 0` (closed, but not marked periodic in the NURBS
-/// form), so the trace refuses there rather than answer one circle.
+/// outer circle lies on the rims `v = 0` and `v = 1` (one seam, not marked periodic in the
+/// NURBS form): it is answered as the rim once, its copy on the high side dropped (research
+/// 73 §34), so the answer is the two circles. (Before `SM6e` the whole torus was refused.)
 #[test]
 fn a_curve_along_a_knot_line_is_traced_once() {
     let torus = Surface::Torus(
@@ -634,10 +678,18 @@ fn a_curve_along_a_knot_line_is_traced_once() {
         assert_eq!(t.branches.len(), 1, "v in [{v0}, {v1}]: {t:?}");
     }
     let whole = [plane, nurbs(&torus, rect(0.0, 0.0, 1.0, 1.0))];
-    assert!(matches!(
-        trace(&whole, &mut Budget::unlimited()),
-        Err(SsiError::Unresolved { .. })
-    ));
+    let t = trace(&whole, &mut Budget::unlimited()).unwrap();
+    let radii: Vec<f64> = t
+        .branches
+        .iter()
+        .map(|b| {
+            let p = p3(b.curve.points()[0]);
+            fmath::hypot(p.x, p.y)
+        })
+        .collect();
+    assert_eq!(radii.len(), 2, "{t:?}");
+    assert!(radii.iter().any(|r| (r - 4.0).abs() <= ACC), "{radii:?}");
+    assert!(radii.iter().any(|r| (r - 2.0).abs() <= ACC), "{radii:?}");
 }
 
 // --- critical cells ---------------------------------------------------------------------
@@ -752,6 +804,32 @@ fn a_gap_within_the_coincidence_is_a_touch_and_past_it_nothing() {
             );
         }
     }
+}
+
+/// A loop wider than the accuracy where the surfaces run within the coincidence: a sphere
+/// against a NURBS plane cutting a cap `1.6e-9` deep, a circle about `9.8e-5` across. The
+/// least point of the field is proved past its rounding, so the loop is traced (research 73
+/// §26b), not refused as a region of zeros nor answered as a touch.
+#[test]
+fn a_loop_within_the_coincidence_but_deeper_than_the_rounding_is_traced() {
+    let z = |o: [f64; 3]| frame(o, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let delta = 1.6e-9;
+    let t = tiny_loop(3.0, delta).unwrap();
+    let sphere = Surface::Sphere(Sphere::new(z([0.0; 3]), mm(3.0), Sense::Forward).unwrap());
+    let top = Surface::Plane(Plane::new(z([0.0, 0.0, 3.0 - delta])));
+    let case = truth_case(
+        "tiny loop",
+        [
+            (sphere, rect(0.0, 0.0, 1.0, 1.0)),
+            nurbs(&top, rect(-2.0, -2.0, 2.5, 2.5)),
+        ],
+        &t,
+        |_| true,
+        |p| p,
+    );
+    let traced = trace(&case.pair, &mut Budget::unlimited()).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(traced.branches.len(), 1, "{traced:?}");
+    holds(&case, &traced);
 }
 
 // --- nodes ------------------------------------------------------------------------------
@@ -890,5 +968,79 @@ fn the_field_path_answers_the_sm0_nodes_or_refuses_at_the_node() {
             crossings[0].point
         );
         holds(&case, &t);
+    }
+}
+
+/// A plane touching a torus's outside where its box's seam rim runs (`u = 0`, `v = 0`)
+/// or at `u = 1/4` on the rim `v = 0`: the touch is certified as one isolated point at
+/// the truth, in both operand orders and at two resolutions, with no branch. Before
+/// `SM9c` the corner square stalled along the rim (73 §32): the critical test ran after the
+/// rim check, and a rim edge strictly signed but within the coincidence was taken for a
+/// curve along it.
+#[test]
+fn a_touch_on_a_seam_rim_is_certified() {
+    let z = |o: [f64; 3]| frame(o, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    for (big, small) in [(3.0, 1.0), (5.0, 1.5)] {
+        let d = big + small;
+        let torus =
+            Surface::Torus(Torus::new(z([0.0; 3]), mm(big), mm(small), Sense::Forward).unwrap());
+        let planes = [
+            (
+                Surface::Plane(Plane::new(frame(
+                    [0.0, d, 0.0],
+                    [0.0, 1.0, 0.0],
+                    [1.0, 0.0, 0.0],
+                ))),
+                Point3::new(0.0, d, 0.0),
+            ),
+            (
+                Surface::Plane(Plane::new(frame(
+                    [d, 0.0, 0.0],
+                    [1.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0],
+                ))),
+                Point3::new(d, 0.0, 0.0),
+            ),
+        ];
+        let pe = rect(-3.0, -3.0, 3.0, 3.0);
+        let te = rect(0.0, 0.0, 1.0, 1.0);
+        for (plane, at) in planes {
+            for r in [1e-9, 1e-5] {
+                let res = Resolution::new(mm(r)).unwrap();
+                let a = Accuracy::new(mm(ACC)).unwrap();
+                let zone = scx_num::units::coincident(res, a, a);
+                for swapped in [false, true] {
+                    let ((s0, e0), (s1, e1)) = if swapped {
+                        ((&plane, &pe), (&torus, &te))
+                    } else {
+                        ((&torus, &te), (&plane, &pe))
+                    };
+                    let t = intersect(
+                        s0,
+                        e0,
+                        s1,
+                        e1,
+                        [a, a],
+                        res,
+                        zone,
+                        &mut Budget::unlimited(),
+                        &Stop::new(),
+                    )
+                    .unwrap_or_else(|e| panic!("{big} {at:?} res {r} swapped {swapped}: {e:?}"));
+                    let case = format!("{big} {at:?} res {r} swapped {swapped}");
+                    assert!(
+                        t.branches.is_empty(),
+                        "{case}: {} branches",
+                        t.branches.len()
+                    );
+                    assert_eq!(t.touches.len(), 1, "{case}: {:?}", t.touches);
+                    assert!(
+                        dist(t.touches[0].point, at) <= ACC,
+                        "{case}: {:?}",
+                        t.touches
+                    );
+                }
+            }
+        }
     }
 }

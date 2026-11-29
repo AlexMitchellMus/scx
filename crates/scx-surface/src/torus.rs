@@ -201,7 +201,7 @@ impl Torus {
     /// # Errors
     ///
     /// `Refused`: [`SurfaceError::EmptyExtent`] for an extent that is a single value along a
-    /// direction, and [`SurfaceError::OutsideDomain`] for one that leaves the domain (either direction longer than a turn).
+    /// direction, and [`SurfaceError::OutsideDomain`] for one that leaves the domain (either direction longer than a turn past the rounding of its ends).
     /// [`SurfaceError::Nurbs`] only on overflow, for sizes near the largest double.
     pub fn to_nurbs(&self, over: &Extent2d) -> Result<NurbsSurface<3>, SurfaceError> {
         let u = Dir::new(ParamAxis::U, over.x_interval(), Reach::Arcs(TURN))?;

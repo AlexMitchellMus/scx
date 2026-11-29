@@ -1895,6 +1895,54 @@ The 198 `better` cases are the coupled ones: the pin's 8 steps fail and scx prov
 
 Checks: scx-algo's unit tests, and its wasm32-wasip1 tests (unit and `xplat_pin`); the callers' suites, 787 tests; difftest `t_kraw` and `t_surface`; `xtask headers`.
 
+
+## BL5 as built (11-29)
+
+BL5 moves `scx-make`'s sheet round onto the blend definition. `FilletSection` is gone: `Fillet::between(a, b, size, section, doc)`, `fillet_sheets(a, b, size, section, cx)` and `fillet_crossing(a, b, sides, size, section, cx)` take a `scx_surface::blend::{Size, Section}`. The old kinds map as `Radius(r)` to `(Constant(r), Circle)`, `Chord(w)` to `(ChordWidth(w), Circle)` (the radius is `w / (2 cos(theta / 2))` at the sheets' angle, as before, now read by `Size`), and `Curvature(r)` to `(Constant(r), Smooth { G2, EqualArea })`.
+
+**What a request does.**
+- The sheets' shared edge, its interior directions, the ball (radius, setback, centre, contacts) and the contact curves are found as before. Every contact is the edge moved along each sheet's interior, on the edge's own parameter.
+- A `Blend` of the two sheets is built: the spine is the edge's line or circle moved to the centre, on the edge's parameter; each support's `Side` is the side of its sheet the centre lies on; each rail is the uv of the contact curve (a plane across the axis gets the circle in its uv, every other sheet a line through two nearby points of it).
+- A circular section asks `Blend::exact()` first. A cylinder on two planes along a line, or a torus on sheets of revolution about the edge's circle, is built in closed form exactly as before. Where it answers `None` (a section that is not circular, a near-class the exact predicate does not take) the round is the rolling blend. `Round::Rolling` is new, with the face on `Surface::Procedural(Definition::Blend)`.
+- The rolling face: `Blend::to_nurbs` over the edge's interval at the document's resolution (an unlimited budget: the span bisection stops at 12), a `BlendSurface`, turned along `v` where its normal at the first foot disagrees with the first sheet's, and a face on the box of the net's domain (`face_nurbs` now takes the net apart from the surface, so it serves a procedural surface).
+- `Fillet` gains `order` (contact order: 2 for a circle, `n + 1` for a Gⁿ section: 3 for G2) and `proof` (`NetProof`: certified bound `0` for a closed-form round, the net's own for a rolling one).
+- `SheetBlendUnsupported::Curvature` is replaced by `Section` (a chord or conic section or another size law: the chamfer faces and conic rounds are not built here), and `SheetBlendError::Net` carries the net's own error.
+
+**Decisions** (each with the case for and against).
+- **A chord width on sheets of revolution asks `exact()` twice.** BL4 answers `None` for a chord width off a pair of lines, because the radius the width needs varies along a general spine. About one axis the sheets meet at the same angle all round, so the radius at the edge's middle is the radius everywhere, and the exact query is repeated with `Constant(that radius)`. For: the chord-width ring of the old tests keeps its torus. Against: a second `Blend` is built on that path (one more `exact()`, 200 ns, and the blend's construction). The record of a rolling face keeps the size as asked.
+- **A ball that does not move (the centre on the axis) is built without a `Blend`.** There is no spine to give it. The sphere stays the closed form it was; `Smooth` there is `Unsupported(RollingBall)`. For: no invented spine. Against: the one case that does not pass through `Blend::exact`.
+- **The spindle refusal stays before the blend.** A centre on the far side of the axis, or a major radius within `r` of it, was `SpindleTorus`; a rolling surface could hold it, but a self-meeting round is not what the call asked for and the old test kept the name.
+- **Closed-form faces keep their own frames and boxes.** `exact()` decides the class and the kind agrees with the builder's (a cylinder on lines, a torus on circles); the surface is not taken from `ExactRound::surface()`, whose frame and sense are the exact predicate's, since the box in uv is cut from the builder's own turn. For: every existing area, contact and vertex assertion is unchanged. Against: two descriptions of one surface; a disagreement shows only as a different kind, which falls through to the rolling blend and is still correct.
+- **A rolling round along a whole circle is `Make(Unsupported(NurbsFace))`.** The net's face meets its own seam, which `face_nurbs` refuses (MK15b). The blend is built first, so the refusal is on the face, not the definition.
+- **`Section::Smooth` takes any order and fullness; only G2 is tested here.** `to_nurbs` builds all.
+
+**What it does.** For the right corner (two planes, a radius-5 ball) with `Smooth { G2 }`: the feet are the circle's contacts `(5, y, 0)` and `(0, y, 5)` to 1e-9, the face stays in the corner's square, and it leaves each sheet as the fourth power of the step (halving the step divides the distance by 16 ± 0.8), where a circle's falls as the square (4). Between two planes the cubic term vanishes as well, as in the pin's `two_planes_meet_the_section_at_order_n_plus_2`; 'contact order 3' is position, tangent and curvature agreeing, which that distance shows. `fillet_sheets` cuts both sheets back to the same contacts as the circular round (areas 150 and 150). The net is `Unproven(NoSeries)` (Gⁿ spans wait on BL3b), so `proof` is `Unproven` with an infinite bound; that is the net's truth, not a failure.
+
+**Tests** (scx-make `sheet_blend::tests`, 3 added; each existing one keeps its kind, size and assertion, with the new call form):
+- `a_curvature_round_is_a_rolling_blend_of_contact_order_3`: the above.
+- `a_chord_width_on_a_ring_is_the_same_torus`: the ring and tube of the torus test sized by `ChordWidth(5 sqrt 2)` is `Round::Torus` of radius 5.
+- `a_rolling_round_along_a_whole_circle_waits_for_the_seam`.
+- `a_chord_gives_the_radius_through_the_angle` also asserts the round is a `Cylinder`.
+- **Assertion removed, on purpose.** In `the_fillet_refusals_name_the_input` the line that `Curvature` was `Unsupported(Curvature)` is gone: it proved the not-yet-built state, which BL5 ends. In its place, a chord section is `Unsupported(Section)`.
+- The difftest case `fillet-sheets-right-corner` takes the new call form; its three wanted areas are unchanged.
+
+**Added work** (throwaway timer, debug build, 300 calls each, user time; interleaved runs of the old and new binary; the machine was shared, so read the ratios only):
+
+| Case | Before | After |
+|---|---|---|
+| `between`, radius 5, right corner (closed-form cylinder) | 0.04-0.05 s | 0.04 s |
+| `between`, chord width, same corner | 0.07 s | 0.07-0.08 s |
+| `fillet_sheets`, radius 5, right corner | 0.39-0.54 s | 0.44-0.50 s |
+| `between`, radius 5, ring on a tube (torus) | not timed | 0.05-0.12 s |
+| `between`, `Smooth { G2 }`, right corner | refused | 24-37 ms per round (the net's 12-fold span bisection to its `NoSeries` floor) |
+
+The closed-form rounds add one `Blend` (three surface inversions, two rails, two normals) and one `exact()` (about 200 ns) to a call that costs 150 µs to 1.5 ms in debug, within the noise. The smooth round has no earlier cost to compare against: it was refused. Its price is the bisection to the floor on every span, which BL3b's series ends.
+
+Open questions:
+1. A rolling round along a whole circle needs the net's seam to be a face's seam (MK15b's `meets_itself`). Until then a G2 round on a ring or a tube end waits.
+2. A chord or conic section is `Unsupported(Section)`. The exact chord classes (`Plane`, `Cone`) have no sheet builder here; a chamfer between sheets is a ruled strip, not a round.
+3. `fillet_crossing` and `fillet_sheets` read the sheets' cut only on planes (`CurvedImprint`); a rolling round on a curved sheet cannot be cut back yet.
+
 ## BL6 as built (11-29)
 
 BL6 builds `scx-blend`'s trace for a constant-size round. It ports the march from the pin's `fillet_solver` and the constant analytic cases from `fillet_standard_solver`, and it leaves law tracing to BL17. The rails are certified spans from `scx-surface`'s blend net (BL1, BL3), marched with a step decided before each span is solved. Nothing is halved or retried.

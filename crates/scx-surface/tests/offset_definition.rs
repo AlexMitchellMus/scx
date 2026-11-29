@@ -246,3 +246,42 @@ fn refusals_are_named() {
         .unwrap_err();
     assert!(matches!(e, OffsetError::Definition(_)), "{e:?}");
 }
+
+/// Ported from the pin (81 §9): a plane patch only C0 in u across `u = 1` (`x = u` before,
+/// `x = 1 + 3 (u - 1)` past; `y = v`). The offset of a plane has its base's derivatives, so
+/// on that line `Su` is `(1, 0, 0)` from below and `(3, 0, 0)` from above, and the point is
+/// the base's moved by `d` along z.
+#[test]
+fn an_offset_answers_from_the_side_asked_at_a_c0_knot_of_its_base() {
+    let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 2.0, 2.0]).unwrap();
+    let mut pts = Vec::new();
+    for x in [0.0, 1.0, 4.0] {
+        pts.push([x, 0.0, 0.0]);
+        pts.push([x, 2.0, 0.0]);
+    }
+    let base = Surface::Nurbs(Arc::new(
+        NurbsSurface::new(u, v, Net::new(3, 2, pts).unwrap(), None).unwrap(),
+    ));
+    let at = Point2::new(1.0, 0.5);
+    for d in [0.25, -1e-9] {
+        let (o, map) = off(&base, d, boxed(0.5, 0.25, 1.5, 0.75)).0.unwrap();
+        assert_eq!(map, UvMap::IDENTITY);
+        for (side, speed) in [(Approach::Below, 1.0), (Approach::Above, 3.0)] {
+            let j = o.jet::<1>(at, [side, Approach::Above]);
+            let (su, sv) = (j.get(1, 0).unwrap(), j.get(0, 1).unwrap());
+            assert!(
+                (su - Vec3::new(speed, 0.0, 0.0)).length() <= 1e-12,
+                "{d} {side:?}: {su:?}"
+            );
+            assert!(
+                (sv - Vec3::new(0.0, 1.0, 0.0)).length() <= 1e-12,
+                "{d}: {sv:?}"
+            );
+            assert!(
+                (j.point() - Vec3::new(1.0, 0.5, d)).length() <= 1e-12,
+                "{d}"
+            );
+        }
+    }
+}

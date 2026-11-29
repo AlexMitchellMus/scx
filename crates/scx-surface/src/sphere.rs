@@ -176,7 +176,7 @@ impl Sphere {
     /// # Errors
     ///
     /// `Refused`: [`SurfaceError::EmptyExtent`] for an extent that is a single value along a
-    /// direction, and [`SurfaceError::OutsideDomain`] for one that leaves the domain (`u` longer than a turn, or `v` outside `[0, 1]`, past a pole).
+    /// direction, and [`SurfaceError::OutsideDomain`] for one that leaves the domain (`u` longer than a turn past the rounding of its ends, or `v` outside `[0, 1]`, past a pole).
     /// [`SurfaceError::Nurbs`] only on overflow, for sizes near the largest double.
     pub fn to_nurbs(&self, over: &Extent2d) -> Result<NurbsSurface<3>, SurfaceError> {
         let u = Dir::new(ParamAxis::U, over.x_interval(), Reach::Arcs(U))?;

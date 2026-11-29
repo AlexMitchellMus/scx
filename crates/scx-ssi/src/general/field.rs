@@ -130,8 +130,9 @@ use super::traced::{
     Branch, Certificate, End, Ends, Node, NodeKind, OnSurface, Rim, Touch, Traced,
 };
 use super::zeros::{
-    ArcOut, Cell, Chain, Critical, Halt, Near, Open, Rules, Screen, Square, StallAt, casteljau_err,
-    derivative_bounds, diagonal, lerp, link, range, rim, root, strict_sign, trace_cell,
+    ArcOut, Cell, Chain, Critical, Halt, Near, Open, RimSpan, Rules, Screen, Square, StallAt,
+    casteljau_err, derivative_bounds, diagonal, lerp, link, range, rim, root, strict_sign,
+    trace_cell,
 };
 use crate::analytic::{Contact, Overlap};
 use crate::error::SsiError;
@@ -311,12 +312,7 @@ impl Rules for FieldRules<'_> {
         let Some(wk) = &q.wk else {
             return Ok(Screen::Split(Some(bbox)));
         };
-        if self
-            .partners
-            .iter()
-            .all(|p| boxes_apart(&bbox, p, self.tol))
-            || signed_past(&q.g, wk, self.b.drop)
-        {
+        if self.drops(&bbox, &q.g, wk) {
             return Ok(Screen::Drop);
         }
         if within(&q.g, wk, self.b.coincident) {
@@ -334,6 +330,7 @@ impl Rules for FieldRules<'_> {
     }
 
     const CRITICAL: bool = true;
+    const RIM: bool = true;
 
     fn critical(&self, cell: &Cell<'_, Self>, q: &Square, bbox: &Extent3d) -> Option<Critical> {
         let uv = cell.square_uv(q)?;
@@ -345,7 +342,9 @@ impl Rules for FieldRules<'_> {
     }
 
     fn rim_within(&self, g: &Bounded, wk: Option<&Bounded>) -> bool {
-        wk.is_some_and(|wk| within(g, wk, self.b.coincident))
+        // An edge signed past the exact threshold holds no zero, so no curve runs along
+        // it however close the surfaces come there (beside a touch on the rim).
+        wk.is_some_and(|wk| within(g, wk, self.b.coincident) && !signed_past(g, wk, self.b.exact))
     }
 
     fn at_floor(&self, _: f64, bbox: Option<&Extent3d>) -> bool {
@@ -368,6 +367,15 @@ fn piece_error(h: Halt<SsiError>, ns: &Surface, uv: &Extent2d) -> SsiError {
 }
 
 impl FieldRules<'_> {
+    /// The screen's drop of a square with box `bbox` and field `g` (weights `wk`): every
+    /// partner's box is apart from `bbox`, or `g` is signed past the apart proof's margin.
+    /// Nothing in such a square needs the surface's partials: no zero, touch or critical
+    /// point is reported from it.
+    fn drops(&self, bbox: &Extent3d, g: &Bounded, wk: &Bounded) -> bool {
+        self.partners.iter().all(|p| boxes_apart(bbox, p, self.tol))
+            || signed_past(g, wk, self.b.drop)
+    }
+
     /// The critical test (module docs, "Critical cells"): when the Hessian of `g` (or of
     /// `-g`) is proved positive definite over the square, with `lambda` a bound of its
     /// least eigenvalue, `g >= a + grad . d + lambda |d|^2 / 2` about any point `y` of the
@@ -382,6 +390,19 @@ impl FieldRules<'_> {
     ) -> Option<Critical> {
         let g = &q.g;
         let wk = q.wk.as_ref()?;
+        // In a loop's square (`g` convex there, `Critical::Loop`): no contact, only arcs
+        // of the loop, so a square with no exact zero is dropped and a square that is no
+        // graph is split.
+        if q.in_loop {
+            let graph = strict_sign(&g.deriv_u()).is_some() || strict_sign(&g.deriv_v()).is_some();
+            return if graph {
+                None
+            } else if signed_past(g, wk, self.b.exact) {
+                Some(Critical::Signed)
+            } else {
+                Some(Critical::Loop)
+            };
+        }
         let (gs, gt) = (g.deriv_u(), g.deriv_v());
         let (gss, gst, gtt) = (gs.deriv_u(), gs.deriv_v(), gt.deriv_v());
         let [a, b, c] = q.hessian();
@@ -529,7 +550,13 @@ impl FieldRules<'_> {
             // 5, as the survey takes it).
             // A depth that is neither proved within the coincidence nor past it is left to
             // the proved squares of the same touch, if any (`touches`).
+            // Past the exact threshold at the least point: a loop of the exact field is
+            // proved around it, deeper than the rounding, so it is traced however close
+            // the surfaces run (a band square is not refused as a region of zeros).
             let below = h.hi < -t.hi;
+            if below && !graph {
+                return Some(Critical::Loop);
+            }
             let outside = (Ivl::from(h.lo) - Ivl::from(self.b.coincident) * w).lo > 0.0;
             if below || outside || graph || !reach.is_finite() {
                 return None;
@@ -1345,6 +1372,212 @@ fn unproved_member<'n>(
     Ok(best.map(|(_, n)| n))
 }
 
+/// One side of the net side's extent: `0` to `3` for `u` low, `u` high, `v` low, `v` high
+/// (a cell's edge `k` on the rim lies on side `k`).
+fn side_point(side: usize, fixed: f64, along: f64) -> Point2 {
+    if side < 2 {
+        Point2::new(fixed, along)
+    } else {
+        Point2::new(along, fixed)
+    }
+}
+
+/// The rim spans of every cell (research 73 §34), as chains along the extent's sides: the
+/// spans of one side that abut (bit for bit, as the cells' edges do) are one run, its
+/// vertices on the rim isocurve as many as keep each chord's sag within half of `bar`, each
+/// with the run's strip as its distance bound. A run on the high side of a parameter whose
+/// every vertex lies within an eighth of the tolerance of the low side's point at the same
+/// place, where the low side has a run over it, is the other copy of one seam curve (the
+/// net side is closed there): it is dropped, as is a run whose points all lie within a
+/// quarter of the tolerance of its first (a degenerate edge). A run's end on another side of the extent is
+/// on the rim ([`Open::Rim`]); any other end is [`Open::Loose`] until a traced chain
+/// continues it ([`join_rim_runs`]).
+fn rim_runs(
+    ns: &Surface,
+    ne: &Extent2d,
+    spans: &[(Extent2d, RimSpan, f64)],
+    tol: f64,
+    bar: f64,
+) -> Vec<Chain> {
+    // (side, fixed bits, start, end, strip, d2), the span along the side in the net uv.
+    let mut parts: Vec<(usize, f64, f64, f64, f64, f64)> = spans
+        .iter()
+        .map(|(uv, r, d2)| {
+            let (fixed, lo, hi) = match r.edge {
+                0 => (uv.x_min(), uv.y_min(), uv.y_max()),
+                1 => (uv.x_max(), uv.y_min(), uv.y_max()),
+                2 => (uv.y_min(), uv.x_min(), uv.x_max()),
+                _ => (uv.y_max(), uv.x_min(), uv.x_max()),
+            };
+            let [a, b] = r.along;
+            (
+                r.edge,
+                fixed,
+                lerp(lo, hi, a),
+                lerp(lo, hi, b),
+                r.strip,
+                *d2,
+            )
+        })
+        .collect();
+    parts.sort_by(|x, y| {
+        x.0.cmp(&y.0)
+            .then(x.1.total_cmp(&y.1))
+            .then(x.2.total_cmp(&y.2))
+    });
+    let mut merged: Vec<(usize, f64, f64, f64, f64, f64)> = Vec::new();
+    for p in parts {
+        match merged.last_mut() {
+            Some(m) if m.0 == p.0 && m.1.to_bits() == p.1.to_bits() && m.3 == p.2 => {
+                m.3 = p.3;
+                m.4 = m.4.max(p.4);
+                m.5 = m.5.max(p.5);
+            }
+            _ => merged.push(p),
+        }
+    }
+    let ends_on_rim = |side: usize, x: f64| {
+        if side < 2 {
+            x <= ne.y_min() || x >= ne.y_max()
+        } else {
+            x <= ne.x_min() || x >= ne.x_max()
+        }
+    };
+    let verts_of = |m: &(usize, f64, f64, f64, f64, f64)| -> (Vec<(Point2, f64)>, f64) {
+        let &(side, fixed, a, b, strip, d2) = m;
+        let len = b - a;
+        // Chord sag `h^2 d2 / 8` within half of `bar`.
+        let step = if d2 > 0.0 {
+            (4.0 * bar / d2).sqrt()
+        } else {
+            len
+        };
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss
+        )]
+        let n = if step > 0.0 {
+            ((len / step).ceil() as usize).clamp(1, 1 << 16)
+        } else {
+            1
+        };
+        #[allow(clippy::cast_precision_loss)]
+        let verts: Vec<(Point2, f64)> = (0..=n)
+            .map(|i| {
+                let x = if i == n {
+                    b
+                } else {
+                    lerp(a, b, i as f64 / n as f64)
+                };
+                (side_point(side, fixed, x), strip)
+            })
+            .collect();
+        #[allow(clippy::cast_precision_loss)]
+        let h = len / n as f64;
+        (verts, up(0.125 * h * h * d2 + strip))
+    };
+    let mut out = Vec::new();
+    for m in &merged {
+        let &(side, _, a, b, _, d2) = m;
+        let (verts, sag) = verts_of(m);
+        // A degenerate edge (a pole): the run is one point in space, which is no curve; its
+        // squares' zeros all lie within the strip of that point.
+        let first = verts.first().map(|v| ns.point(v.0));
+        if first.is_some_and(|f| {
+            verts
+                .iter()
+                .all(|v| (ns.point(v.0) - f).length() <= 0.25 * tol)
+        }) {
+            continue;
+        }
+        if side == 1 || side == 3 {
+            let low = if side == 1 { ne.x_min() } else { ne.y_min() };
+            let covered = merged
+                .iter()
+                .any(|o| o.0 == side - 1 && o.1 == low && o.2 <= a && o.3 >= b);
+            let same = covered
+                && verts.iter().all(|(uv, _)| {
+                    let partner = if side == 1 {
+                        Point2::new(low, uv.y)
+                    } else {
+                        Point2::new(uv.x, low)
+                    };
+                    (ns.point(*uv) - ns.point(partner)).length() <= 0.125 * tol
+                });
+            if same {
+                continue;
+            }
+        }
+        let open = |x: f64| {
+            if ends_on_rim(side, x) {
+                Open::Rim
+            } else {
+                Open::Loose
+            }
+        };
+        out.push(Chain {
+            verts,
+            ends: Some([open(a), open(b)]),
+            sag,
+            d2,
+        });
+    }
+    out
+}
+
+/// Joins each rim run's loose end to the traced chain whose end on the rim lies at the
+/// same place (the curve leaves the rim into the extent there), then adds the runs to
+/// `chains`. An end no chain continues stays [`Open::Loose`], refused by [`runs`] unless
+/// it lies outside the field side's extent.
+fn join_rim_runs(chains: &mut Vec<Chain>, runs: Vec<Chain>) {
+    let near = |a: Point2, b: Point2| {
+        (a.x - b.x).abs() + (a.y - b.y).abs() <= 1e-12 * (1.0 + a.x.abs() + a.y.abs())
+    };
+    for mut run in runs {
+        for end in 0..2 {
+            let Some(ends) = run.ends else { break };
+            if ends.get(end) != Some(&Open::Loose) {
+                continue;
+            }
+            let at = if end == 0 {
+                run.verts.first()
+            } else {
+                run.verts.last()
+            };
+            let Some(&(p, _)) = at else { continue };
+            let found = chains.iter().position(|c| {
+                c.ends.is_some_and(|e| {
+                    (e[0] == Open::Rim && c.verts.first().is_some_and(|v| near(v.0, p)))
+                        || (e[1] == Open::Rim && c.verts.last().is_some_and(|v| near(v.0, p)))
+                })
+            });
+            let Some(k) = found else { continue };
+            let mut c = chains.remove(k);
+            let Some(ce) = c.ends else { continue };
+            // Orient the traced chain to end at `p`.
+            if !c.verts.last().is_some_and(|v| near(v.0, p)) {
+                c.verts.reverse();
+                c.ends = Some([ce[1], ce[0]]);
+            }
+            let Some(ce) = c.ends else { continue };
+            let mut rv = std::mem::take(&mut run.verts);
+            if end == 1 {
+                rv.reverse();
+            }
+            let other = if end == 0 { ends[1] } else { ends[0] };
+            c.verts.extend(rv.into_iter().skip(1));
+            run = Chain {
+                verts: c.verts,
+                ends: Some([ce[0], other]),
+                sag: c.sag.max(run.sag),
+                d2: c.d2.max(run.d2),
+            };
+        }
+        chains.push(run);
+    }
+}
+
 /// Where the surfaces meet, by the field path (module docs), when a side has an implicit
 /// form; `Ok(None)` when neither has one. The chords' sag is kept within half of `bar`
 /// (taken at most the coincidence).
@@ -1405,13 +1638,13 @@ pub(crate) fn trace(
     let mut ports = BTreeMap::new();
     let mut overlaps = Vec::new();
     let mut near = Vec::new();
+    let mut spans = Vec::new();
     for (id, (uv, bbox, partners)) in order.into_iter().enumerate() {
         let refuse = || unresolved(&bbox);
         let net = Net::of(ns, &uv).ok_or_else(refuse)?;
         let g = form.field(&net).ok_or_else(refuse)?;
         let wk = net.weight_power(form.degree()).ok_or_else(refuse)?;
         let b = bounds(&form, &bbox, net.delta, tol).ok_or_else(refuse)?;
-        let (j, d2) = derivative_bounds(ns, &uv).ok_or_else(refuse)?;
         let piece = FieldRules {
             ns,
             fs,
@@ -1422,6 +1655,18 @@ pub(crate) fn trace(
             b,
             field_slack,
         };
+        // A piece the screen drops whole has its first square dropped unseen by anything
+        // else: charge that square and skip the partials' bounds and the cell, as the
+        // traced zero sets do (research 73 §26b). The box is the first square's own: its
+        // extent at level 0 is `uv`, bit for bit.
+        if let Some(first) = ns.box_over(uv)
+            && piece.drops(&first, &g, &wk)
+        {
+            budget.charge(1)?;
+            stop.check()?;
+            continue;
+        }
+        let (j, d2) = derivative_bounds(ns, &uv).ok_or_else(refuse)?;
         let cell = Cell {
             id,
             uv,
@@ -1438,8 +1683,13 @@ pub(crate) fn trace(
         ports.extend(o.ports);
         overlaps.extend(o.overlaps);
         near.extend(o.touches);
+        spans.extend(o.rims.into_iter().map(|r| (uv, r, d2)));
     }
-    let chains = link(ne, &arcs, &ports).map_err(|s| unresolved_at(ns.point(s.uv), s.size))?;
+    let mut chains = link(ne, &arcs, &ports).map_err(|s| unresolved_at(ns.point(s.uv), s.size))?;
+    if !spans.is_empty() {
+        let runs = rim_runs(ns, ne, &spans, tol, bar);
+        join_rim_runs(&mut chains, runs);
+    }
     let out = Out { ns, fs, fe, nside };
     let mut traced = Traced {
         touches: touches(&out, &near, &arcs, tol, budget, stop)?,

@@ -11,19 +11,25 @@
 //! sphere when the centre is on the axis. Every piece is that closed form: the round's
 //! surface, its uv box and the contact curves on the sheets, so nothing is sampled or fitted.
 
+use std::sync::Arc;
+
 use scx_boolean::{Cut, imprint_curves};
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, UseGeom};
-use scx_curve::{Circle, Curve, Line};
+use scx_curve::{Circle, Circle2, Curve, Curve2, Line, Line2};
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
-use scx_num::frame::{Frame, Sense};
+use scx_num::frame::{Frame, Frame2, Sense};
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::{Cylinder, Sphere, Surface, Torus};
+use scx_surface::blend::{Blend, ExactRound, Section, Side, Size, SmoothOrder, Support};
+use scx_surface::{
+    BlendSurface, Cylinder, Definition, NetProof, Procedural, Sphere, Surface, Torus,
+};
 
 use super::error::{
     SheetBlendError, SheetBlendRefusal, SheetBlendUnsupported, refused, unsupported,
@@ -31,20 +37,6 @@ use super::error::{
 use super::trim::keep_faces;
 use crate::Made;
 use crate::face::{Bound, face};
-
-/// The size and shape of a round's section.
-#[derive(Debug, Clone, Copy, PartialEq)]
-#[non_exhaustive]
-pub enum FilletSection {
-    /// A circular section of this radius.
-    Radius(Length),
-    /// A circular section whose contacts are this far apart: the radius is
-    /// `chord / (2 cos(theta/2))` at the sheets' angle `theta`.
-    Chord(Length),
-    /// A curvature-continuous section of this setback: not built
-    /// ([`SheetBlendUnsupported::Curvature`]).
-    Curvature(Length),
-}
 
 /// The surface a round is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +49,10 @@ pub enum Round {
     Torus,
     /// As [`Round::Torus`] with the centre on the axis.
     Sphere,
+    /// A rolling ball that is none of those (a smooth section, or a circular one the exact
+    /// classes do not hold): the face carries the blend as its definition
+    /// ([`Definition::Blend`]).
+    Rolling,
 }
 
 /// Where a round touches a sheet: a curve over an interval of its parameter, the sheet's
@@ -76,8 +72,14 @@ pub struct Fillet {
     pub made: Made<FaceId>,
     /// Its surface's kind.
     pub round: Round,
-    /// The section's radius.
+    /// The ball's radius.
     pub radius: Length,
+    /// The order of contact with each sheet: 2 for a circular section (tangent), `n + 1` for
+    /// a Gⁿ one.
+    pub order: usize,
+    /// How far the face is from the surface it stands for: certified `0` for an exact round,
+    /// the net's own for a rolling one (infinite where a span is unproven).
+    pub proof: NetProof,
     /// How far each contact is from the shared edge, along each sheet.
     pub setback: Length,
     /// Where it touches the first and the second sheet.
@@ -106,8 +108,8 @@ struct Across {
     inward: [Vec3; 2],
 }
 
-/// The section's circle in the plane across the edge at `p`.
-struct Section {
+/// The section's circle in the plane across the edge at `p`: the ball.
+struct Ball {
     radius: f64,
     setback: f64,
     centre: Point3,
@@ -117,8 +119,13 @@ struct Section {
 const SIDES: [Approach; 2] = [Approach::Above; 2];
 
 impl Fillet {
-    /// The round of `section` between sheets `a` and `b` along the edge they share, without
-    /// cutting the sheets.
+    /// The round of `size` and `section` between sheets `a` and `b` along the edge they
+    /// share, without cutting the sheets.
+    ///
+    /// A circular section whose round is one of the exact classes (`Blend::exact`: a
+    /// cylinder, torus or sphere) is built in closed form. Every other round, a smooth
+    /// section among them, is the rolling-ball blend of the two sheets over the edge's
+    /// interval, carried as the face's definition.
     ///
     /// # Errors
     ///
@@ -128,14 +135,18 @@ impl Fillet {
     ///   [`SheetBlendRefusal::SharedEdges`] when more than one does;
     /// - [`SheetBlendRefusal::Angle`] for sheets folded onto each other or continuing flat
     ///   (the angle below the resolution at the round's radius), [`SheetBlendRefusal::Size`];
-    /// - [`SheetBlendUnsupported::Curvature`], [`SheetBlendUnsupported::NurbsSheet`],
-    ///   [`SheetBlendUnsupported::RollingBall`] for a round that is not a cylinder, torus or
-    ///   sphere, [`SheetBlendUnsupported::SpindleTorus`];
-    /// - [`SheetBlendError::Make`] when the round's face does not build.
+    /// - [`SheetBlendUnsupported::Section`] for a chord or conic section or another size law,
+    ///   [`SheetBlendUnsupported::NurbsSheet`], [`SheetBlendUnsupported::RollingBall`] for
+    ///   sheets that are neither planes along a line nor surfaces of revolution about the
+    ///   circle's axis, [`SheetBlendUnsupported::SpindleTorus`];
+    /// - [`SheetBlendError::Net`] where the rolling blend's net does not build;
+    /// - [`SheetBlendError::Make`] when the round's face does not build (a rolling round
+    ///   along a whole circle is [`crate::Unsupported::NurbsFace`]: its net meets its seam).
     pub fn between(
         a: &Brep,
         b: &Brep,
-        section: FilletSection,
+        size: Size,
+        section: Section,
         doc: &Document,
     ) -> Result<Self, SheetBlendError> {
         let res = doc.resolution().zone().mm();
@@ -160,20 +171,94 @@ impl Fillet {
         if matches!(sa, Surface::Nurbs(_)) || matches!(sb, Surface::Nurbs(_)) {
             return Err(unsupported(SheetBlendUnsupported::NurbsSheet));
         }
-        let sec = circle_across(&across, section, res)?;
-        match &across.curve {
-            Curve::Line(line) if is_plane(&sa) && is_plane(&sb) => {
-                cylinder_round(&across, line, &sec, *doc)
-            }
+        let sec = circle_across(&across, size, res)?;
+        let (smooth, order) = match section {
+            Section::Circle => (false, 2),
+            Section::Smooth { order, .. } => (true, smooth_order(order)),
+            _ => return Err(unsupported(SheetBlendUnsupported::Section)),
+        };
+        let edge = match &across.curve {
+            Curve::Line(line) if is_plane(&sa) && is_plane(&sb) => Edge::Straight(line),
             Curve::Circle(circle) if about(&sa, circle, res) && about(&sb, circle, res) => {
-                revolved_round(&across, circle, &sec, res, *doc)
+                Edge::Turned(circle)
             }
-            _ => Err(unsupported(SheetBlendUnsupported::RollingBall)),
+            _ => return Err(unsupported(SheetBlendUnsupported::RollingBall)),
+        };
+        let contacts = contacts(&across, edge, &sec)?;
+        let ring = match edge {
+            Edge::Straight(_) => None,
+            Edge::Turned(circle) => Some(ring_of(&across, circle, &sec)?),
+        };
+        if let Some(r) = &ring
+            && r.major > res
+            && (r.outside < 0.0 || r.major <= sec.radius + res)
+        {
+            return Err(unsupported(SheetBlendUnsupported::SpindleTorus));
         }
+        // A centre on the axis is a ball that does not move: no spine to roll along.
+        let still = ring.as_ref().is_some_and(|r| r.major <= res);
+        if still && smooth {
+            return Err(unsupported(SheetBlendUnsupported::RollingBall));
+        }
+        let ends = Ends {
+            across: &across,
+            edge,
+            sec: &sec,
+            contacts: &contacts,
+            ring: ring.as_ref(),
+        };
+        let blend = if still {
+            None
+        } else {
+            Some(rolling_blend(&ends, [&sa, &sb], size, section)?)
+        };
+        // The exact classes first (80 §16): where the round is one, it is the closed form.
+        let exact = match (&blend, smooth) {
+            (Some(b), false) => exact_round(b, &ends, [&sa, &sb], size, section)?,
+            _ => None,
+        };
+        let closed = match (edge, &exact) {
+            (Edge::Straight(line), Some(ExactRound::Cylinder(_))) => {
+                Some(cylinder_round(&across, line, &sec, *doc)?)
+            }
+            (Edge::Turned(circle), Some(ExactRound::Torus(_))) => {
+                Some(revolved_round(&across, circle, &sec, res, *doc)?)
+            }
+            (Edge::Turned(circle), None) if still => {
+                Some(revolved_round(&across, circle, &sec, res, *doc)?)
+            }
+            _ => None,
+        };
+        if let Some((made, round)) = closed {
+            return Ok(Self {
+                made,
+                round,
+                radius: Length::from_mm(sec.radius),
+                order,
+                proof: NetProof::Certified { bound: 0.0 },
+                setback: Length::from_mm(sec.setback),
+                contacts,
+            });
+        }
+        let Some(blend) = blend else {
+            return Err(SheetBlendError::Defect {
+                why: "a rolling round without its blend",
+            });
+        };
+        let (made, proof) = rolling_face(&blend, &across, res, *doc)?;
+        Ok(Self {
+            made,
+            round: Round::Rolling,
+            radius: Length::from_mm(sec.radius),
+            order,
+            proof,
+            setback: Length::from_mm(sec.setback),
+            contacts,
+        })
     }
 }
 
-/// The round of `section` between sheets `a` and `b` along the edge they share
+/// The round of `size` and `section` between sheets `a` and `b` along the edge they share
 /// ([`Fillet::between`]), and the sheets cut back to its contacts.
 ///
 /// # Errors
@@ -185,10 +270,11 @@ impl Fillet {
 pub fn fillet_sheets(
     a: &Brep,
     b: &Brep,
-    section: FilletSection,
+    size: Size,
+    section: Section,
     cx: &mut Cx<'_>,
 ) -> Result<FilletSheets, SheetBlendError> {
-    let fillet = Fillet::between(a, b, section, cx.doc)?;
+    let fillet = Fillet::between(a, b, size, section, cx.doc)?;
     let res = cx.doc.resolution().zone().mm();
     let across = shared(a, b, res)?;
     let setback = fillet.setback.mm();
@@ -400,27 +486,21 @@ fn interior(
 }
 
 /// The section's circle across the edge at its middle.
-fn circle_across(
-    across: &Across,
-    section: FilletSection,
-    res: f64,
-) -> Result<Section, SheetBlendError> {
+fn circle_across(across: &Across, size: Size, res: f64) -> Result<Ball, SheetBlendError> {
     let [ia, ib] = across.inward;
     let cos = ia.dot(ib).clamp(-1.0, 1.0);
     let theta = fmath::acos(cos);
     let half = 0.5 * theta;
-    let radius = match section {
-        FilletSection::Radius(r) => r.mm(),
-        FilletSection::Chord(c) => {
+    let radius = match size {
+        Size::Constant(r) => r.mm(),
+        Size::ChordWidth(c) => {
             let c = c.mm();
             if !(c.is_finite() && c > res) {
                 return Err(refused(SheetBlendRefusal::Size { value: c }));
             }
             c / (2.0 * fmath::cos(half))
         }
-        FilletSection::Curvature(_) => {
-            return Err(unsupported(SheetBlendUnsupported::Curvature));
-        }
+        _ => return Err(unsupported(SheetBlendUnsupported::Section)),
     };
     if !(radius.is_finite() && radius > res) {
         return Err(refused(SheetBlendRefusal::Size { value: radius }));
@@ -436,7 +516,7 @@ fn circle_across(
         .normalized()
         .ok_or_else(|| refused(SheetBlendRefusal::Angle { angle: theta }))?;
     let centre = across.p + Vec3::from(bisector) * (radius / s);
-    Ok(Section {
+    Ok(Ball {
         radius,
         setback,
         centre,
@@ -458,9 +538,9 @@ fn interval(lo: f64, hi: f64) -> Result<Extent1d, SheetBlendError> {
 fn cylinder_round(
     across: &Across,
     line: &Line,
-    sec: &Section,
+    sec: &Ball,
     doc: Document,
-) -> Result<Fillet, SheetBlendError> {
+) -> Result<(Made<FaceId>, Round), SheetBlendError> {
     let defect = |why| SheetBlendError::Defect { why };
     let d = line.direction();
     let axis = Vec3::from(d.normalized().ok_or_else(|| defect("the round's axis"))?);
@@ -487,22 +567,7 @@ fn cylinder_round(
     let hi = cyl.from_step(Point2::new(span, h0.max(h1)));
     let bx = Extent2d::from_intervals(interval(lo.x, hi.x)?, interval(lo.y, hi.y)?);
     let made = face(&Surface::Cylinder(cyl), &Bound::Box(bx), &doc).map_err(make)?;
-    let [ia, ib] = across.inward;
-    let contact = |inward: Vec3| -> Result<Contact, SheetBlendError> {
-        let l = Line::new(line.origin() + inward * sec.setback, d)
-            .map_err(|_| defect("a contact line"))?;
-        Ok(Contact {
-            curve: Curve::Line(l),
-            interval: across.interval,
-        })
-    };
-    Ok(Fillet {
-        made,
-        round: Round::Cylinder,
-        radius: Length::from_mm(sec.radius),
-        setback: Length::from_mm(sec.setback),
-        contacts: [contact(ia)?, contact(ib)?],
-    })
+    Ok((made, Round::Cylinder))
 }
 
 /// Two surfaces of revolution along a circle of their axis: the torus (or sphere) the
@@ -510,21 +575,16 @@ fn cylinder_round(
 fn revolved_round(
     across: &Across,
     circle: &Circle,
-    sec: &Section,
+    sec: &Ball,
     res: f64,
     doc: Document,
-) -> Result<Fillet, SheetBlendError> {
+) -> Result<(Made<FaceId>, Round), SheetBlendError> {
     let defect = |why| SheetBlendError::Defect { why };
     let o = circle.frame().origin();
     let k = Vec3::from(circle.frame().z());
     let foot = |p: Point3| o + k * (p - o).dot(k);
     let centre_foot = foot(sec.centre);
     let major = (sec.centre - centre_foot).length();
-    let outside = (sec.centre - centre_foot).dot(Vec3::from(
-        (across.p - foot(across.p))
-            .normalized()
-            .ok_or_else(|| defect("the edge's radial direction"))?,
-    ));
     // The meridian frame at the edge's middle: `x` away from the axis, `z` along it in the
     // sense the edge turns.
     let x = (across.p - foot(across.p))
@@ -555,9 +615,6 @@ fn revolved_round(
         let hi = sphere.from_step(Point2::new(half_span, lat[0].max(lat[1])));
         (Surface::Sphere(sphere), Round::Sphere, [lo, hi])
     } else {
-        if outside < 0.0 || major <= sec.radius + res {
-            return Err(unsupported(SheetBlendUnsupported::SpindleTorus));
-        }
         let frame = Frame::new(centre_foot, z, xv).ok_or_else(|| defect("the round's frame"))?;
         let torus = Torus::new(frame, Length::from_mm(major), radius, Sense::Forward)?;
         // The tube's angle about the centre's circle, in the meridian at `u = 0`.
@@ -577,25 +634,264 @@ fn revolved_round(
     };
     let bx = Extent2d::from_intervals(interval(v[0].x, v[1].x)?, interval(v[0].y, v[1].y)?);
     let made = face(&surface, &Bound::Box(bx), &doc).map_err(make)?;
-    let [pa, pb] = sec.contacts;
-    let contact = |p: Point3| -> Result<Contact, SheetBlendError> {
-        let at = foot(p);
-        let f = circle.frame();
-        let frame = Frame::new(at, Vec3::from(f.z()), Vec3::from(f.x()))
-            .ok_or_else(|| defect("a contact circle's frame"))?;
-        let r = (p - at).length();
-        let curve = Circle::new(frame, Length::from_mm(r), circle.sense())
-            .map_err(|_| unsupported(SheetBlendUnsupported::SpindleTorus))?;
+    Ok((made, round))
+}
+
+/// The edge the round runs along, and what the sheets are about it.
+#[derive(Clone, Copy)]
+enum Edge<'a> {
+    /// Two planes meeting on a line.
+    Straight(&'a Line),
+    /// Two surfaces of revolution about the axis of this circle.
+    Turned(&'a Circle),
+}
+
+/// The centre's circle round the axis of a turned edge.
+struct Ring {
+    /// The axis point at the centre's height.
+    foot: Point3,
+    /// The centre's distance from the axis.
+    major: f64,
+    /// The centre's side of the axis along the edge's radial direction (positive: the
+    /// same side as the edge).
+    outside: f64,
+}
+
+fn ring_of(across: &Across, circle: &Circle, sec: &Ball) -> Result<Ring, SheetBlendError> {
+    let o = circle.frame().origin();
+    let k = Vec3::from(circle.frame().z());
+    let foot = |p: Point3| o + k * (p - o).dot(k);
+    let radial = (across.p - foot(across.p))
+        .normalized()
+        .ok_or(SheetBlendError::Defect {
+            why: "the edge's radial direction",
+        })?;
+    let foot_c = foot(sec.centre);
+    Ok(Ring {
+        foot: foot_c,
+        major: (sec.centre - foot_c).length(),
+        outside: (sec.centre - foot_c).dot(Vec3::from(radial)),
+    })
+}
+
+/// Where the round touches each sheet: the edge moved by the setback along each sheet's
+/// interior, on the edge's own parameter.
+fn contacts(across: &Across, edge: Edge<'_>, sec: &Ball) -> Result<[Contact; 2], SheetBlendError> {
+    let defect = |why| SheetBlendError::Defect { why };
+    let one = |inward: Vec3, p: Point3| -> Result<Contact, SheetBlendError> {
+        let curve = match edge {
+            Edge::Straight(line) => Curve::Line(
+                Line::new(line.origin() + inward * sec.setback, line.direction())
+                    .map_err(|_| defect("a contact line"))?,
+            ),
+            Edge::Turned(circle) => {
+                let o = circle.frame().origin();
+                let k = Vec3::from(circle.frame().z());
+                let at = o + k * (p - o).dot(k);
+                let f = circle.frame();
+                let frame = Frame::new(at, Vec3::from(f.z()), Vec3::from(f.x()))
+                    .ok_or_else(|| defect("a contact circle's frame"))?;
+                let curve = Circle::new(frame, Length::from_mm((p - at).length()), circle.sense())
+                    .map_err(|_| unsupported(SheetBlendUnsupported::SpindleTorus))?;
+                Curve::Circle(curve)
+            }
+        };
         Ok(Contact {
-            curve: Curve::Circle(curve),
+            curve,
             interval: across.interval,
         })
     };
-    Ok(Fillet {
-        made,
-        round,
-        radius,
-        setback: Length::from_mm(sec.setback),
-        contacts: [contact(pa)?, contact(pb)?],
+    let [ia, ib] = across.inward;
+    let [pa, pb] = sec.contacts;
+    Ok([one(ia, pa)?, one(ib, pb)?])
+}
+
+const fn smooth_order(o: SmoothOrder) -> usize {
+    // Contact of order `n + 1` for a Gⁿ section (research 80 §15).
+    match o {
+        SmoothOrder::G2 => 3,
+        SmoothOrder::G3 => 4,
+        SmoothOrder::G4 => 5,
+    }
+}
+
+/// What the rolling blend is built from.
+struct Ends<'a> {
+    across: &'a Across,
+    edge: Edge<'a>,
+    sec: &'a Ball,
+    contacts: &'a [Contact; 2],
+    ring: Option<&'a Ring>,
+}
+
+/// The uv of `p` on `s`: the foot of its nearest point.
+fn uv_of(s: &Surface, p: Point3) -> Point2 {
+    s.invert(p, None, None, &mut Budget::unlimited(), &Stop::new())
+        .map_or(Point2::new(f64::NAN, f64::NAN), |i| i.foot().at)
+}
+
+/// The rail of `contact` on `s`: the uv of the contact's point at every parameter. A seed
+/// only (the station is solved from it), so a line through two nearby points serves where the
+/// uv is linear in the parameter (a cylinder, cone, sphere or torus about the axis, a plane
+/// along a line); a plane across the axis gets its circle.
+fn rail_of(s: &Surface, contact: &Curve, t: f64) -> Result<Curve2, SheetBlendError> {
+    let defect = |why| SheetBlendError::Defect { why };
+    let at = |t: f64| uv_of(s, contact.point(t));
+    let dt = 1e-3;
+    let (p, fwd, back) = (at(t), at(t + dt), at(t - dt));
+    // Whichever side does not cross the seam of a periodic uv.
+    let step = |q: Point2| Vec2::new((q.x - p.x) / dt, (q.y - p.y) / dt);
+    let d = [step(fwd), Vec2::new(-step(back).x, -step(back).y)]
+        .into_iter()
+        .min_by(|a, b| a.length().total_cmp(&b.length()))
+        .ok_or_else(|| defect("a rail direction"))?;
+    if !(d.x.is_finite() && d.y.is_finite()) {
+        return Err(defect("a rail's uv"));
+    }
+    if let (Surface::Plane(_), Curve::Circle(c)) = (s, contact) {
+        // The circle in the plane's uv: centre at the axis, `x` to the point at `t = 0`.
+        let centre = uv_of(s, c.frame().origin());
+        let start = at(0.0);
+        let frame = Frame2::new(centre, Vec2::new(start.x - centre.x, start.y - centre.y))
+            .ok_or_else(|| defect("a rail circle's frame"))?;
+        let (rx, ry) = (p.x - centre.x, p.y - centre.y);
+        let sense = if rx * d.y - ry * d.x >= 0.0 {
+            Sense::Forward
+        } else {
+            Sense::Reversed
+        };
+        let circle = Circle2::new(frame, c.radius(), sense).map_err(|_| defect("a rail circle"))?;
+        return Ok(Curve2::Circle(circle));
+    }
+    let origin = Point2::new(p.x - t * d.x, p.y - t * d.y);
+    Line2::new(origin, d)
+        .map(Curve2::Line)
+        .map_err(|_| defect("a rail line"))
+}
+
+/// The blend of the two sheets over the edge: the centre's curve (the edge's line or circle
+/// moved to the centre) on the edge's own parameter, each support's side from the ball's
+/// place, each rail the contact's uv.
+fn rolling_blend(
+    e: &Ends<'_>,
+    sheets: [&Surface; 2],
+    size: Size,
+    section: Section,
+) -> Result<Blend, SheetBlendError> {
+    let defect = |why| SheetBlendError::Defect { why };
+    let spine = match (e.edge, e.ring) {
+        (Edge::Straight(line), _) => Curve::Line(
+            Line::new(
+                line.origin() + (e.sec.centre - e.across.p),
+                line.direction(),
+            )
+            .map_err(|_| defect("the spine line"))?,
+        ),
+        (Edge::Turned(circle), Some(r)) => {
+            let f = circle.frame();
+            let frame = Frame::new(r.foot, Vec3::from(f.z()), Vec3::from(f.x()))
+                .ok_or_else(|| defect("the spine's frame"))?;
+            Curve::Circle(
+                Circle::new(frame, Length::from_mm(r.major), circle.sense())
+                    .map_err(|_| defect("the spine circle"))?,
+            )
+        }
+        (Edge::Turned(_), None) => return Err(defect("a turned edge without its ring")),
+    };
+    let t = 0.5 * (e.across.interval.min() + e.across.interval.max());
+    let support = |i: usize| -> Result<Support, SheetBlendError> {
+        let (Some(&s), Some(contact)) = (sheets.get(i), e.contacts.get(i)) else {
+            return Err(defect("a support's sheet"));
+        };
+        let foot = contact.curve.point(t);
+        let n = s
+            .normal(uv_of(s, foot), [Approach::Above; 2])
+            .ok_or_else(|| defect("a sheet's normal at its contact"))?;
+        let side = if (e.sec.centre - foot).dot(Vec3::from(n)) >= 0.0 {
+            Side::Front
+        } else {
+            Side::Back
+        };
+        Ok(Support::new(
+            Arc::new(s.clone()),
+            side,
+            rail_of(s, &contact.curve, t)?,
+        ))
+    };
+    Blend::new([support(0)?, support(1)?], spine, size, section).map_err(|_| {
+        refused(SheetBlendRefusal::Size {
+            value: e.sec.radius,
+        })
     })
+}
+
+/// The exact round of the blend, if it is one: with the size as asked, else (a chord width
+/// that the exact classes read only along lines) with the radius the sheets' angle gives at
+/// the edge, which by their symmetry about the edge is the radius everywhere.
+fn exact_round(
+    blend: &Blend,
+    e: &Ends<'_>,
+    sheets: [&Surface; 2],
+    size: Size,
+    section: Section,
+) -> Result<Option<ExactRound>, SheetBlendError> {
+    if let Some(x) = blend.exact() {
+        return Ok(Some(x));
+    }
+    if matches!(size, Size::Constant(_)) {
+        return Ok(None);
+    }
+    let fixed = Size::Constant(Length::from_mm(e.sec.radius));
+    Ok(rolling_blend(e, sheets, fixed, section)?.exact())
+}
+
+/// The rolling blend's face over the edge's interval and the section's `[0, 1]`: the net
+/// built and certified by the blend, the surface carrying the blend as its definition, the
+/// face's front the side support 0's normal is on.
+fn rolling_face(
+    blend: &Blend,
+    across: &Across,
+    res: f64,
+    doc: Document,
+) -> Result<(Made<FaceId>, NetProof), SheetBlendError> {
+    let defect = |why| SheetBlendError::Defect { why };
+    let net = blend
+        .to_nurbs(across.interval, res, &mut Budget::unlimited(), &Stop::new())
+        .map_err(SheetBlendError::Net)?;
+    let mut surface = BlendSurface::from(net.clone());
+    let mid = {
+        let d = surface.net().domain();
+        Point2::new(
+            0.5 * (d.x_interval().min() + d.x_interval().max()),
+            d.y_interval().min(),
+        )
+    };
+    let probe = Surface::Procedural(Arc::new(
+        Procedural::new(Definition::Blend(surface.clone()))
+            .map_err(|e| SheetBlendError::Surface(scx_surface::SurfaceError::Procedural(e)))?,
+    ));
+    let toward = probe
+        .normal(mid, [Approach::Above; 2])
+        .ok_or_else(|| defect("the rolling face's normal"))?;
+    let [first, _] = blend.supports();
+    let t = mid.x;
+    let want = first
+        .surface()
+        .normal(first.rail().point(t), [Approach::Above; 2])
+        .ok_or_else(|| defect("the first sheet's normal"))?;
+    if Vec3::from(toward).dot(Vec3::from(want)) < 0.0 {
+        surface = BlendSurface::placed(net, &scx_num::math::Affine::IDENTITY, [false, true])?;
+    }
+    let procedural = Procedural::new(Definition::Blend(surface))
+        .map_err(|e| SheetBlendError::Surface(scx_surface::SurfaceError::Procedural(e)))?;
+    let proof = procedural.proof();
+    let domain = procedural.net().domain();
+    let bound = Bound::Box(Extent2d::from_intervals(
+        domain.x_interval(),
+        domain.y_interval(),
+    ));
+    let nurbs = procedural.net().clone();
+    let surface = Surface::Procedural(Arc::new(procedural));
+    let made = crate::face_nurbs::nurbs_face(&surface, &nurbs, &bound, doc)?;
+    Ok((made, proof))
 }

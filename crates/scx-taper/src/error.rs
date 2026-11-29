@@ -1,0 +1,203 @@
+// Written for solidcorex. Apache-2.0.
+//! Why a tapered extrusion was not made (research 62 §10's kinds).
+
+use core::fmt;
+
+use scx_brep::TableFull;
+use scx_curve::CurveError;
+use scx_num::error::ErrorKind;
+use scx_num::units::{Length, Resolution};
+use scx_num::vector3d::Point3;
+use scx_planar::SegmentRef;
+use scx_surface::SurfaceError;
+
+use scx_brep::PcurveWriteError;
+
+/// Why no body was made.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum TaperError {
+    /// The input is wrong.
+    Refused(TaperRefusal),
+    /// The input is valid but this build does not make it.
+    Unsupported(TaperUnsupported),
+    /// The constructor's own fault.
+    Defect(TaperDefect),
+    /// A table ran out of ids.
+    Full(TableFull),
+}
+
+/// What is wrong with the input.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum TaperRefusal {
+    /// The angle is not finite, or `|angle| >= 90°`: the one range rule.
+    AngleOutOfRange {
+        /// The angle, radians.
+        angle: f64,
+    },
+    /// The region was built at a resolution other than the document's.
+    Resolution {
+        /// The region's.
+        region: Resolution,
+        /// The document's.
+        document: Resolution,
+    },
+    /// A height is not finite, or the two are not more than the resolution apart.
+    Span {
+        /// The start's height.
+        start: f64,
+        /// The end's height.
+        end: f64,
+        /// The resolution.
+        floor: Length,
+    },
+    /// Two walls meet, or a wall closes, below the span's end, and the section goes on
+    /// in another shape (or closes in a shape other than a point or a segment): `at` is
+    /// the height above the start where they meet, the first event's exact root.
+    WallsMeet {
+        /// The height above the span's start.
+        at: Length,
+        /// Where, in space.
+        point: Point3,
+        /// The two segments whose walls meet (equal for an arc whose cone closes).
+        between: [SegmentRef; 2],
+    },
+    /// The walls of a corner [`Corner::Extend`](scx_planar::Corner::Extend) continues
+    /// part below the span's end: there they no longer meet, and nothing fills the gap.
+    CornerParts {
+        /// The height above the span's start.
+        at: Length,
+        /// Where, in space.
+        point: Point3,
+        /// The segment ending at the corner, and the one starting there.
+        between: [SegmentRef; 2],
+    },
+}
+
+/// What this build does not make.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum TaperUnsupported {
+    /// A segment other than a line, an arc or a circle: its wall waits on the drafted
+    /// curve kind (research 78 TA3).
+    GeneralCurve {
+        /// The segment.
+        segment: SegmentRef,
+    },
+    /// The SSI's analytic section has no closed form for a corner's seam (a conic too
+    /// long for its precision).
+    Seam {
+        /// The segment ending at the corner, and the one starting there.
+        between: [SegmentRef; 2],
+    },
+}
+
+/// The constructor's own fault.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum TaperDefect {
+    /// A part of the build failed as a constructor's would ([`scx_make::Defect`]).
+    Build(scx_make::Defect),
+    /// The section of two walls holds no piece through both ends of their seam.
+    SeamMissing {
+        /// The segment ending at the corner, and the one starting there.
+        between: [SegmentRef; 2],
+    },
+    /// The offset's plan and its joints disagree in count.
+    Plan,
+}
+
+impl TaperError {
+    /// The kind.
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Refused(_) => ErrorKind::Refused,
+            Self::Unsupported(_) => ErrorKind::Unsupported,
+            Self::Defect(_) => ErrorKind::Defect,
+            Self::Full(_) => ErrorKind::Exhausted,
+        }
+    }
+
+    /// A stable name for the cause.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Refused(r) => match r {
+                TaperRefusal::AngleOutOfRange { .. } => "AngleOutOfRange",
+                TaperRefusal::Resolution { .. } => "Resolution",
+                TaperRefusal::Span { .. } => "Span",
+                TaperRefusal::WallsMeet { .. } => "WallsMeet",
+                TaperRefusal::CornerParts { .. } => "CornerParts",
+            },
+            Self::Unsupported(u) => match u {
+                TaperUnsupported::GeneralCurve { .. } => "GeneralCurve",
+                TaperUnsupported::Seam { .. } => "Seam",
+            },
+            Self::Defect(d) => match d {
+                TaperDefect::Build(_) => "Build",
+                TaperDefect::SeamMissing { .. } => "SeamMissing",
+                TaperDefect::Plan => "Plan",
+            },
+            Self::Full(_) => "Full",
+        }
+    }
+}
+
+impl fmt::Display for TaperError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Refused(TaperRefusal::WallsMeet { at, between, .. }) => write!(
+                f,
+                "the walls of {:?} and {:?} meet at height {} mm",
+                between[0],
+                between[1],
+                at.mm()
+            ),
+            Self::Refused(TaperRefusal::CornerParts { at, between, .. }) => write!(
+                f,
+                "the walls at the corner of {:?} and {:?} part at height {} mm",
+                between[0],
+                between[1],
+                at.mm()
+            ),
+            Self::Refused(TaperRefusal::AngleOutOfRange { angle }) => {
+                write!(f, "taper angle {angle} rad is not within 90 degrees")
+            }
+            other => write!(f, "taper not made: {} ({other:?})", other.name()),
+        }
+    }
+}
+
+impl core::error::Error for TaperError {}
+
+impl From<scx_make::Defect> for TaperError {
+    fn from(d: scx_make::Defect) -> Self {
+        Self::Defect(TaperDefect::Build(d))
+    }
+}
+
+impl From<TableFull> for TaperError {
+    fn from(e: TableFull) -> Self {
+        Self::Full(e)
+    }
+}
+
+impl From<PcurveWriteError> for TaperError {
+    fn from(e: PcurveWriteError) -> Self {
+        scx_make::Defect::Pcurve(e).into()
+    }
+}
+
+impl From<CurveError> for TaperError {
+    fn from(e: CurveError) -> Self {
+        scx_make::Defect::Curve(e).into()
+    }
+}
+
+impl From<SurfaceError> for TaperError {
+    fn from(e: SurfaceError) -> Self {
+        scx_make::Defect::Surface(e).into()
+    }
+}
