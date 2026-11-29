@@ -1434,3 +1434,50 @@ cache.
   be certified. Until then they are `Undecided`.
 - A rail on the wrong branch is certified on the wrong branch. BL6's trace owns the choice of
   branch, and its truth row should include a case where the branches are close.
+
+## OF2a as built (11-29)
+
+`Surface::offset(d: Length) -> Result<(Surface, UvMap), OffsetError>` and the same method on `Plane`, `Cylinder`, `Cone`, `Sphere` and `Torus` (`scx-surface/src/offset.rs`; exported `OffsetError`, `Collapse`). It is the closed-form surface offset that 78's LO4 and this note's OF2 and OF1 call (ruling C). Exact by rule: each size is one sum; no fit, no sample, no allocation.
+
+**The map.** The offset by `d` is the surface of the points `p + d n(p)`, `n` the unit normal along `S_u x S_v` (the kind's own, so a reversed kind offsets the other way). The result is a surface of the same kind and the `UvMap` of the crate's edits (`reversed`, `transformed`): the offset's point at `map.apply(uv)` is the source's point at `uv` moved by `d n(uv)`. A pcurve of the source is a pcurve of the offset under it.
+
+| kind | the offset by `d` (`s` = the sense's sign) | uv map |
+|---|---|---|
+| plane | the frame moved `d` along its z, axes kept to the bit | identity |
+| cylinder | radius `r + s d` | `u` (arc length) scaled by `r' / r`, the angle kept; `v` identity |
+| sphere | radius `r + s d` | identity (fractions of a turn) |
+| cone | radius at `v = 0` is `r + s d cos(h)`; frame moved `-d sin(h)` along its z; slope and half-angle `h` the same | identity |
+| torus | minor radius `m + s d`; major and frame the same; the horn torus where `m'` equals the major radius exactly | identity |
+
+The cone's pair is derived from `S(u, v) = O + rho D + v s Z` and `n = c (s D - k Z)` (`c = cos h`, `k = tan h`, on the nappe `rho >= 0` the domain holds): moving by `d n` changes `rho` by `s c d` and the height by `-c k d = -d sin h`, which keeping `v` fixes as a radius change and an origin shift. It is the pin's `base_radius + cos(semi) d` and `-sin(semi) d` along the axis (`cone/p2.rs:946`), with the sense's sign on the radius only: the pin folds the sign into both because its z is already flipped; here the point reads `axes.z = s Z` and the normal reads `Z`, so the shift has none.
+
+**Where it is not a surface** (`OffsetError`, typed, with the exact place):
+- `Collapses { part: Radius, radius, at }` for a cylinder or sphere whose radius would be zero or less; `Tube` for a torus's minor radius; `Apex` for a cone whose radius at `v = 0` would be negative (zero builds). `radius` is the size the offset would have and `at` the signed distance at which it is exactly zero (`-s r`, and `-s r / cos h` for the cone), so a caller with a tolerance (the pin's `approx_tol_3d`) compares `radius` to it. 78's face-level `Collapses { face, radius, by }` is this with the face added.
+- `Spindle { major, minor }` (Unsupported) for a torus whose minor radius would pass the major: no such kind. Equality is the horn torus.
+- `NotFinite` (the distance), `Overflow` (a size or the origin), `Unsupported { surface }` for NURBS and procedural surfaces (PK2 and OF1's).
+
+**Decisions.**
+- **Exact zero, not the pin's tolerance.** The pin returns `None` below `approx_tol_3d`. A radius of `1e-9` is a surface; the caller who wants a tolerance reads `radius`. For: the surface function has no tolerance to pick. Against: every caller repeats the comparison; `at` and `radius` are there to make it one line.
+- **A cone is not truncated at its new apex.** The pin builds a cone truncated at the new apex when one end radius goes below tolerance. Here the cone is infinite, so the surface exists whatever `d`, except that the cone kind cannot place a negative radius at `v = 0` with the same uv (`Apex`). For any offset the part of the domain with `rho + s d cos h <= 0` has no image; `Cone::pole` of the result says where the new nappe starts. For: no extent invented; a face's own extent decides. Against: the face-level caller must check its `v` range against the pole, which the pin did by truncation. OF2 does that once for all kinds.
+- **A cylinder's offset carries a nontrivial `UvMap`.** Its `u` is arc length, so the same point has a different `u` on the offset. The first draft returned the surface alone and called the uv unchanged; `t_offset` found the cylinder wrong at 45 of 250 inputs. All five kinds return the map, so a caller does not special-case the cylinder.
+- **Signed by the surface's own normal** (not by the outward normal): a reversed kind offsets the other way. For: it is `p + d n`, whatever the sense. Against: a caller thinking in "grow the solid" must know the face's sense.
+
+**Tests.**
+- `scx-surface/tests/offset.rs` (8): every kind in both senses (cones of both signs of half-angle) at 865 points: the offset's point at `map.apply(uv)` equals `p + d n` to `1e-13 (1 + |p| + |d|)`, and its normal equals the source's; each size is its closed form to the bit; the offset of an offset is the offset by the sum; zero is the surface itself; a cylinder, sphere and torus collapse at their exact `at` (both senses, `0` and negative radii), a torus is horn at `m' = M` and `Spindle` past it, a cone collapses at `-r / cos h` (1% short builds, 1% past does not); non-finite distances and NURBS are refused with their kind and name.
+- `scx-difftest` `t_offset::offset_point`: against the pin's `create_offset_surface` on 250 specs (frames off every axis, both senses via the mirror, parameters on and off the breaks, `|d| <= 0.15` so nothing collapses or truncates): the same point at the same pin parameter to `1e-12` relative.
+
+**Added work** (release timer, 2,000,000 calls each, throwaway, not committed; a bare `Kind::new` of the same size is the baseline):
+
+| call | offset | bare constructor |
+|---|---|---|
+| plane | 23 ns | 1.5 ns |
+| cylinder | 12 ns | 5 ns |
+| sphere | 12 ns | 5 ns |
+| torus | 19 ns | 7 ns |
+| cone | 95 ns | 38 ns |
+
+Each is O(1): a sum or two, the constructor's checks, and for the cone one `fmath::sin_cos` (27 ns; it is the correctly rounded one, std is 9 ns) and, for the plane and cone, `Frame::from_axes`'s unit and square checks to keep the axes bit for bit. All five kinds are `Copy` (checked at compile time in the timer), so a call allocates nothing. There was no offset function before; the pin builds a copy and moves every NURB control point (a cone: one row per sweep control point).
+
+Open questions:
+1. `Cone::offset` could take the new-apex truncation as an option (`Reach`) so OF2 need not check the pole; left to OF2.
+2. The pin's offset of a surface of revolution is not here (a procedural kind, `OffsetError::Unsupported`); OF1 and PK2 decide whether a generator arc of a circle offsets in closed form (the pin's `revolution_offset_collapses`).
