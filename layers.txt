@@ -7,6 +7,9 @@ scx-algo
 scx-nurbs-surface
 scx-curve
 scx-planar
+scx-sheetmetal
+scx-teeth
+scx-dxf
 scx-surface
 scx-ssi
 scx-brep
@@ -21,6 +24,11 @@ scx-hlr
 scx-deform
 scx-make
 scx-repair
+scx-local
+scx-mesh
+scx-taper
+scx-blend
+scx-offset
 scx-step
 
 # Crates outside the order. `difftest` may depend on any library (and on the pinned
@@ -45,6 +53,8 @@ xtask
 # the libraries use only the standard library. The pinned solidcore may never be listed
 # here; only a [difftest] or [bench] crate may depend on it.
 [external]
+# Property tests of the readers (scx-dxf); dev-dependencies only.
+proptest
 
 # Crates outside the workspace that a [bench] crate alone may use, as dev-dependencies only:
 # the timing and instruction-count harnesses.

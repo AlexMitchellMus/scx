@@ -1,0 +1,821 @@
+// Written for solidcorex. Apache-2.0.
+//! A freeform face's silhouette, traced and certified (research 74 HL4, on research 73's field path).
+//!
+//! **The field.** A NURBS surface over one Bézier cell is `S = H / W` on the unit square
+//! `(s, t)`. Its normal is along `S_s × S_t = M / W³`, where
+//!
+//! ```text
+//! M = W (H_s × H_t) + W_t (H × H_s) + W_s (H_t × H)       (M = H_s × H_t when W = 1)
+//! ```
+//!
+//! so the silhouette under the sight `d`, `n · d = 0`, is the zero set of the polynomial
+//! `g = M · d`, of degrees `(3p - 1, 3q - 1)` (`(2p - 1, 2q - 1)` when polynomial), built in
+//! Bernstein form with a bound of every coefficient's rounding ([`Bounded`]). The control
+//! data are themselves within `gamma(32 + 8 (p + q))` of the surface's exact ones relative
+//! to their size (as `scx-ssi`'s nets: an insertion is a convex combination of two
+//! roundings), and `g` is cubic in them, so its bound grows by three times that relative
+//! change of the largest value `g`'s terms can take.
+//!
+//! **Poles.** Where a cell's net collapses a whole row or column to a point (a sphere's
+//! pole), `S_s × S_t` vanishes along that edge and so does `g`, which would read as a curve
+//! running along the edge. The collapsed points are made one (they are within the control
+//! data's rounding of one) and `g` is divided by `t` or `1 - t` (`s`, `1 - s`) exactly in
+//! Bernstein form: the quotient has the same zeros inside the cell and the edge is no
+//! longer a zero.
+//!
+//! **Subdivision.** The trace is `scx-ssi`'s zero-set trace ([`trace_zeros`], the core of its
+//! field path). Each cell's square is classified:
+//!
+//! - every coefficient of `g` past its bound and of one sign: no silhouette there (the
+//!   normal cone misses the plane normal to the sight), dropped;
+//! - every coefficient within its bound: the square is seen edge-on, refused
+//!   ([`Refusal::EdgeOn`]);
+//! - an edge of the square on the face's parameter rim within the bound: the silhouette may
+//!   run along the rim, refused ([`Refusal::AlongEdge`]);
+//! - `g_t` (or `g_s`) of one sign: at most one root on each column (row), a graph square;
+//! - otherwise split in four, down to a square smaller than a sixty-fourth of the accuracy,
+//!   where it is refused ([`Refusal::Unresolved`]).
+//!
+//! **Assembly.** Each graph square's edges are cut at every graph square's corners, each
+//! edge segment's crossings are its 1D restriction's certified roots (shared by the squares
+//! on both sides), and a square whose crossings do not make a graph is split again. A graph
+//! square's arcs pair its crossings in order along the graph's parameter.
+//!
+//! **Certificate.** On each arc, vertices are placed on the columns at equal steps of the
+//! graph's parameter, each column's root found by bisection. A vertex's distance from the
+//! silhouette is `(|g| + rounding) / min |g_t|` in the column's parameter, times the
+//! column's length and the bound of `|S_t|`; the chord's sag is `k h² / 8`, where `k` bounds
+//! the curve's second derivative from the bounds of `g`'s second partials and of the
+//! surface's. The step makes the sag at most half the accuracy. A curve is the union of the
+//! arcs, linked through their crossings within a cell and by place across cells; its
+//! `deviation` is the largest vertex distance plus the sag, both ways (the silhouette
+//! between two vertices is a graph over the chord).
+//!
+//! **Completeness.** Every square is dropped by its sign or traced, so no piece of the
+//! silhouette is missed, however small; there is no sampling grid.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use scx_algo::bernstein::{Bernstein2, Bounded, Poly3};
+use scx_brep::{EdgeId, UvSide};
+use scx_curve::Curve2;
+use scx_num::budget::{Budget, Stop};
+use scx_num::certified::gamma;
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
+use scx_num::frame::Frame;
+use scx_num::units::{Accuracy, Length};
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_ssi::general::{Interrupted, StallWhy, ZeroChain, trace_zeros};
+use scx_surface::Surface;
+
+use crate::error::HlrError;
+use crate::silhouette::{Exactness, OnFace, Run, Silhouette, SilhouetteCurve, Undecided, Why};
+use crate::tolerance::{ROUNDING, Tolerances};
+use crate::view::{View, place_point};
+
+// ---------------------------------------------------------------------------------------
+// The public face of the trace.
+
+/// One traced silhouette curve: a polyline on the surface, certified within `deviation` of
+/// the surface's silhouette both ways, with its image in the surface's uv.
+///
+/// The parameter is the chord length along the 3D polyline, from 0; the uv curve shares the
+/// knots, so both give the same point's place at one parameter.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TracedSilhouette {
+    curve: Arc<NurbsCurve<3>>,
+    uv: Arc<NurbsCurve<2>>,
+    closed: bool,
+    deviation: Length,
+    range: Extent1d,
+}
+
+impl TracedSilhouette {
+    /// The polyline in space, of degree 1.
+    #[must_use]
+    pub fn curve(&self) -> &Arc<NurbsCurve<3>> {
+        &self.curve
+    }
+
+    /// The polyline in the surface's uv, over the same knots.
+    #[must_use]
+    pub fn uv(&self) -> &Arc<NurbsCurve<2>> {
+        &self.uv
+    }
+
+    /// Whether the curve is a loop (its last point is its first).
+    #[must_use]
+    pub const fn closed(&self) -> bool {
+        self.closed
+    }
+
+    /// How far any point of the curve may stand from the silhouette, and any point of the
+    /// silhouette from the curve.
+    #[must_use]
+    pub const fn deviation(&self) -> Length {
+        self.deviation
+    }
+
+    /// The parameter range, `[0, length]`.
+    #[must_use]
+    pub const fn range(&self) -> Extent1d {
+        self.range
+    }
+
+    /// The curve's length: its parameter's end.
+    #[must_use]
+    pub fn length(&self) -> f64 {
+        self.range().max()
+    }
+
+    /// The point at `t`, clamped to the range.
+    #[must_use]
+    pub fn point(&self, t: f64) -> Point3 {
+        let [x, y, z] = lerp_at(self.curve.knots(), self.curve.points(), t);
+        Point3::new(x, y, z)
+    }
+
+    /// The uv at `t`, clamped to the range.
+    #[must_use]
+    pub fn uv_at(&self, t: f64) -> Point2 {
+        let [x, y] = lerp_at(self.uv.knots(), self.uv.points(), t);
+        Point2::new(x, y)
+    }
+
+    /// The nearest parameter to `p` and its distance.
+    pub(crate) fn locate(&self, p: Point3) -> (f64, f64) {
+        let knots = self.curve.knots();
+        let pts = self.curve.points();
+        let mut best = (0.0, f64::INFINITY);
+        for (k, w) in pts.windows(2).enumerate() {
+            let (Some(a), Some(b), Some(&ta), Some(&tb)) =
+                (w.first(), w.last(), knots.get(k + 1), knots.get(k + 2))
+            else {
+                continue;
+            };
+            let (a, b) = (to_point(*a), to_point(*b));
+            let ab = b - a;
+            let l2 = ab.length_squared();
+            let lam = if l2 > 0.0 {
+                ((p - a).dot(ab) / l2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let q = a + ab * lam;
+            let d = p.distance(q);
+            if d < best.1 {
+                best = (ta + (tb - ta) * lam, d);
+            }
+        }
+        best
+    }
+
+    /// The same curve on the body placed by `frame`.
+    pub(crate) fn placed(&self, frame: &Frame) -> Option<Self> {
+        let pts: Vec<[f64; 3]> = self
+            .curve
+            .points()
+            .iter()
+            .map(|&p| {
+                let q = place_point(frame, to_point(p));
+                [q.x, q.y, q.z]
+            })
+            .collect();
+        let kv = KnotVector::new(1, self.curve.knots().to_vec()).ok()?;
+        let curve = NurbsCurve::new(kv, pts, None).ok()?;
+        Some(Self {
+            curve: Arc::new(curve),
+            ..self.clone()
+        })
+    }
+}
+
+/// Why a surface's silhouette is not traced, and where.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Refused {
+    /// The reason.
+    pub why: Refusal,
+    /// A point of the surface where it arose.
+    pub at: Point3,
+}
+
+/// Why a surface's silhouette is not traced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Refusal {
+    /// A part of the surface is seen edge-on: its normal is normal to the sight over a whole
+    /// region (a plane or a cylinder along the sight), which is all silhouette.
+    EdgeOn,
+    /// The silhouette may run along the rim of the traced parameters, where its pieces
+    /// cannot be told from the rim.
+    AlongEdge,
+    /// The silhouette is not resolved within the accuracy: a singular point (a crossing or
+    /// a cusp of the silhouette in uv) or two branches closer than the accuracy.
+    Unresolved,
+    /// The surface has no Bézier form over a cell (a weight not positive, a value not
+    /// finite).
+    NoForm,
+}
+
+/// The silhouette of `surface` over `over` (inside its domain) under the sight `sight`:
+/// each curve certified within the accuracy (its deviation is at most `accuracy`, with
+/// rounding), every piece of the silhouette in `over` found. A curve ending on the rim of
+/// `over` is open there; one inside is closed.
+///
+/// Charges one unit of the budget per square classified.
+///
+/// # Errors
+///
+/// [`HlrError::Exhausted`] and [`HlrError::Stopped`]. A surface whose silhouette is not
+/// resolved is `Ok(Err(_))`.
+pub fn trace_silhouettes(
+    surface: &Surface,
+    over: &Extent2d,
+    sight: UnitVec3,
+    accuracy: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Result<Vec<TracedSilhouette>, Refused>, HlrError> {
+    let refused = |why, at| Ok(Err(Refused { why, at }));
+    let Ok(whole) = surface.to_nurbs(over) else {
+        return refused(Refusal::NoForm, surface.point(over.mid()));
+    };
+    let us = breaks(&whole, ParamAxis::U, over.x_min(), over.x_max());
+    let vs = breaks(&whole, ParamAxis::V, over.y_min(), over.y_max());
+    let d = *sight;
+    let mut cells = Vec::new();
+    for (&u0, &u1) in us.iter().zip(us.iter().skip(1)) {
+        for (&v0, &v1) in vs.iter().zip(vs.iter().skip(1)) {
+            let Some(uv) = Extent2d::from_bounds(u0, v0, u1, v1) else {
+                continue;
+            };
+            let Some(g) = field(surface, &uv, d) else {
+                return refused(Refusal::NoForm, surface.point(uv.mid()));
+            };
+            cells.push((uv, g));
+        }
+    }
+    let chains = match trace_zeros(surface, over, cells, accuracy.length(), budget, stop) {
+        Ok(Ok(c)) => c,
+        Ok(Err(stall)) => {
+            let why = match stall.why {
+                StallWhy::EdgeOn => Refusal::EdgeOn,
+                StallWhy::AlongRim => Refusal::AlongEdge,
+                StallWhy::NoBound => Refusal::NoForm,
+                _ => Refusal::Unresolved,
+            };
+            return refused(why, surface.point(stall.at));
+        }
+        Err(Interrupted::Exhausted(e)) => return Err(HlrError::Exhausted(e)),
+        Err(Interrupted::Stopped) => return Err(HlrError::Stopped),
+    };
+    Ok(Ok(chains
+        .into_iter()
+        .filter_map(|chain| output(surface, chain))
+        .collect()))
+}
+
+/// The distinct knots of `n` along `axis` strictly inside `[lo, hi]`, with the ends.
+fn breaks(n: &NurbsSurface<3>, axis: ParamAxis, lo: f64, hi: f64) -> Vec<f64> {
+    let mut out = vec![lo];
+    for (k, _) in n.knot_vector(axis).breakpoints() {
+        if k > lo && k < hi && out.last().is_some_and(|&l| k > l) {
+            out.push(k);
+        }
+    }
+    out.push(hi);
+    out
+}
+
+fn to_point(p: [f64; 3]) -> Point3 {
+    let [x, y, z] = p;
+    Point3::new(x, y, z)
+}
+
+/// The point at `t` of the degree-1 curve of `knots` (`[t0, t0, t1, .., tn, tn]`) and
+/// `pts`, clamped.
+fn lerp_at<const D: usize>(knots: &[f64], pts: &[[f64; D]], t: f64) -> [f64; D] {
+    let inner = knots.get(1..knots.len().saturating_sub(1)).unwrap_or(&[]);
+    let (Some(&lo), Some(&hi)) = (inner.first(), inner.last()) else {
+        return pts.first().copied().unwrap_or([0.0; D]);
+    };
+    let t = t.clamp(lo, hi);
+    // The segment `k` from `inner[k]` to `inner[k + 1]`.
+    let k = inner
+        .partition_point(|&x| x <= t)
+        .saturating_sub(1)
+        .min(inner.len().saturating_sub(2));
+    let (Some(&a), Some(&b), Some(pa), Some(pb)) =
+        (inner.get(k), inner.get(k + 1), pts.get(k), pts.get(k + 1))
+    else {
+        return pts.first().copied().unwrap_or([0.0; D]);
+    };
+    let lam = if b > a { (t - a) / (b - a) } else { 0.0 };
+    let mut out = [0.0; D];
+    for (o, (x, y)) in out.iter_mut().zip(pa.iter().zip(pb)) {
+        *o = lerp(*x, *y, lam);
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------------
+// The field of one cell.
+
+/// `x` raised past the rounding of the few operations that computed it from nonnegative
+/// terms, and past underflow (as `scx-ssi`'s nets).
+fn up(x: f64) -> f64 {
+    x * (1.0 + gamma(16)) + f64::MIN_POSITIVE
+}
+
+/// The field `g = M · d` of `s` over the cell `uv` (module docs), with every collapsed edge
+/// divided out; `None` when the cell has no single-patch form with positive weights.
+fn field(s: &Surface, uv: &Extent2d, d: Vec3) -> Option<Bounded> {
+    let n = s.to_nurbs(uv).ok()?;
+    if n.domain() != *uv {
+        return None;
+    }
+    let (p, q) = (n.degree(ParamAxis::U), n.degree(ParamAxis::V));
+    if p == 0 || q == 0 || !single_span(n.knots(ParamAxis::U), p) {
+        return None;
+    }
+    if !single_span(n.knots(ParamAxis::V), q) {
+        return None;
+    }
+    let net = n.points();
+    if net.nrows() != p + 1 || net.ncols() != q + 1 {
+        return None;
+    }
+    let mut pts: Vec<[f64; 3]> = net.points().to_vec();
+    let ws: Vec<f64> = n
+        .weights()
+        .map_or_else(|| vec![1.0; pts.len()], |w| w.points().to_vec());
+    if ws.len() != pts.len() || ws.iter().any(|&w| w.is_nan() || w <= 0.0 || !w.is_finite()) {
+        return None;
+    }
+    let reach = pts.iter().flatten().fold(0.0_f64, |m, x| m.max(x.abs()));
+    if !reach.is_finite() {
+        return None;
+    }
+    let eps = gamma(32 + 8 * (p + q));
+    // The collapsed edges: `[s = 0, s = 1, t = 0, t = 1]`.
+    let collapsed = snap_collapsed(&mut pts, p, q, up(eps * reach));
+    let rational = ws.iter().any(|&w| w != 1.0);
+    let coord = |k: usize| -> Option<Bounded> {
+        let c: Vec<f64> = pts
+            .iter()
+            .zip(&ws)
+            .map(|(x, &w)| x.get(k).map(|v| v * w))
+            .collect::<Option<_>>()?;
+        Some(Bounded::exact(Bernstein2::new(p, q, c).ok()?))
+    };
+    let h = Poly3::new(coord(0)?, coord(1)?, coord(2)?);
+    let h_max = [&h.x, &h.y, &h.z]
+        .iter()
+        .fold(0.0_f64, |m, b| m.max(b.f.max_abs_coefficient()));
+    let w_max = ws.iter().copied().fold(0.0_f64, f64::max);
+    let (hs, ht) = (h.deriv_u(), h.deriv_v());
+    let dot = |m: &Poly3<Bounded>| -> Option<Bounded> {
+        m.x.scale(d.x)
+            .add_scaled(&m.y, d.y)
+            .ok()?
+            .add_scaled(&m.z, d.z)
+            .ok()
+    };
+    let pq = (p * q) as f64;
+    let (mut g, shift) = if rational {
+        let w = Bounded::exact(Bernstein2::new(p, q, ws.clone()).ok()?);
+        let (w_s, w_t) = (w.deriv_u(), w.deriv_v());
+        let a = dot(&hs.cross(&ht).ok()?.mul_each(&w).ok()?)?;
+        let b = dot(&h.cross(&hs).ok()?.mul_each(&w_t).ok()?)?;
+        let c = dot(&ht.cross(&h).ok()?.mul_each(&w_s).ok()?)?;
+        // Each component of `M` is at most `24 p q max W max|H|²` (each derivative's
+        // coefficient at most twice the degree times the largest), `g` at most `sqrt 3`
+        // times that, and cubic in the control data.
+        let size = 24.0 * 3.0_f64.sqrt() * pq * w_max * h_max * h_max;
+        (a.add(&b).ok()?.add(&c).ok()?, up(3.1 * eps * size))
+    } else {
+        let size = 8.0 * 3.0_f64.sqrt() * pq * h_max * h_max;
+        (dot(&hs.cross(&ht).ok()?)?, up(2.1 * eps * size))
+    };
+    g.err = up(g.err + shift);
+    let [s0, s1, t0, t1] = collapsed;
+    if t0 {
+        g = divide(&g, false, false)?;
+    }
+    if t1 {
+        g = divide(&g, false, true)?;
+    }
+    if s0 {
+        g = divide(&g, true, false)?;
+    }
+    if s1 {
+        g = divide(&g, true, true)?;
+    }
+    g.is_finite().then_some(g)
+}
+
+/// Which edges of the `(p + 1) x (q + 1)` net `pts` are collapsed to a point within `near`
+/// (`[s = 0, s = 1, t = 0, t = 1]`), each made one point.
+fn snap_collapsed(pts: &mut [[f64; 3]], p: usize, q: usize, near: f64) -> [bool; 4] {
+    let cols = q + 1;
+    let edges: [Vec<usize>; 4] = [
+        (0..=q).collect(),
+        (0..=q).map(|j| p * cols + j).collect(),
+        (0..=p).map(|i| i * cols).collect(),
+        (0..=p).map(|i| i * cols + q).collect(),
+    ];
+    let mut out = [false; 4];
+    for (flag, idx) in out.iter_mut().zip(&edges) {
+        let Some(first) = idx.first().and_then(|&k| pts.get(k)).copied() else {
+            continue;
+        };
+        let one = idx.iter().all(|&k| {
+            pts.get(k)
+                .is_some_and(|x| x.iter().zip(&first).all(|(a, b)| (a - b).abs() <= near))
+        });
+        if one {
+            *flag = true;
+            for &k in idx {
+                if let Some(x) = pts.get_mut(k) {
+                    *x = first;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `g` divided by `s` or `1 - s` (`along_s`) or `t` or `1 - t`, `far` for the `1 -`
+/// factor: `g`'s coefficients on that edge are zero in exact arithmetic (the edge is
+/// collapsed), and `c t = sum c_j B_j` gives `c'_(j-1) = c_j n / j` (for `1 - t`,
+/// `c'_j = c_j n / (n - j)`): each coefficient times at most `n`, two roundings. `None` when
+/// the degree is zero or an edge coefficient is past its bound (the edge is no zero).
+fn divide(g: &Bounded, along_s: bool, far: bool) -> Option<Bounded> {
+    let src = if along_s { transpose(g)? } else { g.clone() };
+    let (du, dv) = src.f.degrees();
+    if dv == 0 {
+        return None;
+    }
+    let c = src.f.coefficients();
+    let n = dv as f64;
+    let mut out = Vec::with_capacity((du + 1) * dv);
+    for i in 0..=du {
+        let edge = *c.get(i * (dv + 1) + if far { dv } else { 0 })?;
+        if edge.abs() > src.err {
+            return None;
+        }
+        for j in 0..dv {
+            let (k, m) = if far {
+                (j, n - j as f64)
+            } else {
+                (j + 1, (j + 1) as f64)
+            };
+            out.push(*c.get(i * (dv + 1) + k)? * n / m);
+        }
+    }
+    let f = Bernstein2::new(du, dv - 1, out).ok()?;
+    let err = up(n * src.err + gamma(2) * f.max_abs_coefficient());
+    let q = Bounded { f, err };
+    if along_s { transpose(&q) } else { Some(q) }
+}
+
+/// A knot vector of one span over its domain.
+fn single_span(knots: &[f64], p: usize) -> bool {
+    let (lo, hi) = knots.split_at(knots.len().min(p + 1));
+    knots.len() == 2 * (p + 1)
+        && lo.windows(2).all(|w| w.first() == w.last())
+        && hi.windows(2).all(|w| w.first() == w.last())
+}
+
+// ---------------------------------------------------------------------------------------
+// Small Bernstein tools.
+
+/// `b` with its parameters exchanged (no arithmetic).
+fn transpose(b: &Bounded) -> Option<Bounded> {
+    let (du, dv) = b.f.degrees();
+    let c = b.f.coefficients();
+    let mut out = Vec::with_capacity(c.len());
+    for j in 0..=dv {
+        for i in 0..=du {
+            out.push(*c.get(i * (dv + 1) + j)?);
+        }
+    }
+    Some(Bounded {
+        f: Bernstein2::new(dv, du, out).ok()?,
+        err: b.err,
+    })
+}
+
+fn lerp(a: f64, b: f64, s: f64) -> f64 {
+    if s == 0.0 {
+        a
+    } else if s == 1.0 {
+        b
+    } else {
+        a + (b - a) * s
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Output.
+
+/// A chain as a curve: its points on the surface, zero-length chords dropped, the chord
+/// length its parameter. `None` for a chain of no length.
+fn output(s: &Surface, chain: ZeroChain) -> Option<TracedSilhouette> {
+    let mut pts: Vec<Point3> = Vec::with_capacity(chain.verts.len() + 1);
+    let mut uvs: Vec<Point2> = Vec::with_capacity(chain.verts.len() + 1);
+    let mut err = 0.0_f64;
+    let mut reach = 0.0_f64;
+    let first = chain.verts.first().copied();
+    let tail = chain.closed.then_some(first).flatten();
+    for (uv, e) in chain.verts.into_iter().chain(tail) {
+        let p = s.point(uv);
+        err = err.max(e);
+        reach = reach.max(p.x.abs()).max(p.y.abs()).max(p.z.abs());
+        if pts.last().is_some_and(|&l| l == p) {
+            continue;
+        }
+        pts.push(p);
+        uvs.push(uv);
+    }
+    if pts.len() < 2 {
+        return None;
+    }
+    let mut knots = Vec::with_capacity(pts.len() + 2);
+    let mut t = 0.0;
+    knots.push(0.0);
+    knots.push(0.0);
+    for w in pts.windows(2) {
+        if let (Some(a), Some(b)) = (w.first(), w.last()) {
+            t += a.distance(*b);
+            knots.push(t);
+        }
+    }
+    knots.push(t);
+    let kv = KnotVector::new(1, knots).ok()?;
+    let curve = NurbsCurve::new(
+        kv.clone(),
+        pts.iter().map(|p| [p.x, p.y, p.z]).collect(),
+        None,
+    )
+    .ok()?;
+    let uv = NurbsCurve::new(kv, uvs.iter().map(|p| [p.x, p.y]).collect(), None).ok()?;
+    let deviation = up(err + chain.sag + gamma(64) * reach);
+    let range = Extent1d::new(0.0, t)?;
+    Some(TracedSilhouette {
+        range,
+        curve: Arc::new(curve),
+        uv: Arc::new(uv),
+        closed: chain.closed,
+        deviation: Length::from_mm(deviation),
+    })
+}
+
+// ---------------------------------------------------------------------------------------
+// A freeform face.
+
+impl Run<'_, '_> {
+    /// A freeform face's silhouettes: traced over the face's uv box within its surface's
+    /// domain, at the recognition accuracy, and trimmed to the face.
+    pub(crate) fn freeform(
+        &mut self,
+        view: &View,
+    ) -> Result<Result<Vec<Silhouette>, Why>, HlrError> {
+        let face = self.face;
+        let id = face.id();
+        let (Some(uv), Some(fbox)) = (face.uv_box(), face.bounding_box()) else {
+            return Ok(Err(Why::Unbounded));
+        };
+        let tol = Tolerances::of(&fbox, self.res).ok_or(HlrError::Defect {
+            reason: "a resolution's approximation accuracy is not an accuracy",
+        })?;
+        let Surface::Nurbs(n) = face.surface() else {
+            return Ok(Err(Why::Freeform));
+        };
+        let Some(over) = uv.intersect(n.domain()) else {
+            return Ok(Err(Why::Freeform));
+        };
+        let traced = match trace_silhouettes(
+            face.surface(),
+            &over,
+            view.d(),
+            tol.recognition(),
+            self.budget,
+            self.stop,
+        )? {
+            Ok(t) => t,
+            Err(r) => return Ok(Err(Why::Refused(r.why))),
+        };
+        let bounds = boundary(face);
+        let mut out = Vec::with_capacity(traced.len());
+        for t in traced {
+            let on_face = match &bounds {
+                Ok(segs) => self.trim_traced(&t, segs)?,
+                Err(why) => OnFace::Undecided {
+                    over: t.range(),
+                    why: *why,
+                },
+            };
+            if matches!(&on_face, OnFace::Proved(p) if p.is_empty()) {
+                continue;
+            }
+            out.push(Silhouette {
+                face: id,
+                accuracy: Exactness::Traced {
+                    deviation: t.deviation(),
+                },
+                curve: SilhouetteCurve::Traced(t),
+                on_face,
+            });
+        }
+        Ok(Ok(out))
+    }
+
+    /// The part of `t` on the face: the curve is cut where it crosses a boundary segment
+    /// in uv (inclusive: an extra cut changes nothing), and the middle of each span is
+    /// classified.
+    fn trim_traced(
+        &mut self,
+        t: &TracedSilhouette,
+        segs: &[[Point2; 2]],
+    ) -> Result<OnFace, HlrError> {
+        let knots = t.uv().knots();
+        let pts = t.uv().points();
+        let mut splits = Vec::new();
+        for (k, w) in pts.windows(2).enumerate() {
+            let (Some(&[ax, ay]), Some(&[bx, by]), Some(&ta), Some(&tb)) =
+                (w.first(), w.last(), knots.get(k + 1), knots.get(k + 2))
+            else {
+                continue;
+            };
+            let (a, b) = (Point2::new(ax, ay), Point2::new(bx, by));
+            for [c, d] in segs {
+                for lam in crossing(a, b, *c, *d) {
+                    splits.push(lerp(ta, tb, lam));
+                }
+            }
+        }
+        let range = t.range();
+        let face = self.face;
+        let mut keep = |x: f64| -> Result<Option<bool>, HlrError> {
+            self.budget.charge(1)?;
+            Ok(match face.contains_uv(t.uv_at(x)) {
+                Some(UvSide::Inside | UvSide::Near) => Some(true),
+                Some(UvSide::Outside) => Some(false),
+                None => None,
+            })
+        };
+        let pieces = pieces(range, t.closed(), splits, &mut keep)?;
+        Ok(match pieces {
+            Some(p) => OnFace::Proved(p),
+            None => OnFace::Undecided {
+                over: range,
+                why: Undecided::Classification,
+            },
+        })
+    }
+}
+
+/// The face's boundary in uv as segments: each pcurve of an edge it uses once, a line or a
+/// degree-1 NURBS curve (its control polygon, which holds it). Another pcurve's crossings
+/// with a traced curve are not found here.
+fn boundary(face: scx_brep::Face<'_>) -> Result<Vec<[Point2; 2]>, Undecided> {
+    let mut count: BTreeMap<EdgeId, usize> = BTreeMap::new();
+    for u in face.uses() {
+        *count.entry(u.edge().id()).or_insert(0) += 1;
+    }
+    let mut out = Vec::new();
+    for u in face.uses() {
+        let edge = u.edge().id();
+        if count.get(&edge) != Some(&1) {
+            continue;
+        }
+        match u.geom() {
+            scx_brep::UseGeom::Point(_) => {}
+            scx_brep::UseGeom::Pcurve { curve, interval } => match curve {
+                Curve2::Line(l) => out.push([l.point(interval.min()), l.point(interval.max())]),
+                Curve2::Nurbs(n) if n.knots().len() == n.points().len() + 2 => {
+                    for w in n.points().windows(2) {
+                        if let (Some(&[ax, ay]), Some(&[bx, by])) = (w.first(), w.last()) {
+                            out.push([Point2::new(ax, ay), Point2::new(bx, by)]);
+                        }
+                    }
+                }
+                _ => return Err(Undecided::TrimCurve { edge }),
+            },
+        }
+    }
+    Ok(out)
+}
+
+/// Where the segment `a b` meets the segment `c d`, as fractions along `a b`, inclusive
+/// of the ends and a little past them; both ends of a collinear overlap.
+fn crossing(a: Point2, b: Point2, c: Point2, d: Point2) -> Vec<f64> {
+    let r = b - a;
+    let s = d - c;
+    let den = r.x * s.y - r.y * s.x;
+    let ac = c - a;
+    let slack = 1e-9;
+    let scale = (r.x.abs() + r.y.abs()) * (s.x.abs() + s.y.abs());
+    if den.abs() <= ROUNDING * scale {
+        // Parallel: a collinear overlap is cut at both ends of `a b`'s part.
+        let off = ac.x * r.y - ac.y * r.x;
+        let rr = r.x * r.x + r.y * r.y;
+        if rr == 0.0 || off.abs() > slack * (rr.sqrt() * (s.x.abs() + s.y.abs()) + rr) {
+            return Vec::new();
+        }
+        let at = |p: Point2| ((p - a).x * r.x + (p - a).y * r.y) / rr;
+        let (u0, u1) = (at(c), at(d));
+        let (lo, hi) = (u0.min(u1).max(0.0), u0.max(u1).min(1.0));
+        return if lo <= hi { vec![lo, hi] } else { Vec::new() };
+    }
+    let lam = (ac.x * s.y - ac.y * s.x) / den;
+    let mu = (ac.x * r.y - ac.y * r.x) / den;
+    if (-slack..=1.0 + slack).contains(&lam) && (-slack..=1.0 + slack).contains(&mu) {
+        vec![lam.clamp(0.0, 1.0)]
+    } else {
+        Vec::new()
+    }
+}
+
+/// The kept spans of a curve over `range` (closed: of period its length), cut at `splits`;
+/// `None` when one cannot be classified.
+fn pieces(
+    range: Extent1d,
+    closed: bool,
+    splits: Vec<f64>,
+    keep: &mut impl FnMut(f64) -> Result<Option<bool>, HlrError>,
+) -> Result<Option<Vec<Extent1d>>, HlrError> {
+    let (lo, hi) = (range.min(), range.max());
+    let period = hi - lo;
+    let eps = ROUNDING * lo.abs().max(hi.abs()).max(1.0);
+    let span = |a: f64, b: f64| {
+        Extent1d::new(a, b).ok_or(HlrError::Defect {
+            reason: "a silhouette's span is not ordered and finite",
+        })
+    };
+    let mut cuts: Vec<f64> = splits.into_iter().map(|s| s.clamp(lo, hi)).collect();
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup_by(|b, a| *b <= *a + eps);
+    if closed {
+        // The ends are one point: a cut at either is a cut at `lo`.
+        if cuts.last().is_some_and(|&l| l >= hi - eps) {
+            cuts.pop();
+            if cuts.first().is_none_or(|&f| f > lo + eps) {
+                cuts.insert(0, lo);
+            }
+        }
+        let Some(&first) = cuts.first() else {
+            return Ok(match keep(lo + 0.5 * period)? {
+                None => None,
+                Some(true) => Some(vec![range]),
+                Some(false) => Some(Vec::new()),
+            });
+        };
+        cuts.push(first + period);
+    } else {
+        cuts.retain(|&s| lo + eps < s && s < hi - eps);
+        cuts.insert(0, lo);
+        cuts.push(hi);
+    }
+    let wrap = |x: f64| if x > hi { x - period } else { x };
+    let mut out: Vec<Extent1d> = Vec::new();
+    for (&a, &b) in cuts.iter().zip(cuts.iter().skip(1)) {
+        if b <= a {
+            continue;
+        }
+        match keep(wrap(0.5 * (a + b)))? {
+            None => return Ok(None),
+            Some(false) => {}
+            Some(true) => match out.last_mut() {
+                Some(last) if last.max() == a => *last = span(last.min(), b)?,
+                _ => out.push(span(a, b)?),
+            },
+        }
+    }
+    if closed {
+        let first = cuts.first().copied().unwrap_or(lo);
+        let end = first + period;
+        if let [only] = out.as_slice()
+            && only.min() == first
+            && only.max() == end
+        {
+            return Ok(Some(vec![range]));
+        }
+        if out.len() > 1
+            && out.first().is_some_and(|p| p.min() == first)
+            && out.last().is_some_and(|p| p.max() == end)
+        {
+            let head = out.remove(0);
+            if let Some(last) = out.last_mut() {
+                *last = span(last.min(), head.max() + period)?;
+            }
+        }
+    }
+    Ok(Some(out))
+}

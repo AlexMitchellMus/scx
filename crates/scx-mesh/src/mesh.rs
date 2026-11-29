@@ -1,0 +1,199 @@
+// Written for solidcorex. Apache-2.0.
+//! [`TriMesh`]: indexed triangles, checked manifold when built.
+//!
+//! **The check.** Every edge is used by one or two triangles, two running it opposite ways,
+//! and every vertex's triangles form one fan (open at a boundary vertex, closed inside).
+//! Edges and fans are found by sorting, so the first failure reported is the same for the
+//! same input: the lowest edge by its vertices, then the lowest vertex.
+
+use core::fmt;
+
+use scx_num::vector3d::Point3;
+
+use crate::error::{MeshError, MeshRefusal};
+
+/// A vertex of a mesh: an index into its positions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct VertexId(pub(crate) u32);
+
+impl VertexId {
+    /// The index into [`TriMesh::positions`].
+    #[must_use]
+    pub const fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+impl fmt::Display for VertexId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "mesh vertex {}", self.0)
+    }
+}
+
+/// A triangle: an index into a mesh's triangles or a soup's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TriangleId(pub(crate) u32);
+
+impl TriangleId {
+    /// The index into [`TriMesh::triangles`], or into the soup it was welded from.
+    #[must_use]
+    pub const fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+impl fmt::Display for TriangleId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "triangle {}", self.0)
+    }
+}
+
+/// Indexed triangles, manifold: each edge used once or twice (twice opposite ways), each
+/// vertex's triangles one fan. A triangle's corners run counter-clockwise about its
+/// normal. Closed or not: [`TriMesh::check_closed`] says.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TriMesh {
+    positions: Vec<Point3>,
+    triangles: Vec<[VertexId; 3]>,
+    /// The first edge one triangle alone uses, in edge order, as that triangle runs it.
+    open: Option<[VertexId; 2]>,
+}
+
+impl TriMesh {
+    /// The mesh of `positions` and `triangles`, checked manifold. The caller gives indices
+    /// into `positions` and no triangle with a repeated vertex.
+    pub(crate) fn checked(
+        positions: Vec<Point3>,
+        triangles: Vec<[VertexId; 3]>,
+    ) -> Result<Self, MeshError> {
+        let open = check(&triangles)?;
+        Ok(Self {
+            positions,
+            triangles,
+            open,
+        })
+    }
+
+    /// The vertices' positions, by [`VertexId::index`].
+    #[must_use]
+    pub fn positions(&self) -> &[Point3] {
+        &self.positions
+    }
+
+    /// The triangles, each its corners counter-clockwise about its normal.
+    #[must_use]
+    pub fn triangles(&self) -> &[[VertexId; 3]] {
+        &self.triangles
+    }
+
+    /// Whether every edge is used by two triangles: the mesh bounds a volume.
+    ///
+    /// # Errors
+    ///
+    /// [`MeshRefusal::OpenEdge`] naming the first edge one triangle alone uses.
+    pub fn check_closed(&self) -> Result<(), MeshError> {
+        match self.open {
+            None => Ok(()),
+            Some([a, b]) => Err(MeshError::Refused(MeshRefusal::OpenEdge { a, b })),
+        }
+    }
+}
+
+/// The manifold check of `triangles`; the first open edge.
+fn check(triangles: &[[VertexId; 3]]) -> Result<Option<[VertexId; 2]>, MeshError> {
+    // Each use of an edge: its vertices low then high, its triangle, whether the triangle
+    // runs it low to high.
+    let mut uses: Vec<(u32, u32, u32, bool)> = Vec::with_capacity(triangles.len() * 3);
+    for (t, tri) in (0_u32..).zip(triangles) {
+        for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+            uses.push((a.0.min(b.0), a.0.max(b.0), t, a < b));
+        }
+    }
+    uses.sort_unstable();
+    let mut open = None;
+    for group in uses.chunk_by(|x, y| (x.0, x.1) == (y.0, y.1)) {
+        match group {
+            [(lo, hi, _, up)] => {
+                if open.is_none() {
+                    let (a, b) = if *up { (*lo, *hi) } else { (*hi, *lo) };
+                    open = Some([VertexId(a), VertexId(b)]);
+                }
+            }
+            [(_, _, _, first), (_, _, later, second)] => {
+                if first == second {
+                    return Err(MeshError::Refused(MeshRefusal::Winding {
+                        triangle: TriangleId(*later),
+                    }));
+                }
+            }
+            [(lo, hi, ..), ..] => {
+                return Err(MeshError::Refused(MeshRefusal::NonManifoldEdge {
+                    a: VertexId(*lo),
+                    b: VertexId(*hi),
+                }));
+            }
+            [] => {}
+        }
+    }
+    drop(uses);
+    fans(triangles)?;
+    Ok(open)
+}
+
+/// Whether each vertex's triangles form one fan, given every edge is used at most once
+/// each way.
+///
+/// The triangle `(v, a, b)` gives `v` the wedge from `a` to `b`. Each directed edge has at
+/// most one triangle, so at `v` each `a` starts at most one wedge and each `b` ends at most
+/// one: the wedges form paths and cycles, and the vertex is manifold when they form one.
+fn fans(triangles: &[[VertexId; 3]]) -> Result<(), MeshError> {
+    let mut wedges: Vec<(u32, u32, u32)> = Vec::with_capacity(triangles.len() * 3);
+    for [p, q, r] in triangles {
+        wedges.push((p.0, q.0, r.0));
+        wedges.push((q.0, r.0, p.0));
+        wedges.push((r.0, p.0, q.0));
+    }
+    wedges.sort_unstable();
+    let mut ends: Vec<u32> = Vec::new();
+    for fan in wedges.chunk_by(|x, y| x.0 == y.0) {
+        let Some(&(v, first, _)) = fan.first() else {
+            continue;
+        };
+        let next = |from: u32| {
+            fan.binary_search_by_key(&from, |w| w.1)
+                .ok()
+                .and_then(|i| fan.get(i))
+                .map(|w| w.2)
+        };
+        // A path's start: a wedge's `a` that no wedge ends at. With none, the fan is a
+        // cycle and any wedge starts it.
+        ends.clear();
+        ends.extend(fan.iter().map(|w| w.2));
+        ends.sort_unstable();
+        let mut starts = fan.iter().filter(|w| ends.binary_search(&w.1).is_err());
+        let start = match (starts.next(), starts.next()) {
+            (Some(s), None) => s.1,
+            (None, _) => first,
+            (Some(_), Some(_)) => {
+                return Err(MeshError::Refused(MeshRefusal::NonManifoldVertex {
+                    vertex: VertexId(v),
+                }));
+            }
+        };
+        let mut walked = 0_usize;
+        let mut at = start;
+        while let Some(to) = next(at) {
+            walked += 1;
+            at = to;
+            if at == start || walked > fan.len() {
+                break;
+            }
+        }
+        if walked != fan.len() {
+            return Err(MeshError::Refused(MeshRefusal::NonManifoldVertex {
+                vertex: VertexId(v),
+            }));
+        }
+    }
+    Ok(())
+}

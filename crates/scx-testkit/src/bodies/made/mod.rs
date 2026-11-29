@@ -33,20 +33,28 @@
 mod assembly;
 mod block;
 mod cone;
+mod cut_sphere;
 mod cylinder;
 mod error;
 mod extrude;
+mod part;
+mod plate;
 mod sphere;
 mod torus;
+mod wire;
 
 pub use block::{BlockFaces, block};
 pub use cone::{ConeFaces, cone};
+pub use cut_sphere::{CutSphereFaces, cut_sphere};
 pub use cylinder::{CylinderFaces, cylinder};
 pub use error::{Defect, Dimension, MakeError, Refusal, Unsupported};
 pub use extrude::{ExtrudeFaces, Span, extrude};
+pub use part::{frame_of, grid, part};
+pub use plate::{Hole, plate};
 pub use scx_planar::{Region, Segment};
 pub use sphere::{SphereFaces, sphere};
 pub use torus::{TorusFaces, torus};
+pub use wire::wire;
 
 use scx_brep::Brep;
 

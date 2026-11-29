@@ -59,10 +59,10 @@ fn torus_and_block(gap: f64) -> Case {
     )
     .unwrap();
     let (ta, bb) = (&t.body, &b.body);
-    let i = run(ta, bb).unwrap();
+    let mut i = run(ta, bb).unwrap();
     let f = face_face(
         Operands { a: ta, b: bb },
-        &i,
+        &mut i,
         &mut Budget::unlimited(),
         &Stop::new(),
     );
@@ -117,14 +117,14 @@ fn cylinder_and_sphere(gap: f64) -> Result<FaceFace, BooleanError> {
     let c = cylinder(&frame([0.0; 3], Z, X), mm(2.0), mm(10.0), &doc).unwrap();
     let d = (5.0 + gap) / 2.0_f64.sqrt();
     let s = sphere(&frame([d, d, 5.0], Z, X), mm(3.0), &doc).unwrap();
-    let i = run(&c.body, &s.body).unwrap();
+    let mut i = run(&c.body, &s.body).unwrap();
     assert_eq!(i.pairs, vec![(c.faces.wall, s.faces.face)]);
     face_face(
         Operands {
             a: &c.body,
             b: &s.body,
         },
-        &i,
+        &mut i,
         &mut Budget::unlimited(),
         &Stop::new(),
     )

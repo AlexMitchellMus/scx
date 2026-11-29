@@ -13,7 +13,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use super::{EPS, curve_spans, defect, forms, local_net, max_ratio, restricted};
 use crate::error::SurfaceError;
-use crate::nurbs_invert::{invert, patches, up};
+use crate::nurbs_invert::{farther_than, invert, local_foot, patches, up};
 
 /// The most times one segment of the correspondence is halved.
 const MAX_HALVINGS: usize = 12;
@@ -55,9 +55,13 @@ pub enum SpanBound {
 /// rail's control points' centre, `S - R = (s r_w - r s_w) / (s_w r_w)`, each coordinate's
 /// quotient bounded by its coefficients' (positive weights), and the distance by their
 /// norm. A piece whose bound is above `tol` is halved at the rail's middle parameter, the
-/// new node the rail's point there found on the surface (by inversion, not trusted: the
-/// bound holds for any correspondence), at most 12 times; a piece whose rail point is itself
-/// farther than `tol` from the surface keeps its bound (no correspondence brings it within).
+/// new node the rail's point there found on the surface (not trusted: the bound holds for
+/// any correspondence), at most 12 times; a piece whose rail point is itself farther than
+/// `tol` from the surface keeps its bound (no correspondence brings it within). The node is
+/// found by Newton from the line's middle; where that finds no point within `tol`, a
+/// branch and bound over the patches decides whether the rail point is farther than `tol`
+/// from the whole surface (certified lower bounds, at most 256 pieces), and only where it
+/// cannot decide does the global inversion.
 /// Each segment is one unit of `budget` and polls `stop`; past `2^16` segments none is
 /// halved again. Returns the largest bound over the pieces.
 ///
@@ -113,7 +117,8 @@ pub fn span_bound(
         Vec3::new(0.0, 0.0, 1.0),
     ];
     let mut pieces = Vec::new();
-    for patch in patches(surface) {
+    let patches = patches(surface);
+    for patch in &patches {
         let net = local_net(&patch.net, centre, unit);
         pieces.push((patch.lo, patch.hi, forms(&net, patch.degrees)?));
     }
@@ -184,20 +189,32 @@ pub fn span_bound(
                     reason: "a rail's point inside its domain could not be evaluated",
                 })?;
             let q = Point3::new(q[0], q[1], q[2]);
-            let foot = invert(surface, q, Some(uv_mid), None, budget, stop)?.into_foot();
-            if !(foot.distance <= tol) {
+            // Newton from the line's middle finds the node where it is near (any node
+            // serves the bound). Where it finds none within `tol`, the decision search may
+            // prove the rail's point farther than `tol` from the whole surface, so no
+            // correspondence brings this piece within it; only where it cannot does the
+            // global search decide.
+            let foot = match local_foot(surface, q, uv_mid, budget, stop)? {
+                Some((at, distance)) if distance <= tol => Some(at),
+                _ if farther_than(&patches, q, tol, budget, stop)? == Some(true) => None,
+                _ => {
+                    let f = invert(surface, q, Some(uv_mid), None, budget, stop)?.into_foot();
+                    (f.distance <= tol).then_some(f.at)
+                }
+            };
+            let Some(foot) = foot else {
                 // No correspondence brings this piece within the tolerance.
                 match bound {
                     Some(b) => worst = worst.max(b),
                     None => return Ok(SpanBound::Unbounded),
                 }
                 continue;
-            }
+            };
             let uv = if pieces
                 .iter()
-                .any(|(lo, hi, _)| inside(lo.x, foot.at.x, hi.x) && inside(lo.y, foot.at.y, hi.y))
+                .any(|(lo, hi, _)| inside(lo.x, foot.x, hi.x) && inside(lo.y, foot.y, hi.y))
             {
-                foot.at
+                foot
             } else {
                 uv_mid
             };

@@ -5,12 +5,9 @@ use scx_brep::Document;
 use scx_num::budget::{Budget, Stop};
 use scx_num::vector2d::Point2;
 use scx_nurbs::{CompatibleCurves, KnotVector, NurbsCurve};
-use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_nurbs_surface::NurbsSurface;
 
-use super::{
-    CoonsFaces, H, PatchError, PatchSide, PatchUnsupported, defect, held, looped, side_bound,
-    target,
-};
+use super::{CoonsFaces, H, PatchError, PatchSide, defect, held, looped, side_bound, target};
 use crate::Made;
 use crate::face::{Bound, face};
 
@@ -157,25 +154,5 @@ pub(super) fn net(
             homogeneous.push(h);
         }
     }
-    if homogeneous.len() != nu * nv {
-        return Err(defect("the net's size"));
-    }
-    if homogeneous
-        .iter()
-        .any(|h| !(h[3] > 0.0 && h[3].is_finite()))
-    {
-        return Err(PatchError::Unsupported(PatchUnsupported::Weights));
-    }
-    let surface = if homogeneous.iter().all(|h| h[3] == 1.0) {
-        let points = homogeneous.iter().map(|h| [h[0], h[1], h[2]]).collect();
-        let net = Net::new(nu, nv, points).map_err(PatchError::Surface)?;
-        NurbsSurface::new(ku, kv, net, None)
-    } else {
-        let weighted = homogeneous.iter().map(|h| [h[0], h[1], h[2]]).collect();
-        let weights = homogeneous.iter().map(|h| h[3]).collect();
-        let weighted = Net::new(nu, nv, weighted).map_err(PatchError::Surface)?;
-        let weights = Net::new(nu, nv, weights).map_err(PatchError::Surface)?;
-        NurbsSurface::from_homogeneous(ku, kv, weighted, weights)
-    };
-    surface.map_err(PatchError::Surface)
+    super::from_net(ku, kv, nu, nv, &homogeneous)
 }

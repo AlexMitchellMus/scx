@@ -16,6 +16,7 @@ use scx_surface::{SurfaceError, SurfaceKind};
 use crate::given::Fact;
 use crate::imprint_curves::{CutRefusal, CutUnsupported};
 use crate::section::{SectionRefusal, SectionUnsupported};
+use crate::split::{SplitRefusal, SplitUnsupported};
 
 /// Why a Boolean did not finish.
 ///
@@ -93,6 +94,9 @@ pub enum BooleanRefusal {
     /// A section ([`section`](crate::section), [`face_section`](crate::face_section)) asked
     /// of a face the body does not have.
     Section(SectionRefusal),
+    /// A [`split`](crate::split) of a body that is not solids, by a sheet that is not one or
+    /// does not divide the body.
+    Split(SplitRefusal),
 }
 
 /// What this method does not answer yet.
@@ -181,6 +185,8 @@ pub enum BooleanUnsupported {
     /// A section ([`section`](crate::section), [`face_section`](crate::face_section)) this
     /// method does not answer yet.
     Section(SectionUnsupported),
+    /// A [`split`](crate::split) this method does not answer yet.
+    Split(SplitUnsupported),
     /// Two or more of the result's surfaces enclose each other in a way the shell
     /// placement does not decide: more than one outer surface with a cavity among them.
     Nesting,
@@ -384,6 +390,8 @@ impl BooleanError {
             Self::Unsupported(BooleanUnsupported::Cut(_)) => "cut_unsupported",
             Self::Refused(BooleanRefusal::Section(_)) => "section_refused",
             Self::Unsupported(BooleanUnsupported::Section(_)) => "section_unsupported",
+            Self::Refused(BooleanRefusal::Split(_)) => "split_refused",
+            Self::Unsupported(BooleanUnsupported::Split(_)) => "split_unsupported",
             Self::Unsupported(BooleanUnsupported::Nurbs { .. }) => "nurbs",
             Self::Unsupported(BooleanUnsupported::Chain { .. }) => "chain",
             Self::Unsupported(BooleanUnsupported::SsiPair { .. }) => "ssi_pair",
@@ -525,6 +533,18 @@ impl fmt::Display for BooleanError {
                     "the plane crosses the solid and touches it apart from the sheet: a sheet with wires beside it is not built yet",
                 ),
             },
+            Self::Refused(BooleanRefusal::Split(c)) => match c {
+                SplitRefusal::NotSolid => f.write_str("the body to split is not solids"),
+                SplitRefusal::NotSheet => f.write_str("the splitting sheet is not a sheet"),
+                SplitRefusal::NoFace(face) => write!(f, "{face} is not a face of the sheet"),
+                SplitRefusal::Unoriented(face) => {
+                    write!(f, "{face} cannot be turned to agree with the facing face")
+                }
+                SplitRefusal::DoesNotDivide => f.write_str("the sheet does not divide the body"),
+            },
+            Self::Unsupported(BooleanUnsupported::Split(SplitUnsupported::Surface(kind))) => {
+                write!(f, "a split by a {kind} is not answered yet")
+            }
             Self::Unsupported(BooleanUnsupported::Nurbs { operand, at }) => {
                 write!(f, "{operand}: {at}: NURBS geometry is not intersected yet")
             }

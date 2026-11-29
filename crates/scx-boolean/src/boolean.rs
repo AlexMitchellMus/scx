@@ -217,9 +217,9 @@ pub(crate) fn meet(
     stop: &Stop,
 ) -> Result<(Meet, Interference), BooleanError> {
     let given = Given::of(ops, facts)?;
-    let found = interfere_given(ops, &given, budget, stop)?;
+    let mut found = interfere_given(ops, &given, budget, stop)?;
     given.judge_edges(ops, &found, budget, stop)?;
-    let ff = face_face(ops, &found, budget, stop)?;
+    let ff = face_face(ops, &mut found, budget, stop)?;
     given.judge_faces(&ff)?;
     let imprinted = imprint(ops, &found, &ff, doc, budget, stop)?;
     let classes = classify(ops, &ff, &imprinted, budget, stop)?;

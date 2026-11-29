@@ -64,7 +64,7 @@ pub(crate) fn on_entity(
         if on_edge.is_some() {
             continue;
         }
-        if let Some((_, _, d)) = edge_foot(edge, p, budget)?
+        if let Some((_, _, d)) = edge_foot(edge, p, budget, stop)?
             && d <= coincidence(body, recorded(edge.accuracy()))
         {
             on_edge = Some(id);

@@ -8,17 +8,19 @@
 //! the one fixed hash and random generator ([`hash`]), the work budget and stop flag of an
 //! iterating routine ([`budget`]), a query's nearest point as a value ([`invert`]), and the
 //! error-free transformations ([`eft`]) and the transcendental functions on them
-//! ([`fmath`]), and the exact plane predicates ([`predicates`]).
+//! ([`fmath`]), and the exact orientation and in-circle predicates ([`predicates`]), and an
+//! exact sum of triple products ([`exact_sum`]).
 //! Depends on nothing.
 //!
-//! Every module but [`budget`], [`cert`], [`consts`], [`eft`], [`fmath`], [`hash`], [`invert`],
-//! [`jet`], [`trig`], [`units`], [`error`] and the crate's own `expansion` (exact sums and
-//! products) is moved from solidcore at commit `03e16c9ee766de5b9b1ced845e5149d62ff493b8`
-//! with its results unchanged bit for bit (`docs/research/52-num-move.md`; the interval modules,
-//! `53-interval-and-algo.md`), except that the transcendental functions are [`fmath`]'s in
-//! place of the C library's, which may differ in the last bit, and that
-//! [`math::three_point_circle_2d`] is computed exactly and rounded once, where the pin's
-//! is not.
+//! Every module but [`budget`], [`cert`], [`consts`], [`eft`], [`exact_sum`], [`fmath`],
+//! [`hash`], [`invert`], [`jet`], [`trig`], [`units`], [`error`] and the crate's own
+//! `expansion` (exact sums and products) is moved from solidcore at commit
+//! `03e16c9ee766de5b9b1ced845e5149d62ff493b8` with its results unchanged bit for bit
+//! (`docs/research/52-num-move.md`; the interval modules, `53-interval-and-algo.md`), except
+//! that the transcendental functions are [`fmath`]'s in place of the C library's, which may
+//! differ in the last bit, that [`math::three_point_circle_2d`] is computed exactly and
+//! rounded once, where the pin's is not, and that [`predicates::orient3d`] and
+//! [`predicates::orient3d_exact`] are new.
 
 pub mod budget;
 pub mod cert;
@@ -27,6 +29,7 @@ pub mod consts;
 pub mod domain;
 pub mod eft;
 pub mod error;
+pub mod exact_sum;
 pub(crate) mod expansion;
 pub mod extent1d;
 pub mod extent2d;
