@@ -5860,3 +5860,116 @@ Tests.
   - `corner_ball`'s `judge`, to check the tilted runs.
   - The truths' and ends' measures, to scx_mass.
 - No test was removed.
+
+### 13.77 BR12b as built (11-29)
+
+BR12 left scx-mass stopping with `StepControl` at relative accuracy 1e-12 on the healed
+face of `a_nurbs_ridge_is_squeezed` (13.72). BR12b finds the cause and removes it, and
+`scx-repair/tests/ends.rs` now measures at 1e-12.
+
+The cause.
+
+- It is the outer integral, the K7 rule over the face's pcurves, not the strip or the inner
+  integral. It fails on the squeezed ridge's pcurve, in its first knot span, by halving to
+  the depth bound (48) at a piece of width about 1e-15 near `t = 3.4e-14`.
+- The samples there are the integrand `-G d.x`. `G` and the point are stable, but the
+  pcurve's derivative `d.x`, about 1e-4, wanders by about 2e-14 between neighbouring
+  samples: 2e-10 of itself.
+- The derivative is `Σ N'_i P_i`. The ridge's control points are about 7 from the origin and
+  1e-4 apart, so the sum's terms are about `7 p / Δknot` and cancel to 1e-4. The sum keeps
+  the terms' rounding, about 1e-14, which no halving resolves.
+- The step control had no way to see it. The outer integrand reported no rounding, and its
+  error modelled the derivative's rounding as `gamma(8) |d|`, a relative bound, which is
+  10^5 times too small here. So the rules' difference (1.3e-29 on that piece) stayed above
+  both the accuracy's share (5e-32) and the rounding pass's `64 eps` of the integrand's
+  size (7.5e-33) at every depth.
+- The coordinator's three guesses: not a step floor fixed in parameter (the depth bound is
+  relative, by halving); close to the second, an estimate that stalls at rounding, but the
+  rounding is the pcurve derivative's cancellation, not the strip box's; not the knots (the
+  windows already end at every knot, and the curvature is resolved long before).
+
+What was built.
+
+- `derivative_rounding(curve, a, b)` in `face.rs` bounds a NURBS pcurve's derivative
+  rounding over a window from its control polygon: on a span `Σ |N'_i| <= 2 p / g`, `g` the
+  least `U[j + p] - U[j]` of the degree `p - 1` functions there, times the largest
+  coordinate of the span's `p + 1` points, times `gamma(4 p + 8)` (the basis recurrences and
+  the sum). A rational curve bounds the numerator's and the weight's derivatives alike and
+  adds the quotient's terms, each over the least weight. It is computed once per window, so
+  the samples pay one product each.
+- The outer integrand writes `|G| times that bound` as its samples' rounding, for NURBS
+  pcurves only. The kronrod rule already adds `2 half m` of a piece's largest rounding `m`
+  to its error.
+- `Tol::within_rounding`: where set, a piece also passes when the rules differ by at most
+  `SAMPLE_PASS = 4` times the half width times `m`. The weights of each rule sum to 2 on
+  `[-1, 1]`, so samples each off by at most `m` move the difference by at most `4 m half`.
+  Only the outer pcurve integral sets it.
+- 1e-12 is reachable on that face: the polygon rounding it adds to the stated error is far
+  below the request, and the test's volume and area checks pass. No typed "out of reach"
+  reason was needed.
+
+Choices.
+
+- **Bound the pcurve's rounding, do not change its evaluation.**
+  - For: the hodograph form (differences of points, which are exact for close points)
+    would remove the noise. But it changes the bits of every NURBS derivative in the
+    kernel, in scx-nurbs, far outside this task.
+  - Against: a thin pcurve far out still integrates to its rounding, not past it. Here
+    that is far below the request, so the certificate is honest and the request is met.
+- **Scope the new pass to the pcurve integral (`within_rounding`).**
+  - For: the first build applied it to every integral. The inner integrand's reported
+    rounding is a smooth size held by its largest, far above its values' noise. There the
+    pass fired 2.9 million times across scx-mass. Far-out faces stopped reaching the
+    noise retry and stated errors up to 500 times larger (`a_small_cube_very_far_out`
+    1.4e-6 to 7.3e-4). Scoped, scx-mass and scx-check are the same bits.
+  - Against: an integrand with a real noise bound elsewhere does not get the pass until it
+    is set there too.
+- **The polygon rounding always goes into the error, not only where the pass fires.**
+  - For: the derivative's rounding is real at every sample. The old `gamma(8) |d|` left it
+    out wherever the points are large against the derivative.
+  - Against: stated errors on faces with NURBS pcurves grow by a rounding-sized amount.
+    At 1e-9 the five hip-roof tests' summed stated errors grow by 1.2e-5 to 1.8e-4 of
+    themselves, and the two sliver tests' by at most 2e-10 of themselves. Values, steps
+    and strips are the same bits. This bound loosens on purpose: it was not honest before.
+- **A pass, not a retry at a coarser accuracy (the face's `reachable` path).**
+  - For: the noise belongs to a pcurve piece of one edge, not to the face's coordinates. A
+    retry would hold every piece of the face to the noise and loosen its whole error.
+  - Against: none found.
+
+Before and after. Throwaway counters (not committed), with each test counting
+kronrod calls, pieces (steps) and strip samples, and hashing every integral's value and
+error bits. Run: `cargo test --release -p scx-mass -p scx-repair -p scx-check`.
+
+| suite | calls | pieces (steps) | strip samples | sample passes |
+|---|---|---|---|---|
+| scx-mass, base | 556,642 | 5,459,052 | 10,878 | |
+| scx-mass, BR12b | 556,642 | 5,459,052 | 10,878 | 0 |
+| scx-check, base | 155 | 253 | 0 | |
+| scx-check, BR12b | 155 | 253 | 0 | 0 |
+| scx-repair, base (ends at 1e-9) | 88,560 | 98,790 | 12,656 | |
+| scx-repair, BR12b (ends at 1e-12) | 207,476 | 235,018 | 14,924 | 2,256 |
+
+- scx-mass and scx-check: every value and error is the same bits.
+- scx-repair: the whole change is the five hip-roof tests in `ends.rs` asking for 1e-12.
+  BR12b with `ends.rs` at 1e-9 has the base's calls, pieces, strips and value bits, with
+  error bits changed in those five tests and in the two sliver tests (above).
+- At 1e-12, per test (calls / pieces / strips / passes): cubic hips 21,769 / 24,721 /
+  1,176 / 0; rational hips 128,169 / 146,489 / 2,352 / 2,232; the squeezed ridge 21,897 /
+  24,849 / 1,176 / 24; a cluster on one hip 16,675 / 18,889 / 1,008 / 0; the empty piece
+  8,259 / 9,339 / 322 / 0. On the base the ridge stops with `StepControl`.
+
+Tests.
+
+- Added in scx-mass `kronrod.rs`: `noise_within_the_reported_rounding_passes`. A line plus
+  a deterministic noise of 1e-9, reported as rounding, asked for 1e-14. Without
+  `within_rounding` it is `Fail::Step`; with it it is accepted, and the stated error covers
+  the miss and stays within 16 times the noise.
+- Added in scx-mass `face.rs`:
+  - `a_short_pcurve_far_out_has_its_polygons_rounding`: a cubic Bezier 1e-4 long at
+    (5, 7.07). Over 999 samples the derivative misses by more than `gamma(8) |d|` (the old
+    model) and by less than the polygon bound, which is over 1000 times the old one.
+  - `the_bound_covers_weights_and_ends`: a rational curve's bound is at least its
+    polynomial one, a window past the domain is held to the end spans, and a window inside
+    one span is held by that span.
+- Changed: `ends.rs` measures volume and area at 1e-12, not 1e-9.
+- No test was removed.
