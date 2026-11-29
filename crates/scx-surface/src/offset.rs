@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! The offset of an analytic surface, in closed form (research 80 OF2a; the pin's
+//! The offset of an analytic surface, in closed form (research 80 `OF2a`; the pin's
 //! `create_offset_surface` of the plane, cone, sphere and torus, `surface/plane/p2.rs`,
 //! `cone/p2.rs`, `sphere.rs`, `torus.rs`).
 //!
@@ -77,7 +77,7 @@ pub enum OffsetError {
         /// The value.
         value: f64,
     },
-    /// The offset would have a size of zero or less (research 80 OF2a: see the module).
+    /// The offset would have a size of zero or less (research 80 `OF2a`: see the module).
     Collapses {
         /// What collapsed.
         part: Collapse,
