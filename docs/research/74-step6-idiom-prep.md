@@ -7970,3 +7970,174 @@ unedited; they still do.
 ### 55.8 Proposed 04 row
 
 | 11-29 | (For the owner's review) HL6: drawings are done on the named list (testkit primitives, built Boolean recipes, the 480-file MFCAD sample): every part drawn with no `uncertain` span, the primitives equal to closed form (sphere circle, cylinder generators at plus and minus r, box-behind-box hidden length, every hole of a plate hiding the same arc). Testkit gains `plate`, `cut_sphere`, `wire`, `part`, `grid`; `scx-hlr` tries more probe points where `contains_uv` cannot tell | 3 parts wait on step 5 by name (torus, `tpipe`), and two defects are open: an edge's tangency with a silhouette is not always cut (4 of 60 views of the cut ball show a wrong stretch), and cuts are good to 1e-4 mm, not 1e-5 | 74 §55 |
+
+
+## 55b. HL7 as built (11-29)
+
+HL7 closes §55.4's findings 1 and 2. They had different causes, neither of them a missed
+root: finding 1 is a touch the rounded images do not hold, fixed in `scx-hlr`; finding 2 is a
+loose parameter bracket on the implicit conic, fixed in `scx-planar`. The cut ball's rim test is
+no longer ignored, and every closed-form length in `drawings.rs` is now held to 2e-5 mm (was 5e-4).
+
+### 55b.1 Finding 1: the touch at a silhouette's end
+
+Along `(0.27, 0.86, 0.425)` the rim's image and the silhouette's image meet at the silhouette's
+range end (silhouette parameter 7.8313, the end of its last image piece). The rim lies on the
+sphere, so the two images touch there, a double root. Checked in exact rational arithmetic on the
+two pieces as rounded: the rim's implicit form at the silhouette piece's end is +7.57e-15 and
+rises away from it, so the rounded images miss by about 2e-15 mm and the double root lies just
+past the piece's end. `crossings` is right to report no meet there under its contract ("two
+curves merely closer than the resolution without meeting meet nowhere"). The suspected PL6 bug
+is not one.
+
+The visibility does change there for a structural reason: a silhouette ends where it meets a
+boundary edge of its face, and on the far side of that meet the face no longer hides the edge.
+That point is already found in closed form. `silhouette::plane_splits` trims the silhouette by
+intersecting each boundary edge with the silhouette's plane (`intersect_curve`), and the hit
+carries the edge's own parameter `t`. So:
+
+- `Silhouette` gains a crate-private `meets: Vec<EdgeMeet>` (`EdgeMeet { edge, t }`), filled by
+  `plane_splits` for each split it keeps (a `Point` hit's `t`, both ends of an `Overlap`).
+- `visibility::gather` cuts each drawn edge of the body at its meets (`Item::cuts`), and also
+  records them in `Item::exact`.
+- `image_cuts` drops an image meet's cut on a curve when the meet's bracket, mapped to the
+  curve's parameter, holds one of that curve's exact cuts, or lies within a zone of one
+  (`Item::holds_exact`). Without this the 2D cut sat 7.5e-6 to 1.4e-5 beside the exact cut, and
+  the sliver between them was called seen: its hiding chord was under the coincidence distance.
+  The seen length was then off by up to 3.1e-5 mm. With it the worst over 59 views is 2.7e-15 mm.
+
+Work added: no new intersection. `plane_splits` already computed each meet; a body now builds
+one `BTreeMap` from edge to drawn item, and `holds_exact` is a scan of 0 to 2 exact cuts for each
+image meet of an edge. Items with no exact cuts pay one empty-slice check.
+
+Tests: `the_cut_balls_rim_is_cut_where_it_touches_the_outline` loses its `#[ignore]`. It still
+checks the visibility at 9 points of every span in 60 views, now 0 wrong (was 4). It also holds
+the rim's seen length to the closed form `rho (2 pi - 2 acos k)`, with
+`k = -cut sight.y / (rho |sight across y|)` (whole when `sight.y < 0`), to `CUT_ERROR`. The one
+view with `sight.y = 0` is left out of the length check: there the rim lies in the cut disc's
+own plane, which hides its far half by the closed-face convention (§55.4 finding 4's rule).
+
+Decision: `meets` is a `pub(crate)` field on the public `Silhouette`, not a public one.
+
+- For: drawing is its only reader, and the field records an internal fact about the trim (which
+  edge, at which of its parameters). A public field would be API to keep for no outside user.
+- Against: a struct with a private field cannot be built by a struct literal outside the crate.
+  No crate does so (`scx-hlr` builds them itself); `Silhouette` already comes only from
+  `silhouettes`. A caller that wants where a silhouette ends still has the curve's ranges.
+- Adversarial: should the cut instead come from `crossings` reporting a touch within the
+  resolution at a curve's end? That would bend its contract for every caller (Booleans, lofts)
+  to suit one. It would also still be a 2D bracket, where the 3D meet is exact. Rejected.
+
+Not covered: a torus silhouette (`TorusContour`) and a traced freeform silhouette are trimmed
+without `plane_splits` and record no meets. Their touches still rely on the images, so they can
+show the same miss. Torus contours wait on step 5 anyway. A traced curve's ends could record
+their edge parameters the same way (open, 55b.5).
+
+### 55b.2 Finding 2: the implicit conic's parameter near an arc's end
+
+On the plate at tilt `tan 0.9`, 3 of the 6 holes' bottom circles were cut 8.8e-5 rad (1.8e-4 mm)
+from the closed-form end of the seen arc. The cut is where the bottom circle's image crosses the
+top circle's image, a transversal crossing about 6e-4 rad past a quarter-turn piece joint. The
+meet's `at` point was right to the resolution. On the curve whose root was isolated the bracket
+was 1e-7 wide, but on the implicit curve it was `[2.7e-4, 5.0e-4]`.
+
+The implicit conic's parameter was read only as `t = sqrt(g2) / (sqrt(g0) + sqrt(g2))`, from the
+barycentric coordinates `g0, g1, g2` (going as `(1 - t)^2`, `2 w t (1 - t)`, `t^2`). Near `t = 0`,
+`g2` is quadratic in `t`, so the square root turns an interval of `g2` into a bracket of `t`
+about `1/t` times wider. The bracket was certified, only loose. Its midpoint was the cut.
+
+Fix in `scx-planar::cross` (`Job::b_range`): the bracket is now the common part of three forms
+that agree on the conic: the square roots as before, `t = g1 / (g1 + 2 w g0)` (linear at `t = 0`)
+and `t = 2 w g2 / (g1 + 2 w g2)` (linear at `t = 1`). Each holds the meet, so their common part
+does too. If the common part were empty (inconsistent intervals), the square-root bracket is
+kept. The shared `u / (u + v)` rounding moved out as `share`, unchanged.
+
+Result on the plate (hidden length against `2 pi r - 2 r acos(s / 2r)`, all six holes, five tilts):
+worst 5.0e-6 mm, from 1.9e-4. `CUT_ERROR` goes from 5e-4 to 2e-5 mm (a cut at each end, each to
+the resolution).
+
+New test `a_crossing_near_an_arcs_end_is_narrowed_on_both_curves` (`scx-planar`): two circles of
+radius 2, centres 2.7 apart, placed so one crossing is 3e-4 past a quarter-turn joint. In both
+orders, each meet's two brackets must span no more than 4 resolutions of chord, and each `at`
+must hold the closed-form point. It fails before the fix (the implicit bracket spans about
+1e-3).
+
+Other users of `crossings`: `scx-boolean` (`planar.rs`, `imprint_curves.rs`) and `scx-make`
+(`patch/gordon.rs`). A bracket only narrows, and every bracket still holds its meet, so a caller
+that reads the bracket or its midpoint gets a nearer value. Their tests and the planar-region
+difftest group (`t_slice`) were run (55b.4). Work added: two more interval quotients for each
+meet on a conic, and no new halving.
+
+### 55b.3 Perf
+
+`drawing_perf` (release, one view along `(1, -2, 0.5)`), before (main at the branch point) and
+after, run alternately five times each on one machine. Each figure is the least of the five.
+The work is the least complete budget, so it is exact. The work and the line, span, hidden and
+pending counts are the same for all 42 parts. Time changes run from -3.7 % to +0.1 %, all within
+noise, and the median ratio is 0.985. The wire edge reads +8 %, which is 0.1 µs of rounding at
+1.2 µs. No part regresses beyond noise, with or without tangencies.
+
+| part | spans | hidden | µs per view before | after | change | work before | after |
+|---|---|---|---|---|---|---|---|
+| block | 14 | 5 | 58.9 | 58.6 | -0.5% | 149 | 149 |
+| cylinder | 6 | 2 | 151.9 | 149.4 | -1.6% | 534 | 534 |
+| cone | 6 | 2 | 154.1 | 150.7 | -2.2% | 518 | 518 |
+| cone to an apex | 3 | 0 | 89.4 | 87.4 | -2.2% | 270 | 270 |
+| sphere | 1 | 0 | 11921.2 | 11565.6 | -3.0% | 815 | 815 |
+| torus | 2 | 0 | 80.2 | 78.4 | -2.2% | 272 | 272 |
+| plate with 6 holes | 66 | 51 | 1468.1 | 1435.3 | -2.2% | 3348 | 3348 |
+| ball cut by a plane | 2 | 0 | 15911.4 | 15453.3 | -2.9% | 1233 | 1233 |
+| wire edge | 1 | 0 | 1.2 | 1.3 | +8.3% | 6 | 6 |
+| box-cyl-hole | 24 | 14 | 265.5 | 261.2 | -1.6% | 678 | 678 |
+| box-box-union | 39 | 19 | 239.4 | 237.8 | -0.7% | 705 | 705 |
+| box-box-difference | 27 | 14 | 153.7 | 153.4 | -0.2% | 468 | 468 |
+| box-box-intersection | 14 | 5 | 55.5 | 55.4 | -0.2% | 145 | 145 |
+| box-box-union-flush | 28 | 11 | 178.9 | 178.7 | -0.1% | 475 | 475 |
+| sphere-and-box | 4 | 2 | 3952.7 | 3852.1 | -2.5% | 630 | 630 |
+| coplanar-union | 23 | 10 | 113.4 | 112.9 | -0.4% | 325 | 325 |
+| torus-minus-box | 4 | 0 | 92.1 | 89.5 | -2.8% | 566 | 566 |
+| tangent-sphere-box | 17 | 6 | 11852.2 | 11519.6 | -2.8% | 959 | 959 |
+| seam-sphere-box | 17 | 7 | 12625.5 | 12190.6 | -3.4% | 959 | 959 |
+| seam-box-sphere | 17 | 7 | 12584.8 | 12179.5 | -3.2% | 959 | 959 |
+| off-seam-sphere-box | 19 | 8 | 10464.7 | 10077.8 | -3.7% | 848 | 848 |
+| seam-sphere-sphere | 4 | 2 | 23395.7 | 22542.8 | -3.6% | 1508 | 1508 |
+| seam-box-minus-sphere | 19 | 10 | 3639.4 | 3524.4 | -3.2% | 531 | 531 |
+| tpipe | 12 | 3 | 236952.2 | 232253.9 | -2.0% | 242226 | 242226 |
+| seam-cylinder-sphere | 9 | 4 | 10236.4 | 10006.7 | -2.2% | 1156 | 1156 |
+| off-seam-cylinder-sphere | 9 | 3 | 6761.2 | 6661.1 | -1.5% | 970 | 970 |
+| seam-torus-sphere | 3 | 0 | 10854.3 | 10709.3 | -1.3% | 939 | 939 |
+| coplanar-offset-0 | 14 | 5 | 63.7 | 63.6 | -0.2% | 166 | 166 |
+| coplanar-offset-0.1c | 14 | 5 | 85.7 | 85.0 | -0.8% | 236 | 236 |
+| coplanar-offset-0.5c | 14 | 5 | 76.8 | 76.5 | -0.4% | 215 | 215 |
+| coplanar-offset-4c | 28 | 11 | 183.1 | 182.7 | -0.2% | 532 | 532 |
+| coplanar-offset-10c | 28 | 11 | 180.1 | 179.4 | -0.4% | 502 | 502 |
+| crease-3c | 36 | 18 | 278.8 | 276.5 | -0.8% | 977 | 977 |
+| crease-10c | 36 | 18 | 284.2 | 283.5 | -0.2% | 999 | 999 |
+| corner-contact-union | 28 | 10 | 139.7 | 139.8 | +0.1% | 381 | 381 |
+| edge-contact-union | 32 | 14 | 216.3 | 213.3 | -1.4% | 696 | 696 |
+| disjoint-union | 28 | 10 | 114.6 | 112.9 | -1.5% | 292 | 292 |
+| box-cavity | 34 | 25 | 184.4 | 179.8 | -2.5% | 630 | 630 |
+| plate-4 | 148 | 123 | 3386.7 | 3298.9 | -2.6% | 8688 | 8688 |
+| plate-12 | 1454 | 1301 | 97171.7 | 96140.1 | -1.1% | 210692 | 210692 |
+| gear-60 | 974 | 543 | 24935.3 | 24340.4 | -2.4% | 89770 | 89770 |
+| interleaved-grids-4 | 331 | 228 | 6179.9 | 6122.2 | -0.9% | 17099 | 17099 |
+| interleaved-grids-8 | 1253 | 890 | 37280.9 | 37136.0 | -0.4% | 113365 | 113365 |
+
+### 55b.4 Gates (local)
+
+- `cargo fmt --all --check`: clean.
+- `cargo clippy -p scx-planar -p scx-hlr --all-targets -- -D warnings`: clean.
+- `cargo nextest run -p scx-planar -p scx-hlr -p scx-boolean -p scx-make --no-fail-fast`
+  (every user of `crossings`): `663 tests run: 663 passed (21 slow), 7 skipped`.
+- `cargo test -p scx-difftest --test diff t_slice` (compares `crossings` through the slices):
+  `test result: ok. 4 passed; 0 failed`, run on the merge with main; the commit after it
+  changes only a type alias and two test-side libm calls.
+
+### 55b.5 Open
+
+1. A traced (freeform) silhouette's ends on boundary edges, and a torus contour's, record no
+   `meets`. Their touch with the edge still depends on the images.
+2. An `Overlap` hit on a closed edge can carry a parameter past `2 pi`. The cut is filtered by
+   the drawn ranges in `spans`, as every cut is, and `holds_exact` compares points, not only
+   parameters. So it is harmless, but it is not normalised.
+3. §55.4 finding 3 (`contains_uv` `None` at a boundary vertex's level) is unchanged.
