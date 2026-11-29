@@ -344,10 +344,14 @@ impl Draft {
     /// within `within` of the face (a stitch's coincidence) names that distance; whether a
     /// gap past the edge's reach is a raise is the caller's to say. All or nothing.
     ///
-    /// A seam whose two exact pcurves, iso lines, would leave the face spanning more than
-    /// a period (a surface's axis put slightly off the seam's line) is written as one iso
-    /// line pair where the uses joining it stand. The pair is the seam's pcurves only to
-    /// within a gap, so each of its two uses is certified and returned as a projected use is.
+    /// A face the body's check would refuse as wrapping (a surface's axis put slightly off
+    /// the seam's line, or a refit sphere's or torus's meridians off their circles) has its
+    /// seam written as one iso line pair where the uses joining it stand: a seam whose
+    /// pcurves are not iso lines first gets its near form (a meridian or parallel within
+    /// the seam's reach, [`scx_surface::near_form`]), and the uses joining it are turned
+    /// along the period to meet it. The pair and the turned uses are the curves' pcurves
+    /// only to within a gap, so each is certified and returned as a projected use is. A
+    /// face the check passes is not changed.
     ///
     /// The search runs on `budget`: one that runs out, or meets the precision floor, still
     /// leaves a certified bracket, and its upper end is what is recorded.
@@ -405,7 +409,16 @@ impl Draft {
             alone.push(l);
         }
         let mut written = placed(&surface, alone)?;
-        for (lp, i) in seam_pair(&surface, &mut written) {
+        // A circle off the face by up to the reach: its closed form, for a wrapping seam.
+        let near = |e: EdgeId, over: Extent1d| {
+            let Some(EdgeShape::Curve { curve, .. }) =
+                self.edge(e).and_then(super::view::Edge::shape)
+            else {
+                return None;
+            };
+            scx_surface::near_form(curve, &surface, over, within)
+        };
+        for (lp, i) in seam_pair(&surface, &mut written, &near) {
             if let Some(f) = flags.get_mut(lp).and_then(|f| f.get_mut(i)) {
                 *f = true;
             }
@@ -640,7 +653,8 @@ impl Draft {
                         Err(
                             PcurveError::NoClosedForm { .. }
                             | PcurveError::Inexact { .. }
-                            | PcurveError::NotOnSurface { .. },
+                            | PcurveError::NotOnSurface { .. }
+                            | PcurveError::CrossesPole { .. },
                         ),
                         Mode::Project(within),
                     ) => {
@@ -790,113 +804,249 @@ fn use_ends(pc: &Curve2, interval: Extent1d, sense: Sense) -> [Point2; 2] {
     }
 }
 
+/// Where `pc` stands across direction `d` (`0` for `u`), if it is an iso line there: a
+/// [`Line2`] whose direction has no `d` component, or an [`AngleLine2`] of no rate whose
+/// angle runs along the other direction (a cylinder's ruling, a sphere's or torus's
+/// meridian, a torus's parallel).
+fn iso_at(pc: &Curve2, d: usize) -> Option<f64> {
+    match pc {
+        Curve2::Line(l) => {
+            let (o, v) = (l.origin(), l.direction());
+            let (c, across) = if d == 0 { (o.x, v.x) } else { (o.y, v.y) };
+            (across == 0.0).then_some(c)
+        }
+        Curve2::AngleLine(a) => {
+            let along = if d == 0 { AngleAxis::V } else { AngleAxis::U };
+            (a.axis() == along && a.rate() == 0.0).then_some(a.other())
+        }
+        _ => None,
+    }
+}
+
+/// The iso line `pc` ([`iso_at`] in `d`) put at `to` across `d`, the rest of it as it was.
+fn iso_moved(pc: &Curve2, d: usize, to: f64) -> Option<Curve2> {
+    iso_at(pc, d)?;
+    match pc {
+        Curve2::Line(l) => {
+            let o = l.origin();
+            let o = if d == 0 {
+                Point2::new(to, o.y)
+            } else {
+                Point2::new(o.x, to)
+            };
+            Line2::new(o, l.direction()).ok().map(Curve2::Line)
+        }
+        Curve2::AngleLine(a) => {
+            AngleLine2::new(a.arcs(), a.axis(), a.start(), a.sense(), to, a.rate())
+                .ok()
+                .map(Curve2::AngleLine)
+        }
+        _ => None,
+    }
+}
+
 /// A seam written as one iso line pair, where the face's uses would span more than a
 /// period across it. A face that turns once round a closed direction meets itself along a
-/// seam edge, used twice, once each way; where both its pcurves are lines across that
-/// direction (constant there) but not a period apart, or not where the uses joining them
-/// stand, the face spans more than a turn and the body's check refuses it. Such a pair is
-/// put at `c` and `c` plus the whole periods between them, `c` the mean, over both uses,
-/// of where the uses before and after each one meet it. Gives the moved uses as (loop,
-/// use), for their gaps to be certified as a projection's are.
+/// seam edge, used twice, once each way; where its pcurves are not iso lines across that
+/// direction a period apart, or not where the uses joining them stand, the face spans more
+/// than a turn and the body's check refuses it. A use of the pair that is not an iso line
+/// ([`iso_at`]: constant there) is given `near`'s closed form of its edge, when that is
+/// one: a circle standing off the face by up to the projection's reach is a meridian or
+/// parallel (scx-surface `near_form`) where its exact pcurve went through the chart. The
+/// pair is put at `c` and `c` plus the whole periods between them, `c` the mean, over both
+/// uses, of where the uses before and after each one meet it; then each use joining the
+/// pair that runs along the direction (a parallel, a cap's circle: [`along_to`], after
+/// `near` as for the pair) is turned along it to meet the pair where it now stands, so no
+/// row of the face is wider than the period by its ends' mismatch. Gives the changed uses
+/// as (loop, use), for their gaps to be certified as a projection's are (75 §13.81b).
 ///
-/// Only a face with such a pair has its uses' ends read, and only one that spans more than
-/// `period (1 + WRAP_SLACK)` there (the check's own test) is moved: a face the check
-/// passes is written as before.
-fn seam_pair(surface: &Surface, loops: &mut [LoopRecord]) -> Vec<(usize, usize)> {
+/// Only a face the check would refuse as wrapping there (`check::wraps`, the check's own
+/// test on the same samples) is changed: a face the check passes is written as before.
+fn seam_pair(
+    surface: &Surface,
+    loops: &mut [LoopRecord],
+    near: &dyn Fn(EdgeId, Extent1d) -> Option<Curve2>,
+) -> Vec<(usize, usize)> {
     let domain = surface.domain();
     let periods = [domain.u.period(), domain.v.period()];
     let mut moved = Vec::new();
-    for (d, period) in periods.iter().enumerate() {
+    // No edge used twice, once each way, in one loop: no seam, nothing to change, and the
+    // check's samples are not taken.
+    let seamed = loops.iter().any(|l| {
+        l.uses.iter().enumerate().any(|(i, a)| {
+            l.uses
+                .iter()
+                .skip(i + 1)
+                .any(|b| b.edge == a.edge && b.sense != a.sense)
+        })
+    });
+    if !seamed || periods.iter().all(Option::is_none) {
+        return moved;
+    }
+    // The check's verdict, taken again only after a change.
+    let mut wrapping: Option<[bool; 2]> = None;
+    // A direction's change can widen the other (its uses along that one turned), so the
+    // directions are taken again while one still wraps, at most twice round.
+    for (d, period) in periods.iter().enumerate().cycle().take(4) {
         let Some(period) = *period else { continue };
-        let iso = |g: &UseGeom| match g {
-            UseGeom::Pcurve {
-                curve: Curve2::Line(l),
-                ..
-            } => {
-                let (o, v) = (l.origin(), l.direction());
-                let (c, across) = if d == 0 { (o.x, v.x) } else { (o.y, v.y) };
-                (across == 0.0).then_some(c)
-            }
-            _ => None,
-        };
-        // The seam pairs: (loop, use) of each of an edge's two uses, both iso.
-        let mut pairs = Vec::new();
-        for (lp, l) in loops.iter().enumerate() {
-            for (i, a) in l.uses.iter().enumerate() {
-                if iso(&a.geom).is_none() {
-                    continue;
-                }
-                for (j, b) in l.uses.iter().enumerate().skip(i + 1) {
-                    if b.edge == a.edge && b.sense != a.sense && iso(&b.geom).is_some() {
-                        pairs.push((lp, i, j));
-                    }
-                }
-            }
-        }
-        if pairs.is_empty() {
-            continue;
-        }
         let at = |p: Point2| if d == 0 { p.x } else { p.y };
         let ends = |u: &EdgeUse| match &u.geom {
             UseGeom::Point(p) => [*p, *p],
             UseGeom::Pcurve { curve, interval } => use_ends(curve, *interval, u.sense),
         };
-        let all: Vec<Vec<[Point2; 2]>> = loops
-            .iter()
-            .map(|l| l.uses.iter().map(ends).collect())
-            .collect();
-        let (lo, hi) = all
-            .iter()
-            .flatten()
-            .flatten()
-            .map(|&p| at(p))
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), c| {
-                (lo.min(c), hi.max(c))
-            });
-        if hi - lo <= period * (1.0 + crate::check::WRAP_SLACK) {
+        let w = *wrapping.get_or_insert_with(|| crate::check::wraps(domain, loops));
+        if !w.get(d).copied().unwrap_or(false) {
             continue;
         }
-        for (lp, i, j) in pairs {
-            let Some(ends) = all.get(lp) else { continue };
-            let n = ends.len();
-            // Where the uses before and after use `k` meet it, in its own window.
-            let met = |k: usize, c: f64| {
-                let before = ends.get((k + n - 1) % n).map_or(c, |e| at(e[1]));
-                let after = ends.get((k + 1) % n).map_or(c, |e| at(e[0]));
+        wrapping = None;
+        // A use's pcurve, or `near`'s closed form of its edge lifted to where it stands.
+        let refit = |u: &EdgeUse| -> Option<Curve2> {
+            let UseGeom::Pcurve { curve, interval } = &u.geom else {
+                return None;
+            };
+            let n = near(u.edge, *interval)?;
+            let gap = curve.point(interval.min()) - n.point(interval.min());
+            shifted(&n, whole(gap, periods), periods)
+        };
+        let iso = |u: &EdgeUse| -> Option<(f64, Option<Curve2>)> {
+            let UseGeom::Pcurve { curve, .. } = &u.geom else {
+                return None;
+            };
+            if let Some(c) = iso_at(curve, d) {
+                return Some((c, None));
+            }
+            let n = refit(u)?;
+            iso_at(&n, d).map(|c| (c, Some(n)))
+        };
+        // The seam pairs: (loop, use) of each of an edge's two uses, both iso.
+        let mut pairs = Vec::new();
+        for (lp, l) in loops.iter().enumerate() {
+            for (i, a) in l.uses.iter().enumerate() {
+                let Some(ia) = iso(a) else { continue };
+                for (j, b) in l.uses.iter().enumerate().skip(i + 1) {
+                    if b.edge == a.edge
+                        && b.sense != a.sense
+                        && let Some(ib) = iso(b)
+                    {
+                        pairs.push((lp, (i, ia.clone()), (j, ib)));
+                    }
+                }
+            }
+        }
+        for (lp, (i, (ci, ni)), (j, (cj, nj))) in pairs {
+            let Some(l) = loops.get_mut(lp) else { continue };
+            let n = l.uses.len();
+            let met = |l: &LoopRecord, k: usize, c: f64| {
+                let before = l.uses.get((k + n - 1) % n).map_or(c, |u| at(ends(u)[1]));
+                let after = l.uses.get((k + 1) % n).map_or(c, |u| at(ends(u)[0]));
                 let near = |x: f64| x - (((x - c) / period).round() * period);
                 0.5 * (near(before) + near(after))
             };
-            let Some(l) = loops.get_mut(lp) else { continue };
-            let (Some(ci), Some(cj)) = (
-                l.uses.get(i).and_then(|u| iso(&u.geom)),
-                l.uses.get(j).and_then(|u| iso(&u.geom)),
-            ) else {
-                continue;
-            };
             let k = ((cj - ci) / period).round() * period;
-            let c = 0.5 * (met(i, ci) + met(j, cj) - k);
-            for (idx, to) in [(i, c), (j, c + k)] {
-                let Some(UseGeom::Pcurve {
-                    curve: Curve2::Line(line),
-                    ..
-                }) = l.uses.get_mut(idx).map(|u| &mut u.geom)
+            let c = 0.5 * (met(l, i, ci) + met(l, j, cj) - k);
+            for (idx, to, form) in [(i, c, ni), (j, c + k, nj)] {
+                let Some(UseGeom::Pcurve { curve, .. }) = l.uses.get_mut(idx).map(|u| &mut u.geom)
                 else {
                     continue;
                 };
-                let o = line.origin();
-                let o = if d == 0 {
-                    Point2::new(to, o.y)
-                } else {
-                    Point2::new(o.x, to)
-                };
-                if let Ok(n) = Line2::new(o, line.direction()) {
-                    *line = n;
-                    moved.push((lp, idx));
+                if let Some(form) = form {
+                    *curve = form;
+                }
+                if let Some(m) = iso_moved(curve, d, to) {
+                    *curve = m;
+                }
+                moved.push((lp, idx));
+                // The uses before and after, turned along `d` to meet it at `to`.
+                for (nb, end) in [((idx + n - 1) % n, 1), ((idx + 1) % n, 0)] {
+                    let Some(u) = l.uses.get(nb).cloned() else {
+                        continue;
+                    };
+                    let UseGeom::Pcurve {
+                        curve: pc,
+                        interval,
+                    } = &u.geom
+                    else {
+                        continue;
+                    };
+                    let t = match (end, u.sense) {
+                        (1, Sense::Forward) | (0, Sense::Reversed) => interval.max(),
+                        _ => interval.min(),
+                    };
+                    let here = at(pc.point(t));
+                    let goal = to + ((here - to) / period).round() * period;
+                    if here == goal {
+                        continue;
+                    }
+                    let turned =
+                        along_to(pc, d, t, goal).or_else(|| along_to(&refit(&u)?, d, t, goal));
+                    if let (Some(turned), Some(u)) = (turned, l.uses.get_mut(nb)) {
+                        u.geom = UseGeom::Pcurve {
+                            curve: turned,
+                            interval: *interval,
+                        };
+                        moved.push((lp, nb));
+                    }
                 }
             }
         }
     }
+    moved.sort_unstable();
+    moved.dedup();
     moved
+}
+
+/// `pc` turned along direction `d` to stand at `goal` there at `t`, if it runs along `d`:
+/// a [`Line2`] with no component across `d`, moved along it; an [`AngleLine2`] of no rate
+/// whose angle runs along `d`, its start angle moved (by secant steps on the arc
+/// parameter, which has no closed inverse) until `t` lands within rounding of `goal`.
+fn along_to(pc: &Curve2, d: usize, t: f64, goal: f64) -> Option<Curve2> {
+    let at = |p: Point2| if d == 0 { p.x } else { p.y };
+    match pc {
+        Curve2::Line(l) => {
+            let v = l.direction();
+            if (if d == 0 { v.y } else { v.x }) != 0.0 {
+                return None;
+            }
+            let step = goal - at(l.point(t));
+            let o = l.origin()
+                + if d == 0 {
+                    Vec2::new(step, 0.0)
+                } else {
+                    Vec2::new(0.0, step)
+                };
+            Line2::new(o, v).ok().map(Curve2::Line)
+        }
+        Curve2::AngleLine(a) => {
+            let along = if d == 0 { AngleAxis::U } else { AngleAxis::V };
+            if a.axis() != along || a.rate() != 0.0 {
+                return None;
+            }
+            let with = |start: f64| {
+                AngleLine2::new(a.arcs(), a.axis(), start, a.sense(), a.other(), 0.0).ok()
+            };
+            let miss = |l: &AngleLine2| goal - at(l.point(t));
+            let mut line = *a;
+            for _ in 0..8 {
+                let m = miss(&line);
+                if m == 0.0 {
+                    break;
+                }
+                // The arc parameter's rate in the angle, by the jet along `t`.
+                let v = line.jet::<1>(t, Approach::Above).d[0];
+                let rate = if d == 0 { v.x } else { v.y } * line.sense().sign();
+                if rate == 0.0 || !rate.is_finite() {
+                    return None;
+                }
+                let next = with(line.start() + m / rate)?;
+                if miss(&next).abs() >= m.abs() {
+                    break;
+                }
+                line = next;
+            }
+            Some(Curve2::AngleLine(line))
+        }
+        _ => None,
+    }
 }
 
 /// The whole periods nearest `gap`, per direction; 0 where a direction is not periodic.

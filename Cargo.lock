@@ -758,6 +758,7 @@ dependencies = [
  "scx-num",
  "scx-nurbs",
  "scx-planar",
+ "scx-testkit",
 ]
 
 [[package]]
@@ -920,6 +921,7 @@ dependencies = [
 name = "scx-sheetmetal"
 version = "0.1.0"
 dependencies = [
+ "scx-algo",
  "scx-num",
  "scx-planar",
 ]

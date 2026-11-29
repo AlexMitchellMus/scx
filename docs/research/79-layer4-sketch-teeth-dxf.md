@@ -1393,7 +1393,7 @@ Open questions:
 8. **Layers interned by ASCII-case-insensitive name.** For: no allocation per entity, and AutoCAD's names are case-insensitive. Against: the entity does not carry its name, so it needs the drawing (`Drawing::layer`).
 9. **Layer `0` in a block inherits the insert's layer on expansion** (AutoCAD's rule). For: it is what the file means. Against: a caller wanting the raw layer can use the unexpanded block; the choice is not a parameter.
 10. **Lazy expansion as a separate call that never fails for one bad insert.** For: the caller who wants a transform and a reference does not pay; one missing block does not hide the rest. Against: `refused` must be looked at (as `skipped`).
-11. **A full-sweep ellipse is passed to `EllipseArc2::new` as `0` to `2 pi`** when a placed arc's sweep is a turn, since `start + sweep - start` can round to `2 pi +- 1 ulp`, which `new` reads as a sliver. For: no change to `scx-planar`. Against: a full ellipse placed loses its original start parameter (the same curve). An additive `EllipseArc2::from_sweep(centre, major, ratio, start, sweep)` in `scx-planar` would remove this; not added here (DX8 is changing that crate).
+11. **A full-sweep ellipse is passed to `EllipseArc2::new` as `0` to `2 pi`** when a placed arc's sweep is a turn, since `start + sweep - start` can round to `2 pi +- 1 ulp`, which `new` reads as a sliver. For: no change to `scx-planar`. Against: a full ellipse placed loses its original start parameter. Removed in §23 by `EllipseArc2::from_sweep`.
 12. **Fit-point splines** (the tangent scale, the degree cap, chord length) are this crate's reading and flagged. For: AutoCAD's own fit uses a chord parameterisation; a curve through the points beats a raw record. Against: the curve is not the file's own; the tangent magnitude (the data's total chord length for a parameter on `[0, 1]`) is a guess of the speed.
 13. **Code pages: four tables, others typed.** For: ASCII, Latin 1, Windows 1252 and UTF-8 cover the files in the West; anything else is said, not guessed. Against: ANSI 932, 936, 1251 (Japanese, Chinese, Cyrillic files) decode to nothing here; a table each is a later row.
 14. **`Entity.line` is the line of the `0` group** (a group's place in binary), so ASCII and binary reads differ only there.
@@ -1437,3 +1437,113 @@ None existed before in solidcorex. Against the pin's reader: no allocation per g
 5. Whether the tangent scale for a fit spline (decision 12) should be a parameter of a later `read_with`.
 6. HATCH boundary loops (Q9: "worth parsing early"): not in DX2's row, returned raw here.
 7. Tilted extrusions (the arbitrary-axis transform) are raw here.
+
+## 22. DX4 as built (11-29)
+
+The DXF writer in `scx-dxf` (`write.rs`, `number.rs`): planar paths to R12 and R2000 entities through DX3's certified conversion, every real spelled exactly. `scx-dxf` now depends on `scx-planar` (DX2's change had already added it); `layers.txt` allows it.
+
+### 22.1 What exists
+
+- **`write_dxf(paths: &[PlanarPath], &WriteOptions) -> Result<WrittenDxf, WriteRefusal>`**, and **`write_shapes(&[PathShape], &WriteOptions)`** for shapes already converted by `scx_planar::{path_shapes, exact_piece}`. `WriteOptions { version: Version::{R12, R2000}, free_form: FreeForm::{Exact, Polyline { aim }}, join: Option<Resolution>, layer, max_bytes }` (default R2000, exact, joined at the default resolution, layer `0`, 256 MiB).
+- **`WrittenDxf { text, joins: Vec<PathJoin>, max_deviation, counts: EntityCounts }`**: the ASCII file, every join with its gap (indices are the path's own pieces), the largest distance a written arc of a joined chain stands from its source, and the entities by kind.
+- **The file**: `HEADER` (`$ACADVER` `AC1009` or `AC1015`; for R2000 `$HANDSEED`), `ENTITIES`, `EOF`. R2000 entities carry a handle (group 5), `AcDbEntity` and their subclass markers; R12 entities are bare. Layers, blocks, units and the objects section are not written: DX4's file model is this and no more.
+- **Entities**: LINE; CIRCLE; ARC (certified degrees); ELLIPSE and SPLINE (R2000; flags 8 planar, plus 4 rational; knots, weights, controls, the normal `(0, 0, 1)`); a polyline as LWPOLYLINE (R2000) or POLYLINE, VERTEX and SEQEND (R12), with the closed flag and a bulge on each vertex whose bulge bits are not `+0`.
+- **`spell_real(x) -> Option<String>`** and **`dxf_encoding() -> ScalarEncoding`** (`number.rs`).
+- **`WriteCause`**: `Path(PathRefusal)` (DX3's, naming the original piece), `Join(JoinError)`, `NeedsVersion { shape, version }` (`Unsupported`), `AimTooFine`, `ApproxBudget` (`Exhausted`), `Deviation { deviation }`, `Layer`, `OutputBudget` (`Exhausted`); each with `kind()`, `name()` and a `Display`; `WriteRefusal { path, cause }` adds the path's index.
+
+### 22.2 Decisions, for and against
+
+1. **The encoding is the exact decimal, not a rounded grid.** `spell_real` is Rust's shortest round-trip digits (the `Debug` form: positional for `[1e-4, 1e16)`, exponent outside), with a point forced into an exponent mantissa and an upper-case `E` (`1.0E-7`). `Tokens` parses with Rust's correctly rounded `str::parse::<f64>`, so `parse(spell(x)) = x` bit for bit for every finite `x`, `-0.0` and the subnormals included. For: nothing is lost and no scalar needs a tolerance (the encoding's callbacks accept every finite value, so DX3's certificates refuse only what is not finite or the format's limits). Against: files are longer than the pin's twelve-decimal ones (a line is 103 bytes against about 90) and other readers that take `strtod` read them fine but a reader limited to 15 digits would round (the DXF reference gives doubles; the longest spelling here is 26 characters). The pin's rounded grid was a writer accuracy limit (`length_decimal`, 1e-9 mm), which this does not have.
+   - **Proved by test, not assumed**: 200,000 random bit patterns and 24 boundary values (the largest and smallest normals, the subnormals, `-0.0`, `0.1 + 0.2`, `1e22`, `1e23`) read back to the same bits through `Tokens`; and a sample of 20,000 shows no shorter mantissa reads back.
+   - The format's limits are the encoding's: the ellipse ratio floor `1e-6` (the reference gives `0.000001`) and no turn snapping (`turn_snap_radians = 0`: a parameter just short of a turn is written as it is).
+2. **The `PathStyle::Arcs` fitter is not here and not in DX3: it belongs in `scx-planar` as its own operation (`fit`, row to be filed).** For: fitting free-form curves by lines and arcs within a distance is geometry (the sketches and the teeth profiles want it too) and has no DXF in it; `PathStyle::Arcs { tolerance }` only states that the caller fitted first, and DX3 refuses an unfitted free-form piece with `FreeFormNotFitted`. Against: until it exists a caller that wants arcs from a spline has no way to; for the DXF writer that case is the R12 case, handled by `FreeForm::Polyline { aim }`, which is exact on the distance it states and not on arcs. The pin's fitter (`prism/fit.rs`, sampled, "not an analytic, uniform error certificate") is not ported: it would need its own certificate.
+3. **Stored ends go through `scx_planar::join` before conversion, and a chain becomes one polyline.** The lines and arcs short of a turn of each path are chained at `join` (a `Resolution`; `None` turns it off); a chain of two or more pieces is one LWPOLYLINE or POLYLINE, closed when the chain closes, its joints the joined points (midpoints, so each end moved by at most half the gap), each join reported. A single piece stays its own LINE or ARC through `exact_piece` (certified degrees). For: this is what DX3 asked for ("a writer would pass the stored ends through `join` first"), because an arc's ends are computed from its angles and so never meet a line's stored end to the bit. Against: DX3's own polyline packing (`PathStyle::Polyline` and its support-residual certificate) is not used for joined chains, since that certificate needs the stored ends to be the arcs' computed ends. The chain is judged instead by the fidelity of each written arc: the arc rebuilt from the written vertex, bulge and next vertex (`bulge_arc`) is compared with the stored one at its ends and its midpoint, the largest distance is `max_deviation`, and above the resolution the path is refused (`Deviation`). An arc past a half turn is split at its midpoint angle, each half with bulge `tan(sweep / 8)`; a semicircle has bulge exactly `+-1`.
+4. **R12 has no ELLIPSE or SPLINE, so they are refused, or written as a polyline within a stated aim.** `NeedsVersion` (`Unsupported`) is the default; `FreeForm::Polyline { aim }` writes either version as straight edges every point of whose curve is within `aim` of the polyline. The guarantee is closed form, not sampled: an ellipse arc by parameter step `h = sqrt(4 aim / a)` (a chord stands at most `a h^2 / 8` from the arc, `a` the semi-major length bounding `|P''|`, so at most `aim / 2`); a Bézier piece (conic, cubic or higher, positive weights) by de Casteljau subdivision in homogeneous coordinates until every control is within `aim / 2` of the segment between the piece's ends (distance to a segment is convex, so the piece, in the hull of its controls, is too). An aim `aim / 2` not above 64 ulps of the coordinates' scale is `AimTooFine`; more than 200,000 edges is `ApproxBudget`. The one-sided bound (curve to polyline) is what is stated and tested.
+5. **Handles from `0x100`, one per entity; the seed is written after the entities are.** For: no entity can collide with a handle the format reserves. Against: a file this writer makes is not a complete R2000 drawing (no tables or objects): AutoCAD may repair it on opening, and a reader that needs the layer table would not find it. That file model is not DX4's.
+6. **`write_shapes` is public.** For: a caller that converted with `path_shapes` (and its own recognition) writes the result, and the property tests state `read(write(shape)) = shape` on the shape itself. Against: a second entry that does no admission or joining; its refusals are the writer's own (version, aim, layer, budget).
+
+### 22.3 Tests (`scx-dxf/tests/write.rs`, 14)
+
+`read(write(p)) = p`, with the reading done by `Reader` over the written text and a small entity decoder (DX2's `read` is checked once, below):
+- `a_reals_spelling_reads_back_to_the_same_bits` and `the_spelling_is_the_shortest_that_reads_back` (above).
+- `every_shape_reads_back_bit_for_bit_in_both_versions`: 400 random shapes per version (line, circle, arc, polyline with bulges, and for R2000 ellipse and spline with weights), each compared by value and by `Debug` text (so `-0` is not equal to `0`); 50 together with unique increasing handles and a seed above them.
+- `pieces_read_back_as_their_certified_conversion`: 300 random paths of lines, arcs of both senses, whole turns, conic quarters and Béziers of degree 4 to 8, written with no join, read back equal to each piece's `exact_piece(.., dxf_encoding())`.
+- `a_run_whose_ends_miss_by_less_than_the_resolution_closes_with_its_joins_reported` (the pin's gappy square at 5e-5: one closed polyline in both versions, four joins each with its gap, each vertex a join point; at 1e-6 only the exact corner joins; with no join, four LINEs).
+- `a_stadium_of_lines_and_arcs_closes_into_one_bulged_polyline_close_to_its_source` (bulges exactly `+1` for the two semicircles, radius 2 within the resolution, `max_deviation` at most `1e-4`), `an_arc_longer_than_a_half_turn_is_split_and_a_lone_arc_is_an_arc_entity`, `a_closed_loop_that_is_a_circle_or_an_ellipse_is_written_as_one`.
+- `free_form_pieces_as_polylines_stay_within_their_aim` (conic quarter, hyperbolic conic of weight 2, cubic and degree-4 Bézier, two versions, aims 0.1, 1e-3 and 1e-5, 401 curve points each within the aim of the written polyline) and `an_ellipse_arc_as_a_polyline_stays_within_its_aim_and_a_whole_one_closes`.
+- `r12_has_no_ellipse_or_spline_and_says_so`, `refusals_are_typed_and_name_the_path_and_the_piece` (a conversion refusal names path 1 and piece 1 of 2; six invalid layer names; the byte budget; `AimTooFine`; NaN), `the_file_is_sections_the_reader_reads`, and `the_entity_reader_reads_the_written_geometry_back` (DX2's `read` gets the line to the bit, the circle, the arc, the ellipse, and the closed joined square as one closed path of 4 segments).
+
+### 22.4 Added work
+
+Nothing existed before. Release build, throwaway timer in an uncommitted test (not committed), mean of the calls. Per entity inside a 1,000-entity file (R2000, with handles and subclass markers), and the same alone as a whole file:
+
+| entity | bytes | per entity | whole file of one |
+|---|---|---|---|
+| LINE | 103 | 0.89 us | 1.67 us |
+| CIRCLE | 89 | 0.62 us | 1.32 us |
+| ARC | 139 | 0.95 us | 1.64 us |
+| ELLIPSE | 153 | 1.30 us | 1.96 us |
+| SPLINE (cubic, 4 controls) | 269 | 2.61 us | 3.26 us |
+| LWPOLYLINE, 10 vertices | 507 | 4.00 us | 4.42 us |
+
+The whole-file figure is dominated by the header, two section pairs and the `Vec`/`String` allocations (about 0.7 us).
+
+Whole paths of `n` arcs of 0.01 rad on one circle (their computed ends meet to the bit):
+
+| call | 100 arcs | 1,000 arcs |
+|---|---|---|
+| `write_dxf`, joined into one polyline (R2000) | 132 us | 1.59 ms |
+| the same in R12 (POLYLINE, VERTEX, SEQEND) | 138 us | 1.77 ms |
+| `write_dxf`, no join (an ARC entity each, certified degrees) | 330 us | 3.26 ms |
+
+So joining costs about 0.5 us per arc, the polyline about 1.3 us per arc, and an ARC entity about 3.3 us per arc (DX3's degree certificate is 1.75 us of it). A free-form piece as a polyline within `1e-3`: a conic quarter 21.7 us, a degree-4 Bézier 75.6 us.
+
+Open questions:
+1. The fitter (decision 2): a row for `scx_planar::fit`, a certified line and arc fit of a free-form curve within a stated distance, if a caller needs arcs from a spline.
+2. The file model (layers, `TABLES`, `BLOCKS`, units, `OBJECTS`) so a file opens in AutoCAD without repair: DX4 writes entities only.
+3. TEXT and MTEXT, with the code page and the `\U+XXXX` encoding, are the pin's `text_encode` and not ported.
+
+
+## 23. DX5 as built (11-29)
+
+`scx_testkit::dxf` (new module, no new dependency: `scx-num` only), the generated DXF corpus; `crates/scx-dxf/tests/corpus.rs`, which reads it; and, with it, `EllipseArc2::from_sweep` in `scx-planar`.
+
+### 23.1 What exists
+
+- **Writers.** `ascii(&[G])`, `binary(&[G], wide)` (2-byte codes, or 1-byte codes as R12 writes them), over `G = (i32, V)`, `V::{T(Vec<u8>), I, R}`. The binary integer widths are the reference's table, restated in the testkit so the writer and the reader under test share no code. Reals are written in Rust's shortest round-trip form, so every real survives ASCII exactly.
+- **Truth.** `Case { name, groups, outcome }` with `Outcome::Drawing { units, entities: Vec<Expect>, skipped, names, expanded, counts }` or `Outcome::Error(cause)`. `Expect { shape, layer, z, thickness, down }` is in the file's own terms: `Shape::{Point, Line, Circle, Arc { c, r, a0, a1, exact }, Path { verts with bulges, closed }, Ellipse, Spline, FitSpline}`. Nothing is in library types: what a case says is closed form (quadrant ends as `c +- r`, a bulge's radius `chord (1 + b^2)/(4|b|)` and sweep `4 atan b`, an ellipse's `c + M cos t + rho perp(M) sin t`, a nested insert's ends by scale, quarter turn and shift).
+- **Generators**, each deterministic in its seed (`scx_num::hash::Rng`): `units_cases` (codes 0 to 24, 25, 99, -1 and absent: 29), `entity_cases` (9 kinds by 6 draws, each with extrusion, elevation and thickness varied: 54), `bulge_cases` (14 bulges of both signs, to `1e4`, in 2, 3 and 4 vertices, open and closed, up and down: 42), `code_page_cases` (8: Windows 1252 with the euro, trademark and Y-diaeresis, ISO 8859-1, ASCII, none, UTF-8 from `AC1021`, `AC1027`, the `\U+` escape), `nesting_cases` (depths 1, 2, 3, 5, 8, 16 and 40 with quarter turns and scales 1/2, 1 and 2, then 3 by 2 arrays at each quarter turn: 11), `skipped_cases` (text, hatch, a tilted circle, a sloped line, one vertex, a zero-sweep arc, a polygon mesh, a periodic spline: 8), `hostile_cases` (zero chord, vertex count, missing, zero, negative and doubled radius, no `SEQEND`, a zero scale, a duplicate block: 9), and `random(seed, n)`: `n` entities of every kind in one file. `corpus(seed, randoms, per)` is all of them (221 cases at `(0xD5, 60, 25)`).
+- **The check** (`scx-dxf/tests/corpus.rs`, 3 tests and an ignored timing): every case is read from ASCII, binary with 2-byte codes and binary with 1-byte codes, and each read is compared with the truth: entity by entity (geometry, layer, elevation, thickness, normal), the skipped list, the units (code by exact rational), the names (bytes and decoded text), the expanded lines (exact equality) and counts, or the named error cause. Five more seeds (50 drawings of 40 entities each, and the named cases again) run in the second test. The third checks determinism, that the seeds differ, and that all ten shapes, large bulges and extrusion down occur.
+
+### 23.2 `EllipseArc2::from_sweep` (scx-planar, additive)
+
+`from_sweep(centre, major, ratio, start, sweep)` holds the sweep as given, in `(0, 2 pi]`; `EllipseArcError::SweepRange` is new (the enum is non-exhaustive). `scx-dxf`'s placement uses it, so the special case that passed a placed full ellipse as `0` to `2 pi` is removed: a full sweep is exactly `2 pi` from any start (the 79 §21 decision 11 against is gone). Mirrored arcs use `start' = -(start + sweep)` and the same sweep. Nothing existing in `scx-planar` changed; its test file gains one test (the sweep held at a start of 0.1, the same arc as `new` where the difference is exact, and every refusal).
+
+### 23.3 Decisions, for and against
+
+1. **The corpus is generated, files follow Q11.** No file is downloaded; no licence question arises. For: the truth is closed form per case, and a downloaded file has none. Against: generated files have none of the oddities of real exporters (xdata, `102` groups, handles on every record, dictionaries): the generators write no handles. A real-file tier needs a named, licensed set (Q11) and is left.
+2. **Truth in the file's terms, the consequence in the checker.** An extrusion down is a flag on the case, and the checker negates x, reverses the sense and negates elevation and thickness. For: a case reads as the drawing it describes. Against: the mirror rule lives in the checker (once, in closed form), so a bug in it and one in the reader could agree; the rule is pinned by the exact-ends cases in `entities.rs` (DX2).
+3. **The testkit does not depend on `scx-dxf`.** For: no cycle with the dev-dependency (the layer rule), and a reader's bug cannot reach its own corpus. Against: the group-code type table of the binary writer is written twice.
+4. **Nested inserts use quarter turns and scales 1/2, 1, 2 and dyadic shifts, so the composition is exact** and compared with `==`. For: the truth is exact. Against: arbitrary angles are covered by `entities.rs` (tolerance), not here.
+5. **A bulged path is written as a `LWPOLYLINE` for an even vertex count and as `POLYLINE` with `VERTEX` and `SEQEND` for an odd one.** For: both forms in one generator with no extra parameter. Against: a form is tied to a count (the equality of the two forms is DX2's test).
+6. **Random numbers are multiples of 1/64**, so that sums are often exact and a reader that rounds shows. Against: it samples less of the doubles; the bulges and `entities.rs` use arbitrary ones.
+
+### 23.4 Measured (release, throwaway timer in the ignored test `corpus_timings`; main build machine under other jobs' load)
+
+| | |
+|---|---|
+| the 221-case corpus: generate | 3.4 ms |
+| write all three forms (784,058 bytes) | 5.9 ms |
+| read and check all three forms | 15.4 ms |
+| 10,000 random entities: generate / write (ascii and binary) | 18.3 / 27.2 ms |
+| ... read ascii (1.57 MB) / binary (1.47 MB) | 19.9 / 10.3 ms |
+| 100,000 entities: generate / write | 168 / 252 ms |
+| ... read ascii (15.7 MB) / binary (14.7 MB) | 194 / 121 ms (81 and 121 MB/s) |
+
+The non-ignored corpus tests take 0.07 s and 0.17 s (debug).
+
+### 23.5 Open questions
+
+1. A real-file tier (Q11): a named permissively licensed set, with licence and provenance recorded per file, would add the oddities the generators lack.
+2. DX3's and DX4's writer (`read(write(p))` identity) will want the same `Shape`s; `entity_groups` is the shape-to-groups writer to share.
+3. Fit-point splines are checked only to pass through their points (the truth for the curve between them is the interpolation's, not the file's).

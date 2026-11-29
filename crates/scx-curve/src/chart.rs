@@ -34,6 +34,12 @@
 //! with different lifts. The maker (scx-surface `pcurve_of`) centres the line on the
 //! curve's lifted values and checks that they stay within a quarter period of it, so the
 //! nearest lift is the curve's own with a quarter period to spare.
+//!
+//! The pcurve's parameter can be the 3-D curve's moved by a [`ParamShift`]
+//! ([`OnChart::reparametrized`]): the uv at `s` is the chart's at `t = shift.unapply(s)`,
+//! the jet's `k`-th derivative scaled by `stretch^k`. A body's transform that shifts an
+//! edge's parameter (a conic placed on its principal axes, 63 §3.2) moves the pcurve so,
+//! exactly; `over` and the reference stay on the 3-D curve's parameter.
 
 use core::f64::consts::PI;
 
@@ -52,6 +58,7 @@ use scx_nurbs::Approach;
 
 use crate::arcs::Arcs;
 use crate::curve::Curve;
+use crate::edit::ParamShift;
 use crate::error::{CurveError, Degenerate, Part};
 
 /// A component within this fraction of the other is on the axis between two arcs: the
@@ -222,6 +229,11 @@ pub struct OnChart {
     chart: Chart,
     over: Extent1d,
     reference: [Point2; 2],
+    /// The pcurve's parameter is the 3-D curve's moved by this ([`ParamShift::NONE`] for
+    /// one made at the curve's own).
+    shift: ParamShift,
+    /// The 3-D curve's domain moved by `shift`.
+    domain: ParamDomain,
 }
 
 impl OnChart {
@@ -248,12 +260,50 @@ impl OnChart {
         if !reference.iter().all(|p| p.x.is_finite() && p.y.is_finite()) {
             return Err(CurveError::NotFinite(Part::Origin));
         }
+        let domain = curve.domain();
         Ok(Self {
             curve,
             chart,
             over,
             reference,
+            shift: ParamShift::NONE,
+            domain,
         })
+    }
+
+    /// The same pcurve at the parameter moved by `shift`: the uv at `shift.apply(t)` is
+    /// this pcurve's at `t` (a shift already held is composed with it).
+    ///
+    /// # Errors
+    ///
+    /// [`CurveError::NotFinite`] ([`Part::Origin`]) where the composed shift or the moved
+    /// domain overflows.
+    pub fn reparametrized(&self, shift: ParamShift) -> crate::Result<Self> {
+        let shift = self
+            .shift
+            .then(shift)
+            .ok_or(CurveError::NotFinite(Part::Origin))?;
+        self.with_shift(self.curve.clone(), shift)
+    }
+
+    /// This pcurve's lift over `curve` at `shift`, the domain moved to match.
+    fn with_shift(&self, curve: Curve, shift: ParamShift) -> crate::Result<Self> {
+        let domain = shift
+            .domain(curve.domain())
+            .ok_or(CurveError::NotFinite(Part::Origin))?;
+        Ok(Self {
+            curve,
+            shift,
+            domain,
+            ..self.clone()
+        })
+    }
+
+    /// How the pcurve's parameter is the 3-D curve's moved: the uv at `s` is the chart's
+    /// of the curve at `shift.unapply(s)`.
+    #[must_use]
+    pub const fn shift(&self) -> ParamShift {
+        self.shift
     }
 
     /// The 3-D curve.
@@ -268,7 +318,7 @@ impl OnChart {
         &self.chart
     }
 
-    /// The span the lift was made over.
+    /// The span the lift was made over, on the 3-D curve's parameter.
     #[must_use]
     pub const fn over(&self) -> Extent1d {
         self.over
@@ -280,10 +330,10 @@ impl OnChart {
         self.reference
     }
 
-    /// The 3-D curve's domain.
+    /// The pcurve's domain: the 3-D curve's, moved by the [`Self::shift`].
     #[must_use]
-    pub fn domain(&self) -> ParamDomain {
-        self.curve.domain()
+    pub const fn domain(&self) -> ParamDomain {
+        self.domain
     }
 
     /// The uv at `t`.
@@ -321,7 +371,29 @@ impl OnChart {
         if D + 1 > TERMS {
             return undefined_jet();
         }
-        self.chart_jet(t, self.curve.jet_over::<T, D>(t, side), side)
+        if self.shift == ParamShift::NONE {
+            return self.chart_jet(t, self.curve.jet_over::<T, D>(t, side), side);
+        }
+        let l = T::lift;
+        let k = l(self.shift.stretch());
+        let at = t * k - l(self.shift.by());
+        let mut c = self.curve.jet_over::<T, D>(at, side);
+        let mut scale = k;
+        for d in &mut c.d {
+            *d = *d * scale;
+            scale = scale * k;
+        }
+        self.chart_jet(at, c, side)
+    }
+
+    /// The 3-D curve's parameters over the pcurve's `[a, b]`: `[a, b]` itself unshifted,
+    /// else its image under [`ParamShift::unapply`] in interval arithmetic (outward, so it
+    /// holds every rounding of the map).
+    fn curve_span(&self, a: f64, b: f64) -> Ivl {
+        if self.shift == ParamShift::NONE {
+            return Ivl::new(a, b);
+        }
+        Ivl::new(a, b) * Ivl::from(self.shift.stretch()) - Ivl::from(self.shift.by())
     }
 
     /// An enclosure of the uv over `[a, b]`, `a < b`: the chart's inverse of the 3-D curve's
@@ -330,20 +402,29 @@ impl OnChart {
     /// point in the box.
     #[must_use]
     pub fn enclose_over(&self, a: f64, b: f64) -> Point2<Ivl> {
+        let ts = self.curve_span(a, b);
+        let (ta, tb) = (ts.lo, ts.hi);
         let c = CurveJet {
-            point: self.curve.enclose_over(a, b),
+            point: self.curve.enclose_over(ta, tb),
             d: [],
         };
-        self.chart_jet::<Ivl, 0>(Ivl::new(a, b), c, Approach::Above)
-            .point
+        self.chart_jet::<Ivl, 0>(ts, c, Approach::Above).point
     }
 
     /// An enclosure of the uv and its first derivative over `[a, b]`, `a < b`, as
     /// [`OnChart::enclose_over`]: through the 3-D curve's [`Curve::enclose_jet_over`].
     #[must_use]
     pub fn enclose_jet_over(&self, a: f64, b: f64) -> CurveJet2<1, Ivl> {
-        let c = self.curve.enclose_jet_over(a, b);
-        self.chart_jet(Ivl::new(a, b), c, Approach::Above)
+        let ts = self.curve_span(a, b);
+        let (ta, tb) = (ts.lo, ts.hi);
+        let mut c = self.curve.enclose_jet_over(ta, tb);
+        if self.shift != ParamShift::NONE {
+            let k = Ivl::from(self.shift.stretch());
+            for d in &mut c.d {
+                *d = *d * k;
+            }
+        }
+        self.chart_jet(ts, c, Approach::Above)
     }
 
     /// The uv and its first `D` derivatives at `t` from the 3-D curve's jet `c` at `t`
@@ -464,14 +545,32 @@ impl OnChart {
     }
 
     /// The same pcurve run the other way, `C'(t) = C(-t)`: the 3-D curve reversed, the
-    /// span negated and the reference's ends swapped.
+    /// span negated and the reference's ends swapped; a shift's `by` negated (the uv at `s`
+    /// was the curve's at `s stretch - by`, so at `-s` it is the reversed curve's at
+    /// `s stretch + by`), and the domain reversed with it.
     #[must_use]
     pub fn reversed(&self) -> Self {
+        let curve = self.curve.reversed();
+        let (shift, domain) = if self.shift == ParamShift::NONE {
+            (ParamShift::NONE, curve.domain())
+        } else {
+            // The uv at `-s` is this pcurve's at `s`. The domain is the reversed curve's
+            // moved by the new shift, as a record read rebuilds it; that is this one's
+            // negated, which stands in should the move overflow (the same set, its own base).
+            // `0.0 - by`, not `-by`: a zero shift stays +0, as composing on read gives it.
+            let shift = ParamShift::affine(0.0 - self.shift.by(), self.shift.stretch());
+            let domain = shift
+                .domain(curve.domain())
+                .unwrap_or_else(|| self.domain.negated());
+            (shift, domain)
+        };
         Self {
-            curve: self.curve.reversed(),
+            curve,
             chart: self.chart,
             over: self.over.negated(),
             reference: [self.reference[1], self.reference[0]],
+            shift,
+            domain,
         }
     }
 
@@ -482,10 +581,18 @@ impl OnChart {
     ///
     /// As [`Curve::restrict`].
     pub fn restrict(&self, e: Extent1d) -> crate::Result<Self> {
-        Ok(Self {
-            curve: self.curve.restrict(e)?,
-            ..self.clone()
-        })
+        if self.shift == ParamShift::NONE {
+            let curve = self.curve.restrict(e)?;
+            let domain = curve.domain();
+            return Ok(Self {
+                curve,
+                domain,
+                ..self.clone()
+            });
+        }
+        let on_curve = Extent1d::new(self.shift.unapply(e.min()), self.shift.unapply(e.max()))
+            .ok_or(CurveError::NotFinite(Part::Origin))?;
+        self.with_shift(self.curve.restrict(on_curve)?, self.shift)
     }
 
     /// The same pcurve moved by `turns` whole periods in `u` and `v` (a coordinate with no
@@ -1218,5 +1325,122 @@ pub(crate) mod tests {
             )
             .is_err()
         );
+    }
+
+    /// Shifts to move by: an angle's (stretch one) and a parabola's (stretched).
+    fn shifts() -> [ParamShift; 3] {
+        [
+            ParamShift::affine(0.37, 1.0),
+            ParamShift::affine(-1.9, 1.0),
+            ParamShift::affine(0.6, 2.5),
+        ]
+    }
+
+    #[test]
+    fn a_shifted_pcurve_is_the_pcurve_at_the_moved_parameter() {
+        let close = |a: f64, b: f64, scale: f64| (a - b).abs() <= 1e-12 * scale.max(1.0);
+        for (oc, _) in pairs() {
+            for sh in shifts() {
+                let moved = oc.reparametrized(sh).unwrap();
+                assert_eq!(moved.shift(), sh);
+                let k = sh.stretch();
+                for i in 0..40 {
+                    let t = -0.3 + 0.17 * f64::from(i);
+                    let s = sh.apply(t);
+                    let (a, b) = (
+                        oc.jet::<3>(t, Approach::Above),
+                        moved.jet::<3>(s, Approach::Above),
+                    );
+                    assert!(
+                        close(a.point.x, b.point.x, a.point.x.abs())
+                            && close(a.point.y, b.point.y, a.point.y.abs()),
+                        "{oc:?} {sh:?} {t}: {a:?} {b:?}"
+                    );
+                    let mut scale = k;
+                    for (da, db) in a.d.iter().zip(&b.d) {
+                        let want = *da * scale;
+                        let size = want.length();
+                        assert!(
+                            close(want.x, db.x, size) && close(want.y, db.y, size),
+                            "{oc:?} {sh:?} {t}: {a:?} {b:?}"
+                        );
+                        scale *= k;
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_shift_composes_and_reverses() {
+        for (oc, _) in pairs() {
+            let [a, b, c] = shifts();
+            let twice = oc.reparametrized(a).unwrap().reparametrized(c).unwrap();
+            let once = oc.reparametrized(a.then(c).unwrap()).unwrap();
+            let back = oc.reparametrized(b).unwrap().reversed();
+            for i in 0..20 {
+                let s = -1.0 + 0.31 * f64::from(i);
+                let (p, q) = (twice.point(s), once.point(s));
+                assert!((p - q).length() <= 1e-12, "{oc:?} {s}: {p:?} {q:?}");
+                // Reversed: the uv at `-s` is the shifted pcurve's at `s`.
+                let fwd = oc.reparametrized(b).unwrap().point(s);
+                let rev = back.point(-s);
+                assert!((fwd - rev).length() <= 1e-12, "{oc:?} {s}: {fwd:?} {rev:?}");
+            }
+            assert_eq!(back.reversed().shift(), b);
+        }
+    }
+
+    #[test]
+    fn shifted_intervals_enclose_the_values() {
+        for (oc, _) in pairs() {
+            for sh in shifts() {
+                let moved = oc.reparametrized(sh).unwrap();
+                for i in -5..30 {
+                    let lo = 0.21 * f64::from(i);
+                    for w in [0.0, 1e-6, 0.3] {
+                        let box0 = moved.enclose_over(lo, lo + w);
+                        let box1 = moved.enclose_jet_over(lo, lo + w);
+                        for j in 0..=8 {
+                            let s = lo + w * f64::from(j) / 8.0;
+                            let p = moved.jet::<1>(s, Approach::Above);
+                            let holds = |i: Ivl, x: f64| i.lo <= x && x <= i.hi;
+                            assert!(
+                                holds(box0.x, p.point.x) && holds(box0.y, p.point.y),
+                                "{oc:?} {sh:?} [{lo}, {}] {s}: {box0:?} {p:?}",
+                                lo + w
+                            );
+                            assert!(
+                                holds(box1.d[0].x, p.d[0].x) && holds(box1.d[0].y, p.d[0].y),
+                                "{oc:?} {sh:?} [{lo}, {}] {s}: {box1:?} {p:?}",
+                                lo + w
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_shifted_pcurve_inverts_on_its_own_parameter() {
+        use scx_num::budget::{Budget, Stop};
+        for (oc, _) in pairs() {
+            for sh in shifts() {
+                let moved = oc.reparametrized(sh).unwrap();
+                assert_eq!(moved.domain(), sh.domain(oc.domain()).unwrap());
+                for t in [0.4, 2.0, 5.1] {
+                    let s = sh.apply(t);
+                    let foot = moved
+                        .closest(moved.point(s), &mut Budget::unlimited(), &Stop::new())
+                        .unwrap();
+                    assert!(foot.distance <= 1e-9, "{oc:?} {sh:?} {t}: {foot:?}");
+                    assert!(
+                        (moved.point(foot.at) - moved.point(s)).length() <= 1e-9,
+                        "{oc:?} {sh:?} {t}: {foot:?}"
+                    );
+                }
+            }
+        }
     }
 }

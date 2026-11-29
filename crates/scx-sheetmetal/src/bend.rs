@@ -5,10 +5,11 @@
 use scx_num::fmath;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
+use scx_num::vector3d::Vec3;
 
 use crate::hermite::ROUNDING;
 use crate::joint::{Bend, BendSide, Datum, Joint};
-use crate::rigid::Rigid2;
+use crate::rigid::{Rigid2, Rigid3};
 use crate::rule::BendRule;
 
 /// A joint's frame in the flat: where its `a` anchor lies, the joint's direction, and the
@@ -98,7 +99,7 @@ impl JointFrame {
 
 /// Turned a quarter turn clockwise: with a panel's material on the left of an anchor, the other
 /// panel's side.
-fn right_of(v: UnitVec2) -> UnitVec2 {
+pub(crate) fn right_of(v: UnitVec2) -> UnitVec2 {
     v.perp().perp().perp()
 }
 
@@ -196,11 +197,73 @@ impl BendMap {
         )
     }
 
+    /// How far each anchor lies from its panel's tangent line, toward the sharp (mm).
+    pub(crate) const fn setback(&self) -> f64 {
+        self.setback
+    }
+
     /// A panel's tangent line across the joint, and the way from it toward the sharp.
-    const fn side(&self, side: Side) -> (f64, f64) {
+    pub(crate) const fn side(&self, side: Side) -> (f64, f64) {
         match side {
             Side::A => (-self.setback, 1.0),
             Side::B => (self.width - self.setback, -1.0),
         }
+    }
+}
+
+/// Where a bend's sheet lies round its axis, in the bend's frame at its `a` anchor: `x` along
+/// the joint, `y` toward the material on the `a` panel's side of it (the panel's normal), `z`
+/// across the joint toward the `b` panel. The pin's `Wrap`, shared by the fold and the torn end;
+/// its turn reads [`BendSide`] where the pin's read a bool.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Wrap {
+    /// 1 where the bend turns toward the material, so the sheet runs round its outside; −1
+    /// where it turns away.
+    pub(crate) sign: f64,
+    /// The sheet's radius round the axis on the panels' side (mm).
+    pub(crate) sheet: f64,
+    /// How far each anchor lies from its panel's tangent line, toward the sharp (mm).
+    pub(crate) setback: f64,
+    /// The neutral fibre's radius, `R + K T` (mm): the zone's width in the flat per radian.
+    pub(crate) neutral: f64,
+}
+
+impl Wrap {
+    /// The wrap of `bend` in a sheet `thickness` thick bent by `rule`.
+    pub(crate) fn of(bend: &Bend, thickness: Length, rule: BendRule) -> Self {
+        let (r, t) = (bend.radius.mm(), thickness.mm());
+        let (sign, sheet) = match bend.side {
+            BendSide::TowardMaterial => (1.0, r + t),
+            BendSide::AwayFromMaterial => (-1.0, r),
+        };
+        Self {
+            sign,
+            sheet,
+            setback: bend.setback(thickness).mm(),
+            neutral: r + rule.k() * t,
+        }
+    }
+
+    /// The point `along` the joint, turned `phi` round the bend from the `a` panel's tangent
+    /// line, `depth` into the material.
+    pub(crate) fn at(&self, along: f64, phi: f64, depth: f64) -> Vec3 {
+        let rho = self.sheet - self.sign * depth;
+        let (s, c) = fmath::sin_cos(phi);
+        Vec3::new(
+            along,
+            self.sign * (self.sheet - rho * c),
+            rho * s - self.setback,
+        )
+    }
+
+    /// The `b` anchor's frame, turned `angle` round the bend: its origin a setback back along
+    /// the `b` panel from where the bend ends, its `x` along the joint and its `y` the `b`
+    /// panel's normal.
+    pub(crate) fn across(&self, angle: f64) -> Rigid3 {
+        let (s, c) = fmath::sin_cos(angle);
+        let on = Vec3::new(0.0, self.sign * s, c);
+        let up = Vec3::new(0.0, c, -self.sign * s);
+        let end = self.at(0.0, angle, 0.0) - on * self.setback;
+        Rigid3::kept(end.to_point(), Vec3::X, up)
     }
 }

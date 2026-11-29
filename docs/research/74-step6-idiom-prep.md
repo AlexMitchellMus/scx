@@ -7040,6 +7040,151 @@ All three pass:
 There is no difftest. scx-boolean and scx-planar are untouched, and `flush_contact` is in
 no difftest group.
 
+## 48d. BW3d as built (11-29)
+
+§48c's open question 1: the torus overlay cost 174 units with the seat as `a` and 19 with
+the full torus as `a`, for the same two rectangles. The cause is general and sits in
+`scx_planar::crossings`, not in the planar Boolean's sweep, so the fix is there. Results are
+unchanged and every flush case now costs the same in either order.
+
+### 48d.1 Cause
+
+`crossings` takes one curve as implicit and walks the other's parameter range, halving each
+piece until it is decided. The choice between two curves of one rank (two lines, or two
+conics that are not flat) was by their numbers' bit key, which is arbitrary in geometry.
+
+When two collinear lines overlap and the shorter one is parameterised, its root piece lies
+wholly on the longer, and the overlap is reported at once (1 unit). When the longer one is
+parameterised, the implicit function is zero on the inside part of its range, and the
+halving runs down to the resolution at the shorter line's end (about 79 units).
+
+The Boolean's `cut` crosses every atom pair `i < j`, so the pair set is the same either way.
+Swapping the operands mirrors the chart, which flips which line has the smaller key. With
+side-channel counts per pair:
+
+- seat as `a`: two pairs (a short edge lying on a long edge, sharing an end) cost 79 each,
+  174 in all;
+- torus as `a`: the same configuration came out with the short edge parameterised and cost
+  1, 19 in all.
+
+### 48d.2 What changed
+
+- Between curves of one rank, `crossings` takes the longer one as implicit, measured by the
+  squared diagonal of its control points' box (`Rat::reach`, private). Ties fall back to the
+  key. The rule is still symmetric in `(a, b)`, so swapping the curves repeats the same
+  computation bit for bit (the existing `swapping_the_curves_swaps_the_brackets_and_repeats_bit_for_bit`
+  passes).
+- No public API changed. Only the work `crossings` does changes: the brackets it reports are
+  the same closed forms, and every test passes.
+
+### 48d.3 Decisions (for and against)
+
+1. **Fixed in `crossings`, not by ordering operands in `flush_contact`.**
+   - For: the cost was in every caller of `crossings` that meets a line lying on a longer
+     one: the planar Boolean, the hidden-line views, split and imprint. One rule fixes all of
+     them, and the Boolean needs no ordering.
+   - Against: it touches a shared path, so difftest applies and the work moves in callers
+     outside this task (48d.5).
+   - Rejected: canonicalising the operand order in `flush_contact`. It hides the cost for one
+     caller and leaves the asymmetry in the Boolean.
+2. **Length by the control points' box, not arc length.**
+   - For: one pass over the points, no evaluation, and it contains the curve for every
+     rational form we chart. For two lines it is their squared length.
+   - Against: for conics the box can overstate a short, strongly curved arc. That only moves
+     which one is walked, never the answer.
+3. **Longer implicit, not shorter.**
+   - For: the walked curve's range is cut by where it leaves the other. When the walked curve
+     lies wholly on the other, there is nothing to halve.
+   - Against: a short curve crossing near a long curve's end can need more pieces when the
+     short one is walked (48d.5, the hlr increases).
+
+### 48d.4 Tests
+
+- New in `crates/scx-bodyq/tests/flush_contact.rs` (14 tests, was 13):
+  `a_face_on_a_nurbs_surface_is_unsettled`. A box's bottom is replaced by its plane's NURBS
+  image (the same points, in the same uv) and set on another box's top. Every pair reported
+  has `FlushDoubt::Surface`, the bottom on the top among them, and nothing is flush. This
+  closes §48c's open question 2 without a new testkit body. Cones on different apexes do not
+  reach the doubt: they are told apart in closed form (`Same::No`).
+- No test removed.
+
+### 48d.5 Work (before / after)
+
+The measure is budget units in a debug build, from throwaway instrumentation (an append to a
+file per process in `flush_contact` and `crossings`, deleted). "Before" is main with the new
+test; the same 1449 tests pass on both sides.
+
+`flush_contact`, every case:
+
+| Case | Before units | After units | Flush / unsettled |
+|---|---|---|---|
+| box on box | 109 | 109 | 1 / 0 |
+| overlapping boxes, two placings | 89, 85 | 89, 85 | 0 / 0 |
+| offset boxes, four cases | 107, 37, 88, 261 | 107, 37, 88, 261 | 1, 1, 1, 0 / 0 |
+| every flush pair in order (slab and L, three more) | 155, 37, 107, 107 | 71, 37, 107, 107 | 1 / 0 |
+| stacked posts, two cases | 439, 223 | 431, 219 | 1 / 0 |
+| peg through | 242 | 113 | 1 / 0 |
+| peg halfway, both orders | 121, 117 | 119, 119 | 1 / 0 |
+| thin peg, peg apart | 35, 23 | 35, 23 | 0 / 0 |
+| ball in seat, both orders | 196, 195 | 32, 32 | 1 / 0 |
+| ball raised, both orders | 13, 13 | 13, 13 | 0 / 0 |
+| frustum in countersink, both orders | 53, 53 | 53, 53 | 1 / 0 |
+| half frustum, raised, other angle | 46, 27, 33 | 46, 27, 33 | 1, 0, 0 / 0 |
+| cones: walls, cap | 25, 423 | 25, 415 | 0, 1 / 0 |
+| torus in seat, both orders | **191, 36** | **36, 36** | 1 / 0 |
+| torus raised, both orders | 17, 17 | 17, 17 | 0 / 0 |
+| tori both convex, thinner tube | 5, 17 | 5, 17 | 0 / 0 |
+| faces apart (two) | 1, 1 | 1, 1 | 0 / 0 |
+| same answer each time (peg, twice) | 242, 242 | 113, 113 | 1 / 0 |
+| face on a NURBS surface (new) | 91 | 91 | 0 / 5 |
+
+The torus is 36 both ways: §48c's 174 and 19 were the overlay's share of these 191 and 36.
+Every case that had an order gap now has none (torus, ball, peg halfway).
+
+`crossings`, over the 12 crates that call it (planar, boolean, bodyq, hlr, make, local,
+check, sheetmetal, tess, teeth, dxf, testkit): 1,513,680 units before, 1,225,017 after
+(-19 %), over 161,214 and 160,908 calls. 44 of 93 tests that call it changed:
+
+- Down (36 tests), the largest:
+  - hlr `the_named_parts_draw_with_no_uncertain_span`: 568,533 to 400,131;
+  - hlr `a_few_hundred_placements_draw_as_one`: 657,985 to 565,577;
+  - hlr `a_stopped_call_and_a_small_budget_say_so`: 200,340 to 177,369.
+- Planar-Boolean cases (scx-boolean `planar::tests`), all down:
+  - `a_corner_cut_is_an_l`: 150 to 36;
+  - `a_sheet_seen_from_below`: 872 to 856;
+  - `a_disc_inside_a_disc_and_a_ring`: 1024 to 1016;
+  - `an_operand_of_two_faces`: 303 to 297;
+  - `rectangles_touching_at_a_corner_stay_two_faces`: 172 to 168;
+  - `tangent_discs_are_undecided`: 229 to 227.
+- Up (8 tests), each a short curve crossing near a long one's end, where walking the short
+  curve now takes more pieces:
+  - hlr `a_short_budget_never_draws_complete`: 12,887 to 13,293 (+3 %);
+  - hlr `two_touching_boxes_draw_their_shared_edges_seen`: 558 to 850;
+  - hlr `an_edge_no_face_uses_is_drawn_like_any_other`: 239 to 430;
+  - planar `swapping_the_curves_swaps_the_brackets_and_repeats_bit_for_bit`: 1,944 to 2,124;
+  - hlr `a_cylinder_has_its_generators_at_plus_and_minus_r_from_the_axis`: 9,298 to 9,421;
+  - planar `a_crossing_near_an_arcs_end_is_narrowed_on_both_curves`: 120 to 208;
+  - hlr `the_cut_balls_rim_is_cut_where_it_touches_the_outline`: 3,939 to 4,010;
+  - hlr `a_sphere_with_an_inner_loop_keeps_its_interior_and_its_outline`: 2,896 to 2,922.
+
+### 48d.6 Deviations and open questions
+
+Deviation: fixed in `crossings` rather than by an operand order in `flush_contact` (the brief
+allowed either; the cause is general).
+
+1. Partial overlaps, where each line runs past the other, still halve to the resolution at
+   both ends whichever is walked. Reporting a collinear overlap from the end points in closed
+   form would remove that too.
+2. The 8 increases are crossings near an end of the longer curve. A rule that also weighs
+   where the curves meet might keep both gains; not tried.
+3. The choice changed for conic pairs too (all tests pass, totals down).
+
+### 48d.7 Checks
+
+See the hand-back: fmt, clippy (`-D warnings`) and nextest for scx-planar, scx-boolean,
+scx-bodyq, scx-testkit, scx-hlr and scx-make, doc tests for scx-planar and scx-bodyq, and
+difftest `t_slice` and `t_slice7`.
+
 ## 49. BW8c as built (11-28)
 
 BW8b's open question 46.5.1: `faces_on_one_surface` grew by neighbours, so a chain of planes
@@ -8824,3 +8969,273 @@ nextest set 833 passed, 21 skipped, `t_slice` 4 passed.
 2. A traced silhouette's crossing with a curved pcurve has neither a trim nor a meet (HL4's
    `Undecided::TrimCurve`).
 3. §55.4 finding 3 (`contains_uv` returning `None` at a boundary vertex's level) is unchanged.
+
+## 55e. HL8b as built (11-29)
+
+§55c.7's two open items: the T-pipe's 250 ms tight boxes, and the cut ball's +y side, loose
+where `contains_uv` cannot tell. Branch `hl8b`, one commit in `scx-bodyq` and `scx-brep`. No
+public API change.
+
+### 55e.1 The T-pipe: where the time went
+
+A throwaway harness (not committed) timed each of the T-pipe's tight boxes alone, cold and then
+warm, on one scratch. Every face is cheap: the cylinders take 430 and 298 cells in 58 and 52 µs,
+the planes 132 cells in under 2 µs. Nearly all of `prepare` is one edge, the pipes' intersection
+curve. The boolean hands it over as a degree-1 NURBS with 30,233 points, a polyline. Its box took
+160 cells and 269 ms cold, about 1.7 ms a cell. Each cell asks the curve's interval enclosure
+over the cell's parameter span, and over a polyline that walks every segment the span covers, so
+the early, wide cells read thousands of segments each.
+
+**The memo does not miss.** Three `prepare` calls on one scratch took 246 ms, then 0.20 and
+0.20 ms, and the warm calls added no entries and gave the same boxes. §55.5's "warm 53 ms" was
+the old drawing_perf column: it reused one scratch over at least five calls, so it averaged one
+cold 250 ms call with four 0.2 ms ones. §55c.2 already made that column cold. The warm call's
+0.2 ms is almost all this edge too (53 µs per box). The memo key holds the curve, so a lookup
+clones and compares 30,000 points.
+
+### 55e.2 The T-pipe: what changed
+
+`curve_max` (`crates/scx-bodyq/src/tight.rs`) gains a closed form on a polyline,
+`polyline_max`. It covers a non-rational degree-1 NURBS whose interval lies in its knot range.
+On `[a, b]` a coordinate's largest value is the larger of:
+
+- the enclosures at `a` and `b`, which the search already starts from;
+- the control points whose knots lie strictly inside `(a, b)`. These are the polyline's corners,
+  and they are read exactly.
+
+Each segment is a convex combination of its two control points, so no point of the curve lies
+beyond its segment's ends. `KnotVector` refuses an interior multiplicity above the degree, so the
+curve has no jump between segments. The result is therefore a certified upper bound. It is also
+the true maximum up to the end enclosures' rounding, so it is never looser than the search,
+whose answer is at least the true maximum and at least those same end enclosures. The charge is
+one unit for the ends and one for every 256 corners read, so the work stays proportional to what
+is read. Rational and higher-degree curves still use the search.
+
+### 55e.3 The cut ball: the boundary ray test
+
+`Face::contains_uv` (`crates/scx-brep/src/boundary.rs`) counts the boundary's crossings of a
+ray from the point. An endpoint level with the point leaves the ray undecided. It tried four
+rays, `+u`, `-u`, `+v` and `-v`, and answered `None` when all four were undecided. The cut ball's
+peak foot (u = 1/4 on the equator) is level with a boundary vertex both in `u` and in `v`.
+
+`side_at` now tries eight rays. Rays 4 to 7 are the four quarter turns followed by the oblique
+map `(x, y) -> (x + k y, y - k x)`, with `k` = 0.618033988749894... (the golden ratio's
+inverse). The map is linear with determinant `1 + k²` > 0, so winding numbers keep. It is
+applied in interval arithmetic to the query point, the piece boxes and the segment ends, so
+every turned box still encloses the turned piece and every crossing test is certified as before.
+
+The oblique rays are tried only after all four axis rays are undecided. An answer that was
+given before is therefore given the same way, and the only change is `None` to a certified
+answer. The shared budget of 4,096 box evaluations is unchanged, so a query costs no more than
+its cap. `Face::side_of_cell` calls the same routine and gains the same.
+
+With the foot told `Outside`, §55c's closed form gives the cut ball's +y side as the edges'
+maximum, the cut circle's top: 1.0 instead of 2.5.
+
+### 55e.4 Measurements
+
+Release drawing_perf on the main box, before (main `ba94033f`) and after run back to back.
+"prepare" is the cold column (§55c.2). Lines, spans, hidden and pending counts are the same on
+all 44 rows, and the work column differs only on the cut ball.
+
+| part | µs prepare | µs per view | work |
+|---|---|---|---|
+| tpipe | 253,464 -> 458 | 284,362 -> 31,790 | 242,226 -> 242,226 |
+| ball cut by a plane | 1,836 -> 149 | 1,978 -> 251 | 399 -> 318 |
+| block | 17.0 -> 16.7 | 65.3 -> 58.8 | 149 -> 149 |
+| cylinder | 77.7 -> 85.0 | 163.2 -> 167.8 | 534 -> 534 |
+| plate-12 | 11,039 -> 11,776 | 109,585 -> 109,745 | 210,692 -> 210,692 |
+| gear-60 | 1,326 -> 1,363 | 28,228 -> 28,219 | 89,770 -> 89,770 |
+| interleaved-grids-8 | 1,137 -> 1,207 | 40,984 -> 43,230 | 113,365 -> 113,365 |
+
+The other 37 rows are within the same noise (the machine was loaded). The work column is unchanged on
+every other part, so their least budgets are untouched.
+
+Tight-box cells (budget units) from the harness:
+
+| entity | units before | units after | cold µs before | cold µs after |
+|---|---|---|---|---|
+| T-pipe intersection edge (30,233 points) | 160 | 714 | 268,970 | 308 |
+| T-pipe cylinder face 0 (edges replayed) | 430 | 984 | 58.5 | 55.3 |
+| T-pipe cylinder face 5 (edges replayed) | 298 | 852 | 51.7 | 51.9 |
+| T-pipe circles, lines, planes | 132 / 6 / 132 | unchanged | | |
+| T-pipe `prepare`, one scratch, calls 1 / 2 / 3 | | | 246,554 / 201 / 196 | 520 / 202 / 200 |
+| cut ball sphere face (edges replayed) | §55c: about 1,000 searched cells on +y | 178 (its two edges' 38 + 140, no search) | | 91.7 |
+
+A face's units include its edges', replayed from the memo. The polyline edge's units rise
+from 160 to 714 because the charge now follows what is read: 6 sides x (1 + 30,233 / 256).
+At about 0.4 µs a unit that matches its 308 µs. Before, 160 units stood for 269 ms.
+
+The T-pipe's view is now `hidden_lines` (§55.6's `Pending::Curve` edges). Its work column is
+set there, which is why it does not move.
+
+### 55e.5 Findings
+
+1. **A polyline from the boolean.** The T-pipe's intersection curve is 30,233 points. That is
+   upstream (step 5's intersection output) and was not touched here. The tight box no longer
+   pays for it, but the memo's 53 µs per warm lookup and every other consumer still do.
+2. **Before the oblique rays, a `None` needed only a shared line.** A point level with
+   vertices on its `u` and `v` lines was enough, and such a point is common on symmetric models.
+   Now a `None` also needs a vertex on one of the four fixed oblique rays from the point, or the
+   budget spent, or the point within the `Near` depth of a piece.
+3. **The work column's least budget.** The cut ball's 399 -> 318 is the tight box's cells
+   falling to the edges' 178 replayed units, with no search. The view's least budget is now set by
+   `hidden_lines`.
+
+### 55e.6 Tests
+
+- `a_polyline_is_boxed_at_its_corners` (`crates/scx-bodyq/tests/tight_box.rs`) boxes an edge on
+  a 3,001-point polyline over a span that starts and ends inside segments. The truth is the
+  enclosed end points and the 2,940 corners between them, to the zone. The work is exactly
+  6 × (1 + 2,940 / 256) = 72 units.
+- `a_cut_ball_is_boxed_to_its_cut` (same file) checks that `contains_uv` tells the cut ball's
+  +y foot `Outside`, and boxes the body to [-r, -r, -r, r, 1, r] within two zones, at most 300
+  units on the sphere face.
+- `a_point_level_with_vertices_on_every_axis_ray_is_told` (`crates/scx-brep/src/boundary.rs`)
+  uses a diamond whose four vertices lie on the axis rays from its centre. It checks that each
+  side's end enclosure is level with the centre, that the centre is `Inside`, and that it is
+  `Outside` when the loop is reversed (a hole).
+
+With `RAYS` set back to 4, the cut-ball and diamond tests fail (`None` instead of `Outside` and
+`Inside`). No test removed or edited.
+
+### 55e.7 Gates (local)
+
+`cargo fmt --all --check`; `cargo clippy -p scx-bodyq -p scx-hlr -p scx-brep --all-targets --
+-D warnings`; `cargo nextest run -p scx-bodyq -p scx-hlr -p scx-brep -p scx-boolean` (777
+passed, 8 skipped; `scx-boolean` is the main `contains_uv` user), and again `-p scx-bodyq -p
+scx-brep` after the last test edit (417 passed, 1 skipped); `cargo test -p scx-difftest --test
+diff t_slice` (4 passed: `t_slice` and `t_slice7`, the groups that reach `contains_uv` through
+`scx_bodyq::classify_point`).
+
+### 55e.8 Open
+
+1. The boolean's 30,000-point intersection polyline (finding 1): a fitted curve, or a coarser
+   one with a certified distance, would serve every consumer.
+2. The memo's key clones and compares whole curves. A cheaper key (an id plus a version) would
+   remove the 53 µs warm lookup on large curves.
+3. The T-pipe's remaining 32 ms is `hidden_lines` on its three `Pending::Curve` edges.
+
+### 55e.9 Proposed 04 row
+
+| 11-29 | (For the owner's review) HL8b: a polyline edge's tight box side is its largest corner or end, read in closed form, and the boundary ray test tries four oblique rays after the four axis ones, so a point level with vertices on both its lines is told. Results unchanged, or tighter where the test answered `None` before (the cut ball's +y side, 2.5 -> 1.0) | T-pipe view 284 -> 32 ms, prepare 253 -> 0.5 ms (the cost was one 30,233-point intersection polyline, 1.7 ms per cell; the memo was not missing, §55.5's "warm" was one cold call in a five-call mean). Cut ball view 2.0 -> 0.25 ms. The polyline edge's budget units rise 160 -> 714, as the charge now follows the corners read (one unit per 256); counts and the work column unchanged elsewhere. Open: the boolean's 30k-point polyline, the memo's whole-curve key, the T-pipe's `Pending::Curve` drawing | 74 §55e |
+
+## 56. BW7 as built (11-29)
+
+`scx_bodyq::thin_places(&Brep, below: Length, &mut Budget, &Stop) -> Result<Vec<ThinPlace>,
+ThinError>` in `crates/scx-bodyq/src/thin.rs`, new (the pin has no thin-place query).
+`ThinPlace { faces: [FaceId; 2], closest: BoundaryGap, under: Under, across: Across }`;
+`Under::{Proved, Level}`; `Across::{Material, Air, Undecided}`; `ThinError::{Short(Box<Cut>),
+Query(BodyqError)}` with `Cut { faces, reached: BoundaryGap, why: Short, found: Vec<ThinPlace> }`.
+It is built on BW3's `faces_contact` (§48); `contact.rs` is untouched.
+
+### 56.1 Behaviour
+
+- **The definition (Q4).** A thin place is a pair of one body's faces that share no edge and no
+  vertex and whose least distance is below `below`, with a certified bracket.
+- **Pairs.** Faces are taken in id order and every pair `i < j` is tried once. A pair whose faces
+  share a vertex (so every pair sharing an edge) is left out whole. A pair whose certified face
+  boxes are farther apart than `below` (the box distance less 8 ulps relative) is passed over at
+  no cost.
+- **Bracket.** Each remaining pair is one `faces_contact` call with `Aim::Decide { allowance:
+  below, width: coincidence }`. `Bracket::exceeds(below)` then says: above, not thin; at or under,
+  `Under::Proved`; undecided at the coincidence, `Under::Level` (reported, since it may be thin).
+- **Which side.** The region holding the witness's midpoint (`classify_point`) gives `Material`
+  (a thin wall) or `Air` (a narrow slot). A midpoint on the boundary (a witness along a third
+  face's rim, as on a slot's end cap) is tried again with the witness moved its own length square
+  to itself, four ways, kept only where both moved ends pass `face_contains` on their faces.
+  Still on the boundary, or no witness: `Undecided`.
+- **Budget.** All pairs share one budget, so the same body gives the same places and work. A
+  spent budget, `Stop`, or a bracket that cannot be cut finer gives `ThinError::Short` with the
+  pair it was on, what that pair reached, and the places found before it. A `below` that is not
+  finite and above zero is refused (`Tolerance`), and so is a body with no face (`EmptyBody`).
+
+### 56.2 Decisions
+
+- **Pairs that share a vertex are left out whole, not only near the shared edge (74 §2.3).** For:
+  "a pair of faces closer than `below` away from their common edge" needs a distance that leaves
+  out a neighbourhood of the edge, and how big a neighbourhood is a choice with no closed-form
+  truth (it scales with the dihedral angle). Whole exclusion is exact and matches Q4's wording
+  "opposite faces not sharing an edge". Against: a wedge thin near the edge its faces share, and a
+  thin fin made of two faces that meet at its tip, are not found (56.6 q1).
+- **The aim is a decision at `below`, not a width.** For: a pair well above `below` is decided
+  after a few pops, and only pairs near the threshold close to the coincidence. Against: a
+  reported place's bracket is only as narrow as the decision needed. A place proved under
+  `below` can be wider than the coincidence; callers wanting the gap itself call `faces_contact`
+  with a width.
+- **`Across` from the witness midpoint.** For: one point classification per place, and it tells
+  a thin wall from a narrow slot, which a "where is it thin" caller needs. Against: a curved gap
+  whose straight witness leaves the region between the faces can be misread; no case seen yet.
+- **The moved witness.** For: a witness on a slot's end cap rim, the closest points being on the
+  edges, left the slot `Undecided` on the first build; moving it square to itself puts the
+  midpoint inside the slot. Against: up to 8 `face_contains` and 4 extra classifications per
+  undecided place.
+- **`ThinError::Short` boxes its `Cut`.** `result_large_err` (the cut carries a `Vec` and a
+  `BoundaryGap`).
+
+### 56.3 Tests (`crates/scx-bodyq/tests/thin.rs`, 8; every truth a closed form)
+
+Every pair's bracket must hold the true gap to 1e-5 mm, be no wider, and have a witness no longer
+than its upper end.
+
+- **A slab** 10 x 10 x 0.5. With below 1 there is one place, top and bottom at 0.5, `Proved`,
+  `Material`. With below 0.4 there is none.
+- **Shared edges left out.** A block 10 x 7 x 0.5 with below 100 has exactly the three opposite
+  pairs, at 0.5, 10 and 7, all `Material`. The 12 pairs that share an edge are left out.
+- **At the threshold.** The slab with below 0.5 is `Proved` with its upper end at most 0.5, or
+  `Level` straddling it.
+- **A tube**, radii 5 and 4.5 and 20 long. There is one place, the two walls at 0.5 (coaxial;
+  BW3's level bound), `Material`.
+- **A slot** 2 wide, 4 deep and 30 long, in a block 20 x 10. With below 3 there are four `Air`
+  pairs at 2: the slot's walls, the two top faces, and each top face with the far slot wall. With
+  below 5 there are also three `Material` pairs at 4: the floor with the bottom, and each slot
+  wall with the bottom.
+- **Determinism.** The same places and the same work twice.
+- **A spent budget.** Half the full run's work gives `Short` with `Exhausted` and the places found
+  before it, a prefix of the full answer.
+- **Bad lengths.** 0, -1, NaN and infinity are each refused with `Tolerance`.
+
+### 56.4 Work (debug build, local box; units from the shared budget)
+
+| Body | Faces | below | Pairs tried | Units | Places | Time |
+|---|---|---|---|---|---|---|
+| slab | 6 | 1 | 1 | 13 | 1 | 3 ms |
+| slab | 6 | 0.4 | 0 (boxes apart) | 0 | 0 | 55 us |
+| slab | 6 | 0.5 | 1 | 13 | 1 | 5 ms |
+| block | 6 | 100 | 3 | 39 | 3 | 6 ms |
+| tube | 4 | 1 | 1 | 14 | 1 | 40 ms |
+| slot | 10 | 3 | - | 101 | 4 | 9 ms |
+| slot | 10 | 5 | - | 193 | 7 | 14 ms |
+
+The start is O(F²) box checks, which is nothing at these sizes but is the term that grows on a
+body of thousands of faces (56.6 q3). This is new code, so there is nothing before to compare.
+
+### 56.5 Deviations from 74
+
+- Pairs sharing a vertex or edge are left out whole, rather than only near the edge (56.2).
+- The leaf signature is `(&mut Budget, &Stop)`, not `&mut Cx`, as BW3.
+- The answer type is `ThinError` with `Cut` (the places found so far ride on `Short`).
+- `Across` is added.
+- Pairs come from O(F²) box checks, not a walk of the face tree against itself.
+
+### 56.6 Open questions
+
+1. Thin near a shared edge, such as a sharp wedge or a fin of two faces. Is it a distance that
+   leaves out a neighbourhood of the shared edge sized by the dihedral angle, or a separate
+   "sharp edge" query?
+2. A face thin against itself (one cylindrical face wrapped almost shut, a NURBS sheet folded
+   back) is not found, because self pairs are skipped. Is the self-distance away from the
+   face's own neighbourhood worth a search?
+3. The pairs: a self-walk of `Brep::face_tree` (pairs of nodes within `below`) in place of the
+   O(F²) start, once a body of thousands of faces wants it.
+4. `Across` reads one point. Should a curved gap whose witness leaves the region between the
+   faces be read along the witness?
+
+### 56.7 Checks
+
+`cargo nextest run -p scx-bodyq` (all pass), `cargo test --doc -p scx-bodyq`, and `cargo clippy
+-p scx-bodyq --all-targets -- -D warnings`, on the merged branch. No other crate changed.
+
+### 56.8 Proposed 04 row
+
+| 11-29 | (For the owner's review) BW7: `scx_bodyq::thin_places(&Brep, below, budget, stop) -> Vec<ThinPlace { faces, closest: BoundaryGap, under: Proved/Level, across: Material/Air/Undecided }>`, the pairs of one body's faces that share no edge or vertex and come within `below`. Each pair whose certified boxes come within `below` is decided against it by BW3's `faces_contact`; the witness midpoint's region says wall or slot. A short budget is `ThinError::Short` with the places found so far. | For: proved brackets from the contact search already trusted, closed-form truths (slab, tube, slot), and deterministic answer and work. Against: pairs sharing a vertex are left out whole, so a wedge thin near its edge and a face thin against itself are not found; the pairs come from an O(F²) start. | 74 §56 |
