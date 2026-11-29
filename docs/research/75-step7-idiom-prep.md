@@ -8266,18 +8266,26 @@ answering `Undecided` for the branch cylinder's seam line against the NURBS pipe
   boxes shared across patches, a larger change.
 - **Work added.** None measurable: two comparisons per `bezier` call. A twin over a rounded
   box now has the exact turn's four spans, not five, so the ray's work on it is the exact
-  box's (throwaway count, `Budget::used` for the seam line and a line off it, rounded box
-  before and after, exact box: see the hand-back). `slice_work.txt` is byte-identical with
+  box's. Throwaway count (`Budget::used`, radius-2 cylinder twin, `u` 2e-14 past the
+  turn): the seam line 419 units then `Undecided` before, 363 and two crossings after (the
+  exact box: 363 both times); a line off the seam 39 units in all four runs; 14 `u` knots
+  before, 12 after. `slice_work.txt` is byte-identical with
   `SCX_BLESS_WORK=1` over `t_slice` and `t_ssi`.
-- **Where each case stops**, before BO23b and after (`nurbs_faces_reach_their_stage`):
+- **Where each case stops**, before BO23b, after it on c6555ed7, and after the merge of
+  main (which brought BO24's fit of a pcurve with no closed form, §13.86):
 
-  | case | before | after |
-  | --- | --- | --- |
-  | spheres NURBS/analytic, analytic/NURBS, turned; cap | stage 5 `no_exact_pcurve` | same |
-  | spheres NURBS/NURBS; analytic sphere against NURBS block | stage 4 `ssi_pair` | same |
-  | bicylinder NURBS pipe; tpipe NURBS pipe | stage 2 `nurbs` (`Undecided` at the seam) | stage 5 `no_exact_pcurve` |
-  | bicylinder both NURBS | stage 2 `nurbs` | stage 4 `ssi_pair` `Unresolved` 8e-6 at `(2, 0, 1.5)`: both seams |
+  | case | before | BO23b | merged with BO24 |
+  | --- | --- | --- | --- |
+  | spheres NURBS/analytic; cap | stage 5 `no_exact_pcurve` | same | stage 5 `imprint_loops` |
+  | spheres analytic/NURBS; turned | stage 5 `no_exact_pcurve` | same | stage 5 `imprint_trace` |
+  | spheres NURBS/NURBS; analytic sphere against NURBS block | stage 4 `ssi_pair` | same | same |
+  | bicylinder NURBS pipe; tpipe NURBS pipe | stage 2 `nurbs` (`Undecided` at the seam) | stage 5 `no_exact_pcurve` | stage 5 `imprint_loops` |
+  | bicylinder both NURBS | stage 2 `nurbs` | stage 4 `ssi_pair` `Unresolved` 8e-6 at `(2, 0, 1.5)`: both seams | same |
 
+  With BO24 the pcurves on the NURBS faces are fitted, and the loops then fail as defects,
+  as §13.85's own fitter attempt did (`LoopOpen` with the seam on the circle, `Trace` with
+  it turned away). The test run (both tests' binary) takes 26 s after the merge, against
+  0.5 s before it: the fits.
 - **Tests.** `scx-curve` `arcs::a_turn_rounded_past_its_breaks_opens_no_sliver_span` (four
   spans, no sliver, end points on the circle, for the exact turn, `hi` 2e-14 past it, and
   both ends past). `scx-surface` `nurbs_hits::a_line_through_the_seam_of_a_box_rounded_past_the_turn_crosses_it`
@@ -8285,17 +8293,19 @@ answering `Undecided` for the branch cylinder's seam line against the NURBS pipe
 - **Stage 5 on the sphere twins: not built, the route found.** The sections a NURBS face
   meets come from `general::intersect` as `Curve::Nurbs` branches, each with a certified
   pcurve on both surfaces (`Branch::pcurves`, bounded by `Certificate::on_surface`).
-  `faceface`'s `traced` keeps only the 3D curve, and stage 5's exact writer recomputes each
-  pcurve with `pcurve_of`, which has no closed form for any curve on a NURBS surface
-  (`closed_form` and `on_chart` both answer none there), hence `NeedsFit`. Two routes, neither
-  the fitter: (A) keep the branch's pcurve on each face and let the draft take a given pcurve
-  for an (edge, surface) use, judged by the certificate as the edge's accuracy is; (B) give a
-  NURBS twin the chart of the analytic kind it is the image of, in the same uv (proved by
-  rebuilding the image and comparing nets), so `on_chart` answers. (A) is general (every
-  NURBS face, not only twins) and reuses proved data; (B) only serves twins and adds a
-  recognition per chart call. Recommended: (A), as its own task (`scx-brep` pcurve writer
-  API, `faceface` and the imprint carry the pcurves). The face's own boundary edges on a twin
-  also need pcurves on the NURBS face; whether the draft keeps their recorded ones is to be
-  checked first.
+  `faceface`'s `traced` keeps only the 3D curve, and stage 5 recomputes each pcurve: the
+  exact writer's `pcurve_of` has no closed form for any curve on a NURBS surface
+  (`closed_form` and `on_chart` both answer none there), so it was `NeedsFit`, and since
+  BO24 the fitter fits it. Two exact routes: (A) keep the branch's pcurve on each face and
+  let the draft take a given pcurve for an (edge, surface) use, judged by the certificate as
+  the edge's accuracy is; (B) give a NURBS twin the chart of the analytic kind it is the
+  image of, in the same uv (proved by rebuilding the image and comparing nets), so
+  `on_chart` answers. (A) is general (every NURBS face, not only twins), reuses proved data
+  and drops the fits' cost; (B) only serves twins and adds a recognition per chart call.
+  Recommended: (A), as its own task (`scx-brep` pcurve writer API, `faceface` and the
+  imprint carry the pcurves). Either way the loop defects come next: a closed NURBS face
+  whose `u` is bounded needs its seam treated as the analytic face's is (the writer's
+  periods come from `domain().u.period()`, none for a NURBS twin), or the twin a periodic
+  domain.
 - **Open.** The NURBS/NURBS cases' seam `ssi_pair`; a file's sliver knot span in the ray;
   stage 5 (A); stage 6 still not reached.

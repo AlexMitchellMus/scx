@@ -870,7 +870,7 @@ mod tests {
             assert_eq!(inner.len(), 5, "{lo} {hi}: {knots:?}");
             assert!(inner.windows(2).all(|w| w[1] - w[0] > 1.0), "{knots:?}");
             assert_eq!(ctrl.len(), 9);
-            for &(c, s, _) in [ctrl[0], ctrl[8]].iter() {
+            for &(c, s, _) in &[ctrl[0], ctrl[8]] {
                 assert!((c - 1.0).abs() < 1e-13 && s.abs() < 1e-13, "{c} {s}");
             }
         }

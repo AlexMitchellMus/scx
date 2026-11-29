@@ -223,7 +223,7 @@ fn a_line_through_the_seam_of_a_box_rounded_past_the_turn_crosses_it() {
     for ((t, p, contact), w) in got.iter().zip([1.0 / 3.0, 2.0 / 3.0]) {
         assert_eq!(*contact, Contact::Crossing);
         assert!((t - w).abs() * 12.0 <= 4.0 * TOL, "{t} vs {w}");
-        assert!((p.y.hypot(p.x) - 2.0).abs() <= 4.0 * TOL, "{p:?}");
+        assert!((fmath::hypot(p.x, p.y) - 2.0).abs() <= 4.0 * TOL, "{p:?}");
     }
 }
 
