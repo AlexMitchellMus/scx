@@ -76,7 +76,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
-use crate::certificate::{Local, Placed, Proof, prove};
+use crate::certificate::{Analytic, Local, Placed, Proof, prove};
 use crate::common::Axes;
 use crate::cone::Cone;
 use crate::cylinder::Cylinder;
@@ -228,6 +228,104 @@ pub fn recognize(
     }
 }
 
+/// One kind's candidate fitted to a NURBS surface's points: what a certificate is then
+/// asked about ([`crate::certificate::on_analytic`]). Not proved, not refuted.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct Candidate {
+    /// The fitted surface, its sense forward and its frame's x axis arbitrary.
+    pub analytic: Analytic,
+    /// The largest distance from it at a 9 x 9 grid over the extent, edges included: a
+    /// sample (rounded floating point), not a bound.
+    pub sampled: Length,
+}
+
+/// Each kind's candidate for the NURBS `surface` over `over`, simplest first (plane,
+/// sphere, cylinder, cone, torus), whatever its distance: [`recognize`]'s first two steps
+/// without its cut-off or its certificate, for a caller that wants each candidate's own
+/// verdict (a refutation with its witness included). A candidate whose grid distance is
+/// beyond `accuracy` is refined as [`recognize`] refines it. A kind whose fit does not
+/// build (a torus with no shared tube curvature, a cone with no apex) is left out, so the
+/// list may be empty. Any surface other than NURBS gives an empty list.
+///
+/// Leaf query (research 74 R8): charges `budget` (25 units for the first grid, 81 for the
+/// second, 30 for each refinement) and polls `stop`.
+///
+/// # Errors
+///
+/// `Refused` for an `over` the surface's domain does not hold ([`Surface::restrict`]'s
+/// errors), [`SurfaceError::Exhausted`] when the budget runs out, and
+/// [`SurfaceError::Stopped`] when `stop` is set.
+pub fn candidates(
+    surface: &Surface,
+    over: &Extent2d,
+    accuracy: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Candidate>, SurfaceError> {
+    stop.check().map_err(|_| SurfaceError::Stopped)?;
+    let restricted = surface.restrict(*over)?;
+    let Surface::Nurbs(n) = &restricted else {
+        return Ok(Vec::new());
+    };
+    let Some(norm) = normalised(n) else {
+        return Ok(Vec::new());
+    };
+    let tick = |budget: &mut Budget, work: u64| -> Result<(), SurfaceError> {
+        budget.charge(work).map_err(SurfaceError::Exhausted)?;
+        stop.check().map_err(|_| SurfaceError::Stopped)
+    };
+    tick(budget, (GRID * GRID) as u64)?;
+    let samples = grid_samples(&restricted, over, norm);
+    if samples.len() < GRID * GRID / 2 {
+        return Ok(Vec::new());
+    }
+    tick(budget, (DENSE * DENSE) as u64)?;
+    let pts = dense_points(&restricted, over, norm);
+    let acc_n = accuracy.length().mm() / norm.size;
+    let mut out = Vec::new();
+    for kind in KINDS {
+        let Some(mut theta) = candidate(kind, &samples) else {
+            continue;
+        };
+        if !(max_residual(kind, &theta, pts.iter().copied()) <= acc_n) {
+            tick(budget, LM_STEPS as u64)?;
+            refine(kind, &mut theta, &pts);
+        }
+        let sampled = max_residual(kind, &theta, pts.iter().copied()) * norm.size;
+        let Some(built) = build(kind, &theta, norm) else {
+            continue;
+        };
+        let Some(analytic) = Analytic::of(&built.surface) else {
+            continue;
+        };
+        if sampled.is_finite() {
+            out.push(Candidate {
+                analytic,
+                sampled: Length::from_mm(sampled),
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// The normalisation of `n`'s control box: its centre and diagonal; `None` for a box of no
+/// size or none at all.
+fn normalised(n: &NurbsSurface<3>) -> Option<Norm> {
+    let bbox = Extent3d::hull(
+        n.points()
+            .points()
+            .iter()
+            .map(|a| Point3::new(a[0], a[1], a[2])),
+    )?;
+    let (lo, hi) = (bbox.min(), bbox.max());
+    let size = (hi - lo).length();
+    (size > 0.0 && size.is_finite()).then(|| Norm {
+        centre: lo.midpoint(hi),
+        size,
+    })
+}
+
 // ---------------------------------------------------------------- the cone, closed form
 
 /// The cone over `over` as a plane, a cylinder or itself.
@@ -325,23 +423,10 @@ fn nurbs(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Recognized>, SurfaceError> {
-    let Some(bbox) = Extent3d::hull(
-        n.points()
-            .points()
-            .iter()
-            .map(|a| Point3::new(a[0], a[1], a[2])),
-    ) else {
+    let Some(norm) = normalised(n) else {
         return Ok(None);
     };
-    let (lo, hi) = (bbox.min(), bbox.max());
-    let size = (hi - lo).length();
-    if !(size > 0.0 && size.is_finite()) {
-        return Ok(None);
-    }
-    let norm = Norm {
-        centre: lo.midpoint(hi),
-        size,
-    };
+    let size = norm.size;
     let tick = |budget: &mut Budget, work: u64| -> Result<(), SurfaceError> {
         budget.charge(work).map_err(SurfaceError::Exhausted)?;
         stop.check().map_err(|_| SurfaceError::Stopped)
