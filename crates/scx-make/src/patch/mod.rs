@@ -30,18 +30,33 @@
 //! the side itself: bit for bit along `v = 0` and `v = 1`, to one rounding along `u = 0` and
 //! `u = 1`.
 //!
+//! **The n-sided patch, G1 inside.** Its faces are bicubically blended Coons patches
+//! (`hermite`): each takes its four sides and the derivative across each. Round the centre
+//! the spokes `e_j` are the first harmonic of the side middles (an affine regular n-gon, so
+//! `e_(j-1) + e_(j+1) = 2 cos(2 pi / n) e_j`), each inner curve a quartic from its middle
+//! that ends at the centre along `-e_j` with no curvature, and the two derivatives across
+//! it sum to `beta(t) L'(t)` with `beta = -2 cos(2 pi / n) t`; the centre's twists close
+//! that relation round the centre for every `n`. In homogeneous coordinates that is
+//! `D+ + D- = beta L'` with the weights' terms the same multiple, which projects to the two
+//! tangent planes being one along the curve: G1 by construction, where each side is smooth
+//! at its middle.
+//!
 //! **Certified.** The distance between each given curve and the patch is bounded by
 //! [`span_bound`](scx_surface::certificate::span_bound) between the corners (75 §13.18), every
 //! rounding counted; it covers the corner moves too. Across the n-sided patch's inner sides
 //! G0 holds by construction (one edge, both faces' sides the same homogeneous line) and the
-//! tangent planes are compared by interval enclosures ([`Tangency`]): proved within
-//! [`G1_ANGLE`] or reported [`Tangency::Unproven`], never assumed.
+//! angle of the normals is bounded over each piece of the side ([`Tangency`]), from the
+//! Bernstein coefficients of the normals and their cross product where the piece is a whole
+//! span of both patches, from a second-order Taylor form enclosed by intervals elsewhere:
+//! proved within [`G1_ANGLE`] or reported
+//! [`Tangency::Unproven`], never assumed.
 //!
 //! The face is bounded by `face` (MK15b): the Coons patch's face is `face` over the surface's
 //! whole domain, and the n-sided sheet writes the same iso-curve edges and line pcurves.
 
 mod coons;
 mod gordon;
+mod hermite;
 mod join;
 mod n_sided;
 
@@ -215,6 +230,10 @@ pub enum PatchUnsupported {
     /// An n-sided patch's centre (the mean of the sides' middles) is within the zone of a
     /// side's middle.
     Centre,
+    /// An n-sided patch's centre has no tangent plane: the first harmonic of the sides'
+    /// middles about it spans less than a plane (the middles on a line through it, within the
+    /// zone).
+    CentrePlane,
 }
 
 /// Why no patch was made.
@@ -279,6 +298,7 @@ impl PatchError {
             Self::Unsupported(PatchUnsupported::Form(_)) => "patch_curve_form",
             Self::Unsupported(PatchUnsupported::Weights) => "patch_weights",
             Self::Unsupported(PatchUnsupported::Centre) => "patch_centre",
+            Self::Unsupported(PatchUnsupported::CentrePlane) => "patch_centre_plane",
             Self::Compatible(_) => "patch_not_compatible",
             Self::Surface(_) => "patch_surface",
             Self::Fit(_) => "patch_fit",

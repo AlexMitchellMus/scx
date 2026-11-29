@@ -6,7 +6,8 @@
 //! ([`Join`]: of an undercut tooth, a proved crossing) and with the root fillets proved apart.
 //! An [`Outline`] (TE3) is one tooth of exact [`Piece`]s, repeated by exact rotation, of a
 //! shaft ([`external`]) or a broached hub ([`hub`], fitted to its shaft by [`hub_for`]). Its
-//! views (points, splines) follow.
+//! views (points, splines) follow. [`straight`] makes the straight-sided splines and
+//! serrations the same way: exact lines and arcs in an [`Outline`].
 //!
 //! - Each piece is a [`CurveFn<2>`](scx_nurbs::fit::CurveFn): one evaluator, generic over
 //!   [`Trig`](scx_num::trig::Trig), gives the point in `f64` with
@@ -21,10 +22,14 @@ mod error;
 mod hub;
 mod involute;
 mod join;
+pub mod master;
+pub mod mesh;
 mod outline;
+pub mod pair;
 mod piece;
 mod rack;
 mod separation;
+pub mod straight;
 
 pub use error::{Proof, Quantity, TeethError, TeethRefusal};
 pub use hub::{HubFit, HubForm, HubSpaces, hub_for};

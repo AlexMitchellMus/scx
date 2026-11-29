@@ -28,8 +28,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_brep::pcurve::moved_by_periods;
 use scx_brep::{
-    Brep, Changes, Document, EdgeId, EdgeShape, Entity, FaceId, FaceSide, LoopRecord,
+    Brep, Changes, Document, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceSide, LoopRecord,
     PcurveWriteError, RegionId, ShellId, ShellRecord, UseGeom, UvSide, VertexId,
 };
 use scx_curve::Curve;
@@ -242,6 +243,7 @@ pub(crate) fn build(
     } else {
         shells(ops, &mut m, &kept, &absorbed, doc, budget, stop)?;
     }
+    one_loop(&mut m)?;
     let (body, changes) = m.draft.finish(&doc).map_err(|_| defect())?;
     // A result that cannot be enclosed (a face or an edge with no box) is one its own
     // queries (classification, mass, the contract) cannot answer for: not a result.
@@ -650,6 +652,76 @@ fn spliced(
     }
     let view = m.draft.face(survivor).ok_or_else(defect)?;
     Ok(m.draft.exact_loops(view.surface(), &seqs, &doc))
+}
+
+/// Joins a face's loops that pass one vertex into one loop: the face's boundary there
+/// touches itself, so it is one walk passing the vertex twice (the loop that runs to the
+/// vertex, round the other loop from it, and on). The first loop stays first; a lone
+/// vertex's loop (one collapsed use) is left as it is.
+fn one_loop(m: &mut Imprint) -> Result<(), BooleanError> {
+    let faces: Vec<FaceId> = m.draft.faces().map(scx_brep::Face::id).collect();
+    for f in faces {
+        loop {
+            let view = m.draft.face(f).ok_or_else(defect)?;
+            let mut on: Vec<(VertexId, usize, usize)> = Vec::new();
+            for (l, lp) in view.loops().enumerate() {
+                if lp.uses().len() == 1 && lp.uses().all(|u| is_collapsed(m, u.record().edge)) {
+                    continue;
+                }
+                for (p, u) in lp.uses().enumerate() {
+                    if let Some(v) = u.start() {
+                        on.push((v.id(), l, p));
+                    }
+                }
+            }
+            on.sort_unstable();
+            let Some(((l, p), (k, q))) = on.windows(2).find_map(|w| match *w {
+                [(a, l, p), (b, k, q)] if a == b && l != k => Some(((l, p), (k, q))),
+                _ => None,
+            }) else {
+                break;
+            };
+            let surface = view.surface().clone();
+            m.draft
+                .edit_face(f, |r| {
+                    let mut other = r.loops.remove(k);
+                    let lp = r.loops.get_mut(l)?;
+                    lp.uses.rotate_left(p);
+                    other.uses.rotate_left(q);
+                    // The other loop's images moved by the whole periods between them at
+                    // the vertex, so the joined loop runs on in uv (a loop placed a turn
+                    // round a torus from the first).
+                    let gap = use_end(lp.uses.last()?, true) - use_end(other.uses.first()?, false);
+                    let domain = surface.domain();
+                    let whole = |g: f64, p: Option<f64>| p.map_or(0.0, |p| (g / p).round());
+                    let m = [
+                        whole(gap.x, domain.u.period()),
+                        whole(gap.y, domain.v.period()),
+                    ];
+                    if m != [0.0, 0.0] {
+                        for u in &mut other.uses {
+                            u.geom = moved_by_periods(&surface, &u.geom, m)?;
+                        }
+                    }
+                    lp.uses.append(&mut other.uses);
+                    Some(())
+                })
+                .flatten()
+                .ok_or_else(defect)?;
+        }
+    }
+    Ok(())
+}
+
+/// Where a use's image in uv ends (`end`) or starts, in the use's own sense.
+fn use_end(u: &EdgeUse, end: bool) -> Point2 {
+    match &u.geom {
+        UseGeom::Pcurve { curve, interval } => {
+            let last = end == (u.sense == Sense::Forward);
+            curve.point(if last { interval.max() } else { interval.min() })
+        }
+        UseGeom::Point(p) => *p,
+    }
 }
 
 /// Whether draft edge `e` is collapsed (a pole, or a lone vertex's).

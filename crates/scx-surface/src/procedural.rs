@@ -1397,8 +1397,8 @@ impl Procedural {
                 motion: Motion::Path(m),
             }) => {
                 let order = D.min(series::MAX);
-                let u = series::Ser::variable(uv.x, 1.0, 0, order);
-                let v = series::Ser::variable(uv.y, 1.0, 1, order);
+                let u = series::Ser::<f64>::variable(uv.x, 1.0, 0, order);
+                let v = series::Ser::<f64>::variable(uv.y, 1.0, 1, order);
                 let near = if side[1] == Approach::Below {
                     uv.y.next_down()
                 } else {

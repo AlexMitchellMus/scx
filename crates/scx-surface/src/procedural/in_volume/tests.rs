@@ -376,3 +376,87 @@ fn refusals_are_typed() {
         SurfaceError::Procedural(ProceduralError::Inexact { .. })
     ));
 }
+
+/// FT7's deeper enclosures of the definition (research 75 §13.79b): over boxes of
+/// each truth, they hold the value and every partial to total order 4 at points of the box;
+/// a box not finite has none.
+#[test]
+fn deep_enclosures_hold_the_partials() {
+    let b = Bend::new(world(), Length::from_mm(10.0)).unwrap();
+    let chain = VolumeMap::Chain(Arc::from(vec![VolumeMap::Bend(b), VolumeMap::Unbend(b)]));
+    let u = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let v = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let mut pts = Vec::new();
+    for i in 0..5_u32 {
+        for j in 0..3_u32 {
+            let (x, y) = (f64::from(i), f64::from(j));
+            pts.push([8.0 + 0.5 * y + 0.1 * x * y, x - 2.0, 0.3 * x * x - y]);
+        }
+    }
+    let nurbs = Surface::Nurbs(Arc::new(
+        NurbsSurface::new(u, v, Net::new(5, 3, pts).unwrap(), None).unwrap(),
+    ));
+    // (base, map, box): each box inside one piece of its base.
+    let cases = [
+        (oblique_plane(), bend(10.0), boxed(0.2, -0.7, 0.45, -0.45)),
+        (offset_cylinder(), twist(40.0), boxed(0.3, 0.2, 0.5, 0.4)),
+        (oblique_plane(), chain, boxed(-1.0, 0.5, -0.75, 0.75)),
+        (nurbs, bend(6.0), boxed(0.55, 0.1, 0.65, 0.2)),
+    ];
+    for (base, map, over) in &cases {
+        let def = Def {
+            base,
+            map,
+            place: &Affine::IDENTITY,
+            flip: [false, false],
+        };
+        let (lo, hi) = (over.min(), over.max());
+        let (u, v) = (Ivl::new(lo.x, hi.x), Ivl::new(lo.y, hi.y));
+        let source = Source {
+            def,
+            over: *over,
+            breaks: [
+                breaks(base, ParamAxis::U, over.x_interval()),
+                breaks(base, ParamAxis::V, over.y_interval()),
+            ],
+        };
+        let t = source.partials_over_deep(u, v).unwrap();
+        let orders = (0..=4).flat_map(|i| (0..=4 - i).map(move |j| (i, j)));
+        for uv in grid(*over, 6) {
+            let p = def.eval::<Ser<f64>, Top>(
+                Ser::<f64>::variable(uv.x, 1.0, 0, 4),
+                Ser::<f64>::variable(uv.y, 1.0, 1, 4),
+                ABOVE,
+            );
+            for (i, j) in orders.clone() {
+                let e = t.get(i, j).unwrap();
+                for (k, x) in [p.x, p.y, p.z].iter().enumerate() {
+                    let x = x.partial(i, j);
+                    let slack = 1e-9 * (1.0 + x.abs());
+                    let ek = e[k];
+                    assert!(
+                        ek.lo - slack <= x && x <= ek.hi + slack,
+                        "{uv:?} {i}{j}: {x} {ek:?}"
+                    );
+                }
+            }
+        }
+    }
+    // A box not finite has no enclosure.
+    let def = Def {
+        base: &cases[0].0,
+        map: &cases[0].1,
+        place: &Affine::IDENTITY,
+        flip: [false, false],
+    };
+    let source = Source {
+        def,
+        over: cases[0].2,
+        breaks: [Vec::new(), Vec::new()],
+    };
+    assert!(
+        source
+            .partials_over_deep(Ivl::new(0.0, f64::INFINITY), Ivl::new(0.0, 0.1))
+            .is_none()
+    );
+}

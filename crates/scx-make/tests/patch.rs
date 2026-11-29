@@ -9,7 +9,10 @@
 //! - a flat regular pentagon has its closed-form area, five faces round shared inner sides
 //!   proved tangent, and passes the check as a sheet;
 //! - a sphere octant from three arcs has its sides on the sphere (certified) and its
-//!   interior measured against the radius; each join's verdict agrees with sampling.
+//!   interior measured against the radius; each join is proved tangent, past sampling;
+//! - non-planar boundaries of four to seven sides have every inner join proved tangent; a
+//!   side with a corner at its middle leaves its join unproven; middles on one line are
+//!   unsupported.
 
 #![allow(
     clippy::unwrap_used,
@@ -27,7 +30,8 @@ use scx_check::{Class, Scope};
 use scx_curve::{Circle, Curve, Line};
 use scx_make::G1_ANGLE;
 use scx_make::{
-    MAX_SIDES, NSidedFaces, PatchError, PatchRefusal, PatchSide, Tangency, coons, n_sided,
+    MAX_SIDES, NSidedFaces, PatchError, PatchRefusal, PatchSide, PatchUnsupported, Tangency, coons,
+    n_sided,
 };
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
@@ -436,7 +440,7 @@ fn join_angle(body: &Brep, faces: [FaceId; 2], t: f64) -> f64 {
 
 /// Three quarter arcs of a sphere of radius 10: the octant's sides are on the sphere,
 /// certified; its interior is measured against the radius, and the proof on the sphere
-/// agrees with the measurement; each join's verdict agrees with sampled normals.
+/// agrees with the measurement; each join is proved tangent, past sampled normals.
 #[test]
 fn a_sphere_octant_from_three_arcs() {
     let r = 10.0;
@@ -504,24 +508,119 @@ fn a_sphere_octant_from_three_arcs() {
     // The Coons octant is not the sphere: measured, and recorded in 75 §13.51.
     assert!(worst < 0.25 * r, "{worst}");
     eprintln!("sphere octant: worst radial deviation {worst:.6e} of r = {r}");
+    // G1 inside by construction (75 §13.83), and proved so.
+    joins_proved(&m, "sphere octant");
+    is_sheet(&m.body);
+}
+
+/// Every join of `m` proved within [`G1_ANGLE`], the proof at least the normals' angle
+/// sampled along it.
+#[track_caller]
+fn joins_proved(m: &scx_make::Made<NSidedFaces>, what: &str) {
     for j in &m.faces.joins {
         let mut seen: f64 = 0.0;
         for k in 0..=64 {
             seen = seen.max(join_angle(&m.body, j.faces, f64::from(k) / 64.0));
         }
         match j.tangency {
-            Tangency::Within { angle } => assert!(angle >= seen, "{angle} {seen}"),
-            Tangency::Unproven { sampled } => assert!(sampled.is_finite() && sampled >= 0.0),
+            Tangency::Within { angle } => {
+                assert!(angle >= seen && angle <= G1_ANGLE, "{what}: {angle} {seen}");
+            }
+            Tangency::Unproven { sampled } => panic!("{what}: unproven {sampled}, seen {seen}"),
         }
-        if seen > G1_ANGLE {
-            assert!(matches!(j.tangency, Tangency::Unproven { .. }));
-        }
-        eprintln!(
-            "sphere octant join: {:?}, sampled max {seen:.6e}",
-            j.tangency
-        );
     }
+}
+
+/// `n` cubics round a polygon of circumradius `r`, its corners at heights
+/// `0.15 r (1 + cos 2a)` and each side bulging by `h` in z: no two in one plane.
+fn wavy(n: usize, r: f64, h: f64) -> Vec<PatchSide> {
+    let c = |k: usize| {
+        let a = 2.0 * PI * k as f64 / n as f64;
+        let z = 0.15 * r * (1.0 + scx_num::fmath::cos(2.0 * a));
+        p(r * scx_num::fmath::cos(a), r * scx_num::fmath::sin(a), z)
+    };
+    (0..n)
+        .map(|k| bulge(c(k), c(k + 1), Vec3::new(0.0, 0.0, 1.0), h))
+        .collect()
+}
+
+/// Non-planar boundaries of four to seven sides, odd and even: every inner join is G1 by
+/// construction and proved so, the sides still certified.
+#[test]
+fn non_planar_boundaries_have_proved_tangent_joins() {
+    for n in [4, 5, 6, 7] {
+        let m = make_n(&wavy(n, 10.0, 2.0)).unwrap();
+        assert_eq!(m.faces.faces.len(), n);
+        for b in &m.faces.sides {
+            assert!(bounded(*b) < 1e-9, "{n}: {b:?}");
+        }
+        joins_proved(&m, &format!("{n} sides"));
+        is_sheet(&m.body);
+    }
+}
+
+/// A side with a corner at its middle: the two halves leave it in different directions, so
+/// the faces either side of its inner curve cannot meet tangent there, and the join says so.
+#[test]
+fn a_side_kinked_at_its_middle_leaves_its_join_unproven() {
+    let corner = |k: usize| {
+        let a = 2.0 * PI * k as f64 / 4.0;
+        p(
+            10.0 * scx_num::fmath::cos(a),
+            10.0 * scx_num::fmath::sin(a),
+            0.0,
+        )
+    };
+    let (a, b) = (corner(0), corner(1));
+    let kink = a.lerp(b, 0.5) + Vec3::new(0.0, 0.0, 4.0);
+    let k = KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap();
+    let v = NurbsCurve::new(k, vec![a.to_array(), kink.to_array(), b.to_array()], None).unwrap();
+    let mut sides = vec![PatchSide::new(
+        Curve::Nurbs(Arc::new(v)),
+        Extent1d::new(0.0, 1.0).unwrap(),
+    )];
+    sides.extend((1..4).map(|k| line(corner(k), corner(k + 1))));
+    let m = make_n(&sides).unwrap();
+    let unproven = m
+        .faces
+        .joins
+        .iter()
+        .filter(|j| matches!(j.tangency, Tangency::Unproven { .. }))
+        .count();
+    assert_eq!(unproven, 1, "{:?}", m.faces.joins);
     is_sheet(&m.body);
+}
+
+/// Middles on one line: their first harmonic spans no plane for the centre's tangent plane.
+#[test]
+fn middles_on_one_line_are_unsupported() {
+    let x = |t: f64| p(t, 0.0, 0.0);
+    let k = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    // From (30, 0, 0) back to the origin through (12.75, 0, 0) at its middle, off the line
+    // elsewhere.
+    let s = NurbsCurve::new(
+        k,
+        vec![
+            [30.0, 0.0, 0.0],
+            [20.0, 0.0, 5.0],
+            [4.0, 0.0, -5.0],
+            [0.0, 0.0, 0.0],
+        ],
+        None,
+    )
+    .unwrap();
+    let sides = [
+        line(x(0.0), x(10.0)),
+        line(x(10.0), x(20.0)),
+        line(x(20.0), x(30.0)),
+        PatchSide::new(Curve::Nurbs(Arc::new(s)), Extent1d::new(0.0, 1.0).unwrap()),
+    ];
+    let e = make_n(&sides).err().unwrap();
+    assert_eq!(
+        e,
+        PatchError::Unsupported(PatchUnsupported::CentrePlane),
+        "{e:?}"
+    );
 }
 
 /// A stop already set and an empty budget are their own errors.

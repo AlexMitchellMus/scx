@@ -44,7 +44,7 @@ pub use crossing::{FilletCrossing, SheetSide, fillet_crossing};
 pub use definition::SectionBlendDefinition;
 pub use edges::{BlendSide, EdgeBlend, Seam, SeamGap, blend_edges};
 pub use error::{SheetBlendError, SheetBlendRefusal, SheetBlendUnsupported};
-pub use fillet::{Contact, Fillet, FilletSection, FilletSheets, Round, fillet_sheets};
+pub use fillet::{Contact, Fillet, FilletSheets, Round, fillet_sheets};
 pub use frames::{open_section_turns, point_frames, section_frames, section_frames_outward};
 
 #[cfg(test)]

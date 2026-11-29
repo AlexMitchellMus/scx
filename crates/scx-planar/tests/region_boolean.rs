@@ -76,7 +76,7 @@ fn run(a: &[&Region], b: &[&Region], op: RegionOp) -> Vec<Region> {
 
 /// [`run`], except that an edge lying within the zone of the other operand's edge without
 /// being equal to it to rounding (near-coincident or near-tangent) may be answered
-/// `Undecided` (`None`): the known gap of 81 §9. Any other error panics, and a decided
+/// `Undecided` (`None`): the known gap of 81 §10. Any other error panics, and a decided
 /// answer is checked as usual.
 fn run_or_undecided(a: &[&Region], b: &[&Region], op: RegionOp, case: &str) -> Option<Vec<Region>> {
     match boolean(a, b, op, res(), &mut Budget::unlimited(), &Stop::new()) {
@@ -674,7 +674,7 @@ fn an_arc_tangent_to_the_edges_it_ends_on_leaves_no_hairline_edges() {
 /// turned cases fail today: the kept pieces do not close into loops, or a meet is
 /// undecided where the arc ends tangent on its edges a rounding off them.
 #[test]
-#[ignore = "kernel gap: an arc ending tangent on turned edges gives Defect (81 §9, open)"]
+#[ignore = "kernel gap: an arc ending tangent on turned edges gives Defect (81 §10, open)"]
 fn an_arc_tangent_to_turned_edges_it_ends_on_leaves_no_hairline_edges() {
     for k in (0..=360).step_by(5) {
         for r in [2.0, 0.5, 25.0] {
@@ -752,7 +752,7 @@ fn a_bent_edge_crossing_its_neighbour_by_their_corner_leaves_no_sliver() {
 
 /// A circle cut from a plate as two arcs comes back as the circle, wherever the arcs meet:
 /// the two pieces of one curve are joined (the pin kept both meeting points as vertices;
-/// scx joins pieces of one curve, 81 §9), the hole clockwise, area 6000 - 25π.
+/// scx joins pieces of one curve, 81 §10), the hole clockwise, area 6000 - 25π.
 #[test]
 fn a_hole_drawn_as_two_arcs_comes_back_as_its_circle() {
     let plate = rect(p(0.0, 0.0), p(100.0, 60.0));
@@ -795,7 +795,7 @@ fn on_its_circle(l: &[Segment], c: Point2, r: f64) -> bool {
 
 /// A strip with four small holes (radii 5, 2, 1 and 0.5), each two clockwise half circles,
 /// intersected with itself drawn from another corner: the strip as it was, each hole its
-/// circle (the halves joined, 81 §9), area 99000 - π Σ r².
+/// circle (the halves joined, 81 §10), area 99000 - π Σ r².
 #[test]
 fn a_strip_with_small_holes_intersects_to_itself() {
     let holes = [
@@ -857,7 +857,7 @@ fn a_strip_with_small_holes_intersects_to_itself() {
 
 /// A round notch over a plate's top edge, its circle drawn as two arcs meeting at -120° and
 /// -60° (inside the plate): the outline takes the circle's lower half from 180° to 0° as one
-/// arc (the pieces of one curve joined, 81 §9) between five lines, area 6000 - 32π.
+/// arc (the pieces of one curve joined, 81 §10) between five lines, area 6000 - 32π.
 #[test]
 fn a_round_notch_drawn_as_two_arcs_is_one_half_circle_on_its_outline() {
     let plate = rect(p(0.0, 0.0), p(100.0, 60.0));

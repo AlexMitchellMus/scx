@@ -22,6 +22,7 @@ use std::sync::Arc;
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::UvDomain;
 use scx_num::extent2d::Extent2d;
+use scx_num::interval::Ivl;
 use scx_num::jet::SurfaceJet;
 use scx_num::math::Affine;
 use scx_num::trig::Trig;
@@ -192,9 +193,9 @@ impl InVolume {
         side: [Approach; 2],
     ) -> SurfaceJet<Vec3, D> {
         let order = D.min(MAX);
-        let u = Ser::variable(uv.x, 1.0, 0, order);
-        let v = Ser::variable(uv.y, 1.0, 1, order);
-        let p = self.def().eval::<Ser, Top>(u, v, side);
+        let u = Ser::<f64>::variable(uv.x, 1.0, 0, order);
+        let v = Ser::<f64>::variable(uv.y, 1.0, 1, order);
+        let p = self.def().eval::<Ser<f64>, Top>(u, v, side);
         SurfaceJet::from_fn(|i, j| {
             if i + j > MAX {
                 return Vec3::splat(f64::NAN);
@@ -305,6 +306,46 @@ impl SurfaceFn<3> for Source<'_> {
         let p = self.def.eval::<T, Top>(u, v, [Approach::Above; 2]);
         [p.x, p.y, p.z]
     }
+
+    fn partials_over_deep(&self, u: Ivl, v: Ivl) -> Option<SurfaceJet<[Ivl; 3], 4>> {
+        deep_over(&self.def, u, v)
+    }
+}
+
+/// FT7's deeper enclosures over `u x v` ([`SurfaceFn::partials_over_deep`]): the
+/// definition's series over the box to total order 4, each coefficient `(i, j)` times
+/// `i! j!`. The certificate takes the order-4 ones as the remainder of its Taylor form about
+/// the box's centre, where the series repeats the box in every step of the definition only in
+/// the last terms (research 75 §13.79 and §13.79b). `None` where the box is not finite or
+/// the series is cut short.
+fn deep_over(def: &Def<'_>, u: Ivl, v: Ivl) -> Option<SurfaceJet<[Ivl; 3], 4>> {
+    if !(u.is_finite() && v.is_finite()) {
+        return None;
+    }
+    let over = series::<5>(def, u, v);
+    if over.iter().any(|s| s.order() < 4) {
+        return None;
+    }
+    Some(SurfaceJet::from_fn(|i, j| {
+        let f = Ivl::from(falling(i, i) * falling(j, j));
+        over.map(|q| q.at(i, j) * f)
+    }))
+}
+
+/// The definition's series over `u x v` in intervals, to total order `W - 1`.
+fn series<const W: usize>(def: &Def<'_>, u: Ivl, v: Ivl) -> [Ser<Ivl, W>; 3] {
+    let one = Ivl::from(1.0);
+    let p = def.eval::<Ser<Ivl, W>, Top>(
+        Ser::variable(u, one, 0, W - 1),
+        Ser::variable(v, one, 1, W - 1),
+        [Approach::Above; 2],
+    );
+    [p.x, p.y, p.z]
+}
+
+/// `i! / (i - a)!`, exact for the small orders here.
+fn falling(i: usize, a: usize) -> f64 {
+    (i + 1 - a..=i).fold(1.0, |acc, k| acc * k as f64)
 }
 
 impl VolumeMap {

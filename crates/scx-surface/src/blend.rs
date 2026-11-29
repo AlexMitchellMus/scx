@@ -56,10 +56,12 @@ use crate::Surface;
 pub use exact::ExactRound;
 pub use net::{BlendNet, NetError, SpanBound, SpanProof, Undecided};
 pub use offset::{NoIdentityCause, OffsetBlendError};
+pub use rail::{RailError, RailKnot, RailSpan, rail_curve};
 
 mod exact;
 mod net;
 mod offset;
+mod rail;
 mod section;
 mod station;
 #[cfg(test)]
