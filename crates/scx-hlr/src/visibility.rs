@@ -119,8 +119,8 @@ pub enum Visibility {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum Pending {
-    /// The curve itself has no exact image here: a NURBS curve, a parabola or a hyperbola
-    /// (step 5's planar widening).
+    /// The curve itself has no exact image here: a NURBS curve, or a parabola or hyperbola
+    /// seen edge-on (step 5's planar widening).
     Curve,
     /// The curve is a torus contour, whose crossings wait on step 5's general plane-curve
     /// intersections.

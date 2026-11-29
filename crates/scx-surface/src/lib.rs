@@ -71,6 +71,7 @@
 //! knots) are not kinds here; reading them is the reader's map, as STEP's is.
 
 mod any_curve;
+mod approximate;
 mod axial;
 pub mod certificate;
 mod chart_check;
@@ -102,6 +103,10 @@ mod trough;
 mod volume_map;
 
 pub use any_curve::{AnyCurve, CurveOnSurface};
+pub use approximate::{
+    ApproximateError, Approximation, Bound, CellBound, Ended, MAX_CONTROL_POINTS, MAX_PIECES,
+    SAMPLE_STEPS, SPLIT, SurfaceAim, SurfaceFn, SurfaceFnF64, approximate, approximate_sampled,
+};
 pub use axial::{AxialError, AxialPiece, Holds, axial_section, holds_axis};
 pub use closed::Closed;
 pub use cone::Cone;

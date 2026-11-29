@@ -15,7 +15,15 @@
 //!   [`crate::PARALLEL`]): its image is a segment the curve runs along and back, so it is cut
 //!   at its two turning points and each part is a [`Curve2::Line`], `s` the distance along
 //!   it: with the image `c + R cos(t - φ) L`, `s = (cos(t - φ) - cos(t0 - φ)) /
-//!   (cos(t1 - φ) - cos(t0 - φ))`.
+//!   (cos(t1 - φ) - cos(t0 - φ))`;
+//! - a parabola arc (research 74 §47): its own quadratic Bézier, weight 1, the apex where
+//!   the end tangents meet, `t = t0 + s (t1 - t0)`;
+//! - a hyperbola arc of half-span `h` about `m` (at most 1, so the weight stays near 1):
+//!   the rational quadratic of weight `cosh h` and apex `o + (a cosh m x + b sinh m y) /
+//!   cosh h`, for which `tanh((t - m) / 2) = tanh(h / 2) (2 s - 1)`.
+//!
+//! A parabola or hyperbola seen edge-on (its plane holding the direction of sight) and a
+//! NURBS curve have no image here yet ([`NoImage::Pending`]).
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
@@ -95,6 +103,8 @@ pub(crate) enum Map {
     Linear { t0: f64, t1: f64 },
     /// `t = m + 2 atan(k (2 s - 1))`, `k = tan(h / 2)`.
     Arc { m: f64, k: f64 },
+    /// `t = m + 2 atanh(k (2 s - 1))`, `k = tanh(h / 2)`.
+    Hyperbolic { m: f64, k: f64 },
     /// `t = base + dir acos(g0 + s (g1 - g0))`.
     EdgeOn {
         base: f64,
@@ -111,6 +121,11 @@ impl Map {
         match *self {
             Self::Linear { t0, t1 } => t0 + s * (t1 - t0),
             Self::Arc { m, k } => m + 2.0 * fmath::atan(k * (2.0 * s - 1.0)),
+            Self::Hyperbolic { m, k } => {
+                // `|k (2 s - 1)| <= tanh(1/2)`: `atanh` is well inside its domain.
+                let x = k * (2.0 * s - 1.0);
+                m + fmath::ln((1.0 + x) / (1.0 - x))
+            }
             Self::EdgeOn { base, dir, g0, g1 } => {
                 base + dir * fmath::acos((g0 + s * (g1 - g0)).clamp(-1.0, 1.0))
             }
@@ -137,7 +152,8 @@ pub(crate) struct Piece {
 /// Why a curve has no exact image here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NoImage {
-    /// A NURBS curve, parabola or hyperbola: waits on step 5's planar widening.
+    /// A NURBS curve, or a parabola or hyperbola seen edge-on: waits on step 5's planar
+    /// widening.
     Pending,
     /// The curve runs along the direction of sight: its image is a point.
     Point,
@@ -168,8 +184,102 @@ pub(crate) fn pieces(curve: &Curve, t0: f64, t1: f64, lens: &Lens) -> Result<Vec
             t1,
             lens,
         )),
+        Curve::Parabola(c) => {
+            if c.frame().z().dot(*lens.local.d()).abs() <= PARALLEL {
+                return Err(NoImage::Pending);
+            }
+            Ok(vec![parabola(curve, t0, t1, lens)])
+        }
+        Curve::Hyperbola(c) => {
+            if c.frame().z().dot(*lens.local.d()).abs() <= PARALLEL {
+                return Err(NoImage::Pending);
+            }
+            Ok(hyperbola(
+                c.frame(),
+                c.semi_x().mm(),
+                c.semi_y().mm() * c.sense().sign(),
+                curve,
+                t0,
+                t1,
+                lens,
+            ))
+        }
         _ => Err(NoImage::Pending),
     }
+}
+
+/// The piece of a parabola over `[t0, t1]`: a quadratic polynomial, so its own Bézier.
+fn parabola(curve: &Curve, t0: f64, t1: f64, lens: &Lens) -> Piece {
+    let start = curve.jet::<1>(t0, scx_nurbs::Approach::Above);
+    let end = curve.point(t1);
+    let apex = start.point + start.d[0] * (0.5 * (t1 - t0));
+    let (ps, ds) = lens.image(start.point);
+    let (pe, de) = lens.image(end);
+    let (pa, dapex) = lens.image(apex);
+    Piece {
+        image: Curve2::Conic {
+            start: flush(ps),
+            apex: flush(pa),
+            end: flush(pe),
+            weight: 1.0,
+        },
+        map: Map::Linear { t0, t1 },
+        t: [t0, t1],
+        bounds: hull(&[ps, pa, pe]),
+        depth: [ds.min(de).min(dapex), ds.max(de).max(dapex)],
+    }
+}
+
+/// The pieces of the hyperbola branch `o + a cosh t x + b sinh t y` over `[t0, t1]`, each
+/// of half-span at most 1.
+fn hyperbola(
+    frame: &Frame,
+    a: f64,
+    b: f64,
+    curve: &Curve,
+    t0: f64,
+    t1: f64,
+    lens: &Lens,
+) -> Vec<Piece> {
+    let (x, y) = (*frame.x(), *frame.y());
+    let o = frame.origin();
+    let n = (0.5 * (t1 - t0)).ceil().max(1.0);
+    // `n` is a whole number below 710 (a branch overflows past `|t| ~ 710`).
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let count = n as usize;
+    let step = (t1 - t0) / n;
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let lo = if i == 0 { t0 } else { t0 + (i as f64) * step };
+        let hi = if i + 1 == count {
+            t1
+        } else {
+            t0 + ((i + 1) as f64) * step
+        };
+        let (h, m) = (0.5 * (hi - lo), 0.5 * (lo + hi));
+        let w = fmath::cosh(h);
+        let (sm, cm) = fmath::sinh_cosh(m);
+        let apex = o + (x * (a * cm) + y * (b * sm)) * (1.0 / w);
+        let (ps, ds) = lens.image(curve.point(lo));
+        let (pe, de) = lens.image(curve.point(hi));
+        let (pa, dapex) = lens.image(apex);
+        out.push(Piece {
+            image: Curve2::Conic {
+                start: flush(ps),
+                apex: flush(pa),
+                end: flush(pe),
+                weight: w,
+            },
+            map: Map::Hyperbolic {
+                m,
+                k: fmath::tanh(0.5 * h),
+            },
+            t: [lo, hi],
+            bounds: hull(&[ps, pa, pe]),
+            depth: [ds.min(de).min(dapex), ds.max(de).max(dapex)],
+        });
+    }
+    out
 }
 
 fn line(a: Point3, b: Point3, t0: f64, t1: f64, lens: &Lens) -> Result<Vec<Piece>, NoImage> {
@@ -409,6 +519,37 @@ mod tests {
         let view = View::new(Vec3::new(1.0, -2.0, 0.5), Vec3::new(0.0, 0.0, 1.0)).unwrap();
         check(view, &c, 0.0, TAU);
         check(view, &c, 1.0, 2.2);
+    }
+
+    #[test]
+    fn open_conic_images_map_back_to_their_parameters() {
+        let f = Frame::new(
+            Point3::new(-1.0, 0.5, 2.0),
+            Vec3::new(0.3, 0.1, 1.0),
+            Vec3::new(1.0, -0.2, 0.0),
+        )
+        .unwrap();
+        let view = View::new(Vec3::new(0.4, -1.0, -2.0), Vec3::new(0.0, 0.0, 1.0)).unwrap();
+        let p = Curve::Parabola(
+            scx_curve::Parabola::new(f, Length::from_mm(0.7), Sense::Reversed).unwrap(),
+        );
+        check(view, &p, -3.0, 2.0);
+        check(view, &p, 0.25, 0.5);
+        let h = Curve::Hyperbola(
+            scx_curve::Hyperbola::new(
+                f,
+                Length::from_mm(1.5),
+                Length::from_mm(0.6),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        check(view, &h, -2.5, 3.0);
+        check(view, &h, 0.1, 0.2);
+        // Seen edge-on, they wait.
+        let flat = View::new(*f.x(), *f.z()).unwrap();
+        let lens = Lens::new(&flat, Frame::WORLD, Point3::new(0.0, 0.0, 0.0)).unwrap();
+        assert_eq!(pieces(&p, 0.0, 1.0, &lens), Err(NoImage::Pending));
     }
 
     #[test]
