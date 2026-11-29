@@ -24,6 +24,9 @@
 //! - Edits by value: `reversed` and `transformed` on each kind and on [`Surface`], with the
 //!   [`UvMap`] from the original's parameters to the edit's, and [`Surface::restrict`]
 //!   (63 SU7).
+//! - [`extend`]: a surface over a wider face domain, exactly (78 LO1): an analytic kind is
+//!   itself, a NURBS surface continued by its end pieces, a procedural one by its
+//!   definition; each continued end a [`Joint`] with its reported [`Continuity`].
 //! - [`Closed`]: a closed-form answer or [`Closed::General`] (research 63 D6), shared with
 //!   `scx-ssi`.
 //! - [`intersect_curve`]: where a line, circle or ellipse meets a kind, every point in
@@ -44,6 +47,9 @@
 //!   typed [`PcurveError`] (63 D10, §4.11); [`pcurve_of_projection`]: the pcurve of a curve's
 //!   closest-point projection onto a surface it stands near, for a writer that certifies
 //!   the gap it leaves (research 74 §40).
+//! - [`fit_pcurve`] and [`spline_pcurve`]: a B-spline pcurve fitted in uv where there is no
+//!   exact one, each span accepted by its certified 3-D gap from the edge ([`pcurve_edge_gap`])
+//!   at the edge's parameter, or a typed [`PcurveFitError`] (research 75 FT5).
 //! - [`certificate`]: proofs that a NURBS curve or surface is within a bound of a circle or
 //!   an analytic kind, a curve's turn about an axis, and the loft's span bound, each a typed
 //!   [`certificate::Proof`] or bound (research 75 §4, MK10).
@@ -91,6 +97,8 @@ mod cylinder;
 mod edit;
 mod enclose;
 mod error;
+mod extend;
+mod fit_pcurve;
 mod gap;
 mod hull;
 mod intersect;
@@ -125,6 +133,10 @@ pub use cylinder::Cylinder;
 pub use edit::UvMap;
 pub use enclose::Along;
 pub use error::{Size, SurfaceError};
+pub use extend::{Continuity, Extended, Joint, extend};
+pub use fit_pcurve::{
+    FittedPcurve, PCURVE_DEGREE, PcurveAim, PcurveFit, PcurveFitError, fit_pcurve, spline_pcurve,
+};
 pub use gap::{
     Aim, Bracket, GapError, Short, curve_curve_gap, curve_surface_gap, pcurve_edge_gap,
     point_curve_gap, vertex_curve_gap,
@@ -171,6 +183,8 @@ const _: () = {
     const fn ok<T: Send + Sync>() {}
     ok::<Plane>();
     ok::<PcurveError>();
+    ok::<PcurveFit>();
+    ok::<PcurveFitError>();
     ok::<Cylinder>();
     ok::<Cone>();
     ok::<Sphere>();

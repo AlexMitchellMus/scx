@@ -8,7 +8,8 @@
 //! - [`silhouettes`] and [`Scene::silhouettes`]: each face's silhouette curves (exact for
 //!   the plane, cylinder, cone, sphere and torus, and for a NURBS face recognised as one by
 //!   `scx_surface::recognize`) with the part of each curve on the face, proved by its
-//!   boundary crossings; a freeform face is named in [`Silhouettes::unsupported`].
+//!   boundary crossings; a freeform face's silhouette is traced to a certified tolerance by
+//!   [`trace_silhouettes`] (research 74 HL4).
 //!
 //! Tolerances are named in one module ([`PARALLEL`], [`ROUNDING`] and a face's crossing
 //! tolerance); none of them decides what is kept, only where a curve may be split. Work is metered by the
@@ -33,6 +34,7 @@
 mod along;
 mod contour;
 mod error;
+mod freeform;
 mod outline;
 mod project;
 mod scene;
@@ -47,6 +49,7 @@ pub use along::{
 };
 pub use contour::{Branch, TorusContour};
 pub use error::{BadView, HlrError};
+pub use freeform::{Refusal, Refused, TracedSilhouette, trace_silhouettes};
 pub use outline::{
     EDGE_ON, EdgeUndecided, FACING, Images, Outline, OutlineUndecided, STEP, Stretch, StretchImage,
     drop_coincident, outline,
