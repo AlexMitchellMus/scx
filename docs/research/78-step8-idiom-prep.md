@@ -2458,3 +2458,397 @@ this to compare with; the pin's sweep evaluates the profile at 64 heights.
 
 **Open.** Should verification be certified (interval positions) instead of float within the
 resolution? Should the box tree come before TA2 or after a profile of real taper inputs?
+
+## ME11 as built (11-29)
+
+`scx-mesh` has the two-sided distance proof of §3.6 and R13. It is new code; nothing in the crate measured distance before, so every count below is added work.
+
+What was built:
+- `closed.rs` (private): closed-form point distances, each an enclosure `Reach { lo, hi }`. To a segment, a triangle (Ericson's regions), a plane, a cylinder, and an arc of a circle (foot point when it falls on the arc, ends otherwise).
+- `distance.rs` (private, re-exported):
+  - `vertex_distances(mesh, body, stop) -> Result<Vec<Distance>, MeshError>`: each vertex's enclosure to the body. One box-tree query per vertex, then a closed form per near face: the face's surface when the foot is inside the face (by `contains_uv`), else its edges. Warm-started from the previous vertex's bound.
+  - `face_to_mesh(body, mesh, Aim, &mut Budget, &Stop) -> Result<Proof, MeshError>`: one-sided Hausdorff from the faces to the mesh by branch and bound. Pieces are uv cells of a face (a convex polygon plus σ, the cell's sagitta). A piece's upper bound is the smaller of a Lipschitz bound (probe distance plus the piece's radius) and a clip bound, plus the pad and the face's accuracy. Its lower bound comes only from genuine probes. A max-heap by upper bound (then sequence number) splits the worst piece until the aim is met.
+  - `mesh_to_mesh(from, to, ...)` (pieces are triangles, split at the midpoint of the longest edge) and `mesh_hausdorff(a, b, ...)` (both ways on one budget), for ME7.
+  - `prove_fit(mesh, body, Fit, &Document, ...)`: both sides against a stated `Fit { deviation }`.
+  - `Aim::{Below(d), Within(w)}`; `Distance { lower, upper }`; `Proof::{Proven { deviation, lower }, Exceeds { at_least }, Unproven { why }}`; `Short::{Exhausted(Exhausted), PieceLimit, Precision}`; `MAX_PIECES = 2^20`, `CLIP_TRIANGLES = 48`.
+- `error.rs`:
+  - `MeshError::Unsupported(MeshCause)` with `MeshCause::{FaceKind { face }, EdgeKind { edge }, Unbounded { face }}`.
+  - `MeshError::Stopped` (kind `Cancelled`).
+  - `MeshRefusal::{DeviationBelowResolution, Empty}`.
+- Dependencies: `scx-curve`, `scx-surface` (both below layer 9; `cargo xtask layers` passes). Dev-dependency `scx-testkit`.
+
+The clip bound. The Lipschitz bound alone never gets below the piece's radius, so it cannot prove an exact fit. For each piece, the nearest triangles (by the probe's box-tree query, at most `CLIP_TRIANGLES`) cut the piece's polygon along their prism side planes. Each part lies over one triangle, or over none. Its bound is the smallest, over the owning triangle and the `BEST_OF = 8` nearest, of the largest vertex distance to that triangle's plane or edges. The distance to one triangle is convex, so its maximum over a convex part is at a vertex. Dropping a triangle only loosens the bound, which is why truncating to 48 is safe.
+
+Trimmed cells. A plane cell the face boundary crosses would otherwise be bounded over the whole cell, including uv area off the face. Its polygon becomes the hull of:
+- the corners not `Outside` by `contains_uv`;
+- each line edge's pcurve clipped to the cell (Liang–Barsky);
+- each arc's run in the cell, split at quarter turns and at the cell sides, each sub-arc held by its ends and its tangent apex at `r / cos(h)` with a relative pad of 1e-12.
+An empty hull drops the piece. An arc not in the face's plane falls back to the full cell.
+
+Split rule. A cell splits across u when the clip bound is the better one and σ is at least half the gap between the clip bound and the probe's lower bound (the curvature, not the size, keeps it open). Otherwise it splits across its longer side.
+
+Decisions.
+1. **The vertex side charges no budget.**
+   - For: it is one box-tree query and a closed form per near face per vertex, linear in the mesh with no search. `Stop` is polled every 1024 vertices.
+   - Against: a caller's budget does not bound the whole proof. 16,386 vertices took 887 ms on a loaded box (54 µs each), which is within what a stop poll covers.
+2. **Own `Distance` type in `Length`s,** not `Ivl`.
+   - For: callers get units; the type is the crate's public word for an enclosure.
+   - Against: one more pair type next to `Ivl`.
+3. **Pad of `2^-44` times the largest coordinate,** added to every closed form's upper bound and subtracted from every lower.
+   - For: covers the rounding of the f64 closed forms (each a few dozen operations) with margin; one rule for every shape.
+   - Against: not a proof of the rounding by itself. At a 1000 mm scale it is 6e-11 mm, six orders below the resolution, so the slack costs nothing visible.
+4. **Clip bound by prism partition, best of 8.** See above.
+   - For: it is what proves the exact cube at 1e-12 in 6 pieces; the Lipschitz bound alone never closes.
+   - Against: cost per piece (up to 48 triangles cut, `MAX_PARTS = 64`). Without the best-of-8 minimum a sliver part along a prism side was bounded by the far triangle at about 10 mm on a unit cube.
+5. **`CLIP_TRIANGLES` keeps the nearest 48 instead of refusing the clip.**
+   - For: at a fan hub (n = 256 prism caps) more than 32 triangles are near every probe, and refusing the clip left those pieces on the Lipschitz bound until the piece limit.
+   - Against: a fixed constant. It is safe at any value (fewer triangles only loosen), so it is a speed knob, not a correctness one.
+6. **Trimmed hull for boundary plane cells.**
+   - For: the prism-16 test went from 50,896 pieces to 3,456; prism 256 went from the piece limit (1,048,577 pieces, about 40 s) to 6,880 pieces.
+   - Against: planes only. A trimmed cylinder cell still bounds the full cell (wall cells are rarely trimmed in step 8's bodies).
+7. **Split across u by curvature.**
+   - For: on a cylinder wall the sagitta, not the cell's width, keeps the bound open; splitting the long side (often v) does nothing for it.
+   - Against: a heuristic order of splits. Any split order is correct; only the piece count changes.
+8. **`Unproven { Precision }` when a vertex's enclosure straddles the fit.**
+   - For: no deviation is stated that is not proven, as R13 asks.
+   - Against: it should be unreachable outside a pad-width band around the fit.
+9. **`MeshError::Stopped` is an error, not a `Short`.**
+   - For: the caller asked to stop; it matches `LocalError::Stopped` (LOe) and every other crate's kind `Cancelled`.
+   - Against: a stopped proof cannot report its partial bound.
+10. **Each root query is warm-started** from the previous root's bound plus the distance between probes.
+    - For: box-tree queries start small; the faces are walked in order.
+    - Against: none found; a bad hint only widens the first query.
+11. **Mesh side is vertices only,** as the 04 ruling says.
+    - For: a vertex's distance to the body is exact in closed form.
+    - Against: a triangle's interior can be farther from the body than its vertices (a concave body). The face side catches a body that bulges away from the mesh, not a mesh that bulges away from a concave body between its vertices. Open question 3.
+
+Truths (`tests/distance.rs`, 12 tests; plus unit tests in `closed.rs` and `distance.rs`):
+- `cube_mesh_against_the_cube_is_proven_at_zero`: vertex side ≤ 1e-11; face side `Below(1e-9)` proven with deviation ≤ 1e-11, lower 0, in 6 pieces; `prove_fit` at 1e-4 proven; `mesh_hausdorff` of the mesh with itself proven in 24 pieces.
+- `an_apex_displaced_by_d_inside_a_face_is_bounded_in_d_and_d_plus_slack`: one face's centre lifted by d = 0.01 as a pyramid. The vertex side is [d, d + 1e-11]; the face side encloses the exact 5d/√(25 + d²) within 1e-4; the fit at 2d is proven and at d/2 exceeds.
+- `a_face_moved_by_d_is_measured_as_d_from_the_face_side` (d = 0.25).
+- `an_inscribed_prism_against_its_cylinder_is_the_sagitta`: n = 16; both sides within 1e-3 of the sagitta; the fit at twice the sagitta is proven, at half it exceeds.
+- `sampled_mesh_to_mesh_oracle_never_exceeds_the_bound` (12 random octahedron pairs) and `sampled_face_oracle_never_exceeds_the_bound` (6 jittered cubes): an exact point-to-triangle oracle over dense samples is never above the reported upper bound, and the lower bound is within the grid spacing of the oracle's maximum.
+- `a_deviation_below_the_resolution_is_refused` (half the zone, NaN, infinity), `a_face_with_no_closed_form_is_unsupported_by_name` (a sphere), `an_empty_mesh_is_refused`, `a_spent_budget_is_unproven_with_no_deviation`, `a_stop_is_an_error`, `the_search_is_deterministic`.
+- No test is removed.
+
+Deviations from the plan's wording.
+- The prism truth is n = 16 with a slack of 1e-3, and the cube's fit is 1e-4. 1e-6 is below the 1e-5 resolution and is refused, as R13 says.
+- The exact oracle is a dense-sample oracle (exact point-to-triangle distance at every sample), since an exact Hausdorff between a face and a mesh has no closed form. It checks that no sample's true distance exceeds the bound; it is a lower bound on the true Hausdorff.
+- Faces are planes and cylinders, edges lines and circles. Other kinds are `Unsupported` by name; ME5's NURBS forms need the closed forms widened (follow-up).
+
+Counts (release, main box under load 60+; before is zero, as nothing existed):
+
+| case | result | pieces | box-tree queries (candidates) | time |
+|---|---|---|---|---|
+| cube, fit 1e-4 | proven, 1.14e-12 | 6 | 6 nearest (62), 6 clip (60) | 2.6 ms |
+| prism 16, fit 2·sagitta | proven | 172 | 172 nearest; clip 4,816 candidates | 181 ms |
+| prism 16, `Within(sag/10)` | proven | 572 | — | 307 ms |
+| prism 64, fit 2·sagitta | proven | 932 | — | 841 ms |
+| prism 64, `Within(sag/10)` | proven | 12,284 | — | 1.73 s |
+| prism 256 (1,024 triangles), fit 2·sagitta | proven, 7.46e-4 | 6,880 | 6,689 nearest (122k); clip 514k candidates | 6.0 s |
+| prism 256, `Within(sag/10)` | proven | 226,184 | — | 16.2 s |
+| Hausdorff prism 64 vs 65 | proven | 890 | — | 183 ms |
+| Hausdorff prism 256 vs 257 | proven | 2,052 | 2,052 nearest (1.39M) | 1.85 s |
+| vertex side, 34 / 514 / 16,386 vertices | — | — | one per vertex | 2.2 / 31.6 / 887 ms |
+
+Before the trimmed hull and the nearest-48 truncation, prism 256 and the 256 Hausdorff both hit the piece limit (about 40 s). No profile was taken (`perf` is not permitted on the box).
+
+Not done / open:
+1. **Per-piece cost.** About 0.9 ms a piece at n = 256. The fan triangles of a cap have long thin boxes that overlap many cells, so each clip query returns hundreds of candidates. Splitting fan triangles' boxes, or a tighter per-triangle bound before the clip, are the candidates. Follow-up branch, since nothing yet calls it.
+2. **Trimmed cylinder cells.** Wall cells at the cap boundary bound the full cell.
+3. **Triangle interiors on the mesh side.** The ruling's vertex side misses a mesh that leaves a concave body between vertices. A triangle-to-body branch and bound (the face side's machinery reversed) closes it; this needs a ruling on whether R13 asks for it.
+4. **NURBS and other face kinds** for ME5 and ME6's forms.
+
+## SH4 as built (11-29)
+
+Branch `sh4`. `scx-sheetmetal` gains three modules: `cross` (where segments meet), `rip` (a
+rip's bands and the outlines it cuts) and `relief` (torn and outline ends, slots, obrounds,
+corner reliefs, `panel_across`). It now depends on `scx-algo` too (`BoxTree`,
+`krawczyk_region`), still layer 4. About 2,600 new lines in the modules and 450 in tests. SH3's
+stepping stones `SheetCause::{Rip, Relief, Corner, CurveInBand}` are gone; `SheetCause` keeps
+only `CurvedAcross`.
+
+**What it is.**
+
+- `cross::crossings(a, b, budget)`: the pairs of edges whose boxes (each widened by
+  `ON_OUTLINE`) meet, from a `BoxTree` of each run; each pair is charged to the budget. Lines
+  with lines, lines with arcs and two arcs meet in closed form; an arc and a curve by putting the
+  curve into the arc's circle (one Bernstein polynomial); two curves by halving under
+  `CROSSING_PAIRS`. Roots by Bernstein halving under `ROOT_PIECES`. Each meeting is followed onto
+  both edges by Newton and kept once. Out of work: `Unresolved`, never a midpoint. Also
+  `square_to` (the roots of the rate along a way), `nearest`, `place_on`, `part`, `extremes`,
+  `reach`.
+- Rips: `rip_bands` works the cut out on the panel's own surface (as the pin's metric) and
+  carries it into the neutral chart. A straight edge on a plane or a roll is cut by a line or an
+  arc, exactly (the roll's chart is affine). Anything else is the pin's clamped spline
+  (`curve_through`), recorded `FitBound::Unproven(None)`. `cut_by_rips` replaces each rip's
+  stretch of the panel's outline with the new edge. `join` picks its case by a predicate
+  (`Meet`, `Cross`, `Reaches`, `Reached`, `Both`, `Step`) and builds that one. The new edge's
+  origin is `EdgeFrom::Rip(joint)`. The `JointId::new(0)` fallback for a panel with no rip is
+  gone (a `let … else` skips it).
+- Torn end (`relief::torn`): in the tear frame the corner is the zero of
+  `g(φ) = n_y cos φ − σ n_z sin φ` inside the bend. The closed form is
+  `φ* = atan2(n_y, σ n_z) mod π`, proved by one 1-D `krawczyk_region` step (its width is about
+  3e-15 on the truth case). Each run between breaks is followed by cubic Hermite pieces. Their
+  fourth derivative is bounded in closed form by `hypot(b, c) · L⁴` and aimed at `TEAR_TOL` =
+  1e-3. The result is `Proven(bound)`, or `Unproven(Some(bound))` past the piece limit.
+- Outline end (`relief::outline_end`): the panels' outlines carried into the zone by SH3's
+  `BendMap` (closing SH3's open reader). Each carried piece is followed by Hermite pieces with
+  `hermite::fourth` of its rates and the map's bounds, aiming at `TEAR_TOL / 2`. Rounding is
+  checked against `TEAR_TOL / 4`. The ends are stitched, and the worse bound goes into the
+  record.
+- `Development::fits()` lists one `Fit { joint, what: Fitted::{Rip(panel), ZoneEnd(index)},
+  bound: FitBound::{Proven(f64), Unproven(Option<f64>)} }` for each carried curve that is not
+  exact. `FitBound::worse` combines two bounds.
+- Reliefs: the slot and the obround are cut past the end of a Keep tail with a band extent. A
+  zero width is refused as `JointRefusal::ReliefWidth`. The pin pushed an `unrelieved` record.
+- Corner reliefs (`corner_cut`): round is two arcs; square is a polygon centred where the two
+  zones cross. A corner with no zone, or whose bends run alike, is `Refusal::Corner(index)`.
+  The pin cut nothing. `SheetDefect::{Panel, Corner}` covers method faults.
+- `panel_across` of a curved panel is `Unsupported(CurvedAcross)`, where the pin returned 0.
+  It is asked lazily, only where a slot runs on past the panel, so curved panels without slots
+  still lay out.
+- Band extents: lines and arcs keep SH3's closed forms. A curve is skipped when its box lies
+  outside the band. Otherwise its ends and `square_to` points inside the band count, plus its
+  `crossings` with the band's two lines.
+- Cone overlap (SH3's open item): `Chart::flatten` on a cone refuses
+  `PanelRefusal::ConeOverlap` where the outline's angular span times the cone's scale passes a
+  full turn. The tolerance is `OVERLAP_TOL / radius`.
+- Work: `CROSSING_WORK` = 2²⁴ units per `develop`, one `Budget`. Past it the joint gets
+  `JointRefusal::CrossingsUnresolved`, whose `kind()` is `Exhausted`.
+
+**Truth.** Closed forms in `tests/develop.rs` and unit tests:
+
+- A rip along a known arc (a half disc r 25 and its ring, cut 0.5): the disc's area is
+  `π 24.5² / 2`, and it has exactly one arc of r 24.5 with `EdgeFrom::Rip`. The ring's area is
+  unchanged.
+- The tube of two rolls ripped `Cut(0.5, 0.25)` (it replaces the test that expected
+  `Unsupported(Rip)`): neutral radius 24. The first roll starts at `24 · 0.25 / 25` across, and
+  the second is `24 (π − 0.02)` high. The edges come from `Rip`.
+- A torn end with `n ∝ (1, ½, ½)`: the break is at `φ* = π/4`. One cubic ends at that corner,
+  and samples of every piece lie within the recorded bound of a dense evaluation of the closed
+  form.
+- An outline end on a slanted side `x = 100 + y/6`: the near end is at `100 + 4/6`. Samples lie
+  within the bound of `BendMap::carry` of the side.
+- Slot and obround past a Keep end at (0, 80): the slot is x 80..82, from y 5 down to
+  `−(BA + 14)`. The obround's area is `2(long − 1) + π/2`. A zero width gives `ReliefWidth`.
+- Corner relief: centred at `(96 + BA/2, 4 − BA/2)`, the zones' crossing. The round one has
+  area 16π and the square one 64. Relief `[0, 0]` gives `Refused(Corner(0))`; `Notch` cuts
+  nothing.
+- Cone past a full turn: a rectangle reaching `y = 2π / sin ½ + 0.01` gives `ConeOverlap`.
+- A cubic side in a band trims exactly as the plain bracket's line does. A free `Outline` end on
+  square panels has no fits, 4 segments and area `100 BA`.
+- `cross` unit test: two 64-edge zigzags plus two half arcs and a cubic. The box tree's
+  crossings are exactly those of a brute-force pass over every pair, and it tests 184 of 4,288
+  pairs.
+- `rip` unit test, `curve_through` on a circle r 25, a quarter turn: the spline deviates
+  1.6e-2, 1.0e-3 and 6.3e-5 for 5, 9 and 17 points, the h⁴ rate. This is measured, not proved,
+  which is why the rip's fit is `Unproven(None)`.
+
+**Measured against the pin's samples.** The pin's torn end bisects 64 samples with 60 halvings
+each (3,840 evaluations) and checks a spline of up to 16 spans at 65 samples. Here, on the truth
+case, there is one Krawczyk step and 2 + 2 Hermite pieces, bounds 1.75e-4 and 8.8e-5. The
+outline end takes 3 Hermite pieces, bound 4.8e-4.
+
+**Choices, with cases for and against.**
+
+1. *Box tree for crossings, not all pairs.* For: 184 of 4,288 pairs on the zigzag test, the same
+   answer. Against: building two trees costs more than testing a handful of pairs. The SH3
+   cases never call it (see work added), and the rips in the tests have 1 to 3 edges a side.
+   Adversary: a pair the tree misses would drop a crossing. The tree's contract is exact
+   (scx-algo), the boxes are widened by `ON_OUTLINE`, and the brute-force test agrees.
+2. *`corner_cut` zones by direct lookup, not the box tree.* A corner names its two joints, so
+   their zones are found by joint id. For: exact, `O(zones)` per corner with no tree. Against: a
+   sheet with many corners is `O(corners × zones)`. Adversary: the pin also looked up by joint,
+   and corners are few. Revisit with a profile of a many-corner sheet.
+3. *`join` by predicate.* The pin tried a crossing, then each edge carried on, then both, then
+   a step: each a fallback for the one before. Here the predicate picks one case, and that
+   case is built exactly or refused. For: no answer depends on which attempt failed first.
+   Against: the predicate's limits (`CROSSING_LIMIT`, `MITER_LIMIT`, in gaps) are the pin's
+   numbers, not derived.
+4. *`curve_through` kept and recorded `Unproven(None)`.* For: the pin's result, honestly
+   labelled. No bound on the offset curve of a curved panel's rip exists yet, and inventing one
+   would be worse. Against: a non-closed-form rip carries no number. Adversary: a caller that
+   needs a bound sees `None` and can refuse. Straight edges on planes and rolls, the common
+   cases, are exact.
+5. *Closed-form band extents kept for lines and arcs.* For: no crossing work on any SH3 case
+   (counted: 0 charges). Against: two code paths. They agree on the bracket with a cubic side
+   (test).
+6. *`panel_across` lazily.* For: a curved panel is refused only where its across-width is
+   actually read (a slot running on). Against: the same sheet lays out or refuses depending on
+   relief data. That is the honest dependency.
+7. *Cone overlap by the outline's box.* For: one hull per cone panel, no new work elsewhere.
+   Against: a curve's box is its control points', so a curve that bulges toward the seam is
+   judged by its control polygon. That is conservative (it may refuse a panel that just fits).
+   Open.
+8. *The rip cut measured on the panel's surface.* As the pin's `fold::metric`. For: the cut is
+   what is removed from the material. Against: on a roll it differs from the neutral width; the
+   truth test states it in the neutral radius (24 against 25).
+
+**Deviations from the pin.** These are refusals where the pin returned a value:
+`panel_across`'s 0, `unrelieved`, a corner with no zone, and a crossing search out of steps.
+Exact cases replace splines where a closed form holds. `Fit` records are new.
+
+**Work added.** `develop` on the SH3 cases (release, main box under load, 2,000 calls each;
+before is main at 9bb406bd, after is this branch):
+
+| case | before | after | crossing charges | Krawczyk | Hermite pieces |
+|---|---|---|---|---|---|
+| bracket | 2.56 µs | 2.13 µs | 0 | 0 | 0 |
+| bracket, kept tail | 2.61 µs | 1.48 µs | 0 | 0 | 0 |
+| ring | 5.58 µs | 4.34 µs | 0 | 0 | 0 |
+| roll | 1.52 µs | 1.19 µs | 0 | 0 | 0 |
+| cone | 1.10 µs | 0.92 µs | 0 | 0 | 0 |
+| tube | 1.18 µs | 0.96 µs | 0 | 0 | 0 |
+
+No SH3 case calls `crossings`, Krawczyk or the Hermite proof. The added work there is one
+`Budget` and the corner loop, and the time differences are load. The cone's flatten adds one
+outline hull. Crossing work appears only with rips, curved sides in a band and free ends: 1 to
+3 pairs per call in the tests.
+
+**Open questions.**
+
+- A proved bound for a rip's edge on a curved panel (the offset curve): needs the surface's
+  offset in the chart, not yet built.
+- The cone-overlap box is conservative for curves (choice 7). Exact extremes of the angle would
+  need `square_to` on the polar angle.
+- `CROSSING_WORK`, `CROSSING_LIMIT` and `MITER_LIMIT` are not tuned. Only the test sheets were
+  measured.
+
+## SH6 as built (11-29)
+
+Branch `sh6`. `scx-sheetmetal` gains four modules: `contour` (`offset_contour`), `bead` (a
+bead's section, footprint, crown, flank angle and its 26 faces with proved creases), `slit`
+(`tear_slit`) and `holes` (`Circle`, `same_circle`). It adds about 1,600 lines in the modules
+and 680 in tests, and no new dependencies. Nothing touches `fold` (SH5 runs in parallel), so
+the bead functions that need a `Fold` wait for it (deviations).
+
+**What it is.**
+
+- `offset_contour(segs, depth, thickness, side: ContourSide, smooth) -> Result<Vec<Seg>,
+  ContourRefusal>`. It moves a profile of lines and circular arcs by a depth through the sheet,
+  keeping it end to end. Every joint is a closed form. Two lines meet at
+  `corner + depth·(n₁ + n₂)/(1 + n₁·n₂)`. A line beside an arc meets where the shifted line
+  and the shifted circle cross nearest the corner, and two arcs where the two circles cross.
+  An arc's radius moves by the depth, and its ends stay on its circle. At a smooth joint the
+  shared point is the next arc's radial point, so every joint is one point. `ContourSide::{Right,
+  Left}` replaces `flip: bool`. It is not called `Side` because `bend::Side` already has that
+  name. Each refusal names its piece or joint: `Empty`, `NotFinite`, `Piece{fault}`,
+  `FreeForm`, `ZeroLength`, `TurnsBack`, `CornersMiss`, `LineTooShort`, `RadiusTooSmall`,
+  `ArcTooShort`.
+- Beads. `Bead { panel, start, end, from: BeadFrom::{Near, Far}, section: BeadSection }`.
+  - `BeadShape::new(b, t)` checks the section in the pin's order, and each refusal states the
+    value that would fit: `ShallowFlanks{min_depth}`, `NoCrown{min_width}`,
+    `TooShort{min_length}`, `GentleBend{rise}`, and so on.
+  - `footprint()`, `crown()`, `bead_footprint`, and `bead_flank_angle` (refuses `CrownWidth`).
+  - `faces() -> Result<(Vec<FormFace>, CreaseWork), BeadRefusal>` returns the 26 faces in the
+    panel's frame (chart x, chart y, depth): crown, three pieces each side, three each ramp, on
+    the `Skin::{Raised, Under}`. Each face carries a `BeadPart` label (`Crown`, `Across{side,
+    piece}`, `Along{end, piece}`) in place of the pin's index arithmetic and bools. Bends are
+    `FormSurface::Cylinder{origin, axis, radius}` and slopes and the crown are `Plane`.
+- Creases by the Hermite proof, not sampling. Where a bend meets the ramp's bend or slope, each
+  crease span is exactly `C + A cos s + B sin s` (a planar ellipse). A mitre of two equal bends
+  has `A = (r, r, 0)`, `B = (0, 0, r)`. An arc beside a slope has `A = (r, 0, 0)`,
+  `B = (0, k r, r)`. Two slopes meet in an exact `Line`. The proof steps:
+  - its fourth derivative is bounded in closed form by `σ_max([A B])·Δs⁴`, plus rounding;
+  - SH2's `hermite::even_steps` gives the piece count against `CREASE_TOL` (1e-7) less the
+    rounding slack;
+  - `hermite::remainder` gives the bound recorded on each `FormEdge::Chain{ctrl, bound}`;
+  - one `sin_cos` gives each point and rate;
+  - when the chain's ends are snapped to the shared vertices, the snap distance is added to the
+    bound;
+  - a span whose proved bound passes `CREASE_TOL` (rounding alone, on a huge bead) is refused as
+    `Crease{off}`.
+
+  There is no 1e-4 crease band: the pin accepted up to 1e-4 at 512 pieces. SH4's `cross` module
+  is not needed, because every crossing here is a closed form. The `hermite` scalars are reused,
+  and the cubic pieces are built in 3-D locally, since `hermite` is 2-D.
+- `tear_slit(from, to, depth, ends: &Anchor, at, outline, place) -> Option<[Point2; 2]>` and
+  `same_circle(Circle, Circle, tol)`: as the pin, over `Outline::outer` and named tolerances
+  (`ON_END`, `MIN_REACH`).
+
+**Truth** (`tests/{contour,bead,slit}.rs`, closed forms):
+
+- Contour:
+  - a sharp line-to-arc corner meets at `√80` / `√120` along, on the shifted circle r 9 / 11;
+  - two arcs meet at `(5 ± k, 5 ∓ k)`;
+  - two lines meet at `(9, 1)`;
+  - a 60° turn lies 0.7 from both lines on either side;
+  - refusals are tested by piece and joint;
+  - depth 0 returns the input.
+- Bead (the pin's `bead_tests.rs:73`, `:383`):
+  - the footprint is `2(5 + tan π/8)` wide about x 50, and runs from `40 − tan(β/2)` to
+    `360 + tan(β/2)`, with `β = atan(2/6)`, to 1e-12, counter-clockwise;
+  - the crown is `10 − 2(2 + 2 tan π/8)` by `320 − 2(6 + 2 tan β/2)`;
+  - `bead_flank_angle(2, 10, 6) = π/4`, and crowns of 10 and −1 are refused;
+  - the 26 faces are distinct by (part, skin), and the crown stands 2 and 1 out of its face on
+    either side;
+  - the left base bend's cylinder is at `x = 50 − xf`, r 1;
+  - on a diagonal bead, every crease's cubic pieces lie within their recorded bound of both
+    faces' own surfaces (cylinder or plane, 65 samples a piece), and every face loop closes;
+  - a 1e7-radius bead is refused as `Crease`.
+- Slit:
+  - a flange slit reaches from its depth back to the far corner;
+  - nothing reaches out where nothing should;
+  - `same_circle` within and past its tolerance.
+
+**Measured against the pin's samples** (side-channel count: a scratch patch ran the pin's loop
+on each span and was not committed). The pin starts at n = 2 pieces and doubles. Each round
+builds every piece from 6 point reads (two ends, plus two central-difference reads for each
+rate) and checks 3 samples a piece, 9 reads a piece a round, stopping when the sampled worst is
+≤ 1e-7. The `bead_tests.rs:73` bead (Near or Far; the diagonal bead is the same) has 8 curved
+spans:
+
+| | pieces | point reads (sin + cos) | per span (n) |
+|---|---|---|---|
+| pin (sampled, no bound) | 80 | 1,296, plus 432 Bézier evaluations | 8, 8, 16, 8, 8, 16, 8, 8 in 3–4 rounds |
+| here (proved) | 58 | 66 | 5, 8, 10, 6, 6, 10, 8, 5 in one pass |
+
+Every proved bound is between 6.1e-8 and 9.3e-8. On the span where the pin's own samples come
+nearest the tolerance (8.8e-8), the proof gives 9.3e-8 with the same 8 pieces.
+
+**Choices, with cases for and against.**
+
+1. *Hermite proof, not sampled doubling.* For: a bound, not an estimate. 20 times fewer reads
+   and fewer pieces on the truth bead. Against: the bound is conservative, since `σ_max` takes
+   the worst of the span; a span could get more pieces than a sharp estimate. Adversary: the
+   pin's samples at u = ¼, ½, ¾ can miss a worst point, so its 1e-7 is not a guarantee, and its
+   1e-4 band accepted 1,000 times the tolerance. Here the bound is a remainder theorem on an
+   exact closed form.
+2. *Exact rates, not central differences.* `B cos s − A sin s` is exact, while the pin's
+   `δ = 1e-5·Δs` difference carried about 1e-10 relative error into every control point.
+3. *Faces in the panel's frame, not mapped through a fold.* For: SH6 stays out of `fold.rs`.
+   Against: the pin's `bead_form` (faces on the folded part) waits for SH5. `Place` keeps the
+   orientation, so carrying the faces through a `Rigid3` is all that remains.
+4. *One point per contour joint.* The pin kept an arc's own angles at a smooth joint, so the
+   arc's end and its neighbour's could part by rounding. Here the joint is one point and the
+   arc's end sits on its circle. Against: an arc's sweep can change by rounding at such a joint
+   (kept nearest the drawn sweep).
+5. *Heights within `HEIGHT_TOL` (1e-9) merge,* as the pin's dedup. The profiles are G1, so
+   merging two breaks that close moves a crease end by at most that much, and the snap adds
+   that move to the bound.
+
+**Deviations from the pin.**
+
+- Not ported, and why:
+  - `bead_form`, `bead_outline` and `bead_note` wait on `Fold` (SH5);
+  - `bead_against`, `segment_in_region` and `line_in_chart` need containment over `Seg` and
+    `Rigid3`, so they follow SH5;
+  - `note_beside` is the drawing's layout (78 §4);
+  - the pin's slit test "as the application cut it" compared the function with itself and is
+    dropped.
+- Refusals where the pin returned a value: a free-form contour piece (the pin returned it
+  unshifted), a zero tangent read as no shift, a crease past 1e-7 (the pin accepted up to 1e-4),
+  and impossible internal states (`Unspanned`).
+- Types: `Cylinder` in place of the pin's padded `Extruded` skins. Enums (`BeadFrom`, `Skin`,
+  `CentreSide`, `BeadEnd`, `BeadPiece`) in place of bools and indices.
+
+**Work added.** No existing path calls the new modules. The bead's crease work is 66 `sin_cos`
+reads and 58 pieces, against the pin's 1,296 reads and 80 pieces (table above). `offset_contour`
+does one closed-form crossing per joint, as the pin did.
+
+**Open questions.**
+
+- Each crease span is an ellipse. An exact rational quadratic (one conic per span) would replace
+  the Hermite pieces with no bound at all, if the face's edge type takes conics.
+- `bead_form` and `bead_against` once SH5's `Fold` and `Rigid3` containment land.

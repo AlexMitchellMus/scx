@@ -41,7 +41,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
-use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface, SurfaceError, Torus};
+use scx_surface::{Cone, Cylinder, Definition, Plane, Sphere, Surface, SurfaceError, Torus};
 
 use crate::error::{ReadCause, ReadError, WriteCause, WriteError};
 use crate::tag::{Tag, tags};
@@ -117,6 +117,7 @@ tags! {
         Sphere = 3, "sphere";
         Torus = 4, "torus";
         Nurbs = 5, "nurbs";
+        Blend = 6, "blend";
     }
 }
 
@@ -202,7 +203,7 @@ fn curve_at(at: usize) -> impl FnOnce(CurveError) -> ReadError {
 }
 
 /// The error of a surface record that started at `at`.
-fn surface_at(at: usize) -> impl FnOnce(SurfaceError) -> ReadError {
+pub(crate) fn surface_at(at: usize) -> impl FnOnce(SurfaceError) -> ReadError {
     move |e| ReadError::new(at, ReadCause::Surface(Box::new(e)))
 }
 
@@ -851,6 +852,14 @@ impl Record for Surface {
                 w.line();
                 n.put(w)
             }
+            Self::Procedural(p) => match p.definition() {
+                Definition::Blend(b) => {
+                    w.tag(SurfaceKind::Blend);
+                    w.line();
+                    crate::blend::put_face(w, b)
+                }
+                _ => Err(no_record(w, SurfaceKind::RECORD)),
+            },
             _ => Err(no_record(w, SurfaceKind::RECORD)),
         }
     }
@@ -896,6 +905,10 @@ impl Record for Surface {
             SurfaceKind::Nurbs => {
                 r.line();
                 Ok(Self::Nurbs(Arc::new(NurbsSurface::take(r)?)))
+            }
+            SurfaceKind::Blend => {
+                r.line();
+                crate::blend::take_face(r, at)
             }
         }
     }

@@ -2836,7 +2836,7 @@ its pcurves; it was not split further.
    branch to its coincidence tolerance, the zone, while stage 4 needs half of it. The
    tpipe's forward claim (`4.99994e-6`) passes by a hair and the swapped order is refused.
    `general::intersect` taking the bound to certify to would let stage 4 ask for
-   `approx()` and get it, or a refusal that says so.
+   `approx()` and get it, or a refusal that says so. Done in SM9b (27.1).
 2. **A touch within the resolution proved apart.** The block clear of the torus by half
    the coincidence (`5e-6`) is proved apart by the intersector and the pair is dropped,
    where the closed forms would report a touch within coincidence. The result is two
@@ -2849,12 +2849,333 @@ its pcurves; it was not split further.
    torus/abut case, which maps it to `Defect(Build)` (now in `KNOWN` with BO10b's other
    build case). Typing `pinch`'s mass errors (an `Unsupported` stays one) and a sign by
    support plane for such a shell are the follow-ups; `pinch.rs` is BO12b's, left alone.
+   SM9b typed the mass errors (`Unsupported(Mass)`); the sign by support plane is open.
 4. **The classifier across NURBS edges.** `scx_bodyq::classify_point` still refuses a
    point whose ray meets a NURBS edge (244 points over the algebra suite, skipped). Each
    such body is still judged by its measures and its other points.
 5. **The torus-box pairs** stay refused by the intersector (`Unresolved` at the
    tangency, or `Uncertified` for the branch through it): SM6b's touches and SM7's
    valleys.
+   SM9b builds both: a closed form answers the tangent plane (27.1).
+
+## 27. SM9b as built (11-29)
+
+SM9b closes three of SM9's open items (25.5, items 1, 3 and 5). The general intersector
+certifies to a bound its caller passes, so the Boolean asks for `approx()` and the swapped
+tpipe builds. A mass query scx-mass does not answer stays a typed `Unsupported`. The two
+torus-box recipes build: their pair is a plane tangent to the tube's outside, which a
+closed form now answers with the touch point. Item 4, the classifier across NURBS edges,
+is RY3b's and is left alone.
+
+### 27.1 What exists
+
+- **`general::intersect(a, ae, b, be, acc, res, within, budget, stop)`.** `within` is the
+  bound the caller asks of each branch's certificate. The field path keeps the chords' sag
+  within half of `min(within, zone)` (`Cell::bar`), where it kept it within half the zone
+  before. The Boolean's stage 4 passes `res.approx()`; the SSI's own entry
+  (`scx_ssi::intersect`) and the tests pass the zone, so their curves are unchanged.
+  `Found::traced` still refuses a looser certificate as `Uncertified`, so the check
+  stays where the edges are written.
+- **`BooleanUnsupported::Mass(MassUnsupported)`** (`"mass_unsupported"`). `pinch::mass`
+  maps `MassError::Unsupported(cause)` to it; a refusal or defect of a query the build asks
+  of its own result is still `Defect(Build)`. The algebra suite's de-morgan torus/abut
+  case now passes (its sweep counts an `Unsupported` as unsupported, not a failure) and is
+  out of `KNOWN`.
+- **A plane tangent to the tube's outside** (`analytic::section`, the torus arm). A plane
+  at distance `d` from the centre whose normal leans `s = sin` of its angle from the axis
+  touches the torus once when the core circle's reach `s big` plus the tube's `small`
+  equals `|d|`. The relative form there is definite (curvature `1 / small` across the tube,
+  `s / (big + small s)` along the parallel), so the touch is isolated. The arm reports the
+  touch point when `reach - |d| <= kappa tol^2 / 2`, `kappa = s / (big + small s)`: cut no
+  deeper than that, the loop about the touch is no wider than the tolerance, the same rule
+  the general intersector's touches follow. Cut deeper, the section is a spiric oval and
+  stays `General`.
+- **A seam node meeting a rim at the same point closes the arc** (`Found::traced`). When
+  both cylinders' seams cross the curve at one point (the crossed cylinders' `(1, 0, 1)`),
+  the joined arc runs from the seam node to a rim end at the same point and stayed open;
+  stage 4 then cut it at the merged point at its end and left the start loose
+  (`LooseSection`). An arc with one seam or pole end and one rim end whose two ends are
+  within `tol` is now closed, as two rim ends that meet are (25.1).
+- **A cut at a closed B-spline's end is the cut at its start** (stage 4's sections).
+  With the tighter certificate, the foot of a merged point on a closed traced loop can
+  land at the curve's end (`t` within `1e-14` of it) rather than its start. `turned` then
+  kept the curve as it was, and the piece across the closing point ran from the end to
+  the end plus the length, past the domain. Its pcurve was refused `NeedsFit`, 3.9 mm off
+  the wall (main's `crossed_cylinders::the_traced_neighbours_meet_quadrature`, seen at
+  the merge). A cut within `1e-12` times the length of the end now moves to the start.
+
+### 27.2 Decisions
+
+1. **The bound is the caller's, the check stays in stage 4.** The intersector cannot know
+   what accuracy its caller's records hold; the Boolean writes its edges with none, so it
+   needs `approx()`. Tightening the field path's own target to `approx()` for every caller
+   would cost the SSI's tests and corpus work they do not need. Before, the forward
+   tpipe's claim was `4.99994e-6` against `approx() = 5e-6`, and the swapped order's
+   claim was over it. Now the sag target is half of `approx()`.
+2. **Why a closed form and not the field path for the torus-box touch.** The touch is at
+   torus uv `(0.25, 0)` in one recipe and on the seam vertex in the other: on the torus's
+   v-seam rim and on the block face's edge. The survey proves the touch
+   (`CriticalKind::Touch`), but the edge solve on that side meets a double root and
+   answers `Unresolved`, and the field refuses a square inside the zone at depth above 0.
+   A fallback that kept only the survey's touches was tried and dropped: the survey's plans
+   refuse at the same edge. The closed form answers exactly and costs nothing.
+3. **The touch on both boundaries adds nothing in stage 4.** The touch lies on the block's
+   edge and the torus's seam circle, so stage 3 already holds it as an edge-edge point. The
+   recipes build `.pinched()`: the two bodies meet at one point and stay two lumps.
+4. **Three algebra cases newly reached are in `KNOWN`.** With `within` = the zone, four
+   cases are `Unsupported(SsiPair)` (the certificate refused), not passes. They now trace.
+   One, distributivity cyl/boxB/cone, is unsupported further on (`nurbs`) once the end
+   cut is fixed (27.1), and the sweep counts it as such. The other three fail downstream
+   in BO10b's causes:
+   - associativity-union boxC/turned/torus: `Defect(Build)`
+   - associativity-intersection boxB/sphere/torus: `Defect(LooseSpan)`
+   - associativity-intersection turned/cone/torus: `Defect(LooseSection)`, a new cause
+     with its own `known_loosesection` test
+
+   They are typed defects, not wrong answers. They are left for BO10b, as that row's other
+   cases are.
+
+### 27.3 Tests
+
+- `recipes::the_tpipe_swapped_has_the_same_volume` (renamed from the swapped refusal
+  test): the swapped tpipe must build and match the truth volume.
+- `face_face::crossed_cylinders_are_traced_into_two_loops` (was
+  `crossed_cylinders_have_no_closed_form_here`, which expected `SsiPair`). Every traced
+  piece lies on both walls, the pieces add up to two loops' length (within `1e-4`), and
+  the other sections are the thin wall's tangent rulings on the caps.
+- `apart::a_block_touching_a_torus_on_its_seam_leaves_the_touch_to_the_edges` (was
+  `a_block_touching_a_torus_keeps_the_touching_pair`, which expected `SsiPair` with an
+  `Unresolved` or `Uncertified` cause at the touch). The pair is still kept in stage 1,
+  and stage 4 answers it with nothing, at gaps 0 and `5e-6`.
+- `contacts::point_contacts_are_built` now covers the two torus-box recipes; their `ssi`
+  flag and branch are gone. The testkit recipe counts are now 17 built, 0 refused, and
+  13 contact points.
+- **Removed on purpose:**
+  `unsupported::torus_box_on_a_seam_circle_and_at_the_seam_vertex_meets_in_a_spiric_section`,
+  and with it the whole `tests/unsupported.rs`. It proved that both torus-box cases were
+  refused as `SsiPair` naming the torus face and the block side (`[Torus, Plane]`), in
+  either operand order, with an `Unresolved` cause. Both now build, and their volumes and
+  touch topology are judged in `contacts` and the testkit recipes.
+
+### 27.4 Measured
+
+`t_slice` records `Report::work` (steps summed) for each built Boolean recipe
+(`slice_work.txt`). It was re-blessed at the base and on SM9b, both after merging main
+(`bd043d76`). Every line was compared:
+
+| Recipe | base | SM9b |
+|---|---|---|
+| tpipe | 30,376 | 23,496 (0.77 times) |
+| seam-torus-box | refused `SsiPair` | built, 30 |
+| seam-vertex-torus-box | refused `SsiPair` | built, 34 |
+| the other 59 recipes | | the same, unit for unit |
+
+The two torus-box recipes, refused before, now build at a work of 30 and 34. Each bless
+also moved three sphere recipes' lines into recipe order, with the values unchanged. The
+tpipe does less work with the tighter sag target. That drop was measured, not
+attributed: the traced curve was not split by stage. The end-cut fix (27.1) left every
+count the same.
+
+After the merge, the tests of `scx-ssi`, `scx-boolean`, `scx-testkit` and `scx-hlr` pass
+(`scx-hlr` shares the field path's trace, now with a bar), the algebra sweeps included.
+The 3 cases of 27.2 (decision 4) are skipped, and the de-morgan torus/abut case is swept.
+`t_slice` and `t_ssi` pass.
+
+### 27.5 Open
+
+1. **The field path refuses a touch inside the zone at depth.** Item 3 is answered by a
+   closed form. A general pair touching on a face's seam rim would still be refused
+   (`Unresolved`): the survey's edge solve meets a double root at a touch on the rim.
+2. **The 3 algebra cases in 27.2, decision 4**, for BO10b.
+3. SM9's items 2 and 4 stand: a touch inside the resolution that is proved apart, and the
+   classifier across NURBS edges (RY3b).
+
+## 26. SM6c as built (11-28)
+
+Branch `sm6c`. The field path (SM6a, §19) gains critical cells: a square of a net piece whose
+Hessian of `g = f(S(u, v))` is proved definite is tested for a **touch**, one proved
+indefinite is split to a **node cell**, and a chord whose field-side uv jumps beside a pole of
+the field side is cut there. The proofs are SM6b's kind (§22): a point found by Newton, then a
+box bound on `g` and its derivatives around it. API unchanged (`scx_ssi::intersect` and
+`general::intersect` as before; no public type changed).
+
+### 26.1 What exists
+
+All in `general/field.rs` (module docs, "Critical cells").
+
+- **Touch cells** (`Cell::critical`). With `sigma g` (`sigma = +/-1`) proved convex on the
+  square (`g_ss`, `g_tt` of one sign, `det > 0`), `lambda = det / trace` a lower bound of its
+  least eigenvalue, `y` the least point by Newton (8 steps, clamped to the square), `h` and
+  the gradient at `y` as intervals (evaluation error included), `eps` the gradient
+  intervals' spread times `sqrt 2`: `sigma g >= a0 + grad . d + lambda |d|^2 / 2` with
+  `a0 = h.lo - eps`. The exact zeros (`|g| <= exact W^k`) lie in a disc; none, and the
+  square is dropped or (the coincidence at `y` proved) a touch at `y`. Otherwise the disc's
+  part in the square has radius `rho = |d_r| + sqrt(|d_r|^2 + 2 (t - a0) / lambda)` about
+  `y`, `d_r` the centre's offset less its part pointing out through a side `y` is clamped
+  to (the normal cone). The 3D reach is `rho` times the `|S_u|, |S_v|` bound.
+  - Reach within half the coincidence: a touch when the coincidence at `y` is proved, else
+    split (or, with a strictly signed derivative, traced as a graph).
+  - Wider: when the coincidence at `y` is proved (or undecided) and `g` is not proved below
+    `-exact` there (no loop deeper than the rounding), it is a **wide** touch once the reach
+    is a quarter of the box's diagonal, else split. A strictly signed derivative or a depth
+    proved past the coincidence sends the square on as any other.
+  - `touches` unions the touch cells whose boxes lie within the coincidence of each other and
+    answers each group at its deepest proved member; a group with none is answered at the
+    member whose point's foot on the field side is within half the coincidence (the least
+    residual), else refused. Refused too: zeros wider than the coincidence with no wide
+    member, a traced arc inside a touch cell, a point outside the field side's extent.
+- **Inherited Hessians** (`Square::hess`, `Cell::hessian`). A square carries its parent's
+  bounds of `g_ss, g_st, g_tt` quartered (halving both sides quarters them, exactly in
+  binary) and meets them with its own.
+- **Node cells.** A square proved a saddle (`det.hi < 0`) and with no strictly signed
+  derivative is split until its box's diagonal is within half the coincidence. The node cells
+  whose boxes meet are one group (a group wider than the coincidence is refused); each outer
+  crossing of the group joins the group's first cell's middle by a chord; four or more ends
+  are a `NodeKind::Crossing`. Node ports are keyed so that `link` unions the same node seen
+  from two pieces, and a degree-1 outer port on a piece's edge is bridged to the neighbouring
+  piece's node by place (refused when more than one matches).
+- **Pole cuts.** A chord whose field-side uv steps more than an eighth of a period, with a
+  pole or apex of the field side (`Surface::poles`) within the chord's bound of the
+  intersection, is cut at the pole (`NodeKind::Pole`), each side keeping its own `u` at the
+  pole's `v`; such a step with no pole near is refused.
+- **`classify` order.** Drop; the coincidence over a whole piece (coincident patch); a curve
+  along the rim (refused); the critical test (drop, touch, split); a graph by a strictly
+  signed derivative; a saddle (node cell or split); within the coincidence and none of
+  these (refused); split. Before, any part of a piece within the coincidence was refused
+  before any test (SM6b).
+
+### 26.2 Decisions, for and against
+
+1. **The touch disc from a convex lower bound about Newton's point, not an interval Newton
+   on the gradient.**
+   - For: one evaluation of `g` and its gradient at a point plus the Hessian's range per
+     square; the disc gives the zeros' box directly, so a touch within the coincidence is
+     answered at the first square small enough, not at the resolution.
+   - Against: it needs the Hessian proved definite; a contact of higher order (flat
+     Hessian) is never a touch cell and stays refused (`y23_fig1f`, `c2n_quartic_contact`).
+2. **Wide touches (decision 1's limit).** `g`'s rounding (about `1e-12` to `3e-11` in its
+   units on the corpus) is fixed while its signal shrinks as `|d|^2`, so an exact tangency
+   is located only to about `sqrt(rounding / lambda)`: `1e-5` to `1e-4` for the touches
+   here, against a coincidence of `1e-6`. A square whose least point is within the
+   coincidence and not proved below it, and whose reach is a quarter of its box (so halving
+   no longer narrows it), is answered as a touch at its least point.
+   - For: mirrors 73 §18.5 rule 5 as the survey takes it (a contact shallower than the
+     rounding is a touch); answers the SM0 sphere and torus touches, previously refused.
+   - Against: the claim is the depth at the point (proved within the coincidence), not that
+     no loop smaller than the rounding exists around it. A loop shallower than `g`'s
+     rounding cannot be seen by any test on this `g`; the alternative is to refuse every
+     exact tangency, which is what the truths contain most.
+3. **The normal-cone radius.** Where `y` is clamped to a side and the disc's centre lies
+   beyond it, only the part of the disc inside counts.
+   - For: without it a square beside the touch reports the whole disc's radius and is split
+     to the resolution (the torus-on-plane touch took 70 s and refused).
+   - Against: none found; it is a tighter bound of the same inequality.
+4. **Inherited Hessians.** Bounds carried from the parent, quartered, met with the square's
+   own.
+   - For: the square's own bounds of second differences are swamped by rounding past about
+     level 30, so a definite or indefinite proof was lost at depth and the square split to the
+     floor. The parent's bound is still a bound over the child (a subset), and the scaling is
+     exact.
+   - Against: none for soundness; it keeps squares critical deeper, which exposed decision 5.
+5. **A strictly signed derivative is a graph, never a split of the critical test.**
+   - For: the least point is then outside the square, so halving it cannot locate one; with
+     decision 4 such squares beside a touch were split to the floor (the spheres at `0.5`).
+   - Against: a touch answered on such a square (the proved-zeros branch) is kept as before;
+     only the "split" outcomes are redirected.
+6. **Undecided wide squares, and the foot check.** A wide square whose depth is neither
+   proved within the coincidence nor past it joins its touch unproved; a group with no proved
+   member is answered by the foot on the field side within half the coincidence.
+   - For: next to an exact tangency the depth at a square's corner sits at the coincidence's
+     rounding; and where the net's `W^k` vanishes at the least point (a collapsed corner of
+     the NURBS sphere, the spheres at `0.5`) the field cannot decide it at all. The foot is
+     the same check the trace's placement uses.
+   - Against: the foot check is a float residual with half the coincidence's margin, not an
+     interval proof. A proof by the closed form's distance with its rounding would replace it.
+7. **Node cells by a proved saddle, groups within the coincidence.**
+   - For: an indefinite Hessian makes the gradient one to one on the square, so at most one
+     critical point and no loop; the group's box holds the node to the coincidence.
+   - Against: the rounding floor of decision 2 applies to nodes too. The saddle cells near a
+     node where neither derivative is signed span about `sqrt(rounding / |lambda|)`: 2.7e-6
+     on Viviani's node, 1.2e-6 on the torus's figure eight (node inside a piece); both above
+     the coincidence, so both refused. Cells of a quarter of the coincidence did not shrink
+     the group (24 cells, 1.36e-6), so the half was kept.
+8. **Cross-piece nodes by key union and bridging by place.**
+   - For: a node on a piece's edge is seen from both pieces; matching by place, as crossings
+     are matched, keeps one node.
+   - Against: at the common corner of four pieces (the SM0 torus figure eight, a node at
+     knots in both directions) the bridge is ambiguous and refuses. Treating rim crossings
+     inside a node group as inner when the neighbouring piece has a node group there is the
+     candidate.
+9. **Pole cuts by the uv step, not by a pole test on every square.**
+   - For: only chords that jump need it, and the pole list is the field side's own
+     (`Surface::poles`); `c8_sphere_cyl_through_poles` passes.
+   - Against: a NURBS side's poles (degenerate net rows, `c8n_sphereN_poles`) are not seen:
+     the net side has no closed-form pole list.
+10. **The coincidence refusal after the tests.**
+    - For: a part of a piece within the coincidence is where touches and nodes live; refusing
+      it first (SM6b) ruled out every critical cell.
+    - Against: a tangent curve (a valley on the field path) is now split until the floor
+      before it is refused, which costs time where SM6b refused at once.
+
+### 26.3 Tests
+
+- `the_field_path_answers_the_sm0_touches` (new): the SM0 touches (spheres tangent, torus on
+  a plane) answered as one touch within the accuracy of the truth's point.
+- `the_field_path_answers_the_sm0_nodes_or_refuses_at_the_node` (new): Viviani's curve, the
+  torus's figure eight (node at a corner of four pieces) and the same turned so the node is
+  inside a piece (new case). Each is either traced with one crossing node at the truth's node,
+  or refused as `Unresolved` within `1e-5` of the node; all three are refused now
+  (decisions 7, 8).
+- `a_gap_within_the_coincidence_is_a_touch_and_past_it_nothing` (new): spheres `1e-7` apart
+  are one touch, `1e-5` apart nothing.
+- Pole cuts have no unit test of their own; the corpus case `c8_sphere_cyl_through_poles`
+  covers them (refused before, passes now).
+- Changed: `apart::the_tolerance_is_the_coincidence` now expects a touch at the near
+  contact, not a refusal; `apart::the_sm0_truths_decide_spheres_and_parallel_cylinders`
+  expects a touch within `1e-6` of the truth's point for the spheres at `2.5` and `0.5`.
+- Removed on purpose: the analytic spheres pair of
+  `apart::a_refusal_at_a_touch_names_the_touch`. It proved that a refused touch is named at
+  the touch; that pair is now answered as a touch, so it cannot be refused. The NURBS spheres
+  pair still proves it.
+
+### 26.4 Measurements
+
+SM10 corpus, release, main (`ad73515c`, SM9 and SM8b in) against `sm6c` merged with it, run one
+after the other on the same machine:
+
+| | pass | refused (singular, unresolved, untraced) | failed (incomplete, wrong topology, bad cert) | total |
+| --- | --- | --- | --- | --- |
+| main | 64 of 113 | 43 (5, 37, 1) | 6 (1, 5, 0) | 10.4 s |
+| sm6c | 68 of 113 | 39 (5, 33, 1) | 6 (1, 5, 0) | 10.5 s |
+
+No verdict is worse, and no certificate fails. The four that change, all from `ssi_unresolved`
+to a pass, with times as median of three, alternating the two builds (against `8e14ae56`,
+before SM8b, which touches none of them):
+
+| case | main | sm6c | answer |
+| --- | --- | --- | --- |
+| `c3n_four_points` | 1.3 ms (refused) | 18.9 ms | 4 touches |
+| `c3n_parab_apex` | 0.28 ms (refused) | 2.1 ms | 1 touch |
+| `c7_tiny_loop_parab_1e-7` | 0.30 ms (refused) | 1.7 ms | 1 touch (the truth is a loop `1e-7` across, below the coincidence) |
+| `c8_sphere_cyl_through_poles` | 102 ms (refused) | 111 ms | the 2 truth branches as 4, cut at the poles (6 nodes) |
+
+Unchanged verdicts are within the runs' noise: `y23_t6_ex1_tangent_line` (refused
+`ssi_singular`) 1,021 to 1,073 ms on main and 1,059 to 1,060 ms here, `y23_t2_ex3` 6.56 s and
+6.54 s, `c9n_deg6_circle` 198 and 192 ms. An earlier full run showed `y23_t2_ex3` 2.1 s slower;
+the gap did not repeat. Re-run against `7efa22a6` (SM12 in): the same verdicts, case for
+case. Difftest `t_ssi`: 2 passed.
+
+### 26.5 Open questions
+
+- **The rounding floor at nodes.** Nodes need their saddle cells to span no more than the
+  coincidence, but `g`'s rounding gives `1e-6` to `3e-6`. Recentring the implicit form at the
+  candidate node (a translated frame, so `f` is evaluated small) would cut its rounding by the
+  ratio of the frame's offset to the node's neighbourhood. That is the likely way to answer
+  Viviani and the torus figure eight; touches would locate better too (decision 2).
+- **A node at a corner of four pieces** (decision 8).
+- **NURBS poles** (decision 9), from degenerate net rows.
+- **Still `ssi_unresolved` on the field path:** contacts of order above 2 (flat Hessian),
+  tangent curves (valleys the survey hands on), and curves along an extent's rim.
 
 ## 28. SM8b: where SM8's extra time went (11-29)
 

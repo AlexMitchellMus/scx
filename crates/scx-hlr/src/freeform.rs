@@ -68,13 +68,15 @@ use scx_num::frame::Frame;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_ssi::general::{Interrupted, StallWhy, ZeroChain, trace_zeros};
 use scx_surface::Surface;
 
 use crate::error::HlrError;
-use crate::silhouette::{Exactness, OnFace, Run, Silhouette, SilhouetteCurve, Undecided, Why};
+use crate::silhouette::{
+    EdgeMeet, Exactness, OnFace, Run, Silhouette, SilhouetteCurve, Undecided, Why,
+};
 use crate::tolerance::{ROUNDING, Tolerances};
 use crate::view::{View, place_point};
 
@@ -612,14 +614,18 @@ impl Run<'_, '_> {
             Err(r) => return Ok(Err(Why::Refused(r.why))),
         };
         let bounds = boundary(face);
+        let d = view.d().as_vec();
         let mut out = Vec::with_capacity(traced.len());
         for t in traced {
-            let on_face = match &bounds {
-                Ok(segs) => self.trim_traced(&t, segs)?,
-                Err(why) => OnFace::Undecided {
-                    over: t.range(),
-                    why: *why,
-                },
+            let (on_face, meets) = match &bounds {
+                Ok(segs) => self.trim_traced(&t, segs, d)?,
+                Err(why) => (
+                    OnFace::Undecided {
+                        over: t.range(),
+                        why: *why,
+                    },
+                    Vec::new(),
+                ),
             };
             if matches!(&on_face, OnFace::Proved(p) if p.is_empty()) {
                 continue;
@@ -631,7 +637,7 @@ impl Run<'_, '_> {
                 },
                 curve: SilhouetteCurve::Traced(t),
                 on_face,
-                meets: Vec::new(),
+                meets,
             });
         }
         Ok(Ok(out))
@@ -639,15 +645,19 @@ impl Run<'_, '_> {
 
     /// The part of `t` on the face: the curve is cut where it crosses a boundary segment
     /// in uv (inclusive: an extra cut changes nothing), and the middle of each span is
-    /// classified.
+    /// classified. With it, where the silhouette meets each crossed edge, refined along the
+    /// edge itself ([`Run::edge_meet`]), so the drawing's cut on the edge does not rest on
+    /// the traced curve's deviation.
     fn trim_traced(
         &mut self,
         t: &TracedSilhouette,
-        segs: &[[Point2; 2]],
-    ) -> Result<OnFace, HlrError> {
+        segs: &[Seg<'_>],
+        d: Vec3,
+    ) -> Result<(OnFace, Vec<EdgeMeet>), HlrError> {
         let knots = t.uv().knots();
         let pts = t.uv().points();
         let mut splits = Vec::new();
+        let mut meets = Vec::new();
         for (k, w) in pts.windows(2).enumerate() {
             let (Some(&[ax, ay]), Some(&[bx, by]), Some(&ta), Some(&tb)) =
                 (w.first(), w.last(), knots.get(k + 1), knots.get(k + 2))
@@ -655,9 +665,21 @@ impl Run<'_, '_> {
                 continue;
             };
             let (a, b) = (Point2::new(ax, ay), Point2::new(bx, by));
-            for [c, d] in segs {
-                for lam in crossing(a, b, *c, *d) {
+            for seg in segs {
+                let [c, e] = seg.ends;
+                for (lam, mu) in crossing(a, b, c, e) {
                     splits.push(lerp(ta, tb, lam));
+                    let near = lerp(seg.at[0], seg.at[1], mu);
+                    if let Some(at) = self.edge_meet(seg, near, d)?
+                        && !meets
+                            .iter()
+                            .any(|m: &EdgeMeet| m.edge == seg.edge && m.t == at)
+                    {
+                        meets.push(EdgeMeet {
+                            edge: seg.edge,
+                            t: at,
+                        });
+                    }
                 }
             }
         }
@@ -672,20 +694,104 @@ impl Run<'_, '_> {
             })
         };
         let pieces = pieces(range, t.closed(), splits, &mut keep)?;
-        Ok(match pieces {
+        let on_face = match pieces {
             Some(p) => OnFace::Proved(p),
             None => OnFace::Undecided {
                 over: range,
                 why: Undecided::Classification,
             },
-        })
+        };
+        Ok((on_face, meets))
     }
+
+    /// The edge's parameter where the silhouette meets `seg`'s edge, near `near` (where
+    /// the traced curve crosses the segment): a root of `g = (S_u x S_v) . d` along the
+    /// edge's pcurve, bracketed outward from `near` over at most a few segment lengths
+    /// within the pcurve's interval and halved down to rounding. `None` where `g` does not
+    /// change sign there (the traced curve only grazes the edge, or the crossing is a
+    /// collinear overlap's end with the silhouette along the edge).
+    fn edge_meet(&mut self, seg: &Seg<'_>, near: f64, d: Vec3) -> Result<Option<f64>, HlrError> {
+        let surface = self.face.surface();
+        let (lo, hi) = (seg.span.min(), seg.span.max());
+        let budget = &mut *self.budget;
+        let mut g = |x: f64| -> Result<f64, HlrError> {
+            budget.charge(1)?;
+            let jet = surface.jet::<1>(seg.pcurve.point(x), [Approach::Above; 2]);
+            let (Some(su), Some(sv)) = (jet.get(1, 0), jet.get(0, 1)) else {
+                return Ok(0.0);
+            };
+            Ok(su.cross(sv).dot(d))
+        };
+        let near = near.clamp(lo, hi);
+        let g0 = g(near)?;
+        if g0 == 0.0 {
+            return Ok(Some(near));
+        }
+        let mut w = 0.5 * (seg.at[1] - seg.at[0]).abs();
+        if w == 0.0 {
+            return Ok(None);
+        }
+        let mut bracket = None;
+        for _ in 0..4 {
+            let (a, b) = ((near - w).max(lo), (near + w).min(hi));
+            let (ga, gb) = (g(a)?, g(b)?);
+            if ga == 0.0 {
+                return Ok(Some(a));
+            }
+            if gb == 0.0 {
+                return Ok(Some(b));
+            }
+            if (ga < 0.0) != (g0 < 0.0) {
+                bracket = Some((a, near, ga));
+                break;
+            }
+            if (gb < 0.0) != (g0 < 0.0) {
+                bracket = Some((near, b, g0));
+                break;
+            }
+            if a <= lo && b >= hi {
+                break;
+            }
+            w *= 2.0;
+        }
+        let Some((mut a, mut b, mut ga)) = bracket else {
+            return Ok(None);
+        };
+        let eps = ROUNDING * lo.abs().max(hi.abs()).max(1.0);
+        while b - a > eps {
+            let m = 0.5 * (a + b);
+            if m <= a || m >= b {
+                break;
+            }
+            let gm = g(m)?;
+            if gm == 0.0 {
+                return Ok(Some(m));
+            }
+            if (gm < 0.0) == (ga < 0.0) {
+                (a, ga) = (m, gm);
+            } else {
+                b = m;
+            }
+        }
+        Ok(Some(0.5 * (a + b)))
+    }
+}
+
+/// A straight piece of a face's boundary in uv: its ends, the edge it lies on, the edge's
+/// parameters at its ends (a pcurve shares its edge's parameter), and the pcurve with its
+/// interval.
+struct Seg<'a> {
+    ends: [Point2; 2],
+    edge: EdgeId,
+    at: [f64; 2],
+    pcurve: &'a Curve2,
+    span: Extent1d,
 }
 
 /// The face's boundary in uv as segments: each pcurve of an edge it uses once, a line or a
 /// degree-1 NURBS curve (its control polygon, which holds it). Another pcurve's crossings
 /// with a traced curve are not found here.
-fn boundary(face: scx_brep::Face<'_>) -> Result<Vec<[Point2; 2]>, Undecided> {
+fn boundary(face: scx_brep::Face<'_>) -> Result<Vec<Seg<'_>>, Undecided> {
     let mut count: BTreeMap<EdgeId, usize> = BTreeMap::new();
     for u in face.uses() {
         *count.entry(u.edge().id()).or_insert(0) += 1;
@@ -699,11 +805,29 @@ fn boundary(face: scx_brep::Face<'_>) -> Result<Vec<[Point2; 2]>, Undecided> {
         match u.geom() {
             scx_brep::UseGeom::Point(_) => {}
             scx_brep::UseGeom::Pcurve { curve, interval } => match curve {
-                Curve2::Line(l) => out.push([l.point(interval.min()), l.point(interval.max())]),
+                Curve2::Line(l) => out.push(Seg {
+                    ends: [l.point(interval.min()), l.point(interval.max())],
+                    edge,
+                    at: [interval.min(), interval.max()],
+                    pcurve: curve,
+                    span: *interval,
+                }),
                 Curve2::Nurbs(n) if n.knots().len() == n.points().len() + 2 => {
-                    for w in n.points().windows(2) {
-                        if let (Some(&[ax, ay]), Some(&[bx, by])) = (w.first(), w.last()) {
-                            out.push([Point2::new(ax, ay), Point2::new(bx, by)]);
+                    // Degree 1: the control point `k` is the curve's point at knot `k + 1`.
+                    for (k, w) in n.points().windows(2).enumerate() {
+                        if let (Some(&[ax, ay]), Some(&[bx, by]), Some(&ta), Some(&tb)) = (
+                            w.first(),
+                            w.last(),
+                            n.knots().get(k + 1),
+                            n.knots().get(k + 2),
+                        ) {
+                            out.push(Seg {
+                                ends: [Point2::new(ax, ay), Point2::new(bx, by)],
+                                edge,
+                                at: [ta, tb],
+                                pcurve: curve,
+                                span: *interval,
+                            });
                         }
                     }
                 }
@@ -714,9 +838,9 @@ fn boundary(face: scx_brep::Face<'_>) -> Result<Vec<[Point2; 2]>, Undecided> {
     Ok(out)
 }
 
-/// Where the segment `a b` meets the segment `c d`, as fractions along `a b`, inclusive
-/// of the ends and a little past them; both ends of a collinear overlap.
-fn crossing(a: Point2, b: Point2, c: Point2, d: Point2) -> Vec<f64> {
+/// Where the segment `a b` meets the segment `c d`, as fractions along `a b` and `c d`,
+/// inclusive of the ends and a little past them; both ends of a collinear overlap.
+fn crossing(a: Point2, b: Point2, c: Point2, d: Point2) -> Vec<(f64, f64)> {
     let r = b - a;
     let s = d - c;
     let den = r.x * s.y - r.y * s.x;
@@ -733,12 +857,24 @@ fn crossing(a: Point2, b: Point2, c: Point2, d: Point2) -> Vec<f64> {
         let at = |p: Point2| ((p - a).x * r.x + (p - a).y * r.y) / rr;
         let (u0, u1) = (at(c), at(d));
         let (lo, hi) = (u0.min(u1).max(0.0), u0.max(u1).min(1.0));
-        return if lo <= hi { vec![lo, hi] } else { Vec::new() };
+        // The fraction along `c d` of the point at `u` along `a b`.
+        let back = |u: f64| {
+            if u1 == u0 {
+                0.0
+            } else {
+                ((u - u0) / (u1 - u0)).clamp(0.0, 1.0)
+            }
+        };
+        return if lo <= hi {
+            vec![(lo, back(lo)), (hi, back(hi))]
+        } else {
+            Vec::new()
+        };
     }
     let lam = (ac.x * s.y - ac.y * s.x) / den;
     let mu = (ac.x * r.y - ac.y * r.x) / den;
     if (-slack..=1.0 + slack).contains(&lam) && (-slack..=1.0 + slack).contains(&mu) {
-        vec![lam.clamp(0.0, 1.0)]
+        vec![(lam.clamp(0.0, 1.0), mu.clamp(0.0, 1.0))]
     } else {
         Vec::new()
     }

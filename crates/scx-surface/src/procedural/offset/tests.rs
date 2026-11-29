@@ -1,0 +1,471 @@
+// Written for solidcorex. Apache-2.0.
+//! The offset kind against closed forms: a plane, a sphere (`r + d`), a cylinder and a torus
+//! (minor radius `r + d`) with the net within its bound at sampled points; the pin's plane
+//! and nesting truths; a biquadratic base's partials to third order against its closed form;
+//! reversal and affine maps; the fold check's refusals past the least radius of curvature
+//! and its undecided case; and the typed refusals.
+
+use std::sync::Arc;
+
+use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
+use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{Approach, KnotVector};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+
+use super::*;
+use crate::procedural::{Definition, NetProof, Procedural};
+use crate::{Cylinder, Plane, Sphere, Torus};
+
+const ABOVE: [Approach; 2] = [Approach::Above; 2];
+/// Loose, so the debug build's fits stay short.
+const AIM: f64 = 1e-3;
+
+fn world() -> Frame {
+    Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap()
+}
+
+/// A frame off every axis, so no formula meets a zero by luck.
+fn tilted() -> Frame {
+    Frame::new(
+        Point3::new(1.0, -2.0, 0.5),
+        Vec3::new(1.0, 2.0, 2.0),
+        Vec3::new(2.0, -1.0, 0.0),
+    )
+    .unwrap()
+}
+
+fn boxed(u0: f64, v0: f64, u1: f64, v1: f64) -> Extent2d {
+    Extent2d::from_bounds(u0, v0, u1, v1).unwrap()
+}
+
+fn try_offset(base: &Surface, d: f64, over: Extent2d, aim: f64) -> Result<Offset, ProceduralError> {
+    let mut budget = Budget::new(50_000_000);
+    Offset::new(
+        base.clone(),
+        Length::from_mm(d),
+        over,
+        aim,
+        &mut budget,
+        &Stop::new(),
+    )
+}
+
+fn offset(base: &Surface, d: f64, over: Extent2d) -> Procedural {
+    let o = try_offset(base, d, over, AIM).unwrap();
+    assert!(o.bound() <= AIM, "{}", o.bound());
+    assert_eq!(o.proof(), OffsetProof::Certified);
+    assert_eq!(o.distance().mm(), d);
+    let p = Procedural::new(o).unwrap();
+    assert!(matches!(p.proof(), NetProof::Certified { bound } if bound <= AIM));
+    p
+}
+
+fn grid(over: Extent2d, n: u32) -> Vec<Point2> {
+    let (lo, hi) = (over.min(), over.max());
+    let mut out = Vec::new();
+    for i in 0..=n {
+        for j in 0..=n {
+            let (a, b) = (f64::from(i) / f64::from(n), f64::from(j) / f64::from(n));
+            out.push(Point2::new(
+                lo.x + (hi.x - lo.x) * a,
+                lo.y + (hi.y - lo.y) * b,
+            ));
+        }
+    }
+    out
+}
+
+/// The offset's point is `want(uv)`; the net is within its bound of it; a box's enclosure
+/// holds the points of the box.
+#[track_caller]
+fn check(p: &Procedural, over: Extent2d, want: impl Fn(Point2) -> Point3) {
+    for uv in grid(over, 9) {
+        let w = want(uv);
+        let got = p.point(uv);
+        assert!(
+            got.distance(w) <= 1e-12 * (1.0 + w.to_vec().length()),
+            "{uv:?}: {got:?} {w:?}"
+        );
+        let n = p.net().point([uv.x, uv.y], ABOVE).unwrap();
+        let n = Point3::new(n[0], n[1], n[2]);
+        assert!(
+            n.distance(got) <= p.bound() + 1e-12,
+            "{uv:?}: {}",
+            n.distance(got)
+        );
+    }
+    let (lo, hi) = (over.min(), over.max());
+    let e = p.eval(Ivl::new(lo.x, hi.x), Ivl::new(lo.y, hi.y), lo);
+    for uv in grid(over, 7) {
+        let q = p.point(uv);
+        for (i, x) in [(e.x, q.x), (e.y, q.y), (e.z, q.z)] {
+            assert!(i.lo <= x && x <= i.hi, "{uv:?}: {i:?} {x}");
+        }
+    }
+}
+
+/// The jet's partials against central differences of the points.
+#[track_caller]
+fn check_jet(p: &Procedural, uv: Point2) {
+    let h = 1e-4;
+    let s = |du: f64, dv: f64| p.point(Point2::new(uv.x + du, uv.y + dv)).to_vec();
+    let j = p.jet::<2>(uv, ABOVE);
+    let get = |i, k| j.get(i, k).unwrap();
+    let near = |a: Vec3, b: Vec3, tol: f64| (a - b).length() <= tol * (1.0 + b.length());
+    assert!(near(get(0, 0), s(0.0, 0.0), 1e-14));
+    // A smaller step for the first partials: a turn-parameterised torus's third partials
+    // are large enough that `h^2 S''' / 6` at `1e-4` reaches the tolerance.
+    let h1 = 1e-5;
+    assert!(near(
+        get(1, 0),
+        (s(h1, 0.0) - s(-h1, 0.0)) / (2.0 * h1),
+        1e-7
+    ));
+    assert!(near(
+        get(0, 1),
+        (s(0.0, h1) - s(0.0, -h1)) / (2.0 * h1),
+        1e-7
+    ));
+    let suu = (s(h, 0.0) - s(0.0, 0.0) * 2.0 + s(-h, 0.0)) / (h * h);
+    assert!(near(get(2, 0), suu, 1e-4), "{:?} {suu:?}", get(2, 0));
+    let svv = (s(0.0, h) - s(0.0, 0.0) * 2.0 + s(0.0, -h)) / (h * h);
+    assert!(near(get(0, 2), svv, 1e-4), "{:?} {svv:?}", get(0, 2));
+    let suv = (s(h, h) - s(h, -h) - s(-h, h) + s(-h, -h)) / (4.0 * h * h);
+    assert!(near(get(1, 1), suv, 1e-4), "{:?} {suv:?}", get(1, 1));
+}
+
+/// The pin's `plane_offset_point_and_derivatives` (`offset_surface.rs:3658`), judged by the
+/// closed form `B + d Z`: exact, the partials the plane's.
+#[test]
+fn plane_offset_point_and_derivatives() {
+    let plane = Surface::Plane(Plane::new(world()));
+    let p = offset(&plane, 2.0, boxed(0.0, 0.0, 1.0, 1.0));
+    let uv = Point2::new(0.25, 0.5);
+    assert_eq!(p.point(uv), Point3::new(0.25, 0.5, 2.0));
+    let j = p.jet::<2>(uv, ABOVE);
+    assert_eq!(j.get(0, 0), Some(Vec3::new(0.25, 0.5, 2.0)));
+    assert_eq!(j.get(1, 0), Some(Vec3::new(1.0, 0.0, 0.0)));
+    assert_eq!(j.get(0, 1), Some(Vec3::new(0.0, 1.0, 0.0)));
+    assert_eq!(j.get(1, 1), Some(Vec3::splat(0.0)));
+}
+
+/// The pin's `nested_offsets_add_and_twice_nested_fails` (`offset_surface.rs:3694`): an offset
+/// of an offset adds. The pin refuses the third level; here three levels are read (truth over
+/// pin: the closed form is `z = 4`) and the fourth is refused, typed.
+#[test]
+fn nested_offsets_add_to_three_levels() {
+    let over = boxed(0.0, 0.0, 1.0, 1.0);
+    let plane = Surface::Plane(Plane::new(world()));
+    let inner = Surface::Procedural(Arc::new(offset(&plane, 1.0, over)));
+    let outer = Surface::Procedural(Arc::new(offset(&inner, 2.0, over)));
+    let uv = Point2::new(0.5, 0.5);
+    assert_eq!(outer.point(uv), Point3::new(0.5, 0.5, 3.0));
+    let twice = offset(&outer, 1.0, over);
+    assert_eq!(twice.point(uv), Point3::new(0.5, 0.5, 4.0));
+    check(&twice, over, |uv| Point3::new(uv.x, uv.y, 4.0));
+    check_jet(&twice, Point2::new(0.3, 0.6));
+    let e = try_offset(&Surface::Procedural(Arc::new(twice)), 1.0, over, AIM).unwrap_err();
+    assert_eq!(e, ProceduralError::Nested { depth: 4 });
+    assert_eq!(e.kind(), ErrorKind::Unsupported);
+}
+
+/// A nested sphere offset is the sphere of the summed radius.
+#[test]
+fn nested_sphere_offsets_add() {
+    let over = boxed(0.1, 0.35, 0.2, 0.55);
+    let c = tilted().origin();
+    let s = Surface::Sphere(Sphere::new(tilted(), Length::from_mm(2.0), Sense::Forward).unwrap());
+    let inner = Surface::Procedural(Arc::new(offset(&s, 0.5, over)));
+    let p = offset(&inner, 0.25, over);
+    check(&p, over, |uv| c + (s.point(uv) - c) * (2.75 / 2.0));
+}
+
+/// A sphere's offset is the concentric sphere of radius `r + d` (outward normal), `r - d`
+/// for a sphere facing in, along the same rays.
+#[test]
+fn sphere_offsets_are_concentric_spheres() {
+    let over = boxed(0.1, 0.35, 0.2, 0.55);
+    let c = tilted().origin();
+    for (sense, sign) in [(Sense::Forward, 1.0), (Sense::Reversed, -1.0)] {
+        let s = Surface::Sphere(Sphere::new(tilted(), Length::from_mm(2.0), sense).unwrap());
+        for d in [0.5, -0.5, 3.0 * sign] {
+            let r = 2.0 + sign * d;
+            let p = offset(&s, d, over);
+            check(&p, over, |uv| c + (s.point(uv) - c) * (r / 2.0));
+        }
+    }
+}
+
+/// A cylinder's offset is the coaxial cylinder of radius `r + d`, each point moved along its
+/// radius.
+#[test]
+fn cylinder_offsets_are_coaxial_cylinders() {
+    let f = tilted();
+    let (o, z) = (f.origin(), f.z().as_vec());
+    let s = Surface::Cylinder(Cylinder::new(f, Length::from_mm(1.0), Sense::Forward).unwrap());
+    let over = boxed(0.1, -1.0, 0.9, 2.0);
+    for d in [0.25, -0.5] {
+        let p = offset(&s, d, over);
+        check(&p, over, |uv| {
+            let b = s.point(uv);
+            let axial = o + z * (b - o).dot(z);
+            axial + (b - axial) * (1.0 + d)
+        });
+        check_jet(&p, Point2::new(0.3, 0.4));
+    }
+}
+
+/// A torus's offset is the torus of minor radius `r + d` about the same tube circle.
+#[test]
+fn torus_offsets_keep_the_tube_circle() {
+    let f = tilted();
+    let (o, z) = (f.origin(), f.z().as_vec());
+    let s = Surface::Torus(
+        Torus::new(
+            f,
+            Length::from_mm(3.0),
+            Length::from_mm(1.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let over = boxed(0.1, 0.3, 0.2, 0.6);
+    for d in [0.5, -0.5] {
+        let p = offset(&s, d, over);
+        check(&p, over, |uv| {
+            let b = s.point(uv);
+            let w = b - o;
+            let radial = w - z * w.dot(z);
+            let centre = o + radial * (3.0 / radial.length());
+            centre + (b - centre) * (1.0 + d)
+        });
+        check_jet(&p, Point2::new(0.15, 0.45));
+    }
+}
+
+/// The biquadratic base of the pin's `offset_surface.rs:3980`:
+/// `B = (u + u^2 v, v + u v^2, u v)` on `[0, 1]^2`.
+fn biquadratic() -> Surface {
+    let k = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let mut pts = Vec::new();
+    for i in 0..3_u32 {
+        for j in 0..3_u32 {
+            let (a, b) = (f64::from(i) / 2.0, f64::from(j) / 2.0);
+            let x = a + if i == 2 { b } else { 0.0 };
+            let y = b + if j == 2 { a } else { 0.0 };
+            pts.push([x, y, a * b]);
+        }
+    }
+    let n = NurbsSurface::new(k(), k(), Net::new(3, 3, pts).unwrap(), None).unwrap();
+    Surface::Nurbs(Arc::new(n))
+}
+
+/// `B + d N` of [`biquadratic`] and its partials to third order: the closed form written
+/// out (`B_u x B_v` by hand, `N` its unit) and differentiated by truncated series, so it
+/// shares none of the kind's code.
+fn closed_form(u: f64, v: f64, d: f64) -> SurfaceJet<Vec3, 3> {
+    let su = Ser::variable(u, 1.0, 0, 3);
+    let sv = Ser::variable(v, 1.0, 1, 3);
+    let one = Ser::lift(1.0);
+    let b = [su + su * su * sv, sv + su * sv * sv, su * sv];
+    // B_u = (1 + 2uv, v^2, v), B_v = (u^2, 1 + 2uv, u).
+    let bu = [one + Ser::lift(2.0) * su * sv, sv * sv, sv];
+    let bv = [su * su, one + Ser::lift(2.0) * su * sv, su];
+    let m = [
+        bu[1] * bv[2] - bu[2] * bv[1],
+        bu[2] * bv[0] - bu[0] * bv[2],
+        bu[0] * bv[1] - bu[1] * bv[0],
+    ];
+    let len = (m[0] * m[0] + m[1] * m[1] + m[2] * m[2]).sqrt();
+    let dd = Ser::lift(d);
+    let p = [
+        b[0] + dd * m[0] / len,
+        b[1] + dd * m[1] / len,
+        b[2] + dd * m[2] / len,
+    ];
+    SurfaceJet::from_fn(|i, j| {
+        Vec3::new(p[0].partial(i, j), p[1].partial(i, j), p[2].partial(i, j))
+    })
+}
+
+/// The pin's `offset_third_derivatives_match_closed_form_by_default`
+/// (`offset_surface.rs:4116`): every partial to third order at two points and two distances,
+/// against the closed form, `1e-10`.
+#[test]
+fn biquadratic_offset_partials_match_closed_form() {
+    let base = biquadratic();
+    let over = boxed(0.0, 0.0, 1.0, 1.0);
+    for d in [0.125, -0.125] {
+        let p = offset(&base, d, over);
+        for uv in [Point2::new(0.25, 0.5), Point2::new(0.5, 0.25)] {
+            let got = p.jet::<3>(uv, ABOVE);
+            let want = closed_form(uv.x, uv.y, d);
+            for i in 0..=3 {
+                for j in 0..=3 - i {
+                    let (g, w) = (got.get(i, j).unwrap(), want.get(i, j).unwrap());
+                    assert!(
+                        (g - w).length() <= 1e-10,
+                        "{d} {uv:?} ({i}, {j}): {g:?} {w:?}"
+                    );
+                }
+            }
+        }
+        check(&p, over, |uv| {
+            let w = closed_form(uv.x, uv.y, d).get(0, 0).unwrap();
+            Point3::new(w.x, w.y, w.z)
+        });
+    }
+}
+
+/// Reversing keeps every point and turns the surface's normal; an affine map maps every
+/// point, the net within its grown bound.
+#[test]
+fn reversed_and_transformed_map_every_point() {
+    let s = Surface::Torus(
+        Torus::new(
+            tilted(),
+            Length::from_mm(3.0),
+            Length::from_mm(1.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let over = boxed(0.1, 0.3, 0.2, 0.6);
+    let p = offset(&s, 0.5, over);
+    let uv0 = Point2::new(0.15, 0.4);
+    let n0 = p.normal(uv0, ABOVE).unwrap().as_vec();
+    for axis in [ParamAxis::U, ParamAxis::V] {
+        let (r, m) = p.reversed(axis);
+        let Definition::Offset(o) = r.definition() else {
+            panic!("not an offset");
+        };
+        assert!(
+            o.over()
+                .contains_point(m.apply(Point2::new(0.15, 0.5)), 0.0)
+        );
+        for uv in grid(over, 5) {
+            let w = m.apply(uv);
+            assert!(r.point(w).distance(p.point(uv)) <= 1e-12);
+            let n = r.net().point([w.x, w.y], ABOVE).unwrap();
+            assert!(Point3::new(n[0], n[1], n[2]).distance(r.point(w)) <= r.bound() + 1e-12);
+        }
+        let n1 = r.normal(m.apply(uv0), ABOVE).unwrap().as_vec();
+        assert!((n1 + n0).length() <= 1e-12);
+        check_jet(&r, m.apply(Point2::new(0.18, 0.45)));
+        let (back, _) = r.reversed(axis);
+        assert_eq!(back.point(uv0), p.point(uv0));
+    }
+    let a = Affine::from_axes(
+        Vec3::new(2.0, 0.0, 0.0),
+        Vec3::new(0.5, 1.0, 0.0),
+        Vec3::new(0.0, 0.25, 3.0),
+        Point3::new(1.0, -2.0, 0.5),
+    );
+    let (t, m) = p.transformed(&a).unwrap();
+    assert_eq!(m, crate::UvMap::IDENTITY);
+    assert!(t.bound() > p.bound() && t.bound() < 10.0 * p.bound());
+    for uv in grid(over, 5) {
+        let want = a.apply(p.point(uv));
+        assert!(t.point(uv).distance(want) <= 1e-11 * (1.0 + want.to_vec().length()));
+        let n = t.net().point([uv.x, uv.y], ABOVE).unwrap();
+        assert!(Point3::new(n[0], n[1], n[2]).distance(t.point(uv)) <= t.bound() + 1e-11);
+    }
+    check_jet(&t, Point2::new(0.18, 0.45));
+}
+
+/// An offset past the least radius of curvature is refused by the fold check, with the
+/// radius: a sphere moved inward past its centre (everted: both factors negative, the area
+/// element's product positive), a torus's tube moved inward past its axis circle (one factor
+/// negative), and the cusp `d = -r` itself.
+#[test]
+fn offsets_past_the_least_radius_are_refused() {
+    let s = Surface::Sphere(Sphere::new(tilted(), Length::from_mm(1.0), Sense::Forward).unwrap());
+    let t = Surface::Torus(
+        Torus::new(
+            tilted(),
+            Length::from_mm(3.0),
+            Length::from_mm(1.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let over = boxed(0.1, 0.35, 0.2, 0.55);
+    for (base, d) in [(&s, -1.5), (&s, -1.0), (&t, -1.5), (&t, -1.0)] {
+        let e = try_offset(base, d, over, AIM).unwrap_err();
+        let ProceduralError::SelfIntersecting { at, radius } = e else {
+            panic!("{d}: {e:?}");
+        };
+        assert_eq!(e.kind(), ErrorKind::Refused);
+        assert!(over.contains_point(at, 0.0));
+        assert!((radius - 1.0).abs() <= 1e-6, "{d}: {radius}");
+    }
+    // Facing in, the sphere refuses an outward move past its radius instead.
+    let inward =
+        Surface::Sphere(Sphere::new(tilted(), Length::from_mm(1.0), Sense::Reversed).unwrap());
+    assert!(matches!(
+        try_offset(&inward, 1.5, over, AIM),
+        Err(ProceduralError::SelfIntersecting { .. })
+    ));
+    assert!(try_offset(&inward, -1.5, over, AIM).is_ok());
+}
+
+/// Within a hair of the cusp the fold check cannot prove the box clear in its pieces: the
+/// offset is made, `Unproven` at the piece left undecided, its net still certified.
+#[test]
+fn a_near_cusp_is_unproven() {
+    let s = Surface::Sphere(Sphere::new(world(), Length::from_mm(1.0), Sense::Forward).unwrap());
+    let over = boxed(0.05, 0.3, 0.2, 0.7);
+    let o = try_offset(&s, -(1.0 - 1e-6), over, AIM).unwrap();
+    let OffsetProof::Unproven { ended, fold } = o.proof() else {
+        panic!("{:?}", o.proof());
+    };
+    assert_eq!(ended, Ended::Within);
+    assert!(matches!(fold, Fold::Undecided { at } if over.contains_point(at, 0.0)));
+    assert!(!o.proof().is_certified());
+    assert!(o.bound() <= AIM);
+}
+
+/// The refusals are typed: a distance not finite, the fit's aim, the budget, and a pole on
+/// the fit's grid.
+#[test]
+fn refusals_are_typed() {
+    let s = Surface::Sphere(Sphere::new(world(), Length::from_mm(1.0), Sense::Forward).unwrap());
+    let over = boxed(0.05, 0.2, 0.2, 0.8);
+    assert_eq!(
+        try_offset(&s, f64::NAN, over, AIM).unwrap_err(),
+        ProceduralError::NotFinite
+    );
+    assert!(matches!(
+        try_offset(&s, 0.5, over, -1.0),
+        Err(ProceduralError::Fit(_))
+    ));
+    let mut few = Budget::new(10);
+    let e = Offset::new(
+        s.clone(),
+        Length::from_mm(0.5),
+        over,
+        AIM,
+        &mut few,
+        &Stop::new(),
+    )
+    .unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Exhausted);
+    // The south pole at v = 0: no normal there.
+    let e = try_offset(&s, 0.5, boxed(0.05, 0.0, 0.2, 0.5), AIM).unwrap_err();
+    assert!(matches!(e, ProceduralError::Fit(_)), "{e:?}");
+    let p = offset(&s, 0.5, over);
+    assert!(matches!(
+        p.to_nurbs(&over),
+        Err(SurfaceError::Procedural(ProceduralError::Inexact { .. }))
+    ));
+}
