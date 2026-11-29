@@ -23,8 +23,10 @@
 //!   A face with cuts is traced: each boundary piece and each cut, both ways, is a
 //!   half-edge, and at each vertex the next half-edge is the first one clockwise from the
 //!   way back, about the surface's normal there (`S_u x S_v`, so the face lies on the
-//!   left as its uv loops run counter-clockwise). Each cycle is written by
-//!   [`Draft::exact_loops`]; a counter-clockwise one in uv bounds a piece, a clockwise one
+//!   left as its uv loops run counter-clockwise). Each cycle is written alone by
+//!   [`Draft::fitted_loops_alone`]: exact pcurves where they exist, and otherwise a
+//!   B-spline fitted to D10's aim, accepted only when certified within D10's sum (BO24,
+//!   [`certified`]); a counter-clockwise one in uv bounds a piece, a clockwise one
 //!   is a hole of the smallest piece around it. A pole the cycle passes gets the face's
 //!   collapsed edge there, and each further pass of it a new collapsed edge (a face uses
 //!   an edge once per sense). `a`'s piece holding the face's first boundary use keeps its
@@ -43,7 +45,8 @@ use std::sync::Arc;
 
 use scx_brep::{
     Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, ExactLoop, FaceId, FaceRecord,
-    LoopRecord, Origin, RegionId, ShellId, ShellRecord, UseGeom, VertexId, VertexRecord,
+    FitCause, FittedUse, LoopRecord, Origin, PcurveWriteError, RegionId, ShellId, ShellRecord,
+    UseGeom, VertexId, VertexRecord,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Recorded};
@@ -764,9 +767,12 @@ impl Build<'_> {
                     .iter()
                     .map(|l| l.iter().map(|(p, s, _)| (p.edge, *s)).collect())
                     .collect();
-                self.draft
-                    .exact_loops(view.surface(), &seq, &self.doc)
-                    .map_err(|e| loops_error(e.kind(), operand, f))?
+                let (lr, fitted) = self
+                    .draft
+                    .fitted_loops(view.surface(), &seq, &self.doc, budget, stop)
+                    .map_err(|e| loops_error(&e, operand, f))?;
+                certified(&fitted, operand, f)?;
+                lr
             } else {
                 loops
                     .iter()
@@ -926,7 +932,7 @@ impl Build<'_> {
         }
         // Each cycle in uv: its uses (a pole it passes gets the face's collapsed edge, a
         // pole it passes again a new one: [`pole_use`]).
-        let mut rings: Vec<Ring> = Vec::new();
+        let mut seqs: Vec<Vec<(EdgeId, Sense)>> = Vec::with_capacity(cycles.len());
         for cycle in &cycles {
             let mut uses = Vec::with_capacity(cycle.len() + 1);
             let mut passed = BTreeSet::new();
@@ -937,10 +943,17 @@ impl Build<'_> {
                     uses.push((pole_use(&mut self.draft, &mut passed, edge, sense)?, sense));
                 }
             }
-            let lr = self
-                .draft
-                .exact_loop(surface, &uses, &self.doc)
-                .map_err(|e| loops_error(e.kind(), operand, f))?;
+            seqs.push(uses);
+        }
+        // Each cycle written alone, a cut with no exact pcurve fitted once for both of its
+        // cycles (BO24).
+        let (alone, fitted) = self
+            .draft
+            .fitted_loops_alone(surface, &seqs, &self.doc, budget, stop)
+            .map_err(|e| loops_error(&e, operand, f))?;
+        certified(&fitted, operand, f)?;
+        let mut rings: Vec<Ring> = Vec::with_capacity(alone.len());
+        for lr in alone {
             let ring = ring(lr.record());
             let area = shoelace(&ring);
             rings.push((lr, ring, area));
@@ -986,8 +999,8 @@ impl Build<'_> {
                 .chain(inner)
                 .map(&mut take)
                 .collect::<Result<_, _>>()?;
-            let lr = scx_brep::pcurve::placed(surface, seq)
-                .map_err(|e| loops_error(e.kind(), operand, f))?;
+            let lr =
+                scx_brep::pcurve::placed(surface, seq).map_err(|e| loops_error(&e, operand, f))?;
             pieces.push((lr, keeps));
         }
         Ok(pieces)
@@ -1122,17 +1135,47 @@ pub(crate) fn pole_use(
     Ok(again)
 }
 
+/// A fit's budget running out is the Boolean's, and a stop its cancel; a refusal of kind
+/// Unsupported is [`BooleanUnsupported::Pcurve`]; anything else a defect.
 pub(crate) const fn loops_error(
-    kind: scx_num::error::ErrorKind,
+    e: &PcurveWriteError,
     operand: scx_brep::Operand,
     face: FaceId,
 ) -> BooleanError {
-    match kind {
-        scx_num::error::ErrorKind::Unsupported => {
-            BooleanError::Unsupported(BooleanUnsupported::Pcurve { operand, face })
-        }
-        _ => BooleanError::Defect(BooleanDefect::Loops { operand, face }),
+    match e {
+        PcurveWriteError::Fit {
+            cause: FitCause::Exhausted(x),
+            ..
+        } => BooleanError::of_budget(*x),
+        PcurveWriteError::Fit {
+            cause: FitCause::Stopped,
+            ..
+        } => BooleanError::Cancelled,
+        _ => match e.kind() {
+            scx_num::error::ErrorKind::Unsupported => {
+                BooleanError::Unsupported(BooleanUnsupported::Pcurve { operand, face })
+            }
+            _ => BooleanError::Defect(BooleanDefect::Loops { operand, face }),
+        },
     }
+}
+
+/// The fitted pcurves of `operand`'s face `face` (BO24), each accepted only when its
+/// certified gap is within D10's sum, so no edge's accuracy is raised: a fit whose bound
+/// is unproven, or past the edge's reach plus the zone, is
+/// [`BooleanUnsupported::Pcurve`], as before the fitter.
+pub(crate) fn certified(
+    fitted: &[FittedUse],
+    operand: scx_brep::Operand,
+    face: FaceId,
+) -> Result<(), BooleanError> {
+    if fitted.iter().any(|u| !u.proved || u.raise.is_some()) {
+        return Err(BooleanError::Unsupported(BooleanUnsupported::Pcurve {
+            operand,
+            face,
+        }));
+    }
+    Ok(())
 }
 
 /// A half-edge: a draft edge in one sense, with its directions at both ends.
