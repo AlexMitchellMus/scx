@@ -3006,28 +3006,29 @@ All in `general/field.rs` (module docs, "Critical cells").
 
 ### 26.4 Measurements
 
-SM10 corpus, release, main (`8e14ae56`, SM9 in) against `sm6c` merged with it, run one after
-the other on the same machine:
+SM10 corpus, release, main (`ad73515c`, SM9 and SM8b in) against `sm6c` merged with it, run one
+after the other on the same machine:
 
 | | pass | refused (singular, unresolved, untraced) | failed (incomplete, wrong topology, bad cert) | total |
 | --- | --- | --- | --- | --- |
-| main | 64 of 113 | 43 (5, 37, 1) | 6 (1, 5, 0) | 10.8 s |
-| sm6c | 68 of 113 | 39 (5, 33, 1) | 6 (1, 5, 0) | 13.1 s |
+| main | 64 of 113 | 43 (5, 37, 1) | 6 (1, 5, 0) | 10.4 s |
+| sm6c | 68 of 113 | 39 (5, 33, 1) | 6 (1, 5, 0) | 10.5 s |
 
 No verdict is worse, and no certificate fails. The four that change, all from `ssi_unresolved`
-to a pass, with times as median of three, alternating the two builds:
+to a pass, with times as median of three, alternating the two builds (against `8e14ae56`,
+before SM8b, which touches none of them):
 
 | case | main | sm6c | answer |
 | --- | --- | --- | --- |
 | `c3n_four_points` | 1.3 ms (refused) | 18.9 ms | 4 touches |
 | `c3n_parab_apex` | 0.28 ms (refused) | 2.1 ms | 1 touch |
-| `c7_tiny_loop_parab_1e-7` | 0.30 ms (refused) | 1.7 ms | touch within the coincidence |
-| `c8_sphere_cyl_through_poles` | 102 ms (refused) | 111 ms | 2 branches, cut at the poles |
+| `c7_tiny_loop_parab_1e-7` | 0.30 ms (refused) | 1.7 ms | 1 touch (the truth is a loop `1e-7` across, below the coincidence) |
+| `c8_sphere_cyl_through_poles` | 102 ms (refused) | 111 ms | the 2 truth branches as 4, cut at the poles (6 nodes) |
 
-Unchanged verdicts: `y23_t6_ex1_tangent_line` (refused `ssi_singular`) 1,021 to 1,059 ms,
-about 4 percent, in the critical test on squares beside its tangent line; the rest within
-the runs' noise (`y23_t2_ex3` 7.04 s and 7.01 s, `c9n_deg6_circle` 198 and 192 ms; the full
-runs' 2.1 s gap on `y23_t2_ex3` did not repeat). Difftest `t_ssi`: 2 passed.
+Unchanged verdicts are within the runs' noise: `y23_t6_ex1_tangent_line` (refused
+`ssi_singular`) 1,021 to 1,073 ms on main and 1,059 to 1,060 ms here, `y23_t2_ex3` 6.56 s and
+6.54 s, `c9n_deg6_circle` 198 and 192 ms. An earlier full run showed `y23_t2_ex3` 2.1 s slower;
+the gap did not repeat. Difftest `t_ssi`: 2 passed.
 
 ### 26.5 Open questions
 
