@@ -36,16 +36,25 @@
 //! straddles it, a search that ran out of its share of the budget (R6) and a procedural
 //! surface are listed in [`Findings::undecided`], never passed and never failed.
 //!
-//! Tube clearance (74 §3.3's `TubeNotClear`), radial order along the whole edge and face
-//! crossing are added by later tasks
-//! as further [`Finding`] variants.
+//! and, under [`Scope::Full`], by face pairs ([`crate::cross`], `CF3`):
+//!
+//! - [`Finding::FacesCross`]: two analytic faces whose intersection runs into both further
+//!   than coincidence; a pair with a NURBS or procedural face, or no closed-form
+//!   intersection, is [`Undecided::NeedsSsi`], and a pair folded onto each other along a
+//!   shared edge with tied bends is [`Undecided::FacesTangent`].
+//!
+//! Tube clearance (74 §3.3's `TubeNotClear`), radial order along the whole edge and
+//! crossing on NURBS pairs (`CF4`) are added by later tasks as further [`Finding`]
+//! variants.
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, FaceId, Fin, ShellId, VertexId};
 use scx_num::units::Length;
+use scx_num::vector3d::Point3;
 use scx_surface::Bracket;
 
 use crate::clearance;
+use crate::cross;
 use crate::error::CheckError;
 use crate::gaps;
 use crate::structure::{Class, classify, pinched};
@@ -67,7 +76,8 @@ pub enum Scope {
     /// gaps, and the clearance the pin then proves is `CF2b`'s.
     Stitched,
     /// Everything: as [`Scope::Import`], the ratio limit of results of our own operations
-    /// ([`Finding::WideVertex`], [`Finding::WideEdge`]) and, later, faces crossing.
+    /// ([`Finding::WideVertex`], [`Finding::WideEdge`]) and faces crossing
+    /// ([`Finding::FacesCross`], `CF3`).
     Full,
 }
 
@@ -169,6 +179,24 @@ pub enum Finding {
         /// Their distance; its upper bound is within `allowed`.
         distance: Bracket,
         /// The larger of the two reaches.
+        allowed: Length,
+    },
+    /// Under [`Scope::Full`]: two faces of the body cross (74 §3.3, `CF3`). Their
+    /// intersection runs into both faces further than coincidence: `depth` is how far a
+    /// point of the crossing lies from the nearer of the two faces' boundaries, and its
+    /// lower bound is past `allowed`. Where the surfaces are one surface within
+    /// coincidence, it is how far a boundary of one face runs inside the other.
+    FacesCross {
+        /// The lower face.
+        a: FaceId,
+        /// The higher face.
+        b: FaceId,
+        /// A point of the crossing whose depth is at least `depth`'s lower bound.
+        witness: Point3,
+        /// The crossing's depth.
+        depth: Bracket,
+        /// Coincidence for the pair (`scx_num::units::coincident` of the resolution and
+        /// the two faces' accuracies): the tolerance their intersection is found to.
         allowed: Length,
     },
 }
@@ -274,6 +302,39 @@ pub enum Undecided {
         /// The face, where the gap was to one.
         face: Option<FaceId>,
     },
+    /// As [`Finding::FacesCross`], undecided: the depth's bracket holds the allowance,
+    /// or a face's boundary could not be enclosed ([`Why::Enclosure`], `depth` then
+    /// `[0, inf)`).
+    FacesCross {
+        /// The lower face.
+        a: FaceId,
+        /// The higher face.
+        b: FaceId,
+        /// The bracket reached.
+        depth: Bracket,
+        /// The allowance.
+        allowed: Length,
+        /// Why.
+        why: Why,
+    },
+    /// Two faces whose boxes meet, one of them not analytic (NURBS or procedural) or the
+    /// pair without a closed-form intersection: the general intersector (`CF4`) answers it.
+    NeedsSsi {
+        /// The lower face.
+        a: FaceId,
+        /// The higher face.
+        b: FaceId,
+    },
+    /// Two faces that share `edge` and leave it in one direction with bends that tie (the
+    /// contact classifier's fold, 72 §14.37): which lies where near the edge is not known.
+    FacesTangent {
+        /// The lower face.
+        a: FaceId,
+        /// The higher face.
+        b: FaceId,
+        /// The edge.
+        edge: EdgeId,
+    },
 }
 
 /// The work a check spent, in budget units.
@@ -344,6 +405,11 @@ pub fn check(body: &Brep, cx: &mut Cx<'_>, scope: Scope) -> Result<Findings, Che
     list.extend(clear.list);
     let mut undecided = found.undecided;
     undecided.extend(clear.undecided);
+    if scope == Scope::Full {
+        let crossed = cross::run(body, &mut budget, cx.stop)?;
+        list.extend(crossed.list);
+        undecided.extend(crossed.undecided);
+    }
     list.sort_by_key(gaps::finding_key);
     undecided.sort_by_key(gaps::undecided_key);
     Ok(Findings {

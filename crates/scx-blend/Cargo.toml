@@ -9,6 +9,18 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+scx-brep = { path = "../scx-brep" }
+scx-curve = { path = "../scx-curve" }
+scx-num = { path = "../scx-num" }
+# The one-sided evaluation approach the support jets take.
+scx-nurbs = { path = "../scx-nurbs" }
+# The blend definition, its stations and the certified rail spans (BL1-BL3, BL6).
+scx-surface = { path = "../scx-surface" }
+
+# The bodies the truth tests trace (layers.txt [testkit]).
+[dev-dependencies]
+scx-planar = { path = "../scx-planar" }
+scx-testkit = { path = "../scx-testkit", features = ["bodies"] }
 
 [lints]
 workspace = true

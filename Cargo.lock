@@ -632,6 +632,15 @@ dependencies = [
 [[package]]
 name = "scx-blend"
 version = "0.1.0"
+dependencies = [
+ "scx-brep",
+ "scx-curve",
+ "scx-num",
+ "scx-nurbs",
+ "scx-planar",
+ "scx-surface",
+ "scx-testkit",
+]
 
 [[package]]
 name = "scx-bodyq"
@@ -685,12 +694,14 @@ dependencies = [
 name = "scx-check"
 version = "0.1.0"
 dependencies = [
+ "scx-bodyq",
  "scx-brep",
  "scx-curve",
  "scx-mass",
  "scx-num",
  "scx-nurbs",
  "scx-planar",
+ "scx-ssi",
  "scx-surface",
  "scx-testkit",
 ]

@@ -1192,3 +1192,44 @@ fn normal_curvature_is_the_closed_forms() {
         );
     }
 }
+
+/// Pin #2928 (81 §9): a whole-turn window read from a file, whose ends sit a rounding error
+/// outside a turn (the NIST `ctc_02` face: u -180.0000000000005 to 179.99999999999955
+/// degrees, 360.00000000000006 wide), is a whole turn: the exact image builds, and it lies
+/// on the cone across the window. The same for every placement of the turn's ends.
+#[test]
+fn a_whole_turn_window_a_rounding_past_a_turn_builds_on_the_cone() {
+    let f = Frame::new(
+        Point3::new(-2.498_001_805_406_6e-13, 820.0, -140.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(-1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let v_max = 39.318_936_286_254_94;
+    for half in [3.0_f64, 2.999_999_996_572] {
+        let cone = Cone::new(f, Length::from_mm(100.0), half.to_radians(), Sense::Forward).unwrap();
+        for (d0, d1) in [
+            (-180.000_000_000_000_5_f64, 179.999_999_999_999_55_f64),
+            (-180.0, 180.0),
+            (0.0, 360.0),
+            (-179.999_999_999_999_5, 180.000_000_000_000_5),
+        ] {
+            let (u0, u1) = (
+                cone.from_step(Point2::new(d0.to_radians(), 0.0)).x,
+                cone.from_step(Point2::new(d1.to_radians(), 0.0)).x,
+            );
+            let over = Extent2d::from_bounds(u0, 0.0, u1, v_max).unwrap();
+            let n = cone
+                .to_nurbs(&over)
+                .unwrap_or_else(|e| panic!("{half} {d0}..{d1}: {e:?}"));
+            for i in 0..=8 {
+                for v in [0.0, 0.5 * v_max, v_max] {
+                    let uv = Point2::new(u0 + (u1 - u0) * f64::from(i) / 8.0, v);
+                    let on = n.point([uv.x, uv.y], [Approach::Above; 2]).unwrap();
+                    let gap = (Point3::from_array(on) - cone.point(uv)).length();
+                    assert!(gap <= 1e-9 * 1000.0, "{half} {d0}..{d1} at {uv:?}: {gap:e}");
+                }
+            }
+        }
+    }
+}
