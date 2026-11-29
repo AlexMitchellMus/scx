@@ -39,7 +39,9 @@
 //!   whether it does ([`OnSurface`]), the roots skipped where a closed-form bound proves it.
 //! - Offset: [`Surface::offset`] and each analytic kind's `offset`, the surface of the points
 //!   `p + d n(p)` as the same kind with the same uv, in closed form, or a typed
-//!   [`OffsetError`] where it collapses (research 80 `OF2a`).
+//!   [`OffsetError`] where it collapses (research 80 `OF2a`); a NURBS or procedural surface
+//!   offsets to [`Definition::Offset`] over a box, an offset of an offset folded into one
+//!   (research 80 `OF2`).
 //! - [`plane_bound`]: how far a piece of one plane, over its box, lies from another plane, in
 //!   closed form; planes that cross at an angle or face each other are typed ([`NotNear`])
 //!   (research 74 §42.5, §46).

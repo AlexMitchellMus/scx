@@ -18,6 +18,7 @@ use std::sync::Arc;
 
 use scx_curve::{Circle, Circle2, Curve, Curve2, Line, Line2};
 use scx_num::Length;
+use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Frame2, Sense};
 use scx_num::hash::Rng;
 use scx_num::vector2d::{Point2, Vec2};
@@ -321,7 +322,8 @@ fn a_rims_round_survives_save_and_reopen() {
         }
     }
     for d in [-0.1, 0.05] {
-        let (a, b) = (rim.offset(mm(d)), back.offset(mm(d)));
+        let off = |b: &Blend| b.offset(mm(d), 1e-3, &mut Budget::new(50_000_000), &Stop::new());
+        let (a, b) = (off(&rim), off(&back));
         assert_eq!(a.is_ok(), b.is_ok());
         if let (Ok(a), Ok(b)) = (a, b) {
             assert!(same(&a, &b));
