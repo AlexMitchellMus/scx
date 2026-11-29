@@ -126,10 +126,11 @@ pub use one_plane::{CREASE, NotNear, plane_bound};
 pub use pcurve::{Check, CurveKind, PcurveError, SurfaceKind, pcurve_of, pcurve_of_projection};
 pub use plane::Plane;
 pub use procedural::{
-    Definition, Extrusion, Motion, Procedural, ProceduralError, RadialLaw, Revolution, Screw, Sweep,
+    Definition, Extrusion, InVolume, Motion, Procedural, ProceduralError, RadialLaw, Revolution,
+    Screw, Sweep,
 };
 pub use project::{ProjectError, Projected, drop_curve, project_curve};
-pub use recognize::{Recognized, Written, recognize, recognize_written};
+pub use recognize::{Candidate, Recognized, Written, candidates, recognize, recognize_written};
 pub use sphere::Sphere;
 pub use surface::{NormalBend, Surface};
 pub use torus::Torus;

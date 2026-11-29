@@ -93,10 +93,7 @@ fn agree_on(kind: &str) {
     let mut checked = 0;
     let mut spent = 0;
     for (name, body, csg) in common::primitives() {
-        // The far frame (1e4 from the origin) is left out: `Surface::invert` on a NURBS
-        // face there does not finish (300,000 units spent without a foot), which is the
-        // inversion's, not the cast's (77, as built RY3).
-        if !name.starts_with(kind) || name.ends_with("far") {
+        if !name.starts_with(kind) {
             continue;
         }
         let twin = nurbs_twin(&body);
@@ -114,8 +111,8 @@ fn agree_on(kind: &str) {
         );
         for p in &points {
             let a = class(&body, *p);
-            // A point on an axis or at a centre is every point of a ring or sphere's nearest:
-            // the NURBS inversion spends its budget there (77, as built RY3).
+            // Every NURBS classification finishes inside a modest budget, on an axis, at a
+            // centre and in the far frame alike (77, as built RY3b).
             let b = match classify_point(
                 &twin,
                 Point3::new(p[0], p[1], p[2]),
@@ -136,7 +133,7 @@ fn agree_on(kind: &str) {
             checked += 1;
         }
     }
-    assert!(checked > 50 && spent * 10 < checked, "{checked} {spent}");
+    assert!(checked > 50 && spent == 0, "{checked} {spent}");
 }
 
 #[test]
@@ -145,13 +142,12 @@ fn a_nurbs_block_classifies_as_the_analytic_one() {
 }
 
 #[test]
-#[ignore = "about 100 s in debug: the axis probes spend the inversion's budget (77, as built RY3)"]
 fn a_nurbs_cylinder_classifies_as_the_analytic_one() {
     agree_on("cylinder");
 }
 
 #[test]
-#[ignore = "about 140 s in debug: the centre probes spend the inversion's budget (77, as built RY3)"]
+#[ignore = "about 300 s in debug (20 s release): rays and probes through a NURBS sphere's poles search to the fixed depth (77, as built RY3b)"]
 fn a_nurbs_sphere_classifies_as_the_analytic_one() {
     agree_on("sphere");
 }

@@ -231,7 +231,7 @@ fn check(b: &Brep) -> Findings {
 fn volume(b: &Brep) -> f64 {
     scx_mass::volume(
         b,
-        RelAccuracy::new(1e-9).unwrap(),
+        RelAccuracy::new(1e-12).unwrap(),
         &mut Scratch::new(),
         &mut Budget::unlimited(),
         &Stop::new(),
@@ -243,7 +243,7 @@ fn volume(b: &Brep) -> f64 {
 fn area(b: &Brep) -> f64 {
     scx_mass::area(
         b,
-        RelAccuracy::new(1e-9).unwrap(),
+        RelAccuracy::new(1e-12).unwrap(),
         &mut Scratch::new(),
         &mut Budget::unlimited(),
         &Stop::new(),

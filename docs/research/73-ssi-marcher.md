@@ -3040,3 +3040,78 @@ runs' 2.1 s gap on `y23_t2_ex3` did not repeat). Difftest `t_ssi`: 2 passed.
 - **NURBS poles** (decision 9), from degenerate net rows.
 - **Still `ssi_unresolved` on the field path:** contacts of order above 2 (flat Hessian),
   tangent curves (valleys the survey hands on), and curves along an extent's rim.
+
+## 28. SM8b: where SM8's extra time went (11-29)
+
+SM8 (§24.4) recorded `y23_t2_ex3` at 7.2 s before and 10.0 s after, "all of it in `certify`".
+This section bisects that on main with work counts, and removes the part of it that was waste.
+
+### 28.1 The bisect
+
+Commits: A = main before SM8 (3f6bfacd), B = the SM8 merge, C = main at 944e365 (everything
+since: SM9, FT7, MK6, BO22 and the rest). The case alone, release, `Budget::used` (units) from
+a throwaway `eprintln!` in the scorer, certify's counters from throwaway statics in `certify.rs`
+(neither is in the tree):
+
+| commit | units | certify spans tried | Krawczyk tests | splits | wall (loaded box, 2 runs) |
+| --- | --- | --- | --- | --- | --- |
+| A | 91,284 | none | none | none | 7.2 s, 8.7 s |
+| B | 109,683 | 13,502 | 13,368 | 6,631 | 9.7 s, 15.6 s |
+| C | 109,683 | same | same | same | 9.1 s |
+
+- **Nothing since SM8 added work.** B and C match in every count and row; the wall time moves
+  with the machine (7.2 to 8.7 s on the same binary for A; 9 to 24 s for C on a loaded box),
+  so wall time alone cannot bisect this case.
+- **SM8 itself added 18,399 units (+20%) and 13,368 Krawczyk tests.** Units undercount: a span
+  visit is charged 1 and costs about ten interval jets (the residual's two ends and its
+  `jets::<4>` box on each surface, then the Krawczyk test's four `jets::<1>`).
+- **Why so many.** The ten arcs enter `certify` with 3 to 44 vertices each (the march's span
+  bound) and leave with 153 to 1,661 (5,800 in all). Only 4 to 14 splits are residual
+  failures; the other 6,600 are Krawczyk tests that return `None` on arcs that hold a node:
+  the surfaces cross at a small angle all along these loops, so the test only closes once a
+  span is about a 40th of the march's (5 to 6 bisections), and `NODE_DEPTH` (6) concedes only
+  beside a node. That is decision 5's "about a thousand failed tests per arc".
+- **The survey is most of the case.** By callgrind instruction counts (whole run, release):
+  `scx_ssi::intersect` is 186.7e9 instructions, of which `Survey::plans` (SM5) is 141.7e9
+  (76%), `march` including `certify` 45.1e9 (24%). The scorer's own `judge` (not part of the
+  timed `ms`) is another 288e9. So SM8 added about a quarter of the case's instructions, and
+  the survey, unchanged since SM5, is the rest; this is why the time looks like "10 s of which
+  3 s is new".
+
+### 28.2 The fix, contained
+
+`residual` recomputed each end vertex's terms (its surface jet and the error and tangent
+defect against the vertex) at every test, though a vertex is an end of two spans at every depth
+they are split to. They are a function of the vertex alone: now kept in a `BTreeMap` keyed by
+the vertex's bits (`March::ends`), looked up by value (no iteration, so no order effect). Not
+a counter, not a flag: the same numbers, computed once.
+
+Counts, callgrind instructions of the same case, run on the same lane back to back:
+
+| | before (C) | after | change |
+| --- | --- | --- | --- |
+| `march` (march + certify) | 45.08e9 | 31.00e9 | -31% |
+| `certify::jets::<1>` | 33.99e9 | 19.96e9 | -41% |
+| `March::residual` | 29.56e9 | 15.48e9 | -48% |
+| `scx_ssi::intersect` | 186.74e9 | 172.67e9 | -7.5% |
+
+Results are bit-identical: the case's row (verdict, counts, `h_out`, certificates) is the
+same in both runs, and the budget units (109,683), vertices and splits are unchanged (the
+cache changes no decision). Wall time, on this loaded machine, is inside the noise (9.0 to
+18 s per run for either binary), so the figures above are the evidence; a quiet-lane wall
+figure is not available.
+
+### 28.3 What is left, with proposals
+
+- **The survey (SM5/SM11)**: 141.7e9, 76% of the case, 2.8 s against the pin's 1 ms on the
+  spheres (§24.5); the largest lever by far.
+- **Failed Krawczyk tests**: the residual (`jets::<4>`, 10.1e9) is computed before the Krawczyk
+  test, and for a span the test refuses and no concession can accept (depth below
+  `NODE_DEPTH`, no node nearby) its result is thrown away on the split. A cheap necessary
+  condition for the test (the conditioning of the mid Jacobian against the box width) would
+  skip both for those spans. Not done here: it changes which spans are tested, so the budget
+  units move; propose as SM8c with the units before and after.
+- **Units**: `certify` should charge a span visit by its jets (about 10), not 1, so a budget
+  bounds its time; this changes where `Exhausted` falls and needs its own row.
+
+Tests: none added or removed; `scx-ssi`'s tests and the corpus table are unchanged.
