@@ -993,7 +993,7 @@ Tests (in `fmath/degrees.rs`, so the wasm32 run covers them; 5):
 - Oddness, evenness, zeros and NaN, and `sincosd` equal to the pair.
 - The reduction is exact (`90 n + r = a`, `|r| <= 45`, the residue form past `2^52`).
 - The three phases agree bit for bit on arguments of every scale (the double-double kernel against the multi-precision phase, and the dispatcher against both), including `|r| < 2^-900`.
-- wasm32-wasip1: `cargo test --target wasm32-wasip1 -p scx-num -p scx-algo -p scx-nurbs --lib`, with the vectors above: WASM_RESULT.
+- wasm32-wasip1: `cargo test --target wasm32-wasip1 -p scx-num -p scx-algo -p scx-nurbs --lib`, with the vectors above: exit code 0; `scx-num` 229 passed (the 5 degrees tests among them, so the 2,035 vectors match bit for bit on wasm32), `scx-algo` 95, `scx-nurbs` 84, 0 failed.
 
 Measured (release, server build machine, 2 million arguments in `[-720, 720]` degrees, best of 5, ns per call): `sin` 18.4, `cos` 18.4 (the radian functions at the same angles) against `sind` 24.3, `cosd` 20.0, `sincosd` 32.3. About 1.1 to 1.3 times a radian call; the extra is the reduction and the product by `pi/180`.
 
