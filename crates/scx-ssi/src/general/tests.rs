@@ -44,6 +44,11 @@ fn res() -> Resolution {
     Resolution::new(mm(1e-9)).unwrap()
 }
 
+/// The coincidence of `acc()` at `res()`: the bound the traces are asked for.
+fn zone() -> Length {
+    scx_num::units::coincident(res(), acc()[0], acc()[1])
+}
+
 /// The pin's `tpipe` walls: an R=2 cylinder along z and an r=1.5 one along y, crossing at
 /// right angles, each over a whole turn (`u` is arc length). Unequal radii, so a quartic: no closed form (`General`).
 fn tpipe() -> [(Surface, Extent2d); 2] {
@@ -109,7 +114,7 @@ fn run(
     stop: &Stop,
 ) -> Result<Traced, SsiError> {
     let [(a, ae), (b, be)] = pair;
-    intersect(a, ae, b, be, acc(), res(), budget, stop)
+    intersect(a, ae, b, be, acc(), res(), zone(), budget, stop)
 }
 
 /// Points of the answer's branches: eight per span of each curve, and its ends.
@@ -211,6 +216,7 @@ fn a_march_that_meets_no_seed_at_the_rim_is_stalled_there() {
         &be,
         acc(),
         res(),
+        zone(),
         &mut Budget::unlimited(),
         &Stop::new(),
     )
@@ -256,13 +262,24 @@ fn closed_forms_answer_first_and_spend_nothing() {
     let stop = Stop::new();
     stop.set();
     let mut none = Budget::new(0);
-    let answer = crate::intersect(&sa, &se, &sb, &pe, acc(), res(), &mut none, &stop).unwrap();
+    let answer =
+        crate::intersect(&sa, &se, &sb, &pe, acc(), res(), zone(), &mut none, &stop).unwrap();
     assert!(matches!(answer, Answer::Closed(_)), "{answer:?}");
     assert_eq!(none.used(), 0);
     // A pair with no closed form goes on to the general method, which charges and marches.
     let [(a, ae), (b, be)] = as_nurbs(tpipe());
     let mut budget = Budget::unlimited();
-    let answer = crate::intersect(&a, &ae, &b, &be, acc(), res(), &mut budget, &Stop::new());
+    let answer = crate::intersect(
+        &a,
+        &ae,
+        &b,
+        &be,
+        acc(),
+        res(),
+        zone(),
+        &mut budget,
+        &Stop::new(),
+    );
     let Ok(Answer::Traced(t)) = answer else {
         panic!("{answer:?}")
     };

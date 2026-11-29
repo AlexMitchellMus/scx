@@ -1,0 +1,284 @@
+// Written for solidcorex. Apache-2.0.
+//! The blend net's truths (row BL3): the bound is at least the sampled distance on every
+//! span; a cylinder round's net is within its bound of the cylinder (and a rim round's of
+//! its torus); an edit certifies only the spans it touches; a Gⁿ section is unproven by
+//! name.
+
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+
+use std::sync::Arc;
+
+use scx_curve::{Circle, Circle2, Curve, Curve2, Line, Line2};
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::frame::{Frame, Frame2, Sense};
+use scx_num::units::Length;
+use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
+
+use super::super::{Blend, Fullness, Section, Side, Size, SmoothOrder, Support};
+use super::{BlendNet, SpanProof, Undecided};
+use crate::{Cylinder, Plane, Surface};
+
+const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn frame(origin: Point3, z: Vec3) -> Frame {
+    let hint = if z.x.abs() > 0.9 {
+        Vec3::new(0.0, 1.0, 0.0)
+    } else {
+        Vec3::new(1.0, 0.0, 0.0)
+    };
+    Frame::new(origin, z, hint).unwrap()
+}
+
+fn plane(o: Point3, z: Vec3) -> Surface {
+    Surface::Plane(Plane::new(frame(o, z)))
+}
+
+fn edge_rail() -> Curve2 {
+    Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap())
+}
+
+/// The round of the edge between `z = 0` and `y = 0` with the spine `spine`: its surface is
+/// the cylinder of radius `r` about the line `(x, r, r)`.
+fn square(r: f64, section: Section, spine: Curve) -> Blend {
+    let o = Point3::ORIGIN;
+    Blend::new(
+        [
+            Support::new(
+                Arc::new(plane(o, Vec3::new(0.0, 0.0, 1.0))),
+                Side::Front,
+                edge_rail(),
+            ),
+            Support::new(
+                Arc::new(plane(o, Vec3::new(0.0, 1.0, 0.0))),
+                Side::Front,
+                edge_rail(),
+            ),
+        ],
+        spine,
+        Size::Constant(mm(r)),
+        section,
+    )
+    .unwrap()
+}
+
+fn x_line(r: f64) -> Curve {
+    Curve::Line(Line::new(Point3::new(0.0, r, r), Vec3::new(1.0, 0.0, 0.0)).unwrap())
+}
+
+/// A circle spine in the plane `z = r` through `(0, r, r)` at the angle `pi / 2`: the
+/// stations' planes turn, so the feet's series are not linear in `t`.
+fn bent(r: f64) -> Curve {
+    let c = Point3::new(0.0, -10.0, r);
+    Curve::Circle(
+        Circle::new(
+            frame(c, Vec3::new(0.0, 0.0, 1.0)),
+            mm(10.0 + r),
+            Sense::Forward,
+        )
+        .unwrap(),
+    )
+}
+
+/// The round on a bore's rim: the plane `z = 10`, the bore of radius 5 about `(15, 15)`,
+/// rounded by 0.3 on the circle spine its centre runs on; its surface is the torus about
+/// the bore's axis of major radius 5.3 and minor 0.3, centred at height 9.7.
+fn rim() -> Blend {
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let axis = Point3::new(15.0, 15.0, 0.0);
+    let bore = Surface::Cylinder(Cylinder::new(frame(axis, z), mm(5.0), Sense::Reversed).unwrap());
+    let top = plane(Point3::new(15.0, 15.0, 10.0), z);
+    let spine = Curve::Circle(
+        Circle::new(
+            frame(Point3::new(15.0, 15.0, 9.7), z),
+            mm(5.3),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    Blend::new(
+        [
+            Support::new(
+                Arc::new(top),
+                // the ball sits below the top, in the stock
+                Side::Back,
+                Curve2::Circle(Circle2::new(Frame2::WORLD, mm(5.0), Sense::Forward).unwrap()),
+            ),
+            Support::new(
+                Arc::new(bore),
+                Side::Back,
+                // the reversed bore's height runs down its axis, and its u is arc length
+                // round the bore (radius 5), not the angle
+                Curve2::Line(Line2::new(Point2::new(0.0, -9.7), Vec2::new(5.0, 0.0)).unwrap()),
+            ),
+        ],
+        spine,
+        Size::Constant(mm(0.3)),
+        Section::Circle,
+    )
+    .unwrap()
+}
+
+fn run(a: f64, b: f64) -> Extent1d {
+    Extent1d::new(a, b).unwrap()
+}
+
+fn net(b: &Blend, along: Extent1d, tol: f64) -> BlendNet {
+    b.to_nurbs(along, tol, &mut Budget::unlimited(), &Stop::new())
+        .unwrap()
+}
+
+/// The net's points over a grid of each span, with the span's bound.
+fn grid(n: &BlendNet, each: usize) -> Vec<(Point3, f64)> {
+    let mut out = Vec::new();
+    for s in n.spans() {
+        let SpanProof::Certified { bound } = s.proof() else {
+            panic!("unproven span {s:?}");
+        };
+        let (a, b) = (s.along().min(), s.along().max());
+        for i in 0..=each {
+            let t = a + (b - a) * i as f64 / each as f64;
+            for j in 0..=each {
+                let tau = j as f64 / each as f64;
+                let [x, y, z] = n.net().point([t, tau], ABOVE).unwrap();
+                out.push((Point3::new(x, y, z), bound));
+            }
+        }
+    }
+    out
+}
+
+/// Truth row: a cylinder round's net is within its bound of the cylinder, on a straight
+/// spine and on a turning one, for an arc and for a chord-free wide section.
+#[test]
+fn a_cylinder_rounds_net_is_within_bound_of_the_cylinder() {
+    for r in [0.5, 2.0] {
+        for (spine, along) in [(x_line(r), run(-1.0, 3.0)), (bent(r), run(1.3, 1.8))] {
+            let n = net(&square(r, Section::Circle, spine), along, 1e-6);
+            assert!(n.bound().is_some_and(|b| b <= 1e-6), "{:?}", n.spans());
+            for (p, bound) in grid(&n, 6) {
+                let off = Vec2::new(p.y - r, p.z - r).length();
+                let gap = (off - r).abs();
+                assert!(gap <= bound + 1e-12, "{gap} > {bound} at {p:?}");
+                // on the quarter between the feet
+                assert!(p.y <= r + 1e-9 && p.z <= r + 1e-9, "{p:?}");
+            }
+        }
+    }
+}
+
+/// The rim round's net (circle spine, a plane and a cylinder) is within its bound of the
+/// torus. The run keeps off `t = 0` and `pi / 2`, where a foot crosses an axis of the top's
+/// frame: there the feet's Krawczyk test does not close and those spans are unproven (80,
+/// "BL3 as built").
+#[test]
+fn a_rims_net_is_within_bound_of_its_torus() {
+    let n = net(&rim(), run(0.05, 1.5), 1e-6);
+    assert!(n.bound().is_some_and(|b| b <= 1e-6), "{:?}", n.spans());
+    for (p, bound) in grid(&n, 5) {
+        let rho = Vec2::new(p.x - 15.0, p.y - 15.0).length();
+        let gap = (Vec2::new(rho - 5.3, p.z - 9.7).length() - 0.3).abs();
+        assert!(gap <= bound + 1e-12, "{gap} > {bound}");
+    }
+}
+
+/// Truth row: the bound is at least the sampled distance on every span.
+#[test]
+fn the_bound_is_at_least_the_sampled_distance() {
+    let cases = [
+        (square(1.0, Section::Circle, bent(1.0)), run(1.2, 1.9)),
+        (square(1.0, Section::Chord, bent(1.0)), run(1.2, 1.9)),
+        (rim(), run(0.05, 1.5)),
+    ];
+    for (b, along) in cases {
+        let n = net(&b, along, 1e-5);
+        let mut memo = super::SectionMemo::new();
+        for (w, s) in n.knots.windows(2).zip(n.spans()) {
+            let SpanProof::Certified { bound } = s.proof() else {
+                panic!("unproven {s:?}");
+            };
+            let seen = super::sampled(&b, n.layout, &w[0], &w[1], &mut memo);
+            assert!(seen <= bound, "{seen} > {bound}");
+        }
+    }
+}
+
+/// A conic section's net is certified too.
+#[test]
+fn a_conic_net_is_certified() {
+    let rho = super::super::Rho::new(0.6).unwrap();
+    let n = net(
+        &square(1.0, Section::Conic(rho), bent(1.0)),
+        run(1.3, 1.8),
+        1e-6,
+    );
+    assert!(n.bound().is_some_and(|b| b <= 1e-6), "{:?}", n.spans());
+}
+
+/// Truth row: an edit certifies only the spans it touches, keeping the rest to the bit.
+#[test]
+fn an_edit_recertifies_only_the_touched_spans() {
+    let b = square(1.0, Section::Circle, bent(1.0));
+    let n = net(&b, run(1.2, 1.8), 1e-7);
+    let spans = n.spans().len();
+    assert_eq!(n.recertified(), spans);
+    let wider = n
+        .edited(run(1.2, 1.9), &mut Budget::unlimited(), &Stop::new())
+        .unwrap();
+    let fresh = net(&b, run(1.8, 1.9), 1e-7);
+    assert_eq!(wider.recertified(), fresh.recertified());
+    assert_eq!(&wider.spans()[..spans], n.spans());
+    assert!(wider.bound().is_some_and(|x| x <= 1e-7));
+    // cutting inside one span recertifies just its kept part
+    let cut = n.spans()[0].along();
+    let mid = 0.5 * (cut.min() + cut.max());
+    let shorter = n
+        .edited(run(mid, 1.8), &mut Budget::unlimited(), &Stop::new())
+        .unwrap();
+    assert!(shorter.recertified() >= 1 && shorter.recertified() <= 2);
+    assert_eq!(
+        &shorter.spans()[shorter.spans().len() - (spans - 1)..],
+        &n.spans()[1..]
+    );
+}
+
+/// A Gⁿ section has no series yet: every span unproven, by name, with a small sampled
+/// distance; a spent budget names the budget.
+#[test]
+fn undecided_spans_are_named() {
+    let section = Section::Smooth {
+        order: SmoothOrder::G2,
+        fullness: Fullness::EqualArea,
+    };
+    let n = net(&square(1.0, section, x_line(1.0)), run(0.0, 1.0), 1e-4);
+    assert_eq!(n.undecided(), Some(Undecided::NoSeries));
+    assert!(n.bound().is_none());
+    for s in n.spans() {
+        let SpanProof::Unproven { sampled, why } = s.proof() else {
+            panic!("{s:?}");
+        };
+        assert_eq!(why, Undecided::NoSeries);
+        assert!(sampled <= 1e-4, "{sampled}");
+    }
+    let b = square(1.0, Section::Circle, bent(1.0));
+    let n = b
+        .to_nurbs(run(1.2, 1.9), 1e-9, &mut Budget::new(1), &Stop::new())
+        .unwrap();
+    assert_eq!(n.undecided(), Some(Undecided::Budget));
+    let stop = Stop::new();
+    stop.set();
+    assert_eq!(
+        b.to_nurbs(run(1.2, 1.9), 1e-6, &mut Budget::unlimited(), &stop),
+        Err(super::NetError::Stopped)
+    );
+    assert_eq!(
+        b.to_nurbs(run(1.0, 1.0), 1e-6, &mut Budget::unlimited(), &Stop::new()),
+        Err(super::NetError::Refused)
+    );
+}

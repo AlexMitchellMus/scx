@@ -42,8 +42,8 @@
 //! as one root per the parity: topology is claimed up to the coincidence (04 R73, Q3).
 //!
 //! Each arc is a polyline in the net side's uv: its vertices are column roots, as many as
-//! the chord's sag needs to stay within half the coincidence (a bound of the curve's second
-//! derivative from those of `g` and of the surface). The polylines link through their
+//! the chord's sag needs to stay within half the caller's bar, at most the coincidence (a
+//! bound of the curve's second derivative from those of `g` and of the surface). The polylines link through their
 //! crossings into chains, and the chains are cut where the field side's inverse leaves its
 //! extent (bisection on the chord: [`Rim`]) and where it crosses a periodic seam
 //! ([`NodeKind::Seam`]).
@@ -1346,12 +1346,14 @@ fn unproved_member<'n>(
 }
 
 /// Where the surfaces meet, by the field path (module docs), when a side has an implicit
-/// form; `Ok(None)` when neither has one.
+/// form; `Ok(None)` when neither has one. The chords' sag is kept within half of `bar`
+/// (taken at most the coincidence).
 pub(crate) fn trace(
     found: &Candidates<'_>,
     surfaces: [&Surface; 2],
     extents: [&Extent2d; 2],
     floor: f64,
+    bar: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Traced>, SsiError> {
@@ -1366,6 +1368,7 @@ pub(crate) fn trace(
         (sb, sa, eb, ea)
     };
     let tol = found.tolerance();
+    let bar = bar.min(tol);
     // The pieces of the net side the pairs name, in order of first appearance, each with
     // its partners' boxes.
     let mut order: Vec<(Extent2d, Extent3d, Vec<Extent3d>)> = Vec::new();
@@ -1423,6 +1426,7 @@ pub(crate) fn trace(
             id,
             uv,
             tol,
+            bar,
             g,
             j,
             d2,
