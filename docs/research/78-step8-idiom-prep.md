@@ -2237,3 +2237,83 @@ behind it; the pieces are fewer in every case and each is proved. About 0.2 µs 
   uneven weight (the w = 3 case); splitting first and taking rates per part would cut pieces.
 - A cone's flat wider than a full turn overlaps itself; nothing checks it (SH4 or develop).
 - `Outline` holds crossing loops (choice 1).
+
+## TA1 as built (11-29)
+
+`scx-planar` gains `offset` (`src/offset.rs`): the exact planar offset of a line and arc region
+up to its first event, and the closing that TA2 builds on.
+
+**API.** `Draft::new(angle) -> Result<Draft, OffsetError>` (`angle()`, `slope()` = tan θ);
+`Corner { Extend (default), Tangent, Round }`; `offset(&Region, Draft, Corner) -> Offset`;
+`Offset::first_event() -> Option<&Event>`; `Offset::section(height) -> Result<Section, OffsetError>`.
+`Event { height, bracket, proved, kind }` with `EventKind { Apex { point }, Ridge { from, to },
+WallsMeet { at, between }, Apart { at, between } }` (non-exhaustive; `between` names the
+as-given segments). `Section { outer, holes }` holds `Segment`s. `OffsetError { AngleOutOfRange,
+HeightOutOfRange, PastEvent }`, all `Refused`. Height 0 returns the region's own loops.
+
+**How it works.** Each segment moves left of its oriented direction by d = h·tan θ (positive
+inward, as the pin): a line to n·x = c + d, a circle to ρ = r − s·d. Each corner is decided once
+from its turn: smooth (vertex moves along the normal), overlap or `Extend` (the carriers' meet, on
+the branch through the corner), or a gap filled by `Corner` (`Round`: a circle of radius |d| at
+the corner; `Tangent`: the arc's end tangent lines). Every event is a root of a polynomial of
+degree at most 2 in d: a piece shrinking to nothing, a vertex reaching another piece, two
+pieces touching, a meet's two branches parting, a radius reaching 0. Roots are closed form
+(stable quadratic, two Newton steps), certified by an interval sign change on a widening
+bracket (`proved: true`) or as a pseudo-zero where the interval value holds 0 (`proved:
+false`). Candidates are tried in order of height; the first whose moved positions really meet
+within the resolution is the event. At that height a single ring whose vertices all lie within
+the resolution of a point is an `Apex`, and of a segment is a `Ridge`.
+
+**Truths (tests/offset.rs, 16 tests).** The square of side a is the square of side a − 2h·tanθ
+at h; a disc's radius reaches 0 at r/tanθ; the 3-4-5 triangle at 45° closes at its incentre
+(1, 1) at h = 1 (issue_1449:215-216), and a scalene one with `Round`; the strip closes on its
+ridge at b/(2t), a − b long; the 2 × (2 + δ) rectangle closes at 1 on a ridge δ long, an apex
+when δ is below the resolution (:340); the quarter disc closes at its inscribed centre under all
+three corners (:322); a circular segment closes at its inscribed circle; an outward rectangle
+keeps its corners (and grows four quarter arcs under `Round`); the half disc drafted outward
+keeps 2, 4 or 4 pieces under `Extend`, `Tangent`, `Round` with closed-form corner points; a
+concave arc corner parts under `Extend` at (√50 − 5)/2/tan30° and never under the gap rules;
+a hole meets the outer loop; a disc hole touches the outer side; a notch vertex splits the far
+side; the angle and height refusals. All are judged against closed forms, not the pin.
+
+**Cost** (release, this machine, throwaway timers not committed). `offset` with its event
+search: triangle 2.3 µs, square 6.5 µs, quarter disc 4.1 µs, 16-gon 56 µs, 64-gon 0.92 ms,
+256-gon 14.7 ms. One candidate (three evaluations, roots, polish) costs about 0.23 µs; an
+n-gon has about n² candidates. `section` costs 0.1 µs to 3.9 µs. There is no scx code before
+this to compare with; the pin's sweep evaluates the profile at 64 heights.
+
+**Decisions** (each with the case for and against).
+
+- *`Corner` has three variants, `Extend`, `Tangent` and `Round`*, against §5's `{Extend,
+  Round}`. For: the pin's line-arc gap is the tangent extension, and TA2's walls need it to
+  match the pin's faces; one enum is the single source. Against: one more variant for TA2 to
+  build walls for.
+- *A local `Draft` type, not `num::Angle`*, which does not exist. For: the range rule lives in
+  one constructor. Against: a later shared angle type would replace it.
+- *First event only.* For: TA1's scope, and TA2's multi-event case is the `WallsMeet` refusal
+  (WR-571). Against: continuing past a split needs a restart from the section, which TA2 or
+  later will add.
+- *Events beyond the pin's apex and ridge* (split, touch, apart, radius) are found and named.
+  For: missing one gives a self-crossing section; the pin's sweep can miss them. Against: more
+  candidates per call.
+- *Certify by sign change, or pseudo-zero; verify by float positions within the resolution.*
+  For: a near-tangent touch has no sign change, and the position check rejects roots of the
+  carriers that are not on the pieces. Against: verification is a float test at the resolution,
+  not a proof (open point below).
+- *A condition that already holds at height 0* (an inserted gap piece at its own corner) has its
+  root at 0 taken as exact, so rounding cannot split it into roots ±√ε away. Against: a real
+  event within rounding of 0 is lost, which is below the resolution anyway.
+- *No candidate past the reach where 64ε·|d| exceeds the resolution.* For: there a meeting
+  cannot be told from a near miss (an outward half disc gave a pseudo-zero at 7·10¹⁷).
+  Against: a reach limit of about 4.5·10¹⁰ at the default resolution.
+- *All pairs, O(n²) candidates.* For: simple and exact. Against: 14.7 ms at 256 sides; a box
+  tree over the swept pieces is the follow-up.
+- *Closing tolerance is the resolution* where the pin uses its own reach. For: one tolerance
+  named by the region. Against: a near-square rectangle closes as an apex, not a short ridge,
+  when δ is below it.
+- *A corner is smooth when its turn is within tol/diameter.* For: scale-free. Against: a
+  heuristic constant at the boundary.
+- *No preview API for the app yet*; `section` is the source.
+
+**Open.** Should verification be certified (interval positions) instead of float within the
+resolution? Should the box tree come before TA2 or after a profile of real taper inputs?
