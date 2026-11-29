@@ -21,8 +21,23 @@
 //! result to its true bound). An interval reaching four critical points, holding a NaN or
 //! with an infinite end gives `[-1, 1]` (the whole line for a NaN).
 //!
-//! Soundness rests on `fmath`'s accuracy, which is measured (`fmath`'s module doc), not
-//! proved, as for the rest of the interval functions here.
+//! Soundness is proved from [`crate::fmath`]'s error bounds (research 79 TE0; this said
+//! "measured, not proved" before). Each `fmath` value used here (`sin_cos`, `sinh_cosh`,
+//! `atan2`) is within one ulp of the true value at its double argument: every phase of
+//! `fmath` returns only through a rounding test whose radius is at least twice an error
+//! bound proved in research 70 §2 and §4, so a value it keeps is the correctly rounded one,
+//! and the last phase is a 512-bit value within `2^-465` of the truth, relative, rounded
+//! once. An ulp is at most `2^-52` of the value for a normal result and `2^-1074` below.
+//! [`crate::ring::wide`] moves each end out by `1e-15 |v| + 1e-300`, over `9 * 2^-53 |v|`,
+//! and its own two roundings take back under `1.01 * 2^-53 |v|`, so the widened end lies past
+//! the true value with over `5 * 2^-53 |v|` to spare. The functions are taken at the ends,
+//! which are doubles, and are monotone between them: sine and cosine between the critical
+//! points found with the margin below, `sinh` everywhere, `cosh` either side of zero, the
+//! angle over a box off the cut between its corners; the square root is IEEE's, moved out
+//! by [`Ivl::checked`]. A value that overflows to infinity is an end at `f64::MAX`. Research
+//! 70's bounds are written proofs, not machine-checked ones; `tests/fmath_worst.rs` checks
+//! `fmath` at CORE-MATH's worst cases (0 misrounded) and `tests/trig_enclosure.rs` these
+//! enclosures against multi-precision references at the same inputs.
 //!
 //! [`Ranged`], which [`Trig`] requires, is what a piecewise evaluator (a NURBS curve's) needs
 //! besides: the range a value spans, to pick the pieces it meets, and the knot difference a

@@ -27,8 +27,8 @@ fn a_wrong_seed_is_a_seeds_defect() {
     let ops = Operands { a: &a, b: &b };
     let mut budget = Budget::unlimited();
     let stop = Stop::new();
-    let i = run(&a, &b).unwrap();
-    let f = face_face(ops, &i, &mut budget, &stop).unwrap();
+    let mut i = run(&a, &b).unwrap();
+    let f = face_face(ops, &mut i, &mut budget, &stop).unwrap();
     let m = imprint(ops, &i, &f, doc, &mut budget, &stop).unwrap();
     let c = classify(ops, &f, &m, &mut budget, &stop).unwrap();
     // No edge counts as met, so a cut's middle falls on the other operand and checks

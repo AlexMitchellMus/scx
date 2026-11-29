@@ -185,7 +185,7 @@ pub(crate) fn edge_distance(
             best = Some((d, q));
         }
     };
-    if let Some((_, q, d)) = edge_foot(edge, p, budget)? {
+    if let Some((_, q, d)) = edge_foot(edge, p, budget, &Stop::new())? {
         offer(d, q);
     }
     for id in edge.ends() {

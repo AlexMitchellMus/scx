@@ -24,19 +24,19 @@ use scx_nurbs::{Approach, MAX_DEGREE, NurbsCurve};
 
 /// A homogeneous point: the weighted coordinates and the weight.
 #[derive(Clone, Copy)]
-struct Homog<const D: usize> {
-    p: [Ivl; D],
-    w: Ivl,
+pub(crate) struct Homog<const D: usize> {
+    pub(crate) p: [Ivl; D],
+    pub(crate) w: Ivl,
 }
 
 impl<const D: usize> Homog<D> {
-    const ZERO: Self = Self {
+    pub(crate) const ZERO: Self = Self {
         p: [Ivl::new(0.0, 0.0); D],
         w: Ivl::new(0.0, 0.0),
     };
 
     /// `(1 - alpha) self + alpha next`, with `beta = 1 - alpha` enclosed apart.
-    fn lerp(self, next: Self, alpha: Ivl, beta: Ivl) -> Self {
+    pub(crate) fn lerp(self, next: Self, alpha: Ivl, beta: Ivl) -> Self {
         let mut p = self.p;
         for (x, y) in p.iter_mut().zip(next.p) {
             *x = *x * beta + y * alpha;
@@ -106,26 +106,45 @@ pub(crate) fn hull<const D: usize>(curve: &NurbsCurve<D>, a: f64, b: f64) -> Opt
         .then_some(h)
 }
 
-/// The hull boxes of span `s`'s piece over `[a, b]`, `a < b`.
-fn piece<const D: usize>(curve: &NurbsCurve<D>, s: usize, a: f64, b: f64) -> Option<Hull<D>> {
+/// The homogeneous Bezier points of span `s`'s piece over `[a, b]`, `a < b` inside the
+/// span, each enclosed (the blossoms `f(a^(p-j), b^j)` by de Boor's recurrence in [`Ivl`]).
+pub(crate) fn controls<const D: usize>(
+    curve: &NurbsCurve<D>,
+    s: usize,
+    a: f64,
+    b: f64,
+    about: Option<[f64; D]>,
+) -> Option<Vec<Homog<D>>> {
     let p = curve.degree();
     if p > MAX_DEGREE {
         return None;
     }
     let knots = curve.knots();
     let first = s.checked_sub(p)?;
+    // With `about`, each point is `w (P - about)`, the difference taken before the weight:
+    // the blossom is affine in the points, so its result is the blossom's `w (C - about)`,
+    // accurate to the size of that difference rather than of the coordinates.
     let control = |i: usize| -> Option<Homog<D>> {
         let k = first + i;
-        Some(match (curve.weighted_points(), curve.weights()) {
-            (Some(wp), Some(w)) => Homog {
-                p: wp.get(k)?.map(Ivl::from),
-                w: Ivl::from(*w.get(k)?),
+        let w = match curve.weights() {
+            Some(w) => *w.get(k)?,
+            None => 1.0,
+        };
+        let pt = curve.points().get(k)?;
+        let p = match about {
+            Some(o) => {
+                let mut out = [Ivl::from(0.0); D];
+                for ((x, &c), &o) in out.iter_mut().zip(pt).zip(&o) {
+                    *x = (Ivl::from(c) - Ivl::from(o)) * Ivl::from(w);
+                }
+                out
+            }
+            None => match curve.weighted_points() {
+                Some(wp) => wp.get(k)?.map(Ivl::from),
+                None => pt.map(Ivl::from),
             },
-            _ => Homog {
-                p: curve.points().get(k)?.map(Ivl::from),
-                w: Ivl::from(1.0),
-            },
-        })
+        };
+        Some(Homog { p, w: Ivl::from(w) })
     };
     let mut q = [Homog::<D>::ZERO; MAX_DEGREE + 1];
     let mut d = [Homog::<D>::ZERO; MAX_DEGREE + 1];
@@ -147,7 +166,14 @@ fn piece<const D: usize>(curve: &NurbsCurve<D>, s: usize, a: f64, b: f64) -> Opt
         }
         *q.get_mut(j)? = *d.get(p)?;
     }
-    let q = q.get(..=p)?;
+    Some(q.get(..=p)?.to_vec())
+}
+
+/// The hull boxes of span `s`'s piece over `[a, b]`, `a < b`.
+fn piece<const D: usize>(curve: &NurbsCurve<D>, s: usize, a: f64, b: f64) -> Option<Hull<D>> {
+    let p = curve.degree();
+    let q = controls(curve, s, a, b, None)?;
+    let q = q.as_slice();
     let w = q.iter().map(|h| h.w).reduce(Ivl::hull)?;
     if w.lo <= 0.0 {
         return None;

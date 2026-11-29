@@ -837,7 +837,7 @@ fn onto(
 /// The nearest point of `edge` to `p` this method finds: its curve's foot inside its
 /// interval, else the nearer end vertex.
 fn onto_edge(edge: Edge<'_>, p: Point3, budget: &mut Budget) -> Result<Foot, BodyqError> {
-    let mut best = edge_foot(edge, p, budget)?.map(|(_, q, d)| {
+    let mut best = edge_foot(edge, p, budget, &Stop::new())?.map(|(_, q, d)| {
         (
             d,
             Foot {
