@@ -14,6 +14,11 @@
 //!   the whole cell ([`Ser`] seeded over the box), every step in [`Ivl`]. A cell over a
 //!   surface break line (an arc join, a knot) is enclosed by the integrand's range, hulled
 //!   over each patch it meets, times its area, and split until it is clear of the line.
+//! - **Columns.** Each piece's columns end at its trim's knots and where it crosses a break
+//!   line. A traced trim has a knot per step, so when the set's columns would pass
+//!   `SETUP_COLUMNS` only every few knots ends one. A cell across a knot where its trim is
+//!   `C^k` is taken to order `k` (its range at `0`), a strip cell across one by its Lipschitz
+//!   bound, and either is split at its middle knot before anything else.
 //! - **The gaps.** The faces' trims and the edges' curves need not meet: each use adds a
 //!   strip between `S(pcurve(t))` and the edge's `C(t)`, bounded by its area times the
 //!   largest `|z - z0|`, and each corner of a loop a cap bounded by its perimeter. With the
@@ -31,7 +36,6 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap};
-use std::sync::{Mutex, PoisonError};
 
 use scx_brep::{Brep, EdgeShape, Entity, Face, FaceId, FaceSide, RegionId, ShellId, UseGeom};
 use scx_curve::{AngleAxis, Curve, Curve2};
@@ -46,7 +50,7 @@ use scx_num::vector3d::Point3;
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
-use crate::breaks::{Dir, crossings, curve_breaks, surface_breaks};
+use crate::breaks::{Dir, crossings, curve_joins, surface_breaks};
 use crate::error::{MassDefect, MassError, MassRefusal, MassUnsupported};
 use crate::face::{fail, reference};
 use crate::kronrod::Meter;
@@ -214,6 +218,10 @@ enum Target<'a> {
     Point(Point3),
 }
 
+/// The columns the start lays across a set's pieces and strips before it groups a trim's
+/// knots: an eighth of the cell cap, leaving the rest to refinement.
+const SETUP_COLUMNS: usize = CELL_BUDGET / 8;
+
 /// How many curve coefficient sets [`Recent`] keeps.
 const RECENT: usize = 4;
 
@@ -260,6 +268,63 @@ impl<'a, K, C: Copy> Recent<'a, K, C> {
     }
 }
 
+/// The curves' recent coefficient sets: the pcurves' and the edges'.
+struct Memo<'a> {
+    pcurves: Recent<'a, Curve2, [Ivl; 2]>,
+    edges: Recent<'a, Curve, [Ivl; 3]>,
+}
+
+impl<'a> Memo<'a> {
+    fn new() -> Self {
+        Self {
+            pcurves: Recent::new(),
+            edges: Recent::new(),
+        }
+    }
+
+    /// [`Piece::coeffs`], through the recent sets.
+    fn coeffs(&mut self, p: &Piece<'a>, t: Ivl, n: usize) -> Vec<[Ivl; 2]> {
+        match p.path {
+            Path::Curve(c) if n <= patch::JET => {
+                let out = self
+                    .pcurves
+                    .get(c, t, n, || patch::coeffs2(c, t, patch::JET));
+                p.exact(out)
+            }
+            _ => p.coeffs(t, n),
+        }
+    }
+
+    /// [`target_at`], through the recent sets.
+    fn target(&mut self, target: Target<'a>, at: Ivl, n: usize) -> Vec<[Ivl; 3]> {
+        match target {
+            Target::Curve(c) if n <= patch::JET => self
+                .edges
+                .get(c, at, n, || patch::coeffs3(c, at, patch::JET)),
+            _ => target_at(target, at, n),
+        }
+    }
+
+    /// The `u` and `v` ranges of a piece over `[t0, t1]`, and whether its `u` is constant.
+    fn ranges(&mut self, p: &Piece<'a>, t0: f64, t1: f64) -> (Ivl, Ivl, bool) {
+        let c = self.coeffs(p, Ivl::new(t0, t1), 1);
+        let [u, v] = c.first().copied().unwrap_or([Ivl::whole(); 2]);
+        let du = c.get(1).map_or(Ivl::whole(), |x| x[0]);
+        (u, v, du.lo == 0.0 && du.hi == 0.0)
+    }
+}
+
+/// A trim's knots, each with how smooth the trim is across it (see [`curve_joins`]), kept
+/// only when the start's columns were laid across some of them (else empty).
+type Joins = Vec<(f64, usize)>;
+
+/// The joins of `joins` strictly inside `(t0, t1)`.
+fn within(joins: &[(f64, usize)], t0: f64, t1: f64) -> &[(f64, usize)] {
+    let a = joins.partition_point(|j| j.0 <= t0);
+    let b = joins.partition_point(|j| j.0 < t1).max(a);
+    joins.get(a..b).unwrap_or(&[])
+}
+
 /// A face as the enclosure reads it.
 struct FaceData<'a> {
     face: Face<'a>,
@@ -267,6 +332,9 @@ struct FaceData<'a> {
     base: f64,
     pieces: Vec<Piece<'a>>,
     strips: Vec<Strip<'a>>,
+    /// Each piece's joins, and each strip's.
+    piece_joins: Vec<Joins>,
+    strip_joins: Vec<Joins>,
 }
 
 /// A span end in `v`: a constant or the piece's `v(t)`.
@@ -749,41 +817,11 @@ struct Engine<'a, 'm> {
     /// in or out times the epsilon, summed; a cell once huge and then refined away can
     /// leave the sums far from the cells', and they are summed afresh when it shows.
     drift: f64,
-    /// The pcurves' recent coefficient sets (behind a lock only to be read through `&self`;
-    /// the engine runs on one thread).
-    pcurves: Mutex<Recent<'a, Curve2, [Ivl; 2]>>,
-    /// The edges' recent coefficient sets.
-    edges: Mutex<Recent<'a, Curve, [Ivl; 3]>>,
+    /// The curves' recent coefficient sets.
+    memo: Memo<'a>,
 }
 
 impl<'a> Engine<'a, '_> {
-    /// [`Piece::coeffs`], through the recent sets.
-    fn coeffs(&self, p: &Piece<'a>, t: Ivl, n: usize) -> Vec<[Ivl; 2]> {
-        match p.path {
-            Path::Curve(c) if n <= patch::JET => {
-                let out = self
-                    .pcurves
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .get(c, t, n, || patch::coeffs2(c, t, patch::JET));
-                p.exact(out)
-            }
-            _ => p.coeffs(t, n),
-        }
-    }
-
-    /// [`target_at`], through the recent sets.
-    fn target(&self, target: Target<'a>, at: Ivl, n: usize) -> Vec<[Ivl; 3]> {
-        match target {
-            Target::Curve(c) if n <= patch::JET => self
-                .edges
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(c, at, n, || patch::coeffs3(c, at, patch::JET)),
-            _ => target_at(target, at, n),
-        }
-    }
-
     fn charge(&mut self, face: usize, n: usize) -> Result<(), MassError> {
         let at = self.set.faces.get(face).map_or_else(
             || Entity::from(RegionId::OUTSIDE),
@@ -796,12 +834,21 @@ impl<'a> Engine<'a, '_> {
         self.set.faces.get(i)
     }
 
-    /// The `u` and `v` ranges of a piece over `[t0, t1]`, and whether its `u` is constant.
-    fn ranges(&self, p: &Piece<'a>, t0: f64, t1: f64) -> (Ivl, Ivl, bool) {
-        let c = self.coeffs(p, Ivl::new(t0, t1), 1);
-        let [u, v] = c.first().copied().unwrap_or([Ivl::whole(); 2]);
-        let du = c.get(1).map_or(Ivl::whole(), |x| x[0]);
-        (u, v, du.lo == 0.0 && du.hi == 0.0)
+    /// The trim's joins strictly inside a cell: where a coarse column (laid across some of
+    /// a traced trim's knots at the start) has not yet been split down to its knots.
+    fn joins(&self, c: &Cell) -> &[(f64, usize)] {
+        let (face, list, i) = match c.kind {
+            Kind::Span { face, piece, .. } => (face, false, piece),
+            Kind::Strip { face, strip } => (face, true, strip),
+        };
+        let joins = self.face(face).and_then(|f| {
+            if list {
+                f.strip_joins.get(i)
+            } else {
+                f.piece_joins.get(i)
+            }
+        });
+        joins.map_or(&[], |j| within(j, c.t0, c.t1))
     }
 
     /// The cells of a piece's column over `[t0, t1]`: the spans from the base to the
@@ -822,7 +869,7 @@ impl<'a> Engine<'a, '_> {
         };
         let s = f.face.surface();
         let base = f.base;
-        let (_, v, flat) = self.ranges(&p, t0, t1);
+        let (_, v, flat) = self.memo.ranges(&p, t0, t1);
         if flat {
             return Ok(());
         }
@@ -961,17 +1008,22 @@ impl<'a> Engine<'a, '_> {
         (s0, s1): (f64, f64),
         n: usize,
     ) -> Result<(), MassError> {
+        // Across a join the trim is only `C^k` and the integrand's Taylor form holds to
+        // degree `k - 1` with its remainder (its `k - 1`-th derivative, in the trim's `k`-th,
+        // being absolutely continuous): the order drops to `k`, and to the range at `0`.
+        let n = self.joins(cell).iter().fold(n, |n, j| n.min(j.1));
         self.charge(face, n)?;
-        let Some(f) = self.face(face) else {
+        let Some(f) = self.set.faces.get(face) else {
             return Ok(());
         };
         let Some(p) = f.pieces.get(piece).copied() else {
             return Ok(());
         };
+        let memo = &mut self.memo;
         let (fc, w, z0) = (f.face, f.weight, self.set.z0);
         let (t0, t1) = (cell.t0, cell.t1);
         let (tm, sm) = (t0 + (t1 - t0) / 2.0, s0 + (s1 - s0) / 2.0);
-        let (u, v, _) = self.ranges(&p, t0, t1);
+        let (u, v, _) = memo.ranges(&p, t0, t1);
         let at = |e: End| match e {
             End::Const(c) => Ivl::from(c),
             End::Curve => v,
@@ -980,7 +1032,7 @@ impl<'a> Engine<'a, '_> {
         let vr = va + Ivl::new(s0, s1) * (vb - va);
         let surface = fc.surface();
         let (on_u, on_v) = (crosses(surface, Dir::U, u), crosses(surface, Dir::V, vr));
-        if on_u || on_v {
+        if on_u || on_v || n == 0 {
             // Over a line where the surface may not be smooth: the integrand's range,
             // hulled over each patch the cell meets, times the cell's area.
             // Along `t` when `u` is on the line, or when `v` is and its range over the cell
@@ -990,12 +1042,12 @@ impl<'a> Engine<'a, '_> {
             let from_t = s0.abs().max(s1.abs()) * (dv.hi - dv.lo);
             let from_s = (s1 - s0) * dv.mag();
             cell.rem = 0.0;
-            cell.split_t = on_u || (on_v && from_t >= from_s);
+            cell.split_t = on_u || (on_v && from_t >= from_s) || n == 0;
             let Some(near) = patches(surface, u, vr) else {
                 cell.value = Ivl::whole();
                 return Ok(());
             };
-            let c = self.coeffs(&p, Ivl::new(t0, t1), 1);
+            let c = memo.coeffs(&p, Ivl::new(t0, t1), 1);
             let cu: Vec<Ivl> = c.iter().map(|x| x[0]).collect();
             let cv: Vec<Ivl> = c.iter().map(|x| x[1]).collect();
             let (ut, vt) = (Ser::in_t(&cu, 1), Ser::in_t(&cv, 1));
@@ -1017,8 +1069,8 @@ impl<'a> Engine<'a, '_> {
         }
         let near = Point2::new(u.mid(), vr.mid());
         // The Taylor part at the middle, degree n - 1.
-        let series = |t: Ivl, s: Ivl, n: usize| -> Result<Ser, MassError> {
-            let c = self.coeffs(&p, t, n);
+        let mut series = |t: Ivl, s: Ivl, n: usize| -> Result<Ser, MassError> {
+            let c = memo.coeffs(&p, t, n);
             let cu: Vec<Ivl> = c.iter().map(|x| x[0]).collect();
             let cv: Vec<Ivl> = c.iter().map(|x| x[1]).collect();
             let (ut, vt) = (Ser::in_t(&cu, n), Ser::in_t(&cv, n));
@@ -1089,12 +1141,20 @@ impl<'a> Engine<'a, '_> {
     /// `int |D| (|C'| + |D'|) dt` with `D = S(pcurve) - C`.
     fn strip(&mut self, cell: &mut Cell, face: usize, strip: usize) -> Result<(), MassError> {
         self.charge(face, STRIP_ORDER)?;
-        self.strip_value(cell, face, strip)
+        let coarse = !self.joins(cell).is_empty();
+        Self::strip_value(&self.set, &mut self.memo, cell, (face, strip), coarse)
     }
 
-    /// [`Engine::strip`] without the charge.
-    fn strip_value(&self, cell: &mut Cell, face: usize, strip: usize) -> Result<(), MassError> {
-        let Some(f) = self.face(face) else {
+    /// [`Engine::strip`] without the charge; `coarse` when the pcurve has a join inside the
+    /// cell, where `D` is only continuous and its bound is the Lipschitz one.
+    fn strip_value(
+        set: &Set<'a>,
+        memo: &mut Memo<'a>,
+        cell: &mut Cell,
+        (face, strip): (usize, usize),
+        coarse: bool,
+    ) -> Result<(), MassError> {
+        let Some(f) = set.faces.get(face) else {
             return Ok(());
         };
         let Some(st) = f.strips.get(strip) else {
@@ -1114,35 +1174,36 @@ impl<'a> Engine<'a, '_> {
             hi: t1,
             sign: 1.0,
         };
-        let c = self.coeffs(&path, boxed, 1);
+        let c = memo.coeffs(&path, boxed, 1);
         let [u, v] = c.first().copied().unwrap_or([Ivl::whole(); 2]);
         let s = fc.surface();
         // D(t) = S(pcurve(t)) - C(t) in series.
-        let diff = |t: Ivl, n: usize, near: Point2| -> Result<[Ser; 3], MassError> {
-            let c = self.coeffs(&path, t, n);
-            let cu: Vec<Ivl> = c.iter().map(|x| x[0]).collect();
-            let cv: Vec<Ivl> = c.iter().map(|x| x[1]).collect();
-            let phi = eval(fc, &Ser::in_t(&cu, n), &Ser::in_t(&cv, n), near)?;
-            let e = self.target(target, t, n);
-            let mut out = phi;
-            for (k, o) in out.iter_mut().enumerate() {
-                let ck: Vec<Ivl> = e
-                    .iter()
-                    .map(|x| x.get(k).copied().unwrap_or(Ivl::whole()))
-                    .collect();
-                *o = *o - Ser::in_t(&ck, n);
-            }
-            Ok(out)
-        };
+        let diff =
+            |memo: &mut Memo<'a>, t: Ivl, n: usize, near: Point2| -> Result<[Ser; 3], MassError> {
+                let c = memo.coeffs(&path, t, n);
+                let cu: Vec<Ivl> = c.iter().map(|x| x[0]).collect();
+                let cv: Vec<Ivl> = c.iter().map(|x| x[1]).collect();
+                let phi = eval(fc, &Ser::in_t(&cu, n), &Ser::in_t(&cv, n), near)?;
+                let e = memo.target(target, t, n);
+                let mut out = phi;
+                for (k, o) in out.iter_mut().enumerate() {
+                    let ck: Vec<Ivl> = e
+                        .iter()
+                        .map(|x| x.get(k).copied().unwrap_or(Ivl::whole()))
+                        .collect();
+                    *o = *o - Ser::in_t(&ck, n);
+                }
+                Ok(out)
+            };
         let coeff = |d: &[Ser; 3], k: usize| norm(d.map(|x| x.at(k, 0)));
         let (dl, dh) = (Ivl::from(t0) - Ivl::from(tm), Ivl::from(t1) - Ivl::from(tm));
         let (_, abs) = moments(dl, dh, n);
         let get = |k: usize| abs.get(k).copied().unwrap_or(Ivl::whole());
         let h = Ivl::from(mag(dl).hi.max(mag(dh).hi));
         // The Taylor bound on one patch: `int |D|` over the cell, and `max |D'|`.
-        let taylor = |near: Point2| -> Result<(Ivl, Ivl), MassError> {
-            let mid = diff(Ivl::from(tm), n, near)?;
-            let over = diff(boxed, n, near)?;
+        let taylor = |memo: &mut Memo<'a>, near: Point2| -> Result<(Ivl, Ivl), MassError> {
+            let mid = diff(memo, Ivl::from(tm), n, near)?;
+            let over = diff(memo, boxed, n, near)?;
             let (mut g, mut sl, mut hp) = (Ivl::from(0.0), Ivl::from(0.0), Ivl::from(1.0));
             for k in 0..n {
                 let m = coeff(&mid, k);
@@ -1156,14 +1217,19 @@ impl<'a> Engine<'a, '_> {
             Ok((g + last * get(n), sl + last * Ivl::from(n as f64) * hp))
         };
         let (cu, cv) = (crosses(s, Dir::U, u), crosses(s, Dir::V, v));
-        let (gap, slope) = if cu || cv {
-            let Some(near) = patches(s, u, v) else {
+        let (gap, slope) = if cu || cv || coarse {
+            let near = if cu || cv {
+                patches(s, u, v)
+            } else {
+                Some(vec![Point2::new(u.mid(), v.mid())])
+            };
+            let Some(near) = near else {
                 cell.value = Ivl::whole();
                 return Ok(());
             };
             let (mut d0, mut d1) = (Ivl::from(0.0), Ivl::from(0.0));
             for q in near {
-                let d = diff(boxed, 1, q)?;
+                let d = diff(memo, boxed, 1, q)?;
                 d0 = d0.hull(coeff(&d, 0));
                 d1 = d1.hull(coeff(&d, 1));
             }
@@ -1171,17 +1237,18 @@ impl<'a> Engine<'a, '_> {
                 (d0 * get(0), d1)
             } else {
                 // D is continuous on the cell, so |D(t)| <= |D(tm)| + |D'| |t - tm|.
-                let at = self.coeffs(&path, Ivl::from(tm), 0);
+                let at = memo.coeffs(&path, Ivl::from(tm), 0);
                 let [um, vm] = at.first().copied().unwrap_or([Ivl::whole(); 2]);
-                let dm = coeff(&diff(Ivl::from(tm), 0, Point2::new(um.mid(), vm.mid()))?, 0);
+                let near = Point2::new(um.mid(), vm.mid());
+                let dm = coeff(&diff(memo, Ivl::from(tm), 0, near)?, 0);
                 (dm * get(0) + d1 * get(1), d1)
             }
         } else {
-            taylor(Point2::new(u.mid(), v.mid()))?
+            taylor(memo, Point2::new(u.mid(), v.mid()))?
         };
         let cp = match target {
             Target::Curve(_) => {
-                let j = self.target(target, boxed, 1);
+                let j = memo.target(target, boxed, 1);
                 norm(j.get(1).copied().unwrap_or([Ivl::whole(); 3]))
             }
             Target::Point(_) => Ivl::from(0.0),
@@ -1198,7 +1265,13 @@ impl<'a> Engine<'a, '_> {
 
     /// A strip's cell over `[t0, t1]` at the start, evaluated as [`Engine::add`] would but
     /// not charged.
-    fn strip_cell(&self, face: usize, strip: usize, t0: f64, t1: f64) -> Result<Cell, MassError> {
+    fn strip_cell(
+        &mut self,
+        face: usize,
+        strip: usize,
+        t0: f64,
+        t1: f64,
+    ) -> Result<Cell, MassError> {
         let mut cell = Cell {
             kind: Kind::Strip { face, strip },
             t0,
@@ -1208,7 +1281,8 @@ impl<'a> Engine<'a, '_> {
             rem: 0.0,
             split_t: true,
         };
-        self.strip_value(&mut cell, face, strip)?;
+        let coarse = !self.joins(&cell).is_empty();
+        Self::strip_value(&self.set, &mut self.memo, &mut cell, (face, strip), coarse)?;
         Ok(cell)
     }
 
@@ -1217,7 +1291,11 @@ impl<'a> Engine<'a, '_> {
         let Some(c) = self.cells.get(i).copied() else {
             return Ok(false);
         };
+        // A cell across a join is split there first: its order is held down by the join.
+        let joins = self.joins(&c);
+        let at_join = joins.get(joins.len() / 2).map(|j| j.0);
         if let Kind::Span { order, .. } = c.kind
+            && at_join.is_none()
             && order < ORDER
             && c.rem > 0.5 * (c.value.hi - c.value.lo)
         {
@@ -1232,7 +1310,7 @@ impl<'a> Engine<'a, '_> {
         if c.depth >= MAX_DEPTH {
             return Ok(false);
         }
-        let along_s = matches!(c.kind, Kind::Span { .. }) && !c.split_t;
+        let along_s = matches!(c.kind, Kind::Span { .. }) && !c.split_t && at_join.is_none();
         if along_s {
             let Kind::Span {
                 face,
@@ -1270,7 +1348,7 @@ impl<'a> Engine<'a, '_> {
             self.insert(y);
             return Ok(true);
         }
-        let tm = c.t0 + (c.t1 - c.t0) / 2.0;
+        let tm = at_join.unwrap_or(c.t0 + (c.t1 - c.t0) / 2.0);
         if !(c.t0 < tm && tm < c.t1) {
             return Ok(false);
         }
@@ -1402,6 +1480,8 @@ fn engine<'a, 'm>(
             base,
             pieces,
             strips,
+            piece_joins: Vec::new(),
+            strip_joins: Vec::new(),
         });
     }
     let half = perimeter * Ivl::from(0.5);
@@ -1426,35 +1506,56 @@ fn engine<'a, 'm>(
         hi: 0.0,
         open: 0,
         drift: 0.0,
-        pcurves: Mutex::new(Recent::new()),
-        edges: Mutex::new(Recent::new()),
+        memo: Memo::new(),
     };
-    for fi in 0..e.set.faces.len() {
+    // Every piece's and strip's column ends and joins, and how many of the joins the
+    // start's columns end at: all, unless the set's columns would pass `SETUP_COLUMNS`
+    // (a traced trim has a knot per step), then every `every`-th.
+    let mut ends: Vec<(Vec<ColumnEnds>, Vec<ColumnEnds>)> = Vec::new();
+    let mut count = 0_usize;
+    for f in &e.set.faces {
+        let s = f.face.surface();
+        let pieces: Vec<ColumnEnds> = f.pieces.iter().map(|p| piece_ends(s, p)).collect();
+        let strips: Vec<ColumnEnds> = f
+            .strips
+            .iter()
+            .map(|st| {
+                let p = Piece {
+                    path: Path::Curve(st.pcurve),
+                    lo: st.lo,
+                    hi: st.hi,
+                    sign: 1.0,
+                };
+                piece_ends(s, &p)
+            })
+            .collect();
+        for (x, j) in pieces.iter().chain(&strips) {
+            count += (x.len() + j.len()).saturating_sub(1);
+        }
+        ends.push((pieces, strips));
+    }
+    let every = count.div_ceil(SETUP_COLUMNS).max(1);
+    for (fi, (piece_ends, strip_ends)) in ends.into_iter().enumerate() {
         let (columns, strips, pairs) = {
-            let Some(f) = e.face(fi) else { continue };
-            let s = f.face.surface();
+            let Some(f) = e.set.faces.get_mut(fi) else {
+                continue;
+            };
             let mut columns = Vec::new();
-            for (pi, p) in f.pieces.iter().enumerate() {
-                for (a, b) in piece_columns(s, p) {
+            for (pi, (x, j)) in piece_ends.iter().enumerate() {
+                for (a, b) in columns_of(x, j, every) {
                     columns.push((pi, a, b));
                 }
             }
-            let strips: Vec<(usize, f64, f64)> = f
-                .strips
-                .iter()
-                .enumerate()
-                .flat_map(|(si, st)| {
-                    let p = Piece {
-                        path: Path::Curve(st.pcurve),
-                        lo: st.lo,
-                        hi: st.hi,
-                        sign: 1.0,
-                    };
-                    piece_columns(s, &p)
-                        .into_iter()
-                        .map(move |(a, b)| (si, a, b))
-                })
-                .collect();
+            let mut strips = Vec::new();
+            for (si, (x, j)) in strip_ends.iter().enumerate() {
+                for (a, b) in columns_of(x, j, every) {
+                    strips.push((si, a, b));
+                }
+            }
+            if every > 1 {
+                f.piece_joins = piece_ends.into_iter().map(|(_, j)| j).collect();
+                f.strip_joins = strip_ends.into_iter().map(|(_, j)| j).collect();
+            }
             (columns, strips, strip_of_piece(&f.pieces, &f.strips))
         };
         // Each use's strip has its piece's pcurve and columns: its cell over a column is
@@ -1556,8 +1657,38 @@ fn on_lines(samples: &[(f64, f64)], lines: &[f64]) -> Vec<f64> {
     out
 }
 
+/// A piece's column ends, and apart its own joins (its trim's knots, see [`curve_joins`]).
+type ColumnEnds = (Vec<f64>, Joins);
+
 /// A piece's columns: split at its own breaks and where it crosses a break line.
+#[cfg(test)]
 fn piece_columns(s: &Surface, p: &Piece<'_>) -> Vec<(f64, f64)> {
+    let (ends, joins) = piece_ends(s, p);
+    columns_of(&ends, &joins, 1)
+}
+
+/// The columns between `ends` and every `every`-th of `joins`, in order.
+fn columns_of(ends: &[f64], joins: &[(f64, usize)], every: usize) -> Vec<(f64, f64)> {
+    let mut ends = ends.to_vec();
+    ends.extend(
+        joins
+            .iter()
+            .skip(every.saturating_sub(1))
+            .step_by(every.max(1))
+            .map(|j| j.0),
+    );
+    ends.sort_by(f64::total_cmp);
+    ends.dedup();
+    ends.windows(2)
+        .filter_map(|w| match *w {
+            [a, b] if a < b => Some((a, b)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A piece's ends and where it crosses a break line (in `[lo, hi]`), and its own joins.
+fn piece_ends(s: &Surface, p: &Piece<'_>) -> ColumnEnds {
     let pts: Vec<(f64, Point2)> = (0..=SAMPLES)
         .map(|i| {
             let t = p.lo + (p.hi - p.lo) * f64::from(i) / f64::from(SAMPLES);
@@ -1577,9 +1708,10 @@ fn piece_columns(s: &Surface, p: &Piece<'_>) -> Vec<(f64, f64)> {
         vhi = vhi.max(q.y);
     }
     let mut ends = vec![p.lo, p.hi];
-    if let Path::Curve(c) = p.path {
-        ends.extend(curve_breaks(c, p.lo, p.hi));
-    }
+    let joins = match p.path {
+        Path::Curve(c) => curve_joins(c, p.lo, p.hi),
+        Path::Segment { .. } => Vec::new(),
+    };
     if ulo <= uhi && vlo <= vhi {
         let us: Vec<(f64, f64)> = pts.iter().map(|(t, q)| (*t, q.x)).collect();
         let vs: Vec<(f64, f64)> = pts.iter().map(|(t, q)| (*t, q.y)).collect();
@@ -1592,14 +1724,7 @@ fn piece_columns(s: &Surface, p: &Piece<'_>) -> Vec<(f64, f64)> {
         ends.extend(on_lines(&vs, &lv));
     }
     ends.retain(|t| p.lo <= *t && *t <= p.hi);
-    ends.sort_by(f64::total_cmp);
-    ends.dedup();
-    ends.windows(2)
-        .filter_map(|w| match *w {
-            [a, b] if a < b => Some((a, b)),
-            _ => None,
-        })
-        .collect()
+    (ends, joins)
 }
 
 /// Encloses the volume of the weighted faces to `width`.
@@ -1947,6 +2072,131 @@ mod tests {
 
     /// The moments of `dt^i` over `[-1, 2]` hold `(2^(i+1) - (-1)^(i+1)) / (i + 1)`, and
     /// those of `|dt|^i` `(2^(i+1) + 1) / (i + 1)`.
+    /// A start grouping a trim's knots keeps every `every`-th of them and every other end.
+    #[test]
+    fn grouped_columns_keep_every_other_end() {
+        let joins: Vec<(f64, usize)> = (1..10).map(|i| (f64::from(i) / 10.0, 1)).collect();
+        let ends = [0.0, 1.0, 0.35];
+        assert_eq!(columns_of(&ends, &joins, 1).len(), 11);
+        let cols = columns_of(&ends, &joins, 3);
+        let at: Vec<f64> = cols.iter().map(|c| c.0).chain([1.0]).collect();
+        assert_eq!(at, vec![0.0, 0.3, 0.35, 0.6, 0.9, 1.0]);
+        assert_eq!(within(&joins, 0.3, 0.6), &joins[3..5]);
+        assert!(within(&joins, 0.3, 0.4).is_empty());
+    }
+
+    /// A span across a trim's `C^1` joins (a quadratic's simple knots, its second
+    /// derivative jumping) holds the cells between them, each enclosed to its full order
+    /// (at the full order across the joins it would not); it is split at its middle join.
+    #[test]
+    fn a_cell_across_joins_holds_the_cells_between_them() {
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        use std::sync::Arc;
+        let b = block();
+        // A face of constant `z`, clear of `z0`.
+        let z0 = -3.0;
+        let face = body_weights(&b)
+            .into_iter()
+            .map(|(f, _)| f)
+            .find(|f| {
+                let s = f.surface();
+                let at = |u, v| s.point(Point2::new(u, v)).z;
+                let z = at(0.0, 0.0);
+                (z - at(0.0, 1.0)).abs() < 1e-12 && (z - at(1.0, 0.0)).abs() < 1e-12
+            })
+            .unwrap();
+        let mut knots = vec![0.0; 3];
+        knots.extend((1..10).map(|i| f64::from(i) / 10.0));
+        knots.extend([1.0; 3]);
+        // `v` linear in `t` and `u` quadratic with a second derivative that jumps: on each
+        // span the integrand's third derivative is zero, so a full order there is exact,
+        // and across the joins it would be wrong.
+        let points: Vec<[f64; 2]> = (0..12)
+            .map(|i| {
+                let g = 0.5 * (knots[i + 1] + knots[i + 2]);
+                let bump = if i % 2 == 0 { 0.0 } else { 0.05 };
+                [g * g + bump, 0.2 + 0.5 * g]
+            })
+            .collect();
+        let c = Curve2::Nurbs(Arc::new(
+            NurbsCurve::new(KnotVector::new(2, knots).unwrap(), points, None).unwrap(),
+        ));
+        let joins = curve_joins(&c, 0.0, 1.0);
+        assert_eq!(joins.len(), 9);
+        assert!(joins.iter().all(|j| j.1 == 1));
+        let piece = Piece {
+            path: Path::Curve(&c),
+            lo: 0.0,
+            hi: 1.0,
+            sign: 1.0,
+        };
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut e = Engine {
+            set: Set {
+                faces: vec![FaceData {
+                    face,
+                    weight: 1.0,
+                    base: 0.0,
+                    pieces: vec![piece],
+                    strips: Vec::new(),
+                    piece_joins: vec![joins.clone()],
+                    strip_joins: Vec::new(),
+                }],
+                z0,
+                caps: Ivl::from(0.0),
+            },
+            meter: Meter::new(&mut budget, &stop),
+            cells: Vec::new(),
+            heap: BinaryHeap::new(),
+            seq: 0,
+            lo: 0.0,
+            hi: 0.0,
+            open: 0,
+            drift: 0.0,
+            memo: Memo::new(),
+        };
+        let span = |t0: f64, t1: f64, order: usize| Cell {
+            kind: Kind::Span {
+                face: 0,
+                piece: 0,
+                a: End::Const(0.0),
+                b: End::Curve,
+                s0: 0.0,
+                s1: 1.0,
+                order,
+            },
+            t0,
+            t1,
+            depth: 0,
+            value: Ivl::whole(),
+            rem: 0.0,
+            split_t: true,
+        };
+        let mut coarse = span(0.0, 1.0, FIRST_ORDER);
+        e.evaluate(&mut coarse).unwrap();
+        let mut fine = Ivl::from(0.0);
+        let ends: Vec<f64> = [0.0]
+            .into_iter()
+            .chain(joins.iter().map(|j| j.0))
+            .chain([1.0])
+            .collect();
+        for w in ends.windows(2) {
+            for k in 0..16 {
+                let at = |k: i32| w[0] + (w[1] - w[0]) * f64::from(k) / 16.0;
+                let mut c = span(at(k), at(k + 1), ORDER);
+                e.evaluate(&mut c).unwrap();
+                fine = fine + c.value;
+            }
+        }
+        assert!(fine.hi - fine.lo < 1e-9 && fine.mag() > 0.1, "{fine:?}");
+        let v = coarse.value;
+        assert!(v.lo <= fine.lo && fine.hi <= v.hi, "{v:?} {fine:?}");
+        e.insert(coarse);
+        assert!(e.refine(0).unwrap());
+        assert_eq!((e.cells[0].t0, e.cells[0].t1), (0.0, 0.5));
+        assert_eq!((e.cells[1].t0, e.cells[1].t1), (0.5, 1.0));
+    }
+
     #[test]
     fn moments_hold_their_closed_forms() {
         let (p, a) = moments(Ivl::from(-1.0), Ivl::from(2.0), 5);
