@@ -1337,7 +1337,7 @@ Open questions:
 14. **`Entity.line` is the line of the `0` group** (a group's place in binary), so ASCII and binary reads differ only there.
 15. **No extra work on the budget for reading.** The tokenizer's charge (1 per group and 1 per 64 bytes) is the budget of `read`: every later step is a constant per group (a record's groups are held once, each field found by one scan of the record). Against: a record with `n` groups looks up each of about ten fields in `O(n)`, so a `LWPOLYLINE` of a million vertices is ten scans: measured in 20.6 at no cost that shows.
 
-### 20.5 Tests (`scx-dxf/tests/entities.rs`, 28; `tokens.rs` 15 unchanged)
+### 20.5 Tests (`scx-dxf/tests/entities.rs`, 41, one an `#[ignore]` measurement; `tokens.rs` unchanged)
 
 - **Bulge**: 14 bulges of both signs (up to `1e8`) on three chords: the ends are the vertices as given, the radius is `chord (1 + b^2)/(4|b|)`, and the sweep is `4 atan |b|` to `1e-12`; `b = +-1` gives the midpoint centres exactly; `b = 0` is a line; closing uses the last bulge; coincident vertices; the overflow case; a proptest of 256 random bulges and chords (an arc or a typed refusal, ends as given).
 - **ARC**: six quadrant arcs end exactly on the axes from the centre (`1.5, -2.5`, `r = 4`) and consecutive quadrants share their joints to the bit; a 40-degree arc at four other angles.
