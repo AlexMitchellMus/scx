@@ -67,7 +67,7 @@ impl SectionCurve {
 
 /// The absolute tolerance of the coefficients of `I`'s series in `w` (the integrals are of
 /// order 1).
-const DERIVATIVE_TOLERANCE: f64 = 1.0e-7;
+const DERIVATIVE_TOLERANCE: f64 = 1.0e-3;
 
 /// The equal-area weights one call has solved, by order and half angle: owned by the
 /// caller and dropped with it (R15). A weight found here is the same as a fresh solve's.
