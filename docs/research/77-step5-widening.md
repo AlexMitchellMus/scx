@@ -670,3 +670,35 @@ rule of measuring added work before a change is ready).
   `classify_point` therefore reaches `Exhausted` there on NURBS faces. The test budgets each
   NURBS classification at 100,000 units, counts those that run out, and leaves the far frame
   out.
+
+## As built: RY3b (11-29)
+
+`Surface::invert` on a NURBS face (`scx-surface` `nurbs_invert.rs`) finished in neither case RY3
+found. Both causes were in the bound's refinement, not the surface.
+
+- **Rings (cylinder axis, sphere centre).** The distance bound `N_k / W_k` is exact along a
+  parameter where the distance is constant, so halving that parameter tightens nothing, yet the
+  split quartered a piece whose control polygon was about as long in both: after `v` converged,
+  the `u` halves multiplied (2^k pieces) while `v` went to the `h^2 <= eps` depth, about 1e5
+  pieces. Now `lower_bound_sq` also reports, for each parameter, whether its bound
+  coefficients are equal along it (within `1e-13` of the largest plus twice the error bound over
+  the least weight), and `split` halves only the other parameter when exactly one is flat. A hint
+  only: any split is sound, and when both or neither is flat the geometric rule is unchanged.
+- **Far frames.** The gap was `1e-12 (diagonal + distance)`, but the bounds are built from
+  `D = w P - q w` whose rounding is about an ulp of the largest coordinate, 1e-12 at 1e4, so no
+  piece could certify and every one refined to the ulp. The gap is now at least
+  `32 eps` of the largest coordinate in the patch boxes and the query (`NOISE`); it is the
+  smaller term for anything within about 1e2 of the origin, so those answers and works are
+  unchanged.
+- **Measured** (units per point, release; before then after): ordinary points near the origin
+  plane 65, cylinder 177 then 176, sphere 150 then 150; at (3.1, -2.7, 1.9) cylinder 187 then
+  186, sphere 70 then 70; at (12000, -8000, 5000) plane 56 then 47, cylinder and sphere ordinary
+  exhausted 300,000 units (0.4 s) then 133 and 140 (0.2 ms). Cylinder axis: exhausted 300,000
+  (1.2 s) then 87 (0.15 ms) at the origin, 207 and 235 in the other frames; sphere centre 3 to
+  235 as before. The far answers are within the noise floor (1.6e-12 at 1.2e4).
+- **Tests:** two in `scx-surface/tests/nurbs_invert.rs` (axis and centre in three frames, work
+  under 2,000 units; a far curved face against the analytic distance).
+- **RY3's truth tests:** the far frame is no longer skipped and every NURBS classification
+  finishes inside 100,000 units. The cylinder test is un-ignored and fast. The sphere test stays
+  ignored (about 300 s debug, 20 s release): not `invert` now, but rays and probes through the
+  sphere's poles, where the ray search runs to its fixed depth (RY2's `Undecided`). Open.
