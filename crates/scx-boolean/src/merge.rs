@@ -1,0 +1,327 @@
+// Written for solidcorex. Apache-2.0.
+//! [`merge`]: the cellular merge of any number of operands, and the selections over it
+//! (BO12, 75 §7; 04 row 16).
+//!
+//! - **Cells.** The operands' boundaries cut space into cells; each is labelled by the
+//!   operands it lies in, a [`Membership`] (bit `i` operand `i`). A selection says which
+//!   cells are solid in its result ([`Rule`]) and keeps the faces between them that its
+//!   [`Faces`](crate::Faces) asks for.
+//! - **The fold.** The merge is built a tool at a time: the merge of the operands before
+//!   `k` is a body of walls (every cell in an operand its own region, the faces between
+//!   them two-sided), each region labelled with its cell, and stages 1 to 6 against
+//!   operand `k` cut each of its cells in two, the part in `k` and the part out. A piece of
+//!   the walls body lies between the cells of its two regions, operand `k` added on both
+//!   sides (inside `k`), neither (outside) or the side `k`'s material faces (on a face of
+//!   `k`); a piece of `k` lies in one region of the walls body, `k` added on its material
+//!   side ([`Labels`]). The last tool's stages are kept unbuilt: each selection builds its
+//!   result from them, and the merge's work is spent once.
+//! - **Geometry alone.** A cell's membership is a property of its points (the operands
+//!   whose material holds them), and each step labels a piece by where it lies, never by
+//!   the order the operands came in; the radial order about an edge is the cyclic order of
+//!   its fins' angles ([`pinch`](crate::pinch)), the same whichever fin it starts from. So
+//!   the cells, their memberships and the order of faces about each edge are the same for
+//!   any order of the operands, up to the ids the fold gives them.
+//! - **Lineage.** Each step's changes are composed with the fold's so far
+//!   ([`Changes::then`]): a selection's changes are against operand 0, operand `k`'s
+//!   entities named as operand `k`.
+
+use std::collections::BTreeMap;
+
+use scx_brep::op::{Cx, Done, Report};
+use scx_brep::{Brep, Changes, Draft, Operand, RegionId};
+
+use crate::boolean::{Meet, NoItems, meet, same_document};
+use crate::build::{Built, build};
+use crate::cells::{Faces, Labels, Membership, Rule};
+use crate::error::{BooleanDefect, BooleanError, BooleanRefusal};
+use crate::geom::Operands;
+use crate::given::Incidences;
+
+/// A body the merge holds: an operand, or one it made.
+#[derive(Debug)]
+enum Held<'a> {
+    Operand(&'a Brep),
+    Made(Brep),
+}
+
+impl Held<'_> {
+    const fn get(&self) -> &Brep {
+        match self {
+            Held::Operand(b) => b,
+            Held::Made(b) => b,
+        }
+    }
+}
+
+/// The cellular merge of a list of operands: their cells, ready for any number of
+/// selections ([`select`](Self::select)), each of which builds its result from the merge's
+/// stages without redoing them.
+#[derive(Debug)]
+pub struct Merged<'a> {
+    /// Stages 1 to 6 of the fold's body against the last operand.
+    meet: Meet,
+    fold: Fold<'a>,
+}
+
+/// What the merge holds beside its last stages.
+#[derive(Debug)]
+struct Fold<'a> {
+    /// The walls body of the operands before the last (operand 0 itself for two).
+    left: Held<'a>,
+    /// The last operand (an empty body for one operand).
+    tool: Held<'a>,
+    /// The cell each of `left`'s regions is: `None` where `left` is operand 0.
+    cells: Option<BTreeMap<RegionId, Membership>>,
+    /// The last operand's cell alone.
+    bit: Membership,
+    /// The fold's changes so far, against operand 0: `None` where `left` is operand 0.
+    changes: Option<Changes>,
+    /// The last operand's number.
+    last: Operand,
+    /// How many operands.
+    count: usize,
+    /// The work the merge spent.
+    work: u64,
+}
+
+/// The cells of a merge as a body: every cell in an operand a region of its own, the faces
+/// between cells kept (walls between two solid cells), with each region's cell.
+#[derive(Debug)]
+pub struct Cells {
+    /// The body, its changes against operand 0, and the merge's work and its own.
+    pub done: Done<NoItems>,
+    /// The cell each region of the body is; the outside is in none.
+    pub regions: BTreeMap<RegionId, Membership>,
+}
+
+/// A cell is solid in the walls body when it lies in some operand.
+fn in_some(m: Membership) -> bool {
+    m != Membership::NONE
+}
+
+/// The walls body's selection: every cell in an operand solid, every face between two
+/// cells kept.
+const WALLS: Rule<'static> = Rule {
+    solid: &in_some,
+    faces: Faces::Walls,
+};
+
+fn number(i: usize) -> Operand {
+    Operand::from_raw(u32::try_from(i).unwrap_or(u32::MAX))
+}
+
+/// The cellular merge of `operands` (BO12, 75 §7): stages 1 to 6 over all of them, the
+/// cells they cut space into labelled by the operands each lies in (bit `i` of its
+/// [`Membership`] for `operands[i]`). Nothing is built until a selection asks
+/// ([`Merged::select`], [`Merged::cells`]); [`combine`](crate::combine) is the selection
+/// over two.
+///
+/// Each cell's membership, and the order of faces about each shared edge, is fixed by the
+/// geometry alone: merging the operands in another order gives the same cells, labelled
+/// the same once the bits are renumbered (module docs).
+///
+/// All operands are finished bodies of `cx.doc`. The merge's work is charged to `cx`'s
+/// budget, and again to each selection's (a selection's report counts the merge's work and
+/// its own).
+///
+/// # Errors
+///
+/// - [`BooleanRefusal::NoOperands`] for an empty list, and
+///   [`BooleanRefusal::TooManyOperands`] for more than 64.
+/// - [`BooleanRefusal::OtherDocument`] for an operand finished under another resolution.
+/// - Otherwise as [`boolean`](crate::boolean), for the operands taken in turn: an error
+///   while operand `k` is merged names operand `k` for its entities, and operand 0 for
+///   the merge of the operands before it (operand 0 itself when `k` is 1).
+pub fn merge<'a>(operands: &[&'a Brep], cx: &mut Cx<'_>) -> Result<Merged<'a>, BooleanError> {
+    let count = operands.len();
+    let (&first, rest) = operands
+        .split_first()
+        .ok_or(BooleanError::Refused(BooleanRefusal::NoOperands))?;
+    let bit = Membership::of(count.max(2) - 1).ok_or(BooleanError::Refused(
+        BooleanRefusal::TooManyOperands { count },
+    ))?;
+    for (i, body) in operands.iter().enumerate() {
+        same_document(body, number(i), cx)?;
+    }
+    let mut budget = cx.budget();
+    let doc = *cx.doc;
+    let (middle, tool) = if let Some((&tool, middle)) = rest.split_last() {
+        (middle, Held::Operand(tool))
+    } else {
+        let (empty, _) = Draft::new()
+            .finish(&doc)
+            .map_err(|_| BooleanError::Defect(BooleanDefect::Build))?;
+        (rest, Held::Made(empty))
+    };
+    let mut left = Held::Operand(first);
+    let mut cells: Option<BTreeMap<RegionId, Membership>> = None;
+    let mut fold: Option<Changes> = None;
+    for (i, &b) in middle.iter().enumerate() {
+        let k = number(i + 1);
+        let ops = Operands { a: left.get(), b };
+        let labels = Labels {
+            cells: cells.as_ref(),
+            tool: Membership::of(i + 1).ok_or_else(build_defect)?,
+        };
+        let at = |e: BooleanError| e.at_step(k);
+        let (met, _) = meet(ops, &Incidences::NONE, doc, &mut budget, cx.stop).map_err(at)?;
+        let Built {
+            body,
+            changes,
+            cells: made,
+        } = build(
+            ops,
+            met.imprinted,
+            &met.ff,
+            &met.classes,
+            &WALLS,
+            labels,
+            true,
+            doc,
+            &mut budget,
+            cx.stop,
+        )
+        .map_err(at)?;
+        fold = Some(compose(fold, changes, &body, k));
+        cells = Some(made.ok_or_else(build_defect)?);
+        left = Held::Made(body);
+    }
+    let last = number(count.max(2) - 1);
+    let ops = Operands {
+        a: left.get(),
+        b: tool.get(),
+    };
+    let (met, _) = meet(ops, &Incidences::NONE, doc, &mut budget, cx.stop)
+        .map_err(|e| if count > 2 { e.at_step(last) } else { e })?;
+    Ok(Merged {
+        meet: met,
+        fold: Fold {
+            left,
+            tool,
+            cells,
+            bit,
+            changes: fold,
+            last,
+            count,
+            work: budget.used(),
+        },
+    })
+}
+
+const fn build_defect() -> BooleanError {
+    BooleanError::Defect(BooleanDefect::Build)
+}
+
+/// The fold's changes so far, then a step's, its tool operand `k`.
+fn compose(fold: Option<Changes>, step: Changes, body: &Brep, k: Operand) -> Changes {
+    let renumber = |o: Operand| if o.raw() == 1 { k } else { o };
+    match fold {
+        Some(fold) => fold.then(step, body, renumber),
+        // The first step's tool is operand 1 already.
+        None => step,
+    }
+}
+
+impl Merged<'_> {
+    /// How many operands were merged.
+    #[must_use]
+    pub const fn operands(&self) -> usize {
+        self.fold.count
+    }
+
+    /// The work the merge spent (charged again to each selection).
+    #[must_use]
+    pub const fn work(&self) -> u64 {
+        self.fold.work
+    }
+
+    /// The selection `rule` over the merge's cells, built in operand 0's edit: the cells
+    /// `rule` makes solid, bounded by the faces between solid and void cells, and the
+    /// faces its [`Faces`](crate::Faces) keep beyond them, as [`combine`](crate::combine)
+    /// builds for two operands. Its changes are against operand 0, operand `k`'s entities
+    /// named as operand `k`; its report's work is the merge's and the selection's.
+    ///
+    /// # Errors
+    ///
+    /// [`BooleanError::Exhausted`] when `cx`'s budget, charged the merge's work first, runs
+    /// out; otherwise as [`boolean`](crate::boolean)'s stage 6.
+    pub fn select(&self, rule: &Rule<'_>, cx: &mut Cx<'_>) -> Result<Done<NoItems>, BooleanError> {
+        self.fold
+            .built(self.meet.clone(), rule, false, cx)
+            .map(|(done, _)| done)
+    }
+
+    /// [`select`](Self::select) taking the merge, so its stages are not copied.
+    pub(crate) fn into_select(
+        self,
+        rule: &Rule<'_>,
+        cx: &mut Cx<'_>,
+    ) -> Result<Done<NoItems>, BooleanError> {
+        self.fold
+            .built(self.meet, rule, false, cx)
+            .map(|(done, _)| done)
+    }
+
+    /// The merge's cells as a body ([`Cells`]): every cell in an operand its own region,
+    /// labelled with its membership.
+    ///
+    /// # Errors
+    ///
+    /// As [`select`](Self::select).
+    pub fn cells(&self, cx: &mut Cx<'_>) -> Result<Cells, BooleanError> {
+        let (done, regions) = self.fold.built(self.meet.clone(), &WALLS, true, cx)?;
+        Ok(Cells {
+            done,
+            regions: regions.ok_or_else(build_defect)?,
+        })
+    }
+}
+
+/// A selection built, with the result's cells where they were asked for.
+type Selected = (Done<NoItems>, Option<BTreeMap<RegionId, Membership>>);
+
+impl Fold<'_> {
+    /// The selection `rule` built from `meet`, with the result's cells where `cells`.
+    fn built(
+        &self,
+        meet: Meet,
+        rule: &Rule<'_>,
+        cells: bool,
+        cx: &mut Cx<'_>,
+    ) -> Result<Selected, BooleanError> {
+        let mut budget = cx.budget();
+        budget.charge(self.work)?;
+        let ops = Operands {
+            a: self.left.get(),
+            b: self.tool.get(),
+        };
+        let labels = Labels {
+            cells: self.cells.as_ref(),
+            tool: self.bit,
+        };
+        let built = build(
+            ops,
+            meet.imprinted,
+            &meet.ff,
+            &meet.classes,
+            rule,
+            labels,
+            cells,
+            *cx.doc,
+            &mut budget,
+            cx.stop,
+        )
+        .map_err(|e| {
+            if self.count > 2 {
+                e.at_step(self.last)
+            } else {
+                e
+            }
+        })?;
+        let changes = compose(self.changes.clone(), built.changes, &built.body, self.last);
+        Ok((
+            Done::new(built.body, changes, Report::empty(budget.used())),
+            built.cells,
+        ))
+    }
+}

@@ -25,8 +25,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{
-    Document, EdgeGeom, EdgeShape, EdgeUse, Entity, FaceId, Fin, LoopRecord, Origin, RegionId,
-    ShellId, ShellRecord, UseGeom, UvSide, VertexId, VertexRecord,
+    Brep, Document, EdgeGeom, EdgeShape, EdgeUse, Entity, FaceId, Fin, LoopRecord, Origin,
+    RegionId, ShellId, ShellRecord, UseGeom, UvSide, VertexId, VertexRecord,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Sense;
@@ -36,7 +36,7 @@ use crate::build::unused;
 use crate::classify::Class;
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::faceface::Touch;
-use crate::geom::Side;
+use crate::geom::{Operands, Side};
 use crate::imprint::{Imprint, draft_defect};
 use crate::pinch;
 
@@ -180,46 +180,115 @@ impl Rule<'_> {
     }
 }
 
-/// What a kept piece is: whether its operand's material side goes void (it is turned
-/// over), and whether each of its two sides is solid (front, back) once kept.
+/// What the left operand's regions are: each a cell of the operands a merge folded into it
+/// (bit `i` operand `i`), or, for a plain operand, its solid regions operand 0's cell and
+/// its voids no operand's; and the cell of the tool alone.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Labels<'l> {
+    pub(crate) cells: Option<&'l BTreeMap<RegionId, Membership>>,
+    pub(crate) tool: Membership,
+}
+
+impl Labels<'static> {
+    /// Two plain operands, `a` operand 0 and `b` operand 1.
+    pub(crate) const PLAIN: Self = Self {
+        cells: None,
+        tool: Membership::B,
+    };
+}
+
+impl Labels<'_> {
+    /// The cell `a`'s region `r` is.
+    fn region(&self, a: &Brep, r: RegionId) -> Result<Membership, BooleanError> {
+        match self.cells {
+            Some(cells) => cells.get(&r).copied().ok_or_else(defect),
+            None => match a.region(r) {
+                Some(region) if region.is_solid() => Ok(Membership::A),
+                Some(_) => Ok(Membership::NONE),
+                None => Err(defect()),
+            },
+        }
+    }
+
+    /// The cells either side of a piece of `side`'s face `of`, of class `c` (front, back,
+    /// as its operand face faces), given that face's material is behind it where `back`;
+    /// `None` for `b`'s piece of a coincident pair, which `a`'s stands for.
+    ///
+    /// A piece of `a` lies between the cells of `a`'s two regions at its face, with the
+    /// tool added on both sides (in it), neither (out of it), or the side its material
+    /// faces (on one of its faces). A piece of `b` lies in one region of `a`, the tool
+    /// added on its material side.
+    pub(crate) fn sides(
+        &self,
+        ops: Operands<'_>,
+        side: Side,
+        of: FaceId,
+        c: Class,
+        back: bool,
+    ) -> Result<Option<[Membership; 2]>, BooleanError> {
+        let t = self.tool;
+        match (side, c) {
+            (Side::B, Class::On { .. }) => Ok(None),
+            (Side::B, Class::In(r) | Class::Out(r)) => {
+                let m = self.region(ops.a, r)?;
+                Ok(Some(with_tool([m, m], back, t)))
+            }
+            (Side::A, c) => {
+                let face = ops.a.face(of).ok_or_else(defect)?;
+                let cell = |fs| self.region(ops.a, face.shell(fs).region().id());
+                let s = [
+                    cell(scx_brep::FaceSide::Front)?,
+                    cell(scx_brep::FaceSide::Back)?,
+                ];
+                Ok(Some(match c {
+                    Class::In(_) => s.map(|m| m.union(t)),
+                    Class::Out(_) => s,
+                    // The tool's material lies on `a`'s material side or the other.
+                    Class::On { same } => with_tool(s, same == back, t),
+                }))
+            }
+        }
+    }
+}
+
+/// The cells either side of a face, `t` added on the back (`back`) or the front.
+fn with_tool([front, behind]: [Membership; 2], back: bool, t: Membership) -> [Membership; 2] {
+    if back {
+        [front, behind.union(t)]
+    } else {
+        [front.union(t), behind]
+    }
+}
+
+/// What a kept piece is: whether its material is behind it once kept (`back`), and, for a
+/// wall (`Some(true)`) or a lamina (`Some(false)`), the one kind both its sides are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Pick {
-    pub(crate) flip: bool,
-    /// Both sides of one kind: `Some(solid)` for a wall (`true`) or a lamina (`false`);
-    /// `None` for a boundary face.
+    pub(crate) back: bool,
     pub(crate) both: Option<bool>,
 }
 
-/// Whether `rule` keeps a piece of `side` of class `c`, and how.
-pub(crate) fn pick(rule: &Rule<'_>, side: Side, c: Class) -> Option<Pick> {
-    let (own, other) = match side {
-        Side::A => (Membership::A, Membership::B),
-        Side::B => (Membership::B, Membership::A),
-    };
-    // Whether the other operand holds the material side, and the other side.
-    let (in_m, in_o) = match c {
-        Class::In => (true, true),
-        Class::Out => (false, false),
-        // `a`'s piece stands for a coincident pair.
-        Class::On { .. } if side == Side::B => return None,
-        Class::On { same } => (same, !same),
-    };
-    let m = if in_m { own.union(other) } else { own };
-    let o = if in_o { other } else { Membership::NONE };
-    let (sm, so) = ((rule.solid)(m), (rule.solid)(o));
-    if sm != so {
-        Some(Pick {
-            flip: so,
+/// Whether `rule` keeps a piece between cells `sides` (front, back), whose operand face's
+/// material is behind it where `back`, and how. A face between a solid and a void cell
+/// stays, its material on the solid side; one between two of a kind stays where the
+/// rule's faces keep it, facing as its operand face did.
+pub(crate) fn pick(rule: &Rule<'_>, sides: [Membership; 2], back: bool) -> Option<Pick> {
+    let solid = sides.map(|m| (rule.solid)(m));
+    if solid[0] != solid[1] {
+        return Some(Pick {
+            back: solid[1],
             both: None,
-        })
-    } else if rule.more(m, o, sm) {
-        Some(Pick {
-            flip: false,
-            both: Some(sm),
-        })
-    } else {
-        None
+        });
     }
+    let (m, o) = if back {
+        (sides[1], sides[0])
+    } else {
+        (sides[0], sides[1])
+    };
+    rule.more(m, o, solid[0]).then_some(Pick {
+        back,
+        both: Some(solid[0]),
+    })
 }
 
 const fn defect() -> BooleanError {
