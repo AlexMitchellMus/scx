@@ -3479,3 +3479,80 @@ in all seven, so each is equally correct.
 - **SM12c**: three `over` calls per solver box (the box, the grown box, its middle) stand.
   The survey is still 78% of `y23_t2_ex3`, and `partials_over_piece` is 74% of the case.
 - **SM8c** (`certify`'s failing Krawczyk spans) is unchanged.
+
+## 31. IV1 as built (11-29)
+
+Row IV1: make the march's interval arithmetic cheaper with every answer unchanged. HL4g's
+baseline (04, 11-29) put about 75% of the march's instructions in `Ivl::mul`, `Ivl::checked`,
+`point_times`, `piece_in` and `ders_basis`, and the scratch memset. Every change here is bit for
+bit: the 30 hashed march and invert results (curves, certificates, verdicts) are identical
+across all six builds below, and so is every enclosure.
+
+### 31.1 What changed (one commit each, measured in order)
+
+1. **basis**: `BasisJet::at` and `BasisDerivs::at` check finiteness over the `p + 1` values a
+   row holds, not all `FULL` slots (HL4g's open point). Only `Surface::invert` reads these much.
+2. **inline**: `#[inline]` on `Ivl::checked`, `From<f64>` and the four operators, so other crates
+   can inline them. Measured alone it is neutral (between -0.1% and +0.6%): `checked` inlines,
+   but `widening_tiny` becomes a call of its own and `mul` stays out of line. Kept because the
+   later commits were measured on top of it; dropping it is a free choice.
+3. **signs**: the general product picks its two products by the factors' signs (nine cases;
+   two and two more where both straddle 0) instead of four products and a running min and max.
+   It applies only where all four ends are finite and ordered; anything else (an infinite or NaN
+   end, a reversed interval) takes the old four-product loop. It is the same bits. Rounding
+   to nearest is monotone, so for finite ordered factors the chosen products are the four
+   products' minimum and maximum. A `±0` tie washes out in `checked`, where both signs round
+   to `∓1e-300`. Finite factors give no NaN product. The test
+   `the_sign_cases_give_the_four_products_bit_for_bit` checks all `(lo, hi)` pairs of 16
+   special and 24 random values against the loop.
+4. **tier**: a 96-interval stack scratch tier for `partials_over_piece` (a biquadratic surface in
+   3-D needs 81) before the 144 one. callgrind counts glibc's `rep stosb` (used above 2,048
+   bytes) once per byte, so the zeroing of the 144 tier (2,304 bytes) was most of the
+   "memset" share. Its real cost is smaller than its count, but the smaller buffer is real
+   work saved too.
+5. **range**: `product`'s guard tested six conditions on every call. One range test on the
+   exponent sum covers the same cases, because an infinity or NaN (`e = 0x7ff`) already puts
+   the sum past 1,024. Two subnormal-input tests stay inside the range. The product is the same
+   bits, checked by the existing per-binade-pair test.
+
+### 31.2 Instructions (callgrind, millions; `tests/march.rs` cases, tolerance as given)
+
+| case | tol | base | basis | inline | signs | tier | range | base to range |
+|---|---|---|---|---|---|---|---|---|
+| `tiny0.5` | 1e-6 | 317.1 | 316.4 | 317.6 | 308.4 | 292.0 | 272.5 | -14.1 % |
+| `tiny0.5` | 1e-9 | 648.0 | 645.1 | 648.6 | 629.7 | 602.1 | 563.8 | -13.0 % |
+| `tiny1e-3` | 1e-6 | 215.8 | 215.4 | 215.9 | 209.7 | 198.7 | 185.5 | -14.0 % |
+| `tiny1e-3` | 1e-9 | 275.6 | 274.6 | 275.5 | 267.6 | 254.5 | 238.0 | -13.6 % |
+| `spheres` | 1e-6 | 34067.1 | 34062.9 | 34042.2 | 32774.8 | 31701.5 | 29313.6 | -14.0 % |
+| `spheres` | 1e-9 | 34647.1 | 34640.5 | 34621.1 | 33333.3 | 32246.5 | 29820.4 | -13.9 % |
+| `cyl0.3` | 1e-6 | 531.8 | 530.7 | 532.5 | 521.9 | 495.1 | 466.9 | -12.2 % |
+| `cyl0.3` | 1e-9 | 906.3 | 902.3 | 907.3 | 889.8 | 851.1 | 806.6 | -11.0 % |
+| `cyl1.6` | 1e-6 | 504.3 | 503.4 | 505.0 | 494.7 | 468.3 | 441.1 | -12.5 % |
+| `cyl1.6` | 1e-9 | 798.7 | 795.5 | 799.6 | 783.9 | 748.2 | 708.0 | -11.3 % |
+| `cyl0` | 1e-6 | 1515.1 | 1513.6 | 1516.4 | 1483.9 | 1406.0 | 1323.3 | -12.7 % |
+| `cyl0` | 1e-9 | 2155.9 | 2150.7 | 2158.8 | 2114.8 | 2017.8 | 1908.0 | -11.5 % |
+| `Surface::invert` | | 7065.2 | 7056.1 | 7056.7 | 7056.2 | 7056.2 | 7052.1 | -0.2 % |
+
+The basis commit is measured alone in its own column: -0.13% on `invert` and -0.1% to -0.6% on
+the march. Wall time was not taken, because both build machines were loaded the whole time.
+
+### 31.3 Where the spheres case goes now (tier build, 1e-9)
+
+- `Survey::plans` is 98% of the case.
+- `Patch::jet` reaches `partials_over_piece::<2>` (56%) and `::<1>` (30%); `ders_basis` is
+  18% inclusive.
+- Of the leaves, `Ivl::mul` itself is 36% and `point_times` 19% (79 million calls from `mul`,
+  about 74 instructions each: the product's exponent tests and two widenings).
+- `mul`'s callers are `piece_in::<2>` (22%), `piece_in::<1>` (13%), `ders_basis` (8%) and the
+  quotient (4%).
+
+### 31.4 Not done
+
+- **A widening shortcut**: below `3e-301`, `|x| 2.3e-16 + 1e-300` is exactly `1e-300`, since
+  the product is under half an ulp of `1e-300`. But ends near 0 sit at about `1e-300`, above
+  that line, and `widening_tiny` is 0.5% of the case, so it was not built.
+- **`ders_basis`'s zeroed work array**: whether every read slot is written first is not yet
+  proved, so it stays zeroed.
+- **Fused or reordered sums** would change bits; they belong with SM12c, not here.
+- **Inlining `mul` across crates** is the next measurable step; the call boundary is now a
+  visible share of `mul`'s own count.
