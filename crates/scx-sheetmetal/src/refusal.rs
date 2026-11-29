@@ -57,12 +57,14 @@ pub enum PanelRefusal {
     RollRadius,
     /// A cone whose rulings make 0 or less, or a quarter turn or more, with its axis.
     ConeHalfAngle,
-    /// A cone whose neutral surface would pass its apex inside the panel.
+    /// A cone whose neutral surface would pass its apex inside the panel: a loop's box (or a
+    /// curve's) reaches the apex's distance.
     ConeApex,
     /// A cut drawn on a panel the flat has no place for.
     CutUnplaced,
-    /// A line across both of a cone's parameters that more cubic pieces than a flat takes would
-    /// be needed to follow within its distance: refused rather than followed less closely.
+    /// A curve on a cone whose image has no finite bound on its derivatives, so no cubic piece
+    /// is proved to follow it. One that needs more pieces than a curve takes is followed, its
+    /// bound recorded (04, 11-26), where the pin refused it.
     ConeSpiral,
 }
 
@@ -86,8 +88,11 @@ pub enum JointRefusal {
     BendOnRoll,
     /// A rip without two or more points of its edge on each panel and a turn at each.
     RipPoints,
-    /// A rip whose points or turns are not finite.
+    /// A rip whose points, turns or curves are not finite.
     RipNotFinite,
+    /// A rip whose curves on a side are not segments ([`Seg::check`](crate::Seg::check)) or do
+    /// not run end to end.
+    RipCurve,
     /// A rip that cuts less than 0, or a number that is not finite, from a side.
     RipLap,
     /// A rip's edge that leaves its panel's surface where it is cut back.

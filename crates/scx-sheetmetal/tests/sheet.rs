@@ -21,9 +21,9 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_planar::{Region, Segment};
 use scx_sheetmetal::{
     Anchor, Bend, BendRule, BendSide, Corner, CornerRelief, Cut, Datum, Joint, JointId, JointKind,
-    JointRefusal, Lap, MAX_JOINTS, MAX_PANELS, Material, Panel, PanelId, PanelRefusal, Refusal,
-    Relief, Rip, RollNeutral, RuleRefusal, Sheet, SheetCause, SheetError, SheetParts, Surface,
-    Tail, ZoneEnds,
+    JointRefusal, Lap, MAX_JOINTS, MAX_PANELS, Material, Outline, Panel, PanelId, PanelRefusal,
+    Refusal, Relief, Rip, RollNeutral, RuleRefusal, Seg, Sheet, SheetCause, SheetError, SheetParts,
+    Surface, Tail, ZoneEnds,
 };
 
 const T: f64 = 2.0;
@@ -335,6 +335,7 @@ fn rip(n: usize, lap: Lap) -> Rip {
     let pts: Vec<_> = (0..n).map(|i| Point2::new(i as f64, 0.0)).collect();
     Rip {
         edges: (pts.clone(), pts),
+        curves: (Vec::new(), Vec::new()),
         turns: vec![0.0; n],
         lap,
     }
@@ -369,6 +370,29 @@ fn rips_are_checked_and_may_part_a_panel_from_itself() {
         with(0, 1, r),
         Err(joint_refusal(JointRefusal::RipNotFinite))
     );
+    // The exact curves, end to end; a curve that is not finite, is no segment, or leaves a
+    // gap is refused.
+    let line = |a: (f64, f64), b: (f64, f64)| Seg::Line {
+        start: Point2::new(a.0, a.1),
+        end: Point2::new(b.0, b.1),
+    };
+    let mut r = rip(2, miter);
+    r.curves.0 = vec![line((0.0, 0.0), (0.5, 0.0)), line((0.5, 0.0), (1.0, 0.0))];
+    assert!(with(0, 1, r).is_ok());
+    let mut r = rip(2, miter);
+    r.curves.1 = vec![line((0.0, 0.0), (f64::NAN, 0.0))];
+    assert_eq!(
+        with(0, 1, r),
+        Err(joint_refusal(JointRefusal::RipNotFinite))
+    );
+    for bad in [
+        vec![line((0.0, 0.0), (0.0, 0.0))],
+        vec![line((0.0, 0.0), (0.5, 0.0)), line((0.6, 0.0), (1.0, 0.0))],
+    ] {
+        let mut r = rip(2, miter);
+        r.curves.0 = bad;
+        assert_eq!(with(0, 1, r), Err(joint_refusal(JointRefusal::RipCurve)));
+    }
     for lap in [
         Lap::Miter { gap: len(-0.1) },
         Lap::Miter { gap: len(f64::NAN) },
@@ -408,6 +432,7 @@ fn corners_and_cuts_name_what_they_miss() {
         Resolution::DEFAULT,
     )
     .expect("a unit square");
+    let square = Outline::try_from(&square).expect("a planar region is an outline");
     let corner = |j| Corner {
         joints: [JointId::new(0), JointId::new(j)],
         relief: CornerRelief::Round,
