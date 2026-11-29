@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Two equal cylinders whose axes cross at right angles (the Steinmetz solid), judged by
-//! closed forms; and the neighbours (unequal radii, offset axes), whose sections are no
-//! conic and are refused as an unsupported pair.
+//! closed forms; and two neighbours (unequal radii, offset axes), whose sections are
+//! quartics the general intersector marches, judged by quadrature.
 //!
 //! The common part of two cylinders of radius `r` with axes along `x` and `y` is the
 //! points with `y^2 + z^2 <= r^2` and `x^2 + z^2 <= r^2`: its slice at height `z` is a
@@ -24,7 +24,7 @@
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, boolean};
+use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
@@ -164,21 +164,59 @@ fn crossed_cylinders_are_deterministic() {
     }
 }
 
-/// Unequal radii, or axes that miss each other: the section is a quartic, no conic, and
-/// the pair is refused as unsupported (it waits for a marched section), never a wrong body.
+/// The common volume of `a` (radius `ra`, axis `x`) and `b` (radius `rb <= ra`, axis `y`
+/// raised by `d`, wholly within `a`'s height): the slice at height `z` is a rectangle of
+/// sides `2 sqrt(rb^2 - (z - d)^2)` and `2 sqrt(ra^2 - z^2)`. With `z = d - rb cos t` the
+/// integrand `4 rb^2 sin^2 t sqrt(ra^2 - (d - rb cos t)^2)` over `[0, pi]` is smooth and
+/// vanishes with its derivative at both ends, so Simpson's rule converges fast.
+fn common(ra: f64, rb: f64, d: f64) -> f64 {
+    let n = 4096;
+    let h = PI / f64::from(n);
+    let f = |t: f64| {
+        let (s, c) = (scx_num::fmath::sin(t), scx_num::fmath::cos(t));
+        let z = d - rb * c;
+        4.0 * rb * rb * s * s * (ra * ra - z * z).sqrt()
+    };
+    let inner: f64 = (1..n)
+        .map(|k| {
+            let w = if k % 2 == 1 { 4.0 } else { 2.0 };
+            w * f(h * f64::from(k))
+        })
+        .sum();
+    (f(0.0) + f(PI) + inner) * h / 3.0
+}
+
+/// The neighbours the general intersector builds (73 row SM9): unequal radii, and axes
+/// offset with the thinner cylinder through the thicker. Their sections are quartics,
+/// marched; the volumes are judged by quadrature, to the marched section's accuracy.
 #[test]
-fn the_neighbours_are_refused_as_unsupported() {
-    for (ra, rb, d) in [(1.0, 0.7, 0.0), (1.0, 0.99, 0.0), (1.0, 0.5, 0.3), (1.0, 1.0, 0.3)] {
-        let (a, b) = pair(ra, rb, d, HINTS[0]);
-        for op in [BooleanOp::Union, BooleanOp::Subtract, BooleanOp::Intersect] {
-            let e = try_run(&a, &b, op).map(|_| ()).unwrap_err();
+fn the_traced_neighbours_meet_quadrature() {
+    for (ra, rb, d, hint) in [(1.0, 0.7, 0.0, HINTS[0]), (1.0, 0.5, 0.3, HINTS[3])] {
+        let (a, b) = pair(ra, rb, d, hint);
+        let both = common(ra, rb, d);
+        let (va, vb) = (PI * ra * ra * L, PI * rb * rb * L);
+        let what = |op: &str| format!("{ra}/{rb} d {d} {op}");
+        let close = |got: f64, want: f64, op: &str| {
             assert!(
-                matches!(
-                    e,
-                    BooleanError::Unsupported(BooleanUnsupported::SsiPair { .. })
-                ),
-                "{ra}/{rb} d {d} {op:?}: {e:?}"
+                (got - want).abs() <= 1e-5 * want,
+                "{}: {got} against {want}",
+                what(op)
             );
-        }
+        };
+        close(
+            volume(&run(&a, &b, BooleanOp::Intersect)),
+            both,
+            "intersect",
+        );
+        close(
+            volume(&run(&a, &b, BooleanOp::Union)),
+            va + vb - both,
+            "union",
+        );
+        close(
+            volume(&run(&a, &b, BooleanOp::Subtract)),
+            va - both,
+            "subtract",
+        );
     }
 }

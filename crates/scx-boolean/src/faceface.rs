@@ -1268,7 +1268,7 @@ fn pairs(
 }
 
 /// The merged point `i`: stage 3's, then the branch points stage 4 adds.
-fn merged<'p>([found, added]: [&'p [Point]; 2], i: usize) -> Option<&'p Point> {
+fn merged([found, added]: [&[Point]; 2], i: usize) -> Option<&Point> {
     found
         .get(i)
         .or_else(|| i.checked_sub(found.len()).and_then(|k| added.get(k)))
@@ -1281,7 +1281,6 @@ fn merged<'p>([found, added]: [&'p [Point]; 2], i: usize) -> Option<&'p Point> {
 /// four pieces end there and the faces get a vertex inside. One on a face's boundary is a
 /// stage-3 point already (an edge touching the other face there); one outside a face ends
 /// no kept piece.
-#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn branches(
     of: &[Of<'_>; 2],
     (curves, points): (&[(IntersectionCurve, bool)], &[Point3]),

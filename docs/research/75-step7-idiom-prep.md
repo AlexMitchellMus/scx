@@ -5901,8 +5901,10 @@ points as `Tangent` answer points. The fault was in stage 4: `sections` cuts a c
 merged points, and a branch point inside both faces (on no edge) was none. Each ellipse piece
 ended there at no merged point, which is `LooseSection`.
 
-- **Branch points are merged points.** Stage 4 (`faceface::branches`) takes each `Tangent`
-  answer point of a pair that ends one of its curves, lies inside both faces (`face_foot`,
+- **Branch points are merged points.** Stage 4 (`faceface::branches`) takes each branch
+  point of a pair's answer (`Found::branches`: the closed forms' `Tangent` points, and the
+  general intersector's `Crossing` nodes since SM9) that ends one of its open curves, lies
+  inside both faces (`face_foot`,
   `UvSide::Inside`) and at no merged point the pair already has near. It makes it a merged point
   with no anchor and on both faces (`On::Face`), numbered after stage 3's, and adds it to the
   pair's near list, so the pieces end there. `face_face` now takes the `Interference` mutably and
@@ -5929,14 +5931,20 @@ Rejected:
 - **Merging the branch point in stage 3.** Stage 3 sees edges against faces. A branch point
   lies on no edge, so it is known only once the pair's surfaces are intersected.
 
-`Unsupported(SsiPair)`, as found by the probe. Every neighbour is the missing quartic
-cylinder-cylinder kind (no closed form, it needs a marched section), not a dispatch bug:
-unequal radii (1 against 0.7, and 0.99), axes offset with one cylinder through the other (1
-against 0.5, offset 0.3), and equal radii offset by 0.3. The test holds them to that refusal. No
-closed-form quadrature volume was taken, since none builds.
+The neighbours, after merging SM9 (the general intersector answers the quartic
+cylinder-cylinder pairs). Unequal radii 1 and 0.7 (frames `zz`), and axes offset by 0.3 with
+radius 0.5 through radius 1 (frames `zx`), build all three Booleans. Their volumes match a
+Simpson quadrature of the slice area to 1e-5 (`z = d - r cos t` makes the integrand smooth),
+and they pass `contract` (`the_traced_neighbours_meet_quadrature`). With other frames, and
+for equal radii offset or radii 1 against 0.99, they stop in SM9's ground: `Uncertified`,
+`Unsupported(Pcurve)`, `Defect(Build)`, `Defect(Loops)`, `Defect(Seeds)`. The outcomes and work
+are the same with and without BO27, so these are open rows for the general intersector's
+owner, not this stage.
 
-Measured: the Boolean's `report.work`, before (main's `scx-boolean` sources) and after. The
-references do not change: cylinder against block 170/170/170, block against cylinder
+Measured: the Boolean's `report.work`, before (main's `scx-boolean` sources, with SM9) and
+after, over 80 crossed-cylinder runs (5 geometries, 4 frames, `intersect` and ∪/−/∩) and 9
+references. Only the 16 equal runs change (+44,480 in total). Every neighbour's outcome and
+work is the same, and the references do not change: cylinder against block 170/170/170, block against cylinder
 170/2942/170 (∪/−/∩). The 16 equal cases (four frames, by `intersect` and ∪/−/∩), all
 `LooseSection` before, now do work: `intersect` 29 to 53, ∪ and ∩ 57 to 112, and − about 10.7k
 to 11.6k. Stage 4 adds one filter over a pair's answer points. A branch point costs two
@@ -5948,7 +5956,8 @@ Open:
   `build::shells` → `pinch::nest`, which measures volumes when a result has more than one shell
   set (here two pieces). The block-minus-cylinder reference (2942 against 170) and BO26's coaxial
   cylinder-sphere (§13.52) show the same cost, which predates BO27.
-- **Quartic cylinder-cylinder.** Unequal and offset crossings wait for the marched section
-  (SM6b/SM9).
+- **Traced neighbours by frame.** Unequal and offset crossings build under some frames and
+  stop under others (`Uncertified`, `Pcurve`, `Build`, `Loops`, `Seeds`). This is the same with
+  and without BO27, and belongs to SM9's owner.
 - **`HornPole` on reuse** (§13.52 open) was not taken. It is in the imprint's pole map, not in
   stage 4.
