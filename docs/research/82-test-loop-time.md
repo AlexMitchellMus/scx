@@ -139,7 +139,7 @@ Profiles (codegen units, debug info, opt levels) were set by XT3 and are left al
 
 Item 1 is built as strided parts (`docs/02-testing.md` 8.4), with the case set and verdicts
 unchanged. Before and after, the same two distributivity cases fail on the base (`torus/sphere/turned`
-`Defect(Build)` and `sphere/cyl/cone` `Defect(LooseSection)`), so they are not from this change.
+`Defect(Build)` and `sphere/cyl/cone` `Defect(LooseSection)`), so they are not from this change; main has since listed both in `KNOWN` (`nurbsreach`, BO23c).
 
 The estimate in §5 was wrong. Its 2368 s of `scx-boolean` test time summed wall times of tests
 that each run eight threads. Measured alone on the 32-core box, the algebra binary takes 14,714
