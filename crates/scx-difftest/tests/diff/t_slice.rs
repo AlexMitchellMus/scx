@@ -1617,7 +1617,7 @@ fn scx_side(b: &scx_brep::Brep, p: [f64; 3]) -> PinSide {
         }
         Ok(scx_bodyq::PointClass::In(_)) => PinSide::Out,
         Ok(_) => PinSide::On,
-        Err(e) => { eprintln!("SCXERR {p:?}: {e} / {e:?}"); PinSide::Failed }
+        Err(_) => PinSide::Failed,
     }
 }
 
