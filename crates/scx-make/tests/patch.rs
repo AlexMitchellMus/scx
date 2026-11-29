@@ -538,3 +538,34 @@ fn stop_and_budget_are_honoured() {
         .unwrap();
     assert!(matches!(e, PatchError::Exhausted(_)), "{e:?}");
 }
+
+/// A stadium sketched on the plane z = 3: two half circles of radius 5 bulging out of a
+/// 10 x 8 rectangle, joined by its two sides. The patch lies in that plane at every point.
+/// Each arc meets its lines at a straight angle, so the patch is singular at its corners,
+/// yet its area is still the stadium's, 80 + 25π.
+#[test]
+fn coplanar_arcs_and_lines_give_a_patch_in_their_plane() {
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    let m = make_coons(&[
+        arc(p(5.0, 0.0, 3.0), z, x, 5.0, PI, 2.0 * PI),
+        line(p(10.0, 0.0, 3.0), p(10.0, 8.0, 3.0)),
+        arc(p(5.0, 8.0, 3.0), z, x, 5.0, 0.0, PI),
+        line(p(0.0, 8.0, 3.0), p(0.0, 0.0, 3.0)),
+    ])
+    .unwrap();
+    let s = nurbs_of(&m.body, m.faces.face);
+    for i in 0..=16 {
+        for j in 0..=16 {
+            let q = at(&s, f64::from(i) / 16.0, f64::from(j) / 16.0);
+            assert!((q.z - 3.0).abs() < 1e-12, "{q:?}");
+        }
+    }
+    for b in m.faces.sides {
+        assert!(bounded(b) < 1e-9, "{b:?}");
+    }
+    let want = 80.0 + 25.0 * PI;
+    let got = area_of(&m.body);
+    assert!((got - want).abs() < 1e-9 * want, "{got} {want}");
+    is_sheet(&m.body);
+}
