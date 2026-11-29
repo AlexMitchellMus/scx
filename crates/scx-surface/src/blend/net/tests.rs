@@ -345,41 +345,14 @@ fn a_smooth_rim_is_certified() {
 #[ignore]
 fn zz_probe() {
     for (name, b, r, tol) in [
-        (
-            "straight 0..3 1e-6",
-            square(1.0, g(SmoothOrder::G2), x_line(1.0)),
-            run(0.0, 3.0),
-            1e-6,
-        ),
-        (
-            "straight 0..3 1e-9",
-            square(1.0, g(SmoothOrder::G2), x_line(1.0)),
-            run(0.0, 3.0),
-            1e-9,
-        ),
-        (
-            "straight 0..0.1 1e-9",
-            square(1.0, g(SmoothOrder::G2), x_line(1.0)),
-            run(0.0, 0.1),
-            1e-9,
-        ),
-        (
-            "bent .2..1.2 1e-5",
-            square(1.0, g(SmoothOrder::G2), bent(1.0)),
-            run(0.2, 1.2),
-            1e-5,
-        ),
+        ("g2 straight 1e-4", square(1.0, g(SmoothOrder::G2), x_line(1.0)), run(0.0, 3.0), 1e-4),
+        ("g3 straight 1e-4", square(1.0, g(SmoothOrder::G3), x_line(1.0)), run(0.0, 3.0), 1e-4),
+        ("g4 straight 1e-4", square(1.0, g(SmoothOrder::G4), x_line(1.0)), run(0.0, 3.0), 1e-4),
+        ("g4 straight 1e-8", square(1.0, g(SmoothOrder::G4), x_line(1.0)), run(0.0, 3.0), 1e-8),
+        ("g4 straight 1e-8 short", square(1.0, g(SmoothOrder::G4), x_line(1.0)), run(0.0, 0.1), 1e-8),
     ] {
         let t0 = std::time::Instant::now();
-        let n = b
-            .to_nurbs(r, tol, &mut Budget::unlimited(), &Stop::new())
-            .unwrap();
-        eprintln!(
-            "{name}: {:?} spans {} bound {:?} und {:?}",
-            t0.elapsed(),
-            n.spans().len(),
-            n.bound(),
-            n.undecided()
-        );
+        let n = b.to_nurbs(r, tol, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        eprintln!("{name}: {:?} spans {} bound {:?} und {:?} {:?}", t0.elapsed(), n.spans().len(), n.bound(), n.undecided(), n.spans().first().map(|s| s.proof()));
     }
 }

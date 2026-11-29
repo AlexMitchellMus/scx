@@ -697,6 +697,9 @@ fn certify(
     tolerance: f64,
     memo: &mut SectionMemo,
 ) -> Cert {
+    if matches!(layout, Layout::Smooth(_)) && !smooth::has_series(blend) {
+        return Cert::Failed(Undecided::NoSeries);
+    }
     let (Some((qa, da)), Some((qb, db))) = (&a.exact, &b.exact) else {
         return Cert::Failed(Undecided::Break);
     };

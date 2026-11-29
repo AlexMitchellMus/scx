@@ -118,6 +118,23 @@ fn inverse(m: &[[Ser; 4]; 4]) -> Option<[[Ser; 4]; 4]> {
     out.iter().flatten().all(Ser::is_finite).then_some(out)
 }
 
+/// Whether the blend's Gⁿ section has a series at all: equal area, on supports the ring has
+/// formulas for.
+pub(super) fn has_series(blend: &Blend) -> bool {
+    let kinds = blend
+        .supports()
+        .iter()
+        .all(|s| !matches!(s.surface(), Surface::Nurbs(_) | Surface::Procedural(_)));
+    kinds
+        && matches!(
+            blend.section(),
+            Section::Smooth {
+                fullness: Fullness::EqualArea,
+                ..
+            }
+        )
+}
+
 /// The homogeneous control points of the Gⁿ section of order `n` over the span the series
 /// `sol` is about, relative to the origin `o`, each coefficient enclosing the exact one at
 /// every `t` of the span.
@@ -128,12 +145,8 @@ pub(super) fn controls(
     o: Vec3,
     memo: &mut SectionMemo,
 ) -> Result<Vec<Hom<Ser>>, Fail> {
-    match blend.section() {
-        Section::Smooth {
-            fullness: Fullness::EqualArea,
-            ..
-        } => {}
-        _ => return Err(Fail::NoSeries),
+    if !has_series(blend) {
+        return Err(Fail::NoSeries);
     }
     let [s1, s2] = blend.supports();
     let [h1, h2] = sol.homes;
