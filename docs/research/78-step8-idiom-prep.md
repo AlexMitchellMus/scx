@@ -1740,12 +1740,12 @@ tests (14 of the pin's `O/dome_tests.rs` ported, plus a bottom-face dome, the MK
 and three proof unit tests).
 
 - **API.** `dome(body: &Brep, face: FaceId, height: Length, shape: DomeShape, cx: &mut Cx)
-  -> Result<Done<Domed>, DomeError>`. `DomeShape::{Outward(Profile), Inward(Profile)}` with
+  -> Result<Done<Domed>, LocalError>` (since LOe; built returning `DomeError`). `DomeShape::{Outward(Profile), Inward(Profile)}` with
   `Profile::{Elliptical, Spherical}`: the plan's `Outward/Inward` replaces the pin's `reverse`
   bool and the profile stays as the pin's `DomeShape`. `Inward` is `Unsupported(Inward)`.
-  `Domed` is an uninhabited skip cause. `DomeError::{Refused(DomeRefusal), Unsupported, Unproven
-  { edge, limit }, Defect, Stopped}`. It is a local error type because `LocalError` did not exist
-  when this was built; folding it in is a `From`.
+  `Domed` is an uninhabited skip cause. It was built with a local `DomeError::{Refused(DomeRefusal),
+  Unsupported, Unproven { edge, limit }, Defect, Stopped}`, since `LocalError` did not exist yet;
+  LOe folded it in ("LOe as built").
 - **Built in one Draft of the input**, no stitch. The face goes; each smooth run of the outline
   gets a cap face on the body's own edges and vertices; new are one meridian edge per corner
   (one seam for a smooth outline), one collapsed pole edge per cap face, and the apex vertex.
@@ -1765,7 +1765,7 @@ and three proof unit tests).
 - **Star proof.** The pin's, ported; the limit is `MAX_SUBDIVISIONS = 8` per span. New: a three-way
   verdict. `Mixed` (proved not star: a span's end coefficients of opposite sign, trusted above 1e-9
   of the span's largest, or two spans of opposite sign) is `Refused(NotStar)`; `Unproven` (limit
-  reached) is `DomeError::Unproven` naming the edge. The pin called both not-star. A negative
+  reached) is `DomeUnsupported::Unproven` naming the edge (`DomeError::Unproven` as built). The pin called both not-star. A negative
   overall sign cannot happen (the cap runs counter-clockwise about the outward normal) and is
   `Defect(Orientation)`.
 - **Other deviations from the pin.** Only `Surface::Plane` faces (a flat NURBS face is
@@ -1787,16 +1787,148 @@ and three proof unit tests).
   Solid. Unit tests: a double root stays `Unproven` after exactly `1 + 2 * 8` spans; a simple root
   is `Mixed`.
 
+## ME1 and ME3 as built (11-29)
+
+Branch `me1`. Built against the revised rows above: ME1 in `scx-mesh` and `scx-num`, ME3 in
+`scx-mass`.
+
+### What was built
+
+- **`scx_num::predicates::orient3d` and `orient3d_exact`.** This is the home of the pin's
+  `orient3`/`orient3_exact` port (`K/mesh_reduce/collision.rs:470, :497`). The code is
+  Shewchuk's adaptive `orient3d` (stages A to C over the crate's error-free transformations,
+  then stage D, `orient3d_exact`, over its expansions), written next to `orient2d` rather than
+  copied from the pin. The pin's tests are ported (`collision.rs:799, :937`): 1000 random cases
+  where the filtered answer equals the exact one, a nearly collinear triple that the filter
+  must not call flat, an exactly coplanar point, a degenerate repeat, and the scale extremes
+  `1e-200` and `1e200`. Further tests check every result against exact arithmetic on random and
+  degenerate inputs: dyadic lattice points, whose determinant is computed exactly in `i128`
+  (the rational value scaled by a power of two). The sign follows Shewchuk and `orient2d`: the sign of
+  `det[a - d; b - d; c - d]`. That is the reverse of the pin's `orient3(a, b, c, d)`, which is
+  `det[b - a; c - a; d - a]`. A port of ME7 that calls it must swap the sign or two arguments.
+  The ported tests state this.
+- **`scx_num::exact_sum::TripleProducts`** (new, public). An exact running sum of `a · (b × c)`
+  over expansions, with `add`, `sub`, `sign`, and `divided_by(d)`, which rounds the exact
+  quotient once.
+- **`scx_mass::faceted_volume(&Brep) -> Result<f64, MassError>`** (ME3). The closed-form
+  polygonal sum: a fan from the origin over each loop, each face signed as `volume` signs it
+  (solid behind minus solid in front). The faces are summed in id order and the loops in
+  stored order. The sum is formed exactly by `TripleProducts`, and the result is that exact
+  volume rounded once. This is an honest bound: within one unit in the last place of the
+  volume the stored vertices enclose, wherever the body lies and however the terms cancel. No
+  deviation is reported. A face that is not a plane, or that has a use whose edge is not a
+  line, is `Refused(NotFaceted { face })`, naming the first such face in id order.
+- **`scx-mesh`** (new, after `scx-repair` in layers.txt; workspace and default member).
+  - Dependencies: `scx-algo` (the box tree), `scx-brep` (the document's resolution) and
+    `scx-num`. 78 §6.2 grants mesh → make, boolean, tess, mass, planar, algo and brep. ME1
+    uses only algo and brep (and num, below every layer). The others are added by the tasks
+    that use them.
+  - Public API:
+    - `TriMesh`, with `positions()`, `triangles()` and `check_closed()`;
+    - `VertexId` and `TriangleId`, each with `index()`;
+    - `Weld { Exact (default), Within(Length) }`;
+    - `weld(soup: &[[Point3; 3]], how: Weld, doc: &Document) -> Result<TriMesh, MeshError>`;
+    - `MeshError::Refused(MeshRefusal)` and `Corner { triangle, corner }`.
+  - **`Weld::Exact`** joins corners whose coordinates are bit-equal, with `-0` read as `0`.
+    One sort; independent of order by construction.
+  - **`Weld::Within(d)`**:
+    - It is refused (`WeldBelowResolution`) when `d` is not finite or is below
+      `doc.resolution().zone()`.
+    - The distinct points go into the box tree as point boxes. `self_pairs(d)` gives the
+      candidates, and a pair is joined when its rounded squared distance is at most `d²`.
+      The vertices are the union-find classes: a property of the point set, not of order or
+      grid cells.
+    - A class whose diameter exceeds `2d` is `ClusterTooWide { vertex }`, naming the lowest
+      such vertex. The test: a fast accept when the class's box diagonal is within `2d`, a
+      reject when a box side exceeds it, and otherwise every pair.
+    - Every vertex takes the point of its class's first corner in soup order, exactly, and
+      the vertices are numbered in that order. So no two vertices lie within `d` of each
+      other, and welding a weld's own soup changes nothing (tested for both modes).
+    - A near miss beyond `d`, with no chain to the other corner, stays a distinct vertex. It
+      is not refused. (Tested: a closed tetrahedron with one apex `2d` off welds open, with
+      5 vertices.)
+  - **Manifold check.** An edge used by one triangle is open. An edge used twice the same way
+    is `Winding { triangle }`, naming the later one. An edge used more than twice is
+    `NonManifoldEdge { a, b }`, naming the lowest. A vertex whose triangles form more than
+    one fan is `NonManifoldVertex { vertex }`. An open mesh is accepted;
+    `check_closed()` gives `OpenEdge { a, b }`.
+
+### Truth tests
+
+- `scx-mass/tests/faceted.rs`. Each body is on a dyadic grid, so the exact volume is a double
+  and the test is equality:
+  - the tetrahedron, 1/6;
+  - the octahedron with r = 1.5, 4.5;
+  - the box with corner (1, -2, 3) and sides 2, 3, 4, 24 (the pin's `faceted.rs:173`);
+  - each of these again shifted by (1048576.25, -3, 7.5), and a unit box at
+    (1e9, -1e9, 5e8), 1;
+  - a cylinder, refused by its first face (the pin's `:189` case).
+- `scx-mesh/tests/weld.rs`:
+  - the tetrahedron, cube and octahedron welded exactly to 4, 8 and 6 vertices, closed,
+    satisfying Euler, and the same under `Within`;
+  - numbering by first corner, and `-0` treated as `0`;
+  - a cube soup with every corner jittered by up to `d/4`: 36 vertices exactly, and 8, closed,
+    under `Within(d)`, each at its first corner's point; both welds idempotent;
+  - a reordered soup (triangles reversed, corners rotated) giving the same classes under both
+    modes;
+  - single-precision duplicates of a cube near 1000: not 8 vertices exactly, 8 and closed
+    under `Within(1e-3)`;
+  - a chain of corners 0.9d apart: 3 corners (1.8d) are one class, refused later as a
+    non-manifold vertex; 4 corners (2.7d) are `ClusterTooWide { vertex 0 }`;
+  - `Collapsed`, `NonManifoldVertex`, `NonManifoldEdge`, `Winding` (a flipped face, a lone
+    repeat), `OpenEdge`, `NotFinite`, and `WeldBelowResolution` for 1e-6, 0, -1, NaN and
+    infinity, with the resolution itself accepted.
+
+### Deviations from 78's shape, with for and against
+
+- **`weld` takes `doc: &Document`.** 78 §3.6 writes `weld(soup, how)`. The resolution check on
+  `Within` needs the document. For: the refusal is the one Fit uses, read from one place.
+  Against: the exact weld does not need it. Alternative: `Weld::Within` built by a checked
+  constructor taking the document.
+- **`Collapsed { triangle }` is a refusal.** A triangle two of whose corners weld together is
+  not listed in 78. For: the pin drops such slivers silently, and a dropped triangle changes
+  the surface without saying so. Against: a mesh with slivers from an exporter is refused
+  under `Within` rather than cleaned. A later `Weld` option could drop them and report them.
+- **Names.** `TooLarge { triangles }` stands for 78's `TooManyTriangles` (it is the `u32`
+  corner limit, not `MAX_TRIANGLES`). `NotFinite { at }` and `NonManifoldVertex { vertex }`
+  are added. `DeviationBelowResolution` and `BadFacet` are not built yet, because ME11 and ME8
+  own them. `MeshError` has only `Refused` for now.
+- **Cost when points crowd.** Within `d` the box tree finds a handful of pairs per point, but
+  points packed closer than `d` give quadratic pairs, and the width check measures every pair
+  of a class that has no fast answer. These are bounded by the cluster itself (a class wider
+  than `2d` is refused), but a soup with many points inside one `2d` ball costs `O(m²)` in
+  that ball. A fix, if counts show it matters, is a cap on pairs per site as a budget refusal.
+- **The `2d` boundary uses rounded arithmetic.** It uses the same rounded squared distance as
+  joining. A class within an ulp of `2d` may go either way. This decides a refusal, not a
+  geometric answer, so it is not routed through an exact predicate.
+
+### Counts (1M-triangle UV sphere weld)
+
+Measured on the 1M-triangle UV sphere (500,002 distinct points, 3,000,000 corners, release, best
+of 5, one thread). Before: no weld existed, so there is no earlier cost to compare; the added work
+is the weld itself.
+
+| Mode | Box-tree pairs | Pairs within d | Vertices | Time per 1M triangles |
+|---|---|---|---|---|
+| `Exact` | none (one sort) | none | 500,002 | 564 ms |
+| `Within(1e-5)` | 0 | 0 | 500,002 | 680 ms |
+| `Within(1e-4)` | 7,152 | 6,000 | refused, `ClusterTooWide` | not timed |
+
+At `1e-4` the polar rings hold points 3.9e-5 apart, so chains of them span more than `2d`: the
+refusal is the intended answer, not a defect. Sites are the distinct bit patterns (500,002). The
+box-tree pairs and sites were counted by a throwaway side-channel in the bench; no counter is in
+the repo.
+
 ## LO3 as built (11-29)
 
 `scx_local::replace_faces` is built for analytic faces among analytic neighbours. Faces are given new surfaces and the body is closed around them, with its topology kept: the faces, edges, vertices and loops stay, and only geometry moves.
 
 Public API:
-- `scx_local::replace_faces(&Brep, &[(FaceId, Surface)], &mut Cx) -> Result<Done<Replaced>, ReplaceError>`. The body is read only, so a refusal leaves it as it was.
-- `ReplaceError { Refused(ReplaceRefusal), Unsupported(ReplaceUnsupported), Defect(ReplaceDefect), Stopped(Stop) }`, local to the module (see the open questions).
-- `ReplaceRefusal`: `NoSuchFace`, `Repeated`, `Resolution`, `ConePastApex` (the pin's #21188), `SeamOpens`, `ClosesBand` (the pin's #19904), `GapDoesNotClose`.
+- `scx_local::replace_faces(&Brep, &[(FaceId, Surface)], &mut Cx) -> Result<Done<Replaced>, LocalError>` (since LOe; built returning `ReplaceError`). The body is read only, so a refusal leaves it as it was.
+- Built with a local `ReplaceError { Refused, Unsupported, Defect, Stopped }`; LOe folded it into `LocalError` ("LOe as built").
+- `ReplaceRefusal`: `Repeated`, `ConePastApex` (the pin's #21188), `SeamOpens`, `ClosesBand` (the pin's #19904), `GapDoesNotClose`.
 - `ReplaceUnsupported`: `NotAnalytic` (a NURBS or procedural face, new surface or neighbour: LO3n), `TangentMeet`, `NoClosedForm`, `Collapsed`, `NonManifold`, `Seam` (a seam on a new sphere or torus), `Orientation`.
-- `ReplaceDefect`: a stage's own postcondition failing, or a part refusing what the replacement gave it (`Absent`, `Curve`, `Surface`, `Pcurves`, `NoBox`, `Finish`).
+- Defects are `LocalDefect`s: `Absent`, `Curve`, `Surface`, `Pcurves`, `NoBox`, `Finish` (`ReplaceDefect` as built). A missing face is `LocalRefusal::NoFace` and another document `LocalRefusal::OtherDocument` (`NoSuchFace` and `Resolution` as built).
 - `Replaced`, the uninhabited skip cause.
 
 Behaviour. `G` is the set of replaced faces.
@@ -1823,7 +1955,7 @@ Behaviour. `G` is the set of replaced faces.
 6. **Edge cases.**
    - A face given its own surface is no change, with no work.
    - A face named twice is `Repeated`.
-   - A body made at another resolution is `Resolution`.
+   - A body made at another resolution is `LocalRefusal::OtherDocument`.
 
 Decisions.
 1. **No rounding bound on extrapolated points** (LO1's open question, decision 3).
@@ -1872,7 +2004,107 @@ Work added: none on any existing path; only `replace_faces` does work. Per call,
 The pin's replace runs an extended whole-body offset and checks the body's standing before and after. Here, only the touched faces get pcurves, and only the touched edges are healed.
 
 Open questions:
-- Fold `ReplaceError` (with LO9's `DomeError`) into LO2's `LocalError`.
+- Fold `ReplaceError` (with LO9's `DomeError`) into LO2's `LocalError`: done by LOe.
 - Topology changes (a face that vanishes or a new face), under LO3 or a later row.
 - Seams on a new sphere or torus, and collapsed edges (poles) on a moving face, are `Unsupported`. They are taken up when LO10's count shows them.
 - `Orientation` is beyond 78's list. It should be confirmed or folded into a refusal.
+
+## SH1 as built (11-29)
+
+Branch `sh1`. `scx-sheetmetal` depends on `scx-planar` and `scx-num` (allowed edges: planar, algo;
+algo is added by SH4 when the box tree is first used, not before). About 1,300 lines with tests.
+
+**What it is.** `Sheet::new(thickness: Length, rule: BendRule, roll: RollNeutral, parts: SheetParts)
+-> Result<Sheet, Refusal>` is the one gate. A `Sheet` that exists is immutable and has passed every
+check; its parts (`Panel`, `Joint`, `Anchor`, `Bend`, `Rip`, `Corner`, `Cut`) are plain data until
+they are given to it. The checks run in a documented order and the first failure is the one
+returned: work limits, thickness, each panel, each joint (anchors, panels, kind), corners and cuts.
+
+- `PanelId`, `JointId`: `u32` newtypes, `new(index)`, `index()`, `Display`. `Sheet::panel_ids()`
+  and `joint_ids()` give them in order. A sheet that does not have the id answers `NoPanel` or
+  `NoJoint`.
+- `Material { Inside, Outside }` replaces `material_inward: bool`; `BendSide { TowardMaterial,
+  AwayFromMaterial }` replaces `toward_material: bool`.
+- `BendRule` (K from 0 to 1, checked where made) and `RollNeutral` (the same bounds; `Default` is
+  0.5; Q9). `RollNeutral::neutral_offset(material, thickness)` is the closed form SH2's chart
+  reads: `+K T` outside, `-(1-K) T` inside. `BendRule::allowance(bend, thickness)` is `θ(R + K T)`;
+  `Bend::setback(thickness)` is the pin's.
+- `Refusal` is the pin's, kept `Copy`, with ids in place of `usize`. `SheetError { Refused,
+  Unsupported(SheetCause) }` wraps it with `kind()` (01 §5: `TooLarge` is `Exhausted`).
+
+**Truth.** The rule refusals are judged against the stated bounds, not the pin's output: thickness
+must be above 0 and finite (NaN, 0, -0, negative, both infinities, `-MIN_POSITIVE` refused;
+`MIN_POSITIVE` builds); K must be in the closed interval [0, 1] (NaN, -0.1, 1.5, `1 + ε`, both
+infinities refused; 0 and 1 build and the bracket's zone is `θ(R + K T)` wide at both, the pin's
+closed form). The same bounds apply to the roll K. The pin's own cases are a subset. Setback is
+checked against `(R+T) tan(θ/2)` and `R tan(θ/2)`.
+
+**Choices, with cases for and against.**
+
+1. *Plain data parts and one gate, or validating constructors for each part.* Chosen: one gate.
+   For: every refusal names a `JointId`/`PanelId`, which exists only once the part sits in a
+   sheet; no state is checked twice; the sheet is the only type develop and fold take. Against:
+   a loose `Bend` with NaN fields can be held; it cannot reach develop. Adversary: constructors
+   would make `Anchor` unrepresentable when non-unit, but then `NotUnit` loses its joint id and
+   zero-length directions need a second error type.
+2. *`RollNeutral { pub k }` (the plan's shape) or a private field behind `new`.* Chosen: private
+   with a checked `new` and `Default`. For: a roll K of 7 or NaN is then no sheet, with
+   `RuleRefusal::RollK` (new, an extension of the pin's `RuleRefusal`), instead of reaching a
+   chart. Against: one line longer than the plan's struct.
+3. *Where thickness is checked.* Thickness stays a `Length` on `Sheet::new` (checked there,
+   `Thickness`); the K values are checked where `BendRule` and `RollNeutral` are made, so
+   `RuleRefusal::KFactor` is returned from `BendRule::new` rather than `Sheet::new`. Against: the
+   pin refused both from `develop`. For: the sheet is never built with one, so fold and develop
+   cannot meet it.
+4. *Panel region.* `Option<scx_planar::Region>` for now (lines and arcs, validated). The pin's
+   `Region2` holds conics and cubics; SH2 decides how far to widen it (Q10), and `Panel` may
+   gain a variant then. Rip `curves` (exact edge segments) are left out for the same reason; SH2
+   adds them with its 2-D curve kinds.
+5. *`ZoneEnds` carries `length`* (the pin's `Bend.length`): it is what the zone ends are
+   measured within. Radii, lap, relief and corner sizes are `Length`; angles and surface
+   parameters stay `f64` (there is no angle type in `scx-num`).
+6. *`SheetError::Defect` is not built.* Nothing in SH1 can fault; SH3 adds it with the first
+   code that can (the enum is `#[non_exhaustive]`). `Unsupported(CurvedAcross)` is defined for
+   SH3's `panel_across`.
+7. *Extensions to `Refusal`* beyond the pin: `NoJoint` (a corner naming a missing joint, which the
+   pin indexed unchecked) and `RollK`.
+
+**Not in SH1.** `Lap::cuts` (the miter's closed form) moves with SH3, which reads it; charts,
+Hermite, develop, fold, 2-D curve kinds; `ConeApex`, `CutUnplaced`, `ConeSpiral`, `Rip*Outline`,
+`TornEnd`, `OutlineEnd`, `OutlineFit`, `NoFrame` and `Roots` are carried as variants for the rows
+that raise them.
+
+**Work added.** None on any existing path (a new crate's first code). `Sheet::new` is linear in
+panels, joints, corners and cuts; at the work limits (10,000 panels, 20,000 joints) the tests
+build in under a second.
+
+## LOe as built (11-29)
+
+scx-local has one error type, as §2.6 planned: `dome` and `replace_faces` return `LocalError` like `remove_faces` and `untrim`. `DomeError`, `ReplaceError` and `ReplaceDefect` are gone.
+
+Shape:
+- `LocalError { Refused(LocalRefusal), Unsupported(LocalCause), Defect(LocalDefect), Stopped }`. `kind()` stays computed: `Stopped` is `ErrorKind::Cancelled`, new with the fold.
+- A cause any operation can meet is a variant of the shared enum, once:
+  - `LocalRefusal::NoFace(face)` replaces `DomeRefusal::NoSuchFace` (which named no face) and `ReplaceRefusal::NoSuchFace`.
+  - `LocalRefusal::OtherDocument` replaces `ReplaceRefusal::Resolution`.
+  - `LocalDefect` gains `Curve`, `Surface`, `Pcurves` and `NoBox`. With its `Full`, `Absent` and `Finish`, these replace the dome's and the replacement's copies. `Finish` holds the cause unboxed, as LO2's did.
+- An operation's own causes stay typed, nested as one variant per operation:
+  - `LocalRefusal::Dome(DomeRefusal)`, `LocalRefusal::Replace(ReplaceRefusal)`.
+  - `LocalCause::Dome(DomeUnsupported)`, `LocalCause::Replace(ReplaceUnsupported)`.
+  - `LocalDefect::Dome(DomeDefect)` (`Absent` of a cap part, `Nurbs`, `Surface`, `Lineage`, `Orientation`). The replacement has no defect of its own left.
+- `DomeError::Unproven { edge, limit }` becomes `DomeUnsupported::Unproven { edge, limit }`, kind `Unsupported`. The limit is the kernel's fixed one, not the caller's, so it is not `Exhausted`.
+- `From` impls lift each per-operation enum, `TableFull`, `Absent`, `CurveError` and `SurfaceError` into `LocalError`. `SurfaceError::Stopped` lifts to `Stopped`, so `?` works throughout.
+- `LocalRefusal` loses `Copy`, since `ReplaceRefusal` holds face lists. It keeps `Clone` and `Eq`.
+
+Decisions.
+1. **Shared causes flat, operation causes nested.**
+   - For: a caller matching "no such face" or "stopped" matches one variant whatever the operation. A caller handling one operation's refusals matches its enum, and each enum's variants stay named as built.
+   - Against: two places to look. The rule is simple, though: a cause that two operations share goes up into the shared enum.
+2. **No `Exhausted` for the star proof.** See the shape above.
+
+Tests:
+- `tests/dome.rs` and `tests/replace.rs` now match `LocalError` paths.
+- One test added, `replace.rs` `errors_are_the_crates_one_type_with_computed_kinds`: a missing face is `LocalRefusal::NoFace` with kind `Refused`, a NURBS surface has kind `Unsupported`, and `Stopped` has kind `Cancelled`.
+- No test is removed.
+
+Work added: none. Only types change, and no computation is added or removed on any path.

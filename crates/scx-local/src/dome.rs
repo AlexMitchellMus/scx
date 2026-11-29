@@ -21,7 +21,7 @@
 //! The star proof ([`star`]) is the pin's: the outline must be star-shaped about `C`, decided
 //! by the sign of `((B - C) x B') . n` along every edge, in closed form per Bezier span. Its
 //! subdivision limit is fixed ([`MAX_SUBDIVISIONS`]); a span still undecided is
-//! [`DomeError::Unproven`], not "not star-shaped" as the pin said. The volume of a dome is
+//! [`DomeUnsupported::Unproven`], not "not star-shaped" as the pin said. The volume of a dome is
 //! `(2/3) A h` for any star-shaped outline.
 //!
 //! The result is one new body made in one [`Draft`] of the input: the face goes, the cap's
@@ -39,13 +39,14 @@ mod spline;
 mod star;
 
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, EdgeId, FaceId, FinishCause, LineageError, PcurveWriteError, TableFull};
-use scx_curve::CurveError;
+use scx_brep::{Brep, EdgeId, FaceId, LineageError};
 use scx_num::units::Length;
 use scx_nurbs::NurbsError;
 use scx_nurbs_surface::NurbsSurfaceError;
 
 pub use star::MAX_SUBDIVISIONS;
+
+use crate::error::{LocalDefect, LocalError};
 
 /// The meridian of the cap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,8 +75,6 @@ pub enum Domed {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DomeRefusal {
-    /// The body has no such face.
-    NoSuchFace,
     /// The face is not planar.
     NotPlanar,
     /// The face has holes; a dome takes one outline.
@@ -106,6 +105,13 @@ pub enum DomeUnsupported {
         /// The edge.
         edge: EdgeId,
     },
+    /// The star proof ran out of subdivisions on `edge` before it decided the sign.
+    Unproven {
+        /// The first edge, in the cap's order, with a span still undecided.
+        edge: EdgeId,
+        /// The subdivisions each span was allowed ([`MAX_SUBDIVISIONS`]).
+        limit: usize,
+    },
 }
 
 /// A stage's own exact postcondition failing, or a part refusing what the dome gave it.
@@ -114,49 +120,19 @@ pub enum DomeUnsupported {
 pub enum DomeDefect {
     /// An entity the dome just read or made is not in the draft.
     Absent,
-    /// A table ran out of ids.
-    Full(TableFull),
     /// A NURBS curve was refused.
     Nurbs(NurbsError),
     /// A NURBS surface was refused.
     Surface(NurbsSurfaceError),
-    /// A curve was refused.
-    Curve(CurveError),
-    /// The pcurves of a face beside a replaced edge could not be written again.
-    Pcurves(PcurveWriteError),
     /// The lineage was refused.
     Lineage(LineageError),
     /// The star proof found the outline clockwise about the outward normal.
     Orientation,
-    /// The result did not finish.
-    Finish(Box<FinishCause>),
-}
-
-/// Why a dome gave no body.
-#[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
-pub enum DomeError {
-    /// A face or height the dome cannot take.
-    Refused(DomeRefusal),
-    /// Not built yet.
-    Unsupported(DomeUnsupported),
-    /// The star proof ran out of subdivisions on `edge` before it decided the sign.
-    Unproven {
-        /// The first edge, in the cap's order, with a span still undecided.
-        edge: EdgeId,
-        /// The subdivisions each span was allowed ([`MAX_SUBDIVISIONS`]).
-        limit: usize,
-    },
-    /// A part of the dome failed.
-    Defect(DomeDefect),
-    /// The stop flag was set.
-    Stopped,
 }
 
 impl fmt::Display for DomeRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::NoSuchFace => "the body has no such face",
             Self::NotPlanar => "the face is not planar",
             Self::Holes => "the face has holes, and a dome takes one outline",
             Self::NotOnSolid => "the face does not separate a solid from a void",
@@ -171,58 +147,27 @@ impl fmt::Display for DomeRefusal {
     }
 }
 
-impl fmt::Display for DomeError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Refused(r) => write!(f, "dome refused: {r}"),
-            Self::Unsupported(u) => write!(f, "dome not supported: {u:?}"),
-            Self::Unproven { edge, limit } => write!(
-                f,
-                "the outline's star shape was not decided on edge {edge:?} within {limit} subdivisions"
-            ),
-            Self::Defect(d) => write!(f, "dome defect: {d:?}"),
-            Self::Stopped => f.write_str("stopped"),
-        }
-    }
-}
-
 impl std::error::Error for DomeRefusal {}
-impl std::error::Error for DomeError {}
-
-impl From<DomeRefusal> for DomeError {
-    fn from(r: DomeRefusal) -> Self {
-        Self::Refused(r)
-    }
-}
-
-impl From<DomeUnsupported> for DomeError {
-    fn from(r: DomeUnsupported) -> Self {
-        Self::Unsupported(r)
-    }
-}
-
-impl From<DomeDefect> for DomeError {
-    fn from(r: DomeDefect) -> Self {
-        Self::Defect(r)
-    }
-}
 
 /// The dome of height `height` on `face` of `body`: `shape` is the cap's direction and
 /// meridian.
 ///
 /// # Errors
 ///
-/// [`DomeError::Refused`] for a face or height the dome cannot take (see [`DomeRefusal`]);
-/// [`DomeError::Unsupported`] for an inward dome or an edge with no exact form;
-/// [`DomeError::Unproven`] when the star proof ran out of subdivisions;
-/// [`DomeError::Defect`] when a stage's own postcondition failed.
+/// [`LocalRefusal::NoFace`](crate::LocalRefusal::NoFace) for a face the body does not
+/// hold, and [`LocalRefusal::Dome`](crate::LocalRefusal::Dome) for a face or height the
+/// dome cannot take (see [`DomeRefusal`]);
+/// [`LocalCause::Dome`](crate::LocalCause::Dome) for an inward dome, an edge with no exact
+/// form, or a star proof that ran out of subdivisions ([`DomeUnsupported::Unproven`]);
+/// a [`LocalDefect`] when a stage's own postcondition failed;
+/// [`LocalError::Stopped`] when the stop flag was set.
 pub fn dome(
     body: &Brep,
     face: FaceId,
     height: Length,
     shape: DomeShape,
     cx: &mut Cx<'_>,
-) -> Result<Done<Domed>, DomeError> {
+) -> Result<Done<Domed>, LocalError> {
     let profile = match shape {
         DomeShape::Outward(p) => p,
         DomeShape::Inward(_) => return Err(DomeUnsupported::Inward.into()),
@@ -234,7 +179,7 @@ pub fn dome(
     if h <= 0.0 {
         return Err(DomeRefusal::NonPositiveHeight.into());
     }
-    cx.stop.check().map_err(|_| DomeError::Stopped)?;
+    cx.stop.check().map_err(|_| LocalError::Stopped)?;
     let outline = outline::read(body, face)?;
     let mut steps = 0_u64;
     prove_star(&outline, &mut steps)?;
@@ -243,13 +188,13 @@ pub fn dome(
     let built = cap::build(&mut draft, face, &outline, &meridian, h, *cx.doc)?;
     let (made, changes) = draft
         .finish(cx.doc)
-        .map_err(|un| DomeDefect::Finish(Box::new(un.cause)))?;
+        .map_err(|un| LocalDefect::Finish(un.cause))?;
     let work = steps + built.control_points as u64;
     Ok(Done::new(made, changes, Report::empty(work)))
 }
 
 /// Proves the outline star-shaped about its centroid, or says why not.
-fn prove_star(outline: &outline::Outline, steps: &mut u64) -> Result<(), DomeError> {
+fn prove_star(outline: &outline::Outline, steps: &mut u64) -> Result<(), LocalError> {
     let mut all: Option<star::Verdict> = None;
     let mut unproven: Option<EdgeId> = None;
     for piece in &outline.pieces {
@@ -266,10 +211,11 @@ fn prove_star(outline: &outline::Outline, steps: &mut u64) -> Result<(), DomeErr
         Some(star::Verdict::Sign(star::Turn::Negative)) => Err(DomeDefect::Orientation.into()),
         Some(star::Verdict::Mixed) => Err(DomeRefusal::NotStar.into()),
         Some(star::Verdict::Unproven) | None => match unproven {
-            Some(edge) => Err(DomeError::Unproven {
+            Some(edge) => Err(DomeUnsupported::Unproven {
                 edge,
                 limit: MAX_SUBDIVISIONS,
-            }),
+            }
+            .into()),
             None => Err(DomeRefusal::OpenOutline.into()),
         },
     }

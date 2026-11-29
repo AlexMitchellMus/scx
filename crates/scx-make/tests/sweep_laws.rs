@@ -77,7 +77,7 @@ fn stops(us: &[f64]) -> Vec<Stop> {
 }
 
 fn path(pieces: &[Piece]) -> Path {
-    Path::new(pieces, &doc()).unwrap()
+    Path::new(pieces, doc().resolution()).unwrap()
 }
 
 fn along_x(len: f64) -> Path {
