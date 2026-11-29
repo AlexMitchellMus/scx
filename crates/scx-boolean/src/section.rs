@@ -279,7 +279,11 @@ fn sheet(
 
 /// The block behind `plane` whose face on it reaches past `body`'s box on every side and
 /// whose other faces lie clear of the box, or `None` where the plane misses the box.
-fn tool(body: &Brep, plane: &Plane, doc: Document) -> Result<Option<Brep>, BooleanError> {
+pub(crate) fn tool(
+    body: &Brep,
+    plane: &Plane,
+    doc: Document,
+) -> Result<Option<Brep>, BooleanError> {
     let Some(bx) = body.bounding_box() else {
         return Ok(None);
     };

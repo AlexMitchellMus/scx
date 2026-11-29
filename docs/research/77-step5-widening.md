@@ -847,3 +847,43 @@ stored), and `scx-make`'s sweep is unchanged.
   side; boxes are hulls over the knot spans, so the enclosure still holds.
 - **No exact net:** a twist or scale law, or a helix, makes the definition non-rational, so
   `to_nurbs` refuses `Inexact` for every path sweep (as for screws with a law).
+
+## As built: RY4 (11-29)
+
+`Curve::invert_within(p, domain, budget, stop)` in `scx-curve` (`nurbs_invert.rs`): the nearest
+point of a NURBS curve, certified. `Curve::invert` keeps its signature (a NURBS curve there is
+still `Unsupported::NurbsInversion`; the analytic kinds take neither budget nor stop), so
+`invert_within` is a stepping-stone pair, not the final shape.
+
+- **Pieces.** Each knot span, cut to the domain, is a rational Bezier piece. Its homogeneous
+  points are enclosed in `Ivl` by `hull::controls` (the existing blossom, factored out of
+  `hull::piece`), taken as `D = w (P - q)`, the difference before the weight, so the
+  enclosure is as wide as `D` and not as the coordinates (the blossom is affine in its points).
+- **Bound, search, gap.** As the surface's: `min_k N_k / W_k` of `N = D . D`, `W = w^2` with a
+  running error (`Bounded`, exact where the distance is constant, so a circle queried at its
+  centre closes at once), pieces taken best bound first (bound, then sequence number) and halved
+  by de Casteljau until the least bound is not below the incumbent less `eps`, then Newton on
+  `|C - q|^2 / 2`. `eps` is `1e-12 (size + distance)`, never under `32 eps` of the largest
+  coordinate. The hull bound `(C - q) . n` is not built (the quotient alone sufficed).
+- **Bounded.** Budget one unit per piece taken and per Newton evaluation, `Stop` at the same
+  places, and a depth floor: a piece narrower than `2^-30` of the searched range is settled
+  by its ends (its `h^2` is far under `eps`). With an unlimited budget the first version spun for
+  38 minutes in the far frame: with `D` formed as `w P - q w` the enclosure was an ulp of
+  1.2e4 wide, no piece could certify, and pieces halved to the ulp. Forming `w (P - q)` fixed
+  it; the floor makes the failure a finite error, not a spin.
+- **Domain.** With `domain` meeting the curve's own, the search runs over it and the foot is
+  `Inside` (what `edge_foot` needs: the nearest point of the edge, not of the whole curve);
+  otherwise the whole curve and `Outside`.
+- **`scx-bodyq`.** `geom::edge_foot` takes the `Stop` and calls `invert_within`; `Exhausted`
+  and `Stopped` map to their own errors, any other failure stays `Unsupported(Nurbs)` (a
+  non-positive weight). `reads.rs` and `pick_at.rs` call it with a fresh `Stop` (their public
+  signatures carry only a budget).
+- **Work (units per query).** Analytic edges: unchanged (closed forms, one unit). NURBS edges,
+  before: `Unsupported`. After: a circle of 9 points at its centre 2, off it 22 to 25 (origin,
+  offset and (12000, -8000, 5000) frames alike), a cubic of two spans 2 to 35.
+- **Tests.** `scx-curve` (4): circle in three frames against the analytic distance and at the
+  centre, a cubic against 20,000 samples, domain `Inside`/`Outside`, budget exactness and
+  stop. The SM9 skips are removed (`algebra.rs`: the NURBS-edge arm; `t_slice`: the tpipe
+  `ScxGap`, so `scx_gaps()` is empty): `algebra` 15 passed (514 s on a loaded machine; it
+  was 311 s with the points skipped) and `t_slice` 4 passed (it failed on 66 of 1223 tpipe
+  points before).

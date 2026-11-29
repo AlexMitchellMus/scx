@@ -1,5 +1,11 @@
 // Derived from solidcore `solidcore/crates/solidcore/src/teeth/tests/involute.rs` at commit
 // 03e16c9ee766de5b9b1ced845e5149d62ff493b8.
+// Upstream record (none at the pin; its first module-doc paragraph, verbatim): Involute splines,
+// the shaft's teeth and the hub's tooth spaces, checked against their definition rather than
+// against their formulas: a shaft's tooth must be exactly what the rack-shaped tool leaves. No
+// outline that is accepted crosses itself, and a hub whose root rounds would reach the shaft's
+// tips is refused exactly there: each shaft and hub the functions accept is turned and must run
+// clear; each they refuse for an overlap is put together by hand, turned, and must overlap.
 // Changes: the truths only, judged by closed forms: the circles, the involute function, the
 // polar form of the flank, the fillet's smooth join, the rack model (rolled past the pieces
 // themselves rather than an outline's samples) and the refusals, each now by its cause. The

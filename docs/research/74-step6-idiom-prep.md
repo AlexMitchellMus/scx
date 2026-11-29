@@ -7256,6 +7256,130 @@ would cut it by about 3 to 5 times (open question 5).
 
 | 11-28 | (For the owner's review) **HL4: freeform silhouettes by normal-cone subdivision and the field path in scx-hlr.** `trace_silhouettes(surface, over, sight, accuracy, ..) -> Result<Vec<TracedSilhouette>, Refused>` gives every silhouette curve of a NURBS surface, each a degree-1 curve with its uv curve, certified within the accuracy (`deviation`) and found without a grid: a square whose `g = M · d` coefficients are signed past their rounding bound is dropped, and graph squares are traced on columns by bisection. Refusals are named: `EdgeOn`, `AlongEdge`, `Unresolved`, `NoForm`. `silhouettes` traces a freeform face (`SilhouetteCurve::Traced`, `Exactness::Traced`) instead of `Unsupported(Freeform)`; a curved trim pcurve is `Undecided::TrimCurve`. Edges: hlr → algo, nurbs-surface | For: complete (a loop between a 129² grid's samples is found), proved both ways against a sphere, a cylinder and a torus's `TorusContour`, with no failing default for a pole or an edge-on region. Against: ssi's field assembly is duplicated because its modules are private; 4 to 5 million evaluations at 1e-6 on a sphere or torus (bisection); seams are not glued; the outline still names freeform faces | 74 §53 |
 
+## 53b. HL4b as built (11-29)
+
+HL4b answers §53.6's open questions 4 and 5. ssi's zero-set trace is shared, and hlr calls it
+instead of its copy. Each arc vertex is now placed by safeguarded Newton instead of 64
+bisection steps.
+
+### 53b.1 What changed
+
+- **`scx-ssi`: `general/zeros.rs`.** The field path's core moved out of `general/field.rs`
+  unchanged: square classification, edge crossings with memoised parity, column-root arcs with
+  their per-vertex bounds, splitting and the union-find link. The two callers differ only in
+  how a square is screened, so that sits behind a crate-private `Rules` trait (`screen`,
+  `exact`, `rim_within`, `at_floor`):
+  - `FieldRules` (`field.rs`) keeps the field path's box, partner and coincidence screens and
+    its `SsiError` places;
+  - `Plain` is the case without a weight power or coincident pieces. It drops a square on the
+    sign proof and refuses one whose every coefficient is within its rounding (`EdgeOn`).
+- **Public surface:** the narrowest that hlr needs, the plain case only.
+
+  ```rust
+  pub fn trace_zeros(surface: &Surface, over: &Extent2d,
+      cells: impl IntoIterator<Item = (Extent2d, Bounded)>, tol: Length,
+      budget: &mut Budget, stop: &Stop)
+      -> Result<Result<Vec<ZeroChain>, Stall>, Interrupted>
+  pub struct ZeroChain { pub verts: Vec<(Point2, f64)>, pub closed: bool, pub sag: f64 }
+  pub struct Stall { pub why: StallWhy, pub at: Point2 }
+  #[non_exhaustive] pub enum StallWhy { EdgeOn, AlongRim, Unresolved, NoBound }
+  pub enum Interrupted { Exhausted(Exhausted), Stopped }
+  ```
+
+  The outer `Result` is the caller's budget or stop; the inner one is the answer or a named
+  refusal. `Rules`, `Cell`, `Square` and `Halt` stay private, so the field path's coincident
+  pieces and weight powers do not leak.
+- **`scx-hlr`: `freeform.rs`.** About 1,000 lines go (constants, derivative bounds, the
+  squares, crossings, arcs, `root1`, the link). hlr builds each cell's `g = M · d` and maps
+  `StallWhy` to its refusals (`EdgeOn`, `AlongRim` → `AlongEdge`, `NoBound` → `NoForm`, else
+  `Unresolved`). Net diff: −2,115 and +99 lines in the old files, plus the 1,426-line shared
+  module.
+- **Layers.** `layers.txt` (bottom to top) already lists `scx-ssi` before `scx-hlr`, so the
+  edge hlr → ssi needs no edit.
+- **`root1`.** Newton starts from the chord's root and stays inside the sign bracket: a step
+  that would leave the bracket bisects instead. It stops when a step would move the place by no
+  more than `f64::EPSILON` (the rounding of `[0, 1]`), when the bracket cannot shrink, or after
+  64 steps. The vertex's distance bound is still computed from `|g|` at the place returned, so
+  every place is certified whatever the stop.
+
+### 53b.2 Cases for and against
+
+- **One trait, not a public field type.** For: ssi's types stay private, and hlr gets one
+  function and four small types. Against: a third caller with a weight power or overlaps would
+  need `Rules` made public. That is not needed today.
+- **Stop at the step, not at `|g| <= eval_err`.** The first build stopped once `|g|` was within
+  the evaluation's rounding. That cut evaluations about 7 times, but the vertices moved by up to
+  2.5e-8 on the small loop, its deviation grew from 5.92e-7 to 6.81e-7, and
+  `a_loop_between_grid_samples_is_found` failed: it checks each vertex's `n · d` to 1e-7. The
+  rounding bound is a level of `|g|`, and where `g_t` is small the place it allows is wide.
+  Running on until the step is below the rounding costs about two more pairs of evaluations a
+  vertex and keeps bisection's accuracy. Truth over pin: the stricter stop is the more correct.
+- **No interval Newton.** The certificate never came from the root finder: it is the per-vertex
+  bound at the place. An interval-Newton contraction would prove a root inside a box, which
+  nothing reads.
+
+### 53b.3 Behaviour changes
+
+- ssi's field path: the same classification order, error places and sort as before. Its
+  vertices move only by `root1`'s change (at most about 4e-15 here). `t_ssi` and the scx-ssi
+  tests pass unedited.
+- hlr: a cell with no derivative bound is refused (`NoForm`) before any tracing, not when it is
+  reached. A chain's loose end is found after linking, at the chain's end vertex, not during
+  hlr's own walk.
+
+### 53b.4 Measurements
+
+The same cases and harness as §53.4: release, local box, mean of 20 runs. Both root finders
+ran in one build, selected by an uncommitted toggle, with uncommitted counters. Evaluations
+count the parity memo, the vertex bounds and each root step (for Newton, the value and the
+derivative each count as one).
+
+The bisection column repeats §53.4's squares, evaluations, roots, vertices and deviations
+exactly, so the move to ssi left hlr's arithmetic unchanged. Times are from this run; §53.4's
+were on a busier box.
+
+| case | accuracy | verts | evals: bisection | evals: Newton | ms: bisection | ms: Newton | max vertex move | deviation |
+|---|---|---|---|---|---|---|---|---|
+| sphere r 2.5 | 1e-3 | 3,517 | 191,902 | 35,588 | 6.2 | 2.4 | 3.7e-15 | 4.998e-4 (same) |
+| sphere r 2.5 | 1e-6 | 56,071 | 4,029,734 | 645,526 | 136.9 | 52.4 | 3.7e-15 | 5.022e-7 (same) |
+| cylinder r 1.5 | 1e-3 | 310 | 17,322 | 3,348 | 0.53 | 0.23 | 2.5e-15 | 4.992e-4 (same) |
+| cylinder r 1.5 | 1e-6 | 9,738 | 543,442 | 105,894 | 16.2 | 5.8 | 2.2e-15 | 4.998e-7 (same) |
+| torus 3 / 1.25 | 1e-3 | 11,398 | 625,286 | 119,978 | 21.7 | 9.2 | 3.6e-15 | 4.999e-4 (same) |
+| torus 3 / 1.25 | 1e-6 | 90,534 | 4,963,447 | 812,027 | 172.7 | 69.1 | 3.7e-15 | 5.018e-7 (same) |
+| bump | 1e-3 | 3,062 | 167,702 | 31,015 | 6.4 | 2.8 | 3.7e-15 | 4.999e-4 (same) |
+| bump | 1e-6 | 22,534 | 1,850,472 | 316,143 | 64.8 | 24.3 | 4.0e-15 | 5.009e-7 (same) |
+| small loop | 1e-3 | 113 | 5,608 | 1,134 | 2.46 | 2.39 | 0 | 4.812e-4 (same) |
+| small loop | 1e-6 | 3,361 | 182,850 | 35,549 | 8.6 | 4.8 | 9.5e-16 | 5.921e-7 (same) |
+
+- Evaluations fall 4.9 to 6.2 times. Time falls 2.3 to 2.8 times, except on the small loop
+  (1.0 times at 1e-3, 1.8 times at 1e-6). Squares, roots, curves and
+  vertices are unchanged on every case.
+- About 60 evaluations a vertex go: bisection's 64 halvings become about two Newton steps.
+  The rest are the parity memo's edge samples and one 2D evaluation a vertex for its bound.
+- On the small loop at 1e-3 the time is the 97 squares' classification, so Newton changes
+  almost nothing there.
+
+### 53b.5 Gates
+
+- `cargo clippy -p scx-ssi -p scx-hlr --all-targets -- -D warnings`: clean.
+- `cargo nextest run -p scx-ssi -p scx-hlr`: 184 passed, 1 skipped; after merging main, 196
+  passed, 2 skipped.
+- `cargo test -p scx-difftest --release --test diff t_ssi`: 2 passed.
+
+### 53b.6 Open questions
+
+1. The vertex bound evaluates `g` in 2D at every vertex, beside the column's 1D steps. The
+   column polynomial's own value and rounding could give the bound with one evaluation fewer
+   a vertex. Not built: it changes the bound's form, which needs its own proof, and the gain
+   is small against the 2.5 times taken here.
+2. Should `Rules` become public, if a third caller (for example a draft or isocline curve)
+   needs a weight power?
+3. §53.6's questions 1–3, 6 and 7 stand.
+
+### 53b.7 Proposed 04 row
+
+| 11-29 | (For the owner's review) **HL4b: hlr calls ssi's zero-set trace; Newton places the vertices.** The field path's core moves to `scx_ssi::general::zeros`, behind a crate-private `Rules` trait (the field path's box, partner and coincidence screens; or `Plain`, the sign proof only). The plain case is public as `trace_zeros(surface, over, cells, tol, ..) -> Result<Result<Vec<ZeroChain>, Stall>, Interrupted>` with `StallWhy { EdgeOn, AlongRim, Unresolved, NoBound }`. `scx-hlr` drops its copy (about 1,000 lines) and calls it. The edge hlr → ssi was already allowed by `layers.txt`. Each column root is found by Newton inside the sign bracket, run until the step is below the rounding, instead of 64 bisection steps; the per-vertex bound is still taken at the place returned | For: one implementation of the trace. Evaluations fall 5 to 6 times and time 2.5 to 2.8 times at 1e-6 on §53's cases (1.8 times on the small loop, which is classification-bound); vertices move by at most 4e-15 and every deviation is unchanged; the field path's classification and error places are unchanged. Against: a caller needing weight powers or overlaps would need `Rules` made public; stopping at `\|g\| <= eval_err` was tried and rejected (vertices moved up to 2.5e-8 and a loop test failed) | 74 §53b |
+
 ## 54. HL5b as built (11-29)
 
 HL5b answers open question 2 of §47.6. The question was whether `sweep_rim`'s extra cost

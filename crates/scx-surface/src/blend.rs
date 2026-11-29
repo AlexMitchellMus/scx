@@ -47,6 +47,11 @@ use scx_num::vector3d::Point3;
 
 use crate::Surface;
 
+pub use exact::ExactRound;
+pub use offset::{NoIdentityCause, OffsetBlendError};
+
+mod exact;
+mod offset;
 mod station;
 #[cfg(test)]
 mod tests;

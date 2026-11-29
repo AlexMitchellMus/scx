@@ -714,6 +714,7 @@ dependencies = [
  "scx-curve",
  "scx-mass",
  "scx-num",
+ "scx-nurbs",
  "scx-surface",
  "scx-testkit",
 ]
@@ -770,6 +771,7 @@ dependencies = [
  "scx-nurbs",
  "scx-nurbs-surface",
  "scx-planar",
+ "scx-ssi",
  "scx-surface",
  "scx-testkit",
 ]
@@ -827,6 +829,11 @@ dependencies = [
 [[package]]
 name = "scx-mesh"
 version = "0.1.0"
+dependencies = [
+ "scx-algo",
+ "scx-brep",
+ "scx-num",
+]
 
 [[package]]
 name = "scx-num"
