@@ -78,9 +78,13 @@ const STACK: usize = 512;
 /// The smaller stack tier: a bicubic surface in three dimensions needs 136.
 const SMALL: usize = 144;
 
-/// The smallest stack tier: a biquadratic surface in three dimensions (the conics' and the
-/// quadrics' NURBS form) needs 81.
-const TINY: usize = 96;
+/// The smallest stack tier: an expansion's Taylor sums need 40 for a bicubic surface in
+/// three dimensions.
+const TINY: usize = 48;
+
+/// The middle stack tier: a biquadratic surface in three dimensions (the conics' and the
+/// quadrics' NURBS form) needs 81 for its whole enclosure.
+const MID: usize = 96;
 
 impl<const D: usize> NurbsSurface<D> {
     /// The partials `S^(a,b)`, `a + b <= N`, of the polynomial piece on the spans `span =
@@ -170,37 +174,56 @@ impl<const D: usize> NurbsSurface<D> {
             self.knot_vector(ParamAxis::V).degree(),
         );
         let lay = Layout::new(p, q, D);
-        // The scratch is zeroed whole, so the smaller stack tiers are a fraction of the work
-        // for the biquadratic (81 entries) and bicubic (136) surfaces in three dimensions
-        // that most callers meet.
-        if lay.total <= TINY {
-            self.piece_on_stack::<N, TINY>(span, uv, about, lay)
-        } else if lay.total <= SMALL {
-            self.piece_on_stack::<N, SMALL>(span, uv, about, lay)
-        } else if lay.total <= STACK {
-            self.piece_on_stack::<N, STACK>(span, uv, about, lay)
-        } else {
-            let mut buf = vec![IZ; lay.total];
-            self.piece_in::<N>(span, uv, about, lay, &mut buf)
-        }
+        scratch(lay.total, |buf| {
+            self.piece_in::<N>(span, uv, about, lay, buf)
+        })
     }
 
-    /// [`NurbsSurface::piece_in`] with a zero scratch of `M >= lay.total` entries on the stack.
-    fn piece_on_stack<const N: usize, const M: usize>(
+    /// The expansion of the piece on the spans `span` at the middle `m` of the box `uv`
+    /// ([`Expansion`]): its partials over `uv`, and over any other box (`uv` grown, its
+    /// middle), follow from it at the cost of the Taylor sums and the quotient alone. A
+    /// direction `uv` is one point wide in holds the orders to `N` only, as
+    /// [`NurbsSurface::partials_over_piece`] sums them there. `about` as there: with
+    /// [`About::Middle`], the point added back is the surface's at `m`, for every box.
+    ///
+    /// [`Expansion::partials_over`] over `uv` is [`NurbsSurface::partials_over_piece`] over
+    /// `uv`, bit for bit.
+    ///
+    /// Errors as [`NurbsSurface::partials_over_piece`] for the order, the spans and the
+    /// box; the weights are proved positive per box, by [`Expansion::partials_over`].
+    pub fn expansion<const N: usize>(
         &self,
         span: [usize; 2],
         uv: [Ivl; 2],
         about: About<D>,
-        lay: Layout,
-    ) -> Result<SurfaceJet<[Ivl; D], N>> {
-        let mut buf = [IZ; M];
-        self.piece_in::<N>(
-            span,
-            uv,
-            about,
+    ) -> Result<Expansion<'_, D, N>> {
+        check_order::<N>()?;
+        for (axis, k) in AXES.into_iter().zip(span) {
+            check_piece(axis, self.knot_vector(axis), k)?;
+        }
+        for (axis, t) in AXES.into_iter().zip(uv) {
+            check_range(axis, t)?;
+        }
+        let lay = Layout::new(
+            self.knot_vector(ParamAxis::U).degree(),
+            self.knot_vector(ParamAxis::V).degree(),
+            D,
+        );
+        let at = uv.map(Ivl::mid);
+        let flat = point_at(uv, at);
+        let mut hm = Table::zeros(lay.hm);
+        let (o, add_back) = scratch(lay.bases(), |bases| {
+            self.homogeneous::<N>(span, at, flat, about, lay, bases, hm.slice_mut(lay.hm))
+        });
+        Ok(Expansion {
+            surface: self,
             lay,
-            buf.get_mut(..lay.total).unwrap_or_default(),
-        )
+            at,
+            flat,
+            hm,
+            o,
+            add_back,
+        })
     }
 
     /// The enclosure in the scratch `buf` (`lay.total` long, zero).
@@ -236,29 +259,54 @@ impl<const D: usize> NurbsSurface<D> {
     /// direction are summed, and that direction is summed first (the second sum then runs
     /// over `N + 1` orders, not `p + 1`). The interval product would have given each such
     /// term `[-1e-300, 1e-300]`-wide noise, never a real value.
+    ///
+    /// Nothing here needs `m` to be the box's middle, or in the box: the series is exact
+    /// about any point, and the powers hold `(x - m)^k / k!` for every `x` of whatever box
+    /// they are taken over. So `H` at one `m` ([`NurbsSurface::homogeneous`]) serves the
+    /// Taylor sums ([`NurbsSurface::taylor`]) of any box, which is what an [`Expansion`]
+    /// keeps; the dropped terms of a one-point direction need the box to be the point `m`
+    /// there, and an expansion taken one point wide holds only the orders `<= N` there.
     fn piece_in<const N: usize>(
         &self,
-        [ku, kv]: [usize; 2],
-        [u, v]: [Ivl; 2],
+        span: [usize; 2],
+        uv: [Ivl; 2],
         about: About<D>,
         lay: Layout,
         buf: &mut [Ivl],
     ) -> Result<SurfaceJet<[Ivl; D], N>> {
+        let (bases, rest) = buf.split_at_mut(lay.bases());
+        let (hm, pows) = rest.split_at_mut(lay.hm);
+        let at = uv.map(Ivl::mid);
+        let flat = point_at(uv, at);
+        let (o, add_back) = self.homogeneous::<N>(span, at, flat, about, lay, bases, hm);
+        self.taylor::<N>(lay, hm, at, flat, uv, (o, add_back), bases, pows)
+    }
+
+    /// `H^(a,b)(m)` at `at` into `hm` (`lay.hm` long, zero), less `o w` where `about` names
+    /// a point `o`; `bases` (`lay.bases()` long, zero) is scratch. The orders summed are every
+    /// one in a direction across a box, `N` in one `flat` (one point wide at `at`). The point
+    /// subtracted, and whether it is added back.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the two halves of one enclosure share its scratch"
+    )]
+    fn homogeneous<const N: usize>(
+        &self,
+        [ku, kv]: [usize; 2],
+        [um, vm]: [f64; 2],
+        [flat_u, flat_v]: [bool; 2],
+        about: About<D>,
+        lay: Layout,
+        bases: &mut [Ivl],
+        hm: &mut [Ivl],
+    ) -> (Option<[f64; D]>, bool) {
         let (p, q) = (lay.p, lay.q);
-        let (nu, rest) = buf.split_at_mut(lay.nu);
-        let (nv, rest) = rest.split_at_mut(lay.nv);
-        let (work, rest) = rest.split_at_mut(lay.work);
-        let (hm, rest) = rest.split_at_mut(lay.hm);
-        let (pu, pv) = rest.split_at_mut(p + 1);
-        let um = 0.5 * (u.lo + u.hi);
-        let vm = 0.5 * (v.lo + v.hi);
+        let (nu, rest) = bases.split_at_mut(lay.nu);
+        let (nv, work) = rest.split_at_mut(lay.nv);
         ders_basis(self.knots(ParamAxis::U), ku, p, Ivl::from(um), nu, work);
         work.fill(IZ);
         ders_basis(self.knots(ParamAxis::V), kv, q, Ivl::from(vm), nv, work);
 
-        // A direction one point wide about its own middle: `x - m` is exactly 0 on it.
-        let flat_u = u.lo == um && u.hi == um;
-        let flat_v = v.lo == vm && v.hi == vm;
         // The orders of `H` the Taylor sum reads: every one across a box, `N` along a point.
         let ou = if flat_u { p.min(N) } else { p };
         let ov = if flat_v { q.min(N) } else { q };
@@ -393,11 +441,44 @@ impl<const D: usize> NurbsSurface<D> {
             }
         }
 
+        (o, add_back)
+    }
+
+    /// The partials over the box `[u, v]` from `hm`, the expansion at `[um, vm]` that
+    /// [`NurbsSurface::homogeneous`] took (`flat` as it was given), by the Taylor form and the
+    /// quotient; `o` the point subtracted and whether it is added back. `work` holds `(p +
+    /// 1)(D + 1)` and `pows` `p + q + 2`. A direction the box is one point wide in at the
+    /// expansion's point (`flat` or not) takes no Taylor term past order 0 in it.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the two halves of one enclosure share its scratch"
+    )]
+    fn taylor<const N: usize>(
+        &self,
+        lay: Layout,
+        hm: &[Ivl],
+        [um, vm]: [f64; 2],
+        [flat_u, flat_v]: [bool; 2],
+        [u, v]: [Ivl; 2],
+        (o, add_back): (Option<[f64; D]>, bool),
+        work: &mut [Ivl],
+        pows: &mut [Ivl],
+    ) -> Result<SurfaceJet<[Ivl; D], N>> {
+        let (p, q) = (lay.p, lay.q);
+        let st = D + 1;
+        let rational = self.is_rational();
+        // The orders of `H` held: every one across a box, `N` along a point.
+        let ou = if flat_u { p.min(N) } else { p };
+        let ov = if flat_v { q.min(N) } else { q };
+        // A direction one point wide at the expansion's point: `x - m` is exactly 0 on it.
+        let [point_u, point_v] = point_at([u, v], [um, vm]);
+        let (pu, pv) = pows.split_at_mut(p + 1);
+
         // The Taylor factors (x - m)^i / i!, across a box only.
-        if !flat_u {
+        if !point_u {
             powers(pu, u - Ivl::from(um));
         }
-        if !flat_v {
+        if !point_v {
             powers(pv, v - Ivl::from(vm));
         }
 
@@ -405,14 +486,14 @@ impl<const D: usize> NurbsSurface<D> {
         // dv^(j-b)/(j-b)! (in `work`), then Σ_i du^(i-a)/(i-a)! R_b,i. Past a degree, 0.
         let mut av: SurfaceJet<[Ivl; D], N> = SurfaceJet::from_fn(|_, _| [IZ; D]);
         let mut wv: SurfaceJet<Ivl, N> = SurfaceJet::from_fn(|_, _| IZ);
-        let lanes = if rational.is_some() { st } else { D };
+        let lanes = if rational { st } else { D };
         let r = work.get_mut(..(ou + 1) * st).unwrap_or_default();
         for b in 0..=N.min(ov) {
             for i in 0..=ou {
                 let row = (i * (q + 1)) * st;
                 for e in 0..lanes {
                     let mut x = get(hm, row + b * st + e);
-                    if !flat_v {
+                    if !point_v {
                         for j in b + 1..=q {
                             x = x + get(hm, row + j * st + e) * get(pv, j - b);
                         }
@@ -427,7 +508,7 @@ impl<const D: usize> NurbsSurface<D> {
                 let mut hw = IZ;
                 for e in 0..lanes {
                     let mut x = get(r, a * st + e);
-                    if !flat_u {
+                    if !point_u {
                         for i in a + 1..=p {
                             x = x + get(r, i * st + e) * get(pu, i - a);
                         }
@@ -444,11 +525,7 @@ impl<const D: usize> NurbsSurface<D> {
             }
         }
 
-        let mut out = if rational.is_some() {
-            quotient(&av, &wv)?
-        } else {
-            av
-        };
+        let mut out = if rational { quotient(&av, &wv)? } else { av };
         if let (true, Some(o), Some(pt)) = (add_back, o, out.get_mut(0, 0)) {
             // S = (S - o) + o, rounded outward.
             for (x, &oe) in pt.iter_mut().zip(&o) {
@@ -456,6 +533,143 @@ impl<const D: usize> NurbsSurface<D> {
             }
         }
         Ok(out)
+    }
+}
+
+/// The homogeneous partials `H^(a,b)(m)` of one polynomial piece at one point `m` (less
+/// `o w` for the point `o` it is taken about): the larger part of an enclosure's work, which
+/// [`NurbsSurface::expansion`] does once, so the partials over several boxes about one
+/// point (a box, the box grown, its middle: a Krawczyk test's three) share it.
+///
+/// The Taylor series of a polynomial piece about any point is finite and exact, so the
+/// partials over any box follow from it (each interval holds the partial at every point of
+/// the box, as [`NurbsSurface::partials_over_piece`]'s do); they are narrowest over a box
+/// about `m`. A direction the expansion was taken one point wide in holds the orders to `N`
+/// only, so a box must be that point there.
+#[derive(Debug, Clone)]
+pub struct Expansion<'s, const D: usize, const N: usize> {
+    surface: &'s NurbsSurface<D>,
+    lay: Layout,
+    /// `m`.
+    at: [f64; 2],
+    /// The directions the expansion is one point wide in.
+    flat: [bool; 2],
+    /// `H^(a,b)(m)` less `o w`, as [`NurbsSurface::homogeneous`] lays it out.
+    hm: Table,
+    /// The point subtracted.
+    o: Option<[f64; D]>,
+    /// Whether `o` is added back to the point.
+    add_back: bool,
+}
+
+impl<const D: usize, const N: usize> Expansion<'_, D, N> {
+    /// The point `m` the expansion is taken at, `[u, v]`.
+    #[must_use]
+    pub const fn at(&self) -> [f64; 2] {
+        self.at
+    }
+
+    /// The partials `S^(a,b)`, `a + b <= N`, of the piece over the box `uv`, enclosed by the
+    /// Taylor form about the expansion's point (any box: the form is exact for a
+    /// polynomial). A range one point wide at `m` takes no Taylor term past order 0.
+    ///
+    /// Errors, u before v, with [`EnclosureCause::BoxNotFinite`] for a range whose ends are
+    /// not finite and in order and [`EnclosureCause::OffExpansion`] for a range that is not
+    /// the point `m` in a direction the expansion is one point wide in; then with
+    /// [`EnclosureCause::WeightsNotPositive`] as [`NurbsSurface::partials_over_piece`].
+    pub fn partials_over(&self, uv: [Ivl; 2]) -> Result<SurfaceJet<[Ivl; D], N>> {
+        let point = point_at(uv, self.at);
+        for (((axis, t), at), (flat, point)) in AXES
+            .into_iter()
+            .zip(uv)
+            .zip(self.at)
+            .zip(self.flat.into_iter().zip(point))
+        {
+            check_range(axis, t)?;
+            if flat && !point {
+                return Err(NurbsSurfaceError::Enclosure(EnclosureCause::OffExpansion {
+                    axis,
+                    range: [t.lo, t.hi],
+                    at,
+                }));
+            }
+        }
+        let lay = self.lay;
+        scratch(lay.work + lay.p + lay.q + 2, |buf| {
+            let (work, pows) = buf.split_at_mut(lay.work);
+            self.surface.taylor::<N>(
+                lay,
+                self.hm.slice(lay.hm),
+                self.at,
+                self.flat,
+                uv,
+                (self.o, self.add_back),
+                work,
+                pows,
+            )
+        })
+    }
+}
+
+/// The homogeneous partials an [`Expansion`] holds: inline up to a bicubic piece in three
+/// dimensions (64 entries), on the heap past it.
+#[derive(Debug, Clone)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "inline is the common case: one expansion per solver box, no allocation"
+)]
+enum Table {
+    Inline([Ivl; TABLE]),
+    Heap(Vec<Ivl>),
+}
+
+/// A bicubic piece's homogeneous partials in three dimensions: `4 x 4 x 4`.
+const TABLE: usize = 64;
+
+impl Table {
+    fn zeros(n: usize) -> Self {
+        if n <= TABLE {
+            Self::Inline([IZ; TABLE])
+        } else {
+            Self::Heap(vec![IZ; n])
+        }
+    }
+
+    fn slice(&self, n: usize) -> &[Ivl] {
+        match self {
+            Self::Inline(a) => a.get(..n).unwrap_or_default(),
+            Self::Heap(v) => v,
+        }
+    }
+
+    fn slice_mut(&mut self, n: usize) -> &mut [Ivl] {
+        match self {
+            Self::Inline(a) => a.get_mut(..n).unwrap_or_default(),
+            Self::Heap(v) => v,
+        }
+    }
+}
+
+/// `f` over `n` zero intervals of scratch: on the stack up to [`STACK`], on the heap past
+/// it. The scratch is zeroed whole, so the smallest tier that holds `n` is taken: the
+/// smaller ones are a third of the work for a bicubic surface in three dimensions (136
+/// entries for an enclosure, 40 for an expansion's Taylor sums) that most callers meet.
+fn scratch<R>(n: usize, f: impl FnOnce(&mut [Ivl]) -> R) -> R {
+    if n <= TINY {
+        let mut buf = [IZ; TINY];
+        f(buf.get_mut(..n).unwrap_or_default())
+    } else if n <= MID {
+        let mut buf = [IZ; MID];
+        f(buf.get_mut(..n).unwrap_or_default())
+    } else if n <= SMALL {
+        let mut buf = [IZ; SMALL];
+        f(buf.get_mut(..n).unwrap_or_default())
+    } else if n <= STACK {
+        let mut buf = [IZ; STACK];
+        f(buf.get_mut(..n).unwrap_or_default())
+    } else {
+        let mut buf = vec![IZ; n];
+        f(&mut buf)
     }
 }
 
@@ -679,13 +893,20 @@ fn powers(out: &mut [Ivl], d: Ivl) {
     }
 }
 
+/// Whether each range of `uv` is the one point `at` of its direction.
+fn point_at(uv: [Ivl; 2], at: [f64; 2]) -> [bool; 2] {
+    let [u, v] = uv;
+    let [um, vm] = at;
+    [u.lo == um && u.hi == um, v.lo == vm && v.hi == vm]
+}
+
 /// `s[i]`, 0 outside.
 fn get(s: &[Ivl], i: usize) -> Ivl {
     s.get(i).copied().unwrap_or(IZ)
 }
 
 /// Where the tables lie in the scratch, by the degrees.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct Layout {
     p: usize,
     q: usize,
@@ -703,6 +924,12 @@ struct Layout {
 }
 
 impl Layout {
+    /// The bases and their work tables, the scratch [`NurbsSurface::homogeneous`] needs (and
+    /// more than the Taylor sums' `work`).
+    const fn bases(&self) -> usize {
+        self.nu + self.nv + self.work
+    }
+
     fn new(p: usize, q: usize, d: usize) -> Self {
         let r = p.max(q) + 1;
         let (nu, nv) = ((p + 1) * (p + 1), (q + 1) * (q + 1));

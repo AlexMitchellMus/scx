@@ -7185,6 +7185,231 @@ See the hand-back: fmt, clippy (`-D warnings`) and nextest for scx-planar, scx-b
 scx-bodyq, scx-testkit, scx-hlr and scx-make, doc tests for scx-planar and scx-bodyq, and
 difftest `t_slice` and `t_slice7`.
 
+## 48e. BW3e as built (11-29)
+
+§48d's two open questions, both in `scx_planar::crossings`: collinear overlaps now come from
+the end points in closed form, and the 8 increases BW3d left are gone. Crossings work over
+the same 12 crates fell from 1,225,085 to 324,008 units (-74 %).
+
+### 48e.1 Cause
+
+- **Collinear lines** (34,187 calls, 543,393 units on main). When two lines lie exactly on one
+  carrier, the implicit function is zero on the shared stretch. The walk found each end of
+  that stretch by halving down to the resolution, about 16 to 41 units an end. An end-to-end
+  touch was reported as an overlap of about one resolution's length.
+- **Line crossings** (97,221 calls, 485,818 units). A linear `F` has one root, at
+  `c0 / (c0 - c1)` of the piece. It was still halved to the resolution, and then up to
+  `EXTRA` = 12 more times to place it against the implicit line's range. Near a corner the
+  cost was 33 units walking one line and 1 unit walking the other. That gap was BW3d's
+  increases for two touching boxes and for an edge no face uses.
+- **Conic misses near an arc's end.** Take two arcs where the first one's circle crosses the
+  second arc just outside the first arc.
+  - Walking the second against the first finds a root of `F`, halves it to the resolution and
+    only then sees that the root lies outside the first arc's range: 14 to 37 units.
+  - Walking the first against the second is one range, because there is no root.
+  - These pairs caused the rest of BW3d's increases: short budget, cylinder generators, arc
+    end, ball rim, sphere loop, and the swap test.
+
+### 48e.2 What changed
+
+All the changes are private to `crates/scx-planar/src/cross.rs`. No public API changed.
+
+1. **`collinear`.** Two lines whose four ends are exactly on one carrier (`orient`, both ends
+   of `b` on `a`'s line, neither line a point) are settled from their end points at once, for
+   1 unit.
+   - The ends are ordered by the coordinate on the axis of the four ends' larger extent. This
+     comparison is exact, and the axis is the same for `(a, b)` and `(b, a)`.
+   - Each end of the overlap is an end of one line, so that line's parameter there is exactly
+     0 or 1. The other line's parameter is the coordinate's share of its span, rounded once.
+   - A touch is an overlap of zero length (`[1, 1]` against `[0, 0]`). Lines apart on one
+     carrier give nothing.
+   - Callers keep their meaning. `imprint_curves` still refuses any overlap, `cut` and hlr
+     still cut at overlap ends, and `tidy` still merges them.
+2. **`Job::linear_root`.** A piece whose `F` has two coefficients (two lines) has its root
+   bracketed in closed form by `share`, for 1 unit.
+   - The bracket is exact when the quotient is exact, and is mapped exactly onto the piece
+     (`on_piece`). The implicit line's parameter then comes from `eval_at`, which is
+     de Casteljau in exact arithmetic while that stays exact. So a dyadic crossing gives
+     exact brackets on both lines (`[0.25, 0.25]` and `[0.5, 0.5]`).
+   - The drop rule stays as the halving had it. The meet is dropped only when the implicit
+     line's range certainly excludes the stretch of `res / 2^EXTRA` on each side of the root,
+     which is what the extra halvings left. A meet within that distance of the implicit
+     line's end is still reported, with its parameter clamped.
+3. **`refine` stops on `outside()` at any size.** If the implicit curve's range certainly
+   excludes a piece, it excludes the root in that piece too. Before, the loop kept halving
+   until the piece was smaller than the resolution.
+4. **A pre-test for two conics of one rank.** Before walking, `crossings` builds the other
+   orientation's root piece and returns no crossings, for 1 unit, if that piece is
+   `outside()` or `F` is one-signed on it.
+   - Both certificates are exact: the walked arc misses the other's whole conic, or lies
+     wholly outside its arc's angle. So the curves meet nowhere, whichever one is implicit.
+   - The rule is symmetric in `(a, b)`: the chosen orientation's own root piece makes the
+     same test in `run`.
+   - It applies only to conic pairs. Line pairs are now closed-form, and a line against a
+     conic always takes the line as implicit.
+5. **`Job::new`.** The job is built in one place for either orientation. The power-of-two
+   scaling moved there unchanged.
+
+The BW3d choice rule (rank, then reach, then key) is kept, so which curve is walked is the
+same as on main.
+
+### 48e.3 Decisions (for and against)
+
+1. **Closed forms, not a better choice rule.**
+   - For: the collinear and linear cases cost O(1) whichever curve is walked. The choice then
+     matters only for conics, and there a symmetric pre-test covers the near-end misses.
+   - Against: there are three new paths to keep exact (`collinear`, `linear_root`,
+     `eval_at`).
+   - Rejected: weighing where the curves meet in the choice itself. It needs the meet first,
+     which is the cost being avoided.
+2. **Zero-length overlap for a touch, not a meet.**
+   - For: it keeps every caller's behaviour. `imprint_curves` refuses on any overlap, as it
+     did for the old tiny overlap.
+   - Against: a zero-length overlap is a slightly odd shape. It is exactly what the old
+     result tended to as the resolution went to 0.
+3. **The pre-test changes 9 results, toward the truth.**
+   - Old: in 9 conic calls (3 in hlr `a_sphere_with_an_inner_loop_...`, 6 in
+     `the_cut_balls_rim_...`) the old walk reported one meet that the halving could not place,
+     within the resolution of an arc's end, for 29 to 37 units.
+   - Now: the other orientation certifies that the arcs cannot meet, so there is no meet, for
+     1 unit.
+   - Both tests pass, as do all 1588 tests. The certificate is an exact sign, so the new
+     answer is the true one (truth over pin).
+
+### 48e.4 Tests
+
+New in `crates/scx-planar/tests/crossings.rs` (now 23 tests, was 20). No test was removed.
+
+- `lines_on_one_carrier_overlap_from_their_ends_in_one_unit`. Touch both ways, partial,
+  contained, reversed and apart, each in both orders. Ends are exact and each call costs 1
+  unit.
+- `a_crossing_of_two_lines_is_bracketed_in_closed_form`. Root at 1/3: bracket within 4 ulp
+  on both lines, at most 2 units in either order. A dyadic crossing stays exact.
+- `quarter_arcs_that_miss_cost_one_range_in_either_order`. A pair taken from hlr: no
+  crossings, 1 unit in both orders.
+
+### 48e.5 Work (before / after)
+
+The measure is budget units in a debug build, from throwaway side-channel instrumentation (an
+append to a file per process in `crossings` and `flush_contact`, deleted). "Before" is main
+with the new tests, on the same binary with the new paths switched off. All 1588 tests pass
+after.
+
+`crossings`, over the 12 crates (planar, boolean, bodyq, hlr, make, local, check, sheetmetal,
+tess, teeth, dxf, testkit), 92 calling tests: 1,225,085 units before and 324,008 after, over
+160,902 and 149,065 calls. The stop test makes fewer calls before its budget ends. 38 tests
+changed, all down, none up:
+
+| Test | Before | After |
+|---|---|---|
+| hlr `a_few_hundred_placements_draw_as_one` | 565,577 | 48,352 |
+| hlr `the_named_parts_draw_with_no_uncertain_span` | 400,131 | 173,619 |
+| hlr `a_stopped_call_and_a_small_budget_say_so` | 177,369 | 34,629 |
+| hlr `a_short_budget_never_draws_complete` | 13,293 | 9,807 |
+| hlr `every_hole_of_a_plate_hides_the_same_part_of_its_bottom_circle` | 7,714 | 6,011 |
+| hlr `stacked_and_occluding_boxes_agree_with_slabs_in_every_view` | 2,440 | 1,091 |
+| hlr `a_tilted_placement_agrees_with_slabs_in_the_boxes_own_frame` | 1,923 | 621 |
+| hlr `a_box_behind_a_box_hides_exactly_the_overlap` | 1,395 | 281 |
+| hlr `two_touching_boxes_draw_their_shared_edges_seen` | 850 | 119 |
+| hlr `a_plate_with_holes_is_decided_everywhere` | 3,096 | 2,438 |
+| hlr `the_named_parts_draw_the_same_bits_twice` | 3,678 | 3,126 |
+| hlr `a_part_far_from_the_origin_draws_as_at_the_origin` | 575 | 188 |
+| hlr `a_cylinder_has_its_generators_at_plus_and_minus_r_from_the_axis` | 9,421 | 9,050 |
+| hlr `drawing_twice_gives_the_same_bits` | 790 | 438 |
+| hlr `an_edge_no_face_uses_is_drawn_like_any_other` | 430 | 128 |
+| hlr `the_cut_balls_rim_is_cut_where_it_touches_the_outline` | 4,010 | 3,772 |
+| bodyq `offset_boxes_overlap_by_the_common_rectangle` | 279 | 62 |
+| bodyq `a_peg_in_a_hole_of_its_radius_is_flush_over_the_common_length` | 270 | 54 |
+| boolean `planar::tests::an_operand_of_two_faces` | 297 | 81 |
+| hlr `a_box_behind_a_cylinder_agrees_with_the_closed_forms` | 721 | 526 |
+| make `sheet_blend::tests::crossing_planes_round_the_quadrant_chosen` | 184 | 32 |
+| boolean `planar::tests::rectangles_touching_at_a_corner_stay_two_faces` | 168 | 24 |
+| bodyq `the_answer_and_its_work_are_the_same_each_time` | 180 | 36 |
+| hlr `a_sphere_with_an_inner_loop_keeps_its_interior_and_its_outline` | 2,922 | 2,782 |
+| boolean `planar::tests::overlapping_rectangles_by_the_shoelace` | 174 | 48 |
+| planar `swapping_the_curves_swaps_the_brackets_and_repeats_bit_for_bit` | 2,124 | 2,010 |
+| hlr `an_iso_cube_hides_the_three_back_edges` | 139 | 37 |
+| planar `a_crossing_near_an_arcs_end_is_narrowed_on_both_curves` | 208 | 120 |
+| hlr `a_cone_and_a_sphere_hide_a_box_behind_them` | 117 | 49 |
+| hlr `far_apart_bodies_keep_every_edge_of_the_near_one` | 124 | 56 |
+| planar `lines_on_one_carrier_...` (new) | 45 | 12 |
+| planar `a_crossing_of_two_lines_...` (new) | 23 | 6 |
+| planar `lines_whose_images_coincide_overlap` | 5 | 1 |
+| make `sheet_blend::tests::fillet_sheets_cuts_both_sheets_back_to_the_contacts` | 12 | 8 |
+| planar `a_crossing_at_a_halving_point_is_narrowed_to_the_resolution` | 8 | 6 |
+| planar `a_shared_stretch_is_an_overlap_not_a_point` | 3 | 1 |
+| planar `lines_cross_overlap_and_miss` | 9 | 7 |
+| planar `skew_lines_cross_where_the_direction_joins_them` | 3 | 2 |
+
+BW3d's 8 increases, compared with the figures before BW3d (§48d.5):
+
+| Test | Before BW3d | BW3d | BW3e |
+|---|---|---|---|
+| short budget | 12,887 | 13,293 | 9,807 |
+| two touching boxes | 558 | 850 | 119 |
+| edge no face uses | 239 | 430 | 128 |
+| cylinder generators | 9,298 | 9,421 | 9,050 |
+| arc end | 120 | 208 | 120 |
+| ball rim | 3,939 | 4,010 | 3,772 |
+| sphere inner loop | 2,896 | 2,922 | 2,782 |
+| swap test | 1,944 | 2,124 | 2,010 |
+
+Seven of the 8 are at or below their pre-BW3d figure. The swap test stays 66 units above it.
+That remainder sits in conic calls where the two orientations already give different counts
+(48e.6), so switching orientation would change results.
+
+Meets and overlaps per call are unchanged in every call, with two exceptions:
+
+- the 9 conic calls of 48e.3 item 3;
+- the overlap ends of collinear lines, now exact. Before, a touch was `[1, 1]` against
+  `[0, 9.5e-7]`, and a partial overlap's ends were within the resolution.
+
+The stop test differs only in how many calls fit its budget.
+
+`flush_contact`, every case, in both orders where a test has both:
+
+| Case | Before | After | Flush |
+|---|---|---|---|
+| ball in seat, both orders; raised, both orders | 32, 32; 13, 13 | same | 1; 0 |
+| box on box | 109 | 109 | 1 |
+| face on a NURBS surface | 91 | 91 | 0 (5 unsettled) |
+| frustum in countersink, both orders; half; raised; other angle | 53, 53; 46; 27; 33 | same | 1; 1; 0; 0 |
+| peg through; peg halfway, both orders; thin peg; apart | 113; 119, 119; 35; 23 | **41; 47, 47**; 35; 23 | 1; 1; 0; 0 |
+| torus in seat, both orders; raised, both orders | 36, 36; 17, 17 | same | 1; 0 |
+| cones: walls, cap | 25, 415 | same | 0, 1 |
+| every flush pair in order | 71, 37, 107, 107 | same | 1 |
+| faces apart (two) | 1, 1 | same | 0 |
+| offset boxes, four cases | 107, 37, 88, 261 | **69, 37, 69, 101** | 1, 1, 1, 0 |
+| overlapping boxes, two placings | 89, 85 | same | 0 |
+| stacked posts, two cases | 431, 219 | same | 1 |
+| same answer each time (peg, twice) | 113, 113 | **41, 41** | 1 |
+| tori both convex, thinner tube | 5, 17 | same | 0 |
+
+Every case still costs the same in either order.
+
+### 48e.6 Deviations and open questions
+
+Deviation: 9 conic results change, from an unplaceable near-end meet to a certified miss
+(48e.3 item 3). The brief asked for no change in results. These calls change because the
+truth is now proven.
+
+1. In 4,557 calls (on main) the two orientations give different counts. In 204 of them, one
+   orientation reports an unsettled meet within `res / 4096` of an end and the other does
+   not. Settling these would remove the swap test's last 66 units. The question is which
+   answer is true, for example a corner where `b`'s start is 1 ulp off `a`'s line.
+2. Two conics on one carrier, such as arcs of one circle, still find their overlap ends by
+   halving. A closed form from the end points, like `collinear`, would need an exact test
+   that two conics are one conic; not tried.
+3. A line against a conic always takes the line as implicit. The conic pre-test could also
+   cover that pair; it has not been measured.
+
+### 48e.7 Checks
+
+See the hand-back. The local round ran fmt; clippy (`-D warnings --all-targets`) for
+scx-planar; nextest for the crossings tests; doc tests for scx-planar; difftest `t_slice`
+and `t_slice7`; and xtask headers. The full suites passed in the measurement run: 1588 tests
+over the 12 crates.
+
 ## 48f. BW3f as built (11-29)
 
 §48's open question 1: when the nearest points of two parts form a continuum, `contact`'s
@@ -7312,7 +7537,6 @@ Deviation: the bound is used inside the search; the search is not seeded from ea
 
 See the hand-back: fmt, clippy `-p scx-bodyq --all-targets -D warnings`, nextest of
 `scx-bodyq`'s contact tests and the profile unit tests, and difftest `t_slice`.
-
 ## 49. BW8c as built (11-28)
 
 BW8b's open question 46.5.1: `faces_on_one_surface` grew by neighbours, so a chain of planes

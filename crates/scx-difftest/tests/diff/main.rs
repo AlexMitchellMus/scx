@@ -19,6 +19,7 @@ mod berns;
 mod facade;
 mod harness;
 mod odes;
+mod pin_arc;
 mod pin_defects;
 mod pin_extent;
 mod pin_geom_truths;

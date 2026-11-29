@@ -5038,7 +5038,7 @@ of n faces round a centre). Code in `scx-make/src/patch/` (`mod.rs`, `coons.rs`,
   95 us, 9 units (6 segments, 3 join pieces, each `Unproven` at its first measurement).
 - **Removed on purpose.** None.
 - Open: a Moebius-aware correspondence in `span_bound` (tight bounds for non-standard rational
-  sides); G1 inner curves for n-sided (Gregory-style centre and tangents); Gordon (MK11b).
+  sides); G1 inner curves for n-sided (Gregory-style centre and tangents; built by MK11g, 13.84); Gordon (MK11b).
 
 ### 13.54 FT5 as built (11-28)
 
@@ -7753,3 +7753,88 @@ Open questions:
 1. Holes that touch at a vertex: split them by the faces' sense round the vertex, as a closed body's loops are, instead of refusing?
 2. The tangency reads both sides over the patch use's interval. Should `Join` carry each side's interval for a future fill whose sides are not the edge's curve?
 3. Should the drift resum in `scx-mass` also run once before `CellCap` is reported, so a cap is never the drift's?
+
+### 13.84 MK11g as built (11-29)
+
+Builder MK11g, on the row (§7, line 982) and research 80's BL14b: certified G1 inner joins
+for the n-sided fill. 13.51 built the pin's straight lines to the centroid, which are G0 by
+construction but not G1 (the sphere octant's joins `Unproven` at 0.204 rad), so no
+certificate could prove them; the construction changed first, then the certificate.
+
+**Built.** `crates/scx-make/src/patch/hermite.rs` (new), `patch/n_sided.rs`, `patch/join.rs`,
+`patch/mod.rs` (`PatchUnsupported::CentrePlane`, `patch_centre_plane`), tests in
+`crates/scx-make/tests/patch.rs`.
+
+- **Construction: bicubically blended Coons patches, G1 across the inner curves by
+  construction.** Each face is the Hermite-blended Coons patch of its four sides and the
+  cross derivatives along them (`hermite_net`, homogeneous R4, degree 4 in both directions).
+  The centre is the mean of the side middles; the spokes `e_j` are the first harmonic of the
+  middles about it, so `e_(j - 1) + e_(j + 1) = 2 cos(2 pi / n) e_j` and the centre has one
+  tangent plane (`X`, `Y`); where `X x Y` is under the zone times the longer the input is
+  `Unsupported(CentrePlane)` (middles on one line). Inner curve `L_j` is a quartic from the
+  side middle (leaving along the side's cross direction towards the centre) to the centre
+  (arriving along `-e_j`, no curvature there); straight where that is the line, as on a flat
+  regular boundary. Across `L_j` the two faces' cross derivatives sum to
+  `beta1 t L_j'(t)` with `beta1 = -2 cos(2 pi / n)` (G1, the Hosaka-Kimura/Gregory
+  condition with linear `beta`), the centre twists taken with
+  `lambda = cos / (1 + cos)` (n >= 3) so both faces' derivatives at the centre lie in its
+  plane. Where the side is kinked or has a knot at its middle the halves' derivatives differ
+  and `g H0` carries the difference; that join is then not G1 and comes out `Unproven`.
+  - For: every non-kinked join is G1 by construction, so a certificate can prove it; exact
+    on the boundary (the sides are the given curves, certified by `span_bound` as before);
+    flat boundaries keep planar faces.
+  - Against: degree 4 (10 knots each way against the pin's bilinear lines), which is most
+    of the added time below; the boundary's own cross derivatives (G1 to the neighbouring
+    faces) are free here (cubic between the ends), so meeting the neighbours G1 is left to
+    BL14b, which can supply them. Taken.
+  - Not taken: a Gregory patch (rational in the corners, not a NURBS face); a C1 macro
+    patch split (more faces, still needs the same centre condition).
+- **Certificate: Bernstein coefficients where a piece is a whole span of both patches.** The
+  normal multiple along the side, `N = w Xu x Xv + w_v X x Xu + w_u Xv x X`, is a polynomial
+  in the side parameter. Where the piece `[a, b]` is a whole v-span of this face and
+  `[1 - b, 1 - a]` is exactly (by `two_sum`) a whole u-span of the face before, both faces'
+  forms come exact from `NurbsSurface::bernstein_over`, the edge rows and their first
+  cross rows give `N1` and `N2` as Bernstein polynomials with a running rounding bound
+  (`scx_algo::bernstein::Bounded3`/`Poly3`), and
+  `sin <= |coefs(N1 x N2)| / sqrt(min |coef N1|^2 * min |coef N2|^2)` with `N1 . N2 > 0`
+  required. Elsewhere (a piece not on both faces' knots, or `1 - k` inexact) the second-order
+  Taylor form of 13.51 (`partials_over`) is the fallback. Halving splits the forms
+  (`Bounded::quarter`); the midpoint measurement, the early `Unproven` past `G1_ANGLE` and
+  depth 10 are kept, one budget unit a piece.
+  - For: the Taylor form needed 99 pieces (5.9 ms) on the octant and still reached
+    `Unproven` near the corners; the coefficients prove every join in one piece at about
+    1e-13, a hull bound with no derivative widening.
+  - Against: the fallback stays for misaligned knots and is slower and weaker there (it may
+    leave a G1 join `Unproven`); the bound needs `N1 . N2 > 0` coefficient-wise, so it
+    cannot prove joins near 90 deg (not wanted).
+- **Measured against truth.** Flat pentagon: all five joins `Within` 1.5e-154 (exactly
+  planar), area as before. Sphere octant: all three joins `Within` 4.42e-13 (13.51:
+  `Unproven` 0.204); the radial deviation of the interior is recorded as in 13.51 (the
+  centre is still the middles' mean). Non-planar boundaries of 4 to 7 cubic sides (corner
+  heights `0.15 r (1 + cos 2a)`, each side bulging in z): every join `Within` at or above
+  its largest angle sampled at 65 points (measured about 1e-13; the scratch bulge and
+  zig-zag cases in the table likewise). A side kinked at its middle: that join `Unproven` with its
+  sampled angle, the others `Within`. Middles on one line: `Unsupported(CentrePlane)`.
+- **Work before and after.** Throwaway timers (release, median of 100 runs, not committed);
+  budget units unchanged in every case:
+
+  | case | before | after | joins before | joins after |
+  | --- | --- | --- | --- | --- |
+  | flat pentagon | 86.0 us, 15 units | 199.9 us, 15 units | `Within` | `Within` 1.5e-154 |
+  | sphere octant | 60.0 us, 9 units | 153.3 us, 9 units | `Unproven` 0.204 | `Within` 4.4e-13 |
+  | square | 69.5 us, 12 units | 162.4 us, 12 units | `Within` | `Within` |
+  | six-sided bulge | 143.4 us, 18 units | 244.0 us, 18 units | `Unproven` up to 0.238 | `Within` ~8e-14 |
+  | five-sided bulge | 117.7 us, 15 units | 205.5 us, 15 units | `Unproven` | `Within` ~5e-14 |
+  | seven-sided zig-zag | 97.7 us, 21 units | 270.7 us, 21 units | `Unproven` | `Within` ~9e-14 |
+
+  Pentagon after, cumulative: construction 33 us, sheet +13, side bounds +30, joins +38.
+  The added time is the degree-4 patches in construction, sheet and side bounds (the joins'
+  share is a fifth); it is the cost of G1, not a search, and no unit count grew. With the
+  Taylor certificate alone the octant was 5.9 ms and 99 units, which is why the Bernstein
+  path was built on this branch.
+- **Removed on purpose.** None. Updated: the sphere octant test now expects proved joins
+  (13.51 expected `Unproven`).
+- Open: a side with a knot or kink at its 0.5 split gives a non-G1 middle and an `Unproven`
+  join (splitting at a smooth point instead would avoid it); the outer cross-derivative
+  fields could be exposed for BL14b's G1 to the neighbours; pieces on the Taylor fallback
+  are slow and may stay `Unproven`; patch shape for very irregular spokes is not measured.

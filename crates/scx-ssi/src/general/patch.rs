@@ -6,7 +6,7 @@
 use scx_num::interval::Ivl;
 use scx_num::vector3d::Vec3;
 
-pub(crate) use scx_surface::patch::{Jet, Jet1, Patch};
+pub(crate) use scx_surface::patch::{Jet, Jet1, Near, Patch};
 
 /// `a . b` over intervals.
 pub(crate) fn dot(a: Vec3<Ivl>, b: Vec3<Ivl>) -> Ivl {

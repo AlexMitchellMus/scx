@@ -10,6 +10,7 @@ use scx_brep::EdgeId;
 use scx_num::error::ErrorKind;
 use scx_nurbs_surface::NurbsSurfaceError;
 use scx_surface::SurfaceError;
+use scx_surface::blend::NetError;
 
 use crate::blend::BlendError;
 use crate::error::MakeError;
@@ -92,9 +93,9 @@ pub enum SheetBlendUnsupported {
     /// lines swept along a line or round an axis): the procedural rolling-ball surface
     /// (scx-blend) it needs is not built.
     RollingBall,
-    /// A curvature-continuous section: the G2 section of the one blend section generator
-    /// (scx-surface, research 61 §7) is not built.
-    Curvature,
+    /// A chord or conic section, or a size law, that no sheet round is built for: only circular
+    /// and smooth (Gⁿ) sections of a constant radius or chord width are.
+    Section,
     /// A round on a torus that would cross its own axis (minor radius not below the major).
     SpindleTorus,
     /// Trimming or splitting a sheet that is not a plane: the curve imprint on a curved face
@@ -118,6 +119,8 @@ pub enum SheetBlendError {
     Unsupported(SheetBlendUnsupported),
     /// The section blend failed. A context frame.
     Blend(BlendError),
+    /// The rolling blend's net did not build. A context frame.
+    Net(NetError),
     /// Writing a body failed. A context frame.
     Make(MakeError),
     /// Imprinting a sheet failed. A context frame.
@@ -146,6 +149,7 @@ impl SheetBlendError {
             Self::Refused(_) => ErrorKind::Refused,
             Self::Unsupported(_) => ErrorKind::Unsupported,
             Self::Blend(e) => e.kind(),
+            Self::Net(e) => e.kind(),
             Self::Make(e) => e.kind(),
             Self::Boolean(e) => e.kind(),
             Self::Surface(e) => e.kind(),
@@ -179,12 +183,13 @@ impl SheetBlendError {
             Self::Unsupported(u) => match u {
                 SheetBlendUnsupported::NurbsSheet => "sheet_blend_nurbs_sheet",
                 SheetBlendUnsupported::RollingBall => "sheet_blend_rolling_ball",
-                SheetBlendUnsupported::Curvature => "sheet_blend_curvature",
+                SheetBlendUnsupported::Section => "sheet_blend_section",
                 SheetBlendUnsupported::SpindleTorus => "sheet_blend_spindle_torus",
                 SheetBlendUnsupported::CurvedImprint => "sheet_blend_curved_imprint",
                 SheetBlendUnsupported::ClosedSection { .. } => "sheet_blend_closed_section",
             },
             Self::Blend(_) => "sheet_blend_blend",
+            Self::Net(_) => "sheet_blend_net",
             Self::Make(_) => "sheet_blend_make",
             Self::Boolean(_) => "sheet_blend_boolean",
             Self::Surface(_) => "sheet_blend_surface",
@@ -252,9 +257,7 @@ impl fmt::Display for SheetBlendUnsupported {
             Self::RollingBall => {
                 "this round is not a cylinder, torus or sphere: it needs the rolling-ball surface"
             }
-            Self::Curvature => {
-                "a curvature-continuous round needs the G2 blend section generator (scx-surface)"
-            }
+            Self::Section => "only circular and smooth sections of a constant size are rounds here",
             Self::SpindleTorus => "the round's torus would cross its own axis",
             Self::CurvedImprint => {
                 "cutting a sheet that is not a plane needs the curve imprint on curved faces"
@@ -269,6 +272,7 @@ impl fmt::Display for SheetBlendError {
             Self::Refused(r) => write!(f, "sheet blend refused: {r}"),
             Self::Unsupported(u) => write!(f, "sheet blend unsupported: {u}"),
             Self::Blend(_) => f.write_str("the section blend failed"),
+            Self::Net(_) => f.write_str("the rolling blend's net failed"),
             Self::Make(_) => f.write_str("writing the body failed"),
             Self::Boolean(_) => f.write_str("imprinting a sheet failed"),
             Self::Surface(_) => f.write_str("a surface evaluation failed"),
@@ -282,6 +286,7 @@ impl std::error::Error for SheetBlendError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Blend(e) => Some(e),
+            Self::Net(e) => Some(e),
             Self::Make(e) => Some(e),
             Self::Boolean(e) => Some(e),
             Self::Surface(e) => Some(e),
