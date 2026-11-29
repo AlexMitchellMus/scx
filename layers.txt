@@ -7,6 +7,7 @@ scx-algo
 scx-nurbs-surface
 scx-curve
 scx-planar
+scx-dxf
 scx-surface
 scx-ssi
 scx-brep
