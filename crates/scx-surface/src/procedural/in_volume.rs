@@ -191,8 +191,8 @@ impl InVolume {
         side: [Approach; 2],
     ) -> SurfaceJet<Vec3, D> {
         let order = D.min(MAX);
-        let u = Ser::variable(uv.x, 1.0, 0, order);
-        let v = Ser::variable(uv.y, 1.0, 1, order);
+        let u = Ser::<f64>::variable(uv.x, 1.0, 0, order);
+        let v = Ser::<f64>::variable(uv.y, 1.0, 1, order);
         let p = self.def().eval(u, v, side);
         SurfaceJet::from_fn(|i, j| {
             if i + j > MAX {
@@ -515,6 +515,92 @@ impl SurfaceFn<3> for Source<'_> {
         let p = self.def.eval(u, v, [Approach::Above; 2]);
         [p.x, p.y, p.z]
     }
+
+    fn partials_over_tight(&self, u: Ivl, v: Ivl) -> Option<SurfaceJet<[Ivl; 3], 3>> {
+        Some(taylor_over(&self.def, u, v))
+    }
+}
+
+/// The total order of [`taylor_over`]'s forms.
+const TAYLOR: usize = 4;
+
+/// FT7's tighter enclosures over `u x v` ([`SurfaceFn::partials_over_tight`]): each partial
+/// to total order 3 as the Taylor form about the box's middle, the terms below order
+/// [`TAYLOR`] from the series at the middle in intervals and those of order `TAYLOR` from the
+/// series over the box, met with the box series' own enclosure. The series over the box
+/// repeats the box in every step of the definition, which the form leaves only in its last
+/// terms, `O(h^(TAYLOR - a - b))` for the partial `(a, b)` (research 75 §13.79). Whole where
+/// the box is not finite or a series is cut short.
+fn taylor_over(def: &Def<'_>, u: Ivl, v: Ivl) -> SurfaceJet<[Ivl; 3], 3> {
+    let whole = || SurfaceJet::from_fn(|_, _| [Ivl::whole(); 3]);
+    let (cu, cv) = (u.mid(), v.mid());
+    if !(u.is_finite() && v.is_finite() && cu.is_finite() && cv.is_finite()) {
+        return whole();
+    }
+    let fact = |i: usize, j: usize| Ivl::from(falling(i, i) * falling(j, j));
+    let at = series::<{ TAYLOR }>(def, Ivl::from(cu), Ivl::from(cv));
+    let over = series::<{ TAYLOR + 1 }>(def, u, v);
+    if at.iter().any(|s| s.order() < TAYLOR - 1) || over.iter().any(|s| s.order() < TAYLOR) {
+        return whole();
+    }
+    let (pu, pv) = (powers(u - Ivl::from(cu)), powers(v - Ivl::from(cv)));
+    let pow = |p: &[Ivl; TAYLOR + 1], k: usize| p.get(k).copied().unwrap_or_else(Ivl::whole);
+    SurfaceJet::from_fn(|a, b| {
+        let mut out = [Ivl::whole(); 3];
+        if a + b >= TAYLOR {
+            return out;
+        }
+        for ((o, p), q) in out.iter_mut().zip(&at).zip(&over) {
+            let mut s = Ivl::from(0.0);
+            for i in a..=TAYLOR {
+                for j in b..=TAYLOR - i {
+                    let c = if i + j < TAYLOR {
+                        p.at(i, j)
+                    } else {
+                        q.at(i, j)
+                    };
+                    let k = Ivl::from(falling(i, a) * falling(j, b));
+                    s = s + c * k * pow(&pu, i - a) * pow(&pv, j - b);
+                }
+            }
+            let direct = q.at(a, b) * fact(a, b);
+            let m = Ivl::new(s.lo.max(direct.lo), s.hi.min(direct.hi));
+            *o = if m.lo <= m.hi { m } else { s };
+        }
+        out
+    })
+}
+
+/// The definition's series over `u x v` in intervals, to total order `W - 1`.
+fn series<const W: usize>(def: &Def<'_>, u: Ivl, v: Ivl) -> [Ser<Ivl, W>; 3] {
+    let one = Ivl::from(1.0);
+    let p = def.eval(
+        Ser::variable(u, one, 0, W - 1),
+        Ser::variable(v, one, 1, W - 1),
+        [Approach::Above; 2],
+    );
+    [p.x, p.y, p.z]
+}
+
+/// `d^k` for `k <= TAYLOR`, the even powers squares (not below zero).
+fn powers(d: Ivl) -> [Ivl; TAYLOR + 1] {
+    let mut p = [Ivl::from(1.0); TAYLOR + 1];
+    for k in 1..=TAYLOR {
+        let next = if k % 2 == 0 {
+            p.get(k / 2).map_or_else(Ivl::whole, |h| h.sqr())
+        } else {
+            p.get(k - 1).map_or_else(Ivl::whole, |&h| h * d)
+        };
+        if let Some(slot) = p.get_mut(k) {
+            *slot = next;
+        }
+    }
+    p
+}
+
+/// `i! / (i - a)!`, exact for the small orders here.
+fn falling(i: usize, a: usize) -> f64 {
+    (i + 1 - a..=i).fold(1.0, |acc, k| acc * k as f64)
 }
 
 impl VolumeMap {

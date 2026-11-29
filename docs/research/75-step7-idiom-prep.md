@@ -6932,3 +6932,91 @@ Another option was to widen `WRAP_SLACK` to the zone over the radius. That was r
 - A seam pair on an `AngleLine` or `OnChart` seam (a sphere's or torus's meridian off its fit) is not handled. The pass takes only iso `Line2` pairs.
 
 Proposed 04 row: "RP7b (11-29): `Step::Rebuild` in RP8's list. The pin's order is heal, then rebuild, then sew; a sew first on a NURBS face ends `Unsupported(Fit)`. The writer puts a wrapping face's iso seam pair on one line where its joints stand, certified, so a fit off its seam installs. There is no change on a face the check passes."
+
+### 13.79 PK4b as built (11-29)
+
+PK4b gives the in-volume source (PK4) tighter enclosures for FT7's certificate. They are
+built on FT7c, whose default enclosure is one evaluation over a bivariate interval jet of
+total order 3, met with a centred form. Over a box, that jet repeats the box at every step of
+the definition: bend, then unbend, or a bend of a NURBS base. So for those sources its widths,
+not the fit, hold the bound up.
+
+**What it adds.**
+- `SurfaceFn::partials_over_tight` (default `None`). These are enclosures of the same
+  partials, tighter but costlier.
+- For `InVolume`'s source, they are the Taylor form about the box's middle. Terms below total
+  order 4 come from the definition's series at the middle (in intervals). The order-4 terms
+  come from the series over the box. The result is met with the box series' own enclosure.
+  The box enters only the last terms, `O(h^(4-a-b))` for partial `(a, b)`.
+- `Ser` (the truncated series) is generic over its storage width, so a series of order `n`
+  holds `(n+1)^2` terms instead of a fixed 7 x 7. This changes no result. Against old FT7 it
+  was about 1.8x per evaluation.
+- In `over_box`, a box takes the tight enclosure, met with the default one, when two things
+  hold. First, its default bound is past what the search needs: always for a cell's first
+  boxes, so the rank stays independent of the aim, and otherwise past the larger of the aim
+  and the close-to-the-points level. Second, its parent did not take it and fail. A take
+  that leaves the bound above `TIGHTEN` = 0.5 of the default marks the box `Tight::Failed`,
+  and its halves inherit that.
+
+**Choosing the test.** Each variant was run in one binary, interleaved with main, taking the
+best of 2. Variants that did not hold up:
+- Always tightening: 1.5-2.8x slower on the rows that do not gain.
+- A floor test (the bound recomputed with the source's enclosures shrunk to their midpoints,
+  tightening when that is below half, a quarter or a tenth of the bound):
+  - It does not predict the gain. The gain comes from interval dependency in the source's
+    evaluation, which the cheap enclosure cannot see.
+  - At 0.5 it kept the gains but cost 16-34% elsewhere.
+  - At 0.1 it lost most of the gains.
+- Tightening only when the floor reaches the need: +45% on twisted-cyl at 1e-3.
+- First boxes only: no gain.
+- A whole-search gate (stop once fewer than 1 in 8 or 1 in 4 of 16 or 32 takes helped): it
+  lost the bent-NURBS gain. There, the large first boxes fail and the small boxes deep in the
+  search are where it helps.
+
+Inheriting the failure is the only test that kept both gains. A depth or order switch was
+not tried (coordinator ruling: such a switch depends on the aim).
+
+**Measured.** One binary, best of 3, light lane. Main is FT7c without the override. Times are
+noisy at about ±20%. Every row ends Within with a certified bound.
+
+| row | aim | main spans / evals / ms | PK4b spans / evals / ms | time |
+|---|---|---|---|---|
+| bent-plane | 1e-3 | 1x1 / 64 / 0.4 | 1x1 / 66 / 0.5 | +8% |
+| bent-plane | 1e-6 | 8x4 / 2,338 / 17.6 | 8x4 / 2,424 / 19.0 | +8% |
+| twisted-cyl | 1e-3 | 31x2 / 3,367 / 32.4 | 31x2 / 3,645 / 41.9 | +29% |
+| twisted-cyl | 1e-6 | 142x16 / 131,238 / 1,437 | 139x16 / 131,595 / 1,730 | +20% |
+| helix | 1e-3 | 1x8 / 652 / 5.3 | 1x8 / 696 / 6.4 | +21% |
+| helix | 1e-6 | 1x32 / 2,338 / 19.3 | 1x32 / 2,478 / 22.5 | +17% |
+| identity | 1e-3 | 2x1 / 810 / 11.0 | 2x1 / 816 / 11.2 | +2% |
+| identity | 1e-6 | 8x4 / 25,939 / 364 | 4x2 / 6,333 / 121 | 3.0x faster |
+| bent-nurbs | 1e-3 | 8x2 / 6,747 / 182 | 8x2 / 6,795 / 191 | +5% |
+| bent-nurbs | 1e-6 | 73x8 / 469,658 / 15,254 | 34x4 / 99,810 / 10,499 | 1.45x faster |
+
+The evaluation counts charge a tight take as 2 units, the same as a default box, though it
+costs about 4-6 default evaluations. That is why bent-nurbs at 1e-6 spends 4.7x fewer units
+but only 1.45x less time. In an earlier run of the same variant it was 2.4x faster.
+
+**Against the target.** The target was no row more than about 10% slower than FT7c. It is
+missed on twisted-cyl (+20-29%) and helix (+17-21%). In absolute terms that is 9 ms and 290 ms
+on twisted-cyl, and 1-3 ms on helix. The cost is the one failing take per first box that
+marks it. Every cell's first boxes take once in every round, because a refit re-measures
+every cell. The gains are on the sources with long interval dependency: 3x on bend then
+unbend, and 1.45-2.4x on bent NURBS at 1e-6. Always tightening also gained 1.9x on identity
+at 1e-3; with inheritance that gain is lost, because its first boxes fail.
+
+**Follow-ups.**
+- FT7d: subtract FT7's fit term by term inside the Taylor form, so the fit's own enclosure
+  no longer floors the bound at `h^3` where the error falls as `h^4`. This should help every
+  row, not just the dependent sources, and is the bigger win. It is recorded, not done.
+- A cheaper Taylor form would bring the failing takes under the 10% target. Options: reuse
+  the series at the middle across the four children of a split, or carry the take outcome
+  from a cell's previous round.
+- Q2 (a per-cell bound) did not fall out cheaply and is not done.
+
+**Tests.**
+- `taylor_forms_hold_the_partials` (in_volume): over boxes of four truths, the forms hold the
+  value and every partial to total order 3 at a 6 x 6 grid. They are no wider than the box
+  series. For bend then unbend, `F_uu` is under half as wide.
+- `interval_series_hold_the_point_series` (series): the interval series holds the point
+  series.
+- No test removed.

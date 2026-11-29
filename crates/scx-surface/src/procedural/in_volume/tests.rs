@@ -376,3 +376,116 @@ fn refusals_are_typed() {
         SurfaceError::Procedural(ProceduralError::Inexact { .. })
     ));
 }
+
+/// FT7's tighter enclosures of the definition (research 75 §13.79): over boxes of each
+/// truth, the Taylor forms hold the value and every partial to total order 3 at points of the
+/// box, are no wider than the definition's series over the box, and for bend then unbend,
+/// where the series over the box repeats the box in every step, `F_uu` is under half as wide.
+#[test]
+fn taylor_forms_hold_the_partials() {
+    let b = Bend::new(world(), Length::from_mm(10.0)).unwrap();
+    let chain = VolumeMap::Chain(Arc::from(vec![VolumeMap::Bend(b), VolumeMap::Unbend(b)]));
+    let u = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let v = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let mut pts = Vec::new();
+    for i in 0..5_u32 {
+        for j in 0..3_u32 {
+            let (x, y) = (f64::from(i), f64::from(j));
+            pts.push([8.0 + 0.5 * y + 0.1 * x * y, x - 2.0, 0.3 * x * x - y]);
+        }
+    }
+    let nurbs = Surface::Nurbs(Arc::new(
+        NurbsSurface::new(u, v, Net::new(5, 3, pts).unwrap(), None).unwrap(),
+    ));
+    // (base, map, box, whether F_uu is to be under half the series'): each box inside one
+    // piece of its base.
+    let cases = [
+        (
+            oblique_plane(),
+            bend(10.0),
+            boxed(0.2, -0.7, 0.45, -0.45),
+            false,
+        ),
+        (
+            offset_cylinder(),
+            twist(40.0),
+            boxed(0.3, 0.2, 0.5, 0.4),
+            false,
+        ),
+        (oblique_plane(), chain, boxed(-1.0, 0.5, -0.75, 0.75), true),
+        (nurbs, bend(6.0), boxed(0.55, 0.1, 0.65, 0.2), false),
+    ];
+    let width = |e: Ivl| e.hi - e.lo;
+    for (base, map, over, halves) in &cases {
+        let def = Def {
+            base,
+            map,
+            place: &Affine::IDENTITY,
+            flip: [false, false],
+        };
+        let (lo, hi) = (over.min(), over.max());
+        let (u, v) = (Ivl::new(lo.x, hi.x), Ivl::new(lo.y, hi.y));
+        let t = taylor_over(&def, u, v);
+        let orders = [
+            (0, 0),
+            (1, 0),
+            (0, 1),
+            (2, 0),
+            (1, 1),
+            (0, 2),
+            (3, 0),
+            (2, 1),
+            (1, 2),
+            (0, 3),
+        ];
+        for uv in grid(*over, 6) {
+            let p = def.eval(
+                Ser::<f64>::variable(uv.x, 1.0, 0, 3),
+                Ser::<f64>::variable(uv.y, 1.0, 1, 3),
+                ABOVE,
+            );
+            for (i, j) in orders {
+                let e = t.get(i, j).unwrap();
+                for (k, x) in [p.x, p.y, p.z].iter().enumerate() {
+                    let x = x.partial(i, j);
+                    let slack = 1e-9 * (1.0 + x.abs());
+                    let ek = e[k];
+                    assert!(
+                        ek.lo - slack <= x && x <= ek.hi + slack,
+                        "{uv:?} {i}{j}: {x} {ek:?}"
+                    );
+                }
+            }
+        }
+        let q = series::<{ TAYLOR + 1 }>(&def, u, v);
+        for (i, j) in orders {
+            let e = t.get(i, j).unwrap();
+            for (k, q) in q.iter().enumerate() {
+                let direct = q.at(i, j) * Ivl::from(falling(i, i) * falling(j, j));
+                // A component that is zero up to rounding has no width to compare.
+                assert!(
+                    width(e[k]) <= width(direct) + 1e-12,
+                    "{i}{j}: {:?} {direct:?}",
+                    e[k]
+                );
+                if *halves && (i, j) == (2, 0) && width(direct) > 1e-9 {
+                    assert!(width(e[k]) < 0.5 * width(direct), "{:?} {direct:?}", e[k]);
+                }
+            }
+        }
+    }
+    // A box not finite has no enclosure.
+    let def = Def {
+        base: &cases[0].0,
+        map: &cases[0].1,
+        place: &Affine::IDENTITY,
+        flip: [false, false],
+    };
+    let t = taylor_over(&def, Ivl::new(0.0, f64::INFINITY), Ivl::new(0.0, 0.1));
+    assert!(
+        t.get(0, 0)
+            .unwrap()
+            .iter()
+            .all(|e| e.lo == f64::NEG_INFINITY)
+    );
+}
