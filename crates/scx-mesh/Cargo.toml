@@ -20,7 +20,9 @@ scx-num = { path = "../scx-num" }
 scx-surface = { path = "../scx-surface" }
 
 [dev-dependencies]
-# The bodies the distance proof's tests measure (a block, a cylinder).
+# The bodies the distance proof's tests measure (a block, a cylinder, an extruded L whose
+# region scx-planar builds).
+scx-planar = { path = "../scx-planar" }
 scx-testkit = { path = "../scx-testkit", features = ["bodies"] }
 
 [lints]

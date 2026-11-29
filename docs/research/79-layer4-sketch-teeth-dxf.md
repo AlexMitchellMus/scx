@@ -1547,3 +1547,145 @@ The non-ignored corpus tests take 0.07 s and 0.17 s (debug).
 1. A real-file tier (Q11): a named permissively licensed set, with licence and provenance recorded per file, would add the oddities the generators lack.
 2. DX3's and DX4's writer (`read(write(p))` identity) will want the same `Shape`s; `entity_groups` is the shape-to-groups writer to share.
 3. Fit-point splines are checked only to pass through their points (the truth for the curve between them is the interpolation's, not the file's).
+
+## 24. FT-fit as built (11-29): `scx_planar::fit`
+
+The fitter DX4 left open (79 §22.2 decision 2): a free-form planar piece as lines and circular arcs, with a *proved* two-sided bound. `scx_planar::{fit_piece, fit_path, FitOptions, Fitted, FittedPath, FitError}` (module `fit.rs`), and `PathStyle::Arcs` in DX3's `path_shapes` now calls it, so DX3 no longer refuses a free-form piece with `FreeFormNotFitted` when the caller asks for a fit.
+
+### 23.1 What exists
+
+- **`fit_piece(&Seg2, &FitOptions) -> Result<Fitted, FitError>`** for a `Conic`, a `Cubic` or a `Bezier` of degree up to 9 (positive weights). `FitOptions { aim: Resolution, max_pieces, max_work }` (`FitOptions::new(aim)`: 4,096 pieces, 4,000,000 boxes). `Fitted { pieces: Vec<Seg2> (lines and arcs), bound, tangent_gap, cuts, inflections }`.
+- **`fit_path(&[Seg2], &FitOptions) -> Result<FittedPath, (usize, FitError)>`**: lines and arcs pass through unchanged, each free-form piece is fitted, every output piece carries the index of the original piece.
+- **`FitError`** (`#[non_exhaustive]`, `kind()`, `name()`, `Display`): `NotFinite`, `NotFreeForm` (`Unsupported`), `Weight`, `Singular { t }` (no tangent), `AimUnreachable { at, best }`, `Budget` (`Exhausted`).
+- **`PathCause::Fit(FitError)`**: the arc style's refusal, naming the original piece. `PathCause` and `PathRefusal` lose `Eq` (a `FitError` holds an `f64`); nothing compared them with `Eq`.
+
+### 23.2 The method
+
+1. **Cut at inflections** (a cubic or a higher Bézier): sign changes of `cross(B', B'')` on a grid of `64 degree` samples, each bisected 80 times (a zero sample is skipped and the root found between the signed samples either side). A conic has none. The cut is for conditioning; the bound does not depend on it, so a missed close pair is only refined further.
+2. **Each range `[ta, tb]` tries, in turn,** one line (`P0 -> P1` when `P1` is on the tangent at `P0`), one arc (through `P0` and `P1`, tangent at `P0`, its end tangent within `1e-9` rad of the curve's), then a **G1 biarc** by the equal-tangent-length construction: with unit end tangents `T0`, `T1`, `V = P1 - P0`, `c = T0.T1`, `T = T0 + T1`, the junction is `J = (A + B) / 2` with `A = P0 + d T0`, `B = P1 - d T1` and `d` the positive root of `2 (1 - c) d^2 + 2 (V.T) d - V.V = 0` (taken as `V.V / (V.T + sqrt(...))` where that does not cancel). Both arcs are tangent to `AB` at `J` (`|AP0| = |AJ| = d`), so the biarc is G1 at `J`, an S-shape included. A candidate must have each arc sweep at most a quarter turn and the two together at most a half turn, so the chain is simple. Otherwise the range is halved (the tangent at the cut is the curve's, so the neighbours are G1).
+3. **Certified or refused.** A candidate's range is bounded as below; it is kept when the bound (plus a margin for the stored angles' trigonometry, 16 ulps of the arc's coordinate scale) is within the aim and the bound is under the least radius.
+
+### 23.3 The proved bound (two-sided)
+
+The curve over a range is held as interval homogeneous Bernstein controls (restricted to the range by interval de Casteljau, then halved exactly at `1/2`). On a piece of the range, the distance from the curve to the candidate is at most the least of:
+- **the carrier**, where the box of the piece's projected controls (which holds the piece: positive weights) lies in the arc's wedge, so the nearest point of the circle is on the arc (two interval cross products of the right sign): `|rho - r| <= |rho^2 - r^2| / r`, `rho^2 - r^2 = P / W^2`, `P = (X - cx W)^2 + (Y - cy W)^2 - r^2 W^2` (a Bernstein polynomial from the controls by interval products); the largest coefficient bounds `|P|` and the least weight control bounds `W`. A line: `f = N / W`, `N` linear in the controls.
+- **the end caps**: the distance to an end of the arc over the box.
+
+A piece is halved until its bound is within the aim (depth 34, or the work budget, ends it). That is *curve to arcs*. The other way is a projection argument: the chain is simple (sweeps above) and the aim is below its least radius, so the nearest-point map is continuous on the aim-tube of the chain; the curve lies in the tube and runs from one end of the chain to the other, so its image covers the chain: every point of the chain is within the aim of the curve. The trigonometry of the stored angles (`fmath`, about one ulp) is covered by the margin. `Fitted::bound` is the largest bound proved.
+
+Why the polynomial and not the interval enclosure of the points: the first version bounded `|rho - r|` from interval boxes of the curve and needed a box of width `aim / |B'|` everywhere (a circle's quarter at `1e-6` was out of budget); the residual polynomial is exactly zero for a circle and its Bernstein bound converges at the rate of the true residual, so a conic quarter on its circle is one box.
+
+### 23.4 Decisions, for and against
+
+- **Biarcs with the equal-tangent-length junction, not a search for the best one.** For: closed form, always exists for `V != 0`, G1, and the certificate does not care which biarc it is. Against: the one-parameter family has better members; a better junction would need fewer pieces (the counts below are not minimal, and dyadic halving costs up to a factor 2 more).
+- **One arc before a biarc, only with an end tangent within `1e-9`.** For: a circle's arc is one arc (the pin's truth), and G1 holds to that angle. Against: a curve that is a circle but for `1e-8` rad of tangent takes two arcs; `Fitted::tangent_gap` reports the angle used.
+- **The reverse direction is an argument, not a computation**; the tests measure it independently (below). For: a computed reverse bound would need the curve's closest point to each arc point (a root problem per arc); the projection argument costs one inequality (`bound < r`) and the simple chain. Against: its premise (the chain is simple) is why each arc is limited to a quarter turn and the pair to a half; wider arcs would need their own argument.
+- **Budget typed**: `max_pieces` and `max_work` refuse with `Budget` (`Exhausted`); an aim no halving to depth 34 reaches is `AimUnreachable`, never a silent coarser fit.
+- **Not done**: a closed free-form curve whose ends meet is fitted as an open piece (the ends are exact, the tangent at the seam is not forced to match); a piece with a cusp is refused (`Singular`) where it has none at the ends, and an interior cusp is not detected (the bound would fail there and the refinement runs to the depth limit: `AimUnreachable`).
+
+### 23.5 Tests (`scx-planar/tests/fit.rs`, 6, and one changed in `tests/arc_conversion.rs`)
+
+The pin's fitter is `prism::fit::fit_loop`, a mesh-node loop as a circle or a polygon (a tolerance, no proof; the conversion that calls it certifies afterwards): its truths (a circle fits back as a circle, a straight run is one side) are the first test. SolidCraft's free-form line and arc fitter is not in the pin ("not an analytic, uniform error certificate" in DX3's note), so the free-form tests are by truth:
+- `a_circles_arc_fits_back_as_one_arc`: quarter circles of radius 1, 7.5 and 0.01 (and centres off the origin) fit as one arc whose centre, radius and sweep are the circle's to `1e-12`, bound within the aim, `tangent_gap < 1e-9`, no cuts; a straight Bézier of 5 controls is one line.
+- `a_conic_quarter_fits_within_its_aim_with_the_pieces_the_method_proves`: an ellipse quarter (5 by 2), a parabola and a hyperbola (weight 2) at aims `1e-1` to `1e-6`: the bound is within the aim, finer aims never need fewer pieces, the measured deviation (600 curve points against the pieces, 13 points per piece against the curve, refined from every local minimum) is within the proved bound both ways, the pieces start and end at the curve's ends, meet to `1e-12` and are tangent-continuous to `1e-9`.
+- `a_bezier_with_an_inflection_is_cut_at_it`: the symmetric S cubic has one inflection, at `t = 1/2` to `1e-12`; arcs before it turn one way and after it the other; a piece ends at `(1.5, 0)`; a convex cubic has none; a degree-5 wave has at least two.
+- `the_bound_is_proved_on_random_curves_and_never_below_the_measured_deviation`: eight seeded random Béziers of degree 3 to 7 at aims `1e-2` to `1e-4`.
+- `refusals_are_typed` (a line, a negative weight, NaN, coincident controls, the two budgets, an aim of `1e-300`) and `a_path_passes_lines_and_arcs_through_and_names_the_source_piece`.
+- `arc_conversion.rs::admission_names_the_original_piece_and_the_style_has_no_floor` now expects the arc style to fit a cubic into lines and arcs (it expected `FreeFormNotFitted`) and an aim of `1e-300` to be `PathCause::Fit` naming piece 1.
+
+### 23.6 Counts against a polyline, and cost
+
+The pin has no free-form fitter to count against; the comparison is DX4's polyline within the same aim (the number of straight edges the flatness bound needs). Release build, throwaway timer in an uncommitted test, mean of 5 fits; "measured" is the two-sided deviation on the test's dense samples.
+
+| curve | aim | pieces (arcs) | polyline edges | proved bound | measured (curve to arcs / arcs to curve) | fit time |
+|---|---|---|---|---|---|---|
+| circle quarter, r = 1 | 1e-2 / 1e-4 / 1e-6 | 1 / 1 / 1 | 16 / 128 / 1,962 | 5.5e-3 / 8.6e-5 / 6.7e-7 | 2.2e-16 / 4.6e-16 | 34 / 32 / 45 us |
+| ellipse quarter 5 x 2 | 1e-2 | 8 (8) | 29 | 9.8e-3 | 4.5e-3 / 4.5e-3 | 0.49 ms |
+| | 1e-4 | 30 (30) | 256 | 1.0e-4 | 4.6e-5 / 4.6e-5 | 2.8 ms |
+| | 1e-6 | 148 (148) | 2,814 | 9.9e-7 | 4.8e-7 / 4.8e-7 | 17.5 ms |
+| parabola 4 x 4 | 1e-4 | 48 | 346 | 9.8e-5 | 4.9e-5 / 4.9e-5 | 4.6 ms |
+| | 1e-6 | 232 | 3,712 | 1.0e-6 | 4.9e-7 / 4.9e-7 | 24.7 ms |
+| hyperbola, w = 2 | 1e-4 | 64 | 296 | 9.9e-5 | 1.2e-5 / 1.2e-5 | 4.9 ms |
+| | 1e-6 | 252 | 3,242 | 1.0e-6 | 3.2e-7 / 3.2e-7 | 24.3 ms |
+| S cubic (one inflection) | 1e-4 | 60 | 310 | 1.0e-4 | 4.7e-5 / 4.7e-5 | 7.3 ms |
+| | 1e-6 | 256 | 3,144 | 1.0e-6 | 4.1e-7 / 4.1e-7 | 34 ms |
+| arch cubic | 1e-4 | 52 | 256 | 9.9e-5 | 4.7e-5 / 4.7e-5 | 6.5 ms |
+| | 1e-6 | 240 | 3,566 | 9.9e-7 | 4.6e-7 / 4.7e-7 | 33 ms |
+| quintic wave (two inflections) | 1e-4 | 80 | 314 | 1.0e-4 | 5.0e-5 / 5.0e-5 | 27 ms |
+| | 1e-6 | 348 | 3,814 | 1.0e-6 | 4.9e-7 / 4.9e-7 | 144 ms |
+
+Arcs take 4 to 19 times fewer pieces than straight edges (3.6 at `1e-2`, 8 to 19 at `1e-4` to `1e-6`) (a fit of `n` arcs is `O(aim^(-1/3))` against a polyline's `O(aim^(-1/2))`), at about 0.1 to 0.4 ms per piece to prove. The bound is about twice the measured deviation (the dyadic halving stops at the first piece that passes, so the typical piece is inside the aim by half; the bound is the worst piece, and near the ends the cap bound is first order in the box). A circle's quarter takes one box of its polynomial and about 30 near its ends (`34 us` to `45 us`), whatever the aim.
+
+Open questions:
+1. A wider arc (to a half turn) and a better junction would cut the counts; each needs its own simplicity argument.
+2. `FreeForm::Arcs { aim }` in DX4's writer (R12 has no SPLINE or ELLIPSE): the writer converts from pieces and would call `fit_path` before `exact_piece`; not wired.
+3. A closed curve's seam tangent and an interior cusp.
+
+## 25. DX10 as built (11-29)
+
+The file around the entities (`scx-dxf/src/file.rs`; `write.rs`), closing §22's open question 2: DX4 wrote entities only, and `write_dxf` and `write_shapes` now write, by default, a file with what the format needs besides them. TEXT and MTEXT (§22 open question 3) are not touched.
+
+### 25.1 What exists
+
+- **`WriteOptions { file: FileModel, units: Units, .. }`** (both new, `Copy` kept). `FileModel::Complete` is the default; `FileModel::Entities` is DX4's file unchanged in structure (a header and the entities). `units` is `$INSUNITS`; the default is `Units::Unitless` (0): the writer does not know what the numbers are, so it says so.
+- **R2000 (`AC1015`), complete**, in the reference's order:
+  - `HEADER`: `$ACADVER`, `$DWGCODEPAGE` (`ANSI_1252`: every byte written is ASCII), `$INSBASE`, `$HANDSEED`, `$CLAYER`, `$INSUNITS`, `$MEASUREMENT` (0 for the inch, foot, mile, microinch, mil, yard and the four US survey units, 1 for the rest of the table, absent for an unstated or unknown unit), and `$EXTMIN`/`$EXTMAX` when there are entities.
+  - `CLASSES`: `ACDBDICTIONARYWDFLT`, `ACDBPLACEHOLDER`, `LAYOUT`.
+  - `TABLES`, all nine, the empty ones included: `VPORT` (`*Active`, looking down on the extent, centred on it, a height of 1.1 times the larger of its height and width over 1.5, so the file opens zoomed to fit), `LTYPE` (`ByBlock`, `ByLayer`, `Continuous`), `LAYER` (`0` and the entities' layer, each with lineweight -3 and the `Normal` plot style), `STYLE` (`Standard`), `VIEW`, `UCS`, `APPID` (`ACAD`), `DIMSTYLE` (`Standard`; the record's handle is group 105), `BLOCK_RECORD` (`*Model_Space`, `*Paper_Space`, each naming its layout).
+  - `BLOCKS`: `*Model_Space` and `*Paper_Space`, each a `BLOCK` and an `ENDBLK` owned by its block record (the paper space's with group 67).
+  - `ENTITIES`: every entity carries its owner (group 330, the model-space block record).
+  - `OBJECTS`: the root dictionary (`ACAD_GROUP`, `ACAD_LAYOUT`, `ACAD_PLOTSTYLENAME`), an empty group dictionary, the layout dictionary with the `Model` and `Layout1` `LAYOUT` objects (each pointing at its block record, which points back), and the plot style dictionary (with default) holding the `Normal` placeholder.
+- **Handles.** The file model's are fixed below `0x100` (a layer after layer `0` from `0x30`); entities run from `0x100`; `$HANDSEED` is the next free one.
+- **R12 (`AC1009`), complete, is the minimal form kept**: `HEADER` (`$ACADVER`, `$INSBASE`, `$CLAYER`, `$INSUNITS`, the extent), `TABLES` with `LTYPE` (`CONTINUOUS`), `LAYER` (`0` and the entities' layer) and `STYLE` (`STANDARD`), `ENTITIES`, `EOF`. No handles, as before.
+- **`scx_testkit::dxf::{FileStructure, R2000_STRUCTURE, R12_STRUCTURE, check_structure, pairs}`**: the structure as data (sections in order, tables with the records each must hold, blocks, classes, root dictionary keys, layouts) and a checker that adds: counts in group 70 equal the records, `ENDTAB`/`ENDSEC`/`BLOCK`/`ENDBLK` balance, every entity's layer is in the layer table, handles are unique, every owner and pointer (330, 340, 350, 390) resolves, `$HANDSEED` is above every handle, every entity's owner is the model-space block record, the root dictionary reaches the layout dictionary and each layout is a `LAYOUT` whose block record points back, `Normal` is a plot style, and R12 has no handles.
+
+### 25.2 Where the truth comes from, and what it is not
+
+The structure is kept as data in the testkit from the format reference's list of what a drawing holds (the section order, the nine tables, the two blocks, the root dictionary and layouts), and cross-checked against the pin's writer, which opens in AutoCAD and records two lessons the reference states less plainly: a strict reader refuses a file that leaves an empty table out (the pin's #9144), and R2000 wants a lineweight and a plot style on every layer (hence `ACAD_PLOTSTYLENAME`, `Normal` and the `CLASSES`). No port of the pin's shape: its `Out` and handle scheme are its own; this writer's fixed handles and one-pass assembly are different.
+
+**Not verified against AutoCAD itself.** No AutoCAD, and no ODA or other consumer of the format, is available in this environment. What is checked is that the file is internally consistent by the checker above, that DX2's `read` reads it (the units, version, blocks and entities), and that it has the same structure as the pin's writer. Whether AutoCAD opens it without a repair message is for Brett to try: a file from `write_dxf` with one entity of each kind is the test.
+
+### 25.3 Decisions, for and against
+
+1. **`Complete` is the default, with `Entities` kept.** For: a caller who writes a file wants one that opens; the bare form is a test and diagnostic form. Against: the default output of every existing caller changes (4.4 KB more for R2000); tests and callers that read the section list had to follow (DX4's `entities` decoder now ignores the other sections and its section-list test names both forms).
+2. **One layer in the tables, the options' layer.** For: that is what the writer takes (one `layer` option); the table carries `0` and it. Against: a multi-layer drawing needs per-shape layers in the API, which is not here; the tables are written from a list so it is a small change.
+3. **The extent is a box that encloses, not a fit.** For: `$EXTMIN`/`$EXTMAX` and the `*Active` view need only hold the drawing (an arc's box is its disc's, an ellipse's the disc of its major semi-axis, a spline's its control hull, a bulge's the disc about the chord midpoint at the arc's radius plus the chord). Against: the view is larger than a fitted one for arcs; AutoCAD recomputes it on a zoom to extents.
+4. **Units are `Unitless` unless the caller says.** For: no invented unit (04's rule). Against: a caller that forgets writes a file that is unitless, which AutoCAD reads as the unit of its settings.
+5. **`$MEASUREMENT` only from known units.** For: no guess. Against: an unstated unit leaves the default (English).
+6. **The R12 minimal form has `$INSUNITS`.** For: units survive in R12 too (DX2 reads it). Against: a strict R12 reader may not know the variable; LibreCAD and QCAD write it in R12, and AutoCAD ignores unknown header variables, but this is not tried here.
+7. **A smaller `DIMSTYLE` than AutoCAD's own.** For: the pin writes a name and a flag, and AutoCAD fills the defaults (a long list copied from memory is a worse risk). Against: not tried here.
+8. **Layout object values** (sheet 420 by 297, plot flags 16, 32, 128, 512, 1024) are the pin's. For: they are known to open. Against: arbitrary; the layout is not meant to be printed from.
+
+### 25.4 Tests (`scx-dxf/tests/corpus.rs`, 2 new; `tests/write.rs`, 1 changed)
+
+- `a_written_file_reads_back_to_the_corpus_truth_in_both_versions`: 40 rounds per version of 8 random entities from `scx_testkit::dxf::entity` (R12: line, circle, arc, polylines; R2000 adds ellipse and spline, rational included), turned into `PathShape`s, written, read with DX2's `read` and compared with the corpus checker (`check_entity`: geometry, layer, elevation, thickness, normal; the quadrant arcs' exact ends, the bulge radius and sweep `4 atan b`), and where the round is lines, circles and arcs only, the written entity groups equal `entity_groups(truth)` numerically bit for bit after the handle, owner and subclass groups are removed.
+- `the_written_file_has_the_structure_the_reference_lists`: four (layer, units) pairs (`0` with 0, `Walls` with 4, `A-B C` with 1, `walls` with 24) in both versions against the structure data, read by `read` (units, version, the two blocks); the checker rejects a handle twice, a dangling owner, a missing record and a block record that does not point back; the bare form fails the structure and is under a fifth of the size.
+- `the_file_is_sections_the_reader_reads` (`write.rs`): the R2000 sections are `HEADER, CLASSES, TABLES, BLOCKS, ENTITIES, OBJECTS`; the bare form's are `HEADER, ENTITIES`.
+- 74 tests in `scx-dxf` pass (the 72 of before and these two), 288 with `scx-testkit`'s.
+
+### 25.5 Added bytes and time
+
+Release build, a throwaway timer in an uncommitted test (not committed), best of two runs on the main build machine under other jobs' load (the second run's times were about 1.5 times the first's, so only the differences between rows of one run mean anything). "Entities" is `FileModel::Entities`, "Complete" the default. Per entity inside a 1,000-entity file (bytes and microseconds), and the whole file of one entity:
+
+| R2000 entity | per entity: bytes | per entity: bytes, complete | file of one: bare | file of one: complete | fixed overhead |
+|---|---|---|---|---|---|
+| LINE | 100 | 107 | 403 B | 4,799 B | 4,396 B |
+| CIRCLE | 88 | 95 | 396 B | 4,778 B | 4,382 B |
+| ARC | 116 | 123 | 424 B | 4,806 B | 4,382 B |
+| ELLIPSE | 153 | 160 | 513 B | 4,923 B | 4,410 B |
+| SPLINE (cubic) | 269 | 276 | 571 B | 4,967 B | 4,396 B |
+| LWPOLYLINE, 10 vertices | 279 | 286 | 641 B | 5,051 B | 4,410 B |
+| R12 LINE | 64 | 64 | 314 B | 649 B | 335 B |
+| R12 CIRCLE / ARC | 50 / 66 | 50 / 66 | 305 / 321 B | 640 / 656 B | 335 B |
+| R12 POLYLINE, 10 vertices | 527 | 527 | 836 B | 1,171 B | 335 B |
+
+- **Fixed overhead** (the file model): about 4.4 KB for R2000, 335 B for R12, independent of the entities. Time: the whole file of one entity went from 4.5 us to 24.6 us (R2000 line) and 2.8 to 4.7 us (R12); about 20 us and 2 us in the run's own units (the earlier quieter run, before the pin's lessons were added, gave 13.6 us). It is paid once per file.
+- **Per entity**: R2000 +7 bytes (the `330` owner group, `330\n1F\n`); R12 +0. Time per entity inside a 1,000-entity file is the same to within the noise (R2000 line 1.42 us bare against 1.04 us complete in the one run; 0.77 and 0.77 in the quieter one). The extent bookkeeping (a box per entity, a handful of comparisons) is in both rows and is not separable from the noise. The header the bare form writes grew by `$INSBASE`, `$CLAYER`, `$INSUNITS` and the extent, so the bare file of one is 73 B larger than DX4's (330 B) and the DX4 per-entity table of §22.4 is unchanged to within 3 bytes.
+
+### 25.6 Open questions
+
+1. **Brett: open one file from `write_dxf` in AutoCAD** (R2000 and R12) and report any repair message; decisions 6 and 7 are the likeliest causes.
+2. Per-shape layers in the writer's API, and then one `LAYER` record each (decision 2).
+3. Linetypes beyond `Continuous` and layer colours (the pin has DASHED and HIDDEN with colour per layer).
+4. `$EXTMIN`/`$EXTMAX` and the view as a fit (certified boxes from `scx_planar`) rather than an enclosure.
+5. TEXT and MTEXT (§22 open question 3), the `STYLE` table's use by text, and the `\U+XXXX` encoding on the write side.
