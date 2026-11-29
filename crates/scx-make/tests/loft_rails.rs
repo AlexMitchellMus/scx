@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! `loft_rails` (research 75 MK10b), judged against closed forms: the frustum on one
+//! `loft_rails` (research 75 `MK10b`), judged against closed forms: the frustum on one
 //! straight rail (its volume and the rail on the skin), four rails bulging a square loft's
 //! sides (each rail on the skin, sampled), six straight rails round a circle-to-circle
 //! frustum (the cone's wall), and the refusals.
@@ -23,6 +23,7 @@ use scx_make::loft::{
 };
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
@@ -211,7 +212,7 @@ fn six_rails_round_a_circle_to_circle_frustum_stay_on_the_skin() {
     let rails: Vec<NurbsCurve<3>> = (0..6_u32)
         .map(|i| {
             let a = core::f64::consts::TAU * f64::from(i) / 6.0;
-            let (c, s) = (a.cos(), a.sin());
+            let (s, c) = fmath::sin_cos(a);
             bezier(vec![[5.0 * c, 5.0 * s, 0.0], [10.0 * c, 10.0 * s, 10.0]])
         })
         .collect();
@@ -233,7 +234,7 @@ fn six_rails_round_a_circle_to_circle_frustum_stay_on_the_skin() {
                 let u = d.x_min() + (d.x_max() - d.x_min()) * f64::from(i) / 8.0;
                 let v = d.y_min() + (d.y_max() - d.y_min()) * f64::from(j) / 8.0;
                 let p = s.point([u, v], [Approach::Above; 2]).unwrap();
-                let r = p[0].hypot(p[1]);
+                let r = fmath::hypot(p[0], p[1]);
                 assert!((r - (5.0 + p[2] / 2.0)).abs() <= 1e-6, "{p:?}");
             }
         }

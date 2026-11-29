@@ -6702,3 +6702,6 @@ Open.
 - The four-rail case is the slowest (3.87 ms), against 113 us for one rail. Its sections are
   refined to eight spans and it takes a station, but how that time splits between the warp, the
   skin and the certificate is not measured yet.
+
+Lint fix (MK10c, 11-29): the rail files now pass clippy. They use `scx_num::fmath` for `sin`,
+`cos`, `hypot` and `powi` (01 §8.3), and plain products for squares; no result changed.
