@@ -13,7 +13,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use super::{EPS, curve_spans, defect, forms, local_net, max_ratio, restricted};
 use crate::error::SurfaceError;
-use crate::nurbs_invert::{farther_than, invert, local_foot, patches, up};
+use crate::nurbs_invert::{Patch, farther_than, invert, local_foot, patches, up};
 
 /// The most times one segment of the correspondence is halved.
 const MAX_HALVINGS: usize = 12;
@@ -84,163 +84,265 @@ pub fn span_bound(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<SpanBound, SurfaceError> {
-    let tol = tol.length().mm();
-    for n in [a, b] {
-        let (tl, th) = (rail.domain().min(), rail.domain().max());
-        if !(tl <= n.t && n.t <= th) {
-            return Err(SurfaceError::OffRail { at: n.t });
+    SpanCertificate::new(surface, rail).bound(a, b, tol, budget, stop)
+}
+
+/// [`span_bound`] for many spans of one surface and one rail: the surface's Bezier patches,
+/// the rail's spans and the knot lines are built once, at the first span, and each patch's
+/// forms when a segment first lands in it, then shared by every later span. The bounds are
+/// [`span_bound`]'s, bit for bit.
+#[derive(Debug)]
+pub struct SpanCertificate<'a> {
+    surface: &'a NurbsSurface<3>,
+    rail: &'a NurbsCurve<3>,
+    prepared: Option<Prepared>,
+}
+
+/// What every span of a [`SpanCertificate`] shares.
+#[derive(Debug)]
+struct Prepared {
+    /// The centre of the rail's control points, the frame's origin.
+    centre: Point3,
+    patches: Vec<Patch>,
+    /// Each patch's forms about `centre`, once a segment has landed in it.
+    forms_of: Vec<Option<Piece>>,
+    rails: Vec<(f64, f64, [Bounded; 4])>,
+    /// The surface's `u` and `v` knot lines and the rail's knots.
+    knots: [Vec<f64>; 3],
+    /// The largest diagonal degree `p + q`.
+    most: usize,
+    binomials: Vec<Vec<f64>>,
+}
+
+/// The frame's axes.
+const UNIT: [Vec3; 3] = [
+    Vec3::new(1.0, 0.0, 0.0),
+    Vec3::new(0.0, 1.0, 0.0),
+    Vec3::new(0.0, 0.0, 1.0),
+];
+
+impl Prepared {
+    fn new(surface: &NurbsSurface<3>, rail: &NurbsCurve<3>) -> Result<Self, SurfaceError> {
+        // The coefficients about the centre of the rail's control points: the distance is a
+        // length, so the shift rounds as one.
+        let centre = centre(rail.points());
+        let patches = patches(surface);
+        let mut rails = Vec::new();
+        for (s0, s1, net) in curve_spans(rail, centre, UNIT) {
+            rails.push((s0, s1, forms(&net, (rail.degree(), 0))?));
         }
-        for (axis, x) in [(ParamAxis::U, n.uv.x), (ParamAxis::V, n.uv.y)] {
-            let k = surface.knots(axis);
-            let p = surface.degree(axis);
-            let (lo, hi) = (
-                k.get(p).copied().unwrap_or(f64::NAN),
-                k.get(k.len().saturating_sub(p + 1))
-                    .copied()
-                    .unwrap_or(f64::NAN),
-            );
-            if !(lo <= x && x <= hi) {
-                return Err(SurfaceError::OutsideDomain {
-                    axis,
-                    min: x,
-                    max: x,
-                });
+        let lines = |f: &dyn Fn(&Patch) -> [f64; 2]| {
+            let mut v: Vec<f64> = patches.iter().flat_map(f).collect();
+            v.sort_by(f64::total_cmp);
+            v.dedup();
+            v
+        };
+        let knots = [
+            lines(&|p| [p.lo.x, p.hi.x]),
+            lines(&|p| [p.lo.y, p.hi.y]),
+            {
+                let mut v: Vec<f64> = rails.iter().flat_map(|r| [r.0, r.1]).collect();
+                v.sort_by(f64::total_cmp);
+                v.dedup();
+                v
+            },
+        ];
+        let most = patches
+            .iter()
+            .map(|p| p.degrees.0 + p.degrees.1)
+            .max()
+            .unwrap_or(0);
+        let binomials = if most > MAX_DIAGONAL {
+            Vec::new()
+        } else {
+            pascal(most)
+        };
+        Ok(Self {
+            centre,
+            forms_of: vec![None; patches.len()],
+            patches,
+            rails,
+            knots,
+            most,
+            binomials,
+        })
+    }
+}
+
+impl<'a> SpanCertificate<'a> {
+    /// The certificate of `rail` against `surface`; nothing is built until the first span.
+    #[must_use]
+    pub fn new(surface: &'a NurbsSurface<3>, rail: &'a NurbsCurve<3>) -> Self {
+        Self {
+            surface,
+            rail,
+            prepared: None,
+        }
+    }
+
+    /// The proved bound of the distance between the surface and the rail between the nodes
+    /// `a` and `b`: [`span_bound`]'s, with its errors.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`span_bound`].
+    pub fn bound(
+        &mut self,
+        a: Node,
+        b: Node,
+        tol: Accuracy,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<SpanBound, SurfaceError> {
+        let (surface, rail) = (self.surface, self.rail);
+        let tol = tol.length().mm();
+        for n in [a, b] {
+            let (tl, th) = (rail.domain().min(), rail.domain().max());
+            if !(tl <= n.t && n.t <= th) {
+                return Err(SurfaceError::OffRail { at: n.t });
+            }
+            for (axis, x) in [(ParamAxis::U, n.uv.x), (ParamAxis::V, n.uv.y)] {
+                let k = surface.knots(axis);
+                let p = surface.degree(axis);
+                let (lo, hi) = (
+                    k.get(p).copied().unwrap_or(f64::NAN),
+                    k.get(k.len().saturating_sub(p + 1))
+                        .copied()
+                        .unwrap_or(f64::NAN),
+                );
+                if !(lo <= x && x <= hi) {
+                    return Err(SurfaceError::OutsideDomain {
+                        axis,
+                        min: x,
+                        max: x,
+                    });
+                }
             }
         }
-    }
-    // The coefficients about the centre of the rail's control points: the distance is a
-    // length, so the shift rounds as one.
-    let centre = centre(rail.points());
-    let unit = [
-        Vec3::new(1.0, 0.0, 0.0),
-        Vec3::new(0.0, 1.0, 0.0),
-        Vec3::new(0.0, 0.0, 1.0),
-    ];
-    let mut pieces = Vec::new();
-    let patches = patches(surface);
-    for patch in &patches {
-        let net = local_net(&patch.net, centre, unit);
-        pieces.push((patch.lo, patch.hi, forms(&net, patch.degrees)?));
-    }
-    let mut rails = Vec::new();
-    for (s0, s1, net) in curve_spans(rail, centre, unit) {
-        rails.push((s0, s1, forms(&net, (rail.degree(), 0))?));
-    }
-    let lines = |f: &dyn Fn(&Piece) -> [f64; 2]| {
-        let mut v: Vec<f64> = pieces.iter().flat_map(f).collect();
-        v.sort_by(f64::total_cmp);
-        v.dedup();
-        v
-    };
-    let knots = [lines(&|p| [p.0.x, p.1.x]), lines(&|p| [p.0.y, p.1.y]), {
-        let mut v: Vec<f64> = rails.iter().flat_map(|r| [r.0, r.1]).collect();
-        v.sort_by(f64::total_cmp);
-        v.dedup();
-        v
-    }];
-    let most = pieces
-        .iter()
-        .map(|p| p.2[3].f.degrees().0 + p.2[3].f.degrees().1)
-        .max()
-        .unwrap_or(0);
-    if most > MAX_DIAGONAL {
-        return Ok(SpanBound::Unbounded);
-    }
-    let binomials = pascal(most);
-    let mut worst = 0.0_f64;
-    let mut segments = 0_usize;
-    let mut work = vec![Segment {
-        uv0: a.uv,
-        t0: a.t,
-        uv1: b.uv,
-        t1: b.t,
-        depth: 0,
-    }];
-    while let Some(seg) = work.pop() {
-        budget.charge(1).map_err(SurfaceError::Exhausted)?;
-        stop.check().map_err(|_| SurfaceError::Stopped)?;
-        segments += 1;
-        if let Some(parts) = cut(seg, &knots) {
-            work.extend(parts);
-            continue;
-        }
-        let uv_mid = seg.uv0.midpoint(seg.uv1);
-        let t_mid = 0.5 * (seg.t0 + seg.t1);
-        let inside = |lo: f64, x: f64, hi: f64| lo <= x && x <= hi;
-        let (Some(piece), Some(span)) = (
-            pieces
-                .iter()
-                .find(|(lo, hi, _)| inside(lo.x, uv_mid.x, hi.x) && inside(lo.y, uv_mid.y, hi.y)),
-            rails.iter().find(|(s0, s1, _)| inside(*s0, t_mid, *s1)),
-        ) else {
-            // The nodes are inside both domains, and so is every segment between them.
-            return Err(SurfaceError::Defect {
-                reason: "a span's segment outside the surface's patches or the rail's spans",
-            });
+        let prepared = match &mut self.prepared {
+            Some(p) => p,
+            slot @ None => slot.insert(Prepared::new(surface, rail)?),
         };
-        let bound = segment_bound(piece, span, seg, &binomials)?;
-        let wide = bound.is_none_or(|b| b > tol);
-        if wide && seg.depth < MAX_HALVINGS && segments < MAX_SEGMENTS {
-            // The rail's middle found on the surface: the new node (the line's middle where
-            // the foot is off the surface's domain).
-            let q = rail
-                .point(t_mid, Approach::Above)
-                .map_err(|_| SurfaceError::Defect {
-                    reason: "a rail's point inside its domain could not be evaluated",
-                })?;
-            let q = Point3::new(q[0], q[1], q[2]);
-            // Newton from the line's middle finds the node where it is near (any node
-            // serves the bound). Where it finds none within `tol`, the decision search may
-            // prove the rail's point farther than `tol` from the whole surface, so no
-            // correspondence brings this piece within it; only where it cannot does the
-            // global search decide.
-            let foot = match local_foot(surface, q, uv_mid, budget, stop)? {
-                Some((at, distance)) if distance <= tol => Some(at),
-                _ if farther_than(&patches, q, tol, budget, stop)? == Some(true) => None,
-                _ => {
-                    let f = invert(surface, q, Some(uv_mid), None, budget, stop)?.into_foot();
-                    (f.distance <= tol).then_some(f.at)
-                }
-            };
-            let Some(foot) = foot else {
-                // No correspondence brings this piece within the tolerance.
-                match bound {
-                    Some(b) => worst = worst.max(b),
-                    None => return Ok(SpanBound::Unbounded),
-                }
+        if prepared.most > MAX_DIAGONAL {
+            return Ok(SpanBound::Unbounded);
+        }
+        let Prepared {
+            centre,
+            patches,
+            forms_of,
+            rails,
+            knots,
+            binomials,
+            ..
+        } = prepared;
+        let (centre, unit) = (*centre, UNIT);
+        let mut worst = 0.0_f64;
+        let mut segments = 0_usize;
+        let mut work = vec![Segment {
+            uv0: a.uv,
+            t0: a.t,
+            uv1: b.uv,
+            t1: b.t,
+            depth: 0,
+        }];
+        while let Some(seg) = work.pop() {
+            budget.charge(1).map_err(SurfaceError::Exhausted)?;
+            stop.check().map_err(|_| SurfaceError::Stopped)?;
+            segments += 1;
+            if let Some(parts) = cut(seg, knots) {
+                work.extend(parts);
                 continue;
+            }
+            let uv_mid = seg.uv0.midpoint(seg.uv1);
+            let t_mid = 0.5 * (seg.t0 + seg.t1);
+            let inside = |lo: f64, x: f64, hi: f64| lo <= x && x <= hi;
+            let (Some(at), Some(span)) = (
+                patches.iter().position(|p| {
+                    inside(p.lo.x, uv_mid.x, p.hi.x) && inside(p.lo.y, uv_mid.y, p.hi.y)
+                }),
+                rails.iter().find(|(s0, s1, _)| inside(*s0, t_mid, *s1)),
+            ) else {
+                // The nodes are inside both domains, and so is every segment between them.
+                return Err(SurfaceError::Defect {
+                    reason: "a span's segment outside the surface's patches or the rail's spans",
+                });
             };
-            let uv = if pieces
-                .iter()
-                .any(|(lo, hi, _)| inside(lo.x, foot.x, hi.x) && inside(lo.y, foot.y, hi.y))
-            {
-                foot
-            } else {
-                uv_mid
+            let piece = match (forms_of.get_mut(at), patches.get(at)) {
+                (Some(Some(piece)), _) => piece,
+                (Some(slot), Some(patch)) => {
+                    let net = local_net(&patch.net, centre, unit);
+                    slot.insert((patch.lo, patch.hi, forms(&net, patch.degrees)?))
+                }
+                _ => {
+                    return Err(SurfaceError::Defect {
+                        reason: "a span's segment outside the surface's patches or the rail's spans",
+                    });
+                }
             };
-            let depth = seg.depth + 1;
-            work.push(Segment {
-                uv0: uv,
-                t0: t_mid,
-                uv1: seg.uv1,
-                t1: seg.t1,
-                depth,
-            });
-            work.push(Segment {
-                uv0: seg.uv0,
-                t0: seg.t0,
-                uv1: uv,
-                t1: t_mid,
-                depth,
-            });
-            continue;
+            let bound = segment_bound(piece, span, seg, binomials)?;
+            let wide = bound.is_none_or(|b| b > tol);
+            if wide && seg.depth < MAX_HALVINGS && segments < MAX_SEGMENTS {
+                // The rail's middle found on the surface: the new node (the line's middle where
+                // the foot is off the surface's domain).
+                let q = rail
+                    .point(t_mid, Approach::Above)
+                    .map_err(|_| SurfaceError::Defect {
+                        reason: "a rail's point inside its domain could not be evaluated",
+                    })?;
+                let q = Point3::new(q[0], q[1], q[2]);
+                // Newton from the line's middle finds the node where it is near (any node
+                // serves the bound). Where it finds none within `tol`, the decision search may
+                // prove the rail's point farther than `tol` from the whole surface, so no
+                // correspondence brings this piece within it; only where it cannot does the
+                // global search decide.
+                let foot = match local_foot(surface, q, uv_mid, budget, stop)? {
+                    Some((at, distance)) if distance <= tol => Some(at),
+                    _ if farther_than(patches, q, tol, budget, stop)? == Some(true) => None,
+                    _ => {
+                        let f = invert(surface, q, Some(uv_mid), None, budget, stop)?.into_foot();
+                        (f.distance <= tol).then_some(f.at)
+                    }
+                };
+                let Some(foot) = foot else {
+                    // No correspondence brings this piece within the tolerance.
+                    match bound {
+                        Some(b) => worst = worst.max(b),
+                        None => return Ok(SpanBound::Unbounded),
+                    }
+                    continue;
+                };
+                let uv = if patches
+                    .iter()
+                    .any(|p| inside(p.lo.x, foot.x, p.hi.x) && inside(p.lo.y, foot.y, p.hi.y))
+                {
+                    foot
+                } else {
+                    uv_mid
+                };
+                let depth = seg.depth + 1;
+                work.push(Segment {
+                    uv0: uv,
+                    t0: t_mid,
+                    uv1: seg.uv1,
+                    t1: seg.t1,
+                    depth,
+                });
+                work.push(Segment {
+                    uv0: seg.uv0,
+                    t0: seg.t0,
+                    uv1: uv,
+                    t1: t_mid,
+                    depth,
+                });
+                continue;
+            }
+            match bound {
+                Some(b) => worst = worst.max(b),
+                None => return Ok(SpanBound::Unbounded),
+            }
         }
-        match bound {
-            Some(b) => worst = worst.max(b),
-            None => return Ok(SpanBound::Unbounded),
-        }
+        Ok(SpanBound::Bounded(Length::from_mm(worst)))
     }
-    Ok(SpanBound::Bounded(Length::from_mm(worst)))
 }
 
 /// The centre of the box of `points`.
