@@ -281,7 +281,7 @@ fn enclose_curve(curve: &Curve, interval: Extent1d) -> Option<Extent3d> {
         EDGE_PARTS
     };
     parts(interval.min(), interval.max(), n)
-        .map(|(a, b)| point_box(curve.point_over(Ivl::new(a, b))))
+        .map(|(a, b)| point_box(curve.enclose_over(a, b)))
         .try_fold(None, |acc: Option<Extent3d>, bx| {
             let bx = bx?;
             Some(Some(acc.map_or(bx, |a| a.union(bx))))
