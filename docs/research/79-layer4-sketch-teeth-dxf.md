@@ -918,3 +918,45 @@ To add under 06's "Rules that follow":
 - The 11-29 revision applied `review-79.md`'s blocking and should-fix findings and the
   coordinator's rulings. Its new claims (§1.3, §2.2, §3.1, §4.1, §4.2) were read at the pin with
   grep and sed.
+
+## 11. DX1 as built (11-29)
+
+`scx-dxf`, new crate on `scx-planar` in `layers.txt` (it depends only on `scx-num` so far; DX2 adds `scx-planar` and `scx-nurbs`). The tokenizer and the section structure; no entities.
+
+Public API (all non-exhaustive where a variant may be added):
+- `Tokens::new(&[u8]) -> Result<Tokens, DxfError>`, `Tokens::next_group(&mut Budget, &Stop) -> Result<Option<Group<'a>>, DxfError>`, `format()` (`Format::{Ascii, Binary { wide }}`) and `line()`.
+- `Group { code: i32, value: Value<'a> }`; `Value::{Text(&'a [u8]), Int(i64), Real(f64)}`. Text is the raw bytes of the line (or of the binary string), never decoded: the file's code page (`$DWGCODEPAGE`) is a later reader step, and bytes that are not UTF-8 are not an error.
+- `value_kind(code) -> Option<ValueKind>` (`Text, Real, Int16, Int32, Int64, Flag`): the reference's "group code value types" table.
+- `Reader::new`, `Reader::next_item(&mut Budget, &Stop) -> Result<Option<Item<'a>>, DxfError>`, `Item::{Section(name), Group(g), EndSection}`: `SECTION`, its group 2 name, the groups, `ENDSEC` and `EOF`; comments (999) between sections are skipped.
+- `DxfError { line: u64, cause: DxfCause }` with `kind()`; `DxfCause::{Malformed(Malformed), Unsupported(Unsupported), Exhausted, Cancelled}`; `Malformed::{BadCode, BadInteger, BadReal, MissingValue, Truncated, UnterminatedText, UnknownGroup { code }, SectionWithoutName, NestedSection, EndWithoutSection, UnclosedSection, GroupOutsideSection { code }}`; `Unsupported::Dwg`.
+
+Behaviour.
+- **ASCII.** Two lines per group, `\n` or `\r\n` (a lone `\r` is not a line end), a UTF-8 byte order mark skipped, spaces and tabs around a code or a number ignored, a final line without a line end read, trailing blank lines and a Ctrl-Z ignored. Numbers are read as files write them (`+5`, `-.5`, `5.`, `1E-3`); `nan`, `inf`, an overflowing integer and text are `BadReal` or `BadInteger`. A group code with no type in the reference is read as text in ASCII (its line is a line whatever it holds), and `UnknownGroup` in binary, where the type fixes the length.
+- **Binary.** After the 22-byte sentinel, a code (2 bytes from R13, or 1 byte with 255 escaping a 2-byte code before it) and a value by its type: zero-terminated text, a little-endian double (finite only), 16, 32 or 64-bit integer, a one-byte flag. The width is not announced: the first two bytes read as one 2-byte code that the reference defines make the file wide, otherwise narrow. A file starts `0 SECTION` or a comment (999), so real files are never in doubt; a narrow file whose first group is code 2 with an empty text reads wide (documented, tested around).
+- **`line`** is the code's line in ASCII (1-based) and the group's place (1-based) in binary.
+- **Limits are the Budget, not refusals.** A group costs 1 unit and 1 more per 64 bytes it spans, so a 2 MB value costs 31,000 and a file's work is a function of its bytes. Nothing refuses by size, count or nesting; `Stop` is looked at every 1,024 groups. Elevation (38), thickness (39) and a bulge of any size (42, including `|b| > 1`) are ordinary reals here: nothing in the tokenizer judges a value.
+- **Deterministic and total:** the same bytes give the same groups or the same error, and no input panics.
+
+Decisions.
+1. **Raw text, typed numbers** (review point 2). For: code pages are the reader's business, and the tokenizer stays allocation-free and total. Against: every consumer decodes; `Value::Text` offers no `as_str`. A later accessor can add one without changing the type.
+2. **A reader layer in DX1** (`Reader`, `Item`), beyond bare tokens: the row asks for sections, and section errors (`NestedSection`, `UnclosedSection`, `GroupOutsideSection`) are typed and placed. Tables, blocks and entities are DX2's, over `Item`. Against: the pair of types may change with DX2; both are small.
+3. **Unknown ASCII codes are text, unknown binary codes an error.** For: ASCII lines are self-delimiting, so a file with a code the reference lacks (a vendor's) still reads; binary has no way to find the value's end. Against: a typo reads as text, to be judged by the reader that wants the group.
+4. **No `Iterator`**: `next_group` takes the budget and stop, so it is a method, not `Iterator::next`.
+5. **The test generators live in the test file**, not in `scx-testkit` (01:1288's "same generators"): the recipe is a list of groups written as ASCII and as both binary widths. A move into testkit is for DX2's entity recipes, when `scx-testkit` may depend on `scx-dxf`.
+6. **No-panic coverage is `proptest`**, as the review asked, not a `cargo-fuzz` crate (none exists in the repo): 512 cases each of arbitrary bytes, DXF-alphabet text, binary behind the sentinel, and mutated valid files, plus a deterministic xorshift version of the same over 4,000 files, plus hand-made malformed cases. `proptest` is added to `layers.txt` `[external]` (dev-dependencies only; the list was empty): **this loosens a rule and is for the coordinator to accept or revert** (reverting means deleting the `proptest!` block and the dev-dependency; the xorshift test and the hand-made cases stay).
+
+Tests (`scx-dxf/tests/tokens.rs`, 15, one an `#[ignore]` measurement):
+- A drawing in the reference's layout (`$ACADVER`, `$INSUNITS`, a LINE, an LWPOLYLINE-ish mix of every value type, xdata, a comment) reads back as written from ASCII (LF and CRLF) and from binary in both widths, and the three give the same section items.
+- The type table at 32 codes (10 real, 70 16-bit, 90 32-bit, 160 64-bit, 290 flag, 1071 32-bit, ...) and 6 codes with no type.
+- Real-world quirks: a BOM, CRLF and LF mixed, padded codes and values, no final line end, a Ctrl-Z; numbers as files write them.
+- Every cause with its line: bad code (and 7 odd code lines), bad real (`abc`, `nan`), bad integer (`1.5`, overflow), a missing value, section structure (5), a DWG, binary truncation by group, unterminated text, an unknown group, a non-finite double, a binary sentinel cut short.
+- The budget: each of 4 limits below the work ends the read `Exhausted`, a set stop `Cancelled`; a 2 MB non-UTF-8 value is read whole and costs more than its bytes / 64.
+- Any recipe of groups round-trips in ASCII and both binary widths (proptest); arbitrary, DXF-alphabet, binary-tail and mutated inputs never panic, read the same twice, and spend at most the budget plus the bytes / 64 (proptest, and the xorshift version).
+
+Measured (release, server build machine, a generated 10 MB file of LINE entities, groups read through `Reader` and the reals summed): ASCII 10,000,056 bytes, 850,169 items, 15.2 ms, 659 MB/s; binary 10,000,051 bytes, 1,147,205 items, 7.3 ms, 1,372 MB/s (best of 5). The pin's reader allocates a `(i32, String)` per group; this one allocates nothing.
+
+Open questions:
+- Whether `scx-testkit` should hold the group generators now (it would have to depend on `scx-dxf`).
+- A `Value::as_str` or a code-page decoder, in the reader that learns `$DWGCODEPAGE`.
+- Whether the width guess should look further than the first group before settling.
+- Whether `proptest` belongs in `[external]` (decision 6).

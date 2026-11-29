@@ -7,6 +7,7 @@ scx-algo
 scx-nurbs-surface
 scx-curve
 scx-planar
+scx-dxf
 scx-surface
 scx-ssi
 scx-brep
@@ -45,6 +46,8 @@ xtask
 # the libraries use only the standard library. The pinned solidcore may never be listed
 # here; only a [difftest] or [bench] crate may depend on it.
 [external]
+# Property tests of the readers (scx-dxf); dev-dependencies only.
+proptest
 
 # Crates outside the workspace that a [bench] crate alone may use, as dev-dependencies only:
 # the timing and instruction-count harnesses.
