@@ -30,9 +30,11 @@
 //! | only a wall's length vanishing is an event | also a vertex reaching another piece, two pieces touching, a corner parting, a radius reaching 0 |
 //! | an angle past 90° is read as the angle's tangent (DOC-5) | [`OffsetError::AngleOutOfRange`] for `|θ| >= 90°` |
 
+use core::cmp::Ordering;
 use core::f64::consts::{FRAC_PI_2, TAU};
 use core::fmt;
 use core::ops::{Add, Mul, Neg, Sub};
+use std::collections::BinaryHeap;
 
 use scx_num::certified::Verdict;
 use scx_num::error::ErrorKind;
@@ -251,6 +253,13 @@ pub enum OffsetError {
         /// The lower end of the event's bracket.
         event: f64,
     },
+    /// The height is past the reach the event search covered ([`offset_within`]).
+    PastReach {
+        /// The height asked for.
+        height: f64,
+        /// The reach.
+        reach: f64,
+    },
 }
 
 impl OffsetError {
@@ -260,7 +269,8 @@ impl OffsetError {
         match self {
             Self::AngleOutOfRange { .. }
             | Self::HeightOutOfRange { .. }
-            | Self::PastEvent { .. } => ErrorKind::Refused,
+            | Self::PastEvent { .. }
+            | Self::PastReach { .. } => ErrorKind::Refused,
         }
     }
 
@@ -271,6 +281,7 @@ impl OffsetError {
             Self::AngleOutOfRange { .. } => "AngleOutOfRange",
             Self::HeightOutOfRange { .. } => "HeightOutOfRange",
             Self::PastEvent { .. } => "PastEvent",
+            Self::PastReach { .. } => "PastReach",
         }
     }
 }
@@ -290,6 +301,9 @@ impl fmt::Display for OffsetError {
                     "height {height} is at or past the first event at {event}"
                 )
             }
+            Self::PastReach { height, reach } => {
+                write!(f, "height {height} is past the searched reach {reach}")
+            }
         }
     }
 }
@@ -308,11 +322,22 @@ pub struct Offset {
     outer: Vec<Segment>,
     holes: Vec<Vec<Segment>>,
     first: Option<Event>,
+    reach: f64,
 }
 
 /// The offset of `region` under `draft`, its corners filled by `corner`, with its first
 /// event found.
 pub fn offset(region: &Region, draft: Draft, corner: Corner) -> Offset {
+    offset_within(region, draft, corner, f64::INFINITY)
+}
+
+/// The offset of `region` as [`offset`], its first event looked for at heights up to
+/// `reach` only: a taper whose span ends there needs no event beyond it, and the search,
+/// which grows outward in height, stops sooner. Above `reach` nothing is known, and
+/// [`Offset::section`] and [`Offset::joints_at`] refuse heights there
+/// ([`OffsetError::PastReach`]). A `reach` not more than 0 (or NaN) is read as 0.
+pub fn offset_within(region: &Region, draft: Draft, corner: Corner, reach: f64) -> Offset {
+    let reach = if reach > 0.0 { reach } else { 0.0 };
     let tol = region.resolution().zone().mm();
     let outer = region.outer().segments().to_vec();
     let holes: Vec<Vec<Segment>> = region
@@ -331,6 +356,7 @@ pub fn offset(region: &Region, draft: Draft, corner: Corner) -> Offset {
         outer: Vec::new(),
         holes: Vec::new(),
         first: None,
+        reach,
     };
     let dir = o.slope.signum();
     o.add_ring(&outer, LoopId::Outer, region.outer_reversed(), corner, dir);
@@ -348,7 +374,8 @@ pub fn offset(region: &Region, draft: Draft, corner: Corner) -> Offset {
 
 impl Offset {
     /// The first event, or `None` when the shape never changes (an outward draft of a
-    /// convex region, or a zero angle).
+    /// convex region, or a zero angle) up to the reach ([`offset_within`]; unbounded for
+    /// [`offset`]).
     #[must_use]
     pub const fn first_event(&self) -> Option<&Event> {
         self.first.as_ref()
@@ -359,6 +386,7 @@ impl Offset {
         if !(height.is_finite() && height >= 0.0) {
             return Err(OffsetError::HeightOutOfRange { height });
         }
+        self.within_reach(height)?;
         if let Some(e) = &self.first
             && height >= e.bracket[0]
         {
@@ -386,6 +414,37 @@ impl Offset {
             }
         }
         Ok(Section { outer, holes })
+    }
+
+    /// The heights the event search covered: every height up to here, or to the first
+    /// event if that is lower.
+    #[must_use]
+    pub const fn reach(&self) -> f64 {
+        self.reach
+    }
+
+    fn within_reach(&self, height: f64) -> Result<(), OffsetError> {
+        // The search covers the reach and its resolution: a first event found there is
+        // reported, so heights up to it are known.
+        let known = self
+            .first
+            .map_or(self.reach, |e| e.bracket[1].max(e.height).max(self.reach));
+        if height > known + self.tol_height() {
+            return Err(OffsetError::PastReach {
+                height,
+                reach: self.reach,
+            });
+        }
+        Ok(())
+    }
+
+    /// The resolution as a height: the `d` it moves the segments, over the slope.
+    fn tol_height(&self) -> f64 {
+        if self.slope == 0.0 {
+            0.0
+        } else {
+            self.tol / self.slope.abs()
+        }
     }
 
     /// The moved loops' pieces and joints: what a builder of walls needs to know of the
@@ -438,6 +497,7 @@ impl Offset {
         if !(height.is_finite() && height >= 0.0) {
             return Err(OffsetError::HeightOutOfRange { height });
         }
+        self.within_reach(height)?;
         if let Some(e) = &self.first
             && height > e.bracket[1].max(e.height)
         {
@@ -751,11 +811,16 @@ impl Offset {
         }
     }
 
-    /// Every candidate event, as a polynomial and what its root would mean.
-    fn candidates(&self) -> Vec<(Poly, What)> {
+    /// The candidate events each piece and vertex has alone: a piece shrinks to nothing,
+    /// a corner's carriers part, an arc's radius reaches 0.
+    fn local_candidates(&self) -> Vec<(Poly, What)> {
         let mut out = Vec::new();
-        // A piece shrinks to nothing.
         for (k, pc) in self.pieces.iter().enumerate() {
+            if let Carrier::Circle { r, .. } = pc.car
+                && r > 0.0
+            {
+                out.push((Poly::Radius { piece: k }, What::Zero { piece: k }));
+            }
             let (Some(u), Some(v)) = (pc.from, pc.to) else {
                 continue;
             };
@@ -797,52 +862,155 @@ impl Offset {
             };
             out.push((poly, What::Collapse { piece: k }));
         }
-        // A vertex reaches a piece it does not end.
         for (v, vx) in self.verts.iter().enumerate() {
-            let linear = self.lin::<f64>(v).is_some();
-            for k in 0..self.pieces.len() {
-                if k == vx.left || k == vx.right {
-                    continue;
-                }
-                let poly = if linear {
-                    Poly::On { vert: v, piece: k }
-                } else {
-                    let p = [vx.left, vx.right, k];
-                    if !self.concur_ok(p) {
-                        continue;
-                    }
-                    Poly::Concur { p }
-                };
-                out.push((poly, What::Split { vert: v, piece: k }));
-            }
             if matches!(vx.kind, Vert::Meet { .. }) {
                 out.push((Poly::Chord { vert: v }, What::Apart { vert: v }));
             }
         }
-        // Two pieces touch away from their ends; an arc's radius reaches 0.
-        for (a, pa) in self.pieces.iter().enumerate() {
-            if let Carrier::Circle { r, .. } = pa.car
-                && r > 0.0
-            {
-                out.push((Poly::Radius { piece: a }, What::Zero { piece: a }));
+        out
+    }
+
+    /// The candidate a vertex reaching a piece it does not end makes.
+    fn split_candidate(&self, v: usize, k: usize, out: &mut Vec<(Poly, What)>) {
+        let Some(vx) = self.verts.get(v) else {
+            return;
+        };
+        if k == vx.left || k == vx.right {
+            return;
+        }
+        let poly = if self.lin::<f64>(v).is_some() {
+            Poly::On { vert: v, piece: k }
+        } else {
+            let p = [vx.left, vx.right, k];
+            if !self.concur_ok(p) {
+                return;
             }
-            for (b, pb) in self.pieces.iter().enumerate().skip(a + 1) {
-                let ends = [pa.from, pa.to];
-                if [pb.from, pb.to]
-                    .iter()
-                    .any(|e| e.is_some() && ends.contains(e))
-                {
+            Poly::Concur { p }
+        };
+        out.push((poly, What::Split { vert: v, piece: k }));
+    }
+
+    /// The candidates two pieces that share no end make by touching away from their ends.
+    fn touch_candidates(&self, a: usize, b: usize, out: &mut Vec<(Poly, What)>) {
+        let (Some(pa), Some(pb)) = (self.pieces.get(a), self.pieces.get(b)) else {
+            return;
+        };
+        let ends = [pa.from, pa.to];
+        if [pb.from, pb.to]
+            .iter()
+            .any(|e| e.is_some() && ends.contains(e))
+        {
+            return;
+        }
+        let modes = match (pa.car, pb.car) {
+            (Carrier::Line { .. }, Carrier::Line { .. }) => 0,
+            (Carrier::Circle { .. }, Carrier::Circle { .. }) => 3,
+            _ => 2,
+        };
+        for mode in 0..modes {
+            out.push((Poly::Touch { a, b, mode }, What::Touch { a, b, mode }));
+        }
+    }
+
+    /// The box a vertex sweeps while `d` runs from 0 to `e`, or `None` when unbounded.
+    fn vert_box(&self, v: usize, e: f64) -> Option<Bx> {
+        let vx = self.verts.get(v)?;
+        if let Vert::Meet { .. } = vx.kind {
+            // The meet lies on its first circle, or (clamped past its parting) at the
+            // chord's midpoint; both distances from the centre are at most the larger of
+            // the radius and the midpoint's offset, which move linearly in `d`, so their
+            // ends bound them.
+            let (a, b) = (self.piece_car(vx.left), self.piece_car(vx.right));
+            let ((Carrier::Circle { c, r, s }, _) | (_, Carrier::Circle { c, r, s })) = (a, b)
+            else {
+                return None;
+            };
+            let reach = |d: f64| -> Option<f64> {
+                let (m, _, _) = meet_parts(&a, &b, d)?;
+                Some((r - s * d).abs().max(m.sub(c).norm()))
+            };
+            let r = reach(0.0)?.max(reach(e)?);
+            return Bx::of(c, c).pad(r);
+        }
+        let (p, q) = (self.pos(v, 0.0)?, self.pos(v, e)?);
+        Bx::of(p, q).finite()
+    }
+
+    /// The box a piece sweeps while `d` runs from 0 to `e`, given its ends' boxes.
+    fn piece_box(&self, k: usize, e: f64, vb: &[Option<Bx>]) -> Option<Bx> {
+        let pc = self.pieces.get(k)?;
+        match pc.car {
+            Carrier::Circle { c, r, s } => {
+                let rho = r.abs().max((r - s * e).abs());
+                Bx::of(c, c).pad(rho)
+            }
+            Carrier::Line { .. } => {
+                let (u, v) = (pc.from?, pc.to?);
+                Some((*vb.get(u)?)?.join((*vb.get(v)?)?))
+            }
+        }
+    }
+
+    /// The padded boxes the vertices and pieces sweep while `d` runs from 0 to `e`.
+    fn boxes(&self, e: f64) -> (Vec<Option<Bx>>, Vec<Option<Bx>>) {
+        let pad = self.tol + 1e-9 * (self.scale + e.abs());
+        let vb: Vec<Option<Bx>> = (0..self.verts.len())
+            .map(|v| self.vert_box(v, e).and_then(|b| b.pad(pad)))
+            .collect();
+        let pb: Vec<Option<Bx>> = (0..self.pieces.len())
+            .map(|k| self.piece_box(k, e, &vb).and_then(|b| b.pad(pad)))
+            .collect();
+        (vb, pb)
+    }
+
+    /// The pairs whose swept boxes meet while `d` runs from 0 to `e`, and did not over
+    /// the previous window `before`, as candidates: by sweep and prune along x.
+    fn pair_candidates(&self, e: f64, before: Option<f64>) -> Vec<(Poly, What)> {
+        let (vb, pb) = self.boxes(e);
+        // The previous window's boxes, computed the same way: a pair that met there made
+        // its candidates in that round.
+        let old = before.map(|b| self.boxes(b));
+        let all = Bx::ALL;
+        let get = |bs: &(Vec<Option<Bx>>, Vec<Option<Bx>>), piece: bool, k: usize| {
+            let list = if piece { &bs.1 } else { &bs.0 };
+            list.get(k).copied().flatten().unwrap_or(all)
+        };
+        let met_before = |apiece: bool, j: usize, piece: bool, i: usize| {
+            old.as_ref()
+                .is_some_and(|o| get(o, apiece, j).meets(get(o, piece, i)))
+        };
+        // Items: (box, is a piece, index); an unbounded box meets everything.
+        let mut items: Vec<(Bx, bool, usize)> = vb
+            .iter()
+            .enumerate()
+            .map(|(i, b)| (b.unwrap_or(all), false, i))
+            .chain(
+                pb.iter()
+                    .enumerate()
+                    .map(|(i, b)| (b.unwrap_or(all), true, i)),
+            )
+            .collect();
+        items.sort_by(|p, q| p.0.lo.x.total_cmp(&q.0.lo.x));
+        let mut out = Vec::new();
+        let mut active: Vec<(Bx, bool, usize)> = Vec::new();
+        for &(b, piece, i) in &items {
+            active.retain(|a| a.0.hi.x >= b.lo.x);
+            for &(a, apiece, j) in &active {
+                if (!apiece && !piece) || !a.meets(b) || met_before(apiece, j, piece, i) {
                     continue;
                 }
-                let modes = match (pa.car, pb.car) {
-                    (Carrier::Line { .. }, Carrier::Line { .. }) => 0,
-                    (Carrier::Circle { .. }, Carrier::Circle { .. }) => 3,
-                    _ => 2,
+                let key = match (apiece, piece) {
+                    (false, _) => (0, j, i),
+                    (true, false) => (0, i, j),
+                    (true, true) => (1, i.min(j), i.max(j)),
                 };
-                for mode in 0..modes {
-                    out.push((Poly::Touch { a, b, mode }, What::Touch { a, b, mode }));
+                if key.0 == 0 {
+                    self.split_candidate(key.1, key.2, &mut out);
+                } else {
+                    self.touch_candidates(key.1, key.2, &mut out);
                 }
             }
+            active.push((b, piece, i));
         }
         out
     }
@@ -854,59 +1022,111 @@ impl Offset {
         })
     }
 
-    fn find_first(&self, zmin: f64) -> Option<Event> {
-        let dir = self.slope.signum();
+    /// The candidate's roots in `(zmin, limit]` along the draft, polished.
+    fn push_roots(
+        &self,
+        poly: Poly,
+        what: What,
+        zmin: f64,
+        limit: f64,
+        cands: &mut BinaryHeap<Cand>,
+        found: &mut usize,
+    ) {
         let s = self.scale;
-        let mut cands: Vec<(f64, Poly, What)> = Vec::new();
-        for (poly, what) in self.candidates() {
-            let (Some(f0), Some(fp), Some(fm)) = (
-                self.eval::<f64>(poly, 0.0),
-                self.eval::<f64>(poly, s),
-                self.eval::<f64>(poly, -s),
-            ) else {
-                continue;
-            };
-            // A condition that already holds at the start (an inserted piece on its own
-            // corner, say) is not an event: its root at 0 is taken as exact, so rounding
-            // cannot split it into a spurious pair of roots ±√ε away.
-            let f0 = match self.eval::<Iv>(poly, Iv::exact(0.0)) {
-                Some(f) if f.0.lo <= 0.0 && f.0.hi >= 0.0 => 0.0,
-                _ => f0,
-            };
-            let c1 = (fp - fm) / (2.0 * s);
-            let c2 = if self.degree(poly) == 2 {
-                ((fp + fm) / 2.0 - f0) / (s * s)
-            } else {
-                0.0
-            };
-            for r in roots(f0, c1, c2) {
-                let r = self.polish(poly, r, c1, c2);
-                // Past the reach where a moved point's rounding (≈ 64ε·|d|) exceeds the
-                // resolution, no meeting can be told from a near miss.
-                if r * dir > zmin && 64.0 * f64::EPSILON * r.abs() <= self.tol {
-                    cands.push((r, poly, what));
-                }
+        let dir = self.slope.signum();
+        let (Some(f0), Some(fp), Some(fm)) = (
+            self.eval::<f64>(poly, 0.0),
+            self.eval::<f64>(poly, s),
+            self.eval::<f64>(poly, -s),
+        ) else {
+            return;
+        };
+        // A condition that already holds at the start (an inserted piece on its own
+        // corner, say) is not an event: its root at 0 is taken as exact, so rounding
+        // cannot split it into a spurious pair of roots ±√ε away.
+        let f0 = match self.eval::<Iv>(poly, Iv::exact(0.0)) {
+            Some(f) if f.0.lo <= 0.0 && f.0.hi >= 0.0 => 0.0,
+            _ => f0,
+        };
+        let c1 = (fp - fm) / (2.0 * s);
+        let c2 = if self.degree(poly) == 2 {
+            ((fp + fm) / 2.0 - f0) / (s * s)
+        } else {
+            0.0
+        };
+        for r in roots(f0, c1, c2) {
+            let r = self.polish(poly, r, c1, c2);
+            if r * dir > zmin && r * dir <= limit {
+                *found += 1;
+                cands.push(Cand {
+                    key: r * dir,
+                    seq: *found,
+                    r,
+                    poly,
+                    what,
+                });
             }
         }
-        cands.sort_by(|p, q| (p.0 * dir).total_cmp(&(q.0 * dir)));
-        for (r, poly, what) in cands {
-            let Some((bracket, proved)) = self.certify(poly, r) else {
-                continue;
-            };
-            let Some(kind) = self.verify(what, r) else {
-                continue;
-            };
-            let kind = self.closing(r).unwrap_or(kind);
-            let t = self.slope;
-            let (lo, hi) = (bracket[0] / t, bracket[1] / t);
-            return Some(Event {
-                height: r / t,
-                bracket: if lo <= hi { [lo, hi] } else { [hi, lo] },
-                proved,
-                kind,
-            });
+    }
+
+    /// The first event, searched outward in `d`: the candidates each piece and vertex has
+    /// alone, and those of the pairs whose swept boxes meet within the window `[0, e]`,
+    /// the window growing until a candidate in it is certified and verified. A pair that
+    /// meets at some `d` in the window has boxes that meet there, so the first event
+    /// found is the first of all the candidates.
+    fn find_first(&self, zmin: f64) -> Option<Event> {
+        let dir = self.slope.signum();
+        // Past the reach where a moved point's rounding (≈ 64ε·|d|) exceeds the
+        // resolution, no meeting can be told from a near miss; and past the asked reach
+        // (and its resolution) nothing is wanted.
+        let limit =
+            (self.tol / (64.0 * f64::EPSILON)).min(self.reach * self.slope.abs() + 2.0 * self.tol);
+        // Candidates nearest first; one that fails is dropped.
+        let mut cands = BinaryHeap::new();
+        let mut found = 0;
+        for (poly, what) in self.local_candidates() {
+            self.push_roots(poly, what, zmin, limit, &mut cands, &mut found);
         }
-        None
+        let mut before = None;
+        let mut e = (self.scale / 64.0).min(limit);
+        loop {
+            for (poly, what) in self.pair_candidates(e * dir, before) {
+                self.push_roots(poly, what, zmin, limit, &mut cands, &mut found);
+            }
+            before = Some(e * dir);
+            let mut next = None;
+            while let Some(c) = cands.peek() {
+                if c.key > e {
+                    next = Some(c.key);
+                    break;
+                }
+                let c = *c;
+                cands.pop();
+                if let Some(ev) = self.event_at(c.poly, c.what, c.r) {
+                    return Some(ev);
+                }
+            }
+            if e >= limit {
+                return None;
+            }
+            // Grow the window fourfold, or only to the next candidate if it is nearer.
+            e = next.map_or(4.0 * e, |b| b.min(4.0 * e)).min(limit);
+        }
+    }
+
+    /// The event a candidate root makes, if it is certified and verified.
+    fn event_at(&self, poly: Poly, what: What, r: f64) -> Option<Event> {
+        let (bracket, proved) = self.certify(poly, r)?;
+        let kind = self.verify(what, r)?;
+        let kind = self.closing(r).unwrap_or(kind);
+        let t = self.slope;
+        let (lo, hi) = (bracket[0] / t, bracket[1] / t);
+        Some(Event {
+            height: r / t,
+            bracket: if lo <= hi { [lo, hi] } else { [hi, lo] },
+            proved,
+            kind,
+        })
     }
 
     /// Two Newton steps on the polynomial itself.
@@ -1171,6 +1391,87 @@ enum Vert {
 enum Carrier {
     Line { n: V, c: f64 },
     Circle { c: V, r: f64, s: f64 },
+}
+
+/// A candidate root: `key` is its distance along the draft, `seq` its order found, which
+/// breaks ties.
+#[derive(Debug, Clone, Copy)]
+struct Cand {
+    key: f64,
+    seq: usize,
+    r: f64,
+    poly: Poly,
+    what: What,
+}
+
+impl PartialEq for Cand {
+    fn eq(&self, o: &Self) -> bool {
+        self.cmp(o) == Ordering::Equal
+    }
+}
+
+impl Eq for Cand {}
+
+impl PartialOrd for Cand {
+    fn partial_cmp(&self, o: &Self) -> Option<Ordering> {
+        Some(self.cmp(o))
+    }
+}
+
+impl Ord for Cand {
+    /// Reversed, so the max-heap pops the nearest (and first found) candidate.
+    fn cmp(&self, o: &Self) -> Ordering {
+        o.key.total_cmp(&self.key).then(o.seq.cmp(&self.seq))
+    }
+}
+
+/// An axis-aligned box.
+#[derive(Debug, Clone, Copy)]
+struct Bx {
+    lo: V,
+    hi: V,
+}
+
+impl Bx {
+    /// The unbounded box, which meets everything.
+    const ALL: Self = Self {
+        lo: V::new(f64::NEG_INFINITY, f64::NEG_INFINITY),
+        hi: V::new(f64::INFINITY, f64::INFINITY),
+    };
+
+    fn meets(self, o: Self) -> bool {
+        self.lo.x <= o.hi.x && o.lo.x <= self.hi.x && self.lo.y <= o.hi.y && o.lo.y <= self.hi.y
+    }
+
+    const fn of(p: V, q: V) -> Self {
+        Self {
+            lo: V::new(p.x.min(q.x), p.y.min(q.y)),
+            hi: V::new(p.x.max(q.x), p.y.max(q.y)),
+        }
+    }
+
+    const fn join(self, o: Self) -> Self {
+        Self {
+            lo: V::new(self.lo.x.min(o.lo.x), self.lo.y.min(o.lo.y)),
+            hi: V::new(self.hi.x.max(o.hi.x), self.hi.y.max(o.hi.y)),
+        }
+    }
+
+    /// Grown by `r` on every side; `None` when not finite.
+    fn pad(self, r: f64) -> Option<Self> {
+        Self {
+            lo: V::new(self.lo.x - r, self.lo.y - r),
+            hi: V::new(self.hi.x + r, self.hi.y + r),
+        }
+        .finite()
+    }
+
+    fn finite(self) -> Option<Self> {
+        [self.lo.x, self.lo.y, self.hi.x, self.hi.y]
+            .iter()
+            .all(|x| x.is_finite())
+            .then_some(self)
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

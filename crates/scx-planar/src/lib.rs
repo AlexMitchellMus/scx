@@ -37,7 +37,7 @@ pub use ellipse_arc::{EllipseArc2, EllipseArcError};
 pub use error::{Degenerate, LoopId, PlanarError, SegmentRef};
 pub use offset::{
     Corner, Draft, Event, EventKind, Joint, JointPlan, Offset, OffsetError, PieceCarrier,
-    PlanPiece, PlanRing, Section, offset,
+    PlanPiece, PlanRing, Section, offset, offset_within,
 };
 pub use polyline::{
     PolylineClosest, PolylineCrossings, PolylineError, PolylineMeet, PolylineOverlap,

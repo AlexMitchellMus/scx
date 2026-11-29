@@ -38,7 +38,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{
     Corner, Draft, EventKind, Joint, LoopId, PieceCarrier, PlanPiece, Region, Segment, SegmentRef,
-    offset,
+    offset_within,
 };
 use scx_ssi::analytic::{Intersection, section_by_plane};
 use scx_surface::{Closed, Cone, Cylinder, Plane, Surface};
@@ -122,7 +122,8 @@ pub fn extrude(
         .map_err(|_| TaperError::Refused(TaperRefusal::AngleOutOfRange { angle: taper.angle }))?;
     let place = Place::of(frame, start, if end > start { 1.0 } else { -1.0 });
     let tol = floor.mm();
-    let off = offset(region, draft, taper.corner);
+    // Only events up to the span (and its resolution) matter: the search stops there.
+    let off = offset_within(region, draft, taper.corner, apart + tol);
     let (h_top, closing) = match off.first_event() {
         Some(e) if apart >= e.height - tol => match e.kind {
             EventKind::Apex { point } => (e.height, Some(Closing::Apex(point))),
