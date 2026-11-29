@@ -19,6 +19,7 @@
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::units::Length;
@@ -206,7 +207,10 @@ impl Chart {
     ///
     /// # Errors
     /// On a cone, [`PanelRefusal::ConeApex`] where the neutral surface would pass its apex
-    /// within any loop's box (checked before any curve is followed), then the first
+    /// within any loop's box (checked before any curve is followed),
+    /// [`PanelRefusal::ConeOverlap`] where the outer loop's box spans more than a full turn
+    /// round the axis once flattened (a line's and an arc's box is its own, a curve's its
+    /// control points'), then the first
     /// [`PanelRefusal::ConeSpiral`] of [`Chart::follow`].
     pub fn flatten(&self, outline: &Outline, aim: Aim) -> Result<Flat, PanelRefusal> {
         if let Self::Cone { shift, .. } = *self {
@@ -215,6 +219,20 @@ impl Chart {
                 if !boxes.all(|h| h.is_some_and(|h| h.x_min() + shift > 0.0)) {
                     return Err(PanelRefusal::ConeApex);
                 }
+            }
+            // Past a full turn round the apex the flat would lie over itself: the outline's
+            // angles round the axis, scaled, may span a full turn and no more, within
+            // `OVERLAP_TOL` (mm) at its furthest from the apex.
+            if let (Self::Cone { scale, .. }, Some(b)) = (
+                *self,
+                outline
+                    .outer()
+                    .iter()
+                    .filter_map(Seg::hull)
+                    .reduce(Extent2d::union),
+            ) && (b.y_max() - b.y_min()) * scale - TAU > OVERLAP_TOL / (b.x_max() + shift)
+            {
+                return Err(PanelRefusal::ConeOverlap);
             }
         }
         let mut deviation = 0.0_f64;
@@ -313,7 +331,7 @@ impl Chart {
 /// A circular arc as rational quadratic pieces of at most a quarter turn each, `(start, apex,
 /// end, weight)`: exact, and kept exact by any affine map. The arc's own ends are its first
 /// piece's start and its last piece's end.
-fn arc_as_conics(
+pub(crate) fn arc_as_conics(
     centre: Point2,
     start: Point2,
     end: Point2,
@@ -450,6 +468,10 @@ fn proved(
 
 /// How deep [`parts`] cuts at most: up to `2⁸` parts.
 const MAX_CUTS: u32 = 8;
+
+/// How far (mm) a cone's flat may run past a full turn round its apex, at its furthest from it,
+/// before it is read as lying over itself.
+const OVERLAP_TOL: f64 = 1e-6;
 
 /// `seg` cut in halves, and those in halves, while the halves' own starting counts
 /// ([`Proof::start`]) sum to fewer than their whole's, to at most [`MAX_CUTS`] deep; each part

@@ -2558,3 +2558,159 @@ Not done / open:
 2. **Trimmed cylinder cells.** Wall cells at the cap boundary bound the full cell.
 3. **Triangle interiors on the mesh side.** The ruling's vertex side misses a mesh that leaves a concave body between vertices. A triangle-to-body branch and bound (the face side's machinery reversed) closes it; this needs a ruling on whether R13 asks for it.
 4. **NURBS and other face kinds** for ME5 and ME6's forms.
+
+## SH4 as built (11-29)
+
+Branch `sh4`. `scx-sheetmetal` gains three modules: `cross` (where segments meet), `rip` (a
+rip's bands and the outlines it cuts) and `relief` (torn and outline ends, slots, obrounds,
+corner reliefs, `panel_across`). It now depends on `scx-algo` too (`BoxTree`,
+`krawczyk_region`), still layer 4. About 2,600 new lines in the modules and 450 in tests. SH3's
+stepping stones `SheetCause::{Rip, Relief, Corner, CurveInBand}` are gone; `SheetCause` keeps
+only `CurvedAcross`.
+
+**What it is.**
+
+- `cross::crossings(a, b, budget)`: the pairs of edges whose boxes (each widened by
+  `ON_OUTLINE`) meet, from a `BoxTree` of each run; each pair is charged to the budget. Lines
+  with lines, lines with arcs and two arcs meet in closed form; an arc and a curve by putting the
+  curve into the arc's circle (one Bernstein polynomial); two curves by halving under
+  `CROSSING_PAIRS`. Roots by Bernstein halving under `ROOT_PIECES`. Each meeting is followed onto
+  both edges by Newton and kept once. Out of work: `Unresolved`, never a midpoint. Also
+  `square_to` (the roots of the rate along a way), `nearest`, `place_on`, `part`, `extremes`,
+  `reach`.
+- Rips: `rip_bands` works the cut out on the panel's own surface (as the pin's metric) and
+  carries it into the neutral chart. A straight edge on a plane or a roll is cut by a line or an
+  arc, exactly (the roll's chart is affine). Anything else is the pin's clamped spline
+  (`curve_through`), recorded `FitBound::Unproven(None)`. `cut_by_rips` replaces each rip's
+  stretch of the panel's outline with the new edge. `join` picks its case by a predicate
+  (`Meet`, `Cross`, `Reaches`, `Reached`, `Both`, `Step`) and builds that one. The new edge's
+  origin is `EdgeFrom::Rip(joint)`. The `JointId::new(0)` fallback for a panel with no rip is
+  gone (a `let … else` skips it).
+- Torn end (`relief::torn`): in the tear frame the corner is the zero of
+  `g(φ) = n_y cos φ − σ n_z sin φ` inside the bend. The closed form is
+  `φ* = atan2(n_y, σ n_z) mod π`, proved by one 1-D `krawczyk_region` step (its width is about
+  3e-15 on the truth case). Each run between breaks is followed by cubic Hermite pieces. Their
+  fourth derivative is bounded in closed form by `hypot(b, c) · L⁴` and aimed at `TEAR_TOL` =
+  1e-3. The result is `Proven(bound)`, or `Unproven(Some(bound))` past the piece limit.
+- Outline end (`relief::outline_end`): the panels' outlines carried into the zone by SH3's
+  `BendMap` (closing SH3's open reader). Each carried piece is followed by Hermite pieces with
+  `hermite::fourth` of its rates and the map's bounds, aiming at `TEAR_TOL / 2`. Rounding is
+  checked against `TEAR_TOL / 4`. The ends are stitched, and the worse bound goes into the
+  record.
+- `Development::fits()` lists one `Fit { joint, what: Fitted::{Rip(panel), ZoneEnd(index)},
+  bound: FitBound::{Proven(f64), Unproven(Option<f64>)} }` for each carried curve that is not
+  exact. `FitBound::worse` combines two bounds.
+- Reliefs: the slot and the obround are cut past the end of a Keep tail with a band extent. A
+  zero width is refused as `JointRefusal::ReliefWidth`. The pin pushed an `unrelieved` record.
+- Corner reliefs (`corner_cut`): round is two arcs; square is a polygon centred where the two
+  zones cross. A corner with no zone, or whose bends run alike, is `Refusal::Corner(index)`.
+  The pin cut nothing. `SheetDefect::{Panel, Corner}` covers method faults.
+- `panel_across` of a curved panel is `Unsupported(CurvedAcross)`, where the pin returned 0.
+  It is asked lazily, only where a slot runs on past the panel, so curved panels without slots
+  still lay out.
+- Band extents: lines and arcs keep SH3's closed forms. A curve is skipped when its box lies
+  outside the band. Otherwise its ends and `square_to` points inside the band count, plus its
+  `crossings` with the band's two lines.
+- Cone overlap (SH3's open item): `Chart::flatten` on a cone refuses
+  `PanelRefusal::ConeOverlap` where the outline's angular span times the cone's scale passes a
+  full turn. The tolerance is `OVERLAP_TOL / radius`.
+- Work: `CROSSING_WORK` = 2²⁴ units per `develop`, one `Budget`. Past it the joint gets
+  `JointRefusal::CrossingsUnresolved`, whose `kind()` is `Exhausted`.
+
+**Truth.** Closed forms in `tests/develop.rs` and unit tests:
+
+- A rip along a known arc (a half disc r 25 and its ring, cut 0.5): the disc's area is
+  `π 24.5² / 2`, and it has exactly one arc of r 24.5 with `EdgeFrom::Rip`. The ring's area is
+  unchanged.
+- The tube of two rolls ripped `Cut(0.5, 0.25)` (it replaces the test that expected
+  `Unsupported(Rip)`): neutral radius 24. The first roll starts at `24 · 0.25 / 25` across, and
+  the second is `24 (π − 0.02)` high. The edges come from `Rip`.
+- A torn end with `n ∝ (1, ½, ½)`: the break is at `φ* = π/4`. One cubic ends at that corner,
+  and samples of every piece lie within the recorded bound of a dense evaluation of the closed
+  form.
+- An outline end on a slanted side `x = 100 + y/6`: the near end is at `100 + 4/6`. Samples lie
+  within the bound of `BendMap::carry` of the side.
+- Slot and obround past a Keep end at (0, 80): the slot is x 80..82, from y 5 down to
+  `−(BA + 14)`. The obround's area is `2(long − 1) + π/2`. A zero width gives `ReliefWidth`.
+- Corner relief: centred at `(96 + BA/2, 4 − BA/2)`, the zones' crossing. The round one has
+  area 16π and the square one 64. Relief `[0, 0]` gives `Refused(Corner(0))`; `Notch` cuts
+  nothing.
+- Cone past a full turn: a rectangle reaching `y = 2π / sin ½ + 0.01` gives `ConeOverlap`.
+- A cubic side in a band trims exactly as the plain bracket's line does. A free `Outline` end on
+  square panels has no fits, 4 segments and area `100 BA`.
+- `cross` unit test: two 64-edge zigzags plus two half arcs and a cubic. The box tree's
+  crossings are exactly those of a brute-force pass over every pair, and it tests 184 of 4,288
+  pairs.
+- `rip` unit test, `curve_through` on a circle r 25, a quarter turn: the spline deviates
+  1.6e-2, 1.0e-3 and 6.3e-5 for 5, 9 and 17 points, the h⁴ rate. This is measured, not proved,
+  which is why the rip's fit is `Unproven(None)`.
+
+**Measured against the pin's samples.** The pin's torn end bisects 64 samples with 60 halvings
+each (3,840 evaluations) and checks a spline of up to 16 spans at 65 samples. Here, on the truth
+case, there is one Krawczyk step and 2 + 2 Hermite pieces, bounds 1.75e-4 and 8.8e-5. The
+outline end takes 3 Hermite pieces, bound 4.8e-4.
+
+**Choices, with cases for and against.**
+
+1. *Box tree for crossings, not all pairs.* For: 184 of 4,288 pairs on the zigzag test, the same
+   answer. Against: building two trees costs more than testing a handful of pairs. The SH3
+   cases never call it (see work added), and the rips in the tests have 1 to 3 edges a side.
+   Adversary: a pair the tree misses would drop a crossing. The tree's contract is exact
+   (scx-algo), the boxes are widened by `ON_OUTLINE`, and the brute-force test agrees.
+2. *`corner_cut` zones by direct lookup, not the box tree.* A corner names its two joints, so
+   their zones are found by joint id. For: exact, `O(zones)` per corner with no tree. Against: a
+   sheet with many corners is `O(corners × zones)`. Adversary: the pin also looked up by joint,
+   and corners are few. Revisit with a profile of a many-corner sheet.
+3. *`join` by predicate.* The pin tried a crossing, then each edge carried on, then both, then
+   a step: each a fallback for the one before. Here the predicate picks one case, and that
+   case is built exactly or refused. For: no answer depends on which attempt failed first.
+   Against: the predicate's limits (`CROSSING_LIMIT`, `MITER_LIMIT`, in gaps) are the pin's
+   numbers, not derived.
+4. *`curve_through` kept and recorded `Unproven(None)`.* For: the pin's result, honestly
+   labelled. No bound on the offset curve of a curved panel's rip exists yet, and inventing one
+   would be worse. Against: a non-closed-form rip carries no number. Adversary: a caller that
+   needs a bound sees `None` and can refuse. Straight edges on planes and rolls, the common
+   cases, are exact.
+5. *Closed-form band extents kept for lines and arcs.* For: no crossing work on any SH3 case
+   (counted: 0 charges). Against: two code paths. They agree on the bracket with a cubic side
+   (test).
+6. *`panel_across` lazily.* For: a curved panel is refused only where its across-width is
+   actually read (a slot running on). Against: the same sheet lays out or refuses depending on
+   relief data. That is the honest dependency.
+7. *Cone overlap by the outline's box.* For: one hull per cone panel, no new work elsewhere.
+   Against: a curve's box is its control points', so a curve that bulges toward the seam is
+   judged by its control polygon. That is conservative (it may refuse a panel that just fits).
+   Open.
+8. *The rip cut measured on the panel's surface.* As the pin's `fold::metric`. For: the cut is
+   what is removed from the material. Against: on a roll it differs from the neutral width; the
+   truth test states it in the neutral radius (24 against 25).
+
+**Deviations from the pin.** These are refusals where the pin returned a value:
+`panel_across`'s 0, `unrelieved`, a corner with no zone, and a crossing search out of steps.
+Exact cases replace splines where a closed form holds. `Fit` records are new.
+
+**Work added.** `develop` on the SH3 cases (release, main box under load, 2,000 calls each;
+before is main at 9bb406bd, after is this branch):
+
+| case | before | after | crossing charges | Krawczyk | Hermite pieces |
+|---|---|---|---|---|---|
+| bracket | 2.56 µs | 2.13 µs | 0 | 0 | 0 |
+| bracket, kept tail | 2.61 µs | 1.48 µs | 0 | 0 | 0 |
+| ring | 5.58 µs | 4.34 µs | 0 | 0 | 0 |
+| roll | 1.52 µs | 1.19 µs | 0 | 0 | 0 |
+| cone | 1.10 µs | 0.92 µs | 0 | 0 | 0 |
+| tube | 1.18 µs | 0.96 µs | 0 | 0 | 0 |
+
+No SH3 case calls `crossings`, Krawczyk or the Hermite proof. The added work there is one
+`Budget` and the corner loop, and the time differences are load. The cone's flatten adds one
+outline hull. Crossing work appears only with rips, curved sides in a band and free ends: 1 to
+3 pairs per call in the tests.
+
+**Open questions.**
+
+- A proved bound for a rip's edge on a curved panel (the offset curve): needs the surface's
+  offset in the chart, not yet built.
+- The cone-overlap box is conservative for curves (choice 7). Exact extremes of the angle would
+  need `square_to` on the polar angle.
+- `CROSSING_WORK`, `CROSSING_LIMIT` and `MITER_LIMIT` are not tuned. Only the test sheets were
+  measured.
