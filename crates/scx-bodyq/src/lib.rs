@@ -76,12 +76,18 @@
 //! fixed angle or length. [`face_surface`] views a face's surface, and the round-face family
 //! ([`past_end`], [`stands_over`], [`beside_clear`], [`whole_band`], [`extent_in`],
 //! [`grow_block`]) reads a body about a seat through probes the caller answers.
+//!
+//! **Contact** (research 74 §2.3, as built in §48). [`contact`] brackets the gap between
+//! two bodies' boundaries with a witness, and says whether their interiors overlap;
+//! [`faces_contact`] brackets it over chosen faces. One best-first search over pairs of
+//! face tree nodes, uv cells and edge pieces, under a budget.
 
 mod along;
 mod betti;
 mod cap;
 mod classify;
 mod comb;
+mod contact;
 mod continuity;
 mod curvature;
 mod cylinder_wall;
@@ -89,6 +95,7 @@ mod error;
 mod face_chain;
 mod face_pair;
 mod face_surface;
+mod flush;
 mod geom;
 mod joint;
 mod mid_joint;
@@ -116,6 +123,9 @@ pub use cap::{
 };
 pub use classify::{PointClass, classify_point};
 pub use comb::{Running, Tooth, edge_comb, iso_comb};
+pub use contact::{
+    BoundaryGap, Contact, ContactError, Foot, Interiors, Witness, contact, faces_contact,
+};
 pub use continuity::{Continuity, ContinuityTolerances, Limit, Measured, Order, continuity};
 pub use curvature::{Principal, principal_curvatures};
 pub use cylinder_wall::{WallFrame, Wrap, wall_frame};
@@ -127,6 +137,7 @@ pub use face_pair::{
     outward_plane, round_directions,
 };
 pub use face_surface::{Closest, FaceSurface, face_surface};
+pub use flush::{Chart, Flush, FlushContact, FlushDoubt, Unsettled, flush_contact};
 pub use joint::{Convexity, Leaving, Missing, Turn, convex_at, joint_turn, leaving, turn_at};
 pub use mid_joint::{Line3, Meeting, Moved, move_edge_onto_line, planes_meeting};
 pub use mid_sheet::{Holds, Wall, from_frame, in_frame, onto_plane, polygon_area, wall_holds};

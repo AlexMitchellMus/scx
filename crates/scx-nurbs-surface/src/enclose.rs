@@ -22,10 +22,14 @@
 //! about: far from the origin, `S - o` for an `o` near the box keeps the quotient's
 //! `w^(i,j) S^(k-i,l-j)` terms small.
 //!
-//! On a rational surface the arithmetic is the pin's, in its order, so the enclosures are its
-//! bits (the differential test checks them). A polynomial surface skips the weight function
-//! and the quotient, whose weights there are intervals holding 1 and 0: its enclosure is the
-//! pin's numerator, a subset of the pin's enclosure (inclusion isotonicity), never wider.
+//! Both sums are tensor products, and they are summed one direction at a time (research 73
+//! §30, SM12b): about a quarter of the pin's products for a bicubic surface, and a direction
+//! one point wide drops its Taylor terms past order 0, which are exactly zero. The quotient
+//! is the pin's, in its order. So the enclosures are not the pin's bits: each holds the true
+//! partials (the proof is at `piece_in`) and lies inside the pin's but for rounding, which the
+//! differential test checks. A polynomial surface skips the weight function and the
+//! quotient, whose weights there are intervals holding 1 and 0 (the pin's numerator, inside
+//! its enclosure by inclusion isotonicity).
 //!
 //! | solidcore at the pin | here |
 //! |---|---|
@@ -70,6 +74,9 @@ const IZ: Ivl = Ivl::new(0.0, 0.0);
 /// The scratch on the stack: the tables of degree 7 each way in three dimensions (an
 /// order of [`scx_nurbs`]'s small basis width, 8), 8 KiB.
 const STACK: usize = 512;
+
+/// The smaller stack tier: a bicubic surface in three dimensions needs 136.
+const SMALL: usize = 144;
 
 impl<const D: usize> NurbsSurface<D> {
     /// The partials `S^(a,b)`, `a + b <= N`, of the polynomial piece on the spans `span =
@@ -159,7 +166,18 @@ impl<const D: usize> NurbsSurface<D> {
             self.knot_vector(ParamAxis::V).degree(),
         );
         let lay = Layout::new(p, q, D);
-        if lay.total <= STACK {
+        // The scratch is zeroed whole, so the smaller stack tier is a third of the work for
+        // the bicubic surface in three dimensions (136 entries) that most callers meet.
+        if lay.total <= SMALL {
+            let mut buf = [IZ; SMALL];
+            self.piece_in::<N>(
+                span,
+                uv,
+                about,
+                lay,
+                buf.get_mut(..lay.total).unwrap_or_default(),
+            )
+        } else if lay.total <= STACK {
             let mut buf = [IZ; STACK];
             self.piece_in::<N>(
                 span,
@@ -175,6 +193,38 @@ impl<const D: usize> NurbsSurface<D> {
     }
 
     /// The enclosure in the scratch `buf` (`lay.total` long, zero).
+    ///
+    /// # Why it encloses (the sums are the pin's, regrouped)
+    ///
+    /// The pin sums the homogeneous partials as `H^(a,b)(m) = Σ_i Σ_j (N_a,i N_b,j) P_ij`
+    /// and the Taylor form as `Σ_i Σ_j H^(i,j) (du^(i-a)/(i-a)! dv^(j-b)/(j-b)!)`: a product
+    /// of the two directions' factors for every term, `(p + 1)² (q + 1)²` of them for the
+    /// partials. Both are tensor products, and here each is summed one direction at a time:
+    ///
+    /// - `H^(a,b)(m) = Σ_j N_b,j (Σ_i N_a,i P_ij)` (or `v` first when only `v` is one point
+    ///   wide, see below), `(p + 1)(q + 1)(p + q + 2)` products per lane;
+    /// - `A^(a,b) = Σ_i du^(i-a)/(i-a)! R_b,i` with `R_b,i = Σ_j H^(i,j) dv^(j-b)/(j-b)!`.
+    ///
+    /// The regrouping is distributivity, exact in the reals. Interval arithmetic rounded
+    /// outward is inclusion isotone: an operation's interval holds the real result of any
+    /// reals drawn from its operands. Every basis interval holds the exact basis derivative
+    /// at the double `m` (A2.3 in intervals), every net entry is exact, and every power
+    /// interval holds `(x - m)^k / k!` for every `x` of the box; so, for any `x` of the box,
+    /// each sum's interval holds that sum's real value with those reals substituted, which is
+    /// the exact partial at `x` (the Taylor series of a polynomial piece is finite). It is no
+    /// wider than the pin's but for rounding: in exact interval arithmetic multiplication is
+    /// associative and subdistributive (`x (y + z) ⊆ x y + x z`), so the factored sum lies
+    /// inside the expanded one; with rounding, each form carries its own outward roundings
+    /// (`|x| 2.3e-16 + 1e-300` per operation), so neither is a subset of the other bit for
+    /// bit, and the bits are not the pin's.
+    ///
+    /// Two exact shortcuts. The factor of order 0 is the point 1, and a product by it is
+    /// skipped (`1 x = x`). A direction of zero width about its own middle (`lo == hi == m`,
+    /// an edge solve's box) has `x - m = 0` exactly at its one point: every Taylor term past
+    /// order 0 in it is exactly zero and dropped, so only the orders `<= N` of `H` in that
+    /// direction are summed, and that direction is summed first (the second sum then runs
+    /// over `N + 1` orders, not `p + 1`). The interval product would have given each such
+    /// term `[-1e-300, 1e-300]`-wide noise, never a real value.
     fn piece_in<const N: usize>(
         &self,
         [ku, kv]: [usize; 2],
@@ -195,42 +245,103 @@ impl<const D: usize> NurbsSurface<D> {
         work.fill(IZ);
         ders_basis(self.knots(ParamAxis::V), kv, q, Ivl::from(vm), nv, work);
 
-        // H^(a,b)(m), a <= p, b <= q, each coordinate then the weight: `hm[(a (q + 1) + b)
-        // (D + 1) + e]`, summed over the net in the pin's order (i, then j).
+        // A direction one point wide about its own middle: `x - m` is exactly 0 on it.
+        let flat_u = u.lo == um && u.hi == um;
+        let flat_v = v.lo == vm && v.hi == vm;
+        // The orders of `H` the Taylor sum reads: every one across a box, `N` along a point.
+        let ou = if flat_u { p.min(N) } else { p };
+        let ov = if flat_v { q.min(N) } else { q };
+
+        // H^(a,b)(m), a <= ou, b <= ov, each coordinate then the weight: `hm[(a (q + 1) + b)
+        // (D + 1) + e]`, summed one direction at a time (`work` is free after the bases).
         let st = D + 1;
         let rational = self.weighted_points().zip(self.weights());
         // A polynomial surface's weight sum is needed only for the middle's point.
-        let w_lanes = match (rational.is_some(), about) {
-            (true, _) => (q + 1) * (p + 1),
-            (false, About::Middle) => 1,
-            (false, _) => 0,
+        let middle = matches!(about, About::Middle);
+        let want_w = |a: usize, b: usize| rational.is_some() || (middle && a == 0 && b == 0);
+        let net = |i: usize, j: usize| {
+            let (row, col) = (ku + i - p, kv + j - q);
+            let (point, w) = match rational {
+                Some((wp, wn)) => (wp.get(row, col), wn.get(row, col).copied()),
+                None => (self.points().get(row, col), Some(1.0)),
+            };
+            (
+                point.copied().unwrap_or([f64::NAN; D]),
+                w.unwrap_or(f64::NAN),
+            )
         };
-        for i in 0..=p {
-            for j in 0..=q {
-                let (row, col) = (ku + i - p, kv + j - q);
-                let (point, w) = match rational {
-                    Some((wp, wn)) => (wp.get(row, col), wn.get(row, col).copied()),
-                    None => (self.points().get(row, col), Some(1.0)),
-                };
-                let point = point.copied().unwrap_or([f64::NAN; D]);
-                let w = Ivl::from(w.unwrap_or(f64::NAN));
-                for a in 0..=p {
-                    let na = get(nu, a * (p + 1) + i);
-                    for b in 0..=q {
-                        let c = na * get(nv, b * (q + 1) + j);
-                        let at = (a * (q + 1) + b) * st;
-                        let Some(h) = hm.get_mut(at..at + st) else {
-                            continue;
-                        };
-                        let (hx, hw) = h.split_at_mut(D);
-                        for (he, &x) in hx.iter_mut().zip(&point) {
-                            *he = *he + c * Ivl::from(x);
-                        }
-                        if a * (q + 1) + b < w_lanes
-                            && let Some(he) = hw.first_mut()
-                        {
-                            *he = *he + c * w;
-                        }
+        // The point-wide direction first, where one is: its sum then runs over `N + 1` orders,
+        // not `p + 1`. Chosen by the box alone, never by `N`, so a lower order gives the same
+        // bits for the partials it has.
+        let u_first = flat_u || !flat_v;
+        let (first, second) = if u_first {
+            (
+                Dir {
+                    n: nu,
+                    deg: p,
+                    orders: ou,
+                },
+                Dir {
+                    n: nv,
+                    deg: q,
+                    orders: ov,
+                },
+            )
+        } else {
+            (
+                Dir {
+                    n: nv,
+                    deg: q,
+                    orders: ov,
+                },
+                Dir {
+                    n: nu,
+                    deg: p,
+                    orders: ou,
+                },
+            )
+        };
+        // `(f, s)`: an index or order in the first direction, then the second, as `(u, v)`.
+        let uv_of = |f: usize, s: usize| if u_first { (f, s) } else { (s, f) };
+        let t = work.get_mut(..(first.orders + 1) * st).unwrap_or_default();
+        for s in 0..=second.deg {
+            // t[fa] = Σ_f N_fa,f P(f, s), each lane: exact net entries, point products.
+            for fa in 0..=first.orders {
+                let ta = t.get_mut(fa * st..(fa + 1) * st).unwrap_or_default();
+                ta.fill(IZ);
+                let w_too = want_w(fa, 0) || want_w(0, fa);
+                for f in 0..=first.deg {
+                    let n = get(first.n, fa * (first.deg + 1) + f);
+                    let (i, j) = uv_of(f, s);
+                    let (point, w) = net(i, j);
+                    let (tx, tw) = ta.split_at_mut(D);
+                    for (te, &x) in tx.iter_mut().zip(&point) {
+                        *te = *te + n * Ivl::from(x);
+                    }
+                    if w_too && let Some(te) = tw.first_mut() {
+                        *te = *te + n * Ivl::from(w);
+                    }
+                }
+            }
+            // H(fa, sb) += N_sb,s t[fa].
+            for sb in 0..=second.orders {
+                let n = get(second.n, sb * (second.deg + 1) + s);
+                for fa in 0..=first.orders {
+                    let (a, b) = uv_of(fa, sb);
+                    let at = (a * (q + 1) + b) * st;
+                    let (Some(h), Some(ta)) =
+                        (hm.get_mut(at..at + st), t.get(fa * st..(fa + 1) * st))
+                    else {
+                        continue;
+                    };
+                    let (hx, hw) = h.split_at_mut(D);
+                    for (he, &x) in hx.iter_mut().zip(ta) {
+                        *he = *he + n * x;
+                    }
+                    if want_w(a, b)
+                        && let (Some(he), Some(&x)) = (hw.first_mut(), ta.get(D))
+                    {
+                        *he = *he + n * x;
                     }
                 }
             }
@@ -249,12 +360,18 @@ impl<const D: usize> NurbsSurface<D> {
         };
         if let Some(o) = o {
             if rational.is_some() {
-                // (A - o w): the homogeneous form of S - o, every partial.
-                for h in hm.chunks_exact_mut(st) {
-                    let (hx, hw) = h.split_at_mut(D);
-                    let w = hw.first().copied().unwrap_or_default();
-                    for (he, &oe) in hx.iter_mut().zip(&o) {
-                        *he = *he - Ivl::from(oe) * w;
+                // (A - o w): the homogeneous form of S - o, every partial summed.
+                for a in 0..=ou {
+                    for b in 0..=ov {
+                        let at = (a * (q + 1) + b) * st;
+                        let Some(h) = hm.get_mut(at..at + st) else {
+                            continue;
+                        };
+                        let (hx, hw) = h.split_at_mut(D);
+                        let w = hw.first().copied().unwrap_or_default();
+                        for (he, &oe) in hx.iter_mut().zip(&o) {
+                            *he = *he - Ivl::from(oe) * w;
+                        }
                     }
                 }
             } else {
@@ -265,32 +382,48 @@ impl<const D: usize> NurbsSurface<D> {
             }
         }
 
-        // The Taylor factors (x - m)^i / i!.
-        let du = u - Ivl::from(um);
-        let dv = v - Ivl::from(vm);
-        powers(pu, du);
-        powers(pv, dv);
+        // The Taylor factors (x - m)^i / i!, across a box only.
+        if !flat_u {
+            powers(pu, u - Ivl::from(um));
+        }
+        if !flat_v {
+            powers(pv, v - Ivl::from(vm));
+        }
 
-        // The homogeneous partials over the box: A^(a,b) and w^(a,b).
+        // The homogeneous partials over the box: A^(a,b) and w^(a,b), by R_b,i = Σ_j H^(i,j)
+        // dv^(j-b)/(j-b)! (in `work`), then Σ_i du^(i-a)/(i-a)! R_b,i. Past a degree, 0.
         let mut av: SurfaceJet<[Ivl; D], N> = SurfaceJet::from_fn(|_, _| [IZ; D]);
         let mut wv: SurfaceJet<Ivl, N> = SurfaceJet::from_fn(|_, _| IZ);
-        for a in 0..=N {
-            for b in 0..=N - a {
+        let lanes = if rational.is_some() { st } else { D };
+        let r = work.get_mut(..(ou + 1) * st).unwrap_or_default();
+        for b in 0..=N.min(ov) {
+            for i in 0..=ou {
+                let row = (i * (q + 1)) * st;
+                for e in 0..lanes {
+                    let mut x = get(hm, row + b * st + e);
+                    if !flat_v {
+                        for j in b + 1..=q {
+                            x = x + get(hm, row + j * st + e) * get(pv, j - b);
+                        }
+                    }
+                    if let Some(y) = r.get_mut(i * st + e) {
+                        *y = x;
+                    }
+                }
+            }
+            for a in 0..=(N - b).min(ou) {
                 let mut h = [IZ; D];
                 let mut hw = IZ;
-                for i in a..=p {
-                    for j in b..=q {
-                        let c = get(pu, i - a) * get(pv, j - b);
-                        let at = (i * (q + 1) + j) * st;
-                        let Some(hij) = hm.get(at..at + st) else {
-                            continue;
-                        };
-                        for (he, &x) in h.iter_mut().zip(hij) {
-                            *he = *he + x * c;
+                for e in 0..lanes {
+                    let mut x = get(r, a * st + e);
+                    if !flat_u {
+                        for i in a + 1..=p {
+                            x = x + get(r, i * st + e) * get(pu, i - a);
                         }
-                        if rational.is_some() {
-                            hw = hw + get(hij, D) * c;
-                        }
+                    }
+                    match h.get_mut(e) {
+                        Some(y) => *y = x,
+                        None => hw = x,
                     }
                 }
                 if let (Some(e), Some(ew)) = (av.get_mut(a, b), wv.get_mut(a, b)) {
@@ -313,6 +446,14 @@ impl<const D: usize> NurbsSurface<D> {
         }
         Ok(out)
     }
+}
+
+/// One direction's part of the net sum: its basis derivatives (row `a` the `a`-th, `deg +
+/// 1` wide), its degree, and the highest order of `H` summed in it.
+struct Dir<'a> {
+    n: &'a [Ivl],
+    deg: usize,
+    orders: usize,
 }
 
 /// The two directions, for the checks in order.
@@ -542,7 +683,7 @@ struct Layout {
     /// The v basis derivatives, `(q + 1)²`.
     nv: usize,
     /// A2.3's work tables for the larger degree `r`: `ndu` `(r + 1)²`, `left`, `right`
-    /// `r + 1` each, `a` `2 (r + 1)`.
+    /// `r + 1` each, `a` `2 (r + 1)`; then a direction's partial sums, `(r + 1)(d + 1)`.
     work: usize,
     /// The homogeneous partials at the middle, `(p + 1)(q + 1)(D + 1)`.
     hm: usize,
@@ -554,7 +695,8 @@ impl Layout {
     fn new(p: usize, q: usize, d: usize) -> Self {
         let r = p.max(q) + 1;
         let (nu, nv) = ((p + 1) * (p + 1), (q + 1) * (q + 1));
-        let work = r * r + 4 * r;
+        // After the bases, `work` holds a direction's sums: `(max(p, q) + 1)(d + 1)`.
+        let work = (r * r + 4 * r).max(r * (d + 1));
         let hm = (p + 1) * (q + 1) * (d + 1);
         Self {
             p,

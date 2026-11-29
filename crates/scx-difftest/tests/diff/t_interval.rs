@@ -82,7 +82,11 @@ diff!(r_ivl_inside, |a: f64, b: f64| {
     );
     (y.acos_s(), t.sin_cos_s())
 });
-diff!(r_wide, |a: f64, b: f64| m::ring::wide(a, b));
+diff!(
+    r_wide,
+    pin_defect = crate::pin_defects::r_wide,
+    |a: f64, b: f64| m::ring::wide(a, b)
+);
 
 // --- taylor_model
 diff!(t_consts, || (

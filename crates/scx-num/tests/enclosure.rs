@@ -14,8 +14,9 @@
 //! - `add_ulp`..`div_ulp`: one ulp outward of the rounded corners.
 //! - `sqrt`: IEEE square root is correctly rounded, so widening one step suffices;
 //!   checked as `lo^2 <= x <= hi^2`.
-//! - `acos_s`, `sin_cos_s` (`ring`): the C library's result widened by 1e-15 relative;
-//!   an assumption on the library (about 4.5 ulp), tested here, not proved.
+//! - `acos_s`, `sin_cos_s` (`ring`): `fmath`'s result widened by 1e-15 relative; `fmath`
+//!   is within an ulp by research 70's bounds, which the widening covers (the argument in
+//!   `trig`'s module doc), tested here; `tests/trig_enclosure.rs` tests `Trig` over `Ivl`.
 //! - Taylor models, the certificate's series, interval vectors: built from the above.
 //!   Checked at sampled points against exact polynomial values.
 

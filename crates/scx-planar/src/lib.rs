@@ -13,23 +13,31 @@
 //! - [`polyline_crossings`], [`polyline_closest`], [`tangent_segment_circle`] and
 //!   [`tangent_circles`]: the pin's 2-D helpers (research 74 §1.3, BW9);
 //! - [`crossings`]: every meet of two bounded lines or conic arcs, with multiplicity, and
-//!   their shared stretches, certified (research 74 §31).
+//!   their shared stretches, certified (research 74 §31);
+//! - [`offset`]: a region's loops moved by a draft ([`Draft`], [`Corner`]) up to their
+//!   first event ([`Event`]), with the apex and ridge closings named (research 78 §5).
 //!
 //! Every decision is exact or certified: lines by the exact orientation sign, arcs by
 //! intervals rounded outward over the band of radii an arc's two ends allow. There is no
 //! fixed epsilon: the one length is the caller's resolution.
 
+mod boolean;
 mod cert;
 mod contact;
 mod cross;
+mod ellipse_arc;
 pub mod error;
+mod offset;
 mod polyline;
 mod region;
 mod segment;
 mod winding;
 
+pub use boolean::{Atom, Bbox, RegionBooleanError, RegionOp, RegionPiece, boolean, point_on};
 pub use cross::{CrossError, Crossings, Curve2, Meet, Overlap, Pending, Which, crossings};
+pub use ellipse_arc::{EllipseArc2, EllipseArcError};
 pub use error::{Degenerate, LoopId, PlanarError, SegmentRef};
+pub use offset::{Corner, Draft, Event, EventKind, Offset, OffsetError, Section, offset};
 pub use polyline::{
     PolylineClosest, PolylineCrossings, PolylineError, PolylineMeet, PolylineOverlap,
     polyline_closest, polyline_crossings, tangent_circles, tangent_segment_circle,

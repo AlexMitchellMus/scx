@@ -42,6 +42,11 @@
 //! [`read_text`] read one back through a [`Draft`](scx_brep::Draft) and its `finish`, so every
 //! decoded body is checked, and a refusal is [`ReadCause::Invalid`] with the finish cause.
 //!
+//! # Blends (80 BL20)
+//!
+//! [`Record`] also writes and reads a [`Blend`](scx_surface::blend::Blend): its supports (surface,
+//! side, rail), spine, size and section, rebuilt by `Blend::new`.
+//!
 //! # Errors
 //!
 //! A read fails with [`ReadError`], the byte offset and a typed, kinded [`ReadCause`]
@@ -49,6 +54,7 @@
 //! Refusing heals nothing (01 §1.1).
 
 mod binary;
+mod blend;
 mod body;
 mod error;
 mod geom;

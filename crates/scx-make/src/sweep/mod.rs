@@ -44,7 +44,7 @@
 //! which `Surface` does not have yet. That kind plugs in at the end of [`sweep`], taking the
 //! profile's segments and the [`Placement`]s.
 
-mod rail;
+pub(crate) mod rail;
 mod walls;
 
 pub use rail::{Rail, RailFault};
@@ -292,7 +292,7 @@ fn refused(fault: LawFault) -> MakeError {
 }
 
 /// `m v` for a map by its columns.
-fn apply(m: &[Vec3; 3], v: Vec3) -> Vec3 {
+pub(crate) fn apply(m: &[Vec3; 3], v: Vec3) -> Vec3 {
     let [a, b, c] = *m;
     a * v.x + b * v.y + c * v.z
 }
@@ -458,7 +458,7 @@ fn shaped(
 /// The map that turns `along` (unit) onto `along_to`, `across` (unit, square to `along`) onto
 /// `across_to` sized by `k`, and the third way to follow, sized by `k` or kept (SolidCraft's
 /// `rail_frame`).
-fn rail_map(
+pub(crate) fn rail_map(
     along: Vec3,
     across: Vec3,
     along_to: Vec3,

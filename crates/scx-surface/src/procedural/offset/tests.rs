@@ -18,7 +18,7 @@ use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
 use super::*;
-use crate::procedural::{Definition, Procedural};
+use crate::procedural::{Definition, NetProof, Procedural};
 use crate::{Cylinder, Plane, Sphere, Torus};
 
 const ABOVE: [Approach; 2] = [Approach::Above; 2];
@@ -65,7 +65,9 @@ fn offset(base: &Surface, d: f64, over: Extent2d) -> Procedural {
     assert!(o.bound() <= AIM, "{}", o.bound());
     assert_eq!(o.proof(), OffsetProof::Certified);
     assert_eq!(o.distance().mm(), d);
-    Procedural::new(o).unwrap()
+    let p = Procedural::new(o).unwrap();
+    assert!(matches!(p.proof(), NetProof::Certified { bound } if bound <= AIM));
+    p
 }
 
 fn grid(over: Extent2d, n: u32) -> Vec<Point2> {

@@ -3,6 +3,7 @@
 //! foot, the ray against a box.
 
 use scx_brep::{Brep, Edge, EdgeShape, Entity, Face, UvSide};
+use scx_curve::CurveError;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Recorded;
 use scx_num::extent3d::Extent3d;
@@ -76,16 +77,23 @@ pub(crate) fn edge_foot(
     edge: Edge<'_>,
     p: Point3,
     budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Option<(f64, Point3, f64)>, BodyqError> {
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return Ok(None);
     };
     budget.charge(1)?;
-    let inv = curve.invert(p, Some(interval)).map_err(|_| {
-        BodyqError::Unsupported(BodyqUnsupported::Nurbs {
-            at: Entity::Edge(edge.id()),
-        })
-    })?;
+    // A NURBS edge's foot is a certified search charged to `budget` (RY4); an analytic edge's
+    // is a closed form and takes neither.
+    let inv = curve
+        .invert_within(p, Some(interval), budget, stop)
+        .map_err(|e| match e {
+            CurveError::Exhausted(x) => BodyqError::of_budget(x),
+            CurveError::Stopped => BodyqError::Cancelled,
+            _ => BodyqError::Unsupported(BodyqUnsupported::Nurbs {
+                at: Entity::Edge(edge.id()),
+            }),
+        })?;
     Ok(inv.is_inside().then(|| {
         let f = inv.foot();
         (f.at, f.point, f.distance)

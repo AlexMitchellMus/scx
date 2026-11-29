@@ -184,7 +184,7 @@ fn revolved(loops: &[Vec<Seg>], at: &Frame, turn: Turn) -> Made<RevolveFaces> {
 
 /// The one place `sweep` is called (`MK7b` changes its signature).
 fn sweep_along(loops: &[Vec<Seg>], at: &Frame, pieces: &[Piece]) -> Made<SweepFaces> {
-    let path = Path::new(pieces, &doc()).unwrap();
+    let path = Path::new(pieces, doc().resolution()).unwrap();
     sweep(
         &region(loops),
         at,

@@ -58,7 +58,7 @@ fn helix(axis: Vec3, e: Vec3, a: f64, b: f64, angle: f64) -> Piece {
 }
 
 fn path(pieces: &[Piece]) -> Path {
-    Path::new(pieces, &doc()).unwrap()
+    Path::new(pieces, doc().resolution()).unwrap()
 }
 
 fn at(path: &Path, us: &[f64]) -> Vec<Station> {
@@ -316,7 +316,7 @@ fn paths_pieces_and_fractions_out_of_range_are_refused() {
         line([5.0, 0.0, 0.0], [0.0; 3]),
     ];
     assert_eq!(
-        Path::new(&back, &d).unwrap_err(),
+        Path::new(&back, d.resolution()).unwrap_err(),
         FrameError::DoublesBack { index: 1 }
     );
     let apart = [
@@ -324,12 +324,15 @@ fn paths_pieces_and_fractions_out_of_range_are_refused() {
         line([6.0, 0.0, 0.0], [9.0, 0.0, 0.0]),
     ];
     assert!(matches!(
-        Path::new(&apart, &d).unwrap_err(),
+        Path::new(&apart, d.resolution()).unwrap_err(),
         FrameError::Gap { index: 1, .. }
     ));
-    assert_eq!(Path::new(&[], &d).unwrap_err(), FrameError::Pieces(0));
+    assert_eq!(
+        Path::new(&[], d.resolution()).unwrap_err(),
+        FrameError::Pieces(0)
+    );
     assert!(matches!(
-        Path::new(&[line([0.0; 3], [0.0; 3])], &d).unwrap_err(),
+        Path::new(&[line([0.0; 3], [0.0; 3])], d.resolution()).unwrap_err(),
         FrameError::Piece(_)
     ));
     let on_axis = Piece::Arc {
@@ -339,7 +342,7 @@ fn paths_pieces_and_fractions_out_of_range_are_refused() {
         angle: 1.0,
     };
     assert!(matches!(
-        Path::new(&[on_axis], &d).unwrap_err(),
+        Path::new(&[on_axis], d.resolution()).unwrap_err(),
         FrameError::Piece(_)
     ));
     let backwards = Piece::Arc {
@@ -349,7 +352,7 @@ fn paths_pieces_and_fractions_out_of_range_are_refused() {
         angle: -1.0,
     };
     assert!(matches!(
-        Path::new(&[backwards], &d).unwrap_err(),
+        Path::new(&[backwards], d.resolution()).unwrap_err(),
         FrameError::Piece(_)
     ));
     let l = path(&[line([0.0; 3], [5.0, 0.0, 0.0])]);
@@ -359,14 +362,14 @@ fn paths_pieces_and_fractions_out_of_range_are_refused() {
             FrameError::Fraction(_)
         ));
     }
-    assert!(!l.is_closed(&d));
+    assert!(!l.is_closed(d.resolution()));
     let ring = path(&[Piece::Arc {
         centre: p(0.0, 0.0, 0.0),
         axis: UnitVec3::Z,
         start: p(1.0, 0.0, 0.0),
         angle: TAU,
     }]);
-    assert!(ring.is_closed(&d));
+    assert!(ring.is_closed(d.resolution()));
     // a whole turn of an arc leaves the frame where it began
     let end = at(&ring, &[1.0])[0];
     assert!(near(end.turn.apply(Vec3::X), Vec3::X, 1e-12));
