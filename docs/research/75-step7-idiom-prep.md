@@ -6030,3 +6030,34 @@ Open questions:
 2. **Per-cell bounds.** If DF2's boxes need a tighter `net_over` than the largest cell's bound, `InVolume` should keep FT7's cells.
 3. **The duplicate net.** `Procedural` and `InVolume` each hold one: one `Arc` shared between them would halve the memory. That needs `Procedural`'s net to become an `Arc`, which touches PK1's kinds.
 4. **Which aim DF2 passes.** The face's tolerance, or the body's resolution. The rows above suggest 1e-6 on a 4 x 4 face is affordable for planes and costly for offset round faces until question 1 is solved.
+
+### 13.75 DF3b as built (11-29)
+
+Fixes the two false refusals DF3 left as ignored tests (§13.73). Both ignored tests are now plain tests in `scx-deform/tests/jacobian.rs`, strengthened to check the volume; no bound anywhere was loosened.
+
+**1. VM2's alignment is judged by position (`scx-surface`, `volume_map.rs`, `volume_map/curve.rs`).**
+- Cause: `made::block` (and any body built from vertices) gives each edge a line from the two vertices, so the direction leans off its axis by `eps |p| / length`. `ALIGNED` (16 eps) judged the direction's angle alone, so a short edge far from the origin (u 30, length 0.25) matched no rule and the body was `Unsupported(Curve)`.
+- Change: `leans_within(lean, reach, scale)` is `lean <= ALIGNED * max(1, scale / reach)`, i.e. the lean passes if its far end lands within `ALIGNED * scale` of the axis line (`lean * reach <= ALIGNED * scale`), and is never stricter than before. `reach` is the line's span (`|dir| * max |t|` over the edge's interval) or a circle's radius; `along_axis_over` applies it to the two off-axis components. Used for every line and circle direction test in the bend, twist and unbend curve rules (the unbend's plane-square and flat-circle tests too). Position tests (`small(.., scale)`) are untouched. The surface rules still judge a frame's axes by the angle: a frame is not built from vertices.
+- For: a long edge keeps the old bound exactly (`reach >= scale` gives the bare angle); only a short edge is let through, and its image is the map of the line itself, so the lean's effect on the far end is under `ALIGNED * scale` times the map's own stretch, below what the recorded accuracy already grows by. Against: the position tolerance scales with `scale` (the origin's distance), not the edge's size, so a very short edge far away accepts a lean that would be a visible angle (1e-8 over 1e-6 passes); the angle test would call that a different line. It is still within rounding of its own coordinates, which is what the vertices carry.
+- Test: `curve/tests.rs::alignment_is_judged_by_where_the_far_end_lands`: lean 6e-14 over a span of 0.25 at u 30 is a rule's image (ends equal the map of the line to 1e-12); the same lean over a span of 30 is `None`; lean 1e-6 over 0.25 is `None`. The lean is out of the plane `v = v0` so DF1b's slanted-line rule does not take it.
+
+**2. The stretch bound comes from the edge's own enclosure (`VolumeMap::stretch_curve`, `deform`).**
+- Cause: `deform` bounded an edge's stretch over `edge.bounding_box()`, a world box, which `stretch` turned into the map's frame. A world box of a tilted edge is wider than the edge in the map's frame; for a small sector in a skew frame (u 2, d 0.4) it contains the unbend's axis, and the body was `MeetsAxis` though no point of it is near the axis.
+- The brief proposed treating an on-axis point as degenerate but valid where det J >= 0. That does not apply: the unbend's det J is `d / r`, infinite on the axis, and the map is undefined there, so a box that truly reaches the axis stays `None`. The fix is to stop enclosing more than the edge: `stretch_curve(curve, over, pad)` takes the edge's points in the first step's frame from their local form (a line `o + t d`, a circle `o + r cos t x + r s sin t y`, the frame's rotation applied to the constants in `f64`, `16 eps` slack for it, then `pad` for the edge's accuracy and the zone, rounded outward), so the interval carries only the parameter and no dependency across the rotation (the rotation applied to an interval world point widens a skew line by its whole span). The chain's carried enclosure then runs as before. Other curve kinds return `None` and `deform` falls back to the world box, so no case that worked before is refused.
+- For: tight for lines and arcs; the unbend's axis is still refused where an edge truly reaches it (`stretch_curve` of a line on the axis is `None`). Against: an arc concentric with the axis is bounded by interval sine and cosine, which lose their tie (radius 2 over 1.5 rad gives `d / 0.14`, not the exact `d / 2`), so it is safe but loose.
+- Tests: `stretch/tests.rs::a_curves_own_enclosure_is_tighter_than_its_world_box` (a bend-then-unbend chain's world box is `None`, the line's own enclosure gives 5.0; a line on the axis is `None`; an arc's bound is finite and above 1); `jacobian::a_small_bent_block_is_unbent` (two calls, a chain, and a 2 rad sector; the unbent volume equals the block's) and `a_thin_block_far_from_the_axis_is_bent` (volume equals the closed form).
+
+**Added work** (release timer, 20,000 repeats, a 12-edge block at d = 10 in a skew frame; throwaway, not committed):
+
+| path, per body | before: cached box + `stretch` | after: `stretch_curve` |
+|---|---|---|
+| bend | 1.84 us | 1.49 us |
+| bend then unbend chain | 3.20 us | 2.89 us |
+
+That is, 12 line edges: each takes one local enclosure (three interval multiply-adds and widenings) instead of a cached box read and the rotation of an interval box into the frame (nine interval multiply-adds), then the same `stretch_through`. The first read of an uncached box costs more than either. Circles add one interval `sin_cos` per edge. In the curve rules, `leans_within` adds one division per axis test (two or four per line or circle), no allocation; no rule is tried that was not tried before, and the fallback to the world box runs only for kinds with no local form or a `None`. Nothing was timed on the alignment change; its count is the two to four comparisons above.
+
+**Tests run:** 329 in `scx-deform` and `scx-surface` pass (DF3's merge left 311 passing and 2 ignored), the two ignored among them; `diff t_surface` passes (5); no difftest group compares the volume maps (the pin's are ported as truths in `scx-surface`), so there is none further to run. `xtask fast` and workspace clippy were left to the coordinator's gate by instruction; clippy `-p scx-surface -p scx-deform --all-targets -D warnings` was run on the changed crates.
+
+Open questions:
+1. An arc about the unbend's axis has a loose bound (above). A closed form for `min r` over a circle in the map's frame would make it exact.
+2. Surfaces' frame alignment still uses the angle (`along_axis`). A surface built from vertex-derived frames far from the origin would need the same reading with its extent as the reach.

@@ -307,9 +307,7 @@ fn bend_then_unbend_is_the_identity_to_the_stated_bound() {
     }
 }
 
-/// A body the deform refuses though it is valid and inside the maps' domains. Each is a defect
-/// found by this suite's cases and left for its owner (research 75 §13.73), so each is ignored
-/// with its cause rather than loosened or dropped.
+/// The deform without the contract check, for bodies the checks above already cover.
 fn deforms(body: &Brep, map: &VolumeMap) -> Result<Brep, scx_deform::DeformError> {
     let doc = Document::default();
     let mut scratch = Scratch::new();
@@ -319,22 +317,30 @@ fn deforms(body: &Brep, map: &VolumeMap) -> Result<Brep, scx_deform::DeformError
     deform(body, map, &mut cx).map(|d| d.body)
 }
 
+/// Two cases DF3 found refused though valid (75 §13.73), fixed by DF3b (75 §13.75).
 #[test]
 fn a_thin_block_far_from_the_axis_is_bent() {
-    let body = block([30.0, -5.0, 1.0], [0.5, 10.0, 0.25]);
-    deforms(&body, &bend(7.0)).unwrap();
+    // Short edges at u = 30: their lines lean off the axes by `eps |p| / length`.
+    let (lo, size, d) = ([30.0, -5.0, 1.0], [0.5, 10.0, 0.25], 7.0);
+    let bent = deforms(&block(lo, size), &bend(d)).unwrap();
+    let closed = (30.5f64 * 30.5 - 30.0 * 30.0) / (2.0 * d) * size[1] * size[2];
+    close(vol(&bent), closed, 1e-9, "volume");
 }
 
 #[test]
 fn a_small_bent_block_is_unbent() {
-    let body = block([2.0, -0.3, 0.0], [0.25, 0.6, 2.0]);
+    let (lo, size) = ([2.0, -0.3, 0.0], [0.25, 0.6, 2.0]);
+    let body = block(lo, size);
     let bent = run(&body, &bend(0.4));
-    deforms(&bent, &unbend(0.4)).unwrap();
-    // The same as a chain: the bend's enclosure of the long thin block's world box reaches
-    // the unbend's axis.
+    let back = deforms(&bent, &unbend(0.4)).unwrap();
+    close(vol(&back), vol(&body), 1e-9, "unbent volume");
+    // The same as a chain: the world box of the long thin block's edges, turned back into
+    // the frame, reached the unbend's axis.
     let chain = VolumeMap::Chain(Arc::from([bend(0.4), unbend(0.4)]));
-    deforms(&body, &chain).unwrap();
-    // And a block of 2 rad at u 3 to 4, d = 1, unbent in two calls (its chain passes).
+    let chained = deforms(&body, &chain).unwrap();
+    close(vol(&chained), vol(&body), 1e-9, "chain volume");
+    // And a block of 2 rad at u 3 to 4, d = 1, unbent in two calls.
     let wide = run(&block([3.0, -1.0, 0.0], [1.0, 2.0, 1.0]), &bend(1.0));
-    deforms(&wide, &unbend(1.0)).unwrap();
+    let back = deforms(&wide, &unbend(1.0)).unwrap();
+    close(vol(&back), 2.0, 1e-9, "wide unbent volume");
 }
