@@ -416,7 +416,7 @@ fn cuts_of_ranges() {
     assert!(cuts(ParamAxis::U, &k, Ivl::new(0.1, 0.3), 1).is_ok());
 }
 
-/// The enclosure as the pin sums it (before SM12b, research 73 §30): every product of the
+/// The enclosure as the pin sums it (before `SM12b`, research 73 §30): every product of the
 /// two directions' factors, `Σ_i Σ_j (N_a,i N_b,j) P_ij` and `Σ_i Σ_j H^(i,j) (du dv)`, no
 /// shortcut. The reference the regrouped sums are compared with.
 fn pin_order<const N: usize>(
@@ -522,7 +522,7 @@ fn pin_order<const N: usize>(
     Ok(out)
 }
 
-/// SplitMix64, for the random surfaces and boxes.
+/// `SplitMix64`, for the random surfaces and boxes.
 struct Mix(u64);
 
 impl Mix {
@@ -612,7 +612,7 @@ fn dense(t: Ivl, n: usize) -> Vec<f64> {
     s
 }
 
-/// The regrouped sums (SM12b) against the truth and against the pin's order, on random
+/// The regrouped sums (`SM12b`) against the truth and against the pin's order, on random
 /// surfaces and boxes: every interval holds the exact partial at a 7 × 7 grid of the box
 /// (the piece's own side at a span's ends), and lies inside the pin-order interval but
 /// for rounding (half its width and `2^-40` of its magnitude). Prints how the
@@ -706,7 +706,7 @@ fn regrouped_sums_hold_the_truth_and_lie_inside_the_pin_order() {
                     // so only the new form's own rounding can stick out; it is about the
                     // pin's, at most half the pin interval's width (all of it where a sum
                     // cancels), and 2^-40 of its size besides.
-                    let slack = (o.hi - o.lo) / 2.0 + o.mag() * 2f64.powi(-40) + 1e-290;
+                    let slack = (o.hi - o.lo) / 2.0 + o.mag() * (f64::EPSILON * 4096.0) + 1e-290;
                     assert!(
                         o.lo - slack <= n.lo && n.hi <= o.hi + slack,
                         "{uv:?} {ab:?}: {n:?} not inside {o:?}"
@@ -727,14 +727,14 @@ fn regrouped_sums_hold_the_truth_and_lie_inside_the_pin_order() {
                     }
                     if wo > 0.0 && wn > 0.0 {
                         worst_ratio = worst_ratio.max(wn / wo);
-                        log_sum += (wn / wo).ln();
+                        log_sum += scx_num::fmath::ln(wn / wo);
                         ratios += 1;
                     }
                 }
             }
         }
     }
-    let geo = (log_sum / ratios.max(1) as f64).exp();
+    let geo = scx_num::fmath::exp(log_sum / ratios.max(1) as f64);
     eprintln!(
         "{boxes} boxes: widths narrower {narrower}, same {same}, wider {wider}; new / old \
          geometric mean {geo:.4}, worst {worst_ratio:.4} (where the width is the box's, not rounding: \

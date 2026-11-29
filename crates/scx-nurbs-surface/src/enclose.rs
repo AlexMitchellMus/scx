@@ -273,7 +273,7 @@ impl<const D: usize> NurbsSurface<D> {
         // The point-wide direction first, where one is: its sum then runs over `N + 1` orders,
         // not `p + 1`. Chosen by the box alone, never by `N`, so a lower order gives the same
         // bits for the partials it has.
-        let u_first = !(flat_v && !flat_u);
+        let u_first = flat_u || !flat_v;
         let (first, second) = if u_first {
             (
                 Dir {

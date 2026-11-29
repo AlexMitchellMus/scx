@@ -4712,7 +4712,7 @@ fn enclose_inside(
     for (k, (g, s)) in got.iter().zip(&pin).enumerate() {
         for e in 0..3 {
             let (gl, gh, sl, sh) = (g[2 * e], g[2 * e + 1], s[2 * e], s[2 * e + 1]);
-            let slack = (sh - sl) / 2.0 + sl.abs().max(sh.abs()) * 2f64.powi(-40) + 1e-290;
+            let slack = (sh - sl) / 2.0 + sl.abs().max(sh.abs()) * (f64::EPSILON * 4096.0) + 1e-290;
             if !(sl - slack <= gl && gh <= sh + slack) {
                 return Err(format!(
                     "partial {k} [{e}]: [{gl}, {gh}] not inside the pin's [{sl}, {sh}] up to rounding"
