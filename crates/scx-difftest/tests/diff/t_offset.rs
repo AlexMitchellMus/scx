@@ -71,15 +71,17 @@ fn point(s: &Surface, uv: scx_num::vector2d::Point2) -> scx_num::vector3d::Point
     }
 }
 
+#[allow(clippy::expect_used)] // a pin refusal here is a broken case table
 fn pin_point(o: &Off) -> [f64; 3] {
     use solidcore::Kernel;
     use solidcore::nurbs::b_spline_surface_n_lib::EvaluateFlags;
     let k = Kernel::default();
     let (surface, origin, z, at) = pin::build(&o.spec, &k);
     let d = if o.spec.reversed { -o.d } else { o.d };
-    let Some(off) = surface.create_offset_surface(&k, d, 1e-6).unwrap() else {
-        panic!("the pin offsets this surface");
-    };
+    let off = surface
+        .create_offset_surface(&k, d, 1e-6)
+        .unwrap()
+        .expect("the pin offsets this surface");
     let flags = EvaluateFlags {
         u_side: pin::side(o.spec.above.0),
         v_side: pin::side(o.spec.above.1),
