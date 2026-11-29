@@ -62,11 +62,17 @@
 //! fixed angle or length. [`face_surface`] views a face's surface, and the round-face family
 //! ([`past_end`], [`stands_over`], [`beside_clear`], [`whole_band`], [`extent_in`],
 //! [`grow_block`]) reads a body about a seat through probes the caller answers.
+//!
+//! **Contact** (research 74 §2.3, as built in §48). [`contact`] brackets the gap between
+//! two bodies' boundaries with a witness, and says whether their interiors overlap;
+//! [`faces_contact`] brackets it over chosen faces. One best-first search over pairs of
+//! face tree nodes and uv cells, under a budget.
 
 mod along;
 mod betti;
 mod cap;
 mod classify;
+mod contact;
 mod continuity;
 mod cylinder_wall;
 mod error;
@@ -95,6 +101,9 @@ pub use cap::{
     is_point_on_plane, is_square_plane_at_height, prism_part,
 };
 pub use classify::{PointClass, classify_point};
+pub use contact::{
+    BoundaryGap, Contact, ContactError, Foot, Interiors, Witness, contact, faces_contact,
+};
 pub use continuity::{Continuity, ContinuityTolerances, Limit, Measured, Order, continuity};
 pub use cylinder_wall::{WallFrame, Wrap, wall_frame};
 pub use error::{BodyqDefect, BodyqError, BodyqRefusal, BodyqUnsupported};
