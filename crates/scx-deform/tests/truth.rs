@@ -4,7 +4,7 @@
 //! rod a torus sector, their volume and area in closed form through scx-mass; bend then
 //! unbend is the identity; a coaxial cylinder's twist is itself as a surface and its seam's
 //! helix is refused by name; each domain refusal names the face and edge; and the contract
-//! holds on every result. DF1b: a wedge (slanted edges in the planes of constant `v`) bends
+//! holds on every result. A wedge (slanted edges in the planes of constant `v`) bends
 //! to its Pappus volume and area and back to itself, and one reaching the axis is refused.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
