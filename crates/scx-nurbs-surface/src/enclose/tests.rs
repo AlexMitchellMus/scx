@@ -415,3 +415,318 @@ fn cuts_of_ranges() {
     assert!(cuts(ParamAxis::U, &k, Ivl::new(0.1, 0.6), 1).is_err());
     assert!(cuts(ParamAxis::U, &k, Ivl::new(0.1, 0.3), 1).is_ok());
 }
+
+/// The enclosure as the pin sums it (before SM12b, research 73 §30): every product of the
+/// two directions' factors, `Σ_i Σ_j (N_a,i N_b,j) P_ij` and `Σ_i Σ_j H^(i,j) (du dv)`, no
+/// shortcut. The reference the regrouped sums are compared with.
+fn pin_order<const N: usize>(
+    s: &NurbsSurface<3>,
+    [ku, kv]: [usize; 2],
+    [u, v]: [Ivl; 2],
+    about: About<3>,
+) -> Result<SurfaceJet<[Ivl; 3], N>> {
+    const D: usize = 3;
+    let (p, q) = (
+        s.knot_vector(ParamAxis::U).degree(),
+        s.knot_vector(ParamAxis::V).degree(),
+    );
+    let lay = Layout::new(p, q, D);
+    let mut buf = vec![IZ; lay.total];
+    let (nu, rest) = buf.split_at_mut(lay.nu);
+    let (nv, rest) = rest.split_at_mut(lay.nv);
+    let (work, rest) = rest.split_at_mut(lay.work);
+    let (hm, rest) = rest.split_at_mut(lay.hm);
+    let (pu, pv) = rest.split_at_mut(p + 1);
+    let um = 0.5 * (u.lo + u.hi);
+    let vm = 0.5 * (v.lo + v.hi);
+    ders_basis(s.knots(ParamAxis::U), ku, p, Ivl::from(um), nu, work);
+    work.fill(IZ);
+    ders_basis(s.knots(ParamAxis::V), kv, q, Ivl::from(vm), nv, work);
+    let st = D + 1;
+    let rational = s.weighted_points().zip(s.weights());
+    for i in 0..=p {
+        for j in 0..=q {
+            let (row, col) = (ku + i - p, kv + j - q);
+            let (point, w) = match rational {
+                Some((wp, wn)) => (*wp.get(row, col).unwrap(), *wn.get(row, col).unwrap()),
+                None => (*s.points().get(row, col).unwrap(), 1.0),
+            };
+            for a in 0..=p {
+                for b in 0..=q {
+                    let c = get(nu, a * (p + 1) + i) * get(nv, b * (q + 1) + j);
+                    let at = (a * (q + 1) + b) * st;
+                    for e in 0..D {
+                        hm[at + e] = hm[at + e] + c * Ivl::from(point[e]);
+                    }
+                    hm[at + D] = hm[at + D] + c * Ivl::from(w);
+                }
+            }
+        }
+    }
+    let (o, add_back) = match about {
+        About::Origin => (None, false),
+        About::Point(o) => (Some(o), false),
+        About::Middle => {
+            let w = hm[D].mid();
+            let o: [f64; D] = core::array::from_fn(|e| hm[e].mid() / w);
+            let finite = o.iter().all(|x| x.is_finite());
+            (finite.then_some(o), finite)
+        }
+    };
+    if let Some(o) = o {
+        if rational.is_some() {
+            for h in hm.chunks_exact_mut(st) {
+                for e in 0..D {
+                    h[e] = h[e] - Ivl::from(o[e]) * h[D];
+                }
+            }
+        } else {
+            for e in 0..D {
+                hm[e] = hm[e] - Ivl::from(o[e]);
+            }
+        }
+    }
+    powers(pu, u - Ivl::from(um));
+    powers(pv, v - Ivl::from(vm));
+    let mut av: SurfaceJet<[Ivl; D], N> = SurfaceJet::from_fn(|_, _| [IZ; D]);
+    let mut wv: SurfaceJet<Ivl, N> = SurfaceJet::from_fn(|_, _| IZ);
+    for a in 0..=N {
+        for b in 0..=N - a {
+            let mut h = [IZ; D];
+            let mut hw = IZ;
+            for i in a..=p {
+                for j in b..=q {
+                    let c = get(pu, i - a) * get(pv, j - b);
+                    let at = (i * (q + 1) + j) * st;
+                    for e in 0..D {
+                        h[e] = h[e] + hm[at + e] * c;
+                    }
+                    hw = hw + hm[at + D] * c;
+                }
+            }
+            *av.get_mut(a, b).unwrap() = h;
+            *wv.get_mut(a, b).unwrap() = hw;
+        }
+    }
+    let mut out = if rational.is_some() {
+        quotient(&av, &wv)?
+    } else {
+        av
+    };
+    if let (true, Some(o)) = (add_back, o) {
+        let pt = out.get_mut(0, 0).unwrap();
+        for e in 0..D {
+            pt[e] = pt[e] + Ivl::from(o[e]);
+        }
+    }
+    Ok(out)
+}
+
+/// SplitMix64, for the random surfaces and boxes.
+struct Mix(u64);
+
+impl Mix {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    fn unit(&mut self) -> f64 {
+        (self.next() >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    fn range(&mut self, a: f64, b: f64) -> f64 {
+        a + (b - a) * self.unit()
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+}
+
+/// A random surface: degrees 1 to 4 each way, up to two interior knots (one maybe double),
+/// points in a box maybe far from the origin, weights in `[0.3, 3]` when rational.
+fn random_surface(rng: &mut Mix) -> SurfaceData<3> {
+    let knots = |p: usize, rng: &mut Mix| {
+        let mut inner: Vec<f64> = (0..rng.below(3)).map(|_| rng.range(0.05, 0.95)).collect();
+        if !inner.is_empty() && rng.below(3) == 0 && p > 1 {
+            inner.push(inner[0]);
+        }
+        inner.sort_by(f64::total_cmp);
+        let (a, len) = (rng.range(-2.0, 1.0), rng.range(0.5, 4.0));
+        let map = |t: f64| a + t * len;
+        let mut k = vec![map(0.0); p + 1];
+        k.extend(inner.into_iter().map(map));
+        k.extend(vec![map(1.0); p + 1]);
+        k
+    };
+    let (p, q) = (1 + rng.below(4), 1 + rng.below(4));
+    let knots_u = knots(p, rng);
+    let knots_v = knots(q, rng);
+    let (rows, cols) = (knots_u.len() - p - 1, knots_v.len() - q - 1);
+    let shift = if rng.below(3) == 0 { 1e3 } else { 0.0 };
+    let points = (0..rows * cols)
+        .map(|_| core::array::from_fn(|_| shift + rng.range(-5.0, 5.0)))
+        .collect();
+    let rational = rng.below(2) == 0;
+    let weights = (0..rows * cols).map(|_| rng.range(0.3, 3.0)).collect();
+    SurfaceData {
+        degrees: (p, q),
+        knots_u,
+        knots_v,
+        points,
+        weights: rational.then_some(weights),
+    }
+}
+
+/// A random range inside the span `[a, b]`: the whole span, a part, a narrow one, a point
+/// (inside or at an end).
+fn random_range(a: f64, b: f64, rng: &mut Mix) -> Ivl {
+    let t = rng.range(a, b);
+    match rng.below(5) {
+        0 => Ivl::new(a, b),
+        1 => {
+            let s = rng.range(a, b);
+            Ivl::new(t.min(s), t.max(s))
+        }
+        2 => Ivl::new(t, (t + 1e-4 * (b - a)).min(b)),
+        3 => Ivl::from(t),
+        _ => Ivl::from(if rng.below(2) == 0 { a } else { b }),
+    }
+}
+
+/// `n` points of `[lo, hi]` evenly, the ends among them.
+fn dense(t: Ivl, n: usize) -> Vec<f64> {
+    if t.lo == t.hi {
+        return vec![t.lo];
+    }
+    let mut s: Vec<f64> = (0..n)
+        .map(|k| t.lo + (t.hi - t.lo) * (k as f64 / (n - 1) as f64))
+        .collect();
+    s.push(t.hi);
+    s.retain(|x| t.lo <= *x && *x <= t.hi);
+    s.dedup();
+    s
+}
+
+/// The regrouped sums (SM12b) against the truth and against the pin's order, on random
+/// surfaces and boxes: every interval holds the exact partial at a 7 × 7 grid of the box
+/// (the piece's own side at a span's ends), and lies inside the pin-order interval but
+/// for rounding (`2^-40` of its magnitude). Prints how the widths compare.
+#[test]
+fn regrouped_sums_hold_the_truth_and_lie_inside_the_pin_order() {
+    let mut rng = Mix(0x5eed_12b0);
+    let (mut narrower, mut wider, mut same) = (0usize, 0usize, 0usize);
+    let mut worst_ratio = 0.0f64;
+    let mut log_sum = 0.0f64;
+    let mut ratios = 0usize;
+    let mut excess = 0.0f64;
+    let mut boxes = 0usize;
+    for _ in 0..60 {
+        let d = random_surface(&mut rng);
+        let (s, t) = (build(&d), d.exact().unwrap());
+        let (p, q) = d.degrees;
+        let spans_u: Vec<usize> = (p..d.knots_u.len() - p - 1)
+            .filter(|&k| d.knots_u[k] < d.knots_u[k + 1])
+            .collect();
+        let spans_v: Vec<usize> = (q..d.knots_v.len() - q - 1)
+            .filter(|&k| d.knots_v[k] < d.knots_v[k + 1])
+            .collect();
+        for _ in 0..6 {
+            let ku = spans_u[rng.below(spans_u.len())];
+            let kv = spans_v[rng.below(spans_v.len())];
+            let (ua, ub) = (d.knots_u[ku], d.knots_u[ku + 1]);
+            let (va, vb) = (d.knots_v[kv], d.knots_v[kv + 1]);
+            let uv = [
+                random_range(ua, ub, &mut rng),
+                random_range(va, vb, &mut rng),
+            ];
+            let o = s
+                .point([uv[0].mid(), uv[1].mid()], [Approach::Above; 2])
+                .unwrap();
+            let about = [About::Origin, About::Point(o), About::Middle][rng.below(3)];
+            let new = s.partials_over_piece::<2>([ku, kv], uv, about);
+            let old = pin_order::<2>(&s, [ku, kv], uv, about);
+            let (new, old) = match (new, old) {
+                (Ok(n), Ok(o)) => (n, o),
+                // the weights not proved positive over a wide box: the same in both forms
+                // but for rounding at the margin
+                (Err(_), Err(_)) => continue,
+                (n, o) => panic!("{uv:?}: {n:?} against {o:?}"),
+            };
+            boxes += 1;
+            // the truth on a grid, on the piece's side at its span's ends
+            let off = if let About::Point(o) = about {
+                o
+            } else {
+                [0.0; 3]
+            };
+            let side = |x: f64, a: f64| {
+                if x == a {
+                    tk::Side::Above
+                } else {
+                    tk::Side::Below
+                }
+            };
+            for x in dense(uv[0], 7) {
+                for y in dense(uv[1], 7) {
+                    let want = t.derivs((x, y), (side(x, ua), side(y, va)), 2).unwrap();
+                    for a in 0..=2 {
+                        for b in 0..=2 - a {
+                            let w = &want.get(a, b).unwrap().exact;
+                            let g = new.get(a, b).unwrap();
+                            for e in 0..3 {
+                                let we = if (a, b) == (0, 0) {
+                                    &w[e] - &Rat::from_f64(off[e]).unwrap()
+                                } else {
+                                    w[e].clone()
+                                };
+                                assert!(
+                                    holds(g[e], &we),
+                                    "{uv:?} ({x}, {y}) ({a},{b})[{e}]: {:?} {}",
+                                    g[e],
+                                    we.to_f64()
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            // inside the pin order up to rounding
+            for ((ab, n), (_, o)) in new.iter().zip(old.iter()) {
+                for (n, o) in n.iter().zip(o) {
+                    let slack = (o.mag() + (o.hi - o.lo)) * 2f64.powi(-40) + 1e-290;
+                    assert!(
+                        o.lo - slack <= n.lo && n.hi <= o.hi + slack,
+                        "{uv:?} {ab:?}: {n:?} not inside {o:?}"
+                    );
+                    let mag = o.mag().max(1e-300);
+                    excess = excess.max((o.lo - n.lo).max(n.hi - o.hi) / mag);
+                    let (wn, wo) = (n.hi - n.lo, o.hi - o.lo);
+                    if wn < wo {
+                        narrower += 1;
+                    } else if wn > wo {
+                        wider += 1;
+                    } else {
+                        same += 1;
+                    }
+                    if wo > 0.0 && wn > 0.0 {
+                        worst_ratio = worst_ratio.max(wn / wo);
+                        log_sum += (wn / wo).ln();
+                        ratios += 1;
+                    }
+                }
+            }
+        }
+    }
+    let geo = (log_sum / ratios.max(1) as f64).exp();
+    eprintln!(
+        "{boxes} boxes: widths narrower {narrower}, same {same}, wider {wider}; new / old \
+         geometric mean {geo:.4}, worst {worst_ratio:.4}; worst excess past the pin order \
+         {excess:.3e} of its magnitude"
+    );
+    assert!(boxes > 200, "{boxes}");
+}
