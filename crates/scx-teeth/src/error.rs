@@ -142,7 +142,9 @@ impl fmt::Display for TeethRefusal {
                 high,
             } => write!(f, "{what} {value} is outside {low} to {high}"),
             Self::Overflow => f.write_str("a size is beyond the range of doubles"),
-            Self::ToothThickness => f.write_str("the tooth's thickness is not between zero and the pitch"),
+            Self::ToothThickness => {
+                f.write_str("the tooth's thickness is not between zero and the pitch")
+            }
             Self::RootAboveTipRound => f.write_str("the tip round is deeper than the rack"),
             Self::RootInsideAxis => f.write_str("the root circle reaches the axis"),
             Self::TipRoundsOverlap => f.write_str("the rack's tip rounds overlap"),

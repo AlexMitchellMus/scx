@@ -153,9 +153,18 @@ fn radii_and_thickness_are_the_closed_forms() {
         let (m, z, a, x) = (e.module, f64::from(e.teeth), e.pressure_angle, e.shift);
         let rb = m * z * a.cos() / 2.0;
         let s = m * (PI / 2.0 + 2.0 * x * a.tan()) - e.thinning;
-        assert!((c.base_radius() - rb).abs() <= 1e-14 * rb, "{name}: base radius");
-        assert!((c.pitch_radius() - m * z / 2.0).abs() <= 1e-15 * rb, "{name}");
-        assert!((c.tooth_thickness() - s).abs() <= 1e-14 * m, "{name}: thickness");
+        assert!(
+            (c.base_radius() - rb).abs() <= 1e-14 * rb,
+            "{name}: base radius"
+        );
+        assert!(
+            (c.pitch_radius() - m * z / 2.0).abs() <= 1e-15 * rb,
+            "{name}"
+        );
+        assert!(
+            (c.tooth_thickness() - s).abs() <= 1e-14 * m,
+            "{name}: thickness"
+        );
         assert!((c.tip_radius() - (m * z / 2.0 + (e.addendum + x) * m)).abs() <= 1e-14 * m);
         assert!((c.root_radius() - (m * z / 2.0 - (e.dedendum - x) * m)).abs() <= 1e-14 * m);
         assert!((c.pitch() - PI * m).abs() <= 1e-15 * m);
@@ -191,20 +200,36 @@ fn the_flank_is_the_involute_of_the_base_circle() {
         for v in samples(d.min(), d.max(), 200) {
             let p = flank.point(v);
             let radius = norm(p);
-            assert!(radius >= rb * (1.0 - 1e-12), "{name}: below the base circle");
-            let expected = c.tooth_thickness() / (2.0 * r) + inv(e.pressure_angle) - inv_at(rb, radius);
+            assert!(
+                radius >= rb * (1.0 - 1e-12),
+                "{name}: below the base circle"
+            );
+            let expected =
+                c.tooth_thickness() / (2.0 * r) + inv(e.pressure_angle) - inv_at(rb, radius);
             let angle = fmath::atan2(p[1], p[0]);
-            assert!((angle - expected).abs() < 1e-11, "{name}: off the involute at {radius}");
+            assert!(
+                (angle - expected).abs() < 1e-11,
+                "{name}: off the involute at {radius}"
+            );
             let at = radius.clamp(rb, c.tip_radius());
             let half = c.half_angle_at(at).unwrap_or(f64::NAN);
-            assert!((half - expected).abs() < 1e-11, "{name}: half angle at {radius}");
-            // The flank's height closed form inverts the point's radius.
-            assert!((c.flank_height(at) - v).abs() < 1e-9 * r, "{name}: height at {radius}");
+            assert!(
+                (half - expected).abs() < 1e-11,
+                "{name}: half angle at {radius}"
+            );
+            // The flank's height closed form inverts the point's radius. (Read the other way,
+            // height from radius is ill-conditioned at the cusp, where the radius is
+            // stationary.)
+            let back = norm(flank.point(c.flank_height(at)));
+            assert!((back - at).abs() < 1e-12 * r, "{name}: height at {radius}");
         }
         // It ends on the tip circle, where the tooth's top starts.
         let tip = flank.point(d.max());
         assert!((norm(tip) - c.tip_radius()).abs() < 1e-12 * r, "{name}");
-        assert!((fmath::atan2(tip[1], tip[0]) - c.tip_half_angle()).abs() < 1e-12, "{name}");
+        assert!(
+            (fmath::atan2(tip[1], tip[0]) - c.tip_half_angle()).abs() < 1e-12,
+            "{name}"
+        );
     }
 }
 
@@ -247,15 +272,24 @@ fn every_piece_encloses_its_points() {
             let enc = f(Ivl::new(lo, hi));
             for t in samples(lo, hi, 16) {
                 let q = p(t);
-                assert!(holds(enc[0], q[0]) && holds(enc[1], q[1]), "{name}: {q:?} not in {enc:?}");
+                assert!(
+                    holds(enc[0], q[0]) && holds(enc[1], q[1]),
+                    "{name}: {q:?} not in {enc:?}"
+                );
             }
         };
         let (d, g) = (flank.domain(), fillet.domain());
         for k in 0..8 {
             let (k0, k1) = (f64::from(k) / 8.0, f64::from(k + 1) / 8.0);
-            let (a, b) = (d.min() + (d.max() - d.min()) * k0, d.min() + (d.max() - d.min()) * k1);
+            let (a, b) = (
+                d.min() + (d.max() - d.min()) * k0,
+                d.min() + (d.max() - d.min()) * k1,
+            );
             check(a, b, &|t| flank.eval(t), &|t| flank.point(t));
-            let (a, b) = (g.min() + (g.max() - g.min()) * k0, g.min() + (g.max() - g.min()) * k1);
+            let (a, b) = (
+                g.min() + (g.max() - g.min()) * k0,
+                g.min() + (g.max() - g.min()) * k1,
+            );
             check(a, b, &|t| fillet.eval(t), &|t| fillet.point(t));
         }
         assert!(flank.breaks().is_empty() && fillet.breaks().is_empty());
@@ -277,12 +311,18 @@ fn the_fillet_runs_into_the_flank_smoothly_unless_the_tooth_is_undercut() {
         }
         let (v, phi) = (flank.domain().min(), fillet.domain().max());
         let (p, q) = (flank.point(v), fillet.point(phi));
-        assert!(norm([p[0] - q[0], p[1] - q[1]]) < 1e-12 * r, "{name}: {p:?} vs {q:?}");
+        assert!(
+            norm([p[0] - q[0], p[1] - q[1]]) < 1e-12 * r,
+            "{name}: {p:?} vs {q:?}"
+        );
         let [fx, fy] = flank.eval(Jet2::variable(Ivl::from(v)));
         let [gx, gy] = fillet.eval(Jet2::variable(Ivl::from(phi)));
         let (a, b) = ([fx.d1.mid(), fy.d1.mid()], [gx.d1.mid(), gy.d1.mid()]);
         let turn = fmath::atan2(a[0] * b[1] - a[1] * b[0], a[0] * b[0] + a[1] * b[1]);
-        assert!(turn.abs() < 1e-9, "{name}: a corner of {turn} where the fillet meets the flank");
+        assert!(
+            turn.abs() < 1e-9,
+            "{name}: a corner of {turn} where the fillet meets the flank"
+        );
     }
     let undercut = |e: InvoluteRack| cut("", &e).is_undercut();
     assert!(undercut(shaft_of(3.0, 7, 0.0)) && undercut(shaft_of(1.0, 9, -0.1)));
@@ -293,7 +333,12 @@ fn the_fillet_runs_into_the_flank_smoothly_unless_the_tooth_is_undercut() {
 /// in modules (the dedendum).
 #[test]
 fn a_sharp_rack_undercuts_below_the_closed_form_count() {
-    for (pa, ded, shift) in [(20.0, 1.25, 0.0), (20.0, 1.0, 0.0), (14.5, 1.25, 0.1), (30.0, 0.85, -0.2)] {
+    for (pa, ded, shift) in [
+        (20.0, 1.25, 0.0),
+        (20.0, 1.0, 0.0),
+        (14.5, 1.25, 0.1),
+        (30.0, 0.85, -0.2),
+    ] {
         let a = deg(pa);
         let z_min = 2.0 * (ded - shift) / (a.sin() * a.sin());
         for teeth in 3..80_u32 {
@@ -306,7 +351,11 @@ fn a_sharp_rack_undercuts_below_the_closed_form_count() {
             let Ok(c) = e.cut() else { continue };
             let z = f64::from(teeth);
             if (z - z_min).abs() > 1e-9 {
-                assert_eq!(c.is_undercut(), z < z_min, "{pa}° h {ded} x {shift}: z {teeth}, z_min {z_min}");
+                assert_eq!(
+                    c.is_undercut(),
+                    z < z_min,
+                    "{pa}° h {ded} x {shift}: z {teeth}, z_min {z_min}"
+                );
             }
         }
     }
@@ -365,7 +414,11 @@ impl Rack {
         let inside = (u - self.left[0]) * self.cos + (v - self.left[1]) * self.sin >= 0.0
             && (self.right[0] - u) * self.cos + (v - self.right[1]) * self.sin >= 0.0
             && v >= self.left[1];
-        if inside { -to_drawn_in - self.rho } else { to_drawn_in - self.rho }
+        if inside {
+            -to_drawn_in - self.rho
+        } else {
+            to_drawn_in - self.rho
+        }
     }
 
     /// The distance from a point of the shaft to the rack rolled to the angle `phi`.
@@ -417,26 +470,40 @@ fn an_external_tooth_is_exactly_what_the_rack_leaves() {
         let (flank, fillet) = (c.flank(), c.fillet());
         let (d, g) = (flank.domain(), fillet.domain());
         let (flank_from, fillet_to) = if c.is_undercut() {
-            (0.5 * (d.min() + d.max()), g.min() + 0.05 * (g.max() - g.min()))
+            (
+                0.5 * (d.min() + d.max()),
+                g.min() + 0.05 * (g.max() - g.min()),
+            )
         } else {
             (d.min(), g.max())
         };
-        let mut points: Vec<Point> = samples(flank_from, d.max(), 12).map(|v| flank.point(v)).collect();
+        let mut points: Vec<Point> = samples(flank_from, d.max(), 12)
+            .map(|v| flank.point(v))
+            .collect();
         points.extend(samples(g.min(), fillet_to, 12).map(|phi| fillet.point(phi)));
         for p in points {
             let closest = rack.closest(p, window);
-            assert!(closest.abs() < tolerance, "{name}: {p:?} is {closest} from the rack");
+            assert!(
+                closest.abs() < tolerance,
+                "{name}: {p:?} is {closest} from the rack"
+            );
         }
         if c.is_undercut() {
             let foot = rack.closest(flank.point(d.min()), window);
-            assert!(foot < -tolerance, "{name}: the flank's foot is not cut away ({foot})");
+            assert!(
+                foot < -tolerance,
+                "{name}: the flank's foot is not cut away ({foot})"
+            );
         }
         // The top of the tooth is never reached.
         let top = c.tip_half_angle();
         for a in samples(-top, top, 8) {
             let (s, co) = a.sin_cos();
             let p = [c.tip_radius() * co, c.tip_radius() * s];
-            assert!(rack.closest(p, window) > -tolerance, "{name}: the rack cuts the tip");
+            assert!(
+                rack.closest(p, window) > -tolerance,
+                "{name}: the rack cuts the tip"
+            );
         }
     }
 }
@@ -446,35 +513,129 @@ fn what_cannot_be_cut_is_refused_by_its_cause() {
     use TeethRefusal::*;
     let ok = shaft_of(2.0, 20, 0.0);
     let why = |e: InvoluteRack| refusal(e.cut());
-    assert_eq!(out_of_range(why(InvoluteRack { module: 0.0, ..ok })), Some(Quantity::Module));
-    assert_eq!(out_of_range(why(InvoluteRack { module: f64::NAN, ..ok })), Some(Quantity::Module));
-    assert_eq!(out_of_range(why(InvoluteRack { teeth: 0, ..ok })), Some(Quantity::Teeth));
+    assert_eq!(
+        out_of_range(why(InvoluteRack { module: 0.0, ..ok })),
+        Some(Quantity::Module)
+    );
+    assert_eq!(
+        out_of_range(why(InvoluteRack {
+            module: f64::NAN,
+            ..ok
+        })),
+        Some(Quantity::Module)
+    );
+    assert_eq!(
+        out_of_range(why(InvoluteRack { teeth: 0, ..ok })),
+        Some(Quantity::Teeth)
+    );
     // Two teeth this deep reach past the axis (the pin refused any count below 3).
     assert_eq!(why(InvoluteRack { teeth: 2, ..ok }), RootInsideAxis);
     assert_eq!(
-        out_of_range(why(InvoluteRack { pressure_angle: 0.0, ..ok })),
+        out_of_range(why(InvoluteRack {
+            pressure_angle: 0.0,
+            ..ok
+        })),
         Some(Quantity::PressureAngle)
     );
     assert_eq!(
-        out_of_range(why(InvoluteRack { pressure_angle: FRAC_PI_2 + 1e-9, ..ok })),
+        out_of_range(why(InvoluteRack {
+            pressure_angle: FRAC_PI_2 + 1e-9,
+            ..ok
+        })),
         Some(Quantity::PressureAngle)
     );
     // Steep flanks: the tool's rounds would overlap; the pin's 50° cap is not geometric.
-    assert_eq!(why(InvoluteRack { pressure_angle: deg(89.0), ..ok }), TipRoundsOverlap);
-    assert_eq!(why(InvoluteRack { pressure_angle: FRAC_PI_2, ..ok }), TipRoundsOverlap);
-    assert_eq!(why(InvoluteRack { tip_round: 0.6, ..ok }), TipRoundsOverlap);
-    assert_eq!(why(InvoluteRack { tip_round: 1.3, ..ok }), RootAboveTipRound);
-    assert_eq!(out_of_range(why(InvoluteRack { tip_round: -0.1, ..ok })), Some(Quantity::TipRound));
-    assert_eq!(why(InvoluteRack { addendum: 4.0, ..ok }), PointedBelowTip);
-    assert_eq!(why(InvoluteRack { addendum: -2.0, ..ok }), NoFlankLeft);
-    assert_eq!(why(InvoluteRack { dedendum: 4.9, teeth: 5, ..ok }), RootInsideAxis);
-    assert_eq!(why(InvoluteRack { thinning: 10.0, ..ok }), ToothThickness);
-    assert_eq!(why(InvoluteRack { thinning: -10.0, ..ok }), ToothThickness);
-    assert_eq!(out_of_range(why(InvoluteRack { shift: f64::INFINITY, ..ok })), Some(Quantity::Shift));
-    assert_eq!(why(InvoluteRack { module: 1e308, ..ok }), Overflow);
+    assert_eq!(
+        why(InvoluteRack {
+            pressure_angle: deg(89.0),
+            ..ok
+        }),
+        TipRoundsOverlap
+    );
+    assert_eq!(
+        why(InvoluteRack {
+            pressure_angle: FRAC_PI_2,
+            ..ok
+        }),
+        TipRoundsOverlap
+    );
+    assert_eq!(
+        why(InvoluteRack {
+            tip_round: 0.6,
+            ..ok
+        }),
+        TipRoundsOverlap
+    );
+    assert_eq!(
+        why(InvoluteRack {
+            tip_round: 1.3,
+            ..ok
+        }),
+        RootAboveTipRound
+    );
+    assert_eq!(
+        out_of_range(why(InvoluteRack {
+            tip_round: -0.1,
+            ..ok
+        })),
+        Some(Quantity::TipRound)
+    );
+    assert_eq!(
+        why(InvoluteRack {
+            addendum: 4.0,
+            ..ok
+        }),
+        PointedBelowTip
+    );
+    assert_eq!(
+        why(InvoluteRack {
+            addendum: -2.0,
+            ..ok
+        }),
+        NoFlankLeft
+    );
+    assert_eq!(
+        why(InvoluteRack {
+            dedendum: 4.9,
+            teeth: 5,
+            ..ok
+        }),
+        RootInsideAxis
+    );
+    assert_eq!(
+        why(InvoluteRack {
+            thinning: 10.0,
+            ..ok
+        }),
+        ToothThickness
+    );
+    assert_eq!(
+        why(InvoluteRack {
+            thinning: -10.0,
+            ..ok
+        }),
+        ToothThickness
+    );
+    assert_eq!(
+        out_of_range(why(InvoluteRack {
+            shift: f64::INFINITY,
+            ..ok
+        })),
+        Some(Quantity::Shift)
+    );
+    assert_eq!(
+        why(InvoluteRack {
+            module: 1e308,
+            ..ok
+        }),
+        Overflow
+    );
     let c = cut("ok", &ok);
     for radius in [5.0, f64::NAN, c.tip_radius() * 1.01] {
-        assert_eq!(out_of_range(refusal(c.half_angle_at(radius))), Some(Quantity::Radius));
+        assert_eq!(
+            out_of_range(refusal(c.half_angle_at(radius))),
+            Some(Quantity::Radius)
+        );
     }
     // A large count, past the pin's cap of 2000, is fine.
     assert!(shaft_of(0.01, 100_000, 0.0).cut().is_ok());
@@ -523,11 +684,17 @@ fn the_hub_flank_is_the_involute_of_the_base_circle() {
         let p = flank.point(roll);
         let radius = norm(p);
         let expected = c - inv_at(rb, radius);
-        assert!((fmath::atan2(p[1], p[0]) - expected).abs() < 1e-12, "at {radius}");
+        assert!(
+            (fmath::atan2(p[1], p[0]) - expected).abs() < 1e-12,
+            "at {radius}"
+        );
         let [x, y] = flank.eval(Jet2::variable(Ivl::from(roll)));
         let t = [x.d1.mid(), y.d1.mid()];
         let along = (p[0] * t[0] + p[1] * t[1]) / norm(t);
-        assert!((along.abs() - rb).abs() < 1e-9 * rb, "normal at {roll}: {along}");
+        assert!(
+            (along.abs() - rb).abs() < 1e-9 * rb,
+            "normal at {roll}: {along}"
+        );
     }
 }
 
@@ -557,8 +724,15 @@ fn near_the_base_circle_the_hub_flank_enclosure_is_narrower() {
             assert!(holds(series[0], p[0]) && holds(series[1], p[1]), "{t}");
         }
         let size = |e: [Ivl; 2]| (e[0].hi - e[0].lo).max(e[1].hi - e[1].lo);
-        println!("hub flank at {l0} + {w}: width {:.3e} vs closed {:.3e}", size(series), size(plain));
-        assert!(size(series) <= size(plain), "at {l0}: {series:?} vs {plain:?}");
+        println!(
+            "hub flank at {l0} + {w}: width {:.3e} vs closed {:.3e}",
+            size(series),
+            size(plain)
+        );
+        assert!(
+            size(series) <= size(plain),
+            "at {l0}: {series:?} vs {plain:?}"
+        );
         if l0 < 0.5 {
             assert!(size(series) < 0.6 * size(plain), "at {l0}: no narrower");
         }
@@ -575,17 +749,71 @@ fn hub_spaces_that_cannot_be_made_are_refused_by_their_cause() {
     let ok = hub();
     assert!(ok.form().is_ok());
     let why = |h: HubSpaces| refusal(h.form());
-    assert_eq!(out_of_range(why(HubSpaces { space_width: 0.0, ..ok })), Some(Quantity::SpaceWidth));
-    assert_eq!(why(HubSpaces { space_width: 100.0, ..ok }), SpacesAsWideAsPitch);
-    assert_eq!(why(HubSpaces { minor_radius: 10.0, ..ok }), TipsBelowBase);
-    assert_eq!(why(HubSpaces { major_radius: ok.minor_radius, ..ok }), RootsInsideRound);
-    assert_eq!(why(HubSpaces { fillet_radius: 1.6, ..ok }), RootRoundsOverlap);
-    assert_eq!(why(HubSpaces { fillet_radius: 1.8, ..ok }), RootsInsideRound);
-    assert_eq!(why(HubSpaces { space_width: 4.6, ..ok }), SpacesMeetAtTips);
-    assert_eq!(out_of_range(why(HubSpaces { teeth: 0, ..ok })), Some(Quantity::Teeth));
-    assert_eq!(out_of_range(why(HubSpaces { module: f64::NAN, ..ok })), Some(Quantity::Module));
     assert_eq!(
-        out_of_range(why(HubSpaces { fillet_radius: -1.0, ..ok })),
+        out_of_range(why(HubSpaces {
+            space_width: 0.0,
+            ..ok
+        })),
+        Some(Quantity::SpaceWidth)
+    );
+    assert_eq!(
+        why(HubSpaces {
+            space_width: 100.0,
+            ..ok
+        }),
+        SpacesAsWideAsPitch
+    );
+    assert_eq!(
+        why(HubSpaces {
+            minor_radius: 10.0,
+            ..ok
+        }),
+        TipsBelowBase
+    );
+    assert_eq!(
+        why(HubSpaces {
+            major_radius: ok.minor_radius,
+            ..ok
+        }),
+        RootsInsideRound
+    );
+    assert_eq!(
+        why(HubSpaces {
+            fillet_radius: 1.6,
+            ..ok
+        }),
+        RootRoundsOverlap
+    );
+    assert_eq!(
+        why(HubSpaces {
+            fillet_radius: 1.8,
+            ..ok
+        }),
+        RootsInsideRound
+    );
+    assert_eq!(
+        why(HubSpaces {
+            space_width: 4.6,
+            ..ok
+        }),
+        SpacesMeetAtTips
+    );
+    assert_eq!(
+        out_of_range(why(HubSpaces { teeth: 0, ..ok })),
+        Some(Quantity::Teeth)
+    );
+    assert_eq!(
+        out_of_range(why(HubSpaces {
+            module: f64::NAN,
+            ..ok
+        })),
+        Some(Quantity::Module)
+    );
+    assert_eq!(
+        out_of_range(why(HubSpaces {
+            fillet_radius: -1.0,
+            ..ok
+        })),
         Some(Quantity::FilletRadius)
     );
 }

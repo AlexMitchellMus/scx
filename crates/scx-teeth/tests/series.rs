@@ -109,7 +109,10 @@ fn the_reference_is_right_where_it_can_be_checked() {
     assert!((r.0 - 0.005_341_921_221_036_3).abs() < 1e-15, "{r:?}");
     // u - atan u at 1/4: 0.25 - 0.244978663126864...
     let q = roll_reference(0.25);
-    assert!((q.0 - (0.25 - 0.244_978_663_126_864_15)).abs() < 1e-16, "{q:?}");
+    assert!(
+        (q.0 - (0.25 - 0.244_978_663_126_864_15)).abs() < 1e-16,
+        "{q:?}"
+    );
 }
 
 /// The written bound: `fmath::tan` is correctly rounded and on `[1°, 50°]` the subtraction
@@ -129,12 +132,17 @@ fn f64_inv_is_within_half_an_ulp_of_tan_on_one_to_fifty_degrees() {
         let err = Dd::of(got).add(truth.neg());
         let err = (err.0 + err.1).abs();
         let tan_ulp = ulp(fmath::tan(a));
-        assert!(err <= 0.5 * tan_ulp * (1.0 + 1e-9), "a = {a}: {err} > ulp(tan)/2");
+        assert!(
+            err <= 0.5 * tan_ulp * (1.0 + 1e-9),
+            "a = {a}: {err} > ulp(tan)/2"
+        );
         worst_tan_ulps = worst_tan_ulps.max(err / tan_ulp);
         worst_inv_ulps = worst_inv_ulps.max(err / ulp(got));
     }
     // Measured: printed for the record (nextest shows it with --no-capture).
-    println!("inv on [1°, 50°]: worst {worst_tan_ulps:.3} ulp of tan, {worst_inv_ulps:.1} ulp of inv");
+    println!(
+        "inv on [1°, 50°]: worst {worst_tan_ulps:.3} ulp of tan, {worst_inv_ulps:.1} ulp of inv"
+    );
     assert!(worst_inv_ulps <= 8192.0);
 }
 
@@ -143,8 +151,15 @@ fn f64_generic_forms_match_the_functions() {
     for i in 1..=200 {
         let a = 0.008 * f64::from(i);
         let generic = inv_over(a);
-        assert!((generic - inv(a)).abs() <= 2.0 * ulp(fmath::tan(a)), "a = {a}");
-        assert_eq!(roll_angle_over(a).to_bits(), roll_angle(a).to_bits(), "u = {a}");
+        assert!(
+            (generic - inv(a)).abs() <= 2.0 * ulp(fmath::tan(a)),
+            "a = {a}"
+        );
+        assert_eq!(
+            roll_angle_over(a).to_bits(),
+            roll_angle(a).to_bits(),
+            "u = {a}"
+        );
     }
 }
 
@@ -172,14 +187,24 @@ fn the_series_hold_the_closed_form_and_are_narrower_near_zero() {
                 let t = i.lo + (i.hi - i.lo) * f64::from(k) / 8.0;
                 let truth = inv_reference(t);
                 assert!(contains(inv_s, truth.0), "inv: {t} not in {inv_s:?}");
-                assert!(contains(inv_s, inv(t)), "inv f64: {t} not in {inv_s:?}");
+                // The f64 functions are not the truth: each is within half an ulp of its
+                // correctly rounded `tan` or `atan` (an exact subtraction), and no closer.
+                let off = (Dd::of(inv(t)).add(truth.neg())).0.abs();
+                assert!(off <= 0.5 * ulp(fmath::tan(t)), "inv f64 at {t}: {off}");
                 let truth = roll_reference(t);
                 assert!(contains(roll_s, truth.0), "roll: {t} not in {roll_s:?}");
-                assert!(contains(roll_s, roll_angle(t)), "roll f64: {t}");
+                let off = (Dd::of(roll_angle(t)).add(truth.neg())).0.abs();
+                assert!(off <= 0.5 * ulp(fmath::atan(t)), "roll f64 at {t}: {off}");
             }
             let (inv_c, roll_c) = (inv_closed(i), roll_closed(i));
-            assert!(width(inv_s) < width(inv_c), "inv at {a} + {w}: {inv_s:?} vs {inv_c:?}");
-            assert!(width(roll_s) < width(roll_c), "roll at {a} + {w}: {roll_s:?} vs {roll_c:?}");
+            assert!(
+                width(inv_s) < width(inv_c),
+                "inv at {a} + {w}: {inv_s:?} vs {inv_c:?}"
+            );
+            assert!(
+                width(roll_s) < width(roll_c),
+                "roll at {a} + {w}: {roll_s:?} vs {roll_c:?}"
+            );
             println!(
                 "a {a:e} w {w:e}: inv width {:.3e} vs closed {:.3e}; roll {:.3e} vs {:.3e}",
                 width(inv_s),
@@ -223,7 +248,9 @@ fn jets_through_the_series_hold_the_derivatives() {
         for k in 0..=8 {
             let x = t.lo + (t.hi - t.lo) * f64::from(k) / 8.0;
             let slack = 1e-15;
-            let near = |i: Ivl, v: f64| i.lo - slack * v.abs() - 1e-300 <= v && v <= i.hi + slack * v.abs() + 1e-300;
+            let near = |i: Ivl, v: f64| {
+                i.lo - slack * v.abs() - 1e-300 <= v && v <= i.hi + slack * v.abs() + 1e-300
+            };
             let (tn, sec2) = (tan(x), 1.0 + tan(x) * tan(x));
             assert!(near(j.d1, tn * tn), "inv' at {x}: {:?}", j.d1);
             assert!(near(j.d2, 2.0 * tn * sec2), "inv'' at {x}: {:?}", j.d2);
@@ -232,12 +259,24 @@ fn jets_through_the_series_hold_the_derivatives() {
             assert!(near(q.d2, 2.0 * x / (d * d)), "roll'' at {x}");
             let y = x * x;
             let (ty, sy) = (tan(y), 1.0 + tan(y) * tan(y));
-            assert!(near(j2.d1, ty * ty * 2.0 * x), "inv(t^2)' at {x}: {:?}", j2.d1);
+            assert!(
+                near(j2.d1, ty * ty * 2.0 * x),
+                "inv(t^2)' at {x}: {:?}",
+                j2.d1
+            );
             let inv2 = 2.0 * ty * sy * 4.0 * x * x + ty * ty * 2.0;
-            assert!(near(j2.d2, inv2), "inv(t^2)'' at {x}: {:?} vs {inv2}", j2.d2);
+            assert!(
+                near(j2.d2, inv2),
+                "inv(t^2)'' at {x}: {:?} vs {inv2}",
+                j2.d2
+            );
             let dy = 1.0 + y * y;
             let roll2 = 2.0 * y / (dy * dy) * 4.0 * x * x + y * y / dy * 2.0;
-            assert!(near(q2.d2, roll2), "roll(t^2)'' at {x}: {:?} vs {roll2}", q2.d2);
+            assert!(
+                near(q2.d2, roll2),
+                "roll(t^2)'' at {x}: {:?} vs {roll2}",
+                q2.d2
+            );
             assert!(near(q2.d1, y * y / dy * 2.0 * x), "roll(t^2)' at {x}");
         }
         let (lo, hi) = j.ends();

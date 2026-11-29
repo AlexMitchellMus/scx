@@ -76,12 +76,7 @@ pub(crate) struct Base {
 pub(crate) fn base(module: f64, teeth: u32, pressure_angle: f64) -> Result<Base, TeethError> {
     let m = above(Quantity::Module, module, 0.0, f64::MAX)?;
     if teeth == 0 {
-        return Err(out_of_range(
-            Quantity::Teeth,
-            0.0,
-            1.0,
-            f64::from(u32::MAX),
-        ));
+        return Err(out_of_range(Quantity::Teeth, 0.0, 1.0, f64::from(u32::MAX)));
     }
     let a = above(Quantity::PressureAngle, pressure_angle, 0.0, FRAC_PI_2)?;
     let (sin, cos) = fmath::sin_cos(a);
@@ -114,7 +109,7 @@ pub(crate) fn finite(values: &[f64]) -> Result<(), TeethError> {
 /// `[lo, hi]`; `empty` when `lo > hi`, `Overflow` when an end is not finite.
 pub(crate) fn extent(lo: f64, hi: f64, empty: TeethRefusal) -> Result<Extent1d, TeethError> {
     finite(&[lo, hi])?;
-    Extent1d::new(lo, hi).ok_or(refused(empty))
+    Extent1d::new(lo, hi).ok_or_else(|| refused(empty))
 }
 
 impl Base {
@@ -172,13 +167,13 @@ impl InvoluteRack {
         let rf = b.r - depth;
         let ra = b.r + (addendum + shift) * b.m;
         finite(&[s, rho, depth, vc, rf, ra])?;
-        if !(s > 0.0 && s < b.pitch) {
+        if s <= 0.0 || s >= b.pitch {
             return Err(refused(TeethRefusal::ToothThickness));
         }
-        if !(vc < 0.0) {
+        if vc >= 0.0 {
             return Err(refused(TeethRefusal::RootAboveTipRound));
         }
-        if !(rf > 0.0) {
+        if rf <= 0.0 {
             return Err(refused(TeethRefusal::RootInsideAxis));
         }
         let uc = s / 2.0 + (rho - vc * b.sin) / b.cos;
@@ -197,13 +192,13 @@ impl InvoluteRack {
         let undercut = v_tangent < v_base;
         let v_start = if undercut { v_base } else { v_tangent };
         let start_radius = fmath::hypot(b.r + v_start, v_start * b.cos / b.sin);
-        if !(ra > start_radius && ra > b.rb) {
+        if ra <= start_radius || ra <= b.rb {
             return Err(refused(TeethRefusal::NoFlankLeft));
         }
         let v_tip = v_base + b.sin * (ra * ra - b.rb * b.rb).sqrt();
         let tip_half_angle = s / (2.0 * b.r) + b.inv - b.turned(ra);
         finite(&[tip_half_angle])?;
-        if !(tip_half_angle > 0.0) {
+        if tip_half_angle <= 0.0 {
             return Err(refused(TeethRefusal::PointedBelowTip));
         }
         let flank_domain = extent(v_start, v_tip, TeethRefusal::NoFlankLeft)?;

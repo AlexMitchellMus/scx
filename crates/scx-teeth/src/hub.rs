@@ -69,14 +69,14 @@ impl HubSpaces {
         let minor = within(Quantity::MinorRadius, self.minor_radius, 0.0, f64::MAX)?;
         let major = within(Quantity::MajorRadius, self.major_radius, 0.0, f64::MAX)?;
         let rho = within(Quantity::FilletRadius, self.fillet_radius, 0.0, f64::MAX)?;
-        if !(space < b.pitch) {
+        if space >= b.pitch {
             return Err(refused(TeethRefusal::SpacesAsWideAsPitch));
         }
         if minor < b.rb {
             return Err(refused(TeethRefusal::TipsBelowBase));
         }
         let centre_radius = major - rho;
-        if !(centre_radius > minor) {
+        if centre_radius <= minor {
             return Err(refused(TeethRefusal::RootsInsideRound));
         }
         let half_at_base = space / (2.0 * b.r) + b.inv;
@@ -85,14 +85,14 @@ impl HubSpaces {
         let (roll_minor, roll_centre) = (roll_of(minor), roll_of(centre_radius));
         let half_at_minor = half_at_base - roll_angle(roll_minor / b.rb);
         finite(&[half_at_base, roll_minor, roll_centre, half_at_minor])?;
-        if !(half_at_minor < PI / b.z) {
+        if half_at_minor >= PI / b.z {
             return Err(refused(TeethRefusal::SpacesMeetAtTips));
         }
         // The round's centre is on the involute beside the flank at the round's radius, inside
         // the space: the same involute turned back by the radius over the base radius.
         let centre_angle = half_at_base - rho / b.rb - roll_angle(roll_centre / b.rb);
         finite(&[centre_angle])?;
-        if !(centre_angle >= 0.0) {
+        if centre_angle < 0.0 {
             return Err(refused(TeethRefusal::RootRoundsOverlap));
         }
         let roll_round = roll_centre + rho;
