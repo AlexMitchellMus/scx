@@ -88,24 +88,24 @@ column says; "—" means the crate takes no kernel code. The figures move as cra
 | 4 | `scx-sketch` | constraint residuals over dual numbers and their solver, sketch arc arithmetic | planar | 363 |
 | 4 | `scx-teeth` | gear and spline tooth profiles, involutes | planar | 11,826 |
 | 4 | `scx-dxf` | DXF read and write of 2-D paths | planar | — |
+| 4 | `scx-sheetmetal` | flat pattern and fold of sheet metal parts, from a stated `Sheet` (building one from a body is a later row; research 78 Q8) | planar, algo | 7,358 |
 | 4 | `scx-ssi` | surface-surface intersection: marching and the B-spline patch intersector; the plane section of a surface | surface | 18,118 (+ the `ssi` and `solidcore-ssi` crates) |
 | 4 | `scx-brep` | the body: `Brep`, `Draft`, regions, shells, faces with two sides, edges, vertices, ids, pcurves, recorded accuracies, recorded gaps, `Document`, `Changes`, `carry`; the cells (face, uv and body boxes, point-in-face boundary trees labelled from the face's own loops) and the `FaceCell` trait; structure checks and the cheap geometric checks of `finish` (2.3); traversal and derived adjacency; `transform` by any regular affine map (2.4). No classification and no surface intersection | surface | 84,299 |
 | 5 | `scx-tess` | faceting with chord, angle and edge-length bounds, watertight along edges, and the dense grid mesher for NURBS faces | brep | 1,158 (+ the `solidcore-tess` and `nurbs-grid-mesh` crates) |
 | 5 | `scx-record` | the exact stored form of bodies and documents: versioned, keeping ids, with its own binary and text encodings and exact procedural records. Its reader decodes and does not heal | brep | 8,155 (+ `solidcore-record`) |
-| 5 | `scx-mass` | mass properties: area, volume, centroid, moments, the signed volume, face and loop measures, the area of a section sheet | brep | 4,792 |
+| 5 | `scx-mass` | mass properties: area, volume, centroid, moments, the signed volume, the volume of a faceted body, face and loop measures, the area of a section sheet | brep | 4,792 |
 | 5 | `scx-bodyq` | reads on finished bodies: point, curve and ray classification, the topology solver, ray firing, `ShellRayWorld`, `VertexSector`, the tangent-contact witness, the tight face and body boxes (certified, not kept), distance by certified critical points with a stated tie-break and a `unique` flag, contact, ray hits naming the most specific entity, Betti numbers, the sliver and thin-place finder, pick, continuity, tangent chains, face measures, vertex corners, projection of a curve onto a body, recognition of planar profiles | brep, planar, ssi | 73,693 |
 | 6 | `scx-check` | the full validity check: integrity, the body validation, the geometric validity checks that intersect surfaces (with no two faces crossing away from their shared edges), the clearance reports (with two vertices within coincidence), and the outward test (the check, then a signed volume); the result contract (2.3) | bodyq, ssi, mass | 8,653 |
 | 6 | `scx-stitch` | sewing sheets along coincident edges and vertices, gap closing, orientation, shell nesting, and `rebase` to a new resolution | bodyq | 12,766 |
-| 6 | `scx-hlr` | hidden lines, silhouettes, projected outlines and view projection | bodyq | 10,948 |
+| 6 | `scx-hlr` | hidden lines, silhouettes, projected outlines and view projection | bodyq, ssi | 10,948 |
 | 7 | `scx-boolean` | the cellular merge, union, subtract, intersect (n-ary union and cut over the merge's regions), sections and cuts, imprint in a stated dimension order (with its vertex-sector choice), split by surface or sheet (both sides, either may be empty), trims of sheets by sheets, body-body and face-face intersection, the planar Boolean of two sheets, caller-stated incidences verified, tangent contact settled by stated facts, then closed form, then tracing, the same-body shortcut, interference (apart, touching or overlapping, with the common's volume); face and edge merge are `scx-brep` Draft methods it calls | bodyq, ssi, mass | 47,303 |
 | 7 | `scx-step` | the mapping between STEP and bodies: geometry, solids and sheets; product structure into placed instances; export writes the resolution as the context uncertainty, with per-entity accuracies | p21, stitch, check | — (`solidcore-step`, `step-export`) |
 | 7 | `scx-deform` | global deformation of bodies through the volume maps bend, twist and unbend (no B-spline volume; topology unchanged, the result contract runs outside) | brep, surface | — |
 | 8 | `scx-make` | primitives, extrude, revolve, sweep (the solid sweep reads the tool's silhouette), loft with its certificate, skins, Coons and network patches, sheets between sheets, planar prisms, faces from surfaces, the radial sweep, ruled sheets | boolean, stitch, check, planar, hlr, ssi | 34,082 |
 | 8 | `scx-repair` | certified repairs, none needing Booleans: the heal of short edges, sliver faces and tolerance defects found by the check; sewing within a gap; hole patches; analytic face rebuild | brep, surface, check, stitch, make | 1,240 |
-| 9 | `scx-local` | move, replace and delete faces with the gap healed (defeature), fillet removal and identification, untrim, extend, dome | make, mass | 9,374 |
-| 9 | `scx-mesh` | mesh to B-rep reconstruction, mesh reduction, faceted bodies and their exact volume, STL and 3MF | make, tess, mass | 5,565 |
-| 9 | `scx-sheetmetal` | flat pattern and fold of sheet metal parts | make | 7,358 |
-| 9 | `scx-taper` | taper (the draft-angle feature) | make | 773 |
+| 9 | `scx-local` | move (without reblend), replace and delete faces with the gap healed (defeature), fillet removal and identification (one entry; research 78 LO6, widened by research 80 BL19), untrim, extend, dome, face draft | make, mass, boolean, bodyq, ssi, surface, curve, nurbs-surface, brep | 9,374 |
+| 9 | `scx-mesh` | mesh to B-rep reconstruction accepted by a distance proof, mesh reduction with a certified deviation on request, faceted bodies, STL (3MF deferred to its own crate; research 78 Q7) | make, boolean, tess, mass, planar, algo, brep | 5,565 |
+| 9 | `scx-taper` | tapered extrusion (the face draft is in `scx-local`) | make, planar, ssi, surface | 773 |
 | 10 | `scx-blend` | fillet and chamfer on the new fillet system only, the generic rolling-ball construction (constant and variable; chamfer by two distances or by distance and angle, as the chord section): the `Section` enum (chord, circle, G2-G4 with a typed fullness, conic) in the fillet spec; the corner events End, Join, Turn, Ball, Chamfer, Roll-over and Setback, the Setback ending in one N-sided hole fill that records `Unproven` when it cannot certify; the exact round classes with no flag; overflow trimmed at the crease; refusals that name the size; full rounds; law-curve intersection; the shared station, trace, intersector, corner helpers and face insertion. Not ported: the analytic try-chain, the old Linear and Circular section classes, the old 4x3, 3x2, Nx2 and NxN corner classes, the Eiffel tower and secant solvers (about 10,000 to 15,000 lines; research 61 §0.7, §7). (Corrected 11-27: this row said "G2 and conic fillets are deferred (research 60 §6)". G2 is solidcore's new-system Gⁿ section and is ported; the conic is adopted as new work; research 61 §7) | local, repair | 150,425 (about 135,000 to 140,000 ported) |
 | 11 | `scx-offset` | offset faces, shell, thicken, thin features, sheet offsets, local operations; a rounded join (face slabs, edge tubes, vertex balls) as a second join mode, never a fallback; reblend carries each blend's recorded section, so a G2 or conic round stays one (research 61 §7; the pin forces a circle) | blend, taper | 36,702 |
 
@@ -117,6 +117,15 @@ found by integrating faces, and a reconstructed mesh reads the body's exact volu
 A fifth edge, `scx-boolean` → `scx-mass`, was added on 11-27 (research 60 §6, Q3): interference
 reports the volume of the common. It makes no cycle and moves no layer, since `scx-mass` is layer 5
 and `scx-boolean` layer 7.
+
+Step 8's edges were added on 11-29 (research 78 §6.2, coordinator ruling E; each is a capability
+that needs it). `scx-local` adds boolean (the merge and select of the heal), bodyq (continuity and
+face containment), ssi (the new meets), surface (extension, offset, pcurves), curve, nurbs-surface
+(the dome cap) and brep (the Draft). `scx-mesh` adds boolean (the n-ary union of shoulder parts),
+planar (prism regions), algo (the box tree) and brep. `scx-taper` adds planar (the exact offset),
+ssi (the wall seams) and surface. `scx-sheetmetal` depends on planar and algo only, which puts it
+at layer 4. There is no edge between the four, and no cycle. `scx-taper` takes no `scx-local`
+edge, because the face draft lives in `scx-local`.
 
 ### 1.2 Helper crates
 
@@ -199,7 +208,7 @@ at the pin, tests included (READ).
 | `mass` | 9,583 | `scx-mass`; `mass/integrator.rs`, the ODE core, to `scx-algo` |
 | `boolean` | 33,444 | `scx-boolean`; `operand_tolerances` not ported (no body tolerances) |
 | `blend` | 232,788 | `scx-blend`; `fillet_section`'s intervals, series and Taylor models to `scx-num`, and its station, section and certificate to `scx-surface` (they define the blend surface); exact-blend recognition to `scx-surface`; `fillet_removal`, `identify_fillet`, `feature_executive` to `scx-local`; `hcr` to `scx-hlr`; `weld_bead` to `scx-weld` |
-| `offset` | 53,744 | `scx-offset`; `draft` to `scx-taper`; the Bernstein construction to `scx-algo` |
+| `offset` | 53,744 | `scx-offset`; `draft` (the face draft) to `scx-local`; the Bernstein construction to `scx-algo` |
 | `sweep`, `primitive` | 26,328 + 20,712 | `scx-make`; the planar Boolean of the primitive builder to `scx-boolean` |
 | `heal` | 23,674 | `stitch` to `scx-stitch`; `gap` to `scx-brep`; `face_props` to `scx-bodyq`; `tolerance_defects` to `scx-repair` |
 | `prism` | 19,647 | the planar core (profiles, regions, fill, fit, arc conversion, loop circles and ellipses) to `scx-planar`; extrusion, sheets and placement to `scx-make`; recognition and measure to `scx-bodyq`; members and gussets to `scx-frames` |
@@ -1354,7 +1363,7 @@ early.
 | 5 | Widen geometry (layers 1-4): all NURBS work, fitting with per-span certificates, the writer's pcurve fitter and the refit after a non-similarity (research 63 D4, D10), procedural kinds (the blend definition with the one section generator: chord, circle, Gⁿ G2-G4 with `Fullness`, and the conic, with their exact classes; research 61 §7), the volume maps, B-spline SSI, `scx-planar`, `scx-sketch`, `scx-teeth`, `scx-dxf`, `scx-p21` | difftest per function; certified bounds checked; the section truth checks of research 61 §4.4; DXF corpus |
 | 6 | Widen bodies (layers 5-7 without Booleans): full `scx-bodyq` (contact, continuity, pick), `scx-check`, `scx-stitch`, `scx-hlr`, `scx-step` | the STEP corpus imports and passes the check; drawings |
 | 7 | Layers 7-8: `scx-boolean` full, `scx-deform`, `scx-make` full, `scx-repair` | Boolean suite, algebra properties, difftest by outcome |
-| 8 | Layer 9: `scx-local`, `scx-mesh`, `scx-sheetmetal`, `scx-taper` | each family by outcome, kept-face counts; mesh round trips |
+| 8 | Layers 9 and 4: `scx-local`, `scx-mesh`, `scx-taper`; `scx-sheetmetal` (research 78) | each family by outcome, kept-face counts; mesh round trips |
 | 9 | Layer 10: `scx-blend`, the new fillet system only (1.1; research 61 §7). **Gate:** before the app switches, side-channel counts (not committed) of which corner path each of the pin's 326 fillet cases reaches decide the order of the corner work | as above; every corner the old classes took is built (or `Unsupported` by name), none refused; results that move from the pin are checked against the truth |
 | 10 | Layer 11: `scx-offset`; reblend carries the recorded section | as above; a G2 round offset and reblended stays G2 |
 | 11 | Helpers: `scx-fates`, `scx-features`, `scx-frames`, `scx-weld`, `scx-cadir`, `scx-import-sc` | every row of 1.3 has a home that passes its tests; the app's design corpus runs on solidcorex |

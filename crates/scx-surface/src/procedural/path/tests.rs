@@ -1,0 +1,467 @@
+// Written for solidcorex. Apache-2.0.
+//! The path sweep against closed forms: the cylinder, the torus, the tube about any path
+//! (`MK7a`'s stations, checked against their own closed forms in `scx-make`), the twist and
+//! the end scale; the net within its bound; the edits; the refusals.
+
+use core::f64::consts::{FRAC_PI_2, PI, TAU};
+
+use scx_curve::{Circle, Curve};
+use scx_num::extent1d::Extent1d;
+use scx_num::fmath::hypot;
+use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
+use scx_num::math::Affine;
+use scx_num::units::{Length, Resolution};
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_nurbs::Approach;
+use scx_nurbs_surface::ParamAxis;
+
+use super::PathMotion;
+use crate::frames::{Path, Piece, Rotation, Stop, frames};
+use crate::procedural::{Definition, Motion, NetProof, Procedural, ProceduralError, Sweep};
+use crate::{SurfaceError, approximate::Ended};
+
+const RADIUS: f64 = 0.75;
+
+/// The tests' resolution: an aim of `1e-2` keeps the debug build's fits short (a torus at
+/// `1e-3` is about 0.2 s in release, 77 "`FT7c` as built").
+/// The definition's truths are checked to rounding whatever the aim, the net within its
+/// certified bound.
+fn res() -> Resolution {
+    Resolution::new(Length::from_mm(2e-2)).unwrap()
+}
+const ABOVE: [Approach; 2] = [Approach::Above; 2];
+
+fn p(x: f64, y: f64, z: f64) -> Point3 {
+    Point3::new(x, y, z)
+}
+
+fn line(a: Point3, b: Point3) -> Piece {
+    Piece::Line { from: a, to: b }
+}
+
+/// The arc about `c` from `a` to `b`, a right-handed turn of less than a half turn.
+fn arc(c: Point3, a: Point3, b: Point3) -> Piece {
+    let (x, y) = (a - c, b - c);
+    let axis = x.cross(y).normalized().unwrap();
+    let angle = scx_num::fmath::atan2(x.cross(y).length(), x.dot(y));
+    Piece::Arc {
+        centre: c,
+        axis,
+        start: a,
+        angle,
+    }
+}
+
+fn path(pieces: &[Piece]) -> Path {
+    Path::new(pieces, res()).unwrap()
+}
+
+/// The circle of `RADIUS` about the path's start, square to its tangent.
+fn ring(path: &Path) -> Curve {
+    let s = frames(path, &[Stop::At(0.0)]).unwrap()[0];
+    let t = s.tangent.as_vec();
+    let hint = if t.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
+    let f = Frame::new(s.at, t, hint).unwrap();
+    Curve::Circle(Circle::new(f, Length::from_mm(RADIUS), Sense::Forward).unwrap())
+}
+
+fn sweep_of(path: Path, profile: &Curve, twist: f64, scale: f64) -> Procedural {
+    let m = PathMotion::new(path, twist, scale, res()).unwrap();
+    let s = Sweep::new(profile, Extent1d::new(0.0, TAU).unwrap(), m).unwrap();
+    Procedural::new(s).unwrap()
+}
+
+fn tube(pieces: &[Piece]) -> Procedural {
+    let pa = path(pieces);
+    let c = ring(&pa);
+    sweep_of(pa, &c, 0.0, 1.0)
+}
+
+fn motion(s: &Procedural) -> &PathMotion {
+    let Definition::Sweep(sw) = s.definition() else {
+        unreachable!()
+    };
+    let Motion::Path(m) = sw.motion() else {
+        unreachable!()
+    };
+    m
+}
+
+/// `n x m` parameters strictly inside the domain, off the joints.
+fn grid(s: &Procedural, n: u32, m: u32) -> Vec<Point2> {
+    let e = s.net().domain();
+    let (lo, hi) = (e.min(), e.max());
+    let mut out = Vec::new();
+    for i in 0..n {
+        for j in 0..m {
+            let fu = (f64::from(i) + 0.37) / f64::from(n);
+            let fv = (f64::from(j) + 0.41) / f64::from(m);
+            out.push(Point2::new(
+                lo.x + (hi.x - lo.x) * fu,
+                lo.y + (hi.y - lo.y) * fv,
+            ));
+        }
+    }
+    out
+}
+
+fn profile_at(s: &Procedural, v: f64) -> Point3 {
+    // the profile is the surface at u = 0 (the start), where the frame is the identity
+    s.point(Point2::new(s.net().domain().min().x, v))
+}
+
+/// The scale of the coordinates, for roundings.
+fn size(s: &Procedural) -> f64 {
+    let e = s.net().domain();
+    let corner = s.point(e.min()).to_vec().length();
+    corner.max(1.0) + motion(s).path().length()
+}
+
+/// Every net point at the samples within the bound of the definition, and the largest gap.
+fn net_within(s: &Procedural, n: u32, m: u32) -> f64 {
+    let round = 64.0 * f64::EPSILON * size(s);
+    let mut seen = 0.0_f64;
+    for uv in grid(s, n, m) {
+        let q = Point3::from_array(s.net().point(uv.to_array(), ABOVE).unwrap());
+        let gap = (q - s.point(uv)).length();
+        assert!(gap <= s.bound() + round, "{uv:?} {gap} {}", s.bound());
+        seen = seen.max(gap);
+    }
+    seen
+}
+
+#[test]
+fn a_circle_along_a_line_is_the_exact_cylinder() {
+    let (a, b) = (p(1.0, 2.0, 3.0), p(4.0, 6.0, 15.0));
+    let s = tube(&[line(a, b)]);
+    let d = (b - a).normalized().unwrap().as_vec();
+    let len = a.distance(b);
+    let tol = 1e-12 * size(&s);
+    for uv in grid(&s, 23, 31) {
+        let q = s.point(uv);
+        let w = q - a;
+        let along = w.dot(d);
+        assert!((along - uv.x).abs() <= tol, "{along} {}", uv.x);
+        assert!((0.0..=len).contains(&along));
+        assert!(((w - d * along).length() - RADIUS).abs() <= tol);
+        // a translation: the profile point moved along the line by the arc length
+        let c = profile_at(&s, uv.y);
+        assert!((q - (c + d * uv.x)).length() <= tol);
+    }
+    assert!(matches!(s.proof(), NetProof::Certified { .. }));
+    let seen = net_within(&s, 40, 40);
+    assert!(s.bound() <= res().approx().mm());
+    assert!(seen <= s.bound());
+}
+
+#[test]
+fn a_circle_along_an_arc_is_the_exact_torus() {
+    let big = 10.0;
+    let s = tube(&[arc(p(0.0, 0.0, 0.0), p(big, 0.0, 0.0), p(0.0, big, 0.0))]);
+    let tol = 1e-12 * size(&s);
+    let m = motion(&s);
+    assert!((m.path().length() - big * FRAC_PI_2).abs() <= 1e-12 * big);
+    for uv in grid(&s, 29, 31) {
+        let q = s.point(uv);
+        let rho = hypot(q.x, q.y);
+        let minor = hypot(rho - big, q.z);
+        assert!((minor - RADIUS).abs() <= tol, "{minor}");
+        // a rotation about the axis by the angle run
+        let c = profile_at(&s, uv.y);
+        let r = Rotation::about(UnitVec3::Z, uv.x / big);
+        let want = r.apply(c.to_vec()).to_point();
+        assert!((q - want).length() <= tol, "{uv:?}");
+    }
+    assert!(matches!(s.proof(), NetProof::Certified { .. }));
+    net_within(&s, 40, 40);
+}
+
+/// The battery wire of the pin's pipe test: straights and 2 mm rounds.
+fn wire() -> Vec<Piece> {
+    vec![
+        line(p(128.855, 22.2, 63.309), p(135.1, 22.2, 63.309)),
+        arc(
+            p(135.1, 22.2, 61.309),
+            p(135.1, 22.2, 63.309),
+            p(137.1, 22.2, 61.309),
+        ),
+        line(p(137.1, 22.2, 61.309), p(137.1, 22.2, 59.1)),
+        arc(
+            p(137.1, 20.2, 59.1),
+            p(137.1, 22.2, 59.1),
+            p(137.1, 20.2, 57.1),
+        ),
+        line(p(137.1, 20.2, 57.1), p(137.1, -35.9, 57.1)),
+        arc(
+            p(137.1, -35.9, 55.1),
+            p(137.1, -35.9, 57.1),
+            p(137.1, -37.9, 55.1),
+        ),
+        line(p(137.1, -37.9, 55.1), p(137.1, -37.9, 52.55)),
+    ]
+}
+
+/// A helix of radius 3 and rise 0.4 per radian, half a turn, after a line along its
+/// start tangent.
+fn coil() -> Vec<Piece> {
+    let (a, b) = (3.0, 0.4);
+    let start = p(a, 0.0, 0.0);
+    let t = Vec3::new(0.0, a, b) / hypot(a, b);
+    vec![
+        line(start - t * 5.0, start),
+        Piece::Helix {
+            centre: p(0.0, 0.0, 0.0),
+            axis: UnitVec3::Z,
+            start,
+            angle: PI,
+            rise: b,
+        },
+    ]
+}
+
+/// The definition is `MK7a`'s station carrying the profile: `at + R k Rot(t0, twist f)
+/// (C(v) - P0)`, and for a ring, a tube of its radius square to the tangent.
+fn follows_the_stations(pieces: &[Piece], twist: f64, scale: f64) {
+    let pa = path(pieces);
+    let c = ring(&pa);
+    let s = sweep_of(pa.clone(), &c, twist, scale);
+    let len = pa.length();
+    let s0 = frames(&pa, &[Stop::At(0.0)]).unwrap()[0];
+    let tol = 1e-11 * size(&s);
+    for uv in grid(&s, 61, 13) {
+        let f = uv.x / len;
+        let st = frames(&pa, &[Stop::At(f)]).unwrap()[0];
+        let k = 1.0 + (scale - 1.0) * f;
+        let w = profile_at(&s, uv.y) - s0.at;
+        let w = Rotation::about(s0.tangent, twist * f).apply(w) * k;
+        let want = st.at + st.turn.apply(w);
+        let q = s.point(uv);
+        assert!((q - want).length() <= tol, "{uv:?} {}", (q - want).length());
+        let r = q - st.at;
+        assert!((r.length() - k * RADIUS).abs() <= tol);
+        assert!(r.dot(st.tangent.as_vec()).abs() <= tol);
+    }
+    assert!(
+        matches!(s.proof(), NetProof::Certified { .. }),
+        "{:?}",
+        s.proof()
+    );
+    net_within(&s, 50, 20);
+}
+
+#[test]
+fn a_circle_sweeps_along_a_wire_of_straights_and_rounds() {
+    follows_the_stations(&wire(), 0.0, 1.0);
+}
+
+#[test]
+fn a_circle_along_a_line_then_a_helix_is_the_tube() {
+    follows_the_stations(&coil(), 0.0, 1.0);
+}
+
+#[test]
+fn the_twist_and_end_scale_are_the_laws() {
+    follows_the_stations(&[line(p(0.0, 0.0, 0.0), p(0.0, 0.0, 20.0))], 1.3, 1.0);
+    follows_the_stations(&[line(p(0.0, 0.0, 0.0), p(0.0, 0.0, 20.0))], 0.0, 2.5);
+    follows_the_stations(&wire()[..3], -0.7, 0.6);
+    // a twisted line is the helicoid's ruling turn: the point at v = 0 turns by the twist
+    let (a, b) = (p(0.0, 0.0, 0.0), p(0.0, 0.0, 20.0));
+    let pa = path(&[line(a, b)]);
+    let c = ring(&pa);
+    let s = sweep_of(pa, &c, FRAC_PI_2, 1.0);
+    let (q0, q1) = (
+        s.point(Point2::new(0.0, 0.0)),
+        s.point(Point2::new(20.0, 0.0)),
+    );
+    let (w0, w1) = (q0 - a, q1 - b);
+    assert!(w0.dot(w1).abs() <= 1e-12, "a quarter turn");
+    assert!((w0.cross(w1).normalized().unwrap().as_vec() - Vec3::Z).length() <= 1e-12);
+}
+
+#[test]
+fn the_surface_is_continuous_across_joints_and_its_jet_is_right_sided() {
+    let s = tube(&wire());
+    let m = motion(&s);
+    let tol = 1e-12 * size(&s);
+    for u in m.joints() {
+        for j in 0..7 {
+            let v = 0.3 + f64::from(j);
+            let below = s.jet::<1>(Point2::new(u, v), [Approach::Below, Approach::Above]);
+            let above = s.jet::<1>(Point2::new(u, v), ABOVE);
+            let (pb, pa) = (below.get(0, 0).unwrap(), above.get(0, 0).unwrap());
+            assert!((pb - pa).length() <= tol, "{u}");
+            // G1 joints: the u lines' tangents are parallel (their lengths differ off the
+            // path, by the curvature that starts or stops) and the v lines' are equal, so the
+            // tangent plane is continuous
+            let (db, da) = (below.get(1, 0).unwrap(), above.get(1, 0).unwrap());
+            assert!(
+                db.cross(da).length() <= 1e-9 * db.length() * da.length(),
+                "{u}"
+            );
+            assert!(db.dot(da) > 0.0, "{u}");
+            let (vb, va) = (below.get(0, 1).unwrap(), above.get(0, 1).unwrap());
+            assert!((vb - va).length() <= tol, "{u} {vb:?} {va:?}");
+        }
+        // the right side's second partial is the next piece's, not the last one's
+        let h = 1e-4;
+        let v = 0.9;
+        let right = s.jet::<2>(Point2::new(u, v), ABOVE).get(2, 0).unwrap();
+        let next = |x: f64| s.point(Point2::new(x, v)).to_vec();
+        let fd = (next(u + 2.0 * h) - next(u + h) * 2.0 + next(u)) / (h * h);
+        assert!(
+            (right - fd).length() <= 1e-3 * (1.0 + right.length()),
+            "{u}"
+        );
+    }
+}
+
+#[test]
+fn the_jet_is_the_derivative_of_the_point() {
+    for (pieces, twist, scale) in [(coil(), 0.4, 1.5), (wire(), 0.0, 1.0)] {
+        let pa = path(&pieces);
+        let c = ring(&pa);
+        let s = sweep_of(pa, &c, twist, scale);
+        let h = 1e-5;
+        for uv in grid(&s, 7, 5) {
+            let j = s.jet::<2>(uv, ABOVE);
+            let at = |du: f64, dv: f64| s.point(Point2::new(uv.x + du, uv.y + dv)).to_vec();
+            let su = (at(h, 0.0) - at(-h, 0.0)) / (2.0 * h);
+            let sv = (at(0.0, h) - at(0.0, -h)) / (2.0 * h);
+            let suv = (at(h, h) - at(h, -h) - at(-h, h) + at(-h, -h)) / (4.0 * h * h);
+            let near = |a: Vec3, b: Vec3, tol: f64| (a - b).length() <= tol * (1.0 + a.length());
+            assert!(near(j.get(1, 0).unwrap(), su, 1e-6), "{uv:?}");
+            assert!(near(j.get(0, 1).unwrap(), sv, 1e-6), "{uv:?}");
+            assert!(near(j.get(1, 1).unwrap(), suv, 1e-4), "{uv:?}");
+            assert!((j.get(0, 0).unwrap() - s.point(uv).to_vec()).length() <= 1e-12 * size(&s));
+        }
+    }
+}
+
+#[test]
+fn boxes_hold_the_definition() {
+    let s = tube(&wire());
+    let e = s.net().domain();
+    let (lo, hi) = (e.min(), e.max());
+    // boxes across joints and across the whole path
+    for (u0, u1) in [(0.0, 9.0), (5.0, 12.0), (lo.x, hi.x), (60.0, 61.0)] {
+        let (v0, v1) = (0.2, 1.4);
+        let (bu, bv) = (Ivl::new(u0, u1), Ivl::new(v0, v1));
+        let near = Point2::new(0.5 * (u0 + u1), 0.5 * (v0 + v1));
+        let b = s.eval(bu, bv, near);
+        for i in 0..=20 {
+            for j in 0..=6 {
+                let u = u0 + (u1 - u0) * f64::from(i) / 20.0;
+                let v = v0 + (v1 - v0) * f64::from(j) / 6.0;
+                let q = s.point(Point2::new(u, v));
+                let holds = |i: Ivl, x: f64| i.lo <= x && x <= i.hi;
+                assert!(holds(b.x, q.x) && holds(b.y, q.y) && holds(b.z, q.z));
+            }
+        }
+    }
+}
+
+#[test]
+fn reversal_and_transform_map_every_point() {
+    let pa = path(&coil());
+    let c = ring(&pa);
+    let s = sweep_of(pa, &c, 0.5, 1.2);
+    let (r, _) = s.reversed(ParamAxis::U);
+    let (rv, _) = s.reversed(ParamAxis::V);
+    let a = Affine::from_axes(
+        Vec3::new(0.0, 2.0, 0.0),
+        Vec3::new(-2.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, -2.0),
+        p(1.0, -3.0, 7.0),
+    );
+    let (t, _) = s.transformed(&a).unwrap();
+    let shear = Affine::from_axes(
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.5, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Point3::ORIGIN,
+    );
+    let (sh, _) = s.transformed(&shear).unwrap();
+    let tol = 1e-12 * size(&s);
+    for uv in grid(&s, 17, 9) {
+        let q = s.point(uv);
+        assert!((r.point(Point2::new(-uv.x, uv.y)) - q).length() <= tol);
+        assert!((rv.point(Point2::new(uv.x, -uv.y)) - q).length() <= tol);
+        assert!((t.point(uv) - a.apply(q)).length() <= 4.0 * tol);
+        assert!((sh.point(uv) - shear.apply(q)).length() <= 4.0 * tol);
+    }
+    assert_eq!(r.bound(), s.bound());
+    assert!(t.bound() >= 2.0 * s.bound());
+    assert_eq!(t.proof(), NetProof::Certified { bound: t.bound() });
+    for e in [&r, &rv, &t, &sh] {
+        net_within(e, 30, 10);
+    }
+    // the reversal's domain is negated, and reversing twice is the original
+    assert_eq!(r.domain().u, s.reversed(ParamAxis::U).0.domain().u);
+    let (back, _) = r.reversed(ParamAxis::U);
+    assert_eq!(back.definition(), s.definition());
+}
+
+#[test]
+fn inversion_finds_points_on_the_surface() {
+    let s = tube(&wire());
+    for uv in grid(&s, 5, 3) {
+        let q = s.point(uv);
+        let mut budget = scx_num::budget::Budget::unlimited();
+        let inv = s
+            .invert(q, None, None, &mut budget, &scx_num::budget::Stop::new())
+            .unwrap();
+        let foot = inv.foot();
+        assert!((s.point(foot.at) - q).length() <= 1e-9, "{uv:?}");
+    }
+}
+
+#[test]
+fn a_path_sweep_has_no_exact_nurbs() {
+    let s = tube(&wire()[..2]);
+    let e = s.net().domain();
+    assert!(matches!(
+        s.to_nurbs(&e),
+        Err(SurfaceError::Procedural(ProceduralError::Inexact { .. }))
+    ));
+}
+
+#[test]
+fn an_aim_under_the_rounding_is_unproven_with_its_bound() {
+    let pa = path(&wire()[..2]);
+    let c = ring(&pa);
+    let fine = Resolution::new(Length::from_mm(1e-300)).unwrap();
+    let m = PathMotion::new(pa, 0.0, 1.0, fine).unwrap();
+    let s = Procedural::new(Sweep::new(&c, Extent1d::new(0.0, TAU).unwrap(), m).unwrap()).unwrap();
+    let NetProof::Unproven { bound, ended } = s.proof() else {
+        panic!("{:?}", s.proof());
+    };
+    assert!(matches!(ended, Ended::Floor | Ended::Cap | Ended::NoRoom));
+    assert_eq!(bound, s.bound());
+    assert!(bound > 1e-300);
+    net_within(&s, 30, 10);
+}
+
+#[test]
+fn refusals_are_typed() {
+    let pa = path(&wire()[..3]);
+    let res = res();
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        let e = PathMotion::new(pa.clone(), 0.0, bad, res).unwrap_err();
+        assert!(matches!(e, ProceduralError::EndScale { .. }), "{bad} {e:?}");
+        assert_eq!(e.name(), "procedural_end_scale");
+    }
+    assert_eq!(
+        PathMotion::new(pa.clone(), f64::NAN, 1.0, res).unwrap_err(),
+        ProceduralError::NotFinite
+    );
+    let corner = path(&[
+        line(p(0.0, 0.0, 0.0), p(5.0, 0.0, 0.0)),
+        line(p(5.0, 0.0, 0.0), p(5.0, 5.0, 0.0)),
+    ]);
+    let e = PathMotion::new(corner, 0.0, 1.0, res).unwrap_err();
+    assert_eq!(e, ProceduralError::Corner { fraction: 0.5 });
+    assert_eq!(e.name(), "procedural_path_corner");
+    assert_eq!(e.kind(), scx_num::error::ErrorKind::Refused);
+}

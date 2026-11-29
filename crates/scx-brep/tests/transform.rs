@@ -3,7 +3,7 @@
 //! motions, uniform scales and mirrors finish, move every point as the map does, keep
 //! their boxes around the result and report every record as replaced in its geometry; a
 //! map back undoes them, to the bit where the edits are exact; a surface of revolution under
-//! a map that is not a similarity is refused by name.
+//! a map that is not a similarity becomes a NURBS face and its pcurves are refitted.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
@@ -421,29 +421,21 @@ fn a_planar_body_takes_any_regular_map() {
 }
 
 #[test]
-fn a_surface_of_revolution_refuses_a_map_not_similar() {
+fn a_surface_of_revolution_is_refitted_under_a_map_not_similar() {
+    // 04 row 128, FT6: the image of a cylinder, cone, sphere or torus under a stretch is
+    // a NURBS face, and each use whose parameter moved gets its pcurve again (exactly, or
+    // fitted within its recorded bound): the body finishes, every point moves as the map
+    // takes it, and each pcurve lies on its moved edge within the resolution.
     let stretch = Affine::from_axes(
         Vec3::new(2.0, 0.0, 0.0),
         Vec3::new(0.0, 1.0, 0.0),
         Vec3::new(0.0, 0.0, 1.0),
         Point3::new(0.0, 0.0, 0.0),
     );
+    let zone = doc().resolution().zone().mm();
     for kind in [Kind::Cylinder, Kind::Cone, Kind::Sphere, Kind::Torus] {
         let b = body(kind, 4, 2);
-        let mut d = b.edit();
-        let e = d.transform(&stretch, &doc()).unwrap_err();
-        assert!(
-            matches!(e, TransformError::Surface { .. }),
-            "{}: {e}",
-            kind.name()
-        );
-        assert_eq!(
-            (e.kind(), e.name()),
-            (ErrorKind::Unsupported, "map_not_similar")
-        );
-        // The draft is unchanged.
-        let (_, changes) = d.finish(&doc()).unwrap();
-        assert!(changes.is_empty(), "{}", kind.name());
+        check_moved(kind, &b, &stretch, zone);
     }
 }
 

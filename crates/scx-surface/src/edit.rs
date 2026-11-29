@@ -52,7 +52,7 @@ impl UvMap {
     pub const IDENTITY: Self = Self::scaling(1.0, 1.0);
 
     /// `(su u, sv v)`.
-    const fn scaling(su: f64, sv: f64) -> Self {
+    pub(crate) const fn scaling(su: f64, sv: f64) -> Self {
         Self {
             m: [[su, 0.0], [0.0, sv]],
             c: [0.0, 0.0],

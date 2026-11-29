@@ -1,0 +1,319 @@
+// Written for solidcorex. Apache-2.0.
+//! Gordon surfaces (research 75 `MK11b`) judged against truth:
+//!
+//! - a network of lines on a hyperbolic paraboloid is the bilinear patch exactly, a curve
+//!   given backwards included;
+//! - a network of parabolas on `z = x^2 - y^2`, unevenly spaced, is that surface exactly;
+//! - arcs and lines give the exact cylinder, the arcs' weights carried into the lines;
+//! - a network whose crossings are not at common parameters is refitted, its curves proved
+//!   within the zone and sampled on it;
+//! - a family's size, a pair not crossing or crossing twice, crossings out of order and a
+//!   curve past the outer curve are refused; the stop and the budget are honoured.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::float_cmp
+)]
+
+use core::f64::consts::{FRAC_PI_2, FRAC_PI_4};
+use std::sync::Arc;
+
+use scx_brep::{Brep, Document, FaceId};
+use scx_curve::{Circle, Curve, Line};
+use scx_make::{GordonFaces, GordonFit, PatchError, PatchRefusal, PatchSide, gordon};
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_nurbs_surface::NurbsSurface;
+use scx_surface::Surface;
+use scx_surface::certificate::SpanBound;
+
+fn doc() -> Document {
+    Document::default()
+}
+
+fn zone() -> f64 {
+    doc().resolution().zone().mm()
+}
+
+fn p(x: f64, y: f64, z: f64) -> Point3 {
+    Point3::new(x, y, z)
+}
+
+fn line(a: Point3, b: Point3) -> PatchSide {
+    PatchSide::new(
+        Curve::Line(Line::through(a, b).unwrap()),
+        Extent1d::new(0.0, 1.0).unwrap(),
+    )
+}
+
+/// The quadratic Bezier curve of three points.
+fn quadratic(a: Point3, b: Point3, c: Point3) -> PatchSide {
+    let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let c = NurbsCurve::new(k, vec![a.to_array(), b.to_array(), c.to_array()], None).unwrap();
+    PatchSide::new(Curve::Nurbs(Arc::new(c)), Extent1d::new(0.0, 1.0).unwrap())
+}
+
+/// The arc of radius `r` about the z axis at height `z`, from angle `a0` to `a1`.
+fn arc(z: f64, r: f64, a0: f64, a1: f64) -> PatchSide {
+    let frame = Frame::new(
+        p(0.0, 0.0, z),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    PatchSide::new(
+        Curve::Circle(Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap()),
+        Extent1d::new(a0, a1).unwrap(),
+    )
+}
+
+fn nurbs_of(body: &Brep, f: FaceId) -> NurbsSurface<3> {
+    match body.face(f).unwrap().surface() {
+        Surface::Nurbs(n) => (**n).clone(),
+        other => panic!("not a NURBS face: {other:?}"),
+    }
+}
+
+fn at(s: &NurbsSurface<3>, u: f64, v: f64) -> Point3 {
+    Point3::from_array(s.point([u, v], [Approach::Above; 2]).unwrap())
+}
+
+fn bounded(b: SpanBound) -> f64 {
+    match b {
+        SpanBound::Bounded(x) => x.mm(),
+        SpanBound::Unbounded => panic!("unbounded"),
+    }
+}
+
+fn made(us: &[PatchSide], vs: &[PatchSide]) -> (NurbsSurface<3>, GordonFaces) {
+    let m = gordon(us, vs, &doc(), &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let s = nurbs_of(&m.body, m.faces.face);
+    (s, m.faces)
+}
+
+#[track_caller]
+fn all_within(f: &GordonFaces) {
+    for &b in f.us.iter().chain(&f.vs) {
+        assert!(bounded(b) <= zone(), "{b:?}");
+    }
+}
+
+fn grid() -> impl Iterator<Item = (f64, f64)> {
+    (0..=10).flat_map(|i| (0..=10).map(move |j| (f64::from(i) / 10.0, f64::from(j) / 10.0)))
+}
+
+#[test]
+fn a_network_of_lines_is_the_bilinear_patch() {
+    // z = x y over [0, 2] x [0, 1]; the middle v-curve given backwards.
+    let us: Vec<_> = [0.0, 0.5, 1.0]
+        .iter()
+        .map(|&y| line(p(0.0, y, 0.0), p(2.0, y, 2.0 * y)))
+        .collect();
+    let vs = vec![
+        line(p(0.0, 0.0, 0.0), p(0.0, 1.0, 0.0)),
+        line(p(1.0, 1.0, 1.0), p(1.0, 0.0, 0.0)),
+        line(p(2.0, 0.0, 0.0), p(2.0, 1.0, 2.0)),
+    ];
+    let (s, f) = made(&us, &vs);
+    assert_eq!(f.fit, GordonFit::Exact);
+    all_within(&f);
+    for (u, v) in grid() {
+        let got = at(&s, u, v);
+        let want = p(2.0 * u, v, 2.0 * u * v);
+        assert!(got.distance(want) <= 1e-12, "{u} {v}: {got:?}");
+    }
+}
+
+#[test]
+fn a_network_of_parabolas_is_its_quadric() {
+    // z = x^2 - y^2 over [-1, 1]^2, the v-curves at x = -1, 0.5, 1.
+    let us: Vec<_> = [-1.0, 0.0, 1.0]
+        .iter()
+        .map(|&y| {
+            let yy = y * y;
+            quadratic(
+                p(-1.0, y, 1.0 - yy),
+                p(0.0, y, -1.0 - yy),
+                p(1.0, y, 1.0 - yy),
+            )
+        })
+        .collect();
+    let vs: Vec<_> = [-1.0, 0.5, 1.0]
+        .iter()
+        .map(|&x| {
+            let xx = x * x;
+            quadratic(
+                p(x, -1.0, xx - 1.0),
+                p(x, 0.0, xx + 1.0),
+                p(x, 1.0, xx - 1.0),
+            )
+        })
+        .collect();
+    let (s, f) = made(&us, &vs);
+    assert_eq!(f.fit, GordonFit::Exact);
+    all_within(&f);
+    for (u, v) in grid() {
+        let q = at(&s, u, v);
+        assert!((q.x - (2.0 * u - 1.0)).abs() <= 1e-12);
+        assert!((q.y - (2.0 * v - 1.0)).abs() <= 1e-12);
+        assert!(
+            (q.z - (q.x * q.x - q.y * q.y)).abs() <= 1e-12,
+            "{u} {v}: {q:?}"
+        );
+    }
+}
+
+#[test]
+fn arcs_and_lines_give_the_exact_cylinder() {
+    let r = 2.0;
+    let us: Vec<_> = [0.0, 1.0, 3.0]
+        .iter()
+        .map(|&z| arc(z, r, 0.0, FRAC_PI_2))
+        .collect();
+    let vs: Vec<_> = [0.0, FRAC_PI_4, FRAC_PI_2]
+        .iter()
+        .map(|&a| {
+            let (x, y) = (r * scx_num::fmath::cos(a), r * scx_num::fmath::sin(a));
+            line(p(x, y, 0.0), p(x, y, 3.0))
+        })
+        .collect();
+    let (s, f) = made(&us, &vs);
+    assert_eq!(f.fit, GordonFit::Exact);
+    all_within(&f);
+    for (u, v) in grid() {
+        let q = at(&s, u, v);
+        let radius = scx_num::fmath::hypot(q.x, q.y);
+        assert!((radius - r).abs() <= 1e-12, "{u} {v}: {radius}");
+        assert!((-1e-12..=3.0 + 1e-12).contains(&q.z));
+    }
+}
+
+#[test]
+fn crossings_off_common_parameters_are_refitted() {
+    // z = x y; the middle v-curve slants, so the u-curves cross it at x = 0.2, 0.5, 0.8.
+    let us: Vec<_> = [0.0, 1.0, 2.0]
+        .iter()
+        .map(|&y| line(p(0.0, y, 0.0), p(1.0, y, y)))
+        .collect();
+    let slant = |y: f64| p(0.2 + 0.3 * y, y, (0.2 + 0.3 * y) * y);
+    // The quadratic through slant(0), slant(1), slant(2) at 0, 1/2, 1 is slant itself.
+    let mid = {
+        let (a, m, b) = (slant(0.0), slant(1.0), slant(2.0));
+        p(
+            2.0 * m.x - 0.5 * (a.x + b.x),
+            2.0 * m.y - 0.5 * (a.y + b.y),
+            2.0 * m.z - 0.5 * (a.z + b.z),
+        )
+    };
+    let vs = vec![
+        line(p(0.0, 0.0, 0.0), p(0.0, 2.0, 0.0)),
+        quadratic(slant(0.0), mid, slant(2.0)),
+        line(p(1.0, 0.0, 0.0), p(1.0, 2.0, 2.0)),
+    ];
+    let (s, f) = made(&us, &vs);
+    let GordonFit::Refitted { points } = f.fit else {
+        panic!("not refitted: {:?}", f.fit);
+    };
+    assert!(points >= 8);
+    all_within(&f);
+    // Sampled: the middle u-curve's iso-curve is on the line y = 1, z = x, and the middle
+    // v-curve's (at the mean crossing, u = 0.5) on the slant.
+    let tol = zone() + 1e-12;
+    for i in 0..=100 {
+        let t = f64::from(i) / 100.0;
+        let q = at(&s, t, 0.5);
+        assert!(
+            (q.y - 1.0).abs() <= tol && (q.z - q.x).abs() <= tol,
+            "{q:?}"
+        );
+        let q = at(&s, 0.5, t);
+        let want = slant(q.y);
+        assert!(q.distance(want) <= 2.0 * tol, "{q:?} {want:?}");
+    }
+}
+
+fn square(n: usize) -> (Vec<PatchSide>, Vec<PatchSide>) {
+    let at = |i: usize| i as f64 / (n - 1) as f64;
+    let us = (0..n)
+        .map(|i| line(p(0.0, at(i), 0.0), p(1.0, at(i), 0.0)))
+        .collect();
+    let vs = (0..n)
+        .map(|i| line(p(at(i), 0.0, 0.0), p(at(i), 1.0, 0.0)))
+        .collect();
+    (us, vs)
+}
+
+fn refusal(us: &[PatchSide], vs: &[PatchSide]) -> PatchRefusal {
+    match gordon(us, vs, &doc(), &mut Budget::unlimited(), &Stop::new()) {
+        Err(PatchError::Refused(r)) => r,
+        other => panic!("not refused: {:?}", other.map(|m| m.faces)),
+    }
+}
+
+#[test]
+fn a_flat_square_network_is_its_square() {
+    let (us, vs) = square(4);
+    let (s, f) = made(&us, &vs);
+    assert_eq!(f.fit, GordonFit::Exact);
+    all_within(&f);
+    for (u, v) in grid() {
+        assert!(at(&s, u, v).distance(p(u, v, 0.0)) <= 1e-12);
+    }
+}
+
+#[test]
+fn a_family_of_one_curve_is_refused() {
+    let (us, vs) = square(3);
+    assert_eq!(
+        refusal(&us[..1], &vs),
+        PatchRefusal::Curves { us: 1, vs: 3 }
+    );
+}
+
+#[test]
+fn a_pair_that_does_not_cross_once_is_refused() {
+    let (us, mut vs) = square(3);
+    vs[1] = line(p(0.5, 0.0, 1.0), p(0.5, 1.0, 1.0));
+    assert_eq!(
+        refusal(&us, &vs),
+        PatchRefusal::Crossings {
+            u: 0,
+            v: 1,
+            count: 0
+        }
+    );
+    // The middle v-curve bends back across the middle u-curve: twice.
+    let (us, mut vs) = square(3);
+    vs[1] = quadratic(p(0.4, 0.0, 0.0), p(0.5, 2.0, 0.0), p(0.6, 0.0, 0.0));
+    assert!(matches!(
+        refusal(&us, &vs),
+        PatchRefusal::Crossings { count: 2, .. }
+    ));
+}
+
+#[test]
+fn crossings_out_of_order_and_overhangs_are_refused() {
+    let (us, mut vs) = square(3);
+    vs.swap(1, 2);
+    assert_eq!(refusal(&us, &vs), PatchRefusal::Order(0));
+    let (mut us, vs) = square(3);
+    us[1] = line(p(-0.5, 0.5, 0.0), p(1.0, 0.5, 0.0));
+    assert_eq!(refusal(&us, &vs), PatchRefusal::Overhang(1));
+}
+
+#[test]
+fn the_stop_and_the_budget_are_honoured() {
+    let (us, vs) = square(3);
+    let stop = Stop::new();
+    stop.set();
+    let got = gordon(&us, &vs, &doc(), &mut Budget::unlimited(), &stop);
+    assert!(matches!(got, Err(PatchError::Stopped)));
+    let got = gordon(&us, &vs, &doc(), &mut Budget::new(5), &Stop::new());
+    assert!(matches!(got, Err(PatchError::Exhausted(_))));
+}

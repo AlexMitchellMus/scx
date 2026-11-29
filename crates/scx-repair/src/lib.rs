@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Certified repair of bodies (research 75, tasks RP1-RP8): [`heal`] with items per defect,
-//! [`sew`] within a gap, [`patch_holes`]; later, analytic rebuild, none needing Booleans.
+//! [`sew`] within a gap, [`patch_holes`], [`rebuild_analytic`], and [`repair`]'s list of
+//! steps; none needing Booleans.
 //!
 //! - [`heal`] does each [`Item`] only when every edit it makes is certified within the
 //!   accuracies the body records, so the result is valid by construction and no accuracy
@@ -15,17 +16,28 @@
 //! - [`patch_holes`] fills each loop of open edges (RP6): a plane face where the loop is
 //!   certified on one plane, otherwise MK11's patch, joined in place; each join to
 //!   the neighbours is a [`Join`] whose tangency is proved G1 or recorded `Unproven`.
+//! - [`repair`] runs [`Step`]s in order and composes their changes: the app's Repair Part (RP8).
 //! - Items are in order and an [`OnItemFailure`] says what a failing one does (01 §5.2).
-//! - Errors are [`RepairError`] in 01 §5.1's shape; an item's cause is a [`HealCause`].
+//! - [`rebuild_analytic`] (RP7) puts each NURBS face a certificate proves a plane, cylinder,
+//!   cone, sphere or torus on that surface, its pcurves written again; a refuted or
+//!   undecided face is kept and named in [`Rebuild::faces`].
+//! - Errors are [`RepairError`] in 01 §5.1's shape; an item's cause is a [`HealCause`] or a
+//!   [`RebuildCause`] or a [`PatchCause`].
 
 mod error;
 mod heal;
 mod patch;
+mod rebuild;
+mod repair;
 mod sew;
 mod sliver;
 
-pub use error::{HealCause, PatchCause, RepairCause, RepairDefect, RepairError, SewCause};
+pub use error::{
+    HealCause, PatchCause, RebuildCause, RepairCause, RepairDefect, RepairError, SewCause,
+};
 pub use heal::{Cluster, EmptyPieces, Item, OnItemFailure, heal, items};
 pub use patch::{Fill, Hole, Join, Patched, patch_holes};
+pub use rebuild::{FaceRebuild, Outcome, Rebuild, rebuild_analytic, rebuild_items};
+pub use repair::{Step, StepCause, repair};
 pub use sew::sew;
 pub use sliver::Sliver;

@@ -43,7 +43,7 @@
 
 mod tangency;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, btree_map};
 
 use scx_brep::op::{Cx, Done, Report, Skipped};
 use scx_brep::{
@@ -157,7 +157,7 @@ pub fn patch_holes(
         // Each hole is tried on its own copy, kept only when the whole of it is placed.
         let mut trial = dr.clone();
         let made = match lp {
-            Ok(runs) => place(body, &mut trial, runs, cx.doc, &mut budget, cx.stop),
+            Ok(runs) => place(body, &mut trial, runs, *cx.doc, &mut budget, cx.stop),
             Err(cause) => Err(Fail::Item(cause.clone())),
         };
         match made {
@@ -453,7 +453,7 @@ fn place(
     body: &Brep,
     t: &mut Draft,
     runs: &[Run],
-    doc: &Document,
+    doc: Document,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Placed, Fail> {
@@ -493,7 +493,7 @@ fn place(
                 vec![LoopRecord::new(uses)],
             ))
             .map_err(|_| defect())?;
-        t.write_pcurves_projecting(face, doc, zone, budget, stop)
+        t.write_pcurves_projecting(face, &doc, zone, budget, stop)
             .map_err(|cause| pcurve_fail(stop, &edges, cause))?;
         return Ok(Placed {
             fill: Fill::Plane,
@@ -506,9 +506,9 @@ fn place(
         .map(|(c, i, _)| PatchSide::new((*c).clone(), *i))
         .collect();
     let made = if let Ok(four) = <&[PatchSide; 4]>::try_from(patch.as_slice()) {
-        coons(four, doc, budget, stop).map(|m| (m.body, Fill::Coons, Vec::new()))
+        coons(four, &doc, budget, stop).map(|m| (m.body, Fill::Coons, Vec::new()))
     } else {
-        n_sided(&patch, doc, budget, stop).map(|m| (m.body, Fill::NSided, m.faces.joins))
+        n_sided(&patch, &doc, budget, stop).map(|m| (m.body, Fill::NSided, m.faces.joins))
     };
     let (sheet, fill, inner) = match made {
         Ok(m) => m,
@@ -528,7 +528,7 @@ fn place(
         t,
         &Sheet {
             runs,
-            sheet,
+            brep: sheet,
             inner: &inner,
             face_sides,
         },
@@ -546,7 +546,7 @@ fn place(
 /// MK11's patch of one hole, before it is joined.
 struct Sheet<'a> {
     runs: &'a [Run],
-    sheet: Brep,
+    brep: Brep,
     /// An n-sided patch's inner joins; empty for a Coons patch.
     inner: &'a [InnerJoin],
     face_sides: [scx_brep::ShellId; 2],
@@ -592,7 +592,7 @@ fn borders(
             .iter()
             .find(|k| k.edge != j.edge)
             .and_then(|k| m.edge(k.edge))
-            .map(|k| k.ends())
+            .map(scx_brep::Edge::ends)
             .and_then(|k| ends.iter().copied().find(|v| k.contains(v)))
             .ok_or_else(defect)?;
         let mid = ends
@@ -652,23 +652,23 @@ fn join_in(
     body: &Brep,
     t: &mut Draft,
     s: &Sheet<'_>,
-    doc: &Document,
+    doc: Document,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Vec<FaceId>, Vec<Join>), Fail> {
     let zone = doc.resolution().zone().mm();
     let edges: Vec<EdgeId> = s.runs.iter().map(|r| r.edge).collect();
-    let (corner, mut border) = borders(body, s, &s.sheet, zone)?;
+    let (corner, mut border) = borders(body, s, &s.brep, zone)?;
     // A sheet that runs the hole the wrong way is turned over; its ids are kept.
     let turned;
     let m = if border.first().is_some_and(|b| !b.with) {
-        let mut d = s.sheet.edit();
-        d.reverse_sheet(doc).map_err(|_| defect())?;
-        turned = d.finish(doc).map_err(|_| defect())?.0;
+        let mut d = s.brep.edit();
+        d.reverse_sheet(&doc).map_err(|_| defect())?;
+        turned = d.finish(&doc).map_err(|_| defect())?.0;
         border = borders(body, s, &turned, zone)?.1;
         &turned
     } else {
-        &s.sheet
+        &s.brep
     };
     if border.iter().any(|b| !b.with) {
         return Err(defect());
@@ -676,9 +676,8 @@ fn join_in(
     // The sheet's vertices: the corners the hole's, the others new.
     let mut vs = corner;
     for v in m.vertices() {
-        if !vs.contains_key(&v.id()) {
-            let w = t.add_vertex(v.record().clone()).map_err(|_| defect())?;
-            vs.insert(v.id(), w);
+        if let btree_map::Entry::Vacant(slot) = vs.entry(v.id()) {
+            slot.insert(t.add_vertex(v.record().clone()).map_err(|_| defect())?);
         }
     }
     let map_ends = |ends: [VertexId; 2]| -> Result<[VertexId; 2], Fail> {
@@ -707,7 +706,7 @@ fn join_in(
             let h = t.edge_mut(r.edge).ok_or_else(defect)?;
             h.shape = g.shape.clone();
             h.ends = ends;
-            h.accuracy = g.accuracy.clone();
+            h.accuracy.clone_from(&g.accuracy);
             t.edit_face(round, |f| {
                 for u in f.loops.iter_mut().flat_map(|l| &mut l.uses) {
                     if u.edge == r.edge {
@@ -773,16 +772,15 @@ fn join_in(
     }
     // The inner edges, new.
     for e in m.edges() {
-        if !es.contains_key(&e.id()) {
+        if let btree_map::Entry::Vacant(slot) = es.entry(e.id()) {
             let mut g = e.geometry().clone();
             g.ends = map_ends(g.ends)?;
-            let x = t.add_edge(g).map_err(|_| defect())?;
-            es.insert(e.id(), x);
+            slot.insert(t.add_edge(g).map_err(|_| defect())?);
         }
     }
     // The neighbours' pcurves on the new curves.
     for f in touched {
-        t.write_pcurves_projecting(f, doc, doc.resolution().zone(), budget, stop)
+        t.write_pcurves_projecting(f, &doc, doc.resolution().zone(), budget, stop)
             .map_err(|cause| pcurve_fail(stop, &edges, cause))?;
     }
     // The patch's faces, their pcurves exact.
@@ -846,26 +844,23 @@ fn plane_of(sides: &[(&Curve, Extent1d, Sense)], zone: f64) -> Option<Frame> {
     let mut newell = Vec3::new(0.0, 0.0, 0.0);
     for (k, p) in pts.iter().enumerate() {
         let q = pts.get((k + 1) % pts.len()).copied().unwrap_or(*p);
-        newell = newell + (*p - mid).cross(q - mid);
+        newell += (*p - mid).cross(q - mid);
     }
     let conic = sides.iter().find_map(|(c, _, _)| match c {
         Curve::Circle(k) => Some(*k.frame()),
         Curve::Ellipse(k) => Some(*k.frame()),
         _ => None,
     });
-    let frame = match conic {
-        Some(f) => {
-            let z: Vec3 = f.z().into();
-            let z = if newell.dot(z) < 0.0 { z * -1.0 } else { z };
-            Frame::new(f.origin(), z, f.x().into())?
-        }
-        None => {
-            let hint = pts
-                .iter()
-                .map(|p| *p - mid)
-                .max_by(|a, b| a.length().total_cmp(&b.length()))?;
-            Frame::new(mid, newell, hint)?
-        }
+    let frame = if let Some(f) = conic {
+        let z: Vec3 = f.z().into();
+        let z = if newell.dot(z) < 0.0 { z * -1.0 } else { z };
+        Frame::new(f.origin(), z, f.x().into())?
+    } else {
+        let hint = pts
+            .iter()
+            .map(|p| *p - mid)
+            .max_by(|a, b| a.length().total_cmp(&b.length()))?;
+        Frame::new(mid, newell, hint)?
     };
     let o = frame.origin();
     let z: Vec3 = frame.z().into();

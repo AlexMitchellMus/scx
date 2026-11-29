@@ -34,7 +34,9 @@ use scx_num::math::Affine;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
-use scx_repair::{Fill, OnItemFailure, PatchCause, Patched, RepairCause, RepairError, patch_holes};
+use scx_repair::{
+    Fill, OnItemFailure, PatchCause, Patched, RepairCause, RepairError, Step, patch_holes, repair,
+};
 use scx_stitch::{Want, open_edges, stitch};
 use scx_testkit::bodies::made::{self, Region, Segment, Span, extrude};
 
@@ -338,4 +340,23 @@ fn patching_is_deterministic() {
     let two = run(&b, OnItemFailure::Stop).unwrap();
     assert_eq!(one.holes, two.holes);
     assert_eq!(one.done.report.work, two.done.report.work);
+}
+
+#[test]
+fn a_patch_step_is_the_entry_run_by_hand() {
+    let d = doc();
+    let b = open_box(&d);
+    let by_hand = run(&b, OnItemFailure::Stop).unwrap().done;
+    let listed = with_cx(&d, |cx| repair(&b, &[Step::Patch], OnItemFailure::Stop, cx)).unwrap();
+    assert_eq!(format!("{:?}", listed.body), format!("{:?}", by_hand.body));
+    assert_eq!(listed.changes, by_hand.changes);
+    assert_eq!(listed.report.work, by_hand.report.work);
+    let closed = by_hand.body;
+    let err = with_cx(&d, |cx| {
+        repair(&closed, &[Step::Patch], OnItemFailure::Stop, cx)
+    });
+    assert!(matches!(
+        err,
+        Err(RepairError::Cause(RepairCause::NothingToRepair))
+    ));
 }

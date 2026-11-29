@@ -1,0 +1,18 @@
+# Written for solidcorex.
+[package]
+name = "scx-sheetmetal"
+description = "Flat pattern and fold of sheet metal parts from a stated sheet"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+# scx-planar (layers.txt): a panel's material is a validated region in its surface's parameters.
+scx-planar = { path = "../scx-planar" }
+# Lengths and 2-D vectors (scx-planar and scx-algo's own base).
+scx-num = { path = "../scx-num" }
+
+[lints]
+workspace = true

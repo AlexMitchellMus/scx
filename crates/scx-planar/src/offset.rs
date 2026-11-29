@@ -1,0 +1,1436 @@
+// Written for solidcorex. Apache-2.0.
+//! The offset of a region of lines and arcs as it is drafted, up to its first event
+//! (research 78 §5, task TA1).
+//!
+//! A draft at angle `θ` moves every segment of a region to its left (into the region,
+//! since the outer loop runs counter-clockwise and the holes clockwise) by `d = h·tan θ`
+//! at height `h`: a positive angle narrows the region, a negative one widens it. A line
+//! stays a line, `n·x = c + d`; an arc stays an arc about its centre, of radius `r - d`
+//! counter-clockwise and `r + d` clockwise. Every carrier is linear in `d`.
+//!
+//! [`Corner`] is the single rule for a corner the offset opens: where the moved
+//! segments overlap, every rule trims them at their meet; where they part, the rule
+//! fills the gap. [`offset`] builds the moved loops once, and finds the first height
+//! where their shape changes ([`Event`]): a piece shrinks to nothing, a vertex reaches
+//! another piece, two pieces touch, a corner's carriers part, or an arc's radius reaches
+//! 0. It names the two closings a taper builds ([`EventKind::Apex`] and
+//! [`EventKind::Ridge`]); any other event is reported for the caller to refuse.
+//!
+//! Every event is three carriers through one point or two carriers touching, so its `d`
+//! is a root of a polynomial of degree 1 or 2: the closed-form root, polished, is
+//! certified by a sign change of the polynomial evaluated in intervals rounded outward
+//! (research 71's method: a proved bracket, or a pseudo-zero when the root is double).
+//! The polynomial's coefficients are the ones the carriers as built give: a line's unit
+//! normal is rounded once from its ends, and the slope is `tan θ` rounded once.
+//!
+//! | solidcore at the pin | here |
+//! |---|---|
+//! | `DraftCorner::{PreserveCurvature, Tangent, Round}`, ops' `OffsetCornerType::{CurveExtension, LinearExtension, FilletCorner}` | [`Corner::{Extend, Tangent, Round}`](Corner) |
+//! | the wall closings sampled at 64 heights per wall and bisected 100 times | closed-form roots, certified |
+//! | only a wall's length vanishing is an event | also a vertex reaching another piece, two pieces touching, a corner parting, a radius reaching 0 |
+//! | an angle past 90° is read as the angle's tangent (DOC-5) | [`OffsetError::AngleOutOfRange`] for `|θ| >= 90°` |
+
+use core::f64::consts::{FRAC_PI_2, TAU};
+use core::fmt;
+use core::ops::{Add, Mul, Neg, Sub};
+
+use scx_num::certified::Verdict;
+use scx_num::error::ErrorKind;
+use scx_num::fmath;
+use scx_num::frame::Sense;
+use scx_num::vector2d::Point2;
+
+use crate::cert::Iv;
+use crate::error::{LoopId, SegmentRef};
+use crate::region::Region;
+use crate::segment::Segment;
+
+/// The draft: an angle from the vertical, positive inward (the region narrows as it
+/// rises), negative outward. Only `|angle| < 90°` is a draft.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Draft {
+    angle: f64,
+    slope: f64,
+}
+
+impl Draft {
+    /// The draft at `angle` radians. Refused unless `|angle| < π/2`.
+    pub fn new(angle: f64) -> Result<Self, OffsetError> {
+        if angle.abs() < FRAC_PI_2 {
+            Ok(Self {
+                angle,
+                slope: fmath::tan(angle),
+            })
+        } else {
+            Err(OffsetError::AngleOutOfRange { angle })
+        }
+    }
+
+    /// The angle, radians.
+    #[must_use]
+    pub const fn angle(self) -> f64 {
+        self.angle
+    }
+
+    /// `tan(angle)`, rounded once: how far each segment moves per unit of height.
+    #[must_use]
+    pub const fn slope(self) -> f64 {
+        self.slope
+    }
+}
+
+/// How a corner is filled where the moved segments part (a convex corner drafted
+/// outward, a concave one inward). Where they overlap, every rule trims at their meet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Corner {
+    /// Each segment continues as itself (a line as a line, an arc as its circle) to
+    /// their meet: the pin's `PreserveCurvature`, ops' `CurveExtension`. The continued
+    /// carriers can part as the draft grows: [`EventKind::Apart`].
+    #[default]
+    Extend,
+    /// Each segment continues along its end tangent: lines meet as with
+    /// [`Corner::Extend`], an arc gains a straight piece. The pin's `Tangent`, ops'
+    /// `LinearExtension`.
+    Tangent,
+    /// An arc about the corner of radius `|d|`, tangent to both moved segments: the
+    /// pin's `Round`, ops' `FilletCorner`.
+    Round,
+}
+
+/// What the first event is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum EventKind {
+    /// The whole section shrinks to one point (a triangle at its incentre, a disc at its
+    /// centre).
+    Apex {
+        /// The point.
+        point: Point2,
+    },
+    /// The whole section shrinks to a segment longer than the resolution (a rectangle's
+    /// hip-roof ridge).
+    Ridge {
+        /// One end.
+        from: Point2,
+        /// The other end.
+        to: Point2,
+    },
+    /// Two pieces meet, or a piece shrinks to nothing, and the section goes on (or
+    /// closes in a shape other than a point or a segment).
+    WallsMeet {
+        /// Where, at the event's height.
+        at: Point2,
+        /// The two segments whose moved pieces meet (equal for an arc whose radius
+        /// reaches 0).
+        between: [SegmentRef; 2],
+    },
+    /// The continued carriers of a corner part: [`Corner::Extend`] cannot fill it past
+    /// this height.
+    Apart {
+        /// The corner, at the event's height.
+        at: Point2,
+        /// The segment ending at the corner, and the one starting there.
+        between: [SegmentRef; 2],
+    },
+}
+
+/// The first height at which the offset's shape changes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Event {
+    /// The height, the polished closed-form root.
+    pub height: f64,
+    /// Heights proved to hold the root when [`Event::proved`], else a pseudo-zero: the
+    /// polynomial's interval value holds 0 there (a double root).
+    pub bracket: [f64; 2],
+    /// The bracket is proved by a sign change.
+    pub proved: bool,
+    /// What happens.
+    pub kind: EventKind,
+}
+
+/// The section of an offset at one height: the moved outer loop and holes, in the
+/// region's orientation (outer counter-clockwise, holes clockwise).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Section {
+    /// The outer loop.
+    pub outer: Vec<Segment>,
+    /// The holes, in the region's order.
+    pub holes: Vec<Vec<Segment>>,
+}
+
+/// Why an offset cannot be drafted or sectioned.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum OffsetError {
+    /// The angle is not finite, or `|angle| >= 90°`.
+    AngleOutOfRange {
+        /// The angle, radians.
+        angle: f64,
+    },
+    /// The height is negative or not finite.
+    HeightOutOfRange {
+        /// The height.
+        height: f64,
+    },
+    /// The height is at or past the first event, where the section's shape has changed.
+    PastEvent {
+        /// The height asked for.
+        height: f64,
+        /// The lower end of the event's bracket.
+        event: f64,
+    },
+}
+
+impl OffsetError {
+    /// The cause's kind (research 62 §10): every cause is the caller's.
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::AngleOutOfRange { .. }
+            | Self::HeightOutOfRange { .. }
+            | Self::PastEvent { .. } => ErrorKind::Refused,
+        }
+    }
+
+    /// A stable name for the cause.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::AngleOutOfRange { .. } => "AngleOutOfRange",
+            Self::HeightOutOfRange { .. } => "HeightOutOfRange",
+            Self::PastEvent { .. } => "PastEvent",
+        }
+    }
+}
+
+impl fmt::Display for OffsetError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::AngleOutOfRange { angle } => {
+                write!(f, "draft angle {angle} rad is not within 90 degrees")
+            }
+            Self::HeightOutOfRange { height } => {
+                write!(f, "height {height} is negative or not finite")
+            }
+            Self::PastEvent { height, event } => {
+                write!(
+                    f,
+                    "height {height} is at or past the first event at {event}"
+                )
+            }
+        }
+    }
+}
+
+impl core::error::Error for OffsetError {}
+
+/// A region's loops as they move under a draft, with their first event.
+#[derive(Debug, Clone)]
+pub struct Offset {
+    slope: f64,
+    tol: f64,
+    scale: f64,
+    rings: Vec<Ring>,
+    pieces: Vec<Piece>,
+    verts: Vec<Vertex>,
+    outer: Vec<Segment>,
+    holes: Vec<Vec<Segment>>,
+    first: Option<Event>,
+}
+
+/// The offset of `region` under `draft`, its corners filled by `corner`, with its first
+/// event found.
+pub fn offset(region: &Region, draft: Draft, corner: Corner) -> Offset {
+    let tol = region.resolution().zone().mm();
+    let outer = region.outer().segments().to_vec();
+    let holes: Vec<Vec<Segment>> = region
+        .holes()
+        .iter()
+        .map(|l| l.segments().to_vec())
+        .collect();
+    let (scale, big) = extent(&outer);
+    let mut o = Offset {
+        slope: draft.slope(),
+        tol,
+        scale: scale.max(tol),
+        rings: Vec::new(),
+        pieces: Vec::new(),
+        verts: Vec::new(),
+        outer: Vec::new(),
+        holes: Vec::new(),
+        first: None,
+    };
+    let dir = o.slope.signum();
+    o.add_ring(&outer, LoopId::Outer, region.outer_reversed(), corner, dir);
+    for (i, h) in holes.iter().enumerate() {
+        let rev = region.holes_reversed().get(i).copied().unwrap_or(false);
+        o.add_ring(h, LoopId::Hole(i), rev, corner, dir);
+    }
+    o.outer = outer;
+    o.holes = holes;
+    if o.slope != 0.0 {
+        o.first = o.find_first(64.0 * f64::EPSILON * big.max(1.0));
+    }
+    o
+}
+
+impl Offset {
+    /// The first event, or `None` when the shape never changes (an outward draft of a
+    /// convex region, or a zero angle).
+    #[must_use]
+    pub const fn first_event(&self) -> Option<&Event> {
+        self.first.as_ref()
+    }
+
+    /// The section at `height`, below the first event.
+    pub fn section(&self, height: f64) -> Result<Section, OffsetError> {
+        if !(height.is_finite() && height >= 0.0) {
+            return Err(OffsetError::HeightOutOfRange { height });
+        }
+        if let Some(e) = &self.first
+            && height >= e.bracket[0]
+        {
+            return Err(OffsetError::PastEvent {
+                height,
+                event: e.bracket[0],
+            });
+        }
+        let d = height * self.slope;
+        if d == 0.0 {
+            return Ok(Section {
+                outer: self.outer.clone(),
+                holes: self.holes.clone(),
+            });
+        }
+        let mut outer = Vec::new();
+        let mut holes = Vec::new();
+        for ring in &self.rings {
+            let segs: Vec<Segment> = (ring.first..ring.first + ring.len)
+                .filter_map(|k| self.piece_at(k, d))
+                .collect();
+            match ring.in_loop {
+                LoopId::Outer => outer = segs,
+                LoopId::Hole(_) => holes.push(segs),
+            }
+        }
+        Ok(Section { outer, holes })
+    }
+
+    fn piece_at(&self, k: usize, d: f64) -> Option<Segment> {
+        let pc = self.pieces.get(k)?;
+        let sense = |s: f64| {
+            if s > 0.0 {
+                Sense::Forward
+            } else {
+                Sense::Reversed
+            }
+        };
+        match (pc.from, pc.to, pc.car) {
+            (Some(f), Some(t), car) => {
+                let a = self.pos(f, d)?.pt();
+                let b = self.pos(t, d)?.pt();
+                Some(match car {
+                    Carrier::Line { .. } => Segment::line(a, b),
+                    Carrier::Circle { c, s, .. } => Segment::arc(c.pt(), a, b, sense(s)),
+                })
+            }
+            (_, _, Carrier::Circle { c, r, s }) => {
+                Some(Segment::circle(c.pt(), r - s * d, sense(s)))
+            }
+            _ => None,
+        }
+    }
+
+    fn add_ring(&mut self, segs: &[Segment], in_loop: LoopId, rev: bool, corner: Corner, dir: f64) {
+        let n = segs.len();
+        let first = self.pieces.len();
+        let src = |i: usize| SegmentRef {
+            in_loop,
+            segment: if rev { n - 1 - i } else { i },
+        };
+        if let [
+            Segment::Circle {
+                centre,
+                radius,
+                sense,
+            },
+        ] = segs
+        {
+            self.pieces.push(Piece {
+                car: Carrier::Circle {
+                    c: V::of(*centre),
+                    r: *radius,
+                    s: sigma(*sense),
+                },
+                src: src(0),
+                from: None,
+                to: None,
+            });
+            self.rings.push(Ring {
+                in_loop,
+                first,
+                len: 1,
+            });
+            return;
+        }
+        let ang_tol = self.tol / self.scale;
+        for (i, a) in segs.iter().enumerate() {
+            let b = segs.get((i + 1) % n).unwrap_or(a);
+            let left = self.pieces.len();
+            self.pieces.push(Piece {
+                car: carrier(a),
+                src: src(i),
+                from: None,
+                to: None,
+            });
+            let p = V::of(a.end());
+            let t_in = tangent_at(a, true);
+            let t_out = tangent_at(b, false);
+            let (n_in, n_out) = (t_in.perp(), t_out.perp());
+            let turn = t_in.cross(t_out);
+            let smooth = t_in.dot(t_out) > 0.0 && turn.abs() <= ang_tol;
+            let gap = turn * dir < 0.0;
+            let next = |o: &Self| o.pieces.len();
+            let car_b = carrier(b);
+            if smooth {
+                self.push_vert(left, next(self), p, Vert::Smooth { n: n_in });
+            } else if !gap || corner == Corner::Extend {
+                let kind = meet_kind(&self.piece_car(left), &car_b, p);
+                self.push_vert(left, next(self), p, kind);
+            } else if corner == Corner::Round {
+                let ins = next(self);
+                self.pieces.push(Piece {
+                    car: Carrier::Circle {
+                        c: p,
+                        r: 0.0,
+                        s: turn.signum(),
+                    },
+                    src: src(i),
+                    from: None,
+                    to: None,
+                });
+                self.push_vert(left, ins, p, Vert::Smooth { n: n_in });
+                self.push_vert(ins, next(self), p, Vert::Smooth { n: n_out });
+            } else {
+                let mut l = left;
+                if matches!(a, Segment::Arc { .. }) {
+                    let ins = next(self);
+                    self.pieces.push(Piece {
+                        car: Carrier::Line {
+                            n: n_in,
+                            c: n_in.dot(p),
+                        },
+                        src: src(i),
+                        from: None,
+                        to: None,
+                    });
+                    self.push_vert(l, ins, p, Vert::Smooth { n: n_in });
+                    l = ins;
+                }
+                if matches!(b, Segment::Arc { .. }) {
+                    let ins = next(self);
+                    self.pieces.push(Piece {
+                        car: Carrier::Line {
+                            n: n_out,
+                            c: n_out.dot(p),
+                        },
+                        src: src((i + 1) % n),
+                        from: None,
+                        to: None,
+                    });
+                    self.push_vert(l, ins, p, Vert::LineLine);
+                    self.push_vert(ins, next(self), p, Vert::Smooth { n: n_out });
+                } else {
+                    self.push_vert(l, next(self), p, Vert::LineLine);
+                }
+            }
+        }
+        // The last joint's right piece is the ring's first.
+        let len = self.pieces.len() - first;
+        if let Some(v) = self.verts.last_mut() {
+            v.right = first;
+        }
+        // Each piece's ends, now that every piece of the ring exists.
+        let verts: Vec<(usize, usize, usize)> = self
+            .verts
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| v.left >= first)
+            .map(|(i, v)| (i, v.left, v.right))
+            .collect();
+        for (i, left, right) in verts {
+            if let Some(p) = self.pieces.get_mut(left) {
+                p.to = Some(i);
+            }
+            if let Some(p) = self.pieces.get_mut(right) {
+                p.from = Some(i);
+            }
+        }
+        self.rings.push(Ring {
+            in_loop,
+            first,
+            len,
+        });
+    }
+
+    fn piece_car(&self, k: usize) -> Carrier {
+        self.pieces.get(k).map_or(
+            Carrier::Line {
+                n: V::new(0.0, 0.0),
+                c: 0.0,
+            },
+            |p| p.car,
+        )
+    }
+
+    fn push_vert(&mut self, left: usize, right: usize, at: V, kind: Vert) {
+        let v = self.verts.len();
+        self.verts.push(Vertex {
+            left,
+            right,
+            at,
+            kind,
+        });
+        if let Some(p) = self.pieces.get_mut(left) {
+            p.to = Some(v);
+        }
+        if let Some(p) = self.pieces.get_mut(right) {
+            p.from = Some(v);
+        }
+    }
+
+    /// A vertex's position at `d`; a meet past its parting is clamped to the tangency.
+    fn pos(&self, v: usize, d: f64) -> Option<V> {
+        let vx = self.verts.get(v)?;
+        match vx.kind {
+            Vert::Smooth { n } => Some(vx.at.add(n.scale(d))),
+            Vert::LineLine => {
+                let lp = self.lin::<f64>(v)?;
+                Some(V::new(
+                    (lp.ax + d * lp.bx) / lp.w,
+                    (lp.ay + d * lp.by) / lp.w,
+                ))
+            }
+            Vert::Meet { sgn } => {
+                let (a, b) = (self.piece_car(vx.left), self.piece_car(vx.right));
+                let (m, h2, u) = meet_parts(&a, &b, d)?;
+                Some(m.add(u.scale(sgn * h2.max(0.0).sqrt())))
+            }
+        }
+    }
+
+    /// A vertex that moves on a line: `(a + d·b) / w`.
+    fn lin<T: Num>(&self, v: usize) -> Option<Lp<T>> {
+        let vx = self.verts.get(v)?;
+        match vx.kind {
+            Vert::Smooth { n } => Some(Lp {
+                ax: T::of(vx.at.x),
+                ay: T::of(vx.at.y),
+                bx: T::of(n.x),
+                by: T::of(n.y),
+                w: T::of(1.0),
+            }),
+            Vert::LineLine => Some(meet(
+                gl(&self.piece_car(vx.left))?,
+                gl(&self.piece_car(vx.right))?,
+            )),
+            Vert::Meet { .. } => None,
+        }
+    }
+
+    /// The three carriers' common point as a moving line point, and the carrier it must
+    /// lie on.
+    fn concur<T: Num>(&self, p: [usize; 3]) -> Option<(Lp<T>, Carrier)> {
+        let cars = p.map(|k| self.piece_car(k));
+        let (lines, circles): (Vec<Carrier>, Vec<Carrier>) =
+            cars.iter().partition(|c| matches!(c, Carrier::Line { .. }));
+        match (lines.as_slice(), circles.as_slice()) {
+            ([a, b, c], []) => {
+                let cr = |x: &Carrier, y: &Carrier| match (x, y) {
+                    (Carrier::Line { n: m, .. }, Carrier::Line { n, .. }) => m.cross(*n).abs(),
+                    _ => 0.0,
+                };
+                let (x, y, z) = [(a, b, c), (a, c, b), (b, c, a)]
+                    .into_iter()
+                    .max_by(|p, q| cr(p.0, p.1).total_cmp(&cr(q.0, q.1)))?;
+                Some((meet(gl(x)?, gl(y)?), *z))
+            }
+            ([a, b], [c]) => Some((meet(gl(a)?, gl(b)?), *c)),
+            ([a], [b, c]) => Some((meet(gl(a)?, radax(b, c)?), *b)),
+            ([], [a, b, c]) => Some((meet(radax(a, b)?, radax(a, c)?), *a)),
+            _ => None,
+        }
+    }
+
+    fn eval<T: Num>(&self, poly: Poly, d: T) -> Option<T> {
+        match poly {
+            Poly::On { vert, piece } => {
+                Some(on_carrier(&self.lin::<T>(vert)?, &self.piece_car(piece), d))
+            }
+            Poly::Equal { u, v, y } => {
+                let (p, q) = (self.lin::<T>(u)?, self.lin::<T>(v)?);
+                Some(if y {
+                    (p.ay + d * p.by) * q.w - (q.ay + d * q.by) * p.w
+                } else {
+                    (p.ax + d * p.bx) * q.w - (q.ax + d * q.bx) * p.w
+                })
+            }
+            Poly::Concur { p } => {
+                let (lp, car) = self.concur::<T>(p)?;
+                Some(on_carrier(&lp, &car, d))
+            }
+            Poly::Chord { vert } => {
+                let vx = self.verts.get(vert)?;
+                chord(&self.piece_car(vx.left), &self.piece_car(vx.right), d)
+            }
+            Poly::Touch { a, b, mode } => touch(&self.piece_car(a), &self.piece_car(b), mode, d),
+            Poly::Radius { piece } => match self.piece_car(piece) {
+                Carrier::Circle { r, s, .. } => Some(T::of(r) - T::of(s) * d),
+                Carrier::Line { .. } => None,
+            },
+        }
+    }
+
+    fn degree(&self, poly: Poly) -> u8 {
+        let circ = |k: usize| matches!(self.piece_car(k), Carrier::Circle { .. });
+        match poly {
+            Poly::On { piece, .. } => 1 + u8::from(circ(piece)),
+            Poly::Concur { p } => self.concur::<f64>(p).map_or(1, |(_, c)| {
+                1 + u8::from(matches!(c, Carrier::Circle { .. }))
+            }),
+            Poly::Chord { .. } => 2,
+            Poly::Equal { .. } | Poly::Touch { .. } | Poly::Radius { .. } => 1,
+        }
+    }
+
+    /// Every candidate event, as a polynomial and what its root would mean.
+    fn candidates(&self) -> Vec<(Poly, What)> {
+        let mut out = Vec::new();
+        // A piece shrinks to nothing.
+        for (k, pc) in self.pieces.iter().enumerate() {
+            let (Some(u), Some(v)) = (pc.from, pc.to) else {
+                continue;
+            };
+            if u == v {
+                continue;
+            }
+            let (lu, lv) = (self.lin::<f64>(u), self.lin::<f64>(v));
+            let poly = match (lu, lv) {
+                (Some(p), Some(q)) => {
+                    let dx = p.bx / p.w - q.bx / q.w;
+                    let dy = p.by / p.w - q.by / q.w;
+                    if dx.abs().max(dy.abs()) <= 1e-12 {
+                        continue;
+                    }
+                    Poly::Equal {
+                        u,
+                        v,
+                        y: dy.abs() > dx.abs(),
+                    }
+                }
+                (Some(_), None) => Poly::On {
+                    vert: u,
+                    piece: self.verts.get(v).map_or(k, |x| x.right),
+                },
+                (None, Some(_)) => Poly::On {
+                    vert: v,
+                    piece: self.verts.get(u).map_or(k, |x| x.left),
+                },
+                (None, None) => {
+                    let (Some(a), Some(b)) = (self.verts.get(u), self.verts.get(v)) else {
+                        continue;
+                    };
+                    let p = [a.left, k, b.right];
+                    if !self.concur_ok(p) {
+                        continue;
+                    }
+                    Poly::Concur { p }
+                }
+            };
+            out.push((poly, What::Collapse { piece: k }));
+        }
+        // A vertex reaches a piece it does not end.
+        for (v, vx) in self.verts.iter().enumerate() {
+            let linear = self.lin::<f64>(v).is_some();
+            for k in 0..self.pieces.len() {
+                if k == vx.left || k == vx.right {
+                    continue;
+                }
+                let poly = if linear {
+                    Poly::On { vert: v, piece: k }
+                } else {
+                    let p = [vx.left, vx.right, k];
+                    if !self.concur_ok(p) {
+                        continue;
+                    }
+                    Poly::Concur { p }
+                };
+                out.push((poly, What::Split { vert: v, piece: k }));
+            }
+            if matches!(vx.kind, Vert::Meet { .. }) {
+                out.push((Poly::Chord { vert: v }, What::Apart { vert: v }));
+            }
+        }
+        // Two pieces touch away from their ends; an arc's radius reaches 0.
+        for (a, pa) in self.pieces.iter().enumerate() {
+            if let Carrier::Circle { r, .. } = pa.car
+                && r > 0.0
+            {
+                out.push((Poly::Radius { piece: a }, What::Zero { piece: a }));
+            }
+            for (b, pb) in self.pieces.iter().enumerate().skip(a + 1) {
+                let ends = [pa.from, pa.to];
+                if [pb.from, pb.to]
+                    .iter()
+                    .any(|e| e.is_some() && ends.contains(e))
+                {
+                    continue;
+                }
+                let modes = match (pa.car, pb.car) {
+                    (Carrier::Line { .. }, Carrier::Line { .. }) => 0,
+                    (Carrier::Circle { .. }, Carrier::Circle { .. }) => 3,
+                    _ => 2,
+                };
+                for mode in 0..modes {
+                    out.push((Poly::Touch { a, b, mode }, What::Touch { a, b, mode }));
+                }
+            }
+        }
+        out
+    }
+
+    fn concur_ok(&self, p: [usize; 3]) -> bool {
+        self.concur::<f64>(p).is_some_and(|(lp, _)| {
+            let size = (lp.ax.abs() + lp.ay.abs()).max(self.scale) / self.scale;
+            lp.w.abs() > 1e-12 * size
+        })
+    }
+
+    fn find_first(&self, zmin: f64) -> Option<Event> {
+        let dir = self.slope.signum();
+        let s = self.scale;
+        let mut cands: Vec<(f64, Poly, What)> = Vec::new();
+        for (poly, what) in self.candidates() {
+            let (Some(f0), Some(fp), Some(fm)) = (
+                self.eval::<f64>(poly, 0.0),
+                self.eval::<f64>(poly, s),
+                self.eval::<f64>(poly, -s),
+            ) else {
+                continue;
+            };
+            // A condition that already holds at the start (an inserted piece on its own
+            // corner, say) is not an event: its root at 0 is taken as exact, so rounding
+            // cannot split it into a spurious pair of roots ±√ε away.
+            let f0 = match self.eval::<Iv>(poly, Iv::exact(0.0)) {
+                Some(f) if f.0.lo <= 0.0 && f.0.hi >= 0.0 => 0.0,
+                _ => f0,
+            };
+            let c1 = (fp - fm) / (2.0 * s);
+            let c2 = if self.degree(poly) == 2 {
+                ((fp + fm) / 2.0 - f0) / (s * s)
+            } else {
+                0.0
+            };
+            for r in roots(f0, c1, c2) {
+                let r = self.polish(poly, r, c1, c2);
+                // Past the reach where a moved point's rounding (≈ 64ε·|d|) exceeds the
+                // resolution, no meeting can be told from a near miss.
+                if r * dir > zmin && 64.0 * f64::EPSILON * r.abs() <= self.tol {
+                    cands.push((r, poly, what));
+                }
+            }
+        }
+        cands.sort_by(|p, q| (p.0 * dir).total_cmp(&(q.0 * dir)));
+        for (r, poly, what) in cands {
+            let Some((bracket, proved)) = self.certify(poly, r) else {
+                continue;
+            };
+            let Some(kind) = self.verify(what, r) else {
+                continue;
+            };
+            let kind = self.closing(r).unwrap_or(kind);
+            let t = self.slope;
+            let (lo, hi) = (bracket[0] / t, bracket[1] / t);
+            return Some(Event {
+                height: r / t,
+                bracket: if lo <= hi { [lo, hi] } else { [hi, lo] },
+                proved,
+                kind,
+            });
+        }
+        None
+    }
+
+    /// Two Newton steps on the polynomial itself.
+    fn polish(&self, poly: Poly, mut r: f64, c1: f64, c2: f64) -> f64 {
+        for _ in 0..2 {
+            let (Some(f), df) = (self.eval::<f64>(poly, r), c1 + 2.0 * c2 * r) else {
+                break;
+            };
+            if df == 0.0 || !f.is_finite() {
+                break;
+            }
+            let next = r - f / df;
+            if !next.is_finite() {
+                break;
+            }
+            r = next;
+        }
+        r
+    }
+
+    /// A bracket about `r` over which the polynomial, in intervals, changes sign; or a
+    /// pseudo-zero, where its interval value at `r` holds 0.
+    fn certify(&self, poly: Poly, r: f64) -> Option<([f64; 2], bool)> {
+        let mut delta = 4.0 * f64::EPSILON * r.abs().max(self.scale);
+        for _ in 0..10 {
+            let (lo, hi) = (r - delta, r + delta);
+            let fl = self.eval::<Iv>(poly, Iv::exact(lo))?;
+            let fh = self.eval::<Iv>(poly, Iv::exact(hi))?;
+            let up = fl.neg_sign() == Verdict::Yes && fh.pos() == Verdict::Yes;
+            let down = fl.pos() == Verdict::Yes && fh.neg_sign() == Verdict::Yes;
+            if up || down {
+                return Some(([lo, hi], true));
+            }
+            delta *= 8.0;
+        }
+        let f = self.eval::<Iv>(poly, Iv::exact(r))?;
+        (f.0.lo <= 0.0 && f.0.hi >= 0.0).then_some(([r, r], false))
+    }
+
+    /// The event a root means, if the moved pieces really meet there.
+    fn verify(&self, what: What, d: f64) -> Option<EventKind> {
+        let tol = self.tol;
+        let src = |k: usize| self.pieces.get(k).map(|p| p.src);
+        match what {
+            What::Collapse { piece } => {
+                let pc = self.pieces.get(piece)?;
+                let (u, v) = (pc.from?, pc.to?);
+                let (a, b) = (self.pos(u, d)?, self.pos(v, d)?);
+                let (vu, vv) = (self.verts.get(u)?, self.verts.get(v)?);
+                (a.sub(b).norm() <= tol).then_some(EventKind::WallsMeet {
+                    at: a.pt(),
+                    between: [src(vu.left)?, src(vv.right)?],
+                })
+            }
+            What::Split { vert, piece } => {
+                let x = self.pos(vert, d)?;
+                let vx = self.verts.get(vert)?;
+                self.on_piece(piece, x, d).then_some(EventKind::WallsMeet {
+                    at: x.pt(),
+                    between: [src(vx.left)?, src(piece)?],
+                })
+            }
+            What::Touch { a, b, mode } => {
+                let x = self.contact(a, b, mode, d)?;
+                (self.on_piece(a, x, d) && self.on_piece(b, x, d)).then_some(EventKind::WallsMeet {
+                    at: x.pt(),
+                    between: [src(a)?, src(b)?],
+                })
+            }
+            What::Apart { vert } => {
+                let vx = self.verts.get(vert)?;
+                Some(EventKind::Apart {
+                    at: self.pos(vert, d)?.pt(),
+                    between: [src(vx.left)?, src(vx.right)?],
+                })
+            }
+            What::Zero { piece } => match self.piece_car(piece) {
+                Carrier::Circle { c, .. } => Some(EventKind::WallsMeet {
+                    at: c.pt(),
+                    between: [src(piece)?, src(piece)?],
+                }),
+                Carrier::Line { .. } => None,
+            },
+        }
+    }
+
+    /// Where two carriers touch at `d`.
+    fn contact(&self, a: usize, b: usize, mode: u8, d: f64) -> Option<V> {
+        match (self.piece_car(a), self.piece_car(b)) {
+            (Carrier::Line { n, c }, Carrier::Circle { c: cc, .. })
+            | (Carrier::Circle { c: cc, .. }, Carrier::Line { n, c }) => {
+                let s = n.dot(cc) - (c + d);
+                Some(cc.sub(n.scale(s)))
+            }
+            (
+                Carrier::Circle {
+                    c: c1,
+                    r: r1,
+                    s: s1,
+                },
+                Carrier::Circle { c: c2, .. },
+            ) => {
+                let rho = r1 - s1 * d;
+                let dv = c2.sub(c1);
+                let len = dv.norm();
+                if len == 0.0 {
+                    let pc = self.pieces.get(a)?;
+                    return match pc.from {
+                        Some(v) => self.pos(v, d),
+                        None => Some(c1.add(V::new(rho, 0.0))),
+                    };
+                }
+                let e = dv.scale(1.0 / len);
+                Some(if mode == 2 {
+                    c1.sub(e.scale(rho))
+                } else {
+                    c1.add(e.scale(rho))
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// `x` lies on piece `k` at `d`, within the resolution.
+    fn on_piece(&self, k: usize, x: V, d: f64) -> bool {
+        let tol = self.tol;
+        let Some(pc) = self.pieces.get(k) else {
+            return false;
+        };
+        let near = |p: V| x.sub(p).norm() <= tol;
+        match (
+            pc.from.and_then(|v| self.pos(v, d)),
+            pc.to.and_then(|v| self.pos(v, d)),
+        ) {
+            (Some(a), Some(b)) => {
+                if near(a) || near(b) {
+                    return true;
+                }
+                match pc.car {
+                    Carrier::Line { n, c } => {
+                        let ab = b.sub(a);
+                        let l = x.sub(a).dot(ab);
+                        (n.dot(x) - c - d).abs() <= tol && l >= 0.0 && l <= ab.dot(ab)
+                    }
+                    Carrier::Circle { c, r, s } => {
+                        let rho = r - s * d;
+                        if rho <= tol {
+                            return near(c);
+                        }
+                        let ang = |p: V| {
+                            let (u, w) = (a.sub(c), p.sub(c));
+                            fmath::atan2(s * u.cross(w), u.dot(w)).rem_euclid(TAU)
+                        };
+                        (x.sub(c).norm() - rho).abs() <= tol && ang(x) <= ang(b)
+                    }
+                }
+            }
+            _ => match pc.car {
+                Carrier::Circle { c, r, s } => (x.sub(c).norm() - (r - s * d)).abs() <= tol,
+                Carrier::Line { .. } => false,
+            },
+        }
+    }
+
+    /// The closing the whole section makes at `d`, if it shrinks to a point or a segment.
+    fn closing(&self, d: f64) -> Option<EventKind> {
+        let [ring] = self.rings.as_slice() else {
+            return None;
+        };
+        let tol = self.tol;
+        let range = ring.first..ring.first + ring.len;
+        if let (
+            1,
+            Some(Piece {
+                car: Carrier::Circle { c, r, s },
+                from: None,
+                ..
+            }),
+        ) = (ring.len, self.pieces.get(ring.first))
+        {
+            return ((r - s * d).abs() <= tol).then_some(EventKind::Apex { point: c.pt() });
+        }
+        let mut pts = Vec::new();
+        for k in range {
+            let pc = self.pieces.get(k)?;
+            let (a, b) = (self.pos(pc.from?, d)?, self.pos(pc.to?, d)?);
+            if let Carrier::Circle { r, s, .. } = pc.car
+                && a.sub(b).norm() > tol
+                && r - s * d > tol
+            {
+                return None;
+            }
+            pts.push(a);
+        }
+        let k = pts.len() as f64;
+        let mean = pts
+            .iter()
+            .fold(V::new(0.0, 0.0), |m, p| m.add(*p))
+            .scale(1.0 / k);
+        if pts.iter().all(|p| p.sub(mean).norm() <= tol) {
+            return Some(EventKind::Apex { point: mean.pt() });
+        }
+        let mut far = (0.0, mean, mean);
+        for (i, p) in pts.iter().enumerate() {
+            for q in pts.iter().skip(i + 1) {
+                let l = p.sub(*q).norm();
+                if l > far.0 {
+                    far = (l, *p, *q);
+                }
+            }
+        }
+        let (len, from, to) = far;
+        let u = to.sub(from).scale(1.0 / len);
+        let on = |p: &V| {
+            let w = p.sub(from);
+            let t = w.dot(u);
+            u.cross(w).abs() <= tol && t >= -tol && t <= len + tol
+        };
+        pts.iter().all(on).then_some(EventKind::Ridge {
+            from: from.pt(),
+            to: to.pt(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Ring {
+    in_loop: LoopId,
+    first: usize,
+    len: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Piece {
+    car: Carrier,
+    src: SegmentRef,
+    from: Option<usize>,
+    to: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Vertex {
+    left: usize,
+    right: usize,
+    at: V,
+    kind: Vert,
+}
+
+/// How a vertex moves: along the normal of a smooth joint, along the meet of two lines,
+/// or on the branch of two carriers' meet that starts at the joint.
+#[derive(Debug, Clone, Copy)]
+enum Vert {
+    Smooth { n: V },
+    LineLine,
+    Meet { sgn: f64 },
+}
+
+/// A moved segment's carrier: `n·x = c + d`, or the circle about `c` of radius `r - s·d`.
+#[derive(Debug, Clone, Copy)]
+enum Carrier {
+    Line { n: V, c: f64 },
+    Circle { c: V, r: f64, s: f64 },
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Poly {
+    /// A vertex moving on a line lies on a carrier.
+    On { vert: usize, piece: usize },
+    /// Two vertices moving on lines coincide (one coordinate).
+    Equal { u: usize, v: usize, y: bool },
+    /// Three carriers through one point.
+    Concur { p: [usize; 3] },
+    /// A corner's meet has a zero half-chord.
+    Chord { vert: usize },
+    /// A line and a circle touch (`mode` 0, 1: either side), or two circles (0: outside,
+    /// 1: the second inside, 2: the first inside).
+    Touch { a: usize, b: usize, mode: u8 },
+    /// A radius is 0.
+    Radius { piece: usize },
+}
+
+#[derive(Debug, Clone, Copy)]
+enum What {
+    Collapse { piece: usize },
+    Split { vert: usize, piece: usize },
+    Touch { a: usize, b: usize, mode: u8 },
+    Apart { vert: usize },
+    Zero { piece: usize },
+}
+
+/// The arithmetic the polynomials are evaluated in: floats for the roots, intervals for
+/// their certificates.
+trait Num:
+    Copy + Add<Output = Self> + Sub<Output = Self> + Mul<Output = Self> + Neg<Output = Self>
+{
+    fn of(x: f64) -> Self;
+    fn root(self) -> Self;
+}
+
+impl Num for f64 {
+    fn of(x: f64) -> Self {
+        x
+    }
+    fn root(self) -> Self {
+        self.max(0.0).sqrt()
+    }
+}
+
+impl Num for Iv {
+    fn of(x: f64) -> Self {
+        Self::exact(x)
+    }
+    fn root(self) -> Self {
+        self.sqrt()
+    }
+}
+
+/// A line moving with `d`: `n·x = b0 + b1·d`.
+#[derive(Debug, Clone, Copy)]
+struct Gl<T> {
+    nx: T,
+    ny: T,
+    b0: T,
+    b1: T,
+}
+
+/// A point moving on a line with `d`: `(a + d·b) / w`.
+#[derive(Debug, Clone, Copy)]
+struct Lp<T> {
+    ax: T,
+    ay: T,
+    bx: T,
+    by: T,
+    w: T,
+}
+
+fn gl<T: Num>(car: &Carrier) -> Option<Gl<T>> {
+    match *car {
+        Carrier::Line { n, c } => Some(Gl {
+            nx: T::of(n.x),
+            ny: T::of(n.y),
+            b0: T::of(c),
+            b1: T::of(1.0),
+        }),
+        Carrier::Circle { .. } => None,
+    }
+}
+
+/// The radical axis of two moving circles: linear in `d`, since both radii are.
+fn radax<T: Num>(a: &Carrier, b: &Carrier) -> Option<Gl<T>> {
+    match (*a, *b) {
+        (
+            Carrier::Circle {
+                c: c1,
+                r: r1,
+                s: s1,
+            },
+            Carrier::Circle {
+                c: c2,
+                r: r2,
+                s: s2,
+            },
+        ) => {
+            let (x1, y1, x2, y2) = (T::of(c1.x), T::of(c1.y), T::of(c2.x), T::of(c2.y));
+            let (r1, r2) = (T::of(r1), T::of(r2));
+            let two = T::of(2.0);
+            Some(Gl {
+                nx: two * (x2 - x1),
+                ny: two * (y2 - y1),
+                b0: (x2 * x2 + y2 * y2) - (x1 * x1 + y1 * y1) - r2 * r2 + r1 * r1,
+                b1: two * (T::of(s2) * r2 - T::of(s1) * r1),
+            })
+        }
+        _ => None,
+    }
+}
+
+fn meet<T: Num>(g: Gl<T>, h: Gl<T>) -> Lp<T> {
+    Lp {
+        ax: g.b0 * h.ny - h.b0 * g.ny,
+        bx: g.b1 * h.ny - h.b1 * g.ny,
+        ay: h.b0 * g.nx - g.b0 * h.nx,
+        by: h.b1 * g.nx - g.b1 * h.nx,
+        w: g.nx * h.ny - g.ny * h.nx,
+    }
+}
+
+/// How far a moving line point is off a carrier, scaled by `w` (`w^2` for a circle).
+fn on_carrier<T: Num>(p: &Lp<T>, car: &Carrier, d: T) -> T {
+    let (px, py) = (p.ax + d * p.bx, p.ay + d * p.by);
+    match *car {
+        Carrier::Line { n, c } => T::of(n.x) * px + T::of(n.y) * py - (T::of(c) + d) * p.w,
+        Carrier::Circle { c, r, s } => {
+            let (qx, qy) = (px - T::of(c.x) * p.w, py - T::of(c.y) * p.w);
+            let rw = (T::of(r) - T::of(s) * d) * p.w;
+            qx * qx + qy * qy - rw * rw
+        }
+    }
+}
+
+/// The squared half-chord of a corner's meet (times `4D^2` for two circles).
+fn chord<T: Num>(a: &Carrier, b: &Carrier, d: T) -> Option<T> {
+    match (*a, *b) {
+        (Carrier::Line { n, c }, Carrier::Circle { c: cc, r, s })
+        | (Carrier::Circle { c: cc, r, s }, Carrier::Line { n, c }) => {
+            let sd = T::of(n.x) * T::of(cc.x) + T::of(n.y) * T::of(cc.y) - (T::of(c) + d);
+            let rho = T::of(r) - T::of(s) * d;
+            Some(rho * rho - sd * sd)
+        }
+        (
+            Carrier::Circle {
+                c: c1,
+                r: r1,
+                s: s1,
+            },
+            Carrier::Circle {
+                c: c2,
+                r: r2,
+                s: s2,
+            },
+        ) => {
+            let (dx, dy) = (T::of(c2.x) - T::of(c1.x), T::of(c2.y) - T::of(c1.y));
+            let d2 = dx * dx + dy * dy;
+            let p1 = T::of(r1) - T::of(s1) * d;
+            let p2 = T::of(r2) - T::of(s2) * d;
+            let k = d2 + p1 * p1 - p2 * p2;
+            Some(T::of(4.0) * d2 * p1 * p1 - k * k)
+        }
+        _ => None,
+    }
+}
+
+fn touch<T: Num>(a: &Carrier, b: &Carrier, mode: u8, d: T) -> Option<T> {
+    match (*a, *b) {
+        (Carrier::Line { n, c }, Carrier::Circle { c: cc, r, s })
+        | (Carrier::Circle { c: cc, r, s }, Carrier::Line { n, c }) => {
+            let sd = T::of(n.x) * T::of(cc.x) + T::of(n.y) * T::of(cc.y) - (T::of(c) + d);
+            let rho = T::of(r) - T::of(s) * d;
+            Some(if mode == 0 { sd - rho } else { sd + rho })
+        }
+        (
+            Carrier::Circle {
+                c: c1,
+                r: r1,
+                s: s1,
+            },
+            Carrier::Circle {
+                c: c2,
+                r: r2,
+                s: s2,
+            },
+        ) => {
+            let (dx, dy) = (T::of(c2.x) - T::of(c1.x), T::of(c2.y) - T::of(c1.y));
+            let len = (dx * dx + dy * dy).root();
+            let p1 = T::of(r1) - T::of(s1) * d;
+            let p2 = T::of(r2) - T::of(s2) * d;
+            Some(match mode {
+                0 => len - p1 - p2,
+                1 => len - p1 + p2,
+                _ => len + p1 - p2,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// The real roots of `c0 + c1·x + c2·x^2`, by the stable formula; a double root when
+/// the discriminant is negative only by rounding.
+fn roots(c0: f64, c1: f64, c2: f64) -> Vec<f64> {
+    if c2 == 0.0 {
+        return if c1 == 0.0 {
+            Vec::new()
+        } else {
+            vec![-c0 / c1]
+        };
+    }
+    let disc = c1 * c1 - 4.0 * c2 * c0;
+    let size = c1 * c1 + (4.0 * c2 * c0).abs();
+    if disc < 0.0 {
+        return if -disc <= 1e-10 * size {
+            vec![-c1 / (2.0 * c2)]
+        } else {
+            Vec::new()
+        };
+    }
+    let q = -0.5 * (c1 + c1.signum() * disc.sqrt());
+    if q == 0.0 {
+        return vec![0.0];
+    }
+    vec![q / c2, c0 / q]
+}
+
+/// The meet of two carriers at `d`: the chord's midpoint, the squared half-chord, and
+/// the unit direction along the chord.
+fn meet_parts(a: &Carrier, b: &Carrier, d: f64) -> Option<(V, f64, V)> {
+    match (*a, *b) {
+        (Carrier::Line { n, c }, Carrier::Circle { c: cc, r, s })
+        | (Carrier::Circle { c: cc, r, s }, Carrier::Line { n, c }) => {
+            let sd = n.dot(cc) - (c + d);
+            let rho = r - s * d;
+            Some((cc.sub(n.scale(sd)), rho * rho - sd * sd, V::new(n.y, -n.x)))
+        }
+        (
+            Carrier::Circle {
+                c: c1,
+                r: r1,
+                s: s1,
+            },
+            Carrier::Circle {
+                c: c2,
+                r: r2,
+                s: s2,
+            },
+        ) => {
+            let dv = c2.sub(c1);
+            let len = dv.norm();
+            if len == 0.0 {
+                return None;
+            }
+            let e = dv.scale(1.0 / len);
+            let (p1, p2) = (r1 - s1 * d, r2 - s2 * d);
+            let a = (len * len + p1 * p1 - p2 * p2) / (2.0 * len);
+            Some((c1.add(e.scale(a)), p1 * p1 - a * a, e.perp()))
+        }
+        _ => None,
+    }
+}
+
+/// The vertex of two carriers meeting at the joint `p`: on the branch through `p`.
+fn meet_kind(a: &Carrier, b: &Carrier, p: V) -> Vert {
+    match meet_parts(a, b, 0.0) {
+        Some((m, _, u)) => Vert::Meet {
+            sgn: if p.sub(m).dot(u) < 0.0 { -1.0 } else { 1.0 },
+        },
+        None => Vert::LineLine,
+    }
+}
+
+fn sigma(s: Sense) -> f64 {
+    match s {
+        Sense::Forward => 1.0,
+        Sense::Reversed => -1.0,
+    }
+}
+
+fn carrier(seg: &Segment) -> Carrier {
+    match *seg {
+        Segment::Line { start, end } => {
+            let (a, b) = (V::of(start), V::of(end));
+            let n = b.sub(a).unit().perp();
+            Carrier::Line { n, c: n.dot(a) }
+        }
+        Segment::Arc {
+            centre,
+            start,
+            end,
+            sense,
+        } => {
+            let c = V::of(centre);
+            let r = 0.5 * (V::of(start).sub(c).norm() + V::of(end).sub(c).norm());
+            Carrier::Circle {
+                c,
+                r,
+                s: sigma(sense),
+            }
+        }
+        Segment::Circle {
+            centre,
+            radius,
+            sense,
+        } => Carrier::Circle {
+            c: V::of(centre),
+            r: radius,
+            s: sigma(sense),
+        },
+    }
+}
+
+/// The unit tangent of travel at a segment's end (`at_end`) or start.
+fn tangent_at(seg: &Segment, at_end: bool) -> V {
+    match *seg {
+        Segment::Line { start, end } => V::of(end).sub(V::of(start)).unit(),
+        Segment::Arc {
+            centre,
+            start,
+            end,
+            sense,
+        } => {
+            let q = if at_end { end } else { start };
+            V::of(q)
+                .sub(V::of(centre))
+                .unit()
+                .perp()
+                .scale(sigma(sense))
+        }
+        Segment::Circle { sense, .. } => V::new(0.0, sigma(sense)),
+    }
+}
+
+/// The diameter of a loop's box, and its largest coordinate magnitude.
+fn extent(segs: &[Segment]) -> (f64, f64) {
+    let mut b = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    let mut grow = |x: f64, y: f64, r: f64| {
+        b = [
+            b[0].min(x - r),
+            b[1].min(y - r),
+            b[2].max(x + r),
+            b[3].max(y + r),
+        ];
+    };
+    for s in segs {
+        match *s {
+            Segment::Line { start, end } => {
+                grow(start.x, start.y, 0.0);
+                grow(end.x, end.y, 0.0);
+            }
+            Segment::Arc { centre, start, .. } => {
+                grow(centre.x, centre.y, V::of(start).sub(V::of(centre)).norm());
+            }
+            Segment::Circle { centre, radius, .. } => grow(centre.x, centre.y, radius),
+        }
+    }
+    let diam = fmath::hypot(b[2] - b[0], b[3] - b[1]);
+    let big = b.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    (diam, big)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct V {
+    x: f64,
+    y: f64,
+}
+
+impl V {
+    const fn new(x: f64, y: f64) -> Self {
+        Self { x, y }
+    }
+    const fn of(p: Point2) -> Self {
+        Self { x: p.x, y: p.y }
+    }
+    const fn pt(self) -> Point2 {
+        Point2::new(self.x, self.y)
+    }
+    fn add(self, o: Self) -> Self {
+        Self::new(self.x + o.x, self.y + o.y)
+    }
+    fn sub(self, o: Self) -> Self {
+        Self::new(self.x - o.x, self.y - o.y)
+    }
+    fn scale(self, k: f64) -> Self {
+        Self::new(self.x * k, self.y * k)
+    }
+    fn dot(self, o: Self) -> f64 {
+        self.x * o.x + self.y * o.y
+    }
+    fn cross(self, o: Self) -> f64 {
+        self.x * o.y - self.y * o.x
+    }
+    /// A quarter turn counter-clockwise: the left normal of a direction.
+    fn perp(self) -> Self {
+        Self::new(-self.y, self.x)
+    }
+    fn norm(self) -> f64 {
+        fmath::hypot(self.x, self.y)
+    }
+    fn unit(self) -> Self {
+        let l = self.norm();
+        if l == 0.0 { self } else { self.scale(1.0 / l) }
+    }
+}

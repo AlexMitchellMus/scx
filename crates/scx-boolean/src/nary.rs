@@ -49,7 +49,8 @@ struct Folded<'a> {
 /// **Changes** describe the final step only, against the body of its left operand (the fold
 /// of the leading operands); the lineage of the earlier steps is not composed. For lineage
 /// over every operand, select from a [`merge`](crate::merge()) of them: its changes are
-/// against `first`, the others named as operands `1..`, at more work today (75 §13.44).
+/// against `first`, the others named as operands `1..`, at 1.4 to 2.3 times the work
+/// on the cases measured (75 §13.64).
 ///
 /// # Errors
 ///
