@@ -454,6 +454,7 @@ fn doubled(pool: &[(&'static str, Part)]) -> Vec<Part> {
 /// an ignored test (`known_*`) that runs its cases and asserts they pass.
 const KNOWN: &[(&str, &str, &str)] = &[
     ("build", "absorption-intersection", "torus/boxB"),
+    ("build", "absorption-union", "torus/boxB"),
     ("loops", "absorption-intersection", "cone/boxC"),
     ("loops", "absorption-intersection", "sphereOnFace/sphere"),
     ("loops", "absorption-union", "cone/boxC"),
@@ -470,11 +471,6 @@ const KNOWN: &[(&str, &str, &str)] = &[
     ("loops", "partition", "sphere/abut"),
     ("loops", "partition", "sphereOnFace/sphere"),
     ("loops", "partition", "torus/flush"),
-    ("loosespan", "absorption-union", "cyl/boxB"),
-    ("loosespan", "absorption-union", "torus/boxB"),
-    ("loosespan", "absorption-union", "torus/flush"),
-    ("loosespan", "associativity-union", "boxB/cyl/torus"),
-    ("loosespan", "distributivity", "torus/boxB/cyl"),
     ("loosespan", "rigid-motion", "difference boxB/torus"),
     ("loosespan", "rigid-motion", "difference torus/boxB"),
     ("loosespan", "rigid-motion", "intersection boxB/torus"),
@@ -1204,7 +1200,7 @@ const ALL_LAWS: &[fn() -> Vec<Case>] = &[
 ];
 
 #[test]
-#[ignore = "BO10b: Defect(Build) on a torus against a box's union with it"]
+#[ignore = "BO10b: Defect(Build) on a torus against a box's union or intersection with it (absorption)"]
 fn known_build() {
     run_cause("build");
 }
@@ -1216,7 +1212,7 @@ fn known_loops() {
 }
 
 #[test]
-#[ignore = "BO10b: Defect(LooseSpan) on torus or cylinder against a box, incl. X u (X n Y)"]
+#[ignore = "BO10b: Defect(LooseSpan) on a torus against a box moved (rigid motion)"]
 fn known_loosespan() {
     run_cause("loosespan");
 }

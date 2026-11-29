@@ -28,6 +28,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_brep::pcurve::moved_by_periods;
 use scx_brep::{
     Brep, Changes, Document, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceSide, LoopRecord,
     PcurveWriteError, RegionId, ShellId, ShellRecord, UseGeom, UvSide, VertexId,
@@ -50,7 +51,6 @@ use crate::faceface::FaceFace;
 use crate::geom::{Operands, Side, recorded};
 use crate::imprint::{Imprint, loops_error, pole_use, ring, shoelace};
 use crate::pinch;
-use scx_brep::pcurve::moved_by_periods;
 
 /// Two uses' middles closer than this in uv are one place: a cut, not a seam.
 const SAME_UV: f64 = 1e-7;
@@ -659,7 +659,7 @@ fn spliced(
 /// vertex, round the other loop from it, and on). The first loop stays first; a lone
 /// vertex's loop (one collapsed use) is left as it is.
 fn one_loop(m: &mut Imprint) -> Result<(), BooleanError> {
-    let faces: Vec<FaceId> = m.draft.faces().map(|f| f.id()).collect();
+    let faces: Vec<FaceId> = m.draft.faces().map(scx_brep::Face::id).collect();
     for f in faces {
         loop {
             let view = m.draft.face(f).ok_or_else(defect)?;
@@ -691,8 +691,7 @@ fn one_loop(m: &mut Imprint) -> Result<(), BooleanError> {
                     // The other loop's images moved by the whole periods between them at
                     // the vertex, so the joined loop runs on in uv (a loop placed a turn
                     // round a torus from the first).
-                    let gap =
-                        use_end(lp.uses.last()?, true)? - use_end(other.uses.first()?, false)?;
+                    let gap = use_end(lp.uses.last()?, true) - use_end(other.uses.first()?, false);
                     let domain = surface.domain();
                     let whole = |g: f64, p: Option<f64>| p.map_or(0.0, |p| (g / p).round());
                     let m = [
@@ -715,13 +714,13 @@ fn one_loop(m: &mut Imprint) -> Result<(), BooleanError> {
 }
 
 /// Where a use's image in uv ends (`end`) or starts, in the use's own sense.
-fn use_end(u: &EdgeUse, end: bool) -> Option<Point2> {
+fn use_end(u: &EdgeUse, end: bool) -> Point2 {
     match &u.geom {
         UseGeom::Pcurve { curve, interval } => {
             let last = end == (u.sense == Sense::Forward);
-            Some(curve.point(if last { interval.max() } else { interval.min() }))
+            curve.point(if last { interval.max() } else { interval.min() })
         }
-        UseGeom::Point(p) => Some(*p),
+        UseGeom::Point(p) => *p,
     }
 }
 

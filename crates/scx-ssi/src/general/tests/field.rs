@@ -896,7 +896,7 @@ fn the_field_path_answers_the_sm0_nodes_or_refuses_at_the_node() {
 /// A plane touching a torus's outside where its box's seam rim runs (`u = 0`, `v = 0`)
 /// or at `u = 1/4` on the rim `v = 0`: the touch is certified as one isolated point at
 /// the truth, in both operand orders and at two resolutions, with no branch. Before
-/// SM9c the corner square stalled along the rim (73 §31): the critical test ran after the
+/// `SM9c` the corner square stalled along the rim (73 §31): the critical test ran after the
 /// rim check, and a rim edge strictly signed but within the coincidence was taken for a
 /// curve along it.
 #[test]
