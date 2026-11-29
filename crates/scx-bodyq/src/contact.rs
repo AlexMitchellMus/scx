@@ -616,7 +616,11 @@ fn lower(a: &Part<'_>, b: &Part<'_>) -> f64 {
         Part::Cell(c) => round_gap(c, x),
         _ => None,
     });
-    for g in rounds.into_iter().chain([profile::profile_gap(a, &ba, b, &bb)]).flatten() {
+    for g in rounds
+        .into_iter()
+        .chain([profile::profile_gap(a, &ba, b, &bb)])
+        .flatten()
+    {
         lo = lo.max(g * (1.0 - ROUND) - round);
     }
     lo.max(0.0)

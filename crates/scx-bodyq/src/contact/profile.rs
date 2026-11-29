@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! A lower bound on the gap between two parts of surfaces of revolution about one axis,
-//! from their profiles (research 74, BW3f).
+//! from their profiles (research 74, §48f).
 //!
 //! The map `p -> (rho, z)` that sends a point to its distance from a line and its height
 //! along it is 1-Lipschitz (`|d rho|` is at most the move across the line, `|d z|` the move
@@ -160,9 +160,7 @@ fn turn<'a>(part: &Part<'a>) -> Option<Turn<'a>> {
 /// `None` when the parts have no profiles that pair.
 pub(super) fn profile_gap(a: &Part<'_>, ba: &Extent3d, b: &Part<'_>, bb: &Extent3d) -> Option<f64> {
     let ta = turns(a);
-    if ta[0].is_none() {
-        return None;
-    }
+    ta[0]?;
     let tb = turns(b);
     let mut best: Option<f64> = None;
     for x in ta.into_iter().flatten() {
