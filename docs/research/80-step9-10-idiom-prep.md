@@ -1555,3 +1555,51 @@ Open questions:
 Open questions:
 1. Non-line rails on a cylinder support: scx-brep's pcurve mapping is private. Moving it to scx-curve would let `offset` map circles and NURBS rails too.
 2. A spindle exact round's offset would need the spindle kind (same as BL4 Q1's gap).
+
+## 18. BL20 as built (11-29)
+
+`scx-record` now writes and reads the blend definition: `Record for scx_surface::blend::Blend` (module `blend`), with `Record` for its parts `Support`, `Size` and `Section`. It is the counterpart of the pin's `blend_definition::{definitions, adopt}`, which hand a face's definition to the record and give a record's definition back to the face.
+
+**What differs from the row.** The row says `Definition::Blend`. There is no such variant: BL1 kept `Blend` a free-standing type until BL3 gives `Procedural` something to evaluate (13.3), and `scx-record` writes no `Procedural` of any kind yet (`Surface::Procedural` is `NoRecord`). So BL20 records the definition itself, not a face. For: the definition is complete data and is what the pin's record holds (`BlendDefinition`), so nothing later changes its bytes. Against: a body does not store its blend faces until the `Procedural` surface has a record and BL3 gives the variant. `Procedural::Blend`'s record then writes this one, with a tag in front. `definitions` and `adopt` are not ported: they walk a pin `Brep`'s faces and certify its nets, which here are the body record's and BL3's work.
+
+### 18.1 The record
+
+- `Blend`: support 0, support 1, spine (`Curve`), size, section.
+- `Support`: surface (`Surface`'s own record), side tag, rail (`Curve2`).
+- `Size`: tag (`constant`, `chord_width`) and the length in millimetres.
+- `Section`: tag (`chord`, `circle`, `smooth`, `conic`); `smooth` adds the order tag (`g2`, `g3`, `g4`) and the fullness tag (`equal_area`); `conic` adds `rho`.
+- Nothing derived is stored: `exact()`, `offset()` and every station come from the definition, so no stored copy can disagree.
+
+**Reading** rebuilds through the checked constructors, and a refusal is the constructor's cause: `ReadCause::Blend(Box<BlendError>)` (size not finite and above zero) and `ReadCause::Section(Box<SectionError>)` (`rho` outside `(0, 1)`), with their kinds, named `bad_blend` and `bad_section`. Each value has one spelling in each encoding (the tags are exhaustive maps, numbers are IEEE bits or shortest text). A surface or rail that is not a record kind (a procedural support, for now) is the surface record's `NoRecord` on write.
+
+### 18.2 Decisions
+
+- **The two supports' surfaces are written in full, not shared by reference.** For: the record is self-contained and bit-exact, and a blend's `PartialEq` compares surfaces by value. Against: where both supports share an `Arc` (the same plane twice) the read gives two `Arc`s and the bytes carry the surface twice. A body record that wants shared surfaces refers to its table instead, which is BL3's and the body record's choice.
+- **`rho` is written as a bare number and checked on read**, not as a tagged record. For: one field, the constructor already owns the check. Against: the error offset points at the number, not the section; it does name `section_rho_out_of_range`.
+- **Size refused at read through `Blend::new`**, so a record with a zero or negative size is a typed `Blend` cause, never a blend with a bad size.
+
+### 18.3 Tests (`scx-record/tests/blend.rs`, 6)
+
+The pin's blend-definition tests are body-level (a kernel body saved, reopened and rebuilt); the part that is the record's carries over as the truths below.
+- `every_section_and_size_round_trips`: 9 sections (chord, circle, G2, G3, G4, conic at 1/2, at √2 − 1, at 1e-300 and at the double below 1) times 12 sizes (constant and chord width at 0.3, 1, 2.5e-9, 1e12, the smallest normal and 0.1 + 0.2), binary and text, bit for bit, and binary -> text -> binary the same bytes.
+- `every_support_kind_side_and_rail_round_trips`: every ordered pair of plane, cylinder, cone, sphere, torus and NURBS (weighted) supports, three side combinations, line and circle rails, line and circle spines (108 blends).
+- `a_rims_round_survives_save_and_reopen` (the pin's `a_rounds_definition_survives_save_reopen_and_rebuild`, `blend_definition_record.rs`): the round on a bore's rim (plane and cylinder, circle spine, r = 0.3). After a round trip `exact()` is the same exact round, sixteen stations along the spine agree to the bit (centre, feet, uv, radius), and `offset` of the reopened round is the offset of the original, itself recordable.
+- `a_definition_that_does_not_build_is_refused_with_its_cause`: a size of 0 or −1 is `Blend(SizeNotPositive)`, a `rho` of 0, 1, 1.5 or −0.5 is `Section(RhoOutOfRange)` at the number's offset.
+- `non_finite_numbers_are_refused_on_both_sides`: a NaN size in the bytes is `NonFinite`.
+- `corrupt_input_never_panics_and_each_value_has_one_spelling`: every truncation of three blends' bytes is an error, every single-byte change is an error or a value that writes back to those changed bytes, and the same for text prefixes.
+- `the_rims_record_is_its_size`: 324 bytes binary, 179 bytes text.
+
+### 18.4 Added work
+
+Nothing existed before (no "before"). Release build, throwaway timer in a copy of the test file (not committed), mean of 100,000 calls:
+
+| blend | binary bytes | text bytes | binary write | binary read | text write | text read |
+|---|---|---|---|---|---|---|
+| bore rim (plane, cylinder, circle spine, circle section) | 324 | 179 | 175 ns | 267 ns | 1.29 us | 1.34 us |
+| square edge (two planes, line spine) | 273 | 122 | 178 ns | 183 ns | 0.67 us | 0.93 us |
+
+A write and a read are O(size of the definition) with a few allocations (the `Vec` buffer, the `Arc`s of the read surfaces); nothing in the kernel calls them yet.
+
+Open questions:
+1. `Procedural::Blend` (BL3) and the body record: how a face names its definition, and whether two faces' equal surfaces share a table row.
+2. The pin's `adopt` re-certifies a net against the definition. Here a net does not exist until BL3, so the certified-net check on reopen is BL3's.
