@@ -1,0 +1,337 @@
+// Written for solidcorex. Apache-2.0.
+//! The chain of edges a trace runs along, and the side of each face the ball lies on (the
+//! knife-edge rule), read from the geometry.
+
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_curve::Curve;
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::Sense;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
+use scx_surface::Surface;
+use scx_surface::blend::Side;
+
+use crate::TraceError;
+
+/// Directions closer than this (the sine of the angle between unit vectors) are one: a
+/// comparison to rounding of directions computed from exact data, not a tolerance.
+pub(crate) const ROUNDING: f64 = 1.0e-9;
+
+const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
+
+/// One edge of a chain and the way the chain runs along it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Link {
+    edge: EdgeId,
+    forward: bool,
+}
+
+impl Link {
+    /// The edge.
+    #[must_use]
+    pub const fn edge(&self) -> EdgeId {
+        self.edge
+    }
+
+    /// Whether the chain runs along the edge's own direction.
+    #[must_use]
+    pub const fn is_forward(&self) -> bool {
+        self.forward
+    }
+}
+
+/// Tangent-continuous edges joined end to end, open or closed: validated once, read by
+/// [`crate::trace`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Chain {
+    links: Vec<Link>,
+    closed: bool,
+}
+
+impl Chain {
+    /// The chain of `edges` of `body`, in order.
+    ///
+    /// # Errors
+    ///
+    /// [`TraceError::EmptyChain`], [`TraceError::NoEdge`], [`TraceError::Repeated`],
+    /// [`TraceError::Collapsed`], [`TraceError::Gap`] where an edge does not start where the
+    /// one before it ends, and [`TraceError::NotSmooth`] where the chain turns at a vertex
+    /// (the closing vertex of a closed chain included).
+    pub fn new(body: &Brep, edges: &[EdgeId]) -> Result<Self, TraceError> {
+        let Some(&first) = edges.first() else {
+            return Err(TraceError::EmptyChain);
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        for &e in edges {
+            if !seen.insert(e) {
+                return Err(TraceError::Repeated { edge: e });
+            }
+            curve_of(body, e)?;
+        }
+        let ends = |e: EdgeId| -> Result<[VertexId; 2], TraceError> {
+            let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
+            Ok([edge.start().id(), edge.end().id()])
+        };
+        let [s0, e0] = ends(first)?;
+        let forward = match edges.get(1) {
+            None => true,
+            Some(&next) => {
+                let [s1, e1] = ends(next)?;
+                if e0 == s1 || e0 == e1 {
+                    true
+                } else if s0 == s1 || s0 == e1 {
+                    false
+                } else {
+                    return Err(TraceError::Gap { edge: next });
+                }
+            }
+        };
+        let mut links = vec![Link {
+            edge: first,
+            forward,
+        }];
+        let mut exit = if forward { e0 } else { s0 };
+        let entry = if forward { s0 } else { e0 };
+        for &e in edges.iter().skip(1) {
+            let [s, t] = ends(e)?;
+            let forward = if s == exit {
+                true
+            } else if t == exit {
+                false
+            } else {
+                return Err(TraceError::Gap { edge: e });
+            };
+            let prev = links.last().copied().unwrap_or(Link { edge: e, forward });
+            let next = Link { edge: e, forward };
+            smooth_join(body, prev, next, exit)?;
+            links.push(next);
+            exit = if forward { t } else { s };
+        }
+        let closed = exit == entry;
+        if closed {
+            let last = links.last().copied().unwrap_or(Link {
+                edge: first,
+                forward,
+            });
+            let head = links.first().copied().unwrap_or(last);
+            smooth_join(body, last, head, exit)?;
+        }
+        Ok(Self { links, closed })
+    }
+
+    /// The links, in order.
+    #[must_use]
+    pub fn links(&self) -> &[Link] {
+        &self.links
+    }
+
+    /// Whether the last edge ends where the first starts.
+    #[must_use]
+    pub const fn is_closed(&self) -> bool {
+        self.closed
+    }
+}
+
+/// The edge's curve and interval.
+pub(crate) fn curve_of(body: &Brep, e: EdgeId) -> Result<(&Curve, [f64; 2]), TraceError> {
+    let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
+    match edge.shape() {
+        EdgeShape::Curve { curve, interval } => Ok((curve, [interval.min(), interval.max()])),
+        EdgeShape::Collapsed => Err(TraceError::Collapsed { edge: e }),
+    }
+}
+
+/// The unit tangent of `link`'s edge at its end at the join, along the chain.
+fn chain_tangent(body: &Brep, link: Link, at_exit: bool) -> Result<Vec3, TraceError> {
+    let (curve, [a, b]) = curve_of(body, link.edge)?;
+    // the end the join is at: the exit of a link runs at its far end along the chain
+    let at_end = at_exit == link.forward;
+    let (t, side) = if at_end {
+        (b, Approach::Below)
+    } else {
+        (a, Approach::Above)
+    };
+    let d = curve.jet::<1>(t, side).d[0];
+    let d = if link.forward { d } else { -d };
+    Ok(d / d.length())
+}
+
+fn smooth_join(body: &Brep, prev: Link, next: Link, vertex: VertexId) -> Result<(), TraceError> {
+    let a = chain_tangent(body, prev, true)?;
+    let b = chain_tangent(body, next, false)?;
+    let ok = a.cross(b).length() <= ROUNDING && a.dot(b) > 0.0;
+    if ok {
+        Ok(())
+    } else {
+        Err(TraceError::NotSmooth { vertex })
+    }
+}
+
+/// The edge read at one of its points: the faces in fin order, each one's foot of the
+/// point, unit natural normal and unit direction from the edge into the face.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Reading {
+    pub(crate) p: Point3,
+    pub(crate) faces: [FaceId; 2],
+    pub(crate) uv: [Point2; 2],
+    pub(crate) n: [Vec3; 2],
+    pub(crate) into: [Vec3; 2],
+}
+
+/// The edge `e` read at `t`.
+pub(crate) fn read(
+    body: &Brep,
+    e: EdgeId,
+    t: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Reading, TraceError> {
+    let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
+    let fins: Vec<_> = edge.fins().collect();
+    let [f0, f1] = match fins.as_slice() {
+        [a, b] if a.face != b.face => [*a, *b],
+        _ => return Err(TraceError::NotTwoFaces { edge: e }),
+    };
+    let (curve, _) = curve_of(body, e)?;
+    let jet = curve.jet::<1>(t, Approach::Above);
+    let (p, tangent) = (jet.point, jet.d[0]);
+    let tangent = tangent / tangent.length();
+    let mut uv = [Point2::ORIGIN; 2];
+    let mut n = [Vec3::new(0.0, 0.0, 0.0); 2];
+    let mut into = n;
+    for (k, fin) in [f0, f1].iter().enumerate() {
+        let face = body
+            .face(fin.face)
+            .ok_or(TraceError::NotTwoFaces { edge: e })?;
+        let s = face.surface();
+        let no_foot = TraceError::NoFoot {
+            edge: e,
+            face: fin.face,
+        };
+        budget.charge(1)?;
+        let foot = s
+            .invert(p, None, None, budget, stop)
+            .map_err(|_| no_foot)?
+            .foot()
+            .at;
+        let j = s.jet::<1>(foot, ABOVE);
+        let (Some(su), Some(sv)) = (j.get(1, 0), j.get(0, 1)) else {
+            return Err(no_foot);
+        };
+        let nat = su.cross(sv);
+        let len = nat.length();
+        if !(len > 0.0 && len.is_finite()) {
+            return Err(no_foot);
+        }
+        let nat = nat / len;
+        let run = if fin.sense == Sense::Forward {
+            tangent
+        } else {
+            -tangent
+        };
+        let w = nat.cross(run);
+        if let (Some(u), Some(nk), Some(ik)) = (uv.get_mut(k), n.get_mut(k), into.get_mut(k)) {
+            *u = foot;
+            *nk = nat;
+            *ik = w / w.length();
+        }
+    }
+    Ok(Reading {
+        p,
+        faces: [f0.face, f1.face],
+        uv,
+        n,
+        into,
+    })
+}
+
+/// The normal curvature vector `kappa n` of `s` at `uv` in the unit tangent direction `b`.
+fn curvature_vector(s: &Surface, uv: Point2, b: Vec3) -> Option<Vec3> {
+    let j = s.jet::<2>(uv, ABOVE);
+    let (su, sv) = (j.get(1, 0)?, j.get(0, 1)?);
+    let (suu, suv, svv) = (j.get(2, 0)?, j.get(1, 1)?, j.get(0, 2)?);
+    let n = su.cross(sv);
+    let n = n / n.length();
+    // b = alpha su + beta sv, by the first fundamental form
+    let (e, f, g) = (su.dot(su), su.dot(sv), sv.dot(sv));
+    let (bu, bv) = (b.dot(su), b.dot(sv));
+    let det = e * g - f * f;
+    let alpha = (g * bu - f * bv) / det;
+    let beta = (e * bv - f * bu) / det;
+    let second =
+        alpha * alpha * suu.dot(n) + 2.0 * alpha * beta * suv.dot(n) + beta * beta * svv.dot(n);
+    let first = alpha * alpha * e + 2.0 * alpha * beta * f + beta * beta * g;
+    let k = second / first;
+    k.is_finite().then_some(n * k)
+}
+
+/// The side of each face's surface the ball lies on, from the reading (the knife-edge
+/// rule; pin `sector_sides`): to first order, the side of surface `i` the other face runs
+/// into, `sign(b_(1-i) . n_i)`; where that does not show and the faces run on into each
+/// other (`b_0 . b_1 <= 0`) the edge is smooth; where they fold back onto each other (a
+/// cusp) the second order decides, `sign((k_(1-i) n_(1-i) - k_i n_i) . n_i)` for the
+/// normal curvature vectors, and faces that agree there osculate. `size` scales the
+/// second-order test.
+pub(crate) fn decide_sides(
+    body: &Brep,
+    e: EdgeId,
+    r: &Reading,
+    size: f64,
+) -> Result<([Side; 2], bool), TraceError> {
+    let [n0, n1] = r.n;
+    let [b0, b1] = r.into;
+    let first = [b1.dot(n0), b0.dot(n1)];
+    let side = |x: f64| if x > 0.0 { Side::Front } else { Side::Back };
+    if first.iter().all(|x| x.abs() >= ROUNDING) {
+        return Ok((first.map(side), false));
+    }
+    if b0.dot(b1) <= 0.0 {
+        return Err(TraceError::Smooth { edge: e });
+    }
+    let mut kn = [Vec3::new(0.0, 0.0, 0.0); 2];
+    for (k, (face, (uv, b))) in r.faces.iter().zip(r.uv.iter().zip(r.into)).enumerate() {
+        let s = body
+            .face(*face)
+            .ok_or(TraceError::NotTwoFaces { edge: e })?
+            .surface();
+        let v = curvature_vector(s, *uv, b).ok_or(TraceError::NoFoot {
+            edge: e,
+            face: *face,
+        })?;
+        if let Some(slot) = kn.get_mut(k) {
+            *slot = v;
+        }
+    }
+    let [k0, k1] = kn;
+    let parts = [(k1 - k0).dot(n0), (k0 - k1).dot(n1)];
+    if parts
+        .iter()
+        .any(|x| x.abs() * size < ROUNDING || x.is_nan())
+    {
+        return Err(TraceError::Osculating { edge: e });
+    }
+    Ok((parts.map(side), true))
+}
+
+/// The side of each of `edge`'s two faces (in the order of its fins) a ball of radius
+/// `size` rounding the edge lies on, decided at the edge's middle (the knife-edge rule:
+/// first order, else the cusp's second order).
+///
+/// # Errors
+///
+/// [`TraceError::NoEdge`], [`TraceError::Collapsed`], [`TraceError::NotTwoFaces`],
+/// [`TraceError::NoFoot`], [`TraceError::Smooth`] where the faces continue each other,
+/// [`TraceError::Osculating`] where a cusp's faces agree to second order, and the budget's
+/// and stop's causes.
+pub fn sides(
+    body: &Brep,
+    edge: EdgeId,
+    size: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<[Side; 2], TraceError> {
+    let (_, [a, b]) = curve_of(body, edge)?;
+    let r = read(body, edge, 0.5 * (a + b), budget, stop)?;
+    decide_sides(body, edge, &r, size).map(|(s, _)| s)
+}

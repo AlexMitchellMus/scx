@@ -50,13 +50,17 @@
 
 use core::f64::consts::{FRAC_1_SQRT_2, TAU};
 
+use scx_num::budget::{Budget, Stop};
+
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
 use scx_planar::Segment;
 
 use crate::error::{Quantity, TeethError, TeethRefusal, above, out_of_range, refused, within};
+use crate::mesh::{Gap, Material};
 use crate::outline::{Outline, Piece, window};
+use crate::pair::{Motion, Pair, Part};
 
 type P = [f64; 2];
 
@@ -86,10 +90,6 @@ fn cross(a: P, b: P) -> f64 {
 
 fn length(a: P) -> f64 {
     fmath::hypot(a[0], a[1])
-}
-
-fn angle_of(a: P) -> f64 {
-    fmath::atan2(a[1], a[0])
 }
 
 fn mirrored(p: P) -> P {
@@ -128,26 +128,6 @@ fn mirror_segment(s: &Segment) -> Segment {
             sense,
         } => Segment::circle(at(mirrored(pt(centre))), radius, sense.reversed()),
         // `Segment` is `non_exhaustive`; this module makes lines and arcs only.
-        other => other,
-    }
-}
-
-/// A segment turned about the origin by `[cos, sin]`.
-fn turn_segment(s: &Segment, [c, n]: P) -> Segment {
-    let turn = |p: Point2| at([p.x * c - p.y * n, p.x * n + p.y * c]);
-    match *s {
-        Segment::Line { start, end } => Segment::line(turn(start), turn(end)),
-        Segment::Arc {
-            centre,
-            start,
-            end,
-            sense,
-        } => Segment::arc(turn(centre), turn(start), turn(end), sense),
-        Segment::Circle {
-            centre,
-            radius,
-            sense,
-        } => Segment::circle(turn(centre), radius, sense),
         other => other,
     }
 }
@@ -741,16 +721,6 @@ pub fn hub_for(shaft: &StraightSpline, fit: &StraightFit) -> Result<StraightHub,
     })
 }
 
-/// How far, in radians, the hub of [`hub_for`] turns on its shaft either way from centred
-/// before a flank touches: found exactly from the lines and arcs of the two outlines.
-///
-/// # Errors
-/// As [`hub_for`], and [`TeethRefusal::TurnsFreely`] where it touches nowhere within a pitch.
-pub fn turning_play(shaft: &StraightSpline, fit: &StraightFit) -> Result<f64, TeethError> {
-    let profile = shaft.profile()?;
-    play_of(&profile, &hub_profile(&profile, fit)?)
-}
-
 // ------------------------------------------------------------------------------------------
 // Serrations
 // ------------------------------------------------------------------------------------------
@@ -889,335 +859,122 @@ pub fn serration_hub_for(shaft: &Serration, fit: &StraightFit) -> Result<Serrate
     })
 }
 
-/// How far, in radians, the hub of [`serration_hub_for`] turns on its shaft either way from
-/// centred before a flank touches.
+// ------------------------------------------------------------------------------------------
+// Pairs and the turning play
+// ------------------------------------------------------------------------------------------
+
+/// A shaft and its hub as a pair turning as one on one axis, the hub at its centred place; a
+/// cycle of one pitch.
+fn pair_of(shaft: &Profile, hub: &Profile) -> Result<Pair, TeethError> {
+    Ok(Pair {
+        first: Part::new(&shaft.outline()?, Material::Inside),
+        second: Part::new(&hub.outline()?, Material::Outside),
+        motion: Motion::Turning { ratio: 1.0 },
+        second_start: 0.0,
+        cycle: TAU / f64::from(shaft.teeth),
+    })
+}
+
+/// A straight-sided spline and the hub that fits it ([`hub_for`]) as a pair on one axis. They
+/// turn as one; adding to [`Pair::second_start`] turns the hub on the shaft. The smallest gap
+/// between them is the smallest of the three clearances.
 ///
 /// # Errors
-/// As [`turning_play`].
-pub fn serration_play(shaft: &Serration, fit: &StraightFit) -> Result<f64, TeethError> {
+/// As [`hub_for`].
+pub fn spline_pair(shaft: &StraightSpline, fit: &StraightFit) -> Result<Pair, TeethError> {
     let profile = shaft.profile()?;
-    play_of(&profile, &hub_profile(&profile, fit)?)
+    pair_of(&profile, &hub_profile(&profile, fit)?)
 }
 
-// ------------------------------------------------------------------------------------------
-// The turning play
-// ------------------------------------------------------------------------------------------
-
-/// How near to a piece's end a point of contact counts as on the piece, as a fraction of the
-/// outlines' size: the corners that touch are at the ends of their pieces.
-const ON_PIECE: f64 = 1e-9;
-/// How far past 1 a cosine may be and still be a graze (a tangent contact).
-const GRAZE: f64 = 1e-12;
-
-/// A line or an arc of an outline, for the search for a contact.
-#[derive(Clone, Copy, Debug)]
-enum Prim {
-    Line {
-        from: P,
-        to: P,
-    },
-    Arc {
-        centre: P,
-        radius: f64,
-        start: f64,
-        sweep: f64,
-        from: P,
-        to: P,
-    },
-}
-
-impl Prim {
-    fn of(s: &Segment) -> Option<Self> {
-        match *s {
-            Segment::Line { start, end } => Some(Self::Line {
-                from: pt(start),
-                to: pt(end),
-            }),
-            Segment::Arc {
-                centre,
-                start,
-                end,
-                sense,
-            } => {
-                let (centre, from, to) = (pt(centre), pt(start), pt(end));
-                let sign = sense.sign();
-                let first = angle_of(sub(from, centre));
-                let last = angle_of(sub(to, centre));
-                Some(Self::Arc {
-                    centre,
-                    radius: length(sub(from, centre)),
-                    start: first,
-                    sweep: sign * ((last - first) * sign).rem_euclid(TAU),
-                    from,
-                    to,
-                })
-            }
-            _ => None,
-        }
-    }
-
-    const fn ends(&self) -> [P; 2] {
-        match *self {
-            Self::Line { from, to } | Self::Arc { from, to, .. } => [from, to],
-        }
-    }
-
-    /// Whether `q`, a point on the circle or the line of the piece, lies within it, to `within`.
-    fn holds(&self, q: P, within: f64) -> bool {
-        match *self {
-            Self::Line { from, to } => {
-                let along = sub(to, from);
-                let long = length(along);
-                if !(long > 0.0) {
-                    return length(sub(q, from)) <= within;
-                }
-                let t = dot(sub(q, from), along) / long;
-                t >= -within && t <= long + within
-            }
-            Self::Arc {
-                centre,
-                radius,
-                start,
-                sweep,
-                ..
-            } => {
-                if !(radius > within) {
-                    return length(sub(q, centre)) <= radius + within;
-                }
-                let slack = within / radius;
-                let into = ((angle_of(sub(q, centre)) - start) * sweep.signum()).rem_euclid(TAU);
-                into <= sweep.abs() + slack || into >= TAU - slack
-            }
-        }
-    }
-}
-
-/// `p` turned about the origin by `angle`.
-fn rotated(p: P, angle: f64) -> P {
-    let (s, c) = fmath::sin_cos(angle);
-    [p[0] * c - p[1] * s, p[0] * s + p[1] * c]
-}
-
-/// The turns (radians, from 0 up to a whole turn) by which a point `p` turned about the origin
-/// in the sense `sense` (1 counter-clockwise, -1 clockwise) comes to an angle `alpha` that
-/// satisfies `cos(alpha - towards) = ratio`.
-fn turns_to(p: P, sense: f64, towards: f64, ratio: f64) -> Vec<f64> {
-    if !(ratio.abs() <= 1.0 + GRAZE) {
-        return Vec::new();
-    }
-    let half = fmath::acos(ratio.clamp(-1.0, 1.0));
-    let from = angle_of(p);
-    [half, -half]
-        .into_iter()
-        .map(|x| {
-            let turn = (sense * (towards + x - from)).rem_euclid(TAU);
-            if turn > TAU - GRAZE { 0.0 } else { turn }
-        })
-        .collect()
-}
-
-/// Turns at which a point turned about the origin comes onto the line of points `q` with
-/// `q . normal = offset`.
-fn onto_line(p: P, sense: f64, normal: P, offset: f64) -> Vec<f64> {
-    let r = length(p);
-    if !(r > 0.0) {
-        return Vec::new();
-    }
-    turns_to(p, sense, angle_of(normal), offset / r)
-}
-
-/// Turns at which a point turned about the origin comes onto the circle of `centre` and
-/// `radius`. None for a circle about the origin: the turning point keeps its distance from it.
-fn onto_circle(p: P, sense: f64, centre: P, radius: f64) -> Vec<f64> {
-    let (r, c) = (length(p), length(centre));
-    if !(r > 0.0 && c > 1e-12 * (1.0 + r)) {
-        return Vec::new();
-    }
-    turns_to(
-        p,
-        sense,
-        angle_of(centre),
-        (r * r + c * c - radius * radius) / (2.0 * r * c),
-    )
-}
-
-/// The line of a straight piece as its unit normal (to the right of the direction of travel)
-/// and offset.
-fn line_of(from: P, to: P) -> Option<(P, f64)> {
-    let along = sub(to, from);
-    let long = length(along);
-    if !(long > 0.0) {
-        return None;
-    }
-    let normal = [along[1] / long, -along[0] / long];
-    Some((normal, dot(normal, from)))
-}
-
-/// The smallest turn, from 0 up to `limit` radians, by which the part `turning` can be turned
-/// counter-clockwise about the origin before it touches the part `fixed`; none if it does not
-/// touch within `limit`.
+/// A serrated shaft and the hub that fits it as a pair on one axis, turning as one.
 ///
-/// Both parts are lines and arcs. Two outlines that turn into contact first meet where a
-/// corner of one reaches the other, or where a round of one comes to touch a line or a round
-/// of the other. Each such event is a point on a circle about the origin reaching a line or a
-/// circle, which has a closed answer; the events whose point of contact lies on both pieces
-/// are the contacts, and the first of them is the answer. Pieces that turn on themselves (arcs
-/// about the origin) never come into contact by turning and are passed over.
-fn first_touch(fixed: &[Prim], turning: &[Prim], limit: f64) -> Option<f64> {
-    let size = fixed
-        .iter()
-        .chain(turning)
-        .flat_map(Prim::ends)
-        .map(length)
-        .fold(1.0, f64::max);
-    let within = ON_PIECE * size;
-    let mut best: Option<f64> = None;
-    let mut keep = |turn: f64| {
-        if turn <= limit && best.is_none_or(|b| turn < b) {
-            best = Some(turn);
-        }
-    };
-    let corners = |pieces: &[Prim]| -> Vec<P> { pieces.iter().flat_map(Prim::ends).collect() };
-    // A corner of one part reaching a piece of the other, the other standing still: a corner of
-    // the turning part turns forwards, a corner of the fixed part backwards as seen from the
-    // turning part.
-    for (corners, pieces, sense) in [
-        (corners(turning), fixed, 1.0),
-        (corners(fixed), turning, -1.0),
-    ] {
-        for &corner in &corners {
-            for piece in pieces {
-                let turns = match *piece {
-                    Prim::Line { from, to } => line_of(from, to)
-                        .map_or(Vec::new(), |(n, k)| onto_line(corner, sense, n, k)),
-                    Prim::Arc { centre, radius, .. } => onto_circle(corner, sense, centre, radius),
-                };
-                for turn in turns {
-                    if piece.holds(rotated(corner, sense * turn), within) {
-                        keep(turn);
-                    }
-                }
-            }
-        }
-    }
-    // A round of the turning part coming to touch a line or a round of the fixed part.
-    for round in turning {
-        let Prim::Arc {
-            centre: ct,
-            radius: e,
-            ..
-        } = *round
-        else {
-            continue;
-        };
-        if !(length(ct) > within && e > 0.0) {
-            continue;
-        }
-        for piece in fixed {
-            match *piece {
-                Prim::Line { from, to } => {
-                    let Some((n, k)) = line_of(from, to) else {
-                        continue;
-                    };
-                    for turn in [k + e, k - e]
-                        .into_iter()
-                        .flat_map(|level| onto_line(ct, 1.0, n, level))
-                    {
-                        let on = rotated(ct, turn);
-                        let q = sub(on, scaled(n, dot(n, on) - k));
-                        if piece.holds(q, within) && round.holds(rotated(q, -turn), within) {
-                            keep(turn);
-                        }
-                    }
-                }
-                Prim::Arc {
-                    centre: cf,
-                    radius: d,
-                    ..
-                } => {
-                    for (reach, outward) in [(d + e, true), ((d - e).abs(), d > e)] {
-                        if !(reach > 0.0) {
-                            continue;
-                        }
-                        for turn in onto_circle(ct, 1.0, cf, reach) {
-                            let on = rotated(ct, turn);
-                            let apart = length(sub(on, cf));
-                            if !(apart > 0.0) {
-                                continue;
-                            }
-                            let toward =
-                                scaled(sub(on, cf), if outward { d / apart } else { -d / apart });
-                            let q = add(cf, toward);
-                            if piece.holds(q, within) && round.holds(rotated(q, -turn), within) {
-                                keep(turn);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    // A round of the fixed part coming to touch a line of the turning part.
-    for round in fixed {
-        let Prim::Arc {
-            centre: cf,
-            radius: d,
-            ..
-        } = *round
-        else {
-            continue;
-        };
-        if !(length(cf) > within && d > 0.0) {
-            continue;
-        }
-        for line in turning {
-            let Prim::Line { from, to } = *line else {
-                continue;
-            };
-            let Some((n, k)) = line_of(from, to) else {
-                continue;
-            };
-            for turn in [k + d, k - d]
-                .into_iter()
-                .flat_map(|level| onto_line(cf, -1.0, n, level))
-            {
-                let on = rotated(cf, -turn);
-                let q = sub(on, scaled(n, dot(n, on) - k));
-                if line.holds(q, within) && round.holds(rotated(q, turn), within) {
-                    keep(turn);
-                }
-            }
-        }
-    }
-    best
+/// # Errors
+/// As [`serration_hub_for`].
+pub fn serration_pair(shaft: &Serration, fit: &StraightFit) -> Result<Pair, TeethError> {
+    let profile = shaft.profile()?;
+    pair_of(&profile, &hub_profile(&profile, fit)?)
 }
 
-/// The pieces of the teeth `-2` to `2` of an outline (all of them when it has fewer than five
-/// teeth): enough to find every contact of one tooth of another part that turns by less than a
-/// pitch. The turns are the outline's exact ones.
-fn pieces_near(outline: &Outline) -> Vec<Prim> {
-    let z = outline.teeth();
-    let ks: Vec<u32> = if z < 5 {
-        (0..z).collect()
-    } else {
-        vec![0, 1, 2, z - 2, z - 1]
-    };
-    ks.into_iter()
-        .flat_map(|k| {
-            let turn = outline.turn(k);
-            outline.tooth().iter().filter_map(move |piece| match piece {
-                Piece::Segment(s) => Prim::of(&turn_segment(s, turn)),
-                _ => None,
-            })
-        })
-        .collect()
+/// How far a hub turns on its shaft before it touches.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Play {
+    /// The hub turns this far, in radians, counter-clockwise from centred, and is certified
+    /// clear of the shaft at every turn short of it.
+    pub turn: f64,
+    /// An upper bound of the distance between the two at that turn: at most the aim, so the
+    /// contact is no more than this distance away.
+    pub gap: f64,
 }
 
-/// The turning play of a hub on its shaft from the two profiles: how far the hub turns
-/// counter-clockwise from where it stands before it touches the shaft.
-fn play_of(shaft: &Profile, hub: &Profile) -> Result<f64, TeethError> {
-    let (shaft, hub) = (shaft.outline()?, hub.outline()?);
-    let cycle = TAU / f64::from(shaft.teeth());
-    first_touch(&pieces_near(&shaft), &pieces_near(&hub), cycle)
-        .ok_or_else(|| refused(TeethRefusal::TurnsFreely))
+/// How far, in radians, the hub of a pair turns counter-clockwise from where it stands before
+/// a flank touches the shaft, to `aim` (a distance).
+///
+/// The distance between the parts is certified at each turn ([`gap`](crate::mesh::gap)), and
+/// the hub turned by that distance over its farthest radius cannot have touched: so the turn
+/// is stepped by that, and each step is a certified clear turn. It ends where the parts are
+/// within `aim` of each other. Turning the other way is the same by the symmetry of the teeth.
+///
+/// # Errors
+/// [`TeethRefusal::PartsOverlap`] where the pair does not start clear;
+/// [`TeethRefusal::TurnsFreely`] where it stays clear for a whole cycle; the errors of
+/// [`gap`](crate::mesh::gap).
+pub fn play_of_pair(
+    pair: &Pair,
+    aim: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Play, TeethError> {
+    let reach = pair.second.body.reach();
+    let mut turn = 0.0;
+    loop {
+        budget.charge(1)?;
+        let found = pair.gap_with_hub_turned(turn, aim, budget, stop)?;
+        match found {
+            Gap::Apart { low, high, .. } => {
+                if low <= aim {
+                    return Ok(Play { turn, gap: high });
+                }
+                // The hub turned by `step` moves no point of it by more than `low`.
+                turn += low / reach;
+                if turn >= pair.cycle {
+                    return Err(refused(TeethRefusal::TurnsFreely));
+                }
+            }
+            Gap::Meeting { within } if turn == 0.0 => {
+                return Ok(Play { turn, gap: within });
+            }
+            Gap::Meeting { .. } | Gap::Overlapping { .. } => {
+                return Err(refused(TeethRefusal::PartsOverlap));
+            }
+        }
+    }
+}
+
+/// The turning play of a hub on its straight-sided shaft ([`play_of_pair`] of
+/// [`spline_pair`]).
+///
+/// # Errors
+/// As [`spline_pair`] and [`play_of_pair`].
+pub fn turning_play(
+    shaft: &StraightSpline,
+    fit: &StraightFit,
+    aim: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Play, TeethError> {
+    play_of_pair(&spline_pair(shaft, fit)?, aim, budget, stop)
+}
+
+/// The turning play of a hub on its serrated shaft.
+///
+/// # Errors
+/// As [`serration_pair`] and [`play_of_pair`].
+pub fn serration_play(
+    shaft: &Serration,
+    fit: &StraightFit,
+    aim: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Play, TeethError> {
+    play_of_pair(&serration_pair(shaft, fit)?, aim, budget, stop)
 }

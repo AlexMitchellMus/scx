@@ -9981,14 +9981,325 @@ body of thousands of faces (56.6 q3). This is new code, so there is nothing befo
 
 | 11-29 | (For the owner's review) BW7: `scx_bodyq::thin_places(&Brep, below, budget, stop) -> Vec<ThinPlace { faces, closest: BoundaryGap, under: Proved/Level, across: Material/Air/Undecided }>`, the pairs of one body's faces that share no edge or vertex and come within `below`. Each pair whose certified boxes come within `below` is decided against it by BW3's `faces_contact`; the witness midpoint's region says wall or slot. A short budget is `ThinError::Short` with the places found so far. | For: proved brackets from the contact search already trusted, closed-form truths (slab, tube, slot), and deterministic answer and work. Against: pairs sharing a vertex are left out whole, so a wedge thin near its edge and a face thin against itself are not found; the pairs come from an O(F²) start. | 74 §56 |
 
-## 57. BQ-classify as built (11-29)
+## 57. CF3 as built (11-29)
+
+### 57.1 What it does
+
+Under `Scope::Full`, `scx_check::check` asks every pair of faces of the body whose certified
+boxes meet (`Brep::faces_meeting`, each pair once, the lower id first) whether they cross
+(`crates/scx-check/src/cross.rs`). The new cases are:
+
+- `Finding::FacesCross { a, b, witness, depth: Bracket, allowed }`. The faces' intersection runs
+  into both faces further than coincidence. `allowed = coincident(res, acc_a, acc_b)` is the
+  tolerance every operation intersects the pair to. Per the 74 §11 risk, a crossing under
+  coincidence is not a finding.
+- `Undecided::FacesCross { a, b, depth, allowed, why }`, where `why` is one of:
+  - `AtAllowance`: the bracket holds the allowance.
+  - `Precision`: a piece cannot be cut finer.
+  - `Exhausted`: the pair's share of the budget ran out, or its search held `PIECES` (2^16)
+    pieces.
+  - `Enclosure`: a boundary cannot be enclosed. The depth is then `[0, inf)`.
+- `Undecided::NeedsSsi { a, b }`. The pair has a NURBS or procedural face, or
+  `scx_ssi::analytic` answers it `Closed::General`. CF4 answers these.
+- `Undecided::FacesTangent { a, b, edge }`. The pair shares a two-fin edge that the contact
+  classifier reads as a fold with tied bends, or cannot read.
+
+Each pair is worked in this order:
+
+1. The classifier runs on each shared edge.
+2. One budget unit pays for the closed-form intersection over the faces' uv boxes.
+3. A best-first search runs over the transversal curves. For one surface, it runs instead over
+   each face's unshared boundary edges, scored against the other face.
+
+**Depth.** A point `p` of the intersection scores `min(sd_a(p), sd_b(p))`.
+
+- `sd_k` is the distance in space from `p` to face `k`'s boundary edges, from `point_curve_gap`.
+  Edges are taken nearest box first, and skipped once their box is past the best upper bound.
+- It is positive where `p`'s foot is inside the face (`face_uv`'s side). Where the side is
+  `Near` or unknown, the bracket spans both signs.
+- The depth is the largest score over the crossing.
+
+A piece of curve takes its middle's score as its lower bound. Its upper bound is the smaller of
+two:
+
+1. The middle's score, plus the farthest the piece's certified box reaches from the middle, plus
+   twice the middle's distance from the surfaces.
+2. The one-sided Hausdorff distance (`curve_curve_gap`) from the piece to the boundary edge
+   found nearest its middle, on either face.
+
+The second bound is asked only of a piece the first would cut, and only while no finding is in
+hand. Without it, a crossing that runs beside an edge at the allowance is cut into pieces as short
+as the allowance. Examples are a void just touching its wall, or a circle on a cap's boundary. On
+the δ = acc/10 recipe below:
+
+| | Units | Time (debug) |
+|---|---|---|
+| Without the second bound | 7.1M | 367 s |
+| With the second bound | 2,135 | 45 ms |
+
+**Contacts are not crossings.** The SSI's tangent pieces, tangent points and transversal points
+are left out.
+
+Spans of a transversal curve that follow an edge the pair shares are not scored. The test for
+following:
+
+- All 9 samples of the edge must lie within 2·allowed of the curve.
+- The span the feet run through is cut, unwrapped by whole turns on circles and ellipses.
+
+Whether that edge lies on both faces is CF2a's question.
+
+**One surface.** For coincident surfaces, each face's unshared edges are scored against the other
+face's `sd`. If both faces' boundary edges are all shared, the faces are either one region or each
+other's complement.
+
+- If the classifier found them leaving a shared edge `Apart`, they are taken as the complement,
+  and the pair is clean. Two lunes of a sphere are the example.
+- Otherwise the pair is undecided (`Enclosure`).
+
+**Budget** (R6):
+
+- Each pair gets an equal share of what is left.
+- A piece costs one unit, plus whatever its foot and distance searches charge.
+- `Import` and `Stitched` do not run the pass.
+
+### 57.2 Decisions (for and against)
+
+- **Depth is the reach `min(sd_a, sd_b)` along the crossing.**
+  - For: it is zero where the crossing leaves either face, so a crossing confined to shared
+    boundaries scores nothing. It is 1-Lipschitz in space, so the search bound is sound. It reads
+    as how far the faces run through each other.
+  - Against: a shallow-angle crossing reaches farther along the faces than it pokes through, so
+    it is scored deeper than its normal penetration. The side faces below score δ√2 for a poke of
+    δ. Penetration needs a face-face distance, which CF4/BW3 own.
+- **General pairs are `NeedsSsi`, not searched.**
+  - For: there is no closed form. The no-touch proof lives above this crate.
+  - Against: until CF4 lands, a body with any NURBS face pair whose boxes meet is never clean
+    under Full.
+- **The classifier runs only on two-fin shared edges, and only `Tied` or unreadable stops the
+  pair.**
+  - For: this is CK3's fold as built, and an edge with a third fin has no single "other face".
+  - Against: a three-fin edge gets no classifier.
+- **The Lipschitz slack is twice the point's off-surface gap.**
+  - For: the SSI point lies within that of each surface, and the foot moves by no more than that.
+  - Against: it is loose. Near the allowance the Hausdorff bound does the work.
+- **The piece cap `PIECES = 2^16` maps to `Exhausted`.**
+  - For: the default budget is unlimited. A boundary that runs collinear with the other face's
+    boundary, without sharing its edge, keeps the score near zero over its whole length, so the
+    search would never end.
+  - Against: such a pair is reported undecided, not clean.
+- **Complement by `Apart`.**
+  - For: take two faces on one surface with the same boundary. An `Apart` fold at one shared edge
+    proves they are not the same region.
+  - Against: on a surface of several components, the same boundary does not alone mean the same
+    region or its complement.
+- **Full only.**
+  - For: Import and Stitched add no work.
+  - Against: nothing outside scx-check calls Full yet.
+
+### 57.3 Tests (`crates/scx-check/tests/faces_cross.rs`)
+
+**Recipe.** Start from the testkit cavity, seed 0: an outer box [0,3]³ with a void [1,2]³.
+
+1. Turn the void 45° about z.
+2. Push it along x until its vertical edge pokes δ through the outer +x wall.
+3. Record its edges at acc = 1e-5.
+
+**Truths.**
+
+- The two side faces at the poking edge cross the wall to depth δ√2.
+- The top and bottom faces each poke a triangle tip through the wall, to depth δ/√2.
+
+**Expectations.**
+
+- δ = 10 acc: exactly four `FacesCross` findings, one per wall–face pair. Each bracket holds its
+  truth to 1e-9 relative, `allowed` equals acc, and the witness lies on the wall plane.
+- δ = acc: only findings past acc, or undecided items, and only about those pairs.
+- δ = acc/10: clean.
+- The valid kinds (block, prism, cylinder, cone, sphere, torus, holed, cavity) are clean under
+  Full at (seed, size) ∈ {(0,1), (1,1), (2,1), (0,2), (1,3)}.
+- Import and Stitched find no crossing and spend less work.
+- Two runs give equal results.
+- Budgets from Stitched's work up to Full's work minus one give either `Exhausted` or no false
+  finding.
+- A set stop gives `Cancelled`.
+
+**Changed on purpose in `structure.rs`.** No test is removed.
+
+- `every_scope_runs_the_structure_part` used to compare whole `Findings` across scopes,
+  including `spent`. It now compares the lists and the undecided items, and checks that Full
+  spends at least as much as the others.
+- `a_budget_or_a_stop_ends_it_typed` used to give Full Import's work as its budget and expect a
+  clean result. Under equal shares that budget is no longer enough, so the test now checks that
+  the unlimited Full run is clean.
+
+### 57.4 Measurements (work units, debug build)
+
+The pass runs only under Full, so Import is unchanged. Before CF3, Full and Import spent the same
+work (the old `every_scope` test pinned this), so the Import column is the "before" column.
+
+| body (seed, size) | Import = before | Full after | Full ms (debug) |
+|---|---|---|---|
+| block (0,1) | 284 | 756 | 11 |
+| block (0,2) | 1,130 | 4,774 | 54 |
+| block (1,3) | 2,540 | 25,470 | 297 |
+| prism (1,3) | 426 | 1,111 | 9 |
+| cylinder (0,1) | 71 | 73 | 2 |
+| cylinder (1,3) | 213 | 31,700 | 603 |
+| cone (1,3) | 148 | 24,718 | 434 |
+| sphere (1,3) | 83 | 20,628 | 658 |
+| torus (0,2) | 188 | 17,098 | 654 |
+| torus (1,3) | 423 | 412,897 | 12,780 |
+| holed (1,3) | 710 | 1,822 | 16 |
+| cavity (1,3) | 5,080 | 50,430 | 591 |
+| poking cavity, δ = acc/10 | 568 | 2,135 | 45 |
+
+Most of the cost is in pairs of faces on one surface, such as patches of a split cylinder, cone,
+sphere or torus. A torus patch pair costs about 11k–14k units.
+
+- Near a shared vertex, an unshared curved edge scores a little below zero.
+- The midpoint-plus-box bound then cuts it about 17 times toward the allowance.
+- Each piece pays for a torus foot and its edge distances.
+
+Planar pairs cost a few hundred units each.
+
+### 57.5 Deviations from 74
+
+- The plan says only "with depth". The depth measure (reach) and the piece cap are this section's
+  choices.
+- Two faces on one surface are judged by whether one's boundary runs inside the other. The
+  complement case is read from the classifier.
+- `NeedsSsi` also covers analytic pairs that `scx_ssi::analytic` answers `General`.
+
+### 57.6 Open questions
+
+1. Faces on one surface are costly. A uv test would settle a piece lying outside the other face at
+   once: the other face's `side_of_cell` over the enclosed pcurve. It needs the two
+   parameterizations to agree up to a period. Should it come before any caller turns Full on?
+2. A boundary collinear with the other face's boundary, without a shared edge (a T-junction),
+   ends `Exhausted` at the piece cap.
+3. Two faces on one surface with the same edges, which the classifier cannot read: are they a
+   duplicate face or each other's complement?
+4. Callers may want the depth reported as reach or as penetration (57.2).
+
+### 57.7 Checks
+
+Run on the merged branch:
+
+- `cargo fmt --check`
+- `cargo clippy -p scx-check --all-targets -- -D warnings`
+- `cargo nextest run -p scx-check -E 'binary(faces_cross) | test(radial) | binary(gaps) | binary(structure)'`
+
+### 57.8 Proposed 04 row
+
+| 11-29 | Ruled 11-29 (coordinator), for review | CF3: under `Scope::Full`, `check` asks every pair of faces whose boxes meet whether they cross. Shared two-fin edges go to the CK3 fold classifier first; `Tied` gives `Undecided::FacesTangent`. Analytic pairs go to `scx_ssi::analytic::intersect`; `General` and NURBS pairs give `Undecided::NeedsSsi`. The transversal curves are searched best-first, leaving out spans that follow shared edges; for one surface, the unshared boundaries are searched instead. The search is for depth = max `min(sd_a, sd_b)` against `allowed = coincident(res, acc_a, acc_b)`. The result is `Finding::FacesCross { witness, depth: Bracket }` or `Undecided::FacesCross { why }`. Accepted. | For: certified brackets, never a false finding. The closed-form truths (δ√2 and δ/√2 on the poking cavity) are found at 10 acc and clean at acc/10. The valid testkit bodies are clean. Import and Stitched are unchanged. Against: depth is reach, not penetration. NURBS pairs wait on CF4. Pairs of faces on one surface are costly (torus 3×3: 423 → 412,897 units). Open: a uv short-cut for one-surface pairs; collinear T-junctions end `Exhausted`; duplicate versus complement faces. | 74 §57 |
+
+## 58. CF3b as built (11-29)
+
+### 58.1 What it does
+
+Before the depth search, `cross::pair` tries a short-cut in uv (`Pair::outside`). It settles a pair
+only when it proves that every item scores within the allowance. Otherwise the search runs on
+every item exactly as before, so a pair the short-cut does not settle gets the same verdict and
+bracket.
+
+- **Which faces bound an item.** An intersection curve is bounded by both faces' `sd` (its score
+  is their minimum). A boundary edge scored against the other face is bounded by that face's.
+- **Ends cut off.** If an end of the item lies within the allowance of a boundary end of such a face
+  (a curve end of one of its boundary edges), the end piece is cut off. Its length is the longest
+  one, found by halving from the whole span, whose box stays within the allowance of that point.
+  `sd` is never more than the distance to any boundary point, so such a piece scores within the
+  allowance. This removes the geometric refinement toward shared corners that dominated CF3's cost.
+- **Cells.** The rest of the item is cut into cells, at most `UV_CELLS = 64` an item. Each cell is
+  read by `Face::side_of_cell`. A cell outside such a face scores at most zero there.
+  - *Plane:* the cell is the item's box projected on the plane's frame (interval dot products,
+    grown by 16 ulps). These are the feet themselves, so a cell outside the face has `sd` below
+    zero by `sd`'s own definition.
+  - *One surface in one parameterization* (the two faces' surfaces compare equal): the cell is the
+    boundary edge's pcurve enclosure. Each pcurve point lies outside the other face. The edge lies
+    within its use's bound of its pcurve image (at most the face's accuracy, so within the
+    allowance), and the 1-Lipschitz model the search already uses carries that bound to the edge.
+  - A cell inside every chart, or one still near the boundary at the cap, sends the pair to the
+    search.
+- **Cost.** One unit per end cut and one per cell asked.
+
+### 58.2 Decisions (for and against)
+
+- **All-or-nothing fallback.** When the short-cut cannot settle every item, the search runs on all
+  of them.
+  - For: a pair it does not settle gets exactly CF3's verdict and bracket. The poking cavity's
+    findings and brackets are bit-identical.
+  - Against: a pair with a crossing pays the short-cut's units as well (poking at 10 acc:
+    1,630 to 1,051 units, still less overall because its other pairs are settled).
+- **Plane charts by projection; pcurve charts only for equal surfaces.**
+  - For: projection is exact for planes whatever their frames (coplanar faces of the testkit carry
+    different frames). Equal surfaces share uv, so `side_of_cell`'s period lifts apply.
+  - Against: coincident curved surfaces with different frames (two equal spheres placed apart in
+    uv) still go to the search. A uv map between such frames would close this.
+- **Trim against curve ends, not vertices.**
+  - For: a vertex is within its accuracy of its edges, and that margin could use up the whole
+    allowance. A curve end is a point of the boundary exactly as `sd` measures it.
+  - Against: an end lying in the middle of another face's edge (a T-junction) is not cut off.
+
+### 58.3 Tests
+
+- New: `one_surface_pairs_are_settled_in_uv`. On block, cylinder, cone, sphere, torus and cavity
+  at (1,3), Full is clean and costs less than 3x Import.
+- Unchanged and passing: every CF3 test (poking truths at 10 acc / acc / acc/10, valid bodies,
+  determinism, small budgets, stop).
+- Checked with a throwaway test, not committed: Import and Full over all 13 testkit kinds at six
+  seed/size pairs (78 bodies). The findings and undecided lists match CF3 exactly, and none ends
+  `Exhausted`.
+
+### 58.4 Measurements (work units, Import -> Full, CF3 vs CF3b)
+
+| body | Import | Full CF3 | Full CF3b |
+|---|---|---|---|
+| block (0,1) | 284 | 756 | 336 |
+| block (1,3) | 2,540 | 25,470 | 4,168 |
+| cylinder (1,3) | 213 | 31,700 | 297 |
+| cone (1,3) | 148 | 24,718 | 200 |
+| sphere (1,3) | 83 | 20,628 | 104 |
+| torus (0,2) | 188 | 17,098 | 290 |
+| torus (1,3) | 423 | 412,897 | 1,071 |
+| holed (1,3) | 710 | 1,822 | 835 |
+| cavity (1,3) | 5,080 | 50,430 | 8,324 |
+| poking acc/10 | 568 | 1,748 | 914 |
+| poking 10 acc | | 1,630 | 1,051 |
+| tri sheet (1,3) | 703 | 372,157 | 5,088 |
+| quad sheet (1,3) | 496 | 59,831 | 1,388 |
+
+(CF3's §57.4 gave poking acc/10 as 2,135. That is the figure at acc; acc/10 is 1,748.)
+
+The tri sheet keeps the highest ratio. Its slanted edges' uv boxes meet the other face's boundary
+boxes near shared corners, so the cells refine toward each corner.
+
+### 58.5 Deviations
+
+- None from 74. The CF3 open question "uv short-cut for one-surface pairs" is closed. Meeting
+  planes (the transversal items) are covered too.
+- The T-junction case (57.6 item 2) is not handled. No testkit body produces it (no `Exhausted`
+  among the 78), and the short-cut sends such a pair to the search unchanged. A cheap fix would
+  cut ends against a point found on the other face's edge, not only at curve ends.
+
+### 58.6 Open questions
+
+1. A uv map for coincident curved surfaces with different frames.
+2. T-junctions, as in 58.5.
+3. Slanted edges near corners (tri sheet): a cone-of-directions test at a shared vertex would
+   settle these without refinement.
+
+### 58.7 Proposed 04 row
+
+| 11-29 | Ruled 11-29 (coordinator), for review | CF3b: before the depth search, `scx-check`'s crossing pass tries a short-cut in uv. Item ends within the allowance of a scored face's boundary curve end are cut off. The rest is read in cells by `Face::side_of_cell`, through a plane's frame (projected feet) or, for equal surfaces, the boundary edge's pcurve (at most 64 cells an item). Every item outside settles the pair clean; otherwise the search runs on every item unchanged. Accepted. | For: findings and brackets identical on all 78 testkit bodies and the poking truths. Torus 3x3 Full 412,897 to 1,071 units (Import 423). Block, cylinder, cone and sphere are within 1.7x Import. Against: coincident curved surfaces with different frames still go to the search. T-junctions are unhandled. Slanted edges near corners refine (tri sheet 3x3 703 to 5,088). | 74 §58 |
+
+## 59. BQ-classify as built (11-29)
 
 Classifying a point against a body whose faces are bounded by traced intersection edges
 (many-span NURBS 3D curves, `OnChart` pcurves) was slow, and its work units did not track
 its time. The cost sat in two places, both for traced edges: `edge_foot` in `on_entity`, and
 the tube test of each edge in `cast`.
 
-### 57.1 What changed (crate-private; no public API change)
+### 59.1 What changed (crate-private; no public API change)
 
 - `geom::may_reach(curve, interval, reach, budget, near)`. It answers `false` only when the
   curve is NURBS, the interval lies in its domain, and `near` rejects the control-point box of every knot span the interval meets, grown by `reach`.
@@ -10006,7 +10317,7 @@ the tube test of each edge in `cast`.
   that the interval meets. Before, it charged 1 while the NURBS inversion enclosed every
   span before charging its own search.
 
-### 57.2 Measurements
+### 59.2 Measurements
 
 Case associativity-intersection boxA/cyl/cone, release, 1000 points per side, throwaway
 timers (removed). The verdict hashes over the 1000 points of each side are identical
@@ -10025,7 +10336,7 @@ closely. What remains in classify is the face's `contains_uv` (5.2 of 7.9 s on s
 which is the uv boundary tree. Contract takes about 11 s per side and is unchanged; it is
 now about half the case.
 
-### 57.3 Decisions
+### 59.3 Decisions
 
 1. **Reject by span control boxes, not by a hull of the whole edge or an exact distance.**
    For: exact by the convex hull property, so verdicts cannot change, only the time to reach
@@ -10048,14 +10359,14 @@ now about half the case.
    a per-piece hull that is cheaper to refine, or knot cuts only for queries and not for the
    area. Left open.
 
-### 57.4 Open
+### 59.4 Open
 
 1. Contract (`scx_mass::volume_sign`, the certified flux enclosure in `enclose.rs`) now takes
    about 11 of the 45 s on this case per side. That belongs to the scx-mass owner. The likely
    costs are the gap strips and cell splits of traced edges.
-2. `contains_uv` against traced faces (see 57.3 item 4).
+2. `contains_uv` against traced faces (see 59.3 item 4).
 
-### 57.5 Tests
+### 59.5 Tests
 
 `geom::tests`:
 

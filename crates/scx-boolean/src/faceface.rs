@@ -1097,12 +1097,17 @@ const fn joins(kind: NodeKind) -> bool {
 /// than the period, which the surface's NURBS image refuses. A face covers each point of
 /// its surface once, so the period covers it whole; the general intersector's answer is in
 /// 3D, so nothing downstream reads which window it was traced in.
+///
+/// A bounded direction is cut back to the domain the same way: a NURBS surface has no
+/// points past its knots and a sphere none past its poles, and the few ulps a rounded box
+/// pokes past them left the patch enclosure and the NURBS image nothing to read (BO23).
 fn one_period(s: &Surface, uv: Extent2d) -> Extent2d {
     let d = s.domain();
     let axis = |dom: ParamDomain, e: Extent1d| match dom {
         ParamDomain::Periodic { period, base, .. } if e.length() >= period => {
             Extent1d::new(base, base + period).unwrap_or(e)
         }
+        ParamDomain::Bounded(b) => e.intersect(b).unwrap_or(e),
         _ => e,
     };
     let (u, v) = (axis(d.u, uv.x_interval()), axis(d.v, uv.y_interval()));
@@ -1117,7 +1122,8 @@ fn one_period(s: &Surface, uv: Extent2d) -> Extent2d {
 /// # Errors
 ///
 /// [`BooleanUnsupported::SsiPair`] for a pair of analytic faces whose intersection has no
-/// closed form here (72 §5.2); [`BooleanUnsupported::Nurbs`] for a NURBS face in a pair;
+/// closed form here (72 §5.2); [`BooleanUnsupported::Nurbs`] for a procedural face in a
+/// pair (a NURBS one goes to the general intersector, BO23);
 /// [`BooleanDefect::UndecidedSpan`], [`BooleanDefect::LooseSection`] and
 /// [`BooleanDefect::LooseSpan`] for the method's own failures; [`BooleanError::Exhausted`]
 /// and [`BooleanError::Cancelled`].
@@ -1168,8 +1174,8 @@ fn pairs(
             },
         ];
         for o in &of {
-            // Procedural faces are refused with the NURBS ones.
-            if matches!(o.face.surface(), Surface::Nurbs(_) | Surface::Procedural(_)) {
+            // Procedural faces have no patch enclosure for the general intersector yet.
+            if matches!(o.face.surface(), Surface::Procedural(_)) {
                 return Err(BooleanError::Unsupported(BooleanUnsupported::Nurbs {
                     operand: o.side.operand(),
                     at: scx_brep::Entity::Face(o.face.id()),

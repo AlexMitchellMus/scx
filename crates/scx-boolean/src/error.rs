@@ -107,7 +107,9 @@ pub enum BooleanRefusal {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum BooleanUnsupported {
-    /// A NURBS face or edge where the operands meet: step 5 builds their intersections.
+    /// A NURBS or procedural face or edge where the operands meet that a stage cannot read
+    /// yet: a procedural face in stage 4, a NURBS face or edge in the stages after it (BO23
+    /// sends NURBS faces to the general intersector).
     Nurbs {
         /// The operand.
         operand: Operand,
