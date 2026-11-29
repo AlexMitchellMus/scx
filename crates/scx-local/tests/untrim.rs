@@ -23,6 +23,7 @@ use scx_brep::{Brep, FaceId};
 use scx_check::Class;
 use scx_local::{Holes, LocalCause, LocalError, LocalRefusal, LoopId, Untrim, untrim};
 use scx_make::{Bound, Span, extrude, face, sheet};
+use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
 use scx_nurbs::KnotVector;
@@ -203,10 +204,18 @@ fn quarter_with_window() -> (Brep, FaceId, f64) {
     let r = 10.0;
     let cyl = Surface::Cylinder(Cylinder::new(plain(), mm(r), Sense::Forward).unwrap());
     let arc = PI / 2.0 * r;
-    let window = rect([arc * 0.3, 5.0], [arc * 0.6, 12.0]);
+    let (u0, u1) = (arc * 0.3, arc * 0.6);
+    let window = rect([u0, 5.0], [u1, 12.0]);
     let outer = rect([0.0, 0.0], [arc, 20.0]);
     let m = face(&cyl, &Bound::Region(region(outer, vec![window])), &doc()).unwrap();
-    (m.body, m.faces, arc * 0.3 * 7.0)
+    // The parameter is the pin's rational quarter arcs, proportional to the angle at the
+    // quarters only: the window's area is r times its angle times its height, the angle read
+    // off the surface's own points.
+    let theta = |u: f64| {
+        let p = cyl.point(Point2::new(u, 0.0));
+        fmath::atan2(p.y, p.x)
+    };
+    (m.body, m.faces, r * (theta(u1) - theta(u0)) * 7.0)
 }
 
 #[test]

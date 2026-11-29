@@ -178,7 +178,7 @@ fn bad_asks_are_refused() {
     let (b, f) = cube();
     let refused = |faces: &[FaceId]| with_cx(|cx| remove_faces(&b, faces, cx)).unwrap_err();
     assert_eq!(refused(&[]), LocalError::Refused(LocalRefusal::NoFaces));
-    let all: Vec<FaceId> = b.faces().map(|f| f.id()).collect();
+    let all: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
     assert_eq!(refused(&all), LocalError::Refused(LocalRefusal::EveryFace));
     let nine = FaceId::from_raw(99);
     assert_eq!(
