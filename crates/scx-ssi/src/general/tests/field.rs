@@ -53,6 +53,11 @@ fn res() -> Resolution {
     Resolution::new(mm(1e-9)).unwrap()
 }
 
+/// The coincidence of `acc()` at `res()`: the bound the traces are asked for.
+fn zone() -> Length {
+    scx_num::units::coincident(res(), acc()[0], acc()[1])
+}
+
 fn frame(o: [f64; 3], z: [f64; 3], x: [f64; 3]) -> Frame {
     let [ox, oy, oz] = o;
     let [zx, zy, zz] = z;
@@ -81,7 +86,7 @@ fn nurbs(s: &Surface, e: Extent2d) -> (Surface, Extent2d) {
 
 fn trace(pair: &[(Surface, Extent2d); 2], budget: &mut Budget) -> Result<Traced, SsiError> {
     let [(a, ae), (b, be)] = pair;
-    intersect(a, ae, b, be, acc(), res(), budget, &Stop::new())
+    intersect(a, ae, b, be, acc(), res(), zone(), budget, &Stop::new())
 }
 
 fn p3(p: [f64; 3]) -> Point3 {
@@ -704,6 +709,7 @@ fn the_field_path_answers_the_sm0_touches() {
                     ae,
                     acc(),
                     res(),
+                    zone(),
                     &mut Budget::unlimited(),
                     &Stop::new(),
                 )

@@ -11,6 +11,8 @@ publish.workspace = true
 [dependencies]
 # scx-planar (layers.txt): a panel's material is a validated region in its surface's parameters.
 scx-planar = { path = "../scx-planar" }
+# scx-algo (layers.txt): the box tree that finds the pairs of segments to test, and Krawczyk's test.
+scx-algo = { path = "../scx-algo" }
 # Lengths and 2-D vectors (scx-planar and scx-algo's own base).
 scx-num = { path = "../scx-num" }
 

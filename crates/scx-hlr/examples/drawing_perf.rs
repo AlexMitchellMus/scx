@@ -2,10 +2,10 @@
 //! HL6 (research 74 §55): what one view of each named part costs.
 //!
 //! `cargo run --release -p scx-hlr --example drawing_perf`. For each part, the faces, the
-//! drawn lines and spans, the mean time of one `hidden_lines` call (scene preparation
-//! included), and the work: the least budget with which the drawing is complete, found by
-//! doubling and bisection on `Settings::with_budget` (the library keeps no counter; the
-//! budget is its own measure, in deterministic units).
+//! drawn lines and spans, the mean time of a cold scene preparation, the mean time of one
+//! view (a fresh scene: preparation included), and the work: the least budget with which the
+//! drawing is complete, found by doubling and bisection on `Settings::with_budget` (the library
+//! keeps no counter; the budget is its own measure, in deterministic units).
 
 #![allow(
     clippy::disallowed_types,
@@ -71,15 +71,16 @@ fn main() {
             n += 1;
         }
         let us = t0.elapsed().as_secs_f64() * 1e6 / f64::from(n);
-        // The same, split: the scene's preparation (every body's tight box), and the drawing
-        // of the prepared scene.
+        // The scene's preparation (every body's tight box) on its own, cold as a view draws
+        // it: a fresh scratch each call, so the tight boxes are found, not read back from the
+        // memo.
         let doc = Document::default();
         let (settings, stop) = (Settings::new(), Stop::new());
-        let mut scratch = Scratch::new();
-        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let t1 = Instant::now();
         let mut m = 0u32;
         while m < 5 || t1.elapsed().as_millis() < 50 {
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
             std::hint::black_box(prepare(&bodies, &mut cx).unwrap());
             m += 1;
         }

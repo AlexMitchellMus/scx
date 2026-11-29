@@ -7,6 +7,7 @@
 use core::fmt;
 
 use scx_brep::{EdgeId, Entity, FaceId, Operand, VertexId};
+use scx_mass::{MassError, MassUnsupported};
 use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
 use scx_ssi::SsiError;
@@ -189,6 +190,10 @@ pub enum BooleanUnsupported {
     /// Two or more of the result's surfaces enclose each other in a way the shell
     /// placement does not decide: more than one outer surface with a cavity among them.
     Nesting,
+    /// A mass query the build needs of the result that scx-mass does not answer yet: a
+    /// shell's volume sign, which places it among the regions, beside a traced edge say
+    /// (73 §27). The cause is scx-mass's own; its ids are the unfinished result's.
+    Mass(MassUnsupported),
 }
 
 /// The method's own failure on valid operands.
@@ -392,6 +397,7 @@ impl BooleanError {
             Self::Unsupported(BooleanUnsupported::SsiPair { .. }) => "ssi_pair",
             Self::Unsupported(BooleanUnsupported::NonManifold { .. }) => "non_manifold",
             Self::Unsupported(BooleanUnsupported::Nesting) => "nesting",
+            Self::Unsupported(BooleanUnsupported::Mass(_)) => "mass_unsupported",
             Self::Unsupported(BooleanUnsupported::Pcurve { .. }) => "no_exact_pcurve",
             Self::Unsupported(BooleanUnsupported::HornPole { .. }) => "horn_pole",
             Self::Exhausted { .. } => "exhausted",
@@ -544,7 +550,7 @@ impl fmt::Display for BooleanError {
                     "no face is split, and tool {tool} ends inside {face}"
                 ),
                 SplitRefusal::ToolsOverlap { tools: [p, q], face } => {
-                    write!(f, "tools {p} and {q} cut {face} along a shared stretch")
+                    write!(f, "tools {p} and {q} cut {face} along part of one stretch")
                 }
             },
             Self::Unsupported(BooleanUnsupported::Split(c)) => match c {
@@ -585,6 +591,11 @@ impl fmt::Display for BooleanError {
             Self::Unsupported(BooleanUnsupported::Nesting) => {
                 f.write_str("the result's surfaces nest in a way not placed yet")
             }
+            Self::Unsupported(BooleanUnsupported::Mass(cause)) => write!(
+                f,
+                "the result's mass query is not answered yet: {}",
+                MassError::Unsupported(cause)
+            ),
             Self::Exhausted { limit } => write!(f, "the budget of {limit} ran out"),
             Self::Cancelled => f.write_str("stopped"),
             Self::Defect(BooleanDefect::NoFaceBox { operand, face }) => {

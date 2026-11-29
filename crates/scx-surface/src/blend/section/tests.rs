@@ -21,7 +21,7 @@ use super::area::{
     GAUSS_NODES, GAUSS_WEIGHTS, NODE_SLACK, WEIGHT_SLACK, certified, equal_area_weight, pole_gap,
     seed,
 };
-use super::cells::integral;
+use super::cells::{AreaCells, integral, weight_series};
 use super::tay::{Tay, half_angle, invert, target, target_enclosed, tay_sin_cos, tay_sqrt};
 use super::*;
 use crate::blend::{Rho, Side, Size, Support};
@@ -799,6 +799,69 @@ fn weight_series_follows_the_angle() {
     };
     let fd = (at(x0 + h) - at(x0 - h)) / (2.0 * h);
     assert!((ws.c[1] - fd).abs() < 1e-6 * fd.abs(), "{} {fd}", ws.c[1]);
+}
+
+/// The pin's `GnAreaCells`: the weight's series over the proved weight encloses the point
+/// series and the angle's finite-difference slope; a cell is integrated once, its hull
+/// read again without a further integral.
+#[test]
+fn area_cells_enclose_the_weight_series() {
+    let n = 2;
+    let x0 = 0.1;
+    let u = half_angle(&Tay::<f64, 5>::of_terms(x0, 1.0));
+    let weight = equal_area_weight(n, u.c[0]).unwrap();
+    let (d, _) = integral(n, Tay::<f64, 5>::of_terms(weight.w, 1.0), 1e-18).unwrap();
+    let ws = invert(&target(&u), &d, weight.w);
+    let ui = half_angle(&Tay::<Ivl, 5>::of_terms(Ivl::from(x0), Ivl::from(1.0)));
+    let mut cells = AreaCells::new(n, -1.0, 0.0, 128);
+    let wi = weight_series(&mut cells, &target(&ui), weight.proved).unwrap();
+    for m in 0..5 {
+        assert!(
+            wi.c[m].lo <= ws.c[m] && ws.c[m] <= wi.c[m].hi,
+            "{m}: {:?} {}",
+            wi.c[m],
+            ws.c[m]
+        );
+    }
+    assert!(
+        wi.c[1].hi - wi.c[1].lo < 1e-3 * ws.c[1].abs(),
+        "{:?}",
+        wi.c[1]
+    );
+    let h = 1e-4;
+    let at = |x: f64| {
+        equal_area_weight(n, 0.5 * scx_num::fmath::acos(x))
+            .unwrap()
+            .w
+    };
+    let fd = (at(x0 + h) - at(x0 - h)) / (2.0 * h);
+    assert!(
+        (wi.c[1].mid() - fd).abs() < 1e-6 * fd.abs(),
+        "{:?} {fd}",
+        wi.c[1]
+    );
+    let taken = cells.integrals;
+    assert!((1..=2).contains(&taken), "{taken}");
+    weight_series(&mut cells, &target(&ui), weight.proved).unwrap();
+    assert_eq!(cells.integrals, taken);
+    // a run wider than a cell: the hull of the cells it meets, each integrated once
+    let wide = Ivl::new(-0.505, -0.495);
+    let hull = cells.over(wide).unwrap();
+    let inside = cells.over(Ivl::from(-0.5)).unwrap();
+    for m in 0..5 {
+        assert!(
+            hull.c[m].lo <= inside.c[m].lo && inside.c[m].hi <= hull.c[m].hi,
+            "{m}"
+        );
+    }
+    let taken = cells.integrals;
+    cells.over(wide).unwrap();
+    assert_eq!(cells.integrals, taken);
+    // off the grid: integrated once, memoised by its ends
+    let off = Ivl::new(0.25, 0.26);
+    let a = cells.over(off).unwrap();
+    assert_eq!(cells.over(off), Some(a));
+    assert_eq!(cells.integrals, taken + 1);
 }
 
 /// A double-double `hi + lo`, for the rule's check: its sums and products err by about

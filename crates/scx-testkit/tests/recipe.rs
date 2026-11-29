@@ -91,8 +91,9 @@ fn the_list_is_unique_stable_and_complete() {
             )
         })
         .count();
-    // BO22 builds the three sphere touches (75 §13.39), SM9 the tpipe (73 §25).
-    assert_eq!((built, manifold, ssi), (15, 0, 2));
+    // BO22 builds the three sphere touches (75 §13.39), SM9 the tpipe (73 §25) and SM9b
+    // the two torus-box touches (73 §27).
+    assert_eq!((built, manifold, ssi), (17, 0, 0));
     // BO4's five and BO5's six are the ones the plan names.
     for n in [
         "box-cyl-hole",
@@ -104,17 +105,10 @@ fn the_list_is_unique_stable_and_complete() {
         "off-seam-cylinder-sphere",
         "seam-torus-sphere",
         "tpipe",
+        "seam-torus-box",
+        "seam-vertex-torus-box",
     ] {
         assert!(matches!(by_name(&rs, n).outcome, Outcome::Built(_)), "{n}");
-    }
-    for n in ["seam-torus-box", "seam-vertex-torus-box"] {
-        assert!(
-            matches!(
-                by_name(&rs, n).outcome,
-                Outcome::Unsupported(Unsupported::SsiPair { .. })
-            ),
-            "{n}"
-        );
     }
 }
 
@@ -529,13 +523,15 @@ fn contact_points_lie_on_both_operands_boundaries() {
             six.push(p);
         }
     }
-    let touches: [(&str, Vec<[f64; 3]>); 6] = [
+    let touches: [(&str, Vec<[f64; 3]>); 8] = [
         ("tangent-sphere-box", vec![[5.0, 5.0, 10.0]]),
         ("seam-sphere-box", vec![[10.0, 15.0, 12.5]]),
         ("seam-box-sphere", vec![[10.0, 15.0, 12.5]]),
         ("off-seam-sphere-box", vec![[12.5, 0.0, 7.5]]),
         ("seam-sphere-sphere", vec![[3.0 * c30, 0.0, 3.0 * s30]]),
         ("seam-box-minus-sphere", six),
+        ("seam-torus-box", vec![[0.0, 6.5, 0.0]]),
+        ("seam-vertex-torus-box", vec![[6.5, 0.0, 0.0]]),
     ];
     let rs = all(1e-5);
     let mut points = 0;
@@ -553,7 +549,7 @@ fn contact_points_lie_on_both_operands_boundaries() {
             }
         }
     }
-    assert_eq!(points, 5 + 6);
+    assert_eq!(points, 7 + 6);
 }
 
 #[test]

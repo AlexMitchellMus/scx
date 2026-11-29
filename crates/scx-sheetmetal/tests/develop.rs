@@ -1,9 +1,10 @@
 // Written for solidcorex. Apache-2.0.
-//! SH3: the development's core, judged against closed forms: the L bracket's bend deduction
+//! SH3 and SH4: the development, judged against closed forms: the L bracket's bend deduction
 //! (each flange `θ (R + K T)` past the other's tangent line, `2 x setback` less than the outside
 //! lengths add to), the hem's anchors (a zone at its tangent lines), the roll at its neutral
-//! radius, the cone's sector, and the ring of bends' mismatch. The pin's `develop/tests.rs`
-//! cases are the fixtures; each number is recomputed from the closed form in its test's doc.
+//! radius, the cone's sector, the ring of bends' mismatch, and SH4's rips, torn and followed
+//! ends, slots and corner reliefs. The pin's `develop/tests.rs` cases are the fixtures; each
+//! number is recomputed from the closed form in its test's doc.
 
 #![allow(
     clippy::unwrap_used,
@@ -21,11 +22,12 @@ use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector3d::Vec3;
 use scx_sheetmetal::{
     Aim, Anchor, Bend, BendMap, BendRule, BendSide, Corner, CornerRelief, Cut, Datum, Development,
-    Joint, JointFrame, JointId, JointKind, Lap, Material, Outline, Panel, PanelId, Refusal, Relief,
-    Rigid2, Rip, RollNeutral, Seg, Sheet, SheetCause, SheetError, SheetParts, Side, Surface, Tail,
-    ZoneEnds, develop,
+    EdgeFrom, FitBound, Fitted, Joint, JointFrame, JointId, JointKind, JointRefusal, Lap, Material,
+    Outline, Panel, PanelId, PanelRefusal, Refusal, Relief, Rigid2, Rip, RollNeutral, Seg, Sheet,
+    SheetError, SheetParts, Side, Surface, Tail, ZoneEnds, develop,
 };
 
 const T: f64 = 2.0;
@@ -498,10 +500,15 @@ fn a_cone_lays_out_as_a_sector_at_its_neutral_radii() {
     );
 }
 
-/// Two half rolls seamed along both edges close a tube, reported as a ring; ripping one seam is
-/// SH4's.
+/// Two half rolls seamed along both edges close a tube, reported as a ring. Ripped along one
+/// seam instead, the tube opens: no ring, and each roll is cut back by its share of the lap
+/// measured on its own surface, square to the edge. With the material inside a roll of radius
+/// 25 the neutral radius is `25 − (1 − K) T` = 24, so a cut of `c` along the surface moves the
+/// edge `c / 25` round the axis, `24 c / 25` in the flat: the panel whose edge is at `π` ends at
+/// `24 (π − 0.5 / 25)`, the one at 0 starts at `24 · 0.25 / 25`. The new edges are the rip's,
+/// and exact: lines in the roll's chart, no fit recorded.
 #[test]
-fn a_tube_of_rolls_reports_its_ring() {
+fn a_tube_of_rolls_opens_where_it_is_ripped() {
     let mut parts = SheetParts {
         panels: vec![
             roll(25.0, Material::Inside, 100.0, PI),
@@ -519,11 +526,403 @@ fn a_tube_of_rolls_reports_its_ring() {
         ),
         curves: (Vec::new(), Vec::new()),
         turns: vec![0.0; 2],
-        lap: Lap::Cut(len(0.0), len(0.0)),
+        lap: Lap::Cut(len(0.5), len(0.25)),
+    });
+    let dev = laid(&sheet(parts), &at_origin(0));
+    assert!(dev.loops().is_empty());
+    assert!(dev.fits().is_empty(), "{:?}", dev.fits());
+    let neutral = 25.0 - (1.0 - K) * T;
+    let first = dev.panel(PanelId::new(0)).unwrap();
+    let b0 = bounds(&first.outline);
+    assert!(close(b0.y_min(), neutral * 0.25 / 25.0), "{b0:?}");
+    assert!(close(b0.y_max(), neutral * PI), "{b0:?}");
+    assert!(first.from[0].contains(&EdgeFrom::Rip(JointId::new(1))));
+    let b1 = bounds(&dev.panel(PanelId::new(1)).unwrap().outline);
+    assert!(close(b1.size().y, neutral * (PI - 0.5 / 25.0)), "{b1:?}");
+    assert!(close(b1.size().x, 100.0) && close(b0.size().x, 100.0));
+}
+
+/// A half disc of radius 25 parted from the ring round it along its arc, the disc cut back 0.5:
+/// its new edge is the arc about the same centre at 24.5, half a turn, and its straight side is
+/// shortened to meet it, so its area is `π 24.5² / 2` exactly. The ring is not cut.
+#[test]
+fn a_rip_along_an_arc_cuts_the_arc() {
+    let arc = |r: f64, sense| Seg::Arc {
+        centre: p(0.0, 0.0),
+        start: p(r, 0.0),
+        end: p(-r, 0.0),
+        sense,
+    };
+    let disc = Outline::new(
+        vec![
+            arc(25.0, Sense::Forward),
+            Seg::Line {
+                start: p(-25.0, 0.0),
+                end: p(25.0, 0.0),
+            },
+        ],
+        Vec::new(),
+    )
+    .unwrap();
+    let ring = Outline::new(
+        vec![
+            Seg::Line {
+                start: p(25.0, 0.0),
+                end: p(40.0, 0.0),
+            },
+            arc(40.0, Sense::Forward),
+            Seg::Line {
+                start: p(-40.0, 0.0),
+                end: p(-25.0, 0.0),
+            },
+            arc(25.0, Sense::Forward).reversed(),
+        ],
+        Vec::new(),
+    )
+    .unwrap();
+    let edge = vec![p(25.0, 0.0), p(0.0, 25.0), p(-25.0, 0.0)];
+    let s = sheet(SheetParts {
+        panels: vec![plane("disc", disc), plane("ring", ring)],
+        joints: vec![Joint {
+            a: anchor(0, p(25.0, 0.0), Vec2::new(0.0, 1.0)),
+            b: anchor(1, p(25.0, 0.0), Vec2::new(0.0, 1.0)),
+            kind: JointKind::Rip(Rip {
+                edges: (edge.clone(), edge),
+                curves: (
+                    vec![arc(25.0, Sense::Forward)],
+                    vec![arc(25.0, Sense::Forward)],
+                ),
+                turns: vec![0.0; 3],
+                lap: Lap::Cut(len(0.5), len(0.0)),
+            }),
+        }],
+        ..SheetParts::default()
+    });
+    let dev = laid(&s, &at_origin(0));
+    let disc = dev.panel(PanelId::new(0)).unwrap();
+    let r = 24.5;
+    assert!(
+        (disc.outline.area().value - PI * r * r / 2.0).abs() < 1e-9,
+        "{:?}",
+        disc.outline
+    );
+    let arcs: Vec<_> = disc
+        .outline
+        .outer()
+        .iter()
+        .zip(&disc.from[0])
+        .filter_map(|(s, from)| match *s {
+            Seg::Arc {
+                centre, start, end, ..
+            } => Some((centre, start, end, *from)),
+            _ => None,
+        })
+        .collect();
+    let [(centre, start, end, from)] = arcs.as_slice() else {
+        panic!("{:?}", disc.outline)
+    };
+    let place = dev.placement(PanelId::new(0)).unwrap();
+    assert!(centre.distance(place.point(p(0.0, 0.0))) < 1e-9);
+    assert!(close(start.distance(*centre), r) && close(end.distance(*centre), r));
+    assert!(close(start.distance(*end), 2.0 * r));
+    assert_eq!(*from, EdgeFrom::Rip(JointId::new(0)));
+    let ring = dev.panel(PanelId::new(1)).unwrap();
+    assert!(close(
+        ring.outline.area().value,
+        PI * (40.0 * 40.0 - 25.0 * 25.0) / 2.0
+    ));
+}
+
+/// A bend's end torn along the plane `n · p = 0`, `n` ∝ (1, ½, ½), in the bend's frame. The
+/// face nearer the plane keeps the metal off it: the two faces ask alike where
+/// `n_y cos φ − n_z sin φ` is zero, at `φ* = atan2(n_y, n_z)` = `π/4`, the one corner of the end,
+/// which the zone's outline has at `φ* (R + K T)` round the bend. Every point of the cubic pieces
+/// lies within the recorded bound of the closed-form curve `A(φ)` along the joint: each face
+/// `d` asks `from + (c(φ) − off(from, φ, d)) / n_x`, `c` running from the least distance off the
+/// plane at one end to the other's, and the end takes the further along.
+#[test]
+fn a_torn_end_breaks_at_its_closed_form_corner() {
+    let n = Vec3::new(1.0, 0.5, 0.5).normalized().unwrap();
+    let n = Vec3::new(n.x, n.y, n.z);
+    let mut b = bend(FRAC_PI_2, Datum::Sharp, (0.0, 100.0));
+    b.relief = (
+        Relief::None,
+        Relief::Tear {
+            normal: n,
+            offset: len(0.0),
+        },
+    );
+    let dev = laid(&bracket(b), &at_origin(0));
+    let [zone] = dev.zones() else {
+        panic!("{:?}", dev.zones())
+    };
+    let [fit] = dev.fits() else {
+        panic!("{:?}", dev.fits())
+    };
+    assert_eq!(fit.what, Fitted::ZoneEnd(1));
+    let FitBound::Proven(bound) = fit.bound else {
+        panic!("{fit:?}")
+    };
+    assert!(bound <= 1e-3, "{bound}");
+    let (setback, neutral, sheet_r, theta) = (4.0, R + K * T, R + T, FRAC_PI_2);
+    // The bend's frame: x along the joint, y toward the material, z toward the `b` panel.
+    let off = |along: f64, phi: f64, d: f64| {
+        let rho = sheet_r - d;
+        n.x * along + n.y * (sheet_r - rho * phi.cos()) + n.z * (rho * phi.sin() - setback)
+    };
+    let least = |along: f64, phi: f64| off(along, phi, 0.0).min(off(along, phi, T));
+    let (c0, c1) = (least(100.0, 0.0), least(100.0, theta));
+    let want = |phi: f64| {
+        let need = |d: f64| 100.0 + (c0 + (c1 - c0) * phi / theta - off(100.0, phi, d)) / n.x;
+        need(0.0).max(need(T))
+    };
+    // Flat: x along the joint, the zone running toward −y from the base's tangent line at 4.
+    let truth: Vec<Point2> = (0..=20_000)
+        .map(|i| {
+            let phi = theta * f64::from(i) / 20_000.0;
+            p(want(phi), setback - phi * neutral)
+        })
+        .collect();
+    let star = 0.5_f64.atan2(0.5);
+    let corner = p(want(star), setback - star * neutral);
+    let end: Vec<&Seg> = zone
+        .region
+        .outer()
+        .iter()
+        .filter(|s| matches!(s, Seg::Cubic { .. }))
+        .collect();
+    assert!(end.len() >= 2, "{:?}", zone.region);
+    assert!(
+        end.iter()
+            .any(|s| s.start().distance(corner) < 1e-9 || s.end().distance(corner) < 1e-9),
+        "no piece ends at the corner {corner:?}"
+    );
+    for s in &end {
+        for i in 0..=16 {
+            let q = s.point_at(f64::from(i) / 16.0);
+            let d = truth
+                .iter()
+                .map(|t| t.distance(q))
+                .fold(f64::INFINITY, f64::min);
+            assert!(d <= bound + 1e-6, "{q:?} is {d} off");
+        }
+    }
+}
+
+/// An end following the outlines where the base's side runs on slanted, `x = 100 + y / 6`, down
+/// through its band: the side from the tangent line (y 4) to the sharp (y 0) is carried into the
+/// zone by the bend's map, as cubic pieces, and every point of them lies within the recorded
+/// bound of the side's image, [`BendMap::carry`] of its points. The flange's side is square
+/// across and stays a line; the two meet the sharp apart, joined along its line.
+#[test]
+fn an_outline_end_follows_the_sides_image() {
+    let mut parts = bracket_parts(bend(FRAC_PI_2, Datum::Sharp, (0.0, 100.0)));
+    let c = [p(0.0, 0.0), p(100.0, 0.0), p(110.0, 60.0), p(0.0, 60.0)];
+    parts.panels[0].region = Some(
+        Outline::new(
+            (0..4)
+                .map(|i| Seg::Line {
+                    start: c[i],
+                    end: c[(i + 1) % 4],
+                })
+                .collect(),
+            Vec::new(),
+        )
+        .unwrap(),
+    );
+    let JointKind::Bend(b) = &mut parts.joints[0].kind else {
+        panic!()
+    };
+    b.relief = (Relief::None, Relief::Outline);
+    b.ends.near = (0.0, 100.0 + 4.0 / 6.0);
+    let map = BendMap::of(b, len(T), BendRule::new(K).unwrap()).unwrap();
+    let joint = parts.joints[0].clone();
+    let dev = laid(&sheet(parts), &at_origin(0));
+    let [fit] = dev.fits() else {
+        panic!("{:?}", dev.fits())
+    };
+    assert_eq!(fit.what, Fitted::ZoneEnd(1));
+    let FitBound::Proven(bound) = fit.bound else {
+        panic!("{fit:?}")
+    };
+    assert!(bound <= 1e-3, "{bound}");
+    let frame = JointFrame::from_a(&joint, &Rigid2::IDENTITY).unwrap();
+    let image: Vec<Point2> = (0..=20_000)
+        .map(|i| {
+            let y = 4.0 * f64::from(i) / 20_000.0;
+            map.carry(&frame, Side::A, p(100.0 + y / 6.0, y))
+        })
+        .collect();
+    let [zone] = dev.zones() else {
+        panic!("{:?}", dev.zones())
+    };
+    let pieces: Vec<&Seg> = zone
+        .region
+        .outer()
+        .iter()
+        .filter(|s| matches!(s, Seg::Cubic { .. }))
+        .collect();
+    assert!(!pieces.is_empty(), "{:?}", zone.region);
+    for s in pieces {
+        for i in 0..=16 {
+            let q = s.point_at(f64::from(i) / 16.0);
+            let d = image
+                .iter()
+                .map(|t| t.distance(q))
+                .fold(f64::INFINITY, f64::min);
+            assert!(d <= bound + 1e-6, "{q:?} is {d} off");
+        }
+    }
+}
+
+/// A bend of the base that stops at 80 of its 100: a slot 2 wide past the end, from 1 inside the
+/// base's tangent line (y 4, so from y 5) out through the band, on beside the zone and the
+/// flange's 20 across, and its width further: down to `−(BA − 4 + 20 − 4 + 2)`. An obround's end
+/// is a half round as wide as the slot, so its area is `w (l − w/2) + π (w/2)² / 2`. A slot no
+/// wider than 0 that the base runs on past is refused.
+#[test]
+fn a_slot_and_an_obround_are_cut_past_the_end() {
+    let ba = ba();
+    let with = |relief: Relief| {
+        let mut b = bend(FRAC_PI_2, Datum::Sharp, (0.0, 80.0));
+        b.relief = (Relief::None, relief);
+        bracket(b)
+    };
+    let slot_of = |dev: &Development| -> Outline {
+        let slots: Vec<_> = dev
+            .trims()
+            .iter()
+            .filter(|t| t.panel.index() == 0 && bounds(&t.region).x_min() > 79.0)
+            .collect();
+        let [slot] = slots.as_slice() else {
+            panic!("{:?}", dev.trims())
+        };
+        slot.region.clone()
+    };
+    let slot = slot_of(&laid(
+        &with(Relief::Slot {
+            width: len(2.0),
+            depth: len(1.0),
+        }),
+        &at_origin(0),
+    ));
+    let b = bounds(&slot);
+    let deep = -(ba - 4.0 + 20.0 - 4.0 + 2.0);
+    assert!(close(b.x_min(), 80.0) && close(b.x_max(), 82.0), "{b:?}");
+    assert!(close(b.y_max(), 5.0) && close(b.y_min(), deep), "{b:?}");
+    let ob = slot_of(&laid(
+        &with(Relief::Obround {
+            width: len(2.0),
+            depth: len(1.0),
+        }),
+        &at_origin(0),
+    ));
+    let long = 5.0 - deep;
+    assert!(
+        (ob.area().value - (2.0 * (long - 1.0) + PI / 2.0)).abs() < 1e-9,
+        "{ob:?}"
+    );
+    assert!(close(bounds(&ob).y_max(), 5.0));
+    assert_eq!(
+        develop(
+            &with(Relief::Slot {
+                width: len(0.0),
+                depth: len(1.0),
+            }),
+            &at_origin(0),
+            Aim::default()
+        ),
+        Err(SheetError::Refused(Refusal::Joint {
+            joint: JointId::new(0),
+            why: JointRefusal::ReliefWidth,
+        }))
+    );
+}
+
+/// A base with flanges along its bottom (y 0) and its right side (x 100): the zones' centre
+/// lines run at `y = 4 − BA/2` and `x = 96 + BA/2`, so a corner relief is centred where they
+/// cross; a round one of size 8 is its circle of radius 4, area `16 π`, and a square one has its
+/// sides along the bends, area 64. A corner whose two bends run alike is refused.
+#[test]
+fn a_corner_relief_is_centred_where_the_zones_cross() {
+    let ba = ba();
+    let parts = |relief: CornerRelief, joints: [u32; 2]| {
+        let mut side = bend(FRAC_PI_2, Datum::Sharp, (0.0, 60.0));
+        side.tails = (Tail::Keep, Tail::Trim);
+        SheetParts {
+            panels: vec![
+                plane("base", rect(0.0, 0.0, 100.0, 60.0)),
+                plane("bottom", rect(0.0, -20.0, 100.0, 0.0)),
+                plane("side", rect(0.0, 0.0, 20.0, 60.0)),
+            ],
+            joints: vec![
+                Joint {
+                    a: anchor(0, p(0.0, 0.0), Vec2::new(1.0, 0.0)),
+                    b: anchor(1, p(0.0, 0.0), Vec2::new(1.0, 0.0)),
+                    kind: JointKind::Bend(bend(FRAC_PI_2, Datum::Sharp, (0.0, 100.0))),
+                },
+                Joint {
+                    a: anchor(0, p(100.0, 0.0), Vec2::new(0.0, 1.0)),
+                    b: anchor(2, p(0.0, 0.0), Vec2::new(0.0, 1.0)),
+                    kind: JointKind::Bend(side),
+                },
+            ],
+            corners: vec![Corner {
+                joints: joints.map(JointId::new),
+                relief,
+                size: len(8.0),
+            }],
+            ..SheetParts::default()
+        }
+    };
+    let centre = p(96.0 + ba / 2.0, 4.0 - ba / 2.0);
+    for (relief, area) in [
+        (CornerRelief::Round, 16.0 * PI),
+        (CornerRelief::Square, 64.0),
+    ] {
+        let dev = laid(&sheet(parts(relief, [0, 1])), &at_origin(0));
+        let [cut] = dev.cuts() else {
+            panic!("{:?}", dev.cuts())
+        };
+        assert!((cut.area().value - area).abs() < 1e-9, "{cut:?}");
+        let b = bounds(cut);
+        let mid = p((b.x_min() + b.x_max()) / 2.0, (b.y_min() + b.y_max()) / 2.0);
+        assert!(mid.distance(centre) < 1e-9, "{b:?}");
+    }
+    assert_eq!(
+        develop(
+            &sheet(parts(CornerRelief::Round, [0, 0])),
+            &at_origin(0),
+            Aim::default()
+        ),
+        Err(SheetError::Refused(Refusal::Corner(0)))
+    );
+    let dev = laid(&sheet(parts(CornerRelief::Notch, [0, 1])), &at_origin(0));
+    assert!(dev.cuts().is_empty());
+}
+
+/// A cone flattened past a full turn round its apex would lie over itself: its angles round the
+/// axis span `2π / sin ½` and a hundredth more.
+#[test]
+fn a_cone_past_a_full_turn_is_refused() {
+    let half: f64 = 0.5;
+    let s = sheet(SheetParts {
+        panels: vec![Panel {
+            name: "hopper".into(),
+            surface: Surface::Cone {
+                half_angle: half,
+                material: Material::Outside,
+            },
+            region: Some(rect(40.0, 0.0, 90.0, TAU / half.sin() + 0.01)),
+        }],
+        ..SheetParts::default()
     });
     assert_eq!(
-        develop(&sheet(parts), &at_origin(0), Aim::default()),
-        Err(SheetError::Unsupported(SheetCause::Rip(JointId::new(1))))
+        develop(&s, &at_origin(0), Aim::default()),
+        Err(SheetError::Refused(Refusal::Panel {
+            panel: PanelId::new(0),
+            why: PanelRefusal::ConeOverlap,
+        }))
     );
 }
 
@@ -639,13 +1038,6 @@ fn what_the_layout_cannot_take_is_refused_by_name() {
         Err(SheetError::Refused(Refusal::AnchoredTwice(PanelId::new(1))))
     );
 
-    let mut b = bend(FRAC_PI_2, Datum::Sharp, (0.0, 100.0));
-    b.relief = (Relief::None, Relief::Outline);
-    assert_eq!(
-        develop(&bracket(b), &at_origin(0), Aim::default()),
-        Err(SheetError::Unsupported(SheetCause::Relief(JointId::new(0))))
-    );
-
     let mut parts = bracket_parts(bend(FRAC_PI_2, Datum::Sharp, (0.0, 100.0)));
     parts.corners = vec![Corner {
         joints: [JointId::new(0), JointId::new(0)],
@@ -654,21 +1046,33 @@ fn what_the_layout_cannot_take_is_refused_by_name() {
     }];
     assert_eq!(
         develop(&sheet(parts), &at_origin(0), Aim::default()),
-        Err(SheetError::Unsupported(SheetCause::Corner(0)))
+        Err(SheetError::Refused(Refusal::Corner(0)))
     );
+}
 
-    // The base's side a cubic (straight, but a cubic) reaching into the band of its kept tail.
+/// The base's side a cubic (straight, but a cubic) reaching into the band of its kept tail: its
+/// crossings with the band's lines and its ends there are where the line's would be, so the
+/// trims are the plain bracket's. So is a free end where both panels end square: it runs
+/// straight across, as a notch's does, and nothing is followed.
+#[test]
+fn a_curve_in_a_band_is_read_by_its_crossings() {
+    let plain = laid(
+        &bracket(bend(FRAC_PI_2, Datum::Sharp, (0.0, 100.0))),
+        &at_origin(0),
+    );
     let mut parts = bracket_parts(bend(FRAC_PI_2, Datum::Sharp, (0.0, 100.0)));
     let mut outer = rect(0.0, 0.0, 100.0, 60.0).outer().to_vec();
     outer[3] = Seg::Cubic {
         points: [p(0.0, 60.0), p(0.0, 40.0), p(0.0, 20.0), p(0.0, 0.0)],
     };
     parts.panels[0].region = Some(Outline::new(outer, Vec::new()).unwrap());
-    assert_eq!(
-        develop(&sheet(parts), &at_origin(0), Aim::default()),
-        Err(SheetError::Unsupported(SheetCause::CurveInBand {
-            joint: JointId::new(0),
-            panel: PanelId::new(0),
-        }))
-    );
+    let curved = laid(&sheet(parts), &at_origin(0));
+    assert_eq!(curved.trims(), plain.trims());
+
+    let mut b = bend(FRAC_PI_2, Datum::Sharp, (0.0, 100.0));
+    b.relief = (Relief::None, Relief::Outline);
+    let free = laid(&bracket(b), &at_origin(0));
+    assert!(free.fits().is_empty(), "{:?}", free.fits());
+    assert_eq!(free.zones()[0].region.outer().len(), 4);
+    assert!(close(free.zones()[0].region.area().value, 100.0 * ba()));
 }
