@@ -1,0 +1,102 @@
+// Written for solidcorex. Apache-2.0.
+//! How much a [`VolumeMap`] stretches a distance over a box: the bound a deformed body's
+//! tolerances grow by (DF1, 75 §5.5).
+
+use scx_num::extent3d::Extent3d;
+use scx_num::fmath;
+use scx_num::frame::Frame;
+use scx_num::interval::Ivl;
+use scx_num::trig::Ranged;
+
+use super::{VolumeMap, bend_local, to_local, to_world, twist_local, unbend_local};
+
+/// `b` in `frame`'s coordinates, as intervals.
+fn local_box(frame: &Frame, b: &Extent3d) -> [Ivl; 3] {
+    let p = scx_num::vector3d::Point3::new(
+        Ivl::new(b.x_min(), b.x_max()),
+        Ivl::new(b.y_min(), b.y_max()),
+        Ivl::new(b.z_min(), b.z_max()),
+    );
+    to_local(frame, p)
+}
+
+fn reach(i: Ivl) -> f64 {
+    i.lo.abs().max(i.hi.abs())
+}
+
+impl VolumeMap {
+    /// A bound on how much the map stretches a distance inside `b`: at least the largest
+    /// singular value of its Jacobian there. The bend's is `max(1, |u| / d)`, the unbend's
+    /// `max(1, d / r)` (`None` when `b` reaches the axis), the twist's at most
+    /// `1 + |2 pi / p| r` with `r` the distance to the axis, and a chain's the product over
+    /// its steps, each on an enclosure of the image so far. A chain carries that enclosure in
+    /// the steps' own coordinates while they share a frame, so a bend and its unbend in a
+    /// frame off the world axes see the bent box, not its world box turned back (which can
+    /// reach the axis). `None` when not finite.
+    #[must_use]
+    pub fn stretch(&self, b: &Extent3d) -> Option<f64> {
+        let mut at = Carried::World(*b);
+        let k = stretch_through(self, &mut at)?;
+        k.is_finite().then_some(k)
+    }
+}
+
+/// An enclosure of the image so far: a world box, or a box in a step's coordinates.
+enum Carried {
+    World(Extent3d),
+    Local(Frame, [Ivl; 3]),
+}
+
+impl Carried {
+    /// The enclosure in `frame`'s coordinates; `None` when it is not finite.
+    fn local(&self, frame: &Frame) -> Option<[Ivl; 3]> {
+        match self {
+            Self::World(b) => Some(local_box(frame, b)),
+            Self::Local(f, c) if f == frame => Some(*c),
+            Self::Local(f, c) => {
+                let q = to_world(f, *c);
+                let b = Extent3d::from_bounds(q.x.lo, q.y.lo, q.z.lo, q.x.hi, q.y.hi, q.z.hi)?;
+                Some(local_box(frame, &b))
+            }
+        }
+    }
+}
+
+/// The stretch of `m` on `at`, moving `at` on to the image.
+fn stretch_through(m: &VolumeMap, at: &mut Carried) -> Option<f64> {
+    let (frame, c) = match m {
+        VolumeMap::Chain(maps) => {
+            let mut k = 1.0;
+            for step in maps.iter() {
+                k *= stretch_through(step, at)?;
+            }
+            return Some(k);
+        }
+        VolumeMap::Bend(b) | VolumeMap::Unbend(b) => (b.frame, at.local(&b.frame)?),
+        VolumeMap::Twist(t) => (t.frame, at.local(&t.frame)?),
+    };
+    let [x, y, _] = c;
+    let (k, next) = match m {
+        VolumeMap::Bend(b) => (1.0_f64.max(reach(x) / b.neutral), bend_local(c, b.neutral)),
+        VolumeMap::Unbend(b) => {
+            let r = (x.sqr() + y.sqr()).sqrt().lo;
+            if r.is_nan() || r <= 0.0 {
+                return None;
+            }
+            (1.0_f64.max(b.neutral / r), unbend_local(c, b.neutral))
+        }
+        VolumeMap::Twist(t) => {
+            let r = fmath::hypot(reach(x), reach(y));
+            (t.rate().abs() * r + 1.0, twist_local(c, t.rate()))
+        }
+        VolumeMap::Chain(_) => return None,
+    };
+    if next.iter().any(|i| !(i.lo.is_finite() && i.hi.is_finite())) {
+        return None;
+    }
+    *at = Carried::Local(frame, next);
+    k.is_finite().then_some(k)
+}
+
+#[cfg(test)]
+mod tests;
