@@ -24,7 +24,32 @@
 //!   the check's two questions for the use: the edge lies on the face within `re`, the use
 //!   follows the edge within `rb`;
 //! - the target is clear of every other vertex, by more than the larger reach ([`NotClear`]);
-//! - no loop is left with all its uses squeezed, two or fewer lines, or the survivor twice.
+//! - no loop is left with all its uses squeezed or the survivor twice, and none with fewer
+//!   than three uses unless it is a sliver collapsed with the item (below). A face whose
+//!   one loop the item squeezes whole (a cap the cluster's short edges bound) vanishes with
+//!   them, when it is a plane ([`FaceKind`]): its region lies in its boundary's hull, so
+//!   within the survivor's reach of the target, as its edges are, and each edge's other use
+//!   goes with it.
+//!
+//! **Slivers** ([`Sliver`], RP3). A face of one loop of two edges between the same two
+//! vertices, whose curves' midpoints are within the larger edge reach of each other, is a
+//! sliver: the body records one curve twice. It collapses onto the edge it keeps (a line
+//! first, then the larger reach, then the lower id): the face goes, the other edge's use on
+//! the face across is moved to the kept edge, and the other edge goes. Slivers come last,
+//! after the pieces and the clusters. It is done only when:
+//!
+//! - the kept edge is left with two uses, and the sliver shares no face or edge with an
+//!   earlier collapse or edit ([`SliverCause`]): what the pin does in a later round is
+//!   refused here, so one pass stays the fixpoint;
+//! - the face across is a plane ([`FaceKind`]), the kept edge a line ([`SliverCause`]), and
+//!   its pcurve there lifts within the smaller of its reach and the use's ([`OffFace`]);
+//! - last, as the one search: the two curves are within the kept edge's reach of each other
+//!   both ways ([`NotCoincident`]). Two lines are bounded by their ends (the gap is affine);
+//!   a curve's midpoint off a kept line's carrier is a floor that refuses at once; otherwise
+//!   the certified curve-to-curve gap both ways.
+//!
+//! A cluster whose item would leave a loop of two lines it rebuilt collapses that loop the
+//! same way, within the item.
 //!
 //! **Items in order.** Each item is certified against the items before it that were done:
 //! their targets, their squeezed uses. A re-ended edge between two clusters is certified by
@@ -43,6 +68,9 @@
 //! [`EndOffVertex`]: HealCause::EndOffVertex
 //! [`OffFace`]: HealCause::OffFace
 //! [`NotClear`]: HealCause::NotClear
+//! [`NotCoincident`]: HealCause::NotCoincident
+//! [`FaceKind`]: HealCause::FaceKind
+//! [`SliverCause`]: HealCause::Sliver
 
 mod ends;
 
@@ -63,6 +91,7 @@ use scx_surface::{Bracket, Plane, Surface};
 pub use self::ends::EmptyPieces;
 use self::ends::Reshaped;
 use crate::error::{HealCause, RepairCause, RepairDefect, RepairError};
+use crate::sliver::{Apart, Collapse, Side, Sliver, apart, keep_first, lift_line, side, slivers};
 
 /// What a heal does with an item that fails (01 §5.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -82,10 +111,13 @@ pub enum OnItemFailure {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Item {
-    /// Vertices within coincidence joined by edges.
+    /// Vertices within coincidence joined by edges. A loop it would leave as a sliver of
+    /// two lines it rebuilt is collapsed with it, as a [`Sliver`] is.
     Cluster(Cluster),
     /// A NURBS edge's empty interior pieces (RP2).
     Pieces(EmptyPieces),
+    /// A two-edge face of the body whose curves are within coincidence (RP3).
+    Sliver(Sliver),
 }
 
 /// Vertices joined by edges and within coincidence of each other, to be one vertex.
@@ -105,13 +137,20 @@ pub struct Cluster {
 }
 
 /// The heal's items for `body`, in order: each edge's empty pieces by edge id, then each
-/// cluster by its lowest vertex id.
+/// cluster by its lowest vertex id, then each sliver away from every cluster by its face id.
 #[must_use]
 pub fn items(body: &Brep) -> Vec<Item> {
+    let clusters = clusters(body);
+    let at: BTreeSet<VertexId> = clusters
+        .iter()
+        .flat_map(|c| c.vertices.iter().copied())
+        .collect();
+    let slivers = slivers(body, &at);
     ends::empty_pieces(body)
         .into_iter()
         .map(Item::Pieces)
-        .chain(clusters(body).into_iter().map(Item::Cluster))
+        .chain(clusters.into_iter().map(Item::Cluster))
+        .chain(slivers.into_iter().map(Item::Sliver))
         .collect()
 }
 
@@ -177,7 +216,7 @@ pub fn heal(
         ));
     }
     let work = budget.used();
-    if state.targets.is_empty() && state.reshaped.is_empty() {
+    if state.targets.is_empty() && state.reshaped.is_empty() && state.collapsed.is_empty() {
         let report = Report::new(Vec::new(), failed, Vec::new(), work);
         return Ok(Done::new(body.clone(), Changes::default(), report));
     }
@@ -190,7 +229,7 @@ pub fn heal(
 }
 
 /// The reach of a recorded accuracy: finish's rule, at least the zone.
-fn reach(recorded: Option<&Recorded>, res: Resolution) -> f64 {
+pub(crate) fn reach(recorded: Option<&Recorded>, res: Resolution) -> f64 {
     let zone = res.zone().mm();
     recorded.map_or(zone, |r| r.acc.length().mm().max(zone))
 }
@@ -469,6 +508,10 @@ struct Plan {
     reshaped: BTreeMap<EdgeId, Reshaped>,
     /// The item's squeezed uses, by face and loop index.
     squeezed_uses: BTreeMap<(FaceId, usize), usize>,
+    /// The slivers it leaves, collapsed.
+    collapses: Vec<Collapse>,
+    /// The faces whose one loop it squeezes whole.
+    vanished: Vec<FaceId>,
 }
 
 /// Squeezed uses counted by face and loop index.
@@ -494,6 +537,14 @@ struct State<'a> {
     stop: &'a Stop,
     /// The NURBS edges re-ended or cut, as they now stand.
     reshaped: BTreeMap<EdgeId, Reshaped>,
+    /// The collapses done, in order.
+    collapsed: Vec<Collapse>,
+    /// Their faces (the slivers and the faces across) and edges (kept and merged): a later
+    /// item editing one is refused.
+    collapsed_faces: BTreeSet<FaceId>,
+    collapsed_edges: BTreeSet<EdgeId>,
+    /// The faces done clusters squeezed whole.
+    vanished: BTreeSet<FaceId>,
 }
 
 /// Charges `n` units, or returns `Ok(None)` from the enclosing certification.
@@ -529,6 +580,10 @@ impl<'a> State<'a> {
             grid,
             stop,
             reshaped: BTreeMap::new(),
+            collapsed: Vec::new(),
+            collapsed_faces: BTreeSet::new(),
+            collapsed_edges: BTreeSet::new(),
+            vanished: BTreeSet::new(),
         }
     }
 
@@ -548,8 +603,22 @@ impl<'a> State<'a> {
                 };
                 self.reshaped.insert(p.edge, r);
             }
+            Item::Sliver(s) => {
+                let Some(collapse) = self.certify_sliver(s, budget)? else {
+                    return Ok(None);
+                };
+                self.record(collapse);
+            }
         }
         Ok(Some(()))
+    }
+
+    /// An edge an earlier collapse kept or merged: no later item edits it.
+    fn collapsed_edge(&self, e: EdgeId) -> Result<(), HealCause> {
+        if self.collapsed_edges.contains(&e) {
+            return Err(HealCause::NeighbourKind { edge: e });
+        }
+        Ok(())
     }
 
     /// The vertex `v` is now (its survivor, once merged) and where it is.
@@ -599,19 +668,24 @@ impl<'a> State<'a> {
             return Ok(None);
         };
         faces.extend(squeezed_uses.keys().copied());
-        if self
-            .loops(c, &members, &faces, &squeezed_uses, budget)?
-            .is_none()
-        {
+        let Some((collapses, vanished)) =
+            self.loops(c, &members, &faces, &squeezed_uses, &rebuilt, budget)?
+        else {
             return Ok(None);
-        }
+        };
         if self.clearance(c, &members, budget)?.is_none() {
             return Ok(None);
+        }
+        let mut rebuilt = rebuilt;
+        for x in &collapses {
+            rebuilt.remove(&x.gone);
         }
         Ok(Some(Plan {
             rebuilt,
             reshaped,
             squeezed_uses,
+            collapses,
+            vanished,
         }))
     }
 
@@ -620,6 +694,7 @@ impl<'a> State<'a> {
     fn squeezed(&self, c: &Cluster, budget: &mut Budget) -> Result<Option<UseCounts>, HealCause> {
         let mut uses: BTreeMap<(FaceId, usize), usize> = BTreeMap::new();
         for &e in &c.edges {
+            self.collapsed_edge(e)?;
             charge!(budget, PIECES);
             let Some(edge) = self.body.edge(e) else {
                 continue;
@@ -672,6 +747,7 @@ impl<'a> State<'a> {
                 {
                     continue;
                 }
+                self.collapsed_edge(id)?;
                 charge!(budget, 1 + e.uses().count());
                 if let EdgeShape::Curve {
                     curve: Curve::Nurbs(_),
@@ -770,16 +846,22 @@ impl<'a> State<'a> {
     }
 
     /// Each loop at the cluster keeps a use, three or more if they are all lines, and
-    /// passes the survivor once.
+    /// passes the survivor once; or it is a sliver of two lines this item rebuilt, and is
+    /// collapsed; or it is a plane face's one loop of edges this item squeezes, and the face
+    /// vanishes.
+    #[allow(clippy::type_complexity)]
     fn loops(
         &self,
         c: &Cluster,
         members: &BTreeSet<VertexId>,
         faces: &BTreeSet<(FaceId, usize)>,
         squeezed_uses: &BTreeMap<(FaceId, usize), usize>,
+        rebuilt: &BTreeMap<EdgeId, Rebuilt>,
         budget: &mut Budget,
-    ) -> Result<Option<()>, HealCause> {
+    ) -> Result<Option<(Vec<Collapse>, Vec<FaceId>)>, HealCause> {
         let squeezed: BTreeSet<EdgeId> = c.edges.iter().copied().collect();
+        let mut collapses: Vec<Collapse> = Vec::new();
+        let mut vanished: Vec<FaceId> = Vec::new();
         for &(f, l) in faces {
             let Some(lp) = self.body.face(f).and_then(|face| face.loops().nth(l)) else {
                 continue;
@@ -795,7 +877,21 @@ impl<'a> State<'a> {
                 })
                 .collect();
             if kept.is_empty() || gone >= lp.len() {
-                return Err(HealCause::LoopVanishes { face: f });
+                let Some(face) = self.body.face(f) else {
+                    continue;
+                };
+                // Squeezed whole by this item: the face is a point the cluster records.
+                let whole = face.loops().len() == 1
+                    && !self.collapsed_faces.contains(&f)
+                    && lp.uses().all(|u| squeezed.contains(&u.edge().id()));
+                if !whole {
+                    return Err(HealCause::LoopVanishes { face: f });
+                }
+                if !matches!(face.surface(), Surface::Plane(_)) {
+                    return Err(HealCause::FaceKind { face: f });
+                }
+                vanished.push(f);
+                continue;
             }
             let lines = kept.iter().all(|u| {
                 matches!(
@@ -807,7 +903,22 @@ impl<'a> State<'a> {
                 )
             });
             if kept.len() < 3 && lines {
-                return Err(HealCause::Sliver { face: f });
+                let one_loop = self.body.face(f).is_some_and(|x| x.loops().len() == 1);
+                let (true, [a, b]) = (one_loop, kept.as_slice()) else {
+                    return Err(HealCause::Sliver { face: f });
+                };
+                let Some(x) = self.collapse_rebuilt(
+                    f,
+                    [a.edge().id(), b.edge().id()],
+                    rebuilt,
+                    &collapses,
+                    budget,
+                )?
+                else {
+                    return Ok(None);
+                };
+                collapses.push(x);
+                continue;
             }
             let at = kept
                 .iter()
@@ -817,7 +928,175 @@ impl<'a> State<'a> {
                 return Err(HealCause::Pinch { face: f });
             }
         }
-        Ok(Some(()))
+        Ok(Some((collapses, vanished)))
+    }
+
+    /// The sliver `f` a cluster leaves, of the two lines `pair` as this item rebuilt them,
+    /// certified against the item's collapses so far.
+    fn collapse_rebuilt(
+        &self,
+        f: FaceId,
+        pair: [EdgeId; 2],
+        rebuilt: &BTreeMap<EdgeId, Rebuilt>,
+        pending: &[Collapse],
+        budget: &mut Budget,
+    ) -> Result<Option<Collapse>, HealCause> {
+        let sliver = || HealCause::Sliver { face: f };
+        let [a, b] = pair;
+        if a == b {
+            return Err(sliver());
+        }
+        let over = unit().ok_or_else(|| HealCause::NotFinite { at: f.into() })?;
+        let (Some(ra), Some(rb)) = (rebuilt.get(&a), rebuilt.get(&b)) else {
+            return Err(sliver());
+        };
+        let (ca, cb) = (Curve::Line(ra.line), Curve::Line(rb.line));
+        let edge_reach = |e: EdgeId| {
+            self.body
+                .edge(e)
+                .map_or_else(|| self.res.zone().mm(), |x| reach(x.accuracy(), self.res))
+        };
+        let sa = Side {
+            id: a,
+            curve: &ca,
+            over,
+            ends: ra.ends,
+            reach: edge_reach(a),
+        };
+        let sb = Side {
+            id: b,
+            curve: &cb,
+            over,
+            ends: rb.ends,
+            reach: edge_reach(b),
+        };
+        let (keep, gone) = keep_first(sa, sb);
+        self.collapse(f, keep, gone, pending, budget)
+    }
+
+    /// Certifies the input sliver `s` against the items done.
+    fn certify_sliver(
+        &self,
+        s: &Sliver,
+        budget: &mut Budget,
+    ) -> Result<Option<Collapse>, HealCause> {
+        let sliver = HealCause::Sliver { face: s.face };
+        for e in [s.keep, s.gone] {
+            if self.squeezed.contains(&e)
+                || self.rebuilt.contains_key(&e)
+                || self.reshaped.contains_key(&e)
+            {
+                return Err(sliver);
+            }
+        }
+        let (Some(keep), Some(gone)) = (side(self.body, s.keep), side(self.body, s.gone)) else {
+            return Err(sliver);
+        };
+        self.collapse(s.face, keep, gone, &[], budget)
+    }
+
+    /// The collapse of the sliver `f` onto `keep`, certified; refused when it shares a face
+    /// or an edge with a collapse done or `pending` in this item.
+    fn collapse(
+        &self,
+        f: FaceId,
+        keep: Side<'_>,
+        gone: Side<'_>,
+        pending: &[Collapse],
+        budget: &mut Budget,
+    ) -> Result<Option<Collapse>, HealCause> {
+        let sliver = || HealCause::Sliver { face: f };
+        let reversed = crate::sliver::reversed(&keep, &gone).ok_or_else(sliver)?;
+        let (Some(ke), Some(ge)) = (self.body.edge(keep.id), self.body.edge(gone.id)) else {
+            return Err(sliver());
+        };
+        charge!(budget, ke.uses().count() + ge.uses().count());
+        // The faces across `gone`, and the uses `keep` is left with.
+        let across: Vec<_> = ge.uses().filter(|u| u.face().id() != f).collect();
+        let kept_uses = ke.uses().filter(|u| u.face().id() != f).count();
+        if kept_uses + across.len() > 2
+            || ge.uses().filter(|u| u.face().id() == f).count() != 1
+            || ke.uses().filter(|u| u.face().id() == f).count() != 1
+            || across
+                .iter()
+                .any(|u| ke.uses().any(|k| k.face().id() == u.face().id()))
+        {
+            return Err(sliver());
+        }
+        let mut faces: BTreeSet<FaceId> = self.collapsed_faces.clone();
+        let mut edges: BTreeSet<EdgeId> = self.collapsed_edges.clone();
+        for x in pending {
+            faces.insert(x.face);
+            faces.extend(x.pcurves.keys().copied());
+            edges.extend([x.keep, x.gone]);
+        }
+        if faces.contains(&f)
+            || edges.contains(&keep.id)
+            || edges.contains(&gone.id)
+            || across.iter().any(|u| faces.contains(&u.face().id()))
+        {
+            return Err(sliver());
+        }
+        let rk = keep.reach;
+        let mut pcurves = BTreeMap::new();
+        if !across.is_empty() {
+            let Curve::Line(line) = keep.curve else {
+                return Err(sliver());
+            };
+            for u in &across {
+                charge!(budget, 1);
+                let face = u.face();
+                let Surface::Plane(plane) = face.surface() else {
+                    return Err(HealCause::FaceKind { face: face.id() });
+                };
+                if !matches!(u.geom(), UseGeom::Pcurve { .. }) {
+                    return Err(HealCause::FaceKind { face: face.id() });
+                }
+                let allowed = rk.min(reach(u.bound(), self.res));
+                let (pcurve, gap) = lift_line(plane, line, keep.over)
+                    .ok_or_else(|| HealCause::NotFinite { at: keep.id.into() })?;
+                if gap.upper() > allowed {
+                    return Err(HealCause::OffFace {
+                        edge: keep.id,
+                        face: face.id(),
+                        gap,
+                        allowed: Length::from_mm(allowed),
+                    });
+                }
+                pcurves.insert(face.id(), (pcurve, keep.over));
+            }
+        }
+        // The coincidence last: it is the one search; the rest is closed form.
+        match apart(&keep, &gone, reversed, rk, budget, self.stop) {
+            Apart::Within => {}
+            Apart::Beyond(bound) => {
+                return Err(HealCause::NotCoincident {
+                    face: f,
+                    keep: keep.id,
+                    gone: gone.id,
+                    bound,
+                    allowed: Length::from_mm(rk),
+                });
+            }
+            Apart::Short => return Ok(None),
+            Apart::NotFinite => return Err(HealCause::NotFinite { at: f.into() }),
+        }
+        Ok(Some(Collapse {
+            face: f,
+            keep: keep.id,
+            gone: gone.id,
+            reversed,
+            pcurves,
+        }))
+    }
+
+    /// Records a certified collapse.
+    fn record(&mut self, x: Collapse) {
+        self.collapsed_faces.insert(x.face);
+        self.collapsed_faces.extend(x.pcurves.keys().copied());
+        self.collapsed_edges.extend([x.keep, x.gone]);
+        self.rebuilt.remove(&x.gone);
+        self.collapsed.push(x);
     }
 
     /// The target clear of every vertex outside the cluster, as it now stands.
@@ -858,6 +1137,11 @@ impl<'a> State<'a> {
         }
         self.rebuilt.extend(plan.rebuilt);
         self.reshaped.extend(plan.reshaped);
+        self.collapsed_faces.extend(plan.vanished.iter().copied());
+        self.vanished.extend(plan.vanished);
+        for x in plan.collapses {
+            self.record(x);
+        }
     }
 
     /// The body with the done items' edits, finished.
@@ -868,26 +1152,61 @@ impl<'a> State<'a> {
         for (&v, &p) in &self.targets {
             d.vertex_mut(v).ok_or_else(defect)?.point = p;
         }
+        let removed: BTreeSet<FaceId> = self
+            .collapsed
+            .iter()
+            .map(|x| x.face)
+            .chain(self.vanished.iter().copied())
+            .collect();
+        for &f in &removed {
+            d.remove_face(f).ok_or_else(defect)?;
+        }
+        // Each merged edge to its kept one and whether it runs the other way; each kept
+        // edge's pcurve on a face across.
+        let merged: BTreeMap<EdgeId, (EdgeId, bool)> = self
+            .collapsed
+            .iter()
+            .map(|x| (x.gone, (x.keep, x.reversed)))
+            .collect();
+        let moved: BTreeMap<(EdgeId, FaceId), (Line2, Extent1d)> = self
+            .collapsed
+            .iter()
+            .flat_map(|x| x.pcurves.iter().map(move |(&g, &p)| ((x.keep, g), p)))
+            .collect();
         let mut faces = BTreeSet::new();
         for &e in self
             .squeezed
             .iter()
             .chain(self.rebuilt.keys())
+            .chain(merged.keys())
             .chain(self.reshaped.keys())
         {
             let edge = self.body.edge(e).ok_or_else(defect)?;
             faces.extend(edge.uses().map(|u| u.face().id()));
         }
-        for &f in &faces {
+        for &f in faces.difference(&removed) {
             let (squeezed, rebuilt, reshaped) = (&self.squeezed, &self.rebuilt, &self.reshaped);
+            let (merged, moved) = (&merged, &moved);
             d.edit_face(f, |rec| {
                 for lp in &mut rec.loops {
                     lp.uses.retain(|u| !squeezed.contains(&u.edge));
                     for u in &mut lp.uses {
-                        if let Some(pc) = rebuilt.get(&u.edge).and_then(|r| r.pcurves.get(&f)) {
+                        if let Some(&(keep, reversed)) = merged.get(&u.edge) {
+                            u.edge = keep;
+                            if reversed {
+                                u.sense = u.sense.reversed();
+                            }
+                        }
+                        let pcurve = moved.get(&(u.edge, f)).copied().or_else(|| {
+                            rebuilt
+                                .get(&u.edge)
+                                .and_then(|r| r.pcurves.get(&f))
+                                .map(|&pc| (pc, interval))
+                        });
+                        if let Some((pc, over)) = pcurve {
                             u.geom = UseGeom::Pcurve {
-                                curve: Curve2::Line(*pc),
-                                interval,
+                                curve: Curve2::Line(pc),
+                                interval: over,
                             };
                         }
                         if let Some(r) = reshaped.get(&u.edge)
@@ -924,6 +1243,9 @@ impl<'a> State<'a> {
         }
         for &e in &self.squeezed {
             d.remove_edge(e).ok_or_else(defect)?;
+        }
+        for (&gone, &(keep, _)) in &merged {
+            d.merge_edge(gone, keep).ok_or_else(defect)?;
         }
         for (&v, &s) in &self.merged {
             if v != s {

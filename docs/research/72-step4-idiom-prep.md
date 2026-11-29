@@ -4240,7 +4240,7 @@ The expected direction in section 8.2 held: build is 7 times fewer instructions 
 
 **Correctness.** A throwaway probe (not committed) builds every slice recipe and prints each result's hash, face, edge and vertex counts, work, volume and area. Before and after it is identical on every line (plate-4 work 896 both). Difftest `t_slice`: 2 passed, 0 failed. scx-boolean and scx-brep tests: 206 passed, 0 failed.
 
-**Measurements.** `slice_ic` build, instructions, base 1a95f9d against this branch:
+**Measurements.** `slice_ic` build, instructions, base 956c459 against this branch:
 
 | recipe | before | after | change |
 |---|---|---|---|

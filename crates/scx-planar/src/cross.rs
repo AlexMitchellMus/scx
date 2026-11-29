@@ -779,6 +779,48 @@ fn zeros(c: &[Coef]) -> Option<Zeros> {
     })
 }
 
+/// Where the one simple root of `F` on `[0, 1]` lies when `F`'s value at `1/2` is not
+/// signed, `F` having the sign `first` at 0 and the other at 1: the last point found with
+/// the sign `first` and the first with the other, narrowed from both sides of the unsigned
+/// zone to `tol` or until the values stop signing.
+fn straddle(f: &[Coef], first: i8, tol: f64) -> [f64; 2] {
+    let sign = |t: f64| {
+        let v = eval_over(f, t, t);
+        if v.lo > 0.0 {
+            Some(1)
+        } else if v.hi < 0.0 {
+            Some(-1)
+        } else {
+            None
+        }
+    };
+    // [lo, a]: lo signed `first`, a not signed; [b, hi]: b not signed, hi signed against.
+    let (mut lo, mut a, mut b, mut hi) = (0.0_f64, 0.5_f64, 0.5_f64, 1.0_f64);
+    for _ in 0..MAX_DEPTH {
+        if a - lo <= 0.5 * tol {
+            break;
+        }
+        let x = 0.5 * (lo + a);
+        match sign(x) {
+            Some(s) if s == first => lo = x,
+            Some(_) => (a, b, hi) = (x, x, x),
+            None => a = x,
+        }
+    }
+    for _ in 0..MAX_DEPTH {
+        if hi - b <= 0.5 * tol {
+            break;
+        }
+        let x = 0.5 * (b + hi);
+        match sign(x) {
+            Some(s) if s != first => hi = x,
+            Some(_) => (lo, b) = (x, x),
+            None => b = x,
+        }
+    }
+    [lo, hi]
+}
+
 /// `F` and its derivatives on `[0, 1]`, up to positive factors: the forward differences of
 /// its coefficients, order by order.
 fn derivatives(f: &[Coef]) -> Vec<Poly> {
@@ -1188,7 +1230,22 @@ impl Job<'_> {
                 }
                 Some(s) if s == first => cur = r,
                 Some(_) => cur = l,
-                None => break,
+                None => {
+                    // The value at the split is not signed: the root is on it or within
+                    // rounding of it. Halving can pick no side, so narrow from both by point
+                    // values of the piece (a root at a dyadic parameter, as a symmetric pair
+                    // of lines has, otherwise stops at the first split).
+                    let tol = self.res / cur.diameter().max(f64::MIN_POSITIVE);
+                    let [lo, hi] = straddle(&cur.f, first, tol);
+                    let mem: Vec<Ivl> = cur.mem.iter().map(|m| eval_over(m, lo, hi)).collect();
+                    let span = cur.hi - cur.lo;
+                    let a = [
+                        (cur.lo + span * lo).next_down().max(cur.lo),
+                        (cur.lo + span * hi).next_up().min(cur.hi),
+                    ];
+                    self.push_meet(events, a, &mem, 1, true);
+                    return Ok(());
+                }
             }
         }
         let mem: Vec<Ivl> = cur.mem.iter().map(|m| hull(m)).collect();

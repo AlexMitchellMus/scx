@@ -25,6 +25,13 @@
 //! distinct parameters and the fit is unique. A sample seeds the fit; it never decides that a
 //! fit is good (77 §1.3).
 //!
+//! A round needs every span's bound only for the fit it returns. Otherwise it needs only which
+//! span has the largest rank, whether that one is within the aim, and whether it is at the
+//! rounding, and it works out no more of the certificate than that (`Round::verdict`).
+//! The verdict and the fit returned are the same bits as with every span certified, every
+//! round. Every control point of a least-squares fit moves when a knot goes in, so the work
+//! spared is the certificate's, not the refit's.
+//!
 //! Which span is halved does not depend on the aim, so a looser aim stops on a fit that a
 //! tighter one passes through: its knots are among the tighter one's. That holds of the
 //! certificates below because a span past the aim carries a bound that does not depend on the
@@ -304,6 +311,29 @@ pub(super) fn search<const D: usize>(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Fitted<D>, FitError> {
+    search_by(source, aim, most, Work::Verdict, budget, stop)
+}
+
+/// How much of each round's certificate the search works out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Work {
+    /// As much as the verdict needs ([`Round::verdict`]).
+    Verdict,
+    /// Every span's bound, every round: FT3's first build, which the tests hold the verdict's
+    /// search to, bit for bit.
+    #[cfg(test)]
+    Every,
+}
+
+/// [`search`], working out `work` of each round's certificate.
+pub(super) fn search_by<const D: usize>(
+    source: &impl CurveFn<D>,
+    aim: &FitAim<D>,
+    most: usize,
+    work: Work,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Fitted<D>, FitError> {
     let within = aim.within;
     if !(within.is_finite() && within > 0.0) {
         return Err(FitError::Aim { within });
@@ -385,72 +415,6 @@ pub(super) fn search<const D: usize>(
         let fit = least_squares_along(&knots, &data, &params, start, end)?;
         let curve = fit.spline.into_curve()?;
         fits += 1;
-        // Each span's bound, and the rank the search halves by: the same but for a rational
-        // source, ranked by FT1's bound alone (see the rational arm).
-        let (spans, ranks): (Vec<Span>, Vec<f64>) = match &certify {
-            Certify::Polynomial(c) => {
-                let spans = by_hull(&breaks, &distance_by_span(c, &curve)?)?;
-                let ranks = spans.iter().map(|s| s.bound).collect();
-                (spans, ranks)
-            }
-            Certify::Rational(c, h) => {
-                let source = Source {
-                    curve: source,
-                    homogeneous: Some(h),
-                };
-                let mut spans = by_hull(&breaks, &distance_by_span(c, &curve)?)?;
-                let ranks: Vec<f64> = spans.iter().map(|s| s.bound).collect();
-                // The spans past the aim by FT1, the closest first: the branch and bound tries
-                // to bring each within, and the first it cannot ends the try, since the search
-                // then goes on whatever the rest come to.
-                let mut past: Vec<(f64, usize)> = ranks
-                    .iter()
-                    .copied()
-                    .zip(0..)
-                    .filter(|&(r, _)| r > within)
-                    .collect();
-                past.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
-                for (_, j) in past {
-                    let Some(s) = spans.get_mut(j) else { continue };
-                    let enough = Enough {
-                        within,
-                        known: s.bound,
-                        past: true,
-                    };
-                    let b =
-                        branch_and_bound(&source, &curve, s.extent, &cuts, enough, budget, stop)?;
-                    let brought = b.bound <= within;
-                    if b.bound < s.bound {
-                        *s = b;
-                    }
-                    if !brought {
-                        break;
-                    }
-                }
-                (spans, ranks)
-            }
-            Certify::General => {
-                let source = Source {
-                    curve: source,
-                    homogeneous: None,
-                };
-                let mut spans = Vec::with_capacity(breaks.len());
-                for w in breaks.windows(2) {
-                    let &[a, b] = w else { continue };
-                    let span = Extent1d::new(a, b).ok_or(DEFECT_SPAN)?;
-                    let enough = Enough {
-                        within,
-                        known: f64::INFINITY,
-                        past: false,
-                    };
-                    spans.push(branch_and_bound(
-                        &source, &curve, span, &cuts, enough, budget, stop,
-                    )?);
-                }
-                let ranks = spans.iter().map(|s| s.bound).collect();
-                (spans, ranks)
-            }
-        };
         let points = curve.points();
         let held = |reach: Option<f64>, from: Option<&[f64; D]>, to: Option<&[f64; D]>, t| {
             reach.zip(t).map(|(reach, t)| Held {
@@ -463,63 +427,387 @@ pub(super) fn search<const D: usize>(
         let held_end = held(fit.end_reach, before_last, points.last(), end);
         let start_short = fit.start_reach.is_some_and(|r| !positive(r));
         let end_short = fit.end_reach.is_some_and(|r| !positive(r));
-        let all_within = spans.iter().all(|s| s.bound <= within);
-        let at = if start_short {
-            0
+        let mut round = Round {
+            certify: &certify,
+            source,
+            curve: &curve,
+            breaks: &breaks,
+            cuts: &cuts,
+            within,
+            hull: None,
+            bounds: None,
+            whole: None,
+        };
+        let verdict = if start_short {
+            Verdict::halve(0)
         } else if end_short {
-            spans.len().saturating_sub(1)
+            Verdict::halve(breaks.len().saturating_sub(2))
+        } else if work == Work::Verdict {
+            round.verdict(budget, stop)?
         } else {
-            // The span with the largest rank, the first of equals.
-            let mut at = 0;
-            let mut largest = f64::NEG_INFINITY;
-            for (j, &r) in ranks.iter().enumerate() {
-                if r > largest {
-                    largest = r;
-                    at = j;
-                }
-            }
-            at
+            let (spans, ranks) = round.spans_and_ranks(budget, stop)?;
+            Verdict::of(&spans, &ranks, within)
         };
-        let rounding = !start_short
-            && !end_short
-            && spans
+        let next = if !start_short && !end_short && verdict.all_within {
+            Err(Ended::Within)
+        } else if floor.is_some_and(|f| f > within) || verdict.rounding {
+            Err(Ended::Floor)
+        } else {
+            halve(&breaks, verdict.at, p, most)
+        };
+        match next {
+            Ok((next, u)) => {
+                breaks = next;
+                params = u;
+            }
+            Err(ended) => {
+                let spans = round.spans(budget, stop)?;
+                return Ok(Fitted {
+                    bound: spans.iter().fold(0.0, |m: f64, s| m.max(s.bound)),
+                    spans: spans.iter().map(Span::bound).collect(),
+                    curve,
+                    fits,
+                    start: held_start,
+                    end: held_end,
+                    ended,
+                });
+            }
+        }
+    }
+}
+
+/// The breaks with the span `at` halved, and their samples; or why the search ends there
+/// ([`Ended::NoRoom`], [`Ended::Cap`]).
+fn halve(breaks: &[f64], at: usize, p: usize, most: usize) -> Result<(Vec<f64>, Vec<f64>), Ended> {
+    let mut next = Vec::with_capacity(breaks.len() + 1);
+    for (j, w) in breaks.windows(2).enumerate() {
+        let &[a, b] = w else { continue };
+        next.push(a);
+        if j == at {
+            next.push(middle(a, b).ok_or(Ended::NoRoom)?);
+        }
+    }
+    next.extend(breaks.last());
+    if next.len() - 1 + p > most {
+        return Err(Ended::Cap);
+    }
+    let u = samples(&next, p).ok_or(Ended::NoRoom)?;
+    Ok((next, u))
+}
+
+/// What a round's certificate decides: the span to halve (the largest rank, the first of
+/// equals; or the short end's), whether every span is within the aim, and whether the span
+/// halved is at the evaluation's rounding ([`FLOOR_UNITS`]).
+#[derive(Debug, Clone, Copy)]
+struct Verdict {
+    at: usize,
+    all_within: bool,
+    rounding: bool,
+}
+
+impl Verdict {
+    /// Span `at` halved, not every span within the aim and that span not at the rounding: a
+    /// held end's reach not positive (its span halved whatever the bounds), or a rational
+    /// source's span shown past the aim ([`Round::verdict`]).
+    const fn halve(at: usize) -> Self {
+        Self {
+            at,
+            all_within: false,
+            rounding: false,
+        }
+    }
+
+    /// The verdict on every span's bound and rank, as FT3 first took it.
+    fn of(spans: &[Span], ranks: &[f64], within: f64) -> Self {
+        let mut at = 0;
+        let mut largest = f64::NEG_INFINITY;
+        for (j, &r) in ranks.iter().enumerate() {
+            if r > largest {
+                largest = r;
+                at = j;
+            }
+        }
+        Self {
+            at,
+            all_within: spans.iter().all(|s| s.bound <= within),
+            rounding: spans
                 .get(at)
-                .is_some_and(|s| s.bound <= FLOOR_UNITS * s.width);
-        let done = |ended| Fitted {
-            curve: curve.clone(),
-            bound: spans.iter().fold(0.0, |m: f64, s| m.max(s.bound)),
-            spans: spans.iter().map(Span::bound).collect(),
-            fits,
-            start: held_start,
-            end: held_end,
-            ended,
+                .is_some_and(|s| s.bound <= FLOOR_UNITS * s.width),
+        }
+    }
+}
+
+/// A round's certificate, worked out only as far as its verdict needs: the search needs every
+/// span's bound only for the fit it returns, and otherwise only which span has the largest
+/// rank, whether it is within the aim, and its rounding. [`Round::spans`] gives every span's
+/// bound to the bit as the certificate run on every span would; [`Round::verdict`] the same
+/// verdict for less work.
+struct Round<'a, S, const D: usize> {
+    certify: &'a Certify<'a, D>,
+    source: &'a S,
+    curve: &'a NurbsCurve<D>,
+    breaks: &'a [f64],
+    cuts: &'a [f64],
+    within: f64,
+    /// FT1's bound of every span (a B-spline source).
+    hull: Option<Vec<Span>>,
+    /// Every span's branch and bound, part way (any other source).
+    bounds: Option<Vec<Bound>>,
+    /// Every span's bound and the ranks, once worked out.
+    whole: Option<(Vec<Span>, Vec<f64>)>,
+}
+
+impl<'a, S: CurveFn<D>, const D: usize> Round<'a, S, D> {
+    /// The source as the branch and bound reads it.
+    fn source(&self) -> Source<'a, S, D> {
+        Source {
+            curve: self.source,
+            homogeneous: match self.certify {
+                Certify::Rational(_, h) => Some(&**h),
+                Certify::Polynomial(_) | Certify::General => None,
+            },
+        }
+    }
+
+    /// FT1's bound of every span, for a B-spline source.
+    fn hull(&mut self) -> Result<Vec<Span>, FitError> {
+        if let Some(h) = &self.hull {
+            return Ok(h.clone());
+        }
+        let (Certify::Polynomial(c) | Certify::Rational(c, _)) = self.certify else {
+            return Err(FitError::Defect {
+                why: "FT1's bound is taken of a B-spline source only",
+            });
         };
-        if !start_short && !end_short && all_within {
-            return Ok(done(Ended::Within));
-        }
-        if floor.is_some_and(|f| f > within) || rounding {
-            return Ok(done(Ended::Floor));
-        }
-        let mut next = Vec::with_capacity(breaks.len() + 1);
-        for (j, w) in breaks.windows(2).enumerate() {
-            let &[a, b] = w else { continue };
-            next.push(a);
-            if j == at {
-                let Some(m) = middle(a, b) else {
-                    return Ok(done(Ended::NoRoom));
+        let h = by_hull(self.breaks, &distance_by_span(c, self.curve)?)?;
+        self.hull = Some(h.clone());
+        Ok(h)
+    }
+
+    /// Every span's branch and bound started, `|g|` at each break enclosed once for the two
+    /// spans that share it.
+    fn bounds(&mut self, budget: &mut Budget) -> Result<&mut Vec<Bound>, FitError> {
+        if self.bounds.is_none() {
+            let source = self.source();
+            let mut gs = Vec::with_capacity(self.breaks.len());
+            for &t in self.breaks {
+                gs.push(at_point(self.source, self.curve, t, budget)?);
+            }
+            let enough = Enough {
+                within: self.within,
+                known: f64::INFINITY,
+                past: false,
+            };
+            let mut bounds = Vec::with_capacity(gs.len());
+            for (w, g) in self.breaks.windows(2).zip(gs.windows(2)) {
+                let (&[a, b], &[ga, gb]) = (w, g) else {
+                    continue;
                 };
-                next.push(m);
+                let span = Extent1d::new(a, b).ok_or(DEFECT_SPAN)?;
+                bounds.push(Bound::start(
+                    &source,
+                    self.curve,
+                    span,
+                    (ga, gb),
+                    self.cuts,
+                    enough,
+                    budget,
+                )?);
+            }
+            self.bounds = Some(bounds);
+        }
+        self.bounds.as_mut().ok_or(FitError::Defect {
+            why: "the bounds were just started",
+        })
+    }
+
+    /// Every span's bound, as the certificate of the module docs gives it, and the ranks the
+    /// search halves by (the bounds, but FT1's for a rational source); worked out once a round.
+    fn spans_and_ranks(
+        &mut self,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Vec<Span>, Vec<f64>), FitError> {
+        if let Some(w) = &self.whole {
+            return Ok(w.clone());
+        }
+        let w = self.certificate(budget, stop)?;
+        self.whole = Some(w.clone());
+        Ok(w)
+    }
+
+    /// [`Round::spans_and_ranks`] worked out.
+    fn certificate(
+        &mut self,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Vec<Span>, Vec<f64>), FitError> {
+        match self.certify {
+            Certify::Polynomial(_) => {
+                let spans = self.hull()?;
+                let ranks = spans.iter().map(|s| s.bound).collect();
+                Ok((spans, ranks))
+            }
+            Certify::Rational(..) => {
+                let mut spans = self.hull()?;
+                let ranks: Vec<f64> = spans.iter().map(|s| s.bound).collect();
+                // The spans past the aim by FT1, the closest first: the branch and bound tries
+                // to bring each within, and the first it cannot ends the try, since the search
+                // then goes on whatever the rest come to.
+                let within = self.within;
+                let mut past: Vec<(f64, usize)> = ranks
+                    .iter()
+                    .copied()
+                    .zip(0..)
+                    .filter(|&(r, _)| r > within)
+                    .collect();
+                past.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+                for (_, j) in past {
+                    let Some(&s) = spans.get(j) else { continue };
+                    let enough = Enough {
+                        within,
+                        known: s.bound,
+                        past: true,
+                    };
+                    let b = branch_and_bound(
+                        &self.source(),
+                        self.curve,
+                        s.extent,
+                        self.cuts,
+                        enough,
+                        budget,
+                        stop,
+                    )?;
+                    let brought = b.bound <= within;
+                    if b.bound < s.bound
+                        && let Some(s) = spans.get_mut(j)
+                    {
+                        *s = b;
+                    }
+                    if !brought {
+                        break;
+                    }
+                }
+                Ok((spans, ranks))
+            }
+            Certify::General => {
+                let (source, curve) = (self.source(), self.curve);
+                let mut spans = Vec::new();
+                // Taken out and put back so the source and the bounds are borrowed apart.
+                let mut bounds = core::mem::take(self.bounds(budget)?);
+                for b in &mut bounds {
+                    while !b.finished {
+                        b.step(&source, curve, budget, stop)?;
+                    }
+                    spans.push(b.span());
+                }
+                self.bounds = Some(bounds);
+                let ranks = spans.iter().map(|s| s.bound).collect();
+                Ok((spans, ranks))
             }
         }
-        next.push(hi);
-        if next.len() - 1 + p > most {
-            return Ok(done(Ended::Cap));
+    }
+
+    /// Every span's bound.
+    fn spans(&mut self, budget: &mut Budget, stop: &Stop) -> Result<Vec<Span>, FitError> {
+        Ok(self.spans_and_ranks(budget, stop)?.0)
+    }
+
+    /// The verdict [`Verdict::of`] gives on [`Round::spans_and_ranks`], with less work.
+    ///
+    /// - A polynomial source: FT1's bound of every span, the whole certificate.
+    /// - A rational source: the certificate in full. Trying the span of the largest rank first
+    ///   (if it cannot be brought within the aim, the verdict is known) saved under 6% of the
+    ///   work at 1e-6 and 1e-8 and cost 10% more at 1e-4, where the closest-first tries stop
+    ///   sooner.
+    /// - Any other source: the spans' branch and bounds are stepped in turn, always the one
+    ///   whose bound so far is the largest (the first of equals), until that one has finished.
+    ///   Its bound is then at least every other span's bound so far, which never rises, so it
+    ///   is the largest span's final bound and the first of equals. The rest stay part way
+    ///   until [`Round::spans`] finishes them for the fit returned.
+    fn verdict(&mut self, budget: &mut Budget, stop: &Stop) -> Result<Verdict, FitError> {
+        let within = self.within;
+        match self.certify {
+            Certify::Polynomial(_) | Certify::Rational(..) => {
+                let (spans, ranks) = self.spans_and_ranks(budget, stop)?;
+                Ok(Verdict::of(&spans, &ranks, within))
+            }
+            Certify::General => self.largest_bound(budget, stop),
         }
-        let Some(u) = samples(&next, p) else {
-            return Ok(done(Ended::NoRoom));
+    }
+
+    /// A general source's verdict: the span of the largest final bound by stepping the spans'
+    /// branch and bounds, the largest so far first ([`Round::verdict`]).
+    fn largest_bound(&mut self, budget: &mut Budget, stop: &Stop) -> Result<Verdict, FitError> {
+        let within = self.within;
+        let (source, curve) = (self.source(), self.curve);
+        let mut bounds = core::mem::take(self.bounds(budget)?);
+        // A bound so far that is not a number is no bound of what follows: then every span's
+        // search is run in full, as the certificate does.
+        if bounds.iter().any(|b| b.top().is_nan()) {
+            self.bounds = Some(bounds);
+            let (spans, ranks) = self.spans_and_ranks(budget, stop)?;
+            return Ok(Verdict::of(&spans, &ranks, within));
+        }
+        let mut order: BinaryHeap<Largest> = bounds
+            .iter()
+            .enumerate()
+            .map(|(at, b)| Largest { top: b.top(), at })
+            .collect();
+        let verdict = loop {
+            let Some(Largest { at, .. }) = order.pop() else {
+                break Err(DEFECT_SPAN);
+            };
+            let Some(b) = bounds.get_mut(at) else {
+                break Err(DEFECT_SPAN);
+            };
+            if b.finished {
+                let s = b.span();
+                break Ok(Verdict {
+                    at,
+                    all_within: s.bound <= within,
+                    rounding: s.bound <= FLOOR_UNITS * s.width,
+                });
+            }
+            if let Err(e) = b.step(&source, curve, budget, stop) {
+                break Err(e);
+            }
+            order.push(Largest { top: b.top(), at });
         };
-        breaks = next;
-        params = u;
+        self.bounds = Some(bounds);
+        verdict
+    }
+}
+
+/// A span's bound so far in [`Round::largest_bound`]'s order: the largest first, then the
+/// first span. Never `NaN` (that search is not taken then), so `partial_cmp` is total here and,
+/// as the certificate's `>`, takes `-0.0` and `0.0` as equal.
+#[derive(Debug, Clone, Copy)]
+struct Largest {
+    top: f64,
+    at: usize,
+}
+
+impl PartialEq for Largest {
+    fn eq(&self, o: &Self) -> bool {
+        self.cmp(o) == Ordering::Equal
+    }
+}
+
+impl Eq for Largest {}
+
+impl PartialOrd for Largest {
+    fn partial_cmp(&self, o: &Self) -> Option<Ordering> {
+        Some(self.cmp(o))
+    }
+}
+
+impl Ord for Largest {
+    fn cmp(&self, o: &Self) -> Ordering {
+        self.top
+            .partial_cmp(&o.top)
+            .unwrap_or(Ordering::Equal)
+            .then_with(|| o.at.cmp(&self.at))
     }
 }
 
@@ -752,7 +1040,8 @@ fn fit_over<const D: usize>(fit: &NurbsCurve<D>, a: f64, b: f64) -> [Jet2; D] {
 }
 
 /// The highest degree [`fit_over`] puts in Taylor form: the basis derivatives' integer factor
-/// `p! / (p - k)!` is an exact `f64` to here (`18! < 2^53`; past 20 it overflows `usize`).
+/// `p! / (p - k)!` is an exact `f64` to here (`18! < 2^53`); past it the factor is enclosed,
+/// not exact, and the basis form is kept.
 const TAYLOR_DEGREE: usize = 18;
 
 /// [`fit_over`]'s Taylor form, `K` at least the degree; `None` when the middle is not finite.
@@ -799,7 +1088,7 @@ struct Enough {
 }
 
 /// SU6's branch and bound on `|F - C|` over the span, cut first at the source's breaks inside
-/// it (module docs).
+/// it (module docs), run to its end.
 fn branch_and_bound<S: CurveFn<D>, const D: usize>(
     source: &Source<'_, S, D>,
     fit: &NurbsCurve<D>,
@@ -809,81 +1098,164 @@ fn branch_and_bound<S: CurveFn<D>, const D: usize>(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Span, FitError> {
-    let Enough {
-        within,
-        known,
-        past,
-    } = enough;
-    let (lo, hi) = (span.min(), span.max());
-    let mut ts = vec![lo];
-    ts.extend(cuts.iter().copied().filter(|&c| lo < c && c < hi));
-    ts.push(hi);
-    let mut gs = Vec::with_capacity(ts.len());
-    for &t in &ts {
-        gs.push(at_point(source.curve, fit, t, budget)?);
+    let ends = (
+        at_point(source.curve, fit, span.min(), budget)?,
+        at_point(source.curve, fit, span.max(), budget)?,
+    );
+    Bound::start(source, fit, span, ends, cuts, enough, budget)?.finish(source, fit, budget, stop)
+}
+
+/// A span's branch and bound part way: its pieces, the largest `|g|` and the widest enclosure
+/// found at a point, and whether it has reached its end. Its bound so far ([`Bound::top`])
+/// never rises as it goes on, and every step is the same whenever it is taken, so a search
+/// that only needs to know which span has the largest bound can stop each span's early (the
+/// rest at most the largest finished one) and finish it later to the same bits.
+struct Bound {
+    span: Extent1d,
+    enough: Enough,
+    heap: BinaryHeap<Piece>,
+    largest: f64,
+    width: f64,
+    pieces: usize,
+    finished: bool,
+}
+
+impl Bound {
+    /// The span's first pieces: cut at the source's breaks inside it, `|g|` at its ends given
+    /// (`ends`) and enclosed at every cut.
+    fn start<S: CurveFn<D>, const D: usize>(
+        source: &Source<'_, S, D>,
+        fit: &NurbsCurve<D>,
+        span: Extent1d,
+        ends: (Ivl, Ivl),
+        cuts: &[f64],
+        enough: Enough,
+        budget: &mut Budget,
+    ) -> Result<Self, FitError> {
+        let (lo, hi) = (span.min(), span.max());
+        let mut ts = vec![lo];
+        ts.extend(cuts.iter().copied().filter(|&c| lo < c && c < hi));
+        ts.push(hi);
+        let mut gs = Vec::with_capacity(ts.len());
+        gs.push(ends.0);
+        for &t in ts.iter().skip(1).take(ts.len() - 2) {
+            gs.push(at_point(source.curve, fit, t, budget)?);
+        }
+        gs.push(ends.1);
+        let largest = gs.iter().fold(0.0_f64, |m, g| m.max(g.mag()));
+        let width = gs.iter().fold(0.0_f64, |m, g| m.max(g.hi - g.lo));
+        let mut heap = BinaryHeap::with_capacity(2 * MAX_PIECES);
+        for (t, g) in ts.windows(2).zip(gs.windows(2)) {
+            let (&[a, b], &[ga, gb]) = (t, g) else {
+                continue;
+            };
+            let upper = over_piece(source, fit, (a, b), (ga, gb), budget)?;
+            heap.push(Piece {
+                a,
+                b,
+                ga,
+                gb,
+                upper,
+            });
+        }
+        let pieces = heap.len();
+        Ok(Self {
+            span,
+            enough,
+            heap,
+            largest,
+            width,
+            pieces,
+            finished: false,
+        })
     }
-    let mut largest = gs.iter().fold(0.0_f64, |m, g| m.max(g.mag()));
-    let mut width = gs.iter().fold(0.0_f64, |m, g| m.max(g.hi - g.lo));
-    let mut heap = BinaryHeap::with_capacity(2 * MAX_PIECES);
-    for (t, g) in ts.windows(2).zip(gs.windows(2)) {
-        let (&[a, b], &[ga, gb]) = (t, g) else {
-            continue;
-        };
-        let upper = over_piece(source, fit, (a, b), (ga, gb), budget)?;
-        heap.push(Piece {
-            a,
-            b,
-            ga,
-            gb,
-            upper,
-        });
+
+    /// The bound so far: the largest piece's.
+    fn top(&self) -> f64 {
+        self.heap.peek().map_or(f64::INFINITY, |p| p.upper)
     }
-    let mut pieces = heap.len();
-    loop {
-        let Some(&top) = heap.peek() else {
+
+    /// One step: the largest piece halved, or the search marked finished when it is enough
+    /// ([`Enough`]), at [`MAX_PIECES`], or the piece has no floating-point room.
+    fn step<S: CurveFn<D>, const D: usize>(
+        &mut self,
+        source: &Source<'_, S, D>,
+        fit: &NurbsCurve<D>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), FitError> {
+        if self.finished {
+            return Ok(());
+        }
+        let Enough {
+            within,
+            known,
+            past,
+        } = self.enough;
+        let Some(&top) = self.heap.peek() else {
             return Err(FitError::Defect {
                 why: "a span has at least one piece",
             });
         };
-        let close = (1.0 + CLOSE) * largest;
-        let shown_past = past && largest > within;
+        let close = (1.0 + CLOSE) * self.largest;
+        let shown_past = past && self.largest > within;
         if top.upper <= within
             || top.upper <= close
             || known <= close
             || shown_past
-            || pieces >= MAX_PIECES
+            || self.pieces >= MAX_PIECES
         {
-            break;
+            self.finished = true;
+            return Ok(());
         }
         stop.check()?;
         let Some(m) = middle(top.a, top.b) else {
-            break;
+            self.finished = true;
+            return Ok(());
         };
-        heap.pop();
+        self.heap.pop();
         let gm = at_point(source.curve, fit, m, budget)?;
-        largest = largest.max(gm.mag());
-        width = width.max(gm.hi - gm.lo);
+        self.largest = self.largest.max(gm.mag());
+        self.width = self.width.max(gm.hi - gm.lo);
         let left = over_piece(source, fit, (top.a, m), (top.ga, gm), budget)?;
         let right = over_piece(source, fit, (m, top.b), (gm, top.gb), budget)?;
-        heap.push(Piece {
+        self.heap.push(Piece {
             b: m,
             gb: gm,
             upper: left.min(top.upper),
             ..top
         });
-        heap.push(Piece {
+        self.heap.push(Piece {
             a: m,
             ga: gm,
             upper: right.min(top.upper),
             ..top
         });
-        pieces += 1;
+        self.pieces += 1;
+        Ok(())
     }
-    let bound = heap.peek().map_or(f64::INFINITY, |p| p.upper);
-    Ok(Span {
-        extent: span,
-        bound,
-        method: Method::Interval,
-        width,
-    })
+
+    /// The search run to its end, and the span's bound.
+    fn finish<S: CurveFn<D>, const D: usize>(
+        mut self,
+        source: &Source<'_, S, D>,
+        fit: &NurbsCurve<D>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Span, FitError> {
+        while !self.finished {
+            self.step(source, fit, budget, stop)?;
+        }
+        Ok(self.span())
+    }
+
+    /// The span's bound as it stands.
+    fn span(&self) -> Span {
+        Span {
+            extent: self.span,
+            bound: self.top(),
+            method: Method::Interval,
+            width: self.width,
+        }
+    }
 }

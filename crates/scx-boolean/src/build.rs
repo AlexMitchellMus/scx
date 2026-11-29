@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{
     Brep, Changes, Document, EdgeId, EdgeShape, Entity, FaceId, FaceSide, LoopRecord,
-    PcurveWriteError, RegionId, ShellId, ShellRecord, UseGeom, VertexId,
+    PcurveWriteError, RegionId, ShellId, ShellRecord, UseGeom, UvSide, VertexId,
 };
 use scx_curve::Curve;
 use scx_mass::Sign;
@@ -43,12 +43,12 @@ use scx_nurbs::Approach;
 use scx_ssi::analytic::{self, Intersection};
 use scx_surface::Closed;
 
-use crate::cells::{self, Rule, pick};
+use crate::cells::{self, Labels, Membership, Rule, pick};
 use crate::classify::{Classes, Joins, material_back};
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::faceface::FaceFace;
 use crate::geom::{Operands, Side, recorded};
-use crate::imprint::{Imprint, loops_error, ring, shoelace};
+use crate::imprint::{Imprint, loops_error, pole_use, ring, shoelace};
 use crate::pinch;
 
 /// Two uses' middles closer than this in uv are one place: a cut, not a seam.
@@ -67,6 +67,8 @@ struct Kept {
     of: FaceId,
     back: bool,
     both: Option<bool>,
+    /// The cells on its (front, back) sides.
+    cells: [Membership; 2],
 }
 
 impl Kept {
@@ -79,7 +81,63 @@ impl Kept {
     }
 }
 
-/// Selects, merges and finishes `m`'s draft for `rule`.
+/// A built result, with the cell each region is when asked for.
+pub(crate) struct Built {
+    pub(crate) body: Brep,
+    pub(crate) changes: Changes,
+    pub(crate) cells: Option<BTreeMap<RegionId, Membership>>,
+}
+
+/// Whether the result loses the tangent contact `e` at `side`'s face `of`: no kept piece
+/// of `of` is cut by `e`, yet one runs across `e`'s midpoint (inside it, or too near its
+/// boundary to tell). Where the pieces of `of` round `e` are all dropped (a cell's wall,
+/// or a face coincident with a kept face of the other side, in a walls build), the
+/// result has no face of `of` there to lose the contact in.
+fn loses(
+    m: &Imprint,
+    e: EdgeId,
+    side: Side,
+    of: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let pieces: Vec<_> = m
+        .pieces
+        .get(&(side, of))
+        .into_iter()
+        .flatten()
+        .filter_map(|&p| m.draft.face(p))
+        .collect();
+    if pieces
+        .iter()
+        .any(|f| f.uses().any(|u| u.record().edge == e))
+    {
+        return Ok(false);
+    }
+    let Some(EdgeShape::Curve { curve, interval }) =
+        m.draft.edge(e).and_then(scx_brep::Edge::shape)
+    else {
+        return Err(defect());
+    };
+    let at = curve.point(0.5 * (interval.min() + interval.max()));
+    for view in pieces {
+        let domain = view.uv_box();
+        let uv = view
+            .surface()
+            .invert(at, None, domain.as_ref(), budget, stop)
+            .map_err(|_| defect())?
+            .foot()
+            .at;
+        if !matches!(view.contains_uv(uv), Some(UvSide::Outside)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Selects, merges and finishes `m`'s draft for `rule`, `a`'s regions the cells `labels`
+/// says; with the cell of each of the result's regions where `cells` (a selection whose
+/// regions are each one cell: the merge's walls).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build(
     ops: Operands<'_>,
@@ -87,23 +145,29 @@ pub(crate) fn build(
     ff: &FaceFace,
     cls: &Classes,
     rule: &Rule<'_>,
+    labels: Labels<'_>,
+    cells: bool,
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(Brep, Changes), BooleanError> {
+) -> Result<Built, BooleanError> {
     let mut kept: BTreeMap<FaceId, Kept> = BTreeMap::new();
     for (&f, &(side, of)) in &cls.owner {
         let c = cls.class.get(&f).copied().ok_or_else(defect)?;
-        match pick(rule, side, c) {
-            Some(p) => {
-                let back = material_back(ops.of(side), of)? != p.flip;
+        let back = material_back(ops.of(side), of)?;
+        let picked = labels
+            .sides(ops, side, of, c, back)?
+            .and_then(|sides| Some((sides, pick(rule, sides, back)?)));
+        match picked {
+            Some((sides, p)) => {
                 kept.insert(
                     f,
                     Kept {
                         side,
                         of,
-                        back,
+                        back: p.back,
                         both: p.both,
+                        cells: sides,
                     },
                 );
             }
@@ -121,13 +185,6 @@ pub(crate) fn build(
     // A tangent line or circle that ends inside a face (BO22): a section, or an edge of
     // one side lying inside the other's face. That face's trace drops it as a cut that
     // dangles, so where both sides of it are kept the result would lose the contact.
-    let cut_by = |e: EdgeId, side: Side, of: FaceId| {
-        m.pieces.get(&(side, of)).into_iter().flatten().any(|&p| {
-            m.draft
-                .face(p)
-                .is_some_and(|f| f.uses().any(|u| u.record().edge == e))
-        })
-    };
     let lost = |at: FaceId| {
         Err(BooleanError::Unsupported(BooleanUnsupported::NonManifold {
             at: Entity::Face(at),
@@ -138,7 +195,7 @@ pub(crate) fn build(
             continue;
         }
         for (side, of) in [Side::A, Side::B].into_iter().zip(s.faces) {
-            if !cut_by(e, side, of) {
+            if loses(&m, e, side, of, budget, stop)? {
                 return lost(of);
             }
         }
@@ -151,7 +208,7 @@ pub(crate) fn build(
                 .any(|f| kept.values().any(|k| (k.side, k.of) == (l.side, f.face)))
         });
         let face_kept = kept.values().any(|k| (k.side, k.of) == (other, l.face));
-        if edge_kept && face_kept && !cut_by(e, other, l.face) {
+        if edge_kept && face_kept && loses(&m, e, other, l.face, budget, stop)? {
             return lost(l.face);
         }
     }
@@ -191,7 +248,31 @@ pub(crate) fn build(
     if body.bounding_box().is_none() && body.faces().next().is_some() {
         return Err(defect());
     }
-    Ok((body, changes))
+    let cells = cells.then(|| region_cells(&body, &kept)).transpose()?;
+    Ok(Built {
+        body,
+        changes,
+        cells,
+    })
+}
+
+/// The cell of each of `body`'s regions, read from the kept faces bounding it: every face
+/// of a region must say one cell, and the outside none.
+fn region_cells(
+    body: &Brep,
+    kept: &BTreeMap<FaceId, Kept>,
+) -> Result<BTreeMap<RegionId, Membership>, BooleanError> {
+    let mut cells = BTreeMap::from([(body.outside().id(), Membership::NONE)]);
+    for face in body.faces() {
+        let k = kept.get(&face.id()).ok_or_else(defect)?;
+        for (fs, m) in [FaceSide::Front, FaceSide::Back].into_iter().zip(k.cells) {
+            let r = face.shell(fs).region().id();
+            if *cells.entry(r).or_insert(m) != m {
+                return Err(defect());
+            }
+        }
+    }
+    Ok(cells)
 }
 
 const fn defect() -> BooleanError {
@@ -217,6 +298,10 @@ fn merge(
         let Some(view) = m.draft.edge(e) else {
             continue;
         };
+        // A collapsed edge (a pole) is one point: faces meeting there alone stay apart.
+        if matches!(view.shape(), Some(EdgeShape::Collapsed)) {
+            continue;
+        }
         let fins: Vec<_> = view.fins().collect();
         let (Some(f0), Some(f1), 2) = (fins.first(), fins.get(1), fins.len()) else {
             continue;
@@ -360,7 +445,7 @@ type At = (FaceId, usize, usize);
 /// (BO22: a ruling cut through a periodic face rim to rim, the pieces joined again): then
 /// the seam stays and the pieces' own pcurves are kept.
 fn splice(
-    m: &Imprint,
+    m: &mut Imprint,
     faces: &[FaceId],
     survivor: FaceId,
     kept: &BTreeMap<FaceId, Kept>,
@@ -378,9 +463,10 @@ fn splice(
 
 /// [`splice`], keeping the seam where `seams`; the exact writer's refusal is returned for
 /// [`splice`] to read.
+/// A refused try may leave pole edges ([`pole_use`]) no face bounds; [`edges`] sweeps them.
 #[expect(clippy::too_many_lines, reason = "one walk over the group's loops")]
 fn spliced(
-    m: &Imprint,
+    m: &mut Imprint,
     faces: &[FaceId],
     survivor: FaceId,
     kept: &BTreeMap<FaceId, Kept>,
@@ -422,7 +508,9 @@ fn spliced(
         let (Some(&p), Some(&q), 2) = (at.first(), at.get(1), at.len()) else {
             continue;
         };
-        if p.0 == q.0 {
+        // A pole is no edge inside: the pieces meet there at a point, and the face goes on
+        // passing it (each pass its own collapsed edge, [`pole_use`]).
+        if p.0 == q.0 || is_collapsed(m, e) {
             continue;
         }
         let fins_inside = m
@@ -518,11 +606,17 @@ fn spliced(
                     .map(LoopRecord::new)
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let mut seen = BTreeSet::new();
+        for u in loops.iter_mut().flat_map(|l| l.uses.iter_mut()) {
+            if is_collapsed(m, u.edge) {
+                u.edge = pole_use(&mut m.draft, &mut seen, u.edge, u.sense)?;
+            }
+        }
         let area = |lp: &LoopRecord| shoelace(&ring(lp));
         loops.sort_by(|p, q| area(q).total_cmp(&area(p)));
         return Ok(Ok(loops));
     }
-    let seqs: Vec<Vec<(EdgeId, Sense)>> = cycles
+    let mut seqs: Vec<Vec<(EdgeId, Sense)>> = cycles
         .into_iter()
         .map(|c| {
             c.into_iter()
@@ -538,8 +632,21 @@ fn spliced(
                 .collect::<Result<Vec<_>, _>>()
         })
         .collect::<Result<_, _>>()?;
+    let mut seen = BTreeSet::new();
+    for (edge, sense) in seqs.iter_mut().flatten() {
+        if is_collapsed(m, *edge) {
+            *edge = pole_use(&mut m.draft, &mut seen, *edge, *sense)?;
+        }
+    }
     let view = m.draft.face(survivor).ok_or_else(defect)?;
     Ok(m.draft.exact_loops(view.surface(), &seqs, &doc))
+}
+
+/// Whether draft edge `e` is collapsed (a pole, or a lone vertex's).
+fn is_collapsed(m: &Imprint, e: EdgeId) -> bool {
+    m.draft
+        .edge(e)
+        .is_some_and(|v| matches!(v.shape(), Some(EdgeShape::Collapsed)))
 }
 
 /// Removes the edges no face bounds and refuses an edge one face bounds, unless `free`
@@ -888,7 +995,17 @@ fn shells(
                 known.insert(*root, flip(s));
             }
         }
-        pinch::nest(&mut m.draft, &all, &mirrored, &known, doc, budget, stop)?;
+        let measure = pinch::Measure::Volume;
+        pinch::nest(
+            &mut m.draft,
+            &all,
+            &mirrored,
+            &known,
+            measure,
+            doc,
+            budget,
+            stop,
+        )?;
         unused(m, &claimed);
     }
     Ok(())

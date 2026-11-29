@@ -4090,7 +4090,7 @@ Removed on purpose (each proved a placeholder that ST2 replaces):
 ### 32.6 Measurements
 
 Release build, best of 5, second build machine (load average 8 to 12). Before (main
-22c15d8) and after were run back to back by the same throwaway timer, not committed. Work is
+15f0bc7) and after were run back to back by the same throwaway timer, not committed. Work is
 `Report::work`. Before, the seam, cut and grid cases are not a stitch at all: main refuses them
 with `edges_pending`, so the "before" time there is the time to refuse.
 
@@ -4722,7 +4722,7 @@ are hard to build from analytic sheets (ST4).
 
 ### 36.6 Measurements
 
-Release, server-class machine, median of 7 runs, before (main fb937a8) and after interleaved in
+Release, server-class machine, median of 7 runs, before (main bb1cbaf) and after interleaved in
 two rounds; allocations by a counting allocator outside the repository; *work* is the bench's
 budget used, in its deterministic units (`Report::work`; unchanged, as the algorithm is).
 
@@ -6295,6 +6295,213 @@ and its recipe tests unchanged).
 ### 46.6 Proposed 04 row
 
 | 11-28 | (For the owner's review) BW8b: `scx_bodyq::faces_on_one_surface(&Brep, seeds, keep, budget, stop) -> OneSurface { faces, stopped }`: the seeds and every face reached across a curve edge of two fins, on two faces of the same shells, run opposite senses, whose surfaces are `==` or two planes proved within `Resolution::approx` (ST5's rule, 74 §42.5); each edge that did not lead on is a `Stopped { edge, from, to, why }` with `NotCrossed::{Fins(n), Shells, Sense, Surface(NotOneSurface::{Kind, Crease, Opposite, Apart(Length), NoBox})}`; `keep` edges are not crossed. The proof moves from `scx-stitch` to `scx_surface::plane_bound` (`NotNear::{Crease, Opposite}`, `CREASE`), which both crates call; `merge_faces` answers are unchanged. Growth is by neighbours as the pin's, so a chain of planes each within `approx` of the next is grown through (open); quadrics on other frames and opposite planes are typed, not merged. Measured 4 work units and 3 to 4 us a face, 2 edge proofs per face, none for faces that share no edge | Amends ST5 (the proof lives in `scx-surface`); no new Cargo edge | 74 §46 |
+
+## 47. HL5 as built (11-28)
+
+Projection along a direction and the rim a whole-body sweep needs, in
+`crates/scx-hlr/src/along.rs`. This covers the 74 §1.3 rows "`plane_projection` / `curve_crossings`
+along a view direction" and "the sweep tool's silhouette", and it is the hlr side of 75 MK8. It
+reuses HL1's silhouettes, HL2's exact images (`project::pieces`) and HL3's outline and face
+states. No new Cargo edge: hlr → planar (HL2) and hlr → surface are already there.
+
+### 47.1 Public API
+
+```rust
+pub enum Projected { Curve { curve: Curve, shift: ParamShift }, Point(Point3), Flat(Line) }
+pub fn plane_projection(curve: &Curve, along: UnitVec3, onto: &Plane) -> Result<Projected, HlrError>;
+
+pub struct AlongCrossings { pub meets: Vec<AlongMeet>, pub overlaps: Vec<AlongOverlap> }
+pub struct AlongMeet { pub a: [f64; 2], pub b: [f64; 2], pub on_a: Point3, pub on_b: Point3,
+                       pub multiplicity: u32, pub exact: bool }
+pub struct AlongOverlap { pub a: [f64; 2], pub b: [f64; 2] }
+pub fn crossings_along(a: &Curve, over_a: Extent1d, b: &Curve, over_b: Extent1d, along: UnitVec3,
+                       res: Resolution, cx: &mut Cx<'_>) -> Result<AlongCrossings, HlrError>;
+
+pub enum Lean { Leading, Trailing, Along, Split, Sheet, Inside, Unsupported(Why), Unknown(LeanUnknown) }
+pub enum LeanUnknown { Silhouette(Undecided), NoEdge, Unplaced }
+pub struct FaceLean { pub face: FaceId, pub lean: Lean }
+pub struct SweepRim { pub silhouettes: Silhouettes, pub outline: Outline, pub faces: Vec<FaceLean> }
+pub fn sweep_rim(tool: &Brep, along: UnitVec3, cx: &mut Cx<'_>) -> Result<SweepRim, HlrError>;
+
+impl View { pub fn along(direction: Vec3) -> Result<View, HlrError>; }
+// HlrError gains Projected(CurveError), ImagePending { curve: Which }, Crossing(CrossError),
+// EndOn(SurfaceError); BadView gains InPlane.
+```
+
+`Lean` and `LeanUnknown` are `non_exhaustive`. `sweep_rim` emits the phases `hlr.silhouettes`,
+`hlr.outline` and `hlr.lean` under one budget, and charges one unit per face for the leans.
+
+### 47.2 Method
+
+- **`plane_projection`.** A parallel projection along `d` onto the plane through `q` with normal
+  `n` is the affine map `P(p) = p - ((p - q) . n / (d . n)) d`. Its linear part has columns
+  `e_i - d (e_i . n) / (d . n)` and its translation is `d (q . n) / (d . n)`. So the image is
+  `Curve::transformed`'s exact image under that `Affine`, with the `ParamShift` it returns. A line
+  stays a line, a circle or ellipse becomes an ellipse (a circle when its plane is square to
+  `d`), a parabola stays a parabola, a hyperbola stays a hyperbola, and a NURBS curve gets its
+  mapped control points. This is the pin's `plane_projection`, which built a NURBS image for
+  every conic.
+  Two images are not curves, and both are named:
+  - a line along `d` is `Point`;
+  - a conic whose plane holds `d` (`|z . d| <= PARALLEL`) is `Flat(Line)`, the line through the
+    image of its centre along the longer image of its frame's x and y.
+  A direction in the plane (`|d . n| <= PARALLEL`) is refused with `BadView::InPlane`.
+- **`crossings_along`** is the pin's `curve_crossings` with a direction. Both curves go through
+  one `Lens` (the `View::along` screen, origin at `a`'s start). If both have images, each pair of
+  image pieces whose boxes meet within the zone is crossed by `scx_planar::crossings` (PL6,
+  certified and complete), and both sides' brackets map back through each piece's `Map`. `on_a`
+  and `on_b` are the 3-D points at the brackets' middles.
+  - A line seen end on has a point for an image. The other curve is cut by the plane through the
+    line that holds the screen's x (`intersect_curve`). Hits whose image is level with the point
+    within the zone are kept. An overlap with that plane (a curve in it) is cut again by the plane
+    through the line that holds the screen's y.
+  - A tangency is multiplicity 2 with `exact: false`.
+  - Two lines both seen end on overlap over their whole ranges if their points coincide within
+    the zone.
+  - `tidy` merges overlaps that join and drops meets inside an overlap. A meet found twice (at a
+    piece joint, or at a closed curve's seam) is given once, keeping the larger multiplicity.
+  - A curve with no exact image yet is `ImagePending { curve: Which }`. That is a NURBS curve, or
+    a parabola or hyperbola seen edge on.
+- **Open conics get images.** `project::pieces` now gives a parabola one rational quadratic
+  Bézier (weight 1, apex `p(t0) + p'(t0) (t1 - t0) / 2`, `Map::Linear`). A hyperbola gets pieces of
+  half-span at most 1, each a rational quadratic with weight `cosh h`, apex
+  `o + (a cosh m x + b sinh m y) / cosh h`, and the new `Map::Hyperbolic`
+  (`t = m + ln((1 + x) / (1 - x))`, `x = tanh(h/2)(2s - 1)`). HL2's hidden lines and HL3's
+  outline images therefore have fewer `Pending` curves: only NURBS curves and edge-on open conics
+  remain.
+- **`sweep_rim`** computes `View::along(d)`, then HL1's silhouettes and HL3's outline in that
+  view, then one lean per face. HL3's face state (recognised quadric, rims, outward side) is shared
+  through `FaceState::of`. A face's lean is found in this order:
+  - a sheet face or an inner face is answered directly;
+  - a silhouette on it whose place is `Undecided` gives `Unknown(Silhouette)`;
+  - a proved silhouette stretch of positive length whose midpoint lies on the face gives `Split`;
+  - otherwise the sign of `n . d` at the midpoint of its first rim, with HL3's hair step when that
+    point is edge on (`lean_near`), decides between `Leading`, `Trailing` and `Along`. The sign is
+    constant on a face that no silhouette crosses.
+  HL3's `faces` is now `lean_near(..) > FACING`, which leaves its answers unchanged.
+- **`View::along`** needs no up. The silhouettes and outline along `d` do not depend on the
+  screen's turn about it, so the up is the world axis least aligned with `d` (x, then y, then z).
+
+### 47.3 Cases for and against
+
+1. *The curve projection lives in hlr, not planar (74 §1.3 said "planar (curves)").* For:
+   planar is 2-D. The 3-D map, the end-on line and the lift back to two 3-D curves need
+   scx-curve and scx-surface, which sit above planar, and hlr already has the exact image
+   machinery (HL2). Against: a caller that only crosses curves takes the hlr crate. It is small,
+   and make takes it anyway for MK8.
+2. *Exact images through `Curve::transformed`, not the pin's NURBS for every conic.* For: the
+   kind is kept, the image is exact, and its parameter is a closed-form shift. Against: nothing
+   found.
+3. *An end-on line is cut by planes, not sampled or refused.* For: it is exact
+   (`intersect_curve` is complete for analytic curves) and covers the common sweep case of an edge
+   along the motion. Against: two planes for a curve lying in the first one, and a NURBS other
+   curve follows `intersect_curve`'s NURBS support.
+4. *`sweep_rim` is a translation's rim only.* For: only a translation moves every point the same
+   way, and that is the case where the rim is the parallel silhouette. Against: MK8's rotational and
+   screw sweeps need `n . v(p) = 0` with `v(p) = w x (p - o) + h w`. The pin approximates that by
+   viewing along the tangent at the box centre's path, which is wrong in general:
+   - a cube turning about the x axis: the rim on its top face is the line `y = 0`, not an edge;
+   - a sphere about an axis off its centre: the rim is the great circle normal to the centre's
+     velocity, and the pin's view direction gives it only when that tangent is that velocity.
+   This is left to MK8 as an open question (47.6).
+5. *A face's lean comes from silhouette midpoints plus one rim point, not samples.* For: on a face
+   no silhouette crosses, `n . d` has one sign (the silhouette is its zero set), so one point
+   decides it. Against: a face with neither a boundary edge nor a proved silhouette is
+   `Unknown(NoEdge)`. A closed smooth face always has a silhouette in every direction, so no test
+   reaches it.
+6. *The 3-D `along: None` crossing (two curves meeting in space) is not here.* It belongs to
+   scx-curve (the pin's `curve_crossings` with no direction) and is out of HL5's scope.
+
+**PL6 fix found by these tests.** `scx_planar::crossings` stopped refining a simple root at the
+first halving point whose value it could not sign. A root exactly at a dyadic parameter (two
+symmetric lines; HL5's skew-lines case, where one root is at 3/4) therefore came back as a bracket
+of half the curve (`b = [0.5, 1.0]`), with the other side's bracket about 0.01 wide. `refine` now
+narrows such a root from both sides by point values (`straddle`, two bisections of at most
+`MAX_DEPTH` steps). The brackets hold the truth and are a few zones wide (`[0.249994, 0.250006]`,
+`[0.749996, 0.750004]`). There is a new planar test,
+`a_crossing_at_a_halving_point_is_narrowed_to_the_resolution`. All PL6 and HL2 tests are unchanged.
+
+### 47.4 Tests (`crates/scx-hlr/tests/along.rs`, 18; truth is closed form)
+
+- Projection, every point of the image checked against `P(p)` at 65 parameters:
+  - a circle tilted by θ is the ellipse with semi-axes `r` and `r cos θ`, about the projected
+    centre;
+  - a circle square to `d` is a circle;
+  - a line, circle, ellipse, parabola and hyperbola projected obliquely keep their kind;
+  - a line along `d` is the `Point`;
+  - an edge-on circle lies on its `Flat` line;
+  - `InPlane` is refused.
+- Crossings, checked by certified brackets holding the closed form:
+  - the pin's case (lines at `z = 0` and `z = 3` along `-z`, `a = b = 0.5`);
+  - skew lines joined by `2.5 d` (`a = 0.25`, `b = 0.75`, `on_b` the moved point);
+  - a circle against a line lifted along `d` in three directions (`π/6`, `5π/6`, `±√3`);
+  - a meet at a circle's seam given once;
+  - an end-on line against a circle (`π/4`, both orders) and against a line, two end-on lines over
+    one point (an overlap) and over two (nothing);
+  - coincident images (an overlap `[0.5, 2] / [0, 1.5]`);
+  - a parabola at `t = ±2` and a hyperbola at `±acosh 2`;
+  - an edge-on parabola is `ImagePending { curve: B }`.
+- Sweep rim:
+  - a cube along `+z` (top `Leading`, bottom `Trailing`, sides `Along`, four bottom edges of
+    outline, no silhouettes), with the roles swapped along `-z`;
+  - a cube along its diagonal (three `Leading`, three `Trailing`, six outline stretches);
+  - a cylinder across its axis (wall `Split` at the generators `y = ±2`, each over the height 5,
+    caps `Along`) and along it (wall `Along`, caps lead and trail);
+  - a sphere in three directions (`Split`, one great circle of radius 3 normal to `d`);
+  - `View::along` fixed by the direction alone, with zero refused.
+- `project.rs` unit test `open_conic_images_map_back_to_their_parameters` (parabola and hyperbola
+  pieces through their `Map`, edge-on parabola `Pending`). `along.rs` unit test
+  `swapping_twice_is_the_identity`.
+- No test removed. Updated: `Pending`/`NoImage` docs (open conics are no longer pending unless
+  edge on).
+
+### 47.5 Measurements
+
+These are throwaway timers in a release build, taking the mean of 2,000 calls after a warm-up, with
+a fresh `Scratch` per call. The direction is (0.3, 0.9, -0.2). "Before" is what a caller had
+until now, HL1's `silhouettes` plus HL3's `outline` in one view. "After" is `sweep_rim`, which
+adds `View::along` and the lean pass.
+
+| Tool | before (µs) | after (µs) | added |
+|---|---|---|---|
+| block (6 planes) | 66.9 | 87.5 | +20.6 (+31 %) |
+| cylinder (2 planes, 1 wall) | 139.6 | 161.0 | +21.4 (+15 %) |
+| cone (frustum) | 205.9 | 232.8 | +26.9 (+13 %) |
+| sphere | 0.49 | 0.88 | +0.39 |
+| torus | 0.83 | 1.32 | +0.49 |
+
+The added work is one face state (quadric recognition, rims, outward side) and at most one
+`lean_near` per face, about 3.5 µs a face. It is linear in faces. No existing caller's work
+changes: `silhouettes`, `outline` and `hidden_lines` run the same code, and HL3's `faces` is the
+same test through `lean_near`. `crossings_along` costs 8.9 µs for a line pair, 24.7 µs for a
+circle against a line (two image pieces crossed), and 2.6 µs for an end-on line against a circle
+(two plane cuts). The PL6 fix adds work only when a split value is unsigned. Before the fix,
+that case stopped at once with a wrong-width bracket. Now it runs at most `2 MAX_DEPTH` point
+evaluations, about 40 in the skew-lines case. A root at a signed split costs the same as before.
+
+### 47.6 Open questions
+
+1. **MK8's rotational and screw rim.** `n . (w x (p - o) + h w) = 0` is a closed form on planes
+   (a line), and on cylinders and spheres about a parallel axis. A general quadric under rotation
+   gives a quartic. Should hlr own a `turn_rim(tool, axis, pitch)` built like HL1 (curves per face,
+   exact where closed form, typed `Pending` otherwise)? Or should MK8 keep the pin's
+   tangent-at-the-centre view and accept its known error? I recommend the first, so that MK8 does
+   not port a wrong rim.
+2. `sweep_rim` runs the quadric recognition per face three times (HL1, HL3 and the lean pass). A
+   shared per-face cache across the three passes would remove two of them. The cost is in 47.5.
+3. `crossings_along` with a NURBS curve waits on step 5's NURBS images (as HL2 and HL3 do).
+
+### 47.7 Proposed 04 row
+
+| 11-28 | (For the owner's review) HL5: projection along a direction and the sweep tool's rim (74 §47), in `scx_hlr`.
+- `plane_projection(curve, along, onto) -> Projected { Curve { curve, shift }, Point, Flat(Line) }`: the exact image under the projection's affine map, of the same kind. A direction in the plane is refused with `BadView::InPlane`.
+- `crossings_along(a, over_a, b, over_b, along, res, cx) -> AlongCrossings`: certified meets with both parameters and 3-D points, plus overlaps. It uses PL6 over the exact images. A line seen end on is found by plane cuts. A curve with no image yet is `ImagePending { curve }`.
+- `sweep_rim(tool, along, cx) -> SweepRim { silhouettes, outline, faces: Vec<FaceLean> }`, with each face `Leading`, `Trailing`, `Along`, `Split` or typed unknown.
+- `View::along(d)` needs no up.
+- Parabola and hyperbola images are exact, so HL2 and HL3 have fewer `Pending` curves.
+- PL6 fix: a root at an unsigned halving point is narrowed from both sides, where it used to be a half-curve bracket.
+
+Translation only: a turn's or a screw's rim (`n . v(p) = 0`) is MK8's open question. | For: exact images keep the kind and a closed-form parameter. Crossings are certified, with no samples or tolerance but the resolution. MK8 gets the split curves, the outline and the face leans in one call and one budget. Against: `sweep_rim` adds about 3.5 µs per face (+13-31 % over silhouettes plus outline), because it recognises each face's quadric a third time. NURBS curves and edge-on open conics wait on step 5. The rotational rim is not built. | 74 §47 |
 
 ## 49. BW8c as built (11-28)
 
