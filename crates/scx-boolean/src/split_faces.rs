@@ -41,7 +41,7 @@ use scx_curve::Curve;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::{CrossError, crossings};
+use scx_planar::{Atom, CrossError, Which, crossings};
 use scx_ssi::analytic::Contact;
 use scx_surface::{Surface, SurfaceKind};
 
@@ -55,7 +55,6 @@ use crate::imprint::imprint as stage5;
 use crate::imprint_curves::{place, segment};
 use crate::imprint_op::finish_target;
 use crate::pairs::face_pairs;
-use crate::planar::{Atom, polish, split};
 use crate::points::Point;
 use crate::section;
 use crate::split::{SplitRefusal, SplitUnsupported, Tool};
@@ -459,9 +458,7 @@ fn atoms(c: &Cut, k: usize, frame: &Frame) -> Option<Vec<Atom>> {
         return None;
     }
     let seg = segment(&c.curve, &c.t, whole(c), frame);
-    let mut out = Vec::new();
-    split(seg, Side::A, k, &mut out);
-    Some(out)
+    Some(Atom::split(seg, Which::A, k))
 }
 
 /// The parameter of `c`'s curve at `p`, inside its span's turn for a closed conic.
@@ -625,11 +622,11 @@ fn planar_meets(
     let mut at = Vec::new();
     for p in &pa {
         for q in &qa {
-            if p.bbox.apart(&q.bbox, res.zone().mm()) {
+            if p.bbox().apart(&q.bbox(), res.zone().mm()) {
                 continue;
             }
             let found =
-                crossings(&p.conic, &q.conic, res, budget, cx.stop).map_err(|e| match e {
+                crossings(p.conic(), q.conic(), res, budget, cx.stop).map_err(|e| match e {
                     CrossError::Exhausted(x) => BooleanError::of_budget(x),
                     CrossError::Stopped(_) => BooleanError::Cancelled,
                     _ => BooleanError::Unsupported(BooleanUnsupported::PlanarUndecided),
@@ -637,7 +634,7 @@ fn planar_meets(
             if !found.overlaps.is_empty() {
                 return Ok(Some(Meet::Along));
             }
-            at.extend(found.meets.iter().map(|m| place(frame, polish(p, q, m.at))));
+            at.extend(found.meets.iter().map(|m| place(frame, p.polish(q, m.at))));
         }
     }
     Ok(Some(Meet::At(at)))
