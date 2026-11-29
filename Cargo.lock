@@ -929,6 +929,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "scx-teeth"
+version = "0.1.0"
+dependencies = [
+ "scx-num",
+ "scx-nurbs",
+]
+
+[[package]]
 name = "scx-tess"
 version = "0.1.0"
 dependencies = [

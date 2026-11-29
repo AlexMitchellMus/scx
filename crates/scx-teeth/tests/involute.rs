@@ -93,10 +93,8 @@ fn cases() -> Vec<(&'static str, InvoluteRack)> {
 }
 
 fn cut(name: &str, e: &InvoluteRack) -> RackCut {
-    match e.cut() {
-        Ok(c) => c,
-        Err(err) => panic!("{name}: refused: {err}"),
-    }
+    e.cut()
+        .unwrap_or_else(|err| panic!("{name}: refused: {err}"))
 }
 
 /// `n + 1` parameters evenly over `[lo, hi]`.
@@ -402,8 +400,7 @@ impl Rack {
             let t = ((u - c[0]) * dir[0] + (v - c[1]) * dir[1]).max(0.0);
             fmath::hypot(u - c[0] - t * dir[0], v - c[1] - t * dir[1])
         };
-        let between =
-            fmath::hypot(
+        let between = fmath::hypot(
             u - u.clamp(self.left[0], self.right[0].max(self.left[0])),
             v - self.left[1],
         );
@@ -548,25 +545,29 @@ fn what_cannot_be_cut_is_refused_by_its_cause() {
         why(InvoluteRack {
             pressure_angle: deg(89.0),
             ..ok
-        }), Some(TipRoundsOverlap)
+        }),
+        Some(TipRoundsOverlap)
     );
     assert_eq!(
         why(InvoluteRack {
             pressure_angle: FRAC_PI_2,
             ..ok
-        }), Some(TipRoundsOverlap)
+        }),
+        Some(TipRoundsOverlap)
     );
     assert_eq!(
         why(InvoluteRack {
             tip_round: 0.6,
             ..ok
-        }), Some(TipRoundsOverlap)
+        }),
+        Some(TipRoundsOverlap)
     );
     assert_eq!(
         why(InvoluteRack {
             tip_round: 1.3,
             ..ok
-        }), Some(RootAboveTipRound)
+        }),
+        Some(RootAboveTipRound)
     );
     assert_eq!(
         out_of_range(why(InvoluteRack {
@@ -579,32 +580,37 @@ fn what_cannot_be_cut_is_refused_by_its_cause() {
         why(InvoluteRack {
             addendum: 4.0,
             ..ok
-        }), Some(PointedBelowTip)
+        }),
+        Some(PointedBelowTip)
     );
     assert_eq!(
         why(InvoluteRack {
             addendum: -2.0,
             ..ok
-        }), Some(NoFlankLeft)
+        }),
+        Some(NoFlankLeft)
     );
     assert_eq!(
         why(InvoluteRack {
             dedendum: 4.9,
             teeth: 5,
             ..ok
-        }), Some(RootInsideAxis)
+        }),
+        Some(RootInsideAxis)
     );
     assert_eq!(
         why(InvoluteRack {
             thinning: 10.0,
             ..ok
-        }), Some(ToothThickness)
+        }),
+        Some(ToothThickness)
     );
     assert_eq!(
         why(InvoluteRack {
             thinning: -10.0,
             ..ok
-        }), Some(ToothThickness)
+        }),
+        Some(ToothThickness)
     );
     assert_eq!(
         out_of_range(why(InvoluteRack {
@@ -617,7 +623,8 @@ fn what_cannot_be_cut_is_refused_by_its_cause() {
         why(InvoluteRack {
             module: 1e308,
             ..ok
-        }), Some(Overflow)
+        }),
+        Some(Overflow)
     );
     let c = cut("ok", &ok);
     for radius in [5.0, f64::NAN, c.tip_radius() * 1.01] {
@@ -749,37 +756,43 @@ fn hub_spaces_that_cannot_be_made_are_refused_by_their_cause() {
         why(HubSpaces {
             space_width: 100.0,
             ..ok
-        }), Some(SpacesAsWideAsPitch)
+        }),
+        Some(SpacesAsWideAsPitch)
     );
     assert_eq!(
         why(HubSpaces {
             minor_radius: 10.0,
             ..ok
-        }), Some(TipsBelowBase)
+        }),
+        Some(TipsBelowBase)
     );
     assert_eq!(
         why(HubSpaces {
             major_radius: ok.minor_radius,
             ..ok
-        }), Some(RootsInsideRound)
+        }),
+        Some(RootsInsideRound)
     );
     assert_eq!(
         why(HubSpaces {
             fillet_radius: 1.6,
             ..ok
-        }), Some(RootRoundsOverlap)
+        }),
+        Some(RootRoundsOverlap)
     );
     assert_eq!(
         why(HubSpaces {
             fillet_radius: 1.8,
             ..ok
-        }), Some(RootsInsideRound)
+        }),
+        Some(RootsInsideRound)
     );
     assert_eq!(
         why(HubSpaces {
             space_width: 4.6,
             ..ok
-        }), Some(SpacesMeetAtTips)
+        }),
+        Some(SpacesMeetAtTips)
     );
     assert_eq!(
         out_of_range(why(HubSpaces { teeth: 0, ..ok })),
