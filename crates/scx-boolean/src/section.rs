@@ -268,8 +268,8 @@ fn sheet(
 ) -> Result<Done<NoItems>, BooleanError> {
     let mut budget = cx.budget();
     let ops = Operands { a: body, b: tool };
-    let found = interfere_only(ops, only, &mut budget, cx.stop)?;
-    let ff = face_face(ops, &found, &mut budget, cx.stop)?;
+    let mut found = interfere_only(ops, only, &mut budget, cx.stop)?;
+    let ff = face_face(ops, &mut found, &mut budget, cx.stop)?;
     if let Some(c) = ff.coincident.first() {
         return Err(unsupported(SectionUnsupported::InPlane(c.faces[0])));
     }

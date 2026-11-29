@@ -1,18 +1,21 @@
 // Written for solidcorex. Apache-2.0.
-//! Exact plane predicates: the orientation of three points and whether a fourth lies inside
-//! the circle through three, as signs that are exact for every finite double input.
+//! Exact predicates: the orientation of three points in the plane, whether a fourth lies
+//! inside the circle through three, and the orientation of four points in space, as signs
+//! that are exact for every finite double input.
 //!
 //! Each predicate is Shewchuk's adaptive one ("Adaptive Precision Floating-Point Arithmetic
-//! and Fast Robust Geometric Predicates", 1997, `orient2dadapt` and `incircleadapt`):
+//! and Fast Robust Geometric Predicates", 1997, `orient2dadapt`, `incircleadapt` and
+//! `orient3dadapt`):
 //!
 //! - **A.** The determinant in floats, its sign returned when it clears the static bound
-//!   (`ccwerrboundA`, `iccerrboundA`). The bound assumes no product underflows, so a
-//!   determinant whose magnitude sum is below [`FILTER_FLOOR`] skips this stage.
+//!   (`ccwerrboundA`, `iccerrboundA`, `o3derrboundA`). The bound assumes no product
+//!   underflows, so a determinant whose magnitude sum is below [`FILTER_FLOOR`] skips this
+//!   stage.
 //! - **B.** The determinant of the rounded coordinate differences, exactly, in double
-//!   expansions on the stack; its sign when it clears `ccwerrboundB` / `iccerrboundB`, or
-//!   when every difference was exact.
+//!   expansions on the stack; its sign when it clears `ccwerrboundB` / `iccerrboundB` /
+//!   `o3derrboundB`, or when every difference was exact.
 //! - **C.** B plus the differences' first-order rounding errors, against `ccwerrboundC` /
-//!   `iccerrboundC`.
+//!   `iccerrboundC` / `o3derrboundC`.
 //! - **D.** The determinant exactly, in the crate's own expansions, whose terms carry their
 //!   own exponents, so no difference or product rounds, overflows or underflows.
 //!
@@ -30,6 +33,7 @@ use core::cmp::Ordering;
 use crate::eft::{fast_two_sum, two_prod, two_sum};
 use crate::expansion::Expansion as X;
 use crate::vector2d::Point2;
+use crate::vector3d::Point3;
 
 /// Half the machine epsilon, `2^-53`.
 const EPS: f64 = f64::EPSILON / 2.0;
@@ -193,6 +197,104 @@ pub fn incircle_exact(a: Point2, b: Point2, c: Point2, d: Point2) -> Ordering {
     sign(&det)
 }
 
+/// The sign of the orientation of `a`, `b`, `c`, `d` in space: the sign of the determinant
+/// whose rows are `a - d`, `b - d` and `c - d`, six times the signed volume of the
+/// tetrahedron `d, a, b, c` (Shewchuk's convention). `Greater` when `d` lies below the plane
+/// through `a`, `b`, `c`, "above" being the side from which the three appear
+/// counter-clockwise; `Less` when above; `Equal` when the four are coplanar. Exact.
+#[must_use]
+pub fn orient3d(a: Point3, b: Point3, c: Point3, d: Point3) -> Ordering {
+    let (adx, ady, adz) = (a.x - d.x, a.y - d.y, a.z - d.z);
+    let (bdx, bdy, bdz) = (b.x - d.x, b.y - d.y, b.z - d.z);
+    let (cdx, cdy, cdz) = (c.x - d.x, c.y - d.y, c.z - d.z);
+    let (bdxcdy, cdxbdy) = (bdx * cdy, cdx * bdy);
+    let (cdxady, adxcdy) = (cdx * ady, adx * cdy);
+    let (adxbdy, bdxady) = (adx * bdy, bdx * ady);
+    let det = adz * (bdxcdy - cdxbdy) + bdz * (cdxady - adxcdy) + cdz * (adxbdy - bdxady);
+    let permanent = (bdxcdy.abs() + cdxbdy.abs()) * adz.abs()
+        + (cdxady.abs() + adxcdy.abs()) * bdz.abs()
+        + (adxbdy.abs() + bdxady.abs()) * cdz.abs();
+    let bound = (7.0 + 56.0 * EPS) * EPS * permanent;
+    if permanent >= FILTER_FLOOR && permanent.is_finite() {
+        if det > bound {
+            return Ordering::Greater;
+        }
+        if -det > bound {
+            return Ordering::Less;
+        }
+    }
+    if in_range3(&[a, b, c, d])
+        && let Some(s) = orient3d_adapt(a, b, c, d, permanent)
+    {
+        return s;
+    }
+    orient3d_exact(a, b, c, d)
+}
+
+/// Stages B and C of [`orient3d`]; `None` when neither proves the sign.
+fn orient3d_adapt(a: Point3, b: Point3, c: Point3, d: Point3, permanent: f64) -> Option<Ordering> {
+    let (adx, ady, adz) = (a.x - d.x, a.y - d.y, a.z - d.z);
+    let (bdx, bdy, bdz) = (b.x - d.x, b.y - d.y, b.z - d.z);
+    let (cdx, cdy, cdz) = (c.x - d.x, c.y - d.y, c.z - d.z);
+    // `z * (p * q - r * s)` for one row, exactly.
+    let row = |z: f64, p: f64, q: f64, r: f64, s: f64| {
+        let (l1, l0) = two_prod(p, q);
+        let (r1, r0) = two_prod(r, s);
+        two_two_diff(l1, l0, r1, r0).scale::<8>(z)
+    };
+    let adet = row(adz, bdx, cdy, cdx, bdy);
+    let bdet = row(bdz, cdx, ady, adx, cdy);
+    let cdet = row(cdz, adx, bdy, bdx, ady);
+    let fin = adet.sum::<8, 16>(&bdet).sum::<8, 24>(&cdet);
+    let mut det = fin.estimate();
+    let bound = O3D_B * permanent;
+    if det >= bound || -det >= bound {
+        return Some(sgn(det));
+    }
+    let tails = [
+        diff_tail(a.x, d.x, adx),
+        diff_tail(a.y, d.y, ady),
+        diff_tail(a.z, d.z, adz),
+        diff_tail(b.x, d.x, bdx),
+        diff_tail(b.y, d.y, bdy),
+        diff_tail(b.z, d.z, bdz),
+        diff_tail(c.x, d.x, cdx),
+        diff_tail(c.y, d.y, cdy),
+        diff_tail(c.z, d.z, cdz),
+    ];
+    if tails == [0.0; 9] {
+        return Some(fin.sign());
+    }
+    let [adxt, adyt, adzt, bdxt, bdyt, bdzt, cdxt, cdyt, cdzt] = tails;
+    let bound = O3D_C * permanent + RESULT * det.abs();
+    det += (adz * ((bdx * cdyt + cdy * bdxt) - (bdy * cdxt + cdx * bdyt))
+        + adzt * (bdx * cdy - bdy * cdx))
+        + (bdz * ((cdx * adyt + ady * cdxt) - (cdy * adxt + adx * cdyt))
+            + bdzt * (cdx * ady - cdy * adx))
+        + (cdz * ((adx * bdyt + bdy * adxt) - (ady * bdxt + bdx * adyt))
+            + cdzt * (adx * bdy - ady * bdx));
+    (det >= bound || -det >= bound).then(|| sgn(det))
+}
+
+/// [`orient3d`] by the exact path alone.
+#[must_use]
+pub fn orient3d_exact(a: Point3, b: Point3, c: Point3, d: Point3) -> Ordering {
+    let diff = |p: Point3| {
+        (
+            X::difference(p.x, d.x),
+            X::difference(p.y, d.y),
+            X::difference(p.z, d.z),
+        )
+    };
+    let ((adx, ady, adz), (bdx, bdy, bdz), (cdx, cdy, cdz)) = (diff(a), diff(b), diff(c));
+    let cross = |px: &X, py: &X, qx: &X, qy: &X| px.mul(qy).sub(&qx.mul(py));
+    let det = adz
+        .mul(&cross(&bdx, &bdy, &cdx, &cdy))
+        .add(&bdz.mul(&cross(&cdx, &cdy, &adx, &ady)))
+        .add(&cdz.mul(&cross(&adx, &ady, &bdx, &bdy)));
+    sign(&det)
+}
+
 fn sign(x: &X) -> Ordering {
     x.sign().cmp(&0)
 }
@@ -212,19 +314,32 @@ const CCW_B: f64 = (2.0 + 12.0 * EPS) * EPS;
 const CCW_C: f64 = (9.0 + 64.0 * EPS) * EPS * EPS;
 const ICC_B: f64 = (4.0 + 48.0 * EPS) * EPS;
 const ICC_C: f64 = (44.0 + 576.0 * EPS) * EPS * EPS;
+const O3D_B: f64 = (3.0 + 28.0 * EPS) * EPS;
+const O3D_C: f64 = (26.0 + 288.0 * EPS) * EPS * EPS;
 const RESULT: f64 = (3.0 + 8.0 * EPS) * EPS;
 
 /// Whether every coordinate is zero or within `[2^-200, 2^250]`: then each value stages B
 /// and C form is a multiple of the least coordinate ulp to the fourth (at least `2^-1008`,
 /// normal) and below `2^1010`, so no product or sum in them underflows or overflows.
 fn in_range(points: &[Point2]) -> bool {
+    points
+        .iter()
+        .all(|p| in_range_value(p.x) && in_range_value(p.y))
+}
+
+/// [`in_range`] for points in space: stage B and C of [`orient3d`] multiply three
+/// differences, each value a multiple of the least ulp cubed and below `2^755`.
+fn in_range3(points: &[Point3]) -> bool {
+    points
+        .iter()
+        .all(|p| in_range_value(p.x) && in_range_value(p.y) && in_range_value(p.z))
+}
+
+/// Whether `v` is zero or of magnitude within `[2^-200, 2^250]`.
+fn in_range_value(v: f64) -> bool {
     const LO: f64 = 6.223_015_277_861_142e-61; // 2^-200
     const HI: f64 = 1.809_251_394_333_065_6e75; // 2^250
-    points.iter().all(|p| {
-        [p.x, p.y]
-            .iter()
-            .all(|&v| v == 0.0 || (LO..=HI).contains(&v.abs()))
-    })
+    v == 0.0 || (LO..=HI).contains(&v.abs())
 }
 
 /// The rounding error of `x = fl(a - b)`.
@@ -501,6 +616,159 @@ mod tests {
             assert_eq!(orient2d(a, b, c), orient2d(b, a, c).reverse());
             assert_eq!(incircle(a, b, c, d), incircle(b, c, a, d));
             assert_eq!(incircle(a, b, c, d), incircle(b, a, c, d).reverse());
+        }
+    }
+
+    fn q3(x: f64, y: f64, z: f64) -> Point3 {
+        Point3 { x, y, z }
+    }
+
+    /// Lattice points `k * 2^-30` with `|k| < 2^35`. A combination below of up to 17 of
+    /// them stays below `2^40`, so the differences are below `2^41` and a determinant below
+    /// `2^126` in units of `2^-90`: `i128` holds it exactly.
+    fn lattice(rng: &mut Rng) -> [i64; 3] {
+        let k = |rng: &mut Rng| (rng.next_u64() >> 28) as i64 - (1_i64 << 35);
+        [k(rng), k(rng), k(rng)]
+    }
+
+    fn at(k: [i64; 3]) -> Point3 {
+        let s = 1.0 / f64::from(1_u32 << 30);
+        q3(k[0] as f64 * s, k[1] as f64 * s, k[2] as f64 * s)
+    }
+
+    /// The exact sign of the orientation determinant of lattice points, in `i128`.
+    fn truth(a: [i64; 3], b: [i64; 3], c: [i64; 3], d: [i64; 3]) -> Ordering {
+        let r = |p: [i64; 3]| [0, 1, 2].map(|i| i128::from(p[i]) - i128::from(d[i]));
+        let ([ax, ay, az], [bx, by, bz], [cx, cy, cz]) = (r(a), r(b), r(c));
+        let det = az * (bx * cy - cx * by) + bz * (cx * ay - ax * cy) + cz * (ax * by - bx * ay);
+        det.cmp(&0)
+    }
+
+    #[test]
+    fn orient3d_signs_follow_shewchuks_convention() {
+        let (a, b, c) = (q3(0.0, 0.0, 0.0), q3(1.0, 0.0, 0.0), q3(0.0, 1.0, 0.0));
+        assert_eq!(orient3d(a, b, c, q3(0.2, 0.2, -1.0)), Ordering::Greater);
+        assert_eq!(orient3d(a, b, c, q3(0.2, 0.2, 1.0)), Ordering::Less);
+        assert_eq!(orient3d(a, b, c, q3(5.0, -3.0, 0.0)), Ordering::Equal);
+        assert_eq!(
+            orient3d_exact(a, b, c, q3(0.2, 0.2, -1.0)),
+            Ordering::Greater
+        );
+    }
+
+    #[test]
+    fn orient3d_matches_exact_integers_on_random_and_degenerate_lattices() {
+        let mut rng = Rng::new(0x03d0_7e57);
+        let mut seen = [0_usize; 3];
+        for k in 0..20_000 {
+            let (a, b, c) = (lattice(&mut rng), lattice(&mut rng), lattice(&mut rng));
+            let d = if k % 2 == 0 {
+                lattice(&mut rng)
+            } else {
+                // On the plane through a, b, c (an integer combination), and for half of
+                // these nudged by at most one lattice step along each axis.
+                let mut small = |n: u64| (rng.next_u64() % n) as i64;
+                let (s, t) = (small(5) - 2, small(5) - 2);
+                let nudge = if k % 4 == 1 {
+                    [0; 3]
+                } else {
+                    [small(3) - 1, small(3) - 1, small(3) - 1]
+                };
+                let mut d = a;
+                for (((v, bi), ci), ni) in d.iter_mut().zip(b).zip(c).zip(nudge) {
+                    let ai = *v;
+                    *v = ai + s * (bi - ai) + t * (ci - ai) + ni;
+                }
+                d
+            };
+            let want = truth(a, b, c, d);
+            let (pa, pb, pc, pd) = (at(a), at(b), at(c), at(d));
+            assert_eq!(orient3d(pa, pb, pc, pd), want, "{a:?} {b:?} {c:?} {d:?}");
+            assert_eq!(orient3d_exact(pa, pb, pc, pd), want);
+            if let Some(n) = seen.get_mut(usize::from((want as i8 + 1) as u8)) {
+                *n += 1;
+            }
+        }
+        assert!(seen.iter().all(|&n| n > 100), "{seen:?}");
+    }
+
+    #[test]
+    fn orient3d_is_exact_near_coplanar_points_off_the_lattice() {
+        // Points rounded onto the plane x + 2y - 3z = 1 far from the origin: the float
+        // determinant is noise, the differences inexact, so stages B, C and D decide.
+        let mut rng = Rng::new(0x9_1a4e);
+        let on = |u: f64, v: f64| q3(1e3 + u, 1e3 + v, (1e3 + u + 2.0 * (1e3 + v) - 1.0) / 3.0);
+        for _ in 0..20_000 {
+            let mut t = || rng.next_signed_unit() * 10.0;
+            let (a, b, c, d) = (on(t(), t()), on(t(), t()), on(t(), t()), on(t(), t()));
+            assert_eq!(orient3d(a, b, c, d), orient3d_exact(a, b, c, d));
+            let up = q3(d.x, d.y, d.z.next_up());
+            assert_eq!(orient3d(a, b, c, up), orient3d_exact(a, b, c, up));
+            let tiny = q3(a.x * 1e-70, a.y * 1e-70, a.z * 1e-70);
+            assert_eq!(orient3d(tiny, b, c, d), orient3d_exact(tiny, b, c, d));
+        }
+    }
+
+    #[test]
+    fn orient3d_holds_at_extreme_exponents_and_under_permutation() {
+        let tiny = 5e-324;
+        let o = q3(0.0, 0.0, 0.0);
+        let (x, y, z) = (q3(tiny, 0.0, 0.0), q3(0.0, tiny, 0.0), q3(0.0, 0.0, tiny));
+        assert_eq!(orient3d(x, y, o, z), Ordering::Less);
+        assert_eq!(orient3d(x, y, o, q3(tiny, tiny, 0.0)), Ordering::Equal);
+        let big = 1e300;
+        let (bx, by, bz) = (q3(big, 0.0, 0.0), q3(0.0, big, 0.0), q3(0.0, 0.0, -big));
+        assert_eq!(orient3d(bx, by, o, bz), Ordering::Greater);
+        let mut rng = Rng::new(31);
+        for _ in 0..2_000 {
+            let mut q = || {
+                let mut g = || (rng.next_f64() * 4.0).floor() / 16.0;
+                q3(g(), g(), g())
+            };
+            let (a, b, c, d) = (q(), q(), q(), q());
+            let s = orient3d(a, b, c, d);
+            assert_eq!(s, orient3d(b, c, a, d));
+            assert_eq!(s, orient3d(b, a, c, d).reverse());
+            assert_eq!(s, orient3d(a, b, d, c).reverse());
+        }
+    }
+
+    /// The pin's `orientation_filters_match_expansions` and
+    /// `orientation_extremes_fall_back_and_duplicates_are_zero` (`mesh_reduce/collision.rs`),
+    /// ported to `orient3d` (whose sign is the pin's `orient3`'s reversed: its rows are
+    /// `a - d, b - d, c - d`, the pin's `b - a, c - a, d - a`).
+    #[test]
+    fn orient3d_ports_the_pins_orient3_tests() {
+        let mut state = 0x1234_5678_9abc_def0_u64;
+        let mut next = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            f64::from((state >> 32) as i32) / 1.0e8
+        };
+        for _ in 0..1000 {
+            let a = q3(next(), next(), next());
+            let b = q3(next(), next(), next());
+            let c = q3(next(), next(), next());
+            let d = q3(next(), next(), next());
+            assert_eq!(orient3d(a, b, c, d), orient3d_exact(a, b, c, d));
+        }
+        let (a, b) = (q3(0.0, 0.0, 0.0), q3(1.0, 1.0, 0.0));
+        let c = q3(2.0, 2.0 + f64::EPSILON * 2.0, 0.0);
+        let d = q3(1.0, 1.0, f64::EPSILON);
+        assert_eq!(orient3d(a, b, c, d), orient3d_exact(a, b, c, d));
+        assert_ne!(orient3d(a, b, c, d), Ordering::Equal);
+        let e = q3(3.0, 3.0, 0.0);
+        assert_eq!(orient3d(a, b, c, e), orient3d_exact(a, b, c, e));
+        assert_eq!(orient3d(a, b, c, e), Ordering::Equal);
+        for scale in [1.0e-200, 1.0e200] {
+            let b = q3(scale, 0.0, 0.0);
+            let c = q3(0.0, scale, 0.0);
+            let d = q3(0.0, 0.0, scale);
+            assert_eq!(orient3d(a, b, c, d), orient3d_exact(a, b, c, d));
+            // The pin's orient3 is +1 here; reversed, as above.
+            assert_eq!(orient3d(a, b, c, d), Ordering::Less);
+            assert_eq!(orient3d(a, b, c, b), Ordering::Equal);
         }
     }
 }

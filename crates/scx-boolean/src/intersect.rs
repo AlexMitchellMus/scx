@@ -61,8 +61,8 @@ pub fn intersect(a: &Brep, b: &Brep, cx: &mut Cx<'_>) -> Result<Done<NoItems>, B
     }
     let mut budget = cx.budget();
     let ops = Operands { a, b };
-    let found = interfere(ops, &mut budget, cx.stop)?;
-    let ff = face_face(ops, &found, &mut budget, cx.stop)?;
+    let mut found = interfere(ops, &mut budget, cx.stop)?;
+    let ff = face_face(ops, &mut found, &mut budget, cx.stop)?;
     let (body, changes) = wire(ops, &found, &ff, *cx.doc)?;
     Ok(Done::new(body, changes, Report::empty(budget.used())))
 }
