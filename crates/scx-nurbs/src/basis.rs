@@ -182,6 +182,13 @@ fn derivs_with<const M: usize, const N: usize>(
     Some(())
 }
 
+/// Whether the `p + 1` values a row of [`derivs_into`] holds are finite. Its other entries are
+/// zero, so this is the check of the whole row, at a fraction of the reads for a low degree.
+#[inline]
+fn finite(row: &[f64; FULL], p: usize) -> bool {
+    row.iter().take(p + 1).all(|v| v.is_finite())
+}
+
 fn at<const N: usize>(m: &[[f64; N]; N], r: usize, c: usize) -> Option<f64> {
     m.get(r)?.get(c).copied()
 }
@@ -259,7 +266,7 @@ impl<const K: usize> BasisDerivs<K> {
         if let Some((values, derivs)) = rows.split_first_mut() {
             derivs_into(window, u, values, derivs).ok_or(MISSING_KNOT)?;
         }
-        if rows.iter().flatten().any(|v| !v.is_finite()) {
+        if !rows.iter().all(|row| finite(row, knots.degree())) {
             return Err(NurbsError::Degenerate { parameter: u });
         }
         Ok(Self {
@@ -312,11 +319,8 @@ impl<const D: usize> BasisJet<D> {
         let mut values = [0.0; FULL];
         let mut derivs = [[0.0; FULL]; D];
         derivs_into(window, u, &mut values, &mut derivs).ok_or(MISSING_KNOT)?;
-        if values
-            .iter()
-            .chain(derivs.iter().flatten())
-            .any(|v| !v.is_finite())
-        {
+        let p = knots.degree();
+        if !(finite(&values, p) && derivs.iter().all(|row| finite(row, p))) {
             return Err(NurbsError::Degenerate { parameter: u });
         }
         Ok(Self {

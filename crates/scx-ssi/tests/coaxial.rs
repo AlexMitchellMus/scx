@@ -997,3 +997,60 @@ fn random_pairs() {
     // Every answer shape is met.
     assert!(seen[1] > 50 && seen[3] > 50 && seen[2] > 0, "{seen:?}");
 }
+
+/// Ported from the pin (81 §9): an apex cone at 70 degrees (heights 0 to 1) and a sphere
+/// centred on its axis at (0, 0, 2) through the point `2 tol` past the apex along the cone's
+/// line, so the apex is within `tol` of the sphere. That line's other crossing is the circle
+/// at height `4 cos^2 70 + 2 tol cos 70`; nothing is answered off both surfaces.
+#[test]
+fn a_sphere_crossing_just_past_a_cones_apex() {
+    let tol = 1e-3;
+    let (s, c) = (
+        scx_num::fmath::sin(70f64.to_radians()),
+        scx_num::fmath::cos(70f64.to_radians()),
+    );
+    let centre = p(0.0, 0.0, 2.0);
+    let radius = p(-2.0 * tol * s, 0.0, -2.0 * tol * c).distance(centre);
+    let want = 4.0 * c * c + 2.0 * tol * c;
+    let ball = sphere(
+        frame(centre, v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0)),
+        radius,
+        Sense::Forward,
+        TURN,
+        ALL,
+    );
+    let k = cone(
+        world(),
+        0.0,
+        70f64.to_radians(),
+        Sense::Forward,
+        TURN,
+        [0.0, 1.0],
+    );
+    let acc = Accuracy::new(Length::from_mm(tol)).unwrap();
+    let res = Resolution::new(Length::from_mm(tol)).unwrap();
+    for (a, b) in [(&ball, &k), (&k, &ball)] {
+        let got = analytic::intersect(&a.surface, &a.extent, &b.surface, &b.extent, [acc; 2], res);
+        let Some(Intersection::Pieces { curves, points }) = got.as_solved() else {
+            panic!("{got:?}");
+        };
+        let off = |q: Point3| {
+            let on_sphere = (q.distance(centre) - radius).abs();
+            let on_cone = (scx_num::fmath::hypot(q.x, q.y) * c - q.z * s).abs();
+            assert!(on_sphere <= 2.0 * tol && on_cone <= 2.0 * tol, "{q:?}");
+        };
+        let mut circle = false;
+        for cv in curves {
+            for i in 0..=32 {
+                let t = cv.span.min() + (cv.span.max() - cv.span.min()) * f64::from(i) / 32.0;
+                off(cv.curve.point(t));
+            }
+            let z = cv.curve.point(cv.span.min()).z;
+            circle |= (z - want).abs() <= 1e-9 && cv.contact == Contact::Transversal;
+        }
+        for x in points {
+            off(x.point);
+        }
+        assert!(circle, "no circle at {want}: {curves:?}");
+    }
+}

@@ -1505,3 +1505,128 @@ before/after test counts. Sizes assume about 40% of G and 20% of C turn out real
 Planning gaps to rule (no task row): cell grids (91 tests) and line families (114) in
 `scx-planar`; IGES entities other than 128 (19); CV editing in `scx-nurbs-surface` (31). Each
 needs a row or a D ruling.
+
+## 9. TP-surface-a as built (11-29)
+
+**Slice.** The first TP-surface task: the analytic kinds and extension. These are the G and C rows
+whose pin home is `surface/{plane,cone}/`, `surface/{sphere,torus,continued,offset_surface}.rs`,
+`eval/sphere.rs`, `surface/surf_of_{extrusion,revolution}/` or `surface/extend/`, plus the matching
+pin integration tests (far sphere, analytic recognition, cone iso circles, the whole-turn window,
+the closed angle, the exact-class cases, `plane_match`, `offset_surface`), the kernel's
+`surface_second_derivative_tests` and `surfaces`, and the ops `curve_plane`. A row is in the
+slice only when the §2 match put it in `scx-surface`. That gives 352 rows (G 235, C 117). Every
+row was sorted with the §6 procedure, reading both test bodies, and the TSV now holds each
+verdict with its citation.
+
+**Counts (MEASURED).**
+
+| class | before | after |
+|---|---|---|
+| G | 235 | 5 |
+| C | 117 | 72 |
+| D | 0 | 189 |
+| N | 0 | 60 |
+| P | 0 | 26 |
+
+Where the 235 G rows went: D 128, N 50, C 38, P 14, G 5. Where the 117 C rows went: D 61,
+C 34, P 12, N 10. Of the original C rows, 34 of 117 stand as covered, which is close to the
+spot-check's 2 in 15. 38 G rows were in fact covered by scx tests the name match missed.
+
+The main D citations:
+- the extension header tables (`scx-nurbs/src/extend.rs`: the distance solve is not ported, 33
+  rows; `scx-surface/src/extend.rs` with 04 11-29 LO1 and 78 LO1, 26 rows);
+- 04 11-27 (an analytic parametrisation with no carried NURB, 16 rows);
+- 75 §13.27 decision 3 (9 rows);
+- 63 §4.2 and D4 (16 rows);
+- 01 §1.3/§5/§6.3 (caches and identity, 7 rows);
+- 04 11-28 (one Procedural arm, 7 rows);
+- 62 typed errors (7 rows).
+
+The main N citations: 04 11-28 PK1 (general SSI on procedural surfaces, 41 rows), then 80
+OF5/OF7 (offset and thicken, 5 rows).
+
+**Ports.** 14 new scx tests cover the 23 rows marked P from G and the bare-surface half of 2
+rows marked C. Each test asserts truth (closed forms, points on the form, the side asked), not
+the pin's numbers.
+- `scx-surface/tests/recognize.rs` (5 tests):
+  - very short extruded arcs, including rounded end arcs, are their cylinders;
+  - hard tori are found with their radii: a thin far tube, one a rounding short of a horn,
+    the tube turn from the bottom, and a small far half torus;
+  - a short sweep torus;
+  - far spheres on their own numbers;
+  - whole forms and far cylinders.
+- `truth.rs`: a whole-turn window one rounding past a turn builds on the cone.
+- `invert.rs`: a profile crossing the axis inverts on both sides; a point drops onto a revolved
+  cone in its meridian, at the closed-form foot.
+- `extend.rs`: a bilinear sheet 1e9 across extends as its closed form, with the old box bit for
+  bit the same.
+- `offset_definition.rs`: an offset answers from the side asked at a C0 knot of its base.
+- `scx-ssi/tests/quadrics.rs`: parallel cylinders end their lines where either extent ends; the
+  same cylinders apart, or abutting along their axes.
+- `coaxial.rs`: a sphere crossing just past a cone's apex.
+- `plane_sections.rs`: a narrow wall past the tangent line keeps its crossing.
+
+Suite time added: about 0.53 s of test time in debug over the 14 tests (MEASURED, nextest per test: the hard tori take 0.18 s and the offset 0.23 s, the rest 0.003 to 0.035 s each). The offset port uses a degree-1 base, because a cubic one took 11 s to certify and shows the same C0 knot.
+
+**Kernel bugs found (2, fixed).**
+1. A whole-turn `u` window that came out an ulp long after converting from degrees was
+   refused. For example, `-0.5000000000000016 .. 0.4999999999999986` in turns gave
+   OutsideDomain on cones, spheres and tori (`to_nurbs.rs`, `Dir::new`). It is now taken as
+   the whole turn when it is past a turn only by `4 eps (max|end| + turn)`. Anything longer is
+   still refused. Added work: none (one comparison).
+2. Two extents that abut at a crossing returned nothing: the point they share was dropped
+   (`scx-ssi/src/analytic/clip.rs`). The module doc says that a piece no longer than the
+   tolerance is a point, but after the cuts are deduped no window is left to hold one. `spans`
+   now keeps a crossing whose windows on both sides are outside as a zero-length piece. It
+   does so only when two sides cross the curve at that same parameter and the point lies in
+   both extents, and `branched` passes such pieces through. The test reads the window flags
+   `spans` already computes; it does not compare parameters, because a span's ends are moved
+   by whole turns and need not equal the cut bit for bit. Without the two-sides condition,
+   every crossing between two outside windows paid for a `contains`: 9,724 more on top of
+   13,557 over the scx-ssi suite. With it, there are 2 more in 2,430 clips (MEASURED, by
+   counting with a local patch), and the cuts get one more pass.
+
+**Remaining G (5), with owners.**
+- The long ellipse cut at a side by more than the tolerance goes to the curve-surface clip in
+  TP-surface-b.
+- Three NURBS-plane sections go to the SSI slice (73 SM6a/6b).
+- The issue-1514 horn torus tube circle waits for an analytic iso-curve API (see the open list).
+
+**Open API list (not built; each needs a task row or a D ruling).**
+- Analytic iso curves on the kinds (a torus tube circle at fixed `u`, a cone circle at a
+  height).
+- `curve_plane`, the ops table row in 01.
+- Matching a surface to a mirror plane (`plane_match`).
+- The spindle torus kind (04 11-28 MK4).
+
+**Left unassigned.** These pin areas are not in this slice and have no TP-surface task. A
+later slice, TP-surface-b, should take them or rule them D:
+- `surface/surface/*`;
+- volumes;
+- `blend/fillet_section`;
+- `step_seam` and `step_window`;
+- `from_parameters`;
+- `implicit`;
+- `curve_bounded_surface`;
+- `surface_point_solve`;
+- `procedural_blend`.
+
+**Decisions (JUDGED, for review).**
+- A whole turn means a whole turn up to the rounding of its ends.
+  - For: the pin accepts the same window (its issue 2928), and a window of exactly `[-180°,
+    180°]` that the conversion makes an ulp long is the whole turn by any reading.
+  - Against: the slack is a new tolerance in the turn check.
+  - Bound: the slack scales with the size of the ends, so it is a few ulps and never a length
+    a caller could mean.
+- Abutting extents keep their shared point.
+  - For: the module's own rule, and truth (both faces contain the point).
+  - Against: one more `contains` per uncovered crossing.
+- A recognised cylinder's radius is checked to what its arc fixes at the accuracy, `a + 2 a /
+  (1 - cos half)`, not to the accuracy itself.
+  - For: a short arc does not fix its radius (#17462's sagitta is 9e-8, #16488's 0.046 degrees
+    allow 0.25 mm at 1e-8), and any cylinder that holds the form within the accuracy is
+    correct; the form's points are checked within the proved deviation in every case.
+  - Against: the radius check is weaker than the pin's on the shortest arcs.
+  - Truth over pin: a radius the data does not fix is not something to assert.
+- Two "wall" rows are C, not P. The bare-surface crossing is ported. The face zone tolerance
+  they also assert is topology and belongs to the boolean's slice.

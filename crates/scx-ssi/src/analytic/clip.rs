@@ -698,7 +698,12 @@ impl<'a> Clip<'a> {
         let mut bs = raw.branches.clone();
         bs.sort_by(f64::total_cmp);
         let mut out = Vec::with_capacity(spans.len() + bs.len());
+        let mut lone = Vec::new();
         for [t0, t1] in spans {
+            if t1 == t0 {
+                lone.push([t0, t1]);
+                continue;
+            }
             let mut cuts: Vec<f64> = if conic && t1 - t0 >= FULL_TURN {
                 // The whole turn, started at the first branch point.
                 let s = bs.first().copied().unwrap_or(0.0);
@@ -731,8 +736,10 @@ impl<'a> Clip<'a> {
             }
             out.push([prev, t1]);
         }
-        // A whole turn's pieces through a repeated branch point have no length.
+        // A whole turn's pieces through a repeated branch point have no length; a lone
+        // crossing's point is kept.
         out.retain(|[t0, t1]| t1 > t0);
+        out.extend(lone);
         out
     }
 
@@ -740,21 +747,43 @@ impl<'a> Clip<'a> {
     /// `cuts`, neighbours merged.
     fn spans(&self, shape: &Shape, mut cuts: Vec<f64>) -> Vec<[f64; 2]> {
         cuts.sort_by(f64::total_cmp);
+        // A crossing of two sides at once (as where two extents abut across the curve).
+        let mut doubled: Vec<f64> = cuts
+            .windows(2)
+            .filter_map(|w| match *w {
+                [t0, t1] if t0 == t1 => Some(t0),
+                _ => None,
+            })
+            .collect();
+        doubled.dedup();
         cuts.dedup();
         let inside = |t0: f64, t1: f64| self.contains(shape.at(0.5 * (t0 + t1)));
         let mut out: Vec<[f64; 2]> = Vec::new();
+        let mut lone: Vec<f64> = Vec::new();
         match shape {
             // An open curve is bounded by the plane's rectangle, so its pieces lie between
             // crossings.
             Shape::Line { .. } | Shape::Parabola { .. } | Shape::Hyperbola { .. } => {
-                for w in cuts.windows(2) {
+                let flags: Vec<bool> = cuts
+                    .windows(2)
+                    .map(|w| matches!(*w, [t0, t1] if inside(t0, t1)))
+                    .collect();
+                for (w, &f) in cuts.windows(2).zip(&flags) {
                     if let [t0, t1] = *w
-                        && inside(t0, t1)
+                        && f
                     {
                         match out.last_mut() {
                             Some(last) if last[1] == t0 => last[1] = t1,
                             _ => out.push([t0, t1]),
                         }
+                    }
+                }
+                // The crossings with no window inside on either side (the first and last
+                // have one side only).
+                for (i, &t) in cuts.iter().enumerate() {
+                    let before = i.checked_sub(1).and_then(|j| flags.get(j)).copied();
+                    if before != Some(true) && flags.get(i) != Some(&true) {
+                        lone.push(t);
                     }
                 }
             }
@@ -788,8 +817,20 @@ impl<'a> Clip<'a> {
                 if let Some(r) = run {
                     out.push(normalised(at(r), at(start + m + 1)));
                 }
+                for i in 0..m {
+                    let before = flags.get((i + m - 1) % m).copied().unwrap_or(false);
+                    if !before && !flags.get(i).copied().unwrap_or(false) {
+                        lone.extend(cuts.get(i));
+                    }
+                }
             }
         }
+        // Where the extents only meet at a crossing of two sides (no window inside on either
+        // side of it, as two faces abutting across the curve), the piece inside both has no
+        // length: a point, if it lies in both.
+        lone.retain(|&t| doubled.binary_search_by(|d| d.total_cmp(&t)).is_ok());
+        lone.retain(|&t| self.contains(shape.at(t)));
+        out.extend(lone.into_iter().map(|t| [t, t]));
         out
     }
 }

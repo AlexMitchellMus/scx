@@ -565,10 +565,12 @@ fn a_parallel_plane_is_coincident_only_within_the_accuracy() {
 // --- the rim ----------------------------------------------------------------------------
 
 /// A plane through the edge `u = 0` of a NURBS plane: the curve runs along the rim, where
-/// the grid's signs cannot see it, so it is refused there and never dropped; the same plane
-/// a little inside crosses the patch and is traced.
+/// the grid's signs cannot see it, and is answered as that edge (research 73 §34): one
+/// branch from the corner `(0, 0)` to `(0, 2)`, every point on the wall within the
+/// tolerance. The same plane a little inside crosses the patch and is traced. (Before `SM6e`
+/// this pair was refused, research 73 §19; the refusal is replaced on purpose.)
 #[test]
-fn a_curve_along_the_rim_is_refused_not_dropped() {
+fn a_curve_along_the_rim_is_answered_as_the_edge() {
     let wall = |x: f64| {
         Surface::Plane(Plane::new(frame(
             [x, 0.0, 0.0],
@@ -579,13 +581,54 @@ fn a_curve_along_the_rim_is_refused_not_dropped() {
     let be = rect(0.0, 0.0, 2.0, 2.0);
     let we = rect(-1.0, -1.0, 3.0, 3.0);
     let on = [(wall(0.0), we), nurbs(&flat([0.0; 3]), be)];
-    match trace(&on, &mut Budget::unlimited()) {
-        Err(SsiError::Unresolved { .. }) => {}
-        other => panic!("{other:?}"),
-    }
+    let t = trace(&on, &mut Budget::unlimited()).unwrap();
+    assert_eq!(t.branches.len(), 1, "{t:?}");
+    let pts: Vec<Point3> = t.branches[0]
+        .curve
+        .points()
+        .iter()
+        .map(|&p| p3(p))
+        .collect();
+    assert!(
+        pts.iter().all(|p| p.x.abs() <= ACC && p.z.abs() <= ACC),
+        "{pts:?}"
+    );
+    let ys: Vec<f64> = pts.iter().map(|p| p.y).collect();
+    let (lo, hi) = ys
+        .iter()
+        .fold((f64::MAX, f64::MIN), |(a, b), &y| (a.min(y), b.max(y)));
+    assert!(lo.abs() <= ACC && (hi - 2.0).abs() <= ACC, "{lo} {hi}");
     let inside = [(wall(1e-3), we), nurbs(&flat([0.0; 3]), be)];
     let t = trace(&inside, &mut Budget::unlimited()).unwrap();
     assert_eq!(t.branches.len(), 1, "{t:?}");
+}
+
+/// A wall through the corner `(0, 0)` of a NURBS plane at a small angle to its edge
+/// `u = 0`: the curve leaves the rim by a few tolerances at the far end, so it is not the
+/// edge. Whatever squares near the corner answer as the rim, the result is never the
+/// edge alone and never empty: one branch on the wall, or a refusal.
+#[test]
+fn a_wall_at_a_small_angle_to_the_rim_is_not_answered_as_the_edge() {
+    let be = rect(0.0, 0.0, 2.0, 2.0);
+    let we = rect(-1.0, -1.0, 3.0, 3.0);
+    // The wall is `x = a y`: four tolerances off the edge at `y = 2`.
+    let a = 2.0 * ACC;
+    let wall = Surface::Plane(Plane::new(frame([0.0; 3], [1.0, -a, 0.0], [a, 1.0, 0.0])));
+    let pair = [(wall, we), nurbs(&flat([0.0; 3]), be)];
+    match trace(&pair, &mut Budget::unlimited()) {
+        Err(SsiError::Unresolved { .. }) => {}
+        Ok(t) => {
+            assert_eq!(t.branches.len(), 1, "{t:?}");
+            let pts: Vec<Point3> = t.branches[0]
+                .curve
+                .points()
+                .iter()
+                .map(|&p| p3(p))
+                .collect();
+            assert!(pts.iter().all(|p| (p.x - a * p.y).abs() <= ACC), "{pts:?}");
+        }
+        Err(other) => panic!("{other:?}"),
+    }
 }
 
 // --- determinism ------------------------------------------------------------------------
@@ -614,8 +657,9 @@ fn the_field_answer_is_the_same_bits_under_any_budget_that_suffices() {
 
 /// A plane through a NURBS torus's equators, which lie on knot lines: each circle is traced
 /// once, by the piece on whichever side the grid's signs see it. Over the whole torus the
-/// outer circle lies on the rim `v = 0` (closed, but not marked periodic in the NURBS
-/// form), so the trace refuses there rather than answer one circle.
+/// outer circle lies on the rims `v = 0` and `v = 1` (one seam, not marked periodic in the
+/// NURBS form): it is answered as the rim once, its copy on the high side dropped (research
+/// 73 §34), so the answer is the two circles. (Before `SM6e` the whole torus was refused.)
 #[test]
 fn a_curve_along_a_knot_line_is_traced_once() {
     let torus = Surface::Torus(
@@ -634,10 +678,18 @@ fn a_curve_along_a_knot_line_is_traced_once() {
         assert_eq!(t.branches.len(), 1, "v in [{v0}, {v1}]: {t:?}");
     }
     let whole = [plane, nurbs(&torus, rect(0.0, 0.0, 1.0, 1.0))];
-    assert!(matches!(
-        trace(&whole, &mut Budget::unlimited()),
-        Err(SsiError::Unresolved { .. })
-    ));
+    let t = trace(&whole, &mut Budget::unlimited()).unwrap();
+    let radii: Vec<f64> = t
+        .branches
+        .iter()
+        .map(|b| {
+            let p = p3(b.curve.points()[0]);
+            fmath::hypot(p.x, p.y)
+        })
+        .collect();
+    assert_eq!(radii.len(), 2, "{t:?}");
+    assert!(radii.iter().any(|r| (r - 4.0).abs() <= ACC), "{radii:?}");
+    assert!(radii.iter().any(|r| (r - 2.0).abs() <= ACC), "{radii:?}");
 }
 
 // --- critical cells ---------------------------------------------------------------------
