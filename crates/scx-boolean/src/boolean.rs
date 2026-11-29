@@ -278,7 +278,7 @@ pub(crate) fn interfere_given(
 }
 
 /// Stages 2 and 3 over `pairs` of `ops`.
-fn interfere_pairs(
+pub(crate) fn interfere_pairs(
     ops: Operands<'_>,
     pairs: Vec<(FaceId, FaceId)>,
     given: &Given,

@@ -8,9 +8,11 @@ use scx_num::fmath;
 use scx_num::units::Length;
 use scx_num::vector2d::Vec2;
 
+use crate::chart::Chart;
 use crate::joint::{Anchor, Corner, Cut, Datum, Joint, JointKind, Lap};
 use crate::refusal::{JointRefusal, PanelRefusal, Refusal, RuleRefusal};
 use crate::rule::{BendRule, RollNeutral};
+use crate::seg::{Seg, SegFault};
 use crate::surface::{Panel, Surface};
 
 /// Most panels one development takes: a work limit, refused past it, never truncated.
@@ -101,8 +103,8 @@ impl Sheet {
     ///    ([`JointRefusal::OnePanel`], except a rip), then its kind: a bend's
     ///    [`BendRange`](JointRefusal::BendRange), [`HalfTurnSharp`](JointRefusal::HalfTurnSharp),
     ///    [`ZoneEnds`](JointRefusal::ZoneEnds), [`BendOnRoll`](JointRefusal::BendOnRoll); a rip's
-    ///    [`RipPoints`](JointRefusal::RipPoints), [`RipNotFinite`](JointRefusal::RipNotFinite),
-    ///    [`RipLap`](JointRefusal::RipLap);
+    ///    [`RipPoints`](JointRefusal::RipPoints), [`RipNotFinite`](JointRefusal::RipNotFinite)
+    ///    (its curves too), [`RipCurve`](JointRefusal::RipCurve), [`RipLap`](JointRefusal::RipLap);
     /// 5. each corner's joints, then each cut's panel ([`Refusal::NoJoint`], [`Refusal::NoPanel`]).
     ///
     /// # Errors
@@ -178,6 +180,17 @@ impl Sheet {
     #[must_use]
     pub fn panel(&self, id: PanelId) -> Option<&Panel> {
         self.parts.panels.get(id.index())
+    }
+
+    /// The chart of panel `id`: how its parameters flatten.
+    ///
+    /// # Errors
+    /// [`Refusal::NoPanel`] for a panel the sheet does not have. Its surface was checked by
+    /// [`Sheet::new`], so no other.
+    pub fn chart(&self, id: PanelId) -> Result<Chart, Refusal> {
+        let panel = self.panel(id).ok_or(Refusal::NoPanel(id))?;
+        Chart::of(&panel.surface, self.thickness, self.roll)
+            .map_err(|why| Refusal::Panel { panel: id, why })
     }
 
     /// The joint `id`, if the sheet has one.
@@ -266,7 +279,10 @@ impl Sheet {
                     }
                     let e = bend.ends;
                     let ends = [e.near.0, e.near.1, e.far.0, e.far.1, e.length.mm()];
-                    if !ends.iter().all(|v| v.is_finite()) {
+                    if !ends.iter().all(|v| v.is_finite())
+                        || e.near.1 < e.near.0
+                        || e.far.1 < e.far.0
+                    {
                         return refuse(JointRefusal::ZoneEnds);
                     }
                     let flat = |a: &Anchor| {
@@ -284,10 +300,24 @@ impl Sheet {
                         return refuse(JointRefusal::RipPoints);
                     }
                     let points = rip.edges.0.iter().chain(&rip.edges.1);
+                    let curves = rip.curves.0.iter().chain(&rip.curves.1);
                     if !points.clone().all(|p| p.x.is_finite() && p.y.is_finite())
                         || !rip.turns.iter().all(|t| t.is_finite())
+                        || curves
+                            .clone()
+                            .any(|s| s.check() == Err(SegFault::NotFinite))
                     {
                         return refuse(JointRefusal::RipNotFinite);
+                    }
+                    let chained = |segs: &[Seg]| {
+                        segs.iter().all(|s| s.check().is_ok())
+                            && segs.windows(2).all(|w| match w {
+                                [a, b] => a.end() == b.start(),
+                                _ => true,
+                            })
+                    };
+                    if !(chained(&rip.curves.0) && chained(&rip.curves.1)) {
+                        return refuse(JointRefusal::RipCurve);
                     }
                     let fine = |l: Length| l.mm() >= 0.0 && l.mm().is_finite();
                     let ok = match rip.lap {

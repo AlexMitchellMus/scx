@@ -110,18 +110,30 @@ impl TayScalar for f64 {
     }
 }
 
-/// `sm_Wide`: `[a, b]` widened by `1e-15` relative (the C library's `acos`, `sin` and
-/// `cos`, which the pin calls, are within an ulp or two; [`crate::fmath`]'s within half
-/// an ulp), or the whole line if either is NaN.
+/// `sm_Wide`: `[a, b]` widened by `1e-15` relative and `1e-300` absolute (the C library's
+/// `acos`, `sin` and `cos`, which the pin calls, are within an ulp or two;
+/// [`crate::fmath`]'s within half an ulp, proved: research 70, and `trig`'s module doc for
+/// why the widening covers it), or the whole line if either is NaN.
+///
+/// A lower end of `+inf` (or an upper end of `-inf`) is a result that overflowed, a real
+/// value past `f64::MAX`, so that end becomes `f64::MAX` (`f64::MIN`): the fork's
+/// `inf - inf` gave a NaN end, an interval that holds nothing (`sinh` of `[711, 712]`).
 #[must_use]
 pub fn wide(a: f64, b: f64) -> Ivl {
     if a.is_nan() || b.is_nan() {
         return Ivl::whole();
     }
-    Ivl::new(
-        a - (a.abs() * 1.0e-15 + 1.0e-300),
-        b + (b.abs() * 1.0e-15 + 1.0e-300),
-    )
+    let lo = if a == f64::INFINITY {
+        f64::MAX
+    } else {
+        a - (a.abs() * 1.0e-15 + 1.0e-300)
+    };
+    let hi = if b == f64::NEG_INFINITY {
+        f64::MIN
+    } else {
+        b + (b.abs() * 1.0e-15 + 1.0e-300)
+    };
+    Ivl::new(lo, hi)
 }
 
 impl TayScalar for Ivl {

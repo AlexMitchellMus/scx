@@ -33,10 +33,11 @@ use scx_num::invert::Inversion;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_testkit::bodies::made::{self, Hole};
 
-/// How far a cut may lie from its closed form, in mm of arc: the worst seen over the tilts
-/// below was 1.9e-4 (9.4e-5 rad at the far end of the visible arc, the resolution being 1e-5;
-/// research 74 §55.4), so a span's length is trusted to this and no better.
-const CUT_ERROR: f64 = 5e-4;
+/// How far a span's length may lie from its closed form, in mm of arc: each of its two ends is
+/// a cut certified to the resolution (1e-5 mm). The worst seen over the plate's tilts and the
+/// cut ball's 60 views is 5.0e-6 (research 74 §55b; it was 1.9e-4 before HL7 narrowed a meet's
+/// bracket near a conic piece's end).
+const CUT_ERROR: f64 = 2e-5;
 
 // ---- truth helpers -------------------------------------------------------------------------
 
@@ -904,12 +905,12 @@ fn the_named_parts_draw_the_same_bits_twice() {
 }
 
 /// Where the cut circle's image touches the ball's outline (at the two points where the circle
-/// meets the silhouette) the visibility of the circle changes. The drawing cuts it at one of
-/// the two touches only in some views, and then calls a stretch seen that the ball hides
-/// (research 74 §55.4). Left failing on purpose: it states the truth, and the count says how
-/// many of the views are wrong.
+/// meets the silhouette) the visibility of the circle changes, and the drawing cuts it at both
+/// touches in every view, to the resolution: the seen length of the rim is its closed form.
+/// The touch at the silhouette's end is not always found between the rounded images (they may
+/// miss by a rounding), so the drawing cuts the rim where the silhouette's trim met it in closed
+/// form (research 74 §55b).
 #[test]
-#[ignore = "HL6 finding: a tangency of an edge's image with a silhouette's is not always a cut (74 s55.4)"]
 fn the_cut_balls_rim_is_cut_where_it_touches_the_outline() {
     let doc = Document::default();
     let (r, cut) = (2.5, 1.0);
@@ -917,11 +918,32 @@ fn the_cut_balls_rim_is_cut_where_it_touches_the_outline() {
         .unwrap()
         .body;
     let bodies = [(&body, Frame::WORLD)];
-    let (mut wrong, mut views) = (Vec::new(), 0);
+    let rho = (r * r - cut * cut).sqrt();
+    let (mut wrong, mut views, mut worst) = (Vec::new(), 0, 0.0_f64);
     for dir in spread(60) {
         let sight = unit(dir);
         let d = draw(&bodies, &view(dir));
         views += 1;
+        // The rim, c + rho (cos th e1 + sin th e2) about c = (0, cut, 0) in the plane y = cut,
+        // is hidden where the ray towards the eye enters the ball below the cut: where the
+        // sight looks towards +y and the point is on the far half (q . sight > 0). So the
+        // seen arc is where cos(th - phi) < k, k = -cut sight.y / (rho |sight across y|),
+        // of length rho (2 pi - 2 acos k); with the sight towards -y the rim is seen whole.
+        let across = fmath::hypot(sight.x, sight.z);
+        let want = if sight.y <= 0.0 || across == 0.0 {
+            TAU * rho
+        } else {
+            let k = -cut * sight.y / (rho * across);
+            rho * (TAU - 2.0 * fmath::acos(k.clamp(-1.0, 1.0)))
+        };
+        let rims = edge_circles(&bodies, &d, 0);
+        assert_eq!(rims.len(), 1, "{sight:?}");
+        let seen = visible_length(&bodies, rims[0].0);
+        // Seen edge on (sight.y = 0) the rim lies in the cut disc's own plane, which hides
+        // its far half by the closed-face convention: no closed form to hold it to.
+        if sight.y.abs() > 1e-9 {
+            worst = worst.max((seen - want).abs());
+        }
         let bad = d.lines.iter().any(|l| {
             l.spans.iter().any(|s| {
                 (1..10).any(|k| {
@@ -942,4 +964,5 @@ fn the_cut_balls_rim_is_cut_where_it_touches_the_outline() {
         wrong.len(),
         &wrong[..wrong.len().min(3)]
     );
+    assert!(worst < CUT_ERROR, "{worst}");
 }

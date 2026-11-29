@@ -20,8 +20,14 @@
 //!   is [`RepairCause::NothingToRepair`], the app's refusal. An item left in `Skip` mode is
 //!   something to repair that could not be done, so the body comes back with it reported.
 //!
-//! Extension: RP3's sliver collapse, RP6's hole patch and RP7's analytic rebuild are each a
-//! [`Step`] variant and one arm of the loop, with a cause variant in [`RepairCause`].
+//! - **Order.** The pin's Repair Part runs heal, analytic rebuild, sew, then hole patches
+//!   (`A/repair.rs:9-21`); a caller that wants that writes `[Heal, Rebuild, Sew { gap }]`.
+//!   The rebuild goes before the sew because a sew writes its pcurves by projection, which
+//!   has a closed form only on an analytic face: a free edge on a NURBS face the rebuild
+//!   would prove analytic is sewn only after it.
+//!
+//! Extension: RP3's sliver collapse and RP6's hole patch are each a [`Step`] variant and one
+//! arm of the loop, with a cause variant in [`RepairCause`], as RP7's rebuild is.
 
 use scx_brep::op::{Cx, Done, Report, Skipped};
 use scx_brep::{Brep, Changes, EntityChanges, Operand, Origin, Tracked};
@@ -29,6 +35,7 @@ use scx_num::units::Length;
 
 use crate::error::{RepairCause, RepairError};
 use crate::heal::{OnItemFailure, heal};
+use crate::rebuild::rebuild_analytic;
 use crate::sew::sew;
 
 /// One repair of the list: the entry of the same name.
@@ -42,6 +49,10 @@ pub enum Step {
         /// The gap, as [`sew`] takes it.
         gap: Length,
     },
+    /// [`rebuild_analytic`]: NURBS faces proved a plane, cylinder, cone, sphere or torus
+    /// put on that surface. Its per-face verdicts are [`rebuild_analytic`]'s; the list keeps
+    /// its `Done`, so a refuted or undecided face is neither a change nor an item here.
+    Rebuild,
 }
 
 /// Why a step of a [`repair`] left an item: the step's place in the list, and the entry's
@@ -50,7 +61,8 @@ pub enum Step {
 pub struct StepCause {
     /// The step's place in the list.
     pub step: usize,
-    /// The entry's cause, as [`RepairCause::Heal`] or [`RepairCause::Sew`].
+    /// The entry's cause, as [`RepairCause::Heal`], [`RepairCause::Sew`] or
+    /// [`RepairCause::Rebuild`].
     pub cause: RepairCause,
 }
 
@@ -91,6 +103,8 @@ pub fn repair(
             Step::Sew { gap } => {
                 sew(input, gap, on_failure, &mut inner).map(|d| widen(d, step, RepairCause::Sew))
             }
+            Step::Rebuild => rebuild_analytic(input, on_failure, &mut inner)
+                .map(|r| widen(r.done, step, RepairCause::Rebuild)),
         }
         .map_err(|e| failed(step, e, work))?;
         // A step names its operands from 1; each step's are numbered past the earlier steps'.

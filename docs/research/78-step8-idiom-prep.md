@@ -2108,3 +2108,353 @@ Tests:
 - No test is removed.
 
 Work added: none. Only types change, and no computation is added or removed on any path.
+
+## SH2 as built (11-29)
+
+Branch `sh2`. `scx-sheetmetal` gains four modules: `seg` (the 2-D segment kinds and their
+measures), `outline` (the sheetmetal region type), `hermite` (the proof, public) and `chart`
+(plane, roll, cone). Still depends only on `scx-planar` and `scx-num`. About 2,000 lines with
+tests.
+
+**What it is.**
+
+- `Seg { Line, Arc, Conic, Cubic, Bezier }` (`#[non_exhaustive]`). Ends are data, never
+  computed: `point_at(0)` and `point_at(1)` give them back exactly. An arc carries its centre,
+  ends and a `Sense`, as planar's arc does; a Bézier carries a `Vec` of degree 1 to
+  `MAX_BEZIER_DEGREE` (9). `check() -> Result<(), SegFault>` (`NotFinite`, `Degenerate`,
+  `ArcRadius` past `ARC_RADIUS_TOL` = 1e-9 relative, `Weight`, `Degree`), `start`, `end`,
+  `reversed`, `derivative`, `split_at` (the cut point written once, so the halves meet
+  exactly; a conic's halves are put back in standard form), `hull` (an arc's axis extremes
+  included), `control_points`.
+- Measures carry a proved rounding bound: `Measure { value, within }` with `plus` and
+  `sign() -> Option<bool>`. `area_term` is Green's term in closed form for every kind (a
+  conic's by the pin's `conic_factor`, with acosh taken through `ln`); `length(tol)` is closed
+  form for a line and an arc, and for the curved kinds is enclosed between chord and control
+  polygon, halved evenly until the two meet within `tol` or at 4,096 pieces (`within` says how
+  close it came).
+- `Outline { outer, holes }` (private fields; `new`, `outer`, `holes`, `loops`, `area`,
+  `TryFrom<&scx_planar::Region>`, a whole circle becoming two arcs from its seam). `new` checks
+  every segment, exact closure, and decides each loop's direction by its area, turning a loop
+  given the other way round; `OutlineError { in_loop: LoopId, at, fault: OutlineFault { Empty,
+  Seg, Open, Undecided } }`.
+- `hermite`: `ROUNDING` (64ε), `MAX_PIECES` (2¹⁴), `Rates` and `rates(&Seg)` (the four
+  derivative bounds and the slack of reading the segment), `fourth` (Faà di Bruno),
+  `remainder` (`h⁴/384 · f⁗`), `even_steps`, `nodes` (even steps, then halving where a step
+  misses), `cubic` (the Hermite piece).
+- `Chart { Plane, Roll { radius }, Cone { shift, scale } }`, made by `Chart::of(&Surface,
+  thickness, RollNeutral)` or `Sheet::chart(id)`; `point`, `param`, `push`, `follow(&Seg, Aim)
+  -> Followed { segs, deviation }` and `flatten(&Outline, Aim) -> Flat { outline, from,
+  deviation }`. `Aim` is a checked distance, 1e-4 mm by default (the pin's `CHORD_TOL`).
+- `Panel.region: Option<Outline>`, `Cut.region: Outline`, and `Rip.curves: (Vec<Seg>,
+  Vec<Seg>)`, the exact edge segments on each side. `Sheet::new` checks the curves: not finite
+  is `RipNotFinite`, any other fault or a gap between consecutive curves is the new
+  `JointRefusal::RipCurve`.
+
+**Every curve on a cone through the proof.** A line of one angle (a ruling) maps to a line and a
+line of one distance (a ring) to arcs about the apex of at most a half turn each (falling to the
+proof where a tiny turn's ends do not read back as that turn). Every other segment is followed by
+cubic Hermite pieces: the step count starts at `even_steps` of the whole segment's bound, and
+any step that misses is halved, each step's bound taken with the distance from the apex over that
+step. A line's fourth derivative uses the closed form `|sΔy|³ √((sΔy)² R² + 16 Δx²)`; any other
+segment composes its `Rates` with the chart's `g_k = s^{k-1} max(sR, k)`. `deviation` is the
+largest proved bound, slack included. No chords anywhere.
+
+**Truth.** Judged against closed forms, not the pin's output.
+
+- A line across a cone (scale ½, from (100, 0) to (200, 1)) is the spiral `r = 100 + 100t`,
+  `θ = t/2`: 7 pieces, bound 5.59e-5 (6 pieces would give 1.04e-4), each checked at nine points
+  against the spiral at the same place; worst seen within the bound. One chord would be 13.22 mm
+  off.
+- The quarter circle as a rational quadratic: rates 4.11882, 12.2289, 50.865, 290.12 (derived in
+  the test's doc); `remainder(1/32) = 7.21e-7`, `remainder(1/16) > 1e-5`; halving from one step
+  gives 32 pieces, even steps 17 (bound 9.05e-6); every piece checked against the closed form at
+  the same parameter and against the unit circle.
+- Slack: the 2-D adaptations of the pin's three cases (line 10·ROUNDING, arc, quarter conic
+  `4(2+√2)·ROUNDING`).
+- An arc on a cone against `F(100 + 10 cos φ, 10 sin φ)`; a ruling-and-ring region against the
+  annular sector's area `½ · 1.5 · (82² − 52²)`; a roll's half circle as conics on the ellipse
+  `((x−10)/3)² + ((y−4)/12)² = 1`, area 18π; the plane chart the identity; the apex refused; the
+  piece limit recording a bound above the aim.
+- Segments: the unit circle's area π, the quarter wedge π/4, a square less a disc `1 − π/16`,
+  lengths π/2, π, 3 and 5 inside their enclosures; ends, splits and reverses exact; each
+  `SegFault` and `OutlineFault` named; a planar circle converts to two arcs.
+
+**Choices, with cases for and against.**
+
+1. *Region type (Q10): widen `Panel.region` to planar's `Region`, or a sheetmetal type.* Chosen:
+   the sheetmetal-owned `Outline` for `Panel.region`, `Cut.region` and the flat output. For: the
+   pin's panels and cuts are free-form (conics, cubics, Béziers), which planar's `Region` (lines,
+   arcs, circles) cannot hold; one type serves as input and as the flattened output, whose cone
+   pieces are cubics; Q10's ruling keeps the types in sheetmetal until a second caller wants
+   them; planar regions still come in through `TryFrom`. Against: `Outline` does not check
+   crossings, touches or nesting as `Region::new` does, so a self-crossing outline is held (SH4's
+   crossing code is where it would be caught); flat cubics cannot go straight into planar
+   Booleans; planar has its own curve type coming (`Curve2`), and two 2-D segment enums may need
+   to merge later.
+2. *Arcs carry their ends as data* (the pin carries angles). For: exact joints survive every
+   point map; the same shape as planar's arc. Against: an arc's angles are recomputed by atan2
+   where needed, and the ends must lie on one circle within `ARC_RADIUS_TOL`.
+3. *Length enclosed rather than Gauss-Legendre.* For: a stated bound. Against: chord and polygon
+   close as h², so 1e-12 is out of reach (4,096 pieces reach about 1.5e-8 on the quarter circle);
+   `within` reports it honestly.
+
+**Deviations from the pin.**
+
+- No 3-D `smooth_pieces`: the proof runs on 2-D segments through the chart.
+- No chords on a cone; no `PARAM_TOL` (rulings and rings are exact equalities, anything else
+  goes through the proof).
+- At `MAX_PIECES` the bound reached is recorded (owner rule 11-26) instead of `ConeSpiral`;
+  `ConeSpiral` now means only that no finite bound was had.
+- `nodes` starts from an even count: 17 pieces for the quarter circle against the pin's 32 from
+  halving one step (both tested).
+- Slack's levels factor is 2·degree (de Casteljau) instead of the pin's 5·p (which counted knot
+  insertion, absent for a 2-D segment): the quarter conic's slack is `4(2+√2)` against the pin's
+  `10(2+√2)` rounding units.
+- No tangent fallback to the X axis and no `closest_param` (SH4).
+
+**Work added.** On existing paths: `Sheet::new` checks each rip's curves, one `check` per curve
+and one point comparison per joint between curves; with no curves (every existing caller) it is
+one emptiness test per rip. Nothing else on an existing path changes. The proof's cost per curve,
+against the pin (release build on a loaded box, load about 60, so times are indicative; aim
+1e-4 mm, 2,000 repetitions each):
+
+| curve on a cone | pieces (proved) | bound | pin's chords | time per curve |
+|---|---|---|---|---|
+| line (100,0)–(200,1), scale ½ | 7 | 5.59e-5 | 7 (same proof) | 1.6 µs |
+| arc r 10 at x 100, quarter, shift 1 | 73 | 9.64e-5 | 556 | 24 µs |
+| arc r 50 at x 500, half | 909 | 9.99e-5 | 1,111 | 172 µs |
+| arc r 5 at x 50, three quarters, scale 0.7 | 139 | 9.74e-5 | 1,667 | 32 µs |
+| conic quarter r 20 at x 200, w √½ | 396 | 9.91e-5 | 3,954 | 43 µs |
+| conic w 3 at x 100 | 651 | 9.98e-5 | 3,013 | 66 µs |
+| cubic S at x 100, span 30 | 285 | 9.94e-5 | 4,096 (cap) | 53 µs |
+
+The pin's chord counts are its own formula (`polyline(CHORD_TOL / reach)`), which had no proof
+behind it; the pieces are fewer in every case and each is proved. About 0.2 µs per piece.
+
+**Open questions.**
+
+- The whole segment's `Rates` are used on every sub-step, which is pessimistic for a conic of
+  uneven weight (the w = 3 case); splitting first and taking rates per part would cut pieces.
+- A cone's flat wider than a full turn overlaps itself; nothing checks it (SH4 or develop).
+- `Outline` holds crossing loops (choice 1).
+
+## SH3 as built (11-29)
+
+Branch `sh3`. `scx-sheetmetal` gains three modules: `rigid` (`Rigid2`), `bend` (`JointFrame`,
+`Side`, `BendMap`) and `develop` (`develop`, `Development` and its records). `chart` takes rates
+per part (SH2's first open question). Still depends only on `scx-planar` and `scx-num`. About
+1,800 new lines with tests.
+
+**What it is.**
+
+- `Rigid2` (private fields, finite by construction): `IDENTITY`, `new(angle, shift)` and
+  `onto(from, from_dir, to, to_dir)` (both `Option`), `angle`, `shift`, `vector`, `point`,
+  `then`, `inverse`, `seg` (exact for every kind: an arc's centre moves with its ends and keeps
+  its sense, a conic keeps its weight) and `outline`.
+- `JointFrame` (a joint in the flat: the `a` anchor, the joint's direction, the way toward `b`):
+  `from_a`, `from_b`, `place_a`, `place_b`, `at`, `read`. `BendMap::of(bend, T, rule)` (a bend
+  at its sharp; `None` for a hem): `in_zone(past) = (R + K T) atan(past / r)`, `bounds` (its
+  first four derivatives' bounds), `carry` and `carry_rate` for `Side::A` or `Side::B`. Built
+  and tested here; its reader is SH4's free-end relief.
+- `develop(sheet, anchors: &[(PanelId, Rigid2)], aim: Aim) -> Result<Development,
+  SheetError>`. In order: anchors checked (`NoPanel`, the new `Refusal::AnchoredTwice`); the
+  parts SH4 builds refused (below); every panel flattened by its chart and the anchors moved
+  with it; each joint's offset (`allowance − 2 setback` for a bend, 0 for a seam, none for a
+  rip); the panels ranked once by area (each computed once), name, id; a breadth-first walk
+  per piece from its anchored panel in rank order, then from the best-ranked unplaced panel at
+  the identity; free pieces laid beside the held ones, left to right, lowest edges level,
+  `max(10 T, PIECE_GAP)` apart; then each joint: a loop's `Mismatch { joint, distance, angle }`
+  where a bend or seam was not followed by the walk, and a bend's zone and trims; then the
+  sheet's cuts by their panel's placement.
+- `Development` (private fields): `placement(id)`, `placements()` (every panel has one),
+  `panel(id) -> Option<&FlatPanel>` (none for a panel with no region), `pieces()`,
+  `anchored()`, `zones()`, `trims()`, `loops()`, `cuts()`, `deviation()` (the charts' largest
+  proved bound). The records are plain data: `FlatPanel { outline, from: Vec<Vec<EdgeFrom>> }`
+  (`EdgeFrom::Own(index)`, `#[non_exhaustive]` for SH4's rip edges), `Zone { joint, region,
+  near, far, panels }`, `Trim { panel, joint, region, line }`.
+- `Lap::cuts(turn, T) -> (Length, Length)` in closed form (moved from SH1): a mitre cuts both
+  sides `(gap/2 + max(σ T sin(θ/2), 0)) / |cos(θ/2)|`, nothing at a lean of `LAP_ALONG_TOL` or
+  less; `Cut(a, b)` is `(a, b)`.
+- `Sheet::new` also refuses a `ZoneEnds` edge that ends before it starts.
+- Errors: `SheetCause::{Rip, Relief, Corner, CurveInBand}` (stepping stones for SH4) and
+  `SheetError::Defect(SheetDefect::{Zone, Trim})` for a zone or trim that fails its own outline
+  check (01 §5's method fault).
+
+**Rates per part (SH2's open question 1).** A curve on a cone other than a line or an arc is cut
+in halves (`Seg::split_at(0.5)`) while the halves' own starting counts, each from its own
+`Rates`, sum to fewer than the whole's, at most `MAX_CUTS` = 8 deep. Each part is proved alone
+against `aim` less what its cuts carried: each cut's rounding is generously `8 · ROUNDING` of
+the furthest control point times the chart's rate (`cut_slack`), and that times the depth is
+added to the part's recorded deviation. Lines and arcs, whose rates are even, stay whole.
+Release build on the main box (load about 13), aim 1e-4 mm, the SH2 rows:
+
+| curve on a cone | pieces before | after | bound after | time before | after |
+|---|---|---|---|---|---|
+| line spiral | 7 | 7 | 5.59e-5 | 1.42 µs | 1.37 µs |
+| arc r 10 quarter | 73 | 73 | 9.64e-5 | 15.0 µs | 12.2 µs |
+| arc r 50 half | 909 | 909 | 9.99e-5 | 174 µs | 146 µs |
+| arc r 5 three quarters | 139 | 139 | 9.74e-5 | 36.6 µs | 22.3 µs |
+| conic quarter w √½ | 396 | 160 | 9.87e-5 | 46.0 µs | 41.7 µs |
+| conic w 3 | 651 | 127 | 9.88e-5 | 69.3 µs | 41.3 µs |
+| cubic S | 285 | 159 | 9.98e-5 | 56.2 µs | 52.9 µs |
+
+The w = 3 row takes a fifth of the pieces in 60% of the time. The line and arc rows run the same
+code as before (their time differences are load). Every curve's bound stays proved: each part's
+bound is its own proof plus the slack its cuts carried.
+
+**Truth.** Judged against closed forms (`tests/develop.rs`), the pin's fixtures with its numbers
+recomputed:
+
+- The L bracket (quarter turn at its sharp, `R` 2, `T` 2, K ½, the flange drawn in its own
+  turned chart): the setback is `(R + T) tan(π/4)` = 4 and the zone `BA = 3π/2`, so the flange
+  starts at `8 − BA` (the bend deduction `2 · 4 − BA`); one zone from 4 to `4 − BA`, area
+  `100 BA`; the base's trim from its tangent line past the sharp, the flange's past both its
+  ends; no loops; deviation 0.
+- Either root: the base placed from the flange is the flange placed from the base, undone, to
+  1e-12.
+- The hem (half turn at its tangent lines, `R` 0.01): the flange starts `π (0.01 + K T)` on; at
+  its sharp the sheet is refused.
+- A slanted zone end: the trapezium `BA (90 + 95) / 2`. A notched end: the kept tail's trim runs
+  past the panel; with no relief it stops at the zone's ends.
+- The ring of four walls: one loop at joint 2, distance `4 (40 + BA − 8)`, angle below 1e-12;
+  three joints, no loop.
+- The roll: the wall at `40 + π/2 (r + K T) + 30` with the material outside, `r − (1 − K) T`
+  inside. The cone: two arcs at `90 + d` and `40 + d`, `d = K T / tan ½`, sweeping `±2π sin ½`,
+  and its rulings single lines. The tube of two half rolls: one loop; a rip is `Rip(1)`.
+- Free pieces beside the held one, `10 T` on and level; the most material keeps the frame with
+  no anchors. A cut moves with its panel.
+- `BendMap`: the sharp lands at the zone's middle (`3 atan 1 = BA / 2`) from either side, each
+  tangent line on itself, a rate stretched by `3/4` across at the tangent line. `Lap::cuts`:
+  `T + gap/√2`, `gap/√2`, `gap/2`, 0 at a half turn. `Rigid2` exact on all five kinds and
+  undone. Each refusal and each stepping stone named.
+
+**Choices, with cases for and against.**
+
+1. *`aim` a parameter, no `Cx`.* The plan's signature takes `cx: &mut Cx`, which lives in
+   scx-brep, above this crate's layer. For: the crate stays at layer 4, and the only thing
+   develop needs from a context is the cone's aim. Against: no budget or cancellation; the
+   piece limits (`MAX_PIECES`, `MAX_CUTS`) bound the work instead. Adversary: a sheet of many
+   cone panels cannot be cancelled mid-way; it is linear in the panels and each is bounded, so
+   a caller holding a `Cx` can check it between calls. Revisit if a budget enters scx-algo.
+2. *Rates per part by halving.* For: 5× fewer pieces on w = 3, every bound still proved, no
+   change for lines and arcs. Against: the proof of a cut curve no longer matches the pin's one
+   piece list; the cut slack is a generous bound, not a measured one. Adversary: a curve whose
+   halves never get cheaper is tried once per level at most (the split stops at the first level
+   that does not help).
+3. *`AnchoredTwice`.* The pin took the last anchor of a panel named twice. For: two frames for
+   one panel are a caller's mistake, never a choice. Against: one more refusal.
+4. *Every panel has a placement.* For: `placements()` is a plain slice; a panel with no region
+   still carries its joints and is placed by them. Against: none found; the pin's `Option` was
+   never `None` after layout.
+5. *`Development` private, its records plain data.* For: the development is a result (no
+   setters, nothing to keep consistent by hand), its records are values the reader takes apart.
+   Against: accessor boilerplate.
+6. *A closing joint with no frame refuses (`NoDirection`) rather than being skipped.* For: a
+   silent skip would drop a mismatch. Against: unreachable for a checked sheet (anchor
+   directions are unit), so it is defensive.
+7. *Ranking once.* `most_material` re-ran per piece in the pin; ranked once it is `O(P log P)`,
+   with the id as the last tie so nothing depends on order but that tie.
+8. *Stepping-stone causes until SH4* (`Rip`, `Relief`, `Corner`, `CurveInBand`). For: SH3 never
+   returns a half-built flat (the pin dropped what it could not cut). Against: four variants SH4
+   removes; `CurveInBand` only for curves other than lines and arcs, whose band extents are
+   closed form here.
+9. *`SheetDefect`.* A zone or trim built from checked parts that fails `Outline::new` is the
+   method's fault, never the sheet's. Against: unreachable in the tests (it is the check on the
+   method).
+10. *`ZoneEnds` order.* An edge ending before it starts made an inside-out zone; refused at
+    `Sheet::new`.
+
+**Deviations from the pin.** `Cx` left out (choice 1); `aim` added. The free-end relief
+(`Relief::Outline`) and the rest of the reliefs, rips and corners are refused (SH4). A trim
+against an arc's band uses the arc's extremes along the joint only where its centre lies in the
+band (closed form otherwise); curves refuse. Rates per part (choice 2).
+
+**Work added.** No existing path changes except `Sheet::new`'s two comparisons per bend
+(`ZoneEnds` order) and the chart's split test on curves other than lines and arcs, which pays
+for itself on every row measured (table above). `develop` is new: one flatten per panel, one
+area per panel, one sort, a linear walk, two panels read per joint. No quadratic loop.
+
+**Open questions.**
+
+- A cone's flat wider than a full turn still overlaps itself unchecked (SH4).
+- `MAX_CUTS` = 8 is not tuned; only the SH2 rows were measured.
+
+## TA1 as built (11-29)
+
+`scx-planar` gains `offset` (`src/offset.rs`): the exact planar offset of a line and arc region
+up to its first event, and the closing that TA2 builds on.
+
+**API.** `Draft::new(angle) -> Result<Draft, OffsetError>` (`angle()`, `slope()` = tan θ);
+`Corner { Extend (default), Tangent, Round }`; `offset(&Region, Draft, Corner) -> Offset`;
+`Offset::first_event() -> Option<&Event>`; `Offset::section(height) -> Result<Section, OffsetError>`.
+`Event { height, bracket, proved, kind }` with `EventKind { Apex { point }, Ridge { from, to },
+WallsMeet { at, between }, Apart { at, between } }` (non-exhaustive; `between` names the
+as-given segments). `Section { outer, holes }` holds `Segment`s. `OffsetError { AngleOutOfRange,
+HeightOutOfRange, PastEvent }`, all `Refused`. Height 0 returns the region's own loops.
+
+**How it works.** Each segment moves left of its oriented direction by d = h·tan θ (positive
+inward, as the pin): a line to n·x = c + d, a circle to ρ = r − s·d. Each corner is decided once
+from its turn: smooth (vertex moves along the normal), overlap or `Extend` (the carriers' meet, on
+the branch through the corner), or a gap filled by `Corner` (`Round`: a circle of radius |d| at
+the corner; `Tangent`: the arc's end tangent lines). Every event is a root of a polynomial of
+degree at most 2 in d: a piece shrinking to nothing, a vertex reaching another piece, two
+pieces touching, a meet's two branches parting, a radius reaching 0. Roots are closed form
+(stable quadratic, two Newton steps), certified by an interval sign change on a widening
+bracket (`proved: true`) or as a pseudo-zero where the interval value holds 0 (`proved:
+false`). Candidates are tried in order of height; the first whose moved positions really meet
+within the resolution is the event. At that height a single ring whose vertices all lie within
+the resolution of a point is an `Apex`, and of a segment is a `Ridge`.
+
+**Truths (tests/offset.rs, 16 tests).** The square of side a is the square of side a − 2h·tanθ
+at h; a disc's radius reaches 0 at r/tanθ; the 3-4-5 triangle at 45° closes at its incentre
+(1, 1) at h = 1 (issue_1449:215-216), and a scalene one with `Round`; the strip closes on its
+ridge at b/(2t), a − b long; the 2 × (2 + δ) rectangle closes at 1 on a ridge δ long, an apex
+when δ is below the resolution (:340); the quarter disc closes at its inscribed centre under all
+three corners (:322); a circular segment closes at its inscribed circle; an outward rectangle
+keeps its corners (and grows four quarter arcs under `Round`); the half disc drafted outward
+keeps 2, 4 or 4 pieces under `Extend`, `Tangent`, `Round` with closed-form corner points; a
+concave arc corner parts under `Extend` at (√50 − 5)/2/tan30° and never under the gap rules;
+a hole meets the outer loop; a disc hole touches the outer side; a notch vertex splits the far
+side; the angle and height refusals. All are judged against closed forms, not the pin.
+
+**Cost** (release, this machine, throwaway timers not committed). `offset` with its event
+search: triangle 2.3 µs, square 6.5 µs, quarter disc 4.1 µs, 16-gon 56 µs, 64-gon 0.92 ms,
+256-gon 14.7 ms. One candidate (three evaluations, roots, polish) costs about 0.23 µs; an
+n-gon has about n² candidates. `section` costs 0.1 µs to 3.9 µs. There is no scx code before
+this to compare with; the pin's sweep evaluates the profile at 64 heights.
+
+**Decisions** (each with the case for and against).
+
+- *`Corner` has three variants, `Extend`, `Tangent` and `Round`*, against §5's `{Extend,
+  Round}`. For: the pin's line-arc gap is the tangent extension, and TA2's walls need it to
+  match the pin's faces; one enum is the single source. Against: one more variant for TA2 to
+  build walls for.
+- *A local `Draft` type, not `num::Angle`*, which does not exist. For: the range rule lives in
+  one constructor. Against: a later shared angle type would replace it.
+- *First event only.* For: TA1's scope, and TA2's multi-event case is the `WallsMeet` refusal
+  (WR-571). Against: continuing past a split needs a restart from the section, which TA2 or
+  later will add.
+- *Events beyond the pin's apex and ridge* (split, touch, apart, radius) are found and named.
+  For: missing one gives a self-crossing section; the pin's sweep can miss them. Against: more
+  candidates per call.
+- *Certify by sign change, or pseudo-zero; verify by float positions within the resolution.*
+  For: a near-tangent touch has no sign change, and the position check rejects roots of the
+  carriers that are not on the pieces. Against: verification is a float test at the resolution,
+  not a proof (open point below).
+- *A condition that already holds at height 0* (an inserted gap piece at its own corner) has its
+  root at 0 taken as exact, so rounding cannot split it into roots ±√ε away. Against: a real
+  event within rounding of 0 is lost, which is below the resolution anyway.
+- *No candidate past the reach where 64ε·|d| exceeds the resolution.* For: there a meeting
+  cannot be told from a near miss (an outward half disc gave a pseudo-zero at 7·10¹⁷).
+  Against: a reach limit of about 4.5·10¹⁰ at the default resolution.
+- *All pairs, O(n²) candidates.* For: simple and exact. Against: 14.7 ms at 256 sides; a box
+  tree over the swept pieces is the follow-up.
+- *Closing tolerance is the resolution* where the pin uses its own reach. For: one tolerance
+  named by the region. Against: a near-square rectangle closes as an apex, not a short ridge,
+  when δ is below it.
+- *A corner is smooth when its turn is within tol/diameter.* For: scale-free. Against: a
+  heuristic constant at the boundary.
+- *No preview API for the app yet*; `section` is the source.
+
+**Open.** Should verification be certified (interval positions) instead of float within the
+resolution? Should the box tree come before TA2 or after a profile of real taper inputs?

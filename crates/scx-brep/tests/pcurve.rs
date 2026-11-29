@@ -23,11 +23,13 @@ use scx_brep::{
     RegionId, ShellId, ShellRecord, UseGeom, UvSide, VertexId, VertexRecord,
 };
 use scx_curve::{Circle, Curve, Curve2, Line};
+use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -749,4 +751,193 @@ fn a_refused_write_changes_nothing() {
     };
     assert!(d.write_pcurves(f, &doc()).is_err());
     assert_eq!(d.face(f).unwrap().record().loops, before.loops);
+}
+
+/// The fitting writer (BR9, research 77 FT6): a spherical cap's disk given as a NURBS
+/// plane has no exact pcurve for its circle; written fitting, the circle's use gets a
+/// B-spline within D10's aim, certified, and the body finishes and passes the dense judge.
+#[test]
+fn the_fitting_writer_fits_a_circle_on_a_nurbs_disk() {
+    let zone = doc().resolution().zone().mm();
+    for frame in frames() {
+        let mut d = cap(frame, 1.0, 0.3);
+        let disk = d.faces().nth(1).unwrap().id();
+        let flat = d
+            .face(disk)
+            .unwrap()
+            .surface()
+            .to_nurbs(&Extent2d::from_intervals(span(-2.0, 2.0), span(-2.0, 2.0)))
+            .unwrap();
+        d.edit_face(disk, |r| r.surface = Surface::Nurbs(flat.into()))
+            .unwrap();
+        assert!(matches!(
+            d.write_pcurves(disk, &doc()),
+            Err(PcurveWriteError::NeedsFit { .. })
+        ));
+        let fitted = d
+            .write_pcurves_fitting(disk, &doc(), &mut Budget::unlimited(), &Stop::new())
+            .unwrap();
+        assert_eq!(fitted.len(), 1);
+        let f = fitted[0];
+        assert!(
+            f.proved && f.bound <= zone / 2.0 && f.raise.is_none(),
+            "{f:?}"
+        );
+        assert!(f.fits >= 1);
+        let (b, _) = d.finish(&doc()).unwrap_or_else(|e| panic!("{}", e.cause));
+        judge(&b);
+    }
+}
+
+/// An edge used twice on one face is fitted once, and each use is the fit, moved and
+/// reversed as its loop needs; a refusal of the fit itself is by name.
+#[test]
+fn the_fitting_writer_fits_each_edge_once() {
+    let f = frames()[1];
+    let (mut d, _) = solid();
+    let flat = Plane::new(f)
+        .to_nurbs(&Extent2d::from_intervals(span(-2.0, 2.0), span(-2.0, 2.0)))
+        .unwrap();
+    let flat = Surface::Nurbs(flat.into());
+    let ring = Curve::Circle(Circle::new(f, mm(1.0), FWD).unwrap());
+    let v = vertex(&mut d, ring.point(0.0));
+    let e = edge(&mut d, ring.clone(), span(0.0, TAU), [v, v]);
+    let loops = [vec![(e, FWD)], vec![(e, REV)]];
+    let (recs, fitted) = d
+        .fitted_loops(
+            &flat,
+            &loops,
+            &doc(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+    assert_eq!(fitted.len(), 1);
+    assert_eq!(fitted[0].edge, e);
+    let zone = doc().resolution().zone().mm();
+    for l in &recs {
+        let u = &l.uses[0];
+        let UseGeom::Pcurve { curve, interval } = &u.geom else {
+            panic!()
+        };
+        assert!(matches!(curve, Curve2::Nurbs(_)));
+        for k in 0..=200 {
+            let t = interval.min() + (interval.max() - interval.min()) * f64::from(k) / 200.0;
+            let miss = (flat.point(curve.point(t)) - ring.point(t)).length();
+            assert!(miss <= zone, "{miss}");
+        }
+    }
+    // Stopped before any span is certified: the fit's own refusal, by name.
+    let stop = Stop::new();
+    stop.set();
+    let got = d
+        .fitted_loops(&flat, &loops[..1], &doc(), &mut Budget::unlimited(), &stop)
+        .unwrap_err();
+    assert!(
+        matches!(got, PcurveWriteError::Fit { edge, .. } if edge == e),
+        "{got:?}"
+    );
+    assert_eq!(got.kind(), ErrorKind::Cancelled);
+}
+
+/// A spherical cap cut by an oblique plane: its rim is a circle whose pcurve on the sphere
+/// is an `OnChart`, with no exact move onto a shifted parameter.
+fn tilted_cap(frame: Frame, r: f64, c: f64, tilt: f64) -> Draft {
+    let (mut d, sides) = solid();
+    let (o, x, y, z) = (frame.origin(), *frame.x(), *frame.y(), *frame.z());
+    let sphere = Surface::Sphere(Sphere::new(frame, mm(r), FWD).unwrap());
+    let n = z + x * tilt;
+    let cut = Plane::new(Frame::new(o + z * c, n, y).unwrap());
+    let (par, iv) = section(&sphere, &cut);
+    let up = ccw(&par, iv.min(), o, z);
+    let (cap_par, disk_par) = if up { (FWD, REV) } else { (REV, FWD) };
+    let (a, b) = (iv.min(), iv.max());
+    let pa = par.point(a);
+    let h = (pa - o).dot(z);
+    let w = pa - o - z * h;
+    let radial = w * (1.0 / w.length());
+    let lat = fmath::atan2(h, w.length());
+    let north = o + z * r;
+    let (va, vn) = (vertex(&mut d, pa), vertex(&mut d, north));
+    let ep = edge(&mut d, par, span(a, b), [va, va]);
+    let mer = Curve::Circle(
+        Circle::new(Frame::new(o, radial.cross(z), radial).unwrap(), mm(r), FWD).unwrap(),
+    );
+    let em = edge(&mut d, mer, span(lat, FRAC_PI_2), [va, vn]);
+    let en = d
+        .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [vn, vn]))
+        .unwrap();
+    face(
+        &mut d,
+        sphere,
+        sides,
+        &[vec![(ep, cap_par), (em, FWD), (en, FWD), (em, REV)]],
+    )
+    .unwrap();
+    let disk = Surface::Plane(Plane::new(Frame::new(o + z * c, -n, y).unwrap()));
+    face(&mut d, disk, sides, &[vec![(ep, disk_par)]]).unwrap();
+    d
+}
+
+/// 04 row 128, FT6: under a skew stretch the oblique cap's sphere becomes a NURBS face; the
+/// rim's parameter shifts (its image is an ellipse on its principal axes) and its
+/// `OnChart` pcurve has no exact move, so it is fitted on the old sphere, certified, and
+/// the stretched body finishes with every pcurve on its edge within its reach.
+#[test]
+fn a_stretch_refits_an_on_chart_pcurve() {
+    let zone = doc().resolution().zone().mm();
+    let stretch = Affine::from_axes(
+        Vec3::new(2.0, 0.5, 0.0),
+        Vec3::new(0.3, 1.0, 0.2),
+        Vec3::new(0.0, 0.1, 1.0),
+        Point3::new(0.0, 0.0, 0.0),
+    );
+    for frame in frames() {
+        let (b, _) = tilted_cap(frame, 1.0, 0.3, 0.3)
+            .finish(&doc())
+            .unwrap_or_else(|e| panic!("{}", e.cause));
+        assert!(b.faces().next().unwrap().uses().any(|u| matches!(
+            u.geom(),
+            UseGeom::Pcurve {
+                curve: Curve2::OnChart(_),
+                ..
+            }
+        )));
+        let mut d = b.edit();
+        d.transform(&stretch, &doc()).unwrap();
+        let (m, _) = d.finish(&doc()).unwrap_or_else(|e| panic!("{}", e.cause));
+        let mut fitted = 0;
+        for f in m.faces() {
+            for u in f.uses() {
+                let (
+                    EdgeShape::Curve { curve, .. },
+                    UseGeom::Pcurve {
+                        curve: pc,
+                        interval,
+                    },
+                ) = (u.edge().shape(), u.geom())
+                else {
+                    continue;
+                };
+                if matches!(pc, Curve2::Nurbs(_)) {
+                    fitted += 1;
+                }
+                let reach = u.bound().map_or(zone, |r| r.acc.length().mm().max(zone))
+                    + u.edge()
+                        .accuracy()
+                        .map_or(zone, |r| r.acc.length().mm().max(zone));
+                for k in 0..=400 {
+                    let t =
+                        interval.min() + (interval.max() - interval.min()) * f64::from(k) / 400.0;
+                    let miss = (f.surface().point(pc.point(t)) - curve.point(t)).length();
+                    assert!(
+                        miss <= reach,
+                        "face {}: misses by {miss} past {reach}",
+                        f.id()
+                    );
+                }
+            }
+        }
+        assert_eq!(fitted, 1, "the rim's use on the sphere is fitted");
+    }
 }

@@ -2,7 +2,7 @@
 //! Lofts through planar sections (research 75 §4): the pairing of their vertices ([`pair`],
 //! task MK9), the loft itself ([`loft`]) and the loft held to rails by stations certified on
 //! every span ([`loft_guided`], task MK10), with its rails' maps ([`loft_rails`] for one rail
-//! or more, [`sweep_two_rails`] for a profile along two; task MK10b).
+//! or more, [`sweep_two_rails`] for a profile along two; task `MK10b`).
 
 mod build;
 mod error;
