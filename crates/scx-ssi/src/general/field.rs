@@ -24,8 +24,8 @@
 //! Each net piece (a Bézier cell of the other side that a surviving pair names) is cut into
 //! dyadic squares of its unit square. A square is dropped by its box (more than the
 //! coincidence from every box of the field side it was paired with) or by the sign proof,
-//! taken whole when coincident (only a whole piece is: a smaller square within the
-//! coincidence is a touch or a tangency, [`SsiError::Unresolved`] until row `SM6b`), kept as a
+//! taken whole when coincident (only a whole piece is), taken as a **critical cell** (below)
+//! when its Hessian is proved definite or indefinite, kept as a
 //! **graph cell** when `g_t` (or `g_s`) is strictly
 //! signed (the zero set is then a graph over the other parameter: one root per column), and
 //! otherwise split. A square at the resolution that must still split is
@@ -47,6 +47,58 @@
 //! crossings into chains, and the chains are cut where the field side's inverse leaves its
 //! extent (bisection on the chord: [`Rim`]) and where it crosses a periodic seam
 //! ([`NodeKind::Seam`]).
+//!
+//! # Critical cells
+//!
+//! The depth rule (04 R73 Q3): a contact within the coincidence is a touch, a loop within
+//! the coincidence a touch, two branches within it a node; past it the zero set is traced.
+//!
+//! - **Touch.** When the Hessian of `sigma g` (`sigma = +/-1`) is proved positive definite
+//!   over a square, with `lambda` a lower bound of its least eigenvalue (`det / trace`),
+//!   then about any point `y` of the square `sigma g >= a0 + grad . d + lambda |d|^2 / 2`
+//!   (`a0` the value at `y` less the rounding of the gradient's middle). The exact zeros
+//!   (where `|g| <= exact W^k`) lie in a disc about `y - grad / lambda`; `y` is the least
+//!   point by Newton, kept in the square. No disc: the square is dropped, or is a touch at
+//!   `y` when `|g(y)| < coincident W^k(y)` is proved. The disc's 3D reach is the radius
+//!   about `y` of its part inside the square (the normal cone at `y` cuts off what lies
+//!   past a side `y` is clamped to) times the square's `|S_u|, |S_v|` bound. A reach within
+//!   half the coincidence is a touch at `y` when the coincidence at `y` is proved, else
+//!   split. A wider reach where the coincidence at `y` is proved and `g` is not proved past
+//!   it the other way (no loop deeper than `g`'s rounding) is a **wide** touch once the
+//!   reach is a quarter of the square's box, else split: `g`'s rounding is fixed while its
+//!   signal shrinks as `|d|^2`, so an exact tangency is located only to about
+//!   `sqrt(rounding / lambda)`, wider than the coincidence. A wide square whose depth at `y`
+//!   is neither proved within the coincidence nor past it joins the touch unproved. A
+//!   square with `g_s` or `g_t` strictly signed is never split by this test (its least point
+//!   is in a neighbour): it is traced as a graph. Anything else is traced as any square.
+//!   The touches of the cells whose boxes lie within the coincidence of each other are one,
+//!   answered at the deepest proved member, else (where `W^k` vanishes at `y`, a collapsed
+//!   corner of the net, so the field cannot decide) at the member whose point's foot on
+//!   the field side is nearest, within half the coincidence; one with neither, whose zeros
+//!   span more than the coincidence (unless a member is wide), that a traced arc enters, or
+//!   whose point lies outside the field side's extent is refused.
+//! - **Inherited Hessian.** A square carries its parent's bounds of `g_ss, g_st, g_tt`,
+//!   quartered (halving the sides quarters them exactly), and meets them with its own: the
+//!   own bounds of a deep square are swamped by rounding, so without this a definite or
+//!   indefinite proof would be lost at depth and the square split to the resolution.
+//! - **Node.** When the Hessian is proved indefinite (`det < 0` for every symmetric matrix in
+//!   the entries' ranges), the gradient is one to one on the square: at most one critical
+//!   point, a saddle, and no loop. Such a square is split, even within the coincidence, until
+//!   its box's diagonal is within half the coincidence; it is then a **node cell**. The node
+//!   cells whose boxes meet are one node (a group of more than the coincidence is refused):
+//!   every crossing of the group's outer edges is joined to the middle of its first cell by
+//!   a chord, both ends within the group's box of the intersection, and four or more such
+//!   ends are a [`NodeKind::Crossing`] the branches end at (two pass through; an odd number,
+//!   or crossings inside the group and none out, is refused). A node on the common edge of
+//!   two pieces is one node, matched by place as the crossings are.
+//! - **Pole.** Where the field side's uv steps more than an eighth of a period over a chord
+//!   whose distance from a pole or apex of the field side ([`Pole`]) is within the chord's
+//!   bound to the intersection, the branch is cut at the pole ([`NodeKind::Pole`]), each side
+//!   keeping its own `u` at the pole's `v`. A seam crossing with so large a step and no pole
+//!   near is refused.
+//!
+//! Every other square within the coincidence that is not a graph (the surfaces run tangent
+//! within it, or touch to a higher order) is [`SsiError::Unresolved`].
 //!
 //! A coincident piece is clipped to the field side's extent in the net side's uv, as the
 //! closed forms clip an overlap: with positive area when the extents overlap, else a
@@ -236,9 +288,11 @@ fn casteljau_err(b: &Bounded, levels: usize) -> f64 {
 /// The length of a box's diagonal, an upper bound.
 fn diagonal(b: &Extent3d) -> f64 {
     let d = b.size();
-    (Ivl::from(d.x) * Ivl::from(d.x) + Ivl::from(d.y) * Ivl::from(d.y) + Ivl::from(d.z) * Ivl::from(d.z))
-        .sqrt()
-        .hi
+    (Ivl::from(d.x) * Ivl::from(d.x)
+        + Ivl::from(d.y) * Ivl::from(d.y)
+        + Ivl::from(d.z) * Ivl::from(d.z))
+    .sqrt()
+    .hi
 }
 
 /// A box grown by `r` on every side, rounded outward.
@@ -381,6 +435,11 @@ struct Square {
     level: u32,
     g: Bounded,
     wk: Bounded,
+    /// Bounds of `g_ss`, `g_st` and `g_tt` over the square in its own unit square, from
+    /// the square it was split from (a quarter of that one's: halving the sides quarters
+    /// the second derivatives exactly). They hold where `g`'s own rounding outgrows its
+    /// second derivatives, so a Hessian proved definite or indefinite stays proved.
+    hess: Option<[Ivl; 3]>,
 }
 
 impl Square {
@@ -426,6 +485,13 @@ struct Near {
     /// A box holding every zero of the exact field over the square, `None` when it has
     /// none (a gap within the coincidence).
     zeros: Option<Extent3d>,
+    /// `zeros` is wider than the tolerance only by the rounding of `g`: the field is not
+    /// proved negative anywhere, so any loop there is shallower than the rounding (module
+    /// docs, "Critical cells").
+    wide: bool,
+    /// The coincidence at `uv` is proved. A wide square whose depth is undecided (within
+    /// the rounding of the coincidence's bound) is answered only with a proved one.
+    proved: bool,
 }
 
 /// What the critical test of a square finds.
@@ -562,6 +628,7 @@ impl Cell<'_> {
             Some(Critical::Clear) => return Ok((Class::Drop, Some(bbox))),
             Some(Critical::Touch(n)) => return Ok((Class::Touch(n), Some(bbox))),
             Some(Critical::Refine) => return Ok((Class::Split, Some(bbox))),
+
             None => {}
         }
         if strict_sign(&q.g.deriv_v()).is_some() {
@@ -591,10 +658,31 @@ impl Cell<'_> {
     /// one to one on the square, so `g` has at most one critical point there, a saddle,
     /// and its zero set no loop.
     fn saddle(&self, q: &Square) -> bool {
-        let (gs, gt) = (q.g.deriv_u(), q.g.deriv_v());
-        let (a, b, c) = (range(&gs.deriv_u()), range(&gs.deriv_v()), range(&gt.deriv_v()));
+        let [a, b, c] = self.hessian(q);
         let det = a * c - b * b;
         det.hi < 0.0
+    }
+
+    /// Bounds of `g_ss`, `g_st` and `g_tt` over the square: its own, narrowed by those
+    /// carried from the square it was split from (`Square::hess`).
+    fn hessian(&self, q: &Square) -> [Ivl; 3] {
+        let (gs, gt) = (q.g.deriv_u(), q.g.deriv_v());
+        let own = [
+            range(&gs.deriv_u()),
+            range(&gs.deriv_v()),
+            range(&gt.deriv_v()),
+        ];
+        let Some(from) = q.hess else {
+            return own;
+        };
+        let mut out = own;
+        for (o, f) in out.iter_mut().zip(from) {
+            let (lo, hi) = (o.lo.max(f.lo), o.hi.min(f.hi));
+            if lo <= hi {
+                *o = Ivl::new(lo, hi);
+            }
+        }
+        out
     }
 
     /// The critical test (module docs, "Critical cells"): when the Hessian of `g` (or of
@@ -606,7 +694,7 @@ impl Cell<'_> {
         let g = &q.g;
         let (gs, gt) = (g.deriv_u(), g.deriv_v());
         let (gss, gst, gtt) = (gs.deriv_u(), gs.deriv_v(), gt.deriv_v());
-        let (a, b, c) = (range(&gss), range(&gst), range(&gtt));
+        let [a, b, c] = self.hessian(q);
         let sigma = if a.lo > 0.0 && c.lo > 0.0 {
             1.0
         } else if a.hi < 0.0 && c.hi < 0.0 {
@@ -614,7 +702,13 @@ impl Cell<'_> {
         } else {
             return None;
         };
-        let flip = |x: Ivl| if sigma > 0.0 { x } else { Ivl::new(-x.hi, -x.lo) };
+        let flip = |x: Ivl| {
+            if sigma > 0.0 {
+                x
+            } else {
+                Ivl::new(-x.hi, -x.lo)
+            }
+        };
         let (a, b, c) = (flip(a), flip(b), flip(c));
         let det = a * c - b * b;
         if det.lo <= 0.0 {
@@ -652,8 +746,13 @@ impl Cell<'_> {
         // `grad` is taken at the middles of its intervals; the rest of each is `eps`, which
         // costs at most `eps |d| <= eps sqrt 2` over the unit square.
         let (ms, mt) = (hs.mid(), ht.mid());
-        let spread = |x: Ivl, m: f64| (Ivl::from(x.hi) - Ivl::from(m)).hi.max((Ivl::from(m) - Ivl::from(x.lo)).hi);
-        let eps = ((Ivl::from(spread(hs, ms)) + Ivl::from(spread(ht, mt))) * Ivl::from(2.0).sqrt()).hi;
+        let spread = |x: Ivl, m: f64| {
+            (Ivl::from(x.hi) - Ivl::from(m))
+                .hi
+                .max((Ivl::from(m) - Ivl::from(x.lo)).hi)
+        };
+        let eps =
+            ((Ivl::from(spread(hs, ms)) + Ivl::from(spread(ht, mt))) * Ivl::from(2.0).sqrt()).hi;
         let lam = Ivl::from(lambda);
         let a0 = Ivl::from(h.lo) - Ivl::from(eps);
         let wk_hi = range(&q.wk).hi;
@@ -679,40 +778,86 @@ impl Cell<'_> {
                 lerp(uv.y_min(), uv.y_max(), st[1]),
             )
         };
-        let near = |zeros| Near {
+        let near = |zeros, wide, proved| Near {
             rect: *uv,
             bbox: *bbox,
             uv: to_uv(y),
             depth,
             zeros,
+            wide,
+            proved,
         };
         if r2.hi < 0.0 {
             return Some(if proved {
-                Critical::Touch(near(None))
+                Critical::Touch(near(None, false, true))
             } else {
                 Critical::Clear
             });
         }
-        // The disc's radius in 3D: `|S(x) - S(z)| <= k |x - z|` over the square, with `k`
-        // from the piece's bounds of `|S_u|` and `|S_v|` and the square's sides in uv.
-        let r = r2.sqrt().hi
-            + (Ivl::from(cs.hi) - Ivl::from(cs.lo)).hi.max((Ivl::from(ct.hi) - Ivl::from(ct.lo)).hi);
-        let (hu, hv) = (Ivl::from(uv.x_max()) - Ivl::from(uv.x_min()), Ivl::from(uv.y_max()) - Ivl::from(uv.y_min()));
+        // Every zero in the square lies within `rho` of `y`. With `d = centre - y` split
+        // into `d_n`, the part pointing out of the square where `y` is on its side (so
+        // `(x - y) . d_n <= 0` for every `x` of the square), and the rest `d_r`:
+        // `|x - c|^2 >= |x - y|^2 - 2 |x - y| |d_r| + |d|^2`, and the disc gives
+        // `|x - y| <= |d_r| + sqrt(|d_r|^2 + q)` with `q = 2 (t - a0) / lambda`. A least
+        // point on the square's side, where the disc's centre lies outside, so costs only
+        // `sqrt q`.
+        let q2 = (Ivl::from(2.0) * (t - a0) / lam).hi.max(0.0);
+        let part = |c: Ivl, y: f64| -> Ivl {
+            let d = c - Ivl::from(y);
+            if (y >= 1.0 && d.lo >= 0.0) || (y <= 0.0 && d.hi <= 0.0) {
+                Ivl::from(0.0)
+            } else {
+                Ivl::from(d.mag())
+            }
+        };
+        let (pr, qr) = (part(cs, y[0]), part(ct, y[1]));
+        let dr = Ivl::from((pr * pr + qr * qr).sqrt().hi);
+        let rho = dr + (dr * dr + Ivl::from(q2)).sqrt();
+        // In 3D: `|S(x) - S(z)| <= k |x - z|` over the square, with `k` from the piece's
+        // bounds of `|S_u|` and `|S_v|` and the square's sides in uv.
+        let (hu, hv) = (
+            Ivl::from(uv.x_max()) - Ivl::from(uv.x_min()),
+            Ivl::from(uv.y_max()) - Ivl::from(uv.y_min()),
+        );
         let (ju, jv) = (Ivl::from(self.j[0]) * hu, Ivl::from(self.j[1]) * hv);
-        let k = (ju * ju + jv * jv).sqrt().hi;
-        // Every zero is within `2 r` of the square's point nearest the centre.
-        let x0 = [cs.mid().clamp(0.0, 1.0), ct.mid().clamp(0.0, 1.0)];
-        let reach = (Ivl::from(2.0) * Ivl::from(r) * Ivl::from(k)).hi;
+        let k = (ju * ju + jv * jv).sqrt();
+        let reach = (rho * k).hi;
+        let p = self.ns.point(to_uv(y));
+        let zeros = |r: f64| {
+            grow(&Extent3d::from_corners(p, p)?, up(r + self.tol * ROUNDING))
+                .and_then(|z| z.intersect(*bbox))
+        };
+        // A strictly signed derivative puts the least point outside the square, so halving
+        // it cannot locate one: where it would be split, it is traced as a graph instead.
+        let graph = strict_sign(&q.g.deriv_u()).is_some() || strict_sign(&q.g.deriv_v()).is_some();
         if !(reach.is_finite() && 2.0 * reach <= self.tol) {
-            return None;
+            // Wider than the tolerance. When the field is not proved below the exact
+            // threshold at the deepest point (no loop proved around it), halving narrows
+            // the reach until it is the rounding of `g`; once it is a quarter of the
+            // square's box or more, halving no longer helps, any loop there is shallower
+            // than the rounding, and within the coincidence it is a touch (73 §18.5 rule
+            // 5, as the survey takes it).
+            // A depth that is neither proved within the coincidence nor past it is left to
+            // the proved squares of the same touch, if any (`touches`).
+            let below = h.hi < -t.hi;
+            let outside = (Ivl::from(h.lo) - Ivl::from(self.b.coincident) * w).lo > 0.0;
+            if below || outside || graph || !reach.is_finite() {
+                return None;
+            }
+            if 4.0 * reach >= diagonal(bbox) {
+                return Some(Critical::Touch(near(zeros(reach), true, proved)));
+            }
+            if !proved {
+                return None;
+            }
+            return Some(Critical::Refine);
         }
-        let p = self.ns.point(to_uv(x0));
-        let zeros = grow(&Extent3d::from_corners(p, p)?, up(reach + self.tol * ROUNDING))
-            .and_then(|z| z.intersect(*bbox));
+        let zeros = zeros(reach);
         Some(match zeros {
-            Some(z) if proved => Critical::Touch(near(Some(z))),
+            Some(z) if proved => Critical::Touch(near(Some(z), false, true)),
+            Some(_) if graph => return None,
             Some(_) => Critical::Refine,
-            None if proved => Critical::Touch(near(None)),
+            None if proved => Critical::Touch(near(None, false, true)),
             None => Critical::Clear,
         })
     }
@@ -1123,7 +1268,12 @@ impl Cell<'_> {
         nodes: &[(Square, Extent3d)],
         memo: &mut Memo,
     ) -> Assembled {
-        let cuts = Self::cuts(graph.iter().map(|(q, _)| q).chain(nodes.iter().map(|(q, _)| q)));
+        let cuts = Self::cuts(
+            graph
+                .iter()
+                .map(|(q, _)| q)
+                .chain(nodes.iter().map(|(q, _)| q)),
+        );
         let mut arcs = Vec::new();
         let mut failed = Vec::new();
         let mut ports = BTreeMap::new();
@@ -1224,7 +1374,11 @@ impl Cell<'_> {
                     seen.entry(c.key).or_insert((0, *c)).0 += 1;
                 }
             }
-            let outer: Vec<Crossing> = seen.values().filter(|(n, _)| *n == 1).map(|(_, c)| *c).collect();
+            let outer: Vec<Crossing> = seen
+                .values()
+                .filter(|(n, _)| *n == 1)
+                .map(|(_, c)| *c)
+                .collect();
             if outer.is_empty() {
                 if seen.is_empty() {
                     continue;
@@ -1486,6 +1640,7 @@ fn trace_cell(
         level: 0,
         g: cell.g.clone(),
         wk,
+        hess: None,
     }];
     let mut graph: Vec<(Square, bool)> = Vec::new();
     let mut boxes: Vec<Option<Extent3d>> = Vec::new();
@@ -1577,6 +1732,9 @@ fn split_into(
         });
     }
     let h = q.side() / 2;
+    let [a, b, c] = cell.hessian(q);
+    let quarter = |x: Ivl| Ivl::new(0.25 * x.lo, 0.25 * x.hi);
+    let hess = Some([quarter(a), quarter(b), quarter(c)]);
     // Pushed in reverse, so they are taken lower-left first.
     for (hu, hv, di, dj) in [
         (Half::Upper, Half::Upper, h, h),
@@ -1590,6 +1748,7 @@ fn split_into(
             level: q.level + 1,
             g: q.g.quarter(hu, hv),
             wk: q.wk.quarter(hu, hv),
+            hess,
         });
     }
     Ok(())
@@ -2022,7 +2181,11 @@ fn runs(
         let n = *crossings.entry(r).or_insert_with(|| {
             nodes.push(Node {
                 point: v.p,
-                uv: if out.nside == 0 { [v.uv, v.q] } else { [v.q, v.uv] },
+                uv: if out.nside == 0 {
+                    [v.uv, v.q]
+                } else {
+                    [v.q, v.uv]
+                },
                 kind: NodeKind::Crossing,
             });
             nodes.len() - 1
@@ -2419,10 +2582,11 @@ fn touches(
     // An arc in a critical cell: the cell claimed every zero there, so the two disagree.
     for n in near {
         let slack = n.rect.max_dimension() * ROUNDING;
-        if arcs
-            .iter()
-            .any(|a| a.verts.iter().any(|(uv, _)| n.rect.contains_point(*uv, slack)))
-        {
+        if arcs.iter().any(|a| {
+            a.verts
+                .iter()
+                .any(|(uv, _)| n.rect.contains_point(*uv, slack))
+        }) {
             return Err(unresolved(&n.bbox));
         }
     }
@@ -2451,16 +2615,22 @@ fn touches(
             .filter_map(|n| n.zeros)
             .reduce(Extent3d::union);
         if let Some(z) = zeros {
-            if diagonal(&z) > tol {
+            if diagonal(&z) > tol && !members.iter().any(|n| n.wide) {
                 return Err(unresolved(&z));
             }
         }
-        let Some(deepest) = members
+        let proved = members
             .iter()
             .copied()
-            .reduce(|a, b| if b.depth < a.depth { b } else { a })
-        else {
-            continue;
+            .filter(|n| n.proved)
+            .reduce(|a, b| if b.depth < a.depth { b } else { a });
+        let chosen = match proved {
+            Some(n) => Some(n),
+            None => unproved_member(out, &members, tol, budget, stop)?,
+        };
+        let Some(deepest) = chosen else {
+            let all = members.iter().map(|n| n.bbox).reduce(Extent3d::union);
+            return Err(all.map_or_else(|| unresolved_at(Point3::ORIGIN, tol), |b| unresolved(&b)));
         };
         let p = out.place(deepest.uv, 0.0, budget, stop)?;
         if !p.inside {
@@ -2476,6 +2646,27 @@ fn touches(
         });
     }
     Ok(out_touches)
+}
+
+/// A touch group's member to answer when none has its coincidence proved by the field:
+/// where `W^k` vanishes at the deepest point (a collapsed corner of the net) the field
+/// cannot decide it, so the point's foot on the field side does, within half the
+/// coincidence. The one with the least residual, if any.
+fn unproved_member<'n>(
+    out: &Out<'_>,
+    members: &[&'n Near],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<&'n Near>, SsiError> {
+    let mut best: Option<(f64, &Near)> = None;
+    for &n in members {
+        let p = out.place(n.uv, 0.0, budget, stop)?;
+        if p.residual <= 0.5 * tol && best.is_none_or(|(r, _)| p.residual < r) {
+            best = Some((p.residual, n));
+        }
+    }
+    Ok(best.map(|(_, n)| n))
 }
 
 /// Where the surfaces meet, by the field path (module docs), when a side has an implicit
@@ -2580,7 +2771,9 @@ pub(crate) fn trace(
         if chain.verts.len() < 2 {
             continue;
         }
-        for (run, cuts, closed) in runs(&out, chain, &mut traced.nodes, &mut crossings, budget, stop)? {
+        for (run, cuts, closed) in
+            runs(&out, chain, &mut traced.nodes, &mut crossings, budget, stop)?
+        {
             if let Some(b) = branch(&out, run, cuts, closed, chain)? {
                 traced.branches.push(b);
             }
