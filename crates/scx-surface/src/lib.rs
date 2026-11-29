@@ -13,10 +13,13 @@
 //! - [`Surface`]: every kind as one value (the five, and a NURBS surface and a
 //!   [`Procedural`] behind an `Arc`), dispatched by `match` with the kind's bits (63 §4.7).
 //! - [`Procedural`]: a generator revolved ([`Revolution`]), extruded ([`Extrusion`]) or
-//!   swept by a screw ([`Sweep`], [`Motion::Screw`], [`Screw`], [`RadialLaw`]), its
-//!   [`Definition`] evaluated in closed form and its rational net built once, within a
-//!   stated bound: the rounding, and for a sweep the certified gap of its net (research 75
-//!   §13.27, §13.29).
+//!   swept by a screw ([`Sweep`], [`Motion::Screw`], [`Screw`], [`RadialLaw`]) or along a
+//!   path in its rotation-minimising frame ([`Motion::Path`], [`PathMotion`]), its
+//!   [`Definition`] evaluated in closed form and its net built once, within a stated bound:
+//!   the rounding, and for a sweep the certified gap of its net (research 75 §13.27, §13.29;
+//!   77 `PK3b`), a path sweep's possibly past its aim ([`NetProof`]).
+//! - [`frames`]: `MK7a`'s stations of a path of lines, arcs and helices, the rotation-minimising
+//!   frame in closed form (research 75 `MK7a`), read by the path sweep and by `scx-make`.
 //! - Inversion: each analytic kind's `closest` (a [`Closest`]: one foot or a set) and
 //!   `invert` against a uv domain ([`Inversion`] of a [`Foot`]) are closed forms and the
 //!   global nearest; [`Surface::invert`] adds a NURBS surface's, a certified search over its
@@ -24,6 +27,9 @@
 //! - Edits by value: `reversed` and `transformed` on each kind and on [`Surface`], with the
 //!   [`UvMap`] from the original's parameters to the edit's, and [`Surface::restrict`]
 //!   (63 SU7).
+//! - [`extend`]: a surface over a wider face domain, exactly (78 LO1): an analytic kind is
+//!   itself, a NURBS surface continued by its end pieces, a procedural one by its
+//!   definition; each continued end a [`Joint`] with its reported [`Continuity`].
 //! - [`Closed`]: a closed-form answer or [`Closed::General`] (research 63 D6), shared with
 //!   `scx-ssi`.
 //! - [`intersect_curve`]: where a line, circle or ellipse meets a kind, every point in
@@ -94,7 +100,9 @@ mod cylinder;
 mod edit;
 mod enclose;
 mod error;
+mod extend;
 mod fit_pcurve;
+pub mod frames;
 mod gap;
 mod hull;
 mod intersect;
@@ -129,6 +137,7 @@ pub use cylinder::Cylinder;
 pub use edit::UvMap;
 pub use enclose::Along;
 pub use error::{Size, SurfaceError};
+pub use extend::{Continuity, Extended, Joint, extend};
 pub use fit_pcurve::{
     FittedPcurve, PCURVE_DEGREE, PcurveAim, PcurveFit, PcurveFitError, fit_pcurve, spline_pcurve,
 };
@@ -145,8 +154,8 @@ pub use one_plane::{CREASE, NotNear, plane_bound};
 pub use pcurve::{Check, CurveKind, PcurveError, SurfaceKind, pcurve_of, pcurve_of_projection};
 pub use plane::Plane;
 pub use procedural::{
-    Definition, Extrusion, InVolume, Motion, Procedural, ProceduralError, RadialLaw, Revolution,
-    Screw, Sweep,
+    Definition, Extrusion, InVolume, Motion, NetProof, PathMotion, Procedural, ProceduralError,
+    RadialLaw, Revolution, Screw, Sweep,
 };
 pub use project::{ProjectError, Projected, drop_curve, project_curve};
 pub use recognize::{Candidate, Recognized, Written, candidates, recognize, recognize_written};

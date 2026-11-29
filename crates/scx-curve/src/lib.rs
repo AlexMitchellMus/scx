@@ -49,6 +49,7 @@ mod error;
 mod hull;
 mod invert;
 mod line;
+mod nurbs_invert;
 mod open_conic;
 mod tangent;
 

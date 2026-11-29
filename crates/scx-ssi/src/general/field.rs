@@ -290,7 +290,7 @@ fn piece_error(h: Halt<SsiError>, ns: &Surface, uv: &Extent2d) -> SsiError {
     match h {
         Halt::Stall(StallAt { bbox: Some(b), .. }) => unresolved(&b),
         Halt::Stall(StallAt { bbox: None, .. }) => {
-            unresolved_at(ns.point(uv.mid()), uv.max_dimension())
+            unresolved_at(ns.point(uv.mid()), uv.x_length().max(uv.y_length()))
         }
         Halt::Exhausted(e) => e.into(),
         Halt::Stopped => SsiError::Stopped,

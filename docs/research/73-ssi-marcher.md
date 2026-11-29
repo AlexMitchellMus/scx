@@ -2930,3 +2930,231 @@ figure is not available.
   bounds its time; this changes where `Exhausted` falls and needs its own row.
 
 Tests: none added or removed; `scx-ssi`'s tests and the corpus table are unchanged.
+
+## 29. SM12: the survey's cheap wins (11-29)
+
+Row SM12: `Survey::plans` was 76 to 82% of `y23_t2_ex3` (141.7e9 of 172.7e9 instructions, §28.1).
+This section profiles where it goes and takes the wins that change no bit of any answer.
+
+### 29.1 Where the survey goes
+
+Callgrind, release, `y23_t2_ex3` (collection limited to `intersect`), inclusive:
+
+| | instructions | of `plans` |
+| --- | --- | --- |
+| `Survey::plans` | 141.70e9 | |
+| `solve::roots` on the critical system (4 unknowns) | 72.63e9 | 51% |
+| `solve::roots` on the edge systems (3 unknowns, seeds) | 68.80e9 | 49% |
+| `NurbsSurface::partials_over_piece::<2>` / `::<1>` under them | 70.58e9 / 68.50e9 | 99% |
+| `Ivl::mul`, inclusive (of which `Ivl::checked` 49.1e9) | 121.99e9 | 86% |
+
+So the survey is the NURBS enclosure of the surface's partials over a box
+(`scx-nurbs-surface/src/enclose.rs`, `piece_in`), asked about three times per solver box
+(the box, the grown box, its middle), and the enclosure is interval multiplications: for a
+bicubic rational surface, 256 products by net coordinates and weights for the homogeneous
+partials at the box's middle, then the Taylor sums. The calls are not redundant between boxes
+(each box is new), and the arithmetic order is the pin's (the enclosure difftest checks its
+bits), so the enclosure's sums cannot be re-associated here.
+
+### 29.2 What changed (bit-identical)
+
+1. **A point factor takes two products, not four** (`scx-num`, `Ivl::mul`). Four in five of
+   the multiplications in the homogeneous sum are by an exact net coordinate or weight, whose
+   interval has `lo == hi`; its four end products are two values, each twice, so the running
+   minimum and maximum, the NaN rule and the signed zeros are those of the two. The general
+   product is kept as `general_product`, and a test compares the two bit for bit over every
+   triple of 74 random and special ends (signed zeros, infinities, NaN, subnormals), the point
+   on either side.
+2. **The scratch is zeroed by size** (`scx-nurbs-surface`, `partials_over_piece`). The stack
+   scratch was 512 intervals (8 KiB) zeroed on every call, 136 of which a bicubic surface in
+   three dimensions uses. A 144-interval tier is taken where it holds, the 512 one above it:
+   `memset` was 2.5% of the whole case.
+
+Counts, callgrind instructions inside `intersect` (before is main at 983d9024 with the SM8b
+cache; step 1 alone, then both):
+
+| case | before | step 1 | steps 1 + 2 | change |
+| --- | --- | --- | --- | --- |
+| `y23_t2_ex3` | 172.70e9 | 149.72e9 | 146.70e9 | -15.1% |
+| (`Survey::plans`) | 141.70e9 | | 120.51e9 | -14.9% |
+| (`march`, certify) | 31.00e9 | | 26.19e9 | -15.5% |
+| `y23_t2_ex6` | 5.893e9 | 5.231e9 | 4.983e9 | -15.4% |
+| `y23_t6_ex3` | 0.4686e9 | 0.4125e9 | 0.3907e9 | -16.6% |
+| `y23_fig1d` | 8.826e9 | 7.447e9 | 7.447e9 | -15.6% |
+| `c9n_deg6_circle` | 4.064e9 | 4.025e9 | | -1.0% (step 1) |
+
+Results are bit-identical: the whole corpus table (113 cases: verdicts, branch, node and
+touch counts, claims, certificates) is the same file before and after (`cmp`), and the budget
+units, spans and splits are unchanged. `c9n_deg6_circle` is dominated by something else (its
+surfaces are not NURBS-enclosed in the survey); it moves 1%.
+
+### 29.3 Not done, with the next lever
+
+- **The homogeneous sum is the cost.** 256 products per jet where the sums are separable: a
+  sum over `i` of `N_a,i(u)` times a sum over `j` of `N_b,j(v) P_ij` takes about 64 and
+  gives enclosures that differ in rounding from the pin's. That makes the survey about twice
+  as fast again, but it is not bit-identical: the enclosure difftest would need a looser
+  comparison (the new enclosure is inside the pin's up to rounding, never outside) and
+  decisions in the survey could change by a rounding. Proposed as SM12b with its before and
+  after counts and the corpus table compared, not folded in here.
+- **Zero-width directions.** An edge solve's jet is over a box one point wide in one
+  direction, so half the Taylor terms multiply an exact zero; the interval product of a zero
+  is `[-1e-300, 1e-300]` (the outward widening), so skipping them changes bits by 1e-300:
+  also SM12b.
+- **Three `over` calls per box** (the box, the grown box, its middle). The first is needed
+  for the exclusion test only: a cheaper exclusion over the box's own corners would save one
+  jet per rejected box; it changes which boxes are tested and so the units. SM12c.
+
+Tests: one added, `a_point_factor_gives_the_general_product_bit_for_bit` (scx-num); none
+removed.
+
+## 30. SM12b as built (11-29)
+
+Row SM12b (§29.3): sum the NURBS enclosure's tensor products one direction at a time, and drop
+the Taylor terms of a direction one point wide. Not bit-identical: every enclosure still holds
+the true range, and lies inside the pin's but for rounding.
+
+### 30.1 What changed
+
+`NurbsSurface::partials_over_piece` (`scx-nurbs-surface/src/enclose.rs`, `piece_in`):
+
+1. **The homogeneous partials at the middle by separable sums.**
+   `H^(a,b)(m) = Σ_j N_b,j (Σ_i N_a,i P_ij)`: an inner sum per row of the net (products by
+   exact net entries, the point-factor path of §29.2), then one product per order of the
+   other direction. For a bicubic rational surface in three dimensions that is
+   `(p + 1)(q + 1)(p + q + 2)` = 128 products a lane where the pin's
+   `Σ_i Σ_j (N_a,i N_b,j) P_ij` takes `(p + 1)²(q + 1)²` = 256.
+2. **The Taylor form by separable sums.** `A^(a,b) = Σ_i du^(i-a)/(i-a)! R_b,i` with
+   `R_b,i = Σ_j H^(i,j) dv^(j-b)/(j-b)!`, and the order-0 factor (the point 1) never
+   multiplied.
+3. **A direction one point wide about its own middle** (`lo == hi == m`, the edge solves'
+   boxes) has `x - m = 0` exactly: its Taylor terms past order 0 are exactly zero and
+   dropped, only its orders `<= N` of `H` are summed, and it is summed first. The pin's
+   product gave each such term `[-1e-300, 1e-300]` from the outward widening, never a real
+   value.
+
+The order of the sums is chosen by the box alone (`u` first unless only `v` is one point
+wide), never by the jet order `N`, so a lower `N` gives the same bits for the partials it has
+(`over_holds_the_exact_partials` checks this). The scratch layout and its tiers are unchanged
+(a bicubic surface in three dimensions still uses 136 intervals).
+
+### 30.2 Why it encloses
+
+The proof is the doc comment on `piece_in`. The regrouping is distributivity, exact in the
+reals. Outward-rounded interval arithmetic is inclusion isotone, every basis interval holds the
+exact basis derivative at the double `m`, every net entry is exact, and every power interval
+holds `(x - m)^k / k!` for every `x` of the box. So each sum's interval holds the exact partial
+at any `x` of the box (a polynomial piece's Taylor series is finite). In exact interval
+arithmetic, multiplication is associative and subdistributive (`x (y + z) ⊆ x y + x z`), so
+the factored sums lie inside the pin's expanded ones. With rounding, each form carries its own
+outward roundings (`|x| 2.3e-16 + 1e-300` per operation), so neither form is a bitwise subset of
+the other.
+
+### 30.3 Tests and the loosened difftest
+
+- **Added** `regrouped_sums_hold_the_truth_and_lie_inside_the_pin_order`
+  (`enclose/tests.rs`): 60 random surfaces, 352 boxes (whole spans, parts, narrow boxes,
+  points).
+  - The surfaces have degrees 1 to 4, interior knots some of them doubled, half rational
+    with weights in `[0.3, 3]`, and some nets shifted by `1e3`.
+  - Each box is enclosed about the origin, a point and the middle, at `N = 2`.
+  - Each interval holds the exact partials (testkit rationals) on a 7 x 7 grid of the box,
+    on the piece's side at a span's ends.
+  - Each interval lies inside the old routine's interval (kept in the test as
+    `pin_order`, the expanded sums in the pin's order) widened by half that interval's
+    width plus `2^-40` of its magnitude.
+  - Where the width is the box's own spread (past `1e-9` of the net's size), no interval
+    is wider than the pin order's.
+- **The enclosure difftest is loosened on purpose** (`pin_defects.rs`, `enclose_inside`;
+  `t_nurbs_surface_enclose`'s module doc). Before, a rational surface had to give the pin's
+  bits. Now any surface's enclosure passes when two things hold.
+  - It holds the exact testkit partials at the box's corners and middle (the lower corner
+    only for a piece), on the box's own side.
+  - It lies inside the pin's interval widened by half its width plus `2^-40` of its
+    magnitude.
+
+  scx refusing a box the pin encloses still fails. The check is "contains the true value,
+  inside the pin up to rounding", not "equal".
+
+  `t_nurbs_surface_enclose` has 1,592 inputs. Before: 811 exact, 263 within tolerance, 518
+  pin defects. After: 141 exact, 856 within tolerance, 595 pin defects. Mismatches: 0 both
+  times. Exact answers become within tolerance because the bits now differ. Every pin defect
+  is judged against the exact partials.
+- **Removed**: none.
+
+Width against the old routine, over the 6,336 intervals of the random test:
+
+| | count |
+| --- | --- |
+| narrower | 5,188 |
+| the same | 387 |
+| wider | 761 |
+| geometric mean of new / old | 0.948 |
+| worst new / old (all rounding) | 1.19 |
+| worst new / old where the width is the box's | 1.000 |
+| worst reach past the old interval | 0.101 of its width |
+
+Every wider interval found is a point box with the partial `(0, 0)` about a point on the
+surface, where `S - o` is about 0. Its width there is the two forms' rounding of order-1 terms.
+
+Why the slack is half the width, not an eighth (adversarial): the pin interval's width is all
+rounding where a sum cancels, and the new form's rounding is about the same size, so half is the
+honest bound. An eighth passed today (worst reach 0.101) but would pin a margin nobody derived.
+The truth check, not the slack, is what makes the test rigorous.
+
+### 30.4 Counts
+
+Callgrind instructions inside `intersect`, release. Before is main at 70bbf1e1 (SM12's
+"after", re-measured: the same counts).
+
+| case | before | after | change |
+| --- | --- | --- | --- |
+| `y23_t2_ex3` | 146.72e9 | 66.39e9 | -54.8% |
+| (`Survey::plans`) | 120.53e9 | 51.65e9 | -57.2% |
+| (`march`) | 26.19e9 | 14.74e9 | -43.7% |
+| (`partials_over_piece::<2>` / `::<1>`) | 60.17e9 / 57.92e9 | 28.44e9 / 20.80e9 | -52.7% / -64.1% |
+| (`Ivl::mul`, inclusive) | 99.01e9 | 38.21e9 | -61.4% |
+| `y23_t2_ex6` | 4.983e9 | 3.016e9 | -39.5% |
+| `y23_t6_ex3` | 0.3907e9 | 0.2255e9 | -42.3% |
+| `y23_fig1d` | 7.447e9 | 2.936e9 | -60.6% |
+
+`partials_over_piece::<1>`, which serves the edge solves, gains the most because of the
+zero-width shortcut. `march` gains through `certify`'s jets.
+
+### 30.5 The corpus, before and after
+
+The 113-case table differs in two cells, and no verdict, branch, node or touch count or
+certificate changes. The totals are the same: 64 pass, 43 refused, 6 failed.
+
+| case | column | before | after |
+| --- | --- | --- | --- |
+| `c3n_parab_parab_apex` | `h_out`, `h_truth` | 1.7e-16 | 1.1e-16 |
+| `y23_t6_ex4_tangential_point` | `h_out`, `h_truth` | 1.8e-15 | 9.9e-16 |
+
+Both are a touch point's distance to the truth, and both get smaller. The point is solved from
+a box whose enclosure moved by a rounding, so it lands closer: equally correct, and nearer the
+truth.
+
+Budget units, spans and splits (side-channel counts, not committed). Seven of 113 cases move:
+
+| case | units | spans | splits |
+| --- | --- | --- | --- |
+| `c1n_parab_parab_circle` | 713 to 705 | 105 | 0 |
+| `c1n_torusN_planeN_nested` | 3,816 to 3,812 | 226 | 0 |
+| `c2n_quartic_contact_parabola` | 1,285 to 1,295 | 0 | 0 |
+| `c5n_cylN_quilt_seam` | 345 to 285 | 0 | 0 |
+| `y23_t2_ex2_tangential_curve` | 154 to 153 | 0 | 0 |
+| `y23_t2_ex3_loop_two_curves` | 109,683 to 109,679 | 13,502 to 13,500 | 6,631 to 6,630 |
+| `y23_t6_ex1_tangent_line` | 57,831 to 57,119 | 0 | 0 |
+
+Each change is a solver box or apartness test decided one step earlier or later, because an
+enclosure moved by rounding (mostly narrower: dropped `1e-300` noise and fewer roundings). Six
+cases use fewer units. `c2n_quartic_contact_parabola` uses ten more, a bisection that went one
+level deeper where a cancelling enclosure came out a rounding wider. The answers are the same
+in all seven, so each is equally correct.
+
+### 30.6 Open
+
+- **SM12c**: three `over` calls per solver box (the box, the grown box, its middle) stand.
+  The survey is still 78% of `y23_t2_ex3`, and `partials_over_piece` is 74% of the case.
+- **SM8c** (`certify`'s failing Krawczyk spans) is unchanged.

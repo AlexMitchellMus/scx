@@ -5765,9 +5765,9 @@ the stretch missed between two samples (its docs say so): the sliver test.
 | 61 | `trim_samples_and_scene_extents_beyond_their_limits_are_refused` | DESIGN | the pin's chord grid, shadow index, trim samples, surface groups and scene limits do not exist: crossings are PL6's complete ones, spans are cut at them (HL2); HL2 has the kd-tree unit test |
 | 62 | `surface_groups_match_comparing_every_pair_and_preparing_can_be_cancelled` | DESIGN | the pin's chord grid, shadow index, trim samples, surface groups and scene limits do not exist: crossings are PL6's complete ones, spans are cut at them (HL2); HL2 has the kd-tree unit test |
 | 63 | `the_chord_grid_finds_what_a_scan_of_every_chord_finds` | DESIGN | the pin's chord grid, shadow index, trim samples, surface groups and scene limits do not exist: crossings are PL6's complete ones, spans are cut at them (HL2); HL2 has the kd-tree unit test |
-| 64 | `every_hole_of_a_plate_hides_the_same_part_of_its_bottom_circle` | OPEN | needs a body the testkit cannot build yet (a plate with circular holes, a sphere face with an inner loop, a wire edge, many placed bodies); for HL6's part list |
+| 64 | `every_hole_of_a_plate_hides_the_same_part_of_its_bottom_circle` | HL6 | `tests/drawings.rs` every_hole_of_a_plate_hides_the_same_part_of_its_bottom_circle (closed form, six holes, five tilts; 74 §55) |
 | 65 | `coaxial_cylinders_seen_along_their_axis_draw_one_circle` | NEW | `outline.rs` coaxial_cylinders_seen_along_their_axis_draw_one_circle (images, `drop_coincident`: 8 arcs to 4) |
-| 66 | `a_few_hundred_placements_draw_as_one` | OPEN | needs a body the testkit cannot build yet (a plate with circular holes, a sphere face with an inner loop, a wire edge, many placed bodies); for HL6's part list |
+| 66 | `a_few_hundred_placements_draw_as_one` | HL6 | `tests/drawings.rs` a_few_hundred_placements_draw_as_one (225 placements of one block against the slabs of every placed box; 74 §55) |
 | 67 | `chords_only_near_each_other_still_meet_their_crossings` | DESIGN | the pin's chord grid, shadow index, trim samples, surface groups and scene limits do not exist: crossings are PL6's complete ones, spans are cut at them (HL2); HL2 has the kd-tree unit test |
 | 68 | `a_rigidly_placed_revolution_draws_as_the_cylinder_it_is` | DESIGN | surface recognition (torus or sphere stored as splines, form against label) is SU7 `scx_surface::recognize` and SP2b, tested there; HL1 has the rational cylinder |
 | 69 | `a_placement_that_is_not_rigid_is_refused` | DESIGN | worker threads, shared memo and serial/parallel equality: scx-hlr starts no threads and shares nothing; determinism is tested as the same bits twice (all three test files), stop and budget as typed errors |
@@ -5775,11 +5775,11 @@ the stretch missed between two samples (its docs say so): the sliver test.
 | 71 | `an_edge_is_cut_to_its_interval_on_its_unbounded_curve` | HL2 | ported by HL2 (74 §37.5) |
 | 72 | `a_faces_chart_is_where_its_form_lies_on_its_label` | DESIGN | surface recognition (torus or sphere stored as splines, form against label) is SU7 `scx_surface::recognize` and SP2b, tested there; HL1 has the rational cylinder |
 | 73 | `a_form_turned_against_its_label_keeps_the_face_on_the_loops_side` | DESIGN | surface recognition (torus or sphere stored as splines, form against label) is SU7 `scx_surface::recognize` and SP2b, tested there; HL1 has the rational cylinder |
-| 74 | `a_sphere_with_an_inner_hole_loop_keeps_its_interior_and_outlines` | OPEN | needs a body the testkit cannot build yet (a plate with circular holes, a sphere face with an inner loop, a wire edge, many placed bodies); for HL6's part list |
-| 75 | `an_edge_no_face_uses_is_drawn_like_any_other` | OPEN | needs a body the testkit cannot build yet (a plate with circular holes, a sphere face with an inner loop, a wire edge, many placed bodies); for HL6's part list |
+| 74 | `a_sphere_with_an_inner_hole_loop_keeps_its_interior_and_outlines` | HL6 | `tests/drawings.rs` a_sphere_with_an_inner_loop_keeps_its_interior_and_its_outline and the_cut_balls_face_is_the_sphere_less_the_cap; the ring's tangency with the outline is an ignored failing test (74 §55.4) |
+| 75 | `an_edge_no_face_uses_is_drawn_like_any_other` | HL6 | `tests/drawings.rs` an_edge_no_face_uses_is_drawn_like_any_other (alone, behind a box, in front of one; 74 §55) |
 | 76 | `a_traced_rim_is_drawn_on_the_true_intersection_or_refused` | DESIGN | a traced (sampled) silhouette: scx silhouettes are closed forms, freeform waits on HL4 |
 | 77 | `hlr_timing` | DESIGN | worker threads, shared memo and serial/parallel equality: scx-hlr starts no threads and shares nothing; determinism is tested as the same bits twice (all three test files), stop and budget as typed errors |
-| 78 | `permuting_or_removing_placements_moves_only_their_lines` | OPEN | needs a body the testkit cannot build yet (a plate with circular holes, a sphere face with an inner loop, a wire edge, many placed bodies); for HL6's part list |
+| 78 | `permuting_or_removing_placements_moves_only_their_lines` | HL6 | `tests/drawings.rs` a_few_hundred_placements_draw_as_one: the same drawing when the 225 placements are reversed, and the bodies off a removed placement's row unchanged (74 §55) |
 | 79 | `serial_and_parallel_work_draw_the_same_bits` | DESIGN | worker threads, shared memo and serial/parallel equality: scx-hlr starts no threads and shares nothing; determinism is tested as the same bits twice (all three test files), stop and budget as typed errors |
 | 80 | `placements_sharing_a_body_and_turn_draw_as_unshared_ones` | DESIGN | worker threads, shared memo and serial/parallel equality: scx-hlr starts no threads and shares nothing; determinism is tested as the same bits twice (all three test files), stop and budget as typed errors |
 | 81 | `budgets_hold_for_the_whole_call_on_any_number_of_threads` | DESIGN | worker threads, shared memo and serial/parallel equality: scx-hlr starts no threads and shares nothing; determinism is tested as the same bits twice (all three test files), stop and budget as typed errors |
@@ -6056,7 +6056,7 @@ tests `crates/scx-bodyq/tests/reads.rs`, `crates/scx-planar/tests/polyline.rs`. 
 | `edge_curve` | `EdgeShape::Curve { curve, interval }` | exists |
 | `closest_to_point` (`closest_to_members`) | `closest_to_point(faces, edges, p)` with `Nearest::exact` | new |
 | `closest_to_curve` | not ported: a distance from a curve to a trimmed face is a bracket; the route is `contact` (BW3) on a wire body | open (45.5) |
-| `closest_faces` | `contact` (BW3) | BW3 |
+| `closest_faces` | `faces_contact` (BW3, 48): the boundary gap of two face lists, a bracket and its witness | BW3 |
 | `face_distances`, `face_surface_gaps`, `face_distances_within` | `closest_to_point` with one face; `face_uv` gap; `Brep::faces_meeting` plus `closest_to_point` | new / exists |
 | `rim_edges` | `rim_edges`: a face of the set on one side, one outside it on another; a seam is not a rim | new |
 | `outline_cuts` | hlr `outline` | HL3 |
@@ -6124,8 +6124,9 @@ outside it (a block face: 4 edge feet, each one budget unit).
 
 ### 45.5 Open questions
 
-1. `closest_to_curve` and `closest_faces` wait on `contact` (BW3); until then they have no scx
-   function. Is a wire-body probe for `contact` the right shape for a curve probe?
+1. `closest_faces` is `faces_contact` (BW3, 48). `closest_to_curve` still has no scx function:
+   is a wire-body probe for `contact` the right shape for a curve probe, or a list of curve
+   pieces like 48's edge pieces against a body's tree (48.6)?
 2. `Nearest::exact` for a cylinder, cone or sphere off the axis: prove it, so the common case is
    exact.
 3. `faces_against`'s vote is the pin's heuristic (a sum of dot products). With regions known, a
@@ -6502,6 +6503,175 @@ evaluations, about 40 in the skew-lines case. A root at a signed split costs the
 - PL6 fix: a root at an unsigned halving point is narrowed from both sides, where it used to be a half-curve bracket.
 
 Translation only: a turn's or a screw's rim (`n . v(p) = 0`) is MK8's open question. | For: exact images keep the kind and a closed-form parameter. Crossings are certified, with no samples or tolerance but the resolution. MK8 gets the split curves, the outline and the face leans in one call and one budget. Against: `sweep_rim` adds about 3.5 µs per face (+13-31 % over silhouettes plus outline), because it recognises each face's quadric a third time. NURBS curves and edge-on open conics wait on step 5. The rotational rim is not built. | 74 §47 |
+
+## 48. BW3 as built (11-28)
+
+`scx_bodyq::contact(&Brep, &Brep, Aim, &mut Budget, &Stop) -> Result<Contact, ContactError>` and
+`scx_bodyq::faces_contact(&Brep, &[FaceId], &Brep, &[FaceId], Aim, &mut Budget, &Stop) ->
+Result<BoundaryGap, ContactError>` in `crates/scx-bodyq/src/contact.rs`. `Contact { closest:
+BoundaryGap, interiors: Interiors }` with `Contact::meets(tol) -> Option<bool>`; `BoundaryGap {
+gap: Bracket, witness: Option<Witness> }`; `Witness { a: Foot, b: Foot }`; `Foot { entity: Entity,
+point: Point3 }`; `Interiors::{Overlap, Disjoint, Undecided}`; `ContactError::{Short { reached:
+BoundaryGap, why: Short }, Query(BodyqError)}`. The aim is `scx_surface::Aim` (a width, a verdict
+against a tolerance, or a decision), the bracket `scx_surface::Bracket`, as SU6's other brackets.
+`faces_contact` is the port of `closest_faces` (§45.1). One read is added to scx-brep:
+`Brep::face_tree() -> FaceTree` with `FaceNode::{bounding_box, children, faces}` and
+`FaceTree::{root, unboxed}`, the box tree `faces_meeting` already walks, so that two bodies' trees
+can be descended together.
+
+### 48.1 Behaviour
+
+- **One search.** A best-first search over pairs of parts, one of each body. A part is a node of
+  the face tree, a cell of one face (a uv box with its certified 3D box and its side of the face's
+  boundary) or a piece of one edge (a span of its curve). The heap orders by (lower bound, face
+  ids, order made), so the same input gives the same pairs, answer and work. The pair on top
+  splits its larger part (node into children or its faces' uv boxes, cell into quarters, piece
+  into halves). A cell the face's boundary proves `Outside` is dropped.
+- **Lower bounds, all proved and rounded down.** (1) Box to box. (2) The gap between the two
+  parts' certified ranges along the line joining their box centres (`Surface::range_along` for a
+  cell; for a piece the mean-value form `n.C(m) + n.C'(T).h`, intersected with `n.C(T)`); second
+  order as parts shrink. (3) For a sphere or cylinder cell, the other part's least reach along the
+  normal less the radius. (4) For two round parts (cylinder or sphere cell, circle piece), the
+  gap between their axes or centres less their radii: exact for coaxial or concentric parts,
+  where (1)-(3) only close as the cells shrink. The bracket's lower end is the least bound left on
+  the heap.
+- **Set aside, and edges joining.** The least distance between two boundaries is at points that
+  are each on an edge or where both partials are square to the joining line. A pair whose cell
+  straddles its face's boundary (`Near`), is not on a domain end (pole, apex), and whose enclosed
+  `(S - q).S_u` or `(S - q).S_v` keeps one sign over the cell and the other part's box, holds no
+  such point inside the face: it is set aside. The first time a body sets one aside, its edges
+  join the search as whole pieces against the other body's tree (and against the other's edges
+  once it has them). Without this a least on an edge is found only by cells shrinking along the
+  edge to the aim's width, which is what filled memory (48.4).
+- **Witness.** From a cell's centre inside its face (or a piece's middle) the point is projected
+  onto the other part and back, three rounds; a foot outside its face is replaced by the nearest
+  point of its edges and vertices, so every kept point is on the boundary, and the distance is
+  rounded up. When a move is longer than 0.9 of the move before (alternating projections crawl at
+  a tangency), a line search along the move follows: doubling up to 40 steps, then a golden
+  section with reuse.
+- **Interiors.** Apart: a point of each solid shell classified in the other body decides.
+  Touching: a vertex, or a probe beside the witness stepped against both outward normals, inside
+  both proves `Overlap`; a plane (the witness normals and nearby plane faces) that both bodies'
+  certified supports keep apart to coincidence proves `Disjoint`; else `Undecided`. A witness foot
+  on an edge has a normal when the edge lies in one face (a seam or a pole's edge). A sphere
+  face's support is bounded by its sphere as well as its uv box's range.
+- **Budget** (R6). One unit per pair split, cell or piece made, edge brought in, projection and
+  range read. A spent budget, `Stop`, or a bracket that cannot be cut finer gives
+  `ContactError::Short` with the bracket and witness reached (R8: the leaf takes `(&mut Budget,
+  &Stop)`).
+
+### 48.2 Decisions
+
+- **One search with a set-aside rule, not a face-by-face distance.** For: no `distance_bound`
+  per surface pair (SU6) is needed; every surface with `box_over` and `range_along` takes part,
+  NURBS included; the set-aside rule is a theorem about critical points, not a tolerance. Against:
+  a cell on a domain end is never set aside (the end is no edge, the least may sit there with
+  nonzero partials), so a sphere's pole still closes only by shrinking cells; `Inside` cells are
+  not tried (they close by their own bounds; trying them would cost the partials' enclosure on
+  every pop).
+- **Edges are brought in lazily.** For: boxes against boxes, spheres apart and coaxial walls never
+  set anything aside and pay nothing; a body brings its edges in once. Against: a body with many
+  edges pays one unit per edge times the other's tree roots on its first set-aside, which roughly
+  doubles the pops on the block cases (48.4), though they stay under a millisecond.
+- **Level bounds for round parts only.** For: coaxial cylinders, a circle edge in a cylinder, and
+  concentric spheres are the cases where box and range bounds stall at the padding; they close
+  exactly. Against: torus and cone have no level bound yet (48.6).
+- **The witness line search.** For: a sphere touching a face closed in 60 pops, where
+  alternating projections crawled sublinearly (the pole is the touch point) and the search hit
+  103 208 pops and failed. Against: a slow-converging start costs up to 80 extra projections;
+  measured worst so far is the sphere-over-face test, whose pops are dominated by the round bounds,
+  not the witness.
+- **`ContactError` with `Short { reached, why }`, not a `Bracket` in an `Ok`.** For: an answer
+  that does not meet the aim is an error the caller must look at, and still carries what was
+  reached. Against: a caller wanting "the best you can do" matches on the error.
+- **`closest: BoundaryGap`, separate from `interiors`.** For: nested bodies have a boundary gap
+  (walls 15 apart) and overlapping interiors; both are reported, and `meets` combines them.
+- **Precision floor.** The bracket stops narrowing at a few ulps of the coordinates (the bounds
+  are rounded that much each way); an aim narrower than that, such as `Width(1e-15)` on bodies
+  of size 1, is `Short` with `why: Precision`. A cell whose side the boundary cannot decide
+  (`None`) is kept as `Near`.
+
+### 48.3 Tests (`crates/scx-bodyq/tests/contact.rs`, 20; truths are closed forms)
+
+The pin's 12 (`tests/contact_between_bodies.rs`): boxes touching, a nanometre apart, overlapping
+in a face, an edge resting on a face, interpenetrating, one inside another (walls 1 apart), far
+apart (bracket holds the corner distance), spheres apart (centres less radii, witness on the
+line of centres), crossing spheres (witness on the circle x = 0.75, |p| = 1), a cylinder crossing
+a box face, a cylinder against a box side (0.25 to 1e-6; the pin stalled at 0.2487), a peg in a
+hole (0.25 to 1e-6, `Disjoint`). The pin's three `closest_faces` tests (`measure.rs`): nested
+cylinders (15), spheres 5 and 8 at 20 (7, witness at (3, 4, 0) and (7.2, 9.6, 0)), chosen block
+faces (sqrt 22 at the corners; a face against itself 0). New: a sphere over a face in two frames
+(height less radius, foot under the centre, touching when lowered); chosen faces as far apart as
+their planes; a spent budget gives the bracket reached; bad aims and empty lists refused;
+determinism of answer and work, and the swap brackets agree. None removed.
+
+### 48.4 Work (before / after; debug build, each test alone, local box)
+
+Before is the branch at 11-28 (the search with box and range bounds only); its contact test
+binary grew to about 14 GB in a full run. The peg and the touching sphere were the growth:
+plate cells straddling the hole's circle bounded the gap at 0.25 less their size, so the search
+shrank cells along the whole circle to the aim's width; and the touching sphere's witness crawled,
+so the upper end never met the lower.
+
+| Test | Before | After |
+|---|---|---|
+| peg in a hole | fails, 39 268 pops, bracket [0.2297, 0.25] (6.7-24 s, memory unbounded without the cap) | passes: 519 + 23 060 pops, 17.9 s, 16.6 MB; 13 728 set aside, 12 level and 92 round bound wins |
+| boxes far apart | 0 + 19 pops, 7.9 MB | 0 + 55 pops, 0.01 s, 8.1 MB |
+| sphere over a face, touching | fails, 103 208 pops, [0, 6e-8] | 60 pops (frame 1), 149 (frame 2) |
+| sphere over a face, whole test | fails, 107 s, 99 MB | passes, 12.3 s, 45.5 MB |
+| crossing spheres | 5 467 pops, 35 s | 282 pops, 0.44 s |
+| spheres 5 and 8 | 6 127 pops, 12 s | 6 115 pops, 6.1 s |
+| nested cylinders | 1 + 2 pops, 10 level wins | the same |
+| box inside, nanometre, cylinder against box | 118, 93, 41 pops | 148, 200, 42 pops (edges brought in) |
+
+Level and round bound wins on the coaxial and concentric cases: nested cylinders 10 level, 0
+round; peg 12 level, 92 round; sphere over face 0 level, 124 515 round (the round bound carries
+that test). Every test stays under 50 MB; the 8 GB cap in the harness was never reached after.
+
+### 48.5 Changes outside scx-bodyq
+
+- **scx-brep `boundary.rs`: where `halve` splits.** The ray test (`Tree::side_at`) gave `None`
+  for a cell whose ray's halving landed level with the query point; it now splits at the first of
+  0.5, 0.375, 0.625, 0.4375, 0.5625 of the span whose point is not level (any split is exact; this
+  picks a decidable one). Cost: one point enclosure per halving step. No difftest compares
+  `side_at` directly; `t_bodies` and `t_slice` classify points through it and pass (48.7).
+- **`max_dimension` sweep.** `Extent3d::max_dimension()` is the largest absolute coordinate, not
+  the largest side. Wrong uses fixed: `scx-hlr` `scene.rs` (its doc says "the box's largest side":
+  now `max_length`), `scx-ssi` `general/field.rs` (a uv cell's size: now the larger of its two
+  lengths). Right as written (a coordinate's magnitude, for rounding or reach): `scx-bodyq`
+  `recognize/prism.rs` (documented reach) and `contact.rs` (`scale`, witness rounding),
+  `scx-hlr` `tolerance.rs` (documented largest coordinate), `scx-ssi` `general/march.rs` and
+  `march/certify.rs`, `scx-surface` `certificate/kind.rs` and `recognize.rs`, `scx-algo`
+  `geom/line.rs`, `geom/plane.rs` and `pseudo_box.rs` (rounding scales), `scx-curve`
+  `tangent.rs` (normalisation), `scx-num` internals, the difftests. Borderline:
+  `scx-bodyq` `tests/tight_box.rs` (a test's own scale; either reading passes).
+
+### 48.6 Deviations from 74 and open questions
+
+Deviations: the leaf signature `(&mut Budget, &Stop)` rather than a `&mut Cx`; `ContactError`
+rather than a bare bracket; `closest: BoundaryGap` beside `interiors`; edge pieces added, vertex
+parts only as collapsed edges; the scx-brep face-tree read; `range_along`/`box_over` plus the
+level and round bounds in place of SU6's `distance_bound`; the precision floor; a `None` side kept
+as `Near`; the scx-brep split change (48.5).
+
+1. `closest_to_curve` (45.5 q1): an edge piece is already a curve part; a curve probe could be a
+   list of pieces against a body's tree, without a wire body. Which shape?
+2. `flush_contact` (BW3b) and `thin_places` (BW7) build on this search; not started.
+3. Level bounds for torus and cone (a torus about its axis is a circle of circles).
+4. The line search's cost bound: worst case 80 projections per witness; not yet seen to matter.
+5. `side_at` can still be `None` where all four axis rays are level with real vertices; kept as
+   `Near`, which is sound but slower.
+6. A domain-end cell is never set aside; a sphere's pole against an edge closes by shrinking.
+
+### 48.7 Checks
+
+`cargo nextest run -p scx-bodyq -p scx-brep -p scx-hlr -p scx-ssi`, and the difftest groups that
+use those crates (`t_bodies`, `t_slice`, `t_mass`, `t_transform`, `t_pcurve_write`, `t_ssi`,
+`t_ssi_coaxial`), on the merged branch.
+
+### 48.8 Proposed 04 row
+
+| 11-28 | (For the owner's review) BW3: `scx_bodyq::contact(&Brep, &Brep, Aim, budget, stop) -> Contact { closest: BoundaryGap { gap: Bracket, witness }, interiors }` and `faces_contact` (the port of `closest_faces`): one best-first search over face-tree nodes, face cells and edge pieces of both bodies, bounded by certified boxes, ranges along the joining line, a round part's reach and the gap between round parts' axes or centres; a cell straddling its face's edge whose partials prove no interior least is set aside and the body's edges join; witnessed by projections with a line search. Interiors by shell classification, probes and separating planes; `Undecided` when unproved. Short of the aim is `ContactError::Short` with what was reached. | For: proved brackets on every surface kind with `box_over`/`range_along`; a least on an edge (peg in a hole) and a tangency (sphere on a face) close in bounded memory; deterministic answer and work. Against: no torus or cone level bound; a domain-end cell is never set aside; bringing edges in doubles the pops on block cases (still under 1 ms). | 74 §48 |
 
 ## 49. BW8c as built (11-28)
 
@@ -7270,3 +7440,201 @@ Release build, the same harness as §47.5 (mean of 2,000 calls, direction (0.3, 
 ### 54.4 Proposed 04 row
 
 | 11-29 | (For the owner's review) HL5b: in `scx-hlr`, a face's closed forms (quadric, rims, material side) are found once per body and call (`Faces`) and read by the silhouettes, the outline and a sweep's leans. Whether a lean's foot lies on the face is a separate question (`FaceState::holds`), asked only where its answer is read. No public API change; results unchanged | `outline` 13-25x and `sweep_rim` 8-21x faster on the primitives (block 75 -> 4.2 and 89 -> 4.3 µs); one recognition per face. §47's cost was the containment test on edge points, not recognition. Against: states are not yet kept across views of one `Scene` (open) | 74 §54 |
+
+## 55. HL6 as built (11-29)
+
+HL6 is "drawings done" (74 §5.3): on a named list of parts the visible and hidden sets come out
+with no `uncertain` span, and on the primitives they match closed-form truth. Every part on the
+list is uncertain-free. Two parts are not drawn to the end, and two defects were found; all four
+are named in §55.4.
+
+### 55.1 What was added
+
+Testkit builders (`scx_testkit::bodies::made`, behind the `bodies` feature), each small and
+written through the same `Assembly` as the existing constructors:
+
+```rust
+pub struct Hole { pub centre: [f64; 2], pub radius: f64 }
+pub fn plate(frame: &Frame, size: [f64; 2], thickness: Length, holes: &[Hole], doc: &Document)
+    -> Result<Made<ExtrudeFaces>, MakeError>;           // a rectangle extruded, round holes through
+pub struct CutSphereFaces { pub sphere: FaceId, pub disc: FaceId }
+pub fn cut_sphere(frame: &Frame, radius: Length, offset: Length, doc: &Document)
+    -> Result<Made<CutSphereFaces>, MakeError>;         // ball less the cap beyond y = offset
+pub fn wire(curve: &Curve, interval: Extent1d, doc: &Document) -> Result<Brep, MakeError>;
+pub fn part(part: &Part, doc: &Document) -> Result<Brep, MakeError>;   // a recipe's part as a body
+pub fn frame_of(f: &testkit::analytic::Frame) -> Result<Frame, MakeError>;
+pub fn grid(nx: usize, ny: usize, pitch: f64) -> Result<Vec<Frame>, MakeError>;   // placements
+```
+
+- `plate` is `extrude` over a rectangle with circle holes (rows 64, 66 and 78's plate).
+- `cut_sphere` is the one body with a spherical face that has an inner loop: the sphere's own
+  seam-and-poles loop plus a circle about the y axis, closed by a plane disc whose normal is `+y`.
+  The cut circle meets neither the seam nor a pole while the offset is above zero (row 74).
+- `wire` is a body of one wire edge, as `scx-bodyq`'s tests build one (row 75).
+- `part` and `frame_of` replace the `operand` function that each of the Boolean tests, the bench
+  and the difftest carry (those are not changed here); `part` also builds `Shape::Extrusion`.
+
+In `scx-hlr`, one change to the library, crate-private: `silhouette::probe`. A silhouette's piece
+between two cuts was kept or dropped by `keep` at its midpoint, and where `Face::contains_uv`
+cannot tell there (it answers `None` for a point level in uv with a vertex of the face's
+boundary), the whole silhouette became `Undecided::Classification`. `probe` tries the midpoint
+first (unchanged), then quarter points, eighths and so on to six levels, as the rays of §37 do.
+Work added where the midpoint decides: none (one call, as before). Before: the cut ball seen
+along `(0.222, 0, 0.975)` had its silhouette and its outline pending (both of the 2 spans the ball
+drew in that view); after: 0 pending in the 44 views tried.
+
+Dev-dependency edges, both inside `layers.txt`: `scx-hlr` on `scx-boolean` (to build the
+Boolean parts) and `scx-step` on `scx-hlr` (to draw the MFCAD sample, which only `scx-step` can
+read).
+
+Tests and example:
+
+- `crates/scx-hlr/tests/drawings.rs`, 13 tests (12 run, 1 ignored on purpose, §55.4);
+  `crates/scx-hlr/tests/common/mod.rs` holds the named list and the span summary.
+- `crates/scx-step/tests/drawings.rs`: the MFCAD sample, skipped (and saying so) when
+  `SCX_CORPUS_CACHE` is not set or the files are not there.
+- `crates/scx-hlr/examples/drawing_perf.rs`: the perf table below.
+
+No test was removed.
+
+### 55.2 The named parts
+
+Every part is drawn in six views (the Boolean results in two: an oblique one and one along
+`y`, because a gear is thousands of spans), and the tests assert, for each, no `uncertain`
+span, no exhausted budget and no face whose silhouettes are not found.
+
+| part | `uncertain` | pending spans | why |
+|---|---|---|---|
+| block, cylinder, cone, cone to an apex, sphere | none | none | |
+| plate with 6 holes, ball cut by a plane, wire edge | none | none | |
+| torus | none | `TorusContour` | the contour's crossings wait on step 5's general plane-curve intersections (74 §5.3) |
+| the other 31 of the 34 built Boolean recipes | none | none | |
+| `torus-minus-box`, `seam-torus-sphere` | none | `TorusContour` (and `Outline` from it) | the same torus contour |
+| `tpipe` (two cylinders, a pipe joint, new on main) | none | `Curve` (and `Outline`: 3 of its 12 spans) | its joint edges have no exact image yet (a NURBS curve, or a conic seen edge-on): step 5's planar widening |
+| MFCAD gate sample: 480 files, 1,440 drawings (3 views each), 121,306 spans | none | none | all 480 import; 0 bodies not built |
+
+So "no `uncertain` span" holds for every part, and "no span waiting on step 5" holds for every
+part but those that contain a torus. A drawing of a torus part is therefore done in the sense
+of 74 §5.3 (nothing uncertain) but not complete (its contour spans are named `Pending`).
+
+### 55.3 Closed-form truths
+
+| test | truth | result |
+|---|---|---|
+| a_sphere_from_any_direction_has_a_circle_silhouette_of_its_radius | 60 directions, a turned and displaced ball: one circle of radius R about the centre, in the plane across the view, drawn whole and seen | exact to 1e-12 |
+| a_cylinder_has_its_generators_at_plus_and_minus_r_from_the_axis | 60 directions, a tilted placed cylinder: two generators, one each side, at distance r from the axis across the view, seen over the height h | exact to 1e-12; ray test agrees at 9 points of every span |
+| a_box_behind_a_box_hides_exactly_the_overlap | along y: the back box's near edges hide 1 (z 1..2 behind the front box's side), its far edges hide all 16, the front box's near edges 0 | exact to 1e-12; three oblique views agree with slabs |
+| every_hole_of_a_plate_hides_the_same_part_of_its_bottom_circle | the seen arc of a hole's bottom circle is `2 r acos(s / 2r)`, `s = t tan(tilt)` | all six holes, five tilts, within `CUT_ERROR` (§55.4) |
+| a_plate_with_holes_is_decided_everywhere | every span against slabs less the bores' quadratics | agrees at 9 points of every span, four views |
+| a_sphere_with_an_inner_loop_keeps_its_interior_and_its_outline | classify_point inside/outside; every span against the ray test on the cut ball; the drawn silhouette along z has length `R (pi + 2 asin(d / R))` | agrees but for the cut circle itself (§55.4) |
+| the_cut_balls_face_is_the_sphere_less_the_cap | `contains_uv` of 600 points of the sphere: inside off the cap, outside on it | agrees (a point on the seam says `Near`) |
+| an_edge_no_face_uses_is_drawn_like_any_other | a wire alone is seen whole; behind a box it hides exactly the box's width; in front, none | exact to 1e-12; oblique views agree with slabs |
+| a_few_hundred_placements_draw_as_one | 225 placements of a block: every span of every 7th body against the slabs of all 225 boxes; reversed order gives the same drawing line for line; removing one placement leaves every body off its row unchanged (2,000+ lines compared) | agrees; positions equal to 1e-9 |
+| a_short_budget_never_draws_complete | below the least complete budget (3,348 units for the plate) 372 of 372 sampled budgets refuse | no short budget returns a drawing with no `uncertain` span |
+| the_named_parts_draw_the_same_bits_twice | the same drawing twice | equal |
+
+### 55.4 Findings
+
+1. **A tangency of an edge's image with a silhouette's is not always a cut** (open; the test
+   `the_cut_balls_rim_is_cut_where_it_touches_the_outline` is `#[ignore]` and fails on
+   purpose). The cut circle on the ball lies on the surface, so its image touches the ball's
+   outline at the two points where it meets the silhouette. In 4 of 60 views the drawing cuts
+   the circle at one of the two touches only, and the stretch between is called seen though the
+   ball hides it (for example along `(0.27, 0.86, 0.425)`, `θ` in `[0, 1.41]` of the circle).
+   It is a wrong visibility, not an `uncertain` span. Suspected cause: the touch is a double
+   root of the image intersection, and one of the two is not reported (PL6, §37). Not fixed
+   here: a fix belongs to `scx-planar`'s `crossings` or to HL2's use of its tangencies.
+2. **Cut positions are good to about 1e-4 mm, not to the resolution (1e-5 mm).** Against the
+   closed-form arcs of the holes' bottom circles the ends of the seen arc are off by up to
+   9.4e-5 rad (1.9e-4 mm on a radius of 2) at a tilt of 42 degrees, 6.7e-6 rad at the near end;
+   0.7e-6 at 11 degrees. `CUT_ERROR` in the test is 5e-4 mm. Hidden or seen is right on both
+   sides of the cut.
+3. **`Face::contains_uv` is `None` for a point level with a boundary vertex on every ray tried.**
+   This made a silhouette pending (fixed in `scx-hlr` by `probe`, §55.1). The same `None` is
+   still read by every other caller; it is for `scx-brep` to decide whether a point there can be
+   told.
+4. **A view exactly along a bore's wall hides the whole bottom circle** (the closed-face
+   convention: a ray along a face lies on it). Correct by that rule; the closed-form tests use
+   a tilt of 0.05 or more and leave grazes out.
+5. **The torus and the T-pipe** wait on step 5 (`TorusContour`, `Curve`), as §55.2 says.
+
+### 55.5 Perf row
+
+`cargo run --release -p scx-hlr --example drawing_perf`: one view (direction `(1, -2, 0.5)`), mean
+of calls for 50 ms. "work" is the least `Settings::budget` that draws the part completely (found
+by doubling and bisection from outside: `hidden_lines` reports no count of its own). Time includes
+scene preparation (`prepare`, the bodies' tight boxes); "µs prepare" is that part alone.
+
+| part | faces | lines | spans | hidden | pending | µs prepare | µs per view with prepare | work |
+|---|---|---|---|---|---|---|---|---|
+| block | 6 | 12 | 14 | 5 | 0 | 3.1 | 55.0 | 149 |
+| cylinder | 3 | 4 | 6 | 2 | 0 | 1.5 | 152.5 | 534 |
+| cone | 3 | 4 | 6 | 2 | 0 | 1.7 | 166.1 | 518 |
+| cone to an apex | 2 | 3 | 3 | 0 | 0 | 1.1 | 88.3 | 270 |
+| sphere | 1 | 1 | 1 | 0 | 0 | 0.8 | 7159.3 | 815 |
+| torus | 1 | 2 | 2 | 0 | 2 | 1.0 | 89.8 | 272 |
+| plate with 6 holes | 12 | 36 | 66 | 51 | 0 | 10.0 | 1471.8 | 3348 |
+| ball cut by a plane | 2 | 2 | 2 | 0 | 0 | 1.9 | 10078.2 | 1233 |
+| wire edge | 0 | 1 | 1 | 0 | 0 | 0.3 | 1.2 | 6 |
+| box-cyl-hole | 7 | 16 | 24 | 14 | 0 | 4.9 | 277.8 | 678 |
+| box-box-union | 12 | 30 | 39 | 19 | 0 | 8.0 | 252.1 | 705 |
+| box-box-difference | 9 | 21 | 27 | 14 | 0 | 5.5 | 160.1 | 468 |
+| box-box-intersection | 6 | 12 | 14 | 5 | 0 | 3.3 | 60.0 | 145 |
+| box-box-union-flush | 10 | 24 | 28 | 11 | 0 | 6.3 | 176.8 | 475 |
+| sphere-and-box | 2 | 2 | 4 | 2 | 0 | 1.4 | 3241.9 | 630 |
+| coplanar-union | 8 | 18 | 23 | 10 | 0 | 4.7 | 111.9 | 325 |
+| torus-minus-box | 3 | 4 | 4 | 0 | 4 | 1.9 | 101.0 | 566 |
+| tangent-sphere-box | 7 | 13 | 17 | 6 | 0 | 4.6 | 7219.9 | 959 |
+| seam-sphere-box | 7 | 13 | 17 | 7 | 0 | 5.8 | 7730.4 | 959 |
+| seam-box-sphere | 7 | 13 | 17 | 7 | 0 | 5.7 | 8478.4 | 959 |
+| off-seam-sphere-box | 7 | 13 | 19 | 8 | 0 | 5.1 | 6751.1 | 848 |
+| seam-sphere-sphere | 2 | 2 | 4 | 2 | 0 | 3.2 | 13655.0 | 1508 |
+| seam-box-minus-sphere | 7 | 13 | 19 | 10 | 0 | 5.0 | 1967.6 | 531 |
+| tpipe | 5 | 8 | 12 | 3 | 3 | 53237.7 | 279036.4 | 242226 |
+| seam-cylinder-sphere | 4 | 5 | 9 | 4 | 0 | 2.8 | 5864.4 | 1156 |
+| off-seam-cylinder-sphere | 4 | 5 | 9 | 3 | 0 | 2.8 | 4495.4 | 970 |
+| seam-torus-sphere | 2 | 3 | 3 | 0 | 3 | 2.7 | 6754.2 | 939 |
+| coplanar-offset-0 | 6 | 12 | 14 | 5 | 0 | 3.6 | 60.8 | 166 |
+| coplanar-offset-0.1c | 6 | 12 | 14 | 5 | 0 | 3.8 | 98.7 | 236 |
+| coplanar-offset-0.5c | 6 | 12 | 14 | 5 | 0 | 3.6 | 82.3 | 215 |
+| coplanar-offset-4c | 10 | 24 | 28 | 11 | 0 | 7.6 | 208.2 | 532 |
+| coplanar-offset-10c | 10 | 24 | 28 | 11 | 0 | 7.3 | 210.1 | 502 |
+| crease-3c | 12 | 30 | 36 | 18 | 0 | 9.3 | 336.1 | 977 |
+| crease-10c | 12 | 30 | 36 | 18 | 0 | 10.3 | 328.1 | 999 |
+| corner-contact-union | 12 | 24 | 28 | 10 | 0 | 7.3 | 201.4 | 381 |
+| edge-contact-union | 13 | 26 | 32 | 14 | 0 | 8.3 | 258.9 | 696 |
+| disjoint-union | 12 | 24 | 28 | 10 | 0 | 7.4 | 136.4 | 292 |
+| box-cavity | 12 | 24 | 34 | 25 | 0 | 7.4 | 212.6 | 630 |
+| plate-4 | 22 | 76 | 148 | 123 | 0 | 26.9 | 4043.3 | 8688 |
+| plate-12 | 150 | 588 | 1454 | 1301 | 0 | 1668.7 | 251660.3 | 210692 |
+| gear-60 | 242 | 722 | 974 | 543 | 0 | 654.0 | 67988.5 | 89770 |
+| interleaved-grids-4 | 66 | 219 | 331 | 228 | 0 | 137.3 | 14077.2 | 17099 |
+| interleaved-grids-8 | 226 | 819 | 1253 | 890 | 0 | 531.4 | 87437.3 | 113365 |
+
+### 55.6 Open
+
+1. Finding 1 above (the tangent cut): the largest gap in "drawings done". Needs a decision where
+   it is fixed.
+2. Parts with a spherical face take 3 to 14 ms a view where a block takes 0.06 and a cylinder
+   0.15 (the sphere 7.2 ms, for one face and one drawn line). Preparation is not it (0.8 µs).
+   §54.2 timed `hidden_lines` of a one-body sphere at 2.0 µs, in another view; the two are not
+   reconciled here. The T-pipe is the largest by far (279 ms a view, 242,226 units of work, for
+   5 faces), spent on edges that end `Pending::Curve`.
+3. Finding 2: whether the crossing roots are meant to be certified to the resolution in the image
+   or in the parameter.
+4. The torus (step 5) and the freeform silhouettes (HL4) are the remaining `Pending`.
+5. The MFCAD test runs in a debug build in tens of seconds with the corpus fetched (3.7 s in
+   release); CI does not fetch the corpus, so it is skipped there.
+
+### 55.7 Gates (local)
+
+`cargo clippy -p scx-hlr -p scx-testkit -p scx-step --all-targets -D warnings`, `cargo fmt --all
+--check` and `cargo xtask layers` pass; `cargo nextest run -p scx-hlr -p scx-testkit -p scx-step`
+passes (391 tests; the ignored finding excluded). The MFCAD test was run once with the sample
+fetched (release build): 480 files, 1,440 drawings, 121,306 spans, 89,887 hidden, none uncertain,
+none pending. `scx-hlr` has no difftest group. Before this change the 79 `scx-hlr` tests passed
+unedited; they still do.
+
+### 55.8 Proposed 04 row
+
+| 11-29 | (For the owner's review) HL6: drawings are done on the named list (testkit primitives, built Boolean recipes, the 480-file MFCAD sample): every part drawn with no `uncertain` span, the primitives equal to closed form (sphere circle, cylinder generators at plus and minus r, box-behind-box hidden length, every hole of a plate hiding the same arc). Testkit gains `plate`, `cut_sphere`, `wire`, `part`, `grid`; `scx-hlr` tries more probe points where `contains_uv` cannot tell | 3 parts wait on step 5 by name (torus, `tpipe`), and two defects are open: an edge's tangency with a silhouette is not always cut (4 of 60 views of the cut ball show a wrong stretch), and cuts are good to 1e-4 mm, not 1e-5 | 74 §55 |

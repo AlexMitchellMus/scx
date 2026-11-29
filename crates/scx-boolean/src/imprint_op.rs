@@ -61,8 +61,8 @@ pub fn imprint(
     }
     let mut budget = cx.budget();
     let ops = Operands { a: target, b: tool };
-    let found = interfere(ops, &mut budget, cx.stop)?;
-    let mut ff = face_face(ops, &found, &mut budget, cx.stop)?;
+    let mut found = interfere(ops, &mut budget, cx.stop)?;
+    let mut ff = face_face(ops, &mut found, &mut budget, cx.stop)?;
     if what == Imprint::Edges {
         // The tool's edges inside the target's faces are the outlines of tool faces lying
         // on them; an edge along a target edge cuts no face and stays.

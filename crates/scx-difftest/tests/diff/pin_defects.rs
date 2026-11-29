@@ -4668,30 +4668,43 @@ pub fn poly_from_roots() -> PinDefect<(f64,), Vec<Vec<f64>>> {
     }
 }
 
-/// `NurbsSurface::partials_over` and `partials_over_piece` on a polynomial surface, where
-/// scx skips the weight function and the rational quotient (research 63 §2.6, NS4 as
-/// built). The pin takes the quotient there too, with a weight function whose enclosures
-/// hold 1 (order 0) and 0 (the others) but are intervals wider than those points, and
-/// shifts `about` by its weight interval, not by 1: every interval it divides by or
-/// subtracts is wider than scx's point, so scx's numerator is the pin's result taken with
-/// narrower operands and, by inclusion isotonicity, lies inside it. The check: the pin's
-/// result recomputed, every scx interval inside the pin's one; where the pin refuses
-/// (its weight function not proved positive over a wide box, which a polynomial's weight 1
-/// never is for scx), any answer. A rational surface is the pin's bits and never excused.
+/// `NurbsSurface::partials_over` and `partials_over_piece` against the truth and the pin
+/// (research 73 §30, SM12b). scx sums the homogeneous partials and the Taylor form one
+/// direction at a time (the pin multiplies out every product of the two directions'
+/// factors) and drops the exactly zero Taylor terms of a point-wide direction; a polynomial
+/// surface also skips the weight function and the quotient (NS4). So the bits are not the
+/// pin's on any surface, rational or polynomial; the comparison is loosened on purpose from
+/// equality to:
+///
+/// - **the truth held**: every scx interval holds the exact partial (`scx-testkit`,
+///   rationals) at the box's lower corner, its upper corner (both on the box's own side) and
+///   its middle (`partials_over`), or at the lower corner (`partials_over_piece`, whose piece
+///   is the surface only on its own span); `About::Point` moves the order-0 entry;
+/// - **inside the pin's up to rounding**: in exact interval arithmetic the factored sums lie
+///   inside the expanded ones (multiplication is associative and subdistributive), so each
+///   scx interval lies inside the pin's but for its own outward rounding, which is about
+///   the pin's: at most half the pin interval's width (all of which is rounding where a sum
+///   cancels) plus `2^-40` of its magnitude, never further out.
+///
+/// Where the pin refuses (its weight function not proved positive) any answer that holds
+/// the truth passes; scx refusing a box the pin encloses fails.
 fn enclose_inside(
     b: &crate::t_nurbs_surface_enclose::BoxAt,
     got: &Option<crate::t_nurbs_surface_enclose::Enc>,
     pin: Option<crate::t_nurbs_surface_enclose::Enc>,
+    n: usize,
+    piece: bool,
 ) -> Result<(), String> {
-    if b.raw.weights.is_some() {
-        return Err("a rational surface's enclosure is the pin's".into());
-    }
-    let (Some(got), Some(pin)) = (got, pin) else {
-        return if got.is_some() {
-            Ok(())
-        } else {
+    let Some(got) = got else {
+        return if pin.is_some() {
             Err("scx refused a box the pin encloses".into())
+        } else {
+            Ok(())
         };
+    };
+    enclose_holds_truth(b, got, n, piece)?;
+    let Some(pin) = pin else {
+        return Ok(());
     };
     if got.len() != pin.len() {
         return Err(format!("{} partials, the pin's {}", got.len(), pin.len()));
@@ -4699,10 +4712,84 @@ fn enclose_inside(
     for (k, (g, s)) in got.iter().zip(&pin).enumerate() {
         for e in 0..3 {
             let (gl, gh, sl, sh) = (g[2 * e], g[2 * e + 1], s[2 * e], s[2 * e + 1]);
-            if !(sl <= gl && gh <= sh) {
+            let slack = (sh - sl) / 2.0 + sl.abs().max(sh.abs()) * (f64::EPSILON * 4096.0) + 1e-290;
+            if !(sl - slack <= gl && gh <= sh + slack) {
                 return Err(format!(
-                    "partial {k} [{e}]: [{gl}, {gh}] not inside the pin's [{sl}, {sh}]"
+                    "partial {k} [{e}]: [{gl}, {gh}] not inside the pin's [{sl}, {sh}] up to rounding"
                 ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The exact partials at the box's corners and middle (the lower corner only for a piece)
+/// lie in scx's intervals.
+fn enclose_holds_truth(
+    b: &crate::t_nurbs_surface_enclose::BoxAt,
+    got: &crate::t_nurbs_surface_enclose::Enc,
+    n: usize,
+    piece: bool,
+) -> Result<(), String> {
+    let r = &b.raw;
+    let data = scx_testkit::data::SurfaceData {
+        degrees: r.degrees,
+        knots_u: r.knots_u.clone(),
+        knots_v: r.knots_v.clone(),
+        points: r.points.clone(),
+        weights: r.weights.clone(),
+    };
+    let t = data
+        .exact()
+        .map_err(|e| format!("the exact surface: {e:?}"))?;
+    let [[ul, uh], [vl, vh]] = b.uv;
+    let (umax, vmax) = (
+        r.knots_u[r.knots_u.len() - r.degrees.0 - 1],
+        r.knots_v[r.knots_v.len() - r.degrees.1 - 1],
+    );
+    // The box's own side: below at its upper end (or the domain's), above elsewhere.
+    let side = |x: f64, lo: f64, hi: f64, max: f64| {
+        if (x == hi && lo < hi) || x == max {
+            tk::Side::Below
+        } else {
+            tk::Side::Above
+        }
+    };
+    let mut at = vec![(ul, vl)];
+    if !piece {
+        at.extend([(uh, vh), (0.5 * (ul + uh), 0.5 * (vl + vh))]);
+    }
+    let off = b.about.unwrap_or([0.0; 3]);
+    for (x, y) in at {
+        let want = t
+            .derivs((x, y), (side(x, ul, uh, umax), side(y, vl, vh, vmax)), n)
+            .map_err(|e| format!("the exact partials at ({x}, {y}): {e:?}"))?;
+        let mut k = 0;
+        for a in 0..=n {
+            for bb in 0..=n - a {
+                let w = &want
+                    .get(a, bb)
+                    .ok_or("the exact partials: a missing order")?
+                    .exact;
+                let g = got.get(k).ok_or("too few partials")?;
+                k += 1;
+                for e in 0..3 {
+                    let we = if (a, bb) == (0, 0) {
+                        &w[e] - &Rat::from_f64(off[e]).ok_or("the about point")?
+                    } else {
+                        w[e].clone()
+                    };
+                    let (lo, hi) = (g[2 * e], g[2 * e + 1]);
+                    let held = Rat::from_f64(lo).is_none_or(|lo| lo <= we)
+                        && Rat::from_f64(hi).is_none_or(|hi| we <= hi)
+                        && !(lo.is_nan() || hi.is_nan());
+                    if !held {
+                        return Err(format!(
+                            "({x}, {y}) partial ({a},{bb})[{e}]: [{lo}, {hi}] misses the exact {}",
+                            we.to_f64()
+                        ));
+                    }
+                }
             }
         }
     }
@@ -4717,9 +4804,17 @@ type EncDefect = PinDefect<
 /// [`enclose_inside`] for `partials_over::<2>`.
 pub fn nurbs_surface_enclose_over() -> EncDefect {
     PinDefect {
-        reason: "a polynomial surface's enclosure skips the quotient: inside the pin's",
+        reason: "separable sums (and no quotient on a polynomial surface): the truth held, inside the pin's up to rounding",
         applies: Applies::Disagreeing,
-        check: |(b,), r| enclose_inside(b, r, crate::t_nurbs_surface_enclose::s::over::<2>(b)),
+        check: |(b,), r| {
+            enclose_inside(
+                b,
+                r,
+                crate::t_nurbs_surface_enclose::s::over::<2>(b),
+                2,
+                false,
+            )
+        },
     }
 }
 
@@ -4728,7 +4823,15 @@ pub fn nurbs_surface_enclose_over4() -> EncDefect {
     PinDefect {
         reason: "as nurbs_surface_enclose_over",
         applies: Applies::Disagreeing,
-        check: |(b,), r| enclose_inside(b, r, crate::t_nurbs_surface_enclose::s::over::<4>(b)),
+        check: |(b,), r| {
+            enclose_inside(
+                b,
+                r,
+                crate::t_nurbs_surface_enclose::s::over::<4>(b),
+                4,
+                false,
+            )
+        },
     }
 }
 
@@ -4737,7 +4840,15 @@ pub fn nurbs_surface_enclose_point() -> EncDefect {
     PinDefect {
         reason: "as nurbs_surface_enclose_over",
         applies: Applies::Disagreeing,
-        check: |(b,), r| enclose_inside(b, r, crate::t_nurbs_surface_enclose::s::over::<0>(b)),
+        check: |(b,), r| {
+            enclose_inside(
+                b,
+                r,
+                crate::t_nurbs_surface_enclose::s::over::<0>(b),
+                0,
+                false,
+            )
+        },
     }
 }
 
@@ -4746,7 +4857,15 @@ pub fn nurbs_surface_enclose_piece() -> EncDefect {
     PinDefect {
         reason: "as nurbs_surface_enclose_over",
         applies: Applies::Disagreeing,
-        check: |(b,), r| enclose_inside(b, r, crate::t_nurbs_surface_enclose::s::piece::<1>(b)),
+        check: |(b,), r| {
+            enclose_inside(
+                b,
+                r,
+                crate::t_nurbs_surface_enclose::s::piece::<1>(b),
+                1,
+                true,
+            )
+        },
     }
 }
 
@@ -5153,11 +5272,7 @@ pub struct ScxGap7 {
 
 /// scx's known gaps.
 pub fn slice7_scx_gaps() -> Vec<ScxGap7> {
-    vec![ScxGap7 {
-        case: "meet-equal-crossed-cylinders",
-        shows: "LooseSection",
-        reason: "`intersect` of two equal cylinders crossed at right angles stops at Defect(LooseSection): the two ellipses meet at two points of the seam planes, which stage 4 reads as loose sections; found by DT4, to the Boolean's owner (BO10b's successor)",
-    }]
+    vec![]
 }
 
 /// The pin's contradictions of truth, found by `t_slice7`.
