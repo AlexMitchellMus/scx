@@ -1139,3 +1139,99 @@ All measured with throwaway counters, none committed.
 
 - An `OnChart` pcurve with an exact move would make the refit fit-free on every analytic face.
 - The writer's G retry runs once. A curve whose certified gap shrinks as the search refines could, rarely, need a second pass.
+
+## PK2 as built (11-29)
+
+`Definition::Offset` (`scx-surface` `procedural/offset.rs`, with `procedural/base.rs` for what
+it shares with `InVolume`, and `procedural/dual.rs`): a base `B` of any kind moved by `d` along
+its unit normal, `S(u, v) = place(B(±u, ±v) + d N(±u, ±v))`. Built on PK1's shape: the
+definition is the surface, the net is FT7's certified fit over the caller's box, and the uv is
+the base's, so pcurves carry over. Closed-form offsets of the analytic kinds (OF2a) are not
+here; an analytic base still makes a procedural offset, and the tests judge it by the closed
+form.
+
+- **API.** `Offset::new(base, distance: Length, over: Extent2d, aim, &mut Budget, &Stop) ->
+  Result<Offset, ProceduralError>`; accessors `base`, `distance`, `place`, `flip`, `over`,
+  `aim`, `net`, `bound`, `proof`. `OffsetProof::{Certified, Unproven { ended, fold }}`,
+  `Fold::{Clear, Undecided { at }}`, `MAX_FOLD_PIECES` (65,536). New errors
+  `ProceduralError::SelfIntersecting { at, radius }` (`Refused`) and `Nested { depth }`
+  (`Unsupported`).
+- **Evaluation.** A point, a jet or an interval enclosure reads the base and its first
+  partials in one evaluation of the base in a dual number `D1<T>` over the caller's scalar
+  (`f64`, `Ivl`, `Jet2`, `Ser`), so an enclosure over a box is 55's interval Taylor form, cut at
+  the base's breaks. A pole of the base (no normal) on the fit's grid is refused by the fit
+  (`Fit(SourceNotFinite)`), as 55 §3 expects.
+- **Fold check, by enclosure.** `Phi = W^4 (1 - k1 d)(1 - k2 d)` and `Psi = W^3 (1 - (k1 +
+  k2) d / 2)` are both positive exactly where both factors are (module docs give the forms in
+  the base's partials). The box is bisected breadth first; a piece is clear when, for each of
+  `Phi` and `Psi`, the natural enclosure or the centred one (the value at the middle plus the
+  gradient enclosure, from a `D1<Ivl>` read, times the half-widths) is above zero. A piece
+  whose middle has `W^2 > 0` but cannot be proved clear even as a point is refused, with the
+  least radius of curvature there. Nothing is sampled.
+- **Unproven.** Where the fit stops past the aim (77 §1.3, 04 rows 43 and 93) or the fold check
+  reaches `MAX_FOLD_PIECES` with a piece undecided (a near cusp), the offset is made and is
+  `Unproven`; its bound is still certified.
+- **Nesting.** A chain of bases may hold three offsets (through in-volume surfaces too); a
+  fourth is `Nested { depth: 4 }`. The depth is a type-level count (`Depth`, `Top`), so an
+  offset's read of its base is monomorphised a fixed number of times.
+- **Breaks fix.** `breaks()` of a fitted procedural base (in-volume or offset) now adds the
+  breaks of its own base, mapped through its flips, to its net's knots. A fitted base's
+  definition fails to be smooth where its base does (the sphere's quarter arcs), not only
+  at the knots. This was latent for an in-volume over an in-volume.
+
+Open choices, each with the case for and against:
+
+- **The centred form in the fold check.** For: the analytic kinds' interval forms in turn
+  parameters are loose (a torus's `W^2` encloses as [10909, 24732] over a hundredth of a turn
+  where the value is about 16642), and the natural form alone left a whole torus undecided
+  past any reasonable cap. The centred form's excess shrinks with the square of the piece.
+  Against: a second `D1<Ivl>` read per piece; measured cost is small (below).
+- **Requiring `Psi > 0` as well as `Phi > 0`.** For: `Phi > 0` alone admits both factors
+  negative, an everted offset (a sphere moved inward past its centre), which is regular but
+  has turned inside out. `Psi` separates the two. Against: it rules out an everted offset
+  that a caller might want as such; none is known.
+- **Cap 65,536 pieces.** For: a quarter-turn square needs about 600 pieces and a whole torus
+  about 16,000, so the cap holds every ordinary case with room; past it the answer is
+  `Unproven`, not a refusal. Against: a near cusp spends the whole cap (seconds in release)
+  before answering. A budget-proportional cap would let the caller choose.
+- **Nesting to three, not flattened.** For: the pin refuses an offset nested twice
+  (`offset_surface.rs:3694`); allowing it is more capable and still bounded. A nested offset of
+  a non-planar base is not in general an offset of the base by the sum (it is for the sphere,
+  plane, cylinder and torus, which the tests check), so flattening would be wrong in general.
+  Against: each level re-reads its base in a dual of the level above, so cost grows with depth.
+  Flattening the cases where it is exact (a single closed form) is OF2a's.
+- **No offset override of the fit's enclosure.** FT7's `SurfaceFn::partials_over` invites a
+  tighter enclosure for an offset. Before FT7c a centred second-order override (one `D1<Jet2>`
+  read per direction and a `Jet2` read at the middle) cut the sphere's fit from 143,729 to
+  97,597 budget units, but each unit cost about three times as much, so the build went from
+  3.3 s to 7.6 s (release, aim 1e-3); it was not kept. FT7c now applies a centred certificate
+  in the fitter itself over order-3 jets, and with it the sphere takes 92,087 units with no
+  override. Against: each order-3 enclosure costs more than the old `Jet2` one, so the debug
+  tests got slower (below); an offset-specific order-3 override is a possible follow-up. At
+  aim 1e-6 the pre-FT7c sphere took 283 s and stopped at the cap (`Unproven`, bound 5.5e-6).
+- **Flip and transform.** Reversing a direction negates that parameter of the base (the
+  points are kept, the surface's normal turns), so the distance keeps its sign against the
+  base's own normal. `transformed` keeps the definition in the base's frame and applies the map
+  to the result (`place`). Under a map that is not a similarity the image is no longer an
+  offset at the same distance, but the definition stays the image's exact definition and the
+  net's bound grows with the map. `distance()` is then the distance in the base's frame, not
+  in the image's.
+- **Self-intersection that is not local.** Two far parts of the offset meeting (a narrow neck)
+  are not decided; the fold check is a curvature test only. Open.
+
+Measured (release, throwaway timer, not committed):
+
+| case (box in turns, aim 1e-3) | build | budget units | knots | bound | fold check |
+| --- | --- | --- | --- | --- | --- |
+| sphere r 1, d 0.25, 0.05..0.45 x 0.15..0.85 | 8 to 15 s (noisy) | 92,087 | 31 x 43 | 9.99e-4, Certified | Clear, 292 units, 20 ms |
+| torus 4/1, d 0.25, same box | 8.4 s | 118,676 | 39 x 43 | under 1e-3, Certified | Clear, 3,144 units, 0.25 s |
+| plane, d 0.25 | 0.16 ms | 23 | | 4.6e-13, Certified | Clear, 1 unit |
+
+Per call: an offset point costs 71 to 148 ns on the sphere (the base point 20 to 46 ns), 95 ns
+on the torus and 48 ns on the plane; an interval enclosure over a box 2.0 to 3.1 µs (sphere),
+2.5 µs (torus), 0.8 µs (plane). Existing kinds, main against this branch on the same main
+(quietest pair): in-volume build 12.52 against 12.63 ms with 875 budget units on both, its point
+72.0 against 66.7 ns, its `Jet2` 2,566 against 2,663 ns, a revolution's interval enclosure 425
+against 410 ns; unchanged within noise. The offset tests take about 150 s in a debug build
+(the biquadratic base the longest; the pole refusal spends the whole fold cap before the fit
+refuses), against about 56 s before FT7c.
