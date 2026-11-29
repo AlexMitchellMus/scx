@@ -51,7 +51,7 @@ const PROBES: usize = 10;
 
 /// The slack, relative to the period, on the span of a face's loops in a closed direction:
 /// the rounding of a pcurve's ends at a seam, not a distance.
-const WRAP_SLACK: f64 = 1e-9;
+pub(crate) const WRAP_SLACK: f64 = 1e-9;
 
 /// How far an entity may stand from what it stands for.
 pub(super) fn reach(recorded: Option<&Arc<Recorded>>, res: Resolution) -> f64 {
