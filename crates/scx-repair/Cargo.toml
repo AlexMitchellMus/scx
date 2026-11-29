@@ -14,8 +14,12 @@ publish.workspace = true
 # control points a heal moves and cuts.
 scx-brep = { path = "../scx-brep" }
 scx-curve = { path = "../scx-curve" }
+# A hole off one plane is filled by scx-make's Coons or n-sided patch (MK11, RP6).
+scx-make = { path = "../scx-make" }
 scx-num = { path = "../scx-num" }
 scx-nurbs = { path = "../scx-nurbs" }
+# The normals a patch's join to its neighbours is proved tangent by, enclosed (RP6).
+scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 # The sew within a gap is scx-stitch's, widened (RP5).
 scx-stitch = { path = "../scx-stitch" }
 scx-surface = { path = "../scx-surface" }

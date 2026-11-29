@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! Certified repair of bodies (research 75, tasks RP1-RP8): [`heal`] with items per defect,
-//! [`sew`] within a gap; later, hole patches and analytic rebuild, none needing Booleans.
+//! [`sew`] within a gap, [`patch_holes`]; later, analytic rebuild, none needing Booleans.
 //!
 //! - [`heal`] does each [`Item`] only when every edit it makes is certified within the
 //!   accuracies the body records, so the result is valid by construction and no accuracy
@@ -12,15 +12,20 @@
 //! - [`sew`] makes one of each pair of open edges within a gap, over `scx-stitch` (RP5): the
 //!   kept edge's accuracy is the certified gap, recorded; a pair past it is
 //!   [`SewCause::TooFar`].
+//! - [`patch_holes`] fills each loop of open edges (RP6): a plane face where the loop is
+//!   certified on one plane, otherwise MK11's patch, joined in place; each join to
+//!   the neighbours is a [`Join`] whose tangency is proved G1 or recorded `Unproven`.
 //! - Items are in order and an [`OnItemFailure`] says what a failing one does (01 §5.2).
 //! - Errors are [`RepairError`] in 01 §5.1's shape; an item's cause is a [`HealCause`].
 
 mod error;
 mod heal;
+mod patch;
 mod sew;
 mod sliver;
 
-pub use error::{HealCause, RepairCause, RepairDefect, RepairError, SewCause};
+pub use error::{HealCause, PatchCause, RepairCause, RepairDefect, RepairError, SewCause};
 pub use heal::{Cluster, EmptyPieces, Item, OnItemFailure, heal, items};
+pub use patch::{Fill, Hole, Join, Patched, patch_holes};
 pub use sew::sew;
 pub use sliver::Sliver;

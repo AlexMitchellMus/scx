@@ -1,13 +1,15 @@
 // Written for solidcorex. Apache-2.0.
 //! [`RepairError`]: why a repair did not finish, in 01 §5.1's shape; [`HealCause`]: why
-//! one heal item cannot be done; [`SewCause`]: why a pair of open edges is not sewn.
+//! one heal item cannot be done; [`SewCause`]: why a pair of open edges is not sewn;
+//! [`PatchCause`]: why a hole is not patched.
 //!
 //! A cause's kind is computed from its variant, never stored. Distances are millimetres; a
 //! [`Bracket`] holds the true value.
 
 use core::fmt;
 
-use scx_brep::{EdgeId, Entity, FaceId, FinishCause, VertexId};
+use scx_brep::{EdgeId, Entity, FaceId, FinishCause, PcurveWriteError, VertexId};
+use scx_make::PatchError;
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
 use scx_surface::Bracket;
@@ -54,8 +56,75 @@ pub enum RepairCause {
     },
     /// A sew item: a pair of open edges not sewn.
     Sew(SewCause),
-    /// The stitch under a sew refused the body or cannot sew it yet (its cause says which).
+    /// The stitch under a sew or a patch refused the body or cannot sew it yet (its cause
+    /// says which).
     Stitch(scx_stitch::StitchError),
+    /// A patch item: a hole not patched.
+    Patch(PatchCause),
+}
+
+/// Why a hole is not patched. Edges are the input body's, in the hole's loop order.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum PatchCause {
+    /// The open edges at `vertex` do not run on as one loop: more than one leaves it, or
+    /// none does (or the faces round them use them in the same sense). Which loop is meant
+    /// is not guessed; `edges` are every open edge joined to it, in id order.
+    NotALoop {
+        /// The open edges joined to the vertex, in id order.
+        edges: Vec<EdgeId>,
+        /// The vertex.
+        vertex: VertexId,
+    },
+    /// The loop is not certified on one plane and the patch constructor refused its edges or
+    /// cannot make the patch (its cause says which: too few sides, an ellipse).
+    Patch {
+        /// The hole's edges.
+        edges: Vec<EdgeId>,
+        /// The constructor's cause.
+        cause: PatchError,
+    },
+    /// A face's pcurves of the hole's edges could not be written: the plane face's, or for
+    /// MK11's patch a neighbour's, whose edges take the patch's sides (a neighbour on a NURBS
+    /// surface has no exact pcurve of a curve yet, BR9).
+    Pcurve {
+        /// The hole's edges.
+        edges: Vec<EdgeId>,
+        /// The writer's cause.
+        cause: PcurveWriteError,
+    },
+}
+
+impl PatchCause {
+    /// The kind: unsupported but for the constructor's or the writer's cause.
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Patch { cause, .. } => cause.kind(),
+            Self::Pcurve { cause, .. } => cause.kind(),
+            Self::NotALoop { .. } => ErrorKind::Unsupported,
+        }
+    }
+
+    /// A stable name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::NotALoop { .. } => "not_a_loop",
+            Self::Patch { .. } => "patch",
+            Self::Pcurve { .. } => "pcurve",
+        }
+    }
+
+    /// The edges it names.
+    #[must_use]
+    pub fn edges(&self) -> &[EdgeId] {
+        match self {
+            Self::NotALoop { edges, .. }
+            | Self::Patch { edges, .. }
+            | Self::Pcurve { edges, .. } => edges,
+        }
+    }
 }
 
 /// Why a pair of open edges is not sewn. Edges are the input body's.
@@ -276,8 +345,10 @@ pub enum RepairDefect {
     Draft,
     /// The healed draft did not finish, though every edit was certified.
     Finish(Box<FinishCause>),
-    /// The stitch under a sew failed on its own.
+    /// The stitch under a sew or a patch failed on its own.
     Stitch(Box<scx_stitch::StitchError>),
+    /// The patch constructor failed on its own.
+    Patch(Box<PatchError>),
 }
 
 impl HealCause {
@@ -335,6 +406,7 @@ impl RepairCause {
             Self::Heal(c) => c.kind(),
             Self::Sew(c) => c.kind(),
             Self::Stitch(e) => e.kind(),
+            Self::Patch(c) => c.kind(),
         }
     }
 
@@ -347,6 +419,7 @@ impl RepairCause {
             Self::Gap { .. } => "gap",
             Self::Sew(c) => c.name(),
             Self::Stitch(e) => e.name(),
+            Self::Patch(c) => c.name(),
         }
     }
 }
@@ -375,6 +448,7 @@ impl RepairError {
             Self::Defect(RepairDefect::Draft) => "draft",
             Self::Defect(RepairDefect::Finish(_)) => "finish",
             Self::Defect(RepairDefect::Stitch(_)) => "stitch",
+            Self::Defect(RepairDefect::Patch(_)) => "patch",
         }
     }
 }
@@ -498,6 +572,23 @@ impl fmt::Display for RepairCause {
             ),
             Self::Sew(c) => c.fmt(f),
             Self::Stitch(e) => e.fmt(f),
+            Self::Patch(c) => c.fmt(f),
+        }
+    }
+}
+
+impl fmt::Display for PatchCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let n = self.edges().len();
+        match self {
+            Self::NotALoop { vertex, .. } => write!(
+                f,
+                "{vertex}: its {n} open edges do not run on as one loop to patch"
+            ),
+            Self::Patch { cause, .. } => write!(f, "a hole of {n} edges: {cause}"),
+            Self::Pcurve { cause, .. } => {
+                write!(f, "a hole of {n} edges: a face's pcurves of them: {cause}")
+            }
         }
     }
 }
@@ -548,7 +639,8 @@ impl fmt::Display for RepairError {
             Self::Defect(RepairDefect::Finish(cause)) => {
                 write!(f, "the healed body did not finish: {cause}")
             }
-            Self::Defect(RepairDefect::Stitch(e)) => write!(f, "the sew's stitch failed: {e}"),
+            Self::Defect(RepairDefect::Stitch(e)) => write!(f, "the stitch failed: {e}"),
+            Self::Defect(RepairDefect::Patch(e)) => write!(f, "the patch constructor failed: {e}"),
         }
     }
 }

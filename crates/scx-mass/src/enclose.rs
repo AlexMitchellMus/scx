@@ -424,9 +424,22 @@ fn eval(face: Face<'_>, u: &Ser, v: &Ser, near: Point2) -> Result<P3, MassError>
 
 /// The lines across which `s` may not be smooth, strictly inside `(lo, hi)`: an analytic
 /// kind's arc joins (its uv is the rational quarter arcs', C1 at a join: each arc's formula
-/// continued past its end is the circle at other angles) and a NURBS surface's knots.
+/// continued past its end is the circle at other angles) and a NURBS surface's inner knots.
+/// A NURBS surface's end knots are not lines: its end span's formula continued past the
+/// domain's edge is as smooth as inside it, and a face reaching that edge has every cell's
+/// rounded range straddle it, so counting it would leave those cells unbounded.
 fn rough(s: &Surface, dir: Dir, lo: f64, hi: f64) -> Vec<f64> {
-    surface_breaks(s, dir, lo, hi)
+    let mut lines = surface_breaks(s, dir, lo, hi);
+    if let Surface::Nurbs(n) = s {
+        let knots = n.knots(match dir {
+            Dir::U => ParamAxis::U,
+            Dir::V => ParamAxis::V,
+        });
+        if let (Some(&first), Some(&last)) = (knots.first(), knots.last()) {
+            lines.retain(|&k| first < k && k < last);
+        }
+    }
+    lines
 }
 
 /// Whether `s` may be discontinuous across a line in `x` (its ends included): a NURBS
@@ -680,6 +693,10 @@ struct Engine<'a, 'm> {
     hi: f64,
     /// The cells whose enclosure is not finite, left out of `lo` and `hi`.
     open: usize,
+    /// A bound of the rounding `lo` and `hi` have taken on, the largest magnitude tallied
+    /// in or out times the epsilon, summed; a cell once huge and then refined away can
+    /// leave the sums far from the cells', and they are summed afresh when it shows.
+    drift: f64,
 }
 
 impl<'a> Engine<'a, '_> {
@@ -783,6 +800,12 @@ impl<'a> Engine<'a, '_> {
             let k = if add { 1.0 } else { -1.0 };
             self.lo += k * v.lo;
             self.hi += k * v.hi;
+            let big =
+                v.lo.abs()
+                    .max(v.hi.abs())
+                    .max(self.lo.abs())
+                    .max(self.hi.abs());
+            self.drift += 2.0 * f64::EPSILON * big;
         } else if add {
             self.open += 1;
         } else {
@@ -967,7 +990,14 @@ impl<'a> Engine<'a, '_> {
             Ivl::whole()
         };
         cell.rem = rem.hi - rem.lo;
-        cell.split_t = wt >= ws;
+        // An unbounded remainder weighs nothing (its `0 x inf` is NaN): halve `t` and `s`
+        // in turn, since a box's ranges can widen an enclosure past any bound along either
+        // (a rational surface's weight over a wide box can hold zero).
+        cell.split_t = if wt.is_finite() && ws.is_finite() {
+            wt >= ws
+        } else {
+            cell.depth % 2 == 0
+        };
         Ok(())
     }
 
@@ -1165,6 +1195,18 @@ impl<'a> Engine<'a, '_> {
         self.push(i);
     }
 
+    /// `lo` and `hi` summed afresh from the cells.
+    fn resum(&mut self) {
+        let (mut lo, mut hi) = (0.0, 0.0);
+        for c in &self.cells {
+            if c.value.is_finite() {
+                lo += c.value.lo;
+                hi += c.value.hi;
+            }
+        }
+        (self.lo, self.hi, self.drift) = (lo, hi, 0.0);
+    }
+
     /// The rigorous sum: every cell and the caps, rounded outward.
     fn total(&self) -> Ivl {
         self.cells.iter().fold(self.set.caps, |a, c| a + c.value)
@@ -1173,8 +1215,14 @@ impl<'a> Engine<'a, '_> {
     /// Refines until `done` holds of the enclosure, the cell cap, or the floor.
     fn run(&mut self, done: impl Fn(Ivl) -> bool) -> Result<(Ivl, Settle), MassError> {
         let mut best = self.total();
-        let mut next_check = 0;
+        let (mut next_check, mut next_resum) = (0, 0);
         loop {
+            if self.drift > 1e-9 * (1.0 + self.lo.abs().max(self.hi.abs()))
+                && self.cells.len() >= next_resum
+            {
+                self.resum();
+                next_resum = self.cells.len() + self.cells.len() / 8 + 1;
+            }
             let quick = Ivl::new(self.lo + self.set.caps.lo, self.hi + self.set.caps.hi);
             if self.open == 0 && done(quick) && self.cells.len() >= next_check {
                 best = intersect(best, self.total());
@@ -1272,6 +1320,7 @@ fn engine<'a, 'm>(
         lo: 0.0,
         hi: 0.0,
         open: 0,
+        drift: 0.0,
     };
     for fi in 0..e.set.faces.len() {
         let (columns, strips) = {

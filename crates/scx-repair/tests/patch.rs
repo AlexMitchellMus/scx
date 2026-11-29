@@ -1,0 +1,341 @@
+// Written for solidcorex. Apache-2.0.
+//! Hole patches (research 75 §6.5, RP6), on closed-form truths: a body with faces left out
+//! is patched back to its volume.
+//!
+//! - A 10 x 20 x 30 box less its top: the hole is four lines on one plane, filled by a
+//!   plane face; the result is a solid of 6 faces, its volume 6000, and the check passes.
+//! - A cylinder of radius 5 and height 10 less its top cap: the hole is one circle, filled
+//!   by the circle's plane; the volume is 250 pi.
+//! - A rounded rectangle extruded, less one corner's quarter-cylinder wall: the hole is two
+//!   quarter circles and two lines, off any plane, filled by MK11's Coons patch, which is
+//!   that quarter cylinder exactly, so the volume is the prism's; the patch meets the flat
+//!   walls tangent (proved within G1) and the caps square (`Unproven`, about pi/2).
+//! - Two boxes less a face each, touching at one corner: their holes meet at a vertex, so
+//!   they are not a loop, by mode beside a third box's hole that is.
+
+#![allow(
+    missing_docs,
+    clippy::pedantic,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::collections::BTreeMap;
+
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, Draft, EdgeId, FaceId, RegionId, ShellRecord, VertexId};
+use scx_check::Scope;
+use scx_make::{G1_ANGLE, Tangency};
+use scx_mass::RelAccuracy;
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
+use scx_num::units::{Length, Resolution};
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::Vec3;
+use scx_repair::{Fill, OnItemFailure, PatchCause, Patched, RepairCause, RepairError, patch_holes};
+use scx_stitch::{Want, open_edges, stitch};
+use scx_testkit::bodies::made::{self, Region, Segment, Span, extrude};
+
+const ZONE: f64 = 1e-6;
+
+fn doc() -> Document {
+    Document::with_resolution(Resolution::new(Length::from_mm(ZONE)).unwrap())
+}
+
+fn with_cx<T>(d: &Document, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(d, &settings, &mut scratch, &stop, &NoTrace);
+    f(&mut cx)
+}
+
+/// `body`'s faces but `leave`, each its own sheet moved by `by`, stitched into one open
+/// body.
+fn without(bodies: &[(&Brep, &[FaceId], Vec3)], d: &Document) -> Brep {
+    let mut sheets = Vec::new();
+    for (body, leave, by) in bodies {
+        for f in body.faces().filter(|f| !leave.contains(&f.id())) {
+            let mut dr = Draft::new();
+            let shell = dr.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+            let mut vs: BTreeMap<VertexId, VertexId> = BTreeMap::new();
+            let mut es: BTreeMap<EdgeId, EdgeId> = BTreeMap::new();
+            let mut rec = f.record().clone();
+            for u in rec.loops.iter_mut().flat_map(|l| l.uses.iter_mut()) {
+                let e = u.edge;
+                if let Some(&x) = es.get(&e) {
+                    u.edge = x;
+                    continue;
+                }
+                let mut g = body.edge(e).unwrap().geometry().clone();
+                for end in &mut g.ends {
+                    let v = *end;
+                    *end = *vs.entry(v).or_insert_with(|| {
+                        dr.add_vertex(body.vertex(v).unwrap().record().clone())
+                            .unwrap()
+                    });
+                }
+                let x = dr.add_edge(g).unwrap();
+                es.insert(e, x);
+                u.edge = x;
+            }
+            rec.sides = [shell, shell];
+            dr.add_face(rec).unwrap();
+            if by.length() > 0.0 {
+                dr.transform(&Affine::translation(*by), d).unwrap();
+            }
+            sheets.push(dr.finish(d).map_err(|u| u.cause).unwrap().0);
+        }
+    }
+    let refs: Vec<&Brep> = sheets.iter().collect();
+    with_cx(d, |cx| stitch(&refs, Want::Sheets, cx))
+        .unwrap()
+        .done
+        .body
+}
+
+fn run(b: &Brep, mode: OnItemFailure) -> Result<Patched, RepairError> {
+    let d = Document::with_resolution(b.resolution());
+    with_cx(&d, |cx| patch_holes(b, mode, cx))
+}
+
+fn volume(b: &Brep) -> f64 {
+    scx_mass::volume(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+fn assert_solid(b: &Brep, d: &Document) {
+    assert!(open_edges(b).is_empty());
+    assert_eq!(b.regions().filter(|r| r.is_solid()).count(), 1);
+    let findings = with_cx(d, |cx| scx_check::check(b, cx, Scope::Import)).unwrap();
+    assert!(findings.is_clean(), "{:?}", findings.list);
+}
+
+fn block(d: &Document) -> made::Made<made::BlockFaces> {
+    made::block(&Frame::WORLD, [10.0, 20.0, 30.0].map(Length::from_mm), d).unwrap()
+}
+
+fn open_box(d: &Document) -> Brep {
+    let m = block(d);
+    without(&[(&m.body, &[m.faces.top], Vec3::new(0.0, 0.0, 0.0))], d)
+}
+
+#[test]
+fn a_box_less_its_top_is_patched_back_to_its_volume() {
+    let d = doc();
+    let b = open_box(&d);
+    assert_eq!(open_edges(&b).len(), 4);
+    let p = run(&b, OnItemFailure::Stop).unwrap();
+    let s = &p.done.body;
+    assert_solid(s, &d);
+    assert_eq!(s.faces().count(), 6);
+    assert!((volume(s) - 6000.0).abs() < 1e-6, "{}", volume(s));
+    assert_eq!(p.holes.len(), 1);
+    let h = &p.holes[0];
+    assert_eq!((h.item, h.fill, h.edges.len()), (0, Fill::Plane, 4));
+    assert_eq!(h.faces.len(), 1);
+    assert!(h.joins.is_empty() && h.inner.is_empty());
+    assert!(p.done.report.skipped.is_empty());
+    assert!(p.done.report.work > 0);
+}
+
+#[test]
+fn a_cylinder_less_its_cap_is_patched_planar() {
+    let d = doc();
+    let m = made::cylinder(
+        &Frame::WORLD,
+        Length::from_mm(5.0),
+        Length::from_mm(10.0),
+        &d,
+    )
+    .unwrap();
+    let b = without(&[(&m.body, &[m.faces.top], Vec3::new(0.0, 0.0, 0.0))], &d);
+    assert_eq!(open_edges(&b).len(), 1);
+    let p = run(&b, OnItemFailure::Stop).unwrap();
+    let s = &p.done.body;
+    assert_solid(s, &d);
+    assert_eq!(p.holes[0].fill, Fill::Plane);
+    let truth = 250.0 * core::f64::consts::PI;
+    assert!(
+        (volume(s) - truth).abs() < 1e-6 * truth,
+        "{} {truth}",
+        volume(s)
+    );
+}
+
+/// The rounded rectangle 20 x 10 with corners of radius 2, extruded 5, and its first
+/// corner's wall (the quarter cylinder about (18, 2)).
+fn rounded(d: &Document) -> (Brep, FaceId) {
+    let p = Point2::new;
+    let (f, r) = (Sense::Forward, 2.0);
+    let outer = vec![
+        Segment::line(p(r, 0.0), p(20.0 - r, 0.0)),
+        Segment::arc(p(20.0 - r, r), p(20.0 - r, 0.0), p(20.0, r), f),
+        Segment::line(p(20.0, r), p(20.0, 10.0 - r)),
+        Segment::arc(
+            p(20.0 - r, 10.0 - r),
+            p(20.0, 10.0 - r),
+            p(20.0 - r, 10.0),
+            f,
+        ),
+        Segment::line(p(20.0 - r, 10.0), p(r, 10.0)),
+        Segment::arc(p(r, 10.0 - r), p(r, 10.0), p(0.0, 10.0 - r), f),
+        Segment::line(p(0.0, 10.0 - r), p(0.0, r)),
+        Segment::arc(p(r, r), p(0.0, r), p(r, 0.0), f),
+    ];
+    let region = Region::new(outer, vec![], d.resolution()).unwrap();
+    let m = extrude(
+        &region,
+        &Frame::WORLD,
+        Span::new(Length::from_mm(0.0), Length::from_mm(5.0)),
+        d,
+    )
+    .unwrap();
+    (m.body, m.faces.walls[0][1])
+}
+
+#[test]
+fn a_curved_hole_is_patched_and_its_joins_recorded() {
+    let d = doc();
+    let (solid, corner) = rounded(&d);
+    let truth = 5.0 * (200.0 - 16.0 + 4.0 * core::f64::consts::PI);
+    assert!((volume(&solid) - truth).abs() < 1e-9 * truth);
+    let b = without(&[(&solid, &[corner], Vec3::new(0.0, 0.0, 0.0))], &d);
+    assert_eq!(open_edges(&b).len(), 4);
+    let p = run(&b, OnItemFailure::Stop).unwrap();
+    let s = &p.done.body;
+    assert_solid(s, &d);
+    assert!(
+        (volume(s) - truth).abs() < 1e-6 * truth,
+        "{} {truth}",
+        volume(s)
+    );
+    let h = &p.holes[0];
+    assert_eq!(h.fill, Fill::Coons);
+    assert_eq!(h.faces.len(), 1);
+    assert_eq!(h.joins.len(), 4, "{:?}", h.joins);
+    let (mut within, mut square) = (0, 0);
+    for j in &h.joins {
+        assert_eq!(j.faces[0], h.faces[0]);
+        match j.tangency {
+            Tangency::Within { angle } => {
+                assert!(angle <= G1_ANGLE);
+                within += 1;
+            }
+            Tangency::Unproven { sampled } => {
+                assert!(
+                    (sampled - core::f64::consts::FRAC_PI_2).abs() < 1e-6,
+                    "{sampled}"
+                );
+                square += 1;
+            }
+        }
+    }
+    assert_eq!((within, square), (2, 2), "{:?}", h.joins);
+}
+
+/// Two boxes touching at one corner, each less the face at it, and a third far off less
+/// its top: holes 0 (the two meeting at the corner) and 1.
+fn bow_tie(d: &Document) -> Brep {
+    let m = made::block(&Frame::WORLD, [10.0, 10.0, 10.0].map(Length::from_mm), d).unwrap();
+    let (top, bottom) = (m.faces.top, m.faces.bottom);
+    without(
+        &[
+            (&m.body, &[top], Vec3::new(0.0, 0.0, 0.0)),
+            (&m.body, &[bottom], Vec3::new(10.0, 10.0, 10.0)),
+            (&m.body, &[top], Vec3::new(100.0, 0.0, 0.0)),
+        ],
+        d,
+    )
+}
+
+#[test]
+fn holes_meeting_at_a_vertex_are_not_a_loop_by_mode() {
+    let d = doc();
+    let b = bow_tie(&d);
+    assert_eq!(open_edges(&b).len(), 12);
+    match run(&b, OnItemFailure::Stop).unwrap_err() {
+        RepairError::Cause(RepairCause::Patch(PatchCause::NotALoop { edges, .. })) => {
+            assert_eq!(edges.len(), 8);
+        }
+        e => panic!("{e:?}"),
+    }
+    match run(&b, OnItemFailure::Collect).unwrap_err() {
+        RepairError::Items(items) => {
+            assert_eq!(items.len(), 1);
+            assert_eq!((items[0].item, items[0].round), (0, 1));
+        }
+        e => panic!("{e:?}"),
+    }
+    let p = run(&b, OnItemFailure::Skip).unwrap();
+    assert_eq!(p.done.report.skipped.len(), 1);
+    assert_eq!(p.holes.len(), 1);
+    assert_eq!((p.holes[0].item, p.holes[0].fill), (1, Fill::Plane));
+    assert_eq!(open_edges(&p.done.body).len(), 8);
+}
+
+#[test]
+fn a_closed_body_is_returned_as_it_is() {
+    let d = doc();
+    let m = block(&d);
+    let p = run(&m.body, OnItemFailure::Stop).unwrap();
+    assert!(p.holes.is_empty());
+    assert_eq!(p.done.report.work, 0);
+    assert_eq!(p.done.body.faces().count(), 6);
+}
+
+#[test]
+fn a_body_of_another_document_is_refused() {
+    let b = open_box(&doc());
+    assert_eq!(
+        with_cx(&Document::default(), |cx| patch_holes(
+            &b,
+            OnItemFailure::Stop,
+            cx
+        ))
+        .unwrap_err(),
+        RepairError::Cause(RepairCause::OtherDocument)
+    );
+}
+
+#[test]
+fn a_short_budget_is_exhausted_and_a_stop_cancels() {
+    let d = doc();
+    let (solid, corner) = rounded(&d);
+    let b = without(&[(&solid, &[corner], Vec3::new(0.0, 0.0, 0.0))], &d);
+    let settings = Settings::new().with_budget(1);
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    assert!(matches!(
+        patch_holes(&b, OnItemFailure::Stop, &mut cx).unwrap_err(),
+        RepairError::Exhausted { item: 0, .. }
+    ));
+    let settings = Settings::new();
+    stop.set();
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    assert_eq!(
+        patch_holes(&b, OnItemFailure::Stop, &mut cx).unwrap_err(),
+        RepairError::Cancelled
+    );
+}
+
+#[test]
+fn patching_is_deterministic() {
+    let d = doc();
+    let (solid, corner) = rounded(&d);
+    let b = without(&[(&solid, &[corner], Vec3::new(0.0, 0.0, 0.0))], &d);
+    let one = run(&b, OnItemFailure::Stop).unwrap();
+    let two = run(&b, OnItemFailure::Stop).unwrap();
+    assert_eq!(one.holes, two.holes);
+    assert_eq!(one.done.report.work, two.done.report.work);
+}
