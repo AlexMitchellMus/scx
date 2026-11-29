@@ -34,6 +34,12 @@
 //! one trace or one corner build. A station is a function of the blend and `t` alone (its
 //! seed is the rails' point, never a cached neighbour), so a cache hit equals a fresh solve
 //! bit for bit.
+//!
+//! # The section
+//!
+//! [`Blend::section_at`] gives a station's cross-section as a rational Bézier curve (row
+//! BL2, its own module's docs); the equal-area weights one call solves are kept in a
+//! [`SectionMemo`] the caller owns.
 
 use core::fmt;
 use std::sync::Arc;
@@ -52,9 +58,12 @@ pub use offset::{NoIdentityCause, OffsetBlendError};
 
 mod exact;
 mod offset;
+mod section;
 mod station;
 #[cfg(test)]
 mod tests;
+
+pub use section::{SectionCurve, SectionMemo};
 
 /// Which side of a support's surface the ball lies on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -155,13 +164,15 @@ pub enum SmoothOrder {
 }
 
 /// How full a Gⁿ section is between its feet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 #[non_exhaustive]
 pub enum Fullness {
     /// The area between the section and the corner equals the circular round's (04, 11-27:
     /// the default).
     #[default]
     EqualArea,
+    /// The section's radius of curvature at its middle (parameter 1/2) is this length.
+    MiddleRadius(Length),
 }
 
 /// A conic section's shape factor, `0 < rho < 1` (`1/2` a parabola, `√2 - 1` the circle
@@ -451,13 +462,46 @@ pub enum SectionError {
         /// The value given.
         rho: f64,
     },
+    /// The radii to the feet coincide or are opposite: no wedge, no apex.
+    NoWedge {
+        /// The cosine of the angle between the radii.
+        cos: f64,
+    },
+    /// The equal-area weight is not proved (no bracket, an integral past its cells, or the
+    /// interval Newton step not contracting).
+    WeightUndecided {
+        /// The section's order.
+        order: SmoothOrder,
+        /// Half the angle between the radii.
+        half_angle: f64,
+    },
+    /// No weight gives this middle radius (it is not finite and above zero, or outside the
+    /// range the section's weights reach).
+    MiddleRadiusUnreachable {
+        /// The radius asked for.
+        radius: Length,
+    },
+    /// A support's jet at its foot is missing or not finite (`Some(support)`), or the
+    /// station's Jacobian is singular (`None`).
+    NoJet {
+        /// Which support, 0 or 1.
+        support: Option<usize>,
+    },
+    /// A control point is not finite.
+    NotFinite,
 }
 
 impl SectionError {
     /// The cause's kind (research 62 §10).
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
-        ErrorKind::Refused
+        match self {
+            Self::RhoOutOfRange { .. } | Self::MiddleRadiusUnreachable { .. } => ErrorKind::Refused,
+            Self::NoWedge { .. }
+            | Self::WeightUndecided { .. }
+            | Self::NoJet { .. }
+            | Self::NotFinite => ErrorKind::Unsupported,
+        }
     }
 
     /// A stable name.
@@ -465,6 +509,11 @@ impl SectionError {
     pub const fn name(&self) -> &'static str {
         match self {
             Self::RhoOutOfRange { .. } => "section_rho_out_of_range",
+            Self::NoWedge { .. } => "section_no_wedge",
+            Self::WeightUndecided { .. } => "section_weight_undecided",
+            Self::MiddleRadiusUnreachable { .. } => "section_middle_radius_unreachable",
+            Self::NoJet { .. } => "section_no_jet",
+            Self::NotFinite => "section_not_finite",
         }
     }
 }
@@ -473,6 +522,23 @@ impl fmt::Display for SectionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::RhoOutOfRange { rho } => write!(f, "the conic's rho {rho} is not inside (0, 1)"),
+            Self::NoWedge { cos } => {
+                write!(f, "the radii to the feet make no wedge (cosine {cos})")
+            }
+            Self::WeightUndecided { order, half_angle } => write!(
+                f,
+                "the {order:?} equal-area weight at half angle {half_angle} is not proved"
+            ),
+            Self::MiddleRadiusUnreachable { radius } => {
+                write!(f, "no weight gives the middle radius {} mm", radius.mm())
+            }
+            Self::NoJet { support: Some(s) } => {
+                write!(f, "support {s}'s jet at its foot is missing or not finite")
+            }
+            Self::NoJet { support: None } => {
+                write!(f, "the station's Jacobian is singular")
+            }
+            Self::NotFinite => write!(f, "a control point of the section is not finite"),
         }
     }
 }

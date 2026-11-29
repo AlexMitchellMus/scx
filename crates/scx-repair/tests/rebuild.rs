@@ -17,7 +17,7 @@ use std::f64::consts::PI;
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, FaceId, GeometryCause};
+use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Findings, Scope};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
@@ -31,8 +31,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_repair::{
-    OnItemFailure, Outcome, Rebuild, RebuildCause, RepairCause, RepairError, rebuild_analytic,
-    rebuild_items,
+    OnItemFailure, Outcome, Rebuild, RepairCause, RepairError, rebuild_analytic, rebuild_items,
 };
 use scx_surface::Surface;
 use scx_surface::certificate::Analytic;
@@ -105,6 +104,17 @@ fn with_surfaces(body: &Brep, surfaces: Vec<(FaceId, NurbsSurface<3>)>) -> Brep 
 /// `n` with a knot inserted inside each direction (off its knots) and the control point nearest
 /// the middle of the net moved by `by` along `dir`: the edges stay on it, its inside moves.
 fn perturbed(n: &NurbsSurface<3>, dir: Vec3, by: f64) -> NurbsSurface<3> {
+    perturbed_at(n, dir, by, |rows, cols| (rows / 2, cols / 2))
+}
+
+/// `n` with the control point `at(rows, cols)` moved by `by` along `dir`, after a knot
+/// inserted in each direction.
+fn perturbed_at(
+    n: &NurbsSurface<3>,
+    dir: Vec3,
+    by: f64,
+    at: impl Fn(usize, usize) -> (usize, usize),
+) -> NurbsSurface<3> {
     let d = n.domain();
     let inside = |e: Extent1d| e.min() + 0.37 * e.length();
     let n = n
@@ -114,7 +124,7 @@ fn perturbed(n: &NurbsSurface<3>, dir: Vec3, by: f64) -> NurbsSurface<3> {
         .unwrap();
     let pts = n.points();
     let (rows, cols) = (pts.rows().len(), pts.row(0).unwrap().len());
-    let (i, j) = (rows / 2, cols / 2);
+    let (i, j) = at(rows, cols);
     let mut points: Vec<[f64; 3]> = pts.points().to_vec();
     let p = &mut points[i * cols + j];
     let u = dir.normalized().unwrap().as_vec() * by;
@@ -341,6 +351,11 @@ fn a_nurbs_torus_is_rebuilt_as_the_torus() {
 
 /// The cylinder with its wall's NURBS form bulged by `by` inside.
 fn bulged(by: f64) -> (Brep, FaceId) {
+    bulged_at(by, |rows, cols| (rows / 2, cols / 2))
+}
+
+/// The cylinder with its wall on its NURBS form, the control point `at` bulged out by `by`.
+fn bulged_at(by: f64, at: impl Fn(usize, usize) -> (usize, usize)) -> (Brep, FaceId) {
     let m = made::cylinder(&frame(), mm(2.0), mm(5.0), &Document::default()).unwrap();
     let wall = m.faces.wall;
     let face = m.body.face(wall).unwrap();
@@ -349,7 +364,7 @@ fn bulged(by: f64) -> (Brep, FaceId) {
     let out = face.surface().normal(mid, [scx_nurbs::Approach::Above; 2]);
     let dir = out.unwrap().as_vec();
     (
-        with_surfaces(&m.body, vec![(wall, perturbed(&n, dir, by))]),
+        with_surfaces(&m.body, vec![(wall, perturbed_at(&n, dir, by, at))]),
         wall,
     )
 }
@@ -396,43 +411,131 @@ fn a_perturbation_within_the_tolerance_is_rebuilt() {
 }
 
 #[test]
-fn a_whole_turn_whose_fit_leaves_its_seam_is_not_installed() {
-    // A wall bulged by a tenth of the tolerance is proved a cylinder, but the bulge tilts
-    // the fitted axis off the seam: the seam's two pcurves are not one iso line, the face
-    // spans more than a turn, and the body's check refuses it. The face is put back.
+fn a_whole_turn_whose_fit_leaves_its_seam_is_put_on_one_seam_line() {
+    // A wall bulged by a tenth of the tolerance is proved a cylinder, but the bulge moves
+    // the fitted axis off the seam's line: the seam's exact pcurve (a ruling taken where
+    // the line stands farthest from the axis) is not where the caps' circles meet it, and
+    // the face would span more than a turn. The writer puts the seam's two uses on one iso
+    // line pair where the caps meet them and certifies their gap, so the face is installed.
     let tenth = Document::default().resolution().approx().mm() / 10.0;
     let (b, wall) = bulged(tenth);
-    let err = run(&b, OnItemFailure::Stop, u64::MAX).unwrap_err();
-    let RepairError::Cause(RepairCause::Rebuild(cause)) = err else {
-        panic!("{err:?}")
-    };
-    assert!(
-        matches!(
-            cause,
-            RebuildCause::Finish { face, cause: GeometryCause::FaceWraps { .. } } if face == wall
-        ),
-        "{cause:?}"
-    );
-    assert_eq!(cause.name(), "finish");
-    assert_eq!(cause.kind(), ErrorKind::Refused);
-    let RepairError::Items(items) = run(&b, OnItemFailure::Collect, u64::MAX).unwrap_err() else {
-        panic!()
-    };
-    assert_eq!(items.len(), 1);
-    let r = run(&b, OnItemFailure::Skip, u64::MAX).unwrap();
+    let r = run(&b, OnItemFailure::Stop, u64::MAX).unwrap();
     assert!(matches!(
         r.faces[0].outcome,
-        Outcome::NotInstalled {
+        Outcome::Rebuilt {
             surface: Analytic::Cylinder(_),
             ..
         }
     ));
-    assert_eq!(r.done.report.skipped.len(), 1);
-    assert_eq!(r.done.report.skipped[0].cause, cause);
-    assert!(r.done.changes.is_empty());
-    let same = |x: &Brep| x.face(wall).unwrap().surface().clone();
-    assert_eq!(same(&r.done.body), same(&b));
+    assert!(r.done.report.skipped.is_empty());
     assert!(check(&r.done.body).is_clean());
+    let face = r.done.body.face(wall).unwrap();
+    let period = face.surface().domain().u.period().unwrap();
+    let zone = b.resolution().zone().mm();
+    let uses: Vec<_> = face.record().loops.iter().flat_map(|l| &l.uses).collect();
+    let seam: Vec<_> = uses
+        .iter()
+        .filter(|u| uses.iter().filter(|w| w.edge == u.edge).count() == 2)
+        .collect();
+    assert_eq!(seam.len(), 2);
+    let iso_u = |u: &scx_brep::EdgeUse| match &u.geom {
+        scx_brep::UseGeom::Pcurve {
+            curve: scx_curve::Curve2::Line(l),
+            ..
+        } => {
+            assert_eq!(l.direction().x, 0.0);
+            l.origin().x
+        }
+        g => panic!("{g:?}"),
+    };
+    // One line and that line a turn on, to rounding.
+    let (u0, u1) = (iso_u(seam[0]), iso_u(seam[1]));
+    assert!(((u1 - u0).abs() - period).abs() <= 4.0 * f64::EPSILON * period);
+    // Each a certified gap, within the seam edge's reach (the zone).
+    for u in &seam {
+        let bound = u.bound.as_ref().unwrap();
+        assert!(matches!(bound.basis, scx_num::cert::Basis::Certified(_)));
+        assert!(bound.acc.length().mm() > 0.0 && bound.acc.length().mm() <= zone);
+    }
+}
+
+#[test]
+fn a_whole_turn_off_its_seam_is_rebuilt_wherever_the_bulge_is() {
+    // The bulge beside a cap (tilting the fitted axis) or at the middle, up to nine tenths
+    // of the tolerance: every one is installed and passes the check.
+    let tol = Document::default().resolution().approx().mm();
+    for at in [
+        (|r: usize, c: usize| (r / 2, c / 2)) as fn(usize, usize) -> (usize, usize),
+        |_, c| (1, c / 2),
+    ] {
+        for by in [0.1, 0.5, 0.9] {
+            let (b, _) = bulged_at(tol * by, at);
+            let r = run(&b, OnItemFailure::Stop, u64::MAX).unwrap();
+            assert!(
+                matches!(r.faces[0].outcome, Outcome::Rebuilt { .. }),
+                "{by}: {:?}",
+                r.faces[0].outcome
+            );
+            assert!(check(&r.done.body).is_clean());
+        }
+    }
+}
+
+#[test]
+fn the_seam_line_is_written_only_with_its_gap_certified() {
+    // The rebuild's install, by hand: the exact body's wall put on the cylinder fitted to
+    // the bulged one. Its seam's two uses come back as projections, each gap certified
+    // within the zone; with no budget to certify a gap the writer refuses, and the face
+    // keeps its pcurves.
+    let tenth = Document::default().resolution().approx().mm() / 10.0;
+    let (b, wall) = bulged(tenth);
+    let r = run(&b, OnItemFailure::Stop, u64::MAX).unwrap();
+    let Outcome::Rebuilt {
+        surface: Analytic::Cylinder(k),
+        ..
+    } = r.faces[0].outcome
+    else {
+        panic!("{:?}", r.faces[0].outcome)
+    };
+    let m = made::cylinder(&frame(), mm(2.0), mm(5.0), &Document::default()).unwrap();
+    let doc = Document::with_resolution(m.body.resolution());
+    let zone = m.body.resolution().zone();
+    let put = |budget: &mut Budget| {
+        let mut d = m.body.edit();
+        d.edit_face(wall, |rec| rec.surface = Surface::Cylinder(k))
+            .unwrap();
+        let w = d.write_pcurves_projecting(wall, &doc, zone, budget, &Stop::new());
+        (w, d)
+    };
+    let (w, d) = put(&mut Budget::unlimited());
+    let p = w.unwrap();
+    assert_eq!(p.len(), 2);
+    assert_eq!(p[0].edge, p[1].edge);
+    assert!(
+        p.iter()
+            .all(|p| p.gap.upper() > 0.0 && p.gap.upper() <= zone.mm())
+    );
+    assert!(d.finish(&doc).is_ok());
+    // A budget of one unit: the search proves no finite upper end, so no gap.
+    let (w, d) = put(&mut Budget::new(1));
+    assert!(
+        matches!(
+            w,
+            Err(scx_brep::PcurveWriteError::Gap {
+                cause: scx_surface::GapError::Undecided {
+                    why: scx_surface::Short::Exhausted(_),
+                    ..
+                },
+                ..
+            })
+        ),
+        "{w:?}"
+    );
+    let loops = |x: &scx_brep::FaceRecord| x.loops.clone();
+    assert_eq!(
+        loops(d.face(wall).unwrap().record()),
+        loops(m.body.face(wall).unwrap().record())
+    );
 }
 
 // ---------------------------------------------------------------------------------------

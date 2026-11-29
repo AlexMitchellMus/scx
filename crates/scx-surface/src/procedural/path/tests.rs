@@ -24,8 +24,8 @@ use crate::{SurfaceError, approximate::Ended};
 
 const RADIUS: f64 = 0.75;
 
-/// The tests' resolution: an aim of `1e-2` keeps the debug build's fits to seconds (`FT7`
-/// recertifies every cell each round; a torus at `1e-3` is 0.5 s in release, 11 s in debug).
+/// The tests' resolution: an aim of `1e-2` keeps the debug build's fits short (a torus at
+/// `1e-3` is about 0.2 s in release, 77 "`FT7c` as built").
 /// The definition's truths are checked to rounding whatever the aim, the net within its
 /// certified bound.
 fn res() -> Resolution {

@@ -248,6 +248,58 @@ pub fn faces_contact(
     search(a, b, &tops_a, &tops_b, &rims_a, &rims_b, aim, budget, stop)
 }
 
+/// The pairs of faces of `a` and `b` whose certified boxes come within `within` of each
+/// other, by [`lower`]: the candidates of a query that wants every pair of faces that may
+/// touch (`flush_contact`), not the nearest one. The face trees are walked together with
+/// nodes split, larger first, down to whole-face cells; no cell is cut. The pairs are in
+/// order of face ids. Work is a unit per pair of parts bounded and per face cell made.
+pub(crate) fn faces_within(
+    a: &Brep,
+    b: &Brep,
+    within: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<(FaceId, FaceId)>, BodyqError> {
+    let (tops_a, tops_b) = (tops(a, None)?, tops(b, None)?);
+    let mut todo: Vec<(Part<'_>, Part<'_>)> = Vec::new();
+    for pa in &tops_a {
+        for pb in &tops_b {
+            todo.push((*pa, *pb));
+        }
+    }
+    let mut out = Vec::new();
+    while let Some((pa, pb)) = todo.pop() {
+        stop.check()?;
+        budget.charge(1)?;
+        if lower(&pa, &pb) > within {
+            continue;
+        }
+        let split_a = match (&pa, &pb) {
+            (Part::Node(_), Part::Node(_)) => scale_of(&pa) >= scale_of(&pb),
+            (Part::Node(_), _) => true,
+            (_, Part::Node(_)) => false,
+            (Part::Cell(x), Part::Cell(y)) => {
+                out.push((x.face.id(), y.face.id()));
+                continue;
+            }
+            _ => continue,
+        };
+        let (part, body) = if split_a { (&pa, a) } else { (&pb, b) };
+        for kid in split(part, body, budget)?.unwrap_or_default() {
+            todo.push(if split_a { (kid, pb) } else { (pa, kid) });
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    Ok(out)
+}
+
+/// The size of a part's box, by its diagonal: which of two nodes to split first.
+fn scale_of(p: &Part<'_>) -> f64 {
+    let b = p.bx();
+    (b.max() - b.min()).length()
+}
+
 /// Refuses an aim whose numbers are not finite, or not above zero for a width.
 fn check_aim(aim: Aim) -> Result<(), BodyqError> {
     let ok = match aim {

@@ -270,6 +270,39 @@ fn closed_bodies_are_boxed_to_their_closed_forms() {
     );
 }
 
+/// A sphere's sides have a closed form (research 74 §55c): where the face holds the point of
+/// the sphere that reaches a side, or proves it outside, no search runs. The made sphere (one
+/// face, one seam, two poles) is boxed to its closed form for 38 units of work, where the
+/// search took 815.
+#[test]
+fn a_sphere_is_boxed_without_a_search() {
+    let doc = Document::default();
+    let r = 2.5;
+    let body = scx_testkit::bodies::made::sphere(&Frame::WORLD, Length::from_mm(r), &doc)
+        .unwrap()
+        .body;
+    assert_tight(
+        "made sphere",
+        &body_box(&body),
+        [-r, -r, -r, r, r, r],
+        2.0 * zone(&body),
+    );
+    let stop = Stop::new();
+    let mut scratch = Scratch::new();
+    let mut budget = Budget::unlimited();
+    for f in body.faces() {
+        tight_box_charged(
+            &body,
+            Entity::Face(f.id()),
+            &mut scratch,
+            &mut budget,
+            &stop,
+        )
+        .unwrap();
+    }
+    assert!(budget.used() <= 100, "{} units", budget.used());
+}
+
 /// Every face of a generated curved body whose uv region is its uv box (a wall between
 /// rulings, a lune, a torus patch) is boxed against dense samples of its surface: the box
 /// holds every sample and is not past the samples' hull by more than the sampling's own error
