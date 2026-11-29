@@ -32,7 +32,7 @@ use scx_curve::arcs::Arcs;
 use scx_curve::{
     AngleAxis, AngleLine2, AngleWave2, Chart, ChartKind, Circle, Circle2, Curve, Curve2,
     CurveError, Ellipse, Ellipse2, Hyperbola, Hyperbola2, Line, Line2, OnChart, Parabola,
-    Parabola2,
+    Parabola2, ParamShift,
 };
 use scx_num::Length;
 use scx_num::extent1d::Extent1d;
@@ -93,6 +93,7 @@ tags! {
         AngleLine = 6, "angle_line";
         AngleWave = 7, "angle_wave";
         OnChart = 8, "on_chart";
+        OnChartShifted = 9, "on_chart_shifted";
     }
 }
 
@@ -652,12 +653,22 @@ impl Record for Curve2 {
                 put_all(w, &[a.mean(), c, s])
             }
             Self::OnChart(o) => {
-                w.tag(Curve2Kind::OnChart);
+                let shift = o.shift();
+                let shifted = shift != ParamShift::NONE;
+                w.tag(if shifted {
+                    Curve2Kind::OnChartShifted
+                } else {
+                    Curve2Kind::OnChart
+                });
                 w.line();
                 o.curve().put(w)?;
                 o.chart().put(w)?;
                 let [a, b] = o.reference();
-                put_all(w, &[o.over().min(), o.over().max(), a.x, a.y, b.x, b.y])
+                put_all(w, &[o.over().min(), o.over().max(), a.x, a.y, b.x, b.y])?;
+                if shifted {
+                    put_all(w, &[shift.by(), shift.stretch()])?;
+                }
+                Ok(())
             }
             _ => Err(no_record(w, Curve2Kind::RECORD)),
         }
@@ -728,7 +739,7 @@ impl Record for Curve2 {
                     .map(Self::AngleWave)
                     .map_err(curve_at(at))
             }
-            Curve2Kind::OnChart => {
+            Curve2Kind::OnChart | Curve2Kind::OnChartShifted => {
                 r.line();
                 let curve = Curve::take(r)?;
                 let chart = Chart::take(r)?;
@@ -737,7 +748,15 @@ impl Record for Curve2 {
                 let over = Extent1d::new(min, max)
                     .ok_or_else(|| ReadError::new(at_over, ReadCause::BadInterval))?;
                 let reference = [Point2::new(ax, ay), Point2::new(bx, by)];
-                OnChart::new(curve, chart, over, reference)
+                let made = OnChart::new(curve, chart, over, reference).map_err(curve_at(at))?;
+                if kind == Curve2Kind::OnChart {
+                    return Ok(made.into());
+                }
+                let at_shift = r.at();
+                let [by, stretch] = take_n::<2, _>(r)?;
+                let shift = ParamShift::try_affine(by, stretch)
+                    .ok_or_else(|| ReadError::new(at_shift, ReadCause::BadInterval))?;
+                made.reparametrized(shift)
                     .map(Self::from)
                     .map_err(curve_at(at))
             }
