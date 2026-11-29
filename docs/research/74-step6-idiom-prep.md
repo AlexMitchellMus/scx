@@ -10192,3 +10192,102 @@ Run on the merged branch:
 ### 57.8 Proposed 04 row
 
 | 11-29 | Ruled 11-29 (coordinator), for review | CF3: under `Scope::Full`, `check` asks every pair of faces whose boxes meet whether they cross. Shared two-fin edges go to the CK3 fold classifier first; `Tied` gives `Undecided::FacesTangent`. Analytic pairs go to `scx_ssi::analytic::intersect`; `General` and NURBS pairs give `Undecided::NeedsSsi`. The transversal curves are searched best-first, leaving out spans that follow shared edges; for one surface, the unshared boundaries are searched instead. The search is for depth = max `min(sd_a, sd_b)` against `allowed = coincident(res, acc_a, acc_b)`. The result is `Finding::FacesCross { witness, depth: Bracket }` or `Undecided::FacesCross { why }`. Accepted. | For: certified brackets, never a false finding. The closed-form truths (δ√2 and δ/√2 on the poking cavity) are found at 10 acc and clean at acc/10. The valid testkit bodies are clean. Import and Stitched are unchanged. Against: depth is reach, not penetration. NURBS pairs wait on CF4. Pairs of faces on one surface are costly (torus 3×3: 423 → 412,897 units). Open: a uv short-cut for one-surface pairs; collinear T-junctions end `Exhausted`; duplicate versus complement faces. | 74 §57 |
+
+## 58. CF3b as built (11-29)
+
+### 58.1 What it does
+
+Before the depth search, `cross::pair` tries a short-cut in uv (`Pair::outside`). It settles a pair
+only when it proves that every item scores within the allowance. Otherwise the search runs on
+every item exactly as before, so a pair the short-cut does not settle gets the same verdict and
+bracket.
+
+- **Which faces bound an item.** An intersection curve is bounded by both faces' `sd` (its score
+  is their minimum). A boundary edge scored against the other face is bounded by that face's.
+- **Ends cut off.** If an end of the item lies within the allowance of a boundary end of such a face
+  (a curve end of one of its boundary edges), the end piece is cut off. Its length is the longest
+  one, found by halving from the whole span, whose box stays within the allowance of that point.
+  `sd` is never more than the distance to any boundary point, so such a piece scores within the
+  allowance. This removes the geometric refinement toward shared corners that dominated CF3's cost.
+- **Cells.** The rest of the item is cut into cells, at most `UV_CELLS = 64` an item. Each cell is
+  read by `Face::side_of_cell`. A cell outside such a face scores at most zero there.
+  - *Plane:* the cell is the item's box projected on the plane's frame (interval dot products,
+    grown by 16 ulps). These are the feet themselves, so a cell outside the face has `sd` below
+    zero by `sd`'s own definition.
+  - *One surface in one parameterization* (the two faces' surfaces compare equal): the cell is the
+    boundary edge's pcurve enclosure. Each pcurve point lies outside the other face. The edge lies
+    within its use's bound of its pcurve image (at most the face's accuracy, so within the
+    allowance), and the 1-Lipschitz model the search already uses carries that bound to the edge.
+  - A cell inside every chart, or one still near the boundary at the cap, sends the pair to the
+    search.
+- **Cost.** One unit per end cut and one per cell asked.
+
+### 58.2 Decisions (for and against)
+
+- **All-or-nothing fallback.** When the short-cut cannot settle every item, the search runs on all
+  of them.
+  - For: a pair it does not settle gets exactly CF3's verdict and bracket. The poking cavity's
+    findings and brackets are bit-identical.
+  - Against: a pair with a crossing pays the short-cut's units as well (poking at 10 acc:
+    1,630 to 1,051 units, still less overall because its other pairs are settled).
+- **Plane charts by projection; pcurve charts only for equal surfaces.**
+  - For: projection is exact for planes whatever their frames (coplanar faces of the testkit carry
+    different frames). Equal surfaces share uv, so `side_of_cell`'s period lifts apply.
+  - Against: coincident curved surfaces with different frames (two equal spheres placed apart in
+    uv) still go to the search. A uv map between such frames would close this.
+- **Trim against curve ends, not vertices.**
+  - For: a vertex is within its accuracy of its edges, and that margin could use up the whole
+    allowance. A curve end is a point of the boundary exactly as `sd` measures it.
+  - Against: an end lying in the middle of another face's edge (a T-junction) is not cut off.
+
+### 58.3 Tests
+
+- New: `one_surface_pairs_are_settled_in_uv`. On block, cylinder, cone, sphere, torus and cavity
+  at (1,3), Full is clean and costs less than 3x Import.
+- Unchanged and passing: every CF3 test (poking truths at 10 acc / acc / acc/10, valid bodies,
+  determinism, small budgets, stop).
+- Checked with a throwaway test, not committed: Import and Full over all 13 testkit kinds at six
+  seed/size pairs (78 bodies). The findings and undecided lists match CF3 exactly, and none ends
+  `Exhausted`.
+
+### 58.4 Measurements (work units, Import -> Full, CF3 vs CF3b)
+
+| body | Import | Full CF3 | Full CF3b |
+|---|---|---|---|
+| block (0,1) | 284 | 756 | 336 |
+| block (1,3) | 2,540 | 25,470 | 4,168 |
+| cylinder (1,3) | 213 | 31,700 | 297 |
+| cone (1,3) | 148 | 24,718 | 200 |
+| sphere (1,3) | 83 | 20,628 | 104 |
+| torus (0,2) | 188 | 17,098 | 290 |
+| torus (1,3) | 423 | 412,897 | 1,071 |
+| holed (1,3) | 710 | 1,822 | 835 |
+| cavity (1,3) | 5,080 | 50,430 | 8,324 |
+| poking acc/10 | 568 | 1,748 | 914 |
+| poking 10 acc | | 1,630 | 1,051 |
+| tri sheet (1,3) | 703 | 372,157 | 5,088 |
+| quad sheet (1,3) | 496 | 59,831 | 1,388 |
+
+(CF3's §57.4 gave poking acc/10 as 2,135. That is the figure at acc; acc/10 is 1,748.)
+
+The tri sheet keeps the highest ratio. Its slanted edges' uv boxes meet the other face's boundary
+boxes near shared corners, so the cells refine toward each corner.
+
+### 58.5 Deviations
+
+- None from 74. The CF3 open question "uv short-cut for one-surface pairs" is closed. Meeting
+  planes (the transversal items) are covered too.
+- The T-junction case (57.6 item 2) is not handled. No testkit body produces it (no `Exhausted`
+  among the 78), and the short-cut sends such a pair to the search unchanged. A cheap fix would
+  cut ends against a point found on the other face's edge, not only at curve ends.
+
+### 58.6 Open questions
+
+1. A uv map for coincident curved surfaces with different frames.
+2. T-junctions, as in 58.5.
+3. Slanted edges near corners (tri sheet): a cone-of-directions test at a shared vertex would
+   settle these without refinement.
+
+### 58.7 Proposed 04 row
+
+| 11-29 | Ruled 11-29 (coordinator), for review | CF3b: before the depth search, `scx-check`'s crossing pass tries a short-cut in uv. Item ends within the allowance of a scored face's boundary curve end are cut off. The rest is read in cells by `Face::side_of_cell`, through a plane's frame (projected feet) or, for equal surfaces, the boundary edge's pcurve (at most 64 cells an item). Every item outside settles the pair clean; otherwise the search runs on every item unchanged. Accepted. | For: findings and brackets identical on all 78 testkit bodies and the poking truths. Torus 3x3 Full 412,897 to 1,071 units (Import 423). Block, cylinder, cone and sphere are within 1.7x Import. Against: coincident curved surfaces with different frames still go to the search. T-junctions are unhandled. Slanted edges near corners refine (tri sheet 3x3 703 to 5,088). | 74 §58 |
