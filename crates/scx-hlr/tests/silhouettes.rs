@@ -22,7 +22,7 @@ use scx_brep::{
 use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_hlr::{
     BadView, Branch, EdgeMeet, Exactness, HlrError, OnFace, Silhouette, SilhouetteCurve,
-    Silhouettes, View, prepare, silhouettes,
+    Silhouettes, Undecided, View, prepare, silhouettes,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
@@ -974,4 +974,462 @@ fn a_cut_torus_contour_meets_its_parallels_in_closed_form() {
     }
     assert!(met > 60, "{met}");
     assert!(worst < 1e-12, "{worst:e}");
+}
+
+// ---- curved trims (HL7c) -------------------------------------------------------------------
+
+/// The paraboloid `(u, v, u^2 + v^2)` over `[-1, 1]^2` as a biquadratic Bézier patch whose
+/// parameters are `u` and `v` themselves. No quadric of the recognised kinds: its silhouette is
+/// traced. Its normal is along `(-2u, -2v, 1)`, so under the sight `d` the silhouette is the
+/// line `2 (u d_x + v d_y) = d_z` in uv.
+fn paraboloid() -> Surface {
+    let x = [-1.0, 0.0, 1.0];
+    let a = [1.0, -1.0, 1.0];
+    let pts: Vec<[f64; 3]> = (0..3)
+        .flat_map(|i| (0..3).map(move |j| [x[i], x[j], a[i] + a[j]]))
+        .collect();
+    let kv = || KnotVector::new(2, vec![-1.0, -1.0, -1.0, 1.0, 1.0, 1.0]).unwrap();
+    Surface::Nurbs(Arc::new(
+        NurbsSurface::<3>::new(kv(), kv(), Net::new(3, 3, pts).unwrap(), None).unwrap(),
+    ))
+}
+
+impl B {
+    fn face_over(&mut self, surface: Surface, uses: Vec<(EdgeId, Sense, Curve2, Extent1d)>) {
+        let uses = uses
+            .into_iter()
+            .map(|(e, s, curve, interval)| EdgeUse::new(e, s, UseGeom::Pcurve { curve, interval }))
+            .collect();
+        self.d
+            .add_face(FaceRecord::new(
+                surface,
+                [self.outside, self.outside],
+                vec![LoopRecord::new(uses)],
+            ))
+            .unwrap();
+    }
+}
+
+/// The full circle of radius `rho` about the origin as a rational quadratic NURBS curve of
+/// four quarter spans, its control points `(x, y)` and weights.
+fn circle_net(rho: f64) -> Vec<(f64, f64, f64)> {
+    let s = FRAC_1_SQRT_2;
+    [
+        (1.0, 0.0, 1.0),
+        (1.0, 1.0, s),
+        (0.0, 1.0, 1.0),
+        (-1.0, 1.0, s),
+        (-1.0, 0.0, 1.0),
+        (-1.0, -1.0, s),
+        (0.0, -1.0, 1.0),
+        (1.0, -1.0, s),
+        (1.0, 0.0, 1.0),
+    ]
+    .iter()
+    .map(|&(x, y, w)| (rho * x, rho * y, w))
+    .collect()
+}
+
+fn circle_knots() -> KnotVector {
+    let k = vec![
+        0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+    ];
+    KnotVector::new(2, k).unwrap()
+}
+
+/// The paraboloid trimmed to the disk `u^2 + v^2 <= rho^2`: one face bounded by one closed
+/// edge, the horizontal circle of radius `rho` at height `rho^2`. Its pcurve is a
+/// [`Curve2::Circle`] at the angle, or (`nurbs`) the rational quadratic circle.
+fn disk(rho: f64, nurbs: bool) -> (Brep, EdgeId) {
+    let mut b = B::new();
+    let v0 = b.vertex([rho, 0.0, rho * rho]);
+    let (curve, pcurve, interval) = if nurbs {
+        let net = circle_net(rho);
+        let w: Vec<f64> = net.iter().map(|q| q.2).collect();
+        let c3 = NurbsCurve::<3>::new(
+            circle_knots(),
+            net.iter().map(|q| [q.0, q.1, rho * rho]).collect(),
+            Some(w.clone()),
+        )
+        .unwrap();
+        let c2 = NurbsCurve::<2>::new(
+            circle_knots(),
+            net.iter().map(|q| [q.0, q.1]).collect(),
+            Some(w),
+        )
+        .unwrap();
+        (
+            Curve::Nurbs(Arc::new(c3)),
+            Curve2::Nurbs(Arc::new(c2)),
+            Extent1d::new(0.0, 1.0).unwrap(),
+        )
+    } else {
+        let c3 = scx_curve::Circle::new(
+            frame(p(0.0, 0.0, rho * rho), v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0)),
+            mm(rho),
+            Sense::Forward,
+        )
+        .unwrap();
+        let c2 = scx_curve::Circle2::new(
+            scx_num::frame::Frame2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap(),
+            mm(rho),
+            Sense::Forward,
+        )
+        .unwrap();
+        (
+            Curve::Circle(c3),
+            Curve2::Circle(c2),
+            Extent1d::new(0.0, TAU).unwrap(),
+        )
+    };
+    let lo = interval.min();
+    let hi = interval.max();
+    let e = b.edge(curve, lo, hi, [v0, v0]);
+    b.face_over(paraboloid(), vec![(e, Sense::Forward, pcurve, interval)]);
+    (finish(b.d), e)
+}
+
+/// The difference of two angles, into `(-pi, pi]`.
+fn angle_gap(a: f64, b: f64) -> f64 {
+    let g = (a - b).rem_euclid(TAU);
+    if g > std::f64::consts::PI { g - TAU } else { g }
+}
+
+/// The paraboloid trimmed to a disk by a curved pcurve (before research 74 §55f every such silhouette was
+/// `Undecided { TrimCurve }`). The silhouette is the line `u m cos(phi) + v m sin(phi) = d_z / 2`
+/// in uv (`m` the sight's horizontal length, `phi` its angle): on the circle of radius `rho` it
+/// is at `th = phi +- acos q`, `q = d_z / (2 rho m)`, where also `n . d = 0` along the rim, and
+/// it misses the disk where `|q| > 1`. Over 60 spread views, for both the circle pcurve and the
+/// rational NURBS one: the trimmed silhouette is the one chord between those two angles, each
+/// end within the trace's deviation of the rim there, and both meets are recorded at those
+/// angles to 1e-12 (research 74 §55f).
+#[test]
+fn a_traced_silhouette_is_trimmed_by_a_curved_pcurve_in_closed_form() {
+    let rho = 0.6;
+    for nurbs in [false, true] {
+        let (body, rim) = disk(rho, nurbs);
+        let EdgeShape::Curve { curve, .. } = body.edge(rim).unwrap().shape() else {
+            panic!()
+        };
+        let curve = curve.clone();
+        let mut chords = 0;
+        let mut worst = 0.0_f64;
+        for d in spread(60) {
+            let w = view(d);
+            let d = w.d().as_vec();
+            let m = fmath::hypot(d.x, d.y);
+            let q = d.z / (2.0 * rho * m);
+            let got = run(&body, &w);
+            assert!(
+                got.unsupported.is_empty(),
+                "{nurbs} {d:?} {:?}",
+                got.unsupported
+            );
+            for s in &got.curves {
+                assert!(
+                    matches!(s.on_face, OnFace::Proved(_)),
+                    "{nurbs} {d:?} {:?}",
+                    s.on_face
+                );
+            }
+            let live: Vec<&Silhouette> = got
+                .curves
+                .iter()
+                .filter(|s| !proved(s).is_empty())
+                .collect();
+            if q.abs() > 1.0 + 1e-6 {
+                assert!(live.is_empty(), "{nurbs} {d:?} {live:?}");
+                continue;
+            }
+            if q.abs() > 1.0 - 1e-3 {
+                continue;
+            }
+            assert_eq!(live.len(), 1, "{nurbs} {d:?} {live:?}");
+            let s = live[0];
+            let (Exactness::Traced { deviation }, SilhouetteCurve::Traced(t)) =
+                (s.accuracy, &s.curve)
+            else {
+                panic!("{:?}", s.curve)
+            };
+            let p = proved(s);
+            assert_eq!(p.len(), 1, "{nurbs} {d:?} {p:?}");
+            let phi = fmath::atan2(d.y, d.x);
+            let want = [phi + fmath::acos(q), phi - fmath::acos(q)];
+            assert_eq!(s.meets.len(), 2, "{nurbs} {d:?} {:?}", s.meets);
+            for mt in &s.meets {
+                assert_eq!(mt.edge, rim);
+                let at = curve.point(mt.t);
+                let th = fmath::atan2(at.y, at.x);
+                let err = want
+                    .iter()
+                    .map(|w| angle_gap(th, *w).abs())
+                    .fold(f64::INFINITY, f64::min);
+                worst = worst.max(err);
+            }
+            let gap = angle_gap(
+                fmath::atan2(curve.point(s.meets[0].t).y, curve.point(s.meets[0].t).x),
+                fmath::atan2(curve.point(s.meets[1].t).y, curve.point(s.meets[1].t).x),
+            );
+            assert!(gap.abs() > 1e-6, "{nurbs} {d:?} {:?}", s.meets);
+            for end in [t.point(p[0].min()), t.point(p[0].max())] {
+                let r = fmath::hypot(end.x, end.y);
+                assert!(
+                    (r - rho).abs() <= 4.0 * deviation.mm() + 1e-12,
+                    "{nurbs} {d:?} {end:?}"
+                );
+            }
+            chords += 1;
+        }
+        assert!(worst < 1e-12, "{nurbs} {worst:e}");
+        assert!(chords >= 30, "{nurbs} {chords}");
+    }
+}
+
+/// The Bernstein coefficients of the product of two Bernstein polynomials.
+fn bern_product(f: &[f64], g: &[f64]) -> Vec<f64> {
+    let (m, n) = (f.len() - 1, g.len() - 1);
+    let c = |n: usize, k: usize| -> f64 {
+        (0..k).fold(1.0, |acc, i| acc * (n - i) as f64 / (i + 1) as f64)
+    };
+    (0..=m + n)
+        .map(|k| {
+            (0..=m)
+                .filter(|&i| k >= i && k - i <= n)
+                .map(|i| c(m, i) * c(n, k - i) / c(m + n, k) * f[i] * g[k - i])
+                .sum()
+        })
+        .collect()
+}
+
+/// The Bézier pcurve `(u, v)` (polynomial, one span over `[0, 1]`) and its exact lift onto the
+/// paraboloid, of twice the degree: `(u, v, u^2 + v^2)`.
+fn lifted(u: &[f64], v: &[f64]) -> (Curve, Curve2) {
+    let n = u.len() - 1;
+    let ones = vec![1.0; n + 1];
+    let (x, y) = (bern_product(u, &ones), bern_product(v, &ones));
+    let z: Vec<f64> = bern_product(u, u)
+        .iter()
+        .zip(bern_product(v, v))
+        .map(|(a, b)| a + b)
+        .collect();
+    let knots = |deg: usize| {
+        let mut k = vec![0.0; deg + 1];
+        k.extend(vec![1.0; deg + 1]);
+        KnotVector::new(deg, k).unwrap()
+    };
+    let c3 = NurbsCurve::<3>::new(
+        knots(2 * n),
+        (0..=2 * n).map(|i| [x[i], y[i], z[i]]).collect(),
+        None,
+    )
+    .unwrap();
+    let c2 = NurbsCurve::<2>::new(knots(n), (0..=n).map(|i| [u[i], v[i]]).collect(), None).unwrap();
+    (Curve::Nurbs(Arc::new(c3)), Curve2::Nurbs(Arc::new(c2)))
+}
+
+/// The paraboloid trimmed to the region under a cubic Bézier pcurve and over a straight
+/// one, both lifted exactly: the cubic from `(-0.7, -0.2)` up through its controls
+/// `(-0.2, 0.9)` and `(0.4, 0.6)` to `(0.7, -0.2)`, and the line `v = -0.2` back under it
+/// (an edge whose 3-D curve is a parabola). Returns the cubic's controls and both edges.
+fn under_cubic() -> (Brep, [[f64; 2]; 4], EdgeId, EdgeId) {
+    let c = [[-0.7, -0.2], [-0.2, 0.9], [0.4, 0.6], [0.7, -0.2]];
+    let mut b = B::new();
+    let lift = |q: [f64; 2]| [q[0], q[1], q[0] * q[0] + q[1] * q[1]];
+    let v0 = b.vertex(lift(c[0]));
+    let v3 = b.vertex(lift(c[3]));
+    let (top3, top2) = lifted(&c.map(|q| q[0]), &c.map(|q| q[1]));
+    let (bot3, bot2) = lifted(&[c[0][0], c[3][0]], &[c[0][1], c[3][1]]);
+    let top = b.edge(top3, 0.0, 1.0, [v0, v3]);
+    let bottom = b.edge(bot3, 0.0, 1.0, [v0, v3]);
+    let unit = Extent1d::new(0.0, 1.0).unwrap();
+    b.face_over(
+        paraboloid(),
+        vec![
+            (bottom, Sense::Forward, bot2, unit),
+            (top, Sense::Reversed, top2, unit),
+        ],
+    );
+    (finish(b.d), c, top, bottom)
+}
+
+/// The roots of `g` on `[0, 1]`, by sign changes on a fine grid then halving, each with its
+/// slope there.
+fn grid_roots(g: impl Fn(f64) -> f64) -> Vec<(f64, f64)> {
+    let n: u32 = 4096;
+    let mut out = Vec::new();
+    for k in 0..n {
+        let (mut a, mut b) = (f64::from(k) / f64::from(n), f64::from(k + 1) / f64::from(n));
+        let (ga, gb) = (g(a), g(b));
+        if ga == 0.0 {
+            out.push((a, (gb - ga) * f64::from(n)));
+            continue;
+        }
+        if (ga < 0.0) == (gb < 0.0) {
+            continue;
+        }
+        let slope = (gb - ga) * f64::from(n);
+        for _ in 0..200 {
+            let m = 0.5 * (a + b);
+            if m <= a || m >= b {
+                break;
+            }
+            if (g(m) < 0.0) == (ga < 0.0) {
+                a = m;
+            } else {
+                b = m;
+            }
+        }
+        out.push((0.5 * (a + b), slope));
+    }
+    out
+}
+
+/// The silhouette crosses the cubic trim where the line `2 (u d_x + v d_y) = d_z` meets the
+/// cubic, the roots of the cubic polynomial `g(t) = 2 (u(t) d_x + v(t) d_y) - d_z`, which is
+/// also `n . d` along the edge up to a positive factor. Over 60 spread views the cubic edge's
+/// meets are exactly those roots (each to 1e-12, found here by halving on `g` itself) and the
+/// straight edge's are its one closed-form root; a view with a root within 1e-3 of an end or
+/// a near tangency is skipped (research 74 §55f).
+#[test]
+fn a_traced_silhouette_meets_a_cubic_trim_on_its_implicit_equation() {
+    let (body, c, top, bottom) = under_cubic();
+    let bez = |k: usize, t: f64| {
+        let s = 1.0 - t;
+        s * s * s * c[0][k]
+            + 3.0 * s * s * t * c[1][k]
+            + 3.0 * s * t * t * c[2][k]
+            + t * t * t * c[3][k]
+    };
+    let mut seen = 0;
+    let mut worst = 0.0_f64;
+    for d in spread(60) {
+        let w = view(d);
+        let d = w.d().as_vec();
+        let g_top = |t: f64| 2.0 * (bez(0, t) * d.x + bez(1, t) * d.y) - d.z;
+        let line = |k: usize, t: f64| c[0][k] + t * (c[3][k] - c[0][k]);
+        let g_bot = |t: f64| 2.0 * (line(0, t) * d.x + line(1, t) * d.y) - d.z;
+        let roots_top = grid_roots(g_top);
+        let roots_bot = grid_roots(g_bot);
+        let awkward = roots_top
+            .iter()
+            .chain(&roots_bot)
+            .any(|&(t, slope)| !(1e-3..=1.0 - 1e-3).contains(&t) || slope.abs() < 1e-2);
+        let got = run(&body, &w);
+        assert!(got.unsupported.is_empty(), "{d:?} {:?}", got.unsupported);
+        for s in &got.curves {
+            assert!(
+                matches!(s.on_face, OnFace::Proved(_)),
+                "{d:?} {:?}",
+                s.on_face
+            );
+        }
+        if awkward {
+            continue;
+        }
+        let meets: Vec<EdgeMeet> = got.curves.iter().flat_map(|s| s.meets.clone()).collect();
+        for (edge, roots) in [(top, &roots_top), (bottom, &roots_bot)] {
+            let mut on: Vec<f64> = meets
+                .iter()
+                .filter(|m| m.edge == edge)
+                .map(|m| m.t)
+                .collect();
+            on.sort_by(f64::total_cmp);
+            on.dedup();
+            assert_eq!(on.len(), roots.len(), "{d:?} {on:?} {roots:?}");
+            for (got, want) in on.iter().zip(roots.iter()) {
+                worst = worst.max((got - want.0).abs());
+            }
+        }
+        if !roots_top.is_empty() {
+            seen += 1;
+        }
+    }
+    assert!(worst < 1e-12, "{worst:e}");
+    assert!(seen >= 10, "{seen}");
+}
+
+/// The paraboloid's lift `(u, v, u^2 + v^2)` of a quadratic Bézier `(u, v)`: the quartic
+/// Bézier's control points.
+fn lift_points(u: [f64; 3], v: [f64; 3]) -> Vec<[f64; 3]> {
+    let ones = [1.0; 3];
+    let (x, y) = (bern_product(&u, &ones), bern_product(&v, &ones));
+    let z: Vec<f64> = bern_product(&u, &u)
+        .iter()
+        .zip(bern_product(&v, &v))
+        .map(|(a, b)| a + b)
+        .collect();
+    (0..5).map(|i| [x[i], y[i], z[i]]).collect()
+}
+
+/// The paraboloid trimmed by three lines and a quadratic B-spline side of three spans, each
+/// lifted exactly. The side runs from `(0, 0.5)` to `(0, -0.5)`; its controls are
+/// `(0, 0.5), (0, 0.25), (0, 0), (-0.3, -0.5), (0, -0.5)`, so its first span lies on `u = 0`
+/// from `v = 0.5` to `v = 0.125` and the rest bulges out to `u < 0`. Returns the body and the
+/// side's edge.
+fn straight_then_bulging() -> (Brep, EdgeId) {
+    let mut b = B::new();
+    let c = [[0.0, -0.5], [0.5, -0.5], [0.5, 0.5], [0.0, 0.5]];
+    let lift = |q: [f64; 2]| [q[0], q[1], q[0] * q[0] + q[1] * q[1]];
+    let vs = c.map(|q| b.vertex(lift(q)));
+    let unit = Extent1d::new(0.0, 1.0).unwrap();
+    let mut uses = Vec::new();
+    for k in 0..3 {
+        let (a, z) = (c[k], c[k + 1]);
+        let (c3, c2) = lifted(&[a[0], z[0]], &[a[1], z[1]]);
+        let e = b.edge(c3, 0.0, 1.0, [vs[k], vs[k + 1]]);
+        uses.push((e, Sense::Forward, c2, unit));
+    }
+    let ctl = [
+        [0.0, 0.5],
+        [0.0, 0.25],
+        [0.0, 0.0],
+        [-0.3, -0.5],
+        [0.0, -0.5],
+    ];
+    let mid = |a: [f64; 2], z: [f64; 2]| [0.5 * (a[0] + z[0]), 0.5 * (a[1] + z[1])];
+    let spans = [
+        [ctl[0], ctl[1], mid(ctl[1], ctl[2])],
+        [mid(ctl[1], ctl[2]), ctl[2], mid(ctl[2], ctl[3])],
+        [mid(ctl[2], ctl[3]), ctl[3], ctl[4]],
+    ];
+    let mut pts: Vec<[f64; 3]> = Vec::new();
+    for (k, sp) in spans.iter().enumerate() {
+        let q = lift_points(sp.map(|p| p[0]), sp.map(|p| p[1]));
+        pts.extend(q.into_iter().skip(usize::from(k > 0)));
+    }
+    let third = 1.0 / 3.0;
+    let mut k4 = vec![0.0; 5];
+    k4.extend([third; 4]);
+    k4.extend([2.0 * third; 4]);
+    k4.extend([1.0; 5]);
+    let c3 = NurbsCurve::<3>::new(KnotVector::new(4, k4).unwrap(), pts, None).unwrap();
+    let k2 = vec![0.0, 0.0, 0.0, third, 2.0 * third, 1.0, 1.0, 1.0];
+    let c2 = NurbsCurve::<2>::new(KnotVector::new(2, k2).unwrap(), ctl.to_vec(), None).unwrap();
+    let side = b.edge(Curve::Nurbs(Arc::new(c3)), 0.0, 1.0, [vs[3], vs[0]]);
+    uses.push((side, Sense::Forward, Curve2::Nurbs(Arc::new(c2)), unit));
+    b.face_over(paraboloid(), uses);
+    (finish(b.d), side)
+}
+
+/// Seen along x, the paraboloid's silhouette is the line `u = 0` (`n . d = -2 u`), which
+/// runs inside the face below `v = 0.125` and along the side's first span above it. Along
+/// that span the traced chords lie on the pcurve and no crossing is isolated, so the halving
+/// gives up after its part limit and the silhouette is left `Undecided { TrimCurve }` on the
+/// side, not halved down to rounding until the budget ends the run (research 74 §55f).
+#[test]
+fn a_traced_silhouette_along_a_curved_pcurve_is_left_undecided() {
+    let (body, side) = straight_then_bulging();
+    let got = run(&body, &view(v(1.0, 0.0, 0.0)));
+    assert!(got.unsupported.is_empty(), "{:?}", got.unsupported);
+    let on: Vec<&OnFace> = got.curves.iter().map(|s| &s.on_face).collect();
+    assert!(
+        on.iter().any(|o| matches!(
+            o,
+            OnFace::Undecided {
+                why: Undecided::TrimCurve { edge },
+                ..
+            } if *edge == side
+        )),
+        "{on:?}"
+    );
 }

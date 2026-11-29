@@ -3140,6 +3140,135 @@ Not done / open:
 2. **Trimmed cylinder cells** (Q2), as above.
 3. **NURBS and other face kinds** on both sides, for ME5 and ME6. They are still refused by name. Once their closed forms exist, a face kind with no cover bound would fall back to the rim and Lipschitz bounds. That costs pieces, not soundness.
 
+
+## SH7 as built (11-29)
+
+**What it is.** `t_sheet`, a module of the difftest (`crates/scx-difftest/tests/diff/t_sheet.rs`).
+It runs the sheet-metal family by outcome:
+- scx's `develop` and `fold`, and the pin's, on the same parts;
+- each judged against closed forms, never against the other side;
+- scx's side run twice and compared bit for bit.
+
+scx-sheetmetal is a new dev-dependency of scx-difftest. No source in scx-sheetmetal changes.
+
+**One fixture, two builders.**
+- Each case's part is written once (`Fixture`: panels as faces and corner lists, joints as anchors and a bend or a seam).
+- It is built as `scx_sheetmetal::Sheet` and as the pin's `develop::Sheet`.
+- Every measure reads one trait, `Laid`, that both sides answer, so the two sides are asked the same questions through the same code.
+- A pin answer that contradicts truth must be covered by a `pin_defects::sheet` entry with its reason. An entry that covers nothing fails.
+
+**Cases and truths (19 cases, 133 scx checks).**
+- **L bracket.** 12 cases: a quarter, 60° and 120° turn; R 2 and 0.5; toward and away from the material. Truths:
+  - the flat length is `60 + 20 − 2 r tan(θ/2) + θ (R + K T)`, with `r` the drawn face's radius (`R + T` toward, `R` away);
+  - the zone is `θ (R + K T)` wide;
+  - the folded flange point 30 along and 20 out lies at `(30, −20 cos θ, ±20 sin θ)`, and its far face is `T` along the flange's normal `(0, ±sin θ, cos θ)`;
+  - the bend's angle is θ, and there are no loops.
+  - Round trips:
+    - each zone end lands where its panel's edge does, at both depths;
+    - `unwrapped ∘ point` is the identity at depths 0, 0.4T and T, at nine zone points;
+    - `flat_point ∘ param` is the identity on the flange's corners and middle.
+- **Floor, quarter roll, wall** (r 30, material inside and outside). Truths:
+  - the roll's flat is `r_n π/2` wide, with `r_n = 30 ∓ T/2`;
+  - the flat length is `40 + r_n π/2 + 30`;
+  - the flat area is `100 (40 + r_n π/2 + 30)`;
+  - the seams land as one at three points and two depths;
+  - the wall's top is at `(50, 70, ±60)`;
+  - the roll's faces are 30 and `30 ∓ T` from its axis;
+  - `flat_point ∘ param` is the identity on the roll.
+- **Cone** (half angle ½, region 40–90 by ½–5½, material inside and outside). Truths:
+  - the flat area is the annular sector `½ ((90 + s)² − (40 + s)²) · 5 sin ½`, with `s = ±(T/2) / tan ½`;
+  - a point `q.x` along a ruling lies `q.x` from the apex, and its far face `T` off it;
+  - `flat_point ∘ param` is the identity.
+- **Ring** of four walls and quarter bends. Truths:
+  - one flat loop, missing by `4 (40 + BA − 2 setback)`;
+  - folded, one loop that misses by 0 in distance and in angle;
+  - the zones total `400 BA`.
+- **Helical strip** (new; see the whole-turn finding below): the parallelogram (0, 0), (20, 0), (110, 6π), (90, 6π) on a roll of radius 50, material outside. That is three whole turns, a pitch of 30, the strip 20 wide. Truths:
+  - the flat area is `20 · 6π · 51`;
+  - every flat corner, folded, lands on its surface point;
+  - the far edge is `30 − 20 = 10` from the near edge a turn on;
+  - the faces are 50 and 52 from the axis.
+- **Torn end, folded** (the pin's 1168 fold half; new). The bracket's quarter bend, torn at its far end along `n · p = 0` with `n ∝ (1, ½, ½)` in the bend's frame. Truths:
+  - folded, every point of the torn cubic pieces keeps its metal, through the whole thickness, off the plane by `c0 + (c1 − c0) φ/θ`;
+  - this holds within the fit's bound, 1e-3.
+  - The bend's frame, with the base where it lies, is the world's `(x, z, −y)`.
+
+**Run twice.**
+- Each scx case is developed and folded twice.
+- The `Debug` text of the `Development` and the `Fold` must be equal, and every measure's bits must be equal.
+- Rust prints an `f64` shortest round-trip, so equal text is equal bits.
+
+**Results.**
+- scx holds every truth, and its two runs agree to the bit on all 19 cases.
+- The pin holds every truth on all 19, so `pin_defects::sheet` is empty.
+- That includes the folded torn end and the helical strip, which no pin test asked of it.
+- To check that the checks bite, three truths were moved by hand in a throwaway run:
+  - the flat length by 0.1% of the setback;
+  - the strip's turn gap by 1e-6;
+  - the torn end's frame with its y turned over.
+- All 14 affected cases then failed on both sides (12 brackets, the torn end, the strip).
+
+**The whole-turn question: `develop` does not refuse it, on purpose.**
+
+The question was whether a roll's or a cone's region spanning more than a whole turn round its axis should be refused. Such a region overlaps itself in space: on the cylinder or the cone, one point of space carries two flat points.
+
+*For refusing:*
+- A rectangle `0 ≤ y ≤ 3π` on a roll is metal laid twice through the same place, and no part is made that way.
+- It is a cheap check: the outline's box span in y, as the cone's overlap check reads it.
+
+*Against (decisive):*
+1. A region whose box spans more than a turn need not overlap itself. A helical strip does not: the parallelogram `t_sheet` folds runs three turns at a pitch of 30 and is 20 wide. That is the spiral-wound duct, a common sheet part, whose flat is exactly that parallelogram. A box test refuses it wrongly.
+2. The true test asks whether the region meets its own translate by `2π k` in y, a region-against-region intersection. The same question for two different panels (two flanges folded into each other) is a collision check. `develop` makes no collision check, and the pin made none.
+3. The flat is right in either case. `develop` answers for the flat, and the flat of a region past a turn is exact; only the folded solid is in question. Self-contact in space belongs with the folded solid's checks, beside panel-against-panel contact.
+
+*The adversary's answer:* "then the 3π rectangle folds silently into overlapping metal." Yes, as two flanges folded into each other do today. Refusing only the one-panel case, by a box, would turn away real parts to catch a case the other checks do not catch either.
+
+*So:*
+- No refusal is added.
+- The helical strip stays as a case, so a later box refusal would fail `t_sheet`.
+- `FoldedPanel::flat_point` already states that a whole turn is one surface point.
+
+**The cone's `ConeOverlap` (SH4) has the same box shape.**
+- It refuses where the box's flat angle passes a turn.
+- A helical strip on a cone past a turn in the flat can lie clear of itself, so it too would be refused wrongly.
+- It is not changed here: no case reaches it, and the fix (the region against its own turned copy in the flat) belongs with the work above. It is listed as open.
+
+**The pin's 1168 fold half.**
+- It is in, as the `bracket-torn-end` case, on both sides.
+- It was cheap because `Laid` already gave `bend_point` and `turned`.
+- The bend's frame for the base where it lies is the world's `(x, z, −y)`.
+- The pin's own test used its corner fixture; here it is the bracket with SH4's tear plane, whose develop half is `a_torn_end_breaks_at_its_closed_form_corner`.
+
+**Choices, with cases for and against.**
+1. *In the difftest, not in scx-sheetmetal's tests.*
+   - For: the row names the difftest. The pin runs beside scx on the same parts, so a pin contradiction becomes a recorded finding rather than lore. It follows `t_slice7`'s outcome pattern: truth from closed forms, each side judged on its own.
+   - Against: default-members hides the difftest, so `cargo test` in the workspace skips it; CI and the gates run it. The sheet-metal crate's own tests (SH3–SH5) stay where they are and still run by default.
+2. *One fixture and one `Laid` trait for both sides.*
+   - For: the measures are written once, so the two sides cannot drift into different questions.
+   - Against: each side's adapter is some 100 lines.
+   - Adversary: could an adapter hide a disagreement? Each adapter only renames, apart from the pin's box, which samples 65 points per segment; that is exact for the line-bounded flats measured here.
+3. *Bits by `Debug` text.*
+   - For: `Development` and `Fold` derive `Debug` and print every `f64` shortest round-trip, so equal text is equal bits. No `Bits` impls are needed for sheet-metal types.
+   - Against: a field left out of `Debug` would escape. None is: both derive it.
+4. *No work rows.*
+   - `develop` and `fold` keep no counter, and adding one to the crate would break the rule of no counters in the crates.
+   - Their cost was measured by time in SH3–SH5 and is unchanged here (no source change).
+
+**Deviations.** None in scx-sheetmetal: no source changes. scx-difftest gains a dev-dependency on scx-sheetmetal.
+
+**Work added.**
+
+| what | before | after |
+|---|---|---|
+| `develop`, `fold` | — | unchanged: no file under `crates/scx-sheetmetal/src` changes |
+| difftest test time | — | `t_sheet` 0.01 s (debug, one thread), 19 cases run twice plus the pin once |
+| difftest build | — | scx-sheetmetal was already in the workspace; the difftest links it (no new third-party crate) |
+
+**Open questions.**
+- A folded panel that meets itself or another panel in space is not checked anywhere (the whole-turn finding). It belongs with the folded solid.
+- `ConeOverlap`'s box test refuses a cone helical strip that is clear of itself in the flat. Replacing it with the region against its own turned copy is open.
+- `t_sheet` covers planes, rolls, cones, bends, seams and a torn end. Rips, cuts, corner reliefs, slots and SH6's modules are not yet asked by outcome against the pin.
+
 ## ME7 as built (11-29)
 
 `scx-mesh::reduce` is solidcore's `mesh_reduce`, ported, with exact guards. Its signature:

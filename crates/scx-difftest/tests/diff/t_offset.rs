@@ -13,6 +13,8 @@
 use crate::harness::{Gen, SplitMix64, Tol, run_tol};
 use crate::t_surface::{Spec, s as pin};
 
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent2d::Extent2d;
 use scx_num::units::Length;
 use scx_surface::Surface;
 
@@ -44,7 +46,17 @@ impl Gen for Off {
 
 fn scx_point(o: &Off) -> [f64; 3] {
     let s = scx_of(&o.spec);
-    let (off, map) = s.offset(Length::from_mm(o.d)).unwrap();
+    // An analytic kind: the box, aim and budget are not read.
+    let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let (off, map) = s
+        .offset(
+            Length::from_mm(o.d),
+            over,
+            1e-3,
+            &mut Budget::new(1),
+            &Stop::new(),
+        )
+        .unwrap();
     let p = point(&off, map.apply(o.spec.uv()));
     [p.x, p.y, p.z]
 }

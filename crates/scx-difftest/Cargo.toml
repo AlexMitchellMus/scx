@@ -45,6 +45,9 @@ scx-tess = { path = "../scx-tess" }
 # The Boolean, run on the Boolean recipes (`t_slice`).
 scx-boolean = { path = "../scx-boolean" }
 
+# The sheet-metal outcome difftest (`t_sheet`): `develop` and `fold` beside the pin's.
+scx-sheetmetal = { path = "../scx-sheetmetal" }
+
 # The pin's application operations (`solidcore-ops`: `boolean`, `union_all`, `imprint`, `boolean2d`,
 # `extrude_planar_regions`, `revolve`, `blend`, the primitives), the entries the step-7 outcome
 # difftest (`t_slice7`) sets beside scx's. Here only: no library depends on it.
