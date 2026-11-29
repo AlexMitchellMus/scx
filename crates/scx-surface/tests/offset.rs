@@ -119,8 +119,14 @@ fn the_offsets_point_is_the_sources_plus_d_along_its_normal() {
                     "{s:?} d={d} at {uv:?}: {err:e}"
                 );
                 // The offset's normal is the source's (the surfaces are parallel).
-                let dn = (normal(&off, map.apply(uv)) - normal(&s, uv)).length();
-                assert!(dn <= 1e-12, "{s:?} d={d} at {uv:?}: normal off by {dn:e}");
+                // A point of the source's nappe that the offset carries through its own apex
+                // (rho <= 0 there) has the other nappe's normal: no image, nothing to compare.
+                let past_apex = matches!(&off, Surface::Cone(k)
+                    if k.radius().mm() + k.half_angle().tan() * map.apply(uv).y <= 1e-9);
+                if !past_apex {
+                    let dn = (normal(&off, map.apply(uv)) - normal(&s, uv)).length();
+                    assert!(dn <= 1e-12, "{s:?} d={d} at {uv:?}: normal off by {dn:e}");
+                }
                 checked += 1;
             }
         }
@@ -138,20 +144,32 @@ fn each_size_is_its_closed_form_to_the_bit() {
     assert_eq!((p.frame().x(), p.frame().z()), (f.x(), f.z()));
     for sense in SENSES {
         let s = sense.sign();
-        let (c, map) = Cylinder::new(f, mm(2.0), sense).unwrap().offset(mm(0.75)).unwrap();
+        let (c, map) = Cylinder::new(f, mm(2.0), sense)
+            .unwrap()
+            .offset(mm(0.75))
+            .unwrap();
         assert_eq!(c.radius().mm(), 2.0 + s * 0.75);
         assert_eq!(map.matrix(), [[c.radius().mm() / 2.0, 0.0], [0.0, 1.0]]);
         assert_eq!((c.frame(), c.sense()), (&f, sense));
-        let (sp, _) = Sphere::new(f, mm(3.0), sense).unwrap().offset(mm(-0.5)).unwrap();
+        let (sp, _) = Sphere::new(f, mm(3.0), sense)
+            .unwrap()
+            .offset(mm(-0.5))
+            .unwrap();
         assert_eq!(sp.radius().mm(), 3.0 + s * -0.5);
-        let (t, _) = Torus::new(f, mm(4.0), mm(1.2), sense).unwrap().offset(mm(0.3)).unwrap();
+        let (t, _) = Torus::new(f, mm(4.0), mm(1.2), sense)
+            .unwrap()
+            .offset(mm(0.3))
+            .unwrap();
         assert_eq!((t.major().mm(), t.minor().mm()), (4.0, 1.2 + s * 0.3));
         for half in [0.4_f64, -0.3] {
             let cone = Cone::new(f, mm(1.5), half, sense).unwrap();
             let (o, _) = cone.offset(mm(0.6)).unwrap();
             // The pin's `base_radius + cos(semi) d` and its origin `-sin(semi) d` along z.
             assert_eq!(o.radius().mm(), 1.5 + s * half.cos() * 0.6);
-            assert_eq!(o.frame().origin(), f.origin() + *f.z() * (-0.6 * half.sin()));
+            assert_eq!(
+                o.frame().origin(),
+                f.origin() + *f.z() * (-0.6 * half.sin())
+            );
             assert_eq!((o.half_angle(), o.sense()), (half, sense));
         }
     }
@@ -182,7 +200,11 @@ fn zero_is_the_surface_itself() {
 #[track_caller]
 fn collapses(e: Result<(Surface, UvMap), OffsetError>, part: Collapse, radius: f64, at: f64) {
     match e {
-        Err(OffsetError::Collapses { part: p, radius: r, at: a }) => {
+        Err(OffsetError::Collapses {
+            part: p,
+            radius: r,
+            at: a,
+        }) => {
             assert_eq!(p, part);
             assert!((r - radius).abs() <= 1e-15, "radius {r}, want {radius}");
             assert!((a - at).abs() <= 1e-15, "at {a}, want {at}");
@@ -196,13 +218,28 @@ fn a_cylinder_and_a_sphere_collapse_at_their_radius() {
     for (sense, toward) in [(Sense::Forward, -1.0), (Sense::Reversed, 1.0)] {
         // Radius 2: the surface reaches the axis at a distance of 2 toward the inside.
         let c = Surface::Cylinder(Cylinder::new(skew(), mm(2.0), sense).unwrap());
-        collapses(c.offset(mm(2.0 * toward)), Collapse::Radius, 0.0, 2.0 * toward);
-        collapses(c.offset(mm(3.0 * toward)), Collapse::Radius, -1.0, 2.0 * toward);
+        collapses(
+            c.offset(mm(2.0 * toward)),
+            Collapse::Radius,
+            0.0,
+            2.0 * toward,
+        );
+        collapses(
+            c.offset(mm(3.0 * toward)),
+            Collapse::Radius,
+            -1.0,
+            2.0 * toward,
+        );
         let just = 2.0 * (1.0 - 1e-9) * toward;
         let ok = c.offset(mm(just)).unwrap().0;
         assert!(matches!(&ok, Surface::Cylinder(k) if k.radius().mm() > 0.0));
         let sp = Surface::Sphere(Sphere::new(skew(), mm(3.0), sense).unwrap());
-        collapses(sp.offset(mm(3.0 * toward)), Collapse::Radius, 0.0, 3.0 * toward);
+        collapses(
+            sp.offset(mm(3.0 * toward)),
+            Collapse::Radius,
+            0.0,
+            3.0 * toward,
+        );
         // The other way never collapses.
         assert!(c.offset(mm(-toward * 1e6)).is_ok());
     }
@@ -223,12 +260,21 @@ fn a_torus_collapses_at_its_tube_and_turns_horn_then_spindle() {
     }
     // Past it, a spindle torus, which is no kind here.
     let e = t.offset(mm(3.5)).unwrap_err();
-    assert_eq!(e, OffsetError::Spindle { major: 4.0, minor: 4.5 });
+    assert_eq!(
+        e,
+        OffsetError::Spindle {
+            major: 4.0,
+            minor: 4.5
+        }
+    );
     assert_eq!(e.kind(), ErrorKind::Unsupported);
     // Reversed: the signs turn.
     let r = Surface::Torus(Torus::new(skew(), mm(4.0), mm(1.0), Sense::Reversed).unwrap());
     collapses(r.offset(mm(1.0)), Collapse::Tube, 0.0, 1.0);
-    assert!(matches!(r.offset(mm(-3.5)), Err(OffsetError::Spindle { .. })));
+    assert!(matches!(
+        r.offset(mm(-3.5)),
+        Err(OffsetError::Spindle { .. })
+    ));
 }
 
 #[test]
@@ -239,7 +285,11 @@ fn a_cone_collapses_where_its_apex_passes_the_circle() {
     // Short of it the radius at v = 0 is positive; past it, the apex crossed.
     assert!(c.offset(mm(at * 0.99)).is_ok());
     match c.offset(mm(at * 1.01)) {
-        Err(OffsetError::Collapses { part: Collapse::Apex, radius, at: a }) => {
+        Err(OffsetError::Collapses {
+            part: Collapse::Apex,
+            radius,
+            at: a,
+        }) => {
             assert!(radius < 0.0 && (a - at).abs() <= 1e-15, "{radius} {a}");
         }
         other => panic!("{other:?}"),
@@ -249,7 +299,10 @@ fn a_cone_collapses_where_its_apex_passes_the_circle() {
     assert!(r.offset(mm(-at * 0.99)).is_ok());
     assert!(matches!(
         r.offset(mm(-at * 1.01)),
-        Err(OffsetError::Collapses { part: Collapse::Apex, .. })
+        Err(OffsetError::Collapses {
+            part: Collapse::Apex,
+            ..
+        })
     ));
     // The offset's apex is where the closed form puts it: the new nappe starts at -r'/k.
     let o = match c.offset(mm(-0.4)).unwrap().0 {
@@ -270,7 +323,10 @@ fn the_rest_are_refused_by_name() {
         for (s, _) in kinds() {
             let e = s.offset(mm(d)).unwrap_err();
             assert!(matches!(e, OffsetError::NotFinite { .. }), "{e:?}");
-            assert_eq!((e.kind(), e.name()), (ErrorKind::Refused, "offset_not_finite"));
+            assert_eq!(
+                (e.kind(), e.name()),
+                (ErrorKind::Refused, "offset_not_finite")
+            );
         }
     }
     let nurbs = Surface::Nurbs(Arc::new(
@@ -279,7 +335,15 @@ fn the_rest_are_refused_by_name() {
             .unwrap(),
     ));
     let e = nurbs.offset(mm(1.0)).unwrap_err();
-    assert_eq!(e, OffsetError::Unsupported { surface: SurfaceKind::Nurbs });
-    assert_eq!((e.kind(), e.name()), (ErrorKind::Unsupported, "offset_unsupported_kind"));
+    assert_eq!(
+        e,
+        OffsetError::Unsupported {
+            surface: SurfaceKind::Nurbs
+        }
+    );
+    assert_eq!(
+        (e.kind(), e.name()),
+        (ErrorKind::Unsupported, "offset_unsupported_kind")
+    );
     let _ = format!("{e}");
 }

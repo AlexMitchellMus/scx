@@ -212,12 +212,7 @@ impl Cylinder {
     /// the radius reaches zero or less; [`OffsetError::Overflow`].
     pub fn offset(&self, d: Length) -> Result<(Self, UvMap), OffsetError> {
         let d = finite(d)?;
-        let r = moved_radius(
-            Collapse::Radius,
-            self.radius().mm(),
-            self.sense().sign(),
-            d,
-        )?;
+        let r = moved_radius(Collapse::Radius, self.radius().mm(), self.sense().sign(), d)?;
         let cylinder = built(Self::new(*self.frame(), Length::from_mm(r), self.sense()))?;
         Ok((cylinder, UvMap::scaling(r / self.radius().mm(), 1.0)))
     }
@@ -232,12 +227,7 @@ impl Sphere {
     /// As [`Cylinder::offset`].
     pub fn offset(&self, d: Length) -> Result<(Self, UvMap), OffsetError> {
         let d = finite(d)?;
-        let r = moved_radius(
-            Collapse::Radius,
-            self.radius().mm(),
-            self.sense().sign(),
-            d,
-        )?;
+        let r = moved_radius(Collapse::Radius, self.radius().mm(), self.sense().sign(), d)?;
         let sphere = built(Self::new(*self.frame(), Length::from_mm(r), self.sense()))?;
         Ok((sphere, UvMap::IDENTITY))
     }
