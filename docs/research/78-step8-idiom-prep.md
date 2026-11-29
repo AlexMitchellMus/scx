@@ -1518,3 +1518,90 @@ Recommendation: step 8 matches the pin's forms.
   planes and cylinders (Q6), or 3MF (Q7, deferred).
 - It did not check the testkit's recipes for step-8 coverage. LO10, ME10, SH7 and TA5 add what is
   missing.
+
+## 12. LO1 as built (11-29)
+
+`scx_surface::extend` is built: a surface over a wider face domain, exactly, with no fit. Underneath it, `scx-nurbs` gains the continuation of a curve by its end pieces, and `scx-nurbs-surface` gains the same for a surface.
+
+Public API:
+- `scx_surface::extend(&Surface, Extent2d) -> Result<Extended, SurfaceError>`.
+- `Extended { surface: Surface, joints: Vec<Joint> }`.
+- `Joint { axis: ParamAxis, at: f64, continuity: Continuity }`.
+- `#[non_exhaustive] Continuity::SamePiece`.
+- `SurfaceError::NotExtendable { axis, kind }` (`Unsupported`, name `extension_unbuilt`).
+- `NurbsSurface::extended(Extent2d)`, `NurbsCurve::extended(Extent1d)` and `CompatibleCurves::extended(Extent1d)`.
+
+Behaviour.
+- **Analytic kinds.**
+  - A plane, cylinder, cone, sphere or torus comes back as itself, with no joints. Its face domain is the caller's (the face holds its loops).
+  - The ask is checked against the kind's domain. Past a sphere's pole, past a cone's apex, or more than a period around is `OutsideDomain`. A single value in a direction is `EmptyExtent`, as `restrict` does.
+- **NURBS.** At the high end `b` of a direction, with `k` the last non-empty span:
+  - The knots `U[..=k]` are kept. Then `b` follows `p` times (the joint) and the new end `e` follows `p + 1` times.
+  - The points whose knot window ends at or before `b` are kept bit for bit. For clamped end knots, that is every old point.
+  - The `p` new points are the end piece's blossom `f(b^(p-j), e^j)`, computed by de Boor's recurrence with one argument per level. A rational curve uses its homogeneous points, so a conic stays on its conic.
+  - Where the end knots are not clamped, the last `p` old points are replaced by the blossom of their window, clamped at `b`.
+  - The low end is the same construction on the reversed curve (negation is exact).
+  - A surface does this along every line of its net in that direction (`edit_lines`).
+- **Procedural kinds** carry their definition:
+  - A line generator's range is widened.
+  - A conic generator goes out to the whole quarter arcs that cover the ask, at most a turn (a whole turn makes the direction periodic). It is the same conic, exactly.
+  - A NURBS generator is continued as above and reports a joint at each old end it passes.
+  - An extrusion's `v` is widened. A revolution's turn is periodic, so only more than a period is refused.
+  - A sweep's generator direction is extended as a generator, with the net-size cap (`TooFine`) checked again.
+  - A sweep's turn and a surface carried through a volume map are `NotExtendable`.
+  - The net is built again by `Procedural::new`.
+- **Unchanged inputs.** An ask inside the domain gives the same `Arc` back, with no joints and no work.
+
+Decisions.
+1. **Keep the source bit for bit, joint at multiplicity `p`.**
+   - For: the pin's lesson (Natural mode keeps the source's net and knots). The surface on its old domain evaluates exactly as before, so faces, pcurves and vertices on it do not move by a rounding.
+   - Against: the representation shows a knot of multiplicity `p` where the surface is smooth, which a reader of knots could take for a crease. Hence `Joint` and `Continuity::SamePiece`: continuity is reported, never inferred from multiplicity.
+   - The alternative was to re-knot the end span over the union and remove the joint knot. It is one polynomial either way, but it rounds every old point of the end span. Rejected.
+2. **Continuity is reported, with one variant now.**
+   - For: the row says "reported, not requested", and every continuation built here is the same piece.
+   - Against: a variant set of one looks like ceremony. It is `#[non_exhaustive]` so a later fitted mode (the pin's Tangent, Curvature, Ruled) adds G1/G2 variants without a break.
+3. **No rounding bound on the new points.**
+   - For: each de Boor level rounds once, as evaluation does, and the error grows with the extension's length against the end span's knots.
+   - Against: a caller cannot read a bound off the result. LO3 extends by face-sized amounts, and the tests show 1e-12 relative agreement with the source's own past-domain evaluation at three times the span. A caller that needs a stated distance measures it.
+   - Change if: LO3 needs a certified bound. The new points then come with an interval evaluation of the same blossom.
+4. **A non-positive continued weight is refused (`NurbsError::Weight`), not clamped.**
+   - For: a rational piece's denominator may vanish past the domain, and the pin refuses non-positive weights too.
+   - Against: a positive weight at the control points is sufficient but not necessary for a positive denominator, so a few extensions that would evaluate fine are refused. That is the safe side.
+5. **A conic generator rounds out to whole quarter arcs.**
+   - For: the net's exact quarter-arc controls (63 D13) need whole quarters, and `Profile::new` already rounds out to them.
+   - Against: the definition's range may be wider than the ask. That costs nothing, since the face's loops bound it.
+6. **The sweep's turn and `InVolume` are named refusals.**
+   - For: a screw's turn could be lengthened by its stations, but its law and `TooFine` cap need care, and `InVolume`'s net is a fit with no exact continuation.
+   - Against: LO3 refuses these neighbours. They are rare in local operations (78 §2.5 names analytic and B-spline neighbours).
+7. **`extend` is a free function**, as the plan names it (`scx_surface::extend`), not a `Surface` method.
+   - For: it matches the plan's map and keeps `Extended` beside it.
+   - Against: `restrict` is a method. A method can forward later if callers want one.
+
+Tests:
+- `scx-nurbs` `extend.rs`, 6 tests:
+  - Continuation of a clamped cubic, polynomial and rational, past both ends: the old net and the old-domain evaluation bit for bit, the joints' multiplicity, and the source's past-domain evaluation to 1e-12. The rational weights keep the denominator positive out to the box; the first draft's weights made it vanish there, and the continuation rightly refused them.
+  - Unclamped end knots (the blossom branch).
+  - Coefficient identity on a cubic polynomial written as a Bezier curve: the new points equal its blossom at `(1, 1, e)`, `(1, e, e)`, `(e, e, e)` from the coefficients, and the continuation is the polynomial.
+  - A rational quarter circle continued over `[-1.5, 2]` stays on the unit circle (1e-14).
+  - A vanishing denominator is refused, naming the weight.
+  - `CompatibleCurves::extended` equals each curve's, bit for bit.
+- `scx-surface` `tests/extend.rs`, 3 tests:
+  - The five analytic kinds are themselves, and their points over wide boxes lie on the implicit form.
+  - Pole, apex, period and empty asks are refused.
+  - A rational sphere patch (`Sphere::to_nurbs`) extended in both directions: four joints, `SamePiece`, bit for bit on the old domain, the source's own continuation past it, every point on the sphere, and an ask inside gives the same `Arc`.
+- `scx-surface` `procedural.rs`, 3 tests:
+  - An extended line revolution is its cone `r = 2 - z/3`.
+  - A NURBS-generator extrusion extended in u and v: joints at the old u ends, bit for bit on the old domain, the end piece past it.
+  - A partial-circle revolution extended to a whole turn (periodic) matches the old closed form, while more than a turn or more than a revolution's period is refused.
+- `error.rs`: `NotExtendable`'s kind, name and message.
+- No test is removed.
+
+Work added: none on any existing path; only `extend` and the new `extended` calls do work. A call does work only when it extends:
+- Per continued end of a line of the net: at most `2p` blossoms of `p(p+1)/2` affine combinations each (cubic: 36 per end), plus a copy of the net's points.
+- A procedural kind builds its net again, as `transformed` does.
+- An ask inside the domain clones an `Arc` and nothing else.
+
+Open questions:
+- Whether LO3 needs a certified bound on the extrapolated points (decision 3).
+- A sweep's turn continued by its screw's stations (decision 6), when a sweep neighbour shows up in LO10's count.
+- Whether `extend` should also take the face's current box and return only the new strips (cheaper for LO3's SSI). For now LO3 intersects the whole extended surface.
