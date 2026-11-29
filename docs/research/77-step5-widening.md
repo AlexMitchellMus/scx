@@ -847,3 +847,79 @@ stored), and `scx-make`'s sweep is unchanged.
   side; boxes are hulls over the knot spans, so the enclosure still holds.
 - **No exact net:** a twist or scale law, or a helix, makes the definition non-rational, so
   `to_nurbs` refuses `Inexact` for every path sweep (as for screws with a law).
+
+## FT6 as built (11-29)
+
+FT6 adds two things in `scx_brep`. The first is the fitting writer (BR9), which fits a missing pcurve to D10's aim. The second is the refit that lifts 04 row 128's `Unsupported`, so `Draft::transform` now takes a map that is not a similarity on a face of revolution. Both build on FT5's `spline_pcurve`.
+
+### What was built
+
+- **The fitting writer.** It adds two functions:
+  - `Draft::fitted_loops(surface, loops, doc, budget, stop) -> Result<(Vec<LoopRecord>, Vec<FittedUse>), PcurveWriteError>`
+  - `Draft::write_pcurves_fitting(face, doc, budget, stop) -> Result<Vec<FittedUse>, PcurveWriteError>`
+
+  They write each use as `exact_loops` does. A use that `exact_loops` would refuse as `NeedsFit` is fitted instead: no closed form, a closed form that misses, or a curve off the surface but within the edge's reach. The rules for such a use:
+  - **Aim.** The approximation tolerance (half the zone) plus the edge's recorded accuracy.
+  - **Off-surface gap (D10's G).** If FT5 refuses with `OffSurface` and the certified gap is within the edge's reach plus the zone, the writer fits once more at the aim plus that gap.
+  - **Unproven bounds.** A search that FT5's cap ends first (`Missed`) still has certified span bounds. Their largest is recorded as `Unproven` (77 §1.3).
+  - **Recorded bound.** The use's `bound` records the fit's certified gap whenever that gap is past the zone or unproven. The basis is `Cert { PcurveOnSurface, Interval }`, Certified or Unproven.
+  - **Joint budget.** The writer's joint budget reads that bound as the use's own reach.
+  - **Seams.** An edge used twice on a face, such as a seam, is fitted once.
+  - **Report.** Each fitted edge comes back once as a `FittedUse { edge, bound, proved, fits, raise }`. `raise` is a `Raise` from the edge's reach to the bound. It is set where the bound is unproven or past D10's sum: the edge's reach, plus the zone, plus G.
+  - **Refusals.** A fit that refuses outright is `PcurveWriteError::Fit { edge, cause: FitCause }`. A pole crossing stays `CrossesPole`.
+  - **Unchanged callers.** `exact_loops`, `exact_loop`, `write_pcurves` and `write_pcurves_projecting` keep their signatures and their work. The internal `Option<f64>` projection flag became a `Mode` enum: `Exact`, `Project(f64)` or `Fit(Fitter)`.
+- **The refit (04 row 128).** In `Draft::transform`, a face whose surface answers `NotSimilar` (cylinder, cone, sphere or torus under a stretch or shear) is refit:
+  1. **The NURBS face.** It becomes `to_nurbs` over the face's uv box, mapped exactly by the NURBS surface's own transform. D13 keeps the kind's uv, so the identity `UvMap` applies.
+  2. **The box.** It is the hull of every use's certified pcurve enclosure over 8 pieces. Where a periodic direction comes out wider than a turn, it is cut finer, at 64 and then 512 pieces. If it is still wider, the ends of the uses decide: a loop that winds a whole turn has exact ends one period apart. The box is then padded by 1/64 of its width where the domain has room, and clamped at a half turn's ends and at a cone's apex.
+  3. **Each use, in order:**
+     - It is kept where its edge's parameter did not shift.
+     - Otherwise it is moved onto the shifted parameter exactly, where its kind allows: `Line`, `AngleLine`/`AngleWave` with stretch 1, and `Nurbs` by its knots.
+     - Otherwise (an `OnChart` pcurve, for example) it is fitted. The fit is `spline_pcurve` of the old curve on the old analytic surface (the closed-form inverse, not the NURBS image's), aimed at the use's reach. It is moved by whole periods to the old pcurve's start, then reparametrized by its knots. Its bound is recorded under the same rules as the writer's.
+
+     The second step relies on `crate::pcurve::shifted`, which is now `pub(crate)` and gained a `Nurbs` arm. With it, `aligned` in transform covers `AngleWave` and `Nurbs` pcurves, which it used to refuse.
+  4. **New error.** `TransformError::Fit { face, edge, cause: PcurveFitError }`.
+
+### Truth and tests
+
+- **The truth test.** `scx-mass/tests/truth.rs` has `a_non_similar_map_keeps_the_closed_form`. It applies x -> A x + d to the cylinder, cone, sphere and torus, with A = [[2,0,0],[0.3,1,0],[0,0.1,0.5]] by columns, a stretch and two shears.
+  - Every use's `pcurve_edge_gap` upper bound, at width zone/8, is within D10's sum: the edge's reach plus the zone.
+  - Volume, first and second moments equal the closed form carried through the map: V' = |det| V, F' = |det| (A F + V d), S' = |det| (A S A^T + d (A F)^T + (A F) d^T + V d d^T). The tolerance is what the gap can move: the sum times the area, times a length per moment order.
+  - The pin's transform tests that assert volumes were not used as the judge.
+- **scx-brep, new tests:**
+  - `a_surface_of_revolution_is_refitted_under_a_map_not_similar`: the four kinds under diag(2,1,1) finish. Every point moves as the map takes it, and each pcurve lies on its moved edge.
+  - `a_stretch_refits_an_on_chart_pcurve`: an oblique spherical cap whose rim pcurve is `OnChart`, under a skew stretch. The rim's use is fitted and lies on its edge within its reach.
+  - `the_fitting_writer_fits_a_circle_on_a_nurbs_disk`: the cap's disk as a NURBS plane. The circle is fitted, certified and within zone/2, with no raise. The body finishes and passes the dense judge.
+  - `the_fitting_writer_fits_each_edge_once`: one edge in two loops is fitted once. A stopped search is `Fit`, `Cancelled`.
+- **Removed test, on purpose.** `a_surface_of_revolution_refuses_a_map_not_similar` proved that the stretch was refused as `Unsupported` `map_not_similar` and left the draft unchanged. That refusal is what this row lifts. The test above replaces it.
+
+### Costs
+
+All measured with throwaway counters, none committed.
+
+- **Existing work.** None added. Over `cargo nextest run -p scx-brep -p scx-mass` (214 tests), the writer fitted only in the new `fitted_loops` tests (5 calls), and the refit ran only in the new non-similar tests (23 faces, 3 of them fitted). The difftest groups `t_transform` and `t_pcurve_write` fitted nothing. The exact and projecting paths make the same `pcurve_of` calls as before. A similar map takes the same path as before.
+- **The refit with nothing to fit.** On the generated bodies, every cylinder, cone, sphere and torus pcurve is kept or moved exactly: `AngleLine`, seam `Line`s and the caps' `Ellipse2`. One body's transform is 13 to 47 µs, release.
+- **A fit in the refit.** The oblique cap's `OnChart` rim takes 77 to 142 ms for the transform, release, almost all of it in the fit at the zone. The writer's circle on a NURBS plane takes 35 to 39 ms: 32 fits and 98k to 113k budget units at an aim of 5e-6. That matches FT5's 78 spans and 718k units at 1e-6.
+- **The truth test's gap check.** It costs 1.4 s (sphere) and 7.4 s (torus) in release. That cost is in the test only.
+
+### Choices (for and against)
+
+- **`transform` keeps its signature. The refit's fits run on an internal unlimited budget.**
+  - For: no change for about 12 callers. The fit's span cap is constant, so it ends. The fit inverts the old analytic surface in closed form; inverting the NURBS image costs about 2.2 s per circle (FT4).
+  - Against: an unbudgeted search inside a map. A body with many oblique sections pays about 0.1 s per rim.
+  - Follow-up, not blocking: give `transform` a `Budget`/`Stop`, or reparametrize `OnChart` exactly. An `OnChart` reads the 3-D curve at its own parameter, so the shifted pcurve is that curve through the shift, which could be a new exact kind.
+- **A pair of signatures, not one.** The writer adds `fitted_loops` and `write_pcurves_fitting` next to the exact writers rather than making every caller pass a budget.
+  - For: exact callers (every constructor today) do no added work, and none needs a budget.
+  - Against: two signatures per operation. Under the honest-signatures goal this is a stepping stone. SP5 (`scx-step` `build.rs`, today `Pending { Waits::PcurveFit }`) and BO23 should move to `fitted_loops`. Once all callers have, the exact writer can become its `Mode::Exact` case.
+- **D10's "face accuracy" is zero.** A face records no accuracy (`FaceRecord` has none; its surface is exact), so the aim is approximation plus the edge's accuracy, plus G.
+  - Against: a future face accuracy (an offset, a refit image) would need to join the aim. That is one field in `Fitter`.
+- **`FitCause` is a Copy mirror of `PcurveFitError` without `Missed { fit }`.** `PcurveWriteError` is Copy and wrapped in about 100 places, and `Missed` carries a boxed fit.
+  - For: no API ripple. A `Missed` with a finite bound is recorded rather than refused anyway.
+  - Against: a second enum that must track FT5's variants. Its kinds and names are the same strings.
+- **The writer does not keep an earlier fit.** `write_pcurves_fitting` refits each call.
+  - For: simple and deterministic.
+  - Against: a face written twice fits twice. The projecting writer's same-bits rule could be borrowed when a caller needs it.
+
+### Open
+
+- An `OnChart` pcurve with an exact move would make the refit fit-free on every analytic face.
+- The writer's G retry runs once. A curve whose certified gap shrinks as the search refines could, rarely, need a second pass.
