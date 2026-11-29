@@ -1089,23 +1089,40 @@ fn nearest_first(loops: &mut [ExactLoop], domain: &UvDomain) -> Result<(), Pcurv
         if m == [0.0, 0.0] {
             continue;
         }
-        let d = Vec2::new(
+        for u in uses.iter_mut() {
+            u.geom =
+                moved(&u.geom, m, periods).ok_or(PcurveWriteError::NeedsFit { edge: u.edge })?;
+        }
+        *c += Vec2::new(
             m[0] * periods[0].unwrap_or(0.0),
             m[1] * periods[1].unwrap_or(0.0),
         );
-        for u in uses.iter_mut() {
-            u.geom = match &u.geom {
-                UseGeom::Point(p) => UseGeom::Point(*p + d),
-                UseGeom::Pcurve { curve, interval } => UseGeom::Pcurve {
-                    curve: shifted(curve, m, periods)
-                        .ok_or(PcurveWriteError::NeedsFit { edge: u.edge })?,
-                    interval: *interval,
-                },
-            };
-        }
-        *c += d;
     }
     Ok(())
+}
+
+/// A use's image on `surface` moved by `m` whole periods along u and v, as [`placed`] moves
+/// a loop after the first (a direction with no period does not move). `None` for a pcurve
+/// whose kind has no exact move by a period.
+#[must_use]
+pub fn moved_by_periods(surface: &Surface, geom: &UseGeom, m: [f64; 2]) -> Option<UseGeom> {
+    let domain = surface.domain();
+    moved(geom, m, [domain.u.period(), domain.v.period()])
+}
+
+/// `geom` moved by `m` whole `periods` along u and v.
+fn moved(geom: &UseGeom, m: [f64; 2], periods: [Option<f64>; 2]) -> Option<UseGeom> {
+    let d = Vec2::new(
+        m[0] * periods[0].unwrap_or(0.0),
+        m[1] * periods[1].unwrap_or(0.0),
+    );
+    Some(match geom {
+        UseGeom::Point(p) => UseGeom::Point(*p + d),
+        UseGeom::Pcurve { curve, interval } => UseGeom::Pcurve {
+            curve: shifted(curve, m, periods)?,
+            interval: *interval,
+        },
+    })
 }
 
 /// How [`Draft::loop_uses`] treats a use with no exact pcurve.
