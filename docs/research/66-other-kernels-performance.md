@@ -1,6 +1,6 @@
 # 66 - Other kernels: how the fast ones get their speed, and what we can take
 
-Status: **revised after the adversarial review (`reviews/review-66.md`, commit 030a26d); proposed
+Status: **revised after the adversarial review (`reviews/review-66.md`, commit 949e95c); proposed
 for review.** §0 lists every finding and what was done with it.
 
 Scope: Brett's question of 11-27: "Don't forget about the other kernels we investigated, those are

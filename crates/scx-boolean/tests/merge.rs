@@ -380,6 +380,32 @@ fn the_boolean_is_the_selection_over_the_merge_of_its_operands() {
 }
 
 #[test]
+fn a_chain_of_boxes_on_shared_planes_merges_and_selects() {
+    // Each box overlaps the next and shares its side planes with every other: each
+    // walls step meets the last one's walls lying in its coincident faces (BO12b).
+    for n in [3_u32, 5] {
+        let boxes: Vec<Brep> = (0..n)
+            .map(|i| {
+                let x = f64::from(i) * 0.4;
+                cuboid([x, 0.0, 0.0], [x + 1.0, 1.0, 1.0])
+            })
+            .collect();
+        let ops: Vec<&Brep> = boxes.iter().collect();
+        let got = with_cx(|cx| {
+            volume(
+                &merge(&ops, cx)
+                    .unwrap()
+                    .select(&Rule::of(BooleanOp::Union), cx)
+                    .unwrap()
+                    .body,
+            )
+        });
+        let want = 1.0 + 0.4 * f64::from(n - 1);
+        assert!(close(got, want), "{n}: {got} {want}");
+    }
+}
+
+#[test]
 fn a_merge_of_one_operand_selects_it_and_lists_are_bounded() {
     let a = cuboid([0.0; 3], [2.0; 3]);
     let got = with_cx(|cx| {
