@@ -21,7 +21,7 @@ use scx_curve::arcs::Arcs;
 use scx_curve::{
     AngleAxis, AngleLine2, AngleWave2, Chart, ChartKind, Circle, Circle2, Curve, Curve2,
     CurveError, Degenerate, Ellipse, Ellipse2, Hyperbola, Hyperbola2, Line, Line2, OnChart,
-    Parabola, Parabola2,
+    Parabola, Parabola2, ParamShift,
 };
 use scx_num::Length;
 use scx_num::extent1d::Extent1d;
@@ -380,9 +380,18 @@ fn curves2(seed: u64, n: usize) -> Vec<Curve2> {
                 let over = Extent1d::new(start, start + 0.1 + rng.next_f64()).unwrap();
                 let mut end = || Point2::new(signed(&mut rng, 4.0), signed(&mut rng, 4.0));
                 let ends = [end(), end()];
-                Curve2::from(
-                    OnChart::new(Curve::Circle(circle.unwrap()), chart, over, ends).unwrap(),
-                )
+                let made = OnChart::new(Curve::Circle(circle.unwrap()), chart, over, ends).unwrap();
+                // Every third one is seen through a parameter shift, so the
+                // shifted tag round-trips too.
+                let j = i / 9;
+                let made = match ParamShift::try_affine(
+                    0.25 * (j % 7) as f64 - 0.5,
+                    1.0 + 0.5 * (j % 5) as f64,
+                ) {
+                    Some(shift) if j % 3 == 0 => made.reparametrized(shift).unwrap(),
+                    _ => made,
+                };
+                Curve2::from(made)
             }
             _ => Curve2::AngleWave(
                 AngleWave2::new(

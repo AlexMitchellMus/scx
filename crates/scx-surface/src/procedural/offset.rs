@@ -1,0 +1,663 @@
+// Written for solidcorex. Apache-2.0.
+//! [`Offset`]: a surface moved along its unit normal by a distance, held as its definition
+//! `S(u, v) = place(B(±u, ±v) + d N(±u, ±v))`, `N = B_u x B_v / |B_u x B_v|` the base's normal
+//! ([`Surface::normal`]'s), and a net fitted to it once by [`approximate`] (research 77 PK2,
+//! research 55).
+//!
+//! The definition is the surface, as for [`InVolume`](super::InVolume): its uv is the base's
+//! (each direction negated where the surface was reversed, which keeps the points and turns
+//! the surface's own normal), so a face's pcurves carry over unchanged. A point, a jet and an
+//! enclosure read the base and its first partials in one evaluation of the base in a dual
+//! number ([`D1`]) over the caller's scalar, so an enclosure over a box is the interval
+//! Taylor form research 55 certifies, cut at the base's breaks (a C¹ line of the base is
+//! only Lipschitz for the offset, 55 §1). The fit's own enclosures over a box
+//! ([`SurfaceFn::partials_over`], and at a box's centre [`SurfaceFn::partials_at`]) read the
+//! base once in a box jet one order higher and take `B_u`, `B_v` as its exact partials, the
+//! work of one reading of the base where a dual's slopes cost three (research 77).
+//!
+//! The net is FT7's certified fit over the box the caller names. Where the fit's search ends
+//! within the aim, every point of the net over the box is within [`Offset::bound`] of the
+//! definition; where it stops past the aim (its fixed cap, or a floor of the enclosures'
+//! rounding), the offset is [`OffsetProof::Unproven`] with the bound the search reached,
+//! still certified but past the aim (77 §1.3, 04 rows 43 and 93). The offset of a base whose
+//! normal is not defined at a corner of the box or of a piece between its breaks (a pole) is
+//! refused before the fold check, [`ProceduralError::NoNormal`]; at another point of the
+//! fit's grid, by the fit (55 §3).
+//!
+//! # Self-intersection
+//!
+//! The offset is regular, and keeps the base's normal side, exactly where both
+//! `1 - k1 d` and `1 - k2 d` are positive (`k1`, `k2` the principal curvatures along `N`).
+//! With `m = B_u x B_v`, `W = |m|`, `E F G` the first fundamental form and
+//! `L' = B_uu . m` (so `L' = W L`), `M'`, `N'`:
+//!
+//! - `Phi = W^4 - d W (E N' - 2 F M' + G L') + d^2 (L' N' - M'^2) = W^4 (1 - k1 d)(1 - k2 d)`;
+//! - `Psi = W^3 - d (E N' - 2 F M' + G L') / 2 = W^3 (1 - (k1 + k2) d / 2)`.
+//!
+//! Both positive is both factors positive. [`Offset::new`] encloses `Phi` and `Psi` over the
+//! box (the base read in a dual of a dual, cut at its breaks) and bisects: a piece whose
+//! enclosures, natural or centred on its middle, are both above zero is clear; a piece whose
+//! middle cannot be proved clear even as a point is refused,
+//! [`ProceduralError::SelfIntersecting`] with that middle and the least radius of curvature
+//! there on the offset's side. Past [`MAX_FOLD_PIECES`] pieces the
+//! offset is [`OffsetProof::Unproven`] at the first piece left undecided. Nothing is sampled.
+//! A self-intersection that is not local (two far parts of the offset meeting) is not
+//! decided here.
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+use scx_num::budget::{Budget, Stop};
+use scx_num::domain::UvDomain;
+use scx_num::extent2d::Extent2d;
+use scx_num::interval::Ivl;
+use scx_num::jet::SurfaceJet;
+use scx_num::math::Affine;
+use scx_num::ring::Ring;
+use scx_num::trig::{Ranged, Trig};
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+
+use super::ProceduralError;
+use super::base::{
+    Depth, Top, base_eval, breaks, check_nesting, flipped, mapped_net, negated, placed,
+};
+use super::dual::D1;
+use super::series::{MAX, Ser};
+use crate::Surface;
+use crate::approximate::{ApproximateError, BoxJet, Ended, SurfaceAim, SurfaceFn, approximate};
+use crate::error::SurfaceError;
+
+/// The pieces the fold check bisects the box into before the offset is
+/// [`OffsetProof::Unproven`]. The analytic kinds' interval forms in their turn parameters
+/// are loose (a torus's `W^2` spans a factor of two over a hundredth of a turn), so the
+/// centred enclosure decides a margin of one half only below about a hundredth of a turn:
+/// a quarter-turn square needs about 600 pieces, a whole torus about 16,000.
+pub const MAX_FOLD_PIECES: usize = 1 << 16;
+
+/// The depth an offset's base is read at from the top.
+type Below = <Top as Depth>::Prev;
+
+/// A surface moved along its normal by a distance: its definition and the net fitted to it
+/// (module docs).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Offset {
+    base: Surface,
+    distance: f64,
+    place: Affine,
+    flip: [bool; 2],
+    over: Extent2d,
+    aim: f64,
+    net: Arc<NurbsSurface<3>>,
+    bound: f64,
+    proof: OffsetProof,
+}
+
+/// What [`Offset::new`] proved.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum OffsetProof {
+    /// The net is within the aim of the definition over the box and the offset has no fold
+    /// there, both certified.
+    Certified,
+    /// One of the two is not proved (the net's bound still certified, past the aim).
+    Unproven {
+        /// Why the fit stopped ([`Ended::Within`] where it came within the aim).
+        ended: Ended,
+        /// Whether the box is proved free of folds.
+        fold: Fold,
+    },
+}
+
+/// The fold check's answer over the box.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Fold {
+    /// Both factors `1 - k d` are proved positive over the box.
+    Clear,
+    /// The check stopped at [`MAX_FOLD_PIECES`] with the piece around `at` undecided.
+    Undecided {
+        /// The middle of the first undecided piece, in the base's uv.
+        at: Point2,
+    },
+}
+
+impl OffsetProof {
+    /// Whether both the bound within the aim and the absence of folds are proved.
+    #[must_use]
+    pub const fn is_certified(&self) -> bool {
+        matches!(self, Self::Certified)
+    }
+}
+
+impl Offset {
+    /// `base` moved by `distance` along its normal ([`Surface::normal`]'s side; negative
+    /// moves against it), its net fitted within `aim` (in the model's units) over `over`, a
+    /// box of the base's uv: a cubic B-spline net, its bound certified ([`approximate`]),
+    /// after the fold check over the same box (module docs).
+    ///
+    /// # Errors
+    ///
+    /// `Refused`: [`ProceduralError::NotFinite`] for a distance not finite, and
+    /// [`ProceduralError::SelfIntersecting`] where the offset folds over the box, and
+    /// [`ProceduralError::NoNormal`] where the base has no normal at a corner of the box or of
+    /// a piece between its breaks;
+    /// [`ProceduralError::Nested`] (`Unsupported`) for a base holding [`super::base`]'s limit
+    /// of offsets already; [`ProceduralError::Fit`] over the fit's refusals (an aim not
+    /// finite and positive, a box not finite or with no width, a definition not finite on
+    /// the fit's grid, as at a pole of the base), the budget (one unit per evaluation of the
+    /// definition and per piece of the fold check) and the stop flag; and
+    /// [`ProceduralError::NotWithin`] (`Exhausted`) where the fit's search stops with no
+    /// finite bound.
+    pub fn new(
+        base: Surface,
+        distance: Length,
+        over: Extent2d,
+        aim: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, ProceduralError> {
+        Self::capped(base, distance, over, aim, MAX_FOLD_PIECES, budget, stop)
+    }
+
+    /// [`Offset::new`] with the fold check stopped at `cap` pieces: the tests reach the cap
+    /// without the time [`MAX_FOLD_PIECES`] takes in a debug build.
+    fn capped(
+        base: Surface,
+        distance: Length,
+        over: Extent2d,
+        aim: f64,
+        cap: usize,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, ProceduralError> {
+        let d = distance.mm();
+        if !d.is_finite() {
+            return Err(ProceduralError::NotFinite);
+        }
+        check_nesting(&base, 1)?;
+        // The fit's own refusals of the aim and the box, before the fold check spends on them.
+        if !(aim.is_finite() && aim > 0.0) {
+            return Err(ProceduralError::Fit(ApproximateError::Aim { within: aim }));
+        }
+        let (lo, hi) = (over.min(), over.max());
+        if !([lo.x, lo.y, hi.x, hi.y].iter().all(|x| x.is_finite()) && lo.x < hi.x && lo.y < hi.y) {
+            return Err(ProceduralError::Fit(ApproximateError::Domain));
+        }
+        let fold = fold(&base, d, over, cap, budget, stop)?;
+        let def = Def {
+            base: &base,
+            distance: d,
+            place: &Affine::IDENTITY,
+            flip: [false, false],
+        };
+        let source = Source {
+            def,
+            over,
+            breaks: [
+                breaks(&base, ParamAxis::U, over.x_interval()),
+                breaks(&base, ParamAxis::V, over.y_interval()),
+            ],
+        };
+        let fit = approximate(
+            &source,
+            &SurfaceAim {
+                within: aim,
+                degrees: (3, 3),
+            },
+            budget,
+            stop,
+        )
+        .map_err(ProceduralError::Fit)?;
+        let bound = fit.bound.value();
+        if !bound.is_finite() {
+            return Err(ProceduralError::NotWithin {
+                bound,
+                ended: fit.ended,
+            });
+        }
+        let proof = if fit.ended == Ended::Within && fold == Fold::Clear {
+            OffsetProof::Certified
+        } else {
+            OffsetProof::Unproven {
+                ended: fit.ended,
+                fold,
+            }
+        };
+        Ok(Self {
+            base,
+            distance: d,
+            place: Affine::IDENTITY,
+            flip: [false, false],
+            over,
+            aim,
+            net: Arc::new(fit.surface),
+            bound,
+            proof,
+        })
+    }
+
+    /// The surface offset.
+    #[must_use]
+    pub const fn base(&self) -> &Surface {
+        &self.base
+    }
+
+    /// The distance along the base's normal, before [`Offset::place`].
+    #[must_use]
+    pub const fn distance(&self) -> Length {
+        Length::from_mm(self.distance)
+    }
+
+    /// The affine map applied after the offset ([`Affine::IDENTITY`] until the surface is
+    /// transformed): under a map that is not a similarity the surface is the exact image of
+    /// the offset, not an offset of the base's image.
+    #[must_use]
+    pub const fn place(&self) -> &Affine {
+        &self.place
+    }
+
+    /// Whether each direction `[u, v]` runs against the base's.
+    #[must_use]
+    pub const fn flip(&self) -> [bool; 2] {
+        self.flip
+    }
+
+    /// The box the net covers, in this surface's uv.
+    #[must_use]
+    pub const fn over(&self) -> Extent2d {
+        self.over
+    }
+
+    /// The aim the net was fitted within.
+    #[must_use]
+    pub const fn aim(&self) -> f64 {
+        self.aim
+    }
+
+    /// The fitted net, over [`Offset::over`].
+    #[must_use]
+    pub fn net(&self) -> &NurbsSurface<3> {
+        &self.net
+    }
+
+    /// The bound of the net's gap from the definition at the same `uv`, over the net's box:
+    /// certified, every rounding included (past the aim where [`Offset::proof`] says so).
+    #[must_use]
+    pub const fn bound(&self) -> f64 {
+        self.bound
+    }
+
+    /// What was proved when the offset was made.
+    #[must_use]
+    pub const fn proof(&self) -> OffsetProof {
+        self.proof
+    }
+
+    const fn def(&self) -> Def<'_> {
+        Def {
+            base: &self.base,
+            distance: self.distance,
+            place: &self.place,
+            flip: self.flip,
+        }
+    }
+
+    /// `S(u, v)` in any [`Trig`] scalar: a point in `f64`, an enclosure over a box in
+    /// [`Ivl`] (each direction cut at the base's breaks), a procedural base read at depth
+    /// `N` ([`Depth`]).
+    pub(crate) fn eval_at<T: Trig, N: Depth>(&self, u: T, v: T) -> Point3<T> {
+        self.def().eval::<T, N>(u, v, [Approach::Above; 2])
+    }
+
+    /// The partials `S^(i,j)`, `i + j <= D`, from the definition, on the pieces `side` picks
+    /// at a break; NaN past order [`MAX`].
+    pub(crate) fn jet<const D: usize>(
+        &self,
+        uv: Point2,
+        side: [Approach; 2],
+    ) -> SurfaceJet<Vec3, D> {
+        let order = D.min(MAX);
+        let u = Ser::variable(uv.x, 1.0, 0, order);
+        let v = Ser::variable(uv.y, 1.0, 1, order);
+        let p = self.def().eval::<Ser, Below>(u, v, side);
+        SurfaceJet::from_fn(|i, j| {
+            if i + j > MAX {
+                return Vec3::splat(f64::NAN);
+            }
+            Vec3::new(p.x.partial(i, j), p.y.partial(i, j), p.z.partial(i, j))
+        })
+    }
+
+    /// The base's domain, each flipped direction negated.
+    pub(crate) fn domain(&self) -> UvDomain {
+        let d = self.base.domain();
+        let [fu, fv] = self.flip;
+        UvDomain::new(
+            if fu { negated(d.u) } else { d.u },
+            if fv { negated(d.v) } else { d.v },
+        )
+    }
+
+    /// The same surface run the other way along `axis`, `S'(-u, v) = S(u, v)`: the direction
+    /// flipped (the points kept, the surface's normal turned), the net reversed exactly, its
+    /// box negated, the bound and the proof kept.
+    pub(crate) fn reversed(&self, axis: ParamAxis) -> Self {
+        let mut flip = self.flip;
+        let (lo, hi) = (self.over.min(), self.over.max());
+        let over = match axis {
+            ParamAxis::U => {
+                flip[0] = !flip[0];
+                Extent2d::from_bounds(-hi.x, lo.y, -lo.x, hi.y)
+            }
+            ParamAxis::V => {
+                flip[1] = !flip[1];
+                Extent2d::from_bounds(lo.x, -hi.y, hi.x, -lo.y)
+            }
+        };
+        Self {
+            flip,
+            over: over.unwrap_or(self.over),
+            net: Arc::new(self.net.reversed(axis)),
+            ..self.clone()
+        }
+    }
+
+    /// The image under `a`, on the same uv: the placement composed, the net's control
+    /// points mapped and the bound grown by the map's norm and the mapped points' rounding,
+    /// with no refit; the proof kept (an invertible map keeps a regular surface regular).
+    ///
+    /// # Errors
+    ///
+    /// [`SurfaceError::MapNotFinite`]; [`SurfaceError::Nurbs`] where a mapped point
+    /// overflows; [`SurfaceError::Procedural`] with [`ProceduralError::NotFinite`] where the
+    /// grown bound is not finite.
+    pub(crate) fn transformed(&self, a: &Affine) -> Result<Self, SurfaceError> {
+        let (net, bound) = mapped_net(&self.net, self.bound, a)?;
+        Ok(Self {
+            place: *a * self.place,
+            net: Arc::new(net),
+            bound,
+            ..self.clone()
+        })
+    }
+}
+
+/// The definition alone, borrowed: what the fit reads before the value is built.
+#[derive(Clone, Copy)]
+struct Def<'a> {
+    base: &'a Surface,
+    distance: f64,
+    place: &'a Affine,
+    flip: [bool; 2],
+}
+
+impl Def<'_> {
+    /// `place(B + d N)` at the base's `(±u, ±v)`, the base read on the pieces `side` picks at
+    /// a break and, if procedural, at depth `N`.
+    fn eval<T: Trig, N: Depth>(&self, u: T, v: T, side: [Approach; 2]) -> Point3<T> {
+        let [fu, fv] = self.flip;
+        let (bu, su) = flipped(u, side[0], fu);
+        let (bv, sv) = flipped(v, side[1], fv);
+        let b = base_eval::<D1<T>, N>(self.base, D1::u(bu), D1::v(bv), [su, sv]);
+        let bu = [b.x.du, b.y.du, b.z.du];
+        let bv = [b.x.dv, b.y.dv, b.z.dv];
+        let m = cross(bu, bv);
+        let len = (m[0].sqr() + m[1].sqr() + m[2].sqr()).sqrt();
+        let d = T::lift(self.distance);
+        // Each component of a unit vector is in [-1, 1]: a free tightening of an enclosure.
+        let n = m.map(|c| (c / len).clip(-1.0, 1.0));
+        let p = Point3::new(b.x.v + d * n[0], b.y.v + d * n[1], b.z.v + d * n[2]);
+        if *self.place == Affine::IDENTITY {
+            p
+        } else {
+            placed(self.place, p)
+        }
+    }
+}
+
+impl Def<'_> {
+    /// [`eval`](Self::eval) over the box `u x v` in an order-`V - 1` box jet (`W = V + 1`),
+    /// the base read once in an order-`W - 1` jet and `B_u`, `B_v` its exact partials, in
+    /// place of an order-`V - 1` dual's carried slopes: the work of one base reading, not
+    /// three.
+    fn jet<const W: usize, const V: usize>(&self, u: Ivl, v: Ivl) -> [BoxJet<V>; 3] {
+        let [fu, fv] = self.flip;
+        let (bu, su) = flipped(BoxJet::<W>::variable(u, 0), Approach::Above, fu);
+        let (bv, sv) = flipped(BoxJet::<W>::variable(v, 1), Approach::Above, fv);
+        let b = base_eval::<BoxJet<W>, Below>(self.base, bu, bv, [su, sv]);
+        let b = [b.x, b.y, b.z];
+        let m = cross(b.map(|x| x.partial::<V>(0)), b.map(|x| x.partial::<V>(1)));
+        // The partials are in the offset's (u, v): a flip turns its axis's slope, and with
+        // it the cross product, which [`eval`](Self::eval) reads in the base's.
+        let m = if fu == fv { m } else { m.map(|c| -c) };
+        let len = (m[0].sqr() + m[1].sqr() + m[2].sqr()).sqrt();
+        let d = BoxJet::lift(self.distance);
+        // One reciprocal for the three quotients, each `c * (1 / len)` as `c / len` is.
+        let r = BoxJet::lift(1.0) / len;
+        let n = m.map(|c| (c * r).clip(-1.0, 1.0));
+        let p = Point3::new(
+            b[0].to_order::<V>() + d * n[0],
+            b[1].to_order::<V>() + d * n[1],
+            b[2].to_order::<V>() + d * n[2],
+        );
+        let p = if *self.place == Affine::IDENTITY {
+            p
+        } else {
+            placed(self.place, p)
+        };
+        [p.x, p.y, p.z]
+    }
+}
+
+fn cross<T: Ring>(a: [T; 3], b: [T; 3]) -> [T; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn dot<T: Ring>(a: [T; 3], b: [T; 3]) -> T {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// The base's partials to second order over `(u, v)` in `T`, read in a dual of a dual:
+/// `[B_u, B_v, B_uu, B_uv, B_vv]`.
+fn second<T: Trig>(base: &Surface, u: T, v: T) -> [[T; 3]; 5] {
+    let (zero, one) = (D1::lift(0.0), D1::lift(1.0));
+    let u = D1 {
+        v: D1::u(u),
+        du: one,
+        dv: zero,
+    };
+    let v = D1 {
+        v: D1::v(v),
+        du: zero,
+        dv: one,
+    };
+    let b = base_eval::<D1<D1<T>>, Below>(base, u, v, [Approach::Above; 2]);
+    let c = [b.x, b.y, b.z];
+    [
+        c.map(|x| x.v.du),
+        c.map(|x| x.v.dv),
+        c.map(|x| x.du.du),
+        c.map(|x| x.du.dv),
+        c.map(|x| x.dv.dv),
+    ]
+}
+
+/// The fold check's quantities over `(u, v)`: `(W^2, Phi, Psi)` and the mean-curvature
+/// numerator `E N' - 2 F M' + G L'` with `L' N' - M'^2` (module docs).
+struct Shape<T> {
+    w2: T,
+    phi: T,
+    psi: T,
+    mean: T,
+    gauss: T,
+}
+
+fn shape<T: Trig>(base: &Surface, d: f64, u: T, v: T) -> Shape<T> {
+    let [bu, bv, buu, buv, bvv] = second(base, u, v);
+    let m = cross(bu, bv);
+    let w2 = m[0].sqr() + m[1].sqr() + m[2].sqr();
+    let w = w2.sqrt();
+    let (e, f, g) = (dot(bu, bu), dot(bu, bv), dot(bv, bv));
+    let (l, mm, n) = (dot(buu, m), dot(buv, m), dot(bvv, m));
+    let two = T::lift(2.0);
+    let mean = e * n - two * f * mm + g * l;
+    let gauss = l * n - mm.sqr();
+    let d = T::lift(d);
+    Shape {
+        w2,
+        phi: w2.sqr() - d * w * mean + d.sqr() * gauss,
+        psi: w2 * w - d * mean / two,
+        mean,
+        gauss,
+    }
+}
+
+/// Positive over the piece, proved: the natural enclosure `f.v` or the centred one
+/// `f(m) + f_u (u - u_m) + f_v (v - v_m)` (mean value theorem, the partials enclosed over
+/// the piece) above zero. The centred form's width shrinks with the square of the piece's,
+/// the natural form's only with its width, which the products in `Phi` widen many times.
+fn above(f: D1<Ivl>, mid: Ivl, hu: Ivl, hv: Ivl) -> bool {
+    f.v.lo > 0.0 || (mid + f.du * hu + f.dv * hv).lo > 0.0
+}
+
+/// The fold check over `over` (module docs): [`Fold::Clear`], [`Fold::Undecided`] past
+/// `cap` pieces ([`MAX_FOLD_PIECES`] from [`Offset::new`]), or
+/// [`ProceduralError::SelfIntersecting`].
+fn fold(
+    base: &Surface,
+    d: f64,
+    over: Extent2d,
+    cap: usize,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Fold, ProceduralError> {
+    let cuts = |axis, lo: f64, hi: f64, ext| {
+        let mut c = vec![lo];
+        c.extend(breaks(base, axis, ext));
+        c.push(hi);
+        c
+    };
+    let (lo, hi) = (over.min(), over.max());
+    let cu = cuts(ParamAxis::U, lo.x, hi.x, over.x_interval());
+    let cv = cuts(ParamAxis::V, lo.y, hi.y, over.y_interval());
+    let mut queue: VecDeque<[f64; 4]> = VecDeque::new();
+    for u in cu.windows(2) {
+        for v in cv.windows(2) {
+            if let ([u0, u1], [v0, v1]) = (u, v) {
+                queue.push_back([*u0, *u1, *v0, *v1]);
+            }
+        }
+    }
+    // A pole at a corner of the box or of a piece between breaks (a sphere's or a torus's
+    // seam on its axis, a cone's apex): no normal, no offset, found before the pieces near
+    // it are split to the cap.
+    for &u in &cu {
+        for &v in &cv {
+            budget
+                .charge(1)
+                .map_err(|e| ProceduralError::Fit(ApproximateError::Exhausted(e)))?;
+            let w2 = shape(base, d, u, v).w2;
+            if w2.is_nan() || w2 <= 0.0 {
+                return Err(ProceduralError::NoNormal {
+                    at: Point2::new(u, v),
+                });
+            }
+        }
+    }
+    let mut pieces = 0_usize;
+    while let Some([u0, u1, v0, v1]) = queue.pop_front() {
+        stop.check()
+            .map_err(|e| ProceduralError::Fit(ApproximateError::Stopped(e)))?;
+        budget
+            .charge(1)
+            .map_err(|e| ProceduralError::Fit(ApproximateError::Exhausted(e)))?;
+        pieces += 1;
+        let (um, vm) = (u0 + (u1 - u0) / 2.0, v0 + (v1 - v0) / 2.0);
+        let at = shape(base, d, Ivl::from(um), Ivl::from(vm));
+        let s = shape(base, d, D1::u(Ivl::new(u0, u1)), D1::v(Ivl::new(v0, v1)));
+        let (hu, hv) = (Ivl::new(u0 - um, u1 - um), Ivl::new(v0 - vm, v1 - vm));
+        if above(s.phi, at.phi, hu, hv) && above(s.psi, at.psi, hu, hv) {
+            continue;
+        }
+        if at.w2.hi.is_nan() || at.w2.hi <= 0.0 {
+            return Err(ProceduralError::NoNormal {
+                at: Point2::new(um, vm),
+            });
+        }
+        if at.w2.lo > 0.0 && !(at.phi.lo > 0.0 && at.psi.lo > 0.0) {
+            return Err(ProceduralError::SelfIntersecting {
+                at: Point2::new(um, vm),
+                radius: least_radius(base, d, um, vm),
+            });
+        }
+        let room = um > u0 && um < u1 && vm > v0 && vm < v1;
+        if pieces + queue.len() >= cap || !room {
+            return Ok(Fold::Undecided {
+                at: Point2::new(um, vm),
+            });
+        }
+        if u1 - u0 >= v1 - v0 {
+            queue.push_back([u0, um, v0, v1]);
+            queue.push_back([um, u1, v0, v1]);
+        } else {
+            queue.push_back([u0, u1, v0, vm]);
+            queue.push_back([u0, u1, vm, v1]);
+        }
+    }
+    Ok(Fold::Clear)
+}
+
+/// The least radius of curvature at `(u, v)` on the offset's side: `1 / k` for the principal
+/// curvature `k` with the largest `k d`.
+fn least_radius(base: &Surface, d: f64, u: f64, v: f64) -> f64 {
+    let s = shape(base, d, u, v);
+    let w = s.w2.sqrt();
+    let h = s.mean / (2.0 * s.w2 * w);
+    let k = s.gauss / s.w2.sqr();
+    let r = (h * h - k).max(0.0).sqrt();
+    let kd = if d >= 0.0 { h + r } else { h - r };
+    1.0 / kd.abs()
+}
+
+/// The definition over the box, for [`approximate`].
+struct Source<'a> {
+    def: Def<'a>,
+    over: Extent2d,
+    breaks: [Vec<f64>; 2],
+}
+
+impl SurfaceFn<3> for Source<'_> {
+    fn domain(&self) -> Extent2d {
+        self.over
+    }
+
+    fn breaks(&self, axis: ParamAxis) -> &[f64] {
+        let [u, v] = &self.breaks;
+        match axis {
+            ParamAxis::U => u,
+            ParamAxis::V => v,
+        }
+    }
+
+    fn eval<T: Trig>(&self, u: T, v: T) -> [T; 3] {
+        let p = self.def.eval::<T, Below>(u, v, [Approach::Above; 2]);
+        [p.x, p.y, p.z]
+    }
+
+    fn partials_over(&self, u: Ivl, v: Ivl) -> SurfaceJet<[Ivl; 3], 3> {
+        BoxJet::partials(&self.def.jet::<5, 4>(u, v))
+    }
+
+    fn partials_at(&self, u: f64, v: f64) -> SurfaceJet<[Ivl; 3], 2> {
+        BoxJet::partials(&self.def.jet::<4, 3>(Ivl::from(u), Ivl::from(v)))
+    }
+}
+
+#[cfg(test)]
+mod tests;

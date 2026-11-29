@@ -39,7 +39,9 @@
 //!   whether it does ([`OnSurface`]), the roots skipped where a closed-form bound proves it.
 //! - Offset: [`Surface::offset`] and each analytic kind's `offset`, the surface of the points
 //!   `p + d n(p)` as the same kind with the same uv, in closed form, or a typed
-//!   [`OffsetError`] where it collapses (research 80 `OF2a`).
+//!   [`OffsetError`] where it collapses (research 80 `OF2a`); a NURBS or procedural surface
+//!   offsets to [`Definition::Offset`] over a box, an offset of an offset folded into one
+//!   (research 80 `OF2`).
 //! - [`plane_bound`]: how far a piece of one plane, over its box, lies from another plane, in
 //!   closed form; planes that cross at an angle or face each other are typed ([`NotNear`])
 //!   (research 74 §42.5, §46).
@@ -151,11 +153,13 @@ pub use invert::{Closest, Foot, Inversion};
 pub use meet::{Meet, MeetError, points_meet};
 pub use offset::{Collapse, OffsetError};
 pub use one_plane::{CREASE, NotNear, plane_bound};
-pub use pcurve::{Check, CurveKind, PcurveError, SurfaceKind, pcurve_of, pcurve_of_projection};
+pub use pcurve::{
+    Check, CurveKind, PcurveError, SurfaceKind, near_form, pcurve_of, pcurve_of_projection,
+};
 pub use plane::Plane;
 pub use procedural::{
-    Definition, Extrusion, InVolume, Motion, NetProof, PathMotion, Procedural, ProceduralError,
-    RadialLaw, Revolution, Screw, Sweep,
+    BlendSurface, Definition, Extrusion, Fold, InVolume, MAX_FOLD_PIECES, Motion, NetProof, Offset,
+    OffsetProof, PathMotion, Procedural, ProceduralError, RadialLaw, Revolution, Screw, Sweep,
 };
 pub use project::{ProjectError, Projected, drop_curve, project_curve};
 pub use recognize::{Candidate, Recognized, Written, candidates, recognize, recognize_written};

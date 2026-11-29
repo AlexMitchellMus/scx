@@ -21,6 +21,12 @@
 //!   enclosure moves the range most, until its range is within the tolerance. A trim that is
 //!   itself the maximum (a cut of a cylinder at `z = 0.3`) leaves no cell at all: the
 //!   boundary term is the answer.
+//! - **A sphere** needs no interior search (research 74 §55c): a coordinate's only critical
+//!   point on it that can be a largest value is the centre plus the radius along the axis. A
+//!   face that holds that point reaches it; a face that proves it outside has its largest
+//!   value on the boundary. Only where the face's region test cannot tell does the search
+//!   run. The search's cells each ask the region, which is what made a sphere's view cost
+//!   milliseconds.
 //!
 //! The tolerance is a thousandth of the body's coincidence zone (and never below the rounding
 //! of the entity's coordinates), so the box exceeds the true one by about that and by the
@@ -31,14 +37,18 @@
 //! caller's [`Scratch`] with the work it cost, in cells enclosed. The entry holds the full
 //! input the answer was computed from (curve and interval; surface and every use's pcurve,
 //! sense and edge), and a hit needs it equal, so a hash collision only replaces an entry. A
-//! hit charges the recorded work at once, so a budget stops at the same place warm or cold.
-//! Only a finished answer is kept. The body is `&Brep` and nothing is written to it.
+//! curve or surface held behind an `Arc` is equal at once when it is the entry's own
+//! allocation (the entry keeps it alive, and it is never changed in place), so a warm hit on
+//! a large polyline does not read its points (74 §55g). A hit charges the recorded work at
+//! once, so a budget stops at the same place warm or cold. Only a finished answer is kept.
+//! The body is `&Brep` and nothing is written to it.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use scx_brep::op::{Cx, Scratch};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, Face, UseGeom, UvSide};
-use scx_curve::Curve;
+use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -132,7 +142,7 @@ struct Run<'a> {
 }
 
 /// What an edge's raw box is computed from.
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 enum EdgeIn {
     Curve(Curve, Extent1d),
     Point(Point3),
@@ -148,13 +158,84 @@ struct EdgeEntry {
 
 /// What a face's raw box is computed from: its surface and, per loop, each use's sense,
 /// pcurve and edge input.
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 struct FaceIn {
     /// How far the entity's box is grown (its accuracy and the zone): the search reads the
     /// loose box, which carries it.
     margin: f64,
     surface: Surface,
     loops: Vec<Vec<(Sense, UseGeom, EdgeIn)>>,
+}
+
+/// Equal inputs (the memo's hit test). A NURBS curve, a chart pcurve, a NURBS surface or a
+/// procedural surface is shared behind an `Arc` and never changed in place, so one that is the
+/// same allocation is equal without reading its points: an entry keeps its input alive, so
+/// its allocation cannot be reused by another curve while the entry stands. Anything else is
+/// compared in full.
+impl PartialEq for EdgeIn {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Curve(a, ia), Self::Curve(b, ib)) => ia == ib && same_curve(a, b),
+            (Self::Point(a), Self::Point(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+impl PartialEq for FaceIn {
+    fn eq(&self, other: &Self) -> bool {
+        self.margin == other.margin
+            && same_surface(&self.surface, &other.surface)
+            && self.loops.len() == other.loops.len()
+            && self.loops.iter().zip(&other.loops).all(|(a, b)| {
+                a.len() == b.len()
+                    && a.iter().zip(b).all(|((sa, ga, ea), (sb, gb, eb))| {
+                        sa == sb && same_use(ga, gb) && ea == eb
+                    })
+            })
+    }
+}
+
+/// [`EdgeIn`]'s equality on curves: the same shared NURBS, or equal.
+fn same_curve(a: &Curve, b: &Curve) -> bool {
+    match (a, b) {
+        (Curve::Nurbs(x), Curve::Nurbs(y)) => Arc::ptr_eq(x, y) || x == y,
+        _ => a == b,
+    }
+}
+
+/// [`FaceIn`]'s equality on a use's geometry: the same shared pcurve (a NURBS curve, or a
+/// 3-D curve through a chart), or equal.
+fn same_use(a: &UseGeom, b: &UseGeom) -> bool {
+    match (a, b) {
+        (
+            UseGeom::Pcurve {
+                curve: ca,
+                interval: ia,
+            },
+            UseGeom::Pcurve {
+                curve: cb,
+                interval: ib,
+            },
+        ) => {
+            ia == ib
+                && match (ca, cb) {
+                    (Curve2::Nurbs(x), Curve2::Nurbs(y)) => Arc::ptr_eq(x, y) || x == y,
+                    (Curve2::OnChart(x), Curve2::OnChart(y)) => Arc::ptr_eq(x, y) || x == y,
+                    _ => ca == cb,
+                }
+        }
+        _ => a == b,
+    }
+}
+
+/// [`FaceIn`]'s equality on surfaces: the same shared NURBS or procedural surface, or equal.
+fn same_surface(a: &Surface, b: &Surface) -> bool {
+    match (a, b) {
+        (Surface::Nurbs(x), Surface::Nurbs(y)) => Arc::ptr_eq(x, y) || x == y,
+        (Surface::Procedural(x), Surface::Procedural(y)) => Arc::ptr_eq(x, y) || x == y,
+        _ => a == b,
+    }
 }
 
 struct FaceEntry {
@@ -367,6 +448,11 @@ impl Run<'_> {
             }
             best = best.max(v.hi);
         }
+        if let Some((corners, scanned)) = polyline_max(curve, iv, axis, sign) {
+            // One unit for the ends and one for every 256 corners read.
+            self.charge(1 + scanned / 256)?;
+            return Ok(Some(best.max(corners)));
+        }
         let mut stack = vec![(iv.min(), iv.max(), 0u32)];
         while let Some((a, b, depth)) = stack.pop() {
             self.charge(1)?;
@@ -523,8 +609,19 @@ impl Run<'_> {
                     let raw = round_up(side - margin);
                     raw + 4.0 * f64::EPSILON * raw.abs()
                 });
-                let best = match cap {
-                    Some(c) if c <= on_edges + tol => on_edges.max(c),
+                // On a sphere the side has a closed form (`peak`): the surface's own extreme
+                // bounds every face on it, and where the face holds that point or proves it
+                // outside, the search has nothing to add.
+                let peak = peak(face, axis, sign);
+                let cap = match (cap, peak) {
+                    (Some(c), Some((p, _))) => Some(c.min(p)),
+                    (None, Some((p, _))) => Some(p),
+                    (c, None) => c,
+                };
+                let best = match (cap, peak.map(|p| p.1)) {
+                    (Some(c), _) if c <= on_edges + tol => on_edges.max(c),
+                    (Some(c), Some(Some(UvSide::Inside))) => on_edges.max(c),
+                    (_, Some(Some(UvSide::Outside))) => on_edges,
                     _ => self.interior_max(face, uv, axis, sign, on_edges, tol)?,
                 };
                 let slot = if sign > 0.0 {
@@ -669,6 +766,79 @@ fn hull_met(curve: &Curve, a: f64, b: f64, axis: usize, sign: f64, r: Ivl) -> Iv
     } else {
         r
     }
+}
+
+/// On a polyline (a NURBS curve of degree 1, not rational),
+/// the largest of `sign * coordinate(axis)` over the corners strictly inside `iv`, with the
+/// number of knots read; `None` on any other curve, or where `iv` leaves the knot range.
+///
+/// Each span is the segment between two control points, which the curve passes through at
+/// the span's knots (a knot vector holds no interior knot past the degree, so the knots are
+/// single and the curve continuous). The coordinate is
+/// linear on a segment, so over `iv` its largest value is at a corner inside `iv` or at an
+/// end of `iv`: the corners' values are the control points' exact coordinates, and the ends'
+/// enclosures the caller holds. The interval search would find the same largest value to
+/// within its tolerance, reading every span its cells cover (a joint curve of a Boolean can
+/// carry thirty thousand); this reads each knot once.
+fn polyline_max(curve: &Curve, iv: Extent1d, axis: usize, sign: f64) -> Option<(f64, u64)> {
+    let Curve::Nurbs(n) = curve else {
+        return None;
+    };
+    if n.degree() != 1 || n.is_rational() {
+        return None;
+    }
+    let (a, b) = (iv.min(), iv.max());
+    let (lo, hi) = n.knot_vector().ends();
+    if !(lo <= a && a < b && b <= hi) {
+        return None;
+    }
+    let knots = n.knots();
+    let points = n.points();
+    // Degree 1: knot `j` (for `0 < j < len - 1`) is where the curve passes through point
+    // `j - 1`.
+    let first = knots.partition_point(|&k| k <= a);
+    let end = knots.partition_point(|&k| k < b);
+    let mut best = f64::NEG_INFINITY;
+    for j in first..end {
+        let p = points.get(j.checked_sub(1)?)?;
+        let v = sign * p.get(axis).copied()?;
+        if !v.is_finite() {
+            return None;
+        }
+        best = best.max(v);
+    }
+    Some((best, (end.saturating_sub(first)) as u64))
+}
+
+/// On a sphere face, the closed form of one side: an upper bound of `sign * coordinate(axis)`
+/// over the whole sphere (the centre's coordinate plus the radius, rounded up), and where the
+/// face lies against the one point that reaches it; `None` on any other surface.
+///
+/// The coordinate's only critical point on a sphere that can be a largest value is that
+/// point (centre plus radius along the axis; the other, opposite, is the least). So over a
+/// face the largest is there when the face holds it, and on the face's boundary when the face
+/// proves it outside. Where `Face::contains_uv` says `Near` or cannot tell, the caller
+/// searches as for any surface.
+fn peak(face: Face<'_>, axis: usize, sign: f64) -> Option<(f64, Option<UvSide>)> {
+    let Surface::Sphere(s) = face.surface() else {
+        return None;
+    };
+    let o = s.frame().origin();
+    let r = s.radius().mm();
+    let c = sign * pick(o.x, o.y, o.z, axis);
+    let top = round_up(round_up(c) + r);
+    let top = top + 4.0 * f64::EPSILON * top.abs();
+    let p = o + pick(
+        Vec3::new(sign * r, 0.0, 0.0),
+        Vec3::new(0.0, sign * r, 0.0),
+        Vec3::new(0.0, 0.0, sign * r),
+        axis,
+    );
+    let uv = face.uv_box();
+    let foot = match s.invert(p, uv.as_ref()) {
+        scx_surface::Inversion::Inside(f) | scx_surface::Inversion::Outside(f) => f.at,
+    };
+    Some((top, face.contains_uv(foot)))
 }
 
 /// `x` of an enclosure triple by axis.

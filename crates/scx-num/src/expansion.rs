@@ -218,21 +218,6 @@ impl Approx {
         Approx::new(dd::mul((self.hi, self.lo), (o.hi, o.lo)), self.e + o.e)
     }
 
-    /// Whether `|self|` is clearly below (`Some(true)`) or above (`Some(false)`) `|o|`:
-    /// `None` within a relative `2^-90`, nearer than the two approximations can tell.
-    pub(crate) fn clearly_below(self, o: Approx) -> Option<bool> {
-        let (x, y) = self.together(o);
-        let (x, y) = (x.abs(), y.abs());
-        let margin = dd::scale(x.max(y), -90);
-        if x + margin < y {
-            Some(true)
-        } else if y + margin < x {
-            Some(false)
-        } else {
-            None
-        }
-    }
-
     /// `self / o`, for `o` nonzero.
     pub(crate) fn div(self, o: Approx) -> Approx {
         Approx::new(dd::div((self.hi, self.lo), (o.hi, o.lo)), self.e - o.e)

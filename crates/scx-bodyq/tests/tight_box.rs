@@ -17,7 +17,7 @@ use scx_bodyq::{BodyqError, tight_body_box, tight_box, tight_box_charged};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceRecord, LoopRecord,
-    RegionId, ShellId, ShellRecord, UseGeom, VertexId, VertexRecord,
+    RegionId, ShellId, ShellRecord, UseGeom, UvSide, VertexId, VertexRecord,
 };
 use scx_curve::{Circle, Curve, Curve2, Line, Line2};
 use scx_num::budget::{Budget, Stop};
@@ -270,6 +270,148 @@ fn closed_bodies_are_boxed_to_their_closed_forms() {
     );
 }
 
+/// A sphere's sides have a closed form (research 74 §55c): where the face holds the point of
+/// the sphere that reaches a side, or proves it outside, no search runs. The made sphere (one
+/// face, one seam, two poles) is boxed to its closed form for 38 units of work, where the
+/// search took 815.
+#[test]
+fn a_sphere_is_boxed_without_a_search() {
+    let doc = Document::default();
+    let r = 2.5;
+    let body = scx_testkit::bodies::made::sphere(&Frame::WORLD, Length::from_mm(r), &doc)
+        .unwrap()
+        .body;
+    assert_tight(
+        "made sphere",
+        &body_box(&body),
+        [-r, -r, -r, r, r, r],
+        2.0 * zone(&body),
+    );
+    let stop = Stop::new();
+    let mut scratch = Scratch::new();
+    let mut budget = Budget::unlimited();
+    for f in body.faces() {
+        tight_box_charged(
+            &body,
+            Entity::Face(f.id()),
+            &mut scratch,
+            &mut budget,
+            &stop,
+        )
+        .unwrap();
+    }
+    assert!(budget.used() <= 100, "{} units", budget.used());
+}
+
+/// The cut ball's sphere face holds the sphere's `+y` point in neither its region nor its
+/// boundary: it is the centre of the cut, level on both its `u` and `v` lines with a vertex
+/// or piece end, which the boundary ray test now tells by an oblique ray (research 74 §55e).
+/// So the `+y` side is the cut circle's, `offset`, where it was the sphere's radius, and no
+/// search runs for it.
+#[test]
+fn a_cut_ball_is_boxed_to_its_cut() {
+    let doc = Document::default();
+    let (r, d) = (2.5, 1.0);
+    let made = scx_testkit::bodies::made::cut_sphere(
+        &Frame::WORLD,
+        Length::from_mm(r),
+        Length::from_mm(d),
+        &doc,
+    )
+    .unwrap();
+    let body = made.body;
+    let sphere = body.face(made.faces.sphere).unwrap();
+    let Surface::Sphere(s) = sphere.surface() else {
+        panic!("not a sphere");
+    };
+    let foot = match s.invert(Point3::new(0.0, r, 0.0), sphere.uv_box().as_ref()) {
+        scx_surface::Inversion::Inside(f) | scx_surface::Inversion::Outside(f) => f.at,
+    };
+    assert_eq!(sphere.contains_uv(foot), Some(UvSide::Outside));
+    assert_tight(
+        "cut ball",
+        &body_box(&body),
+        [-r, -r, -r, r, d, r],
+        2.0 * zone(&body),
+    );
+    let stop = Stop::new();
+    let mut scratch = Scratch::new();
+    let mut budget = Budget::unlimited();
+    tight_box_charged(
+        &body,
+        Entity::Face(made.faces.sphere),
+        &mut scratch,
+        &mut budget,
+        &stop,
+    )
+    .unwrap();
+    assert!(budget.used() <= 300, "{} units", budget.used());
+}
+
+/// A polyline (a NURBS curve of degree 1) is boxed at its corners inside the edge's interval
+/// and the interval's ends, with no search: its box is the true one grown by the zone, where
+/// the search could pass it by its tolerance, and the work is a unit for every 256 corners
+/// read, where the search read every span each of its cells covered (research 74 §55e).
+#[test]
+fn a_polyline_is_boxed_at_its_corners() {
+    let n = 3001;
+    let pts: Vec<[f64; 3]> = (0..n)
+        .map(|i| {
+            let t = 0.002 * f64::from(i);
+            [fmath::cos(t * 3.0), fmath::sin(t * 2.0), 0.1 * t]
+        })
+        .collect();
+    let mut knots = vec![0.0];
+    knots.extend((0..n).map(f64::from));
+    knots.push(f64::from(n - 1));
+    let curve = nurbs_curve(1, &knots, &pts, None);
+    let (lo, hi) = (10.25, 2950.5);
+    let body = wire(&curve, lo, hi);
+    let mut truth = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    let ends = [curve.point(lo), curve.point(hi)];
+    let inside = pts
+        .iter()
+        .skip(11)
+        .take(2950 - 11 + 1)
+        .map(|p| Point3::new(p[0], p[1], p[2]));
+    for p in ends.into_iter().chain(inside) {
+        for (i, v) in [p.x, p.y, p.z].into_iter().enumerate() {
+            truth[i] = truth[i].min(v);
+            truth[i + 3] = truth[i + 3].max(v);
+        }
+    }
+    assert_tight(
+        "polyline",
+        &body_box(&body),
+        truth,
+        zone(&body) * (1.0 + 1e-9) + 1e-12,
+    );
+    let stop = Stop::new();
+    let mut budget = Budget::unlimited();
+    let edge = body.edges().next().unwrap().id();
+    tight_box_charged(
+        &body,
+        Entity::Edge(edge),
+        &mut Scratch::new(),
+        &mut budget,
+        &stop,
+    )
+    .unwrap();
+    assert_eq!(
+        budget.used(),
+        6 * (1 + 2940 / 256),
+        "{} units",
+        budget.used()
+    );
+}
+
 /// Every face of a generated curved body whose uv region is its uv box (a wall between
 /// rulings, a lune, a torus patch) is boxed against dense samples of its surface: the box
 /// holds every sample and is not past the samples' hull by more than the sampling's own error
@@ -407,7 +549,7 @@ fn cap(r: f64, c: [f64; 3], alpha: f64) -> Brep {
         b.face(sphere.clone(), vec![(e, sense, pc.clone(), (0.0, TAU))]);
         let body = finish(b.d);
         let f = body.faces().next().unwrap();
-        if f.contains_uv(inside) == Some(scx_brep::UvSide::Inside) {
+        if f.contains_uv(inside) == Some(UvSide::Inside) {
             return body;
         }
     }

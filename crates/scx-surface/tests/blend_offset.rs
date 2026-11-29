@@ -1,13 +1,15 @@
 // Written for solidcorex. Apache-2.0.
 //! A blend's offset as a blend against closed forms (research 80, OF1's truth row): the
 //! offset blend's exact round is the exact round's offset ([`Surface::offset`]), its stations'
-//! centres are the source's, and each place it has no blend is named.
+//! centres are the source's, a NURBS support offsets to its definition, and each place it has
+//! no blend is named.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use std::sync::Arc;
 
 use scx_curve::{Circle, Circle2, Curve, Curve2, Line, Line2};
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Frame2, Sense};
 use scx_num::units::Length;
@@ -17,10 +19,21 @@ use scx_surface::blend::{
     Blend, ExactRound, Fullness, NoIdentityCause, OffsetBlendError, Section, Side, Size,
     SmoothOrder, StationCache, Support,
 };
-use scx_surface::{Collapse, Cylinder, OffsetError, Plane, Surface, SurfaceKind};
+use scx_surface::{Collapse, Cylinder, Definition, OffsetError, Plane, Surface, UvMap};
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
+}
+
+/// [`Blend::offset`] with a loose aim (read only for a NURBS or procedural support).
+fn off(b: &Blend, d: Length) -> Result<Blend, OffsetBlendError> {
+    b.offset(d, 1e-3, &mut Budget::new(50_000_000), &Stop::new())
+}
+
+/// [`Surface::offset`] of an analytic kind (the box, aim and budget are not read).
+fn soff(s: &Surface, d: Length) -> Result<(Surface, UvMap), OffsetError> {
+    let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    s.offset(d, over, 1e-3, &mut Budget::new(1), &Stop::new())
 }
 
 fn frame(origin: Point3, z: Vec3) -> Frame {
@@ -115,10 +128,10 @@ fn boss(big: f64, r: f64, section: Section) -> Blend {
 /// The offset blend's round is the round's offset, and every station keeps its centre with
 /// the radius `r - s_0 d`.
 fn offsets_as_its_round(b: &Blend, d: f64, ts: &[f64]) -> Blend {
-    let off = b.offset(mm(d)).unwrap();
+    let off = off(b, mm(d)).unwrap();
     let s0 = b.supports()[0].side().sign();
     assert!((radius(&off) - (radius(b) - s0 * d)).abs() < 1e-12 * radius(b));
-    let (want, _) = b.exact().unwrap().surface().offset(mm(d)).unwrap();
+    let (want, _) = soff(&b.exact().unwrap().surface(), mm(d)).unwrap();
     let got = off.exact().unwrap().surface();
     match (want, got) {
         (Surface::Cylinder(a), Surface::Cylinder(c)) => {
@@ -219,7 +232,7 @@ fn the_box_chamfer_offsets_to_its_parallel_chamfer() {
     assert!(p.frame().z().dot(n) > 1.0 - 1e-15, "{p:?}");
     let root2 = 2.0_f64.sqrt();
     for d in [-1.0, 0.5, 3.0] {
-        let off = b.offset(mm(d)).unwrap();
+        let off = off(&b, mm(d)).unwrap();
         assert!(
             (radius(&off) - (2.0 + d * (2.0 - root2))).abs() < 1e-12,
             "{off:?}"
@@ -236,7 +249,7 @@ fn the_box_chamfer_offsets_to_its_parallel_chamfer() {
             assert!((f.y + f.z - (48.0 + d * root2)).abs() < 1e-9, "{f:?}");
         }
     }
-    let Err(OffsetBlendError::Collapses { radius, at }) = b.offset(mm(-4.0)) else {
+    let Err(OffsetBlendError::Collapses { radius, at }) = off(&b, mm(-4.0)) else {
         panic!()
     };
     assert!(radius < 0.0);
@@ -249,7 +262,7 @@ fn the_box_chamfer_offsets_to_its_parallel_chamfer() {
 fn collapses_are_named() {
     let b = square(2.0, Section::Circle);
     for d in [2.0, 3.0] {
-        let Err(OffsetBlendError::Collapses { radius, at }) = b.offset(mm(d)) else {
+        let Err(OffsetBlendError::Collapses { radius, at }) = off(&b, mm(d)) else {
             panic!()
         };
         assert_eq!(radius, 2.0 - d);
@@ -259,7 +272,7 @@ fn collapses_are_named() {
     // has passed its axis.
     let b = boss(3.0, 1.0, Section::Circle);
     assert!(matches!(
-        b.offset(mm(-4.0)),
+        off(&b, mm(-4.0)),
         Err(OffsetBlendError::Support {
             support: 1,
             cause: OffsetError::Collapses {
@@ -269,7 +282,7 @@ fn collapses_are_named() {
         })
     ));
     assert!(matches!(
-        b.offset(mm(f64::NAN)),
+        off(&b, mm(f64::NAN)),
         Err(OffsetBlendError::NotFinite { .. })
     ));
 }
@@ -283,7 +296,7 @@ fn the_other_offsets_have_no_identity() {
     };
     let b = square(2.0, smooth);
     assert_eq!(
-        b.offset(mm(0.5)),
+        off(&b, mm(0.5)),
         Err(OffsetBlendError::NoIdentity {
             cause: NoIdentityCause::Section(smooth)
         })
@@ -313,33 +326,37 @@ fn the_other_offsets_have_no_identity() {
         .unwrap()
     };
     assert_eq!(
-        along(Size::Constant(mm(1.0)), Section::Chord).offset(mm(0.5)),
+        off(&along(Size::Constant(mm(1.0)), Section::Chord), mm(0.5)),
         Err(OffsetBlendError::NoIdentity {
             cause: NoIdentityCause::Section(Section::Chord)
         })
     );
     let width = Size::ChordWidth(mm(1.0));
     assert_eq!(
-        along(width, Section::Circle).offset(mm(0.5)),
+        off(&along(width, Section::Circle), mm(0.5)),
         Err(OffsetBlendError::NoIdentity {
             cause: NoIdentityCause::Size(width)
         })
     );
-    let round = along(Size::Constant(mm(1.0)), Section::Circle)
-        .offset(mm(0.5))
-        .unwrap();
+    let round = off(&along(Size::Constant(mm(1.0)), Section::Circle), mm(0.5)).unwrap();
     assert_eq!(radius(&round), 0.5);
+}
 
-    // A NURBS support: its offset is no surface of its kind.
+/// A NURBS support offsets to [`Definition::Offset`] of itself over its own box: a NURBS
+/// plane in place of the square's second plane offsets as the plane does, to the round of
+/// `r - d` on the plane moved by `d`.
+#[test]
+fn a_nurbs_support_offsets_to_its_definition() {
     let flat = Plane::new(frame(Point3::ORIGIN, Vec3::new(0.0, 1.0, 0.0)));
-    let net = flat
-        .to_nurbs(&Extent2d::from_bounds(-10.0, -10.0, 10.0, 10.0).unwrap())
-        .unwrap();
+    let net = Surface::Nurbs(Arc::new(
+        flat.to_nurbs(&Extent2d::from_bounds(-10.0, -10.0, 10.0, 10.0).unwrap())
+            .unwrap(),
+    ));
     let b = Blend::new(
         [
             square(2.0, Section::Circle).supports()[0].clone(),
             support(
-                Surface::Nurbs(Arc::new(net)),
+                net.clone(),
                 Side::Front,
                 rail(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)),
             ),
@@ -349,15 +366,24 @@ fn the_other_offsets_have_no_identity() {
         Section::Circle,
     )
     .unwrap();
-    assert_eq!(
-        b.offset(mm(0.5)),
-        Err(OffsetBlendError::NoIdentity {
-            cause: NoIdentityCause::Support {
-                support: 1,
-                surface: SurfaceKind::Nurbs
-            }
-        })
-    );
+    let o = off(&b, mm(0.5)).unwrap();
+    assert_eq!(radius(&o), 1.5);
+    let moved = o.supports()[1].surface();
+    let Surface::Procedural(p) = moved else {
+        panic!("{moved:?}")
+    };
+    let Definition::Offset(def) = p.definition() else {
+        panic!("{:?}", p.definition())
+    };
+    assert_eq!((def.base(), def.distance().mm()), (&net, 0.5));
+    let (want, _) = soff(&Surface::Plane(flat), mm(0.5)).unwrap();
+    for (u, v) in [(-9.0, -9.0), (0.0, 0.0), (3.0, -7.5), (9.5, 9.5)] {
+        let uv = Point2::new(u, v);
+        assert!(moved.point(uv).distance(want.point(uv)) <= 1e-9, "{uv:?}");
+    }
+    // The analytic square offsets to the same supports and radius.
+    let analytic = off(&square(2.0, Section::Circle), mm(0.5)).unwrap();
+    assert_eq!(radius(&analytic), radius(&o));
 }
 
 /// A circular round across a wedge with a chord width offsets with the width scaled by
@@ -372,7 +398,7 @@ fn a_wedge_width_scales_with_the_radius() {
         Section::Circle,
     )
     .unwrap();
-    let off = b.offset(mm(0.5)).unwrap();
+    let off = off(&b, mm(0.5)).unwrap();
     let Size::ChordWidth(w) = off.size() else {
         panic!()
     };

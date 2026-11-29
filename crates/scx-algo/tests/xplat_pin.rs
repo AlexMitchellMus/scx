@@ -89,7 +89,8 @@ fn vec(r: &mut Rng) -> Vec3 {
     )
 }
 
-/// Circles through three points: exact expansions, then `atan2`.
+/// Circles through three points: the float filter, or exact expansions where it cannot
+/// certify its result, then `atan2`.
 fn circles() -> u64 {
     let mut r = Rng::new(1);
     let mut s = Sink::new();
@@ -102,11 +103,14 @@ fn circles() -> u64 {
                 [r.next_signed_unit() * 10.0, r.next_signed_unit() * 10.0]
             };
         }
-        s.opt(circumcentre_2d(c[0], c[1], c[2]).as_ref().map(|a| &a[..]));
-        match three_point_circle_2d(c[0], c[1], c[2]) {
-            Some((m, rad, sweep)) => s.opt(Some(&[m[0], m[1], rad, sweep])),
-            None => s.opt(None),
-        }
+        s.opt(
+            circumcentre_2d(c[0], c[1], c[2])
+                .ok()
+                .map(|a| [a.point[0], a.point[1], a.bound])
+                .as_ref()
+                .map(|a| &a[..]),
+        );
+        s.opt(arc_values(c).as_ref().map(|a| &a[..]));
     }
     // one at 1e300 beside two at 1e-300, and three nearly on a line
     for c in [
@@ -114,12 +118,25 @@ fn circles() -> u64 {
         [[0.0, 0.0], [1.0, 1.0 + 1e-9], [2.0, 2.0]],
         [[0.0, 0.0], [1.0, 1e-7], [2.0, 0.0]],
     ] {
-        match three_point_circle_2d(c[0], c[1], c[2]) {
-            Some((m, rad, sweep)) => s.opt(Some(&[m[0], m[1], rad, sweep])),
-            None => s.opt(None),
-        }
+        s.opt(arc_values(c).as_ref().map(|a| &a[..]));
     }
     s.0
+}
+
+/// The centre, radius and sweep of the circle through `c`, and their bounds (the filter's
+/// running bounds are computed, so they are hashed too).
+fn arc_values(c: [[f64; 2]; 3]) -> Option<[f64; 7]> {
+    let a = three_point_circle_2d(c[0], c[1], c[2]).ok()?;
+    let m = a.circle.centre;
+    Some([
+        m[0],
+        m[1],
+        a.circle.radius,
+        a.sweep,
+        a.circle.centre_bound,
+        a.circle.radius_bound,
+        a.sweep_bound,
+    ])
 }
 
 /// `Affine`: rotation (sin, cos), scaling, reflection, maps, inverse, boxes.
@@ -369,7 +386,7 @@ fn table() -> Vec<(&'static str, u64)> {
 
 /// The pinned hashes (the same on every platform).
 const PINNED: &[(&str, u64)] = &[
-    ("circles", 0x95647a90fd2227d8),
+    ("circles", 0x888052b0ab1ddfad),
     ("affine", 0x49ab13e94a8125f9),
     ("extents", 0x0f7be59348ab390f),
     ("roots", 0x7d0fc5232d826a2c),

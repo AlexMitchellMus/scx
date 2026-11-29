@@ -12,19 +12,21 @@
 // rack's search takes 4,000 steps rather than 20,000 (a debug-build test) before the same
 // ternary refinement. Added: the closed-form radii and thickness over every case, the flank
 // normal tangent to the base circle, the undercut limit of a sharp rack, the enclosures over
-// intervals, the hub flank's involute form and the series' narrowing near the base circle.
+// intervals and the hub flank's involute form (TE1's test of the series' narrowing near the
+// base circle went with the series in TE3, 79 §26).
 // Outline, hub-from-shaft and fillet-proof tests are TE2's and TE3's.
 //! Truths of the involute tooth, judged by closed forms.
 #![allow(clippy::panic)] // a test helper names the case it fails on
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
+use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::jet::Jet2;
 use scx_nurbs::fit::CurveFn;
 use scx_teeth::{
-    HubSpaces, InvoluteRack, Quantity, RackCut, TeethError, TeethRefusal, inv, roll_angle,
+    HubSpaces, InvoluteRack, Join, Proof, Quantity, RackCut, TeethError, TeethRefusal, inv,
 };
 
 type Point = [f64; 2];
@@ -100,7 +102,7 @@ fn cases() -> Vec<(&'static str, InvoluteRack)> {
 }
 
 fn cut(name: &str, e: &InvoluteRack) -> RackCut {
-    e.cut()
+    e.cut(&mut Budget::unlimited(), &Stop::new())
         .unwrap_or_else(|err| panic!("{name}: refused: {err}"))
 }
 
@@ -297,25 +299,28 @@ fn every_piece_encloses_its_points() {
     }
 }
 
-/// Where the tooth is not undercut, the fillet ends at the flank's start with the same
-/// tangent; where it is, the rack's tangent point lies below the base circle.
+/// The fillet ends where the flank starts. Where the tooth is not undercut it runs in with
+/// the same tangent, at the rack flank's tangent point; where it is, it crosses the flank
+/// above the base circle, at a corner.
 #[test]
 fn the_fillet_runs_into_the_flank_smoothly_unless_the_tooth_is_undercut() {
     for (name, e) in cases() {
         let c = cut(name, &e);
         let (flank, fillet) = (c.flank(), c.fillet());
         let r = c.pitch_radius();
-        if c.is_undercut() {
-            // The flank starts on the base circle; the fillet's end lies above the start.
-            assert!((norm(flank.point(flank.domain().min())) - c.base_radius()).abs() < 1e-12 * r);
-            continue;
-        }
         let (v, phi) = (flank.domain().min(), fillet.domain().max());
+        assert_eq!(c.join().at(), (phi, v), "{name}");
         let (p, q) = (flank.point(v), fillet.point(phi));
         assert!(
             norm([p[0] - q[0], p[1] - q[1]]) < 1e-12 * r,
             "{name}: {p:?} vs {q:?}"
         );
+        if c.is_undercut() {
+            assert!(matches!(c.join(), Join::Crossing { .. }), "{name}");
+            assert!(norm(p) > c.base_radius(), "{name}");
+            continue;
+        }
+        assert!(matches!(c.join(), Join::Tangent { .. }), "{name}");
         let [fx, fy] = flank.eval(Jet2::variable(Ivl::from(v)));
         let [gx, gy] = fillet.eval(Jet2::variable(Ivl::from(phi)));
         let (a, b) = ([fx.d1.mid(), fy.d1.mid()], [gx.d1.mid(), gy.d1.mid()]);
@@ -349,7 +354,9 @@ fn a_sharp_rack_undercuts_below_the_closed_form_count() {
                 tip_round: 0.0,
                 ..shaft_of(1.0, teeth, shift)
             };
-            let Ok(c) = e.cut() else { continue };
+            let Ok(c) = e.cut(&mut Budget::unlimited(), &Stop::new()) else {
+                continue;
+            };
             let z = f64::from(teeth);
             if (z - z_min).abs() > 1e-9 {
                 assert_eq!(
@@ -460,9 +467,9 @@ impl Rack {
     }
 }
 
-/// Every point of the flank and fillet is touched by the rack and never passed through. On
-/// an undercut tooth only the parts TE2's join keeps are checked (the flank's upper half and
-/// the fillet's foot), and the flank's foot on the base circle is shown cut away.
+/// Every point of the flank and fillet, each from its end to the join, is touched by the rack
+/// and never passed through; on an undercut tooth the involute's foot on the base circle is
+/// shown cut away.
 #[test]
 fn an_external_tooth_is_exactly_what_the_rack_leaves() {
     for (name, e) in cases() {
@@ -472,18 +479,10 @@ fn an_external_tooth_is_exactly_what_the_rack_leaves() {
         let tolerance = 2e-8 * e.module;
         let (flank, fillet) = (c.flank(), c.fillet());
         let (d, g) = (flank.domain(), fillet.domain());
-        let (flank_from, fillet_to) = if c.is_undercut() {
-            (
-                0.5 * (d.min() + d.max()),
-                g.min() + 0.05 * (g.max() - g.min()),
-            )
-        } else {
-            (d.min(), g.max())
-        };
-        let mut points: Vec<Point> = samples(flank_from, d.max(), 12)
+        let mut points: Vec<Point> = samples(d.min(), d.max(), 12)
             .map(|v| flank.point(v))
             .collect();
-        points.extend(samples(g.min(), fillet_to, 12).map(|phi| fillet.point(phi)));
+        points.extend(samples(g.min(), g.max(), 12).map(|phi| fillet.point(phi)));
         for p in points {
             let closest = rack.closest(p, window);
             assert!(
@@ -492,7 +491,7 @@ fn an_external_tooth_is_exactly_what_the_rack_leaves() {
             );
         }
         if c.is_undercut() {
-            let foot = rack.closest(flank.point(d.min()), window);
+            let foot = rack.closest(flank.point(c.flank_height(c.base_radius())), window);
             assert!(
                 foot < -tolerance,
                 "{name}: the flank's foot is not cut away ({foot})"
@@ -511,11 +510,309 @@ fn an_external_tooth_is_exactly_what_the_rack_leaves() {
     }
 }
 
+// -------------------------------------------------------------------------------------------
+// The join of an undercut tooth, and its root fillets kept apart
+// -------------------------------------------------------------------------------------------
+
+/// Undercut teeth: the undercut cases above, and the corpus's few-teeth shafts.
+fn undercut_cases() -> Vec<(String, InvoluteRack)> {
+    let mut out: Vec<(String, InvoluteRack)> = cases()
+        .into_iter()
+        .map(|(name, e)| (name.to_owned(), e))
+        .collect();
+    for teeth in [6, 8, 10, 12, 15] {
+        for pa in [14.5, 20.0] {
+            for tip_round in [0.0, 0.25] {
+                let e = InvoluteRack {
+                    module: 1.0,
+                    pressure_angle: deg(pa),
+                    tip_round,
+                    ..shaft_of(1.0, teeth, 0.0)
+                };
+                out.push((format!("{teeth} teeth {pa}° round {tip_round}"), e));
+            }
+        }
+    }
+    out.retain(
+        |(_, e)| matches!(e.cut(&mut Budget::unlimited(), &Stop::new()), Ok(c) if c.is_undercut()),
+    );
+    out
+}
+
+/// The crossing lies on both curves inside the box proved to hold it: the fillet over the
+/// box's angles and the flank over its heights overlap, the box is tight, and the fillet's
+/// points before the crossing lie inside the involute (their angle below the tooth's half
+/// angle at their radius) and those just after it outside.
+#[test]
+fn the_crossing_lies_on_both_curves_inside_its_box() {
+    let cases = undercut_cases();
+    assert!(cases.len() >= 10, "{}", cases.len());
+    for (name, e) in cases {
+        let c = cut(&name, &e);
+        let Join::Crossing { phi, v, proved } = c.join() else {
+            panic!("{name}: not a crossing");
+        };
+        assert!(holds(proved[0], phi) && holds(proved[1], v), "{name}");
+        let (f, g) = (c.fillet().eval(proved[0]), c.flank().eval(proved[1]));
+        for (a, b) in f.iter().zip(&g) {
+            assert!(a.lo <= b.hi && b.lo <= a.hi, "{name}: {f:?} misses {g:?}");
+        }
+        let r = c.pitch_radius();
+        assert!(
+            proved[0].hi - proved[0].lo < 1e-12 && proved[1].hi - proved[1].lo < 1e-12 * r,
+            "{name}: {proved:?}"
+        );
+        let inside = |p: Point| {
+            let radius = norm(p);
+            radius < c.base_radius()
+                || fmath::atan2(p[1], p[0]) < c.half_angle_at(radius).unwrap_or(f64::INFINITY)
+        };
+        let fillet = c.fillet();
+        let from = fillet.domain().min();
+        for t in samples(from, phi - 1e-6 * (phi - from), 400) {
+            assert!(
+                inside(fillet.point(t)),
+                "{name}: outside at {t} before {phi}"
+            );
+        }
+        assert!(
+            !inside(fillet.point(phi + 1e-6 * (phi - from))),
+            "{name}: still inside after {phi}"
+        );
+    }
+}
+
+/// A sharp rack's undercut tooth is made with its crossing proved down to just below
+/// `z_min`.
+#[test]
+fn a_sharp_rack_just_below_z_min_is_joined() {
+    for (pa, ded, shift) in [(20.0, 1.0, 0.0), (20.0, 1.25, 0.0), (14.5, 1.25, 0.1)] {
+        let a = deg(pa);
+        let z_min = 2.0 * (ded - shift) / (fmath::sin(a) * fmath::sin(a));
+        let teeth = z_min.ceil() as u32 - 1;
+        let e = InvoluteRack {
+            pressure_angle: a,
+            dedendum: ded,
+            tip_round: 0.0,
+            ..shaft_of(1.0, teeth, shift)
+        };
+        let c = cut(&format!("{pa}° h {ded} x {shift}: z {teeth}"), &e);
+        assert!(c.is_undercut() && matches!(c.join(), Join::Crossing { .. }));
+    }
+}
+
+/// A sharp rack at exactly `z_min` (30°, depth 1.25: 10 teeth) touches the base circle with
+/// its tangent point, which rounding cannot place on either side: the tooth is made, joined
+/// smoothly at the flank's foot.
+#[test]
+fn a_sharp_rack_at_z_min_is_joined_at_the_foot() {
+    for (module, shift) in [(1.0, 0.0), (2.5, 0.0), (1.0, -0.25)] {
+        let a = deg(30.0);
+        let teeth = (2.0 * (1.25 - shift) / 0.25_f64) as u32;
+        let e = InvoluteRack {
+            pressure_angle: a,
+            tip_round: 0.0,
+            ..shaft_of(module, teeth, shift)
+        };
+        let c = cut(&format!("m {module} x {shift}: z {teeth}"), &e);
+        let (phi, v) = c.join().at();
+        let r = c.pitch_radius();
+        assert!(!c.is_undercut() && matches!(c.join(), Join::Tangent { .. }));
+        let (p, q) = (c.fillet().point(phi), c.flank().point(v));
+        let gap = norm([p[0] - q[0], p[1] - q[1]]);
+        assert!(gap <= 1e-12 * r, "m {module} x {shift}: {gap}");
+        assert!((norm(c.flank().point(v)) - c.base_radius()).abs() <= 1e-9 * r);
+    }
+}
+
+/// The rack's closest approach to the middle of the tooth (the positive x axis) near
+/// `radius`.
+fn deepest(e: &InvoluteRack, radius: f64) -> f64 {
+    let rack = Rack::of(e);
+    let root = e.module * (f64::from(e.teeth) / 2.0 - (e.dedendum - e.shift));
+    let window = fmath::acos((root.max(1e-3) / radius).min(1.0)) + 0.3;
+    samples(0.9 * radius, 1.1 * radius, 100)
+        .map(|along| rack.closest([along, 0.0], window))
+        .fold(f64::INFINITY, f64::min)
+}
+
+fn cut_through(e: &InvoluteRack) -> bool {
+    refusal(&e.cut(&mut Budget::unlimited(), &Stop::new())) == Some(TeethRefusal::CutThrough)
+}
+
+/// A deeply undercut tooth whose two root fillets would cut through each other is refused
+/// exactly where the rack starts to reach the middle of the tooth: drawn back a little less,
+/// the test's own rack never reaches the middle; a little more, it passes through it.
+#[test]
+fn a_tooth_the_rack_would_cut_through_at_its_root_is_refused_exactly_there() {
+    let families = [
+        InvoluteRack {
+            pressure_angle: deg(14.5),
+            tip_round: 0.0,
+            ..shaft_of(2.0, 6, 0.0)
+        },
+        InvoluteRack {
+            pressure_angle: deg(14.5),
+            ..shaft_of(2.0, 6, 0.0)
+        },
+        InvoluteRack {
+            pressure_angle: deg(20.0),
+            thinning: 0.3,
+            dedendum: 1.6,
+            ..shaft_of(1.5, 9, 0.0)
+        },
+        InvoluteRack {
+            pressure_angle: deg(17.5),
+            tip_round: 0.1,
+            ..shaft_of(3.0, 5, 0.0)
+        },
+    ];
+    for family in families {
+        let at = |shift: f64| InvoluteRack { shift, ..family };
+        let made = |shift: f64| {
+            at(shift)
+                .cut(&mut Budget::unlimited(), &Stop::new())
+                .is_ok()
+        };
+        assert!(made(0.0), "{family:?}");
+        let mut through = 0.0;
+        for _ in 0..40 {
+            through -= 0.05;
+            if cut_through(&at(through)) {
+                break;
+            }
+        }
+        assert!(cut_through(&at(through)), "{family:?}");
+        let mut standing = through + 0.05;
+        assert!(made(standing), "{family:?}");
+        for _ in 0..50 {
+            let mid = 0.5 * (standing + through);
+            let got = at(mid).cut(&mut Budget::unlimited(), &Stop::new());
+            if matches!(got, Err(TeethError::NotProved(Proof::FilletSeparation))) {
+                // At the touching shift, within rounding: neither side can be shown.
+                break;
+            }
+            if refusal(&got) == Some(TeethRefusal::CutThrough) {
+                through = mid;
+            } else {
+                standing = mid;
+            }
+        }
+        let (kept, lost) = (at(standing + 1e-3), at(standing - 1e-3));
+        assert!(made(standing + 1e-3) && cut_through(&lost), "{family:?}");
+        // Where the upper fillet of the kept tooth comes closest to the middle of the tooth.
+        let fillet = cut("kept", &kept).fillet();
+        let d = fillet.domain();
+        let nearest = samples(d.min(), d.max(), 4000)
+            .map(|t| fillet.point(t))
+            .min_by(|a, b| fmath::atan2(a[1], a[0]).total_cmp(&fmath::atan2(b[1], b[0])))
+            .unwrap_or_else(|| panic!("{family:?}: no samples"));
+        let radius = norm(nearest);
+        assert!(
+            deepest(&kept, radius) > 0.0,
+            "{family:?}: the rack reaches the middle of a tooth that is kept"
+        );
+        assert!(
+            deepest(&lost, radius) < 0.0,
+            "{family:?}: the rack never reaches the middle of a refused tooth"
+        );
+    }
+}
+
+/// A shaft of six teeth drawn back so far that its outline would cross itself in twelve
+/// places at the root is refused as cut through.
+#[test]
+fn a_deeply_undercut_tooth_is_refused_as_cut_through() {
+    let twelve_crossings = InvoluteRack {
+        module: 2.0,
+        teeth: 6,
+        pressure_angle: deg(14.5),
+        addendum: 1.0,
+        dedendum: 1.25,
+        shift: -0.6,
+        tip_round: 0.0,
+        thinning: 0.0,
+    };
+    for tip_round in [0.0, 0.3] {
+        for thinning in [0.0, 0.1] {
+            let e = InvoluteRack {
+                tip_round,
+                thinning,
+                ..twelve_crossings
+            };
+            assert!(cut_through(&e), "{e:?}");
+        }
+    }
+}
+
+/// Teeth whose root fillet reaches the root circle just short of the middle of the space,
+/// by the relative margins 1e-6, 1e-8 and 1e-12 (the rack's tip round chosen so that its
+/// centre stands at `pitch/2 (1 - eps)`): the first two are made; the last is made or named
+/// unproved, never refused as crossing.
+#[test]
+fn a_fillet_near_the_edge_is_proved_or_named_unproved() {
+    for (teeth, pa) in [(24, 20.0), (30, 25.0), (40, 30.0)] {
+        for eps in [1e-6, 1e-8, 1e-12] {
+            let (sin, cos) = fmath::sin_cos(deg(pa));
+            let half_pitch = PI / 2.0;
+            let s = half_pitch;
+            let depth = 1.25;
+            let rho = ((half_pitch * (1.0 - eps) - s / 2.0) * cos - depth * sin) / (1.0 - sin);
+            let e = InvoluteRack {
+                module: 1.0,
+                teeth,
+                pressure_angle: deg(pa),
+                addendum: 1.0,
+                dedendum: 1.25,
+                shift: 0.0,
+                tip_round: rho,
+                thinning: 0.0,
+            };
+            let made = e.cut(&mut Budget::unlimited(), &Stop::new());
+            if let Ok(c) = &made {
+                let z = f64::from(teeth);
+                let margin = (PI / z - c.fillet().domain().min()) / (PI / z);
+                assert!(
+                    (margin / eps - 1.0).abs() < 0.05,
+                    "{teeth} {pa} {eps}: {margin}"
+                );
+            }
+            assert!(
+                made.is_ok()
+                    || (eps < 1e-8 && made == Err(TeethError::NotProved(Proof::FilletSeparation))),
+                "{teeth} {pa} {eps}: {:?}",
+                made.err()
+            );
+        }
+    }
+}
+
+/// The work is the caller's: a budget spent before the tooth is proved, or a stop, ends it.
+#[test]
+fn a_spent_budget_or_a_stop_ends_the_cut() {
+    for e in [shaft_of(2.0, 20, 0.0), shaft_of(3.0, 7, 0.0)] {
+        let mut budget = Budget::unlimited();
+        assert!(e.cut(&mut budget, &Stop::new()).is_ok());
+        let used = budget.used();
+        assert!(used > 0);
+        assert!(e.cut(&mut Budget::new(used), &Stop::new()).is_ok());
+        let short = e.cut(&mut Budget::new(used - 1), &Stop::new());
+        assert!(matches!(short, Err(TeethError::Exhausted(_))), "{short:?}");
+        let stop = Stop::new();
+        stop.set();
+        let stopped = e.cut(&mut Budget::unlimited(), &stop);
+        assert!(
+            matches!(stopped, Err(TeethError::Stopped(_))),
+            "{stopped:?}"
+        );
+    }
+}
+
 #[test]
 fn what_cannot_be_cut_is_refused_by_its_cause() {
     use TeethRefusal::*;
     let ok = shaft_of(2.0, 20, 0.0);
-    let why = |e: InvoluteRack| refusal(&e.cut());
+    let why = |e: InvoluteRack| refusal(&e.cut(&mut Budget::unlimited(), &Stop::new()));
     assert_eq!(
         out_of_range(why(InvoluteRack { module: 0.0, ..ok })),
         Some(Quantity::Module)
@@ -641,7 +938,11 @@ fn what_cannot_be_cut_is_refused_by_its_cause() {
         );
     }
     // A large count, past the pin's cap of 2000, is fine.
-    assert!(shaft_of(0.01, 100_000, 0.0).cut().is_ok());
+    assert!(
+        shaft_of(0.01, 100_000, 0.0)
+            .cut(&mut Budget::unlimited(), &Stop::new())
+            .is_ok()
+    );
 }
 
 // -------------------------------------------------------------------------------------------
@@ -699,51 +1000,6 @@ fn the_hub_flank_is_the_involute_of_the_base_circle() {
             "normal at {roll}: {along}"
         );
     }
-}
-
-/// Near the base circle the hub flank's enclosure takes the series for its turn: narrower
-/// than the closed form's over the same lengths, and still holding the points.
-#[test]
-fn near_the_base_circle_the_hub_flank_enclosure_is_narrower() {
-    let f = match hub().form() {
-        Ok(f) => f,
-        Err(e) => panic!("{e}"),
-    };
-    let flank = f.flank();
-    let (rb, c) = (f.base_radius(), f.half_at_base());
-    let closed = |l: Ivl| {
-        let u = l / Ivl::from(rb);
-        let psi = Ivl::from(c) - (u - <Ivl as scx_num::trig::Trig>::atan2(u, Ivl::from(1.0)));
-        let rho = (scx_num::trig::Ranged::sqr(l) + Ivl::from(rb) * Ivl::from(rb)).sqrt();
-        let (s, co) = scx_num::trig::Trig::sin_cos(psi);
-        [rho * co, rho * s]
-    };
-    for &(l0, w) in &[(1e-3, 1e-6), (0.01, 1e-4), (0.5, 1e-3), (2.0, 1e-2)] {
-        let l = Ivl::new(l0, l0 + w);
-        let series = flank.eval(l);
-        let plain = closed(l);
-        for t in samples(l.lo, l.hi, 8) {
-            let p = flank.point(t);
-            assert!(holds(series[0], p[0]) && holds(series[1], p[1]), "{t}");
-        }
-        let size = |e: [Ivl; 2]| (e[0].hi - e[0].lo).max(e[1].hi - e[1].lo);
-        println!(
-            "hub flank at {l0} + {w}: width {:.3e} vs closed {:.3e}",
-            size(series),
-            size(plain)
-        );
-        assert!(
-            size(series) <= size(plain),
-            "at {l0}: {series:?} vs {plain:?}"
-        );
-        if l0 < 0.5 {
-            assert!(size(series) < 0.6 * size(plain), "at {l0}: no narrower");
-        }
-    }
-    // The roll angle the flank turns by is the f64 function at a point.
-    let p = flank.point(1.0);
-    let expected = c - roll_angle(1.0 / rb);
-    assert!((fmath::atan2(p[1], p[0]) - expected).abs() < 1e-15);
 }
 
 #[test]

@@ -18,6 +18,7 @@ use std::sync::Arc;
 
 use scx_curve::{Circle, Circle2, Curve, Curve2, Line, Line2};
 use scx_num::Length;
+use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Frame2, Sense};
 use scx_num::hash::Rng;
 use scx_num::vector2d::{Point2, Vec2};
@@ -144,11 +145,13 @@ fn bore_rim() -> Blend {
     );
     Blend::new(
         [
-            support(top, Side::Front, circle_rail(5.0)),
+            // the ball sits below the top; the reversed bore's height runs down its axis
+            // and its u is arc length round it
+            support(top, Side::Back, circle_rail(5.0)),
             support(
                 bore,
                 Side::Back,
-                line_rail(Point2::new(0.0, 9.7), Vec2::new(1.0, 0.0)),
+                line_rail(Point2::new(0.0, -9.7), Vec2::new(5.0, 0.0)),
             ),
         ],
         spine,
@@ -321,7 +324,8 @@ fn a_rims_round_survives_save_and_reopen() {
         }
     }
     for d in [-0.1, 0.05] {
-        let (a, b) = (rim.offset(mm(d)), back.offset(mm(d)));
+        let off = |b: &Blend| b.offset(mm(d), 1e-3, &mut Budget::new(50_000_000), &Stop::new());
+        let (a, b) = (off(&rim), off(&back));
         assert_eq!(a.is_ok(), b.is_ok());
         if let (Ok(a), Ok(b)) = (a, b) {
             assert!(same(&a, &b));
@@ -429,4 +433,43 @@ fn the_rims_record_is_its_size() {
     let rim = bore_rim();
     assert_eq!(bin(&rim).len(), 324);
     assert_eq!(txt(&rim).len(), 179);
+}
+
+/// A blend's face (row BL3) is written as its definition and read back by building and
+/// certifying its net again: the same surface to the bit in both encodings, placed and
+/// flipped as written.
+#[test]
+fn a_blend_face_round_trips_as_its_definition() {
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::math::Affine;
+    use scx_surface::{BlendSurface, Procedural};
+
+    let rim = bore_rim();
+    let along = Extent1d::new(0.0, 1.2).unwrap();
+    let net = rim
+        .to_nurbs(along, 1e-6, &mut Budget::unlimited(), &Stop::new())
+        .unwrap();
+    let turn = Affine::from_axes(
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(-1.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Point3::new(1.0, 2.0, 3.0),
+    );
+    for (place, flip) in [
+        (Affine::IDENTITY, [false, false]),
+        (turn, [true, false]),
+        (turn, [false, true]),
+    ] {
+        let face = BlendSurface::placed(net.clone(), &place, flip).unwrap();
+        let s = Surface::Procedural(Arc::new(Procedural::new(face).unwrap()));
+        let b = bin(&s);
+        let back: Surface = from_bin(&b).unwrap();
+        assert!(s == back && format!("{s:?}") == format!("{back:?}"));
+        assert_eq!(bin(&back), b);
+        let t = txt(&s);
+        let back: Surface = from_txt(&t).unwrap();
+        assert!(s == back && format!("{s:?}") == format!("{back:?}"));
+        assert_eq!(txt(&back), t);
+    }
 }
