@@ -484,7 +484,8 @@ fn centred_start(
     let rate = start_minus_y([Ivl::from(0.0); 4], c_inv, &slope);
     let centred = start_minus_y(mid, c_inv, &at_mid);
     Some(core::array::from_fn(|i| {
-        let (w, c, r) = (wide[i], centred[i], rate[i]);
+        let get = |v: &[Ivl; 4]| v.get(i).copied().unwrap_or_else(Ivl::whole);
+        let (w, c, r) = (get(&wide), get(&centred), get(&rate));
         let c = c + r * dt;
         let (lo, hi) = (w.lo.max(c.lo), w.hi.min(c.hi));
         if lo <= hi { Ivl::new(lo, hi) } else { c }

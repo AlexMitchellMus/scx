@@ -383,7 +383,7 @@ impl Blend {
         let mid = hermite(a, b, 0.5 * (a.t() + b.t()));
         let ts = Ivl::new(a.t() - h * MARGIN, b.t() + h * MARGIN);
         let radius: [f64; 4] = core::array::from_fn(|i| {
-            let (p, q) = (a.station.proved()[i], b.station.proved()[i]);
+            let (p, q) = (at4i(a.station.proved(), i), at4i(b.station.proved(), i));
             let m = at4(mid, i);
             sweep(
                 (p.lo.min(q.lo) - m).abs().max((p.hi.max(q.hi) - m).abs()),
