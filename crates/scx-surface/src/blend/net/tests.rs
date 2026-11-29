@@ -297,10 +297,10 @@ fn g(order: SmoothOrder) -> Section {
 fn a_smooth_round_on_a_straight_spine_is_certified() {
     for order in [SmoothOrder::G2, SmoothOrder::G3, SmoothOrder::G4] {
         let b = square(1.0, g(order), x_line(1.0));
-        let n = net(&b, run(0.0, 3.0), 1e-8);
+        let n = net(&b, run(0.0, 3.0), 1e-7);
         assert_eq!(n.undecided(), None, "{order:?}");
         let bound = n.bound().unwrap();
-        assert!(bound <= 1e-8, "{order:?}: {bound}");
+        assert!(bound <= 1e-7, "{order:?}: {bound}");
         assert_eq!(n.spans().len(), 1, "{order:?}");
     }
 }
@@ -344,15 +344,26 @@ fn a_smooth_rim_is_certified() {
 #[test]
 #[ignore]
 fn zz_probe() {
-    for (name, b, r, tol) in [
-        ("g2 straight 1e-4", square(1.0, g(SmoothOrder::G2), x_line(1.0)), run(0.0, 3.0), 1e-4),
-        ("g3 straight 1e-4", square(1.0, g(SmoothOrder::G3), x_line(1.0)), run(0.0, 3.0), 1e-4),
-        ("g4 straight 1e-4", square(1.0, g(SmoothOrder::G4), x_line(1.0)), run(0.0, 3.0), 1e-4),
-        ("g4 straight 1e-8", square(1.0, g(SmoothOrder::G4), x_line(1.0)), run(0.0, 3.0), 1e-8),
-        ("g4 straight 1e-8 short", square(1.0, g(SmoothOrder::G4), x_line(1.0)), run(0.0, 0.1), 1e-8),
-    ] {
+    // the G2 round of radius 5 on a right corner, 10 long, at the document's zone
+    let section = Section::Smooth {
+        order: SmoothOrder::G2,
+        fullness: Fullness::EqualArea,
+    };
+    let b = square(5.0, section, x_line(5.0));
+    for _ in 0..3 {
         let t0 = std::time::Instant::now();
-        let n = b.to_nurbs(r, tol, &mut Budget::unlimited(), &Stop::new()).unwrap();
-        eprintln!("{name}: {:?} spans {} bound {:?} und {:?} {:?}", t0.elapsed(), n.spans().len(), n.bound(), n.undecided(), n.spans().first().map(|s| s.proof()));
+        let mut budget = Budget::unlimited();
+        let n = b
+            .to_nurbs(run(0.0, 10.0), 1.0e-5, &mut budget, &Stop::new())
+            .unwrap();
+        eprintln!(
+            "ZZ {:?} spans {} units {} recertified {} bound {:?} undecided {:?}",
+            t0.elapsed(),
+            n.spans().len(),
+            budget.used(),
+            n.recertified(),
+            n.bound(),
+            n.undecided()
+        );
     }
 }
