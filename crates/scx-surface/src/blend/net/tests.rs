@@ -369,3 +369,24 @@ fn a_smooth_rim_is_certified() {
     assert_eq!(n.undecided(), None);
     assert!(n.bound().unwrap() <= 1e-3);
 }
+
+#[test]
+#[ignore = "timing probe"]
+fn zz_probe() {
+    let section = Section::Smooth {
+        order: SmoothOrder::G2,
+        fullness: Fullness::EqualArea,
+    };
+    let b = square(5.0, section, x_line(5.0));
+    let n: usize = std::env::var("ZZN").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let t0 = std::time::Instant::now();
+    let mut last = None;
+    for _ in 0..n {
+        let mut budget = Budget::unlimited();
+        let net = b
+            .to_nurbs(run(0.0, 10.0), 1.0e-5, &mut budget, &Stop::new())
+            .unwrap();
+        last = Some((net.spans().len(), budget.used(), net.bound()));
+    }
+    eprintln!("ZZ {:?} per call, {:?}", t0.elapsed() / n as u32, last);
+}
