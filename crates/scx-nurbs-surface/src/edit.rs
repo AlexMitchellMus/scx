@@ -101,9 +101,8 @@ impl<const D: usize> NurbsSurface<D> {
     /// vanish past the domain), [`NurbsError::PointNotFinite`] where a new point overflows.
     pub fn extended(&self, to: Extent2d) -> Result<Self> {
         let d = self.domain();
-        let past = |have: Extent1d, want: Extent1d| {
-            want.min() < have.min() || want.max() > have.max()
-        };
+        let past =
+            |have: Extent1d, want: Extent1d| want.min() < have.min() || want.max() > have.max();
         let mut s = self.clone();
         if past(d.x_interval(), to.x_interval()) {
             [s] = s.edit_lines(ParamAxis::U, |c| Ok([c.extended(to.x_interval())?]))?;

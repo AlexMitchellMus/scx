@@ -131,7 +131,10 @@ const SHORT: NurbsError = NurbsError::Defect {
 
 /// The weights of continued homogeneous points are positive; else the first that is not.
 fn check_positive<const D: usize>(points: &[Weighted<D>], n: usize) -> Result<()> {
-    match points.iter().position(|q| q.weight.is_nan() || q.weight <= 0.0) {
+    match points
+        .iter()
+        .position(|q| q.weight.is_nan() || q.weight <= 0.0)
+    {
         Some(at) => Err(NurbsError::Weight {
             index: at % n.max(1),
             weight: points.get(at).map_or(f64::NAN, |q| q.weight),
@@ -289,7 +292,9 @@ mod tests {
     }
 
     fn close(p: [f64; 3], q: [f64; 3], tol: f64) -> bool {
-        p.iter().zip(&q).all(|(a, b)| (a - b).abs() <= tol * (1.0 + a.abs()))
+        p.iter()
+            .zip(&q)
+            .all(|(a, b)| (a - b).abs() <= tol * (1.0 + a.abs()))
     }
 
     /// The old domain bit for bit (clamped ends), the source's own end-piece continuation
@@ -339,16 +344,31 @@ mod tests {
     /// `(1, 1, e)`, `(1, e, e)`, `(e, e, e)`, by coefficient identity.
     #[test]
     fn the_new_points_are_the_polynomial_blossom() {
-        let a = [[1.0, -2.0, 0.5], [3.0, 1.0, -1.0], [-2.0, 0.25, 4.0], [0.5, 1.5, -0.75]];
+        let a = [
+            [1.0, -2.0, 0.5],
+            [3.0, 1.0, -1.0],
+            [-2.0, 0.25, 4.0],
+            [0.5, 1.5, -0.75],
+        ];
         let f = |x: f64, y: f64, z: f64| {
             let (s1, s2, s3) = ((x + y + z) / 3.0, (x * y + y * z + z * x) / 3.0, x * y * z);
-            core::array::from_fn::<f64, 3, _>(|k| a[0][k] + a[1][k] * s1 + a[2][k] * s2 + a[3][k] * s3)
+            core::array::from_fn::<f64, 3, _>(|k| {
+                a[0][k] + a[1][k] * s1 + a[2][k] * s2 + a[3][k] * s3
+            })
         };
-        let points = vec![f(0.0, 0.0, 0.0), f(0.0, 0.0, 1.0), f(0.0, 1.0, 1.0), f(1.0, 1.0, 1.0)];
+        let points = vec![
+            f(0.0, 0.0, 0.0),
+            f(0.0, 0.0, 1.0),
+            f(0.0, 1.0, 1.0),
+            f(1.0, 1.0, 1.0),
+        ];
         let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
         let c = NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, None).unwrap();
         let e = c.extended(ext(0.0, 2.5)).unwrap();
-        assert_eq!(e.knots(), &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.5, 2.5, 2.5, 2.5]);
+        assert_eq!(
+            e.knots(),
+            &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.5, 2.5, 2.5, 2.5]
+        );
         assert_eq!(&e.points()[..4], c.points());
         let want = [f(1.0, 1.0, 2.5), f(1.0, 2.5, 2.5), f(2.5, 2.5, 2.5)];
         for (got, want) in e.points()[4..].iter().zip(want) {
@@ -373,7 +393,10 @@ mod tests {
         for i in 0..=70 {
             let t = -1.5 + 3.5 * f64::from(i) / 70.0;
             let p = e.point(t, Approach::Above).unwrap();
-            assert!((p[0].hypot(p[1]) - 1.0).abs() <= 1e-14, "at {t}: {p:?}");
+            assert!(
+                (scx_num::fmath::hypot(p[0], p[1]) - 1.0).abs() <= 1e-14,
+                "at {t}: {p:?}"
+            );
         }
     }
 
@@ -385,7 +408,10 @@ mod tests {
         let c = NurbsCurve::new(knots, points, Some(vec![1.0, 5.0, 0.1])).unwrap();
         // The blossom's weight f(1, e) = 5 (1 - e) + 0.1 e is negative at e = 3.
         let err = c.extended(ext(0.0, 3.0)).unwrap_err();
-        assert!(matches!(err, NurbsError::Weight { index: 3, .. }), "{err:?}");
+        assert!(
+            matches!(err, NurbsError::Weight { index: 3, .. }),
+            "{err:?}"
+        );
         assert!(c.extended(ext(0.0, 1.01)).is_ok());
     }
 
@@ -396,8 +422,14 @@ mod tests {
         for rational in [false, true] {
             let a = cubic(false, rational);
             let b = {
-                let w = a.weights().map(|w| w.iter().map(|x| x * 1.5 + 0.25).collect());
-                let pts = a.points().iter().map(|p| [p[1], -p[0], p[2] + 1.0]).collect();
+                let w = a
+                    .weights()
+                    .map(|w| w.iter().map(|x| x * 1.5 + 0.25).collect());
+                let pts = a
+                    .points()
+                    .iter()
+                    .map(|p| [p[1], -p[0], p[2] + 1.0])
+                    .collect();
                 NurbsCurve::new(a.knot_vector().clone(), pts, w).unwrap()
             };
             let all = CompatibleCurves::from_curves(&[a.clone(), b.clone()]).unwrap();

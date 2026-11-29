@@ -1495,6 +1495,9 @@ impl Profile {
     }
 }
 
+/// The joints an extension left: each continued NURBS generator end, as (direction, old end).
+type Joints = Vec<(ParamAxis, f64)>;
+
 impl Procedural {
     /// The same surface over a domain that covers `to`, with the joints a continued NURBS
     /// generator left (direction, old end): a revolution's generator, an extrusion's
@@ -1509,10 +1512,7 @@ impl Procedural {
     /// surface carried through a volume map; [`SurfaceError::Nurbs`] for a NURBS generator
     /// whose continuation is refused; [`SurfaceError::Procedural`] where the extended
     /// definition's net cannot be built (overflow, [`ProceduralError::TooFine`]).
-    pub(crate) fn extended(
-        &self,
-        to: Extent2d,
-    ) -> Result<Option<(Self, Vec<(ParamAxis, f64)>)>, SurfaceError> {
+    pub(crate) fn extended(&self, to: Extent2d) -> Result<Option<(Self, Joints)>, SurfaceError> {
         let (tu, tv) = (to.x_interval(), to.y_interval());
         let d = self.domain();
         let outside = |axis: ParamAxis, e: Extent1d| SurfaceError::OutsideDomain {
@@ -2499,7 +2499,7 @@ mod tests {
         Extent2d::from_bounds(u0, v0, u1, v1).unwrap()
     }
 
-    fn extended(p: &Procedural, to: Extent2d) -> (Procedural, Vec<(ParamAxis, f64)>) {
+    fn extended(p: &Procedural, to: Extent2d) -> (Procedural, Joints) {
         p.extended(to).unwrap().unwrap()
     }
 
@@ -2515,7 +2515,7 @@ mod tests {
             for j in 0..=20 {
                 let uv = Point2::new(f64::from(i) / 20.0, -0.5 + 2.0 * f64::from(j) / 20.0);
                 let p = e.point(uv);
-                let r = p.x.hypot(p.y);
+                let r = fmath::hypot(p.x, p.y);
                 assert!((r - (2.0 - p.z / 3.0)).abs() <= 1e-14 * 8.0, "{uv:?}");
                 if (0.0..=1.0).contains(&uv.y) {
                     assert_eq!(p, c.point(uv), "the same surface on the old domain");
@@ -2556,7 +2556,12 @@ mod tests {
     /// same conic; more than a turn, or more than a revolution's period, is refused.
     #[test]
     fn an_extended_conic_revolution_keeps_its_conic() {
-        let f = Frame::new(Point3::new(4.0, 1.0, 2.0), Vec3::new(0.2, 1.0, 0.1), Vec3::X).unwrap();
+        let f = Frame::new(
+            Point3::new(4.0, 1.0, 2.0),
+            Vec3::new(0.2, 1.0, 0.1),
+            Vec3::X,
+        )
+        .unwrap();
         let circle = Curve::Circle(Circle::new(f, Length::from_mm(1.0), Sense::Reversed).unwrap());
         let s = rev(&circle, ext(-FRAC_PI_2, core::f64::consts::PI));
         assert_eq!(s.domain().v, ParamDomain::Bounded(ext(-0.25, 0.5)));

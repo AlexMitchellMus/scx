@@ -246,10 +246,9 @@ impl fmt::Display for SurfaceError {
             Self::NotSimilar => f.write_str(
                 "the transform is not a similarity, so the image is not a surface of the kind",
             ),
-            Self::NotExtendable { axis, kind } => write!(
-                f,
-                "extending a {kind} along {axis} is not built yet"
-            ),
+            Self::NotExtendable { axis, kind } => {
+                write!(f, "extending a {kind} along {axis} is not built yet")
+            }
             Self::Nurbs(_) => f.write_str("the NURBS surface could not be built or edited"),
             Self::Procedural(_) => f.write_str("the procedural surface could not be built"),
             Self::NurbsIntersection => {

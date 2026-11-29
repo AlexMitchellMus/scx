@@ -353,7 +353,9 @@ fn check_count(
 
 /// Each run of `n` values reversed, the runs in order.
 fn runs_backwards<T: Copy>(values: &[T], n: usize) -> Vec<T> {
-    lines(values, n).flat_map(|c| c.iter().rev().copied()).collect()
+    lines(values, n)
+        .flat_map(|c| c.iter().rev().copied())
+        .collect()
 }
 
 /// The curves' runs of `n` values (`n >= 1` for every knot vector).

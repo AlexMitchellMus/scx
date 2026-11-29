@@ -19,6 +19,7 @@
 use std::sync::Arc;
 
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath::{self, hypot};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -79,12 +80,12 @@ fn analytic_kinds_are_themselves_and_on_their_closed_forms() {
         (
             Surface::Cylinder(Cylinder::new(f, mm(r), Sense::Forward).unwrap()),
             boxed(-3.0, -50.0, 3.0 * r, 80.0),
-            Box::new(move |p: [f64; 3]| p[0].hypot(p[1]) - r),
+            Box::new(move |p: [f64; 3]| hypot(p[0], p[1]) - r),
         ),
         (
             Surface::Cone(Cone::new(f, mm(r), half, Sense::Forward).unwrap()),
-            boxed(-0.3, -r / half.tan() + 0.5, 0.6, 40.0),
-            Box::new(move |p: [f64; 3]| p[0].hypot(p[1]) - (r + half.tan() * p[2])),
+            boxed(-0.3, -r / fmath::tan(half) + 0.5, 0.6, 40.0),
+            Box::new(move |p: [f64; 3]| hypot(p[0], p[1]) - (r + fmath::tan(half) * p[2])),
         ),
         (
             Surface::Sphere(Sphere::new(f, mm(r), Sense::Forward).unwrap()),
@@ -94,7 +95,7 @@ fn analytic_kinds_are_themselves_and_on_their_closed_forms() {
         (
             Surface::Torus(Torus::new(f, mm(big), mm(r), Sense::Forward).unwrap()),
             boxed(-0.5, 0.25, 0.5, 1.25),
-            Box::new(move |p: [f64; 3]| (p[0].hypot(p[1]) - big).hypot(p[2]) - r),
+            Box::new(move |p: [f64; 3]| hypot(hypot(p[0], p[1]) - big, p[2]) - r),
         ),
     ];
     for (s, to, implicit) in &kinds {
@@ -125,7 +126,7 @@ fn analytic_domain_ends_are_refused() {
     outside(&sphere, boxed(0.0, 0.5, 0.5, 1.01), ParamAxis::V);
     outside(&sphere, boxed(-0.5, 0.2, 0.6, 0.5), ParamAxis::U);
     let cone = Surface::Cone(Cone::new(f, mm(2.0), 0.3, Sense::Forward).unwrap());
-    let apex = -2.0 / 0.3_f64.tan();
+    let apex = -2.0 / fmath::tan(0.3);
     outside(&cone, boxed(0.0, apex - 0.5, 0.5, 1.0), ParamAxis::V);
     let cyl = Surface::Cylinder(Cylinder::new(f, mm(2.0), Sense::Forward).unwrap());
     let turn = 2.0 * core::f64::consts::PI * 2.0;
@@ -133,7 +134,13 @@ fn analytic_domain_ends_are_refused() {
     let torus = Surface::Torus(Torus::new(f, mm(5.0), mm(2.0), Sense::Forward).unwrap());
     outside(&torus, boxed(0.0, 0.0, 0.5, 1.5), ParamAxis::V);
     let e = extend(&sphere, boxed(0.0, 0.3, 0.0, 0.4)).unwrap_err();
-    assert!(matches!(e, SurfaceError::EmptyExtent { axis: ParamAxis::U, .. }));
+    assert!(matches!(
+        e,
+        SurfaceError::EmptyExtent {
+            axis: ParamAxis::U,
+            ..
+        }
+    ));
 }
 
 #[test]
@@ -175,7 +182,10 @@ fn a_rational_sphere_patch_continues_on_the_sphere() {
         let d = (p - f.origin()).length();
         assert!((d - r).abs() <= 1e-13 * r * 10.0, "{uv:?}: {d}");
         let q = s.point(uv);
-        assert!((p - q).length() <= 1e-13 * r * 10.0, "{uv:?}: the source's own continuation");
+        assert!(
+            (p - q).length() <= 1e-13 * r * 10.0,
+            "{uv:?}: the source's own continuation"
+        );
     }
     // A box inside the domain gives the same surface back.
     let same = extend(&s, old).unwrap();
