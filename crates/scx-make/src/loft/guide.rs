@@ -145,13 +145,13 @@ pub fn loft_guided(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Made<LoftFaces>, MakeError> {
-    check_tolerance(tolerance, doc)?;
+    check_tolerance(tolerance, *doc)?;
     let plan = Plan::new(sections, how, *doc, budget, stop)?;
     guided(&plan, guides, tolerance, *doc, budget, stop)
 }
 
 /// Refuses a `tolerance` below the document's resolution.
-pub(super) fn check_tolerance(tolerance: Accuracy, doc: &Document) -> Result<(), LoftError> {
+pub(super) fn check_tolerance(tolerance: Accuracy, doc: Document) -> Result<(), LoftError> {
     let tol = tolerance.length().mm();
     if tol.is_nan() || tol < doc.resolution().zone().mm() {
         return Err(LoftError::Refused(LoftRefusal::Tolerance { value: tol }));
@@ -245,6 +245,10 @@ pub(super) struct Rounds {
     pub(super) spans: Vec<RailSpan>,
 }
 
+/// How a round skins its wires at their parameters.
+pub(super) type SkinOf<'a> =
+    dyn Fn(&CompatibleCurves<3>, &[f64]) -> Result<Skinned<3>, LoftError> + 'a;
+
 /// The [module](self)'s loop from the wires `start` (on `u` in `[0, n]`), each round's skin
 /// made by `skin`.
 pub(super) fn rounds(
@@ -252,7 +256,7 @@ pub(super) fn rounds(
     n: f64,
     guides: &dyn Guides,
     tolerance: Accuracy,
-    skin: &dyn Fn(&CompatibleCurves<3>, &[f64]) -> Result<Skinned<3>, LoftError>,
+    skin: &SkinOf<'_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Rounds, LoftError> {
@@ -328,7 +332,7 @@ pub(super) fn unproved(spans: &[RailSpan], tol: f64) -> Result<Vec<(&RailSpan, f
         .filter(|s| !within(s.bound, tol))
         .map(|s| match s.bound {
             SpanBound::Bounded(x) => Ok((s, x.mm())),
-            _ => Err(LoftError::Unbounded {
+            SpanBound::Unbounded => Err(LoftError::Unbounded {
                 rail: s.rail,
                 span: s.wires[0],
             }),

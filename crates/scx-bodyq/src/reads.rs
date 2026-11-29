@@ -121,7 +121,7 @@ fn closest_on(
         e.start().point().distance(p),
     );
     keep(e.end().point(), interval.max(), e.end().point().distance(p));
-    if let Some((t, q, d)) = edge_foot(e, p, budget)? {
+    if let Some((t, q, d)) = edge_foot(e, p, budget, &Stop::new())? {
         keep(q, t, d);
     }
     best.ok_or(BodyqError::Defect(BodyqDefect::NoEdgeBox { edge }))

@@ -1,5 +1,7 @@
 // Derived from solidcore `solidcore/crates/solidcore/src/teeth/involute.rs` at commit
 // 03e16c9ee766de5b9b1ced845e5149d62ff493b8.
+// Upstream record (none at the pin; its first module-doc paragraph, verbatim): Involute splines:
+// the teeth of the shaft and the tooth spaces of its hub.
 // Changes: `External` is `InvoluteRack` and its worked-out `Cut` is the public `RackCut`, made
 // once by `InvoluteRack::cut` (the pin worked it out again in every accessor). The pressure
 // angle is in radians, on the whole open quarter turn, and the teeth count from one; the
