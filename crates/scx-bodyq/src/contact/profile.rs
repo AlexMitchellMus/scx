@@ -156,15 +156,18 @@ fn turn<'a>(part: &Part<'a>) -> Option<Turn<'a>> {
 }
 
 /// A lower bound on the gap between a point of `a` and one of `b` from their profiles
-/// about a shared axis (see the module note), before rounding; `None` when the parts have
-/// no profiles that pair.
-pub(super) fn profile_gap(a: &Part<'_>, b: &Part<'_>) -> Option<f64> {
-    let (ta, tb) = (turns(a), turns(b));
-    let (ba, bb) = (a.bx(), b.bx());
+/// about a shared axis (see the module note), before rounding, `ba` and `bb` their boxes;
+/// `None` when the parts have no profiles that pair.
+pub(super) fn profile_gap(a: &Part<'_>, ba: &Extent3d, b: &Part<'_>, bb: &Extent3d) -> Option<f64> {
+    let ta = turns(a);
+    if ta[0].is_none() {
+        return None;
+    }
+    let tb = turns(b);
     let mut best: Option<f64> = None;
     for x in ta.into_iter().flatten() {
         for y in tb.into_iter().flatten() {
-            if let Some(g) = pair_gap(x, &ba, y, &bb) {
+            if let Some(g) = pair_gap(x, ba, y, bb) {
                 best = Some(best.map_or(g, |m| m.max(g)));
             }
         }
