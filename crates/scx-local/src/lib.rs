@@ -5,3 +5,7 @@
 //!
 //! Empty until LO2: the crate exists so that its place in `layers.txt` (after `scx-repair`) is
 //! fixed before work starts (task LY3).
+
+pub mod dome;
+
+pub use dome::{DomeDefect, DomeError, DomeRefusal, DomeShape, DomeUnsupported, Domed, Profile, dome};
