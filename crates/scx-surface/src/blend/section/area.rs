@@ -68,6 +68,9 @@ const RELATIVE_TOLERANCE: f64 = 1.0e-14;
 const EVALUATION_WIDTH: f64 = 3.0e-14;
 /// The panels a certified integral starts as.
 const START_PANELS: u32 = 8;
+/// The panels the series' integral starts as: its coefficients are smooth, and the ellipse
+/// bound on a wide panel is what splits it.
+const SERIES_START_PANELS: u32 = 4;
 /// The most panels one integral may take (certified or seed).
 const MAX_PANELS: usize = 4096;
 /// The narrowest panel a certified integral halves.
@@ -318,8 +321,8 @@ pub(crate) fn derivatives<const K: usize>(n: usize, w0: Ivl, tol: f64) -> Option
     let mut low: [Sum; K] = core::array::from_fn(|_| Sum::new());
     let mut high: [Sum; K] = core::array::from_fn(|_| Sum::new());
     let mut panels = 0_usize;
-    let k0 = f64::from(START_PANELS);
-    let mut todo: Vec<(f64, f64)> = (0..START_PANELS)
+    let k0 = f64::from(SERIES_START_PANELS);
+    let mut todo: Vec<(f64, f64)> = (0..SERIES_START_PANELS)
         .rev()
         .map(|i| (f64::from(i) / k0, f64::from(i + 1) / k0))
         .collect();
