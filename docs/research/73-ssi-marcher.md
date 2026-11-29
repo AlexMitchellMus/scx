@@ -3028,7 +3028,8 @@ before SM8b, which touches none of them):
 Unchanged verdicts are within the runs' noise: `y23_t6_ex1_tangent_line` (refused
 `ssi_singular`) 1,021 to 1,073 ms on main and 1,059 to 1,060 ms here, `y23_t2_ex3` 6.56 s and
 6.54 s, `c9n_deg6_circle` 198 and 192 ms. An earlier full run showed `y23_t2_ex3` 2.1 s slower;
-the gap did not repeat. Difftest `t_ssi`: 2 passed.
+the gap did not repeat. Re-run against `7efa22a6` (SM12 in): the same verdicts, case for
+case. Difftest `t_ssi`: 2 passed.
 
 ### 26.5 Open questions
 
