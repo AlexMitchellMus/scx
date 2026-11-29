@@ -1435,7 +1435,7 @@ cache.
 - A rail on the wrong branch is certified on the wrong branch. BL6's trace owns the choice of
   branch, and its truth row should include a case where the branches are close.
 
-## OF2a as built (11-29)
+## 14. OF2a as built (11-29)
 
 `Surface::offset(d: Length) -> Result<(Surface, UvMap), OffsetError>` and the same method on `Plane`, `Cylinder`, `Cone`, `Sphere` and `Torus` (`scx-surface/src/offset.rs`; exported `OffsetError`, `Collapse`). It is the closed-form surface offset that 78's LO4 and this note's OF2 and OF1 call (ruling C). Exact by rule: each size is one sum; no fit, no sample, no allocation.
 
