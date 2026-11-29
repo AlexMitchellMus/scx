@@ -9,6 +9,21 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The Draft every operation writes, and the bodies it reads.
+scx-brep = { path = "../scx-brep" }
+scx-curve = { path = "../scx-curve" }
+scx-nurbs = { path = "../scx-nurbs" }
+scx-nurbs-surface = { path = "../scx-nurbs-surface" }
+scx-num = { path = "../scx-num" }
+# The closed-form intersections a replaced face's new edges come from (LO3).
+scx-ssi = { path = "../scx-ssi" }
+scx-surface = { path = "../scx-surface" }
+
+[dev-dependencies]
+# The tests hold each result to the check and to closed-form volumes.
+scx-check = { path = "../scx-check" }
+scx-make = { path = "../scx-make" }
+scx-mass = { path = "../scx-mass" }
 
 [lints]
 workspace = true

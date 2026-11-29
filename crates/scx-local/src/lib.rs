@@ -3,5 +3,16 @@
 //! replace and delete faces with the gap healed, fillet identification and removal, untrim,
 //! extend, dome and the face draft.
 //!
-//! Empty until LO2: the crate exists so that its place in `layers.txt` (after `scx-repair`) is
-//! fixed before work starts (task LY3).
+//! Built so far:
+//!
+//! - [`replace_faces`] (LO3): analytic faces put on new analytic surfaces, the body closed
+//!   around them with its topology kept.
+//!
+//! Every operation takes `&Brep`, builds one [`Draft`](scx_brep::Draft) and does not run the
+//! result contract (research 78 R11).
+
+mod replace;
+
+pub use replace::{
+    ReplaceDefect, ReplaceError, ReplaceRefusal, ReplaceUnsupported, Replaced, replace_faces,
+};
