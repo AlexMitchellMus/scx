@@ -1786,3 +1786,135 @@ and three proof unit tests).
   spherical cap), apex height exact, every sampled cap point below the apex, `scx_check` class
   Solid. Unit tests: a double root stays `Unproven` after exactly `1 + 2 * 8` spans; a simple root
   is `Mixed`.
+
+## ME1 and ME3 as built (11-29)
+
+Branch `me1`. Built against the revised rows above: ME1 in `scx-mesh` and `scx-num`, ME3 in
+`scx-mass`.
+
+### What was built
+
+- **`scx_num::predicates::orient3d` and `orient3d_exact`.** This is the home of the pin's
+  `orient3`/`orient3_exact` port (`K/mesh_reduce/collision.rs:470, :497`). The code is
+  Shewchuk's adaptive `orient3d` (stages A to C over the crate's error-free transformations,
+  then stage D, `orient3d_exact`, over its expansions), written next to `orient2d` rather than
+  copied from the pin. The pin's tests are ported (`collision.rs:799, :937`): 1000 random cases
+  where the filtered answer equals the exact one, a nearly collinear triple that the filter
+  must not call flat, an exactly coplanar point, a degenerate repeat, and the scale extremes
+  `1e-200` and `1e200`. Further tests check every result against exact arithmetic on random and
+  degenerate inputs: dyadic lattice points, whose determinant is computed exactly in `i128`
+  (the rational value scaled by a power of two). The sign follows Shewchuk and `orient2d`: the sign of
+  `det[a - d; b - d; c - d]`. That is the reverse of the pin's `orient3(a, b, c, d)`, which is
+  `det[b - a; c - a; d - a]`. A port of ME7 that calls it must swap the sign or two arguments.
+  The ported tests state this.
+- **`scx_num::exact_sum::TripleProducts`** (new, public). An exact running sum of `a · (b × c)`
+  over expansions, with `add`, `sub`, `sign`, and `divided_by(d)`, which rounds the exact
+  quotient once.
+- **`scx_mass::faceted_volume(&Brep) -> Result<f64, MassError>`** (ME3). The closed-form
+  polygonal sum: a fan from the origin over each loop, each face signed as `volume` signs it
+  (solid behind minus solid in front). The faces are summed in id order and the loops in
+  stored order. The sum is formed exactly by `TripleProducts`, and the result is that exact
+  volume rounded once. This is an honest bound: within one unit in the last place of the
+  volume the stored vertices enclose, wherever the body lies and however the terms cancel. No
+  deviation is reported. A face that is not a plane, or that has a use whose edge is not a
+  line, is `Refused(NotFaceted { face })`, naming the first such face in id order.
+- **`scx-mesh`** (new, after `scx-repair` in layers.txt; workspace and default member).
+  - Dependencies: `scx-algo` (the box tree), `scx-brep` (the document's resolution) and
+    `scx-num`. 78 §6.2 grants mesh → make, boolean, tess, mass, planar, algo and brep. ME1
+    uses only algo and brep (and num, below every layer). The others are added by the tasks
+    that use them.
+  - Public API:
+    - `TriMesh`, with `positions()`, `triangles()` and `check_closed()`;
+    - `VertexId` and `TriangleId`, each with `index()`;
+    - `Weld { Exact (default), Within(Length) }`;
+    - `weld(soup: &[[Point3; 3]], how: Weld, doc: &Document) -> Result<TriMesh, MeshError>`;
+    - `MeshError::Refused(MeshRefusal)` and `Corner { triangle, corner }`.
+  - **`Weld::Exact`** joins corners whose coordinates are bit-equal, with `-0` read as `0`.
+    One sort; independent of order by construction.
+  - **`Weld::Within(d)`**:
+    - It is refused (`WeldBelowResolution`) when `d` is not finite or is below
+      `doc.resolution().zone()`.
+    - The distinct points go into the box tree as point boxes. `self_pairs(d)` gives the
+      candidates, and a pair is joined when its rounded squared distance is at most `d²`.
+      The vertices are the union-find classes: a property of the point set, not of order or
+      grid cells.
+    - A class whose diameter exceeds `2d` is `ClusterTooWide { vertex }`, naming the lowest
+      such vertex. The test: a fast accept when the class's box diagonal is within `2d`, a
+      reject when a box side exceeds it, and otherwise every pair.
+    - Every vertex takes the point of its class's first corner in soup order, exactly, and
+      the vertices are numbered in that order. So no two vertices lie within `d` of each
+      other, and welding a weld's own soup changes nothing (tested for both modes).
+    - A near miss beyond `d`, with no chain to the other corner, stays a distinct vertex. It
+      is not refused. (Tested: a closed tetrahedron with one apex `2d` off welds open, with
+      5 vertices.)
+  - **Manifold check.** An edge used by one triangle is open. An edge used twice the same way
+    is `Winding { triangle }`, naming the later one. An edge used more than twice is
+    `NonManifoldEdge { a, b }`, naming the lowest. A vertex whose triangles form more than
+    one fan is `NonManifoldVertex { vertex }`. An open mesh is accepted;
+    `check_closed()` gives `OpenEdge { a, b }`.
+
+### Truth tests
+
+- `scx-mass/tests/faceted.rs`. Each body is on a dyadic grid, so the exact volume is a double
+  and the test is equality:
+  - the tetrahedron, 1/6;
+  - the octahedron with r = 1.5, 4.5;
+  - the box with corner (1, -2, 3) and sides 2, 3, 4, 24 (the pin's `faceted.rs:173`);
+  - each of these again shifted by (1048576.25, -3, 7.5), and a unit box at
+    (1e9, -1e9, 5e8), 1;
+  - a cylinder, refused by its first face (the pin's `:189` case).
+- `scx-mesh/tests/weld.rs`:
+  - the tetrahedron, cube and octahedron welded exactly to 4, 8 and 6 vertices, closed,
+    satisfying Euler, and the same under `Within`;
+  - numbering by first corner, and `-0` treated as `0`;
+  - a cube soup with every corner jittered by up to `d/4`: 36 vertices exactly, and 8, closed,
+    under `Within(d)`, each at its first corner's point; both welds idempotent;
+  - a reordered soup (triangles reversed, corners rotated) giving the same classes under both
+    modes;
+  - single-precision duplicates of a cube near 1000: not 8 vertices exactly, 8 and closed
+    under `Within(1e-3)`;
+  - a chain of corners 0.9d apart: 3 corners (1.8d) are one class, refused later as a
+    non-manifold vertex; 4 corners (2.7d) are `ClusterTooWide { vertex 0 }`;
+  - `Collapsed`, `NonManifoldVertex`, `NonManifoldEdge`, `Winding` (a flipped face, a lone
+    repeat), `OpenEdge`, `NotFinite`, and `WeldBelowResolution` for 1e-6, 0, -1, NaN and
+    infinity, with the resolution itself accepted.
+
+### Deviations from 78's shape, with for and against
+
+- **`weld` takes `doc: &Document`.** 78 §3.6 writes `weld(soup, how)`. The resolution check on
+  `Within` needs the document. For: the refusal is the one Fit uses, read from one place.
+  Against: the exact weld does not need it. Alternative: `Weld::Within` built by a checked
+  constructor taking the document.
+- **`Collapsed { triangle }` is a refusal.** A triangle two of whose corners weld together is
+  not listed in 78. For: the pin drops such slivers silently, and a dropped triangle changes
+  the surface without saying so. Against: a mesh with slivers from an exporter is refused
+  under `Within` rather than cleaned. A later `Weld` option could drop them and report them.
+- **Names.** `TooLarge { triangles }` stands for 78's `TooManyTriangles` (it is the `u32`
+  corner limit, not `MAX_TRIANGLES`). `NotFinite { at }` and `NonManifoldVertex { vertex }`
+  are added. `DeviationBelowResolution` and `BadFacet` are not built yet, because ME11 and ME8
+  own them. `MeshError` has only `Refused` for now.
+- **Cost when points crowd.** Within `d` the box tree finds a handful of pairs per point, but
+  points packed closer than `d` give quadratic pairs, and the width check measures every pair
+  of a class that has no fast answer. These are bounded by the cluster itself (a class wider
+  than `2d` is refused), but a soup with many points inside one `2d` ball costs `O(m²)` in
+  that ball. A fix, if counts show it matters, is a cap on pairs per site as a budget refusal.
+- **The `2d` boundary uses rounded arithmetic.** It uses the same rounded squared distance as
+  joining. A class within an ulp of `2d` may go either way. This decides a refusal, not a
+  geometric answer, so it is not routed through an exact predicate.
+
+### Counts (1M-triangle UV sphere weld)
+
+Measured on the 1M-triangle UV sphere (500,002 distinct points, 3,000,000 corners, release, best
+of 5, one thread). Before: no weld existed, so there is no earlier cost to compare; the added work
+is the weld itself.
+
+| Mode | Box-tree pairs | Pairs within d | Vertices | Time per 1M triangles |
+|---|---|---|---|---|
+| `Exact` | none (one sort) | none | 500,002 | 564 ms |
+| `Within(1e-5)` | 0 | 0 | 500,002 | 680 ms |
+| `Within(1e-4)` | 7,152 | 6,000 | refused, `ClusterTooWide` | not timed |
+
+At `1e-4` the polar rings hold points 3.9e-5 apart, so chains of them span more than `2d`: the
+refusal is the intended answer, not a defect. Sites are the distinct bit patterns (500,002). The
+box-tree pairs and sites were counted by a throwaway side-channel in the bench; no counter is in
+the repo.
