@@ -5038,7 +5038,7 @@ of n faces round a centre). Code in `scx-make/src/patch/` (`mod.rs`, `coons.rs`,
   95 us, 9 units (6 segments, 3 join pieces, each `Unproven` at its first measurement).
 - **Removed on purpose.** None.
 - Open: a Moebius-aware correspondence in `span_bound` (tight bounds for non-standard rational
-  sides); G1 inner curves for n-sided (Gregory-style centre and tangents); Gordon (MK11b).
+  sides); G1 inner curves for n-sided (Gregory-style centre and tangents; built by MK11g, 13.84); Gordon (MK11b).
 
 ### 13.54 FT5 as built (11-28)
 
@@ -7753,3 +7753,213 @@ Open questions:
 1. Holes that touch at a vertex: split them by the faces' sense round the vertex, as a closed body's loops are, instead of refusing?
 2. The tangency reads both sides over the patch use's interval. Should `Join` carry each side's interval for a future fill whose sides are not the edge's curve?
 3. Should the drift resum in `scx-mass` also run once before `CellCap` is reported, so a cap is never the drift's?
+
+### 13.84 MK11g as built (11-29)
+
+Builder MK11g, on the row (§7, line 982) and research 80's BL14b: certified G1 inner joins
+for the n-sided fill. 13.51 built the pin's straight lines to the centroid, which are G0 by
+construction but not G1 (the sphere octant's joins `Unproven` at 0.204 rad), so no
+certificate could prove them; the construction changed first, then the certificate.
+
+**Built.** `crates/scx-make/src/patch/hermite.rs` (new), `patch/n_sided.rs`, `patch/join.rs`,
+`patch/mod.rs` (`PatchUnsupported::CentrePlane`, `patch_centre_plane`), tests in
+`crates/scx-make/tests/patch.rs`.
+
+- **Construction: bicubically blended Coons patches, G1 across the inner curves by
+  construction.** Each face is the Hermite-blended Coons patch of its four sides and the
+  cross derivatives along them (`hermite_net`, homogeneous R4, degree 4 in both directions).
+  The centre is the mean of the side middles; the spokes `e_j` are the first harmonic of the
+  middles about it, so `e_(j - 1) + e_(j + 1) = 2 cos(2 pi / n) e_j` and the centre has one
+  tangent plane (`X`, `Y`); where `X x Y` is under the zone times the longer the input is
+  `Unsupported(CentrePlane)` (middles on one line). Inner curve `L_j` is a quartic from the
+  side middle (leaving along the side's cross direction towards the centre) to the centre
+  (arriving along `-e_j`, no curvature there); straight where that is the line, as on a flat
+  regular boundary. Across `L_j` the two faces' cross derivatives sum to
+  `beta1 t L_j'(t)` with `beta1 = -2 cos(2 pi / n)` (G1, the Hosaka-Kimura/Gregory
+  condition with linear `beta`), the centre twists taken with
+  `lambda = cos / (1 + cos)` (n >= 3) so both faces' derivatives at the centre lie in its
+  plane. Where the side is kinked or has a knot at its middle the halves' derivatives differ
+  and `g H0` carries the difference; that join is then not G1 and comes out `Unproven`.
+  - For: every non-kinked join is G1 by construction, so a certificate can prove it; exact
+    on the boundary (the sides are the given curves, certified by `span_bound` as before);
+    flat boundaries keep planar faces.
+  - Against: degree 4 (10 knots each way against the pin's bilinear lines), which is most
+    of the added time below; the boundary's own cross derivatives (G1 to the neighbouring
+    faces) are free here (cubic between the ends), so meeting the neighbours G1 is left to
+    BL14b, which can supply them. Taken.
+  - Not taken: a Gregory patch (rational in the corners, not a NURBS face); a C1 macro
+    patch split (more faces, still needs the same centre condition).
+- **Certificate: Bernstein coefficients where a piece is a whole span of both patches.** The
+  normal multiple along the side, `N = w Xu x Xv + w_v X x Xu + w_u Xv x X`, is a polynomial
+  in the side parameter. Where the piece `[a, b]` is a whole v-span of this face and
+  `[1 - b, 1 - a]` is exactly (by `two_sum`) a whole u-span of the face before, both faces'
+  forms come exact from `NurbsSurface::bernstein_over`, the edge rows and their first
+  cross rows give `N1` and `N2` as Bernstein polynomials with a running rounding bound
+  (`scx_algo::bernstein::Bounded3`/`Poly3`), and
+  `sin <= |coefs(N1 x N2)| / sqrt(min |coef N1|^2 * min |coef N2|^2)` with `N1 . N2 > 0`
+  required. Elsewhere (a piece not on both faces' knots, or `1 - k` inexact) the second-order
+  Taylor form of 13.51 (`partials_over`) is the fallback. Halving splits the forms
+  (`Bounded::quarter`); the midpoint measurement, the early `Unproven` past `G1_ANGLE` and
+  depth 10 are kept, one budget unit a piece.
+  - For: the Taylor form needed 99 pieces (5.9 ms) on the octant and still reached
+    `Unproven` near the corners; the coefficients prove every join in one piece at about
+    1e-13, a hull bound with no derivative widening.
+  - Against: the fallback stays for misaligned knots and is slower and weaker there (it may
+    leave a G1 join `Unproven`); the bound needs `N1 . N2 > 0` coefficient-wise, so it
+    cannot prove joins near 90 deg (not wanted).
+- **Measured against truth.** Flat pentagon: all five joins `Within` 1.5e-154 (exactly
+  planar), area as before. Sphere octant: all three joins `Within` 4.42e-13 (13.51:
+  `Unproven` 0.204); the radial deviation of the interior is recorded as in 13.51 (the
+  centre is still the middles' mean). Non-planar boundaries of 4 to 7 cubic sides (corner
+  heights `0.15 r (1 + cos 2a)`, each side bulging in z): every join `Within` at or above
+  its largest angle sampled at 65 points (measured about 1e-13; the scratch bulge and
+  zig-zag cases in the table likewise). A side kinked at its middle: that join `Unproven` with its
+  sampled angle, the others `Within`. Middles on one line: `Unsupported(CentrePlane)`.
+- **Work before and after.** Throwaway timers (release, median of 100 runs, not committed);
+  budget units unchanged in every case:
+
+  | case | before | after | joins before | joins after |
+  | --- | --- | --- | --- | --- |
+  | flat pentagon | 86.0 us, 15 units | 199.9 us, 15 units | `Within` | `Within` 1.5e-154 |
+  | sphere octant | 60.0 us, 9 units | 153.3 us, 9 units | `Unproven` 0.204 | `Within` 4.4e-13 |
+  | square | 69.5 us, 12 units | 162.4 us, 12 units | `Within` | `Within` |
+  | six-sided bulge | 143.4 us, 18 units | 244.0 us, 18 units | `Unproven` up to 0.238 | `Within` ~8e-14 |
+  | five-sided bulge | 117.7 us, 15 units | 205.5 us, 15 units | `Unproven` | `Within` ~5e-14 |
+  | seven-sided zig-zag | 97.7 us, 21 units | 270.7 us, 21 units | `Unproven` | `Within` ~9e-14 |
+
+  Pentagon after, cumulative: construction 33 us, sheet +13, side bounds +30, joins +38.
+  The added time is the degree-4 patches in construction, sheet and side bounds (the joins'
+  share is a fifth); it is the cost of G1, not a search, and no unit count grew. With the
+  Taylor certificate alone the octant was 5.9 ms and 99 units, which is why the Bernstein
+  path was built on this branch.
+- **Removed on purpose.** None. Updated: the sphere octant test now expects proved joins
+  (13.51 expected `Unproven`).
+- Open: a side with a knot or kink at its 0.5 split gives a non-G1 middle and an `Unproven`
+  join (splitting at a smooth point instead would avoid it); the outer cross-derivative
+  fields could be exposed for BL14b's G1 to the neighbours; pieces on the Taylor fallback
+  are slow and may stay `Unproven`; patch shape for very irregular spokes is not measured.
+
+### 13.79 PK4b as built (11-29)
+
+PK4b gives the in-volume source (PK4) tighter enclosures for FT7's certificate. They are
+built on FT7c, whose default enclosure is one evaluation over a bivariate interval jet of
+total order 3, met with a centred form. Over a box, that jet repeats the box at every step of
+the definition: bend, then unbend, or a bend of a NURBS base. So for those sources its widths,
+not the fit, hold the bound up.
+
+**What it adds.**
+- `SurfaceFn::partials_over_tight` (default `None`). These are enclosures of the same
+  partials, tighter but costlier.
+- For `InVolume`'s source, they are the Taylor form about the box's middle. Terms below total
+  order 4 come from the default enclosures at the middle (`partials_over` at the point, one
+  evaluation over a point jet of order 3), which `over_box` computes when it asks for a take
+  and hands to the source (`partials_over_tight(u, v, about, at)`), so a take costs one series
+  evaluation and one point jet, not two series. Main's `partials_at` (order 2, what the
+  centred forms read) is too short for the order-3 centre terms, so it is not reused. The order-4 terms come from the series over the box. The result is
+  met with the box series' own enclosure. The box enters only the last terms,
+  `O(h^(4-a-b))` for partial `(a, b)`.
+- `Ser` (the truncated series) is generic over its storage width, so a series of order `n`
+  holds `(n+1)^2` terms instead of a fixed 7 x 7. This changes no result. Against old FT7 it
+  was about 1.8x per evaluation.
+- In `over_box`, a box takes the tight enclosure, met with the default one, when two things
+  hold. First, its default bound is past what the search needs: always for a cell's first
+  boxes, so the rank stays independent of the aim, and otherwise past the larger of the aim
+  and the close-to-the-points level. Second, its parent did not take it and fail. A take
+  that leaves the bound above `TIGHTEN` = 0.5 of the default marks the box `Tight::Failed`,
+  and its halves inherit that.
+- What a box takes is kept for the whole search (`Certified::taken`, by the box's ends). A
+  refit re-measures every cell, and a cell whose knots did not change meets the same first
+  boxes again; it reuses the kept enclosures instead of asking the source again. Both
+  outcomes are kept: a failed take still tightens the bound somewhat.
+  The map is a plain ordered map, so `Measure::cell` and `search` now take the source by
+  `&mut` (interior mutability is not allowed in the crate).
+
+**Choosing the test.** Each variant was run in one binary, interleaved with main, taking the
+best of 2. Variants that did not hold up:
+- Always tightening: 1.5-2.8x slower on the rows that do not gain.
+- A floor test (the bound recomputed with the source's enclosures shrunk to their midpoints,
+  tightening when that is below half, a quarter or a tenth of the bound):
+  - It does not predict the gain. The gain comes from interval dependency in the source's
+    evaluation, which the cheap enclosure cannot see.
+  - At 0.5 it kept the gains but cost 16-34% elsewhere.
+  - At 0.1 it lost most of the gains.
+- Tightening only when the floor reaches the need: +45% on twisted-cyl at 1e-3.
+- First boxes only: no gain.
+- A whole-search gate (stop once fewer than 1 in 8 or 1 in 4 of 16 or 32 takes helped): it
+  lost the bent-NURBS gain. There, the large first boxes fail and the small boxes deep in the
+  search are where it helps.
+
+Inheriting the failure is the only test that kept both gains.
+
+**Making the failed takes cheap (second round, coordinator ruling).** Side-channel counts
+showed that on twisted-cyl and helix every take is a cell's first box and every one fails;
+no child ever takes (they inherit the failure). Each take cost about 50-70 µs, 5-7 default
+evaluations, and the slowdown equalled the time in takes (helix 1e-6: 70 takes, 3.5 ms).
+Variants, each in one binary, interleaved, best of 3:
+- Skip a box that failed in an earlier round (exact box): twisted-cyl at 1e-6 went from 131k
+  to 160k evaluations. A failed take still tightens, so skipping it loosens the bound and
+  splits more.
+- Skip any box inside one that failed earlier: the slow rows matched main, but both gains
+  were lost. The large boxes of the first rounds fail, and the small boxes later are where
+  the form helps.
+- Take lazily, only when a box reaches the top of the heap: worse everywhere. Nearly every
+  first box that takes is one the search pops anyway, and the retake re-evaluates the box.
+- Keep every take's enclosures by box and reuse them (built): twisted-cyl 1e-6 from +16% to
+  +2%, the first-round rows a few percent.
+- Reuse the centre series across a split's children: on the slow rows children never take,
+  so this cannot help them. Using the default enclosures at the centre instead of a centre
+  series gives the same saving to every take (built): about 35% of a take. A depth or order switch was
+not tried (coordinator ruling: such a switch depends on the aim).
+
+**Measured.** On the tree merged with main (whose box centre now reads `partials_at`), one
+binary, interleaved, best of 3, light lane. Main is FT7c without the override. Times are
+noisy at about ±5-10% (the faster PK4b times at equal evaluations are load). Every row ends
+Within with a certified bound.
+
+| row | aim | main spans / evals / ms | PK4b spans / evals / ms | time |
+|---|---|---|---|---|
+| bent-plane | 1e-3 | 1x1 / 64 / 0.9 | 1x1 / 66 / 0.9 | +0% |
+| bent-plane | 1e-6 | 8x4 / 2,338 / 20.4 | 8x4 / 2,424 / 19.3 | -5% |
+| twisted-cyl | 1e-3 | 31x2 / 3,367 / 36.6 | 31x2 / 3,531 / 37.6 | +3% |
+| twisted-cyl | 1e-6 | 142x16 / 131,238 / 1,699 | 139x16 / 126,289 / 1,503 | -12% |
+| helix | 1e-3 | 1x8 / 652 / 5.7 | 1x8 / 682 / 5.7 | +0% |
+| helix | 1e-6 | 1x32 / 2,338 / 23.1 | 1x32 / 2,464 / 23.3 | +1% |
+| identity | 1e-3 | 2x1 / 810 / 12.9 | 2x1 / 816 / 10.9 | -16% |
+| identity | 1e-6 | 8x4 / 25,939 / 459 | 4x2 / 6,333 / 128 | 3.6x faster |
+| bent-nurbs | 1e-3 | 8x2 / 6,747 / 228 | 8x2 / 6,791 / 180 | -21% |
+| bent-nurbs | 1e-6 | 73x8 / 469,658 / 13,524 | 34x4 / 83,142 / 3,766 | 3.6x faster |
+
+A second run of the formerly slow rows, best of 5: twisted-cyl 1e-3 36.8 / 37.4 ms (+2%),
+1e-6 1,655 / 1,659 ms; helix 1e-3 6.5 / 6.4 ms, 1e-6 25.5 / 25.2 ms; bent-plane 1e-6
+19.7 / 18.8 ms. Before the merge (same method, against the earlier main) twisted-cyl and
+helix at 1e-3 were +14% and +12%.
+
+The evaluation counts charge a tight take as 2 units, the same as a default box, though it
+costs about 3-4 default evaluations; a reused take is not charged.
+
+**Against the target.** The target was every row within about 10% of FT7c. It is met on the
+merged tree: no row is more than +3% (twisted-cyl 1e-3), and the identity and bent-NURBS
+gains at 1e-6 hold (3.6x). What limits the slow rows: each cell meets its first boxes
+untried, and the rank needs them taken whatever the aim, so a source the form never helps
+pays one failed take per first box of each new cell; that take is one order-4 series over the
+box and one order-3 point jet. `Ser`'s arithmetic has no slack left (products skip exact
+zeros, the compositions need the powers). Fewer takes there needs a rule that predicts
+failure, and the tests tried (a floor, containment, a whole-search gate) each lost a gain; no
+depth or order switch was added.
+
+**Follow-ups.**
+- FT7d: subtract FT7's fit term by term inside the Taylor form, so the fit's own enclosure
+  no longer floors the bound at `h^3` where the error falls as `h^4`. This should help every
+  row, not just the dependent sources, and is the bigger win. It is recorded, not done.
+- A predictor of failure that keeps both gains is open; the failed first-box takes remain
+  the slow rows' only added work.
+- Q2 (a per-cell bound) did not fall out cheaply and is not done.
+
+**Tests.**
+- `taylor_forms_hold_the_partials` (in_volume): over boxes of four truths, the forms (through
+  `partials_over_tight`, given the default enclosures at the middle) hold the value and every
+  partial to total order 3 at a 6 x 6 grid. They are no wider than the box
+  series. For bend then unbend, `F_uu` is under half as wide.
+- `interval_series_hold_the_point_series` (series): the interval series holds the point
+  series.
+- No test removed.

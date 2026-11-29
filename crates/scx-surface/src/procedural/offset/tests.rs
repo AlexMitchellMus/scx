@@ -274,8 +274,8 @@ fn biquadratic() -> Surface {
 /// out (`B_u x B_v` by hand, `N` its unit) and differentiated by truncated series, so it
 /// shares none of the kind's code.
 fn closed_form(u: f64, v: f64, d: f64) -> SurfaceJet<Vec3, 3> {
-    let su = Ser::variable(u, 1.0, 0, 3);
-    let sv = Ser::variable(v, 1.0, 1, 3);
+    let su = Ser::<f64>::variable(u, 1.0, 0, 3);
+    let sv = Ser::<f64>::variable(v, 1.0, 1, 3);
     let one = Ser::lift(1.0);
     let b = [su + su * su * sv, sv + su * sv * sv, su * sv];
     // B_u = (1 + 2uv, v^2, v), B_v = (u^2, 1 + 2uv, u).

@@ -74,7 +74,7 @@ pub(crate) fn nurbs_face(
         }
     };
     let loops = within_domain(nurbs, loops)?;
-    build(surface, &loops, doc)
+    build(surface, nurbs, &loops, doc)
 }
 
 fn box_loops(b: &Extent2d) -> Result<Loops, MakeError> {
@@ -163,10 +163,12 @@ fn is_pole(n: &NurbsSurface<3>, a: Point2, b: Point2, zone: f64) -> bool {
     })
 }
 
-fn build(surface: &Surface, loops: &Loops, doc: Document) -> Result<Made<FaceId>, MakeError> {
-    let Surface::Nurbs(n) = surface else {
-        return Err(meets_itself());
-    };
+fn build(
+    surface: &Surface,
+    n: &NurbsSurface<3>,
+    loops: &Loops,
+    doc: Document,
+) -> Result<Made<FaceId>, MakeError> {
     let zone = doc.resolution().zone().mm();
     let mut draft = Draft::new();
     let shell = draft.add_shell(ShellRecord::new(RegionId::OUTSIDE))?;
