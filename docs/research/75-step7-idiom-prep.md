@@ -5181,3 +5181,107 @@ not be measured.
   integral.
 - BB1 can now weigh the fold against the merge for `boolean_all` at 1.4 to 2.3 times
   the work, against lineage over every operand.
+
+### 13.70 BO15 as built (11-29)
+
+**What.** `scx_boolean::split(body, &Tool, cx) -> Result<Sides, BooleanError>` cuts a body
+in one pass and selects twice (§2.4, §2.6). The tool is `Tool::Surface(&Surface)` (a plane)
+or `Tool::Sheet { sheet, facing }`, whose sides are named by the face `facing`'s normal.
+`Sides { done, front, back }` is one walls body that holds both sides as solid regions,
+with the tool's pieces inside the body as the walls between them. `done` is a
+`Done<NoItems>`, so the pieces' origins (operand 0 the body, operand 1 the tool) stay
+readable. It replaces `split_body` (two Booleans on copies), `boolean_with_options(Slice)`
+and `split_body_by_sheet`.
+- Plane: the tool is section's block behind the plane, and the rule keeps the body's
+  cells as solids with walls. Cell A (body only) is the front, and the cell in both is
+  the back. A plane that misses the body leaves it whole, on the side of the box centre.
+- Sheet: faces are kept where both sides are in the body, with no cells. Each region is
+  named by the sheet pieces on its boundary, read from `changes.faces.origins`. The sheet
+  is turned to agree with `facing` by a walk across edges that two faces share.
+- Refusals, under `BooleanRefusal::Split(SplitRefusal)`:
+  - `NotSolid`.
+  - `NotSheet` and `NoFace(face)`.
+  - `Unoriented(face)` for a sheet reached both ways.
+  - `DoesNotDivide` for a region with no sheet piece, or named both ways. This covers a
+    short tool, a nick, and a sheet that misses.
+- A curved tool surface is `BooleanUnsupported::Split(SplitUnsupported::Surface(kind))`.
+
+**Truths (§8.2), tests/split.rs, 11 tests.**
+- vol(front) + vol(back) = vol(body), each side against its closed form. Cases:
+  - a box at an axis plane and at tilted and oblique planes;
+  - a cylinder (across and axial) and a sphere cap;
+  - torus halves and caps of a hollow ball (bodies bounded only by curved faces);
+  - a slotted body with two front regions;
+  - an L cut by its own face extended.
+- A half-space oracle on every vertex of each side.
+- The body is unchanged afterwards.
+- A box cut by an L sheet read from either face: the sides swap.
+- Refusals: not solid, a sphere tool, not a sheet, a face that is not the sheet's.
+- A sheet that ends inside the body or misses it does not divide the body. One that goes
+  across does.
+
+**Work (units, split against the pin's two Booleans: Subtract and Intersect with the
+block).**
+
+| case | split | two Booleans |
+|---|---|---|
+| cube, axis plane | 110 | 176 |
+| cube, tilted through the centre | 236 | 394 |
+| cube, tilted at a corner | 145 | 295 |
+| cube, oblique | 186 | 327 |
+| cylinder across | 37 | 54 |
+| cylinder axial | 94 | 160 |
+| sphere | 41 (17,473 before `by_component`) | 58 |
+| slotted body | 202 | 2,677 |
+| box by an L sheet | 142 | 244 |
+
+Two-operand totals are unchanged: `region_cells` charges nothing, and the regular build
+stays on `Measure::Volume` with its `whole_shell` signs, as the brief asked.
+
+**Choices, for and against.**
+- One walls body for both sides rather than two bodies. For: it is one pass, and the
+  sides share the wall faces, so a caller that wants two bodies copies regions out (BO15b
+  and its callers decide). Against: a caller must pick regions rather than take a body.
+- The plane case uses section's block rather than a half-space operand. For: the block
+  already exists and is tested (`section::tool` is now `pub(crate)`). Against: a far
+  corner of the block depends on the body's box, as in section.
+- `by_component` in `pinch::nest`, for shells that the supporting plane cannot sign. The
+  sphere split had an outside shell bounded only by the sphere face, which went to the
+  volume integral at 17,473 units. The rule works on each connected set of faces: exactly
+  one of the set's shells faces the unbounded part, and it is negative. Two cases sign a
+  shell:
+  - Every other shell of the set is signed: the shell is negative if no other shell is,
+    and positive if one is.
+  - Another shell of the set is negative, or the shell's box falls short of a vertex of
+    the set on some axis: the shell is positive, because the unbounded side's shell reaches
+    every extreme point of the set.
+
+  Passes repeat while they sign something, and each pass charges faces + edges. For: it
+  is exact topology plus conservative boxes, so a derived sign is never wrong. Against: it
+  is a third signing rule to keep correct. A throwaway check against `volume_sign` over the
+  whole scx-boolean suite agreed on every derived sign (8 of 8). It runs only under
+  `Measure::Support`, so only for `cells::shells` callers.
+
+**Deviations.**
+- `region_cells` (build.rs) used to demand that each region be a single cell, the
+  outside included. A split's outside region borders void cells of both kinds (outside
+  both operands, and in the block only). It now labels only solid regions by cell, and
+  requires each void region's faces to face cells that the rule leaves void. Merge tests
+  are unchanged.
+- `Sides` carries `done` rather than a bare body, and `Tool` borrows its surface or sheet.
+- Curved tool surfaces are not answered yet (unsupported, not refused). The plane is the
+  only surface the block covers.
+- Open question 2 (exact extents along the normal for tilted bodies) is not taken up.
+  The tilted cube splits needed no fallback, because the supporting plane or
+  `by_component` signed every shell. So it is listed below.
+
+**Open.**
+- Hollow-ball caps (the plane at z=4) still measure one shell by the integral, at 15,296
+  units. Neither rule settles it: another shell of its set is still pending, and its box
+  is not short of the set's vertices. Exact extents for curved faces (rather than boxes),
+  or carrying `whole_shell` signs into `cells::shells`, would sign it.
+- Open question 2, exact extents along the normal for tilted planar neighbours: a
+  follow-up, with the curved-extent case above.
+- Curved tool surfaces (a cylinder or sphere tool) need a block for the side behind the
+  surface, or the sheet path on a face of the surface.
+- Several tools in one pass (`split_faces`) is BO15b.
