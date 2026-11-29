@@ -1,0 +1,14 @@
+# Written for solidcorex.
+[package]
+name = "scx-local"
+description = "Local operations on bodies: move, replace and delete faces, untrim, extend, dome, face draft"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
