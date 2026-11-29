@@ -81,6 +81,7 @@ pub enum Why {
 
 /// One silhouette curve of one face.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Silhouette {
     /// The face.
     pub face: FaceId,
@@ -103,6 +104,7 @@ pub struct Silhouette {
 /// A point where a silhouette meets a boundary edge of its face: the edge and its own
 /// parameter there (within the edge's interval).
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct EdgeMeet {
     /// The edge.
     pub edge: EdgeId,
