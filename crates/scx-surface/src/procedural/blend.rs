@@ -25,7 +25,7 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use super::ProceduralError;
-use super::in_volume::mapped;
+use super::base::mapped_net;
 use crate::blend::BlendNet;
 use crate::error::SurfaceError;
 
@@ -153,10 +153,11 @@ impl BlendSurface {
     /// overflows; [`SurfaceError::Procedural`] with [`ProceduralError::NotFinite`] where a
     /// certified bound grows past finite.
     pub(crate) fn transformed(&self, a: &Affine) -> Result<Self, SurfaceError> {
-        let (net, bound) = mapped(&self.net, self.bound, a)?;
-        if self.bound.is_finite() && !bound.is_finite() {
-            return Err(SurfaceError::Procedural(ProceduralError::NotFinite));
-        }
+        // `mapped_net` refuses a bound that is not finite, so an unproven net's is mapped
+        // as 0 (for the points' rounding check) and stays infinite.
+        let proven = self.bound.is_finite();
+        let (net, grown) = mapped_net(&self.net, if proven { self.bound } else { 0.0 }, a)?;
+        let bound = if proven { grown } else { f64::INFINITY };
         Ok(Self {
             place: *a * self.place,
             net: Arc::new(net),
