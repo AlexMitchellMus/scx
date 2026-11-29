@@ -709,3 +709,141 @@ found. Both causes were in the bound's refinement, not the surface.
   surface fix and the edge skips removed, `algebra` passes but `t_slice` still fails on 66 of
   1223 tpipe points with that error (203 calls), so the skips and the `ScxGap` stay. A certified
   nearest point on a NURBS curve is the next row (RY4).
+
+## PK3b as built (11-29)
+
+`Motion::Path(PathMotion)` in `scx-surface` (`procedural/path.rs`): a profile carried along a
+path of lines, circular arcs and helices in the path's rotation-minimising frame, with the twist
+and the end scale as motion data.
+
+- **The definition.** `S(u, v) = place(P(a) + R(a) k(a) Rot(t0, twist a/L) (C(v) - P0))`, with
+  `a = u` (or `-u` once reversed in `u`), `k(a) = 1 + (end_scale - 1) a / L`, `P`, `R` MK7a's
+  point and frame, `t0`, `P0` the start tangent and point, `C` the profile drawn where it stands
+  at the start. It is evaluated over any `Trig` scalar: a point in `f64`, a box in intervals
+  (cut at the pieces' joints and joined), a jet in `Ser` through the same code. Per piece the
+  closed forms are `from + dir s` (line) and `foot + Rot(n, phi) radial + n b phi`, frame
+  `Rot(t, -b phi / c) Rot(n, phi)` after the piece's start frame, `phi = s / c`,
+  `c = sqrt(r^2 + b^2)` (arc, `b = 0`, and helix).
+- **The net and its bound.** FT7's `approximate` of the definition, cubic both ways, aimed at
+  `res.approx()`, the joints and the profile's quarter-arc (or knot) breaks as breaks, with an
+  unlimited budget: FT7's constant cap (`MAX_CONTROL_POINTS`) bounds the work. The certified
+  bound is the net-to-definition gap that boxes, hulls and inversion read, as for PK1 and PK4.
+- **Unproven, typed.** `Procedural::proof() -> NetProof::{Certified { bound },
+  Unproven { bound, ended }}`. A path sweep whose fit stops past the aim (`Ended::Cap`,
+  `Floor`, `NoRoom`) is still built, with the bound it reached, which is still certified and
+  still read by every box; only the aim was missed. PK1's exact nets and PK4's in-volume
+  surfaces are always `Certified` (PK4 still refuses `NotWithin` as before).
+- **Edits.** `reversed(U)` toggles the motion's flip (`a = -u`), so the net reverses exactly
+  and the bound is kept; `reversed(V)` reverses the profile. `transformed` takes any finite
+  affine map, not only similarities: it composes `place`, maps the net's control points and
+  grows the bound to `|A|_F b + rounding` (PK4's `mapped`, now shared). No refit.
+- **Refusals.** `ProceduralError::Corner { fraction }` for a path with a tangent jump past
+  `G1_TANGENTS` (`Refused`, `procedural_path_corner`): one smooth surface per smooth run,
+  mitred by MK7b. `EndScale { scale }` for an end scale not finite and positive
+  (`procedural_end_scale`). `NotFinite` for a twist not finite.
+- **Joint gaps.** A `Path`'s pieces meet within the zone, not exactly. Each piece adds
+  `g (1 - s / l)`, `g` the previous piece's end less its start, so the surface is continuous
+  at the joints and every point is within its own joint gap of its piece.
+
+### Decisions
+
+1. **MK7a's `frames` moved down to `scx-surface`, not duplicated.** `scx-make` depends on
+   `scx-surface`, so calling `frames` from the surface would point upward. `frames.rs` moved by
+   `git mv` to `scx_surface::frames`, and `scx-make` re-exports it with `use scx_surface::frames`,
+   so `scx_make::{Path, Piece, ...}` and every `crate::frames::` path in `scx-make` are unchanged.
+   `Path::new` and `is_closed` take a `Resolution` instead of a `&Document`, the only tie to
+   `scx-brep`.
+   - For: one G1 rule, one validation and one set of closed forms. MK7b passes its `Path`
+     straight into `PathMotion::new`, and a path refused by one is refused by both. The
+     definition's per-piece forms read the moved `Screw` directly.
+   - Against: it touches `scx-make` files (four test files and `walls.rs` for the
+     `Resolution` argument) and adds merge risk for MK7b. A duplicate of the closed forms
+     would have touched nothing in `scx-make`, but two copies of the G1 rule and of the
+     corner fractions could drift, and MK7b would convert between two `Path` types.
+   - `Piece` lost `#[non_exhaustive]`: `scx-make` matches it exhaustively and should fail to
+     build when a piece kind is added.
+2. **The definition rewrites MK7a's closed forms over `Trig`, rather than calling `frames()`.**
+   `frames()` is `f64` only. The per-piece frame and point are a few lines over `Trig` (above),
+   and the tests check every point against `frames()` stations to `1e-11` of the size.
+   - Against: two places state the screw frame. The test against `frames()` on lines, arcs,
+     helices and the wire keeps them equal.
+3. **The net by FT7 with a constant cap and no budget.** Building the value runs the fit, so
+   a budget would make construction fail by load. FT7's cap gives a constant upper bound on
+   the work. Against: that bound is large (see the counts), and the call cannot be stopped.
+4. **Unproven is a value, not an error.** The brief says "return `Unproven` where the bound
+   does not close". Refusing would lose a surface whose certified bound is merely larger than
+   asked; consumers that need the aim read `proof()`. Against: a caller that ignores `proof()`
+   may treat a bound past the zone as within it. `bound()` stays the truth either way.
+5. **Reversal by flip, not by reversing the path.** The rotation-minimising frame along the
+   reversed path starts from the other end, so a reversed path would be a different surface.
+   The flip keeps the same surface and reverses the net exactly.
+6. **A transform composes, it does not refit.** As PK4: `place` is applied after the motion,
+   the net's control points mapped and the bound grown. A non-similar map is accepted because
+   nothing in the definition needs the map to keep angles.
+7. **Corners refused, not carried.** A corner makes the frame jump: the surface would be two
+   surfaces. MK7b already mitres corners and asks one kind per smooth run.
+8. **Jets by `Ser` through the definition.** No hand-written derivatives; the cost is the
+   jet's (below).
+
+### Tests (`procedural/path/tests.rs`, 13)
+
+Closed forms at sampled points, the net within its certified bound at a grid:
+`a_circle_along_a_line_is_the_exact_cylinder` (`C(v) + d u`, radius exact),
+`a_circle_along_an_arc_is_the_exact_torus` (the torus equation and `Rot(z, u / R) C(v)`),
+`a_circle_sweeps_along_a_wire_of_straights_and_rounds` (the pin's `general_path_sweep.rs`
+battery wire, judged by the tube property and MK7a's stations, not the pin's output),
+`a_circle_along_a_line_then_a_helix_is_the_tube`, `the_twist_and_end_scale_are_the_laws`
+(stations with twist and scale, a quarter-twisted ruling), continuity and right-sided jets at
+joints (the tangent plane continuous; the `u` tangent's length changes where curvature starts,
+which is the truth for a G1 path), jets against central differences, interval boxes holding
+sampled points across joints, reversal in both directions and transforms (rigid with scale, and
+a shear) mapping every point, inversion through the net and polish, `to_nurbs` refusing
+`Inexact`, the `Unproven` case (an aim of `1e-300`: `Floor` after one fit), typed refusals. The
+pin's other path tests assert its own lift and offset bounds, which this design does not have.
+
+The tests' aim is `1e-2` (zone `2e-2`): FT7 recertifies every cell each round, so the debug
+build's fits take seconds only there (a torus at `1e-3` is 11 s in debug).
+
+### Counts (release, on a loaded build machine, one sample each)
+
+Per call, independent of the aim: the definition's point 47 ns (torus) and 23 ns (cylinder),
+30 ns (wire); the net's point 70 to 89 ns; `jet::<2>` 2.3 to 4.1 us (`Ser`); an interval box of
+the definition 0.4 to 0.9 us; FT7's `partials_over` on a box (two `Jet2` over intervals) 8.8 to
+15.9 us.
+
+Per certified bound (the fit at construction), quarter torus `R = 10`, `r = 0.75`; cylinder
+length 13, `r = 0.75`; the wire (seven pieces, 67 mm):
+
+| surface | aim | net (u x v) | cells | fits | evaluations | ms |
+|---|---|---|---|---|---|---|
+| torus | 1e-3 | 19 x 35 | 512 | 7 | 49,554 | 554 |
+| torus | 1e-4 | 35 x 111 | 3,456 | 10 | 304,749 | 3,379 |
+| torus | 1e-5 | 67 x 143 | 8,960 | 12 | 1,425,847 | 16,082 |
+| torus | 5e-6 (default) | 131 x 265 | 33,536 | 13 | 2,802,126 | 31,012 |
+| cylinder | 1e-3 | 4 x 35 | 64 | 6 | 3,693 | 17 |
+| cylinder | 5e-6 (default) | 4 x 265 | 524 | 11 | 28,410 | 140 |
+| wire | 1e-3 | 160 x 131 | 19,072 | 19 | 785,270 | 9,791 |
+| wire | 1e-4 | 251 x 137 | 23,182 | 21 | 2,379,772 | 113,279 |
+| wire | 5e-6 (default) | 251 x 137 | at the cap | | | 149,147: `Unproven`, bound 6.8e-5 |
+
+Nothing existing pays any of it: the screw and PK1 kinds build as before (`ended: Within`
+stored), and `scx-make`'s sweep is unchanged.
+
+### Open
+
+- **The fit's cost at the default resolution.** The torus at the default zone is 31 s and
+  34,715 control points; the wire at `1e-3` is 10 s, at `1e-4` 113 s, and at the default zone
+  it reaches FT7's cap after 149 s and is `Unproven` with a bound of `6.8e-5`. Three causes, in order: FT7 re-proves every
+  cell each round (75 §13.53, "time per span"); FT7's second-order bound needs `1/sqrt(aim)`
+  spans each way (the cylinder needs 265 `v` spans for a circle at `5e-6`, where an exact
+  rational quadratic needs 4 quarter arcs); and the default `partials_over` wraps the frame's
+  interval rotations, so in the wire's tight bends `v` is split 131 times at `1e-3` against
+  the torus's 35. Remedies, none built: FT7 recertifying only split cells; a `partials_over`
+  for the path sweep in centred form (`R(u_mid) C'' + (R(u) - R(u_mid)) C''`, the second term
+  bounded by the angle's width), which is exact in norm since `R` is a rotation; a net rational
+  in `v` where the profile is a conic and the motion has no scale law. MK7b should measure its
+  faces' aims before it builds on this.
+- **A NURBS profile's `point_over` ignores the side,** so a box at a profile knot reads one
+  side; boxes are hulls over the knot spans, so the enclosure still holds.
+- **No exact net:** a twist or scale law, or a helix, makes the definition non-rational, so
+  `to_nurbs` refuses `Inexact` for every path sweep (as for screws with a law).

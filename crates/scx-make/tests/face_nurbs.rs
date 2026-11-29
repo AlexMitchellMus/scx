@@ -464,3 +464,32 @@ fn a_planes_nurbs_form_is_its_rectangle() {
     assert!(rel(area_of(&m.body), 4.0 * 3.0) < 1e-10);
     is_sheet(&m.body);
 }
+
+/// A side the surface collapses to a point is a pole: the dome's cap (scx-local, LO9) and any
+/// cone's apex have one. Its two ends are one vertex and the edge between them is collapsed,
+/// as a sphere's pole edge is, so the face is a closed sheet.
+#[test]
+fn a_side_collapsed_to_a_point_is_a_pole_edge() {
+    // the bilinear patch whose v = 1 row is the one point (0.5, 1, 0): the triangle
+    // (0, 0, 0), (1, 0, 0), (0.5, 1, 0), mapped (u, v) -> (u (1 - v) + v / 2, v)
+    let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let apex = [0.5, 1.0, 0.0];
+    let net = Net::new(2, 2, vec![[0.0; 3], apex, [1.0, 0.0, 0.0], apex]).unwrap();
+    let surface = Surface::Nurbs(Arc::new(NurbsSurface::new(k(), k(), net, None).unwrap()));
+    let m = face(&surface, &bx(0.0, 1.0, 0.0, 1.0), &doc()).unwrap();
+    let b = &m.body;
+    assert_eq!((b.vertices().len(), b.edges().len()), (3, 4));
+    let poles = b
+        .edges()
+        .filter(|e| *e.shape() == EdgeShape::Collapsed)
+        .count();
+    assert_eq!(poles, 1);
+    assert!(rel(area_of(b), 0.5) < 1e-10);
+    is_sheet(b);
+    // a box that only touches the pole along its top side has one too: its area is
+    // the integral of (1 - v) over [0.25, 0.75] x [0.5, 1] = 0.5 * 0.125
+    let m = face(&surface, &bx(0.25, 0.75, 0.5, 1.0), &doc()).unwrap();
+    assert_eq!((m.body.vertices().len(), m.body.edges().len()), (3, 4));
+    assert!(rel(area_of(&m.body), 0.0625) < 1e-10);
+    is_sheet(&m.body);
+}

@@ -272,7 +272,7 @@ impl Plan {
 
         // A closed path closes smoothly or at a corner between two lines, and must bring
         // the profile back to itself.
-        let closed = path.is_closed(&doc);
+        let closed = path.is_closed(doc.resolution());
         let (t_start, t_end) = (first.tangent.as_vec(), last.tangent.as_vec());
         let mut closing: Option<(UnitVec3, f64)> = None;
         if closed {
