@@ -131,11 +131,21 @@ fn offset<const N: usize>(
     Some((pt, n * k))
 }
 
-/// The determinant of the 3 x 3 matrix `m` with row `skip_r` and column `skip_c` of the
-/// 4 x 4 removed.
+/// The determinant of the 3 x 3 matrix with row `skip_r` and column `skip_c` of the 4 x 4
+/// `m` removed.
 fn minor(m: &[[Ser; 4]; 4], skip_r: usize, skip_c: usize) -> Ser {
-    let rows: Vec<usize> = (0..4).filter(|&r| r != skip_r).collect();
-    let cols: Vec<usize> = (0..4).filter(|&c| c != skip_c).collect();
+    let pick = |skip: usize| -> [usize; 3] {
+        let mut out = [0; 3];
+        let mut at = 0;
+        for i in (0..4).filter(|&i| i != skip) {
+            if let Some(slot) = out.get_mut(at) {
+                *slot = i;
+            }
+            at += 1;
+        }
+        out
+    };
+    let (rows, cols) = (pick(skip_r), pick(skip_c));
     let at = |i: usize, j: usize| -> Ser {
         rows.get(i)
             .zip(cols.get(j))
@@ -148,24 +158,25 @@ fn minor(m: &[[Ser; 4]; 4], skip_r: usize, skip_c: usize) -> Ser {
         + at(0, 2) * (at(1, 0) * at(2, 1) - at(1, 1) * at(2, 0))
 }
 
-/// The inverse of a 4 x 4 matrix of series by cofactors; `None` where the determinant's
-/// value may hold zero or a coefficient is not finite.
+/// The inverse of a 4 x 4 matrix of series by cofactors, the determinant's reciprocal taken
+/// once; `None` where the determinant's value may hold zero or a coefficient is not finite.
 fn inverse(m: &[[Ser; 4]; 4]) -> Option<[[Ser; 4]; 4]> {
+    let minors: [[Ser; 4]; 4] = core::array::from_fn(|r| core::array::from_fn(|c| minor(m, r, c)));
+    let sign = |i: usize, j: usize| Ser::lift(if (i + j) % 2 == 0 { 1.0 } else { -1.0 });
     let mut det = Ser::lift(0.0);
     for c in 0..4 {
-        let sign = if c % 2 == 0 { 1.0 } else { -1.0 };
-        det = det + Ser::lift(sign) * m.first()?.get(c).copied()? * minor(m, 0, c);
+        det = det + sign(0, c) * m.first()?.get(c).copied()? * minors.first()?.get(c).copied()?;
     }
     let v = det.value();
     if !(v.lo > 0.0 || v.hi < 0.0) {
         return None;
     }
+    let rdet = Ser::lift(1.0) / det;
     let mut out = [[Ser::lift(0.0); 4]; 4];
     for (i, row) in out.iter_mut().enumerate() {
         for (j, x) in row.iter_mut().enumerate() {
             // inverse[i][j] = cofactor[j][i] / det
-            let sign = if (i + j) % 2 == 0 { 1.0 } else { -1.0 };
-            *x = Ser::lift(sign) * minor(m, j, i) / det;
+            *x = sign(i, j) * minors.get(j)?.get(i).copied()? * rdet;
         }
     }
     out.iter().flatten().all(Ser::is_finite).then_some(out)
