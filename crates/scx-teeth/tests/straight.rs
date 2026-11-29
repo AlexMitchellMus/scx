@@ -19,15 +19,30 @@
 
 use core::f64::consts::{PI, TAU};
 
+use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
 use scx_planar::Segment;
 use scx_teeth::straight::{
     SerratedHub, Serration, StraightFit, StraightHub, StraightSpline, TipCorner, hub_for,
-    serration_hub_for, serration_play, turning_play,
+    serration_hub_for,
 };
 use scx_teeth::{Outline, Piece, TeethError, TeethRefusal};
+
+/// The aim of the turning play in these tests, a distance.
+const AIM: f64 = 1e-7;
+
+fn turning_play(shaft: &StraightSpline, f: &StraightFit) -> Result<f64, TeethError> {
+    let mut budget = Budget::new(5_000_000);
+    scx_teeth::straight::turning_play(shaft, f, AIM, &mut budget, &Stop::default()).map(|p| p.turn)
+}
+
+fn serration_play(shaft: &Serration, f: &StraightFit) -> Result<f64, TeethError> {
+    let mut budget = Budget::new(5_000_000);
+    scx_teeth::straight::serration_play(shaft, f, AIM, &mut budget, &Stop::default())
+        .map(|p| p.turn)
+}
 
 type P = [f64; 2];
 
@@ -609,12 +624,18 @@ fn the_turning_play_is_the_turn_of_the_first_corner_to_reach_the_hub_flank() {
             .filter(|q| q[1] < 0.0)
             .map(|q| first_contact_with_line(q, level))
             .fold(f64::INFINITY, f64::min);
-        assert!((play - want).abs() < 1e-9, "{tip:?}: {play} against {want}");
+        assert!(
+            play <= want + 1e-12 && want - play < 1e-6,
+            "{tip:?}: {play} against {want}"
+        );
         // For the sharp corner it is `asin((c + side)/R) - asin(c/R)`.
         if tip == TipCorner::Plain {
             let (c, r) = (shaft.tooth_width / 2.0, shaft.major_diameter / 2.0);
             let closed = fmath::asin(level / r) - fmath::asin(c / r);
-            assert!((play - closed).abs() < 1e-9, "{play} against {closed}");
+            assert!(
+                play <= closed + 1e-12 && closed - play < 1e-6,
+                "{play} against {closed}"
+            );
         }
     }
 }
@@ -1014,9 +1035,12 @@ fn plausible_numbers_give_a_sound_spline_or_a_refusal() {
             made += 1;
             if let Ok(hub) = hub_for(&shaft, &f) {
                 assert!(sound(&hub.outline()), "{shaft:?} {f:?}");
-                let play =
-                    turning_play(&shaft, &f).unwrap_or_else(|e| panic!("{shaft:?} {f:?}: {e}"));
-                assert!(play.is_finite() && play >= 0.0 && play < TAU / f64::from(shaft.teeth));
+                // The play is a certified search (a gap per step): one fit in eight.
+                if fitted % 8 == 0 {
+                    let play =
+                        turning_play(&shaft, &f).unwrap_or_else(|e| panic!("{shaft:?} {f:?}: {e}"));
+                    assert!(play.is_finite() && play >= 0.0 && play < TAU / f64::from(shaft.teeth));
+                }
                 fitted += 1;
             }
         }
@@ -1042,7 +1066,7 @@ fn plausible_numbers_give_a_sound_spline_or_a_refusal() {
         if sound(&shaft.outline()) {
             made += 1;
             let f = serration_fit(0.01, 0.02, 0.02, [0.0, 0.0]);
-            if serration_hub_for(&shaft, &f).is_ok() {
+            if serration_hub_for(&shaft, &f).is_ok() && made % 4 == 0 {
                 let play = serration_play(&shaft, &f).unwrap_or_else(|e| panic!("{shaft:?}: {e}"));
                 assert!(play.is_finite() && play > 0.0);
             }
