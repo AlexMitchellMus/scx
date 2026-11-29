@@ -7773,6 +7773,94 @@ clippy `-p scx-ssi -p scx-hlr --all-targets -D warnings`, nextest on both crates
 
 | 11-29 | (For the owner's review) **HL4d: reject a signed cell before its setup.** `trace_zeros` skips a cell whose field is strictly signed before computing its partials' bounds or building it, charging the one unit and checking the stop its first square's drop did. Lazy partials' bounds are not built: every surviving cell uses them (74 §53d.3) | For: output, budget and interruption points unchanged, points and deviations identical; the small loop 2.05 times faster at 1e-3 (1.32 at 1e-6), its `derivative_bounds` time from 1.47 ms to 0.07 ms; no `Rules` or `field.rs` change. Against: a signed cell whose bounds would fail now gives no `NoBound` stall (correct: nothing there needs a bound); the large cases gain only tens to hundreds of µs. The small loop's time is now mostly in `scx-hlr`'s per-cell field (1.0 of 1.3 ms) | 74 §53d |
 
+## 53e. HL4e as built (11-29)
+
+HL4e makes assemble faster without changing what it computes. §53d.5 put assemble at 95 % or more of `trace_cell` on the large cases. Every point, every bound and every deviation is the same bit for bit.
+
+### 53e.1 Where the time went
+
+A timer build of main (6e0f5c96) split assemble into its parts. The timers add overhead, so the shares are what matter here:
+
+- Column work took over 90 % of assemble: the column polynomial at each interior vertex (`at_first`) and its root (`root1`), close to half each. Sphere 1e-6: 12.7 ms and 12.3 ms of 30.8 ms. Torus 1e-6: 19.6 and 20.4 of 47.8. Bump 1e-6: 7.1 and 7.7 of 17.5.
+- The vertex's uv and bound took about 5 %.
+- Edges and crossings, the arc setup (derivative ranges, step count), cuts and ports together took under 1 %.
+
+Fields are degree 5×4 (sphere), 2×5 (cylinder) and 5×5 (torus, bump, small loop). `root1` takes 3.9 to 5.0 Newton evaluations a vertex. Little of the time was arithmetic:
+
+- At degree 5×5, `at_first` built a fresh vector for each of its six columns, another for each de Casteljau working row, and one for the result.
+- `root1` built the derivative's coefficients and a working row for each evaluation.
+- That came to about twenty heap allocations a vertex, against about 190 lerps.
+
+### 53e.2 What changed (`scx-ssi`'s `general/zeros.rs` only; no API change)
+
+1. **Reused buffers.** An arc keeps one set of buffers (`Columns`: the column, its derivative's coefficients, two working rows) for all its vertices. `eval1_in` is `eval1` in a given working row. `eval1` itself is now a call to it.
+2. **Columns together.** `at_first_in` copies the coefficient array once and runs de Casteljau over whole rows: level by level, row `k` becomes `r · row k + s · row k+1`. The rows are contiguous, so the work vectorizes. Before, each strided column was gathered and evaluated alone.
+3. **Value and derivative together.** Newton's value and derivative come from `eval1_pair`, which runs the two de Casteljau chains level by level side by side, so they overlap. Before, they ran one after the other.
+
+`field.rs`, the `Rules` trait, the sweep, the step count, the stopping rules and the bounds are unchanged.
+
+### 53e.3 Why the bits are the same
+
+Each change keeps, for every value computed, the same sequence of IEEE operations on the same operands:
+
+- **Per element.** De Casteljau at level `L` sets `w[k] ← (1 − t)·w[k] + t·w[k+1]` for `k < n − L`, reading level `L − 1`'s values.
+  - `casteljau_level` walks `k` upward and reads `w[k+1]` before writing it, so it reads the same values.
+  - The row form does the same for each column `j` at once. Column `j`'s values are exactly the elements at `j`, and nothing mixes columns.
+  - `1 − t` is hoisted, which gives the same value.
+- **No contraction.** Rust does not fuse `a·b + c` into an FMA unless asked, and the workspace forbids `mul_add` outside the error-free transforms (01 §8.3). So `r·a + t·b` rounds three times on every target, as before.
+- **The extra derivative.** `eval1_pair` also computes the derivative when the value is exactly zero, and the derivative is then discarded. That is extra work, never a different value.
+
+So `at_first_in` returns the column `at_first` returned, and `root1` takes the same steps and returns the same place and value. §53c's proof, that the column value is within `casteljau_err` of the field, is about these exact operations, so it holds unchanged.
+
+The checks:
+
+- The instrumented build compared, at every interior vertex of every case and accuracy below (229,128 vertices), the new column and `(τ, g)` against main's code: zero bit mismatches.
+- The output points and the deviations compared equal as bits.
+- Two unit tests (`general/zeros/tests.rs`) pin it:
+  - `at_first_in` against one plain de Casteljau per column, for degrees 0–6 by 0–6 at seven places, including 0, 1 and 1e-9;
+  - `eval1_pair` and `eval1` against the same plain de Casteljau for lengths 1 to 8.
+
+### 53e.4 Cases for and against, and what was not built
+
+- **Built, the three bit-identical changes.** For: no question of correctness, no truth validation needed, the proof untouched. Against: about forty lines more in zeros.rs, and the bound now relies on the row form keeping `eval1`'s order, which the unit tests pin.
+- **Not built, the derivative from de Casteljau's second-to-last level** (`n·(w₁ − w₀)`, saving the second chain). Its derivative rounds differently, so Newton's places move in their last bits. They would stay certified, since the bound is taken where Newton stops, but output identity would be lost and need validating against truth. Once change 3 overlaps the chains, the derivative costs little, so the saving is small.
+- **Not built, a warm start from the previous vertex's τ.** This saves perhaps one Newton step in four. The objection is the same: places move, and the gain is smaller than what is left elsewhere (53e.5).
+
+### 53e.5 Measurements
+
+The build is the same binary, with main's column code (old) or the new one toggled. Times are the best of three alternating rounds of 20 on the main box. Evaluations, squares, vertices, points and deviations are identical, so they are not repeated from §53d.4.
+
+| case | acc | column vertices | ms old → new | speed-up | assemble µs old → new | column work µs old → new |
+|---|---|---|---|---|---|---|
+| sphere | 1e-3 | 3,510 | 1.85 → 1.14 | 1.63 | 1,209 → 531 | 1,092 → 417 |
+| sphere | 1e-6 | 73,498 | 38.3 → 18.4 | 2.08 | 28,468 → 10,475 | 26,233 → 8,342 |
+| cylinder | 1e-3 | 306 | 0.19 → 0.13 | 1.51 | 138 → 67 | 122 → 51 |
+| cylinder | 1e-6 | 9,732 | 5.22 → 2.96 | 1.76 | 4,102 → 1,741 | 3,807 → 1,477 |
+| torus | 1e-3 | 11,382 | 6.81 → 3.87 | 1.76 | 5,157 → 2,278 | 4,803 → 1,936 |
+| torus | 1e-6 | 90,486 | 52.8 → 30.4 | 1.73 | 40,004 → 17,413 | 37,229 → 14,675 |
+| bump | 1e-3 | 3,051 | 1.92 → 1.15 | 1.67 | 1,384 → 631 | 1,263 → 511 |
+| bump | 1e-6 | 33,711 | 17.7 → 9.21 | 1.92 | 16,025 → 6,684 | 14,892 → 5,613 |
+| small loop | 1e-3 | 102 | 0.80 → 0.77 | 1.04 | 88 → 62 | 45 → 19 |
+| small loop | 1e-6 | 3,350 | 2.64 → 1.79 | 1.47 | 1,536 → 695 | 1,407 → 569 |
+
+- Column work is 2.5 to 3.1 times faster on the large cases, about 115 to 165 ns a vertex instead of about 360 to 440.
+- Assemble is 2.2 to 2.7 times faster, and whole calls 1.5 to 2.1 times.
+- Step by step, on sphere 1e-6 (whole call): reused buffers 1.27×, then columns together 1.89×, then the pair 2.08×. Those are separate runs on a loaded box, so read them as rough.
+
+### 53e.6 Where the time goes now
+
+On the large cases `trace_zeros` is now about half of a call; the rest is `scx-hlr`'s field and output. Sphere 1e-6: 10.7 of 20.6 ms. Torus 1e-6: 18.0 of 33.5. Bump 1e-6: 6.9 of 11.0.
+
+Inside assemble, column work is still about 80 %. A further gain there means fewer Newton steps (53e.4) or fewer vertices, and either changes the output. The next large target is outside `zeros.rs`: `scx-hlr`'s per-cell field.
+
+### 53e.7 Gates
+
+clippy `-p scx-ssi -p scx-hlr --all-targets -D warnings`, nextest on both crates, and `cargo test -p scx-difftest --release --test diff t_ssi`: see the hand-back.
+
+### 53e.8 Proposed 04 row
+
+| 11-29 | (For the owner's review) **HL4e: assemble's column work without allocation, columns and Newton's two evaluations side by side.** An arc reuses one set of buffers for its vertices; the column polynomial is evaluated over whole coefficient rows; Newton's value and derivative run as two de Casteljau chains level by level. Every value sees the same IEEE operations in the same order (74 §53e.3), so points, bounds and deviations are identical bit for bit and §53c's proof is untouched | For: 1.5 to 2.1 times faster per call on §53's large cases (assemble 2.2 to 2.7 times), zero mismatches over 229,128 vertices, two unit tests pin the bit identity. Against: forty lines more; the vertex bound now relies on the row form keeping `eval1`'s order. Derivative from the second-to-last level and a warm start were not built: both move places for a small gain | 74 §53e |
+
 ## 54. HL5b as built (11-29)
 
 HL5b answers open question 2 of §47.6. The question was whether `sweep_rim`'s extra cost
