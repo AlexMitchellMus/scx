@@ -108,22 +108,18 @@ fn norm(p: Point) -> f64 {
     fmath::hypot(p[0], p[1])
 }
 
-fn refusal(r: Result<impl Sized, TeethError>) -> TeethRefusal {
-    match r {
-        Ok(_) => panic!("accepted"),
-        Err(e) => {
-            assert_eq!(e.kind(), scx_num::error::ErrorKind::Refused);
-            match e.refusal() {
-                Some(r) => r,
-                None => panic!("not a refusal: {e}"),
-            }
-        }
+/// The refusal `r` holds, if it is one (and then its kind is `Refused`).
+fn refusal<T>(r: &Result<T, TeethError>) -> Option<TeethRefusal> {
+    let e = r.as_ref().err();
+    if let Some(e) = e {
+        assert_eq!(e.kind(), scx_num::error::ErrorKind::Refused);
     }
+    e.and_then(TeethError::refusal)
 }
 
-fn out_of_range(r: TeethRefusal) -> Option<Quantity> {
+fn out_of_range(r: Option<TeethRefusal>) -> Option<Quantity> {
     match r {
-        TeethRefusal::OutOfRange { what, .. } => Some(what),
+        Some(TeethRefusal::OutOfRange { what, .. }) => Some(what),
         _ => None,
     }
 }
@@ -515,7 +511,7 @@ fn an_external_tooth_is_exactly_what_the_rack_leaves() {
 fn what_cannot_be_cut_is_refused_by_its_cause() {
     use TeethRefusal::*;
     let ok = shaft_of(2.0, 20, 0.0);
-    let why = |e: InvoluteRack| refusal(e.cut());
+    let why = |e: InvoluteRack| refusal(&e.cut());
     assert_eq!(
         out_of_range(why(InvoluteRack { module: 0.0, ..ok })),
         Some(Quantity::Module)
@@ -532,7 +528,7 @@ fn what_cannot_be_cut_is_refused_by_its_cause() {
         Some(Quantity::Teeth)
     );
     // Two teeth this deep reach past the axis (the pin refused any count below 3).
-    assert_eq!(why(InvoluteRack { teeth: 2, ..ok }), RootInsideAxis);
+    assert_eq!(why(InvoluteRack { teeth: 2, ..ok }), Some(RootInsideAxis));
     assert_eq!(
         out_of_range(why(InvoluteRack {
             pressure_angle: 0.0,
@@ -552,29 +548,25 @@ fn what_cannot_be_cut_is_refused_by_its_cause() {
         why(InvoluteRack {
             pressure_angle: deg(89.0),
             ..ok
-        }),
-        TipRoundsOverlap
+        }), Some(TipRoundsOverlap)
     );
     assert_eq!(
         why(InvoluteRack {
             pressure_angle: FRAC_PI_2,
             ..ok
-        }),
-        TipRoundsOverlap
+        }), Some(TipRoundsOverlap)
     );
     assert_eq!(
         why(InvoluteRack {
             tip_round: 0.6,
             ..ok
-        }),
-        TipRoundsOverlap
+        }), Some(TipRoundsOverlap)
     );
     assert_eq!(
         why(InvoluteRack {
             tip_round: 1.3,
             ..ok
-        }),
-        RootAboveTipRound
+        }), Some(RootAboveTipRound)
     );
     assert_eq!(
         out_of_range(why(InvoluteRack {
@@ -587,37 +579,32 @@ fn what_cannot_be_cut_is_refused_by_its_cause() {
         why(InvoluteRack {
             addendum: 4.0,
             ..ok
-        }),
-        PointedBelowTip
+        }), Some(PointedBelowTip)
     );
     assert_eq!(
         why(InvoluteRack {
             addendum: -2.0,
             ..ok
-        }),
-        NoFlankLeft
+        }), Some(NoFlankLeft)
     );
     assert_eq!(
         why(InvoluteRack {
             dedendum: 4.9,
             teeth: 5,
             ..ok
-        }),
-        RootInsideAxis
+        }), Some(RootInsideAxis)
     );
     assert_eq!(
         why(InvoluteRack {
             thinning: 10.0,
             ..ok
-        }),
-        ToothThickness
+        }), Some(ToothThickness)
     );
     assert_eq!(
         why(InvoluteRack {
             thinning: -10.0,
             ..ok
-        }),
-        ToothThickness
+        }), Some(ToothThickness)
     );
     assert_eq!(
         out_of_range(why(InvoluteRack {
@@ -630,13 +617,12 @@ fn what_cannot_be_cut_is_refused_by_its_cause() {
         why(InvoluteRack {
             module: 1e308,
             ..ok
-        }),
-        Overflow
+        }), Some(Overflow)
     );
     let c = cut("ok", &ok);
     for radius in [5.0, f64::NAN, c.tip_radius() * 1.01] {
         assert_eq!(
-            out_of_range(refusal(c.half_angle_at(radius))),
+            out_of_range(refusal(&c.half_angle_at(radius))),
             Some(Quantity::Radius)
         );
     }
@@ -751,7 +737,7 @@ fn hub_spaces_that_cannot_be_made_are_refused_by_their_cause() {
     use TeethRefusal::*;
     let ok = hub();
     assert!(ok.form().is_ok());
-    let why = |h: HubSpaces| refusal(h.form());
+    let why = |h: HubSpaces| refusal(&h.form());
     assert_eq!(
         out_of_range(why(HubSpaces {
             space_width: 0.0,
@@ -763,43 +749,37 @@ fn hub_spaces_that_cannot_be_made_are_refused_by_their_cause() {
         why(HubSpaces {
             space_width: 100.0,
             ..ok
-        }),
-        SpacesAsWideAsPitch
+        }), Some(SpacesAsWideAsPitch)
     );
     assert_eq!(
         why(HubSpaces {
             minor_radius: 10.0,
             ..ok
-        }),
-        TipsBelowBase
+        }), Some(TipsBelowBase)
     );
     assert_eq!(
         why(HubSpaces {
             major_radius: ok.minor_radius,
             ..ok
-        }),
-        RootsInsideRound
+        }), Some(RootsInsideRound)
     );
     assert_eq!(
         why(HubSpaces {
             fillet_radius: 1.6,
             ..ok
-        }),
-        RootRoundsOverlap
+        }), Some(RootRoundsOverlap)
     );
     assert_eq!(
         why(HubSpaces {
             fillet_radius: 1.8,
             ..ok
-        }),
-        RootsInsideRound
+        }), Some(RootsInsideRound)
     );
     assert_eq!(
         why(HubSpaces {
             space_width: 4.6,
             ..ok
-        }),
-        SpacesMeetAtTips
+        }), Some(SpacesMeetAtTips)
     );
     assert_eq!(
         out_of_range(why(HubSpaces { teeth: 0, ..ok })),
