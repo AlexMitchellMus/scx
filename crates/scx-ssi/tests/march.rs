@@ -152,7 +152,9 @@ fn run(
     stop: &Stop,
 ) -> Result<Traced, SsiError> {
     let [(a, ae), (b, be)] = pair;
-    intersect(a, ae, b, be, acc(tol), res(), budget, stop)
+    let [p, q] = acc(tol);
+    let zone = scx_num::units::coincident(res(), p, q);
+    intersect(a, ae, b, be, [p, q], res(), zone, budget, stop)
 }
 
 /// `per` parameters in each span of `knots`, and the last.
@@ -341,6 +343,7 @@ fn seeds_where_a_coordinate_turns_are_met() {
                 be,
                 [acc, acc],
                 res(),
+                scx_num::units::coincident(res(), acc, acc),
                 &mut Budget::unlimited(),
                 &Stop::new(),
             )

@@ -30,18 +30,22 @@
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
-use std::f64::consts::TAU;
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_bodyq::{BodyqError, PointClass, classify_point};
 use scx_brep::{
-    Brep, Document, Draft, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Fin, RegionId, ShellId,
-    ShellRecord, UseGeom, VertexId,
+    Brep, Document, Draft, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Fin, RegionId,
+    ShellId, ShellRecord, UseGeom, UvSide, VertexId,
 };
+use scx_curve::{Circle, Curve};
 use scx_mass::{MassError, Sign, volume_sign};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
+use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::Surface;
@@ -632,20 +636,21 @@ fn settle(
 /// The sign of `shell` read off a face whose plane supports it, where one does: a planar
 /// face with one side in the shell, and every other face of the shell in one closed
 /// half-space of its plane (lying in the plane, or by its box, grown by twice the
-/// resolution for the boxes' own growth). The open half-space beyond holds none of the
-/// shell, so the face's far side reaches infinity without crossing it: the region's side
-/// of the face is the bounded side, and the shell positive, exactly where the region lies
-/// towards the rest of the shell. The candidates are, for each axis direction, the planar
-/// face reaching the shell's box there whose normal lies closest to that axis; each test
-/// charges a unit a face. `None` where no candidate supports the shell (a curved extreme,
-/// or a tilted plane whose neighbours' boxes cross it): the caller measures the volume.
+/// resolution for the boxes' own growth, or, where that box crosses the plane, by
+/// [`reach`]). The open half-space beyond holds none of the shell, so the face's far side
+/// reaches infinity without crossing it: the region's side of the face is the bounded
+/// side, and the shell positive, exactly where the region lies towards the rest of the
+/// shell. The candidates are, for each axis direction, the planar face reaching the planar
+/// faces' box there whose normal lies closest to that axis; each test charges a unit a
+/// face. `None` where no candidate supports the shell (a curved extreme, or a neighbour
+/// that crosses the plane as far as [`reach`] can tell): the caller measures the volume.
 pub(crate) fn supported(
     body: &Brep,
     shell: ShellId,
     budget: &mut Budget,
 ) -> Result<Option<Sign>, BooleanError> {
     struct Part<'b> {
-        face: scx_brep::Face<'b>,
+        face: Face<'b>,
         side: FaceSide,
         bbox: Extent3d,
         plane: Option<(Vec3, f64)>,
@@ -673,10 +678,18 @@ pub(crate) fn supported(
             lamina: false,
         });
     }
-    let Some(bbox) = sides.iter().map(|s| s.bbox).reduce(Extent3d::union) else {
+    if sides.is_empty() {
         return Err(defect());
+    }
+    // The planar faces' extremes: their boxes are tight, where a curved face's box may
+    // overhang it (a cap's uv box spans latitudes it does not reach). A curved face that
+    // truly reaches further fails the test below.
+    let planar = sides.iter().filter(|s| s.plane.is_some() && !s.lamina);
+    let Some(bbox) = planar.map(|s| s.bbox).reduce(Extent3d::union) else {
+        return Ok(None);
     };
     let slack = body.resolution().xsect().mm();
+    let zone = body.resolution().zone().mm();
     let axes = |v: Vec3| v.to_array();
     let (lo, hi) = (axes(bbox.min().to_vec()), axes(bbox.max().to_vec()));
     let mut tried: Vec<FaceId> = Vec::new();
@@ -713,11 +726,17 @@ pub(crate) fn supported(
                 if flat {
                     continue;
                 }
-                let (c, h) = (s.bbox.mid().to_vec(), s.bbox.size());
-                let reach = 0.5 * (n.x.abs() * h.x + n.y.abs() * h.y + n.z.abs() * h.z);
-                let at = n.dot(c) - d;
-                above |= at + reach > slack;
-                below |= at - reach < -slack;
+                let (lo, hi) = along_box(s.bbox, n);
+                let (mut up, mut down) = (hi - d > slack, lo - d < -slack);
+                if up && down {
+                    // The box crosses the plane, as a curved face's does when its uv box
+                    // overhangs its region; its edges and critical points may not.
+                    if let Some(tight) = reach(s.face, n, d, slack, zone, budget)? {
+                        (up, down) = tight;
+                    }
+                }
+                above |= up;
+                below |= down;
                 if above && below {
                     break;
                 }
@@ -738,6 +757,140 @@ pub(crate) fn supported(
         }
     }
     Ok(None)
+}
+
+/// How deep [`reach`] cuts a face's uv box: at most `4^REACH_DEPTH` leaves.
+const REACH_DEPTH: u32 = 4;
+
+/// The range of `n . p` over a box.
+fn along_box(bx: Extent3d, n: Vec3) -> (f64, f64) {
+    let (c, h) = (bx.mid().to_vec(), bx.size());
+    let reach = 0.5 * (n.x.abs() * h.x + n.y.abs() * h.y + n.z.abs() * h.z);
+    let at = n.dot(c);
+    (at - reach, at + reach)
+}
+
+/// The range of `n . p` over a circle's arc: its ends', widened to its centre's level
+/// give or take the amplitude where the arc passes an extreme. On the circle
+/// `n . p = n . o + a cos t + b sin t`, extreme at `t = atan2(b, a)` and half a turn on.
+fn arc_along(c: &Circle, t: Extent1d, n: Vec3) -> (f64, f64) {
+    let at = |s: f64| n.dot(c.point(s).to_vec());
+    let o = n.dot(c.frame().origin().to_vec());
+    let (a, b) = (at(0.0) - o, at(FRAC_PI_2) - o);
+    let (e0, e1) = (at(t.min()), at(t.max()));
+    let (mut lo, mut hi) = (e0.min(e1), e0.max(e1));
+    let amp = (a * a + b * b).sqrt();
+    let top = fmath::atan2(b, a);
+    let passes = |phase: f64| phase + ((t.min() - phase) / TAU).ceil() * TAU <= t.max();
+    if passes(top) {
+        hi = o + amp;
+    }
+    if passes(top + PI) {
+        lo = o - amp;
+    }
+    (lo, hi)
+}
+
+/// Whether `face` reaches past `slack` above and below the plane `n . p = d`, judged
+/// tighter than its box. An extreme of `n . S` over the face's region lies on its boundary
+/// (its edges) or at a point where both partials of `n . S` vanish (a pole among them,
+/// where a partial is 0 whatever `n`). So the face reaches no further than the hull of its
+/// edges along `n` (a line's and a circle's arc's range exactly, another edge by its box)
+/// and the ranges of the parts of its uv box that may hold such a point: a part where
+/// [`Surface::along`] shows a partial excluding 0 holds none, and a part the region misses
+/// holds no point of the face, so neither adds. The others are cut in four down to
+/// [`REACH_DEPTH`] and taken whole. A line's or arc's range and the parts are grown by the
+/// face's accuracy (the largest bound of its edges and uses) and `zone`; an edge's box,
+/// grown by the edge's own already, by the face's accuracy. `None` when an edge or a part
+/// cannot be enclosed or the face has no bounded uv box: its box decides then. One unit of
+/// `budget` per edge and per part.
+fn reach(
+    face: Face<'_>,
+    n: Vec3,
+    d: f64,
+    slack: f64,
+    zone: f64,
+    budget: &mut Budget,
+) -> Result<Option<(bool, bool)>, BooleanError> {
+    // An edge's box is grown by its own accuracy and the zone already; the face's accuracy
+    // covers its uses (a pcurve's image off its edge).
+    let l1 = n.x.abs() + n.y.abs() + n.z.abs();
+    let acc = face.accuracy().map_or(0.0, |a| a.length().mm()) * l1;
+    let wide = acc + zone * l1;
+    let side = |lo: f64, hi: f64, w: f64| (hi + w - d > slack, lo - w - d < -slack);
+    let (mut above, mut below) = (false, false);
+    for lp in face.loops() {
+        for u in lp.uses() {
+            budget.charge(1)?;
+            let e = u.edge();
+            let (lo, hi, w) = match e.shape() {
+                EdgeShape::Curve {
+                    curve: Curve::Line(l),
+                    interval,
+                } => {
+                    let a = n.dot(l.point(interval.min()).to_vec());
+                    let b = n.dot(l.point(interval.max()).to_vec());
+                    (a.min(b), a.max(b), wide)
+                }
+                EdgeShape::Curve {
+                    curve: Curve::Circle(c),
+                    interval,
+                } => {
+                    let (lo, hi) = arc_along(c, *interval, n);
+                    (lo, hi, wide)
+                }
+                _ => match e.bounding_box() {
+                    Some(bx) => {
+                        let (lo, hi) = along_box(bx, n);
+                        (lo, hi, acc)
+                    }
+                    None => return Ok(None),
+                },
+            };
+            let (a, b) = side(lo, hi, w);
+            above |= a;
+            below |= b;
+            if above && below {
+                return Ok(Some((true, true)));
+            }
+        }
+    }
+    let Some(uv) = face.uv_box() else {
+        return Ok(None);
+    };
+    let excludes = |i: Ivl| i.lo > 0.0 || i.hi < 0.0;
+    let mut parts = vec![(uv, 0)];
+    while let Some((part, depth)) = parts.pop() {
+        budget.charge(1)?;
+        if face.side_of_cell(part) == Some(UvSide::Outside) {
+            continue;
+        }
+        let Some(at) = face.surface().along(n, part) else {
+            return Ok(None);
+        };
+        let (a, b) = side(at.range.lo, at.range.hi, wide);
+        if ((above || !a) && (below || !b)) || excludes(at.du) || excludes(at.dv) {
+            continue;
+        }
+        if depth == REACH_DEPTH {
+            above |= a;
+            below |= b;
+            if above && below {
+                break;
+            }
+            continue;
+        }
+        let (lo, mid, hi) = (part.min(), part.mid(), part.max());
+        for (u0, u1) in [(lo.x, mid.x), (mid.x, hi.x)] {
+            for (v0, v1) in [(lo.y, mid.y), (mid.y, hi.y)] {
+                let Some(quarter) = Extent2d::from_bounds(u0, v0, u1, v1) else {
+                    return Ok(None);
+                };
+                parts.push((quarter, depth + 1));
+            }
+        }
+    }
+    Ok(Some((above, below)))
 }
 
 /// The innermost of shells that all hold one shell: the one with the smallest box (shells
@@ -879,11 +1032,15 @@ fn shell_body(draft: &Draft, p: ShellId, doc: Document) -> Result<(Brep, RegionI
     Ok((b, solid))
 }
 
-/// A mass query's error, as the Boolean's.
+/// A mass query's error, as the Boolean's: what scx-mass does not measure yet stays
+/// `Unsupported` with its cause (a shell beside a traced edge whose volume sign the
+/// enclosure cannot settle, 73 §27); a refusal or defect of a query the build asks of its
+/// own result is the build's defect.
 fn mass(e: MassError) -> BooleanError {
     match e {
         MassError::Exhausted { limit } => BooleanError::Exhausted { limit },
         MassError::Cancelled => BooleanError::Cancelled,
+        MassError::Unsupported(cause) => BooleanError::Unsupported(BooleanUnsupported::Mass(cause)),
         _ => defect(),
     }
 }

@@ -1733,3 +1733,165 @@ A write and a read are O(size of the definition) with a few allocations (the `Ve
 Open questions:
 1. `Procedural::Blend` (BL3) and the body record: how a face names its definition, and whether two faces' equal surfaces share a table row.
 2. The pin's `adopt` re-certifies a net against the definition. Here a net does not exist until BL3, so the certified-net check on reopen is BL3's.
+
+## BL3 as built (11-29)
+
+BL3 adds the blend's net to `scx_surface::blend` (`blend/net.rs`, its series ring `net/ser.rs`), the face that carries it (`procedural/blend.rs`: `BlendSurface`, `Definition::Blend`), the face's record in `scx-record`, and the pin's `GnAreaCells` (`blend/section/cells.rs`, now shipped).
+
+**What exists.**
+- `Blend::to_nurbs(along, tolerance, &mut Budget, &Stop) -> Result<BlendNet, NetError>`: the blend's surface over the run `along` of spine parameters as one rational NURBS surface, `u` the spine's `t`, `v` the section's own `tau` on `[0, 1]`.
+  - Down `v` the net is the section's exact rational form: a line (chord), a rational quadratic (circle, conic), two quadratics at knot 1/2 where a station of the run is past about 113° (circle), the degree `3n + 1` form (Gⁿ).
+  - Along `u` each homogeneous control point `Q_j(t)` is held by its cubic Hermite interpolant between the stations at the span ends; interior knots have multiplicity 3, so the net is `C1` along `u` by construction. The station values and derivatives are the middles of enclosures, so nothing is fitted and nothing is retried. NURBS spine knots are span ends.
+- **The certificate per span (04 row 94).** For a span `[a, b]` of width `h`:
+  1. `station::over` (BL1's Krawczyk test with the spine enclosed over the span) proves a box of the feet's parameters holding the root at every `t` of the span;
+  2. the station's Taylor series to order 4 is enclosed coefficient by coefficient by the interval form of Neumaier's preconditioned bound (`Y = mid(J)^-1`, `E = I - YJ`, `|E| < 1`), each support read through its own formula or its NURBS knot span's polynomial;
+  3. the control points are built from the feet, centre and radius as series about the span's own origin, and the Hermite remainder `h^4/16 |q_4|` bounds the interpolant's gap;
+  4. the stored `f64` control data are compared with the exact Hermite data's Bézier coefficients, so every rounding is held;
+  5. the bound is `(max dX + R max dw) / w_min` at every `(t, tau)` of the span.
+
+  A span over the tolerance is bisected, at most 12 times. `SpanBound { along, uv, proof }` keeps each span's run, its uv region and `SpanProof::{Certified { bound }, Unproven { sampled, why }}`.
+- **`Unproven` where undecided**, by name (`Undecided`): `NoSeries` (a Gⁿ section: its feet's series in two variables is BL3b's), `Break` (a NURBS support's knot line meets the feet's box), `Floor` (bisection floor), `Budget`. An unproven span carries the distance sampled at 3 × 5 points, which is not a bound, and the net still builds. A spent stop is `NetError::Stopped`, and a run with no width or a bad tolerance is `Refused`.
+- **Edits recertify their spans.** `BlendNet::edited(along, budget, stop)` keeps every span lying inside the new run with its certificate, to the bit, and certifies only the spans the new ends cut or add (`recertified()` counts them).
+- **The face carries the net as its surface and the definition as its record.** `BlendSurface { base: Arc<BlendNet>, place: Affine, flip, net, bound }`:
+  - point, jet and enclosure read the placed net, so they are exact on the surface the face carries;
+  - `bound()` is the largest span bound, or infinite where a span is unproven (`Procedural::new` then reports `Floor`);
+  - reversing reverses the net exactly;
+  - an affine map applies to the control points and grows the bound by `InVolume`'s rule;
+  - extending along `u` is `edited`, and extending along `v` is `NotExtendable("blend section")`.
+
+  `Definition::Blend(BlendSurface)` routes through `Procedural`; `to_nurbs` and `invert` fall through to the net, which is the surface.
+- **How a face names its definition** (BL20's open item 1). `scx-record` writes `Procedural::Blend` under the surface tag `blend` (6). The record is BL20's `Blend` record, then `t0`, `t1`, the tolerance, the placement (three axes and a translation, 12 numbers) and the two flips. It does not hold the net: the net is derived, so no stored copy can disagree.
+- **Re-certifying on reopen** (BL20's open item 2). Reading a face rebuilds the net by `to_nurbs` from the definition with an unlimited budget, then places it. The reopened face's net and every span certificate are the same bits as the saved face's (the test checks binary and text). This is the pin's `adopt` without a stored net to check: there is nothing stale to re-certify against.
+- **`GnAreaCells`** is `AreaCells`: `I`'s Taylor coefficients in `w`, enclosed over intervals of `w`. It keeps a grid of cells over a run of weights, each integrated once, and intervals narrower than a cell (a proved weight) on their own, memoised by their ends' bits. `weight_series(cells, target, proved)` is the pin's `sm_GnInvert` over intervals: the weight's series along the half angle, every coefficient enclosing the exact one. Its one division is by `I'`, which is proved negative (below). Nothing in the shipped net reads it yet; the Gⁿ certificate (BL3b) will.
+
+### Open item 1 of BL2: I falls monotonically in w (proved)
+
+Let `v = 1 - w > 0` (every `w < 1`), `p = t u` with `p ∈ [0, 1/4]` on `[0, 1]`, and `q = d_1 d_2 = v + (1 - v)^2 p > 0`. The area integrand of order `n` is `p^(n+1) / D^2 · g(v)` with `D` free of `w` and
+
+`g = v^2 [(n + 2) q + p (1 - v^2)] / q^2`.
+
+Differentiating gives `∂g/∂v = v P / q^3` with
+
+`P = n p (1 - 2p) v^3 + [(n + 2) - 4(n + 2) p + 6(n + 1) p^2] v^2 + 3(n + 2) p (1 - 2p) v + 2(n + 3) p^2`.
+
+- For `p ≤ 1/4`, `p (1 - 2p) ≥ 0`, so the `v^3`, `v` and constant coefficients are `≥ 0`.
+- The `v^2` coefficient, as a quadratic in `p`, has discriminant `8 (n + 2)(1 - n) < 0` for `n > 1` (every Gⁿ order here is 2 to 4), so it is strictly positive.
+
+Hence `P > 0` and `∂g/∂v > 0` for `v > 0`, so the integrand falls strictly in `w` at every interior point, `I'(w) < 0` on `w < 1`, and the equal-area root is unique. BL2's solve already assumed this, and its docs now cite the proof. The identity and the coefficients were checked symbolically (sympy: `∂g/∂v · q^3 / v - P` simplifies to 0, and the discriminant is as stated). The same fact makes `weight_series`'s division safe.
+
+### What differs from the row
+
+- **No `fit` argument.** The row's `to_nurbs(tolerance, fit, budget, stop)` names fit modes exact, reduce and taper (61 F16). Only the exact form is built: the net is the section's exact form down `v` and Hermite along `u`. Reduce (a lower-degree or fewer-span net to a looser tolerance) and taper are consumers' choices that BL6 and BL26 own, and a parameter whose other values only refuse would be a failing default. So the truth "reduce and taper hold the asked continuity or answer by name" is not yet testable; it moves with the modes.
+- **`along` is an argument.** A blend has no run of its own until BL6 traces one, so the caller names it.
+- **Gⁿ spans are `Unproven(NoSeries)`.** Their control points come from the feet's jets and the equal-area weight, whose series along the spine needs the feet's series in two variables. `AreaCells` and `weight_series` are its half that exists; the feet's half is BL3b.
+- **`feet_tm.rs` is not ported as a file.** Its job (the feet's Taylor models over a span) is step 2 of the certificate (`station_series`), done by the series ring rather than the pin's Taylor-model type.
+
+### Tests
+
+`blend/net/tests.rs` (6):
+- `a_cylinder_rounds_net_is_within_bound_of_the_cylinder` (truth row): radius 0.5 and 2, on a straight spine and on a turning one; every grid point of every span is within its span's bound of the exact cylinder, on the quarter between the feet.
+- `a_rims_net_is_within_bound_of_its_torus`: the bore rim (plane, reversed cylinder, circle spine, r = 0.3) over `t` in `[0.05, 1.5]` is within bound of the torus of major radius 5.3 and minor 0.3.
+- `the_bound_is_at_least_the_sampled_distance` (truth row): circle, chord and rim, every span.
+- `a_conic_net_is_certified`.
+- `an_edit_recertifies_only_the_touched_spans` (truth row): widening recertifies exactly the spans a fresh net of the added run certifies and keeps the rest to the bit; cutting inside a span recertifies one or two spans.
+- `undecided_spans_are_named`: Gⁿ gives `NoSeries` with a small sampled distance; `Budget::new(1)` gives `Budget`; a set stop gives `Stopped`; an empty run gives `Refused`.
+
+**The rim fixture was wrong, in BL20's record test too.** BL20's bore rim put the ball on the top plane's front (above the top, so the round's centre ran at `z = 10.3`, a round in the air) and gave the bore the rail `u = t`. A cylinder's `u` is arc length round it in quarter-arc pieces, not the angle, so on a bore of radius 5 the rail's start lags the spine by a factor of 5. BL1's Newton still converged from that start up to `t ≈ 1.4`; beyond it the station came back `Undecided`, or jumped to the far side of the bore at `t ≥ 2.1`. BL20's tests only ran to `t = 1.2`, so it did not show. Both fixtures now put the ball on the top's back and give the bore the rail `u = 5 t` (at height 9.7, read as `v = -9.7` on the reversed bore). The station and the net needed no change. One question for BL6: a rail is a start, not a constraint, so a rail this far off fails silently by distance. BL6's tracer, which makes the rails, should check that each station's feet lie near them.
+
+**Rim spans where a foot crosses an axis of the top's frame are unproven.** With the fixture fixed, rim spans touching `t = 0` (and `pi / 2`) come back `Unproven { why: Floor }` after 12 bisections, with a sampled distance of about 1e-14. The cause is in `scx_algo::krawczyk_region`, not in the net. At those `t` the Jacobian entry coupling the top's `u` (or `v`) row to the bore's `u` passes through 0, so the root's range in that coordinate is tiny, about `2 |J| r`, where `r` is the bore's radius. The entry's own interval width, about `r`, adds a coupling of about `r^2` to the same row. `krawczyk_region` grows every radius by 1.5 each step it fails, so the `r^2` term grows 2.25 times as fast as the radius it must fit in, and the test never closes. Bisection keeps the ratio, so a span that starts there never certifies. Probes: `station::over` fails on `ts = [1e-5, 1e-4]` and passes on `[0.01, 0.0101]`. With the bore's frame turned 0.3, its arc knot at `u = 0` certifies, and only the top's axis fails. Proposed fix (not in BL3, since it changes every proof's boxes): grow only the radii where `K(Y)` pokes out of `Y`, to 1.5 times its reach, and keep the rest. The rim tests ran on `[0.05, 1.5]` until that was decided; BL3c built it as a second widening, and they now run over the whole turn ("BL3c as built" below).
+
+Also `section/tests.rs::area_cells_enclose_the_weight_series` (the series encloses the point series and the finite-difference slope; each cell is integrated once), and `scx-record/tests/blend.rs::a_blend_face_round_trips_as_its_definition` (three placements and flips, binary and text, net and certificates the same bits).
+
+### Added work
+
+There was no net before BL3, so there is no "before": every row is new work, and nothing in the kernel calls it yet. The counts come from throwaway counters (not committed) on `station::solve`, `station::over` (Krawczyk) and the span certificate. Times are release builds, mean of 20 nets.
+
+| blend, run | tolerance | spans | station solves | Krawczyk tests | certificates | bound | time |
+|---|---|---|---|---|---|---|---|
+| square edge, straight spine, `[0, 4]` | 1e-4 to 1e-8 | 8 | 27 | 24 | 15 | 5.3e-13 | 4.3 ms |
+| square edge, turning spine, circle, `[1.2, 1.9]` | 1e-4 / 1e-6 / 1e-8 | 32 / 52 / 99 | 99 / 159 / 300 | 96 / 156 / 297 | 63 / 103 / 197 | 6.6e-6 / 8.9e-7 / 9.9e-9 | 17 / 26 / 49 ms |
+| same, chord | 1e-4 / 1e-6 / 1e-8 | 8 / 19 / 60 | 24 / 57 / 180 | 24 / 57 / 180 | 15 / 37 / 119 | 2.8e-5 / 8.9e-7 / 9.1e-9 | 3.9 / 9.3 / 29 ms |
+| same, conic rho 0.6 | 1e-4 / 1e-6 / 1e-8 | 32 / 46 / 84 | 96 / 138 / 252 | 96 / 138 / 252 | 63 / 91 / 167 | 4.4e-6 / 9.4e-7 / 9.5e-9 | 16 / 23 / 42 ms |
+
+Per span the cost is about 3 station solves, 3 Krawczyk tests and 2 certificates (one for each half where a span was bisected), roughly 0.5 ms. The straight spine's net is exact to rounding, since its control points are linear in `t`, so it stops at the 8 starting spans.
+
+**An edit against a fresh net.** Widening the run by 10% recertifies only the added spans:
+
+| blend, tolerance | edit: spans recertified / solves / certificates | fresh net over the wider run |
+|---|---|---|
+| straight spine, any | 1 / 3 / 1 | 8 / 27 / 15 |
+| turning, circle, 1e-6 | 6 / 18 / 11 | 61 / 186 / 121 |
+| turning, circle, 1e-8 | 10 / 30 / 19 | 116 / 351 / 231 |
+| turning, chord, 1e-8 | 8 / 24 / 15 | 63 / 189 / 125 |
+| turning, conic, 1e-8 | 8 / 24 / 15 | 103 / 309 / 205 |
+
+An edit is about a tenth of a fresh build, and the kept spans are the same bits.
+
+Reopening a face rebuilds its net: one fresh build per blend face read (the rows above). That is the price of storing no net. If reading many faces shows up in profiles, the record can carry the net with its certificates and check them, which is the pin's `adopt`.
+
+Open questions:
+1. BL3b: the feet's series in two variables, for Gⁿ certificates (with `weight_series`).
+2. The fit modes (reduce, taper) and their truth row: BL6/BL26.
+3. `krawczyk_region`'s radius growth (above): settled by BL3c, a second widening of only the components that poke out, tried where the first runs out ("BL3c as built").
+4. Whether two faces sharing a blend share a table row in the body record (BL20's open item 1, second half): not decided here; each face writes its definition.
+
+## BL3c as built (11-29)
+
+BL3c settles open question 3 of "BL3 as built": `scx_algo::krawczyk_region` gets a second widening, and the rim's spans at the top's axes now certify.
+
+**The rule.** The first step is as before: a box twice Newton's step wide about the middle. If it fails, #15009's widening runs as before, every radius grown to `1.5 max(reach, r)`, for the remaining 7 steps. Only if those 7 steps run out does a second widening run, for 7 steps from the same first step's `K`. It grows only the components where `K(Y)` is not strictly inside `Y`, to `1.5 max(reach, r)`, and keeps the rest. A Jacobian `None` or a non-finite radius ends the search in either widening, with no second pass. So:
+
+- **Every box the pin proves is proved as before, to the bit.** The first widening is the pin's loop unchanged, and the second runs only where it returned unproved.
+- **The proved set only grows.** Krawczyk's strict inclusion `K(Y) ⊂ int Y` proves existence and uniqueness in `Y` for any box `Y`, whatever order the boxes are tried in, so a box found by the second widening is as proved as one found by the first.
+- **At most 15 Jacobian calls**, up from 8, and only where the first widening has run out.
+
+Why the old rule cannot close: when a coupling partial passes through 0 in the box, the component of `K` it feeds grows with the other radius squared, faster than ×1.5 of its own radius. Widening only what pokes out leaves the well-fitting radius alone, so the coupling term stops growing. The unit test `widening_only_what_pokes_out_proves_a_coupled_root` shows it on `(x − y², y)`. One alternative was measured and set aside: second widening first, with #15009's as the fallback. It costs fewer calls where both fail, but it changes the boxes wherever the old rule proved after step 1. This order keeps them.
+
+**The rim.** `a_rims_net_is_within_bound_of_its_torus` now runs over `[0, 2π]`, and the rim case of `the_bound_is_at_least_the_sampled_distance` runs over `[0, π/2]`. Measured over `[0, a]` at 1e-6:
+
+| run | old rule: spans, unproven (Floor), bound | BL3c: spans, unproven, bound |
+|---|---|---|
+| `[0, 1.5]` | 280, 6, none | 256, 0, 1.66e-7 |
+| `[0, π/2]` | 304, 12, none | 256, 0, 2.33e-7 |
+| `[0, 2π]` | 1120, 48, none | 1024, 0, 2.33e-7 |
+
+**Added work, over every caller's tests.** These counts come from a throwaway counter on `krawczyk_region` (not committed), run over the same tests (scx-algo, scx-ssi, scx-surface, scx-sheetmetal, scx-teeth, scx-record) with the old and the new rule. They count Jacobian calls, which is one Krawczyk step each.
+
+| caller | old: proved / unproven, calls | BL3c: proved (by the second widening) / unproven, calls |
+|---|---|---|
+| scx-ssi (`general/solve.rs`) | 4919 / 0, 4919 | 4919 (0) / 0, 4919 |
+| scx-sheetmetal (`relief.rs`) | 1 / 0, 1 | 1 (0) / 0, 1 |
+| scx-surface (station, NURBS hits) | 10329 / 501, 13508 | 10317 (120) / 237, 12344 |
+| scx-record (blend faces rebuilt) | 11484 / 455, 14431 | 10602 (84) / 203, 12205 |
+| scx-algo (unit tests) | 1 / 0, 1 | 3 (1) / 0, 11 |
+| scx-teeth | no calls | no calls |
+| total | 26734 / 956, 32860 | 25842 (205) / 440, 29480 |
+
+- **Per call:** every box the old rule proved was proved on the first step, and BL3c proves it the same way with one call.
+- **The second widening:** every box it proved, it proved on its first step, for 9 calls where the old rule spent 8 and failed.
+- **Where BL3c leaves a box unproved:** the search ended early in the first widening, on a Jacobian `None` or a non-finite radius. That is the same place and the same calls as the old rule. No call ran both widenings to the end.
+- **Totals go down**, from 32860 calls to 29480, because the net no longer bisects the rim's spans to the floor. The rows count different numbers of tests because those bisections stop.
+
+An error from a callback now propagates where the old rule had already returned unproved, but only in the second widening, and none was seen.
+
+**Difftest.** `kz_krawczyk1` and `kz_krawczyk2` compare against the pin, and BL3c adds `kz_krawczyk3`, the coupled case `(x − k y², y)`. Each difference from the pin is judged by the harness's new `Better` rule:
+
+- The pin's search must have run all 8 steps unproved.
+- scx's search must begin with the pin's, to the bit.
+- scx's result is then labelled one of three ways:
+  - `better` when scx proves a box that holds the true root (`±√a`; the closed-form circle-line points; the origin) and whose region holds no other root;
+  - "a longer search, still unproved";
+  - the failure injected past the pin's last call.
+
+Anything else fails the test, and every `better` input is printed. `kz_krawczyk1` now starts its call count again for its second call, `krawczyk`, so the two calls are judged apart.
+
+| test | inputs | exact | better | longer, still unproved |
+|---|---|---|---|---|
+| `kz_krawczyk1` (`x² − a`) | 3106 | 2626 | 0 | 480 |
+| `kz_krawczyk2` (circle and line) | 3125 | 2917 | 0 | 208 |
+| `kz_krawczyk3` (`(x − k y², y)`) | 3125 | 2927 | 198 | 0 |
+
+The 198 `better` cases are the coupled ones: the pin's 8 steps fail and scx proves the origin, unique in its region. The test's output lists each one with its root box and region; examples are `k = 1e-12, mid = (5e-324, 1)` and `k = 2, mid = (−1234567, −1234567)`. In the first two tests no difference is `better`: where the pin fails on one variable, or on a circle and a line, the second widening fails too.
+
+Checks: scx-algo's unit tests, and its wasm32-wasip1 tests (unit and `xplat_pin`); the callers' suites, 787 tests; difftest `t_kraw` and `t_surface`; `xtask headers`.
+

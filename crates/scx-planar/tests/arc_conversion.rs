@@ -647,7 +647,8 @@ fn admission_names_the_original_piece_and_the_style_has_no_floor() {
         };
         assert!(admit_path(PlanarPath::Open(&[ok]), style).is_ok());
     }
-    // A free-form piece must be fitted before conversion with the arc style.
+    // With the arc style a free-form piece is fitted (DX3 no longer refuses it): lines and arcs
+    // within the tolerance, each the original piece's index in a refusal.
     let style = PathStyle::Arcs {
         tolerance: Resolution::DEFAULT,
     };
@@ -657,9 +658,21 @@ fn admission_names_the_original_piece_and_the_style_has_no_floor() {
         p2: p(2.0, 1.0),
         p3: p(3.0, 0.0),
     };
-    let e = path_shapes(PlanarPath::Open(&[cubic]), style, scalar_encoding(Some)).unwrap_err();
-    assert_eq!(e.cause, PathCause::FreeFormNotFitted);
-    assert_eq!(e.piece, None);
+    let shapes = path_shapes(PlanarPath::Open(&[cubic]), style, scalar_encoding(Some)).unwrap();
+    assert!(shapes.len() >= 2);
+    assert!(
+        shapes
+            .iter()
+            .all(|s| matches!(s, PathShape::Arc { .. } | PathShape::Line(..)))
+    );
+    // An aim no fit reaches is a typed refusal naming the piece.
+    let fine = PathStyle::Arcs {
+        tolerance: Resolution::new(Length::from_mm(1e-300)).unwrap(),
+    };
+    let e = path_shapes(PlanarPath::Open(&[ok, cubic]), fine, scalar_encoding(Some)).unwrap_err();
+    assert!(matches!(e.cause, PathCause::Fit(_)), "{e:?}");
+    assert_eq!(e.piece.map(|p| p.index), Some(1));
+    assert_eq!(e.name(), "path_fit");
     // Budgets are `Exhausted`, the rest `Refused`.
     assert_eq!(
         PathCause::InputBudget.kind(),

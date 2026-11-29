@@ -6,18 +6,17 @@ use core::f64::consts::{PI, TAU};
 use scx_brep::Brep;
 use scx_brep::Document;
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
 use scx_ssi::analytic::Contact;
-use scx_surface::SurfaceKind;
 use scx_testkit::bodies::made::{cylinder, sphere};
 
 use super::{cuboid, pt, run, unit};
 use crate::boolean::{Interference, interfere};
 use crate::faceface::{FaceFace, Section, face_face};
 use crate::geom::{Operands, Side};
-use crate::{BooleanError, BooleanUnsupported};
 
 fn ff(a: &Brep, b: &Brep) -> (Interference, FaceFace) {
     let mut i = run(a, b).unwrap();
@@ -320,24 +319,49 @@ fn a_plane_tangent_to_a_cylinder_meets_it_in_one_tangent_ruling() {
 }
 
 #[test]
-fn crossed_cylinders_have_no_closed_form_here() {
-    // Perpendicular cylinders of unlike radii meet in a quartic: no closed form.
+fn crossed_cylinders_are_traced_into_two_loops() {
+    // Perpendicular cylinders of unlike radii meet in a quartic: no closed form, so the
+    // marcher traces it. The thin one passes through the wall in two loops, x = +-sqrt(1 -
+    // y^2), which cross both seams where they meet at (1, 0, 1); the traced pieces lie on
+    // both walls and add up to the two loops' length (73 §27). The thin wall also
+    // touches the caps along the rulings y = 0, z = 0 and 1: closed-form lines.
     let doc = Document::default();
     let a = cyl([0.0; 3], Z, X, 1.0, 1.0, doc);
     let b = cyl([-2.0, 0.0, 0.5], X, Z, 0.5, 4.0, doc);
-    let mut i = run(&a, &b).unwrap();
-    let e = face_face(
-        Operands { a: &a, b: &b },
-        &mut i,
-        &mut Budget::unlimited(),
-        &Stop::new(),
-    )
-    .unwrap_err();
-    let BooleanError::Unsupported(BooleanUnsupported::SsiPair { kinds, .. }) = e else {
-        panic!("{e:?}");
+    let (_, f) = ff(&a, &b);
+    let mut total = 0.0;
+    for s in &f.sections {
+        let n = 256;
+        #[expect(clippy::cast_precision_loss, reason = "small counts")]
+        let at = |k: usize| {
+            s.curve
+                .point(s.t.min() + s.t.length() * k as f64 / n as f64)
+        };
+        let wall = (fmath::hypot(at(n / 2).x, at(n / 2).y) - 1.0).abs() < 1e-5;
+        for k in 0..=n {
+            let p = at(k);
+            assert!((fmath::hypot(p.y, p.z - 0.5) - 0.5).abs() < 1e-5, "{p:?}");
+            if wall {
+                assert!((fmath::hypot(p.x, p.y) - 1.0).abs() < 1e-5, "{p:?}");
+            } else {
+                let cap = p.z.abs().min((p.z - 1.0).abs());
+                assert!(p.y.abs() < 1e-9 && cap < 1e-9 && p.x.abs() <= 1.0, "{p:?}");
+            }
+        }
+        if wall {
+            total += length(s);
+        }
+    }
+    // One loop: y = cos(u) / 2, z = (1 + sin(u)) / 2, x = sqrt(1 - y^2).
+    let n = 1 << 16;
+    let at = |k: usize| {
+        #[expect(clippy::cast_precision_loss, reason = "small counts")]
+        let u = TAU * k as f64 / n as f64;
+        let (y, z) = (0.5 * fmath::cos(u), 0.5 + 0.5 * fmath::sin(u));
+        pt([(1.0 - y * y).sqrt(), y, z])
     };
-    assert_eq!(kinds, [SurfaceKind::Cylinder, SurfaceKind::Cylinder]);
-    assert_eq!(e.name(), "ssi_pair");
+    let one: f64 = (0..n).map(|k| at(k).distance(at(k + 1))).sum();
+    assert!((total - 2.0 * one).abs() < 1e-4, "{total} vs {}", 2.0 * one);
 }
 
 #[test]

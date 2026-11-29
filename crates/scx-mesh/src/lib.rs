@@ -8,7 +8,8 @@
 //!   distance ([`Weld`]), deterministic and independent of the soup's order, each refusal
 //!   typed and naming its corner, triangle, edge or vertex.
 //! - The two-sided distance proof (task ME11, R13): [`vertex_distances`] (each vertex to a
-//!   body in closed form), [`face_to_mesh`] (a body's faces to a mesh) and [`mesh_to_mesh`]
+//!   body in closed form), [`face_to_mesh`] (a body's faces to a mesh), [`mesh_to_body`]
+//!   (every triangle's points to a body) and [`mesh_to_mesh`]
 //!   / [`mesh_hausdorff`] (mesh to mesh) by certified branch and bound over the box tree,
 //!   and [`prove_fit`] against a stated [`Fit`]. A search the budget or [`MAX_PIECES`] ends
 //!   first is [`Proof::Unproven`], stating no deviation.
@@ -25,7 +26,7 @@ mod weld;
 
 pub use distance::{
     Aim, CLIP_TRIANGLES, Distance, Fit, MAX_PIECES, Proof, Short, face_to_mesh, mesh_hausdorff,
-    mesh_to_mesh, prove_fit, vertex_distances,
+    mesh_to_body, mesh_to_mesh, prove_fit, vertex_distances,
 };
 pub use error::{Corner, MeshCause, MeshError, MeshRefusal};
 pub use mesh::{TriMesh, TriangleId, VertexId};

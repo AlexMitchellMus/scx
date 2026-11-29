@@ -26,7 +26,6 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use super::{Blend, Fullness, Section, SectionError, SmoothOrder, Station};
 
 mod area;
-#[cfg(test)]
 mod cells;
 mod feet;
 mod form;
@@ -102,7 +101,7 @@ impl SectionMemo {
 }
 
 /// The order `n` of a Gⁿ section.
-const fn order_of(o: SmoothOrder) -> usize {
+pub(super) const fn order_of(o: SmoothOrder) -> usize {
     match o {
         SmoothOrder::G2 => 2,
         SmoothOrder::G3 => 3,
