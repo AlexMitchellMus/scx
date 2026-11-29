@@ -167,8 +167,7 @@ fn same_region(a: &Region, b: &Region, tol: f64) -> bool {
     };
     lp(a.outer().segments(), b.outer().segments())
         && a.holes().len() == b.holes().len()
-        && a
-            .holes()
+        && a.holes()
             .iter()
             .all(|h| b.holes().iter().any(|g| lp(h.segments(), g.segments())))
 }
@@ -186,13 +185,23 @@ fn shared_arc_line_endpoint_roundoff_does_not_open_a_union() {
     for eps in [-4e-14, 4e-14] {
         let outer = vec![
             Segment::line(p(1.15, eps), p(-1.15, -eps)),
-            Segment::arc(p(-1.35, eps), p(-1.15, eps), p(-1.35, eps - 0.2), Sense::Reversed),
+            Segment::arc(
+                p(-1.35, eps),
+                p(-1.15, eps),
+                p(-1.35, eps - 0.2),
+                Sense::Reversed,
+            ),
             Segment::line(p(-1.35, -0.2), p(-2.4, -0.2)),
             Segment::line(p(-2.4, -0.2), p(-2.4, -1.0)),
             Segment::line(p(-2.4, -1.0), p(2.4, -1.0)),
             Segment::line(p(2.4, -1.0), p(2.4, -0.2)),
             Segment::line(p(2.4, -0.2), p(1.35, -0.2)),
-            Segment::arc(p(1.35, -eps), p(1.35, -0.2 - eps), p(1.15, -eps), Sense::Reversed),
+            Segment::arc(
+                p(1.35, -eps),
+                p(1.35, -0.2 - eps),
+                p(1.15, -eps),
+                Sense::Reversed,
+            ),
         ];
         let b = region(outer, vec![]);
         // b: the 4.8 x 0.8 bar, the 2.3 x 0.2 strip above it, and at each end of the strip a
@@ -432,10 +441,17 @@ fn a_taper_passing_a_hair_off_a_corner_intersects_to_one_triangle() {
     let tri = out[0].outer().segments();
     assert!(out[0].holes().is_empty() && tri.len() == 3, "{out:?}");
     for want in [foot, left_bottom, apex] {
-        assert!(tri.iter().any(|s| dist(s.start(), want) <= 1e-9), "{want:?} {tri:?}");
+        assert!(
+            tri.iter().any(|s| dist(s.start(), want) <= 1e-9),
+            "{want:?} {tri:?}"
+        );
     }
     let half_base = (foot.x - corner.x) / 2.0;
-    assert!((out[0].area() - half_base * apex.y).abs() < 1e-9, "{}", out[0].area());
+    assert!(
+        (out[0].area() - half_base * apex.y).abs() < 1e-9,
+        "{}",
+        out[0].area()
+    );
 }
 
 /// A 2000 x 20 plate less 400 round holes 5 apart: one region with 400 holes, of area
@@ -541,7 +557,10 @@ fn a_tool_inside_a_display_chords_sagitta_is_not_lost() {
     let h = 0.000_025;
     let square = rect(p(at.x - h, at.y - h), p(at.x + h, at.y + h));
     assert!(9.9998 + h * 2f64.sqrt() < 10.0);
-    assert!(9.9998 - h * 2f64.sqrt() > 10.0 * half_angle.cos(), "outside the chord");
+    assert!(
+        9.9998 - h * 2f64.sqrt() > 10.0 * half_angle.cos(),
+        "outside the chord"
+    );
     let want = (2.0 * h) * (2.0 * h);
     let cut = run(&[&disc], &[&square], RegionOp::Subtract);
     assert_eq!(cut.len(), 1);
@@ -597,7 +616,10 @@ fn an_arc_tangent_to_the_edges_it_ends_on_leaves_no_hairline_edges() {
                 lp.len(),
                 shortest(lp)
             );
-            assert!((out[0].area() - (200.0 * 37.0 - corner)).abs() < 1e-9, "{k} r {r}");
+            assert!(
+                (out[0].area() - (200.0 * 37.0 - corner)).abs() < 1e-9,
+                "{k} r {r}"
+            );
             let taken = run(&[&plate], &[&fillet], RegionOp::Intersect);
             assert!(
                 taken.len() == 1 && taken[0].outer().segments().len() == 3,
@@ -695,10 +717,16 @@ fn a_hole_drawn_as_two_arcs_keeps_both_points_where_they_meet() {
         let h = out[0].holes()[0].segments();
         assert_eq!(h.len(), 2, "{h:?}");
         for want in [on_circle(c, 5.0, a), on_circle(c, 5.0, b)] {
-            assert!(h.iter().any(|s| dist(s.start(), want) <= 1e-9), "{want:?} {h:?}");
+            assert!(
+                h.iter().any(|s| dist(s.start(), want) <= 1e-9),
+                "{want:?} {h:?}"
+            );
         }
         assert!(closed(h, 1e-9));
-        assert!(out[0].holes()[0].signed_area() < 0.0, "a hole runs clockwise");
+        assert!(
+            out[0].holes()[0].signed_area() < 0.0,
+            "a hole runs clockwise"
+        );
         assert!((out[0].area() - (6000.0 - 25.0 * PI)).abs() < 1e-9);
     }
 }
@@ -715,7 +743,11 @@ fn a_strip_with_small_holes_intersects_to_itself() {
             2.000_000_000_000_154,
             6.896_185_307_179_607,
         ),
-        (p(594.0, 50.0), 1.000_000_000_000_058_2, 6.896_185_307_179_572),
+        (
+            p(594.0, 50.0),
+            1.000_000_000_000_058_2,
+            6.896_185_307_179_572,
+        ),
         (
             p(792.000_000_000_000_1, 50.000_000_000_000_05),
             0.499_999_999_999_815_15,
@@ -750,18 +782,25 @@ fn a_strip_with_small_holes_intersects_to_itself() {
             .holes()
             .iter()
             .find(|h| {
-                h.segments().iter().all(
-                    |x| matches!(*x, Segment::Arc { centre, .. } if dist(centre, c) <= 1e-9),
-                )
+                h.segments()
+                    .iter()
+                    .all(|x| matches!(*x, Segment::Arc { centre, .. } if dist(centre, c) <= 1e-9))
             })
             .unwrap_or_else(|| panic!("no hole about {c:?}: {out:?}"));
         let h = h.segments();
         assert_eq!(h.len(), 2, "{h:?}");
         for want in [at(c, r, s), at(c, r, s - PI)] {
-            assert!(h.iter().any(|x| dist(x.start(), want) <= 1e-9), "{want:?} {h:?}");
+            assert!(
+                h.iter().any(|x| dist(x.start(), want) <= 1e-9),
+                "{want:?} {h:?}"
+            );
         }
     }
-    assert!((out[0].area() - want).abs() <= 1e-9 * want, "{}", out[0].area());
+    assert!(
+        (out[0].area() - want).abs() <= 1e-9 * want,
+        "{}",
+        out[0].area()
+    );
     assert!(same_regions(&out, &[a], 1e-9));
 }
 
@@ -794,7 +833,11 @@ fn a_round_notch_drawn_as_two_arcs_keeps_their_meeting_points_on_its_outline() {
     }
     assert!(closed(outer, 1e-9));
     let want = 6000.0 - PI * 64.0 / 2.0;
-    assert!((out[0].area() - want).abs() <= 1e-9 * want, "{}", out[0].area());
+    assert!(
+        (out[0].area() - want).abs() <= 1e-9 * want,
+        "{}",
+        out[0].area()
+    );
 }
 
 /// The same operands in another order (regions reversed, each loop started elsewhere, holes
@@ -823,7 +866,10 @@ fn shuffled_operands_give_the_same_regions() {
     let loops: Vec<(Vec<Segment>, Vec<Vec<Segment>>)> = vec![
         (
             rect_loop(p(0.0, 0.0), p(20.0, 20.0)),
-            vec![circle(p(6.0, 6.0), 2.0, PI), circle(p(14.0, 14.0), 3.0, 0.5)],
+            vec![
+                circle(p(6.0, 6.0), 2.0, PI),
+                circle(p(14.0, 14.0), 3.0, 0.5),
+            ],
         ),
         (rect_loop(p(30.0, 0.0), p(40.0, 10.0)), vec![]),
         (circle(p(60.0, 5.0), 5.0, -PI), vec![]),
@@ -835,15 +881,12 @@ fn shuffled_operands_give_the_same_regions() {
     let shuffled: Vec<Region> = loops
         .iter()
         .rev()
-        .map(|(o, h)| {
-            region(
-                turned(o, 1),
-                h.iter().rev().map(|l| turned(l, 1)).collect(),
-            )
-        })
+        .map(|(o, h)| region(turned(o, 1), h.iter().rev().map(|l| turned(l, 1)).collect()))
         .collect();
     let b = [rect(p(15.0, -5.0), p(65.0, 3.0))];
-    let refs = |v: &[Region]| v.iter().collect::<Vec<_>>();
+    fn refs(v: &[Region]) -> Vec<&Region> {
+        v.iter().collect()
+    }
     for op in [RegionOp::Union, RegionOp::Subtract, RegionOp::Intersect] {
         let one = run(&refs(&a), &refs(&b), op);
         let two = run(&refs(&shuffled), &refs(&b), op);
@@ -851,7 +894,10 @@ fn shuffled_operands_give_the_same_regions() {
         assert!(same_regions(&one, &two, 1e-12), "{op:?}: {one:?} {two:?}");
         if op != RegionOp::Subtract {
             let three = run(&refs(&b), &refs(&shuffled), op);
-            assert!(same_regions(&one, &three, 1e-12), "{op:?}: {one:?} {three:?}");
+            assert!(
+                same_regions(&one, &three, 1e-12),
+                "{op:?}: {one:?} {three:?}"
+            );
         }
         let total: f64 = one.iter().map(Region::area).sum();
         let total_two: f64 = two.iter().map(Region::area).sum();
@@ -885,7 +931,10 @@ fn leftmost_points_a_rounding_apart_give_the_same_regions() {
         assert!(same_regions(&one, &two, 1e-12), "{one:?} {two:?}");
         let mut areas: Vec<f64> = one.iter().map(Region::area).collect();
         areas.sort_by(f64::total_cmp);
-        assert!(areas[..2].iter().all(|a| (a - 16.0).abs() < 1e-9), "{areas:?}");
+        assert!(
+            areas[..2].iter().all(|a| (a - 16.0).abs() < 1e-9),
+            "{areas:?}"
+        );
         assert!((areas[2] - 100.0).abs() < 1e-9, "{areas:?}");
     }
 }

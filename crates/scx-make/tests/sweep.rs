@@ -817,7 +817,10 @@ fn a_bar_round_a_rounded_square_clear_of_its_bends_is_the_frame_between_them() {
     let (b, f) = make(&[bar], &pieces);
     assert!(f.start.is_none() && f.end.is_none());
     assert_closed(&b, 0, 2);
-    let (outer, inner) = (rounded_square_area(42.0, 4.0), rounded_square_area(36.0, 1.0));
+    let (outer, inner) = (
+        rounded_square_area(42.0, 4.0),
+        rounded_square_area(36.0, 1.0),
+    );
     let volume = 2.0 * (outer - inner);
     let area = 2.0 * (outer - inner)
         + 2.0 * (rounded_square_perimeter(42.0, 4.0) + rounded_square_perimeter(36.0, 1.0));

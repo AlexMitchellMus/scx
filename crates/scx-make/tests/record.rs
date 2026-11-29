@@ -126,9 +126,12 @@ fn an_extruded_rectangle_on_a_tilted_plane_round_trips() {
         x,
     )
     .unwrap();
-    let p = [(159.2, -6.5), (168.2, -6.5), (168.2, 6.5), (159.2, 6.5)].map(|(a, b)| Point2::new(a, b));
+    let p =
+        [(159.2, -6.5), (168.2, -6.5), (168.2, 6.5), (159.2, 6.5)].map(|(a, b)| Point2::new(a, b));
     let r = Region::new(
-        (0..4).map(|i| Segment::line(p[i], p[(i + 1) % 4])).collect(),
+        (0..4)
+            .map(|i| Segment::line(p[i], p[(i + 1) % 4]))
+            .collect(),
         vec![],
         doc().resolution(),
     )
