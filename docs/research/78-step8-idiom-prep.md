@@ -1579,7 +1579,7 @@ Decisions.
 
 Tests:
 - `scx-nurbs` `extend.rs`, 6 tests:
-  - Continuation of a clamped cubic, polynomial and rational, past both ends: the old net and the old-domain evaluation bit for bit, the joints' multiplicity, and the source's past-domain evaluation to 1e-12.
+  - Continuation of a clamped cubic, polynomial and rational, past both ends: the old net and the old-domain evaluation bit for bit, the joints' multiplicity, and the source's past-domain evaluation to 1e-12. The rational weights keep the denominator positive out to the box; the first draft's weights made it vanish there, and the continuation rightly refused them.
   - Unclamped end knots (the blossom branch).
   - Coefficient identity on a cubic polynomial written as a Bezier curve: the new points equal its blossom at `(1, 1, e)`, `(1, e, e)`, `(e, e, e)` from the coefficients, and the continuation is the polynomial.
   - A rational quarter circle continued over `[-1.5, 2]` stays on the unit circle (1e-14).
