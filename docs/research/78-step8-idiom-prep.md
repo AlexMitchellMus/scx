@@ -1732,3 +1732,147 @@ piece's faces once: linear in the faces and uses touched, with no search.
 - No `Holes::None`, no lineage for the grafted outer loop (its edges and vertices are `Free`).
 - NURBS faces whose natural boundary meets itself (a seam) are `Unsupported(Boundary(..))`, as
   MK15b says.
+
+## LO9 as built (11-29)
+
+`scx_local::dome` (`crates/scx-local/src/dome.rs` with `dome/{outline,star,spline,cap}.rs`), 19
+tests (14 of the pin's `O/dome_tests.rs` ported, plus a bottom-face dome, the MK15b pole check
+and three proof unit tests).
+
+- **API.** `dome(body: &Brep, face: FaceId, height: Length, shape: DomeShape, cx: &mut Cx)
+  -> Result<Done<Domed>, DomeError>`. `DomeShape::{Outward(Profile), Inward(Profile)}` with
+  `Profile::{Elliptical, Spherical}`: the plan's `Outward/Inward` replaces the pin's `reverse`
+  bool and the profile stays as the pin's `DomeShape`. `Inward` is `Unsupported(Inward)`.
+  `Domed` is an uninhabited skip cause. `DomeError::{Refused(DomeRefusal), Unsupported, Unproven
+  { edge, limit }, Defect, Stopped}`. It is a local error type because `LocalError` did not exist
+  when this was built; folding it in is a `From`.
+- **Built in one Draft of the input**, no stitch. The face goes; each smooth run of the outline
+  gets a cap face on the body's own edges and vertices; new are one meridian edge per corner
+  (one seam for a smooth outline), one collapsed pole edge per cap face, and the apex vertex.
+  Lineage: each cap face derives from the removed face.
+- **Circle and ellipse edges are replaced by their exact rational form** (same interval, same
+  ends). A cap pcurve on an angle-parametrised edge is not a line, and a NURBS surface has no
+  closed-form pcurve for it (`pcurve_of`). Lines and B-spline edges keep their curves; the cap's
+  pcurve there is an affine line. The faces beside a replaced edge get their pcurves again
+  (`Draft::write_pcurves`, OnChart on analytic walls). For: every cap use is an exact line. Against:
+  an edge's parameter changes (angle to rational); a caller holding a pcurve of the old edge must
+  re-read.
+- **Parametrisation by arc length.** The cap's `u` follows each edge's arc length. Without it
+  (u in edge-parameter lengths: a 20 mm line over `[0,1]` beside a 5 mm arc over a quarter
+  turn) `scx_mass::volume` of the slot dome was 5e-8 relative off the closed form, with a stated
+  error of 1e-10, at every requested accuracy; with it 6e-14. Finding for scx-mass: a speed jump at
+  a C0 knot of a rational face is not caught by its error estimate.
+- **Star proof.** The pin's, ported; the limit is `MAX_SUBDIVISIONS = 8` per span. New: a three-way
+  verdict. `Mixed` (proved not star: a span's end coefficients of opposite sign, trusted above 1e-9
+  of the span's largest, or two spans of opposite sign) is `Refused(NotStar)`; `Unproven` (limit
+  reached) is `DomeError::Unproven` naming the edge. The pin called both not-star. A negative
+  overall sign cannot happen (the cap runs counter-clockwise about the outward normal) and is
+  `Defect(Orientation)`.
+- **Other deviations from the pin.** Only `Surface::Plane` faces (a flat NURBS face is
+  `NotPlanar`). The centroid is by Gauss-Legendre (24 nodes per span) on Green's integrals, not
+  scx-mass (it has no face centroid). Faces between two solids or two voids are
+  `Refused(NotOnSolid)`. A flipped-sense face domes outward (sides swapped, traversal reversed).
+- **MK15b and the pole (note 23).** `scx_make::face` refused a NURBS side collapsed to a point
+  (`NurbsFace`); now it makes a pole: both ends one vertex, a collapsed edge, a line pcurve. The
+  dome does not call `face`, because `face` returns a separate sheet with its own edges and the cap
+  must share the body's. A test rebuilds each box-dome cap face with `face` on its own surface and
+  box and compares areas (1e-9). Seam closure (a whole smooth outline) stays unsupported in `face`.
+- **Counts.** Edges: scx counts the pole as an edge, the pin does not, so the circle top gains
+  2 edges (seam, pole) and the box top 8 (4 meridians, 4 poles); faces and vertices as the pin
+  (+0/+1 and +3/+1). Work per call (proof spans examined / cap control points): box 4/24,
+  pentagon 5/30, circle 4/27, teardrop 5/33, slot 7/45. Nothing existed before to compare with.
+  Test times in debug: 0.4 s to 3 s, all in `scx_mass`.
+- **Truth.** All volumes (2/3)Ah to 1e-9 relative (box, pentagon, slot, teardrop, half ellipsoid,
+  spherical cap), apex height exact, every sampled cap point below the apex, `scx_check` class
+  Solid. Unit tests: a double root stays `Unproven` after exactly `1 + 2 * 8` spans; a simple root
+  is `Mixed`.
+
+## LO3 as built (11-29)
+
+`scx_local::replace_faces` is built for analytic faces among analytic neighbours. Faces are given new surfaces and the body is closed around them, with its topology kept: the faces, edges, vertices and loops stay, and only geometry moves.
+
+Public API:
+- `scx_local::replace_faces(&Brep, &[(FaceId, Surface)], &mut Cx) -> Result<Done<Replaced>, ReplaceError>`. The body is read only, so a refusal leaves it as it was.
+- `ReplaceError { Refused(ReplaceRefusal), Unsupported(ReplaceUnsupported), Defect(ReplaceDefect), Stopped(Stop) }`, local to the module (see the open questions).
+- `ReplaceRefusal`: `NoSuchFace`, `Repeated`, `Resolution`, `ConePastApex` (the pin's #21188), `SeamOpens`, `ClosesBand` (the pin's #19904), `GapDoesNotClose`.
+- `ReplaceUnsupported`: `NotAnalytic` (a NURBS or procedural face, new surface or neighbour: LO3n), `TangentMeet`, `NoClosedForm`, `Collapsed`, `NonManifold`, `Seam` (a seam on a new sphere or torus), `Orientation`.
+- `ReplaceDefect`: a stage's own postcondition failing, or a part refusing what the replacement gave it (`Absent`, `Curve`, `Surface`, `Pcurves`, `NoBox`, `Finish`).
+- `Replaced`, the uninhabited skip cause.
+
+Behaviour. `G` is the set of replaced faces.
+1. **Orient.** Each new surface is oriented by the old face, at the face's first vertex where both normals exist.
+   - A cosine below -1e-3 reverses the new surface (`reversed(ParamAxis::U)`).
+   - A cosine within ±1e-3 is `Unsupported::Orientation`.
+   - The pin's WR-777 took the old face's middle instead. A vertex is on both closed forms here, so no projection is needed.
+2. **Edges.** Every edge with a fin on `G` gets its curve from `scx_ssi::analytic::intersect` of its two faces' new surfaces, over a work box. The box is the body's box grown by its diagonal, by twice the farthest a vertex of `G` stands from its new surface, and by 1.
+   - A pair with no closed form is `Unsupported::NoClosedForm`.
+   - A seam of a cylinder or cone becomes the new surface's `u` start ruling. A seam on a plane is `SeamOpens`.
+3. **Vertices.** Every vertex of a changed edge is put where one of its edges' curves meets a surface of one of its faces that the curve is not on (`scx_surface::intersect_curve`).
+   - The curves are tried in order: an unchanged edge first, then a seam, then a new edge.
+   - The surfaces of `G` are tried first, and the hit nearest the old point is taken.
+   - The cone's apex is checked first (`ConePastApex`). The point must then lie on every one of its faces' surfaces within `res.xsect()`, or the result is `GapDoesNotClose`.
+4. **Intervals.** Every edge of a moved vertex gets its interval between its new ends.
+   - A changed edge takes the first section piece through both new ends. A tangent piece is `Unsupported::TangentMeet`.
+   - No piece through the ends, a coincident pair, or ends that cross is `GapDoesNotClose`. A closed edge whose section is only points is `ClosesBand`.
+   - Its curve is reversed where the tangent runs against the old edge, and a closed edge takes a full period.
+5. **Finish.**
+   - `write_pcurves` runs on every touched face.
+   - `heal` runs with every untouched edge protected.
+   - Then `finish`.
+   - The result contract is not run (R11).
+6. **Edge cases.**
+   - A face given its own surface is no change, with no work.
+   - A face named twice is `Repeated`.
+   - A body made at another resolution is `Resolution`.
+
+Decisions.
+1. **No rounding bound on extrapolated points** (LO1's open question, decision 3).
+   - For: analytic extension is the identity (LO1). Every new curve and vertex is a closed-form intersection or a curve-surface hit, so no extrapolated point exists to bound. NURBS neighbours are `Unsupported` by name.
+   - Against: LO3n will extend NURBS faces by face-sized amounts.
+   - Moves to: LO3n. There, the continued points come with an interval evaluation of the same blossom if a certified distance is needed.
+2. **Topology kept; faces that vanish or appear are refused.**
+   - For: the analytic cases of LO3's callers (offset a face, move a face, change a radius) keep their topology when the gap closes. A closing the topology cannot follow is a named refusal: `GapDoesNotClose`, `ClosesBand` or `ConePastApex`.
+   - Against: a face moved far enough to swallow a neighbour (the pin rebuilds there) is refused rather than done. That is a later row's work, under the same entry.
+3. **Orientation by a vertex normal, with a square-on case `Unsupported`.**
+   - For: a vertex lies on the old surface and on the new one's closed form, so the comparison is exact and needs no projection.
+   - Against: a new surface square to the old at every vertex has no sense to follow. It is named, not guessed. 78 does not list it; it is added here.
+4. **The vertex curve order: unchanged edge, seam, new edge.**
+   - For: an unchanged edge's curve is exact already, so the vertex lands on it with one curve-surface hit, and the unchanged neighbour keeps its curve bit for bit.
+   - Against: where every edge at a vertex changes, the vertex comes from a new section meeting a third surface. That is still exact, but it is one SSI curve deeper.
+5. **The error type is local** (`ReplaceError`, like LO9's `DomeError`), not 78's shared `LocalError`.
+   - For: LO2 owned `error.rs` while this was built, and a local type kept the branches apart.
+   - Against: 78 names one error for scx-local. LO2's `LocalError` is now on main, so `ReplaceError` and `DomeError` fold into it in one follow-up.
+
+Tests: `crates/scx-local/tests/replace.rs`, 14 tests. Volumes come from `scx-mass`, standing from `scx-check`.
+- A box top moved to a parallel plane, at d = 3, -4 and 0.5: the volume is `100(10 + d)`, the body is a valid solid, it has 6 faces and 12 edges, and the work is 8.
+- A box top whose new plane's normal points inward is turned by the old face (volume 1200).
+- A box top and a side together (10·12·13).
+- A cylinder wall to radius 7.5 and to radius 3 (`πr²·10`, work 4).
+- A cylinder cap moved (`π·25·14`).
+- A cylinder wall to a frustum (`πh/3·(25 + 15 + 9)`).
+- A face given its own surface: no change, work 0.
+- Refusals:
+  - A top moved below the bottom: `GapDoesNotClose`.
+  - A cone past its apex: `ConePastApex`.
+  - A cone closing the top rim: `ClosesBand`.
+  - A seam on a new plane: `SeamOpens`.
+  - A face named twice: `Repeated`.
+- Unsupported:
+  - A NURBS surface: `NotAnalytic`, by name.
+  - A side replaced by a cylinder tangent to its neighbour: `TangentMeet`.
+- No test is removed.
+
+Work added: none on any existing path; only `replace_faces` does work. Per call, the work is one SSI call per changed edge and one curve-surface call per moved vertex (reported as `Report` work). That count is:
+
+| Case | SSI | curve-surface | Faces given pcurves |
+|---|---|---|---|
+| Box top | 4 | 4 | 5 |
+| Cylinder wall radius | 2 | 2 | 3 |
+
+The pin's replace runs an extended whole-body offset and checks the body's standing before and after. Here, only the touched faces get pcurves, and only the touched edges are healed.
+
+Open questions:
+- Fold `ReplaceError` (with LO9's `DomeError`) into LO2's `LocalError`.
+- Topology changes (a face that vanishes or a new face), under LO3 or a later row.
+- Seams on a new sphere or torus, and collapsed edges (poles) on a moving face, are `Unsupported`. They are taken up when LO10's count shows them.
+- `Orientation` is beyond 78's list. It should be confirmed or folded into a refusal.
