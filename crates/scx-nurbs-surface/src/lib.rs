@@ -37,6 +37,7 @@ mod edit;
 mod enclose;
 mod error;
 mod eval;
+mod eval_over;
 pub mod fit;
 #[cfg(test)]
 mod fit_tests;

@@ -1,0 +1,26 @@
+// Written for solidcorex. Apache-2.0.
+//! solidcorex layer 9: local operations on bodies (research 78, tasks LO1-LO11): move,
+//! replace and delete faces with the gap healed, fillet identification and removal, untrim,
+//! extend, dome and the face draft.
+//!
+//! Built so far:
+//!
+//! - [`remove_faces`] (LO2): faces taken away with the gap left open; a solid becomes a sheet.
+//! - [`dome`] (LO9): a planar face raised into an exact rational cap on its own edges.
+//! - [`untrim`] (LO7): a face's holes taken away and its outer loop put back on the natural
+//!   boundary of its surface.
+//!
+//! Every operation takes `&Brep`, builds one [`Draft`](scx_brep::Draft) and does not run the
+//! result contract (research 78 R11).
+
+pub mod dome;
+mod error;
+mod remove;
+mod untrim;
+
+pub use dome::{
+    DomeDefect, DomeError, DomeRefusal, DomeShape, DomeUnsupported, Domed, Profile, dome,
+};
+pub use error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
+pub use remove::{NoItems, Removal, remove_faces};
+pub use untrim::{Holes, LoopId, Untrim, Untrimmed, untrim};

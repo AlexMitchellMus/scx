@@ -1,6 +1,7 @@
 # 78 - Step 8: the idiom hunt ahead of local operations, mesh, sheet metal and taper
 
-Written for solidcorex, 2026-11-29. Step 8 of 01 §10.2 is layer 9, four crates:
+Written for solidcorex, 2026-11-29. Step 8 of 01 §10.2 is four crates. Three are layer 9 and
+one, after this revision, is layer 4:
 
 - `scx-local`;
 - `scx-mesh`;
@@ -8,9 +9,53 @@ Written for solidcorex, 2026-11-29. Step 8 of 01 §10.2 is layer 9, four crates:
 - `scx-taper`.
 
 It is done when each family is judged by outcome, with kept-face counts, and meshes survive a
-round trip (01 §10.2, row 8). The four families do not depend on each other, except for one edge
-this note proposes (taper's face draft calls local's face replacement, Q2). They can run in
+round trip (01 §10.2, row 8). The four families do not depend on each other. They can run in
 parallel.
+
+**Revised 11-29 after review** (review-78, with the coordinator's rulings A-L of 11-29). What
+changed:
+
+- **Fillet identification and removal (ruling B).** One entry, `scx_local::blend::{identify,
+  remove}`, owned by LO6 in step 8 for analytic rounds found by predicate: cylinder, cone, torus
+  and sphere. 80's BL19 widens the same entry in step 9 with stored definitions and BL4. The
+  change from 04:112 is cited and amended (§10 row 1).
+- **The result contract (ruling D).** Operations do not run it; 04:106 stands. R11 and LO3 lose
+  the contract call. `Defect` now means only a stage's own exact postcondition failing.
+- **Distance proofs (ruling J).**
+  - R13 says the vertex-to-body side is closed form and the face-to-mesh side is a certified
+    branch and bound over the box tree, with its own count.
+  - Reduction reports a deviation only as a certified upper bound, and otherwise reports none.
+- **Edges and layers (ruling E).** One table of direct edges (§6.2), used verbatim in LY3, the
+  04 row and 01, which is amended in this branch.
+  - The face draft moved to `scx-local`. It was TA4 and is now LO11.
+  - `scx-taper` is the tapered extrusion only, at layer 9 with no local edge.
+  - `scx-sheetmetal` drops make and sits at layer 4.
+  - `faceted_volume` moved to `scx-mass` (ME3).
+- **Rows split into analytic-now and NURBS-later (ruling I):** LO3/LO3n, LO4/LO4n, LO8/LO8n and
+  LO11/LO11n. Each later row names what it waits on.
+- **Taper.**
+  - TA2's seams come from the SSI's plane-cone section with `OnChart` pcurves, not from MK5,
+    whose mitres cover line corners only.
+  - Face draft break-through is decided by face-face intersection, not BO14, which sections by a
+    plane only.
+  - The false "the pin drops the sign" claim is removed. The pin's sign convention is kept.
+- **Surface offset (ruling C).** LO4's `Motion::Offset` calls the analytic surface offset in
+  `scx-surface`, which 80 names OF2a; it is no longer its own code.
+- **No reblend in local (ruling F).** Q1's remedy points at 80's move-with-reblend entry.
+- **3MF deferred (ruling G).** ME9 is out of step 8, and the fuzz-crate question goes to 04 §6.
+- **LO5.** The gap predicate is written down. Q3's branch is described as the pin's patch method
+  made exact, and LO5 gets a "change if".
+- **Weld.** It is exact by default, with a stated weld distance as a request.
+- **Quadratic loops.** They use the box tree (ME4, SH3, SH4), not budgets alone.
+- **Smaller fixes.**
+  - LO6's truth tests now use a sphere corner.
+  - ME2 tests against one plane per face and records each vertex's accuracy.
+  - LO7 keeps hole edges in the Draft, so the FT5 wait is gone.
+  - ME1 ports the pin's `orient3`.
+  - The citations are corrected (`IO/threemf.rs:1049`, `local_operation.rs:613`).
+- **Questions.** Open questions carry their answers. Q2 and Q7 are closed by ruling, and the owner
+  questions stay open.
+- **IDs (ruling A).** 78 keeps LY3; 80's layers task is LY4.
 
 This note does for step 8 what 74 did for step 6 and 75 did for step 7. Every task below names the
 step-5, step-6 and step-7 rows it waits on. A task that waits on nothing can start now. For each
@@ -94,7 +139,7 @@ were found; the table above replaces them for planning.
 
 - **Edit a copy, check, roll back.** Each family of edits recovers from failure in its own way:
   - `local_operation` uses `catch_unwind` with `with_rollback_untouched`
-    (`K/topology/brep/local_operation.rs:590, :611-631`).
+    (`K/topology/brep/local_operation.rs:597, :613`, inside :611-631).
   - The fillet chain uses `with_rollback_untouched` (`K/blend/fillet_removal/chain.rs:36-91`).
   - The defeature takes a whole-body `Brep::snapshot` on every call (`feature_executive.rs:706`).
   - Untrim works on a mapped copy (`O/untrim.rs:270-281`).
@@ -169,22 +214,36 @@ Step 8 adds five:
 
 - **R11. The input is the rollback.** Every operation takes `&Brep` and builds one Draft, so there is
   nothing to roll back and no `catch_unwind`, snapshot or copy-for-safety. The pin's before/after
-  `standing` comparison becomes the result contract on the output (04 row 135 style). A
-  construction that cannot meet it is a typed `Defect` naming the stage, never a silent restore.
+  `standing` comparison is not ported into the operation: operations do not call the result
+  contract. It is applied where a result leaves the kernel, and tests prove every operation result
+  (04:106, ruling D). Inside the operation, each stage checks its own exact postcondition. An
+  example: the new edges about a vertex close one loop. A stage that fails it is a typed `Defect`
+  naming the stage, never a silent restore.
 - **R12. One local rebuild.** The following are one core: replacing a face's surface, moving a face,
   deleting a face with the gap healed, and removing a fillet. The core takes the affected faces,
   extends the surfaces around them exactly (LO1), intersects them again with their neighbours, and
   builds the new edges and vertices in one Draft (LO3).
-  - The pin's per-strategy paths are not ported: the defeature's patch-and-xor, the fillet
-    removal's own SSI, and the app's planar rebuild and its cascade.
-  - Which faces close the gap is decided by a predicate on the input (R5). The answer is never
-    "whichever strategy did not fail".
+  - The pin's per-strategy paths are not ported as strategies: the fillet removal's own SSI, the
+    app's planar rebuild and its cascade.
+  - The defeature's patch method survives in exact form as one branch of the core (Q3). Faces are
+    built from the extended surfaces and selected by membership in BO12's merge. Classification by
+    one point, the xor fallback to the primary face and the ignored stitch status are dropped.
+  - Which branch runs, and which faces close the gap, is decided by a predicate on the input (R5,
+    the gap predicate of §2.6). The answer is never "whichever strategy did not fail".
 - **R13. A fit deviation is a request, not a tolerance.** Mesh reconstruction asks how far the body
   may lie from the triangles. That is a stated `Fit { deviation: Length }` spec on the call, like
   tessellation's chord spec. It must be at least the document's resolution. It never widens a
   coincidence test.
-  - Acceptance is a two-sided distance proof: every mesh vertex lies within the deviation of the
-    body, and every face lies within it of the mesh. It is not a volume difference.
+  - Acceptance is a two-sided distance proof, not a volume difference. It has two sides:
+    - **Vertex to body.** Every mesh vertex lies within the deviation of the body. Each such
+      distance is a closed form for planes and cylinders.
+    - **Face to mesh.** Every face lies within the deviation of the mesh. This is a one-sided
+      Hausdorff distance, a supremum over a continuous face of a minimum over triangles. It has no
+      closed form. It is proved by certified branch and bound: the face's patches are tested
+      against the triangles the box tree returns, the same machinery as the certified gap bounds
+      in `scx-surface`.
+  - When the budget or the fixed piece limit ends the branch and bound first, the result is
+    `Unproven`, and no deviation is stated (R10, ruling J).
   - Coincidence inside the operation is still `max(res, acc₁, acc₂)` (09 §4).
 - **R14. Recognition is an ordered list of proven forms, not a fallback chain.** Where an
   operation picks the most specific exact form (mesh: extrusion, then parts, then faceted), each
@@ -204,33 +263,33 @@ the rulings remove, with the reason.
 | Pin capability | Called from ops or app | scx home | Row or replacement |
 |---|---|---|---|
 | `remove_faces` (gap left open; `O/trim.rs:767` over `p5::remove_faces_notified`) | `O/dome.rs:43`, `O/blend_surface.rs:416-575`, `O/stop.rs:361`, `A/surfaces.rs:614` | `scx_local::remove_faces` over `Draft::remove_face` | LO2 |
-| `local_operation`, `local_operation_simple` (`local_operation.rs:590`; `K/offset/offset_executive/p2.rs:2300`) | draft (`O/offset.rs:773`), move faces (`offset_faces.rs:991`) | `scx_local::replace_faces` | LO3 |
+| `local_operation`, `local_operation_simple` (`local_operation.rs:590`, its signature; `K/offset/offset_executive/p2.rs:2300`) | draft (`O/offset.rs:773`), move faces (`offset_faces.rs:991`) | `scx_local::replace_faces` | LO3, LO3n |
 | `contract_complete_cone` (`local_operation.rs:87`, a radial sweep subtracted) | through `local_operation_simple` | not ported: a complete cone's replacement is a closed-form surface change in LO3 | LO3 |
-| `offset_faces` move (`OffsetFacesExecutive::offset_faces`, `offset_faces.rs:1488`; `O/offset.rs:516`) | `A/route/modelling.rs:108`, `A/offset_backend.rs:222`, `A/surfaces.rs:802` | `scx_local::move_faces` without reblend; reblend is step 10/11 (Q1) | LO4 |
+| `offset_faces` move (`OffsetFacesExecutive::offset_faces`, `offset_faces.rs:1488`; `O/offset.rs:516`) | `A/route/modelling.rs:108`, `A/offset_backend.rs:222`, `A/surfaces.rs:802` | `scx_local::move_faces` without reblend; the offset surface is `scx_surface`'s (80 OF2a); move with reblend is 80's entry in `scx-offset` (Q1, ruling F) | LO4, LO4n |
 | `FeatureExecutive` defeature (`feature_executive.rs:447-929`), `remove_feature_with_crossing_patches`, `remove_round_junction` (`O/trim.rs:656, :670`) | `A/delete_face.rs:36-45` | `scx_local::delete_faces` (R12) | LO5 |
 | `remove_ring_groove` (`O/trim.rs:821`) | `A/delete_face.rs:380` | an instance of `delete_faces` (the ring's neighbours close the gap) | LO5 |
 | the app's planar rebuild (`A/delete_face.rs:500-615`, three-plane meets, `fill_on_planes`) | app | an instance of `delete_faces` on planar neighbours; geometry in the app is not ported | LO5 |
-| `delete_fillet_face`, `delete_fillet_faces` (`fillet_removal.rs:2156`; `chain.rs:36`) | `O/blend.rs:124` (`delete_fillet_chain`), `A/delete_face.rs:733` | `scx_local::remove_fillets` over LO5 | LO6 |
-| `identify_fillet` and its helpers (`identify_fillet.rs:247-959`) | none (kernel only) | `scx_local::fillets(&Brep)`, a read on exact kinds; the iso-curve circle fit is not ported | LO6, Q4 |
+| `delete_fillet_face`, `delete_fillet_faces` (`fillet_removal.rs:2156`; `chain.rs:36`) | `O/blend.rs:124` (`delete_fillet_chain`), `A/delete_face.rs:733` | `scx_local::blend::remove` over LO5 (one entry with 80's BL19, ruling B) | LO6 |
+| `identify_fillet` and its helpers (`identify_fillet.rs:247-959`) | none (kernel only) | `scx_local::blend::identify(&Brep, FaceId)`, a read on exact analytic kinds (cylinder, cone, torus, sphere); stored definitions added by 80's BL19; the iso-curve circle fit is not ported | LO6, Q4 |
 | `RingFilletRemoval` (`ring.rs:427`, 8 samples) | through `delete_fillet_face` | a ring is a chain whose ends meet; no separate class | LO6 |
 | `untrim_face` (`O/untrim.rs:232`; `SL/core/trim.rs:49, :100`) | `A/surface_untrim.rs:82` | `scx_local::untrim` | LO7 |
-| `extend_sheet` (`O/extend.rs:296`) with `extend_trim` (`trim_extend.rs:283`) and `extended_side` (`side_extend.rs:207`) | `SL/core/trim.rs:114`, `A/surface_extend.rs:350` | `scx_local::extend_sheet` | LO8 |
+| `extend_sheet` (`O/extend.rs:296`) with `extend_trim` (`trim_extend.rs:283`) and `extended_side` (`side_extend.rs:207`) | `SL/core/trim.rs:114`, `A/surface_extend.rs:350` | `scx_local::extend_sheet` | LO8, LO8n |
 | the app's picked edges by 32 samples (`A/surface_extend.rs`, `PICK_SAMPLES`) | app | not ported: picks are ids or a `bodyq` pick (BW rows), never sampled | — |
 | surface extension (`extended_sides`, `extended_by_distance`) | inside defeature, extend, side extend | `scx_surface::extend` | LO1 |
 | `dome` (`O/dome.rs:26`, `dome_cap` at `dome.rs:154`) | `A/dome.rs:16, :20` | `scx_local::dome` | LO9 |
 | `reconstruct` (`MR/mod.rs:115`; `O/mesh.rs:28`) | `crates/doc/src/eval.rs:15957` | `scx_mesh::reconstruct` (R13, R14) | ME4-ME6 |
 | the faceted build (`MR/faceted.rs:46`) | through `reconstruct` | `scx_mesh::faceted` | ME2 |
-| `faceted_volume` (`O/faceted.rs:32`, `Ok(None)` for curved faces) | `A/body.rs:1716` (an `Err` swallowed at :1718) | `scx_mesh::faceted_volume`, `Refused(NotFaceted { face })` | ME3 |
-| `reduce_mesh`, `reduce_mesh_with_cancel` (`K/mesh_reduce.rs:601, :613`) | `O/lib.rs:218`, `A/meshbody.rs:116` | `scx_mesh::reduce` with Budget and Stop and a measured deviation | ME7 |
+| `faceted_volume` (`O/faceted.rs:32`, `Ok(None)` for curved faces) | `A/body.rs:1716` (an `Err` swallowed at :1718) | `scx_mass::faceted_volume`, `Refused(NotFaceted { face })` (it reads a `&Brep` and needs nothing from meshes) | ME3 |
+| `reduce_mesh`, `reduce_mesh_with_cancel` (`K/mesh_reduce.rs:601, :613`) | `O/lib.rs:218`, `A/meshbody.rs:116` | `scx_mesh::reduce` with Budget and Stop; a deviation only as a certified upper bound, on request (ruling J) | ME7 |
 | `read_stl`, `stl_binary`, `stl_ascii` (`IO/lib.rs:2017, :1194, :1217`) | app import and export | `scx_mesh::stl` | ME8 |
-| `read_3mf`, `write_3mf*`, `weld` (`IO/threemf.rs:1022, :502-513, :134`) | app | `scx_mesh::three_mf`, subject to Q7 | ME9 |
+| `read_3mf`, `write_3mf*`, `weld` (`IO/threemf.rs:1022, :502-513, :134`) | app | deferred: a separate crate later, at parity with the pin (ruling G) | ME9 (deferred) |
 | `develop`, `fold` (`D/layout.rs:124`, `D/fold.rs`; `O/develop.rs:35-52`) | `crates/doc/src/sheet_surface_*.rs` | `scx_sheetmetal::{develop, fold}` | SH3, SH5 |
 | `crossings`, `curve_through`, `offset_contour`, `tear_slit` (`O/develop.rs:67-103`) | app | `scx_sheetmetal` 2-D tools; `curve_through` gets the Hermite bound | SH4, SH6 |
 | bead functions (`D/bead.rs:944-1167`) | app (`sheet_surface_bead.rs`, `eval_more.rs:1729`) | `scx_sheetmetal::bead` | SH6 |
 | `hermite` (`D/hermite.rs`, `O/develop.rs:384-470`) | app | `scx_sheetmetal::hermite`, used for every carried curve | SH2 |
 | `same_circle`, `note_beside` (`D/holes.rs:19, :27`; `O/prism.rs:433-446`) | app | `scx_sheetmetal` holes; `note_beside` is layout for the app and is not ported | SH6 |
-| face draft `draft` (`O/offset.rs:723`; `K/offset/draft.rs`) | `A/offset_backend.rs:276`, `SL/core/offset.rs:398` | `scx_taper::draft_faces` over LO3 | TA4 |
-| `DraftDefinition` procedural surface (`draft.rs:678`) | through draft; record round trip (`procedural_blend/convert.rs:1471`) | not ported: a drafted plane is a plane and a drafted cone a cone (R4) | TA4 |
+| face draft `draft` (`O/offset.rs:723`; `K/offset/draft.rs`) | `A/offset_backend.rs:276`, `SL/core/offset.rs:398` | `scx_local::draft_faces` over LO3 (ruling E) | LO11, LO11n |
+| `DraftDefinition` procedural surface (`draft.rs:678`) | through draft; record round trip (`procedural_blend/convert.rs:1471`) | not ported: a drafted plane is a plane and a drafted cone a cone (R4) | LO11 |
 | `create_taper_extrude*` (`PC/p2/taper.rs:201, :239`), `curvature_keeping_walls` (`taper_walls.rs:2218`), `circle_closing_at_apex` (:2265) | `O/sweep.rs:817` (`extrude(.., draft, corner, cap)`), `A/build.rs:869-912` | `scx_taper::extrude` for line and arc profiles | TA1, TA2 |
 | `ruled_surface_from_offset` (`PC/p3/ruled.rs:69`) | taper only | the procedural drafted wall for general curves | TA3 |
 | `surface_intersection_method` (`taper.rs:741`) | fallback inside taper | not ported (R2, R5) | — |
@@ -325,7 +384,9 @@ the rulings remove, with the reason.
   - `fillet_removal.rs:1173`: `deviation.unwrap_or(0.0)` reports a perfect fit when the fit is
     unknown.
   - `identify_fillet.rs:508`: `cross_section.unwrap_or(9999)`, a magic sentinel.
-  - `O/trim.rs:862`: `Ok(None) | Err(_) => Ok(false)` hides real failures behind "not mine".
+  - `O/trim.rs:862`: `Ok(None) | Err(_) => Ok(false)` hides real failures behind "not mine". It is
+    deliberate (its comment: "A failed probe says nothing about whether an ordinary fillet chain can
+    come off"), but it is still a swallow, and R14's typed `NotRecognised` replaces it.
   - `fillet_removal.rs:1415-1798`: an `ignore_status` cluster inside `do_removal`.
 - **Out-params.**
   - `fix_edge_chain_list(b, &mut Vec<EdgeId>, &mut Vec<usize>)` (`feature_executive.rs:2655`);
@@ -408,12 +469,15 @@ the rulings remove, with the reason.
   either).
 - **Intersections of the new surfaces with their neighbours.** The SSI slice is built: analytic
   pairs, and NURBS through SM9. Tangent meets wait on SM6b.
-- **Pcurves of new edges.** Exact on analytic surfaces (`OnChart`). On NURBS they wait on FT5 and
-  FT6.
+- **Pcurves of new edges.** Exact on analytic surfaces (`OnChart`, `scx-curve/src/chart.rs:220`,
+  with plane, cylinder, cone, sphere and torus charts). On NURBS they wait on FT5 and FT6, so every
+  row that builds edges on NURBS faces is split into an analytic-now row and a NURBS-later row
+  (ruling I).
 - **Faces from surfaces (MK15, built), the Draft (`Draft::remove_face`, BR11's heal, built), and
   the cellular merge and select** (BO12, built) for a heal that crosses other faces (Q3).
-- **Offsets of moved faces.** Closed form for planes, cylinders, cones, spheres and tori. NURBS
-  waits on PK2.
+- **Offsets of moved faces.** Closed form for planes, cylinders, cones, spheres and tori. This is
+  a surface function in `scx-surface`, one task that 80 names OF2a (ruling C). It needs no blend
+  and can start now. LO4 calls it, and so does 80's OF2. NURBS offsets wait on PK2.
 - **For the dome:** rational B-spline surfaces (`scx-nurbs-surface`) and the Bernstein hull
   (`scx-algo/src/bernstein.rs`). Both exist.
 
@@ -424,47 +488,107 @@ pub fn remove_faces(body: &Brep, faces: &[FaceId], cx: &mut Cx<'_>) -> Result<Do
 pub fn replace_faces(body: &Brep, with: &[(FaceId, Surface)], cx: &mut Cx<'_>) -> Result<Done<Replaced>, LocalError>;
 pub fn move_faces(body: &Brep, faces: &[FaceId], by: Motion, cx: &mut Cx<'_>) -> Result<Done<Moved>, LocalError>;
 pub fn delete_faces(body: &Brep, faces: &[FaceId], cx: &mut Cx<'_>) -> Result<Done<Healed>, LocalError>;
-pub fn fillets(body: &Brep, cx: &mut Cx<'_>) -> Result<Vec<FilletChain>, LocalError>;   // a read
-pub fn remove_fillets(body: &Brep, chains: &[FilletChain], cx: &mut Cx<'_>) -> Result<Done<Healed>, LocalError>;
 pub fn untrim(body: &Brep, face: FaceId, keep: Untrim, cx: &mut Cx<'_>) -> Result<Done<Untrimmed>, LocalError>;
 pub fn extend_sheet(sheet: &Brep, edges: &[EdgeId], by: Length, how: Continuation, cx: &mut Cx<'_>) -> Result<Done<Extended>, LocalError>;
 pub fn dome(body: &Brep, face: FaceId, height: Length, shape: DomeShape, cx: &mut Cx<'_>) -> Result<Done<Domed>, LocalError>;
+pub fn draft_faces(body: &Brep, faces: &[FaceId], neutral: Plane, pull: Dir3, angle: Angle, cx: &mut Cx<'_>) -> Result<Done<Drafted>, LocalError>;
 
-pub enum Motion { Translate(Vec3), Rotate { axis: Line3, by: Angle }, Offset(Length) }
+pub mod blend {   // one entry; LO6 builds it, 80's BL19 widens it (ruling B)
+    pub fn identify(body: &Brep, face: FaceId, cx: &mut Cx<'_>) -> Result<Recognised<FilletChain>, LocalError>;  // a read
+    pub fn remove(body: &Brep, chains: &[FilletChain], cx: &mut Cx<'_>) -> Result<Done<Healed>, LocalError>;
+    pub enum Recognised<T> { Found(T), NotRecognised { why: NotAFillet } }   // R14: typed, never None
+    pub struct FilletChain { faces: Vec<FaceId>, kinds: Vec<RoundKind>, closed: bool, how: Identified }
+    pub enum RoundKind { Cylinder, Cone, Torus, Sphere }       // Sphere: a vertex round joining chains
+    pub enum Identified { ByPredicate /* step 8 */, /* StoredDefinition, Certified: added by BL19 */ }
+}
+
+pub enum Motion { Translate(Vec3), Rotate { axis: Line3, by: Angle }, Offset(Length) }  // Offset calls scx_surface's offset (80 OF2a)
 pub enum Untrim { Outer { holes: Holes }, Holes(Holes) }      // replaces outer: bool
 pub enum Holes { All, Kept(Vec<LoopId>) }                      // ids, not places among inner loops
 pub enum LocalError {
     Refused(LocalRefusal),     // GapDoesNotClose { faces }, ConePastApex { face }, SeamOpens { face },
-                               // ClosesBand { faces }, NotAFillet { face }, NotStarShaped { face },
-                               // NotPlanar { face }, TouchesBlend { faces }, HoleShared { face }
-    Unsupported(LocalCause),   // NurbsOffset (until PK2), TangentMeet (until SM6b), ...
-    Defect(LocalDefect),       // the result contract failed at a named stage
+                               // ClosesBand { faces }, NotStarShaped { face }, NotPlanar { face },
+                               // TouchesBlend { faces }, HoleShared { face }, BreaksThrough { face, hole },
+                               // AngleTooSteep { face, clear: Option<Angle> }, ConeCloses { face }
+    Unsupported(LocalCause),   // NurbsOffset (until PK2), TangentMeet (until SM6b), NurbsPcurve (until FT5, FT6), ...
+    Defect(LocalDefect),       // a stage's own exact postcondition failed, naming the stage (R11)
 }
 ```
 
 - **One core (R12).** `replace_faces` is the core. The other entries are thin instances of it:
-  - `move_faces` computes the moved surfaces (offset in closed form; NURBS waits on PK2) and calls
-    it;
+  - `move_faces` computes the moved surfaces and calls it. A translation or rotation is a rigid
+    map of the surface. An offset is `scx_surface`'s closed-form offset (80 OF2a, ruling C). NURBS
+    offsets wait on PK2 (LO4n).
   - `delete_faces` asks it to close the gap with the neighbours' extensions;
-  - `remove_fillets` is `delete_faces` over a chain.
+  - `blend::remove` is `delete_faces` over a chain;
+  - `draft_faces` computes each drafted surface (a plane stays a plane, a cone a cone) and calls it
+    (LO11).
 - **Neighbours.** The core extends each neighbour (LO1) and intersects it with the others in the
   gap. It orders the new edges about each new vertex by the geometry, and builds one Draft. It
-  then runs BR11's heal on the touched faces.
-- **Closing the gap.** Whether the gap closes is decided by a predicate before building: the
-  extended neighbours' meets bound a region. If they do not, the answer is
-  `Refused(GapDoesNotClose { faces })` with the faces named. A heal whose surfaces cross faces
-  outside the neighbours is built through BO12's merge and select in the same pipeline, decided
-  by the predicate (Q3).
-- **No reblend.** Moving faces next to a blend is `Refused(TouchesBlend)` until scx-offset carries
-  reblend (Q1). The pin's take-off, move and restore of features is step 10/11's job.
+  then runs BR11's heal on the touched faces. It does not run the result contract (R11, 04:106).
+- **The gap predicate** (R5; written here so that LO5 starts from it). Let G be the set of faces
+  removed or replaced, and N the faces sharing an edge with G. Extend every face of N (LO1). The
+  gap **closes simply** when three things hold:
+  1. Every boundary edge of G lies on exactly two members of N, or on one member of N and the
+     moved face.
+  2. The meets of the extended members of N, cut at the vertices where three or more meet, form a
+     set of closed loops.
+  3. Those loops bound exactly one cell of the arrangement of N's extended surfaces inside the
+     gap's box, and that cell meets no face outside G ∪ N. Each test is an exact SSI or
+     classification query on the input.
+
+  The gap **closes through other faces** when (1) and (2) hold and the cell meets other faces. That
+  case is built through BO12's merge and select (Q3). Otherwise the answer is
+  `Refused(GapDoesNotClose { faces })`, naming the faces of N whose meets do not close.
+- **The Boolean branch is the pin's patch method, made exact.** It builds faces from the extended
+  surfaces and keeps the cells by membership in BO12's merge. That is the pin's
+  `remove_feature_with_crossing_patches` (`feature_executive.rs:2960-2980`, `O/trim.rs:656`) with
+  exact faces and no point classification. It is not a different design, and it costs a merge.
+  05 records `boolean_all` as 5 to 600 times cheaper than `merge` today, so §7.2 counts how often
+  the corpus takes the branch.
+- **Change if.** If LO10's corpus count shows that the refusals outnumber what the pin's cascade
+  heals on the same entries, the predicate is revisited before LO6 lands.
+- **No reblend (ruling F).** Moving faces next to a blend is `Refused(TouchesBlend { faces })`.
+  The remedy names two routes: remove the fillets first (LO6), or call `scx-offset`'s move with
+  reblend (80's entry, translate and rotate). The pin's take-off, move and restore of features is
+  step 10's job.
+- **Fillets (ruling B).** `blend::identify` takes a face and returns the chain through it. It
+  covers cylinder, cone and torus rounds tangent to both neighbours, and sphere vertex rounds that
+  join chains. Each is proved by exact predicates and `bodyq`'s continuity. A ring is a chain whose
+  ends meet.
+  - Faces built by scx's own blends carry `Definition::Blend`, but that record is 80's BL1 (step
+    9) and depends on 04 §6 (#13789). So step 8 does not read it. BL19 adds it to the same entry,
+    together with BL4's certificate, and adds no second API.
+  - This amends 04:112, which rewrites recognition "against stored blend definitions". Step 8
+    covers the analytic subset by predicate, and the stored-definition route follows in step 9
+    (§10 row 1).
 - **Results.** `Done<C>` carries lineage: each kept face's id, each new edge's parents, and each
   removed face. Kept-face counts, which the step's "done when" judges, read from `changes`.
 - **The dome** is ported nearly verbatim. Its star proof's subdivision limit becomes a fixed
   per-operation amount that yields `Unproven` with its bound (R6). The cap is joined by known
   topology (the outline's edges are shared), not sewn. `reverse` becomes
-  `DomeShape::{Outward, Inward}`, with `Inward` `Unsupported` until built.
+  `DomeShape::{Outward, Inward}`, with `Inward` `Unsupported` until built. The cap face is a NURBS
+  face whose top edge collapses to a pole. MK15b (built) makes NURBS faces by uv box. LO9 checks
+  that a pole edge is accepted, and adds it there if not.
 - **Untrim** takes `&Brep` and builds one Draft with no copy (R11). The holes are named by loop id.
-  The nested `Result<Result<()>>` becomes one typed error.
+  - In the Draft the kept inner loops keep their edges and pcurves unchanged. Only the outer loop
+    is replaced, by the natural domain's boundary. Its edges are iso lines, exact on every kind
+    (MK15, MK15b).
+  - So the pin's hole rebuild (`O/untrim.rs:113-119, :270-281`, needed only because it works on a
+    mapped copy) is not ported. LO7 waits on nothing.
+  - The nested `Result<Result<()>>` becomes one typed error.
+- **Face draft** (LO11, moved here from `scx-taper` by ruling E). It sits beside the core it
+  calls.
+  - The pin's interval hinge proof is ported. A drafted plane is a plane and a drafted cone a cone,
+    built in closed form. The control-point moves and `DraftDefinition` are not ported.
+  - "Breaks through a hole" is decided by face-face intersection: the SSI of the new wall's surface
+    with each hole face's surface, trimmed to both faces by exact pcurve containment. That is
+    built for analytic pairs.
+  - It is not BO14's `section`. That cuts by a whole unbounded plane only (05: curved cutting
+    surfaces are `Unsupported`), and the question is whether two bounded faces meet.
+  - Hole faces on NURBS wait on FT5 (LO11n).
+  - `largest_clear_angle` becomes the refusal's remedy payload: a certified lower bound, or `None`
+    (Q12).
 
 ## 3. `scx-mesh`
 
@@ -525,7 +649,9 @@ pub enum LocalError {
 
   The result depends on the cap.
 - **I/O swallows (app).**
-  - `IO/threemf.rs:1049`: an XML error ends reading and returns a partial model as success.
+  - `IO/threemf.rs:1049`: an XML error in the `_rels/.rels` scan ends the scan, and the root part
+    stays the default `3D/3dmodel.model` (:1034). It is a swallow, but it does not return a partial
+    model.
   - `IO/lib.rs:2036-2042, :2072-2074`: bad STL facets are dropped.
   - `IO/lib.rs:2051-2052`: a wrong header count is replaced.
   - `IO/lib.rs:1199`: `u32::try_from(n).unwrap_or(u32::MAX)` writes a wrong count.
@@ -600,59 +726,96 @@ pub enum LocalError {
 - **Planar regions, the prism over several regions (MK14, built) and planar Booleans (BO17,
   built).**
 - **The n-ary union (BO11, built)** for shoulder parts.
-- **A constrained Delaunay triangulation.** `scx-tess/src/cdt.rs` exists but exposes no `pub fn`
-  (READ). ME5 makes one entry public or uses MK14's planar faces for caps.
+- **A constrained Delaunay triangulation.** `scx-tess/src/cdt.rs` has `pub(crate) fn triangulate`
+  (:111) and no public entry (READ). ME5 makes one entry public. The caps of a cut half must be
+  triangles, because the halves recurse as meshes, so MK14's planar faces do not fit.
 - **Exact 3-D orientation.** `scx-num/src/predicates.rs` has `orient2d`, `orient2d_exact` and
-  `incircle` but no `orient3d` (READ). ME1 adds it (Shewchuk's adaptive predicate, a published
-  method).
+  `incircle` but no `orient3d` (READ). The pin's reduction already has `orient3` and
+  `orient3_exact` on expansions, with tests (`K/mesh_reduce/collision.rs:470, :497`, tests at :799
+  and :937). ME1 ports them next to `orient2d` and keeps the tests.
 - **The box tree** (`scx-algo/src/box_tree.rs`) for reduction's guard and for the distance proof.
-- **Mass** (`scx-mass`) for the exact faceted volume. **No external crates:** layers.txt allows
-  only the standard library in libraries (READ: its `[external]` list is empty). This rules out
-  spade, a zip reader and an XML parser (Q7).
+- **Mass** (`scx-mass`) for the faceted volume (ME3 puts `faceted_volume` there).
+- **No external crates.** layers.txt allows only the standard library in libraries (READ: its
+  `[external]` list is empty). That rules out spade. It also rules out a zip reader and an XML
+  parser, so 3MF is deferred to its own crate (Q7, ruling G).
 
 ### 3.6 Proposed shape (JUDGED)
 
 ```rust
 pub struct TriMesh { positions: Vec<Point3>, triangles: Vec<[VertexId; 3]> }   // checked on build
-pub fn weld(soup: &[[Point3; 3]], doc: &Document) -> Result<TriMesh, MeshError>;  // grid at the resolution
+pub fn weld(soup: &[[Point3; 3]], how: Weld) -> Result<TriMesh, MeshError>;
+pub enum Weld { Exact, Within(Length) }          // Exact: bit-equal positions; Within: a request, at least the resolution
 pub fn reconstruct(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>) -> Result<Made<Reconstructed>, MeshError>;
 pub fn faceted(mesh: &TriMesh, cx: &mut Cx<'_>) -> Result<Made<FacetedFaces>, MeshError>;
-pub fn faceted_volume(body: &Brep) -> Result<f64, MeshError>;     // Refused(NotFaceted { face })
-pub fn reduce(mesh: &TriMesh, target: Target, cx: &mut Cx<'_>) -> Result<Reduced, MeshError>;
-pub mod stl { pub fn read(bytes: &[u8]) -> Result<Vec<[Point3; 3]>, StlError>; pub fn write(..) -> Vec<u8>; }
+pub fn reduce(mesh: &TriMesh, target: Target, report: Report, cx: &mut Cx<'_>) -> Result<Reduced, MeshError>;
+pub mod stl { pub fn read(bytes: &[u8]) -> Result<Vec<[Point3; 3]>, StlError>; pub fn write(..) -> Result<Vec<u8>, StlError>; }
+// scx_mass::faceted_volume(body: &Brep) -> Result<f64, MassError>   (ME3; Refused(NotFaceted { face }))
 
 pub struct Fit { pub deviation: Length }        // R13: a request, at least the resolution
 pub enum Form { Extrusion { axis: Vec3 }, Parts { pieces: usize }, Faceted }  // R14: which form won
-pub struct Reconstructed { pub form: Form, pub faces: Vec<FaceSource> }      // each face's triangles
-pub struct Reduced { pub mesh: TriMesh, pub deviation: Length, pub reached: usize }  // measured, two-sided
+pub struct Reconstructed { pub form: Form, pub faces: Vec<FaceSource>, pub proof: Proof }  // Proven within fit, or Unproven
+pub enum Report { Nothing, Deviation }          // R8: a typed option, Nothing by default
+pub struct Reduced { pub mesh: TriMesh, pub deviation: Option<Length>, pub reached: usize }  // only a certified upper bound (ruling J)
 pub enum MeshError {
     Refused(MeshRefusal),     // NonManifoldEdge { a, b }, OpenEdge { a, b }, Winding { triangle },
-                              // DeviationBelowResolution, NotFaceted { face }, BadFacet { index }
+                              // DeviationBelowResolution, WeldBelowResolution, ClusterTooWide { vertex },
+                              // TooManyTriangles, BadFacet { index }
     Unsupported(MeshCause),
     Defect(MeshDefect),
 }
 ```
 
+- **Weld.** `Weld::Exact` joins only bit-equal positions. That is the default, and it is
+  order-independent by construction.
+  - `Weld::Within(d)` is a request like `Fit`, and is refused below the resolution. It is defined
+    as a union-find over all vertex pairs within `d`, with the pairs found by the box tree. A
+    cluster whose diameter exceeds `2d` is refused by name (`ClusterTooWide`). The result does not
+    depend on order or on grid cells.
+  - The pin welds at `(size*1e-7).min(tol*0.01).max(1e-9)` (`MR/mod.rs:208`, repeated at :394,
+    `curves.rs:445` and `parts.rs:131`). Files from other writers often need more than the
+    resolution. Welding only at the resolution would refuse them as `OpenEdge`, so the caller
+    states the distance.
+  - The 3MF welder's fold cancelling and T-junction passes (`IO/threemf.rs:134-269`) are not
+    ported in step 8. A T-junction is `Refused(OpenEdge)` with its vertices.
 - **Recognition (R14).** `reconstruct` tries the forms in a stated order: extrusion, then parts,
   then faceted. Each form is a decidable predicate with a proof. "Not this form" is a typed
   `NotRecognised { why }` that moves on. Any error stops the operation; no string is matched.
-- **Acceptance (R13).** Every form is accepted by a two-sided distance bound in closed form: from
-  each vertex to the nearest face, and from each face to the mesh. For lines, arcs, planes and
-  cylinders against a polyline or a triangle, each distance has a closed form. The volume test is
-  dropped. The face count follows from the form, so a slotted plate is 9 faces by construction.
-- **Caps (R6).** Every cap becomes budget: work counts charge `Budget` and poll `Stop`.
-  - The pin's caps that downgrade are not ported.
-  - When the budget runs out, the operation stops with `Stop::Exhausted`; it never takes a cheaper
-    form.
+- **Acceptance (R13).** Every form is accepted by the two-sided proof of R13.
+  - The vertex-to-body side is a closed-form distance per vertex: point to line, arc, plane or
+    cylinder.
+  - The face-to-mesh side is the certified branch and bound over the box tree, with its own count
+    in §7.2.
+  - When the proof is not completed within the budget, the result is `Unproven` and states no
+    deviation.
+  - The volume test is dropped. The face count follows from the form, so a slotted plate is 9
+    faces by construction.
+- **Caps (R6) and complexity.** The caps become budget, and the quadratic loops behind them are
+  replaced:
+  - The side-vertex-to-segment tests (`MR/mod.rs:549-564`, O(V·S)) find their candidate pairs by
+    the box tree.
+  - Nesting candidates (`certify_nesting`, O(L²)) are found by loop boxes in the box tree before
+    any planar Boolean.
+  - The pin's caps that downgrade are not ported. When the budget runs out the operation stops
+    with `Stop::Exhausted`; it never takes a cheaper form.
   - The fixed per-operation limits are ported as fixed (01 §5.2): parts depth and attempts, and
-    `MAX_TRIANGLES` as a stated refusal size.
-- **Faceted.** Built exactly from the mesh's own vertices. A triangle joins a face when its
-  vertices are coplanar within coincidence. Cavities are assigned by exact winding (`orient3d`).
+    `MAX_TRIANGLES = 50,000` (`MR/mod.rs:73`) as the stated refusal `TooManyTriangles`. It stays
+    a refusal and does not become a budget, because it bounds the parts recursion.
+- **Faceted.** Built exactly from the mesh's own vertices.
+  - A triangle joins a face when its vertices lie within coincidence of **the face's one plane**,
+    taken from the seed triangle and kept fixed. Neighbours are not compared pairwise, so a fine
+    tessellation of a gentle curve cannot drift into one "planar" face.
+  - Each vertex kept on a plane it misses records that distance as its measured accuracy, and so
+    do its edges (04 §1, 11-26).
+  - Cavities are assigned by exact winding (`orient3d`).
 - **Reduction.** It keeps the pin's quadrics and guards, and moves the cancel closure to `Stop`.
-  It reports its measured deviation, a two-sided distance from the removed vertices to the result
-  over the box tree. That is new work; §7.2 counts it and Q11 rules on it.
+  - With `Report::Deviation` it reports a certified upper bound: both one-sided Hausdorff
+    distances between the input and the result, by branch and bound over the box tree.
+  - It never reports the distance from removed vertices to the result. That is a lower bound
+    (ruling J). With `Report::Nothing`, or when the bound is not reached within budget, `deviation`
+    is `None`. §7.2 counts the cost (Q11).
 - **STL** reads and writes with typed refusals for each bad facet and for a wrong count. Widening
   from f32 to f64 is exact. The binary writer refuses more than `u32::MAX` triangles.
+- **3MF** is not in step 8 (ruling G, Q7).
 
 ## 4. `scx-sheetmetal`
 
@@ -799,6 +962,10 @@ pub enum MeshError {
   torn-end breaks. Both exist.
 - **No Booleans, SSI, stitching or NURBS surfaces.** The caller joins the flat pieces with planar
   Booleans (`K/develop.rs:19-20`), which is BO17, built. Everything can start now.
+- **So the crate depends on `scx-planar` and `scx-algo` only** (and `scx-num` through them).
+  - It does not depend on `scx-make`: nothing in SH1-SH7 calls it.
+  - By 01's longest-path rule that puts `scx-sheetmetal` at layer 4, beside `scx-sketch` and
+    `scx-teeth`. Users of develop then do not pull in the Boolean (ruling E).
 
 ### 4.6 Proposed shape (JUDGED)
 
@@ -825,15 +992,22 @@ pub enum SheetError { Refused(Refusal), Unsupported(SheetCause), Defect(SheetDef
 - **Choice before building.** `join` picks its case by a predicate on the two ends: they cross;
   one reaches the other; neither reaches. Each case is built exactly, and none is a fallback for
   another (R5).
-- **Caps (R6).** Crossing caps charge `Budget`. At the fixed limit the answer is `Unproven` with
-  the interval that remains, never a midpoint.
+- **Caps (R6) and complexity.** Crossing candidates are found by `scx-algo`'s box tree over the
+  segments' boxes, as `scx-planar` does. They are not all pairs (`layout.rs:1325-1343`, O(n·m) with
+  `MAX_PANELS = 10,000`).
+  - `most_material` computes each panel's area once (the pin recomputes it in its loops, O(P²),
+    :220, :237).
+  - `corner_cut` finds zones by the box tree.
+  - Crossing caps charge `Budget`. At the fixed limit the answer is `Unproven` with the interval
+    that remains, never a midpoint.
 - **No wrong answers.** `panel_across` on a curved panel is `Unsupported(CurvedAcross)` until
   measured. A relief that cannot be cut is a refusal naming the corner, never a dropped relief.
 - **Out-params.** They become return values: `Development` is built by value, and `chart` returns
   its segments.
 - **Fold.** `fold` keeps its placements answer. Building the folded solid from a development is a
   `scx-make` composition (planar panels as prisms, bends as cylinder walls). It is outside step 8's
-  scope until the app asks for it in the kernel (Q8).
+  scope until the app asks for it in the kernel (Q8). When it is wanted, it lives in a crate above
+  `scx-make` (an ops-side composition, or a later row), so that `scx-sheetmetal` stays at layer 4.
 
 ## 5. `scx-taper`
 
@@ -846,6 +1020,10 @@ pub enum SheetError { Refused(Refusal), Unsupported(SheetCause), Defect(SheetDef
     (`O/offset.rs:723`, `draft(body, order, faces, neutral_origin, neutral_normal, pull, angle)`).
   - **Tapered extrusion** builds a new body with drafted walls (`O/sweep.rs:817`, `extrude(..,
     draft, corner, cap: bool)`).
+
+  They share a name and nothing else. By ruling E the face draft is ported into `scx-local` (LO11,
+  §2.6), beside the core it calls, and `scx-taper` is the tapered extrusion only. This section
+  still reads both, because the pin keeps them together.
 - **Face draft on planes** (`K/offset/draft.rs:317-373`; #2485, #2488):
   - The face turns about the hinge where its plane meets the neutral plane, with direction `n×N`.
   - The angle comes from Rodrigues with `sin φ = sin θ / sin α`.
@@ -873,9 +1051,15 @@ pub enum SheetError { Refused(Refusal), Unsupported(SheetCause), Defect(SheetDef
 
 ### 5.2 Idiom hazards (READ)
 
-- **The sign of the angle is dropped.** `PC/p2/taper.rs:365` takes `draft_angle_deg.abs()`. The
-  angle crosses three unit changes: radians in ops, degrees at `O/sweep.rs:148`, and radians again
-  in the kernel.
+- **The angle's sign is kept, but its range is two rules.** `PC/p2/taper.rs:358-362` picks the
+  offset side from `draft_angle_deg < 0.0`, and the doc at :180-183 says "only the sign picks the
+  side (positive inward, negative outward)". The `abs` at :365 only makes the distance positive.
+  (Corrected 11-29: this note said the sign is dropped. It is not.)
+  - The real defects are two. First, 90° to 180° is not the outward taper, as the doc itself
+    records (`DOC-5`). Second, the limit is stated twice: ops' `DRAFT_LIMIT = PI/2 − 1e-6` and the
+    app's `FRAC_PI_2 − 1e-3`.
+  - The angle crosses three unit changes: radians in ops, degrees at `O/sweep.rs:148`, and radians
+    again in the kernel.
 - **Swallows.**
   - `draft.rs:946`, `Err(_) => return Ok(None)`;
   - `draft.rs:555`, any status error becomes `ConeCloses`;
@@ -910,7 +1094,7 @@ pub enum SheetError { Refused(Refusal), Unsupported(SheetCause), Defect(SheetDef
   (`A/smlib_sweeps.rs:761-809`).
 - **A mesh deciding a model operation.** `faces_under` picks faces from mesh triangles
   (`A/offset_backend.rs:302`).
-- **A panic boundary.** `catch_unwind` in `local_operation` (:590).
+- **A panic boundary.** `catch_unwind` in `local_operation` (:597, :613).
 
 ### 5.3 Truths and tests (READ)
 
@@ -946,49 +1130,57 @@ pub enum SheetError { Refused(Refusal), Unsupported(SheetCause), Defect(SheetDef
   - line-line, line-arc and arc-arc events are linear or quadratic in `h`.
 
   The closing heights are therefore roots of known polynomials, not samples.
-- **Mitre conics between walls.** MK5's mitre conics exist. **Caps:** MK14, built.
+- **Seams between walls.** Adjacent drafted walls meet in a line (plane and plane) or in a conic
+  (plane and cone, at a line-arc corner; cone and cone, at an arc-arc corner).
+  - The 3-D seam is the SSI's analytic section: `scx-ssi/src/analytic/section.rs:285` gives plane
+    ∩ cone as an ellipse, parabola or hyperbola (built). Cone ∩ cone on a shared axis direction,
+    which drafted coaxial arcs give, is a circle or a line pair.
+  - Its pcurves are `OnChart` on the cone's chart (`scx-curve/src/chart.rs:220`, the `Cone`
+    kind), built through `scx-surface`'s `pcurve_of`. The pin uses rational quartic pcurves here
+    (`taper_walls.rs`); `OnChart` is exact and needs no fit.
+  - MK5 is **not** the source. Its mitres are for the corners of a sweep path between two lines,
+    and "corners next to arcs" are `Unsupported` (05; `scx-make/src/sweep/walls.rs:21-26`).
+  - Two cone walls of different axes, from arcs that are not coaxial, need a general analytic pair.
+    If the SSI's analytic slice does not cover it, TA2 refuses it as `Unsupported(ConeConeSeam)`
+    and names the corner.
+- **Caps:** MK14, built.
 - **For general curves**, the drafted wall `S(t, z) = C(t) + z·(k + tan θ · n(t))` needs the
   planar offset of a curve as a procedural kind. That waits on PK2 (or its curve twin), and the
   pcurves on FT5.
-- **For the face draft:** LO3's face replacement, rounded intervals (`scx-num`), and BO14's section
-  (built) for "the new wall breaks through a hole".
+- **For the face draft** (now LO11 in `scx-local`): LO3's face replacement, rounded intervals
+  (`scx-num`), and face-face intersection for "the new wall breaks through a hole" (§2.6). It is
+  not BO14, which sections by a plane only.
 
 ### 5.6 Proposed shape (JUDGED)
 
 ```rust
 pub fn extrude(region: &Region, frame: &Frame, span: Span, taper: Taper, doc: &Document) -> Result<Made<TaperFaces>, TaperError>;
-pub fn draft_faces(body: &Brep, faces: &[FaceId], neutral: Plane, pull: Dir3, angle: Angle, cx: &mut Cx<'_>) -> Result<Done<Drafted>, TaperError>;
 
-pub struct Taper { pub angle: Angle, pub corner: Corner }   // signed: positive opens outward
+pub struct Taper { pub angle: Angle, pub corner: Corner }   // signed as in the pin: positive leans inward (narrows), negative outward
 pub enum Corner { Extend, Round }                            // replaces corner_type/fillet_corner bools
 pub enum TaperError {
-    Refused(TaperRefusal),   // WallsMeet { at: Length, between: (EdgeId, EdgeId) }, AngleTooSteep,
-                             // BreaksThrough { face, hole }, ClosesWall { face }, ConeCloses { face }
-    Unsupported(TaperCause), // GeneralCurve (until PK2/FT5)
+    Refused(TaperRefusal),   // WallsMeet { at: Length, between: (EdgeId, EdgeId) }, AngleOutOfRange, ClosesWall { face }
+    Unsupported(TaperCause), // GeneralCurve (until PK2, FT5), ConeConeSeam { corner } (if the SSI slice lacks the pair)
     Defect(TaperDefect),
 }
+// The face draft is scx_local::draft_faces (LO11, ruling E).
 ```
 
-- **Angle and ends.** The angle is a signed `num::Angle` end to end, with degrees only at the ops
-  edge. The ends are the existing `Span` (MK3). There is no `end_caps` mode and no `cap` bool:
-  a sheet of walls is a separate `walls` entry when a caller asks for one.
+- **Angle and ends.**
+  - The angle is a signed `num::Angle` end to end, with degrees only at the ops edge. The pin's
+    sign convention is kept (positive inward), so there is no by-design difference for the
+    difftest here.
+  - The range is one rule, `|angle| < 90°`, refused outside as `AngleOutOfRange`. That removes
+    `DOC-5` and the two limits.
+  - The ends are the existing `Span` (MK3). There is no `end_caps` mode and no `cap` bool: a sheet
+    of walls is a separate `walls` entry when a caller asks for one.
 - **Tapered extrusion of line and arc profiles.**
   - The walls are planes and cones built directly (R4).
-  - The seams are MK5's mitre conics.
-  - The closing events come from TA1's closed-form roots, isolated by Krawczyk where they are
-    quadratic (no section steps).
+  - The seams are the SSI's analytic sections with `OnChart` pcurves (§5.5), not MK5.
+  - The closing events come from TA1's closed-form roots (no section steps).
   - A wall closing past its apex is a cone to its apex, as #22149 does.
   - Walls that meet before the full height are `Refused(WallsMeet { at })`, with the exact height.
   - There is no fallback method (R2).
-- **Face draft.**
-  - The pin's hinge proof is ported.
-  - A drafted plane is a plane and a drafted cone a cone, built in closed form; the control-point
-    moves and `DraftDefinition` are not ported.
-  - The face rebuild is LO3's `replace_faces`.
-  - "Breaks through a hole" is decided by BO14's exact section of the new wall with the hole's
-    faces, not by 17 points.
-  - `largest_clear_angle` becomes a remedy payload with a certified lower bound, or is dropped
-    (Q12).
 - **Corner rule.** TA1's corner rule is the single source. The app's preview calls it rather than
   copying it.
 
@@ -996,102 +1188,127 @@ pub enum TaperError {
 
 Model: Opus where a correctness argument is the work (a proof, a certificate, an exact event solve,
 a core others build on). Sonnet where the work is porting tests, mapping or plumbing. "Edges" names
-each new Cargo dependency; each must be legal under layers.txt after LY3.
+each new direct Cargo dependency. Every edge is in §6.2's table, which LY3, the 04 row and 01 use
+verbatim. Rows that need unbuilt step-5 work are split into an analytic-now row and a NURBS-later
+row (suffix `n`) that names what it waits on (ruling I). TA4 is retired: the face draft is LO11 in
+`scx-local` (ruling E).
 
 | Id | Crate | Work | Needs | Edges | Model |
 |---|---|---|---|---|---|
-| LY3 | layers | layers.txt: `scx-local`, `scx-taper`, `scx-mesh`, `scx-sheetmetal` after `scx-repair` (taper after local, Q2). 01's rows are amended in the same branch: local (adds surface, ssi; drops nothing), taper (adds local; 5,726 pin lines), mesh (adds planar, boolean through make), sheetmetal (adds planar, algo); line counts from §0 | — | — | Sonnet |
+| LY3 | layers | layers.txt: `scx-sheetmetal` after `scx-planar`; `scx-local`, `scx-mesh`, `scx-taper` after `scx-repair` (no order among the three). Checks that 01's rows and edge paragraph (amended in this note's branch) match §6.2. 80's layers task is LY4 (ruling A) | — | none (layers.txt only) | Sonnet |
 | LO1 | surface | `extend`: an analytic surface's face domain widened (exact); a procedural kind carries its definition; a B-spline surface continued by its end spans' own polynomial pieces (exact, no fit); `Continuity` is reported, not requested | — | — | Sonnet |
 | LO2 | local | `remove_faces`: faces removed with the gap left open, over `Draft::remove_face`; a solid becomes a sheet; `Done` names the open edges; port `A/surfaces.rs:2355` | LY3 | local → brep | Sonnet |
-| LO3 | local | `replace_faces`, the core (R11, R12): neighbours extended (LO1), new edges and vertices from the SSI, ordered by geometry, one Draft, BR11's heal on touched faces, the result contract; refusals `ConePastApex`, `SeamOpens`, `ClosesBand`, `GapDoesNotClose`; no rollback, no `catch_unwind`, no editing flag; analytic now | LO1; tangent meets SM6b; NURBS pcurves FT5, FT6 | local → ssi, surface | Opus |
-| LO4 | local | `move_faces` by `Motion` over LO3; offsets in closed form; faces next to a blend refused (`TouchesBlend`, Q1); port `local_operation.rs:4017, :4042` volumes | LO3; NURBS offsets PK2 | — | Sonnet |
-| LO5 | local | `delete_faces` with heal over LO3: the gap closed by the neighbours' extensions, decided by predicate; ring grooves, round junctions and planar neighbours are instances; a heal crossing other faces built through BO12's merge and select (Q3) | LO3, BO12 (built) | local → boolean (through make) | Opus |
-| LO6 | local | `fillets(&Brep)`: chains of cylinder, cone and torus faces tangent to both neighbours by exact predicates and recorded blend sections; `remove_fillets` = LO5 over a chain, rings as chains whose ends meet; the first truth tests of fillet removal (the box corner restored) | LO5 | local → bodyq (continuity) | Opus |
-| LO7 | local | `untrim` with `Untrim` and `Holes` by loop id; one Draft, no copy; kept holes rebuilt with exact pcurves on analytic surfaces; port `O/untrim/tests.rs` truths | LY3; NURBS holes FT5 | local → make (MK15) | Sonnet |
-| LO8 | local | `extend_sheet` with `Continuation`: plane trims grown exactly for line and arc edges, neighbours along their end tangents, surfaces through LO1, sides through the same core; picks by id; port `trim_extend.rs:847-848` and the `extend_*` tests asserting geometry | LO1; spline edges PK2, FT5 | — | Opus |
-| LO9 | local | `dome`: `dome.rs` ported nearly verbatim (exact rational cap, star proof with a fixed limit and `Unproven`), joined by known topology; `DomeShape`; port `O/dome_tests.rs` | LY3 | local → nurbs-surface | Sonnet |
-| LO10 | local, difftest | Classify the unclassified local tests (§2.3); the local family in difftest by outcome: volumes, kept-face counts from `changes`, the contract; run twice and compared by bits | LO2 (grows with each row) | — | Sonnet |
-| ME1 | mesh, num | `TriMesh`, `weld` at the resolution (sorted grid, deterministic), the manifold check with typed refusals; `orient3d` and `orient3d_exact` in `scx-num` (Shewchuk's adaptive method) | LY3 | mesh → tess, mass | Sonnet |
-| ME2 | mesh | `faceted`: the faceted body from the mesh's own vertices, coplanar by coincidence, cavities by exact winding; a two-sided distance check | ME1 | — | Opus |
-| ME3 | mesh | `faceted_volume(&Brep)`: the exact polygonal sum; `Refused(NotFaceted { face })`, not `Ok(None)`; port `O/faceted.rs:173, :189` | LY3 | mesh → mass | Sonnet |
-| ME4 | mesh | Extrusion recognition: axes by area, the straight-extrusion predicate, loops fitted by lines and arcs with a per-point closed-form distance proof (R13), the prism by MK14; `NotRecognised` typed; budgets in place of the 8M/32M/16M/4M caps | ME1, MK14 (built) | mesh → make | Opus |
-| ME5 | mesh | Shoulder parts: cut planes, halves capped (a public CDT entry in `scx-tess` or MK14 faces), recursion with fixed depth and attempts, pieces joined by BO11; each part's distance proof | ME4, BO11 (built) | — | Opus |
-| ME6 | mesh | `reconstruct`: the stated recognition order (R14), `Form` and per-face triangle sources in the result, the `Fit` request checked against the resolution; port `MR/tests.rs` volumes and re-derive or drop the face counts | ME2, ME5 | — | Sonnet |
-| ME7 | mesh | `reduce`: quadrics and guards ported, `orient3d` and the box tree, `Budget`/`Stop` in place of the cancel closure, the measured two-sided deviation in `Reduced` (Q11); port the invariant tests | ME1 | mesh → algo | Opus |
+| LO3 | local | `replace_faces`, the core (R11, R12), **analytic faces**: neighbours extended (LO1), new edges and vertices from the SSI's analytic slice, `OnChart` pcurves, ordered by geometry, one Draft, BR11's heal on touched faces; each stage's own postcondition as `Defect`; no result-contract call (04:106); refusals `ConePastApex`, `SeamOpens`, `ClosesBand`, `GapDoesNotClose`; no rollback, no `catch_unwind`, no editing flag; NURBS or tangent neighbours `Unsupported` by name | LO1 | local → ssi, surface, curve | Opus |
+| LO3n | local | LO3 on NURBS neighbours and tangent meets | LO3; FT5, FT6 (pcurve fitter on NURBS); SM6b (tangent meets) | — | Opus |
+| LO4 | local | `move_faces` by `Motion` over LO3 on analytic faces: rigid motions of the surface; `Offset` by `scx_surface`'s closed-form offset (80 OF2a, ruling C); faces next to a blend refused (`TouchesBlend`, remedy names 80's move with reblend); port `local_operation.rs:4017, :4042` volumes | LO3; OF2a for `Offset` | — | Sonnet |
+| LO4n | local | `Motion::Offset` on NURBS faces | LO4, LO3n; PK2 | — | Sonnet |
+| LO5 | local | `delete_faces` with heal over LO3: the gap predicate of §2.6 decides the branch; ring grooves, round junctions and planar neighbours are instances; the through-other-faces branch is the pin's patch method made exact, through BO12's merge and select (Q3); counts per §7.2; "change if" per §2.6 | LO3, BO12 (built) | local → boolean | Opus |
+| LO6 | local | `blend::identify` and `blend::remove` (the one entry, ruling B): chains of cylinder, cone and torus rounds and sphere vertex rounds, tangent to both neighbours by exact predicates and `bodyq` continuity; `Recognised::NotRecognised { why }`, never `None`; rings as chains whose ends meet; `remove` = LO5 over the chains; the first truth tests of fillet removal (§7.1). Stored definitions and BL4 are added to this entry by 80's BL19 | LO5 | local → bodyq | Opus |
+| LO7 | local | `untrim` with `Untrim` and `Holes` by loop id; one Draft, no copy; kept holes keep their edges and pcurves, the outer loop replaced by the natural domain's iso boundary (analytic and NURBS); port `O/untrim/tests.rs` truths | LY3 | local → make (MK15, MK15b) | Sonnet |
+| LO8 | local | `extend_sheet` with `Continuation` for **line and arc edges**: plane trims grown exactly, neighbours along their end tangents, surfaces through LO1, sides through LO3; picks by id; port `trim_extend.rs:847-848` and the `extend_*` tests asserting geometry | LO1, LO3 | — | Opus |
+| LO8n | local | `extend_sheet` on spline edges | LO8; PK2, FT5 | — | Opus |
+| LO9 | local | `dome`: `dome.rs` ported nearly verbatim (exact rational cap, star proof with a fixed limit and `Unproven`), joined by known topology; `DomeShape`; the cap face through MK15b, with its pole edge checked; port `O/dome_tests.rs` | LY3 | local → nurbs-surface | Sonnet |
+| LO10 | local, difftest | Classify the unclassified local tests (§2.3); the local family in difftest by outcome: volumes, kept-face counts from `changes`, the result contract applied by the test; the ops draft cases (`O/offset/tests.rs:2606-3181`) as outcome checks once LO11 lands; LO5's refusal count against the pin's heals; run twice and compared by bits | LO2 (grows with each row) | — | Sonnet |
+| LO11 | local | `draft_faces` (was TA4), **analytic faces**: the pin's interval hinge proof ported, drafted planes and cones in closed form, rebuilt through LO3; break-through by face-face intersection (SSI analytic pair, trimmed by exact containment on both faces), not BO14; `AngleTooSteep` with `largest_clear_angle` as a certified lower bound or `None` (Q12); port the 19 `draft.rs` tests | LO3 | — | Opus |
+| LO11n | local | LO11 with NURBS neighbours or NURBS hole faces | LO11, LO3n; FT5 | — | Opus |
+| ME1 | mesh, num | `TriMesh`, `weld` with `Weld::{Exact, Within}` (union-find over box-tree pairs, `ClusterTooWide`), the manifold check with typed refusals; the pin's `orient3`/`orient3_exact` (`K/mesh_reduce/collision.rs:470, :497`) ported to `scx-num` as `orient3d`/`orient3d_exact` with their tests | LY3 | mesh → algo, brep | Sonnet |
+| ME11 | mesh | The two-sided distance proof (R13): vertex-to-body closed form per kind (line, arc, plane, cylinder); face-to-mesh one-sided Hausdorff by certified branch and bound over the box tree; mesh-to-mesh both ways for ME7; `Unproven` with no deviation at the budget or piece limit | ME1 | — | Opus |
+| ME2 | mesh | `faceted`: the faceted body from the mesh's own vertices; one plane per face from the seed triangle, every vertex tested against it, the worst distance recorded on the vertex and its edges; cavities by exact winding; accepted by ME11 | ME1, ME11 | — | Opus |
+| ME3 | mass | `scx_mass::faceted_volume(&Brep)`: the closed-form polygonal sum in a fixed order; `Refused(NotFaceted { face })`, not `Ok(None)`; port `O/faceted.rs:173, :189` | — | — | Sonnet |
+| ME4 | mesh | Extrusion recognition: axes by area, the straight-extrusion predicate, side-vertex/segment pairs and nesting candidates by the box tree (not O(V·S) and O(L²)), loops fitted by lines and arcs, accepted by ME11, the prism by MK14; `NotRecognised` typed; budgets in place of the caps | ME11, MK14 (built) | mesh → make, planar | Opus |
+| ME5 | mesh, tess | Shoulder parts: cut planes, halves capped by a public CDT entry in `scx-tess` (`cdt.rs:111` made `pub`), recursion with fixed depth and attempts, pieces joined by BO11; each part accepted by ME11 | ME4, BO11 (built) | mesh → tess, boolean | Opus |
+| ME6 | mesh | `reconstruct`: the stated recognition order (R14), `Form`, `Proof` and per-face triangle sources in the result, `Fit` checked against the resolution, `MAX_TRIANGLES` as a refusal; port `MR/tests.rs` volumes and re-derive or drop the face counts | ME2, ME5 | mesh → mass | Sonnet |
+| ME7 | mesh | `reduce`: quadrics and guards ported, `orient3d` and the box tree, `Budget`/`Stop` in place of the cancel closure; `Report::Deviation` gives ME11's certified mesh-to-mesh upper bound, otherwise `None` (ruling J, Q11); port the invariant tests | ME1, ME11 | — | Opus |
 | ME8 | mesh | `stl::read`, `stl::write`: binary and ASCII, typed refusal per bad facet and for a wrong count, exact widening, refuse more than `u32::MAX`; port `IO/lib.rs:2296`'s round-trip volume | ME1 | — | Sonnet |
-| ME9 | mesh | 3MF read and write within std-only libraries (Q7): the core model subset, a stored zip and an RFC 1951 inflate if ruled in; typed errors, no partial model on a parse error | ME1, Q7 | — | Sonnet |
+| ME9 | — | **Deferred, not in step 8 (ruling G).** 3MF in a separate crate later, at parity with the pin: deflate read and write, the Production extension's `p:path` parts, components and transforms; std-only or under a fuzz crate class still open in 04 §6 | — | — | — |
 | ME10 | mesh, difftest | The mesh family by outcome: round trips (body → tess → reconstruct → volume within the fit; STL write → read bit-equal), the pin's closed forms, run twice by bits | ME6, ME8 | — | Sonnet |
 | SH1 | sheetmetal | `Sheet` with `PanelId`, `JointId`, `Material`, `BendRule`, `RollNeutral` (Q9); the pin's typed refusals; rule checks | LY3 | sheetmetal → planar, algo | Sonnet |
 | SH2 | sheetmetal | Charts (plane, roll, cone) and the Hermite proof ported; every curve on a cone through the proof (no chords); 2-D segment kinds and measures (Q10) | SH1 | — | Opus |
-| SH3 | sheetmetal | `develop` core: layout BFS, allowance and setback, anchors, bend zones by `BendMap`, ring mismatches; `Development` by value (no out-params); port the closed-form tests | SH2 | — | Opus |
-| SH4 | sheetmetal | Rips, reliefs, torn ends and crossings: torn-end breaks by Krawczyk, ends by the Hermite proof, `curve_through` certified or `Unproven`, `join` by predicate, crossing caps as budget; refusals in place of dropped reliefs and `panel_across`'s zero | SH3 | — | Opus |
+| SH3 | sheetmetal | `develop` core: layout BFS, `most_material` with each area computed once, allowance and setback, anchors, bend zones by `BendMap`, ring mismatches; `Development` by value (no out-params); port the closed-form tests | SH2 | — | Opus |
+| SH4 | sheetmetal | Rips, reliefs, torn ends and crossings: crossing candidates by the box tree, torn-end breaks by Krawczyk, ends by the Hermite proof, `curve_through` certified or `Unproven`, `join` by predicate, crossing caps as budget; refusals in place of dropped reliefs and `panel_across`'s zero | SH3 | — | Opus |
 | SH5 | sheetmetal | `fold`: placements, the inverse pair, typed roots; port `tests.rs:788, :854, :919, :971, :1454` | SH3 | — | Sonnet |
 | SH6 | sheetmetal | `offset_contour` (exact, `Side` not `flip`), beads (creases by the Hermite proof; no crease band), `tear_slit`, `same_circle`; port `bead_tests.rs:73, :383` | SH2 | — | Sonnet |
 | SH7 | sheetmetal, difftest | The sheet-metal family by outcome: flat lengths and areas against closed forms, fold ∘ develop round trips, run twice by bits | SH4, SH5 | — | Sonnet |
-| TA1 | planar | `offset` of line and arc regions with exact events (closed-form roots, Krawczyk for quadratics), the corner rule (`Corner`) as the single source | LY3 | — | Opus |
-| TA2 | taper | `extrude` with `Taper` for line and arc profiles: plane and cone walls, MK5's mitre conics, events from TA1, cones to their apex, `WallsMeet` at the exact height; port the closed-form taper tests, derive 6555.9139 | TA1, MK5 (built), MK14 (built) | taper → make | Opus |
+| TA1 | planar | `offset` of line and arc regions up to the first event, plus the named closings (apex, ridge) that TA2 builds; event heights by closed-form roots of their linear and quadratic polynomials, certified as in research 71; the corner rule (`Corner`) as the single source | — | — | Opus |
+| TA2 | taper | `extrude` with `Taper` for line and arc profiles: plane and cone walls; seams from the SSI's analytic sections (plane ∩ cone, `section.rs:285`) with `OnChart` pcurves, not MK5; events from TA1; cones to their apex; `WallsMeet` at the exact height; the pin's sign convention, one range rule; port the closed-form taper tests, derive 6555.9139 | TA1, MK14 (built) | taper → make, planar, ssi, surface | Opus |
 | TA3 | taper | General profile curves on the drafted-wall procedural kind | TA2; PK2, FT5 | — | Opus |
-| TA4 | taper | `draft_faces`: the hinge proof ported, planes and cones in closed form, rebuilt through LO3, break-through by BO14's section; refusal remedy per Q12; port the 19 `draft.rs` tests | LO3, BO14 (built) | taper → local | Opus |
-| TA5 | taper, difftest | The taper family by outcome: volumes, kept-face counts, the contract; the ops draft cases (`O/offset/tests.rs:2606-3181`) as outcome checks | TA2, TA4 | — | Sonnet |
+| TA5 | taper, difftest | The tapered-extrusion family by outcome: volumes, face counts by construction, the result contract applied by the test | TA2 | — | Sonnet |
 
-33 rows.
+37 rows in step 8 (ME9 deferred; TA4 retired into LO11).
 
 ### 6.1 Graph and critical path
 
 ```
-LY3 (first: before any step-8 crate is created)
-LO1 ──┬─> LO3 ──┬─> LO4 (PK2 for NURBS)
-      │         ├─> LO5 ──> LO6
-      │         └─> TA4 (BO14)
-      └─> LO8 (PK2, FT5 for splines)
-LO2, LO7 (FT5 for NURBS holes), LO9 alone;  LO10 grows with LO2..LO9
-ME1 ──┬─> ME2 ──────────┐
-      ├─> ME4 ──> ME5 ──┴─> ME6 ──┐
-      ├─> ME7                     ├─> ME10
-      ├─> ME8 ────────────────────┘
-      └─> ME9 (Q7)
-ME3 alone
+LY3 (first: before any new crate is created; one short branch)
+LO1 ──┬─> LO3 ──┬─> LO4 (OF2a for Offset) ──> LO4n (PK2)
+      │         ├─> LO5 ──> LO6 ══> 80's BL19 widens it
+      │         ├─> LO11 ──> LO11n (FT5)
+      │         ├─> LO8 ──> LO8n (PK2, FT5)
+      │         └─> LO3n (FT5, FT6, SM6b)
+LO2, LO7, LO9 alone;  LO10 grows with LO2..LO11
+ME1 ──┬─> ME11 ──┬─> ME2 ──────────┐
+      │          ├─> ME4 ──> ME5 ──┴─> ME6 ──┐
+      │          └─> ME7                     ├─> ME10
+      └─> ME8 ───────────────────────────────┘
+ME3 alone (in scx-mass)
 SH1 ──> SH2 ──┬─> SH3 ──┬─> SH4 ──┐
               │         └─> SH5 ──┴─> SH7
               └─> SH6
 TA1 ──> TA2 ──┬─> TA3 (PK2, FT5)
-              └─> TA5 <── TA4
+              └─> TA5
 ```
 
-- **Can start now (9 rows):** LY3 (first), then LO1, LO2, LO7 (analytic), LO9, ME1, ME3, SH1 and
-  TA1. Checked against main:
+- **Can start now, without LY3:** LO1 (`scx-surface`), ME3 (`scx-mass`) and TA1 (`scx-planar`).
+  All three crates exist. 80's OF2a (`scx-surface`) can also start now; LO4's `Offset` waits on
+  it.
+- **Can start as soon as LY3 lands** (LY3 is a layers.txt change and goes first): LO2, LO7, LO9,
+  ME1 and SH1. Checked against main:
   - `Draft::remove_face` exists (`scx-brep/src/draft.rs:407`);
-  - BR11's heal exists (`draft/heal.rs:419-875`);
-  - MK14 and MK5 are built;
-  - `scx-algo` has the Bernstein hull and Krawczyk;
+  - BR11's heal exists (`draft/heal.rs:875`);
+  - MK14, MK15 and MK15b are built;
+  - `scx-algo` has the box tree, the Bernstein hull and Krawczyk;
   - `scx-nurbs-surface` has rational surfaces.
-- **Startable once a step-8 row lands:** LO3, LO4 (analytic), LO5, LO6, LO8 (lines and arcs),
-  LO10, ME2, ME4-ME8, ME10, SH2-SH7, TA2, TA4 and TA5.
-- **Waits on built step-7 rows only:** LO5 on BO12; ME4 on MK14; ME5 on BO11; TA2 on MK5 and MK14;
-  TA4 on BO14. All of these are built.
-- **Waits on step 5:**
-  - LO3's NURBS pcurves on FT5 and FT6;
-  - LO4's NURBS offsets on PK2;
-  - LO7's NURBS holes on FT5;
-  - LO8's spline edges on PK2 and FT5;
-  - TA3 on PK2 and FT5.
-- **Waits on the SSI:** LO3's tangent meets (a fillet's neighbours meeting tangentially at a
-  degenerate end) on SM6b.
-- **Waits on a ruling:** ME9 on Q7.
-- **The critical path to "done when"** is LO1 → LO3 → LO5 → LO6, with TA4 hanging off LO3. Mesh,
-  sheet metal and the tapered extrusion are each shorter and run beside it.
+- **Startable once a step-8 row lands:** LO3, LO4, LO5, LO6, LO8, LO10, LO11, ME2, ME4-ME8, ME10,
+  ME11, SH2-SH7, TA2 and TA5.
+- **Waits on built step-7 rows only:** LO5 on BO12; ME4 on MK14; ME5 on BO11; TA2 on MK14 and the
+  SSI's analytic section. All of these are built. TA2 no longer waits on MK5, and nothing waits on
+  BO14.
+- **Waits on step 5 or the SSI (the `n` rows):**
+  - LO3n: FT5, FT6 and SM6b;
+  - LO4n: PK2;
+  - LO8n: PK2 and FT5;
+  - LO11n: FT5;
+  - TA3: PK2 and FT5.
+- **Waits on a ruling:** nothing in step 8. ME9 is deferred.
+- **The critical path to "done when"** is LY3 → LO3 (after LO1) → LO5 → LO6, with LO4 and LO11
+  off LO3. The mesh path is ME1 → ME11 → ME4 → ME5 → ME6 → ME10, and the branch and bound in ME11
+  is its hardest row. Sheet metal and the tapered extrusion are shorter and run beside them. The
+  `n` rows are not on the step's "done when", which is judged on the analytic families.
 
-### 6.2 Amendments to 01 in LY3's branch (proposed)
+### 6.2 Direct edges, layers and the 01 amendment (one table; LY3, the 04 row and 01 use it verbatim)
 
-LY3 changes four rows of 01's crate table (`docs/01-architecture.md:105-108`):
+| Crate | Layer | Direct edges (01 style: the meaningful ones) | Why each new edge |
+|---|---:|---|---|
+| `scx-local` | 9 | make, mass, boolean, bodyq, ssi, surface, curve, nurbs-surface, brep | make: faces from surfaces (MK15, MK15b) for LO7. boolean: BO12's merge and select (LO5). bodyq: continuity (LO6) and containment (LO11). ssi: meets (LO3, LO11). surface: extension (LO1), offset (OF2a), `pcurve_of`. curve: edge curves and `OnChart`. nurbs-surface: the dome cap (LO9). brep: the Draft (LO2). mass was already ruled |
+| `scx-mesh` | 9 | make, boolean, tess, mass, planar, algo, brep | make: MK14 prisms (ME4). boolean: BO11 (ME5). tess: the CDT (ME5). planar: regions for MK14 (ME4). algo: the box tree (ME1, ME4, ME7, ME11). brep: the faceted body (ME2). mass was already ruled |
+| `scx-sheetmetal` | 4 | planar, algo | planar: regions and segments. algo: Bernstein roots, Krawczyk, the box tree. make dropped: nothing calls it (ruling E) |
+| `scx-taper` | 9 | make, planar, ssi, surface | make: caps and the body (MK14). planar: TA1's offset. ssi: the seams (plane ∩ cone). surface: cone walls and `OnChart` pcurves. No local edge: the face draft is in `scx-local` (ruling E) |
 
-- `scx-local`: adds move faces' boundary (no reblend, Q1). Depends on make and mass; surface, ssi
-  and boolean are legal through the layer order and are stated.
-- `scx-mesh`: adds "reconstruction accepted by a distance proof; STL; 3MF per Q7". Depends on make,
-  tess and mass.
-- `scx-sheetmetal`: depends on make, planar and algo.
-- `scx-taper`: "tapered extrusion and face draft". Depends on make and local (Q2). Its line count
-  becomes 5,726.
+01 is amended in this note's branch to match:
+
+- **Rows 105-108.**
+  - `scx-local` holds "... untrim, extend, dome, face draft (move faces without reblend)". It
+    depends on the list above.
+  - `scx-mesh` holds "... mesh reduction with a certified deviation on request, faceted bodies,
+    STL (3MF deferred)", and drops "and their exact volume", which goes to `scx-mass`.
+  - `scx-sheetmetal` moves to layer 4.
+  - `scx-taper` holds "tapered extrusion".
+- **The `scx-mass` row** adds "the volume of a faceted body".
+- **The edge paragraph after the table** gains a paragraph naming the step-8 edges.
+- **The `offset` row of 01 §1.3's kernel map** sends `draft` to `scx-local`.
+- **Step row 01:1357** says "Layers 4 and 9".
+- **Not changed:** the kernel-lines column. §0's figures count tests and use another method, so
+  they replace 01's figures for planning only.
 
 ## 7. Truth tests per task, and the work each change must count
 
@@ -1101,22 +1318,24 @@ LY3 changes four rows of 01's crate table (`docs/01-architecture.md:105-108`):
 |---|---|---|
 | LO1 | an extended plane, cylinder, cone, sphere and torus evaluate on their closed forms past the old domain; a B-spline's continuation equals the end span's polynomial at sampled checks and by coefficient identity | — |
 | LO2 | the sheet's area is the solid's area less the removed faces'; the open edges are exactly the removed faces' boundary | `A/surfaces.rs:2355` |
-| LO3 | a box face replaced by a parallel plane at distance d: volume `A·(h+d)`; a cylinder face replaced by a larger radius: the closed-form volume; the refusals leave the input unchanged (by construction: `&Brep`) | `local_operation.rs:3955, :4017, :4042, :2789-2827` |
-| LO4 | a box face translated by d, a face rotated by θ about an edge (the wedge's closed form), an offset of a cylinder face | `offset_history.rs` tests asserting geometry |
-| LO5 | a boss deleted restores the plate's volume and area; a pocket deleted likewise; a ring groove deleted restores the cylinder; a gap that cannot close is refused naming its faces | `A/delete_face.rs` tests that assert outcome (after LO10's classification) |
-| LO6 | a box with one edge filleted at r: removing the fillet restores the box (volume, 6 faces, 12 edges); a chain around a top face; a torus corner between three fillets; `fillets` finds exactly the recipe's fillets | none: the pin has no truth test here (§2.3) |
-| LO7 | untrimmed areas 400, 400 and 100π; a hole kept and a hole removed; the body unchanged elsewhere | `O/untrim/tests.rs:42-178` |
+| LO3 | a box face replaced by a parallel plane at distance d: volume `A·(h+d)`; a cylinder face replaced by a larger radius: the closed-form volume; the refusals leave the input unchanged (by construction: `&Brep`); each result passes the result contract applied by the test | `local_operation.rs:3955, :4017, :4042, :2789-2827` |
+| LO3n | a B-spline face replaced by a parallel copy: closed-form volume change; a tangent meet at a fillet's end | — |
+| LO4 | a box face translated by d, a face rotated by θ about an edge (the wedge's closed form), an offset of a cylinder face; a face next to a round refused naming the round | `offset_history.rs` tests asserting geometry |
+| LO5 | a boss deleted restores the plate's volume and area; a pocket deleted likewise; a ring groove deleted restores the cylinder; a boss whose neighbours' extensions cross a far face takes the merge branch and restores the plate; a gap that cannot close is refused naming its faces | `A/delete_face.rs` tests that assert outcome (after LO10's classification) |
+| LO6 | a box with one edge rounded at r: removing the round restores the box (volume, 6 faces, 12 edges); a chain around a top face; a box corner with three equal rounds and their sphere: removing all restores the box; a boss's base torus round: removing it restores the cylinder on the plane; `identify` returns exactly the recipe's chain from any of its faces, and `NotRecognised` for a non-round face | none: the pin has no truth test here (§2.3) |
+| LO7 | untrimmed areas 400, 400 and 100π; a hole kept (its edge ids unchanged) and a hole removed; a NURBS face untrimmed to its natural domain; the body unchanged elsewhere | `O/untrim/tests.rs:42-178` |
 | LO8 | a plane's edge extended by d gives area `A + L·d`; the exact meets `2 + 5/3` and `4.5` | `trim_extend.rs:847-848`, `extend_plane.rs` |
 | LO9 | (2/3)Ah on the box, pentagon, slot and teardrop; the half ellipsoid and the spherical cap; the refusals | `O/dome_tests.rs` (14) |
-| ME1 | `orient3d` against exact rational arithmetic on random and degenerate inputs; a weld is idempotent and order-independent | — |
-| ME2 | a cube's faceted body has 6 faces and volume 1000; a cube with a cavity has the difference; every vertex lies on the body | `MR/tests.rs:939` |
-| ME3 | an exact polyhedral volume; a curved face refused by name | `O/faceted.rs:173, :189` |
+| LO11 | a box side drafted about its bottom edge: the wedge's closed form; a cylinder drafted to the frustum's closed form; a pin narrows and a hole widens; a draft whose wall meets a hole face refused naming both | `draft.rs:1299-1882` (19) |
+| ME1 | `orient3d` against exact rational arithmetic on random and degenerate inputs; `Weld::Exact` and `Weld::Within` are idempotent and order-independent (shuffled input, same mesh); a cluster wider than `2d` refused | `K/mesh_reduce/collision.rs:799, :937` |
+| ME11 | a cube's mesh against the cube: proven at 0 plus rounding; a mesh displaced by a known d inside one face: the bound is at least d and at most d plus the stated slack; an exact Hausdorff oracle on small inputs never exceeds the reported bound | — |
+| ME2 | a cube's faceted body has 6 faces and volume 1000; a cube with a cavity has the difference; every vertex lies on the body; a fine tessellation of a gentle cylinder does not become one plane | `MR/tests.rs:939` |
+| ME3 | a polyhedral volume against its closed form; a curved face refused by name | `O/faceted.rs:173, :189` |
 | ME4 | a tessellated slotted plate gives `(1000-16π)·15` within the fit and 9 faces by construction; every vertex within the deviation (the proof checked independently) | `MR/tests.rs:151, :238, :247, :304, :366, :371` |
 | ME5 | the stepped parts' volumes (4000/3, 4000, 800, 896π, 1068π) | `MR/tests.rs:511-1026` |
 | ME6 | body → tess → reconstruct gives the body's volume within the fit, for every MK14 prism recipe; the form named | — |
-| ME7 | a planar grid keeps its area, boundary and plane; seams kept; the reported deviation bounds an independent brute-force distance | `K/mesh_reduce.rs:1002-1092` |
+| ME7 | a planar grid keeps its area, boundary and plane; seams kept; on small inputs the reported deviation is at least an exact Hausdorff oracle's (an upper bound, never under); `Report::Nothing` gives `None` | `K/mesh_reduce.rs:1002-1092` |
 | ME8 | write then read is bit-equal; a bad facet refused by index; the round-trip volume | `IO/lib.rs:2296` |
-| ME9 | write then read gives the same mesh; a truncated file refused, never a partial model | `IO/threemf.rs` round trip (:3020) |
 | SH1 | rule refusals (thickness, K) | `tests.rs` refusal cases |
 | SH2 | a line across a cone flattens to its spiral within the proved bound; the quarter circle within its bound | `chart.rs:355`, `hermite.rs:475, :554` |
 | SH3 | the L bracket's bend deduction, the hem's anchors, the roll at its neutral radius, the cone's sector, the ring of bends' mismatch | `tests.rs:184-971` |
@@ -1124,126 +1343,136 @@ LY3 changes four rows of 01's crate table (`docs/01-architecture.md:105-108`):
 | SH5 | the L bracket folds square; the roll folds onto its cylinder; folded → flat → folded is the identity within the proved bound | `tests.rs:788, :854, :919, :1454`, `fold.rs:533` |
 | SH6 | a contour offset's corners at their closed-form meets; the bead's footprint and flank angle | `contour.rs` tests, `bead_tests.rs:73, :383` |
 | TA1 | a square's offset at height h is the square `(a - 2h·tan θ)²`; a disc's radius reaches 0 at `r / tan θ`; a triangle's apex at its incentre | `issue_1449:215-216, :322, :340` |
-| TA2 | frustum volumes (square and circular profiles), the triangle's apex volume 2, the ridge volume; a signed angle opens or closes; walls that meet refused at the exact height | `taper_profile_line_keeps_its_nurb.rs:80, :85`, `fork_3ae7bfa…:125-529`, `issue_1449` |
+| TA2 | frustum volumes (square and circular profiles), the triangle's apex volume 2, the ridge volume; a positive angle narrows and a negative widens, as in the pin; a line-arc corner's seam lies on both walls (an ellipse on the plane and the cone); walls that meet refused at the exact height | `taper_profile_line_keeps_its_nurb.rs:80, :85`, `fork_3ae7bfa…:125-529`, `issue_1449` |
 | TA3 | a drafted ellipse wall against the procedural kind's closed form | — |
-| TA4 | a box side drafted about its bottom edge: the wedge's closed form; a cylinder drafted to the frustum's closed form; a pin narrows and a hole widens | `draft.rs:1299-1882` (19) |
 
 ### 7.2 Work counts each change reports (MEASURED by the builder, side-channel)
 
 These follow the rule that every change carries before and after counts of the work it adds:
 
-- LO3 and LO5: SSI calls and faces touched per operation, against the pin's whole-body
-  standing and patch Booleans, on the local corpus entries.
-- ME4-ME6: distance evaluations in the proof against the pin's volume integrations. ME7: box-tree
-  queries for the reported deviation, as a share of the reduction's own work (Q11).
+- LO3 and LO5: SSI calls and faces touched per operation, against the pin's whole-body standing
+  and patch Booleans, on the local corpus entries.
+- LO5: how often the merge branch is taken, and its merge cost against `boolean_all` on the same
+  inputs (Q3).
+- LO11: face-face intersection calls against 17 points per edge.
+- ME11, and ME2/ME4-ME6 through it: closed-form vertex distances, branch-and-bound pieces and
+  box-tree queries, against the pin's volume integrations.
+- ME4: candidate pairs from the box tree against the pin's O(V·S) side tests and O(L²) nesting
+  Booleans.
+- ME7: the deviation's branch-and-bound pieces as a share of the reduction's own work (Q11).
+- SH2: Hermite pieces for curves on cones, against the pin's chords.
 - SH4: Hermite pieces and Krawczyk steps against the pin's samples (16 × 65 and 64 × 60).
-- TA2: root solves per wall against the pin's 64 × 100. TA4: section calls against 17 points per
-  edge.
+- SH4: crossing pairs tested, box tree against all pairs.
+- TA2: root solves per wall against the pin's 64 × 100.
 
 ## 8. Open questions
 
-**Q1. Moving faces next to a blend: where does reblend live?**
+Status after the 11-29 review:
+
+- **Answered** means the coordinator's rulings (A-L) or the review's accepted answer settle it.
+- **Open for the owner** means it touches an owner decision (04 §1) or the scope 01 states. A
+  recommendation is kept, and the question stays open.
+
+**Q1. Moving faces next to a blend: where does reblend live?** **Answered (ruling F).**
 
 - What the pin does (READ): `offset_faces` takes the features off, moves, reblends and restores
   (`offset_faces.rs:509-1079`). Reblend needs the blend machinery (`scx-blend`, layer 10).
-- Recommend: `scx-local::move_faces` does not reblend. Faces next to a blend are
-  `Refused(TouchesBlend { faces })`, with the remedy to remove the fillets first (LO6) or to use
-  `scx-offset`'s move. `scx-offset` (layer 11, above blend) composes remove, move and reblend.
-- Against: users expect one "move face" that keeps fillets. Mitigation: the ops entry calls
-  `scx-offset`'s composition once it exists. Until then the refusal names the blend faces.
+- Answer: `scx-local::move_faces` does not reblend. Faces next to a blend are
+  `Refused(TouchesBlend { faces })`. The remedy names two routes: remove the fillets first (LO6),
+  or call `scx-offset`'s move with reblend. 80 adds that entry for translate and rotate, not only
+  offset. It composes remove, move and reblend in layer 11.
+- Against: users expect one "move face" that keeps fillets. Mitigation: the ops entry calls 80's
+  composition once it exists. Until then the refusal names the blend faces.
 
-**Q2. Where does the face draft live?**
+**Q2. Where does the face draft live?** **Answered (ruling E):** in `scx-local`, as LO11 beside
+the core it calls.
 
-- Recommend: in `scx-taper`, with a new edge `scx-taper → scx-local` (LY3 orders taper after local
-  in layer 9). 01's row is amended. The face draft is a draft feature, and its rebuild is local's
-  core.
-- Against: two layer-9 crates depending on each other blurs the layer. Mitigation: the alternative
-  is to put the face draft in `scx-local`, leaving `scx-taper` with only the tapered extrusion
-  (2,316 + 2,307 lines). That is equally legal, and the coordinator may prefer it.
+- There is no `scx-taper → scx-local` edge, and `scx-taper` is the tapered extrusion only.
+- The earlier recommendation (the face draft in `scx-taper`) would have put `scx-taper` at
+  layer 10 by 01's longest-path rule, not "layer 9". The tapered extrusion would then have pulled
+  in the local core for no geometric reason.
 
-**Q3. A heal whose extended surfaces cross faces outside the gap's neighbours.**
+**Q3. A heal whose extended surfaces cross faces outside the gap's neighbours.** **Answered
+(accepted with amendments).**
 
 - What the pin does (READ): `remove_feature_with_crossing_patches` builds patches, xors them and
   trims by point classification (`O/trim.rs:656-756`).
-- Recommend: LO5 decides by predicate before building. Either the extended neighbours' meets close
-  the gap without touching other faces, or they cross faces outside the gap. In the second case the
-  same pipeline builds the healed region through BO12's merge and select. Both branches are exact,
-  and neither is a fallback.
-- Against: the Boolean branch is slower. Mitigation: §7.2 counts how often the local corpus takes
-  it.
+- Answer: LO5 decides by the gap predicate of §2.6, written down before LO5 starts. When the cell
+  meets other faces, the same pipeline builds the healed region through BO12's merge and select.
+- That branch is the pin's patch method made exact: exact faces, selection by membership, no
+  point classification and no xor fallback. It is not a different design.
+- §7.2 counts how often the corpus takes it, and its merge cost against `boolean_all` (05: 5 to
+  600 times cheaper today). The "change if" of §2.6 applies.
 
-**Q4. Fillet identification has no ops caller. Port it?**
+**Q4. Fillet identification has no ops caller. Port it?** **Answered (ruling B).**
 
-- Recommend: do not port the iso-curve circle fits (`identify_fillet.rs`). `fillets(&Brep)` reads
-  exact kinds instead: cylinder, cone and torus faces tangent to both neighbours, proved by
-  `bodyq`'s continuity. Faces built by scx's own blends carry their section record. LO6 and step
-  10 use it.
-- Against: imported B-spline fillets are not found. Mitigation: SU7's recognition turns a B-spline
-  that is a cylinder or torus into that kind first. True free-form rounds are out of scope until a
-  caller asks.
+- Do not port the iso-curve circle fits (`identify_fillet.rs`). `blend::identify` reads exact
+  analytic rounds by predicate in step 8: cylinder, cone and torus rounds tangent to both
+  neighbours, and sphere vertex rounds, proved by `bodyq`'s continuity.
+- Stored-definition recognition (`Definition::Blend`, 80's BL1) and BL4's certificate join the
+  same entry in step 9 through 80's BL19, with no second API. This amends 04:112 (§10 row 1).
+- Imported B-spline rounds: SU7's recognition turns a B-spline that is a cylinder or torus into
+  that kind first. True free-form rounds wait on BL19's certificate.
 
-**Q5. Is the mesh fit deviation a tolerance argument?**
+**Q5. Is the mesh fit deviation a tolerance argument?** **Open for the owner** (it touches 04 §1's
+rule against per-operation tolerances). Recommendation: no.
 
-- Recommend: no. It is the operation's request (R13), the same as the tessellation chord, and is
-  stated as `Fit { deviation }`. It is refused below the resolution. Coincidence inside the
-  operation stays `max(res, acc₁, acc₂)`.
-- Against: 04 forbids per-operation tolerances. Mitigation: the deviation never widens a
+- It is the operation's request (R13), the same as the tessellation chord (04:206), and is stated
+  as `Fit { deviation }`. It is refused below the resolution, and so is `Weld::Within`.
+- Coincidence inside the operation stays `max(res, acc₁, acc₂)`. The deviation never widens a
   coincidence test. It bounds the distance between two different objects, the mesh and the body.
 
-**Q6. Reconstruction fits only planes and cylinders. Widen?**
+**Q6. Reconstruction fits only planes and cylinders. Widen?** **Open for the owner** (scope).
+Recommendation: step 8 matches the pin's forms.
 
-- Recommend: step 8 matches the pin's forms. Cones, spheres and tori are a later row, outside the
-  "done when", and are allowed by truth over pin because they make the body more exact.
-- Against: scanned parts often have cones. Mitigation: the faceted form still bounds them within
-  the fit.
+- Cones, spheres and tori are a later row, outside the "done when". They are allowed by truth over
+  pin, because they make the body more exact.
+- The faceted form still bounds such parts within the fit.
 
-**Q7. 3MF needs a zip reader, deflate and XML, and libraries may use only the standard library.**
+**Q7. 3MF.** **Answered (ruling G):** deferred, and not part of step 8.
 
-- Recommend: implement the subset in `scx-mesh`:
-  - an RFC 1951 inflate (about 400 lines, a published specification);
-  - the zip central directory;
-  - stored zip entries for writing;
-  - an XML reader limited to the 3MF core model.
+- It goes in a separate crate later, at parity with the pin: deflate read and write
+  (`IO/threemf.rs:540`), and the Production extension's `p:path` parts, components and transforms
+  (:9-10, :832-838).
+- A core-only reader with stored writes would narrow what the pin reads and writes. The pin's app
+  uses `zip`, `quick-xml` and `flate2` for this.
+- Whether a fuzz crate class may be added to layers.txt, or the fuzzing is a std-only generator in
+  the testkit, is an open 04 §6 question (§10 row 6).
 
-  Every part is refused by a typed error on anything outside the subset.
-- Against: hand-written decompression is a security surface. Mitigation: fixed caps as typed
-  refusals (the pin's `MAX_3MF_BYTES`, `MAX_ELEMENTS`, depth limits) and fuzzing in the testkit.
-  The alternative is for the app to unpack and pass `TriMesh`, keeping 3MF out of the kernel.
-
-**Q8. Building a `Sheet` from a body, and the folded solid.**
+**Q8. Building a `Sheet` from a body, and the folded solid.** **Open for the owner** (01's row says
+"of sheet metal parts").
 
 - What the pin does (READ): the app does both (`sheet_surface_convert.rs`, `midsurface.rs`, 7,609
   lines).
-- Recommend: step 8's `scx-sheetmetal` takes a `Sheet` and returns a development and placements,
-  as the pin's kernel does. Recognising a sheet from a body (thickness pairs) is a later row after
-  BW7's thin places.
-- Against: 01's row says "of sheet metal parts". Mitigation: amend 01's wording in LY3 if this is
-  ruled.
+- Recommendation: step 8's `scx-sheetmetal` takes a `Sheet` and returns a development and
+  placements, as the pin's kernel does. 01's wording is amended to say so.
+- Recognising a sheet from a body (thickness pairs) is a later row after BW7's thin places. The
+  folded solid, when wanted, is a composition above `scx-make`, so that `scx-sheetmetal` stays at
+  layer 4.
 
-**Q9. Rolls and cones develop at a fixed K of 0.5, not the sheet's K.**
+**Q9. Rolls and cones develop at a fixed K of 0.5, not the sheet's K.** **Answered (accepted).**
 
-- Recommend: make it a stated `RollNeutral { k }` on the `Sheet`, defaulting to 0.5 with the DIN
-  6935 rationale (`D/chart.rs:29-34`). Results are unchanged by default.
-- Against: a second K is one more input. Mitigation: it is already a second K, hidden in a constant.
+- It becomes a stated `RollNeutral { k }` on the `Sheet`, defaulting to 0.5, with the DIN 6935
+  rationale (`D/chart.rs:29-34`). Results are unchanged by default.
 
-**Q10. Develop's 2-D curves (conics, cubics, Béziers) are not in `scx-planar`.**
+**Q10. Develop's 2-D curves (conics, cubics, Béziers) are not in `scx-planar`.** **Answered
+(accepted).**
 
-- Recommend: keep them in `scx-sheetmetal` until a second caller needs them (TA3 may). Then move
-  them into `scx-planar` with their measures.
-- Against: two homes for 2-D curve code. Mitigation: one move when the second caller lands.
+- Keep them in `scx-sheetmetal` until a second caller needs them (TA3 may), then move them into
+  `scx-planar` with their measures.
 
-**Q11. Reduction reports a measured deviation, which the pin does not.**
+**Q11. Should reduction report a deviation?** **Answered (ruling J).**
 
-- Recommend: yes. An output must state its accuracy. The distance from removed vertices to the
-  result is a box-tree query per vertex. §7.2 counts it as a share of the reduction.
-- Against: it may double the reduction's cost. Mitigation: if it does, it is a typed option
-  (`Report::Deviation`) on the call (R8), off by default for display meshes.
+- Only as a certified upper bound: both one-sided Hausdorff distances, by ME11's branch and bound.
+  It is a typed option (`Report::Deviation`, R8), off by default.
+- The distance from removed vertices to the result is a lower bound and is never reported.
+  Otherwise `deviation` is `None`.
+- §7.2 counts the cost as a share of the reduction.
 
-**Q12. `largest_clear_angle` is computed in plain doubles.**
+**Q12. `largest_clear_angle` is computed in plain doubles.** **Answered (accepted).**
 
-- Recommend: a refusal's remedy carries a certified lower bound on the angle that works, computed in
-  intervals over the faces' vertices. Drop it if it costs more than the draft.
-- Against: the app's dialog relies on the hint. Mitigation: a lower bound is safe to suggest.
+- A refusal's remedy carries a certified lower bound on the angle that works, computed in
+  intervals over the faces' vertices, or `None`. It is dropped if it costs more than the draft.
 
 ## 9. Against this plan
 
@@ -1253,25 +1482,29 @@ These follow the rule that every change carries before and after counts of the w
 - **No fallback cascade may refuse what the pin heals.** The app's five strategies heal some gaps
   by luck of the order. LO5 refuses them with the faces named. LO10's corpus count shows how many,
   and each is an issue, never a hidden retry.
-- **The distance proof costs more than a volume compare.** Mitigation: §7.2's counts. The proof is
-  linear in vertices with the box tree.
-- **3MF without crates is real work** (Q7). The ruling may move it out of the kernel.
-- **Truth over pin moves outcomes.** Examples: a signed taper angle where the pin drops the sign;
-  refused reliefs where the pin drops them; `Unproven` where the pin accepted a sample. Each is
-  recorded in the difftest as a by-design difference with its reason.
+- **The distance proof costs more than a volume compare.** The vertex side is linear in vertices
+  with the box tree. The face side is a branch and bound whose cost depends on how close the fit
+  is to the deviation; it is not linear. Mitigation: §7.2's counts, and `Unproven` at the budget
+  instead of a cheaper test.
+- **3MF is deferred** (ruling G). Users who import 3MF through the kernel wait for the separate
+  crate. The app keeps its reader until then.
+- **Truth over pin moves outcomes.** Examples: refused reliefs where the pin drops them;
+  `Unproven` where the pin accepted a sample; a `Weld::Exact` default that refuses files the pin
+  welded silently. Each is recorded in the difftest as a by-design difference with its reason.
+  The taper angle's sign is not among them: the pin keeps the sign, and so does scx.
 - **Sheet metal is mostly 2-D and app-shaped.** Its kernel is thin over a large app conversion.
   Porting only the kernel leaves 01's "sheet metal parts" half met (Q8).
 
-## 10. Proposed 04 rows (for the coordinator's ruling)
+## 10. Proposed 04 rows (amended 11-29 to the review's verdicts and the coordinator's rulings)
 
 | date | status | decision | why/against | ref |
 |---|---|---|---|---|
-| 11-29 | Proposed 11-29, for the coordinator's ruling | **Local operations are one rebuild (R11, R12).** `replace_faces` is the core. `move_faces`, `delete_faces` and `remove_fillets` are instances of it, over exact surface extension (LO1) and the SSI, in one Draft from `&Brep`. There is no rollback, `catch_unwind`, snapshot or editing flag; the result contract replaces the standing compare. None of the pin's xor-patch defeature, the app's five-strategy cascade or the fillet removal's own SSI is ported. A heal crossing other faces goes through BO12's merge and select, decided by predicate (Q3). `move_faces` does not reblend: `Refused(TouchesBlend)` until `scx-offset` composes it (Q1). Fillet identification reads exact kinds (Q4). Tasks: 78 §6 | One core means one proof and no strategy order deciding results. Against: some gaps the pin heals by luck are refused; LO10 counts them | 78 §1.2, §2.6, Q1, Q3, Q4 |
-| 11-29 | Proposed 11-29, for the coordinator's ruling | **Mesh reconstruction is accepted by a distance proof (R13, R14).** `Fit { deviation }` is a request at least the resolution, never a coincidence tolerance. Forms are tried in a stated order (extrusion, parts, faceted) by decidable predicates. "Not this form" is a typed outcome, and errors stop the operation; no error is matched by text. Every form is accepted by a two-sided closed-form distance bound, not a volume difference. Caps that downgrade become budget. Reduction reports its measured deviation (Q11). `faceted_volume` refuses non-faceted bodies by face | The pin's volume test passes bodies that are wrong locally, and its caps make answers depend on budget size. Against: the proof costs more; §7.2 counts it | 78 §3.6, Q5, Q11 |
-| 11-29 | Proposed 11-29, for the coordinator's ruling | **Sheet metal keeps the pin's typed core and certifies its samples (R15).** Refusals are kept. Panel and joint ids are newtypes. The torn-end spline, bead creases, `curve_through` and curves on cones go through the Hermite proof, or are `Unproven` at a fixed piece limit. Crossing caps are budget, never midpoints. `join` chooses by predicate. A curved `panel_across` and an uncuttable relief are refusals, not 0.0 or a dropped relief. The roll K is a stated `RollNeutral` defaulting to 0.5 (Q9). Step 8 takes a `Sheet`; building one from a body is a later row (Q8) | The pin's develop is already close to house style; its samples are the gap. Against: the app conversion stays in the app for now | 78 §4.6, Q8, Q9 |
-| 11-29 | Proposed 11-29, for the coordinator's ruling | **Taper builds exactly.** Line and arc profiles get plane and cone walls built directly, with closing events solved in closed form over an exact planar offset (TA1), not sampled. The angle is signed (the pin's `abs` is not ported). There is no `end_caps` mode, `cap` bool or fallback method. The face draft ports the pin's interval hinge proof, builds planes and cones in closed form, rebuilds through LO3, and decides break-through by BO14's section, not 17 points. `DraftDefinition` is not ported. General curves wait on PK2 and FT5 | Removes the 64-step event sweep that can miss a closing, and the sign loss. Against: the exact event solve is new code; TA1's closed-form truths cover it | 78 §5.6, Q12 |
-| 11-29 | Proposed 11-29, for the coordinator's ruling | **Layers (LY3).** `scx-local`, `scx-taper`, `scx-mesh` and `scx-sheetmetal` go after `scx-repair`, with taper after local and a new edge `scx-taper → scx-local` for the face draft (Q2). Edges: local → make, mass, surface, ssi, boolean, bodyq; mesh → make, tess, mass, algo; sheetmetal → make, planar, algo; taper → make, local. 01's rows (01:105-108) are amended in the same branch, with §0's line counts | Matches where each capability's geometry lives. Against: a layer-9 edge between siblings; the alternative (face draft in local) is equally legal | 78 §6, §6.2, Q2 |
-| 11-29 | Proposed 11-29, for the coordinator's ruling | **3MF stays in `scx-mesh` within std-only libraries.** A typed RFC 1951 inflate, a stored-zip writer and a 3MF-core XML subset are added, with the pin's caps as typed refusals and testkit fuzzing. There is never a partial model on a parse error. The alternative, to be ruled: the app unpacks 3MF and passes a `TriMesh` | Keeps the libraries free of external crates (layers.txt). Against: a hand-written decompressor is a security surface | 78 §3.6, Q7 |
+| 11-29 | Proposed 11-29, amended after review-78 | **Local operations are one rebuild (R11, R12).** `replace_faces` is the core. `move_faces`, `delete_faces`, `blend::remove` and `draft_faces` are instances of it, over exact surface extension (LO1) and the SSI, in one Draft from `&Brep`. There is no rollback, `catch_unwind`, snapshot or editing flag. Operations do not call the result contract (04:106 stands); a stage's own postcondition failing is a typed `Defect`. A gap predicate (78 §2.6) chooses the branch. The through-other-faces branch is the pin's patch method made exact, through BO12's merge and select (Q3), and is counted against `boolean_all`. The app's five-strategy cascade and the fillet removal's own SSI are not ported. `move_faces` does not reblend: `Refused(TouchesBlend)`, remedy 80's move with reblend (Q1). `Motion::Offset` calls `scx-surface`'s analytic offset (80 OF2a). **Fillet identification and removal are one entry, `scx_local::blend::{identify, remove}`:** step 8 recognises analytic rounds (cylinder, cone, torus, sphere) by predicate; 80's BL19 adds stored definitions and BL4 to the same entry in step 9. This amends 04:112 (recognition "rewritten against stored blend definitions") to: analytic subset by predicate in step 8, stored definitions in step 9. Change if: LO10's corpus count shows more refusals than the pin's cascade heals. Tasks: 78 §6 | One core means one proof and no strategy order deciding results. Against: some gaps the pin heals by luck are refused; LO10 counts them | 78 §1.2, §2.6, Q1, Q3, Q4; 04:106, 04:112; 80 BL19, OF2a |
+| 11-29 | Proposed 11-29, amended after review-78 | **Mesh reconstruction is accepted by a distance proof (R13, R14).** `Fit { deviation }` is a request at least the resolution, never a coincidence tolerance. Forms are tried in a stated order (extrusion, parts, faceted) by decidable predicates. "Not this form" is a typed outcome, errors stop the operation, and no error is matched by text. Acceptance is two-sided: vertex to body in closed form, and face to mesh by certified branch and bound over the box tree (ME11). A proof not finished within budget is `Unproven` with no deviation. The volume test is dropped. Quadratic candidate searches use the box tree, and caps that downgrade become budget. `MAX_TRIANGLES` stays a refusal. The weld is exact by default, with a stated `Weld::Within(d)` request defined by union-find. Reduction reports a deviation only as a certified upper bound, on request (`Report::Deviation`), else `None`. `faceted_volume` moves to `scx-mass` and refuses non-faceted bodies by face | The pin's volume test passes bodies that are wrong locally, and its caps make answers depend on budget size. Against: the face side's branch and bound costs more; §7.2 counts it | 78 §3.6, Q5, Q11 |
+| 11-29 | Proposed 11-29, amended after review-78 | **Sheet metal keeps the pin's typed core and certifies its samples (R15).** Refusals are kept. Panel and joint ids are newtypes. The torn-end spline, bead creases, `curve_through` and curves on cones go through the Hermite proof, or are `Unproven` at a fixed piece limit. Crossing candidates come from the box tree; caps are budget, never midpoints. `join` chooses by predicate. A curved `panel_across` and an uncuttable relief are refusals, not 0.0 or a dropped relief. The roll K is a stated `RollNeutral` defaulting to 0.5 (Q9). Step 8 takes a `Sheet`; building one from a body is a later row (Q8). `scx-sheetmetal` depends on planar and algo only (layer 4) | The pin's develop is already close to house style; its samples are the gap. Against: the app conversion stays in the app for now | 78 §4.6, Q8, Q9 |
+| 11-29 | Proposed 11-29, amended after review-78 | **Taper builds exactly.** `scx-taper` is the tapered extrusion only. Line and arc profiles get plane and cone walls built directly. Seams come from the SSI's analytic sections (plane ∩ cone) with `OnChart` pcurves, not MK5. Closing events are solved in closed form over an exact planar offset (TA1), not sampled. The angle keeps the pin's sign convention (positive inward) under one range rule, `|angle| < 90°`, which removes `DOC-5` and the two limits. There is no `end_caps` mode, `cap` bool or fallback method. General curves wait on PK2 and FT5. The face draft is `scx_local::draft_faces` (LO11): the pin's interval hinge proof, planes and cones in closed form, rebuilt through LO3, break-through by face-face intersection (not BO14, which sections by a plane only, nor 17 points). `DraftDefinition` is not ported | Removes the 64-step event sweep that can miss a closing, and the double angle limit. Against: the exact event solve is new code; TA1's closed-form truths cover it | 78 §5.6, §2.6, Q2, Q12 |
+| 11-29 | Proposed 11-29, amended after review-78 | **Layers (LY3).** `scx-sheetmetal` goes after `scx-planar` (layer 4). `scx-local`, `scx-mesh` and `scx-taper` go after `scx-repair` (layer 9). There is no edge between them. Direct edges, verbatim from 78 §6.2: local → make, mass, boolean, bodyq, ssi, surface, curve, nurbs-surface, brep; mesh → make, boolean, tess, mass, planar, algo, brep; sheetmetal → planar, algo; taper → make, planar, ssi, surface. 01's rows, the edge paragraph, the kernel map's `draft` line and step row 01:1357 are amended to match (done in 78's revision branch; LY3 checks them). 78 keeps LY3; 80's layers task is LY4 | Each edge is a capability that needs it (04 §1, 11-26: split by real dependencies). Against: sheet metal leaves "layer 9" in step 8's heading; the step row says layers 4 and 9 | 78 §6, §6.2, Q2 |
+| 11-29 | Proposed 11-29 for 04 §6 (open), after review-78 | **3MF is deferred out of step 8, to a separate crate at parity with the pin** (deflate read and write, the Production extension). **Open:** may layers.txt gain a `[fuzz]` crate class (as `[bench-external]` does for benchmarks), so that a hand-written inflate and XML reader are fuzzed with a standard fuzzer? Or is fuzzing a std-only generator in the testkit? | A core-only reader would narrow what the pin reads; a container in `scx-mesh` would make every reconstruction user carry it. Against: kernel users of 3MF wait | 78 Q7, ME9; review-78 finding 15 |
 
 6 rows.
 
@@ -1279,9 +1512,277 @@ These follow the rule that every change carries before and after counts of the w
 
 - It did not build or run the pin, measure any work count, or run any scx code.
 - It did not read copyleft kernels. Every algorithm named comes from the pin (Apache-2.0 here) or a
-  published source: Garland-Heckbert quadrics, Shewchuk's predicates, RFC 1951, DIN 6935.
+  published source: Garland-Heckbert quadrics, Shewchuk's predicates, DIN 6935.
 - It did not classify the app's local tests or the engine's mesh tests (LO10, ME10 do).
-- It did not plan the app's sheet conversion (Q8), reblend (Q1), or reconstruction beyond planes
-  and cylinders (Q6).
+- It did not plan the app's sheet conversion (Q8), reblend (Q1, 80's entry), reconstruction beyond
+  planes and cylinders (Q6), or 3MF (Q7, deferred).
 - It did not check the testkit's recipes for step-8 coverage. LO10, ME10, SH7 and TA5 add what is
   missing.
+
+## 12. LO1 as built (11-29)
+
+`scx_surface::extend` is built: a surface over a wider face domain, exactly, with no fit. Underneath it, `scx-nurbs` gains the continuation of a curve by its end pieces, and `scx-nurbs-surface` gains the same for a surface.
+
+Public API:
+- `scx_surface::extend(&Surface, Extent2d) -> Result<Extended, SurfaceError>`.
+- `Extended { surface: Surface, joints: Vec<Joint> }`.
+- `Joint { axis: ParamAxis, at: f64, continuity: Continuity }`.
+- `#[non_exhaustive] Continuity::SamePiece`.
+- `SurfaceError::NotExtendable { axis, kind }` (`Unsupported`, name `extension_unbuilt`).
+- `NurbsSurface::extended(Extent2d)`, `NurbsCurve::extended(Extent1d)` and `CompatibleCurves::extended(Extent1d)`.
+
+Behaviour.
+- **Analytic kinds.**
+  - A plane, cylinder, cone, sphere or torus comes back as itself, with no joints. Its face domain is the caller's (the face holds its loops).
+  - The ask is checked against the kind's domain. Past a sphere's pole, past a cone's apex, or more than a period around is `OutsideDomain`. A single value in a direction is `EmptyExtent`, as `restrict` does.
+- **NURBS.** At the high end `b` of a direction, with `k` the last non-empty span:
+  - The knots `U[..=k]` are kept. Then `b` follows `p` times (the joint) and the new end `e` follows `p + 1` times.
+  - The points whose knot window ends at or before `b` are kept bit for bit. For clamped end knots, that is every old point.
+  - The `p` new points are the end piece's blossom `f(b^(p-j), e^j)`, computed by de Boor's recurrence with one argument per level. A rational curve uses its homogeneous points, so a conic stays on its conic.
+  - Where the end knots are not clamped, the last `p` old points are replaced by the blossom of their window, clamped at `b`.
+  - The low end is the same construction on the reversed curve (negation is exact).
+  - A surface does this along every line of its net in that direction (`edit_lines`).
+- **Procedural kinds** carry their definition:
+  - A line generator's range is widened.
+  - A conic generator goes out to the whole quarter arcs that cover the ask, at most a turn (a whole turn makes the direction periodic). It is the same conic, exactly.
+  - A NURBS generator is continued as above and reports a joint at each old end it passes.
+  - An extrusion's `v` is widened. A revolution's turn is periodic, so only more than a period is refused.
+  - A sweep's generator direction is extended as a generator, with the net-size cap (`TooFine`) checked again.
+  - A sweep's turn and a surface carried through a volume map are `NotExtendable`.
+  - The net is built again by `Procedural::new`.
+- **Unchanged inputs.** An ask inside the domain gives the same `Arc` back, with no joints and no work.
+
+Decisions.
+1. **Keep the source bit for bit, joint at multiplicity `p`.**
+   - For: the pin's lesson (Natural mode keeps the source's net and knots). The surface on its old domain evaluates exactly as before, so faces, pcurves and vertices on it do not move by a rounding.
+   - Against: the representation shows a knot of multiplicity `p` where the surface is smooth, which a reader of knots could take for a crease. Hence `Joint` and `Continuity::SamePiece`: continuity is reported, never inferred from multiplicity.
+   - The alternative was to re-knot the end span over the union and remove the joint knot. It is one polynomial either way, but it rounds every old point of the end span. Rejected.
+2. **Continuity is reported, with one variant now.**
+   - For: the row says "reported, not requested", and every continuation built here is the same piece.
+   - Against: a variant set of one looks like ceremony. It is `#[non_exhaustive]` so a later fitted mode (the pin's Tangent, Curvature, Ruled) adds G1/G2 variants without a break.
+3. **No rounding bound on the new points.**
+   - For: each de Boor level rounds once, as evaluation does, and the error grows with the extension's length against the end span's knots.
+   - Against: a caller cannot read a bound off the result. LO3 extends by face-sized amounts, and the tests show 1e-12 relative agreement with the source's own past-domain evaluation at three times the span. A caller that needs a stated distance measures it.
+   - Change if: LO3 needs a certified bound. The new points then come with an interval evaluation of the same blossom.
+4. **A non-positive continued weight is refused (`NurbsError::Weight`), not clamped.**
+   - For: a rational piece's denominator may vanish past the domain, and the pin refuses non-positive weights too.
+   - Against: a positive weight at the control points is sufficient but not necessary for a positive denominator, so a few extensions that would evaluate fine are refused. That is the safe side.
+5. **A conic generator rounds out to whole quarter arcs.**
+   - For: the net's exact quarter-arc controls (63 D13) need whole quarters, and `Profile::new` already rounds out to them.
+   - Against: the definition's range may be wider than the ask. That costs nothing, since the face's loops bound it.
+6. **The sweep's turn and `InVolume` are named refusals.**
+   - For: a screw's turn could be lengthened by its stations, but its law and `TooFine` cap need care, and `InVolume`'s net is a fit with no exact continuation.
+   - Against: LO3 refuses these neighbours. They are rare in local operations (78 §2.5 names analytic and B-spline neighbours).
+7. **`extend` is a free function**, as the plan names it (`scx_surface::extend`), not a `Surface` method.
+   - For: it matches the plan's map and keeps `Extended` beside it.
+   - Against: `restrict` is a method. A method can forward later if callers want one.
+
+Tests:
+- `scx-nurbs` `extend.rs`, 6 tests:
+  - Continuation of a clamped cubic, polynomial and rational, past both ends: the old net and the old-domain evaluation bit for bit, the joints' multiplicity, and the source's past-domain evaluation to 1e-12. The rational weights keep the denominator positive out to the box; the first draft's weights made it vanish there, and the continuation rightly refused them.
+  - Unclamped end knots (the blossom branch).
+  - Coefficient identity on a cubic polynomial written as a Bezier curve: the new points equal its blossom at `(1, 1, e)`, `(1, e, e)`, `(e, e, e)` from the coefficients, and the continuation is the polynomial.
+  - A rational quarter circle continued over `[-1.5, 2]` stays on the unit circle (1e-14).
+  - A vanishing denominator is refused, naming the weight.
+  - `CompatibleCurves::extended` equals each curve's, bit for bit.
+- `scx-surface` `tests/extend.rs`, 3 tests:
+  - The five analytic kinds are themselves, and their points over wide boxes lie on the implicit form.
+  - Pole, apex, period and empty asks are refused.
+  - A rational sphere patch (`Sphere::to_nurbs`) extended in both directions: four joints, `SamePiece`, bit for bit on the old domain, the source's own continuation past it, every point on the sphere, and an ask inside gives the same `Arc`.
+- `scx-surface` `procedural.rs`, 3 tests:
+  - An extended line revolution is its cone `r = 2 - z/3`.
+  - A NURBS-generator extrusion extended in u and v: joints at the old u ends, bit for bit on the old domain, the end piece past it.
+  - A partial-circle revolution extended to a whole turn (periodic) matches the old closed form, while more than a turn or more than a revolution's period is refused.
+- `error.rs`: `NotExtendable`'s kind, name and message.
+- No test is removed.
+
+Work added: none on any existing path; only `extend` and the new `extended` calls do work. A call does work only when it extends:
+- Per continued end of a line of the net: at most `2p` blossoms of `p(p+1)/2` affine combinations each (cubic: 36 per end), plus a copy of the net's points.
+- A procedural kind builds its net again, as `transformed` does.
+- An ask inside the domain clones an `Arc` and nothing else.
+
+Open questions:
+- Whether LO3 needs a certified bound on the extrapolated points (decision 3).
+- A sweep's turn continued by its screw's stations (decision 6), when a sweep neighbour shows up in LO10's count.
+- Whether `extend` should also take the face's current box and return only the new strips (cheaper for LO3's SSI). For now LO3 intersects the whole extended surface.
+
+## LO2 and LO7 as built (11-29)
+
+Branch `lo2`. `scx-local` has its first code: `remove.rs` (LO2), `untrim.rs` (LO7) and `error.rs`.
+Dependencies added: scx-brep, scx-make, scx-num and scx-surface (normal); scx-check, scx-curve,
+scx-mass, scx-nurbs, scx-nurbs-surface and scx-planar (dev). `layers.txt` lists crates in order
+and has no edge table, so it needed no edit; `cargo xtask layers` passes. 01's edge row for
+`scx-local` already names make, brep and surface.
+
+### What was built
+
+- **`remove_faces(&Brep, &[FaceId], &mut Cx) -> Result<Removal, LocalError>`.** One `Draft` from
+  `body.edit()`:
+  1. `Draft::remove_face` for each face named;
+  2. the edges only those faces used go, and the vertices only those edges ended at;
+  3. what is left becomes a sheet: both sides of each face are put in one shell of the outside
+     region (one shell for each connected piece), and the solid and void regions and their
+     shells go.
+
+  `Removal { done, open }`: `done` is the usual `Done`, `open` the edges that bounded a removed
+  face and a kept one, ascending. A face of a body that was a sheet already is not written when
+  its piece is still the shell it was in (the changes show it).
+- **`untrim(&Brep, FaceId, Untrim, &mut Cx) -> Result<Untrimmed, LocalError>`** with `Untrim::
+  {Outer { holes }, Holes(holes)}` and `Holes::{All, Kept(Vec<LoopId>)}`. `LoopId` is the loop's
+  place among the face's loops (0 is the outer one). One `Draft`, no copy:
+  - kept holes are carried into the face record as they are: the same edges (ids unchanged),
+    vertices and pcurves;
+  - the outer loop is replaced by the boundary of `scx_make::face` over the natural box: a NURBS
+    surface's own domain (MK15b), else the face's `uv_box()` (the hull of its outer loop, MK15).
+    Its vertices and edges are grafted into the draft as new entities, exact pcurves included;
+  - removed holes go with their edges unless another face uses one, and with the vertices only
+    they ended at;
+  - only the face's record is written; no other face is.
+  `Untrimmed { done, face, removed, kept, copied_out }`.
+- **A face of a solid is copied out**, as the pin does (`in_place: false`): the other faces are
+  taken away by the same routine as `remove_faces`, and the face, now a sheet of its own, is
+  untrimmed. The face keeps its id and the input is not touched.
+- **Errors** (`LocalError`): `Refused` (`OtherDocument`, `NoFaces`, `EveryFace`, `NoFace`,
+  `NotAHole`, `NoOuterLoop`, `NothingToUntrim`), `Unsupported` (`WireOrVertex`, `Boundary(MakeError)`,
+  `NoUvBox`, `SharedBoundary`), `Defect` (`Full`, `Absent`, `Make`, `Boundary`, `Finish`). Each
+  has a computed kind. No status number, no string.
+
+### Decisions, with cases for and against
+
+1. **`remove_faces` flattens the whole body to a sheet.**
+   - For: the pin's kernel has one body kind at a time and does the same; it is one rule, with no
+     question of which solid a region belongs to; a solid with a hollow, whose lining would
+     otherwise bound a solid that no longer exists, needs no case.
+   - Against: a body of two solids loses both when a face of one is taken. The caller who wants
+     one solid's faces removed splits first. Recorded in the module docs.
+2. **A body with a wire edge or a lone vertex is `Unsupported(WireOrVertex)`** rather than
+   guessing a shell for the wire. For: no guess. Against: a few legal bodies are refused; none
+   of the tasks' truths has one.
+3. **`Holes::Kept` names the holes that stay (78 §2.6), so `Holes::All` is `Kept(vec![])`.** To
+   untrim the outer loop and keep every hole one lists them all (`LoopId::holes_of` gives the
+   list). For: it follows 78's types, and a hole to keep is what the caller has in hand. Against:
+   "outer only" is longer to say than the pin's `Along(&[])`. A `Holes::None` variant would fix
+   that and is a one-line change.
+4. **A solid's face is copied out by reusing `remove_faces`'s routine on the same draft**, not by
+   a second construction. For: one tested routine, one draft, the face keeps its id. Against: the
+   draft does the removal's writes (counts below) before the face's own.
+5. **A sheet's outer loop is replaced only when no other face uses its edges**
+   (`Unsupported(SharedBoundary)`). For: the new boundary would not meet the neighbour, and the
+   sheet would come apart. Against: untrimming the outer boundary of one face of a connected sheet
+   is refused; the pin lets it through and leaves the neighbours.
+6. **The natural box of an analytic face is the hull of its outer loop (`Face::uv_box`),** as the
+   pin takes the union of its trims' boxes. For a disc on a plane that is the bounding square
+   (areas 400 and 400 - 16 pi, to 1e-12 relative). A hull of enclosures could be larger than the
+   exact span for a loop of arcs on a curved surface; every test here has an exact box. Not
+   measured further.
+
+### Truths (tests)
+
+All pass on the build machine. Areas are the closed forms to 1e-12 relative on planes and 1e-10 on
+curved faces.
+
+- `remove`: a box without its top is 5 faces, area 500, 4 open edges; two adjacent faces (shared
+  edge gone, 11 edges, 6 open); five faces round the bottom (one face, 4 edges, 4 vertices, area
+  100); four sides taken (two shells, 8 open edges); a sheet loses a face in place (no face is
+  rewritten); a cylinder's cap (area less the disc, one rim open); order and repeats do not
+  change the result; refusals. Every result: the check's class is `Sheet`; area = solid's less the
+  removed faces'; open edges = the independent boundary computation; the kept faces' surfaces and
+  loops equal the input's.
+- `untrim`: the pin's three: a sheet 20 x 20 with a round hole r 4 (400; 400 - 16 pi kept), a
+  block's top copied out (400), a quarter cylinder with a window (100 pi); a disc back to its box;
+  an L on a cylinder back to the box (100 pi); a flat NURBS patch with a hole back to its natural
+  domain (400 and 384); a kept hole's loop is equal to the input's (edge ids and pcurves); a
+  removed hole's edge and vertex are gone; the other face of a two-face sheet is equal to the
+  input's and the changes name one replaced face; the input is untouched; refusals.
+- **Removed on purpose, from the pin's tests:** `lists_out_of_id_order_untrim_the_face_asked`
+  proved that a mapped copy renumbered the record's indices; the loop here is a place in the face
+  record, so the case does not exist. The three `corpus_*` cases compared counts against the
+  pin's rig's raw record; counts here are asserted against the closed forms instead. `a_hole_of_
+  a_solid_stays_in_place` (an in-place untrim of a solid's hole is `Unsupported` in the pin): a
+  solid's face is copied out here, so the case is `a_solids_face_is_copied_out_as_a_sheet`.
+- A test caught a wrong expectation of mine: the cylinder's `u` is the pin's rational quarter
+  arcs, proportional to the angle at the quarters only, so a window's area is `r` times its
+  angle (read off the surface's points) times its height, not `du dv`.
+
+### Counts (throwaway `Changes` counters, not committed)
+
+Work added per call, in Draft writes (faces replaced / removed; edges created / removed;
+vertices created / removed). "Before" is the pin's: a whole-body copy for untrim
+(`O/untrim.rs:270-281`, and again when the face comes out) and a hole rebuild by making edges
+and deleting a split-off disc. Here no body is copied and no kept hole is rebuilt.
+
+| call | input | faces | edges | vertices |
+|---|---|---|---|---|
+| remove the top of a box | 6 faces, 12 edges | 5 replaced (sides), 1 removed | 0 | 0 |
+| remove 4 sides of a box | 6 faces, 12 edges | 2 replaced, 4 removed | 4 removed | 0 |
+| remove 1 more from a sheet | 5 faces, 12 edges | 0 replaced, 1 removed | 1 removed | 0 |
+| untrim, outer + hole kept (disc) | 1 face, 2 edges | 1 replaced | 4 created, 1 removed | 4 created, 1 removed |
+| untrim, outer + hole gone | 1 face, 2 edges | 1 replaced | 4 created, 2 removed | 4 created, 2 removed |
+| untrim, hole gone | 1 face, 2 edges | 1 replaced | 1 removed | 1 removed |
+| untrim a solid's top, hole gone | 4 faces, 6 edges | 1 replaced, 3 removed | 5 removed | 3 removed |
+
+`remove_faces` writes each kept face once (its sides) when the body was a solid, and nothing but
+the removals when it was a sheet already. It reads the input's removed faces' edges and each
+piece's faces once: linear in the faces and uses touched, with no search.
+
+### Not done
+
+- The corpus-case counts of the pin's `untrim` (rig raw counts) are not compared: LO10 does the
+  family's difftest.
+- No `Holes::None`, no lineage for the grafted outer loop (its edges and vertices are `Free`).
+- NURBS faces whose natural boundary meets itself (a seam) are `Unsupported(Boundary(..))`, as
+  MK15b says.
+
+## LO9 as built (11-29)
+
+`scx_local::dome` (`crates/scx-local/src/dome.rs` with `dome/{outline,star,spline,cap}.rs`), 19
+tests (14 of the pin's `O/dome_tests.rs` ported, plus a bottom-face dome, the MK15b pole check
+and three proof unit tests).
+
+- **API.** `dome(body: &Brep, face: FaceId, height: Length, shape: DomeShape, cx: &mut Cx)
+  -> Result<Done<Domed>, DomeError>`. `DomeShape::{Outward(Profile), Inward(Profile)}` with
+  `Profile::{Elliptical, Spherical}`: the plan's `Outward/Inward` replaces the pin's `reverse`
+  bool and the profile stays as the pin's `DomeShape`. `Inward` is `Unsupported(Inward)`.
+  `Domed` is an uninhabited skip cause. `DomeError::{Refused(DomeRefusal), Unsupported, Unproven
+  { edge, limit }, Defect, Stopped}`. It is a local error type because `LocalError` did not exist
+  when this was built; folding it in is a `From`.
+- **Built in one Draft of the input**, no stitch. The face goes; each smooth run of the outline
+  gets a cap face on the body's own edges and vertices; new are one meridian edge per corner
+  (one seam for a smooth outline), one collapsed pole edge per cap face, and the apex vertex.
+  Lineage: each cap face derives from the removed face.
+- **Circle and ellipse edges are replaced by their exact rational form** (same interval, same
+  ends). A cap pcurve on an angle-parametrised edge is not a line, and a NURBS surface has no
+  closed-form pcurve for it (`pcurve_of`). Lines and B-spline edges keep their curves; the cap's
+  pcurve there is an affine line. The faces beside a replaced edge get their pcurves again
+  (`Draft::write_pcurves`, OnChart on analytic walls). For: every cap use is an exact line. Against:
+  an edge's parameter changes (angle to rational); a caller holding a pcurve of the old edge must
+  re-read.
+- **Parametrisation by arc length.** The cap's `u` follows each edge's arc length. Without it
+  (u in edge-parameter lengths: a 20 mm line over `[0,1]` beside a 5 mm arc over a quarter
+  turn) `scx_mass::volume` of the slot dome was 5e-8 relative off the closed form, with a stated
+  error of 1e-10, at every requested accuracy; with it 6e-14. Finding for scx-mass: a speed jump at
+  a C0 knot of a rational face is not caught by its error estimate.
+- **Star proof.** The pin's, ported; the limit is `MAX_SUBDIVISIONS = 8` per span. New: a three-way
+  verdict. `Mixed` (proved not star: a span's end coefficients of opposite sign, trusted above 1e-9
+  of the span's largest, or two spans of opposite sign) is `Refused(NotStar)`; `Unproven` (limit
+  reached) is `DomeError::Unproven` naming the edge. The pin called both not-star. A negative
+  overall sign cannot happen (the cap runs counter-clockwise about the outward normal) and is
+  `Defect(Orientation)`.
+- **Other deviations from the pin.** Only `Surface::Plane` faces (a flat NURBS face is
+  `NotPlanar`). The centroid is by Gauss-Legendre (24 nodes per span) on Green's integrals, not
+  scx-mass (it has no face centroid). Faces between two solids or two voids are
+  `Refused(NotOnSolid)`. A flipped-sense face domes outward (sides swapped, traversal reversed).
+- **MK15b and the pole (note 23).** `scx_make::face` refused a NURBS side collapsed to a point
+  (`NurbsFace`); now it makes a pole: both ends one vertex, a collapsed edge, a line pcurve. The
+  dome does not call `face`, because `face` returns a separate sheet with its own edges and the cap
+  must share the body's. A test rebuilds each box-dome cap face with `face` on its own surface and
+  box and compares areas (1e-9). Seam closure (a whole smooth outline) stays unsupported in `face`.
+- **Counts.** Edges: scx counts the pole as an edge, the pin does not, so the circle top gains
+  2 edges (seam, pole) and the box top 8 (4 meridians, 4 poles); faces and vertices as the pin
+  (+0/+1 and +3/+1). Work per call (proof spans examined / cap control points): box 4/24,
+  pentagon 5/30, circle 4/27, teardrop 5/33, slot 7/45. Nothing existed before to compare with.
+  Test times in debug: 0.4 s to 3 s, all in `scx_mass`.
+- **Truth.** All volumes (2/3)Ah to 1e-9 relative (box, pentagon, slot, teardrop, half ellipsoid,
+  spherical cap), apex height exact, every sampled cap point below the apex, `scx_check` class
+  Solid. Unit tests: a double root stays `Unproven` after exactly `1 + 2 * 8` spans; a simple root
+  is `Mixed`.

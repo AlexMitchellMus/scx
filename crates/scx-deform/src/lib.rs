@@ -395,9 +395,19 @@ impl Edges<'_> {
             EdgeShape::Collapsed => (EdgeShape::Collapsed, true),
         };
         // A box the unbend has no bound on reaches its axis.
-        let grow = edge
-            .bounding_box()
-            .and_then(|b| self.map.stretch(&b))
+        // The edge's own enclosure in the map's frame first, since a world box of a small
+        // edge turned back into a skew frame can reach an axis the edge does not; the world
+        // box is the fallback.
+        let own = match &g.shape {
+            EdgeShape::Curve { curve, interval } => {
+                let pad = g.accuracy.as_ref().map_or(0.0, |r| r.acc.length().mm()) + self.zone.mm();
+                self.map
+                    .stretch_curve(curve, *interval, pad * (1.0 + 4.0 * f64::EPSILON))
+            }
+            EdgeShape::Collapsed => None,
+        };
+        let grow = own
+            .or_else(|| edge.bounding_box().and_then(|b| self.map.stretch(&b)))
             .ok_or_else(|| refuse(Why::MeetsAxis))?;
         let accuracy =
             scaled(g.accuracy.as_ref(), grow, self.zone).map_err(|()| overflow(id.into()))?;
