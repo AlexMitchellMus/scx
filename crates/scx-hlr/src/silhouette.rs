@@ -22,7 +22,7 @@
 //! changes nothing; only a missed crossing could, and none is missed: every crossing is a
 //! root of a closed form or of `scx_surface::intersect_curve`, which is complete.
 
-use core::f64::consts::{PI, TAU};
+use core::f64::consts::TAU;
 use std::collections::BTreeMap;
 
 use scx_brep::op::{Cx, Event, Trace};
@@ -738,7 +738,7 @@ fn closed_pieces(
         cuts.pop();
     }
     let Some(&first) = cuts.first() else {
-        return Ok(match keep(PI)? {
+        return Ok(match probe(0.0, TAU, keep)? {
             None => None,
             Some(true) => Some(vec![whole_turn()?]),
             Some(false) => Some(Vec::new()),
@@ -767,6 +767,31 @@ fn closed_pieces(
     Ok(Some(pieces))
 }
 
+/// Whether the span `[a, b]`, which no cut divides, is kept: `keep` at its midpoint, and where
+/// that cannot tell (a point level with a vertex of the face's boundary in uv), at its quarter
+/// points, then its eighths, to six levels as for a ray's probes (63 points). `None` when none
+/// can be told. The first probe is the midpoint, so what was decided there is unchanged.
+fn probe(
+    a: f64,
+    b: f64,
+    keep: &mut impl FnMut(f64) -> Result<Option<bool>, HlrError>,
+) -> Result<Option<bool>, HlrError> {
+    for level in 1..=6u32 {
+        let n = 1u32 << level;
+        for k in (1..n).step_by(2) {
+            let at = if n == 2 {
+                0.5 * (a + b)
+            } else {
+                a + (b - a) * f64::from(k) / f64::from(n)
+            };
+            if let Some(verdict) = keep(at)? {
+                return Ok(Some(verdict));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// The spans between consecutive `cuts` whose midpoints `keep` keeps, adjacent ones merged.
 fn kept(
     cuts: &[f64],
@@ -777,7 +802,7 @@ fn kept(
         if b <= a {
             continue;
         }
-        match keep(0.5 * (a + b))? {
+        match probe(a, b, keep)? {
             None => return Ok(None),
             Some(false) => {}
             Some(true) => match out.last_mut() {

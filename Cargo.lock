@@ -659,6 +659,7 @@ name = "scx-hlr"
 version = "0.1.0"
 dependencies = [
  "scx-bodyq",
+ "scx-boolean",
  "scx-brep",
  "scx-curve",
  "scx-num",
@@ -791,6 +792,7 @@ dependencies = [
  "scx-brep",
  "scx-check",
  "scx-curve",
+ "scx-hlr",
  "scx-mass",
  "scx-num",
  "scx-nurbs",
