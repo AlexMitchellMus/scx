@@ -1,5 +1,7 @@
 // Derived from solidcore `solidcore/crates/solidcore/src/teeth/involute.rs` at commit
 // 03e16c9ee766de5b9b1ced845e5149d62ff493b8.
+// Upstream record (none at the pin; its first module-doc paragraph, verbatim): Involute splines:
+// the teeth of the shaft and the tooth spaces of its hub.
 // Changes: `Flank::point`, `Fillet::point` and `HubFlank::point` became one evaluator each,
 // generic over `Trig` (`CurveFn<2>`), so `f64` gives the point and `Ivl` or a jet gives its
 // enclosure and derivatives; the hand-written `bend`, `held` and `off` enclosures and the
