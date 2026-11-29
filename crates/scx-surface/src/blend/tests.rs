@@ -1,0 +1,412 @@
+// Written for solidcorex. Apache-2.0.
+//! The station against closed forms (research 80, BL1's truth row).
+
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use std::sync::Arc;
+
+use scx_curve::{Curve, Curve2, Line, Line2};
+use scx_num::extent2d::Extent2d;
+use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
+use scx_num::units::Length;
+use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
+
+use super::*;
+use crate::{Cylinder, Plane, Surface, UvMap};
+
+const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn plane(origin: Point3, z: Vec3) -> Surface {
+    Surface::Plane(Plane::new(
+        Frame::new(origin, z, Vec3::new(1.0, 0.0, 0.0)).unwrap(),
+    ))
+}
+
+fn rail(origin: Point2, direction: Vec2) -> Curve2 {
+    Curve2::Line(Line2::new(origin, direction).unwrap())
+}
+
+fn x_line(origin: Point3) -> Curve {
+    Curve::Line(Line::new(origin, Vec3::new(1.0, 0.0, 0.0)).unwrap())
+}
+
+/// The side of `s` at `uv` that `centre` lies on.
+fn side_towards(s: &Surface, uv: Point2, centre: Point3) -> Side {
+    let n = Vec3::from(s.normal(uv, ABOVE).unwrap());
+    if n.dot(centre - s.point(uv)) > 0.0 {
+        Side::Front
+    } else {
+        Side::Back
+    }
+}
+
+/// The wedge between the plane `z = 0` and the plane through the x axis along
+/// `(0, cos a, sin a)`, its edge the spine, both rails on the edge: the closed-form centre
+/// is `(t, r cot(a/2), r)`, the feet's parameters `(t, r cot(a/2))` and `(t, centre . e)`.
+struct Wedge {
+    cos: f64,
+    sin: f64,
+}
+
+impl Wedge {
+    fn e(&self) -> Vec3 {
+        Vec3::new(0.0, self.cos, self.sin)
+    }
+
+    fn cot_half(&self) -> f64 {
+        (1.0 + self.cos) / self.sin
+    }
+
+    fn blend(&self, size: Size) -> Blend {
+        let o = Point3::ORIGIN;
+        let p1 = plane(o, Vec3::new(0.0, 0.0, 1.0));
+        let p2 = plane(o, Vec3::new(0.0, -self.sin, self.cos));
+        let edge = rail(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0));
+        Blend::new(
+            [
+                Support::new(Arc::new(p1), Side::Front, edge.clone()),
+                Support::new(Arc::new(p2), Side::Back, edge),
+            ],
+            x_line(o),
+            size,
+            Section::Circle,
+        )
+        .unwrap()
+    }
+
+    fn centre(&self, t: f64, r: f64) -> Point3 {
+        Point3::new(t, r * self.cot_half(), r)
+    }
+
+    fn uv(&self, t: f64, r: f64) -> [Point2; 2] {
+        let c = self.centre(t, r) - Point3::ORIGIN;
+        [
+            Point2::new(t, r * self.cot_half()),
+            Point2::new(t, c.dot(self.e())),
+        ]
+    }
+}
+
+/// The wedges at 90 degrees (exact frames), at `cos a = 3/5` and at `cos a = -3/5`.
+const WEDGES: [Wedge; 3] = [
+    Wedge { cos: 0.0, sin: 1.0 },
+    Wedge { cos: 0.6, sin: 0.8 },
+    Wedge {
+        cos: -0.6,
+        sin: 0.8,
+    },
+];
+
+fn holds(i: Ivl, x: f64, slack: f64) -> bool {
+    i.lo - slack <= x && x <= i.hi + slack
+}
+
+/// A constant round between two planes: the station is at the closed-form centre within
+/// its certified bound, its proved box holds the closed-form feet, and the bound is small.
+#[test]
+fn constant_round_between_planes_is_at_the_closed_form_centre() {
+    for w in &WEDGES {
+        for r in [0.5, 2.0, 7.25] {
+            let b = w.blend(Size::Constant(mm(r)));
+            let mut cache = StationCache::new();
+            for t in [-3.0, 0.0, 1.5, 10.0] {
+                let s = b.station_in(t, &mut cache).unwrap();
+                let truth = w.centre(t, r);
+                let gap = s.centre().distance(truth);
+                assert!(s.bound() < 1e-9, "{} {}", s.bound(), w.cos);
+                assert!(gap <= s.bound() + 1e-14 * (1.0 + r), "{gap} {}", s.bound());
+                assert_eq!(s.radius(), r);
+                let [a, c] = w.uv(t, r);
+                let p = s.proved();
+                let slack = 1e-14 * (1.0 + r + t.abs());
+                for (box_, x) in p.iter().zip([a.x, a.y, c.x, c.y]) {
+                    assert!(holds(*box_, x, slack), "{box_:?} {x} {}", w.cos);
+                }
+                let feet = s.feet();
+                assert!(feet[0].distance(Point3::new(t, r * w.cot_half(), 0.0)) <= 1e-12);
+                assert!((feet[1].distance(truth) - r).abs() <= 1e-12);
+            }
+        }
+    }
+}
+
+/// At the square edge the frames are exact, so the proved box holds the exact feet with no
+/// slack.
+#[test]
+fn square_edge_box_holds_the_exact_feet() {
+    let w = &WEDGES[0];
+    let b = w.blend(Size::Constant(mm(2.0)));
+    let s = b.station_in(1.5, &mut StationCache::new()).unwrap();
+    let p = s.proved();
+    for (box_, x) in p.iter().zip([1.5, 2.0, 1.5, 2.0]) {
+        assert!(holds(*box_, x, 0.0), "{box_:?} {x}");
+    }
+}
+
+/// A chord-width round between two planes: the radius is `w / (2 cos(a/2))` and the feet
+/// are `w` apart.
+#[test]
+fn chord_width_round_between_planes() {
+    for wedge in &WEDGES {
+        let width = 3.0;
+        let b = wedge.blend(Size::ChordWidth(mm(width)));
+        let half_cos = ((1.0 + wedge.cos) / 2.0).sqrt();
+        let r = width / (2.0 * half_cos);
+        let s = b.station_in(0.75, &mut StationCache::new()).unwrap();
+        assert!((s.radius() - r).abs() <= 1e-12 * r, "{} {r}", s.radius());
+        let [f1, f2] = s.feet();
+        assert!((f1.distance(f2) - width).abs() <= 2.0 * s.bound() + 1e-12);
+        assert!(s.centre().distance(wedge.centre(0.75, r)) <= s.bound() + 1e-12);
+    }
+}
+
+/// A cache hit equals a fresh solve, bit for bit, and a cache used with another blend
+/// answers for the new one.
+#[test]
+fn cache_hit_equals_fresh_solve() {
+    let b = WEDGES[1].blend(Size::Constant(mm(1.25)));
+    let other = WEDGES[2].blend(Size::Constant(mm(1.25)));
+    let mut cache = StationCache::new();
+    let first = b.station_in(0.3, &mut cache).unwrap();
+    for t in [0.1, 0.2, 0.4] {
+        b.station_in(t, &mut cache).unwrap();
+    }
+    let hit = b.station_in(0.3, &mut cache).unwrap();
+    let fresh = b.station_in(0.3, &mut StationCache::new()).unwrap();
+    assert_eq!(first, hit);
+    assert_eq!(hit, fresh);
+    let theirs = other.station_in(0.3, &mut cache).unwrap();
+    assert_eq!(
+        theirs,
+        other.station_in(0.3, &mut StationCache::new()).unwrap()
+    );
+    assert_ne!(theirs.centre(), hit.centre());
+    // past the slots: the oldest is replaced, the answers do not change
+    for k in 0..(2 * StationCache::SLOTS) {
+        let t = 0.05 * k as f64;
+        let s = b.station_in(t, &mut cache).unwrap();
+        assert_eq!(s, b.station_in(t, &mut StationCache::new()).unwrap());
+    }
+}
+
+/// The definition is plain data: equal clones, `Send + Sync`, no cache inside.
+#[test]
+fn blend_is_plain_shareable_data() {
+    fn shared<T: Send + Sync>() {}
+    shared::<Blend>();
+    let b = WEDGES[1].blend(Size::Constant(mm(1.0)));
+    let c = b.clone();
+    b.station_in(0.5, &mut StationCache::new()).unwrap();
+    assert_eq!(b, c);
+    assert_ne!(b, WEDGES[1].blend(Size::Constant(mm(1.5))));
+}
+
+/// A plane and a cylinder of radius `R` on it along the x axis: the round of radius `r` in
+/// their corner has its centre at `(t, 2 sqrt(R r), r)`. The rails are off the feet, so
+/// Newton does the work; the cylinder in closed form and as its NURBS net agree.
+#[test]
+fn round_between_plane_and_cylinder() {
+    let (big, r) = (3.0_f64, 0.75_f64);
+    let y = 2.0 * (big * r).sqrt();
+    let axis_frame = Frame::new(
+        Point3::new(0.0, 0.0, big),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, -1.0),
+    )
+    .unwrap();
+    let cyl = Surface::Cylinder(Cylinder::new(axis_frame, mm(big), Sense::Forward).unwrap());
+    let floor = plane(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0));
+    let centre = |t: f64| Point3::new(t, y, r);
+    let axis_at = |t: f64| Point3::new(t, 0.0, big);
+    let cyl_foot = |t: f64| {
+        let c = centre(t);
+        axis_at(t) + (c - axis_at(t)) * (big / (big + r))
+    };
+    let Surface::Cylinder(k) = &cyl else {
+        unreachable!()
+    };
+    let foot_uv = k.invert(cyl_foot(0.0), None).into_foot().at;
+    let ex = Extent2d::from_bounds(foot_uv.x - 1.0, -5.0, foot_uv.x + 1.0, 5.0).unwrap();
+    let net = Surface::Nurbs(Arc::new(cyl.to_nurbs(&ex).unwrap()));
+    let floor_rail = rail(Point2::new(0.0, y - 0.2), Vec2::new(1.0, 0.0));
+    let cyl_rail = rail(Point2::new(foot_uv.x + 0.1, 0.0), Vec2::new(0.0, 1.0));
+    let mut found = Vec::new();
+    for second in [cyl.clone(), net] {
+        let s0 = side_towards(&floor, Point2::new(0.0, y), centre(0.0));
+        let s1 = side_towards(&second, foot_uv, centre(0.0));
+        let b = Blend::new(
+            [
+                Support::new(Arc::new(floor.clone()), s0, floor_rail.clone()),
+                Support::new(Arc::new(second), s1, cyl_rail.clone()),
+            ],
+            x_line(Point3::new(0.0, y, r)),
+            Size::Constant(mm(r)),
+            Section::Circle,
+        )
+        .unwrap();
+        let mut cache = StationCache::new();
+        for t in [-1.0, 0.0, 2.5] {
+            let s = b.station_in(t, &mut cache).unwrap();
+            assert!(s.bound() < 1e-9, "{}", s.bound());
+            assert!(s.centre().distance(centre(t)) <= s.bound() + 1e-13);
+            assert!(s.feet()[1].distance(cyl_foot(t)) <= s.bound() + 1e-13);
+            found.push(s.centre());
+        }
+    }
+    for (a, b) in found.iter().zip(&found[3..]) {
+        assert!(a.distance(*b) <= 1e-12);
+    }
+}
+
+/// The image of a rail under the surface's uv map and the spine's reparameterisation
+/// `t' = (t + by) / stretch`: `rail'(t') = map(rail(t' stretch - by))`.
+fn moved_rail(origin: Point2, direction: Vec2, map: &UvMap, by: f64, stretch: f64) -> Curve2 {
+    let m = map.matrix();
+    let lin = |d: Vec2| Vec2::new(m[0][0] * d.x + m[0][1] * d.y, m[1][0] * d.x + m[1][1] * d.y);
+    let start = map.apply(origin - direction * by);
+    rail(start, lin(direction) * stretch)
+}
+
+/// Under a rigid motion and under a scaling by `s` the station moves with the blend: the
+/// centre and feet are the images, the radius scales by `s`, the feet's parameters by the
+/// uv map.
+#[test]
+fn station_is_rigid_and_scale_invariant() {
+    let w = &WEDGES[1];
+    let r = 1.5;
+    let maps = [
+        (
+            Affine::rotation(Point3::new(1.0, -2.0, 0.5), Vec3::new(0.3, 0.4, 1.2), 0.7).unwrap(),
+            1.0,
+        ),
+        (Affine::translation(Vec3::new(4.0, -1.0, 2.5)), 1.0),
+        (
+            Affine::uniform_scaling(Point3::new(0.5, 0.25, -1.0), 2.5).unwrap(),
+            2.5,
+        ),
+    ];
+    let base = w.blend(Size::Constant(mm(r)));
+    let edge_origin = Point2::new(0.0, 0.0);
+    let edge_dir = Vec2::new(1.0, 0.0);
+    for (a, scale) in maps {
+        let (spine, shift) = base.spine().transformed(&a).unwrap();
+        let supports = base.supports().clone().map(|s| {
+            let (moved, map) = s.surface().transformed(&a).unwrap();
+            let rail = moved_rail(edge_origin, edge_dir, &map, shift.by(), shift.stretch());
+            (Support::new(Arc::new(moved), s.side(), rail), map)
+        });
+        let maps_uv = [supports[0].1, supports[1].1];
+        let moved = Blend::new(
+            supports.map(|(s, _)| s),
+            spine,
+            Size::Constant(mm(r * scale)),
+            Section::Circle,
+        )
+        .unwrap();
+        for t in [-2.0, 0.5, 3.0] {
+            let s = base.station_in(t, &mut StationCache::new()).unwrap();
+            let m = moved
+                .station_in(shift.apply(t), &mut StationCache::new())
+                .unwrap();
+            let tol = s.bound() * scale + m.bound() + 1e-12 * scale * (1.0 + t.abs());
+            assert!(m.centre().distance(a.apply(s.centre())) <= tol, "{a:?}");
+            for (fm, fs) in m.feet().iter().zip(s.feet()) {
+                assert!(fm.distance(a.apply(fs)) <= tol);
+            }
+            assert!((m.radius() - s.radius() * scale).abs() <= 1e-12 * scale);
+            for ((um, us), map) in m.uv().iter().zip(s.uv()).zip(&maps_uv) {
+                assert!(um.distance(map.apply(us)) <= 1e-9 * scale, "{um:?} {us:?}");
+            }
+        }
+    }
+}
+
+/// Typed refusals: a size that is not positive, a conic's rho outside `(0, 1)`, a spine
+/// parameter not finite, and parallel planes (no ball touches both) undecided.
+#[test]
+fn refusals_are_typed() {
+    let w = &WEDGES[1];
+    let edge = rail(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0));
+    let p = Arc::new(plane(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0)));
+    let support = Support::new(p.clone(), Side::Front, edge.clone());
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        let e = Blend::new(
+            [support.clone(), support.clone()],
+            x_line(Point3::ORIGIN),
+            Size::Constant(mm(bad)),
+            Section::Circle,
+        )
+        .unwrap_err();
+        assert_eq!(e.name(), "blend_size_not_positive");
+    }
+    for rho in [0.0, 1.0, -0.5, f64::NAN] {
+        assert!(matches!(
+            Rho::new(rho),
+            Err(SectionError::RhoOutOfRange { .. })
+        ));
+    }
+    assert_eq!(Rho::new(0.5).unwrap().get(), 0.5);
+    let b = w.blend(Size::Constant(mm(1.0)));
+    let e = b
+        .station_in(f64::NAN, &mut StationCache::new())
+        .unwrap_err();
+    assert_eq!(e.name(), "station_param_not_finite");
+    // two parallel planes 1 mm apart facing each other, a round of radius 2: no station
+    let up = Arc::new(plane(Point3::new(0.0, 0.0, 1.0), Vec3::new(0.0, 0.0, 1.0)));
+    let b = Blend::new(
+        [
+            Support::new(p, Side::Front, edge.clone()),
+            Support::new(up, Side::Back, edge),
+        ],
+        x_line(Point3::ORIGIN),
+        Size::Constant(mm(2.0)),
+        Section::Circle,
+    )
+    .unwrap();
+    let e = b.station_in(0.0, &mut StationCache::new()).unwrap_err();
+    assert!(matches!(e, StationError::Undecided { t: 0.0, .. }), "{e:?}");
+}
+
+/// A rail held at a sphere's pole seeds a foot with no normal (`S_u = 0` there): the station
+/// names that support and does not guess.
+#[test]
+fn a_foot_with_no_normal_names_its_support() {
+    let frame = Frame::new(
+        Point3::new(0.0, 0.0, 2.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let ball = Surface::Sphere(crate::Sphere::new(frame, mm(1.0), Sense::Forward).unwrap());
+    let floor = plane(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0));
+    let b = Blend::new(
+        [
+            Support::new(
+                Arc::new(floor),
+                Side::Front,
+                rail(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)),
+            ),
+            Support::new(
+                Arc::new(ball),
+                Side::Front,
+                rail(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)),
+            ),
+        ],
+        x_line(Point3::ORIGIN),
+        Size::Constant(mm(0.5)),
+        Section::Circle,
+    )
+    .unwrap();
+    let e = b.station_in(0.0, &mut StationCache::new()).unwrap_err();
+    assert!(
+        matches!(e, StationError::NoFoot { t: 0.0, support: 1 }),
+        "{e:?}"
+    );
+}
