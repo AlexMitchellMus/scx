@@ -630,6 +630,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "scx-blend"
+version = "0.1.0"
+
+[[package]]
 name = "scx-bodyq"
 version = "0.1.0"
 dependencies = [
@@ -769,6 +773,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "scx-local"
+version = "0.1.0"
+
+[[package]]
 name = "scx-make"
 version = "0.1.0"
 dependencies = [
@@ -802,6 +810,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "scx-mesh"
+version = "0.1.0"
+
+[[package]]
 name = "scx-num"
 version = "0.1.0"
 dependencies = [
@@ -825,6 +837,10 @@ dependencies = [
  "scx-nurbs",
  "scx-testkit",
 ]
+
+[[package]]
+name = "scx-offset"
+version = "0.1.0"
 
 [[package]]
 name = "scx-p21"
@@ -870,6 +886,10 @@ dependencies = [
  "scx-surface",
  "scx-testkit",
 ]
+
+[[package]]
+name = "scx-sheetmetal"
+version = "0.1.0"
 
 [[package]]
 name = "scx-ssi"
@@ -927,6 +947,10 @@ dependencies = [
  "scx-nurbs-surface",
  "scx-testkit",
 ]
+
+[[package]]
+name = "scx-taper"
+version = "0.1.0"
 
 [[package]]
 name = "scx-tess"
