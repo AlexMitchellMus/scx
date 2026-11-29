@@ -15,6 +15,9 @@
 //! The weight is solved per (order, half angle) with no table and no cache in the
 //! definition; a [`SectionMemo`] the caller owns keeps one call's answers (R15).
 
+// `!(x < 0.0)` is the test that refutes a NaN too.
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
+
 use std::collections::BTreeMap;
 
 use scx_num::interval::Ivl;

@@ -19,6 +19,9 @@
 //! NURBS and procedural supports have no formula over `R` and are [`Fail::NoSeries`]; so is
 //! a section whose fullness is not equal area (its weight is a different solve).
 
+// `!(x < 0.0)` is the test that refutes a NaN too.
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
+
 use scx_num::ring::Ring;
 use scx_num::trig::Ranged;
 use scx_num::vector2d::Point2;

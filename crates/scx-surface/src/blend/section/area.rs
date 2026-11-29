@@ -50,6 +50,9 @@
 //! [`super::SectionMemo`] keeps the answers of one call, a hit the same bits as a fresh
 //! solve (R15).
 
+// `!(x > 0.0)` is the test that refutes a NaN too.
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
+
 use core::ops::{Add, Mul, Sub};
 
 use scx_num::eft::two_sum;

@@ -4,7 +4,7 @@
 //!
 //! From the pin's `blend/fillet_section/form.rs` (`binom`, `bern_mul`, `bern_pow`,
 //! `gn_form_t`, `gn_form_normalized`). Changes: `form` is `f64` and `form_in` any ring (the
-//! feet's series over a span, row BL3b); the Hermite curves along the rails are not
+//! feet's series over a span, row `BL3b`); the Hermite curves along the rails are not
 //! ported (they build the surface, row BL3).
 
 use scx_num::ring::Ring;
