@@ -1115,3 +1115,50 @@ Open questions:
 - Whether the pressure angle should stay on the whole quarter turn (decision 1) or keep a documented practical range in the ops layer only.
 - Whether `Overflow` should be one of `TeethRefusal`'s causes or a separate `TeethError` kind (decision 2).
 - TE2 should decide whether the external flank near the base circle (undercut cusp) wants a polar evaluator as the hub flank has; the rack form has no cancellation there, so measured widths suggest not.
+
+## 17. DX9 as built (11-29)
+
+`scx_planar::{join, simplify}` (module `join.rs`), the step between a reader's loose pieces and `Region::new`. Nothing in `scx-dxf` or the sketch crates is touched.
+
+### 17.1 What exists
+
+- `join(pieces: &[Segment], res: Resolution) -> Result<Joined, JoinError>`. `Joined { chains, joins }`. A `Chain` holds `segments` (in order, each starting exactly where the one before ends), `members` (`Member { piece, reversed }`, the input index and whether the chain runs it backwards) and `closed`. A `Join` holds the two `EndRef { piece, end }`, the `gap` (the distance between the two ends as given) and `at` (the point both became).
+- `simplify(segments, dist: Length, closed: bool) -> Simplified { segments, complete }`.
+- `JoinError::NotFinite { piece }` (kind `Refused`, name `join_not_finite`). Nothing else refuses: pieces that do not join are returned open.
+
+### 17.2 Rules
+
+- **The gap is the resolution** (`Resolution`: how close two things must be to be one), so it has no default and no clamp of its own: the caller passes the resolution it will build the region at. The pin's fixed `1e-4` mm default and `1e-9..10` clamp live in the application.
+- **Nearest first.** Candidate end pairs (two pieces' ends within the gap) are taken in order of distance, then end index. Each end joins at most one end. An end with several candidates takes the nearest free one and the rest stay open, so a T is not a join.
+- **A pair closes a chain or connects two.** A piece never closes on itself (its own two ends), and a circle has no ends; a whole circle is a closed chain of one with no joins.
+- **Joints made exact.** The two ends become their midpoint (computed from the lower end index first, so both sides get the same bits), so a joined chain closes at any resolution, `Region::new` included. Each end moved by half the gap at most. For: `Region::new` snaps the next start to the previous end anyway, and the exact joint makes the chain independent of the resolution it is later built at. Against: an arc's end moves off its circle by up to half the gap, and `Region::new` still checks the arc against its resolution (`EndOffCircle`).
+- **Order does not matter.** The pieces' order and directions change only the order of chains and the direction each runs (the least piece of a chain runs forward). The joints are the same points.
+- **Simplify** replaces each run of lines that meet end to end (the end of one is exactly the start of the next) by Douglas-Peucker's fewest vertices, so every input vertex, and every point of every input edge, is within `dist` of the output. Arcs and circles are kept and end a run. A closed loop of lines only is split at its vertex farthest from the first, so the loop keeps at least three corners; a loop that would drop below that is left as given. A `dist` that is not positive and finite changes nothing. The pin's work budget is kept (64 distance tests per vertex plus 100,000); a run past it is kept as drawn and `complete` is false.
+
+### 17.3 Decisions, for and against
+
+- **Exact joint test is `hypot <= gap`, not exact arithmetic.** For: the gap is a modelling tolerance, not a predicate on exact geometry. Against: a pair whose true distance differs from the gap by the last bit may fall either side. 3-4-5 ends at gap 5 join (the test), and the report names the rounded distance.
+- **Joined by a grid of the gap's size.** For: O(n log n) for the usual drawing. Against: many ends within one gap of each other (a thousand pieces ending at one point) cost their square in candidate pairs. A drawing like that is a defect to report, and the pin's fixed-gap merge has the same shape.
+- **Joining is by ends only, never to the interior of a segment.** A T-junction stays open; splitting a segment at a meeting is `scx_planar::crossings`' job.
+- **No direction is read from a reader.** Pieces may be reversed freely, as DXF has no direction.
+
+### 17.4 Tests (`scx-planar/tests/join.rs`, 11)
+
+- `ends_within_the_gap_join_and_ends_outside_do_not`: the pin's gappy square (ends miss by 5e-5): at 1e-4 one closed chain with four joins; at 1e-6 only the exact corner joins.
+- `the_gap_is_inclusive_and_each_join_reports_its_distance`: ends 5 apart (3-4-5) join at gap 5 with `gap == 5` and the midpoint, and not at 4.999.
+- `a_joined_chain_has_exact_joints_and_builds_a_region_at_any_resolution`: every joint equal to the bit, `Region::new` at 1e-9 area 100, where the input itself is `Open`.
+- `order_and_direction_of_the_pieces_do_not_change_the_chain`: 40 seeded shuffles and reversals give the same four joint points, the least piece forward, and a region.
+- `arcs_circles_and_open_chains`: a D (line and semicircle) closes, a circle is a closed chain of one, a stray pair is an open chain.
+- `a_piece_never_closes_on_itself_and_a_t_takes_only_the_nearest`.
+- `a_piece_that_is_not_finite_is_refused`.
+- `a_straight_run_becomes_one_line_and_gaps_and_arcs_end_a_run` and `douglas_peucker_keeps_the_ends_and_what_the_distance_cannot_reach` (the pin's two simplifier tests).
+- `every_input_point_stays_within_the_distance`: 30 seeded noisy runs at three distances, every vertex and every edge midpoint within `dist` of the output, fewer segments, ends kept, pieces meeting.
+- `a_closed_loop_keeps_three_corners_and_its_seam_is_not_special`, `a_distance_that_is_not_positive_changes_nothing`, and `join_then_simplify_then_a_region` (400 loose pieces of a circle of radius 20, joined, thinned within 0.01, and built).
+
+### 17.5 Added work
+
+Nothing existed before in `scx-planar` (the pin does this in the application). TIMING_HERE
+
+Open questions:
+1. The reader (DX1) reports units and layers, and a caller chooses the resolution. Whether pieces from different layers may join is the caller's (it passes one layer's pieces).
+2. Joining an end to another segment's interior (a T) is not done here.

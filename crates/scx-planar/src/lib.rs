@@ -15,7 +15,10 @@
 //! - [`crossings`]: every meet of two bounded lines or conic arcs, with multiplicity, and
 //!   their shared stretches, certified (research 74 §31);
 //! - [`offset`]: a region's loops moved by a draft ([`Draft`], [`Corner`]) up to their
-//!   first event ([`Event`]), with the apex and ridge closings named (research 78 §5).
+//!   first event ([`Event`]), with the apex and ridge closings named (research 78 §5);
+//! - [`join`] and [`simplify`]: loose pieces chained where their ends lie within the
+//!   resolution, each join reported with its gap, and runs of lines thinned within a stated
+//!   distance (research 79 DX9).
 //!
 //! Every decision is exact or certified: lines by the exact orientation sign, arcs by
 //! intervals rounded outward over the band of radii an arc's two ends allow. There is no
@@ -26,6 +29,7 @@ mod contact;
 mod cross;
 mod ellipse_arc;
 pub mod error;
+mod join;
 mod offset;
 mod polyline;
 mod region;
@@ -35,6 +39,9 @@ mod winding;
 pub use cross::{CrossError, Crossings, Curve2, Meet, Overlap, Pending, Which, crossings};
 pub use ellipse_arc::{EllipseArc2, EllipseArcError};
 pub use error::{Degenerate, LoopId, PlanarError, SegmentRef};
+pub use join::{
+    Chain, EndRef, Join, JoinError, Joined, Member, PieceEnd, Simplified, join, simplify,
+};
 pub use offset::{Corner, Draft, Event, EventKind, Offset, OffsetError, Section, offset};
 pub use polyline::{
     PolylineClosest, PolylineCrossings, PolylineError, PolylineMeet, PolylineOverlap,
