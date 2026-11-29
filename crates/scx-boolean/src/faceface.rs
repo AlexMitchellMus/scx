@@ -1381,6 +1381,18 @@ fn sections(
             cuts.push((t, i));
         }
     }
+    // A closed B-spline's end is its start: a cut found at (or within rounding of) the
+    // end is the cut at the start, else the piece across the closing point would run on
+    // past the domain (73 §27).
+    if let (Curve::Nurbs(n), true) = (&c.curve, closed) {
+        let d = n.domain();
+        let near = 1e-12 * d.length();
+        for cut in &mut cuts {
+            if cut.0 >= d.max() - near {
+                cut.0 = d.min();
+            }
+        }
+    }
     cuts.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
     // No dedup: `near` lists each point once (a face's points are pushed once per point), and
     // a point gives one cut, so two cuts at one point cannot arise here (§14.43).
