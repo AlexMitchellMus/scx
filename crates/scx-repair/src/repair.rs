@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! The app's Repair Part as a list of steps (research 75 §6.5, RP8): [`repair`] runs the
 //! [`Step`]s in order, each on the previous one's body, and composes their
-//! [`Changes`](scx_brep::Changes) ([`Changes::then`](scx_brep::Changes::then)).
+//! [`Changes`](scx_brep::Changes) ([`Changes::then`](scx_brep::Changes::then), each step's operands numbered past the earlier steps').
 //!
 //! The pin's `RepairOptions { gap, patch_holes, heal_first }` chose steps by bools; here the
 //! caller says the steps, so the order is data and each step is the entry of the same name
@@ -24,7 +24,7 @@
 //! [`Step`] variant and one arm of the loop, with a cause variant in [`RepairCause`].
 
 use scx_brep::op::{Cx, Done, Report, Skipped};
-use scx_brep::{Brep, Changes};
+use scx_brep::{Brep, Changes, EntityChanges, Operand, Origin, Tracked};
 use scx_num::units::Length;
 
 use crate::error::{RepairCause, RepairError};
@@ -61,7 +61,6 @@ pub struct StepCause {
 /// - [`RepairCause::OtherDocument`] for a body finished under another resolution;
 ///   [`RepairCause::NothingToRepair`] when no step changed or left anything;
 /// - [`RepairError::Step`] for the first step that fails, with the entry's own error;
-///   [`RepairCause::Compose`] inside it when two steps' changes are not one edit's;
 /// - [`RepairError::Cancelled`] when `cx.stop` is set.
 pub fn repair(
     body: &Brep,
@@ -94,12 +93,19 @@ pub fn repair(
             }
         }
         .map_err(|e| failed(step, e, work))?;
+        // A step names its operands from 1; each step's are numbered past the earlier steps'.
+        let base = top_operand(&changes);
+        let renumber = |o: Operand| {
+            if o.raw() == 0 {
+                o
+            } else {
+                Operand::from_raw(o.raw().saturating_add(base))
+            }
+        };
         changes = if step == 0 {
             done.changes
         } else {
-            changes
-                .then(&done.changes)
-                .map_err(|e| failed(step, RepairError::Cause(RepairCause::Compose(e)), work))?
+            changes.then(done.changes, &done.body, renumber)
         };
         let report = done.report;
         warnings.extend(report.warnings);
@@ -114,6 +120,23 @@ pub fn repair(
         ),
         _ => Err(RepairError::Cause(RepairCause::NothingToRepair)),
     }
+}
+
+/// The highest operand `changes` names, 0 for none.
+fn top_operand(changes: &Changes) -> u32 {
+    fn of<I: Tracked>(e: &EntityChanges<I>) -> u32 {
+        let operand = |o: &Origin| match o {
+            Origin::Operand(n, _) => n.raw(),
+            _ => 0,
+        };
+        let made = e.created.iter().flat_map(|(_, os)| os.iter().map(operand));
+        let taken = e.merged.iter().flat_map(|m| m.taken.iter().map(operand));
+        let coincident = e.coincident.iter().map(|c| c.operand.raw());
+        made.chain(taken).chain(coincident).max().unwrap_or(0)
+    }
+    of(&changes.faces)
+        .max(of(&changes.edges))
+        .max(of(&changes.vertices))
 }
 
 /// An entry's result with its items tagged by `step` and their cause as the repair's.

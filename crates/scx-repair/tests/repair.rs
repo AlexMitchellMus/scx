@@ -24,7 +24,7 @@ use std::sync::Arc;
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings, Skipped};
 use scx_brep::{
     Brep, Carry, Changes, Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceRecord,
-    LoopRecord, RegionId, ShellRecord, UseGeom, VertexId, VertexRecord, carry,
+    LoopRecord, Operand, RegionId, ShellRecord, UseGeom, VertexId, VertexRecord, carry,
 };
 use scx_curve::{Curve, Line};
 use scx_num::budget::Stop;
@@ -288,7 +288,12 @@ fn by_hand(
         };
         changes = Some(match changes {
             None => ch,
-            Some(c) => c.then(&ch).unwrap(),
+            Some(c) => {
+                let base = top_operand(&c);
+                c.then(ch, &nb, |o| {
+                    Operand::from_raw(if o.raw() == 0 { 0 } else { o.raw() + base })
+                })
+            }
         });
         body = nb;
         warnings.extend(rep.0);
@@ -305,6 +310,23 @@ fn by_hand(
         changes,
         scx_brep::op::Report::new(warnings, skipped, raised, work),
     ))
+}
+
+/// The highest operand `c` names.
+fn top_operand(c: &Changes) -> u32 {
+    let of = |os: &scx_brep::Origins| {
+        os.iter()
+            .map(|o| match o {
+                scx_brep::Origin::Operand(n, _) => n.raw(),
+                _ => 0,
+            })
+            .max()
+            .unwrap_or(0)
+    };
+    let f = c.faces.created.iter().map(|(_, o)| of(o));
+    let e = c.edges.created.iter().map(|(_, o)| of(o));
+    let v = c.vertices.created.iter().map(|(_, o)| of(o));
+    f.chain(e).chain(v).max().unwrap_or(0)
 }
 
 fn step(step: usize, e: RepairError) -> RepairError {
@@ -493,14 +515,12 @@ fn composed_changes_carry_as_the_two_edits_in_turn() {
     let g = Length::from_mm(0.08);
     let run = |body: &Brep, s: Step| match s {
         Step::Heal => {
-            with_cx(&d, |cx| heal(body, OnItemFailure::Stop, cx))
-                .unwrap()
-                .changes
+            let r = with_cx(&d, |cx| heal(body, OnItemFailure::Stop, cx)).unwrap();
+            (r.changes, r.body)
         }
         _ => {
-            with_cx(&d, |cx| sew(body, g, OnItemFailure::Stop, cx))
-                .unwrap()
-                .changes
+            let r = with_cx(&d, |cx| sew(body, g, OnItemFailure::Stop, cx)).unwrap();
+            (r.changes, r.body)
         }
     };
     // The cluster must go before the sew (see above); the sew then the heal is the box alone.
@@ -508,20 +528,9 @@ fn composed_changes_carry_as_the_two_edits_in_turn() {
         (both(0.05, &d), [Step::Heal, gap(0.08)]),
         (lidded(0.05, &d), [gap(0.08), Step::Heal]),
     ] {
-        let mid = match order[0] {
-            Step::Heal => {
-                with_cx(&d, |cx| heal(&b, OnItemFailure::Stop, cx))
-                    .unwrap()
-                    .body
-            }
-            _ => {
-                with_cx(&d, |cx| sew(&b, g, OnItemFailure::Stop, cx))
-                    .unwrap()
-                    .body
-            }
-        };
-        let (c1, c2) = (run(&b, order[0]), run(&mid, order[1]));
-        let c = c1.then(&c2).unwrap();
+        let (c1, mid) = run(&b, order[0]);
+        let (c2, last) = run(&mid, order[1]);
+        let c = c1.clone().then(c2.clone(), &last, |o| o);
         let f0 = tags(b.faces().map(|f| (f.id(), f.id().raw())));
         let e0 = tags(b.edges().map(|e| (e.id(), e.id().raw())));
         let v0 = tags(b.vertices().map(|v| (v.id(), v.id().raw())));
@@ -575,15 +584,16 @@ fn skip_carries_across_steps_and_stop_names_the_step() {
         }
         e => panic!("{e:?}"),
     }
-    // Two sews that each cut the body into operands do not compose as one edit.
+    // Two sews that each cut the body into operands: the second's are numbered past the first's.
     let lid = lidded(0.05, &d);
-    assert_eq!(
-        listed(&lid, &[gap(0.01), gap(0.01)], OnItemFailure::Skip, &d).unwrap_err(),
-        step(
-            1,
-            RepairError::Cause(RepairCause::Compose(scx_brep::ComposeError::Operands))
-        )
+    let steps = [gap(0.01), gap(0.01)];
+    let two = listed(&lid, &steps, OnItemFailure::Skip, &d).unwrap();
+    assert_equal(
+        &two,
+        &by_hand(&lid, &steps, OnItemFailure::Skip, &d).unwrap(),
+        "two sews",
     );
+    assert!(top_operand(&two.changes) >= 1);
 }
 
 #[test]

@@ -67,8 +67,6 @@ pub enum RepairCause {
     /// No step changed anything and none left an item: the steps list decides what an empty
     /// repair is, and it is this refusal, not a body returned as it was.
     NothingToRepair,
-    /// Two steps' changes are not one edit's ([`Changes::then`](scx_brep::Changes::then)).
-    Compose(scx_brep::ComposeError),
 }
 
 /// Why a pair of open edges is not sewn. Edges are the input body's.
@@ -345,7 +343,6 @@ impl RepairCause {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::OtherDocument | Self::Gap { .. } | Self::NothingToRepair => ErrorKind::Refused,
-            Self::Compose(e) => e.kind(),
             Self::Heal(c) => c.kind(),
             Self::Sew(c) => c.kind(),
             Self::Stitch(e) => e.kind(),
@@ -362,7 +359,6 @@ impl RepairCause {
             Self::Sew(c) => c.name(),
             Self::Stitch(e) => e.name(),
             Self::NothingToRepair => "nothing_to_repair",
-            Self::Compose(e) => e.name(),
         }
     }
 }
@@ -517,7 +513,6 @@ impl fmt::Display for RepairCause {
             Self::Sew(c) => c.fmt(f),
             Self::Stitch(e) => e.fmt(f),
             Self::NothingToRepair => f.write_str("no step found anything to repair"),
-            Self::Compose(e) => e.fmt(f),
         }
     }
 }

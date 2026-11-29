@@ -18,7 +18,6 @@ use scx_surface::{Plane, Surface};
 
 use crate::*;
 
-mod compose;
 mod ports;
 
 fn unit() -> Extent1d {

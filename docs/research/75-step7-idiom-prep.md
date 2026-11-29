@@ -5091,38 +5091,34 @@ Open: the sheet blends and `blend_edges` have no pin twin; a solid-fillet scx tw
 
 ### 13.59 RP8 as built (11-28)
 
-The app's Repair Part as a step list, `scx_repair::repair`, over a new `Changes::then` in `scx-brep`.
+The app's Repair Part as a step list, `scx_repair::repair`, composing the steps' changes with BO12's `Changes::then` (13.44; this branch first wrote its own composition, found main's after merging, and dropped it).
 
 Public API:
 - `scx_repair::repair(&Brep, &[Step], OnItemFailure, &mut Cx) -> Result<Done<StepCause>, RepairError>`.
 - `Step::{Heal, Sew { gap: Length }}` (non-exhaustive, `Copy`); `StepCause { step: usize, cause: RepairCause }` (the entry's cause for each skipped item, tagged by its place in the list).
-- `RepairError::Step { step, error: Box<RepairError> }`: the failing step's own error, `kind` and `name` those of the inner one. `RepairCause::{NothingToRepair, Compose(ComposeError)}`.
-- `scx_brep::Changes::then(&self, &Changes) -> Result<Changes, ComposeError>`; `ComposeError::{Operands, Split { entity }, Coincident { entity }}` (`Unsupported`).
+- `RepairError::Step { step, error: Box<RepairError> }`: the failing step's own error, `kind` and `name` those of the inner one. `RepairCause::NothingToRepair` (`Refused`). No change to `scx-brep`.
 
 How it runs. The steps go in order, each on the previous body; every step is the entry of the same name called with the list's `on_failure`. The settings' budget is the list's: each step gets what the steps before it left, so `Exhausted` names the failing step and its `work` counts the whole list. `report.work` is the sum of the entries'; the loop itself charges nothing. Warnings, skipped items and raises are the entries', in step order. Skip mode is the call's mode, so it carries across steps; under `Stop` and `Collect` the first failing step ends the call. A list in which no step changed anything and none left an item is `NothingToRepair` (the app's "nothing to repair" refusal that RP5 left here); an item left in Skip mode is something to repair that could not be done, so the body comes back.
 
-`Changes::then`: the second edit starts from the first's result, so a kept entity has one id throughout. Created: the first's kept ones with their origins (and what the second merged into them), and the second's with origins lifted to the first's input. Made then removed has no id and is in neither list. Removed: both, less what the first made; a removed survivor takes what it had absorbed along. Merged: chained. Replaced: both, the stronger `Touch`, none for what the second removed. Split: the first's less the pieces the second removed. Coincident: the first's followed through the second's merges, then the second's. Refused: the second splitting what the first made, merged into or split; both edits naming operands; the second's coincidence on what the first made.
+Composition. `repair` folds `done.changes` with `Changes::then(self, next, body, operand)`; `body` is the step's result. A step names its operands from 1 (a sew's pieces), so each step's operands are renumbered past the highest the earlier steps named (`operand(o) = o + base`, operand 0 kept), and two sews compose without a clash. Heal names none.
 
 Decisions.
-1. **Composition lives in `scx-brep` (`Changes::then`)**, not in `scx-repair`. For: `Changes` is that crate's type, and the Booleans' fold (BO12) and step 8's local ops need it. Against: it is new public API for one caller today.
-2. **A composition that cannot be one edit is refused (`ComposeError`), never approximated.** For: `carry` applies splits before merges and a split's piece order is an edit's; a wrong lineage is worse than none. Against: a step that splits what an earlier step made cannot be listed after it; none of heal and sew does (a sew's cut edges are from the input), so the refusal is unreached today. Carry across the two edits in turn is the fallback.
-3. **`replaced` is a superset where the second edit put a field back.** For: no record comparison across two edits is available. Against: a consumer may re-read an unchanged record.
-4. **`on_failure` is one mode for the list**, not per step. For: it is what the pin's list meant ("a heal that cannot run is skipped and the steps below go on"), stated once. Against: a caller wanting Skip for the heal and Stop for the sew writes two calls.
-5. **Budget as a remainder** (as BO's fold, 13.x): a limit bounds the call. Against: a step's `Exhausted` item index is the step's, so the step is named by `RepairError::Step`.
-6. **Order matters and is the caller's.** A heal must come before a sew when a piece has a short-edge cluster: the stitch refuses a piece with two vertices within coincidence (`StitchRefusal::VerticesWithinCoincidence`), which comes back as `Step { step, Stitch(..) }`. The list does not reorder. For: the order is data. Against: the app's pin ran heal first by `heal_first`; the caller now writes `[Heal, Sew]`.
-7. **One operand-naming step per list.** A sew's changes name the stitch's pieces as operands (a rebuilt piece's entities are `Origin::Operand`), so two sews that each change the body are `Compose(Operands)` at the second, as `Changes::then` refuses two edits that both name operands (their numbers clash). A sew that changes nothing (a closed body) composes. For: honest lineage. Against: `[Sew, Sew]` on a body that needs both cannot be one call; a later rule may renumber a second edit's operands past the first's.
-8. **Extension point.** RP3's sliver collapse, RP6's `patch_holes` and RP7's `rebuild_analytic` are each a `Step` variant, one arm of the loop in `repair.rs` and one `RepairCause` variant; none was on main when this was built.
+1. **Reuse BO12's `then`, not a second composition.** The first draft wrote `Changes::then(&self, &Changes)` with its own refusals; main's has splits from composed origins, operand renumbering and lineage through merges, so it was dropped with its tests (8 in `changes/tests/compose.rs`, which proved chained merges, made-then-removed, split pieces removed, refusals; the same truths are BO12's). For: one implementation. Against: `then` takes the final body, so the loop passes each step's result.
+2. **Operands are numbered by the list** (the renumber closure above). For: a sew's operand 1 in step 3 is not step 1's. Against: the numbers name nothing a caller holds; they only keep lineage entries distinct.
+3. **`on_failure` is one mode for the list**, not per step. For: it is what the pin's list meant ("a heal that cannot run is skipped and the steps below go on"), stated once. Against: a caller wanting Skip for the heal and Stop for the sew writes two calls.
+4. **Budget as a remainder** (as BO's fold, 13.44): a limit bounds the call. Against: a step's `Exhausted` item index is the step's, so the step is named by `RepairError::Step`.
+5. **Order matters and is the caller's.** A heal must come before a sew when a piece has a short-edge cluster: the stitch refuses a piece with two vertices within coincidence (`StitchRefusal::VerticesWithinCoincidence`), which comes back as `Step { step, Stitch(..) }`. The list does not reorder. For: the order is data. Against: the app's pin ran heal first by `heal_first`; the caller now writes `[Heal, Sew]`.
+6. **Extension point.** RP3's sliver collapse, RP6's `patch_holes` and RP7's `rebuild_analytic` are each a `Step` variant, one arm of the loop in `repair.rs` and one `RepairCause` variant; none was on main when this was built.
 
-Tests (`scx-repair/tests/repair.rs`, 7; `scx-brep` `changes/tests/compose.rs`, 8):
+Tests (`scx-repair/tests/repair.rs`, 7):
 - The box-and-lid fixture of `sew.rs` and the same gathered with a hip roof whose ridge is a cluster (zone 1e-4 mm). Eight orders (heal; sew; heal, sew; sew, heal; heal, heal, sew; sew, heal, sew; sew, sew; heal, sew, heal) on both, in Stop and Skip, each equal bit for bit (body, changes, warnings, skipped, raises, work) to the entries run and composed by hand, or equal as the same refusal (sew before heal on the roof).
 - The list's work is the sum of the entries'; a budget the heal fits in leaves the sew nothing and the list stops at step 1 with the sew's own `Exhausted`, `work` the heal's (a budget of exactly the total is not enough for the sew: its per-edge shares of a limited budget are smaller than unlimited work, so it leaves an `Undecided` item; a property of the entry).
 - Composed changes carried over faces, edges and vertices equal the two edits carried in turn.
-- Skip across steps: the sew's four `TooFar` items are tagged with step 1, the heal after it ran, two sews are `Compose(Operands)`, the body keeps its eight open edges; Stop names step 1 with the lowest item; Collect gives four.
+- Skip across steps: the sew's four `TooFar` items are tagged with step 1, the heal after it ran, two sews equal the entries by hand, the body keeps its eight open edges; Stop names step 1 with the lowest item; Collect gives four.
 - Nothing to repair for empty, heal-only and heal-sew lists on a closed block; another document, a set stop, determinism.
 
 Measured (`report.work`, box-and-lid plus hip roof, heal then sew within 0.08): heal 87, sew 239, list 326 = the sum. Before: no list; after: the loop charges nothing.
 
 Open questions:
 - Whether a `Remedy`-like type should choose a step order (a sew refused by a cluster naming a heal first).
-- `Changes::then` for splits of made entities, when a step needs it (RP3 may).
 - Whether the list should stop early under `Skip` when a step leaves everything it was asked.
