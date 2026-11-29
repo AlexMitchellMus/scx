@@ -20,7 +20,9 @@
 //! that the transcendental functions are [`fmath`]'s in place of the C library's, which may
 //! differ in the last bit, that the 2D arc helpers ([`math::unit_2d`] to
 //! [`math::arc_third_point_2d`]) decide exactly, refuse with a [`math::ArcRefusal`] in place of
-//! the pin's length and area floors, and round each result once, and that
+//! the pin's length and area floors, and return each result with a certified bound on its
+//! error (a float filter's, or once rounded from exact expansions where the filter cannot
+//! certify `2^-42`), and that
 //! [`predicates::orient3d`] and [`predicates::orient3d_exact`] are new.
 
 pub mod budget;

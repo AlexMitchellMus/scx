@@ -1139,7 +1139,8 @@ impl std::error::Error for ArcRefusal {}
 
 /// Not upstream: a point a 2-D arc helper constructs, and a certified upper bound on the
 /// distance of each coordinate from the true point's (the exact construction from the input
-/// doubles).
+/// doubles): a float filter's running bound (at most `2^-42` of each coordinate), or, where
+/// the helper took its exact path, `2^-52` of the coordinate and the subnormals' step.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ArcPoint2 {
     /// The point.
@@ -1229,6 +1230,346 @@ fn round_ratio(
     }
 }
 
+/// The unit roundoff, `2^-53`.
+const FE_U: f64 = 0.5 * f64::EPSILON;
+
+/// What each [`Fe`] step multiplies its bound by: it covers the rounding of the bound's own
+/// arithmetic (at most six steps on positive terms, each within `2^-53` relative, so under
+/// `3 EPSILON`), with room.
+const FE_GROW: f64 = 1.0 + 8.0 * f64::EPSILON;
+
+/// What each [`Fe`] step adds to its bound: sixteen of the smallest subnormal, more than the
+/// absolute error of a step whose value or bound terms underflow (half that step each).
+const FE_SLOP: f64 = f64::from_bits(16);
+
+/// The largest relative error a filter returns: a filtered coordinate (or radius, or sweep)
+/// whose certified bound is over `2^-42` of its value goes to the exact path instead.
+const FILTER_REL: f64 = 1.0 / 4_398_046_511_104.0;
+
+/// The absolute bound a filtered value may always have, `2^-1000` (under the difftest's
+/// `1e-300`): a coordinate that is zero, or nearly, has no relative room for [`FILTER_REL`].
+const FILTER_ABS: f64 = 9.332_636_185_032_189e-302;
+
+/// A filter's value: a double `v` and a certified upper bound `e` on its distance from the
+/// true value (the exact expression of the input doubles), carried through each step by
+/// the standard running error analysis (each rounding within `2^-53` of its result, plus
+/// [`FE_SLOP`] for underflow, the bound's own arithmetic covered by [`FE_GROW`]). A step that
+/// overflows makes `v` or `e` infinite or NaN, and [`Fe::fits`] and [`Fe::sign`] then
+/// decide nothing, so the caller takes the exact path.
+#[derive(Clone, Copy)]
+struct Fe {
+    v: f64,
+    e: f64,
+}
+
+impl Fe {
+    /// An input double, exact.
+    #[inline]
+    const fn of(v: f64) -> Self {
+        Self { v, e: 0.0 }
+    }
+
+    /// `v` with the bound `e` (which includes `v`'s own rounding), grown for its arithmetic.
+    #[inline]
+    fn grown(v: f64, e: f64) -> Self {
+        Self {
+            v,
+            e: e * FE_GROW + FE_SLOP,
+        }
+    }
+
+    #[inline]
+    fn add(self, o: Self) -> Self {
+        let v = self.v + o.v;
+        Self::grown(v, self.e + o.e + FE_U * v.abs())
+    }
+
+    #[inline]
+    fn sub(self, o: Self) -> Self {
+        let v = self.v - o.v;
+        Self::grown(v, self.e + o.e + FE_U * v.abs())
+    }
+
+    /// `|a b - a' b'| <= |a| e' + |b| e + e e'` for `|a - a'| <= e`, `|b - b'| <= e'`.
+    #[inline]
+    fn mul(self, o: Self) -> Self {
+        let v = self.v * o.v;
+        Self::grown(
+            v,
+            self.v.abs() * o.e + o.v.abs() * self.e + self.e * o.e + FE_U * v.abs(),
+        )
+    }
+
+    /// `|a / b - a' / b'| <= (e + |a / b| e') / (|b| - e')` for `|b| > e'`; no bound (so no
+    /// decision) otherwise.
+    #[inline]
+    fn div(self, o: Self) -> Self {
+        let v = self.v / o.v;
+        let low = (o.v.abs() - o.e) * (1.0 - 4.0 * f64::EPSILON);
+        let e = if low > 0.0 {
+            (self.e + v.abs() * (1.0 + 2.0 * f64::EPSILON) * o.e) / low + FE_U * v.abs()
+        } else {
+            f64::INFINITY
+        };
+        Self::grown(v, e)
+    }
+
+    /// For a true value at least zero: `|sqrt(x) - sqrt(x')| <= |x - x'| / sqrt(x)`; no bound
+    /// unless `x > 0`.
+    #[inline]
+    fn sqrt(self) -> Self {
+        let v = self.v.sqrt();
+        let e = if self.v > 0.0 {
+            self.e / v + FE_U * v
+        } else {
+            f64::INFINITY
+        };
+        Self::grown(v, e)
+    }
+
+    #[inline]
+    const fn neg(self) -> Self {
+        Self {
+            v: -self.v,
+            e: self.e,
+        }
+    }
+
+    #[inline]
+    const fn abs(self) -> Self {
+        Self {
+            v: self.v.abs(),
+            e: self.e,
+        }
+    }
+
+    /// Times a positive power of two: exact but for underflow (and overflow, which the
+    /// `|v|` term makes an infinite bound, as every other step's does).
+    #[inline]
+    fn scale(self, p: f64) -> Self {
+        let v = self.v * p;
+        Self {
+            v,
+            e: self.e * p + FE_U * v.abs() + FE_SLOP,
+        }
+    }
+
+    /// Whether the value is finite and within [`FILTER_REL`] of the true one (or within
+    /// [`FILTER_ABS`]).
+    #[inline]
+    fn fits(self) -> bool {
+        self.v.is_finite() && self.e <= (FILTER_REL * self.v.abs()).max(FILTER_ABS)
+    }
+
+    /// The true value's sign when the bound decides it (never for a true zero).
+    #[inline]
+    fn sign(self) -> Option<core::cmp::Ordering> {
+        if self.v > self.e {
+            Some(core::cmp::Ordering::Greater)
+        } else if -self.v > self.e {
+            Some(core::cmp::Ordering::Less)
+        } else {
+            None
+        }
+    }
+}
+
+/// `p - q` of input doubles.
+#[inline]
+fn fe_sub_2d(p: [f64; 2], q: [f64; 2]) -> [Fe; 2] {
+    [
+        Fe::of(p[0]).sub(Fe::of(q[0])),
+        Fe::of(p[1]).sub(Fe::of(q[1])),
+    ]
+}
+
+/// `p + q` of input doubles.
+#[inline]
+fn fe_add_2d(p: [f64; 2], q: [f64; 2]) -> [Fe; 2] {
+    [
+        Fe::of(p[0]).add(Fe::of(q[0])),
+        Fe::of(p[1]).add(Fe::of(q[1])),
+    ]
+}
+
+/// `|v|^2`.
+#[inline]
+fn fe_len2([x, y]: [Fe; 2]) -> Fe {
+    x.mul(x).add(y.mul(y))
+}
+
+/// The filtered point when both coordinates fit, its bound the larger of theirs.
+#[inline]
+fn fitted_point([x, y]: [Fe; 2]) -> Option<ArcPoint2> {
+    (x.fits() && y.fits()).then_some(ArcPoint2 {
+        point: [x.v, y.v],
+        bound: x.e.max(y.e),
+    })
+}
+
+/// The largest input coordinate the [`Dw`] tier takes, `2^200`: its values are of degree at
+/// most four in the inputs, so nothing it computes overflows.
+const DW_MAX: f64 = 1.606_938_044_258_990_3e60;
+
+/// The second filter tier, for a result the [`Fe`] filter decided but could not bound to
+/// [`FILTER_REL`] (in practice a coordinate near zero against far larger inputs, where
+/// `t + n / d` cancels): a double-word value `hi + lo` (normalised by `two_sum`) with a
+/// certified bound `e` on its distance from the true value, carried as in [`Fe`] with the
+/// rounding of each step at most `8 u^2 (|a| + |b|)` for a sum and `16 u^2 |a| |b|` for a
+/// product (`u = 2^-53`; twice what the steps below can lose, derived at each), plus
+/// [`FE_SLOP`] for underflow. The quotient of a construction is taken once at the end, in
+/// [`Fe`], from the double-word numerator and denominator, so the cancellation happens here
+/// and the division costs a few `u` of the result.
+#[derive(Clone, Copy)]
+struct Dw {
+    hi: f64,
+    lo: f64,
+    e: f64,
+}
+
+/// `u^2`, `2^-106`.
+const DW_U2: f64 = FE_U * FE_U;
+
+impl Dw {
+    /// `a - b` of input doubles, exact (`two_sum` does not overflow below [`DW_MAX`]).
+    #[inline]
+    fn diff(a: f64, b: f64) -> Self {
+        let (hi, lo) = crate::eft::two_sum(a, -b);
+        Self { hi, lo, e: 0.0 }
+    }
+
+    /// `a + b` of input doubles, exact.
+    #[inline]
+    fn sum(a: f64, b: f64) -> Self {
+        let (hi, lo) = crate::eft::two_sum(a, b);
+        Self { hi, lo, e: 0.0 }
+    }
+
+    /// An input double, exact.
+    #[inline]
+    const fn of(v: f64) -> Self {
+        Self {
+            hi: v,
+            lo: 0.0,
+            e: 0.0,
+        }
+    }
+
+    /// `s + t` renormalised (exact) with the bound `e`, grown for its arithmetic.
+    #[inline]
+    fn grown(s: f64, t: f64, e: f64) -> Self {
+        let (hi, lo) = crate::eft::two_sum(s, t);
+        Self {
+            hi,
+            lo,
+            e: e * FE_GROW + FE_SLOP,
+        }
+    }
+
+    /// `(s, r) = two_sum(ah, bh)` is exact; `t = fl(fl(r + al) + bl)` rounds twice, with
+    /// `|r| <= u |s|`, `|al| <= u |ah|`, `|bl| <= u |bh|` (normalised), so it loses at most
+    /// `u |r + al| + u |t| <= 2.1 u^2 (|s| + |ah| + |bh|) <= 4.2 u^2 (|ah| + |bh|)`.
+    #[inline]
+    fn add(self, o: Self) -> Self {
+        let (s, r) = crate::eft::two_sum(self.hi, o.hi);
+        let t = (r + self.lo) + o.lo;
+        Self::grown(
+            s,
+            t,
+            self.e + o.e + 8.0 * DW_U2 * (self.hi.abs() + o.hi.abs()),
+        )
+    }
+
+    #[inline]
+    const fn neg(self) -> Self {
+        Self {
+            hi: -self.hi,
+            lo: -self.lo,
+            e: self.e,
+        }
+    }
+
+    #[inline]
+    fn sub(self, o: Self) -> Self {
+        self.add(o.neg())
+    }
+
+    /// `(p, r) = two_prod(ah, bh)` is exact; `t = fl(r + fl(fl(ah bl) + fl(al bh)))` drops
+    /// `al bl` (at most `u^2 |ah bh|`) and rounds four times, losing at most
+    /// `(1 + 1 + 2 + 3) u^2 |ah bh|` (to first order), so `8 u^2 |ah bh|` in all. The true
+    /// factors differ from `hi + lo` by `e`, giving the [`Fe::mul`] terms with
+    /// `|hi + lo| <= |hi| (1 + u)`.
+    #[inline]
+    fn mul(self, o: Self) -> Self {
+        let (p, r) = crate::eft::two_prod(self.hi, o.hi);
+        let t = r + (self.hi * o.lo + self.lo * o.hi);
+        let (a, b) = (
+            self.hi.abs() * (1.0 + f64::EPSILON),
+            o.hi.abs() * (1.0 + f64::EPSILON),
+        );
+        Self::grown(
+            p,
+            t,
+            a * o.e + b * self.e + self.e * o.e + 16.0 * DW_U2 * self.hi.abs() * o.hi.abs(),
+        )
+    }
+
+    /// The double nearest `hi + lo` (which is `hi`, normalised) as an [`Fe`]: its distance
+    /// from the true value is at most `e + |lo|`.
+    #[inline]
+    fn to_fe(self) -> Fe {
+        Fe::grown(self.hi, self.e + self.lo.abs())
+    }
+}
+
+/// Whether every coordinate is at most [`DW_MAX`] in magnitude (so finite).
+#[inline]
+fn dw_takes(points: &[[f64; 2]]) -> bool {
+    points.iter().flatten().all(|x| x.abs() <= DW_MAX)
+}
+
+/// The centre `(t d + n) / d` of three points in [`Dw`] (`a = s - t`, `b = e - t`,
+/// `d = 2 a x b`, `n = (b_y |a|^2 - a_y |b|^2, a_x |b|^2 - b_x |a|^2)`), when it fits.
+fn dw_circle_centre(s: [f64; 2], e: [f64; 2], t: [f64; 2]) -> Option<ArcPoint2> {
+    if !dw_takes(&[s, e, t]) {
+        return None;
+    }
+    let a = [Dw::diff(s[0], t[0]), Dw::diff(s[1], t[1])];
+    let b = [Dw::diff(e[0], t[0]), Dw::diff(e[1], t[1])];
+    let d = a[0].mul(b[1]).sub(a[1].mul(b[0])).mul(Dw::of(2.0));
+    let a2 = a[0].mul(a[0]).add(a[1].mul(a[1]));
+    let b2 = b[0].mul(b[0]).add(b[1].mul(b[1]));
+    let n = [
+        b[1].mul(a2).sub(a[1].mul(b2)),
+        a[0].mul(b2).sub(b[0].mul(a2)),
+    ];
+    let fd = d.to_fe();
+    let coord = |ti: f64, ni: Dw| Dw::of(ti).mul(d).add(ni).to_fe().div(fd);
+    fitted_point([coord(t[0], n[0]), coord(t[1], n[1])])
+}
+
+/// [`bisector_centre_2d`]'s point `(m L + turned along) / (2 L)` in [`Dw`] (`c = end -
+/// start`, `L = |c|^2`, `m = start + end`, `turned = (-c_y, c_x)`, `along = turned . (2 p -
+/// m)`), when it fits.
+fn dw_bisector(start: [f64; 2], end: [f64; 2], p: [f64; 2]) -> Option<ArcPoint2> {
+    if !dw_takes(&[start, end, p]) {
+        return None;
+    }
+    let c = [Dw::diff(end[0], start[0]), Dw::diff(end[1], start[1])];
+    let turned = [c[1].neg(), c[0]];
+    let m = [Dw::sum(start[0], end[0]), Dw::sum(start[1], end[1])];
+    let two = Dw::of(2.0);
+    let q = [
+        Dw::of(p[0]).mul(two).sub(m[0]),
+        Dw::of(p[1]).mul(two).sub(m[1]),
+    ];
+    let along = turned[0].mul(q[0]).add(turned[1].mul(q[1]));
+    let l = c[0].mul(c[0]).add(c[1].mul(c[1]));
+    let den = l.mul(two).to_fe();
+    let coord = |mi: Dw, ti: Dw| mi.mul(l).add(ti.mul(along)).to_fe().div(den);
+    fitted_point([coord(m[0], turned[0]), coord(m[1], turned[1])])
+}
+
 /// Not upstream: `v` made unit, `None` only for the zero vector or one not finite. Scaled by
 /// its larger component first, so neither the length nor the quotients overflow or underflow;
 /// each component within a couple of ulps.
@@ -1278,9 +1619,11 @@ pub fn left_normal_between_2d(from: [f64; 2], to: [f64; 2]) -> Result<[f64; 2], 
 /// `from` (any length: only its direction counts).
 ///
 /// For `w = from - other` and `n = dir` turned a quarter turn counter-clockwise, the centre
-/// is `from - n |w|^2 / (2 n . w)` and the radius `|n| |w|^2 / (2 |n . w|)`, computed exactly
-/// in expansions and each rounded once (`n . w` zero exactly is the only refusal on the
-/// chord, so a direction a hair off the chord gives its huge, valid circle).
+/// is `from - n |w|^2 / (2 n . w)` and the radius `|n| |w|^2 / (2 |n . w|)` (`n . w` zero
+/// exactly is the only refusal on the chord, so a direction a hair off the chord gives its
+/// huge, valid circle). Computed in plain `f64` with a running bound on the error (a float
+/// filter) and returned with that bound when `n . w`'s sign is decided and each bound is
+/// within `2^-42` of its value; otherwise exactly in expansions, each result rounded once.
 ///
 /// # Errors
 ///
@@ -1292,7 +1635,6 @@ pub fn tangent_arc_centre_2d(
     other: [f64; 2],
     dir: [f64; 2],
 ) -> Result<ArcCircle2, ArcRefusal> {
-    use crate::expansion::Expansion as X;
     arc_finite(&[from, other, dir])?;
     if dir == [0.0, 0.0] {
         return Err(ArcRefusal::NoDirection);
@@ -1300,6 +1642,38 @@ pub fn tangent_arc_centre_2d(
     if from == other {
         return Err(ArcRefusal::Coincident);
     }
+    tangent_arc_filtered(from, other, dir).map_or_else(|| tangent_arc_exact(from, other, dir), Ok)
+}
+
+/// [`tangent_arc_centre_2d`] in [`Fe`]: the centre as `from - n (|w|^2 / 2k)`, the radius
+/// `|n| |w|^2 / |2k|`; `None` unless `k`'s sign is decided and every result fits.
+fn tangent_arc_filtered(from: [f64; 2], other: [f64; 2], dir: [f64; 2]) -> Option<ArcCircle2> {
+    let w = fe_sub_2d(from, other);
+    let n = [Fe::of(-dir[1]), Fe::of(dir[0])];
+    let k = n[0].mul(w[0]).add(n[1].mul(w[1]));
+    k.sign()?;
+    let ratio = fe_len2(w).div(k.scale(2.0));
+    let centre = [
+        Fe::of(from[0]).sub(n[0].mul(ratio)),
+        Fe::of(from[1]).sub(n[1].mul(ratio)),
+    ];
+    let radius = fe_len2(n).sqrt().mul(ratio.abs());
+    let [x, y] = centre;
+    (x.fits() && y.fits() && radius.fits()).then_some(ArcCircle2 {
+        centre: [x.v, y.v],
+        radius: radius.v,
+        centre_bound: x.e.max(y.e),
+        radius_bound: radius.e,
+    })
+}
+
+/// [`tangent_arc_centre_2d`] past its checks, exactly in expansions, each result rounded once.
+fn tangent_arc_exact(
+    from: [f64; 2],
+    other: [f64; 2],
+    dir: [f64; 2],
+) -> Result<ArcCircle2, ArcRefusal> {
+    use crate::expansion::Expansion as X;
     let w = exact_sub_2d(from, other);
     let n = [X::of(-dir[1]), X::of(dir[0])];
     let k = n[0].mul(&w[0]).add(&n[1].mul(&w[1]));
@@ -1335,7 +1709,8 @@ pub fn tangent_arc_centre_2d(
 /// Not upstream: the point of the perpendicular bisector of the chord `start`-`end` nearest
 /// `p` (the centre of the arc through both ends that has it): for `c = end - start` and
 /// `m = start + end`, `(m |c|^2 + c' (c' . (2 p - m))) / (2 |c|^2)` with `c'` the chord turned
-/// a quarter turn, exactly in expansions and rounded once.
+/// a quarter turn: by a float filter with its certified bound when that is within `2^-42` of
+/// each coordinate, otherwise exactly in expansions and rounded once.
 ///
 /// # Errors
 ///
@@ -1346,11 +1721,35 @@ pub fn bisector_centre_2d(
     end: [f64; 2],
     p: [f64; 2],
 ) -> Result<ArcPoint2, ArcRefusal> {
-    use crate::expansion::Expansion as X;
     arc_finite(&[start, end, p])?;
     if start == end {
         return Err(ArcRefusal::Coincident);
     }
+    bisector_filtered(start, end, p).map_or_else(|| bisector_exact(start, end, p), Ok)
+}
+
+/// [`bisector_centre_2d`] in [`Fe`], as `m / 2 + c' (c' . q) / (2 |c|^2)`; `None` unless
+/// both coordinates fit.
+fn bisector_filtered(start: [f64; 2], end: [f64; 2], p: [f64; 2]) -> Option<ArcPoint2> {
+    let c = fe_sub_2d(end, start);
+    let turned = [c[1].neg(), c[0]];
+    let m = fe_add_2d(start, end);
+    let q = [
+        Fe::of(p[0]).scale(2.0).sub(m[0]),
+        Fe::of(p[1]).scale(2.0).sub(m[1]),
+    ];
+    let along = turned[0].mul(q[0]).add(turned[1].mul(q[1]));
+    let t = along.div(fe_len2(c).scale(2.0));
+    fitted_point([
+        m[0].scale(0.5).add(turned[0].mul(t)),
+        m[1].scale(0.5).add(turned[1].mul(t)),
+    ])
+    .or_else(|| dw_bisector(start, end, p))
+}
+
+/// [`bisector_centre_2d`] past its checks, exactly in expansions, rounded once.
+fn bisector_exact(start: [f64; 2], end: [f64; 2], p: [f64; 2]) -> Result<ArcPoint2, ArcRefusal> {
+    use crate::expansion::Expansion as X;
     let [cx, cy] = exact_sub_2d(end, start);
     let turned = [cy.neg(), cx.clone()];
     let m = [
@@ -1376,8 +1775,9 @@ pub fn bisector_centre_2d(
 
 /// Not upstream: whether the direction `dir` at `p` is square to the radius from `centre`:
 /// the sine of the angle between `dir` and the tangent at most [`SQUARE_TOL`], decided exactly
-/// (`(dir . w)^2 <= SQUARE_TOL^2 |dir|^2 |w|^2` for `w = p - centre`, in expansions). `dir`
-/// may have any length.
+/// (`(dir . w)^2 <= SQUARE_TOL^2 |dir|^2 |w|^2` for `w = p - centre`: by a float filter when
+/// its error bound is under the difference, otherwise in expansions). `dir` may have any
+/// length.
 ///
 /// # Errors
 ///
@@ -1388,7 +1788,6 @@ pub fn is_square_to_radius_2d(
     p: [f64; 2],
     dir: [f64; 2],
 ) -> Result<bool, ArcRefusal> {
-    use crate::expansion::Expansion as X;
     arc_finite(&[centre, p, dir])?;
     if dir == [0.0, 0.0] {
         return Err(ArcRefusal::NoDirection);
@@ -1396,12 +1795,30 @@ pub fn is_square_to_radius_2d(
     if p == centre {
         return Err(ArcRefusal::Coincident);
     }
+    Ok(square_filtered(centre, p, dir).unwrap_or_else(|| square_exact(centre, p, dir)))
+}
+
+/// [`is_square_to_radius_2d`]'s difference in [`Fe`], `None` unless its sign is decided.
+fn square_filtered(centre: [f64; 2], p: [f64; 2], dir: [f64; 2]) -> Option<bool> {
+    let w = fe_sub_2d(p, centre);
+    let d = [Fe::of(dir[0]), Fe::of(dir[1])];
+    let dw = d[0].mul(w[0]).add(d[1].mul(w[1]));
+    let tol = Fe::of(SQUARE_TOL);
+    let room = tol.mul(tol).mul(fe_len2(d)).mul(fe_len2(w));
+    room.sub(dw.mul(dw))
+        .sign()
+        .map(|order| order == core::cmp::Ordering::Greater)
+}
+
+/// [`is_square_to_radius_2d`]'s difference's sign in expansions.
+fn square_exact(centre: [f64; 2], p: [f64; 2], dir: [f64; 2]) -> bool {
+    use crate::expansion::Expansion as X;
     let w = exact_sub_2d(p, centre);
     let d = [X::of(dir[0]), X::of(dir[1])];
     let dw = d[0].mul(&w[0]).add(&d[1].mul(&w[1]));
     let tol = X::of(SQUARE_TOL);
     let room = tol.mul(&tol).mul(&exact_len2(&d)).mul(&exact_len2(&w));
-    Ok(room.sub(&dw.mul(&dw)).sign() >= 0)
+    room.sub(&dw.mul(&dw)).sign() >= 0
 }
 
 /// The exact parts of the circle through `s`, `e` and `t`: `a = s - t`, `b = e - t`,
@@ -1417,12 +1834,17 @@ struct CircleParts {
     n: [crate::expansion::Expansion; 2],
 }
 
-/// [`CircleParts`] of three distinct points not on one line (`orient2d`, exactly).
-fn circle_parts(s: [f64; 2], e: [f64; 2], t: [f64; 2]) -> Result<CircleParts, ArcRefusal> {
+/// `Err` unless `s`, `e` and `t` are finite and distinct.
+fn circle_checks(s: [f64; 2], e: [f64; 2], t: [f64; 2]) -> Result<(), ArcRefusal> {
     arc_finite(&[s, e, t])?;
     if s == e || s == t || e == t {
         return Err(ArcRefusal::Coincident);
     }
+    Ok(())
+}
+
+/// [`CircleParts`] of three distinct points not on one line (`orient2d`, exactly).
+fn circle_parts(s: [f64; 2], e: [f64; 2], t: [f64; 2]) -> Result<CircleParts, ArcRefusal> {
     let pt = |[x, y]: [f64; 2]| Point2::new(x, y);
     if crate::predicates::orient2d(pt(s), pt(e), pt(t)) == core::cmp::Ordering::Equal {
         return Err(ArcRefusal::Collinear);
@@ -1458,14 +1880,55 @@ fn circle_centre(parts: &CircleParts, t: [f64; 2]) -> Result<[f64; 2], ArcRefusa
     Ok(centre)
 }
 
-/// Not upstream: the centre of the circle through `a`, `b` and `c`, exactly as
-/// [`three_point_circle_2d`] has it (rounded once).
+/// [`CircleParts`] in [`Fe`], and the centre `t + n / d`, which fits.
+struct FeCircle {
+    a: [Fe; 2],
+    b: [Fe; 2],
+    cross: Fe,
+    d: Fe,
+    a2: Fe,
+    b2: Fe,
+    centre: ArcPoint2,
+}
+
+/// [`FeCircle`] of three distinct points, `None` unless `a x b`'s sign is decided (so the
+/// points are not on one line, without `orient2d`) and the centre fits.
+fn circle_filtered(s: [f64; 2], e: [f64; 2], t: [f64; 2]) -> Option<FeCircle> {
+    let a = fe_sub_2d(s, t);
+    let b = fe_sub_2d(e, t);
+    let cross = a[0].mul(b[1]).sub(a[1].mul(b[0]));
+    cross.sign()?;
+    let d = cross.scale(2.0);
+    let (a2, b2) = (fe_len2(a), fe_len2(b));
+    let n = [
+        b[1].mul(a2).sub(a[1].mul(b2)),
+        a[0].mul(b2).sub(b[0].mul(a2)),
+    ];
+    let centre = fitted_point([Fe::of(t[0]).add(n[0].div(d)), Fe::of(t[1]).add(n[1].div(d))])
+        .or_else(|| dw_circle_centre(s, e, t))?;
+    Some(FeCircle {
+        a,
+        b,
+        cross,
+        d,
+        a2,
+        b2,
+        centre,
+    })
+}
+
+/// Not upstream: the centre of the circle through `a`, `b` and `c`, as
+/// [`three_point_circle_2d`] has it.
 ///
 /// # Errors
 ///
 /// [`ArcRefusal::NotFinite`], [`ArcRefusal::Coincident`] (two of the points equal),
 /// [`ArcRefusal::Collinear`] (`orient2d` zero, exactly), [`ArcRefusal::Unrepresentable`].
 pub fn circumcentre_2d(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> Result<ArcPoint2, ArcRefusal> {
+    circle_checks(a, b, c)?;
+    if let Some(filtered) = circle_filtered(a, b, c) {
+        return Ok(filtered.centre);
+    }
     let point = circle_centre(&circle_parts(a, b, c)?, c)?;
     Ok(ArcPoint2 {
         point,
@@ -1478,17 +1941,19 @@ pub fn circumcentre_2d(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> Result<ArcPoint
 /// that coincide or are on one line, both decided exactly (`orient2d`), or a circle beyond
 /// the doubles' range: three points a hair off a line give their huge, valid circle.
 ///
-/// Computed exactly from the points, in expansions with unbounded exponents
-/// (`crate::expansion`), each result rounded once at the end (from a double-double), so
-/// every result is within its certified bound (`2^-52` relative, `2^-50` on the sweep) of
-/// the true circle's however ill-conditioned the points (one at `1e300` beside two at
-/// `1e-300`, three nearly on a line). For `a = s - t`, `b = e - t` and `d = 2 a x b`: the
-/// centre is `(t d + (|a|^2 b - |b|^2 a)^perp) / d`; the radius is `|a| |b| |e - s| / |d|`;
-/// the sweep is twice the angle at `t` away from the chord, `2 atan2(|a x b|, -(a . b))` (the
-/// inscribed angle at `t` subtends the other arc), total for every such triple. The pin
-/// computes the centre in plain `f64` and the sweep as `2 asin` of the half chord over the
-/// radius, wrong by up to O(1) on such points (`scx-difftest`'s
-/// `pin_defects::three_point_circle_2d`).
+/// For `a = s - t`, `b = e - t` and `d = 2 a x b`: the centre is
+/// `(t d + (|a|^2 b - |b|^2 a)^perp) / d`; the radius is `|a| |b| |e - s| / |d|`; the sweep is
+/// twice the angle at `t` away from the chord, `2 atan2(|a x b|, -(a . b))` (the inscribed
+/// angle at `t` subtends the other arc), total for every such triple. Each result is first
+/// computed in plain `f64` with a running bound on its error (a float filter), and returned
+/// with that bound when the bound is within `2^-42` of the value; otherwise (an ill-conditioned
+/// triple, or one near the doubles' limits) all of them are computed exactly from the points,
+/// in expansions with unbounded exponents (`crate::expansion`), each rounded once at the end
+/// (from a double-double), within `2^-52` relative (`2^-50` on the sweep) of the true circle's
+/// however ill-conditioned the points (one at `1e300` beside two at `1e-300`, three nearly on
+/// a line). Either way the bounds are certified. The pin computes the centre in plain `f64`
+/// and the sweep as `2 asin` of the half chord over the radius, wrong by up to O(1) on such
+/// points (`scx-difftest`'s `pin_defects::three_point_circle_2d`).
 ///
 /// # Errors
 ///
@@ -1498,6 +1963,12 @@ pub fn three_point_circle_2d(
     e: [f64; 2],
     t: [f64; 2],
 ) -> Result<ThreePointArc2, ArcRefusal> {
+    circle_checks(s, e, t)?;
+    three_point_filtered(s, e, t).map_or_else(|| three_point_exact(s, e, t), Ok)
+}
+
+/// [`three_point_circle_2d`] past its checks, exactly in expansions, each result rounded once.
+fn three_point_exact(s: [f64; 2], e: [f64; 2], t: [f64; 2]) -> Result<ThreePointArc2, ArcRefusal> {
     let parts = circle_parts(s, e, t)?;
     let c2 = exact_len2(&exact_sub_2d(e, s));
     let da = parts.d.approx();
@@ -1529,17 +2000,57 @@ pub fn three_point_circle_2d(
     })
 }
 
+/// [`three_point_circle_2d`] in [`Fe`]: `None` unless every result fits.
+///
+/// The sweep's bound: `(x, y) = (-(a . b), |a x b|)` each within its bound, their sum `delta`,
+/// so the true point is within `delta` of the computed one, both above the x axis (the true
+/// `y` is positive, the sign decided), and the angle between them at most
+/// `asin(delta / r) <= delta / (r - delta)` for `r >= max(|x|, |y|) > delta`; `atan2`
+/// correctly rounded adds half an ulp of at most `pi`, `2^-52`; doubled.
+fn three_point_filtered(s: [f64; 2], e: [f64; 2], t: [f64; 2]) -> Option<ThreePointArc2> {
+    let circle = circle_filtered(s, e, t)?;
+    let c2 = fe_len2(fe_sub_2d(e, s));
+    let radius = circle.a2.mul(circle.b2).mul(c2).sqrt().div(circle.d.abs());
+    let [ax, ay] = circle.a;
+    let [bx, by] = circle.b;
+    let x = ax.mul(bx).add(ay.mul(by)).neg();
+    let y = circle.cross.abs();
+    let delta = (x.e + y.e) * FE_GROW;
+    let r = x.v.abs().max(y.v);
+    let room = (r - delta) * (1.0 - 4.0 * f64::EPSILON);
+    if room.is_nan() || room <= 0.0 {
+        return None;
+    }
+    let sweep = 2.0 * crate::fmath::atan2(y.v, x.v);
+    let sweep_bound = 2.0 * (delta / room * FE_GROW + f64::EPSILON) * FE_GROW;
+    (radius.fits() && sweep_bound <= FILTER_REL * sweep).then_some(ThreePointArc2 {
+        circle: ArcCircle2 {
+            centre: circle.centre.point,
+            radius: radius.v,
+            centre_bound: circle.centre.bound,
+            radius_bound: radius.e,
+        },
+        sweep,
+        sweep_bound,
+    })
+}
+
 /// Not upstream: the third point (the middle) of the arc from `s` to `e` for the cursor `h`
 /// with a radius or a sweep (radians; the sweep wins when both are given).
 ///
 /// A sweep takes the cursor's side of the chord (`orient2d(s, e, h)`, exactly; a cursor on
 /// the chord's line takes the left), and the middle is `(s + e + c' tan(sweep / 4)) / 2` for
 /// the chord `c = e - s` turned a quarter turn, `c'`: total for every sweep in `(0, 2 pi)`
-/// (the double nearest `2 pi` is below it), exact in expansions but for `tan`'s one rounding.
+/// (the double nearest `2 pi` is below it), exact but for `tan`'s one rounding.
 /// A radius picks, among the minor and major arcs on either side of the chord, the one
 /// whose middle is nearest the cursor (the first on a tie): the middle is `r +- k` (and the
-/// negations) along the unit normal from the chord's midpoint, `k = sqrt(r^2 - |c|^2 / 4)`
-/// from expansions, the small one as `(|c|^2 / 4) / (r + k)` (no cancellation).
+/// negations) along the unit normal from the chord's midpoint, `k = sqrt(r^2 - |c|^2 / 4)`,
+/// the small one as `(|c|^2 / 4) / (r + k)` (no cancellation).
+///
+/// Each is first computed in plain `f64` with a running bound on its error (a float filter),
+/// returned with that bound when it is within `2^-42` of each coordinate and (for a radius)
+/// the nearest middle is clear of the others by more than every bound, so the choice is the
+/// exact path's; otherwise in expansions, each coordinate rounded once.
 ///
 /// # Errors
 ///
@@ -1554,14 +2065,10 @@ pub fn arc_third_point_2d(
     radius: Option<f64>,
     sweep: Option<f64>,
 ) -> Result<ArcPoint2, ArcRefusal> {
-    use crate::expansion::Expansion as X;
     arc_finite(&[s, e, h])?;
     if s == e {
         return Err(ArcRefusal::Coincident);
     }
-    let [cx, cy] = exact_sub_2d(e, s);
-    let m = [X::of(s[0]).add(&X::of(e[0])), X::of(s[1]).add(&X::of(e[1]))];
-    let c2 = exact_len2(&[cx.clone(), cy.clone()]);
     if let Some(sweep) = sweep {
         if sweep.is_nan() || sweep <= 0.0 || sweep > core::f64::consts::TAU {
             return Err(ArcRefusal::SweepNotProper);
@@ -1574,30 +2081,164 @@ pub fn arc_third_point_2d(
             1.0
         };
         let tan = side * crate::fmath::tan(sweep * 0.25);
-        let tx = X::of(tan);
-        let point = [
-            m[0].sub(&cy.mul(&tx)).pow2(-1).approx().round(),
-            m[1].add(&cx.mul(&tx)).pow2(-1).approx().round(),
-        ];
-        // tan within 2^-53 relative and the subnormals' step moves each coordinate by at
-        // most |c| / 2 times that.
-        let tan_error = X::of(ROUNDED_ONCE * tan.abs() + f64::from_bits(1)).approx();
-        let bound = rounded_once_bound(point[0]).max(rounded_once_bound(point[1]))
-            + c2.approx().sqrt().mul(tan_error).round();
-        return if point.iter().all(|v| v.is_finite()) && bound.is_finite() {
-            Ok(ArcPoint2 { point, bound })
-        } else {
-            Err(ArcRefusal::Unrepresentable)
-        };
+        return third_by_sweep_filtered(s, e, tan)
+            .map_or_else(|| third_by_sweep_exact(s, e, tan), Ok);
     }
     let r = radius.ok_or(ArcRefusal::NoSize)?;
     if !r.is_finite() {
         return Err(ArcRefusal::NotFinite);
     }
+    if r < 0.0 {
+        return Err(ArcRefusal::RadiusTooSmall);
+    }
+    third_by_radius_filtered(s, e, h, r).unwrap_or_else(|| third_by_radius_exact(s, e, h, r))
+}
+
+/// The bound on `tan`'s error: `2^-52` of it (correctly rounded, so half that) and the
+/// subnormals' step.
+fn tan_error(tan: f64) -> f64 {
+    ROUNDED_ONCE * tan.abs() + f64::from_bits(1)
+}
+
+/// The middle for a sweep in [`Fe`], `tan`'s error carried in its bound; `None` unless both
+/// coordinates fit.
+fn third_by_sweep_filtered(s: [f64; 2], e: [f64; 2], tan: f64) -> Option<ArcPoint2> {
+    let c = fe_sub_2d(e, s);
+    let m = fe_add_2d(s, e);
+    let t = Fe {
+        v: tan,
+        e: tan_error(tan),
+    };
+    fitted_point([
+        m[0].sub(c[1].mul(t)).scale(0.5),
+        m[1].add(c[0].mul(t)).scale(0.5),
+    ])
+}
+
+/// The middle for a sweep, exactly in expansions but for `tan`, each coordinate rounded once.
+fn third_by_sweep_exact(s: [f64; 2], e: [f64; 2], tan: f64) -> Result<ArcPoint2, ArcRefusal> {
+    use crate::expansion::Expansion as X;
+    let [cx, cy] = exact_sub_2d(e, s);
+    let m = [X::of(s[0]).add(&X::of(e[0])), X::of(s[1]).add(&X::of(e[1]))];
+    let c2 = exact_len2(&[cx.clone(), cy.clone()]);
+    let tx = X::of(tan);
+    let point = [
+        m[0].sub(&cy.mul(&tx)).pow2(-1).approx().round(),
+        m[1].add(&cx.mul(&tx)).pow2(-1).approx().round(),
+    ];
+    // tan within 2^-53 relative and the subnormals' step moves each coordinate by at
+    // most |c| / 2 times that.
+    let bound = rounded_once_bound(point[0]).max(rounded_once_bound(point[1]))
+        + c2.approx()
+            .sqrt()
+            .mul(X::of(tan_error(tan)).approx())
+            .round();
+    if point.iter().all(|v| v.is_finite()) && bound.is_finite() {
+        Ok(ArcPoint2 { point, bound })
+    } else {
+        Err(ArcRefusal::Unrepresentable)
+    }
+}
+
+/// A filtered middle for a radius: the point, its distance from the cursor, and a bound on
+/// how far the exact path's distance for the same candidate can be from the true one.
+type FeCandidate = ([Fe; 2], Fe, f64);
+
+/// The middle for a radius `r >= 0` in [`Fe`]: `Some(Err)` when `4 r^2 - |c|^2`'s sign is
+/// decided negative; `None` (the exact path) when it is not decided, when a candidate is
+/// not finite, when the nearest candidate's distance is not clear of every other's by more
+/// than both bounds and the exact path's own errors (so both pick the same candidate), or
+/// when the nearest does not fit.
+fn third_by_radius_filtered(
+    s: [f64; 2],
+    e: [f64; 2],
+    h: [f64; 2],
+    r: f64,
+) -> Option<Result<ArcPoint2, ArcRefusal>> {
+    let c = fe_sub_2d(e, s);
+    let m = fe_add_2d(s, e);
+    let c2 = fe_len2(c);
+    let rf = Fe::of(r);
+    let k4 = rf.mul(rf).scale(4.0).sub(c2);
+    if k4.sign()? == core::cmp::Ordering::Less {
+        return Some(Err(ArcRefusal::RadiusTooSmall));
+    }
+    let k = k4.scale(0.25).sqrt();
+    let big = rf.add(k);
+    let small = c2.scale(0.25).div(big);
+    let length = c2.sqrt();
+    let unit = [c[1].neg().div(length), c[0].div(length)];
+    let half = [m[0].scale(0.5), m[1].scale(0.5)];
+    let candidate = |size: Fe, sign: Fe| -> FeCandidate {
+        let along = size.mul(sign);
+        let point = [
+            half[0].add(unit[0].mul(along)),
+            half[1].add(unit[1].mul(along)),
+        ];
+        let distance = fe_len2([point[0].sub(Fe::of(h[0])), point[1].sub(Fe::of(h[1]))]).sqrt();
+        // The exact path's candidate is within 2^-52 of each coordinate and 2^-51 of size
+        // of this one's true point, and its distance (a difference and a hypot, each
+        // correctly rounded) within 2^-52 of it again: under 4 EPSILON of the sum.
+        let reach = point[0].v.abs().max(point[1].v.abs())
+            + point[0].e.max(point[1].e)
+            + size.v
+            + size.e
+            + distance.v
+            + distance.e;
+        (
+            point,
+            distance,
+            (4.0 * f64::EPSILON * reach + FE_SLOP) * FE_GROW,
+        )
+    };
+    let (plus, minus) = (Fe::of(1.0), Fe::of(-1.0));
+    // The pin's order: k + r, k - r, r - k, -k - r.
+    let candidates = [
+        candidate(big, plus),
+        candidate(small, minus),
+        candidate(small, plus),
+        candidate(big, minus),
+    ];
+    let finite = |(point, distance, reach): &FeCandidate| {
+        point.iter().all(|v| v.v.abs() < 1e307 && v.e.is_finite())
+            && distance.v.is_finite()
+            && distance.e.is_finite()
+            && reach.is_finite()
+    };
+    if !candidates.iter().all(finite) {
+        return None;
+    }
+    let (best, nearest) = candidates
+        .iter()
+        .enumerate()
+        .reduce(|a, b| if b.1.1.v < a.1.1.v { b } else { a })?;
+    let far = nearest.1.v + nearest.1.e + nearest.2;
+    let clear = candidates
+        .iter()
+        .enumerate()
+        .all(|(i, (_, distance, reach))| i == best || distance.v - distance.e - reach > far);
+    if !clear {
+        return None;
+    }
+    fitted_point(nearest.0).map(Ok)
+}
+
+/// The middle for a radius `r >= 0` exactly in expansions but for `k`, each coordinate
+/// rounded once.
+fn third_by_radius_exact(
+    s: [f64; 2],
+    e: [f64; 2],
+    h: [f64; 2],
+    r: f64,
+) -> Result<ArcPoint2, ArcRefusal> {
+    use crate::expansion::Expansion as X;
+    let [cx, cy] = exact_sub_2d(e, s);
+    let m = [X::of(s[0]).add(&X::of(e[0])), X::of(s[1]).add(&X::of(e[1]))];
+    let c2 = exact_len2(&[cx.clone(), cy.clone()]);
     let rx = X::of(r);
     // 4 k^2 = 4 r^2 - |c|^2
     let k4 = rx.mul(&rx).pow2(2).sub(&c2);
-    if r < 0.0 || k4.sign() < 0 {
+    if k4.sign() < 0 {
         return Err(ArcRefusal::RadiusTooSmall);
     }
     let k = k4.pow2(-2).approx().sqrt().round();
@@ -2250,5 +2891,159 @@ mod tests {
         let a = Vec2::new(3.0, 4.0);
         assert_eq!(a.length(), 5.0);
         assert_eq!((a - a + a * 2.0).dot(-a), -50.0);
+    }
+
+    /// Each arc filter's result, where it gives one, against the exact path's on the same
+    /// input: values within the sum of the two bounds, the same decisions, the same middle
+    /// for a radius. Mixed scales, a quarter of the triples nearly on one line.
+    #[test]
+    fn arc_filters_agree_with_the_exact_paths() {
+        let mut seed = 0x51a2_c0de_u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 52) as f64 - 1.0
+        };
+        let near = |a: f64, b: f64, bound: f64| (a - b).abs() <= bound;
+        let mut filtered = [0_u32; 7];
+        for i in 0..4000 {
+            let scale = [1.0, 1e-3, 1e5, 3e-150][i % 4];
+            let mut p = || [next() * scale, next() * scale];
+            let (a, b) = (p(), p());
+            let c = if i % 4 == 1 {
+                let l = next().abs();
+                [a[0] + l * (b[0] - a[0]), a[1] + l * (b[1] - a[1])]
+            } else {
+                p()
+            };
+            if a == b || a == c || b == c {
+                continue;
+            }
+            if let Some(f) = tangent_arc_filtered(a, b, c) {
+                let x = tangent_arc_exact(a, b, c).unwrap();
+                let cb = f.centre_bound + x.centre_bound;
+                assert!(near(f.centre[0], x.centre[0], cb) && near(f.centre[1], x.centre[1], cb));
+                assert!(near(f.radius, x.radius, f.radius_bound + x.radius_bound));
+                filtered[0] += 1;
+            }
+            if let Some(f) = bisector_filtered(a, b, c) {
+                let x = bisector_exact(a, b, c).unwrap();
+                let pb = f.bound + x.bound;
+                assert!(near(f.point[0], x.point[0], pb) && near(f.point[1], x.point[1], pb));
+                filtered[1] += 1;
+            }
+            if let Some(f) = square_filtered(a, b, c) {
+                assert_eq!(f, square_exact(a, b, c));
+                filtered[2] += 1;
+            }
+            if let Some(f) = three_point_filtered(a, b, c) {
+                let x = three_point_exact(a, b, c).unwrap();
+                let cb = f.circle.centre_bound + x.circle.centre_bound;
+                assert!(near(f.circle.centre[0], x.circle.centre[0], cb));
+                assert!(near(f.circle.centre[1], x.circle.centre[1], cb));
+                let rb = f.circle.radius_bound + x.circle.radius_bound;
+                assert!(near(f.circle.radius, x.circle.radius, rb));
+                assert!(near(f.sweep, x.sweep, f.sweep_bound + x.sweep_bound));
+                filtered[3] += 1;
+            }
+            let tan = next() * 3.0;
+            if let Some(f) = third_by_sweep_filtered(a, b, tan) {
+                let x = third_by_sweep_exact(a, b, tan).unwrap();
+                let pb = f.bound + x.bound;
+                assert!(near(f.point[0], x.point[0], pb) && near(f.point[1], x.point[1], pb));
+                filtered[4] += 1;
+            }
+            let half = length_2d(sub_2d(b, a)) * 0.5;
+            for r in [half * (1.0 + next().abs() * 3.0), half * (1.0 - 1e-3)] {
+                match third_by_radius_filtered(a, b, c, r) {
+                    Some(Ok(f)) => {
+                        let x = third_by_radius_exact(a, b, c, r).unwrap();
+                        let pb = f.bound + x.bound;
+                        assert!(
+                            near(f.point[0], x.point[0], pb) && near(f.point[1], x.point[1], pb),
+                            "{a:?} {b:?} {c:?} {r}: {f:?} {x:?}"
+                        );
+                        filtered[5] += 1;
+                    }
+                    Some(Err(refusal)) => {
+                        assert_eq!(third_by_radius_exact(a, b, c, r), Err(refusal));
+                        filtered[6] += 1;
+                    }
+                    None => {}
+                }
+            }
+        }
+        // the well-conditioned majority is decided by the filters
+        assert!(filtered.iter().all(|&n| n > 1000), "{filtered:?}");
+    }
+
+    /// The [`Dw`] tier where it is needed: circles and bisector points within `1e-4` of the
+    /// origin from points about `10` away (the [`Fe`] filter's `t + n / d` cancels there),
+    /// at mixed scales, against the exact paths within the sum of the bounds.
+    #[test]
+    fn the_double_word_tier_agrees_with_the_exact_paths() {
+        let mut seed = 0x0d0b_1e5e_u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 52) as f64 - 1.0
+        };
+        let near = |a: f64, b: f64, bound: f64| (a - b).abs() <= bound;
+        let (mut circles, mut bisectors, mut fe_missed) = (0_u32, 0_u32, 0_u32);
+        for i in 0..2000 {
+            let scale = [1.0, 1e-3, 1e5, 3e-50][i % 4];
+            let centre = [next() * 1e-4 * scale, next() * 1e-4 * scale];
+            let radius = (5.0 + 5.0 * next()) * scale;
+            let mut on = || {
+                let u = next() * 3.0;
+                let w = 1.0 + u * u;
+                [
+                    centre[0] + radius * (1.0 - u * u) / w,
+                    centre[1] + radius * 2.0 * u / w,
+                ]
+            };
+            let (a, b, c) = (on(), on(), on());
+            if a == b || a == c || b == c {
+                continue;
+            }
+            let fe_fits = circle_filtered(a, b, c).is_some();
+            if let Some(f) = dw_circle_centre(a, b, c) {
+                let parts = circle_parts(a, b, c).unwrap();
+                let x = circle_centre(&parts, c).unwrap();
+                let xb = rounded_once_bound(x[0]).max(rounded_once_bound(x[1]));
+                assert!(near(f.point[0], x[0], f.bound + xb), "{a:?} {b:?} {c:?}");
+                assert!(near(f.point[1], x[1], f.bound + xb), "{a:?} {b:?} {c:?}");
+                assert!(fe_fits, "the tier is reached from the filter");
+                circles += 1;
+            }
+            let p = [next() * 1e-4 * scale, next() * 1e-4 * scale];
+            if let Some(f) = dw_bisector(a, b, p) {
+                let x = bisector_exact(a, b, p).unwrap();
+                let pb = f.bound + x.bound;
+                assert!(near(f.point[0], x.point[0], pb) && near(f.point[1], x.point[1], pb));
+                bisectors += 1;
+            }
+            let plain = {
+                let cd = fe_sub_2d(b, a);
+                let turned = [cd[1].neg(), cd[0]];
+                let m = fe_add_2d(a, b);
+                let q = [
+                    Fe::of(p[0]).scale(2.0).sub(m[0]),
+                    Fe::of(p[1]).scale(2.0).sub(m[1]),
+                ];
+                let along = turned[0].mul(q[0]).add(turned[1].mul(q[1]));
+                let t = along.div(fe_len2(cd).scale(2.0));
+                fitted_point([
+                    m[0].scale(0.5).add(turned[0].mul(t)),
+                    m[1].scale(0.5).add(turned[1].mul(t)),
+                ])
+            };
+            fe_missed += u32::from(plain.is_none());
+        }
+        // nearly every such input is certified by the tier, most of them missed by `Fe` alone
+        assert!(circles > 1900 && bisectors > 1900, "{circles} {bisectors}");
+        assert!(fe_missed > 1000, "{fe_missed}");
     }
 }

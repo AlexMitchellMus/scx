@@ -1,6 +1,6 @@
 # SK2: every difftest input (t_math, the 2D arc helpers) where scx and the pin disagree and the
 # exact decision settles a case the pin's floor or tolerance got wrong: the "better" cases of
-# research 79 §24 (SK2). Columns: test, what the pin got wrong, the input (the test's
+# research 79 §27 (SK2). Columns: test, what the pin got wrong, the input (the test's
 # argument tuple, as the harness prints it). Regenerate by printing each passing defect check.
 arc_third_point_2d	chord floor	([9.999999999999998e-13, 0.0], [0.0, -0.0], [2.2250738585072014e-308, 1e-12], Some(1.1999999999999998e-8), Some(2.0000000000000005e-5))
 arc_third_point_2d	chord floor	([9.999999999999999e-10, 0.0], [1e-300, 1e-300], [-1.0, 0.0], Some(1.0999999999999999e-11), Some(1.0000000000000003e-9))

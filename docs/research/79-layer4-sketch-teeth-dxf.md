@@ -1548,24 +1548,24 @@ The non-ignored corpus tests take 0.07 s and 0.17 s (debug).
 2. DX3's and DX4's writer (`read(write(p))` identity) will want the same `Shape`s; `entity_groups` is the shape-to-groups writer to share.
 3. Fit-point splines are checked only to pass through their points (the truth for the curve between them is the interpolation's, not the file's).
 
-## 24. SK2 as built (11-29)
+## 27. SK2 as built (11-29)
 
 The 2D arc helpers of `scx_num::math` (`unit_2d`, `unit_between_2d`, `left_normal_between_2d`, `tangent_arc_centre_2d`, `bisector_centre_2d`, `is_square_to_radius_2d`, `circumcentre_2d`, `three_point_circle_2d`, `arc_third_point_2d`), reworked in place. The names and the `[f64; 2]` arguments are kept, so `scx-algo`'s xplat test and every caller still read them; only the return types changed.
 
-### 24.1 What exists
+### 27.1 What exists
 
 - **`ArcRefusal`** (`kind()` is `Refused`, `name()`, `Display`, `Error`): `NotFinite`, `Coincident` (equal doubles), `Collinear` (`orient2d` zero, exactly), `ChordAlongTangent` (the direction's dot with the chord zero, exactly), `NoDirection` (a zero direction), `SweepNotProper` (outside `(0, 2 pi)`), `RadiusTooSmall` (`4 r^2 < |c|^2` exactly, or `r < 0`), `NoSize` (neither radius nor sweep), `Unrepresentable` (the result is beyond the doubles). Every cause is decided from the input doubles exactly; none is a length or area floor.
-- **Results with certified bounds.** `ArcPoint2 { point, bound }`, `ArcCircle2 { centre, radius, centre_bound, radius_bound }`, `ThreePointArc2 { circle, sweep, sweep_bound }`. Each value is computed exactly in `expansion` and rounded once, so the bound is the one rounding (`EPSILON |v|` plus the subnormal step); the sweep is `2 atan2(|a x b|, -(a . b))` from the exact cross and dot, bound `4 EPSILON`. An ill-conditioned arc (three points a hair off one line, a direction a hair off the chord) is returned, with its huge but valid circle and the bound on it.
+- **Results with certified bounds.** `ArcPoint2 { point, bound }`, `ArcCircle2 { centre, radius, centre_bound, radius_bound }`, `ThreePointArc2 { circle, sweep, sweep_bound }`. Each value is the true value of the construction from the input doubles to within its bound. A float filter returns its own value when its certified bound is at most `2^-42 |v|`; otherwise a double-word tier, and otherwise the exact path (computed in `expansion` and rounded once, bound `EPSILON |v|` plus the subnormal step); see 27.4. The sweep is `2 atan2(|a x b|, -(a . b))`, bound `4 EPSILON` from the exact cross and dot, or the filter's wider bound. Every decision (refusal, side, chosen middle) is the exact one on every tier. An ill-conditioned arc (three points a hair off one line, a direction a hair off the chord) is returned, with its huge but valid circle and the bound on it.
 - **Signatures.** `unit_2d -> Option` (the zero vector or not finite: there is one cause, and the callers' `unwrap_or` idiom stays); `unit_between_2d`, `left_normal_between_2d -> Result<[f64; 2], _>`; `tangent_arc_centre_2d -> Result<ArcCircle2, _>`; `bisector_centre_2d`, `circumcentre_2d`, `arc_third_point_2d -> Result<ArcPoint2, _>`; `is_square_to_radius_2d -> Result<bool, _>` (`SQUARE_TOL`, the pin's `1e-6`, is public; the decision is `(d . w)^2 <= tol^2 |d|^2 |w|^2`, exactly); `three_point_circle_2d -> Result<ThreePointArc2, _>`.
 - **Half-sweeps.** `arc_third_point_2d` with a sweep takes the cursor's side by `orient2d` and puts the middle at `(s + e + c' tan(sweep / 4)) / 2`: total for every sweep in `(0, 2 pi)`, where the pin's `asin` clamp is not. With a radius, it picks among the four middles (`r +- k` either side) the one nearest the cursor, with the small offset as `(|c|^2 / 4) / (r + k)` so it does not cancel.
 - **Built on `three_point_circle_2d`.** `circumcentre_2d` and `three_point_circle_2d` share one exact `circle_parts` (one `orient2d`, the exact cross, the exact centre numerators).
 - **Removed** (dead after the rework): `dot_2d`, `along_2d`, `midpoint_2d` (private), `Approx::clearly_below`.
 
-### 24.2 Tests
+### 27.2 Tests
 
-`scx-num/tests/arc_2d.rs`, 9 tests, each against `scx_testkit::rat`: unit vectors and their refusals (`f64::MAX` components included); the circle through three points is the exact circle within its bound, on near-collinear, tiny (`1e-300`) and huge triples; sweeps of `pi/2`, `pi` and `3 pi/2`; points on one line refused only when `orient2d` is zero (a point one ulp off gives a circle); the third point by radius and by sweep, nearest the cursor, with a sweep up to the double below `2 pi`; the tangent arc touches its direction at its start; the bisector centre; square to a radius at and across the `1e-6` decision. The pin's six `sketch_arc.rs` tests are among them, tightened from `1e-9` to the bounds. `xplat_pin`'s `circles` hash is regenerated (`0x4c220f5b2f9e593b`; the others unchanged), the same natively and on `wasm32-wasip1`.
+`scx-num/tests/arc_2d.rs`, 9 tests, each against `scx_testkit::rat`: unit vectors and their refusals (`f64::MAX` components included); the circle through three points is the exact circle within its bound, on near-collinear, tiny (`1e-300`) and huge triples; sweeps of `pi/2`, `pi` and `3 pi/2`; points on one line refused only when `orient2d` is zero (a point one ulp off gives a circle); the third point by radius and by sweep, nearest the cursor, with a sweep up to the double below `2 pi`; the tangent arc touches its direction at its start; the bisector centre; square to a radius at and across the `1e-6` decision. The pin's six `sketch_arc.rs` tests are among them, tightened from `1e-9` to the bounds. In `math.rs`, two tests check the tiers against the exact paths: the float filters on random and near-degenerate inputs (each filtered value within its bound plus the exact rounding of the exact one, each decision equal), and the double-word tier on 2,000 circles and bisectors whose centre is near the origin against large coordinates, where the float filter cannot bound the value. `xplat_pin`'s `circles` hash is regenerated (`0x888052b0ab1ddfad`; the others unchanged), the same natively and on `wasm32-wasip1`.
 
-### 24.3 Against the pin (`t_math`)
+### 27.3 Against the pin (`t_math`)
 
 The nine `t_math` tests are kept; scx's result is mapped to the pin's shape (`.ok()`, the circle as `(centre, radius)`, the arc as `(centre, radius, sweep)`). Every difference is a named pin defect in `scx-difftest/tests/diff/pin_arc.rs` (and `pin_defects.rs` for `three_point_circle_2d`), judged against exact rational truth computed in the test by a different route.
 
@@ -1574,14 +1574,14 @@ The nine `t_math` tests are kept; scx's result is mapped to the pin's shape (`.o
 | `unit_2d` | 125 | 72 | 35 | 18 | 16 |
 | `unit_between_2d` | 3,125 | 2,028 | 895 | 202 | 103 |
 | `left_normal_between_2d` | 3,125 | 1,944 | 999 | 182 | 78 |
-| `tangent_arc_centre_2d` | 3,125 | 948 | 1,151 | 1,026 | 115 |
-| `bisector_centre_2d` | 3,125 | 1,670 | 1,022 | 433 | 71 |
+| `tangent_arc_centre_2d` | 3,125 | 1,540 | 559 | 1,026 | 115 |
+| `bisector_centre_2d` | 3,125 | 1,679 | 1,013 | 433 | 71 |
 | `is_square_to_radius_2d` | 3,125 | 2,236 | 0 | 889 | 5 |
-| `circumcentre_2d` | 3,125 | 1,438 | 975 | 712 | 113 |
-| `three_point_circle_2d` | 3,125 | 1,030 | 902 | 1,193 | 181 |
-| `arc_third_point_2d` | 3,125 | 1,930 | 252 | 943 | 791 |
+| `circumcentre_2d` | 3,125 | 1,416 | 997 | 712 | 113 |
+| `three_point_circle_2d` | 3,125 | 990 | 942 | 1,193 | 181 |
+| `arc_third_point_2d` | 3,125 | 2,018 | 164 | 943 | 791 |
 
-0 mismatches. **`better`** is used only where the exact predicate decides a case the pin's epsilon decided wrongly: the pin refused a valid input at a floor, or picked the wrong branch. All 1,473 are listed, one per line with the input, in `79-data/sk2-better.tsv`:
+0 mismatches, with the filters in (the exact and within-tolerance split moves with which tier answers; the defect totals per test and the `better` list are the exact-only build's; within `three_point_circle_2d` two defects now count as ill conditioned, 260 where it was 258). **`better`** is used only where the exact predicate decides a case the pin's epsilon decided wrongly: the pin refused a valid input at a floor, or picked the wrong branch. All 1,473 are listed, one per line with the input, in `79-data/sk2-better.tsv`:
 
 - `unit_2d` 16, `unit_between_2d` 103, `left_normal_between_2d` 78: the pin's `1e-9` length floor refused a non-zero vector.
 - `tangent_arc_centre_2d` 33 at the chord floor (`|w| <= 1e-9`) and 82 at the along-the-chord floor (`|n . w| <= 1e-9 |w|`).
@@ -1591,39 +1591,61 @@ The nine `t_math` tests are kept; scx's result is mapped to the pin's shape (`.o
 - `three_point_circle_2d` 105 at the area floor, 27 at the chord-to-radius floor, and 49 where the pin's `asin` chose the short arc for the long one or the reverse.
 - `arc_third_point_2d` 754 where the pin refused a sweep at or below `1e-9`, 21 at its chord floor, and 16 where it put the middle on the wrong side of the chord.
 
-The other defects are not labelled `better`, because the pin's answer there is out of range or out of contract rather than decided wrongly: the pin overflowed or returned a non-finite value where scx gave the true finite one (unit 2, `unit_between` 99, `left_normal` 104, tangent 240, bisector 105, circumcentre 391, three-point 457, third point 69, square 4); scx refused with `Unrepresentable` where the true centre is beyond the doubles and the pin returned a value (bisector 9); the pin's plain `f64` was ill conditioned and off by more than the tolerance (tangent 55, bisector 33, circumcentre 208, three-point 258, third point 2); and the input is outside the pin's contract: a non-finite input (tangent 616, bisector 215, square 819, third point 81) or a zero direction (square 61).
+The other defects are not labelled `better`, because the pin's answer there is out of range or out of contract rather than decided wrongly: the pin overflowed or returned a non-finite value where scx gave the true finite one (unit 2, `unit_between` 99, `left_normal` 104, tangent 240, bisector 105, circumcentre 391, three-point 457, third point 69, square 4); scx refused with `Unrepresentable` where the true centre is beyond the doubles and the pin returned a value (bisector 9); the pin's plain `f64` was ill conditioned and off by more than the tolerance (tangent 55, bisector 33, circumcentre 208, three-point 260, third point 2); and the input is outside the pin's contract: a non-finite input (tangent 616, bisector 215, square 819, third point 81) or a zero direction (square 61).
 
 The pool reached no sweep at or above `TAU - 1e-9`, no radius under half the chord, and no square decision inside the `1e-6` band; `arc_2d.rs` covers each.
 
-### 24.4 Added work per call
+### 27.4 Added work per call
 
-Exact predicates: one `orient2d` per call in `circumcentre_2d`, `three_point_circle_2d` and `arc_third_point_2d` by sweep; none elsewhere (coincidence is double equality; the other signs are signs of expansions already built). The pin makes none. Time, release, min of 5 runs over 1,000 random triples in `[-10, 10]^2`, 200 repetitions, throwaway timer not committed (a loaded build machine):
+Each helper runs, after its finite and coincidence checks (double comparisons):
 
-| helper | pin | scx | `orient2d` calls |
-|---|---|---|---|
-| `unit_2d` | 4.8 ns | 12.8 ns | 0 |
-| `unit_between_2d` | 4.6 ns | 14.3 ns | 0 |
-| `left_normal_between_2d` | 5.3 ns | 15.2 ns | 0 |
-| `tangent_arc_centre_2d` | 24.2 ns | 1.88 us | 0 |
-| `bisector_centre_2d` | 6.7 ns | 1.90 us | 0 |
-| `is_square_to_radius_2d` | 22.4 ns | 3.24 us | 0 |
-| `circumcentre_2d` | 2.6 ns | 2.71 us | 1 |
-| `three_point_circle_2d` | 21.1 ns | 3.30 us | 1 |
-| `arc_third_point_2d`, by sweep | 16.9 ns | 0.71 us | 1 |
-| `arc_third_point_2d`, by radius | 54.5 ns | 1.51 us | 0 |
+1. **A float filter** (`Fe`): the same construction in `f64`, each value carrying a certified bound on its distance from the true value of the input doubles, by the standard running error analysis (each step adds `2^-53 |v|`, its bound arithmetic covered by a factor `1 + 8 EPSILON`, plus sixteen of the smallest subnormal for underflow; an overflow leaves an infinite or NaN bound, which decides nothing). A sign (the cross product for collinearity and the side, `n . w` for the chord, the square test's difference, `4 r^2 - |c|^2`) is taken only when the value is farther from zero than its bound, which replaces `orient2d` and the exact signs on that path. A value is returned only when its bound is at most `2^-42 |v|` (or `2^-1000`). For the sweep, the half-angle `atan2(y, x)` moves by at most `delta / (max(|x|, |y|) - delta)` for a bound `delta` on `x` and `y`, plus `atan2`'s own rounding. For a radius, the nearest of the four middles is accepted only when it is nearer than every other by more than both bounds and the exact path's own rounding, so the choice is the exact path's; ties fall through.
+2. **A double-word tier** (`Dw`), for a circle centre or bisector point whose sign the filter decided but whose coordinate it could not bound: the numerator `t d + n` (or `m L + turned along`) in `hi + lo` arithmetic from `two_sum` and `two_prod` with a certified bound (per step `8 u^2 (|a| + |b|)` for a sum, `16 u^2 |a| |b|` for a product, twice what the steps lose), then one `Fe` division. Inputs up to `2^200`, so nothing overflows.
+3. **The exact path**, as before (27.1), for whatever neither certifies.
 
-The unit vectors cost the scaling by the larger component (no overflow, no floor). The rest cost the expansions: every value is built exactly and rounded once, with no floating-point filter in front, so the exact path runs on every call, easy or not. That is 70 to 1,000 times the pin's plain `f64`. None of these is called from `scx-num` or `scx-algo`; their callers are sketch inference and tools, one call per user action or per candidate. A filter would recover most of it (see 24.6).
+Time, release, min of 5 runs over 1,000 random triples in `[-10, 10]^2`, 200 repetitions, throwaway timer not committed, pin and scx in the same run (a loaded build machine); "before" is the exact-only build above, with its own run's pin:
 
-### 24.5 Decisions, for and against
+| helper | pin | scx before | scx after | after / pin |
+|---|---|---|---|---|
+| `unit_2d` | 6.1 ns | 12.8 ns | 14.5 ns | 2.4 |
+| `unit_between_2d` | 5.5 ns | 14.3 ns | 17.4 ns | 3.2 |
+| `left_normal_between_2d` | 6.2 ns | 15.2 ns | 17.5 ns | 2.8 |
+| `tangent_arc_centre_2d` | 22.7 ns | 1,876 ns | 63.3 ns | 2.8 |
+| `bisector_centre_2d` | 7.4 ns | 1,904 ns | 17.1 ns | 2.3 |
+| `is_square_to_radius_2d` | 20.8 ns | 3,243 ns | 38.0 ns | 1.8 |
+| `circumcentre_2d` | 4.1 ns | 2,714 ns | 27.7 ns | 6.8 |
+| `three_point_circle_2d` | 25.5 ns | 3,296 ns | 62.4 ns | 2.4 |
+| `arc_third_point_2d`, by sweep | 16.1 ns | 706 ns | 44.2 ns | 2.7 |
+| `arc_third_point_2d`, by radius | 59.3 ns | 1,512 ns | 91.0 ns | 1.5 |
+
+The unit vectors were already plain `f64` (unchanged code; the spread is the machine). Every helper but one is within 3.2 times the pin. `circumcentre_2d` is 6.8: the pin's is the bare formula (about ten operations and a division, no finite, coincidence or collinearity check), and scx's 24 ns over it is those checks and the bound. With the float tier alone, `circumcentre_2d` took 94 ns, `three_point_circle_2d` 146 ns and `bisector_centre_2d` 29 ns: 2.4% (circles) and 0.6% (bisector) of these inputs fell to the 2.7 us exact path (27.5 item 7), and the double-word tier takes them instead.
+
+How often each tier falls through on the `t_math` pool, counted on distinct inputs (the 25,125 inputs of the nine tests; side-channel counter, not committed). The pool is built to be hard (scales from subnormal to `1e300`, nearly collinear and coincident points, non-finite values), so these rates are an upper end. Inputs refused by the checks before the filter are not counted.
+
+| helper | reach the filter | float tier misses | double-word certifies | exact path |
+|---|---|---|---|---|
+| `tangent_arc_centre_2d` | 2,177 | 539 | — | 539 (24.8%) |
+| `bisector_centre_2d` | 2,289 | 709 | 38 | 671 (29.3%) |
+| `is_square_to_radius_2d` | 2,169 | 409 | — | 409 (18.9%) |
+| `circumcentre_2d` | 2,112 | 869 (355 on the sign) | 207 | 662 (31.3%) |
+| `three_point_circle_2d` | 2,108 | 992 | 95 | 897 (42.6%) |
+| `arc_third_point_2d`, by sweep | 1,549 | 40 | — | 40 (2.6%) |
+| `arc_third_point_2d`, by radius | 29 | 8 | — | 8 (27.6%) |
+
+On the timing pool every sign is decided by the float filter and every value by the float or double-word tier.
+
+### 27.5 Decisions, for and against
 
 1. **Kept in place, with the `_2d` names and `[f64; 2]`.** For: `scx-algo`'s xplat test and the pin-shaped callers keep compiling; SK1 re-exports. Against: `Point2`/`Vec2` types would say more; that is SK1's to wrap.
 2. **More refusal causes than the brief's coincident/collinear.** `NotFinite`, `NoDirection`, `RadiusTooSmall`, `NoSize`, `Unrepresentable` are each a distinct exact condition a caller acts on differently. Against: a larger enum.
-3. **The bound is the result's forward rounding only.** Each value is the exact construction from the input doubles rounded once, so the certified error against that construction is one rounding. Against: it says nothing about sensitivity to the inputs (a near-collinear triple's circle moves a lot when a point moves an ulp); see 24.6.
+3. **The bound is the result's forward rounding only.** Each value is the exact construction from the input doubles rounded once, so the certified error against that construction is one rounding. Against: it says nothing about sensitivity to the inputs (a near-collinear triple's circle moves a lot when a point moves an ulp); see 27.6.
 4. **`unit_2d` stays `Option`.** One cause, and every caller's idiom is `unwrap_or`.
 5. **Contract changes.** A non-finite input is `NotFinite` and a zero direction `NoDirection`, where the pin computed through them (`is_square_to_radius_2d` answered `false` for a non-finite input and `true` for a zero direction).
+6. **Filtered values are returned with their own wider bound, not proved equal to the exact rounding.** Proving that the filtered value rounds to the same double as the exact one needs double-double on every call, and without FMA (baseline x86-64 decides it at run time; `wasm32` has none) that costs most of what the filter saves. The filter's value is returned when its certified bound is at most `2^-42 |v|`, which is inside the difftest's relative `1e-12`, and every decision is the exact one. Against: a value may differ from the exact-then-round double in its last ten bits, so results depend on which tier answered (deterministically, from the inputs alone: the same on every platform, `xplat_pin` checks it).
+7. **A double-word tier for circle centres and bisector points.** On the timing pool the float filter left 2.4% of circle centres and 0.6% of bisector points to the 2.7 us exact path, each a coordinate near zero against large inputs (`t + n / d` cancels). The double-word numerator certifies these at about 30 ns. Against: more code with its own bound derivation (in the code, with twice the room; the `math.rs` test checks it against the exact path). Rejected: a looser threshold (`2^-40` still misses 0.4%), and a bound relative to the input scale (it fails a per-coordinate relative check against truth).
 
-### 24.6 Open questions
+### 27.6 Open questions
 
 1. Whether callers (inference, snapping) want a condition number with each result as well: a certified bound on how far the construction moves per ulp of input. It is cheap from the same expansions (the denominators are exact), but no caller asks yet.
-2. **Cost.** A filter in front of the exact path (the same formula in `f64` with a forward error bound from the input magnitudes, falling back to the expansions only when a sign is within the bound or the bound passes the result's rounding) would make the easy cases cost a small multiple of the pin, with the same results bit for bit. It is not done here; it is proposed as a follow-up row, SK2b, to take up if sketch inference shows these helpers in a profile.
+2. **The exact path's cost.** Inputs that reach it (near-degenerate ones; 3 to 43% of the hard `t_math` pool, none of the timing pool) still pay 0.7 to 3.3 us, mostly heap allocation in `Expansion`. Expansions on the stack (fixed-length for these degree-4 constructions) would cut that, if a profile ever shows it.
 3. `is_square_to_radius_2d` keeps the pin's dimensionless `1e-6`; when SK1 lands, the tolerance belongs to the caller's angle resolution.

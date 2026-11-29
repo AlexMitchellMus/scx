@@ -4,7 +4,9 @@
 //!
 //! The pin decides each of them with a length or area floor (`1e-9`, `1e-12`) or a
 //! tolerance on a rounded value, and computes in plain `f64`. scx decides with exact
-//! predicates (`orient2d`, exact signs of expansions) and rounds each result once. Every
+//! predicates (a float filter's sign where its bound decides it, otherwise `orient2d` and
+//! exact signs of expansions) and returns each result with a certified bound (the filter's,
+//! at most `2^-42` relative, or once rounded from expansions). Every
 //! defect here applies where the two disagree past `Tol::DEFAULT` (`Applies::Disagreeing`)
 //! and holds scx to the true answer, computed in exact rationals ([`scx_testkit::Rat`];
 //! square roots to `2^-120` relative): the same answer within `Tol::DEFAULT` (or, where scx
