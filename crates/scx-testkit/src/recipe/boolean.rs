@@ -569,7 +569,11 @@ pub(super) fn recipes(res: f64) -> Vec<Recipe> {
     // --- boolean_api: pairs the analytic SSI has no closed form for (SS2, spiric) ---------
     let ssi = |a: Kind, b: Kind| Outcome::Unsupported(Unsupported::SsiPair { kinds: [a, b] });
     // r = 2, h = 20 pipe plus an r = 1.5, h = 10 branch along +y from the axis; the branch's
-    // overlap with the pipe is the quadrature above.
+    // overlap with the pipe is the quadrature above. The walls meet in one quartic loop
+    // (the saddle curve), which the general intersector traces (SM9): one region, one
+    // shell, no handle. Cells: the four closed edges (the pipe's two rims, the branch's
+    // end rim, the saddle), each with its one vertex; the three discs, the branch wall
+    // between its rim and the saddle, and the pipe wall with the saddle's hole.
     let pipe = cylinder_at([0.0, 0.0, -10.0], 2.0, 20.0);
     let branch = Part {
         frame: Frame {
@@ -593,7 +597,21 @@ pub(super) fn recipes(res: f64) -> Vec<Recipe> {
         "boolean_api::cases",
         pipe,
         vec![step(Op::Union, branch)],
-        ssi(Kind::Cylinder, Kind::Cylinder),
+        built(
+            1,
+            1,
+            0,
+            cells(
+                4,
+                4,
+                false,
+                &[
+                    (Kind::Plane, 1, 0, 3),
+                    (Kind::Cylinder, 2, 0, 1),
+                    (Kind::Cylinder, 3, 0, 1),
+                ],
+            ),
+        ),
         tpipe_truth,
     ));
     // A sphere touching a cylinder or ring torus off its spine: BO22's closed form gives the
