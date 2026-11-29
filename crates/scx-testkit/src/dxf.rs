@@ -1175,3 +1175,409 @@ pub fn corpus(seed: u64, randoms: usize, per: usize) -> Vec<Case> {
 pub fn large(seed: u64, n: usize) -> Vec<G> {
     random(seed, n).groups
 }
+
+// ---------------------------------------------------------------------------------------
+// The file model: the structure a file needs to open in AutoCAD without repair (DX10).
+
+/// The structure of a complete file of a version, as data: what the format reference lists
+/// for a minimal drawing that `AutoCAD` opens without repair.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileStructure {
+    /// `$ACADVER`.
+    pub version: &'static str,
+    /// The sections, in order.
+    pub sections: &'static [&'static str],
+    /// The tables in order, with the record names each must hold (compared without case).
+    pub tables: &'static [(&'static str, &'static [&'static str])],
+    /// The blocks `BLOCKS` must hold, each with a `BLOCK` and an `ENDBLK`.
+    pub blocks: &'static [&'static str],
+    /// The classes `CLASSES` must declare (the object types `OBJECTS` holds that are not built
+    /// in).
+    pub classes: &'static [&'static str],
+    /// The names the root dictionary must hold, each pointing at a dictionary.
+    pub root_keys: &'static [&'static str],
+    /// The layouts `ACAD_LAYOUT` must hold, each a `LAYOUT` owned by that dictionary whose
+    /// block record points back at it.
+    pub layouts: &'static [&'static str],
+    /// Whether every object has a handle (group 5, or 105 for a dimension style) that is
+    /// unique, an owner (330) that resolves, and every hard pointer (340, 350) resolving.
+    pub handles: bool,
+}
+
+/// R2000 (`AC1015`): the nine tables, the two blocks, the objects.
+pub const R2000_STRUCTURE: FileStructure = FileStructure {
+    version: "AC1015",
+    sections: &[
+        "HEADER", "CLASSES", "TABLES", "BLOCKS", "ENTITIES", "OBJECTS",
+    ],
+    tables: &[
+        ("VPORT", &["*Active"]),
+        ("LTYPE", &["ByBlock", "ByLayer", "Continuous"]),
+        ("LAYER", &["0"]),
+        ("STYLE", &["Standard"]),
+        ("VIEW", &[]),
+        ("UCS", &[]),
+        ("APPID", &["ACAD"]),
+        ("DIMSTYLE", &["Standard"]),
+        ("BLOCK_RECORD", &["*Model_Space", "*Paper_Space"]),
+    ],
+    blocks: &["*Model_Space", "*Paper_Space"],
+    classes: &["ACDBDICTIONARYWDFLT", "ACDBPLACEHOLDER", "LAYOUT"],
+    root_keys: &["ACAD_GROUP", "ACAD_LAYOUT", "ACAD_PLOTSTYLENAME"],
+    layouts: &["Model", "Layout1"],
+    handles: true,
+};
+
+/// R12 (`AC1009`): the header, the three tables an entity names, the entities; no handles.
+pub const R12_STRUCTURE: FileStructure = FileStructure {
+    version: "AC1009",
+    sections: &["HEADER", "TABLES", "ENTITIES"],
+    tables: &[
+        ("LTYPE", &["CONTINUOUS"]),
+        ("LAYER", &["0"]),
+        ("STYLE", &["STANDARD"]),
+    ],
+    blocks: &[],
+    classes: &[],
+    root_keys: &[],
+    layouts: &[],
+    handles: false,
+};
+
+/// The `(code, value)` pairs of an ASCII file, values trimmed of the line end.
+#[must_use]
+pub fn pairs(text: &str) -> Vec<(i32, String)> {
+    let mut lines = text.lines();
+    let mut out = Vec::new();
+    while let (Some(c), Some(v)) = (lines.next(), lines.next()) {
+        if let Ok(c) = c.trim().parse::<i32>() {
+            out.push((c, v.trim_end().to_string()));
+        }
+    }
+    out
+}
+
+/// The text of the first group `code` after the group `(9, var)`.
+fn header_var<'a>(p: &'a [(i32, String)], var: &str, code: i32) -> Option<&'a str> {
+    let at = p.iter().position(|(c, v)| *c == 9 && v == var)?;
+    p.get(at + 1..)?
+        .iter()
+        .take_while(|(c, _)| *c != 9 && *c != 0)
+        .find(|(c, _)| *c == code)
+        .map(|(_, v)| v.as_str())
+}
+
+/// Checks `text` against the structure `s`: `layers` are the layer names entities use and
+/// `insunits` the `$INSUNITS` it must say. `Err` names the first failure.
+///
+/// # Errors
+///
+/// A string naming what is missing, out of order, duplicated or dangling.
+// A checker of a generated file: it indexes the pairs it has just counted.
+#[allow(
+    clippy::too_many_lines,
+    clippy::missing_panics_doc,
+    clippy::indexing_slicing
+)]
+pub fn check_structure(
+    text: &str,
+    s: &FileStructure,
+    layers: &[&str],
+    insunits: i64,
+) -> Result<(), String> {
+    let p = pairs(text);
+    // Sections, in order.
+    let mut names = Vec::new();
+    for w in p.windows(2) {
+        if w[0] == (0, "SECTION".to_string()) && w[1].0 == 2 {
+            names.push(w[1].1.clone());
+        }
+    }
+    if names != s.sections {
+        return Err(format!("sections {names:?}, wanted {:?}", s.sections));
+    }
+    if p.last() != Some(&(0, "EOF".to_string())) {
+        return Err("no EOF last".into());
+    }
+    let opens = p
+        .iter()
+        .filter(|x| **x == (0, "SECTION".to_string()))
+        .count();
+    let closes = p
+        .iter()
+        .filter(|x| **x == (0, "ENDSEC".to_string()))
+        .count();
+    if opens != closes {
+        return Err(format!("{opens} SECTION, {closes} ENDSEC"));
+    }
+    if header_var(&p, "$ACADVER", 1) != Some(s.version) {
+        return Err("$ACADVER".into());
+    }
+    if header_var(&p, "$INSUNITS", 70) != Some(insunits.to_string().as_str()) {
+        return Err(format!(
+            "$INSUNITS {:?}, wanted {insunits}",
+            header_var(&p, "$INSUNITS", 70)
+        ));
+    }
+    for class in s.classes {
+        if !p
+            .windows(2)
+            .any(|w| w[0] == (0, "CLASS".to_string()) && w[1] == (1, (*class).to_string()))
+        {
+            return Err(format!("no class {class}"));
+        }
+    }
+    // Tables: order, counts, records.
+    let mut at = 0;
+    let mut table_names = Vec::new();
+    let mut records: Vec<(String, Vec<String>, i64)> = Vec::new();
+    while at < p.len() {
+        if p[at] == (0, "TABLE".to_string()) {
+            let name = p
+                .get(at + 1)
+                .filter(|x| x.0 == 2)
+                .map(|x| x.1.clone())
+                .ok_or("TABLE without a name")?;
+            let end = p[at..]
+                .iter()
+                .position(|x| *x == (0, "ENDTAB".to_string()))
+                .ok_or("TABLE without ENDTAB")?
+                + at;
+            let body = &p[at + 2..end];
+            let declared = body
+                .iter()
+                .find(|x| x.0 == 70)
+                .map(|x| x.1.parse::<i64>().unwrap_or(-1))
+                .ok_or("table without a count")?;
+            let kind = name.clone();
+            let recs: Vec<String> = body
+                .iter()
+                .enumerate()
+                .filter(|(_, x)| x.0 == 0 && x.1 == kind)
+                .filter_map(|(k, _)| body[k + 1..].iter().find(|x| x.0 == 2).map(|x| x.1.clone()))
+                .collect();
+            table_names.push(name.clone());
+            records.push((name, recs, declared));
+            at = end;
+        }
+        at += 1;
+    }
+    let want: Vec<&str> = s.tables.iter().map(|t| t.0).collect();
+    if table_names != want {
+        return Err(format!("tables {table_names:?}, wanted {want:?}"));
+    }
+    for ((name, recs, declared), (_, required)) in records.iter().zip(s.tables) {
+        if i64::try_from(recs.len()).ok() != Some(*declared) {
+            return Err(format!(
+                "table {name}: count {declared}, {} records",
+                recs.len()
+            ));
+        }
+        for r in *required {
+            if !recs.iter().any(|x| x.eq_ignore_ascii_case(r)) {
+                return Err(format!("table {name}: no record {r}"));
+            }
+        }
+        if name == "LAYER" {
+            for l in layers {
+                if !recs.iter().any(|x| x.eq_ignore_ascii_case(l)) {
+                    return Err(format!("no layer {l}"));
+                }
+            }
+        }
+    }
+    // Blocks.
+    for b in s.blocks {
+        let named = p
+            .windows(2)
+            .any(|w| w[0] == (100, "AcDbBlockBegin".to_string()) && w[1] == (2, (*b).to_string()));
+        if !named {
+            return Err(format!("no block {b}"));
+        }
+    }
+    let nb = p.iter().filter(|x| **x == (0, "BLOCK".to_string())).count();
+    let ne = p
+        .iter()
+        .filter(|x| **x == (0, "ENDBLK".to_string()))
+        .count();
+    if nb != s.blocks.len() || ne != nb {
+        return Err(format!("{nb} BLOCK, {ne} ENDBLK"));
+    }
+    // Entities name layers that exist.
+    let ent_start = p
+        .windows(2)
+        .position(|w| w[0] == (0, "SECTION".to_string()) && w[1] == (2, "ENTITIES".to_string()))
+        .ok_or("no ENTITIES")?;
+    let ent_end = p[ent_start..]
+        .iter()
+        .position(|x| *x == (0, "ENDSEC".to_string()))
+        .ok_or("ENTITIES not closed")?
+        + ent_start;
+    let ents = &p[ent_start + 2..ent_end];
+    let layer_table: Vec<&String> = records
+        .iter()
+        .filter(|r| r.0 == "LAYER")
+        .flat_map(|r| &r.1)
+        .collect();
+    for (c, v) in ents {
+        if *c == 8 && !layer_table.iter().any(|l| l.eq_ignore_ascii_case(v)) {
+            return Err(format!("an entity on layer {v}, not in the table"));
+        }
+    }
+    if !s.handles {
+        if p.iter().any(|(c, _)| *c == 5 || *c == 330) {
+            return Err("R12 has no handles".into());
+        }
+        return Ok(());
+    }
+    // Handles: unique, resolving.
+    let mut handles = std::collections::BTreeSet::new();
+    let mut max = 0u64;
+    // (The header's `$HANDSEED` is group 5 too: it is not a handle.)
+    let after_header = p
+        .iter()
+        .position(|x| *x == (0, "ENDSEC".to_string()))
+        .unwrap_or(0);
+    for (c, v) in &p[after_header..] {
+        if *c == 5 || *c == 105 {
+            let h = u64::from_str_radix(v, 16).map_err(|_| format!("handle {v}"))?;
+            if !handles.insert(h) {
+                return Err(format!("handle {v} twice"));
+            }
+            max = max.max(h);
+        }
+    }
+    let seed = header_var(&p, "$HANDSEED", 5)
+        .and_then(|v| u64::from_str_radix(v, 16).ok())
+        .ok_or("$HANDSEED")?;
+    if seed <= max {
+        return Err(format!("$HANDSEED {seed:X} not above {max:X}"));
+    }
+    for (c, v) in &p {
+        if matches!(*c, 330 | 340 | 350 | 390) && v != "0" {
+            let h = u64::from_str_radix(v, 16).map_err(|_| format!("pointer {v}"))?;
+            if !handles.contains(&h) {
+                return Err(format!("pointer {v} resolves to nothing"));
+            }
+        }
+    }
+    // Entities are owned by the model-space block record.
+    let model_record = {
+        let k = p
+            .windows(2)
+            .position(|w| {
+                w[0].0 == 100
+                    && w[0].1 == "AcDbBlockTableRecord"
+                    && w[1] == (2, "*Model_Space".to_string())
+            })
+            .ok_or("no model block record")?;
+        let h = p[..k]
+            .iter()
+            .rev()
+            .find(|x| x.0 == 5)
+            .ok_or("block record handle")?;
+        h.1.clone()
+    };
+    let mut k = 0;
+    while k < ents.len() {
+        if ents[k].0 == 0 && ents[k].1 != "VERTEX" && ents[k].1 != "SEQEND" {
+            let owner = ents[k + 1..]
+                .iter()
+                .take_while(|x| x.0 != 0)
+                .find(|x| x.0 == 330);
+            if owner.map(|x| &x.1) != Some(&model_record) {
+                return Err(format!("entity {} not owned by the model space", ents[k].1));
+            }
+        }
+        k += 1;
+    }
+    // The root dictionary and the layouts.
+    let obj = p
+        .windows(2)
+        .position(|w| w[0] == (0, "SECTION".to_string()) && w[1] == (2, "OBJECTS".to_string()))
+        .ok_or("no OBJECTS")?;
+    let objs = &p[obj..];
+    let dict = |h: &str| -> Option<Vec<(String, String)>> {
+        let k = objs.iter().position(|x| x.0 == 5 && x.1 == h)?;
+        let kind = &objs.get(k.checked_sub(1)?)?.1;
+        if kind != "DICTIONARY" && kind != "ACDBDICTIONARYWDFLT" {
+            return None;
+        }
+        let end = objs[k + 1..]
+            .iter()
+            .position(|x| x.0 == 0)
+            .map_or(objs.len(), |e| e + k + 1);
+        let body = &objs[k..end];
+        Some(
+            body.windows(2)
+                .filter(|w| w[0].0 == 3 && w[1].0 == 350)
+                .map(|w| (w[0].1.clone(), w[1].1.clone()))
+                .collect(),
+        )
+    };
+    let root_handle = objs
+        .iter()
+        .skip(1)
+        .find(|x| x.0 == 5)
+        .map(|x| x.1.clone())
+        .ok_or("root dictionary")?;
+    let root = dict(&root_handle).ok_or("root dictionary is not a DICTIONARY")?;
+    for key in s.root_keys {
+        let h = root
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|x| x.1.clone())
+            .ok_or_else(|| format!("root has no {key}"))?;
+        if dict(&h).is_none() {
+            return Err(format!("{key} is not a dictionary"));
+        }
+        if *key == "ACAD_PLOTSTYLENAME"
+            && !dict(&h)
+                .unwrap_or_default()
+                .iter()
+                .any(|(k, _)| k == "Normal")
+        {
+            return Err("no Normal plot style".into());
+        }
+        if *key == "ACAD_LAYOUT" {
+            let entries = dict(&h).unwrap_or_default();
+            for l in s.layouts {
+                let lh = entries
+                    .iter()
+                    .find(|(k, _)| k == l)
+                    .map(|x| x.1.clone())
+                    .ok_or_else(|| format!("no layout {l}"))?;
+                // The LAYOUT object exists, is owned by this dictionary, and names a block
+                // record that names it back.
+                let at = objs
+                    .iter()
+                    .position(|x| x.0 == 5 && x.1 == lh)
+                    .ok_or("layout object")?;
+                if objs.get(at - 1) != Some(&(0, "LAYOUT".to_string())) {
+                    return Err(format!("{l} is not a LAYOUT"));
+                }
+                let body: Vec<&(i32, String)> =
+                    objs[at..].iter().take_while(|x| x.0 != 0).collect();
+                let block_ptr = body
+                    .iter()
+                    .rev()
+                    .find(|x| x.0 == 330)
+                    .map(|x| x.1.clone())
+                    .ok_or("layout's block record")?;
+                let rec = p
+                    .iter()
+                    .position(|x| x.0 == 5 && x.1 == block_ptr)
+                    .ok_or("block record")?;
+                let back = p[rec..]
+                    .iter()
+                    .take_while(|x| x.0 != 0)
+                    .find(|x| x.0 == 340)
+                    .map(|x| x.1.clone());
+                if back.as_deref() != Some(lh.as_str()) {
+                    return Err(format!("block record of {l} does not point back"));
+                }
+            }
+        }
+    }
+    Ok(())
+}

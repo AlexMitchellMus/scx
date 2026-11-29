@@ -28,6 +28,7 @@ use scx_num::units::Resolution;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::{eft, fmath};
 
+use crate::fit::{FitError, FitOptions, fit_path};
 use crate::profile::{Loop2, MAX_BEZIER_DEGREE, Seg2};
 use crate::recognition::{EllipseScalar, Vector2, conic_ellipse, loop_circle, loop_ellipse};
 
@@ -62,7 +63,7 @@ pub enum Quantity {
 }
 
 /// Why a path cannot be converted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum PathCause {
     /// The path has more than [`MAX_PATH_ITEMS`] pieces.
@@ -90,8 +91,11 @@ pub enum PathCause {
         /// The degree.
         degree: usize,
     },
-    /// A free-form piece was given with the arc style: it is fitted before conversion.
+    /// A free-form piece was given with the arc style and no fit was made (kept for callers
+    /// that convert already-fitted pieces; [`path_shapes`] fits with [`fit_piece`] itself).
     FreeFormNotFitted,
+    /// The arc style's fit of a free-form piece failed: its cause.
+    Fit(FitError),
     /// A line end cannot be encoded.
     LineEndpointEncoding,
     /// A line's ends are one point at the writer's precision.
@@ -137,6 +141,7 @@ impl PathCause {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
+            Self::Fit(e) => e.kind(),
             Self::InputBudget
             | Self::OutputBudget
             | Self::OutputAlloc
@@ -162,6 +167,7 @@ impl PathCause {
             Self::ConicWeight => "path_conic_weight",
             Self::BezierDegree { .. } => "path_bezier_degree",
             Self::FreeFormNotFitted => "path_free_form_not_fitted",
+            Self::Fit(_) => "path_fit",
             Self::LineEndpointEncoding => "path_line_endpoint_encoding",
             Self::LineCollapse => "path_line_collapse",
             Self::ArcCentreEncoding => "path_arc_centre_encoding",
@@ -200,6 +206,7 @@ impl fmt::Display for PathCause {
             Self::FreeFormNotFitted => {
                 f.write_str("free-form arc fitting must precede exact conversion")
             }
+            Self::Fit(e) => write!(f, "arc fitting failed: {e}"),
             Self::LineEndpointEncoding => f.write_str("line endpoint cannot be encoded"),
             Self::LineCollapse => f.write_str("line endpoints collapse at writer precision"),
             Self::ArcCentreEncoding => f.write_str("arc centre cannot be encoded"),
@@ -235,7 +242,7 @@ impl fmt::Display for PathCause {
 }
 
 /// A refused path conversion: why, and which original piece when it is about one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PathRefusal {
     /// The source piece, when the cause is about one.
     pub piece: Option<PieceRef>,
@@ -270,6 +277,7 @@ impl core::error::Error for PathRefusal {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match &self.cause {
             PathCause::BulgeArc(e) => Some(e),
+            PathCause::Fit(e) => Some(e),
             _ => None,
         }
     }
@@ -524,11 +532,30 @@ pub fn path_shapes(
         return Ok(vec![shape]);
     }
     match style {
-        PathStyle::Arcs { .. } if segs.iter().any(|s| !s.is_line_or_arc()) => {
-            Err(refuse(PathCause::FreeFormNotFitted))
-        }
         PathStyle::Polyline => polylines(segs, closed.is_some(), encoding),
-        PathStyle::Exact | PathStyle::Arcs { .. } => {
+        PathStyle::Arcs { tolerance } => {
+            // Free-form pieces become lines and arcs within the tolerance (two-sided, proved);
+            // a refusal names the original piece.
+            let total = segs.len();
+            let fitted = fit_path(segs, &FitOptions::new(tolerance))
+                .map_err(|(index, e)| Piece { index, total }.refuse(PathCause::Fit(e)))?;
+            let mut shapes = Vec::new();
+            for (index, seg) in &fitted.pieces {
+                push_shape(
+                    &mut shapes,
+                    exact(
+                        seg,
+                        Piece {
+                            index: *index,
+                            total,
+                        },
+                        encoding,
+                    )?,
+                )?;
+            }
+            Ok(shapes)
+        }
+        PathStyle::Exact => {
             let mut shapes = Vec::new();
             for (index, seg) in segs.iter().enumerate() {
                 push_shape(

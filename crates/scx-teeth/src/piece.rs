@@ -8,7 +8,8 @@
 // `teeth::bound` series they used are gone with it. The fillet is written as
 // `R(phi) (r + vc lam, -w lam)` (the pin's doc form) rather than through the point of the
 // round, and its length is `sqrt(w^2 + vc^2)` rather than `hypot`; the hub flank's radius is
-// `sqrt(L^2 + rb^2)` and its turn takes `roll_angle_over` (the series near the base circle).
+// `sqrt(L^2 + rb^2)` and its turn is the closed form `u - atan2(u, 1)` (TE1 took a series near
+// the base circle; TE3 removed it, 79 §26).
 // The pieces carry their parameter range as an `Extent1d` and no count of teeth.
 //! The exact pieces of an involute tooth: [`Flank`], [`Fillet`] and [`HubFlank`], each a
 //! [`CurveFn<2>`] evaluated with [`fmath`](scx_num::fmath) over any [`Trig`] ring.
@@ -20,8 +21,6 @@
 use scx_num::extent1d::Extent1d;
 use scx_num::trig::Trig;
 use scx_nurbs::fit::CurveFn;
-
-use crate::series::roll_angle_over;
 
 /// `R(phi) (a, b)`.
 fn turned<T: Trig>(phi: T, a: T, b: T) -> [T; 2] {
@@ -198,8 +197,8 @@ impl Fillet {
 ///
 /// With `rb` the base radius and `c` half the angle the space would span on the base circle,
 /// the point is `rho (cos psi, sin psi)`, `rho = sqrt(L^2 + rb^2)`,
-/// `psi = c - (L/rb - atan(L/rb))`. Over a range near the base circle the turn takes the
-/// series ([`crate::series`]), which keeps the enclosure as narrow as the point is still.
+/// `psi = c - (L/rb - atan(L/rb))`, the turn written `u - atan2(u, 1)` (over `f64`,
+/// [`roll_angle`](crate::roll_angle) bit for bit).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HubFlank {
     rb: f64,
@@ -246,7 +245,8 @@ impl CurveFn<2> for HubFlank {
 
     fn eval<T: Trig>(&self, roll: T) -> [T; 2] {
         let l = T::lift;
-        let psi = l(self.half_at_base) - roll_angle_over(roll / l(self.rb));
+        let u = roll / l(self.rb);
+        let psi = l(self.half_at_base) - (u - T::atan2(u, l(1.0)));
         let rho = (roll.sqr() + l(self.rb).sqr()).sqrt();
         let (sn, cs) = psi.sin_cos();
         [rho * cs, rho * sn]

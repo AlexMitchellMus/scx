@@ -32,10 +32,11 @@ use scx_num::trig::{Ranged, Trig};
 use scx_nurbs::fit::CurveFn;
 
 use crate::error::{Quantity, TeethError, TeethRefusal, above, out_of_range, refused, within};
+use crate::involute::{inv, roll_angle};
 use crate::join::{Join, crossing};
+use crate::outline::{Outline, external_tooth};
 use crate::piece::{Fillet, Flank};
 use crate::separation::separation;
-use crate::series::{inv, roll_angle};
 
 /// The teeth of a splined shaft, as a rack-shaped cutting tool cuts them.
 ///
@@ -74,6 +75,8 @@ pub(crate) struct Base {
     pub(crate) m: f64,
     pub(crate) teeth: u32,
     pub(crate) z: f64,
+    /// The pressure angle as given.
+    pub(crate) a: f64,
     pub(crate) sin: f64,
     pub(crate) cos: f64,
     /// The pitch radius `m z / 2`.
@@ -99,6 +102,7 @@ pub(crate) fn base(module: f64, teeth: u32, pressure_angle: f64) -> Result<Base,
         m,
         teeth,
         z,
+        a,
         sin,
         cos,
         r,
@@ -317,6 +321,12 @@ impl RackCut {
         self.base.teeth
     }
 
+    /// The pressure angle, in radians, as the rack gave it.
+    #[must_use]
+    pub const fn pressure_angle(&self) -> f64 {
+        self.base.a
+    }
+
     /// The pitch radius, `m z / 2`.
     #[must_use]
     pub const fn pitch_radius(&self) -> f64 {
@@ -384,6 +394,21 @@ impl RackCut {
         self.join
     }
 
+    /// The outline of the shaft: one tooth from the middle of a space to the middle of the
+    /// next, counter-clockwise: the half root arc, the lower fillet and flank, the tip arc,
+    /// the upper flank and fillet, the half root arc (no root arcs where the rack's tip rounds
+    /// meet, `uc = pitch/2`). Repeated `z` times by exact rotation.
+    ///
+    /// # Errors
+    /// [`TeethRefusal::Overflow`] where an end of a piece, or the gap at a join, is beyond the
+    /// doubles.
+    pub fn outline(&self) -> Result<Outline, TeethError> {
+        let b = &self.base;
+        let root_arcs = self.uc < b.pitch / 2.0;
+        let tooth = external_tooth(self.fillet(), self.flank(), self.rf, b.z, root_arcs);
+        Outline::new(b.teeth, tooth)
+    }
+
     /// The upper flank, from the join to the tip circle, by height in the rack.
     #[must_use]
     pub fn flank(&self) -> Flank {
@@ -395,6 +420,16 @@ impl RackCut {
     #[must_use]
     pub fn fillet(&self) -> Fillet {
         Fillet::new(self.base.r, self.uc, self.vc, self.rho, self.fillet_domain)
+    }
+
+    /// The radius where the flank begins, at the join: below it the tooth is root fillet,
+    /// and a hub must not reach there. `|P(v)| = sqrt((r + v)^2 + (v cos a / sin a)^2)` at the
+    /// join's height `v`.
+    #[must_use]
+    pub fn form_radius(&self) -> f64 {
+        let b = &self.base;
+        let (_, v) = self.join.at();
+        fmath::hypot(b.r + v, v * b.cos / b.sin)
     }
 
     /// The flank's height in the rack where it meets the circle of `radius` (at or above the
