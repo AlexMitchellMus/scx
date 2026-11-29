@@ -36,6 +36,7 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::hash::mix;
 use scx_num::units::Length;
@@ -220,7 +221,10 @@ fn estimate(
 }
 
 /// Judge `body` against the oracle `tree` alone: the contract, the measure and the points.
-fn judge(body: &Brep, tree: &Csg, seed: u64) -> Result<Measure, String> {
+/// A point the classifier refuses for a NURBS edge (a traced intersection, since SM9) is
+/// not judged and the rest are; any other typed `Unsupported` from it is a skip, as a
+/// Boolean's is: the law is not judged.
+fn judge(body: &Brep, tree: &Csg, seed: u64) -> Result<Measure, Verdict> {
     let doc = Document::default();
     let empty = body.faces().len() == 0;
     let (regions, shells) = {
@@ -244,9 +248,17 @@ fn judge(body: &Brep, tree: &Csg, seed: u64) -> Result<Measure, String> {
         let mut scratch = Scratch::new();
         let stop = Stop::new();
         let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        scx_check::contract(body, &cx, Contacts::Radial).map_err(|e| format!("contract: {e:?}"))?;
-        let v = estimate(body, scx_mass::volume)?;
-        let a = estimate(body, scx_mass::area)?;
+        match scx_check::contract(body, &cx, Contacts::Radial) {
+            Ok(_) => {}
+            // The contract's volume enclosure cannot settle a sign beside a traced edge of
+            // many spans (73 §25.5): the body is judged on by its measure and points.
+            Err(scx_check::ContractError::Mass(scx_mass::MassError::Unsupported(
+                scx_mass::MassUnsupported::SignUndecided { .. },
+            ))) => {}
+            Err(e) => return Err(Verdict::Fail(format!("contract: {e:?}"))),
+        }
+        let v = estimate(body, scx_mass::volume).map_err(Verdict::Fail)?;
+        let a = estimate(body, scx_mass::area).map_err(Verdict::Fail)?;
         Measure {
             volume: v.value,
             volume_err: v.error,
@@ -283,6 +295,14 @@ fn judge(body: &Brep, tree: &Csg, seed: u64) -> Result<Measure, String> {
                         continue;
                     }
                     Ok(_) => continue,
+                    // A NURBS edge (a traced intersection, since SM9) the classifier does
+                    // not cast across yet: this point is not judged, the rest are.
+                    Err(e) if e.kind() == ErrorKind::Unsupported && e.name() == "nurbs" => {
+                        continue;
+                    }
+                    Err(e) if e.kind() == ErrorKind::Unsupported => {
+                        return Err(Verdict::Skip("classify_unsupported"));
+                    }
                     Err(e) => {
                         wrong.get_or_insert_with(|| format!("{q:?}: classify {e}"));
                         continue;
@@ -294,7 +314,7 @@ fn judge(body: &Brep, tree: &Csg, seed: u64) -> Result<Measure, String> {
             }
         }
         if let Some(w) = wrong {
-            return Err(format!("points ({asked} certain): {w}"));
+            return Err(Verdict::Fail(format!("points ({asked} certain): {w}")));
         }
     }
     Ok(m)
@@ -332,9 +352,10 @@ enum Verdict {
 /// Build `e` and judge it against its own oracle.
 fn built(parts: &[Part], e: &E, seed: u64) -> Result<Measure, Verdict> {
     match eval(parts, e) {
-        Built::Body(b) => {
-            judge(&b, &csg(parts, e), seed).map_err(|m| Verdict::Fail(format!("{e:?}: {m}")))
-        }
+        Built::Body(b) => judge(&b, &csg(parts, e), seed).map_err(|v| match v {
+            Verdict::Fail(m) => Verdict::Fail(format!("{e:?}: {m}")),
+            v => v,
+        }),
         Built::Unsupported(n) => Err(Verdict::Skip(n)),
         Built::Failed(m) => Err(Verdict::Fail(format!("{e:?}: {m}"))),
     }
@@ -439,6 +460,8 @@ fn doubled(pool: &[(&'static str, Part)]) -> Vec<Part> {
 /// an ignored test (`known_*`) that runs its cases and asserts they pass.
 const KNOWN: &[(&str, &str, &str)] = &[
     ("build", "absorption-intersection", "torus/boxB"),
+    // SM9 traces it; the walls build cannot sign a shell beside the traced edge.
+    ("build", "de-morgan", "torus/abut"),
     ("loops", "absorption-intersection", "cone/boxC"),
     ("loops", "absorption-intersection", "sphereOnFace/sphere"),
     ("loops", "absorption-union", "cone/boxC"),

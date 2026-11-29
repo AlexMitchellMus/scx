@@ -2685,3 +2685,170 @@ for `sm8` are the spans' ends (half the control points); the claim is the greate
 - **`certify` beside crossing nodes** (24.4): `y23_t2_ex3` spends about 2.8 s more in
   failed Krawczyk tests at the node concessions; a cheaper test before splitting there.
 - **Two knots per vertex** (decision 1), if a consumer wants fewer.
+
+## 25. SM9 as built (11-28)
+
+SM9 puts the general intersector into the Boolean (row SM9). Stage 4 now traces a pair of
+faces that no closed form covers, where it used to refuse it as `Unsupported(SsiPair)`. A
+pair the intersector refuses stays a typed refusal: `SsiPair` carries the intersector's own
+`SsiError`, as SM3 made it. The tpipe (two cylinder walls of unlike radii meeting in a
+quartic) now builds, and its volume is judged on the testkit's truth.
+
+### 25.1 What exists
+
+- **`scx-boolean` `faceface.rs`, stage 4.** On a pair `analytic::intersect` does not solve:
+  - `apart` first, as before, so a pair whose faces provably cannot touch is dropped
+    without tracing.
+  - Then `general::intersect` over each face's uv box, with each periodic direction that
+    spans a whole period replaced by the surface's period (`one_period`). A face's box is a
+    rounded-out enclosure, so a whole cylinder wall's box is a few ulps wider than the
+    period, which the surface's NURBS image refuses.
+  - An `SsiError` becomes `BooleanError::of_ssi` (budget and stop as themselves, every
+    other cause `Unsupported(SsiPair { a, b, kinds, cause })`).
+- **`Found::traced`** turns `Traced` into stage 4's sections:
+  - **The certificate is checked against the resolution.** A branch whose
+    `to_intersection`, or either surface's `OnSurface::Within`, exceeds
+    `Resolution::approx()` is refused `SsiError::Uncertified` at its start. Stage 4's edges
+    are written with no accuracy, so a looser curve would be a gap no record holds.
+  - **Seam and pole nodes are joined.** Such a node splits a branch only because one
+    surface's uv is not continuous there; the 3D curve is. Where exactly one arc ends at
+    the node and exactly one starts there, the two are joined (`joined`: knots
+    concatenated with a knot of multiplicity `p` at the join, C0), or, when they are the
+    same arc, it becomes a closed loop.
+  - **Rim ends that meet are closed.** An open branch from a rim to a rim whose two ends
+    are within `approx()` of each other is a closed loop cut at a seam of one face's
+    one-period box. This is the tpipe's case: the branch wall's seam.
+  - **Crossing nodes are not joined.** Their arcs' ends are cut by the merged points, as
+    any section's are.
+  - Touches and coincident pieces pass through as the closed forms' do.
+- **Cuts on a B-spline** (`nurbs_foot`, used by `cut_at` and `turned`): per knot span, the
+  exact foot on a degree-1 segment, else 16 samples and Newton on `(C - p) . C'`, accepted
+  within the reach. `turned` snaps a cut within `1e-12` of the length to the end (a cut at
+  `t = 1.3e-19` was refused before, giving `LooseSection`).
+- **Stage 5** writes the traced curve's pcurves as every section's: `pcurve_of` gives the
+  exact `Curve2::OnChart` of the 3D curve on each analytic surface, certified by SM1b's
+  interval subdivision. The intersector's own B-spline pcurves are not used (25.2,
+  decision 4).
+- **`scx-nurbs` `eval_over.rs`: centred interval enclosures.** `point_over` and `jet_over`
+  now meet the basis-form enclosure with the centred form `C(m) + C'(B) (B - m)` and keep
+  the intersection. The basis form has the dependency problem: over a narrow parameter box
+  its width is about the box's width times the control points' size, not the curve's
+  change. The centred form is used where it is valid, a box with no interior knot of
+  multiplicity above the degree (`spread`), and the f64 path is unchanged (a point is not
+  spread).
+
+### 25.2 Decisions
+
+1. **`apart` then `general::intersect`, not `scx_ssi::intersect`.** Stage 4 has already
+   tried the closed forms (`analytic::intersect`) and owns the `apart` test that drops a
+   pair with no contact (BO2b's follow-up, 04 BO5). Calling the general intersector
+   directly runs neither twice.
+2. **One-period boxes** (above). For: a whole wall is traced once. Against: none found;
+   the answer is in 3D, so nothing downstream reads the window.
+3. **The certificate bound is `approx()`, half the zone** (`5e-6` at the default
+   resolution). The tpipe's claim is `4.99994e-6`, inside it but close: the field path
+   certifies to its coincidence tolerance, the zone, not to the bar stage 4 holds it to.
+   Swapped (branch union pipe) the claim lands just past the bar and the pair is refused
+   `Uncertified` at the branch wall's seam, a typed refusal, not a wrong body. Two looser
+   and two other bars were tried and rejected:
+   - the whole zone (the bound an edge with no accuracy may have): the algebra suite then
+     built bodies the later stages refused (`Defect(Build)`, the contract's
+     `SignUndecided`, `LooseSection` on crossed cylinders), and the torus touch was lost;
+   - tracing at half the resolution (`Resolution::new(approx)`): it changes what touch and
+     coincidence mean to the intersector, and the torus touch was lost the same way.
+   The fix belongs in the intersector: a certification tolerance the caller passes (25.5).
+4. **Pcurves from `OnChart`, not the intersector's B-spline pcurves.** A deviation from
+   row SM9's "certified uv". `OnChart` is exact by construction on an analytic surface and
+   certified by SM1b; it is what every other section's pcurve already is, so stage 5 needs
+   no second path. The intersector's pcurves would be a second approximation, certified
+   only to the tolerance, on surfaces with exact charts. They remain the way for NURBS
+   faces, which stage 4 still refuses (`Unsupported::Nurbs`).
+5. **The centred form in `scx-nurbs`.** A change outside `scx-boolean`, needed twice:
+   - SM1b's chart check (`certify`) ran out of its `1 << 14` boxes on the tpipe's curve,
+     because the basis-form enclosures forced boxes of about `1.7e-4` on a curve of 30,235
+     knots (`Undecided { check: Band }`);
+   - the face boundary's uv box (`scx-brep` `Boundary`) needs a finite and tight
+     `Curve2::point_over`, or the face has no box and the build fails `Defect(Build)`.
+   The centred form is the textbook remedy. It is only met with the basis form, so no
+   enclosure is wider than before.
+6. **Tests judged on truth.** BO5's tpipe test (an expected `Unresolved(SsiPair)`) is
+   removed on purpose. The tpipe joins the testkit's boolean recipes as `Built`, with its
+   truth volume `102.5 pi - tpipe_overlap()`, checked to `1e-9` relative; swapped, the
+   same volume or the typed `Uncertified` of decision 3. The torus-box cases stay `Unsupported(SsiPair)`, as the intersector still
+   refuses them; their tests are kept.
+
+7. **A face bounded by a traced edge.** Two readers of a result still refuse NURBS
+   edges, and SM9 types them rather than calling them failures:
+   - the Boolean's own contact test (`contact.rs`), when its boundary test cannot place a
+     point on a face, now answers `Unsupported::Nurbs` at the face's NURBS edge (step 5's
+     work, already named) and keeps `Defect(UvUndecided)` for every other face;
+   - the algebra suite's point classifier (`scx_bodyq::classify_point`) refuses NURBS
+     edges by name; such a point is skipped and the rest are judged, as `recipes.rs`
+     already counts them. The contract's `Mass(Unsupported(SignUndecided))` on a body with
+     a traced edge is judged on by the measures and points, not failed (25.5).
+
+### 25.3 Tests
+
+- `scx-boolean` `tests/recipes.rs`: `walls_meeting_in_a_traced_quartic_are_built` (the
+  `GENERAL` recipes checked as every recipe is: topology, validity, volume) and
+  `the_tpipe_swapped_has_the_same_volume_or_is_refused_uncertified` (branch union pipe:
+  the truth volume, or `Uncertified` at `(0, 2, 1.5)`, decision 3).
+- `scx-boolean` `tests::apart::a_block_touching_a_torus_keeps_the_touching_pair`: the
+  cause is now the intersector's (`Unresolved` holding the touch, or `Uncertified` within
+  `1e-3` of it); clear by half the coincidence the pair may be proved apart (25.5).
+- `scx-boolean` `tests/algebra.rs`: classifier refusals of NURBS edges skip the point; the
+  contract's `SignUndecided` is judged on (decision 7).
+- `scx-testkit` `recipe/boolean.rs`: tpipe's outcome is `Built` (one solid region, one
+  shell, genus 0); `tests/recipe.rs` counts 15 built, 0 non-manifold, 2 `SsiPair`.
+- Removed: `tests::unsupported::tpipe_walls_of_unlike_radii_meet_in_a_quartic`, which
+  proved the tpipe was refused as `Unsupported(SsiPair)` naming the two walls, in both
+  operand orders. It is
+  removed on purpose: the pair is now built and its volume checked.
+
+### 25.4 Measured
+
+A throwaway timer (not committed) ran every testkit boolean recipe with operands, best of
+five, release build, twice each on the same machine at main and at SM9; the faster run of
+each is given.
+
+| Recipe | main | SM9 |
+|---|---|---|
+| tpipe | `SsiPair`, 0.008 ms | built, 248 ms, work 30,376 |
+| seam-torus-box | `SsiPair`, 0.012 ms | `SsiPair` (the intersector's cause), 0.34 ms |
+| seam-vertex-torus-box | `SsiPair`, 0.014 ms | `SsiPair`, 0.28 ms |
+| seam- and off-seam-cylinder-sphere, seam-torus-sphere | built (closed forms) | the same, same work, 0.97-1.01 times |
+| the other 31 recipes (closed forms) | 235.4 ms in all | 237.5 ms in all; every work count the same |
+
+The closed-form recipes do the same work, unit for unit: stage 4's new arm is reached only
+by `General` pairs. Their times differ by 0.96 to 1.08 times on the small cases (under
+0.4 ms, noise on a shared machine) and by 1.00 to 1.01 times on the four large ones
+(plate-12 113.4 to 114.4 ms, gear-60 81.5 to 81.8 ms). A refused torus-box pair now costs
+the intersector's attempt, about 0.3 ms. The tpipe's 248 ms covers the trace, its
+certificates (a curve of 30,235 knots, about 15,000 cubic spans) and the chart checks of
+its pcurves; it was not split further.
+
+### 25.5 Open
+
+1. **A certification tolerance the caller passes (SM8, SM6a).** The field path certifies a
+   branch to its coincidence tolerance, the zone, while stage 4 needs half of it. The
+   tpipe's forward claim (`4.99994e-6`) passes by a hair and the swapped order is refused.
+   `general::intersect` taking the bound to certify to would let stage 4 ask for
+   `approx()` and get it, or a refusal that says so.
+2. **A touch within the resolution proved apart.** The block clear of the torus by half
+   the coincidence (`5e-6`) is proved apart by the intersector and the pair is dropped,
+   where the closed forms would report a touch within coincidence. The result is two
+   bodies `5e-6` apart, below the resolution. Which answer the SSI owes a pair inside the
+   resolution is the intersector's contract (SM4, SM6a), not stage 4's.
+3. **Signing a shell beside a traced edge.** `scx-mass`'s volume enclosure answers
+   `Unsupported(SignUndecided)` on some results bounded by a traced edge (a curve of many
+   thousand spans): the contract, twelve times over the algebra suite, on bodies whose
+   measures and points agree with the oracle and the laws, and the walls build's `pinch::nest` on the de-morgan
+   torus/abut case, which maps it to `Defect(Build)` (now in `KNOWN` with BO10b's other
+   build case). Typing `pinch`'s mass errors (an `Unsupported` stays one) and a sign by
+   support plane for such a shell are the follow-ups; `pinch.rs` is BO12b's, left alone.
+4. **The classifier across NURBS edges.** `scx_bodyq::classify_point` still refuses a
+   point whose ray meets a NURBS edge (244 points over the algebra suite, skipped). Each
+   such body is still judged by its measures and its other points.
+5. **The torus-box pairs** stay refused by the intersector (`Unresolved` at the
+   tangency, or `Uncertified` for the branch through it): SM6b's touches and SM7's
+   valleys.
