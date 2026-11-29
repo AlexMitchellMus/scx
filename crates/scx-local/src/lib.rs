@@ -6,6 +6,8 @@
 //! Built so far:
 //!
 //! - [`remove_faces`] (LO2): faces taken away with the gap left open; a solid becomes a sheet.
+//! - [`replace_faces`] (LO3): analytic faces put on new analytic surfaces, the body closed
+//!   around them with its topology kept.
 //! - [`dome`] (LO9): a planar face raised into an exact rational cap on its own edges.
 //! - [`untrim`] (LO7): a face's holes taken away and its outer loop put back on the natural
 //!   boundary of its surface.
@@ -16,6 +18,7 @@
 pub mod dome;
 mod error;
 mod remove;
+mod replace;
 mod untrim;
 
 pub use dome::{
@@ -23,4 +26,7 @@ pub use dome::{
 };
 pub use error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 pub use remove::{NoItems, Removal, remove_faces};
+pub use replace::{
+    ReplaceDefect, ReplaceError, ReplaceRefusal, ReplaceUnsupported, Replaced, replace_faces,
+};
 pub use untrim::{Holes, LoopId, Untrim, Untrimmed, untrim};
