@@ -41,7 +41,7 @@ use scx_num::ring::Ring;
 use scx_num::trig::{Ranged, Trig};
 use scx_num::units::Resolution;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 
 use super::{FLAT, ProceduralError};
 
@@ -671,6 +671,23 @@ impl Screw {
         m + 2.0 * fmath::atan(a * (t - m))
     }
 
+    /// The path of the point `p` under the net: the net's row through it, a rational
+    /// quadratic NURBS curve over [`Self::turn`] whose parameter is the net's `u`, within
+    /// [`Self::approx`] of the definition's path (its rotation exact, the lift and the law's
+    /// offset approximated). A profile vertex's path is the edge between two walls swept by
+    /// this screw.
+    ///
+    /// # Errors
+    ///
+    /// [`ProceduralError::NotFinite`] when a control point overflows (sizes near the largest
+    /// double).
+    pub fn path(&self, p: Point3) -> Result<NurbsCurve<3>, ProceduralError> {
+        let (knots, pts, w) = self.rows(&[p], &[1.0]);
+        let knots = KnotVector::new(2, knots).map_err(|_| ProceduralError::NotFinite)?;
+        NurbsCurve::new(knots, pts.iter().map(|q| q.to_array()).collect(), Some(w))
+            .map_err(|_| ProceduralError::NotFinite)
+    }
+
     /// The number of spans.
     pub(crate) fn spans(&self) -> usize {
         self.stations.len().saturating_sub(1)
@@ -1132,5 +1149,40 @@ mod tests {
         let c = Screw::new(Point3::ORIGIN, Vec3::Z, 3.0, turn, Some(law), coarse).unwrap();
         assert!(c.spans() <= s.spans());
         assert!(c.approx() <= coarse.approx().mm());
+    }
+    /// A point's path is the net's row through it: from the point at the turn's start to
+    /// its place at the end, and within `approx` of the definition between.
+    #[test]
+    fn a_path_is_the_row_through_its_point() {
+        let law = RadialLaw::new(Vec3::X, vec![1.0, 9.0], vec![0.0, 0.75]).unwrap();
+        let turn = Extent1d::new(0.0, 2.5 * TAU).unwrap();
+        let s = Screw::new(
+            Point3::ORIGIN,
+            Vec3::Z,
+            2.0,
+            turn,
+            Some(law),
+            Resolution::DEFAULT,
+        )
+        .unwrap();
+        let p = Point3::new(5.0, 0.0, 0.25);
+        let path = s.path(p).unwrap();
+        let d = path.domain();
+        let hi = d.max();
+        assert_eq!((d.min(), hi), (0.0, 2.5 * TAU));
+        for i in 0..=2000 {
+            let u = hi * f64::from(i) / 2000.0;
+            let got = Point3::from_array(path.point(u, Approach::Below).unwrap());
+            let want = s.eval(u, p);
+            assert!(
+                (got - want).length() <= s.approx() + 1e-12,
+                "{u}: {got:?} vs {want:?}"
+            );
+        }
+        let end = Point3::from_array(path.point(hi, Approach::Below).unwrap());
+        assert!((end - s.eval(hi, p)).length() <= 1e-12, "{end:?}");
+        assert!(
+            (Point3::from_array(path.point(0.0, Approach::Above).unwrap()) - p).length() <= 1e-12
+        );
     }
 }

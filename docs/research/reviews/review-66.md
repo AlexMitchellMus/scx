@@ -1,6 +1,6 @@
 # Review: research 66, other kernels' performance
 
-This is an adversarial review of `docs/research/66-other-kernels-performance.md` (commit 8a96535).
+This is an adversarial review of `docs/research/66-other-kernels-performance.md` (commit 4797cb4).
 It was checked against the following:
 - the pin, solidcore 03e16c9 (docs/06). Pin paths are relative to `crates/solidcore/src`.
 - 05 and research 60 and 65;

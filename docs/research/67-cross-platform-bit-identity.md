@@ -28,7 +28,7 @@ draft also lacked a precise statement of what is being promised. Section 5.1 now
 - **READ**: read from solidcorex's code or docs, from the pin, from the SolidCraft app's docs, or
   from the source of a project with a permissive licence (Rapier, Apache-2.0). No LGPL or
   proprietary source was read: not OCCT, not glibc.
-- **REVIEWED**: checked in `reviews/review-67.md` (commit 73e6855) by a file, a command or a fetched
+- **REVIEWED**: checked in `reviews/review-67.md` (commit 520a27e) by a file, a command or a fetched
   page, and not checked again here.
 - **PUBLISHED**: stated in another project's documentation, papers, issue tracker or blog. These
   are claims by those projects, not checked here.
