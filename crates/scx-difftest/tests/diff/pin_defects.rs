@@ -5121,3 +5121,62 @@ pub fn slice() -> Vec<crate::t_slice::SliceDefect> {
         },
     ]
 }
+
+// ---------------------------------------------------------------------------------------
+// The step-7 outcome difftest (`t_slice7`, 75 §13.48)
+
+/// A pin answer that contradicts truth in `t_slice7`: the case and the quantity it covers, and
+/// why the pin is wrong. An entry that covers no finding fails the run, so a fix to the pin
+/// (or to the case) removes it.
+pub struct PinDefect7 {
+    pub case: &'static str,
+    pub what: &'static str,
+    pub reason: &'static str,
+}
+
+/// A quantity where the pin's answer is its own contract, not a defect, and not asked of it:
+/// `pin_gives` is the value it gives, checked on every run.
+pub struct ByDesign7 {
+    pub case: &'static str,
+    pub what: &'static str,
+    pub pin_gives: f64,
+    pub reason: &'static str,
+}
+
+/// A place where scx contradicts truth in `t_slice7` and is known to: the case, a text its
+/// failure shows, and the task that closes it. An entry that no longer holds fails the run.
+pub struct ScxGap7 {
+    pub case: &'static str,
+    pub shows: &'static str,
+    pub reason: &'static str,
+}
+
+/// scx's known gaps.
+pub fn slice7_scx_gaps() -> Vec<ScxGap7> {
+    vec![ScxGap7 {
+        case: "meet-equal-crossed-cylinders",
+        shows: "LooseSection",
+        reason: "`intersect` of two equal cylinders crossed at right angles stops at Defect(LooseSection): the two ellipses meet at two points of the seam planes, which stage 4 reads as loose sections; found by DT4, to the Boolean's owner (BO10b's successor)",
+    }]
+}
+
+/// The pin's contradictions of truth, found by `t_slice7`.
+pub fn slice7() -> Vec<PinDefect7> {
+    vec![
+        PinDefect7 {
+            case: "revolve-circle-horn-torus",
+            what: "volume",
+            reason: "the pin's `revolve` of a circle touching the axis (a horn torus, WR-590) does not finish as a solid: `NotSolidBecause(Invalid)`; truth is 2 pi^2 R r^2",
+        },
+        PinDefect7 {
+            case: "revolve-circle-horn-torus",
+            what: "area",
+            reason: "as the volume: the same refusal, no body to measure",
+        },
+    ]
+}
+
+/// What differs by design.
+pub fn slice7_by_design() -> Vec<ByDesign7> {
+    vec![]
+}
