@@ -181,9 +181,9 @@ impl<'d> Assembly<'d> {
             .add_face(FaceRecord::new(surface, sides, records))?)
     }
 
-    /// Adds the face on `surface` whose front is the outside and whose back is the solid,
-    /// with `loops` whose uses carry their own pcurves: for a surface no exact form maps
-    /// edges onto.
+    /// Adds the face on `surface` whose front is the outside and whose back is the solid, with
+    /// loops written out, pcurves and all: for a surface `Draft::exact_loops` has no pcurves
+    /// on, where the constructor knows them exactly (a loft's walls on its skin).
     pub(crate) fn face_records(
         &mut self,
         surface: Surface,
