@@ -9,6 +9,10 @@
 //! group). [`Reader`] adds the file's section structure: `SECTION`, a name, groups, `ENDSEC`,
 //! and `EOF`.
 //!
+//! Writing is [`write_dxf`] (research 79 DX4): planar paths to R12 and R2000 entities through
+//! `scx-planar`'s certified conversion, every real spelled as the shortest decimal that reads
+//! back to the same bits ([`spell_real`]).
+//!
 //! - Every call takes the [`Budget`](scx_num::budget::Budget) and
 //!   [`Stop`](scx_num::budget::Stop) it works under; a group costs one unit and one more per
 //!   64 bytes it spans.
@@ -21,9 +25,16 @@
 //! Value Types" table); the binary layout is the reference's "Binary DXF" section.
 
 mod error;
+mod number;
 mod reader;
 mod tokens;
+mod write;
 
 pub use error::{DxfCause, DxfError, Malformed, Unsupported};
+pub use number::{MIN_ELLIPSE_RATIO, dxf_encoding, spell_real};
 pub use reader::{Item, Reader};
 pub use tokens::{Format, Group, Tokens, Value, ValueKind, value_kind};
+pub use write::{
+    EntityCounts, FreeForm, FreeFormKind, PathJoin, Version, WriteCause, WriteOptions,
+    WriteRefusal, WrittenDxf, write_dxf, write_shapes,
+};
