@@ -18,6 +18,11 @@
 )]
 
 use core::f64::consts::PI;
+use std::sync::Arc;
+
+use scx_curve::{Curve, Line};
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -26,7 +31,9 @@ use scx_num::hash::Rng;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Closest, Cone, Cylinder, Foot, Inversion, Plane, Sphere, Torus};
+use scx_surface::{
+    Closest, Cone, Cylinder, Foot, Inversion, Plane, Procedural, Revolution, Sphere, Surface, Torus,
+};
 use scx_testkit::analytic;
 use scx_testkit::dd::Dd;
 use scx_testkit::project::{Locus, Nappes};
@@ -489,4 +496,62 @@ fn invert_places_the_foot_against_the_domain() {
     assert!(!tor.invert(nan, None).is_inside());
     let cone = Cone::new(at(o), Length::from_mm(2.0), 0.5, Sense::Forward).unwrap();
     assert!(!cone.invert(nan, None).is_inside());
+}
+
+// Ported from the pin (81 §9): a revolution's inversion where the profile is a line.
+
+fn revolved(at: Point3, along: Vec3, over: (f64, f64)) -> Surface {
+    let line = Curve::Line(Line::new(at, along).unwrap());
+    let rev = Revolution::new(
+        &line,
+        Extent1d::new(over.0, over.1).unwrap(),
+        Point3::ORIGIN,
+        Vec3::Z,
+    )
+    .unwrap();
+    Surface::Procedural(Arc::new(Procedural::new(rev).unwrap()))
+}
+
+fn revolved_foot(s: &Surface, p: Point3) -> Foot<Point2> {
+    *s.invert(p, None, None, &mut Budget::new(1_000_000), &Stop::new())
+        .unwrap()
+        .foot()
+}
+
+/// A line crossing the axis revolves to a double cone; points on either nappe, on either
+/// side of the axis, invert onto themselves.
+#[test]
+fn a_profile_crossing_the_axis_inverts_on_both_sides() {
+    let s = revolved(
+        Point3::new(1.0, 0.0, 0.0),
+        Vec3::new(1.0, 0.0, 1.0),
+        (-5.0, 5.0),
+    );
+    for p in [
+        Point3::new(-2.0, 0.0, -3.0),
+        Point3::new(0.0, -2.0, -3.0),
+        Point3::new(2.0, 0.0, 1.0),
+        Point3::new(0.0, 2.0, 1.0),
+    ] {
+        let f = revolved_foot(&s, p);
+        assert!(f.distance <= 1e-9, "{p:?}: {f:?}");
+        assert!(s.point(f.at).distance(p) <= 1e-9, "{p:?}: {f:?}");
+    }
+}
+
+/// The line (2, 0, 0) to (1, 0, 3) about z: (0, 3, 1.5) drops at 0.35 along the meridian it
+/// lies in, to (0, 1.65, 1.05), at 4.5 / sqrt 10.
+#[test]
+fn a_point_drops_onto_a_revolved_cone_in_its_meridian() {
+    let s = revolved(
+        Point3::new(2.0, 0.0, 0.0),
+        Vec3::new(-1.0, 0.0, 3.0),
+        (0.0, 1.0),
+    );
+    let f = revolved_foot(&s, Point3::new(0.0, 3.0, 1.5));
+    assert!((f.distance - 4.5 / 10f64.sqrt()).abs() <= 1e-9, "{f:?}");
+    assert!(
+        s.point(f.at).distance(Point3::new(0.0, 1.65, 1.05)) <= 1e-9,
+        "{f:?}"
+    );
 }

@@ -100,9 +100,10 @@ fn product(a: f64, b: f64) -> f64 {
     let (ba, bb) = (a.to_bits(), b.to_bits());
     let (ea, eb) = ((ba >> 52) & 0x7ff, (bb >> 52) & 0x7ff);
     // |a b| < 2^(ea + eb - 2044): under 2^-1075 (rounds to 0, no assist) for ea + eb <= 969;
-    // at least 2^-1022 (normal) for ea + eb >= 1024; subnormal inputs (e = 0) and
-    // infinities or NaNs (e = 0x7ff) take the floating product
-    if ea == 0 || eb == 0 || ea == 0x7ff || eb == 0x7ff || ea + eb <= 969 || ea + eb >= 1024 {
+    // at least 2^-1022 (normal) for ea + eb >= 1024, which takes in every infinity or NaN
+    // (e = 0x7ff); one range test lets nearly every product through, and subnormal inputs
+    // (e = 0) inside the range take the floating product too
+    if !(970..1024).contains(&(ea + eb)) || ea == 0 || eb == 0 {
         return a * b;
     }
     product_subnormal(a, b).unwrap_or(a * b)
@@ -179,6 +180,7 @@ pub struct Ivl {
 
 impl From<f64> for Ivl {
     /// `sm_Ivl(double d)`: the point interval `[d, d]`.
+    #[inline]
     fn from(d: f64) -> Self {
         Self { lo: d, hi: d }
     }
@@ -199,6 +201,7 @@ impl Ivl {
 
     /// `sm_Checked`: `[a, b]` rounded outward, or the whole line if either is NaN.
     #[must_use]
+    #[inline]
     pub fn checked(a: f64, b: f64) -> Self {
         if a.is_nan() || b.is_nan() {
             Self::whole()
@@ -374,6 +377,7 @@ impl Ivl {
 
 impl Add for Ivl {
     type Output = Self;
+    #[inline]
     fn add(self, b: Self) -> Self {
         Self::checked(self.lo + b.lo, self.hi + b.hi)
     }
@@ -381,6 +385,7 @@ impl Add for Ivl {
 
 impl Sub for Ivl {
     type Output = Self;
+    #[inline]
     fn sub(self, b: Self) -> Self {
         Self::checked(self.lo - b.hi, self.hi - b.lo)
     }
@@ -388,6 +393,7 @@ impl Sub for Ivl {
 
 impl Mul for Ivl {
     type Output = Self;
+    #[inline]
     fn mul(self, b: Self) -> Self {
         // A point factor (an exact net coordinate, a weight): the four products are two,
         // each twice. The min and max, the NaN test and the signed zeros come out as the four
@@ -403,8 +409,17 @@ impl Mul for Ivl {
 }
 
 impl Ivl {
-    /// The product by the four end products, whatever the factors.
+    /// The product by the factors' signs where both are finite and in order, else by the four
+    /// end products: the same bits either way.
+    #[inline]
     fn general_product(self, b: Self) -> Self {
+        self.signed_product(b)
+            .unwrap_or_else(|| self.four_products(b))
+    }
+
+    /// The running minimum and maximum of the four end products, any NaN among them the
+    /// whole line.
+    fn four_products(self, b: Self) -> Self {
         let p0 = product(self.lo, b.lo);
         let rest = [
             product(self.lo, b.hi),
@@ -421,6 +436,55 @@ impl Ivl {
             hi = cmax(hi, pi);
         }
         Self::checked(lo, hi)
+    }
+
+    /// [`Self::four_products`] by the factors' signs, two end products where neither factor
+    /// holds 0 inside it and four where both do; `None` unless both are finite and in order.
+    ///
+    /// The same bits. The product rounded to nearest is monotone in each factor, so for
+    /// ordered factors the end products these cases pick are the least and the greatest of
+    /// the four as values: `a.lo >= 0` gives every `x` of `a` non-negative, and so on. Two
+    /// doubles of one value differ only as `0` and `-0`, which [`Self::checked`] takes to the
+    /// same ends (`-1e-300` and `1e-300`). Finite factors give no NaN product, so the four's
+    /// NaN test never passes either.
+    #[inline]
+    fn signed_product(self, b: Self) -> Option<Self> {
+        let a = self;
+        // Each comparison fails for a NaN; with the order, these make all four ends finite.
+        let finite = a.lo > f64::NEG_INFINITY
+            && a.hi < f64::INFINITY
+            && b.lo > f64::NEG_INFINITY
+            && b.hi < f64::INFINITY;
+        if !(finite && a.lo <= a.hi && b.lo <= b.hi) {
+            return None;
+        }
+        let (lo, hi) = if a.lo >= 0.0 {
+            if b.lo >= 0.0 {
+                (product(a.lo, b.lo), product(a.hi, b.hi))
+            } else if b.hi <= 0.0 {
+                (product(a.hi, b.lo), product(a.lo, b.hi))
+            } else {
+                (product(a.hi, b.lo), product(a.hi, b.hi))
+            }
+        } else if a.hi <= 0.0 {
+            if b.lo >= 0.0 {
+                (product(a.lo, b.hi), product(a.hi, b.lo))
+            } else if b.hi <= 0.0 {
+                (product(a.hi, b.hi), product(a.lo, b.lo))
+            } else {
+                (product(a.lo, b.hi), product(a.lo, b.lo))
+            }
+        } else if b.lo >= 0.0 {
+            (product(a.lo, b.hi), product(a.hi, b.hi))
+        } else if b.hi <= 0.0 {
+            (product(a.hi, b.lo), product(a.lo, b.lo))
+        } else {
+            (
+                cmin(product(a.lo, b.hi), product(a.hi, b.lo)),
+                cmax(product(a.lo, b.lo), product(a.hi, b.hi)),
+            )
+        };
+        Some(Self::checked(lo, hi))
     }
 }
 
@@ -440,6 +504,7 @@ fn point_times(x: Ivl, c: f64) -> Ivl {
 
 impl Div for Ivl {
     type Output = Self;
+    #[inline]
     fn div(self, b: Self) -> Self {
         let excludes_zero = b.lo > 0.0 || b.hi < 0.0;
         if !excludes_zero {
@@ -452,6 +517,60 @@ impl Div for Ivl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The product by the factors' signs is the four-product one bit for bit, on random and
+    /// special ends (signed zeros, infinities, NaN, subnormals, overflow), ordered or not.
+    #[test]
+    fn the_sign_cases_give_the_four_products_bit_for_bit() {
+        let mut pool = vec![
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+            f64::MIN_POSITIVE,
+            -f64::MIN_POSITIVE / 4.0,
+            1e-300,
+            -1e-300,
+            1e-8,
+            1e300,
+            -1e300,
+            f64::MAX,
+            5e-324,
+        ];
+        let mut state = 0x2545_F491_4F6C_DD1D_u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..24 {
+            let m = (next() >> 11) as f64 / (1_u64 << 53) as f64 - 0.5;
+            let e = (next() % 80) as i32 - 40;
+            pool.push(m * crate::fmath::powi(2.0, e * 8));
+        }
+        let ivls: Vec<Ivl> = pool
+            .iter()
+            .flat_map(|&l| pool.iter().map(move |&h| Ivl { lo: l, hi: h }))
+            .collect();
+        let mut taken = 0_usize;
+        for &a in &ivls {
+            for &b in &ivls {
+                let y = a.four_products(b);
+                let x = a.general_product(b);
+                assert!(
+                    x.lo.to_bits() == y.lo.to_bits() && x.hi.to_bits() == y.hi.to_bits(),
+                    "{a:?} * {b:?}: {x:?} against {y:?}"
+                );
+                taken += usize::from(a.signed_product(b).is_some());
+            }
+        }
+        // Most pairs of this pool are finite and in order; the sign cases were met.
+        assert!(taken > ivls.len() * ivls.len() / 8, "{taken}");
+    }
 
     /// A product with a point factor is the four-product one bit for bit, on random and
     /// special ends (signed zeros, infinities, NaN, subnormals), the point on either side.
@@ -487,7 +606,7 @@ mod tests {
             pool.push(m * crate::fmath::powi(2.0, e * 8));
         }
         let same = |a: Ivl, b: Ivl| {
-            let (x, y) = (a * b, a.general_product(b));
+            let (x, y) = (a * b, a.four_products(b));
             assert!(
                 x.lo.to_bits() == y.lo.to_bits() && x.hi.to_bits() == y.hi.to_bits(),
                 "{a:?} * {b:?}: {x:?} against {y:?}"

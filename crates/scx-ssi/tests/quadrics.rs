@@ -1027,3 +1027,108 @@ fn a_sphere_touches_a_cylinder_or_torus_off_its_axis() {
     );
     touch("moved", &moved, &mb, arr(to([0.0, 2.0, 3.0])));
 }
+
+// ------------------------------------------- ported from the pin (81 §9): unequal extents
+
+/// Two radius-5 cylinders along z, the second's axis at `(e, 0)`, over the heights `ha` and
+/// `hb` from frames at height `z0`.
+fn upright(e: f64, z0: f64, ha: [f64; 2], hb: [f64; 2]) -> (Side, Side) {
+    let at = |x: f64| frame(p(x, 0.0, z0), v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0));
+    (
+        cylinder(at(0.0), 5.0, Sense::Forward, TURN, ha),
+        cylinder(at(e), 5.0, Sense::Forward, TURN, hb),
+    )
+}
+
+/// The answer is one line along z through each of `xy`, each running from `z[0]` to `z[1]`
+/// (the overlap of both extents), and each `contact`.
+fn axial_lines(name: &str, a: &Side, b: &Side, xy: &[(f64, f64)], z: [f64; 2], contact: Contact) {
+    let (curves, points) = pieces(name, solve(a, b));
+    assert!(points.is_empty(), "{name}: {points:?}");
+    assert_eq!(curves.len(), xy.len(), "{name}: {curves:?}");
+    for c in &curves {
+        assert_eq!(c.contact, contact, "{name}");
+        let qs = samples(c, 8);
+        let line = xy
+            .iter()
+            .find(|&&(x, y)| fmath::hypot(qs[0].x - x, qs[0].y - y) <= NEAR)
+            .unwrap_or_else(|| panic!("{name}: {:?} on no line", qs[0]));
+        for q in &qs {
+            assert!(
+                fmath::hypot(q.x - line.0, q.y - line.1) <= NEAR,
+                "{name}: {q:?}"
+            );
+        }
+        let (lo, hi) = (qs[0].z.min(qs[8].z), qs[0].z.max(qs[8].z));
+        assert!(
+            (lo - z[0]).abs() <= NEAR && (hi - z[1]).abs() <= NEAR,
+            "{name}: from {lo} to {hi}"
+        );
+    }
+    for &(x, y) in xy {
+        assert!(
+            curves.iter().any(|c| fmath::hypot(
+                c.curve.point(c.span.min()).x - x,
+                c.curve.point(c.span.min()).y - y
+            ) <= NEAR),
+            "{name}: no line at ({x}, {y})"
+        );
+    }
+}
+
+/// Axes 6 apart cross in the lines at `(3, +-4)`; 10 apart touch along `(5, 0)`. Each line
+/// runs over the overlap of the two extents, whichever face ends first, in either order.
+#[test]
+fn parallel_cylinders_end_their_lines_where_either_extent_ends() {
+    let cross = [(3.0, 4.0), (3.0, -4.0)];
+    for (ha, hb, z) in [
+        ([1.0, 4.0], [2.0, 5.0], [2.0, 4.0]),
+        ([0.0, 4.0], [-20.0, 20.0], [0.0, 4.0]),
+        ([0.0, 4.0], [0.0, 12.0], [0.0, 4.0]),
+        ([0.0, 12.0], [0.0, 4.0], [0.0, 4.0]),
+    ] {
+        let (a, b) = upright(6.0, 0.0, ha, hb);
+        let name = format!("crossing {ha:?} {hb:?}");
+        axial_lines(&name, &a, &b, &cross, z, Contact::Transversal);
+        axial_lines(&name, &b, &a, &cross, z, Contact::Transversal);
+        let (a, b) = upright(10.0, 0.0, ha, hb);
+        let name = format!("touching {ha:?} {hb:?}");
+        axial_lines(&name, &a, &b, &[(5.0, 0.0)], z, Contact::Tangent);
+    }
+    // Frames below the origin: heights [1, 11] and [0, 12] from z = -1 overlap on [0, 10].
+    let (a, b) = upright(6.0, -1.0, [1.0, 11.0], [0.0, 12.0]);
+    axial_lines("lowered", &a, &b, &cross, [0.0, 10.0], Contact::Transversal);
+    axial_lines("lowered", &b, &a, &cross, [0.0, 10.0], Contact::Transversal);
+}
+
+/// Extents apart along the axis share nothing; extents that abut at z = 4 share only the two
+/// points `(3, +-4, 4)` of the crossing lines.
+#[test]
+fn parallel_cylinders_apart_or_abutting_along_their_axes() {
+    let (a, b) = upright(6.0, 0.0, [1.0, 4.0], [5.0, 9.0]);
+    let (curves, points) = pieces("apart", solve(&a, &b));
+    assert!(
+        curves.is_empty() && points.is_empty(),
+        "{curves:?} {points:?}"
+    );
+    let (a, b) = upright(6.0, 0.0, [1.0, 4.0], [4.0, 9.0]);
+    let (curves, points) = pieces("abutting", solve(&a, &b));
+    let mut at: Vec<Point3> = points.iter().map(|x| x.point).collect();
+    for c in &curves {
+        at.extend(samples(c, 4));
+    }
+    let want = [p(3.0, 4.0, 4.0), p(3.0, -4.0, 4.0)];
+    assert!(!at.is_empty());
+    for q in &at {
+        assert!(
+            want.iter().any(|w| w.distance(*q) <= NEAR),
+            "abutting: {q:?}"
+        );
+    }
+    for w in &want {
+        assert!(
+            at.iter().any(|q| w.distance(*q) <= NEAR),
+            "abutting: {w:?} missing"
+        );
+    }
+}

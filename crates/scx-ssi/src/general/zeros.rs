@@ -299,7 +299,7 @@ pub(super) trait Rules: Sized {
     const CRITICAL: bool = false;
 
     /// Whether a curve along a rim edge is answered as that edge ([`RimSpan`], research 73
-    /// §32) rather than refused: the field is within the margin all along the edge,
+    /// §34) rather than refused: the field is within the margin all along the edge,
     /// strictly monotone off it, and its zeros in the square lie within an eighth of the
     /// tolerance of it in space.
     const RIM: bool = false;
@@ -661,7 +661,7 @@ enum Class {
 }
 
 /// A span of a cell's rim edge that is the zero set of every square it bounds (research
-/// 73 §32): the field is within the rules' margin all along it ([`Rules::rim_within`]),
+/// 73 §34): the field is within the rules' margin all along it ([`Rules::rim_within`]),
 /// and its quotient off the edge, `h = (g - g|edge) / d` (`d` the distance from the edge
 /// in the square's unit square), is strictly signed past its rounding. Every zero of the
 /// exact field in the square then lies within `strip` (in space) of the edge, and the
@@ -839,14 +839,9 @@ impl<R: Rules> Cell<'_, R> {
             Screen::Keep(bbox) => (bbox, false),
             Screen::Band(bbox) => (bbox, true),
         };
-        if let Some(k) = self.runs_along_the_rim(q) {
-            if R::RIM
-                && let Some(span) = self.rim_span(q, k)
-            {
-                return Ok((Class::Rim(span), bbox));
-            }
-            return Err(self.stall(StallWhy::AlongRim, q, bbox));
-        }
+        // Any answer of the critical test puts the square's zeros in a disc about one
+        // point, so no curve runs along its rim: a touch on the rim is found (or refined
+        // toward) as one inside, before the rim is refused.
         if let Some(b) = &bbox {
             match self.rules.critical(self, q, b) {
                 Some(Critical::Clear | Critical::Signed) => return Ok((Class::Drop, bbox)),
@@ -855,6 +850,14 @@ impl<R: Rules> Cell<'_, R> {
                 Some(Critical::Loop) => return Ok((Class::Loop, bbox)),
                 None => {}
             }
+        }
+        if let Some(k) = self.runs_along_the_rim(q) {
+            if R::RIM
+                && let Some(span) = self.rim_span(q, k)
+            {
+                return Ok((Class::Rim(span), bbox));
+            }
+            return Err(self.stall(StallWhy::AlongRim, q, bbox));
         }
         if strict_sign(&q.g.deriv_v()).is_some() {
             return Ok((Class::Graph(true), bbox));
@@ -923,7 +926,7 @@ impl<R: Rules> Cell<'_, R> {
         })
     }
 
-    /// The rim span of `q` along its rim edge `k` (research 73 §32), or `None` when the
+    /// The rim span of `q` along its rim edge `k` (research 73 §34), or `None` when the
     /// quotient off the edge is not strictly signed or the strip it bounds is wider than
     /// an eighth of the tolerance in space (the surfaces then meet at a small angle along
     /// the rim, or the curve leaves it: refused as before).

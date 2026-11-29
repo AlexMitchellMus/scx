@@ -565,7 +565,7 @@ fn a_parallel_plane_is_coincident_only_within_the_accuracy() {
 // --- the rim ----------------------------------------------------------------------------
 
 /// A plane through the edge `u = 0` of a NURBS plane: the curve runs along the rim, where
-/// the grid's signs cannot see it, and is answered as that edge (research 73 §32): one
+/// the grid's signs cannot see it, and is answered as that edge (research 73 §34): one
 /// branch from the corner `(0, 0)` to `(0, 2)`, every point on the wall within the
 /// tolerance. The same plane a little inside crosses the patch and is traced. (Before `SM6e`
 /// this pair was refused, research 73 §19; the refusal is replaced on purpose.)
@@ -659,7 +659,7 @@ fn the_field_answer_is_the_same_bits_under_any_budget_that_suffices() {
 /// once, by the piece on whichever side the grid's signs see it. Over the whole torus the
 /// outer circle lies on the rims `v = 0` and `v = 1` (one seam, not marked periodic in the
 /// NURBS form): it is answered as the rim once, its copy on the high side dropped (research
-/// 73 §32), so the answer is the two circles. (Before `SM6e` the whole torus was refused.)
+/// 73 §34), so the answer is the two circles. (Before `SM6e` the whole torus was refused.)
 #[test]
 fn a_curve_along_a_knot_line_is_traced_once() {
     let torus = Surface::Torus(
@@ -968,5 +968,79 @@ fn the_field_path_answers_the_sm0_nodes_or_refuses_at_the_node() {
             crossings[0].point
         );
         holds(&case, &t);
+    }
+}
+
+/// A plane touching a torus's outside where its box's seam rim runs (`u = 0`, `v = 0`)
+/// or at `u = 1/4` on the rim `v = 0`: the touch is certified as one isolated point at
+/// the truth, in both operand orders and at two resolutions, with no branch. Before
+/// `SM9c` the corner square stalled along the rim (73 §32): the critical test ran after the
+/// rim check, and a rim edge strictly signed but within the coincidence was taken for a
+/// curve along it.
+#[test]
+fn a_touch_on_a_seam_rim_is_certified() {
+    let z = |o: [f64; 3]| frame(o, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    for (big, small) in [(3.0, 1.0), (5.0, 1.5)] {
+        let d = big + small;
+        let torus =
+            Surface::Torus(Torus::new(z([0.0; 3]), mm(big), mm(small), Sense::Forward).unwrap());
+        let planes = [
+            (
+                Surface::Plane(Plane::new(frame(
+                    [0.0, d, 0.0],
+                    [0.0, 1.0, 0.0],
+                    [1.0, 0.0, 0.0],
+                ))),
+                Point3::new(0.0, d, 0.0),
+            ),
+            (
+                Surface::Plane(Plane::new(frame(
+                    [d, 0.0, 0.0],
+                    [1.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0],
+                ))),
+                Point3::new(d, 0.0, 0.0),
+            ),
+        ];
+        let pe = rect(-3.0, -3.0, 3.0, 3.0);
+        let te = rect(0.0, 0.0, 1.0, 1.0);
+        for (plane, at) in planes {
+            for r in [1e-9, 1e-5] {
+                let res = Resolution::new(mm(r)).unwrap();
+                let a = Accuracy::new(mm(ACC)).unwrap();
+                let zone = scx_num::units::coincident(res, a, a);
+                for swapped in [false, true] {
+                    let ((s0, e0), (s1, e1)) = if swapped {
+                        ((&plane, &pe), (&torus, &te))
+                    } else {
+                        ((&torus, &te), (&plane, &pe))
+                    };
+                    let t = intersect(
+                        s0,
+                        e0,
+                        s1,
+                        e1,
+                        [a, a],
+                        res,
+                        zone,
+                        &mut Budget::unlimited(),
+                        &Stop::new(),
+                    )
+                    .unwrap_or_else(|e| panic!("{big} {at:?} res {r} swapped {swapped}: {e:?}"));
+                    let case = format!("{big} {at:?} res {r} swapped {swapped}");
+                    assert!(
+                        t.branches.is_empty(),
+                        "{case}: {} branches",
+                        t.branches.len()
+                    );
+                    assert_eq!(t.touches.len(), 1, "{case}: {:?}", t.touches);
+                    assert!(
+                        dist(t.touches[0].point, at) <= ACC,
+                        "{case}: {:?}",
+                        t.touches
+                    );
+                }
+            }
+        }
     }
 }

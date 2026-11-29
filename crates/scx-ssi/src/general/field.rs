@@ -342,7 +342,9 @@ impl Rules for FieldRules<'_> {
     }
 
     fn rim_within(&self, g: &Bounded, wk: Option<&Bounded>) -> bool {
-        wk.is_some_and(|wk| within(g, wk, self.b.coincident))
+        // An edge signed past the exact threshold holds no zero, so no curve runs along
+        // it however close the surfaces come there (beside a touch on the rim).
+        wk.is_some_and(|wk| within(g, wk, self.b.coincident) && !signed_past(g, wk, self.b.exact))
     }
 
     fn at_floor(&self, _: f64, bbox: Option<&Extent3d>) -> bool {
@@ -1380,7 +1382,7 @@ fn side_point(side: usize, fixed: f64, along: f64) -> Point2 {
     }
 }
 
-/// The rim spans of every cell (research 73 §32), as chains along the extent's sides: the
+/// The rim spans of every cell (research 73 §34), as chains along the extent's sides: the
 /// spans of one side that abut (bit for bit, as the cells' edges do) are one run, its
 /// vertices on the rim isocurve as many as keep each chord's sag within half of `bar`, each
 /// with the run's strip as its distance bound. A run on the high side of a parameter whose
