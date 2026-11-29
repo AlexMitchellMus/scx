@@ -270,7 +270,6 @@ pub(super) fn controls(
     let (a1, a2) = ([u1, v1], [u2, v2]);
     let (c, d) = sol.spine;
     let r = sol.feet.r;
-    let zz = std::time::Instant::now();
     let ctx = Ctx {
         supports: [
             (s1.surface(), h1, g1, [u1, v1]),
@@ -307,9 +306,7 @@ pub(super) fn controls(
             }
         }
     }
-    eprintln!("ZZ jac {:?}", zz.elapsed());
     let inv = inverse(&jac).ok_or(Fail::Over)?;
-    eprintln!("ZZ inv {:?}", zz.elapsed());
 
     // the chord iteration: pass `j` fixes the coefficient `e^j`, the form of order `n` takes
     // them to `e^n`
@@ -322,7 +319,6 @@ pub(super) fn controls(
             _ => pass::<5>(&ctx, &inv, &mut delta, j)?,
         }
     }
-    eprintln!("ZZ passes {:?}", zz.elapsed());
     let (p1, p2) = match n {
         2 => ends::<3>(&ctx, &delta)?,
         3 => ends::<4>(&ctx, &delta)?,
@@ -347,9 +343,7 @@ pub(super) fn controls(
     // the weight's series along the spine parameter, from the cosine between the radii (the normals' dot product, free of the feet's travel)
     let [m1, m2] = sol.feet.m;
     let cos = m1.dot(m2);
-    eprintln!("ZZ ends {:?}", zz.elapsed());
     let ws = memo.weight_series(n, cos.c).ok_or(Fail::Over)?;
-    eprintln!("ZZ wser {:?}", zz.elapsed());
     let form = form_in(n, Ser::of(ws));
     let [fa, fb] = &form.g;
     let mut out = Vec::with_capacity(form.w.len());
@@ -365,6 +359,5 @@ pub(super) fn controls(
         }
         out.push(h);
     }
-    eprintln!("ZZ form {:?}", zz.elapsed());
     Ok(out)
 }

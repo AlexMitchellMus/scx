@@ -297,7 +297,6 @@ pub(crate) fn certified(n: usize, w: f64, tol: f64) -> Option<(Ivl, usize)> {
 /// about `w0`: Cauchy gives `|c_m| <= M / rho^m`, and for `rho <= 1` and `m < K` that is at
 /// most `M / rho^(K-1)`.
 pub(crate) fn derivatives<const K: usize>(n: usize, w0: Ivl, tol: f64) -> Option<Tay<Ivl, K>> {
-    let zz = std::time::Instant::now();
     let gap = pole_gap(w0.lo)?.min(pole_gap(w0.hi)?);
     // the disc stays a quarter of the way to the nearest pole, and inside the unit disc
     let rho = (0.25 * gap).min(0.5);
@@ -367,7 +366,6 @@ pub(crate) fn derivatives<const K: usize>(n: usize, w0: Ivl, tol: f64) -> Option
             }
         }
     }
-    eprintln!("ZZ derivs panels {panels} {:?}", zz.elapsed());
     let mut out = Tay::<Ivl, K>::zero();
     for (k, (lo, hi)) in low.iter().zip(&high).enumerate() {
         let v = Ivl::new(lo.get().lo, hi.get().hi);
