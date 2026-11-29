@@ -35,7 +35,10 @@ mod winding;
 pub use cross::{CrossError, Crossings, Curve2, Meet, Overlap, Pending, Which, crossings};
 pub use ellipse_arc::{EllipseArc2, EllipseArcError};
 pub use error::{Degenerate, LoopId, PlanarError, SegmentRef};
-pub use offset::{Corner, Draft, Event, EventKind, Offset, OffsetError, Section, offset};
+pub use offset::{
+    Corner, Draft, Event, EventKind, Joint, JointPlan, Offset, OffsetError, PieceCarrier,
+    PlanPiece, PlanRing, Section, offset,
+};
 pub use polyline::{
     PolylineClosest, PolylineCrossings, PolylineError, PolylineMeet, PolylineOverlap,
     polyline_closest, polyline_crossings, tangent_circles, tangent_segment_circle,

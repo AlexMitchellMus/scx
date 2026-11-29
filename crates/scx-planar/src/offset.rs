@@ -38,7 +38,7 @@ use scx_num::certified::Verdict;
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
 use scx_num::frame::Sense;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 
 use crate::cert::Iv;
 use crate::error::{LoopId, SegmentRef};
@@ -156,6 +156,78 @@ pub struct Section {
     pub outer: Vec<Segment>,
     /// The holes, in the region's order.
     pub holes: Vec<Vec<Segment>>,
+}
+
+/// A moved piece's carrier at height 0. At height `h` the line is `normal·x = offset + d`
+/// and the circle's radius is `radius - s·d`, with `d = h·tan θ` and `s` 1 for
+/// [`Sense::Forward`] (counter-clockwise), -1 for [`Sense::Reversed`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum PieceCarrier {
+    /// The line `normal·x = offset`, `normal` the unit left normal of travel (into the
+    /// region).
+    Line {
+        /// The unit normal.
+        normal: Vec2,
+        /// The offset along it.
+        offset: f64,
+    },
+    /// The circle about `centre`; a radius of 0 is a corner rule's arc, which grows from
+    /// the corner.
+    Circle {
+        /// The centre.
+        centre: Point2,
+        /// The radius at height 0.
+        radius: f64,
+        /// The sense of travel about the centre.
+        sense: Sense,
+    },
+}
+
+/// How the joint between two moved pieces moves as the draft grows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Joint {
+    /// The pieces are tangent there: the joint moves along their common normal, on a line.
+    Smooth,
+    /// Two lines meet there: the joint moves on a line.
+    Lines,
+    /// A line and a circle, or two circles, meet there: the joint moves on a conic in
+    /// `(x, y, h)`, a section of the circles' cones by a plane.
+    Meet,
+}
+
+/// The joint at a piece's end: how it moves and where it starts.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct JointPlan {
+    /// How it moves.
+    pub kind: Joint,
+    /// Its place at height 0: the profile's corner (a corner rule's inserted pieces start
+    /// there too, with no length).
+    pub at: Point2,
+}
+
+/// One moved piece of a ring, in the ring's order.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlanPiece {
+    /// The segment it moves, or the segment whose corner a corner rule filled with it.
+    pub source: SegmentRef,
+    /// The profile segment it moves, in the region's orientation; `None` for a piece the
+    /// corner rule inserted (no length at height 0).
+    pub base: Option<Segment>,
+    /// Its carrier.
+    pub carrier: PieceCarrier,
+    /// The joint at its end, to the next piece; `None` for a whole circle.
+    pub end: Option<JointPlan>,
+}
+
+/// One loop's moved pieces: the outer loop first, then the holes in the region's order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanRing {
+    /// The loop.
+    pub in_loop: LoopId,
+    /// Its pieces, in the region's orientation (outer counter-clockwise, holes clockwise).
+    pub pieces: Vec<PlanPiece>,
 }
 
 /// Why an offset cannot be drafted or sectioned.
@@ -316,6 +388,77 @@ impl Offset {
         Ok(Section { outer, holes })
     }
 
+    /// The moved loops' pieces and joints: what a builder of walls needs to know of the
+    /// offset besides where the joints are ([`Offset::joints_at`]).
+    #[must_use]
+    pub fn plan(&self) -> Vec<PlanRing> {
+        self.rings
+            .iter()
+            .map(|ring| PlanRing {
+                in_loop: ring.in_loop,
+                pieces: (ring.first..ring.first + ring.len)
+                    .filter_map(|k| self.pieces.get(k))
+                    .map(|pc| PlanPiece {
+                        source: pc.src,
+                        base: pc.base,
+                        carrier: match pc.car {
+                            Carrier::Line { n, c } => PieceCarrier::Line {
+                                normal: Vec2::new(n.x, n.y),
+                                offset: c,
+                            },
+                            Carrier::Circle { c, r, s } => PieceCarrier::Circle {
+                                centre: c.pt(),
+                                radius: r,
+                                sense: if s > 0.0 {
+                                    Sense::Forward
+                                } else {
+                                    Sense::Reversed
+                                },
+                            },
+                        },
+                        end: pc.to.and_then(|v| self.verts.get(v)).map(|v| JointPlan {
+                            kind: match v.kind {
+                                Vert::Smooth { .. } => Joint::Smooth,
+                                Vert::LineLine => Joint::Lines,
+                                Vert::Meet { .. } => Joint::Meet,
+                            },
+                            at: v.at.pt(),
+                        }),
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
+    /// Where each piece's end joint is at `height`, ring by ring in [`Offset::plan`]'s
+    /// order (a whole circle's ring has none), up to and including the first event: at
+    /// the event's height the joints of a closing coincide at its point or along its
+    /// segment, within the rounding of their own formulas.
+    pub fn joints_at(&self, height: f64) -> Result<Vec<Vec<Point2>>, OffsetError> {
+        if !(height.is_finite() && height >= 0.0) {
+            return Err(OffsetError::HeightOutOfRange { height });
+        }
+        if let Some(e) = &self.first
+            && height > e.bracket[1].max(e.height)
+        {
+            return Err(OffsetError::PastEvent {
+                height,
+                event: e.bracket[0],
+            });
+        }
+        let d = height * self.slope;
+        Ok(self
+            .rings
+            .iter()
+            .map(|ring| {
+                (ring.first..ring.first + ring.len)
+                    .filter_map(|k| self.pieces.get(k)?.to)
+                    .filter_map(|v| self.pos(v, d).map(V::pt))
+                    .collect()
+            })
+            .collect())
+    }
+
     fn piece_at(&self, k: usize, d: f64) -> Option<Segment> {
         let pc = self.pieces.get(k)?;
         let sense = |s: f64| {
@@ -363,6 +506,7 @@ impl Offset {
                     s: sigma(*sense),
                 },
                 src: src(0),
+                base: Some(Segment::circle(*centre, *radius, *sense)),
                 from: None,
                 to: None,
             });
@@ -380,6 +524,7 @@ impl Offset {
             self.pieces.push(Piece {
                 car: carrier(a),
                 src: src(i),
+                base: Some(*a),
                 from: None,
                 to: None,
             });
@@ -406,6 +551,7 @@ impl Offset {
                         s: turn.signum(),
                     },
                     src: src(i),
+                    base: None,
                     from: None,
                     to: None,
                 });
@@ -421,6 +567,7 @@ impl Offset {
                             c: n_in.dot(p),
                         },
                         src: src(i),
+                        base: None,
                         from: None,
                         to: None,
                     });
@@ -435,6 +582,7 @@ impl Offset {
                             c: n_out.dot(p),
                         },
                         src: src((i + 1) % n),
+                        base: None,
                         from: None,
                         to: None,
                     });
@@ -995,6 +1143,8 @@ struct Ring {
 struct Piece {
     car: Carrier,
     src: SegmentRef,
+    /// The profile segment it moves, `None` for a piece a corner rule inserted.
+    base: Option<Segment>,
     from: Option<usize>,
     to: Option<usize>,
 }
