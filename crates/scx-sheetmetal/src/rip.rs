@@ -48,19 +48,6 @@ pub(crate) struct RipBand {
     pub(crate) bound: Option<FitBound>,
 }
 
-/// The surface's metric at the parameters `q`: `[E, F, G]`, lengths on the surface of
-/// parameter steps.
-fn metric(surface: &Surface, q: Point2) -> [f64; 3] {
-    match *surface {
-        Surface::Plane => [1.0, 0.0, 1.0],
-        Surface::Cylinder { radius, .. } => [1.0, 0.0, radius.mm() * radius.mm()],
-        Surface::Cone { half_angle, .. } => {
-            let round = q.x * scx_num::fmath::sin(half_angle);
-            [1.0, 0.0, round * round]
-        }
-    }
-}
-
 /// What rip `rip` of joint `id` takes from each of its panels `(a, b)`: `None` for a side it
 /// cuts nothing from. Each panel is cut back square to the edge on its own surface toward its
 /// material (the `a` panel's on the left of the edge's way, the `b` panel's on its right), by
@@ -171,7 +158,7 @@ pub(crate) fn rip_bands(
 /// The parameter step at `q` square to `way` on `surface`, toward `side` of it (1 its left, −1
 /// its right), a unit long on the surface. `None` where there is none.
 fn square(surface: &Surface, q: Point2, way: Vec2, side: f64) -> Option<Vec2> {
-    let [e, f, g] = metric(surface, q);
+    let [e, f, g] = surface.metric(q);
     let dot = |x: Vec2, y: Vec2| x.x * y.x * e + (x.x * y.y + x.y * y.x) * f + x.y * y.y * g;
     let across = perp(way) * side;
     let ww = dot(way, way);
