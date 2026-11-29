@@ -635,16 +635,7 @@ impl Run<'_, '_> {
         let d = view.d().as_vec();
         let mut out = Vec::with_capacity(traced.len());
         for t in traced {
-            let (on_face, meets) = match &bounds {
-                Ok(segs) => self.trim_traced(&t, segs, d)?,
-                Err(why) => (
-                    OnFace::Undecided {
-                        over: t.range(),
-                        why: *why,
-                    },
-                    Vec::new(),
-                ),
-            };
+            let (on_face, meets) = self.trim_traced(&t, &bounds, d)?;
             if matches!(&on_face, OnFace::Proved(p) if p.is_empty()) {
                 continue;
             }
@@ -661,47 +652,78 @@ impl Run<'_, '_> {
         Ok(Ok(out))
     }
 
-    /// The part of `t` on the face: the curve is cut where it crosses a boundary segment
+    /// The part of `t` on the face: the curve is cut where it crosses the face's boundary
     /// in uv (inclusive: an extra cut changes nothing), and the middle of each span is
-    /// classified. With it, where the silhouette meets each crossed edge, refined along the
-    /// edge itself ([`Run::edge_meet`]), so the drawing's cut on the edge does not rest on
-    /// the traced curve's deviation.
+    /// classified. A straight boundary piece is crossed segment against segment; a curved
+    /// pcurve by [`Run::bend_crossings`]. With it, where the silhouette meets each crossed
+    /// edge, refined along the edge itself ([`Run::edge_meet`]), so the drawing's cut on the
+    /// edge does not rest on the traced curve's deviation.
     fn trim_traced(
         &mut self,
         t: &TracedSilhouette,
-        segs: &[Seg<'_>],
+        bounds: &Boundary<'_>,
         d: Vec3,
     ) -> Result<(OnFace, Vec<EdgeMeet>), HlrError> {
         let knots = t.uv().knots();
         let pts = t.uv().points();
+        let mut chords = Vec::with_capacity(pts.len().saturating_sub(1));
+        for (k, w) in pts.windows(2).enumerate() {
+            if let (Some(&[ax, ay]), Some(&[bx, by]), Some(&ta), Some(&tb)) =
+                (w.first(), w.last(), knots.get(k + 1), knots.get(k + 2))
+            {
+                chords.push(Chord {
+                    a: Point2::new(ax, ay),
+                    b: Point2::new(bx, by),
+                    at: [ta, tb],
+                });
+            }
+        }
         let mut splits = Vec::new();
         let mut meets = Vec::new();
-        for (k, w) in pts.windows(2).enumerate() {
-            let (Some(&[ax, ay]), Some(&[bx, by]), Some(&ta), Some(&tb)) =
-                (w.first(), w.last(), knots.get(k + 1), knots.get(k + 2))
-            else {
-                continue;
-            };
-            let (a, b) = (Point2::new(ax, ay), Point2::new(bx, by));
-            for seg in segs {
+        for ch in &chords {
+            for seg in &bounds.segs {
                 let [c, e] = seg.ends;
-                for (lam, mu) in crossing(a, b, c, e) {
-                    splits.push(lerp(ta, tb, lam));
+                for (lam, mu) in crossing(ch.a, ch.b, c, e) {
+                    splits.push(lerp(ch.at[0], ch.at[1], lam));
                     let near = lerp(seg.at[0], seg.at[1], mu);
-                    if let Some(at) = self.edge_meet(seg, near, d)?
-                        && !meets
-                            .iter()
-                            .any(|m: &EdgeMeet| m.edge == seg.edge && m.t == at)
-                    {
-                        meets.push(EdgeMeet {
-                            edge: seg.edge,
-                            t: at,
-                        });
-                    }
+                    let half = 0.5 * (seg.at[1] - seg.at[0]).abs();
+                    let at = self.edge_meet(seg.pcurve, seg.span, near, half, 4, d)?;
+                    add_meet(&mut meets, seg.edge, at, seg.span);
                 }
             }
         }
         let range = t.range();
+        for bend in &bounds.bends {
+            let Some(found) = self.bend_crossings(bend, &chords)? else {
+                return Ok((
+                    OnFace::Undecided {
+                        over: range,
+                        why: Undecided::TrimCurve { edge: bend.edge },
+                    },
+                    meets,
+                ));
+            };
+            for x in found {
+                let Some(ch) = chords.get(x.chord) else {
+                    continue;
+                };
+                splits.push(lerp(ch.at[0], ch.at[1], x.lam));
+                // From a 128th of the chord's length along the pcurve, doubling up to about
+                // eight chords: the traced crossing is within the trace's deviation of the
+                // meet, far less than a chord, and a small first step keeps a second meet
+                // nearby out of the bracket.
+                let jet = bend.pcurve.jet::<1>(x.t, Approach::Above);
+                let speed: f64 = jet.d[0].length();
+                let len: f64 = (ch.b - ch.a).length();
+                let half = if speed > 0.0 && len.is_finite() {
+                    (len / speed / 128.0).min(bend.span.length())
+                } else {
+                    bend.span.length()
+                };
+                let at = self.edge_meet(bend.pcurve, bend.span, x.t, half, 11, d)?;
+                add_meet(&mut meets, bend.edge, at, bend.span);
+            }
+        }
         let face = self.face;
         let mut keep = |x: f64| -> Result<Option<bool>, HlrError> {
             self.budget.charge(1)?;
@@ -722,19 +744,166 @@ impl Run<'_, '_> {
         Ok((on_face, meets))
     }
 
-    /// The edge's parameter where the silhouette meets `seg`'s edge, near `near` (where
-    /// the traced curve crosses the segment): a root of `g = (S_u x S_v) . d` along the
-    /// edge's pcurve, bracketed outward from `near` over at most a few segment lengths
-    /// within the pcurve's interval and halved down to rounding. `None` where `g` does not
-    /// change sign there (the traced curve only grazes the edge, or the crossing is a
-    /// collinear overlap's end with the silhouette along the edge).
-    fn edge_meet(&mut self, seg: &Seg<'_>, near: f64, d: Vec3) -> Result<Option<f64>, HlrError> {
+    /// Every crossing of the traced chords with a curved pcurve, as (chord, fraction along
+    /// it, pcurve parameter); `None` where the pcurve's enclosure is not finite, or where
+    /// the halving does not settle within [`MAX_BEND_PARTS`] parts per chord (a stretch of
+    /// pcurve lying along a chord).
+    ///
+    /// The pcurve's interval is halved, each part keeping the chords whose boxes meet its
+    /// enclosure ([`Curve2::enclose_over`], rounded outward). Against a chord `a b` the
+    /// pcurve crosses the chord's line where `f = (b - a) x (C - a)` changes sign; where the
+    /// enclosure of `f' = (b - a) x C'` ([`Curve2::enclose_jet_over`]) excludes 0, `f` is
+    /// monotone on the part and crosses at most once, found by halving on `f`'s sign and
+    /// kept when inside the chord. A chord not settled so is carried into the halves. A part
+    /// within rounding of a point cuts each chord it still holds at its middle: an extra cut
+    /// changes nothing. No crossing is missed, as the enclosures hold the curve.
+    fn bend_crossings(
+        &mut self,
+        bend: &Bend<'_>,
+        chords: &[Chord],
+    ) -> Result<Option<Vec<BendCrossing>>, HlrError> {
+        let c = bend.pcurve;
+        let scale = chords
+            .iter()
+            .flat_map(|h| [h.a.x, h.a.y, h.b.x, h.b.y])
+            .fold(1.0_f64, |m, x| m.max(x.abs()));
+        let pad = 1e-9 * scale;
+        let (lo, hi) = (bend.span.min(), bend.span.max());
+        let teps = ROUNDING * lo.abs().max(hi.abs()).max(1.0);
+        let all: Vec<usize> = (0..chords.len()).collect();
+        let limit = MAX_BEND_PARTS.saturating_mul(chords.len().max(1));
+        let mut parts = 0_usize;
+        let mut stack = vec![(lo, hi, all, 0_u32)];
+        let mut out: Vec<BendCrossing> = Vec::new();
+        while let Some((t0, t1, cand, depth)) = stack.pop() {
+            parts += 1;
+            if parts > limit {
+                return Ok(None);
+            }
+            self.budget.charge(1)?;
+            self.stop.check()?;
+            let e = if t1 > t0 {
+                c.enclose_over(t0, t1)
+            } else {
+                c.point_over(scx_num::interval::Ivl::from(t0))
+            };
+            if !(e.x.is_finite() && e.y.is_finite()) {
+                return Ok(None);
+            }
+            let held: Vec<usize> = cand
+                .into_iter()
+                .filter(|&i| {
+                    chords.get(i).is_some_and(|h| {
+                        h.a.x.min(h.b.x) - pad <= e.x.hi
+                            && e.x.lo <= h.a.x.max(h.b.x) + pad
+                            && h.a.y.min(h.b.y) - pad <= e.y.hi
+                            && e.y.lo <= h.a.y.max(h.b.y) + pad
+                    })
+                })
+                .collect();
+            if held.is_empty() {
+                continue;
+            }
+            let point = (e.x.hi - e.x.lo).max(e.y.hi - e.y.lo) <= pad;
+            if point || t1 - t0 <= teps || depth >= MAX_BEND_DEPTH {
+                let tm = 0.5 * (t0 + t1);
+                let q = c.point(tm);
+                for i in held {
+                    if let Some(h) = chords.get(i)
+                        && let Some(lam) = along(h, q)
+                    {
+                        out.push(BendCrossing {
+                            chord: i,
+                            lam,
+                            t: tm,
+                        });
+                    }
+                }
+                continue;
+            }
+            let jet = c.enclose_jet_over(t0, t1);
+            let dc = jet.d[0];
+            let mut open = Vec::new();
+            for i in held {
+                let Some(h) = chords.get(i) else {
+                    continue;
+                };
+                let r = h.b - h.a;
+                let (rx, ry) = (
+                    scx_num::interval::Ivl::from(r.x),
+                    scx_num::interval::Ivl::from(r.y),
+                );
+                let fp = rx * dc.y - ry * dc.x;
+                if !(fp.lo > 0.0 || fp.hi < 0.0) {
+                    open.push(i);
+                    continue;
+                }
+                let f = |t: f64| {
+                    let q = c.point(t) - h.a;
+                    r.x * q.y - r.y * q.x
+                };
+                let (f0, f1) = (f(t0), f(t1));
+                if (f0 > 0.0 && f1 > 0.0) || (f0 < 0.0 && f1 < 0.0) {
+                    continue;
+                }
+                let (mut a, mut b, mut fa) = (t0, t1, f0);
+                let root = loop {
+                    if fa == 0.0 {
+                        break a;
+                    }
+                    let m = 0.5 * (a + b);
+                    if m <= a || m >= b || b - a <= teps {
+                        break m;
+                    }
+                    self.budget.charge(1)?;
+                    let fm = f(m);
+                    if fm == 0.0 {
+                        break m;
+                    }
+                    if (fm < 0.0) == (fa < 0.0) {
+                        (a, fa) = (m, fm);
+                    } else {
+                        b = m;
+                    }
+                };
+                if let Some(lam) = along(h, c.point(root)) {
+                    out.push(BendCrossing {
+                        chord: i,
+                        lam,
+                        t: root,
+                    });
+                }
+            }
+            if !open.is_empty() {
+                let m = 0.5 * (t0 + t1);
+                stack.push((m, t1, open.clone(), depth + 1));
+                stack.push((t0, m, open, depth + 1));
+            }
+        }
+        Ok(Some(out))
+    }
+
+    /// The edge's parameter where the silhouette meets the edge whose pcurve is `pcurve`
+    /// over `span`, near `near` (where the traced curve crosses it): a root of
+    /// `g = (S_u x S_v) . d` along the pcurve, bracketed outward from `near` from `half`,
+    /// doubling at most `doublings - 1` times, within `span`, and halved down to rounding. `None` where
+    /// `g` does not change sign there (the traced curve only grazes the edge, or the
+    /// crossing is a collinear overlap's end with the silhouette along the edge).
+    fn edge_meet(
+        &mut self,
+        pcurve: &Curve2,
+        span: Extent1d,
+        near: f64,
+        half: f64,
+        doublings: u32,
+        d: Vec3,
+    ) -> Result<Option<f64>, HlrError> {
         let surface = self.face.surface();
-        let (lo, hi) = (seg.span.min(), seg.span.max());
+        let (lo, hi) = (span.min(), span.max());
         let budget = &mut *self.budget;
         let mut g = |x: f64| -> Result<f64, HlrError> {
             budget.charge(1)?;
-            let jet = surface.jet::<1>(seg.pcurve.point(x), [Approach::Above; 2]);
+            let jet = surface.jet::<1>(pcurve.point(x), [Approach::Above; 2]);
             let (Some(su), Some(sv)) = (jet.get(1, 0), jet.get(0, 1)) else {
                 return Ok(0.0);
             };
@@ -745,12 +914,12 @@ impl Run<'_, '_> {
         if g0 == 0.0 {
             return Ok(Some(near));
         }
-        let mut w = 0.5 * (seg.at[1] - seg.at[0]).abs();
-        if w == 0.0 {
+        let mut w = half;
+        if w <= 0.0 || !w.is_finite() {
             return Ok(None);
         }
         let mut bracket = None;
-        for _ in 0..4 {
+        for _ in 0..doublings {
             let (a, b) = ((near - w).max(lo), (near + w).min(hi));
             let (ga, gb) = (g(a)?, g(b)?);
             if ga == 0.0 {
@@ -806,15 +975,81 @@ struct Seg<'a> {
     span: Extent1d,
 }
 
-/// The face's boundary in uv as segments: each pcurve of an edge it uses once, a line or a
-/// degree-1 NURBS curve (its control polygon, which holds it). Another pcurve's crossings
-/// with a traced curve are not found here.
-fn boundary(face: scx_brep::Face<'_>) -> Result<Vec<Seg<'_>>, Undecided> {
+/// A curved pcurve of a face's boundary: neither a line nor of degree 1.
+struct Bend<'a> {
+    edge: EdgeId,
+    pcurve: &'a Curve2,
+    span: Extent1d,
+}
+
+/// A face's boundary in uv: its straight pieces and its curved pcurves.
+struct Boundary<'a> {
+    segs: Vec<Seg<'a>>,
+    bends: Vec<Bend<'a>>,
+}
+
+/// One segment of a traced curve's uv polyline, with the curve's parameters at its ends.
+struct Chord {
+    a: Point2,
+    b: Point2,
+    at: [f64; 2],
+}
+
+/// Where a curved pcurve crosses a chord: the chord's index, the fraction along it, and
+/// the pcurve's parameter.
+struct BendCrossing {
+    chord: usize,
+    lam: f64,
+    t: f64,
+}
+
+/// The deepest halving of a curved pcurve's interval in [`Run::bend_crossings`].
+const MAX_BEND_DEPTH: u32 = 80;
+
+/// The most parts [`Run::bend_crossings`] examines per traced chord before it gives the
+/// pcurve up as undecided. A crossing settles in a few dozen parts; a pcurve lying along a
+/// chord would halve down to rounding, about one part per 1e-9 of its length.
+const MAX_BEND_PARTS: usize = 256;
+
+/// The fraction along the chord of `q`'s foot, when within the chord (a little past its
+/// ends included, as [`crossing`]).
+fn along(h: &Chord, q: Point2) -> Option<f64> {
+    let r = h.b - h.a;
+    let rr = r.x * r.x + r.y * r.y;
+    if rr == 0.0 || !rr.is_finite() {
+        return None;
+    }
+    let lam = ((q - h.a).x * r.x + (q - h.a).y * r.y) / rr;
+    (-1e-9..=1.0 + 1e-9)
+        .contains(&lam)
+        .then(|| lam.clamp(0.0, 1.0))
+}
+
+/// Records a meet unless one on the same edge is within rounding of it (a crossing at a
+/// chord's or segment's shared end is found from both sides).
+fn add_meet(meets: &mut Vec<EdgeMeet>, edge: EdgeId, at: Option<f64>, span: Extent1d) {
+    let Some(t) = at else {
+        return;
+    };
+    let eps = 1e3 * ROUNDING * span.min().abs().max(span.max().abs()).max(1.0);
+    if !meets
+        .iter()
+        .any(|m| m.edge == edge && (m.t - t).abs() <= eps)
+    {
+        meets.push(EdgeMeet { edge, t });
+    }
+}
+
+/// The face's boundary in uv: each pcurve of an edge it uses once, as segments when a line
+/// or a degree-1 NURBS curve (its control polygon, which holds it), else as a curved
+/// pcurve.
+fn boundary(face: scx_brep::Face<'_>) -> Boundary<'_> {
     let mut count: BTreeMap<EdgeId, usize> = BTreeMap::new();
     for u in face.uses() {
         *count.entry(u.edge().id()).or_insert(0) += 1;
     }
-    let mut out = Vec::new();
+    let mut segs = Vec::new();
+    let mut bends = Vec::new();
     for u in face.uses() {
         let edge = u.edge().id();
         if count.get(&edge) != Some(&1) {
@@ -823,7 +1058,7 @@ fn boundary(face: scx_brep::Face<'_>) -> Result<Vec<Seg<'_>>, Undecided> {
         match u.geom() {
             scx_brep::UseGeom::Point(_) => {}
             scx_brep::UseGeom::Pcurve { curve, interval } => match curve {
-                Curve2::Line(l) => out.push(Seg {
+                Curve2::Line(l) => segs.push(Seg {
                     ends: [l.point(interval.min()), l.point(interval.max())],
                     edge,
                     at: [interval.min(), interval.max()],
@@ -839,7 +1074,7 @@ fn boundary(face: scx_brep::Face<'_>) -> Result<Vec<Seg<'_>>, Undecided> {
                             n.knots().get(k + 1),
                             n.knots().get(k + 2),
                         ) {
-                            out.push(Seg {
+                            segs.push(Seg {
                                 ends: [Point2::new(ax, ay), Point2::new(bx, by)],
                                 edge,
                                 at: [ta, tb],
@@ -849,11 +1084,15 @@ fn boundary(face: scx_brep::Face<'_>) -> Result<Vec<Seg<'_>>, Undecided> {
                         }
                     }
                 }
-                _ => return Err(Undecided::TrimCurve { edge }),
+                _ => bends.push(Bend {
+                    edge,
+                    pcurve: curve,
+                    span: *interval,
+                }),
             },
         }
     }
-    Ok(out)
+    Boundary { segs, bends }
 }
 
 /// Where the segment `a b` meets the segment `c d`, as fractions along `a b` and `c d`,

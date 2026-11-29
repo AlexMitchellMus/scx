@@ -5329,3 +5329,12 @@ pub fn r_wide() -> PinDefect<(f64, f64), scx_num::interval::Ivl> {
         },
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// The sheet-metal outcome difftest (`t_sheet`, research 78 SH7)
+
+/// The pin's contradictions of truth, found by `t_sheet`: the case and the quantity, as
+/// `PinDefect7`. An entry that covers no finding fails the run.
+pub fn sheet() -> Vec<PinDefect7> {
+    vec![]
+}

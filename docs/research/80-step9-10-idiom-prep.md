@@ -1798,7 +1798,7 @@ Hence `P > 0` and `∂g/∂v > 0` for `v > 0`, so the integrand falls strictly i
 
 **The rim fixture was wrong, in BL20's record test too.** BL20's bore rim put the ball on the top plane's front (above the top, so the round's centre ran at `z = 10.3`, a round in the air) and gave the bore the rail `u = t`. A cylinder's `u` is arc length round it in quarter-arc pieces, not the angle, so on a bore of radius 5 the rail's start lags the spine by a factor of 5. BL1's Newton still converged from that start up to `t ≈ 1.4`; beyond it the station came back `Undecided`, or jumped to the far side of the bore at `t ≥ 2.1`. BL20's tests only ran to `t = 1.2`, so it did not show. Both fixtures now put the ball on the top's back and give the bore the rail `u = 5 t` (at height 9.7, read as `v = -9.7` on the reversed bore). The station and the net needed no change. One question for BL6: a rail is a start, not a constraint, so a rail this far off fails silently by distance. BL6's tracer, which makes the rails, should check that each station's feet lie near them.
 
-**Rim spans where a foot crosses an axis of the top's frame are unproven.** With the fixture fixed, rim spans touching `t = 0` (and `pi / 2`) come back `Unproven { why: Floor }` after 12 bisections, with a sampled distance of about 1e-14. The cause is in `scx_algo::krawczyk_region`, not in the net. At those `t` the Jacobian entry coupling the top's `u` (or `v`) row to the bore's `u` passes through 0, so the root's range in that coordinate is tiny, about `2 |J| r`, where `r` is the bore's radius. The entry's own interval width, about `r`, adds a coupling of about `r^2` to the same row. `krawczyk_region` grows every radius by 1.5 each step it fails, so the `r^2` term grows 2.25 times as fast as the radius it must fit in, and the test never closes. Bisection keeps the ratio, so a span that starts there never certifies. Probes: `station::over` fails on `ts = [1e-5, 1e-4]` and passes on `[0.01, 0.0101]`. With the bore's frame turned 0.3, its arc knot at `u = 0` certifies, and only the top's axis fails. Proposed fix (not in BL3, since it changes every proof's boxes): grow only the radii where `K(Y)` pokes out of `Y`, to 1.5 times its reach, and keep the rest. The rim tests run on `[0.05, 1.5]` until that is decided.
+**Rim spans where a foot crosses an axis of the top's frame are unproven.** With the fixture fixed, rim spans touching `t = 0` (and `pi / 2`) come back `Unproven { why: Floor }` after 12 bisections, with a sampled distance of about 1e-14. The cause is in `scx_algo::krawczyk_region`, not in the net. At those `t` the Jacobian entry coupling the top's `u` (or `v`) row to the bore's `u` passes through 0, so the root's range in that coordinate is tiny, about `2 |J| r`, where `r` is the bore's radius. The entry's own interval width, about `r`, adds a coupling of about `r^2` to the same row. `krawczyk_region` grows every radius by 1.5 each step it fails, so the `r^2` term grows 2.25 times as fast as the radius it must fit in, and the test never closes. Bisection keeps the ratio, so a span that starts there never certifies. Probes: `station::over` fails on `ts = [1e-5, 1e-4]` and passes on `[0.01, 0.0101]`. With the bore's frame turned 0.3, its arc knot at `u = 0` certifies, and only the top's axis fails. Proposed fix (not in BL3, since it changes every proof's boxes): grow only the radii where `K(Y)` pokes out of `Y`, to 1.5 times its reach, and keep the rest. The rim tests ran on `[0.05, 1.5]` until that was decided; BL3c built it as a second widening, and they now run over the whole turn ("BL3c as built" below).
 
 Also `section/tests.rs::area_cells_enclose_the_weight_series` (the series encloses the point series and the finite-difference slope; each cell is integrated once), and `scx-record/tests/blend.rs::a_blend_face_round_trips_as_its_definition` (three placements and flips, binary and text, net and certificates the same bits).
 
@@ -1832,5 +1832,66 @@ Reopening a face rebuilds its net: one fresh build per blend face read (the rows
 Open questions:
 1. BL3b: the feet's series in two variables, for Gⁿ certificates (with `weight_series`).
 2. The fit modes (reduce, taper) and their truth row: BL6/BL26.
-3. `krawczyk_region`'s radius growth (above): whether to grow only the components that poke out, which the rim's spans at the top's axes need.
+3. `krawczyk_region`'s radius growth (above): settled by BL3c, a second widening of only the components that poke out, tried where the first runs out ("BL3c as built").
 4. Whether two faces sharing a blend share a table row in the body record (BL20's open item 1, second half): not decided here; each face writes its definition.
+
+## BL3c as built (11-29)
+
+BL3c settles open question 3 of "BL3 as built": `scx_algo::krawczyk_region` gets a second widening, and the rim's spans at the top's axes now certify.
+
+**The rule.** The first step is as before: a box twice Newton's step wide about the middle. If it fails, #15009's widening runs as before, every radius grown to `1.5 max(reach, r)`, for the remaining 7 steps. Only if those 7 steps run out does a second widening run, for 7 steps from the same first step's `K`. It grows only the components where `K(Y)` is not strictly inside `Y`, to `1.5 max(reach, r)`, and keeps the rest. A Jacobian `None` or a non-finite radius ends the search in either widening, with no second pass. So:
+
+- **Every box the pin proves is proved as before, to the bit.** The first widening is the pin's loop unchanged, and the second runs only where it returned unproved.
+- **The proved set only grows.** Krawczyk's strict inclusion `K(Y) ⊂ int Y` proves existence and uniqueness in `Y` for any box `Y`, whatever order the boxes are tried in, so a box found by the second widening is as proved as one found by the first.
+- **At most 15 Jacobian calls**, up from 8, and only where the first widening has run out.
+
+Why the old rule cannot close: when a coupling partial passes through 0 in the box, the component of `K` it feeds grows with the other radius squared, faster than ×1.5 of its own radius. Widening only what pokes out leaves the well-fitting radius alone, so the coupling term stops growing. The unit test `widening_only_what_pokes_out_proves_a_coupled_root` shows it on `(x − y², y)`. One alternative was measured and set aside: second widening first, with #15009's as the fallback. It costs fewer calls where both fail, but it changes the boxes wherever the old rule proved after step 1. This order keeps them.
+
+**The rim.** `a_rims_net_is_within_bound_of_its_torus` now runs over `[0, 2π]`, and the rim case of `the_bound_is_at_least_the_sampled_distance` runs over `[0, π/2]`. Measured over `[0, a]` at 1e-6:
+
+| run | old rule: spans, unproven (Floor), bound | BL3c: spans, unproven, bound |
+|---|---|---|
+| `[0, 1.5]` | 280, 6, none | 256, 0, 1.66e-7 |
+| `[0, π/2]` | 304, 12, none | 256, 0, 2.33e-7 |
+| `[0, 2π]` | 1120, 48, none | 1024, 0, 2.33e-7 |
+
+**Added work, over every caller's tests.** These counts come from a throwaway counter on `krawczyk_region` (not committed), run over the same tests (scx-algo, scx-ssi, scx-surface, scx-sheetmetal, scx-teeth, scx-record) with the old and the new rule. They count Jacobian calls, which is one Krawczyk step each.
+
+| caller | old: proved / unproven, calls | BL3c: proved (by the second widening) / unproven, calls |
+|---|---|---|
+| scx-ssi (`general/solve.rs`) | 4919 / 0, 4919 | 4919 (0) / 0, 4919 |
+| scx-sheetmetal (`relief.rs`) | 1 / 0, 1 | 1 (0) / 0, 1 |
+| scx-surface (station, NURBS hits) | 10329 / 501, 13508 | 10317 (120) / 237, 12344 |
+| scx-record (blend faces rebuilt) | 11484 / 455, 14431 | 10602 (84) / 203, 12205 |
+| scx-algo (unit tests) | 1 / 0, 1 | 3 (1) / 0, 11 |
+| scx-teeth | no calls | no calls |
+| total | 26734 / 956, 32860 | 25842 (205) / 440, 29480 |
+
+- **Per call:** every box the old rule proved was proved on the first step, and BL3c proves it the same way with one call.
+- **The second widening:** every box it proved, it proved on its first step, for 9 calls where the old rule spent 8 and failed.
+- **Where BL3c leaves a box unproved:** the search ended early in the first widening, on a Jacobian `None` or a non-finite radius. That is the same place and the same calls as the old rule. No call ran both widenings to the end.
+- **Totals go down**, from 32860 calls to 29480, because the net no longer bisects the rim's spans to the floor. The rows count different numbers of tests because those bisections stop.
+
+An error from a callback now propagates where the old rule had already returned unproved, but only in the second widening, and none was seen.
+
+**Difftest.** `kz_krawczyk1` and `kz_krawczyk2` compare against the pin, and BL3c adds `kz_krawczyk3`, the coupled case `(x − k y², y)`. Each difference from the pin is judged by the harness's new `Better` rule:
+
+- The pin's search must have run all 8 steps unproved.
+- scx's search must begin with the pin's, to the bit.
+- scx's result is then labelled one of three ways:
+  - `better` when scx proves a box that holds the true root (`±√a`; the closed-form circle-line points; the origin) and whose region holds no other root;
+  - "a longer search, still unproved";
+  - the failure injected past the pin's last call.
+
+Anything else fails the test, and every `better` input is printed. `kz_krawczyk1` now starts its call count again for its second call, `krawczyk`, so the two calls are judged apart.
+
+| test | inputs | exact | better | longer, still unproved |
+|---|---|---|---|---|
+| `kz_krawczyk1` (`x² − a`) | 3106 | 2626 | 0 | 480 |
+| `kz_krawczyk2` (circle and line) | 3125 | 2917 | 0 | 208 |
+| `kz_krawczyk3` (`(x − k y², y)`) | 3125 | 2927 | 198 | 0 |
+
+The 198 `better` cases are the coupled ones: the pin's 8 steps fail and scx proves the origin, unique in its region. The test's output lists each one with its root box and region; examples are `k = 1e-12, mid = (5e-324, 1)` and `k = 2, mid = (−1234567, −1234567)`. In the first two tests no difference is `better`: where the pin fails on one variable, or on a circle and a line, the second widening fails too.
+
+Checks: scx-algo's unit tests, and its wasm32-wasip1 tests (unit and `xplat_pin`); the callers' suites, 787 tests; difftest `t_kraw` and `t_surface`; `xtask headers`.
+

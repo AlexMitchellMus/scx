@@ -23,9 +23,9 @@
 //! `read(write(p)) = p` for each piece the conversion carries; the tests read the text back
 //! with this crate's [`Reader`](crate::Reader) and compare bits.
 //!
-//! The file is a `HEADER` (`$ACADVER`, and for R2000 `$HANDSEED`), the `ENTITIES` and `EOF`:
-//! layers, blocks, units and the objects section are not written (the entities carry their
-//! layer name; DX4's file model is this and nothing more).
+//! Around the entities the file is, by [`FileModel`], either DX4's bare `HEADER` (`$ACADVER`,
+//! and for R2000 `$HANDSEED`), `ENTITIES` and `EOF`, or (the default) the complete file of the
+//! version with its tables, blocks and objects (research 79 DX10, the `file` module).
 
 use core::fmt;
 
@@ -39,7 +39,9 @@ use scx_planar::{
     recognized_path,
 };
 
+use crate::file::{self, FileModel, MODEL_RECORD};
 use crate::number::{dxf_encoding, spell_real};
+use crate::units::Units;
 
 /// The file version written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,7 +54,7 @@ pub enum Version {
 }
 
 impl Version {
-    const fn acadver(self) -> &'static str {
+    pub(crate) const fn acadver(self) -> &'static str {
         match self {
             Self::R12 => "AC1009",
             Self::R2000 => "AC1015",
@@ -88,6 +90,11 @@ pub struct WriteOptions<'a> {
     pub layer: &'a str,
     /// The most bytes the output may take.
     pub max_bytes: usize,
+    /// How much of a file is written around the entities (default: the complete file).
+    pub file: FileModel,
+    /// The drawing units written as `$INSUNITS` (default: [`Units::Unitless`], 0: the
+    /// writer does not know what the drawing's numbers are).
+    pub units: Units,
 }
 
 impl Default for WriteOptions<'_> {
@@ -98,6 +105,8 @@ impl Default for WriteOptions<'_> {
             join: Some(Resolution::DEFAULT),
             layer: "0",
             max_bytes: 256 << 20,
+            file: FileModel::Complete,
+            units: Units::Unitless,
         }
     }
 }
@@ -291,11 +300,30 @@ struct Out<'a> {
     version: Version,
     layer: &'a str,
     next_handle: u64,
+    /// The owner handle written on each R2000 entity (a complete file's model space).
+    owner: Option<u64>,
+    /// `[min x, min y, max x, max y]` of a box that holds everything written: exact for the
+    /// points, a disc's box for an arc (the view and `$EXTMIN` are an enclosure, not a fit).
+    extent: Option<[f64; 4]>,
     limit: usize,
     counts: EntityCounts,
 }
 
 impl Out<'_> {
+    /// The extent grown to hold the box of `c` and radius `r` (`r = 0`: the point).
+    fn grow(&mut self, c: Point2, r: f64) {
+        let b = [c.x - r, c.y - r, c.x + r, c.y + r];
+        self.extent = Some(match self.extent {
+            None => b,
+            Some(e) => [
+                e[0].min(b[0]),
+                e[1].min(b[1]),
+                e[2].max(b[2]),
+                e[3].max(b[3]),
+            ],
+        });
+    }
+
     fn raw(&mut self, code: i32, value: &str) -> core::result::Result<(), WriteCause> {
         use core::fmt::Write as _;
         if write!(self.text, "{code:>3}\n{value}\n").is_err() || self.text.len() > self.limit {
@@ -334,6 +362,9 @@ impl Out<'_> {
                 .checked_add(1)
                 .ok_or(WriteCause::OutputBudget)?;
             self.raw(5, &h)?;
+            if let Some(o) = self.owner {
+                self.raw(330, &format!("{o:X}"))?;
+            }
             self.raw(100, "AcDbEntity")?;
         }
         self.raw(8, self.layer)?;
@@ -346,18 +377,22 @@ impl Out<'_> {
     fn shape(&mut self, shape: &PathShape) -> core::result::Result<(), WriteCause> {
         match shape {
             PathShape::Line(a, b) => {
+                self.grow(*a, 0.0);
+                self.grow(*b, 0.0);
                 self.open("LINE", "AcDbLine")?;
                 self.point(10, *a)?;
                 self.point(11, *b)?;
                 self.counts.lines += 1;
             }
             PathShape::Circle { c, r } => {
+                self.grow(*c, *r);
                 self.open("CIRCLE", "AcDbCircle")?;
                 self.point(10, *c)?;
                 self.real(40, *r)?;
                 self.counts.circles += 1;
             }
             PathShape::Arc { c, r, a0, a1 } => {
+                self.grow(*c, *r);
                 self.open("ARC", "AcDbCircle")?;
                 self.point(10, *c)?;
                 self.real(40, *r)?;
@@ -375,6 +410,8 @@ impl Out<'_> {
                 t0,
                 t1,
             } => {
+                // The ellipse lies in the disc of its major semi-axis.
+                self.grow(*c, fmath::hypot(major.x, major.y));
                 self.open("ELLIPSE", "AcDbEllipse")?;
                 self.point(10, *c)?;
                 self.point(11, major.to_point())?;
@@ -392,6 +429,10 @@ impl Out<'_> {
                 ctrl,
                 weights,
             } => {
+                // A spline lies in the hull of its control points (positive weights).
+                for p in ctrl {
+                    self.grow(*p, 0.0);
+                }
                 self.open("SPLINE", "AcDbSpline")?;
                 self.real(210, 0.0)?;
                 self.real(220, 0.0)?;
@@ -432,6 +473,22 @@ impl Out<'_> {
         vertices: &[Vertex],
         closed: bool,
     ) -> core::result::Result<(), WriteCause> {
+        for (k, v) in vertices.iter().enumerate() {
+            self.grow(v.at, 0.0);
+            // An arc stands in the disc of its radius `chord (1 + b^2)/(4 |b|)` about its centre,
+            // which is within that radius of the chord's midpoint.
+            let next = vertices
+                .get(k + 1)
+                .or_else(|| if closed { vertices.first() } else { None });
+            if let (Some(n), true) = (next, v.bulge != 0.0) {
+                let chord = fmath::hypot(n.at.x - v.at.x, n.at.y - v.at.y);
+                let r = chord * (1.0 + v.bulge * v.bulge) / (4.0 * v.bulge.abs());
+                let mid = Point2::new((v.at.x + n.at.x) * 0.5, (v.at.y + n.at.y) * 0.5);
+                if r.is_finite() {
+                    self.grow(mid, r + chord);
+                }
+            }
+        }
         match self.version {
             Version::R2000 => {
                 self.open("LWPOLYLINE", "AcDbPolyline")?;
@@ -871,6 +928,9 @@ fn new_out<'a>(options: &WriteOptions<'a>) -> Out<'a> {
         version: options.version,
         layer: options.layer,
         next_handle: 0x100,
+        owner: (options.file == FileModel::Complete && options.version == Version::R2000)
+            .then_some(MODEL_RECORD),
+        extent: None,
         limit: options.max_bytes,
         counts: EntityCounts::default(),
     }
@@ -882,25 +942,17 @@ fn finish(
     max_deviation: f64,
     options: &WriteOptions<'_>,
 ) -> Result<WrittenDxf> {
-    let mut text = String::new();
-    let head = |text: &mut String, code: i32, v: &str| {
-        use core::fmt::Write as _;
-        let _ = write!(text, "{code:>3}\n{v}\n");
-    };
-    head(&mut text, 0, "SECTION");
-    head(&mut text, 2, "HEADER");
-    head(&mut text, 9, "$ACADVER");
-    head(&mut text, 1, options.version.acadver());
-    if options.version == Version::R2000 {
-        head(&mut text, 9, "$HANDSEED");
-        head(&mut text, 5, &format!("{:X}", out.next_handle));
-    }
-    head(&mut text, 0, "ENDSEC");
-    head(&mut text, 0, "SECTION");
-    head(&mut text, 2, "ENTITIES");
+    let seed = (options.version == Version::R2000).then_some(out.next_handle);
+    let mut text = file::before(
+        options.version,
+        options.file,
+        &options.units,
+        options.layer,
+        seed,
+        out.extent,
+    );
     text.push_str(&out.text);
-    head(&mut text, 0, "ENDSEC");
-    head(&mut text, 0, "EOF");
+    text.push_str(&file::after(options.version, options.file));
     if text.len() > options.max_bytes {
         return Err(refuse(None, WriteCause::OutputBudget));
     }

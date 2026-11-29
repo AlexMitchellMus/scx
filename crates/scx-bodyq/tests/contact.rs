@@ -22,7 +22,9 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Aim, Short};
-use scx_testkit::bodies::made::{Region, Segment, Span, block, cylinder, extrude, sphere};
+use scx_testkit::bodies::made::{
+    Region, Segment, Span, block, cone, countersink, cylinder, extrude, sphere,
+};
 
 /// The world point of `f`'s local `(x, y, z)`.
 fn world(f: &Frame, x: f64, y: f64, z: f64) -> Point3 {
@@ -497,4 +499,55 @@ fn chosen_faces_keep_their_trimmed_boundaries() {
     );
     let own = go(&ma.body, ma.faces.top);
     assert!(own.gap.lower() <= 0.0 && own.gap.upper() <= 1e-9, "{own:?}");
+}
+
+/// The countersink of radii 1 and 2 over height 2 in a block of radius 4: its seat is the
+/// cone `rho = 1 + z / 2`.
+fn sink() -> Brep {
+    countersink(&Frame::WORLD, [mm(1.0), mm(2.0)], mm(2.0), mm(4.0), &doc())
+        .unwrap()
+        .body
+}
+
+/// The bracket of `holds` within `units` of work: the profile bound closes a pair of parts
+/// about one axis at once, where the nearest points form a whole circle.
+fn holds_within(a: &Brep, b: &Brep, exact: f64, units: u64) {
+    let mut spent = budget();
+    let c = contact(a, b, Aim::Width(1e-6), &mut spent, &Stop::new()).unwrap();
+    let g = c.closest.gap;
+    assert!(
+        g.lower() <= exact && exact <= g.upper() && g.width() <= 1e-6,
+        "{exact} not in {c:?}"
+    );
+    assert!(spent.used() <= units, "{} units: {c:?}", spent.used());
+    assert_eq!(c.interiors, Interiors::Disjoint, "{c:?}");
+}
+
+/// A frustum of the seat's radii raised 0.5 stands off the seat along every generator: the
+/// walls are parallel, `0.5 sin(atan(1 / 2)) = 0.25 cos(atan(1 / 2))` apart.
+#[test]
+fn a_frustum_raised_off_its_countersink_is_its_walls_gap() {
+    let frustum = cone(&at(0.0, 0.0, 0.5), [mm(1.0), mm(2.0)], mm(2.0), &doc())
+        .unwrap()
+        .body;
+    let exact = 0.25 * 2.0 / 5.0_f64.sqrt();
+    holds_within(&sink(), &frustum, exact, 1_500);
+    holds_within(&frustum, &sink(), exact, 1_500);
+}
+
+/// A ball of radius 1 on the seat's axis at height 7/4 is nearest the seat along the circle
+/// at height 1: `|1 + 7/8| / sqrt(5/4)` from the centre, less the radius.
+#[test]
+fn a_ball_over_a_countersink_is_its_centres_gap_to_the_seat_less_its_radius() {
+    let exact = 1.875 / 1.25_f64.sqrt() - 1.0;
+    holds_within(&sink(), &ball([0.0, 0.0, 1.75], 1.0), exact, 2_000);
+}
+
+/// A post of radius 1/2 standing in the hole from height 1 is nearest the seat along its
+/// bottom rim, the point `(1/2, 1)` of the half-plane: `1 / sqrt(5/4)` from the seat's
+/// generator.
+#[test]
+fn a_post_in_a_countersink_is_its_rims_gap_to_the_seat() {
+    let exact = 1.0 / 1.25_f64.sqrt();
+    holds_within(&sink(), &post([0.0, 0.0, 1.0], 0.5, 2.0), exact, 1_000);
 }
