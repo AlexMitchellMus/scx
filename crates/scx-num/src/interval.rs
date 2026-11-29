@@ -413,6 +413,14 @@ impl Mul for Ivl {
 }
 
 impl Ivl {
+    /// `self * Ivl::from(c)`, bit for bit, for every `c`: a number takes the product's own
+    /// point case, and a NaN `c` gives NaN end products and the whole line either way.
+    #[must_use]
+    #[inline]
+    pub fn times_point(self, c: f64) -> Self {
+        point_times(self, c)
+    }
+
     /// The product by the factors' signs where both are finite and in order, else by the four
     /// end products: the same bits either way.
     #[inline]
@@ -498,14 +506,16 @@ impl Ivl {
 /// x.hi c, x.hi c` (or `c x.lo, c x.lo, ...`, the same values: IEEE multiplication
 /// commutes), so the running minimum and maximum over them is the one over `x.lo c, x.hi c`
 /// (`cmin` and `cmax` keep the first of equal values, and a repeated value changes neither),
-/// and any NaN among them is a NaN among these. `c` is not NaN here (`c == c`).
+/// and any NaN among them is a NaN among these (a NaN `c` makes every one NaN).
 #[inline]
 fn point_times(x: Ivl, c: f64) -> Ivl {
     let (p0, p1) = (product(x.lo, c), product(x.hi, c));
-    if p1.is_nan() {
+    // A NaN `p0` with a number `p1` reaches `checked` as `cmin`'s first argument and makes
+    // it the whole line there; one test for both says the same.
+    if p0.is_nan() || p1.is_nan() {
         return Ivl::whole();
     }
-    Ivl::checked(cmin(p0, p1), cmax(p0, p1))
+    Ivl::new(round_down(cmin(p0, p1)), round_up(cmax(p0, p1)))
 }
 
 impl Div for Ivl {

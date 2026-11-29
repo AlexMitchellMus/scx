@@ -375,10 +375,10 @@ impl<const D: usize> NurbsSurface<D> {
                     let (point, w) = net(i, j);
                     let (tx, tw) = ta.split_at_mut(D);
                     for (te, &x) in tx.iter_mut().zip(&point) {
-                        *te = *te + n * Ivl::from(x);
+                        *te = *te + n.times_point(x);
                     }
                     if w_too && let Some(te) = tw.first_mut() {
-                        *te = *te + n * Ivl::from(w);
+                        *te = *te + n.times_point(w);
                     }
                 }
             }
