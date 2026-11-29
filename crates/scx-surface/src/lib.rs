@@ -47,6 +47,11 @@
 //! - [`certificate`]: proofs that a NURBS curve or surface is within a bound of a circle or
 //!   an analytic kind, a curve's turn about an axis, and the loft's span bound, each a typed
 //!   [`certificate::Proof`] or bound (research 75 §4, MK10).
+//! - [`blend`]: the blend definition (two supports, a spine, a size and a section) and its
+//!   station, certified by Krawczyk's test, with the station memo owned by the caller
+//!   (research 80 row BL1).
+//! - [`patch`]: a piece's own formula and certified enclosures of its point and partials to
+//!   order 2 over any uv box (research 73 §4.4), read by the blend's station and by `scx-ssi`.
 //! - [`AnyCurve`]: a free [`Curve`](scx_curve::Curve), or a [`CurveOnSurface`] (a uv curve on
 //!   a shared [`Surface`]) with its point and its jet by the chain rule (63 §4.10).
 //!
@@ -76,6 +81,7 @@
 mod any_curve;
 mod approximate;
 mod axial;
+pub mod blend;
 pub mod certificate;
 mod chart_check;
 mod closed;
@@ -94,6 +100,7 @@ mod nurbs_hits;
 mod nurbs_invert;
 mod offset;
 mod one_plane;
+pub mod patch;
 mod pcurve;
 mod plane;
 mod procedural;
