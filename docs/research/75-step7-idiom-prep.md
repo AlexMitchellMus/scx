@@ -4692,7 +4692,249 @@ Open questions.
 - **The default `partials_over` overestimates `F` near poles.** Both `Jet2` passes hold the other variable as an interval. No pole sources were measured; PK kinds that have one should override it.
 - **The source's breaks are not knots of the fit.** A C1 source converges only as `h^2` at its break. Making the breaks double knots of the fit is a CN3 question.
 
-### 13.51 MK6 as built (11-28)
+### 13.56 RP3 as built (11-28)
+
+**Built.** `crates/scx-repair/src/sliver.rs` and its use in `heal.rs`. The new item is
+`Item::Sliver(Sliver { face, keep, gone, reversed })`, last in `items`, after RP2's empty pieces
+and the clusters. A sliver whose edge an earlier item squeezed, rebuilt or reshaped (RP2) is
+refused `Sliver`. The new
+cause is `HealCause::NotCoincident { face, keep, gone, bound: Bracket, allowed: Length }`
+(Refused). `HealCause::Sliver` stays, for the slivers that are not collapsed. 13.15's `heal` is
+unchanged in signature, modes and budget rules.
+
+**What a sliver is.** It is a face of one loop with two uses of different curve edges between the
+same two different vertices, neither vertex in a cluster. The two curves' parameter midpoints must
+be within the larger of the two edges' reaches. That is the check's coincidence of two vertices,
+asked of the curves.
+
+**How it collapses.** It collapses onto the edge it keeps:
+- the face is removed;
+- the use of `gone` on the face across moves to `keep`, with its sense flipped when the two run
+  opposite ways, and its pcurve is `keep`'s line projected into the plane;
+- `gone` is merged into `keep`.
+
+A cluster whose item would leave a loop of two lines, both rebuilt by that item, collapses that
+loop within the item, on the rebuilt lines.
+
+**Certified.** A collapse is done only when all of these hold, checked in this order:
+- `keep` is left with two uses, and the face across does not already use it (`Sliver`);
+- every face across `gone` is a plane (`FaceKind`) and `keep` is a line (`Sliver`);
+- the moved pcurve lifts within `min(re_keep, rb_use)` of the line (`OffFace`), certified at both
+  ends as in 13.15;
+- `keep` and `gone` are within `keep`'s reach of each other both ways (`NotCoincident`). This
+  is the one search, so it runs last:
+  - two lines run in step differ affinely, so the bound is the larger enclosed end gap;
+  - for a line against a curve, the curve's midpoint off the line's carrier is an enclosed floor.
+    If the floor is past the reach, the sliver is refused at once, with the bracket
+    `[floor, inf)`;
+  - otherwise it is `curve_curve_gap` both ways, aimed against the reach.
+
+**Choices, with the case for and against.**
+
+1. **An item needs the midpoint screen.**
+   - For: a half-disc or any honest D face of two edges is a face, not a defect. Without the
+     screen, `Stop` mode would fail on valid bodies with `NotCoincident`. The pin leaves faces it
+     cannot prove and reports them, which for `Stop` amounts to the same as failing.
+   - Against: a sliver whose curves meet at the midpoint but split apart elsewhere is an item and
+     then refused, not left alone. The certificate, not the screen, decides it. So the screen is
+     only a filter, and it can let through a face the certificate then refuses.
+2. **Keep a line first, then the larger reach, then the lower id.**
+   - For: the face across must take `keep`'s pcurve, and only a line on a plane is certified in
+     closed form (13.15's rule 4). With a line kept, the arc's neighbour gets an exact line.
+   - Against: when the arc is the truer edge, the body loses the arc's curvature, within the
+     line's reach. A sliver of two curves is `Sliver` until RP2's gaps can carry a curve onto a
+     plane.
+3. **The pin's WouldGrow rule (`tol(gone) <= tol(keep)`) is not ported. The bound is against
+   `keep`'s reach.**
+   - For: the check asks whether the kept curve stands for the gone one within its own accuracy.
+     The gone edge's tolerance plays no part in that. No accuracy grows.
+   - Against: a gone edge with a wider tolerance than the kept one is collapsed here when the
+     curves are close, where the pin would refuse it. That is correct by the check.
+4. **No rounds. A sliver sharing a face or edge with an earlier collapse is refused `Sliver`.**
+   - For: one pass stays the fixpoint of `Skip` (13.15 choice 2). A collapse is certified
+     against the faces it edits as they stand.
+   - Against: the pin would do such a sliver in its next round. Two slivers side by side need two
+     heals. This answers 13.15's open question ("RP3 may need rounds back") with no: none of the
+     cases needs them.
+5. **A later cluster that squeezes or re-ends a collapsed edge is refused `NeighbourKind`.**
+   - For: the collapse's certificate holds for the curves it saw.
+   - Against: an order-dependent refusal. The items stay in the same order (clusters first) and
+     the same answer comes every time.
+6. **In-cluster collapse.**
+   - For: a chamfer's top pair is the cluster's own doing. Leaving it as `Sliver` (as 13.15 did)
+     left a valid-looking chamfered prism unhealed. The two lines are both this item's
+     rebuilds, so they are certified over the same parameter.
+   - Against: an item now removes a face and an edge it did not list. `Done.changes` names them.
+7. **Refuse by a closed-form floor before the search.**
+   - For: a search alone refused a D whose sagitta equals the chord's reach in 54,725 units and
+     about 170 ms. Proving a gap is too large needs a lower bound, and a sup-inf search reaches one
+     slowly. The midpoint's distance from the line's carrier is a floor that costs one unit, and a
+     D with a sagitta of three zones is refused in a few units.
+   - Against: the refusal's bracket has no finite upper end. A caller who wants the gap itself
+     asks `curve_curve_gap`. A sliver whose curves split apart away from the midpoint still goes
+     to the search.
+8. **The 1e-5 D's input volume is not tested.** `scx_mass::volume` at 1e-9 stops with
+   `StepControl` on the plane face whose loop has the 1e-5-sagitta arc. That is an open question
+   of the integrator, not of the heal. The healed body's volume is tested.
+
+**Tests.**
+- `tests/sliver.rs` (5, plus one unit test of the line bound):
+  - A D sliver (sagitta 1e-5, both reaches 1e-4) collapses onto its chord: 10/15/7 to 10/14/6.
+    The check is clean, the volume is A²H, the chord keeps two uses, and `reversed` is set.
+  - A half-disc (sagitta 0.5) is a face, not an item.
+  - A D with a sagitta of three zones, over a chord whose reach is the zone, is `NotCoincident`
+    by the floor. Its bracket starts past the allowance and encloses the true gap, `Skip` leaves
+    it unchanged, and the refusal costs under 100 units. (An earlier version of this test had the
+    sagitta equal to the reach. No certificate splits a gap that sits on the allowance, so it
+    was replaced; see the open questions.)
+  - The budget is typed at the item and the full budget is exact. The heal is deterministic.
+- `tests/heal.rs`:
+  - **Removed (on purpose):** `a_chamfer_heals_its_bottom_and_leaves_its_sliver_top`. It proved
+    that the top pair failed as `Unsupported(Sliver)` in `Stop`, `Collect` (item 1, round 1) and
+    `Skip` (bottom healed, one coincident pair left). That pair now heals.
+  - **Its replacements:** `a_chamfer_heals_to_the_prism`, in which every mode gives 8/12/6 at
+    A²H; and `a_chamfer_whose_top_cannot_follow_its_faces_fails_in_each_mode`, in which the top
+    ring at the zone fails `OffFace` and keeps the Stop/Collect/Skip coverage.
+  - **Changed:** `two_clusters_on_one_edge_certify_it_with_both_ends` used to expect two skipped
+    items. It now expects a clean `Stop` heal to the prism.
+  - **New:** `a_hair_step_box_heals_its_riser_away`, 12/18/8 to 10/15/7, with volume 1000 +
+    50·step.
+
+**Measured.** Release builds with throwaway timers, not committed. Each figure is the mean of
+2,000 runs, or 50 for the 4,096-gon. Main is the merge base.
+
+| body | `items` main / RP3 | `heal` work main / RP3 | `heal` time main / RP3 |
+|---|---|---|---|
+| hip roof | 0.70 / 0.78 us | 59 / 59 | 11.5 / 11.5 us |
+| one chamfer (Skip) | 1.33 / 1.41 us | 115 (1 skipped) / 127 (whole) | 17.8 / 20.0 us |
+| two chamfers (Skip) | 1.65 / 1.81 us | 215 (2 skipped) / 242 (whole) | 30.1 / 32.9 us |
+| 4,096-gon prism (no item) | 1,506 / 1,478 us | 20,480 / 20,480 | 2,088 / 2,039 us |
+
+- A body with no sliver does no added work. The sliver scan is in the noise against the cluster
+  scan.
+- A collapse costs 12 to 14 units, about 2 us, for two lines.
+- Rerun after merging main with RP2 and RP5 in, on a loaded machine: every work count above is
+  unchanged (59, 127, 242, 20,480; main 59, 115, 215, 20,480). The times were noisy on both
+  sides, so the table keeps the quiet run.
+- The D collapse (a line against an arc): 99 units, about 190 us, nearly all of it the
+  `curve_curve_gap` search. The D refused by the floor: 31 units, 2.6 us. The D on the allowance
+  (sagitta equal to reach): 54,725 units, 170 to 206 ms, bounded by the budget.
+
+**Open questions.**
+- A gap that sits on the allowance can be neither proved within nor proved beyond, so the search
+  runs until it has spent 54,725 units. The budget bounds it, but a cheaper stop would help, such
+  as a cap on the search's depth for each item that ends in `NotCoincident` with the bracket it
+  reached.
+- `scx_mass::volume` gives `StepControl` on a plane face bounded by an arc of 1e-5 sagitta
+  (choice 8).
+- A sliver of two curves stays `Sliver` until RP2's gaps can carry a curve's pcurve onto a plane
+  (choice 2).
+- RP5's `sew` and this collapse do not interact. `sew` joins open edges, and a sliver needs a
+  closed face of two uses.
+
+### 13.51 MK11 as built (11-28)
+
+`scx_make::coons` (four sides, one face) and `scx_make::n_sided` (three to 64 sides, a sheet
+of n faces round a centre). Code in `scx-make/src/patch/` (`mod.rs`, `coons.rs`,
+`n_sided.rs`, `join.rs`, unit tests in `tests.rs`); the exact-form reader moved from
+`ruled/nurbs.rs` to `scx-make/src/nurbs_form.rs` so both use it; tests in `tests/patch.rs`
+(10) and 5 unit tests. Gordon is MK11b and is not built here.
+
+- **Sides.** `PatchSide { curve, interval }`, the `RuledSide` shape. Each side's exact
+  NURBS form (line degree 1, circle rational quadratic arcs, NURBS restricted), others
+  `Unsupported::Form(k)`. Sides meet end to end in the order given, each either way: the
+  first is turned toward the second, each later one kept or reversed to run on; a join (the
+  closing one too) past the document's zone is `Refused(Gap { join, gap })`, a side whose
+  ends meet `Refused(Closed(k))`, an interval past its curve `Refused(Interval(k))`. Corners
+  are set to the middle of the two ends that meet (each moved at most half the gap), so a gap
+  under the zone is closed and the certificate covers the move.
+  - For: the pin's rule (it turns sides to run on), and one loop order is what a caller has.
+  - Against: an explicit per-side sense would be one fewer guess; a loop of two sides that
+    meet both ways within the zone is ambiguous. Kept the pin's rule; the ambiguity needs
+    sides shorter than the zone, which `Closed` refuses.
+- **Homogeneous Coons net by Greville abscissae.** Sides are worked as polynomial curves in
+  `(w P, w)`, opposite pairs made compatible by `CompatibleCurves` (knot insertion and degree
+  elevation, nothing moved), and the net written directly: `S_ij = lerp(b_i, t_i, xi_j) +
+  (1 - eta_i)(l_j - L_j) + eta_i (r_j - R_j)`. The `v = 0` row is the bottom bit for bit
+  (unit test on a rational cylinder); every border row or column is the side. A blended
+  weight not positive is `Unsupported(Weights)`; all weights 1 gives a polynomial surface.
+  - For: exact (no fitting, no sampling), the rational Coons patch of rational sides, one
+    pass over the net; the pin's Gordon (`gordon.rs`, the Boolean sum of control nets)
+    refuses rational curves, so arcs would not be exact there.
+  - Against: homogeneous blending is not the Coons patch of the projected curves where the
+    weights differ between opposite sides (the interior is a different, still smooth,
+    surface). The sides, which are what is given, are exact either way.
+- **Standard form (Moebius).** A rational side whose end weights are not 1 is
+  reparametrised by `s -> rho s / (1 + (rho - 1) s)`, `rho = (w0/wn)^(1/p)`: knots mapped,
+  control points scaled by the blossom `prod_j (1 + (rho - 1) s_(i+j))` and by `1/w0`. Same
+  point set; the corners are then weight 1, so corner snapping and the corner bilinear term
+  are exact. The certificate maps nodes back through `rho` to the given curve's parameter.
+  - For: without it a corner weight not 1 makes the bilinear corner term a homogeneous point
+    of the wrong weight, and the Coons sides would not meet the given curve.
+  - Against: the certificate's correspondence starts linear and the map is not, so the bound
+    proved for such a side is the zone's (9.9e-6 at d = 0.2), not near 0, though the sides
+    are exact to 1e-12 by sampling. Accepted: the certificate's contract is "within the
+    zone"; a Moebius-aware correspondence in `span_bound` is open.
+- **n-sided as n Coons patches round a centre, written as one sheet.** Each side split at
+  its (standard-form) middle into halves A and B sharing the middle's homogeneous point; the
+  centre is the mean of the middles; inner sides are lines from each middle to the centre;
+  patch `i` is the Coons net of `B_i`, `A_(i+1)`, the line to `i+1` reversed and the line to
+  `i`. The sheet is built in one `Draft` with the shared edges known (`iso` curves of the
+  patches, line pcurves over `[0, 1]`): nothing stitched, nothing compared by distance.
+  Three sides go through `n_sided`, not a degenerate Coons patch.
+  - For: the pin's construction (`n_sided.rs:276`), exact G0 by construction (the inner
+    edge's two uses are one homogeneous line), no collapsed corner as a 3-sided Coons patch
+    would have.
+  - Against: straight inner lines to the centroid do not follow a curved boundary, so a
+    sphere octant's interior is far from the sphere (below) and the inner joins are not G1.
+    A centre and inner curves fitted to the boundary's tangents (Gregory/Hosaka-Kimura) would
+    be G1 at the cost of being inexact or of higher degree; recorded open, not built (the
+    pin does not do it).
+- **Certificates.** Each side's distance from the patch by `span_bound` against the given
+  curve (75 §13.18) between the corners; for n-sided, half A on patch `k - 1` and half B on
+  patch `k`, the worse of the two. Returned per side in `CoonsFaces::sides` /
+  `NSidedFaces::sides`.
+- **G1 joins.** `Tangency::Within { angle }` or `Unproven { sampled }`, `G1_ANGLE` =
+  `PARALLEL_ANGLE_RAD` (0.5 deg). The inner side is cut at both patches' knots; per piece
+  (one budget unit, polls stop) the normals' angle at the middle is measured (past
+  `G1_ANGLE`: `Unproven` at once), then both normals are enclosed over the piece by
+  `partials_over` and the sine of their angle bounded by `|p x q|.hi / (|p| |q|).lo`; pieces
+  past `G1_ANGLE` halve to depth 10, then `Unproven`.
+  - For: never assumed; a proved bound or a measurement labelled as one.
+  - Against: the sine bound cannot prove angles near 90 deg (not wanted here) and the depth
+    limit may leave a truly tangent join `Unproven`; the measurement makes that visible.
+- **Errors.** `PatchError { Refused, Unsupported, Compatible, Surface, Certificate,
+  Exhausted, Stopped, Make, Defect }` with `kind()` and `name()`; `PatchRefusal { Gap,
+  Interval, Closed, Count }`, `PatchUnsupported { Form, Weights, Centre }` (centre within
+  the zone of a middle).
+- **Faces.** The Coons face is `scx_make::face` over the surface's whole domain
+  (`Bound::Box`, MK15b); the n-sided sheet writes the same iso-curve edges and line pcurves
+  itself, because its edges are shared.
+- **Measured against truth.** Four lines round a skew quadrilateral: the bilinear patch at 11 x 11 points to 1e-12,
+  certificates under 1e-12, `scx_check` Sheet. A planar quadrilateral (sides given reversed)
+  has half its diagonals' cross product as area, to 1e-9. Two arcs and two lines: every sample at radius `r` to 1e-12, `on_analytic` proves
+  the cylinder, area `pi r h / 2` to 1e-9; the same from a NURBS quarter in non-standard
+  weights `(1, c, d)`, `d` 0.2 and 4. Certificates at or above every sampled distance (searched and
+  refined) on four cubic bulges, one with a gap under the zone. A gap past it is `Gap` with
+  the right join and distance (the closing one too); 0, 1, 2 and 65 sides are `Count`. Flat regular pentagon: five faces,
+  area `5/2 r^2 sin 72 deg` to 1e-9, all five joins `Within` with a bound under 1e-9, `scx_check` Sheet. Sphere octant
+  from three quarter arcs, `r = 10`: sides on the sphere (certified, and sampled to 1e-9);
+  each face meets the centre at radius `r sqrt(2/3)` (closed form), worst radial
+  deviation measured 1.835 (the centre's, `r (1 - sqrt(2/3))`, 18% of `r`); `on_analytic` at half that distance refutes it (it cannot prove
+  deviations past `r/8`); all three joins
+  `Unproven`, sampled 0.204 rad (11.7 deg) at the pieces' middles, 0.207 by denser sampling. Stop and an empty budget give `Stopped` and
+  `Exhausted`.
+- **Work before and after.** Existing paths unchanged: the ruled reader is the same code
+  moved (`ruled` maps `FormFault` to its own errors), all prior scx-make tests pass. Added
+  work, by throwaway timers (release, 200 runs each, not committed): a Coons patch of four
+  lines 31 us and of the cylinder 38 us, 4 budget units each (one `span_bound` segment per
+  side); the flat pentagon 147 us, 15 units (10 segments, 5 join pieces); the sphere octant
+  95 us, 9 units (6 segments, 3 join pieces, each `Unproven` at its first measurement).
+- **Removed on purpose.** None.
+- Open: a Moebius-aware correspondence in `span_bound` (tight bounds for non-standard rational
+  sides); G1 inner curves for n-sided (Gregory-style centre and tangents); Gordon (MK11b).
+
+### 13.61 MK6 as built (11-28)
 
 `scx_make::screw(region, frame, &Screw, doc) -> Result<Made<ScrewFaces>, MakeError>` in
 `crates/scx-make/src/screw.rs` (row MK6), on PK3a's procedural sweep (§13.29). Ported from the

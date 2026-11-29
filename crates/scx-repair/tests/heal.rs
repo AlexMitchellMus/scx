@@ -9,8 +9,13 @@
 //!   5 faces. Its volume was `a h (2a + delta) / 6` and the pyramid's is `a^2 h / 3`.
 //! - **Chamfered prism.** A square prism with corners cut by a chamfer of length `delta`;
 //!   each chamfer's bottom and top pairs are clusters. A bottom pair heals (the chamfer wall
-//!   becomes a triangle); the top pair then would leave a two-line wall, a sliver, which is
-//!   a later heal's item: it fails `Unsupported`, and the three failure modes say so.
+//!   becomes a triangle); the top pair then leaves a two-line wall, a sliver, which it
+//!   collapses (RP3): healed, it is the square prism, 8 vertices, 12 edges, 6 faces. With the
+//!   top edges at the zone the top pair cannot follow its faces, and the three failure modes
+//!   say so.
+//! - **Hair-step box** (the pin's `hair_step_box`). A box whose top steps up by `step` along
+//!   `y = 5`; the riser's two end edges are clusters and the riser, once both are merged, a
+//!   sliver. Healed, 10 vertices, 15 edges, 7 faces.
 
 #![allow(
     missing_docs,
@@ -271,6 +276,12 @@ fn hip_roof(delta: f64, vacc: f64, eacc: f64) -> Brep {
 /// by chamfers of length `delta`. The chamfer vertices get `2 delta`, every edge at them
 /// (and its uses) `delta / 2`: under the chamfer's length, which finish requires.
 fn chamfered(delta: f64, both: bool) -> Brep {
+    chamfered_with(delta, both, false)
+}
+
+/// [`chamfered`], with the top edges beside each top chamfer edge at the zone when
+/// `tight_top`: re-ended, they are off their side faces by about `0.35 delta`.
+fn chamfered_with(delta: f64, both: bool, tight_top: bool) -> Brep {
     let c = delta / 2f64.sqrt();
     let mut profile = vec![(0.0, 0.0)];
     let mut cut = Vec::new();
@@ -304,6 +315,60 @@ fn chamfered(delta: f64, both: bool) -> Brep {
             let (a, b) = (ring[k], ring[(k + 1) % ring.len()]);
             if w.vertices.contains_key(&a) || w.vertices.contains_key(&b) {
                 w.edges.insert((a.min(b), a.max(b)), 0.5 * delta);
+            }
+        }
+    }
+    if tight_top {
+        let top = &rings[1];
+        for k in 0..top.len() {
+            let (a, b) = (top[k], top[(k + 1) % top.len()]);
+            if w.vertices.contains_key(&a) != w.vertices.contains_key(&b) {
+                w.edges.remove(&(a.min(b), a.max(b)));
+            }
+        }
+    }
+    polyhedron(&pts, &rings, &w)
+}
+
+/// The pin's hair-step box: 10 mm, its top's back half `step` higher. The riser's end
+/// vertices get `2 step`, every edge at them (and its uses) `step`.
+fn hair_step_box(step: f64) -> Brep {
+    let h = 10.0 + step;
+    let pts = [
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(10.0, 0.0, 0.0),
+        Point3::new(10.0, 10.0, 0.0),
+        Point3::new(0.0, 10.0, 0.0),
+        Point3::new(0.0, 0.0, 10.0),
+        Point3::new(10.0, 0.0, 10.0),
+        Point3::new(10.0, 5.0, 10.0),
+        Point3::new(0.0, 5.0, 10.0),
+        Point3::new(0.0, 5.0, h),
+        Point3::new(10.0, 5.0, h),
+        Point3::new(10.0, 10.0, h),
+        Point3::new(0.0, 10.0, h),
+    ];
+    let rings = vec![
+        vec![0, 3, 2, 1],
+        vec![4, 5, 6, 7],
+        vec![7, 6, 9, 8],
+        vec![8, 9, 10, 11],
+        vec![0, 1, 5, 4],
+        vec![2, 3, 11, 10],
+        vec![1, 2, 10, 9, 6, 5],
+        vec![0, 4, 7, 8, 11, 3],
+    ];
+    let mut w = Widen::default();
+    for v in 6..=9 {
+        w.vertices.insert(v, 2.0 * step);
+    }
+    for ring in &rings {
+        for k in 0..ring.len() {
+            let (a, b) = (ring[k], ring[(k + 1) % ring.len()]);
+            if w.vertices.contains_key(&a) || w.vertices.contains_key(&b) {
+                // Below the riser's length, which an edge must outlast; above the half
+                // step its faces move by.
+                w.edges.insert((a.min(b), a.max(b)), 0.9 * step);
             }
         }
     }
@@ -385,23 +450,55 @@ fn a_cluster_needing_more_accuracy_is_refused() {
     assert_eq!(err.name(), "off_face");
 }
 
+/// The healed body against the closed form: counts, the check clean, no accuracy grown, the
+/// volume within the area times the largest bound of `truth` and of the input's, and
+/// nothing left to heal.
+fn healed_to(b: &Brep, h: &Brep, n: (usize, usize, usize), truth: f64) {
+    assert_eq!(counts(h), n);
+    let after = check(h);
+    assert!(after.is_clean(), "{:?} {:?}", after.list, after.undecided);
+    no_accuracy_grew(b, h);
+    let bound = area(b) * largest_bound(b);
+    let (v0, v1) = (volume(b), volume(h));
+    assert!((v1 - truth).abs() <= bound, "{v1} {truth} {bound}");
+    assert!((v1 - v0).abs() <= bound, "{v0} {v1} {bound}");
+    assert!(items(h).is_empty());
+}
+
 #[test]
-fn a_chamfer_heals_its_bottom_and_leaves_its_sliver_top() {
+fn a_chamfer_heals_to_the_prism() {
     let b = chamfered(DELTA, false);
     assert_eq!(coincident_pairs(&check(&b)), 2);
-    let its = items(&b);
-    assert_eq!(its.len(), 2);
+    assert_eq!(items(&b).len(), 2);
+    let truth = (A * A - DELTA * DELTA / 4.0) * H;
+    assert!((volume(&b) - truth).abs() <= 1e-9 * truth);
+    for mode in [
+        OnItemFailure::Stop,
+        OnItemFailure::Collect,
+        OnItemFailure::Skip,
+    ] {
+        let done = run_heal(&b, mode, u64::MAX).unwrap();
+        assert!(done.report.is_clean());
+        healed_to(&b, &done.body, (8, 12, 6), A * A * H);
+    }
+}
+
+#[test]
+fn a_chamfer_whose_top_cannot_follow_its_faces_fails_in_each_mode() {
+    let b = chamfered_with(DELTA, false, true);
+    assert_eq!(coincident_pairs(&check(&b)), 2);
+    assert_eq!(items(&b).len(), 2);
 
     // Stop: the lowest failing item, no body.
     let err = run_heal(&b, OnItemFailure::Stop, u64::MAX).unwrap_err();
     assert!(
         matches!(
             err,
-            RepairError::Cause(RepairCause::Heal(HealCause::Sliver { .. }))
+            RepairError::Cause(RepairCause::Heal(HealCause::OffFace { .. }))
         ),
         "{err:?}"
     );
-    assert_eq!(err.kind(), ErrorKind::Unsupported);
+    assert_eq!(err.kind(), ErrorKind::Refused);
 
     // Collect: every failing item, no body.
     let err = run_heal(&b, OnItemFailure::Collect, u64::MAX).unwrap_err();
@@ -428,31 +525,34 @@ fn a_chamfer_heals_its_bottom_and_leaves_its_sliver_top() {
     no_accuracy_grew(&b, h);
     let bound = area(&b) * largest_bound(&b);
     assert!((volume(h) - volume(&b)).abs() <= bound);
-    let truth = (A * A - DELTA * DELTA / 4.0) * H;
+}
+
+#[test]
+fn a_hair_step_box_heals_its_riser_away() {
+    let step = 3e-4;
+    let b = hair_step_box(step);
+    assert_eq!(counts(&b), (12, 18, 8));
+    assert_eq!(coincident_pairs(&check(&b)), 2);
+    let its = items(&b);
+    assert_eq!(its.len(), 2);
+    assert!(its.iter().all(|i| matches!(i, Item::Cluster(_))));
+    let truth = 1000.0 + 50.0 * step;
     assert!((volume(&b) - truth).abs() <= 1e-9 * truth);
+    let done = run_heal(&b, OnItemFailure::Stop, u64::MAX).unwrap();
+    assert!(done.report.is_clean());
+    healed_to(&b, &done.body, (10, 15, 7), truth);
 }
 
 #[test]
 fn two_clusters_on_one_edge_certify_it_with_both_ends() {
     // The bottom side between the two chamfers is re-ended by both clusters; the later
     // one certifies its final line, both ends moved.
+    // Both top pairs then collapse their walls: the two collapses share no face or edge.
     let b = chamfered(DELTA, true);
     assert_eq!(items(&b).len(), 4);
-    let done = run_heal(&b, OnItemFailure::Skip, u64::MAX).unwrap();
-    let skipped: Vec<usize> = done.report.skipped.iter().map(|s| s.item).collect();
-    assert_eq!(skipped.len(), 2, "{:?}", done.report.skipped);
-    let h = &done.body;
-    assert_eq!(
-        counts(h),
-        (counts(&b).0 - 2, counts(&b).1 - 2, counts(&b).2)
-    );
-    let after = check(h);
-    assert_eq!(coincident_pairs(&after), 2);
-    assert_eq!(after.list.len(), 2, "{:?}", after.list);
-    assert!(after.undecided.is_empty(), "{:?}", after.undecided);
-    no_accuracy_grew(&b, h);
-    let bound = area(&b) * largest_bound(&b);
-    assert!((volume(h) - volume(&b)).abs() <= bound);
+    let done = run_heal(&b, OnItemFailure::Stop, u64::MAX).unwrap();
+    assert!(done.report.is_clean(), "{:?}", done.report.skipped);
+    healed_to(&b, &done.body, (8, 12, 6), A * A * H);
 }
 
 #[test]
