@@ -317,7 +317,7 @@ fn deforms(body: &Brep, map: &VolumeMap) -> Result<Brep, scx_deform::DeformError
     deform(body, map, &mut cx).map(|d| d.body)
 }
 
-/// Two cases DF3 found refused though valid (75 §13.73), fixed by DF3b (75 §13.75).
+// Two cases DF3 found refused though valid (75 §13.73), fixed by DF3b (75 §13.75).
 #[test]
 fn a_thin_block_far_from_the_axis_is_bent() {
     // Short edges at u = 30: their lines lean off the axes by `eps |p| / length`.
