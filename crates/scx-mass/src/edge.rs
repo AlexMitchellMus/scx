@@ -65,6 +65,7 @@ pub fn edge_length(
             let tol = Tol {
                 accuracy: held,
                 floor: &floor,
+                within_rounding: false,
             };
             kronrod::integrate(
                 &K7,
