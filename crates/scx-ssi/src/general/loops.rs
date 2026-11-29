@@ -100,7 +100,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
-use super::patch::{Jet, Jet1, Patch, dot, lift, mid};
+use super::patch::{Jet, Jet1, Near, Patch, dot, lift, mid};
 use super::pieces::{Candidates, PiecePair};
 use super::solve::{self, Enclosed, System, meets};
 use crate::error::{SingularKind, SsiError};
@@ -1023,38 +1023,73 @@ impl Crit<'_> {
     }
 }
 
-impl System<4> for Crit<'_> {
+impl<'s> System<4> for Crit<'s> {
+    type Near<'a>
+        = CritNear<'s>
+    where
+        Self: 'a;
+
     fn over(&self, x: &[Ivl; 4]) -> Option<Enclosed<4>> {
         let (a, b) = self.jets(x)?;
-        let (e1, e2) = (lift(self.e1), lift(self.e2));
-        let n = a.normal();
-        let nu = a.suu.cross(a.sv) + a.su.cross(a.suv);
-        let nv = a.suv.cross(a.sv) + a.su.cross(a.svv);
-        let d = a.p - b.p;
-        let zero = Ivl::from(0.0);
-        let f = [dot(e1, d), dot(e2, d), dot(n, b.su), dot(n, b.sv)];
-        let columns = [
-            [dot(e1, a.su), dot(e2, a.su), dot(nu, b.su), dot(nu, b.sv)],
-            [dot(e1, a.sv), dot(e2, a.sv), dot(nv, b.su), dot(nv, b.sv)],
-            [
-                zero - dot(e1, b.su),
-                zero - dot(e2, b.su),
-                dot(n, b.suu),
-                dot(n, b.suv),
-            ],
-            [
-                zero - dot(e1, b.sv),
-                zero - dot(e2, b.sv),
-                dot(n, b.suv),
-                dot(n, b.svv),
-            ],
-        ];
-        Some(Enclosed {
-            f,
-            columns,
-            size: a.size().max(b.size()),
-            at: a.mid(),
+        Some(crit(&a, &b, self.e1, self.e2))
+    }
+
+    fn near(&self, x: &[Ivl; 4]) -> Option<CritNear<'s>> {
+        Some(CritNear {
+            a: self.a.near(x[0], x[1])?,
+            b: self.b.near(x[2], x[3])?,
+            e1: self.e1,
+            e2: self.e2,
         })
+    }
+}
+
+/// [`Crit`] expanded at a box's middle.
+struct CritNear<'s> {
+    a: Near<'s, 2>,
+    b: Near<'s, 2>,
+    e1: Vec3,
+    e2: Vec3,
+}
+
+impl solve::Near<4> for CritNear<'_> {
+    fn over(&self, x: &[Ivl; 4]) -> Option<Enclosed<4>> {
+        let a = self.a.jet(x[0], x[1])?;
+        let b = self.b.jet(x[2], x[3])?;
+        Some(crit(&a, &b, self.e1, self.e2))
+    }
+}
+
+/// The critical-point system from the jets of its two surfaces.
+fn crit(a: &Jet, b: &Jet, e1: Vec3, e2: Vec3) -> Enclosed<4> {
+    let (e1, e2) = (lift(e1), lift(e2));
+    let n = a.normal();
+    let nu = a.suu.cross(a.sv) + a.su.cross(a.suv);
+    let nv = a.suv.cross(a.sv) + a.su.cross(a.svv);
+    let d = a.p - b.p;
+    let zero = Ivl::from(0.0);
+    let f = [dot(e1, d), dot(e2, d), dot(n, b.su), dot(n, b.sv)];
+    let columns = [
+        [dot(e1, a.su), dot(e2, a.su), dot(nu, b.su), dot(nu, b.sv)],
+        [dot(e1, a.sv), dot(e2, a.sv), dot(nv, b.su), dot(nv, b.sv)],
+        [
+            zero - dot(e1, b.su),
+            zero - dot(e2, b.su),
+            dot(n, b.suu),
+            dot(n, b.suv),
+        ],
+        [
+            zero - dot(e1, b.sv),
+            zero - dot(e2, b.sv),
+            dot(n, b.suv),
+            dot(n, b.svv),
+        ],
+    ];
+    Enclosed {
+        f,
+        columns,
+        size: a.size().max(b.size()),
+        at: a.mid(),
     }
 }
 
@@ -1206,19 +1241,60 @@ impl Iso<'_> {
     }
 }
 
-impl System<3> for Iso<'_> {
+impl<'s> System<3> for Iso<'s> {
+    type Near<'a>
+        = IsoNear<'s>
+    where
+        Self: 'a;
+
     fn over(&self, x: &[Ivl; 3]) -> Option<Enclosed<3>> {
         let c = self.curve_jet(x[0])?;
         let o = self.other.jet1(x[1], x[2])?;
-        let ct = if self.along_u { c.su } else { c.sv };
-        let d = c.p - o.p;
-        let zero = Ivl::from(0.0);
-        let neg = |v: Vec3<Ivl>| [zero - v.x, zero - v.y, zero - v.z];
-        Some(Enclosed {
-            f: [d.x, d.y, d.z],
-            columns: [[ct.x, ct.y, ct.z], neg(o.su), neg(o.sv)],
-            size: c.size().max(o.size()),
-            at: c.mid(),
+        Some(iso(&c, &o, self.along_u))
+    }
+
+    fn near(&self, x: &[Ivl; 3]) -> Option<IsoNear<'s>> {
+        let f = Ivl::from(self.fixed);
+        let (u, v) = if self.along_u { (x[0], f) } else { (f, x[0]) };
+        Some(IsoNear {
+            curve: self.curve.near(u, v)?,
+            along_u: self.along_u,
+            fixed: f,
+            other: self.other.near(x[1], x[2])?,
         })
+    }
+}
+
+/// [`Iso`] expanded at a box's middle (the line's fixed parameter stays one point).
+struct IsoNear<'s> {
+    curve: Near<'s, 1>,
+    along_u: bool,
+    fixed: Ivl,
+    other: Near<'s, 1>,
+}
+
+impl solve::Near<3> for IsoNear<'_> {
+    fn over(&self, x: &[Ivl; 3]) -> Option<Enclosed<3>> {
+        let c = if self.along_u {
+            self.curve.jet1(x[0], self.fixed)?
+        } else {
+            self.curve.jet1(self.fixed, x[0])?
+        };
+        let o = self.other.jet1(x[1], x[2])?;
+        Some(iso(&c, &o, self.along_u))
+    }
+}
+
+/// The line-against-patch system from the line's and the patch's first partials.
+fn iso(c: &Jet1, o: &Jet1, along_u: bool) -> Enclosed<3> {
+    let ct = if along_u { c.su } else { c.sv };
+    let d = c.p - o.p;
+    let zero = Ivl::from(0.0);
+    let neg = |v: Vec3<Ivl>| [zero - v.x, zero - v.y, zero - v.z];
+    Enclosed {
+        f: [d.x, d.y, d.z],
+        columns: [[ct.x, ct.y, ct.z], neg(o.su), neg(o.sv)],
+        size: c.size().max(o.size()),
+        at: c.mid(),
     }
 }

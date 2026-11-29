@@ -11,7 +11,7 @@ use scx_mass::MassError;
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
 use scx_p21::P21Error;
-use scx_surface::{Bracket, GapError, Surface, SurfaceError};
+use scx_surface::{Bracket, GapError, OffsetError, Surface, SurfaceError};
 
 use crate::{GapKind, Imported, Raise, SolidOrSheet};
 
@@ -86,6 +86,8 @@ pub enum GeomCause {
     Curve(CurveError),
     /// The surface constructor's refusal.
     Surface(SurfaceError),
+    /// An `OFFSET_SURFACE`'s offset of its basis is refused (a collapse, a spindle torus).
+    Offset(OffsetError),
 }
 
 /// Why a body is not built. Nothing of it is kept.
@@ -172,6 +174,7 @@ impl BuildError {
             Self::Malformed(e) => e.kind(),
             Self::Geometry { cause, .. } => match cause {
                 GeomCause::Surface(e) => e.kind(),
+                GeomCause::Offset(e) => e.kind(),
                 GeomCause::Curve(_) | GeomCause::Placement => ErrorKind::Refused,
             },
             Self::Degenerate { .. }
@@ -219,6 +222,7 @@ impl fmt::Display for BuildError {
                 GeomCause::Placement => write!(f, "#{entity} has an unusable placement"),
                 GeomCause::Curve(e) => write!(f, "curve #{entity}: {e}"),
                 GeomCause::Surface(e) => write!(f, "surface #{entity}: {e}"),
+                GeomCause::Offset(e) => write!(f, "offset surface #{entity}: {e}"),
             },
             Self::Degenerate { edge } => write!(f, "edge #{edge} has no length"),
             Self::Undecided {

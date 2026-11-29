@@ -49,9 +49,10 @@
 //! the direct enclosure of `|g|`, are taken too; the smallest holds.
 //!
 //! The source's enclosures over the box are [`SurfaceFn::partials_over`] (by default one
-//! evaluation over a bivariate interval jet of total order 3). The fit's are the centred
-//! Taylor form of its polynomial piece (`NurbsSurface::partials_over_piece`, NS4). `|g|` at a
-//! corner is enclosed at the point.
+//! evaluation over a bivariate interval jet of total order 3), and at the box's centre
+//! [`SurfaceFn::partials_at`] (the same to order 2, all the centred forms below read there).
+//! The fit's are the centred Taylor form of its polynomial piece
+//! (`NurbsSurface::partials_over_piece`, NS4). `|g|` at a corner is enclosed at the point.
 //!
 //! `g_uu` over the box is enclosed twice: `F_uu - S_uu` over it, and the mean-value form about
 //! the box's centre `m`, `g_uu(m) + g_uuu [a - m_u, b - m_u] + g_uuv [c - m_v, d - m_v]`, the
@@ -106,7 +107,7 @@ use scx_nurbs::{Approach, KnotVector, MAX_DEGREE, NurbsError};
 use scx_nurbs_surface::fit::{SurfaceFitError, interpolate_on};
 use scx_nurbs_surface::{About, Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 
-use box_jet::BoxJet;
+pub(crate) use box_jet::BoxJet;
 
 mod box_jet;
 
@@ -150,7 +151,18 @@ pub trait SurfaceFn<const D: usize> {
     /// base's partials, research 55) may give it; it must hold every partial at every point
     /// of the box.
     fn partials_over(&self, u: Ivl, v: Ivl) -> SurfaceJet<[Ivl; D], 3> {
-        BoxJet::partials(&self.eval(BoxJet::variable(u, 0), BoxJet::variable(v, 1)))
+        BoxJet::partials(&self.eval(BoxJet::<4>::variable(u, 0), BoxJet::<4>::variable(v, 1)))
+    }
+
+    /// Enclosures at the point `(u, v)` of `F` and of its partials to total order 2, what the
+    /// certificate reads at a box's centre: by default one evaluation of
+    /// [`SurfaceFn::eval`] over a bivariate interval jet of order 2. The same rule as
+    /// [`SurfaceFn::partials_over`] for a definition that gives its own.
+    fn partials_at(&self, u: f64, v: f64) -> SurfaceJet<[Ivl; D], 2> {
+        BoxJet::partials(&self.eval(
+            BoxJet::<3>::variable(Ivl::from(u), 0),
+            BoxJet::<3>::variable(Ivl::from(v), 1),
+        ))
     }
 }
 
@@ -808,7 +820,7 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
         let (cu, cv) = (Ivl::from(mu), Ivl::from(mv));
         let f = self.source.partials_over(u, v);
         let s = fit.partials_over_piece::<3>(spans, [u, v], About::Origin)?;
-        let fm = self.source.partials_over(cu, cv);
+        let fm = self.source.partials_at(mu, mv);
         let sm = fit.partials_over_piece::<2>(spans, [cu, cv], About::Origin)?;
         let diff = |f: Option<[Ivl; D]>, s: Option<[Ivl; D]>| -> [Ivl; D] {
             let (Some(f), Some(s)) = (f, s) else {

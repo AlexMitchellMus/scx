@@ -6809,6 +6809,83 @@ mirrored pair, which that rule leaves to its partner.
 - Tilted bodies (§13.64 open) are unchanged: tilted planar neighbours' boxes fail the test
   needlessly and fall back.
 
+### 13.71c BO27c as built (11-29)
+
+**What.** BO27b left sphere − slab paying the volume integral (39 731 work). Each cap has a
+planar face at its box's extreme, but its sphere face's cached box crosses the cut plane:
+the uv box spans latitudes the cap does not reach. Tilted planar neighbours (§13.64 open)
+failed the same box test for the same reason, a box that overhangs the face. `supported`
+now gives a neighbour whose box crosses the plane a second, tighter look (`pinch::reach`)
+before giving up on that candidate:
+- **edges:** a line's endpoints exactly; a circle arc's exact range along the normal
+  (`arc_along`, its two extremes where the arc passes them); any other edge by its box;
+- **interior:** the face's uv box is cut into quarters, at most four levels deep. A part is
+  dropped when `side_of_cell` puts it outside the face, when its range along the normal
+  adds nothing, or when either partial along the normal excludes zero. Only a part that
+  may hold a critical point and still reaches across the plane at full depth counts.
+
+The extreme of a face along a direction lies on its boundary or at a point where both
+partials vanish (at a pole the u partial is zero, so it is kept too), so dropping parts
+whose partial excludes zero loses no extreme. Lines, arcs and parts are grown by the
+face's accuracy plus the zone; edge boxes, already grown by both, by the face's accuracy.
+Any missing box or range keeps the old answer (the box test).
+
+The candidate extremes are now taken from the planar faces' boxes only. A curved face's
+loose box used to set the shell's extreme past every planar face, so the cap had no
+candidate at all.
+
+**Correct.** The same throwaway build as BO27b measured `volume_sign` for every shell
+signed by a plane or a connected set and panicked on a mismatch. Over the scx-boolean
+suite and the `t_slice` difftests, 1 405 shells were signed by a plane (BO27b: 1 312), with
+no mismatch. Every outcome and every result's shell count is unchanged.
+
+**Measured** (the Boolean's `report.work`, subtract column; same throwaway probe as
+§13.71b, main at fa23ff80 against this branch; intersect, union and intersection unchanged
+in every row, and every crossed-cylinder row unchanged):
+
+| case | before | after |
+|---|---|---|
+| sphere r 1.5 − slab 1 thick | 39 731 | 139 |
+| tilted block 4³ − slab | 2 879 | 208 |
+| tilted block − tilted slab | 3 802 | 326 |
+| cylinder − tilted slab | 79 | 86 |
+| sphere − tilted slab | 63 539 | 63 581 (falls back) |
+| cylinder − block, block − cylinder, cylinder − sphere, cylinder − slab, block − sphere inside | 49 / 41 / 65 / 49 / 3 | same |
+
+`slice_work.txt`, blessed before and after: every row unchanged, so it is not re-blessed.
+The two rises are the cost of looking: `reach` charges one unit per edge and per part it
+visits, and in those two cases it runs without settling a candidate it is given.
+
+**Choices, for and against.**
+- **Exact extent along the normal (chosen) rather than a ray-parity tier.**
+  For: it extends the existing plane test, so the cross-check and the conservative-box
+  argument carry over; it touches only `pinch.rs`; it uses only public `Face` and surface
+  queries (`range_along`, `side_of_cell`); and it covers tilted planar neighbours too
+  (tilted block − slab 2 879 → 208). Against: it needs a planar face at an extreme, so a
+  shell of curved faces only (a lens) still pays the integral, and it is as good as the
+  surface's partial enclosures.
+- **Ray-parity tier (not chosen).** For: it would sign any shell, curved-only ones
+  included, from one point. Against: the ray cast in scx-bodyq is crate-private and works
+  on labels, so it would need a new public entry point; a ray through an edge or tangent
+  needs retries in a new direction; and it adds a second way of signing whose answer must
+  agree with the plane test's. It stays the follow-up for curved-only shells.
+- **Closed form only where it is cheap.** Lines and circle arcs are exact; other edges
+  keep their boxes, and the interior uses the surface's own range-along enclosures rather
+  than a closed form per kind. For: one code path for every surface kind. Against: those
+  enclosures are loose on small parts of a tilted sphere (below).
+- **Extremes from planar faces only.** For: their boxes are tight, so the candidate is the
+  real extreme planar face. Against: none found; a curved face's overhang is what `reach`
+  now judges.
+
+**Open.**
+- **Sphere − tilted slab still falls back (63 581).** The edges and most parts pass, but at
+  parts straddling the cut circle the partial enclosures from `range_along` are several
+  units wide on a part 0.14 wide in u, so no partial excludes zero and the part counts as
+  crossing. Tighter partials there (in scx-surface) or a deeper split near the boundary
+  would sign it.
+- Curved-only shells (a lens from two spheres) still need the ray tier.
+- Cones and NURBS faces get the same treatment but are unmeasured.
+
 ### 13.69 MK10b as built (11-29)
 
 The rail lofts and the two-rail sweep now plug into MK10's `Guides` seam (13.57). The guided loop

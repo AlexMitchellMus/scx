@@ -2715,6 +2715,169 @@ outline hull. Crossing work appears only with rips, curved sides in a band and f
 - `CROSSING_WORK`, `CROSSING_LIMIT` and `MITER_LIMIT` are not tuned. Only the test sheets were
   measured.
 
+## TA2 as built (11-29)
+
+New crate `scx-taper` (layer 9): `extrude` for line and arc profiles, built on TA1's offset.
+`scx-planar`'s offset gains the plan TA2 reads and a pruned event search.
+
+**API.** `scx_taper::extrude(&Region, &Frame, Span, Taper, &Document) ->
+Result<Made<TaperFaces>, TaperError>` with `Taper { angle, corner }` (`const fn new`), `Span`
+and `Corner` re-exported. `TaperFaces { start, end: Option<FaceId>, walls: Vec<Vec<FaceId>>,
+corners: Vec<(SegmentRef, FaceId)> }`: the caps (no end cap when the solid closes), each loop's
+walls in segment order, and the walls a corner rule inserted, named by the segment ending at
+the corner. `TaperError { Refused(TaperRefusal), Unsupported(TaperUnsupported),
+Defect(TaperDefect), Full(TableFull) }`, all non-exhaustive: `TaperRefusal { AngleOutOfRange,
+Resolution, Span, WallsMeet { at, point, between }, CornerParts { at, point, between } }`,
+`TaperUnsupported { GeneralCurve, Seam }`, `TaperDefect { Build, SeamMissing, Plan }`.
+In `scx-planar`: `Offset::plan() -> Vec<PlanRing>` (`PlanRing { in_loop, pieces }`,
+`PlanPiece { carrier: PieceCarrier, src, base, end: Option<Joint> }`, `PieceCarrier { Line {
+normal, c }, Circle { centre, radius, sense } }`, `Joint { at, plan: JointPlan }`),
+`Offset::joints_at(height)` (joints up to and including the first event),
+`offset_within(region, draft, corner, reach)`, `Offset::reach()` and
+`OffsetError::PastReach`.
+
+**How it builds.** The span's sign gives the up direction; heights run from the start along
+it. The first event at or below the end (within the resolution) is taken: an `Apex` or a
+`Ridge` closes the solid at its height; `WallsMeet` is refused as `WallsMeet` and `Apart`
+as `CornerParts`, both at the event's exact certified height and point. Each piece's wall
+is a plane through its base segment leaning by the slope, or a cone about the vertical
+through its arc's centre, built to its apex if the section closes there. The cone's axis is
+the frame's z times the arc's sense, its half angle `atan(−σ·t)`, so v is the height.
+Seams are straight where the joint moves on a line (line-line, and smooth joints). Where a
+line meets an arc, the seam is the SSI's analytic section of the cone by the line's wall
+plane (`section_by_plane`). Where two arcs meet, it is the section by the circles' radical
+plane, which holds both circles at every height. Pcurves are `OnChart` from `exact_loops`,
+not MK5. Top vertices are the joints at the closing height (`joints_at`), merged into one
+apex or clustered onto the ridge's two ends. Caps are the region's own loops at the start
+and the section at the end.
+
+**Truths (tests/extrude.rs, 15 tests, all against closed forms or integrals).**
+- Square frusta at ±10° and 30°: positive narrows, negative widens.
+- A rectangle at ±10° has 6 faces, and 10 outward with `Round`.
+- A descending span and a tilted frame give the same volume.
+- Circular frusta at ±15° and 0°, and a circle closing to its apex (π r²·h/3).
+- A square with a round hole.
+- The 1-1-1 triangle closes at its apex with volume 2.
+- A strip closes to its ridge: 5 faces, 6 vertices and the ridge volume. A ridge 10⁻¹² long
+  closes as an apex.
+- The half disc under `Extend` (4 faces) and `Round` (6), and under `Tangent` with volume
+  6555.9139, derived: π/2·(400h + 20kh² + k²h³/3) + 2·(10kh² + k²h³/3) at h = 10,
+  k = tan 3°, = 6555.913913831365.
+- A quarter disc closes at its apex (s, s, s), s = 10/(1 + √2).
+- A line-arc corner's seam lies on both walls (y = d, r = 20 − d along it).
+- A dumbbell's walls meet and are refused at the exact height 0.5; the solid just below
+  matches 34H − 17H² + 4H³/3.
+- Angles at or past 90°, and NaN, are refused.
+
+Every built solid is checked closed (each edge two fins, a collapsed apex edge one) and
+classified solid. `tests/offset.rs` adds `reach_stops_the_search` and
+`a_far_pair_is_found_past_the_first_window` (TA1's 16 pass unchanged).
+
+**Tests changed on purpose.** The pin's `a_ridge_on_the_far_end_is_still_refused`
+became a ridge built at the span's end. The section's closing at the end height is the
+same solid, and refusing it was the pin's sampled sweep failing to tell it apart (the
+crate docs list this).
+
+**7.2 work count.** Per wall, the pin samples 64 sections and bisects each closing 100
+times: 6,400 evaluations of the whole section. Here each candidate costs one closed-form
+root and two Newton steps, plus one certify and one verify per event tried (1 for every
+case below except the slot plates, where 11 and 51 inserted corners are tried first). The
+pruning cuts the candidates from O(n²) to about those whose swept boxes meet.
+
+**Profile and the box tree.** On real taper inputs (release, this machine, 20 repetitions,
+throwaway counters and timers, not committed) the all-pairs search was 57 % to 97 % of
+`extrude` from about 100 pieces up:
+
+| case | pieces | candidates | roots | `offset` ms | `extrude` ms |
+|---|---|---|---|---|---|
+| square | 4 | 12 → 12 | 12 → 12 | 0.005 → 0.009 | 0.032 → 0.045 |
+| plate, 4 × 3 holes | 16 | 366 → 135 | 222 → 55 | 0.038 → 0.026 | 0.191 → 0.153 |
+| plate, 10 × 10 holes | 104 | 16,162 → 188 | 6,162 → 52 | 1.49 → 0.034 | 2.58 → 1.45 |
+| plate, 20 × 20 holes | 404 | 244,612 → 5,014 | 84,612 → 1,574 | 22.3 → 0.49 | 25.6 → 5.5 |
+| gear, 60 teeth | 120 | 14,280 → 14,280 | 14,280 → 14,280 | 2.71 → 2.9 (see below) | 3.37 → 0.67 |
+| gear, 250 teeth | 500 | 249,500 → 249,500 | same | 61.7 → 52 to 58 | 63.4 → 2.5 |
+| 10 slots | 44 | 3,342 → 105 | 602 → 25 | 0.24 → 0.016 | 0.54 → 0.34 |
+| 50 slots, `Round` | 204 | 76,662 → 2,726 | 6,962 → 754 | 5.94 → 0.24 | 7.26 → 1.59 |
+| 50 slots, outward | 208 | 80,336 → 2,477 | 21,206 → 622 | 6.57 → 0.20 | 8.08 → 1.63 |
+| gear, 250 teeth, outward | 500 | 249,500 → 61,580 | 0 → 0 | 37.5 to 43.8 → 17.0 to 19.4 | (not timed) → 2.4 |
+
+`offset` is the unbounded call; `extrude` builds the whole solid and, after the change,
+searches only up to its span. Certify and verify calls are unchanged: 1 per case, and 11
+or 51 on the slot plates. Counts are exact. Timings under 0.5 ms vary by up to half from run
+to run on this loaded machine. The outward gear's "before" count follows from the all-pairs
+set, which does not depend on the direction.
+
+The gears stay all-pairs. Their tooth tips move about 13 times faster than the walls, so
+every swept box crosses the part within a few windows. A window that would pair nearly
+everything is caught before it is swept: if at least 3/4 of the pairs of boxes overlap in x
+(counted in O(n log n) from the sorted left ends), the search takes every pair not already
+taken, by plain loops, and sets the window to the whole reach. The counts set the threshold.
+The gears' dense rounds overlap in x for 99.8 % (60 teeth) and 99.9 % (250) of pairs; every
+other round of every case stays at or below 49.7 % (the outward 250-tooth gear's plateau;
+the square is 50 %, plates and slots at most 43.7 %), so 3/4 leaves a wide margin both
+ways, where 1/2 would have flipped the outward gear. No case changes its candidates or roots;
+plates and slots never take the fallback. The plain loops keep the base's order (all
+vertex-piece pairs, then all piece-piece), since like polynomials in a row mispredict less.
+Candidates sit in a min-heap popped only inside the window (a full sort each round cost
+13 ms on the 250-tooth gear; a sorted vector tried in its place cost 65 ms against the heap's
+52), and a pair is new in a round when its boxes meet over this window but did not meet over
+the last one, with the last window's boxes carried forward. That test needs no seen-set
+(which cost 30 ms there).
+
+Timed against the base in interleaved runs (min of 7 per pass, six passes, medians), the
+60-tooth gear is 2.9 ms against the base's 2.6 to 2.9 ms: three runs gave +13 %, +2 % and
++12 % (median; +9 % on the min) while the base alone ranged 2.54 to 2.96 ms between runs, so
+the gap sits at the noise. Callgrind, which does not depend on load, counts less work: 7.04
+G instructions against 7.63 G (−7.8 %), 1.05 G conditional branches against 1.41 G (−26 %)
+and 43.1 M mispredicts against 42.1 M (+2.2 %; 46.9 M before the pair order was restored).
+The 250-tooth gear is 9 % faster and the outward one 54 % faster. Forcing all pairs from the
+first window ran 2.80 ms against the base's 2.84 to 2.90, so the early rounds cost about a
+tenth of a millisecond. Tighter arc boxes (the arc's own box in place of its circle's) were
+not tried: the gears are lines only, so they could not help them. `extrude` never takes the
+unbounded path.
+
+So the search now prunes. Candidates of a piece or vertex alone (collapse, parting, radius 0)
+are always taken. Vertex-piece splits and piece-piece touches are taken only for pairs whose
+swept boxes meet while d runs over a window `[0, e]`, found by sweep and prune along x.
+Linear vertices sweep the box of their two ends. A meet vertex lies within max(radius,
+offset of the chord's midpoint) of its circle's centre, and both move linearly. A line
+piece lies in its ends' boxes, an arc in its circle's box. Boxes are padded by the
+resolution plus 10⁻⁹ of the size. The window starts at a 64th of the size and grows fourfold
+(or only to the next unverified candidate) until a candidate inside it is certified and
+verified. A pair meeting at some d ≤ e has boxes that meet over `[0, e]`, so the event is
+the same first event the all-pairs search found. `extrude` passes the span (plus the
+resolution) as the reach, so an outward taper with no event stops at the span instead of
+growing the window to the 64ε limit.
+
+**Decisions** (each with the case for and against).
+
+- *Radical-plane seams for two arcs, no cone-cone SSI.* For: two cones about parallel axes
+  with the same slope meet in a plane curve, the radical plane's section, exact and closed
+  form. Against: it needs both walls to share the slope, true here by construction but not a
+  general cone-cone section.
+- *A ridge or apex at the span's end is built* (pin: refused). For: it is the same solid.
+  Against: it changes a pin result (truth over pin).
+- *A span past the closing builds to the closing*, with no end cap. For: the solid ends
+  there; refusing would reject valid input. Against: the caller gets a shorter solid than
+  the span. `TaperFaces::end` is `None` and says so.
+- *`Defect(Plan)`* for an offset plan that does not match its joints. For: it is our bug,
+  not the input's. Against: a single coarse defect name.
+- *An arc wall's swept box is its full circle's box.* For: simple and rigorous. Against:
+  looser than the arc's own box, so short arcs pair more than needed.
+- *`offset_within` and `PastReach`.* For: TA2 never needs events past its span, and an
+  unbounded outward search costs O(n²) at the 64ε limit. Against: one more entry point.
+  `offset` stays unbounded.
+- *Fourfold window growth, not a full BVH.* For: the windows stay small for the usual case
+  of an early event, and boxes are rebuilt in O(n) per round. Against: log(reach/size)
+  rounds when there is no event; a candidate tried in an earlier round is never re-tried.
+- *No surface-intersection fallback* (the pin's corner fallback). For: exact walls close
+  every line and arc corner; anything else is `Unsupported(Seam)` by name. Against: corner
+  kinds outside lines and arcs are refused rather than approximated.
+
+**Open.** Should verification be certified (interval positions)? This is TA1's open point
+and still stands. Should the arc's swept box be the arc's own box, if the slot-plate counts
+matter? Should multi-event tapers (continuing past a split) come in TA3 or later?
+
 ## SH6 as built (11-29)
 
 Branch `sh6`. `scx-sheetmetal` gains four modules: `contour` (`offset_contour`), `bead` (a
@@ -3041,6 +3204,297 @@ quarter of `develop`'s time on the same sheet.
 - `Fold` holds placements only. The folded solid (faces from `embed`, the bend sectors from
   `Bent::axis`) is the scx-make composition 78:1007 assigns.
 
+## ME11b as built (11-29)
+
+ME11 left two things open: the mesh side checked only vertices, and a 1,024-triangle prism took 6 s to prove. ME11b closes the first and cuts the second. Everything stays in `scx-mesh/src/distance.rs`.
+
+What was built:
+- `mesh_to_body(mesh, body, Aim, &mut Budget, &Stop) -> Result<Proof, MeshError>`: the one-sided Hausdorff distance from the mesh to the body over every point of every triangle, not just the corners. It uses the branch and bound that `mesh_to_mesh` uses, with the body's faces as the target. Pieces are triangles, split at the midpoint of the longest edge. The lower bound comes from the probe's closed-form distance to the nearest face (the same closed forms as `vertex_distances`). The upper bound is the smaller of:
+  - the Lipschitz bound;
+  - the least cover bound over the faces near the piece.
+  An empty mesh is refused (`MeshRefusal::Empty`).
+- The cover bound of one face over a piece (`FaceGeom::cover`) is the smaller of:
+  - The rim bound: the largest corner distance to one of the face's line rims. The distance to a segment is convex, so its maximum over the polygon is at a corner.
+  - The surface bound: `h + spill`.
+    - `h` bounds how far every point of the piece is from its foot on the surface. For a plane, `h` is the largest corner height. For a cylinder, `h = max(ρmax − r, r − ρmin)`, where `ρmin` is the axis's distance to the hull of the projected corners. It is refused when the polygon reaches the axis.
+    - The spill bounds how far the feet's shadow leaves the face, in the face's flat coordinates: the plane's own uv, or the cylinder unrolled by arc length.
+- The spill. Every rim lies at most `e` inside the convex shadow. Line rims count, and so do circles on a plane, taken as full circles. On a cylinder, axial lines count, and so do circles round the axis, lifted a turn either way. The shadow's centroid must be inside the face at depth `r > e`. The points of the shadow deeper than `e` then form one convex set that no rim crosses, so they lie inside the face. Shrinking the shadow toward the centroid by the share `e / r` reaches them. So the spill is `e·R / r`, where `R` is the farthest corner from the centroid. A relative slack of 1e-14 of the coordinates is taken off `r` and added to `e` and `R`. A rim of any other kind (a circle not parallel to the plane, a cylinder rim that is neither axial nor round the axis) gives no surface bound, and the piece falls back to the rim and Lipschitz bounds.
+- Seams. An edge that one face uses twice is left out of that face's rims.
+- `prove_fit` now runs `mesh_to_body` with `Aim::Below(d)` and then `face_to_mesh` with `Aim::Below(d)`, both on one budget. If the mesh side is not proven, that result is returned and the face side is not run. The vertex pass is no longer part of the fit.
+- Speed (the target side, shared by `face_to_mesh`, `mesh_to_mesh` and `mesh_hausdorff`):
+  - **Strip boxes.** Each target triangle goes into the box tree as up to `STRIPS = 32` boxes, one per strip cut parallel to its shortest side, with `k = clamp(long / short, 1, 32)`. Each box is the hull of its strip's four corners, grown by 1e-14 of the triangle's size. An owner map turns boxes back into triangles, and a per-query stamp returns each triangle once.
+  - **Staged nearest.** The nearest-triangle query first tries a sixteenth of the hint (at least the pad), widening fourfold up to the full hint while nothing is found, then the found bound. Every triangle within the tolerance is measured, so the least lower bound is still a lower bound.
+  - **Clip order.** The clip's candidates are ranked by a plain-float point-to-triangle distance from the probe (Ericson's regions, NaN last), and the nearest `CLIP_TRIANGLES` are kept (`select_nth_unstable_by`, then sort). Previously they were ranked by box distance. Any subset is sound, so this ordering only affects speed.
+  - **Early exit.** Both best-of loops in the clip stop at the first triangle that brings the part's bound under the current best.
+  - The leftover debug `eprintln!` in `face_to_mesh`'s clip is removed. It wrote a line per piece and called `side_of_cell` twice.
+- Dev-dependency `scx-planar`, used to build the extruded L's region in the tests.
+
+Decisions.
+1. **A second branch and bound for triangles, not denser vertex sampling.**
+   - For: a proof has to be sound for every point. Sampling interiors only moves the gap. The search, heap, budget and `Proof` are the ones `mesh_to_mesh` already uses.
+   - Against: `prove_fit` now meters mesh-side pieces as well, 4n of them for an n-gon prism at twice the sagitta (1,024 of 7,906 at n = 256). They are cheap: 19 ms of the 1.46 s.
+2. **Cover bound: surface foot plus spill, not just the rim bound.**
+   - For: the rim bound alone never proves a triangle lying flat in a face's interior. Its distance to the nearest rim is the triangle's size, not its distance to the face. With the surface bound, a flat triangle in a face is bounded by the rounding, and a facet's chord by its sagitta: the cube is proven in 12 mesh pieces, prism 256 in 1,024.
+   - Against: more closed-form code per face kind (planes and cylinders), and other kinds fall back to the Lipschitz bound.
+3. **The spill is `e·R / r` with a deep centroid, not `e`.** Two counter-examples were found in adversarial review of earlier drafts:
+   - **Hole.** A plane face with a hole a little smaller than the shadow has every rim shallow, but the shadow's middle is off the face. Requiring the centroid to be inside the face and deeper than `e` rules this out.
+   - **Acute corner.** A rim that cuts off a sharp corner of the shadow is shallow, but the corner can be long. The first draft, with spill `e`, was unsound there. The homothety factor `R / r` bounds it.
+   - For: sound, by the convexity argument above. The bound is `O(e)`, so it tightens as pieces shrink.
+   - Against: it can be loose for a thin shadow with an off-centre deep point. The search splits such pieces further.
+4. **The vertex pass is dropped from `prove_fit`.**
+   - For: the mesh side's lower bounds come from probes at triangle centres, and its upper bound covers the corners, so it implies the vertex check.
+   - Against: an `Exceeds` caused by a far vertex is now found by search, not in closed form. That costs pieces, not soundness. `vertex_distances` stays public.
+5. **Mesh side first in `prove_fit`, face side only once it is proven.**
+   - For: a mesh that leaves the body is the cheaper side to find (prism 256: 1,024 pieces, against 6,882 for the face side).
+   - Against: when the mesh side exceeds, the result carries only that side's `at_least`.
+6. **Strip boxes, at most 32 per triangle.**
+   - For: a cap fan's long triangles had boxes as large as the cap, so every query near the hub returned all of them. Strips track the triangle to within its short side.
+   - Against: up to 32 boxes per triangle, plus an owner map. A 1,024-triangle prism has about 33k boxes. A per-query stamp keeps the answers deduplicated.
+7. **Staged nearest.**
+   - For: the warm-start hint from the previous root can be far larger than the true distance (Hausdorff 256: 1.38M candidates measured, 31.8k after).
+   - Against: up to two extra queries when the hint is tight. On the cases below the saving in candidates outweighs them.
+8. **Clip candidates ranked by a plain-float distance.**
+   - For: box distance ranks a long fan triangle near the probe even when the triangle is far away. Ranking by the true distance keeps the triangles that bound the part. The face side's fit on prism 64 drops from 932 to 812 pieces.
+   - Against: a few floating-point operations per candidate. It is only an ordering, so rounding cannot make it unsound.
+9. **Trimmed cylinder cells are not done (Q2).**
+   - For: the made cylinders' walls are full strips with no trimmed cells, so the gain here is nil. Doing them means arc pcurves on a curved cell, which is not cheap.
+   - Against: stays open for bodies whose cylinder walls are trimmed.
+
+Truths (`tests/distance.rs`, 14 tests; no test removed):
+- New: `a_chord_across_a_concave_notch_is_found_by_the_mesh_side`. The body is an L extruded to height 1. The mesh is its exact triangulation plus a fin with corners on the two walls either side of the notch, (2, 0.9, 0.1), (0.9, 2, 0.1) and (2, 0.9, 0.9). The fin's edge across the notch is 0.45 from the body at its middle. The test asserts:
+  - every vertex distance ≤ 1e-11;
+  - `face_to_mesh` proves ≤ 1e-11;
+  - `mesh_to_body` with `Within(1e-3)` encloses 0.45;
+  - `prove_fit` at 0.1 exceeds;
+  - `prove_fit` at 0.5 is proven.
+  Main's `prove_fit` used only the first two sides, so it proved the fit at 0.1. This test fails on main.
+- New: `sampled_mesh_side_oracle_never_exceeds_the_bound`. Ten seeded random triangles (slivers among them) each against the L and a unit cylinder. An exact point-to-face oracle is evaluated on a 40-step grid. It never exceeds the upper bound, and the lower bound is within the slack plus grid spacing of the oracle's maximum.
+- Widened:
+  - `cube_mesh_against_the_cube_is_proven_at_zero`: `mesh_to_body` `Below(1e-9)` is proven ≤ 1e-11 in 12 pieces.
+  - `an_inscribed_prism_against_its_cylinder_is_the_sagitta`: `mesh_to_body` encloses the sagitta in 4n pieces, and `Within` holds it to the slack.
+  - `an_empty_mesh_is_refused` covers `mesh_to_body`.
+
+Deviations.
+- `prove_fit` no longer runs the vertex pass, and its budget now counts mesh-side pieces. Callers that sized a budget from ME11's counts need about 4n more for an n-gon prism.
+- `Short::Precision`'s doc now reads "the piece that keeps the aim open cannot be split finer in floating point". The vertex-straddle case it named is gone with the vertex pass.
+- The debug `eprintln!` that ME11 merged in the clip is removed.
+
+Counts (release, `cargo test --release`, main box). Before is main at db6a03b2 with throwaway counters, measured under heavy load: its prism 256 fit took 11.35 s here against ME11's recorded 6.0 s, so compare candidates and pieces first. After was measured at low load. "Near" is the nearest-triangle query's candidates, "clip" the clip query's candidates (before ranking to 48). Fit pieces after are mesh side + face side.
+
+| case | pieces before | pieces after | near before → after | clip before → after | time before → after |
+|---|---|---|---|---|---|
+| cube, fit 1e-4 | 6 | 12 + 6 | 62 → 12 | 60 → 60 | 5.6 → 1.8 ms |
+| prism 16, fit 2·sagitta | 172 | 64 + 172 | 1,756 → 444 | 4,816 → 4,668 | 411 → 42 ms |
+| prism 16, face `Within(sag/10)` | 572 | 572 | 3,124 → 1,404 | 13,384 → 12,960 | 689 → 73 ms |
+| prism 64, fit 2·sagitta | 932 | 256 + 812 | 10,880 → 1,898 | 56,586 → 58,292 | 1.78 s → 181 ms |
+| prism 64, face `Within(sag/10)` | 12,284 | 12,060 | 51,724 → 20,214 | 149,636 → 147,848 | 3.89 s → 482 ms |
+| prism 256, fit 2·sagitta | 6,880 | 1,024 + 6,882 | 122,137 → 26,130 | 514,432 → 467,259 | 11.35 s (6.0 s in ME11) → 1.46 s |
+| prism 256, face `Within(sag/10)` | 226,184 | 226,208 | 900,240 → 279,873 | 1,799,609 → 1,503,462 | 15.67 → 5.96 s |
+| prism 256, mesh side `Below(2·sag)` | — | 1,024 (2,560 cover calls) | — | — | 18.9 ms |
+| prism 256, mesh side `Within(sag/10)` | — | 1,026 | — | — | 18.4 ms |
+| Hausdorff prism 64 vs 65 | 522 | 522 | 88,816 → 2,537 | 84,861 → 84,571 | 188 → 50 ms |
+| Hausdorff prism 256 vs 257 | 2,052 | 2,052 | 1,392,097 → 31,791 | 1,299,656 → 1,299,038 | 1.92 s → 646 ms |
+| vertex side, 34 / 514 / 16,386 vertices | — | — | — | — | 2.2 / 31.3 / 902 → 1.9 / 27.5 / 919 ms |
+
+Every deviation and lower bound that both columns report is identical to the last digit, except the cube's fit, which now states the larger of the two sides (1.45e-12 against 1.14e-12). The face side's piece counts move by up to 13% (prism 64 fit), and in both directions, because the clip keeps a different 48 triangles. Per piece, the prism 256 fit went from about 0.9 ms (ME11) to 0.18 ms, mesh side included. The time is now mostly the clip's cuts and the 467k candidates it ranks.
+
+Not done / open:
+1. **Clip candidates.** The clip still sees about 60 box-tree candidates per face-side piece at n = 256 (467k), but clips at most 48. A tighter pre-filter (the plain distance against the part's bound) would cut the ranking work. Only time is affected; soundness and piece counts are not.
+2. **Trimmed cylinder cells** (Q2), as above.
+3. **NURBS and other face kinds** on both sides, for ME5 and ME6. They are still refused by name. Once their closed forms exist, a face kind with no cover bound would fall back to the rim and Lipschitz bounds. That costs pieces, not soundness.
+
+
+## SH7 as built (11-29)
+
+**What it is.** `t_sheet`, a module of the difftest (`crates/scx-difftest/tests/diff/t_sheet.rs`).
+It runs the sheet-metal family by outcome:
+- scx's `develop` and `fold`, and the pin's, on the same parts;
+- each judged against closed forms, never against the other side;
+- scx's side run twice and compared bit for bit.
+
+scx-sheetmetal is a new dev-dependency of scx-difftest. No source in scx-sheetmetal changes.
+
+**One fixture, two builders.**
+- Each case's part is written once (`Fixture`: panels as faces and corner lists, joints as anchors and a bend or a seam).
+- It is built as `scx_sheetmetal::Sheet` and as the pin's `develop::Sheet`.
+- Every measure reads one trait, `Laid`, that both sides answer, so the two sides are asked the same questions through the same code.
+- A pin answer that contradicts truth must be covered by a `pin_defects::sheet` entry with its reason. An entry that covers nothing fails.
+
+**Cases and truths (19 cases, 133 scx checks).**
+- **L bracket.** 12 cases: a quarter, 60° and 120° turn; R 2 and 0.5; toward and away from the material. Truths:
+  - the flat length is `60 + 20 − 2 r tan(θ/2) + θ (R + K T)`, with `r` the drawn face's radius (`R + T` toward, `R` away);
+  - the zone is `θ (R + K T)` wide;
+  - the folded flange point 30 along and 20 out lies at `(30, −20 cos θ, ±20 sin θ)`, and its far face is `T` along the flange's normal `(0, ±sin θ, cos θ)`;
+  - the bend's angle is θ, and there are no loops.
+  - Round trips:
+    - each zone end lands where its panel's edge does, at both depths;
+    - `unwrapped ∘ point` is the identity at depths 0, 0.4T and T, at nine zone points;
+    - `flat_point ∘ param` is the identity on the flange's corners and middle.
+- **Floor, quarter roll, wall** (r 30, material inside and outside). Truths:
+  - the roll's flat is `r_n π/2` wide, with `r_n = 30 ∓ T/2`;
+  - the flat length is `40 + r_n π/2 + 30`;
+  - the flat area is `100 (40 + r_n π/2 + 30)`;
+  - the seams land as one at three points and two depths;
+  - the wall's top is at `(50, 70, ±60)`;
+  - the roll's faces are 30 and `30 ∓ T` from its axis;
+  - `flat_point ∘ param` is the identity on the roll.
+- **Cone** (half angle ½, region 40–90 by ½–5½, material inside and outside). Truths:
+  - the flat area is the annular sector `½ ((90 + s)² − (40 + s)²) · 5 sin ½`, with `s = ±(T/2) / tan ½`;
+  - a point `q.x` along a ruling lies `q.x` from the apex, and its far face `T` off it;
+  - `flat_point ∘ param` is the identity.
+- **Ring** of four walls and quarter bends. Truths:
+  - one flat loop, missing by `4 (40 + BA − 2 setback)`;
+  - folded, one loop that misses by 0 in distance and in angle;
+  - the zones total `400 BA`.
+- **Helical strip** (new; see the whole-turn finding below): the parallelogram (0, 0), (20, 0), (110, 6π), (90, 6π) on a roll of radius 50, material outside. That is three whole turns, a pitch of 30, the strip 20 wide. Truths:
+  - the flat area is `20 · 6π · 51`;
+  - every flat corner, folded, lands on its surface point;
+  - the far edge is `30 − 20 = 10` from the near edge a turn on;
+  - the faces are 50 and 52 from the axis.
+- **Torn end, folded** (the pin's 1168 fold half; new). The bracket's quarter bend, torn at its far end along `n · p = 0` with `n ∝ (1, ½, ½)` in the bend's frame. Truths:
+  - folded, every point of the torn cubic pieces keeps its metal, through the whole thickness, off the plane by `c0 + (c1 − c0) φ/θ`;
+  - this holds within the fit's bound, 1e-3.
+  - The bend's frame, with the base where it lies, is the world's `(x, z, −y)`.
+
+**Run twice.**
+- Each scx case is developed and folded twice.
+- The `Debug` text of the `Development` and the `Fold` must be equal, and every measure's bits must be equal.
+- Rust prints an `f64` shortest round-trip, so equal text is equal bits.
+
+**Results.**
+- scx holds every truth, and its two runs agree to the bit on all 19 cases.
+- The pin holds every truth on all 19, so `pin_defects::sheet` is empty.
+- That includes the folded torn end and the helical strip, which no pin test asked of it.
+- To check that the checks bite, three truths were moved by hand in a throwaway run:
+  - the flat length by 0.1% of the setback;
+  - the strip's turn gap by 1e-6;
+  - the torn end's frame with its y turned over.
+- All 14 affected cases then failed on both sides (12 brackets, the torn end, the strip).
+
+**The whole-turn question: `develop` does not refuse it, on purpose.**
+
+The question was whether a roll's or a cone's region spanning more than a whole turn round its axis should be refused. Such a region overlaps itself in space: on the cylinder or the cone, one point of space carries two flat points.
+
+*For refusing:*
+- A rectangle `0 ≤ y ≤ 3π` on a roll is metal laid twice through the same place, and no part is made that way.
+- It is a cheap check: the outline's box span in y, as the cone's overlap check reads it.
+
+*Against (decisive):*
+1. A region whose box spans more than a turn need not overlap itself. A helical strip does not: the parallelogram `t_sheet` folds runs three turns at a pitch of 30 and is 20 wide. That is the spiral-wound duct, a common sheet part, whose flat is exactly that parallelogram. A box test refuses it wrongly.
+2. The true test asks whether the region meets its own translate by `2π k` in y, a region-against-region intersection. The same question for two different panels (two flanges folded into each other) is a collision check. `develop` makes no collision check, and the pin made none.
+3. The flat is right in either case. `develop` answers for the flat, and the flat of a region past a turn is exact; only the folded solid is in question. Self-contact in space belongs with the folded solid's checks, beside panel-against-panel contact.
+
+*The adversary's answer:* "then the 3π rectangle folds silently into overlapping metal." Yes, as two flanges folded into each other do today. Refusing only the one-panel case, by a box, would turn away real parts to catch a case the other checks do not catch either.
+
+*So:*
+- No refusal is added.
+- The helical strip stays as a case, so a later box refusal would fail `t_sheet`.
+- `FoldedPanel::flat_point` already states that a whole turn is one surface point.
+
+**The cone's `ConeOverlap` (SH4) has the same box shape.**
+- It refuses where the box's flat angle passes a turn.
+- A helical strip on a cone past a turn in the flat can lie clear of itself, so it too would be refused wrongly.
+- It is not changed here: no case reaches it, and the fix (the region against its own turned copy in the flat) belongs with the work above. It is listed as open.
+
+**The pin's 1168 fold half.**
+- It is in, as the `bracket-torn-end` case, on both sides.
+- It was cheap because `Laid` already gave `bend_point` and `turned`.
+- The bend's frame for the base where it lies is the world's `(x, z, −y)`.
+- The pin's own test used its corner fixture; here it is the bracket with SH4's tear plane, whose develop half is `a_torn_end_breaks_at_its_closed_form_corner`.
+
+**Choices, with cases for and against.**
+1. *In the difftest, not in scx-sheetmetal's tests.*
+   - For: the row names the difftest. The pin runs beside scx on the same parts, so a pin contradiction becomes a recorded finding rather than lore. It follows `t_slice7`'s outcome pattern: truth from closed forms, each side judged on its own.
+   - Against: default-members hides the difftest, so `cargo test` in the workspace skips it; CI and the gates run it. The sheet-metal crate's own tests (SH3–SH5) stay where they are and still run by default.
+2. *One fixture and one `Laid` trait for both sides.*
+   - For: the measures are written once, so the two sides cannot drift into different questions.
+   - Against: each side's adapter is some 100 lines.
+   - Adversary: could an adapter hide a disagreement? Each adapter only renames, apart from the pin's box, which samples 65 points per segment; that is exact for the line-bounded flats measured here.
+3. *Bits by `Debug` text.*
+   - For: `Development` and `Fold` derive `Debug` and print every `f64` shortest round-trip, so equal text is equal bits. No `Bits` impls are needed for sheet-metal types.
+   - Against: a field left out of `Debug` would escape. None is: both derive it.
+4. *No work rows.*
+   - `develop` and `fold` keep no counter, and adding one to the crate would break the rule of no counters in the crates.
+   - Their cost was measured by time in SH3–SH5 and is unchanged here (no source change).
+
+**Deviations.** None in scx-sheetmetal: no source changes. scx-difftest gains a dev-dependency on scx-sheetmetal.
+
+**Work added.**
+
+| what | before | after |
+|---|---|---|
+| `develop`, `fold` | — | unchanged: no file under `crates/scx-sheetmetal/src` changes |
+| difftest test time | — | `t_sheet` 0.01 s (debug, one thread), 19 cases run twice plus the pin once |
+| difftest build | — | scx-sheetmetal was already in the workspace; the difftest links it (no new third-party crate) |
+
+**Open questions.**
+- A folded panel that meets itself or another panel in space is not checked anywhere (the whole-turn finding). It belongs with the folded solid.
+- `ConeOverlap`'s box test refuses a cone helical strip that is clear of itself in the flat. Replacing it with the region against its own turned copy is open.
+- `t_sheet` covers planes, rolls, cones, bends, seams and a torn end. Rips, cuts, corner reliefs, slots and SH6's modules are not yet asked by outcome against the pin.
+
+## ME7 as built (11-29)
+
+`scx-mesh::reduce` is solidcore's `mesh_reduce`, ported, with exact guards. Its signature:
+
+```rust
+pub fn reduce(mesh: &TriMesh, normals: Option<&[[Vec3; 3]]>, target: Target, report: Report,
+              budget: &mut Budget, stop: &Stop) -> Result<Reduced, MeshError>;
+pub enum Target { Triangles(usize) }
+pub enum Report { Nothing, Deviation { within: Length } }
+pub struct Reduced { pub mesh: TriMesh, pub normals: Option<Vec<[Vec3; 3]>>, pub deviation: Option<Length> }
+```
+
+New refusals: `MeshRefusal::NormalsCount`, `NormalNotFinite` and `PrecisionNotPositive`. New error: `MeshError::Exhausted`. `scx_algo::BoxTree` gains `refit(item, box) -> bool`, which is O(depth) after the first call builds its parent links once in O(n).
+
+How it differs from the pin:
+- **The algorithm is kept.** Quadrics are taken relative to the first position. The queue is the same banded heap with deferral. The rank and the target rule are the same. Each step collapses one endpoint into its best neighbour, and the result has the remaining input positions in input order.
+- **Guards.** Crossings use exact `orient3d`/`orient2d` from scx-num in place of the filtered expansions. This changes one pin expectation, and the truth is now exact: a sliver 1e-17 above a triangle no longer conflicts with it. Box queries use tolerance 0, because closed boxes keep touching faces, in place of 64ε padding. The BVH is replaced by a `BoxTree` that is refitted.
+- **Hazards removed.** The out-param `propose(.., &mut Vec)` is gone: `candidate` returns `Option<Collapse>`. The bool-mode `star(.., require_interior)` is gone: `load_interior` fills a reused link buffer. Incident lists unlink by a slot index with `swap_remove` instead of `Vec::position`. The star is no longer rebuilt for each candidate: the common-neighbour test binary-searches the link once loaded, and `to`'s star is never built. The 128-face star cap is dropped.
+- **Literals.** The fold cosine 0.95 is the named `FOLD_COS`, and the crease cosine is `CREASE_COS`, documented as 30°. The `1e-14` face-normal floor is replaced by a derived bound: `FaceNormal` carries `48ε/L + 4ε`, and an angle test passes only with that bound counted against it. The `2^54` cost scale is replaced by `BAND_SHIFT`, the top bits of the cost.
+- **Seams.** Two corner normals agree only in exactly the same direction: the cross product is zero by exact orient2d on each component, and the sense is the same. The pin allowed 32ε after scaling. A near-equal pair such as (0.6, 0, 0.8) against (3, 0, 4) is now a seam. This keeps a vertex and never makes a wrong mesh. A change of length alone is still not a seam.
+- **Degenerate faces** protect their corners instead of refusing the whole mesh. Topology refusals belong to `TriMesh`.
+- **The retained normal** at `to` is that of its lowest-id face, used when all of its corner normals agree.
+- **Budget and Stop.** Each queue pop and each exact pair test is charged one unit and polls `stop`. A budget spent during the reduction gives `Err(Exhausted)`. A budget spent during the proof gives `deviation: None` (ruling J).
+- **`Report::Deviation { within }`** runs ME11's `mesh_hausdorff` with `Aim::Within(within)`. `Proven` gives `Some`, anything else `None`, and nothing collapsed gives `Some(0)`. The judged `Reached` count is dropped: it equals `mesh.triangles().len()`. Budget and stop are parameters, matching the rest of scx-mesh, in place of `Cx`.
+
+Tests. `reduce/guard.rs` has the pin's guard tests, including `coplanar_separation_matches_existing_edge_checks` against its legacy edge oracle, plus a same-three-ids case and a `tiny_crossing` case. `reduce/quadric.rs` and `reduce/protect.rs` hold the quadric and protection tests. `tests/reduce.rs` covers:
+- a planar grid keeps its area (64), boundary vertices, boundary length, plane and winding
+- a tilted plane keeps its input positions on 2z = 3x − y
+- an interior fan collapses to 2 triangles whose corner normals follow their vertices
+- per-corner seams keep the mesh unchanged
+- a seam at one end of an edge is kept, while a length change alone reduces
+- a curved scan reaches its target
+- at targets 100, 60 and 20, the deviation is at least a sampled Ericson oracle both ways, and within `within` + 5% of it
+- `Report::Nothing` gives `None` and the same mesh
+- results are deterministic
+- malformed normals and precisions are refused
+- a stop gives `Stopped` and a 3-unit budget gives `Exhausted`
+- a budget that covers only the reduction gives the same mesh and `deviation: None`
+
+Pin tests removed on purpose:
+- `cancellation_stops_after_reduction_has_started` proved that the closure was polled during the loop. It is replaced by the stop and budget tests; the callback count has no counterpart.
+- `orientation_filters_match_expansions`, `structural_zero_orientations_match_exact` and `orientation_extremes_fall_back_and_duplicates_are_zero` proved the filtered expansions. Those are gone, and exact `orient3d` is tested in scx-num (ME1).
+- `index_refits_removed_and_moved_faces`, `construction_permutation_keeps_bounds_with_stable_ids`, `overlap_traversal_short_circuits_and_matches_query_after_refits`, `oversized_bvh_refuses_before_reading_triangles` and `cancellation_interrupts_overlap_traversal` proved the pin's BVH. It is gone; `BoxTree::refit` has `refitted_queries_match_brute_force`.
+- `malformed_meshes_are_refused`, `accepts_open_and_closed…` and `rejects_invalid_topology` proved topology checks that now live in `weld`/`TriMesh`, and are covered there.
+
+Counts (Q11 and §7.2). These are release builds on the main box under load. The input is a scan, z = 0.002·r² + 0.05·sin(0.7x), on an n×n grid. Units are budget units: reduction units are pops plus exact tests, and proof pieces are `mesh_hausdorff` pieces at `within` 1e-3. "Cand" is candidates evaluated. "Star faces" is the incident faces of both endpoints over all candidates, which is what the pin rebuilt for each candidate and ME7 does not.
+
+| triangles → target | units | cand | star faces | proof pieces | piece share of units | reduce | with proof | deviation |
+|---|---|---|---|---|---|---|---|---|
+| 512 → 256 | 13,775 | 128 | 1,396 | 782 | 6% | 3.7 ms | 70 ms | 0.0040 |
+| 512 → 64 | 21,153 | 512 | 7,319 | 900 | 4% | 3.5 ms | 179 ms | 0.058 |
+| 8,192 → 4,096 | 225,361 | 2,048 | 22,826 | 12,350 | 5% | 35 ms | 848 ms | 0.0040 |
+| 8,192 → 1,024 | 304,804 | 4,037 | 44,005 | 10,636 | 3% | 45 ms | 1.15 s | 0.031 |
+| 32,768 → 16,384 | 898,949 | 8,193 | 91,676 | 49,344 | 5% | 139 ms | 3.41 s | 0.0040 |
+| 32,768 → 4,096 | 1,216,484 | 15,271 | 167,390 | 42,908 | 4% | 180 ms | 4.71 s | 0.029 |
+
+The pieces are 3–6% of the reduction's units, but each piece costs far more than a pair test: with the proof on, the time grows about 20 to 26 times. Pairs dominate the reduction's units, at about 75 to 100 exact tests for each candidate. The pin was not rebuilt to compare times, because the pin workspace is not built here. Its per-candidate star rebuild and `Vec::position` scans, the work counted in "star faces", are gone.
+
+Open:
+1. **Proof cost.** `Report::Deviation` costs 20 to 26 times the reduction. Collapse-local bounds, such as each collapse's quadric error or a per-patch Hausdorff, could replace a whole-mesh proof, but they would need their own soundness argument. For now the caller opts in.
+2. **Exact pairs per candidate (~90).** In a flat region the patch box meets many faces. A tighter patch, such as the fan's own boxes instead of their union, would cut this. Only time is affected.
+3. **Seam strictness.** Exact direction equality keeps vertices whose normals differ only by rounding from different sources. A caller with such normals gets less reduction, never a wrong mesh. A derived tolerance in the style of `FaceNormal` is possible if that bites.
+4. **ME11b's clip pre-filter** (open Q1) is not touched: ME7 calls `mesh_hausdorff` and does not reach the clip.
 ## ME4 as built (11-29)
 
 `scx-mesh` recognises a closed mesh that is a straight extrusion of a planar profile and
@@ -3064,7 +3518,8 @@ What was built:
     tree; nesting by ray parity over the raw segments' box tree and `orient2d`; `Region::new`
     certifies the fitted loops; `scx_make::prism` builds one solid per region; `prove_fit`
     accepts.
-- `error.rs`: `MeshError::Exhausted(Exhausted)` and `MeshError::Make(Box<MakeError>)`.
+- `error.rs`: `MeshError::Make(Box<MakeError>)`, and `MeshError::Exhausted(Exhausted)` (added
+  by ME7 at the same time; the two merged into ME7's form).
   `MeshError` is now `Clone + PartialEq`, no longer `Copy + Eq` (`MakeError` is neither).
   `weld.rs` builds its `TooLarge` refusal by closure for that reason.
 - `Cargo.toml`: `scx-make` and `scx-planar` (layer 4 → 3 and 2, inside 01's edges for
@@ -3108,6 +3563,9 @@ Idiom hunt (pin shapes not ported):
   (ME1's weld refuses stray zero-area triangles).
 - `TriMesh::volume` with `unwrap_or(Vec3::ZERO)` → the volume test is dropped.
 - `&mut Kernel` handed down every call → `&mut Cx` (budget, stop, document).
+- `scx-planar::fit` (DX4's fitter, merged alongside) fits a free-form curve with a proved
+  bound; ME4 fits a ring of mesh vertices, which has no curve to bound against, so the two
+  do not share code. ME11 then proves the whole prism against the mesh.
 - Errors classified by message text → `MakeError` causes matched by variant
   (`Unsupported::RegionsMeet`, `Unsupported::Profile`).
 
@@ -3149,13 +3607,17 @@ pin's side-vertex pairs and 4.4 % and 1.9 % of its nesting pairs (the pin's 32M 
 cap alone would have refused the 40 × 40 plate); the pin's 50-loop cap refuses both. Recognition charges 214,189 units on the 40 × 40 plate,
 about linear in the triangles (49,445 at 20 × 20). On the
 holed plates the profile has 7 fitted segments, so V·S is small either way and the box tree
-saves a factor of 4. Recognition is milliseconds; ME11's proof is the whole cost, as 04's
-ME11 row expects ME11b to fix.
+saves a factor of 4. Recognition is milliseconds; ME11's proof is the whole cost (measured
+before ME11b merged; see below).
+
+After merging ME11b (the proof over every triangle point, with strip boxes and staged
+nearest), whole test times in debug: the holed plate 13.3 s (was ≈ 28 s), the 7 × 7 plate
+35 s (was ≈ 51 s), the 20 × 20 plate 7.7 s (its proof still ends on the budget). ME4's code
+did not change: it calls `prove_fit` through the public API only.
 
 Open questions:
-- Proof cost: 28 s for 784 triangles, 162 s for 8,208 (debug). ME4 calls `prove_fit` through
-  the public API only; ME11b's triangle-to-body branch and bound should bring this down. The
-  7 × 7 test runs the full proof (≈ 50 s debug) until then.
+- Proof cost: still seconds against recognition's milliseconds (the 7 × 7 test is 35 s in
+  debug). A release-build figure and a budget for the 7 × 7 proof are open.
 - Galloping assumes monotone fits (decision 4). A noisy run could be missed; the cost is
   extra faces, not a wrong body. A proof of monotonicity, or a bounded linear scan after a
   failed gallop, is open.

@@ -1,4 +1,4 @@
-// Written for solidcorex (docs/research/79-layer4-sketch-teeth-dxf.md §3.7, TE1, TE2).
+// Written for solidcorex (docs/research/79-layer4-sketch-teeth-dxf.md §3.7, TE1, TE2, TE3).
 //! [`TeethError`]: why teeth could not be made. Every refusal names a geometric cause
 //! ([`TeethRefusal`]); counts that cap work go on the budget, not here (79 R8).
 
@@ -104,6 +104,15 @@ pub enum Quantity {
     FilletRadius,
     /// A radius asked about.
     Radius,
+    /// The play between a hub's flanks and its shaft's, both sides together, as an arc on
+    /// the pitch circle.
+    SideClearance,
+    /// How far a hub's teeth reach inward from the pitch circle, in modules.
+    HubAddendum,
+    /// The gap between a shaft's tips and its hub's roots.
+    TipClearance,
+    /// The least gap kept between a hub's tips and the start of its shaft's flanks.
+    FormClearance,
 }
 
 /// Why the numbers describe teeth that cannot exist.
@@ -153,6 +162,12 @@ pub enum TeethRefusal {
     SpacesMeetAtTips,
     /// The two root rounds of a hub's space overlap.
     RootRoundsOverlap,
+    /// A hub's teeth reach nearer the shaft's root fillets than the form clearance: their
+    /// tips are not on the shaft's flanks.
+    HubReachesFillet,
+    /// A hub's root rounds reach its shaft's tip corners with the hub turned on the shaft as
+    /// far as the side clearance lets it.
+    HubRoundsReachTips,
 }
 
 impl fmt::Display for Quantity {
@@ -171,6 +186,10 @@ impl fmt::Display for Quantity {
             Self::MajorRadius => "major radius",
             Self::FilletRadius => "fillet radius",
             Self::Radius => "radius",
+            Self::SideClearance => "side clearance",
+            Self::HubAddendum => "hub addendum",
+            Self::TipClearance => "tip clearance",
+            Self::FormClearance => "form clearance",
         })
     }
 }
@@ -201,6 +220,12 @@ impl fmt::Display for TeethRefusal {
             Self::RootsInsideRound => f.write_str("the hub's root rounds reach its tips"),
             Self::SpacesMeetAtTips => f.write_str("the hub's teeth are pointed"),
             Self::RootRoundsOverlap => f.write_str("the hub's root rounds overlap"),
+            Self::HubReachesFillet => {
+                f.write_str("the hub's teeth would reach into the shaft's root fillet")
+            }
+            Self::HubRoundsReachTips => {
+                f.write_str("the hub's root rounds would reach the shaft's tip corners")
+            }
         }
     }
 }

@@ -643,6 +643,72 @@ fn a_polyline_meets_a_plane_at_its_knot_once() {
     assert!(point.z.abs() <= ROOT && (t - 0.5).abs() < 1e-9, "{got:?}");
 }
 
+/// A long polyline zigzagging far from a plane on both sides, with a vertex touching it, a
+/// vertex just past the tolerance, a crossing inside a span and one back: the far
+/// stretches (read without their equations, 74 §55g) part the near places and add none. The
+/// budget charges every span alike.
+#[test]
+fn a_long_polyline_far_from_a_plane_meets_it_only_where_it_comes_near() {
+    let s: Surface = Plane::new(frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0])).into();
+    let n = 600_usize;
+    let (touch, past, cross, back) = (100_usize, 250_usize, 400_usize, 500_usize);
+    let z = |i: usize| -> f64 {
+        let far = if i.is_multiple_of(2) { 1.0 } else { 2.0 };
+        if i == touch {
+            0.0
+        } else if i == past {
+            1.5 * TOL
+        } else if i <= cross {
+            far
+        } else if i < back {
+            -far
+        } else if i == back {
+            -1.0
+        } else {
+            // Up through the plane in the span after `back`, then far above.
+            far
+        }
+    };
+    let points: Vec<[f64; 3]> = (0..=n).map(|i| [i as f64, 0.0, z(i)]).collect();
+    let mut knots = vec![0.0];
+    knots.extend((0..=n).map(|i| i as f64));
+    knots.push(n as f64);
+    let c = nurbs(1, knots, points, None);
+    let mut budget = Budget::unlimited();
+    let got = intersect_curve(
+        &c,
+        &domain(&c),
+        &s,
+        &full(&s),
+        zone(TOL),
+        &mut budget,
+        &Stop::new(),
+    )
+    .unwrap();
+    let at: Vec<(f64, Contact)> = got
+        .iter()
+        .map(|h| match h {
+            CurveSurfaceHit::Point { t, contact, .. } => (*t, *contact),
+            CurveSurfaceHit::Overlap { .. } => panic!("{got:?}"),
+        })
+        .collect();
+    assert_eq!(at.len(), 3, "{got:?}");
+    assert!(
+        at[0].0 == touch as f64 && at[0].1 == Contact::Tangent,
+        "{got:?}"
+    );
+    // Each crossing where the span's line is zero.
+    let root = |i: usize| i as f64 + z(i) / (z(i) - z(i + 1));
+    assert!((at[1].0 - root(cross)).abs() < 1e-9, "{got:?}");
+    assert!(at[1].1 == Contact::Crossing, "{got:?}");
+    let t = root(back);
+    assert!(
+        (at[2].0 - t).abs() < 1e-9 && at[2].1 == Contact::Crossing,
+        "{got:?}"
+    );
+    assert!(budget.used() >= 2 * n as u64, "{}", budget.used());
+}
+
 #[test]
 fn a_nurbs_line_crosses_a_torus_four_times() {
     let s: Surface = Torus::new(
