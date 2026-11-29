@@ -401,6 +401,115 @@ fn lines_cross_overlap_and_miss() {
     assert!(cross(&a, &line(p(5.0, 0.0), p(6.0, 1.0))).meets.is_empty());
 }
 
+/// The crossings and the budget units they took.
+fn cross_units(a: &Curve2, b: &Curve2) -> (Crossings, u64) {
+    let mut budget = Budget::new(1_000_000);
+    let c = crossings(a, b, res(), &mut budget, &Stop::new()).unwrap();
+    (c, budget.used())
+}
+
+#[test]
+fn lines_on_one_carrier_overlap_from_their_ends_in_one_unit() {
+    let a = line(p(0.0, 0.0), p(3.0, 1.0));
+    let cases = [
+        // End to end: a zero-length overlap where they touch.
+        (
+            line(p(3.0, 1.0), p(6.0, 2.0)),
+            Some(([1.0, 1.0], [0.0, 0.0])),
+        ),
+        (
+            line(p(6.0, 2.0), p(3.0, 1.0)),
+            Some(([1.0, 1.0], [1.0, 1.0])),
+        ),
+        // Partly over each other, and one within the other.
+        (
+            line(p(1.5, 0.5), p(4.5, 1.5)),
+            Some(([0.5, 1.0], [0.0, 0.5])),
+        ),
+        (
+            line(p(-3.0, -1.0), p(6.0, 2.0)),
+            Some(([0.0, 1.0], [1.0 / 3.0, 2.0 / 3.0])),
+        ),
+        (
+            line(p(3.0, 1.0), p(0.0, 0.0)),
+            Some(([0.0, 1.0], [1.0, 0.0])),
+        ),
+        // On the carrier, apart.
+        (line(p(4.5, 1.5), p(6.0, 2.0)), None),
+    ];
+    for (b, want) in cases {
+        for flip in [false, true] {
+            let (x, y) = if flip { (&b, &a) } else { (&a, &b) };
+            let (c, units) = cross_units(x, y);
+            assert_eq!(units, 1, "{b:?} {flip}");
+            assert!(c.meets.is_empty(), "{c:?}");
+            match want {
+                None => assert!(c.overlaps.is_empty(), "{c:?}"),
+                Some((oa, ob)) => {
+                    assert_eq!(c.overlaps.len(), 1, "{c:?}");
+                    let o = c.overlaps[0];
+                    let (ga, gb) = if flip { (o.b, o.a) } else { (o.a, o.b) };
+                    // Ordered along `a` either way; a reversed curve runs back.
+                    let (ga, gb) = if ga[0] > ga[1] {
+                        ([ga[1], ga[0]], [gb[1], gb[0]])
+                    } else {
+                        (ga, gb)
+                    };
+                    assert_eq!((ga, gb), (oa, ob), "{b:?} {flip}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_crossing_of_two_lines_is_bracketed_in_closed_form() {
+    let a = line(p(0.0, 0.0), p(3.0, 0.0));
+    let b = line(p(1.0, -1.0), p(1.0, 2.0));
+    for (x, y) in [(&a, &b), (&b, &a)] {
+        let (c, units) = cross_units(x, y);
+        assert!(units <= 2, "{units}");
+        assert_eq!(c.meets.len(), 1, "{c:?}");
+        let m = c.meets[0];
+        // The crossing is at 1/3 of each line.
+        for t in [m.a, m.b] {
+            assert!(t[0] <= t[1] && t[1] - t[0] <= 4.0 * f64::EPSILON, "{m:?}");
+            assert!(t[0] <= 1.0 / 3.0 && 1.0 / 3.0 <= t[1], "{m:?}");
+        }
+    }
+    // A dyadic crossing stays exact.
+    let c = cross(
+        &line(p(0.0, 0.0), p(4.0, 0.0)),
+        &line(p(1.0, -1.0), p(1.0, 1.0)),
+    );
+    assert_eq!((c.meets[0].a, c.meets[0].b), ([0.25, 0.25], [0.5, 0.5]));
+}
+
+#[test]
+fn quarter_arcs_that_miss_cost_one_range_in_either_order() {
+    // Two quarter circles of one radius: the first's circle crosses the second arc, but
+    // outside the first arc. Walking the first against the second shows the miss at once;
+    // walking the second against the first used to halve to the resolution near the first
+    // arc's end before the miss was certain.
+    let w = FRAC_1_SQRT_2;
+    let a = Curve2::Conic {
+        start: p(5.547001962252296, 0.5348635015426702),
+        apex: p(3.8829013735766083, 1.5784996021137694),
+        end: p(2.7735009811261513, 0.013045451257124085),
+        weight: w,
+    };
+    let b = Curve2::Conic {
+        start: p(6.101702158477527, -1.0566815518282517),
+        apex: p(7.211102550927984, 0.5087725990283971),
+        end: p(5.547001962252297, 1.5524086995994928),
+        weight: w,
+    };
+    for (x, y) in [(&a, &b), (&b, &a)] {
+        let (c, units) = cross_units(x, y);
+        assert_eq!((c, units), (Crossings::default(), 1));
+    }
+}
+
 #[test]
 fn a_line_through_a_circle_crosses_twice_and_a_secant_beyond_the_arc_not_at_all() {
     let arcs = circle(p(0.0, 0.0), 1.0, 0.3, 0.3 + 2.0 * PI);

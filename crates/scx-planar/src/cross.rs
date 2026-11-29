@@ -310,8 +310,10 @@ pub fn crossings(
         }
     }
     // Which curve is implicit: a line before a conic, a conic that is not flat before one
-    // that is, and between equals the smaller by its numbers, so (a, b) and (b, a) are the
-    // same computation.
+    // that is; between equals the longer (by its control points' box), so a curve lying
+    // on the other inside its range is one range, not a halving to the resolution at the
+    // other's end; and then the smaller by its numbers. So (a, b) and (b, a) are the same
+    // computation.
     let rank = |r: &Rat| match r.shape {
         Shape::Line => 0,
         Shape::Conic if !r.flat() => 1,
@@ -321,34 +323,31 @@ pub fn crossings(
     if ka == 2 && kb == 2 {
         return Err(CrossError::Pending(Pending::FlatPair));
     }
-    let a_implicit = ka < kb || (ka == kb && ra.key() < rb.key());
-    let (param, implicit, pw) = if a_implicit {
-        (&rb, &ra, Which::B)
-    } else {
-        (&ra, &rb, Which::A)
-    };
-    // Scale by a power of two (exact) so the largest coordinate is near 1: the products
-    // of the method then neither overflow nor underflow.
-    let big = ra
-        .points
-        .iter()
-        .chain(&rb.points)
-        .fold(0.0_f64, |m, p| m.max(p.x.abs()).max(p.y.abs()));
-    // floor(log2 big) + 1, from the exponent bits (exact; a subnormal counts as -1021).
-    let biased = ((big.to_bits() >> 52) & 0x7ff) as i32;
-    let e = match (big > 0.0, biased) {
-        (false, _) => 0,
-        (true, 0) => -1021,
-        (true, b) => b - 1022,
-    };
-    let down = pow2(-e);
-    let job = Job {
-        param: param.scaled(down),
-        implicit: Imp::new(&implicit.scaled(down)),
-        res: (res.zone().mm() * down).min(8.0),
-        param_curve: param,
-        which: pw,
-    };
+    let a_implicit = ka < kb
+        || (ka == kb
+            && match rb.reach().total_cmp(&ra.reach()) {
+                core::cmp::Ordering::Less => true,
+                core::cmp::Ordering::Greater => false,
+                core::cmp::Ordering::Equal => ra.key() < rb.key(),
+            });
+    if let Some(found) = collinear(&ra, &rb) {
+        budget.charge(1)?;
+        stop.check()?;
+        return Ok(found);
+    }
+    // Two conics that cannot meet, as walking either against the other shows at once (one
+    // range: it misses the other's whole conic, or lies wholly outside its arc's angle),
+    // meet nowhere, whichever is implicit: so a miss near one arc's end costs one range in
+    // either order, not a halving to the resolution there.
+    if both_conics(&ra, &rb) {
+        let other = Job::new(&ra, &rb, !a_implicit, res).root();
+        if other.outside() || one_sign(&other.f).is_some() {
+            budget.charge(1)?;
+            stop.check()?;
+            return Ok(Crossings::default());
+        }
+    }
+    let job = Job::new(&ra, &rb, a_implicit, res);
     let (meets, overlaps) = job.run(budget, stop)?;
     let mut out = Crossings { meets, overlaps };
     if a_implicit {
@@ -369,6 +368,89 @@ pub fn crossings(
             .sort_by(|x, y| x.a[0].total_cmp(&y.a[0]).then(x.a[1].total_cmp(&y.a[1])));
     }
     Ok(out)
+}
+
+/// Both curves conics of one rank (neither flat).
+fn both_conics(a: &Rat, b: &Rat) -> bool {
+    [a, b].iter().all(|r| r.shape == Shape::Conic && !r.flat())
+}
+
+/// Two lines exactly on one carrier (both ends of each exactly on the other's line): the
+/// stretch they share from their ends alone, by exact comparisons.
+///
+/// Along a carrier not perpendicular to an axis, the coordinate on that axis orders its
+/// points strictly, and comparing two coordinates is exact; the axis is the one of the
+/// four ends' larger extent, so it is the same for `(a, b)` and `(b, a)`. Each end of the
+/// stretch is an end of one of the lines: there that line's parameter is exactly 0 or 1,
+/// and the other's is the coordinate's share of its own span, rounded once. Lines that
+/// share only an end share a stretch of no length there; lines apart share nothing.
+fn collinear(a: &Rat, b: &Rat) -> Option<Crossings> {
+    let ([a0, a1], [b0, b1]) = (a.points.as_slice(), b.points.as_slice()) else {
+        return None;
+    };
+    let lines = a.shape == Shape::Line && b.shape == Shape::Line && a0 != a1 && b0 != b1;
+    if !lines || orient(*a0, *a1, *b0) != 0 || orient(*a0, *a1, *b1) != 0 {
+        return None;
+    }
+    let ends = [*a0, *a1, *b0, *b1];
+    let extent = |c: fn(&Point2) -> f64| {
+        let (lo, hi) = ends
+            .iter()
+            .map(c)
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), x| {
+                (l.min(x), h.max(x))
+            });
+        hi - lo
+    };
+    let along: fn(&Point2) -> f64 = if extent(|p| p.x) >= extent(|p| p.y) {
+        |p| p.x
+    } else {
+        |p| p.y
+    };
+    let (pa, pb) = ([along(a0), along(a1)], [along(b0), along(b1)]);
+    let lo = pa[0].min(pa[1]).max(pb[0].min(pb[1]));
+    let hi = pa[0].max(pa[1]).min(pb[0].max(pb[1]));
+    if lo > hi {
+        return Some(Crossings::default());
+    }
+    // The parameter at a coordinate that is one of the four ends'.
+    let at = |p: [f64; 2], x: f64| {
+        if x == p[0] {
+            0.0
+        } else if x == p[1] {
+            1.0
+        } else {
+            ((x - p[0]) / (p[1] - p[0])).clamp(0.0, 1.0)
+        }
+    };
+    let (first, last) = if pa[0] <= pa[1] { (lo, hi) } else { (hi, lo) };
+    Some(Crossings {
+        meets: Vec::new(),
+        overlaps: vec![Overlap {
+            a: [at(pa, first), at(pa, last)],
+            b: [at(pb, first), at(pb, last)],
+        }],
+    })
+}
+
+/// The parameter at the share `s` of a piece's range: exactly when it is exact, else
+/// rounded down (`up` false) or up, kept in the range.
+fn on_piece(p: &Piece, s: f64, up: bool) -> f64 {
+    if s == 0.0 {
+        return p.lo;
+    }
+    if s == 1.0 {
+        return p.hi;
+    }
+    let exact = exact_sum(Ivl::from(p.hi), Ivl::from(-p.lo))
+        .and_then(|span| exact_product(span, Ivl::from(s)))
+        .and_then(|d| exact_sum(Ivl::from(p.lo), d))
+        .filter(|x| x.lo == x.hi);
+    match exact {
+        Some(x) => x.lo,
+        None if up => (p.lo + (p.hi - p.lo) * s).next_up().min(p.hi),
+        None => (p.lo + (p.hi - p.lo) * s).next_down().max(p.lo),
+    }
 }
 
 /// `2^e`, exactly, for `e` in `[-1022, 1023]`.
@@ -453,6 +535,25 @@ impl Rat {
             [p0, p1, p2] => orient(*p0, *p1, *p2) == 0,
             _ => true,
         }
+    }
+
+    /// The squared diagonal of the control points' box: the longer of two curves of one
+    /// rank is the implicit one.
+    fn reach(&self) -> f64 {
+        let (lo, hi) = self.points.iter().fold(
+            (
+                Point2::new(f64::INFINITY, f64::INFINITY),
+                Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY),
+            ),
+            |(lo, hi), p| {
+                (
+                    Point2::new(lo.x.min(p.x), lo.y.min(p.y)),
+                    Point2::new(hi.x.max(p.x), hi.y.max(p.y)),
+                )
+            },
+        );
+        let (dx, dy) = (hi.x - lo.x, hi.y - lo.y);
+        dx * dx + dy * dy
     }
 
     /// A total order on the numbers, to choose between two curves of one rank.
@@ -889,6 +990,27 @@ fn eval_over(c: &[Coef], lo: f64, hi: f64) -> Ivl {
     row.first().copied().unwrap_or(Ivl::whole())
 }
 
+/// The value at one parameter, by de Casteljau's steps in exact arithmetic while they
+/// stay exact: a root at an exact parameter then keeps the implicit curve's parameter
+/// exact too.
+fn eval_at(c: &[Coef], s: f64) -> Ivl {
+    let t = Coef::new(Ivl::from(s), None);
+    let u = Coef::new(
+        exact_sum(Ivl::from(1.0), Ivl::from(-s))
+            .unwrap_or_else(|| Ivl::outward_ulp(1.0 - s, 1.0 - s)),
+        None,
+    );
+    let mut row = c.to_vec();
+    while row.len() > 1 {
+        row = row
+            .iter()
+            .zip(row.iter().skip(1))
+            .map(|(x, y)| x.mul(u).add(y.mul(t)))
+            .collect();
+    }
+    row.first().map_or(Ivl::whole(), |x| x.iv)
+}
+
 /// The least `k` with `F`'s `k`-th derivative certified one-signed on `[lo, hi]`: then `F`
 /// has at most `k` roots there, counted with multiplicity (Rolle).
 fn order_on(derivs: &[Poly], lo: f64, hi: f64) -> Option<u32> {
@@ -1020,6 +1142,40 @@ struct Job<'a> {
     /// The parameter curve as given.
     param_curve: &'a Rat,
     which: Which,
+}
+
+impl<'a> Job<'a> {
+    /// The job that walks one curve against the other's implicit form, scaled by a power
+    /// of two (exact) so the largest coordinate is near 1.
+    fn new(ra: &'a Rat, rb: &'a Rat, a_implicit: bool, res: Resolution) -> Self {
+        let (param, implicit, pw) = if a_implicit {
+            (rb, ra, Which::B)
+        } else {
+            (ra, rb, Which::A)
+        };
+        // Scale by a power of two (exact) so the largest coordinate is near 1: the products
+        // of the method then neither overflow nor underflow.
+        let big = ra
+            .points
+            .iter()
+            .chain(&rb.points)
+            .fold(0.0_f64, |m, p| m.max(p.x.abs()).max(p.y.abs()));
+        // floor(log2 big) + 1, from the exponent bits (exact; a subnormal counts as -1021).
+        let biased = ((big.to_bits() >> 52) & 0x7ff) as i32;
+        let e = match (big > 0.0, biased) {
+            (false, _) => 0,
+            (true, 0) => -1021,
+            (true, b) => b - 1022,
+        };
+        let down = pow2(-e);
+        Job {
+            param: param.scaled(down),
+            implicit: Imp::new(&implicit.scaled(down)),
+            res: (res.zone().mm() * down).min(8.0),
+            param_curve: param,
+            which: pw,
+        }
+    }
 }
 
 impl Job<'_> {
@@ -1244,11 +1400,22 @@ impl Job<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(), CrossError> {
+        if let [c0, c1] = p.f.as_slice() {
+            budget.charge(1)?;
+            stop.check()?;
+            self.linear_root(p, *c0, *c1, first, events);
+            return Ok(());
+        }
         let mut cur = p.clone();
         let mut extra = 0;
         loop {
+            // The implicit curve's range certainly excludes the whole piece, so the root too:
+            // no meet, however wide the piece still is.
+            if cur.outside() {
+                return Ok(());
+            }
             let small = cur.diameter() <= self.res;
-            let settled = cur.inside() || cur.outside();
+            let settled = cur.inside();
             if (small && (settled || extra >= EXTRA)) || cur.depth >= MAX_DEPTH {
                 break;
             }
@@ -1291,6 +1458,58 @@ impl Job<'_> {
         let mem: Vec<Ivl> = cur.mem.iter().map(|m| hull(m)).collect();
         self.push_meet(events, [cur.lo, cur.hi], &mem, 1, true);
         Ok(())
+    }
+
+    /// The one simple root of a linear `F` (two lines): `c0 / (c0 - c1)` of the piece,
+    /// bracketed in closed form, exactly when the quotient is exact.
+    ///
+    /// Its place against the implicit curve's range is judged as the halving judges it: the
+    /// meet is dropped only when the range is certified to exclude the stretch about the root
+    /// that `EXTRA` halvings past the resolution leave (`res / 2^EXTRA` each side). So a meet
+    /// within that of the implicit curve's end, which the halving could not place, is still
+    /// reported, its parameter clamped; and its brackets are those of the root alone.
+    fn linear_root(&self, p: &Piece, c0: Coef, c1: Coef, first: i8, events: &mut Vec<Event>) {
+        let (u, v) = if first > 0 {
+            (c0.iv, c1.neg().iv)
+        } else {
+            (c0.neg().iv, c1.iv)
+        };
+        let [s0, s1] = share(u, v);
+        let a = [on_piece(p, s0, false), on_piece(p, s1, true)];
+        // The parameter per unit of the piece's image, bounded above: the stretch of
+        // `res / 2^EXTRA` each side of the root is at least this wide in the piece's terms.
+        let reach = p.diameter();
+        let w = if reach > 0.0 && reach.is_finite() {
+            self.res / f64::from(1_u32 << EXTRA) / reach
+        } else {
+            0.0
+        };
+        let wide: Vec<Ivl> = p
+            .mem
+            .iter()
+            .map(|m| eval_over(m, cmax(s0 - w, 0.0), cmin(s1 + w, 1.0)))
+            .collect();
+        if wide.iter().any(|x| x.hi < 0.0) {
+            return;
+        }
+        let tight: Vec<Ivl> = p
+            .mem
+            .iter()
+            .map(|m| {
+                if s0 == s1 {
+                    eval_at(m, s0)
+                } else {
+                    eval_over(m, s0, s1)
+                }
+            })
+            .collect();
+        events.push(Event::Meet(Meet {
+            a,
+            b: self.b_range(&tight),
+            at: self.param_curve.point_at(a),
+            multiplicity: 1,
+            exact: true,
+        }));
     }
 
     /// A meet at a parameter bracket, unless the implicit curve's range certainly excludes

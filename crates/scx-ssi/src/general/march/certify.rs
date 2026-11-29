@@ -11,7 +11,7 @@ use super::{
     Approach, Arc, Certificate, Corr, Fix, Hermite, Ivl, Length, March, OnSurface, Point2, Point3,
     SsiError, Vec2, Vec3, Vert, coord, frame, gamma, set_coord, solve4, span_length, up,
 };
-use scx_nurbs_surface::{About, NurbsSurface};
+use scx_nurbs_surface::{About, Expansion, NurbsSurface};
 
 /// A span's residual on each surface may be at most this many coincidences.
 const RESIDUAL: f64 = 1.0;
@@ -62,6 +62,59 @@ fn jets<const N: usize>(
     let su = piece(ParamAxis::U, u, d.x_min(), d.x_max())?;
     let sv = piece(ParamAxis::V, v, d.y_min(), d.y_max())?;
     n.partials_over_piece::<N>([su, sv], uv, About::Middle).ok()
+}
+
+/// One surface's first partials over a span's box and over that box widened about its
+/// middle, the Krawczyk test's two enclosures on that surface (research 73 §31).
+/// Where the box lies inside one piece, the piece's expansion at the box's middle serves
+/// both: over the box it is [`jets`]'s enclosure bit for bit, over the widened box (in the
+/// same piece) the Taylor form about that middle, certified as [`jets`]'s is. Elsewhere
+/// each is [`jets`]'s.
+struct Firsts<'n> {
+    n: &'n NurbsSurface<3>,
+    /// The expansion, with the closed knot interval of its piece in `u` and in `v`.
+    near: Option<(Expansion<'n, 3, 1>, [[f64; 2]; 2])>,
+}
+
+impl<'n> Firsts<'n> {
+    fn new(n: &'n NurbsSurface<3>, uv: [Ivl; 2]) -> Self {
+        let near = piece(n, uv)
+            .and_then(|(span, cell)| Some((n.expansion::<1>(span, uv, About::Middle).ok()?, cell)));
+        Self { n, near }
+    }
+
+    /// The first partials over `uv`, as [`jets`] encloses them.
+    fn over(&self, uv: [Ivl; 2]) -> Option<SurfaceJet<[Ivl; 3], 1>> {
+        if let Some((e, [cu, cv])) = &self.near {
+            let [u, v] = uv;
+            let within = |t: Ivl, [lo, hi]: [f64; 2]| lo <= t.lo && t.hi <= hi;
+            if within(u, *cu) && within(v, *cv) {
+                return e.partials_over(uv).ok();
+            }
+        }
+        jets::<1>(self.n, uv, 0)
+    }
+}
+
+/// The piece the box `uv` lies in, by its spans and their closed knot intervals, where
+/// `uv` is wider than a point in each direction and inside the domain: there [`jets`]
+/// encloses `uv` by that piece alone.
+fn piece(n: &NurbsSurface<3>, uv: [Ivl; 2]) -> Option<([usize; 2], [[f64; 2]; 2])> {
+    let one = |axis: ParamAxis, t: Ivl| {
+        let kv = n.knot_vector(axis);
+        let d = kv.domain();
+        if !(t.lo < t.hi && t.lo >= d.min() && t.hi <= d.max()) {
+            return None;
+        }
+        let i = kv.span(t.lo, Approach::Above).ok()?;
+        let k = kv.knots();
+        let (lo, hi) = (*k.get(i)?, *k.get(i + 1)?);
+        (lo <= t.lo && t.hi <= hi).then_some((i, [lo, hi]))
+    };
+    let [u, v] = uv;
+    let (su, cu) = one(ParamAxis::U, u)?;
+    let (sv, cv) = one(ParamAxis::V, v)?;
+    Some(([su, sv], [cu, cv]))
 }
 
 fn iv(x: f64) -> Ivl {
@@ -670,8 +723,9 @@ impl March<'_, '_> {
         let fsum = up(on[0] + on[1]);
         let f = [fsum, fsum, fsum, up(0.5 * fsum)];
         // The mid Jacobian from the boxes' first partials.
-        let ja = jets::<1>(na, xa, 0)?;
-        let jb = jets::<1>(nb, xb, 0)?;
+        let (fa, fb) = (Firsts::new(na, xa), Firsts::new(nb, xb));
+        let ja = fa.over(xa)?;
+        let jb = fb.over(xb)?;
         let mid = |v: Vec3<Ivl>| v.map(Ivl::mid);
         let cols = [
             mid(part(&ja, 1, 0)?),
@@ -709,8 +763,8 @@ impl March<'_, '_> {
             ]
         };
         let [r0, r1, r2, r3] = r;
-        let ja = jets::<1>(na, widen(xa, r0, r1), 0)?;
-        let jb = jets::<1>(nb, widen(xb, r2, r3), 0)?;
+        let ja = fa.over(widen(xa, r0, r1))?;
+        let jb = fb.over(widen(xb, r2, r3))?;
         let (au, av) = (part(&ja, 1, 0)?, part(&ja, 0, 1)?);
         let (bu, bv) = (part(&jb, 1, 0)?, part(&jb, 0, 1)?);
         let neg = |v: Vec3<Ivl>| v.map(|x| Ivl::new(-x.hi, -x.lo));
@@ -770,4 +824,78 @@ fn inv4(m: &[[f64; 4]; 4]) -> Option<[[f64; 4]; 4]> {
         }
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::Net;
+
+    use super::*;
+
+    /// A rational bicubic-by-quadratic patch with an interior knot each way.
+    fn surface() -> NurbsSurface<3> {
+        let u = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let v = KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.4, 1.0, 1.0, 1.0]).unwrap();
+        let (rows, cols) = (5_u32, 4_u32);
+        let mut points = Vec::new();
+        let mut weights = Vec::new();
+        for i in 0..rows {
+            for j in 0..cols {
+                let (x, y) = (f64::from(i), f64::from(j));
+                points.push([x, y, 0.3 * x * y - 0.2 * x * x + f64::from((i + 2 * j) % 3)]);
+                weights.push(1.0 + 0.25 * f64::from((i + j) % 3));
+            }
+        }
+        let net = Net::new(5, 4, points).unwrap();
+        let w = Net::new(5, 4, weights).unwrap();
+        NurbsSurface::new(u, v, net, Some(w)).unwrap()
+    }
+
+    #[test]
+    fn firsts_share_a_piece_and_enclose_as_jets_do() {
+        let n = surface();
+        let r = Ivl::new;
+        let x = [r(0.2, 0.3), r(0.1, 0.2)];
+        let f = Firsts::new(&n, x);
+        assert!(f.near.is_some());
+        // Over the box: `jets`'s bits.
+        assert_eq!(f.over(x), jets::<1>(&n, x, 0));
+        // Over the box widened inside its piece: an enclosure of the partials at its corners,
+        // and off its middle too.
+        let wide = [r(0.15, 0.35), r(0.05, 0.25)];
+        let j = f.over(wide).unwrap();
+        for (cu, cv) in [
+            (0.15, 0.05),
+            (0.35, 0.05),
+            (0.15, 0.25),
+            (0.35, 0.25),
+            (0.2, 0.2),
+        ] {
+            let at = jets::<1>(&n, [Ivl::from(cu), Ivl::from(cv)], 0).unwrap();
+            for (a, b) in [(0, 0), (1, 0), (0, 1)] {
+                let (w, p) = (j.get(a, b).unwrap(), at.get(a, b).unwrap());
+                for (w, p) in w.iter().zip(p) {
+                    assert!(w.lo <= p.mid() && p.mid() <= w.hi, "{w:?} misses {p:?}");
+                }
+            }
+        }
+        let off = [r(0.1, 0.33), r(0.05, 0.3)];
+        let k = f.over(off).unwrap();
+        for (cu, cv) in [(0.1, 0.05), (0.33, 0.3), (0.1, 0.3), (0.33, 0.05)] {
+            let at = jets::<1>(&n, [Ivl::from(cu), Ivl::from(cv)], 0).unwrap();
+            for (a, b) in [(0, 0), (1, 0), (0, 1)] {
+                let (w, p) = (k.get(a, b).unwrap(), at.get(a, b).unwrap());
+                for (w, p) in w.iter().zip(p) {
+                    assert!(w.lo <= p.mid() && p.mid() <= w.hi, "{w:?} misses {p:?}");
+                }
+            }
+        }
+        // Across a knot line, or a point wide: `jets`'s own enclosure.
+        for uv in [[r(0.45, 0.55), r(0.1, 0.2)], [r(0.2, 0.3), r(0.35, 0.45)]] {
+            assert_eq!(f.over(uv), jets::<1>(&n, uv, 0));
+        }
+        let line = [r(0.2, 0.3), Ivl::from(0.15)];
+        assert!(Firsts::new(&n, line).near.is_none());
+    }
 }

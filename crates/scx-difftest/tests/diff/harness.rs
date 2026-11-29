@@ -12,7 +12,9 @@
 //!
 //! Where the pin itself is wrong, a [`PinDefect`] (listed in `pin_defects.rs`) names the
 //! inputs by a predicate: those are not compared with the pin, and scx's result must pass
-//! the defect's own check against the true value instead.
+//! the defect's own check against the true value instead. Where scx proves what the pin
+//! left unproved, a [`Better`] judges each disagreeing input against the truth and labels
+//! it, and every input labelled `better` is listed.
 
 use std::fmt::Debug;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -116,7 +118,7 @@ pub fn thresholds() -> Vec<f64> {
         ZONE_DEFAULT / 2.0,
         2.0 * ZONE_DEFAULT,
         PARALLEL_ANGLE_RAD,
-        1.0e-9, // the 2D helpers' length floor (`unit_2d`, `three_point_circle_2d`)
+        1.0e-9, // the pin's 2D arc helpers' length floor (`unit_2d`, `three_point_circle_2d`)
         // the pin's `SM_UNDEF_DOUBLE` sentinel (scx: none; an unset value is an `Option`)
         solidcore::math::UNDEF_DOUBLE,
         UNDERFLOW_ROOT,
@@ -752,6 +754,25 @@ pub fn want<R: Bits>(r: R) -> Out {
     o
 }
 
+/// A rule of scx that goes on where the pin stops (`04-decisions`: results may change
+/// where they are equally or more correct): on every input where scx and the pin disagree,
+/// `check` sees both results and labels the difference, or fails it. Each [`Verdict::Better`]
+/// input is listed, and each label counted. A rule that applies to no input fails the test.
+pub struct Better<A, RX, RS> {
+    pub reason: &'static str,
+    pub check: fn(&A, &RX, &RS) -> Result<Verdict, String>,
+}
+
+/// How a covered input passed its check.
+pub enum Verdict {
+    /// scx's result is the true value where the pin's is not ([`PinDefect`], [`TruthDefect`]).
+    Defect,
+    /// scx proves, true, what the pin left unproved; the text says what.
+    Better(String),
+    /// scx's result differs from the pin's and is no worse, for the reason named.
+    Labelled(&'static str),
+}
+
 /// Which inputs a [`PinDefect`] or [`TruthDefect`] covers.
 pub enum Applies<A> {
     /// The inputs this predicate picks.
@@ -774,7 +795,7 @@ pub fn run_defect<A: Args, RX: Bits, RS: Bits>(
     xf: impl Fn(A) -> RX,
     sf: impl Fn(A) -> RS,
 ) {
-    let check = |c: &A, r: &RX, _: &Out| (defect.check)(c, r);
+    let check = |c: &A, r: &RX, _: &RS, _: &Out| (defect.check)(c, r).map(|()| Verdict::Defect);
     run_with(
         name,
         Tol::DEFAULT,
@@ -792,7 +813,7 @@ pub fn run_defect_tol<A: Args, RX: Bits, RS: Bits>(
     xf: impl Fn(A) -> RX,
     sf: impl Fn(A) -> RS,
 ) {
-    let check = |c: &A, r: &RX, _: &Out| (defect.check)(c, r);
+    let check = |c: &A, r: &RX, _: &RS, _: &Out| (defect.check)(c, r).map(|()| Verdict::Defect);
     run_with(
         name,
         tol,
@@ -812,7 +833,7 @@ pub fn run_defect_shard<A: Args, RX: Bits, RS: Bits>(
     xf: impl Fn(A) -> RX,
     sf: impl Fn(A) -> RS,
 ) {
-    let check = |c: &A, r: &RX, _: &Out| (defect.check)(c, r);
+    let check = |c: &A, r: &RX, _: &RS, _: &Out| (defect.check)(c, r).map(|()| Verdict::Defect);
     run_with_shard(
         name,
         seed,
@@ -831,10 +852,10 @@ pub fn run_truth<A: Args, RX: Bits, RS: Bits>(
     xf: impl Fn(A) -> RX,
     sf: impl Fn(A) -> RS,
 ) {
-    let check = |c: &A, _: &RX, ox: &Out| {
+    let check = |c: &A, _: &RX, _: &RS, ox: &Out| {
         let w = (defect.truth)(c);
         if Tol::DEFAULT.agree(ox, &w) {
-            Ok(())
+            Ok(Verdict::Defect)
         } else {
             Err(format!("the truth is {w:?}"))
         }
@@ -843,6 +864,23 @@ pub fn run_truth<A: Args, RX: Bits, RS: Bits>(
         name,
         Tol::DEFAULT,
         Some((defect.reason, &defect.applies, &check)),
+        xf,
+        sf,
+    );
+}
+
+/// [`run`], with a rule of scx that proves where the pin stops.
+pub fn run_better<A: Args, RX: Bits, RS: Bits>(
+    name: &str,
+    better: &Better<A, RX, RS>,
+    xf: impl Fn(A) -> RX,
+    sf: impl Fn(A) -> RS,
+) {
+    let check = |c: &A, rx: &RX, rs: &RS, _: &Out| (better.check)(c, rx, rs);
+    run_with(
+        name,
+        Tol::DEFAULT,
+        Some((better.reason, &Applies::Disagreeing, &check)),
         xf,
         sf,
     );
@@ -859,17 +897,18 @@ pub fn run_tol<A: Args, RX: Bits, RS: Bits>(
     run_with(name, tol, None, xf, sf);
 }
 
-/// A defect's reason, the inputs it covers, and its check of scx's result and fingerprint.
-type Defect<'a, A, RX> = (
+/// A defect's reason, the inputs it covers, and its check of scx's result, the pin's and
+/// scx's fingerprint.
+type Defect<'a, A, RX, RS> = (
     &'static str,
     &'a Applies<A>,
-    &'a dyn Fn(&A, &RX, &Out) -> Result<(), String>,
+    &'a dyn Fn(&A, &RX, &RS, &Out) -> Result<Verdict, String>,
 );
 
 fn run_with<A: Args, RX: Bits, RS: Bits>(
     name: &str,
     tol: Tol,
-    defect: Option<Defect<'_, A, RX>>,
+    defect: Option<Defect<'_, A, RX, RS>>,
     xf: impl Fn(A) -> RX,
     sf: impl Fn(A) -> RS,
 ) {
@@ -884,7 +923,7 @@ fn run_with_shard<A: Args, RX: Bits, RS: Bits>(
     seed: &str,
     (index, of): (usize, usize),
     tol: Tol,
-    defect: Option<Defect<'_, A, RX>>,
+    defect: Option<Defect<'_, A, RX, RS>>,
     xf: impl Fn(A) -> RX,
     sf: impl Fn(A) -> RS,
 ) {
@@ -897,6 +936,8 @@ fn run_with_shard<A: Args, RX: Bits, RS: Bits>(
         .collect();
     let (mut exact, mut unstable, mut bad) = (0usize, Vec::new(), Vec::new());
     let (mut defects, mut applied) = (0usize, 0usize);
+    let mut better = Vec::new();
+    let mut labelled = std::collections::BTreeMap::<&str, usize>::new();
     let mut drift: Option<String> = None;
     for c in &cases {
         let ox = shot(|| xf(c.clone()));
@@ -905,16 +946,20 @@ fn run_with_shard<A: Args, RX: Bits, RS: Bits>(
         if ox != ox2 {
             unstable.push(format!("{c:?}\n    run 1: {ox:?}\n    run 2: {ox2:?}"));
         }
-        let covered = |d: &Defect<'_, A, RX>| match d.1 {
+        let covered = |d: &Defect<'_, A, RX, RS>| match d.1 {
             Applies::Inputs(f) => f(c),
             Applies::Disagreeing => ox != os && !tol.agree(&ox, &os),
         };
         if let Some((reason, _, check)) = defect.filter(covered) {
             applied += 1;
-            let checked = catch_unwind(AssertUnwindSafe(|| check(c, &xf(c.clone()), &ox)))
-                .unwrap_or_else(|_| Err("scx panicked".to_owned()));
+            let checked = catch_unwind(AssertUnwindSafe(|| {
+                check(c, &xf(c.clone()), &sf(c.clone()), &ox)
+            }))
+            .unwrap_or_else(|_| Err("scx or the pin panicked".to_owned()));
             match checked {
-                Ok(()) => defects += 1,
+                Ok(Verdict::Defect) => defects += 1,
+                Ok(Verdict::Better(what)) => better.push(format!("{c:?}\n    {what}")),
+                Ok(Verdict::Labelled(why)) => *labelled.entry(why).or_default() += 1,
                 Err(why) => bad.push(format!(
                     "{c:?}\n    pin defect ({reason}), check failed: {why}\n    scx: {ox:?}"
                 )),
@@ -934,10 +979,22 @@ fn run_with_shard<A: Args, RX: Bits, RS: Bits>(
     println!(
         "difftest {name}: {} inputs, {exact} exact, {} within tolerance, {defects} pin defects, {} mismatches, {} nondeterministic",
         cases.len(),
-        cases.len() - exact - defects - bad.len(),
+        cases.len() - exact - defects - better.len() - labelled.values().sum::<usize>() - bad.len(),
         bad.len(),
         unstable.len()
     );
+    if !better.is_empty() || !labelled.is_empty() {
+        println!(
+            "difftest {name}: {} better (proved where the pin left unproved)",
+            better.len()
+        );
+        for (why, n) in &labelled {
+            println!("difftest {name}: {n} differ, no worse: {why}");
+        }
+        for b in &better {
+            println!("difftest {name}: better: {b}");
+        }
+    }
     if let Some(d) = &drift {
         println!("difftest {name}: first input within tolerance only:\n{d}");
     }
@@ -979,9 +1036,34 @@ fn run_with_shard<A: Args, RX: Bits, RS: Bits>(
 /// input from `i` of the pool the test named `seed` (in this module) draws, so `n` such tests
 /// together judge what one whole test would;
 /// `diff!(name, pin_defect = f, |...| body)` (or `xbody, sbody`) excuses the inputs of the
-/// [`PinDefect`] `f()`; `truth_defect = f` likewise for a [`TruthDefect`].
+/// [`PinDefect`] `f()`; `truth_defect = f` likewise for a [`TruthDefect`], and `better = f`
+/// labels every disagreeing input by the [`Better`] `f()`.
 #[macro_export]
 macro_rules! diff {
+    ($name:ident, better = $d:path, |$($a:ident : $t:ty),*| $body:expr) => {
+        #[test]
+        #[allow(unused_variables, unused_mut, clippy::redundant_closure_call)]
+        fn $name() {
+            $crate::harness::run_better::<($($t,)*), _, _>(
+                concat!(module_path!(), "::", stringify!($name)),
+                &$d(),
+                |($($a,)*): ($($t,)*)| {
+                    #[allow(unused_imports)]
+                    use $crate::facade::x as m;
+                    #[allow(unused_imports)]
+                    use m::ext::*;
+                    $body
+                },
+                |($($a,)*): ($($t,)*)| {
+                    #[allow(unused_imports)]
+                    use $crate::facade::s as m;
+                    #[allow(unused_imports)]
+                    use m::ext::*;
+                    $body
+                },
+            );
+        }
+    };
     ($name:ident, truth_defect = $d:path, |$($a:ident : $t:ty),*| $body:expr) => {
         $crate::diff!($name, truth_defect = $d, |$($a: $t),*| $body, $body);
     };

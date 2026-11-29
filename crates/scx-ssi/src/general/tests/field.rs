@@ -53,6 +53,11 @@ fn res() -> Resolution {
     Resolution::new(mm(1e-9)).unwrap()
 }
 
+/// The coincidence of `acc()` at `res()`: the bound the traces are asked for.
+fn zone() -> Length {
+    scx_num::units::coincident(res(), acc()[0], acc()[1])
+}
+
 fn frame(o: [f64; 3], z: [f64; 3], x: [f64; 3]) -> Frame {
     let [ox, oy, oz] = o;
     let [zx, zy, zz] = z;
@@ -81,7 +86,7 @@ fn nurbs(s: &Surface, e: Extent2d) -> (Surface, Extent2d) {
 
 fn trace(pair: &[(Surface, Extent2d); 2], budget: &mut Budget) -> Result<Traced, SsiError> {
     let [(a, ae), (b, be)] = pair;
-    intersect(a, ae, b, be, acc(), res(), budget, &Stop::new())
+    intersect(a, ae, b, be, acc(), res(), zone(), budget, &Stop::new())
 }
 
 fn p3(p: [f64; 3]) -> Point3 {
@@ -704,6 +709,7 @@ fn the_field_path_answers_the_sm0_touches() {
                     ae,
                     acc(),
                     res(),
+                    zone(),
                     &mut Budget::unlimited(),
                     &Stop::new(),
                 )
@@ -746,6 +752,32 @@ fn a_gap_within_the_coincidence_is_a_touch_and_past_it_nothing() {
             );
         }
     }
+}
+
+/// A loop wider than the accuracy where the surfaces run within the coincidence: a sphere
+/// against a NURBS plane cutting a cap `1.6e-9` deep, a circle about `9.8e-5` across. The
+/// least point of the field is proved past its rounding, so the loop is traced (research 73
+/// §26b), not refused as a region of zeros nor answered as a touch.
+#[test]
+fn a_loop_within_the_coincidence_but_deeper_than_the_rounding_is_traced() {
+    let z = |o: [f64; 3]| frame(o, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let delta = 1.6e-9;
+    let t = tiny_loop(3.0, delta).unwrap();
+    let sphere = Surface::Sphere(Sphere::new(z([0.0; 3]), mm(3.0), Sense::Forward).unwrap());
+    let top = Surface::Plane(Plane::new(z([0.0, 0.0, 3.0 - delta])));
+    let case = truth_case(
+        "tiny loop",
+        [
+            (sphere, rect(0.0, 0.0, 1.0, 1.0)),
+            nurbs(&top, rect(-2.0, -2.0, 2.5, 2.5)),
+        ],
+        &t,
+        |_| true,
+        |p| p,
+    );
+    let traced = trace(&case.pair, &mut Budget::unlimited()).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(traced.branches.len(), 1, "{traced:?}");
+    holds(&case, &traced);
 }
 
 // --- nodes ------------------------------------------------------------------------------

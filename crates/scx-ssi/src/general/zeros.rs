@@ -152,6 +152,7 @@ pub fn trace_zeros(
             id,
             uv,
             tol,
+            bar: tol,
             g,
             j,
             d2,
@@ -584,6 +585,10 @@ pub(super) struct Square {
     /// own rounding outgrows its second derivatives, so a Hessian proved definite or
     /// indefinite stays proved.
     hess: Option<[Ivl; 3]>,
+    /// Split from a square where the rules' critical test proved a loop
+    /// ([`Critical::Loop`]): `g` (or `-g`) is convex over this square too, so its zeros
+    /// are arcs of that loop and no contact.
+    pub(super) in_loop: bool,
 }
 
 impl Square {
@@ -643,6 +648,8 @@ enum Class {
     /// at one point.
     Node(Extent3d),
     Split,
+    /// Split, its squares in a loop ([`Critical::Loop`]).
+    Loop,
 }
 
 /// A critical square's contact, as the rules' critical test finds it (the field path's:
@@ -676,6 +683,15 @@ pub(super) enum Critical {
     Touch(Near),
     /// A contact whose zeros are small but not yet proved within the coincidence: split.
     Refine,
+    /// A loop proved around the square's least point, `g` (or `-g`) convex over the
+    /// square: the field there is past the exact threshold, so the exact surfaces cross on
+    /// one closed curve (or arcs of it) around that point, however close they run (within
+    /// the coincidence too), and no other contact is in the square. Split, and every square
+    /// split from it is in the loop ([`Square::in_loop`]): traced as graphs, else split.
+    Loop,
+    /// In a loop's square, the field past the exact threshold over the whole square, of
+    /// either sign: no zero of the exact field in it. Dropped.
+    Signed,
 }
 
 /// A port: one crossing of the zero set with an edge segment, shared by the squares on
@@ -717,6 +733,9 @@ pub(super) struct Cell<'a, R> {
     pub(super) id: usize,
     pub(super) uv: Extent2d,
     pub(super) tol: f64,
+    /// The bound the caller asks of each arc's chords, at most `tol`: their sag is kept
+    /// within half of it (73 §27).
+    pub(super) bar: f64,
     pub(super) g: Bounded,
     /// `|S_u|` and `|S_v|` over the cell, upper bounds.
     pub(super) j: [f64; 2],
@@ -797,9 +816,10 @@ impl<R: Rules> Cell<'_, R> {
         }
         if let Some(b) = &bbox {
             match self.rules.critical(self, q, b) {
-                Some(Critical::Clear) => return Ok((Class::Drop, bbox)),
+                Some(Critical::Clear | Critical::Signed) => return Ok((Class::Drop, bbox)),
                 Some(Critical::Touch(n)) => return Ok((Class::Touch(n), bbox)),
                 Some(Critical::Refine) => return Ok((Class::Split, bbox)),
+                Some(Critical::Loop) => return Ok((Class::Loop, bbox)),
                 None => {}
             }
         }
@@ -1328,7 +1348,7 @@ impl<R: Rules> Cell<'_, R> {
         let (h_sig, h_tau, j_tau) = if over_s { (wu, wv, jv) } else { (wv, wu, ju) };
         let lead = h_sig + phi1.mag() * h_tau;
         let k = up(phi2.mag() * h_tau * j_tau + lead * lead * self.d2);
-        let target = 0.5 * self.tol;
+        let target = 0.5 * self.bar;
         let length = (sb - sa).abs();
         let n = if k > 0.0 && length > 0.0 {
             (length * (k / (8.0 * target)).sqrt()).ceil()
@@ -1460,6 +1480,7 @@ pub(super) fn trace_cell<R: Rules>(
         g: cell.g.clone(),
         wk,
         hess: None,
+        in_loop: false,
     }];
     let mut graph: Vec<(Square, bool)> = Vec::new();
     let mut boxes: Vec<Option<Extent3d>> = Vec::new();
@@ -1479,7 +1500,8 @@ pub(super) fn trace_cell<R: Rules>(
                     graph.push((q, over_s));
                     boxes.push(bbox);
                 }
-                Class::Split => split_into(cell, &q, bbox, &mut todo)?,
+                Class::Split => split_into(cell, &q, bbox, false, &mut todo)?,
+                Class::Loop => split_into(cell, &q, bbox, true, &mut todo)?,
             }
         }
         // Squares in grid order, so the assembly does not depend on the work order.
@@ -1518,7 +1540,7 @@ pub(super) fn trace_cell<R: Rules>(
                 let mut keep_nodes = Vec::with_capacity(nodes.len());
                 for (k, (sq, b)) in nodes.drain(..).enumerate() {
                     if failed_nodes.contains(&k) {
-                        split_into(cell, &sq, Some(b), &mut todo)?;
+                        split_into(cell, &sq, Some(b), false, &mut todo)?;
                     } else {
                         keep_nodes.push((sq, b));
                     }
@@ -1528,7 +1550,7 @@ pub(super) fn trace_cell<R: Rules>(
                 let mut keep_boxes = Vec::with_capacity(graph.len());
                 for (k, (sq, b)) in graph.drain(..).zip(boxes.drain(..)).enumerate() {
                     if failed.contains(&k) {
-                        split_into(cell, &sq.0, b, &mut todo)?;
+                        split_into(cell, &sq.0, b, false, &mut todo)?;
                     } else {
                         keep.push(sq);
                         keep_boxes.push(b);
@@ -1548,6 +1570,7 @@ fn split_into<R: Rules>(
     cell: &Cell<'_, R>,
     q: &Square,
     bbox: Option<Extent3d>,
+    looped: bool,
     todo: &mut Vec<Square>,
 ) -> Result<(), Halt<R::Error>> {
     if cell.rules.at_floor(cell.size(q), bbox.as_ref()) || q.level >= MAX_LEVEL {
@@ -1572,6 +1595,7 @@ fn split_into<R: Rules>(
             g: q.g.quarter(hu, hv),
             wk: q.wk.as_ref().map(|w| w.quarter(hu, hv)),
             hess,
+            in_loop: q.in_loop || looped,
         });
     }
     Ok(())

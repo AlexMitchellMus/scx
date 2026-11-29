@@ -69,6 +69,8 @@ use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
 use crate::geom::{coincidence, edge_foot, face_foot};
 use crate::reads::outward_normal;
 
+mod profile;
+
 /// Projections each way from a cell centre in a witness search.
 const PROJECTIONS: usize = 3;
 
@@ -590,6 +592,9 @@ fn scale(b: &Extent3d) -> f64 {
 }
 
 /// A proved lower bound on the distance between a point of `a` and one of `b`.
+/// The most of the boxes' distance, the parts' ranges along the line between the boxes'
+/// middles, [`level_gap`], [`round_gap`] and the profiles about a shared axis
+/// ([`profile::profile_gap`]).
 fn lower(a: &Part<'_>, b: &Part<'_>) -> f64 {
     let (ba, bb) = (a.bx(), b.bx());
     let round = ROUND * (scale(&ba) + scale(&bb));
@@ -611,7 +616,11 @@ fn lower(a: &Part<'_>, b: &Part<'_>) -> f64 {
         Part::Cell(c) => round_gap(c, x),
         _ => None,
     });
-    for g in rounds.into_iter().flatten() {
+    for g in rounds
+        .into_iter()
+        .chain([profile::profile_gap(a, &ba, b, &bb)])
+        .flatten()
+    {
         lo = lo.max(g * (1.0 - ROUND) - round);
     }
     lo.max(0.0)

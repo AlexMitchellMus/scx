@@ -275,6 +275,76 @@ fn proved_points(
     out.iter().all(|&x| vec_finite(x)).then_some(out)
 }
 
+/// The feet's parameters over a run of spine parameters: a box proved to hold, for every
+/// `t` in `ts`, the only root of the station's system in the box Krawczyk's test ran on,
+/// and the system's Jacobian (columns) enclosed over that box and `ts`.
+pub(super) struct Over {
+    pub(super) root: [Ivl; 4],
+    pub(super) columns: [[Ivl; 4]; 4],
+}
+
+/// The station's system over `ts` (an interval of spine parameters) about `x`, the feet's
+/// parameters at a point of `ts` (a station's): Krawczyk's test with the spine enclosed
+/// over `ts`, each support's patch homed at `x`. `None` where the test fails, or where a
+/// NURBS support's knot line meets the box (the home piece's polynomial would be read past
+/// its end).
+pub(super) fn over(blend: &Blend, ts: Ivl, x: [f64; 4]) -> Option<Over> {
+    let [s1, s2] = blend.supports();
+    let surfaces = [s1.surface(), s2.surface()];
+    let signs = [s1.side().sign(), s2.side().sign()];
+    let size = blend.size();
+    let si = blend.spine().jet_over::<Ivl, 1>(ts, Approach::Above);
+    let ci = Vec3::new(si.point.x, si.point.y, si.point.z);
+    let di = pick1(&si.d);
+    let [h1, h2] = uvs(x);
+    let (p1, p2) = (Patch::at(surfaces[0], h1)?, Patch::at(surfaces[1], h2)?);
+    let value = |y: [Ivl; 4]| -> Option<Value<Ivl>> {
+        let [u1, v1, u2, v2] = y;
+        if !(in_piece(surfaces[0], h1, u1, v1) && in_piece(surfaces[1], h2, u2, v2)) {
+            return None;
+        }
+        let a = foot(&p1.jet(u1, v1)?, signs[0]);
+        let b = foot(&p2.jet(u2, v2)?, signs[1]);
+        let v = system(&a, &b, size, ci, di);
+        value_finite(&v).then_some(v)
+    };
+    let c_inv = point_columns(value(x.map(Ivl::from)).as_ref())?.inverse_of_columns()?;
+    let Ok(proof) = krawczyk_region(
+        x,
+        c_inv,
+        |y| Ok::<_, Infallible>(value(y).map(|v| v.f)),
+        |y| Ok(value(y).map(|v| v.columns)),
+    );
+    let proof = proof?;
+    let columns = value(proof.root)?.columns;
+    Some(Over {
+        root: proof.root,
+        columns,
+    })
+}
+
+/// Whether the box `u x v` lies in the piece of `s` that holds `home`: always for an
+/// analytic kind (its home formula is a parametrisation of the whole surface, and the
+/// station's system is geometric), within the home knot span for a NURBS surface.
+pub(super) fn in_piece(s: &Surface, home: Point2, u: Ivl, v: Ivl) -> bool {
+    let Surface::Nurbs(n) = s else {
+        return true;
+    };
+    let inside = |axis: scx_nurbs_surface::ParamAxis, m: f64, x: Ivl| {
+        let kv = n.knot_vector(axis);
+        let Ok(span) = kv.span(m, Approach::Above) else {
+            return false;
+        };
+        let k = kv.knots();
+        match (k.get(span), k.get(span + 1)) {
+            (Some(&lo), Some(&hi)) => lo <= x.lo && x.hi <= hi,
+            _ => false,
+        }
+    };
+    inside(scx_nurbs_surface::ParamAxis::U, home.x, u)
+        && inside(scx_nurbs_surface::ParamAxis::V, home.y, v)
+}
+
 /// The farthest any point of the enclosure `b` lies from `p`, rounded up.
 fn reach(b: Vec3<Ivl>, p: Point3) -> f64 {
     let e = |i: Ivl, x: f64| {

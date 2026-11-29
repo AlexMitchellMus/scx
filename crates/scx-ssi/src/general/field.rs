@@ -42,8 +42,8 @@
 //! as one root per the parity: topology is claimed up to the coincidence (04 R73, Q3).
 //!
 //! Each arc is a polyline in the net side's uv: its vertices are column roots, as many as
-//! the chord's sag needs to stay within half the coincidence (a bound of the curve's second
-//! derivative from those of `g` and of the surface). The polylines link through their
+//! the chord's sag needs to stay within half the caller's bar, at most the coincidence (a
+//! bound of the curve's second derivative from those of `g` and of the surface). The polylines link through their
 //! crossings into chains, and the chains are cut where the field side's inverse leaves its
 //! extent (bisection on the chord: [`Rim`]) and where it crosses a periodic seam
 //! ([`NodeKind::Seam`]).
@@ -311,12 +311,7 @@ impl Rules for FieldRules<'_> {
         let Some(wk) = &q.wk else {
             return Ok(Screen::Split(Some(bbox)));
         };
-        if self
-            .partners
-            .iter()
-            .all(|p| boxes_apart(&bbox, p, self.tol))
-            || signed_past(&q.g, wk, self.b.drop)
-        {
+        if self.drops(&bbox, &q.g, wk) {
             return Ok(Screen::Drop);
         }
         if within(&q.g, wk, self.b.coincident) {
@@ -368,6 +363,15 @@ fn piece_error(h: Halt<SsiError>, ns: &Surface, uv: &Extent2d) -> SsiError {
 }
 
 impl FieldRules<'_> {
+    /// The screen's drop of a square with box `bbox` and field `g` (weights `wk`): every
+    /// partner's box is apart from `bbox`, or `g` is signed past the apart proof's margin.
+    /// Nothing in such a square needs the surface's partials: no zero, touch or critical
+    /// point is reported from it.
+    fn drops(&self, bbox: &Extent3d, g: &Bounded, wk: &Bounded) -> bool {
+        self.partners.iter().all(|p| boxes_apart(bbox, p, self.tol))
+            || signed_past(g, wk, self.b.drop)
+    }
+
     /// The critical test (module docs, "Critical cells"): when the Hessian of `g` (or of
     /// `-g`) is proved positive definite over the square, with `lambda` a bound of its
     /// least eigenvalue, `g >= a + grad . d + lambda |d|^2 / 2` about any point `y` of the
@@ -382,6 +386,19 @@ impl FieldRules<'_> {
     ) -> Option<Critical> {
         let g = &q.g;
         let wk = q.wk.as_ref()?;
+        // In a loop's square (`g` convex there, `Critical::Loop`): no contact, only arcs
+        // of the loop, so a square with no exact zero is dropped and a square that is no
+        // graph is split.
+        if q.in_loop {
+            let graph = strict_sign(&g.deriv_u()).is_some() || strict_sign(&g.deriv_v()).is_some();
+            return if graph {
+                None
+            } else if signed_past(g, wk, self.b.exact) {
+                Some(Critical::Signed)
+            } else {
+                Some(Critical::Loop)
+            };
+        }
         let (gs, gt) = (g.deriv_u(), g.deriv_v());
         let (gss, gst, gtt) = (gs.deriv_u(), gs.deriv_v(), gt.deriv_v());
         let [a, b, c] = q.hessian();
@@ -529,7 +546,13 @@ impl FieldRules<'_> {
             // 5, as the survey takes it).
             // A depth that is neither proved within the coincidence nor past it is left to
             // the proved squares of the same touch, if any (`touches`).
+            // Past the exact threshold at the least point: a loop of the exact field is
+            // proved around it, deeper than the rounding, so it is traced however close
+            // the surfaces run (a band square is not refused as a region of zeros).
             let below = h.hi < -t.hi;
+            if below && !graph {
+                return Some(Critical::Loop);
+            }
             let outside = (Ivl::from(h.lo) - Ivl::from(self.b.coincident) * w).lo > 0.0;
             if below || outside || graph || !reach.is_finite() {
                 return None;
@@ -1346,12 +1369,14 @@ fn unproved_member<'n>(
 }
 
 /// Where the surfaces meet, by the field path (module docs), when a side has an implicit
-/// form; `Ok(None)` when neither has one.
+/// form; `Ok(None)` when neither has one. The chords' sag is kept within half of `bar`
+/// (taken at most the coincidence).
 pub(crate) fn trace(
     found: &Candidates<'_>,
     surfaces: [&Surface; 2],
     extents: [&Extent2d; 2],
     floor: f64,
+    bar: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Traced>, SsiError> {
@@ -1366,6 +1391,7 @@ pub(crate) fn trace(
         (sb, sa, eb, ea)
     };
     let tol = found.tolerance();
+    let bar = bar.min(tol);
     // The pieces of the net side the pairs name, in order of first appearance, each with
     // its partners' boxes.
     let mut order: Vec<(Extent2d, Extent3d, Vec<Extent3d>)> = Vec::new();
@@ -1408,7 +1434,6 @@ pub(crate) fn trace(
         let g = form.field(&net).ok_or_else(refuse)?;
         let wk = net.weight_power(form.degree()).ok_or_else(refuse)?;
         let b = bounds(&form, &bbox, net.delta, tol).ok_or_else(refuse)?;
-        let (j, d2) = derivative_bounds(ns, &uv).ok_or_else(refuse)?;
         let piece = FieldRules {
             ns,
             fs,
@@ -1419,10 +1444,23 @@ pub(crate) fn trace(
             b,
             field_slack,
         };
+        // A piece the screen drops whole has its first square dropped unseen by anything
+        // else: charge that square and skip the partials' bounds and the cell, as the
+        // traced zero sets do (research 73 §26b). The box is the first square's own: its
+        // extent at level 0 is `uv`, bit for bit.
+        if let Some(first) = ns.box_over(uv)
+            && piece.drops(&first, &g, &wk)
+        {
+            budget.charge(1)?;
+            stop.check()?;
+            continue;
+        }
+        let (j, d2) = derivative_bounds(ns, &uv).ok_or_else(refuse)?;
         let cell = Cell {
             id,
             uv,
             tol,
+            bar,
             g,
             j,
             d2,

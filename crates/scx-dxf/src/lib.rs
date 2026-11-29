@@ -18,6 +18,10 @@
 //! group). [`Reader`] adds the file's section structure: `SECTION`, a name, groups, `ENDSEC`,
 //! and `EOF`.
 //!
+//! Writing is [`write_dxf`] (research 79 DX4): planar paths to R12 and R2000 entities through
+//! `scx-planar`'s certified conversion, every real spelled as the shortest decimal that reads
+//! back to the same bits ([`spell_real`]).
+//!
 //! - Every call takes the [`Budget`](scx_num::budget::Budget) and
 //!   [`Stop`](scx_num::budget::Stop) it works under; a group costs one unit and one more per
 //!   64 bytes it spans.
@@ -31,22 +35,31 @@
 
 mod convert;
 mod error;
+mod file;
 mod model;
+mod number;
 mod parse;
 mod place;
 mod reader;
 mod text;
 mod tokens;
 mod units;
+mod write;
 
 pub use error::{DxfCause, DxfError, Malformed, SplineFault, Unsupported};
+pub use file::FileModel;
 pub use model::{
     Block, Blocks, Drawing, Entity, Geometry, Insert, LayerId, Normal, Path, RawGroup, RawValue,
     SkipReason, Skipped, Spline, SplineSource,
 };
+pub use number::{MIN_ELLIPSE_RATIO, dxf_encoding, spell_real};
 pub use parse::read;
 pub use place::{Expanded, RefusalCause, Refused, Transform2};
 pub use reader::{Item, Reader};
 pub use text::{CodePage, DecodeError, Encoding, RawName, decode};
 pub use tokens::{Format, Group, Tokens, Value, ValueKind, value_kind};
 pub use units::Units;
+pub use write::{
+    EntityCounts, FreeForm, FreeFormKind, PathJoin, Version, WriteCause, WriteOptions,
+    WriteRefusal, WrittenDxf, write_dxf, write_shapes,
+};

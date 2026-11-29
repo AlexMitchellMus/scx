@@ -10,14 +10,19 @@
 //! enclosure read the base and its first partials in one evaluation of the base in a dual
 //! number ([`D1`]) over the caller's scalar, so an enclosure over a box is the interval
 //! Taylor form research 55 certifies, cut at the base's breaks (a C¹ line of the base is
-//! only Lipschitz for the offset, 55 §1).
+//! only Lipschitz for the offset, 55 §1). The fit's own enclosures over a box
+//! ([`SurfaceFn::partials_over`], and at a box's centre [`SurfaceFn::partials_at`]) read the
+//! base once in a box jet one order higher and take `B_u`, `B_v` as its exact partials, the
+//! work of one reading of the base where a dual's slopes cost three (research 77).
 //!
 //! The net is FT7's certified fit over the box the caller names. Where the fit's search ends
 //! within the aim, every point of the net over the box is within [`Offset::bound`] of the
 //! definition; where it stops past the aim (its fixed cap, or a floor of the enclosures'
 //! rounding), the offset is [`OffsetProof::Unproven`] with the bound the search reached,
 //! still certified but past the aim (77 §1.3, 04 rows 43 and 93). The offset of a base whose
-//! normal is not defined at a grid point of the fit (a pole) is refused by the fit (55 §3).
+//! normal is not defined at a corner of the box or of a piece between its breaks (a pole) is
+//! refused before the fold check, [`ProceduralError::NoNormal`]; at another point of the
+//! fit's grid, by the fit (55 §3).
 //!
 //! # Self-intersection
 //!
@@ -63,7 +68,7 @@ use super::base::{
 use super::dual::D1;
 use super::series::{MAX, Ser};
 use crate::Surface;
-use crate::approximate::{ApproximateError, Ended, SurfaceAim, SurfaceFn, approximate};
+use crate::approximate::{ApproximateError, BoxJet, Ended, SurfaceAim, SurfaceFn, approximate};
 use crate::error::SurfaceError;
 
 /// The pieces the fold check bisects the box into before the offset is
@@ -135,7 +140,9 @@ impl Offset {
     /// # Errors
     ///
     /// `Refused`: [`ProceduralError::NotFinite`] for a distance not finite, and
-    /// [`ProceduralError::SelfIntersecting`] where the offset folds over the box;
+    /// [`ProceduralError::SelfIntersecting`] where the offset folds over the box, and
+    /// [`ProceduralError::NoNormal`] where the base has no normal at a corner of the box or of
+    /// a piece between its breaks;
     /// [`ProceduralError::Nested`] (`Unsupported`) for a base holding [`super::base`]'s limit
     /// of offsets already; [`ProceduralError::Fit`] over the fit's refusals (an aim not
     /// finite and positive, a box not finite or with no width, a definition not finite on
@@ -151,12 +158,34 @@ impl Offset {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, ProceduralError> {
+        Self::capped(base, distance, over, aim, MAX_FOLD_PIECES, budget, stop)
+    }
+
+    /// [`Offset::new`] with the fold check stopped at `cap` pieces: the tests reach the cap
+    /// without the time [`MAX_FOLD_PIECES`] takes in a debug build.
+    fn capped(
+        base: Surface,
+        distance: Length,
+        over: Extent2d,
+        aim: f64,
+        cap: usize,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, ProceduralError> {
         let d = distance.mm();
         if !d.is_finite() {
             return Err(ProceduralError::NotFinite);
         }
         check_nesting(&base, 1)?;
-        let fold = fold(&base, d, over, budget, stop)?;
+        // The fit's own refusals of the aim and the box, before the fold check spends on them.
+        if !(aim.is_finite() && aim > 0.0) {
+            return Err(ProceduralError::Fit(ApproximateError::Aim { within: aim }));
+        }
+        let (lo, hi) = (over.min(), over.max());
+        if !([lo.x, lo.y, hi.x, hi.y].iter().all(|x| x.is_finite()) && lo.x < hi.x && lo.y < hi.y) {
+            return Err(ProceduralError::Fit(ApproximateError::Domain));
+        }
+        let fold = fold(&base, d, over, cap, budget, stop)?;
         let def = Def {
             base: &base,
             distance: d,
@@ -388,6 +417,40 @@ impl Def<'_> {
     }
 }
 
+impl Def<'_> {
+    /// [`eval`](Self::eval) over the box `u x v` in an order-`V - 1` box jet (`W = V + 1`),
+    /// the base read once in an order-`W - 1` jet and `B_u`, `B_v` its exact partials, in
+    /// place of an order-`V - 1` dual's carried slopes: the work of one base reading, not
+    /// three.
+    fn jet<const W: usize, const V: usize>(&self, u: Ivl, v: Ivl) -> [BoxJet<V>; 3] {
+        let [fu, fv] = self.flip;
+        let (bu, su) = flipped(BoxJet::<W>::variable(u, 0), Approach::Above, fu);
+        let (bv, sv) = flipped(BoxJet::<W>::variable(v, 1), Approach::Above, fv);
+        let b = base_eval::<BoxJet<W>, Below>(self.base, bu, bv, [su, sv]);
+        let b = [b.x, b.y, b.z];
+        let m = cross(b.map(|x| x.partial::<V>(0)), b.map(|x| x.partial::<V>(1)));
+        // The partials are in the offset's (u, v): a flip turns its axis's slope, and with
+        // it the cross product, which [`eval`](Self::eval) reads in the base's.
+        let m = if fu == fv { m } else { m.map(|c| -c) };
+        let len = (m[0].sqr() + m[1].sqr() + m[2].sqr()).sqrt();
+        let d = BoxJet::lift(self.distance);
+        // One reciprocal for the three quotients, each `c * (1 / len)` as `c / len` is.
+        let r = BoxJet::lift(1.0) / len;
+        let n = m.map(|c| (c * r).clip(-1.0, 1.0));
+        let p = Point3::new(
+            b[0].to_order::<V>() + d * n[0],
+            b[1].to_order::<V>() + d * n[1],
+            b[2].to_order::<V>() + d * n[2],
+        );
+        let p = if *self.place == Affine::IDENTITY {
+            p
+        } else {
+            placed(self.place, p)
+        };
+        [p.x, p.y, p.z]
+    }
+}
+
 fn cross<T: Ring>(a: [T; 3], b: [T; 3]) -> [T; 3] {
     [
         a[1] * b[2] - a[2] * b[1],
@@ -464,11 +527,13 @@ fn above(f: D1<Ivl>, mid: Ivl, hu: Ivl, hv: Ivl) -> bool {
 }
 
 /// The fold check over `over` (module docs): [`Fold::Clear`], [`Fold::Undecided`] past
-/// [`MAX_FOLD_PIECES`], or [`ProceduralError::SelfIntersecting`].
+/// `cap` pieces ([`MAX_FOLD_PIECES`] from [`Offset::new`]), or
+/// [`ProceduralError::SelfIntersecting`].
 fn fold(
     base: &Surface,
     d: f64,
     over: Extent2d,
+    cap: usize,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Fold, ProceduralError> {
@@ -489,6 +554,22 @@ fn fold(
             }
         }
     }
+    // A pole at a corner of the box or of a piece between breaks (a sphere's or a torus's
+    // seam on its axis, a cone's apex): no normal, no offset, found before the pieces near
+    // it are split to the cap.
+    for &u in &cu {
+        for &v in &cv {
+            budget
+                .charge(1)
+                .map_err(|e| ProceduralError::Fit(ApproximateError::Exhausted(e)))?;
+            let w2 = shape(base, d, u, v).w2;
+            if w2.is_nan() || w2 <= 0.0 {
+                return Err(ProceduralError::NoNormal {
+                    at: Point2::new(u, v),
+                });
+            }
+        }
+    }
     let mut pieces = 0_usize;
     while let Some([u0, u1, v0, v1]) = queue.pop_front() {
         stop.check()
@@ -504,6 +585,11 @@ fn fold(
         if above(s.phi, at.phi, hu, hv) && above(s.psi, at.psi, hu, hv) {
             continue;
         }
+        if at.w2.hi.is_nan() || at.w2.hi <= 0.0 {
+            return Err(ProceduralError::NoNormal {
+                at: Point2::new(um, vm),
+            });
+        }
         if at.w2.lo > 0.0 && !(at.phi.lo > 0.0 && at.psi.lo > 0.0) {
             return Err(ProceduralError::SelfIntersecting {
                 at: Point2::new(um, vm),
@@ -511,7 +597,7 @@ fn fold(
             });
         }
         let room = um > u0 && um < u1 && vm > v0 && vm < v1;
-        if pieces + queue.len() >= MAX_FOLD_PIECES || !room {
+        if pieces + queue.len() >= cap || !room {
             return Ok(Fold::Undecided {
                 at: Point2::new(um, vm),
             });
@@ -562,6 +648,14 @@ impl SurfaceFn<3> for Source<'_> {
     fn eval<T: Trig>(&self, u: T, v: T) -> [T; 3] {
         let p = self.def.eval::<T, Below>(u, v, [Approach::Above; 2]);
         [p.x, p.y, p.z]
+    }
+
+    fn partials_over(&self, u: Ivl, v: Ivl) -> SurfaceJet<[Ivl; 3], 3> {
+        BoxJet::partials(&self.def.jet::<5, 4>(u, v))
+    }
+
+    fn partials_at(&self, u: f64, v: f64) -> SurfaceJet<[Ivl; 3], 2> {
+        BoxJet::partials(&self.def.jet::<4, 3>(Ivl::from(u), Ivl::from(v)))
     }
 }
 

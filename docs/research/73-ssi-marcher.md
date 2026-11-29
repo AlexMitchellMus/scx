@@ -2836,7 +2836,7 @@ its pcurves; it was not split further.
    branch to its coincidence tolerance, the zone, while stage 4 needs half of it. The
    tpipe's forward claim (`4.99994e-6`) passes by a hair and the swapped order is refused.
    `general::intersect` taking the bound to certify to would let stage 4 ask for
-   `approx()` and get it, or a refusal that says so.
+   `approx()` and get it, or a refusal that says so. Done in SM9b (27.1).
 2. **A touch within the resolution proved apart.** The block clear of the torus by half
    the coincidence (`5e-6`) is proved apart by the intersector and the pair is dropped,
    where the closed forms would report a touch within coincidence. The result is two
@@ -2849,12 +2849,146 @@ its pcurves; it was not split further.
    torus/abut case, which maps it to `Defect(Build)` (now in `KNOWN` with BO10b's other
    build case). Typing `pinch`'s mass errors (an `Unsupported` stays one) and a sign by
    support plane for such a shell are the follow-ups; `pinch.rs` is BO12b's, left alone.
+   SM9b typed the mass errors (`Unsupported(Mass)`); the sign by support plane is open.
 4. **The classifier across NURBS edges.** `scx_bodyq::classify_point` still refuses a
    point whose ray meets a NURBS edge (244 points over the algebra suite, skipped). Each
    such body is still judged by its measures and its other points.
 5. **The torus-box pairs** stay refused by the intersector (`Unresolved` at the
    tangency, or `Uncertified` for the branch through it): SM6b's touches and SM7's
    valleys.
+   SM9b builds both: a closed form answers the tangent plane (27.1).
+
+## 27. SM9b as built (11-29)
+
+SM9b closes three of SM9's open items (25.5, items 1, 3 and 5). The general intersector
+certifies to a bound its caller passes, so the Boolean asks for `approx()` and the swapped
+tpipe builds. A mass query scx-mass does not answer stays a typed `Unsupported`. The two
+torus-box recipes build: their pair is a plane tangent to the tube's outside, which a
+closed form now answers with the touch point. Item 4, the classifier across NURBS edges,
+is RY3b's and is left alone.
+
+### 27.1 What exists
+
+- **`general::intersect(a, ae, b, be, acc, res, within, budget, stop)`.** `within` is the
+  bound the caller asks of each branch's certificate. The field path keeps the chords' sag
+  within half of `min(within, zone)` (`Cell::bar`), where it kept it within half the zone
+  before. The Boolean's stage 4 passes `res.approx()`; the SSI's own entry
+  (`scx_ssi::intersect`) and the tests pass the zone, so their curves are unchanged.
+  `Found::traced` still refuses a looser certificate as `Uncertified`, so the check
+  stays where the edges are written.
+- **`BooleanUnsupported::Mass(MassUnsupported)`** (`"mass_unsupported"`). `pinch::mass`
+  maps `MassError::Unsupported(cause)` to it; a refusal or defect of a query the build asks
+  of its own result is still `Defect(Build)`. The algebra suite's de-morgan torus/abut
+  case now passes (its sweep counts an `Unsupported` as unsupported, not a failure) and is
+  out of `KNOWN`.
+- **A plane tangent to the tube's outside** (`analytic::section`, the torus arm). A plane
+  at distance `d` from the centre whose normal leans `s = sin` of its angle from the axis
+  touches the torus once when the core circle's reach `s big` plus the tube's `small`
+  equals `|d|`. The relative form there is definite (curvature `1 / small` across the tube,
+  `s / (big + small s)` along the parallel), so the touch is isolated. The arm reports the
+  touch point when `reach - |d| <= kappa tol^2 / 2`, `kappa = s / (big + small s)`: cut no
+  deeper than that, the loop about the touch is no wider than the tolerance, the same rule
+  the general intersector's touches follow. Cut deeper, the section is a spiric oval and
+  stays `General`.
+- **A seam node meeting a rim at the same point closes the arc** (`Found::traced`). When
+  both cylinders' seams cross the curve at one point (the crossed cylinders' `(1, 0, 1)`),
+  the joined arc runs from the seam node to a rim end at the same point and stayed open;
+  stage 4 then cut it at the merged point at its end and left the start loose
+  (`LooseSection`). An arc with one seam or pole end and one rim end whose two ends are
+  within `tol` is now closed, as two rim ends that meet are (25.1).
+- **A cut at a closed B-spline's end is the cut at its start** (stage 4's sections).
+  With the tighter certificate, the foot of a merged point on a closed traced loop can
+  land at the curve's end (`t` within `1e-14` of it) rather than its start. `turned` then
+  kept the curve as it was, and the piece across the closing point ran from the end to
+  the end plus the length, past the domain. Its pcurve was refused `NeedsFit`, 3.9 mm off
+  the wall (main's `crossed_cylinders::the_traced_neighbours_meet_quadrature`, seen at
+  the merge). A cut within `1e-12` times the length of the end now moves to the start.
+
+### 27.2 Decisions
+
+1. **The bound is the caller's, the check stays in stage 4.** The intersector cannot know
+   what accuracy its caller's records hold; the Boolean writes its edges with none, so it
+   needs `approx()`. Tightening the field path's own target to `approx()` for every caller
+   would cost the SSI's tests and corpus work they do not need. Before, the forward
+   tpipe's claim was `4.99994e-6` against `approx() = 5e-6`, and the swapped order's
+   claim was over it. Now the sag target is half of `approx()`.
+2. **Why a closed form and not the field path for the torus-box touch.** The touch is at
+   torus uv `(0.25, 0)` in one recipe and on the seam vertex in the other: on the torus's
+   v-seam rim and on the block face's edge. The survey proves the touch
+   (`CriticalKind::Touch`), but the edge solve on that side meets a double root and
+   answers `Unresolved`, and the field refuses a square inside the zone at depth above 0.
+   A fallback that kept only the survey's touches was tried and dropped: the survey's plans
+   refuse at the same edge. The closed form answers exactly and costs nothing.
+3. **The touch on both boundaries adds nothing in stage 4.** The touch lies on the block's
+   edge and the torus's seam circle, so stage 3 already holds it as an edge-edge point. The
+   recipes build `.pinched()`: the two bodies meet at one point and stay two lumps.
+4. **Three algebra cases newly reached are in `KNOWN`.** With `within` = the zone, four
+   cases are `Unsupported(SsiPair)` (the certificate refused), not passes. They now trace.
+   One, distributivity cyl/boxB/cone, is unsupported further on (`nurbs`) once the end
+   cut is fixed (27.1), and the sweep counts it as such. The other three fail downstream
+   in BO10b's causes:
+   - associativity-union boxC/turned/torus: `Defect(Build)`
+   - associativity-intersection boxB/sphere/torus: `Defect(LooseSpan)`
+   - associativity-intersection turned/cone/torus: `Defect(LooseSection)`, a new cause
+     with its own `known_loosesection` test
+
+   They are typed defects, not wrong answers. They are left for BO10b, as that row's other
+   cases are.
+
+### 27.3 Tests
+
+- `recipes::the_tpipe_swapped_has_the_same_volume` (renamed from the swapped refusal
+  test): the swapped tpipe must build and match the truth volume.
+- `face_face::crossed_cylinders_are_traced_into_two_loops` (was
+  `crossed_cylinders_have_no_closed_form_here`, which expected `SsiPair`). Every traced
+  piece lies on both walls, the pieces add up to two loops' length (within `1e-4`), and
+  the other sections are the thin wall's tangent rulings on the caps.
+- `apart::a_block_touching_a_torus_on_its_seam_leaves_the_touch_to_the_edges` (was
+  `a_block_touching_a_torus_keeps_the_touching_pair`, which expected `SsiPair` with an
+  `Unresolved` or `Uncertified` cause at the touch). The pair is still kept in stage 1,
+  and stage 4 answers it with nothing, at gaps 0 and `5e-6`.
+- `contacts::point_contacts_are_built` now covers the two torus-box recipes; their `ssi`
+  flag and branch are gone. The testkit recipe counts are now 17 built, 0 refused, and
+  13 contact points.
+- **Removed on purpose:**
+  `unsupported::torus_box_on_a_seam_circle_and_at_the_seam_vertex_meets_in_a_spiric_section`,
+  and with it the whole `tests/unsupported.rs`. It proved that both torus-box cases were
+  refused as `SsiPair` naming the torus face and the block side (`[Torus, Plane]`), in
+  either operand order, with an `Unresolved` cause. Both now build, and their volumes and
+  touch topology are judged in `contacts` and the testkit recipes.
+
+### 27.4 Measured
+
+`t_slice` records `Report::work` (steps summed) for each built Boolean recipe
+(`slice_work.txt`). It was re-blessed at the base and on SM9b, both after merging main
+(`bd043d76`). Every line was compared:
+
+| Recipe | base | SM9b |
+|---|---|---|
+| tpipe | 30,376 | 23,496 (0.77 times) |
+| seam-torus-box | refused `SsiPair` | built, 30 |
+| seam-vertex-torus-box | refused `SsiPair` | built, 34 |
+| the other 59 recipes | | the same, unit for unit |
+
+The two torus-box recipes, refused before, now build at a work of 30 and 34. Each bless
+also moved three sphere recipes' lines into recipe order, with the values unchanged. The
+tpipe does less work with the tighter sag target. That drop was measured, not
+attributed: the traced curve was not split by stage. The end-cut fix (27.1) left every
+count the same.
+
+After the merge, the tests of `scx-ssi`, `scx-boolean`, `scx-testkit` and `scx-hlr` pass
+(`scx-hlr` shares the field path's trace, now with a bar), the algebra sweeps included.
+The 3 cases of 27.2 (decision 4) are skipped, and the de-morgan torus/abut case is swept.
+`t_slice` and `t_ssi` pass.
+
+### 27.5 Open
+
+1. **The field path refuses a touch inside the zone at depth.** Item 3 is answered by a
+   closed form. A general pair touching on a face's seam rim would still be refused
+   (`Unresolved`): the survey's edge solve meets a double root at a touch on the rim.
+2. **The 3 algebra cases in 27.2, decision 4**, for BO10b.
+3. SM9's items 2 and 4 stand: a touch inside the resolution that is proved apart, and the
+   classifier across NURBS edges (RY3b).
 
 ## 26. SM6c as built (11-28)
 
@@ -3042,6 +3176,149 @@ case. Difftest `t_ssi`: 2 passed.
 - **NURBS poles** (decision 9), from degenerate net rows.
 - **Still `ssi_unresolved` on the field path:** contacts of order above 2 (flat Hessian),
   tangent curves (valleys the survey hands on), and curves along an extent's rim.
+
+## 26b. SM6d as built (11-29)
+
+Branch `sm6d`. The 33 `ssi_unresolved` refusals left in SM10 after SM6c are classified by
+root cause. The class fixed here is the tiny loops: a loop of the exact field that is
+wider than the tolerance, where the surfaces stay within the coincidence. These loops are
+now traced. The field path's piece loop also gains HL4d's early drop. API unchanged: no
+public type changed.
+
+### 26b.1 The 33 refusals by root cause
+
+Found with diagnostics on a local branch only, never committed: the field path's stall
+reason and square, and the survey's Krawczyk state at its refusal (unknowns, conditioning,
+contraction, and whether `k` fits in the grown box). The classes:
+
+| class | cases | where it refuses | count |
+| --- | --- | --- | --- |
+| A. A curve on the rim, a seam, a pole or the domain boundary | `c5n_curve_on_edge`, `c8n_cylN_seam_line`, `c8n_sphereN_poles`, `c8n_torusN_equator_seam` (field, `AlongRim`); `c5n_cylN_quilt_seam` (survey, 4 unknowns, singular Jacobian on the border); `y23_fig1c`, `y23_fig1d`, `y23_t6_ex5`, `y23_t6_ex6` (survey, root at a domain corner) | the rim test (§19); the survey's solve at the floor | 9 |
+| B. A tangent curve not refused as a valley | `c2_cones_tangent_ruling`, `c2n_sphereN_in_cyl` (field, floor); `c2n_quartic_circle` (`EdgeOn`); `c2n_parabcyl_plane` (`AlongRim`); `y23_t2_ex1`, `y23_t6_ex2`, `y23_t2_ex5` (survey, critical solve, relative determinant `1e-15` to `1e-9`) | the field path's band; the critical solve | 7 |
+| C. A node or crossing not isolated | `c4n_saddle_tangent_plane`, `c4_viviani_figure8` (field, at the floor: §26.5); `y23_fig1a` (node on the domain edge), `y23_t6_ex3` (node on a dyadic piece edge), `y23_fig1e` (touching loops), all survey solves with contraction over 1 | the rounding floor at nodes; the edge-seed and critical solves | 5 |
+| D. A loop within the coincidence but deeper than `g`'s rounding | `c7_tiny_loop_parab_1e-4`, `1e-5`, `1e-6` | `EdgeOn`, after the critical test gave up | 3 (**fixed**) |
+| E. Coincident analytic and NURBS surfaces not recognised | `c6n_cyl_vs_nurbscyl`, `c6n_plane_vs_nurbsplane`, `c6n_sphere_vs_nurbssphere` | `AlongRim` on the whole piece; floor | 3 |
+| F. An isolated tangential touch on the survey path | `y23_fig1b` (3 unknowns), `y23_fig1g` (pair at the floor) | edge-seed solve; `split` | 2 |
+| G. A near-singular edge-seed solve, cause not isolated | `c9n_elevated_paraboloids`, `c4n_viviani_nurbs` | 3-unknown solve, relative determinant `3e-7` to `1e-6` | 2 |
+| H. Other | `c4n_cusp` (`EdgeOn` at the cusp); `c9n_rational_deg5_sphere_arc` (the link refuses a pair of crossings `2e-7` apart) | | 2 |
+
+For the four survey cases in class A, the reason is inferred from two things: the case
+names (boundary triangle, boundary quads, four boundary curves), and a refused root at the
+domain corner `(0, 0, 0)` whose width is at the floor. `y23_t6_ex6` contracts well (`1e-6`),
+yet its Krawczyk image `[-1.9e-14, 1.9e-14]` is wider than its grown box
+`[-2.7e-15, 1.7e-14]`. The root sits at the corner, where the box's width is the rounding.
+
+### 26b.2 Decisions, for and against
+
+1. **Fix class D, not class A.** Class A is the largest (9). Its field cases are a refusal
+   made on purpose (§19 decision on rim curves). Answering them needs a new answer kind:
+   a branch that *is* an extent's rim or seam isocurve, proved to lie within the other
+   surface. Both paths would need it, and the survey would also need it on domain
+   boundaries. That is a design step, not a fix. Classes B and C are §26.5's open items
+   (the survey's valley handover; recentring the implicit form at nodes).
+   - Class D is the largest class whose cause is a missing typed case in the existing
+     proofs. The critical test proved the least point *past the exact threshold* (`below`)
+     and then returned nothing. The square went on to the band and was refused as a region
+     of zeros. A loop is proved there, so the right answer is to trace it.
+   - Against: it fixes 3 cases, not 9. For: it is correct by proof, it costs nothing off
+     these cases (the counts below), and A/B/C each need a design of their own. Class A is
+     proposed as SM6e.
+2. **A typed cause, `Critical::Loop`, and its inheritance.** Where the field is past the
+   exact threshold at the least point of a convex square, and neither partial is signed,
+   the test answers `Loop`. The square splits, and its children carry `Square::in_loop`.
+   Their Hessian stays proved definite: the parent's bounds, quartered, are carried down as
+   before. So `g` (or `-g`) is convex in every descendant, and its zero set is arcs of the
+   one loop with no other contact.
+   - A descendant whose partial is signed is a graph (traced as now).
+   - A descendant past the exact threshold throughout is `Critical::Signed`: no exact zero,
+     so it is dropped.
+   - Any other descendant is split again.
+   - The first try marked only the square holding the least point. It left the loop's
+     other squares to the touch tests, which answered them as touches. The trace then
+     refused, either because an arc ran through a touch cell or because a touch's zeros
+     were wider than the tolerance. Inheritance is what makes the loop trace.
+   - Adversarial: (a) Can `Signed` drop a zero? No: `|g| > exact W^k` over the square means
+     no zero of the exact field. (b) Can `in_loop` hide a touch? Not under a convex parent:
+     a convex `g` has one least point, and it is below. (c) Does it terminate? Splits stop
+     at the floor, as every split does (`Unresolved` there). (d) Does it change answers
+     elsewhere? No: no other case's square count changes.
+   - Unchanged: the narrow branch (a loop within the tolerance stays a touch). That is
+     `c7_tiny_loop_parab_1e-7`, still a pass as one touch.
+3. **The early drop as a `FieldRules` method.** `FieldRules::drops(bbox, g, wk)` is the
+   screen's drop: every partner apart by boxes, or `g` signed past the apart margin.
+   `screen` now calls it. `trace` builds the rules before `derivative_bounds` and asks
+   `drops` with the box of the piece's first square. If it drops, the piece charges one
+   unit and checks the stop, as `classify` would, and skips the partials' bounds and the
+   cell.
+   - The first square's extent is the piece's `uv` bit for bit. `square_uv` at level 0
+     takes the grid `0` and `SCALE / SCALE = 1.0` exactly. `lerp` returns its ends exactly
+     at `0` and `1`, and `Extent2d::from_bounds` of an extent's own corners is that
+     extent. So the box, `g` (the cell's own, cloned) and `wk` are the ones `screen` would
+     see.
+   - Behaviour change, accepted: a piece proved apart whose partials have no finite bound
+     used to be refused (`derivative_bounds` failed first). It is now dropped, as the
+     screen would drop it.
+   - On SM10 the drop never fires. Pieces reach `trace` only after the survey and
+     `Candidates` have failed to prove them apart, so their first square is not dropped
+     either. It is a guard for callers that hand `trace` wider piece sets, at the cost of
+     one `box_over` per piece.
+
+### 26b.3 Tests
+
+- `a_loop_within_the_coincidence_but_deeper_than_the_rounding_is_traced`: a sphere against
+  a NURBS plane cutting a cap `1.6e-9` deep, giving a loop about `9.8e-5` across. It must
+  trace one certified branch within the accuracy of the truth circle (`holds`). It is the
+  case of `c7_tiny_loop_parab` on the SM0 sphere; it was not run against main.
+- No test removed.
+
+### 26b.4 Measurements
+
+SM10 corpus, release. Main is `c1e45e74`; `sm6d` is that plus this change. Three runs of
+each, alternating the two builds on the same machine. The machine was heavily loaded (load
+average 9 to 37), so totals are noise:
+
+| | pass | refused (singular, unresolved, untraced) | failed (incomplete, wrong topology, bad cert) | total, three runs | slowest |
+| --- | --- | --- | --- | --- | --- |
+| main | 68 of 113 | 39 (5, 33, 1) | 6 (1, 5, 0) | 10.9, 13.3, 7.9 s | `y23_t2_ex3` 5.5 to 6.3 s |
+| sm6d | 71 of 113 | 36 (5, 30, 1) | 6 (1, 5, 0) | 31.3, 5.9, 8.3 s | `y23_t2_ex3` 3.4 to 5.3 s |
+
+- The 31.3 s sm6d run stalled the whole machine: every case is slow in it, including the
+  untouched `c2n_quartic_contact_parabola` at 13.2 s against 34 to 59 ms in the other runs.
+- The sum of per-case medians is 9.7 s on main and 6.9 s on sm6d. That is load, not this
+  change: the counts below are identical off the three cases.
+- The coordinator's baseline was 68 of 113, 6,158 ms, slowest `y23_t2_ex3` 3,715 ms. An
+  earlier quiet run here gave main 5,900 ms (slowest 3,579 ms).
+
+No verdict is worse, and no certificate fails. The three that change, from `ssi_unresolved`
+to a pass (median of three):
+
+| case | main | sm6d | answer |
+| --- | --- | --- | --- |
+| `c7_tiny_loop_parab_1e-4` | 0.48 ms (refused) | 3.1 ms | 1 loop, certified |
+| `c7_tiny_loop_parab_1e-5` | 0.49 ms (refused) | 3.7 ms | 1 loop, certified |
+| `c7_tiny_loop_parab_1e-6` | 0.53 ms (refused) | 4.4 ms | 1 loop, certified |
+
+`c7_tiny_loop_parab_1e-7` stays a pass as one touch (3.0 ms and 3.9 ms).
+
+Counts, side-channel only (counters on a local copy, never committed). Squares classified,
+`derivative_bounds` calls, field pieces traced, field nets built, summed over the 113 cases:
+
+| | squares | partial bounds | pieces | fields |
+| --- | --- | --- | --- | --- |
+| main | 2,714 | 261 | 220 | 220 |
+| sm6d | 3,435 | 261 | 220 | 220 |
+
+All 721 extra squares are in the three cases that now pass: `c7_tiny_loop_parab_1e-4` 46 to
+229, `1e-5` 46 to 293, `1e-6` 50 to 341. Every other case's counts are identical.
+
+### 26b.5 Open questions
+
+- **Class A (proposed SM6e).** A curve on an extent's rim or seam, or on the domain boundary,
+  as a branch that is the isocurve, proved within the other surface. This is the largest
+  class left (9).
+- **Survey containment at a domain corner** (`y23_t6_ex6`). The Krawczyk image is wider
+  than the grown box only by the rounding at `0`. Should the containment test relative to
+  the domain's face hold there?
 
 ## 28. SM8b: where SM8's extra time went (11-29)
 
@@ -3345,3 +3622,106 @@ in all seven, so each is equally correct.
 - **SM12c**: three `over` calls per solver box (the box, the grown box, its middle) stand.
   The survey is still 78% of `y23_t2_ex3`, and `partials_over_piece` is 74% of the case.
 - **SM8c** (`certify`'s failing Krawczyk spans) is unchanged.
+
+## 31. SM12c as built (11-29), with SM8c
+
+### 31.1 What changed
+
+- **One expansion per solver box** (`scx-nurbs-surface`). `NurbsSurface::expansion::<N>(span,
+  uv, about)` sums a piece's homogeneous partials `H^(a,b)(m)` at the box's middle `m` once
+  and keeps them (`Expansion`, inline up to a bicubic piece in three dimensions).
+  `Expansion::partials_over(uv')` then encloses the partials over any box `uv'` by the Taylor
+  sums about `m` and the quotient alone. `piece_in` is now the same two steps
+  (`homogeneous`, then `taylor`), so over the box the expansion was taken from the result is
+  `partials_over_piece`'s bit for bit. A direction one point wide at `m` holds only the
+  orders a point needs, so a box wider there is refused with the new typed cause
+  `EnclosureCause::OffExpansion` (kind `Refused`) rather than enclosed wrongly.
+- **The solver shares it** (`scx-surface`, `scx-ssi`). `Patch::near::<N>(u, v)` gives a
+  `Near` that encloses jets (`N = 2`) or first partials (`N = 1`) from one expansion; an
+  analytic patch, or a box off a one-point direction, falls back to `Patch::jet` /
+  `Patch::jet1`. `System` gains `near(x)` returning a `solve::Near` (a generic associated
+  type). `roots` takes the box's enclosure, the grown box's and the middle's from it: three
+  homogeneous sums per tested box become one. `Crit` (`CritNear`) and `Iso` (`IsoNear`)
+  implement it; Newton's and `krawczyk_region`'s own enclosures still use `System::over`.
+- **SM8c, the same idea in `certify`.** The parametric Krawczyk test encloses each surface's
+  first partials over the span's box and then over that box widened by the test's radius.
+  `Firsts` takes the piece's expansion at the box's middle where the box lies inside one
+  piece and inside the domain, and serves both from it; a widened box that leaves the piece
+  (or a box one point wide) goes to `jets` as before.
+
+### 31.2 Why it still encloses
+
+The Taylor form about `m` is exact for a polynomial piece whatever box it is evaluated over,
+and `m` need not lie in the box (`piece_in`'s proof never uses it: each power interval holds
+`(x - m)^k / k!` for every `x` of the box). So the grown box and the middle, taken about the
+box's middle instead of their own, are enclosures by the same argument; they differ from the
+old ones by rounding. Krawczyk's point is now the box's middle, which lies in the grown box,
+so the test's hypothesis holds. Over a one-point direction the expansion has only the orders
+`<= N` there (the zero-width shortcut of SM12b), so another box is refused, not enclosed.
+The weights are proved positive per box in `taylor`, as before.
+
+### 31.3 Choices, with the case for and against
+
+- **Share the expansion (chosen)** rather than derive the grown box's enclosure from the
+  box's by interval growth. For: one homogeneous sum per box, exact algebra, the box's own
+  enclosure unchanged in its bits. Against: the grown box's and the middle's bits move by
+  rounding, so solver decisions can move by one step; a generic associated type in `System`.
+  Deriving by growth (a Lipschitz bound from the next order) would need order `N + 1` and is
+  wider.
+- **Corner exclusion (rejected).** 73 §29 noted that an exclusion over the box's corners
+  saves a jet per rejected box. Measured: 29,494 of 89,090 boxes in `y23_t2_ex3` (33%) are
+  excluded by the box's enclosure. Values at the corners prove nothing about the box: a
+  certified exclusion needs the enclosure, and with sharing the box's enclosure is the
+  expansion the box needs anyway if it is not excluded. A corner test could only order work
+  (a sign change at the corners proves a zero, never the converse), so it saves nothing here.
+- **SM8c's "cheaper pre-test" (not built; sharing built instead).** A failing test is one
+  whose Krawczyk image is not strictly inside the radius. The radius depends on the residual
+  through `fsum`, and the image on the widened box's Jacobian; a bound on the mid Jacobian's
+  conditioning against the box width can predict failure but not prove it (the floor terms
+  make failure unprovable at a tiny `fsum`). A heuristic pre-test would change verdicts, a
+  rigorous one costs the widened enclosure it would save. Sharing the expansion cuts every
+  test's cost, passing or failing, with the answer unchanged.
+- **Inline table of 64 intervals** (`clippy::large_enum_variant` allowed, with its reason).
+  For: no allocation per solver box. Against: a 1 KiB move per expansion, far below a
+  homogeneous sum.
+
+### 31.4 Counts
+
+Callgrind instructions inside `intersect`, release, on `coord-main` 3f35e6bb (before) and the
+branch (SM12c alone, then with SM8c):
+
+| case | before | SM12c | + SM8c | change |
+| --- | --- | --- | --- | --- |
+| `y23_t2_ex3` | 66.32e9 | 46.10e9 | 43.06e9 | -35.1% |
+| (`Survey::plans`) | 51.59e9 | 31.33e9 | 31.32e9 | -39.3% |
+| (`march`, certify) | 14.73e9 | 14.76e9 | 11.74e9 | -20.3% |
+| `y23_t2_ex6` | 3.014e9 | 2.012e9 | 1.996e9 | -33.8% |
+| `y23_t6_ex3` | 0.2254e9 | 0.1766e9 | 0.1765e9 | -21.7% |
+| `y23_fig1d` | 2.933e9 | 1.810e9 | 1.810e9 | -38.3% |
+
+Work added: none. Per tested solver box the homogeneous sums go from three to one (in
+`y23_t2_ex3`, 89,090 boxes of which 59,596 reach the test: about 208,000 sums to 89,090),
+and per Krawczyk span test in `certify` from two to one on each surface where the widened
+box stays in its piece. The Taylor sums and quotients are unchanged in number.
+
+### 31.5 The corpus, before and after
+
+The 113-case table is byte-identical (verdicts, branch, node and touch counts, claims,
+certificates; 68 pass, 39 refused, 6 failed on this base). Budget units and solver boxes
+(side-channel counts, not committed) move in one case:
+
+| case | units | boxes | excluded |
+| --- | --- | --- | --- |
+| `c2n_quartic_contact_parabola` | 1,295 to 1,285 | 1,136 to 1,126 | 503 to 498 |
+
+A Krawczyk test on a grown box, now enclosed about the box's middle instead of its own,
+came out a rounding narrower and closed one bisection earlier (back to SM12's 1,285, §30.5).
+The answer is the same, so it is equally correct. `y23_t2_ex3` keeps 109,679 units.
+
+### 31.6 Open
+
+- `homogeneous::<1>` (the edge solves' first partials) is now the largest single term of
+  `y23_t2_ex3` (12.1e9). Newton's and `krawczyk_region`'s enclosures inside a unique-root
+  test, and `partials_over_piece::<0>` in the pieces' apartness, still take their own sums.
+- `certify`'s residual (`jets::<4>`, 5.5e9) is over the same box as the Krawczyk test's first
+  partials, at a higher order; one expansion to order 4 could serve both.
