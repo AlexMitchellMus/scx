@@ -5180,3 +5180,39 @@ pub fn slice7() -> Vec<PinDefect7> {
 pub fn slice7_by_design() -> Vec<ByDesign7> {
     vec![]
 }
+
+/// `ring::wide` (`sm_Wide`) of a lower end `+inf` or an upper end `-inf`: an end that
+/// overflowed (`sinh` of `[711, 712]`), a real value past `f64::MAX`.
+///
+/// The pin computes `inf - (inf * 1e-15 + 1e-300)`, a NaN, so the interval holds nothing
+/// and every containment test on it fails; an exclusion test (`0` not in `F(X)`) then
+/// passes where it must not. scx gives that end `f64::MAX` (`f64::MIN` for the upper end),
+/// which the true value lies past, and widens a finite end as the pin does (research 79
+/// TE0).
+pub fn r_wide() -> PinDefect<(f64, f64), scx_num::interval::Ivl> {
+    PinDefect {
+        reason: "the pin's widened end of an overflowed value is inf - inf, a NaN",
+        applies: Applies::Inputs(|(a, b)| {
+            !a.is_nan() && !b.is_nan() && (*a == f64::INFINITY || *b == f64::NEG_INFINITY)
+        }),
+        check: |(a, b), r| {
+            let lo = if *a == f64::INFINITY {
+                f64::MAX
+            } else {
+                a - (a.abs() * 1.0e-15 + 1.0e-300)
+            };
+            let hi = if *b == f64::NEG_INFINITY {
+                f64::MIN
+            } else {
+                b + (b.abs() * 1.0e-15 + 1.0e-300)
+            };
+            if r.lo.to_bits() == lo.to_bits() && r.hi.to_bits() == hi.to_bits() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "want [{lo:e}, {hi:e}], an overflowed end at f64::MAX; got {r:?}"
+                ))
+            }
+        },
+    }
+}

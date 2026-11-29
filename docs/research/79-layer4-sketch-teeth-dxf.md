@@ -1045,3 +1045,36 @@ Tests (`scx-num/src/trig.rs`, 2 new; none removed; every existing test unchanged
 - `trig_rings_run_the_residual_as_trig`: the same residual over `f64` through `Elem` equals the `Trig`-written one bit for bit, over `Ivl` equals it exactly and encloses the `f64` value.
 
 Count: no work added. No existing path calls through `Elem`; the blanket functions are `#[inline]` forwards. Timing of a `Trig`-generic evaluator (`sin_cos`, `sinh_cosh`, `sqrt`, `atan2`) over `f64`, `Ivl` and `Jet2`, release, best of three rounds, before/after: the three monomorphised evaluators disassemble to the same instructions at the same addresses in both builds (355 lines, `diff` empty), so the change adds no instruction to a `Trig` path. Wall time on a loaded machine (2M calls, 0.5M for `Jet2`), best of three: `f64` 80.1 / 66.8 ns, `Ivl` 254.7 / 211.5 ns, `Jet2` 811.8 / 700.5 ns; the gap is load and warm-up (the "before" run went first, its first round at 172 / 593 / 1,746 ns), not code, as the identical disassembly shows. Same sums in both runs.
+
+## 15. TE0 as built (11-29)
+
+**Outcome: `Trig` over `Ivl` is proved, given research 70's bounds; `bound.rs` is not ported as a proof source.** `trig.rs`'s "measured, not proved" was out of date: it was written when `fmath`'s accuracy was a measured table, before research 70 gave every function a rounding test with a proved radius. The argument, now in `trig.rs`'s module doc:
+
+1. Each `fmath` value the enclosures use (`sin_cos`, `sinh_cosh`, `atan2`) is within one ulp of the true value at its double argument. Every phase of `fmath` returns only through a rounding test whose radius is at least twice an error bound proved in research 70 §2 and §4, so a kept value is the correctly rounded one. The last phase (`big::ziv_on`) is a 512-bit value within `2^(48 - 1 - 512)` of the truth, relative, rounded once to nearest: within half an ulp plus `2^-465`, even where no test decides it. Only that last fallback weakens "correctly rounded" to "within an ulp"; no input is known to reach it undecided.
+2. `ring::wide` moves each end out by `1e-15 |v| + 1e-300`, over `9 * 2^-53 |v|`. An ulp is at most `2^-52 |v|` (normal) or `2^-1074` (subnormal, under the `1e-300` term). The widening's own two roundings take back under `1.01 * 2^-53 |v|`, so each widened end lies past the true value with over `5 * 2^-53 |v|` to spare.
+3. The ends are doubles, so the functions are taken at exact arguments. The functions are monotone between the points the enclosure adds:
+   - sine and cosine between the critical points `n pi/2`, found with a margin of `4 eps |q|` past the two roundings of `q = x / HALF_PI`;
+   - `sinh` everywhere, and `cosh` either side of zero (low end 1 when the interval holds zero);
+   - the angle over a box that avoids the cut, between its corners. A box that meets the cut gives `[-pi, pi]` widened.
+4. The square root is IEEE's (correctly rounded), moved out by `Ivl::checked`.
+
+Research 70's bounds are written proofs, not machine-checked ones; that is the remaining trust, and it is the same trust every `fmath` caller already places in them. `bound.rs`'s series exist because the pin's tooth code called the platform's libm, whose accuracy Rust leaves open. `fmath` replaces that libm, so the reason for them is gone. For TE1/TE2 the enclosure source is `Trig` over `Ivl`; TE1's near-base-circle series remain, for tightness only (its row).
+
+**A defect found and fixed: an overflowed end was a NaN.** `wide(inf, ..)`, from `sinh` or `cosh` of an argument past about 710.48, computed `inf - inf`. The lower end was then NaN, an interval that holds nothing, so an exclusion test on it (`0` not in `F(X)`) would pass where it must not. (`cosh` was rescued by its `max(1)`; `sinh` was not.) `wide` now gives such an end `f64::MAX` (`f64::MIN` for an upper end of `-inf`): the true value is a real past it. The fork's `sm_Wide` has the defect too. So difftest `t_interval::r_wide` carries a `pin_defect` (`pin_defects::r_wide`) that holds scx to the new ends on those inputs and compares the pin everywhere else. Choices:
+- For: the fix is in `wide`, the one place every overflowing end passes, not in `sinh_cosh` alone.
+- Against: `ring::wide` is the fork's function, so it now differs from the pin on infinite inner ends. That is a correction by truth over pin, recorded as a pin defect.
+
+Other choices:
+1. **Proved, not measured.** For: the bounds exist and are written out in research 70. The widening margin is a factor of 4.5 over the 1-ulp bound, so the argument does not hang on a tight constant. Against: the proofs are on paper; a wrong bound in research 70 would carry through. The mitigations are the CORE-MATH worst-case tests (0 misrounded, `fmath_worst.rs`) and `trig_enclosure.rs` at the same inputs.
+2. **No `atan` in `Trig`.** `atan x` is `atan2` over the box `x` by `[1, 1]`, which the truth test checks. A separate `atan` saves two of four corner evaluations; that is for TE1 to ask for if it measures a need.
+3. **Huge arguments stay `[-1, 1]`.** Above about `7e15` (where `q`'s critical-point count leaves 2^52) the sine and cosine give `[-1, 1]`: sound but loose. No tooth angle comes near.
+
+Tests:
+- New file `scx-num/tests/trig_enclosure.rs`, 7 tests (none removed). The truth is `scx_testkit::mp`'s correctly rounded value, decided at up to 4096 bits by interval arithmetic and independent of `fmath`. An enclosure must reach that value's neighbour on each side, or a bound the function cannot pass.
+  - At CORE-MATH's worst cases for `sin`, `cos`, `atan`, `atan2`, `sinh` and `cosh` (about 1,000 inputs each, the ones `fmath_worst.rs` checks), each input is tried as a point interval and as the interval of its two neighbours. Sine and cosine also count how many enclosures are narrower than `[-1, 1]`.
+  - Every critical point `k pi/2` for `|k| <= 3000` reaches its `±1`, and the other function holds 0 there.
+  - `sinh`/`cosh` of `[711, 712]` and `[-712, -711]` give `[MAX, inf]`, `[-inf, MIN]` and `[MAX, inf]`, and a point just past overflow holds.
+  - 600 random intervals (centres `1e-6` to `1e4`, widths from an ulp to several turns) hold the sampled true values.
+- `tests/enclosure.rs`'s note on `acos_s`/`sin_cos_s` said "the C library's result … an assumption on the library, tested here, not proved". It now points to `fmath` and this argument.
+
+Count: `wide` gains two comparisons with predictable branches per call (four per `Ivl` `sin_cos` or `sinh_cosh`, which call `wide` twice); no other work is added, and the proof changes no code. Timing of `Ivl` `sin_cos` and `sinh_cosh` over 4M intervals, release, the light lane on a loaded machine, two alternating before/after runs, best round: `sin_cos` 60.1 / 53.6 ns, `sinh_cosh` 53.2 / 47.9 ns; round-to-round spread was about 10%, so the change is below what this machine can resolve. The same sums in every run. The new truth tests take 2.1 s at most (the `atan`/`atan2` file, the multi-precision references).
