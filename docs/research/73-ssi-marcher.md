@@ -3043,6 +3043,149 @@ case. Difftest `t_ssi`: 2 passed.
 - **Still `ssi_unresolved` on the field path:** contacts of order above 2 (flat Hessian),
   tangent curves (valleys the survey hands on), and curves along an extent's rim.
 
+## 26b. SM6d as built (11-29)
+
+Branch `sm6d`. The 33 `ssi_unresolved` refusals left in SM10 after SM6c are classified by
+root cause. The class fixed here is the tiny loops: a loop of the exact field that is
+wider than the tolerance, where the surfaces stay within the coincidence. These loops are
+now traced. The field path's piece loop also gains HL4d's early drop. API unchanged: no
+public type changed.
+
+### 26b.1 The 33 refusals by root cause
+
+Found with diagnostics on a local branch only, never committed: the field path's stall
+reason and square, and the survey's Krawczyk state at its refusal (unknowns, conditioning,
+contraction, and whether `k` fits in the grown box). The classes:
+
+| class | cases | where it refuses | count |
+| --- | --- | --- | --- |
+| A. A curve on the rim, a seam, a pole or the domain boundary | `c5n_curve_on_edge`, `c8n_cylN_seam_line`, `c8n_sphereN_poles`, `c8n_torusN_equator_seam` (field, `AlongRim`); `c5n_cylN_quilt_seam` (survey, 4 unknowns, singular Jacobian on the border); `y23_fig1c`, `y23_fig1d`, `y23_t6_ex5`, `y23_t6_ex6` (survey, root at a domain corner) | the rim test (§19); the survey's solve at the floor | 9 |
+| B. A tangent curve not refused as a valley | `c2_cones_tangent_ruling`, `c2n_sphereN_in_cyl` (field, floor); `c2n_quartic_circle` (`EdgeOn`); `c2n_parabcyl_plane` (`AlongRim`); `y23_t2_ex1`, `y23_t6_ex2`, `y23_t2_ex5` (survey, critical solve, relative determinant `1e-15` to `1e-9`) | the field path's band; the critical solve | 7 |
+| C. A node or crossing not isolated | `c4n_saddle_tangent_plane`, `c4_viviani_figure8` (field, at the floor: §26.5); `y23_fig1a` (node on the domain edge), `y23_t6_ex3` (node on a dyadic piece edge), `y23_fig1e` (touching loops), all survey solves with contraction over 1 | the rounding floor at nodes; the edge-seed and critical solves | 5 |
+| D. A loop within the coincidence but deeper than `g`'s rounding | `c7_tiny_loop_parab_1e-4`, `1e-5`, `1e-6` | `EdgeOn`, after the critical test gave up | 3 (**fixed**) |
+| E. Coincident analytic and NURBS surfaces not recognised | `c6n_cyl_vs_nurbscyl`, `c6n_plane_vs_nurbsplane`, `c6n_sphere_vs_nurbssphere` | `AlongRim` on the whole piece; floor | 3 |
+| F. An isolated tangential touch on the survey path | `y23_fig1b` (3 unknowns), `y23_fig1g` (pair at the floor) | edge-seed solve; `split` | 2 |
+| G. A near-singular edge-seed solve, cause not isolated | `c9n_elevated_paraboloids`, `c4n_viviani_nurbs` | 3-unknown solve, relative determinant `3e-7` to `1e-6` | 2 |
+| H. Other | `c4n_cusp` (`EdgeOn` at the cusp); `c9n_rational_deg5_sphere_arc` (the link refuses a pair of crossings `2e-7` apart) | | 2 |
+
+For the four survey cases in class A, the reason is inferred from two things: the case
+names (boundary triangle, boundary quads, four boundary curves), and a refused root at the
+domain corner `(0, 0, 0)` whose width is at the floor. `y23_t6_ex6` contracts well (`1e-6`),
+yet its Krawczyk image `[-1.9e-14, 1.9e-14]` is wider than its grown box
+`[-2.7e-15, 1.7e-14]`. The root sits at the corner, where the box's width is the rounding.
+
+### 26b.2 Decisions, for and against
+
+1. **Fix class D, not class A.** Class A is the largest (9). Its field cases are a refusal
+   made on purpose (§19 decision on rim curves). Answering them needs a new answer kind:
+   a branch that *is* an extent's rim or seam isocurve, proved to lie within the other
+   surface. Both paths would need it, and the survey would also need it on domain
+   boundaries. That is a design step, not a fix. Classes B and C are §26.5's open items
+   (the survey's valley handover; recentring the implicit form at nodes).
+   - Class D is the largest class whose cause is a missing typed case in the existing
+     proofs. The critical test proved the least point *past the exact threshold* (`below`)
+     and then returned nothing. The square went on to the band and was refused as a region
+     of zeros. A loop is proved there, so the right answer is to trace it.
+   - Against: it fixes 3 cases, not 9. For: it is correct by proof, it costs nothing off
+     these cases (the counts below), and A/B/C each need a design of their own. Class A is
+     proposed as SM6e.
+2. **A typed cause, `Critical::Loop`, and its inheritance.** Where the field is past the
+   exact threshold at the least point of a convex square, and neither partial is signed,
+   the test answers `Loop`. The square splits, and its children carry `Square::in_loop`.
+   Their Hessian stays proved definite: the parent's bounds, quartered, are carried down as
+   before. So `g` (or `-g`) is convex in every descendant, and its zero set is arcs of the
+   one loop with no other contact.
+   - A descendant whose partial is signed is a graph (traced as now).
+   - A descendant past the exact threshold throughout is `Critical::Signed`: no exact zero,
+     so it is dropped.
+   - Any other descendant is split again.
+   - The first try marked only the square holding the least point. It left the loop's
+     other squares to the touch tests, which answered them as touches. The trace then
+     refused, either because an arc ran through a touch cell or because a touch's zeros
+     were wider than the tolerance. Inheritance is what makes the loop trace.
+   - Adversarial: (a) Can `Signed` drop a zero? No: `|g| > exact W^k` over the square means
+     no zero of the exact field. (b) Can `in_loop` hide a touch? Not under a convex parent:
+     a convex `g` has one least point, and it is below. (c) Does it terminate? Splits stop
+     at the floor, as every split does (`Unresolved` there). (d) Does it change answers
+     elsewhere? No: no other case's square count changes.
+   - Unchanged: the narrow branch (a loop within the tolerance stays a touch). That is
+     `c7_tiny_loop_parab_1e-7`, still a pass as one touch.
+3. **The early drop as a `FieldRules` method.** `FieldRules::drops(bbox, g, wk)` is the
+   screen's drop: every partner apart by boxes, or `g` signed past the apart margin.
+   `screen` now calls it. `trace` builds the rules before `derivative_bounds` and asks
+   `drops` with the box of the piece's first square. If it drops, the piece charges one
+   unit and checks the stop, as `classify` would, and skips the partials' bounds and the
+   cell.
+   - The first square's extent is the piece's `uv` bit for bit. `square_uv` at level 0
+     takes the grid `0` and `SCALE / SCALE = 1.0` exactly. `lerp` returns its ends exactly
+     at `0` and `1`, and `Extent2d::from_bounds` of an extent's own corners is that
+     extent. So the box, `g` (the cell's own, cloned) and `wk` are the ones `screen` would
+     see.
+   - Behaviour change, accepted: a piece proved apart whose partials have no finite bound
+     used to be refused (`derivative_bounds` failed first). It is now dropped, as the
+     screen would drop it.
+   - On SM10 the drop never fires. Pieces reach `trace` only after the survey and
+     `Candidates` have failed to prove them apart, so their first square is not dropped
+     either. It is a guard for callers that hand `trace` wider piece sets, at the cost of
+     one `box_over` per piece.
+
+### 26b.3 Tests
+
+- `a_loop_within_the_coincidence_but_deeper_than_the_rounding_is_traced`: a sphere against
+  a NURBS plane cutting a cap `1.6e-9` deep, giving a loop about `9.8e-5` across. It must
+  trace one certified branch within the accuracy of the truth circle (`holds`). Before
+  this change it is refused.
+- No test removed.
+
+### 26b.4 Measurements
+
+SM10 corpus, release. Main is `c1e45e74`; `sm6d` is that plus this change. Three runs of
+each, alternating the two builds on the same machine. The machine was heavily loaded (load
+average 9 to 37), so totals are noise:
+
+| | pass | refused (singular, unresolved, untraced) | failed (incomplete, wrong topology, bad cert) | total, three runs | slowest |
+| --- | --- | --- | --- | --- | --- |
+| main | 68 of 113 | 39 (5, 33, 1) | 6 (1, 5, 0) | 10.9, 13.3, 7.9 s | `y23_t2_ex3` 5.5 to 6.3 s |
+| sm6d | 71 of 113 | 36 (5, 30, 1) | 6 (1, 5, 0) | 31.3, 5.9, 8.3 s | `y23_t2_ex3` 3.4 to 5.3 s |
+
+- The 31.3 s sm6d run stalled the whole machine: every case is slow in it, including the
+  untouched `c2n_quartic_contact_parabola` at 13.2 s against 34 to 59 ms in the other runs.
+- The sum of per-case medians is 9.7 s on main and 6.9 s on sm6d. That is load, not this
+  change: the counts below are identical off the three cases.
+- The coordinator's baseline was 68 of 113, 6,158 ms, slowest `y23_t2_ex3` 3,715 ms. An
+  earlier quiet run here gave main 5,900 ms (slowest 3,579 ms).
+
+No verdict is worse, and no certificate fails. The three that change, from `ssi_unresolved`
+to a pass (median of three):
+
+| case | main | sm6d | answer |
+| --- | --- | --- | --- |
+| `c7_tiny_loop_parab_1e-4` | 0.48 ms (refused) | 3.1 ms | 1 loop, certified |
+| `c7_tiny_loop_parab_1e-5` | 0.49 ms (refused) | 3.7 ms | 1 loop, certified |
+| `c7_tiny_loop_parab_1e-6` | 0.53 ms (refused) | 4.4 ms | 1 loop, certified |
+
+`c7_tiny_loop_parab_1e-7` stays a pass as one touch (3.0 ms and 3.9 ms).
+
+Counts, side-channel only (counters on a local copy, never committed). Squares classified,
+`derivative_bounds` calls, field pieces traced, field nets built, summed over the 113 cases:
+
+| | squares | partial bounds | pieces | fields |
+| --- | --- | --- | --- | --- |
+| main | 2,714 | 261 | 220 | 220 |
+| sm6d | 3,435 | 261 | 220 | 220 |
+
+All 721 extra squares are in the three cases that now pass: `c7_tiny_loop_parab_1e-4` 46 to
+229, `1e-5` 46 to 293, `1e-6` 50 to 341. Every other case's counts are identical.
+
+### 26b.5 Open questions
+
+- **Class A (proposed SM6e).** A curve on an extent's rim or seam, or on the domain boundary,
+  as a branch that is the isocurve, proved within the other surface. This is the largest
+  class left (9).
+- **Survey containment at a domain corner** (`y23_t6_ex6`). The Krawczyk image is wider
+  than the grown box only by the rounding at `0`. Should the containment test relative to
+  the domain's face hold there?
+
 ## 28. SM8b: where SM8's extra time went (11-29)
 
 SM8 (§24.4) recorded `y23_t2_ex3` at 7.2 s before and 10.0 s after, "all of it in `certify`".
