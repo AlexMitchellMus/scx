@@ -54,7 +54,7 @@ use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
-use super::in_volume::placed;
+use super::base::placed;
 use super::{ProceduralError, Profile, Shape};
 use crate::approximate::{Ended, SurfaceAim, SurfaceFn, approximate};
 use crate::frames::{Path, Piece, Rotation};

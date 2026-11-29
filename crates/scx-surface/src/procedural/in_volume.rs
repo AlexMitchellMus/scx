@@ -19,27 +19,26 @@
 
 use std::sync::Arc;
 
-use scx_curve::arcs::Arcs;
 use scx_num::budget::{Budget, Stop};
-use scx_num::domain::{ParamDomain, UvDomain};
-use scx_num::extent1d::Extent1d;
+use scx_num::domain::UvDomain;
 use scx_num::extent2d::Extent2d;
-use scx_num::interval::Ivl;
 use scx_num::jet::SurfaceJet;
 use scx_num::math::Affine;
-use scx_num::ring::Ring;
-use scx_num::trig::{Ranged, Trig};
+use scx_num::trig::Trig;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
+use super::base::{
+    Depth, Top, base_eval, breaks, check_nesting, flipped, mapped_net, negated, placed,
+};
 use super::series::{MAX, Ser};
 use super::{Procedural, ProceduralError};
+use crate::Surface;
 use crate::approximate::{Ended, SurfaceAim, SurfaceFn, approximate};
 use crate::error::SurfaceError;
 use crate::volume_map::{Image, NotExact, Uv, VolumeMap};
-use crate::{Surface, cone, sphere, torus};
 
 /// A surface carried through a volume map: its definition and the net fitted to it (module
 /// docs).
@@ -74,6 +73,7 @@ impl InVolume {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, ProceduralError> {
+        check_nesting(&base, 0)?;
         let def = Def {
             base: &base,
             map: &map,
@@ -178,9 +178,10 @@ impl InVolume {
     }
 
     /// `S(u, v)` in any [`Trig`] scalar: a point in `f64`, an enclosure over a box in
-    /// [`Ivl`] (each direction cut at the base's breaks).
-    pub(crate) fn eval<T: Trig>(&self, u: T, v: T) -> Point3<T> {
-        self.def().eval(u, v, [Approach::Above; 2])
+    /// [`Ivl`](scx_num::interval::Ivl) (each direction cut at the base's breaks), a
+    /// procedural base read at depth `N` ([`Depth`]).
+    pub(crate) fn eval_at<T: Trig, N: Depth>(&self, u: T, v: T) -> Point3<T> {
+        self.def().eval::<T, N>(u, v, [Approach::Above; 2])
     }
 
     /// The partials `S^(i,j)`, `i + j <= D`, from the definition, on the pieces `side` picks
@@ -193,7 +194,7 @@ impl InVolume {
         let order = D.min(MAX);
         let u = Ser::variable(uv.x, 1.0, 0, order);
         let v = Ser::variable(uv.y, 1.0, 1, order);
-        let p = self.def().eval(u, v, side);
+        let p = self.def().eval::<Ser, Top>(u, v, side);
         SurfaceJet::from_fn(|i, j| {
             if i + j > MAX {
                 return Vec3::splat(f64::NAN);
@@ -246,10 +247,7 @@ impl InVolume {
     /// overflows; [`SurfaceError::Procedural`] with [`ProceduralError::NotFinite`] where the
     /// grown bound is not finite.
     pub(crate) fn transformed(&self, a: &Affine) -> Result<Self, SurfaceError> {
-        let (net, bound) = mapped(&self.net, self.bound, a)?;
-        if !bound.is_finite() {
-            return Err(SurfaceError::Procedural(ProceduralError::NotFinite));
-        }
+        let (net, bound) = mapped_net(&self.net, self.bound, a)?;
         Ok(Self {
             place: *a * self.place,
             net: Arc::new(net),
@@ -257,63 +255,6 @@ impl InVolume {
             ..self.clone()
         })
     }
-}
-
-/// A fitted net under `a`, with no refit: its control points mapped and its bound `b` grown
-/// to `|A| b + delta`, for `|A|` the Frobenius norm of the linear part and `delta` the
-/// largest gap between a mapped control point and its exact image (outward intervals). The
-/// grown bound may be infinite; the caller decides.
-///
-/// # Errors
-///
-/// [`SurfaceError::MapNotFinite`]; [`SurfaceError::Nurbs`] where a mapped point overflows.
-pub(super) fn mapped(
-    old_net: &NurbsSurface<3>,
-    old_bound: f64,
-    a: &Affine,
-) -> Result<(NurbsSurface<3>, f64), SurfaceError> {
-    if !a.is_finite() {
-        return Err(SurfaceError::MapNotFinite);
-    }
-    let net = old_net.transformed(a).map_err(SurfaceError::Nurbs)?;
-    let lin = [a.x_axis(), a.y_axis(), a.z_axis()];
-    let t = a.translation_part();
-    let norm = lin
-        .iter()
-        .flat_map(|c| [c.x, c.y, c.z])
-        .fold(Ivl::from(0.0), |s, x| s + Ivl::from(x).sqr())
-        .sqrt();
-    let mut delta2 = Ivl::from(0.0);
-    let homogeneous = net.weights().zip(net.weighted_points());
-    let old = old_net.points().points();
-    for (k, (&[px, py, pz], &q)) in old.iter().zip(net.points().points()).enumerate() {
-        let (px, py, pz) = (Ivl::from(px), Ivl::from(py), Ivl::from(pz));
-        let image = |t: f64, x: f64, y: f64, z: f64| {
-            Ivl::from(t) + px * Ivl::from(x) + py * Ivl::from(y) + pz * Ivl::from(z)
-        };
-        let [x, y, z] = lin;
-        let exact = [
-            image(t.x, x.x, y.x, z.x),
-            image(t.y, x.y, y.y, z.y),
-            image(t.z, x.z, y.z, z.z),
-        ];
-        // A rational net's effective point is its homogeneous point over its weight.
-        let eff = match homogeneous {
-            Some((w, wp)) => {
-                let wk = Ivl::from(w.points().get(k).copied().unwrap_or(f64::NAN));
-                let h = wp.points().get(k).copied().unwrap_or([f64::NAN; 3]);
-                h.map(|c| Ivl::from(c) / wk)
-            }
-            None => q.map(Ivl::from),
-        };
-        let e2 = eff
-            .iter()
-            .zip(exact)
-            .fold(Ivl::from(0.0), |s, (&e, x)| s + (e - x).sqr());
-        delta2 = Ivl::new(delta2.lo.max(e2.lo), delta2.hi.max(e2.hi));
-    }
-    let bound = (norm * Ivl::from(old_bound) + Ivl::from(delta2.hi).sqrt()).hi;
-    Ok((net, bound))
 }
 
 /// The definition alone, borrowed: what a fit reads before the value is built.
@@ -327,167 +268,16 @@ struct Def<'a> {
 
 impl Def<'_> {
     /// `place(map(base(±u, ±v)))`, the base read on the pieces `side` picks at a break.
-    fn eval<T: Trig>(&self, u: T, v: T, side: [Approach; 2]) -> Point3<T> {
+    fn eval<T: Trig, N: Depth>(&self, u: T, v: T, side: [Approach; 2]) -> Point3<T> {
         let [fu, fv] = self.flip;
-        let turn = |s: Approach, f: bool| match (s, f) {
-            (Approach::Above, true) => Approach::Below,
-            (Approach::Below, true) => Approach::Above,
-            (s, false) => s,
-        };
-        let (bu, su) = if fu {
-            (-u, turn(side[0], true))
-        } else {
-            (u, side[0])
-        };
-        let (bv, sv) = if fv {
-            (-v, turn(side[1], true))
-        } else {
-            (v, side[1])
-        };
-        let p = self.map.map(base_eval(self.base, bu, bv, [su, sv]));
+        let (bu, su) = flipped(u, side[0], fu);
+        let (bv, sv) = flipped(v, side[1], fv);
+        let p = self.map.map(base_eval::<T, N>(self.base, bu, bv, [su, sv]));
         if *self.place == Affine::IDENTITY {
             p
         } else {
             placed(self.place, p)
         }
-    }
-}
-
-/// `a(p)` in any ring, in [`Affine::apply`]'s order.
-pub(super) fn placed<T: Ring>(a: &Affine, p: Point3<T>) -> Point3<T> {
-    let ([x, y, z], t) = ([a.x_axis(), a.y_axis(), a.z_axis()], a.translation_part());
-    let l = T::lift;
-    Point3::new(
-        l(t.x) + p.x * l(x.x) + p.y * l(y.x) + p.z * l(z.x),
-        l(t.y) + p.x * l(x.y) + p.y * l(y.y) + p.z * l(z.y),
-        l(t.z) + p.x * l(x.z) + p.y * l(y.z) + p.z * l(z.z),
-    )
-}
-
-/// The arcs an analytic or procedural base's formulas change at, in `axis`; `None` for a
-/// plane's direction and a NURBS base (whose `point_over` cuts at its knots).
-fn arcs(base: &Surface, axis: ParamAxis) -> Option<Arcs> {
-    let u = axis == ParamAxis::U;
-    match base {
-        Surface::Cylinder(c) => u.then(|| c.arcs()),
-        Surface::Cone(_) => u.then_some(cone::U),
-        Surface::Sphere(_) => Some(if u { sphere::U } else { sphere::V }),
-        Surface::Torus(_) => Some(torus::TURN),
-        Surface::Procedural(p) => {
-            let (cu, cv) = p.cuts(1);
-            if u { cu.0 } else { cv.0 }
-        }
-        Surface::Plane(_) | Surface::Nurbs(_) => None,
-    }
-}
-
-/// `base(u, v)` in any [`Trig`] scalar, each direction cut at the base's breaks
-/// ([`arcs`]), each piece read with the formulas of the arc holding its middle, the pieces
-/// joined; a point at a break reads the piece `side` picks.
-fn base_eval<T: Trig>(base: &Surface, u: T, v: T, side: [Approach; 2]) -> Point3<T> {
-    let undefined = Point3::new(T::undefined(), T::undefined(), T::undefined());
-    if let Surface::Nurbs(n) = base {
-        let [x, y, z] = n.point_over([u, v], side);
-        return Point3::new(x, y, z);
-    }
-    let (Some(us), Some(vs)) = (
-        pieces(u, arcs(base, ParamAxis::U), side[0]),
-        pieces(v, arcs(base, ParamAxis::V), side[1]),
-    ) else {
-        return undefined;
-    };
-    let mut all: Option<Point3<T>> = None;
-    for &(pu, nu) in &us {
-        for &(pv, nv) in &vs {
-            let near = Point2::new(nu, nv);
-            let p = match base {
-                Surface::Plane(s) => s.eval(pu, pv, near),
-                Surface::Cylinder(s) => s.eval(pu, pv, near),
-                Surface::Cone(s) => s.eval(pu, pv, near),
-                Surface::Sphere(s) => s.eval(pu, pv, near),
-                Surface::Torus(s) => s.eval(pu, pv, near),
-                Surface::Procedural(s) => s.eval(pu, pv, near),
-                Surface::Nurbs(_) => return undefined,
-            };
-            all = Some(match all {
-                None => p,
-                Some(a) => Point3::new(a.x.join(p.x), a.y.join(p.y), a.z.join(p.z)),
-            });
-        }
-    }
-    all.unwrap_or(undefined)
-}
-
-/// `t` cut at the breaks of `arcs` inside it, each piece with the parameter its formulas are
-/// picked by (its middle; for a point, the point itself, or just below it where `side` is
-/// [`Approach::Below`]). `None` where `t` is not a finite, ordered range.
-fn pieces<T: Ranged>(t: T, arcs: Option<Arcs>, side: Approach) -> Option<Vec<(T, f64)>> {
-    let (lo, hi) = t.ends();
-    if !(lo.is_finite() && hi.is_finite() && lo <= hi) {
-        return None;
-    }
-    if lo == hi {
-        let near = if side == Approach::Below {
-            lo.next_down()
-        } else {
-            lo
-        };
-        return Some(vec![(t, near)]);
-    }
-    let mut cuts = vec![lo];
-    if let Some(a) = arcs {
-        cuts.extend(a.breaks(lo, hi)?);
-    }
-    cuts.push(hi);
-    Some(
-        cuts.windows(2)
-            .filter_map(|w| match *w {
-                [a, b] => Some((t.clip(a, b), a + (b - a) / 2.0)),
-                _ => None,
-            })
-            .collect(),
-    )
-}
-
-/// The parameters of `axis` inside `over` where the base may fail to be twice
-/// differentiable: its arcs' breaks, a NURBS base's knots, a procedural base's net knots.
-fn breaks(base: &Surface, axis: ParamAxis, over: Extent1d) -> Vec<f64> {
-    let (lo, hi) = (over.min(), over.max());
-    let knots = |n: &NurbsSurface<3>| -> Vec<f64> {
-        let mut k: Vec<f64> = n
-            .knots(axis)
-            .iter()
-            .copied()
-            .filter(|&k| lo < k && k < hi)
-            .collect();
-        k.dedup();
-        k
-    };
-    let mut out = match base {
-        Surface::Nurbs(n) => knots(n),
-        Surface::Procedural(p) => knots(p.net()),
-        _ => Vec::new(),
-    };
-    if let Some(b) = arcs(base, axis).and_then(|a| a.breaks(lo, hi)) {
-        out.extend(b);
-    }
-    out.sort_by(f64::total_cmp);
-    out.dedup();
-    out
-}
-
-/// `d` run the other way: `t` in it exactly when `-t` is in the result.
-fn negated(d: ParamDomain) -> ParamDomain {
-    match d {
-        ParamDomain::Periodic { period, base, .. } => {
-            ParamDomain::periodic(period, -(base + period)).unwrap_or(d)
-        }
-        ParamDomain::Bounded(e) => {
-            Extent1d::new(-e.max(), -e.min()).map_or(d, ParamDomain::Bounded)
-        }
-        ParamDomain::AtLeast { from, .. } => ParamDomain::at_most(-from).unwrap_or(d),
-        ParamDomain::AtMost { to, .. } => ParamDomain::at_least(-to).unwrap_or(d),
-        ParamDomain::Unbounded => ParamDomain::Unbounded,
     }
 }
 
@@ -512,7 +302,7 @@ impl SurfaceFn<3> for Source<'_> {
     }
 
     fn eval<T: Trig>(&self, u: T, v: T) -> [T; 3] {
-        let p = self.def.eval(u, v, [Approach::Above; 2]);
+        let p = self.def.eval::<T, Top>(u, v, [Approach::Above; 2]);
         [p.x, p.y, p.z]
     }
 }

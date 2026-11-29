@@ -16,6 +16,8 @@
 //!   their shared stretches, certified (research 74 §31);
 //! - [`offset`]: a region's loops moved by a draft ([`Draft`], [`Corner`]) up to their
 //!   first event ([`Event`]), with the apex and ridge closings named (research 78 §5);
+//! - [`Seg2`] and [`Loop2`]: loose profile pieces, and [`loop_circle`], [`loop_ellipse`] and
+//!   [`conic_ellipse`], which recognise a circle or ellipse in them (research 79 DX8);
 //! - [`join`] and [`simplify`]: loose pieces chained where their ends lie within the
 //!   resolution, each join reported with its gap, and runs of lines thinned within a stated
 //!   distance (research 79 DX9).
@@ -24,7 +26,9 @@
 //! intervals rounded outward over the band of radii an arc's two ends allow. There is no
 //! fixed epsilon: the one length is the caller's resolution.
 
+mod arc_conversion;
 mod boolean;
+mod bounds;
 mod cert;
 mod contact;
 mod cross;
@@ -33,11 +37,24 @@ pub mod error;
 mod join;
 mod offset;
 mod polyline;
+mod profile;
+mod recognition;
 mod region;
 mod segment;
+mod transform;
 mod winding;
 
+pub use arc_conversion::{
+    BulgeError, EllipseSupport, MAX_PATH_ITEMS, PathCause, PathRefusal, PathShape, PathStyle,
+    PieceRef, PlanarPath, Quantity, ScalarEncoding, Vertex, admit_path, admit_piece,
+    arc_fields_finite, axis_nonzero, bulge_arc, bulged_edge_points, distinct_degrees,
+    ellipse_support, exact_piece, finite_degrees, finite_span, path_shapes, recognized_path,
+};
 pub use boolean::{Atom, Bbox, RegionBooleanError, RegionOp, RegionPiece, boolean, point_on};
+pub use bounds::{
+    Bounds, BoundsCause, BoundsRefusal, bulged_bounds, ellipse_bounds, point_bounds,
+    supporting_circle,
+};
 pub use cross::{CrossError, Crossings, Curve2, Meet, Overlap, Pending, Which, crossings};
 pub use ellipse_arc::{EllipseArc2, EllipseArcError};
 pub use error::{Degenerate, LoopId, PlanarError, SegmentRef};
@@ -49,6 +66,14 @@ pub use polyline::{
     PolylineClosest, PolylineCrossings, PolylineError, PolylineMeet, PolylineOverlap,
     polyline_closest, polyline_crossings, tangent_circles, tangent_segment_circle,
 };
+pub use profile::{Bezier, Loop2, MAX_BEZIER_CTRL, MAX_BEZIER_DEGREE, ProfileError, Seg2};
+pub use recognition::{
+    DirectedEllipseArc, LoopCircle, LoopEllipse, conic_ellipse, loop_circle, loop_ellipse,
+};
 pub use region::{Loop, Place, Region};
 pub use scx_num::frame::Sense;
 pub use segment::Segment;
+pub use transform::{
+    chord_coordinates, scale_point, scale_value, scaled_axis, scaled_positive, transform_anchor,
+    transformed_point,
+};

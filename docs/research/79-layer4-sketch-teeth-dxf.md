@@ -1171,11 +1171,120 @@ Open questions:
 1. The reader (DX1) reports units and layers, and a caller chooses the resolution. Whether pieces from different layers may join is the caller's (it passes one layer's pieces).
 2. Joining an end to another segment's interior (a T) is not done here.
 
-## 18. DX2 as built (11-29)
+## 18. DX8 as built (11-29)
+
+`scx_planar::{Seg2, Loop2, Bezier, MAX_BEZIER_DEGREE, MAX_BEZIER_CTRL, ProfileError}` (module `profile.rs`) and `scx_planar::{loop_circle, loop_ellipse, conic_ellipse, LoopCircle, LoopEllipse, DirectedEllipseArc}` (module `recognition.rs`), ported from the pin's `prism/{profile,recognition}.rs` for DX3 to import. `EllipseArc2` (DX6) and every item DX2 reads are untouched; the change is additive (two modules, two `mod` lines, exports).
+
+### 18.1 What exists
+
+- **`Seg2`** (`#[non_exhaustive]`, `Copy`): `Line { a, b }`, `Arc { centre, radius, start, sweep }` (angles in radians, positive sweep counter-clockwise), `Cubic { p0..p3 }`, `Conic { a, apex, b, w }` (a rational quadratic with end weights 1) and `Bezier(Bezier)`. Points are `Point2`. `start()` and `end()` give `Option<Point2>`: `None` for an arc whose centre, radius or angles make a non-finite point. `reversed()` and `is_line_or_arc()`.
+- **`Bezier`**: degree 1 to `MAX_BEZIER_DEGREE` (9), checked by `Bezier::new(&[Point2])` (`ProfileError::BezierDegree`, kind `Refused`). The tail past the degree is zero, so equality is the controls'. `degree()`, `controls()`, `start()`, `end()`, `reversed()`.
+- **`Loop2 { segs }`** with `reversed()`. A loop of segments, each assumed to start where the one before ends: nothing is checked here.
+- **`loop_circle(&Loop2) -> Option<LoopCircle { centre, radius }>`**: one directed turn of arcs on exactly one centre and radius, with the joins and the accumulated sweep agreeing at the stored angles' floating-point resolution. No trigonometric endpoint and no world-space tolerance.
+- **`loop_ellipse(&Loop2) -> Option<LoopEllipse { centre, major, ratio }>`**: one turn of an ellipse from conics. Four pieces of weight `1/sqrt 2` keep the pin's common-parallelogram rules; any other partition needs exact stored joins and reconstructs one fixed ellipse, with the vertices and tangent controls fitting cells no larger than half an ulp of the local semi-extent and the required weights inside their stored rounding cells. The major axis has `x > 0` (or `x = 0`, `y > 0`) by convention.
+- **`conic_ellipse(a, apex, b, w) -> Option<DirectedEllipseArc { centre, major, ratio, start, end }>`**: the ellipse one conic lies on, with a directed, unwrapped parameter interval (`end < start` runs clockwise), for `1e-9 < w < 1 - 1e-6`, after a certificate that the local displacements are not lost to rounding. The ratio is never clamped.
+- The double-double `EllipseScalar` with its outward radius (`plus`, `times`, `divided_by`, `square_root`, `sign`, `rounds_to`, `fits`) and `ellipse_local_resolution` are crate-private, the home DX3's representability test imports.
+
+### 18.2 Decisions, for and against
+
+- **`Option`, not a typed cause.** Each function answers "recognised" or "keep the original pieces" and the pin has about sixty places that answer `None`. For: a caller never acts on why (it keeps the piece), and a cause per site would be sixty variants no caller reads. Against: a refusal says nothing about itself; DX3's `PathRefusal` causes are for admission (bad input), not for a recognition miss, so the two stay apart.
+- **`DirectedEllipseArc` is a new type; `EllipseArc2` is not reshaped.** `EllipseArc2` is counter-clockwise with a sweep in `(0, 2 pi]` and DX2 reads it. The recognition needs a direction and an unwrapped end. For: DX2 and DX6's tests stay as built. Against: two ellipse-arc types until DX3 maps one to the other; DX3 decides the ordering at its call (it swaps `start` and `end` for a clockwise arc, as the pin does).
+- **`Seg2` is data as the path gives it; `Bezier` is checked.** For: `Seg2::Bezier { n, p }` with any `n` and an unused tail would need `start`/`end` to fail (the pin returns `Vec2::UNDEF`), so the degree is validated once. Against: DX3's admission of degrees 4 to 9 (cubics are a variant of their own) is a policy it still states.
+- **`start()`/`end()` are `Option`**, not a NaN point, for the pin's `UNDEF`.
+- **libm replaced by `scx_num::fmath`** (`sin`, `acos`, `atan2`, `hypot`, `sin_cos`) and the FMA by `eft::fma`, so the recognition is the same on every target; the bits can differ from the pin's in the last place, so the tests judge by closed forms (1e-12) and exact stored-value rules, not by the pin's outputs.
+- **Not ported**: `certified_round_wall_turn` (a producer's helper for extruded walls, not read by arc conversion); `Seg2::{cubic_contains, spans, point_at, homogeneous}`, `Loop2::{signed_area, is_closed}` and `Region2` (areas are `Region`'s; DX3 reads none of them).
+
+### 18.3 Tests (`scx-planar/tests/recognition.rs`, 13), against closed forms
+
+- `a_bezier_has_a_degree_from_one_to_nine`, `segments_report_their_ends_and_reverse`.
+- `a_loop_of_arcs_forming_a_circle_is_that_circle`: 1 to 4 arcs, three centres and radii (to `1e12` at `(1e12, -1e12)`), six start phases, every rotation and both directions, and phases from different turns.
+- `what_is_not_a_circle_is_not_recognised`: gaps, overlaps, retracing, opposite senses, a doubled or four-times-wrapped turn, a line in the loop, sweeps of 0, past a turn by `1e-13` and non-finite, non-finite starts and radii, a radius one ulp off, a centre `1e-15` off, and the `2^49` phase where a rounding cell must not close an 0.125 rad gap.
+- `four_quarters_on_conjugate_diameters_are_their_ellipse` (area `|u x v|` and the implicit equation on 5 points per quarter) and `quarters_that_are_not_an_ellipse_are_refused`, including the `2^52` asymmetry.
+- `an_ellipse_in_unequal_pieces_is_recognised_through_every_rotation_and_direction`: `x^2/225 + y^2/400 = 1` in three and four pieces on integer controls, major `(0, 20)`, ratio `3/4`, at three centres (to `2^52`), two scales, rotated and reflected, and the inclined form with major `(80, -60)`.
+- `distinct_supports_gaps_retracing_and_repeats_are_refused`, `large_world_coordinates_use_local_cells`, `hostile_partitions_are_declined` (weights, non-finite controls in every position, scales 0, `1e-200`, `1e200`, collinear controls, an antipodal first piece).
+- `a_conic_gives_its_ellipse_with_the_direction_it_runs` (a thin ellipse keeps its `5e-13` ratio) and `a_conic_at_weight_w_is_the_ellipse_of_its_quadratic` (the closed forms for `w` = 0.2, 0.5, 0.6, 0.8 on `(0,-2)`, `(4,0)`, `(0,2)`, and the rotated, scaled, mirrored `w = 3/5` case).
+- `a_conic_that_is_not_an_ellipse_or_not_resolved_is_declined`: 16 weights at and past the guards, non-finite controls in every position, degenerate and overflowing controls, a very small real ellipse (a conservative miss), and the `2^52` lost-displacement cases.
+
+Ported: the pin's recognition tests (`tests.rs:1482-2600`) for these three functions. Not ported: the nine area and arithmetic tests of `EllipseScalar` (`2482-2650`), which belong with DX3's certificate that reads it.
+
+### 18.4 Added work
+
+Nothing existed before (the pin does this in the kernel's prism). Release build, throwaway timer in an uncommitted test (not committed), mean of 20,000 calls (200,000 for `conic_ellipse`):
+
+| call | time |
+|---|---|
+| `loop_circle`, 1 arc | 637 ns |
+| `loop_circle`, 4 arcs | 536 ns |
+| `loop_circle`, 1,000 arcs | 56.6 us |
+| `loop_ellipse`, 4 quarters (`1/sqrt 2`) | 64 ns |
+| `loop_ellipse`, 4 general pieces (`x^2/225 + y^2/400 = 1`) | 45.4 us |
+| `conic_ellipse` | 1.0 us |
+
+The quarter case is a few comparisons; the general case runs the double-double reconstruction per piece (about 11 us each). `loop_circle` is linear (57 ns per arc): its first call includes one cold start.
+
+Open questions:
+1. DX3 maps `DirectedEllipseArc` to its ordered `(t0, t1)` as the pin does; if DX2 wants the same direction on `EllipseArc2`, that is a separate change.
+2. `ellipse_local_resolution` and the `EllipseScalar` operations are crate-private until DX3 reads them.
+
+## 19. DX3 as built (11-29)
+
+Arc conversion, the scalar-encoding certificate, conservative bounds and the planar transforms, in `scx-planar`: `arc_conversion.rs`, `bounds.rs` and `transform.rs`, ported from the pin's `prism/{arc_conversion, bounds, bounds/bulges, transform}.rs` on DX8's types. `EllipseArc2` and everything DX2 reads are untouched; the change is additive (three modules, `mod` lines and exports, and a `pub(crate)` on DX8's `Vector2` helper trait).
+
+### 19.1 What exists
+
+- **Conversion.** `path_shapes(PlanarPath, PathStyle, ScalarEncoding) -> Result<Vec<PathShape>, PathRefusal>`, with `admit_path`, `admit_piece`, `exact_piece` and `recognized_path` as the pin splits them. `PathShape` is `Line`, `Circle`, `Arc` (degrees, counter-clockwise), `Ellipse` (centre, major, ratio, `t0`, `t1`), `Spline` (degree, clamped knots, controls, optional weights; original values kept) and `BulgedPolyline` (`Vertex { at, bulge }`, `closed`). `PlanarPath::{Open(&[Seg2]), Closed(&Loop2)}`; `PathStyle::{Exact, Polyline, Arcs { tolerance: Resolution }}`.
+- **The certificate.** `ScalarEncoding { length, dimensionless, min_ellipse_ratio, turn_snap_radians }` is the caller's round trip: a result is accepted only when what the writer would decode is still distinct, positive and finite where it must be. The arc-degree certificate (`arc_degrees_certified`, on `EllipseScalar` double-doubles and the enclosure of `180/pi` by `16 atan(1/5) - 4 atan(1/239)`) bounds the degree conversion by one canonical turn's roundoff (`gamma_2 * 360`), so an unreduced phase cannot enlarge it, and also certifies the directed span, so a wrap cannot select a different arc.
+- **Packing.** An arc is packed into a polyline bulge only when the support residuals of the serialised vertices and bulge are within `gamma_21` (centre) and `gamma_19` (radius), by interval arithmetic with outward ulps; otherwise the arc is written exactly. An arc past a half turn is split at its midpoint angle and both halves must qualify.
+- **`PathRefusal { piece: Option<PieceRef { index, total }>, cause: PathCause }`**, `PathCause` `#[non_exhaustive]` with 29 variants (each pin reason string is one), `kind()` (the four budgets `Exhausted`, the rest `Refused`), `name()` and a `Display` that keeps the pin's words. The piece is always the original index, also after a split.
+- **`bulge_arc(Vertex, Point2) -> Result<Seg2, BulgeError>`**, the writer's reading: `|b| <= 1`, so a half turn at most. `BulgeError::{NotFinite, Straight, PastHalfTurn, ZeroChord, Geometry}`. `bulged_edge_points` gives the ends and the directed cardinal extrema (at most six points).
+- **Bounds** (`Bounds { min, max }`): `supporting_circle`, `point_bounds`, `ellipse_bounds` (outward L1 axis bounds) and `bulged_bounds(vertices, closed, max_vertices, max_work)` (whole supporting circles, interval arithmetic that refuses nonzero subnormals, work charged before the scan). `BoundsRefusal { cause: BoundsCause }`, 18 causes.
+- **Transforms**: `scale_point`, `scale_value`, `transform_anchor` and `transformed_point` (one rounding by `eft::fma`), `scaled_positive`, `scaled_axis`, `chord_coordinates`.
+- **The writer's field checks**: `arc_fields_finite`, `axis_nonzero`, `finite_span`, `finite_degrees`, `distinct_degrees`, `ellipse_support` (`EllipseSupport::{Valid, InvalidMajor, CollapsedMinor}`).
+
+### 19.2 Decisions, for and against
+
+- **Typed causes, one enum for conversion and another for bounds.** The pin shares `PathRefusal { reason: String }` for both and its tests compare strings. For: a caller matches a cause; the two domains have different budgets. Against: 47 variants in all; each is one pin reason, none is new.
+- **The resolution replaces the `1e-9` mm floor** by `PathStyle::Arcs { tolerance: Resolution }`: a `Resolution` is finite and above zero by construction, so the check the pin made (`tolerance_mm >= 1e-9`) has nothing left to refuse. For: the tolerance is the caller's modelling choice, in the unit the kernel already uses for "one place". Against: a tolerance of `1e-300` is admitted (it only labels an upstream fit; `admit_path` reads nothing else from the style).
+- **The writer-side `bulge_arc` refuses `|b| > 1` and is kept apart from DX2's reader**, which takes any bulge. They share no function. For: a writer states a bulge only up to a half turn (an arc past it is split first, as `polylines` does); a reader has no such limit and must read what is written. Against: two bulge-to-arc constructions in the workspace. They differ in domain, and a reader's is a few lines.
+- **`PathShape` is not generic** over the vector type. The pin made it generic for a field-for-field record conversion; here the record layer reads `PathShape` as it is.
+- **The pin's `Seg2::Bezier { n, p }` degree check** (4 to 9, because a cubic is its own piece) stays in admission as `PathCause::BezierDegree`; `Bezier` itself (DX8) accepts 1 to 9.
+- **libm replaced by `fmath`** (`tan`, `atan`, `sin_cos`, `atan2`, `hypot`) and `mul_add` by `eft::fma`, so every number is the same on every target. The certificates do not assume a libm accuracy (the intervals enclose the real arithmetic on the stored `f64`s), so the change does not weaken them; the tests judge by closed forms and exact rules, not by the pin's bits.
+- **Not ported**: `PlanarPath` fitting (the pin's caller fits; `PathStyle::Arcs` only labels it), and the pin's `Region2`, areas and member code that share its `tests.rs`.
+
+### 19.3 Tests
+
+`tests/arc_conversion.rs` (17): the pin's twelve `arc_conversion_regressions` with their refusals as causes (a tiny arc and a collapsed wire angle; a large phase for both orientations; the source addition residual; quadrants, wraparound and small arcs in exact degrees; a refused line end; polylines and centres as the encoding writes them; a one-sided angle refusal; a refused ellipse parameter keeps the rational controls; a translated conic at `2^52`; a refused spline control; non-finite decoded scalars; the directed cardinal extremum), and closed-form cases beyond them: a bulge `tan(pi/8)` is the unit circle's quarter, a negative bulge runs clockwise, a semicircle has bulge 1; the writer's bulge refuses zero, past 1, a zero chord, non-finite and an overflowing support; a closed loop of arcs converts to its circle and four conic quarters to their ellipse (semi-axes 5 and 2 about `(3, -2)`, ratio 0.4, `t0 = 0`, `t1 = 2 pi`); a closed square of lines is one closed polyline and a gap opens it; admission names the original piece for eight causes, the arc style admits any positive resolution, and the budgets are `Exhausted`.
+
+`tests/bounds.rs` (7): the circle's box against its closed form widened by one ulp, an ellipse's box containing 720 points of the ellipse and meeting the L1 bound, a bulged polyline holding the whole circle (a semicircle of bulge 1 gives `[-1, 1]` in `y`), each refusal domain named, the pin's chord-coordinates case, and the one-rounding FMA transform.
+
+`src/recognition_scalar_tests.rs` (4, in the crate because `EllipseScalar` is crate-private): the pin's four `EllipseScalar` arithmetic tests (the pin has four; DX8's note counted nine, which were these four and its recognition cases) against closed forms: exact dyadic residuals are retained (`(1+2^-27)(1-2^-27) = 1-2^-54`), quotients and roots are certified (`1/3` with its `1/(3 * 2^54)` correction between two dyadics), uncertainty and subnormal underflow are refused or enclosed, and the weight cells are asymmetric about a power of two.
+
+### 19.4 Added work
+
+Nothing existed before; the pin does this in the application. Release build, throwaway timer in an uncommitted test (not committed), mean of the calls:
+
+| call | time |
+|---|---|
+| `exact_piece`, a line | 14 ns |
+| `exact_piece`, an arc (the degree certificate) | 1.75 us |
+| `exact_piece`, a conic to its ellipse | 1.20 us |
+| `path_shapes`, a closed loop of 4 arcs to a circle | 0.77 us |
+| `path_shapes` `Exact`, 100 / 1,000 arcs | 177 us / 1.81 ms |
+| `path_shapes` `Polyline`, 100 / 1,000 arcs | 256 us / 2.97 ms |
+| `bulge_arc` | 62 ns |
+| `bulged_bounds`, 1,000 vertices | 442 us |
+
+So a conversion costs about 1.8 us per arc (the certificate's double-double work, 1.75 us) and 3.0 us per arc when packed into a polyline (it adds the support residual intervals); both are linear. `bulged_bounds` costs 0.44 us per bulged edge.
+
+Open questions:
+1. DX4 chooses the real `ScalarEncoding` for DXF (a decimal spelling's round trip) and the `PathStyle::Arcs` fitter's place; neither exists here.
+2. `PathShape::BulgedPolyline` keeps the pin's rule that a closed run takes the closing flag only when its first vertex is its last end, bitwise; a path whose arcs end on computed points never closes. A writer that wants those closed passes the stored ends through `scx_planar::join` first (DX9).
+
+## 20. DX2 as built (11-29)
 
 `scx_dxf::read`: DXF entities to geometry. `scx-dxf` now depends on `scx-planar` and `scx-nurbs` (both below it in `layers.txt`). Nothing in `scx-planar` changed.
 
-### 18.1 Public API
+### 20.1 Public API
 
 - `read(bytes, &mut Budget, &Stop) -> Result<Drawing, DxfError>`, ASCII or binary.
 - `Drawing { units: Units, version, code_page: Option<CodePage>, layers, entities, skipped, blocks }`, with `layer(id)`, `encoding()` and `decode(&RawName)`; `Blocks` (by name, ASCII case not significant; `find`, `index_of`, `get`, `IntoIterator`); `Block { name, base, base_z, flags, entities, skipped }`.
@@ -1187,7 +1296,7 @@ Open questions:
 - `Drawing::expand(&mut Budget, &Stop) -> Result<Expanded { entities, refused }, DxfError>`; `Refused { line, cause: RefusalCause, block }`; `Insert::transform(base, normal, column, row) -> Transform2` (`apply`, `apply_vec`, `then`, `matrix`, `translation`, `uniform_scale`, `is_mirroring`) for a caller that places lazily.
 - `DxfError` gained causes (`Malformed::{MissingGroup, WrongType, DuplicateGroup, BadValue, GroupOutsideRecord, VertexCount, VertexOrder, ZeroChord, MissingSeqend, Ellipse(EllipseArcError), Spline(SplineFault), BadBlock, BlockStructure, DuplicateBlock}`, `Unsupported::ArcCentreOverflow`), each with the line.
 
-### 18.2 Behaviour
+### 20.2 Behaviour
 
 - **Every coordinate is in drawing units, unscaled, in the world plane.** An entity in an object coordinate system of extrusion `(0, 0, c)`, `c < 0`, is mirrored in x at read (negations: exact), the sense of arcs and circles reversed. `normal` keeps what the file said. Any other extrusion returns the record raw (`OutOfPlane`, the normal as given with the format's defaults for absent components).
 - **Bulge.** `b == 0` is the line. Otherwise the arc from `p0` to `p1` with centre `mid + perp(p1 - p0) (1/b - b)/4` and the ends the vertices as given (so a path's joints are exact, and closing uses the last vertex's bulge). `(1/b - b)/4` is `(1 - b^2)/(4b)` without the `b^2` that overflows: it is 0 at `|b| = 1` (centre exactly the midpoint), negative past a half circle, so the sweep is `4 atan b` for every `b`. Coincident vertices with `b != 0` are `ZeroChord` (the read fails, with the line); a centre beyond the doubles (a `b` near zero on a long chord) is `Unsupported::ArcCentreOverflow`. No epsilon anywhere (the pin takes `|b| < 1e-12` as a line).
@@ -1201,7 +1310,7 @@ Open questions:
 - **Names** (layers, blocks) are bytes. Layers are interned (case-insensitive, the first spelling kept, `0` first). `Drawing::decode` uses UTF-8 from `$ACADVER` `AC1021`, otherwise the `$DWGCODEPAGE` (ASCII, ISO 8859-1, Windows 1252, UTF-8 have tables; another code page is `UnsupportedCodePage`, never guessed) and ASCII when the file declares none; the format's `\U+XXXX` escape is decoded in all.
 - **Defaults** are the format's, each named where used: layer `0`, a z of 0, scale 1, rotation 0, a 1 by 1 array, an ellipse from `0` to `2 pi`, a normal of `(0, 0, 1)`, a spline degree of 3 for fit points, a base point at the origin. A required group that is absent (a radius, an end point) is `MissingGroup`; a group twice in a record is `DuplicateGroup`.
 
-### 18.3 Expansion
+### 20.3 Expansion
 
 - **Placement** is `p -> R(rot) S p - R S base + at + R (i dx, j dy)`, and `x -> -x` last for an INSERT whose own extrusion is down. `R` is `sincosd`, so a quarter turn is the exact matrix. Heights map `z -> sz n z + (elevation - sz n base_z)` with `n` the insert's normal sign; thickness scales by `sz n`.
 - **Composition** is by matrix product, with the similarity scale and the mirror tracked, not recovered from the entries. For quarter turns and dyadic scales every step is exact (tested to the bit through two nested inserts).
@@ -1210,7 +1319,7 @@ Open questions:
 - **Resolution.** Names match without regard to ASCII case. An unknown block, an external reference (block flags 4 and 8), a cycle (found along the chain of blocks being expanded, the cost of the walk on the budget) and a placement with no ellipse-arc image are `Refused` with the line and the block, the rest expanded. An entity on layer `0` in a block takes the insert's layer. Expanded entities are world `Up`.
 - **Work** is on the budget: 1 per frame visited (each entity and each array cell), plus the segments or control points of what is placed, plus each step of a cycle walk. The walk is a stack, not recursion, so a deep chain of blocks cannot overflow the call stack.
 
-### 18.4 Decisions, for and against
+### 20.4 Decisions, for and against
 
 1. **A record that is not geometry is `skipped` with a reason, not an error** (tilted extrusion, sloped line, degenerate, meshes), in place of Q8's `Unsupported(OutOfPlane)`. For: one tilted circle should not fail a file of 10,000 entities, and the raw groups plus a typed reason carry everything the error would. Against: a caller that treats `skipped` as ignorable loses the typed refusal; `Drawing::skipped` must be looked at. The reasons are an enum, so a caller can match.
 2. **`Units::Unknown { code }` apart from `Unitless`** (Q10 said both are `Unitless`). For: a code of 99 is not "unstated", and `as_millimetres` can say `None` for it instead of a unit. Against: one more case for a caller that treats the two alike; `Unitless` and `Unknown` can be matched together.
@@ -1226,9 +1335,9 @@ Open questions:
 12. **Fit-point splines** (the tangent scale, the degree cap, chord length) are this crate's reading and flagged. For: AutoCAD's own fit uses a chord parameterisation; a curve through the points beats a raw record. Against: the curve is not the file's own; the tangent magnitude (the data's total chord length for a parameter on `[0, 1]`) is a guess of the speed.
 13. **Code pages: four tables, others typed.** For: ASCII, Latin 1, Windows 1252 and UTF-8 cover the files in the West; anything else is said, not guessed. Against: ANSI 932, 936, 1251 (Japanese, Chinese, Cyrillic files) decode to nothing here; a table each is a later row.
 14. **`Entity.line` is the line of the `0` group** (a group's place in binary), so ASCII and binary reads differ only there.
-15. **No extra work on the budget for reading.** The tokenizer's charge (1 per group and 1 per 64 bytes) is the budget of `read`: every later step is a constant per group (a record's groups are held once, each field found by one scan of the record). Against: a record with `n` groups looks up each of about ten fields in `O(n)`, so a `LWPOLYLINE` of a million vertices is ten scans: measured in 18.6 at no cost that shows.
+15. **No extra work on the budget for reading.** The tokenizer's charge (1 per group and 1 per 64 bytes) is the budget of `read`: every later step is a constant per group (a record's groups are held once, each field found by one scan of the record). Against: a record with `n` groups looks up each of about ten fields in `O(n)`, so a `LWPOLYLINE` of a million vertices is ten scans: measured in 20.6 at no cost that shows.
 
-### 18.5 Tests (`scx-dxf/tests/entities.rs`, 28; `tokens.rs` 15 unchanged)
+### 20.5 Tests (`scx-dxf/tests/entities.rs`, 28; `tokens.rs` 15 unchanged)
 
 - **Bulge**: 14 bulges of both signs (up to `1e8`) on three chords: the ends are the vertices as given, the radius is `chord (1 + b^2)/(4|b|)`, and the sweep is `4 atan |b|` to `1e-12`; `b = +-1` gives the midpoint centres exactly; `b = 0` is a line; closing uses the last bulge; coincident vertices; the overflow case; a proptest of 256 random bulges and chords (an arc or a typed refusal, ends as given).
 - **ARC**: six quadrant arcs end exactly on the axes from the centre (`1.5, -2.5`, `r = 4`) and consecutive quadrants share their joints to the bit; a 40-degree arc at four other angles.
@@ -1240,7 +1349,7 @@ Open questions:
 - **INSERT**: a scale and quarter turn about a base point (exact points); three nested levels with quarter turns and dyadic scales (exact); similarity keeps arcs and circles (radius scaled, mirror reverses the sense); unequal scales make ellipses whose points satisfy the implicit equation and whose ends are the image ends (three rotations, and a mirror); a 3 by 2 array along rotated axes (exact); a `Down` insert's mirror and height composition; layer `0` inheritance; unknown, cyclic and external inserts reported with the rest expanded; attributes raw; zero scale; duplicate block names; the expansion on the budget and the stop (`4^12` cells ends `Exhausted` at 10,000 units).
 - **Whole files**: the same drawing from ASCII and from binary; faults with their line; the budget and the stop; 3,000 mutated files (ASCII and binary) never panic and read the same twice, and expand the same twice.
 
-### 18.6 Measured (release, throwaway timer in the ignored test `read_throughput_on_a_generated_file`, not a counter in the library)
+### 20.6 Measured (release, throwaway timer in the ignored test `read_throughput_on_a_generated_file`, not a counter in the library)
 
 Best of 5, on the main build machine under other jobs' load (so the figures are upper bounds). The file is generated: LINE, ARC, CIRCLE and a 4-vertex bulged LWPOLYLINE per round, 40 layers, a handle on some.
 
@@ -1253,11 +1362,11 @@ Best of 5, on the main build machine under other jobs' load (so the figures are 
 
 The tokenizer alone read 10 MB of ASCII in 15 ms (DX1), so the entity layer costs about twice the bare tokens on this mix (the bulge and arc arithmetic, the allocation of the geometry, the field scans). The 200,000-vertex polyline, whose ten scalar lookups each scan the whole record, costs no more per byte than the small entities.
 
-### 18.7 Added work
+### 20.7 Added work
 
 None existed before in solidcorex. Against the pin's reader: no allocation per group (DX1), one `Vec<Group>` reused per record, one copy of a name per distinct layer, and the geometry itself; the pin's `(i32, String)` per group and its second parse into `f64` per field are gone.
 
-### 18.8 Open questions
+### 20.8 Open questions
 
 1. Whether `Drawing::skipped` should be an error for a caller's chosen reasons (a `read_strict`), or left to the caller to look at.
 2. An additive `EllipseArc2::from_sweep` in `scx-planar` (decision 11).

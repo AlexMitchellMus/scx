@@ -834,7 +834,10 @@ version = "0.1.0"
 dependencies = [
  "scx-algo",
  "scx-brep",
+ "scx-curve",
  "scx-num",
+ "scx-surface",
+ "scx-testkit",
 ]
 
 [[package]]
@@ -903,6 +906,7 @@ dependencies = [
  "scx-brep",
  "scx-check",
  "scx-curve",
+ "scx-make",
  "scx-mass",
  "scx-num",
  "scx-nurbs",
