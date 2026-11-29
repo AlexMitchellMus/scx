@@ -18,7 +18,7 @@
 //! - **The gap** is [`GAP_REL`] of the curve's size plus the distance, never below `NOISE`
 //!   ulps of the largest coordinate in play: the bounds are built from `w P - q w`, which
 //!   carries an ulp of that coordinate, so a curve 1e4 from the origin cannot certify a
-//!   smaller gap (RY3b's lesson for surfaces).
+//!   smaller gap (the lesson of `RY3b` for surfaces).
 //!
 //! One unit of the [`Budget`] for each piece taken and each Newton evaluation; the [`Stop`] is
 //! polled at the same places. Both end the search with an error, never a partial foot.
@@ -145,7 +145,13 @@ fn halves(c: &[Ivl]) -> (Vec<Ivl>, Vec<Ivl>) {
     while let (Some(&first), Some(&last)) = (level.first(), level.last()) {
         lower.push(first);
         upper.push(last);
-        level = level.windows(2).map(|w| (w[0] + w[1]) * half).collect();
+        level = level
+            .windows(2)
+            .filter_map(|w| match w {
+                [a, b] => Some((*a + *b) * half),
+                _ => None,
+            })
+            .collect();
     }
     upper.reverse();
     (lower, upper)
@@ -322,14 +328,22 @@ pub(crate) fn invert(
             knots.get(s + 1).copied().unwrap_or(f64::NAN),
         );
         let (x, y) = (a.max(search.min()), b.min(search.max()));
-        if !(x < y) {
+        if x.partial_cmp(&y) != Some(Ordering::Less) {
             continue;
         }
         let homog = controls(curve, s, x, y, Some(q)).ok_or(UNSUPPORTED)?;
-        if homog.iter().any(|h| !(h.w.lo > 0.0)) {
+        if homog
+            .iter()
+            .any(|h| h.w.lo.partial_cmp(&0.0) != Some(Ordering::Greater))
+        {
             return Err(UNSUPPORTED);
         }
-        let d = [0, 1, 2].map(|k| homog.iter().map(|h| h.p[k]).collect::<Vec<_>>());
+        let d = [0, 1, 2].map(|k| {
+            homog
+                .iter()
+                .filter_map(|h| h.p.get(k).copied())
+                .collect::<Vec<_>>()
+        });
         let w = homog.iter().map(|h| h.w).collect();
         pieces.push(Piece::new(x, y, d, w)?);
     }
@@ -353,7 +367,7 @@ pub(crate) fn invert(
         }
         for (k, c) in piece.d.iter().enumerate() {
             for (x, w) in c.iter().zip(&piece.w) {
-                let v = mid(*x) / mid(*w) + q[k];
+                let v = mid(*x) / mid(*w) + q.get(k).copied().unwrap_or(0.0);
                 if let (Some(l), Some(h)) = (lo.get_mut(k), hi.get_mut(k)) {
                     *l = l.min(v);
                     *h = h.max(v);
@@ -487,8 +501,8 @@ mod tests {
             ] {
                 let p = [o[0] + d[0], o[1] + d[1], o[2] + d[2]];
                 let (r, used) = run(&c, p, None);
-                let rho = d[0].hypot(d[1]);
-                let want = (rho - 2.0).hypot(d[2]);
+                let rho = scx_num::fmath::hypot(d[0], d[1]);
+                let want = scx_num::fmath::hypot(rho - 2.0, d[2]);
                 let f = r.into_foot();
                 assert!(
                     (f.distance - want).abs() <= tol,
@@ -528,9 +542,10 @@ mod tests {
             for i in 0..=20000 {
                 let t = f64::from(i) / 20000.0;
                 let x = c.point(t, Approach::Above).unwrap();
-                best = best.min(
-                    ((x[0] - p[0]).powi(2) + (x[1] - p[1]).powi(2) + (x[2] - p[2]).powi(2)).sqrt(),
-                );
+                best = best.min(scx_num::fmath::hypot(
+                    scx_num::fmath::hypot(x[0] - p[0], x[1] - p[1]),
+                    x[2] - p[2],
+                ));
             }
             assert!(f.distance <= best + 1e-12, "{p:?}: {} {best}", f.distance);
             assert!(f.distance >= best - 1e-6, "{p:?}: {} {best}", f.distance);
