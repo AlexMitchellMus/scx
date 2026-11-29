@@ -1,0 +1,215 @@
+// Written for solidcorex. Apache-2.0.
+//! The point `S(u, v)` over a scalar ([`Ranged`]): in `f64` the arithmetic of
+//! [`NurbsSurface::point`], in an interval an enclosure of the surface over a parameter box.
+//! `scx_nurbs::NurbsCurve::point_over` for the tensor product: each direction's parameter is
+//! cut at its knots, each pair of pieces evaluated with the parameters clipped to it, and the
+//! values joined, so a box crossing a knot never reads one piece's polynomial past its end.
+
+use scx_num::trig::Ranged;
+use scx_nurbs::{Approach, KnotVector};
+
+use crate::{NurbsSurface, ParamAxis};
+
+/// The scratch widths of the basis: 8 covers the degrees met in practice, 32 every degree
+/// [`scx_nurbs::MAX_DEGREE`] allows.
+const SMALL: usize = 8;
+const FULL: usize = 32;
+
+impl<const D: usize> NurbsSurface<D> {
+    /// `S(u, v)` at `uv = [u, v]` over a scalar, on the pieces `side` picks at a knot of a
+    /// point parameter. In `f64` the arithmetic of [`NurbsSurface::point`] (its bits where it
+    /// succeeds, the non-finite values themselves where it fails); in an interval an enclosure
+    /// of `S` over the box `u × v`, the end pieces continued outside the domain. A parameter
+    /// that is not finite gives [`Ranged::undefined`] in every coordinate.
+    #[must_use]
+    pub fn point_over<T: Ranged>(&self, uv: [T; 2], side: [Approach; 2]) -> [T; D] {
+        let undefined = [T::undefined(); D];
+        let [u, v] = uv;
+        let (Some(us), Some(vs)) = (
+            pieces(self.knot_vector(ParamAxis::U), u, side[0]),
+            pieces(self.knot_vector(ParamAxis::V), v, side[1]),
+        ) else {
+            return undefined;
+        };
+        let wide = self.degree(ParamAxis::U).max(self.degree(ParamAxis::V)) >= SMALL;
+        let mut all: Option<[T; D]> = None;
+        for &(su, u) in &us {
+            for &(sv, v) in &vs {
+                let piece = if wide {
+                    self.point_piece::<T, FULL>((su, u), (sv, v))
+                } else {
+                    self.point_piece::<T, SMALL>((su, u), (sv, v))
+                };
+                let Some(p) = piece else {
+                    return undefined;
+                };
+                all = Some(all.map_or(p, |acc| join(acc, p)));
+            }
+        }
+        all.unwrap_or(undefined)
+    }
+
+    /// `S` on the pieces `(span u, span v)`, scratch width `N` above both degrees, in
+    /// `tensor_point`'s order: per local row `t = Σ_j N_j(v) H[i][j]`, then `S += N_i(u) t`.
+    fn point_piece<T: Ranged, const N: usize>(
+        &self,
+        (su, u): (usize, T),
+        (sv, v): (usize, T),
+    ) -> Option<[T; D]> {
+        let (p, q) = (self.degree(ParamAxis::U), self.degree(ParamAxis::V));
+        let nu: [T; N] = self.knot_vector(ParamAxis::U).values_over(su, u)?;
+        let nv: [T; N] = self.knot_vector(ParamAxis::V).values_over(sv, v)?;
+        let first = (su - p, sv - q);
+        let (nu, nv) = (nu.get(..=p)?, nv.get(..=q)?);
+        let Some((wp, w)) = self.weighted_points().zip(self.weights()) else {
+            return tensor(|i, j| self.points().get(i, j).copied(), first, nu, nv);
+        };
+        let s = tensor(|i, j| wp.get(i, j).copied(), first, nu, nv)?;
+        let [sw] = tensor(|i, j| w.get(i, j).map(|&x| [x]), first, nu, nv)?;
+        Some(s.map(|x| x / sw))
+    }
+}
+
+/// `Σ_i nu[i] Σ_j nv[j] net[first + (i, j)]`, inner sum first.
+fn tensor<T: Ranged, const D: usize>(
+    net: impl Fn(usize, usize) -> Option<[f64; D]>,
+    (i0, j0): (usize, usize),
+    nu: &[T],
+    nv: &[T],
+) -> Option<[T; D]> {
+    let zero = T::lift(0.0);
+    let mut s = [zero; D];
+    for (i, &a) in nu.iter().enumerate() {
+        let mut t = [zero; D];
+        for (j, &b) in nv.iter().enumerate() {
+            let q = net(i0 + i, j0 + j)?;
+            for (t, x) in t.iter_mut().zip(q) {
+                *t = *t + b * T::lift(x);
+            }
+        }
+        for (s, t) in s.iter_mut().zip(t) {
+            *s = *s + a * t;
+        }
+    }
+    Some(s)
+}
+
+/// The knot spans `u` meets, each with `u` clipped to it (the end spans unclipped outward);
+/// the one span `side` picks for a point. `None` where `u` is not a finite, ordered range.
+fn pieces<T: Ranged>(kv: &KnotVector, u: T, side: Approach) -> Option<Vec<(usize, T)>> {
+    let (lo, hi) = u.ends();
+    if !(lo.is_finite() && hi.is_finite() && lo <= hi) {
+        return None;
+    }
+    let first = kv.span(lo, side).ok()?;
+    if lo == hi {
+        return Some(vec![(first, u)]);
+    }
+    let last = kv.span(hi, side).ok()?;
+    let (low, high) = kv.ends();
+    let knots = kv.knots();
+    let mut out = Vec::new();
+    for span in first..=last {
+        let (&a, &b) = (knots.get(span)?, knots.get(span + 1)?);
+        if a >= b {
+            continue;
+        }
+        let a = if a <= low { f64::NEG_INFINITY } else { a };
+        let b = if b >= high { f64::INFINITY } else { b };
+        out.push((span, u.clip(a, b)));
+    }
+    Some(out)
+}
+
+fn join<T: Ranged, const D: usize>(mut a: [T; D], b: [T; D]) -> [T; D] {
+    for (x, y) in a.iter_mut().zip(b) {
+        *x = x.join(y);
+    }
+    a
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_num::interval::Ivl;
+    use scx_nurbs::{Approach, KnotVector};
+
+    use crate::{Net, NurbsSurface};
+
+    /// A biquadratic-by-cubic patch with an interior knot each way, `eval`'s test patch.
+    fn patch(rational: bool) -> NurbsSurface<3> {
+        let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0]).unwrap();
+        let v = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 0.25, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let (rows, cols) = (4_u32, 5_u32);
+        let mut points = Vec::new();
+        let mut weights = Vec::new();
+        for i in 0..rows {
+            for j in 0..cols {
+                let (x, y) = (f64::from(i), f64::from(j));
+                points.push([x, y, 0.25 * x * y - 0.5 * y + f64::from((i + j) % 3)]);
+                weights.push(1.0 + 0.5 * f64::from((i * 3 + j) % 4));
+            }
+        }
+        let w = rational.then(|| Net::new(4, 5, weights).unwrap());
+        NurbsSurface::new(u, v, Net::new(4, 5, points).unwrap(), w).unwrap()
+    }
+
+    const SIDES: [[Approach; 2]; 2] = [
+        [Approach::Above, Approach::Below],
+        [Approach::Below, Approach::Above],
+    ];
+
+    /// In `f64`, `point_over` is `point` bit for bit, at knots from each side and outside the
+    /// domain.
+    #[test]
+    fn point_over_is_point_in_f64() {
+        for rational in [false, true] {
+            let s = patch(rational);
+            for k in -2..=18 {
+                for l in -2..=18 {
+                    let uv = [f64::from(k) / 16.0, f64::from(l) / 16.0];
+                    for side in SIDES {
+                        let want = s.point(uv, side).unwrap();
+                        let got = s.point_over(uv, side);
+                        assert_eq!(got.map(f64::to_bits), want.map(f64::to_bits), "{uv:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// In an interval, `point_over` holds every point of the box, boxes crossing knots
+    /// included; a box that is not finite gives the whole line.
+    #[test]
+    fn point_over_encloses_the_box() {
+        for rational in [false, true] {
+            let s = patch(rational);
+            for (u0, u1, v0, v1) in [
+                (0.1, 0.2, 0.1, 0.2),
+                (0.4, 0.6, 0.2, 0.3),
+                (0.0, 1.0, 0.0, 1.0),
+                (0.45, 0.5, 0.25, 0.25),
+            ] {
+                let got = s.point_over([Ivl::new(u0, u1), Ivl::new(v0, v1)], SIDES[0]);
+                for a in 0..=10 {
+                    for b in 0..=10 {
+                        let u = u0 + (u1 - u0) * f64::from(a) / 10.0;
+                        let v = v0 + (v1 - v0) * f64::from(b) / 10.0;
+                        for side in SIDES {
+                            let p = s.point([u, v], side).unwrap();
+                            for (g, x) in got.iter().zip(p) {
+                                assert!(g.lo <= x && x <= g.hi, "{u} {v}: {g:?} {x}");
+                            }
+                        }
+                    }
+                }
+            }
+            let bad = s.point_over([Ivl::new(0.0, f64::INFINITY), Ivl::from(0.5)], SIDES[0]);
+            assert!(bad.iter().all(|g| g.lo == f64::NEG_INFINITY));
+            assert!(
+                s.point_over([f64::NAN, 0.5], SIDES[0])
+                    .iter()
+                    .all(|x| x.is_nan())
+            );
+        }
+    }
+}
