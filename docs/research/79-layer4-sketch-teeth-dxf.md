@@ -1170,3 +1170,59 @@ Both are linear in `n` (about 0.6 us per piece to join, 0.1 us per vertex to thi
 Open questions:
 1. The reader (DX1) reports units and layers, and a caller chooses the resolution. Whether pieces from different layers may join is the caller's (it passes one layer's pieces).
 2. Joining an end to another segment's interior (a T) is not done here.
+
+## 18. DX8 as built (11-29)
+
+`scx_planar::{Seg2, Loop2, Bezier, MAX_BEZIER_DEGREE, MAX_BEZIER_CTRL, ProfileError}` (module `profile.rs`) and `scx_planar::{loop_circle, loop_ellipse, conic_ellipse, LoopCircle, LoopEllipse, DirectedEllipseArc}` (module `recognition.rs`), ported from the pin's `prism/{profile,recognition}.rs` for DX3 to import. `EllipseArc2` (DX6) and every item DX2 reads are untouched; the change is additive (two modules, two `mod` lines, exports).
+
+### 18.1 What exists
+
+- **`Seg2`** (`#[non_exhaustive]`, `Copy`): `Line { a, b }`, `Arc { centre, radius, start, sweep }` (angles in radians, positive sweep counter-clockwise), `Cubic { p0..p3 }`, `Conic { a, apex, b, w }` (a rational quadratic with end weights 1) and `Bezier(Bezier)`. Points are `Point2`. `start()` and `end()` give `Option<Point2>`: `None` for an arc whose centre, radius or angles make a non-finite point. `reversed()` and `is_line_or_arc()`.
+- **`Bezier`**: degree 1 to `MAX_BEZIER_DEGREE` (9), checked by `Bezier::new(&[Point2])` (`ProfileError::BezierDegree`, kind `Refused`). The tail past the degree is zero, so equality is the controls'. `degree()`, `controls()`, `start()`, `end()`, `reversed()`.
+- **`Loop2 { segs }`** with `reversed()`. A loop of segments, each assumed to start where the one before ends: nothing is checked here.
+- **`loop_circle(&Loop2) -> Option<LoopCircle { centre, radius }>`**: one directed turn of arcs on exactly one centre and radius, with the joins and the accumulated sweep agreeing at the stored angles' floating-point resolution. No trigonometric endpoint and no world-space tolerance.
+- **`loop_ellipse(&Loop2) -> Option<LoopEllipse { centre, major, ratio }>`**: one turn of an ellipse from conics. Four pieces of weight `1/sqrt 2` keep the pin's common-parallelogram rules; any other partition needs exact stored joins and reconstructs one fixed ellipse, with the vertices and tangent controls fitting cells no larger than half an ulp of the local semi-extent and the required weights inside their stored rounding cells. The major axis has `x > 0` (or `x = 0`, `y > 0`) by convention.
+- **`conic_ellipse(a, apex, b, w) -> Option<DirectedEllipseArc { centre, major, ratio, start, end }>`**: the ellipse one conic lies on, with a directed, unwrapped parameter interval (`end < start` runs clockwise), for `1e-9 < w < 1 - 1e-6`, after a certificate that the local displacements are not lost to rounding. The ratio is never clamped.
+- The double-double `EllipseScalar` with its outward radius (`plus`, `times`, `divided_by`, `square_root`, `sign`, `rounds_to`, `fits`) and `ellipse_local_resolution` are crate-private, the home DX3's representability test imports.
+
+### 18.2 Decisions, for and against
+
+- **`Option`, not a typed cause.** Each function answers "recognised" or "keep the original pieces" and the pin has about sixty places that answer `None`. For: a caller never acts on why (it keeps the piece), and a cause per site would be sixty variants no caller reads. Against: a refusal says nothing about itself; DX3's `PathRefusal` causes are for admission (bad input), not for a recognition miss, so the two stay apart.
+- **`DirectedEllipseArc` is a new type; `EllipseArc2` is not reshaped.** `EllipseArc2` is counter-clockwise with a sweep in `(0, 2 pi]` and DX2 reads it. The recognition needs a direction and an unwrapped end. For: DX2 and DX6's tests stay as built. Against: two ellipse-arc types until DX3 maps one to the other; DX3 decides the ordering at its call (it swaps `start` and `end` for a clockwise arc, as the pin does).
+- **`Seg2` is data as the path gives it; `Bezier` is checked.** For: `Seg2::Bezier { n, p }` with any `n` and an unused tail would need `start`/`end` to fail (the pin returns `Vec2::UNDEF`), so the degree is validated once. Against: DX3's admission of degrees 4 to 9 (cubics are a variant of their own) is a policy it still states.
+- **`start()`/`end()` are `Option`**, not a NaN point, for the pin's `UNDEF`.
+- **libm replaced by `scx_num::fmath`** (`sin`, `acos`, `atan2`, `hypot`, `sin_cos`) and the FMA by `eft::fma`, so the recognition is the same on every target; the bits can differ from the pin's in the last place, so the tests judge by closed forms (1e-12) and exact stored-value rules, not by the pin's outputs.
+- **Not ported**: `certified_round_wall_turn` (a producer's helper for extruded walls, not read by arc conversion); `Seg2::{cubic_contains, spans, point_at, homogeneous}`, `Loop2::{signed_area, is_closed}` and `Region2` (areas are `Region`'s; DX3 reads none of them).
+
+### 18.3 Tests (`scx-planar/tests/recognition.rs`, 13), against closed forms
+
+- `a_bezier_has_a_degree_from_one_to_nine`, `segments_report_their_ends_and_reverse`.
+- `a_loop_of_arcs_forming_a_circle_is_that_circle`: 1 to 4 arcs, three centres and radii (to `1e12` at `(1e12, -1e12)`), six start phases, every rotation and both directions, and phases from different turns.
+- `what_is_not_a_circle_is_not_recognised`: gaps, overlaps, retracing, opposite senses, a doubled or four-times-wrapped turn, a line in the loop, sweeps of 0, past a turn by `1e-13` and non-finite, non-finite starts and radii, a radius one ulp off, a centre `1e-15` off, and the `2^49` phase where a rounding cell must not close an 0.125 rad gap.
+- `four_quarters_on_conjugate_diameters_are_their_ellipse` (area `|u x v|` and the implicit equation on 5 points per quarter) and `quarters_that_are_not_an_ellipse_are_refused`, including the `2^52` asymmetry.
+- `an_ellipse_in_unequal_pieces_is_recognised_through_every_rotation_and_direction`: `x^2/225 + y^2/400 = 1` in three and four pieces on integer controls, major `(0, 20)`, ratio `3/4`, at three centres (to `2^52`), two scales, rotated and reflected, and the inclined form with major `(80, -60)`.
+- `distinct_supports_gaps_retracing_and_repeats_are_refused`, `large_world_coordinates_use_local_cells`, `hostile_partitions_are_declined` (weights, non-finite controls in every position, scales 0, `1e-200`, `1e200`, collinear controls, an antipodal first piece).
+- `a_conic_gives_its_ellipse_with_the_direction_it_runs` (a thin ellipse keeps its `5e-13` ratio) and `a_conic_at_weight_w_is_the_ellipse_of_its_quadratic` (the closed forms for `w` = 0.2, 0.5, 0.6, 0.8 on `(0,-2)`, `(4,0)`, `(0,2)`, and the rotated, scaled, mirrored `w = 3/5` case).
+- `a_conic_that_is_not_an_ellipse_or_not_resolved_is_declined`: 16 weights at and past the guards, non-finite controls in every position, degenerate and overflowing controls, a very small real ellipse (a conservative miss), and the `2^52` lost-displacement cases.
+
+Ported: the pin's recognition tests (`tests.rs:1482-2600`) for these three functions. Not ported: the nine area and arithmetic tests of `EllipseScalar` (`2482-2650`), which belong with DX3's certificate that reads it.
+
+### 18.4 Added work
+
+Nothing existed before (the pin does this in the kernel's prism). Release build, throwaway timer in an uncommitted test (not committed), mean of 20,000 calls (200,000 for `conic_ellipse`):
+
+| call | time |
+|---|---|
+| `loop_circle`, 1 arc | 637 ns |
+| `loop_circle`, 4 arcs | 536 ns |
+| `loop_circle`, 1,000 arcs | 56.6 us |
+| `loop_ellipse`, 4 quarters (`1/sqrt 2`) | 64 ns |
+| `loop_ellipse`, 4 general pieces (`x^2/225 + y^2/400 = 1`) | 45.4 us |
+| `conic_ellipse` | 1.0 us |
+
+The quarter case is a few comparisons; the general case runs the double-double reconstruction per piece (about 11 us each). `loop_circle` is linear (57 ns per arc): its first call includes one cold start.
+
+Open questions:
+1. DX3 maps `DirectedEllipseArc` to its ordered `(t0, t1)` as the pin does; if DX2 wants the same direction on `EllipseArc2`, that is a separate change.
+2. `ellipse_local_resolution` and the `EllipseScalar` operations are crate-private until DX3 reads them.
+
