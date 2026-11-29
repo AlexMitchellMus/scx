@@ -5889,3 +5889,33 @@ Tests.
   - `corner_ball`'s `judge`, to check the tilted runs.
   - The truths' and ends' measures, to scx_mass.
 - No test was removed.
+
+### 13.74 RP5b as built (11-29)
+
+The sew's `TooFar` search over a grid, not all pairs (`scx-repair/src/sew.rs`, private; no API change).
+
+What changed. RP5 compared every pair of open edges' boxes (n(n-1)/2 budget charges) and ran the certified gap search on those within the ratio limit. Now `candidate_pairs(boxes, limit)` names the pairs: each open edge's box, grown by half the limit, is entered in a grid whose cell is the larger of the limit and the median box's longest side; two boxes within the limit share a cell. Pairs come out in `(i, j)` order from a set, so the loop that follows (the nearest partner by strict `<`, the first pair winning a tie, then the mutual and `i < j` rules) sees the same pairs in the same order as before and gives the same items. A box in more than 64 cells (a long edge) is paired with every other box. The box-distance test stays, so the grid is only a filter; the budget is charged per candidate pair, not per pair of the body.
+
+Decisions.
+1. **A grid, not a sweep over sorted boxes.** For: a sweep along one axis is quadratic for edges lined up on it (a row of patches), a grid is level in every direction; the cell size comes from the data, so the zone never decides it. Against: a median-sized cell is wrong for a body of very mixed edge lengths (long edges go to the all-pairs list; a body of mostly long edges is still quadratic).
+2. **The budget charges candidates.** For: the charge follows the work done. Against: `report.work` of a sew with a `TooFar` search drops (below), and a budget set just under the old work now suffices: the work is a metric, not a result.
+3. **The all-pairs scan stays in tests only.** `too_far_with` takes the pair source as an argument; production passes `candidate_pairs`, the unit tests pass every pair.
+
+Tests (unit, in `sew.rs`; the 8 sew tests and 7 repair tests unchanged and pass):
+- A split grid of n x n squares 0.05 mm apart (zone 1e-4, gap 0.01; 4 n² open edges, 2 n (n - 1) facing pairs): the items by the grid equal the items by all pairs, for n of 2, 4 and 8.
+- 300 scattered boxes (some long) over 6 rounds: the candidates in order, once the box test is applied, are exactly the pairs of boxes within the limit.
+- Candidates per open edge stay level as n grows (n of 4 and 16; 64 is an `#[ignore]` test, about 100 s).
+
+Measured (throwaway counts in the tests; the box-and-lid fixtures of `sew.rs` have 8 open edges and are unchanged):
+
+| n | open edges | pairs before | candidates after | `work` before | `work` after |
+|---|---|---|---|---|---|
+| 4 | 64 | 2,016 | 444 | 10,216 | 8,644 |
+| 16 | 1,024 | 523,776 | 6,804 | 690,376 | 173,404 |
+| 64 | 16,384 | 134,209,536 | 107,124 | 137,025,736 | 2,923,324 |
+
+`work` here is the too-far search's alone (pair charges plus gap searches). Candidates per open edge: 6.9, 6.6, 6.5.
+
+Open questions:
+- A body of mostly long open edges (a few large faces) stays quadratic in the long list; a bounding-volume tree would cover it.
+- The stitch's own cost on thousands of pieces is not measured here (the 64 x 64 test spends most of its 100 s building the patches).
