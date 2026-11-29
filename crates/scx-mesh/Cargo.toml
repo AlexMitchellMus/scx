@@ -1,7 +1,7 @@
 # Written for solidcorex.
 [package]
 name = "scx-mesh"
-description = "Meshes: reconstruction to bodies, reduction, faceted bodies, STL"
+description = "Triangle meshes: the weld, exact or within a stated distance, and the manifold check"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
@@ -9,6 +9,11 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+# scx-algo's box tree (the weld's pairs within a distance); scx-brep's document (the
+# resolution a weld distance must reach); scx-num's points, extents and units.
+scx-algo = { path = "../scx-algo" }
+scx-brep = { path = "../scx-brep" }
+scx-num = { path = "../scx-num" }
 
 [lints]
 workspace = true

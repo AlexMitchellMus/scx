@@ -5939,6 +5939,72 @@ Revisit if:
 - the fit's cost becomes significant in a real deform or screw workload; or
 - MK6 or SP6 import needs exact helices.
 
+### 13.76 DF2 as built (11-29)
+
+DF2 proper takes VM2's certified fit into a deform where no exact rule names an edge's image. The edge becomes the fitted curve, every use of it gets a pcurve within the same reach of the image surface, and a periodic face whose seam the twist shears to a helix finishes. FT5 (`spline_pcurve`, §13.54) landed on main while DF2 was built, so the one writer function, `fitted_pcurves`, takes FT5's spline directly. The interim writer (a degree-1 chord spline) was built first and is recorded below as the alternative weighed.
+
+The public API:
+- `scx_deform` adds no public item. `deform` now finishes where it returned `Unsupported(Curve)` for an edge that VM2 fits within the aim. It still returns `Unsupported(Curve)` where the fit is unproven (`CurveNot::Unproven`) or fails for a reason other than the budget or stop. A fit that runs out of budget returns `Exhausted`, and a stopped one returns `Cancelled`.
+- `scx_brep` `finish` (the geometry check) accepts a periodic face whose uv hull spans more than a period, provided every row across the periodic direction is at most a period wide (`widest_row`). Before, any hull wider than a period was `FaceWraps`.
+
+Decisions.
+- **The edge takes `VolumeMap::image_curve`, aimed at the resolution's approximation (`zone / 2`, 5e-6 mm by default).**
+  - For: the fit's bound plus the stretched zone is still a reach the checker answers. The aim is the one tolerance the document already names for approximations.
+  - Against: a fit costs evaluations and spans that an exact rule does not (counts below). A helix kind was weighed and declined in §13.62.
+- **A fitted edge's accuracy is the stretched reach plus the fit's bound.** The reach is the record's scaled accuracy, or `zone x max(stretch, 1)` for `None`. The basis becomes `Unproven` with the sum when the old one was certified, and `Measured` otherwise.
+  - For: the image curve is within `bound` of `M(C)`, which is within the stretched reach of the image faces, so the sum is a true reach.
+  - Against: the sum is not one certificate, so it is not `Certified`. A later re-certification could prove a tighter gap.
+- **The fitted writer is the projecting writer, then FT5's spline in place of each chart lift.**
+  - `Draft::write_pcurves_projecting` places the loop, which puts a seam's two uses a period apart, and gives each fitted use its closest-point pcurve: a closed form, or else the chart lift `Curve2::OnChart`.
+  - Each lift of a fitted edge is replaced by `spline_pcurve` at `PcurveAim::within(reach)` (degree 3), moved by whole periods so it starts where the lift starts. The writer's own placement moves pcurves by whole periods the same way. The use records the fit's certified bound (`PcurveOnSurface`, `Interval`). Where FT5 gives no fit (refused, missed, budget or stop), the lift stays with its own certified gap.
+  - Why not keep the lift: `contract` refused the twisted rod as `Undecided` at the DF2 base (before BR12). The region sign's area enclosure took a lift's derivative through the 3-D fit's spans and was too wide: [-77, 164] at the last refinement against a true 37.7. A spline is enclosed by its control hull.
+  - Alternative weighed (built first, replaced): a degree-1 spline through the lift's own points at doubling `n`, each certified by `pcurve_edge_gap`. It decides the region sign, since each piece is a line. But the helix's uv is not a line (next bullet), so the twisted seam needed 256 spans (gaps 0.053 at 1 span, 3.4e-4 at 64), where FT5's cubic needs 23. `fit_within` directly on the lift was also tried: its own certificate encloses the lift through the 3-D fit's spans and needed 186 fits.
+  - Against: FT5's fit costs more work than the chord spline on this seam (counts below), and the degree-3 spline's region sign rests on BR12's control-hull enclosure.
+- **The helix's uv is curved.** A cylinder's chart `u` is each quarter arc's half-angle parameter (`Arcs`: `tau = tan(phi/2)` about the arc's middle, linear in `u`), not the angle. So the twisted seam's pcurve is `u = u_mid + tan((phi(t) - phi_m)/2) / a` within each quarter: smooth across the breaks but curved, and no B-spline is exact. The untwisted rod's seam is a line in uv, one span.
+- **The seam: `FaceWraps` reads each row, not the hull.**
+  - A cylinder's seam twisted to a helix makes the wall a parallelogram in uv. For r = 2 and pitch 5 over height 3, it is a period (4 pi) wide in every row, sheared 7.5 along it, so its hull is 1.6 periods.
+  - The new check runs only where the hull exceeds a period. It sums the signed crossings of the loops' sample polygons across each row: right side minus left, holes subtracted. A row is linear between two samples' rows, so the check reads each gap at two inner points and carries them to its ends. Rows within 1e-9 of the height are merged, so that a rim sampled flat to rounding does not make a sliver row whose crossings rounding decides. The first version, without the merge, read 1.5 periods on the twisted wall.
+  - For: the two-turn wall is still refused (`face_wraps`, its rows two periods wide), and a sheared strip covers the cylinder once.
+  - Against: a sample-polygon test, like the hull it refines. A loop whose samples miss a row's excursion is read narrower, as the hull test was.
+- **A face whose uv is kept (`Uv::Same`) but has a fitted edge is rewritten.** The fitted edge's parameter is not the old one's image, so `S'(p(t)) = C'(t)` no longer holds for the old pcurve.
+
+Truths (`scx-deform/tests/truth.rs`, 12 tests, each with `contract` on the result and in a frame off every world axis):
+- `a_coaxial_cylinder_twisted_is_itself_and_its_seam_a_fitted_helix`: a rod of radius 2 and height 3 on the twist's axis (pitch 5).
+  - The wall and caps are exact images (`Uv::Moved`), and the counts are the same.
+  - The seam is a `Nurbs` helix within the aim of `map` at the same parameter, at 257 samples.
+  - The edge's accuracy is above that gap and at most `zone x stretch + aim`.
+  - Each use's pcurve is FT5's spline (`PCURVE_DEGREE`), its bound within the edge's reach.
+  - Vertices equal `map`. The volume `pi r^2 h` and area `2 pi r h + 2 pi r^2` hold within `2 pi r h x aim`.
+- `a_twisted_rod_untwisted_is_the_identity_to_the_bound`: twist then untwist, as two calls and as a chain.
+  - The seam comes back to its line within twice the aim for the two calls, and within the aim for the chain, which is fitted once.
+  - Vertices are within 1e-12. Volume and area are the rod's within `2 pi r h` times the bound.
+
+Unit test (`scx-brep` `check/geometry.rs`): `a_sheared_strip_is_a_period_wide_in_every_row_and_two_turns_are_two`. It covers the sheared parallelogram, the same with a rim flat to rounding, the two-turn wall, and a hole read across `v`.
+
+Removed on purpose: `a_coaxial_cylinder_twisted_is_itself_and_its_seam_is_refused`. It proved the twisted seam was refused as `Unsupported(Curve)` naming the wall and the seam. DF2 now fits the seam, and the first truth above takes its place, keeping its surface and count checks.
+
+Measurements (release, on a shared build machine, a throwaway test not committed; work is the deform's budget units, time per call and noisy at this load):
+
+| case | before (main b9dbcec7) | after |
+|---|---|---|
+| block bend | work 42, 35 us | work 42 |
+| rod bend | work 12, 24 us | work 12 |
+| rod unbend | work 12, 28 us | work 12 |
+| rod twist (r 2, h 3, pitch 5) | `Unsupported(Curve)` | work 34,442, 64 ms. The fit: 18,202 work, 36 ms, 32 fits, 32 spans, bound 1.8e-6, seam 39 knots (cubic). Pcurves: 16,240 work, two uses of 23 cubic spans |
+| twisted rod untwisted | (no twisted rod) | work 80,884, 0.76 s. The fit: 80,370 work, 0.70 s, 15 fits, 15 spans, bound 5.0e-6, seam 22 knots. Pcurves: 514 work, two uses of 1 span |
+| block across the unbend's cut | `Unsupported(Curve)` | `Unsupported(Curve)` (unchanged) |
+
+Exact paths keep their counts. With the interim chord writer, the twist's pcurves were 3,836 work but 256 spans per use. FT5's are 16,240 work and 23 spans.
+
+Deviations:
+- `finish` changed in `scx-brep` for the twisted seam (the brief named the seam, not where it is fixed).
+- The brief said FT5 was not on main. It landed during the work, so the writer takes it rather than staying an interim function.
+
+Open questions:
+1. FT3's fit of a fitted curve (the untwist) costs about 80k work and most of the deform's time for 15 spans, with its bound at the aim (5.0e-6 of 5e-6). A fit that reads the source spline's knots, or a looser first guess, would cut it. That is VM2/FT3 code, not changed here.
+2. Where FT5 gives no fit, the lift stays, and whether `contract` decides then rests on BR12's lift enclosure. No current truth reaches it.
+3. The cylinder chart's half-angle `u` makes a helix's pcurve curved. A rational quadratic pcurve per quarter would be exact. Whether that is worth a closed form in `pcurve_of` is for FT5's owner.
+
 ### 13.72 BR12 as built (11-29)
 
 Every pcurve kind now has a certified enclosure over a parameter range. Before, `Tree::build`
@@ -6506,3 +6572,306 @@ Open:
 - A whole-turn face whose fit is off its seam: write the seam's two pcurves as one iso line of the kind when the seam's curve is within its reach of that line. That would install the face instead of keeping it; it belongs to the pcurve writer.
 - A filter on which kinds to rebuild (curved only), if RP8 wants one.
 - Faces of a sphere with two poles use the first pole for z; a face with a pole that is not the kind's pole is not handled by the frame choice and would come back `Pcurve` (`PoleNeedsEdge`).
+
+### 13.71 BO27 as built (11-29)
+
+Two equal cylinders whose axes cross at right angles (the Steinmetz solid, DT4's
+`meet-equal-crossed-cylinders`) stopped at `Defect(LooseSection)` for `intersect` and for all
+three Booleans, whatever each frame's x direction. The SSI is right: for equal cylinders whose
+axes meet, `miller_goldman` gives the two ellipses cut by the bisecting planes, cuts them at the
+two branch points where they cross (the surfaces are tangent there), and returns the branch
+points as `Tangent` answer points. The fault was in stage 4: `sections` cuts a curve only at
+merged points, and a branch point inside both faces (on no edge) was none. Each ellipse piece
+ended there at no merged point, which is `LooseSection`.
+
+- **Branch points are merged points.** Stage 4 (`faceface::branches`) takes each branch
+  point of a pair's answer (`Found::branches`: the closed forms' `Tangent` points, and the
+  general intersector's `Crossing` nodes since SM9) that ends one of its open curves, lies
+  inside both faces (`face_foot`,
+  `UvSide::Inside`) and at no merged point the pair already has near. It makes it a merged point
+  with no anchor and on both faces (`On::Face`), numbered after stage 3's, and adds it to the
+  pair's near list, so the pieces end there. `face_face` now takes the `Interference` mutably and
+  appends these points to its list, so imprint makes each one a vertex inside both faces. Four
+  section edges meet at it, and the trace, the build and `contract` take that as it is. A branch
+  point on a face's boundary is a stage-3 point already (an edge touching the other face). One
+  outside a face ends no kept piece.
+
+The results match the closed forms and pass `scx_check::contract`
+(`tests/crossed_cylinders.rs`): ∩ volume `16 r^3 / 3` with area `16 r^2` and two vertices; ∪
+volume `2 pi r^2 L - 16 r^3 / 3` with area `2 (2 pi r L + 2 pi r^2) - 16 r^2`; and `a - b` volume
+`pi r^2 L - 16 r^3 / 3` with the area of `a`. These hold for r 1 and 1.7, over four pairs of
+frame x directions (seams crossing the sections, through the branch points, tilted, and mixed),
+and are bitwise deterministic over two runs. `a - b` is two pieces that touch at the two branch
+points; `pinch` links them as it should. DT4's case passes `t_slice7`, and its gap entry is
+gone.
+
+Rejected:
+
+- **Making the SSI return each ellipse uncut, with the branch points as plain points.** The
+  pieces would then be closed curves through a point where two faces' vertices must be. The
+  Boolean would still need the point as a merged point to split them, and the four pieces would
+  only be found later.
+- **Merging the branch point in stage 3.** Stage 3 sees edges against faces. A branch point
+  lies on no edge, so it is known only once the pair's surfaces are intersected.
+
+The neighbours, after merging SM9 (the general intersector answers the quartic
+cylinder-cylinder pairs). Unequal radii 1 and 0.7 (frames `zz`), and axes offset by 0.3 with
+radius 0.5 through radius 1 (frames `zx`), build all three Booleans. Their volumes match a
+Simpson quadrature of the slice area to 1e-5 (`z = d - r cos t` makes the integrand smooth),
+and they pass `contract` (`the_traced_neighbours_meet_quadrature`). With other frames, and
+for equal radii offset or radii 1 against 0.99, they stop in SM9's ground: `Uncertified`,
+`Unsupported(Pcurve)`, `Defect(Build)`, `Defect(Loops)`, `Defect(Seeds)`. The outcomes and work
+are the same with and without BO27, so these are open rows for the general intersector's
+owner, not this stage.
+
+Measured: the Boolean's `report.work`, before (main's `scx-boolean` sources, with SM9) and
+after, over 80 crossed-cylinder runs (5 geometries, 4 frames, `intersect` and ∪/−/∩) and 9
+references. Only the 16 equal runs change (+44,480 in total). Every neighbour's outcome and
+work is the same, and the references do not change: cylinder against block 170/170/170, block against cylinder
+170/2942/170 (∪/−/∩). The 16 equal cases (four frames, by `intersect` and ∪/−/∩), all
+`LooseSection` before, now do work: `intersect` 29 to 53, ∪ and ∩ 57 to 112, and − about 10.7k
+to 11.6k. Stage 4 adds one filter over a pair's answer points. A branch point costs two
+`face_foot` calls, and only where one ends a curve.
+
+Open:
+
+- **Cost of nesting.** The − results cost about 200 times their ∪ and ∩. All of it is in
+  `build::shells` → `pinch::nest`, which measures volumes when a result has more than one shell
+  set (here two pieces). The block-minus-cylinder reference (2942 against 170) and BO26's coaxial
+  cylinder-sphere (§13.52) show the same cost, which predates BO27.
+- **Traced neighbours by frame.** Unequal and offset crossings build under some frames and
+  stop under others (`Uncertified`, `Pcurve`, `Build`, `Loops`, `Seeds`). This is the same with
+  and without BO27, and belongs to SM9's owner.
+- **`HornPole` on reuse** (§13.52 open) was not taken. It is in the imprint's pole map, not in
+  stage 4.
+
+### 13.69 MK10b as built (11-29)
+
+The rail lofts and the two-rail sweep now plug into MK10's `Guides` seam (13.57). The guided loop
+places the stations, certifies each rail's spans and raises a wall unproved at the cap; MK10b only
+supplies the rails' nodes and the stations.
+
+API (`scx_make::loft`).
+
+- **`loft_rails(sections, &Loft, rails, RailFit, tolerance, &Document, budget, stop) ->
+  Result<Made<LoftFaces>, MakeError>`**, with `MAX_RAILS = 16`.
+- **`sweep_two_rails(profile, &[rail; 2], RailFit, tolerance, &Document, budget, stop) ->
+  Result<Made<RailSheet>, MakeError>`**. `RailSheet { face, certificate: LoftCertificate }`:
+  rail 0 is on the sheet's `u = 0` edge, rail 1 on `u = 1`.
+- **New `LoftRefusal` variants**, each with its name: `Rails { count }`, `RailCrossing { rail, at:
+  WireAt, fault: RailFault }`, `OffSection { rail, section }`, `RailsMeet { section }`,
+  `Shrinks { span }`, `RailsInLine { span }`, `RailsTooClose { span }`, `Turning { span }`,
+  `ProfileClosed`, `ProfileOffRails`, `RailsOpposite`, `ChordShrinks { f }`, `NoTravel { f }`.
+- **Inside the crate.** `loft_guided` is split into `check_tolerance`, `guided` (the loop past its
+  checks) and `rounds` (the loop on given starting wires and a given skin), so the sweep runs the
+  same loop on its own wires and open skin. `sweep::rail::crossing_at` gives a rail's single
+  crossing of a plane through a point.
+
+How it works.
+
+- **The guided point on a section** is the closest point of the section's placed pieces, read in
+  closed form. A line piece projects; an arc reads its angle and turns it into the loft's own
+  parameter through the conic spans the loft writes (equal spans of at most a quarter turn, each
+  with `tan(a / 2) = (2 s - 1) tan(h / 2)`). So a node's `u` is the curve's own parameter, which
+  the unit test checks to 1e-12 on arcs of a quarter, a half and two and a half quarters.
+- **A station** `f` of the way across a span is the plain skin's row there. Each rail's guided
+  `u` is taken `f` of the way between the span's two (the shorter way round the loop). The rail
+  is crossed with the plane through that point, square to the sections' normals turned `f` of the
+  way, and the crossing is nudged by the end nudges `f` of the way between.
+- **One or two rails** move the row's control points by the pin's affine station map (weights
+  kept). One rail turns and sizes about the row's centroid and shifts along the loft by the rail's
+  lead. Two rails move with the first, turn and size with the line between them, and lean to
+  follow the second.
+- **Three or more rails** first refine the sections to `max(8, rails)` spans, then warp each
+  station: one affine fit of the guided points, then an inverse-multiquadric field for the rest.
+- **The two-rail sweep** is the NURBS Book §10.4 birail. The profile is put on `[0, 1]`, and run
+  the other way if its start is on the second rail. Each rail's node is at `u = 0` or `u = 1`,
+  with `t` mapped linearly from `f`. The skin is open, with `Edge::Point` ends and degree
+  `min(3, wires - 1)`. The face comes from `nurbs_face`. A sheet left unproved at the cap carries
+  one `Raise`, at the worst unproved bound.
+
+Measured (release build, one thread, the new tests).
+
+| case | wires | raised | time |
+|---|---|---|---|
+| frustum on one straight rail, 1e-6 | 2 | 0 | 113 us |
+| four bulging rails on a square, 1e-3 | 3 | 0 | 3.87 ms |
+| six rails on a circle frustum, 1e-6 | 2 | 0 | 203 us |
+| birail planar strip (each orientation), 1e-6 | 2 | 0 | 30 to 71 us |
+| birail diverging, Scale and Stretch, 1e-6 | 2 | 0 | 64 and 34 us |
+| birail curved pair, 1e-3 | 5 | 0 | 1.65 ms |
+
+Alongside, (a): `span_bound` (scx-surface `certificate/span.rs`) now decides a piece by Newton's
+foot from the segment's middle, then by a certified branch and bound over patches built once
+(256 pieces), and only then by the global inversion.
+
+| | before | after |
+|---|---|---|
+| bowed loft | 34.09 ms | 16.44 ms |
+| `span_bound` calls | 511 | 511 |
+| global inversions | 511 | 0 |
+| per call | about 64 us | about 16 us |
+| frustum loft | 45.1 us | 39 to 42 us |
+
+Alongside, (b): boxing whole conic spans in place of the quarter-turn cut. Measured on this
+branch before BR12 landed:
+
+| | bowed | frustum | CIRCLES3 per loft | CIRCLES3 measure | walls |
+|---|---|---|---|---|---|
+| with the quarter cut | 35.31 ms | 176.9 us | 199.3 us | 35.46 ms | 4 |
+| without | 18.09 ms | 42.2 us | 27.06 us | 16.86 ms | 1 |
+
+BR12 (13.72) made the same change on main, through `Curve::enclose_over` and NURBS control hulls,
+and also covered `cells.rs`'s edge box. So this branch takes main's version and keeps only the
+numbers.
+
+Case for and against each choice.
+
+- **The closed-form closest point, not a numeric foot on the loft's curve.**
+  - For: it is exact, and the `u` it gives is the curve's own parameter, so a node needs no
+    inversion.
+  - Against: it depends on how `nurbs` writes arcs. The unit test pins that link.
+- **One `Raise` at the cap, not the pin's `RailPastStationCap` refusal.**
+  - For: it is MK10's rule. The caller gets the sheet with an honest accuracy, not nothing.
+  - Against: a caller who wanted a refusal must read `raised`.
+- **A reversed profile, not swapped rails.**
+  - For: rail 0 stays on `u = 0`, as the caller named it.
+  - Against: none found.
+- **One profile curve** (the pin takes a list of curves). Several would need joining first.
+  None of the truths uses more than one.
+- **The skin's degree fixed at `min(3, wires - 1)`.** That is the loft's own rule (`Plan::skin`)
+  with plain ends. A caller cannot choose it yet.
+
+Tests (none removed).
+
+- `tests/loft_rails.rs`, from the pin's `tests/loft_rails.rs`:
+  - `:147` the frustum on one straight rail: volume `7000 / 3` to 1e-9 relative, two wires, the
+    rail on the skin to 1e-9 sampled.
+  - `:454` four bulging rails: certified within 1e-3, each rail within 1e-3 sampled.
+  - `:498` six rails on a circle frustum: certified within 1e-6, sampled within 1e-6, and the wall
+    on `r = 5 + z / 2` on a grid.
+  - `:364` the refusals: tolerance, rail count, rails meeting, off the section, a short rail.
+- `tests/sweep_two_rails.rs`, from the pin's `tests/sweep_two_rails.rs`:
+  - the planar strip each way round (the closed form at `:130`): bounds at most 1e-9, the sheet
+    `(10 u, 20 v, 0)` to 1e-9;
+  - diverging rails: the far edge is the bump scaled by 2 across, and by 2 (`Scale`) or 1
+    (`Stretch`) in height, to 1e-9;
+  - the curved pair at 1e-3: stations added, nothing raised, the far corners exact;
+  - refusals: a closed profile, one off the rails, rails starting opposite ways.
+- The pin certifies at 1e-6, under the default 1e-5 resolution that `check_tolerance` refuses.
+  The tests therefore run on a document of resolution 1e-7. No bound is loosened.
+
+Open.
+
+- The pin's several-curve profile for the two-rail sweep.
+- A choice of skin degree for the rail lofts and the sweep.
+- The four-rail case is the slowest (3.87 ms), against 113 us for one rail. Its sections are
+  refined to eight spans and it takes a station, but how that time splits between the warp, the
+  skin and the certificate is not measured yet.
+
+Lint fix (MK10c, 11-29): the rail files now pass clippy. They use `scx_num::fmath` for `sin`,
+`cos`, `hypot` and `powi` (01 §8.3), and plain products for squares; no result changed.
+
+### 13.70 BO15 as built (11-29)
+
+**What.** `scx_boolean::split(body, &Tool, cx) -> Result<Sides, BooleanError>` cuts a body
+in one pass and selects twice (§2.4, §2.6). The tool is `Tool::Surface(&Surface)` (a plane)
+or `Tool::Sheet { sheet, facing }`, whose sides are named by the face `facing`'s normal.
+`Sides { done, front, back }` is one walls body that holds both sides as solid regions,
+with the tool's pieces inside the body as the walls between them. `done` is a
+`Done<NoItems>`, so the pieces' origins (operand 0 the body, operand 1 the tool) stay
+readable. It replaces `split_body` (two Booleans on copies), `boolean_with_options(Slice)`
+and `split_body_by_sheet`.
+- Plane: the tool is section's block behind the plane, and the rule keeps the body's
+  cells as solids with walls. Cell A (body only) is the front, and the cell in both is
+  the back. A plane that misses the body leaves it whole, on the side of the box centre.
+- Sheet: faces are kept where both sides are in the body, with no cells. Each region is
+  named by the sheet pieces on its boundary, read from `changes.faces.origins`. The sheet
+  is turned to agree with `facing` by a walk across edges that two faces share.
+- Refusals, under `BooleanRefusal::Split(SplitRefusal)`:
+  - `NotSolid`.
+  - `NotSheet` and `NoFace(face)`.
+  - `Unoriented(face)` for a sheet reached both ways.
+  - `DoesNotDivide` for a region with no sheet piece, or named both ways. This covers a
+    short tool, a nick, and a sheet that misses.
+- A curved tool surface is `BooleanUnsupported::Split(SplitUnsupported::Surface(kind))`.
+
+**Truths (§8.2), tests/split.rs, 11 tests.**
+- vol(front) + vol(back) = vol(body), each side against its closed form. Cases:
+  - a box at an axis plane and at tilted and oblique planes;
+  - a cylinder (across and axial) and a sphere cap;
+  - torus halves and caps of a hollow ball (bodies bounded only by curved faces);
+  - a slotted body with two front regions;
+  - an L cut by its own face extended.
+- A half-space oracle on every vertex of each side.
+- The body is unchanged afterwards.
+- A box cut by an L sheet read from either face: the sides swap.
+- Refusals: not solid, a sphere tool, not a sheet, a face that is not the sheet's.
+- A sheet that ends inside the body or misses it does not divide the body. One that goes
+  across does.
+
+**Work (units, split against the pin's two Booleans: Subtract and Intersect with the
+block).**
+
+| case | split | two Booleans |
+|---|---|---|
+| cube, axis plane | 110 | 176 |
+| cube, tilted through the centre | 236 | 394 |
+| cube, tilted at a corner | 145 | 295 |
+| cube, oblique | 186 | 327 |
+| cylinder across | 37 | 54 |
+| cylinder axial | 94 | 160 |
+| sphere | 41 (17,473 before `by_component`) | 58 |
+| slotted body | 202 | 2,677 |
+| box by an L sheet | 142 | 244 |
+
+Two-operand totals are unchanged: `region_cells` charges nothing, and the regular build
+stays on `Measure::Volume` with its `whole_shell` signs, as the brief asked.
+
+**Choices, for and against.**
+- One walls body for both sides rather than two bodies. For: it is one pass, and the
+  sides share the wall faces, so a caller that wants two bodies copies regions out (BO15b
+  and its callers decide). Against: a caller must pick regions rather than take a body.
+- The plane case uses section's block rather than a half-space operand. For: the block
+  already exists and is tested (`section::tool` is now `pub(crate)`). Against: a far
+  corner of the block depends on the body's box, as in section.
+- `by_component` in `pinch::nest`, for shells that the supporting plane cannot sign. The
+  sphere split had an outside shell bounded only by the sphere face, which went to the
+  volume integral at 17,473 units. The rule works on each connected set of faces: exactly
+  one of the set's shells faces the unbounded part, and it is negative. Two cases sign a
+  shell:
+  - Every other shell of the set is signed: the shell is negative if no other shell is,
+    and positive if one is.
+  - Another shell of the set is negative, or the shell's box falls short of a vertex of
+    the set on some axis: the shell is positive, because the unbounded side's shell reaches
+    every extreme point of the set.
+
+  Passes repeat while they sign something, and each pass charges faces + edges. For: it
+  is exact topology plus conservative boxes, so a derived sign is never wrong. Against: it
+  is a third signing rule to keep correct. A throwaway check against `volume_sign` over the
+  whole scx-boolean suite agreed on every derived sign (8 of 8). It runs only under
+  `Measure::Support`, so only for `cells::shells` callers.
+
+**Deviations.**
+- `region_cells` (build.rs) used to demand that each region be a single cell, the
+  outside included. A split's outside region borders void cells of both kinds (outside
+  both operands, and in the block only). It now labels only solid regions by cell, and
+  requires each void region's faces to face cells that the rule leaves void. Merge tests
+  are unchanged.
+- `Sides` carries `done` rather than a bare body, and `Tool` borrows its surface or sheet.
+- Curved tool surfaces are not answered yet (unsupported, not refused). The plane is the
+  only surface the block covers.
+- Open question 2 (exact extents along the normal for tilted bodies) is not taken up.
+  The tilted cube splits needed no fallback, because the supporting plane or
+  `by_component` signed every shell. So it is listed below.
+
+**Open.**
+- Hollow-ball caps (the plane at z=4) still measure one shell by the integral, at 15,296
+  units. Neither rule settles it: another shell of its set is still pending, and its box
+  is not short of the set's vertices. Exact extents for curved faces (rather than boxes),
+  or carrying `whole_shell` signs into `cells::shells`, would sign it.
+- Open question 2, exact extents along the normal for tilted planar neighbours: a
+  follow-up, with the curved-extent case above.
+- Curved tool surfaces (a cylinder or sphere tool) need a block for the side behind the
+  surface, or the sheet path on a face of the surface.
+- Several tools in one pass (`split_faces`) is BO15b.

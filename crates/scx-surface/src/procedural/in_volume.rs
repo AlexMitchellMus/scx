@@ -246,47 +246,7 @@ impl InVolume {
     /// overflows; [`SurfaceError::Procedural`] with [`ProceduralError::NotFinite`] where the
     /// grown bound is not finite.
     pub(crate) fn transformed(&self, a: &Affine) -> Result<Self, SurfaceError> {
-        if !a.is_finite() {
-            return Err(SurfaceError::MapNotFinite);
-        }
-        let net = self.net.transformed(a).map_err(SurfaceError::Nurbs)?;
-        let lin = [a.x_axis(), a.y_axis(), a.z_axis()];
-        let t = a.translation_part();
-        let norm = lin
-            .iter()
-            .flat_map(|c| [c.x, c.y, c.z])
-            .fold(Ivl::from(0.0), |s, x| s + Ivl::from(x).sqr())
-            .sqrt();
-        let mut delta2 = Ivl::from(0.0);
-        let homogeneous = net.weights().zip(net.weighted_points());
-        let old = self.net.points().points();
-        for (k, (&[px, py, pz], &q)) in old.iter().zip(net.points().points()).enumerate() {
-            let (px, py, pz) = (Ivl::from(px), Ivl::from(py), Ivl::from(pz));
-            let image = |t: f64, x: f64, y: f64, z: f64| {
-                Ivl::from(t) + px * Ivl::from(x) + py * Ivl::from(y) + pz * Ivl::from(z)
-            };
-            let [x, y, z] = lin;
-            let exact = [
-                image(t.x, x.x, y.x, z.x),
-                image(t.y, x.y, y.y, z.y),
-                image(t.z, x.z, y.z, z.z),
-            ];
-            // A rational net's effective point is its homogeneous point over its weight.
-            let eff = match homogeneous {
-                Some((w, wp)) => {
-                    let wk = Ivl::from(w.points().get(k).copied().unwrap_or(f64::NAN));
-                    let h = wp.points().get(k).copied().unwrap_or([f64::NAN; 3]);
-                    h.map(|c| Ivl::from(c) / wk)
-                }
-                None => q.map(Ivl::from),
-            };
-            let e2 = eff
-                .iter()
-                .zip(exact)
-                .fold(Ivl::from(0.0), |s, (&e, x)| s + (e - x).sqr());
-            delta2 = Ivl::new(delta2.lo.max(e2.lo), delta2.hi.max(e2.hi));
-        }
-        let bound = (norm * Ivl::from(self.bound) + Ivl::from(delta2.hi).sqrt()).hi;
+        let (net, bound) = mapped(&self.net, self.bound, a)?;
         if !bound.is_finite() {
             return Err(SurfaceError::Procedural(ProceduralError::NotFinite));
         }
@@ -297,6 +257,63 @@ impl InVolume {
             ..self.clone()
         })
     }
+}
+
+/// A fitted net under `a`, with no refit: its control points mapped and its bound `b` grown
+/// to `|A| b + delta`, for `|A|` the Frobenius norm of the linear part and `delta` the
+/// largest gap between a mapped control point and its exact image (outward intervals). The
+/// grown bound may be infinite; the caller decides.
+///
+/// # Errors
+///
+/// [`SurfaceError::MapNotFinite`]; [`SurfaceError::Nurbs`] where a mapped point overflows.
+pub(super) fn mapped(
+    old_net: &NurbsSurface<3>,
+    old_bound: f64,
+    a: &Affine,
+) -> Result<(NurbsSurface<3>, f64), SurfaceError> {
+    if !a.is_finite() {
+        return Err(SurfaceError::MapNotFinite);
+    }
+    let net = old_net.transformed(a).map_err(SurfaceError::Nurbs)?;
+    let lin = [a.x_axis(), a.y_axis(), a.z_axis()];
+    let t = a.translation_part();
+    let norm = lin
+        .iter()
+        .flat_map(|c| [c.x, c.y, c.z])
+        .fold(Ivl::from(0.0), |s, x| s + Ivl::from(x).sqr())
+        .sqrt();
+    let mut delta2 = Ivl::from(0.0);
+    let homogeneous = net.weights().zip(net.weighted_points());
+    let old = old_net.points().points();
+    for (k, (&[px, py, pz], &q)) in old.iter().zip(net.points().points()).enumerate() {
+        let (px, py, pz) = (Ivl::from(px), Ivl::from(py), Ivl::from(pz));
+        let image = |t: f64, x: f64, y: f64, z: f64| {
+            Ivl::from(t) + px * Ivl::from(x) + py * Ivl::from(y) + pz * Ivl::from(z)
+        };
+        let [x, y, z] = lin;
+        let exact = [
+            image(t.x, x.x, y.x, z.x),
+            image(t.y, x.y, y.y, z.y),
+            image(t.z, x.z, y.z, z.z),
+        ];
+        // A rational net's effective point is its homogeneous point over its weight.
+        let eff = match homogeneous {
+            Some((w, wp)) => {
+                let wk = Ivl::from(w.points().get(k).copied().unwrap_or(f64::NAN));
+                let h = wp.points().get(k).copied().unwrap_or([f64::NAN; 3]);
+                h.map(|c| Ivl::from(c) / wk)
+            }
+            None => q.map(Ivl::from),
+        };
+        let e2 = eff
+            .iter()
+            .zip(exact)
+            .fold(Ivl::from(0.0), |s, (&e, x)| s + (e - x).sqr());
+        delta2 = Ivl::new(delta2.lo.max(e2.lo), delta2.hi.max(e2.hi));
+    }
+    let bound = (norm * Ivl::from(old_bound) + Ivl::from(delta2.hi).sqrt()).hi;
+    Ok((net, bound))
 }
 
 /// The definition alone, borrowed: what a fit reads before the value is built.
@@ -337,7 +354,7 @@ impl Def<'_> {
 }
 
 /// `a(p)` in any ring, in [`Affine::apply`]'s order.
-fn placed<T: Ring>(a: &Affine, p: Point3<T>) -> Point3<T> {
+pub(super) fn placed<T: Ring>(a: &Affine, p: Point3<T>) -> Point3<T> {
     let ([x, y, z], t) = ([a.x_axis(), a.y_axis(), a.z_axis()], a.translation_part());
     let l = T::lift;
     Point3::new(

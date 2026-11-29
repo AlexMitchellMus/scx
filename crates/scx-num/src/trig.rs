@@ -28,6 +28,17 @@
 //! besides: the range a value spans, to pick the pieces it meets, and the knot difference a
 //! basis divides by, which an interval takes exactly rather than as a sum of two intervals
 //! that grows with the parameter's width.
+//!
+//! [`Elem`] is the transcendental half of [`Trig`] without [`Ranged`]: the same four functions
+//! over any ring with a negation. A ring of points with derivatives (a forward dual over many
+//! variables, research 79 SK1) has no range to span, so it cannot be [`Ranged`], yet a residual
+//! written over `T: Elem` runs on it as well as on `f64` and [`Ivl`]. Every [`Trig`] ring is an
+//! [`Elem`] through one blanket impl that calls the [`Trig`] function, so a ring implements
+//! exactly one of the two: [`Trig`] when it spans ranges, [`Elem`] alone when it does not.
+//! [`Trig`] keeps its own methods, so `Trig::sin_cos(x)`, `<Ivl as Trig>::atan2(y, x)` and
+//! `x.sqrt()` with only [`Trig`] imported read as before. A module that imports both traits and
+//! calls one of the four on a concrete ring must name the trait (`Trig::sqrt(x)`), as two
+//! traits then offer the method.
 
 use core::ops::Neg;
 
@@ -149,6 +160,46 @@ pub trait Trig: Ranged {
     /// rule on those, whole where the box holds the origin.
     #[must_use]
     fn atan2(y: Self, x: Self) -> Self;
+}
+
+/// The transcendental half of [`Trig`] without [`Ranged`]: a ring with sine and cosine, their
+/// hyperbolic twins, the square root and the angle of a point. Every [`Trig`] ring is one
+/// (the blanket impl below); a ring of points with derivatives, which spans no range,
+/// implements this alone.
+pub trait Elem: Ring + Neg<Output = Self> {
+    /// `(sin x, cos x)`, as [`Trig::sin_cos`].
+    fn sin_cos(self) -> (Self, Self);
+
+    /// `(sinh x, cosh x)`, as [`Trig::sinh_cosh`].
+    fn sinh_cosh(self) -> (Self, Self);
+
+    /// The square root, as [`Trig::sqrt`].
+    #[must_use]
+    fn sqrt(self) -> Self;
+
+    /// The angle of `(x, y)` in `[-pi, pi]`, as [`Trig::atan2`].
+    #[must_use]
+    fn atan2(y: Self, x: Self) -> Self;
+}
+
+/// Each function is the ring's [`Trig`] one, called directly.
+impl<T: Trig> Elem for T {
+    #[inline]
+    fn sin_cos(self) -> (Self, Self) {
+        Trig::sin_cos(self)
+    }
+    #[inline]
+    fn sinh_cosh(self) -> (Self, Self) {
+        Trig::sinh_cosh(self)
+    }
+    #[inline]
+    fn sqrt(self) -> Self {
+        Trig::sqrt(self)
+    }
+    #[inline]
+    fn atan2(y: Self, x: Self) -> Self {
+        Trig::atan2(y, x)
+    }
 }
 
 impl Trig for f64 {
@@ -418,5 +469,110 @@ mod tests {
         assert_eq!(Trig::sin_cos(Ivl::new(0.0, f64::INFINITY)), (unit, unit));
         assert_eq!(Trig::sin_cos(Ivl::new(f64::NAN, 1.0)).0, Ivl::whole());
         assert_eq!(-Ivl::new(1.0, 2.0), Ivl::new(-2.0, -1.0));
+    }
+
+    /// A one-variable forward dual `v + d·ε`: a ring of points with a derivative, which spans
+    /// no range, so it implements [`Elem`] and not [`Ranged`] (research 79 SK0).
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct Dual(f64, f64);
+
+    impl core::ops::Add for Dual {
+        type Output = Self;
+        fn add(self, o: Self) -> Self {
+            Dual(self.0 + o.0, self.1 + o.1)
+        }
+    }
+    impl core::ops::Sub for Dual {
+        type Output = Self;
+        fn sub(self, o: Self) -> Self {
+            Dual(self.0 - o.0, self.1 - o.1)
+        }
+    }
+    impl core::ops::Mul for Dual {
+        type Output = Self;
+        fn mul(self, o: Self) -> Self {
+            Dual(self.0 * o.0, self.0 * o.1 + self.1 * o.0)
+        }
+    }
+    impl core::ops::Div for Dual {
+        type Output = Self;
+        fn div(self, o: Self) -> Self {
+            Dual(self.0 / o.0, (self.1 * o.0 - self.0 * o.1) / (o.0 * o.0))
+        }
+    }
+    impl Neg for Dual {
+        type Output = Self;
+        fn neg(self) -> Self {
+            Dual(-self.0, -self.1)
+        }
+    }
+    impl Ring for Dual {
+        fn lift(d: f64) -> Self {
+            Dual(d, 0.0)
+        }
+    }
+    impl Elem for Dual {
+        fn sin_cos(self) -> (Self, Self) {
+            let (s, c) = Trig::sin_cos(self.0);
+            (Dual(s, c * self.1), Dual(c, -s * self.1))
+        }
+        fn sinh_cosh(self) -> (Self, Self) {
+            let (s, c) = Trig::sinh_cosh(self.0);
+            (Dual(s, c * self.1), Dual(c, s * self.1))
+        }
+        fn sqrt(self) -> Self {
+            let r = Trig::sqrt(self.0);
+            Dual(r, self.1 / (2.0 * r))
+        }
+        fn atan2(y: Self, x: Self) -> Self {
+            let r2 = x.0 * x.0 + y.0 * y.0;
+            Dual(<f64 as Trig>::atan2(y.0, x.0), (x.0 * y.1 - y.0 * x.1) / r2)
+        }
+    }
+
+    /// A residual written over the residual bound alone: the distance from the origin to the
+    /// point at angle `t` on the ellipse `(a cos t, b sin t)`, plus that point's polar angle and
+    /// a hyperbolic term, so all four functions are used.
+    fn residual<T: Elem>(t: T, a: f64, b: f64) -> T {
+        let (s, c) = t.sin_cos();
+        let (x, y) = (T::lift(a) * c, T::lift(b) * s);
+        let (sh, _) = (t * T::lift(0.1)).sinh_cosh();
+        (x * x + y * y).sqrt() + T::atan2(y, x) - sh
+    }
+
+    #[test]
+    fn a_dual_runs_a_residual_through_elem() {
+        let (a, b) = (3.0, 2.0);
+        for t in [0.1, 0.7, 1.3, -0.4] {
+            let r = residual(Dual(t, 1.0), a, b);
+            let (s, c) = crate::fmath::sin_cos(t);
+            let rho = (a * a * c * c + b * b * s * s).sqrt();
+            let value = rho + crate::fmath::atan2(b * s, a * c) - crate::fmath::sinh(0.1 * t);
+            // d/dt: rho' = (b² − a²) s c / rho; atan2' = a b / (a² c² + b² s²); sinh' = 0.1 cosh.
+            let slope = (b * b - a * a) * s * c / rho + a * b / (rho * rho)
+                - 0.1 * crate::fmath::cosh(0.1 * t);
+            assert!((r.0 - value).abs() < 1e-14, "{t}: {} vs {value}", r.0);
+            assert!((r.1 - slope).abs() < 1e-13, "{t}: {} vs {slope}", r.1);
+        }
+    }
+
+    #[test]
+    fn trig_rings_run_the_residual_as_trig() {
+        // f64 through `Elem` is the `Trig` evaluation, bit for bit.
+        fn by_trig<T: Trig>(t: T, a: f64, b: f64) -> T {
+            let (s, c) = Trig::sin_cos(t);
+            let (x, y) = (T::lift(a) * c, T::lift(b) * s);
+            let (sh, _) = Trig::sinh_cosh(t * T::lift(0.1));
+            Trig::sqrt(x * x + y * y) + <T as Trig>::atan2(y, x) - sh
+        }
+        for t in [0.1, 0.7, 1.3, -0.4] {
+            assert_eq!(
+                residual(t, 3.0, 2.0).to_bits(),
+                by_trig(t, 3.0, 2.0).to_bits()
+            );
+            let i = Ivl::new(t, t + 1e-3);
+            assert_eq!(residual(i, 3.0, 2.0), by_trig(i, 3.0, 2.0));
+            assert!(holds(residual(i, 3.0, 2.0), residual(t, 3.0, 2.0)));
+        }
     }
 }

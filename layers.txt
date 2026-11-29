@@ -8,6 +8,7 @@ scx-nurbs-surface
 scx-curve
 scx-planar
 scx-sheetmetal
+scx-teeth
 scx-dxf
 scx-surface
 scx-ssi
