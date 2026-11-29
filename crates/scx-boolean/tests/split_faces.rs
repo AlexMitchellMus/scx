@@ -3,7 +3,9 @@
 //! (their areas add to the face's, each against its closed form), the body's volume is
 //! unchanged, a tool that ends inside a face is refused as stopping short when nothing is
 //! split, and one pass of several tools gives the faces that one tool at a time gives
-//! (the pin's way, `O/split.rs:282`), with the work of both counted. No answer is read
+//! (the pin's way, `O/split.rs:282`), with the work of both counted. Each new edge names
+//! the tools that made it (`BO15c`), and tools whose cuts are one stretch make one edge,
+//! while a part-way overlap is refused. No answer is read
 //! from the pin; its `faces_by_a_plane`, `faces_by_two_planes_in_turn`,
 //! `faces_missed_by_the_tool`, `bad_asks_are_refused`, `the_body_stays_as_it_was` and
 //! `a_tool_that_ends_inside_a_face_stops_short` are ported.
@@ -23,8 +25,8 @@ use scx_boolean::{
 };
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
 use scx_brep::{
-    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, RegionId, ShellRecord,
-    VertexId, VertexRecord,
+    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, FaceRecord, Operand,
+    Origin, RegionId, ShellRecord, VertexId, VertexRecord,
 };
 use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
@@ -457,10 +459,119 @@ fn crossings_on_a_curved_face() {
     }
 }
 
+/// The tools (by operand: tool `i` is `i + 1`) a new edge's origins name, ascending.
+fn tools_of(done: &Done<scx_boolean::NoItems>, e: EdgeId) -> Vec<u32> {
+    let Some(origins) = done.changes.edges.origins(e) else {
+        return Vec::new();
+    };
+    let mut out: Vec<u32> = origins
+        .iter()
+        .filter_map(|o| match *o {
+            Origin::Operand(op, Entity::Face(_)) => Some(op.raw()),
+            _ => None,
+        })
+        .collect();
+    out.dedup();
+    out
+}
+
+/// The point half way along an edge of the result.
+fn mid_of(done: &Done<scx_boolean::NoItems>, e: EdgeId) -> Point3 {
+    let edge = done.body.edge(e).unwrap();
+    let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
+        panic!("a cut is a curve");
+    };
+    curve.point(0.5 * (interval.min() + interval.max()))
+}
+
+/// Each edge of the result some tool made, with the tools it names.
+fn made(done: &Done<scx_boolean::NoItems>) -> Vec<(EdgeId, Vec<u32>)> {
+    done.body
+        .edges()
+        .map(|e| (e.id(), tools_of(done, e.id())))
+        .filter(|(_, t)| !t.is_empty())
+        .collect()
+}
+
 #[test]
-fn tools_that_share_a_stretch_are_refused() {
-    // x = 3 and y = 4 both cut the side along the line (3, 4, z).
-    let body = rod(Document::default());
+fn each_cut_names_the_tool_that_made_it() {
+    let doc = Document::default();
+    let body = cuboid([0.0; 3], [10.0; 3], doc);
+    let top = face_at(&body, 2, 10.0);
+    let (x, y) = (
+        plane([3.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
+        plane([0.0, 4.0, 0.0], [0.0, 1.0, 0.0]),
+    );
+    let done = cut(&body, &[top], &[Tool::Surface(&x), Tool::Surface(&y)]).unwrap();
+    let cuts = made(&done);
+    // Each plane's cut, parted where the other crosses it: two edges each.
+    assert_eq!(cuts.len(), 4, "{cuts:?}");
+    for (e, tools) in &cuts {
+        let m = mid_of(&done, *e);
+        match tools.as_slice() {
+            [1] => close(m.x, 3.0),
+            [2] => close(m.y, 4.0),
+            other => panic!("edge {e:?} names {other:?}"),
+        }
+        // Each is also a part of the top face.
+        let origins = done.changes.edges.origins(*e).unwrap();
+        assert!(origins.contains(Origin::Face(top)), "{origins:?}");
+    }
+    // The vertex where they cross is made by both; those on the top's edges by one, and
+    // pieces of the edge besides.
+    let mut crossing = 0;
+    for v in done.body.vertices() {
+        let Some(origins) = done.changes.vertices.origins(v.id()) else {
+            continue;
+        };
+        let ops: Vec<u32> = origins
+            .iter()
+            .filter_map(|o| match *o {
+                Origin::Operand(op, _) => Some(op.raw()),
+                _ => None,
+            })
+            .collect();
+        if ops == [1, 2] {
+            crossing += 1;
+            let p = v.point();
+            close(p.x, 3.0);
+            close(p.y, 4.0);
+        } else {
+            assert_eq!(ops.len(), 1, "{origins:?}");
+            assert!(
+                origins.iter().any(|o| matches!(o, Origin::Edge(_))),
+                "{origins:?}"
+            );
+        }
+    }
+    assert_eq!(crossing, 1);
+    // A sheet's cut names the sheet's face it lies on.
+    let (strip, sf) = sheet(&[(&STRIP, [1.0, 0.0, 0.0])], doc);
+    let tool = Tool::Sheet {
+        sheet: &strip,
+        facing: sf[0],
+    };
+    let y5 = plane([0.0, 5.0, 0.0], [0.0, 1.0, 0.0]);
+    let done = cut(&body, &[top], &[Tool::Surface(&y5), tool]).unwrap();
+    let from_strip: Vec<EdgeId> = made(&done)
+        .into_iter()
+        .filter(|(_, t)| t == &[2])
+        .map(|(e, _)| e)
+        .collect();
+    assert_eq!(from_strip.len(), 1);
+    let origins = done.changes.edges.origins(from_strip[0]).unwrap();
+    assert!(
+        origins.contains(Origin::Operand(Operand::from_raw(2), Entity::Face(sf[0]))),
+        "{origins:?}"
+    );
+    close(mid_of(&done, from_strip[0]).x, 5.0);
+}
+
+#[test]
+fn tools_on_one_stretch_make_one_edge_of_both() {
+    // x = 3 and y = 4 both cut the side along the line (3, 4, z): one edge, made by both.
+    let doc = Document::default();
+    let body = rod(doc);
     let side = body
         .faces()
         .find(|f| !matches!(f.surface(), Surface::Plane(_)))
@@ -470,11 +581,61 @@ fn tools_that_share_a_stretch_are_refused() {
         plane([3.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
         plane([0.0, 4.0, 0.0], [0.0, 1.0, 0.0]),
     );
+    let tools = [Tool::Surface(&x), Tool::Surface(&y)];
+    let done = cut(&body, &[side], &tools).unwrap();
+    covers(&body, &[side], &done);
+    // The side parted at the angles of (3, 4), (3, -4) and (-3, 4); the piece across the
+    // seam (angle 0) is two faces, as stage 5 leaves it (75 §13.70b).
+    let a = |x: f64, y: f64| scx_num::fmath::atan2(y, x);
+    let turns = [
+        a(3.0, 4.0),
+        -a(3.0, -4.0),
+        a(-3.0, 4.0) - a(3.0, 4.0),
+        2.0 * PI - (a(-3.0, 4.0) - a(3.0, -4.0)),
+    ];
+    let mut w: Vec<f64> = turns.iter().map(|t| t * 5.0 * 10.0).collect();
+    same(&piece_areas(&done, side), want(&mut w));
+    let cuts = made(&done);
+    assert_eq!(cuts.len(), 3, "{cuts:?}");
+    let both: Vec<_> = cuts.iter().filter(|(_, t)| t == &[1, 2]).collect();
+    assert_eq!(both.len(), 1, "{cuts:?}");
+    let m = mid_of(&done, both[0].0);
+    close(m.x, 3.0);
+    close(m.y, 4.0);
+    // As one tool at a time gives it.
+    let (seq, groups, _) = in_turn(&body, &[side], &tools);
+    assert_eq!(done.body.faces().len(), seq.faces().len());
+    let mut g: Vec<f64> = groups[0].iter().map(|&p| area(&seq, p)).collect();
+    g.sort_by(f64::total_cmp);
+    same(&piece_areas(&done, side), &g);
+    // The same plane twice: one cut, made by both.
+    let done = cut(&body, &[side], &[Tool::Surface(&x), Tool::Surface(&x)]).unwrap();
+    covers(&body, &[side], &done);
+    // Two regions, the one across the seam two faces.
+    assert_eq!(pieces(&done, side).len(), 3);
+    let cuts = made(&done);
+    assert!(cuts.iter().all(|(_, t)| t == &[1, 2]), "{cuts:?}");
+    assert_eq!(cuts.len(), 2);
+}
+
+#[test]
+fn tools_sharing_part_of_a_stretch_are_refused() {
+    // The strip's cut of the top runs from y = 0 to 5 along the plane x = 5's, which runs
+    // on to y = 10: neither is the other's stretch whole.
+    let doc = Document::default();
+    let body = cuboid([0.0; 3], [10.0; 3], doc);
+    let top = face_at(&body, 2, 10.0);
+    let (strip, sf) = sheet(&[(&STRIP, [1.0, 0.0, 0.0])], doc);
+    let tool = Tool::Sheet {
+        sheet: &strip,
+        facing: sf[0],
+    };
+    let x5 = plane([5.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
     assert_eq!(
-        cut(&body, &[side], &[Tool::Surface(&x), Tool::Surface(&y)]).unwrap_err(),
+        cut(&body, &[top], &[Tool::Surface(&x5), tool]).unwrap_err(),
         BooleanError::Refused(BooleanRefusal::Split(SplitRefusal::ToolsOverlap {
             tools: [0, 1],
-            face: side
+            face: top
         }))
     );
 }

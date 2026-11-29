@@ -18,7 +18,9 @@
 //!    along a circle or an ellipse, so its roots are exact on any face, each kept if it
 //!    lies on the plane's section. Otherwise, on a planar face, lines and circles are
 //!    crossed by `scx_planar::crossings`, so each crossing is certified. Sections that
-//!    share a stretch are refused ([`SplitRefusal::ToolsOverlap`]); other crossings wait
+//!    are one stretch (the same ends, and points along each on the other) are one cut,
+//!    made by every tool on it; sections that share only part of a stretch are refused
+//!    ([`SplitRefusal::ToolsOverlap`]); other crossings wait
 //!    ([`SplitUnsupported::Crossing`]).
 //! 3. **What cuts nothing.** A section with an end inside the face that no other section
 //!    reaches (a tool that stops short) cuts nothing off and is dropped, until none is left.
@@ -29,6 +31,10 @@
 //!    cut where a section meets them, each section a new edge, each face traced into the
 //!    regions its sections bound. The tools' faces are not in the result, and nothing is
 //!    classified: the body's material and outward sense are as they were.
+//! 5. **Lineage.** Each cut's edge is a part of its face (stage 5's `Origin::Face`) and is
+//!    made by each tool on it: `Origin::Operand(i + 1, Face(g))` for tool `i`'s face `g`,
+//!    as stage 5 names an operand's face for a boolean's section. A new vertex a cut ends
+//!    at names the same, so a crossing names both tools.
 //!
 //! So each tool is intersected with the asked faces once, never with another tool's
 //! pieces, and the body is edited once.
@@ -36,7 +42,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, Draft, FaceId, Operand};
+use scx_brep::{Brep, Draft, Entity, FaceId, Operand, Origin};
 use scx_curve::Curve;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
@@ -51,7 +57,7 @@ use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupport
 use crate::faceface::{FaceFace, Section, face_face};
 use crate::geom::{Operands, Side, face_foot};
 use crate::given::Given;
-use crate::imprint::imprint as stage5;
+use crate::imprint::{draft_defect, imprint as stage5};
 use crate::imprint_curves::{place, segment};
 use crate::imprint_op::finish_target;
 use crate::pairs::face_pairs;
@@ -96,6 +102,8 @@ struct Cut {
     face: FaceId,
     /// The tool's face it lies on.
     tool_face: FaceId,
+    /// Other tools' cuts on the same stretch, merged into this one: each tool and its face.
+    also: Vec<(usize, FaceId)>,
     curve: Curve,
     t: Extent1d,
     contact: Contact,
@@ -113,6 +121,13 @@ struct Cut {
 /// cuts nothing off and is not written. When no tool crosses an asked face, the body is
 /// returned as it was, `changes` empty.
 ///
+/// Each new edge a tool made, and each new vertex where its cut ends, has
+/// `Origin::Operand(Operand::from_raw(i + 1), Entity::Face(g))` among its origins in
+/// [`Done::changes`] for tool `i`: `g` is the sheet's face the cut lies on, or for a plane
+/// the face on the plane of the block it is met as (as [`section`](crate::section)'s
+/// lineage names it). Tools whose cuts of a face are one stretch make one edge, and it
+/// names each of them.
+///
 /// A [`Tool::Sheet`]'s `facing` names sides for [`split`](crate::split) and is not read
 /// here.
 ///
@@ -120,8 +135,9 @@ struct Cut {
 ///
 /// - [`SplitRefusal`] (as [`BooleanRefusal::Split`]): no face or no tool; a face that is
 ///   not the body's, or asked twice; a tool sheet that is not a sheet; two tools whose
-///   cuts share a stretch of a face; and [`SplitRefusal::ToolStopsShort`] when no face is
-///   split but a tool ends inside a face (the first such tool, then face).
+///   cuts share part of a stretch of a face, one running on past the other; and [`SplitRefusal::ToolStopsShort`] when no face is
+///   split but a tool ends inside a face (the first such tool, then face). Two tools whose
+///   cuts are the same stretch are not refused: they make one edge.
 /// - [`SplitUnsupported`] (as [`BooleanUnsupported::Split`]): a surface that is not a
 ///   plane, or two tools' cuts that may cross on a face where crossings are not computed
 ///   yet (a curved face, or curves other than lines and circles).
@@ -200,6 +216,7 @@ pub fn split_faces(
                 tool: i,
                 face,
                 tool_face,
+                also: Vec::new(),
                 curve: s.curve,
                 t: s.t,
                 contact: s.contact,
@@ -244,7 +261,23 @@ pub fn split_faces(
             .collect(),
         ..FaceFace::default()
     };
-    let m = stage5(ops, &found, &ff, doc, &mut budget, cx.stop)?;
+    let mut m = stage5(ops, &found, &ff, doc, &mut budget, cx.stop)?;
+    // 5. Lineage: each cut's edge, and each new vertex it ends at, from its tools' faces.
+    if m.sections.len() != cuts.len() {
+        return Err(defect());
+    }
+    for (c, &e) in cuts.iter().zip(&m.sections) {
+        for (tool, face) in core::iter::once((c.tool, c.tool_face)).chain(c.also.iter().copied()) {
+            let from = Origin::Operand(operand(tool), Entity::Face(face));
+            m.draft.derive(e, from).map_err(draft_defect)?;
+            for k in c.ends.into_iter().flatten() {
+                let v = *m.points.get(k).ok_or_else(defect)?;
+                if body.vertex(v).is_none() {
+                    m.draft.derive(v, from).map_err(draft_defect)?;
+                }
+            }
+        }
+    }
     let any_split = faces
         .iter()
         .any(|f| m.pieces.get(&(Side::A, *f)).is_some_and(|p| p.len() > 1));
@@ -447,6 +480,24 @@ fn closed(held: &[Option<Held<'_>>], c: &Cut, d: &Cut, coin: f64) -> Option<Meet
     None
 }
 
+/// Whether `c` and `d`, found to share a stretch, are that stretch whole: the same ends
+/// (or both a whole turn with none), and points along each lying on the other. Two
+/// sections of one face lying in one tool's plane are pieces of one curve, the face's
+/// section by that plane, so their ends and a point inside settle it.
+fn same_stretch(c: &Cut, d: &Cut, coin: f64) -> bool {
+    let ends = match (c.ends, d.ends) {
+        (Some([a, b]), Some([x, y])) => (a == x && b == y) || (a == y && b == x),
+        (None, None) => whole(c) && whole(d),
+        _ => false,
+    };
+    ends && [(c, d), (d, c)].iter().all(|(x, y)| {
+        [0.25, 0.5, 0.75].iter().all(|f| {
+            let s = x.t.min() + (x.t.max() - x.t.min()) * f;
+            on_cut(y, x.curve.point(s), coin)
+        })
+    })
+}
+
 /// Whether the cut runs a whole turn with no point on it.
 fn whole(c: &Cut) -> bool {
     c.ends.is_none() && c.t.length() >= FULL_TURN
@@ -476,7 +527,7 @@ fn param(c: &Cut, p: Point3) -> f64 {
 fn crossed(
     body: &Brep,
     held: &[Option<Held<'_>>],
-    cuts: Vec<Cut>,
+    mut cuts: Vec<Cut>,
     points: &mut Vec<Point>,
     coin: f64,
     budget: &mut scx_num::budget::Budget,
@@ -488,6 +539,9 @@ fn crossed(
     }
     // Each cut's points inside it, by index into `points`.
     let mut marks: Vec<Vec<usize>> = vec![Vec::new(); cuts.len()];
+    // Cuts on the same stretch as an earlier one: (kept, dropped).
+    let mut twins: Vec<(usize, usize)> = Vec::new();
+    let mut gone: BTreeSet<usize> = BTreeSet::new();
     for (&face, ks) in &by_face {
         let tools: BTreeSet<usize> = ks
             .iter()
@@ -507,7 +561,7 @@ fn crossed(
                 let (Some(c), Some(d)) = (cuts.get(i), cuts.get(j)) else {
                     return Err(defect());
                 };
-                if c.tool == d.tool {
+                if c.tool == d.tool || gone.contains(&i) || gone.contains(&j) {
                     continue;
                 }
                 budget.charge(1)?;
@@ -521,6 +575,11 @@ fn crossed(
                         )?,
                     };
                 let Meet::At(at) = meet else {
+                    if same_stretch(c, d, coin) {
+                        twins.push((i, j));
+                        gone.insert(j);
+                        continue;
+                    }
                     return Err(overlap());
                 };
                 for p3 in at {
@@ -550,9 +609,19 @@ fn crossed(
             }
         }
     }
+    // Each dropped twin's tools go to the cut kept in its place.
+    for &(keep, drop) in &twins {
+        let d = cuts.get(drop).ok_or_else(defect)?;
+        let mut more = vec![(d.tool, d.tool_face)];
+        more.extend(d.also.iter().copied());
+        cuts.get_mut(keep).ok_or_else(defect)?.also.extend(more);
+    }
     // Each cut at its marks.
     let mut out = Vec::with_capacity(cuts.len());
-    for (c, ms) in cuts.into_iter().zip(marks) {
+    for (n, (c, ms)) in cuts.into_iter().zip(marks).enumerate() {
+        if gone.contains(&n) {
+            continue;
+        }
         if ms.is_empty() {
             out.push(c);
             continue;

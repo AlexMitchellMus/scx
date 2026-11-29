@@ -6822,11 +6822,11 @@ centroids (74's row asked for overlap by a planar Boolean, which this is).
 
 1. Cones, tori and NURBS pairs are `Unsettled`. Cones of one apex and angle chart as a
    plane sector; tori by `(R phi, r theta)` when both radii match. Wanted by a flush join on
-   countersinks?
+   countersinks? Cones and tori settled by BW3c (§48c).
 2. A round face bounded by two whole circles and no seam (a girdle from a constructor that
    splits no seam) is `Loops`: the chart needs a cut. None of ours make one.
 3. The overlay runs at `a`'s resolution; with bodies of different resolutions, the coarser
-   would be safer. Same for `within` vs res.
+   would be safer. Same for `within` vs res. Settled by BW3c (§48c): the coarser.
 4. flush join (step 7) wants an inside point per region; `scx_planar` gives regions, a point
    inside one is a follow-up there.
 5. `faces_within` has no cut cells, so a big face against many small ones bounds each small
@@ -6843,6 +6843,202 @@ exactly as before.
 ### 48b.8 Proposed 04 row
 
 | 11-29 | (For the owner's review) BW3b: `scx_bodyq::flush_contact(&Brep, &Brep, budget, stop) -> FlushContact { flush: Vec<Flush { a, b, chart, overlap: Vec<Region>, area }>, unsettled: Vec<Unsettled { a, b, why: FlushDoubt }> }` replaces the centroid test (`flush_contact_points`): candidates by `faces_within` (BW3's face trees and bounds, every pair within the coarser coincidence), one surface turned over decided in closed form for plane, cylinder and sphere pairs, the overlap by `scx_planar::boolean` in a millimetre chart of the first face (the second repeated a turn either way), area exact. Anything else is `Unsettled`, never guessed. The planar region Boolean moves from scx-boolean into scx-planar (`boolean`, `RegionOp`, `RegionPiece`, `RegionBooleanError`), which scx-boolean now calls. | For: the overlap is proved, not sampled (the pin took level faces side by side for flush and capped at 8); one copy of the region Boolean, reachable from bodyq's layer; deterministic answer and work; `contact` untouched. Against: cones, tori, NURBS and slanted pcurves on round faces are unsettled; scx-planar's public surface grows by the arrangement; a small copy of `face_region` in bodyq. | 74 §48b |
+
+## 48c. BW3c as built (11-29)
+
+BW3b's open questions 1 and 3: `flush_contact` now settles cone pairs and torus pairs in
+closed form, and runs the overlay at the coarser of the two bodies' resolutions. A frustum in
+a countersink and a torus in a matching concave seat now get exact areas. Before this change
+both came back `Unsettled(Surface)`.
+
+### 48c.1 What changed
+
+- `Chart` has two new variants, each with `place`:
+  - `Chart::Cone { frame, half_angle, scale }`. The chart is `(s phi, l)`: `l` is the distance
+    from the apex along the ruling and `s` is millimetres of `x` per radian. The frame sits at
+    the apex with its z into the nappe; the half-angle is unsigned.
+  - `Chart::Torus { frame, major, minor }`. The chart is `(R phi, r theta)`, with `theta`
+    measured round the tube from its outer equator toward z.
+- `Chart` is not `#[non_exhaustive]`, so a downstream exhaustive `match` breaks. No caller
+  outside bodyq matches on it.
+- **One surface.**
+  - Cones: the apexes must be within the coincidence, the axes must point into the nappe the
+    same way with tilt at most `CREASE`, and the half-angles must agree. The bound is
+    `|apex_a - apex_b| + (sin tilt + |alpha_a - alpha_b|) * reach <= within`.
+  - Tori: the bound is `|Oa - Ob| + sin tilt * reach + |Ra - Rb| + |ra - rb| <= within`.
+  - Both kinds need one face convex and one concave at the sampled point. On a cone this is
+    the normal against the off-axis direction. On a torus it is the normal against the
+    direction from the tube's centre circle.
+- **Overlap.**
+  - A cone's step map samples its points 1 mm and 2 mm from the axis, because the angle about
+    the axis is undefined at the apex. The cone's own `v` scales to `l` by
+    `1 / cos(alpha)`.
+  - A torus's step map uses both STEP angles.
+  - The second face is repeated a turn either way along x (`2 pi s` on a cone, `2 pi R` on a
+    torus). On a torus it is also repeated round the tube along y (`2 pi r`), keeping every
+    combination that overlaps the first face's span.
+- **Area.** It is Green's integral of `P dx` along each line of the overlap, exact for lines:
+  - cone: `P = -sin(alpha) y^2 / (2 s)`;
+  - torus: `P = -(y + (r^2 / R) sin(y / r))`.
+  The sphere's integral is unchanged, now written in the same form.
+- **Resolution.** `res` is the coarser of `a.resolution()` and `b.resolution()` (it was `a`'s),
+  matching the coincidence.
+
+### 48c.2 Decisions (for and against)
+
+1. **The cone chart is `(s phi, l)`, a rectangle like the cylinder's, not the plane sector
+   (the cone's development).** The sector is isometric, so its area would fall out of
+   `Region::area`. In it, circles about the axis become arcs about the apex, and rulings
+   become rays from the apex.
+   - For the rectangle:
+     - Rulings and circles are vertical and horizontal lines, as on the cylinder, so
+       `round_loops`, its axis snapping and the shift by whole turns are reused as they are.
+     - A turn is a translation. In the sector it is a rotation by `2 pi sin(alpha)` about the
+       apex.
+     - Copies never wrap. In the sector, once `sin(alpha) > 1/2`, a face plus a rotated copy
+       spans more than `2 pi`, so a copy can land on the first face where the faces do not
+       meet on the cone. That needs cuts the rectangle never needs.
+   - Against:
+     - The chart does not keep area, so the area needs its own integral (one line of Green,
+       as for the sphere).
+     - Near the apex the chart's x stretches against true length, so the coincidence along
+       x is looser there in true terms by `s / (l sin alpha)`. The scale is the first face's
+       radius at the middle of its uv box, so over the face this stays within its own span of
+       radii.
+   - Rejected: the sector with rotated copies cut at the seam angle. It needs arcs in the
+     round-loop path, rotation in place of `shifted`, and a wrap rule for `sin(alpha) > 1/2`,
+     about three times the code for the same answers.
+   - This departs from the task's wording ("a plane sector"); recorded for review.
+2. **The torus chart is `(R phi, r theta)` with shifts on both axes.**
+   - For:
+     - The same rectangle path again; both seams handled by translation.
+     - A full torus face and a half-tube seat overlap whole, whichever seam each has.
+   - Against:
+     - Up to nine copies of `b` where three did before, though only the copies whose spans
+       overlap are kept (one in the seat cases).
+     - A horn torus's pole is a collapsed edge, treated as the sphere's poles are; it is
+       untested.
+3. **A cone's step map samples away from the apex.**
+   - For: `v = 0` may be the apex (a cone of radius 0 at its origin, which `Cone::new`
+     allows), where `atan2` gives no angle; 1 and 2 mm from the axis are always on the nappe.
+   - Against: a cone whose face is millimetres from the apex and huge is sampled far from the
+     face. The map is affine and exact, so this costs only rounding.
+4. **Cone axes must point into the nappe the same way.**
+   - For: two cones with one apex, axis and angle but opposite nappes meet only at the apex.
+   - Against: none found.
+5. **The torus convexity test is taken from the tube's centre circle.**
+   - For: it is the tube's own inside/outside, and it holds on the inner half of the tube
+     (where the surface is saddle-shaped), not only on the outer half.
+   - Against: a point on the axis has no centre circle; a ring torus has none there, and a
+     horn torus's pole is never the sampled middle.
+6. **Overlay at the coarser resolution.**
+   - For: symmetric, like the coincidence; a body built coarser is not overlaid finer than
+     it was built.
+   - Against: a fine body against a coarse one accepts a looser overlay. This is the same
+     trade decision 7 of §48b made for the coincidence.
+
+### 48c.3 Tests
+
+`crates/scx-bodyq/tests/flush_contact.rs` has 13 tests (was 10). Every expectation is a
+closed form.
+
+- **A frustum in a countersink of its radii (1 to 2 over a height of 2).**
+  - `pi (r0 + r1) * slant = 3 pi sqrt 5`, either order, charted on the seat's cone.
+  - The top half of the hole (radii 1.5 to 2 over 1): `3.5 pi sqrt 1.25`.
+  - Not flush: the frustum raised 0.5, and a frustum with top radius 1.9 (another
+    half-angle).
+- **Cones base to base meet over a cap (`pi`).**
+  - The same frustum twice is not flush: both walls are convex.
+- **A torus (R 4, r 1) in a seat of its tube.**
+  - `2 pi^2 R r = 8 pi^2`, either order, charted on the seat's torus.
+  - Not flush: the torus raised 0.5, and a tube of 0.9.
+- **Two equal tori, both convex: not flush.**
+  - Also not flush: a torus tilted by 0.01 rad in the seat.
+
+Removed on purpose: `a_pair_on_surfaces_it_cannot_compare_is_unsettled`. It proved two things:
+
+- two identical frusta come back `Unsettled(Surface)`;
+- a cone's top cap against another's bottom gives `pi`.
+
+The first is now false by design: the walls are both convex, so they are not flush. The test
+`cones_meet_over_a_cap_and_not_wall_to_wall` now asserts that, and keeps the `pi` cap case.
+
+No testkit body reaches `Unsettled(Surface)` any more, because no constructor makes a NURBS
+face. The doubt path is still in the code but now has no test (open question 2).
+
+There are two new testkit bodies:
+
+- `countersink(frame, radii, height, outer)`, with
+  `CountersinkFaces { seat, top, bottom, outside }`;
+- `torus_seat(frame, major, [minor, outer minor])`, with
+  `TorusSeatFaces { seat, outside, inner_rim, outer_rim }`.
+
+Both are built with `Assembly` and checked by `finish`. The made module's note now lists
+three bodies with no scx-make twin.
+
+### 48c.4 Work (before / after)
+
+The measure is budget units of `flush_contact`, in a debug build, from throwaway
+instrumentation (a test printing `budget.used()`, deleted). "Before" is main with the new
+bodies; there, the cone and torus cases stop at `Unsettled(Surface)`.
+
+| Case | Before units | Flush / unsettled | After units | Flush / unsettled |
+|---|---|---|---|---|
+| box on box | 109 | 1 / 0 | 109 | 1 / 0 |
+| overlapping boxes (5-offset) | 57 | 0 / 0 | 57 | 0 / 0 |
+| offset 6 x 7 | 107 | 1 / 0 | 107 | 1 / 0 |
+| stacked posts | 439 | 1 / 0 | 439 | 1 / 0 |
+| peg through | 242 | 1 / 0 | 242 | 1 / 0 |
+| peg halfway | 121 | 1 / 0 | 121 | 1 / 0 |
+| thin peg | 35 | 0 / 0 | 35 | 0 / 0 |
+| ball in seat | 196 | 1 / 0 | 196 | 1 / 0 |
+| ball raised | 13 | 0 / 0 | 13 | 0 / 0 |
+| slab and L | 155 | 1 / 0 | 155 | 1 / 0 |
+| frustum in countersink | 33 | 0 / 6 | 53 | 1 / 0 |
+| countersink, frustum first | 33 | 0 / 6 | 53 | 1 / 0 |
+| half frustum in countersink | 27 | 0 / 5 | 46 | 1 / 0 |
+| frustum raised | 27 | 0 / 4 | 27 | 0 / 0 |
+| same frustum twice | 25 | 0 / 5 | 25 | 0 / 0 |
+| torus in seat | 17 | 0 / 4 | 191 | 1 / 0 |
+| seat, torus first | 17 | 0 / 4 | 36 | 1 / 0 |
+| torus raised | 17 | 0 / 4 | 17 | 0 / 0 |
+| same torus twice | 5 | 0 / 1 | 5 | 0 / 0 |
+
+- **Existing cases:** unchanged to the unit. The only change on their path is the
+  resolution, and both bodies there share one.
+- **Rejected pairs:** cost no more. The closed forms reject before any overlay.
+- **Added work:**
+  - Each new flush pair costs one overlay: 19 to 20 units for a cone pair.
+  - A torus pair costs 19 units with the full torus as `a`, and 174 with the seat as `a`.
+    Both runs place one copy of `b` (instrumented: one shift each way). The difference is
+    the planar Boolean's work on those two rectangles, which share three edges either way.
+    It depends on which operand is the smaller one, which is `scx_planar::boolean`'s and
+    not this change's (open question 1).
+
+### 48c.5 Deviations and open questions
+
+Deviation: the cone chart is the rectangle `(s phi, l)`, not the plane sector (decision 1).
+
+1. The planar Boolean's work depends on operand order (torus 174 against 19 units for the
+   same rectangles). Worth a look in scx-planar (whether the collinear-overlap handling
+   charges per atom pair along the shared edges) before flush join runs it on large faces.
+2. `Unsettled(Surface)` now has no test body: it needs a NURBS face in testkit, or a unit
+   test inside bodyq on a hand-built `Brep`.
+3. Cone faces that reach the apex (`cone(.., [r, 0], ..)` in a countersink to a point) are
+   charted, with the apex as the line `l = 0`, but are not tested.
+4. A horn torus seat is not tested.
+
+### 48c.6 Checks
+
+All three pass:
+
+- `cargo clippy -p scx-planar -p scx-boolean -p scx-bodyq -p scx-testkit --all-targets -D
+  warnings`;
+- `cargo nextest run` for the same crates;
+- `cargo test --doc -p scx-planar -p scx-bodyq`.
+
+There is no difftest. scx-boolean and scx-planar are untouched, and `flush_contact` is in
+no difftest group.
 
 ## 49. BW8c as built (11-28)
 
