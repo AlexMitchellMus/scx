@@ -7,6 +7,7 @@ scx-algo
 scx-nurbs-surface
 scx-curve
 scx-planar
+scx-sheetmetal
 scx-dxf
 scx-surface
 scx-ssi
@@ -22,6 +23,11 @@ scx-hlr
 scx-deform
 scx-make
 scx-repair
+scx-local
+scx-mesh
+scx-taper
+scx-blend
+scx-offset
 scx-step
 
 # Crates outside the order. `difftest` may depend on any library (and on the pinned
