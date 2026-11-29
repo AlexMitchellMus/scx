@@ -7530,6 +7530,82 @@ steps, so compare units only within a row's first two columns.
 - An unsettled flush pair refuses the whole answer. It could instead return `Touch`
   with the pair named as unsettled.
 
+### 13.81b RP7c as built (11-29)
+
+RP7c follows up open question 1 of 13.81. A wrapping face's seam on `AngleLine` or `OnChart` pcurves (a refit sphere's or torus's meridians off their fit) is now handled the way 13.81 handled iso `Line2` seams: in the writer, certified, and with no change to a face the check passes. RP7c also records what a constructed case reaches of `EdgeOff` and `Pcurve`.
+
+**What was wrong.** The rebuild puts a new surface under edges that stay the original exact circles and lines. On a bulged body the fitted sphere's or torus's centre and axis are a little off those circles. That fails in one of three ways, depending on the size:
+- At 2.5 mm (sphere), a meridian's exact form runs past a pole by up to 1e-7 rad. `sphere_meridian` refused it as `CrossesPole`, and the face ended `Pcurve(CrossesPole)`.
+- At 0.25 mm (sphere), the circle is farther off its fit than the exact forms' `NEAR` (1e-6 relative). The chart cannot carry a meridian that ends on the poles, so the face ended `Pcurve(NeedsFit)`.
+- On a torus, at every scale, and on a cylinder at 0.04 mm: the seam's uses (exact iso lines, or `OnChart` once off by more than `NEAR`) and the cap circles' ends sit a few billionths apart across the period. A thin row of the face was then wider than a turn, and the check refused it as `FaceWraps`. On the small cylinder the two caps' circles start at azimuths that differ by about 1.6e-9, so the 13.81 pass could not put the seam where both caps meet it.
+
+**Near forms (scx-surface).** `near_form(curve, surface, over, within) -> Option<Curve2>` is a new public function. It gives a circle's closed form on a cylinder, cone, sphere or torus when the circle stands within `within` of the surface, rather than within `NEAR`. The tolerance is `near = within / radius`, never below `NEAR`. It is the same parallel, meridian or tube circle `closed_form` would give, with the closeness checks taking `near` in place of `NEAR`. It keeps the circle's own parameter, so the certified parametric gap `|S(p(t)) - C(t)|` stays the circle's distance from the surface. A meridian past a pole by up to `near` is put back on the pole, which replaces the private `past_pole`.
+
+`pcurve_of_projection` uses it in two places:
+- for a `CrossesPole` refusal from the exact forms;
+- when the chart gives nothing (`NeedsFit`).
+
+Each result is held to the projection's reach, as before. `parallel`, `sphere_meridian` and `tube_circle` now take the tolerance as an argument. `closed_form` passes `NEAR`, and `POLE_SLACK` for the meridian, so `pcurve_of` is unchanged.
+
+**The seam pass (scx-brep).** `seam_pair` in `Draft::write_pcurves_projecting` now works as follows:
+- **When it acts.** It runs only when `check::wraps(domain, loops)` says a direction wraps. `check::wraps` is the check's own test on the check's own samples (`SEGMENTS` per use, the hull and then `widest_row`), factored out of `face_check` as `too_wide`. In 13.81 the pass compared the uses' ends against the check's test. That missed the torus, whose ends stay inside the period while its sampled rows do not. The new trigger is exactly the check's verdict, so a face the check passes is still written as before.
+- **Refitting a seam use.** A seam use that is not iso is given `near_form` of its edge, lifted by whole periods to where it stands. Both uses of a pair must be iso once refit.
+- **Placing the pair.** The pair is placed at `c` and `c` plus the whole periods between them, as before.
+- **Turning the neighbours.** Each use joining the pair that runs along the direction (a cap's circle as an `AngleLine` of rate 0, or a `Line2` along it) is turned to meet the pair where it now stands. A `Line2` is shifted; an `AngleLine`'s start is moved by secant steps on the arc parameter, at most 8, stopping when the miss stops shrinking (`along_to`). A neighbour that is not of either kind is tried again on its near form. With the neighbours turned, every row is one period wide.
+- **Rechecking.** Turning the uses along one direction can widen the other, so the directions are taken again while one still wraps, at most twice round (4 passes).
+- **Certifying.** Each moved, refit or turned use is flagged projected. Its gap is certified and returned, as 13.81 does for the seam pair.
+- **Gating.** The pass returns at once when no loop uses an edge twice, once each way. The check's verdict is computed again only after a direction acted.
+
+`WRAP_SLACK` is private again. `check` exports `wraps` to the crate.
+
+**For and against.**
+- *A near form instead of widening `NEAR`.* For: `pcurve_of` stays exact by contract, and the looser form is only offered where a gap will be certified against the edge's reach. Against: two tolerances for one family of forms. `near_form` reuses `closed_form`'s helpers so that they cannot drift apart.
+- *The check's own test as the trigger.* For: it cannot disagree with the check, and it caught the torus. Against: it costs 9 point evaluations per use on every seamed face, where the old ends test cost 2 (measured below). Only faces with a seam pay it.
+- *Turning neighbours rather than moving the seam to a compromise.* For: two caps that meet the seam at different azimuths cannot both be met by one iso line; 13.81's open question 1 is exactly that case. Turning each cap by its own few billionths is certified like any other move. Against: the caps are rewritten as well as the seam, so there are more gaps to certify.
+- *Secant steps in `along_to`.* `AngleLine2`'s arc parameter has no closed inverse. The steps converge in 1 or 2 iterations in every case here (58 iterations over 30 calls). If they stall, the best line found is kept, and the check's verdict decides the face.
+
+**EdgeOff is reached.** `rebuild::a_wall_swollen_past_its_edges_is_kept_with_an_edge_off` builds the case:
+- The body: the r 2 h 5 wall's NURBS form, swollen radially by 0.99 of the zone and bulged by 0.9 of the tolerance.
+- The input is valid: the check is clean, because each edge is within the zone of the face.
+- The proof passes, but the fitted cylinder stands farther from a cap circle than that edge's reach. The certified gap is [1.1685e-5, 1.1710e-5] mm against an allowed 1e-5 mm.
+- The face is skipped as `RebuildCause::EdgeOff`, with the lower end of the gap past the reach, and is kept on its surface. The body stays clean.
+
+This corrects 13.81's "still not reached". That search held the surface's offset from the edges at zero, and the swell is what breaks it: the proof's tolerance bounds the surface's distance from its fit, not the edges' distance from the fit.
+
+**Pcurve is not reached.** Every route was tried and recorded:
+- `OffSurface` cannot happen. The rebuild's `within` is the edge's reach plus the certified deviation, and every edge of a valid input lies within that of the fit.
+- `Gap` comes only from a stop or a non-finite bracket. A stop ends the call `Cancelled` before the install. A budget cut anywhere ends `Exhausted`; budget sweeps of the bulged sphere, torus and cylinder gave nothing else.
+- `Absent` and `Pending` cannot occur on a draft the rebuild made itself.
+- `CrossesPole` within the reach is now taken by `near_form`. That was the only route reached before RP7c, on the 0.25 mm sphere as `NeedsFit`.
+- What remains in theory is `NeedsFit` for an edge that is not a circle (a line or a NURBS curve) crossing the refit surface's axis or pole, which the chart cannot carry. No constructed body reached it. The made bodies' edges on spheres and tori are all circles, and a NURBS edge through a pole of a surface proved a sphere would need a body whose seam is not a meridian.
+
+The writer-level test of 13.81 still covers `PcurveWriteError::Gap`.
+
+**Tests (scx-repair `rebuild`).**
+- `a_sphere_off_its_fit_is_rebuilt_with_its_meridians_near`: radius 2.5 (formerly `CrossesPole`) and 0.25 (formerly `NeedsFit`), at 0.5 and 0.9 of the tolerance. Each is rebuilt with nothing skipped and a clean check. The seam's two uses are V-axis `AngleLine`s, each with a certified bound within the zone.
+- `a_torus_off_its_fit_has_its_seams_put_on_one_line_each`: 4/1 mm at 0.5 and 0.9, and 0.08/0.02 mm at 0.9 (formerly `FaceWraps`). Each is rebuilt clean, with its four uses all `AngleLine`s of rate 0.
+- `a_small_wall_has_its_caps_turned_to_meet_its_seam`: a 0.04 mm by 0.1 mm wall bulged beside a cap (formerly `FaceWraps`). It is rebuilt clean, and every use ends where the next starts across the period, to rounding.
+- `a_wall_swollen_past_its_edges_is_kept_with_an_edge_off`: as above.
+
+No test is removed. Sweeps run during the work, which are not committed: every bulged sphere, torus and cylinder at scales 1 to 0.001, bulged 0.5 to 0.99 of the tolerance at the middle and beside a cap, rebuilds with a clean check.
+
+**Measured** (throwaway counters, not committed), over the `scx-repair`, `scx-brep`, `scx-surface` and `scx-stitch` suites (686 tests):
+- `seam_pair` ran 11195 times, the same count as in 13.81. Where no loop uses an edge twice, one scan returns at once with no evaluation. That is equal to 13.81's one scan.
+- 29 runs had a seam. 14 of those were faces the check passes: one `wraps` each, 36 point evaluations (4 uses times 9). In 13.81 the cost there was 8 (2 per use), so these faces now cost 28 evaluations more.
+- 15 runs changed a face, all of them rebuilds of a face that would wrap. They took 2 or 3 `wraps` calls (72 to 108 evaluations) and moved 46 uses in all. Each moved use costs one certified gap search, as a projected use does.
+- `wraps` in total: 46 calls, 1656 point evaluations.
+- `near_form`: 49 calls, from both the seam pass and `pcurve_of_projection`'s fallbacks.
+- `along_to`: 30 calls, 58 secant iterations.
+- Faces with no seam (planes, caps, open patches): no added work beyond the early return.
+
+**Open.**
+- `near_form`'s torus test for a tube circle accepts `|dist - major| <= near * major`, which is looser than the exact form's per-radius test. The gap is certified regardless, but a tighter bound would offer the form less often.
+- The direction loop stops after 4 passes. No case here needed more than 3 `wraps` calls. A face still wrapping after 4 is refused by the check, as before.
+- An `OnChart` seam that the check passes stays `OnChart`, by design (seen in the uncommitted sweeps on small tori at half the tolerance). The pass changes only what the check refuses.
+- `Pcurve` through the rebuild needs a non-circle edge across a refit pole or axis. Building one would take a stitched or imported body.
+
+Proposed 04 row: "RP7c (11-29): a wrapping face's seam on meridians or `OnChart` uses (sphere, torus, a small wall) is refit to its near closed form (`scx_surface::near_form`, a circle within the reach), put on one line, and the uses joining it turned to meet it, all certified. The trigger is the check's own `wraps`, so a face the check passes is unchanged. `EdgeOff` is reached by a swollen wall; `Pcurve` is not, and 75 §13.81b records why."
+
 ### 13.67 RP6 as built (11-28)
 
 `scx_repair::patch_holes(&Brep, OnItemFailure, &mut Cx) -> Result<Patched, RepairError>` fills each loop of a body's open edges: a plane face where the loop is certified on one plane, otherwise MK11's patch (§13.51) joined in place, with the tangency to each neighbour measured. The public API:

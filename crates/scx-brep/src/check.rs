@@ -14,7 +14,7 @@
 mod geometry;
 mod radial;
 
-pub(crate) use geometry::WRAP_SLACK;
+pub(crate) use geometry::wraps;
 
 use std::collections::BTreeSet;
 

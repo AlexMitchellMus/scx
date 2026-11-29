@@ -8202,6 +8202,95 @@ clippy `-p scx-ssi -p scx-hlr --all-targets -D warnings`, nextest on both crates
 
 | 11-29 | (For the owner's review) **HL4e: assemble's column work without allocation, columns and Newton's two evaluations side by side.** An arc reuses one set of buffers for its vertices; the column polynomial is evaluated over whole coefficient rows; Newton's value and derivative run as two de Casteljau chains level by level. Every value sees the same IEEE operations in the same order (74 §53e.3), so points, bounds and deviations are identical bit for bit and §53c's proof is untouched | For: 1.5 to 2.1 times faster per call on §53's large cases (assemble 2.2 to 2.7 times), zero mismatches over 229,128 vertices, two unit tests pin the bit identity. Against: forty lines more; the vertex bound now relies on the row form keeping `eval1`'s order. Derivative from the second-to-last level and a warm start were not built: both move places for a small gain | 74 §53e |
 
+## 53f. HL4f as built (11-29)
+
+HL4f speeds up `scx-hlr`'s output and its per-cell field, which §53e.6 left as about half of each large case, without changing what either computes. Every point, knot and deviation is the same bit for bit.
+
+### 53f.1 Where the time went
+
+The profile used callgrind instruction counts plus a throwaway build with wall-clock timers, on main (251bc5c5) at 1e-6. The box was loaded, so the shares matter more than the totals.
+
+| case | points | field µs | `trace_zeros` µs | output µs | of output: points / knots / curves |
+|---|---|---|---|---|---|
+| sphere | 56,071 | 119 | 10,264 | 11,863 | 4,906 / 110 / 6,842 |
+| torus | 90,534 | 227 | 17,296 | 18,771 | 7,918 / 183 / 10,668 |
+| bump | 22,534 | 126 | 6,846 | 4,969 | 2,312 / 48 / 2,609 |
+| cylinder | 9,738 | 26 | 1,751 | 1,561 | 703 / 18 / 840 |
+| small loop | 3,361 | 774 | 805 | 628 | 324 / 7 / 297 |
+
+- **The field is not the large cost on the large cases.** Their few cells cost 0.1 to 0.2 ms. On the small loop it is 35 to 40 % of a call: its sheet has 9×9 knot cells, and each cell is cut from the whole surface.
+- **Output was as large as `trace_zeros`.** About 60 % of it went to building the two polylines, not to evaluating points. `KnotVector::new` and the two `NurbsCurve::new` calls each walk the knot vector: `check_multiplicity` once, `breakpoints` in each curve's continuity check. They found each knot's run with `partition_point` over the whole remaining tail. That is a binary search per knot across up to 90,000 knots, mostly cache misses: about 38 ns a knot a pass, three passes per chain.
+- Instruction counts understate this. The searches were about 9 % of instructions but about 30 % of time, because their cost is memory latency.
+- **Allocation and conversion are not the cost.** The `[f64; 3]` and `[f64; 2]` copies in `output` are under 1 %.
+- **Point evaluation is the library's tuned path.** It goes through `NurbsSurface::point`: span search, basis, tensor product. It costs about 87 ns and about 1,160 instructions a point. The vertex parameters are all distinct, so `eval_many`'s shared basis does not help.
+
+### 53f.2 What changed (no API change)
+
+1. **A knot's run found by galloping** (`scx-nurbs` `knots.rs`). The private `run_length(knots)` returns `knots.partition_point(|&k| k <= knots[0])`: the probe doubles from the front (1, 2, 4, …), then a binary search runs inside the last gap. A run of `m` costs `O(log m)` reads near the front, not `O(log n)` reads across the whole tail. `check_multiplicity` and `breakpoints` both use it. It serves every caller of `KnotVector::new` and `NurbsCurve::new`, not only HLR.
+2. **Each column of cells cut from its strip** (`scx-hlr` `freeform.rs`). For a `Surface::Nurbs`, `trace_silhouettes` restricts the surface once per `u` column to `[u0, u1]` by its whole `v` domain. Each cell of the column is then restricted from that strip, not from the surface. Before, every cell split the whole net twice in `u`. Analytic surfaces build each cell directly from their closed form, so they keep the old path. If the strip fails, the cells are cut from the surface as before.
+
+`field.rs` (open question 3 of §53e) was looked at and left alone. It has no column or root loop of its own: its vertices already go through `trace_cell` and assemble, which use §53e's buffers. Its critical-point Newton runs a fixed number of steps on `Bernstein2::eval` and does not show in the profile. The `Rules` trait, the sweep, the step count, the stopping rules and the bounds are unchanged.
+
+### 53f.3 Why the bits are the same
+
+- **`run_length` is logic only.** It returns the same count as the search it replaces, and it computes no floats. `check_multiplicity` and `breakpoints` see the same runs, so they accept the same vectors and return the same breakpoints. The unit test `a_run_is_the_full_search` checks it against `partition_point` for runs of 1 to 40 with tails of 0, 1, 2 and 7.
+- **The strip is the cell's own intermediate state.** `restrict` splits at the `u` ends first, then at the `v` ends, keeping the right or left piece each time.
+  - The strip's restriction makes exactly a cell's two `u` splits on the same surface. Its `v` interval is the whole domain, so it makes no `v` split. So the strip is, bit for bit, the cell's restriction after its `u` splits.
+  - Cutting the cell from the strip finds the strip's `u` ends exactly equal to the cell's, so it makes no `u` split. It then makes the same `v` splits on the same net as before.
+  - Exact end equality holds because `field` already required each restricted cell's domain to equal its extent bit for bit.
+  - A strip that fails falls back to the surface. Any failure in a `v` split happens on the same net either way.
+- The unit test `a_cell_from_its_strip_is_the_cell_from_the_surface` (`tests/freeform.rs`) checks the restriction equality on a sheet with a close knot pair, at the domain's ends and inside it.
+
+The checks:
+
+- The `Debug` text of the whole output of all five §53 cases at 1e-3 and 1e-6 was hashed on main and on the branch: all ten match. `Debug` prints every float as its shortest round-trip form, so equal text means equal bits.
+- drawing_perf's lines, spans, hidden, pending and work units are equal on all 43 parts.
+
+### 53f.4 Cases for and against, and what was not built
+
+- **Built, `run_length`.** For: it removes the largest piece of output, with no float or output change, in a crate every curve goes through. Against: a dozen lines in place of a one-line search.
+- **Built, the strip.** For: on the small loop, `restrict` drops from 6.31 M to 2.45 M instructions, about 11 % of the call, with the output identical by construction. Against: one more surface clone per column, and the identity rests on `restrict`'s split order, which the unit test pins.
+- **Not built, a faster point evaluation.** At about 87 ns a point, it is now the largest piece outside `trace_zeros`. Sharing work between consecutive vertices, for example span lookup from the previous vertex, would be bit-identical, but it belongs in `scx-nurbs-surface`'s evaluator as a change of its own. Evaluating fewer points changes the output.
+- **Not built, building `NurbsCurve` without its checks.** Output's knots are increasing by construction, so the checks could be skipped. That would need an unchecked constructor beside the checked one. With galloping the checks cost about 0.1 ms on the largest case.
+
+### 53f.5 Measurements
+
+Old is main 251bc5c5, new is the branch. Each is a separate release build of the same throwaway driver. Times are the best of three alternating rounds of 20 on the main box. Points and outputs are identical (53f.3).
+
+| case | acc | ms old → new | speed-up |
+|---|---|---|---|
+| sphere | 1e-3 | 1.44 → 1.09 | 1.32 |
+| sphere | 1e-6 | 21.95 → 15.60 | 1.41 |
+| cylinder | 1e-3 | 0.15 → 0.13 | 1.15 |
+| cylinder | 1e-6 | 3.55 → 2.47 | 1.44 |
+| torus | 1e-3 | 4.58 → 3.67 | 1.25 |
+| torus | 1e-6 | 33.74 → 25.09 | 1.34 |
+| bump | 1e-3 | 1.31 → 1.13 | 1.16 |
+| bump | 1e-6 | 10.28 → 8.53 | 1.21 |
+| small loop | 1e-3 | 0.90 → 0.68 | 1.32 |
+| small loop | 1e-6 | 2.08 → 1.57 | 1.32 |
+
+A timer build split sphere 1e-6's output curve construction: 6,842 µs before, 723 µs after (the knot vector alone 2,137 → 88). Torus went from 10,668 to 837, and bump from 2,609 to 150.
+
+**drawing_perf, all 43 parts** (`cargo run --release -p scx-hlr --example drawing_perf`; old and new run alternately, best of three):
+
+- Work units are identical on every part, and so are lines, spans, hidden and pending.
+- Time per view, summed over the parts: 499.9 → 491.4 ms (0.98). Prepare: 284.8 → 278.1 ms. These parts are analytic, so they meet the change only through general curve construction.
+- Per part, the ratios run from 0.89 to 1.10. The spread is noise on a loaded box: the parts above 1.02 are under 0.35 ms a view, and both slower and faster parts repeat across rounds.
+- The large parts: plate-4 4.01 → 3.62 ms, plate-12 114.8 → 110.3 ms, tpipe 293.6 → 290.2 ms, gear-60 28.6 → 29.1 ms, interleaved-grids-8 42.0 → 41.5 ms.
+
+### 53f.6 Where the time goes now
+
+On sphere 1e-6, `trace_zeros` is about two thirds of a call and point evaluation most of the rest. Curve construction is under 5 %. The next target inside HLR is point evaluation (53f.4). Inside `trace_zeros` it is the Newton step count, which changes the output (53e.4).
+
+### 53f.7 Gates
+
+fmt; clippy `-p scx-nurbs -p scx-ssi -p scx-hlr --all-targets -D warnings`; nextest on `scx-nurbs`, `scx-nurbs-surface`, `scx-surface`, `scx-ssi` and `scx-hlr`; `cargo test -p scx-difftest --release --test diff t_ssi`. Results are in the hand-back.
+
+### 53f.8 Proposed 04 row
+
+| 11-29 | (For the owner's review) **HL4f: a knot's run found by galloping, and each column of HLR cells cut from its strip.** `KnotVector::new` and `NurbsCurve::new` found each knot's run by searching the whole remaining tail, about 38 ns a knot a pass on a long polyline. They now gallop from the front (`run_length`, the same count). `trace_silhouettes` restricts a NURBS surface once per `u` column, and cuts that column's cells from the strip. `restrict` splits `u` before `v`, so each cell is the same bit for bit (74 §53f.3) | For: §53's cases 1.15 to 1.44 times faster with output identical (ten hashes), output curve construction about ten times cheaper, `restrict` on the small loop 6.31 M → 2.45 M instructions; drawing_perf work units identical on all 43 parts. Against: a dozen lines in `knots.rs` for a one-line search; the cell identity rests on `restrict`'s split order, pinned by a unit test. A faster point evaluation and an unchecked curve constructor were not built | 74 §53f |
+
 ## 54. HL5b as built (11-29)
 
 HL5b answers open question 2 of §47.6. The question was whether `sweep_rim`'s extra cost
@@ -9030,6 +9119,181 @@ diff t_slice` (4 passed: `t_slice` and `t_slice7`, the groups that reach `contai
 ### 55e.9 Proposed 04 row
 
 | 11-29 | (For the owner's review) HL8b: a polyline edge's tight box side is its largest corner or end, read in closed form, and the boundary ray test tries four oblique rays after the four axis ones, so a point level with vertices on both its lines is told. Results unchanged, or tighter where the test answered `None` before (the cut ball's +y side, 2.5 -> 1.0) | T-pipe view 284 -> 32 ms, prepare 253 -> 0.5 ms (the cost was one 30,233-point intersection polyline, 1.7 ms per cell; the memo was not missing, §55.5's "warm" was one cold call in a five-call mean). Cut ball view 2.0 -> 0.25 ms. The polyline edge's budget units rise 160 -> 714, as the charge now follows the corners read (one unit per 256); counts and the work column unchanged elsewhere. Open: the boolean's 30k-point polyline, the memo's whole-curve key, the T-pipe's `Pending::Curve` drawing | 74 §55e |
+
+## 55f. HL7c as built (11-29)
+
+(Numbered §55f: HL8b took §55e on main while this was built.)
+
+HL7c closes §55d.7 item 2. A traced (freeform) silhouette that crosses a curved boundary
+pcurve (a circle, or a NURBS pcurve of degree 2 or more) used to be left
+`Undecided::TrimCurve`. Now it is trimmed there, and each crossing gets a meet on the edge,
+as the boundary segments have had since §55d. `contains_uv` at a vertex (§55.4 finding 3)
+is not touched; HL8b owns it. No public item is added. `Undecided::TrimCurve` stays, with a
+narrower doc: it is now given only when the pcurve has no finite enclosure, or when a
+stretch of the pcurve lies along the traced chords (§55f.1).
+
+### 55f.1 The crossings
+
+`boundary` now keeps a face's curved pcurves (`Bend`: edge, pcurve, interval) beside its
+segments, and is no longer fallible. For each bend, the new `Run::bend_crossings` finds
+every crossing of the traced uv polyline's chords with the pcurve:
+
+- The pcurve's interval is halved. Each part keeps the chords whose boxes, padded by
+  1e-9 of the coordinates' scale, meet the part's enclosure (`Curve2::enclose_over`,
+  rounded outward).
+- Against a chord `a b`, the pcurve crosses the chord's line where
+  `f = (b - a) x (C - a)` changes sign. Where the enclosure of `f' = (b - a) x C'`
+  (`Curve2::enclose_jet_over`) excludes 0, `f` is monotone on the part. So it has a crossing
+  only if the end signs differ, and at most one. That crossing is found by halving on the
+  sign of `f`, and kept if its foot is within the chord.
+- A chord that is not settled so is carried into both halves.
+- A part whose enclosure is within the pad of a point, or whose interval is down to
+  rounding, or at depth 80, cuts each chord it still holds at its middle. An extra cut
+  changes nothing; the drawing filters cuts by the drawn ranges.
+- No crossing is missed, because the enclosures hold the curve.
+- A non-finite enclosure gives `TrimCurve`.
+- More than 256 parts per chord also gives `TrimCurve`. A crossing settles in a few dozen
+  parts, but a pcurve lying along a chord (straight there, and on the silhouette) would be
+  halved down to rounding, about one part per 1e-9 of its length, until the budget ended
+  the whole run.
+
+Each part costs one work unit, and so does each halving step. Each part also polls the stop.
+
+For:
+- The change stays in `scx-hlr`, as HL7b's did.
+- It works for every pcurve kind that `Curve2` encloses (circle, ellipse, line, polynomial
+  and rational NURBS), with no conversion and no change to a shared crate.
+- The crossing is certified by the derivative enclosure, and its parameter is exact to
+  rounding along the pcurve.
+
+Against:
+- These are not exact predicates with multiplicities. At a tangency, the crossing becomes a
+  cluster cut, and there is no meet unless `g` changes sign there.
+- A loose derivative enclosure (a high-degree or strongly rational pcurve) means more
+  halving. That cost shows in the work units.
+
+The route not taken: `scx_planar::crossings` already crosses a line's implicit form with a
+parametric curve of any degree generically. Only `Pending::Bezier` blocks it, as pinned by
+`a_bezier_curve_waits_on_the_planar_widening` in `scx-planar`. Taking it would mean
+splitting each pcurve into Bézier pieces, mapping the parameters back, and widening a crate
+that other builders are changing. Recorded for when scx-planar takes Bézier curves: the
+hlr side could then call it and drop `bend_crossings`.
+
+### 55f.2 The meet
+
+`Run::edge_meet` now takes the pcurve, its interval, a start parameter, a first half-width
+and a number of doublings, so segments and bends share it.
+- A segment keeps HL7b's start: half the segment, and 4 doublings.
+- A bend starts at the crossing's pcurve parameter, with a first half-width of 1/128 of the
+  chord's length over `|C'|` there (capped at the interval's length), and up to 11
+  doublings (a reach of about 8 chords).
+- The small first step keeps a second, nearby meet out of the bracket. The doublings still
+  reach the root, which sits within the trace's deviation of the crossing.
+- The root of `g = (S_u x S_v) . d` is then halved down to rounding, as in §55d.2.
+
+Repeated meets on an edge are now dropped when they lie within 1e3 rounding of the
+interval's scale, instead of only when they are bit-equal. A crossing at a shared chord end
+is found from both chords, and on a bend the two roots can differ in the last bits.
+
+### 55f.3 Tests
+
+- `silhouettes.rs::a_traced_silhouette_is_trimmed_by_a_curved_pcurve_in_closed_form`.
+  - Body: the paraboloid `(u, v, u^2 + v^2)`, a biquadratic Bézier patch, trimmed to the
+    disk of radius 0.6. The disk's pcurve is either a `Circle2` or the rational quadratic
+    NURBS circle.
+  - Truth: the silhouette is the line `2 (u d_x + v d_y) = d_z`, so the meets on the rim
+    are at `phi +- acos q`, with `q = d_z / (2 rho m)`.
+  - Checked over 60 views:
+    - where `|q| > 1` there is no live silhouette;
+    - otherwise there is one proved piece with both ends on the rim (within 4 deviations)
+      and two meets at those angles;
+    - the worst error is under 1e-12;
+    - at least 30 views are checked per pcurve kind.
+- `silhouettes.rs::a_traced_silhouette_meets_a_cubic_trim_on_its_implicit_equation`.
+  - Body: the same paraboloid, under a cubic Bézier pcurve and over a straight one, both
+    lifted exactly.
+  - Truth: the meets on the cubic are the roots of the cubic `g(t) = 2 (u(t) d_x + v(t)
+    d_y) - d_z`, which is `n . d` along the edge up to a positive factor. The test finds
+    them itself on a 4096-cell grid and halves on `g`.
+  - Checked over 60 views:
+    - every silhouette is proved;
+    - the cubic's and the line's meets equal the roots, the worst under 1e-12;
+    - views with a root within 1e-3 of an end, or a near-tangent one, are skipped;
+    - at least 10 views have roots on the cubic.
+- `silhouettes.rs::a_traced_silhouette_along_a_curved_pcurve_is_left_undecided`.
+  - Body: the paraboloid under a quadratic B-spline side of three spans, its controls
+    `(0, 0.5), (0, 0.25), (0, 0), (-0.3, -0.5), (0, -0.5)`. The first span lies on `u = 0`
+    and the rest bulges out to `u < 0`; the other sides are lines.
+  - Seen along x, the silhouette is `u = 0`. It runs inside the face below `v = 0.125` and
+    along the side's first span above it.
+  - The result is `Undecided { TrimCurve }` on that side, in 2.6 s in a debug build. With
+    the limit removed, the same test ran past a 300 s timeout (measured once, then put
+    back).
+  - A face whose whole side lies on the silhouette never gets here. The trace refuses it
+    first (`Refusal::AlongEdge`, since the side is the face's uv rim), as found while
+    writing this test.
+- No test was removed or changed.
+
+### 55f.4 Perf
+
+`drawing_perf` over its 43 parts: five interleaved rounds of main (400aa9c9) and HL7c
+(before the part limit and the merge of main), taking the least µs per view (with prepare)
+of the five. On every part the lines, spans, hidden and pending counts match, and so does
+the work count. None of the 43 parts has a freeform face with a curved pcurve, so no part
+reaches `bend_crossings`, and the part limit added later cannot change them. The times move
+by -1.8% to +1.6% (median -0.5%), within the rounds' own noise. The machine was loaded.
+
+| part | µs per view before | after | work before = after |
+|---|---|---|---|
+| plate with 6 holes | 1411.6 | 1401.0 | 3348 |
+| ball cut by a plane | 1534.3 | 1509.6 | 399 |
+| torus-minus-box | 89.2 | 88.6 | 566 |
+| tpipe | 229528.7 | 227844.9 | 242226 |
+| plate-12 | 95701.4 | 95195.4 | 210692 |
+| gear-60 | 24678.8 | 24495.5 | 89770 |
+| interleaved-grids-8 | 36817.1 | 36524.7 | 113365 |
+
+The added work falls only on faces with curved trims:
+- one unit per part examined and one per halving step in `bend_crossings`;
+- at most 256 parts per chord;
+- per crossing, about 60 jet evaluations for the meet (one at the start, up to two per
+  doubling, about 50 halvings).
+
+### 55f.5 Gates
+
+Run on the branch after merging main (fe02364d), at the final code commit:
+- fmt: clean.
+- clippy `-p scx-hlr -p scx-testkit --all-targets -D warnings`: clean.
+- nextest `-p scx-hlr -p scx-testkit -p scx-boolean -p scx-make`: 842 passed, 21 skipped.
+- difftest `t_slice`: 4 passed. It ran one commit earlier, on the same `scx-hlr` sources
+  apart from the third test and formatting.
+
+After merging main again (eae12e54, with HL8b and SM9b):
+- fmt: clean.
+- clippy: clean.
+- `t_slice`: 4 passed.
+- nextest on the same four crates: 846 of 849 passed, none failed, including all of
+  `scx-hlr`'s 110. Three `scx-boolean::algebra` property tests (associativity of
+  intersection, distributivity, partition and inclusion-exclusion) were still running at
+  the 2400 s limit, on a machine at load 55-63. Before this merge the same three passed in
+  97-504 s. `scx-boolean` does not depend on `scx-hlr`, so the slowdown comes from main,
+  not from this branch.
+
+### 55f.6 Open
+
+1. A meet whose bracket would cross a periodic pcurve's seam is not found. The bracket stays
+   inside the edge's interval, so the cut rests on the images there, as in §55d.
+2. At a tangency with a curved pcurve, the result is a cluster cut and no meet.
+3. `contains_uv` returning `None` at a boundary vertex's level (§55.4 finding 3) was left to
+   HL8b, which merged while this was finished (oblique rays, §55e). HL7c does not depend on it.
+4. `TrimCurve` remains for a pcurve with no finite enclosure and for a pcurve lying along
+   the silhouette. The latter could be settled as an overlap, once a case needs it. Giving
+   it up costs up to 256 parts per chord (2.6 s for the test's face in a debug build).
+5. Once scx-planar crosses Bézier curves, `bend_crossings` could give way to it (§55f.1).
+
+### 55f.7 Proposed 04 row
+
+| 11-29 | (For the owner's review) HL7c: a traced silhouette crossing a curved boundary pcurve is trimmed there and gets a meet at each crossing, on the hlr side. The pcurve's interval is halved on its rigorous enclosure, and a chord's crossing is certified where the enclosure of (b−a)×C′ excludes 0. Each meet is the (S_u×S_v)·d root on the edge, bracketed from 1/128 chord with 11 doublings. Meets are deduplicated within 1e3 rounding. `Undecided::TrimCurve` is kept for a pcurve with no finite enclosure, or one lying along the chords (256 parts per chord) | For: no ssi or planar change; every `Curve2` kind; closed-form tests (disk rim at φ ± acos q for the circle and the rational NURBS pcurve, cubic trim on its implicit cubic, both to 1e-12); work units unchanged on all 43 drawing_perf parts (none has a curved freeform trim), times −1.8% to +1.6%. Against: no exact predicates (a tangency gives a cluster cut and no meet); the subdivision is not scx-planar's (once it takes Bézier curves, the hlr side could call it); giving up an overlap costs up to 256 parts per chord. Open: a meet across a periodic pcurve's seam | 74 §55f |
 
 ## 56. BW7 as built (11-29)
 
