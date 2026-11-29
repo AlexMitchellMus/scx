@@ -21,8 +21,8 @@ use scx_brep::{Brep, Document, FaceId, GeometryCause};
 use scx_check::{Findings, Scope};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
-use scx_num::error::ErrorKind;
 use scx_num::domain::ParamDomain;
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
@@ -380,7 +380,10 @@ fn a_perturbation_within_the_tolerance_is_rebuilt() {
     let top = m.faces.top;
     let face = m.body.face(top).unwrap();
     let n = face.surface().to_nurbs(&face_box(&m.body, top)).unwrap();
-    let b = with_surfaces(&m.body, vec![(top, perturbed(&n, frame().z().as_vec(), tenth))]);
+    let b = with_surfaces(
+        &m.body,
+        vec![(top, perturbed(&n, frame().z().as_vec(), tenth))],
+    );
     assert!(check(&b).is_clean());
     let r = run(&b, OnItemFailure::Stop, u64::MAX).unwrap();
     let Outcome::Rebuilt { surface, deviation } = r.faces[0].outcome else {
@@ -448,7 +451,11 @@ fn a_body_with_no_nurbs_face_is_given_back() {
 fn the_budget_and_stop_end_a_rebuild_typed() {
     let m = made::sphere(&frame(), mm(2.5), &Document::default()).unwrap();
     let b = on_nurbs(&m.body, &[m.faces.face]);
-    let full = run(&b, OnItemFailure::Stop, u64::MAX).unwrap().done.report.work;
+    let full = run(&b, OnItemFailure::Stop, u64::MAX)
+        .unwrap()
+        .done
+        .report
+        .work;
     let err = run(&b, OnItemFailure::Stop, full - 1).unwrap_err();
     let RepairError::Exhausted { item, work } = err else {
         panic!("{err:?}")

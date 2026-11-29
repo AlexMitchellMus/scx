@@ -125,7 +125,7 @@ pub enum Outcome {
 pub fn rebuild_items(body: &Brep) -> Vec<FaceId> {
     body.faces()
         .filter(|f| matches!(f.surface(), Surface::Nurbs(_)))
-        .map(|f| f.id())
+        .map(scx_brep::Face::id)
         .collect()
 }
 
@@ -284,7 +284,10 @@ fn finish(
 
 /// A face's verdict before it is installed.
 enum Verdict {
-    Proved { surface: Analytic, deviation: Length },
+    Proved {
+        surface: Analytic,
+        deviation: Length,
+    },
     Kept(Outcome),
 }
 
@@ -322,7 +325,12 @@ fn decide(
     let mut refuted: Option<(Length, Outcome)> = None;
     let mut undecided: Option<(Length, Outcome)> = None;
     for c in cands {
-        let Some(kind) = reframed(c.analytic, mid, normal.map(|n| n.as_vec()), &poles) else {
+        let Some(kind) = reframed(
+            c.analytic,
+            mid,
+            normal.map(scx_num::math::UnitVec3::as_vec),
+            &poles,
+        ) else {
             continue;
         };
         let nearer = |kept: &Option<(Length, Outcome)>| {
@@ -417,7 +425,7 @@ fn reframed(a: Analytic, mid: Point3, normal: Option<Vec3>, poles: &[Point3]) ->
             let f = about(k.frame());
             let z = f.z().as_vec();
             let radial = (away(f.origin(), z)) * -1.0;
-            let slope = k.half_angle().tan();
+            let slope = scx_num::fmath::tan(k.half_angle());
             let forward = radial
                 .normalized()
                 .map_or(z * -1.0, |r| r.as_vec() - z * slope);
@@ -438,23 +446,20 @@ fn reframed(a: Analytic, mid: Point3, normal: Option<Vec3>, poles: &[Point3]) ->
         Analytic::Sphere(k) => {
             let c = k.frame().origin();
             let w = mid - c;
-            let f = match poles.first() {
-                Some(&p) => {
-                    let z = p - c;
-                    let zu = z.normalized()?.as_vec();
-                    Frame::new(c, z, (w - zu * w.dot(zu)) * -1.0)
-                        .or_else(|| Frame::new(c, z, k.frame().x().as_vec()))?
-                }
-                None => {
-                    let x = w * -1.0;
-                    let z = x.cross(k.frame().z().as_vec());
-                    let z = if z.length() > 0.5 * x.length() {
-                        z
-                    } else {
-                        x.cross(k.frame().x().as_vec())
-                    };
-                    Frame::new(c, z, x)?
-                }
+            let f = if let Some(&p) = poles.first() {
+                let z = p - c;
+                let zu = z.normalized()?.as_vec();
+                Frame::new(c, z, (w - zu * w.dot(zu)) * -1.0)
+                    .or_else(|| Frame::new(c, z, k.frame().x().as_vec()))?
+            } else {
+                let x = w * -1.0;
+                let z = x.cross(k.frame().z().as_vec());
+                let z = if z.length() > 0.5 * x.length() {
+                    z
+                } else {
+                    x.cross(k.frame().x().as_vec())
+                };
+                Frame::new(c, z, x)?
             };
             let s = sense(w);
             Analytic::Sphere(Sphere::new(f, k.radius(), s).ok()?)
@@ -525,7 +530,7 @@ fn install(
     let defect = || Install::Error(RepairError::Defect(RepairDefect::Draft));
     let f = body.face(face).ok_or_else(defect)?;
     let edges: Vec<EdgeId> = f.uses().map(|u| u.edge().id()).collect();
-    let reach_of = |e: EdgeId| reach(body.edge(e).and_then(|e| e.accuracy()), res);
+    let reach_of = |e: EdgeId| reach(body.edge(e).and_then(scx_brep::Edge::accuracy), res);
     let within = edges
         .iter()
         .map(|&e| reach_of(e).mm())
@@ -541,7 +546,12 @@ fn install(
     let failure = match written {
         Ok(projected) => projected.into_iter().find_map(|p| {
             let allowed = reach_of(p.edge);
-            (!(p.gap.upper() <= allowed.mm())).then_some(RebuildCause::EdgeOff {
+            // A gap not at or below the reach (NaN included) is off.
+            let within = matches!(
+                p.gap.upper().partial_cmp(&allowed.mm()),
+                Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal)
+            );
+            (!within).then_some(RebuildCause::EdgeOff {
                 face,
                 edge: p.edge,
                 gap: p.gap,

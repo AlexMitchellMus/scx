@@ -142,7 +142,6 @@ impl SewCause {
     }
 }
 
-
 /// Why a face the rebuild proved analytic cannot be put on that surface. The face is kept.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -203,7 +202,10 @@ impl fmt::Display for RebuildCause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Pcurve { face, cause } => {
-                write!(f, "{face}: pcurves not written on the analytic surface: {cause}")
+                write!(
+                    f,
+                    "{face}: pcurves not written on the analytic surface: {cause}"
+                )
             }
             Self::EdgeOff {
                 face,
@@ -220,7 +222,6 @@ impl fmt::Display for RebuildCause {
         }
     }
 }
-
 
 /// Why one heal item cannot be done. Each names the entity it is at; the refused causes say
 /// what accuracy the item would need, which the heal never grows.

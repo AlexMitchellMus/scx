@@ -488,9 +488,9 @@ impl GeometryCause {
             | Self::LoopOpenInUv { face, .. }
             | Self::LoopOrientation { face, .. }
             | Self::FaceWraps { face, .. } => Some(*face),
-            Self::EdgeEndOffVertex { .. } | Self::EdgeTooShort { .. } | Self::RadialOrder { .. } => {
-                None
-            }
+            Self::EdgeEndOffVertex { .. }
+            | Self::EdgeTooShort { .. }
+            | Self::RadialOrder { .. } => None,
         }
     }
 
