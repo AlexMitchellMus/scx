@@ -9,17 +9,21 @@ use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
 
 use scx_brep::{EdgeId, FaceId};
+use scx_make::MakeError;
 
 use crate::mesh::{TriangleId, VertexId};
 
 /// Why a mesh operation did not finish.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum MeshError {
     /// The input is not one the operation takes.
     Refused(MeshRefusal),
     /// The input is valid but holds a kind the operation does not handle yet.
     Unsupported(MeshCause),
+    /// The body a recognition rebuilds was not made (MK14's error, other than the form
+    /// not fitting, which is `NotRecognised`). Boxed: the error is large.
+    Make(Box<MakeError>),
     /// The caller's stop flag was set.
     Stopped,
     /// The caller's budget ran out.
@@ -142,6 +146,7 @@ impl MeshError {
         match self {
             Self::Refused(_) => ErrorKind::Refused,
             Self::Unsupported(_) => ErrorKind::Unsupported,
+            Self::Make(e) => e.kind(),
             Self::Stopped => ErrorKind::Cancelled,
             Self::Exhausted(e) => e.kind(),
         }
@@ -168,6 +173,7 @@ impl MeshError {
             Self::Unsupported(MeshCause::FaceKind { .. }) => "unsupported_face_kind",
             Self::Unsupported(MeshCause::EdgeKind { .. }) => "unsupported_edge_kind",
             Self::Unsupported(MeshCause::Unbounded { .. }) => "unbounded_face",
+            Self::Make(_) => "make",
             Self::Stopped => "stopped",
             Self::Exhausted(e) => e.name(),
         }
@@ -243,6 +249,7 @@ impl fmt::Display for MeshError {
             Self::Unsupported(MeshCause::Unbounded { face }) => {
                 write!(f, "{face}: no bounded box in uv")
             }
+            Self::Make(ref e) => write!(f, "the rebuilt body: {e}"),
             Self::Stopped => write!(f, "stopped"),
             Self::Exhausted(e) => e.fmt(f),
         }

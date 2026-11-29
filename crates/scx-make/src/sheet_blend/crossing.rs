@@ -6,12 +6,13 @@ use scx_brep::op::Cx;
 use scx_brep::{Brep, FaceId};
 use scx_curve::{Curve, Line};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::blend::{Section, Size};
 use scx_surface::{Plane, Surface};
 
 use super::error::{
     SheetBlendError, SheetBlendRefusal, SheetBlendUnsupported, refused, unsupported,
 };
-use super::fillet::{FilletSection, FilletSheets, fillet_sheets};
+use super::fillet::{FilletSheets, fillet_sheets};
 use super::trim::keep_faces;
 
 /// Which side of the other sheet's plane a sheet's kept part lies on.
@@ -32,7 +33,7 @@ pub struct FilletCrossing {
     pub fillet: FilletSheets,
 }
 
-/// The round of `section` between one-face plane sheets `a` and `b` that cross: each is cut
+/// The round of `size` and `section` between one-face plane sheets `a` and `b` that cross: each is cut
 /// on the line of the two planes, the part of `a` on `sides[0]` of `b`'s plane and the part
 /// of `b` on `sides[1]` of `a`'s plane kept, and the two parts rounded along the edge the cut
 /// gave both ([`fillet_sheets`]).
@@ -51,7 +52,8 @@ pub fn fillet_crossing(
     a: &Brep,
     b: &Brep,
     sides: [SheetSide; 2],
-    section: FilletSection,
+    size: Size,
+    section: Section,
     cx: &mut Cx<'_>,
 ) -> Result<FilletCrossing, SheetBlendError> {
     let mut planes = Vec::with_capacity(2);
@@ -93,7 +95,7 @@ pub fn fillet_crossing(
         part(a, fa, &pb, sides[0], cx)?,
         part(b, fb, &pa, sides[1], cx)?,
     ];
-    let fillet = fillet_sheets(&parts[0], &parts[1], section, cx)?;
+    let fillet = fillet_sheets(&parts[0], &parts[1], size, section, cx)?;
     Ok(FilletCrossing { parts, fillet })
 }
 
