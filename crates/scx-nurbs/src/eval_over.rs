@@ -24,7 +24,7 @@
 use scx_num::trig::Ranged;
 
 use crate::basis::{FULL, SMALL};
-use crate::{Approach, MAX_ORDER, NurbsCurve, NurbsError, Result};
+use crate::{Approach, KnotVector, MAX_ORDER, NurbsCurve, NurbsError, Result};
 
 impl<const D: usize> NurbsCurve<D> {
     /// `C(u)` and its first `K` derivatives `C^(k)(u)` on the piece `side` picks: the values
@@ -314,6 +314,28 @@ fn blend<T: Ranged, const D: usize>(mut c: [T; D], alpha: T, q: &[f64; D]) -> [T
     c
 }
 
+impl KnotVector {
+    /// The basis functions on the piece `span` at `u`, over a scalar: entry `k` is
+    /// `N[span - p + k](u)` for `k` in `0..=p`, the entries past `p` zero. In `f64` the
+    /// arithmetic of [`KnotVector::basis`]; in an interval an enclosure over `u` of the piece's
+    /// polynomials (continued past the piece where `u` reaches past it: the caller cuts `u`
+    /// at the knots, as [`NurbsCurve::point_over`] does). For a tensor product over a scalar,
+    /// a surface's `point_over`.
+    ///
+    /// `None` where `span` is not the index of a knot span of this vector (below `p`, or with
+    /// fewer than `p` knots above it) or `N` is not above the degree.
+    #[must_use]
+    pub fn values_over<T: Ranged, const N: usize>(&self, span: usize, u: T) -> Option<[T; N]> {
+        if self.degree() >= N || span < self.degree() {
+            return None;
+        }
+        let window = self.window(span)?;
+        let mut n = [T::lift(0.0); N];
+        values_over(window, u, &mut n);
+        Some(n)
+    }
+}
+
 /// The local origin a wide `u` is evaluated about: the piece's first control point, or none
 /// for a `u` of one value (an `f64` among them), which keeps [`NurbsCurve::point`]'s
 /// arithmetic. The rational basis sums to one, so `C - o = sum R[i] (P[i] - o)` and every
@@ -531,6 +553,30 @@ mod tests {
         (Approach::Below, tk::Side::Below),
         (Approach::Above, tk::Side::Above),
     ];
+
+    /// `values_over` is `basis` bit for bit in `f64`, holds it in an interval, and refuses
+    /// a span that is not one and a width not above the degree.
+    #[test]
+    fn values_over_is_the_basis() {
+        let kv =
+            KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 0.3, 0.7, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        for k in 0..=40 {
+            let u = f64::from(k) / 40.0;
+            for (side, _) in SIDES {
+                let b = kv.basis(u, side).unwrap();
+                let n = kv.values_over::<f64, 8>(b.span(), u).unwrap();
+                assert_eq!(&n[..4], b.values());
+                assert!(n[4..].iter().all(|&x| x == 0.0));
+                let x = kv.values_over::<Ivl, 8>(b.span(), Ivl::from(u)).unwrap();
+                for (i, &w) in x.iter().zip(b.values()) {
+                    assert!(i.lo <= w && w <= i.hi);
+                }
+            }
+        }
+        assert!(kv.values_over::<f64, 8>(2, 0.5).is_none());
+        assert!(kv.values_over::<f64, 8>(7, 0.5).is_none());
+        assert!(kv.values_over::<f64, 3>(4, 0.5).is_none());
+    }
 
     fn ours(d: &CurveData<3>) -> NurbsCurve<3> {
         let knots = KnotVector::new(d.degree, d.knots.clone()).unwrap();
