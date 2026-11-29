@@ -6254,3 +6254,83 @@ pin's limit). Coons' net writer moved into a shared `from_net` (positive weights
   trimming overhangs; overlapping curves are caught only by `MAX_LEAVES`; replacing the
   crossing search by Step 5's curve-curve intersector, or switching it to Newton once a
   run is isolated (it now halves to the zone, the bulk of the units).
+
+
+### 13.49 RP7 as built (11-28)
+
+`scx_repair::{rebuild_analytic, rebuild_items, Rebuild, FaceRebuild, Outcome, RebuildCause}` in `crates/scx-repair/src/rebuild.rs`, with `RepairCause::Rebuild` and `RepairDefect::Surface` in `error.rs`. scx-surface gains `candidates(surface, over, accuracy, budget, stop) -> Result<Vec<Candidate>, SurfaceError>` and `Candidate { analytic, sampled }` in `recognize.rs`. These are `recognize`'s first two steps (fit each kind, refine with Levenberg-Marquardt) without its cut-off or certificate; `recognize` itself is unchanged. The certificate (`certificate/kind.rs`) gains a bound for cone pieces at the apex (below). scx-brep gains `GeometryCause::face() -> Option<FaceId>`. scx-repair gains the dependency `scx-nurbs` (for `Approach`) and the dev-dependency `scx-nurbs-surface`.
+
+API:
+- `rebuild_analytic(body: &Brep, on_failure: OnItemFailure, cx: &mut Cx<'_>) -> Result<Rebuild, RepairError>`.
+- `Rebuild { done: Done<RebuildCause>, faces: Vec<FaceRebuild> }`.
+- `FaceRebuild { face, outcome, work }`.
+- `Outcome::{Rebuilt { surface, deviation }, NotInstalled { surface, deviation }, Refuted { candidate, at, by }, Undecided { candidate, bound }}`.
+- `rebuild_items(&Brep) -> Vec<FaceId>`: the NURBS faces, by id.
+- `RebuildCause::{Pcurve { face, cause: PcurveWriteError }, EdgeOff { face, edge, gap: Bracket, allowed }, Finish { face, cause: GeometryCause }}`, each with `kind()` and `name()`.
+
+Decisions.
+- **Only the certificate decides.** For each NURBS face, the surface restricted to the face's uv box (within its domain) gets `candidates` at the approximation tolerance (half the zone). Each candidate is reframed (below) and held to `certificate::on_analytic` at that tolerance, simplest kind first, and the first `Proved` is installed. If none is proved, the face is kept and reported with one of the candidates that failed: an undecided one if there is one, otherwise a refuted one, in each case the one with the least sampled distance. A `Refuted` outcome carries the certificate's witness `(at, by)`.
+  - For: a face is rebuilt only on a proof and refuted only by a witness, as 75 §6.5 asks. The samples only choose what to ask.
+  - Against: a refutation covers only the fitted candidates. It does not prove the face is no analytic kind at all, and the docs say so.
+  - Why not call `recognize`: it returns only a proved surface or `None`. Its cut-off (64 accuracies from a sample) drops a perturbed face before any certificate runs, so there would be no witness to report, and its frame is not the one the face needs.
+- **Plane included (deviation from 75's four kinds).** The candidate list starts with the plane, so a NURBS cap is rebuilt as a plane. This is the same certificate and costs one more candidate.
+  - Against: 75 named four kinds. A caller that wants only the curved kinds cannot ask for that; a filter can be added if RP8 needs one.
+- **The frame is the face's.** The certificate reads the kind's implicit form, which a turn about the axis does not change, but the uv chart does change with it.
+  - The cylinder, cone and torus keep their fitted axis and origin, with x pointing away from the face's middle point. A face less than a whole turn then sits inside one period, off the seam.
+  - The sphere's z goes through the face's pole, the point of a collapsed edge, so pole segments stay poles. With no pole, z is square to the middle point, which then sits on the equator.
+  - The sense matches the NURBS normal at the box's middle: the kind's forward normal in closed form, against that normal. For the cone the forward normal is `r - z tan(half_angle)`; for the torus it is `w - core`.
+  - For: the NURBS uv is the analytic uv only in the frame the form was built from (63 D13). Here the frame is chosen so the existing loops' winding and poles are kept.
+  - Against: the rebuilt face's uv is not the old NURBS uv, so pcurves are always rewritten (next item).
+- **Pcurves rewritten, no accuracy grows.** The surface is replaced by `edit_face`, and every use is written again by `Draft::write_pcurves_projecting`. That writer is exact where a closed form exists (lines and circles on the kind) and projected otherwise, with a certified gap. The search is allowed out to the largest edge reach plus the proved deviation.
+  - A projected gap past that edge's own reach is `EdgeOff`, and a writer refusal is `Pcurve`. Either way the face is kept: its old surface and loops are restored from the body's record, and the outcome is `NotInstalled`.
+  - A gap search that ends because the call's budget ran out or the call was stopped is `Exhausted` or `Cancelled` for the whole call, not an item failure.
+  - `RebuildCause::Pcurve`'s kind is the writer's own.
+- **A face the body's check refuses is put back, not the call failed.** The draft is finished once. If the check refuses it at a face the rebuild installed (`GeometryCause::face()`), that face is restored, its outcome becomes `NotInstalled` with `RebuildCause::Finish`, and the draft is finished again: at most once more per rebuilt face. A refusal anywhere else is a defect.
+  - The case found: a whole-turn wall bulged by a tenth of the tolerance is proved a cylinder, but the bulge tilts the fitted axis a little off the seam. The seam's two projected pcurves are then not one iso line, and the face spans more than a period (`FaceWraps`, whose slack is 1e-9 of the period).
+  - For: one face's geometry never sinks the other faces' rebuild, and the cause is typed and per face.
+  - Against: a finish per refused face. The check that refuses is `finish`'s, so the cause is known only after all items are installed, and under `Stop` it is the first the check reports, not necessarily the lowest item.
+- **The certificate proves a cone through its apex (scx-surface).** Before, a piece reaching the apex had no bound: the cone's factor `rho + s` vanishes there. Such a face was `Undecided` after `2^16` pieces (3 s for the apex test). The new bound for such a piece is its largest control point distance from the apex, each widened by its rounding. The apex is on the cone, and the piece lies inside its control points' hull because the weights are positive. The piece is halved only along the direction in which those distances vary most; halving round the apex leaves them where they are.
+  - For: a NURBS cone with its apex is proved, in a budget of a few hundred pieces (363 units for the whole face, against 65536 pieces undecided before). The bound is sound with no new tolerance.
+  - Against: near the apex the bound is the ball's, not the distance to the cone, so the deviation reported there is no tighter than the pieces' size.
+- **Verdicts are outcomes, not failures.** A refuted or undecided face is listed in `faces` and never appears in errors or `skipped`. Only a proved face that cannot be installed is an item failure, and `OnItemFailure` decides what happens: `Stop` returns the first cause, `Collect` returns `Items`, `Skip` lists it in `skipped`. This follows RP1's `heal`.
+- **Signature (deviation from 75 §6.5).** The call takes `on_failure` like RP1's `heal` (§13.15). It returns `Rebuild`, a `Done<RebuildCause>` plus the per-face verdicts. A bare `Done` cannot carry refuted and undecided faces without making them warnings or failures. RP8 takes `rebuild.done` for its step.
+  - Against: it is not the uniform `Done<C>` 75 sketched. RP8 has to unwrap one field.
+- **No retry, no ladder.** One candidate list, one certificate per candidate, one tolerance. A body with no proved face is given back as a clone with empty `Changes`; no draft is finished.
+- **Budget.** The call charges one unit per face up front, then `candidates`' 25 + 81 + 30 per refinement, the certificate's one unit per piece, and the pcurve writer's own charges. Each face's `work` is its share of that.
+
+Tests (14 in `scx-repair/tests/rebuild.rs` and 1 in scx-surface's certificate tests, `a_cone_through_its_apex_is_proved`: whole turn and part, both senses, proved at 5e-7 in under 4096 pieces, a wider angle refuted; all passing). Each curved face of a `made` body is put on its exact NURBS form over the face's box, so the truth is the closed form the body was made from. The frame is tilted (`z = (1, 2, 2)`, origin `(1, -2, 0.5)`). Every rebuilt body passes `scx_check` at `Scope::Import`, its volume and area match the closed forms to 1e-9 relative, and every deviation is within the approximation tolerance.
+- `a_nurbs_cylinder_is_rebuilt_as_the_cylinder`: radius and axis to 1e-9.
+- `every_face_of_a_nurbs_cylinder_is_rebuilt`: the caps come back as planes with the axis as normal.
+- `a_nurbs_frustum_is_rebuilt_as_the_cone` and `a_nurbs_cone_with_its_apex_is_rebuilt`: axis and half-angle.
+- `a_nurbs_sphere_is_rebuilt_as_the_sphere`: radius, centre and poles on the axis.
+- `a_nurbs_torus_is_rebuilt_as_the_torus`: major, minor, centre and axis.
+- `a_perturbed_cylinder_is_refuted_and_kept`: the middle control point is bulged by 1e-3 mm after a knot insertion. The outcome is `Refuted` with `by` above the tolerance, and the face and body are unchanged.
+- `a_perturbation_within_the_tolerance_is_rebuilt`: a NURBS cap bulged by a tenth of the tolerance is rebuilt as a plane.
+- `a_whole_turn_whose_fit_leaves_its_seam_is_not_installed`: the wall bulged by a tenth of the tolerance gives `Finish` with `FaceWraps` under `Stop`, `Items` under `Collect`, and `NotInstalled` under `Skip`, with the face and body unchanged.
+- `a_body_with_no_nurbs_face_is_given_back`: 3 units of work, empty changes.
+- `the_budget_and_stop_end_a_rebuild_typed`: the full budget less one gives `Exhausted` at item 0, and stop gives `Cancelled`.
+- `a_body_of_another_document_is_refused`.
+- `refuted_and_rebuilt_faces_mix_in_every_mode`: a perturbed wall and a NURBS cap. In all three modes the cap is rebuilt and the wall kept.
+- `rebuild_is_deterministic`.
+
+No test was removed. The app's rebuild runs on SMLib's refusal of a NURBS face (`A/repair.rs:11-14`), so its tests exercise that refusal path and are not ported. The truths here are closed forms.
+
+Measured (throwaway timers, release build, main box, 20 runs after one warm-up; no counters committed):
+| Body | Work (units) | Rebuild (ms) | Volume NURBS / rebuilt (ms) | Area NURBS / rebuilt (ms) | Check NURBS / rebuilt (ms) |
+|---|---|---|---|---|---|
+| Cylinder | 202 | 0.71 | 3.15 / 1.30 | 0.57 / 0.55 | 8.96 / 0.13 |
+| Frustum | 203 | 0.36 | 2.88 / 1.27 | 0.55 / 0.57 | 11.53 / 0.14 |
+| Cone with apex | 363 | 0.46 | 4.64 / 0.94 | 2.73 / 0.35 | 4.96 / 0.13 |
+| Sphere | 205 | 0.51 | 18.57 / 7.66 | 14.63 / 4.06 | 11.17 / 0.13 |
+| Torus | 246 | 0.58 | 20.18 / 7.89 | 0.24 / 0.16 | 42.85 / 0.05 |
+
+- Work is the curved face's share; the call adds one unit per face.
+- The cylinder bulged by 1e-3 mm costs 261 units and 0.64 ms and is refuted. Its nearest candidate is a cone with a near-zero angle, with the witness at uv (0, 0), `by` = 5.3e-5 mm.
+- Once rebuilt, the body is cheaper downstream: volume is 2 to 5 times faster, and the check is 35 to 800 times faster.
+- The certificate change adds work only to cone pieces that reach the apex (`s_min <= 0`). Every other piece takes the old path.
+
+Open:
+- `EdgeOff` and `Pcurve` are typed and handled, but no test body reaches them: every exact NURBS form here has closed-form pcurves on its kind. (`Finish` is reached and tested.)
+- A whole-turn face whose fit is off its seam: write the seam's two pcurves as one iso line of the kind when the seam's curve is within its reach of that line. That would install the face instead of keeping it; it belongs to the pcurve writer.
+- A filter on which kinds to rebuild (curved only), if RP8 wants one.
+- Faces of a sphere with two poles use the first pole for z; a face with a pole that is not the kind's pole is not handled by the frame choice and would come back `Pcurve` (`PoleNeedsEdge`).

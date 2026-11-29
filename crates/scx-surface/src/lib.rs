@@ -130,7 +130,7 @@ pub use procedural::{
     Screw, Sweep,
 };
 pub use project::{ProjectError, Projected, drop_curve, project_curve};
-pub use recognize::{Recognized, Written, recognize, recognize_written};
+pub use recognize::{Candidate, Recognized, Written, candidates, recognize, recognize_written};
 pub use sphere::Sphere;
 pub use surface::{NormalBend, Surface};
 pub use torus::Torus;
