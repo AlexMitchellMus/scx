@@ -17,14 +17,16 @@
 //!   that keeps laminas or sheets (BO25) may end one at the edge.
 //! - **Links.** Shells meeting across a sector of such an edge are one shell: the sector is
 //!   one piece of space. A sector between a material and a void shell is a defect.
-//! - **Nesting.** Each shell gets its region from its volume's sign and the shells that
-//!   enclose it: a positive material shell bounds its own solid region, a negative one (a
-//!   cavity's wall) goes to the region of the innermost positive material shell holding
-//!   it; a positive void shell (inside a cavity) bounds a new void region, a negative one
-//!   (round a lump) goes to the innermost positive void shell's region holding it, else to
-//!   the outside. Which shell holds which is a point-in-shell test per pair, run only
-//!   where the boxes leave a choice; two shells sharing a face (across a wall) never hold
-//!   each other, and a shell of laminas only (no volume) lies in the void round it.
+//! - **Nesting.** Each shell gets its region from its volume's sign (read off a supporting
+//!   plane or its connected set of faces where they settle it, else measured) and the
+//!   shells that enclose it: a positive material shell bounds its own solid region, a
+//!   negative one (a cavity's wall) goes to the region of the innermost positive material
+//!   shell holding it; a positive void shell (inside a cavity) bounds a new void region, a
+//!   negative one (round a lump) goes to the innermost positive void shell's region holding
+//!   it, else to the outside. Which shell holds which is a point-in-shell test per pair,
+//!   run only where the boxes leave a choice; two shells sharing a face (across a wall)
+//!   never hold each other, and a shell of laminas only (no volume) lies in the void round
+//!   it.
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -357,26 +359,17 @@ const fn nesting() -> BooleanError {
     BooleanError::Unsupported(BooleanUnsupported::Nesting)
 }
 
-/// How [`nest`] measures the sign of a shell it is not given.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Measure {
-    /// By its signed volume.
-    Volume,
-    /// By a face whose plane supports it ([`supported`]), else by its signed volume.
-    Support,
-}
-
 /// Gives every shell in `shells` its region (see the module doc). `mirrored` lists the
 /// pairs of shells on the two sides of one set of faces: the second's sign is the first's
 /// turned over. `known` holds the signs already settled (a set that is an operand shell
-/// whole); the rest are measured as `measure` says.
-#[allow(clippy::too_many_arguments)]
+/// whole); the rest are read off a face whose plane supports the shell ([`supported`]),
+/// then off their connected sets of faces ([`by_component`]), and only where neither
+/// settles one is the signed volume measured.
 pub(crate) fn nest(
     draft: &mut Draft,
     shells: &[ShellId],
     mirrored: &[(ShellId, ShellId)],
     known: &BTreeMap<ShellId, Sign>,
-    measure: Measure,
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
@@ -386,18 +379,16 @@ pub(crate) fn nest(
     let mut sign: BTreeMap<ShellId, Sign> = BTreeMap::new();
     let mut pending: Vec<ShellId> = Vec::new();
     for &s in shells.iter().filter(|s| !mirror.contains_key(s)) {
-        let support = match (known.get(&s), measure) {
-            (Some(_), _) | (None, Measure::Volume) => None,
-            (None, Measure::Support) => supported(&body, s, budget)?,
-        };
-        match known.get(&s).copied().or(support) {
+        match known.get(&s).copied() {
             Some(v) => {
                 sign.insert(s, v);
             }
-            None if measure == Measure::Support => pending.push(s),
-            None => {
-                sign.insert(s, volume_sign(&body, s, budget, stop).map_err(mass)?);
-            }
+            None => match supported(&body, s, budget)? {
+                Some(v) => {
+                    sign.insert(s, v);
+                }
+                None => pending.push(s),
+            },
         }
     }
     if !pending.is_empty() {
@@ -888,11 +879,15 @@ fn shell_body(draft: &Draft, p: ShellId, doc: Document) -> Result<(Brep, RegionI
     Ok((b, solid))
 }
 
-/// A mass query's error, as the Boolean's.
+/// A mass query's error, as the Boolean's: what scx-mass does not measure yet stays
+/// `Unsupported` with its cause (a shell beside a traced edge whose volume sign the
+/// enclosure cannot settle, 73 §27); a refusal or defect of a query the build asks of its
+/// own result is the build's defect.
 fn mass(e: MassError) -> BooleanError {
     match e {
         MassError::Exhausted { limit } => BooleanError::Exhausted { limit },
         MassError::Cancelled => BooleanError::Cancelled,
+        MassError::Unsupported(cause) => BooleanError::Unsupported(BooleanUnsupported::Mass(cause)),
         _ => defect(),
     }
 }

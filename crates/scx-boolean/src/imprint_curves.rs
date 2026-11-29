@@ -24,7 +24,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
-use scx_planar::{CrossError, Place, Region, Segment, crossings};
+use scx_planar::{Atom, Bbox, CrossError, Place, Region, Segment, Which, crossings, point_on};
 use scx_surface::{OnSurface, Surface, curve_on_surface};
 
 use crate::boolean::{Interference, NoItems};
@@ -34,7 +34,7 @@ use crate::faceface::{FaceFace, Section};
 use crate::geom::{Operands, Side, edge_foot, face_foot, recorded};
 use crate::imprint::{imprint as stage5, ring};
 use crate::imprint_op::finish_target;
-use crate::planar::{Atom, face_region, local, polish, split};
+use crate::planar::{dist, face_region, local};
 use crate::points::Point;
 
 /// A curve to imprint on a face, with the part of it that counts.
@@ -189,7 +189,7 @@ pub fn imprint_curves(
     let mut boundary: Vec<Atom> = Vec::new();
     for lp in core::iter::once(region.outer()).chain(region.holes()) {
         for s in lp.segments() {
-            split(*s, Side::A, 0, &mut boundary);
+            boundary.extend(Atom::split(*s, Which::A, 0));
         }
     }
     let reach = reach_of(&boundary);
@@ -306,8 +306,8 @@ fn coincidence(body: &Brep, res: Resolution) -> f64 {
 
 /// The size of the face's boundary: a box over every atom, for a line's chord.
 fn reach_of(boundary: &[Atom]) -> [Point2; 2] {
-    let boxes: Vec<_> = boundary.iter().map(|a| a.bbox).collect();
-    let fold = |f: fn(f64, f64) -> f64, get: fn(&crate::planar::Bbox) -> f64| {
+    let boxes: Vec<_> = boundary.iter().map(Atom::bbox).collect();
+    let fold = |f: fn(f64, f64) -> f64, get: fn(&Bbox) -> f64| {
         boxes.iter().map(get).reduce(f).unwrap_or(0.0)
     };
     [
@@ -317,7 +317,7 @@ fn reach_of(boundary: &[Atom]) -> [Point2; 2] {
 }
 
 /// The point of `p` in the plane `frame`, in space.
-fn place(frame: &Frame, p: Point2) -> Point3 {
+pub(crate) fn place(frame: &Frame, p: Point2) -> Point3 {
     frame.origin() + *frame.x() * p.x + *frame.y() * p.y
 }
 
@@ -383,7 +383,7 @@ fn read(
         }
         let seg = segment(&c.curve, &span, closed, frame);
         let mut atoms = Vec::new();
-        split(seg, Side::A, i, &mut atoms);
+        atoms.extend(Atom::split(seg, Which::A, i));
         out.push(Read {
             curve: c.curve.clone(),
             span,
@@ -395,7 +395,7 @@ fn read(
 }
 
 /// The curve over `span` as a plane segment, running with the parameter.
-fn segment(curve: &Curve, span: &Extent1d, closed: bool, frame: &Frame) -> Segment {
+pub(crate) fn segment(curve: &Curve, span: &Extent1d, closed: bool, frame: &Frame) -> Segment {
     let at = |t: f64| local(frame, curve.point(t)).0;
     match curve {
         Curve::Circle(c) => {
@@ -424,10 +424,10 @@ fn meets(
     stop: &Stop,
     cuts: Option<[usize; 2]>,
 ) -> Result<Vec<Point2>, BooleanError> {
-    if p.bbox.apart(&q.bbox, res.zone().mm()) {
+    if p.bbox().apart(&q.bbox(), res.zone().mm()) {
         return Ok(Vec::new());
     }
-    let found = crossings(&p.conic, &q.conic, res, budget, stop).map_err(|e| match e {
+    let found = crossings(p.conic(), q.conic(), res, budget, stop).map_err(|e| match e {
         CrossError::Exhausted(x) => BooleanError::of_budget(x),
         CrossError::Stopped(_) => BooleanError::Cancelled,
         _ => BooleanError::Unsupported(BooleanUnsupported::PlanarUndecided),
@@ -440,11 +440,11 @@ fn meets(
     let ends = found
         .overlaps
         .iter()
-        .flat_map(|o| o.a.map(|t| crate::planar::eval(&p.conic, t)));
+        .flat_map(|o| o.a.map(|t| point_on(p.conic(), t)));
     Ok(found
         .meets
         .iter()
-        .map(|m| polish(p, q, m.at))
+        .map(|m| p.polish(q, m.at))
         .chain(ends)
         .collect())
 }
@@ -459,7 +459,7 @@ fn note(
 ) {
     let k = pts
         .iter()
-        .position(|q| crate::planar::dist(*q, at) <= coin)
+        .position(|q| dist(*q, at) <= coin)
         .unwrap_or_else(|| {
             pts.push(at);
             pts.len() - 1
@@ -546,7 +546,7 @@ fn pieces(
         // The stretches beyond the first and the last point: inside the face, an end hangs.
         let far = |t: f64, k: usize| {
             pts.get(k)
-                .is_some_and(|q| crate::planar::dist(*q, local(frame, c.curve.point(t)).0) > coin)
+                .is_some_and(|q| dist(*q, local(frame, c.curve.point(t)).0) > coin)
         };
         let hang = |a: f64, b: f64, at: f64, k: usize| {
             Extent1d::new(a.min(b), a.max(b)).is_some_and(|t| far(at, k) && inside(t.mid()))

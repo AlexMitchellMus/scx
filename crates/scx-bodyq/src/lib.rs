@@ -81,6 +81,10 @@
 //! two bodies' boundaries with a witness, and says whether their interiors overlap;
 //! [`faces_contact`] brackets it over chosen faces. One best-first search over pairs of
 //! face tree nodes, uv cells and edge pieces, under a budget.
+//!
+//! **Thin places** (research 74 Q4, as built in §56). [`thin_places`] lists the pairs of a
+//! body's faces, sharing no edge or vertex, that come closer than a length, each with
+//! [`faces_contact`]'s bracket and whether material or air lies between.
 
 mod along;
 mod betti;
@@ -95,6 +99,7 @@ mod error;
 mod face_chain;
 mod face_pair;
 mod face_surface;
+mod flush;
 mod geom;
 mod joint;
 mod mid_joint;
@@ -113,6 +118,7 @@ mod sheet_seam;
 mod side;
 mod still;
 mod tangent;
+mod thin;
 mod tight;
 
 pub use betti::{Betti, betti};
@@ -136,6 +142,7 @@ pub use face_pair::{
     outward_plane, round_directions,
 };
 pub use face_surface::{Closest, FaceSurface, face_surface};
+pub use flush::{Chart, Flush, FlushContact, FlushDoubt, Unsettled, flush_contact};
 pub use joint::{Convexity, Leaving, Missing, Turn, convex_at, joint_turn, leaving, turn_at};
 pub use mid_joint::{Line3, Meeting, Moved, move_edge_onto_line, planes_meeting};
 pub use mid_sheet::{Holds, Wall, from_frame, in_frame, onto_plane, polygon_area, wall_holds};
@@ -163,6 +170,7 @@ pub use sheet_seam::{SheetMeet, SheetSeam, SheetSeams, sheet_seams};
 pub use side::{Along, Sides, side_at_touch, sides_along};
 pub use still::{Standing, Step, Stored, still_names};
 pub use tangent::{Tangency, tangent_all_along};
+pub use thin::{Across, Cut, ThinError, ThinPlace, Under, thin_places};
 pub use tight::{tight_body_box, tight_box, tight_box_charged};
 
 #[cfg(test)]

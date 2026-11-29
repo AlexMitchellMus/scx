@@ -156,8 +156,8 @@ pub use pcurve::{
 };
 pub use plane::Plane;
 pub use procedural::{
-    Definition, Extrusion, InVolume, Motion, NetProof, PathMotion, Procedural, ProceduralError,
-    RadialLaw, Revolution, Screw, Sweep,
+    BlendSurface, Definition, Extrusion, Fold, InVolume, MAX_FOLD_PIECES, Motion, NetProof, Offset,
+    OffsetProof, PathMotion, Procedural, ProceduralError, RadialLaw, Revolution, Screw, Sweep,
 };
 pub use project::{ProjectError, Projected, drop_curve, project_curve};
 pub use recognize::{Candidate, Recognized, Written, candidates, recognize, recognize_written};

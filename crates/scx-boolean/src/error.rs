@@ -7,6 +7,7 @@
 use core::fmt;
 
 use scx_brep::{EdgeId, Entity, FaceId, Operand, VertexId};
+use scx_mass::{MassError, MassUnsupported};
 use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
 use scx_ssi::SsiError;
@@ -189,6 +190,10 @@ pub enum BooleanUnsupported {
     /// Two or more of the result's surfaces enclose each other in a way the shell
     /// placement does not decide: more than one outer surface with a cavity among them.
     Nesting,
+    /// A mass query the build needs of the result that scx-mass does not answer yet: a
+    /// shell's volume sign, which places it among the regions, beside a traced edge say
+    /// (73 §27). The cause is scx-mass's own; its ids are the unfinished result's.
+    Mass(MassUnsupported),
 }
 
 /// The method's own failure on valid operands.
@@ -392,6 +397,7 @@ impl BooleanError {
             Self::Unsupported(BooleanUnsupported::SsiPair { .. }) => "ssi_pair",
             Self::Unsupported(BooleanUnsupported::NonManifold { .. }) => "non_manifold",
             Self::Unsupported(BooleanUnsupported::Nesting) => "nesting",
+            Self::Unsupported(BooleanUnsupported::Mass(_)) => "mass_unsupported",
             Self::Unsupported(BooleanUnsupported::Pcurve { .. }) => "no_exact_pcurve",
             Self::Unsupported(BooleanUnsupported::HornPole { .. }) => "horn_pole",
             Self::Exhausted { .. } => "exhausted",
@@ -535,10 +541,27 @@ impl fmt::Display for BooleanError {
                     write!(f, "{face} cannot be turned to agree with the facing face")
                 }
                 SplitRefusal::DoesNotDivide => f.write_str("the sheet does not divide the body"),
+                SplitRefusal::NoFaces => f.write_str("no face to split was asked"),
+                SplitRefusal::NoTools => f.write_str("no tool to split faces with was given"),
+                SplitRefusal::NotBodyFace(face) => write!(f, "{face} is not a face of the body"),
+                SplitRefusal::FaceTwice(face) => write!(f, "{face} is asked twice"),
+                SplitRefusal::ToolStopsShort { tool, face } => write!(
+                    f,
+                    "no face is split, and tool {tool} ends inside {face}"
+                ),
+                SplitRefusal::ToolsOverlap { tools: [p, q], face } => {
+                    write!(f, "tools {p} and {q} cut {face} along part of one stretch")
+                }
             },
-            Self::Unsupported(BooleanUnsupported::Split(SplitUnsupported::Surface(kind))) => {
-                write!(f, "a split by a {kind} is not answered yet")
-            }
+            Self::Unsupported(BooleanUnsupported::Split(c)) => match c {
+                SplitUnsupported::Surface(kind) => {
+                    write!(f, "a split by a {kind} is not answered yet")
+                }
+                SplitUnsupported::Crossing { tools: [p, q], face } => write!(
+                    f,
+                    "tools {p} and {q} may cross on {face}, where crossings are not computed yet"
+                ),
+            },
             Self::Unsupported(BooleanUnsupported::Nurbs { operand, at }) => {
                 write!(f, "{operand}: {at}: NURBS geometry is not intersected yet")
             }
@@ -568,6 +591,11 @@ impl fmt::Display for BooleanError {
             Self::Unsupported(BooleanUnsupported::Nesting) => {
                 f.write_str("the result's surfaces nest in a way not placed yet")
             }
+            Self::Unsupported(BooleanUnsupported::Mass(cause)) => write!(
+                f,
+                "the result's mass query is not answered yet: {}",
+                MassError::Unsupported(cause)
+            ),
             Self::Exhausted { limit } => write!(f, "the budget of {limit} ran out"),
             Self::Cancelled => f.write_str("stopped"),
             Self::Defect(BooleanDefect::NoFaceBox { operand, face }) => {

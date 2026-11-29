@@ -23,28 +23,82 @@
 //!   a cone's follows every curve but its rulings and its circles by cubic pieces proved within
 //!   an [`Aim`] ([`hermite`]). No chords.
 //!
-//! Development and fold are SH3 onwards. The types are the ones those rows read:
-//! [`Sheet::roll`] with [`RollNeutral::neutral_offset`] gives a roll's neutral surface,
-//! [`BendRule::allowance`] and [`Bend::setback`] a bend's flat width and anchor offset.
+//! SH3 lays a sheet out flat ([`develop`]):
+//!
+//! - every panel on its neutral surface by its [`Chart`], the joints' anchors with it;
+//! - each piece the bends and seams hold together laid out by a breadth-first walk from its
+//!   anchored panel, or its panel with the most material (each area worked out once), each panel
+//!   placed by a [`Rigid2`] so that a bend's zone ([`BendRule::allowance`], [`Bend::setback`])
+//!   fits between its panels; the free pieces laid beside the anchored ones;
+//! - each bend's zone, and what it takes from its panels ([`Trim`]); a joint that closes a loop
+//!   reported as a [`Mismatch`]; all of it a [`Development`] returned by value.
+//!
+//! [`JointFrame`] and [`BendMap`] are a joint's frame in the flat and where a bend at its sharp
+//! carries its panels' material into the zone.
+//!
+//! SH4 lays out rips, reliefs, torn ends and corners: each rip cuts its panels back and joins
+//! its new edge to theirs by what the two do where they meet ([`EdgeFrom::Rip`]); a torn end
+//! breaks at its closed-form corner, proved by Krawczyk's test, and is followed by cubic pieces
+//! proved by the Hermite remainder; an end that follows the outlines, and a rip's edge that is
+//! not a closed form, records its bound ([`Fit`]); slots, obrounds and corner reliefs are cut,
+//! and one that cannot be is refused. Curves are crossed by pairs from a box tree, under a work
+//! limit ([`CROSSING_WORK`]).
+//!
+//! SH6 adds a contour flange's surfaces, beads, tear slits and holes:
+//!
+//! - [`offset_contour`] moves a profile of lines and arcs a depth through the sheet, every joint
+//!   a closed form, the material's side a [`ContourSide`]; a free-form piece is refused.
+//! - [`BeadShape`] checks a [`Bead`] and gives its footprint, its crown and its 26 faces in its
+//!   panel's frame; each crease is followed by cubic pieces from its closed form, proved within
+//!   [`CREASE_TOL`] by the Hermite remainder, or the bead is refused.
+//! - [`tear_slit`] is the cut a tear relief makes along a zone's end; [`same_circle`] whether two
+//!   circles are one hole.
 
+mod bead;
+mod bend;
 mod chart;
+mod contour;
+mod cross;
+mod develop;
 pub mod hermite;
+mod holes;
 mod joint;
 mod outline;
 mod refusal;
+mod relief;
+mod rigid;
+mod rip;
 mod rule;
 mod seg;
 mod sheet;
+mod slit;
 mod surface;
 
+pub use bead::{
+    ANGLE_MARGIN, Bead, BeadEnd, BeadFrom, BeadPart, BeadPiece, BeadRefusal, BeadSection,
+    BeadShape, CREASE_TOL, CentreSide, CreaseWork, Crown, FormEdge, FormFace, FormSurface,
+    HEIGHT_TOL, MAX_CREASE_PIECES, MIN_BEAD_RADIUS, MIN_BEND_RISE, MIN_CROWN, MIN_LENGTH,
+    MIN_SLOPE, Skin, bead_flank_angle, bead_footprint,
+};
+pub use bend::{BendMap, JointFrame, Side};
 pub use chart::{Aim, Chart, Flat, Followed};
+pub use contour::{CONTOUR_TOL, ContourRefusal, ContourSide, PARALLEL_TOL, offset_contour};
+pub use develop::{
+    CROSSING_WORK, Development, EDGE_TOL, EdgeFrom, Fit, FitBound, Fitted, FlatPanel, Mismatch,
+    PIECE_GAP, REACH_TOL, Trim, Zone, develop,
+};
+pub use holes::{Circle, same_circle};
 pub use joint::{
-    Anchor, Bend, BendSide, Corner, CornerRelief, Cut, Datum, Joint, JointKind, Lap, Relief, Rip,
-    Tail, ZoneEnds,
+    Anchor, Bend, BendSide, Corner, CornerRelief, Cut, Datum, Joint, JointKind, LAP_ALONG_TOL, Lap,
+    Relief, Rip, Tail, ZoneEnds,
 };
 pub use outline::{Outline, OutlineError, OutlineFault};
-pub use refusal::{JointRefusal, PanelRefusal, Refusal, RuleRefusal, SheetCause, SheetError};
+pub use refusal::{
+    JointRefusal, PanelRefusal, Refusal, RuleRefusal, SheetCause, SheetDefect, SheetError,
+};
+pub use rigid::Rigid2;
 pub use rule::{BendRule, RollNeutral};
 pub use seg::{ARC_RADIUS_TOL, MAX_BEZIER_DEGREE, Measure, Seg, SegFault};
 pub use sheet::{JointId, MAX_JOINTS, MAX_PANELS, PanelId, Sheet, SheetParts};
+pub use slit::{MIN_REACH, ON_END, tear_slit};
 pub use surface::{Material, Panel, Surface};

@@ -85,10 +85,38 @@ impl CurveFn<2> for Flank {
     }
 
     fn eval<T: Trig>(&self, v: T) -> [T; 2] {
+        let (phi, a, b) = self.unturned(v);
+        turned(phi, a, b)
+    }
+}
+
+impl Flank {
+    /// The point at height `v` as `R(phi) (a, b)`: `(phi, a, b)`.
+    fn unturned<T: Trig>(&self, v: T) -> (T, T, T) {
         let l = T::lift;
         let phi = (l(self.s) * l(0.5) - v / (l(self.sin) * l(self.cos))) / l(self.r);
         let along = v * l(self.cos) / l(self.sin);
-        turned(phi, l(self.r) + v, along)
+        (phi, l(self.r) + v, along)
+    }
+
+    /// The square of the radius and the polar angle of the point at height `v`, from the
+    /// evaluator's own operations: `(a^2 + b^2, phi + atan2(b, a))`.
+    pub(crate) fn polar<T: Trig>(&self, v: T) -> (T, T) {
+        let (phi, a, b) = self.unturned(v);
+        (a.sqr() + b.sqr(), phi + T::atan2(b, a))
+    }
+
+    /// The height at which the flank's radius squared is `q`, on the flank's side of the
+    /// cusp: with `k = cos a / sin a`, the root of `(r + v)^2 + (v k)^2 = q` at or above
+    /// `-r / (1 + k^2)`, `v = (sqrt(d) - r) / (1 + k^2)`, `d = (1 + k^2) q - k^2 r^2`. Returns
+    /// `(d, v)`: a radius inside the cusp's has `d < 0`.
+    pub(crate) fn height_at<T: Trig>(&self, q: T) -> (T, T) {
+        let l = T::lift;
+        let k2 = (l(self.cos) / l(self.sin)).sqr();
+        let one_k2 = l(1.0) + k2;
+        let r = l(self.r);
+        let d = one_k2 * q - k2 * r.sqr();
+        (d, (d.sqrt() - r) / one_k2)
     }
 }
 
@@ -142,11 +170,26 @@ impl CurveFn<2> for Fillet {
     }
 
     fn eval<T: Trig>(&self, phi: T) -> [T; 2] {
+        let (a, b) = self.unturned(phi);
+        turned(phi, a, b)
+    }
+}
+
+impl Fillet {
+    /// The point at `phi` as `R(phi) (a, b)`: `(a, b)`.
+    fn unturned<T: Trig>(&self, phi: T) -> (T, T) {
         let l = T::lift;
         let w = l(self.r) * phi - l(self.uc);
         let len = (w.sqr() + l(self.vc).sqr()).sqrt();
         let lam = l(1.0) + l(self.rho) / len;
-        turned(phi, l(self.r) + l(self.vc) * lam, -(w * lam))
+        (l(self.r) + l(self.vc) * lam, -(w * lam))
+    }
+
+    /// The square of the radius and the polar angle of the point at `phi`, from the
+    /// evaluator's own operations: `(a^2 + b^2, phi + atan2(b, a))`.
+    pub(crate) fn polar<T: Trig>(&self, phi: T) -> (T, T) {
+        let (a, b) = self.unturned(phi);
+        (a.sqr() + b.sqr(), phi + T::atan2(b, a))
     }
 }
 

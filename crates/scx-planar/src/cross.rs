@@ -310,8 +310,10 @@ pub fn crossings(
         }
     }
     // Which curve is implicit: a line before a conic, a conic that is not flat before one
-    // that is, and between equals the smaller by its numbers, so (a, b) and (b, a) are the
-    // same computation.
+    // that is; between equals the longer (by its control points' box), so a curve lying
+    // on the other inside its range is one range, not a halving to the resolution at the
+    // other's end; and then the smaller by its numbers. So (a, b) and (b, a) are the same
+    // computation.
     let rank = |r: &Rat| match r.shape {
         Shape::Line => 0,
         Shape::Conic if !r.flat() => 1,
@@ -321,7 +323,13 @@ pub fn crossings(
     if ka == 2 && kb == 2 {
         return Err(CrossError::Pending(Pending::FlatPair));
     }
-    let a_implicit = ka < kb || (ka == kb && ra.key() < rb.key());
+    let a_implicit = ka < kb
+        || (ka == kb
+            && match rb.reach().total_cmp(&ra.reach()) {
+                core::cmp::Ordering::Less => true,
+                core::cmp::Ordering::Greater => false,
+                core::cmp::Ordering::Equal => ra.key() < rb.key(),
+            });
     let (param, implicit, pw) = if a_implicit {
         (&rb, &ra, Which::B)
     } else {
@@ -453,6 +461,25 @@ impl Rat {
             [p0, p1, p2] => orient(*p0, *p1, *p2) == 0,
             _ => true,
         }
+    }
+
+    /// The squared diagonal of the control points' box: the longer of two curves of one
+    /// rank is the implicit one.
+    fn reach(&self) -> f64 {
+        let (lo, hi) = self.points.iter().fold(
+            (
+                Point2::new(f64::INFINITY, f64::INFINITY),
+                Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY),
+            ),
+            |(lo, hi), p| {
+                (
+                    Point2::new(lo.x.min(p.x), lo.y.min(p.y)),
+                    Point2::new(hi.x.max(p.x), hi.y.max(p.y)),
+                )
+            },
+        );
+        let (dx, dy) = (hi.x - lo.x, hi.y - lo.y);
+        dx * dx + dy * dy
     }
 
     /// A total order on the numbers, to choose between two curves of one rank.
@@ -661,6 +688,46 @@ fn exact_quotient(x: f64, y: f64, r: f64) -> bool {
     exact_sum(Ivl::from(x), Ivl::from(y))
         .and_then(|s| exact_product(Ivl::from(r), s))
         .is_some_and(|p| p.lo == x)
+}
+
+/// The bracket of `u / (u + v)` over two intervals, both taken at or above 0 (increasing in
+/// `u`, decreasing in `v`), clamped to `[0, 1]`.
+fn share(u: Ivl, v: Ivl) -> [f64; 2] {
+    // u / (u + v), increasing in u and decreasing in v, both taken at or above 0.
+    let (ulo, uhi) = (cmax(u.lo, 0.0), cmax(u.hi, 0.0));
+    let (vlo, vhi) = (cmax(v.lo, 0.0), cmax(v.hi, 0.0));
+    let ratio = |x: f64, y: f64, up: bool| {
+        let s = x + y;
+        if x > 0.0 && y == 0.0 {
+            1.0
+        } else if x == 0.0 && y > 0.0 {
+            0.0
+        } else if s > 0.0 && s.is_finite() {
+            let r = x / s;
+            if exact_quotient(x, y, r) {
+                r
+            } else if up {
+                r.next_up()
+            } else {
+                r.next_down()
+            }
+        } else if up {
+            1.0
+        } else {
+            0.0
+        }
+    };
+    let lo = if ulo == 0.0 {
+        0.0
+    } else {
+        ratio(ulo, vhi, false)
+    };
+    let hi = if vlo == 0.0 {
+        1.0
+    } else {
+        ratio(uhi, vlo, true)
+    };
+    [lo.clamp(0.0, 1.0), hi.clamp(0.0, 1.0)]
 }
 
 /// A coefficient from an exact predicate's sign and its value's interval, times a positive
@@ -1269,49 +1336,29 @@ impl Job<'_> {
     }
 
     /// The implicit curve's parameter over values of its range polynomials: a line's
-    /// `s = m0 / (m0 + m1)`, a conic's `t = sqrt(g2) / (sqrt(g0) + sqrt(g2))`. Clamped to
-    /// `[0, 1]`.
+    /// `s = m0 / (m0 + m1)`; a conic's `t = sqrt(g2) / (sqrt(g0) + sqrt(g2))`, narrowed by
+    /// `t = g1 / (g1 + 2 w g0)` and `t = 2 w g2 / (g1 + 2 w g2)`. Clamped to `[0, 1]`.
+    ///
+    /// The three conic forms hold the same parameter at a point of the conic (`g0`, `g1`,
+    /// `g2` go as `(1 - t)^2`, `2 w t (1 - t)` and `t^2`), so each bracket holds the meet and
+    /// so does their common part. The square roots alone lose the parameter near an end of
+    /// the arc, where `g2` (or `g0`) is quadratic in it: a meet `3e-4` from the end, its point
+    /// known to the resolution, had a bracket `2e-4` wide (research 74 §55b); `g1` is linear
+    /// there and keeps it.
     fn b_range(&self, mem: &[Ivl]) -> [f64; 2] {
-        let (u, v) = match (self.implicit, mem) {
-            (Imp::Line { .. }, [m0, m1, ..]) => (*m0, *m1),
-            (Imp::Conic { .. }, [g0, _, g2]) => (g2.sqrt(), g0.sqrt()),
-            _ => return [0.0, 1.0],
-        };
-        // u / (u + v), increasing in u and decreasing in v, both taken at or above 0.
-        let (ulo, uhi) = (cmax(u.lo, 0.0), cmax(u.hi, 0.0));
-        let (vlo, vhi) = (cmax(v.lo, 0.0), cmax(v.hi, 0.0));
-        let ratio = |x: f64, y: f64, up: bool| {
-            let s = x + y;
-            if x > 0.0 && y == 0.0 {
-                1.0
-            } else if x == 0.0 && y > 0.0 {
-                0.0
-            } else if s > 0.0 && s.is_finite() {
-                let r = x / s;
-                if exact_quotient(x, y, r) {
-                    r
-                } else if up {
-                    r.next_up()
-                } else {
-                    r.next_down()
-                }
-            } else if up {
-                1.0
-            } else {
-                0.0
+        match (self.implicit, mem) {
+            (Imp::Line { .. }, [m0, m1, ..]) => share(*m0, *m1),
+            (Imp::Conic { w, .. }, [g0, g1, g2]) => {
+                let roots = share(g2.sqrt(), g0.sqrt());
+                let w2 = Ivl::from(2.0 * w);
+                let near0 = share(*g1, g0.mul_ulp(w2));
+                let near1 = share(g2.mul_ulp(w2), *g1);
+                let lo = roots[0].max(near0[0]).max(near1[0]);
+                let hi = roots[1].min(near0[1]).min(near1[1]);
+                if lo <= hi { [lo, hi] } else { roots }
             }
-        };
-        let lo = if ulo == 0.0 {
-            0.0
-        } else {
-            ratio(ulo, vhi, false)
-        };
-        let hi = if vlo == 0.0 {
-            1.0
-        } else {
-            ratio(uhi, vlo, true)
-        };
-        [lo.clamp(0.0, 1.0), hi.clamp(0.0, 1.0)]
+            _ => [0.0, 1.0],
+        }
     }
 
     /// The implicit curve's parameter at one end of a piece.
