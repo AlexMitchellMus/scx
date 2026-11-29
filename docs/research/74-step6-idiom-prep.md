@@ -6907,6 +6907,185 @@ functions.
 
 | 11-28 | (For the owner's review) **BW10: combs, principal curvatures, sheet seams and the tangent face chain in scx-bodyq.** `edge_comb`, `iso_comb` give a `Tooth { at, point, curvature }` per station (a station with no tangent or at a pole is left out, found relatively); `principal_curvatures(body, face, p, ..) -> Principal` signs convex positive against the outward normal (BW4's drops keep their section sign); `tangent_face_chain_ordered(body, faces, angle, ..) -> FaceChain { faces, undecided }` joins faces across edges proved tangent and names the edges it cannot settle instead of failing; `sheet_seams(&[&Brep], zone, tol, ..) -> SheetSeams { seams, unproved }` finds the runs where separate sheets' boundary edges lie together (certified both ways by `curve_curve_gap`) and measures each with BW4's proof, the second face read on the agreeing side. `continuity_report` is replaced by BW4's `continuity`. New refusals `Count`, `Singular`; defect `Gap`. Edges: none | A seam is a proved run and a measured order of contact, not nine stations; no failing default for a pole or a NURBS face. Against: the run's wrap past a closed seam is `unproved`; the tube seam costs 11,401 units at a zone of 1e-6 | 74 §52 |
 
+## 53. HL4 as built (11-28)
+
+Freeform silhouettes in `crates/scx-hlr/src/freeform.rs`, by normal-cone subdivision and the field
+path of research 73 SM6a. There is no sampling grid.
+
+```rust
+pub fn trace_silhouettes(surface: &Surface, over: &Extent2d, sight: UnitVec3, accuracy: Accuracy,
+                         budget: &mut Budget, stop: &Stop)
+    -> Result<Result<Vec<TracedSilhouette>, Refused>, HlrError>;
+pub struct TracedSilhouette { .. }   // curve(), uv(), closed(), deviation(), range(), length(),
+                                     // point(t), uv_at(t)
+pub struct Refused { pub why: Refusal, pub at: Point3 }
+pub enum Refusal { EdgeOn, AlongEdge, Unresolved, NoForm }   // non_exhaustive
+```
+
+`silhouettes` (HL1) now traces a NURBS face that recognition does not take, instead of naming it
+`Unsupported { why: Freeform }`. The trace runs at the face's recognition accuracy, under the
+context's budget and stop flag, and is trimmed to the face like the closed forms:
+
+- `SilhouetteCurve::Traced(TracedSilhouette)` with `Exactness::Traced { deviation }`;
+- `Why::Refused(Refusal)` for a face whose trace refuses;
+- `Undecided::TrimCurve { edge }` where the face's boundary pcurve is not a line, so the trim
+  cannot yet be proved.
+
+`hidden_lines` draws a traced curve as its NURBS image, which is step 5's `Pending::Curve` today.
+Edges are now hlr → algo and nurbs-surface (nurbs-surface was a dev edge before).
+
+### 53.1 Method
+
+- **The field.** Over one Bézier cell, `S = H / W` and the normal is along
+  `M = W (H_s × H_t) + W_t (H × H_s) + W_s (H_t × H)` (just `H_s × H_t` when the surface is
+  polynomial). The silhouette under the sight `d` is the zero set of `g = M · d`.
+  - `g` is built exactly in Bernstein form with `Bounded`/`Poly3`, so every coefficient carries a
+    bound on its rounding.
+  - The control data are within `gamma(32 + 8 (p + q))` of the exact values. That is the same
+    bound `scx-ssi` uses for its nets, because each knot insertion is a convex combination of two
+    roundings.
+  - `g` is cubic in the control data (quadratic when polynomial), so every bound is widened by
+    three (two) times that relative error of `g`'s largest term.
+- **Poles.** A collapsed row or column of the net makes `g` vanish along that edge. The collapsed
+  points are snapped to one, and `g` is divided exactly by `t` or `1 - t` in Bernstein form. A
+  sphere's pole is then not a false curve along the rim.
+- **Squares.** Each square is classified the way ssi's field path does it:
+  - every coefficient signed past its bound: no silhouette, dropped;
+  - every coefficient within its bound: `EdgeOn`;
+  - a rim edge's coefficients within their bound: `AlongEdge`;
+  - `g_t` signed (or `g_s` signed): a graph square;
+  - otherwise split in four, down to a floor of `accuracy / 64` measured in space (from the
+    `|S_u|` and `|S_v|` bounds), which gives `Unresolved`.
+  - Limits: level 48 and 4,096 vertices per arc.
+- **Assembly.** This is ssi's field path, reimplemented here because its modules are private
+  (see §53.5):
+  - edges are cut at every graph square's corners;
+  - each segment's crossings are the certified roots of its 1D restriction, shared by the
+    squares on both sides;
+  - a square whose crossings do not form a graph is split again;
+  - within a square, arcs pair the crossings in order along the graph's parameter.
+- **Certificate.**
+  - Vertices sit on columns at equal steps chosen so that the chord's sag `k h² / 8` is at most
+    half the accuracy.
+  - Each column's root is found by bisection. Its distance is `(|g| + err) / min |g_t|` times the
+    column length times the bound on `|S_t|`.
+  - A curve's `deviation` is `up(vertex error + sag + gamma(64) · reach)`.
+  - Arcs are linked by their shared crossings, and across cells by union-find within that slack.
+    A loose end inside the rim is `Unresolved`, never a silent gap.
+- **Output.**
+  - Each curve is a degree-1 `NurbsCurve<3>`, plus its uv `NurbsCurve<2>` on the same chord-length
+    knots.
+  - `closed` means the curve ends where it starts. A curve ending on the rim of `over` is open.
+- **Determinism.** All maps are `BTreeMap`s keyed by integer grid coordinates at `2^-48` of the
+  cell, so two runs give the same bits (tested).
+
+### 53.2 Cases for and against
+
+- **Subdivision instead of the step-5 marcher.**
+  - For: the signed-coefficient drop proves that a square holds no silhouette. A loop smaller than
+    any grid is still found: the test loop sits between the samples of a 129² grid.
+  - Against: the cost scales with the number of vertices, and bisection dominates (§53.4).
+- **Reimplement the field path instead of depending on ssi.**
+  - For: ssi's `field` modules are private, and opening them would be an API change to a compared
+    crate.
+  - Against: about 600 lines duplicate ssi's assembly, so a fix in one place must be made in both.
+    The row's planned edge was hlr → ssi.
+- **Refuse `AlongEdge` and `EdgeOn` by name, instead of returning the rim or the region.**
+  - For: neither is a curve. The pin returned "every point" for an edge-on plane, which says the
+    same thing less clearly.
+  - Against: a face whose silhouette runs exactly along a trim edge (a cylinder cut on its
+    contour) gives no curve. The caller has the edge itself.
+- **Degree-1 output.**
+  - For: the bound is proved on the chord, and the vertex count is as small as that bound allows.
+  - Against: many vertices at fine accuracy (56k for a sphere at 1e-6). A cubic fit would need a
+    second certificate.
+- **Seams are not glued.**
+  - For: a periodic surface's seam is a rim of `over`, so the pieces there are open and each one
+    is proved.
+  - Against: a closed silhouette that crosses a seam comes out as two pieces.
+
+### 53.3 Tests
+
+**`tests/freeform.rs` (12).** Truth comes from closed forms.
+
+- NURBS sphere: traces its great circle at 1e-3 and 1e-6 in 5 directions, checked both ways
+  (every vertex near the circle, every circle point near the trace) and by total length.
+- NURBS cylinder: traces its two generators, at full length.
+- NURBS torus: traces its contour, checked both ways against the analytic torus's `TorusContour`
+  at 1e-5.
+- Ported from the pin's `surface_silhouette` tests:
+  - an edge-on plane is `EdgeOn` (the pin's `plane_point_on_curve`, edge-on case);
+  - a plane seen from above or obliquely has no silhouette, and one square settles it (the pin's
+    `patch_culling` and `plane_point_on_curve`);
+  - the pin's twisted patch shows its line `y = -k x` for three twists.
+- A bump against a dense sign scan.
+- A loop between grid samples is found.
+- `AlongEdge` on a quarter cylinder.
+- The same bits twice; stop and budget end the work by name; every refusal is named.
+
+Not ported, and why:
+
+- `constructor_unitizes_view_direction`: `UnitVec3` is in the type.
+- The perspective cases: `View` is parallel only.
+- `plane_point_values_without_tangent_fail`, `plane_local_point_solve_serendipity` and
+  `wired_callees_do_not_defer`: internal to the marcher, which is not built.
+
+**`tests/silhouettes.rs`.** `a_freeform_face_is_named_unsupported` is replaced, on purpose, by
+`a_freeform_face_has_its_silhouette_traced`: there is one proved piece from z = 0 to 0.5, and the
+line is vertical.
+
+### 53.4 Costs (release, local box, mean of 20 runs)
+
+Units:
+
+- squares: the budget used;
+- evals: point evaluations of `g` (signs, bounds, bisection);
+- roots: 1D `bernstein_roots` calls;
+- verts: output vertices.
+
+| case | accuracy | curves | squares | evals | roots | verts | deviation | time |
+|---|---|---|---|---|---|---|---|---|
+| sphere r 2.5 | 1e-3 | 1 | 16 | 191,902 | 12 | 3,517 | 5.00e-4 | 8.9 ms |
+| sphere r 2.5 | 1e-6 | 1 | 72 | 4,029,734 | 64 | 56,071 | 5.02e-7 | 172 ms |
+| cylinder r 1.5 | 1e-3 | 2 | 4 | 17,322 | 4 | 310 | 4.99e-4 | 0.78 ms |
+| cylinder r 1.5 | 1e-6 | 2 | 12 | 543,442 | 10 | 9,738 | 5.00e-7 | 23.8 ms |
+| torus 3 / 1.25 | 1e-3 | 4 | 24 | 625,286 | 24 | 11,398 | 5.00e-4 | 30 ms |
+| torus 3 / 1.25 | 1e-6 | 4 | 136 | 4,963,447 | 104 | 90,534 | 5.02e-7 | 231 ms |
+| bump | 1e-3 | 1 | 36 | 167,702 | 14 | 3,062 | 5.00e-4 | 7.8 ms |
+| bump | 1e-6 | 1 | 64 | 1,850,472 | 42 | 22,534 | 5.01e-7 | 75.7 ms |
+| small loop | 1e-3 | 1 | 97 | 5,608 | 14 | 113 | 4.81e-4 | 2.6 ms |
+| small loop | 1e-6 | 1 | 97 | 182,850 | 14 | 3,361 | 5.92e-7 | 9.4 ms |
+
+**Before** (the pin, and HL1 before this): a fixed 128 grid, 16,641 normal evaluations per face
+plus 50 bisections per crossing, with no bound on the result. It misses the small loop. The count
+grows only with the curve's length over the accuracy, since there are no grid cells.
+
+The vertices grow as `1/sqrt(accuracy)` and each costs a 64-step bisection of evaluations. That is
+the cost at 1e-6. Stopping the bisection at the accuracy, or using Newton's method on the column,
+would cut it by about 3 to 5 times (open question 5).
+
+### 53.5 Deviations
+
+- The row's edge is hlr → ssi; as built it is hlr → algo and nurbs-surface (§53.2).
+- The step-5 marcher (SM5) is not used. Subdivision gives completeness on its own.
+
+### 53.6 Open questions
+
+1. The outline (HL3) still names a freeform face `Why::Freeform`, because it reads `quadric()`.
+   Should it take the traced curves?
+2. A face trimmed by a curved pcurve gives `Undecided::TrimCurve`. Proving those crossings needs a
+   curve-against-polyline crossing in uv.
+3. Should pieces be glued across a periodic seam, so that a closed silhouette is one curve?
+4. Should ssi's field path be made public, so that the assembly lives in one place?
+5. Bisection dominates the cost at fine accuracy. Should it stop at the accuracy, or use Newton
+   with an interval check?
+6. `Exactness::Traced` is not yet used for its tolerance in the trim paths that read `quadric()`.
+7. The visibility of a traced curve is `Pending::Curve` until step 5's curve images.
+
+### 53.7 Proposed 04 row
+
+| 11-28 | (For the owner's review) **HL4: freeform silhouettes by normal-cone subdivision and the field path in scx-hlr.** `trace_silhouettes(surface, over, sight, accuracy, ..) -> Result<Vec<TracedSilhouette>, Refused>` gives every silhouette curve of a NURBS surface, each a degree-1 curve with its uv curve, certified within the accuracy (`deviation`) and found without a grid: a square whose `g = M · d` coefficients are signed past their rounding bound is dropped, and graph squares are traced on columns by bisection. Refusals are named: `EdgeOn`, `AlongEdge`, `Unresolved`, `NoForm`. `silhouettes` traces a freeform face (`SilhouetteCurve::Traced`, `Exactness::Traced`) instead of `Unsupported(Freeform)`; a curved trim pcurve is `Undecided::TrimCurve`. Edges: hlr → algo, nurbs-surface | For: complete (a loop between a 129² grid's samples is found), proved both ways against a sphere, a cylinder and a torus's `TorusContour`, with no failing default for a pole or an edge-on region. Against: ssi's field assembly is duplicated because its modules are private; 4 to 5 million evaluations at 1e-6 on a sphere or torus (bisection); seams are not glued; the outline still names freeform faces | 74 §53 |
+
 ## 54. HL5b as built (11-29)
 
 HL5b answers open question 2 of §47.6. The question was whether `sweep_rim`'s extra cost
