@@ -47,6 +47,7 @@ mod march;
 mod net;
 mod patch;
 mod pieces;
+mod shared;
 mod solve;
 mod traced;
 mod zeros;
@@ -135,6 +136,11 @@ pub fn intersect(
         return Ok(t);
     }
     let tol = found.tolerance();
+    // Two patches on one basis whose rims are shared meet along the rims alone, when the
+    // proof of 73 §35 closes; the survey would refuse at their corners.
+    if let Some(t) = shared::shared_rims([a, b], [ae, be], tol, swap, budget, stop)? {
+        return Ok(t);
+    }
     // A valley refuses the whole intersection: its least point, a contact of order above 2
     // (singular) before one of order 2 (a curve to trace).
     let valleys = survey.valleys(budget, stop)?;
