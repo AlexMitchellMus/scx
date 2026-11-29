@@ -24,7 +24,7 @@
 use scx_num::trig::Ranged;
 
 use crate::basis::{FULL, SMALL};
-use crate::{Approach, MAX_ORDER, NurbsCurve, NurbsError, Result};
+use crate::{Approach, KnotVector, MAX_ORDER, NurbsCurve, NurbsError, Result};
 
 impl<const D: usize> NurbsCurve<D> {
     /// `C(u)` and its first `K` derivatives `C^(k)(u)` on the piece `side` picks: the values
@@ -58,6 +58,9 @@ impl<const D: usize> NurbsCurve<D> {
     /// enclosure of `C` over the interval.
     #[must_use]
     pub fn point_over<T: Ranged>(&self, u: T, side: Approach) -> [T; D] {
+        if self.spread(u) {
+            return self.jet_over::<T, 1>(u, side).0;
+        }
         let undefined = [T::undefined(); D];
         self.pieces(u, side, undefined, join, |u, span| {
             if self.degree() < SMALL {
@@ -81,6 +84,9 @@ impl<const D: usize> NurbsCurve<D> {
         if K > MAX_ORDER {
             return undefined;
         }
+        if K == 0 && self.spread(u) {
+            return (self.jet_over::<T, 1>(u, side).0, undefined.1);
+        }
         let both = |a: ([T; D], [[T; D]; K]), b: ([T; D], [[T; D]; K])| {
             let mut d = a.1;
             for (x, y) in d.iter_mut().zip(b.1) {
@@ -88,13 +94,78 @@ impl<const D: usize> NurbsCurve<D> {
             }
             (join(a.0, b.0), d)
         };
-        self.pieces(u, side, undefined, both, |u, span| {
+        let jet = self.pieces(u, side, undefined, both, |u, span| {
             if self.degree() < SMALL {
                 self.jet_span::<T, SMALL, K>(u, span)
             } else {
                 self.jet_span::<T, FULL, K>(u, span)
             }
-        })
+        });
+        self.centred(u, side, jet)
+    }
+
+    /// The point of `jet` (the enclosures over `u`) met with the centred form
+    /// `C(m) + C'(u) (u - m)` about `u`'s middle `m`, where `u` is wider than a point and the
+    /// curve is continuous over it ([`NurbsCurve::spread`]): by
+    /// the mean value theorem, coordinate by coordinate, `C(t) - C(m)` lies in
+    /// `C'(u) (t - m)` for a curve continuous and smooth on each piece. The basis form's
+    /// enclosure grows with the control points' size (each term's width is the basis
+    /// function's times `|P|`), the centred one only with the derivative's, which is what a
+    /// box much shorter than its span needs. An `f64` and a point interval are as they were.
+    fn centred<T: Ranged, const K: usize>(
+        &self,
+        u: T,
+        side: Approach,
+        jet: ([T; D], [[T; D]; K]),
+    ) -> ([T; D], [[T; D]; K]) {
+        let (mut point, d) = jet;
+        let Some(first) = d.first() else {
+            return (point, d);
+        };
+        if !self.spread(u) {
+            return (point, d);
+        }
+        let (lo, hi) = u.ends();
+        let m = 0.5 * lo + 0.5 * hi;
+        let mid = self.point_over(T::lift(m), side);
+        let dt = u - T::lift(m);
+        for ((x, c), &dx) in point.iter_mut().zip(mid).zip(first) {
+            let (a, b) = (c + dx * dt).ends();
+            let (pl, ph) = x.ends();
+            if a <= ph && b >= pl {
+                *x = x.clip(a, b);
+            }
+        }
+        (point, d)
+    }
+
+    /// Whether `u` is wider than a point, with finite ends, and the curve is continuous
+    /// over it: every knot strictly inside has multiplicity at most the degree. The point
+    /// over such a `u` is [`NurbsCurve::centred`]'s (an `f64` never is).
+    fn spread<T: Ranged>(&self, u: T) -> bool {
+        let (lo, hi) = u.ends();
+        if !(lo < hi && lo.is_finite() && hi.is_finite()) {
+            return false;
+        }
+        let ks = self.knots();
+        let (a, b) = (
+            ks.partition_point(|&k| k <= lo),
+            ks.partition_point(|&k| k < hi),
+        );
+        let p = self.degree();
+        let mut run = 0_usize;
+        let mut prev = f64::NAN;
+        for &k in ks.get(a..b).unwrap_or(&[]) {
+            if k == prev {
+                run += 1;
+            } else {
+                (run, prev) = (1, k);
+            }
+            if run > p {
+                return false;
+            }
+        }
+        true
     }
 
     /// `eval` on every piece `u` meets, each with `u` clipped to it, joined; on the one piece
@@ -241,6 +312,28 @@ fn blend<T: Ranged, const D: usize>(mut c: [T; D], alpha: T, q: &[f64; D]) -> [T
         *x = *x + alpha * T::lift(a);
     }
     c
+}
+
+impl KnotVector {
+    /// The basis functions on the piece `span` at `u`, over a scalar: entry `k` is
+    /// `N[span - p + k](u)` for `k` in `0..=p`, the entries past `p` zero. In `f64` the
+    /// arithmetic of [`KnotVector::basis`]; in an interval an enclosure over `u` of the piece's
+    /// polynomials (continued past the piece where `u` reaches past it: the caller cuts `u`
+    /// at the knots, as [`NurbsCurve::point_over`] does). For a tensor product over a scalar,
+    /// a surface's `point_over`.
+    ///
+    /// `None` where `span` is not the index of a knot span of this vector (below `p`, or with
+    /// fewer than `p` knots above it) or `N` is not above the degree.
+    #[must_use]
+    pub fn values_over<T: Ranged, const N: usize>(&self, span: usize, u: T) -> Option<[T; N]> {
+        if self.degree() >= N || span < self.degree() {
+            return None;
+        }
+        let window = self.window(span)?;
+        let mut n = [T::lift(0.0); N];
+        values_over(window, u, &mut n);
+        Some(n)
+    }
 }
 
 /// The local origin a wide `u` is evaluated about: the piece's first control point, or none
@@ -460,6 +553,30 @@ mod tests {
         (Approach::Below, tk::Side::Below),
         (Approach::Above, tk::Side::Above),
     ];
+
+    /// `values_over` is `basis` bit for bit in `f64`, holds it in an interval, and refuses
+    /// a span that is not one and a width not above the degree.
+    #[test]
+    fn values_over_is_the_basis() {
+        let kv =
+            KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 0.3, 0.7, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        for k in 0..=40 {
+            let u = f64::from(k) / 40.0;
+            for (side, _) in SIDES {
+                let b = kv.basis(u, side).unwrap();
+                let n = kv.values_over::<f64, 8>(b.span(), u).unwrap();
+                assert_eq!(&n[..4], b.values());
+                assert!(n[4..].iter().all(|&x| x == 0.0));
+                let x = kv.values_over::<Ivl, 8>(b.span(), Ivl::from(u)).unwrap();
+                for (i, &w) in x.iter().zip(b.values()) {
+                    assert!(i.lo <= w && w <= i.hi);
+                }
+            }
+        }
+        assert!(kv.values_over::<f64, 8>(2, 0.5).is_none());
+        assert!(kv.values_over::<f64, 8>(7, 0.5).is_none());
+        assert!(kv.values_over::<f64, 3>(4, 0.5).is_none());
+    }
 
     fn ours(d: &CurveData<3>) -> NurbsCurve<3> {
         let knots = KnotVector::new(d.degree, d.knots.clone()).unwrap();

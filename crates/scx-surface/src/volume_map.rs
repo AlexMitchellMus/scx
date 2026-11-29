@@ -449,7 +449,8 @@ impl VolumeMap {
     /// The image of `s` when a rule on its kind and frame names one (the module's table);
     /// [`Image::NotExact`] otherwise. `near` is a point of the face on `s`: the unbend takes
     /// the half-plane or cone nappe it lies on, since the other maps elsewhere, and a chain
-    /// carries it through each step.
+    /// carries it through each step. [`VolumeMap::image_over`] gives the in-volume surface
+    /// where no rule names an image.
     #[must_use]
     pub fn image(&self, s: &Surface, near: Point3) -> Image {
         match self {

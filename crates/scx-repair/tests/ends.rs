@@ -30,7 +30,8 @@ use scx_brep::{
 };
 use scx_check::{Findings, Scope};
 use scx_curve::{Curve, Line};
-use scx_num::budget::Stop;
+use scx_mass::RelAccuracy;
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Recorded};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -227,56 +228,28 @@ fn check(b: &Brep) -> Findings {
     scx_check::check(b, &mut cx, Scope::Import).unwrap()
 }
 
-// scx-mass cannot measure these bodies yet: a face bounded by NURBS pcurves has no box (the
-// interval jet of a NURBS pcurve is too wide for the boundary's area sign to show, so
-// `Face::bounding_box` is `None` and scx-mass refuses with `NoBox`). The faces are planar,
-// so each face's vector area is half the sum of `x × dx` round its loop, taken on a dense
-// polyline of each edge's curve, and the volume a third of the sum of `n · x0` times it.
-// For a straight NURBS segment the polyline is the curve; healed, a hip bends by under
-// its bound, and the polyline's error is that times `1 / SAMPLES^2`.
-
-const SAMPLES: usize = 256;
-
-/// Each face's point on it and its vector area (the outward normal times the area).
-fn face_areas(b: &Brep) -> Vec<(Point3, Vec3)> {
-    b.faces()
-        .map(|f| {
-            let mut pts = Vec::new();
-            for u in f.uses() {
-                let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
-                    panic!("a collapsed edge");
-                };
-                let (lo, hi) = (interval.min(), interval.max());
-                let mut ts: Vec<f64> = (0..SAMPLES)
-                    .map(|i| lo + (hi - lo) * i as f64 / SAMPLES as f64)
-                    .collect();
-                if u.sense() == Sense::Reversed {
-                    ts = (1..=SAMPLES)
-                        .map(|i| lo + (hi - lo) * i as f64 / SAMPLES as f64)
-                        .rev()
-                        .collect();
-                }
-                pts.extend(ts.into_iter().map(|t| curve.point(t)));
-            }
-            let mut twice = Vec3::ZERO;
-            for (k, p) in pts.iter().enumerate() {
-                let q = pts[(k + 1) % pts.len()];
-                twice += (*p - Point3::ORIGIN).cross(q - Point3::ORIGIN);
-            }
-            (pts[0], twice * 0.5)
-        })
-        .collect()
-}
-
 fn volume(b: &Brep) -> f64 {
-    face_areas(b)
-        .iter()
-        .map(|(p, a)| (*p - Point3::ORIGIN).dot(*a) / 3.0)
-        .sum()
+    scx_mass::volume(
+        b,
+        RelAccuracy::new(1e-9).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
 }
 
 fn area(b: &Brep) -> f64 {
-    face_areas(b).iter().map(|(_, a)| a.length()).sum()
+    scx_mass::area(
+        b,
+        RelAccuracy::new(1e-9).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
 }
 
 fn largest_bound(b: &Brep) -> f64 {
