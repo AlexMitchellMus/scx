@@ -1,6 +1,15 @@
 // Written for solidcorex (docs/research/79-layer4-sketch-teeth-dxf.md §4, DX1).
-//! solidcorex layer 4: reading DXF. This first part is the lexical and section structure of
-//! the format, with no entities yet (DX2 maps them to geometry).
+//! solidcorex layer 4: reading DXF to planar geometry (research 79 §4, DX1 and DX2).
+//!
+//! [`read`] takes the bytes of an ASCII or binary file and returns a [`Drawing`]: the
+//! entities as exact [`Segment`](scx_planar::Segment)s, [`Path`]s of lines and arcs (a bulge
+//! is an exact arc of sweep `4 atan b`, whatever its size),
+//! [`EllipseArc2`](scx_planar::EllipseArc2)s, splines and block references; the blocks; the
+//! drawing's [`Units`]; each record that is not geometry, raw and with the reason. Nothing is
+//! scaled, joined or dropped, and no default is invented: what the format defaults is named
+//! where it is used. [`Drawing::expand`] places the inserts.
+//!
+//! Below that, [`Tokens`] and [`Reader`] are the lexical and section structure of the format.
 //!
 //! A DXF file is a sequence of *groups*: an integer group code and a value whose type the
 //! code fixes (text, integer or real). The ASCII form writes each as two lines; the binary
@@ -20,10 +29,24 @@
 //! The group-code types are those of Autodesk's published DXF reference (the "Group Code
 //! Value Types" table); the binary layout is the reference's "Binary DXF" section.
 
+mod convert;
 mod error;
+mod model;
+mod parse;
+mod place;
 mod reader;
+mod text;
 mod tokens;
+mod units;
 
-pub use error::{DxfCause, DxfError, Malformed, Unsupported};
+pub use error::{DxfCause, DxfError, Malformed, SplineFault, Unsupported};
+pub use model::{
+    Block, Blocks, Drawing, Entity, Geometry, Insert, LayerId, Normal, Path, RawGroup, RawValue,
+    SkipReason, Skipped, Spline, SplineSource,
+};
+pub use parse::read;
+pub use place::{Expanded, RefusalCause, Refused, Transform2};
 pub use reader::{Item, Reader};
+pub use text::{CodePage, DecodeError, Encoding, RawName, decode};
 pub use tokens::{Format, Group, Tokens, Value, ValueKind, value_kind};
+pub use units::Units;

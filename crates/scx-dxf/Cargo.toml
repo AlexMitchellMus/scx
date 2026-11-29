@@ -1,16 +1,17 @@
 # Written for solidcorex.
 [package]
 name = "scx-dxf"
-description = "solidcorex layer 4: DXF read (ASCII and binary), tokens and sections; entities to geometry follow"
+description = "solidcorex layer 4: DXF read (ASCII and binary) to exact planar geometry: lines, arcs, bulged polylines, ellipses, splines, blocks and inserts, units"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
-# DX1 needs only the budget and the error kinds; DX2 adds scx-planar and scx-nurbs.
 [dependencies]
+scx-nurbs = { path = "../scx-nurbs" }
 scx-num = { path = "../scx-num" }
+scx-planar = { path = "../scx-planar" }
 
 [dev-dependencies]
 proptest = { version = "1", default-features = false, features = ["std"] }

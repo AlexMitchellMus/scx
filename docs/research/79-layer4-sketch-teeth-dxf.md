@@ -1170,3 +1170,90 @@ Both are linear in `n` (about 0.6 us per piece to join, 0.1 us per vertex to thi
 Open questions:
 1. The reader (DX1) reports units and layers, and a caller chooses the resolution. Whether pieces from different layers may join is the caller's (it passes one layer's pieces).
 2. Joining an end to another segment's interior (a T) is not done here.
+
+## 18. DX2 as built (11-29)
+
+`scx_dxf::read`: DXF entities to geometry. `scx-dxf` now depends on `scx-planar` and `scx-nurbs` (both below it in `layers.txt`). Nothing in `scx-planar` changed.
+
+### 18.1 Public API
+
+- `read(bytes, &mut Budget, &Stop) -> Result<Drawing, DxfError>`, ASCII or binary.
+- `Drawing { units: Units, version, code_page: Option<CodePage>, layers, entities, skipped, blocks }`, with `layer(id)`, `encoding()` and `decode(&RawName)`; `Blocks` (by name, ASCII case not significant; `find`, `index_of`, `get`, `IntoIterator`); `Block { name, base, base_z, flags, entities, skipped }`.
+- `Entity { geometry, layer: LayerId, elevation, thickness, normal: Normal, paper_space, line }`; `Normal::{Up, Down}`.
+- `Geometry::{Point, Segment, Ellipse(EllipseArc2), Path { segments, closed }, Spline { curve: NurbsCurve<2>, source, closed, fit_points }, Insert}`; `SplineSource::{Control, FitPoints}`.
+- `Skipped { kind, line, reason, groups: Vec<RawGroup>, paper_space }`; `SkipReason::{NotCurve, OutOfPlane { normal }, Sloped, Degenerate, PolylineKind, SplineKind, SplineFit(name)}`.
+- `Units::{Unitless, Known { code, metres_per_unit }, Unknown { code }}` with `from_code`, `code`, `name`, `metres_per_unit`, `factor_to`, `as_millimetres`. The whole `$INSUNITS` table (codes 1 to 24).
+- `RawName(Vec<u8>)`, `CodePage`, `Encoding`, `decode(bytes, Encoding)`, `DecodeError`.
+- `Drawing::expand(&mut Budget, &Stop) -> Result<Expanded { entities, refused }, DxfError>`; `Refused { line, cause: RefusalCause, block }`; `Insert::transform(base, normal, column, row) -> Transform2` (`apply`, `apply_vec`, `then`, `matrix`, `translation`, `uniform_scale`, `is_mirroring`) for a caller that places lazily.
+- `DxfError` gained causes (`Malformed::{MissingGroup, WrongType, DuplicateGroup, BadValue, GroupOutsideRecord, VertexCount, VertexOrder, ZeroChord, MissingSeqend, Ellipse(EllipseArcError), Spline(SplineFault), BadBlock, BlockStructure, DuplicateBlock}`, `Unsupported::ArcCentreOverflow`), each with the line.
+
+### 18.2 Behaviour
+
+- **Every coordinate is in drawing units, unscaled, in the world plane.** An entity in an object coordinate system of extrusion `(0, 0, c)`, `c < 0`, is mirrored in x at read (negations: exact), the sense of arcs and circles reversed. `normal` keeps what the file said. Any other extrusion returns the record raw (`OutOfPlane`, the normal as given with the format's defaults for absent components).
+- **Bulge.** `b == 0` is the line. Otherwise the arc from `p0` to `p1` with centre `mid + perp(p1 - p0) (1/b - b)/4` and the ends the vertices as given (so a path's joints are exact, and closing uses the last vertex's bulge). `(1/b - b)/4` is `(1 - b^2)/(4b)` without the `b^2` that overflows: it is 0 at `|b| = 1` (centre exactly the midpoint), negative past a half circle, so the sweep is `4 atan b` for every `b`. Coincident vertices with `b != 0` are `ZeroChord` (the read fails, with the line); a centre beyond the doubles (a `b` near zero on a long chord) is `Unsupported::ArcCentreOverflow`. No epsilon anywhere (the pin takes `|b| < 1e-12` as a line).
+- **ARC** angles go through `sincosd` (DX7): quadrant arcs end on `(r, 0)`, `(0, r)`, `(-r, 0)`, `(0, -r)` from the centre to the bit (tested at 0 to 360, negative and over-360 angles). Equal start and end points are `Degenerate` (raw).
+- **LWPOLYLINE** by group order (10 starts a vertex, 20 its y, 42 its outgoing bulge); the vertex count (90) must match. **POLYLINE** with its `VERTEX` and `SEQEND`: 2-D (OCS, elevation from the header) or 3-D at one height (WCS); fitted polylines, polygon and polyface meshes are raw (`PolylineKind`), a 3-D polyline off one height is raw (`Sloped`).
+- **ELLIPSE** is an `EllipseArc2` as written (parameters in radians, absent `41`/`42` the format's whole ellipse, `0` to `2 pi`); extrusion down becomes the negated parameter range (the arc runs the other way about a normal that points down), exact.
+- **SPLINE.** Control points, knots and weights as given (`NurbsCurve::new` checks them; its reason is the `SplineFault`). With no control points, fit points are interpolated by `scx_nurbs::fit::interpolate` (chord-length parameters, degree from group 71 or 3 capped at points less one, an end tangent from groups 12 and 13 scaled to the data's chord length) and the spline is flagged `SplineSource::FitPoints`. Periodic splines and closed fit splines are raw (`SplineKind`).
+- **INSERT** is `Geometry::Insert` and stays a reference. `Drawing::expand` places it (below). Attributes after an insert (`ATTRIB`, `SEQEND`) are read and returned raw.
+- **Other records** are returned raw with their groups (`NotCurve`): nothing is dropped. Paper space (group 67) is a flag on the entity.
+- **Elevation and thickness** are in world coordinates: a `Down` entity's OCS elevation `e` is world `-e`, its thickness extrudes down (`-t`). Lines, ellipses and splines are WCS entities: their height is the common z of their points.
+- **Names** (layers, blocks) are bytes. Layers are interned (case-insensitive, the first spelling kept, `0` first). `Drawing::decode` uses UTF-8 from `$ACADVER` `AC1021`, otherwise the `$DWGCODEPAGE` (ASCII, ISO 8859-1, Windows 1252, UTF-8 have tables; another code page is `UnsupportedCodePage`, never guessed) and ASCII when the file declares none; the format's `\U+XXXX` escape is decoded in all.
+- **Defaults** are the format's, each named where used: layer `0`, a z of 0, scale 1, rotation 0, a 1 by 1 array, an ellipse from `0` to `2 pi`, a normal of `(0, 0, 1)`, a spline degree of 3 for fit points, a base point at the origin. A required group that is absent (a radius, an end point) is `MissingGroup`; a group twice in a record is `DuplicateGroup`.
+
+### 18.3 Expansion
+
+- **Placement** is `p -> R(rot) S p - R S base + at + R (i dx, j dy)`, and `x -> -x` last for an INSERT whose own extrusion is down. `R` is `sincosd`, so a quarter turn is the exact matrix. Heights map `z -> sz n z + (elevation - sz n base_z)` with `n` the insert's normal sign; thickness scales by `sz n`.
+- **Composition** is by matrix product, with the similarity scale and the mirror tracked, not recovered from the entries. For quarter turns and dyadic scales every step is exact (tested to the bit through two nested inserts).
+- **Under a similarity** a line is its two images, an arc or circle keeps its form with the scaled radius (a mirror reverses the sense; the ends are mapped, not recomputed), a spline's control points move with knots and weights unchanged, an ellipse arc keeps its ratio and parameters (the major axis mapped; a mirror negates the parameters).
+- **Under unequal scales** a circle or arc becomes an `EllipseArc2` from its conjugate diameters (`R S e1`, `R S e2`): when they are perpendicular (a scale then a rotation: always, for a single insert) the axes are exact, otherwise the principal axes come from the closed-form angle `t0 = atan2(2 u.v, |u|^2 - |v|^2)/2`. A `Path` with an arc becomes separate entities.
+- **Resolution.** Names match without regard to ASCII case. An unknown block, an external reference (block flags 4 and 8), a cycle (found along the chain of blocks being expanded, the cost of the walk on the budget) and a placement with no ellipse-arc image are `Refused` with the line and the block, the rest expanded. An entity on layer `0` in a block takes the insert's layer. Expanded entities are world `Up`.
+- **Work** is on the budget: 1 per frame visited (each entity and each array cell), plus the segments or control points of what is placed, plus each step of a cycle walk. The walk is a stack, not recursion, so a deep chain of blocks cannot overflow the call stack.
+
+### 18.4 Decisions, for and against
+
+1. **A record that is not geometry is `skipped` with a reason, not an error** (tilted extrusion, sloped line, degenerate, meshes), in place of Q8's `Unsupported(OutOfPlane)`. For: one tilted circle should not fail a file of 10,000 entities, and the raw groups plus a typed reason carry everything the error would. Against: a caller that treats `skipped` as ignorable loses the typed refusal; `Drawing::skipped` must be looked at. The reasons are an enum, so a caller can match.
+2. **`Units::Unknown { code }` apart from `Unitless`** (Q10 said both are `Unitless`). For: a code of 99 is not "unstated", and `as_millimetres` can say `None` for it instead of a unit. Against: one more case for a caller that treats the two alike; `Unitless` and `Unknown` can be matched together.
+3. **Elevation and thickness in world coordinates**, `normal` kept. For: a caller wants where the plane is; the negation is what the arbitrary-axis rule gives. Against: the number differs from the group's for `Down` (-5 for a written 5): the written value is `normal.sign() * elevation`.
+4. **Mirror at read, not carried.** For: every geometry is in the world's xy, so the caller needs no OCS, and the negation is exact. Against: the file's own form is gone for `Down` entities (recoverable: `normal` plus the exact negation back).
+5. **A bulge by the centre formula and no epsilon.** For: the sweep truth holds for every `b`, and `b = +-1` gives the exact midpoint. Against: a `b = 1e-12` is an arc of radius `~1e12` chord, which a Region test later has to treat as nearly a line (the pin makes it a line at `1e-12`); the policy for "nearly straight" is the caller's, not the reader's.
+6. **`ZeroChord` fails the read** (the plan's "typed refusal"), where a degenerate polyline of fewer than two vertices is raw. For: a bulge on coincident points is contradictory, not merely empty. Against: one such vertex pair fails a file; a `skipped` record would not.
+7. **A group twice in a record is `DuplicateGroup`** (the pin does the same). For: no silent choice of one. Against: a vendor file that repeats one (not seen) is refused.
+8. **Layers interned by ASCII-case-insensitive name.** For: no allocation per entity, and AutoCAD's names are case-insensitive. Against: the entity does not carry its name, so it needs the drawing (`Drawing::layer`).
+9. **Layer `0` in a block inherits the insert's layer on expansion** (AutoCAD's rule). For: it is what the file means. Against: a caller wanting the raw layer can use the unexpanded block; the choice is not a parameter.
+10. **Lazy expansion as a separate call that never fails for one bad insert.** For: the caller who wants a transform and a reference does not pay; one missing block does not hide the rest. Against: `refused` must be looked at (as `skipped`).
+11. **A full-sweep ellipse is passed to `EllipseArc2::new` as `0` to `2 pi`** when a placed arc's sweep is a turn, since `start + sweep - start` can round to `2 pi +- 1 ulp`, which `new` reads as a sliver. For: no change to `scx-planar`. Against: a full ellipse placed loses its original start parameter (the same curve). An additive `EllipseArc2::from_sweep(centre, major, ratio, start, sweep)` in `scx-planar` would remove this; not added here (DX8 is changing that crate).
+12. **Fit-point splines** (the tangent scale, the degree cap, chord length) are this crate's reading and flagged. For: AutoCAD's own fit uses a chord parameterisation; a curve through the points beats a raw record. Against: the curve is not the file's own; the tangent magnitude (the data's total chord length for a parameter on `[0, 1]`) is a guess of the speed.
+13. **Code pages: four tables, others typed.** For: ASCII, Latin 1, Windows 1252 and UTF-8 cover the files in the West; anything else is said, not guessed. Against: ANSI 932, 936, 1251 (Japanese, Chinese, Cyrillic files) decode to nothing here; a table each is a later row.
+14. **`Entity.line` is the line of the `0` group** (a group's place in binary), so ASCII and binary reads differ only there.
+15. **No extra work on the budget for reading.** The tokenizer's charge (1 per group and 1 per 64 bytes) is the budget of `read`: every later step is a constant per group (a record's groups are held once, each field found by one scan of the record). Against: a record with `n` groups looks up each of about ten fields in `O(n)`, so a `LWPOLYLINE` of a million vertices is ten scans: measured below at no cost that shows.
+
+### 18.5 Tests (`scx-dxf/tests/entities.rs`, 28; `tokens.rs` 15 unchanged)
+
+- **Bulge**: 14 bulges of both signs (up to `1e8`) on three chords: the ends are the vertices as given, the radius is `chord (1 + b^2)/(4|b|)`, and the sweep is `4 atan |b|` to `1e-12`; `b = +-1` gives the midpoint centres exactly; `b = 0` is a line; closing uses the last bulge; coincident vertices; the overflow case; a proptest of 256 random bulges and chords (an arc or a typed refusal, ends as given).
+- **ARC**: six quadrant arcs end exactly on the axes from the centre (`1.5, -2.5`, `r = 4`) and consecutive quadrants share their joints to the bit; a 40-degree arc at four other angles.
+- **OCS, elevation, thickness**: `Down` mirrors a circle, an arc, a bulged polyline and a point to the bit with the sense reversed; elevation and thickness for `Up`, `Down`, a line and a `LWPOLYLINE`; a tilted extrusion and a sloped line raw with their reasons and all their groups.
+- **POLYLINE**: vertex records with bulges equal the `LWPOLYLINE` path; no `SEQEND`; mesh raw with its vertices; 3-D at one height and sloped.
+- **ELLIPSE** and **SPLINE**: the whole ellipse's start point is the centre plus the major vector exactly; `Down` is the same curve as a `41`/`42` of the negated range (21 points); control points, knots and weights as given (a parabola's midpoint exactly, a rational quadratic's `1/3`); fit points are on the curve at their chord parameters (to `1e-12`), two fit points are a line; faults and periodic raw.
+- **Units**: all 24 codes against their exact rationals (the parsec against `648000/pi` astronomical units), conversions between them, `Unitless` for absent and `0`, `Unknown` for 25, 99 and -1.
+- **Names**: Windows 1252 bytes decode (`Façade`), `AC1021` reads the same name as UTF-8, `\U+00E9`, no code page, an unsupported code page.
+- **INSERT**: a scale and quarter turn about a base point (exact points); three nested levels with quarter turns and dyadic scales (exact); similarity keeps arcs and circles (radius scaled, mirror reverses the sense); unequal scales make ellipses whose points satisfy the implicit equation and whose ends are the image ends (three rotations, and a mirror); a 3 by 2 array along rotated axes (exact); a `Down` insert's mirror and height composition; layer `0` inheritance; unknown, cyclic and external inserts reported with the rest expanded; attributes raw; zero scale; duplicate block names; the expansion on the budget and the stop (`4^12` cells ends `Exhausted` at 10,000 units).
+- **Whole files**: the same drawing from ASCII and from binary; faults with their line; the budget and the stop; 3,000 mutated files (ASCII and binary) never panic and read the same twice, and expand the same twice.
+
+### 18.6 Measured (release, throwaway timer in the ignored test `read_throughput_on_a_generated_file`, not a counter in the library)
+
+TIMINGS
+
+### 18.7 Added work
+
+None existed before in solidcorex. Against the pin's reader: no allocation per group (DX1), one `Vec<Group>` reused per record, one copy of a name per distinct layer, and the geometry itself; the pin's `(i32, String)` per group and its second parse into `f64` per field are gone.
+
+### 18.8 Open questions
+
+1. Whether `Drawing::skipped` should be an error for a caller's chosen reasons (a `read_strict`), or left to the caller to look at.
+2. An additive `EllipseArc2::from_sweep` in `scx-planar` (decision 11).
+3. Tables for the East-Asian and Cyrillic code pages.
+4. Periodic and closed fit-point splines (needs a periodic fit in `scx-nurbs`), and the fitted-polyline kinds.
+5. Whether the tangent scale for a fit spline (decision 12) should be a parameter of a later `read_with`.
+6. HATCH boundary loops (Q9: "worth parsing early"): not in DX2's row, returned raw here.
+7. Tilted extrusions (the arbitrary-axis transform) are raw here.
