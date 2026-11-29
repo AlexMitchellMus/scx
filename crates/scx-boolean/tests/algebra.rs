@@ -169,9 +169,7 @@ fn eval(parts: &[Part], e: &E) -> Built {
     };
     match run_op(&x, &y, op) {
         Ok(body) => Built::Body(body),
-        Err(BooleanError::Unsupported(_)) => {
-            Built::Unsupported(run_op(&x, &y, op).err().map_or("", |e| e.name()))
-        }
+        Err(e @ BooleanError::Unsupported(_)) => Built::Unsupported(e.name()),
         Err(e) => Built::Failed(format!("{op:?}: {e:?}")),
     }
 }
