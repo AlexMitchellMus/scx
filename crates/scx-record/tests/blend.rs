@@ -1,0 +1,432 @@
+// Written for solidcorex. Apache-2.0.
+//! The blend definition's record (research 80, BL20): a written blend reads back the same
+//! definition to the bit, in binary and in text, across every section, size, side and
+//! support kind the record holds. The pin's blend-definition truths carry over as: the round
+//! on a bore's rim is the same round after save and reopen (its exact class, its stations and
+//! its offset unchanged), the face's definition is its own number for number, and a
+//! definition that does not build is refused with the constructor's cause.
+
+#![allow(
+    missing_docs,
+    clippy::pedantic,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used
+)]
+
+use std::sync::Arc;
+
+use scx_curve::{Circle, Circle2, Curve, Curve2, Line, Line2};
+use scx_num::Length;
+use scx_num::frame::{Frame, Frame2, Sense};
+use scx_num::hash::Rng;
+use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::KnotVector;
+use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_record::{ReadCause, ReadError, Reader, Record, Source, TextReader, TextWriter, Writer};
+use scx_surface::blend::{
+    Blend, Fullness, Rho, Section, Side, Size, SmoothOrder, StationCache, Support,
+};
+use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn bin<T: Record>(v: &T) -> Vec<u8> {
+    let mut w = Writer::new();
+    v.put(&mut w).unwrap();
+    w.finish()
+}
+
+fn txt<T: Record>(v: &T) -> String {
+    let mut w = TextWriter::new();
+    v.put(&mut w).unwrap();
+    w.finish()
+}
+
+fn from_bin<T: Record>(bytes: &[u8]) -> Result<T, ReadError> {
+    let mut r = Reader::new(bytes);
+    let v = T::take(&mut r)?;
+    r.finish()?;
+    Ok(v)
+}
+
+fn from_txt<T: Record>(text: &str) -> Result<T, ReadError> {
+    let mut r = TextReader::new(text);
+    let v = T::take(&mut r)?;
+    r.finish()?;
+    Ok(v)
+}
+
+/// Equal `Debug` text is equal bits (every number here is finite); `PartialEq` alone would
+/// let `-0 == 0` through.
+fn same(a: &Blend, b: &Blend) -> bool {
+    a == b && format!("{a:?}") == format!("{b:?}")
+}
+
+/// The blend back to the bit in both encodings, binary -> text -> binary the same bytes.
+fn round_trip(v: &Blend) -> Vec<u8> {
+    let b = bin(v);
+    let back: Blend = from_bin(&b).unwrap_or_else(|e| panic!("binary {e:?} for {v:?}"));
+    assert!(same(&back, v), "binary changed {v:?} into {back:?}");
+    assert_eq!(bin(&back), b);
+    let t = txt(v);
+    let back: Blend = from_txt(&t).unwrap_or_else(|e| panic!("text {e:?} for {v:?}\n{t}"));
+    assert!(same(&back, v), "text changed {v:?} into {back:?}");
+    assert_eq!(txt(&back), t);
+    let via: Blend = from_txt(&txt(&from_bin::<Blend>(&b).unwrap())).unwrap();
+    assert_eq!(bin(&via), b);
+    b
+}
+
+fn frame(origin: Point3, z: Vec3) -> Frame {
+    let hint = if z.x.abs() > 0.9 {
+        Vec3::new(0.0, 1.0, 0.0)
+    } else {
+        Vec3::new(1.0, 0.0, 0.0)
+    };
+    Frame::new(origin, z, hint).unwrap()
+}
+
+fn plane(o: Point3, z: Vec3) -> Surface {
+    Surface::Plane(Plane::new(frame(o, z)))
+}
+
+fn line_rail(o: Point2, d: Vec2) -> Curve2 {
+    Curve2::Line(Line2::new(o, d).unwrap())
+}
+
+fn circle_rail(r: f64) -> Curve2 {
+    Curve2::Circle(Circle2::new(Frame2::WORLD, mm(r), Sense::Forward).unwrap())
+}
+
+fn support(s: Surface, side: Side, rail: Curve2) -> Support {
+    Support::new(Arc::new(s), side, rail)
+}
+
+fn x_line(o: Point3) -> Curve {
+    Curve::Line(Line::new(o, Vec3::new(1.0, 0.0, 0.0)).unwrap())
+}
+
+/// The round of the edge between the planes `z = 0` and `y = 0`.
+fn square(size: Size, section: Section) -> Blend {
+    let o = Point3::ORIGIN;
+    let rail = || line_rail(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0));
+    Blend::new(
+        [
+            support(plane(o, Vec3::new(0.0, 0.0, 1.0)), Side::Front, rail()),
+            support(plane(o, Vec3::new(0.0, 1.0, 0.0)), Side::Front, rail()),
+        ],
+        x_line(o),
+        size,
+        section,
+    )
+    .unwrap()
+}
+
+/// The round on a bore's rim (the pin's `rounded_bore`): the top plane `z = 10` and a bore
+/// of radius 5 about the axis through `(15, 15)`, rounded by 0.3, the spine the circle the
+/// ball's centre runs on.
+fn bore_rim() -> Blend {
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let axis = Point3::new(15.0, 15.0, 0.0);
+    let bore = Surface::Cylinder(Cylinder::new(frame(axis, z), mm(5.0), Sense::Reversed).unwrap());
+    let top = plane(Point3::new(15.0, 15.0, 10.0), z);
+    let spine = Curve::Circle(
+        Circle::new(
+            frame(Point3::new(15.0, 15.0, 9.7), z),
+            mm(5.3),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    Blend::new(
+        [
+            support(top, Side::Front, circle_rail(5.0)),
+            support(
+                bore,
+                Side::Back,
+                line_rail(Point2::new(0.0, 9.7), Vec2::new(1.0, 0.0)),
+            ),
+        ],
+        spine,
+        Size::Constant(mm(0.3)),
+        Section::Circle,
+    )
+    .unwrap()
+}
+
+fn sections() -> Vec<Section> {
+    let rho = |x: f64| Section::Conic(Rho::new(x).unwrap());
+    vec![
+        Section::Chord,
+        Section::Circle,
+        Section::Smooth {
+            order: SmoothOrder::G2,
+            fullness: Fullness::EqualArea,
+        },
+        Section::Smooth {
+            order: SmoothOrder::G3,
+            fullness: Fullness::EqualArea,
+        },
+        Section::Smooth {
+            order: SmoothOrder::G4,
+            fullness: Fullness::EqualArea,
+        },
+        rho(0.5),
+        rho(std::f64::consts::SQRT_2 - 1.0),
+        rho(1e-300),
+        rho(1.0 - f64::EPSILON / 2.0),
+    ]
+}
+
+fn sizes() -> Vec<Size> {
+    let mut out = Vec::new();
+    for l in [0.3, 1.0, 2.5e-9, 1e12, f64::MIN_POSITIVE, 0.1 + 0.2] {
+        out.push(Size::Constant(mm(l)));
+        out.push(Size::ChordWidth(mm(l)));
+    }
+    out
+}
+
+#[test]
+fn every_section_and_size_round_trips() {
+    for section in sections() {
+        for size in sizes() {
+            round_trip(&square(size, section));
+        }
+    }
+}
+
+/// A small bilinear patch with weights: a NURBS support.
+fn nurbs() -> Surface {
+    let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let points = Net::new(
+        2,
+        2,
+        vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.1],
+            [0.0, 1.0, 0.2],
+            [1.0, 1.0, 0.0],
+        ],
+    )
+    .unwrap();
+    let weights = Net::new(2, 2, vec![1.0, 2.0, 0.625, 4.0]).unwrap();
+    Surface::Nurbs(Arc::new(
+        NurbsSurface::new(u.clone(), u, points, Some(weights)).unwrap(),
+    ))
+}
+
+fn supports_of_every_kind(rng: &mut Rng) -> Vec<Surface> {
+    let mut f = || {
+        let v = |rng: &mut Rng| rng.next_signed_unit() * 30.0;
+        loop {
+            let z = Vec3::new(v(rng), v(rng), v(rng));
+            if let Some(f) = Frame::new(
+                Point3::new(v(rng), v(rng), v(rng)),
+                z,
+                Vec3::new(v(rng), v(rng), v(rng)),
+            ) {
+                return f;
+            }
+        }
+    };
+    let f1 = f();
+    let f2 = f();
+    let f3 = f();
+    let f4 = f();
+    let f5 = f();
+    vec![
+        Surface::Plane(Plane::new(f1)),
+        Surface::Cylinder(Cylinder::new(f2, mm(3.7), Sense::Reversed).unwrap()),
+        Surface::Cone(Cone::new(f3, mm(2.0), 0.4, Sense::Forward).unwrap()),
+        Surface::Sphere(Sphere::new(f4, mm(7.5), Sense::Forward).unwrap()),
+        Surface::Torus(Torus::new(f5, mm(9.0), mm(1.5), Sense::Reversed).unwrap()),
+        nurbs(),
+    ]
+}
+
+#[test]
+fn every_support_kind_side_and_rail_round_trips() {
+    let mut rng = Rng::new(0xB1E9D);
+    let surfaces = supports_of_every_kind(&mut rng);
+    let rails = [
+        line_rail(Point2::new(0.1, -0.7), Vec2::new(0.3, 1.0)),
+        circle_rail(2.25),
+    ];
+    let spines = [
+        x_line(Point3::new(1.0, 2.0, 3.0)),
+        Curve::Circle(
+            Circle::new(
+                frame(Point3::new(1.0, 2.0, 3.0), Vec3::new(1.0, 1.0, 0.0)),
+                mm(4.0),
+                Sense::Forward,
+            )
+            .unwrap(),
+        ),
+    ];
+    let mut n = 0;
+    for (i, a) in surfaces.iter().enumerate() {
+        for (j, b) in surfaces.iter().enumerate() {
+            for (sa, sb) in [
+                (Side::Front, Side::Front),
+                (Side::Front, Side::Back),
+                (Side::Back, Side::Back),
+            ] {
+                let blend = Blend::new(
+                    [
+                        support(a.clone(), sa, rails[(i + j) % 2].clone()),
+                        support(b.clone(), sb, rails[(i + j + 1) % 2].clone()),
+                    ],
+                    spines[(i + j) % 2].clone(),
+                    sizes()[(i * 6 + j) % 12],
+                    sections()[(i + j) % 9],
+                )
+                .unwrap();
+                round_trip(&blend);
+                n += 1;
+            }
+        }
+    }
+    assert_eq!(n, 6 * 6 * 3);
+}
+
+/// The pin's `a_rounds_definition_survives_save_reopen_and_rebuild`: the rim's round is the
+/// same definition after reopening, its exact class and the stations it builds the same to
+/// the bit, and the offset of the reopened round is the offset of the original.
+#[test]
+fn a_rims_round_survives_save_and_reopen() {
+    let rim = bore_rim();
+    let bytes = round_trip(&rim);
+    let back: Blend = from_bin(&bytes).unwrap();
+    assert!(same(&back, &rim));
+    assert_eq!(back.exact(), rim.exact());
+    assert!(rim.exact().is_some(), "the rim's round is an exact class");
+    let (mut c0, mut c1) = (StationCache::new(), StationCache::new());
+    for k in 0..16 {
+        let t = f64::from(k) * 0.37;
+        let a = rim.station_in(t, &mut c0);
+        let b = back.station_in(t, &mut c1);
+        match (a, b) {
+            (Ok(a), Ok(b)) => {
+                assert_eq!(a.centre(), b.centre());
+                assert_eq!(a.feet(), b.feet());
+                assert_eq!(a.uv(), b.uv());
+                assert_eq!(a.radius().to_bits(), b.radius().to_bits());
+            }
+            (a, b) => assert_eq!(format!("{a:?}"), format!("{b:?}")),
+        }
+    }
+    for d in [-0.1, 0.05] {
+        let (a, b) = (rim.offset(mm(d)), back.offset(mm(d)));
+        assert_eq!(a.is_ok(), b.is_ok());
+        if let (Ok(a), Ok(b)) = (a, b) {
+            assert!(same(&a, &b));
+            round_trip(&a);
+        }
+    }
+}
+
+#[test]
+fn a_definition_that_does_not_build_is_refused_with_its_cause() {
+    let good = square(Size::Constant(mm(1.0)), Section::Circle);
+    let b = bin(&good);
+    // The size is the last 8 bytes before the section tag (one byte) and the size tag
+    // sits in front of it.
+    let at = b.len() - 1 - 8;
+    for bad in [0.0f64, -1.0] {
+        let mut m = b.clone();
+        m[at..at + 8].copy_from_slice(&bad.to_le_bytes());
+        let e = from_bin::<Blend>(&m).unwrap_err();
+        let ReadCause::Blend(c) = &e.cause else {
+            panic!("{e:?}")
+        };
+        assert_eq!(c.name(), "blend_size_not_positive");
+        assert_eq!(e.name(), "bad_blend");
+    }
+    // A conic whose rho is out of range.
+    let conic = square(
+        Size::Constant(mm(1.0)),
+        Section::Conic(Rho::new(0.5).unwrap()),
+    );
+    let b = bin(&conic);
+    let at = b.len() - 8;
+    for bad in [0.0f64, 1.0, 1.5, -0.5] {
+        let mut m = b.clone();
+        m[at..at + 8].copy_from_slice(&bad.to_le_bytes());
+        let e = from_bin::<Blend>(&m).unwrap_err();
+        let ReadCause::Section(c) = &e.cause else {
+            panic!("{e:?}")
+        };
+        assert_eq!(c.name(), "section_rho_out_of_range");
+        assert_eq!(e.at, at);
+    }
+}
+
+#[test]
+fn non_finite_numbers_are_refused_on_both_sides() {
+    let good = square(Size::Constant(mm(1.0)), Section::Circle);
+    let b = bin(&good);
+    let at = b.len() - 1 - 8;
+    let mut m = b.clone();
+    m[at..at + 8].copy_from_slice(&f64::NAN.to_le_bytes());
+    assert_eq!(
+        from_bin::<Blend>(&m).unwrap_err().cause,
+        ReadCause::NonFinite
+    );
+}
+
+/// Every truncation and every single-byte change of a blend record is a value or a
+/// `ReadError`, never a panic, and a value only when the changed input is that value's own
+/// spelling.
+#[test]
+fn corrupt_input_never_panics_and_each_value_has_one_spelling() {
+    let blends = [
+        bore_rim(),
+        square(
+            Size::ChordWidth(mm(0.7)),
+            Section::Conic(Rho::new(0.3).unwrap()),
+        ),
+        square(
+            Size::Constant(mm(2.0)),
+            Section::Smooth {
+                order: SmoothOrder::G3,
+                fullness: Fullness::EqualArea,
+            },
+        ),
+    ];
+    for blend in &blends {
+        let b = bin(blend);
+        for n in 0..b.len() {
+            assert!(from_bin::<Blend>(&b[..n]).is_err(), "truncated to {n}");
+        }
+        for i in 0..b.len() {
+            for flip in [0x01u8, 0x80, 0xFF] {
+                let mut m = b.clone();
+                m[i] ^= flip;
+                if let Ok(v) = from_bin::<Blend>(&m) {
+                    assert_eq!(bin(&v), m, "byte {i} changed to another spelling");
+                }
+            }
+        }
+        let t = txt(blend);
+        for n in 0..t.len() {
+            if t.is_char_boundary(n)
+                && let Ok(v) = from_txt::<Blend>(&t[..n])
+            {
+                assert_eq!(txt(&v), t[..n]);
+            }
+        }
+    }
+}
+
+/// The rim's record in bytes (research 80 BL20): one `u8` tag per enum, 8 bytes per number.
+#[test]
+fn the_rims_record_is_its_size() {
+    let rim = bore_rim();
+    assert_eq!(bin(&rim).len(), 324);
+    assert_eq!(txt(&rim).len(), 179);
+}

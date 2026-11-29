@@ -13,6 +13,7 @@ use scx_curve::CurveError;
 use scx_num::error::ErrorKind;
 use scx_num::frame::FrameError;
 use scx_surface::SurfaceError;
+use scx_surface::blend::{BlendError, SectionError};
 
 /// Bytes or text that did not read: where, and why.
 #[derive(Debug, Clone, PartialEq)]
@@ -124,6 +125,14 @@ pub enum ReadCause {
     /// A surface as read does not build: its constructor's cause (a NURBS surface's as
     /// [`SurfaceError::Nurbs`]).
     Surface(Box<SurfaceError>),
+    /// A blend as read does not build: [`Blend::new`]'s cause.
+    ///
+    /// [`Blend::new`]: scx_surface::blend::Blend::new
+    Blend(Box<BlendError>),
+    /// A blend's section as read does not build: [`Rho::new`]'s cause.
+    ///
+    /// [`Rho::new`]: scx_surface::blend::Rho::new
+    Section(Box<SectionError>),
     /// A value spelled in a form its writer never picks for it: a rational NURBS record in
     /// the homogeneous form whose homogeneous points are also each point times its weight,
     /// rounded, which the writer spells by its points. [`ErrorKind::Refused`]: each value has
@@ -176,6 +185,8 @@ impl ReadCause {
             Self::Frame(e) => e.kind(),
             Self::Curve(e) => e.kind(),
             Self::Surface(e) => e.kind(),
+            Self::Blend(e) => e.kind(),
+            Self::Section(e) => e.kind(),
             Self::BadVersion { found } => {
                 if *found > crate::FORMAT_VERSION {
                     ErrorKind::Unsupported
@@ -204,6 +215,8 @@ impl ReadCause {
             Self::Frame(_) => "bad_frame",
             Self::Curve(_) => "bad_curve",
             Self::Surface(_) => "bad_surface",
+            Self::Blend(_) => "bad_blend",
+            Self::Section(_) => "bad_section",
             Self::NonCanonical { .. } => "non_canonical",
             Self::BadInterval => "bad_interval",
             Self::BadAccuracy => "bad_accuracy",
@@ -234,6 +247,8 @@ impl fmt::Display for ReadCause {
             Self::Frame(_) => f.write_str("a frame record is no frame"),
             Self::Curve(_) => f.write_str("a curve record does not build"),
             Self::Surface(_) => f.write_str("a surface record does not build"),
+            Self::Blend(_) => f.write_str("a blend record does not build"),
+            Self::Section(_) => f.write_str("a blend section record does not build"),
             Self::NonCanonical { record } => {
                 write!(f, "a {record} record is not in its canonical form")
             }
@@ -255,6 +270,8 @@ impl std::error::Error for ReadCause {
             Self::Frame(e) => Some(e),
             Self::Curve(e) => Some(&**e),
             Self::Surface(e) => Some(&**e),
+            Self::Blend(e) => Some(&**e),
+            Self::Section(e) => Some(&**e),
             Self::Invalid(e) => Some(&**e),
             _ => None,
         }

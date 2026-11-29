@@ -6656,7 +6656,7 @@ as `Near`; the scx-brep split change (48.5).
 
 1. `closest_to_curve` (45.5 q1): an edge piece is already a curve part; a curve probe could be a
    list of pieces against a body's tree, without a wire body. Which shape?
-2. `flush_contact` (BW3b) and `thin_places` (BW7) build on this search; not started.
+2. `flush_contact` (BW3b, built: §48b) and `thin_places` (BW7, not started) build on this search.
 3. Level bounds for torus and cone (a torus about its axis is a circle of circles).
 4. The line search's cost bound: worst case 80 projections per witness; not yet seen to matter.
 5. `side_at` can still be `None` where all four axis rays are level with real vertices; kept as
@@ -6672,6 +6672,177 @@ use those crates (`t_bodies`, `t_slice`, `t_mass`, `t_transform`, `t_pcurve_writ
 ### 48.8 Proposed 04 row
 
 | 11-28 | (For the owner's review) BW3: `scx_bodyq::contact(&Brep, &Brep, Aim, budget, stop) -> Contact { closest: BoundaryGap { gap: Bracket, witness }, interiors }` and `faces_contact` (the port of `closest_faces`): one best-first search over face-tree nodes, face cells and edge pieces of both bodies, bounded by certified boxes, ranges along the joining line, a round part's reach and the gap between round parts' axes or centres; a cell straddling its face's edge whose partials prove no interior least is set aside and the body's edges join; witnessed by projections with a line search. Interiors by shell classification, probes and separating planes; `Undecided` when unproved. Short of the aim is `ContactError::Short` with what was reached. | For: proved brackets on every surface kind with `box_over`/`range_along`; a least on an edge (peg in a hole) and a tangency (sphere on a face) close in bounded memory; deterministic answer and work. Against: no torus or cone level bound; a domain-end cell is never set aside; bringing edges in doubles the pops on block cases (still under 1 ms). | 74 §48 |
+
+## 48b. BW3b as built (11-29)
+
+`scx_bodyq::flush_contact(&Brep, &Brep, &mut Budget, &Stop) -> Result<FlushContact, BodyqError>`:
+every pair of a face of `a` and a face of `b` whose surfaces are one surface turned over within
+the coincidence, with the regions where they overlap and the overlap's area. It replaces the
+pin's `flush_contact_points` (solidcore `query/flush_contact.rs`, ops `contact.rs`), which took
+planar faces only, called two faces flush when their normals were opposite and one centroid lay
+within `max(1e-4 * span, 1e-3)` of the other's plane, never asked whether the faces overlap, and
+returned at most 8 centroids.
+
+### 48b.1 What it returns
+
+- `FlushContact { flush: Vec<Flush>, unsettled: Vec<Unsettled> }`, both in order of face ids.
+- `Flush { a, b, chart: Chart, overlap: Vec<Region>, area }`: the overlap is a set of
+  `scx_planar::Region`s in the chart of `a`'s face; `Chart::{Plane { frame }, Cylinder { frame,
+  radius }, Sphere { frame, radius }}` with `place(Point2) -> Point3`. Charts are in millimetres:
+  the plane's `(x, y)`; `(r phi, h)` about the cylinder's axis; `(r phi, r lat)` on the sphere.
+- `Unsettled { a, b, why: FlushDoubt }`, `FlushDoubt::{Surface, Edge, Loops, Overlay}`
+  (`#[non_exhaustive]`): a pair that may be flush but the closed forms do not settle.
+- Errors: `Exhausted`, `Cancelled`, `EmptyBody`, and the new `BodyqDefect::Overlay { face }`
+  (the overlay's pieces did not close).
+
+### 48b.2 How
+
+1. **Candidates: `faces_within` (new, `contact.rs`).** The two face trees walked together by
+   BW3's `tops`, `lower` and `split`, keeping every pair of whole-face cells whose certified
+   boxes come within the coincidence; nodes split larger first; no cell is cut. `contact` and
+   its search are not touched (the diff of `contact.rs` is the added function only).
+2. **One surface, in closed form.** Planes by `plane_bound` with the second turned over (it
+   refuses planes whose normals do not point against each other, so coplanar faces facing the
+   same way are not flush); cylinders by the axes' tilt (at most `CREASE`), offset and the radii
+   (`off + sin * (reach + |d|) + |ra - rb| <= within`); spheres by `|Oa - Ob| + |ra - rb|`. Round
+   faces must be one convex and one concave at a sampled point (outward normals): two convex
+   faces of one radius on one axis cannot both be boundary there.
+3. **Overlap.** Plane faces: the loops' 3D lines and circles in the plane's frame (the logic
+   of scx-boolean's `face_region`). Round faces: each use's pcurve must be a uv line
+   (`Line` or `AngleLine`); its ends go through an affine map from the face's own surface
+   steps (`to_step`) to the chart, found from three surface points, and each step must run
+   along one chart axis (snapped to it; the closing step must already be). `b`'s regions are
+   repeated a turn (`2 pi r`) either way where their angles could meet `a`'s, so a seam in a
+   different place does not split the answer. The overlay is `scx_planar::boolean(..,
+   Intersect)`.
+4. **Area.** Plane and cylinder charts keep area (`Region::area`); the sphere's overlap is
+   `-r * sum of the integral of sin(y / r) dx` round its loops (Green's theorem on the chart).
+
+### 48b.3 Decisions (for and against)
+
+1. **The region Boolean moved into scx-planar** (`scx_planar::boolean`, `RegionOp`,
+   `RegionPiece`, `RegionBooleanError`, with `Atom`, `Bbox`, `point_on`). bodyq sits below
+   scx-boolean (01), so it could not call scx-boolean's planar arrangement. For: one copy of the
+   certified arrangement; it was already pure region code (regions in, regions out); scx-boolean
+   keeps a thin `overlay` that maps errors and face indices. Against: scx-planar grows by about
+   1050 lines and a public surface it did not have; scx-boolean's planar tests now exercise code
+   in another crate. Rejected: copying it into bodyq (two copies of the hardest code to keep
+   right); a separate lift task first (BW3b would have waited on it with no other user).
+2. **`faces_within`, a second walk beside `contact`'s search.** For: `contact`'s best-first
+   search wants the nearest pair and stops; flush wants every pair within a distance, which is
+   a plain walk; reusing `tops`/`lower`/`split` keeps one face tree and one bound. Against: two
+   walks over the same tree to maintain. A flag on `search` was rejected: it would put a
+   second meaning into the hot loop BW3 measured.
+3. **Closed forms for one surface, `Unsettled` beyond them.** For: planes, cylinders and
+   spheres are the cases a flush join meets (stacked blocks, a peg in a hole, a ball seat), and
+   a closed form decides them exactly; a guess on a cone or NURBS pair would be the centroid
+   test again. Against: cones, tori and NURBS pairs come back unsettled; a caller must handle
+   them (flush join can fall back to the full Boolean).
+4. **Charts in millimetres (arc length), not radians.** For: one resolution for the planar
+   overlay in every chart, and plane and cylinder areas fall out of `Region::area`. Against:
+   the sphere chart does not keep area, so its area needs its own integral.
+5. **The pcurve-to-chart affine map, not `atan2` of 3D points.** For: a face's uv steps are
+   already continuous across its own seam, so no unwrapping heuristics; exact for lines in uv.
+   Against: only uv-line pcurves (circles, rulings, meridians, poles) are taken; a slanted or
+   curved pcurve on a round face is `Edge`.
+6. **Shifted copies a turn either way.** For: the overlap of two faces whose seams differ is
+   whole in `a`'s chart without cutting either face. Against: up to three copies of `b`'s region
+   in the overlay (more crossings); a face more than a turn wide (none from our constructors)
+   would need more.
+7. **The coincidence is the coarser of the two bodies'.** For: symmetric, and a body built
+   coarser cannot be held to a finer tolerance than it was built to. Against: a fine body
+   against a coarse one accepts a looser flush than its own resolution. The overlay uses `a`'s
+   resolution (open question 3).
+8. **Plane loops built in bodyq** (a copy of scx-boolean's `face_region` logic, about 50 lines)
+   because bodyq cannot depend on scx-boolean and scx-planar has no brep. For: no layer change.
+   Against: two copies of a small function; moving it to bodyq and having scx-boolean call it
+   is a follow-up.
+9. **`meets_each` is not ported.** The pin's ops `meets_each` loops a contact test over
+   tools; callers loop `contact(..)` themselves. For: one query, no list form. Against: none
+   found.
+
+### 48b.4 Tests
+
+`crates/scx-bodyq/tests/flush_contact.rs`, 10 tests, every expectation a closed form:
+
+- the pin's case, a 10 x 20 x 10 box on another: one pair, area 200, centre `(5, 10, 10)`;
+- the pin's other case, boxes overlapping in volume: none; and coplanar faces facing the same
+  way: none;
+- plates 0.5 apart, and a top and a bottom level but side by side (the pin's centroid test
+  took those for flush): none;
+- offset boxes: 6 x 7 = 42, a 3-box on a 10-box 9, side by side 35, an edge only none;
+- stacked posts: the disc `4 pi`; a narrower post `pi`;
+- a peg in a hole of its radius: `2 pi r L` = `2 pi` through the plate, `pi` halfway, either
+  order; `0.999` radius none; off axis by 0.001 none;
+- a ball in a bowl seat of its radius: `2 pi r^2` = `50 pi`, either order; raised by 1 or
+  radius 4: none;
+- every pair answered in order of face ids;
+- determinism of answer and work; a budget of 3 gives `Exhausted`;
+- two cones: the walls come back `Unsettled(Surface)`; a cone's cap on another's: `pi`.
+
+New testkit body: `scx_testkit::bodies::made::bowl` (`BowlFaces { seat, rim, outside }`), a
+hemispherical shell: seat (sphere, reversed), outside (sphere), rim (plane annulus); the module's
+"same as scx-make" note records the exception. None removed.
+
+### 48b.5 Work (before / after)
+
+Budget units of `flush_contact` (debug build; one unit per pair of tree parts bounded,
+per face cell made, and per overlay crossing pair). Before: the query did not exist (the pin's
+centroid test had no budget).
+
+| Case | Units | Flush | Unsettled |
+|---|---|---|---|
+| box on box (10 x 20 x 10) | 109 | 1 | 0 |
+| boxes overlapping in volume | 89 | 0 | 0 |
+| plates 0.5 apart | 1 | 0 | 0 |
+| top and bottom level, side by side | 1 | 0 | 0 |
+| offset boxes, 6 x 7 overlap | 107 | 1 | 0 |
+| stacked posts | 439 | 1 | 0 |
+| peg through a plate's hole | 242 | 1 | 0 |
+| peg halfway in | 121 | 1 | 0 |
+| peg 0.999 in a hole of 1 | 35 | 0 | 0 |
+| ball in a seat | 196 | 1 | 0 |
+| ball raised 1 in the seat | 13 | 0 | 0 |
+
+Every test runs in under 0.15 s. Shared code:
+
+- `contact` and `faces_contact`: no change (`faces_within` is an added function; no line of
+  the search changed), so BW3's counts (48.4) stand; the contact tests pass unchanged.
+- scx-boolean's planar Boolean: the arrangement moved crate, not changed; `t_slice` with
+  `SCX_BLESS_WORK=1` rewrote `slice_work.txt` with every row's work the same (three rows only
+  reordered; the file was restored). Added work: `imprint_curves` collects each boundary
+  segment's atoms through `Atom::split`, which returns a `Vec`, one small allocation per
+  segment where the old code pushed into one buffer; no budget change.
+
+### 48b.6 Deviations and open questions
+
+Deviations: the region Boolean lifted into scx-planar (decision 1); `meets_each` not ported
+(decision 9); a testkit body (`bowl`) with no scx-make twin; overlap as regions plus area, not
+centroids (74's row asked for overlap by a planar Boolean, which this is).
+
+1. Cones, tori and NURBS pairs are `Unsettled`. Cones of one apex and angle chart as a
+   plane sector; tori by `(R phi, r theta)` when both radii match. Wanted by a flush join on
+   countersinks?
+2. A round face bounded by two whole circles and no seam (a girdle from a constructor that
+   splits no seam) is `Loops`: the chart needs a cut. None of ours make one.
+3. The overlay runs at `a`'s resolution; with bodies of different resolutions, the coarser
+   would be safer. Same for `within` vs res.
+4. flush join (step 7) wants an inside point per region; `scx_planar` gives regions, a point
+   inside one is a follow-up there.
+5. `faces_within` has no cut cells, so a big face against many small ones bounds each small
+   face against the whole big face's box; fine for flush (exact tests follow), not measured on
+   a large part.
+
+### 48b.7 Checks
+
+`cargo clippy -p scx-planar -p scx-boolean -p scx-bodyq -p scx-testkit --all-targets -D
+warnings`; `cargo nextest run` for the same crates; `cargo test --doc -p scx-planar -p
+scx-bodyq`; difftest `t_slice` (both the slice groups use scx-boolean), with the work rows
+exactly as before.
+
+### 48b.8 Proposed 04 row
+
+| 11-29 | (For the owner's review) BW3b: `scx_bodyq::flush_contact(&Brep, &Brep, budget, stop) -> FlushContact { flush: Vec<Flush { a, b, chart, overlap: Vec<Region>, area }>, unsettled: Vec<Unsettled { a, b, why: FlushDoubt }> }` replaces the centroid test (`flush_contact_points`): candidates by `faces_within` (BW3's face trees and bounds, every pair within the coarser coincidence), one surface turned over decided in closed form for plane, cylinder and sphere pairs, the overlap by `scx_planar::boolean` in a millimetre chart of the first face (the second repeated a turn either way), area exact. Anything else is `Unsettled`, never guessed. The planar region Boolean moves from scx-boolean into scx-planar (`boolean`, `RegionOp`, `RegionPiece`, `RegionBooleanError`), which scx-boolean now calls. | For: the overlap is proved, not sampled (the pin took level faces side by side for flush and capped at 8); one copy of the region Boolean, reachable from bodyq's layer; deterministic answer and work; `contact` untouched. Against: cones, tori, NURBS and slanted pcurves on round faces are unsettled; scx-planar's public surface grows by the arrangement; a small copy of `face_region` in bodyq. | 74 §48b |
 
 ## 49. BW8c as built (11-28)
 
@@ -7255,6 +7426,290 @@ would cut it by about 3 to 5 times (open question 5).
 ### 53.7 Proposed 04 row
 
 | 11-28 | (For the owner's review) **HL4: freeform silhouettes by normal-cone subdivision and the field path in scx-hlr.** `trace_silhouettes(surface, over, sight, accuracy, ..) -> Result<Vec<TracedSilhouette>, Refused>` gives every silhouette curve of a NURBS surface, each a degree-1 curve with its uv curve, certified within the accuracy (`deviation`) and found without a grid: a square whose `g = M · d` coefficients are signed past their rounding bound is dropped, and graph squares are traced on columns by bisection. Refusals are named: `EdgeOn`, `AlongEdge`, `Unresolved`, `NoForm`. `silhouettes` traces a freeform face (`SilhouetteCurve::Traced`, `Exactness::Traced`) instead of `Unsupported(Freeform)`; a curved trim pcurve is `Undecided::TrimCurve`. Edges: hlr → algo, nurbs-surface | For: complete (a loop between a 129² grid's samples is found), proved both ways against a sphere, a cylinder and a torus's `TorusContour`, with no failing default for a pole or an edge-on region. Against: ssi's field assembly is duplicated because its modules are private; 4 to 5 million evaluations at 1e-6 on a sphere or torus (bisection); seams are not glued; the outline still names freeform faces | 74 §53 |
+
+## 53b. HL4b as built (11-29)
+
+HL4b answers §53.6's open questions 4 and 5. ssi's zero-set trace is shared, and hlr calls it
+instead of its copy. Each arc vertex is now placed by safeguarded Newton instead of 64
+bisection steps.
+
+### 53b.1 What changed
+
+- **`scx-ssi`: `general/zeros.rs`.** The field path's core moved out of `general/field.rs`
+  unchanged: square classification, edge crossings with memoised parity, column-root arcs with
+  their per-vertex bounds, splitting and the union-find link. The two callers differ only in
+  how a square is screened, so that sits behind a crate-private `Rules` trait (`screen`,
+  `exact`, `rim_within`, `at_floor`):
+  - `FieldRules` (`field.rs`) keeps the field path's box, partner and coincidence screens and
+    its `SsiError` places;
+  - `Plain` is the case without a weight power or coincident pieces. It drops a square on the
+    sign proof and refuses one whose every coefficient is within its rounding (`EdgeOn`).
+- **Public surface:** the narrowest that hlr needs, the plain case only.
+
+  ```rust
+  pub fn trace_zeros(surface: &Surface, over: &Extent2d,
+      cells: impl IntoIterator<Item = (Extent2d, Bounded)>, tol: Length,
+      budget: &mut Budget, stop: &Stop)
+      -> Result<Result<Vec<ZeroChain>, Stall>, Interrupted>
+  pub struct ZeroChain { pub verts: Vec<(Point2, f64)>, pub closed: bool, pub sag: f64 }
+  pub struct Stall { pub why: StallWhy, pub at: Point2 }
+  #[non_exhaustive] pub enum StallWhy { EdgeOn, AlongRim, Unresolved, NoBound }
+  pub enum Interrupted { Exhausted(Exhausted), Stopped }
+  ```
+
+  The outer `Result` is the caller's budget or stop; the inner one is the answer or a named
+  refusal. `Rules`, `Cell`, `Square` and `Halt` stay private, so the field path's coincident
+  pieces and weight powers do not leak.
+- **`scx-hlr`: `freeform.rs`.** About 1,000 lines go (constants, derivative bounds, the
+  squares, crossings, arcs, `root1`, the link). hlr builds each cell's `g = M · d` and maps
+  `StallWhy` to its refusals (`EdgeOn`, `AlongRim` → `AlongEdge`, `NoBound` → `NoForm`, else
+  `Unresolved`). Net diff: −2,115 and +99 lines in the old files, plus the 1,426-line shared
+  module.
+- **Layers.** `layers.txt` (bottom to top) already lists `scx-ssi` before `scx-hlr`, so the
+  edge hlr → ssi needs no edit.
+- **`root1`.** Newton starts from the chord's root and stays inside the sign bracket: a step
+  that would leave the bracket bisects instead. It stops when a step would move the place by no
+  more than `f64::EPSILON` (the rounding of `[0, 1]`), when the bracket cannot shrink, or after
+  64 steps. The vertex's distance bound is still computed from `|g|` at the place returned, so
+  every place is certified whatever the stop.
+
+### 53b.2 Cases for and against
+
+- **One trait, not a public field type.** For: ssi's types stay private, and hlr gets one
+  function and four small types. Against: a third caller with a weight power or overlaps would
+  need `Rules` made public. That is not needed today.
+- **Stop at the step, not at `|g| <= eval_err`.** The first build stopped once `|g|` was within
+  the evaluation's rounding. That cut evaluations about 7 times, but the vertices moved by up to
+  2.5e-8 on the small loop, its deviation grew from 5.92e-7 to 6.81e-7, and
+  `a_loop_between_grid_samples_is_found` failed: it checks each vertex's `n · d` to 1e-7. The
+  rounding bound is a level of `|g|`, and where `g_t` is small the place it allows is wide.
+  Running on until the step is below the rounding costs about two more pairs of evaluations a
+  vertex and keeps bisection's accuracy. Truth over pin: the stricter stop is the more correct.
+- **No interval Newton.** The certificate never came from the root finder: it is the per-vertex
+  bound at the place. An interval-Newton contraction would prove a root inside a box, which
+  nothing reads.
+
+### 53b.3 Behaviour changes
+
+- ssi's field path: the same classification order, error places and sort as before. Its
+  vertices move only by `root1`'s change (at most about 4e-15 here). `t_ssi` and the scx-ssi
+  tests pass unedited.
+- hlr: a cell with no derivative bound is refused (`NoForm`) before any tracing, not when it is
+  reached. A chain's loose end is found after linking, at the chain's end vertex, not during
+  hlr's own walk.
+
+### 53b.4 Measurements
+
+The same cases and harness as §53.4: release, local box, mean of 20 runs. Both root finders
+ran in one build, selected by an uncommitted toggle, with uncommitted counters. Evaluations
+count the parity memo, the vertex bounds and each root step (for Newton, the value and the
+derivative each count as one).
+
+The bisection column repeats §53.4's squares, evaluations, roots, vertices and deviations
+exactly, so the move to ssi left hlr's arithmetic unchanged. Times are from this run; §53.4's
+were on a busier box.
+
+| case | accuracy | verts | evals: bisection | evals: Newton | ms: bisection | ms: Newton | max vertex move | deviation |
+|---|---|---|---|---|---|---|---|---|
+| sphere r 2.5 | 1e-3 | 3,517 | 191,902 | 35,588 | 6.2 | 2.4 | 3.7e-15 | 4.998e-4 (same) |
+| sphere r 2.5 | 1e-6 | 56,071 | 4,029,734 | 645,526 | 136.9 | 52.4 | 3.7e-15 | 5.022e-7 (same) |
+| cylinder r 1.5 | 1e-3 | 310 | 17,322 | 3,348 | 0.53 | 0.23 | 2.5e-15 | 4.992e-4 (same) |
+| cylinder r 1.5 | 1e-6 | 9,738 | 543,442 | 105,894 | 16.2 | 5.8 | 2.2e-15 | 4.998e-7 (same) |
+| torus 3 / 1.25 | 1e-3 | 11,398 | 625,286 | 119,978 | 21.7 | 9.2 | 3.6e-15 | 4.999e-4 (same) |
+| torus 3 / 1.25 | 1e-6 | 90,534 | 4,963,447 | 812,027 | 172.7 | 69.1 | 3.7e-15 | 5.018e-7 (same) |
+| bump | 1e-3 | 3,062 | 167,702 | 31,015 | 6.4 | 2.8 | 3.7e-15 | 4.999e-4 (same) |
+| bump | 1e-6 | 22,534 | 1,850,472 | 316,143 | 64.8 | 24.3 | 4.0e-15 | 5.009e-7 (same) |
+| small loop | 1e-3 | 113 | 5,608 | 1,134 | 2.46 | 2.39 | 0 | 4.812e-4 (same) |
+| small loop | 1e-6 | 3,361 | 182,850 | 35,549 | 8.6 | 4.8 | 9.5e-16 | 5.921e-7 (same) |
+
+- Evaluations fall 4.9 to 6.2 times. Time falls 2.3 to 2.8 times, except on the small loop
+  (1.0 times at 1e-3, 1.8 times at 1e-6). Squares, roots, curves and
+  vertices are unchanged on every case.
+- About 60 evaluations a vertex go: bisection's 64 halvings become about two Newton steps.
+  The rest are the parity memo's edge samples and one 2D evaluation a vertex for its bound.
+- On the small loop at 1e-3 Newton changes almost nothing; its time is per-cell setup, not
+  the column roots (§53c.5 corrects an earlier reading of it as classification).
+
+### 53b.5 Gates
+
+- `cargo clippy -p scx-ssi -p scx-hlr --all-targets -- -D warnings`: clean.
+- `cargo nextest run -p scx-ssi -p scx-hlr`: 184 passed, 1 skipped; after merging main, 196
+  passed, 2 skipped.
+- `cargo test -p scx-difftest --release --test diff t_ssi`: 2 passed.
+
+### 53b.6 Open questions
+
+1. The vertex bound evaluates `g` in 2D at every vertex, beside the column's 1D steps. The
+   column polynomial's own value and rounding could give the bound with one evaluation fewer
+   a vertex. Not built: it changes the bound's form, which needs its own proof, and the gain
+   is small against the 2.5 times taken here.
+2. Should `Rules` become public, if a third caller (for example a draft or isocline curve)
+   needs a weight power?
+3. §53.6's questions 1–3, 6 and 7 stand.
+
+### 53b.7 Proposed 04 row
+
+| 11-29 | (For the owner's review) **HL4b: hlr calls ssi's zero-set trace; Newton places the vertices.** The field path's core moves to `scx_ssi::general::zeros`, behind a crate-private `Rules` trait (the field path's box, partner and coincidence screens; or `Plain`, the sign proof only). The plain case is public as `trace_zeros(surface, over, cells, tol, ..) -> Result<Result<Vec<ZeroChain>, Stall>, Interrupted>` with `StallWhy { EdgeOn, AlongRim, Unresolved, NoBound }`. `scx-hlr` drops its copy (about 1,000 lines) and calls it. The edge hlr → ssi was already allowed by `layers.txt`. Each column root is found by Newton inside the sign bracket, run until the step is below the rounding, instead of 64 bisection steps; the per-vertex bound is still taken at the place returned | For: one implementation of the trace. Evaluations fall 5 to 6 times and time 2.5 to 2.8 times at 1e-6 on §53's cases (1.8 times on the small loop, whose time is per-cell setup, per §53c); vertices move by at most 4e-15 and every deviation is unchanged; the field path's classification and error places are unchanged. Against: a caller needing weight powers or overlaps would need `Rules` made public; stopping at `\|g\| <= eval_err` was tried and rejected (vertices moved up to 2.5e-8 and a loop test failed) | 74 §53b |
+
+## 53c. HL4c as built (11-29)
+
+HL4c answers §53b.6's open question 1. An arc's interior vertex took its distance bound from a
+fresh 2D evaluation of the field `g` at the place `root1` returned. `root1` had just evaluated
+the column polynomial at that place, so the bound now reads that value. The proof below shows
+it bounds `g` within the same rounding bound as the 2D evaluation. The arc's two end vertices
+(edge crossings, not column roots) still evaluate in 2D.
+
+### 53c.1 What changed (`scx-ssi`'s `general/zeros.rs` only; no public API change)
+
+- `root1(c) -> (f64, f64)` returns the place and `eval1(c, place)` as computed:
+  - at an end, the end coefficient (`eval1` at 0 or 1 returns it exactly);
+  - inside, the value of its last evaluation;
+  - after a bisection fallback or the 64-step cap, one more `eval1` at the place returned.
+- `arc` bounds an interior vertex by `bound(g) = up((|g| + eval_err + exact · wk_max) / m1 ·
+  h_tau · j_tau)` with that `g`. This is the same expression as before; only where `g` comes
+  from changes. The vertex places are unchanged bit for bit.
+
+### 53c.2 The proof
+
+Notation:
+- `p.f` has coefficients `c_ij`, degrees `(du, dv)`, `i` along the first parameter `sigma`
+  and `j` along the second `tau`, and `M = max |c_ij|`.
+- `G` is the field that `p` bounds: `|G - p.f| <= p.err` on the unit square.
+- `u = 2^-53` and `gamma_k = k u / (1 - k u)` (Higham's standard model; no fused
+  multiply-add, which Rust does not contract to).
+- `eval_err = casteljau_err(p, du + dv) = up(p.err + gamma_{3(du+dv)+6} · M)`.
+
+The claim: for `sigma`, `tau` in `[0, 1]`, let `col = at_first(p.f, sigma)` (each column `j`
+evaluated by `eval1` at `sigma`) and `g = eval1(col, tau)`, all computed. Then
+`|G(sigma, tau) - g| <= eval_err`. So `|G(sigma, tau)| <= |g| + eval_err`, which is the
+premise of the vertex bound's distance argument (§53.1: the distance to the zero along `tau`
+is at most `|G| / min |G_tau|` times the column's length and `|S_tau|`). Steps 1 and 2 bound
+the two stages of the computation; steps 3 and 4 combine them.
+
+1. **One `eval1` of degree `n` at `t` in `[0, 1]`.** Each level computes
+   `fl(fl(fl(1 - t) · a) + fl(t · b))`. A coefficient reaching the result through one de
+   Casteljau path meets at most three rounding factors `(1 + delta)`, `|delta| <= u`, per
+   level: `1 - t`, the product and the sum on the `a` side; the product and the sum on the
+   `b` side. The weights along a path are the exact `1 - t` or `t`. Over a coefficient's
+   paths they add to `B_k^n(t)`, with every product of factors within `gamma_{3n}` of 1
+   (Higham, Lemma 3.1). So the computed value is `sum_k c_k B_k^n(t) (1 + theta_k)` with
+   `|theta_k| <= gamma_{3n}`.
+2. **Stage one (`at_first`).** Each column `j` is an `eval1` of degree `du` at `sigma`:
+   `col_j = sum_i c_ij B_i(sigma) (1 + theta_ij)`, `|theta_ij| <= gamma_{3 du}`.
+3. **Stage two (`eval1(col, tau)`).** By step 1 with `n = dv`:
+   `g = sum_j col_j B_j(tau) (1 + theta'_j)`, `|theta'_j| <= gamma_{3 dv}`. Substituting step
+   2, `g = sum_ij c_ij B_i(sigma) B_j(tau) (1 + theta_ij)(1 + theta'_j)`, and
+   `(1 + theta_ij)(1 + theta'_j) = 1 + theta''_ij` with `|theta''_ij| <= gamma_{3(du+dv)}`
+   (Higham, Lemma 3.3).
+4. **Together.** `p.f(sigma, tau) = sum_ij c_ij B_i(sigma) B_j(tau)` exactly. The weights
+   `B_i B_j` are non-negative and add to 1 on the square, so
+   `|g - p.f(sigma, tau)| <= gamma_{3(du+dv)} · sum B_i B_j |c_ij| <= gamma_{3(du+dv)} · M`.
+   With `|G - p.f| <= p.err`, `|G(sigma, tau) - g| <= p.err + gamma_{3(du+dv)} · M <= eval_err`.
+   `casteljau_err`'s `+6` and `up`'s widening cover `gamma`'s own rounding.
+
+The 2D `Bernstein2::eval` that the bound used before runs the same two stages in the other
+order (rows at `tau`, then the result at `sigma`). The same argument gives it the same bound,
+so `eval_err` was and is the bound for both. The two computed values differ by rounding, which
+can move a vertex's bound either way by a few ulps of `|g| / m1`. Each bound is certified, and
+neither is tighter in general.
+
+**Underflow.** The standard model assumes no underflow. A product that underflows commits an
+absolute error of at most `2^-1075` instead of a relative one. The 2D bound made the same
+assumption, so this change neither adds nor removes it. With `M` above `2^-1000`, the
+`gamma_6 · M` slack (more than `2^-1050`) covers at most `3(du + dv)` such errors per path.
+`up` adds `f64::MIN_POSITIVE` besides.
+
+### 53c.3 Cases for and against
+
+- **For:** the 2D evaluation was the largest per-vertex cost left after HL4b. It costs `du + 1`
+  `eval1`s of degree `du` plus one of degree `dv`; the column's value costs nothing extra or
+  one `eval1` of degree `dv`. Places do not change, and the bound keeps its form and constant.
+- **Against:** a vertex's bound now depends on which rounding path computed `g`, so bounds
+  move by a few ulps of `|g| / m1` (measured below). The bound's correctness now rests on the
+  column computation (`at_first` and `eval1`) keeping the de Casteljau form. Their doc
+  comments and `root1`'s now cite this section.
+- **Not chosen:** a tighter bound from the column's own size (`max |col_j|` in place of `M`).
+  It needs stage one's error carried separately, and the vertex bounds are already 10^3 to
+  10^5 times below the accuracy (largest 9.3e-8 at 1e-6 on the small loop, 2.2e-9 on the
+  sphere). The sag dominates the deviation everywhere.
+
+### 53c.4 Measurements
+
+The same cases as §53.4 and §53b.4, from one release binary on the local box.
+- An uncommitted toggle picks the vertex bound, with uncommitted counters.
+- Times are the best of three rounds of 20 calls, the two modes alternating.
+- Evaluations count the parity memo, the 2D bounds and each `eval1` in `root1`.
+
+| case | accuracy | verts | evals: 2D bound | evals: column | ms: 2D bound | ms: column | deviation |
+|---|---|---|---|---|---|---|---|
+| sphere r 2.5 | 1e-3 | 3,517 | 35,588 | 32,078 | 2.67 | 1.92 | 4.9977e-4 (same) |
+| sphere r 2.5 | 1e-6 | 56,071 | 645,526 | 572,028 | 48.9 | 34.5 | 5.0220e-7 (same) |
+| cylinder r 1.5 | 1e-3 | 310 | 3,348 | 3,042 | 0.25 | 0.22 | 4.9924e-4 (same) |
+| cylinder r 1.5 | 1e-6 | 9,738 | 105,894 | 96,162 | 6.62 | 5.59 | 4.9979e-7 (same) |
+| torus 3 / 1.25 | 1e-3 | 11,398 | 119,978 | 108,596 | 9.35 | 7.23 | 4.9987e-4 (same) |
+| torus 3 / 1.25 | 1e-6 | 90,534 | 812,027 | 721,541 | 73.6 | 56.2 | 5.0180e-7 (same) |
+| bump | 1e-3 | 3,062 | 31,015 | 27,964 | 2.77 | 2.19 | 4.9989e-4 (same) |
+| bump | 1e-6 | 22,534 | 316,143 | 282,432 | 25.8 | 19.9 | 5.0091e-7 (same) |
+| small loop | 1e-3 | 113 | 1,134 | 1,032 | 1.82 | 1.78 | 4.8120e-4 (same) |
+| small loop | 1e-6 | 3,361 | 35,549 | 32,199 | 4.45 | 4.04 | 5.9214e-7 (same) |
+
+- The "2D bound" columns are HL4b as merged. Their evaluations equal §53b.4's Newton column
+  on every case.
+- Time falls 1.14 to 1.42 times on the sphere, cylinder, torus and bump, 1.02 and 1.10 times
+  on the small loop. One 2D evaluation per vertex goes (evaluations fall about 10 %), and it
+  was the most expensive one.
+- Squares, curves, vertices and every vertex place are unchanged on every case (the point
+  arrays compare equal). Every deviation is unchanged to five figures, because the vertex
+  bounds sit far below the sag.
+- **Bounds, both computed at every column vertex in one diagnostic run.** The column bound is
+  larger at 40 to 54 % of the vertices, equal at 0 to 7 %, and smaller at the rest.
+  - The largest relative difference is 6.0e-6 (torus at 1e-3). It is relative to bounds of
+    1e-10 to 1e-7.
+  - The difference is the two rounding paths' `|g|`. Both sit inside `eval_err`, which
+    dominates each bound.
+  - The diagnostic counts include vertices of arcs whose assembly was retried, so at 1e-6 it
+    sees more vertices than the output keeps.
+
+### 53c.5 Where the time goes now (for the coordinator; not changed here)
+
+The same binary, with uncommitted timers on `trace_zeros` as a whole, `classify` and
+`assemble` (which places the vertices), in µs per call (mean of 20 calls):
+
+| case | accuracy | total | `trace_zeros` | `classify` | `assemble` | rest of `trace_zeros` | outside `trace_zeros` |
+|---|---|---|---|---|---|---|---|
+| sphere r 2.5 | 1e-3 | 2,054 | 1,382 | 4 | 1,301 | 77 | 672 |
+| sphere r 2.5 | 1e-6 | 36,486 | 25,830 | 16 | 25,519 | 295 | 10,656 |
+| torus 3 / 1.25 | 1e-6 | 57,205 | 40,790 | 31 | 40,168 | 591 | 16,415 |
+| bump | 1e-6 | 19,639 | 15,351 | 15 | 15,047 | 289 | 4,288 |
+| small loop | 1e-3 | 1,796 | 1,095 | 12 | 98 | 985 | 701 |
+| small loop | 1e-6 | 3,991 | 2,709 | 13 | 1,654 | 1,042 | 1,282 |
+
+- **Classification is not the larger cost anywhere.** It is 4 to 31 µs a call, at most 1 %.
+  §53b.4's reading of the small loop as classification-bound was wrong.
+- On the small loop at 1e-3, the time is per-cell setup:
+  - the rest of `trace_zeros`, 985 µs: each cell's `derivative_bounds`, building the cell, and
+    the link; not split further;
+  - outside it, 701 µs: hlr's per-cell field `g = M · d` and the output.
+  - The surface has 9 × 9 spans, so 81 cells, though only a few squares carry the curve.
+- At fine accuracy on the large cases, `assemble` (the column roots and the bound per vertex)
+  is 70 to 77 % of the time, and hlr's field and output most of the rest.
+- Next candidates, not built here (HL7 and HL8 are working in scx-hlr):
+  - skip a cell's `derivative_bounds` until a square of it needs them (only graph squares
+    read them);
+  - reject cells whose field's coefficients are signed before building their derivative
+    bounds;
+  - in hlr, build each cell's field only when its normal cone can contain the sight
+    direction.
+
+### 53c.6 Gates
+
+- `cargo clippy -p scx-ssi -p scx-hlr --all-targets -- -D warnings`: clean.
+- `cargo nextest run -p scx-ssi -p scx-hlr`: 196 passed, 2 skipped.
+- `cargo test -p scx-difftest --release --test diff t_ssi`: 2 passed.
+
+### 53c.7 Proposed 04 row
+
+| 11-29 | (For the owner's review) **HL4c: a vertex's bound from its column's value.** `root1` returns the place and the column polynomial's computed value there; an arc's interior vertex is bounded from that value instead of a fresh 2D evaluation of the field. 74 §53c proves the column value is within the same `casteljau_err(p, du + dv)` of the field: two de Casteljau stages of `du` and `dv` levels with at most three roundings per level, weights non-negative and adding to 1, as the 2D evaluation is in the other order | For: the bound keeps its form and constant; places are unchanged bit for bit and every deviation is unchanged; 1.14 to 1.42 times faster on §53's sphere, cylinder, torus and bump. Against: a bound now moves by a few ulps of `\|g\| / m1` with the rounding path (larger at 40–54 % of vertices, by at most 6e-6 relative); its correctness rests on `at_first`/`eval1` keeping the de Casteljau form. Classification is not the small loop's cost (4–31 µs a call); per-cell setup is | 74 §53c |
 
 ## 54. HL5b as built (11-29)
 

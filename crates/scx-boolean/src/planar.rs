@@ -28,8 +28,8 @@
 //! (vertex clustering and the planarity of the faces read); a tangent direction tie at a
 //! vertex (two kept pieces leaving at one angle) falls to curvature.
 
-use core::f64::consts::{FRAC_PI_2, PI, TAU};
-use std::collections::{BTreeMap, BTreeSet};
+use core::f64::consts::TAU;
+use std::collections::BTreeMap;
 
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
@@ -44,7 +44,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
-use scx_planar::{CrossError, Curve2 as Conic, Place, Region, Segment, crossings};
+use scx_planar::{Region, RegionBooleanError, RegionOp, Segment, boolean};
 use scx_surface::{Plane, Surface};
 
 use crate::boolean::{BooleanOp, NoItems};
@@ -97,12 +97,7 @@ pub fn planar(
         a: read(a, Side::A, &frame, res)?,
         b: read(b, Side::B, &frame, res)?,
     };
-    let atoms = atoms(&sides);
-    let cuts = cut(&atoms, res, &mut budget, cx.stop)?;
-    let arrangement = arrange(&atoms, &cuts, &sides, res)?;
-    let kept = select(&arrangement, op);
-    let loops = trace(&kept)?;
-    let regions = regions(&loops, &kept, res)?;
+    let regions = overlay(&sides, op, res, &mut budget, cx.stop)?;
     let (body, changes) = sheet(&regions, &sides, &frame, *cx.doc)?;
     Ok(Done::new(body, changes, Report::empty(budget.used())))
 }
@@ -236,7 +231,7 @@ pub(crate) fn face_region(
 }
 
 // ---------------------------------------------------------------------------------------
-// Atoms: pieces of a quarter turn or less, each with its conic.
+// The overlay, on scx-planar.
 
 /// A value for each operand.
 #[derive(Debug, Clone, Default)]
@@ -252,642 +247,7 @@ impl<T> Pair<T> {
             Side::B => &self.b,
         }
     }
-
-    pub(crate) const fn get_mut(&mut self, side: Side) -> &mut T {
-        match side {
-            Side::A => &mut self.a,
-            Side::B => &mut self.b,
-        }
-    }
 }
-
-/// Adds the faces of `from` not yet in `into`.
-fn merge_faces(into: &mut Pair<Vec<usize>>, from: &Pair<Vec<usize>>) {
-    for side in Side::BOTH {
-        for &f in from.get(side) {
-            let list = into.get_mut(side);
-            if !list.contains(&f) {
-                list.push(f);
-            }
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum Geo {
-    Line,
-    Arc { c: Point2, r: f64, ccw: bool },
-}
-
-/// A box by its corners.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Bbox {
-    pub(crate) lo: Point2,
-    pub(crate) hi: Point2,
-}
-
-impl Bbox {
-    pub(crate) fn of(points: &[Point2]) -> Self {
-        let fold = |f: fn(f64, f64) -> f64, get: fn(&Point2) -> f64| {
-            points.iter().map(get).reduce(f).unwrap_or(0.0)
-        };
-        Self {
-            lo: Point2::new(fold(f64::min, |p| p.x), fold(f64::min, |p| p.y)),
-            hi: Point2::new(fold(f64::max, |p| p.x), fold(f64::max, |p| p.y)),
-        }
-    }
-
-    pub(crate) fn apart(&self, o: &Self, pad: f64) -> bool {
-        self.lo.x > o.hi.x + pad
-            || o.lo.x > self.hi.x + pad
-            || self.lo.y > o.hi.y + pad
-            || o.lo.y > self.hi.y + pad
-    }
-}
-
-pub(crate) struct Atom {
-    pub(crate) side: Side,
-    pub(crate) face: usize,
-    pub(crate) geo: Geo,
-    pub(crate) a: Point2,
-    pub(crate) b: Point2,
-    pub(crate) conic: Conic,
-    pub(crate) bbox: Bbox,
-}
-
-pub(crate) fn dist(p: Point2, q: Point2) -> f64 {
-    let (dx, dy) = (p.x - q.x, p.y - q.y);
-    (dx * dx + dy * dy).sqrt()
-}
-
-pub(crate) fn angle(c: Point2, p: Point2) -> f64 {
-    fmath::atan2(p.y - c.y, p.x - c.x)
-}
-
-/// The counter-clockwise turn from `a` to `b` about `c`, in `(0, 2 pi]`.
-fn turn(c: Point2, a: Point2, b: Point2) -> f64 {
-    let t = (angle(c, b) - angle(c, a)).rem_euclid(TAU);
-    if t <= 0.0 { TAU } else { t }
-}
-
-fn on(c: Point2, r: f64, ang: f64) -> Point2 {
-    Point2::new(c.x + r * fmath::cos(ang), c.y + r * fmath::sin(ang))
-}
-
-fn atoms(sides: &Pair<Vec<Piece>>) -> Vec<Atom> {
-    let mut out = Vec::new();
-    for side in Side::BOTH {
-        for (face, p) in sides.get(side).iter().enumerate() {
-            let loops = core::iter::once(p.region.outer()).chain(p.region.holes());
-            for l in loops {
-                for s in l.segments() {
-                    split(*s, side, face, &mut out);
-                }
-            }
-        }
-    }
-    out
-}
-
-pub(crate) fn split(seg: Segment, side: Side, face: usize, out: &mut Vec<Atom>) {
-    let piece = |geo: Geo, a: Point2, b: Point2, sweep: f64| {
-        let (conic, bbox) = match geo {
-            Geo::Line => (Conic::Line { start: a, end: b }, Bbox::of(&[a, b])),
-            Geo::Arc { c, r, ccw } => {
-                let (lo, hi) = if ccw { (a, b) } else { (b, a) };
-                let h = 0.5 * sweep;
-                let m = angle(c, lo) + h;
-                let w = fmath::cos(h);
-                let apex = on(c, r / w, m);
-                (
-                    Conic::Conic {
-                        start: lo,
-                        apex,
-                        end: hi,
-                        weight: w,
-                    },
-                    Bbox::of(&[lo, apex, hi]),
-                )
-            }
-        };
-        Atom {
-            side,
-            face,
-            geo,
-            a,
-            b,
-            conic,
-            bbox,
-        }
-    };
-    match seg {
-        Segment::Line { start, end } => out.push(piece(Geo::Line, start, end, 0.0)),
-        Segment::Arc {
-            centre,
-            start,
-            end,
-            sense,
-        } => {
-            let ccw = sense == Sense::Forward;
-            let r = 0.5 * (dist(centre, start) + dist(centre, end));
-            let total = if ccw {
-                turn(centre, start, end)
-            } else {
-                turn(centre, end, start)
-            };
-            let n = ((total / FRAC_PI_2) - 1e-9).ceil().max(1.0) as usize;
-            let a0 = angle(centre, start);
-            let dir = if ccw { 1.0 } else { -1.0 };
-            let at = |k: usize| {
-                if k == 0 {
-                    start
-                } else if k == n {
-                    end
-                } else {
-                    on(centre, r, a0 + dir * total * k as f64 / n as f64)
-                }
-            };
-            for k in 0..n {
-                let geo = Geo::Arc { c: centre, r, ccw };
-                out.push(piece(geo, at(k), at(k + 1), total / n as f64));
-            }
-        }
-        Segment::Circle {
-            centre,
-            radius,
-            sense,
-        } => {
-            let d = if sense == Sense::Forward { 1.0 } else { -1.0 };
-            let q = [
-                Point2::new(centre.x + radius, centre.y),
-                Point2::new(centre.x, centre.y + d * radius),
-                Point2::new(centre.x - radius, centre.y),
-                Point2::new(centre.x, centre.y - d * radius),
-            ];
-            let geo = Geo::Arc {
-                c: centre,
-                r: radius,
-                ccw: sense == Sense::Forward,
-            };
-            for (from, to) in q.iter().zip(q.iter().cycle().skip(1)) {
-                out.push(piece(geo, *from, *to, FRAC_PI_2));
-            }
-        }
-        _ => {}
-    }
-}
-
-// ---------------------------------------------------------------------------------------
-// Cuts.
-
-/// Where each atom is cut, by atom: the points, from meets and shared stretches.
-struct Cuts {
-    at: BTreeMap<usize, Vec<Point2>>,
-}
-
-/// A conic's point at `t` (rational Bezier).
-pub(crate) fn eval(c: &Conic, t: f64) -> Point2 {
-    match *c {
-        Conic::Line { start, end } => Point2::new(
-            start.x + (end.x - start.x) * t,
-            start.y + (end.y - start.y) * t,
-        ),
-        Conic::Conic {
-            start,
-            apex,
-            end,
-            weight,
-        } => {
-            let (b0, b1, b2) = ((1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t) * weight, t * t);
-            let w = b0 + b1 + b2;
-            Point2::new(
-                (b0 * start.x + b1 * apex.x + b2 * end.x) / w,
-                (b0 * start.y + b1 * apex.y + b2 * end.y) / w,
-            )
-        }
-        _ => start_of(c),
-    }
-}
-
-fn start_of(c: &Conic) -> Point2 {
-    match c {
-        Conic::Line { start, .. } | Conic::Conic { start, .. } => *start,
-        _ => Point2::new(0.0, 0.0),
-    }
-}
-
-/// The meet `at` of two atoms moved onto both curves: the crossing nearest it, from the
-/// closed forms of two lines, a line and a circle, or two circles. A touch, which has no
-/// two roots, keeps the point the certified isolation gave.
-pub(crate) fn polish(p: &Atom, q: &Atom, at: Point2) -> Point2 {
-    let roots: Vec<Point2> = match (p.geo, q.geo) {
-        (Geo::Line, Geo::Line) => {
-            let (d, e) = (
-                (p.b.x - p.a.x, p.b.y - p.a.y),
-                (q.b.x - q.a.x, q.b.y - q.a.y),
-            );
-            let den = d.0 * e.1 - d.1 * e.0;
-            if den == 0.0 {
-                Vec::new()
-            } else {
-                let t = ((q.a.x - p.a.x) * e.1 - (q.a.y - p.a.y) * e.0) / den;
-                vec![Point2::new(p.a.x + t * d.0, p.a.y + t * d.1)]
-            }
-        }
-        (Geo::Line, Geo::Arc { c, r, .. }) => line_circle(p, c, r),
-        (Geo::Arc { c, r, .. }, Geo::Line) => line_circle(q, c, r),
-        (Geo::Arc { c: c1, r: r1, .. }, Geo::Arc { c: c2, r: r2, .. }) => {
-            let (dx, dy) = (c2.x - c1.x, c2.y - c1.y);
-            let d = (dx * dx + dy * dy).sqrt();
-            let along = (d * d + r1 * r1 - r2 * r2) / (2.0 * d);
-            let h2 = r1 * r1 - along * along;
-            if d == 0.0 || h2 < 0.0 {
-                Vec::new()
-            } else {
-                let h = h2.sqrt();
-                let (ux, uy) = (dx / d, dy / d);
-                let m = (c1.x + along * ux, c1.y + along * uy);
-                vec![
-                    Point2::new(m.0 - h * uy, m.1 + h * ux),
-                    Point2::new(m.0 + h * uy, m.1 - h * ux),
-                ]
-            }
-        }
-    };
-    roots
-        .into_iter()
-        .filter(|r| dist(*r, at) <= 1e-3)
-        .min_by(|u, v| dist(*u, at).total_cmp(&dist(*v, at)))
-        .unwrap_or(at)
-}
-
-/// Where the line of atom `l` meets the circle about `c` of radius `r`.
-fn line_circle(l: &Atom, c: Point2, r: f64) -> Vec<Point2> {
-    let (dx, dy) = (l.b.x - l.a.x, l.b.y - l.a.y);
-    let len2 = dx * dx + dy * dy;
-    let t0 = ((c.x - l.a.x) * dx + (c.y - l.a.y) * dy) / len2;
-    let foot = Point2::new(l.a.x + t0 * dx, l.a.y + t0 * dy);
-    let off = dist(foot, c);
-    let h2 = r * r - off * off;
-    if h2 < 0.0 {
-        return Vec::new();
-    }
-    let s = (h2 / len2).sqrt();
-    vec![
-        Point2::new(foot.x - s * dx, foot.y - s * dy),
-        Point2::new(foot.x + s * dx, foot.y + s * dy),
-    ]
-}
-
-fn cut(
-    atoms: &[Atom],
-    res: Resolution,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Cuts, BooleanError> {
-    let pad = res.zone().mm();
-    let mut at: BTreeMap<usize, Vec<Point2>> = BTreeMap::new();
-    for (i, p) in atoms.iter().enumerate() {
-        for (j, q) in atoms.iter().enumerate().skip(i + 1) {
-            if p.bbox.apart(&q.bbox, pad) {
-                continue;
-            }
-            let found = crossings(&p.conic, &q.conic, res, budget, stop).map_err(|e| match e {
-                CrossError::Exhausted(x) => BooleanError::of_budget(x),
-                CrossError::Stopped(_) => BooleanError::Cancelled,
-                _ => BooleanError::Unsupported(BooleanUnsupported::PlanarUndecided),
-            })?;
-            let meets = found.meets.iter().map(|m| polish(p, q, m.at));
-            let ends = found
-                .overlaps
-                .iter()
-                .flat_map(|o| o.a.map(|t| eval(&p.conic, t)));
-            for pt in meets.chain(ends) {
-                at.entry(i).or_default().push(pt);
-                at.entry(j).or_default().push(pt);
-            }
-        }
-    }
-    Ok(Cuts { at })
-}
-
-// ---------------------------------------------------------------------------------------
-// The arrangement: vertices, pieces between cuts, and groups of pieces on one curve.
-
-/// A vertex of the arrangement: its number and where it is.
-#[derive(Debug, Clone, Copy)]
-struct Vtx {
-    id: usize,
-    at: Point2,
-}
-
-/// The vertices so far: a point within `tol` of one is that vertex (the earliest), else a
-/// new one. An operand's own ends come first, so they name the vertices they sit at.
-struct Vertices {
-    reps: Vec<Point2>,
-    tol: f64,
-}
-
-impl Vertices {
-    fn of(&mut self, p: Point2) -> Vtx {
-        let tol = self.tol;
-        if let Some((id, at)) = self
-            .reps
-            .iter()
-            .enumerate()
-            .find(|(_, r)| dist(**r, p) <= tol)
-        {
-            return Vtx { id, at: *at };
-        }
-        self.reps.push(p);
-        Vtx {
-            id: self.reps.len() - 1,
-            at: p,
-        }
-    }
-}
-
-/// A piece of an atom between two vertices.
-#[derive(Debug, Clone, Copy)]
-struct Sub {
-    geo: Geo,
-    side: Side,
-    face: usize,
-    from: Vtx,
-    to: Vtx,
-}
-
-impl Sub {
-    fn mid(&self) -> Point2 {
-        mid(self.geo, self.from.at, self.to.at)
-    }
-}
-
-/// Pieces on one curve between two vertices.
-struct Group {
-    from: Vtx,
-    to: Vtx,
-    geo: Geo,
-    /// Per operand: the faces on the left and on the right of `from -> to`.
-    left: Pair<Vec<usize>>,
-    right: Pair<Vec<usize>>,
-}
-
-struct Arrangement {
-    groups: Vec<Group>,
-}
-
-/// The place along an atom of a point on it, increasing along the atom.
-fn param(a: &Atom, p: Point2) -> f64 {
-    match a.geo {
-        Geo::Line => {
-            let (dx, dy) = (a.b.x - a.a.x, a.b.y - a.a.y);
-            ((p.x - a.a.x) * dx + (p.y - a.a.y) * dy) / (dx * dx + dy * dy)
-        }
-        Geo::Arc { c, ccw, .. } => {
-            let d = angle(c, p) - angle(c, a.a);
-            (if ccw { d } else { -d }).rem_euclid(TAU)
-        }
-    }
-}
-
-fn mid(geo: Geo, p: Point2, q: Point2) -> Point2 {
-    match geo {
-        Geo::Line => Point2::new(0.5 * (p.x + q.x), 0.5 * (p.y + q.y)),
-        Geo::Arc { c, r, .. } => {
-            let (ux, uy) = (p.x + q.x - 2.0 * c.x, p.y + q.y - 2.0 * c.y);
-            let n = (ux * ux + uy * uy).sqrt();
-            Point2::new(c.x + r * ux / n, c.y + r * uy / n)
-        }
-    }
-}
-
-fn arrange(
-    atoms: &[Atom],
-    cuts: &Cuts,
-    sides: &Pair<Vec<Piece>>,
-    res: Resolution,
-) -> Result<Arrangement, BooleanError> {
-    let zone = res.zone().mm();
-    let mut verts = Vertices {
-        reps: Vec::new(),
-        tol: zone,
-    };
-    let ends: Vec<(Vtx, Vtx)> = atoms
-        .iter()
-        .map(|a| (verts.of(a.a), verts.of(a.b)))
-        .collect();
-    let mut subs: Vec<Sub> = Vec::new();
-    for (k, (a, &(start, end))) in atoms.iter().zip(&ends).enumerate() {
-        let cuts_k = cuts.at.get(&k).map_or(&[][..], Vec::as_slice);
-        let mut mids: Vec<(f64, Vtx)> = cuts_k
-            .iter()
-            .map(|&p| (param(a, p), verts.of(p)))
-            .filter(|(_, v)| v.id != start.id && v.id != end.id)
-            .collect();
-        mids.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.id.cmp(&q.1.id)));
-        let mut chain = vec![start];
-        for (_, v) in mids {
-            if chain.last().is_some_and(|l| l.id != v.id) {
-                chain.push(v);
-            }
-        }
-        if chain.last().is_some_and(|l| l.id != end.id) {
-            chain.push(end);
-        }
-        for w in chain.windows(2) {
-            if let [from, to] = *w {
-                subs.push(Sub {
-                    geo: a.geo,
-                    side: a.side,
-                    face: a.face,
-                    from,
-                    to,
-                });
-            }
-        }
-    }
-    // Group pieces on one curve: the same two vertices and the same midpoint.
-    let mut by_ends: BTreeMap<(usize, usize), Vec<Vec<Sub>>> = BTreeMap::new();
-    for sub in subs {
-        let key = (sub.from.id.min(sub.to.id), sub.from.id.max(sub.to.id));
-        let m = sub.mid();
-        let list = by_ends.entry(key).or_default();
-        match list
-            .iter_mut()
-            .find(|g| g.first().is_some_and(|r| dist(r.mid(), m) <= zone))
-        {
-            Some(g) => g.push(sub),
-            None => list.push(vec![sub]),
-        }
-    }
-    let mut groups = Vec::new();
-    for members in by_ends.into_values().flatten() {
-        let Some(rep) = members.first().copied() else {
-            continue;
-        };
-        let mut g = Group {
-            from: rep.from,
-            to: rep.to,
-            geo: rep.geo,
-            left: Pair::default(),
-            right: Pair::default(),
-        };
-        for sub in &members {
-            let faces = if sub.from.id == g.from.id {
-                g.left.get_mut(sub.side)
-            } else {
-                g.right.get_mut(sub.side)
-            };
-            if !faces.contains(&sub.face) {
-                faces.push(sub.face);
-            }
-        }
-        let m = rep.mid();
-        for side in Side::BOTH {
-            if members.iter().any(|s| s.side == side) {
-                continue;
-            }
-            for (f, p) in sides.get(side).iter().enumerate() {
-                match p.region.classify(m) {
-                    Ok(Place::Inside) => {
-                        g.left.get_mut(side).push(f);
-                        g.right.get_mut(side).push(f);
-                    }
-                    Ok(Place::Outside) => {}
-                    _ => {
-                        return Err(BooleanError::Unsupported(
-                            BooleanUnsupported::PlanarUndecided,
-                        ));
-                    }
-                }
-            }
-        }
-        groups.push(g);
-    }
-    Ok(Arrangement { groups })
-}
-
-// ---------------------------------------------------------------------------------------
-// Selection and tracing.
-
-/// A kept piece: from `from` to `to` with the result on its left.
-struct Kept {
-    from: Vtx,
-    to: Vtx,
-    geo: Geo,
-    /// The faces of each operand on its left.
-    faces: Pair<Vec<usize>>,
-}
-
-fn keeps(op: BooleanOp, a: bool, b: bool) -> bool {
-    match op {
-        BooleanOp::Union => a || b,
-        BooleanOp::Subtract => a && !b,
-        BooleanOp::Intersect => a && b,
-    }
-}
-
-fn select(arr: &Arrangement, op: BooleanOp) -> Vec<Kept> {
-    let mut out = Vec::new();
-    for g in &arr.groups {
-        let l = keeps(op, !g.left.a.is_empty(), !g.left.b.is_empty());
-        let r = keeps(op, !g.right.a.is_empty(), !g.right.b.is_empty());
-        if l == r {
-            continue;
-        }
-        let geo = |flip: bool| match g.geo {
-            Geo::Arc { c, r, ccw } if flip => Geo::Arc { c, r, ccw: !ccw },
-            other => other,
-        };
-        out.push(if l {
-            Kept {
-                from: g.from,
-                to: g.to,
-                geo: geo(false),
-                faces: g.left.clone(),
-            }
-        } else {
-            Kept {
-                from: g.to,
-                to: g.from,
-                geo: geo(true),
-                faces: g.right.clone(),
-            }
-        });
-    }
-    out
-}
-
-/// A kept piece's tangent angle and signed curvature at its start (`at_end` false) or end.
-fn heading(k: &Kept, at_end: bool) -> (f64, f64) {
-    let (p, q) = (k.from.at, k.to.at);
-    match k.geo {
-        Geo::Line => (fmath::atan2(q.y - p.y, q.x - p.x), 0.0),
-        Geo::Arc { c, r, ccw } => {
-            let u = if at_end { q } else { p };
-            let (ux, uy) = (u.x - c.x, u.y - c.y);
-            let t = if ccw { (-uy, ux) } else { (uy, -ux) };
-            (fmath::atan2(t.1, t.0), if ccw { 1.0 / r } else { -1.0 / r })
-        }
-    }
-}
-
-/// The traced loops: each a list of kept pieces, in order.
-fn trace(kept: &[Kept]) -> Result<Vec<Vec<&Kept>>, BooleanError> {
-    let defect = || BooleanError::Defect(crate::error::BooleanDefect::Build);
-    let mut out_of: BTreeMap<usize, Vec<(usize, &Kept)>> = BTreeMap::new();
-    for (i, k) in kept.iter().enumerate() {
-        out_of.entry(k.from.id).or_default().push((i, k));
-    }
-    let mut used: BTreeSet<usize> = BTreeSet::new();
-    let mut loops = Vec::new();
-    for (start, first) in kept.iter().enumerate() {
-        if used.contains(&start) {
-            continue;
-        }
-        let mut lp = vec![first];
-        used.insert(start);
-        let mut last = first;
-        loop {
-            let (tangent, _) = heading(last, true);
-            let back = tangent + PI;
-            let cands = out_of.get(&last.to.id).ok_or_else(defect)?;
-            let mut best: Option<(usize, &Kept, f64, f64)> = None;
-            for &(c, k) in cands {
-                if used.contains(&c) && c != start {
-                    continue;
-                }
-                let (theta, kappa) = heading(k, false);
-                let mut cw = (back - theta).rem_euclid(TAU);
-                if !(1e-9..=TAU - 1e-9).contains(&cw) {
-                    cw = TAU;
-                }
-                let better = match best {
-                    None => true,
-                    Some((_, _, bcw, bk)) => {
-                        cw < bcw - 1e-9 || ((cw - bcw).abs() <= 1e-9 && kappa > bk)
-                    }
-                };
-                if better {
-                    best = Some((c, k, cw, kappa));
-                }
-            }
-            let (next, k, _, _) = best.ok_or_else(defect)?;
-            if next == start {
-                break;
-            }
-            used.insert(next);
-            lp.push(k);
-            last = k;
-        }
-        loops.push(lp);
-    }
-    Ok(loops)
-}
-
-// ---------------------------------------------------------------------------------------
-// Regions.
 
 /// A result region with the faces of each operand on its boundary's left.
 struct Built {
@@ -895,217 +255,50 @@ struct Built {
     faces: Pair<Vec<usize>>,
 }
 
-fn same_curve(a: Geo, b: Geo, pa: (Point2, Point2), pb: (Point2, Point2), zone: f64) -> bool {
-    match (a, b) {
-        (Geo::Line, Geo::Line) => {
-            // pb continues pa: all three points on one line, the same way.
-            let (dx, dy) = (pa.1.x - pa.0.x, pa.1.y - pa.0.y);
-            let (ex, ey) = (pb.1.x - pb.0.x, pb.1.y - pb.0.y);
-            let n = (dx * dx + dy * dy).sqrt();
-            let off = |p: Point2| ((p.x - pa.0.x) * dy - (p.y - pa.0.y) * dx).abs() / n;
-            dx * ex + dy * ey > 0.0 && off(pb.1) <= zone
-        }
-        (
-            Geo::Arc {
-                c: c1,
-                r: r1,
-                ccw: w1,
-            },
-            Geo::Arc {
-                c: c2,
-                r: r2,
-                ccw: w2,
-            },
-        ) => w1 == w2 && dist(c1, c2) <= zone && (r1 - r2).abs() <= zone,
-        _ => false,
-    }
-}
-
-fn segment_of(geo: Geo, p: Point2, q: Point2) -> Segment {
-    match geo {
-        Geo::Line => Segment::line(p, q),
-        Geo::Arc { c, ccw, .. } => {
-            Segment::arc(c, p, q, if ccw { Sense::Forward } else { Sense::Reversed })
-        }
-    }
-}
-
-/// The signed area a traced loop encloses, the circular segments included.
-fn loop_area(segs: &[Segment]) -> f64 {
-    let mut a = 0.0;
-    for s in segs {
-        match *s {
-            Segment::Line { start, end } => a += 0.5 * (start.x * end.y - end.x * start.y),
-            Segment::Arc {
-                centre,
-                start,
-                end,
-                sense,
-            } => {
-                a += 0.5 * (start.x * end.y - end.x * start.y);
-                let r = 0.5 * (dist(centre, start) + dist(centre, end));
-                let (phi, sign) = if sense == Sense::Forward {
-                    (turn(centre, start, end), 1.0)
-                } else {
-                    (turn(centre, end, start), -1.0)
-                };
-                a += sign * 0.5 * r * r * (phi - fmath::sin(phi));
-            }
-            Segment::Circle { radius, sense, .. } => {
-                a += sense.sign() * PI * radius * radius;
-            }
-            _ => {}
-        }
-    }
-    a
-}
-
-fn probe(s: &Segment) -> Point2 {
-    match *s {
-        Segment::Line { start, end } => {
-            Point2::new(0.5 * (start.x + end.x), 0.5 * (start.y + end.y))
-        }
-        Segment::Arc {
-            centre,
-            start,
-            end,
-            sense,
-        } => {
-            let r = 0.5 * (dist(centre, start) + dist(centre, end));
-            let phi = if sense == Sense::Forward {
-                turn(centre, start, end)
-            } else {
-                turn(centre, end, start)
-            };
-            let a0 = angle(centre, start);
-            on(centre, r, a0 + sense.sign() * 0.5 * phi)
-        }
-        Segment::Circle { centre, radius, .. } => Point2::new(centre.x + radius, centre.y),
-        _ => Point2::new(0.0, 0.0),
-    }
-}
-
-/// A traced loop as segments, with the faces on its left.
-struct Ring {
-    segs: Vec<Segment>,
-    faces: Pair<Vec<usize>>,
-    area: f64,
-}
-
-fn ring(lp: &[&Kept], degree: &BTreeMap<usize, usize>, zone: f64) -> Result<Ring, BooleanError> {
-    let defect = || BooleanError::Defect(crate::error::BooleanDefect::Build);
-    let n = lp.len();
-    // Whether each piece continues the one before it (cyclically) as one curve.
-    let joined: Vec<bool> = lp
-        .iter()
-        .zip(lp.iter().cycle().skip(n.saturating_sub(1)))
-        .map(|(cur, prev)| {
-            degree.get(&cur.from.id) == Some(&1)
-                && same_curve(
-                    prev.geo,
-                    cur.geo,
-                    (prev.from.at, prev.to.at),
-                    (cur.from.at, cur.to.at),
-                    zone,
-                )
-        })
-        .collect();
-    let mut faces: Pair<Vec<usize>> = Pair::default();
-    for k in lp {
-        merge_faces(&mut faces, &k.faces);
-    }
-    let Some(first) = joined.iter().position(|j| !j) else {
-        // One curve all the way round: a whole circle.
-        let Some(Geo::Arc { c, r, ccw }) = lp.first().map(|k| k.geo) else {
-            return Err(defect());
-        };
-        let sense = if ccw { Sense::Forward } else { Sense::Reversed };
-        let segs = vec![Segment::circle(c, r, sense)];
-        let area = loop_area(&segs);
-        return Ok(Ring { segs, faces, area });
-    };
-    let mut runs: Vec<Vec<&Kept>> = Vec::new();
-    for (k, &j) in lp.iter().zip(&joined).cycle().skip(first).take(n) {
-        match runs.last_mut() {
-            Some(run) if j => run.push(k),
-            _ => runs.push(vec![k]),
-        }
-    }
-    let mut segs = Vec::with_capacity(runs.len());
-    for run in &runs {
-        let (Some(head), Some(tail)) = (run.first(), run.last()) else {
-            return Err(defect());
-        };
-        segs.push(segment_of(head.geo, head.from.at, tail.to.at));
-    }
-    let area = loop_area(&segs);
-    Ok(Ring { segs, faces, area })
-}
-
-/// An outer loop, alone as a region, with the holes placed in it.
-struct Placed<'a> {
-    ring: &'a Ring,
-    alone: Region,
-    holes: Vec<&'a Ring>,
-}
-
-fn regions(
-    loops: &[Vec<&Kept>],
-    kept: &[Kept],
+/// The regions of `op` over the operands' faces.
+fn overlay(
+    sides: &Pair<Vec<Piece>>,
+    op: BooleanOp,
     res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Vec<Built>, BooleanError> {
-    let undecided = || BooleanError::Unsupported(BooleanUnsupported::PlanarUndecided);
-    let zone = res.zone().mm();
-    let mut degree: BTreeMap<usize, usize> = BTreeMap::new();
-    for k in kept {
-        *degree.entry(k.from.id).or_default() += 1;
-    }
-    let rings = loops
-        .iter()
-        .map(|lp| ring(lp, &degree, zone))
-        .collect::<Result<Vec<_>, _>>()?;
-    let (outers, holes): (Vec<&Ring>, Vec<&Ring>) = rings.iter().partition(|r| r.area > 0.0);
-    // Each outer loop alone, to place the holes in.
-    let mut placed = outers
+    let op = match op {
+        BooleanOp::Union => RegionOp::Union,
+        BooleanOp::Subtract => RegionOp::Subtract,
+        BooleanOp::Intersect => RegionOp::Intersect,
+    };
+    let pieces = boolean(
+        &regions(&sides.a),
+        &regions(&sides.b),
+        op,
+        res,
+        budget,
+        stop,
+    )
+    .map_err(of_region)?;
+    Ok(pieces
         .into_iter()
-        .map(|ring| {
-            Region::new(ring.segs.clone(), Vec::new(), res)
-                .map(|alone| Placed {
-                    ring,
-                    alone,
-                    holes: Vec::new(),
-                })
-                .map_err(|_| undecided())
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    for h in holes {
-        let p = probe(h.segs.first().ok_or_else(undecided)?);
-        let mut best: Option<(usize, f64)> = None;
-        for (i, pl) in placed.iter().enumerate() {
-            if pl.alone.classify(p).map_err(|_| undecided())? == Place::Inside
-                && best.is_none_or(|(_, area)| pl.ring.area < area)
-            {
-                best = Some((i, pl.ring.area));
+        .map(|p| {
+            let [a, b] = p.left;
+            Built {
+                region: p.region,
+                faces: Pair { a, b },
             }
+        })
+        .collect())
+}
+
+/// The Boolean's error for a region Boolean's.
+pub(crate) fn of_region(e: RegionBooleanError) -> BooleanError {
+    match e {
+        RegionBooleanError::Exhausted(x) => BooleanError::of_budget(x),
+        RegionBooleanError::Stopped => BooleanError::Cancelled,
+        RegionBooleanError::Undecided => {
+            BooleanError::Unsupported(BooleanUnsupported::PlanarUndecided)
         }
-        let (i, _) = best.ok_or_else(undecided)?;
-        placed.get_mut(i).ok_or_else(undecided)?.holes.push(h);
+        _ => BooleanError::Defect(crate::error::BooleanDefect::Build),
     }
-    let mut out = Vec::new();
-    for pl in placed {
-        let mut faces = pl.ring.faces.clone();
-        for h in &pl.holes {
-            merge_faces(&mut faces, &h.faces);
-        }
-        let region = Region::new(
-            pl.ring.segs.clone(),
-            pl.holes.iter().map(|h| h.segs.clone()).collect(),
-            res,
-        )
-        .map_err(|_| undecided())?;
-        out.push(Built { region, faces });
-    }
-    Ok(out)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1253,4 +446,25 @@ fn edge(
         }
         _ => None,
     }
+}
+
+/// The regions of one operand's pieces.
+fn regions(side: &[Piece]) -> Vec<&Region> {
+    side.iter().map(|p| &p.region).collect()
+}
+
+/// The distance between two plane points.
+pub(crate) fn dist(p: Point2, q: Point2) -> f64 {
+    let (dx, dy) = (p.x - q.x, p.y - q.y);
+    (dx * dx + dy * dy).sqrt()
+}
+
+fn angle(c: Point2, p: Point2) -> f64 {
+    fmath::atan2(p.y - c.y, p.x - c.x)
+}
+
+/// The counter-clockwise turn from `a` to `b` about `c`, in `(0, 2 pi]`.
+fn turn(c: Point2, a: Point2, b: Point2) -> f64 {
+    let t = (angle(c, b) - angle(c, a)).rem_euclid(TAU);
+    if t <= 0.0 { TAU } else { t }
 }

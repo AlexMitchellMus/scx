@@ -6645,6 +6645,76 @@ Open:
 - **`HornPole` on reuse** (§13.52 open) was not taken. It is in the imprint's pole map, not in
   stage 4.
 
+### 13.71b BO27b as built (11-29)
+
+**What.** A subtract that leaves more than one piece spent about 6k to 40k work against
+about 50 for its union and intersection. Examples: the crossed cylinders (§13.71),
+cylinder − block, and BO26's coaxial cylinder − sphere (§13.52). All of it went to
+`build::shells` → `pinch::nest`, which signed each piece's shells by a volume integral.
+`whole_shell` signs only a set that is an operand shell whole, and a cut piece never is.
+BO12b's supporting-plane sign (§13.64) was used only by the walls build, held back from
+the regular build to keep two-operand totals fixed. `nest` now always tries it before the
+integral, and `pinch::Measure` is gone.
+
+The sign of each unknown shell is found in this order:
+1. the known sign (`whole_shell`);
+2. a mirrored pair;
+3. a planar face whose plane supports the shell (`supported`);
+4. BO15's connected-set rule (`by_component`), which came in from main during this work and
+   now runs in both builds;
+5. only then `volume_sign`.
+
+The holding test (a point in a shell, where the boxes leave a choice) is unchanged; it
+was not the cost.
+
+**Correct.** The plane sign uses cached, conservative boxes, so a supported answer is never
+wrong where the boxes hold. A throwaway build also measured `volume_sign` for every shell
+signed by a plane or by its connected set, and panicked on any mismatch. It ran over the
+scx-boolean suite and the `t_slice` difftests: 1,312 shells were signed by a plane and 8 by
+a connected set, with no mismatch. Every outcome and
+every result's shell count is unchanged.
+
+**Measured** (the Boolean's `report.work`; a throwaway probe test, not committed; main at
+36428612 against this branch). Each cell gives intersect / ∪ / − / ∩; cylinders are length 6, crossed
+along `x` and `y`:
+
+| case | before | after |
+|---|---|---|
+| equal crossed, r 1, four frames | 29-53 / 57-112 / 10 653-11 574 / 57-112 | − 63-117, rest same |
+| equal crossed, r 1.7, four frames | 29-53 / 60-112 / 12 672-14 212 / 60-112 | − 66-117, rest same |
+| unequal 1/0.7 and offset 1/0.5/0.3 (frames that build) | 11 555-27 506 | same (one piece: nothing to nest) |
+| cylinder r 1 − block 4³, axis through | 12 / 43 / 6 232 / 43 | − 49 |
+| cylinder − sphere r 1.5, coaxial | 21 / 59 / 10 437 / 59 | − 65 |
+| cylinder along `x` − slab 1 thick | 12 / 43 / 6 545 / 43 | − 49 |
+| block − cylinder (one shell) | 12 / 41 / 41 / 41 | same |
+| block − sphere inside (cavity, known signs) | 0 / 3 / 3 / 3 | same |
+| sphere r 1.5 − slab | 14 / 51 / 39 719 / 51 | − 39 731 (falls back) |
+
+`slice_work.txt`, blessed before and after: every row is unchanged except
+`s7-combine-symmetric-difference`, 8 269 → 157. The committed row is lowered to match.
+The sphere − slab rise of 12 is the connected-set pass, which costs one charge of the faces
+and edges and settles nothing there: in the regular build each piece's two shells are a
+mirrored pair, which that rule leaves to its partner.
+
+**Choices, for and against.**
+- **Reuse the plane test rather than add a point classification first.** For: it is
+  already written and was checked against the integral by BO12b on 1,251 shells and here on
+  1,312. It costs one unit per face per candidate (at most six) and needs no new code path.
+  Against: a shell with no planar face at its box's extreme still pays the integral.
+- **One way of signing for both builds (`Measure` removed).** For: no setter-like mode, and
+  one rule to keep correct. Against: the two-operand totals now move, but only downwards and
+  only where the integral ran.
+
+**Open.**
+- **Sphere − slab still pays the integral (39 719).** Each cap has a planar face at its box's
+  extreme, but the cap's sphere face box is loose: its uv box spans the sphere's latitudes,
+  so the box crosses the plane and the test cannot decide. An exact extent of the face
+  along the plane's normal (the boundary's extent, plus the surface's own extreme points
+  where they lie inside the face) would sign it. So would a ray-parity point test as a
+  second tier. Either is a follow-up.
+- Tilted bodies (§13.64 open) are unchanged: tilted planar neighbours' boxes fail the test
+  needlessly and fall back.
+
 ### 13.69 MK10b as built (11-29)
 
 The rail lofts and the two-rail sweep now plug into MK10's `Guides` seam (13.57). The guided loop
@@ -7002,3 +7072,60 @@ operations gain no work: the other changes are visibility only.
   for curve-on-surface crossings (or each section's uv curve into `scx_planar`).
 - Seam-crossing pieces as single faces in stage 5 (merge across the seam edge).
 - Tool lineage in `changes`, if a caller needs to know which tool made an edge.
+
+### 13.81 RP7b as built (11-29)
+
+RP7b follows up three open questions from 13.49: the rebuild becomes a repair step, a whole-turn face whose fitted axis is off its seam now installs, and there is a search for a test that reaches `EdgeOff` or `Pcurve`.
+
+**Step.** `repair::Step::Rebuild` runs `rebuild_analytic` as one entry of the step list. Its result goes through `widen(done, step, RepairCause::Rebuild)`, like the other entries. Its `Done` is the list's, so a refuted or undecided face is neither a change nor an item. A face that is not installed is a `Skipped` item with `RepairCause::Rebuild` as its cause.
+
+**Order.** The order is decided by the caller's list, as for every step. The pin's Repair Part runs heal, then analytic rebuild, then sew, then hole patches (`A/repair.rs:9-21`), and the module docs say so. The rebuild goes before the sew for this reason: a sew writes the absorbed edge's pcurves by projection, and a projection has a closed form only on an analytic face. On a NURBS lid the sew alone ends `Stitch(Unsupported(Edges { why: Fit }))`. After `[Heal, Rebuild, Sew]` the lid is a plane again and the body is closed. The step list does not enforce this order.
+- For enforcing it: a caller could get the sew-first failure without knowing why.
+- Against enforcing it: RP8's runner says that order belongs to the list, and the error is typed and names `Fit`.
+
+**Seam line.** The fix is in `Draft::write_pcurves_projecting`, in a private pass called `seam_pair` that runs after `placed`.
+- **What was wrong.** 13.49 assumed the cause was a projected or `OnChart` seam that could not be shifted. That was wrong. Both of the seam's pcurves were exact `Line2` rulings. `ruling` takes the line's azimuth at the sample farthest from the axis. With the fitted axis off by about 1e-7 rad, that azimuth is about 1.2e-7 below where the caps' `AngleLine`s meet the seam's vertices. The face then spanned the period plus about 1e-8 relative, against the check's `WRAP_SLACK` of 1e-9, so the check gave `FaceWraps`.
+- **When the pass acts.** It acts only in a closed direction where a loop uses one edge twice, in opposite senses, with both pcurves iso lines across that direction. It then reads the uses' ends. It moves the pair only when those ends span more than `period * (1 + WRAP_SLACK)`, which is the check's own test. A face the check passes is therefore written exactly as before.
+- **Where the pair goes.** It goes to `c` and to `c` plus the whole periods between the two uses. `c` is the mean, over both uses, of where the uses before and after each one meet it.
+- **How it is certified.** The moved uses are flagged as projected. The existing certification then bounds their gap with `pcurve_edge_gap` and records it as a `Certified` `PcurveOnSurface` bound. Each moved use is returned in `Projected`.
+- **Within reach.** The rebuild's install holds each gap to the seam edge's reach. A gap past the reach would be `EdgeOff`. A search with no certified gap would be `Pcurve(Gap)`, and the face would keep its pcurves.
+
+For and against putting the pass in the writer rather than in `ruling`:
+- For the writer: `ruling` is exact by contract (`pcurve_of`) and has no vertices to align to. The writer sees the joints and can certify the move.
+- Against the writer: every caller of `write_pcurves_projecting` gets the pass, including the stitch's sew. That is harmless, because a face the pass moves is one the check would refuse anyway.
+
+Another option was to widen `WRAP_SLACK` to the zone over the radius. That was rejected because it would accept a face with uncertified seam pcurves.
+
+**Tests (scx-repair).**
+- `repair::the_rebuild_is_a_step_and_goes_before_the_sew`:
+  - Through the step runner against the entries called by hand: `[Rebuild]`, `[Rebuild, Sew]`, `[Sew, Rebuild]` and `[Heal, Rebuild, Sew]`, under `Stop` and `Skip`. Six lists end done and two end in the sew's error.
+  - The pin's order closes the body with the lid on a plane.
+  - The list's work is the sum of its entries' work.
+  - A sew first ends `Stitch(Unsupported(Edges { why: Fit }))`.
+- `rebuild::a_whole_turn_whose_fit_leaves_its_seam_is_put_on_one_seam_line` replaces `a_whole_turn_whose_fit_leaves_its_seam_is_not_installed`. The removal is on purpose. The old test proved that a wrapping face was refused, put back and reported as `Finish(FaceWraps)` in every mode. The same face now installs. The `Finish` path keeps its handling, but no test body reaches it now. The new test checks:
+  - `Rebuilt` as a cylinder, with the check clean;
+  - the seam's two uses are iso lines exactly one period apart, to rounding;
+  - each use has a certified bound above zero and within the zone.
+- `rebuild::a_whole_turn_off_its_seam_is_rebuilt_wherever_the_bulge_is`: a bulge at the middle and a bulge beside a cap (which tilts the axis), at 0.1, 0.5 and 0.9 of the tolerance. All six install and pass the check.
+- `rebuild::the_seam_line_is_written_only_with_its_gap_certified`: the install done by hand on the exact body with the fitted cylinder.
+  - With an unlimited budget, the two seam uses come back as `Projected`, each with a gap within the zone (1.87e-7 mm), and the draft finishes.
+  - With a budget of one unit, the search proves no finite upper end. The result is `PcurveWriteError::Gap(Undecided { why: Exhausted })` and the face keeps its loops.
+  - A set stop does not refuse here: the first bracket already meets the search's aim, so the search never checks the stop.
+
+**EdgeOff and Pcurve are still not reached through the rebuild.** A rebuild test reaches neither, and doing so is not cheap:
+- Under the proof's tolerance (approx = zone / 2), the seam gap stays below about half the deviation: 2.3e-7 mm for a 5e-7 mm bulge. That is a quarter of the zone at most, under the seam edge's reach (at least the zone). A bulge large enough to push the gap past the reach is refuted first.
+- A budget cut anywhere in the bulged case's 191 units ends `Exhausted`, never a partial bracket past the reach.
+- A stop ends the call `Cancelled` before the install.
+- The writer-level test reaches `PcurveWriteError::Gap`, which is the error the rebuild reports as `Pcurve`.
+
+**Measured** (throwaway counters, not committed), over the `scx-repair`, `scx-brep`, `scx-surface` and `scx-stitch` suites (598 tests):
+- `seam_pair` ran 11195 times, once per `write_pcurves_projecting`. Each run is one scan of the uses per closed direction, with no evaluation.
+- In 23 runs a face had a seam pair, so 4 uses' ends were read: 184 pcurve point evaluations in all.
+- 19 of those runs moved the pair, all of them in rebuilds of a face that would wrap.
+- Before the change: none of these, because the pass did not exist. The added work on a face with no seam pair is one scan. On a face with a seam pair that the check passes, it is 2 point evaluations per use.
+
+**Open.**
+- A seam whose caps meet it at different heights' azimuths gets the mean. The gap is still certified, but the face can still span past the period by the difference between those azimuths and be refused by the check. No body here reaches that case.
+- A seam pair on an `AngleLine` or `OnChart` seam (a sphere's or torus's meridian off its fit) is not handled. The pass takes only iso `Line2` pairs.
+
+Proposed 04 row: "RP7b (11-29): `Step::Rebuild` in RP8's list. The pin's order is heal, then rebuild, then sew; a sew first on a NURBS face ends `Unsupported(Fit)`. The writer puts a wrapping face's iso seam pair on one line where its joints stand, certified, so a fit off its seam installs. There is no change on a face the check passes."

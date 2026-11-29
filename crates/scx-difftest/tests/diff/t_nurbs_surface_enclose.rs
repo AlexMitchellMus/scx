@@ -6,9 +6,10 @@
 //! that ends on a knot, and the whole domain.
 //!
 //! A result is every interval `[lo, hi]` of the triangle `a + b <= N`, row by row, or `None`
-//! where the enclosure is refused. On a rational surface scx takes the pin's arithmetic in
-//! its order, so the bits agree; on a polynomial one scx skips the weight function and the
-//! quotient (`pin_defects::nurbs_surface_enclose`): its intervals lie inside the pin's.
+//! where the enclosure is refused. scx sums the tensor-product sums one direction at a time
+//! (research 73 §30, SM12b) and on a polynomial surface skips the weight function and the
+//! quotient, so its bits are not the pin's: where they differ, `pin_defects::enclose_inside`
+//! checks that its intervals hold the exact partials and lie inside the pin's up to rounding.
 //!
 //! The pin's `Shift::Middle` is crate-only, so [`About::Middle`] is checked by the unit
 //! tests (against the exact partials), not here.
