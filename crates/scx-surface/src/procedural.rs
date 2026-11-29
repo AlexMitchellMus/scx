@@ -189,6 +189,13 @@ pub enum ProceduralError {
         /// The least radius of curvature there on the offset's side.
         radius: f64,
     },
+    /// An offset's base has no normal at `at` (the base's uv), a corner of its box or of a
+    /// piece of the fold check: its partials there are parallel or zero (a pole), so the
+    /// offset is not defined ([`Offset`]). `Refused`.
+    NoNormal {
+        /// The point without a normal.
+        at: Point2,
+    },
     /// A chain of bases would hold more offsets than are read ([`Offset`]). `Unsupported`.
     Nested {
         /// The offsets the chain would hold.
@@ -224,7 +231,8 @@ impl ProceduralError {
             | Self::ZeroPitch
             | Self::Corner { .. }
             | Self::EndScale { .. }
-            | Self::SelfIntersecting { .. } => ErrorKind::Refused,
+            | Self::SelfIntersecting { .. }
+            | Self::NoNormal { .. } => ErrorKind::Refused,
             Self::TooFine { .. } | Self::NotWithin { .. } => ErrorKind::Exhausted,
             Self::Net(e) => e.kind(),
             Self::Fit(e) => e.kind(),
@@ -249,6 +257,7 @@ impl ProceduralError {
             Self::Fit(_) => "procedural_fit",
             Self::NotWithin { .. } => "procedural_not_within",
             Self::SelfIntersecting { .. } => "procedural_self_intersecting",
+            Self::NoNormal { .. } => "procedural_no_normal",
             Self::Nested { .. } => "procedural_nested",
             Self::Corner { .. } => "procedural_path_corner",
             Self::EndScale { .. } => "procedural_end_scale",
@@ -296,6 +305,9 @@ impl fmt::Display for ProceduralError {
                 "the offset folds at ({}, {}), where the radius of curvature is {radius}",
                 at.x, at.y
             ),
+            Self::NoNormal { at } => {
+                write!(f, "the offset's base has no normal at ({}, {})", at.x, at.y)
+            }
             Self::Nested { depth } => write!(
                 f,
                 "a chain of {depth} nested offsets is past the {} read",

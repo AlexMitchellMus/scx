@@ -182,7 +182,7 @@ fn nested_offsets_add_to_three_levels() {
 /// A nested sphere offset is the sphere of the summed radius.
 #[test]
 fn nested_sphere_offsets_add() {
-    let over = boxed(0.1, 0.35, 0.2, 0.55);
+    let over = boxed(0.1, 0.4, 0.15, 0.5);
     let c = tilted().origin();
     let s = Surface::Sphere(Sphere::new(tilted(), Length::from_mm(2.0), Sense::Forward).unwrap());
     let inner = Surface::Procedural(Arc::new(offset(&s, 0.5, over)));
@@ -304,7 +304,8 @@ fn closed_form(u: f64, v: f64, d: f64) -> SurfaceJet<Vec3, 3> {
 #[test]
 fn biquadratic_offset_partials_match_closed_form() {
     let base = biquadratic();
-    let over = boxed(0.0, 0.0, 1.0, 1.0);
+    // About both points, a quarter of the base's square: the debug build's fits stay short.
+    let over = boxed(0.125, 0.125, 0.625, 0.625);
     for d in [0.125, -0.125] {
         let p = offset(&base, d, over);
         for uv in [Point2::new(0.25, 0.5), Point2::new(0.5, 0.25)] {
@@ -425,7 +426,19 @@ fn offsets_past_the_least_radius_are_refused() {
 fn a_near_cusp_is_unproven() {
     let s = Surface::Sphere(Sphere::new(world(), Length::from_mm(1.0), Sense::Forward).unwrap());
     let over = boxed(0.05, 0.3, 0.2, 0.7);
-    let o = try_offset(&s, -(1.0 - 1e-6), over, AIM).unwrap();
+    // At a cap of 1,024 pieces, not `MAX_FOLD_PIECES`: the same bisection, stopped sooner.
+    let mut budget = Budget::new(50_000_000);
+    let near = Length::from_mm(-(1.0 - 1e-6));
+    let o = Offset::capped(
+        s.clone(),
+        near,
+        over,
+        AIM,
+        1 << 10,
+        &mut budget,
+        &Stop::new(),
+    )
+    .unwrap();
     let OffsetProof::Unproven { ended, fold } = o.proof() else {
         panic!("{:?}", o.proof());
     };
@@ -435,8 +448,8 @@ fn a_near_cusp_is_unproven() {
     assert!(o.bound() <= AIM);
 }
 
-/// The refusals are typed: a distance not finite, the fit's aim, the budget, and a pole on
-/// the fit's grid.
+/// The refusals are typed: a distance not finite, the fit's aim, the budget, and a pole at a
+/// corner of the box.
 #[test]
 fn refusals_are_typed() {
     let s = Surface::Sphere(Sphere::new(world(), Length::from_mm(1.0), Sense::Forward).unwrap());
@@ -445,10 +458,10 @@ fn refusals_are_typed() {
         try_offset(&s, f64::NAN, over, AIM).unwrap_err(),
         ProceduralError::NotFinite
     );
-    assert!(matches!(
-        try_offset(&s, 0.5, over, -1.0),
-        Err(ProceduralError::Fit(_))
-    ));
+    assert_eq!(
+        try_offset(&s, 0.5, over, -1.0).unwrap_err(),
+        ProceduralError::Fit(ApproximateError::Aim { within: -1.0 })
+    );
     let mut few = Budget::new(10);
     let e = Offset::new(
         s.clone(),
@@ -460,12 +473,110 @@ fn refusals_are_typed() {
     )
     .unwrap_err();
     assert_eq!(e.kind(), ErrorKind::Exhausted);
-    // The south pole at v = 0: no normal there.
-    let e = try_offset(&s, 0.5, boxed(0.05, 0.0, 0.2, 0.5), AIM).unwrap_err();
-    assert!(matches!(e, ProceduralError::Fit(_)), "{e:?}");
+    // The south pole at v = 0, a corner of the box: no normal there, found before the fold
+    // check splits the pieces beside it.
+    let mut budget = Budget::new(50_000_000);
+    let e = Offset::new(
+        s.clone(),
+        Length::from_mm(0.5),
+        boxed(0.05, 0.0, 0.2, 0.5),
+        AIM,
+        &mut budget,
+        &Stop::new(),
+    )
+    .unwrap_err();
+    let ProceduralError::NoNormal { at } = e else {
+        panic!("{e:?}");
+    };
+    assert_eq!(at.y, 0.0);
+    assert_eq!(
+        (e.kind(), e.name()),
+        (ErrorKind::Refused, "procedural_no_normal")
+    );
+    assert!(budget.used() < 100, "{}", budget.used());
     let p = offset(&s, 0.5, over);
     assert!(matches!(
         p.to_nurbs(&over),
         Err(SurfaceError::Procedural(ProceduralError::Inexact { .. }))
     ));
+}
+
+/// The fit's enclosures of the definition over a box (the base read once in an order-4 box
+/// jet, its first partials taken from it) meet the old reading's at points of the box (the
+/// base in an order-3 dual of a box jet), each partial to order 3; the order-2 enclosures at
+/// a point meet it too. Every enclosure holds the truth, so they meet; the point readings
+/// are a few roundings wide, so meeting is nearly holding. Over flips and a map, where the
+/// slopes' signs turn (the torus's both directions, the sphere's longitude).
+#[test]
+fn box_jets_meet_the_dual_reading() {
+    let sphere =
+        Surface::Sphere(Sphere::new(tilted(), Length::from_mm(2.0), Sense::Forward).unwrap());
+    let torus = Surface::Torus(
+        Torus::new(
+            tilted(),
+            Length::from_mm(3.0),
+            Length::from_mm(1.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let map = Affine::from_axes(
+        Vec3::new(2.0, 0.0, 0.0),
+        Vec3::new(0.5, 1.0, 0.0),
+        Vec3::new(0.0, 0.25, 3.0),
+        Point3::new(1.0, -2.0, 0.5),
+    );
+    let meets = |a: Ivl, b: Ivl| a.lo <= b.hi && b.lo <= a.hi;
+    let (u, v) = (Ivl::new(0.1, 0.13), Ivl::new(0.4, 0.44));
+    let all = [[false, false], [true, false], [false, true], [true, true]];
+    // The sphere's latitude is a range, `[0, 1]`: negated, the box would leave it.
+    for (base, flips) in [(&sphere, &all[..2]), (&torus, &all[..])] {
+        for place in [&Affine::IDENTITY, &map] {
+            for &flip in flips {
+                // The flipped definition is read at the negated box.
+                let sign = |f: bool, t: Ivl| if f { -t } else { t };
+                let (u, v) = (sign(flip[0], u), sign(flip[1], v));
+                let def = Def {
+                    base,
+                    distance: 0.5,
+                    place,
+                    flip,
+                };
+                let over = BoxJet::partials::<3, 3>(&def.jet::<5, 4>(u, v));
+                for (a, b) in [(0.0, 0.0), (0.3, 0.8), (1.0, 0.5), (1.0, 1.0)] {
+                    let (pu, pv) = (u.lo + (u.hi - u.lo) * a, v.lo + (v.hi - v.lo) * b);
+                    let p = def.eval::<BoxJet<4>, Below>(
+                        BoxJet::variable(Ivl::from(pu), 0),
+                        BoxJet::variable(Ivl::from(pv), 1),
+                        ABOVE,
+                    );
+                    let dual = BoxJet::partials::<3, 3>(&[p.x, p.y, p.z]);
+                    let at =
+                        BoxJet::partials::<3, 2>(&def.jet::<4, 3>(Ivl::from(pu), Ivl::from(pv)));
+                    for i in 0..=3 {
+                        for j in 0..=3 - i {
+                            let (w, o) = (dual.get(i, j).unwrap(), over.get(i, j).unwrap());
+                            for k in 0..3 {
+                                assert!(o[k].hi - o[k].lo < 1e6, "{i} {j}: {:?}", o[k]);
+                                assert!(
+                                    meets(w[k], o[k]),
+                                    "{flip:?} {i} {j}: {:?} {:?}",
+                                    w[k],
+                                    o[k]
+                                );
+                                if let Some(t) = at.get(i, j) {
+                                    assert!(
+                                        meets(w[k], t[k]),
+                                        "{flip:?} {i} {j}: {:?} {:?}",
+                                        w[k],
+                                        t[k]
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
