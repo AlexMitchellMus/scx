@@ -14,14 +14,16 @@
 )]
 
 use core::f64::consts::PI;
+use std::sync::Arc;
 
-use scx_bodyq::{BodyqError, Chart, FlushContact, flush_contact};
+use scx_bodyq::{BodyqError, Chart, FlushContact, FlushDoubt, flush_contact};
 use scx_brep::{Brep, Document, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 use scx_testkit::bodies::made::{
     Region, Segment, Span, block, bowl, cone, countersink, cylinder, extrude, sphere, torus,
     torus_seat,
@@ -361,4 +363,34 @@ fn tori_of_one_tube_both_convex_are_not_flush() {
     )
     .unwrap();
     assert!(run(&seat.body, &ring(&tilted)).flush.is_empty());
+}
+
+/// A face on a surface no chart takes is `Unsettled(Surface)`, not dropped: a box whose
+/// bottom is given as its plane's NURBS image (the same points, in the same uv), set on
+/// another box's top. Every pair it is reported for has that reason, the bottom on the top
+/// among them, and nothing is flush.
+#[test]
+fn a_face_on_a_nurbs_surface_is_unsettled() {
+    let below = block(&at(0.0, 0.0, 0.0), [mm(4.0), mm(4.0), mm(1.0)], &doc()).unwrap();
+    let above = block(&at(0.0, 0.0, 1.0), [mm(4.0), mm(4.0), mm(1.0)], &doc()).unwrap();
+    let bottom = above.faces.bottom;
+    let face = above.body.face(bottom).unwrap();
+    let image = face.surface().to_nurbs(&face.uv_box().unwrap()).unwrap();
+    let mut draft = above.body.edit();
+    draft
+        .edit_face(bottom, |r| r.surface = Surface::Nurbs(Arc::new(image)))
+        .unwrap();
+    let (above_body, _) = draft.finish(&doc()).unwrap();
+    let f = flush_contact(&below.body, &above_body, &mut budget(), &Stop::new()).unwrap();
+    assert!(f.flush.is_empty(), "{f:?}");
+    assert!(
+        f.unsettled.iter().all(|u| u.why == FlushDoubt::Surface),
+        "{f:?}"
+    );
+    assert!(
+        f.unsettled
+            .iter()
+            .any(|u| u.a == below.faces.top && u.b == bottom),
+        "{f:?}"
+    );
 }

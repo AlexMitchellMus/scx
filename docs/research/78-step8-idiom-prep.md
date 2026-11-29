@@ -2714,3 +2714,329 @@ outline hull. Crossing work appears only with rips, curved sides in a band and f
   need `square_to` on the polar angle.
 - `CROSSING_WORK`, `CROSSING_LIMIT` and `MITER_LIMIT` are not tuned. Only the test sheets were
   measured.
+
+## SH6 as built (11-29)
+
+Branch `sh6`. `scx-sheetmetal` gains four modules: `contour` (`offset_contour`), `bead` (a
+bead's section, footprint, crown, flank angle and its 26 faces with proved creases), `slit`
+(`tear_slit`) and `holes` (`Circle`, `same_circle`). It adds about 1,600 lines in the modules
+and 680 in tests, and no new dependencies. Nothing touches `fold` (SH5 runs in parallel), so
+the bead functions that need a `Fold` wait for it (deviations).
+
+**What it is.**
+
+- `offset_contour(segs, depth, thickness, side: ContourSide, smooth) -> Result<Vec<Seg>,
+  ContourRefusal>`. It moves a profile of lines and circular arcs by a depth through the sheet,
+  keeping it end to end. Every joint is a closed form. Two lines meet at
+  `corner + depth·(n₁ + n₂)/(1 + n₁·n₂)`. A line beside an arc meets where the shifted line
+  and the shifted circle cross nearest the corner, and two arcs where the two circles cross.
+  An arc's radius moves by the depth, and its ends stay on its circle. At a smooth joint the
+  shared point is the next arc's radial point, so every joint is one point. `ContourSide::{Right,
+  Left}` replaces `flip: bool`. It is not called `Side` because `bend::Side` already has that
+  name. Each refusal names its piece or joint: `Empty`, `NotFinite`, `Piece{fault}`,
+  `FreeForm`, `ZeroLength`, `TurnsBack`, `CornersMiss`, `LineTooShort`, `RadiusTooSmall`,
+  `ArcTooShort`.
+- Beads. `Bead { panel, start, end, from: BeadFrom::{Near, Far}, section: BeadSection }`.
+  - `BeadShape::new(b, t)` checks the section in the pin's order, and each refusal states the
+    value that would fit: `ShallowFlanks{min_depth}`, `NoCrown{min_width}`,
+    `TooShort{min_length}`, `GentleBend{rise}`, and so on.
+  - `footprint()`, `crown()`, `bead_footprint`, and `bead_flank_angle` (refuses `CrownWidth`).
+  - `faces() -> Result<(Vec<FormFace>, CreaseWork), BeadRefusal>` returns the 26 faces in the
+    panel's frame (chart x, chart y, depth): crown, three pieces each side, three each ramp, on
+    the `Skin::{Raised, Under}`. Each face carries a `BeadPart` label (`Crown`, `Across{side,
+    piece}`, `Along{end, piece}`) in place of the pin's index arithmetic and bools. Bends are
+    `FormSurface::Cylinder{origin, axis, radius}` and slopes and the crown are `Plane`.
+- Creases by the Hermite proof, not sampling. Where a bend meets the ramp's bend or slope, each
+  crease span is exactly `C + A cos s + B sin s` (a planar ellipse). A mitre of two equal bends
+  has `A = (r, r, 0)`, `B = (0, 0, r)`. An arc beside a slope has `A = (r, 0, 0)`,
+  `B = (0, k r, r)`. Two slopes meet in an exact `Line`. The proof steps:
+  - its fourth derivative is bounded in closed form by `σ_max([A B])·Δs⁴`, plus rounding;
+  - SH2's `hermite::even_steps` gives the piece count against `CREASE_TOL` (1e-7) less the
+    rounding slack;
+  - `hermite::remainder` gives the bound recorded on each `FormEdge::Chain{ctrl, bound}`;
+  - one `sin_cos` gives each point and rate;
+  - when the chain's ends are snapped to the shared vertices, the snap distance is added to the
+    bound;
+  - a span whose proved bound passes `CREASE_TOL` (rounding alone, on a huge bead) is refused as
+    `Crease{off}`.
+
+  There is no 1e-4 crease band: the pin accepted up to 1e-4 at 512 pieces. SH4's `cross` module
+  is not needed, because every crossing here is a closed form. The `hermite` scalars are reused,
+  and the cubic pieces are built in 3-D locally, since `hermite` is 2-D.
+- `tear_slit(from, to, depth, ends: &Anchor, at, outline, place) -> Option<[Point2; 2]>` and
+  `same_circle(Circle, Circle, tol)`: as the pin, over `Outline::outer` and named tolerances
+  (`ON_END`, `MIN_REACH`).
+
+**Truth** (`tests/{contour,bead,slit}.rs`, closed forms):
+
+- Contour:
+  - a sharp line-to-arc corner meets at `√80` / `√120` along, on the shifted circle r 9 / 11;
+  - two arcs meet at `(5 ± k, 5 ∓ k)`;
+  - two lines meet at `(9, 1)`;
+  - a 60° turn lies 0.7 from both lines on either side;
+  - refusals are tested by piece and joint;
+  - depth 0 returns the input.
+- Bead (the pin's `bead_tests.rs:73`, `:383`):
+  - the footprint is `2(5 + tan π/8)` wide about x 50, and runs from `40 − tan(β/2)` to
+    `360 + tan(β/2)`, with `β = atan(2/6)`, to 1e-12, counter-clockwise;
+  - the crown is `10 − 2(2 + 2 tan π/8)` by `320 − 2(6 + 2 tan β/2)`;
+  - `bead_flank_angle(2, 10, 6) = π/4`, and crowns of 10 and −1 are refused;
+  - the 26 faces are distinct by (part, skin), and the crown stands 2 and 1 out of its face on
+    either side;
+  - the left base bend's cylinder is at `x = 50 − xf`, r 1;
+  - on a diagonal bead, every crease's cubic pieces lie within their recorded bound of both
+    faces' own surfaces (cylinder or plane, 65 samples a piece), and every face loop closes;
+  - a 1e7-radius bead is refused as `Crease`.
+- Slit:
+  - a flange slit reaches from its depth back to the far corner;
+  - nothing reaches out where nothing should;
+  - `same_circle` within and past its tolerance.
+
+**Measured against the pin's samples** (side-channel count: a scratch patch ran the pin's loop
+on each span and was not committed). The pin starts at n = 2 pieces and doubles. Each round
+builds every piece from 6 point reads (two ends, plus two central-difference reads for each
+rate) and checks 3 samples a piece, 9 reads a piece a round, stopping when the sampled worst is
+≤ 1e-7. The `bead_tests.rs:73` bead (Near or Far; the diagonal bead is the same) has 8 curved
+spans:
+
+| | pieces | point reads (sin + cos) | per span (n) |
+|---|---|---|---|
+| pin (sampled, no bound) | 80 | 1,296, plus 432 Bézier evaluations | 8, 8, 16, 8, 8, 16, 8, 8 in 3–4 rounds |
+| here (proved) | 58 | 66 | 5, 8, 10, 6, 6, 10, 8, 5 in one pass |
+
+Every proved bound is between 6.1e-8 and 9.3e-8. On the span where the pin's own samples come
+nearest the tolerance (8.8e-8), the proof gives 9.3e-8 with the same 8 pieces.
+
+**Choices, with cases for and against.**
+
+1. *Hermite proof, not sampled doubling.* For: a bound, not an estimate. 20 times fewer reads
+   and fewer pieces on the truth bead. Against: the bound is conservative, since `σ_max` takes
+   the worst of the span; a span could get more pieces than a sharp estimate. Adversary: the
+   pin's samples at u = ¼, ½, ¾ can miss a worst point, so its 1e-7 is not a guarantee, and its
+   1e-4 band accepted 1,000 times the tolerance. Here the bound is a remainder theorem on an
+   exact closed form.
+2. *Exact rates, not central differences.* `B cos s − A sin s` is exact, while the pin's
+   `δ = 1e-5·Δs` difference carried about 1e-10 relative error into every control point.
+3. *Faces in the panel's frame, not mapped through a fold.* For: SH6 stays out of `fold.rs`.
+   Against: the pin's `bead_form` (faces on the folded part) waits for SH5. `Place` keeps the
+   orientation, so carrying the faces through a `Rigid3` is all that remains.
+4. *One point per contour joint.* The pin kept an arc's own angles at a smooth joint, so the
+   arc's end and its neighbour's could part by rounding. Here the joint is one point and the
+   arc's end sits on its circle. Against: an arc's sweep can change by rounding at such a joint
+   (kept nearest the drawn sweep).
+5. *Heights within `HEIGHT_TOL` (1e-9) merge,* as the pin's dedup. The profiles are G1, so
+   merging two breaks that close moves a crease end by at most that much, and the snap adds
+   that move to the bound.
+
+**Deviations from the pin.**
+
+- Not ported, and why:
+  - `bead_form`, `bead_outline` and `bead_note` wait on `Fold` (SH5);
+  - `bead_against`, `segment_in_region` and `line_in_chart` need containment over `Seg` and
+    `Rigid3`, so they follow SH5;
+  - `note_beside` is the drawing's layout (78 §4);
+  - the pin's slit test "as the application cut it" compared the function with itself and is
+    dropped.
+- Refusals where the pin returned a value: a free-form contour piece (the pin returned it
+  unshifted), a zero tangent read as no shift, a crease past 1e-7 (the pin accepted up to 1e-4),
+  and impossible internal states (`Unspanned`).
+- Types: `Cylinder` in place of the pin's padded `Extruded` skins. Enums (`BeadFrom`, `Skin`,
+  `CentreSide`, `BeadEnd`, `BeadPiece`) in place of bools and indices.
+
+**Work added.** No existing path calls the new modules. The bead's crease work is 66 `sin_cos`
+reads and 58 pieces, against the pin's 1,296 reads and 80 pieces (table above). `offset_contour`
+does one closed-form crossing per joint, as the pin did.
+
+**Open questions.**
+
+- Each crease span is an ellipse. An exact rational quadratic (one conic per span) would replace
+  the Hermite pieces with no bound at all, if the face's edge type takes conics.
+- `bead_form` and `bead_against` once SH5's `Fold` and `Rigid3` containment land.
+
+## SH5 as built (11-29)
+
+Branch `sh5`. `scx-sheetmetal` gains the `fold` module: one call that places a development's
+panels and bends in space, with each map between the flat and the folded sheet and its
+inverse. About 470 new lines in the module, 120 for `Rigid3` and 110 on `Surface`; 530 in
+`tests/fold.rs`. Still layer 4. Building the folded solid from these placements is a scx-make
+composition and is not here (78:1007).
+
+**What it is.**
+
+- `fold(sheet: &Sheet, dev: &Development, roots: &[(PanelId, Rigid3)]) -> Result<Fold,
+  SheetError>`. A breadth-first walk from each root over the bends and seams (a rip holds
+  nothing), each joint followed once. A joint not followed closes a ring and is reported in
+  `Fold::loops()` as a `Mismatch` (distance at the `b` anchor, angle between the frames).
+- `Fold` answers `panel(PanelId) -> Option<&FoldedPanel>`, `panels()`, `bend(JointId) ->
+  Option<&Bent>` and `loops()`. Every panel is placed: an unplaced one is a refusal, not a
+  `None` in a vector.
+- `FoldedPanel`: `place()` (its surface's frame in space), `surface()`, `point(p, depth)`,
+  `surface_point(q, depth)`, `param(p)`, `flat_point(q)` (the inverse of `param`, a roll's or a
+  cone's angle taken within half a turn of its region's middle) and `axis() -> Option` (`None`
+  for a plane).
+- `Bent`: `point(p, depth) -> Option`, `at(along, phi, depth)`, `along(p)`,
+  `straight_across(a, b)` (`ACROSS_TOL` = 1e-9), `wrapped(p) -> Option<(along, phi)>`,
+  `unwrapped(x) -> Option<Unwrapped { flat, depth, deeper }>`, `axis()`, `angle()`,
+  `flat_way()`.
+- `Rigid3` (in `rigid.rs`, beside `Rigid2`): private fields, `frame(origin, x, y) -> Option`
+  checked to `FRAME_TOL` = 1e-9, `IDENTITY`, `origin`, `x`, `y`, `z`, `vector`, `point`, `then`,
+  `inverse` (the exact transpose, total) and `angle_to`.
+- `Surface` gains `embed(q, depth) -> (Point3, Vec3)`, `tangent(q, dir) -> Option<UnitVec3>`
+  and `metric(q) -> [f64; 3]`, all public. SH4's private `rip::metric` is now
+  `Surface::metric`.
+- One `bend::Wrap { sign, sheet, setback, neutral }`, built by `Wrap::of(bend, thickness,
+  rule)` from `BendSide`, with `at` and `across`. SH4's torn end (`relief::torn`) used its own
+  copy and computed `neutral` separately; it now uses this one. The arithmetic is unchanged.
+- Refusals: `Refusal::Roots(usize)` is gone. In its place are `RootedTwice(PanelId)`,
+  `Unrooted(PanelId)` and `OtherDevelopment`, plus the existing `NoPanel` for a root off the
+  sheet. A bend or seam whose anchor has no frame on its surface (a cone's apex) is
+  `JointRefusal::NoFrame`, and one whose direction has no length in the flat is
+  `NoDirection`.
+
+**Truth.** Closed forms in `tests/fold.rs`, tolerance 1e-9 on parts some 100 mm across (every
+map is a closed form and its inverse, so the bound is rounding):
+
+- The metric (the pin's `fold.rs:533`): a plane gives [1, 0, 1]; a cylinder of radius 40 gives
+  [1, 0, 1600]; a 30° cone 80 from its apex gives [1, 0, 1600], and 10 from it [1, 0, 25].
+  Their own points agree: on the cylinder (5, 0) to (12, 0) is 7 and (5, 0) to (5, π) is 80; on
+  the cone (80, 0) to (100, 0) is 20 and (80, 0) to (80, π) is 80. The tangents along and round
+  are square, a depth moves square off the surface by itself, and the cone's tangent round the
+  apex is `None`.
+- The L bracket (pin 788), toward and away from the material, `side` ±1, with the flange drawn
+  in a chart turned 1.1 rad and shifted. The flange point 30 along and 20 in lands at
+  (30, side · depth, side · 20) at depth 0 and T. The bend axis is at y = r, z = side · r, with
+  r = R + T toward and R away, along −side · x. Each zone end lands where its panel's edge does,
+  at both depths. Halfway round, the metal at a depth is `r − side · depth` from the axis.
+- The roll (pin 854): a floor, a quarter roll of r 30 and a wall, joined by seams, material
+  inside and outside. No loops and no bends. Both seams land as one at depth 0 and T. The wall's
+  top is at (50, 70, ±60). The roll's middle is 30 from its axis, which runs along ±x.
+- The cone (pin 919), half angle 0.5, region (40, 0.5)–(90, 5.5), material inside and outside.
+  `param` of the flat point of q is q. The point is q.x from the apex, the depth-T point is T
+  off it, and `flat_point(q)` is the flat point.
+- The ring (pin 971): four walls and four quarter bends. Flat, it has one loop. Folded, the
+  closing bend misses by under 1e-9 in distance and in angle. No roots gives `Unrooted(0)`.
+  Roots on 0 and 2 give `RootedTwice(2)`, the same panel twice gives `RootedTwice(1)`, and a
+  root on panel 9 gives `NoPanel(9)`.
+- Any panel can root its piece: the bracket rooted at the flange, where the base's root put it,
+  gives the same base and bend. A tube of two rolls joined by two rips is two pieces. One root
+  gives `Unrooted(1)`; two fold it.
+- Folded → flat → folded (pin 1454), toward and away, at three zone points and depths 0, 0.4T
+  and T. `unwrapped(point(p, d))` gives back p and d, and `deeper` matches the finite-difference
+  rate of `point` in depth (step 1e-6, within 1e-6). `point(unwrapped(x))` is x. On the floor
+  and the roll, `flat_point(param(p))` is p. On the roll, `param(flat_point(q))` is q, q.y + 2π
+  lands on the same flat point, and `point(flat_point(q), T)` is `surface_point(q, T)`.
+
+**Pin tests not ported.** None of the five named tests is dropped; each is ported by closed
+form above. The pin's 1536 has a fold half (a bad rule refused by `fold`). It is moot here:
+`Sheet::new` refuses the rule, so no `Sheet` with one exists for `fold` to see. The develop half
+was ported in SH1. The pin's 1168 fold half (the torn end folded keeps off its plane) is not in
+the row and is not ported. It is listed as open.
+
+**Choices, with cases for and against.**
+
+1. *Typed roots `&[(PanelId, Rigid3)]`, not `&[Rigid3]` in piece order.* For: a root says which
+   panel it places. The pin's roots were matched by position to `Development::pieces`, each
+   placing its piece's first panel, so a caller had to know the pieces' order and their first
+   panels. A count mismatch was the only error. Here each wrong root is named
+   (`RootedTwice`, `Unrooted`, `NoPanel`), and `fold` does not read `pieces()` at all.
+   Against: it differs from 78's proposed `roots: &[Rigid3]` (78:978), and the caller writes
+   the panel id. Adversary: could a root on the "wrong" panel of a piece fold differently? No.
+   The test roots the bracket at the flange and gets the same fold to rounding, because every
+   joint's transfer is exactly invertible (`Held::a_from_b`).
+2. *`Rigid3::angle_to` by `atan2(|Σ aᵢ × bᵢ| / 2, (Σ aᵢ · bᵢ − 1) / 2)`.* For: exact near 0,
+   where the pin's `acos` of the trace is about 1e-8 off. That made the ring's angle mismatch
+   read 1e-8 rather than 0. Against: three cross products more per loop. Loops are few.
+   Adversary: near π, `sin` → 0 and `cos` → −1, and atan2 gives π exactly. The sine is the
+   rotation vector's length for any rotation, so the identity holds across the range.
+3. *`Bent::wrapped` and `Bent::point` return `Option`.* The pin answered a turn of 0 where the
+   neutral radius is 0 (R = 0 and K = 0), so every point of a zone of no width folded onto the
+   `a` tangent line. For: a zone of no width names no turn, and the caller sees that. Against:
+   one more `Option` on a hot path. Adversary: `Sheet::new` accepts R = 0, K = 0, so the case
+   is reachable. It is the honest answer, not a hypothetical.
+4. *`embed` total.* The pin returned `Option` only to keep its callers' `?` chains (78's
+   hazard). Every surface kind has a point and a normal at every parameter. For: no failing
+   path where none exists. Against: none found. `tangent` stays `Option`, because round a
+   cone's apex the direction really has no length.
+5. *`metric`, `embed` and `tangent` public on `Surface`.* For: they are the surface's closed
+   forms, which the fold, the rip's cut and any later layer (the folded solid's faces) all
+   read. SH4's private copy of `metric` is gone. Against: three more public functions to keep.
+   Adversary: could they drift from the charts' flattening? The fold tests check `param` and
+   `flat_point` against `embed` on every surface kind.
+6. *One `Wrap` for the fold and the torn end.* For: one place that reads `BendSide` and one
+   formula for the bend's metal, where the pin had two. Against: `relief.rs` now depends on
+   `bend.rs` for it. It already depended on `bend` for `BendMap` and `JointFrame`.
+7. *Every panel placed, or refused.* The pin's `places: Vec<Option<Rigid3>>` read a missing
+   place as 0 in `unplace` and `middle` (`fold.rs:205`, `:229`). Here the walk ends with
+   `Unrooted(first unplaced)`, and `Fold` holds one `FoldedPanel` per panel. For: no silent
+   zero. Against: none.
+8. *`middle` from the region's box.* A roll's or cone's angle for `param` and `flat_point` is
+   taken nearest the middle of its region's box in y. For: one hull pass per panel. It is what
+   SH4's cone-overlap check reads, and it puts the seam half a turn from the material.
+   Against: a region with no outline gets 0, which is harmless because `param` of a roll is
+   affine and a cone's `param` only picks among the flat's equal angles. Adversary: a region
+   that spans more than a whole turn round its axis is accepted by `develop` (a roll's chart is
+   affine; a cone is refused only past a whole turn in the flat, `2π / sin(half angle)` round
+   its axis). Such a region overlaps itself in space, and one surface point then has two flat
+   points. `flat_point` returns the one within half a turn of the middle, and
+   `param ∘ flat_point` is the identity only up to a whole turn. That is stated in its doc. Open:
+   whether `develop` or `fold` should refuse a panel that overlaps itself in space.
+
+**Deviations from the pin.**
+
+- The roots are typed (choice 1).
+- `Roots(usize)` is replaced by three refusals that name the panel, plus `OtherDevelopment`
+  for a development of another sheet. The pin indexed one with the other's numbers.
+- The pin returned silent answers in three places, and each now gives a different answer:
+  - `wrapped` returned 0; it is now `None`.
+  - `unplace` and `middle` read a missing place as 0; such a panel is now refused.
+  - `angle_to` was off by up to 1e-8; it is now exact.
+- `Rigid3` has private fields and an exact `inverse`.
+
+**Work added.**
+
+`develop` on SH3/SH4's cases (release, best of 5 × 2,000 calls; before is main at b59c91e1 in
+its own worktree, after is this branch, run back to back in one lane):
+
+| case | before (start) | after | before (end) |
+|---|---|---|---|
+| bracket | 1.52 µs | 1.44 µs | 1.44 µs |
+| bracket, kept tail | 1.59 µs | 1.49 µs | 1.49 µs |
+| ring | 4.34 µs | 4.28 µs | 4.08 µs |
+| roll | 1.20 µs | 1.13 µs | 1.12 µs |
+| cone | 0.91 µs | 0.85 µs | 0.87 µs |
+| tube | 0.99 µs | 0.85 µs | 0.92 µs |
+
+`develop` does no new work. Its only changes are the torn end reading the shared `Wrap`, with
+the same arithmetic, and the rip reading `Surface::metric`, with the same closed form. No SH3
+or SH4 case reaches the torn end. The differences are load (the before column was run twice,
+at the start and the end).
+
+`fold` cost (release, best of 5 × 20,000 calls, rooted at panel 0):
+
+| case | panels | joints followed | per call | per panel |
+|---|---|---|---|---|
+| bracket | 2 | 1 bend | 0.34 µs | 0.17 µs |
+| bracket, kept tail | 2 | 1 bend | 0.33 µs | 0.17 µs |
+| ring | 4 | 3 bends, 1 loop | 0.94 µs | 0.24 µs |
+| roll | 3 | 2 seams | 0.41 µs | 0.14 µs |
+| cone | 1 | none | 0.12 µs | 0.12 µs |
+| tube (two rolls, two seams) | 2 | 1 seam, 1 loop | 0.44 µs | 0.22 µs |
+
+Per panel, `fold` does one `Sheet::chart`, one hull pass over the region's outer segments and
+one `Rigid2` inverse. Per bend or seam, it builds two anchor frames (one `embed` and one
+`tangent` each), one `Wrap::across` for a bend, and three `Rigid3` compositions. Each joint is
+followed once. There is no search, iteration or allocation beyond the output vectors, the
+walk's queue and the panels' touch lists. On every case, `fold` takes between a seventh and a
+quarter of `develop`'s time on the same sheet.
+
+**Open questions.**
+
+- The pin's 1168 fold half: the torn end, folded, should keep off its plane by the
+  proportional offset within the fit bound. It needs a world-to-bend frame test. Not in this
+  row.
+- A panel whose region spans more than a whole turn round its axis overlaps itself in space
+  (choice 8). Nothing refuses it yet.
+- `ACROSS_TOL` and `FRAME_TOL` are the pin's 1e-9, stated in mm and unitless. They are not
+  derived from a part's size.
+- `Fold` holds placements only. The folded solid (faces from `embed`, the bend sectors from
+  `Bent::axis`) is the scx-make composition 78:1007 assigns.
