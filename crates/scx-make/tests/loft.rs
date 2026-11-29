@@ -624,3 +624,61 @@ fn a_guided_tolerance_below_the_resolution_is_refused() {
         "{e:?}"
     );
 }
+
+/// Circles of radii 5 at z = 0 and 2 at z = 10, free ends: the frustum, of volume
+/// `π h (R² + R r + r²) / 3` and area `π (R + r) √(h² + (R - r)²) + π (R² + r²)`.
+#[test]
+fn two_circles_loft_to_the_frustum() {
+    let (big, small, h) = (5.0, 2.0, 10.0);
+    let m = made(
+        &[
+            Section::new(level(0.0), circle(big)),
+            Section::new(level(h), circle(small)),
+        ],
+        &Loft::new(),
+    );
+    assert_valid(&m.body);
+    assert_eq!(m.faces.walls.len(), 1);
+    assert_eq!(m.body.faces().len(), 3);
+    let mass = measure(&m.body);
+    let volume = PI * h * (big * big + big * small + small * small) / 3.0;
+    assert_near(mass.volume, volume, 1e-9, "frustum volume");
+    let slant = (h * h + (big - small) * (big - small)).sqrt();
+    let area = PI * (big + small) * slant + PI * (big * big + small * small);
+    assert_near(mass.area, area, 1e-9, "frustum area");
+}
+
+/// Two 40 x 20 rectangles 30 apart, each with a fifth vertex on a side the other does not
+/// split (the first on its bottom side, the second on its top): the prism, of volume
+/// 40 x 20 x 30, with every vertex of the first section joined straight up.
+#[test]
+fn a_point_only_one_section_has_splits_the_other_straight_across() {
+    let pts = |extra: Point2, after: usize| {
+        let mut q = vec![
+            Point2::new(0.0, 0.0),
+            Point2::new(40.0, 0.0),
+            Point2::new(40.0, 20.0),
+            Point2::new(0.0, 20.0),
+        ];
+        q.insert(after + 1, extra);
+        (0..5)
+            .map(|i| Segment::line(q[i], q[(i + 1) % 5]))
+            .collect::<Vec<_>>()
+    };
+    let m = made(
+        &[
+            Section::new(level(0.0), pts(Point2::new(15.0, 0.0), 0)),
+            Section::new(level(30.0), pts(Point2::new(25.0, 20.0), 2)),
+        ],
+        &Loft::new(),
+    );
+    assert_valid(&m.body);
+    let mass = measure(&m.body);
+    assert_near(mass.volume, 40.0 * 20.0 * 30.0, 1e-9, "prism volume");
+    assert_near(
+        mass.area,
+        2.0 * 40.0 * 20.0 + 2.0 * (40.0 + 20.0) * 30.0,
+        1e-9,
+        "prism area",
+    );
+}
