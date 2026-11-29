@@ -9120,6 +9120,181 @@ diff t_slice` (4 passed: `t_slice` and `t_slice7`, the groups that reach `contai
 
 | 11-29 | (For the owner's review) HL8b: a polyline edge's tight box side is its largest corner or end, read in closed form, and the boundary ray test tries four oblique rays after the four axis ones, so a point level with vertices on both its lines is told. Results unchanged, or tighter where the test answered `None` before (the cut ball's +y side, 2.5 -> 1.0) | T-pipe view 284 -> 32 ms, prepare 253 -> 0.5 ms (the cost was one 30,233-point intersection polyline, 1.7 ms per cell; the memo was not missing, §55.5's "warm" was one cold call in a five-call mean). Cut ball view 2.0 -> 0.25 ms. The polyline edge's budget units rise 160 -> 714, as the charge now follows the corners read (one unit per 256); counts and the work column unchanged elsewhere. Open: the boolean's 30k-point polyline, the memo's whole-curve key, the T-pipe's `Pending::Curve` drawing | 74 §55e |
 
+## 55f. HL7c as built (11-29)
+
+(Numbered §55f: HL8b took §55e on main while this was built.)
+
+HL7c closes §55d.7 item 2. A traced (freeform) silhouette that crosses a curved boundary
+pcurve (a circle, or a NURBS pcurve of degree 2 or more) used to be left
+`Undecided::TrimCurve`. Now it is trimmed there, and each crossing gets a meet on the edge,
+as the boundary segments have had since §55d. `contains_uv` at a vertex (§55.4 finding 3)
+is not touched; HL8b owns it. No public item is added. `Undecided::TrimCurve` stays, with a
+narrower doc: it is now given only when the pcurve has no finite enclosure, or when a
+stretch of the pcurve lies along the traced chords (§55f.1).
+
+### 55f.1 The crossings
+
+`boundary` now keeps a face's curved pcurves (`Bend`: edge, pcurve, interval) beside its
+segments, and is no longer fallible. For each bend, the new `Run::bend_crossings` finds
+every crossing of the traced uv polyline's chords with the pcurve:
+
+- The pcurve's interval is halved. Each part keeps the chords whose boxes, padded by
+  1e-9 of the coordinates' scale, meet the part's enclosure (`Curve2::enclose_over`,
+  rounded outward).
+- Against a chord `a b`, the pcurve crosses the chord's line where
+  `f = (b - a) x (C - a)` changes sign. Where the enclosure of `f' = (b - a) x C'`
+  (`Curve2::enclose_jet_over`) excludes 0, `f` is monotone on the part. So it has a crossing
+  only if the end signs differ, and at most one. That crossing is found by halving on the
+  sign of `f`, and kept if its foot is within the chord.
+- A chord that is not settled so is carried into both halves.
+- A part whose enclosure is within the pad of a point, or whose interval is down to
+  rounding, or at depth 80, cuts each chord it still holds at its middle. An extra cut
+  changes nothing; the drawing filters cuts by the drawn ranges.
+- No crossing is missed, because the enclosures hold the curve.
+- A non-finite enclosure gives `TrimCurve`.
+- More than 256 parts per chord also gives `TrimCurve`. A crossing settles in a few dozen
+  parts, but a pcurve lying along a chord (straight there, and on the silhouette) would be
+  halved down to rounding, about one part per 1e-9 of its length, until the budget ended
+  the whole run.
+
+Each part costs one work unit, and so does each halving step. Each part also polls the stop.
+
+For:
+- The change stays in `scx-hlr`, as HL7b's did.
+- It works for every pcurve kind that `Curve2` encloses (circle, ellipse, line, polynomial
+  and rational NURBS), with no conversion and no change to a shared crate.
+- The crossing is certified by the derivative enclosure, and its parameter is exact to
+  rounding along the pcurve.
+
+Against:
+- These are not exact predicates with multiplicities. At a tangency, the crossing becomes a
+  cluster cut, and there is no meet unless `g` changes sign there.
+- A loose derivative enclosure (a high-degree or strongly rational pcurve) means more
+  halving. That cost shows in the work units.
+
+The route not taken: `scx_planar::crossings` already crosses a line's implicit form with a
+parametric curve of any degree generically. Only `Pending::Bezier` blocks it, as pinned by
+`a_bezier_curve_waits_on_the_planar_widening` in `scx-planar`. Taking it would mean
+splitting each pcurve into Bézier pieces, mapping the parameters back, and widening a crate
+that other builders are changing. Recorded for when scx-planar takes Bézier curves: the
+hlr side could then call it and drop `bend_crossings`.
+
+### 55f.2 The meet
+
+`Run::edge_meet` now takes the pcurve, its interval, a start parameter, a first half-width
+and a number of doublings, so segments and bends share it.
+- A segment keeps HL7b's start: half the segment, and 4 doublings.
+- A bend starts at the crossing's pcurve parameter, with a first half-width of 1/128 of the
+  chord's length over `|C'|` there (capped at the interval's length), and up to 11
+  doublings (a reach of about 8 chords).
+- The small first step keeps a second, nearby meet out of the bracket. The doublings still
+  reach the root, which sits within the trace's deviation of the crossing.
+- The root of `g = (S_u x S_v) . d` is then halved down to rounding, as in §55d.2.
+
+Repeated meets on an edge are now dropped when they lie within 1e3 rounding of the
+interval's scale, instead of only when they are bit-equal. A crossing at a shared chord end
+is found from both chords, and on a bend the two roots can differ in the last bits.
+
+### 55f.3 Tests
+
+- `silhouettes.rs::a_traced_silhouette_is_trimmed_by_a_curved_pcurve_in_closed_form`.
+  - Body: the paraboloid `(u, v, u^2 + v^2)`, a biquadratic Bézier patch, trimmed to the
+    disk of radius 0.6. The disk's pcurve is either a `Circle2` or the rational quadratic
+    NURBS circle.
+  - Truth: the silhouette is the line `2 (u d_x + v d_y) = d_z`, so the meets on the rim
+    are at `phi +- acos q`, with `q = d_z / (2 rho m)`.
+  - Checked over 60 views:
+    - where `|q| > 1` there is no live silhouette;
+    - otherwise there is one proved piece with both ends on the rim (within 4 deviations)
+      and two meets at those angles;
+    - the worst error is under 1e-12;
+    - at least 30 views are checked per pcurve kind.
+- `silhouettes.rs::a_traced_silhouette_meets_a_cubic_trim_on_its_implicit_equation`.
+  - Body: the same paraboloid, under a cubic Bézier pcurve and over a straight one, both
+    lifted exactly.
+  - Truth: the meets on the cubic are the roots of the cubic `g(t) = 2 (u(t) d_x + v(t)
+    d_y) - d_z`, which is `n . d` along the edge up to a positive factor. The test finds
+    them itself on a 4096-cell grid and halves on `g`.
+  - Checked over 60 views:
+    - every silhouette is proved;
+    - the cubic's and the line's meets equal the roots, the worst under 1e-12;
+    - views with a root within 1e-3 of an end, or a near-tangent one, are skipped;
+    - at least 10 views have roots on the cubic.
+- `silhouettes.rs::a_traced_silhouette_along_a_curved_pcurve_is_left_undecided`.
+  - Body: the paraboloid under a quadratic B-spline side of three spans, its controls
+    `(0, 0.5), (0, 0.25), (0, 0), (-0.3, -0.5), (0, -0.5)`. The first span lies on `u = 0`
+    and the rest bulges out to `u < 0`; the other sides are lines.
+  - Seen along x, the silhouette is `u = 0`. It runs inside the face below `v = 0.125` and
+    along the side's first span above it.
+  - The result is `Undecided { TrimCurve }` on that side, in 2.6 s in a debug build. With
+    the limit removed, the same test ran past a 300 s timeout (measured once, then put
+    back).
+  - A face whose whole side lies on the silhouette never gets here. The trace refuses it
+    first (`Refusal::AlongEdge`, since the side is the face's uv rim), as found while
+    writing this test.
+- No test was removed or changed.
+
+### 55f.4 Perf
+
+`drawing_perf` over its 43 parts: five interleaved rounds of main (400aa9c9) and HL7c
+(before the part limit and the merge of main), taking the least µs per view (with prepare)
+of the five. On every part the lines, spans, hidden and pending counts match, and so does
+the work count. None of the 43 parts has a freeform face with a curved pcurve, so no part
+reaches `bend_crossings`, and the part limit added later cannot change them. The times move
+by -1.8% to +1.6% (median -0.5%), within the rounds' own noise. The machine was loaded.
+
+| part | µs per view before | after | work before = after |
+|---|---|---|---|
+| plate with 6 holes | 1411.6 | 1401.0 | 3348 |
+| ball cut by a plane | 1534.3 | 1509.6 | 399 |
+| torus-minus-box | 89.2 | 88.6 | 566 |
+| tpipe | 229528.7 | 227844.9 | 242226 |
+| plate-12 | 95701.4 | 95195.4 | 210692 |
+| gear-60 | 24678.8 | 24495.5 | 89770 |
+| interleaved-grids-8 | 36817.1 | 36524.7 | 113365 |
+
+The added work falls only on faces with curved trims:
+- one unit per part examined and one per halving step in `bend_crossings`;
+- at most 256 parts per chord;
+- per crossing, about 60 jet evaluations for the meet (one at the start, up to two per
+  doubling, about 50 halvings).
+
+### 55f.5 Gates
+
+Run on the branch after merging main (fe02364d), at the final code commit:
+- fmt: clean.
+- clippy `-p scx-hlr -p scx-testkit --all-targets -D warnings`: clean.
+- nextest `-p scx-hlr -p scx-testkit -p scx-boolean -p scx-make`: 842 passed, 21 skipped.
+- difftest `t_slice`: 4 passed. It ran one commit earlier, on the same `scx-hlr` sources
+  apart from the third test and formatting.
+
+After merging main again (eae12e54, with HL8b and SM9b):
+- fmt: clean.
+- clippy: clean.
+- `t_slice`: 4 passed.
+- nextest on the same four crates: 846 of 849 passed, none failed, including all of
+  `scx-hlr`'s 110. Three `scx-boolean::algebra` property tests (associativity of
+  intersection, distributivity, partition and inclusion-exclusion) were still running at
+  the 2400 s limit, on a machine at load 55-63. Before this merge the same three passed in
+  97-504 s. `scx-boolean` does not depend on `scx-hlr`, so the slowdown comes from main,
+  not from this branch.
+
+### 55f.6 Open
+
+1. A meet whose bracket would cross a periodic pcurve's seam is not found. The bracket stays
+   inside the edge's interval, so the cut rests on the images there, as in §55d.
+2. At a tangency with a curved pcurve, the result is a cluster cut and no meet.
+3. `contains_uv` returning `None` at a boundary vertex's level (§55.4 finding 3) was left to
+   HL8b, which merged while this was finished (oblique rays, §55e). HL7c does not depend on it.
+4. `TrimCurve` remains for a pcurve with no finite enclosure and for a pcurve lying along
+   the silhouette. The latter could be settled as an overlap, once a case needs it. Giving
+   it up costs up to 256 parts per chord (2.6 s for the test's face in a debug build).
+5. Once scx-planar crosses Bézier curves, `bend_crossings` could give way to it (§55f.1).
+
+### 55f.7 Proposed 04 row
+
+| 11-29 | (For the owner's review) HL7c: a traced silhouette crossing a curved boundary pcurve is trimmed there and gets a meet at each crossing, on the hlr side. The pcurve's interval is halved on its rigorous enclosure, and a chord's crossing is certified where the enclosure of (b−a)×C′ excludes 0. Each meet is the (S_u×S_v)·d root on the edge, bracketed from 1/128 chord with 11 doublings. Meets are deduplicated within 1e3 rounding. `Undecided::TrimCurve` is kept for a pcurve with no finite enclosure, or one lying along the chords (256 parts per chord) | For: no ssi or planar change; every `Curve2` kind; closed-form tests (disk rim at φ ± acos q for the circle and the rational NURBS pcurve, cubic trim on its implicit cubic, both to 1e-12); work units unchanged on all 43 drawing_perf parts (none has a curved freeform trim), times −1.8% to +1.6%. Against: no exact predicates (a tangency gives a cluster cut and no meet); the subdivision is not scx-planar's (once it takes Bézier curves, the hlr side could call it); giving up an overlap costs up to 256 parts per chord. Open: a meet across a periodic pcurve's seam | 74 §55f |
+
 ## 56. BW7 as built (11-29)
 
 `scx_bodyq::thin_places(&Brep, below: Length, &mut Budget, &Stop) -> Result<Vec<ThinPlace>,
