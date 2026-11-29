@@ -6656,7 +6656,7 @@ as `Near`; the scx-brep split change (48.5).
 
 1. `closest_to_curve` (45.5 q1): an edge piece is already a curve part; a curve probe could be a
    list of pieces against a body's tree, without a wire body. Which shape?
-2. `flush_contact` (BW3b) and `thin_places` (BW7) build on this search; not started.
+2. `flush_contact` (BW3b, built: §48b) and `thin_places` (BW7, not started) build on this search.
 3. Level bounds for torus and cone (a torus about its axis is a circle of circles).
 4. The line search's cost bound: worst case 80 projections per witness; not yet seen to matter.
 5. `side_at` can still be `None` where all four axis rays are level with real vertices; kept as
@@ -6672,6 +6672,177 @@ use those crates (`t_bodies`, `t_slice`, `t_mass`, `t_transform`, `t_pcurve_writ
 ### 48.8 Proposed 04 row
 
 | 11-28 | (For the owner's review) BW3: `scx_bodyq::contact(&Brep, &Brep, Aim, budget, stop) -> Contact { closest: BoundaryGap { gap: Bracket, witness }, interiors }` and `faces_contact` (the port of `closest_faces`): one best-first search over face-tree nodes, face cells and edge pieces of both bodies, bounded by certified boxes, ranges along the joining line, a round part's reach and the gap between round parts' axes or centres; a cell straddling its face's edge whose partials prove no interior least is set aside and the body's edges join; witnessed by projections with a line search. Interiors by shell classification, probes and separating planes; `Undecided` when unproved. Short of the aim is `ContactError::Short` with what was reached. | For: proved brackets on every surface kind with `box_over`/`range_along`; a least on an edge (peg in a hole) and a tangency (sphere on a face) close in bounded memory; deterministic answer and work. Against: no torus or cone level bound; a domain-end cell is never set aside; bringing edges in doubles the pops on block cases (still under 1 ms). | 74 §48 |
+
+## 48b. BW3b as built (11-29)
+
+`scx_bodyq::flush_contact(&Brep, &Brep, &mut Budget, &Stop) -> Result<FlushContact, BodyqError>`:
+every pair of a face of `a` and a face of `b` whose surfaces are one surface turned over within
+the coincidence, with the regions where they overlap and the overlap's area. It replaces the
+pin's `flush_contact_points` (solidcore `query/flush_contact.rs`, ops `contact.rs`), which took
+planar faces only, called two faces flush when their normals were opposite and one centroid lay
+within `max(1e-4 * span, 1e-3)` of the other's plane, never asked whether the faces overlap, and
+returned at most 8 centroids.
+
+### 48b.1 What it returns
+
+- `FlushContact { flush: Vec<Flush>, unsettled: Vec<Unsettled> }`, both in order of face ids.
+- `Flush { a, b, chart: Chart, overlap: Vec<Region>, area }`: the overlap is a set of
+  `scx_planar::Region`s in the chart of `a`'s face; `Chart::{Plane { frame }, Cylinder { frame,
+  radius }, Sphere { frame, radius }}` with `place(Point2) -> Point3`. Charts are in millimetres:
+  the plane's `(x, y)`; `(r phi, h)` about the cylinder's axis; `(r phi, r lat)` on the sphere.
+- `Unsettled { a, b, why: FlushDoubt }`, `FlushDoubt::{Surface, Edge, Loops, Overlay}`
+  (`#[non_exhaustive]`): a pair that may be flush but the closed forms do not settle.
+- Errors: `Exhausted`, `Cancelled`, `EmptyBody`, and the new `BodyqDefect::Overlay { face }`
+  (the overlay's pieces did not close).
+
+### 48b.2 How
+
+1. **Candidates: `faces_within` (new, `contact.rs`).** The two face trees walked together by
+   BW3's `tops`, `lower` and `split`, keeping every pair of whole-face cells whose certified
+   boxes come within the coincidence; nodes split larger first; no cell is cut. `contact` and
+   its search are not touched (the diff of `contact.rs` is the added function only).
+2. **One surface, in closed form.** Planes by `plane_bound` with the second turned over (it
+   refuses planes whose normals do not point against each other, so coplanar faces facing the
+   same way are not flush); cylinders by the axes' tilt (at most `CREASE`), offset and the radii
+   (`off + sin * (reach + |d|) + |ra - rb| <= within`); spheres by `|Oa - Ob| + |ra - rb|`. Round
+   faces must be one convex and one concave at a sampled point (outward normals): two convex
+   faces of one radius on one axis cannot both be boundary there.
+3. **Overlap.** Plane faces: the loops' 3D lines and circles in the plane's frame (the logic
+   of scx-boolean's `face_region`). Round faces: each use's pcurve must be a uv line
+   (`Line` or `AngleLine`); its ends go through an affine map from the face's own surface
+   steps (`to_step`) to the chart, found from three surface points, and each step must run
+   along one chart axis (snapped to it; the closing step must already be). `b`'s regions are
+   repeated a turn (`2 pi r`) either way where their angles could meet `a`'s, so a seam in a
+   different place does not split the answer. The overlay is `scx_planar::boolean(..,
+   Intersect)`.
+4. **Area.** Plane and cylinder charts keep area (`Region::area`); the sphere's overlap is
+   `-r * sum of the integral of sin(y / r) dx` round its loops (Green's theorem on the chart).
+
+### 48b.3 Decisions (for and against)
+
+1. **The region Boolean moved into scx-planar** (`scx_planar::boolean`, `RegionOp`,
+   `RegionPiece`, `RegionBooleanError`, with `Atom`, `Bbox`, `point_on`). bodyq sits below
+   scx-boolean (01), so it could not call scx-boolean's planar arrangement. For: one copy of the
+   certified arrangement; it was already pure region code (regions in, regions out); scx-boolean
+   keeps a thin `overlay` that maps errors and face indices. Against: scx-planar grows by about
+   1050 lines and a public surface it did not have; scx-boolean's planar tests now exercise code
+   in another crate. Rejected: copying it into bodyq (two copies of the hardest code to keep
+   right); a separate lift task first (BW3b would have waited on it with no other user).
+2. **`faces_within`, a second walk beside `contact`'s search.** For: `contact`'s best-first
+   search wants the nearest pair and stops; flush wants every pair within a distance, which is
+   a plain walk; reusing `tops`/`lower`/`split` keeps one face tree and one bound. Against: two
+   walks over the same tree to maintain. A flag on `search` was rejected: it would put a
+   second meaning into the hot loop BW3 measured.
+3. **Closed forms for one surface, `Unsettled` beyond them.** For: planes, cylinders and
+   spheres are the cases a flush join meets (stacked blocks, a peg in a hole, a ball seat), and
+   a closed form decides them exactly; a guess on a cone or NURBS pair would be the centroid
+   test again. Against: cones, tori and NURBS pairs come back unsettled; a caller must handle
+   them (flush join can fall back to the full Boolean).
+4. **Charts in millimetres (arc length), not radians.** For: one resolution for the planar
+   overlay in every chart, and plane and cylinder areas fall out of `Region::area`. Against:
+   the sphere chart does not keep area, so its area needs its own integral.
+5. **The pcurve-to-chart affine map, not `atan2` of 3D points.** For: a face's uv steps are
+   already continuous across its own seam, so no unwrapping heuristics; exact for lines in uv.
+   Against: only uv-line pcurves (circles, rulings, meridians, poles) are taken; a slanted or
+   curved pcurve on a round face is `Edge`.
+6. **Shifted copies a turn either way.** For: the overlap of two faces whose seams differ is
+   whole in `a`'s chart without cutting either face. Against: up to three copies of `b`'s region
+   in the overlay (more crossings); a face more than a turn wide (none from our constructors)
+   would need more.
+7. **The coincidence is the coarser of the two bodies'.** For: symmetric, and a body built
+   coarser cannot be held to a finer tolerance than it was built to. Against: a fine body
+   against a coarse one accepts a looser flush than its own resolution. The overlay uses `a`'s
+   resolution (open question 3).
+8. **Plane loops built in bodyq** (a copy of scx-boolean's `face_region` logic, about 50 lines)
+   because bodyq cannot depend on scx-boolean and scx-planar has no brep. For: no layer change.
+   Against: two copies of a small function; moving it to bodyq and having scx-boolean call it
+   is a follow-up.
+9. **`meets_each` is not ported.** The pin's ops `meets_each` loops a contact test over
+   tools; callers loop `contact(..)` themselves. For: one query, no list form. Against: none
+   found.
+
+### 48b.4 Tests
+
+`crates/scx-bodyq/tests/flush_contact.rs`, 10 tests, every expectation a closed form:
+
+- the pin's case, a 10 x 20 x 10 box on another: one pair, area 200, centre `(5, 10, 10)`;
+- the pin's other case, boxes overlapping in volume: none; and coplanar faces facing the same
+  way: none;
+- plates 0.5 apart, and a top and a bottom level but side by side (the pin's centroid test
+  took those for flush): none;
+- offset boxes: 6 x 7 = 42, a 3-box on a 10-box 9, side by side 35, an edge only none;
+- stacked posts: the disc `4 pi`; a narrower post `pi`;
+- a peg in a hole of its radius: `2 pi r L` = `2 pi` through the plate, `pi` halfway, either
+  order; `0.999` radius none; off axis by 0.001 none;
+- a ball in a bowl seat of its radius: `2 pi r^2` = `50 pi`, either order; raised by 1 or
+  radius 4: none;
+- every pair answered in order of face ids;
+- determinism of answer and work; a budget of 3 gives `Exhausted`;
+- two cones: the walls come back `Unsettled(Surface)`; a cone's cap on another's: `pi`.
+
+New testkit body: `scx_testkit::bodies::made::bowl` (`BowlFaces { seat, rim, outside }`), a
+hemispherical shell: seat (sphere, reversed), outside (sphere), rim (plane annulus); the module's
+"same as scx-make" note records the exception. None removed.
+
+### 48b.5 Work (before / after)
+
+Budget units of `flush_contact` (debug build; one unit per pair of tree parts bounded,
+per face cell made, and per overlay crossing pair). Before: the query did not exist (the pin's
+centroid test had no budget).
+
+| Case | Units | Flush | Unsettled |
+|---|---|---|---|
+| box on box (10 x 20 x 10) | 109 | 1 | 0 |
+| boxes overlapping in volume | 89 | 0 | 0 |
+| plates 0.5 apart | 1 | 0 | 0 |
+| top and bottom level, side by side | 1 | 0 | 0 |
+| offset boxes, 6 x 7 overlap | 107 | 1 | 0 |
+| stacked posts | 439 | 1 | 0 |
+| peg through a plate's hole | 242 | 1 | 0 |
+| peg halfway in | 121 | 1 | 0 |
+| peg 0.999 in a hole of 1 | 35 | 0 | 0 |
+| ball in a seat | 196 | 1 | 0 |
+| ball raised 1 in the seat | 13 | 0 | 0 |
+
+Every test runs in under 0.15 s. Shared code:
+
+- `contact` and `faces_contact`: no change (`faces_within` is an added function; no line of
+  the search changed), so BW3's counts (48.4) stand; the contact tests pass unchanged.
+- scx-boolean's planar Boolean: the arrangement moved crate, not changed; `t_slice` with
+  `SCX_BLESS_WORK=1` rewrote `slice_work.txt` with every row's work the same (three rows only
+  reordered; the file was restored). Added work: `imprint_curves` collects each boundary
+  segment's atoms through `Atom::split`, which returns a `Vec`, one small allocation per
+  segment where the old code pushed into one buffer; no budget change.
+
+### 48b.6 Deviations and open questions
+
+Deviations: the region Boolean lifted into scx-planar (decision 1); `meets_each` not ported
+(decision 9); a testkit body (`bowl`) with no scx-make twin; overlap as regions plus area, not
+centroids (74's row asked for overlap by a planar Boolean, which this is).
+
+1. Cones, tori and NURBS pairs are `Unsettled`. Cones of one apex and angle chart as a
+   plane sector; tori by `(R phi, r theta)` when both radii match. Wanted by a flush join on
+   countersinks?
+2. A round face bounded by two whole circles and no seam (a girdle from a constructor that
+   splits no seam) is `Loops`: the chart needs a cut. None of ours make one.
+3. The overlay runs at `a`'s resolution; with bodies of different resolutions, the coarser
+   would be safer. Same for `within` vs res.
+4. flush join (step 7) wants an inside point per region; `scx_planar` gives regions, a point
+   inside one is a follow-up there.
+5. `faces_within` has no cut cells, so a big face against many small ones bounds each small
+   face against the whole big face's box; fine for flush (exact tests follow), not measured on
+   a large part.
+
+### 48b.7 Checks
+
+`cargo clippy -p scx-planar -p scx-boolean -p scx-bodyq -p scx-testkit --all-targets -D
+warnings`; `cargo nextest run` for the same crates; `cargo test --doc -p scx-planar -p
+scx-bodyq`; difftest `t_slice` (both the slice groups use scx-boolean), with the work rows
+exactly as before.
+
+### 48b.8 Proposed 04 row
+
+| 11-29 | (For the owner's review) BW3b: `scx_bodyq::flush_contact(&Brep, &Brep, budget, stop) -> FlushContact { flush: Vec<Flush { a, b, chart, overlap: Vec<Region>, area }>, unsettled: Vec<Unsettled { a, b, why: FlushDoubt }> }` replaces the centroid test (`flush_contact_points`): candidates by `faces_within` (BW3's face trees and bounds, every pair within the coarser coincidence), one surface turned over decided in closed form for plane, cylinder and sphere pairs, the overlap by `scx_planar::boolean` in a millimetre chart of the first face (the second repeated a turn either way), area exact. Anything else is `Unsettled`, never guessed. The planar region Boolean moves from scx-boolean into scx-planar (`boolean`, `RegionOp`, `RegionPiece`, `RegionBooleanError`), which scx-boolean now calls. | For: the overlap is proved, not sampled (the pin took level faces side by side for flush and capped at 8); one copy of the region Boolean, reachable from bodyq's layer; deterministic answer and work; `contact` untouched. Against: cones, tori, NURBS and slanted pcurves on round faces are unsettled; scx-planar's public surface grows by the arrangement; a small copy of `face_region` in bodyq. | 74 §48b |
 
 ## 49. BW8c as built (11-28)
 

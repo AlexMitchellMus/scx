@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! The constructors' bodies for tests, a port of `scx-make`'s primitives and extrusion kept here
 //! so a layer below `scx-make` (layers.txt: tess, bodyq, check, boolean) can build its test
-//! bodies without depending on it (research 74 §16). Same API and same bodies, nothing more.
+//! bodies without depending on it (research 74 §16). Same API and same bodies, except
+//! [`bowl`], a test body of its own (a hemispherical seat, research 74 §48b).
 //!
 //! Constructors of bodies (research 72 §4, tasks MK1 and MK3): each takes a [`Frame`] and
 //! sizes, or a planar region ([`extrude`]), and returns a [`Made`], the finished body with a
@@ -32,6 +33,7 @@
 
 mod assembly;
 mod block;
+mod bowl;
 mod cone;
 mod cylinder;
 mod error;
@@ -40,6 +42,7 @@ mod sphere;
 mod torus;
 
 pub use block::{BlockFaces, block};
+pub use bowl::{BowlFaces, bowl};
 pub use cone::{ConeFaces, cone};
 pub use cylinder::{CylinderFaces, cylinder};
 pub use error::{Defect, Dimension, MakeError, Refusal, Unsupported};

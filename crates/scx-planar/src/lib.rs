@@ -19,6 +19,7 @@
 //! intervals rounded outward over the band of radii an arc's two ends allow. There is no
 //! fixed epsilon: the one length is the caller's resolution.
 
+mod boolean;
 mod cert;
 mod contact;
 mod cross;
@@ -29,6 +30,7 @@ mod region;
 mod segment;
 mod winding;
 
+pub use boolean::{Atom, Bbox, RegionBooleanError, RegionOp, RegionPiece, boolean, point_on};
 pub use cross::{CrossError, Crossings, Curve2, Meet, Overlap, Pending, Which, crossings};
 pub use ellipse_arc::{EllipseArc2, EllipseArcError};
 pub use error::{Degenerate, LoopId, PlanarError, SegmentRef};
