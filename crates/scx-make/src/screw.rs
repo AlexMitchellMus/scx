@@ -461,7 +461,7 @@ impl Plan {
                 .map_err(procedural)?,
             )
         };
-        let turn = Extent1d::new(0.0, total).ok_or(refused(ScrewFault::Turns { turns }))?;
+        let turn = Extent1d::new(0.0, total).ok_or_else(|| refused(ScrewFault::Turns { turns }))?;
         let screw =
             scx_surface::Screw::new(origin, axis, pitch, turn, law.clone(), doc.resolution())
                 .map_err(procedural)?;
@@ -558,7 +558,7 @@ impl Plan {
         let mut turned = r * c + k.cross(r) * s;
         if let Some(l) = &self.law {
             let e = self.radial;
-            turned = turned + (e * c + k.cross(e) * s) * l.offset(t);
+            turned += (e * c + k.cross(e) * s) * l.offset(t);
         }
         self.origin + k * (z + self.lambda * t) + turned
     }
@@ -704,7 +704,7 @@ fn wall(
     }
 }
 
-fn nurbs(knots: Vec<f64>, pts: Vec<Point3>, w: Vec<f64>) -> Result<NurbsCurve<3>, MakeError> {
+fn nurbs(knots: Vec<f64>, pts: &[Point3], w: Vec<f64>) -> Result<NurbsCurve<3>, MakeError> {
     let k = KnotVector::new(2, knots)
         .map_err(|e| MakeError::Defect(Defect::Curve(CurveError::Nurbs(e))))?;
     NurbsCurve::new(k, pts.iter().map(|p| p.to_array()).collect(), Some(w))
@@ -752,7 +752,7 @@ fn arc_nurbs(
     pts.push(lift(q));
     w.push(1.0);
     knots.extend([1.0; 3]);
-    nurbs(knots, pts, w)
+    nurbs(knots, &pts, w)
 }
 
 /// The circle `o + a cos + b sin` as its four standard rational quarter arcs over `[0, 1]`:
@@ -769,14 +769,14 @@ fn circle_nurbs(o: Point3, a: Vec3, b: Vec3) -> Result<NurbsCurve<3>, MakeError>
         (1.0, -1.0),
         (1.0, 0.0),
     ];
-    let pts = cs.iter().map(|&(c, s)| o + a * c + b * s).collect();
+    let pts: Vec<Point3> = cs.iter().map(|&(c, s)| o + a * c + b * s).collect();
     let w = (0..9)
         .map(|i| if i % 2 == 0 { 1.0 } else { FRAC_1_SQRT_2 })
         .collect();
     let knots = vec![
         0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
     ];
-    nurbs(knots, pts, w)
+    nurbs(knots, &pts, w)
 }
 
 /// The body being written from a plan.
@@ -932,16 +932,15 @@ impl Build<'_, '_> {
                 out.push(self.asm.face(cyl, &[uses])?);
                 continue;
             }
-            let surface = match &sweep {
-                Some(s) => s.clone(),
-                None => {
-                    let s = Sweep::new(&wall.generator, wall.range, plan.motion.clone())
-                        .and_then(Procedural::new)
-                        .map_err(procedural)?;
-                    let s = Surface::Procedural(Arc::new(s));
-                    sweep = Some(s.clone());
-                    s
-                }
+            let surface = if let Some(s) = &sweep {
+                s.clone()
+            } else {
+                let s = Sweep::new(&wall.generator, wall.range, plan.motion.clone())
+                    .and_then(Procedural::new)
+                    .map_err(procedural)?;
+                let s = Surface::Procedural(Arc::new(s));
+                sweep = Some(s.clone());
+                s
             };
             // The rectangle `[ta, tb] x [0, 1]` counter-clockwise in uv.
             let along_u = |v: f64| Line2::new(Point2::new(0.0, v), Vec2::new(1.0, 0.0));

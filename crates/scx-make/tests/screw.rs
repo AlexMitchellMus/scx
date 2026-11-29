@@ -211,11 +211,11 @@ fn volume(b: &Brep, frame: &Frame) -> f64 {
         us.insert(0, u0);
         us.push(u1);
         let nv = 4;
-        let dv = (v1 - v0) / nv as f64;
+        let dv = (v1 - v0) / f64::from(nv);
         for w in us.windows(2) {
             let du = w[1] - w[0];
             for j in 0..nv {
-                let (cu, cv) = (w[0] + 0.5 * du, v0 + dv * (j as f64 + 0.5));
+                let (cu, cv) = (w[0] + 0.5 * du, v0 + dv * (f64::from(j) + 0.5));
                 for &(x, wx) in &g {
                     for &(y, wy) in &g {
                         let p = Point2::new(cu + 0.5 * du * x, cv + 0.5 * dv * y);
@@ -512,14 +512,18 @@ fn circles_and_arcs_sweep_coils() {
     let r = 0.4;
     let coil = vec![Seg::Circle([5.5, 0.5], r, true)];
     for walls in [Walls::Pieces, Walls::Joined] {
-        let b = make(&[coil.clone()], &plain(), &motion(2.0, 3.0, &[], walls));
+        let b = make(
+            std::slice::from_ref(&coil),
+            &plain(),
+            &motion(2.0, 3.0, &[], walls),
+        );
         assert_eq!(faces(&b), 3);
         assert_volume(&b, &plain(), 3.0 * TAU * PI * r * r * 5.5, "coil");
         assert_on_screw(&b, &plain(), 1.0, 2.0, 3.0, &[], &coil, approx());
     }
     let law = [(0.0, 0.0), (2.0, 1.0)];
     let b = make(
-        &[coil.clone()],
+        std::slice::from_ref(&coil),
         &tilted(),
         &motion(-2.0, 2.0, &law, Walls::Joined),
     );
@@ -534,7 +538,11 @@ fn circles_and_arcs_sweep_coils() {
     let area = PI * 0.25 / 2.0;
     let centroid = 5.0 + 2.0 / (3.0 * PI);
     for walls in [Walls::Pieces, Walls::Joined] {
-        let b = make(&[d.clone()], &plain(), &motion(1.5, 1.25, &[], walls));
+        let b = make(
+            std::slice::from_ref(&d),
+            &plain(),
+            &motion(1.5, 1.25, &[], walls),
+        );
         assert_volume(&b, &plain(), 1.25 * TAU * area * centroid, "D");
         assert_on_screw(&b, &plain(), 1.0, 1.5, 1.25, &[], &d, approx());
     }
