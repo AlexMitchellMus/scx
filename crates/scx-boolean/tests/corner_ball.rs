@@ -129,7 +129,8 @@ fn area(b: &Brep) -> f64 {
 
 /// `got` against `want` to 1e-8 relative: a failure's text, if any.
 fn near(what: &str, got: f64, want: f64) -> Option<String> {
-    ((got - want).abs() > 1e-8 * want.abs().max(1.0)).then(|| format!("{what}: {got} against {want}"))
+    ((got - want).abs() > 1e-8 * want.abs().max(1.0))
+        .then(|| format!("{what}: {got} against {want}"))
 }
 
 /// What the closed forms give for the ball inside the box: its volume, the area of the
