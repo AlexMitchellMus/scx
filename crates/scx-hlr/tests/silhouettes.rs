@@ -1095,14 +1095,14 @@ fn angle_gap(a: f64, b: f64) -> f64 {
     if g > std::f64::consts::PI { g - TAU } else { g }
 }
 
-/// The paraboloid trimmed to a disk by a curved pcurve (before research 74 §55e every such silhouette was
+/// The paraboloid trimmed to a disk by a curved pcurve (before research 74 §55f every such silhouette was
 /// `Undecided { TrimCurve }`). The silhouette is the line `u m cos(phi) + v m sin(phi) = d_z / 2`
 /// in uv (`m` the sight's horizontal length, `phi` its angle): on the circle of radius `rho` it
 /// is at `th = phi +- acos q`, `q = d_z / (2 rho m)`, where also `n . d = 0` along the rim, and
 /// it misses the disk where `|q| > 1`. Over 60 spread views, for both the circle pcurve and the
 /// rational NURBS one: the trimmed silhouette is the one chord between those two angles, each
 /// end within the trace's deviation of the rim there, and both meets are recorded at those
-/// angles to 1e-12 (research 74 §55e).
+/// angles to 1e-12 (research 74 §55f).
 #[test]
 fn a_traced_silhouette_is_trimmed_by_a_curved_pcurve_in_closed_form() {
     let rho = 0.6;
@@ -1289,7 +1289,7 @@ fn grid_roots(g: impl Fn(f64) -> f64) -> Vec<(f64, f64)> {
 /// also `n . d` along the edge up to a positive factor. Over 60 spread views the cubic edge's
 /// meets are exactly those roots (each to 1e-12, found here by halving on `g` itself) and the
 /// straight edge's are its one closed-form root; a view with a root within 1e-3 of an end or
-/// a near tangency is skipped (research 74 §55e).
+/// a near tangency is skipped (research 74 §55f).
 #[test]
 fn a_traced_silhouette_meets_a_cubic_trim_on_its_implicit_equation() {
     let (body, c, top, bottom) = under_cubic();
@@ -1415,7 +1415,7 @@ fn straight_then_bulging() -> (Brep, EdgeId) {
 /// runs inside the face below `v = 0.125` and along the side's first span above it. Along
 /// that span the traced chords lie on the pcurve and no crossing is isolated, so the halving
 /// gives up after its part limit and the silhouette is left `Undecided { TrimCurve }` on the
-/// side, not halved down to rounding until the budget ends the run (research 74 §55e).
+/// side, not halved down to rounding until the budget ends the run (research 74 §55f).
 #[test]
 fn a_traced_silhouette_along_a_curved_pcurve_is_left_undecided() {
     let (body, side) = straight_then_bulging();
