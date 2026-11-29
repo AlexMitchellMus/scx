@@ -9,6 +9,21 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The Draft every operation writes, and the bodies it reads.
+scx-brep = { path = "../scx-brep" }
+scx-curve = { path = "../scx-curve" }
+# The faces' natural boundaries (MK15, MK15b): an untrimmed outer loop is made there.
+scx-make = { path = "../scx-make" }
+scx-nurbs = { path = "../scx-nurbs" }
+scx-nurbs-surface = { path = "../scx-nurbs-surface" }
+scx-num = { path = "../scx-num" }
+scx-surface = { path = "../scx-surface" }
+
+[dev-dependencies]
+# The tests hold each result to the check and to closed-form areas.
+scx-check = { path = "../scx-check" }
+scx-mass = { path = "../scx-mass" }
+scx-planar = { path = "../scx-planar" }
 
 [lints]
 workspace = true

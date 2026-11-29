@@ -61,8 +61,9 @@ pub enum Bound {
 /// - [`Refusal::UvBox`] for a box that is empty, longer than a period of the surface or past
 ///   its domain (a sphere's `v` outside `[0, 1]`, a cone's beyond its apex), and likewise a
 ///   region whose extent in `u` or `v` is.
-/// - [`Unsupported::NurbsFace`] for a NURBS surface whose boundary meets itself (a seam, a
-///   side collapsed to a point) or has an end no knot insertion reaches (unclamped).
+/// - [`Unsupported::NurbsFace`] for a NURBS surface whose boundary meets itself (a seam) or has
+///   an end no knot insertion reaches (unclamped). A side the surface collapses to a point (a
+///   pole) is made: its two ends are one vertex and the edge between them is collapsed.
 /// - [`Unsupported::Segment`] for a region's segment that is not an iso-line of the surface
 ///   (anything but a line along `u` or `v`, off a plane), or that lies on a pole.
 /// - [`Refusal::Resolution`] and the region's other refusals, as for [`sheet`].

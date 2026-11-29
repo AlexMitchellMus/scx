@@ -1518,3 +1518,271 @@ Recommendation: step 8 matches the pin's forms.
   planes and cylinders (Q6), or 3MF (Q7, deferred).
 - It did not check the testkit's recipes for step-8 coverage. LO10, ME10, SH7 and TA5 add what is
   missing.
+
+## 12. LO1 as built (11-29)
+
+`scx_surface::extend` is built: a surface over a wider face domain, exactly, with no fit. Underneath it, `scx-nurbs` gains the continuation of a curve by its end pieces, and `scx-nurbs-surface` gains the same for a surface.
+
+Public API:
+- `scx_surface::extend(&Surface, Extent2d) -> Result<Extended, SurfaceError>`.
+- `Extended { surface: Surface, joints: Vec<Joint> }`.
+- `Joint { axis: ParamAxis, at: f64, continuity: Continuity }`.
+- `#[non_exhaustive] Continuity::SamePiece`.
+- `SurfaceError::NotExtendable { axis, kind }` (`Unsupported`, name `extension_unbuilt`).
+- `NurbsSurface::extended(Extent2d)`, `NurbsCurve::extended(Extent1d)` and `CompatibleCurves::extended(Extent1d)`.
+
+Behaviour.
+- **Analytic kinds.**
+  - A plane, cylinder, cone, sphere or torus comes back as itself, with no joints. Its face domain is the caller's (the face holds its loops).
+  - The ask is checked against the kind's domain. Past a sphere's pole, past a cone's apex, or more than a period around is `OutsideDomain`. A single value in a direction is `EmptyExtent`, as `restrict` does.
+- **NURBS.** At the high end `b` of a direction, with `k` the last non-empty span:
+  - The knots `U[..=k]` are kept. Then `b` follows `p` times (the joint) and the new end `e` follows `p + 1` times.
+  - The points whose knot window ends at or before `b` are kept bit for bit. For clamped end knots, that is every old point.
+  - The `p` new points are the end piece's blossom `f(b^(p-j), e^j)`, computed by de Boor's recurrence with one argument per level. A rational curve uses its homogeneous points, so a conic stays on its conic.
+  - Where the end knots are not clamped, the last `p` old points are replaced by the blossom of their window, clamped at `b`.
+  - The low end is the same construction on the reversed curve (negation is exact).
+  - A surface does this along every line of its net in that direction (`edit_lines`).
+- **Procedural kinds** carry their definition:
+  - A line generator's range is widened.
+  - A conic generator goes out to the whole quarter arcs that cover the ask, at most a turn (a whole turn makes the direction periodic). It is the same conic, exactly.
+  - A NURBS generator is continued as above and reports a joint at each old end it passes.
+  - An extrusion's `v` is widened. A revolution's turn is periodic, so only more than a period is refused.
+  - A sweep's generator direction is extended as a generator, with the net-size cap (`TooFine`) checked again.
+  - A sweep's turn and a surface carried through a volume map are `NotExtendable`.
+  - The net is built again by `Procedural::new`.
+- **Unchanged inputs.** An ask inside the domain gives the same `Arc` back, with no joints and no work.
+
+Decisions.
+1. **Keep the source bit for bit, joint at multiplicity `p`.**
+   - For: the pin's lesson (Natural mode keeps the source's net and knots). The surface on its old domain evaluates exactly as before, so faces, pcurves and vertices on it do not move by a rounding.
+   - Against: the representation shows a knot of multiplicity `p` where the surface is smooth, which a reader of knots could take for a crease. Hence `Joint` and `Continuity::SamePiece`: continuity is reported, never inferred from multiplicity.
+   - The alternative was to re-knot the end span over the union and remove the joint knot. It is one polynomial either way, but it rounds every old point of the end span. Rejected.
+2. **Continuity is reported, with one variant now.**
+   - For: the row says "reported, not requested", and every continuation built here is the same piece.
+   - Against: a variant set of one looks like ceremony. It is `#[non_exhaustive]` so a later fitted mode (the pin's Tangent, Curvature, Ruled) adds G1/G2 variants without a break.
+3. **No rounding bound on the new points.**
+   - For: each de Boor level rounds once, as evaluation does, and the error grows with the extension's length against the end span's knots.
+   - Against: a caller cannot read a bound off the result. LO3 extends by face-sized amounts, and the tests show 1e-12 relative agreement with the source's own past-domain evaluation at three times the span. A caller that needs a stated distance measures it.
+   - Change if: LO3 needs a certified bound. The new points then come with an interval evaluation of the same blossom.
+4. **A non-positive continued weight is refused (`NurbsError::Weight`), not clamped.**
+   - For: a rational piece's denominator may vanish past the domain, and the pin refuses non-positive weights too.
+   - Against: a positive weight at the control points is sufficient but not necessary for a positive denominator, so a few extensions that would evaluate fine are refused. That is the safe side.
+5. **A conic generator rounds out to whole quarter arcs.**
+   - For: the net's exact quarter-arc controls (63 D13) need whole quarters, and `Profile::new` already rounds out to them.
+   - Against: the definition's range may be wider than the ask. That costs nothing, since the face's loops bound it.
+6. **The sweep's turn and `InVolume` are named refusals.**
+   - For: a screw's turn could be lengthened by its stations, but its law and `TooFine` cap need care, and `InVolume`'s net is a fit with no exact continuation.
+   - Against: LO3 refuses these neighbours. They are rare in local operations (78 §2.5 names analytic and B-spline neighbours).
+7. **`extend` is a free function**, as the plan names it (`scx_surface::extend`), not a `Surface` method.
+   - For: it matches the plan's map and keeps `Extended` beside it.
+   - Against: `restrict` is a method. A method can forward later if callers want one.
+
+Tests:
+- `scx-nurbs` `extend.rs`, 6 tests:
+  - Continuation of a clamped cubic, polynomial and rational, past both ends: the old net and the old-domain evaluation bit for bit, the joints' multiplicity, and the source's past-domain evaluation to 1e-12. The rational weights keep the denominator positive out to the box; the first draft's weights made it vanish there, and the continuation rightly refused them.
+  - Unclamped end knots (the blossom branch).
+  - Coefficient identity on a cubic polynomial written as a Bezier curve: the new points equal its blossom at `(1, 1, e)`, `(1, e, e)`, `(e, e, e)` from the coefficients, and the continuation is the polynomial.
+  - A rational quarter circle continued over `[-1.5, 2]` stays on the unit circle (1e-14).
+  - A vanishing denominator is refused, naming the weight.
+  - `CompatibleCurves::extended` equals each curve's, bit for bit.
+- `scx-surface` `tests/extend.rs`, 3 tests:
+  - The five analytic kinds are themselves, and their points over wide boxes lie on the implicit form.
+  - Pole, apex, period and empty asks are refused.
+  - A rational sphere patch (`Sphere::to_nurbs`) extended in both directions: four joints, `SamePiece`, bit for bit on the old domain, the source's own continuation past it, every point on the sphere, and an ask inside gives the same `Arc`.
+- `scx-surface` `procedural.rs`, 3 tests:
+  - An extended line revolution is its cone `r = 2 - z/3`.
+  - A NURBS-generator extrusion extended in u and v: joints at the old u ends, bit for bit on the old domain, the end piece past it.
+  - A partial-circle revolution extended to a whole turn (periodic) matches the old closed form, while more than a turn or more than a revolution's period is refused.
+- `error.rs`: `NotExtendable`'s kind, name and message.
+- No test is removed.
+
+Work added: none on any existing path; only `extend` and the new `extended` calls do work. A call does work only when it extends:
+- Per continued end of a line of the net: at most `2p` blossoms of `p(p+1)/2` affine combinations each (cubic: 36 per end), plus a copy of the net's points.
+- A procedural kind builds its net again, as `transformed` does.
+- An ask inside the domain clones an `Arc` and nothing else.
+
+Open questions:
+- Whether LO3 needs a certified bound on the extrapolated points (decision 3).
+- A sweep's turn continued by its screw's stations (decision 6), when a sweep neighbour shows up in LO10's count.
+- Whether `extend` should also take the face's current box and return only the new strips (cheaper for LO3's SSI). For now LO3 intersects the whole extended surface.
+
+## LO2 and LO7 as built (11-29)
+
+Branch `lo2`. `scx-local` has its first code: `remove.rs` (LO2), `untrim.rs` (LO7) and `error.rs`.
+Dependencies added: scx-brep, scx-make, scx-num and scx-surface (normal); scx-check, scx-curve,
+scx-mass, scx-nurbs, scx-nurbs-surface and scx-planar (dev). `layers.txt` lists crates in order
+and has no edge table, so it needed no edit; `cargo xtask layers` passes. 01's edge row for
+`scx-local` already names make, brep and surface.
+
+### What was built
+
+- **`remove_faces(&Brep, &[FaceId], &mut Cx) -> Result<Removal, LocalError>`.** One `Draft` from
+  `body.edit()`:
+  1. `Draft::remove_face` for each face named;
+  2. the edges only those faces used go, and the vertices only those edges ended at;
+  3. what is left becomes a sheet: both sides of each face are put in one shell of the outside
+     region (one shell for each connected piece), and the solid and void regions and their
+     shells go.
+
+  `Removal { done, open }`: `done` is the usual `Done`, `open` the edges that bounded a removed
+  face and a kept one, ascending. A face of a body that was a sheet already is not written when
+  its piece is still the shell it was in (the changes show it).
+- **`untrim(&Brep, FaceId, Untrim, &mut Cx) -> Result<Untrimmed, LocalError>`** with `Untrim::
+  {Outer { holes }, Holes(holes)}` and `Holes::{All, Kept(Vec<LoopId>)}`. `LoopId` is the loop's
+  place among the face's loops (0 is the outer one). One `Draft`, no copy:
+  - kept holes are carried into the face record as they are: the same edges (ids unchanged),
+    vertices and pcurves;
+  - the outer loop is replaced by the boundary of `scx_make::face` over the natural box: a NURBS
+    surface's own domain (MK15b), else the face's `uv_box()` (the hull of its outer loop, MK15).
+    Its vertices and edges are grafted into the draft as new entities, exact pcurves included;
+  - removed holes go with their edges unless another face uses one, and with the vertices only
+    they ended at;
+  - only the face's record is written; no other face is.
+  `Untrimmed { done, face, removed, kept, copied_out }`.
+- **A face of a solid is copied out**, as the pin does (`in_place: false`): the other faces are
+  taken away by the same routine as `remove_faces`, and the face, now a sheet of its own, is
+  untrimmed. The face keeps its id and the input is not touched.
+- **Errors** (`LocalError`): `Refused` (`OtherDocument`, `NoFaces`, `EveryFace`, `NoFace`,
+  `NotAHole`, `NoOuterLoop`, `NothingToUntrim`), `Unsupported` (`WireOrVertex`, `Boundary(MakeError)`,
+  `NoUvBox`, `SharedBoundary`), `Defect` (`Full`, `Absent`, `Make`, `Boundary`, `Finish`). Each
+  has a computed kind. No status number, no string.
+
+### Decisions, with cases for and against
+
+1. **`remove_faces` flattens the whole body to a sheet.**
+   - For: the pin's kernel has one body kind at a time and does the same; it is one rule, with no
+     question of which solid a region belongs to; a solid with a hollow, whose lining would
+     otherwise bound a solid that no longer exists, needs no case.
+   - Against: a body of two solids loses both when a face of one is taken. The caller who wants
+     one solid's faces removed splits first. Recorded in the module docs.
+2. **A body with a wire edge or a lone vertex is `Unsupported(WireOrVertex)`** rather than
+   guessing a shell for the wire. For: no guess. Against: a few legal bodies are refused; none
+   of the tasks' truths has one.
+3. **`Holes::Kept` names the holes that stay (78 §2.6), so `Holes::All` is `Kept(vec![])`.** To
+   untrim the outer loop and keep every hole one lists them all (`LoopId::holes_of` gives the
+   list). For: it follows 78's types, and a hole to keep is what the caller has in hand. Against:
+   "outer only" is longer to say than the pin's `Along(&[])`. A `Holes::None` variant would fix
+   that and is a one-line change.
+4. **A solid's face is copied out by reusing `remove_faces`'s routine on the same draft**, not by
+   a second construction. For: one tested routine, one draft, the face keeps its id. Against: the
+   draft does the removal's writes (counts below) before the face's own.
+5. **A sheet's outer loop is replaced only when no other face uses its edges**
+   (`Unsupported(SharedBoundary)`). For: the new boundary would not meet the neighbour, and the
+   sheet would come apart. Against: untrimming the outer boundary of one face of a connected sheet
+   is refused; the pin lets it through and leaves the neighbours.
+6. **The natural box of an analytic face is the hull of its outer loop (`Face::uv_box`),** as the
+   pin takes the union of its trims' boxes. For a disc on a plane that is the bounding square
+   (areas 400 and 400 - 16 pi, to 1e-12 relative). A hull of enclosures could be larger than the
+   exact span for a loop of arcs on a curved surface; every test here has an exact box. Not
+   measured further.
+
+### Truths (tests)
+
+All pass on the build machine. Areas are the closed forms to 1e-12 relative on planes and 1e-10 on
+curved faces.
+
+- `remove`: a box without its top is 5 faces, area 500, 4 open edges; two adjacent faces (shared
+  edge gone, 11 edges, 6 open); five faces round the bottom (one face, 4 edges, 4 vertices, area
+  100); four sides taken (two shells, 8 open edges); a sheet loses a face in place (no face is
+  rewritten); a cylinder's cap (area less the disc, one rim open); order and repeats do not
+  change the result; refusals. Every result: the check's class is `Sheet`; area = solid's less the
+  removed faces'; open edges = the independent boundary computation; the kept faces' surfaces and
+  loops equal the input's.
+- `untrim`: the pin's three: a sheet 20 x 20 with a round hole r 4 (400; 400 - 16 pi kept), a
+  block's top copied out (400), a quarter cylinder with a window (100 pi); a disc back to its box;
+  an L on a cylinder back to the box (100 pi); a flat NURBS patch with a hole back to its natural
+  domain (400 and 384); a kept hole's loop is equal to the input's (edge ids and pcurves); a
+  removed hole's edge and vertex are gone; the other face of a two-face sheet is equal to the
+  input's and the changes name one replaced face; the input is untouched; refusals.
+- **Removed on purpose, from the pin's tests:** `lists_out_of_id_order_untrim_the_face_asked`
+  proved that a mapped copy renumbered the record's indices; the loop here is a place in the face
+  record, so the case does not exist. The three `corpus_*` cases compared counts against the
+  pin's rig's raw record; counts here are asserted against the closed forms instead. `a_hole_of_
+  a_solid_stays_in_place` (an in-place untrim of a solid's hole is `Unsupported` in the pin): a
+  solid's face is copied out here, so the case is `a_solids_face_is_copied_out_as_a_sheet`.
+- A test caught a wrong expectation of mine: the cylinder's `u` is the pin's rational quarter
+  arcs, proportional to the angle at the quarters only, so a window's area is `r` times its
+  angle (read off the surface's points) times its height, not `du dv`.
+
+### Counts (throwaway `Changes` counters, not committed)
+
+Work added per call, in Draft writes (faces replaced / removed; edges created / removed;
+vertices created / removed). "Before" is the pin's: a whole-body copy for untrim
+(`O/untrim.rs:270-281`, and again when the face comes out) and a hole rebuild by making edges
+and deleting a split-off disc. Here no body is copied and no kept hole is rebuilt.
+
+| call | input | faces | edges | vertices |
+|---|---|---|---|---|
+| remove the top of a box | 6 faces, 12 edges | 5 replaced (sides), 1 removed | 0 | 0 |
+| remove 4 sides of a box | 6 faces, 12 edges | 2 replaced, 4 removed | 4 removed | 0 |
+| remove 1 more from a sheet | 5 faces, 12 edges | 0 replaced, 1 removed | 1 removed | 0 |
+| untrim, outer + hole kept (disc) | 1 face, 2 edges | 1 replaced | 4 created, 1 removed | 4 created, 1 removed |
+| untrim, outer + hole gone | 1 face, 2 edges | 1 replaced | 4 created, 2 removed | 4 created, 2 removed |
+| untrim, hole gone | 1 face, 2 edges | 1 replaced | 1 removed | 1 removed |
+| untrim a solid's top, hole gone | 4 faces, 6 edges | 1 replaced, 3 removed | 5 removed | 3 removed |
+
+`remove_faces` writes each kept face once (its sides) when the body was a solid, and nothing but
+the removals when it was a sheet already. It reads the input's removed faces' edges and each
+piece's faces once: linear in the faces and uses touched, with no search.
+
+### Not done
+
+- The corpus-case counts of the pin's `untrim` (rig raw counts) are not compared: LO10 does the
+  family's difftest.
+- No `Holes::None`, no lineage for the grafted outer loop (its edges and vertices are `Free`).
+- NURBS faces whose natural boundary meets itself (a seam) are `Unsupported(Boundary(..))`, as
+  MK15b says.
+
+## LO9 as built (11-29)
+
+`scx_local::dome` (`crates/scx-local/src/dome.rs` with `dome/{outline,star,spline,cap}.rs`), 19
+tests (14 of the pin's `O/dome_tests.rs` ported, plus a bottom-face dome, the MK15b pole check
+and three proof unit tests).
+
+- **API.** `dome(body: &Brep, face: FaceId, height: Length, shape: DomeShape, cx: &mut Cx)
+  -> Result<Done<Domed>, DomeError>`. `DomeShape::{Outward(Profile), Inward(Profile)}` with
+  `Profile::{Elliptical, Spherical}`: the plan's `Outward/Inward` replaces the pin's `reverse`
+  bool and the profile stays as the pin's `DomeShape`. `Inward` is `Unsupported(Inward)`.
+  `Domed` is an uninhabited skip cause. `DomeError::{Refused(DomeRefusal), Unsupported, Unproven
+  { edge, limit }, Defect, Stopped}`. It is a local error type because `LocalError` did not exist
+  when this was built; folding it in is a `From`.
+- **Built in one Draft of the input**, no stitch. The face goes; each smooth run of the outline
+  gets a cap face on the body's own edges and vertices; new are one meridian edge per corner
+  (one seam for a smooth outline), one collapsed pole edge per cap face, and the apex vertex.
+  Lineage: each cap face derives from the removed face.
+- **Circle and ellipse edges are replaced by their exact rational form** (same interval, same
+  ends). A cap pcurve on an angle-parametrised edge is not a line, and a NURBS surface has no
+  closed-form pcurve for it (`pcurve_of`). Lines and B-spline edges keep their curves; the cap's
+  pcurve there is an affine line. The faces beside a replaced edge get their pcurves again
+  (`Draft::write_pcurves`, OnChart on analytic walls). For: every cap use is an exact line. Against:
+  an edge's parameter changes (angle to rational); a caller holding a pcurve of the old edge must
+  re-read.
+- **Parametrisation by arc length.** The cap's `u` follows each edge's arc length. Without it
+  (u in edge-parameter lengths: a 20 mm line over `[0,1]` beside a 5 mm arc over a quarter
+  turn) `scx_mass::volume` of the slot dome was 5e-8 relative off the closed form, with a stated
+  error of 1e-10, at every requested accuracy; with it 6e-14. Finding for scx-mass: a speed jump at
+  a C0 knot of a rational face is not caught by its error estimate.
+- **Star proof.** The pin's, ported; the limit is `MAX_SUBDIVISIONS = 8` per span. New: a three-way
+  verdict. `Mixed` (proved not star: a span's end coefficients of opposite sign, trusted above 1e-9
+  of the span's largest, or two spans of opposite sign) is `Refused(NotStar)`; `Unproven` (limit
+  reached) is `DomeError::Unproven` naming the edge. The pin called both not-star. A negative
+  overall sign cannot happen (the cap runs counter-clockwise about the outward normal) and is
+  `Defect(Orientation)`.
+- **Other deviations from the pin.** Only `Surface::Plane` faces (a flat NURBS face is
+  `NotPlanar`). The centroid is by Gauss-Legendre (24 nodes per span) on Green's integrals, not
+  scx-mass (it has no face centroid). Faces between two solids or two voids are
+  `Refused(NotOnSolid)`. A flipped-sense face domes outward (sides swapped, traversal reversed).
+- **MK15b and the pole (note 23).** `scx_make::face` refused a NURBS side collapsed to a point
+  (`NurbsFace`); now it makes a pole: both ends one vertex, a collapsed edge, a line pcurve. The
+  dome does not call `face`, because `face` returns a separate sheet with its own edges and the cap
+  must share the body's. A test rebuilds each box-dome cap face with `face` on its own surface and
+  box and compares areas (1e-9). Seam closure (a whole smooth outline) stays unsupported in `face`.
+- **Counts.** Edges: scx counts the pole as an edge, the pin does not, so the circle top gains
+  2 edges (seam, pole) and the box top 8 (4 meridians, 4 poles); faces and vertices as the pin
+  (+0/+1 and +3/+1). Work per call (proof spans examined / cap control points): box 4/24,
+  pentagon 5/30, circle 4/27, teardrop 5/33, slot 7/45. Nothing existed before to compare with.
+  Test times in debug: 0.4 s to 3 s, all in `scx_mass`.
+- **Truth.** All volumes (2/3)Ah to 1e-9 relative (box, pentagon, slot, teardrop, half ellipsoid,
+  spherical cap), apex height exact, every sampled cap point below the apex, `scx_check` class
+  Solid. Unit tests: a double root stays `Unproven` after exactly `1 + 2 * 8` spans; a simple root
+  is `Mixed`.

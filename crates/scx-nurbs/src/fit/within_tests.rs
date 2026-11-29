@@ -3,7 +3,7 @@
 //! analytic source, or from a B-spline source's own exact evaluation), never against the pin's
 //! output. The pin's `within.rs` tests are ported; the analytic sources are new.
 
-use super::within::{Work, search, search_by};
+use super::within::{Unplugged, Work, search, search_by};
 use super::*;
 use crate::{Approach, KnotVector, NurbsCurve};
 use scx_num::budget::{Budget, Stop};
@@ -361,7 +361,9 @@ fn the_verdicts_search_is_every_spans_to_the_bit() {
             };
             let run = |work| {
                 let mut budget = Budget::unlimited();
-                let f = search_by(source, &aim, most, work, &mut budget, &Stop::new()).unwrap();
+                let none = None::<&mut Unplugged>;
+                let f = search_by(source, &aim, most, work, none, &mut budget, &Stop::new());
+                let f = f.unwrap();
                 (format!("{f:?}"), budget.used())
             };
             let ((every, every_used), (verdict, verdict_used)) =
@@ -841,5 +843,161 @@ fn hostile_input_is_refused_never_a_panic() {
     ] {
         assert_eq!(e.kind(), scx_num::error::ErrorKind::Refused);
         assert!(!e.name().is_empty() && !e.to_string().is_empty());
+    }
+}
+
+/// FT1's hull bound as a caller's certificate: the same distance the search takes for a
+/// polynomial source, so the plugged search makes the same fits.
+struct Hull<'a>(&'a NurbsCurve<3>);
+
+impl SpanCertificate<3> for Hull<'_> {
+    type Error = FitError;
+
+    fn certify(
+        &mut self,
+        fit: &NurbsCurve<3>,
+        spans: &[Extent1d],
+        _: f64,
+        _: &mut Budget,
+        _: &Stop,
+    ) -> Result<Vec<Certified>, FitError> {
+        let by = crate::deviation::distance_by_span(self.0, fit)?;
+        Ok(spans
+            .iter()
+            .map(|s| Certified {
+                bound: by
+                    .iter()
+                    .filter(|d| d.from >= s.min() && d.to <= s.max())
+                    .fold(0.0, |m: f64, d| m.max(d.bound)),
+                lower: 0.0,
+                method: scx_num::cert::Method::Bernstein,
+                floor: false,
+            })
+            .collect())
+    }
+}
+
+/// FT1's hull bound, but a round with a span past the aim left unproved: each span's bound
+/// infinite, its hull bound standing in for what it is known to reach (as FT5's sampled
+/// first look).
+struct LooseHull<'a>(Hull<'a>);
+
+impl SpanCertificate<3> for LooseHull<'_> {
+    type Error = FitError;
+
+    fn certify(
+        &mut self,
+        fit: &NurbsCurve<3>,
+        spans: &[Extent1d],
+        within: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<Certified>, FitError> {
+        let mut out = self.0.certify(fit, spans, within, budget, stop)?;
+        if out.iter().any(|c| c.bound > within) {
+            for c in &mut out {
+                (c.lower, c.bound) = (c.bound, f64::INFINITY);
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// A round left unproved once a span is known past the aim ranks by what each span is known
+/// to reach: the same fits as the proved search, the same last fit.
+#[test]
+fn a_round_known_past_ranks_by_what_spans_reach() {
+    let source = through(&analytic(Circle, 0.0, 2.0), 30);
+    let aim = FitAim {
+        within: 1e-5,
+        degree: 3,
+        start: None,
+        end: None,
+    };
+    let own = fit_within(&source, &aim, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let mut loose = LooseHull(Hull(&source));
+    let plugged = fit_within_by(
+        &source,
+        &aim,
+        &mut loose,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert_eq!(plugged.curve, own.curve);
+    assert_eq!((plugged.fits, plugged.ended), (own.fits, Ended::Within));
+    assert_eq!(plugged.spans, own.spans);
+}
+
+/// A certificate that answers `count` bounds of `bound`, each a floor or not.
+struct Fixed {
+    count: Option<usize>,
+    bound: f64,
+    floor: bool,
+}
+
+impl SpanCertificate<3> for Fixed {
+    type Error = FitError;
+
+    fn certify(
+        &mut self,
+        _: &NurbsCurve<3>,
+        spans: &[Extent1d],
+        _: f64,
+        _: &mut Budget,
+        _: &Stop,
+    ) -> Result<Vec<Certified>, FitError> {
+        let c = Certified {
+            bound: self.bound,
+            lower: 0.0,
+            method: scx_num::cert::Method::Interval,
+            floor: self.floor,
+        };
+        Ok(vec![c; self.count.unwrap_or(spans.len())])
+    }
+}
+
+/// FT5's plug: a caller's certificate in place of the source's distance. FT1's own bound,
+/// plugged, gives the same fits as the search's; a floor ends the search at once; a wrong
+/// count of bounds or a negative one is refused as a defect.
+#[test]
+fn a_plugged_certificate_drives_the_same_search() {
+    let source = through(&analytic(Circle, 0.0, 2.0), 30);
+    let aim = FitAim {
+        within: 1e-5,
+        degree: 3,
+        start: None,
+        end: None,
+    };
+    let own = fit_within(&source, &aim, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let mut hull = Hull(&source);
+    let plugged = fit_within_by(
+        &source,
+        &aim,
+        &mut hull,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert_eq!(plugged.curve, own.curve);
+    assert_eq!((plugged.fits, plugged.ended), (own.fits, Ended::Within));
+    assert_eq!(plugged.spans, own.spans);
+    let fit_by =
+        |c: &mut Fixed| fit_within_by(&source, &aim, c, &mut Budget::unlimited(), &Stop::new());
+    let floored = fit_by(&mut Fixed {
+        count: None,
+        bound: 1.0,
+        floor: true,
+    })
+    .unwrap();
+    assert_eq!((floored.fits, floored.ended), (1, Ended::Floor));
+    for (count, bound) in [(Some(0), 0.0), (None, -1.0), (None, f64::NAN)] {
+        let e = fit_by(&mut Fixed {
+            count,
+            bound,
+            floor: false,
+        })
+        .unwrap_err();
+        assert!(matches!(e, FitError::Defect { .. }), "{e:?}");
     }
 }
