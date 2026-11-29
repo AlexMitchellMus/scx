@@ -70,7 +70,7 @@ const EVALUATION_WIDTH: f64 = 3.0e-14;
 const START_PANELS: u32 = 8;
 /// The panels the series' integral starts as: its coefficients are smooth, and the ellipse
 /// bound on a wide panel is what splits it.
-const SERIES_START_PANELS: u32 = 4;
+const SERIES_START_PANELS: u32 = 16;
 /// The most panels one integral may take (certified or seed).
 const MAX_PANELS: usize = 4096;
 /// The narrowest panel a certified integral halves.
