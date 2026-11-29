@@ -763,6 +763,7 @@ version = "0.1.0"
 dependencies = [
  "scx-algo",
  "scx-bodyq",
+ "scx-boolean",
  "scx-brep",
  "scx-curve",
  "scx-num",
@@ -826,6 +827,11 @@ dependencies = [
 [[package]]
 name = "scx-mesh"
 version = "0.1.0"
+dependencies = [
+ "scx-algo",
+ "scx-brep",
+ "scx-num",
+]
 
 [[package]]
 name = "scx-num"
@@ -930,6 +936,7 @@ dependencies = [
  "scx-brep",
  "scx-check",
  "scx-curve",
+ "scx-hlr",
  "scx-mass",
  "scx-num",
  "scx-nurbs",
@@ -970,6 +977,14 @@ dependencies = [
 [[package]]
 name = "scx-taper"
 version = "0.1.0"
+
+[[package]]
+name = "scx-teeth"
+version = "0.1.0"
+dependencies = [
+ "scx-num",
+ "scx-nurbs",
+]
 
 [[package]]
 name = "scx-tess"

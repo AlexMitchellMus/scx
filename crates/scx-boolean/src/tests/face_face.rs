@@ -20,10 +20,10 @@ use crate::geom::{Operands, Side};
 use crate::{BooleanError, BooleanUnsupported};
 
 fn ff(a: &Brep, b: &Brep) -> (Interference, FaceFace) {
-    let i = run(a, b).unwrap();
+    let mut i = run(a, b).unwrap();
     let f = face_face(
         Operands { a, b },
-        &i,
+        &mut i,
         &mut Budget::unlimited(),
         &Stop::new(),
     )
@@ -325,10 +325,10 @@ fn crossed_cylinders_have_no_closed_form_here() {
     let doc = Document::default();
     let a = cyl([0.0; 3], Z, X, 1.0, 1.0, doc);
     let b = cyl([-2.0, 0.0, 0.5], X, Z, 0.5, 4.0, doc);
-    let i = run(&a, &b).unwrap();
+    let mut i = run(&a, &b).unwrap();
     let e = face_face(
         Operands { a: &a, b: &b },
-        &i,
+        &mut i,
         &mut Budget::unlimited(),
         &Stop::new(),
     )
@@ -348,8 +348,8 @@ fn face_face_is_deterministic_and_mirrors_under_a_swap() {
     let once = |a: &Brep, b: &Brep| {
         let mut budget = Budget::unlimited();
         let ops = Operands { a, b };
-        let i = interfere(ops, &mut budget, &Stop::new()).unwrap();
-        let f = face_face(ops, &i, &mut budget, &Stop::new()).unwrap();
+        let mut i = interfere(ops, &mut budget, &Stop::new()).unwrap();
+        let f = face_face(ops, &mut i, &mut budget, &Stop::new()).unwrap();
         (i, f, budget.used())
     };
     let (i1, f1, w1) = once(&a, &b);

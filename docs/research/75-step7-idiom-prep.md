@@ -6506,3 +6506,202 @@ Open:
 - A whole-turn face whose fit is off its seam: write the seam's two pcurves as one iso line of the kind when the seam's curve is within its reach of that line. That would install the face instead of keeping it; it belongs to the pcurve writer.
 - A filter on which kinds to rebuild (curved only), if RP8 wants one.
 - Faces of a sphere with two poles use the first pole for z; a face with a pole that is not the kind's pole is not handled by the frame choice and would come back `Pcurve` (`PoleNeedsEdge`).
+
+### 13.71 BO27 as built (11-29)
+
+Two equal cylinders whose axes cross at right angles (the Steinmetz solid, DT4's
+`meet-equal-crossed-cylinders`) stopped at `Defect(LooseSection)` for `intersect` and for all
+three Booleans, whatever each frame's x direction. The SSI is right: for equal cylinders whose
+axes meet, `miller_goldman` gives the two ellipses cut by the bisecting planes, cuts them at the
+two branch points where they cross (the surfaces are tangent there), and returns the branch
+points as `Tangent` answer points. The fault was in stage 4: `sections` cuts a curve only at
+merged points, and a branch point inside both faces (on no edge) was none. Each ellipse piece
+ended there at no merged point, which is `LooseSection`.
+
+- **Branch points are merged points.** Stage 4 (`faceface::branches`) takes each branch
+  point of a pair's answer (`Found::branches`: the closed forms' `Tangent` points, and the
+  general intersector's `Crossing` nodes since SM9) that ends one of its open curves, lies
+  inside both faces (`face_foot`,
+  `UvSide::Inside`) and at no merged point the pair already has near. It makes it a merged point
+  with no anchor and on both faces (`On::Face`), numbered after stage 3's, and adds it to the
+  pair's near list, so the pieces end there. `face_face` now takes the `Interference` mutably and
+  appends these points to its list, so imprint makes each one a vertex inside both faces. Four
+  section edges meet at it, and the trace, the build and `contract` take that as it is. A branch
+  point on a face's boundary is a stage-3 point already (an edge touching the other face). One
+  outside a face ends no kept piece.
+
+The results match the closed forms and pass `scx_check::contract`
+(`tests/crossed_cylinders.rs`): ∩ volume `16 r^3 / 3` with area `16 r^2` and two vertices; ∪
+volume `2 pi r^2 L - 16 r^3 / 3` with area `2 (2 pi r L + 2 pi r^2) - 16 r^2`; and `a - b` volume
+`pi r^2 L - 16 r^3 / 3` with the area of `a`. These hold for r 1 and 1.7, over four pairs of
+frame x directions (seams crossing the sections, through the branch points, tilted, and mixed),
+and are bitwise deterministic over two runs. `a - b` is two pieces that touch at the two branch
+points; `pinch` links them as it should. DT4's case passes `t_slice7`, and its gap entry is
+gone.
+
+Rejected:
+
+- **Making the SSI return each ellipse uncut, with the branch points as plain points.** The
+  pieces would then be closed curves through a point where two faces' vertices must be. The
+  Boolean would still need the point as a merged point to split them, and the four pieces would
+  only be found later.
+- **Merging the branch point in stage 3.** Stage 3 sees edges against faces. A branch point
+  lies on no edge, so it is known only once the pair's surfaces are intersected.
+
+The neighbours, after merging SM9 (the general intersector answers the quartic
+cylinder-cylinder pairs). Unequal radii 1 and 0.7 (frames `zz`), and axes offset by 0.3 with
+radius 0.5 through radius 1 (frames `zx`), build all three Booleans. Their volumes match a
+Simpson quadrature of the slice area to 1e-5 (`z = d - r cos t` makes the integrand smooth),
+and they pass `contract` (`the_traced_neighbours_meet_quadrature`). With other frames, and
+for equal radii offset or radii 1 against 0.99, they stop in SM9's ground: `Uncertified`,
+`Unsupported(Pcurve)`, `Defect(Build)`, `Defect(Loops)`, `Defect(Seeds)`. The outcomes and work
+are the same with and without BO27, so these are open rows for the general intersector's
+owner, not this stage.
+
+Measured: the Boolean's `report.work`, before (main's `scx-boolean` sources, with SM9) and
+after, over 80 crossed-cylinder runs (5 geometries, 4 frames, `intersect` and ∪/−/∩) and 9
+references. Only the 16 equal runs change (+44,480 in total). Every neighbour's outcome and
+work is the same, and the references do not change: cylinder against block 170/170/170, block against cylinder
+170/2942/170 (∪/−/∩). The 16 equal cases (four frames, by `intersect` and ∪/−/∩), all
+`LooseSection` before, now do work: `intersect` 29 to 53, ∪ and ∩ 57 to 112, and − about 10.7k
+to 11.6k. Stage 4 adds one filter over a pair's answer points. A branch point costs two
+`face_foot` calls, and only where one ends a curve.
+
+Open:
+
+- **Cost of nesting.** The − results cost about 200 times their ∪ and ∩. All of it is in
+  `build::shells` → `pinch::nest`, which measures volumes when a result has more than one shell
+  set (here two pieces). The block-minus-cylinder reference (2942 against 170) and BO26's coaxial
+  cylinder-sphere (§13.52) show the same cost, which predates BO27.
+- **Traced neighbours by frame.** Unequal and offset crossings build under some frames and
+  stop under others (`Uncertified`, `Pcurve`, `Build`, `Loops`, `Seeds`). This is the same with
+  and without BO27, and belongs to SM9's owner.
+- **`HornPole` on reuse** (§13.52 open) was not taken. It is in the imprint's pole map, not in
+  stage 4.
+
+### 13.69 MK10b as built (11-29)
+
+The rail lofts and the two-rail sweep now plug into MK10's `Guides` seam (13.57). The guided loop
+places the stations, certifies each rail's spans and raises a wall unproved at the cap; MK10b only
+supplies the rails' nodes and the stations.
+
+API (`scx_make::loft`).
+
+- **`loft_rails(sections, &Loft, rails, RailFit, tolerance, &Document, budget, stop) ->
+  Result<Made<LoftFaces>, MakeError>`**, with `MAX_RAILS = 16`.
+- **`sweep_two_rails(profile, &[rail; 2], RailFit, tolerance, &Document, budget, stop) ->
+  Result<Made<RailSheet>, MakeError>`**. `RailSheet { face, certificate: LoftCertificate }`:
+  rail 0 is on the sheet's `u = 0` edge, rail 1 on `u = 1`.
+- **New `LoftRefusal` variants**, each with its name: `Rails { count }`, `RailCrossing { rail, at:
+  WireAt, fault: RailFault }`, `OffSection { rail, section }`, `RailsMeet { section }`,
+  `Shrinks { span }`, `RailsInLine { span }`, `RailsTooClose { span }`, `Turning { span }`,
+  `ProfileClosed`, `ProfileOffRails`, `RailsOpposite`, `ChordShrinks { f }`, `NoTravel { f }`.
+- **Inside the crate.** `loft_guided` is split into `check_tolerance`, `guided` (the loop past its
+  checks) and `rounds` (the loop on given starting wires and a given skin), so the sweep runs the
+  same loop on its own wires and open skin. `sweep::rail::crossing_at` gives a rail's single
+  crossing of a plane through a point.
+
+How it works.
+
+- **The guided point on a section** is the closest point of the section's placed pieces, read in
+  closed form. A line piece projects; an arc reads its angle and turns it into the loft's own
+  parameter through the conic spans the loft writes (equal spans of at most a quarter turn, each
+  with `tan(a / 2) = (2 s - 1) tan(h / 2)`). So a node's `u` is the curve's own parameter, which
+  the unit test checks to 1e-12 on arcs of a quarter, a half and two and a half quarters.
+- **A station** `f` of the way across a span is the plain skin's row there. Each rail's guided
+  `u` is taken `f` of the way between the span's two (the shorter way round the loop). The rail
+  is crossed with the plane through that point, square to the sections' normals turned `f` of the
+  way, and the crossing is nudged by the end nudges `f` of the way between.
+- **One or two rails** move the row's control points by the pin's affine station map (weights
+  kept). One rail turns and sizes about the row's centroid and shifts along the loft by the rail's
+  lead. Two rails move with the first, turn and size with the line between them, and lean to
+  follow the second.
+- **Three or more rails** first refine the sections to `max(8, rails)` spans, then warp each
+  station: one affine fit of the guided points, then an inverse-multiquadric field for the rest.
+- **The two-rail sweep** is the NURBS Book §10.4 birail. The profile is put on `[0, 1]`, and run
+  the other way if its start is on the second rail. Each rail's node is at `u = 0` or `u = 1`,
+  with `t` mapped linearly from `f`. The skin is open, with `Edge::Point` ends and degree
+  `min(3, wires - 1)`. The face comes from `nurbs_face`. A sheet left unproved at the cap carries
+  one `Raise`, at the worst unproved bound.
+
+Measured (release build, one thread, the new tests).
+
+| case | wires | raised | time |
+|---|---|---|---|
+| frustum on one straight rail, 1e-6 | 2 | 0 | 113 us |
+| four bulging rails on a square, 1e-3 | 3 | 0 | 3.87 ms |
+| six rails on a circle frustum, 1e-6 | 2 | 0 | 203 us |
+| birail planar strip (each orientation), 1e-6 | 2 | 0 | 30 to 71 us |
+| birail diverging, Scale and Stretch, 1e-6 | 2 | 0 | 64 and 34 us |
+| birail curved pair, 1e-3 | 5 | 0 | 1.65 ms |
+
+Alongside, (a): `span_bound` (scx-surface `certificate/span.rs`) now decides a piece by Newton's
+foot from the segment's middle, then by a certified branch and bound over patches built once
+(256 pieces), and only then by the global inversion.
+
+| | before | after |
+|---|---|---|
+| bowed loft | 34.09 ms | 16.44 ms |
+| `span_bound` calls | 511 | 511 |
+| global inversions | 511 | 0 |
+| per call | about 64 us | about 16 us |
+| frustum loft | 45.1 us | 39 to 42 us |
+
+Alongside, (b): boxing whole conic spans in place of the quarter-turn cut. Measured on this
+branch before BR12 landed:
+
+| | bowed | frustum | CIRCLES3 per loft | CIRCLES3 measure | walls |
+|---|---|---|---|---|---|
+| with the quarter cut | 35.31 ms | 176.9 us | 199.3 us | 35.46 ms | 4 |
+| without | 18.09 ms | 42.2 us | 27.06 us | 16.86 ms | 1 |
+
+BR12 (13.72) made the same change on main, through `Curve::enclose_over` and NURBS control hulls,
+and also covered `cells.rs`'s edge box. So this branch takes main's version and keeps only the
+numbers.
+
+Case for and against each choice.
+
+- **The closed-form closest point, not a numeric foot on the loft's curve.**
+  - For: it is exact, and the `u` it gives is the curve's own parameter, so a node needs no
+    inversion.
+  - Against: it depends on how `nurbs` writes arcs. The unit test pins that link.
+- **One `Raise` at the cap, not the pin's `RailPastStationCap` refusal.**
+  - For: it is MK10's rule. The caller gets the sheet with an honest accuracy, not nothing.
+  - Against: a caller who wanted a refusal must read `raised`.
+- **A reversed profile, not swapped rails.**
+  - For: rail 0 stays on `u = 0`, as the caller named it.
+  - Against: none found.
+- **One profile curve** (the pin takes a list of curves). Several would need joining first.
+  None of the truths uses more than one.
+- **The skin's degree fixed at `min(3, wires - 1)`.** That is the loft's own rule (`Plan::skin`)
+  with plain ends. A caller cannot choose it yet.
+
+Tests (none removed).
+
+- `tests/loft_rails.rs`, from the pin's `tests/loft_rails.rs`:
+  - `:147` the frustum on one straight rail: volume `7000 / 3` to 1e-9 relative, two wires, the
+    rail on the skin to 1e-9 sampled.
+  - `:454` four bulging rails: certified within 1e-3, each rail within 1e-3 sampled.
+  - `:498` six rails on a circle frustum: certified within 1e-6, sampled within 1e-6, and the wall
+    on `r = 5 + z / 2` on a grid.
+  - `:364` the refusals: tolerance, rail count, rails meeting, off the section, a short rail.
+- `tests/sweep_two_rails.rs`, from the pin's `tests/sweep_two_rails.rs`:
+  - the planar strip each way round (the closed form at `:130`): bounds at most 1e-9, the sheet
+    `(10 u, 20 v, 0)` to 1e-9;
+  - diverging rails: the far edge is the bump scaled by 2 across, and by 2 (`Scale`) or 1
+    (`Stretch`) in height, to 1e-9;
+  - the curved pair at 1e-3: stations added, nothing raised, the far corners exact;
+  - refusals: a closed profile, one off the rails, rails starting opposite ways.
+- The pin certifies at 1e-6, under the default 1e-5 resolution that `check_tolerance` refuses.
+  The tests therefore run on a document of resolution 1e-7. No bound is loosened.
+
+Open.
+
+- The pin's several-curve profile for the two-rail sweep.
+- A choice of skin degree for the rail lofts and the sweep.
+- The four-rail case is the slowest (3.87 ms), against 113 us for one rail. Its sections are
+  refined to eight spans and it takes a station, but how that time splits between the warp, the
+  skin and the certificate is not measured yet.
+
+Lint fix (MK10c, 11-29): the rail files now pass clippy. They use `scx_num::fmath` for `sin`,
+`cos`, `hypot` and `powi` (01 §8.3), and plain products for squares; no result changed.
