@@ -8102,9 +8102,8 @@ records what was measured so the next task starts from it.
   | --- | --- |
   | unit spheres 1 apart, NURBS/analytic and analytic/NURBS (seam on or off the circle) | stage 5, `no_exact_pcurve` |
   | NURBS sphere cut by a block face x = 1/2 (cap) | stage 5, `no_exact_pcurve` |
-  | bicylinder r 2 / 1.5 and tpipe, NURBS pipe | stage 5, `no_exact_pcurve` |
+  | bicylinder r 2 / 1.5 and tpipe, NURBS pipe; bicylinder both NURBS | stage 2, `nurbs`: an analytic edge against the NURBS pipe, the curve-NURBS search `Undecided` (t 0.2, 0.667) |
   | spheres NURBS/NURBS | stage 4, `ssi_pair` `Uncertified` at (0.5, 0, 0.866): on the circle at a seam |
-  | bicylinder both NURBS | stage 4, `ssi_pair` `Unresolved` 8e-6 at (2, 0, 1.5): both circles' knot u = 1/2 |
   | analytic sphere against a NURBS block | stage 4, `ssi_pair` `Uncertified` on the circle at the block's plane face |
 
   `nurbs_volumes` (ignored) judges each against its closed form (lens `5 pi/12`, cap
@@ -8128,4 +8127,7 @@ records what was measured so the next task starts from it.
   bounded (the pcurve writer and the imprint's trace need the face to be treated as
   closed in u, or the twin given a periodic domain); (3) the `Trace` defect after the fits
   with the seam away; (4) NURBS/NURBS `Uncertified` and `Unresolved` at seams and knots in
-  `general::intersect`; then the fallback goes back in and `nurbs_volumes` is un-ignored.
+  `general::intersect`; (5) stage 2's curve-NURBS search (`nurbs_hits`) leaving a box
+  `Undecided` for the branch cylinder's edges against the NURBS pipe (after main's
+  `to_nurbs` turn and slack; before that merge these reached stage 5, and both-NURBS
+  stopped at stage 4 `Unresolved` 8e-6 at both circles' knot u = 1/2); then the fallback goes back in and `nurbs_volumes` is un-ignored.
