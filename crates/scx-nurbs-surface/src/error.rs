@@ -288,6 +288,16 @@ pub enum EnclosureCause {
         /// The enclosure of the weight function.
         weight: Ivl,
     },
+    /// The `axis` range of the box is not the point `at` of an expansion taken one point
+    /// wide in that direction, which holds only the orders a point needs there.
+    OffExpansion {
+        /// The direction.
+        axis: ParamAxis,
+        /// The range `[lo, hi]` given.
+        range: [f64; 2],
+        /// The expansion's point in that direction.
+        at: f64,
+    },
 }
 
 impl EnclosureCause {
@@ -300,7 +310,8 @@ impl EnclosureCause {
             Self::NotAPiece { .. }
             | Self::BoxNotFinite { .. }
             | Self::BoxOutside { .. }
-            | Self::BelowContinuity { .. } => ErrorKind::Refused,
+            | Self::BelowContinuity { .. }
+            | Self::OffExpansion { .. } => ErrorKind::Refused,
         }
     }
 
@@ -313,6 +324,7 @@ impl EnclosureCause {
             Self::BoxOutside { .. } => "box_outside_domain",
             Self::BelowContinuity { .. } => "box_crosses_rough_knot",
             Self::WeightsNotPositive { .. } => "weights_not_proved_positive",
+            Self::OffExpansion { .. } => "box_off_expansion",
         }
     }
 }
@@ -351,6 +363,14 @@ impl fmt::Display for EnclosureCause {
                 f,
                 "the weights are not proved positive over the box: [{}, {}]",
                 weight.lo, weight.hi
+            ),
+            Self::OffExpansion {
+                axis,
+                range: [lo, hi],
+                at,
+            } => write!(
+                f,
+                "the {axis} range [{lo}, {hi}] is not the point {at} the expansion is taken at"
             ),
         }
     }

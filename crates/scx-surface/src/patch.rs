@@ -21,11 +21,14 @@ use core::ops::{Add, Div, Mul, Sub};
 use crate::Surface;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
+use scx_num::jet::SurfaceJet;
 use scx_num::ring::Ring;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{
+    About, EnclosureCause, Expansion, NurbsSurface, NurbsSurfaceError, ParamAxis,
+};
 
 /// A surface's point and partials to order 2: over a uv box, each an enclosure
 /// (`T = Ivl`, what [`Patch::jet`] gives), or at a point (`T = f64`).
@@ -165,6 +168,24 @@ impl<'s> Patch<'s> {
         j.is_finite().then_some(j)
     }
 
+    /// The patch expanded at the middle of `u x v` ([`Near`]), for the jets (`N = 2`) or the
+    /// first partials (`N = 1`) over boxes about that point; `None` where a NURBS piece
+    /// cannot be expanded (a range not finite). A NURBS expansion taken one point wide in a
+    /// direction holds only the orders a point needs there, so a box wider there is enclosed
+    /// on its own, as [`Patch::jet`] encloses it.
+    pub fn near<const N: usize>(&self, u: Ivl, v: Ivl) -> Option<Near<'s, N>> {
+        let expansion = match (self.surface, self.home) {
+            (Surface::Nurbs(n), Home::Span(span)) => {
+                Some(n.expansion::<N>(span, [u, v], About::Middle).ok()?)
+            }
+            _ => None,
+        };
+        Some(Near {
+            patch: *self,
+            expansion,
+        })
+    }
+
     /// The jet at a point (each part a narrow enclosure).
     #[cfg(test)]
     pub fn jet_at(&self, u: f64, v: f64) -> Option<Jet> {
@@ -172,10 +193,62 @@ impl<'s> Patch<'s> {
     }
 }
 
+/// A patch expanded at one point: the jets over the boxes a Krawczyk test asks for about it
+/// (a box, the box grown, its middle) share a NURBS piece's expansion there
+/// ([`NurbsSurface::expansion`]), so each costs its Taylor sums and quotient alone. The bits
+/// are those of [`Patch::jet`] over the box the expansion was taken from, and over another
+/// box an enclosure as certified (the Taylor form about a nearby point: rounding apart). An
+/// analytic kind shares nothing: its jets are [`Patch::jet`]'s.
+#[derive(Clone, Debug)]
+pub struct Near<'s, const N: usize> {
+    patch: Patch<'s>,
+    expansion: Option<Expansion<'s, 3, N>>,
+}
+
+impl Near<'_, 2> {
+    /// The jet over `u x v`, as [`Patch::jet`] encloses it.
+    pub fn jet(&self, u: Ivl, v: Ivl) -> Option<Jet> {
+        let Some(e) = &self.expansion else {
+            return self.patch.jet(u, v);
+        };
+        let j = match e.partials_over([u, v]) {
+            Ok(j) => jet_of(&j)?,
+            // Off a one-point direction of the expansion: the box's own enclosure.
+            Err(NurbsSurfaceError::Enclosure(EnclosureCause::OffExpansion { .. })) => {
+                return self.patch.jet(u, v);
+            }
+            Err(_) => return None,
+        };
+        j.is_finite().then_some(j)
+    }
+}
+
+impl Near<'_, 1> {
+    /// The point and first partials over `u x v`, as [`Patch::jet1`] encloses them.
+    pub fn jet1(&self, u: Ivl, v: Ivl) -> Option<Jet1> {
+        let Some(e) = &self.expansion else {
+            return self.patch.jet1(u, v);
+        };
+        let j = match e.partials_over([u, v]) {
+            Ok(j) => jet1_of(&j)?,
+            // Off a one-point direction of the expansion: the box's own enclosure.
+            Err(NurbsSurfaceError::Enclosure(EnclosureCause::OffExpansion { .. })) => {
+                return self.patch.jet1(u, v);
+            }
+            Err(_) => return None,
+        };
+        j.is_finite().then_some(j)
+    }
+}
+
 fn nurbs_jet(n: &NurbsSurface<3>, span: [usize; 2], u: Ivl, v: Ivl) -> Option<Jet> {
-    let j = n
-        .partials_over_piece::<2>(span, [u, v], About::Middle)
-        .ok()?;
+    jet_of(
+        &n.partials_over_piece::<2>(span, [u, v], About::Middle)
+            .ok()?,
+    )
+}
+
+fn jet_of(j: &SurfaceJet<[Ivl; 3], 2>) -> Option<Jet> {
     let g = |i, k| j.get(i, k).map(|[x, y, z]| Vec3::new(x, y, z));
     Some(Jet {
         p: g(0, 0)?,
@@ -188,9 +261,13 @@ fn nurbs_jet(n: &NurbsSurface<3>, span: [usize; 2], u: Ivl, v: Ivl) -> Option<Je
 }
 
 fn nurbs_jet1(n: &NurbsSurface<3>, span: [usize; 2], u: Ivl, v: Ivl) -> Option<Jet1> {
-    let j = n
-        .partials_over_piece::<1>(span, [u, v], About::Middle)
-        .ok()?;
+    jet1_of(
+        &n.partials_over_piece::<1>(span, [u, v], About::Middle)
+            .ok()?,
+    )
+}
+
+fn jet1_of(j: &SurfaceJet<[Ivl; 3], 1>) -> Option<Jet1> {
     let g = |i, k| j.get(i, k).map(|[x, y, z]| Vec3::new(x, y, z));
     Some(Jet1 {
         p: g(0, 0)?,
