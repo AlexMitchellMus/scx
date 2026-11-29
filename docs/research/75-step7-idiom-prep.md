@@ -4378,3 +4378,37 @@ Open questions:
 2. Chains whose steps have different frames get a looser stretch box, and can be refused `MeetsAxis` near the axis when the body is valid. Should the stretch bound move to a per-edge closed form?
 3. A face with no curved edge (a whole sphere or torus) under a bend has no `near`. The face's surface could supply one.
 4. VM2's bend takes lines along the axis and along `u`, and the unbend lines along the axis and through it; a line in a plane `v = v0` at a slant (a wedge's edge) has an exact image too (a line, turned), but no rule yet, so such a body is `Unsupported(Curve)`.
+
+### 13.43 BO20 as built (11-28)
+
+`boolean(a, b, op, cx)` returns the closed form when `a` and `b` are the same `&Brep`
+(`core::ptr::eq`), with no stage run: union and intersection give `a` again (built from
+`a.edit()`, ids kept, `Done.changes` empty), and the difference gives the empty body (every
+face, edge, vertex and shell of `a` removed from the draft, so `changes` lists them as
+removed; only the outside region stays). `combine`, `boolean_given` and the other entries take
+arbitrary rules and facts and are not shortcut. The resolution check still runs first
+(`Refused(OtherDocument)`), so the shortcut never answers where the pipeline would refuse.
+
+**Identity versus equality.** 75 §7 says "`ptr::eq`, or equal body ids in one document after
+04's id rules". `Brep` carries no body id yet, so only `ptr::eq` is built; the id test is added
+when bodies get ids. A clone, a second build and a translated copy are distinct operands and
+run the pipeline.
+
+**Tests** (`scx-boolean/tests/same_body.rs`, 4): same body under union and intersection keeps
+ids, counts and the closed-form volume (block, cylinder, sphere, torus); same body minus itself
+is empty and leaves the operand unchanged; the other-resolution refusal survives; and a clone
+and a rebuilt body give the closed-form volume under union and intersection and an empty
+difference through the full pipeline (no case was refused or failed).
+
+**Choices, for and against.**
+- `ptr::eq`, not structural equality or `Arc::ptr_eq` on the shared cells. For: cheap, no
+  false positive; a clone is another operand, as 75 says, and BO10's idempotence tests cover
+  the pipeline. Against: a caller holding a clone gets the slow path.
+- The empty result is built from `a.edit()` with everything removed, not `Draft::new()`. For:
+  `changes` reports the removals and lineage stays consistent with every other result. Against:
+  linear in the body's entities (a removal each), nothing next to a pipeline run.
+- The shortcut is in `boolean` only. For: the rule is then known to be a plain Boolean.
+  Against: `combine(a, a, Rule::of(op))` takes the pipeline.
+
+**Added work.** On the path where `a` and `b` are different, one pointer comparison. The
+same-body path does one entity walk of `a` for a difference and none for union or intersection.

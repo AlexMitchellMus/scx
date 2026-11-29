@@ -2,14 +2,14 @@
 //! [`boolean`]: the operation's signature, and the stages built so far.
 
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, FaceId};
+use scx_brep::{Brep, Edge, Face, FaceId, Region, Shell, Vertex};
 use scx_num::budget::{Budget, Stop};
 
 use crate::build::build;
 use crate::cells::Rule;
 use crate::classify::classify;
 use crate::contact::{Span, Touched, interferences};
-use crate::error::{BooleanError, BooleanRefusal};
+use crate::error::{BooleanDefect, BooleanError, BooleanRefusal};
 use crate::faceface::{FaceFace, face_face};
 use crate::geom::{Operands, Side};
 use crate::given::{Given, Incidences};
@@ -66,7 +66,49 @@ pub fn boolean(
     op: BooleanOp,
     cx: &mut Cx<'_>,
 ) -> Result<Done<NoItems>, BooleanError> {
+    if core::ptr::eq(a, b) {
+        return same_body(a, op, cx);
+    }
     run(a, b, &Rule::of(op), &Incidences::NONE, cx)
+}
+
+/// `a` combined with itself: the closed form, with no stage run (75 §7, BO20). A union or an
+/// intersection of a body with itself is the body (ids kept, `changes` empty), and the
+/// difference is the empty body, every entity of `a` removed. Only the same `&Brep` counts:
+/// a copy is another operand and goes through the pipeline.
+fn same_body(a: &Brep, op: BooleanOp, cx: &Cx<'_>) -> Result<Done<NoItems>, BooleanError> {
+    if a.resolution() != cx.doc.resolution() {
+        return Err(BooleanError::Refused(BooleanRefusal::OtherDocument {
+            operand: Side::A.operand(),
+        }));
+    }
+    let mut draft = a.edit();
+    if op == BooleanOp::Subtract {
+        let faces: Vec<_> = a.faces().map(Face::id).collect();
+        let edges: Vec<_> = a.edges().map(Edge::id).collect();
+        let vertices: Vec<_> = a.vertices().map(Vertex::id).collect();
+        let shells: Vec<_> = a.shells().map(Shell::id).collect();
+        let regions: Vec<_> = a.regions().map(Region::id).collect();
+        for f in faces {
+            draft.remove_face(f);
+        }
+        for e in edges {
+            draft.remove_edge(e);
+        }
+        for v in vertices {
+            draft.remove_vertex(v);
+        }
+        for s in shells {
+            draft.remove_shell(s);
+        }
+        for r in regions {
+            draft.remove_region(r);
+        }
+    }
+    let (body, changes) = draft
+        .finish(cx.doc)
+        .map_err(|_| BooleanError::Defect(BooleanDefect::Build))?;
+    Ok(Done::new(body, changes, Report::empty(0)))
 }
 
 /// The selection `rule` over the cells of `a` and `b`, built in `a.edit()` as [`boolean`]
