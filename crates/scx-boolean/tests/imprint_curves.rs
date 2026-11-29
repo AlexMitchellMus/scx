@@ -341,3 +341,120 @@ fn what_has_no_exact_pcurve_here_is_unsupported() {
         BooleanError::Unsupported(BooleanUnsupported::Cut(CutUnsupported::Surface(wall)))
     );
 }
+
+/// A 10 by 10 by 1 block turned `deg` degrees about z, and its top face; and the point of
+/// the top at `(u, v)` in the block's own axes.
+fn turned(deg: u32) -> (Brep, FaceId, impl Fn(f64, f64) -> Point3) {
+    let t = f64::from(deg).to_radians();
+    let (c, s) = (fmath::cos(t), fmath::sin(t));
+    let doc = Document::default();
+    let axes = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(c, s, 0.0),
+    )
+    .unwrap();
+    let made = block(&axes, [10.0, 10.0, 1.0].map(Length::from_mm), &doc).unwrap();
+    let at = move |u: f64, v: f64| Point3::new(c * u - s * v, s * u + c * v, 1.0);
+    (made.body, made.faces.top, at)
+}
+
+#[test]
+fn curves_ending_on_others_cut_them_at_any_turn() {
+    // Turned, a segment's end on an edge or on another cut, or a meet at a circle's touch,
+    // lands a rounding off it: the meet is the end, and the end cuts what it lies on
+    // (81 §12). Each case at every 5 degrees; before, a third of them were refused as
+    // dangling or lost their cuts.
+    for deg in (0..360).step_by(5) {
+        let (body, top, at) = turned(deg);
+        let seg = |a: (f64, f64), b: (f64, f64)| {
+            let l = Line::through(at(a.0, a.1), at(b.0, b.1)).unwrap();
+            Cut::over(Curve::Line(l), Extent1d::new(0.0, 1.0).unwrap())
+        };
+        let across = |v: f64| {
+            Cut::whole(Curve::Line(
+                Line::through(at(-1.0, v), at(11.0, v)).unwrap(),
+            ))
+        };
+        let ring = |r: f64| {
+            let o = at(5.0, 5.0);
+            Cut::whole(Curve::Circle(
+                Circle::new(frame([o.x, o.y, o.z]), Length::from_mm(r), Sense::Forward).unwrap(),
+            ))
+        };
+        let third = 10.0 / 3.0;
+        let cases: [(&str, Vec<Cut>, Vec<f64>); 5] = [
+            (
+                "end on an edge",
+                vec![seg((third, 0.0), (third, 10.0))],
+                vec![100.0 / 3.0, 200.0 / 3.0],
+            ),
+            (
+                "vee",
+                vec![seg((0.0, 5.0), (5.0, 5.0)), seg((5.0, 5.0), (5.0, 10.0))],
+                vec![25.0, 75.0],
+            ),
+            (
+                "tee",
+                vec![across(5.0), seg((third, 5.0), (third, 10.0))],
+                vec![50.0 / 3.0, 100.0 / 3.0, 50.0],
+            ),
+            (
+                "touching r 0.5",
+                vec![ring(0.5), across(5.5)],
+                vec![0.25 * PI, 45.0, 55.0 - 0.25 * PI],
+            ),
+            (
+                "touching r 4",
+                vec![ring(4.0), across(9.0)],
+                vec![16.0 * PI, 10.0, 90.0 - 16.0 * PI],
+            ),
+        ];
+        for (name, cuts, mut want) in cases {
+            let r = run(&body, top, &cuts).unwrap_or_else(|e| panic!("{name} at {deg}: {e:?}"));
+            want.sort_by(f64::total_cmp);
+            assert_areas(&r, &want);
+            let doc = Document::default();
+            let settings = Settings::new();
+            let mut scratch = Scratch::new();
+            let stop = Stop::new();
+            let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            scx_check::contract(&r.done.body, &cx, scx_check::Contacts::Refused)
+                .unwrap_or_else(|e| panic!("{name} at {deg}: {e:?}"));
+        }
+    }
+}
+
+#[test]
+fn touching_circles_are_not_answered_yet() {
+    // Two circles touching, outside or inside: four edges leave the touch in one direction,
+    // and stage 5 traced them wrong (an uncut face, a disc of the wrong area) or not at all
+    // at most turns of a 17 degree touch (81 §12). Refused rather than answered wrong, at
+    // every turn and direction.
+    for deg in (0..360).step_by(5) {
+        let (body, top, at) = turned(deg);
+        let ring = |u: f64, v: f64, r: f64| {
+            let o = at(u, v);
+            Cut::whole(Curve::Circle(
+                Circle::new(frame([o.x, o.y, o.z]), Length::from_mm(r), Sense::Forward).unwrap(),
+            ))
+        };
+        for dir in [0.0_f64, 17.0, 45.0] {
+            let (c, s) = (fmath::cos(dir.to_radians()), fmath::sin(dir.to_radians()));
+            let outside = [
+                ring(5.0 - 1.5 * c, 5.0 - 1.5 * s, 1.5),
+                ring(5.0 + 2.0 * c, 5.0 + 2.0 * s, 2.0),
+            ];
+            let inside = [ring(5.0, 5.0, 4.0), ring(5.0 + 3.0 * c, 5.0 + 3.0 * s, 1.0)];
+            for cuts in [outside, inside] {
+                assert_eq!(
+                    run(&body, top, &cuts).err(),
+                    Some(BooleanError::Unsupported(BooleanUnsupported::Cut(
+                        CutUnsupported::Touching([0, 1])
+                    ))),
+                    "{dir} at {deg}"
+                );
+            }
+        }
+    }
+}
