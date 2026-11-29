@@ -6254,3 +6254,98 @@ pin's limit). Coons' net writer moved into a shared `from_net` (positive weights
   trimming overhangs; overlapping curves are caught only by `MAX_LEAVES`; replacing the
   crossing search by Step 5's curve-curve intersector, or switching it to Newton once a
   run is isolated (it now halves to the zone, the bulk of the units).
+
+### 13.80 MK11c as built (11-29)
+
+Builder MK11c: the Gordon crossing search (13.66) stops halving once a pair of pieces
+isolates its crossing, in `crates/scx-make/src/patch/gordon.rs`. No API change; results
+and bounds are bit-identical on every measured network.
+
+- **Isolation by convexity.** A pair of boxes is kept as a leaf, not halved, when the
+  squared distance `g(s, t) = |a(s) - b(t)|^2 / 2` is proved strictly convex over it: both
+  curves C1 there (no knot of multiplicity at least the degree strictly inside either
+  piece), and the Hessian's enclosure from `jet_over::<Ivl, 2>` positive definite
+  (`F = a - b`, `h11 = |a'|^2 + a''.F`, `h22 = |b'|^2 - b''.F`, `h12 = -a'.b'`; `h11.lo > 0`,
+  `h22.lo > 0`, `(h11.lo h22.lo - h12^2).lo > 0` in intervals). A strictly convex `g` has at
+  most one minimum over the box, so one descent from the box finds it. Leaves that are small
+  (both diagonals within the zone, as before) are still grouped into runs.
+  - For: one interval jet a pair, no new dependency; the proof is the same kind as the gap
+    test's (outward-rounded enclosures), and it holds for rational curves, so lines, conics
+    and free curves share it. A crossing pair of lines is one pair of boxes.
+  - Against (Krawczyk on the gradient): it proves a unique zero of `grad g` in the box, which
+    needs the minimum inside; a crossing on a box's edge, or a near miss whose minimum lies
+    just outside, fails Krawczyk and halves on, where convexity needs no zero inside and
+    keeps the box. Krawczyk's Jacobian enclosure is this same Hessian, so it costs no less.
+  - Against (cone test, non-overlapping tangent cones): proves at most one intersection, not
+    one closest pair, so near misses within the zone would still halve to the zone; the
+    closest pair is what the zone and `Order` read.
+- **Candidates and joining.** Each convex leaf gives a candidate from `closest` over that
+  leaf, each run of small leaves one from its best leaf as before; candidates further than
+  the zone apart are dropped. Candidates are joined (union-find) when the enclosure of
+  `|a(s) - b(t)|` over the box spanning their parameters is within the zone, and each joined
+  group is one crossing, its closest candidate. This keeps a crossing on a split of the
+  search (found by two neighbouring leaves) one crossing, and two crossings of one pair
+  apart (a sup over a box spanning both is above the zone).
+  - For: joining reads the same zone the search does; neighbours on a split reduce to one.
+  - Against: two genuine crossings within one zone of each other on both curves join into
+    one, which the small-leaf runs did as well (same as 13.66).
+- **`closest`.** Gauss-Newton with an active set: a parameter at its bound whose step points
+  out is held and the other solved alone; at most `CLOSEST_STEPS` (64) steps, each with
+  backtracking halving (at most `CLOSEST_HALVINGS`, 40) until the distance falls.
+  - For: a crossing at a box corner (curve ends, splits) converges instead of oscillating on
+    the clamp; deterministic.
+  - Against: two more constants; both far above what the tests use.
+- **Overlapping curves.** Still `Touching { u, v }` at `MAX_LEAVES`. Where the curves run
+  together their tangents are parallel, `h11 h22 - h12^2` is zero there and the Hessian is
+  never proved positive definite, so the new test never keeps such a pair: the search runs
+  to the leaf limit as before. The test does not catch overlap earlier. A cheaper refusal
+  would need a separate overlap proof (e.g. the gap test failing with tangents enclosed
+  parallel over a whole run), left open.
+- **The refit's 49 ms: shared certificate.** Throwaway timers showed the slanted refit's
+  time almost all in its certificates (about 48 of 50 ms a call; skins about 1 ms, curves
+  17 us), and inside `span_bound` almost all in rebuilding, on every call, the Bezier
+  patches of the whole 33 x 47 net and every patch's Bernstein forms, which a span between
+  two neighbouring sites mostly never touches. New `scx_surface::certificate::SpanCertificate
+  { new(surface, rail), bound(&mut self, a, b, tol, budget, stop) }` builds the patches, the
+  rail's spans and the knot lines once (at the first span) and each patch's forms when a
+  segment first lands in it; `span_bound` is now `SpanCertificate::new(..).bound(..)`, the
+  same arithmetic in the same order, and Gordon's `bound` uses one certificate a curve.
+  - For: nothing about the proof changes (same segments, same forms, same halvings and
+    inversions), so it stays certified and bit-identical; `&mut self` says the cache grows.
+  - Against: a patch's forms that cannot be built (`Defect`) are now reported only if a
+    segment lands in that patch, not for any patch of the surface: truer (the bound never
+    reads it), but a behaviour change on a defective net. A struct beside the function: the
+    function stays for one-span callers.
+  - Rejected: refitting a whole family at one degree (at least the cross degree) to shrink
+    the net. Lines raised to degree 2 lose the parametric correspondence the certificate
+    reads, and the slanted test failed with a bound of 1.0e-5 past its zone
+    (`crossings_off_common_parameters_are_refitted`).
+- **Measured against truth.** Every network's fit, per-curve bounds and surface (control
+  points, weights, knots, `Debug`) were dumped before (main) and after and compared byte for
+  byte: identical on all five. New tests: a crossing pair of lines is one box pair (budget 1),
+  crossing at (0.5, 0.5) to 1e-12; a parabola crossing a line exactly on a split of the
+  search is found once at (0.5, 0.5) to 1e-9 in under 100 units; overlapping lines give no
+  crossing; `curves_running_together_are_refused` (a v-curve laid along a u-curve of the
+  square network is `Touching { u: 0, v: 1 }`); `SpanCertificate` over four spans of a
+  cubic rail against a cylinder matches `span_bound` per span, bound and budget used.
+- **Work before and after.** Throwaway timers, release, min of 100 runs (20 for the refit),
+  before = main 1c7c77df measured back to back on the same machine (main's DF3b enclosures
+  already cut the units from 13.66's numbers); units include the certificates':
+
+  | network | before | after |
+  | --- | --- | --- |
+  | lines 3 x 3 (`Exact`) | 1702 us, 1209 units | 106 us, 21 units |
+  | parabolas 3 x 3 (`Exact`) | 2419 us, 1245 units | 945 us, 289 units |
+  | arcs-and-lines cylinder (`Exact`) | 1921 us, 1031 units | 531 us, 165 units |
+  | slanted refit (`Refitted { points: 8 }`, 33 x 47) | 48.4 ms, 1365 units | 3.5 ms, 237 units |
+  | flat square 8 x 8 (`Exact`) | 13.6 ms, 6168 units | 1.5 ms, 240 units |
+
+  Against 13.66's figures (1723, 4667, 21102 units) the units fall 82, 28 and 88 times. Other
+  `span_bound` callers (blends, guided lofts, sheet blends, Coons) do the same arithmetic as
+  before; they gain nothing until they share a certificate across spans.
+- **Removed on purpose.** None.
+- Open: overlapping curves still cost `MAX_LEAVES` box pairs before `Touching`; the other
+  multi-span `span_bound` callers (`loft/guide.rs`, Coons' sides) could share one
+  `SpanCertificate` a rail; the inversion inside `span_bound`'s halving still searches the
+  whole surface (not reached by these networks); replacing the crossing search by Step 5's
+  curve-curve intersector.

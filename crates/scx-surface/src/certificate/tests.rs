@@ -485,6 +485,37 @@ fn span_bound_lies_above_the_exact_distance() {
     assert!(seen <= b && b < 1.0, "{seen} {b}");
 }
 
+/// One certificate over several spans of a rail gives each span `span_bound`'s bound and
+/// budget, bit for bit, though it builds the patches once.
+#[test]
+fn span_certificate_matches_span_bound_over_spans() {
+    let (_, n) = wall();
+    let rail = curve(
+        &[
+            [10.2, 0.0, 1.0, 1.0],
+            [10.2, 5.6, 2.0, 1.0],
+            [5.6, 10.2, 3.0, 1.0],
+            [0.0, 10.2, 4.0, 1.0],
+        ],
+        3,
+        &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+    );
+    let nodes: Vec<Node> = (0..=4)
+        .map(|i| node(&n, &rail, f64::from(i) / 4.0))
+        .collect();
+    let mut shared = SpanCertificate::new(&n, &rail);
+    for w in nodes.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let (mut one, mut many) = (Budget::unlimited(), Budget::unlimited());
+        let alone = span_bound(&n, &rail, a, b, acc(0.3), &mut one, &Stop::new()).unwrap();
+        let got = shared
+            .bound(a, b, acc(0.3), &mut many, &Stop::new())
+            .unwrap();
+        assert_eq!(alone, got);
+        assert_eq!(one.used(), many.used());
+    }
+}
+
 /// A node off the rail's domain or the surface's is refused, typed.
 #[test]
 fn span_bound_refuses_nodes_off_the_domains() {

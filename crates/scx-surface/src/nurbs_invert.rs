@@ -230,6 +230,7 @@ fn nearest(
 
 /// One Bezier patch: its uv rectangle, its homogeneous points with their error bounds
 /// (`(p + 1) x (q + 1)`, row `i` along `u`), and the box of its control points.
+#[derive(Debug)]
 pub(crate) struct Patch {
     pub(crate) lo: Point2,
     pub(crate) hi: Point2,
