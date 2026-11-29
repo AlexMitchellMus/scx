@@ -9,6 +9,7 @@
 // intervals, the hub flank's involute form and the series' narrowing near the base circle.
 // Outline, hub-from-shaft and fillet-proof tests are TE2's and TE3's.
 //! Truths of the involute tooth, judged by closed forms.
+#![allow(clippy::panic)] // a test helper names the case it fails on
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
