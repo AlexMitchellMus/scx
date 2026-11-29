@@ -9031,6 +9031,220 @@ diff t_slice` (4 passed: `t_slice` and `t_slice7`, the groups that reach `contai
 
 | 11-29 | (For the owner's review) HL8b: a polyline edge's tight box side is its largest corner or end, read in closed form, and the boundary ray test tries four oblique rays after the four axis ones, so a point level with vertices on both its lines is told. Results unchanged, or tighter where the test answered `None` before (the cut ball's +y side, 2.5 -> 1.0) | T-pipe view 284 -> 32 ms, prepare 253 -> 0.5 ms (the cost was one 30,233-point intersection polyline, 1.7 ms per cell; the memo was not missing, §55.5's "warm" was one cold call in a five-call mean). Cut ball view 2.0 -> 0.25 ms. The polyline edge's budget units rise 160 -> 714, as the charge now follows the corners read (one unit per 256); counts and the work column unchanged elsewhere. Open: the boolean's 30k-point polyline, the memo's whole-curve key, the T-pipe's `Pending::Curve` drawing | 74 §55e |
 
+## 55g. HL8c as built (11-29)
+
+HL8c follows §55e.8's three open items: the memo key, the T-pipe's `hidden_lines`, and the
+boolean's long intersection polyline (diagnosis only).
+
+### 55g.1 Behaviour
+
+Results are the same as before. The `drawing_perf` lines, spans, hidden, pending and work
+columns are the same on all 45 rows. The T-pipe harness output is the same apart from times:
+the lines, the hidden and pending spans, and the units of every tight-box cell. Three costs go
+down:
+
+- A warm tight-box lookup on an Arc-held curve or surface no longer compares the whole curve.
+- On a plane, `intersect_curve` no longer builds the equation of a span that is far from the
+  plane.
+- Two loops that copied every control net now work in one buffer.
+
+### 55g.2 The memo key (part 1)
+
+The memo compared its entries with derived `PartialEq` on `EdgeIn` and `FaceIn`. Those types
+hold the edge's `Curve`, the face's `Surface` and its loops' pcurves. On the T-pipe that meant
+comparing a 23,337-point NURBS field by field on every warm lookup. Edge 7 took 41 to 50 µs
+warm, faces 0 and 5 took 81 to 96 µs (each replays its edges' pcurves), and `prepare` took
+about 190 µs warm.
+
+`EdgeIn` and `FaceIn` now implement `PartialEq` by hand (`crates/scx-bodyq/src/tight.rs`).
+`Curve::Nurbs`, `Curve2::Nurbs`, `Curve2::OnChart`, `Surface::Nurbs` and `Surface::Procedural`
+compare as `Arc::ptr_eq(a, b) || a == b`. Every other variant, the intervals and the margin
+compare with `==` as before. The T-pipe's pcurves are `Curve2::OnChart` over the polyline,
+which is why the `OnChart` arm matters.
+
+This is sound for two reasons:
+
+- The memo entry holds its own clone of the `Arc`, so that allocation cannot be freed and
+  reused while the entry exists, and the same address cannot point at a different curve.
+- The geometry behind an `Arc` is immutable, so pointer-equal means value-equal.
+
+When the pointers differ, the full comparison still decides. A rebuilt but equal curve
+therefore still hits.
+
+Rejected alternatives:
+
+- **An id plus a version on the curve.** This changes `scx-curve`'s types and every
+  constructor, and the change spreads to every crate that builds a curve.
+- **A hash computed once and carried with the curve.** This needs the same change. It also
+  still needs a full comparison on a hash match.
+
+The pointer test needs no API change, so it was chosen.
+
+### 55g.3 The T-pipe's `hidden_lines` (part 2)
+
+Most of the T-pipe's view is the three `Pending::Curve` edges. Each one runs
+`intersect_curve` of the 23,337-point polyline against the view's planes, and almost every
+span of the polyline is far from the plane in question. Callgrind (20 views, the T-pipe
+harness) put `isolate` at 99% of `hidden_lines`. Inside `isolate`, the per-span work was:
+building the Bézier form and its derivative, finding roots and turns, and calling
+`certify_far`. `curve_spans` (localising every net) took most of the rest.
+
+**Far spans skipped (`crates/scx-surface/src/intersect/nurbs_curve.rs`).** The new
+`beyond_plane(net, 2 * tol)` holds when, for one sign, every Bézier point of the span
+satisfies both of these, with its own error bounds `ez`, `eh`:
+
+- `h - eh > 0`
+- `sign * z - ez > 2 tol * (h + eh)`
+
+Here `z` is the local plane distance, from the same axes that `curve_spans` uses. By the
+convex hull, the span is then farther than `2 tol` from the plane throughout, on one side.
+
+For such a span, `isolate` does not build the span's forms, roots, turns or `certify_far`. It
+still pushes the span's entries (`flat = false`, zero slopes, `beyond = true`), and it keeps
+`stop.check` and the charge of 2 units. A knot between two skipped spans gives no probe.
+
+Why the results do not change:
+
+- Every event that such a span could give is far.
+- Far events only separate near runs. Classification sees only the near runs.
+- Boundary probes and `End` events stay as separators.
+
+The one place where an answer can change is a span whose `certify_far` used to come back
+undecided. It now passes on per-point error bounds, which are tighter than the max-error test.
+That change is from no answer to a certified answer. No such case appears in the suite or on
+the perf parts.
+
+**Allocation cuts (bit-identical arithmetic):**
+
+- `nurbs_invert::spans` reuses one de Boor buffer per call instead of `window.to_vec()` for
+  each blossom.
+- `certificate::curve_spans` localises each net in place through the new `local_point`
+  (`local_net` now maps it), instead of collecting a new `Vec` per span.
+
+### 55g.4 The intersection polyline (part 3, diagnosis only)
+
+The T-pipe's intersection edge (pipe x² + y² = 4, branch x² + z² = 2.25) is a degree-1 NURBS
+with 23,337 points on current main. HL8b measured 30,233 points on an older main. It comes
+from `scx-ssi`'s field path, `crates/scx-ssi/src/general/zeros.rs`, in `Zeros::arc`. That
+function lays out the vertices of one graph square's arc at column roots, with a uniform
+spacing set by a curvature bound `k` over the whole square.
+
+Measured with temporary instrumentation (now removed): resolution zone 1e-5 and sag target
+2.5e-6. Each trace of the curve had these squares:
+
+| squares per trace | `over_s` | side | arc length in square | `k` | vertices |
+|---|---|---|---|---|---|
+| most | true | 0.125 | 1.0 | 2.0 to 3.06 | 317 to 392 |
+| 2 | false | 0.25 | 0.1048 | 2.5759e4 | 3,763 each |
+
+Together the two steep squares hold about 7,526 of a trace's 11,017 arc intervals, which is
+68%.
+
+**Cause.** In the two steep squares, `deriv_v` is not strictly signed, so `classify`
+(`zeros.rs`, the `strict_sign` tests) takes `Graph(false)`: the curve is a graph over the
+square's other parameter. In those squares `arc` computes:
+
+- `phi1 = -gs / gt` (45.7)
+- `phi2 = -(gss + 2 gst phi1 + gtt phi1²) / gt` (6.23e3)
+
+All of `gs`, `gss`, `gst` and `gtt` are interval bounds over the whole square, and so is `gt`,
+which is [0.298, 1.416]. The arc occupies only a strip of the square 0.1048 wide in sigma. The
+worst combinations of `|gs|` and `|gt|` therefore never occur on the curve. With
+`h_tau * j_tau` = 3.09, `lead` = 29.4 and `d2` = 7.55, `k` comes out four orders of magnitude
+above the curve's true curvature, and the uniform spacing then spends 3,763 vertices on 0.1
+units of length.
+
+**Ideal count.** The true curve has length L = 9.888 and greatest curvature 1.008. Uniform
+chords with sag 2.5e-6 need 2,220 intervals, and adaptive chords need 1,862. At sag 5e-6 the
+figures are 1,570 and 1,317. The emitted 23,337 is about 10.5 times the uniform count.
+
+**Cheapest certified alternative** (for the owner of `scx-ssi`'s field path): in `arc`, bound
+`k` per sub-strip of [sa, sb] instead of over the whole square. Restrict `p` to
+[s_i, s_{i+1}] × [0, 1] with the restriction error, as `certificate::restricted` does for a
+span, and allocate vertices per sub-strip, so the spacing becomes adaptive. A cruder form of
+the same fix is to split a square whose `k` is far above its neighbours' before laying out the
+arc. Either fix keeps the certificate (each sub-strip's bound encloses the curve there). From
+the two steep squares alone, either should cut the vertex count about 2.7 times. Overall the
+count should approach the adaptive figure of about 2k. A higher-degree certified fit would cut
+it further but is a larger change.
+
+This matters beyond HLR. In the T-pipe harness profile, the boolean's own imprint and
+`pcurve_of` over the polyline were 35 to 47% of the total.
+
+### 55g.5 Measurements
+
+Release builds on the main box. "Before" is main `ec02aeba` and "after" is this branch. The
+two were run back to back while the machine was heavily loaded (load average 45 on 32
+threads), so wall times vary by up to 10 times between runs. The instruction counts and units
+below are exact.
+
+`drawing_perf`: the lines, spans, hidden, pending and work columns are identical on all 45
+rows. The T-pipe's work stays 187,054. Its view time fell from 4.17 s to 1.34 s on that loaded
+run. On a quieter run of the harness earlier in the day, the T-pipe view fell from 28.5–30.1
+ms to 8.7 ms. Other rows' times were noise either way.
+
+Callgrind, T-pipe harness (`prepare` × 3, every tight-box cell cold and warm, 20 views):
+
+| | before | after |
+|---|---|---|
+| program total (Ir) | 16.87 G | 10.77 G |
+| `hidden_lines` (Ir) | 9.34 G | 3.25 G (2.9 times fewer) |
+| `isolate` (Ir) | 9.28 G | 3.20 G |
+| `spans_over` / `curve_spans` (Ir) | 2.94 G / 2.68 G | 2.55 G / 2.29 G |
+| `nurbs_invert::spans` (Ir) | 1.84 G | 1.44 G |
+
+After the change, `curve_spans` (localising every net of the polyline for each plane) is
+about 70% of what is left of `hidden_lines`.
+
+Tight-box cells, from the harness. Units are the same before and after. The quieter run gives
+the times; the loaded run gives the same ratios.
+
+| entity | units | warm µs before | warm µs after |
+|---|---|---|---|
+| T-pipe intersection edge 7 (23,337 points) | 552 | 41 to 50 | 1.2 |
+| T-pipe cylinder face 0 (edges replayed) | 822 | 82 to 96 | 2.7 |
+| T-pipe cylinder face 5 (edges replayed) | 690 | 81 to 95 | 1.4 |
+| circles, lines, planes | 132 / 6 / 132 | under 1 | under 1 |
+| `prepare`, one scratch, calls 2 and 3 | | about 190 | 5 to 7 |
+
+Cold times are unchanged (edge 7 about 260 µs on the quieter run).
+
+### 55g.6 Tests
+
+`a_long_polyline_far_from_a_plane_meets_it_only_where_it_comes_near`
+(`crates/scx-surface/tests/intersect_nurbs.rs`) uses a 600-span polyline that zigzags between
+1 and 2 units from the plane on either side. Most of its spans are skipped. It has:
+
+- a vertex on the plane (span 100), which gives one `Tangent` at t = 100;
+- a vertex 1.5 tol away (span 250), which gives no hit;
+- a crossing inside span 400 and one back inside span 500, each at the root of its span's
+  line.
+
+The test also checks that the budget charges at least 2 units per span, so a skipped span
+still charges. No test was removed or edited.
+
+### 55g.7 Gates (local)
+
+`cargo fmt --all --check`; `cargo clippy -p scx-bodyq -p scx-surface -p scx-hlr --all-targets --
+-D warnings`; `cargo nextest run -p scx-surface -p scx-bodyq -p scx-hlr -p scx-boolean` (1,065 of
+1,072 passed and none failed; the run was stopped with seven long `scx-boolean` algebra tests still
+running, which are left to the coordinator's full gate); `cargo test -p scx-difftest --test diff --
+t_curve_surface t_surface t_pcurve` (8 passed).
+
+### 55g.8 Open
+
+1. The polyline's vertex count (§55g.4) goes to the `scx-ssi` owner. It is the largest
+   remaining cost for every consumer of the T-pipe's intersection edge.
+2. `curve_spans` localises all 23,337 nets for every plane of every view. A plane-only path
+   could read the signed distance of each net from the plane directly (one dot product per
+   point instead of three), or cache the per-curve nets across the view's planes. Both keep
+   the arithmetic certified, but the second changes what `spans_over` returns. Left for a
+   later item.
+
+### 55g.9 Proposed 04 row
+
+| 11-29 | (For the owner's review) HL8c: the tight-box memo compares Arc-held curves and surfaces (`Curve::Nurbs`, `Curve2::Nurbs`, `Curve2::OnChart`, `Surface::Nurbs`, `Surface::Procedural`) by pointer first and by value only when the pointers differ; on a plane, `intersect_curve` skips a span whose Bézier points all lie beyond twice the tolerance on one side (no forms, no probe between two such spans, units unchanged). | For: T-pipe warm lookups 41-96 µs to 1-3 µs, `prepare` warm 190 to 6 µs, `hidden_lines` 2.9 times fewer instructions (view about 29 to 9 ms); results and units unchanged on all 45 perf parts; sound because the memo keeps its Arc clone alive and geometry is immutable; no API change, whereas an id and version or a carried hash would change `scx-curve` everywhere. Against: a pointer-unequal but equal curve still pays the full comparison. The 23,337-point polyline comes from `scx-ssi`'s `Zeros::arc` laying out vertices against a whole-square curvature bound (k 2.6e4 on two steep squares, 68% of the vertices); proposed fix per sub-strip, routed to the `scx-ssi` owner. | 74 §55g |
+
 ## 56. BW7 as built (11-29)
 
 `scx_bodyq::thin_places(&Brep, below: Length, &mut Budget, &Stop) -> Result<Vec<ThinPlace>,

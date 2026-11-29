@@ -404,6 +404,8 @@ fn halves(c: &[Hb]) -> (Vec<Hb>, Vec<Hb>) {
 /// `c`: `(a, b, points)` for every span `[a, b]` of positive length, in order.
 pub(crate) fn spans(t: &[f64], p: usize, c: &[Hb]) -> Vec<(f64, f64, Vec<Hb>)> {
     let mut out = Vec::new();
+    // De Boor's levels, one buffer for every blossom.
+    let mut d: Vec<Hb> = Vec::with_capacity(p + 1);
     for s in p..c.len() {
         let (a, b) = (knot(t, s), knot(t, s + 1));
         if a.partial_cmp(&b) != Some(Ordering::Less) {
@@ -415,7 +417,8 @@ pub(crate) fn spans(t: &[f64], p: usize, c: &[Hb]) -> Vec<(f64, f64, Vec<Hb>)> {
         let points = (0..=p)
             .map(|k| {
                 // The blossom f(a^(p - k), b^k): de Boor's levels, level r at its argument.
-                let mut d = window.to_vec();
+                d.clear();
+                d.extend_from_slice(window);
                 for r in 1..=p {
                     let x = if r <= p - k { a } else { b };
                     for j in (s - p + r..=s).rev() {
