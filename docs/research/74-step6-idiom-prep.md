@@ -8735,3 +8735,123 @@ nextest set 833 passed, 21 skipped, `t_slice` 4 passed.
 2. A traced silhouette's crossing with a curved pcurve has neither a trim nor a meet (HL4's
    `Undecided::TrimCurve`).
 3. §55.4 finding 3 (`contains_uv` returning `None` at a boundary vertex's level) is unchanged.
+
+## 56. BW7 as built (11-29)
+
+`scx_bodyq::thin_places(&Brep, below: Length, &mut Budget, &Stop) -> Result<Vec<ThinPlace>,
+ThinError>` in `crates/scx-bodyq/src/thin.rs`, new (the pin has no thin-place query).
+`ThinPlace { faces: [FaceId; 2], closest: BoundaryGap, under: Under, across: Across }`;
+`Under::{Proved, Level}`; `Across::{Material, Air, Undecided}`; `ThinError::{Short(Box<Cut>),
+Query(BodyqError)}` with `Cut { faces, reached: BoundaryGap, why: Short, found: Vec<ThinPlace> }`.
+It is built on BW3's `faces_contact` (§48); `contact.rs` is untouched.
+
+### 56.1 Behaviour
+
+- **The definition (Q4).** A thin place is a pair of one body's faces that share no edge and no
+  vertex and whose least distance is below `below`, with a certified bracket.
+- **Pairs.** Faces are taken in id order and every pair `i < j` is tried once. A pair whose faces
+  share a vertex (so every pair sharing an edge) is left out whole. A pair whose certified face
+  boxes are farther apart than `below` (the box distance less 8 ulps relative) is passed over at
+  no cost.
+- **Bracket.** Each remaining pair is one `faces_contact` call with `Aim::Decide { allowance:
+  below, width: coincidence }`. `Bracket::exceeds(below)` then says: above, not thin; at or under,
+  `Under::Proved`; undecided at the coincidence, `Under::Level` (reported, since it may be thin).
+- **Which side.** The region holding the witness's midpoint (`classify_point`) gives `Material`
+  (a thin wall) or `Air` (a narrow slot). A midpoint on the boundary (a witness along a third
+  face's rim, as on a slot's end cap) is tried again with the witness moved its own length square
+  to itself, four ways, kept only where both moved ends pass `face_contains` on their faces.
+  Still on the boundary, or no witness: `Undecided`.
+- **Budget.** All pairs share one budget, so the same body gives the same places and work. A
+  spent budget, `Stop`, or a bracket that cannot be cut finer gives `ThinError::Short` with the
+  pair it was on, what that pair reached, and the places found before it. A `below` that is not
+  finite and above zero is refused (`Tolerance`), and so is a body with no face (`EmptyBody`).
+
+### 56.2 Decisions
+
+- **Pairs that share a vertex are left out whole, not only near the shared edge (74 §2.3).** For:
+  "a pair of faces closer than `below` away from their common edge" needs a distance that leaves
+  out a neighbourhood of the edge, and how big a neighbourhood is a choice with no closed-form
+  truth (it scales with the dihedral angle). Whole exclusion is exact and matches Q4's wording
+  "opposite faces not sharing an edge". Against: a wedge thin near the edge its faces share, and a
+  thin fin made of two faces that meet at its tip, are not found (56.6 q1).
+- **The aim is a decision at `below`, not a width.** For: a pair well above `below` is decided
+  after a few pops, and only pairs near the threshold close to the coincidence. Against: a
+  reported place's bracket is only as narrow as the decision needed. A place proved under
+  `below` can be wider than the coincidence; callers wanting the gap itself call `faces_contact`
+  with a width.
+- **`Across` from the witness midpoint.** For: one point classification per place, and it tells
+  a thin wall from a narrow slot, which a "where is it thin" caller needs. Against: a curved gap
+  whose straight witness leaves the region between the faces can be misread; no case seen yet.
+- **The moved witness.** For: a witness on a slot's end cap rim, the closest points being on the
+  edges, left the slot `Undecided` on the first build; moving it square to itself puts the
+  midpoint inside the slot. Against: up to 8 `face_contains` and 4 extra classifications per
+  undecided place.
+- **`ThinError::Short` boxes its `Cut`.** `result_large_err` (the cut carries a `Vec` and a
+  `BoundaryGap`).
+
+### 56.3 Tests (`crates/scx-bodyq/tests/thin.rs`, 8; every truth a closed form)
+
+Every pair's bracket must hold the true gap to 1e-5 mm, be no wider, and have a witness no longer
+than its upper end.
+
+- **A slab** 10 x 10 x 0.5. With below 1 there is one place, top and bottom at 0.5, `Proved`,
+  `Material`. With below 0.4 there is none.
+- **Shared edges left out.** A block 10 x 7 x 0.5 with below 100 has exactly the three opposite
+  pairs, at 0.5, 10 and 7, all `Material`. The 12 pairs that share an edge are left out.
+- **At the threshold.** The slab with below 0.5 is `Proved` with its upper end at most 0.5, or
+  `Level` straddling it.
+- **A tube**, radii 5 and 4.5 and 20 long. There is one place, the two walls at 0.5 (coaxial;
+  BW3's level bound), `Material`.
+- **A slot** 2 wide, 4 deep and 30 long, in a block 20 x 10. With below 3 there are four `Air`
+  pairs at 2: the slot's walls, the two top faces, and each top face with the far slot wall. With
+  below 5 there are also three `Material` pairs at 4: the floor with the bottom, and each slot
+  wall with the bottom.
+- **Determinism.** The same places and the same work twice.
+- **A spent budget.** Half the full run's work gives `Short` with `Exhausted` and the places found
+  before it, a prefix of the full answer.
+- **Bad lengths.** 0, -1, NaN and infinity are each refused with `Tolerance`.
+
+### 56.4 Work (debug build, local box; units from the shared budget)
+
+| Body | Faces | below | Pairs tried | Units | Places | Time |
+|---|---|---|---|---|---|---|
+| slab | 6 | 1 | 1 | 13 | 1 | 3 ms |
+| slab | 6 | 0.4 | 0 (boxes apart) | 0 | 0 | 55 us |
+| slab | 6 | 0.5 | 1 | 13 | 1 | 5 ms |
+| block | 6 | 100 | 3 | 39 | 3 | 6 ms |
+| tube | 4 | 1 | 1 | 14 | 1 | 40 ms |
+| slot | 10 | 3 | - | 101 | 4 | 9 ms |
+| slot | 10 | 5 | - | 193 | 7 | 14 ms |
+
+The start is O(F²) box checks, which is nothing at these sizes but is the term that grows on a
+body of thousands of faces (56.6 q3). This is new code, so there is nothing before to compare.
+
+### 56.5 Deviations from 74
+
+- Pairs sharing a vertex or edge are left out whole, rather than only near the edge (56.2).
+- The leaf signature is `(&mut Budget, &Stop)`, not `&mut Cx`, as BW3.
+- The answer type is `ThinError` with `Cut` (the places found so far ride on `Short`).
+- `Across` is added.
+- Pairs come from O(F²) box checks, not a walk of the face tree against itself.
+
+### 56.6 Open questions
+
+1. Thin near a shared edge, such as a sharp wedge or a fin of two faces. Is it a distance that
+   leaves out a neighbourhood of the shared edge sized by the dihedral angle, or a separate
+   "sharp edge" query?
+2. A face thin against itself (one cylindrical face wrapped almost shut, a NURBS sheet folded
+   back) is not found, because self pairs are skipped. Is the self-distance away from the
+   face's own neighbourhood worth a search?
+3. The pairs: a self-walk of `Brep::face_tree` (pairs of nodes within `below`) in place of the
+   O(F²) start, once a body of thousands of faces wants it.
+4. `Across` reads one point. Should a curved gap whose witness leaves the region between the
+   faces be read along the witness?
+
+### 56.7 Checks
+
+`cargo nextest run -p scx-bodyq` (all pass), `cargo test --doc -p scx-bodyq`, and `cargo clippy
+-p scx-bodyq --all-targets -- -D warnings`, on the merged branch. No other crate changed.
+
+### 56.8 Proposed 04 row
+
+| 11-29 | (For the owner's review) BW7: `scx_bodyq::thin_places(&Brep, below, budget, stop) -> Vec<ThinPlace { faces, closest: BoundaryGap, under: Proved/Level, across: Material/Air/Undecided }>`, the pairs of one body's faces that share no edge or vertex and come within `below`. Each pair whose certified boxes come within `below` is decided against it by BW3's `faces_contact`; the witness midpoint's region says wall or slot. A short budget is `ThinError::Short` with the places found so far. | For: proved brackets from the contact search already trusted, closed-form truths (slab, tube, slot), and deterministic answer and work. Against: pairs sharing a vertex are left out whole, so a wedge thin near its edge and a face thin against itself are not found; the pairs come from an O(F²) start. | 74 §56 |
