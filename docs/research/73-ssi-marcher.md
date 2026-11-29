@@ -3003,3 +3003,40 @@ All in `general/field.rs` (module docs, "Critical cells").
   `apart::a_refusal_at_a_touch_names_the_touch`. It proved that a refused touch is named at
   the touch; that pair is now answered as a touch, so it cannot be refused. The NURBS spheres
   pair still proves it.
+
+### 26.4 Measurements
+
+SM10 corpus, release, main (`8e14ae56`, SM9 in) against `sm6c` merged with it, run one after
+the other on the same machine:
+
+| | pass | refused (singular, unresolved, untraced) | failed (incomplete, wrong topology, bad cert) | total |
+| --- | --- | --- | --- | --- |
+| main | 64 of 113 | 43 (5, 37, 1) | 6 (1, 5, 0) | 10.8 s |
+| sm6c | 68 of 113 | 39 (5, 33, 1) | 6 (1, 5, 0) | 13.1 s |
+
+No verdict is worse, and no certificate fails. The four that change, all from `ssi_unresolved`
+to a pass, with times as median of three, alternating the two builds:
+
+| case | main | sm6c | answer |
+| --- | --- | --- | --- |
+| `c3n_four_points` | 1.3 ms (refused) | 18.9 ms | 4 touches |
+| `c3n_parab_apex` | 0.28 ms (refused) | 2.1 ms | 1 touch |
+| `c7_tiny_loop_parab_1e-7` | 0.30 ms (refused) | 1.7 ms | touch within the coincidence |
+| `c8_sphere_cyl_through_poles` | 102 ms (refused) | 111 ms | 2 branches, cut at the poles |
+
+Unchanged verdicts: `y23_t6_ex1_tangent_line` (refused `ssi_singular`) 1,021 to 1,059 ms,
+about 4 percent, in the critical test on squares beside its tangent line; the rest within
+the runs' noise (`y23_t2_ex3` 7.04 s and 7.01 s, `c9n_deg6_circle` 198 and 192 ms; the full
+runs' 2.1 s gap on `y23_t2_ex3` did not repeat). Difftest `t_ssi`: 2 passed.
+
+### 26.5 Open questions
+
+- **The rounding floor at nodes.** Nodes need their saddle cells to span no more than the
+  coincidence, but `g`'s rounding gives `1e-6` to `3e-6`. Recentring the implicit form at the
+  candidate node (a translated frame, so `f` is evaluated small) would cut its rounding by the
+  ratio of the frame's offset to the node's neighbourhood. That is the likely way to answer
+  Viviani and the torus figure eight; touches would locate better too (decision 2).
+- **A node at a corner of four pieces** (decision 8).
+- **NURBS poles** (decision 9), from degenerate net rows.
+- **Still `ssi_unresolved` on the field path:** contacts of order above 2 (flat Hessian),
+  tangent curves (valleys the survey hands on), and curves along an extent's rim.
