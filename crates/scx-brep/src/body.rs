@@ -301,6 +301,11 @@ impl Boxes {
         self.body
     }
 
+    /// A read-only view of the face box tree.
+    pub(crate) fn face_tree(&self) -> FaceTree<'_> {
+        FaceTree { tree: &self.tree }
+    }
+
     /// The faces whose box meets `b`, and those with no box, in id order.
     pub(crate) fn faces_meeting(&self, b: Extent3d) -> Vec<FaceId> {
         let mut out = self.tree.unboxed.clone();
@@ -337,6 +342,71 @@ impl Boxes {
         t.faces.capacity() * size_of::<(FaceId, Extent3d)>()
             + t.unboxed.capacity() * size_of::<FaceId>()
             + t.nodes.capacity() * size_of::<Node>()
+    }
+}
+
+/// A finished body's face box tree, read-only ([`Brep::face_tree`](crate::Brep::face_tree)):
+/// the bounded faces' boxes (each [`Face::bounding_box`](crate::Face::bounding_box)) under a
+/// binary tree of boxes, at most four faces to a leaf, and the faces with no box beside it.
+/// Two descents over two bodies' trees find the pairs of faces near each other without
+/// meeting every pair.
+#[derive(Debug, Clone, Copy)]
+pub struct FaceTree<'a> {
+    tree: &'a Tree,
+}
+
+impl<'a> FaceTree<'a> {
+    /// The root, `None` when no face has a box.
+    #[must_use]
+    pub fn root(&self) -> Option<FaceNode<'a>> {
+        FaceNode::at(self.tree, 0)
+    }
+
+    /// The faces with no box (unbounded, or not enclosed), in id order.
+    #[must_use]
+    pub fn unboxed(&self) -> &'a [FaceId] {
+        &self.tree.unboxed
+    }
+}
+
+/// A node of a [`FaceTree`]: a box holding every face box under it.
+#[derive(Debug, Clone, Copy)]
+pub struct FaceNode<'a> {
+    tree: &'a Tree,
+    node: &'a Node,
+    at: usize,
+}
+
+impl<'a> FaceNode<'a> {
+    fn at(tree: &'a Tree, at: usize) -> Option<Self> {
+        tree.nodes.get(at).map(|node| Self { tree, node, at })
+    }
+
+    /// The box holding every face box under this node.
+    #[must_use]
+    pub const fn bounding_box(&self) -> Extent3d {
+        self.node.bx
+    }
+
+    /// The two children, `None` for a leaf.
+    #[must_use]
+    pub fn children(&self) -> Option<[FaceNode<'a>; 2]> {
+        if self.node.right == 0 {
+            return None;
+        }
+        Some([
+            Self::at(self.tree, self.at + 1)?,
+            Self::at(self.tree, self.node.right as usize)?,
+        ])
+    }
+
+    /// The faces under this node with their boxes, in tree order.
+    #[must_use]
+    pub fn faces(&self) -> &'a [(FaceId, Extent3d)] {
+        self.tree
+            .faces
+            .get(self.node.first as usize..self.node.end as usize)
+            .unwrap_or(&[])
     }
 }
 

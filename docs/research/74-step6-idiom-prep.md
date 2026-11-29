@@ -6056,7 +6056,7 @@ tests `crates/scx-bodyq/tests/reads.rs`, `crates/scx-planar/tests/polyline.rs`. 
 | `edge_curve` | `EdgeShape::Curve { curve, interval }` | exists |
 | `closest_to_point` (`closest_to_members`) | `closest_to_point(faces, edges, p)` with `Nearest::exact` | new |
 | `closest_to_curve` | not ported: a distance from a curve to a trimmed face is a bracket; the route is `contact` (BW3) on a wire body | open (45.5) |
-| `closest_faces` | `contact` (BW3) | BW3 |
+| `closest_faces` | `faces_contact` (BW3, 48): the boundary gap of two face lists, a bracket and its witness | BW3 |
 | `face_distances`, `face_surface_gaps`, `face_distances_within` | `closest_to_point` with one face; `face_uv` gap; `Brep::faces_meeting` plus `closest_to_point` | new / exists |
 | `rim_edges` | `rim_edges`: a face of the set on one side, one outside it on another; a seam is not a rim | new |
 | `outline_cuts` | hlr `outline` | HL3 |
@@ -6124,8 +6124,9 @@ outside it (a block face: 4 edge feet, each one budget unit).
 
 ### 45.5 Open questions
 
-1. `closest_to_curve` and `closest_faces` wait on `contact` (BW3); until then they have no scx
-   function. Is a wire-body probe for `contact` the right shape for a curve probe?
+1. `closest_faces` is `faces_contact` (BW3, 48). `closest_to_curve` still has no scx function:
+   is a wire-body probe for `contact` the right shape for a curve probe, or a list of curve
+   pieces like 48's edge pieces against a body's tree (48.6)?
 2. `Nearest::exact` for a cylinder, cone or sphere off the axis: prove it, so the common case is
    exact.
 3. `faces_against`'s vote is the pin's heuristic (a sum of dot products). With regions known, a
@@ -6502,6 +6503,175 @@ evaluations, about 40 in the skew-lines case. A root at a signed split costs the
 - PL6 fix: a root at an unsigned halving point is narrowed from both sides, where it used to be a half-curve bracket.
 
 Translation only: a turn's or a screw's rim (`n . v(p) = 0`) is MK8's open question. | For: exact images keep the kind and a closed-form parameter. Crossings are certified, with no samples or tolerance but the resolution. MK8 gets the split curves, the outline and the face leans in one call and one budget. Against: `sweep_rim` adds about 3.5 µs per face (+13-31 % over silhouettes plus outline), because it recognises each face's quadric a third time. NURBS curves and edge-on open conics wait on step 5. The rotational rim is not built. | 74 §47 |
+
+## 48. BW3 as built (11-28)
+
+`scx_bodyq::contact(&Brep, &Brep, Aim, &mut Budget, &Stop) -> Result<Contact, ContactError>` and
+`scx_bodyq::faces_contact(&Brep, &[FaceId], &Brep, &[FaceId], Aim, &mut Budget, &Stop) ->
+Result<BoundaryGap, ContactError>` in `crates/scx-bodyq/src/contact.rs`. `Contact { closest:
+BoundaryGap, interiors: Interiors }` with `Contact::meets(tol) -> Option<bool>`; `BoundaryGap {
+gap: Bracket, witness: Option<Witness> }`; `Witness { a: Foot, b: Foot }`; `Foot { entity: Entity,
+point: Point3 }`; `Interiors::{Overlap, Disjoint, Undecided}`; `ContactError::{Short { reached:
+BoundaryGap, why: Short }, Query(BodyqError)}`. The aim is `scx_surface::Aim` (a width, a verdict
+against a tolerance, or a decision), the bracket `scx_surface::Bracket`, as SU6's other brackets.
+`faces_contact` is the port of `closest_faces` (§45.1). One read is added to scx-brep:
+`Brep::face_tree() -> FaceTree` with `FaceNode::{bounding_box, children, faces}` and
+`FaceTree::{root, unboxed}`, the box tree `faces_meeting` already walks, so that two bodies' trees
+can be descended together.
+
+### 48.1 Behaviour
+
+- **One search.** A best-first search over pairs of parts, one of each body. A part is a node of
+  the face tree, a cell of one face (a uv box with its certified 3D box and its side of the face's
+  boundary) or a piece of one edge (a span of its curve). The heap orders by (lower bound, face
+  ids, order made), so the same input gives the same pairs, answer and work. The pair on top
+  splits its larger part (node into children or its faces' uv boxes, cell into quarters, piece
+  into halves). A cell the face's boundary proves `Outside` is dropped.
+- **Lower bounds, all proved and rounded down.** (1) Box to box. (2) The gap between the two
+  parts' certified ranges along the line joining their box centres (`Surface::range_along` for a
+  cell; for a piece the mean-value form `n.C(m) + n.C'(T).h`, intersected with `n.C(T)`); second
+  order as parts shrink. (3) For a sphere or cylinder cell, the other part's least reach along the
+  normal less the radius. (4) For two round parts (cylinder or sphere cell, circle piece), the
+  gap between their axes or centres less their radii: exact for coaxial or concentric parts,
+  where (1)-(3) only close as the cells shrink. The bracket's lower end is the least bound left on
+  the heap.
+- **Set aside, and edges joining.** The least distance between two boundaries is at points that
+  are each on an edge or where both partials are square to the joining line. A pair whose cell
+  straddles its face's boundary (`Near`), is not on a domain end (pole, apex), and whose enclosed
+  `(S - q).S_u` or `(S - q).S_v` keeps one sign over the cell and the other part's box, holds no
+  such point inside the face: it is set aside. The first time a body sets one aside, its edges
+  join the search as whole pieces against the other body's tree (and against the other's edges
+  once it has them). Without this a least on an edge is found only by cells shrinking along the
+  edge to the aim's width, which is what filled memory (48.4).
+- **Witness.** From a cell's centre inside its face (or a piece's middle) the point is projected
+  onto the other part and back, three rounds; a foot outside its face is replaced by the nearest
+  point of its edges and vertices, so every kept point is on the boundary, and the distance is
+  rounded up. When a move is longer than 0.9 of the move before (alternating projections crawl at
+  a tangency), a line search along the move follows: doubling up to 40 steps, then a golden
+  section with reuse.
+- **Interiors.** Apart: a point of each solid shell classified in the other body decides.
+  Touching: a vertex, or a probe beside the witness stepped against both outward normals, inside
+  both proves `Overlap`; a plane (the witness normals and nearby plane faces) that both bodies'
+  certified supports keep apart to coincidence proves `Disjoint`; else `Undecided`. A witness foot
+  on an edge has a normal when the edge lies in one face (a seam or a pole's edge). A sphere
+  face's support is bounded by its sphere as well as its uv box's range.
+- **Budget** (R6). One unit per pair split, cell or piece made, edge brought in, projection and
+  range read. A spent budget, `Stop`, or a bracket that cannot be cut finer gives
+  `ContactError::Short` with the bracket and witness reached (R8: the leaf takes `(&mut Budget,
+  &Stop)`).
+
+### 48.2 Decisions
+
+- **One search with a set-aside rule, not a face-by-face distance.** For: no `distance_bound`
+  per surface pair (SU6) is needed; every surface with `box_over` and `range_along` takes part,
+  NURBS included; the set-aside rule is a theorem about critical points, not a tolerance. Against:
+  a cell on a domain end is never set aside (the end is no edge, the least may sit there with
+  nonzero partials), so a sphere's pole still closes only by shrinking cells; `Inside` cells are
+  not tried (they close by their own bounds; trying them would cost the partials' enclosure on
+  every pop).
+- **Edges are brought in lazily.** For: boxes against boxes, spheres apart and coaxial walls never
+  set anything aside and pay nothing; a body brings its edges in once. Against: a body with many
+  edges pays one unit per edge times the other's tree roots on its first set-aside, which roughly
+  doubles the pops on the block cases (48.4), though they stay under a millisecond.
+- **Level bounds for round parts only.** For: coaxial cylinders, a circle edge in a cylinder, and
+  concentric spheres are the cases where box and range bounds stall at the padding; they close
+  exactly. Against: torus and cone have no level bound yet (48.6).
+- **The witness line search.** For: a sphere touching a face closed in 60 pops, where
+  alternating projections crawled sublinearly (the pole is the touch point) and the search hit
+  103 208 pops and failed. Against: a slow-converging start costs up to 80 extra projections;
+  measured worst so far is the sphere-over-face test, whose pops are dominated by the round bounds,
+  not the witness.
+- **`ContactError` with `Short { reached, why }`, not a `Bracket` in an `Ok`.** For: an answer
+  that does not meet the aim is an error the caller must look at, and still carries what was
+  reached. Against: a caller wanting "the best you can do" matches on the error.
+- **`closest: BoundaryGap`, separate from `interiors`.** For: nested bodies have a boundary gap
+  (walls 15 apart) and overlapping interiors; both are reported, and `meets` combines them.
+- **Precision floor.** The bracket stops narrowing at a few ulps of the coordinates (the bounds
+  are rounded that much each way); an aim narrower than that, such as `Width(1e-15)` on bodies
+  of size 1, is `Short` with `why: Precision`. A cell whose side the boundary cannot decide
+  (`None`) is kept as `Near`.
+
+### 48.3 Tests (`crates/scx-bodyq/tests/contact.rs`, 20; truths are closed forms)
+
+The pin's 12 (`tests/contact_between_bodies.rs`): boxes touching, a nanometre apart, overlapping
+in a face, an edge resting on a face, interpenetrating, one inside another (walls 1 apart), far
+apart (bracket holds the corner distance), spheres apart (centres less radii, witness on the
+line of centres), crossing spheres (witness on the circle x = 0.75, |p| = 1), a cylinder crossing
+a box face, a cylinder against a box side (0.25 to 1e-6; the pin stalled at 0.2487), a peg in a
+hole (0.25 to 1e-6, `Disjoint`). The pin's three `closest_faces` tests (`measure.rs`): nested
+cylinders (15), spheres 5 and 8 at 20 (7, witness at (3, 4, 0) and (7.2, 9.6, 0)), chosen block
+faces (sqrt 22 at the corners; a face against itself 0). New: a sphere over a face in two frames
+(height less radius, foot under the centre, touching when lowered); chosen faces as far apart as
+their planes; a spent budget gives the bracket reached; bad aims and empty lists refused;
+determinism of answer and work, and the swap brackets agree. None removed.
+
+### 48.4 Work (before / after; debug build, each test alone, local box)
+
+Before is the branch at 11-28 (the search with box and range bounds only); its contact test
+binary grew to about 14 GB in a full run. The peg and the touching sphere were the growth:
+plate cells straddling the hole's circle bounded the gap at 0.25 less their size, so the search
+shrank cells along the whole circle to the aim's width; and the touching sphere's witness crawled,
+so the upper end never met the lower.
+
+| Test | Before | After |
+|---|---|---|
+| peg in a hole | fails, 39 268 pops, bracket [0.2297, 0.25] (6.7-24 s, memory unbounded without the cap) | passes: 519 + 23 060 pops, 17.9 s, 16.6 MB; 13 728 set aside, 12 level and 92 round bound wins |
+| boxes far apart | 0 + 19 pops, 7.9 MB | 0 + 55 pops, 0.01 s, 8.1 MB |
+| sphere over a face, touching | fails, 103 208 pops, [0, 6e-8] | 60 pops (frame 1), 149 (frame 2) |
+| sphere over a face, whole test | fails, 107 s, 99 MB | passes, 12.3 s, 45.5 MB |
+| crossing spheres | 5 467 pops, 35 s | 282 pops, 0.44 s |
+| spheres 5 and 8 | 6 127 pops, 12 s | 6 115 pops, 6.1 s |
+| nested cylinders | 1 + 2 pops, 10 level wins | the same |
+| box inside, nanometre, cylinder against box | 118, 93, 41 pops | 148, 200, 42 pops (edges brought in) |
+
+Level and round bound wins on the coaxial and concentric cases: nested cylinders 10 level, 0
+round; peg 12 level, 92 round; sphere over face 0 level, 124 515 round (the round bound carries
+that test). Every test stays under 50 MB; the 8 GB cap in the harness was never reached after.
+
+### 48.5 Changes outside scx-bodyq
+
+- **scx-brep `boundary.rs`: where `halve` splits.** The ray test (`Tree::side_at`) gave `None`
+  for a cell whose ray's halving landed level with the query point; it now splits at the first of
+  0.5, 0.375, 0.625, 0.4375, 0.5625 of the span whose point is not level (any split is exact; this
+  picks a decidable one). Cost: one point enclosure per halving step. No difftest compares
+  `side_at` directly; `t_bodies` and `t_slice` classify points through it and pass (48.7).
+- **`max_dimension` sweep.** `Extent3d::max_dimension()` is the largest absolute coordinate, not
+  the largest side. Wrong uses fixed: `scx-hlr` `scene.rs` (its doc says "the box's largest side":
+  now `max_length`), `scx-ssi` `general/field.rs` (a uv cell's size: now the larger of its two
+  lengths). Right as written (a coordinate's magnitude, for rounding or reach): `scx-bodyq`
+  `recognize/prism.rs` (documented reach) and `contact.rs` (`scale`, witness rounding),
+  `scx-hlr` `tolerance.rs` (documented largest coordinate), `scx-ssi` `general/march.rs` and
+  `march/certify.rs`, `scx-surface` `certificate/kind.rs` and `recognize.rs`, `scx-algo`
+  `geom/line.rs`, `geom/plane.rs` and `pseudo_box.rs` (rounding scales), `scx-curve`
+  `tangent.rs` (normalisation), `scx-num` internals, the difftests. Borderline:
+  `scx-bodyq` `tests/tight_box.rs` (a test's own scale; either reading passes).
+
+### 48.6 Deviations from 74 and open questions
+
+Deviations: the leaf signature `(&mut Budget, &Stop)` rather than a `&mut Cx`; `ContactError`
+rather than a bare bracket; `closest: BoundaryGap` beside `interiors`; edge pieces added, vertex
+parts only as collapsed edges; the scx-brep face-tree read; `range_along`/`box_over` plus the
+level and round bounds in place of SU6's `distance_bound`; the precision floor; a `None` side kept
+as `Near`; the scx-brep split change (48.5).
+
+1. `closest_to_curve` (45.5 q1): an edge piece is already a curve part; a curve probe could be a
+   list of pieces against a body's tree, without a wire body. Which shape?
+2. `flush_contact` (BW3b) and `thin_places` (BW7) build on this search; not started.
+3. Level bounds for torus and cone (a torus about its axis is a circle of circles).
+4. The line search's cost bound: worst case 80 projections per witness; not yet seen to matter.
+5. `side_at` can still be `None` where all four axis rays are level with real vertices; kept as
+   `Near`, which is sound but slower.
+6. A domain-end cell is never set aside; a sphere's pole against an edge closes by shrinking.
+
+### 48.7 Checks
+
+`cargo nextest run -p scx-bodyq -p scx-brep -p scx-hlr -p scx-ssi`, and the difftest groups that
+use those crates (`t_bodies`, `t_slice`, `t_mass`, `t_transform`, `t_pcurve_write`, `t_ssi`,
+`t_ssi_coaxial`), on the merged branch.
+
+### 48.8 Proposed 04 row
+
+| 11-28 | (For the owner's review) BW3: `scx_bodyq::contact(&Brep, &Brep, Aim, budget, stop) -> Contact { closest: BoundaryGap { gap: Bracket, witness }, interiors }` and `faces_contact` (the port of `closest_faces`): one best-first search over face-tree nodes, face cells and edge pieces of both bodies, bounded by certified boxes, ranges along the joining line, a round part's reach and the gap between round parts' axes or centres; a cell straddling its face's edge whose partials prove no interior least is set aside and the body's edges join; witnessed by projections with a line search. Interiors by shell classification, probes and separating planes; `Undecided` when unproved. Short of the aim is `ContactError::Short` with what was reached. | For: proved brackets on every surface kind with `box_over`/`range_along`; a least on an edge (peg in a hole) and a tangency (sphere on a face) close in bounded memory; deterministic answer and work. Against: no torus or cone level bound; a domain-end cell is never set aside; bringing edges in doubles the pops on block cases (still under 1 ms). | 74 §48 |
 
 ## 49. BW8c as built (11-28)
 
