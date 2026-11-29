@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{
     Brep, Changes, Document, EdgeId, EdgeShape, Entity, FaceId, FaceSide, LoopRecord,
-    PcurveWriteError, RegionId, ShellId, ShellRecord, UseGeom, VertexId,
+    PcurveWriteError, RegionId, ShellId, ShellRecord, UseGeom, UvSide, VertexId,
 };
 use scx_curve::Curve;
 use scx_mass::Sign;
@@ -88,6 +88,53 @@ pub(crate) struct Built {
     pub(crate) cells: Option<BTreeMap<RegionId, Membership>>,
 }
 
+/// Whether the result loses the tangent contact `e` at `side`'s face `of`: no kept piece
+/// of `of` is cut by `e`, yet one runs across `e`'s midpoint (inside it, or too near its
+/// boundary to tell). Where the pieces of `of` round `e` are all dropped (a cell's wall,
+/// or a face coincident with a kept face of the other side, in a walls build), the
+/// result has no face of `of` there to lose the contact in.
+fn loses(
+    m: &Imprint,
+    e: EdgeId,
+    side: Side,
+    of: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let pieces: Vec<_> = m
+        .pieces
+        .get(&(side, of))
+        .into_iter()
+        .flatten()
+        .filter_map(|&p| m.draft.face(p))
+        .collect();
+    if pieces
+        .iter()
+        .any(|f| f.uses().any(|u| u.record().edge == e))
+    {
+        return Ok(false);
+    }
+    let Some(EdgeShape::Curve { curve, interval }) =
+        m.draft.edge(e).and_then(scx_brep::Edge::shape)
+    else {
+        return Err(defect());
+    };
+    let at = curve.point(0.5 * (interval.min() + interval.max()));
+    for view in pieces {
+        let domain = view.uv_box();
+        let uv = view
+            .surface()
+            .invert(at, None, domain.as_ref(), budget, stop)
+            .map_err(|_| defect())?
+            .foot()
+            .at;
+        if !matches!(view.contains_uv(uv), Some(UvSide::Outside)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Selects, merges and finishes `m`'s draft for `rule`, `a`'s regions the cells `labels`
 /// says; with the cell of each of the result's regions where `cells` (a selection whose
 /// regions are each one cell: the merge's walls).
@@ -138,13 +185,6 @@ pub(crate) fn build(
     // A tangent line or circle that ends inside a face (BO22): a section, or an edge of
     // one side lying inside the other's face. That face's trace drops it as a cut that
     // dangles, so where both sides of it are kept the result would lose the contact.
-    let cut_by = |e: EdgeId, side: Side, of: FaceId| {
-        m.pieces.get(&(side, of)).into_iter().flatten().any(|&p| {
-            m.draft
-                .face(p)
-                .is_some_and(|f| f.uses().any(|u| u.record().edge == e))
-        })
-    };
     let lost = |at: FaceId| {
         Err(BooleanError::Unsupported(BooleanUnsupported::NonManifold {
             at: Entity::Face(at),
@@ -155,7 +195,7 @@ pub(crate) fn build(
             continue;
         }
         for (side, of) in [Side::A, Side::B].into_iter().zip(s.faces) {
-            if !cut_by(e, side, of) {
+            if loses(&m, e, side, of, budget, stop)? {
                 return lost(of);
             }
         }
@@ -168,7 +208,7 @@ pub(crate) fn build(
                 .any(|f| kept.values().any(|k| (k.side, k.of) == (l.side, f.face)))
         });
         let face_kept = kept.values().any(|k| (k.side, k.of) == (other, l.face));
-        if edge_kept && face_kept && !cut_by(e, other, l.face) {
+        if edge_kept && face_kept && loses(&m, e, other, l.face, budget, stop)? {
             return lost(l.face);
         }
     }
@@ -929,7 +969,17 @@ fn shells(
                 known.insert(*root, flip(s));
             }
         }
-        pinch::nest(&mut m.draft, &all, &mirrored, &known, doc, budget, stop)?;
+        let measure = pinch::Measure::Volume;
+        pinch::nest(
+            &mut m.draft,
+            &all,
+            &mirrored,
+            &known,
+            measure,
+            doc,
+            budget,
+            stop,
+        )?;
         unused(m, &claimed);
     }
     Ok(())
