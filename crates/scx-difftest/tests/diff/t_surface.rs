@@ -73,7 +73,7 @@ pub struct Spec {
 }
 
 impl Spec {
-    fn frame(&self) -> Frame {
+    pub(crate) fn frame(&self) -> Frame {
         let [o, z, x] = self.frame;
         Frame::new(
             Point3::new(o[0], o[1], o[2]),
@@ -83,7 +83,7 @@ impl Spec {
         .unwrap()
     }
 
-    fn sense(&self) -> Sense {
+    pub(crate) fn sense(&self) -> Sense {
         if self.reversed {
             Sense::Reversed
         } else {
@@ -91,7 +91,7 @@ impl Spec {
         }
     }
 
-    fn uv(&self) -> Point2 {
+    pub(crate) fn uv(&self) -> Point2 {
         Point2::new(self.uv.0, self.uv.1)
     }
 
@@ -332,7 +332,7 @@ pub mod s {
     /// knot there. The pin's arc-length knots and scx's breaks (`k (2 pi r / 4)`) are each
     /// within a few ulps of the true `k pi r / 2`, not always the same double; a break is
     /// compared as the break on both sides, not as a point an ulp to one side of it.
-    fn build(s: &Spec, k: &Kernel) -> (Surface, Point3, Vec3, Point2) {
+    pub(crate) fn build(s: &Spec, k: &Kernel) -> (Surface, Point3, Vec3, Point2) {
         let mut at = Point2::new(s.uv.0, s.uv.1);
         let f = s.frame();
         let o = f.origin();
@@ -380,12 +380,12 @@ pub mod s {
         (surface, o, z, at)
     }
 
-    fn side(above: bool) -> Side {
+    pub(crate) fn side(above: bool) -> Side {
         if above { Side::Left } else { Side::Right }
     }
 
     /// The mirror of a vector in the frame's xy plane, for a reversed kind.
-    fn mirror(s: &Spec, z: Vec3, v: Vec3) -> [f64; 3] {
+    pub(crate) fn mirror(s: &Spec, z: Vec3, v: Vec3) -> [f64; 3] {
         let v = if s.reversed {
             v - z * (2.0 * v.dot(z))
         } else {
