@@ -18,7 +18,9 @@ mod error;
 mod remove;
 mod untrim;
 
+pub use dome::{
+    DomeDefect, DomeError, DomeRefusal, DomeShape, DomeUnsupported, Domed, Profile, dome,
+};
 pub use error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 pub use remove::{NoItems, Removal, remove_faces};
 pub use untrim::{Holes, LoopId, Untrim, Untrimmed, untrim};
-pub use dome::{DomeDefect, DomeError, DomeRefusal, DomeShape, DomeUnsupported, Domed, Profile, dome};

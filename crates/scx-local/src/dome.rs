@@ -39,13 +39,11 @@ mod spline;
 mod star;
 
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{
-    Brep, EdgeId, FaceId, FinishCause, LineageError, PcurveWriteError, TableFull,
-};
+use scx_brep::{Brep, EdgeId, FaceId, FinishCause, LineageError, PcurveWriteError, TableFull};
 use scx_curve::CurveError;
+use scx_num::units::Length;
 use scx_nurbs::NurbsError;
 use scx_nurbs_surface::NurbsSurfaceError;
-use scx_num::units::Length;
 
 pub use star::MAX_SUBDIVISIONS;
 

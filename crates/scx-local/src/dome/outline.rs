@@ -4,11 +4,11 @@
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, ShellId, VertexId};
 use scx_curve::Curve;
-use scx_nurbs::{Approach, NurbsCurve};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::vector2d::Point2;
+use scx_nurbs::{Approach, NurbsCurve};
 use scx_surface::Surface;
 
 use super::spline::{self, FormFault};
@@ -78,7 +78,11 @@ pub(super) fn read(body: &Brep, face: FaceId) -> Result<Outline, super::DomeErro
         _ => return Err(DomeRefusal::NotOnSolid.into()),
     };
     let natural = plane.normal(Point2::new(0.0, 0.0)).as_vec().to_array();
-    let normal = if flipped { natural.map(|x| -x) } else { natural };
+    let normal = if flipped {
+        natural.map(|x| -x)
+    } else {
+        natural
+    };
     let record = f.record();
     let sides = if flipped {
         [record.sides[1], record.sides[0]]
@@ -110,9 +114,13 @@ pub(super) fn read(body: &Brep, face: FaceId) -> Result<Outline, super::DomeErro
             spline::affine(&form, -1.0, t1)
         }
         .map_err(|_| DomeUnsupported::EdgeCurve { edge: edge.id() })?;
-        let length = arc_length(&run)
-            .ok_or_else(|| DomeUnsupported::EdgeCurve { edge: edge.id() })?;
-        let from = if flipped { u.end().id() } else { u.start().id() };
+        let length =
+            arc_length(&run).ok_or_else(|| DomeUnsupported::EdgeCurve { edge: edge.id() })?;
+        let from = if flipped {
+            u.end().id()
+        } else {
+            u.start().id()
+        };
         pieces.push(Piece {
             edge: edge.id(),
             forward,
@@ -222,7 +230,13 @@ fn centre_of(
                     .run
                     .derivs::<2>(t, Approach::Above)
                     .map_err(|_| DomeUnsupported::EdgeCurve { edge: piece.edge })?;
-                let ((px, py), (dx, dy)) = (local(p), (d[0] * ex[0] + d[1] * ex[1] + d[2] * ex[2], d[0] * ey[0] + d[1] * ey[1] + d[2] * ey[2]));
+                let ((px, py), (dx, dy)) = (
+                    local(p),
+                    (
+                        d[0] * ex[0] + d[1] * ex[1] + d[2] * ex[2],
+                        d[0] * ey[0] + d[1] * ey[1] + d[2] * ey[2],
+                    ),
+                );
                 let k = weight * half;
                 twice_area += k * (px * dy - py * dx);
                 mx += k * 0.5 * px * px * dy;

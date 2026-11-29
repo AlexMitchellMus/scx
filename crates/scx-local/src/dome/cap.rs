@@ -5,18 +5,18 @@
 use std::sync::Arc;
 
 use scx_brep::{
-    Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, LoopRecord, Origin,
-    UseGeom, VertexRecord,
+    Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, LoopRecord, Origin, UseGeom,
+    VertexRecord,
 };
 use scx_curve::{Curve, Curve2, Line2};
-use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
+use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::Surface;
 
 use super::outline::{Outline, Piece};
@@ -99,7 +99,9 @@ pub(super) fn smooth_runs(pieces: &[Piece]) -> Vec<Vec<usize>> {
     let n = pieces.len();
     let corner: Vec<bool> = (0..n)
         .map(|i| {
-            let end = pieces.get(i).and_then(|p| spline::end_tangent(&p.run, true));
+            let end = pieces
+                .get(i)
+                .and_then(|p| spline::end_tangent(&p.run, true));
             let start = pieces
                 .get((i + 1) % n)
                 .and_then(|p| spline::end_tangent(&p.run, false));
@@ -171,12 +173,15 @@ pub(super) fn build(
     for f in beside {
         draft.write_pcurves(f, &doc).map_err(DomeDefect::Pcurves)?;
     }
-    let apex = draft.add_vertex(VertexRecord::new(apex_at)).map_err(DomeDefect::Full)?;
+    let apex = draft
+        .add_vertex(VertexRecord::new(apex_at))
+        .map_err(DomeDefect::Full)?;
     // one meridian per corner, shared by the run that ends there and the one that starts
     let mut meridians: Vec<EdgeId> = Vec::with_capacity(runs.len());
     for run in &runs {
         let first = run.first().and_then(|&i| outline.pieces.get(i));
-        let (Some(first), Some(&start)) = (first, first.and_then(|p| p.run.points().first())) else {
+        let (Some(first), Some(&start)) = (first, first.and_then(|p| p.run.points().first()))
+        else {
             return Err(DomeDefect::Absent.into());
         };
         let curve = meridian_curve(start, centre, normal, meridian)?;
@@ -301,7 +306,8 @@ fn cap_surface(
             weights.push(weight);
         }
     }
-    let u = KnotVector::new(outline.degree(), outline.knots().to_vec()).map_err(DomeDefect::Nurbs)?;
+    let u =
+        KnotVector::new(outline.degree(), outline.knots().to_vec()).map_err(DomeDefect::Nurbs)?;
     let v = KnotVector::new(2, MERIDIAN_KNOTS.to_vec()).map_err(DomeDefect::Nurbs)?;
     NurbsSurface::from_homogeneous(
         u,
@@ -326,4 +332,3 @@ fn meridian_curve(
         .collect();
     spline::from_homogeneous(2, MERIDIAN_KNOTS.to_vec(), &points).map_err(DomeDefect::Nurbs)
 }
-

@@ -6,10 +6,10 @@
 use std::sync::Arc;
 
 use scx_curve::Curve;
-use scx_nurbs::{Approach, KnotVector, NurbsCurve, NurbsError};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::vector3d::Point3;
+use scx_nurbs::{Approach, KnotVector, NurbsCurve, NurbsError};
 
 /// A homogeneous control point: its weighted coordinates and its weight.
 pub(super) type Hom = ([f64; 3], f64);
@@ -132,7 +132,11 @@ fn weigh(p: [f64; 3], w: f64) -> [f64; 3] {
 
 /// `c` with its parameter replaced by `scale * t + shift`; a negative `scale` runs the
 /// curve the other way.
-pub(super) fn affine(c: &NurbsCurve<3>, scale: f64, shift: f64) -> Result<NurbsCurve<3>, NurbsError> {
+pub(super) fn affine(
+    c: &NurbsCurve<3>,
+    scale: f64,
+    shift: f64,
+) -> Result<NurbsCurve<3>, NurbsError> {
     let mut knots: Vec<f64> = c.knots().iter().map(|&k| scale * k + shift).collect();
     let mut points = homogeneous(c);
     if scale < 0.0 {
