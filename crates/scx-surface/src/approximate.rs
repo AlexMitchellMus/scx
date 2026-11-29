@@ -29,7 +29,7 @@
 //! spans, not as the spans (FT3's one knot a round, squared by the second direction, would
 //! make the work cubic in the spans). Where those knots would take the net past the cap, the
 //! fraction moves halfway to one (3/4, 7/8, and so on) until they fit, so a fit near the cap
-//! halves its worst spans rather than stopping (77 "FT7c as built").
+//! halves its worst spans rather than stopping (77 "`FT7c` as built").
 //!
 //! The ranks depend only on the fit, which depends only on the knots, and the cap is fixed, so
 //! the sequence of fits is the same for every aim and the aim only decides where it stops: a
@@ -58,7 +58,7 @@
 //! partials at `m` enclosed at the point and the third partials over the box; the two met.
 //! `F_uu` and `S_uu` each vary by `O(h)` over a box of width `h`, so their difference is
 //! `O(h)` wide where `g_uu` itself is `O(h^2)`: the first alone makes the bound fall as `h^3`
-//! where the error falls as `h^4`, the second keeps it `h^4` (77 "FT7c as built"). The same
+//! where the error falls as `h^4`, the second keeps it `h^4` (77 "`FT7c` as built"). The same
 //! for `g_vv`, `g_u`, `g_v` and `g`. The form needs `g_uu` continuous on the box with its
 //! derivative enclosed on each smooth part, so a box crosses no break, where `F` may fail to
 //! be three times differentiable.
@@ -76,7 +76,7 @@
 //! is then its boxes' so far, and its rank is unchanged, so the knots are too. Where the search
 //! stops past the aim, those cells are measured again to the end, so every bound it reports is
 //! the full branch and bound's. Most of FT7's work had been that halving in cells whose fit
-//! was still far from the aim, in rounds the aim never accepts (77 "FT7c as built").
+//! was still far from the aim, in rounds the aim never accepts (77 "`FT7c` as built").
 //!
 //! A cell past the aim whose bound is within [`FLOOR_UNITS`] widths of its point enclosures
 //! is at the rounding of the evaluation, as is an aim under half the width of the source's own

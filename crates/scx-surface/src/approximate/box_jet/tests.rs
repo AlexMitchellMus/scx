@@ -121,7 +121,7 @@ fn differences(g: impl Fn(f64, f64) -> f64, u: f64, v: f64) -> [f64; 10] {
         let w = |k: usize, n: usize| -> f64 {
             // the binomial weights of the n-th central difference at offset k
             let b = (1..=k).fold(1.0, |acc, m| acc * (n + 1 - m) as f64 / m as f64);
-            if k % 2 == 0 { b } else { -b }
+            if k.is_multiple_of(2) { b } else { -b }
         };
         let mut s = 0.0;
         for a in 0..=i {
@@ -131,7 +131,7 @@ fn differences(g: impl Fn(f64, f64) -> f64, u: f64, v: f64) -> [f64; 10] {
                 s += w(a, i) * w(b, j) * g(u + du, v + dv);
             }
         }
-        s / h.powi(i32::try_from(i + j).unwrap_or(0))
+        s / (0..i + j).fold(1.0, |p, _| p * h)
     };
     let mut out = [0.0; 10];
     let mut k = 0;

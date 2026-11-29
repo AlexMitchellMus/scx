@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! [`BoxJet`]: the partials to total order 3 of a function of `(u, v)`, each enclosed over a
 //! box of them, so an evaluator written over a scalar ([`SurfaceFn::eval`]) gives in one run
-//! the enclosures [`SurfaceFn::partials_over`] returns (77 "FT7c as built").
+//! the enclosures [`SurfaceFn::partials_over`] returns (77 "`FT7c` as built").
 //!
 //! The coefficient `(i, j)` encloses `F^(i,j) / (i! j!)` at every point of the box. Seeded
 //! with the box itself as the constant term and slope one ([`BoxJet::variable`]), each
@@ -70,6 +70,15 @@ impl BoxJet {
         out
     }
 
+    /// The coefficient `(i, j)`: zero past the array, where `i + j > ORDER` holds too.
+    fn at(&self, i: usize, j: usize) -> Ivl {
+        self.c
+            .get(i)
+            .and_then(|row| row.get(j))
+            .copied()
+            .unwrap_or_else(zero)
+    }
+
     /// The constant term.
     fn value(&self) -> Ivl {
         self.c[0][0]
@@ -79,7 +88,7 @@ impl BoxJet {
     pub(super) fn partials<const D: usize>(x: &[Self; D]) -> SurfaceJet<[Ivl; D], 3> {
         SurfaceJet::from_fn(|i, j| {
             let scale = Ivl::from(factorial(i) * factorial(j));
-            x.map(|x| x.c[i][j] * scale)
+            x.map(|x| x.at(i, j) * scale)
         })
     }
 
@@ -113,15 +122,15 @@ impl BoxJet {
     /// `∂/∂u` (`axis` 0) or `∂/∂v` (1): exact to order 2, the order-3 terms zero (unknown).
     fn derivative(&self, axis: usize) -> Self {
         let mut out = Self::constant(zero());
-        for i in 0..W {
-            for j in 0..W - i {
+        for (i, row) in out.c.iter_mut().enumerate() {
+            for (j, o) in row.iter_mut().enumerate().take(W - i) {
                 let (from, k) = if axis == 0 {
                     ((i + 1, j), i + 1)
                 } else {
                     ((i, j + 1), j + 1)
                 };
                 if from.0 + from.1 <= ORDER {
-                    out.c[i][j] = self.c[from.0][from.1] * Ivl::from(k as f64);
+                    *o = self.at(from.0, from.1) * Ivl::from(k as f64);
                 }
             }
         }
@@ -182,7 +191,7 @@ impl Mul for BoxJet {
                 let mut s: Option<Ivl> = None;
                 for a in 0..=i {
                     for b in 0..=j {
-                        let (x, y) = (self.c[a][b], o.c[i - a][j - b]);
+                        let (x, y) = (self.at(a, b), o.at(i - a, j - b));
                         if is_zero(x) || is_zero(y) {
                             continue;
                         }
@@ -305,12 +314,12 @@ impl Trig for BoxJet {
         let dv = (x * y.derivative(1) - y * x.derivative(1)) / r2;
         // c[i][j] from du's (i - 1, j) / i, or for i = 0 from dv's (0, j - 1) / j.
         let mut out = Self::constant(value);
-        for i in 0..W {
-            for j in 0..W - i {
+        for (i, row) in out.c.iter_mut().enumerate() {
+            for (j, o) in row.iter_mut().enumerate().take(W - i) {
                 if i >= 1 {
-                    out.c[i][j] = du.c[i - 1][j] / Ivl::from(i as f64);
+                    *o = du.at(i - 1, j) / Ivl::from(i as f64);
                 } else if j >= 1 {
-                    out.c[0][j] = dv.c[0][j - 1] / Ivl::from(j as f64);
+                    *o = dv.at(0, j - 1) / Ivl::from(j as f64);
                 }
             }
         }
