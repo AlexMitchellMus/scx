@@ -179,6 +179,7 @@ pub struct Ivl {
 
 impl From<f64> for Ivl {
     /// `sm_Ivl(double d)`: the point interval `[d, d]`.
+    #[inline]
     fn from(d: f64) -> Self {
         Self { lo: d, hi: d }
     }
@@ -199,6 +200,7 @@ impl Ivl {
 
     /// `sm_Checked`: `[a, b]` rounded outward, or the whole line if either is NaN.
     #[must_use]
+    #[inline]
     pub fn checked(a: f64, b: f64) -> Self {
         if a.is_nan() || b.is_nan() {
             Self::whole()
@@ -374,6 +376,7 @@ impl Ivl {
 
 impl Add for Ivl {
     type Output = Self;
+    #[inline]
     fn add(self, b: Self) -> Self {
         Self::checked(self.lo + b.lo, self.hi + b.hi)
     }
@@ -381,6 +384,7 @@ impl Add for Ivl {
 
 impl Sub for Ivl {
     type Output = Self;
+    #[inline]
     fn sub(self, b: Self) -> Self {
         Self::checked(self.lo - b.hi, self.hi - b.lo)
     }
@@ -388,6 +392,7 @@ impl Sub for Ivl {
 
 impl Mul for Ivl {
     type Output = Self;
+    #[inline]
     fn mul(self, b: Self) -> Self {
         // A point factor (an exact net coordinate, a weight): the four products are two,
         // each twice. The min and max, the NaN test and the signed zeros come out as the four
@@ -404,6 +409,7 @@ impl Mul for Ivl {
 
 impl Ivl {
     /// The product by the four end products, whatever the factors.
+    #[inline]
     fn general_product(self, b: Self) -> Self {
         let p0 = product(self.lo, b.lo);
         let rest = [
@@ -440,6 +446,7 @@ fn point_times(x: Ivl, c: f64) -> Ivl {
 
 impl Div for Ivl {
     type Output = Self;
+    #[inline]
     fn div(self, b: Self) -> Self {
         let excludes_zero = b.lo > 0.0 || b.hi < 0.0;
         if !excludes_zero {
