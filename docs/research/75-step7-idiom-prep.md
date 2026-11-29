@@ -5089,6 +5089,76 @@ apps call and has `union_all`, `boolean2d`, `extrude_planar_regions`; against, s
 Open: the sheet blends and `blend_edges` have no pin twin; a solid-fillet scx twin and an
 `.smb` reader would let the collar records run on both sides.
 
+### 13.68 BB1 as built (11-29)
+
+`crates/scx-bench/examples/step7_work.rs` (`cargo run --release -p scx-bench --example step7_work [r2|q4|q5]`)
+prints the three tables of §8.3 against the pin. Nothing is counted in a library: scx's
+`Report::work` and `Budget::used` are public values, the pin (read-only, no counter) is timed
+through `solidcore-ops`, and its retry is read from outside: `union_copies` retried exactly when
+one plain `boolean` of the same operands fails. scx-bench gains `solidcore-ops` and
+`solidcore-record` as dev-dependencies (both pin crates, in xtask's `PINNED`). The BO12 radial
+comparison counts came from a throwaway local patch of `pinch.rs`, run and reverted; they are
+not in the tree. Release build, one lane, wall time is the median of 1 to 9 runs. Operands of
+`blocks` rows are united before timing.
+
+**R2 (no retry).** 34 union rows: the 25 DT4 union recipes the example can build on both sides
+(extrusions skipped), 8 coaxial collar rows (bare and on blocks, overlap 2 and a ring, both
+operand orders, r = 1.3) and the #20408 records.
+- scx's work is 4 to 622 units, 0.09 to 0.8 ms. The pin's `union_copies` is 0.6 ms to 0.4 s, so
+  it costs 1.5 to 3,300 times scx's time on every case scx builds (seam-cylinder-sphere is the
+  largest: 0.41 s against 0.12 ms). Three recipes (`tpipe`, `seam-torus-box`,
+  `seam-vertex-torus-box`) are typed `Unsupported(SsiPair)` in scx, the DT3 outcome; the pin builds them
+  in 7 to 10 ms.
+- **The pin retried on one input only**: the #20408 records. One attempt fails and the whole
+  `union_copies` takes 3.9 s against 0.53 s for the failing attempt (7x). Every other row,
+  including both orders of each collar recipe, builds on the pin's first try, so the geometry
+  of the real case (swept parts) is what takes the retry, not a bare coaxial collar. scx cannot
+  read the records, so its side is the algebra suite's geometry (work 95, 0.23 ms).
+- **BO12's radial order**: over the whole R2 table `order_fins` ran 11 times, each on 4 fins,
+  6 angle comparisons, and no run of tied directions reached the curvature compare. So the
+  risk the plan names (comparisons per shared edge on the collars) is 6 per edge. No
+  recipe without a shared edge moved against the slice baseline (the `s7-`/T12 work rows
+  are unchanged; `t_slice` passes).
+
+**Q4 (fold against merge).** `boolean_all` against `merge` + `select(union)`, a chain of
+blocks overlapping their neighbours (work units, ms):
+
+| operands | fold | merge + select | pin `union_all` |
+|---|---|---|---|
+| 3 | 1,244 / 3.2 | 7,452 / 7.0 | 24.7 ms |
+| 5 | 2,488 / 4.2 | 32,752 / 28.1 | 46.9 ms |
+| 8 | 4,354 / 7.6 | 99,802 / 80.3 | 162 ms |
+| 16 | 9,330 / 16.1 | 449,322 / 348 | 162 ms |
+
+The fold stays: the merge is 6 to 48 times the work (and, at 16, twice the pin's time); the fold
+is linear in n. This answers Q4 for the union: BO12's open item (shell signs in the walls
+build) must remove most of the merge's work before it is a candidate; `boolean_all` should
+not be routed through it.
+
+**Q5 (loft pairing).** Two regular n-gons (radii 10 and 12, turned a little), scx `pair` against
+the pin's `match_loft_sections`; scx cells are `Budget::used` after the call; the pin's visited
+cells are not exposed, so the grid size `(n+1)^2` is given.
+
+| n | grid | path | scx cells charged | scx ms | pin ms |
+|---|---|---|---|---|---|
+| 10 | 121 | exact | 558 | 0.04 | 0.08 |
+| 100 | 10,201 | exact | 80,832 | 5.2 | 7.3 |
+| 1,000 | 1,002,001 | exact | 10,709,748 | 795 | 1,117 |
+| 2,000 | 4,004,001 | banded, `Unproven` | 3,000,999 | 203 | 273 |
+
+The branch is the pin's (`MAX_CELLS` 4e6 kept) and scx is 1.3 to 2 times faster on all four.
+The exact search charges about 11 cells per grid cell (the starts). The pin reaches its band at
+n = 2000 too and answers `Ok`; scx marks it `Unproven`. Corpus lofts were not counted: no
+loft corpus exists in the tree (the rig corpus's records are bodies, not sections), so "how
+many reach the band" stays open; with 4e6 cells needing 2,000 by 2,000 segments, none is
+expected.
+
+**Choices.** Wall time for the pin, because its work is not observable without editing it
+(for: the pin stays untouched and the numbers are what an app sees; against: wall time moves
+with load, so ratios above 1.5 are the finding, not the decimals). The example is not a gated
+test: tables, no thresholds (the work rule of `t_slice`/`t_slice7` is the gate).
+**Open.** Count lofts of a real corpus; the swept-part geometry of #20408 on the scx side
+needs the sweep (MK5/MK6) or an `.smb` reader.
 ### 13.64 BO12b as built (11-29)
 
 **What.** The walls build of the merge (`cells::shells`, BO12 and BO25's non-regular

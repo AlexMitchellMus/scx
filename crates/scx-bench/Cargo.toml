@@ -31,6 +31,10 @@ scx-boolean = { path = "../scx-boolean" }
 scx-mass = { path = "../scx-mass" }
 scx-bodyq = { path = "../scx-bodyq" }
 scx-tess = { path = "../scx-tess" }
+# The pin's application layer and record types, for the step-7 work tables
+# (`examples/step7_work.rs`): its unions (`union_copies`), `union_all` and loft pairing.
+solidcore-ops = { path = "../../../sc-wt/scx-pin/solidcore/crates/solidcore-ops" }
+solidcore-record = { path = "../../../sc-wt/scx-pin/solidcore/crates/solidcore-record" }
 # The recipes of the step-4 slice (T12): the parts and Boolean steps both sides build.
 scx-testkit = { path = "../scx-testkit" }
 
