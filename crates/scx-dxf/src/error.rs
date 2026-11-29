@@ -69,7 +69,7 @@ pub enum Malformed {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Unsupported {
-    /// A DWG file (binary AutoCAD drawing), not a DXF.
+    /// A `DWG` file (binary AutoCAD drawing), not a DXF.
     Dwg,
 }
 
