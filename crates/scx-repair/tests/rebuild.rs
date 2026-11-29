@@ -31,7 +31,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_repair::{
-    OnItemFailure, Outcome, Rebuild, RepairCause, RepairError, rebuild_analytic, rebuild_items,
+    OnItemFailure, Outcome, Rebuild, RebuildCause, RepairCause, RepairError, rebuild_analytic,
+    rebuild_items,
 };
 use scx_surface::Surface;
 use scx_surface::certificate::Analytic;
@@ -650,4 +651,210 @@ fn rebuild_is_deterministic() {
     assert_eq!(one.done.report, two.done.report);
     let s = |r: &Rebuild| r.done.body.face(m.faces.face).unwrap().surface().clone();
     assert_eq!(s(&one), s(&two));
+}
+
+/// The curved face `f` of `body` on its NURBS form, one control point (`at` of the net's
+/// rows and columns, after a knot each way) pushed `by` (mm) along the normal at the
+/// face's middle.
+fn bulged_face(
+    body: &Brep,
+    f: FaceId,
+    by: f64,
+    at: impl Fn(usize, usize) -> (usize, usize),
+) -> Brep {
+    let face = body.face(f).unwrap();
+    let n = face.surface().to_nurbs(&face_box(body, f)).unwrap();
+    let dir = face
+        .surface()
+        .normal(n.domain().mid(), [scx_nurbs::Approach::Above; 2])
+        .unwrap()
+        .as_vec();
+    with_surfaces(body, vec![(f, perturbed_at(&n, dir, by, at))])
+}
+
+fn middle(r: usize, c: usize) -> (usize, usize) {
+    (r / 2, c / 2)
+}
+
+/// Rebuilt, nothing skipped and the body clean; gives the rebuilt body.
+fn rebuilt_clean(b: &Brep, what: &str) -> Brep {
+    let r = run(b, OnItemFailure::Stop, u64::MAX).unwrap();
+    assert!(
+        matches!(r.faces[0].outcome, Outcome::Rebuilt { .. }),
+        "{what}: {:?}",
+        r.faces[0].outcome
+    );
+    assert!(r.done.report.skipped.is_empty(), "{what}");
+    assert!(check(&r.done.body).is_clean(), "{what}");
+    r.done.body
+}
+
+/// The uses of face `f`'s loops, in loop order.
+fn uses_of(b: &Brep, f: FaceId) -> Vec<scx_brep::EdgeUse> {
+    let face = b.face(f).unwrap();
+    face.record()
+        .loops
+        .iter()
+        .flat_map(|l| l.uses.iter().cloned())
+        .collect()
+}
+
+fn angle_line(u: &scx_brep::EdgeUse) -> &scx_curve::AngleLine2 {
+    match &u.geom {
+        scx_brep::UseGeom::Pcurve {
+            curve: scx_curve::Curve2::AngleLine(a),
+            ..
+        } => a,
+        g => panic!("{g:?}"),
+    }
+}
+
+#[test]
+fn a_sphere_off_its_fit_is_rebuilt_with_its_meridians_near() {
+    // A sphere bulged at its middle is fitted with its centre a little off the meridian's
+    // plane. At 2.5 mm the meridian's exact form passes a pole by up to 1e-7 radians (it
+    // was refused `CrossesPole`); at 0.25 mm its centre is off by more than the exact
+    // form's `NEAR` and the chart cannot carry a meridian that ends on the poles (it was
+    // refused `NeedsFit`). Each is given the near meridian, a certified gap within the
+    // seam's reach, and the face is installed.
+    let tol = Document::default().resolution().approx().mm();
+    let zone = Document::default().resolution().zone().mm();
+    for (radius, by) in [(2.5, 0.5), (2.5, 0.9), (0.25, 0.5), (0.25, 0.9)] {
+        let m = made::sphere(&frame(), mm(radius), &Document::default()).unwrap();
+        let f = m.faces.face;
+        let b = bulged_face(&m.body, f, by * tol, middle);
+        let uses = uses_of(&rebuilt_clean(&b, &format!("{radius} {by}")), f);
+        let seam: Vec<_> = uses
+            .iter()
+            .filter(|u| uses.iter().filter(|w| w.edge == u.edge).count() == 2)
+            .collect();
+        assert_eq!(seam.len(), 2);
+        for u in seam {
+            assert_eq!(angle_line(u).axis(), scx_curve::AngleAxis::V);
+            let bound = u.bound.as_ref().unwrap();
+            assert!(matches!(bound.basis, scx_num::cert::Basis::Certified(_)));
+            assert!(bound.acc.length().mm() <= zone);
+        }
+    }
+}
+
+#[test]
+fn a_torus_off_its_fit_has_its_seams_put_on_one_line_each() {
+    // A torus bulged at its middle: at 4/1 mm its seams' exact forms are iso lines a little
+    // off where the other seam meets them (it was refused `FaceWraps`); at 0.08/0.02 mm
+    // they are off their fit by more than `NEAR` and went through the chart, wiggling
+    // past a period in the tube's direction. Each seam is given its near circle, put on
+    // one line and its copy a turn on, and the face is installed.
+    let tol = Document::default().resolution().approx().mm();
+    for (scale, by) in [(1.0, 0.5), (1.0, 0.9), (0.02, 0.9)] {
+        let m = made::torus(&frame(), mm(4.0 * scale), mm(scale), &Document::default()).unwrap();
+        let f = m.faces.face;
+        let b = bulged_face(&m.body, f, by * tol, middle);
+        let uses = uses_of(&rebuilt_clean(&b, &format!("{scale} {by}")), f);
+        assert_eq!(uses.len(), 4);
+        for u in &uses {
+            let a = angle_line(u);
+            assert_eq!(a.rate(), 0.0);
+        }
+    }
+}
+
+#[test]
+fn a_small_wall_has_its_caps_turned_to_meet_its_seam() {
+    // A 0.04 mm wall bulged beside a cap tilts the fitted axis, so the caps' circles start
+    // at azimuths a few billionths apart: the seam on one iso line meets one cap but not
+    // the other, and a row of the face is wider than a turn by the difference (it was
+    // refused `FaceWraps`). The caps are turned along the turn to meet the seam where it
+    // stands, so every row is one period.
+    let tol = Document::default().resolution().approx().mm();
+    let m = made::cylinder(&frame(), mm(0.04), mm(0.1), &Document::default()).unwrap();
+    let f = m.faces.wall;
+    let b = bulged_face(&m.body, f, 0.5 * tol, |_, c| (1, c / 2));
+    let done = rebuilt_clean(&b, "small wall");
+    let uses = uses_of(&done, f);
+    let period = done.face(f).unwrap().surface().domain().u.period().unwrap();
+    let ends = |u: &scx_brep::EdgeUse| match &u.geom {
+        scx_brep::UseGeom::Pcurve { curve, interval } => {
+            let (a, b) = (curve.point(interval.min()), curve.point(interval.max()));
+            match u.sense {
+                scx_num::frame::Sense::Forward => [a, b],
+                scx_num::frame::Sense::Reversed => [b, a],
+            }
+        }
+        scx_brep::UseGeom::Point(p) => [*p, *p],
+    };
+    // Each use ends where the next starts across the turn, to rounding.
+    let n = uses.len();
+    for i in 0..n {
+        let (e, s) = (ends(&uses[i])[1], ends(&uses[(i + 1) % n])[0]);
+        let off = e.x - s.x;
+        let off = off - (off / period).round() * period;
+        assert!(off.abs() <= 8.0 * f64::EPSILON * period, "{i}: {off:e}");
+    }
+}
+
+#[test]
+fn a_wall_swollen_past_its_edges_is_kept_with_an_edge_off() {
+    // A wall swollen by 0.99 of the zone and bulged by 0.9 of the tolerance is a valid
+    // body (each edge within the zone of it), and is proved a cylinder; but the fitted
+    // cylinder stands farther from a cap's circle than that edge's reach, so the
+    // projection's certified gap is past it (`EdgeOff`, its lower end too) and the face is
+    // kept as it was.
+    let res = Document::default().resolution();
+    let (zone, tol) = (res.zone().mm(), res.approx().mm());
+    let m = made::cylinder(&frame(), mm(2.0), mm(5.0), &Document::default()).unwrap();
+    let wall = m.faces.wall;
+    let face = m.body.face(wall).unwrap();
+    let n = face.surface().to_nurbs(&face_box(&m.body, wall)).unwrap();
+    let dir = face
+        .surface()
+        .normal(n.domain().mid(), [scx_nurbs::Approach::Above; 2])
+        .unwrap()
+        .as_vec();
+    let s = perturbed(&swollen(&n, 2.0, 0.99 * zone), dir, 0.9 * tol);
+    let b = with_surfaces(&m.body, vec![(wall, s)]);
+    assert!(check(&b).is_clean());
+    let r = run(&b, OnItemFailure::Skip, u64::MAX).unwrap();
+    assert!(matches!(r.faces[0].outcome, Outcome::NotInstalled { .. }));
+    let [skipped] = r.done.report.skipped.as_slice() else {
+        panic!("{:?}", r.done.report.skipped)
+    };
+    let RebuildCause::EdgeOff {
+        face, gap, allowed, ..
+    } = skipped.cause
+    else {
+        panic!("{:?}", skipped.cause)
+    };
+    assert_eq!(face, wall);
+    assert!(gap.lower() > allowed.mm(), "{gap:?} {allowed:?}");
+    let same = |x: &Brep| x.face(wall).unwrap().surface().clone();
+    assert_eq!(same(&r.done.body), same(&b));
+    assert!(check(&r.done.body).is_clean());
+}
+
+fn swollen(n: &NurbsSurface<3>, r: f64, by: f64) -> NurbsSurface<3> {
+    let f = frame();
+    let (o, z) = (f.origin(), f.z().as_vec());
+    let pts = n.points();
+    let (rows, cols) = (pts.rows().len(), pts.row(0).unwrap().len());
+    let points: Vec<[f64; 3]> = pts
+        .points()
+        .iter()
+        .map(|p| {
+            let q = Point3::new(p[0], p[1], p[2]);
+            let w = q - o;
+            let along = z * w.dot(z);
+            let out = (w - along) * ((r + by) / r);
+            let q = o + along + out;
+            [q.x, q.y, q.z]
+        })
+        .collect();
+    let knots = |a: ParamAxis| KnotVector::new(n.degree(a), n.knots(a).to_vec()).unwrap();
+    NurbsSurface::new(
+        knots(ParamAxis::U),
+        knots(ParamAxis::V),
+        Net::new(rows, cols, points).unwrap(),
+        n.weights().cloned(),
+    )
+    .unwrap()
 }
