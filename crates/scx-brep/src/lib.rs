@@ -43,8 +43,8 @@ mod view;
 pub use boundary::UvSide;
 pub use brep::Brep;
 pub use changes::{
-    Carry, Changes, Coincidence, EntityChanges, LineageError, Merge, Operand, Origin, Origins,
-    Split, Touch, Tracked, carry,
+    Carry, Changes, Coincidence, ComposeError, EntityChanges, LineageError, Merge, Operand, Origin,
+    Origins, Split, Touch, Tracked, carry,
 };
 pub use document::Document;
 pub use draft::{

@@ -42,6 +42,9 @@ use crate::record::{EdgeGeom, EdgeShape, FaceRecord, UseGeom, VertexRecord};
 use crate::table::{Id, Table};
 use crate::tables::Tables;
 
+mod compose;
+
+pub use compose::ComposeError;
 #[cfg(test)]
 mod tests;
 
