@@ -183,7 +183,7 @@ impl KnotVector {
         let mut rest = self.knots.as_slice();
         core::iter::from_fn(move || {
             let (&first, _) = rest.split_first()?;
-            let count = rest.partition_point(|&k| k <= first);
+            let count = run_length(rest);
             let (_, tail) = rest.split_at(count);
             rest = tail;
             Some((first, count))
@@ -342,11 +342,32 @@ impl KnotVector {
     }
 }
 
+/// How many of the sorted `knots` from the front equal the first: what
+/// `knots.partition_point(|&k| k <= first)` gives. It is found by galloping from the front,
+/// since a run is short and a search of the whole tail per run reads across it every time
+/// (a long polyline's knots, research 74 §53f).
+fn run_length(knots: &[f64]) -> usize {
+    let Some(&first) = knots.first() else {
+        return 0;
+    };
+    // `knots[..lo]` are all at most `first`; the probe is `knots[lo + step - 1]`.
+    let (mut lo, mut step) = (1, 1);
+    while knots.get(lo + step - 1).is_some_and(|&k| k <= first) {
+        lo += step;
+        step *= 2;
+    }
+    // The run ends in `lo..lo + step - 1`, or at the end of the knots.
+    let end = (lo + step - 1).min(knots.len());
+    lo + knots
+        .get(lo..end)
+        .map_or(0, |s| s.partition_point(|&k| k <= first))
+}
+
 /// Checks that no value of the sorted `knots` repeats more than `max` times.
 fn check_multiplicity(knots: &[f64], max: usize) -> Result<()> {
     let mut rest = knots;
     while let Some((&knot, _)) = rest.split_first() {
-        let multiplicity = rest.partition_point(|&k| k <= knot);
+        let multiplicity = run_length(rest);
         if multiplicity > max {
             return Err(NurbsError::Multiplicity {
                 knot,
@@ -379,6 +400,24 @@ mod tests {
 
     fn kv(p: usize, k: &[f64]) -> KnotVector {
         KnotVector::new(p, k.to_vec()).unwrap()
+    }
+
+    #[test]
+    fn a_run_is_the_full_search() {
+        assert_eq!(run_length(&[]), 0);
+        // Every run length up to 40 at the front, then a tail of other values.
+        for n in 1..=40 {
+            for tail in [0, 1, 2, 7] {
+                let mut k = vec![0.5; n];
+                k.extend((1..=tail).map(|i| 0.5 + f64::from(i)));
+                assert_eq!(
+                    run_length(&k),
+                    k.partition_point(|&x| x <= 0.5),
+                    "{n} {tail}"
+                );
+                assert_eq!(run_length(&k), n);
+            }
+        }
     }
 
     #[test]

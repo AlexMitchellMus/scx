@@ -373,6 +373,11 @@ impl Run<'_> {
             }
             best = best.max(v.hi);
         }
+        if let Some((corners, scanned)) = polyline_max(curve, iv, axis, sign) {
+            // One unit for the ends and one for every 256 corners read.
+            self.charge(1 + scanned / 256)?;
+            return Ok(Some(best.max(corners)));
+        }
         let mut stack = vec![(iv.min(), iv.max(), 0u32)];
         while let Some((a, b, depth)) = stack.pop() {
             self.charge(1)?;
@@ -686,6 +691,48 @@ fn hull_met(curve: &Curve, a: f64, b: f64, axis: usize, sign: f64, r: Ivl) -> Iv
     } else {
         r
     }
+}
+
+/// On a polyline (a NURBS curve of degree 1, not rational),
+/// the largest of `sign * coordinate(axis)` over the corners strictly inside `iv`, with the
+/// number of knots read; `None` on any other curve, or where `iv` leaves the knot range.
+///
+/// Each span is the segment between two control points, which the curve passes through at
+/// the span's knots (a knot vector holds no interior knot past the degree, so the knots are
+/// single and the curve continuous). The coordinate is
+/// linear on a segment, so over `iv` its largest value is at a corner inside `iv` or at an
+/// end of `iv`: the corners' values are the control points' exact coordinates, and the ends'
+/// enclosures the caller holds. The interval search would find the same largest value to
+/// within its tolerance, reading every span its cells cover (a joint curve of a Boolean can
+/// carry thirty thousand); this reads each knot once.
+fn polyline_max(curve: &Curve, iv: Extent1d, axis: usize, sign: f64) -> Option<(f64, u64)> {
+    let Curve::Nurbs(n) = curve else {
+        return None;
+    };
+    if n.degree() != 1 || n.is_rational() {
+        return None;
+    }
+    let (a, b) = (iv.min(), iv.max());
+    let (lo, hi) = n.knot_vector().ends();
+    if !(lo <= a && a < b && b <= hi) {
+        return None;
+    }
+    let knots = n.knots();
+    let points = n.points();
+    // Degree 1: knot `j` (for `0 < j < len - 1`) is where the curve passes through point
+    // `j - 1`.
+    let first = knots.partition_point(|&k| k <= a);
+    let end = knots.partition_point(|&k| k < b);
+    let mut best = f64::NEG_INFINITY;
+    for j in first..end {
+        let p = points.get(j.checked_sub(1)?)?;
+        let v = sign * p.get(axis).copied()?;
+        if !v.is_finite() {
+            return None;
+        }
+        best = best.max(v);
+    }
+    Some((best, (end.saturating_sub(first)) as u64))
 }
 
 /// On a sphere face, the closed form of one side: an upper bound of `sign * coordinate(axis)`

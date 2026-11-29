@@ -36,11 +36,11 @@
 //!   with the identity `UvMap`: the image keeps the kind's uv (63 D13). So a pcurve whose
 //!   edge's parameter is unshifted is kept, `S'(p(t)) = A S(p(t)) = A C(t) = C'(t)`, and no
 //!   pcurve is fitted for it. A shifted one (a circle become an ellipse on its principal
-//!   axes) is moved onto the new parameter exactly where its kind allows (a line, an angle
-//!   line or wave, a NURBS curve's knots); any other is fitted by `spline_pcurve` to the old
-//!   curve on the old surface, through its closed-form inverse, and its knots moved. That
-//!   fit's certified gap, scaled, is the use's bound, kept as `Unproven` (it read the old
-//!   geometry). A procedural revolution stays refused (`map_not_similar`,
+//!   axes) is moved onto the new parameter exactly (FT6b): a line's, an angle line's or
+//!   wave's coefficients, a NURBS curve's knots, and an `OnChart`'s own shift
+//!   ([`OnChart::reparametrized`](scx_curve::OnChart::reparametrized): the chart's uv of
+//!   the old curve at `stretch t' - by`). So no pcurve is fitted and no search runs: the
+//!   transform does no budgeted work. A procedural revolution stays refused (`map_not_similar`,
 //!   [`ErrorKind::Unsupported`]; 04 PK1), as does a face with no loops whose domain is
 //!   unbounded.
 //!
@@ -56,8 +56,7 @@ use scx_curve::{
     AngleAxis, AngleLine2, AngleWave2, Circle2, Curve2, CurveError, Ellipse2, Hyperbola2, Line2,
     ParamShift,
 };
-use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
+use scx_num::cert::{Basis, Cert, Recorded};
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -70,9 +69,7 @@ use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Vec3;
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_surface::{
-    PcurveAim, PcurveError, PcurveFitError, Surface, SurfaceError, UvMap, pcurve_of, spline_pcurve,
-};
+use scx_surface::{PcurveError, Surface, SurfaceError, UvMap, pcurve_of};
 
 use super::Draft;
 use crate::document::Document;
@@ -127,17 +124,6 @@ pub enum TransformError {
         /// The use's edge.
         edge: EdgeId,
     },
-    /// A use's pcurve on a refit image (a surface of revolution under a map that is not a
-    /// similarity) could not be fitted: its edge's parameter moved and its pcurve's kind
-    /// cannot follow it exactly, and `spline_pcurve` refused.
-    Fit {
-        /// The face.
-        face: FaceId,
-        /// The use's edge.
-        edge: EdgeId,
-        /// Why the fit refused.
-        cause: PcurveFitError,
-    },
     /// A face's use names an edge the draft does not hold (a dangling reference, which
     /// `finish` would also refuse).
     MissingEdge {
@@ -163,7 +149,6 @@ impl TransformError {
             Self::Surface { cause, .. } => cause.kind(),
             Self::Curve { cause, .. } => cause.kind(),
             Self::Pcurve { cause, .. } => cause.kind(),
-            Self::Fit { cause, .. } => cause.kind(),
             Self::PcurveKind { .. } => ErrorKind::Unsupported,
             Self::MapNotFinite
             | Self::MapSingular
@@ -184,7 +169,6 @@ impl TransformError {
             Self::Surface { cause, .. } => cause.name(),
             Self::Curve { cause, .. } => cause.name(),
             Self::Pcurve { cause, .. } => cause.name(),
-            Self::Fit { cause, .. } => cause.name(),
             Self::PcurveKind { .. } => "pcurve_kind_unmapped",
             Self::MissingEdge { .. } => "use_edge_missing",
             Self::Overflow { .. } => "transform_overflow",
@@ -201,9 +185,6 @@ impl fmt::Display for TransformError {
             Self::Surface { face, cause } => write!(f, "transform: face {face}: {cause}"),
             Self::Curve { edge, cause } => write!(f, "transform: edge {edge}: {cause}"),
             Self::Pcurve { face, edge, cause } => {
-                write!(f, "transform: face {face}, use of edge {edge}: {cause}")
-            }
-            Self::Fit { face, edge, cause } => {
                 write!(f, "transform: face {face}, use of edge {edge}: {cause}")
             }
             Self::PcurveKind { face, edge } => write!(
@@ -335,7 +316,7 @@ impl Draft {
     /// [`TransformError`], leaving the draft unchanged: a map not finite or not proved
     /// regular, an edge with no curve, and a record whose edit refuses the map, among them
     /// a procedural revolution under a map that is not a similarity (`map_not_similar`,
-    /// unsupported), and a refit use whose fit refuses ([`TransformError::Fit`]).
+    /// unsupported).
     pub fn transform(&mut self, a: &Affine, doc: &Document) -> Result<()> {
         if *a == Affine::IDENTITY {
             return Ok(());
@@ -439,13 +420,10 @@ impl Draft {
                                 // document's resolution never fires.
                                 let res = Resolution::new(reach * 2.0)
                                     .unwrap_or_else(|| doc.resolution());
-                                let (geom, bound) = if refit {
-                                    let old = self.t.edges.get(u.edge).map(|g| &g.shape);
-                                    let made = refit_use(id, u, image, old, &f.surface, *doc)?;
-                                    let fitted = bounds.map(made.bound.as_ref(), u.edge.into())?;
-                                    (made.geom, wider(bound, fitted))
+                                let geom = if refit {
+                                    refit_use(id, u, image)?
                                 } else {
-                                    (use_image(id, u, image, &surface, &uv, res)?, bound)
+                                    use_image(id, u, image, &surface, &uv, res)?
                                 };
                                 let mut out = EdgeUse::new(u.edge, u.sense, geom);
                                 out.bound = bound;
@@ -851,121 +829,39 @@ fn direction(d: &ParamDomain, e: Ivl) -> Option<Extent1d> {
     Extent1d::new(lo, hi)
 }
 
-/// A use on a refit image, and the bound (on the old geometry) a fit made for it carries.
-struct Refitted {
-    geom: UseGeom,
-    bound: Option<Arc<Recorded>>,
-}
-
 /// A use's image on its face's refit NURBS image, which keeps the old uv (module docs,
-/// Refit): the pcurve kept where the edge's parameter is unshifted; moved onto the shifted
-/// parameter exactly where its kind allows ([`reparametrized`]); otherwise fitted by
-/// `spline_pcurve` to the old curve on the old surface over the use's interval (the
-/// closed-form inverse, not the NURBS image's), moved by whole periods to start where the
-/// old pcurve starts, and then onto the shifted parameter by its knots.
-fn refit_use(
-    face: FaceId,
-    u: &EdgeUse,
-    edge: &EdgeImage,
-    old: Option<&EdgeShape>,
-    surface: &Surface,
-    doc: Document,
-) -> Result<Refitted> {
-    let kind = || TransformError::PcurveKind { face, edge: u.edge };
-    let kept = |geom| Refitted { geom, bound: None };
+/// Refit): the pcurve kept where the edge's parameter is unshifted, else moved onto the
+/// shifted parameter exactly ([`reparametrized`]).
+fn refit_use(face: FaceId, u: &EdgeUse, edge: &EdgeImage) -> Result<UseGeom> {
     let (curve, interval) = match &u.geom {
-        UseGeom::Point(_) => return Ok(kept(u.geom.clone())),
+        UseGeom::Point(_) => return Ok(u.geom.clone()),
         UseGeom::Pcurve { curve, interval } => (curve, *interval),
     };
     let shift = edge.shift;
     if shift == ParamShift::NONE {
-        return Ok(kept(u.geom.clone()));
+        return Ok(u.geom.clone());
     }
     let moved = shift
         .extent(interval)
         .ok_or_else(|| TransformError::Overflow {
             entity: u.edge.into(),
         })?;
-    if let Some(c) = reparametrized(curve, shift) {
-        return Ok(kept(UseGeom::Pcurve {
-            curve: c,
-            interval: moved,
-        }));
-    }
-    let Some(EdgeShape::Curve { curve: c3, .. }) = old else {
-        return Err(kind());
-    };
-    let res = doc.resolution();
-    let zone = res.zone().mm();
-    // The use's reach on the old geometry: its bound's, the edge's is in the old record.
-    let reach = u
-        .bound
-        .as_ref()
-        .map_or(zone, |r| r.acc.length().mm().max(zone));
-    let fit_err = |cause| TransformError::Fit {
-        face,
-        edge: u.edge,
-        cause,
-    };
-    let (fit, proved) = match spline_pcurve(
-        c3,
-        surface,
-        interval,
-        PcurveAim::within(reach),
-        res,
-        &mut Budget::unlimited(),
-        &Stop::new(),
-    ) {
-        Ok(fit) => (fit, true),
-        Err(PcurveFitError::Missed { fit, .. }) if fit.bound.is_finite() => (*fit, false),
-        Err(cause) => return Err(fit_err(cause)),
-    };
-    let domain = surface.domain();
-    let at = start(curve, interval, u.sense);
-    let fitted = aligned(fit.curve(), interval, u.sense, at, &domain).ok_or_else(kind)?;
-    let fitted = reparametrized(&fitted, shift).ok_or_else(kind)?;
-    let bound = Length::from_mm(fit.bound);
-    let acc = Accuracy::new(bound).ok_or_else(|| TransformError::Overflow {
-        entity: u.edge.into(),
-    })?;
-    let cert = Cert {
-        claim: Claim::PcurveOnSurface,
-        bound,
-        method: Method::Interval,
-        reads: Reads::NONE,
-    };
-    let basis = if proved {
-        Basis::Certified(cert)
-    } else {
-        Basis::Unproven(cert)
-    };
-    Ok(Refitted {
-        geom: UseGeom::Pcurve {
-            curve: fitted,
-            interval: moved,
-        },
-        bound: (!proved || bound.mm() > zone).then(|| Arc::new(Recorded { acc, basis })),
+    let curve =
+        reparametrized(curve, shift).ok_or(TransformError::PcurveKind { face, edge: u.edge })?;
+    Ok(UseGeom::Pcurve {
+        curve,
+        interval: moved,
     })
-}
-
-/// The larger of two recorded bounds (`None` is the resolution, the least).
-fn wider(a: Option<Arc<Recorded>>, b: Option<Arc<Recorded>>) -> Option<Arc<Recorded>> {
-    match (a, b) {
-        (Some(a), Some(b)) => Some(if b.acc.length().mm() > a.acc.length().mm() {
-            b
-        } else {
-            a
-        }),
-        (a, None) => a,
-        (None, b) => b,
-    }
 }
 
 /// `curve` on the edge's shifted parameter: `p'(t') = p(stretch t' - by)`, where the
 /// image's parameter is `t' = (t + by) / stretch` ([`ParamShift`]). Exact up to the
 /// rounding of the new coefficients for a line (any stretch), an angle line or an angle
-/// wave (stretch one: their angle runs at unit rate), and a NURBS curve (its knots
-/// moved, where none two distinct meet); `None` for any other kind or case.
+/// wave (stretch one: their angle runs at unit rate), a NURBS curve (its knots
+/// moved, where none two distinct meet) and an `OnChart` (its shift composed); `None` for
+/// any other kind or case. On a refit face no `None` is reached: only a parabola's
+/// parameter stretches, and a parabola's pcurve on a surface of revolution is an
+/// `OnChart` (the angle kinds are a circle's or an ellipse's).
 fn reparametrized(curve: &Curve2, shift: ParamShift) -> Option<Curve2> {
     let (by, k) = (shift.by(), shift.stretch());
     match curve {
@@ -1000,6 +896,7 @@ fn reparametrized(curve: &Curve2, shift: ParamShift) -> Option<Curve2> {
             .ok()
             .map(Curve2::AngleWave)
         }
+        Curve2::OnChart(o) => o.reparametrized(shift).ok().map(Curve2::from),
         Curve2::Nurbs(n) => {
             let knots: Vec<f64> = n.knots().iter().map(|&t| (t + by) / k).collect();
             let kept = n

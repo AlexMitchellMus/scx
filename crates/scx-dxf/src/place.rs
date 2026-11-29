@@ -242,16 +242,12 @@ fn image_ellipse(
     };
     let ratio = (fmath::hypot(minor.x, minor.y) / fmath::hypot(major.x, major.y)).min(1.0);
     let cross = major.x * minor.y - major.y * minor.x;
-    let (a0, a1) = if sweep >= TAU {
-        (0.0, TAU)
-    } else {
-        (start - t0, start + sweep - t0)
-    };
+    let a0 = start - t0;
     if cross >= 0.0 {
-        EllipseArc2::new(centre, major, ratio, a0, a1)
+        EllipseArc2::from_sweep(centre, major, ratio, a0, sweep)
     } else {
         // The minor axis points the other way: the same curve in the negated parameter.
-        EllipseArc2::new(centre, major, ratio, -a1, -a0)
+        EllipseArc2::from_sweep(centre, major, ratio, -(a0 + sweep), sweep)
     }
 }
 
@@ -342,16 +338,11 @@ fn place_ellipse(e: &EllipseArc2, xf: &Transform2) -> Result<EllipseArc2, Refusa
     let sweep = e.sweep();
     if xf.uniform_scale().is_some() {
         let major = xf.apply_vec(m);
-        let (a0, a1) = if sweep >= TAU {
-            (0.0, TAU)
-        } else {
-            (start, start + sweep)
-        };
         let r = if xf.is_mirroring() {
             // The image of the minor axis points the other way: negate the parameter.
-            EllipseArc2::new(centre, major, e.ratio(), -a1, -a0)
+            EllipseArc2::from_sweep(centre, major, e.ratio(), -(start + sweep), sweep)
         } else {
-            EllipseArc2::new(centre, major, e.ratio(), a0, a1)
+            EllipseArc2::from_sweep(centre, major, e.ratio(), start, sweep)
         };
         return r.map_err(RefusalCause::Ellipse);
     }
