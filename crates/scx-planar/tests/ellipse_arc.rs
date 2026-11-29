@@ -199,8 +199,8 @@ fn from_sweep_holds_the_sweep_as_given_and_a_turn_from_any_start() {
     let (c, m) = (Point2::new(1.0, 2.0), Vec2::new(3.0, 4.0));
     // `new` reads `start + 2 pi - start` as the sweep, which need not round to `2 pi`.
     let start = 0.1;
-    let a = EllipseArc2::from_sweep(c, m, 0.5, start, core::f64::consts::TAU).unwrap();
-    assert_eq!((a.start(), a.sweep()), (start, core::f64::consts::TAU));
+    let a = EllipseArc2::from_sweep(c, m, 0.5, start, TAU).unwrap();
+    assert_eq!((a.start(), a.sweep()), (start, TAU));
     let b = EllipseArc2::from_sweep(c, m, 0.5, 1.0, 0.75).unwrap();
     assert_eq!((b.start(), b.sweep()), (1.0, 0.75));
     // The same arc as `new` where the difference is exact.
