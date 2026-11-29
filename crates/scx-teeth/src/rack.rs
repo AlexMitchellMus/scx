@@ -9,21 +9,32 @@
 // to 5 modules, teeth up to `MAX_TEETH`, lengths up to `MAX_LENGTH`) are gone, the geometric
 // refusals that follow deciding instead, and a size beyond the doubles is `Overflow`. The
 // slacks `1e-9 m`, `1e-12 r` and `1 + 1e-12` on the comparisons are gone: each comparison is
-// exact. The fillet-flank crossing of an undercut tooth and the fillets' separation proof are
-// TE2's: here an undercut tooth's flank starts on the base circle and its fillet runs to the
-// rack flank's tangent point, both untrimmed. `NoFlankLeft` is decided in closed form,
-// `|P(v)|^2 = (r + v)^2 + (v cot a)^2`. The tip half angle is the closed form
-// `s/(2r) + inv a - roll_angle(..)` rather than the angle of the flank's tip point.
+// exact. `NoFlankLeft` is decided in closed form, `|P(v)|^2 = (r + v)^2 + (v cot a)^2`, and
+// the closed-form refusals all come before the join and the fillets' separation proof (the
+// pin proved the separation before `NoFlankLeft` and `PointedBelowTip`). The tip half angle
+// is the closed form `s/(2r) + inv a - roll_angle(..)` rather than the angle of the flank's
+// tip point. An undercut tooth's join is the proved root of `fillet(phi) = flank(v)`
+// (`crate::join`) and the separation proof runs over the generic evaluator
+// (`crate::separation`), both on the caller's budget and stop. The undercut (the pin's
+// `v_tangent < v_base - 1e-12 r`) is decided over `Ivl` from the same numbers: where rounding
+// cannot order the rack's tangent point and the base circle, the tooth is joined smoothly at
+// the flank's foot.
 //! [`InvoluteRack`]: the numbers of a splined shaft as a rack-shaped tool cuts it, and
 //! [`RackCut`], the tooth worked out from them in closed form.
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
+use scx_num::interval::Ivl;
+use scx_num::trig::{Ranged, Trig};
+use scx_nurbs::fit::CurveFn;
 
 use crate::error::{Quantity, TeethError, TeethRefusal, above, out_of_range, refused, within};
+use crate::join::{Join, crossing};
 use crate::piece::{Fillet, Flank};
+use crate::separation::separation;
 use crate::series::{inv, roll_angle};
 
 /// The teeth of a splined shaft, as a rack-shaped cutting tool cuts them.
@@ -134,25 +145,40 @@ pub struct RackCut {
     vc: f64,
     ra: f64,
     rf: f64,
-    /// The fillet's angles of rolling, from the root circle to the rack flank's tangent point.
+    /// The fillet's angles of rolling, from the root circle to the join.
     fillet_domain: Extent1d,
-    /// The flank's heights in the rack, from the rack flank's tangent point (or the base
-    /// circle when undercut) to the tip circle.
+    /// The flank's heights in the rack, from the join to the tip circle.
     flank_domain: Extent1d,
     undercut: bool,
+    join: Join,
     tip_half_angle: f64,
 }
 
 impl InvoluteRack {
-    /// The tooth this rack cuts.
+    /// The tooth this rack cuts: its circles and thickness in closed form, the join of its
+    /// root fillet and flank (the rack flank's tangent point, or where the fillet of an
+    /// undercut tooth crosses the flank, proved), and the proof that its root fillets stay
+    /// apart, on `budget` (one unit per evaluation of a piece) until `stop`.
     ///
     /// # Errors
     /// [`TeethError::Refused`] naming the number out of range or the geometric cause:
     /// [`TeethRefusal::ToothThickness`], [`TeethRefusal::RootAboveTipRound`],
     /// [`TeethRefusal::RootInsideAxis`], [`TeethRefusal::TipRoundsOverlap`],
-    /// [`TeethRefusal::NoFlankLeft`], [`TeethRefusal::PointedBelowTip`] or
-    /// [`TeethRefusal::Overflow`].
-    pub fn cut(&self) -> Result<RackCut, TeethError> {
+    /// [`TeethRefusal::NoFlankLeft`], [`TeethRefusal::PointedBelowTip`],
+    /// [`TeethRefusal::NoJoin`], [`TeethRefusal::CutThrough`],
+    /// [`TeethRefusal::FilletsCross`] or [`TeethRefusal::Overflow`];
+    /// [`TeethError::NotProved`] where the join or the separation could be neither proved
+    /// nor refused; [`TeethError::Exhausted`] and [`TeethError::Stopped`].
+    pub fn cut(&self, budget: &mut Budget, stop: &Stop) -> Result<RackCut, TeethError> {
+        let cut = self.joined(budget, stop)?;
+        separation(&cut.fillet(), cut.base.z, budget, stop)?;
+        Ok(cut)
+    }
+
+    /// The tooth worked out up to the join, before the fillets are proved apart: every
+    /// refusal of [`InvoluteRack::cut`] but [`TeethRefusal::CutThrough`] and
+    /// [`TeethRefusal::FilletsCross`].
+    pub(crate) fn joined(&self, budget: &mut Budget, stop: &Stop) -> Result<RackCut, TeethError> {
         let b = base(self.module, self.teeth, self.pressure_angle)?;
         let addendum = within(Quantity::Addendum, self.addendum, -f64::MAX, f64::MAX)?;
         let dedendum = within(Quantity::Dedendum, self.dedendum, -f64::MAX, f64::MAX)?;
@@ -191,8 +217,17 @@ impl InvoluteRack {
         // cut it away.
         let v_base = -b.r * b.sin * b.sin;
         finite(&[v_tangent, phi_tangent, v_base])?;
-        let undercut = v_tangent < v_base;
-        let v_start = if undercut { v_base } else { v_tangent };
+        // Undercut where the rack's tangent point is shown below the base circle's height over
+        // `Ivl` from these numbers; where rounding cannot order the two, the fillet meets the
+        // flank at its foot on the base circle to within it, and the join is taken there.
+        let l = Ivl::from;
+        let below = (l(vc) - l(rho) * l(b.sin)) + l(b.r) * l(b.sin).sqr();
+        let undercut = below.hi < 0.0;
+        let v_start = if undercut {
+            v_base
+        } else {
+            v_tangent.max(v_base)
+        };
         let start_radius = fmath::hypot(b.r + v_start, v_start * b.cos / b.sin);
         if ra <= start_radius || ra <= b.rb {
             return Err(refused(TeethRefusal::NoFlankLeft));
@@ -203,9 +238,36 @@ impl InvoluteRack {
         if tip_half_angle <= 0.0 {
             return Err(refused(TeethRefusal::PointedBelowTip));
         }
-        let flank_domain = extent(v_start, v_tip, TeethRefusal::NoFlankLeft)?;
         // `vc < 0` and `cot a > 0`, so the fillet's range runs upward.
-        let fillet_domain = extent(uc / b.r, phi_tangent, TeethRefusal::Overflow)?;
+        let whole_fillet = extent(uc / b.r, phi_tangent, TeethRefusal::Overflow)?;
+        let fillet = Fillet::new(b.r, uc, vc, rho, whole_fillet);
+        let join = if undercut {
+            let flank = Flank::new(
+                b.r,
+                s,
+                b.sin,
+                b.cos,
+                extent(v_base, v_tip, TeethRefusal::NoFlankLeft)?,
+            );
+            let heights = heights_reached(&b, &fillet, v_base)?;
+            let c = crossing(&fillet, &flank, whole_fillet, heights, budget, stop)?;
+            if c.v >= v_tip {
+                return Err(refused(TeethRefusal::NoFlankLeft));
+            }
+            Join::Crossing {
+                phi: c.phi,
+                v: c.v,
+                proved: c.proved,
+            }
+        } else {
+            Join::Tangent {
+                phi: phi_tangent,
+                v: v_start,
+            }
+        };
+        let (phi_join, v_join) = join.at();
+        let flank_domain = extent(v_join, v_tip, TeethRefusal::NoFlankLeft)?;
+        let fillet_domain = extent(uc / b.r, phi_join, TeethRefusal::NoJoin)?;
         Ok(RackCut {
             base: b,
             s,
@@ -217,9 +279,29 @@ impl InvoluteRack {
             fillet_domain,
             flank_domain,
             undercut,
+            join,
             tip_half_angle,
         })
     }
+}
+
+/// The heights of the flank, from `v_base` (the base circle), whose radii a point of the
+/// whole `fillet` may have: up to the height at an upper bound of `|fillet(phi)|` over its
+/// range, from the unturned form `|(r + vc lam, -w lam)|` over [`Ivl`]. `NoJoin` when the
+/// fillet stays inside the base circle.
+fn heights_reached(b: &Base, fillet: &Fillet, v_base: f64) -> Result<Extent1d, TeethError> {
+    let ([uc, vc], rho) = fillet.round();
+    let d = fillet.domain();
+    let l = Ivl::from;
+    let w = l(b.r) * Ivl::new(d.min(), d.max()) - l(uc);
+    let lam = l(1.0) + l(rho) / (w.sqr() + l(vc).sqr()).sqrt();
+    let squared = (l(b.r) + l(vc) * lam).sqr() + (w * lam).sqr();
+    let past_base = squared - l(b.rb).sqr();
+    if past_base.hi.is_nan() || past_base.hi <= 0.0 {
+        return Err(refused(TeethRefusal::NoJoin));
+    }
+    let top = l(b.sin) * Trig::sqrt(Ivl::new(0.0, past_base.hi)) - l(b.r) * l(b.sin).sqr();
+    extent(v_base, top.hi, TeethRefusal::NoJoin)
 }
 
 impl RackCut {
@@ -295,17 +377,21 @@ impl RackCut {
         Ok(self.s / (2.0 * self.base.r) + self.base.inv - self.base.turned(radius))
     }
 
-    /// The upper flank, from where it starts (the rack flank's tangent point, or the base
-    /// circle when undercut; TE2 trims an undercut one at the fillet) to the tip circle, by
-    /// height in the rack.
+    /// The join of the root fillet and the flank: the rack flank's tangent point, or where the
+    /// fillet of an undercut tooth crosses the flank.
+    #[must_use]
+    pub const fn join(&self) -> Join {
+        self.join
+    }
+
+    /// The upper flank, from the join to the tip circle, by height in the rack.
     #[must_use]
     pub fn flank(&self) -> Flank {
         let b = &self.base;
         Flank::new(b.r, self.s, b.sin, b.cos, self.flank_domain)
     }
 
-    /// The upper root fillet, from the root circle to the rack flank's tangent point (TE2
-    /// trims an undercut one where it crosses the flank), by angle of rolling.
+    /// The upper root fillet, from the root circle to the join, by angle of rolling.
     #[must_use]
     pub fn fillet(&self) -> Fillet {
         Fillet::new(self.base.r, self.uc, self.vc, self.rho, self.fillet_domain)
