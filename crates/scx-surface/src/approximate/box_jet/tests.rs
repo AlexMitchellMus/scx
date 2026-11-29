@@ -17,7 +17,7 @@ fn holds(
         BoxJet::variable(Ivl::new(u0, u1), 0),
         BoxJet::variable(Ivl::new(v0, v1), 1),
     );
-    let p = BoxJet::partials(&[j]);
+    let p = BoxJet::partials::<1, 3>(&[j]);
     // strictly inside, so a difference's error never meets an enclosure tight at an edge
     for a in 1..8 {
         for b in 1..8 {
@@ -148,7 +148,7 @@ fn differences(g: impl Fn(f64, f64) -> f64, u: f64, v: f64) -> [f64; 10] {
 fn the_pure_partials_are_the_univariate_jet() {
     let (u, v) = (Ivl::new(0.2, 0.3), Ivl::new(1.0, 1.25));
     let f = |u: BoxJet, v: BoxJet| (u * v).sin_cos().1 + u.sqr() / v;
-    let j = BoxJet::partials(&[f(BoxJet::variable(u, 0), BoxJet::variable(v, 1))]);
+    let j = BoxJet::partials::<1, 3>(&[f(BoxJet::variable(u, 0), BoxJet::variable(v, 1))]);
     let g = |u: Jet2, v: Jet2| (u * v).sin_cos().1 + u.sqr() / v;
     let a = g(Jet2::variable(u), Jet2::lift_ivl(v));
     let width = |x: Ivl| x.hi - x.lo;

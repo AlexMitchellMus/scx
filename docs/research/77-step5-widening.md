@@ -1432,3 +1432,116 @@ Open:
   caller (an export with no offset kind) needs it.
 - **`OF2`'s brep half** (`scx_offset::offset_faces` with a distance per face) is not built; this
   is the per-kind surface step it calls.
+
+## PK2b as built (11-29)
+
+PK2's offset net built at about half its cost, with no proof loosened: every case below is
+still `Certified`, the fold check and the fit's certificate are unchanged, and a pole now
+refuses before the fold check spends anything.
+
+- **Where the cost was.** The budget units are FT7's certificate, not the offset: about
+  11 to 18 boxes per cell, 1,589 cells for the sphere below over 7 rounds (28,296 box
+  enclosures at 2 units, 33,065 point reads, 2,138 grid points). The fold check was 292 units
+  (sphere) and 3,144 (torus). In time, 85% of a box enclosure (66 µs of the offset's) was the
+  base read in a dual of a box jet, `D1<BoxJet>` (57 µs; the base in a plain box jet costs
+  14 µs). The sphere's and torus's bases are the rational quarter arc, so their reads are
+  divisions, and a dual division forms the reciprocal's work three times. Half the fit's
+  source time was the box's centre, read as a zero-width box at the same order 3.
+- **`BoxJet<W>`.** The private box jet is generic in its width (total order `W - 1`, default
+  4, bit-identical to the old one at 4), with `to_order` and an exact `partial` (the
+  coefficients past the order held are whole, never dropped).
+- **`SurfaceFn::partials_at`.** A new trait method with a default: the enclosures at a point
+  to order 2, which is all the certificate reads at a box's centre. The fitter's `over_box`
+  calls it in place of `partials_over` on a zero-width box. Every source gets it.
+- **The offset's enclosures.** `Source` overrides both: the base is read once in
+  `BoxJet<5>` (`BoxJet<4>` at a point), `B_u` and `B_v` are its exact partials, the normal is
+  built in `BoxJet<4>` (`BoxJet<3>`), with one reciprocal for the three quotients. A flip
+  negates its axis's variable, so the jet's slopes are the base's times `±1`, and the cross
+  product is negated where exactly one direction is flipped. `Def::eval` (points, jets,
+  `Ivl`, `Ser`) is unchanged.
+- **Early refusals.** `Offset::new` refuses an aim not finite and positive
+  (`Fit(Aim)`) and a box not finite or of no width (`Fit(Domain)`) before the fold check,
+  the fit's own errors moved ahead of it. The fold check first reads `W^2` in `f64` at each
+  corner of the box and of its pieces between breaks (1 unit each), and refuses a zero or
+  non-finite one, the new `ProceduralError::NoNormal { at }` (`Refused`,
+  `procedural_no_normal`); a piece whose middle has `W^2` proved zero refuses the same way.
+  The sphere's pole at a corner now refuses at the first corner read, where it spent the
+  65,536-piece cap and then the fit refused it as `Fit(SourceNotFinite)`.
+
+Choices, each with the case for and against:
+
+- **Base one order up, partials by exact differentiation, against the order-3 dual.** For:
+  one base read instead of the dual's three-fold work; the partials of a box jet are exact
+  (a coefficient times its index), so `B_u`, `B_v` to order 3 are as sound as the dual's.
+  Against: the enclosures are not the same intervals, and a few boxes come out wider: the
+  sphere's units went from 92,087 to 92,870 (+0.9%) and the torus's from 118,676 to 121,533
+  (+2.4%), with the sphere's knots 31 x 43 becoming 31 x 45. Taken: the time halves.
+  `box_jets_meet_the_dual_reading` checks the new enclosures against the old reading at
+  points of a box, over all four flips and a map, to order 3, and the order-2 point
+  enclosures too.
+- **An offset-specific centred override.** Tried: the order-3 centred form (value and
+  gradient at the centre plus the dual's partials over the box, met with the natural form)
+  cut the sphere from 92,087 to 68,977 units but took the build from 5.4 to 15.9 s (three
+  jet reads per box). Not kept: the units are FT7's structural box count, and the time is
+  the cost.
+- **Reusing the base's enclosures between the fit and the fold check.** Not done: the fold
+  check reads `D1<D1<Ivl>>` on its own bisection of the box (292 units on the sphere, about
+  1% of the build), and the fit's boxes are its cells' branch and bound; they rarely share a
+  box, and the fold check is not where the time goes.
+- **An exact offset where the base has a closed form.** Not done here. OF2a's
+  `Surface::offset` gives the analytic kinds' offsets exactly; routing an analytic base there
+  belongs in OF2a's dispatch, as PK2's row leaves open. Inside `Offset::new` an exact net
+  would have to be certified against the definition anyway, and taking OF2a's equality on
+  trust would make `Definition::Offset` stop being what certifies its net.
+- **The pole check at corners only.** For: the fit's grid holds the box's and the breaks'
+  corners, so every pole the fit refused at a corner is now refused first; poles on an axis
+  of the analytic kinds sit on box edges in practice. Against: a pole strictly inside a
+  piece is still found by the fit (or its enclosures go whole, `NotWithin`), after the fold
+  check. A typed cause, not `Fit(SourceNotFinite)`: the offset knows why (no normal) and
+  where, and the old error named the fit's grid.
+- **The fold cap scaled to the caller's budget: not done.** For: a near cusp would spend
+  what the caller allows and leave the rest to the fit, and a test could use a small budget.
+  Against: the answer would depend on the budget. With a cap of half the remaining budget,
+  a box whose fold check needs 40,000 pieces under a 60,000 budget turns from `Certified` to
+  `Unproven`; Clear or Undecided would stop being a property of the input. The fit keeps
+  its caps fixed (`MAX_CONTROL_POINTS`, `Ended::Cap`) and makes budget exhaustion an error,
+  as the fold check already does: budget decides whether an answer comes, not which. A
+  caller who wants less time passes a smaller budget and gets `Exhausted`. The cap stays
+  65,536.
+
+Counts, release build, aim `1e-3`, one machine under heavy shared load (best of three
+runs; throwaway timers, not committed). Every case is `Certified` on both.
+
+| case | main b5a44f33 units | main time | main knots | PK2b units | PK2b time | PK2b knots |
+| --- | ---: | ---: | --- | ---: | ---: | --- |
+| sphere offset | 92,087 | 4.43 s | 31 x 43 | 92,870 | 2.04 s | 31 x 45 |
+| torus offset | 118,676 | 5.42 s | 39 x 43 | 121,533 | 2.94 s | 39 x 43 |
+| plane offset | 23 | 0.1 ms | | 27 | 0.1 ms | |
+| in-volume (PK2's case) | 875 | 10.6 ms | 11 x 9 | 875 | 8.1 ms | 11 x 9 |
+
+The plane's 4 extra units are the corner `W^2` reads. On the sphere, the fit's box reads
+went from 2,414 ms to 1,164 ms and its centre reads from 2,390 ms to 442 ms. The in-volume
+bound moved in its last digits (`9.106104479740323e-7` to `9.106104479739792e-7`).
+
+Debug test time. Four tests shrank their boxes or caps, each keeping the truth it checks:
+`a_near_cusp_is_unproven` builds through the private `Offset::capped` with a 1,024-piece cap
+(the cusp is still `Unproven`, the cap is what it proves, not its size); the biquadratic
+test's box is `(0.125, 0.125)..(0.625, 0.625)`; `nested_sphere_offsets_add` uses
+`(0.1, 0.4)..(0.15, 0.5)`; the pole refusal now stops at the first corner, under 100
+units, where it spent the 65,536-piece cap.
+
+Debug, nextest, per test (before: main's tests on the loaded build machine; after: the
+other build machine, lighter load, so the ratio overstates the gain):
+
+| test | before | after |
+| --- | ---: | ---: |
+| `nested_sphere_offsets_add` | 114 s | 8.8 s |
+| `biquadratic_offset_partials_match_closed_form` | 110 s | 5.7 s |
+| `a_near_cusp_is_unproven` | 77 s | 3.2 s |
+| `sphere_offsets_are_concentric_spheres` | 54 s | 8.1 s |
+| `torus_offsets_keep_the_tube_circle` | 50 s | 7.3 s |
+| `refusals_are_typed` | 42 s | 4.8 s |
+| `reversed_and_transformed_map_every_point` | 32 s | 4.9 s |
+| `offsets_past_the_least_radius_are_refused` | 12.6 s | 1.8 s |
+
+The slowest offset test went from about 150 s (PK2's figure) to under 10 s.
