@@ -736,7 +736,11 @@ impl<'a> Chunk<'a> {
         let (speed, boxed) = ([jet[0].d1, jet[1].d1], [jet[0].f, jet[1].f]);
         let v = [speed[0].mid(), speed[1].mid()];
         let l = norm(v);
-        let t = if l.is_finite() && l > 0.0 { [v[0] / l, v[1] / l] } else { [1.0, 0.0] };
+        let t = if l.is_finite() && l > 0.0 {
+            [v[0] / l, v[1] / l]
+        } else {
+            [1.0, 0.0]
+        };
         Self {
             piece,
             lo,
