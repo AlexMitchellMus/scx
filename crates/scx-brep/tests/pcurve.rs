@@ -807,6 +807,7 @@ fn the_fitting_writer_fits_each_edge_once() {
         .fitted_loops(
             &flat,
             &loops,
+            &[],
             &doc(),
             &mut Budget::unlimited(),
             &Stop::new(),
@@ -831,7 +832,14 @@ fn the_fitting_writer_fits_each_edge_once() {
     let stop = Stop::new();
     stop.set();
     let got = d
-        .fitted_loops(&flat, &loops[..1], &doc(), &mut Budget::unlimited(), &stop)
+        .fitted_loops(
+            &flat,
+            &loops[..1],
+            &[],
+            &doc(),
+            &mut Budget::unlimited(),
+            &stop,
+        )
         .unwrap_err();
     assert!(
         matches!(got, PcurveWriteError::Fit { edge, .. } if edge == e),
