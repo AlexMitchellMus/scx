@@ -102,6 +102,7 @@
 mod accurate;
 mod big;
 pub(crate) mod dd;
+mod degrees;
 mod exp;
 #[cfg(test)]
 mod fast_check;
@@ -169,6 +170,28 @@ pub fn cos(x: f64) -> f64 {
 #[must_use]
 pub fn sin_cos(x: f64) -> (f64, f64) {
     trig::sin_cos(x)
+}
+
+/// The sine of an angle in degrees, exact at every multiple of 90 and correctly rounded
+/// elsewhere (see the `degrees` module's notes).
+#[inline]
+#[must_use]
+pub fn sind(x: f64) -> f64 {
+    degrees::sind(x)
+}
+
+/// The cosine of an angle in degrees, exact at every multiple of 90.
+#[inline]
+#[must_use]
+pub fn cosd(x: f64) -> f64 {
+    degrees::cosd(x)
+}
+
+/// `(sind(x), cosd(x))`, sharing one reduction.
+#[inline]
+#[must_use]
+pub fn sincosd(x: f64) -> (f64, f64) {
+    degrees::sincosd(x)
 }
 
 /// The tangent.

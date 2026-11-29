@@ -103,7 +103,7 @@ fn precise(y: (f64, f64)) -> ((f64, f64), (f64, f64)) {
 }
 
 /// The parts [`precise`] shares between `sin y` and `cos y`.
-struct Precise {
+pub(super) struct Precise {
     neg: bool,
     /// `sin a`, `cos a`, `sin t` and `cos t - 1`.
     sa: (f64, f64),
@@ -113,7 +113,7 @@ struct Precise {
 }
 
 impl Precise {
-    fn new(y: (f64, f64)) -> Self {
+    pub(super) fn new(y: (f64, f64)) -> Self {
         let neg_y = y.0 < 0.0;
         let (yh, yl) = if neg_y { neg(y) } else { y };
         let i = round_int(yh * 64.0);
@@ -135,19 +135,19 @@ impl Precise {
         }
     }
 
-    fn sin(&self) -> (f64, f64) {
+    pub(super) fn sin(&self) -> (f64, f64) {
         let (sa, ca) = (self.sa, self.ca);
         let sin = dd::add(sa, dd::add(dd::mul(sa, self.cm), dd::mul(ca, self.st)));
         if self.neg { neg(sin) } else { sin }
     }
 
-    fn cos(&self) -> (f64, f64) {
+    pub(super) fn cos(&self) -> (f64, f64) {
         let (sa, ca) = (self.sa, self.ca);
         dd::add(ca, dd::add(dd::mul(ca, self.cm), neg(dd::mul(sa, self.st))))
     }
 }
 
-fn neg(v: (f64, f64)) -> (f64, f64) {
+pub(super) fn neg(v: (f64, f64)) -> (f64, f64) {
     (-v.0, -v.1)
 }
 
@@ -178,7 +178,7 @@ fn slow(x: f64, quarters: i32, q: i32, y: (f64, f64)) -> f64 {
 }
 
 /// `2^-81.5`.
-const PRECISE_ERR: f64 = 2.9245251020114406e-25;
+pub(super) const PRECISE_ERR: f64 = 2.9245251020114406e-25;
 /// `2^-126`, over twice the reduction's absolute error.
 const RED_ABS: f64 = 1.1754943508222875e-38;
 
@@ -214,7 +214,7 @@ pub(super) fn cos(x: f64) -> f64 {
 /// the true value their error is at most `2^-62` for the fast kernel plus the reduction's
 /// `2^-66.4`, so `2^-61.93`: a margin of 3.8 (the largest seen: `2^-65.4`). The test
 /// fails, and the double-double kernel runs, for about 1.5% of arguments in `[-4, 4]`.
-const FAST_TEST: f64 = 1.015_625;
+pub(super) const FAST_TEST: f64 = 1.015_625;
 
 /// The table index, the offset and the two short series shared by [`fast_sin`] and
 /// [`fast_cos`]: `|y| = i/64 + h + yl` with `|h| <= 1/128`, `ds = sin(h + yl) - h` and
@@ -243,7 +243,7 @@ fn fast_parts(y: (f64, f64)) -> (usize, f64, f64, f64) {
 /// roundings of the small terms, `2^-64.9` from `dc` (times `sin a <= 2 |sin y|`), `2^-66.7` from
 /// `ds`, `2^-67` from the dropped `sl dc`, and the table's `2^-106`.
 #[inline]
-fn fast_sin(y: (f64, f64)) -> (f64, f64) {
+pub(super) fn fast_sin(y: (f64, f64)) -> (f64, f64) {
     let (i, h, ds, dc) = fast_parts(y);
     let (sh, sl, ch, cl) = at(&SINCOS_TAB, i);
     let (p, pe) = two_prod(ch, h);
@@ -259,7 +259,7 @@ fn fast_sin(y: (f64, f64)) -> (f64, f64) {
 /// most `2^-63`: the small terms are below `2^-14.5 |cos y|` (`cos y >= 0.7`), their six roundings
 /// `2^-64.9`, `dc` `2^-65.4`, the rest below `2^-68`.
 #[inline]
-fn fast_cos(y: (f64, f64)) -> (f64, f64) {
+pub(super) fn fast_cos(y: (f64, f64)) -> (f64, f64) {
     let (i, h, ds, dc) = fast_parts(y);
     let (sh, sl, ch, cl) = at(&SINCOS_TAB, i);
     let (p, pe) = two_prod(sh, h);
