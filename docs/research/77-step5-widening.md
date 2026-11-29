@@ -639,3 +639,34 @@ rule of measuring added work before a change is ready).
 | 11-28 | Proposed | **Compatibility and skinning are exact and pure.** No knot snapping or averaging, no in-place mutation, no partial result on error; skin closure is the caller's `Skin::Closed`, refused with the gap if the ends are apart; Coons corners that miss are refused, not averaged | The pin's snapping and averaging move geometry unmeasured. Against: more knots on imported sections (counted, Q4) | 77 §4.3 |
 | 11-28 | Proposed | **Volume maps are closed forms with closed-form inverses**; exact images by a predicate on kind and frame (adds the twist's coaxial cylinder and cone); other faces the in-volume procedural kind, other curves certified fits | No point solve and no 6×6 sample. Against: none found beyond the narrow step-7 scope 04 already rules | 77 §5.2 |
 | 11-28 | Proposed | **The ray against NURBS**: a NURBS curve against an analytic kind by Bernstein substitution per span; an analytic curve against a NURBS surface by hull culling and Krawczyk through `global_solve`, undecided read as `Unclean`; a NURBS curve against a NURBS surface stays `Unsupported` by name | Certified and deterministic like the analytic arms. Against: many rays per body may want the pin's voxel grid; RY2 measures it on HL2 and ST3 | 77 §6.3, Q5 |
+
+## As built: RY3 (11-28)
+
+`scx-bodyq` `rays.rs`. `cast` no longer refuses a NURBS face or edge.
+
+- **Face hits.** `intersect_curve` answers a ray against a NURBS face (RY2). A
+  `SurfaceError::Undecided` there (a ray through a pole, a root the search cannot certify to the
+  resolution) makes `cast` return `Cast::Unclean`: the ray decides nothing and the next of the
+  thirteen is tried, as for a graze. It is not `Unsupported`. `NurbsIntersection` cannot arise
+  from a line, so the arm in `BodyqError::of_surface` stays for the other callers.
+- **Tube test.** The tube is a cylinder, so a NURBS edge against it is RY1's answer. `Undecided`
+  reads as "may be within coincidence": `meets` is true and the ray is unclean. The edge-id
+  parameter and the `Nurbs` refusal are gone from `Tube::meets`.
+- **Classification** needed no other change: `classify_point` reaches NURBS through `cast`,
+  `on_entity` (`Surface::invert`, already NURBS-capable) and `nearest_region`.
+- **Not touched.** `pick.rs` keeps its own refusal. Both of its arms (`NurbsIntersection` and
+  `Undecided` to `Nurbs`) read the same errors `cast` now handles, so BW5 can lift it the same
+  way (Undecided to a skipped sample or `Unclean`); it was left as asked. `contour.rs:171` is
+  `scx-hlr`, torus rims (HL2), and not this task.
+- **Truth test** (`tests/nurbs_cast.rs`): the block, cylinder and sphere of `common::primitives`
+  with every face rewritten as `Surface::to_nurbs` of itself over its uv box, classified at box
+  points and T10 probes (on faces, edges, vertices, seams, poles, and offsets of 1/2, 2 and 10
+  coincidences) against the analytic body. Every answer is equal, except within 4 coincidences
+  of a face, where `On` against `In` may differ.
+- **Found, not fixed (surface crate, not the cast).** `Surface::invert` on a NURBS face does not
+  finish for (a) points on a cylinder's axis or at a sphere's centre (every point of a ring is
+  nearest; 100 to 200 s a point in debug with an unlimited budget) and (b) any point of a body
+  1e4 from the origin (a NURBS plane at (12000, -8000, 5000) spends 300,000 units with no foot).
+  `classify_point` therefore reaches `Exhausted` there on NURBS faces. The test budgets each
+  NURBS classification at 100,000 units, counts those that run out, and leaves the far frame
+  out.

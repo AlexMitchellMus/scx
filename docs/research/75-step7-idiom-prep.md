@@ -4934,6 +4934,95 @@ of n faces round a centre). Code in `scx-make/src/patch/` (`mod.rs`, `coons.rs`,
 - Open: a Moebius-aware correspondence in `span_bound` (tight bounds for non-standard rational
   sides); G1 inner curves for n-sided (Gregory-style centre and tangents); Gordon (MK11b).
 
+### 13.55 FT3b as built (11-28)
+
+`crates/scx-nurbs/src/fit/within.rs`, `eval_over.rs`, `basis.rs` (§13.34's two open questions: the `O(n^2)` search and the `derivs_over` factor). The public API is unchanged.
+
+- **The verdict, not the whole certificate, each round.** A round of the search needs every span's bound only for the fit it returns. Otherwise it needs three things: which span has the largest rank (the first of equals), whether that one is within the aim, and whether it is at the rounding. `Round::verdict` works out no more than that. `Round::spans` gives every span's bound for the fit returned, to the bit as before.
+  - Polynomial sources (FT1's bound of every span) and rational ones (FT1 ranks them; the closest-first tries as in §13.34) run the whole certificate as before. It is worked out once a round, so the fit returned no longer runs the rational tries a second time.
+  - Any other source: every span's branch and bound is started (`|g|` at each break enclosed once, shared by the two spans that meet there). Then the span whose bound so far is the largest (the first of equals) is stepped, again and again, until that span has finished. A span's bound so far never rises (a child is never above its parent), so the finished one's bound is at least every other span's final bound: it is the largest final bound and the first of equals. Ties are ordered as the certificate's `>` orders them (`-0.0` equal to `0.0`). If a bound so far is not a number, every span is run in full.
+  - When a held end's reach is not positive, the round halves the first or last span with no certificate at all, as before (its bounds were never read).
+- **`derivs_over` and `derivs_into` factors.** The factor `p! / (p - k)!` is now an exact `u128` product, checked (`31!` is under `2^128`). An `f64` gets the nearest double, the same bits as before wherever the old `usize` did not overflow. An interval gets an enclosure: the double itself when exact, else the double and its neighbour on the side of the integer. Before, the factor overflowed a `usize` from degree 21, and from degree 19 it was lifted as a point while not being exact. `TAYLOR_DEGREE` stays 18. Raising it is now sound but moves bits (open question).
+
+Decisions.
+- **Same bits, by construction.** Every fit, bound, count of fits and ending is the same as with every span certified every round. The search halves the same span every round, so knots still nest across aims by §13.34's argument, unchanged. Checked: a test-only `Work::Every` mode runs the old certificate-every-round search, and the two are compared to the bit. The bench also hashes every `Fitted` (all 30 cases below the same as on main).
+- **Against recertifying only the spans whose points moved.** The fit is a global least-squares fit, and a new knot moves every control point (in its last bits at least), so every span's bound moves. No span's old bound is the new one's bits.
+- **Against a local or banded refit.** Refitting a band around the new knot and keeping the rest leaves a different fit, not the least-squares one. Every span's bound and the later knots change. Measured need first.
+- **Against starting a span's branch and bound from last round's pieces.** It ends on different leaves, so a span's bound changes bits.
+- **Against trying the rational span of the largest rank first.** Built and measured: if the branch and bound cannot bring that span within the aim, the verdict is known without the closest-first tries. It saved under 6% at 1e-6 and 1e-8 and cost 10% more at 1e-4, where the closest-first tries stop sooner. Removed.
+- **Not several knots a round**: no nesting proof (§13.34).
+- **A budget or stop now runs out later.** Less work a round means a `Budget` that ran out before may now return a fit. Every fit returned is still one that the old search would have returned with a large enough budget.
+
+Tests (`fit/within_tests.rs`, `eval_over.rs`; none removed):
+- `the_verdicts_search_is_every_spans_to_the_bit`: `Debug` of the `Fitted` from the verdict search equals the certificate-every-round search, for no more evaluations. Cases:
+  - circle and helix, free and held, 1e-2 to 1e-6;
+  - involute capped at 12 (`Cap`);
+  - the pin's polynomial sources and the same as an opaque `CurveFn` (no `as_nurbs`: the branch and bound with breaks);
+  - the rational half circle, 1e-2 to 1e-8;
+  - the circle under its floor (`Floor`).
+- `falling_factorials_are_enclosed_to_max_degree`: `t^p` at 1 for degrees 3, 18-21, 25 and 31. The interval jet's derivatives enclose the exact `p! / (p - k)!` (rationals), and the `f64` jet and derivatives are its nearest double.
+
+Counts (release, cubic, single-threaded; evaluations per fit, a point or a piece each; spans and hashes unchanged; before / after):
+
+| source | aim | spans | evaluations per fit | ms |
+|---|---|---|---|---|
+| circle r 10, `[0, 2]` | 1e-2 / 1e-4 / 1e-6 / 1e-8 | 4 / 8 / 32 / 128 | 73 / 175 / 766 / 4208 to 71 / 139 / 628 / 3160 | 39 / 913 to 32 / 680 (1e-6 / 1e-8) |
+| same, held | same | same | 73 / 164 / 751 / 4178 to 71 / 141 / 618 / 3166 | 38 / 911 to 30 / 686 |
+| ellipse 10 x 4, `[-1, 2.5]` | same | 5 / 16 / 64 / 128 | 99 / 328 / 1534 / 4585 to 90 / 242 / 1194 / 2637 | 156 / 1005 to 119 / 557 |
+| helix r 5 pitch 2, `[0, 6]` | same | 8 / 32 / 64 / 256 | 130 / 543 / 1773 / 8627 to 117 / 451 / 1065 / 5615 | 151 / 3556 to 85 / 2064-2260 |
+| same, held | 1e-2 / 1e-4 / 1e-6 | 8 / 32 / 64 | 124 / 533 / 1747 to 107 / 448 / 1049 | 148 to 83 (1e-6) |
+| involute, `[0, 1.5]` | 1e-2 / 1e-4 / 1e-6 | 4 / 8 / 32 | 80 / 202 / 917 to 77 / 156 / 673 | 49 to 34 (1e-6) |
+| the circle as a 30-point cubic B-spline (FT1) | 1e-2 to 1e-8 | 4 / 8 / 32 / 151 | 23 / 41 / 149 / 685, unchanged | unchanged |
+| rational half circle r 10 (FT1, ranked) | 1e-2 to 1e-8 | 10 / 22 / 72 / 263 | 55 / 134 / 352 / 1196, unchanged | unchanged |
+
+The helix at 1e-8 is 2,208,625 evaluations in all before and 1,437,643 after. The milliseconds are from one loaded machine, single-threaded, so they move about 10% between runs; the evaluations are exact. The work left a round is the least-squares refit, its samples, starting every span's certificate (a point and a piece each) and refining the spans whose bound so far is above the largest final one, which near the end is most of them (their distances are within a few times of each other).
+
+Open questions.
+- The search is still `O(n^2)` in the spans: each round refits by least squares and starts every span's certificate. The savings are about a third on the analytic cases at 1e-8 and none for B-spline sources. A larger cut needs a different search, which changes the fits:
+  - ranking spans by something cheaper but independent of the aim (nesting holds if so);
+  - several knots a round (needs a nesting proof);
+  - a local refit.
+  Each wants its own analysis and adversarial analysis against the consumers' tests (FT5, FT7, VM2).
+- `TAYLOR_DEGREE` could rise to `MAX_DEGREE` now that the factor is enclosed: a tighter bound for degrees 19-31, at the cost of new bits for those degrees.
+
+### 13.48 DT4 as built (11-28)
+
+`t_slice7` (`scx-difftest/tests/diff/t_slice7.rs`) runs 48 cases over the built step-7 entries
+and constructors: `boolean`, `boolean_all`, `combine`, `boolean_given`, `imprint`,
+`imprint_curves`, `intersect`, `section`, `planar`, `prism`, `sheet`, `revolve`,
+`revolve_sheet`, `radial`, `torus`, `face`, `frames`, `section_blend`, `blend_edges`,
+`fillet_sheets`, plus the pin's solid `blend` and the #20408 records. Each side is judged
+against a closed form stated in the case (Pappus, cone and torus formulas, lens volumes,
+inclusion-exclusion, ellipse length by Simpson, frames by their torsion), never against the
+other side. The pin side is `solidcore-ops` (added as a difftest dependency and to xtask's
+`PINNED`); where it has no matching entry the case says why and runs scx alone (18 cases).
+
+Result: scx 45 pass, 1 known gap, 2 unreadable; pin 29 cases agree with truth, 2 findings.
+
+- **Pin defects** (`pin_defects::slice7`): `revolve` of a circle touching the axis (horn
+  torus, WR-590) ends `NotSolidBecause(Invalid)`, so volume and area have no answer.
+- **By design** (`slice7_by_design`): none needed; the entries the pin lacks are listed as
+  "no pin entry" with the reason.
+- **scx gap** (`slice7_scx_gaps`, fails when it stops failing): `intersect` of two equal
+  cylinders crossed at right angles stops at `Defect(LooseSection)`. Found by DT4; for the
+  Boolean's owner.
+- **#20408 records**: the pin reads both `.smb` files and its `union_copies` loses
+  pi r^2 l = pi 1.3^2 2 of the volume sum, one solid, inputs unchanged (agrees with truth).
+  scx has no SMLib record reader, so its side is `unreadable`; the same geometry runs in
+  `scx-boolean/tests/algebra.rs`.
+- **Work**: 23 `s7-` rows in `slice_work.txt` (`Report::work`, summed per case; a rise over
+  10% fails; `SCX_BLESS_WORK=1` rewrites only the `s7-` rows from t_slice7 and t_slice keeps
+  them). Nothing is counted in the crates. The pin has no work counter and is not compared.
+  Baseline for BB1: e.g. all-union-chain-5-boxes 2488, combine-symmetric-difference 8269,
+  planar-discs 235, imprint 92-108, section 29-88.
+- **Time**: t_slice7 about 6 s; t_slice about 50 s unchanged.
+
+Choices. Judging the pin through `solidcore-ops` rather than the kernel: for, it is the layer
+apps call and has `union_all`, `boolean2d`, `extrude_planar_regions`; against, some entries
+(frames, sections, fills) have no ops twin. Truth tolerance 1e-6 relative on both sides.
+Open: the sheet blends and `blend_edges` have no pin twin; a solid-fillet scx twin and an
+`.smb` reader would let the collar records run on both sides.
+
 ### 13.61 MK6 as built (11-28)
 
 `scx_make::screw(region, frame, &Screw, doc) -> Result<Made<ScrewFaces>, MakeError>` in

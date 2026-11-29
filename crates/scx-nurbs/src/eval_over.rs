@@ -412,15 +412,37 @@ fn derivs_over<T: Ranged, const N: usize, const K: usize>(
         }
     }
 
-    // Multiply through by p! / (p - k)!.
-    let mut factor = p;
+    // Multiply through by p! / (p - k)!, an exact integer in a `u128` to `MAX_DEGREE`.
+    let mut factor = u128::try_from(p).ok()?;
     for (k, row) in nd.iter_mut().enumerate().take(order) {
+        let f = integer::<T>(factor);
         for v in row.iter_mut().take(p + 1) {
-            *v = *v * T::lift(factor as f64);
+            *v = *v * f;
         }
-        factor *= p - (k + 1);
+        factor = factor.checked_mul(u128::try_from(p - (k + 1)).ok()?)?;
     }
     Some(())
+}
+
+/// The integer `n` in `T`: its nearest double for an `f64`, as [`crate::basis`] lifts the
+/// same factors, and for an interval the doubles either side of it when it is not one (past
+/// `2^53`), so the factors of the basis derivatives are enclosed at every degree. The two
+/// ends go in by [`Ranged::gap`], which is `right + left` (here the nearest double) for an
+/// `f64` and an enclosure of `high - low` for an interval; an `f64`'s join of a value with
+/// itself is the value.
+fn integer<T: Ranged>(n: u128) -> T {
+    let near = n as f64;
+    let (lo, hi) = match (near as u128).cmp(&n) {
+        core::cmp::Ordering::Equal => (near, near),
+        core::cmp::Ordering::Greater => (near.next_down(), near),
+        core::cmp::Ordering::Less => (near, near.next_up()),
+    };
+    let at = |x: f64| T::gap(T::lift(near), T::lift(0.0), x, 0.0);
+    if lo == hi {
+        T::lift(near)
+    } else {
+        at(lo).join(at(hi))
+    }
 }
 
 #[cfg(test)]
@@ -700,5 +722,38 @@ mod tests {
             c.jet::<32>(0.5, Approach::Above),
             Err(NurbsError::DerivativeOrder { order: 32, .. })
         ));
+    }
+
+    /// The basis derivatives' factors `p! / (p - k)!` at every degree: they are the
+    /// derivatives of `t^p` (a Bezier with its last control point at 1, the rest at 0) at
+    /// `t = 1`, past `2^53` from degree 19 and past a `usize` from degree 21. An interval's are
+    /// enclosed (as tight as the basis values' own rounding), an `f64`'s (the jet's and the
+    /// derivatives') the nearest double.
+    #[test]
+    fn falling_factorials_are_enclosed_to_max_degree() {
+        for p in [3, 18, 19, 20, 21, 25, crate::MAX_DEGREE] {
+            let mut points = vec![[0.0]; p + 1];
+            points[p] = [1.0];
+            let knots = [vec![0.0; p + 1], vec![1.0; p + 1]].concat();
+            let c = NurbsCurve::new(KnotVector::new(p, knots).unwrap(), points, None).unwrap();
+            let (v, d) = c.jet_over::<Ivl, 31>(Ivl::from(1.0), Approach::Below);
+            let (_, e) = c.jet::<31>(1.0, Approach::Below).unwrap();
+            let f = c.derivs::<32>(1.0, Approach::Below).unwrap();
+            assert!(holds(v[0], &Rat::one()));
+            let mut want = Rat::one();
+            for k in 1..=31 {
+                want = if k <= p {
+                    want * Rat::from(i64::try_from(p + 1 - k).unwrap())
+                } else {
+                    Rat::zero()
+                };
+                let i = d[k - 1][0];
+                assert!(holds(i, &want), "degree {p} order {k}: {i:?}");
+                let near = want.to_f64().abs().max(1.0);
+                assert!(i.hi - i.lo <= 1e-12 * near, "degree {p} order {k}: {i:?}");
+                assert_eq!(e[k - 1][0].to_bits(), want.to_f64().to_bits(), "{p} {k}");
+                assert_eq!(f[k][0].to_bits(), want.to_f64().to_bits(), "{p} {k}");
+            }
+        }
     }
 }
