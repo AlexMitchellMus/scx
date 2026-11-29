@@ -255,6 +255,7 @@ fn counts(b: &Brep) -> (usize, usize, usize) {
     (b.vertices().len(), b.edges().len(), b.faces().len())
 }
 
+/// The default zone (the reach of an edge recorded below it), and the D's sagitta.
 const S: f64 = 1e-5;
 
 #[test]
@@ -324,9 +325,10 @@ fn a_half_disc_is_a_face_not_an_item() {
 
 #[test]
 fn a_sliver_wider_than_the_kept_reach_is_refused() {
-    // Within the arc's reach, so an item; past the chord's, so the chord cannot stand for
+    // Sagitta three zones: within the arc's reach (four zones), so an item; past the
+    // chord's (the zone, its own accuracy being below it), so the chord cannot stand for
     // the arc and no accuracy grows to let it.
-    let b = d_prism(S, 0.5 * S, 2.0 * S);
+    let b = d_prism(3.0 * S, 0.5 * S, 4.0 * S);
     assert_eq!(items(&b).len(), 1);
     let err = run_heal(&b, OnItemFailure::Stop, u64::MAX).unwrap_err();
     let RepairError::Cause(RepairCause::Heal(cause)) = &err else {
@@ -335,16 +337,19 @@ fn a_sliver_wider_than_the_kept_reach_is_refused() {
     let HealCause::NotCoincident { bound, allowed, .. } = cause else {
         panic!("{cause:?}")
     };
-    // Not certified within: the bound reaches past the allowance and encloses the
-    // sagitta, the true largest gap.
-    assert!(bound.upper() > allowed.mm(), "{bound:?} {allowed:?}");
-    assert!(bound.lower() <= S * (1.0 + 1e-6) && bound.upper() >= S * (1.0 - 1e-6));
+    // Refused by the arc's midpoint off the chord's line: the sagitta, a floor under the
+    // gap, certified past the allowance.
+    assert!((allowed.mm() - S).abs() <= 1e-18, "{allowed:?}");
+    assert!(bound.lower() > allowed.mm(), "{bound:?} {allowed:?}");
+    assert!(bound.lower() <= 3.0 * S * (1.0 + 1e-6) && bound.upper() >= 3.0 * S);
     assert_eq!(err.kind(), ErrorKind::Refused);
     assert_eq!(err.name(), "not_coincident");
 
     let done = run_heal(&b, OnItemFailure::Skip, u64::MAX).unwrap();
     assert_eq!(done.report.skipped.len(), 1);
     assert_eq!(counts(&done.body), (10, 15, 7));
+    // In closed form: no search ran.
+    assert!(done.report.work < 100, "{}", done.report.work);
 }
 
 #[test]
