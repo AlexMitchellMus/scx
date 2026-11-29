@@ -4267,6 +4267,72 @@ Tests (none removed):
   - An empty piece with one unit less than the budget it needs is `Exhausted { item: 0 }`.
 - **RP1's 8 tests in `tests/heal.rs` are unchanged and pass.**
 
+### 13.57 MK10 as built (11-28)
+
+`scx_make::loft` and `scx_make::loft_guided` (75 §7, row MK10; MK9's `align`, `align_banded` and `pair`, CN1's `CompatibleCurves`, CN4's `skin`, FT2's `grid_parameters` and MK10c's `span_bound` reused, nothing duplicated).
+
+API:
+- `loft(sections, &Loft, doc) -> Result<(Brep, LoftFaces), MakeError>`; `Loft { ends: [LoftEnd; 2] }`, `LoftEnd::{Free, Square { weight }}`.
+- `Section::new(frame, segments)`: a closed planar wire of lines and arcs in a frame.
+- `LoftFaces { start, end: Option<FaceId>, walls, certificate }`.
+- `loft_guided(sections, &Loft, &dyn Guides, tolerance: Accuracy, doc, budget, stop)` gives the same faces with `LoftCertificate { through, wires, spans: Vec<RailSpan>, raised: Vec<Raise> }`.
+  - `RailSpan { rail, wires: [usize; 2], nodes: [Node; 2], bound }`.
+- `Guides { rails(), nodes(&Wire), station(span, f, skin_row) }` with `RailNode { t, u }`, `Wire { curve, at: WireAt }` and `WireAt::{Section(k), Station { span, f }}`. It is the seam for MK10b: the rails and the stations come from the caller, and the loft only skins and certifies.
+- `MAX_WIRES` = 257.
+- Errors:
+  - `LoftError::{Refused(LoftRefusal), Pair, Unbounded { rail, span }, Exhausted, Stopped, Defect(LoftDefect)}`, under `MakeError::Loft`;
+  - `LoftRefusal::{TooFewSections, Open, Degenerate, NotFinite, Weight, NoSide, StepInPlane, Tolerance, Node, Guide}`;
+  - `LoftDefect::{Nurbs, Surface, Skin, Fit, Certificate, Matching}`.
+
+Decisions.
+- **The rail bound lives in the certificate and in `Raise` records.** Faces have no stored accuracy, so the bound of each span is returned in `RailSpan.bound`. Each wall whose bound is above the resolution is listed as `Raise { Entity::Face, before, after }`. Against: a caller that drops the certificate loses the bound. That is the same contract as MK12's `rail_bound`.
+- **The tolerance must be at least the resolution.** A smaller tolerance is `Refused(Tolerance)`, since no stored geometry can be closer than the resolution. Against: a caller that wants a tighter rail must change the document.
+- **Every span is recertified each round.** This deviates from 75 §4.4's local re-skin. A skin of degree 2 or more is global, so an added wire moves every span, and keeping the old bounds would be wrong. Against: the work grows with the rounds. On the bowed rail every span fails in every round anyway, so local recertification would save nothing there; the total is 1 + 2 + ... + 256 = 511 bounds.
+- **A station is the middle of its span** in the rail's parameter. Its `v` is the middle of the span's `v`.
+- **At the cap the loft raises instead of refusing.** When a span is still unproved at `MAX_WIRES` wires, the loft is returned with its proved bounds raised. `Unbounded { rail, span }` is kept for a span with no finite bound at all. Against: the result is less accurate than asked. The `Raise` says by how much.
+- **The square-end side comes from the means of the control points.** The held tangent is `weight * |Q - P| / dv` along the end's normal, on the side of the next section. A step at or below the resolution is `NoSide`, and a step in the end plane is `StepInPlane`.
+- **Sections are wound counter-clockwise by signed area**, so winding and facing do not change the solid.
+- **An all-circle loft starts at angle 0 of the carried frame.** MK9's pairing has nothing to align there.
+- **Walls are cut at quarter turns.** scx-brep's box encloses each edge in 4 parts. The interval enclosure of a whole rational span of more than a quarter turn reaches weight 0 and is infinite, so a face whose edge holds several conic spans has no box, and scx-mass reports `NoBox`. With the cut, the cylinder has 4 walls. Against: more faces than the pin. The real fix is boxes per span in scx-brep (open question).
+- **The rail seam is handled by `crossed`**, so a node past the rail's seam pairs with the right span.
+- **Plane walls (R5) are deferred.** Every wall is the skinned NURBS, even where the sections are coplanar.
+- **No FT1 shared-basis bound.** Skin, with CN4's certificate, is about 2% of a guided loft; `span_bound` is the hot path.
+
+Work (release, main box, throwaway timer):
+
+| case | per loft |
+|---|---|
+| circles, 3, free | 77.7 us |
+| circles, 3, square | 75.3 us |
+| squares, 2, square | 44.8 us |
+| square to circle | 54.5 us |
+| squares, 8, free | 71.1 us |
+| guided frustum (1 round, 2 wires, 1 span; skin 2.1 us, certificate 4.3 us) | 50.2 us |
+| guided bowed rail to the cap (9 rounds, 257 wires, 511 `span_bound` calls) | 34.8 ms |
+
+- On the bowed rail, skinning takes about 0.78 ms and the certificate about 32 to 34 ms, or about 64 us per `span_bound` (MK10c measured 34 to 70 us).
+- Added work on existing paths: none. The loft is new, and `face_records` in `assembly.rs` is a shared helper.
+
+Tests (`scx-make/tests/loft.rs`, 10; the truth is a closed form):
+- Stacked circles loft to the cylinder (volume 300π to `1e-9`, 4 walls, 6 faces) with free, square and mixed ends.
+- Shifted squares have their closed-form volume and centroids (800; x 7.55, 7 and 9 by Hermite with Gauss-Legendre).
+- Centred squares follow their end weights at 5 weight pairs to `1e-8`, and the volume is monotone in the weight.
+- A moved loft keeps its volume.
+- Unlike sections loft to valid solids: square to circle, and triangle to square.
+- Winding and facing do not matter.
+- Bad input is refused with its cause.
+- Similar sections on a straight rail are the frustum: bound at most `1e-6`, volume 7000/3, and the rail on the skin to `1e-9`.
+- On a bowed degree-2 rail at tolerance `1e-3`, the loft reaches `MAX_WIRES`; on every span the bound is at least the rail's signed distance from the wall's plane; walls 0 and 3 are raised.
+- A guided tolerance below the resolution is refused.
+- Pin ports judged against closed forms: `sweep.rs:1359`, `:1334` and `:1398` (the cylinder, the squares and the frustum), and `loft_rails.rs:147` (the straight rail).
+- No test was removed.
+
+Open questions:
+- Boxes per conic span in scx-brep, which would allow the walls to be whole and drop the quarter-turn cut.
+- Plane walls for coplanar sections (R5).
+- Local recertification when a skin is of degree 1, where a span only moves its neighbours.
+- A cheaper `span_bound`, since it is 90% or more of a guided loft.
+
 ### 13.58 RP5 as built (11-28)
 
 The sew within a gap, `scx_repair::sew`, over a widened `scx_stitch` (ST5's `sew`).
