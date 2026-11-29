@@ -317,7 +317,7 @@ fn reach_of(boundary: &[Atom]) -> [Point2; 2] {
 }
 
 /// The point of `p` in the plane `frame`, in space.
-fn place(frame: &Frame, p: Point2) -> Point3 {
+pub(crate) fn place(frame: &Frame, p: Point2) -> Point3 {
     frame.origin() + *frame.x() * p.x + *frame.y() * p.y
 }
 
@@ -395,7 +395,7 @@ fn read(
 }
 
 /// The curve over `span` as a plane segment, running with the parameter.
-fn segment(curve: &Curve, span: &Extent1d, closed: bool, frame: &Frame) -> Segment {
+pub(crate) fn segment(curve: &Curve, span: &Extent1d, closed: bool, frame: &Frame) -> Segment {
     let at = |t: f64| local(frame, curve.point(t)).0;
     match curve {
         Curve::Circle(c) => {

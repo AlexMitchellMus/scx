@@ -535,10 +535,27 @@ impl fmt::Display for BooleanError {
                     write!(f, "{face} cannot be turned to agree with the facing face")
                 }
                 SplitRefusal::DoesNotDivide => f.write_str("the sheet does not divide the body"),
+                SplitRefusal::NoFaces => f.write_str("no face to split was asked"),
+                SplitRefusal::NoTools => f.write_str("no tool to split faces with was given"),
+                SplitRefusal::NotBodyFace(face) => write!(f, "{face} is not a face of the body"),
+                SplitRefusal::FaceTwice(face) => write!(f, "{face} is asked twice"),
+                SplitRefusal::ToolStopsShort { tool, face } => write!(
+                    f,
+                    "no face is split, and tool {tool} ends inside {face}"
+                ),
+                SplitRefusal::ToolsOverlap { tools: [p, q], face } => {
+                    write!(f, "tools {p} and {q} cut {face} along a shared stretch")
+                }
             },
-            Self::Unsupported(BooleanUnsupported::Split(SplitUnsupported::Surface(kind))) => {
-                write!(f, "a split by a {kind} is not answered yet")
-            }
+            Self::Unsupported(BooleanUnsupported::Split(c)) => match c {
+                SplitUnsupported::Surface(kind) => {
+                    write!(f, "a split by a {kind} is not answered yet")
+                }
+                SplitUnsupported::Crossing { tools: [p, q], face } => write!(
+                    f,
+                    "tools {p} and {q} may cross on {face}, where crossings are not computed yet"
+                ),
+            },
             Self::Unsupported(BooleanUnsupported::Nurbs { operand, at }) => {
                 write!(f, "{operand}: {at}: NURBS geometry is not intersected yet")
             }
