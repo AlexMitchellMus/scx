@@ -702,3 +702,10 @@ found. Both causes were in the bound's refinement, not the surface.
   finishes inside 100,000 units. The cylinder test is un-ignored and fast. The sphere test stays
   ignored (about 300 s debug, 20 s release): not `invert` now, but rays and probes through the
   sphere's poles, where the ray search runs to its fixed depth (RY2's `Undecided`). Open.
+- **The tpipe and the `algebra.rs` skips are not lifted.** SM9's refusal "by name" is
+  `Unsupported(Nurbs { at: Edge })` from `geom::edge_foot`: the nearest point of a NURBS
+  *curve* (`Curve::invert`, `Unsupported::NurbsInversion` in `scx-curve`), asked by the
+  on-boundary test for each edge near the point. RY3 and RY3b do not touch it. With RY3b's
+  surface fix and the edge skips removed, `algebra` passes but `t_slice` still fails on 66 of
+  1223 tpipe points with that error (203 calls), so the skips and the `ScxGap` stay. A certified
+  nearest point on a NURBS curve is the next row (RY4).
