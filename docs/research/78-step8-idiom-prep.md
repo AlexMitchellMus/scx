@@ -2108,3 +2108,132 @@ Tests:
 - No test is removed.
 
 Work added: none. Only types change, and no computation is added or removed on any path.
+
+## SH2 as built (11-29)
+
+Branch `sh2`. `scx-sheetmetal` gains four modules: `seg` (the 2-D segment kinds and their
+measures), `outline` (the sheetmetal region type), `hermite` (the proof, public) and `chart`
+(plane, roll, cone). Still depends only on `scx-planar` and `scx-num`. About 2,000 lines with
+tests.
+
+**What it is.**
+
+- `Seg { Line, Arc, Conic, Cubic, Bezier }` (`#[non_exhaustive]`). Ends are data, never
+  computed: `point_at(0)` and `point_at(1)` give them back exactly. An arc carries its centre,
+  ends and a `Sense`, as planar's arc does; a Bézier carries a `Vec` of degree 1 to
+  `MAX_BEZIER_DEGREE` (9). `check() -> Result<(), SegFault>` (`NotFinite`, `Degenerate`,
+  `ArcRadius` past `ARC_RADIUS_TOL` = 1e-9 relative, `Weight`, `Degree`), `start`, `end`,
+  `reversed`, `derivative`, `split_at` (the cut point written once, so the halves meet
+  exactly; a conic's halves are put back in standard form), `hull` (an arc's axis extremes
+  included), `control_points`.
+- Measures carry a proved rounding bound: `Measure { value, within }` with `plus` and
+  `sign() -> Option<bool>`. `area_term` is Green's term in closed form for every kind (a
+  conic's by the pin's `conic_factor`, with acosh taken through `ln`); `length(tol)` is closed
+  form for a line and an arc, and for the curved kinds is enclosed between chord and control
+  polygon, halved evenly until the two meet within `tol` or at 4,096 pieces (`within` says how
+  close it came).
+- `Outline { outer, holes }` (private fields; `new`, `outer`, `holes`, `loops`, `area`,
+  `TryFrom<&scx_planar::Region>`, a whole circle becoming two arcs from its seam). `new` checks
+  every segment, exact closure, and decides each loop's direction by its area, turning a loop
+  given the other way round; `OutlineError { in_loop: LoopId, at, fault: OutlineFault { Empty,
+  Seg, Open, Undecided } }`.
+- `hermite`: `ROUNDING` (64ε), `MAX_PIECES` (2¹⁴), `Rates` and `rates(&Seg)` (the four
+  derivative bounds and the slack of reading the segment), `fourth` (Faà di Bruno),
+  `remainder` (`h⁴/384 · f⁗`), `even_steps`, `nodes` (even steps, then halving where a step
+  misses), `cubic` (the Hermite piece).
+- `Chart { Plane, Roll { radius }, Cone { shift, scale } }`, made by `Chart::of(&Surface,
+  thickness, RollNeutral)` or `Sheet::chart(id)`; `point`, `param`, `push`, `follow(&Seg, Aim)
+  -> Followed { segs, deviation }` and `flatten(&Outline, Aim) -> Flat { outline, from,
+  deviation }`. `Aim` is a checked distance, 1e-4 mm by default (the pin's `CHORD_TOL`).
+- `Panel.region: Option<Outline>`, `Cut.region: Outline`, and `Rip.curves: (Vec<Seg>,
+  Vec<Seg>)`, the exact edge segments on each side. `Sheet::new` checks the curves: not finite
+  is `RipNotFinite`, any other fault or a gap between consecutive curves is the new
+  `JointRefusal::RipCurve`.
+
+**Every curve on a cone through the proof.** A line of one angle (a ruling) maps to a line and a
+line of one distance (a ring) to arcs about the apex of at most a half turn each (falling to the
+proof where a tiny turn's ends do not read back as that turn). Every other segment is followed by
+cubic Hermite pieces: the step count starts at `even_steps` of the whole segment's bound, and
+any step that misses is halved, each step's bound taken with the distance from the apex over that
+step. A line's fourth derivative uses the closed form `|sΔy|³ √((sΔy)² R² + 16 Δx²)`; any other
+segment composes its `Rates` with the chart's `g_k = s^{k-1} max(sR, k)`. `deviation` is the
+largest proved bound, slack included. No chords anywhere.
+
+**Truth.** Judged against closed forms, not the pin's output.
+
+- A line across a cone (scale ½, from (100, 0) to (200, 1)) is the spiral `r = 100 + 100t`,
+  `θ = t/2`: 7 pieces, bound 5.59e-5 (6 pieces would give 1.04e-4), each checked at nine points
+  against the spiral at the same place; worst seen within the bound. One chord would be 13.22 mm
+  off.
+- The quarter circle as a rational quadratic: rates 4.11882, 12.2289, 50.865, 290.12 (derived in
+  the test's doc); `remainder(1/32) = 7.21e-7`, `remainder(1/16) > 1e-5`; halving from one step
+  gives 32 pieces, even steps 17 (bound 9.05e-6); every piece checked against the closed form at
+  the same parameter and against the unit circle.
+- Slack: the 2-D adaptations of the pin's three cases (line 10·ROUNDING, arc, quarter conic
+  `4(2+√2)·ROUNDING`).
+- An arc on a cone against `F(100 + 10 cos φ, 10 sin φ)`; a ruling-and-ring region against the
+  annular sector's area `½ · 1.5 · (82² − 52²)`; a roll's half circle as conics on the ellipse
+  `((x−10)/3)² + ((y−4)/12)² = 1`, area 18π; the plane chart the identity; the apex refused; the
+  piece limit recording a bound above the aim.
+- Segments: the unit circle's area π, the quarter wedge π/4, a square less a disc `1 − π/16`,
+  lengths π/2, π, 3 and 5 inside their enclosures; ends, splits and reverses exact; each
+  `SegFault` and `OutlineFault` named; a planar circle converts to two arcs.
+
+**Choices, with cases for and against.**
+
+1. *Region type (Q10): widen `Panel.region` to planar's `Region`, or a sheetmetal type.* Chosen:
+   the sheetmetal-owned `Outline` for `Panel.region`, `Cut.region` and the flat output. For: the
+   pin's panels and cuts are free-form (conics, cubics, Béziers), which planar's `Region` (lines,
+   arcs, circles) cannot hold; one type serves as input and as the flattened output, whose cone
+   pieces are cubics; Q10's ruling keeps the types in sheetmetal until a second caller wants
+   them; planar regions still come in through `TryFrom`. Against: `Outline` does not check
+   crossings, touches or nesting as `Region::new` does, so a self-crossing outline is held (SH4's
+   crossing code is where it would be caught); flat cubics cannot go straight into planar
+   Booleans; planar has its own curve type coming (`Curve2`), and two 2-D segment enums may need
+   to merge later.
+2. *Arcs carry their ends as data* (the pin carries angles). For: exact joints survive every
+   point map; the same shape as planar's arc. Against: an arc's angles are recomputed by atan2
+   where needed, and the ends must lie on one circle within `ARC_RADIUS_TOL`.
+3. *Length enclosed rather than Gauss-Legendre.* For: a stated bound. Against: chord and polygon
+   close as h², so 1e-12 is out of reach (4,096 pieces reach about 1.5e-8 on the quarter circle);
+   `within` reports it honestly.
+
+**Deviations from the pin.**
+
+- No 3-D `smooth_pieces`: the proof runs on 2-D segments through the chart.
+- No chords on a cone; no `PARAM_TOL` (rulings and rings are exact equalities, anything else
+  goes through the proof).
+- At `MAX_PIECES` the bound reached is recorded (owner rule 11-26) instead of `ConeSpiral`;
+  `ConeSpiral` now means only that no finite bound was had.
+- `nodes` starts from an even count: 17 pieces for the quarter circle against the pin's 32 from
+  halving one step (both tested).
+- Slack's levels factor is 2·degree (de Casteljau) instead of the pin's 5·p (which counted knot
+  insertion, absent for a 2-D segment): the quarter conic's slack is `4(2+√2)` against the pin's
+  `10(2+√2)` rounding units.
+- No tangent fallback to the X axis and no `closest_param` (SH4).
+
+**Work added.** On existing paths: `Sheet::new` checks each rip's curves, one `check` per curve
+and one point comparison per joint between curves; with no curves (every existing caller) it is
+one emptiness test per rip. Nothing else on an existing path changes. The proof's cost per curve,
+against the pin (release build on a loaded box, load about 60, so times are indicative; aim
+1e-4 mm, 2,000 repetitions each):
+
+| curve on a cone | pieces (proved) | bound | pin's chords | time per curve |
+|---|---|---|---|---|
+| line (100,0)–(200,1), scale ½ | 7 | 5.59e-5 | 7 (same proof) | 1.6 µs |
+| arc r 10 at x 100, quarter, shift 1 | 73 | 9.64e-5 | 556 | 24 µs |
+| arc r 50 at x 500, half | 909 | 9.99e-5 | 1,111 | 172 µs |
+| arc r 5 at x 50, three quarters, scale 0.7 | 139 | 9.74e-5 | 1,667 | 32 µs |
+| conic quarter r 20 at x 200, w √½ | 396 | 9.91e-5 | 3,954 | 43 µs |
+| conic w 3 at x 100 | 651 | 9.98e-5 | 3,013 | 66 µs |
+| cubic S at x 100, span 30 | 285 | 9.94e-5 | 4,096 (cap) | 53 µs |
+
+The pin's chord counts are its own formula (`polyline(CHORD_TOL / reach)`), which had no proof
+behind it; the pieces are fewer in every case and each is proved. About 0.2 µs per piece.
+
+**Open questions.**
+
+- The whole segment's `Rates` are used on every sub-step, which is pessimistic for a conic of
+  uneven weight (the w = 3 case); splitting first and taking rates per part would cut pieces.
+- A cone's flat wider than a full turn overlaps itself; nothing checks it (SH4 or develop).
+- `Outline` holds crossing loops (choice 1).
