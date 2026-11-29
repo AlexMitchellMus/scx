@@ -1,0 +1,721 @@
+// Written for solidcorex. Apache-2.0.
+//! [`split_faces`] (`BO15b`) judged against closed forms: each asked face's pieces cover it
+//! (their areas add to the face's, each against its closed form), the body's volume is
+//! unchanged, a tool that ends inside a face is refused as stopping short when nothing is
+//! split, and one pass of several tools gives the faces that one tool at a time gives
+//! (the pin's way, `O/split.rs:282`), with the work of both counted. Each new edge names
+//! the tools that made it (`BO15c`), and tools whose cuts are one stretch make one edge,
+//! while a part-way overlap is refused. No answer is read
+//! from the pin; its `faces_by_a_plane`, `faces_by_two_planes_in_turn`,
+//! `faces_missed_by_the_tool`, `bad_asks_are_refused`, `the_body_stays_as_it_was` and
+//! `a_tool_that_ends_inside_a_face_stops_short` are ported.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use core::f64::consts::PI;
+use std::collections::BTreeMap;
+
+use scx_boolean::{
+    BooleanError, BooleanRefusal, BooleanUnsupported, SplitRefusal, SplitUnsupported, Tool, split,
+    split_faces,
+};
+use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
+use scx_brep::{
+    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, FaceRecord, Operand,
+    Origin, RegionId, ShellRecord, VertexId, VertexRecord,
+};
+use scx_curve::{Curve, Line};
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::{Plane, Sphere, Surface, SurfaceKind};
+use scx_testkit::bodies::made::{block, cylinder};
+
+fn frame(o: [f64; 3], z: [f64; 3]) -> Frame {
+    let x = if z[2].abs() > 0.5 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 0.0, 1.0]
+    };
+    let z = Vec3::new(z[0], z[1], z[2]);
+    let x = Vec3::new(x[0], x[1], x[2]);
+    let x = x - z * (x.dot(z) / z.dot(z));
+    Frame::new(Point3::new(o[0], o[1], o[2]), z, x).unwrap()
+}
+
+fn plane(o: [f64; 3], n: [f64; 3]) -> Surface {
+    Surface::Plane(Plane::new(frame(o, n)))
+}
+
+fn cuboid(lo: [f64; 3], hi: [f64; 3], doc: Document) -> Brep {
+    let size = [0, 1, 2].map(|i| Length::from_mm(hi[i] - lo[i]));
+    block(&frame(lo, [0.0, 0.0, 1.0]), size, &doc).unwrap().body
+}
+
+fn rod(doc: Document) -> Brep {
+    cylinder(
+        &frame([0.0; 3], [0.0, 0.0, 1.0]),
+        Length::from_mm(5.0),
+        Length::from_mm(10.0),
+        &doc,
+    )
+    .unwrap()
+    .body
+}
+
+fn run<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    f(&mut cx)
+}
+
+type Res = Result<Done<scx_boolean::NoItems>, BooleanError>;
+
+fn cut(body: &Brep, faces: &[FaceId], tools: &[Tool<'_>]) -> Res {
+    run(|cx| split_faces(body, faces, tools, cx))
+}
+
+fn volume(b: &Brep) -> f64 {
+    scx_mass::volume(
+        b,
+        scx_mass::RelAccuracy::new(1e-9).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+fn area(b: &Brep, f: FaceId) -> f64 {
+    scx_mass::face_area(
+        b.face(f).unwrap(),
+        scx_mass::RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+fn close(got: f64, want: f64) {
+    assert!(
+        (got - want).abs() <= 1e-6 * want.abs().max(1.0),
+        "got {got}, want {want}"
+    );
+}
+
+fn all_faces(b: &Brep) -> Vec<FaceId> {
+    b.faces().map(scx_brep::Face::id).collect()
+}
+
+/// The face of `b` whose every vertex has coordinate `axis` at `at`.
+fn face_at(b: &Brep, axis: usize, at: f64) -> FaceId {
+    b.faces()
+        .find(|f| {
+            f.loops().all(|l| {
+                l.uses().all(|u| {
+                    let p = u.start().point();
+                    ([p.x, p.y, p.z][axis] - at).abs() < 1e-9
+                })
+            })
+        })
+        .unwrap()
+        .id()
+}
+
+/// The pieces of `f` in the result: its split's pieces, or itself.
+fn pieces(done: &Done<scx_boolean::NoItems>, f: FaceId) -> Vec<FaceId> {
+    done.changes
+        .faces
+        .split_of(f)
+        .map_or_else(|| vec![f], |s| s.pieces.clone())
+}
+
+/// The areas of `f`'s pieces, ascending.
+fn piece_areas(done: &Done<scx_boolean::NoItems>, f: FaceId) -> Vec<f64> {
+    let mut a: Vec<f64> = pieces(done, f)
+        .into_iter()
+        .map(|p| area(&done.body, p))
+        .collect();
+    a.sort_by(f64::total_cmp);
+    a
+}
+
+/// Each asked face's pieces cover it: their areas add to the face's in `body`; the
+/// result's volume is the body's.
+fn covers(body: &Brep, faces: &[FaceId], done: &Done<scx_boolean::NoItems>) {
+    for &f in faces {
+        let sum: f64 = piece_areas(done, f).iter().sum();
+        close(sum, area(body, f));
+    }
+    close(volume(&done.body), volume(body));
+}
+
+fn want(areas: &mut [f64]) -> &[f64] {
+    areas.sort_by(f64::total_cmp);
+    areas
+}
+
+fn same(got: &[f64], want: &[f64]) {
+    assert_eq!(got.len(), want.len(), "pieces {got:?}, want {want:?}");
+    for (g, w) in got.iter().zip(want) {
+        close(*g, *w);
+    }
+}
+
+#[test]
+fn a_top_face_by_two_crossing_planes() {
+    let body = cuboid([0.0; 3], [10.0; 3], Document::default());
+    let top = face_at(&body, 2, 10.0);
+    let (x, y) = (
+        plane([3.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
+        plane([0.0, 4.0, 0.0], [0.0, 1.0, 0.0]),
+    );
+    let done = cut(&body, &[top], &[Tool::Surface(&x), Tool::Surface(&y)]).unwrap();
+    covers(&body, &[top], &done);
+    same(
+        &piece_areas(&done, top),
+        want(&mut [12.0, 28.0, 18.0, 42.0]),
+    );
+    assert_eq!(done.body.faces().len(), 9);
+}
+
+#[test]
+fn every_face_by_two_parallel_planes() {
+    // The pin's `faces_by_two_planes_in_turn`: the cube's faces cut at x = 3 and x = 7.
+    let body = cuboid([0.0; 3], [10.0; 3], Document::default());
+    let all = all_faces(&body);
+    let (p, q) = (
+        plane([3.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
+        plane([7.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
+    );
+    let done = cut(&body, &all, &[Tool::Surface(&p), Tool::Surface(&q)]).unwrap();
+    covers(&body, &all, &done);
+    assert_eq!(done.body.faces().len(), 14);
+    for f in [face_at(&body, 2, 0.0), face_at(&body, 1, 10.0)] {
+        same(&piece_areas(&done, f), want(&mut [30.0, 40.0, 30.0]));
+    }
+    for f in [face_at(&body, 0, 0.0), face_at(&body, 0, 10.0)] {
+        same(&piece_areas(&done, f), &[100.0]);
+    }
+}
+
+#[test]
+fn a_cylinder_by_planes_across_and_along() {
+    let body = rod(Document::default());
+    let all = all_faces(&body);
+    // Across: two circles on the side, apart, each tool wholly to one side of the other.
+    let (p, q) = (
+        plane([0.0, 0.0, 3.0], [0.0, 0.0, 1.0]),
+        plane([0.0, 0.0, 7.0], [0.0, 0.0, 1.0]),
+    );
+    let done = cut(&body, &all, &[Tool::Surface(&p), Tool::Surface(&q)]).unwrap();
+    covers(&body, &all, &done);
+    let side: f64 = 2.0 * PI * 5.0;
+    let mut got: Vec<f64> = all.iter().flat_map(|&f| piece_areas(&done, f)).collect();
+    got.sort_by(f64::total_cmp);
+    same(
+        &got,
+        want(&mut [25.0 * PI, 25.0 * PI, 3.0 * side, 4.0 * side, 3.0 * side]),
+    );
+    // Along: two axial planes crossing on the caps' centres; the side's lines are apart.
+    let (x, y) = (
+        plane([0.0; 3], [1.0, 0.0, 0.0]),
+        plane([0.0; 3], [0.0, 1.0, 0.0]),
+    );
+    let done = cut(&body, &all, &[Tool::Surface(&x), Tool::Surface(&y)]).unwrap();
+    covers(&body, &all, &done);
+    for cap in [face_at(&body, 2, 0.0), face_at(&body, 2, 10.0)] {
+        same(&piece_areas(&done, cap), &[25.0 * PI / 4.0; 4]);
+    }
+}
+
+#[test]
+fn a_tool_that_misses_leaves_the_body_as_it_was() {
+    // The pin's `faces_missed_by_the_tool` (it answers `None`).
+    let body = cuboid([0.0; 3], [10.0; 3], Document::default());
+    let far = plane([20.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    let done = cut(&body, &all_faces(&body), &[Tool::Surface(&far)]).unwrap();
+    assert!(done.changes.is_empty());
+    assert_eq!(done.body.faces().len(), 6);
+}
+
+#[test]
+fn the_body_stays_as_it_was() {
+    let body = cuboid([0.0; 3], [10.0; 3], Document::default());
+    let before = (body.faces().len(), body.edges().len(), volume(&body));
+    let x = plane([5.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    let _ = cut(&body, &all_faces(&body), &[Tool::Surface(&x)]).unwrap();
+    assert_eq!(
+        (body.faces().len(), body.edges().len(), volume(&body)),
+        before
+    );
+}
+
+// ---------------------------------------------------------------------------------------
+// Sheets.
+
+/// A sheet of planar polygons, each listed anticlockwise about its normal; corners at the
+/// same point are one vertex and sides between the same corners one edge.
+fn sheet(polys: &[(&[[f64; 3]], [f64; 3])], doc: Document) -> (Brep, Vec<FaceId>) {
+    let mut draft = Draft::new();
+    let mut vertices: BTreeMap<[u64; 3], VertexId> = BTreeMap::new();
+    let mut edges: BTreeMap<([u64; 3], [u64; 3]), EdgeId> = BTreeMap::new();
+    let key = |p: [f64; 3]| p.map(f64::to_bits);
+    let outside = draft
+        .add_shell(ShellRecord::new(RegionId::OUTSIDE))
+        .unwrap();
+    let mut faces = Vec::new();
+    for &(corners, n) in polys {
+        let mut uses = Vec::new();
+        for i in 0..corners.len() {
+            let (p, q) = (corners[i], corners[(i + 1) % corners.len()]);
+            for c in [p, q] {
+                if let std::collections::btree_map::Entry::Vacant(slot) = vertices.entry(key(c)) {
+                    let v = draft
+                        .add_vertex(VertexRecord::new(Point3::new(c[0], c[1], c[2])))
+                        .unwrap();
+                    slot.insert(v);
+                }
+            }
+            if let Some(&e) = edges.get(&(key(q), key(p))) {
+                uses.push((e, Sense::Reversed));
+                continue;
+            }
+            let (a, b) = (Point3::new(p[0], p[1], p[2]), Point3::new(q[0], q[1], q[2]));
+            let shape = EdgeShape::Curve {
+                curve: Curve::Line(Line::new(a, b - a).unwrap()),
+                interval: Extent1d::new(0.0, 1.0).unwrap(),
+            };
+            let e = draft
+                .add_edge(EdgeGeom::new(shape, [vertices[&key(p)], vertices[&key(q)]]))
+                .unwrap();
+            edges.insert((key(p), key(q)), e);
+            uses.push((e, Sense::Forward));
+        }
+        let surface = plane(corners[0], n);
+        let loops = draft.exact_loops(&surface, &[uses], &doc).unwrap();
+        let f = draft
+            .add_face(FaceRecord::new(surface, [outside, outside], loops))
+            .unwrap();
+        faces.push(f);
+    }
+    let (body, _) = draft.finish(&doc).unwrap();
+    (body, faces)
+}
+
+/// The pin's strip: the plane x = 5 over y in [-1, 5], z in [-1, 11]. It runs into the
+/// top and the bottom faces and ends half way across them, and crosses the face y = 0.
+const STRIP: [[f64; 3]; 4] = [
+    [5.0, -1.0, -1.0],
+    [5.0, 5.0, -1.0],
+    [5.0, 5.0, 11.0],
+    [5.0, -1.0, 11.0],
+];
+
+#[test]
+fn a_tool_that_ends_inside_a_face_stops_short() {
+    // The pin's `a_tool_that_ends_inside_a_face_stops_short`.
+    let doc = Document::default();
+    let body = cuboid([0.0; 3], [10.0; 3], doc);
+    let top = face_at(&body, 2, 10.0);
+    let (strip, sf) = sheet(&[(&STRIP, [1.0, 0.0, 0.0])], doc);
+    let tool = Tool::Sheet {
+        sheet: &strip,
+        facing: sf[0],
+    };
+    assert_eq!(
+        cut(&body, &[top], &[tool]).unwrap_err(),
+        BooleanError::Refused(BooleanRefusal::Split(SplitRefusal::ToolStopsShort {
+            tool: 0,
+            face: top
+        }))
+    );
+    // The tool is named by its place in the list: a plane that misses comes first.
+    let far = plane([20.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    assert_eq!(
+        cut(&body, &[top], &[Tool::Surface(&far), tool]).unwrap_err(),
+        BooleanError::Refused(BooleanRefusal::Split(SplitRefusal::ToolStopsShort {
+            tool: 1,
+            face: top
+        }))
+    );
+    // Where it also crosses a face, that face is split, and its ends inside the top and
+    // the bottom cut nothing.
+    let all = all_faces(&body);
+    let done = cut(&body, &all, &[tool]).unwrap();
+    covers(&body, &all, &done);
+    assert_eq!(done.body.faces().len(), 7);
+    same(&piece_areas(&done, face_at(&body, 1, 0.0)), &[50.0, 50.0]);
+    same(&piece_areas(&done, top), &[100.0]);
+    // A cut it ends on is reached: the strip ends on the plane y = 5's cut of the top.
+    let y = plane([0.0, 5.0, 0.0], [0.0, 1.0, 0.0]);
+    let done = cut(&body, &[top], &[tool, Tool::Surface(&y)]).unwrap();
+    covers(&body, &[top], &done);
+    same(&piece_areas(&done, top), want(&mut [25.0, 25.0, 50.0]));
+}
+
+#[test]
+fn refusals() {
+    // The pin's `bad_asks_are_refused`.
+    let doc = Document::default();
+    let body = cuboid([0.0; 3], [10.0; 3], doc);
+    let x = plane([5.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    let one = [Tool::Surface(&x)];
+    let top = face_at(&body, 2, 10.0);
+    let refused = |c| BooleanError::Refused(BooleanRefusal::Split(c));
+    assert_eq!(
+        cut(&body, &[], &one).unwrap_err(),
+        refused(SplitRefusal::NoFaces)
+    );
+    assert_eq!(
+        cut(&body, &[top], &[]).unwrap_err(),
+        refused(SplitRefusal::NoTools)
+    );
+    assert_eq!(
+        cut(&body, &[top, top], &one).unwrap_err(),
+        refused(SplitRefusal::FaceTwice(top))
+    );
+    let missing = FaceId::from_raw(999);
+    assert_eq!(
+        cut(&body, &[missing], &one).unwrap_err(),
+        refused(SplitRefusal::NotBodyFace(missing))
+    );
+    let other = cuboid([20.0; 3], [30.0; 3], doc);
+    let of = all_faces(&other)[0];
+    assert_eq!(
+        cut(
+            &body,
+            &[top],
+            &[Tool::Sheet {
+                sheet: &other,
+                facing: of
+            }]
+        )
+        .unwrap_err(),
+        refused(SplitRefusal::NotSheet)
+    );
+    let ball = Surface::Sphere(
+        Sphere::new(
+            frame([0.0; 3], [0.0, 0.0, 1.0]),
+            Length::from_mm(3.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        cut(&body, &[top], &[Tool::Surface(&ball)]).unwrap_err(),
+        BooleanError::Unsupported(BooleanUnsupported::Split(SplitUnsupported::Surface(
+            SurfaceKind::Sphere
+        )))
+    );
+}
+
+#[test]
+fn crossings_on_a_curved_face() {
+    // The side of the cylinder by the plane z = 5 (a circle) and the plane x = 0 (two
+    // lines): they cross at (0, +-5, 5), in closed form, the side in four quarters of
+    // 25 pi, each cap in halves of 25 pi / 2.
+    let body = rod(Document::default());
+    let all = all_faces(&body);
+    let (z, x) = (
+        plane([0.0, 0.0, 5.0], [0.0, 0.0, 1.0]),
+        plane([0.0; 3], [1.0, 0.0, 0.0]),
+    );
+    let done = cut(&body, &all, &[Tool::Surface(&z), Tool::Surface(&x)]).unwrap();
+    covers(&body, &all, &done);
+    for cap in [face_at(&body, 2, 0.0), face_at(&body, 2, 10.0)] {
+        same(&piece_areas(&done, cap), &[12.5 * PI; 2]);
+    }
+    // Each piece of the side lies in one quarter: z wholly at or below 5 or at or above,
+    // x wholly at or left of 0 or at or right. (Stage 5 may leave a quarter that runs over
+    // the side's seam as two faces; their areas still add up.)
+    let side = all
+        .iter()
+        .copied()
+        .find(|&f| !matches!(body.face(f).unwrap().surface(), Surface::Plane(_)))
+        .unwrap();
+    for p in pieces(&done, side) {
+        let corners: Vec<Point3> = done
+            .body
+            .face(p)
+            .unwrap()
+            .loops()
+            .flat_map(|l| l.uses().map(|u| u.start().point()).collect::<Vec<_>>())
+            .collect();
+        let one = |v: &dyn Fn(&Point3) -> f64| {
+            corners.iter().all(|c| v(c) <= 1e-9) || corners.iter().all(|c| v(c) >= -1e-9)
+        };
+        assert!(one(&|c| c.z - 5.0) && one(&|c| c.x), "{corners:?}");
+    }
+}
+
+/// The tools (by operand: tool `i` is `i + 1`) a new edge's origins name, ascending.
+fn tools_of(done: &Done<scx_boolean::NoItems>, e: EdgeId) -> Vec<u32> {
+    let Some(origins) = done.changes.edges.origins(e) else {
+        return Vec::new();
+    };
+    let mut out: Vec<u32> = origins
+        .iter()
+        .filter_map(|o| match *o {
+            Origin::Operand(op, Entity::Face(_)) => Some(op.raw()),
+            _ => None,
+        })
+        .collect();
+    out.dedup();
+    out
+}
+
+/// The point half way along an edge of the result.
+fn mid_of(done: &Done<scx_boolean::NoItems>, e: EdgeId) -> Point3 {
+    let edge = done.body.edge(e).unwrap();
+    let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
+        panic!("a cut is a curve");
+    };
+    curve.point(0.5 * (interval.min() + interval.max()))
+}
+
+/// Each edge of the result some tool made, with the tools it names.
+fn made(done: &Done<scx_boolean::NoItems>) -> Vec<(EdgeId, Vec<u32>)> {
+    done.body
+        .edges()
+        .map(|e| (e.id(), tools_of(done, e.id())))
+        .filter(|(_, t)| !t.is_empty())
+        .collect()
+}
+
+#[test]
+fn each_cut_names_the_tool_that_made_it() {
+    let doc = Document::default();
+    let body = cuboid([0.0; 3], [10.0; 3], doc);
+    let top = face_at(&body, 2, 10.0);
+    let (x, y) = (
+        plane([3.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
+        plane([0.0, 4.0, 0.0], [0.0, 1.0, 0.0]),
+    );
+    let done = cut(&body, &[top], &[Tool::Surface(&x), Tool::Surface(&y)]).unwrap();
+    let cuts = made(&done);
+    // Each plane's cut, parted where the other crosses it: two edges each.
+    assert_eq!(cuts.len(), 4, "{cuts:?}");
+    for (e, tools) in &cuts {
+        let m = mid_of(&done, *e);
+        match tools.as_slice() {
+            [1] => close(m.x, 3.0),
+            [2] => close(m.y, 4.0),
+            other => panic!("edge {e:?} names {other:?}"),
+        }
+        // Each is also a part of the top face.
+        let origins = done.changes.edges.origins(*e).unwrap();
+        assert!(origins.contains(Origin::Face(top)), "{origins:?}");
+    }
+    // The vertex where they cross is made by both; those on the top's edges by one, and
+    // pieces of the edge besides.
+    let mut crossing = 0;
+    for v in done.body.vertices() {
+        let Some(origins) = done.changes.vertices.origins(v.id()) else {
+            continue;
+        };
+        let ops: Vec<u32> = origins
+            .iter()
+            .filter_map(|o| match *o {
+                Origin::Operand(op, _) => Some(op.raw()),
+                _ => None,
+            })
+            .collect();
+        if ops == [1, 2] {
+            crossing += 1;
+            let p = v.point();
+            close(p.x, 3.0);
+            close(p.y, 4.0);
+        } else {
+            assert_eq!(ops.len(), 1, "{origins:?}");
+            assert!(
+                origins.iter().any(|o| matches!(o, Origin::Edge(_))),
+                "{origins:?}"
+            );
+        }
+    }
+    assert_eq!(crossing, 1);
+    // A sheet's cut names the sheet's face it lies on.
+    let (strip, sf) = sheet(&[(&STRIP, [1.0, 0.0, 0.0])], doc);
+    let tool = Tool::Sheet {
+        sheet: &strip,
+        facing: sf[0],
+    };
+    let y5 = plane([0.0, 5.0, 0.0], [0.0, 1.0, 0.0]);
+    let done = cut(&body, &[top], &[Tool::Surface(&y5), tool]).unwrap();
+    let from_strip: Vec<EdgeId> = made(&done)
+        .into_iter()
+        .filter(|(_, t)| t == &[2])
+        .map(|(e, _)| e)
+        .collect();
+    assert_eq!(from_strip.len(), 1);
+    let origins = done.changes.edges.origins(from_strip[0]).unwrap();
+    assert!(
+        origins.contains(Origin::Operand(Operand::from_raw(2), Entity::Face(sf[0]))),
+        "{origins:?}"
+    );
+    close(mid_of(&done, from_strip[0]).x, 5.0);
+}
+
+#[test]
+fn tools_on_one_stretch_make_one_edge_of_both() {
+    // x = 3 and y = 4 both cut the side along the line (3, 4, z): one edge, made by both.
+    let doc = Document::default();
+    let body = rod(doc);
+    let side = body
+        .faces()
+        .find(|f| !matches!(f.surface(), Surface::Plane(_)))
+        .unwrap()
+        .id();
+    let (x, y) = (
+        plane([3.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
+        plane([0.0, 4.0, 0.0], [0.0, 1.0, 0.0]),
+    );
+    let tools = [Tool::Surface(&x), Tool::Surface(&y)];
+    let done = cut(&body, &[side], &tools).unwrap();
+    covers(&body, &[side], &done);
+    // The side parted at the angles of (3, 4), (3, -4) and (-3, 4); the piece across the
+    // seam (angle 0) is two faces, as stage 5 leaves it (75 §13.70b).
+    let a = |x: f64, y: f64| scx_num::fmath::atan2(y, x);
+    let turns = [
+        a(3.0, 4.0),
+        -a(3.0, -4.0),
+        a(-3.0, 4.0) - a(3.0, 4.0),
+        2.0 * PI - (a(-3.0, 4.0) - a(3.0, -4.0)),
+    ];
+    let mut w: Vec<f64> = turns.iter().map(|t| t * 5.0 * 10.0).collect();
+    same(&piece_areas(&done, side), want(&mut w));
+    let cuts = made(&done);
+    assert_eq!(cuts.len(), 3, "{cuts:?}");
+    let both: Vec<_> = cuts.iter().filter(|(_, t)| t == &[1, 2]).collect();
+    assert_eq!(both.len(), 1, "{cuts:?}");
+    let m = mid_of(&done, both[0].0);
+    close(m.x, 3.0);
+    close(m.y, 4.0);
+    // As one tool at a time gives it.
+    let (seq, groups, _) = in_turn(&body, &[side], &tools);
+    assert_eq!(done.body.faces().len(), seq.faces().len());
+    let mut g: Vec<f64> = groups[0].iter().map(|&p| area(&seq, p)).collect();
+    g.sort_by(f64::total_cmp);
+    same(&piece_areas(&done, side), &g);
+    // The same plane twice: one cut, made by both.
+    let done = cut(&body, &[side], &[Tool::Surface(&x), Tool::Surface(&x)]).unwrap();
+    covers(&body, &[side], &done);
+    // Two regions, the one across the seam two faces.
+    assert_eq!(pieces(&done, side).len(), 3);
+    let cuts = made(&done);
+    assert!(cuts.iter().all(|(_, t)| t == &[1, 2]), "{cuts:?}");
+    assert_eq!(cuts.len(), 2);
+}
+
+#[test]
+fn tools_sharing_part_of_a_stretch_are_refused() {
+    // The strip's cut of the top runs from y = 0 to 5 along the plane x = 5's, which runs
+    // on to y = 10: neither is the other's stretch whole.
+    let doc = Document::default();
+    let body = cuboid([0.0; 3], [10.0; 3], doc);
+    let top = face_at(&body, 2, 10.0);
+    let (strip, sf) = sheet(&[(&STRIP, [1.0, 0.0, 0.0])], doc);
+    let tool = Tool::Sheet {
+        sheet: &strip,
+        facing: sf[0],
+    };
+    let x5 = plane([5.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    assert_eq!(
+        cut(&body, &[top], &[Tool::Surface(&x5), tool]).unwrap_err(),
+        BooleanError::Refused(BooleanRefusal::Split(SplitRefusal::ToolsOverlap {
+            tools: [0, 1],
+            face: top
+        }))
+    );
+}
+
+// ---------------------------------------------------------------------------------------
+// One pass against one tool at a time.
+
+/// The pin's way: each tool in turn cuts the pieces the earlier ones left.
+fn in_turn(body: &Brep, faces: &[FaceId], tools: &[Tool<'_>]) -> (Brep, Vec<Vec<FaceId>>, u64) {
+    let mut now = body.clone();
+    let mut groups: Vec<Vec<FaceId>> = faces.iter().map(|&f| vec![f]).collect();
+    let mut work = 0;
+    for t in tools {
+        let asked: Vec<FaceId> = groups.iter().flatten().copied().collect();
+        let done = cut(&now, &asked, std::slice::from_ref(t)).unwrap();
+        work += done.report.work;
+        for g in &mut groups {
+            *g = g.iter().flat_map(|&f| pieces(&done, f)).collect();
+        }
+        now = done.body;
+    }
+    (now, groups, work)
+}
+
+#[test]
+fn one_pass_matches_one_tool_at_a_time() {
+    let doc = Document::default();
+    let body = cuboid([0.0; 3], [10.0; 3], doc);
+    let rodb = rod(doc);
+    let planes = [
+        plane([3.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
+        plane([0.0, 4.0, 0.0], [0.0, 1.0, 0.0]),
+        plane([7.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
+        plane([0.0, 0.0, 2.0], [0.0, 0.0, 1.0]),
+        plane([0.0, 8.0, 0.0], [0.0, 1.0, 0.0]),
+    ];
+    let off = [
+        plane([1.0, 0.0, 0.0], [1.0, 0.0, 0.0]),
+        plane([0.0, 2.0, 0.0], [0.0, 1.0, 0.0]),
+        plane([0.0, 0.0, 6.0], [0.0, 0.0, 1.0]),
+    ];
+    let top = vec![face_at(&body, 2, 10.0)];
+    let cases: [(&str, &Brep, Vec<FaceId>, &[Surface]); 6] = [
+        ("cube top, x=3 y=4", &body, top.clone(), &planes[..2]),
+        ("cube top, x=3 y=4 x=7", &body, top, &planes[..3]),
+        (
+            "cube all, x=3 y=4 x=7",
+            &body,
+            all_faces(&body),
+            &planes[..3],
+        ),
+        ("cube all, five planes", &body, all_faces(&body), &planes),
+        ("cylinder all, x=1 y=2", &rodb, all_faces(&rodb), &off[..2]),
+        ("cylinder all, x=1 y=2 z=6", &rodb, all_faces(&rodb), &off),
+    ];
+    for (name, b, faces, ps) in cases {
+        let tools: Vec<Tool<'_>> = ps.iter().map(Tool::Surface).collect();
+        let one = cut(b, &faces, &tools).unwrap();
+        covers(b, &faces, &one);
+        let (seq, groups, seq_work) = in_turn(b, &faces, &tools);
+        assert_eq!(one.body.faces().len(), seq.faces().len(), "{name}");
+        for (f, g) in faces.iter().zip(&groups) {
+            let mut a: Vec<f64> = g.iter().map(|&p| area(&seq, p)).collect();
+            a.sort_by(f64::total_cmp);
+            same(&piece_areas(&one, *f), &a);
+        }
+        // A sequence of BO15 splits cannot run (a split's walls body is not solids): each
+        // tool's split of the body as it is, summed, is the least it would cost.
+        let bo15: u64 = if b.regions().any(scx_brep::Region::is_solid) {
+            tools
+                .iter()
+                .map(|t| run(|cx| split(b, t, cx)).map_or(0, |s| s.done.report.work))
+                .sum()
+        } else {
+            0
+        };
+        eprintln!(
+            "work {name}: one pass {}, one tool at a time {seq_work}, BO15 per tool {bo15}",
+            one.report.work
+        );
+        assert!(one.report.work <= seq_work, "{name}");
+    }
+}

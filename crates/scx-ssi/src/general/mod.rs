@@ -14,7 +14,7 @@
 //! |---|---|---|
 //! | Bézier pieces, `BoxTree::pairs`, pairs dropped only by proof ([`Candidates`]) | 4 | |
 //! | loop-free pairs (normal cones, Sederberg-Meyers, the critical-point solve), boundary seeds, splitting to `Unresolved` ([`Survey`]) | 5 | |
-//! | the field path when a side has an implicit form; critical cells, valleys, poles | 6a, 6b | 6a landed; 6b: valleys of the survey refused by name before its solve (a contact of order 2 [`SsiError::Untraced`], above 2 `Singular`); the field path's touches, tangencies and crossings inside a piece stay `Unresolved` |
+//! | the field path when a side has an implicit form; critical cells, valleys, poles | 6a, 6b, 6c | 6a and 6b landed (6b: valleys of the survey refused by name before its solve, a contact of order 2 [`SsiError::Untraced`], above 2 `Singular`); 6c: the field path's touch cells (to `g`'s rounding), saddle node cells and pole cuts; nodes whose saddle cells within `g`'s rounding span more than the coincidence, and curves along the extent's rim, stay `Unresolved` |
 //! | the march for NURBS against NURBS, [`SsiError::Stalled`] | 7 | |
 //! | one knot vector, certification per span, [`SsiError::Uncertified`] | 8 | |
 //!

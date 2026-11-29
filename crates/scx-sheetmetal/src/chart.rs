@@ -422,6 +422,82 @@ fn ring(chart: &Chart, a: Point2, b: Point2, shift: f64, scale: f64) -> Option<F
 
 /// `seg` on a cone followed by cubic Hermite pieces, each proved within `aim` of its image.
 ///
+/// A conic or a Bézier is first cut into parts ([`parts`]) wherever the parts' own bounds call
+/// for fewer pieces than the whole's: one set of [`hermite::Rates`] for a whole segment of uneven
+/// speed (a conic of weight far from 1) charges every step the fastest part's rates. Each part
+/// is proved on its own ([`Proof`]), within `aim` less the rounding of the cuts that made it.
+fn proved(
+    chart: &Chart,
+    seg: &Seg,
+    shift: f64,
+    s: f64,
+    aim: f64,
+) -> Result<Followed, PanelRefusal> {
+    let parts = parts(seg, shift, s, aim);
+    let cut = cut_slack(seg, shift, s);
+    let mut segs = Vec::new();
+    let mut deviation = 0.0_f64;
+    for (part, depth) in &parts {
+        let carried = cut * f64::from(*depth);
+        let followed = Proof::of(part, shift, s)
+            .ok_or(PanelRefusal::ConeSpiral)?
+            .follow(chart, aim - carried)?;
+        segs.extend(followed.segs);
+        deviation = deviation.max(followed.deviation + carried);
+    }
+    Ok(Followed { segs, deviation })
+}
+
+/// How deep [`parts`] cuts at most: up to `2⁸` parts.
+const MAX_CUTS: u32 = 8;
+
+/// `seg` cut in halves, and those in halves, while the halves' own starting counts
+/// ([`Proof::start`]) sum to fewer than their whole's, to at most [`MAX_CUTS`] deep; each part
+/// with how many cuts made it. A line or an arc, whose rates are even, stays whole.
+fn parts(seg: &Seg, shift: f64, s: f64, aim: f64) -> Vec<(Seg, u32)> {
+    let mut out = Vec::new();
+    let mut todo = vec![(seg.clone(), 0_u32)];
+    while let Some((part, depth)) = todo.pop() {
+        let even = matches!(part, Seg::Line { .. } | Seg::Arc { .. });
+        let start = |p: &Seg| Proof::of(p, shift, s).map(|f| f.start(aim));
+        let halves = if even || depth >= MAX_CUTS {
+            None
+        } else {
+            part.split_at(0.5)
+                .filter(|(l, r)| match (start(&part), start(l), start(r)) {
+                    (Some(whole), Some(nl), Some(nr)) => whole > 1 && nl + nr < whole,
+                    _ => false,
+                })
+        };
+        if let Some((l, r)) = halves {
+            // The right half first on the stack, so the parts come out in order.
+            todo.push((r, depth + 1));
+            todo.push((l, depth + 1));
+        } else {
+            out.push((part, depth));
+        }
+    }
+    out
+}
+
+/// At least how far one cut ([`Seg::split_at`]) moves a part's image from the image of the
+/// stretch of `seg` it stands for: the rounding of the cut's points and weight, generously
+/// `8 · ROUNDING` of the furthest control point, carried by the chart's rate at most
+/// `max(s R, 1)` at the hull's furthest `R`.
+fn cut_slack(seg: &Seg, shift: f64, s: f64) -> f64 {
+    let far = seg
+        .control_points()
+        .iter()
+        .map(|p| p.to_vec().length())
+        .fold(0.0, f64::max);
+    let widest = seg.hull().map_or(f64::INFINITY, |h| {
+        (h.x_min() + shift).abs().max((h.x_max() + shift).abs())
+    });
+    8.0 * ROUNDING * far * (s * widest).max(1.0) * (1.0 + ROUNDING)
+}
+
+/// What [`proved`] needs of one segment on a cone, from its own [`hermite::Rates`].
+///
 /// The cone's chart `F(x, y) = (x + shift) e^{i s y}` has `|F⁽ᵏ⁾[vᵏ]| = sᵏ⁻¹ |v_y|ᵏ⁻¹
 /// √(s² R² v_y² + k² v_x²)` at distance `R` from the apex, so its `k`-th derivative is at most
 /// `sᵏ⁻¹ max(s R, k)` as a symmetric multilinear map (its norm that of its polynomial, Banach).
@@ -432,40 +508,56 @@ fn ring(chart: &Chart, a: Point2, b: Point2, shift: f64, scale: f64) -> Option<F
 ///
 /// Each piece's bound adds the rounding of its ends' points and rates and of the segment's own
 /// points ([`hermite::Rates::slack`]) carried by the chart.
-fn proved(
-    chart: &Chart,
-    seg: &Seg,
+struct Proof<'a> {
+    seg: &'a Seg,
     shift: f64,
     s: f64,
-    aim: f64,
-) -> Result<Followed, PanelRefusal> {
-    let rates = hermite::rates(seg).ok_or(PanelRefusal::ConeSpiral)?;
-    let [c1, ..] = rates.bounds;
-    let hull = seg.hull().ok_or(PanelRefusal::ConeSpiral)?;
-    let turn = s * hull.y_min().abs().max(hull.y_max().abs());
-    let widest = (hull.x_min() + shift)
-        .abs()
-        .max((hull.x_max() + shift).abs())
-        * (1.0 + ROUNDING);
-    let line = match *seg {
-        Seg::Line { start, end } => Some((start, end - start)),
-        _ => None,
-    };
-    let up = 1.0 + ROUNDING;
-    // At most the distance from the apex over the step from t0 to t1.
-    let reach = |t0: f64, t1: f64| -> f64 {
-        if let Some((a, d)) = line {
+    rates: hermite::Rates,
+    turn: f64,
+    widest: f64,
+    line: Option<(Point2, Vec2)>,
+}
+
+impl<'a> Proof<'a> {
+    fn of(seg: &'a Seg, shift: f64, s: f64) -> Option<Self> {
+        let rates = hermite::rates(seg)?;
+        let hull = seg.hull()?;
+        Some(Self {
+            seg,
+            shift,
+            s,
+            rates,
+            turn: s * hull.y_min().abs().max(hull.y_max().abs()),
+            widest: (hull.x_min() + shift)
+                .abs()
+                .max((hull.x_max() + shift).abs())
+                * (1.0 + ROUNDING),
+            line: match *seg {
+                Seg::Line { start, end } => Some((start, end - start)),
+                _ => None,
+            },
+        })
+    }
+
+    /// At most the distance from the apex over the step from `t0` to `t1`.
+    fn reach(&self, t0: f64, t1: f64) -> f64 {
+        let up = 1.0 + ROUNDING;
+        let shift = self.shift;
+        if let Some((a, d)) = self.line {
             let r = |t: f64| (a.x + shift + t * d.x).abs();
             r(t0).max(r(t1)) * up + ROUNDING * (a.x.abs() + shift.abs() + d.x.abs())
         } else {
-            let x0 = seg.point_at(t0).x;
-            let near = ((x0 + shift).abs() + c1 * (t1 - t0) + rates.slack) * up;
-            near.min(widest)
+            let [c1, ..] = self.rates.bounds;
+            let x0 = self.seg.point_at(t0).x;
+            let near = ((x0 + shift).abs() + c1 * (t1 - t0) + self.rates.slack) * up;
+            near.min(self.widest)
         }
-    };
-    // At most the image's fourth derivative over a step that keeps within `r` of the apex.
-    let f4 = |r: f64| -> f64 {
-        if let Some((_, d)) = line {
+    }
+
+    /// At most the image's fourth derivative over a step that keeps within `r` of the apex.
+    fn f4(&self, r: f64) -> f64 {
+        let (s, up) = (self.s, 1.0 + ROUNDING);
+        if let Some((_, d)) = self.line {
             let dt = s * d.y;
             fmath::powi(dt.abs(), 3) * (dt * dt * r * r + 16.0 * d.x * d.x).sqrt() * up * up
         } else {
@@ -476,34 +568,44 @@ fn proved(
                 s * s * sr.max(3.0) * up,
                 s * s * s * sr.max(4.0) * up,
             ];
-            hermite::fourth(rates.bounds, g)
+            hermite::fourth(self.rates.bounds, g)
         }
-    };
-    let slack = |r: f64, h: f64| -> f64 {
-        let g1 = (s * r).max(1.0);
-        ROUNDING * (2.0 * r * (1.0 + turn) + 2.0 * g1 * c1 * h) + g1 * rates.slack
-    };
-    let off = |t0: f64, t1: f64| -> Option<f64> {
-        let (r, h) = (reach(t0, t1), t1 - t0);
-        let d = hermite::remainder(h, f4(r)) + slack(r, h);
+    }
+
+    /// At most how far the piece from `t0` to `t1` lies from the image.
+    fn off(&self, t0: f64, t1: f64) -> Option<f64> {
+        let (r, h) = (self.reach(t0, t1), t1 - t0);
+        let [c1, ..] = self.rates.bounds;
+        let g1 = (self.s * r).max(1.0);
+        let slack =
+            ROUNDING * (2.0 * r * (1.0 + self.turn) + 2.0 * g1 * c1 * h) + g1 * self.rates.slack;
+        let d = hermite::remainder(h, self.f4(r)) + slack;
         d.is_finite().then_some(d)
-    };
-    let start = hermite::even_steps(f4(reach(0.0, 1.0).min(widest)), aim);
-    let nodes = hermite::nodes(off, start, aim).ok_or(PanelRefusal::ConeSpiral)?;
-    let at = |t: f64| {
-        let q = seg.point_at(t);
-        (chart.point(q), chart.push(q, seg.derivative(t)), t)
-    };
-    let ends: Vec<(Point2, Vec2, f64)> = nodes.params.iter().map(|&t| at(t)).collect();
-    let segs = ends
-        .windows(2)
-        .filter_map(|w| match *w {
-            [(p0, d0, t0), (p3, d3, t1)] => Some(hermite::cubic(p0, d0, p3, d3, t1 - t0)),
-            _ => None,
+    }
+
+    /// The even steps the whole segment's bound calls for.
+    fn start(&self, aim: f64) -> usize {
+        hermite::even_steps(self.f4(self.reach(0.0, 1.0).min(self.widest)), aim)
+    }
+
+    fn follow(&self, chart: &Chart, aim: f64) -> Result<Followed, PanelRefusal> {
+        let nodes = hermite::nodes(|t0, t1| self.off(t0, t1), self.start(aim), aim)
+            .ok_or(PanelRefusal::ConeSpiral)?;
+        let at = |t: f64| {
+            let q = self.seg.point_at(t);
+            (chart.point(q), chart.push(q, self.seg.derivative(t)), t)
+        };
+        let ends: Vec<(Point2, Vec2, f64)> = nodes.params.iter().map(|&t| at(t)).collect();
+        let segs = ends
+            .windows(2)
+            .filter_map(|w| match *w {
+                [(p0, d0, t0), (p3, d3, t1)] => Some(hermite::cubic(p0, d0, p3, d3, t1 - t0)),
+                _ => None,
+            })
+            .collect();
+        Ok(Followed {
+            segs,
+            deviation: nodes.bound,
         })
-        .collect();
-    Ok(Followed {
-        segs,
-        deviation: nodes.bound,
-    })
+    }
 }

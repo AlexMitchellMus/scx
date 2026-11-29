@@ -64,6 +64,7 @@ mod planar;
 mod points;
 mod section;
 mod split;
+mod split_faces;
 
 pub use boolean::{BooleanOp, NoItems, boolean, combine};
 pub use cells::{Faces, Membership, Rule};
@@ -77,6 +78,7 @@ pub use nary::boolean_all;
 pub use planar::planar;
 pub use section::{SectionRefusal, SectionUnsupported, face_section, section};
 pub use split::{Sides, SplitRefusal, SplitUnsupported, Tool, split};
+pub use split_faces::split_faces;
 
 #[cfg(test)]
 mod tests;
