@@ -7515,3 +7515,118 @@ unedited; they still do.
 ### 55.8 Proposed 04 row
 
 | 11-29 | (For the owner's review) HL6: drawings are done on the named list (testkit primitives, built Boolean recipes, the 480-file MFCAD sample): every part drawn with no `uncertain` span, the primitives equal to closed form (sphere circle, cylinder generators at plus and minus r, box-behind-box hidden length, every hole of a plate hiding the same arc). Testkit gains `plate`, `cut_sphere`, `wire`, `part`, `grid`; `scx-hlr` tries more probe points where `contains_uv` cannot tell | 3 parts wait on step 5 by name (torus, `tpipe`), and two defects are open: an edge's tangency with a silhouette is not always cut (4 of 60 views of the cut ball show a wrong stretch), and cuts are good to 1e-4 mm, not 1e-5 | 74 §55 |
+
+## 55c. HL8 as built (11-29)
+
+§55.6 item 2: views of parts with a spherical face took 3 to 14 ms. Branch `hl8`, one commit
+in `scx-bodyq` and one in the `scx-hlr` example. No public API change.
+
+### 55c.1 Where the time went
+
+Nearly all of it was in `prepare`, in each body's tight box, on the sphere's face. `face_search`
+finds each side of a face's box by an interval search over the uv hull, and every cell it keeps
+asks `Face::side_of_cell`. On a sphere a side's maximum is usually inside the face, and the search
+converges there slowly, so it asks the region test hundreds of times. A callgrind profile of one
+sphere view put about 240 million instructions there. The drawing itself (`hidden_lines` on a
+prepared scene) is 2 to 5 µs, as §54.2 measured.
+
+This reconciles §55.6's two numbers. drawing_perf's "µs prepare" column reused one scratch
+across calls, so after the first call it timed a memo hit (0.8 µs), not the 7 ms a view pays
+cold. That column now prepares cold, with a fresh scratch each call.
+
+### 55c.2 What changed
+
+`face_search` (`crates/scx-bodyq/src/tight.rs`) gains a closed form on a sphere, `peak`. On a
+sphere, the only critical point of a coordinate that can be a largest value is the centre plus the
+radius along that axis. The opposite point is the least. Each side therefore takes:
+
+- an upper bound for the whole sphere (the centre's coordinate plus the radius, rounded up), met
+  with the loose box's side;
+- the face's own answer at that point, from `Face::contains_uv` at the point's foot:
+  - `Inside`: the side is that bound;
+  - `Outside`: the side is the edges' maximum;
+  - `Near` or no answer: the interval search runs as before.
+
+Both answers are certified, so no unproved shortcut is added. The surface kind is matched per
+side, so other surfaces pay only that match. A sphere side adds one inversion and one
+`contains_uv`.
+
+HL7's cut-root code in `scx-hlr` is not touched.
+
+### 55c.3 Measurements
+
+Release build on the main box, loaded (load 9 to 25), so times vary about ±15 % between runs.
+"view" is drawing_perf's µs per view, preparation included. "prepare" is a cold `prepare`
+measured by a throwaway harness (not committed), with a fresh scratch each call. "work" is
+drawing_perf's least complete budget. Every part's lines, spans, hidden and pending counts are the
+same before and after, on all 43 rows.
+
+| part | view µs | cold prepare µs | work |
+|---|---|---|---|
+| sphere | 13,136 -> 98 | 14,516 -> 172 | 815 -> 38 |
+| ball cut by a plane | 16,393 -> 1,939 | 20,151 -> 2,279 | 1,233 -> 399 |
+| sphere-and-box | 5,591 -> 198 | 4,816 -> 140 | 630 -> 316 |
+| tangent-sphere-box | 17,272 -> 225 | 13,535 -> 106 | 959 -> 274 |
+| seam-sphere-box | 18,647 -> 244 | 15,065 -> 101 | 959 -> 404 |
+| seam-box-sphere | 18,334 -> 240 | 15,762 -> 99 | 959 -> 404 |
+| off-seam-sphere-box | 14,674 -> 268 | 11,825 -> 104 | 848 -> 452 |
+| seam-sphere-sphere | 33,326 -> 223 | 28,537 -> 183 | 1,508 -> 90 |
+| seam-box-minus-sphere | 5,153 -> 330 | 3,949 -> 96 | 531 -> 531 |
+| seam-cylinder-sphere | 14,494 -> 278 | 14,409 -> 174 | 1,156 -> 578 |
+| off-seam-cylinder-sphere | 9,378 -> 263 | 11,239 -> 171 | 970 -> 572 |
+| seam-torus-sphere | 14,820 -> 160 | 17,178 -> 156 | 939 -> 284 |
+| block | 62.9 -> 61.6 | 15.9 -> 17.2 | 149 -> 149 |
+| cylinder | 173.2 -> 200.9 | 78.8 -> 91.6 | 534 -> 534 |
+| tpipe | 380,435 -> 292,349 | 256,602 -> 249,707 | 242,226 -> 242,226 |
+
+The table's block and cylinder after-rows were run while the lane was building. The same
+harness was then run back to back, before and after, twice each. Those runs, in µs per view:
+
+- block: 84.1 and 81.1 -> 82.9 and 72.6;
+- cylinder: 224.8 and 217.7 -> 222.4 and 199.7;
+- cone, torus, box-box-union and plate-4: also equal within noise.
+
+The tight-box cells (work units) of those parts are identical. The sphere rows' work is now
+mostly the drawing's. seam-box-minus-sphere's least budget is set by `hidden_lines`, so it does
+not move, but its prepare cells fall from 226 to 156.
+
+### 55c.4 Findings
+
+1. **The cut ball's +y side is loose, before and after.** The ball is cut by the plane y = 1 and
+   keeps y <= 1, so its true +y side is 1.0. The tight box gives 2.5, the sphere's own side. The
+   peak's foot (u = 1/4 on the equator) sits level with a boundary vertex on every ray
+   `contains_uv` tries, so it answers `None`. `side_of_cell` on a small cell round the foot also
+   answers `None`; that was tried and dropped. The interval search then cannot prove any cell
+   outside, and after about 1,000 cells it returns the same loose 2.5. That side is the ball's
+   remaining 1.9 ms. Fixing the boundary ray test in `scx-brep` would make the side exact and
+   the view about 0.1 ms. It is not in this task's scope; left open.
+2. **The T-pipe shares the place, not the cause.** 88 % of its view (250 of 292 ms) is the
+   cold `prepare`, not the `Pending::Curve` edges §55.6 named. That cost is the same tight-box
+   search, but on cylinder faces trimmed by the pipes' intersection curve: 1,124 cells at about
+   0.2 ms each. The sphere closed form does not apply, and it was not chased. Also, §55.5's
+   *warm* prepare of 53 ms means the memo does not serve the T-pipe's tight boxes. Some entry
+   misses or is never kept.
+
+### 55c.5 Tests
+
+`a_sphere_is_boxed_without_a_search` (`crates/scx-bodyq/tests/tight_box.rs`) boxes the made
+sphere to its closed form and bounds the work at 100 units (38 now, 815 before). The existing
+closed-form tests cover the `Inside` and `Outside` paths on tilted caps, the generated sphere
+and lunes, and the memo. They pass unedited. No test removed.
+
+### 55c.6 Gates (local)
+
+`cargo fmt --all --check`; `cargo clippy -p scx-bodyq -p scx-hlr --all-targets -- -D warnings`;
+`cargo nextest run -p scx-bodyq -p scx-hlr` (369 passed, 2 skipped). No difftest group compares
+`tight_box`: `t_slice` uses `scx_bodyq::classify_point` only, which does not call it.
+
+### 55c.7 Open
+
+1. The boundary ray test's `None` level with a vertex (finding 1). It makes the cut ball's +y
+   side loose and slow.
+2. The T-pipe's tight boxes: cold cost per cell on intersection-curve trims, and the warm memo
+   miss (finding 2).
+
+### 55c.8 Proposed 04 row
+
+| 11-29 | (For the owner's review) HL8: a sphere face's tight box side is found in closed form. The surface's extreme is the side when the face holds that point, and the edges' maximum when the face proves it outside. The interval search runs only where the region test cannot tell. Results unchanged on every named part | Sphere views 5-33 ms -> 0.1-0.3 ms (the cut ball 16 -> 1.9 ms); the cost was `prepare`'s cold tight box, not `hidden_lines`. Other surfaces unchanged (one kind match per side). drawing_perf's prepare column now cold. Open: the cut ball's +y side is loose where `contains_uv` cannot tell at a vertex level, and the T-pipe's 250 ms is the same tight-box search on intersection-curve trims (and a warm memo miss) | 74 §55c |
