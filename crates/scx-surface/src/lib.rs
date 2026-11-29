@@ -126,8 +126,8 @@ pub use one_plane::{CREASE, NotNear, plane_bound};
 pub use pcurve::{Check, CurveKind, PcurveError, SurfaceKind, pcurve_of, pcurve_of_projection};
 pub use plane::Plane;
 pub use procedural::{
-    Definition, Extrusion, InVolume, Motion, Procedural, ProceduralError, RadialLaw, Revolution,
-    Screw, Sweep,
+    Definition, Extrusion, Fold, InVolume, MAX_FOLD_PIECES, Motion, Offset, OffsetProof,
+    Procedural, ProceduralError, RadialLaw, Revolution, Screw, Sweep,
 };
 pub use project::{ProjectError, Projected, drop_curve, project_curve};
 pub use recognize::{Candidate, Recognized, Written, candidates, recognize, recognize_written};
