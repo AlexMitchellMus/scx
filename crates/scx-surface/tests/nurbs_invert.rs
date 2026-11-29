@@ -426,3 +426,69 @@ fn the_foot_is_placed_against_the_domain() {
         .unwrap();
     assert!(!nan.is_inside() && nan.foot().distance.is_nan());
 }
+
+// ---------------------------------------------------------------- RY3b: rings and far frames
+
+fn framed(o: [f64; 3]) -> scx_num::frame::Frame {
+    scx_num::frame::Frame::new(
+        Point3::new(o[0], o[1], o[2]),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap()
+}
+
+/// The NURBS image of a cylinder of radius 1.2 and height 2.5, and of a sphere of radius
+/// 1.3, on `frame`.
+fn analytic_images(o: [f64; 3]) -> (Surface, Surface) {
+    use scx_num::frame::Sense;
+    use scx_num::units::Length;
+    use scx_surface::{Cylinder, Sphere};
+    let f = framed(o);
+    let c = Surface::Cylinder(Cylinder::new(f, Length::from_mm(1.2), Sense::Forward).unwrap());
+    let over = Extent2d::from_bounds(0.0, 0.0, 1.2 * 2.0 * core::f64::consts::PI, 2.5).unwrap();
+    let c = Surface::Nurbs(std::sync::Arc::new(c.to_nurbs(&over).unwrap()));
+    let s = Surface::Sphere(Sphere::new(f, Length::from_mm(1.3), Sense::Forward).unwrap());
+    let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let s = Surface::Nurbs(std::sync::Arc::new(s.to_nurbs(&over).unwrap()));
+    (c, s)
+}
+
+/// The distance and the work of `s.invert` at `p`, under a budget that fails a search that
+/// does not finish quickly.
+fn work(s: &Surface, p: Point3) -> (f64, u64) {
+    let mut b = Budget::new(5_000);
+    let f = s.invert(p, None, None, &mut b, &Stop::new()).unwrap();
+    (f.into_foot().distance, b.used())
+}
+
+#[test]
+fn a_query_on_an_axis_or_at_a_centre_finishes_in_any_frame() {
+    for o in [[0.0; 3], [3.1, -2.7, 1.9], [12000.0, -8000.0, 5000.0]] {
+        let (c, s) = analytic_images(o);
+        let at = |d: [f64; 3]| Point3::new(o[0] + d[0], o[1] + d[1], o[2] + d[2]);
+        // The floor on the gap is a few dozen ulps of the largest coordinate.
+        let tol = 1e-11 + 64.0 * f64::EPSILON * o.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+        for z in [0.4, 1.0, 2.2] {
+            let (d, used) = work(&c, at([0.0, 0.0, z]));
+            assert!((d - 1.2).abs() <= tol, "{o:?} axis {z}: {d}");
+            assert!(used < 2_000, "{o:?} axis {z}: work {used}");
+        }
+        let (d, used) = work(&s, at([0.0; 3]));
+        assert!((d - 1.3).abs() <= tol, "{o:?} centre: {d}");
+        assert!(used < 2_000, "{o:?} centre: work {used}");
+    }
+}
+
+#[test]
+fn a_far_curved_face_gives_the_analytic_distance_in_few_units() {
+    let o = [12000.0, -8000.0, 5000.0];
+    let (c, s) = analytic_images(o);
+    let tol = 1e-11 + 64.0 * f64::EPSILON * 12000.0;
+    let (d, used) = work(&c, Point3::new(o[0] + 0.5, o[1] + 0.3, o[2] + 1.0));
+    assert!((d - (0.34_f64.sqrt() - 1.2).abs()).abs() <= tol, "{d}");
+    assert!(used < 2_000, "work {used}");
+    let (d, used) = work(&s, Point3::new(o[0] + 0.5, o[1] + 0.3, o[2] + 0.2));
+    assert!((d - (0.38_f64.sqrt() - 1.3).abs()).abs() <= tol, "{d}");
+    assert!(used < 2_000, "work {used}");
+}

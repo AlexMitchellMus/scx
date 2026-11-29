@@ -118,6 +118,11 @@ pub(crate) const MAX_COMPONENTS: usize = 24;
 /// A piece whose estimate is within this many roundings of its integrand's size passes:
 /// there is nothing left to resolve.
 const ROUNDING_PASS: f64 = 64.0 * f64::EPSILON;
+/// A piece whose rules differ by no more than their samples' reported rounding can make
+/// them differ passes too: the rules' weights sum to `2` each on `[-1, 1]`, so samples each
+/// off by at most `m` move the difference by at most `4 m` times the half width. Halving
+/// cannot resolve it, and the rounding is added to the piece's error (research 75 §13.77).
+const SAMPLE_PASS: f64 = 4.0;
 
 /// Why an integral stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,11 +198,17 @@ pub(crate) struct Sample<'s> {
 }
 
 /// Where a piece is accepted: `accuracy` relative to the piece's value or to its width's
-/// share of `floor` (per component, the size the component is held to over the whole range).
+/// share of `floor` (per component, the size the component is held to over the whole range);
+/// and, where `within_rounding` is set, wherever the rules differ by no more than the
+/// samples' reported rounding can make them ([`SAMPLE_PASS`]).
 #[derive(Clone, Copy)]
 pub(crate) struct Tol<'f> {
     pub(crate) accuracy: f64,
     pub(crate) floor: &'f [f64],
+    /// Whether the samples' reported rounding is a bound of their noise that halving cannot
+    /// resolve: a pcurve's polygon rounding (research 75 §13.77). An inner integrand's is a
+    /// smooth size held by its largest, far above the noise of its values, and is not.
+    pub(crate) within_rounding: bool,
 }
 
 /// Adds `∫_a^b f` to `value` and its error estimate to `error`, per component (the first
@@ -323,12 +334,13 @@ where
         }
         let share = (hi - lo) / width;
         let mut accepted = true;
-        for ((((k, g), c), s), fl) in kron
+        for (((((k, g), c), s), fl), m) in kron
             .iter_mut()
             .zip(gauss.iter_mut())
             .zip(&centre)
             .zip(&size)
             .zip(&floor)
+            .zip(&most)
         {
             let kv = half * (2.0 * c + *k);
             let gv = half * (2.0 * c + *g);
@@ -338,7 +350,12 @@ where
             let floor = fl * share;
             let held = tol.accuracy * kv.abs().max(floor);
             let rounding = ROUNDING_PASS * half * s;
-            if estimate.is_nan() || (estimate > held && estimate > rounding) {
+            let own = if tol.within_rounding {
+                SAMPLE_PASS * half * m
+            } else {
+                0.0
+            };
+            if estimate.is_nan() || (estimate > held && estimate > rounding && estimate > own) {
                 accepted = false;
             }
         }
@@ -433,6 +450,7 @@ mod tests {
         let tol = Tol {
             accuracy: acc,
             floor: &[0.0],
+            within_rounding: false,
         };
         integrate(rule, (a, b), tol, &mut v, &mut e, &mut meter, |x, s, _| {
             if let Some(y) = s.value.first_mut() {
@@ -486,6 +504,53 @@ mod tests {
         }
     }
 
+    /// An integrand whose samples carry noise above the accuracy asked, and report a bound
+    /// of it as their rounding, is refused by the step control unless the rounding is a
+    /// noise bound to pass within; then it is accepted, and the stated error covers the
+    /// noise's effect (research 75 §13.77).
+    #[test]
+    fn noise_within_the_reported_rounding_passes() {
+        // A smooth integrand plus a deterministic noise of amplitude `NOISE`, which no
+        // halving resolves: its rules differ by about the noise times the width at any depth.
+        const NOISE: f64 = 1e-9;
+        let noisy = |x: f64| {
+            let bits = (x.to_bits() ^ (x.to_bits() >> 29)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            let unit = (bits >> 11) as f64 / (1_u64 << 53) as f64;
+            1.0 + x + NOISE * (2.0 * unit - 1.0)
+        };
+        for within_rounding in [false, true] {
+            let mut budget = Budget::unlimited();
+            let stop = Stop::new();
+            let mut meter = Meter::new(&mut budget, &stop);
+            let (mut v, mut e) = ([0.0], [0.0]);
+            let tol = Tol {
+                accuracy: 1e-14,
+                floor: &[1.0],
+                within_rounding,
+            };
+            let r = integrate(
+                &K7,
+                (0.0, 1.0),
+                tol,
+                &mut v,
+                &mut e,
+                &mut meter,
+                |x, s, _| {
+                    s.value.fill(noisy(x));
+                    s.rounding.fill(NOISE);
+                    Ok(())
+                },
+            );
+            if within_rounding {
+                assert_eq!(r, Ok(()));
+                assert!((v[0] - 1.5).abs() <= e[0], "{} against 1.5, {}", v[0], e[0]);
+                assert!(e[0] <= 16.0 * NOISE, "{}", e[0]);
+            } else {
+                assert_eq!(r, Err(Fail::Step));
+            }
+        }
+    }
+
     /// A non-finite integrand is reported, not bisected to the depth bound.
     #[test]
     fn a_non_finite_integrand_is_named() {
@@ -496,6 +561,7 @@ mod tests {
         let tol = Tol {
             accuracy: 1e-6,
             floor: &[0.0],
+            within_rounding: false,
         };
         let r = integrate(
             &K7,
@@ -518,6 +584,7 @@ mod tests {
         let tol = Tol {
             accuracy: 1e-6,
             floor: &[0.0],
+            within_rounding: false,
         };
         let stop = Stop::new();
         stop.set();

@@ -474,6 +474,26 @@ pub enum GeometryCause {
 }
 
 impl GeometryCause {
+    /// The face the cause is found on, where it names one: a use's or a loop's face, or
+    /// the face that wraps; `None` for an edge's own causes.
+    #[must_use]
+    pub const fn face(&self) -> Option<FaceId> {
+        match self {
+            Self::OutsideDomain { face, .. }
+            | Self::PcurveOffEdge { face, .. }
+            | Self::UseEndOffVertex { face, .. }
+            | Self::PeriodJump { face, .. }
+            | Self::DogLeg { face, .. }
+            | Self::PoleNotVertex { face, .. }
+            | Self::LoopOpenInUv { face, .. }
+            | Self::LoopOrientation { face, .. }
+            | Self::FaceWraps { face, .. } => Some(*face),
+            Self::EdgeEndOffVertex { .. }
+            | Self::EdgeTooShort { .. }
+            | Self::RadialOrder { .. } => None,
+        }
+    }
+
     /// The stable name.
     #[must_use]
     pub const fn name(&self) -> &'static str {

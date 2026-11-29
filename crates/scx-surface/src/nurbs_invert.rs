@@ -84,6 +84,10 @@ use crate::invert::{self, Closest, Inversion, Periods};
 /// `GAP_REL * (diagonal + distance)` of the true nearest distance.
 pub(crate) const GAP_REL: f64 = 1e-12;
 
+/// The coordinate rounding floor of the gap, in ulps of the largest coordinate in play (the
+/// patches' boxes and the query): the bounds' own error is a few of these.
+const NOISE: f64 = 32.0 * f64::EPSILON;
+
 /// The most steps of one Newton run.
 const NEWTON_STEPS: u32 = 40;
 
@@ -257,7 +261,16 @@ fn nearest(
         let near = search.domain.clamp_point(near);
         search.newton(near, budget)?;
     }
-    search.eps = GAP_REL * (diagonal + search.best_sq.sqrt());
+    // The gap is relative to the problem's size, but never below the rounding of the
+    // coordinates the bounds are built from: `D = w P - q w` is taken at `|w P|` ulps, so a
+    // surface 1e4 from the origin cannot certify a gap of 1e-12 and would refine to the ulp.
+    let scale = hull.map_or(0.0, |h| {
+        let (lo, hi) = (h.min(), h.max());
+        [lo.x, lo.y, lo.z, hi.x, hi.y, hi.z, p.x, p.y, p.z]
+            .iter()
+            .fold(0.0_f64, |m, c| m.max(c.abs()))
+    });
+    search.eps = (GAP_REL * (diagonal + search.best_sq.sqrt())).max(NOISE * scale);
     let tree = tree(&patches, &pieces)?;
     search.leaves = pieces.into_iter().map(Some).collect();
     let options = SolveOptions::new(Operation::Minimize, 0.0);
@@ -518,6 +531,10 @@ struct Piece {
     degrees: (usize, usize),
     net: Vec<Hb>,
     lb_sq: f64,
+    /// Whether the distance bound's coefficients are all equal along `u`, along `v`: the
+    /// distance is constant there (a query on a cylinder's axis, at a sphere's centre), and
+    /// halving that parameter tightens nothing. A hint to the split only.
+    flat: (bool, bool),
 }
 
 const DEFECT_BERNSTEIN: &str = "a patch's Bernstein form could not be built";
@@ -561,14 +578,15 @@ impl Piece {
                 .map_err(|_| Halt::Defect(DEFECT_BERNSTEIN))
         };
         let d = [form(0)?, form(1)?, form(2)?];
-        let quotient =
-            lower_bound_sq(&d, &form(3)?).map_err(|()| Halt::Defect(DEFECT_BERNSTEIN))?;
+        let (quotient, flat) =
+            lower_bound_sq(&d, &form(3)?, (du, dv)).map_err(|()| Halt::Defect(DEFECT_BERNSTEIN))?;
         let mut piece = Self {
             lo,
             hi,
             degrees,
             net,
             lb_sq: 0.0,
+            flat,
         };
         piece.lb_sq = quotient.max(piece.hull_bound_sq());
         Ok(piece)
@@ -717,7 +735,10 @@ impl Piece {
         }
         let (lu, lv) = self.extents();
         if su && sv {
-            if lu > 2.0 * lv {
+            if self.flat.0 && !self.flat.1 {
+                // The distance is constant along `u`: only `v` tightens the bound.
+                su = false;
+            } else if (self.flat.1 && !self.flat.0) || lu > 2.0 * lv {
                 sv = false;
             } else if lv > 2.0 * lu {
                 su = false;
@@ -789,23 +810,44 @@ pub(crate) fn halved(net: &[Hb], (du, dv): (usize, usize), along_u: bool) -> (Ve
 /// `min_k N_k / W_k` of `N = D . D`, `W = w^2`, each coefficient taken at the side of its
 /// error bound that lowers the quotient, the quotient rounded down; 0 where a form is not
 /// finite (no bound).
-fn lower_bound_sq(d: &[Bounded; 3], w: &Bounded) -> Result<f64, ()> {
+fn lower_bound_sq(
+    d: &[Bounded; 3],
+    w: &Bounded,
+    (du, dv): (usize, usize),
+) -> Result<(f64, (bool, bool)), ()> {
     let mut n = d[0].mul(&d[0]).map_err(|_| ())?;
     for c in d.iter().skip(1) {
         n = n.add(&c.mul(c).map_err(|_| ())?).map_err(|_| ())?;
     }
     let ww = w.mul(w).map_err(|_| ())?;
     if !(n.is_finite() && ww.is_finite()) {
-        return Ok(0.0);
+        return Ok((0.0, (false, false)));
     }
-    let lb =
+    let quotients: Vec<f64> =
         n.f.coefficients()
             .iter()
             .zip(ww.f.coefficients())
             .map(|(&nk, &wk)| (nk - n.err).max(0.0) / (wk + ww.err))
+            .collect();
+    let lb = quotients.iter().copied().fold(f64::INFINITY, f64::min);
+    // The coefficients are `(2 du + 1) x (2 dv + 1)`, row `i` along `u`.
+    let (nu, nv) = (2 * du + 1, 2 * dv + 1);
+    let top = quotients.iter().copied().fold(0.0, f64::max);
+    let least_w =
+        ww.f.coefficients()
+            .iter()
+            .copied()
             .fold(f64::INFINITY, f64::min);
-    Ok((lb * (1.0 - 4.0 * f64::EPSILON)).max(0.0))
+    let tol = FLAT * top + 2.0 * n.err / (least_w + ww.err).max(f64::MIN_POSITIVE);
+    let at = |i: usize, j: usize| quotients.get(i * nv + j).copied().unwrap_or(f64::NAN);
+    let flat_u = (0..nv).all(|j| (1..nu).all(|i| (at(i, j) - at(0, j)).abs() <= tol));
+    let flat_v = (0..nu).all(|i| (1..nv).all(|j| (at(i, j) - at(i, 0)).abs() <= tol));
+    Ok(((lb * (1.0 - 4.0 * f64::EPSILON)).max(0.0), (flat_u, flat_v)))
 }
+
+/// How near equal (relative to the largest) the bound's coefficients along a parameter must
+/// be to call the distance constant there.
+const FLAT: f64 = 1e-13;
 
 // ---------------------------------------------------------------- the tree
 
