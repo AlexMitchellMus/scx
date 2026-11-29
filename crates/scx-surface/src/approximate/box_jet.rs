@@ -1,0 +1,322 @@
+// Written for solidcorex. Apache-2.0.
+//! [`BoxJet`]: the partials to total order 3 of a function of `(u, v)`, each enclosed over a
+//! box of them, so an evaluator written over a scalar ([`SurfaceFn::eval`]) gives in one run
+//! the enclosures [`SurfaceFn::partials_over`] returns (77 "FT7c as built").
+//!
+//! The coefficient `(i, j)` encloses `F^(i,j) / (i! j!)` at every point of the box. Seeded
+//! with the box itself as the constant term and slope one ([`BoxJet::variable`]), each
+//! operation is the point formula (the truncated Cauchy product, a function's Taylor series
+//! about the constant term composed with the rest) run on intervals: at any point of the box
+//! the point's own coefficients lie in the operands', so by inclusion the result's hold the
+//! point's. A function of one value takes its derivatives over the constant term's interval
+//! ([`Trig`] on [`Ivl`]), which holds the value at every point. `atan2` is its value over the
+//! box and, past it, the integral of `(x dy - y dx) / (x^2 + y^2)`, whole where the box may
+//! hold the origin.
+//!
+//! [`Ranged`] is [`Jet2`]'s: the range is the constant term's, `clip` clips it and keeps the
+//! rest, `join` is the hull, `gap` a constant, `undefined` the whole line. The pure partials
+//! `(i, 0)` use only `(k, 0)` coefficients, so they are a [`Jet2`] in `u` run to order 3 with
+//! `v` an interval, the enclosures the default jets gave before.
+//!
+//! [`SurfaceFn::eval`]: super::SurfaceFn::eval
+//! [`SurfaceFn::partials_over`]: super::SurfaceFn::partials_over
+//! [`Jet2`]: scx_num::jet::Jet2
+
+use core::ops::{Add, Div, Mul, Neg, Sub};
+
+use scx_num::interval::Ivl;
+use scx_num::jet::SurfaceJet;
+use scx_num::ring::Ring;
+use scx_num::trig::{Ranged, Trig};
+
+/// The total order a [`BoxJet`] holds.
+pub(super) const ORDER: usize = 3;
+
+const W: usize = ORDER + 1;
+
+/// `F^(i,j) / (i! j!)` for `i + j <= 3`, each enclosed over a box (module docs).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct BoxJet {
+    /// `c[i][j]`, zero past `i + j > ORDER`.
+    c: [[Ivl; W]; W],
+}
+
+/// The zero interval.
+fn zero() -> Ivl {
+    Ivl::from(0.0)
+}
+
+/// Exactly zero.
+fn is_zero(x: Ivl) -> bool {
+    x.lo == 0.0 && x.hi == 0.0
+}
+
+impl BoxJet {
+    /// The constant enclosed by `x`.
+    fn constant(x: Ivl) -> Self {
+        let mut c = [[zero(); W]; W];
+        c[0][0] = x;
+        Self { c }
+    }
+
+    /// The variable `u` (`axis` 0) or `v` (1) over `t`: slope one.
+    pub(super) fn variable(t: Ivl, axis: usize) -> Self {
+        let mut out = Self::constant(t);
+        if axis == 0 {
+            out.c[1][0] = Ivl::from(1.0);
+        } else {
+            out.c[0][1] = Ivl::from(1.0);
+        }
+        out
+    }
+
+    /// The constant term.
+    fn value(&self) -> Ivl {
+        self.c[0][0]
+    }
+
+    /// The partials `F^(i,j)` of the coordinates of `x`, `i + j <= 3`.
+    pub(super) fn partials<const D: usize>(x: &[Self; D]) -> SurfaceJet<[Ivl; D], 3> {
+        SurfaceJet::from_fn(|i, j| {
+            let scale = Ivl::from(factorial(i) * factorial(j));
+            x.map(|x| x.c[i][j] * scale)
+        })
+    }
+
+    /// `Σ_k f[k] (self - self(0))^k`, `f[k]` an enclosure of the `k`-th Taylor coefficient
+    /// of the function over the constant term.
+    fn compose(self, f: [Ivl; W]) -> Self {
+        let mut h = self;
+        h.c[0][0] = zero();
+        let mut out = Self::constant(f[ORDER]);
+        for &fk in f.iter().take(ORDER).rev() {
+            out = out * h;
+            out.c[0][0] = out.c[0][0] + fk;
+        }
+        out
+    }
+
+    /// `1 / self`: whole past the value where it may hold zero.
+    fn recip(self) -> Self {
+        let a = self.value();
+        let one = Ivl::from(1.0);
+        let r = one / a;
+        let mut f = [zero(); W];
+        let mut g = r;
+        for fk in &mut f {
+            *fk = g;
+            g = -(g * r);
+        }
+        self.compose(f)
+    }
+
+    /// `∂/∂u` (`axis` 0) or `∂/∂v` (1): exact to order 2, the order-3 terms zero (unknown).
+    fn derivative(&self, axis: usize) -> Self {
+        let mut out = Self::constant(zero());
+        for i in 0..W {
+            for j in 0..W - i {
+                let (from, k) = if axis == 0 {
+                    ((i + 1, j), i + 1)
+                } else {
+                    ((i, j + 1), j + 1)
+                };
+                if from.0 + from.1 <= ORDER {
+                    out.c[i][j] = self.c[from.0][from.1] * Ivl::from(k as f64);
+                }
+            }
+        }
+        out
+    }
+}
+
+/// `k!` for `k <= ORDER`, exact.
+fn factorial(k: usize) -> f64 {
+    (1..=k).fold(1.0, |acc, i| acc * i as f64)
+}
+
+impl Add for BoxJet {
+    type Output = Self;
+    fn add(mut self, o: Self) -> Self {
+        for (i, (row, orow)) in self.c.iter_mut().zip(&o.c).enumerate() {
+            for (x, &y) in row.iter_mut().zip(orow).take(W - i) {
+                *x = *x + y;
+            }
+        }
+        self
+    }
+}
+
+impl Sub for BoxJet {
+    type Output = Self;
+    fn sub(mut self, o: Self) -> Self {
+        for (i, (row, orow)) in self.c.iter_mut().zip(&o.c).enumerate() {
+            for (x, &y) in row.iter_mut().zip(orow).take(W - i) {
+                *x = *x - y;
+            }
+        }
+        self
+    }
+}
+
+/// Exact: every coefficient negated.
+impl Neg for BoxJet {
+    type Output = Self;
+    fn neg(mut self) -> Self {
+        for row in &mut self.c {
+            for x in row {
+                *x = -*x;
+            }
+        }
+        self
+    }
+}
+
+impl Mul for BoxJet {
+    type Output = Self;
+    fn mul(self, o: Self) -> Self {
+        // Exact zeros (the variables' and constants' terms, `compose`'s constant term) are
+        // skipped: their products are exact zeros, and the sums are the same.
+        let mut c = [[zero(); W]; W];
+        for (i, row) in c.iter_mut().enumerate() {
+            for (j, out) in row.iter_mut().enumerate().take(W - i) {
+                let mut s: Option<Ivl> = None;
+                for a in 0..=i {
+                    for b in 0..=j {
+                        let (x, y) = (self.c[a][b], o.c[i - a][j - b]);
+                        if is_zero(x) || is_zero(y) {
+                            continue;
+                        }
+                        let t = x * y;
+                        s = Some(s.map_or(t, |s| s + t));
+                    }
+                }
+                *out = s.unwrap_or_else(zero);
+            }
+        }
+        Self { c }
+    }
+}
+
+impl Div for BoxJet {
+    type Output = Self;
+    fn div(self, o: Self) -> Self {
+        // A constant divisor divides each coefficient.
+        let constant = o.c.iter().enumerate().all(|(i, row)| {
+            row.iter()
+                .enumerate()
+                .all(|(j, x)| i + j == 0 || *x == zero())
+        });
+        if constant {
+            let d = o.value();
+            let mut out = self;
+            for (i, row) in out.c.iter_mut().enumerate() {
+                for x in row.iter_mut().take(W - i) {
+                    *x = *x / d;
+                }
+            }
+            return out;
+        }
+        self * o.recip()
+    }
+}
+
+impl Ring for BoxJet {
+    fn lift(d: f64) -> Self {
+        Self::constant(Ivl::from(d))
+    }
+}
+
+/// [`Jet2`](scx_num::jet::Jet2)'s (module docs).
+impl Ranged for BoxJet {
+    fn ends(self) -> (f64, f64) {
+        self.value().ends()
+    }
+
+    fn clip(mut self, lo: f64, hi: f64) -> Self {
+        self.c[0][0] = self.c[0][0].clip(lo, hi);
+        self
+    }
+
+    fn join(mut self, other: Self) -> Self {
+        for (row, orow) in self.c.iter_mut().zip(&other.c) {
+            for (x, &y) in row.iter_mut().zip(orow) {
+                *x = x.hull(y);
+            }
+        }
+        self
+    }
+
+    fn undefined() -> Self {
+        Self {
+            c: [[Ivl::whole(); W]; W],
+        }
+    }
+
+    fn gap(_right: Self, _left: Self, high: f64, low: f64) -> Self {
+        Self::constant(Ivl::from(high) - Ivl::from(low))
+    }
+
+    /// The product, its value the tight square ([`Ranged::sqr`]).
+    fn sqr(self) -> Self {
+        let mut out = self * self;
+        out.c[0][0] = self.value().sqr();
+        out
+    }
+}
+
+impl Trig for BoxJet {
+    fn sin_cos(self) -> (Self, Self) {
+        let (s, c) = self.value().sin_cos();
+        let (half, sixth) = (Ivl::from(0.5), Ivl::from(1.0) / Ivl::from(6.0));
+        let fs = [s, c, -(s * half), -(c * sixth)];
+        let fc = [c, -s, -(c * half), s * sixth];
+        (self.compose(fs), self.compose(fc))
+    }
+
+    fn sinh_cosh(self) -> (Self, Self) {
+        let (s, c) = self.value().sinh_cosh();
+        let (half, sixth) = (Ivl::from(0.5), Ivl::from(1.0) / Ivl::from(6.0));
+        let fs = [s, c, s * half, c * sixth];
+        let fc = [c, s, c * half, s * sixth];
+        (self.compose(fs), self.compose(fc))
+    }
+
+    /// The binomial series about the constant term: whole past the value where it may be
+    /// zero.
+    fn sqrt(self) -> Self {
+        let a = self.value();
+        let r = a.sqrt();
+        let mut f = [zero(); W];
+        let mut g = r;
+        for (k, fk) in f.iter_mut().enumerate() {
+            *fk = g;
+            // binom(1/2, k + 1) / binom(1/2, k) = (1/2 - k) / (k + 1).
+            g = g * (Ivl::from(0.5 - k as f64) / Ivl::from((k + 1) as f64)) / a;
+        }
+        let mut out = self.compose(f);
+        out.c[0][0] = r;
+        out
+    }
+
+    fn atan2(y: Self, x: Self) -> Self {
+        let value = <Ivl as Trig>::atan2(y.value(), x.value());
+        let r2 = x.sqr() + y.sqr();
+        let du = (x * y.derivative(0) - y * x.derivative(0)) / r2;
+        let dv = (x * y.derivative(1) - y * x.derivative(1)) / r2;
+        // c[i][j] from du's (i - 1, j) / i, or for i = 0 from dv's (0, j - 1) / j.
+        let mut out = Self::constant(value);
+        for i in 0..W {
+            for j in 0..W - i {
+                if i >= 1 {
+                    out.c[i][j] = du.c[i - 1][j] / Ivl::from(i as f64);
+                } else if j >= 1 {
+                    out.c[0][j] = dv.c[0][j - 1] / Ivl::from(j as f64);
+                }
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests;

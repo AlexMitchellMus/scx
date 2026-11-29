@@ -16,10 +16,10 @@
 //! It starts with one cell (one span each way). Each round evaluates the source at the
 //! Greville points of both knot vectors (each end exactly the domain's), interpolates the grid
 //! (`scx_nurbs_surface::fit::interpolate_on`), and bounds every cell. It stops when every cell
-//! is within the aim ([`Ended::Within`]), when the next knots would need more than
-//! [`MAX_CONTROL_POINTS`] ([`Ended::Cap`]), when no certificate can come within the aim
-//! ([`Ended::Floor`]), or when a middle has no floating-point room ([`Ended::NoRoom`]). The
-//! result is the last fit made, whatever stopped it.
+//! is within the aim ([`Ended::Within`]), when even the next knots of the largest rank alone
+//! would need more than [`MAX_CONTROL_POINTS`] ([`Ended::Cap`]), when no certificate can come
+//! within the aim ([`Ended::Floor`]), or when a middle has no floating-point room
+//! ([`Ended::NoRoom`]). The result is the last fit made, whatever stopped it.
 //!
 //! Otherwise it halves spans, per direction. Every cell has a *rank*, a bound of its distance
 //! that does not depend on the aim, split into a `u` share and a `v` share. A `u` span's rank
@@ -27,11 +27,13 @@
 //! its row. Every span of either direction whose rank is at least [`SPLIT`] times the largest
 //! is halved at its middle. Several knots a round, so the rounds grow as the logarithm of the
 //! spans, not as the spans (FT3's one knot a round, squared by the second direction, would
-//! make the work cubic in the spans).
+//! make the work cubic in the spans). Where those knots would take the net past the cap, the
+//! fraction moves halfway to one (3/4, 7/8, and so on) until they fit, so a fit near the cap
+//! halves its worst spans rather than stopping (77 "FT7c as built").
 //!
-//! The ranks depend only on the fit, which depends only on the knots, so the sequence of fits
-//! is the same for every aim and the aim only decides where it stops: a looser aim's knots are
-//! among a tighter one's.
+//! The ranks depend only on the fit, which depends only on the knots, and the cap is fixed, so
+//! the sequence of fits is the same for every aim and the aim only decides where it stops: a
+//! looser aim's knots are among a tighter one's.
 //!
 //! # The certificate of a cell
 //!
@@ -46,10 +48,20 @@
 //! two `u` ends, interpolated. No mixed partial is needed. The same bound on `q = |g|^2`, and
 //! the direct enclosure of `|g|`, are taken too; the smallest holds.
 //!
-//! The source's enclosures over the box are [`SurfaceFn::partials_over`] (by default two
-//! [`Jet2`] evaluations, one in each variable with the other an interval). The fit's are the
-//! centred Taylor form of its polynomial piece (`NurbsSurface::partials_over_piece`, NS4), so
-//! their excess falls as the cube of the box. `|g|` at a corner is enclosed at the point.
+//! The source's enclosures over the box are [`SurfaceFn::partials_over`] (by default one
+//! evaluation over a bivariate interval jet of total order 3). The fit's are the centred
+//! Taylor form of its polynomial piece (`NurbsSurface::partials_over_piece`, NS4). `|g|` at a
+//! corner is enclosed at the point.
+//!
+//! `g_uu` over the box is enclosed twice: `F_uu - S_uu` over it, and the mean-value form about
+//! the box's centre `m`, `g_uu(m) + g_uuu [a - m_u, b - m_u] + g_uuv [c - m_v, d - m_v]`, the
+//! partials at `m` enclosed at the point and the third partials over the box; the two met.
+//! `F_uu` and `S_uu` each vary by `O(h)` over a box of width `h`, so their difference is
+//! `O(h)` wide where `g_uu` itself is `O(h^2)`: the first alone makes the bound fall as `h^3`
+//! where the error falls as `h^4`, the second keeps it `h^4` (77 "FT7c as built"). The same
+//! for `g_vv`, `g_u`, `g_v` and `g`. The form needs `g_uu` continuous on the box with its
+//! derivative enclosed on each smooth part, so a box crosses no break, where `F` may fail to
+//! be three times differentiable.
 //!
 //! The cell is cut first at the source's breaks inside it. The box with the largest bound is
 //! halved in the direction of its larger share, a child never above its parent, until the
@@ -57,6 +69,14 @@
 //! the cell has [`MAX_PIECES`] boxes. The cell's rank is the largest bound of its first boxes
 //! (at least its certified bound, and independent of the aim), split between the directions as
 //! that box's two second-derivative terms are.
+//!
+//! The halving also stops once the cell is surely past the aim: the lower end of `|g|` at one
+//! of its points is above both the aim and [`FLOOR_UNITS`] widths of its point enclosures, so
+//! no certificate can bring it within the aim and its bound is not at the rounding. Its bound
+//! is then its boxes' so far, and its rank is unchanged, so the knots are too. Where the search
+//! stops past the aim, those cells are measured again to the end, so every bound it reports is
+//! the full branch and bound's. Most of FT7's work had been that halving in cells whose fit
+//! was still far from the aim, in rounds the aim never accepts (77 "FT7c as built").
 //!
 //! A cell past the aim whose bound is within [`FLOOR_UNITS`] widths of its point enclosures
 //! is at the rounding of the evaluation, as is an aim under half the width of the source's own
@@ -79,12 +99,16 @@ use scx_num::cert::Method;
 use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::{Ivl, round_up};
-use scx_num::jet::{Jet2, SurfaceJet, norm};
+use scx_num::jet::{SurfaceJet, norm};
 use scx_num::trig::Trig;
 use scx_nurbs::fit::{CLOSE, FLOOR_UNITS};
 use scx_nurbs::{Approach, KnotVector, MAX_DEGREE, NurbsError};
 use scx_nurbs_surface::fit::{SurfaceFitError, interpolate_on};
 use scx_nurbs_surface::{About, Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
+
+use box_jet::BoxJet;
+
+mod box_jet;
 
 use core::fmt;
 
@@ -112,7 +136,7 @@ pub trait SurfaceFn<const D: usize> {
     /// The uv domain: the net has the same.
     fn domain(&self) -> Extent2d;
 
-    /// Parameters of `axis` where the surface may fail to be twice differentiable, in
+    /// Parameters of `axis` where the surface may fail to be three times differentiable, in
     /// increasing order (repeats allowed): no box of the certificate crosses one. Empty for a
     /// surface smooth over its domain.
     fn breaks(&self, axis: ParamAxis) -> &[f64];
@@ -120,32 +144,13 @@ pub trait SurfaceFn<const D: usize> {
     /// `F(u, v)`; over intervals (or jets), an enclosure over them.
     fn eval<T: Trig>(&self, u: T, v: T) -> [T; D];
 
-    /// Enclosures over the box `u x v` of `F` and of its partials `F_u`, `F_v`, `F_uu` and
-    /// `F_vv` (the `(1, 1)` entry is not read). By default two [`Jet2`] evaluations of
-    /// [`SurfaceFn::eval`], one in each variable with the other an interval, and the mixed
-    /// partial the whole line. A definition with a tighter enclosure (an offset through its
+    /// Enclosures over the box `u x v` of `F` and of its partials to total order 3 (a box of
+    /// zero width a point): by default one evaluation of [`SurfaceFn::eval`] over a
+    /// bivariate interval jet. A definition with a tighter enclosure (an offset through its
     /// base's partials, research 55) may give it; it must hold every partial at every point
     /// of the box.
-    fn partials_over(&self, u: Ivl, v: Ivl) -> SurfaceJet<[Ivl; D], 2> {
-        let along_u = self.eval(Jet2::variable(u), Jet2::lift_ivl(v));
-        let along_v = self.eval(Jet2::lift_ivl(u), Jet2::variable(v));
-        SurfaceJet::from_fn(|i, j| {
-            let mut out = [Ivl::whole(); D];
-            for (k, o) in out.iter_mut().enumerate() {
-                let (Some(a), Some(b)) = (along_u.get(k), along_v.get(k)) else {
-                    continue;
-                };
-                *o = match (i, j) {
-                    (0, 0) => meet(a.f, b.f),
-                    (1, 0) => a.d1,
-                    (2, 0) => a.d2,
-                    (0, 1) => b.d1,
-                    (0, 2) => b.d2,
-                    _ => Ivl::whole(),
-                };
-            }
-            out
-        })
+    fn partials_over(&self, u: Ivl, v: Ivl) -> SurfaceJet<[Ivl; D], 3> {
+        BoxJet::partials(&self.eval(BoxJet::variable(u, 0), BoxJet::variable(v, 1)))
     }
 }
 
@@ -447,6 +452,18 @@ struct Measured {
     eu: f64,
     ev: f64,
     width: f64,
+    /// The branch and bound stopped once the cell was surely past the aim ([`Effort::Decide`]).
+    early: bool,
+}
+
+/// How far a cell's branch and bound goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Effort {
+    /// Until the cell is within the aim, or surely past it (module docs).
+    Decide,
+    /// Until the cell is within the aim or as tight as the stopping rules allow: the bound a
+    /// search reports when it stops past the aim.
+    Tighten,
 }
 
 /// A cell as the measures see it: its uv and the fit's span index each way.
@@ -472,6 +489,7 @@ trait Measure<const D: usize> {
         fit: &NurbsSurface<D>,
         cell: Cell,
         within: f64,
+        effort: Effort,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Measured, ApproximateError>;
@@ -549,13 +567,26 @@ fn search<const D: usize>(
                     v: (c, d),
                     spans: [p + i, q + j],
                 };
-                measured.push((cell, source.cell(&fit, cell, within, budget, stop)?));
+                measured.push((
+                    cell,
+                    source.cell(&fit, cell, within, Effort::Decide, budget, stop)?,
+                ));
             }
         }
-        let done = |ended| -> Result<Approximation<D>, ApproximateError> {
+        // A cell stopped early is measured again to the end, so the bounds a search reports
+        // past the aim are those of the full branch and bound.
+        let done = |ended,
+                    measured: &mut Vec<(Cell, Measured)>,
+                    budget: &mut Budget|
+         -> Result<Approximation<D>, ApproximateError> {
+            for (c, m) in measured.iter_mut() {
+                if m.early {
+                    *m = source.cell(&fit, *c, within, Effort::Tighten, budget, stop)?;
+                }
+            }
             let mut cells = Vec::with_capacity(measured.len());
             let mut largest: Option<Bound> = None;
-            for (c, m) in &measured {
+            for (c, m) in measured.iter() {
                 let uv = Extent2d::from_bounds(c.u.0, c.v.0, c.u.1, c.v.1).ok_or(
                     ApproximateError::Defect {
                         why: "the breaks of the search increase strictly",
@@ -577,7 +608,7 @@ fn search<const D: usize>(
             })
         };
         if measured.iter().all(|(_, m)| m.bound.value() <= within) {
-            return done(Ended::Within);
+            return done(Ended::Within, &mut measured, budget);
         }
         let at_rounding = measured.iter().any(|(_, m)| {
             m.bound.is_certified()
@@ -585,7 +616,7 @@ fn search<const D: usize>(
                 && m.bound.value() <= FLOOR_UNITS * m.width
         });
         if floor.is_some_and(|f| f > within) || at_rounding {
-            return done(Ended::Floor);
+            return done(Ended::Floor, &mut measured, budget);
         }
         // The spans' ranks, each the largest share of its column (u) or row (v).
         let mut ru = vec![0.0_f64; nu];
@@ -600,8 +631,7 @@ fn search<const D: usize>(
             }
         }
         let top = ru.iter().chain(&rv).fold(0.0_f64, |m, &r| m.max(r));
-        let cut = limits.split * top;
-        let halved = |breaks: &[f64], ranks: &[f64]| -> Option<Vec<f64>> {
+        let halved = |breaks: &[f64], ranks: &[f64], cut: f64| -> Option<Vec<f64>> {
             let mut next = Vec::with_capacity(2 * breaks.len());
             for (w, &r) in breaks.windows(2).zip(ranks) {
                 let &[a, b] = w else { continue };
@@ -613,16 +643,25 @@ fn search<const D: usize>(
             next.push(*breaks.last()?);
             Some(next)
         };
-        let (Some(nbu), Some(nbv)) = (halved(&bu, &ru), halved(&bv, &rv)) else {
-            return done(Ended::NoRoom);
+        // The cut moves halfway to the top while the knots would pass the cap.
+        let mut cut = limits.split * top;
+        let (nbu, nbv) = loop {
+            let (Some(nbu), Some(nbv)) = (halved(&bu, &ru, cut), halved(&bv, &rv, cut)) else {
+                return done(Ended::NoRoom, &mut measured, budget);
+            };
+            if (nbu.len() - 1 + p) * (nbv.len() - 1 + q) <= limits.most {
+                break (nbu, nbv);
+            }
+            let next = 0.5 * cut + 0.5 * top;
+            if cut >= top {
+                return done(Ended::Cap, &mut measured, budget);
+            }
+            cut = if next > cut { next.min(top) } else { top };
         };
         if nbu.len() == bu.len() && nbv.len() == bv.len() {
             return Err(ApproximateError::Defect {
                 why: "a cell past the aim has a positive rank, so a span is halved",
             });
-        }
-        if (nbu.len() - 1 + p) * (nbv.len() - 1 + q) > limits.most {
-            return done(Ended::Cap);
         }
         bu = nbu;
         bv = nbv;
@@ -751,7 +790,7 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
         Ok(norm(g))
     }
 
-    /// A box's bound from the enclosures over it and `|g|` at its corners.
+    /// A box's bound from the enclosures over it, at its centre, and of `|g|` at its corners.
     fn over_box(
         &self,
         fit: &NurbsSurface<D>,
@@ -762,10 +801,17 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
     ) -> Result<Piece, ApproximateError> {
         budget.charge(2)?;
         let (u, v) = (Ivl::new(a, b), Ivl::new(c, d));
+        let (mu, mv) = (
+            (0.5 * a + 0.5 * b).clamp(a, b),
+            (0.5 * c + 0.5 * d).clamp(c, d),
+        );
+        let (cu, cv) = (Ivl::from(mu), Ivl::from(mv));
         let f = self.source.partials_over(u, v);
-        let s = fit.partials_over_piece::<2>(spans, [u, v], About::Origin)?;
-        let g = |i, j| -> [Ivl; D] {
-            let (Some(f), Some(s)) = (f.get(i, j), s.get(i, j)) else {
+        let s = fit.partials_over_piece::<3>(spans, [u, v], About::Origin)?;
+        let fm = self.source.partials_over(cu, cv);
+        let sm = fit.partials_over_piece::<2>(spans, [cu, cv], About::Origin)?;
+        let diff = |f: Option<[Ivl; D]>, s: Option<[Ivl; D]>| -> [Ivl; D] {
+            let (Some(f), Some(s)) = (f, s) else {
                 return [Ivl::whole(); D];
             };
             let mut g = f;
@@ -774,14 +820,29 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
             }
             g
         };
+        let g = |i, j| diff(f.get(i, j), s.get(i, j));
+        let gm = |i, j| diff(fm.get(i, j), sm.get(i, j));
+        // The mean-value form about the centre, met with the enclosure over the box.
+        let (du, dv) = (u - cu, v - cv);
+        let centred = |over: [Ivl; D], at: [Ivl; D], by_u: [Ivl; D], by_v: [Ivl; D]| {
+            let mut out = over;
+            for (k, o) in out.iter_mut().enumerate() {
+                let (Some(&m), Some(&x), Some(&y)) = (at.get(k), by_u.get(k), by_v.get(k)) else {
+                    continue;
+                };
+                *o = meet(*o, m + x * du + y * dv);
+            }
+            out
+        };
+        let guu = centred(g(2, 0), gm(2, 0), g(3, 0), g(2, 1));
+        let gvv = centred(g(0, 2), gm(0, 2), g(1, 2), g(0, 3));
+        let guv = g(1, 1);
+        let gu = centred(g(1, 0), gm(1, 0), guu, guv);
+        let gv = centred(g(0, 1), gm(0, 1), guv, gvv);
+        let g0 = centred(g(0, 0), gm(0, 0), gu, gv);
         let hu = (Ivl::from(b) - Ivl::from(a)).hi;
         let hv = (Ivl::from(d) - Ivl::from(c)).hi;
-        let (upper, eu, ev) = box_bound(
-            [g(0, 0), g(1, 0), g(0, 1), g(2, 0), g(0, 2)],
-            corners,
-            hu,
-            hv,
-        );
+        let (upper, eu, ev) = box_bound([g0, gu, gv, guu, gvv], corners, hu, hv);
         Ok(Piece {
             u: (a, b),
             v: (c, d),
@@ -899,6 +960,7 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
         fit: &NurbsSurface<D>,
         cell: Cell,
         within: f64,
+        effort: Effort,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Measured, ApproximateError> {
@@ -920,6 +982,9 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
         let node = |k: usize, l: usize| nodes.get(k * vs.len() + l).copied();
         let mut largest = nodes.iter().fold(0.0_f64, |m, g| m.max(g.mag()));
         let mut width = nodes.iter().fold(0.0_f64, |m, g| m.max(g.hi - g.lo));
+        // The largest lower end: `sup |g|` is at least it.
+        let mut least = nodes.iter().fold(0.0_f64, |m, g| m.max(g.lo));
+        let mut early = false;
         let mut heap = BinaryHeap::with_capacity(2 * MAX_PIECES);
         for (k, wu) in us.windows(2).enumerate() {
             let &[a, b] = wu else { continue };
@@ -954,6 +1019,10 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
             if top.upper <= within || top.upper <= close || pieces >= MAX_PIECES {
                 break;
             }
+            if effort == Effort::Decide && least > within && least > FLOOR_UNITS * width {
+                early = true;
+                break;
+            }
             stop.check()?;
             let (a, b) = top.u;
             let (c, d) = top.v;
@@ -972,6 +1041,7 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
                 let x = self.over_box(fit, cell.spans, (a, m, c, d), [gac, lo, gad, hi], budget)?;
                 let y = self.over_box(fit, cell.spans, (m, b, c, d), [lo, gbc, hi, gbd], budget)?;
                 largest = largest.max(lo.mag()).max(hi.mag());
+                least = least.max(lo.lo).max(hi.lo);
                 width = width.max(lo.hi - lo.lo).max(hi.hi - hi.lo);
                 (x, y)
             } else {
@@ -980,6 +1050,7 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
                 let x = self.over_box(fit, cell.spans, (a, b, c, m), [gac, gbc, lo, hi], budget)?;
                 let y = self.over_box(fit, cell.spans, (a, b, m, d), [lo, hi, gad, gbd], budget)?;
                 largest = largest.max(lo.mag()).max(hi.mag());
+                least = least.max(lo.lo).max(hi.lo);
                 width = width.max(lo.hi - lo.lo).max(hi.hi - hi.lo);
                 (x, y)
             };
@@ -999,6 +1070,7 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
             eu,
             ev,
             width,
+            early,
         })
     }
 }
@@ -1029,6 +1101,7 @@ impl<S: SurfaceFnF64<D>, const D: usize> Measure<D> for Sampled<'_, S> {
         fit: &NurbsSurface<D>,
         cell: Cell,
         _within: f64,
+        _effort: Effort,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Measured, ApproximateError> {
@@ -1088,6 +1161,7 @@ impl<S: SurfaceFnF64<D>, const D: usize> Measure<D> for Sampled<'_, S> {
             eu,
             ev,
             width: 0.0,
+            early: false,
         })
     }
 }
