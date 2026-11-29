@@ -356,6 +356,7 @@ impl<'a> Work<'a, '_> {
                     SilhouetteCurve::Line(l) => Some(Curve::Line(*l)),
                     SilhouetteCurve::Circle(c) => Some(Curve::Circle(*c)),
                     SilhouetteCurve::Torus(_) => None,
+                    SilhouetteCurve::Traced(t) => Some(Curve::Nurbs(t.curve().clone())),
                 };
                 let mut item = Item {
                     body: i,

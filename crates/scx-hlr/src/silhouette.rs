@@ -41,6 +41,7 @@ use scx_surface::{CurveSurfaceHit, Plane, Surface, SurfaceError, intersect_curve
 
 use crate::contour::{self, TorusContour};
 use crate::error::HlrError;
+use crate::freeform::{Refusal, TracedSilhouette};
 use crate::tolerance::{PARALLEL, ROUNDING, Tolerances};
 use crate::view::{View, place_point, place_vec};
 
@@ -67,10 +68,13 @@ pub struct Unsupported {
 #[non_exhaustive]
 pub enum Why {
     /// A NURBS surface that is no analytic surface within the recognition accuracy: its
-    /// silhouette is a curve traced on the surface (research 74 HL4, on step 5's marcher).
+    /// silhouette is a traced curve. [`silhouettes`](crate::silhouettes) traces it instead
+    /// (research 74 HL4); the outline still names it until it uses the trace.
     Freeform,
     /// The face reaches infinity or has no box, so its curves have no finite extent.
     Unbounded,
+    /// A freeform face's silhouette was traced and the trace refused (research 74 HL4).
+    Refused(Refusal),
 }
 
 /// One silhouette curve of one face.
@@ -97,6 +101,8 @@ pub enum SilhouetteCurve {
     Circle(Circle),
     /// One branch of a torus's contour.
     Torus(TorusContour),
+    /// A freeform face's silhouette, traced within its deviation; `t` the chord length.
+    Traced(TracedSilhouette),
 }
 
 impl SilhouetteCurve {
@@ -107,6 +113,7 @@ impl SilhouetteCurve {
             Self::Line(l) => l.point(t),
             Self::Circle(c) => c.point(t),
             Self::Torus(c) => c.point(t),
+            Self::Traced(c) => c.point(t),
         }
     }
 }
@@ -120,6 +127,12 @@ pub enum Exactness {
     /// `deviation` of the face's surface.
     Recognized {
         /// How far the recognised surface may stand from the face's.
+        deviation: Length,
+    },
+    /// A freeform face's traced silhouette, within `deviation` of the face's surface's
+    /// silhouette both ways.
+    Traced {
+        /// How far the traced curve may stand from the silhouette.
         deviation: Length,
     },
 }
@@ -159,6 +172,12 @@ pub enum Undecided {
     /// A point on the curve could not be placed inside or outside the face
     /// (`Face::contains_uv` could not tell).
     Classification,
+    /// A freeform face's boundary pcurve is neither a line nor of degree 1, whose
+    /// crossings with a traced silhouette in uv are not found.
+    TrimCurve {
+        /// The edge.
+        edge: EdgeId,
+    },
 }
 
 /// The silhouettes of `body`, in its own coordinates, under `view`.
@@ -243,6 +262,11 @@ impl Silhouette {
                     reason: "a placed torus's axes give no frame",
                 })?)
             }
+            SilhouetteCurve::Traced(t) => {
+                SilhouetteCurve::Traced(t.placed(frame).ok_or(HlrError::Defect {
+                    reason: "a placed traced silhouette's points give no curve",
+                })?)
+            }
         };
         Ok(Self { curve, ..self })
     }
@@ -302,6 +326,7 @@ fn locate(curve: &SilhouetteCurve, p: Point3) -> (f64, f64) {
             let t = c.angle_of(p);
             (t, p.distance(c.point(t)))
         }
+        SilhouetteCurve::Traced(c) => c.locate(p),
     }
 }
 
@@ -344,8 +369,8 @@ impl Run<'_, '_> {
             s => (s.clone(), Exactness::Exact),
         };
         let tol = match accuracy {
-            Exactness::Exact => tol,
             Exactness::Recognized { deviation } => tol.with_deviation(deviation.mm()),
+            Exactness::Exact | Exactness::Traced { .. } => tol,
         };
         Ok(Ok(Quadric {
             surface,
@@ -365,6 +390,7 @@ impl Run<'_, '_> {
         }
         let q = match self.quadric()? {
             Ok(q) => q,
+            Err(Why::Freeform) => return self.freeform(view),
             Err(why) => return Ok(Err(why)),
         };
         let Quadric {
@@ -381,7 +407,7 @@ impl Run<'_, '_> {
             s => match ruled_or_round(id, s, view, &fbox)? {
                 Some(c) => c,
                 // A NURBS surface `recognize` left as one, or a kind added later.
-                None => return Ok(Err(Why::Freeform)),
+                None => return self.freeform(view),
             },
         };
         let mut out = Vec::with_capacity(candidates.len());
