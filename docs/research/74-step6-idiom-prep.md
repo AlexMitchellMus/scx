@@ -10378,3 +10378,90 @@ now about half the case.
 - `spans_meeting` counts the open overlap.
 
 No tests were removed.
+
+## 60. MS1 as built (11-29)
+
+The certified volume sign (`scx_mass::volume_sign`, the flux engine in `enclose.rs`) that
+the contract runs on each shell took about 10 s per side of boxA/cyl/cone, about half the
+case. All of that time went into the engine's setup. Two pcurves traced over NURBS edges of
+75,560 and 56,215 knots split each of the two curved faces into one column per knot. The
+setup therefore evaluates 527,146 cells: a span and a strip per column. That is four times
+the cell cap, so `run` stops at once with `CellCap`, and the sign stays undecided, as it
+did before. Over the setup, each cell asked for its pcurve's Taylor coefficients about 3.5
+times, and its edge's 1.5 times. The box and the middle of each column were computed again
+for the ranges, the series and the remainder, and again for the use's strip over the same
+column.
+
+### 60.1 What changed (crate-private; no public API change)
+
+- `patch::JET`, set to 4. For any `n <= JET`, `coeffs2` and `coeffs3` already read one
+  jet of order `JET`. Their first `n + 1` coefficients are therefore those of the call at
+  `JET`, bit for bit. The two `take` helpers moved to module level unchanged.
+- `Recent`. The engine keeps the last four coefficient sets at `JET` for its pcurves, and
+  four more for its edges. Each set is keyed by the curve's address and the bits of the
+  parameter interval, and is cut to the degree asked. `Engine::coeffs` and
+  `Engine::target` route `Piece::coeffs` and `target_at` through it whenever
+  `n <= JET`. The sets sit behind a `Mutex`, because the cell evaluators read
+  through `&self` and the workspace bans `RefCell`. The engine runs on one thread, so the
+  lock is never contended. Higher orders (a span raised to `ORDER`) are computed as before.
+- Setup evaluates each use's strip cell over a column right after its piece's spans over
+  that column, so the strip cell finds their coefficients still kept. Pieces are paired to
+  strips by `strip_of_piece`: same pcurve, same range, first not yet taken. A piece's
+  columns depend only on those, so both get the same columns. Charging and insertion are
+  unchanged: after every column, in strip order, each strip is charged as before and its
+  kept value is inserted. A failed evaluation is held and returned at its own turn. Only
+  the value is kept, since a fresh strip cell's remainder is zero and it splits along `t`.
+  Strip cell evaluation is split into `strip` (charge, then value) and `strip_value`.
+
+### 60.2 Measurements
+
+Case associativity-intersection boxA/cyl/cone, release. Base and new binaries alternated
+three times on one machine, timed with throwaway timers (removed). Each side's enclosure
+`v` is bit-identical (`[-7.921442817047013e3, 7.763283179817669e3]`), as are the cell
+count (527,146), the work charged and the verdict (`SignUndecided`, shell 0, both sides).
+The case still passes.
+
+| | before (main) | after |
+|---|---|---|
+| contract, side 1 / side 2 (best of 3) | 10.15 s / 10.45 s | 5.95 s / 5.96 s |
+| work units per side | 16,077,942 | 16,077,942 |
+| pcurve coefficient calls per side | 1,845,050 | 527,168 |
+| edge coefficient calls per side | 790,768 | 527,168 |
+| whole case CPU (user, best of 3) | 27.9 s | 19.4 s |
+| peak RSS | 120 MB | 123 MB |
+
+What remains of the 6 s is the surface series (`patch::eval`, four per column, about half)
+and the two jets per column that cannot be shared.
+
+### 60.3 Decisions
+
+1. **Share the coefficients, not change the enclosure.** For: the cut is exact. The engine
+   computes the same intervals in the same order, so `v`, the cells, the work and every
+   verdict are unchanged by construction, and the measurement confirms this bit for bit.
+   Against: it leaves the actual defect alone. A shell beside a traced edge of many
+   thousand spans gets more setup cells than the cap, so the sign is never refined and stays
+   undecided (73 §25.5 item 3). Making it decidable needs coarser columns over a traced
+   pcurve, which changes `v` and possibly verdicts. That is open, below.
+2. **No early stop when setup would pass the cap.** For: `run` checks the decision before
+   the cap, so the setup's own enclosure can still decide a sign. Stopping before
+   evaluating would turn such a decided sign into `SignUndecided`. Against: in this case
+   the whole setup is wasted work, about 6 s per side, all charged.
+3. **Evaluate strips early but charge them in the old order.** For: the meter sees the same
+   charges in the same order, so exhaustion, cancellation and errors arrive at the same
+   cell as before. Against: an evaluation can now run ahead of a charge that would fail, so
+   a run that exhausts its budget during a face's strips does a little extra uncharged work
+   first. Cancellation is still checked at every span charge in between.
+5. **A lock rather than `&mut` plumbing.** For: the span and strip closures borrow the face
+   data through `&self`, and the lock keeps that shape. Against: about a million
+   uncontended lock/unlock pairs per side (well under 0.1 s), plus a lock that exists only to
+   satisfy the borrow checker. Threading `&mut Recent` through the evaluators by disjoint
+   field borrows would drop it.
+4. **A four-slot memo keyed by curve address and parameter bits, not a map.** For: one
+   column's box and middle are all that recur, so the memo is a few hundred bytes and needs
+   no hashing. Against: it relies on the setup pairing a strip with its piece. A strip whose
+   pcurve has no piece falls back to the old path, at the old cost.
+
+Open: coarser setup columns for a traced pcurve, for example one cell per run of knots
+enclosed by its control hull, so the cap leaves room to refine. That change can turn an
+undecided sign into a decided one, and the coordinator should rule on it before anyone
+builds it.

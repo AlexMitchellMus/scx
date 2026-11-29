@@ -31,6 +31,7 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap};
+use std::sync::{Mutex, PoisonError};
 
 use scx_brep::{Brep, EdgeShape, Entity, Face, FaceId, FaceSide, RegionId, ShellId, UseGeom};
 use scx_curve::{AngleAxis, Curve, Curve2};
@@ -167,7 +168,7 @@ impl Piece<'_> {
     /// coordinate the path holds constant is exact (rounding would blur it across a line
     /// it lies on).
     fn coeffs(&self, t: Ivl, n: usize) -> Vec<[Ivl; 2]> {
-        let mut out = match self.path {
+        let out = match self.path {
             Path::Curve(c) => patch::coeffs2(c, t, n),
             Path::Segment { a, d } => {
                 let at = |o: f64, s: f64| Ivl::from(o) + t * Ivl::from(s);
@@ -178,6 +179,11 @@ impl Piece<'_> {
                 out
             }
         };
+        self.exact(out)
+    }
+
+    /// `out` with each coordinate the path holds constant set to its exact value.
+    fn exact(&self, mut out: Vec<[Ivl; 2]>) -> Vec<[Ivl; 2]> {
         for k in 0..2 {
             if let Some(c) = self.level(k) {
                 for (i, x) in out.iter_mut().enumerate() {
@@ -206,6 +212,52 @@ struct Strip<'a> {
 enum Target<'a> {
     Curve(&'a Curve),
     Point(Point3),
+}
+
+/// How many curve coefficient sets [`Recent`] keeps.
+const RECENT: usize = 4;
+
+/// The last few coefficient sets of curves of kind `K` at degree [`patch::JET`], each by
+/// its curve (by address) and the parameter's bits. A cell asks for its curve over its box
+/// and at its middle more than once (its ranges, its series, the remainder's), and a
+/// use's strip cell for the same ones as its piece's span over the same column; each
+/// answer is the kept set cut to the degree asked, which is what [`patch::coeffs2`] or
+/// [`patch::coeffs3`] gives at that degree, bit for bit.
+struct Recent<'a, K, C> {
+    slots: Vec<(&'a K, u64, u64, Vec<C>)>,
+    next: usize,
+}
+
+impl<'a, K, C: Copy> Recent<'a, K, C> {
+    fn new() -> Self {
+        Self {
+            slots: Vec::with_capacity(RECENT),
+            next: 0,
+        }
+    }
+
+    /// The coefficients of `curve` at `t` up to degree `n <= JET`, from `full` (the set
+    /// at degree `JET`) when not kept.
+    fn get(&mut self, curve: &'a K, t: Ivl, n: usize, full: impl FnOnce() -> Vec<C>) -> Vec<C> {
+        let (lo, hi) = (t.lo.to_bits(), t.hi.to_bits());
+        let kept = self
+            .slots
+            .iter()
+            .find(|s| std::ptr::eq(s.0, curve) && s.1 == lo && s.2 == hi);
+        if let Some(s) = kept {
+            return s.3.iter().take(n + 1).copied().collect();
+        }
+        let set = full();
+        let out = set.iter().take(n + 1).copied().collect();
+        let slot = (curve, lo, hi, set);
+        if let Some(old) = self.slots.get_mut(self.next) {
+            *old = slot;
+        } else {
+            self.slots.push(slot);
+        }
+        self.next = (self.next + 1) % RECENT;
+        out
+    }
 }
 
 /// A face as the enclosure reads it.
@@ -697,9 +749,41 @@ struct Engine<'a, 'm> {
     /// in or out times the epsilon, summed; a cell once huge and then refined away can
     /// leave the sums far from the cells', and they are summed afresh when it shows.
     drift: f64,
+    /// The pcurves' recent coefficient sets (behind a lock only to be read through `&self`;
+    /// the engine runs on one thread).
+    pcurves: Mutex<Recent<'a, Curve2, [Ivl; 2]>>,
+    /// The edges' recent coefficient sets.
+    edges: Mutex<Recent<'a, Curve, [Ivl; 3]>>,
 }
 
 impl<'a> Engine<'a, '_> {
+    /// [`Piece::coeffs`], through the recent sets.
+    fn coeffs(&self, p: &Piece<'a>, t: Ivl, n: usize) -> Vec<[Ivl; 2]> {
+        match p.path {
+            Path::Curve(c) if n <= patch::JET => {
+                let out = self
+                    .pcurves
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(c, t, n, || patch::coeffs2(c, t, patch::JET));
+                p.exact(out)
+            }
+            _ => p.coeffs(t, n),
+        }
+    }
+
+    /// [`target_at`], through the recent sets.
+    fn target(&self, target: Target<'a>, at: Ivl, n: usize) -> Vec<[Ivl; 3]> {
+        match target {
+            Target::Curve(c) if n <= patch::JET => self
+                .edges
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(c, at, n, || patch::coeffs3(c, at, patch::JET)),
+            _ => target_at(target, at, n),
+        }
+    }
+
     fn charge(&mut self, face: usize, n: usize) -> Result<(), MassError> {
         let at = self.set.faces.get(face).map_or_else(
             || Entity::from(RegionId::OUTSIDE),
@@ -713,8 +797,8 @@ impl<'a> Engine<'a, '_> {
     }
 
     /// The `u` and `v` ranges of a piece over `[t0, t1]`, and whether its `u` is constant.
-    fn ranges(p: &Piece<'_>, t0: f64, t1: f64) -> (Ivl, Ivl, bool) {
-        let c = p.coeffs(Ivl::new(t0, t1), 1);
+    fn ranges(&self, p: &Piece<'a>, t0: f64, t1: f64) -> (Ivl, Ivl, bool) {
+        let c = self.coeffs(p, Ivl::new(t0, t1), 1);
         let [u, v] = c.first().copied().unwrap_or([Ivl::whole(); 2]);
         let du = c.get(1).map_or(Ivl::whole(), |x| x[0]);
         (u, v, du.lo == 0.0 && du.hi == 0.0)
@@ -738,7 +822,7 @@ impl<'a> Engine<'a, '_> {
         };
         let s = f.face.surface();
         let base = f.base;
-        let (_, v, flat) = Self::ranges(&p, t0, t1);
+        let (_, v, flat) = self.ranges(&p, t0, t1);
         if flat {
             return Ok(());
         }
@@ -887,7 +971,7 @@ impl<'a> Engine<'a, '_> {
         let (fc, w, z0) = (f.face, f.weight, self.set.z0);
         let (t0, t1) = (cell.t0, cell.t1);
         let (tm, sm) = (t0 + (t1 - t0) / 2.0, s0 + (s1 - s0) / 2.0);
-        let (u, v, _) = Self::ranges(&p, t0, t1);
+        let (u, v, _) = self.ranges(&p, t0, t1);
         let at = |e: End| match e {
             End::Const(c) => Ivl::from(c),
             End::Curve => v,
@@ -911,7 +995,7 @@ impl<'a> Engine<'a, '_> {
                 cell.value = Ivl::whole();
                 return Ok(());
             };
-            let c = p.coeffs(Ivl::new(t0, t1), 1);
+            let c = self.coeffs(&p, Ivl::new(t0, t1), 1);
             let cu: Vec<Ivl> = c.iter().map(|x| x[0]).collect();
             let cv: Vec<Ivl> = c.iter().map(|x| x[1]).collect();
             let (ut, vt) = (Ser::in_t(&cu, 1), Ser::in_t(&cv, 1));
@@ -934,7 +1018,7 @@ impl<'a> Engine<'a, '_> {
         let near = Point2::new(u.mid(), vr.mid());
         // The Taylor part at the middle, degree n - 1.
         let series = |t: Ivl, s: Ivl, n: usize| -> Result<Ser, MassError> {
-            let c = p.coeffs(t, n);
+            let c = self.coeffs(&p, t, n);
             let cu: Vec<Ivl> = c.iter().map(|x| x[0]).collect();
             let cv: Vec<Ivl> = c.iter().map(|x| x[1]).collect();
             let (ut, vt) = (Ser::in_t(&cu, n), Ser::in_t(&cv, n));
@@ -1005,6 +1089,11 @@ impl<'a> Engine<'a, '_> {
     /// `int |D| (|C'| + |D'|) dt` with `D = S(pcurve) - C`.
     fn strip(&mut self, cell: &mut Cell, face: usize, strip: usize) -> Result<(), MassError> {
         self.charge(face, STRIP_ORDER)?;
+        self.strip_value(cell, face, strip)
+    }
+
+    /// [`Engine::strip`] without the charge.
+    fn strip_value(&self, cell: &mut Cell, face: usize, strip: usize) -> Result<(), MassError> {
         let Some(f) = self.face(face) else {
             return Ok(());
         };
@@ -1025,16 +1114,16 @@ impl<'a> Engine<'a, '_> {
             hi: t1,
             sign: 1.0,
         };
-        let c = path.coeffs(boxed, 1);
+        let c = self.coeffs(&path, boxed, 1);
         let [u, v] = c.first().copied().unwrap_or([Ivl::whole(); 2]);
         let s = fc.surface();
         // D(t) = S(pcurve(t)) - C(t) in series.
         let diff = |t: Ivl, n: usize, near: Point2| -> Result<[Ser; 3], MassError> {
-            let c = path.coeffs(t, n);
+            let c = self.coeffs(&path, t, n);
             let cu: Vec<Ivl> = c.iter().map(|x| x[0]).collect();
             let cv: Vec<Ivl> = c.iter().map(|x| x[1]).collect();
             let phi = eval(fc, &Ser::in_t(&cu, n), &Ser::in_t(&cv, n), near)?;
-            let e = target_at(target, t, n);
+            let e = self.target(target, t, n);
             let mut out = phi;
             for (k, o) in out.iter_mut().enumerate() {
                 let ck: Vec<Ivl> = e
@@ -1082,7 +1171,7 @@ impl<'a> Engine<'a, '_> {
                 (d0 * get(0), d1)
             } else {
                 // D is continuous on the cell, so |D(t)| <= |D(tm)| + |D'| |t - tm|.
-                let at = path.coeffs(Ivl::from(tm), 0);
+                let at = self.coeffs(&path, Ivl::from(tm), 0);
                 let [um, vm] = at.first().copied().unwrap_or([Ivl::whole(); 2]);
                 let dm = coeff(&diff(Ivl::from(tm), 0, Point2::new(um.mid(), vm.mid()))?, 0);
                 (dm * get(0) + d1 * get(1), d1)
@@ -1091,8 +1180,8 @@ impl<'a> Engine<'a, '_> {
             taylor(Point2::new(u.mid(), v.mid()))?
         };
         let cp = match target {
-            Target::Curve(c) => {
-                let j = patch::coeffs3(c, boxed, 1);
+            Target::Curve(_) => {
+                let j = self.target(target, boxed, 1);
                 norm(j.get(1).copied().unwrap_or([Ivl::whole(); 3]))
             }
             Target::Point(_) => Ivl::from(0.0),
@@ -1105,6 +1194,22 @@ impl<'a> Engine<'a, '_> {
             Ivl::whole()
         };
         Ok(())
+    }
+
+    /// A strip's cell over `[t0, t1]` at the start, evaluated as [`Engine::add`] would but
+    /// not charged.
+    fn strip_cell(&self, face: usize, strip: usize, t0: f64, t1: f64) -> Result<Cell, MassError> {
+        let mut cell = Cell {
+            kind: Kind::Strip { face, strip },
+            t0,
+            t1,
+            depth: 0,
+            value: Ivl::whole(),
+            rem: 0.0,
+            split_t: true,
+        };
+        self.strip_value(&mut cell, face, strip)?;
+        Ok(cell)
     }
 
     /// Refines cell `i`: raise its order, or split it; `false` when it can do neither.
@@ -1321,9 +1426,11 @@ fn engine<'a, 'm>(
         hi: 0.0,
         open: 0,
         drift: 0.0,
+        pcurves: Mutex::new(Recent::new()),
+        edges: Mutex::new(Recent::new()),
     };
     for fi in 0..e.set.faces.len() {
-        let (columns, strips) = {
+        let (columns, strips, pairs) = {
             let Some(f) = e.face(fi) else { continue };
             let s = f.face.surface();
             let mut columns = Vec::new();
@@ -1348,24 +1455,92 @@ fn engine<'a, 'm>(
                         .map(move |(a, b)| (si, a, b))
                 })
                 .collect();
-            (columns, strips)
+            (columns, strips, strip_of_piece(&f.pieces, &f.strips))
         };
+        // Each use's strip has its piece's pcurve and columns: its cell over a column is
+        // evaluated beside the piece's spans over it (sharing their curve coefficients),
+        // and charged and added after every column, in the order the strips came. A strip
+        // cell at the start is its value alone (its remainder is zero and it splits along
+        // `t`); a failed evaluation is kept apart, to be returned at its turn.
+        let mut first = vec![usize::MAX; pairs.len()];
+        for (j, &(si, _, _)) in strips.iter().enumerate().rev() {
+            if let Some(x) = first.get_mut(si) {
+                *x = j;
+            }
+        }
+        let mut early: Vec<Option<Ivl>> = vec![None; strips.len()];
+        let mut failed: BTreeMap<usize, MassError> = BTreeMap::new();
         for (pi, a, b) in columns {
             e.column(fi, pi, a, b, 0)?;
+            if let Some(&Some(si)) = pairs.get(pi)
+                && let Some(j) = first.get_mut(si)
+                && let Some(&(sj, sa, sb)) = strips.get(*j)
+                && (sj, sa, sb) == (si, a, b)
+                && let Some(slot) = early.get_mut(*j)
+            {
+                match e.strip_cell(fi, si, a, b) {
+                    Ok(c) => *slot = Some(c.value),
+                    Err(err) => {
+                        failed.insert(*j, err);
+                    }
+                }
+                *j += 1;
+            }
         }
-        for (si, a, b) in strips {
-            e.add(
-                Kind::Strip {
-                    face: fi,
-                    strip: si,
-                },
-                a,
-                b,
-                0,
-            )?;
+        for (j, ((si, a, b), done)) in strips.into_iter().zip(early).enumerate() {
+            if let Some(err) = failed.remove(&j) {
+                e.charge(fi, STRIP_ORDER)?;
+                return Err(err);
+            }
+            if let Some(value) = done {
+                e.charge(fi, STRIP_ORDER)?;
+                e.insert(Cell {
+                    kind: Kind::Strip {
+                        face: fi,
+                        strip: si,
+                    },
+                    t0: a,
+                    t1: b,
+                    depth: 0,
+                    value,
+                    rem: 0.0,
+                    split_t: true,
+                });
+            } else {
+                e.add(
+                    Kind::Strip {
+                        face: fi,
+                        strip: si,
+                    },
+                    a,
+                    b,
+                    0,
+                )?;
+            }
         }
     }
     Ok(e)
+}
+
+/// For each piece, the strip of the same use: the first not yet taken with its pcurve and
+/// range (a piece's columns depend on no more, so the two have the same columns).
+fn strip_of_piece(pieces: &[Piece<'_>], strips: &[Strip<'_>]) -> Vec<Option<usize>> {
+    let mut taken = vec![false; strips.len()];
+    pieces
+        .iter()
+        .map(|p| {
+            let Path::Curve(c) = p.path else {
+                return None;
+            };
+            let si = strips.iter().zip(&taken).position(|(st, &t)| {
+                !t && std::ptr::eq(st.pcurve, c) && st.lo == p.lo && st.hi == p.hi
+            })?;
+            if let Some(t) = taken.get_mut(si) {
+                *t = true;
+            }
+            Some(si)
+        })
+        .collect()
 }
 
 /// The samples lying exactly on one of `lines` that a neighbour leaves (a sign change
@@ -1664,6 +1839,110 @@ mod tests {
         let cols = piece_columns(&s, &across);
         assert_eq!(cols.len(), 2, "{cols:?}");
         assert!((cols[0].1 - (u - 1.0)).abs() < 1e-12, "{cols:?}");
+    }
+
+    /// A kept coefficient set cut to each degree is the curve's own coefficients at that
+    /// degree, bit for bit, at a point and over a box, and a second ask is served from it.
+    #[test]
+    fn recent_sets_cut_to_a_degree_are_the_curves_own() {
+        use scx_num::frame::Frame2;
+        use scx_num::units::Length;
+        let frame = Frame2::new(Point2::new(0.5, -0.25), Vec2::new(1.0, 0.0)).unwrap();
+        let c = Curve2::Circle(
+            scx_curve::Circle2::new(frame, Length::from_mm(2.0), Sense::Forward).unwrap(),
+        );
+        let e = Curve::Circle(
+            scx_curve::Circle::new(
+                scx_num::frame::Frame::new(
+                    Point3::ORIGIN,
+                    scx_num::vector3d::Vec3::new(0.0, 0.0, 1.0),
+                    scx_num::vector3d::Vec3::new(1.0, 0.0, 0.0),
+                )
+                .unwrap(),
+                Length::from_mm(3.0),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let bits2 = |v: &[[Ivl; 2]]| -> Vec<u64> {
+            v.iter()
+                .flatten()
+                .flat_map(|x| [x.lo.to_bits(), x.hi.to_bits()])
+                .collect()
+        };
+        let bits3 = |v: &[[Ivl; 3]]| -> Vec<u64> {
+            v.iter()
+                .flatten()
+                .flat_map(|x| [x.lo.to_bits(), x.hi.to_bits()])
+                .collect()
+        };
+        let mut r2 = Recent::new();
+        let mut r3 = Recent::new();
+        for t in [Ivl::from(0.3), Ivl::new(0.25, 0.375), Ivl::new(1.0, 2.5)] {
+            for n in 0..=patch::JET {
+                for _ in 0..2 {
+                    let got = r2.get(&c, t, n, || patch::coeffs2(&c, t, patch::JET));
+                    assert_eq!(got.len(), n + 1);
+                    assert_eq!(bits2(&got), bits2(&patch::coeffs2(&c, t, n)), "{t:?} {n}");
+                    let got = r3.get(&e, t, n, || patch::coeffs3(&e, t, patch::JET));
+                    assert_eq!(bits3(&got), bits3(&patch::coeffs3(&e, t, n)), "{t:?} {n}");
+                }
+            }
+            // Kept: the second ask does not compute.
+            let again = r2.get(&c, t, 2, || panic!("recomputed"));
+            assert_eq!(bits2(&again), bits2(&patch::coeffs2(&c, t, 2)));
+        }
+        // Past its slots the oldest set is dropped, and another curve at the same `t` is
+        // its own entry.
+        let other = c.clone();
+        let t = Ivl::from(0.3);
+        let got = r2.get(&other, t, 1, || patch::coeffs2(&other, t, patch::JET));
+        assert_eq!(bits2(&got), bits2(&patch::coeffs2(&other, t, 1)));
+        assert!(r2.slots.len() <= RECENT);
+    }
+
+    /// Each curve piece pairs with its own use's strip, the first untaken of its pcurve
+    /// and range; a segment pairs with none.
+    #[test]
+    fn a_piece_pairs_with_its_own_strip() {
+        let c = Curve2::Line(scx_curve::Line2::new(Point2::ORIGIN, Vec2::new(1.0, 0.0)).unwrap());
+        let d = Curve2::Line(scx_curve::Line2::new(Point2::ORIGIN, Vec2::new(0.0, 1.0)).unwrap());
+        let piece = |cv: &'static Curve2, lo, hi| Piece {
+            path: Path::Curve(cv),
+            lo,
+            hi,
+            sign: -1.0,
+        };
+        let strip = |cv: &'static Curve2, lo, hi| Strip {
+            pcurve: cv,
+            edge: Target::Point(Point3::ORIGIN),
+            lo,
+            hi,
+            reach: 1.0,
+        };
+        let (c, d): (&'static Curve2, &'static Curve2) =
+            (Box::leak(Box::new(c)), Box::leak(Box::new(d)));
+        let seg = Piece {
+            path: Path::Segment {
+                a: Point2::ORIGIN,
+                d: Vec2::new(1.0, 0.0),
+            },
+            lo: 0.0,
+            hi: 1.0,
+            sign: 1.0,
+        };
+        let pieces = [
+            piece(d, 0.0, 1.0),
+            seg,
+            piece(c, 0.0, 1.0),
+            piece(c, 0.0, 1.0),
+            piece(c, 0.0, 2.0),
+        ];
+        let strips = [strip(c, 0.0, 1.0), strip(d, 0.0, 1.0), strip(c, 0.0, 1.0)];
+        assert_eq!(
+            strip_of_piece(&pieces, &strips),
+            vec![Some(1), None, Some(0), Some(2), None]
+        );
     }
 
     /// The moments of `dt^i` over `[-1, 2]` hold `(2^(i+1) - (-1)^(i+1)) / (i + 1)`, and
