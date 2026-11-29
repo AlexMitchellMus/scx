@@ -727,7 +727,9 @@ impl Run<'_, '_> {
     }
 
     /// Every crossing of the traced chords with a curved pcurve, as (chord, fraction along
-    /// it, pcurve parameter); `None` where the pcurve's enclosure is not finite.
+    /// it, pcurve parameter); `None` where the pcurve's enclosure is not finite, or where
+    /// the halving does not settle within [`MAX_BEND_PARTS`] parts per chord (a stretch of
+    /// pcurve lying along a chord).
     ///
     /// The pcurve's interval is halved, each part keeping the chords whose boxes meet its
     /// enclosure ([`Curve2::enclose_over`], rounded outward). Against a chord `a b` the
@@ -751,9 +753,15 @@ impl Run<'_, '_> {
         let (lo, hi) = (bend.span.min(), bend.span.max());
         let teps = ROUNDING * lo.abs().max(hi.abs()).max(1.0);
         let all: Vec<usize> = (0..chords.len()).collect();
+        let limit = MAX_BEND_PARTS.saturating_mul(chords.len().max(1));
+        let mut parts = 0_usize;
         let mut stack = vec![(lo, hi, all, 0_u32)];
         let mut out: Vec<BendCrossing> = Vec::new();
         while let Some((t0, t1, cand, depth)) = stack.pop() {
+            parts += 1;
+            if parts > limit {
+                return Ok(None);
+            }
             self.budget.charge(1)?;
             self.stop.check()?;
             let e = if t1 > t0 {
@@ -786,7 +794,11 @@ impl Run<'_, '_> {
                     if let Some(h) = chords.get(i)
                         && let Some(lam) = along(h, q)
                     {
-                        out.push(BendCrossing { chord: i, lam, t: tm });
+                        out.push(BendCrossing {
+                            chord: i,
+                            lam,
+                            t: tm,
+                        });
                     }
                 }
                 continue;
@@ -976,6 +988,11 @@ struct BendCrossing {
 /// The deepest halving of a curved pcurve's interval in [`Run::bend_crossings`].
 const MAX_BEND_DEPTH: u32 = 80;
 
+/// The most parts [`Run::bend_crossings`] examines per traced chord before it gives the
+/// pcurve up as undecided. A crossing settles in a few dozen parts; a pcurve lying along a
+/// chord would halve down to rounding, about one part per 1e-9 of its length.
+const MAX_BEND_PARTS: usize = 256;
+
 /// The fraction along the chord of `q`'s foot, when within the chord (a little past its
 /// ends included, as [`crossing`]).
 fn along(h: &Chord, q: Point2) -> Option<f64> {
@@ -985,7 +1002,9 @@ fn along(h: &Chord, q: Point2) -> Option<f64> {
         return None;
     }
     let lam = ((q - h.a).x * r.x + (q - h.a).y * r.y) / rr;
-    (-1e-9..=1.0 + 1e-9).contains(&lam).then(|| lam.clamp(0.0, 1.0))
+    (-1e-9..=1.0 + 1e-9)
+        .contains(&lam)
+        .then(|| lam.clamp(0.0, 1.0))
 }
 
 /// Records a meet unless one on the same edge is within rounding of it (a crossing at a
@@ -995,7 +1014,10 @@ fn add_meet(meets: &mut Vec<EdgeMeet>, edge: EdgeId, at: Option<f64>, span: Exte
         return;
     };
     let eps = 1e3 * ROUNDING * span.min().abs().max(span.max().abs()).max(1.0);
-    if !meets.iter().any(|m| m.edge == edge && (m.t - t).abs() <= eps) {
+    if !meets
+        .iter()
+        .any(|m| m.edge == edge && (m.t - t).abs() <= eps)
+    {
         meets.push(EdgeMeet { edge, t });
     }
 }

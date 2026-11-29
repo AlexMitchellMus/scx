@@ -196,8 +196,8 @@ pub enum Undecided {
     /// A point on the curve could not be placed inside or outside the face
     /// (`Face::contains_uv` could not tell).
     Classification,
-    /// A freeform face's curved boundary pcurve has no finite enclosure, so its crossings
-    /// with a traced silhouette in uv are not found.
+    /// A freeform face's curved boundary pcurve has no finite enclosure, or a stretch of it
+    /// lies along the traced silhouette in uv, so their crossings are not found.
     TrimCurve {
         /// The edge.
         edge: EdgeId,

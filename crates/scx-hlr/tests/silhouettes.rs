@@ -22,7 +22,7 @@ use scx_brep::{
 use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_hlr::{
     BadView, Branch, EdgeMeet, Exactness, HlrError, OnFace, Silhouette, SilhouetteCurve,
-    Silhouettes, View, prepare, silhouettes,
+    Silhouettes, Undecided, View, prepare, silhouettes,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
@@ -1031,7 +1031,9 @@ fn circle_net(rho: f64) -> Vec<(f64, f64, f64)> {
 }
 
 fn circle_knots() -> KnotVector {
-    let k = vec![0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0];
+    let k = vec![
+        0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+    ];
     KnotVector::new(2, k).unwrap()
 }
 
@@ -1050,9 +1052,12 @@ fn disk(rho: f64, nurbs: bool) -> (Brep, EdgeId) {
             Some(w.clone()),
         )
         .unwrap();
-        let c2 =
-            NurbsCurve::<2>::new(circle_knots(), net.iter().map(|q| [q.0, q.1]).collect(), Some(w))
-                .unwrap();
+        let c2 = NurbsCurve::<2>::new(
+            circle_knots(),
+            net.iter().map(|q| [q.0, q.1]).collect(),
+            Some(w),
+        )
+        .unwrap();
         (
             Curve::Nurbs(Arc::new(c3)),
             Curve2::Nurbs(Arc::new(c2)),
@@ -1115,7 +1120,11 @@ fn a_traced_silhouette_is_trimmed_by_a_curved_pcurve_in_closed_form() {
             let m = fmath::hypot(d.x, d.y);
             let q = d.z / (2.0 * rho * m);
             let got = run(&body, &w);
-            assert!(got.unsupported.is_empty(), "{nurbs} {d:?} {:?}", got.unsupported);
+            assert!(
+                got.unsupported.is_empty(),
+                "{nurbs} {d:?} {:?}",
+                got.unsupported
+            );
             for s in &got.curves {
                 assert!(
                     matches!(s.on_face, OnFace::Proved(_)),
@@ -1286,7 +1295,9 @@ fn a_traced_silhouette_meets_a_cubic_trim_on_its_implicit_equation() {
     let (body, c, top, bottom) = under_cubic();
     let bez = |k: usize, t: f64| {
         let s = 1.0 - t;
-        s * s * s * c[0][k] + 3.0 * s * s * t * c[1][k] + 3.0 * s * t * t * c[2][k]
+        s * s * s * c[0][k]
+            + 3.0 * s * s * t * c[1][k]
+            + 3.0 * s * t * t * c[2][k]
             + t * t * t * c[3][k]
     };
     let mut seen = 0;
@@ -1306,14 +1317,22 @@ fn a_traced_silhouette_meets_a_cubic_trim_on_its_implicit_equation() {
         let got = run(&body, &w);
         assert!(got.unsupported.is_empty(), "{d:?} {:?}", got.unsupported);
         for s in &got.curves {
-            assert!(matches!(s.on_face, OnFace::Proved(_)), "{d:?} {:?}", s.on_face);
+            assert!(
+                matches!(s.on_face, OnFace::Proved(_)),
+                "{d:?} {:?}",
+                s.on_face
+            );
         }
         if awkward {
             continue;
         }
         let meets: Vec<EdgeMeet> = got.curves.iter().flat_map(|s| s.meets.clone()).collect();
         for (edge, roots) in [(top, &roots_top), (bottom, &roots_bot)] {
-            let mut on: Vec<f64> = meets.iter().filter(|m| m.edge == edge).map(|m| m.t).collect();
+            let mut on: Vec<f64> = meets
+                .iter()
+                .filter(|m| m.edge == edge)
+                .map(|m| m.t)
+                .collect();
             on.sort_by(f64::total_cmp);
             on.dedup();
             assert_eq!(on.len(), roots.len(), "{d:?} {on:?} {roots:?}");
@@ -1327,4 +1346,90 @@ fn a_traced_silhouette_meets_a_cubic_trim_on_its_implicit_equation() {
     }
     assert!(worst < 1e-12, "{worst:e}");
     assert!(seen >= 10, "{seen}");
+}
+
+/// The paraboloid's lift `(u, v, u^2 + v^2)` of a quadratic Bézier `(u, v)`: the quartic
+/// Bézier's control points.
+fn lift_points(u: [f64; 3], v: [f64; 3]) -> Vec<[f64; 3]> {
+    let ones = [1.0; 3];
+    let (x, y) = (bern_product(&u, &ones), bern_product(&v, &ones));
+    let z: Vec<f64> = bern_product(&u, &u)
+        .iter()
+        .zip(bern_product(&v, &v))
+        .map(|(a, b)| a + b)
+        .collect();
+    (0..5).map(|i| [x[i], y[i], z[i]]).collect()
+}
+
+/// The paraboloid trimmed by three lines and a quadratic B-spline side of three spans, each
+/// lifted exactly. The side runs from `(0, 0.5)` to `(0, -0.5)`; its controls are
+/// `(0, 0.5), (0, 0.25), (0, 0), (-0.3, -0.5), (0, -0.5)`, so its first span lies on `u = 0`
+/// from `v = 0.5` to `v = 0.125` and the rest bulges out to `u < 0`. Returns the body and the
+/// side's edge.
+fn straight_then_bulging() -> (Brep, EdgeId) {
+    let mut b = B::new();
+    let c = [[0.0, -0.5], [0.5, -0.5], [0.5, 0.5], [0.0, 0.5]];
+    let lift = |q: [f64; 2]| [q[0], q[1], q[0] * q[0] + q[1] * q[1]];
+    let vs = c.map(|q| b.vertex(lift(q)));
+    let unit = Extent1d::new(0.0, 1.0).unwrap();
+    let mut uses = Vec::new();
+    for k in 0..3 {
+        let (a, z) = (c[k], c[k + 1]);
+        let (c3, c2) = lifted(&[a[0], z[0]], &[a[1], z[1]]);
+        let e = b.edge(c3, 0.0, 1.0, [vs[k], vs[k + 1]]);
+        uses.push((e, Sense::Forward, c2, unit));
+    }
+    let ctl = [
+        [0.0, 0.5],
+        [0.0, 0.25],
+        [0.0, 0.0],
+        [-0.3, -0.5],
+        [0.0, -0.5],
+    ];
+    let mid = |a: [f64; 2], z: [f64; 2]| [0.5 * (a[0] + z[0]), 0.5 * (a[1] + z[1])];
+    let spans = [
+        [ctl[0], ctl[1], mid(ctl[1], ctl[2])],
+        [mid(ctl[1], ctl[2]), ctl[2], mid(ctl[2], ctl[3])],
+        [mid(ctl[2], ctl[3]), ctl[3], ctl[4]],
+    ];
+    let mut pts: Vec<[f64; 3]> = Vec::new();
+    for (k, sp) in spans.iter().enumerate() {
+        let q = lift_points(sp.map(|p| p[0]), sp.map(|p| p[1]));
+        pts.extend(q.into_iter().skip(usize::from(k > 0)));
+    }
+    let third = 1.0 / 3.0;
+    let mut k4 = vec![0.0; 5];
+    k4.extend([third; 4]);
+    k4.extend([2.0 * third; 4]);
+    k4.extend([1.0; 5]);
+    let c3 = NurbsCurve::<3>::new(KnotVector::new(4, k4).unwrap(), pts, None).unwrap();
+    let k2 = vec![0.0, 0.0, 0.0, third, 2.0 * third, 1.0, 1.0, 1.0];
+    let c2 = NurbsCurve::<2>::new(KnotVector::new(2, k2).unwrap(), ctl.to_vec(), None).unwrap();
+    let side = b.edge(Curve::Nurbs(Arc::new(c3)), 0.0, 1.0, [vs[3], vs[0]]);
+    uses.push((side, Sense::Forward, Curve2::Nurbs(Arc::new(c2)), unit));
+    b.face_over(paraboloid(), uses);
+    (finish(b.d), side)
+}
+
+/// Seen along x, the paraboloid's silhouette is the line `u = 0` (`n . d = -2 u`), which
+/// runs inside the face below `v = 0.125` and along the side's first span above it. Along
+/// that span the traced chords lie on the pcurve and no crossing is isolated, so the halving
+/// gives up after its part limit and the silhouette is left `Undecided { TrimCurve }` on the
+/// side, not halved down to rounding until the budget ends the run (research 74 §55e).
+#[test]
+fn a_traced_silhouette_along_a_curved_pcurve_is_left_undecided() {
+    let (body, side) = straight_then_bulging();
+    let got = run(&body, &view(v(1.0, 0.0, 0.0)));
+    assert!(got.unsupported.is_empty(), "{:?}", got.unsupported);
+    let on: Vec<&OnFace> = got.curves.iter().map(|s| &s.on_face).collect();
+    assert!(
+        on.iter().any(|o| matches!(
+            o,
+            OnFace::Undecided {
+                why: Undecided::TrimCurve { edge },
+                ..
+            } if *edge == side
+        )),
+        "{on:?}"
+    );
 }
