@@ -6946,6 +6946,133 @@ stays on `Measure::Volume` with its `whole_shell` signs, as the brief asked.
   surface, or the sheet path on a face of the surface.
 - Several tools in one pass (`split_faces`) is BO15b.
 
+### 13.70b BO15b as built (11-29)
+
+**What.** `scx_boolean::split_faces(body, &[FaceId], &[Tool], cx) -> Result<Done<NoItems>,
+BooleanError>` cuts the asked faces of a body by several tools in one pass (§2.6, §7). It
+replaces the pin's `split_faces` (`O/split.rs:282`), which cuts with one tool at a time,
+each tool cutting every piece the earlier ones left. The tools are BO15's `Tool`: a plane
+becomes section's block (`section::tool`), and a sheet is used as it is. `Done.changes`
+names each asked face's pieces (`changes.faces.split_of(f)`) in place of the pin's count
+per face. The body's material and outward sense are unchanged, and the tools' faces are
+not in the result.
+
+The pass has four steps (module doc of `split_faces.rs`):
+1. Stages 1 to 4 of the body against each tool, over the face pairs whose body face is
+   asked. Section ends are merged across tools within the coincidence distance.
+2. Where two tools' sections cross on one face. When one of the two came from a plane,
+   this is a closed form: the other's signed distance from that plane is affine along a
+   line and `c + p cos s + q sin s` along a circle or an ellipse. Each root is kept if it
+   lies on the plane's section. Otherwise, on a planar face, lines and circles go through
+   `scx_planar::crossings`.
+3. Sections with an end inside the face that nothing else reaches are dropped, repeatedly.
+4. One stage-5 imprint of every section left, in the shape `imprint_curves` uses
+   (sections `[face, face]` against an empty operand), then `finish_target`.
+
+Refusals are under `BooleanRefusal::Split(SplitRefusal)`, new variants:
+- `NoFaces`, `NoTools`, `NotBodyFace(face)` and `FaceTwice(face)`: the pin's
+  `Error::Argument`, now typed. The pin's `MAX_FACES` and `MAX_TOOLS` caps are not
+  ported; the budget bounds the work.
+- `ToolStopsShort { tool, face }`, when no face is split and a tool ends inside one. It
+  names the lowest such (tool, face).
+- `ToolsOverlap { tools, face }`, when two tools cut a face along a shared stretch.
+
+Crossings with no closed form and no planar path give
+`BooleanUnsupported::Split(SplitUnsupported::Crossing { tools, face })`. A non-plane
+surface tool is `Surface(kind)`, as in BO15. Sheets get BO15's checks (`NotSheet`).
+Visibility only: `imprint_curves::{place, segment}` and `boolean::interfere_pairs` are now
+`pub(crate)`.
+
+**Truths (§8.2), tests/split_faces.rs, 10 tests.** In every case each asked face's piece
+areas add up to the face's area, and the volume is unchanged.
+- A cube's top by x=3 and y=4 (crossing): pieces 12, 18, 28 and 42; 9 faces.
+- Every cube face by x=3 and x=7 (the pin's `faces_by_two_planes_in_turn`): pieces 30, 40
+  and 30 on the four faces they cross, and the x faces whole; 14 faces.
+- A cylinder (r 5, h 10):
+  - by z=3 and z=7: caps 25π, side bands 30π, 40π and 30π;
+  - by x=0 and y=0: cap quarters of 25π/4;
+  - by z=5 and x=0, which cross on the curved side in closed form: caps in halves of
+    12.5π, and each side piece within one quarter-band (checked on its vertices).
+- A plane that misses: changes empty, 6 faces.
+- The body is unchanged afterwards.
+- A short tool, the pin's strip (x=5, y in [-1, 5], z in [-1, 11]):
+  - on the top alone: `ToolStopsShort { tool: 0, face: top }`;
+  - after a plane that misses: `tool: 1`;
+  - on every face: the face y=0 split 50/50, and the top and bottom left whole (the
+    dangling ends are dropped);
+  - with y=5 added: the strip ends on that cut, so the top is in 25, 25 and 50.
+- Refusals: no faces, no tools, a face twice, a face that is not the body's, a solid as a
+  sheet, a sphere tool.
+- On the cylinder side, x=3 and y=4 share the line (3, 4, z): `ToolsOverlap`.
+- One pass against one tool at a time (the pin's way, each tool on the pieces left): same
+  face count and the same piece areas per asked face, over six cases. Work is counted
+  both ways, below, and the test asserts one pass ≤ one at a time.
+
+**Work (units).** "One at a time" runs `split_faces` once per tool on the pieces left,
+the pin's loop in our units. The pin's own path has no comparable counter. "BO15 per
+tool" is the sum of one independent `split` per tool on the original body. BO15 calls
+cannot be chained (a split's walls body is refused `NotSolid`), so that sum is the least
+a sequence of BO15 calls would cost, and it splits the whole body, not the asked faces.
+
+| case | one pass | one at a time | BO15 per tool |
+|---|---|---|---|
+| cube top, x=3 y=4 | 34 | 50 | 220 |
+| cube top, x=3 y=4 x=7 | 49 | 82 | 330 |
+| cube all faces, x=3 y=4 x=7 | 154 | 224 | 330 |
+| cube all faces, five planes | 266 | 504 | 550 |
+| cylinder all faces, x=1 y=2 | 115 | 154 | 204 |
+| cylinder all faces, x=1 y=2 z=6 | 134 | 224 | 241 |
+
+Where the five-plane case spends its 266 units (throwaway timers): 140 in stages 1-4
+against 252 one at a time, and 86 in the single imprint against 252 one at a time.
+Before the closed form, crossings went through `scx_planar::crossings` for every pair.
+That step alone cost 376 and the total was 602, worse than one at a time. Existing
+operations gain no work: the other changes are visibility only.
+
+**Choices, for and against.**
+- Every tool meets the asked faces as they are, and crossings are found between sections
+  rather than by intersecting a tool with another tool's pieces.
+  - For: each tool is intersected once, and the body is edited once.
+  - Against: a crossing step that the pin does not need. It is closed form for planes
+    and certified on planar faces, but other pairs wait (`Crossing`).
+- Closed-form crossings against a plane's section, rather than planar crossings for
+  every pair.
+  - For: it cut the five-plane case from 602 to 266. It is exact, and it works on curved
+    faces (the cylinder case).
+  - Against: two paths to keep. The closed form needs one tool face to be a plane.
+- Dangling sections are dropped rather than imprinted.
+  - For: a section that cuts nothing off would leave a crack edge, and the pin's own
+    `ToolStopsShort` treats such a section as no cut. The strip on every face splits
+    y=0 and leaves the top whole.
+  - Against: the pin leaves the crack edge when another face does split. A caller that
+    wanted it would need it asked for.
+- Unchanged body (empty changes) when nothing is crossed, rather than the pin's `None`.
+  - For: `Done.changes.is_empty()` says the same thing, with one return type.
+  - Against: a caller must test the changes rather than match an option.
+- `ToolsOverlap` refused, rather than one stretch kept.
+  - For: either choice of stretch would hide which tool cut it.
+  - Against: the pin cuts with the first tool and the second then lies on an edge. Here
+    that is a refusal.
+
+**Deviations.**
+- No lineage to the tools: sections reach stage 5 as `[face, face]`, and the tools' side
+  of each point is dropped, so `changes` names pieces but not the tool that made each
+  edge.
+- `facing` is not read: a split of faces has no sides to name.
+- A sheet target is allowed. The pin allowed any body too.
+- A multi-face sheet crossing one body face leaves a degree-2 vertex inside that face,
+  where the sheet's two faces meet.
+- Stage 5 can leave a piece that runs over a cylinder's seam as two faces (the z=5 and
+  x=0 case: 6 side faces where 4 regions are). Areas still add up. This is stage 5's
+  behaviour, not this pass's: in the two cylinder cases compared, one at a time gives the
+  same face count.
+
+**Open.**
+- Crossings between two non-plane tools, or on a curved face without a plane tool, wait
+  for curve-on-surface crossings (or each section's uv curve into `scx_planar`).
+- Seam-crossing pieces as single faces in stage 5 (merge across the seam edge).
+- Tool lineage in `changes`, if a caller needs to know which tool made an edge.
+
 ### 13.81 RP7b as built (11-29)
 
 RP7b follows up three open questions from 13.49: the rebuild becomes a repair step, a whole-turn face whose fitted axis is off its seam now installs, and there is a search for a test that reaches `EdgeOff` or `Pcurve`.
