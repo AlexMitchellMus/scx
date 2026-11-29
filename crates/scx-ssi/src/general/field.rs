@@ -1171,9 +1171,12 @@ fn branch(
             vs.push(v);
         }
     }
+    // A closed run whose last vertex is already its first (BO23) is not closed again: a
+    // second copy is a span of no length, which no knot vector takes.
     if closed
         && vs.len() > 2
-        && let Some(&f) = vs.first()
+        && let (Some(&f), Some(l)) = (vs.first(), vs.last())
+        && (l.p - f.p).length() > 0.0
     {
         vs.push(f);
     }

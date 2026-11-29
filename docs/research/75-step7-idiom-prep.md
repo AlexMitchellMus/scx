@@ -8070,3 +8070,64 @@ evaluation counts charge a take 2 units as before.
 - `s` (order 3 over the box) and `s_over` (order 4) are two piece jets where one would do on
   a take; folding them needs the default path to compute order 4, which costs the boxes that
   never take.
+
+### 13.85 BO23 as built (11-29): stage 4 on NURBS faces; stages 5-6 not reached
+
+BO23 was asked for whole (row BO23: stage 4 on `General`, stage 5 pcurves by the fitter,
+stage 6 classify by step 5's ray; acceptance 73 §9's truths as Boolean volumes). Both
+prerequisites exist on main (the fitter FT1-FT7, the NURBS ray RY1-RY3b). What is built is
+stage 4; stage 5 was tried and left out, and the acceptance is not met. This section
+records what was measured so the next task starts from it.
+
+- **Stage 4 reads NURBS faces.** `faceface::pairs` refused any NURBS face as
+  `Unsupported(Nurbs)` before the closed forms; now only a procedural face is refused there
+  (the general intersector has no patch enclosure for one), and a NURBS face goes to the
+  closed forms (all `General` for NURBS) and then to `general::intersect` as SM9's pairs do.
+- **Windows cut back to bounded domains.** `one_period` now also cuts each bounded uv
+  direction of the window to the surface's domain. A face's uv box is a rounded-out
+  enclosure a few ulps past the domain (`[-2.2e-16, 1.0000000000000004]` on the NURBS
+  sphere); past its knots a NURBS surface has no cells, so the patch enclosure refused the
+  whole pair (`Unresolved` of the face box's size, 6.28 on a unit sphere), and an analytic
+  sphere's NURBS image refused a `v` past its poles (the field path's second-partial bound,
+  `Unresolved` of size 0 on the circle). Analytic recipes are unchanged: `slice_work.txt`
+  is byte-identical with `SCX_BLESS_WORK=1` over `t_slice` and `t_ssi`.
+- **Field path: a closed run closed twice.** `general::field::branch` appended a closed
+  run's first vertex even when the run already ended on it; the zero-length span made the
+  knot vector refuse and the branch came back `Unresolved` of size 0. It now appends only
+  when the last vertex differs (the NURBS sphere turned so its seam is off the circle).
+- **Where each case stops** (`crates/scx-boolean/tests/nurbs.rs`, test
+  `nurbs_faces_reach_their_stage`; before BO23 every one was `nurbs` at stage 4):
+
+  | case (NURBS twin of the analytic face, same uv) | stops at |
+  | --- | --- |
+  | unit spheres 1 apart, NURBS/analytic and analytic/NURBS (seam on or off the circle) | stage 5, `no_exact_pcurve` |
+  | NURBS sphere cut by a block face x = 1/2 (cap) | stage 5, `no_exact_pcurve` |
+  | bicylinder r 2 / 1.5 and tpipe, NURBS pipe; bicylinder both NURBS | stage 2, `nurbs`: an analytic edge against the NURBS pipe, the curve-NURBS search `Undecided` (t 0.2, 0.667) |
+  | spheres NURBS/NURBS | stage 4, `ssi_pair` `Uncertified` at (0.5, 0, 0.866): on the circle at a seam |
+  | analytic sphere against a NURBS block | stage 4, `ssi_pair` `Uncertified` on the circle at the block's plane face |
+
+  `nurbs_volumes` (ignored) judges each against its closed form (lens `5 pi/12`, cap
+  `pi/4 * 2.5/3`, bicylinder 26.1131656, tpipe 308.9567) and is the acceptance once stage 5
+  passes.
+- **Stage 5 by the fitter: tried, not kept.** A fallback was wired at the imprint's loop
+  writers: the exact writer first, and on `NeedsFit` the fitting writer (`fitted_loops`,
+  and a one-loop `fitted_loop` beside `exact_loop`), refusing any fit that would raise its
+  edge since the Boolean reports no raises. Measured on the mixed sphere pair: each face's
+  fit took 80-160 s (74 fits in the search for one circle arc; bound 4.8e-6 mm, proved,
+  no raise) and then failed: with the seam on the circle `LoopOpen` gap 1.0 (the NURBS twin
+  is closed but its u is bounded, not periodic, so an arc ending on the seam is placed on
+  the far side), with the seam turned away `Defect(Trace)` after the fits. A case that
+  refused at once as `no_exact_pcurve` would instead have run minutes into a defect, so
+  the fallback is not on the branch.
+- **Not reached:** stage 6's classify against NURBS faces (the ray, RY3) was never reached
+  by any case.
+- **Removed on purpose.** None.
+- **Open, in order:** (1) the fitter's cost on a NURBS sphere's circle arc (74 fits, 80 s
+  and more; FT6's search); (2) seam placement for a closed NURBS face whose domain is
+  bounded (the pcurve writer and the imprint's trace need the face to be treated as
+  closed in u, or the twin given a periodic domain); (3) the `Trace` defect after the fits
+  with the seam away; (4) NURBS/NURBS `Uncertified` and `Unresolved` at seams and knots in
+  `general::intersect`; (5) stage 2's curve-NURBS search (`nurbs_hits`) leaving a box
+  `Undecided` for the branch cylinder's edges against the NURBS pipe (after main's
+  `to_nurbs` turn and slack; before that merge these reached stage 5, and both-NURBS
+  stopped at stage 4 `Unresolved` 8e-6 at both circles' knot u = 1/2); then the fallback goes back in and `nurbs_volumes` is un-ignored.
