@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! `loft_rails` (research 75 MK10b), judged against closed forms: the frustum on one
+//! `loft_rails` (research 75 `MK10b`), judged against closed forms: the frustum on one
 //! straight rail (its volume and the rail on the skin), four rails bulging a square loft's
 //! sides (each rail on the skin, sampled), six straight rails round a circle-to-circle
 //! frustum (the cone's wall), and the refusals.

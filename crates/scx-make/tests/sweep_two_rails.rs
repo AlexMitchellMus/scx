@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! `sweep_two_rails` (research 75 MK10b), judged against closed forms: a line between two
+//! `sweep_two_rails` (research 75 `MK10b`), judged against closed forms: a line between two
 //! parallel line rails sweeps a planar strip exactly; diverging line rails scale a cubic
 //! profile in closed form (by the chord with `Scale`, only across with `Stretch`); a curved
 //! pair is certified within the tolerance with stations added; a closed profile, or one off
