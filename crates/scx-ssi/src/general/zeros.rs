@@ -349,7 +349,9 @@ fn transpose(b: &Bounded) -> Option<Bounded> {
     })
 }
 
-/// The value at `t` of the 1D Bernstein polynomial `c` (de Casteljau).
+/// The value at `t` of the 1D Bernstein polynomial `c` (de Casteljau). A vertex's bound
+/// relies on each level being one convex combination with at most three roundings
+/// (research 74 §53c).
 fn eval1(c: &[f64], t: f64) -> f64 {
     let mut w = c.to_vec();
     let n = w.len();
@@ -422,7 +424,8 @@ fn column(b: &Bernstein2, j: usize) -> Vec<f64> {
         .collect()
 }
 
-/// The 1D polynomial in the second parameter at first parameter `s`.
+/// The 1D polynomial in the second parameter at first parameter `s`, each column by
+/// [`eval1`] (a vertex's bound relies on it: research 74 §53c).
 fn at_first(b: &Bernstein2, s: f64) -> Vec<f64> {
     let (_, dv) = b.degrees();
     (0..=dv).map(|j| eval1(&column(b, j), s)).collect()
@@ -1002,10 +1005,10 @@ impl<R: Rules> Cell<'_, R> {
         let wk_max = wk.map_or(0.0, |w| range(w).hi.max(0.0));
         let exact = self.rules.exact();
         let m1 = gt.mig();
-        let err_at = |sig: f64, tau: f64| {
-            let g = p.f.eval(sig, tau).abs();
-            up((g + eval_err + exact * wk_max) / m1 * h_tau * j_tau)
-        };
+        // The distance along tau from a place where the field computes to `g`; `eval_err`
+        // bounds both the 2D evaluation and the column's (research 74 §53c).
+        let bound = |g: f64| up((g.abs() + eval_err + exact * wk_max) / m1 * h_tau * j_tau);
+        let err_at = |sig: f64, tau: f64| bound(p.f.eval(sig, tau));
         let to_st = |sig: f64, tau: f64| {
             let (x, y) = (o_sig + sig * side, o_tau + tau * side);
             if over_s { [x, y] } else { [y, x] }
@@ -1016,8 +1019,8 @@ impl<R: Rules> Cell<'_, R> {
         for i in 1..n {
             let sig = sa + (sb - sa) * (i as f64 / n as f64);
             let col = at_first(&p.f, sig);
-            let tau = root1(&col);
-            verts.push((self.uv_at(to_st(sig, tau)), err_at(sig, tau)));
+            let (tau, g) = root1(&col);
+            verts.push((self.uv_at(to_st(sig, tau)), bound(g)));
         }
         verts.push((self.uv_at(b.st), err_at(lb.0, lb.1)));
         Some(ArcOut {
@@ -1035,19 +1038,28 @@ impl<R: Rules> Cell<'_, R> {
 /// the place by no more than the rounding of `[0, 1]` or the bracket cannot shrink: as close as
 /// bisection to the end, in a few evaluations. Any place is certified: the caller bounds
 /// the distance at the place returned from the field's value there.
-fn root1(c: &[f64]) -> f64 {
+///
+/// Returns the place and `c`'s value there as [`eval1`] computes it (research 74 §53c: with
+/// the column computed by [`at_first`], that value is within the field's 2D evaluation
+/// bound of the field).
+fn root1(c: &[f64]) -> (f64, f64) {
     let (f0, f1) = (
         c.first().copied().unwrap_or(0.0),
         c.last().copied().unwrap_or(0.0),
     );
+    // `eval1` at an end returns that end's coefficient exactly.
     if f0 == 0.0 {
-        return 0.0;
+        return (0.0, f0);
     }
     if f1 == 0.0 {
-        return 1.0;
+        return (1.0, f1);
     }
     if (f0 > 0.0) == (f1 > 0.0) {
-        return if f0.abs() <= f1.abs() { 0.0 } else { 1.0 };
+        return if f0.abs() <= f1.abs() {
+            (0.0, f0)
+        } else {
+            (1.0, f1)
+        };
     }
     // The derivative's Bernstein coefficients: n (c_{i+1} - c_i).
     let n = c.len().saturating_sub(1) as f64;
@@ -1067,7 +1079,7 @@ fn root1(c: &[f64]) -> f64 {
     for _ in 0..64 {
         let f = eval1(c, x);
         if f == 0.0 {
-            return x;
+            return (x, f);
         }
         if (f > 0.0) == low_positive {
             lo = x;
@@ -1077,17 +1089,18 @@ fn root1(c: &[f64]) -> f64 {
         let d = eval1(&dc, x);
         let mut next = x - f / d;
         if (next - x).abs() <= f64::EPSILON {
-            return x;
+            return (x, f);
         }
         if !(next > lo && next < hi) {
             next = 0.5 * (lo + hi);
             if !(next > lo && next < hi) {
-                return next;
+                return (next, eval1(c, next));
             }
         }
         x = next;
     }
-    0.5 * (lo + hi)
+    let x = 0.5 * (lo + hi);
+    (x, eval1(c, x))
 }
 
 /// Traces one cell: classifies squares, splitting as needed, and assembles the graph
