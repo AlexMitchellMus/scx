@@ -578,7 +578,10 @@ fn the_taylor_form_of_the_difference_holds_it_and_cancels_the_source() {
     // Where `g` is the cubic, the form is about its own variation across the box.
     let plain = f_over.get(0, 0).unwrap()[0] - s_over.get(0, 0).unwrap()[0];
     let taylor = form.get(0, 0).unwrap()[0];
-    assert!(width(taylor) < 0.1 * width(plain), "{taylor:?} vs {plain:?}");
+    assert!(
+        width(taylor) < 0.1 * width(plain),
+        "{taylor:?} vs {plain:?}"
+    );
 }
 
 #[test]
