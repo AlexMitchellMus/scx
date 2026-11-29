@@ -1,10 +1,42 @@
 # 80 - Steps 9 and 10: the idiom hunt ahead of the blend and the offset
 
+> **Revised 11-29 after review.** This revision applies every blocking and should-fix finding of
+> review-80 and the coordinator's 11-29 rulings for 78 to 80 (the rulings win where they differ
+> from review-80). The main changes:
+>
+> - BL3a is dropped: the intervals, series and Taylor models are in `scx-num` since 11-26 (05).
+>   `tay.rs` goes to BL2 and `feet_tm.rs` to BL3, both in `scx-surface` (04 row 87).
+> - The per-definition `OnceLock` station memo is replaced by a station cache the caller owns.
+>   The equal-area weight is an exact solve keyed by (order, α) with a memo local to the call.
+> - BL5 maps `FilletSection` onto `(Size, Section)`, with a chord-width size.
+> - The flag list is corrected from `K/kernel/fixes`. Six flags were retired, the site counts are
+>   fixed, and the pin's default is the upstream path. The difftest runs the pin with
+>   `UpstreamFixes::all()`.
+> - Old-class corners go through the Setback, with an `Unproven` N-sided fill as its last step
+>   (04 row 113, ruling H). `Unsupported` is the answer only where even that fill is not built.
+>   BL14 is split, and BL22 handles the chamfer corners the pin sends to old patches.
+> - Rows that need unbuilt step-5 or step-7 work are split into an analytic-now row and a
+>   NURBS-later row, each naming what it waits on (ruling I).
+> - The BL18 gate has an exhaustive `classify`, and every result that moves from the pin is
+>   checked against truth. At BL9 it is only a progress count.
+> - OF1's exact identity is limited to the circle and the exact classes. Every other blend offsets
+>   as `Definition::Offset` of the blend.
+> - Renames and moves:
+>   - The layers row is LY4 (ruling A).
+>   - BL19 extends 78's LO6 entry and adds no second API (ruling B).
+>   - The analytic surface offset is OF2a, in `scx-surface` (ruling C).
+>   - Move-with-reblend is new row BL27 (ruling F).
+>   - Missing pin work has rows BL21 to BL26.
+> - The seven proposed 04 rows are amended to review-80's verdicts. Open questions are marked
+>   answered where they are.
+
 Written for solidcorex, 2026-11-29. Step 9 of 01 §10.2 is layer 10, `scx-blend`, with the new
 fillet system only. Step 10 is layer 11, `scx-offset`. The gates are:
 
-- **Step 9:** every corner the pin's old classes took is built, or `Unsupported` by name. None is
-  refused.
+- **Step 9:** every corner the pin's old classes took is built, and none is refused. Where its own
+  event is not built, the corner goes through the Setback's last step, an N-sided fill answering
+  `Unproven`. It is `Unsupported` by name only where even that fill is not built (04 row 113).
+  Results that move from the pin are checked against the truth (01 step 9).
 - **Step 10:** a G2 round that is offset and then reblended stays G2.
 
 This note does for steps 9 and 10 what 75 did for step 7. It builds on two earlier notes and does
@@ -90,7 +122,7 @@ directory and its top-level `name.rs` file:
 | `O/blend/exact_round.rs` | 1,196 |
 | `O/blend/room.rs` | 152 |
 | `O/blend_definition.rs` | 56 |
-| `O/round_face.rs` | 418 |
+| `O/round_face.rs` | 418 (seat probes, `solidcore::teeth::round_face`; not a blend caller and not step 9) |
 | `O/offset.rs` | 796 |
 | `O/offset/surface.rs` | 142 |
 | `O/offset/tests.rs` | 3,588 (73 tests) |
@@ -116,7 +148,9 @@ directory and its top-level `name.rs` file:
 The 01 row sizes are 150,425 lines for `scx-blend` and 36,702 for `scx-offset`. They are what is
 left once the moves in 01's area table are made. Those moves are:
 
-- the section's numerics go to `scx-num`;
+- the section's general numerics go to `scx-num`. This was done 11-26: `interval.rs`,
+  `series.rs` and `taylor_model.rs` are built (05). The section-specific `tay.rs` and `feet_tm.rs`
+  stay with the definition in `scx-surface` (04 row 87);
 - the definition, station, section and certificate go to `scx-surface`;
 - removal and identification go to `scx-local`;
 - `hcr` goes to `scx-hlr`;
@@ -131,41 +165,66 @@ left once the moves in 01's area table are made. Those moves are:
 - **Refuse, then try again on a copy.** Three passes in `O/blend.rs` each run a whole second call
   on `brep_copy` of the untouched input. If the second pass fails, the first call's refusal
   stands.
-  - Overflow goes first: `O/blend.rs:1984-2021`, switched by `const OVERFLOW_GOES_FIRST: bool =
-    true` at `:1206`.
-  - The roll-over is built in two passes after the corner step refuses: `:2030-2045`.
-  - The "chain alone" second pass runs after a refusal: `:2079-2095`, `chain_alone` at `:1465`.
+  - Overflow goes first. `fn overflow_first` (`O/blend.rs:1316`) is called at `:2136`. The
+    `may_go_first` setup is at `:1984-2021`. It is switched by `const OVERFLOW_GOES_FIRST: bool
+    = true` at `:1207`.
+  - The roll-over is built in two passes after the corner step refuses: `:2030-2080`. It is
+    accepted only after `proved_as_given`.
+  - The "chain alone" second pass runs after a refusal: `:2079-2095`, `chain_alone` at `:1470`.
+  - `brep_copy` is also called at `:2372` and `:2448`. `without_splits_at_picks` (`:2285`) works
+    on a copy as well.
   - In each case the kernel's face log and the session's note are saved and put back
     (`k.blend_face_log`, `:2038`, `:2073`).
 - **Try-chains of builders.** 61 §0.5 lists them:
   - F1: `c3_try_analytic` and the exact-class ladder (`BL/fillet_solver/p4.rs:504-507`,
     `:2220-2265`; `BL/fillet_geom/p3.rs:1319`).
-  - F4: the session retry (`FE/session.rs:2504`).
+  - The exact-round ops front (76 front 2) hands any other case, or a result that does not
+    finish, to the sessions. It is a fallback.
+  - F4 (`FE/session.rs:2504`) is an old-class route, not a retry. A chamfer corner that the
+    chamfer event declines "stays the pinned 3x3 one". The event declines it when an edge is not
+    straight, a face is not a plane, or the chamfer is not of constant width.
   - F5 and F11: the Setback falls back to a patch (`FE/session.rs:3185`, `:5811`;
-    `BL/blend_setback/setback.rs:1192-1340`).
+    `BL/blend_corner/setback.rs:1192-1340`). `classify_setback` (`:1192`) takes `b: &mut Brep`,
+    so the pin's classifier mutates the body. It returns `None` for 13 reasons, listed in 61 F11.
+    They include unequal radii, chord or variable rounds, B-spline faces, a curved edge between
+    planes, mixed kinds, and G2 beside a curved face. Each `None` leaves the corner as the old
+    NxN patch.
+  - F14: four or more non-coplanar chamfers become bilinear patches, and three chamfers of both
+    convexities are refused.
+  - F15: the setback-scale search is "monotonicity checked, not proved"
+    (`BL/blend_setback/scale.rs:255`, `:322`, `:339`, `:526`).
+  - F16: G2 corners build only with fit exact. Reduce and taper fail, and the session retries the
+    fit.
   - F12: the Ball's closed form tried first (`BL/blend_corner/ball.rs:574`).
   - F6: the Coons patch for a three-edge cap (`BL/fillet_geom/p3.rs:1334`, `:1431`).
   - 76 Q2 found that the End three-edge cap reaches the old Coons patch at `p3.rs:2155` in 5
     corpus cases.
-- **Upstream-fix flags select old paths.** Each flag below is read at run time (non-test sites).
-  The default of each flag is the fixed path.
-  - `fillet_exact_round_classes`: `BL/fillet_geom/p3.rs:74`, `:1319`;
-    `BL/fillet_solver/p2.rs:75`, `:1006`, `:1448`; `p4.rs:82`, `:504`, `:2270`.
-  - `fillet_trace_reaches_rails`: `BL/fillet_solver/p1.rs:678`, `:1420`; `p2.rs:65`, `:2414`,
-    `:2421`, `:3741`; `FE/p3.rs:4782`, `:4787`; `FE/session/finish.rs:1807`;
-    `FE/session/trace_reach.rs:8`, `:250`; `BL/fillet_solver/trace_reach.rs:9`.
-  - `fillet_knife_edge_rounds`: `BL/fillet_standard_solver/p1.rs:67`, `:452`, `:636`;
-    `p2.rs:1442`, `:1589`; `BL/fillet_corner/p1.rs:1332`.
-  - `fillet_chamfer_cone_on_arc`: `BL/fillet_exact.rs:3565`; `BL/fillet_solver/p2.rs:1416`,
-    `:1494`, `:1499`.
+- **Upstream-fix flags select old paths.** The pin's `UpstreamFixes` default (`K/kernel.rs` near
+  1076) is "all off by default (upstream behaviour)". The app preset is `UpstreamFixes::all()`.
+  So the default is the old path, and the app runs the fixed path. The difftest runs the pin with
+  `UpstreamFixes::all()`, the app preset, because that is the behaviour we port.
+- **The live flags** are the 11 files in `K/kernel/fixes`. Six of them are blend or offset flags:
+  - `fillet_exact_round_classes`: 2 non-test sites (`BL/fillet_solver/p4.rs:504`,
+    `BL/fillet_geom/p3.rs:1319`).
+  - `fillet_trace_reaches_rails`: 5 (`BL/fillet_solver/p2.rs:2421`, `:3741`;
+    `FE/session/finish.rs:1807`; `FE/p3.rs:4787`; `FE/session/trace_reach.rs:250`).
+  - `fillet_knife_edge_rounds`: 4.
+  - `fillet_chamfer_cone_on_arc`: 2.
   - `fillet_patch_keeps_fillet_edges`: `FE/p3.rs:4145`, `:4148`.
-  - `fillet_cliff_overflow` and `fillet_refuse_rails_leaving_faces`: `FE/session.rs:3118`,
-    `:3119`.
-  - `fillet_refuse_*`: `BL/fillet_geom/p1.rs:315`.
-  - `fillet_mitre_concave_face_corners`: `BL/fillet_corner/topology.rs:32`.
-  - `fillet_removal_takes_ring_fillets`: `BL/fillet_removal.rs:40`; `ring.rs:7`.
-  - `offset_extension_as_itself`: `BL/fillet_solver/p4.rs:2366`, `:5088`.
-  - `offset_resolve_crossing_loops`: `OX/crossing_loops.rs:20`.
+  - `offset_extension_as_itself`: `BL/fillet_solver/p4.rs:2366`, `:5088`, and
+    `K/surface/offset_surface.rs`.
+  - `offset_extension_from_base`: 6 sites in `K/surface/offset_surface.rs`.
+  - The other live files (`closed_smooth_pole_tangent_limit`,
+    `edgeuse_convexity_propagates_step_off_failure`, `keep_exact_pcurves`,
+    `linear_sweep_arc_is_cylinder`) belong to earlier steps' crates. Their fixed path is ported
+    there.
+- **Retired flags**, named only in doc comments. Their fixed path is the pin's only path:
+  - `fillet_cliff_overflow`;
+  - `fillet_refuse_rails_leaving_faces`, and the `fillet_refuse_*` in the `NoRoom` doc;
+  - `fillet_mitre_concave_face_corners` (`BL/fillet_corner/topology.rs:32`, "formerly");
+  - `fillet_removal_takes_ring_fillets` (`BL/fillet_removal.rs:40`, "formerly");
+  - `offset_resolve_crossing_loops` (`OX/crossing_loops.rs:20`, "always on ... until that flag
+    was retired").
 - **State on the kernel, shared across calls.**
   - The station memo: `K/kernel.rs:1374` (`blend_station_memo`, 4 slots).
   - The equal-area thumbweight memo: `:1390` (`blend_w_memo`).
@@ -173,7 +232,9 @@ left once the moves in 01's area table are made. Those moves are:
     (`BL/fillet_section/section.rs:401-420`, `OperationScope`).
   - The net tolerance scope: `NetScope::within_mut` (`FE/session/finish.rs:912`, `:1000`). It is
     the fork's `SmBlendNetScope` depth, a global there, with the caller's tolerance
-    (`K/kernel.rs:1359`).
+    (`K/kernel.rs:1359`, `blend_net_tolerance` near `:1364`). While the scope is open, a blend
+    evaluates as its certified net wherever the bound is within tolerance. That applies to every
+    surface evaluation, not only `to_nurbs`.
   - A certificate behind interior mutability:
     `BL/fillet_geom/tangent_end_rib/certificate.rs:130`, `Box<RefCell<GnDefFace>>`.
 - **Mutation everywhere.** The blend counts are 380 `&mut Kernel` and 133 `&mut Brep` parameters
@@ -181,8 +242,11 @@ left once the moves in 01's area table are made. Those moves are:
 - **The offset's gap fill falls back to a pipe.** `OX/p1.rs:1608-1650` works like this:
   - When either side's gap fill fails (`Err(_) => problems = true`, `:1617`), a pipe of the offset
     distance is swept along the edge's trimmed NURBS curve (`create_pipe_sweep`, `:1636`).
-  - That pipe is a rounded join used as a fallback, which 01's `scx-offset` row forbids.
-  - Nine sites read a step's failure as "did not apply" (`ignored_unless_defect`, `OX/p1.rs:86`).
+  - That pipe is a rounded join used as a fallback, which 01's `scx-offset` row forbids. The
+    comment says "the faces it makes are not used", yet the pipe is built into the offset B-rep,
+    so removing it changes the output in those cases.
+  - Four sites read a step's failure as "did not apply" (`ignored_unless_defect`, defined at
+    `OX/p1.rs:86`; called at `OX/p2.rs:903`, `:920`, `:1072`, `:1334`).
 - **Reblend forces a circle.** `OF/offset_faces.rs:1079` (`reblend`) pushes
   `FilletSurfaceGeneratorType::Circular` for every blend it puts back (`:1108`), whatever section
   the blend had. This is 61's F9.
@@ -200,6 +264,10 @@ left once the moves in 01's area table are made. Those moves are:
   - `thicken(body, thickness, symmetric: bool)` (`O/offset.rs:583`).
   - `Corners{Filled, Open}`, `Turn{Mitre, Swept, Auto}` and `ChamferCorner{Mitre, Facet}`.
   - `Blended { dropped: Vec<bool>, .. }` (`O/blend.rs:185-303`).
+  - `offset_faces(body, order, faces, distance: f64)` takes one distance for all faces.
+- **Refusals as the result.** `O/blend.rs:433` `Refusal { TooLarge, SetbackTooShort, NoRoom,
+  CornerUnsupported }`. The first two carry the largest size that works. `session_refusal`
+  (`:569`), `failure` and `session_failure` (`:1616`, `:1633`) map the session's state onto it.
 
 ### 1.2 Rulings for steps 9 and 10 (JUDGED)
 
@@ -222,28 +290,47 @@ Steps 9 and 10 add these rulings:
     is one of End, Join, Turn, Ball, Chamfer, Roll-over or Setback, with its sub-kind.
   - A built event either succeeds, or answers with a typed cause that names the event and the
     size that failed.
-  - No event falls back to another event or to a patch.
-  - A class not built yet is `Unsupported::Corner { event, sub }`, never a refusal. This is the
-    step-9 gate.
+  - No event falls back to another event or to an old patch.
+  - `classify` is total. It is an exhaustive `match` over the event definitions, with no arm that
+    refuses, and its completeness is argued from those definitions, not from the corpus.
+  - A vertex whose own event is not built yet goes to the Setback, ending in its N-sided fill
+    (`Unproven`). That is the planned route of 04 row 113, decided by `classify`; it is not a
+    retry after a failure. Only where even that fill is not built is the answer
+    `Unsupported::Corner { event, sub }`. It is never a refusal.
 - **R12. Overflow and roll-over are decided, not retried.**
   - The trace finds where a round leaves its support faces (§3). The overflow and roll-over cases
     are classified from that, and from the edge graph, before any face is inserted.
   - Their order of building is part of the plan the classifier returns.
   - There is no `brep_copy` and no second pass.
 - **R13. The section is data from the request to the record.**
-  - `Section` (04, 11-27) is carried by the blend definition, stored in the record (subject to Q4)
-    and read back by reblend and removal.
+  - `Section` (04, 11-27) is carried by the blend definition, stored exactly in `scx-record`
+    (01's row: exact procedural records), and read back by reblend and removal.
+  - Size is separate from shape. The request is `(Size, Section)`, and a chord-width size is a
+    `Size`, not a `Section`.
   - Nothing substitutes another section.
 - **R14. The rounded join is a mode the caller names.**
   - `Join::Extend` (faces meet) and `Join::Round` (slabs, tubes, balls) are separate builders.
   - A gap that `Join::Extend` cannot close answers `Unsupported::Join { edge, why }` with the size
     that failed.
-- **R15. Memos are per definition, never per kernel.**
-  - The station memo and the equal-area thumbweights become a `OnceLock` inside the definition, or
-    a local inside the call.
-  - The net tolerance is a parameter of `to_nurbs`, not a scope.
-  - This removes `K/kernel.rs:1374`, `:1390`, the scope counter and the `RefCell` at
+- **R15. Memos are owned by the call, never by the kernel or the shared definition.**
+  - The station cache is a value the caller owns: `Blend::station_in(&self, t, &mut
+    StationCache)`. It is local to one trace or one corner build and dropped with it. The
+    definition holds no cache, so it stays immutable, `Send + Sync` and cheap to share. Its
+    `PartialEq` and `Clone` compare and copy geometry only.
+  - The equal-area weight is an exact solve keyed by (order, α), with a memo local to the call. A
+    hit equals a fresh solve, as the pin's `ThumbweightMemo` keyed by (order, exact bits) does
+    (`BL/fillet_section/section.rs:383`). A process-wide table may serve only as a seed for a
+    certified refinement, never as the value.
+  - A blend face carries its certified net with the per-span bound (04 row 93) as its surface,
+    and the definition as its record. Every reader (SSI, tessellation, measure) names which one it
+    reads. The net's tolerance is a parameter of `to_nurbs`, not a scope.
+  - This removes `K/kernel.rs:1374`, `:1390`, the scope counter, `NetScope` and the `RefCell` at
     `tangent_end_rib/certificate.rs:130`.
+- **R16. Accuracy is reported only as a certified upper bound** (75 R10, ruling J). An `Unproven`
+  result carries a bound only where one is certified. Otherwise it carries none, and no measured
+  or sampled value is reported in its place.
+- **R17. Operations do not run the result contract** (04 row 106). The tests run it on what the
+  operations return.
 
 ### 1.3 Capability ledger (READ the pin's pub items and ops entries; JUDGED homes)
 
@@ -252,22 +339,39 @@ Steps 9 and 10 add these rulings:
 | `Blend::{Round, Curvature, Chord, Chamfer}` sections | `O/blend.rs:185` | `scx_surface::blend::Section` (04, 11-27) | BL2 |
 | the blend surface's station, section, net and certificate | `BL/fillet_section/`, `K/surface/procedural_blend.rs` | `scx_surface::Definition::Blend` | BL1, BL3 |
 | exact rounds (cylinder, torus, sphere, cone) | `BL/fillet_exact*`, `O/blend/exact_round.rs` | `scx_surface::blend::exact` (decided before building) | BL4 |
-| `fillet_sheets` | already in `scx-make` (`sheet_blend/fillet.rs`) | moved onto `Section` and `Definition::Blend` | BL5 |
-| `blend`, `blend_ordered`, `blend_with` | `O/blend.rs:1702`, `:1740`, `:1770` | `scx_blend::blend` | BL8, BL18 |
+| `fillet_sheets` | already in `scx-make` (`sheet_blend/fillet.rs`) | moved onto `(Size, Section)` and `Definition::Blend` | BL5 |
+| `blend`, `blend_ordered`, `blend_with` | `O/blend.rs:1702`, `:1740`, `:1770` | `scx_blend::blend` | BL8c, BL18 |
+| exact-round ops front | `O/blend/exact_round.rs` | none: BL4 decides the exact round before building, and the general path is never a fallback for it | BL4, BL9 |
+| `without_splits_at_picks` | `O/blend.rs:2285` (on a copy) | a `&Brep` read inside the plan, no copy | BL18 |
+| `edge_faces_along`, `edge_faces_along_ordered` | `O/blend.rs:2592`, `:2600` | `scx_blend::query` (`&Brep`) | BL18 |
+| `Refusal`, `session_refusal`, `failure`, `session_failure` | `O/blend.rs:433`, `:569`, `:1616`, `:1633` | `BlendError` variants with named sizes (`TooLarge { largest }`, `SetbackTooShort { largest }`, `NoRoom { need, have }`); `CornerUnsupported` becomes `Unsupported::Corner` only where the N-sided fill is not built | BL18 |
+| `fillet_classification` | `BL/fillet_classification.rs` (262) | read into `classify` | BL9 |
 | `chamfer_sides*` | `O/blend.rs:2849-2955` | `scx_blend::blend` with `Section::Chord` or `Chamfer::{Distances, DistanceAngle}` | BL17 |
 | `fillet_variable*` | `O/blend.rs:3151-3277` | `scx_blend::blend` with `Size::Law` | BL17 |
 | `SetBack`, `Corners`, `Turn`, `ChamferCorner` | `O/blend.rs:200-270` | `BlendOptions` fields as enums; `Corners::Open` is End Open (BL15) | BL9-BL15 |
 | `band_room`, `carried_faces`, `tangent_chain`, `edges_share_wedge` | `O/blend.rs`, `O/blend/room.rs` | `scx_blend::query` (reads, `&Brep`) | BL18 |
-| `delete_fillet_chain`, identify | `O/blend.rs:108`, `BL/identify_fillet` | `scx_local::blend::{identify, remove}` | BL19 |
+| `delete_fillet_chain`, identify | `O/blend.rs:108`, `BL/identify_fillet` | 78's LO6 entry in `scx-local` (analytic kinds by predicate, step 8), extended in step 9 with stored definitions and BL4; one entry, one signature | 78 LO6, BL19 |
+| move faces with their blends | `O/offset.rs` `offset_faces` remove-and-reblend shape | `scx_blend::move_faces` (translate and rotate, then reblend; ruling F) | BL27 |
 | `blend_definition::{definitions, adopt}` | `O/blend_definition.rs` | record read and write of `Definition::Blend` | BL20 |
-| `offset_faces` | `O/offset.rs:516` | `scx_offset::offset_faces` | OF2, OF3, OF6 |
+| `offset_faces` | `O/offset.rs:516` (one distance) | `scx_offset::offset_faces` with a distance per face (new) | OF2, OF3a, OF6 |
+| analytic surface offsets | `OF/offset_geometry_creation.rs` closed forms | `scx_surface` offset of plane, cylinder, cone, sphere, torus; called by 78 LO4 and OF2 | OF2a |
+| `outline_touch` | `O/offset.rs:136` | `scx_offset` read | OF3a |
+| `refuse_draft_closing_wall` | `O/offset.rs:81` | `scx-taper` with draft (step 8, not here) | — |
 | `shell` | `O/offset.rs:471` | `scx_offset::shell` | OF5 |
 | `thicken`, `offset_sheet` | `O/offset.rs:583`, `:618` | `scx_offset::thicken(Thicken::{Out, In, Both})`, `offset_sheet` | OF5 |
 | `offset_surface`, `certified_offset_net` | `O/offset/surface.rs:39`, `O/offset.rs:118` | `scx_surface::Definition::Offset` (77 PK2) and its `to_nurbs` | OF7 |
-| offset of a blend surface | `K/surface/procedural_blend/offset.rs:40`, `:201-208` | `Definition::Blend::offset` (exact by rule) | OF1 |
+| offset of a blend surface | `K/surface/procedural_blend/offset.rs:40`, `:201-208` | `Blend::offset` exact for a constant circle on non-B-spline supports and the exact classes only; every other blend as `Definition::Offset` of the blend (PK2) | OF1, OF2 |
 | rounded join | the pipe fallback, `OX/p1.rs:1608-1650` | `scx_offset::Join::Round` | OF4 |
 | `draft` | `O/offset.rs:723`, `OF/draft.rs` | `scx-taper` (step 8, not here) | — |
 | `hcr`, `weld_bead`, `feature_executive` | `BL/` | `scx-hlr`, `scx-weld`, `scx-local` (not here) | — |
+
+**Not ported (04 row 112), so no builder ports them by accident:**
+
+- the analytic try-chain (`c3_try_analytic`);
+- the old Linear and Circular section classes;
+- the old 4x3, 3x2, Nx2 and NxN corner classes;
+- the Eiffel tower and secant solvers;
+- recognition and removal that work on old sections only.
 
 ## 2. The blend definition and the section generator (`scx-surface`)
 
@@ -354,12 +458,14 @@ ported.
 ### 2.5 Perf traps (READ, JUDGED)
 
 - The station solve is called from the trace, the certificate and every corner. The 4-slot memo
-  exists because the same station is asked for again within one step. A per-definition `OnceLock`
-  of the last few stations keeps that hit rate without shared state. BL1 counts station solves
-  per round on the corpus, before and after.
-- The equal-area root depends on α alone. A table built once (process-wide, immutable, computed
-  in a `LazyLock`) replaces the memo with no invalidation. This is safe because it is a pure
-  function of α.
+  exists because the same station is asked for again within one step. Under R15, a
+  `StationCache` owned by the caller and passed `&mut` keeps that hit rate with no shared state
+  and no lock. BL1 counts station solves per round on the corpus, before and after (side-channel
+  counts, not committed).
+- The equal-area weight depends on (order, α). The pin keys its memo by (order, exact bits), so a
+  hit equals a fresh solve. BL2 keeps the exact solve, with a memo local to the call. A table
+  between knots would interpolate and change results, so it may only seed a certified refinement.
+  BL2 counts solves before and after.
 
 ### 2.6 Exact rounds (READ)
 
@@ -384,14 +490,17 @@ pub enum Fullness { EqualArea, MiddleRadius(Length) }   // EqualArea default (04
 pub struct Blend {
     supports: [SupportRef; 2],   // Arc<Surface> plus side
     spine: Spine,                // exact curve or the edge's curve
-    size: Size,                  // Constant(Length) | Law(LawRef) | Distances([Length; 2])
+    size: Size,                  // Constant(Length) | ChordWidth(Length) | Law(LawRef) | Distances([Length; 2])
     section: Section,
-    stations: OnceLock<StationCache>,
-}
+}                                // no cache field; PartialEq and Clone are over geometry only
+pub struct StationCache { /* last few stations; owned by one trace or corner build */ }
 impl Blend {
-    pub fn station(&self, t: f64) -> Result<Station, StationError>;  // certified foot pair
+    pub fn station_in(&self, t: f64, cache: &mut StationCache)
+        -> Result<Station, StationError>;                            // certified foot pair
     pub fn exact(&self) -> Option<ExactRound>;                       // decided, not tried
-    pub fn offset(&self, d: Length) -> Result<Blend, OffsetBlendError>;  // OF1
+    pub fn offset(&self, d: Length) -> Result<Blend, OffsetBlendError>;
+        // OF1: only for Section::Circle with constant size on non-B-spline supports, and exact
+        // classes; any other blend answers NoIdentity and is offset as Definition::Offset (PK2)
 }
 // Definition::Blend(Blend) joins Revolution, Extrusion, Sweep and (PK2) Offset.
 ```
@@ -400,11 +509,21 @@ impl Blend {
   - `StationError::NoFoot { t, support }`;
   - `StationError::Undecided { t, width }`;
   - `SectionError::RhoOutOfRange { rho }`;
-  - `OffsetBlendError::Collapses { radius, by }`.
-- `to_nurbs(tolerance, budget, stop)` returns a net with a per-span bound and its uv region
-  (04 row 93). An edit recertifies only its spans.
-- The certificate's numerics (Taylor models, series, intervals; about 2,800 lines) go to
-  `scx-num` first (BL3a). 01 already places them there.
+  - `OffsetBlendError::Collapses { radius, by }`;
+  - `OffsetBlendError::NoIdentity { section }`, which sends the caller to `Definition::Offset`.
+- `to_nurbs(tolerance, fit, budget, stop)` returns a net with a per-span bound and its uv region
+  (04 row 93). An edit recertifies only its spans. `fit` is the fit mode (exact, reduce, taper;
+  61 F16), chosen by the caller, with no fit retries. A mode that cannot hold G2 answers that by
+  name.
+- The face stores the certified net as its surface and the definition as its record (R15).
+- The general numerics are already in `scx-num` (`interval.rs`, `series.rs`,
+  `taylor_model.rs`, moved 11-26). The section-specific Taylor work stays here: `tay.rs` (590
+  lines, the thumbweight's area integral and its implicit series along s) goes with BL2, and
+  `feet_tm.rs` (743 lines, feet over a piece) goes with BL3. 04 row 87 keeps such code out of
+  `scx-num`.
+- The pin modules `continuation`, `form`, `offset_box`, `smooth_interior` and
+  `smooth_interior_plan` in `fillet_section` are read by BL1 to BL3 and placed with the row that
+  uses them.
 
 ## 3. Station, trace and intersector (`scx-blend`)
 
@@ -429,8 +548,8 @@ impl Blend {
 
 ### 3.3 Idiom hazards (READ)
 
-- The flags listed in §1.1: trace reach (13 sites), knife edge (6 sites), chamfer cone (4 sites)
-  and exact classes (8 sites).
+- The live flags listed in §1.1: trace reach (5 non-test sites), knife edge (4), chamfer cone (2)
+  and exact classes (2).
 - 86 swallows. The march reads a failed station as a step to halve.
 - 71 `&mut Brep` in solvers that should only read.
 
@@ -478,8 +597,8 @@ answer is `Exhausted` with the station reached.
   - It finishes the body (`FE/session/finish.rs`).
 - **`fillet_geom`** (31,796 lines) builds the blend face geometry: the surface from the
   definition, the pcurves, and the end ribs.
-- **Callers:** `O/blend.rs` (`blend`, `chamfer_sides`, `fillet_variable`), offset's reblend and
-  `round_face`.
+- **Callers:** `O/blend.rs` (`blend`, `chamfer_sides`, `fillet_variable`) and offset's reblend.
+  (`O/round_face.rs` is the gear seat probe and does not call the session.)
 
 ### 4.2 Lessons (READ)
 
@@ -492,7 +611,7 @@ answer is `Exhausted` with the station reached.
 
 - 380 `&mut Kernel` and 133 `&mut Brep` in `FE/`.
 - 194 swallows in `FE/` and 81 in `fillet_geom`.
-- The session retry (F4, `FE/session.rs:2504`).
+- F4 (`FE/session.rs:2504`): a declined chamfer corner left as the old 3x3 patch.
 - The face log (`O/blend.rs:1821-1829`).
 - The net scope (`finish.rs:912`).
 
@@ -502,7 +621,7 @@ answer is `Exhausted` with the station reached.
 
 - Volume: a block with one edge rounded at radius r loses (1 − π/4) r² L.
 - The area and the Euler characteristic are what the closed form gives.
-- The contract passes.
+- The result contract, run by the test (R17), passes.
 - The faces made are named in `Made`, with their parent edge.
 
 **Pin-only:** the session tests that assert the face log's order.
@@ -514,7 +633,8 @@ pub fn blend(b: &Brep, asks: &[BlendAsk], opts: &BlendOptions, budget: &mut Budg
     -> Result<Done<Blended>, BlendError>;
 // BlendAsk { edges: Vec<EdgeId>, size: Size, section: Section }
 // BlendOptions { turn: Turn, chamfer_corner: ChamferCorner, corners: Corners, setbacks: Vec<SetBack>,
-//                hard_g2: bool /* 04 11-27: the typed hard-G2 option */ }
+//                continuity: ContinuityDemand /* 04 11-27: the typed hard-G2 option; Q6 */ }
+// ContinuityDemand { AcceptG1Fill, RefuseBelowG2 }
 // Blended { made: Made<BlendFace>, holes: Vec<Hole> }   // no dropped: Vec<bool>
 ```
 
@@ -525,8 +645,8 @@ The steps are:
 3. Commit.
 
 A `Draft` is never handed to a step that may refuse after writing. Steps 1 and 2 are kept
-separate so that the plan is the only thing that can say no. `hard_g2` is the typed option from
-04 (11-27). Q6 asks whether it should be an enum.
+separate so that the plan is the only thing that can say no. `ContinuityDemand` is the typed
+hard-G2 option from 04 (11-27), an enum by Q6's answer.
 
 ## 5. Corner events (`scx-blend`), in the order of 76
 
@@ -561,10 +681,12 @@ separate so that the plan is the only thing that can say no. `hard_g2` is the ty
   3. Mixed, which absorbs the old 3×2.
   4. CliffJoin.
   5. Ball, with the session and closed-form builders as one.
-  6. Setback, G1 then G2, ending in an `Unproven` N-sided fill.
+  6. Setback, G1 then G2, ending in an `Unproven` N-sided fill. Every old-class vertex that no
+     earlier step builds is routed here (04 row 113).
   7. Chamfer corners, Swept turn, roll-over and End Open.
 
-  The app switch waits for the Setback. The G2 cases are re-captured first (76 Q1 and Q6).
+  The app switch waits for the Setback. The G2 cases are re-captured before BL9 designs the
+  Setback interface (04 11-28; BL21).
 
 ### 5.2 Lessons (READ)
 
@@ -573,8 +695,8 @@ separate so that the plan is the only thing that can say no. `hard_g2` is the ty
 - **G2 beside a curved face.** A G2 corner beside a curved face becomes a G1 Setback fill with a
   warning. It is refused only under the hard-G2 option (04, 11-27).
 - **The conic's corner cells are new work.** They are `Unsupported` until built (04, 11-27).
-- **Concave mitre corners** had their own fix (`fillet_mitre_concave_face_corners`,
-  `BL/fillet_corner/topology.rs:32`).
+- **Concave mitre corners** had their own fix (`fillet_mitre_concave_face_corners`, now retired,
+  `BL/fillet_corner/topology.rs:32`). Its fixed path is the only path.
 - **The roll-over** (#10876, #19476, #19505) was found case by case, and is built by refusing and
   retrying (§1.1).
 
@@ -582,6 +704,10 @@ separate so that the plan is the only thing that can say no. `hard_g2` is the ty
 
 - F5 and F11 (the Setback falls back to a patch), F12 (the Ball tries the closed form first), F6
   (the Coons patch for a three-edge cap; 76 Q2's five cases), and the old N×N and 3×2 classes.
+- F4 and F14 (chamfer corners left as old patches or refused).
+- F15 (the scale search's monotonicity checked, not proved) and F16 (G2 only with fit exact).
+- `classify_setback` takes `&mut Brep` (`BL/blend_corner/setback.rs:1192`). Ours takes `&Plan`
+  and writes nothing.
 - 143 literals across the corner families. `blend_setback` alone has 74, mostly tangent-length
   factors and fill weights.
 - The roll-over's two passes on a copy (`O/blend.rs:2030-2045`).
@@ -593,9 +719,14 @@ separate so that the plan is the only thing that can say no. `hard_g2` is the ty
 - A three-edge corner of a block with equal radii is a sphere octant (Ball).
 - The End on an end face meets that face along a closed-form curve.
 - A Mitre turn between two plane rounds is the plane of the bisector.
-- Setback G1: tangent continuity at every boundary, certified.
-- Setback G2: `Unproven` with the measured curvature jump as its bound.
-- Every corpus corner is built or named `Unsupported`.
+- Setback G1: tangent continuity at every boundary, certified. This needs a G1 n-sided fill with
+  certified inner joins, which MK11 does not have yet (its sides are G0 proved, its inner joins
+  `Within` or `Unproven`).
+- Setback G2: `Unproven`, carrying a curvature-jump bound only where certified (R16).
+- The N-sided last step: `Unproven`, with G0 sides proved.
+- Every corpus corner is built, routed through the Setback, or named `Unsupported` only where the
+  N-sided fill is not built. Results that move from the pin are checked against a truth named per
+  class.
 
 **Pin-only:** the patch tests that assert control-point values; the old 3×2 tests.
 
@@ -614,15 +745,21 @@ pub enum CornerEvent {
     Turn(TurnKind /* Mitre | Swept */),
     Ball, Chamfer(ChamferCorner), RollOver, Setback(SetbackOrder /* G1 | G2 */),
 }
-pub fn classify(plan: &Plan, v: VertexId) -> Result<CornerEvent, CornerError>;
+pub fn classify(plan: &Plan, v: VertexId) -> CornerRoute;   // total; exhaustive match, no refusal arm
+pub enum CornerRoute { Built(CornerEvent), ViaSetback { event: CornerEvent, why: SetbackWhy },
+                       Unsupported { event: CornerEvent, sub: &'static str } }
+// ViaSetback: the event's own builder is not built or does not cover the case (the F11 reasons,
+// F4, F14); the Setback with its N-sided last step builds it, Unproven where not certified
 pub trait BuildCorner { fn build(&self, plan: &Plan, d: &mut Draft, budget: &mut Budget, stop: &Stop)
     -> Result<CornerMade, CornerError>; }
-// CornerError::Unsupported { event, sub }  (the step-9 gate)
+// Unsupported is reached only where even the N-sided fill is not built (04 row 113)
 // CornerError::NoRoom { vertex, need: Length, have: Length }
 ```
 
-The Setback interface (`SetBack { vertex, distance }`, the fill boundary, and `Unproven` with its
-bound) is designed in BL9, so later builders slot in without changing `classify`.
+The Setback interface (`SetBack { vertex, distance }`, the fill boundary, and `Unproven` with a
+certified bound or none) is designed in BL9 from BL21's re-captured G2 cases, so later builders
+slot in without changing `classify`. `classify` reads `BL/fillet_classification.rs` and the
+separated-end case (BL24).
 
 ## 6. Overflow (`scx-blend`)
 
@@ -631,20 +768,20 @@ bound) is designed in BL9, so later builders slot in without changing `classify`
 - `overflow`, `cliff_overflow` and `law_corners` (2,802 lines in all) handle a round that meets a
   face edge before its rail ends. The round rolls onto the neighbour face, or ends at a cliff.
 - In the ops layer, rounds that overflow are run first, on a copy (`O/blend.rs:1984-2021`).
-- The cliff overflow is behind a flag (`FE/session.rs:3118`).
+- The cliff overflow's flag (`fillet_cliff_overflow`) is retired. Its path is the only one.
 
 ### 6.2 Hazards, truths, shape (READ, JUDGED)
 
 - **Hazards:**
-  - the copy and second pass;
-  - `OVERFLOW_GOES_FIRST`;
-  - the flag;
-  - `fillet_refuse_rails_leaving_faces` (`FE/session.rs:3119`) refuses where the rail leaves its
-    face instead of building the overflow.
+  - the copy and second pass (`overflow_first`, `O/blend.rs:1316`, called at `:2136`);
+  - `OVERFLOW_GOES_FIRST` (`:1207`);
+  - the retired refusal where the rail leaves its face (`fillet_refuse_rails_leaving_faces`,
+    doc comments only). Ours builds the overflow.
 - **Truths:**
   - A round on a block edge whose radius exceeds the neighbour face's width rolls onto the next
     face. The result's volume equals the closed form for the rolled section.
-  - The order of overflowing rounds does not change the result (run in two orders, compare).
+  - The overflowed body's volume and area match the closed form. (Comparing two build orders is
+    not a truth: once the plan sorts the order, it holds by construction.)
 - **Shape:** the trace's `Leave` records feed `plan_overflow(&Trace, &Brep) -> OverflowPlan`. That
   plan orders the builds and names each roll. A roll the plan cannot build is
   `Unsupported::Overflow { edge, onto }`.
@@ -657,16 +794,22 @@ bound) is designed in BL9, so later builders slot in without changing `classify`
   otherwise it fits a section and checks it at samples.
 - `fillet_removal` (with `ring.rs`) deletes a chain and grows the neighbours to meet. It grows
   them with `grow_face` (`BL/fillet_removal.rs:1782`), which does not recertify.
-- The ring case is behind `fillet_removal_takes_ring_fillets` (`BL/fillet_removal.rs:40`).
+- The ring case's flag (`fillet_removal_takes_ring_fillets`, `BL/fillet_removal.rs:40`) is
+  retired. Ring chains are the only path.
 - `delete_fillet_chain` (`O/blend.rs:108`) is the ops front.
 - 46 swallows and 18 `&mut Kernel`.
 
 ### 6b.2 Shape (JUDGED)
 
-- **Identify.** `scx_local::blend::identify(&Brep, FaceId) -> Option<Identified>` has two routes:
-  - It reads `Definition::Blend` first; that is exact.
-  - Otherwise it recognises the face by BL4's exact classes with a certificate, giving `Proven`,
-    or `Unproven` when only samples agree.
+- **One entry (ruling B).** 78's LO6 owns fillet identification and removal in `scx-local`, with
+  one signature. In step 8 it recognises the analytic kinds (cylinder, cone, torus, sphere) by
+  predicate. BL19 extends that same entry in step 9 and adds no second API. 78 cites and amends
+  04 row 112 for this.
+- **Identify** has these routes, in order:
+  - Read `Definition::Blend` from the face. That is exact.
+  - Otherwise recognise the face by BL4's exact classes with a certificate (`Proven`).
+  - A face that only samples agree with is not identified, and is not removed or reblended
+    (review-80 finding 16). It is treated as an ordinary face.
 - **Remove.** `remove(&Brep, chain) -> Done<Removed>` extends the neighbours by their exact
   surfaces where they have one, or by `Definition` extension with recertification (04 row 93). It
   never writes a grown domain without a bound.
@@ -693,8 +836,10 @@ bound) is designed in BL9, so later builders slot in without changing `classify`
 - **Reblend forces `Circular`** (`offset_faces.rs:1108`).
 - **The offset of a blend surface** exists in the pin (`K/surface/procedural_blend/offset.rs:40`,
   `:201-208`), but reblend does not use it to carry the section.
-- **`offset_extension_as_itself`** (`BL/fillet_solver/p4.rs:2366`, `:5088`) is a blend flag read
-  in the offset context.
+- **`offset_extension_as_itself`** (`BL/fillet_solver/p4.rs:2366`, `:5088`,
+  `K/surface/offset_surface.rs`) and **`offset_extension_from_base`** (6 sites in
+  `K/surface/offset_surface.rs`) are live flags. Their fixed paths are the only path in OF2 and
+  OF7.
 - 39 swallows in geometry creation.
 
 ### 6c.3 Truths (JUDGED)
@@ -702,7 +847,12 @@ bound) is designed in BL9, so later builders slot in without changing `classify`
 - The offset of a plane, sphere (r ± d), cylinder and torus (minor radius r ± d) matches the
   closed form. This is 77 PK2's truth.
 - An offset past the least radius of curvature is `Collapses { face, radius, by }`.
-- The offset of a constant-radius round between planes is the round of radius r ± d.
+- The offset of a constant-radius circular round between planes is the round of radius r ± d.
+  The identity holds only for the circle with constant size on non-B-spline supports, and for the
+  exact classes. This is the pin's own header in `K/surface/procedural_blend/offset.rs`: "A section
+  of order 2 and up, or a radius law, has no such identity and is not built here; nor is a round
+  on a B-spline face". Any other blend offsets as `Definition::Offset` of the blend. An offset of
+  G2-joined faces keeps G2.
 - **The step-10 gate:** a G2 round offset and reblended has contact order 3 at both rails, by
   certificate.
 
@@ -718,10 +868,15 @@ pub enum Join { Extend, Round }
 
 The surface of each face is decided by kind (R4):
 
-- planes, quadrics and tori in closed form;
-- a blend definition by `Blend::offset` (OF1);
-- anything else by `Definition::Offset` (77 PK2), with its bound, or `Unproven` where 55 does not
-  hold yet (04 row 43).
+- planes, quadrics and tori in closed form, by OF2a, a function in `scx-surface` that 78's LO4
+  also calls (ruling C);
+- a constant circular blend on non-B-spline supports, or an exact class, by `Blend::offset`
+  (OF1);
+- anything else, including every other blend, by `Definition::Offset` (77 PK2) with its bound, or
+  `Unproven` where 55 does not hold yet (04 row 43).
+
+The distance is per face. The pin takes one distance (`O/offset.rs`, `distance: f64`), so this
+part is new work.
 
 ## 6d. The offset executive (`scx-offset`)
 
@@ -742,19 +897,18 @@ The largest files are `p1.rs` (6,929 lines) and `p2.rs` (6,741).
 
 ### 6d.2 Lessons (READ)
 
-- **The crossing-loop fix** (`offset_resolve_crossing_loops`, `OX/crossing_loops.rs:20`) is
-  behind a flag. Without it, self-intersecting offsets are left open.
+- **The crossing-loop fix** is always on in the pin (`OX/crossing_loops.rs:20`: its flag
+  `offset_resolve_crossing_loops` was retired). OF3a ports it as is.
 - **Reach.** The pin certifies how far an offset may go before it self-intersects. It halves
   intervals up to fixed caps.
 
 ### 6d.3 Hazards (READ)
 
 - The pipe fallback (`OX/p1.rs:1608-1650`).
-- The nine `ignored_unless_defect` sites (`OX/p1.rs:86`).
+- The four `ignored_unless_defect` call sites (`OX/p2.rs:903`, `:920`, `:1072`, `:1334`).
 - The caps: `MAX_HALVINGS`, `MAX_PIECES`, `MAX_INTERVAL_HALVINGS`, `MAX_INTERVALS` and
   `MAX_GAP_PASSES` (§1.1).
 - 55 `&mut Kernel` and 77 `&mut Brep`.
-- The flag on crossing loops.
 
 ### 6d.4 Perf traps (JUDGED)
 
@@ -765,7 +919,8 @@ The largest files are `p1.rs` (6,929 lines) and `p2.rs` (6,741).
 
 ### 6d.5 Shape (JUDGED)
 
-- `meet_edges(&Plan) -> Result<EdgeMeets, MeetError>` uses `scx-ssi`.
+- `meet_edges(&Plan) -> Result<EdgeMeets, MeetError>` uses `scx-ssi`. Analytic pairs work now
+  (OF3a). General pairs wait on the SSI march, output and Boolean stage (75 SM7, SM8, SM9; OF3n).
 - `close_gaps(&EdgeMeets) -> Result<Gaps, GapError>` handles `Join::Extend` only.
 - `select_cells(&Brep, merge) -> Done<..>` uses BO12's merge and selection.
 - **No pipe.** A gap that `Join::Extend` cannot close is `Unsupported::Join { edge, why }`, where
@@ -815,17 +970,31 @@ pub enum Thicken { Out(Length), In(Length), Both { out: Length, inside: Length }
   - otherwise a pipe along the edge, by 77 PK3b's path sweep, with its bound;
 - **vertex balls:** spheres.
 
-The union is `boolean_all` (BO11, built). Each piece is exact where the edge is a line or a
-circle.
+- **Outward (d > 0):** the body is joined with the pieces.
+- **Inward (d < 0):** the result is an erosion, so the pieces are subtracted, not joined.
+- **A subset of faces** (`offset_faces`): slabs are built for the asked faces, tubes only on
+  edges between two asked faces, and balls only at vertices where every face is asked. An edge
+  between an asked face and an unasked one is closed by extending the unasked face, as in
+  `Join::Extend`. A case that rule cannot close is `Unsupported::Join { edge, why }`.
+- **Perf:** do not run `boolean_all` over O(F + E + V) pieces. Place the tubes and balls only
+  where adjacent offsets leave a gap, and finish with one merge. OF4 counts merge pieces and time
+  on many-faced bodies before and after (side-channel).
 
-This is the pin's pipe made a mode. It is never a fallback for `Join::Extend` (01's row).
+Each piece is exact where the edge is a line or a circle. This is the pin's pipe made a mode, and
+it is never a fallback for `Join::Extend` (01's row).
 
 ### 6f.2 Truths (JUDGED)
 
 - The rounded offset of a block by d has volume abc + 2d(ab + bc + ca) + πd²(a + b + c) +
   (4/3)πd³, by the Steiner formula.
 - The rounded offset of a convex body equals its Minkowski sum with a ball, checked against the
-  Steiner formula.
+  Steiner formula. The Steiner formula holds for convex bodies only.
+- A concave case has its own truth. Take an L-section prism of length L with section area A and
+  perimeter P, and offset its side faces outward by d, below the inner corner's room. The end
+  faces are not asked. The volume is L·(A + P·d + (5π/4)d² − d²): each of the five convex corners
+  adds a quarter disc, and at the reflex corner the two strips overlap in a d×d square.
+- An inward rounded offset of a block by d is the block (a − 2d)(b − 2d)(c − 2d) with no rounding:
+  erosion by a ball keeps a convex polytope's faces flat.
 
 ## 6g. Reblend carries the section (`scx-offset`)
 
@@ -833,15 +1002,41 @@ This is the pin's pipe made a mode. It is never a fallback for `Join::Extend` (0
 
 `offset_faces` with blends touching the asked faces runs as follows:
 
-1. **Identify** each blend (BL19). This reads `Definition::Blend`, with its `Section`.
-2. **Remove** it (BL19).
-3. **Offset** the faces (OF2, OF3).
-4. **Put each blend back** with its recorded `Section` and its size adjusted by the offset where
-   the blend is on an offset face. `Blend::offset` (OF1) gives the exact answer where the whole
-   round is offset.
+1. **Identify** each blend (LO6 as BL19 extends it). This reads `Definition::Blend` with its
+   `Section`, or recognises an exact class by certificate.
+2. **Choose by case**, from the definition alone:
+   - Both supports move by the same d, and OF1's identity holds (a constant circle on
+     non-B-spline supports, or an exact class): the blend face is offset exactly by
+     `Blend::offset`. It is not removed.
+   - Both supports move by the same d, and the identity does not hold (Smooth, Conic, Chord, a
+     law, B-spline supports): the blend face is offset as `Definition::Offset` of the blend (PK2).
+     An offset of G2-joined faces keeps G2, so a G2 round stays G2.
+   - Only some supports move: remove the blend (LO6 and BL19), offset the faces (OF2, OF3a), and
+     put the blend back with its recorded `Section` and its recorded size (Q5).
+3. A face not identified (only samples agree) is not removed. It is offset as an ordinary face.
 
-No `Circular` substitution happens. A blend whose definition is not stored and is not recognised
-exactly is put back as `Unproven` with the section recognition found, and a warning.
+No `Circular` substitution happens.
+
+**The step-10 gate measures both routes.** A G2 round whose supports all move by d is offset
+exactly and has contact order 3 at both rails by certificate. A G2 round where only one support
+moves is reblended with its recorded `Section`, with contact order 3 at both rails by certificate.
+
+## 6h. Move faces with their blends (`scx-blend`, ruling F)
+
+`scx-local` does no reblend (78 Q1). Translating or rotating faces that carry blends is an entry
+in `scx-blend`, which sits above `scx-local` in the layer graph:
+
+```rust
+pub fn move_faces(b: &Brep, faces: &[FaceId], motion: Rigid /* translate | rotate */,
+                  budget: &mut Budget, stop: &Stop) -> Result<Done<Moved>, BlendError>;
+```
+
+It identifies the blends that touch the moved faces (LO6 and BL19), removes them, moves the faces
+by 78's local move, and reblends each one with its recorded `Size` and `Section` through BL8c.
+Blends that lie wholly within the moved set move rigidly with it and are not rebuilt. Truths:
+
+- a moved block face with its rounds keeps the round volumes of the closed form;
+- moving a set and then moving it back gives the input within its bound.
 
 ## 7. Task table
 
@@ -849,200 +1044,245 @@ exactly is put back as `Unproven` with the section recognition found, and a warn
 completeness, an order-independence argument); Sonnet where the work is porting tests, mapping or
 plumbing.
 
-**Edges** names each new Cargo dependency. Each must be legal under `layers.txt` after LY3.
+**Edges** names each new Cargo dependency. Each must be legal under `layers.txt` after LY4.
 
-**Step-8 crates.** `scx-local` and `scx-taper` do not exist yet, and step 8 has no idiom note yet.
-75 says `scx-local` starts once BO12, BO25 and BR11 land (all three are built), and `scx-taper`
-once MK5 and BO12 land (both are built). A row here that "needs scx-local" waits on step 8
-creating that crate. Its face move, replace and delete must have a gap heal.
+**Step-8 crates.** `scx-local` and `scx-taper` are planned in 78 (LY3 creates them). A row here
+that "needs scx-local" waits on the 78 row named. Its face move, replace and delete must have a
+gap heal.
+
+**Unbuilt lower rows named here** (ruling I). These come from 73 and 75 (general SSI) and 77:
+- the general SSI march, its output, the Boolean stage and tracing: SM7, SM8, SM9 and SM6b;
+- the pcurve fitter on NURBS: FT5 and FT6;
+- the offset surface and the path sweep: 77's PK2 and PK3b;
+- certified G1 inner joins for MK11's n-sided fill: **MK11g, a new row to file in 75's table**.
+  Today MK11 proves only G0 sides, and its inner joins are `Within` or `Unproven`.
 
 | Id | Crate | Work | Needs | Edges | Model |
 |---|---|---|---|---|---|
-| LY3 | layers | `layers.txt`: `scx-blend` and then `scx-offset` after the step-8 crates (`scx-local`, `scx-taper`). Until step 8 adds them, the two lines go after `scx-step`, and step 8 inserts its crates above them. Both crates are created empty, with testkit test bodies | — | — | Sonnet |
-| BL1 | surface | `Definition::Blend`: supports, spine, `Size`, `Section`; `station(t)` certified by Krawczyk on the offset-surface system (no try-chain); a per-definition `OnceLock` station cache (R15); rigid and scale invariance; the station-count measure (§2.5) | — | — | Opus |
-| BL2 | surface | The section generator: `Section::{Chord, Circle, Smooth{G2,G3,G4; EqualArea, MiddleRadius}, Conic(Rho)}`, all in closed form in the section's plane; the equal-area root table in a `LazyLock` (pure in α); contact order n+1; the conic is new work | — | — | Opus |
-| BL3a | num | Port `fillet_section`'s intervals, series and Taylor models (`interval.rs`, `series.rs`, `tay.rs`, `feet_tm.rs`; about 2,800 lines) to `scx-num`, with their tests | — | — | Sonnet |
-| BL3 | surface | The blend net's certificate: per span with its uv region (04 row 93), and `to_nurbs(tolerance, budget, stop)` with the tolerance as a parameter (no `NetScope`); an edit recertifies its spans; `Unproven` where undecided | BL1, BL2, BL3a | surface → num (exists) | Opus |
-| BL4 | surface | Exact rounds decided before building: a predicate on the definition gives `ExactRound::{Plane, Cylinder, Cone, Sphere, Torus}` or `None` (replaces `c3_try_analytic` and the exact-class flags) | BL1 | — | Opus |
-| BL5 | make | Move `scx-make`'s `FilletSection` onto `Section`, and `fillet_sheets` onto `Definition::Blend` with BL4's exact rounds; `Curvature` is no longer `Unsupported` once BL2 lands | BL2, BL4 | — | Sonnet |
-| BL6 | blend | `trace`: chains, the two supports, and rails marched by certified steps (no halving on failure), ending at the face boundary, always (WR-609); knife-edge and cone-on-arc rules as geometry, not flags; `&Brep` | LY3, BL1, BL3 | blend → surface, brep, ssi | Opus |
-| BL7 | blend | The intersector: where a rail leaves its face and where the section meets neighbours (`Leave` records), from `scx-ssi`, with certified roots | BL6 | — | Opus |
-| BL8 | blend | Face insertion: plan, then one `Draft`; supports trimmed on the rails with exact pcurves where the kind gives one; `Made<BlendFace>` replaces the kernel face log; the blend definition is stored on the face; `blend` front, constant size | BL6, BL7 | blend → boolean, repair | Opus |
-| BL9 | blend | Corner step 1 (76): the classifier, the shared machinery, End OnEndFace, Join, Turn Mitre and the closed-form plane rounds; the Setback interface designed; every other event `Unsupported` by name | BL8, BL4 | — | Opus |
+| LY4 | layers | `layers.txt`: `scx-blend` and then `scx-offset`, after 78 LY3's step-8 crates (`scx-local`, `scx-taper`). Both crates are created empty, with testkit test bodies | 78 LY3 | — | Sonnet |
+| BL1 | surface | `Definition::Blend`: supports, spine, `Size` (including `ChordWidth`), `Section`. `station_in(t, &mut StationCache)` is certified by Krawczyk on the offset-surface system (no try-chain). The cache is owned by the caller and the definition holds none; `PartialEq` and `Clone` are over geometry only (R15). Rigid and scale invariance. Station solves are counted before and after (§2.5) | — | — | Opus |
+| BL2 | surface | The section generator: `Section::{Chord, Circle, Smooth{G2,G3,G4; EqualArea, MiddleRadius}, Conic(Rho)}`, all in closed form in the section's plane. The equal-area weight is an exact solve keyed by (order, α), with a memo local to the call; any table only seeds a certified refinement. Includes the pin's `tay.rs`. Contact order n+1. The conic is new work | — | — | Opus |
+| BL3 | surface | The blend net's certificate: per span with its uv region (04 row 93), including the pin's `feet_tm.rs`. `to_nurbs(tolerance, fit, budget, stop)`, where fit is exact, reduce or taper (61 F16) and there are no fit retries and no `NetScope`. The face carries the certified net as its surface and the definition as its record. An edit recertifies its spans. `Unproven` where undecided | BL1, BL2 | surface → num (exists) | Opus |
+| BL4 | surface | Exact rounds decided before building: a predicate on the definition gives `ExactRound::{Plane, Cylinder, Cone, Sphere, Torus}` or `None`. It replaces `c3_try_analytic`, the exact-class flag and the exact-round ops front's fallback to the sessions | BL1 | — | Opus |
+| BL5 | make | Move `scx-make`'s `FilletSection` onto `(Size, Section)`: `Radius` → `(Constant, Circle)`, `Chord` → `(ChordWidth, Circle)`, `Curvature` → `(Constant, Smooth{G2, EqualArea})`. Move `fillet_sheets` onto `Definition::Blend` with BL4's exact rounds. `Curvature` builds once BL2 lands | BL1, BL2, BL4 | — | Sonnet |
+| BL6 | blend | `trace` for constant size: chains, the two supports, and rails marched by certified steps (no halving on failure), ending at the face boundary, always (WR-609). Knife-edge and cone-on-arc rules are geometry, not flags. Takes `&Brep`. Ports the march from `fillet_solver` and the analytic constant cases from `fillet_standard_solver`; law tracing (`fillet_custom_solver`) is BL17 | LY4, BL1, BL3 | blend → surface, brep, ssi, bodyq | Opus |
+| BL7a | blend | The intersector on analytic supports and boundaries: where a rail leaves its face, and where the section meets neighbours (`Leave` records), with certified roots, through `scx-ssi`'s built analytic pairs | BL6 | — | Opus |
+| BL7n | blend | The intersector where a support or neighbour is NURBS or procedural | BL7a; SM7, SM8, SM6b | — | Opus |
+| BL8a | blend | The plan, ported from `FE/`'s chain selection and work order: chains, trace, overflow (BL16) and corner events, as a `&Brep` read with no session state | BL6, BL7a | blend → boolean, repair | Opus |
+| BL8b | blend | Blend face geometry from `fillet_geom` (surface from the definition, end ribs) and supports trimmed on the rails, with exact pcurves where the support is analytic | BL8a, BL3 | — | Opus |
+| BL8c | blend | Insertion in one `Draft`. `Made<BlendFace>` replaces the kernel face log, and the blend definition is stored on the face. The `blend` front, constant size, analytic supports | BL8b | — | Opus |
+| BL8n | blend | Insertion on NURBS supports: pcurves by the fitter, point-in-face reads | BL8c, BL7n; FT5, FT6 | — | Opus |
+| BL9 | blend | Corner step 1 (76) on analytic supports. The total `classify` (exhaustive `match`, `CornerRoute`, reading `fillet_classification`), the shared machinery, End OnEndFace, Join, Turn Mitre and the closed-form plane rounds. The Setback interface is designed from BL21's cases. Every other event is routed `ViaSetback` or, until BL14d lands, `Unsupported` by name | BL8c, BL4, BL21 | — | Opus |
+| BL9n | blend | Turn Mitre and Join on curved supports, where they need the general marcher (76 Q3) | BL9, BL7n | — | Opus |
 | BL10 | blend | Corner step 2: End RunsOut and AtSmooth | BL9 | — | Opus |
 | BL11 | blend | Corner step 3: Mixed, absorbing the old 3×2 | BL9 | — | Opus |
 | BL12 | blend | Corner step 4: CliffJoin, with the cliff overflow (no flag) | BL9, BL16 | — | Opus |
 | BL13 | blend | Corner step 5: Ball; the session and closed-form builders as one (no F12 try) | BL9 | — | Opus |
-| BL14 | blend | Corner step 6: Setback G1, then G2, with MK11's n-sided fill; G1 certified, G2 `Unproven` with its curvature-jump bound; G2 beside a curved face becomes G1 with a warning, refused only under `hard_g2`; re-capture the G2 cases first (76 Q1, Q6) | BL9 | — | Opus |
-| BL15 | blend | Corner step 7: Chamfer corners (Mitre, Facet), Swept turn, roll-over (classified from the plan, no second pass), End Open | BL9, BL16 | — | Opus |
-| BL16 | blend | Overflow: `plan_overflow` from the trace's `Leave` records; ordered builds; no copy and no `OVERFLOW_GOES_FIRST`; rail-leaves-face builds the overflow, never refuses it | BL7, BL8 | — | Opus |
-| BL17 | blend | Sizes and sections: `Section::Chord` and chamfers (`Distances`, `DistanceAngle`), `Size::Law` (the law checked against room by certified bound, not 32 stations), Smooth and Conic sections from BL2 on straight runs; corner cells for Conic `Unsupported` | BL8, BL2 | — | Opus |
-| BL18 | blend, difftest | The ops front and queries (`band_room`, `carried_faces`, `tangent_chain`, `edges_share_wedge` as `&Brep` reads); the fillets corpus (326 cases) in the difftest, judged by outcome, with each corner class built or `Unsupported` by name: the step-9 gate | BL9 | — | Sonnet |
-| BL19 | local | `identify` (stored definition first, then BL4 with a certificate) and `remove` (neighbours extended exactly, or recertified; never `grow_face` without a bound); ring chains as geometry, not a flag | BL1, BL3, BL4; step 8's `scx-local` | local → surface (exists) | Opus |
-| BL20 | record | Write and read `Definition::Blend` in records (`blend_definition::{definitions, adopt}`), subject to Q4 | BL1; Q4 | — | Sonnet |
-| OF1 | surface | `Blend::offset(d)`: the offset of a blend definition is the blend of the offset supports, with size r ± d and the same `Section` (pin `procedural_blend/offset.rs:40`, `:201-208`); `Collapses` when r − d ≤ 0 | BL1, PK2 | — | Opus |
-| OF2 | offset | Offset faces by kind: closed form for analytic kinds (can start after LY3); `Definition::Offset` (PK2) and OF1 otherwise; `Collapses` named | LY3; PK2 and OF1 for non-analytic | offset → surface, brep | Opus |
-| OF3 | offset | The executive with `Join::Extend`: edge meets by `scx-ssi`, gap closes, crossing loops always resolved (no flag), cells selected in BO12's merge; reach with a budget (no `MAX_*` refusals); no pipe; `Unsupported::Join` | OF2 | offset → ssi, boolean | Opus |
-| OF4 | offset | `Join::Round`: slabs, tubes (cylinder, torus, PK3b pipe) and balls, unioned by `boolean_all`; the Steiner truths | OF2; PK3b for curved edges | offset → make | Opus |
-| OF5 | offset | `shell`, `thicken(Thicken)`, `offset_sheet`, thin features and wall room, with typed `WallTooThin`; ports the `O/offset/tests.rs` tests that assert volumes and areas | OF3 | — | Sonnet |
-| OF6 | offset | Reblend: blends identified or read (BL19), removed, the faces offset, and the blends put back with their recorded `Section`: the step-10 gate | OF3, BL19, BL8, BL17 | offset → blend, local | Opus |
+| BL14a | blend | Corner step 6a: the Setback geometry from `BL/blend_setback` (setback, spring, qp, saddle, curved) and the scale search. Either the bracket is proved monotone, or the result is `Unproven` and says the scale is not proved (F15) | BL9 | — | Opus |
+| BL14d | blend | Corner step 6b: the Setback's last step, one N-sided fill (MK11 as built), giving `Unproven` with G0 sides proved and no other accuracy claimed (R16). From here on, `ViaSetback` routes build | BL14a | blend → make | Opus |
+| BL14b | blend | Corner step 6c: the G1 fill with its certificate (`certify`) | BL14a; MK11g | — | Opus |
+| BL14c | blend | Corner step 6d: G2. `Unproven` with a certified curvature-jump bound or none. G2 beside a curved face becomes G1 with a warning, and is refused only under `ContinuityDemand::RefuseBelowG2`. G2 needs fit exact (F16) | BL14b, BL21 | — | Opus |
+| BL14e | blend | Corner step 6e: the 13 F11 reasons `classify_setback` returns `None` for, each built by the Setback or its N-sided fill. One sub-row per group: unequal radii; chord, variable and law rounds; a curved edge between planes; mixed kinds; G2 beside a curved face; the rest, as named in 61 F11. B-spline faces wait on BL8n | BL14d; BL8n for B-spline faces | — | Opus |
+| BL15 | blend | Corner step 7: Chamfer corners (Mitre, Facet) where the closed form holds, Swept turn, the corner roll-over (classified from the plan and `Leave` records, no second pass), End Open | BL9, BL16 | — | Opus |
+| BL16 | blend | Overflow: `plan_overflow` from the trace's `Leave` records, with ordered builds. No copy, no `overflow_first`, no `OVERFLOW_GOES_FIRST`. Where a rail leaves its face, the overflow is built, never refused. Analytic now; NURBS cases follow BL7n | BL7a, BL8c | — | Opus |
+| BL17 | blend | Sizes and sections: `Section::Chord` and chamfers (`Distances`, `DistanceAngle`), `ChordWidth`, `Size::Law` (traced as in `fillet_custom_solver`; the law is checked against the room by a certified bound, not 32 stations), and Smooth and Conic sections from BL2 on straight runs. Conic corner cells are `Unsupported` (04, 11-27) | BL8c, BL2 | — | Opus |
+| BL18 | blend, difftest | The ops front and its queries as `&Brep` reads: `band_room`, `carried_faces`, `tangent_chain`, `edges_share_wedge`, `edge_faces_along*`, `without_splits_at_picks` with no copy. The `Refusal` mapping becomes `BlendError` with named sizes. The fillets corpus (326 cases) goes in the difftest, with the pin run under `UpstreamFixes::all()`. It is a progress count at BL9. **It is the step-9 gate** once every corner row lands, with three conditions: `classify` is total by construction; each case is built, routed through the Setback, or `Unsupported` only where the N-sided fill is not built; and every result that moves from the pin is checked against the truth named for its class in §8. The corpus includes BL21's re-captured G2 cases and 76 Q6's goldens with models | BL9 (count); gate: BL9n-BL17, BL14a-e, BL21-BL26 | — | Sonnet |
+| BL19 | local | Extend 78's LO6 entry (one entry, one signature; ruling B). Identify reads the stored definition first, then uses BL4 with a certificate; a face only samples agree with is not identified. Remove extends neighbours exactly or recertifies them, never `grow_face` without a bound. Ring chains are geometry, not a flag | 78 LO6, BL1, BL3, BL4 | local → surface (exists) | Opus |
+| BL20 | record | Write and read `Definition::Blend` in `scx-record` exactly (01's row) (`blend_definition::{definitions, adopt}`) | BL1 | — | Sonnet |
+| BL21 | blend, difftest | Re-capture the G2 cases (76 Q1) and rerun the goldens with the upstream models (76 Q6), as side-channel counts that are not committed. Read `blend_setback_open`. This feeds BL9's Setback interface (04 11-28) | — | — | Sonnet |
+| BL22 | blend | Chamfer corners the pin sends to old patches: F4 (a declined chamfer corner left as the 3x3), F14 (four or more non-coplanar chamfers; three of both convexities refused), and the generalised chamfer (#2345, #2348; 61 §0.7, new work). Closed form where it holds, otherwise routed through the Setback's N-sided fill | BL15, BL14d | — | Opus |
+| BL23 | blend | Full rounds, where the rails meet (`BL/fillet_geom/p1.rs:2518`, `law_radii.rs`), and law-curve intersection (01's `scx-blend` row) | BL17 | — | Opus |
+| BL24 | blend | Separated ends (`separated_end_passes`, 1,226 lines; 76 Q4) as a `classify` case: built, or routed `ViaSetback` | BL9, BL14d | — | Opus |
+| BL25 | blend | The tangent roll-over along a whole chain (`fillet_tangent_rollover`, 76 Q5; tests in `tangent_rollover.rs`), planned from the trace and distinct from BL15's corner roll-over | BL16 | — | Opus |
+| BL26 | blend | Fit modes through the ops front: exact, reduce and taper as a caller's choice on `to_nurbs` (BL3), with no fit retries. A G2 face asked with reduce or taper answers by name (F16) | BL3, BL8c | — | Sonnet |
+| BL27 | blend | `move_faces` (translate, rotate) with reblend (§6h; ruling F) | BL19, BL8c, BL17; 78's local move | blend → local | Opus |
+| OF2a | surface | Analytic surface offsets in closed form: plane, cylinder, cone, sphere, torus, with `Collapses` named. One function, called by 78's LO4 and by OF2 (ruling C). No blend dependency | — | — | Sonnet |
+| OF1 | surface | `Blend::offset(d)`, exact only for `Section::Circle` with constant size on non-B-spline supports, and for BL4's exact classes: the blend of the offset supports (by OF2a), radius r ± d. `Collapses` when r − d ≤ 0. Any other blend answers `NoIdentity` (pin `procedural_blend/offset.rs` header) | BL1, BL4, OF2a | — | Opus |
+| OF2 | offset | Offset faces by kind, with a distance per face (new): OF2a for analytic kinds, OF1 where its identity holds, `Definition::Offset` (PK2) for everything else, including other blends. `Collapses` named. The fixed paths of `offset_extension_as_itself` and `offset_extension_from_base` are the only paths | LY4, OF2a; PK2 and OF1 for the rest | offset → surface, brep | Opus |
+| OF3a | offset | The executive with `Join::Extend` on analytic edge meets: edge meets by `scx-ssi`'s built pairs, gap closes, crossing loops resolved (always on in the pin), cells selected in BO12's merge. Reach has a budget (no `MAX_*` refusals). No pipe; `Unsupported::Join`. `outline_touch` as a read | OF2 | offset → ssi, boolean | Opus |
+| OF3n | offset | Edge meets and gap closes on NURBS and procedural faces | OF3a; SM7, SM8, SM9 | — | Opus |
+| OF4 | offset | `Join::Round`: slabs, tubes (cylinder, torus) and balls, joined outward and subtracted inward (erosion). The subset-boundary rule of §6f. Pieces are placed only at gaps and closed with one merge. The Steiner truths on convex bodies, plus the L-prism concave truth. Merge pieces and time are counted | OF2 | offset → make, boolean | Opus |
+| OF4n | offset | Tubes on curved edges other than lines and circles, by the PK3b pipe | OF4; PK3b | — | Opus |
+| OF5 | offset | `shell`, `thicken(Thicken)`, `offset_sheet`, thin features and wall room, with typed `WallTooThin`. Ports the `O/offset/tests.rs` tests that assert volumes and areas | OF3a | — | Sonnet |
+| OF6 | offset | Offset with blends (§6g): the route is chosen by case (exact offset, `Definition::Offset` of the blend, or remove and reblend with the recorded `Size` and `Section`). Faces not identified are offset as ordinary faces. **The step-10 gate**, measured on both routes | OF3a, OF1, BL19, BL8c, BL17; PK2 | offset → blend, local | Opus |
 | OF7 | offset | `offset_surface` and `certified_offset_net` fronts on PK2 | PK2 | — | Sonnet |
 
 ### 7.1 Graph and critical path
 
 ```
-LY3 ─────────────────────────────┬─> BL6 ──> BL7 ──┬─> BL8 ──┬─> BL9 ──┬─> BL10, BL11, BL13
-BL3a ──┐                         │                 │         │         ├─> BL14  (Setback; the app switch)
-BL1 ───┼─> BL3 ──────────────────┘                 └─> BL16 ─┤         ├─> BL12 (with BL16)
-BL2 ───┘                                                     │         ├─> BL15 (with BL16)
-BL1 ──> BL4 ──> BL5 (with BL2)          BL4 ──> BL9          │         └─> BL18 (corpus gate)
-                                                             └─> BL17 (with BL2)
-BL1, BL3, BL4 + step-8 scx-local ──> BL19 ──┐
-BL1 ──> BL20 (Q4)                           │
-PK2 ──> OF1 (with BL1);  PK2 ──> OF7        │
-LY3 ──> OF2 ──> OF3 ──┬─> OF5               │
-            └─> OF4   └─> OF6 <─────────────┘  (and BL8, BL17)
+78 LY3 ──> LY4 ──────────────┬─> BL6 ──> BL7a ──┬─> BL8a ──> BL8b ──> BL8c ──┬─> BL9 ──┬─> BL10, BL11, BL13
+BL1 ──┬─> BL3 ───────────────┘                  │                           │         ├─> BL14a ──> BL14d ──> BL14e
+BL2 ──┘                                         └─> BL16 (with BL8c) ───────┤         │      └──> BL14b (MK11g) ──> BL14c
+BL1 ──> BL4 ──> BL5 (with BL2)    BL4 ──> BL9   BL21 ──> BL9                │         ├─> BL12, BL15 (with BL16) ──> BL22
+                                                                            │         ├─> BL24; BL9n (with BL7n)
+SM7, SM8, SM6b ──> BL7n ──> BL8n (FT5, FT6) ──> BL14e B-spline              ├─> BL17 ──> BL23
+                                                                            ├─> BL25 (via BL16); BL26
+                                                                            └─> BL18 (count at BL9; gate when all corner rows land)
+78 LO6 + BL1, BL3, BL4 ──> BL19 ──┬─> BL27 (with BL8c, BL17)
+BL1 ──> BL20                      │
+OF2a ──> OF1 (with BL1, BL4)      │
+PK2 ──> OF7                       │
+LY4 + OF2a ──> OF2 ──> OF3a ──┬─> OF5
+      └─> OF4 ──> OF4n (PK3b) ├─> OF3n (SM7, SM8, SM9)
+                              └─> OF6 <──┘  (and OF1, BL8c, BL17, PK2)
 ```
 
-- **Critical path for step 9:** BL1 → BL3 → BL6 → BL7 → BL8 → BL9 → BL14 and BL18.
-- **Critical path for step 10:** that path, then BL19 (with step 8's `scx-local`), then OF6.
+- **Critical path to the step-9 gate:** BL1 → BL3 → BL6 → BL7a → BL8a → BL8b → BL8c → BL9 →
+  BL14a → BL14d → BL14e. In parallel, two chains decide when the gate closes:
+  - BL14b and BL14c wait on MK11g;
+  - BL8n and BL14e's B-spline group wait on SM7, SM8, SM6b, FT5 and FT6.
+  The gate (BL18) closes when the last of these lands. BL21 must land before BL9.
+- **Critical path to the step-10 gate:** BL8c and BL17 from the step-9 path, 78's LO6 → BL19,
+  OF2a → OF2 → OF3a, and PK2 (for G2 rounds whose supports all move). All of these lead to OF6.
+  The step-10 gate does not wait for the step-9 corner tail (BL10 to BL26).
 
-**Can start now:** LY3, BL1, BL2 and BL3a. They wait on nothing; PK1, FT3 and FT7 are built.
+**Can start now:** BL1, BL2, BL21 and OF2a. They wait on no unbuilt row. 77's PK2 and PK3b can
+also start now (they need PK1 and FT7, both built). LY4 is a one-line change that follows 78's LY3
+as soon as LY3 lands. BL3, BL4 and BL20 follow BL1 (and BL2, for BL3).
 
 **Waits on:**
 
-- BL3 waits on BL1, BL2 and BL3a.
-- BL4 waits on BL1.
-- BL5 waits on BL2 and BL4.
-- BL6 waits on LY3, BL1 and BL3.
-- BL7 waits on BL6.
-- BL8 waits on BL6 and BL7.
-- BL9 waits on BL8 and BL4.
-- BL10, BL11, BL13 and BL14 wait on BL9.
-- BL12 and BL15 wait on BL9 and BL16.
-- BL16 waits on BL7 and BL8.
-- BL17 waits on BL8 and BL2.
-- BL18 waits on BL9.
-- BL19 waits on BL1, BL3, BL4 and step 8's `scx-local`.
-- BL20 waits on BL1 and Q4.
-- OF1 waits on BL1 and 77 PK2.
-- OF2 waits on LY3 for the analytic kinds; on PK2 and OF1 for the rest.
-- OF3 waits on OF2.
-- OF4 waits on OF2; on 77 PK3b for curved edges.
-- OF5 waits on OF3.
-- OF6 waits on OF3, BL19, BL8 and BL17.
-- OF7 waits on PK2.
-
-77's PK2 and PK3b can both start now (they need PK1 and FT7, both built). They are not built
-yet.
+- BL3 waits on BL1 and BL2.
+- BL4 waits on BL1. BL5 waits on BL1, BL2 and BL4.
+- BL6 waits on LY4, BL1 and BL3. BL7a waits on BL6. BL7n waits on BL7a, SM7, SM8 and SM6b.
+- BL8a waits on BL6 and BL7a. BL8b waits on BL8a and BL3. BL8c waits on BL8b. BL8n waits on BL8c,
+  BL7n, FT5 and FT6.
+- BL9 waits on BL8c, BL4 and BL21. BL9n waits on BL9 and BL7n.
+- BL10, BL11, BL13 and BL14a wait on BL9. BL14d waits on BL14a. BL14b waits on BL14a and MK11g.
+  BL14c waits on BL14b and BL21. BL14e waits on BL14d, and on BL8n for its B-spline group.
+- BL12 and BL15 wait on BL9 and BL16. BL22 waits on BL15 and BL14d.
+- BL16 waits on BL7a and BL8c. BL17 waits on BL8c and BL2. BL23 waits on BL17.
+- BL24 waits on BL9 and BL14d. BL25 waits on BL16. BL26 waits on BL3 and BL8c.
+- BL18 counts from BL9, and is the gate once BL9n to BL17, BL14a to BL14e and BL21 to BL26 land.
+- BL19 waits on 78's LO6, BL1, BL3 and BL4. BL20 waits on BL1.
+- BL27 waits on BL19, BL8c, BL17 and 78's local move.
+- OF1 waits on BL1, BL4 and OF2a. OF2 waits on LY4 and OF2a; on PK2 and OF1 for the rest.
+- OF3a waits on OF2. OF3n waits on OF3a, SM7, SM8 and SM9.
+- OF4 waits on OF2. OF4n waits on OF4 and PK3b.
+- OF5 waits on OF3a. OF6 waits on OF3a, OF1, BL19, BL8c, BL17 and PK2. OF7 waits on PK2.
 
 ## 8. Truth tests per task
 
+Every row also has its result contract run by its tests (R17). Counts of added work (station
+solves, merge pieces, evaluations) are taken by side-channel before and after, and are not
+committed.
+
 | Task | Truths (assert geometry, not the pin's output) | Pin tests to port that assert outcome |
 |---|---|---|
-| LY3 | the layer check passes with both crates present | — |
-| BL1 | the station of a constant round between two planes at angle α is at the closed-form centre; rigid and scale invariance; the station is certified (its box contains the root) | `BL/fillet_section/station.rs` tests asserting feet |
-| BL2 | contact order n+1; Meusnier; the equal-area law at three angles; the middle radius 1.38860; the conic's implicit equation; cos(θ/2) = 3/5 gives the circle; ρ = √2 − 1 at a square edge (double-double); chord = ruled chamfer | `section.rs` tests asserting geometry; not the memo-size test (`:2653`) |
-| BL3a | the ported numerics' own tests (enclosure holds, widths shrink) | `interval.rs`, `series.rs`, `tay.rs` tests |
-| BL3 | the certified bound ≥ the sampled distance on every span; an edit recertifies only the touched spans; a cylinder round's net is within bound of the cylinder | `certificate.rs` tests asserting bounds |
+| LY4 | the layer check passes with both crates present | — |
+| BL1 | the station of a constant round between two planes at angle α is at the closed-form centre; rigid and scale invariance; the station is certified (its box contains the root); a cache hit equals a fresh solve | `BL/fillet_section/station.rs` tests asserting feet |
+| BL2 | contact order n+1; Meusnier; the equal-area law at three angles and two orders; the middle radius 1.38860; the conic's implicit equation; cos(θ/2) = 3/5 gives the circle; ρ = √2 − 1 at a square edge (double-double); chord = ruled chamfer | `section.rs` and `tay.rs` tests asserting geometry; not the memo-size test (`:2653`) |
+| BL3 | the certified bound ≥ the sampled distance on every span; an edit recertifies only the touched spans; a cylinder round's net is within bound of the cylinder; reduce and taper either hold the asked continuity or answer by name | `certificate.rs` and `feet_tm.rs` tests asserting bounds |
 | BL4 | plane-plane gives a cylinder; plane and perpendicular cylinder give a torus; three planes give a sphere at the corner; a non-exact case gives `None` | `fillet_exact` tests asserting kind |
-| BL5 | `fillet_sheets` results unchanged in kind and size; `Curvature` now builds | scx-make's existing tests |
+| BL5 | `Radius` and `Chord` sheets keep their kind and size (the chord width w gives r = w/(2cos(θ/2))); `Curvature` builds with contact order 3 | scx-make's existing tests |
 | BL6 | rails on the supports within bound; rails end on the face boundary; knife edge (angle → 0) handled or a named cause; cone on an arc is exact | solver tests asserting rail geometry |
-| BL7 | `Leave` points on both the rail and the boundary, within bound | `fillet_intersector` tests asserting points |
-| BL8 | one block edge: volume loss (1 − π/4) r² L; area by closed form; contract passes; `Made` names every face | `tests/blend.rs` single-edge cases |
-| BL9 | Join of two plane rounds is a plane round; Mitre is the bisector plane; End on an end face is the closed-form curve; the 263 step-1 corpus cases built; the rest `Unsupported` by name | `tests/blend.rs` and `blend_chamfer_corner.rs` cases of those events |
+| BL7a, BL7n | `Leave` points on both the rail and the boundary, within bound | `fillet_intersector` tests asserting points |
+| BL8a-c, BL8n | one block edge: volume loss (1 − π/4) r² L; area by closed form; `Made` names every face; on a NURBS support (BL8n) the pcurve lies within its bound | `tests/blend.rs` single-edge cases |
+| BL9, BL9n | Join of two plane rounds is a plane round; Mitre is the bisector plane; End on an end face is the closed-form curve; `classify` returns a route for every vertex of the corpus (totality is by the `match`, this only exercises it) | `tests/blend.rs` and `blend_chamfer_corner.rs` cases of those events |
 | BL10 | a round that runs out on a smooth face ends on the face's tangent line | `round_runs_out_past_its_side_edge.rs`, `round_ending_at_a_slight_bend.rs` |
 | BL11 | Mixed corners of convex and concave edges meet the closed-form patch boundaries | old 3×2 cases asserting volume |
 | BL12 | the cliff join's volume against the closed form on a stepped block | `blend_overflow_first.rs` |
 | BL13 | equal-radius three-edge block corner is a sphere octant; unequal radii give a certified patch | Ball cases asserting volume |
-| BL14 | Setback G1 tangent-continuous by certificate; G2 `Unproven` with its bound; G2 beside a curved face gives G1 with a warning, or `Refused` under `hard_g2` | the re-captured G2 cases (76 Q1) |
-| BL15 | facet chamfer corner is planar; Swept turn is a swept round of the turn; roll-over volume is the closed form on #10876's fixture; End Open leaves the named hole | `tangent_rollover.rs`, `turn_over.rs`, `blend_hollow.rs` |
-| BL16 | two orders of overflowing rounds give the same body (bits); rolled volume by closed form | `blend_overflow_first.rs`, `blend_crossing.rs` |
+| BL14a | setback points at the closed-form distances on a block corner; the scale search's bracket is proved, or the result says it is not | `blend_setback` scale tests asserting geometry |
+| BL14d | the N-sided fill's sides lie on the setback boundary (G0, proved); the result is `Unproven` with no other claim | — (new) |
+| BL14b | Setback G1 tangent-continuous at every boundary by certificate | the re-captured G1 cases |
+| BL14c | G2 `Unproven` with a certified bound or none; G2 beside a curved face gives G1 with a warning, or is refused under `RefuseBelowG2` | the re-captured G2 cases (BL21) |
+| BL14e | each F11 group: the corner is built (G0 proved at least), never the old patch | the pin's F11 cases asserting volume |
+| BL15 | facet chamfer corner is planar; Swept turn is a swept round of the turn; corner roll-over volume is the closed form on #10876's fixture; End Open leaves the named hole | `turn_over.rs`, `blend_hollow.rs` |
+| BL16 | rolled volume and area by closed form on a block whose round exceeds the neighbour's width | `blend_overflow_first.rs`, `blend_crossing.rs` |
 | BL17 | chord equals chamfer; distance-angle chamfer by trigonometry; a linear law round's volume by integration; Smooth round on a straight run has contact order n+1 | `tests/blend.rs` chamfer and variable cases |
-| BL18 | the corpus gate: every case built or `Unsupported` by name; none refused for a class | `kernel_cases.rs` |
-| BL19 | identify reads the stored section exactly; remove then re-blend gives the input back within its bound; a grown face is certified | `fillet_removal` tests asserting volume |
+| BL18 | every corpus case built, routed through the Setback, or `Unsupported` only where the N-sided fill is not built; none refused for a class; every result that moves from the pin passes its class's truth above | `kernel_cases.rs` |
+| BL19 | identify reads the stored section exactly; a sample-only face is not identified; remove then re-blend gives the input back within its bound; a grown face is certified | `fillet_removal` tests asserting volume |
 | BL20 | write then read gives the same definition bit for bit | `O/blend_definition.rs` tests |
-| OF1 | the offset of a constant round between planes is the round of r ± d; r − d ≤ 0 gives `Collapses` | `procedural_blend/offset.rs` tests |
-| OF2 | the offset of a plane, sphere, cylinder and torus matches the closed form; collapse named | `OF/offset_geometry_creation.rs` tests asserting geometry |
-| OF3 | an offset block by d (extend) has volume (a + 2d)(b + 2d)(c + 2d); an inward offset past half the least width is empty or `Collapses`; crossing loops resolved | `O/offset/tests.rs` volume cases |
-| OF4 | the Steiner formula for blocks and cylinders | — (new) |
+| BL21 | — (measurement; side-channel counts) | — |
+| BL22 | four non-coplanar chamfers meet in a corner whose faces lie on the chamfer planes or a fill with G0 proved; a both-convexity triple is built, not refused | `blend_chamfer_corner.rs` |
+| BL23 | a full round between parallel planes at gap 2r is a half cylinder | `law_radii.rs` tests asserting geometry |
+| BL24 | separated ends meet their end faces on the closed-form curves | — (new; 76 Q4 found no corpus case) |
+| BL25 | the whole-chain tangent roll-over volume by closed form | `tangent_rollover.rs` |
+| BL26 | a G2 face with reduce or taper answers by name; with exact it builds | — |
+| BL27 | a moved block face with its rounds keeps the closed-form round volumes; move and move back gives the input within its bound | — (new) |
+| OF2a | the offset of a plane, sphere (r ± d), cylinder, cone and torus (minor radius r ± d) matches the closed form; collapse named | `OF/offset_geometry_creation.rs` analytic tests |
+| OF1 | the offset of a constant circular round between planes is the round of r ± d; r − d ≤ 0 gives `Collapses`; a Smooth round gives `NoIdentity` | `procedural_blend/offset.rs` tests |
+| OF2 | per-face distances give the closed-form surfaces; a non-identity blend's offset is within its PK2 bound | `OF/offset_geometry_creation.rs` tests asserting geometry |
+| OF3a, OF3n | an offset block by d (extend) has volume (a + 2d)(b + 2d)(c + 2d); an inward offset past half the least width is empty or `Collapses`; crossing loops resolved | `O/offset/tests.rs` volume cases |
+| OF4, OF4n | the Steiner formula for convex blocks and cylinders; the L-prism concave volume (§6f.2); an inward rounded block offset is the shrunk block | — (new) |
 | OF5 | shelled-block and thickened-sheet volumes; `Thicken::Both` symmetric | `O/offset/tests.rs` shell and thicken cases; `offset_history.rs` |
-| OF6 | **the step-10 gate:** a G2 round, offset and reblended, has contact order 3 at both rails by certificate; a conic round stays conic with the same ρ | `offset_faces.rs` reblend tests asserting outcome (not the `Circular` push) |
+| OF6 | **the step-10 gate:** a G2 round with all supports moved, offset exactly, and a G2 round with one support moved, reblended, both have contact order 3 at both rails by certificate; a conic round stays conic with the same ρ | `offset_faces.rs` reblend tests asserting outcome (not the `Circular` push) |
 | OF7 | PK2's truths through the front | `offset_surface.rs` (4 tests) |
 
 ## 9. Open questions
 
-- **Q1. Where does the blend definition live?** This note puts it in `scx-surface` (with 01's area
-  table), not in `scx-blend`. That lets recognition (`scx-local`) and the offset of a definition
-  read it.
-  - Against: about 30,000 pin lines move into `scx-surface`, which grows a lot.
-  - The alternative is a small `scx-blend-surface` crate below `scx-local`. That needs a 01
-    amendment.
-- **Q2. Is there one corner classifier, or one per event?** R11 says one `classify` with one
-  builder per event. 76's shared machinery (10,501 lines) suggests the builders share a plan
-  type. Does that plan belong in `scx-blend` or in a corner submodule with its own error type?
-- **Q3. The End three-edge cap.** 76 Q2 has 5 corpus cases reaching the old Coons patch
-  (`p3.rs:2155`).
-  - This note answers them `Unsupported::Corner { End, ThreeEdgeCap }` until BL10.
-  - Should BL10 build it as an n-sided fill (MK11), or as a closed-form cap where the three
-    supports are planes?
-- **Q4. Do records store the blend definition exactly?** This is 04 §6 (#13789). If not, BL20 is
-  dropped and BL19 recognises the face by certificate only, so reblend of an imported round is
-  `Unproven` where the certificate fails.
-- **Q5. Size adjustment on reblend.** When only some of a blend's support faces are offset, is the
-  put-back size the recorded size, or the recorded size ± d? The pin keeps the size (`rb.size`,
-  `offset_faces.rs:1110`).
-  - This note keeps the recorded size, and uses `Blend::offset` only when both supports are
-    offset by the same d.
-- **Q6. Is `hard_g2` a bool or an enum?** 04 (11-27) calls it a typed hard-G2 option.
-  - A `ContinuityDemand { AcceptG1Fill, RefuseBelowG2 }` enum reads better than a bool, and leaves
-    room for G3.
-- **Q7. The roll-over without a second pass.** The pin found the roll-over from refusals (#10876,
-  #19476, #19505).
-  - This note classifies it from the plan (a concave chain meeting a rounded convex chain).
-  - BL15 must show that the classifier finds every corpus roll-over. If it misses one, is the
-    answer `Unsupported` (the gate allows it), or does the classifier need the trace's `Leave`
-    records too?
-- **Q8. Which join does `shell` use by default?** The pin has only extend (with the pipe as a
-  fallback). Should `shell` and `thicken` take `Join` explicitly, or default to `Extend`?
-  - This note makes `Join` a required parameter, so the caller always names it.
+Answers marked **Answered 11-29** follow review-80, as accepted by the coordinator's ruling L.
+Questions that belong to the owner stay open.
+
+- **Q1. Where does the blend definition live?** **Answered 11-29:** in `scx-surface`, as 01
+  places procedural definitions. There is no new crate. The growth is split by module, and
+  dropping BL3a's duplicate trims it.
+- **Q2. Is there one corner classifier, or one per event?** **Answered 11-29:** one total
+  `classify` with one plan type, in a corner module of `scx-blend`, with its own `CornerError`.
+  Builders share the plan. They do not fall back to each other.
+- **Q3. The End three-edge cap** (76 Q2, 5 corpus cases reaching the old Coons patch at
+  `p3.rs:2155`). **Answered 11-29 (ruling H):** where all three supports are planes, a
+  closed-form cap comes first. Otherwise the cap is routed through the Setback's N-sided fill
+  (`Unproven`). It is `Unsupported` only until BL14d lands.
+- **Q4. Do records store the blend definition exactly?** **Answered 11-29 for `scx-record`:**
+  yes, by 01's row (exact procedural records), so BL20 does not wait. **Open (owner, 04 §6,
+  #13789):** whether `scx-import-sc` recovers a definition from a pin record. If it does not, an
+  imported round without a stored definition is identified only by BL4's certificate, or not at
+  all, and is then offset as an ordinary face.
+- **Q5. Size on reblend.** **Answered 11-29:** when only some supports move, the blend is put back
+  at its recorded size (as the pin does, `rb.size`, `offset_faces.rs:1110`). When all supports
+  move by the same d, the face is offset, not reblended: exactly by OF1 where its identity holds,
+  otherwise by `Definition::Offset`.
+- **Q6. Is `hard_g2` a bool or an enum?** **Answered 11-29:** an enum,
+  `ContinuityDemand { AcceptG1Fill, RefuseBelowG2 }`.
+- **Q7. The roll-over without a second pass.** **Answered 11-29:** it is classified from the plan
+  plus the trace's `Leave` records. A miss is `Unsupported` by name and counted, and is then
+  fixed by extending the classifier, never by a second pass.
+- **Q8. Which join does `shell` use by default?** **Answered 11-29:** none. `Join` is a required
+  parameter with no `Default`.
 
 ## 10. Against this plan
 
-- **It is a big step.** About 150,000 pin lines become `scx-blend`, plus 30,000 into
-  `scx-surface`. Deciding instead of retrying (R11, R12) means the classifiers must be complete
-  where the pin's retries patched gaps found case by case. Where they are not, the answer is
-  `Unsupported`, and the corpus gate (BL18) counts those answers. Expect a long tail.
-- **The order of 76 puts the app switch late.** The app switch waits on BL14, the Setback. Users
-  keep the pin's blend until then.
-- **Certified steps may cost more than halving on easy cases.** BL6 measures stations and units
+- **It is a big step.** About 150,000 pin lines become `scx-blend`, plus about 30,000 into
+  `scx-surface`. Deciding instead of retrying (R11, R12) means the classifier must be complete
+  where the pin's retries patched gaps case by case. `classify` is total by construction. Where
+  an event is not built, the corner goes through the Setback's N-sided fill (`Unproven`), so the
+  long tail shows up as `Unproven` corners, counted by BL18, rather than as refusals.
+- **The gate waits on unbuilt lower rows.** The step-9 gate needs MK11g for certified G1 and needs
+  the general SSI and NURBS pcurve rows for B-spline supports. Analytic work goes first, so most
+  of the corpus is built early, but the gate closes only when those rows land.
+- **The order of 76 puts the app switch late.** The app switch waits on the Setback (BL14a to
+  BL14d). Users keep the pin's blend until then.
+- **Certified steps may cost more than halving on easy cases.** BL6 counts stations and units
   before and after, on the corpus (the regression rule).
-- **Recognition in `scx-local` below `scx-blend` splits the blend code** across two crates, and
-  BL19 waits on step 8. If step 8 slips, step 10's gate (OF6) slips with it.
-- **The rounded join through `boolean_all`** may be slow on many-faced bodies. It is a mode the
-  caller asks for, so its cost does not touch `Join::Extend`.
-- **Carrying the section through reblend** depends on Q4. Without stored definitions, the step-10
-  gate holds only for blends made in the same session, or recognised exactly.
+- **Recognition in `scx-local`, below `scx-blend`, splits the blend code** across two crates, and
+  BL19 waits on 78's LO6. If step 8 slips, step 10's gate (OF6) slips with it.
+- **The rounded join** may still be slow on many-faced bodies, even with pieces placed only at
+  gaps. It is a mode the caller asks for, so its cost does not touch `Join::Extend`. OF4 counts
+  it.
+- **Imported rounds** without stored definitions depend on the owner's answer to the import part
+  of Q4.
 
-## 11. Proposed 04 rows (for review)
+## 11. Proposed 04 rows (for review; amended 11-29 after review-80)
 
 | date | status | decision | why/against | ref |
 |---|---|---|---|---|
-| 11-29 | Proposed 11-29, for review | **Step 9 and 10 plan.** `scx-blend` plans from `&Brep` and builds in one `Draft`. Corner events are classified before building, with one builder per event and no fallback between events or to a patch. A class not built yet is `Unsupported::Corner { event, sub }`, never a refusal: the step-9 gate, measured on the fillets corpus (BL18). No refuse-then-retry on a copy: overflow and roll-over are planned from the trace (removes `O/blend.rs:1984-2095` and `OVERFLOW_GOES_FIRST`). No upstream-fix flags: each flag's fixed path is the only path. Tasks: 80 §7 | The pin's retries and flags are the hazards; deciding first gives one set of proofs. Against: classifiers must be complete where retries patched gaps; the answer where they are not is `Unsupported`, counted by BL18 | 80 §1.2, §5, §6 |
-| 11-29 | Proposed 11-29, for review | **`Definition::Blend` is in `scx-surface`, owned by step 9 (BL1-BL4)**, with the section generator, the certificate (per span with its uv region, 04 row 93), and exact rounds decided by predicate. The certificate's numerics go to `scx-num` (BL3a). Memos are per definition (`OnceLock`) or a pure `LazyLock` table; no kernel memo, no operation-scope counter, no `NetScope`: the net tolerance is a parameter of `to_nurbs` | Closes the gap between 01 step 5 and 77 Q1. Against: `scx-surface` grows by about 30,000 lines (Q1) | 80 §2, Q1 |
-| 11-29 | Proposed 11-29, for review | **`scx-make`'s `FilletSection` moves onto `Section`** (BL5), so one section type runs from the request to the record | One type, no mapping. Against: the scx-make API changes; it has no outside callers yet | 80 §1.3, BL5 |
-| 11-29 | Proposed 11-29, for review | **The rounded join is `Join::Round`, a mode the caller names** (slabs, tubes, balls, unioned by `boolean_all`). `Join::Extend` never falls back to it: a gap it cannot close is `Unsupported::Join { edge, why }` with the size that failed (removes `OX/p1.rs:1608-1650`). `shell`, `thicken` and `offset_faces` take `Join` explicitly | 01's `scx-offset` row; a fallback hides the gap. Against: callers must choose; Q8 | 80 §6d, §6f, Q8 |
-| 11-29 | Proposed 11-29, for review | **Reblend carries the recorded `Section`** (removes the `Circular` push at `OF/offset_faces.rs:1108`); blends are identified from the stored definition first, then by certificate; one not identified exactly is put back `Unproven` with a warning. The step-10 gate is contact order 3 at both rails of an offset and reblended G2 round, by certificate | 01's step-10 gate. Against: depends on Q4 for imported rounds | 80 §6g, Q4, Q5 |
-| 11-29 | Proposed 11-29, for review | **Removal never writes a grown face without a bound**: neighbours extend by their exact surface or are recertified (replaces `grow_face`, `BL/fillet_removal.rs:1782`) | 04 row 93. Against: recertifying costs more than writing the domain; only touched spans are recertified | 80 §6b |
-| 11-29 | Proposed 11-29, for review | **`thicken` takes `Thicken::{Out, In, Both { out, inside }}`**, replacing `symmetric: bool`; caps in the offset's reach become the budget, with an undecided answer past it (`OX/reach.rs:888-891`, `:2019-2022`; `OX/step_gaps.rs:59`) | 75 R6, R7. Against: none known | 80 §6d, §6e |
+| 11-29 | Proposed 11-29, for review | **Step 9 and 10 plan.** `scx-blend` plans from `&Brep` and builds in one `Draft`. Corner events are decided before building by one total `classify` (an exhaustive `match`, no refusal arm), with one builder per event and no fallback between events or to an old patch. A vertex whose own event is not built is routed through the Setback, whose last step is an N-sided fill answering `Unproven` (04 row 113). This covers 61's F11 `None` reasons, F4 and F14. `Unsupported::Corner { event, sub }` is the answer only where even that fill is not built. It is never a refusal. The step-9 gate (BL18) is the fillets corpus with the pin under `UpstreamFixes::all()`, after every corner row has landed, and every result that moves from the pin is checked against its class's truth. No refuse-then-retry on a copy: overflow and roll-over are planned from the trace. This removes `overflow_first` (`O/blend.rs:1316`, called at `:2136`), `OVERFLOW_GOES_FIRST` (`:1207`), the roll-over passes (`:2030-2080`) and `chain_alone` (`:1470`). No upstream-fix flags: each live flag's fixed path is the only path, and six blend and offset flags are already retired in the pin. Tasks: 80 §7 | The pin's retries and flags are the hazards; deciding first gives one set of proofs. Against: the classifier must be complete where retries patched gaps. It is total by construction, and its weak cases come out `Unproven`, counted by BL18. The gate waits on MK11g and the step-5 and step-7 NURBS rows | 80 §1.1, §1.2, §5, §6; 04 row 113; review-80 |
+| 11-29 | Proposed 11-29, for review | **`Definition::Blend` is in `scx-surface`, owned by step 9 (BL1-BL4)**, with the section generator (including the pin's `tay.rs`), the certificate (per span with its uv region, 04 row 93, including `feet_tm.rs`), and exact rounds decided by predicate. The general numerics are already in `scx-num` (11-26), and nothing more moves there (04 row 87). The definition holds no cache. The station cache is owned by the caller and passed `&mut`, and the equal-area weight is an exact solve keyed by (order, α) with a memo local to the call. There is no kernel memo, no operation-scope counter and no `NetScope`. A face carries its certified net as its surface and its definition as its record, and each reader names which one it reads. The net's tolerance and fit mode are parameters of `to_nurbs` | Closes the gap between 01 step 5 and 77 Q1. Interior mutability and process-wide tables would bring back shared state or interpolated values. Against: `scx-surface` grows by about 30,000 lines | 80 §1.2 R15, §2; review-80 findings 2, 3, 10, 11 |
+| 11-29 | Proposed 11-29, for review | **`scx-make`'s `FilletSection` moves onto `(Size, Section)`** (BL5): `Radius` → `(Constant, Circle)`, `Chord` → `(ChordWidth, Circle)`, `Curvature` → `(Constant, Smooth{G2, EqualArea})`. `Size` gains `ChordWidth`. One request type runs from the request to the record | `FilletSection::Chord` is a circle sized by its chord, not the straight chord section. Mapping it to `Section::Chord` would turn a round into a chamfer. Against: the scx-make API changes; it has no outside callers yet | 80 §1.2 R13, BL5; review-80 finding 9 |
+| 11-29 | Proposed 11-29, for review | **The rounded join is `Join::Round`, a mode the caller names.** It builds slabs, tubes and balls, joined to the body outward and subtracted from it inward (erosion). On a subset of faces, tubes and balls are built only between asked faces, and edges to unasked faces are closed by extension. Pieces are placed only at gaps and closed with one merge, and the cost is counted. `Join::Extend` never falls back to it: a gap it cannot close is `Unsupported::Join { edge, why }` with the size that failed (removes `OX/p1.rs:1608-1650`). `shell`, `thicken` and `offset_faces` take `Join` as a required parameter with no default | 01's `scx-offset` row; a fallback hides the gap. The Steiner truth holds only for convex bodies, so a concave truth is added. Against: callers must choose | 80 §6d, §6f, Q8; review-80 finding 17 |
+| 11-29 | Proposed 11-29, for review | **Offset with blends carries the recorded `Section`** (removes the `Circular` push at `OF/offset_faces.rs:1108`). The route is chosen by case. When all supports move by d, the blend face is offset: exactly by `Blend::offset` (only a constant circle on non-B-spline supports, or an exact class), otherwise by `Definition::Offset` of the blend. When only some supports move, the blend is removed and put back at its recorded `Size` and `Section`. Blends are identified from the stored definition, then by BL4's certificate. A face that only samples agree with is not removed; it is offset as an ordinary face. The step-10 gate is contact order 3 at both rails, by certificate, on both routes | 01's step-10 gate. The pin's own `procedural_blend/offset.rs` limits the exact identity to the circle and exact classes. Against: an imported round without a stored definition depends on the owner's import answer (Q4) | 80 §6c, §6g, Q4, Q5; review-80 findings 1, 14, 15, 16 |
+| 11-29 | Proposed 11-29, for review | **Removal never writes a grown face without a bound**: neighbours extend by their exact surface or are recertified (replaces `grow_face`, `BL/fillet_removal.rs:1782`). Implemented in 78's LO6 entry as BL19 extends it | 04 rows 93 and 94. Against: recertifying costs more than writing the domain; only touched spans are recertified | 80 §6b |
+| 11-29 | Proposed 11-29, for review | **`thicken` takes `Thicken::{Out, In, Both { out, inside }}`**, replacing `symmetric: bool`. `Both` offsets its two sides with opposite signs, so OF1's `Collapses` case is reachable from `In` and `Both`. Caps in the offset's reach become the budget, with an undecided answer past it (`OX/reach.rs:888-891`, `:2019-2022`; `OX/step_gaps.rs:59`) | 75 R6, R7. Against: none known | 80 §6d, §6e |
 
 ## 12. What this note did not do
 
 - It did not build or run the pin, measure any work count, or run any scx code.
 - It did not read copyleft kernels. Every algorithm named is from the pin (Apache-2.0) or from a
   published source (the equal-area law, the Steiner formula, the conic's implicit form).
-- It did not plan step 8 (`scx-local`, `scx-taper`) beyond naming what BL19 and OF6 need from
-  `scx-local`.
+- It did not plan step 8 (`scx-local`, `scx-taper`). That is 78. This note names what BL19, BL27
+  and OF6 need from 78's rows (LY3, LO4, LO6, the local move).
 - It did not plan `feature_executive`, `hcr` or the weld bead, which 01 places in other crates.
 - It did not re-derive 76's corner census or 61's fallback list. It cites them.
 - It did not count swallows by kind beyond the §0 patterns. Some of the 194 in `FE/` may be
