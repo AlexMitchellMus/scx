@@ -7389,3 +7389,63 @@ Open questions:
 1. Holes that touch at a vertex: split them by the faces' sense round the vertex, as a closed body's loops are, instead of refusing?
 2. The tangency reads both sides over the patch use's interval. Should `Join` carry each side's interval for a future fill whose sides are not the edge's curve?
 3. Should the drift resum in `scx-mass` also run once before `CellCap` is reported, so a cap is never the drift's?
+
+### 13.82 MK11d: sharing span certificates in the other callers (11-29)
+
+Builder MK11d, on 13.80's open item: share one `SpanCertificate` a rail in the other
+`span_bound` callers (`grep -rn span_bound crates/`): Coons' and the n-sided patch's sides
+(`patch/mod.rs` `side_bound`), the guided loft's `certify` (`loft/guide.rs`),
+`Blended::rail_bound` (`blend.rs`) and the sheet blend's `seam_gap` (`sheet_blend/edges.rs`).
+Measured first, then decided: **no code change**; this section records why.
+
+- **None of them bounds two spans of one rail.** Coons bounds each of its four sides once
+  (one rail, one span, the whole side); the n-sided patch bounds each side's two halves on
+  two different patches (two surfaces); the guided loft bounds each rail once on each span's
+  restricted skin (a different surface every span, and a new skin every round);
+  `rail_bound` and `seam_gap` bound one section or seam end to end. A certificate a rail
+  shares its patches, rail spans and forms across that rail's spans, and here there is
+  never a second span. 13.80's Open line ("could share one `SpanCertificate` a rail") was
+  wrong for these callers; Gordon's refit, nodes at every site along one curve, was the only
+  multi-span caller.
+- **What they do repeat, the surface, is a small share of their time.** Throwaway timers in
+  `span_bound` (release, not committed) over the callers' own tests: the time in
+  `patches(surface)`, the only work that depends on the surface alone and so could be shared
+  across rails, against the whole `span_bound` time:
+
+  | test (caller) | calls | `span_bound` | `patches` | control points (most) |
+  | --- | --- | --- | --- | --- |
+  | four lines, bilinear (Coons) | 4 | 27 us | 5 us | 4 |
+  | two arcs and two lines, cylinder (Coons) | 4 | 29 us | 6 us | 6 |
+  | rational sides, cylinder (Coons) | 8 | 21.3 ms | 16 us | 6 |
+  | side certificates vs sampling (Coons) | 4 | 46 us | 13 us | 16 |
+  | flat pentagon (n-sided) | 10 | 220 us | 25 us | 4 |
+  | sphere octant (n-sided) | 6 | 61 us | 14 us | 9 |
+  | bowed rail, every span (guided loft, 1 rail) | 511 | 6.0 ms | 1.26 ms | 20 |
+  | similar sections, frustum (guided loft) | 1 | 135 us | 6 us | 10 |
+  | rail bound per section (`rail_bound`) | 4 | 304 us | 43 us | 20 |
+  | sheet blends, three tests (`seam_gap`) | 2-4 | 36-97 us | 7-29 us | 10-30 |
+
+  Forms are at most 39 us in any test (the bowed rail's 511 calls). Everything else is the
+  segments' bounds and the node searches; the rational cylinder's 21 ms is its halvings'
+  node searches, not the patches.
+- **Decision: leave them on `span_bound`.**
+  - For (a surface-level share, `patches` once a surface for every rail on it): Coons would
+    save three of its four `patches` calls (10 us at most); a guided loft with several rails
+    would save `(r - 1) / r` of its `patches` time a span (at most about a fifth of its
+    certificate time on the bowed-rail figures); results would stay bit-identical (the
+    patches depend on the surface alone).
+  - Against: it is a second public type (or a `Cow` of patches inside `SpanCertificate`) for
+    microseconds; the measured guided-loft test has one rail, so it would gain nothing there;
+    the time that matters (the rational cylinder, the bowed rail's 511 spans) is in segments
+    and node searches, which no sharing touches. Taken against: not built.
+  - Not taken either: certifying the guided loft's spans on the whole skin with one
+    certificate a rail. The restricted skin's Bezier patches are not the whole skin's (the
+    wires are not at the skin's knots), so the bounds would change, not stay bit-identical.
+- **Overlap.** No cheap overlap proof falls out: these callers do not search crossings, and
+  the Gordon search's only early test would have to refuse long tangential runs, a policy
+  change rather than a proof. Overlapping curves stay `Touching` at `MAX_LEAVES` (13.80).
+- **Work before and after.** Unchanged (no code change); units and times as in the table.
+- **Removed on purpose.** None.
+- Open: if a many-rail guided loft or a many-side patch shows up in a profile, the
+  surface-level share above is the cheap step; the guided loft's real cost is its rounds
+  (every span re-certified on each round's new skin) and its node searches.
