@@ -249,10 +249,10 @@ fn judge(body: &Brep, tree: &Csg, seed: u64) -> Result<Measure, Verdict> {
         let stop = Stop::new();
         let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         match scx_check::contract(body, &cx, Contacts::Radial) {
-            Ok(_) => {}
             // The contract's volume enclosure cannot settle a sign beside a traced edge of
             // many spans (73 §25.5): the body is judged on by its measure and points.
-            Err(scx_check::ContractError::Mass(scx_mass::MassError::Unsupported(
+            Ok(_)
+            | Err(scx_check::ContractError::Mass(scx_mass::MassError::Unsupported(
                 scx_mass::MassUnsupported::SignUndecided { .. },
             ))) => {}
             Err(e) => return Err(Verdict::Fail(format!("contract: {e:?}"))),
