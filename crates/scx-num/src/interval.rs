@@ -589,7 +589,8 @@ mod tests {
     }
 
     /// A product with a point factor is the four-product one bit for bit, on random and
-    /// special ends (signed zeros, infinities, NaN, subnormals), the point on either side.
+    /// special ends (signed zeros, infinities, NaN, subnormals), the point on either side,
+    /// and so is [`Ivl::times_point`] (a NaN point among them).
     #[test]
     fn a_point_factor_gives_the_general_product_bit_for_bit() {
         let specials = [
@@ -635,6 +636,11 @@ mod tests {
                     let pt = Ivl { lo: c, hi: c };
                     same(x, pt);
                     same(pt, x);
+                    let (t, y) = (x.times_point(c), x.four_products(pt));
+                    assert!(
+                        t.lo.to_bits() == y.lo.to_bits() && t.hi.to_bits() == y.hi.to_bits(),
+                        "{x:?} times {c:?}: {t:?} against {y:?}"
+                    );
                 }
             }
         }
