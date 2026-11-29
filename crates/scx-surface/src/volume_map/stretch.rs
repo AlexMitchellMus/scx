@@ -2,6 +2,8 @@
 //! How much a [`VolumeMap`] stretches a distance over a box: the bound a deformed body's
 //! tolerances grow by (DF1, 75 §5.5).
 
+use scx_curve::Curve;
+use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -38,6 +40,40 @@ impl VolumeMap {
         let mut at = Carried::World(*b);
         let k = stretch_through(self, &mut at)?;
         k.is_finite().then_some(k)
+    }
+}
+
+impl VolumeMap {
+    /// [`VolumeMap::stretch`] over a curve's span `over`, grown by `pad` each way, taken from
+    /// the curve's own enclosure in the first step's coordinates, not from a world box. A
+    /// world box of a thin or tilted edge, turned back into the map's frame, can reach the
+    /// axis though the edge does not (a small sector in a skew frame); the enclosure of the
+    /// edge itself, an interval evaluation of its points in the frame, does not. `None` when
+    /// the enclosure is not finite or the bound is (the unbend's axis, truly).
+    #[must_use]
+    pub fn stretch_curve(&self, curve: &Curve, over: Extent1d, pad: f64) -> Option<f64> {
+        let frame = first_frame(self)?;
+        let span = Ivl::new(over.min(), over.max());
+        let c = to_local(&frame, curve.point_over(span));
+        let grown = c.map(|i| Ivl::new((i.lo - pad).next_down(), (i.hi + pad).next_up()));
+        if grown
+            .iter()
+            .any(|i| !(i.lo.is_finite() && i.hi.is_finite()))
+        {
+            return None;
+        }
+        let mut at = Carried::Local(frame, grown);
+        let k = stretch_through(self, &mut at)?;
+        k.is_finite().then_some(k)
+    }
+}
+
+/// The frame of the first step.
+fn first_frame(m: &VolumeMap) -> Option<Frame> {
+    match m {
+        VolumeMap::Bend(b) | VolumeMap::Unbend(b) => Some(b.frame),
+        VolumeMap::Twist(t) => Some(t.frame),
+        VolumeMap::Chain(maps) => maps.first().and_then(first_frame),
     }
 }
 

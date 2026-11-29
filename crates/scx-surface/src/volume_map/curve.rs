@@ -34,8 +34,8 @@ use scx_num::units::Length;
 use scx_nurbs::fit::{CurveFn, Ended, FitAim, FitError, SpanBound, fit_within};
 
 use super::{
-    ALIGNED, Bend, Twist, VolumeMap, along_axis, dir_local, dir_world, norm, placed, sign, small,
-    to_local, to_world, turned,
+    ALIGNED, Bend, Twist, VolumeMap, along_axis_over, dir_local, dir_world, leans_within, norm,
+    placed, sign, small, to_local, to_world, turned,
 };
 
 /// How a curve's image is parametrised: the image at `s` is the map of the source at `t`.
@@ -328,8 +328,9 @@ fn bend_curve(b: &Bend, curve: &Curve, over: Extent1d) -> Result<Step, CurveNot>
     match curve {
         Curve::Line(l) => {
             let (o, dir, n, scale) = line_local(m, l);
+            let reach = norm(dir) * over.min().abs().max(over.max().abs());
             let [ou, ov, ow] = o;
-            if along_axis(n, 2) {
+            if along_axis_over(n, 2, reach, scale) {
                 if ov.abs() > PI * d {
                     return Err(CurveNot::OutsideDomain);
                 }
@@ -337,7 +338,7 @@ fn bend_curve(b: &Bend, curve: &Curve, over: Extent1d) -> Result<Step, CurveNot>
                 let image = line_at(m, [ou * c, ou * s, ow], dir);
                 return done(image, over, CurveParam::Same);
             }
-            if along_axis(n, 0) {
+            if along_axis_over(n, 0, reach, scale) {
                 if ov.abs() > PI * d {
                     return Err(CurveNot::OutsideDomain);
                 }
@@ -345,7 +346,7 @@ fn bend_curve(b: &Bend, curve: &Curve, over: Extent1d) -> Result<Step, CurveNot>
                 let image = line_at(m, [ou * c, ou * s, ow], [dir[0] * c, dir[0] * s, 0.0]);
                 return done(image, over, CurveParam::Same);
             }
-            if along_axis(n, 1) {
+            if along_axis_over(n, 1, reach, scale) {
                 if ou <= ALIGNED * scale {
                     return Err(CurveNot::MeetsAxis);
                 }
@@ -364,8 +365,8 @@ fn bend_curve(b: &Bend, curve: &Curve, over: Extent1d) -> Result<Step, CurveNot>
             Ok(None)
         }
         Curve::Circle(c) => {
-            let (o, z, _) = placed(m, c.frame(), c.radius().mm());
-            if !along_axis(z, 1) {
+            let (o, z, scale) = placed(m, c.frame(), c.radius().mm());
+            if !along_axis_over(z, 1, c.radius().mm(), scale) {
                 return Ok(None);
             }
             let [ou, ov, ow] = o;
@@ -388,8 +389,9 @@ fn twist_curve(t: &Twist, curve: &Curve, over: Extent1d) -> Result<Step, CurveNo
     match curve {
         Curve::Line(l) => {
             let (o, dir, n, scale) = line_local(m, l);
+            let reach = norm(dir) * over.min().abs().max(over.max().abs());
             let [ou, ov, ow] = o;
-            if along_axis(n, 2) {
+            if along_axis_over(n, 2, reach, scale) {
                 // On the axis the twist only slides the line along itself.
                 return if small(ou, scale) && small(ov, scale) {
                     done(Some(curve.clone()), over, CurveParam::Same)
@@ -397,7 +399,7 @@ fn twist_curve(t: &Twist, curve: &Curve, over: Extent1d) -> Result<Step, CurveNo
                     Ok(None)
                 };
             }
-            if small(n[2], 1.0) {
+            if leans_within(n[2], reach, scale) {
                 let (s, c) = fmath::sin_cos(ow * t.rate());
                 let image = line_at(m, turned(o, s, c), turned(dir, s, c));
                 return done(image, over, CurveParam::Same);
@@ -405,8 +407,8 @@ fn twist_curve(t: &Twist, curve: &Curve, over: Extent1d) -> Result<Step, CurveNo
             Ok(None)
         }
         Curve::Circle(c) => {
-            let (o, z, _) = placed(m, c.frame(), c.radius().mm());
-            if !along_axis(z, 2) {
+            let (o, z, scale) = placed(m, c.frame(), c.radius().mm());
+            if !along_axis_over(z, 2, c.radius().mm(), scale) {
                 return Ok(None);
             }
             let (s, co) = fmath::sin_cos(o[2] * t.rate());
@@ -436,8 +438,9 @@ fn unbend_curve(b: &Bend, curve: &Curve, over: Extent1d) -> Result<Step, CurveNo
     match curve {
         Curve::Line(l) => {
             let (o, dir, n, scale) = line_local(m, l);
+            let reach = norm(dir) * over.min().abs().max(over.max().abs());
             let [ox, oy, ow] = o;
-            if along_axis(n, 2) {
+            if along_axis_over(n, 2, reach, scale) {
                 let r = fmath::hypot(ox, oy);
                 if small(r, scale) {
                     return Err(CurveNot::MeetsAxis);
@@ -450,7 +453,7 @@ fn unbend_curve(b: &Bend, curve: &Curve, over: Extent1d) -> Result<Step, CurveNo
             }
             // A line square to the axis and through it, over one side of it.
             let len = norm(dir);
-            if small(n[2], 1.0) && small(ox * n[1] - oy * n[0], scale) {
+            if leans_within(n[2], reach, scale) && small(ox * n[1] - oy * n[0], scale) {
                 let s0 = ox * n[0] + oy * n[1];
                 let (sa, sb) = (s0 + len * over.min(), s0 + len * over.max());
                 if sa * sb <= 0.0 || small(sa.min(sb).abs(), scale) {
@@ -477,7 +480,7 @@ fn unbend_curve(b: &Bend, curve: &Curve, over: Extent1d) -> Result<Step, CurveNo
             let rho = c.radius().mm();
             let (o, z, scale) = placed(m, c.frame(), rho);
             let [ox, oy, ow] = o;
-            if !(along_axis(z, 2) && small(ox, scale) && small(oy, scale)) {
+            if !(along_axis_over(z, 2, rho, scale) && small(ox, scale) && small(oy, scale)) {
                 return unbend_flat_circle(m, d, c, o, z, scale, over);
             }
             let x = dir_local(m, *c.frame().x());
@@ -510,7 +513,7 @@ fn unbend_flat_circle(
     over: Extent1d,
 ) -> Result<Step, CurveNot> {
     let [ox, oy, ow] = o;
-    if !(small(z[2], 1.0) && small(ox * z[0] + oy * z[1], scale)) {
+    if !(leans_within(z[2], c.radius().mm(), scale) && small(ox * z[0] + oy * z[1], scale)) {
         return Ok(None);
     }
     // The plane's direction away from the axis, on the circle's centre's side.

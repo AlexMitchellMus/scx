@@ -320,14 +320,12 @@ fn deforms(body: &Brep, map: &VolumeMap) -> Result<Brep, scx_deform::DeformError
 }
 
 #[test]
-#[ignore = "VM2's ALIGNED tolerance is on a line's direction alone: made::block's short edges far from the origin lean off their axis by eps |p| / length, over 16 eps, so no rule names them (Unsupported(Curve))"]
 fn a_thin_block_far_from_the_axis_is_bent() {
     let body = block([30.0, -5.0, 1.0], [0.5, 10.0, 0.25]);
     deforms(&body, &bend(7.0)).unwrap();
 }
 
 #[test]
-#[ignore = "the unbend's stretch bound reads a world box of each edge, which for a small sector (radius 0.5 at d = 0.4) in a skew frame reaches the axis: MeetsAxis for a valid body (75 §13.60, open question 2)"]
 fn a_small_bent_block_is_unbent() {
     let body = block([2.0, -0.3, 0.0], [0.25, 0.6, 2.0]);
     let bent = run(&body, &bend(0.4));
