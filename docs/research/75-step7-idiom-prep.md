@@ -4487,9 +4487,10 @@ loop within the item, on the rebuilt lines.
      rebuilds, so they are certified over the same parameter.
    - Against: an item now removes a face and an edge it did not list. `Done.changes` names them.
 7. **Refuse by a closed-form floor before the search.**
-   - For: the first build refused the wide D in the search alone, which cost 54,723 units and
-     173 ms. Proving a gap is too large needs a lower bound, and a sup-inf search reaches one
-     slowly. The midpoint's distance from the line's carrier is a floor that costs one unit.
+   - For: a search alone refused a D whose sagitta equals the chord's reach in 54,725 units and
+     about 170 ms. Proving a gap is too large needs a lower bound, and a sup-inf search reaches one
+     slowly. The midpoint's distance from the line's carrier is a floor that costs one unit, and a
+     D with a sagitta of three zones is refused in a few units.
    - Against: the refusal's bracket has no finite upper end. A caller who wants the gap itself
      asks `curve_curve_gap`. A sliver whose curves split apart away from the midpoint still goes
      to the search.
@@ -4502,8 +4503,11 @@ loop within the item, on the rebuilt lines.
   - A D sliver (sagitta 1e-5, both reaches 1e-4) collapses onto its chord: 10/15/7 to 10/14/6.
     The check is clean, the volume is A²H, the chord keeps two uses, and `reversed` is set.
   - A half-disc (sagitta 0.5) is a face, not an item.
-  - With the chord's reach below the sagitta, the sliver is `NotCoincident`. Its bracket reaches
-    past the allowance and encloses the true gap, and `Skip` leaves it unchanged.
+  - A D with a sagitta of three zones, over a chord whose reach is the zone, is `NotCoincident`
+    by the floor. Its bracket starts past the allowance and encloses the true gap, `Skip` leaves
+    it unchanged, and the refusal costs under 100 units. (An earlier version of this test had the
+    sagitta equal to the reach. No certificate splits a gap that sits on the allowance, so it
+    was replaced; see the open questions.)
   - The budget is typed at the item and the full budget is exact. The heal is deterministic.
 - `tests/heal.rs`:
   - **Removed (on purpose):** `a_chamfer_heals_its_bottom_and_leaves_its_sliver_top`. It proved
@@ -4530,3 +4534,21 @@ loop within the item, on the rebuilt lines.
 - A body with no sliver does no added work. The sliver scan is in the noise against the cluster
   scan.
 - A collapse costs 12 to 14 units, about 2 us, for two lines.
+- Rerun after merging main with RP2 and RP5 in, on a loaded machine: every work count above is
+  unchanged (59, 127, 242, 20,480; main 59, 115, 215, 20,480). The times were noisy on both
+  sides, so the table keeps the quiet run.
+- The D collapse (a line against an arc): 99 units, about 190 us, nearly all of it the
+  `curve_curve_gap` search. The D refused by the floor: 31 units, 2.6 us. The D on the allowance
+  (sagitta equal to reach): 54,725 units, 170 to 206 ms, bounded by the budget.
+
+**Open questions.**
+- A gap that sits on the allowance can be neither proved within nor proved beyond, so the search
+  runs until it has spent 54,725 units. The budget bounds it, but a cheaper stop would help, such
+  as a cap on the search's depth for each item that ends in `NotCoincident` with the bracket it
+  reached.
+- `scx_mass::volume` gives `StepControl` on a plane face bounded by an arc of 1e-5 sagitta
+  (choice 8).
+- A sliver of two curves stays `Sliver` until RP2's gaps can carry a curve's pcurve onto a plane
+  (choice 2).
+- RP5's `sew` and this collapse do not interact. `sew` joins open edges, and a sliver needs a
+  closed face of two uses.

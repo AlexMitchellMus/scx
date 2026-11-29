@@ -22,5 +22,5 @@ mod sliver;
 
 pub use error::{HealCause, RepairCause, RepairDefect, RepairError, SewCause};
 pub use heal::{Cluster, EmptyPieces, Item, OnItemFailure, heal, items};
-pub use sliver::Sliver;
 pub use sew::sew;
+pub use sliver::Sliver;
