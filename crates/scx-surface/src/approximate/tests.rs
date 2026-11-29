@@ -187,16 +187,16 @@ fn at(a: &Approximation<3>, cell: &CellBound, u: f64, v: f64) -> [f64; 3] {
 /// from the source, and the distance from the analytic surface (at most the first). A sample
 /// is `f64`, so a few units of rounding are allowed above the bound.
 fn check_against_truth<F: Form>(f: &Analytic<F>, a: &Approximation<3>) {
-    let n = 8;
+    let n = 8_u8;
     for cell in &a.cells {
         let b = cell.bound.value();
         let slack = b + 1e-12;
         for i in 0..=n {
             for j in 0..=n {
-                let u =
-                    cell.uv.x_min() + (cell.uv.x_max() - cell.uv.x_min()) * (i as f64 / n as f64);
-                let v =
-                    cell.uv.y_min() + (cell.uv.y_max() - cell.uv.y_min()) * (j as f64 / n as f64);
+                let u = cell.uv.x_min()
+                    + (cell.uv.x_max() - cell.uv.x_min()) * (f64::from(i) / f64::from(n));
+                let v = cell.uv.y_min()
+                    + (cell.uv.y_max() - cell.uv.y_min()) * (f64::from(j) / f64::from(n));
                 let s = at(a, cell, u, v);
                 let x = f.f.at(u, v);
                 let same: f64 = (0..3)
@@ -338,6 +338,17 @@ fn a_break_cuts_the_certificate() {
     check_against_truth(&g, &b);
 }
 
+/// A source with a pole at `u = 0`.
+struct Hole;
+impl Form for Hole {
+    fn at<T: Trig>(&self, u: T, v: T) -> [T; 3] {
+        [u, v, k::<T>(1.0) / u]
+    }
+    fn distance(&self, _: [f64; 3]) -> f64 {
+        0.0
+    }
+}
+
 #[test]
 fn hostile_input_is_refused() {
     let f = Analytic::new([0.0, 1.5, -0.7, 0.7], Ball);
@@ -360,15 +371,6 @@ fn hostile_input_is_refused() {
         .expect_err("refused");
     assert_eq!(e, ApproximateError::Domain);
 
-    struct Hole;
-    impl Form for Hole {
-        fn at<T: Trig>(&self, u: T, v: T) -> [T; 3] {
-            [u, v, k::<T>(1.0) / u]
-        }
-        fn distance(&self, _: [f64; 3]) -> f64 {
-            0.0
-        }
-    }
     let e = approximate(
         &Analytic::new([0.0, 1.0, 0.0, 1.0], Hole),
         &aim(1e-3),
