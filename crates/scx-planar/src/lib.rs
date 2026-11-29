@@ -63,7 +63,10 @@ pub use fit::{FitError, FitOptions, Fitted, FittedPath, fit_path, fit_piece};
 pub use join::{
     Chain, EndRef, Join, JoinError, Joined, Member, PieceEnd, Simplified, join, simplify,
 };
-pub use offset::{Corner, Draft, Event, EventKind, Offset, OffsetError, Section, offset};
+pub use offset::{
+    Corner, Draft, Event, EventKind, Joint, JointPlan, Offset, OffsetError, PieceCarrier,
+    PlanPiece, PlanRing, Section, offset, offset_within,
+};
 pub use polyline::{
     PolylineClosest, PolylineCrossings, PolylineError, PolylineMeet, PolylineOverlap,
     polyline_closest, polyline_crossings, tangent_circles, tangent_segment_circle,

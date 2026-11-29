@@ -66,6 +66,9 @@ use crate::points::Point;
 /// The most halvings a sub-span's sample is refined by: `2^REFINE - 1` samples at most.
 pub(crate) const REFINE: u32 = 3;
 
+/// How many periods away from an edge's interval a span on a closed edge is looked for.
+const PERIODS: i32 = 2;
+
 /// A closed conic's span is a whole turn when this long: the closed forms give `[0, 2 pi]`.
 const FULL_TURN: f64 = TAU - 1e-9;
 
@@ -487,6 +490,41 @@ fn cut_at(c: &Curve, span: &Extent1d, p: Point3, reach: f64) -> Option<f64> {
     [span.min(), span.max()]
         .into_iter()
         .find(|&t| c.point(t).distance(p) <= reach)
+}
+
+/// How far off a curve, in units of a point's distance from both surfaces, a cut is looked
+/// for where the surfaces cross at an angle ([`oblique_cut`]): to surfaces meeting at about
+/// 7 degrees.
+const OBLIQUE: f64 = 16.0;
+
+/// The cut on `c` at `p`, a point within `d` of both faces' surfaces that stands more than
+/// `d` off the curve: where the surfaces cross at an angle, a point within `d` of both lies
+/// within `d / s` of their curve, `s` the sine of half the narrower angle between them
+/// (`sqrt((1 - |cos|) / 2)`, the normals read at the curve's nearest point). `None` past
+/// that, past [`OBLIQUE`] times `d`, or where a surface has no normal there.
+fn oblique_cut(
+    of: &[Of<'_>; 2],
+    c: &IntersectionCurve,
+    p: Point3,
+    d: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, BooleanError> {
+    let Some(t) = cut_at(&c.curve, &c.span, p, OBLIQUE * d) else {
+        return Ok(None);
+    };
+    let q = c.curve.point(t);
+    let mut normals = [Vec3::ZERO; 2];
+    for (n, o) in normals.iter_mut().zip(of) {
+        let foot = face_foot(o.face, o.side, q, budget, stop)?;
+        let Some(u) = o.face.surface().normal(foot.uv, [Approach::Above; 2]) else {
+            return Ok(None);
+        };
+        *n = u.as_vec();
+    }
+    let [na, nb] = normals;
+    let s = ((1.0 - na.dot(nb).abs()) * 0.5).max(0.0).sqrt();
+    Ok((q.distance(p) * s <= d).then_some(t))
 }
 
 /// The closed B-spline `c` (its end at its start) run from `t` round to `t` again: the part
@@ -1059,12 +1097,17 @@ const fn joins(kind: NodeKind) -> bool {
 /// than the period, which the surface's NURBS image refuses. A face covers each point of
 /// its surface once, so the period covers it whole; the general intersector's answer is in
 /// 3D, so nothing downstream reads which window it was traced in.
+///
+/// A bounded direction is cut back to the domain the same way: a NURBS surface has no
+/// points past its knots and a sphere none past its poles, and the few ulps a rounded box
+/// pokes past them left the patch enclosure and the NURBS image nothing to read (BO23).
 fn one_period(s: &Surface, uv: Extent2d) -> Extent2d {
     let d = s.domain();
     let axis = |dom: ParamDomain, e: Extent1d| match dom {
         ParamDomain::Periodic { period, base, .. } if e.length() >= period => {
             Extent1d::new(base, base + period).unwrap_or(e)
         }
+        ParamDomain::Bounded(b) => e.intersect(b).unwrap_or(e),
         _ => e,
     };
     let (u, v) = (axis(d.u, uv.x_interval()), axis(d.v, uv.y_interval()));
@@ -1079,7 +1122,8 @@ fn one_period(s: &Surface, uv: Extent2d) -> Extent2d {
 /// # Errors
 ///
 /// [`BooleanUnsupported::SsiPair`] for a pair of analytic faces whose intersection has no
-/// closed form here (72 §5.2); [`BooleanUnsupported::Nurbs`] for a NURBS face in a pair;
+/// closed form here (72 §5.2); [`BooleanUnsupported::Nurbs`] for a procedural face in a
+/// pair (a NURBS one goes to the general intersector, BO23);
 /// [`BooleanDefect::UndecidedSpan`], [`BooleanDefect::LooseSection`] and
 /// [`BooleanDefect::LooseSpan`] for the method's own failures; [`BooleanError::Exhausted`]
 /// and [`BooleanError::Cancelled`].
@@ -1130,8 +1174,8 @@ fn pairs(
             },
         ];
         for o in &of {
-            // Procedural faces are refused with the NURBS ones.
-            if matches!(o.face.surface(), Surface::Nurbs(_) | Surface::Procedural(_)) {
+            // Procedural faces have no patch enclosure for the general intersector yet.
+            if matches!(o.face.surface(), Surface::Procedural(_)) {
                 return Err(BooleanError::Unsupported(BooleanUnsupported::Nurbs {
                     operand: o.side.operand(),
                     at: scx_brep::Entity::Face(o.face.id()),
@@ -1377,7 +1421,12 @@ fn sections(
             continue;
         };
         budget.charge(1)?;
-        if let Some(t) = cut_at(&c.curve, &c.span, p.at, reach + p.gap) {
+        let d = reach + p.gap;
+        let t = match cut_at(&c.curve, &c.span, p.at, d) {
+            Some(t) => Some(t),
+            None => oblique_cut(of, c, p.at, d, budget, stop)?,
+        };
+        if let Some(t) = t {
             cuts.push((t, i));
         }
     }
@@ -1473,6 +1522,23 @@ fn lying(
             cuts.push((t, i));
         }
     }
+    // A closed curve's span may be read a period away from the edge's interval (stage 2
+    // takes it in the face's surface box): each point is also a cut a whole number of
+    // periods away, where that falls in the span.
+    if let Some(period) = curve.domain().period() {
+        let shifted: Vec<(f64, usize)> = cuts
+            .iter()
+            .flat_map(|&(t, i)| {
+                let first = ((lo - t) / period).ceil();
+                let last = ((hi - t) / period).floor();
+                (-PERIODS..=PERIODS)
+                    .map(f64::from)
+                    .filter(move |&n| n != 0.0 && n >= first && n <= last)
+                    .map(move |n| (t + n * period, i))
+            })
+            .collect();
+        cuts.extend(shifted);
+    }
     let slack = |t: f64| curve.point(t);
     cuts.retain(|&(t, _)| {
         (lo..=hi).contains(&t)
@@ -1496,7 +1562,19 @@ fn lying(
     } else {
         parts.accuracy
     };
+    // Each piece read back into the edge's interval, where its pieces in the draft are,
+    // whole periods away when the span was read beyond it.
+    let period = curve.domain().period();
+    let home = |t: Extent1d| -> Extent1d {
+        let Some(period) = period else { return t };
+        let k = ((interval.min() - t.mid()) / period).ceil();
+        if k == 0.0 || t.mid() + k * period > interval.max() {
+            return t;
+        }
+        t.translated(k * period).unwrap_or(t)
+    };
     for (t, ends) in pieces(curve, span.t, false, TAU, &cuts, reach) {
+        let t = home(t);
         let along = match judge(ops, ix, &of, curve, t, worst, budget, stop)? {
             Verdict::Drop => continue,
             Verdict::Keep => None,

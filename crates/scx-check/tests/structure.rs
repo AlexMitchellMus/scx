@@ -168,13 +168,20 @@ fn a_repeated_check_leaves_the_body_as_it_was() {
     }
 }
 
-/// Every scope runs the structure part, and on a clean body every scope gives the same answer.
+/// Every scope runs the structure part, and every scope gives the same findings.
 #[test]
 fn every_scope_runs_the_structure_part() {
     let b = finish(corner_touch(0, false).unwrap());
     let all = [Scope::Import, Scope::Stitched, Scope::Full]
         .map(|s| run(&b, &Settings::new(), &Stop::new(), s).unwrap());
-    assert!(all.windows(2).all(|w| w[0] == w[1]));
+    // The same answer; `Full` also asks its faces whether they cross (CF3), more work.
+    assert!(
+        all.windows(2)
+            .all(|w| (&w[0].list, &w[0].undecided) == (&w[1].list, &w[1].undecided))
+    );
+    assert!(all.windows(2).all(|w| w[0].class == w[1].class));
+    assert_eq!(all[0].spent, all[1].spent);
+    assert!(all[2].spent.work >= all[1].spent.work);
     assert_eq!(Scope::default(), Scope::Import);
 }
 
@@ -186,8 +193,7 @@ fn every_scope_runs_the_structure_part() {
 fn a_budget_or_a_stop_ends_it_typed() {
     let b = kind(Kind::Block, 0, 2);
     let structure = 24 * 4;
-    let work = found(&b).spent.work;
-    assert!(work > structure);
+    assert!(found(&b).spent.work > structure);
     let full = |budget| {
         run(
             &b,
@@ -196,7 +202,9 @@ fn a_budget_or_a_stop_ends_it_typed() {
             Scope::Full,
         )
     };
-    assert!(full(work).unwrap().is_clean());
+    // Each face pair is given an equal share of what is left (74 R6), so the work an
+    // unlimited run spent is not enough for every share: only the unlimited run is clean.
+    assert!(full(u64::MAX).unwrap().is_clean());
     let short = full(structure + 1).unwrap();
     assert!(short.list.is_empty() && !short.undecided.is_empty());
     let e = full(structure - 1).unwrap_err();

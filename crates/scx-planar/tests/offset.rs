@@ -12,6 +12,7 @@ use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_planar::{
     Corner, Draft, EventKind, LoopId, OffsetError, Region, Segment, SegmentRef, Sense, offset,
+    offset_within,
 };
 
 fn p(x: f64, y: f64) -> Point2 {
@@ -479,4 +480,51 @@ fn notch_vertex_splits_the_far_side() {
         "{:?}",
         e.kind
     );
+}
+
+#[test]
+fn reach_stops_the_search() {
+    // The hole meets the outer loop at 0.5: a reach short of it sees no event, and knows
+    // nothing above the reach.
+    let hole = rect(1.0, 4.0, 3.0, 6.0);
+    let r = region(rect(0.0, 0.0, 10.0, 10.0), vec![hole]);
+    let short = offset_within(&r, draft(45.0), Corner::Extend, 0.4);
+    assert!(short.first_event().is_none());
+    assert!(close(short.reach(), 0.4, 0.0));
+    assert!(short.section(0.3).is_ok());
+    assert!(matches!(
+        short.section(0.6),
+        Err(OffsetError::PastReach { .. })
+    ));
+    let long = offset_within(&r, draft(45.0), Corner::Extend, 0.6);
+    let e = long.first_event().unwrap_or_else(|| panic!("no event"));
+    assert!(close(e.height, 0.5, 1e-12), "{}", e.height);
+}
+
+#[test]
+fn a_far_pair_is_found_past_the_first_window() {
+    // Nine disc holes in a 100 × 12 strip: each grows to touch both long sides at
+    // 2.5, well past the search's first window (a 64th of the size), and before the
+    // holes touch each other (4) or the short sides (4.5).
+    let holes = (1..10)
+        .map(|i| {
+            vec![Segment::circle(
+                p(10.0 * f64::from(i), 6.0),
+                1.0,
+                Sense::Reversed,
+            )]
+        })
+        .collect();
+    let r = region(rect(0.0, 0.0, 100.0, 12.0), holes);
+    let e = offset(&r, draft(45.0), Corner::Extend)
+        .first_event()
+        .copied()
+        .unwrap_or_else(|| panic!("no event"));
+    assert!(close(e.height, 2.5, 1e-12), "{}", e.height);
+    match e.kind {
+        EventKind::WallsMeet { at, .. } => {
+            assert!(close(at.y, 2.5, 1e-9) || close(at.y, 9.5, 1e-9), "{at:?}");
+        }
+        k => panic!("{k:?}"),
+    }
 }

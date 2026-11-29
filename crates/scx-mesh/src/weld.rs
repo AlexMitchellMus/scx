@@ -70,10 +70,13 @@ pub fn weld(soup: &[[Point3; 3]], how: Weld, doc: &Document) -> Result<TriMesh, 
             Some(d)
         }
     };
-    let too_large = MeshError::Refused(MeshRefusal::TooLarge {
-        triangles: soup.len(),
-    });
-    let n = u32::try_from(soup.len().checked_mul(3).ok_or(too_large)?).map_err(|_| too_large)?;
+    let too_large = || {
+        MeshError::Refused(MeshRefusal::TooLarge {
+            triangles: soup.len(),
+        })
+    };
+    let n =
+        u32::try_from(soup.len().checked_mul(3).ok_or_else(too_large)?).map_err(|_| too_large())?;
     let corner = |i: u32| Corner {
         triangle: TriangleId(i / 3),
         corner: (i % 3) as u8,
