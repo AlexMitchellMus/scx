@@ -214,7 +214,7 @@ fn dist_to(pt: Point2, s: &Segment) -> f64 {
     let (dx, dy) = (b.x - a.x, b.y - a.y);
     let l2 = dx * dx + dy * dy;
     let t = (((pt.x - a.x) * dx + (pt.y - a.y) * dy) / l2).clamp(0.0, 1.0);
-    (pt.x - (a.x + t * dx)).hypot(pt.y - (a.y + t * dy))
+    fmath::hypot(pt.x - (a.x + t * dx), pt.y - (a.y + t * dy))
 }
 
 fn dist_to_all(pt: Point2, segs: &[Segment]) -> f64 {
