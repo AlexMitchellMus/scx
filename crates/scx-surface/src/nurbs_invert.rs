@@ -142,6 +142,83 @@ pub(crate) fn invert(
     ))
 }
 
+/// A point of `n` near `p`, found by Newton from `start` alone (no search): its `uv` and
+/// its distance from `p`, an upper bound of the nearest distance (none where `p` is not
+/// finite).
+pub(crate) fn local_foot(
+    n: &NurbsSurface<3>,
+    p: Point3,
+    start: Point2,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Point2, f64)>, SurfaceError> {
+    if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
+        return Ok(None);
+    }
+    let mut search = Search {
+        surface: n,
+        domain: n.domain(),
+        q: p,
+        best_sq: f64::INFINITY,
+        best_uv: start,
+        eps: 0.0,
+        stop,
+        seq: 0,
+        leaves: Vec::new(),
+    };
+    search.newton(start, budget)?;
+    Ok(search
+        .best_sq
+        .is_finite()
+        .then(|| (search.best_uv, search.best_sq.sqrt())))
+}
+
+/// The most pieces [`farther_than`] tests before it leaves the question open.
+const DECIDE_PIECES: usize = 256;
+
+/// Whether every point of the surface whose [`patches`] these are is farther than `d` from
+/// `p`: `Some(true)` proved (each piece of the patches bounded below past `d`, the bounds of the search), `Some(false)` where a
+/// corner of a piece, a point of the surface, is within `d`, `None` past [`DECIDE_PIECES`]
+/// pieces or where `p` is not finite. Each piece is one unit of `budget` and polls `stop`.
+pub(crate) fn farther_than(
+    patches: &[Patch],
+    p: Point3,
+    d: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, SurfaceError> {
+    if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite() && d.is_finite()) {
+        return Ok(None);
+    }
+    // A bound proves "farther" only past `d^2` rounded up.
+    let d_sq = up(d * d);
+    let mut work = Vec::new();
+    for patch in patches {
+        work.push(Piece::of_patch(patch, p)?);
+    }
+    let mut tested = 0_usize;
+    while let Some(piece) = work.pop() {
+        budget.charge(1).map_err(SurfaceError::Exhausted)?;
+        stop.check().map_err(|_| SurfaceError::Stopped)?;
+        tested += 1;
+        if piece.lb_sq > d_sq {
+            continue;
+        }
+        if piece.corners().iter().any(|(sq, _)| *sq <= d * d) {
+            return Ok(Some(false));
+        }
+        if tested >= DECIDE_PIECES {
+            return Ok(None);
+        }
+        let parts = piece.split()?;
+        if parts.is_empty() {
+            return Ok(None);
+        }
+        work.extend(parts);
+    }
+    Ok(Some(true))
+}
+
 /// The `uv` of the nearest point of `n` to `p` (finite).
 fn nearest(
     n: &NurbsSurface<3>,
