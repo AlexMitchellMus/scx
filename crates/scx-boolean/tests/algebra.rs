@@ -455,7 +455,6 @@ fn doubled(pool: &[(&'static str, Part)]) -> Vec<Part> {
 const KNOWN: &[(&str, &str, &str)] = &[
     ("build", "absorption-intersection", "torus/boxB"),
     ("build", "associativity-union", "boxC/turned/torus"),
-    ("build", "distributivity", "cyl/boxB/cone"),
     ("loops", "absorption-intersection", "cone/boxC"),
     ("loops", "absorption-intersection", "sphereOnFace/sphere"),
     ("loops", "absorption-union", "cone/boxC"),

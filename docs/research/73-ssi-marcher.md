@@ -2896,6 +2896,13 @@ is RY3b's and is left alone.
   stage 4 then cut it at the merged point at its end and left the start loose
   (`LooseSection`). An arc with one seam or pole end and one rim end whose two ends are
   within `tol` is now closed, as two rim ends that meet are (25.1).
+- **A cut at a closed B-spline's end is the cut at its start** (stage 4's sections).
+  With the tighter certificate, the foot of a merged point on a closed traced loop can
+  land at the curve's end (`t` within `1e-14` of it) rather than its start. `turned` then
+  kept the curve as it was, and the piece across the closing point ran from the end to
+  the end plus the length, past the domain. Its pcurve was refused `NeedsFit`, 3.9 mm off
+  the wall (main's `crossed_cylinders::the_traced_neighbours_meet_quadrature`, seen at
+  the merge). A cut within `1e-12` times the length of the end now moves to the start.
 
 ### 27.2 Decisions
 
@@ -2915,14 +2922,15 @@ is RY3b's and is left alone.
 3. **The touch on both boundaries adds nothing in stage 4.** The touch lies on the block's
    edge and the torus's seam circle, so stage 3 already holds it as an edge-edge point. The
    recipes build `.pinched()`: the two bodies meet at one point and stay two lumps.
-4. **The 4 algebra cases newly reached are in `KNOWN`.** With `within` = the zone, these
-   cases are `Unsupported(SsiPair)` (the certificate refused), not passes. They now trace,
-   and they fail downstream in BO10b's causes:
+4. **Three algebra cases newly reached are in `KNOWN`.** With `within` = the zone, four
+   cases are `Unsupported(SsiPair)` (the certificate refused), not passes. They now trace.
+   One, distributivity cyl/boxB/cone, is unsupported further on (`nurbs`) once the end
+   cut is fixed (27.1), and the sweep counts it as such. The other three fail downstream
+   in BO10b's causes:
    - associativity-union boxC/turned/torus: `Defect(Build)`
    - associativity-intersection boxB/sphere/torus: `Defect(LooseSpan)`
    - associativity-intersection turned/cone/torus: `Defect(LooseSection)`, a new cause
      with its own `known_loosesection` test
-   - distributivity cyl/boxB/cone: `Defect(Build)`
 
    They are typed defects, not wrong answers. They are left for BO10b, as that row's other
    cases are.
@@ -2952,7 +2960,8 @@ is RY3b's and is left alone.
 ### 27.4 Measured
 
 `t_slice` records `Report::work` (steps summed) for each built Boolean recipe
-(`slice_work.txt`). It was re-blessed on SM9b, and every line was compared with the base:
+(`slice_work.txt`). It was re-blessed at the base and on SM9b, both after merging main
+(`bd043d76`). Every line was compared:
 
 | Recipe | base | SM9b |
 |---|---|---|
@@ -2961,21 +2970,23 @@ is RY3b's and is left alone.
 | seam-vertex-torus-box | refused `SsiPair` | built, 34 |
 | the other 59 recipes | | the same, unit for unit |
 
-The two torus-box recipes, refused before, now build at a work of 30 and 34. The bless
-also moved the tpipe's line and two sphere recipes' lines into recipe order; the sphere
-values are unchanged. The tpipe does less work with the tighter sag target. That drop was measured, not attributed: the
-traced curve was not split by stage.
+The two torus-box recipes, refused before, now build at a work of 30 and 34. Each bless
+also moved three sphere recipes' lines into recipe order, with the values unchanged. The
+tpipe does less work with the tighter sag target. That drop was measured, not
+attributed: the traced curve was not split by stage. The end-cut fix (27.1) left every
+count the same.
 
-The 546 tests of `scx-ssi`, `scx-boolean` and `scx-testkit` pass, the algebra sweeps
-included. The 4 cases of 27.2 (decision 4) are skipped, and the de-morgan torus/abut case
-is swept. `t_slice` and `t_ssi` pass.
+After the merge, the tests of `scx-ssi`, `scx-boolean`, `scx-testkit` and `scx-hlr` pass
+(`scx-hlr` shares the field path's trace, now with a bar), the algebra sweeps included.
+The 3 cases of 27.2 (decision 4) are skipped, and the de-morgan torus/abut case is swept.
+`t_slice` and `t_ssi` pass.
 
 ### 27.5 Open
 
 1. **The field path refuses a touch inside the zone at depth.** Item 3 is answered by a
    closed form. A general pair touching on a face's seam rim would still be refused
    (`Unresolved`): the survey's edge solve meets a double root at a touch on the rim.
-2. **The 4 algebra cases in 27.2, decision 4**, for BO10b.
+2. **The 3 algebra cases in 27.2, decision 4**, for BO10b.
 3. SM9's items 2 and 4 stand: a touch inside the resolution that is proved apart, and the
    classifier across NURBS edges (RY3b).
 
