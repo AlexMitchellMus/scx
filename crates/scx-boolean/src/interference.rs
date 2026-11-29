@@ -3,7 +3,7 @@
 //! decided answer with its measure, never a body (research 75 §2.6). The pin has no such
 //! entry; an app that wanted it ran a Boolean and looked at the result.
 //!
-//! **The method.** One [`scx_bodyq::contact`] search (BW3's bounds) brackets the gap
+//! **The method.** One [`scx_bodyq::contact`] search (`BW3`'s bounds) brackets the gap
 //! between the boundaries until it is above or within the coincidence, and says whether
 //! the interiors overlap. Then:
 //!
@@ -11,52 +11,59 @@
 //!   disjoint. The answer is that bracket, so this path costs the bounds test and nothing
 //!   more.
 //! - **Touching**: the gap's upper end is within the coincidence and the interiors are
-//!   disjoint. The contacts are [`scx_bodyq::flush_contact`]'s patches (BW3c), where faces
+//!   disjoint. The contacts are [`scx_bodyq::flush_contact`]'s patches (`BW3c`), where faces
 //!   lie on one another over an area; with no patch, the search's witness, the two
 //!   nearest boundary points (a point or line contact).
 //! - **Overlapping**: the interiors share a point. The depth is the shortest translation
 //!   of `b` that leaves the interiors disjoint, bracketed:
-//!   - *below* by twice the clearance of a point inside both bodies (a ball of radius `r`
-//!     about it lies in both, and two such balls overlap until they are `2r` apart). The
+//!   - *below* by the sum of a point's clearances from the two boundaries, the point
+//!     inside both bodies (balls of those radii about it lie in `a` and in `b`, and two
+//!     balls overlap until their centres are the sum of their radii apart). The
 //!     point is the middle of the two boxes' overlap, then the points a quarter of the
 //!     overlap from it along each axis, the first inside both; its clearance from each
 //!     boundary is the least over that body's faces of the exact distance (a face whose
-//!     foot is inside it, or a plane) or else the distance to the face's box. With no such
+//!     foot is inside it, or a plane) or else the larger of the distances to the face's
+//!     box and to its whole surface (an analytic kind's closed-form foot). With no such
 //!     point the lower end is 0.
 //!   - *above* by the least push that separates the bodies' certified ranges along a
 //!     direction (the axes, the line between the boxes' middles, and the normals of the
 //!     planar faces near the overlap): pushing `b` by the gap between `a`'s top and `b`'s
-//!     bottom along any direction leaves them apart.
+//!     bottom along any direction leaves them apart. A face's range along a direction is
+//!     its surface's certified range, met with its box's.
 //!
-//!   Both ends are exact for two spheres along an axis and for two boxes square to the
-//!   axes; the lower end is rounded down by the coincidence.
+//!   Both ends are within the coincidence of the depth for two spheres along an axis and
+//!   for two boxes square to the axes: the lower end is rounded down by the coincidence,
+//!   and the upper end is grown by the faces' boxes.
 //!
 //! When the search proves neither (two boundaries that meet with no vertex or probe inside
-//! both and no separating plane), stages 1 and 2 decide: an edge of one body crossing a
-//! face of the other (not tangent, inside the face, at no vertex) has the other's material
-//! on one side of the crossing, so the interiors overlap. Else the answer is unsupported.
+//! both and no separating plane, as a frustum seated in a countersink), the regularised
+//! intersection decides: stages 1 to 6 build it as [`boolean`](crate::boolean) does, and
+//! the interiors overlap when it has material. Material thinner than the coincidence is
+//! none there, as in every Boolean, so the answer agrees with the search's allowance.
 //!
 //! **Work.** The search's units (one per pair split, cell or piece, projection and range
-//! read); `flush_contact`'s on the touching path; on the overlapping path, the point
-//! classifications, a projection per face for each clearance and a range read per face
-//! and direction.
+//! read); `flush_contact`'s on the touching path; the Boolean's stages where the search
+//! could not decide; on the overlapping path, the point classifications, a projection per
+//! face for each clearance and a range read per face and direction.
 
 use scx_bodyq::{
     BodyqError, BodyqUnsupported, Contact as Met, ContactError, Flush, FlushDoubt, Interiors,
     PointClass, Witness, classify_point, closest_to_point, contact, flush_contact,
 };
 use scx_brep::op::Cx;
-use scx_brep::{Brep, FaceId, Operand, Region};
+use scx_brep::{Brep, Document, FaceId, Operand, Region};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Aim, Bracket, Short, Surface};
+use scx_surface::{Aim, Bracket, Closest, Short, Surface};
 
-use crate::boolean::{interfere, same_document};
-use crate::contact::On;
+use crate::boolean::{BooleanOp, meet, same_document};
+use crate::build::build;
+use crate::cells::{Labels, Rule};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::geom::{Operands, Side};
+use crate::given::Incidences;
 
 /// How two solids meet.
 #[derive(Debug, Clone)]
@@ -111,11 +118,6 @@ pub enum InterferenceUnsupported {
         /// The gap reached.
         gap: Bracket,
     },
-    /// Neither the contact search nor stages 1 and 2 decide whether the interiors overlap.
-    Undecided {
-        /// The gap reached.
-        gap: Bracket,
-    },
     /// The bodies touch, and whether faces `a` and `b` lie flush is not settled, so the
     /// contacts cannot all be named.
     Unsettled {
@@ -149,44 +151,48 @@ pub fn interference(a: &Brep, b: &Brep, cx: &mut Cx<'_>) -> Result<Interference,
             return Err(refused(InterferenceRefusal::NotSolid(side.operand())));
         }
     }
-    let ops = Operands { a, b };
-    let coin = ops.coincidence(None, None);
     let mut budget = cx.budget();
-    let stop = cx.stop;
+    decide(Operands { a, b }, *cx.doc, &mut budget, cx.stop)
+}
+
+/// [`interference`] past its checks, charging `budget`.
+fn decide(
+    ops: Operands<'_>,
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Interference, BooleanError> {
+    let Operands { a, b } = ops;
+    let coin = ops.coincidence(None, None);
     let aim = Aim::Decide {
         allowance: coin,
         width: coin,
     };
-    let met: Met = match contact(a, b, aim, &mut budget, stop) {
+    let met: Met = match contact(a, b, aim, budget, stop) {
         Ok(m) => m,
         Err(ContactError::Short { reached, why }) => {
             return Err(match why {
                 Short::Exhausted(e) => BooleanError::of_budget(e),
                 Short::Stopped => BooleanError::Cancelled,
-                Short::Precision => unsupported(InterferenceUnsupported::AtCoincidence {
-                    gap: reached.gap,
-                }),
+                Short::Precision => {
+                    unsupported(InterferenceUnsupported::AtCoincidence { gap: reached.gap })
+                }
                 _ => BooleanError::Defect(BooleanDefect::Interference),
             });
         }
         Err(ContactError::Query(e)) => return Err(query(e)),
     };
     let gap = met.closest.gap;
-    match met.interiors {
-        Interiors::Overlap => {
-            return Ok(Interference::Overlap {
-                depth: depth(ops, coin, &mut budget, stop)?,
-            });
-        }
-        Interiors::Undecided => {
-            if gap.lower() <= coin && crossed(ops, &mut budget, stop)? {
-                return Ok(Interference::Overlap {
-                    depth: depth(ops, coin, &mut budget, stop)?,
-                });
-            }
-            return Err(unsupported(InterferenceUnsupported::Undecided { gap }));
-        }
-        Interiors::Disjoint => {}
+    let overlap = match met.interiors {
+        Interiors::Overlap => true,
+        Interiors::Disjoint => false,
+        // The search could not say: the Boolean does.
+        Interiors::Undecided => shared(ops, doc, budget, stop)?,
+    };
+    if overlap {
+        return Ok(Interference::Overlap {
+            depth: depth(ops, coin, budget, stop)?,
+        });
     }
     if gap.lower() > coin {
         return Ok(Interference::Apart { gap });
@@ -194,7 +200,7 @@ pub fn interference(a: &Brep, b: &Brep, cx: &mut Cx<'_>) -> Result<Interference,
     if gap.upper() > coin {
         return Err(unsupported(InterferenceUnsupported::AtCoincidence { gap }));
     }
-    let found = flush_contact(a, b, &mut budget, stop).map_err(query)?;
+    let found = flush_contact(a, b, budget, stop).map_err(query)?;
     if let Some(u) = found.unsettled.first() {
         return Err(unsupported(InterferenceUnsupported::Unsettled {
             a: u.a,
@@ -236,20 +242,31 @@ const fn query(e: BodyqError) -> BooleanError {
     }
 }
 
-/// Whether stages 1 and 2 find an edge of one operand crossing a face of the other inside
-/// it, at no vertex and not tangent: the other's material is then on one side of the
-/// crossing, inside the first's.
-fn crossed(ops: Operands<'_>, budget: &mut Budget, stop: &Stop) -> Result<bool, BooleanError> {
-    let found = interfere(ops, budget, stop)?;
-    let edge_only = |on: &[On]| {
-        on.iter().any(|o| matches!(o, On::Edge { .. }))
-            && !on.iter().any(|o| matches!(o, On::Vertex(_)))
-    };
-    let face_only = |on: &[On]| on.iter().all(|o| matches!(o, On::Face { .. })) && !on.is_empty();
-    Ok(found.points.iter().any(|p| {
-        let [x, y] = &p.on;
-        !p.tangent && ((edge_only(x) && face_only(y)) || (edge_only(y) && face_only(x)))
-    }))
+/// Whether the interiors share a point, for boundaries that meet where the search could
+/// not say: the regularised intersection built by stages 1 to 6, as [`boolean`] builds it,
+/// has material. Material thinner than the coincidence is none, as in every Boolean.
+///
+/// [`boolean`]: crate::boolean
+fn shared(
+    ops: Operands<'_>,
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let (met, _) = meet(ops, &Incidences::NONE, doc, budget, stop)?;
+    let built = build(
+        ops,
+        met.imprinted,
+        &met.ff,
+        &met.classes,
+        &Rule::of(BooleanOp::Intersect),
+        Labels::PLAIN,
+        false,
+        doc,
+        budget,
+        stop,
+    )?;
+    Ok(built.body.regions().any(Region::is_solid))
 }
 
 /// The depth's bracket for operands whose interiors overlap (see the module note).
@@ -266,12 +283,13 @@ fn depth(
     // Overlapping interiors have overlapping boxes.
     let ix = ba.intersect(bb).ok_or(none)?;
     let upper = least_push(ops, ba, bb, ix, budget, stop)?;
-    let lower = (2.0 * (inscribed(ops, ix, budget, stop)? - coin)).max(0.0);
+    let lower = (inscribed(ops, ix, budget, stop)? - 2.0 * coin).max(0.0);
     Bracket::new(lower.min(upper), upper).ok_or(none)
 }
 
-/// The clearance of the first candidate point inside both operands (0 for none): the
-/// middle of `ix`, then a quarter of `ix` from it along each axis.
+/// The sum of the clearances from the two boundaries of the first candidate point inside
+/// both operands (0 for none): the middle of `ix`, then a quarter of `ix` from it along
+/// each axis.
 fn inscribed(
     ops: Operands<'_>,
     ix: Extent3d,
@@ -294,39 +312,83 @@ fn inscribed(
         if solid_at(ops.a, p, budget, stop)? && solid_at(ops.b, p, budget, stop)? {
             let ca = clearance(ops.a, p, budget, stop)?;
             let cb = clearance(ops.b, p, budget, stop)?;
-            return Ok(ca.min(cb));
+            return Ok(ca + cb);
         }
     }
     Ok(0.0)
 }
 
 /// Whether `p` is in a solid region of `body` (not on its boundary).
-fn solid_at(body: &Brep, p: Point3, budget: &mut Budget, stop: &Stop) -> Result<bool, BooleanError> {
-    Ok(match classify_point(body, p, budget, stop).map_err(query)? {
-        PointClass::In(r) => body.region(r).is_some_and(Region::is_solid),
-        PointClass::On(_) => false,
-    })
+fn solid_at(
+    body: &Brep,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let class = classify_point(body, p, budget, stop).map_err(query)?;
+    Ok(matches!(class, PointClass::In(r) if body.region(r).is_some_and(Region::is_solid)))
 }
 
 /// A lower bound on the distance from `p` to `body`'s boundary: per face, the exact
-/// distance where [`closest_to_point`] gives one, else the distance to the face's box.
-fn clearance(body: &Brep, p: Point3, budget: &mut Budget, stop: &Stop) -> Result<f64, BooleanError> {
+/// distance where [`closest_to_point`] gives one, else the larger of the distances to the
+/// face's box and to its whole surface. The surface's foot is computed in floating point,
+/// not certified; the caller rounds the clearance down by the coincidence.
+fn clearance(
+    body: &Brep,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, BooleanError> {
     let mut least = f64::INFINITY;
     for face in body.faces() {
         let d = match closest_to_point(body, &[face.id()], &[], p, budget, stop).map_err(query)? {
             Some(n) if n.exact => n.distance.mm(),
-            _ => face.bounding_box().map_or(0.0, |bx| box_distance(bx, p)),
+            _ => {
+                let boxed = face.bounding_box().map_or(0.0, |bx| box_distance(bx, p));
+                surface_gap(face.surface(), p).map_or(boxed, |g| g.max(boxed))
+            }
         };
         least = least.min(d);
     }
     Ok(least)
 }
 
+/// The distance from `p` to the whole of an analytic surface, a lower bound on its
+/// distance to any face on it; `None` for a NURBS or procedural surface.
+fn surface_gap(s: &Surface, p: Point3) -> Option<f64> {
+    let closest = match s {
+        Surface::Plane(s) => s.closest(p),
+        Surface::Cylinder(s) => s.closest(p),
+        Surface::Cone(s) => s.closest(p),
+        Surface::Sphere(s) => s.closest(p),
+        Surface::Torus(s) => s.closest(p),
+        _ => return None,
+    };
+    Some(match closest {
+        Closest::One(f) => f.distance,
+        Closest::AlongU { distance, .. }
+        | Closest::AlongV { distance, .. }
+        | Closest::Every { distance } => distance,
+    })
+}
+
 /// The distance from `p` to the box `bx` (0 inside it).
 fn box_distance(bx: Extent3d, p: Point3) -> f64 {
     let (lo, hi) = (bx.min(), bx.max());
     let out = |v: f64, a: f64, b: f64| (a - v).max(v - b).max(0.0);
-    Vec3::new(out(p.x, lo.x, hi.x), out(p.y, lo.y, hi.y), out(p.z, lo.z, hi.z)).length()
+    Vec3::new(
+        out(p.x, lo.x, hi.x),
+        out(p.y, lo.y, hi.y),
+        out(p.z, lo.z, hi.z),
+    )
+    .length()
+}
+
+/// The range of `bx` along `d`, rounded outward.
+fn box_along(bx: Extent3d, d: Vec3) -> Ivl {
+    let (lo, hi) = (bx.min(), bx.max());
+    let part = |c: f64, a: f64, b: f64| Ivl::from(c) * Ivl::new(a, b);
+    part(d.x, lo.x, hi.x) + part(d.y, lo.y, hi.y) + part(d.z, lo.z, hi.z)
 }
 
 /// The least push of `b` along a candidate direction that leaves the operands' certified
@@ -385,10 +447,16 @@ fn range(body: &Brep, side: Side, d: Vec3, budget: &mut Budget) -> Result<Ivl, B
             face: face.id(),
         });
         let uv = face.uv_box().ok_or(no_box)?;
-        let r = face.surface().range_along(d, uv).ok_or(no_box)?;
+        let mut r = face.surface().range_along(d, uv).ok_or(no_box)?;
+        // The face's box seen along `d` also holds it, and is the tighter on a curved face
+        // whose enclosure is loose (a sphere's, by about a third of its radius).
+        if let Some(bx) = face.bounding_box() {
+            let s = box_along(bx, d);
+            if s.lo <= r.hi && r.lo <= s.hi {
+                r = Ivl::new(r.lo.max(s.lo), r.hi.min(s.hi));
+            }
+        }
         out = Some(out.map_or(r, |o| Ivl::new(o.lo.min(r.lo), o.hi.max(r.hi))));
     }
-    out.ok_or(BooleanError::Refused(BooleanRefusal::Interference(
-        InterferenceRefusal::NotSolid(side.operand()),
-    )))
+    out.ok_or_else(|| refused(InterferenceRefusal::NotSolid(side.operand())))
 }

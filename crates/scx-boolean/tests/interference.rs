@@ -15,12 +15,12 @@
 
 use core::f64::consts::PI;
 
+use scx_bodyq::Chart;
 use scx_boolean::{
     BooleanError, BooleanRefusal, Contact, Interference, InterferenceRefusal, interference,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, Entity, Operand};
-use scx_bodyq::Chart;
 use scx_curve::{Curve, Line};
 use scx_num::budget::Stop;
 use scx_num::extent1d::Extent1d;
@@ -56,14 +56,14 @@ fn cuboid(lo: [f64; 3], hi: [f64; 3]) -> Brep {
         .body
 }
 
-fn run_in(a: &Brep, b: &Brep, doc: &Document) -> Result<Interference, BooleanError> {
+fn run_in(a: &Brep, b: &Brep, doc: Document) -> Result<Interference, BooleanError> {
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
-    let mut cx = Cx::new(doc, &settings, &mut scratch, &stop, &NoTrace);
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     interference(a, b, &mut cx)
 }
 
 fn run(a: &Brep, b: &Brep) -> Interference {
-    run_in(a, b, &Document::default()).unwrap()
+    run_in(a, b, Document::default()).unwrap()
 }
 
 /// The bracket holds `want`, to the floating point.
@@ -118,14 +118,15 @@ fn spheres_apart_bracket_their_distance() {
 
 /// Two spheres overlapping: the penetration is the radii less the distance between
 /// centres, and one inside the other must travel the radii plus the distance's shortfall
-/// (`r1 + r2 - d` both ways). Along an axis with equal radii the bracket is the point.
+/// (`r1 + r2 - d` both ways). Along an axis with equal radii the bracket is the point to
+/// within a few coincidences.
 #[test]
 fn spheres_overlapping_bracket_their_penetration() {
     let a = ball([0.0; 3], 1.0);
     let b = ball([1.5, 0.0, 0.0], 1.0);
     let d = depth(&run(&a, &b));
     holds(d, 0.5);
-    assert!(d.width() < 1e-5, "{d:?}");
+    assert!(d.width() < 1e-4, "{d:?}");
     for (c, r) in [
         ([1.0, 1.0, 0.5], 2.0),
         ([0.0, 0.0, 2.5], 2.0),
@@ -153,7 +154,7 @@ fn boxes_apart_bracket_their_distance() {
 }
 
 /// Boxes square to the axes overlapping: the penetration is the least push along an axis,
-/// and the bracket is that point.
+/// and the bracket is that point to within a few coincidences.
 #[test]
 fn boxes_overlapping_bracket_their_penetration() {
     let a = cuboid([0.0; 3], [2.0; 3]);
@@ -165,7 +166,7 @@ fn boxes_overlapping_bracket_their_penetration() {
         let b = cuboid(lo, hi);
         let d = depth(&run(&a, &b));
         holds(d, want);
-        assert!(d.width() < 1e-5, "{d:?}");
+        assert!(d.width() < 1e-4, "{d:?}");
         holds(depth(&run(&b, &a)), want);
     }
 }
@@ -205,7 +206,7 @@ fn a_sphere_on_a_box_touches_at_a_point() {
 
 /// A frustum in a countersink of its radii touches over its wall, `pi (r0 + r1)` times the
 /// slant; raised by `h` it stands off by `h` times the cone's sine across the walls, and
-/// lowered it overlaps.
+/// lowered by `h` it overlaps by `h`.
 #[test]
 fn a_frustum_in_a_countersink_touches_over_its_wall() {
     let doc = Document::default();
@@ -221,9 +222,12 @@ fn a_frustum_in_a_countersink_touches_over_its_wall() {
     assert!(matches!(f.chart, Chart::Cone { .. }), "{f:?}");
     assert!((f.area - 3.0 * PI * 5.0_f64.sqrt()).abs() < 1e-6, "{f:?}");
     // the walls lie 0.5 / 2 apart radially at a slope of 1 in 2: sine 1 / sqrt 5
-    holds(gap(&run(&sink.body, &frustum(0.5).body)), 0.25 * 2.0 / 5.0_f64.sqrt());
-    let d = depth(&run(&sink.body, &frustum(-0.5).body));
-    assert!(d.upper() > 0.0 && d.upper() <= 0.5 + 1e-9, "{d:?}");
+    holds(
+        gap(&run(&sink.body, &frustum(0.5).body)),
+        0.25 * 2.0 / 5.0_f64.sqrt(),
+    );
+    // lifting it 0.5 seats it again; no shorter push parts two nested cones
+    holds(depth(&run(&sink.body, &frustum(-0.5).body)), 0.5);
 }
 
 /// A wire has no interior: refused, naming the operand. So is a body of another
@@ -235,7 +239,7 @@ fn operands_with_no_solid_or_of_another_document_are_refused() {
     let w = wire(&Curve::Line(line), Extent1d::new(0.0, 1.0).unwrap(), &doc).unwrap();
     let a = cuboid([0.0; 3], [1.0; 3]);
     for (x, y, operand) in [(&w, &a, 0), (&a, &w, 1)] {
-        let err = run_in(x, y, &doc).unwrap_err();
+        let err = run_in(x, y, doc).unwrap_err();
         assert_eq!(
             err,
             BooleanError::Refused(BooleanRefusal::Interference(InterferenceRefusal::NotSolid(
@@ -245,9 +249,12 @@ fn operands_with_no_solid_or_of_another_document_are_refused() {
         assert_eq!(err.name(), "interference_refused");
     }
     let other = Document::with_resolution(Resolution::new(mm(1e-4)).unwrap());
-    let err = run_in(&a, &a, &other).unwrap_err();
+    let err = run_in(&a, &a, other).unwrap_err();
     assert!(
-        matches!(err, BooleanError::Refused(BooleanRefusal::OtherDocument { .. })),
+        matches!(
+            err,
+            BooleanError::Refused(BooleanRefusal::OtherDocument { .. })
+        ),
         "{err:?}"
     );
 }

@@ -15,8 +15,8 @@ use scx_surface::{SurfaceError, SurfaceKind};
 
 use crate::given::Fact;
 use crate::imprint_curves::{CutRefusal, CutUnsupported};
-use crate::section::{SectionRefusal, SectionUnsupported};
 use crate::interference::{InterferenceRefusal, InterferenceUnsupported};
+use crate::section::{SectionRefusal, SectionUnsupported};
 use crate::split::{SplitRefusal, SplitUnsupported};
 
 /// Why a Boolean did not finish.
@@ -581,12 +581,6 @@ impl fmt::Display for BooleanError {
                 InterferenceUnsupported::AtCoincidence { gap } => write!(
                     f,
                     "the gap [{}, {}] mm is the coincidence to within the floating point",
-                    gap.lower(),
-                    gap.upper()
-                ),
-                InterferenceUnsupported::Undecided { gap } => write!(
-                    f,
-                    "at a gap of [{}, {}] mm, no test decides whether the interiors overlap",
                     gap.lower(),
                     gap.upper()
                 ),
