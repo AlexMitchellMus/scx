@@ -536,6 +536,7 @@ fn big_binary(bytes: usize) -> Vec<u8> {
 /// --nocapture`).
 #[test]
 #[ignore = "a measurement"]
+#[allow(clippy::disallowed_types)] // a wall-clock measurement, never run by the gates
 fn throughput_on_ten_megabytes() {
     for (name, bytes) in [
         ("ascii", big_ascii(10_000_000)),
