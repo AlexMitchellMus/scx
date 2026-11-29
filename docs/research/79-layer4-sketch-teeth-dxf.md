@@ -1954,3 +1954,22 @@ Tests (`tests/pair.rs`, 9; `tests/straight.rs` as before with the play on the ne
 - Removed on purpose: the pin's `pairs.rs` and `measure*.rs` tests of the chord measure's reach, work cap and crossing test (they proved properties of point chains and their caps, which are gone), and `master_spline.rs`'s tests that held a master outline's `Role`s and point chains. Their truths (the clearance is kept, the tooth fits one way, the arcs are on the circle) are the ones above, by cause.
 
 Open. (1) A second-order box for two curves at a constant offset (the mean-value form on jets, oriented along the curve) would cut the work on involute pairs at fine aims from length times clearance over aim squared to about its square root; until then an involute pair is measured at an aim near its clearance, a straight one at any aim. (2) Whether `Meeting { within }` should say a crossing from a touch. (3) A master spline of an involute shaft is checked here by its gap only; TE6's section views will show it as a body.
+
+## 30. TE5b as built (11-29)
+
+`mesh::gap`'s branch and bound bounds a range of a piece by more than its axis-aligned box. Each `Chunk` keeps the `Jet2` of the piece over the range (the value and the velocity's enclosure) and the unit tangent and normal at its middle. Its extent along any unit direction `a` is the intersection of the box's and the mean value form `a . P(m) + [lo - m, hi - m] (a . P')`: with `a` the curve's own normal, `a . P'` varies by curvature times the range's width, so the extent is second order in the width where a box is first order. The lower bound of two ranges is the largest gap of their extents along the box's axes and the two chunks' tangents and normals (a gap is taken off by eight roundings, the axes being doubles). Nothing else changed: the upper bounds are the midpoints', the closed forms for lines and arcs are as in 79 §29.
+
+For: two curves at a constant offset (a hub's flank on its shaft's) are separated by their common normal at every range, so once the ranges are `sqrt(aim / curvature)` wide every pair is within the aim of the best bound and none is split further. Against: each range costs a `Jet2` evaluation (a few `Ivl` evaluations) where a box cost one; the SAT bound is only as good as the tangent is near the curve's direction, so a range with a vanishing velocity (a cusp, `Jet2` whole) falls back to the box.
+
+Measured (units are `Budget` charges, the 20-tooth involute pair of the tests, clearance about 0.026; time is the whole `the_gap_of_an_involute_pair...` test, three aims and a tight and loose gap, the optimized test profile):
+
+| Aim | 79 §29 (boxes) | oriented |
+|---|---|---|
+| 1e-1 | 0 | 0 |
+| 3e-2 | 4 | 7 |
+| 1e-2 | 689,280 | 2,264 |
+| test time | 1.99 s | 0.63 s |
+
+The spline turning play (lines and arcs only, no branch and bound) is untouched: 1.2 to 1.8 ms (TE5: 0.9 to 1.8 ms; a run-to-run spread). Every `tests/pair.rs` and `tests/straight.rs` test passes unchanged; `tests/pair.rs` now asserts under 20,000 units at aim `1e-2`.
+
+Open. Pieces are still searched on the aim itself: a pair of curves that are not parallel but graze (the work is then the square root of the aim as for any second-order bound) is not measured.
