@@ -952,7 +952,7 @@ impl Offset {
     }
 
     /// The padded boxes the vertices and pieces sweep while `d` runs from 0 to `e`.
-    fn boxes(&self, e: f64) -> (Vec<Option<Bx>>, Vec<Option<Bx>>) {
+    fn boxes(&self, e: f64) -> Boxes {
         let pad = self.tol + 1e-9 * (self.scale + e.abs());
         let vb: Vec<Option<Bx>> = (0..self.verts.len())
             .map(|v| self.vert_box(v, e).and_then(|b| b.pad(pad)))
@@ -965,19 +965,14 @@ impl Offset {
 
     /// The pairs whose swept boxes meet while `d` runs from 0 to `e`, and did not over
     /// the previous window `before`, as candidates: by sweep and prune along x.
-    fn pair_candidates(&self, e: f64, before: Option<f64>) -> Vec<(Poly, What)> {
-        let (vb, pb) = self.boxes(e);
-        // The previous window's boxes, computed the same way: a pair that met there made
-        // its candidates in that round.
-        let old = before.map(|b| self.boxes(b));
+    ///
+    /// `now` holds this window's boxes and `old` the previous window's: a pair that met
+    /// there made its candidates in that round.
+    fn pair_candidates(&self, now: &Boxes, old: Option<&Boxes>) -> Vec<(Poly, What)> {
+        let (vb, pb) = now;
         let all = Bx::ALL;
-        let get = |bs: &(Vec<Option<Bx>>, Vec<Option<Bx>>), piece: bool, k: usize| {
-            let list = if piece { &bs.1 } else { &bs.0 };
-            list.get(k).copied().flatten().unwrap_or(all)
-        };
         let met_before = |apiece: bool, j: usize, piece: bool, i: usize| {
-            old.as_ref()
-                .is_some_and(|o| get(o, apiece, j).meets(get(o, piece, i)))
+            old.is_some_and(|o| boxes_meet(o, apiece, j, piece, i))
         };
         // Items: (box, is a piece, index); an unbounded box meets everything.
         let mut items: Vec<(Bx, bool, usize)> = vb
@@ -996,23 +991,57 @@ impl Offset {
         for &(b, piece, i) in &items {
             active.retain(|a| a.0.hi.x >= b.lo.x);
             for &(a, apiece, j) in &active {
-                if (!apiece && !piece) || !a.meets(b) || met_before(apiece, j, piece, i) {
-                    continue;
-                }
-                let key = match (apiece, piece) {
-                    (false, _) => (0, j, i),
-                    (true, false) => (0, i, j),
-                    (true, true) => (1, i.min(j), i.max(j)),
-                };
-                if key.0 == 0 {
-                    self.split_candidate(key.1, key.2, &mut out);
-                } else {
-                    self.touch_candidates(key.1, key.2, &mut out);
+                if (apiece || piece) && a.meets(b) && !met_before(apiece, j, piece, i) {
+                    self.pair_candidate(apiece, j, piece, i, &mut out);
                 }
             }
             active.push((b, piece, i));
         }
         out
+    }
+
+    /// The candidates of every pair whose boxes did not meet in `old`, the boxes of the
+    /// previous window (every pair when there is none): the rest of all pairs, taken by
+    /// plain loops when a window's boxes are too crowded for the sweep to prune.
+    fn rest_of_pairs(&self, old: Option<&Boxes>) -> Vec<(Poly, What)> {
+        let met = |apiece: bool, j: usize, k: usize| {
+            old.is_some_and(|o| boxes_meet(o, apiece, j, true, k))
+        };
+        let mut out = Vec::new();
+        let (nv, np) = (self.verts.len(), self.pieces.len());
+        // Pairs of one kind together: like polynomials in a row evaluate faster.
+        for v in 0..nv {
+            for k in 0..np {
+                if !met(false, v, k) {
+                    self.pair_candidate(false, v, true, k, &mut out);
+                }
+            }
+        }
+        for k in 0..np {
+            for j in k + 1..np {
+                if !met(true, j, k) {
+                    self.pair_candidate(true, j, true, k, &mut out);
+                }
+            }
+        }
+        out
+    }
+
+    /// The candidates of one pair: a vertex and a piece, or two pieces.
+    fn pair_candidate(
+        &self,
+        apiece: bool,
+        j: usize,
+        piece: bool,
+        i: usize,
+        out: &mut Vec<(Poly, What)>,
+    ) {
+        match (apiece, piece) {
+            (false, true) => self.split_candidate(j, i, out),
+            (true, false) => self.split_candidate(i, j, out),
+            (true, true) => self.touch_candidates(j.min(i), j.max(i), out),
+            (false, false) => {}
+        }
     }
 
     fn concur_ok(&self, p: [usize; 3]) -> bool {
@@ -1090,10 +1119,20 @@ impl Offset {
         let mut before = None;
         let mut e = (self.scale / 64.0).min(limit);
         loop {
-            for (poly, what) in self.pair_candidates(e * dir, before) {
+            let now = self.boxes(e * dir);
+            // A window whose boxes mostly overlap in x would pair nearly everything, and
+            // the sweep would cost more than it prunes: take the rest of all pairs at once,
+            // over the whole reach.
+            let new = if e < limit && crowded(&now) {
+                e = limit;
+                self.rest_of_pairs(before.as_ref())
+            } else {
+                self.pair_candidates(&now, before.as_ref())
+            };
+            for (poly, what) in new {
                 self.push_roots(poly, what, zmin, limit, &mut cands, &mut found);
             }
-            before = Some(e * dir);
+            before = Some(now);
             let mut next = None;
             while let Some(c) = cands.peek() {
                 if c.key > e {
@@ -1391,6 +1430,47 @@ enum Vert {
 enum Carrier {
     Line { n: V, c: f64 },
     Circle { c: V, r: f64, s: f64 },
+}
+
+/// The boxes of the vertices and of the pieces over one window; `None` is unbounded.
+type Boxes = (Vec<Option<Bx>>, Vec<Option<Bx>>);
+
+/// Whether at least `CROWDED_NUM / CROWDED_DEN` of the pairs of boxes in `bs` overlap in
+/// x: counted from the sorted left ends in O(n log n), before any pair is looked at.
+fn crowded(bs: &Boxes) -> bool {
+    let xs: Vec<(f64, f64)> =
+        bs.0.iter()
+            .chain(&bs.1)
+            .map(|b| b.map_or((f64::NEG_INFINITY, f64::INFINITY), |b| (b.lo.x, b.hi.x)))
+            .collect();
+    let mut lo: Vec<f64> = xs.iter().map(|x| x.0).collect();
+    lo.sort_by(f64::total_cmp);
+    // Each overlapping pair is counted once, from the box whose left end comes first; a
+    // pair with equal left ends is not counted, which only errs toward the sweep.
+    let overlaps: usize = xs
+        .iter()
+        .map(|&(a, b)| {
+            lo.partition_point(|&l| l <= b)
+                .saturating_sub(lo.partition_point(|&l| l <= a))
+        })
+        .sum();
+    let n = xs.len();
+    overlaps.saturating_mul(CROWDED_DEN)
+        >= (n * n.saturating_sub(1) / 2).saturating_mul(CROWDED_NUM)
+}
+
+/// The share of pairs of boxes overlapping in x at which a window counts as crowded.
+const CROWDED_NUM: usize = 3;
+const CROWDED_DEN: usize = 4;
+
+/// Whether the boxes of two items (a vertex, or a piece when `piece`) meet in `bs`; an
+/// unbounded box meets everything.
+fn boxes_meet(bs: &Boxes, apiece: bool, j: usize, piece: bool, i: usize) -> bool {
+    let get = |piece: bool, k: usize| {
+        let list = if piece { &bs.1 } else { &bs.0 };
+        list.get(k).copied().flatten().unwrap_or(Bx::ALL)
+    };
+    get(apiece, j).meets(get(piece, i))
 }
 
 /// A candidate root: `key` is its distance along the draft, `seq` its order found, which

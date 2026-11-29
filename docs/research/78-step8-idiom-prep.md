@@ -2794,12 +2794,12 @@ throwaway counters and timers, not committed) the all-pairs search was 57 % to 9
 | plate, 4 × 3 holes | 16 | 366 → 135 | 222 → 55 | 0.038 → 0.026 | 0.191 → 0.153 |
 | plate, 10 × 10 holes | 104 | 16,162 → 188 | 6,162 → 52 | 1.49 → 0.034 | 2.58 → 1.45 |
 | plate, 20 × 20 holes | 404 | 244,612 → 5,014 | 84,612 → 1,574 | 22.3 → 0.49 | 25.6 → 5.5 |
-| gear, 60 teeth | 120 | 14,280 → 14,280 | 14,280 → 14,280 | 2.71 → 4.15 | 3.37 → 0.67 |
-| gear, 250 teeth | 500 | 249,500 → 249,500 | same | 61.7 → 64.7 | 63.4 → 2.5 |
+| gear, 60 teeth | 120 | 14,280 → 14,280 | 14,280 → 14,280 | 2.71 → 2.9 (see below) | 3.37 → 0.67 |
+| gear, 250 teeth | 500 | 249,500 → 249,500 | same | 61.7 → 52 to 58 | 63.4 → 2.5 |
 | 10 slots | 44 | 3,342 → 105 | 602 → 25 | 0.24 → 0.016 | 0.54 → 0.34 |
 | 50 slots, `Round` | 204 | 76,662 → 2,726 | 6,962 → 754 | 5.94 → 0.24 | 7.26 → 1.59 |
 | 50 slots, outward | 208 | 80,336 → 2,477 | 21,206 → 622 | 6.57 → 0.20 | 8.08 → 1.63 |
-| gear, 250 teeth, outward | 500 | 249,500 → 61,580 | 0 → 0 | (not timed) → 19.3 | (not timed) → 2.4 |
+| gear, 250 teeth, outward | 500 | 249,500 → 61,580 | 0 → 0 | 37.5 to 43.8 → 17.0 to 19.4 | (not timed) → 2.4 |
 
 `offset` is the unbounded call; `extrude` builds the whole solid and, after the change,
 searches only up to its span. Certify and verify calls are unchanged: 1 per case, and 11
@@ -2808,12 +2808,33 @@ to run on this loaded machine. The outward gear's "before" count follows from th
 set, which does not depend on the direction.
 
 The gears stay all-pairs. Their tooth tips move about 13 times faster than the walls, so
-every swept box crosses the part within the first window. Unbounded `offset` on the 60-tooth
-gear is about 1.4 ms slower, from building boxes and sweeping over three rounds; `extrude`
-never takes that path. Two fixes kept the overhead down: candidates sit in a min-heap
-popped only inside the window (a full sort each round cost 13 ms on the 250-tooth gear), and
-a pair is new in a round when its boxes meet over this window but did not meet over the last
-one. That second test needs no seen-set (which cost 30 ms there).
+every swept box crosses the part within a few windows. A window that would pair nearly
+everything is caught before it is swept: if at least 3/4 of the pairs of boxes overlap in x
+(counted in O(n log n) from the sorted left ends), the search takes every pair not already
+taken, by plain loops, and sets the window to the whole reach. The counts set the threshold.
+The gears' dense rounds overlap in x for 99.8 % (60 teeth) and 99.9 % (250) of pairs; every
+other round of every case stays at or below 49.7 % (the outward 250-tooth gear's plateau;
+the square is 50 %, plates and slots at most 43.7 %), so 3/4 leaves a wide margin both
+ways, where 1/2 would have flipped the outward gear. No case changes its candidates or roots;
+plates and slots never take the fallback. The plain loops keep the base's order (all
+vertex-piece pairs, then all piece-piece), since like polynomials in a row mispredict less.
+Candidates sit in a min-heap popped only inside the window (a full sort each round cost
+13 ms on the 250-tooth gear; a sorted vector tried in its place cost 65 ms against the heap's
+52), and a pair is new in a round when its boxes meet over this window but did not meet over
+the last one, with the last window's boxes carried forward. That test needs no seen-set
+(which cost 30 ms there).
+
+Timed against the base in interleaved runs (min of 7 per pass, six passes, medians), the
+60-tooth gear is 2.9 ms against the base's 2.6 to 2.9 ms: three runs gave +13 %, +2 % and
++12 % (median; +9 % on the min) while the base alone ranged 2.54 to 2.96 ms between runs, so
+the gap sits at the noise. Callgrind, which does not depend on load, counts less work: 7.04
+G instructions against 7.63 G (−7.8 %), 1.05 G conditional branches against 1.41 G (−26 %)
+and 43.1 M mispredicts against 42.1 M (+2.2 %; 46.9 M before the pair order was restored).
+The 250-tooth gear is 9 % faster and the outward one 54 % faster. Forcing all pairs from the
+first window ran 2.80 ms against the base's 2.84 to 2.90, so the early rounds cost about a
+tenth of a millisecond. Tighter arc boxes (the arc's own box in place of its circle's) were
+not tried: the gears are lines only, so they could not help them. `extrude` never takes the
+unbounded path.
 
 So the search now prunes. Candidates of a piece or vertex alone (collapse, parting, radius 0)
 are always taken. Vertex-piece splits and piece-piece touches are taken only for pairs whose
