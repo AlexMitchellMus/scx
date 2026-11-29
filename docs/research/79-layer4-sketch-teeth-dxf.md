@@ -1393,7 +1393,7 @@ Open questions:
 8. **Layers interned by ASCII-case-insensitive name.** For: no allocation per entity, and AutoCAD's names are case-insensitive. Against: the entity does not carry its name, so it needs the drawing (`Drawing::layer`).
 9. **Layer `0` in a block inherits the insert's layer on expansion** (AutoCAD's rule). For: it is what the file means. Against: a caller wanting the raw layer can use the unexpanded block; the choice is not a parameter.
 10. **Lazy expansion as a separate call that never fails for one bad insert.** For: the caller who wants a transform and a reference does not pay; one missing block does not hide the rest. Against: `refused` must be looked at (as `skipped`).
-11. **A full-sweep ellipse is passed to `EllipseArc2::new` as `0` to `2 pi`** when a placed arc's sweep is a turn, since `start + sweep - start` can round to `2 pi +- 1 ulp`, which `new` reads as a sliver. For: no change to `scx-planar`. Against: a full ellipse placed loses its original start parameter (the same curve). An additive `EllipseArc2::from_sweep(centre, major, ratio, start, sweep)` in `scx-planar` would remove this; not added here (DX8 is changing that crate).
+11. **A full-sweep ellipse is passed to `EllipseArc2::new` as `0` to `2 pi`** when a placed arc's sweep is a turn, since `start + sweep - start` can round to `2 pi +- 1 ulp`, which `new` reads as a sliver. For: no change to `scx-planar`. Against: a full ellipse placed loses its original start parameter. Removed in §23 by `EllipseArc2::from_sweep`.
 12. **Fit-point splines** (the tangent scale, the degree cap, chord length) are this crate's reading and flagged. For: AutoCAD's own fit uses a chord parameterisation; a curve through the points beats a raw record. Against: the curve is not the file's own; the tangent magnitude (the data's total chord length for a parameter on `[0, 1]`) is a guess of the speed.
 13. **Code pages: four tables, others typed.** For: ASCII, Latin 1, Windows 1252 and UTF-8 cover the files in the West; anything else is said, not guessed. Against: ANSI 932, 936, 1251 (Japanese, Chinese, Cyrillic files) decode to nothing here; a table each is a later row.
 14. **`Entity.line` is the line of the `0` group** (a group's place in binary), so ASCII and binary reads differ only there.
@@ -1503,3 +1503,47 @@ Open questions:
 2. The file model (layers, `TABLES`, `BLOCKS`, units, `OBJECTS`) so a file opens in AutoCAD without repair: DX4 writes entities only.
 3. TEXT and MTEXT, with the code page and the `\U+XXXX` encoding, are the pin's `text_encode` and not ported.
 
+
+## 23. DX5 as built (11-29)
+
+`scx_testkit::dxf` (new module, no new dependency: `scx-num` only), the generated DXF corpus; `crates/scx-dxf/tests/corpus.rs`, which reads it; and, with it, `EllipseArc2::from_sweep` in `scx-planar`.
+
+### 23.1 What exists
+
+- **Writers.** `ascii(&[G])`, `binary(&[G], wide)` (2-byte codes, or 1-byte codes as R12 writes them), over `G = (i32, V)`, `V::{T(Vec<u8>), I, R}`. The binary integer widths are the reference's table, restated in the testkit so the writer and the reader under test share no code. Reals are written in Rust's shortest round-trip form, so every real survives ASCII exactly.
+- **Truth.** `Case { name, groups, outcome }` with `Outcome::Drawing { units, entities: Vec<Expect>, skipped, names, expanded, counts }` or `Outcome::Error(cause)`. `Expect { shape, layer, z, thickness, down }` is in the file's own terms: `Shape::{Point, Line, Circle, Arc { c, r, a0, a1, exact }, Path { verts with bulges, closed }, Ellipse, Spline, FitSpline}`. Nothing is in library types: what a case says is closed form (quadrant ends as `c +- r`, a bulge's radius `chord (1 + b^2)/(4|b|)` and sweep `4 atan b`, an ellipse's `c + M cos t + rho perp(M) sin t`, a nested insert's ends by scale, quarter turn and shift).
+- **Generators**, each deterministic in its seed (`scx_num::hash::Rng`): `units_cases` (codes 0 to 24, 25, 99, -1 and absent: 29), `entity_cases` (9 kinds by 6 draws, each with extrusion, elevation and thickness varied: 54), `bulge_cases` (14 bulges of both signs, to `1e4`, in 2, 3 and 4 vertices, open and closed, up and down: 42), `code_page_cases` (8: Windows 1252 with the euro, trademark and Y-diaeresis, ISO 8859-1, ASCII, none, UTF-8 from `AC1021`, `AC1027`, the `\U+` escape), `nesting_cases` (depths 1, 2, 3, 5, 8, 16 and 40 with quarter turns and scales 1/2, 1 and 2, then 3 by 2 arrays at each quarter turn: 11), `skipped_cases` (text, hatch, a tilted circle, a sloped line, one vertex, a zero-sweep arc, a polygon mesh, a periodic spline: 8), `hostile_cases` (zero chord, vertex count, missing, zero, negative and doubled radius, no `SEQEND`, a zero scale, a duplicate block: 9), and `random(seed, n)`: `n` entities of every kind in one file. `corpus(seed, randoms, per)` is all of them (221 cases at `(0xD5, 60, 25)`).
+- **The check** (`scx-dxf/tests/corpus.rs`, 3 tests and an ignored timing): every case is read from ASCII, binary with 2-byte codes and binary with 1-byte codes, and each read is compared with the truth: entity by entity (geometry, layer, elevation, thickness, normal), the skipped list, the units (code by exact rational), the names (bytes and decoded text), the expanded lines (exact equality) and counts, or the named error cause. Five more seeds (50 drawings of 40 entities each, and the named cases again) run in the second test. The third checks determinism, that the seeds differ, and that all ten shapes, large bulges and extrusion down occur.
+
+### 23.2 `EllipseArc2::from_sweep` (scx-planar, additive)
+
+`from_sweep(centre, major, ratio, start, sweep)` holds the sweep as given, in `(0, 2 pi]`; `EllipseArcError::SweepRange` is new (the enum is non-exhaustive). `scx-dxf`'s placement uses it, so the special case that passed a placed full ellipse as `0` to `2 pi` is removed: a full sweep is exactly `2 pi` from any start (the 79 §21 decision 11 against is gone). Mirrored arcs use `start' = -(start + sweep)` and the same sweep. Nothing existing in `scx-planar` changed; its test file gains one test (the sweep held at a start of 0.1, the same arc as `new` where the difference is exact, and every refusal).
+
+### 23.3 Decisions, for and against
+
+1. **The corpus is generated, files follow Q11.** No file is downloaded; no licence question arises. For: the truth is closed form per case, and a downloaded file has none. Against: generated files have none of the oddities of real exporters (xdata, `102` groups, handles on every record, dictionaries): the generators write no handles. A real-file tier needs a named, licensed set (Q11) and is left.
+2. **Truth in the file's terms, the consequence in the checker.** An extrusion down is a flag on the case, and the checker negates x, reverses the sense and negates elevation and thickness. For: a case reads as the drawing it describes. Against: the mirror rule lives in the checker (once, in closed form), so a bug in it and one in the reader could agree; the rule is pinned by the exact-ends cases in `entities.rs` (DX2).
+3. **The testkit does not depend on `scx-dxf`.** For: no cycle with the dev-dependency (the layer rule), and a reader's bug cannot reach its own corpus. Against: the group-code type table of the binary writer is written twice.
+4. **Nested inserts use quarter turns and scales 1/2, 1, 2 and dyadic shifts, so the composition is exact** and compared with `==`. For: the truth is exact. Against: arbitrary angles are covered by `entities.rs` (tolerance), not here.
+5. **A bulged path is written as a `LWPOLYLINE` for an even vertex count and as `POLYLINE` with `VERTEX` and `SEQEND` for an odd one.** For: both forms in one generator with no extra parameter. Against: a form is tied to a count (the equality of the two forms is DX2's test).
+6. **Random numbers are multiples of 1/64**, so that sums are often exact and a reader that rounds shows. Against: it samples less of the doubles; the bulges and `entities.rs` use arbitrary ones.
+
+### 23.4 Measured (release, throwaway timer in the ignored test `corpus_timings`; main build machine under other jobs' load)
+
+| | |
+|---|---|
+| the 221-case corpus: generate | 3.4 ms |
+| write all three forms (784,058 bytes) | 5.9 ms |
+| read and check all three forms | 15.4 ms |
+| 10,000 random entities: generate / write (ascii and binary) | 18.3 / 27.2 ms |
+| ... read ascii (1.57 MB) / binary (1.47 MB) | 19.9 / 10.3 ms |
+| 100,000 entities: generate / write | 168 / 252 ms |
+| ... read ascii (15.7 MB) / binary (14.7 MB) | 194 / 121 ms (81 and 121 MB/s) |
+
+The non-ignored corpus tests take 0.07 s and 0.17 s (debug).
+
+### 23.5 Open questions
+
+1. A real-file tier (Q11): a named permissively licensed set, with licence and provenance recorded per file, would add the oddities the generators lack.
+2. DX3's and DX4's writer (`read(write(p))` identity) will want the same `Shape`s; `entity_groups` is the shape-to-groups writer to share.
+3. Fit-point splines are checked only to pass through their points (the truth for the curve between them is the interpolation's, not the file's).

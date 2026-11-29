@@ -49,6 +49,8 @@ pub enum EllipseArcError {
     /// The end parameter equals the start: an arc of no length (a whole ellipse is written
     /// `0` to `2 pi`).
     ZeroSweep,
+    /// The sweep is not in `(0, 2 pi]` ([`EllipseArc2::from_sweep`]).
+    SweepRange,
     /// The curve's ellipse cannot be made from it (a semi-axis too small to be a length).
     Curve,
 }
@@ -68,6 +70,7 @@ impl EllipseArcError {
             Self::ZeroMajor => "zero_major",
             Self::Ratio => "ratio",
             Self::ZeroSweep => "zero_sweep",
+            Self::SweepRange => "sweep_range",
             Self::Curve => "curve",
         }
     }
@@ -80,6 +83,7 @@ impl fmt::Display for EllipseArcError {
             Self::ZeroMajor => "the major axis has no length",
             Self::Ratio => "the axis ratio is not in (0, 1]",
             Self::ZeroSweep => "the end parameter equals the start",
+            Self::SweepRange => "the sweep is not in (0, 2 pi]",
             Self::Curve => "the curve's ellipse cannot be made from the arc",
         })
     }
@@ -141,6 +145,36 @@ impl EllipseArc2 {
             start,
             sweep,
         })
+    }
+
+    /// The arc about `centre` whose major semi-axis is the vector `major`, minor over major
+    /// `ratio`, from parameter `start` counter-clockwise through `sweep` (radians), held as
+    /// given: a whole ellipse is a `sweep` of exactly `2 pi` from any `start`, which
+    /// [`EllipseArc2::new`] cannot say for a `start` other than 0 (`start + 2 pi - start`
+    /// need not round to `2 pi`).
+    ///
+    /// # Errors
+    ///
+    /// [`EllipseArcError`]: as [`EllipseArc2::new`], and
+    /// [`SweepRange`](EllipseArcError::SweepRange) for a `sweep` not in `(0, 2 pi]`.
+    pub fn from_sweep(
+        centre: Point2,
+        major: Vec2,
+        ratio: f64,
+        start: f64,
+        sweep: f64,
+    ) -> Result<Self, EllipseArcError> {
+        if !(sweep > 0.0 && sweep <= TAU) {
+            return if sweep.is_finite() {
+                Err(EllipseArcError::SweepRange)
+            } else {
+                Err(EllipseArcError::NotFinite)
+            };
+        }
+        // `new` validates the rest; its sweep is replaced by the one given.
+        let mut a = Self::new(centre, major, ratio, start, start + 1.0)?;
+        a.sweep = sweep;
+        Ok(a)
     }
 
     /// The centre.
