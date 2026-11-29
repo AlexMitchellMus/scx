@@ -24,17 +24,14 @@
 //!
 //! Analytic extension is the identity, so the new surfaces need no extension and no
 //! rounding bound on extrapolated points: that bound belongs to the NURBS form (`LO3n`). Each
-//! stage checks its own result and says [`ReplaceDefect`] when it fails; the result contract
+//! stage checks its own result and says a [`LocalDefect`] when it fails; the result contract
 //! is not run (research 78 R11). The input is read only, so a refusal leaves it as it was.
 
-use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{
-    Absent, Brep, EdgeGeom, EdgeId, EdgeShape, FaceId, FinishCause, PcurveWriteError, VertexId,
-};
-use scx_curve::{Curve, CurveError, Line};
+use scx_brep::{Absent, Brep, EdgeGeom, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
@@ -45,7 +42,9 @@ use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use scx_ssi::analytic::{self, Contact, Intersection, IntersectionCurve};
-use scx_surface::{Closed, CurveSurfaceHit, Surface, SurfaceError, intersect_curve};
+use scx_surface::{Closed, CurveSurfaceHit, Surface, intersect_curve};
+
+use crate::error::{LocalDefect, LocalError, LocalRefusal};
 
 /// Nothing is skipped by a replacement: the type of the cause of its skipped items.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,18 +54,11 @@ pub enum Replaced {}
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ReplaceRefusal {
-    /// The body has no such face.
-    NoSuchFace {
-        /// The face.
-        face: FaceId,
-    },
     /// A face is named twice.
     Repeated {
         /// The face.
         face: FaceId,
     },
-    /// The body was made at another resolution than the document's.
-    Resolution,
     /// A vertex of the face would lie at or past its new cone's apex (the pin's #21188).
     ConePastApex {
         /// The face on the cone.
@@ -134,84 +126,6 @@ pub enum ReplaceUnsupported {
     },
 }
 
-/// A stage's own postcondition failing, or a part refusing what the replacement gave it.
-#[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
-pub enum ReplaceDefect {
-    /// An entity just read is not in the draft.
-    Absent(Absent),
-    /// A curve was refused.
-    Curve(CurveError),
-    /// A surface query was refused.
-    Surface(SurfaceError),
-    /// A face's pcurves could not be written.
-    Pcurves(PcurveWriteError),
-    /// The body has no box.
-    NoBox,
-    /// The result did not finish.
-    Finish(Box<FinishCause>),
-}
-
-/// Why a replacement gave no body.
-#[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
-pub enum ReplaceError {
-    /// The input cannot be closed.
-    Refused(ReplaceRefusal),
-    /// Not built yet.
-    Unsupported(ReplaceUnsupported),
-    /// A part of the replacement failed.
-    Defect(ReplaceDefect),
-    /// The stop flag was set.
-    Stopped,
-}
-
-impl fmt::Display for ReplaceError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Refused(r) => write!(f, "replace refused: {r:?}"),
-            Self::Unsupported(u) => write!(f, "replace not supported: {u:?}"),
-            Self::Defect(d) => write!(f, "replace defect: {d:?}"),
-            Self::Stopped => f.write_str("stopped"),
-        }
-    }
-}
-
-impl std::error::Error for ReplaceError {}
-
-impl From<ReplaceRefusal> for ReplaceError {
-    fn from(r: ReplaceRefusal) -> Self {
-        Self::Refused(r)
-    }
-}
-
-impl From<ReplaceUnsupported> for ReplaceError {
-    fn from(u: ReplaceUnsupported) -> Self {
-        Self::Unsupported(u)
-    }
-}
-
-impl From<ReplaceDefect> for ReplaceError {
-    fn from(d: ReplaceDefect) -> Self {
-        Self::Defect(d)
-    }
-}
-
-impl From<SurfaceError> for ReplaceError {
-    fn from(e: SurfaceError) -> Self {
-        match e {
-            SurfaceError::Stopped => Self::Stopped,
-            e => Self::Defect(ReplaceDefect::Surface(e)),
-        }
-    }
-}
-
-impl From<CurveError> for ReplaceError {
-    fn from(e: CurveError) -> Self {
-        Self::Defect(ReplaceDefect::Curve(e))
-    }
-}
-
 /// `body` with each `(face, surface)` of `with` on its new surface and the body closed
 /// around them (module docs). A pair whose surface is the face's own is no change; with no
 /// change the body comes back as it was.
@@ -221,20 +135,22 @@ impl From<CurveError> for ReplaceError {
 ///
 /// # Errors
 ///
-/// [`ReplaceError::Refused`] for an input that cannot be closed ([`ReplaceRefusal`]);
-/// [`ReplaceError::Unsupported`] for surfaces, edges or contacts not built yet;
-/// [`ReplaceError::Defect`] when a stage's own postcondition failed;
-/// [`ReplaceError::Stopped`] when the stop flag was set.
+/// [`LocalRefusal::OtherDocument`] for a body finished under another resolution than
+/// `cx.doc`'s, [`LocalRefusal::NoFace`] for a face the body does not hold, and
+/// [`LocalRefusal::Replace`] for an input that cannot be closed ([`ReplaceRefusal`]);
+/// [`LocalCause::Replace`](crate::LocalCause::Replace) for surfaces, edges or contacts not
+/// built yet ([`ReplaceUnsupported`]); a [`LocalDefect`] when a stage's own postcondition
+/// failed; [`LocalError::Stopped`] when the stop flag was set.
 pub fn replace_faces(
     body: &Brep,
     with: &[(FaceId, Surface)],
     cx: &mut Cx<'_>,
-) -> Result<Done<Replaced>, ReplaceError> {
+) -> Result<Done<Replaced>, LocalError> {
     let res = cx.doc.resolution();
     if body.resolution() != res {
-        return Err(ReplaceRefusal::Resolution.into());
+        return Err(LocalRefusal::OtherDocument.into());
     }
-    cx.stop.check().map_err(|_| ReplaceError::Stopped)?;
+    cx.stop.check().map_err(|_| LocalError::Stopped)?;
     let mut budget = cx.budget();
     let mut work = Work {
         body,
@@ -246,9 +162,7 @@ pub fn replace_faces(
         calls: 0,
     };
     for (face, surface) in with {
-        let old = body
-            .face(*face)
-            .ok_or(ReplaceRefusal::NoSuchFace { face: *face })?;
+        let old = body.face(*face).ok_or(LocalRefusal::NoFace(*face))?;
         if work.new.contains_key(face) {
             return Err(ReplaceRefusal::Repeated { face: *face }.into());
         }
@@ -260,7 +174,7 @@ pub fn replace_faces(
         let (same, changes) = body
             .edit()
             .finish(cx.doc)
-            .map_err(|u| ReplaceDefect::Finish(Box::new(u.cause)))?;
+            .map_err(|u| LocalDefect::Finish(u.cause))?;
         return Ok(Done::new(same, changes, Report::empty(0)));
     }
     let plan = work.plan()?;
@@ -287,7 +201,7 @@ pub fn replace_faces(
     for f in &plan.faces {
         draft
             .write_pcurves(*f, cx.doc)
-            .map_err(ReplaceDefect::Pcurves)?;
+            .map_err(LocalDefect::Pcurves)?;
     }
     let protected: BTreeSet<EdgeId> = body
         .edges()
@@ -296,10 +210,10 @@ pub fn replace_faces(
         .collect();
     draft
         .heal(&protected, cx.doc)
-        .map_err(ReplaceDefect::Absent)?;
+        .map_err(LocalDefect::Absent)?;
     let (made, changes) = draft
         .finish(cx.doc)
-        .map_err(|u| ReplaceDefect::Finish(Box::new(u.cause)))?;
+        .map_err(|u| LocalDefect::Finish(u.cause))?;
     Ok(Done::new(made, changes, Report::empty(work.calls)))
 }
 
@@ -356,18 +270,18 @@ impl Work<'_, '_> {
             .or_else(|| self.body.face(f).map(scx_brep::Face::surface))
     }
 
-    fn surface_of(&self, f: FaceId) -> Result<&Surface, ReplaceError> {
+    fn surface_of(&self, f: FaceId) -> Result<&Surface, LocalError> {
         self.surface(f).ok_or_else(|| absent(f.into()))
     }
 
-    fn foot(&mut self, s: &Surface, p: Point3) -> Result<(Point2, f64), ReplaceError> {
+    fn foot(&mut self, s: &Surface, p: Point3) -> Result<(Point2, f64), LocalError> {
         let inv = s.invert(p, None, None, self.budget, self.stop)?;
         let f = inv.foot();
         Ok((f.at, f.distance))
     }
 
     /// The edge's two faces, the same face twice for a seam.
-    fn fins(&self, e: EdgeId) -> Result<[FaceId; 2], ReplaceError> {
+    fn fins(&self, e: EdgeId) -> Result<[FaceId; 2], LocalError> {
         let edge = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
         let fins: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
         match fins[..] {
@@ -376,7 +290,7 @@ impl Work<'_, '_> {
         }
     }
 
-    fn plan(&mut self) -> Result<Plan, ReplaceError> {
+    fn plan(&mut self) -> Result<Plan, LocalError> {
         let body = self.body;
         // The replaced faces' edges, the neighbours and the supported kinds.
         let mut changed: BTreeSet<EdgeId> = BTreeSet::new();
@@ -469,7 +383,7 @@ impl Work<'_, '_> {
 
     /// Turns the new surface of `g` to face the way the old one does at the face's first
     /// vertex where both have a normal.
-    fn orient(&mut self, g: FaceId) -> Result<(), ReplaceError> {
+    fn orient(&mut self, g: FaceId) -> Result<(), LocalError> {
         let face = self.body.face(g).ok_or_else(|| absent(g.into()))?;
         let old = face.surface().clone();
         let Some(new) = self.new.get(&g).cloned() else {
@@ -498,8 +412,8 @@ impl Work<'_, '_> {
 
     /// Eight corners of the work box: the body's box grown by its diagonal and twice the
     /// farthest a moving vertex stands from a new surface of its faces.
-    fn work_box(&mut self, moved: &BTreeSet<VertexId>) -> Result<[Point3; 8], ReplaceError> {
-        let b = self.body.bounding_box().ok_or(ReplaceDefect::NoBox)?;
+    fn work_box(&mut self, moved: &BTreeSet<VertexId>) -> Result<[Point3; 8], LocalError> {
+        let b = self.body.bounding_box().ok_or(LocalDefect::NoBox)?;
         let (lo, hi) = (b.min(), b.max());
         let mut far = 0.0_f64;
         let news: Vec<(FaceId, Surface)> = self.new.iter().map(|(f, s)| (*f, s.clone())).collect();
@@ -529,7 +443,7 @@ impl Work<'_, '_> {
     /// The part of `s`'s uv over the work box: a closed direction's whole turn, a bounded
     /// direction's range, and otherwise the corners' feet grown by the box's size, clipped
     /// to the domain (a cone's to its nappe).
-    fn extent(&mut self, s: &Surface, corners: &[Point3; 8]) -> Result<Extent2d, ReplaceError> {
+    fn extent(&mut self, s: &Surface, corners: &[Point3; 8]) -> Result<Extent2d, LocalError> {
         let mut lo = Point2::new(f64::INFINITY, f64::INFINITY);
         let mut hi = Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
         for &c in corners {
@@ -543,7 +457,7 @@ impl Work<'_, '_> {
         let v = range(d.v, lo.y, hi.y, m);
         match (u, v) {
             (Some(u), Some(v)) => Ok(Extent2d::from_intervals(u, v)),
-            _ => Err(ReplaceDefect::NoBox.into()),
+            _ => Err(LocalDefect::NoBox.into()),
         }
     }
 
@@ -554,7 +468,7 @@ impl Work<'_, '_> {
         a: FaceId,
         b: FaceId,
         corners: &[Point3; 8],
-    ) -> Result<NewCurve, ReplaceError> {
+    ) -> Result<NewCurve, LocalError> {
         let (sa, sb) = (self.surface_of(a)?.clone(), self.surface_of(b)?.clone());
         let (ea, eb) = (self.extent(&sa, corners)?, self.extent(&sb, corners)?);
         self.calls += 1;
@@ -570,7 +484,7 @@ impl Work<'_, '_> {
     }
 
     /// The new surface's `u` start ruling: the seam of a cylinder or cone on face `f`.
-    fn seam(&self, f: FaceId) -> Result<Curve, ReplaceError> {
+    fn seam(&self, f: FaceId) -> Result<Curve, LocalError> {
         let s = self.surface_of(f)?;
         let ParamDomain::Periodic { base: u0, .. } = s.domain().u else {
             return Err(ReplaceRefusal::SeamOpens { face: f }.into());
@@ -598,7 +512,7 @@ impl Work<'_, '_> {
         changed: &BTreeSet<EdgeId>,
         curves: &BTreeMap<EdgeId, NewCurve>,
         corners: &[Point3; 8],
-    ) -> Result<(Point3, Vec<FaceId>), ReplaceError> {
+    ) -> Result<(Point3, Vec<FaceId>), LocalError> {
         let body = self.body;
         let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
         let old = vx.point();
@@ -680,7 +594,7 @@ impl Work<'_, '_> {
         s: &Surface,
         old: Point3,
         corners: &[Point3; 8],
-    ) -> Result<Option<Point3>, ReplaceError> {
+    ) -> Result<Option<Point3>, LocalError> {
         let se = self.extent(s, corners)?;
         let ce = if let ParamDomain::Periodic { period, base, .. } = c.domain() {
             Extent1d::new(base, base + period)
@@ -710,7 +624,7 @@ impl Work<'_, '_> {
         e: EdgeId,
         new: Option<&NewCurve>,
         vertices: &BTreeMap<VertexId, Point3>,
-    ) -> Result<(Curve, Extent1d), ReplaceError> {
+    ) -> Result<(Curve, Extent1d), LocalError> {
         let body = self.body;
         let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
         let geom = edge.geometry();
@@ -722,7 +636,7 @@ impl Work<'_, '_> {
             return Err(ReplaceUnsupported::Collapsed { edge: e }.into());
         };
         let [v0, v1] = geom.ends;
-        let place = |v: VertexId| -> Result<Point3, ReplaceError> {
+        let place = |v: VertexId| -> Result<Point3, LocalError> {
             match vertices.get(&v) {
                 Some(p) => Ok(*p),
                 None => Ok(body.vertex(v).ok_or_else(|| absent(v.into()))?.point()),
@@ -796,8 +710,8 @@ impl Work<'_, '_> {
 /// Below this cosine the old and new normals are taken as square to each other.
 const SQUARE: f64 = 1.0e-3;
 
-fn absent(entity: scx_brep::Entity) -> ReplaceError {
-    ReplaceDefect::Absent(Absent { entity }).into()
+fn absent(entity: scx_brep::Entity) -> LocalError {
+    LocalDefect::Absent(Absent { entity }).into()
 }
 
 fn gap(faces: Vec<FaceId>) -> ReplaceRefusal {

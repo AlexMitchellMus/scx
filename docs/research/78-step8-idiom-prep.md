@@ -1740,12 +1740,12 @@ tests (14 of the pin's `O/dome_tests.rs` ported, plus a bottom-face dome, the MK
 and three proof unit tests).
 
 - **API.** `dome(body: &Brep, face: FaceId, height: Length, shape: DomeShape, cx: &mut Cx)
-  -> Result<Done<Domed>, DomeError>`. `DomeShape::{Outward(Profile), Inward(Profile)}` with
+  -> Result<Done<Domed>, LocalError>` (since LOe; built returning `DomeError`). `DomeShape::{Outward(Profile), Inward(Profile)}` with
   `Profile::{Elliptical, Spherical}`: the plan's `Outward/Inward` replaces the pin's `reverse`
   bool and the profile stays as the pin's `DomeShape`. `Inward` is `Unsupported(Inward)`.
-  `Domed` is an uninhabited skip cause. `DomeError::{Refused(DomeRefusal), Unsupported, Unproven
-  { edge, limit }, Defect, Stopped}`. It is a local error type because `LocalError` did not exist
-  when this was built; folding it in is a `From`.
+  `Domed` is an uninhabited skip cause. It was built with a local `DomeError::{Refused(DomeRefusal),
+  Unsupported, Unproven { edge, limit }, Defect, Stopped}`, since `LocalError` did not exist yet;
+  LOe folded it in ("LOe as built").
 - **Built in one Draft of the input**, no stitch. The face goes; each smooth run of the outline
   gets a cap face on the body's own edges and vertices; new are one meridian edge per corner
   (one seam for a smooth outline), one collapsed pole edge per cap face, and the apex vertex.
@@ -1765,7 +1765,7 @@ and three proof unit tests).
 - **Star proof.** The pin's, ported; the limit is `MAX_SUBDIVISIONS = 8` per span. New: a three-way
   verdict. `Mixed` (proved not star: a span's end coefficients of opposite sign, trusted above 1e-9
   of the span's largest, or two spans of opposite sign) is `Refused(NotStar)`; `Unproven` (limit
-  reached) is `DomeError::Unproven` naming the edge. The pin called both not-star. A negative
+  reached) is `DomeUnsupported::Unproven` naming the edge (`DomeError::Unproven` as built). The pin called both not-star. A negative
   overall sign cannot happen (the cap runs counter-clockwise about the outward normal) and is
   `Defect(Orientation)`.
 - **Other deviations from the pin.** Only `Surface::Plane` faces (a flat NURBS face is
@@ -1792,11 +1792,11 @@ and three proof unit tests).
 `scx_local::replace_faces` is built for analytic faces among analytic neighbours. Faces are given new surfaces and the body is closed around them, with its topology kept: the faces, edges, vertices and loops stay, and only geometry moves.
 
 Public API:
-- `scx_local::replace_faces(&Brep, &[(FaceId, Surface)], &mut Cx) -> Result<Done<Replaced>, ReplaceError>`. The body is read only, so a refusal leaves it as it was.
-- `ReplaceError { Refused(ReplaceRefusal), Unsupported(ReplaceUnsupported), Defect(ReplaceDefect), Stopped(Stop) }`, local to the module (see the open questions).
-- `ReplaceRefusal`: `NoSuchFace`, `Repeated`, `Resolution`, `ConePastApex` (the pin's #21188), `SeamOpens`, `ClosesBand` (the pin's #19904), `GapDoesNotClose`.
+- `scx_local::replace_faces(&Brep, &[(FaceId, Surface)], &mut Cx) -> Result<Done<Replaced>, LocalError>` (since LOe; built returning `ReplaceError`). The body is read only, so a refusal leaves it as it was.
+- Built with a local `ReplaceError { Refused, Unsupported, Defect, Stopped }`; LOe folded it into `LocalError` ("LOe as built").
+- `ReplaceRefusal`: `Repeated`, `ConePastApex` (the pin's #21188), `SeamOpens`, `ClosesBand` (the pin's #19904), `GapDoesNotClose`.
 - `ReplaceUnsupported`: `NotAnalytic` (a NURBS or procedural face, new surface or neighbour: LO3n), `TangentMeet`, `NoClosedForm`, `Collapsed`, `NonManifold`, `Seam` (a seam on a new sphere or torus), `Orientation`.
-- `ReplaceDefect`: a stage's own postcondition failing, or a part refusing what the replacement gave it (`Absent`, `Curve`, `Surface`, `Pcurves`, `NoBox`, `Finish`).
+- Defects are `LocalDefect`s: `Absent`, `Curve`, `Surface`, `Pcurves`, `NoBox`, `Finish` (`ReplaceDefect` as built). A missing face is `LocalRefusal::NoFace` and another document `LocalRefusal::OtherDocument` (`NoSuchFace` and `Resolution` as built).
 - `Replaced`, the uninhabited skip cause.
 
 Behaviour. `G` is the set of replaced faces.
@@ -1823,7 +1823,7 @@ Behaviour. `G` is the set of replaced faces.
 6. **Edge cases.**
    - A face given its own surface is no change, with no work.
    - A face named twice is `Repeated`.
-   - A body made at another resolution is `Resolution`.
+   - A body made at another resolution is `LocalRefusal::OtherDocument`.
 
 Decisions.
 1. **No rounding bound on extrapolated points** (LO1's open question, decision 3).
@@ -1872,7 +1872,38 @@ Work added: none on any existing path; only `replace_faces` does work. Per call,
 The pin's replace runs an extended whole-body offset and checks the body's standing before and after. Here, only the touched faces get pcurves, and only the touched edges are healed.
 
 Open questions:
-- Fold `ReplaceError` (with LO9's `DomeError`) into LO2's `LocalError`.
+- Fold `ReplaceError` (with LO9's `DomeError`) into LO2's `LocalError`: done by LOe.
 - Topology changes (a face that vanishes or a new face), under LO3 or a later row.
 - Seams on a new sphere or torus, and collapsed edges (poles) on a moving face, are `Unsupported`. They are taken up when LO10's count shows them.
 - `Orientation` is beyond 78's list. It should be confirmed or folded into a refusal.
+
+## LOe as built (11-29)
+
+scx-local has one error type, as §2.6 planned: `dome` and `replace_faces` return `LocalError` like `remove_faces` and `untrim`. `DomeError`, `ReplaceError` and `ReplaceDefect` are gone.
+
+Shape:
+- `LocalError { Refused(LocalRefusal), Unsupported(LocalCause), Defect(LocalDefect), Stopped }`. `kind()` stays computed: `Stopped` is `ErrorKind::Cancelled`, new with the fold.
+- A cause any operation can meet is a variant of the shared enum, once:
+  - `LocalRefusal::NoFace(face)` replaces `DomeRefusal::NoSuchFace` (which named no face) and `ReplaceRefusal::NoSuchFace`.
+  - `LocalRefusal::OtherDocument` replaces `ReplaceRefusal::Resolution`.
+  - `LocalDefect` gains `Curve`, `Surface`, `Pcurves` and `NoBox`. With its `Full`, `Absent` and `Finish`, these replace the dome's and the replacement's copies. `Finish` holds the cause unboxed, as LO2's did.
+- An operation's own causes stay typed, nested as one variant per operation:
+  - `LocalRefusal::Dome(DomeRefusal)`, `LocalRefusal::Replace(ReplaceRefusal)`.
+  - `LocalCause::Dome(DomeUnsupported)`, `LocalCause::Replace(ReplaceUnsupported)`.
+  - `LocalDefect::Dome(DomeDefect)` (`Absent` of a cap part, `Nurbs`, `Surface`, `Lineage`, `Orientation`). The replacement has no defect of its own left.
+- `DomeError::Unproven { edge, limit }` becomes `DomeUnsupported::Unproven { edge, limit }`, kind `Unsupported`. The limit is the kernel's fixed one, not the caller's, so it is not `Exhausted`.
+- `From` impls lift each per-operation enum, `TableFull`, `Absent`, `CurveError` and `SurfaceError` into `LocalError`. `SurfaceError::Stopped` lifts to `Stopped`, so `?` works throughout.
+- `LocalRefusal` loses `Copy`, since `ReplaceRefusal` holds face lists. It keeps `Clone` and `Eq`.
+
+Decisions.
+1. **Shared causes flat, operation causes nested.**
+   - For: a caller matching "no such face" or "stopped" matches one variant whatever the operation. A caller handling one operation's refusals matches its enum, and each enum's variants stay named as built.
+   - Against: two places to look. The rule is simple, though: a cause that two operations share goes up into the shared enum.
+2. **No `Exhausted` for the star proof.** See the shape above.
+
+Tests:
+- `tests/dome.rs` and `tests/replace.rs` now match `LocalError` paths.
+- One test added, `replace.rs` `errors_are_the_crates_one_type_with_computed_kinds`: a missing face is `LocalRefusal::NoFace` with kind `Refused`, a NURBS surface has kind `Unsupported`, and `Stopped` has kind `Cancelled`.
+- No test is removed.
+
+Work added: none. Only types change, and no computation is added or removed on any path.

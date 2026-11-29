@@ -22,7 +22,8 @@ use scx_surface::Surface;
 use super::outline::{Outline, Piece};
 use super::spline::{self, Hom};
 use super::star::dot;
-use super::{DomeDefect, DomeError, DomeRefusal, Profile};
+use super::{DomeDefect, DomeRefusal, Profile};
+use crate::error::{LocalDefect, LocalError};
 
 /// A meridian point `(x, y, w)`: `x` scales the outline about the centre, `y` is the height
 /// along the normal, `w` the weight.
@@ -143,7 +144,7 @@ pub(super) fn build(
     meridian: &Meridian,
     height: f64,
     doc: scx_brep::Document,
-) -> Result<Built, DomeError> {
+) -> Result<Built, LocalError> {
     let (centre, normal) = (outline.centre, outline.normal);
     let runs = smooth_runs(&outline.pieces);
     let [cx, cy, cz] = centre;
@@ -171,11 +172,9 @@ pub(super) fn build(
     beside.sort_unstable();
     beside.dedup();
     for f in beside {
-        draft.write_pcurves(f, &doc).map_err(DomeDefect::Pcurves)?;
+        draft.write_pcurves(f, &doc).map_err(LocalDefect::Pcurves)?;
     }
-    let apex = draft
-        .add_vertex(VertexRecord::new(apex_at))
-        .map_err(DomeDefect::Full)?;
+    let apex = draft.add_vertex(VertexRecord::new(apex_at))?;
     // one meridian per corner, shared by the run that ends there and the one that starts
     let mut meridians: Vec<EdgeId> = Vec::with_capacity(runs.len());
     for run in &runs {
@@ -185,15 +184,13 @@ pub(super) fn build(
             return Err(DomeDefect::Absent.into());
         };
         let curve = meridian_curve(start, centre, normal, meridian)?;
-        let edge = draft
-            .add_edge(EdgeGeom::new(
-                EdgeShape::Curve {
-                    curve: Curve::Nurbs(Arc::new(curve)),
-                    interval: unit()?,
-                },
-                [first.from, apex],
-            ))
-            .map_err(DomeDefect::Full)?;
+        let edge = draft.add_edge(EdgeGeom::new(
+            EdgeShape::Curve {
+                curve: Curve::Nurbs(Arc::new(curve)),
+                interval: unit()?,
+            },
+            [first.from, apex],
+        ))?;
         meridians.push(edge);
     }
     let mut control_points = 0;
@@ -208,9 +205,7 @@ pub(super) fn build(
             .get((r + 1) % runs.len())
             .copied()
             .ok_or(DomeDefect::Absent)?;
-        let pole = draft
-            .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [apex, apex]))
-            .map_err(DomeDefect::Full)?;
+        let pole = draft.add_edge(EdgeGeom::new(EdgeShape::Collapsed, [apex, apex]))?;
         let mut loop_uses = uses;
         loop_uses.push(EdgeUse::new(
             up,
@@ -232,7 +227,7 @@ pub(super) fn build(
             outline.sides,
             vec![LoopRecord::new(loop_uses)],
         );
-        let id = draft.add_face(record).map_err(DomeDefect::Full)?;
+        let id = draft.add_face(record)?;
         draft
             .derive(id, Origin::Face(face))
             .map_err(DomeDefect::Lineage)?;
@@ -244,8 +239,8 @@ fn unit() -> Result<Extent1d, DomeDefect> {
     Extent1d::new(0.0, 1.0).ok_or(DomeDefect::Absent)
 }
 
-fn line(origin: Point2, velocity: Vec2, interval: Extent1d) -> Result<UseGeom, DomeDefect> {
-    let line = Line2::new(origin, velocity).map_err(DomeDefect::Curve)?;
+fn line(origin: Point2, velocity: Vec2, interval: Extent1d) -> Result<UseGeom, LocalError> {
+    let line = Line2::new(origin, velocity)?;
     Ok(UseGeom::Pcurve {
         curve: Curve2::Line(line),
         interval,
@@ -256,7 +251,7 @@ fn line(origin: Point2, velocity: Vec2, interval: Extent1d) -> Result<UseGeom, D
 /// Each piece is moved so that it starts where the one before ended, and the edge's own
 /// parameter maps to the cap's `u` by a shift (and a sign, against the edge), which is what
 /// makes the use's pcurve a line.
-fn run_curve_and_uses(pieces: &[&Piece]) -> Result<(NurbsCurve<3>, Vec<EdgeUse>), DomeError> {
+fn run_curve_and_uses(pieces: &[&Piece]) -> Result<(NurbsCurve<3>, Vec<EdgeUse>), LocalError> {
     let mut moved = Vec::with_capacity(pieces.len());
     let mut uses = Vec::with_capacity(pieces.len() + 3);
     let mut at = 0.0;
