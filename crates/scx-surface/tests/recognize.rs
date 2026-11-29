@@ -507,3 +507,351 @@ fn budget_stop_and_extent() {
         .is_err()
     );
 }
+
+// ------------------------------------------------------- ported from the pin (81 §9)
+//
+// Pin tests research 81 sorted as real gaps (`surface/cone/p2.rs`, `surface/torus.rs`,
+// `tests/far_sphere_recognised.rs`, `tests/recognise_analytic.rs`), each asserted against the
+// kind it was made from, not against the pin's numbers.
+
+/// The rational surface with homogeneous rows `(x w, y w, z w, w)`, degree `du` in u over
+/// `ku` and `dv` in v over `kv`.
+fn homogeneous(
+    rows: &[Vec<[f64; 4]>],
+    (du, ku): (usize, Vec<f64>),
+    (dv, kv): (usize, Vec<f64>),
+) -> (Surface, Extent2d) {
+    let (r, c) = (rows.len(), rows[0].len());
+    let pts: Vec<[f64; 3]> = rows.iter().flatten().map(|h| [h[0], h[1], h[2]]).collect();
+    let ws: Vec<f64> = rows.iter().flatten().map(|h| h[3]).collect();
+    nurbs(
+        NurbsSurface::from_homogeneous(
+            KnotVector::new(du, ku).unwrap(),
+            KnotVector::new(dv, kv).unwrap(),
+            Net::new(r, c, pts).unwrap(),
+            Net::new(r, c, ws).unwrap(),
+        )
+        .unwrap(),
+    )
+}
+
+/// The cylinder `r` recognises: its axis parallel to `along` within `1e-12`, its radius
+/// `radius` within what an arc of half-angle `half` fixes at the accuracy (`2 a / (1 - cos
+/// half)`: a larger change moves the arc's middle off its ends by more than `2 a`), and every
+/// sampled point within the proved deviation.
+fn assert_cylinder(
+    name: &str,
+    n: &Surface,
+    over: &Extent2d,
+    a: f64,
+    along: Vec3,
+    radius: Option<(f64, f64)>,
+) {
+    let r = rec(n, over, a).unwrap_or_else(|| panic!("{name}: None"));
+    let Surface::Cylinder(k) = &r.surface else {
+        panic!("{name}: {:?}", r.surface);
+    };
+    let tilt = k.frame().z().cross(*along.normalized().unwrap()).length();
+    assert!(tilt <= 1e-12, "{name}: axis tilt {tilt:e}");
+    if let Some((radius, half)) = radius {
+        let dr = (k.radius().mm() - radius).abs();
+        let fixed = a + 2.0 * a / (1.0 - fmath::cos(half));
+        assert!(
+            dr <= fixed,
+            "{name}: radius {} vs {radius} (to {fixed:e})",
+            k.radius().mm()
+        );
+    }
+    check(n, over, &r, a);
+}
+
+/// Short rational arcs swept straight, as files and the app carry them (pin #13536, #16488,
+/// #17462): each is the cylinder of its arc, with the sweep's axis, at an accuracy well below
+/// the arc's sagitta (so a plane cannot answer). The arcs run from 0.005 to 9 degrees.
+#[test]
+fn short_extruded_arcs_are_their_cylinders() {
+    // #17462: 0.005 degrees of radius 88, swept 53 along -y (sagitta 9e-8).
+    let w = 0.999_999_998_985_303_8;
+    let wall = |y: f64, ym: f64| {
+        vec![
+            [4.770_516_121_717_348, y, 58.638_980_067_614_24, 1.0],
+            [4.774_450_686_714_966, ym, 58.639_563_676_146_95, w],
+            [4.778_385_209_010_169, y, 58.640_147_758_206_49, 1.0],
+        ]
+    };
+    let rows = [
+        wall(-29.0, -28.999_999_970_573_803),
+        wall(-82.0, -81.999_999_916_794_9),
+    ];
+    // The rows are v here (degree 1), the arc u (degree 2): transpose.
+    let t: Vec<Vec<[f64; 4]>> = (0..3).map(|i| vec![rows[0][i], rows[1][i]]).collect();
+    let knot = 0.0079;
+    let (n, over) = homogeneous(
+        &t,
+        (2, vec![0.0, 0.0, 0.0, knot, knot, knot]),
+        (1, vec![0.0, 0.0, 53.0, 53.0]),
+    );
+    // A sagitta of 9e-8 does not fix the radius to the accuracy (88.29598 to rounding of
+    // the file's numbers): the form's points on the cylinder are the check, as the pin's.
+    assert_cylinder(
+        "17462",
+        &n,
+        &over,
+        1e-8,
+        Vec3::Y,
+        Some((88.0, 0.0025_f64.to_radians())),
+    );
+
+    // #13536: 0.156 rad of radius 40 about (-133.12..., -163.5), along z from -1 to 93.
+    let w = 0.996_964_674_751_439_2;
+    let cols = [
+        (-133.123_690_735_372_72, -203.5, 1.0),
+        (-129.605_407_717_687_06, -202.882_311_311_917_87, w),
+        (-126.914_177_375_687_37, -203.015_085_016_179_46, 1.0),
+    ];
+    let t: Vec<Vec<[f64; 4]>> = cols
+        .iter()
+        .map(|&(x, y, w)| vec![[x, y, -w, w], [x, y, 93.0 * w, w]])
+        .collect();
+    let knot = 6.234_728_055_932_869;
+    let (n, over) = homogeneous(
+        &t,
+        (2, vec![0.0, 0.0, 0.0, knot, knot, knot]),
+        (1, vec![0.0, 0.0, 94.0, 94.0]),
+    );
+    assert_cylinder("13536", &n, &over, 1e-8, Vec3::Z, Some((40.0, 0.078)));
+
+    // #16488: radius 201 over 0.046 degrees, along x from -95 to 5; once alone and once
+    // followed by a 0.7 rad segment.
+    let (radius, start) = (201.0_f64, 1.234_f64);
+    let (cy, cz) = (-107.916_728_995_484_4, 248.198_661_548_332_04);
+    let on = |a: f64, r: f64| (cy + r * fmath::cos(a), cz + r * fmath::sin(a));
+    let short = 0.046_f64.to_radians();
+    for sweeps in [vec![short], vec![short, 0.7]] {
+        let mut arc = vec![(on(start, radius), 1.0)];
+        let mut knots = vec![0.0; 3];
+        let mut at = start;
+        for sweep in &sweeps {
+            let w = fmath::cos(0.5 * sweep);
+            arc.push((on(at + 0.5 * sweep, radius / w), w));
+            at += sweep;
+            arc.push((on(at, radius), 1.0));
+            knots.extend([(at - start) * radius; 2]);
+        }
+        knots.truncate(knots.len() - 2);
+        knots.extend([(at - start) * radius; 3]);
+        let t: Vec<Vec<[f64; 4]>> = arc
+            .into_iter()
+            .map(|((y, z), w)| vec![[-95.0 * w, y * w, z * w, w], [5.0 * w, y * w, z * w, w]])
+            .collect();
+        let (n, over) = homogeneous(&t, (2, knots), (1, vec![0.0, 0.0, 100.0, 100.0]));
+        assert_cylinder(
+            "16488",
+            &n,
+            &over,
+            1e-8,
+            Vec3::X,
+            Some((radius, 0.5 * sweeps.iter().sum::<f64>())),
+        );
+    }
+
+    // Two end arcs of a short cylinder (radius 300, 0.1 degrees) that differ by two ulps at
+    // one control point: the same circle within rounding, so the same cylinder.
+    let (radius, half, start) = (300.0, 0.0009_f64, -0.4);
+    let weight = fmath::cos(half);
+    let mut rows = Vec::new();
+    for y in [0.0, -80.0] {
+        let mut row = Vec::new();
+        for (i, (angle, w)) in [
+            (start, 1.0),
+            (start + half, weight),
+            (start + 2.0 * half, 1.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut x = 10.0 + radius * fmath::cos(angle) / w;
+            let z = 30.0 + radius * fmath::sin(angle) / w;
+            if y < 0.0 && i == 1 {
+                x = x.next_up().next_up();
+            }
+            row.push([x * w, y * w, z * w, w]);
+        }
+        rows.push(row);
+    }
+    let (n, over) = homogeneous(
+        &rows,
+        (1, vec![0.0, 0.0, 80.0, 80.0]),
+        (2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]),
+    );
+    assert_cylinder(
+        "rounded ends",
+        &n,
+        &over,
+        1e-8,
+        Vec3::Y,
+        Some((radius, half)),
+    );
+}
+
+/// The kind's exact rational form over `over` is recognised as that kind with its sizes
+/// within `size_tol` and its frame's origin within `at_tol`.
+fn assert_found(name: &str, s: &Surface, over: Extent2d, a: f64, size_tol: f64, at_tol: f64) {
+    let (n, over_n) = nurbs(s.to_nurbs(&over).unwrap());
+    let r = rec(&n, &over_n, a).unwrap_or_else(|| panic!("{name}: None"));
+    assert!(same_kind(&r.surface, s), "{name}: {:?}", r.surface);
+    check(&n, &over_n, &r, a);
+    let sizes = |s: &Surface| match s {
+        Surface::Sphere(k) => (vec![k.radius().mm()], k.frame().origin()),
+        Surface::Cylinder(k) => (vec![k.radius().mm()], k.frame().origin()),
+        Surface::Torus(k) => (vec![k.major().mm(), k.minor().mm()], k.frame().origin()),
+        _ => panic!("{name}: {s:?}"),
+    };
+    let ((got, o), (want, o0)) = (sizes(&r.surface), sizes(s));
+    for (g, w) in got.iter().zip(&want) {
+        assert!((g - w).abs() <= size_tol, "{name}: size {g} vs {w}");
+    }
+    let off = o - o0;
+    // A cylinder's origin may slide along its axis.
+    let off = match &r.surface {
+        Surface::Cylinder(k) => off - *k.frame().z() * off.dot(*k.frame().z()),
+        _ => off,
+    };
+    assert!(
+        off.length() <= at_tol,
+        "{name}: centre off by {:e}",
+        off.length()
+    );
+}
+
+/// Tori the pin once missed (#1470, #1471 and its far, thin and short-sweep cases): each
+/// exact form is its torus, the radii to `1e-9`.
+#[test]
+fn hard_tori_are_found_with_their_radii() {
+    let turned = |o: [f64; 3]| frame(o, [0.3, -0.4, 0.86], [1.0, 0.2, 0.0]);
+    let torus = |o, big: f64, small: f64| {
+        Surface::Torus(Torus::new(turned(o), mm(big), mm(small), Sense::Forward).unwrap())
+    };
+    // The tube a whole turn from its bottom (v = -1/4): the major radius is 13.1934, not
+    // the distance to a tube point.
+    assert_found(
+        "tube from the bottom",
+        &torus([80.0, 0.0, 0.0], 13.1934, 1.25),
+        ext((0.0, 0.25), (-0.25, 0.75)),
+        1e-6,
+        1e-9,
+        1e-9,
+    );
+    // A thin tube far up the z axis, a quarter sweep, the whole tube.
+    assert_found(
+        "thin and far",
+        &torus([0.0, 0.0, 1000.0], 0.3, 0.05),
+        ext((0.0, 0.25), (0.0, 1.0)),
+        1e-6,
+        1e-9,
+        1e-9,
+    );
+    // A small half torus far from the origin.
+    assert_found(
+        "small, far, half",
+        &torus([197.06, 33.35, 56.318], 5.8, 0.1),
+        ext((0.0, 0.5), (0.0, 1.0)),
+        1e-6,
+        1e-9,
+        1e-9,
+    );
+    // A rounding short of a horn: major 0.25 + 9e-10, minor 0.25, in quarter patches.
+    for (u0, v0) in [(0.0, 0.0), (0.25, 0.25), (0.5, 0.5), (0.75, 0.75)] {
+        assert_found(
+            "nearly a horn",
+            &torus([-1.2, -1.6, 0.4], 0.25 + 9e-10, 0.25),
+            ext((u0, u0 + 0.25), (v0, v0 + 0.25)),
+            1e-6,
+            1e-9,
+            1e-9,
+        );
+    }
+}
+
+/// A torus swept by 1e-4 rad about its axis (near-parallel iso planes) is found, its
+/// deviation proved within the accuracy.
+#[test]
+fn a_short_sweep_torus_is_found() {
+    let s = Surface::Torus(Torus::new(tilted(), mm(5.8), mm(0.1), Sense::Forward).unwrap());
+    let sweep = 1e-4 / std::f64::consts::TAU;
+    let (n, over) = nurbs(s.to_nurbs(&ext((0.1, 0.1 + sweep), (0.0, 0.5))).unwrap());
+    let r = rec(&n, &over, 1e-6).expect("found");
+    check(&n, &over, &r, 1e-6);
+}
+
+/// Spheres of radius 1e-3 to 1e3, centred up to 1e7 from the origin on a turned frame, are
+/// found from their exact forms, with the centre and radius within the coordinates'
+/// rounding scaled by the condition of a fit over the patch.
+#[test]
+fn far_spheres_are_found_on_their_own_numbers() {
+    for r in [1e-3, 1.0, 1e3] {
+        for far in [0.0, 1e4, 1e7] {
+            let o = [far, -0.6 * far, 0.3 * far];
+            let s = Surface::Sphere(
+                Sphere::new(
+                    frame(o, [0.3, -0.4, 0.86], [1.0, 0.2, 0.0]),
+                    mm(r),
+                    Sense::Forward,
+                )
+                .unwrap(),
+            );
+            // The coordinates' rounding, relative to the patch's size.
+            let ulp = f64::EPSILON * (far + r);
+            let a = (1e-6 * r).max(1e3 * ulp);
+            let tol = 1e3 * ulp + 1e-9 * r;
+            assert_found(
+                &format!("r {r} at {far}"),
+                &s,
+                ext((0.05, 0.3), (0.3, 0.7)),
+                a,
+                tol,
+                tol,
+            );
+        }
+    }
+}
+
+/// A sphere whose form runs through both poles, and a cylinder's revolved form far from
+/// the origin, are their kinds.
+#[test]
+fn whole_forms_and_far_cylinders() {
+    let s = Surface::Sphere(
+        Sphere::new(
+            frame([20.0, 30.0, -10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            mm(4.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    assert_found(
+        "pole to pole",
+        &s,
+        ext((0.0, 0.5), (0.0, 1.0)),
+        1e-6,
+        1e-8,
+        1e-8,
+    );
+    let o = [1e3, -2e3, 3e3];
+    let c = Surface::Cylinder(
+        Cylinder::new(
+            frame(o, [0.3, -0.4, 0.86], [1.0, 0.2, 0.0]),
+            mm(5.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let at = 1e-9 * (1.0 + 3742.0);
+    assert_found(
+        "far cylinder",
+        &c,
+        ext((0.0, 1.0), (-2.0, 6.0)),
+        1e-6,
+        1e-9,
+        at,
+    );
+}
