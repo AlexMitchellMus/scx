@@ -1,0 +1,197 @@
+// Written for solidcorex. Apache-2.0.
+//! `extend` against closed forms (research 78 LO1's truth row):
+//! - an extended plane, cylinder, cone, sphere and torus is the surface itself, and its
+//!   points past the old box lie on the kind's implicit form; the domain's ends (pole,
+//!   apex, a period) are refused;
+//! - a NURBS surface continued past its knots is the same surface: bit for bit on the old
+//!   domain, the source's own continuation past it, and a rational patch of a sphere stays
+//!   on the sphere.
+
+#![allow(
+    missing_docs,
+    clippy::pedantic,
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    clippy::float_cmp,
+    clippy::panic
+)]
+
+use std::sync::Arc;
+
+use scx_num::extent2d::Extent2d;
+use scx_num::fmath::{self, hypot};
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
+use scx_nurbs_surface::ParamAxis;
+use scx_surface::{
+    Cone, Continuity, Cylinder, Joint, Plane, Sphere, Surface, SurfaceError, Torus, extend,
+};
+
+fn frame() -> Frame {
+    Frame::new(
+        Point3::new(1.0, -2.0, 0.5),
+        Vec3::new(0.2, 0.3, 1.0),
+        Vec3::new(1.0, 0.0, -0.2),
+    )
+    .unwrap()
+}
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn boxed(u0: f64, v0: f64, u1: f64, v1: f64) -> Extent2d {
+    Extent2d::from_bounds(u0, v0, u1, v1).unwrap()
+}
+
+fn grid(e: &Extent2d) -> impl Iterator<Item = Point2> + '_ {
+    let n = 12;
+    (0..=n).flat_map(move |i| {
+        (0..=n).map(move |j| {
+            let (a, b) = (e.min(), e.max());
+            let (s, t) = (f64::from(i) / f64::from(n), f64::from(j) / f64::from(n));
+            Point2::new(a.x + (b.x - a.x) * s, a.y + (b.y - a.y) * t)
+        })
+    })
+}
+
+/// The point in the kind's frame: (x, y, z) along its axes.
+fn local(f: &Frame, p: Point3) -> [f64; 3] {
+    let w = p - f.origin();
+    [w.dot(*f.x()), w.dot(*f.y()), w.dot(*f.z())]
+}
+
+#[test]
+fn analytic_kinds_are_themselves_and_on_their_closed_forms() {
+    let f = frame();
+    let (r, big, half) = (2.0, 5.0, 0.3_f64);
+    // Each kind with a box well past where a face of it might have been, and the residual
+    // of its implicit form in its frame.
+    type Implicit = Box<dyn Fn([f64; 3]) -> f64>;
+    let kinds: Vec<(Surface, Extent2d, Implicit)> = vec![
+        (
+            Surface::Plane(Plane::new(f)),
+            boxed(-40.0, -30.0, 25.0, 60.0),
+            Box::new(|p: [f64; 3]| p[2]),
+        ),
+        (
+            Surface::Cylinder(Cylinder::new(f, mm(r), Sense::Forward).unwrap()),
+            boxed(-3.0, -50.0, 3.0 * r, 80.0),
+            Box::new(move |p: [f64; 3]| hypot(p[0], p[1]) - r),
+        ),
+        (
+            Surface::Cone(Cone::new(f, mm(r), half, Sense::Forward).unwrap()),
+            boxed(-0.3, -r / fmath::tan(half) + 0.5, 0.6, 40.0),
+            Box::new(move |p: [f64; 3]| hypot(p[0], p[1]) - (r + fmath::tan(half) * p[2])),
+        ),
+        (
+            Surface::Sphere(Sphere::new(f, mm(r), Sense::Forward).unwrap()),
+            boxed(-0.4, 0.0, 0.5, 1.0),
+            Box::new(move |p: [f64; 3]| (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt() - r),
+        ),
+        (
+            Surface::Torus(Torus::new(f, mm(big), mm(r), Sense::Forward).unwrap()),
+            boxed(-0.5, 0.25, 0.5, 1.25),
+            Box::new(move |p: [f64; 3]| hypot(hypot(p[0], p[1]) - big, p[2]) - r),
+        ),
+    ];
+    for (s, to, implicit) in &kinds {
+        let e = extend(s, *to).unwrap();
+        assert_eq!(&e.surface, s, "an analytic kind is itself");
+        assert!(e.joints.is_empty());
+        let scale = 1.0 + to.max().x.abs().max(to.max().y.abs());
+        for uv in grid(to) {
+            let p = e.surface.point(uv);
+            let res = implicit(local(&f, p));
+            assert!(res.abs() <= 1e-13 * scale * 10.0, "{s:?} at {uv:?}: {res}");
+        }
+    }
+}
+
+#[test]
+fn analytic_domain_ends_are_refused() {
+    let f = frame();
+    let outside = |s: &Surface, to: Extent2d, axis: ParamAxis| {
+        let e = extend(s, to).unwrap_err();
+        assert!(
+            matches!(e, SurfaceError::OutsideDomain { axis: a, .. } if a == axis),
+            "{s:?} {to:?}: {e:?}"
+        );
+    };
+    let sphere = Surface::Sphere(Sphere::new(f, mm(2.0), Sense::Forward).unwrap());
+    outside(&sphere, boxed(0.0, -0.1, 0.5, 0.5), ParamAxis::V);
+    outside(&sphere, boxed(0.0, 0.5, 0.5, 1.01), ParamAxis::V);
+    outside(&sphere, boxed(-0.5, 0.2, 0.6, 0.5), ParamAxis::U);
+    let cone = Surface::Cone(Cone::new(f, mm(2.0), 0.3, Sense::Forward).unwrap());
+    let apex = -2.0 / fmath::tan(0.3);
+    outside(&cone, boxed(0.0, apex - 0.5, 0.5, 1.0), ParamAxis::V);
+    let cyl = Surface::Cylinder(Cylinder::new(f, mm(2.0), Sense::Forward).unwrap());
+    let turn = 2.0 * core::f64::consts::PI * 2.0;
+    outside(&cyl, boxed(0.0, 0.0, turn * 1.001, 1.0), ParamAxis::U);
+    let torus = Surface::Torus(Torus::new(f, mm(5.0), mm(2.0), Sense::Forward).unwrap());
+    outside(&torus, boxed(0.0, 0.0, 0.5, 1.5), ParamAxis::V);
+    let e = extend(&sphere, boxed(0.0, 0.3, 0.0, 0.4)).unwrap_err();
+    assert!(matches!(
+        e,
+        SurfaceError::EmptyExtent {
+            axis: ParamAxis::U,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_rational_sphere_patch_continues_on_the_sphere() {
+    let f = frame();
+    let r = 3.0;
+    let sphere = Sphere::new(f, mm(r), Sense::Forward).unwrap();
+    let old = boxed(0.05, 0.35, 0.2, 0.55);
+    let n = Arc::new(sphere.to_nurbs(&old).unwrap());
+    let s = Surface::Nurbs(Arc::clone(&n));
+    let to = boxed(0.0, 0.3, 0.3, 0.6);
+    let e = extend(&s, to).unwrap();
+    let joints: Vec<(ParamAxis, f64)> = e.joints.iter().map(|j| (j.axis, j.at)).collect();
+    assert_eq!(
+        joints,
+        vec![
+            (ParamAxis::U, 0.05),
+            (ParamAxis::U, 0.2),
+            (ParamAxis::V, 0.35),
+            (ParamAxis::V, 0.55)
+        ]
+    );
+    assert!(
+        e.joints
+            .iter()
+            .all(|j: &Joint| j.continuity == Continuity::SamePiece)
+    );
+    let Surface::Nurbs(m) = &e.surface else {
+        panic!("a NURBS surface stays one");
+    };
+    assert_eq!(m.domain(), to);
+    for uv in grid(&old) {
+        let p = n.point([uv.x, uv.y], [Approach::Above; 2]).unwrap();
+        let q = m.point([uv.x, uv.y], [Approach::Above; 2]).unwrap();
+        assert_eq!(p, q, "bit for bit on the old domain at {uv:?}");
+    }
+    for uv in grid(&to) {
+        let p = e.surface.point(uv);
+        let d = (p - f.origin()).length();
+        assert!((d - r).abs() <= 1e-13 * r * 10.0, "{uv:?}: {d}");
+        let q = s.point(uv);
+        assert!(
+            (p - q).length() <= 1e-13 * r * 10.0,
+            "{uv:?}: the source's own continuation"
+        );
+    }
+    // A box inside the domain gives the same surface back.
+    let same = extend(&s, old).unwrap();
+    assert!(same.joints.is_empty());
+    let Surface::Nurbs(k) = &same.surface else {
+        panic!();
+    };
+    assert!(Arc::ptr_eq(k, &n));
+}

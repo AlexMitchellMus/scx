@@ -3116,3 +3116,80 @@ figure is not available.
   bounds its time; this changes where `Exhausted` falls and needs its own row.
 
 Tests: none added or removed; `scx-ssi`'s tests and the corpus table are unchanged.
+
+## 29. SM12: the survey's cheap wins (11-29)
+
+Row SM12: `Survey::plans` was 76 to 82% of `y23_t2_ex3` (141.7e9 of 172.7e9 instructions, §28.1).
+This section profiles where it goes and takes the wins that change no bit of any answer.
+
+### 29.1 Where the survey goes
+
+Callgrind, release, `y23_t2_ex3` (collection limited to `intersect`), inclusive:
+
+| | instructions | of `plans` |
+| --- | --- | --- |
+| `Survey::plans` | 141.70e9 | |
+| `solve::roots` on the critical system (4 unknowns) | 72.63e9 | 51% |
+| `solve::roots` on the edge systems (3 unknowns, seeds) | 68.80e9 | 49% |
+| `NurbsSurface::partials_over_piece::<2>` / `::<1>` under them | 70.58e9 / 68.50e9 | 99% |
+| `Ivl::mul`, inclusive (of which `Ivl::checked` 49.1e9) | 121.99e9 | 86% |
+
+So the survey is the NURBS enclosure of the surface's partials over a box
+(`scx-nurbs-surface/src/enclose.rs`, `piece_in`), asked about three times per solver box
+(the box, the grown box, its middle), and the enclosure is interval multiplications: for a
+bicubic rational surface, 256 products by net coordinates and weights for the homogeneous
+partials at the box's middle, then the Taylor sums. The calls are not redundant between boxes
+(each box is new), and the arithmetic order is the pin's (the enclosure difftest checks its
+bits), so the enclosure's sums cannot be re-associated here.
+
+### 29.2 What changed (bit-identical)
+
+1. **A point factor takes two products, not four** (`scx-num`, `Ivl::mul`). Four in five of
+   the multiplications in the homogeneous sum are by an exact net coordinate or weight, whose
+   interval has `lo == hi`; its four end products are two values, each twice, so the running
+   minimum and maximum, the NaN rule and the signed zeros are those of the two. The general
+   product is kept as `general_product`, and a test compares the two bit for bit over every
+   triple of 74 random and special ends (signed zeros, infinities, NaN, subnormals), the point
+   on either side.
+2. **The scratch is zeroed by size** (`scx-nurbs-surface`, `partials_over_piece`). The stack
+   scratch was 512 intervals (8 KiB) zeroed on every call, 136 of which a bicubic surface in
+   three dimensions uses. A 144-interval tier is taken where it holds, the 512 one above it:
+   `memset` was 2.5% of the whole case.
+
+Counts, callgrind instructions inside `intersect` (before is main at 983d9024 with the SM8b
+cache; step 1 alone, then both):
+
+| case | before | step 1 | steps 1 + 2 | change |
+| --- | --- | --- | --- | --- |
+| `y23_t2_ex3` | 172.70e9 | 149.72e9 | 146.70e9 | -15.1% |
+| (`Survey::plans`) | 141.70e9 | | 120.51e9 | -14.9% |
+| (`march`, certify) | 31.00e9 | | 26.19e9 | -15.5% |
+| `y23_t2_ex6` | 5.893e9 | 5.231e9 | 4.983e9 | -15.4% |
+| `y23_t6_ex3` | 0.4686e9 | 0.4125e9 | 0.3907e9 | -16.6% |
+| `y23_fig1d` | 8.826e9 | 7.447e9 | 7.447e9 | -15.6% |
+| `c9n_deg6_circle` | 4.064e9 | 4.025e9 | | -1.0% (step 1) |
+
+Results are bit-identical: the whole corpus table (113 cases: verdicts, branch, node and
+touch counts, claims, certificates) is the same file before and after (`cmp`), and the budget
+units, spans and splits are unchanged. `c9n_deg6_circle` is dominated by something else (its
+surfaces are not NURBS-enclosed in the survey); it moves 1%.
+
+### 29.3 Not done, with the next lever
+
+- **The homogeneous sum is the cost.** 256 products per jet where the sums are separable: a
+  sum over `i` of `N_a,i(u)` times a sum over `j` of `N_b,j(v) P_ij` takes about 64 and
+  gives enclosures that differ in rounding from the pin's. That makes the survey about twice
+  as fast again, but it is not bit-identical: the enclosure difftest would need a looser
+  comparison (the new enclosure is inside the pin's up to rounding, never outside) and
+  decisions in the survey could change by a rounding. Proposed as SM12b with its before and
+  after counts and the corpus table compared, not folded in here.
+- **Zero-width directions.** An edge solve's jet is over a box one point wide in one
+  direction, so half the Taylor terms multiply an exact zero; the interval product of a zero
+  is `[-1e-300, 1e-300]` (the outward widening), so skipping them changes bits by 1e-300:
+  also SM12b.
+- **Three `over` calls per box** (the box, the grown box, its middle). The first is needed
+  for the exclusion test only: a cheaper exclusion over the box's own corners would save one
+  jet per rejected box; it changes which boxes are tested and so the units. SM12c.
+
+Tests: one added, `a_point_factor_gives_the_general_product_bit_for_bit` (scx-num); none
+removed.

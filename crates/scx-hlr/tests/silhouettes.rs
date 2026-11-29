@@ -22,7 +22,7 @@ use scx_brep::{
 use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_hlr::{
     BadView, Branch, Exactness, HlrError, OnFace, Silhouette, SilhouetteCurve, Silhouettes, View,
-    Why, prepare, silhouettes,
+    prepare, silhouettes,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
@@ -819,11 +819,35 @@ fn a_rational_cylinder_is_recognised_and_trimmed_by_its_nurbs_rims() {
     assert!(z0.abs() < 1e-9 && (z1 - 0.5).abs() < 1e-9, "{z0} {z1}");
 }
 
+/// The polynomial surface on the cylinder's net is no quadric: its silhouette is traced
+/// (HL4). It is an extrusion along z, so the silhouette is the vertical generators where the
+/// net curve's tangent is along the sight's horizontal part, each from the bottom rim to the
+/// top one. (Before HL4 this face was `Unsupported { why: Freeform }`; the test changed with
+/// the answer on purpose.)
 #[test]
-fn a_freeform_face_is_named_unsupported() {
+fn a_freeform_face_has_its_silhouette_traced() {
     let (body, _) = trimmed(0.5, false);
     let got = run(&body, &view(v(1.0, 0.3, 0.2)));
-    assert!(got.curves.is_empty());
-    assert_eq!(got.unsupported.len(), 1);
-    assert_eq!(got.unsupported[0].why, Why::Freeform);
+    assert!(got.unsupported.is_empty(), "{:?}", got.unsupported);
+    assert!(!got.curves.is_empty());
+    for s in &got.curves {
+        let Exactness::Traced { deviation } = s.accuracy else {
+            panic!("{:?}", s.accuracy)
+        };
+        let SilhouetteCurve::Traced(t) = &s.curve else {
+            panic!("{:?}", s.curve)
+        };
+        assert!(deviation.mm() <= 1e-3, "{deviation:?}");
+        let p = proved(s);
+        assert_eq!(p.len(), 1, "{p:?}");
+        let (a, b) = (t.point(p[0].min()), t.point(p[0].max()));
+        assert!(a.z.abs() < 1e-9 && (b.z - 0.5).abs() < 1e-9, "{a:?} {b:?}");
+        for i in 0..=8 {
+            let q = t.point(p[0].min() + p[0].length() * f64::from(i) / 8.0);
+            assert!(
+                fmath::hypot(q.x - a.x, q.y - a.y) <= deviation.mm() + 1e-12,
+                "{q:?} {a:?}"
+            );
+        }
+    }
 }

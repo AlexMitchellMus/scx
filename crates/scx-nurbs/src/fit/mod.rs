@@ -42,8 +42,8 @@ pub use knots::{approximation, averaging};
 pub use lsq::{least_squares, weighted_least_squares};
 pub use param::{Param, parameters};
 pub use within::{
-    CLOSE, CurveFn, Ended, FLOOR_UNITS, FitAim, Fitted, Held, MAX_CONTROL_POINTS, MAX_PIECES,
-    SpanBound, fit_within,
+    CLOSE, Certified, CurveFn, Ended, FLOOR_UNITS, FitAim, Fitted, Held, MAX_CONTROL_POINTS,
+    MAX_PIECES, SpanBound, SpanCertificate, fit_within, fit_within_by,
 };
 
 #[cfg(test)]
