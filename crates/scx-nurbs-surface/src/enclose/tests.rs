@@ -802,3 +802,41 @@ fn regrouped_sums_hold_the_truth_and_lie_inside_the_pin_order() {
     // wider than the pin's only by rounding
     assert!(worst_real <= 1.0 + 1e-6, "{worst_real}");
 }
+
+/// `ders_basis` reads no slot of `work` it has not written in the same call, so the bases
+/// are the same bits whatever `work` held: zero, NaN, or finite junk. Every degree to 12,
+/// on clamped knots with repeated and uneven interior knots, at span ends and inside.
+#[test]
+fn work_contents_never_reach_the_bases() {
+    for p in 0..=12_usize {
+        let mut knots = vec![0.0; p + 1];
+        knots.extend([0.125, 0.3, 0.3, 0.71, 0.9]);
+        knots.extend(vec![1.0; p + 1]);
+        let w = p + 1;
+        let len = w * w + 4 * w;
+        for k in p..knots.len() - p - 1 {
+            if knots[k] == knots[k + 1] {
+                continue;
+            }
+            for x in [knots[k], 0.5 * (knots[k] + knots[k + 1]), knots[k + 1]] {
+                let x = Ivl::from(x);
+                let run = |fill: Ivl| {
+                    let mut ders = vec![IZ; w * w];
+                    let mut work = vec![fill; len];
+                    ders_basis(&knots, k, p, x, &mut ders, &mut work);
+                    ders
+                };
+                let zero = run(IZ);
+                for fill in [Ivl::new(f64::NAN, f64::NAN), Ivl::new(-3.5, 7.25)] {
+                    let other = run(fill);
+                    for (a, b) in zero.iter().zip(&other) {
+                        assert!(
+                            a.lo.to_bits() == b.lo.to_bits() && a.hi.to_bits() == b.hi.to_bits(),
+                            "p {p}, k {k}, x {x:?}: {a:?} against {b:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
