@@ -2800,6 +2800,9 @@ quartic) now builds, and its volume is judged on the testkit's truth.
   contract's `SignUndecided` is judged on (decision 7).
 - `scx-testkit` `recipe/boolean.rs`: tpipe's outcome is `Built` (one solid region, one
   shell, genus 0); `tests/recipe.rs` counts 15 built, 0 non-manifold, 2 `SsiPair`.
+- `scx-difftest` `t_slice`: tpipe's work baseline (30,376) is in `slice_work.txt`, and its
+  classification is a recorded `ScxGap`: 66 of its 1,223 certain points fail because
+  `classify_point` refuses the traced NURBS edges (25.5); volume and the rest pass.
 - Removed: `tests::unsupported::tpipe_walls_of_unlike_radii_meet_in_a_quartic`, which
   proved the tpipe was refused as `Unsupported(SsiPair)` naming the two walls, in both
   operand orders. It is

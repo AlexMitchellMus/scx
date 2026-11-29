@@ -598,7 +598,7 @@ fn nurbs_foot(n: &NurbsCurve<3>, span: &Extent1d, p: Point3, reach: f64) -> Opti
                 let dot = |u: [f64; 3], v: [f64; 3]| u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
                 let f = dot(r, d1);
                 let df = dot(d1, d1) + dot(r, d2);
-                if !(df > 0.0) {
+                if df.is_nan() || df <= 0.0 {
                     break;
                 }
                 let next = (t - f / df).clamp(a, b);
@@ -933,7 +933,7 @@ impl Found {
                     _ => ([None, None], false),
                 },
                 Ends::Open { start, end } => ([node(start), node(end)], false),
-                _ => ([None, None], b.ends == Ends::Closed),
+                Ends::Closed => ([None, None], true),
             };
             arcs.push(Arc3 {
                 curve: Arc::unwrap_or_clone(b.curve),
@@ -1124,23 +1124,24 @@ pub(crate) fn face_face(
                 ))?;
                 apart(sa, xa, sb, xb, reach, budget)
             };
-        let found_here = match analytic::intersect(sa, &ua, sb, &ub, acc, res) {
-            Closed::Solved(answer) => match Found::closed(answer) {
-                Some(f) => f,
-                // A kind of answer this stage does not read yet: refused at the first
-                // region `apart` could not clear.
-                None => match undecided(budget)? {
-                    Some(x) => {
-                        let cause = SsiError::Unresolved {
-                            at: x.mid(),
-                            size: Length::from_mm(x.max_length()),
-                        };
-                        return Err(BooleanError::of_ssi(cause, fa, fb, kinds));
-                    }
-                    None => continue,
-                },
-            },
-            _ => {
+        let found_here =
+            if let Closed::Solved(answer) = analytic::intersect(sa, &ua, sb, &ub, acc, res) {
+                match Found::closed(answer) {
+                    Some(f) => f,
+                    // A kind of answer this stage does not read yet: refused at the first
+                    // region `apart` could not clear.
+                    None => match undecided(budget)? {
+                        Some(x) => {
+                            let cause = SsiError::Unresolved {
+                                at: x.mid(),
+                                size: Length::from_mm(x.max_length()),
+                            };
+                            return Err(BooleanError::of_ssi(cause, fa, fb, kinds));
+                        }
+                        None => continue,
+                    },
+                }
+            } else {
                 if undecided(budget)?.is_none() {
                     continue;
                 }
@@ -1148,8 +1149,7 @@ pub(crate) fn face_face(
                 let traced = general::intersect(sa, &wa, sb, &wb, acc, res, budget, stop)
                     .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?;
                 Found::traced(traced, res).map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?
-            }
-        };
+            };
         let worst = if pa.accuracy >= pb.accuracy {
             pa.accuracy
         } else {

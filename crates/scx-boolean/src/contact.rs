@@ -662,7 +662,7 @@ fn boundary_near(
 /// NURBS edge (a traced intersection, 73 §25) is the step 5 work [`BooleanUnsupported::Nurbs`]
 /// names, refused at that edge; otherwise the method failed.
 fn undecided(fc: Face<'_>, side: Side, face: FaceId) -> BooleanError {
-    let nurbs = fc.uses().map(|u| u.edge()).find(|e| {
+    let nurbs = fc.uses().map(scx_brep::Use::edge).find(|e| {
         matches!(
             e.shape(),
             EdgeShape::Curve {
