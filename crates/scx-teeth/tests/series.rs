@@ -1,5 +1,5 @@
 // Written for solidcorex (docs/research/79-layer4-sketch-teeth-dxf.md TE1 truths; TE3 removed
-// the series' tests with the series, 79 §24).
+// the series' tests with the series, 79 §26).
 //! The involute's two functions against references built here: `tan a - a` and `u - atan u`
 //! summed in double-double arithmetic from their Taylor series, far past `f64`'s digits.
 

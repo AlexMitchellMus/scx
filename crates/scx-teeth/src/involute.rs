@@ -1,5 +1,5 @@
 // Written for solidcorex (docs/research/79-layer4-sketch-teeth-dxf.md §3.3, TE1; TE3 removed
-// the generic forms' series, 79 §24).
+// the generic forms' series, 79 §26).
 //! The two functions an involute is written with, in `f64`:
 //!
 //! - [`inv`]`(a) = tan a - a`, the involute function of the pressure angle `a`;
@@ -14,7 +14,7 @@
 //! The pieces' generic evaluators write the same closed forms over their ring
 //! ([`HubFlank`](crate::HubFlank) takes `u - atan2(u, 1)`, which over `f64` is [`roll_angle`]
 //! bit for bit). TE1 took a series with a bounded tail over a range near zero, which keeps an
-//! enclosure there narrow; TE3 measured that it does not pay for itself (79 §24) and removed it.
+//! enclosure there narrow; TE3 measured that it does not pay for itself (79 §26) and removed it.
 
 use scx_num::fmath;
 

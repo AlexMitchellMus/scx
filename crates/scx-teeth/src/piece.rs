@@ -9,7 +9,7 @@
 // `R(phi) (r + vc lam, -w lam)` (the pin's doc form) rather than through the point of the
 // round, and its length is `sqrt(w^2 + vc^2)` rather than `hypot`; the hub flank's radius is
 // `sqrt(L^2 + rb^2)` and its turn is the closed form `u - atan2(u, 1)` (TE1 took a series near
-// the base circle; TE3 removed it, 79 §24).
+// the base circle; TE3 removed it, 79 §26).
 // The pieces carry their parameter range as an `Extent1d` and no count of teeth.
 //! The exact pieces of an involute tooth: [`Flank`], [`Fillet`] and [`HubFlank`], each a
 //! [`CurveFn<2>`] evaluated with [`fmath`](scx_num::fmath) over any [`Trig`] ring.

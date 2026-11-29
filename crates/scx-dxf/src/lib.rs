@@ -35,6 +35,7 @@
 
 mod convert;
 mod error;
+mod file;
 mod model;
 mod number;
 mod parse;
@@ -46,6 +47,7 @@ mod units;
 mod write;
 
 pub use error::{DxfCause, DxfError, Malformed, SplineFault, Unsupported};
+pub use file::FileModel;
 pub use model::{
     Block, Blocks, Drawing, Entity, Geometry, Insert, LayerId, Normal, Path, RawGroup, RawValue,
     SkipReason, Skipped, Spline, SplineSource,

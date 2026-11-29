@@ -177,7 +177,8 @@ fn entities(text: &str) -> (Vec<Ent>, Vec<(i32, G)>) {
                             ents.last_mut().unwrap().groups.push((g.code, v));
                         }
                     }
-                    _ => panic!("{section}"),
+                    // TABLES, BLOCKS, OBJECTS: the file model, checked in `corpus.rs`.
+                    _ => {}
                 }
             }
             _ => {}
@@ -1024,6 +1025,25 @@ fn the_file_is_sections_the_reader_reads() {
     let w = write_dxf(&[PlanarPath::Open(&square(0.0))], &opts(Version::R2000)).unwrap();
     let mut r = Reader::new(w.text.as_bytes()).unwrap();
     let (mut b, s) = (Budget::unlimited(), Stop::new());
+    let mut names = vec![];
+    while let Some(item) = r.next_item(&mut b, &s).unwrap() {
+        if let Item::Section(n) = item {
+            names.push(String::from_utf8(n.to_vec()).unwrap());
+        }
+    }
+    assert_eq!(
+        names,
+        [
+            "HEADER", "CLASSES", "TABLES", "BLOCKS", "ENTITIES", "OBJECTS"
+        ]
+    );
+    // The bare form is DX4's file: a header and the entities.
+    let bare = WriteOptions {
+        file: scx_dxf::FileModel::Entities,
+        ..opts(Version::R2000)
+    };
+    let w = write_dxf(&[PlanarPath::Open(&square(0.0))], &bare).unwrap();
+    let mut r = Reader::new(w.text.as_bytes()).unwrap();
     let mut names = vec![];
     while let Some(item) = r.next_item(&mut b, &s).unwrap() {
         if let Item::Section(n) = item {
