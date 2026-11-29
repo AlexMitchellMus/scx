@@ -20,7 +20,7 @@
 )]
 
 use scx_bodyq::{PointClass, betti, classify_point};
-use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, boolean};
+use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_num::budget::{Budget, Stop};
@@ -28,7 +28,6 @@ use scx_num::frame::Frame;
 use scx_num::hash::mix;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_ssi::SsiError;
 use scx_testkit::csg::{Csg, ProbeSpec, Side, box_points};
 use scx_testkit::recipe::{self, Op, Outcome, Part, Recipe, Shape, Topology, Unsupported};
 
@@ -399,9 +398,12 @@ fn walls_meeting_in_a_traced_quartic_are_built() {
 }
 
 /// The tpipe with its operands the other way round (the branch first) is the same solid:
-/// the intersector answers for the pair whichever surface is first.
+/// the intersector answers for the pair whichever surface is first. Stage 4 asks it for
+/// a certificate within `approx()`, so the swapped order's chords are placed to that bar
+/// as the forward order's are (73 §27; it was refused `Uncertified` at the branch wall's
+/// seam, 73 §25.2).
 #[test]
-fn the_tpipe_swapped_has_the_same_volume_or_is_refused_uncertified() {
+fn the_tpipe_swapped_has_the_same_volume() {
     let r = case("tpipe");
     let doc = Document::default();
     let settings = Settings::new();
@@ -412,20 +414,9 @@ fn the_tpipe_swapped_has_the_same_volume_or_is_refused_uncertified() {
     };
     let (branch, pipe) = (operand(&step.tool, doc), operand(&r.base, doc));
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    // Swapped, the field path traces from the other wall and its claim lands just past
-    // the half zone stage 4 holds a traced curve to (73 §25.2, decision 3): a typed
-    // refusal at the branch wall's seam, never a wrong body.
-    let body = match boolean(&branch, &pipe, BooleanOp::Union, &mut cx) {
-        Ok(done) => done.body,
-        Err(BooleanError::Unsupported(BooleanUnsupported::SsiPair {
-            cause: SsiError::Uncertified { at },
-            ..
-        })) => {
-            assert!(at.distance(Point3::new(0.0, 2.0, 1.5)) < 1e-9, "{at:?}");
-            return;
-        }
-        Err(e) => panic!("{e:?}"),
-    };
+    let body = boolean(&branch, &pipe, BooleanOp::Union, &mut cx)
+        .unwrap_or_else(|e| panic!("{e:?}"))
+        .body;
     let truth = r.truth.unwrap().volume;
     let acc = 1e-9;
     let v = measure(&body, scx_mass::volume, acc);

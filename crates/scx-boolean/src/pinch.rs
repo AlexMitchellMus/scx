@@ -879,11 +879,15 @@ fn shell_body(draft: &Draft, p: ShellId, doc: Document) -> Result<(Brep, RegionI
     Ok((b, solid))
 }
 
-/// A mass query's error, as the Boolean's.
+/// A mass query's error, as the Boolean's: what scx-mass does not measure yet stays
+/// `Unsupported` with its cause (a shell beside a traced edge whose volume sign the
+/// enclosure cannot settle, 73 §27); a refusal or defect of a query the build asks of its
+/// own result is the build's defect.
 fn mass(e: MassError) -> BooleanError {
     match e {
         MassError::Exhausted { limit } => BooleanError::Exhausted { limit },
         MassError::Cancelled => BooleanError::Cancelled,
+        MassError::Unsupported(cause) => BooleanError::Unsupported(BooleanUnsupported::Mass(cause)),
         _ => defect(),
     }
 }

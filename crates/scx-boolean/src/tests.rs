@@ -34,7 +34,6 @@ mod nonmanifold;
 mod stage6;
 mod support;
 mod tangent;
-mod unsupported;
 mod whole;
 
 fn pt(p: [f64; 3]) -> Point3 {

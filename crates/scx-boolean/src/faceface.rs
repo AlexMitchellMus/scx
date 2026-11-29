@@ -905,10 +905,11 @@ impl Found {
     /// uv is not continuous there; the 3D curve is, so the two arcs at such a node are
     /// joined into one curve, and an arc that comes back to its own start is a closed loop.
     /// Ends at crossings (and at any node not joined) are cut there by the merged points as
-    /// any curve's are, or the piece is loose. A branch whose certificate is looser than
-    /// `Resolution::approx` (half the zone) is refused `Uncertified`: the edge is written
-    /// with no accuracy, and with the whole zone as the bar the later stages built wrong
-    /// or undecided bodies (73 §25.2).
+    /// any curve's are, or the piece is loose. The intersector is asked for
+    /// `Resolution::approx` (half the zone), and a branch whose certificate is still looser
+    /// (the march's, beside a node) is refused `Uncertified`: the edge is written with no
+    /// accuracy, and with the whole zone as the bar the later stages built wrong or
+    /// undecided bodies (73 §25.2, §27).
     fn traced(t: Traced, res: Resolution) -> Result<Self, SsiError> {
         let tol = res.approx();
         let mut arcs: Vec<Arc3> = Vec::with_capacity(t.branches.len());
@@ -987,6 +988,23 @@ impl Found {
             arcs.remove(hi);
             arcs.remove(lo);
             arcs.insert(lo, merged);
+        }
+        // An arc from a seam or pole node to a rim at the same point: the node is on the
+        // other box's seam too, where the curve crosses both seams at once (crossed
+        // cylinders whose seams meet on the curve). In space it is a loop, closed as two
+        // rim ends that meet are (73 §27).
+        for a in &mut arcs {
+            if a.closed || !matches!(a.ends, [Some(_), None] | [None, Some(_)]) {
+                continue;
+            }
+            let d = a.curve.domain();
+            let at = |t: f64| a.curve.point(t, Approach::Above).ok();
+            if let (Some(p), Some(q)) = (at(d.min()), at(d.max()))
+                && dist(p, q) <= tol.mm()
+            {
+                a.ends = [None, None];
+                a.closed = true;
+            }
         }
         let curves = arcs
             .into_iter()
@@ -1181,7 +1199,8 @@ fn pairs(
                     continue;
                 }
                 let (wa, wb) = (one_period(sa, ua), one_period(sb, ub));
-                let traced = general::intersect(sa, &wa, sb, &wb, acc, res, budget, stop)
+                let within = res.approx();
+                let traced = general::intersect(sa, &wa, sb, &wb, acc, res, within, budget, stop)
                     .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?;
                 Found::traced(traced, res).map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?
             };
@@ -1360,6 +1379,18 @@ fn sections(
         budget.charge(1)?;
         if let Some(t) = cut_at(&c.curve, &c.span, p.at, reach + p.gap) {
             cuts.push((t, i));
+        }
+    }
+    // A closed B-spline's end is its start: a cut found at (or within rounding of) the
+    // end is the cut at the start, else the piece across the closing point would run on
+    // past the domain (73 §27).
+    if let (Curve::Nurbs(n), true) = (&c.curve, closed) {
+        let d = n.domain();
+        let near = 1e-12 * d.length();
+        for cut in &mut cuts {
+            if cut.0 >= d.max() - near {
+                cut.0 = d.min();
+            }
         }
     }
     cuts.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
