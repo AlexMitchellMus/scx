@@ -37,6 +37,8 @@ mod face;
 mod face_nurbs;
 mod frames;
 pub mod loft;
+mod nurbs_form;
+mod patch;
 mod prism;
 mod radial;
 mod revolve;
@@ -57,6 +59,10 @@ pub use face::{Bound, face};
 pub use frames::{
     Corner, FrameError, G1_TANGENTS, MAX_PIECES, MAX_TURNS, Path, Piece, PieceFault, Rotation,
     Station, Stop, frames,
+};
+pub use patch::{
+    CoonsFaces, G1_ANGLE, InnerJoin, MAX_SIDES, MIN_SIDES, NSidedFaces, PatchError, PatchRefusal,
+    PatchSide, PatchUnsupported, Tangency, coons, n_sided,
 };
 pub use prism::{PrismFaces, prism};
 pub use radial::{RadialCone, RadialFaces, radial};

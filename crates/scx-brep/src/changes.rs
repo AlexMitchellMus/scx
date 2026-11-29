@@ -47,6 +47,7 @@ mod compose;
 pub use compose::ComposeError;
 #[cfg(test)]
 mod tests;
+mod then;
 
 /// How a kept entity's record changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

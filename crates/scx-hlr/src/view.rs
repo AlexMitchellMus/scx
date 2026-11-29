@@ -38,6 +38,29 @@ impl View {
         Ok(Self { x, y, d })
     }
 
+    /// The view looking along `direction` with no up given (research 74 §47): up is the
+    /// world axis least aligned with it (the first of x, y, z on a tie), so the screen's
+    /// axes are fixed by the direction alone. For callers that need only what the
+    /// direction decides (silhouettes, the outline, which way faces lean): those do not
+    /// depend on the screen's turn about the direction.
+    ///
+    /// # Errors
+    ///
+    /// [`HlrError::BadView`] with [`BadView::Direction`] for a direction that is zero,
+    /// infinite or NaN.
+    pub fn along(direction: Vec3) -> Result<Self, HlrError> {
+        let d = unit(direction).ok_or(HlrError::BadView(BadView::Direction))?;
+        let (ax, ay, az) = (d.x.abs(), d.y.abs(), d.z.abs());
+        let up = if ax <= ay && ax <= az {
+            Vec3::X
+        } else if ay <= az {
+            Vec3::Y
+        } else {
+            Vec3::Z
+        };
+        Self::new(*d, up)
+    }
+
     /// The screen's x axis.
     #[must_use]
     pub const fn x(&self) -> UnitVec3 {

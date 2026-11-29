@@ -708,3 +708,43 @@ fn edit_face_keeps_the_fins_in_step() {
     assert_eq!(senses(d), [true]);
     assert_eq!(d.edit_face(FaceId::from_raw(40), |_| ()), None);
 }
+
+#[test]
+fn an_edit_then_nothing_is_the_edit() {
+    for keep_left in [true, false] {
+        let (_, d, _, _) = cut(keep_left);
+        let (body, first) = done(d);
+        let (after, next) = done(body.edit());
+        assert!(next.is_empty());
+        assert_eq!(
+            first.clone().then(next, &after, |o| o),
+            first,
+            "keep_left {keep_left}"
+        );
+    }
+}
+
+#[test]
+fn what_one_edit_makes_and_the_next_removes_is_in_neither() {
+    let (s, d, [left, right], _) = cut(true);
+    let (body, first) = done(d);
+    let f = s.faces[0];
+    assert_eq!(left, f);
+    let mut d = body.edit();
+    d.remove_face(right).unwrap();
+    // A face the second edit makes from the first's new face stands for that face's origins.
+    let g = d
+        .add_face(FaceRecord::new(plane(1.0), [s.shell, s.shell], Vec::new()))
+        .unwrap();
+    d.derive(g, Origin::Face(right)).unwrap();
+    let (after, next) = done(d);
+    let both = first.then(next, &after, |o| o);
+    assert!(both.faces.removed.is_empty());
+    assert!(both.faces.created.iter().all(|(id, _)| *id != right));
+    assert_eq!(both.faces.origins(g).unwrap().as_slice(), [Origin::Face(f)]);
+    assert_eq!(both.faces.touch(f), Some(Touch::Boundary));
+    // `f`'s pieces are itself and `g`, ordered as within one edit.
+    let split = both.faces.split_of(f).unwrap();
+    assert_eq!(split.pieces.len(), 2);
+    assert!(split.pieces.contains(&f) && split.pieces.contains(&g));
+}
