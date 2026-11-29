@@ -283,7 +283,9 @@ mod tests {
             [5.0, 1.0, 1.0],
             [6.0, -2.0, 0.0],
         ];
-        let weights = rational.then(|| vec![1.0, 0.5, 2.0, 0.75, 1.25, 3.0, 1.0]);
+        // Weights whose denominator stays positive out to the tests' boxes: a continuation
+        // where it vanishes is refused (`a_vanishing_denominator_is_refused`).
+        let weights = rational.then(|| vec![1.0, 0.9, 1.1, 1.0, 1.05, 0.95, 1.0]);
         NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, weights).unwrap()
     }
 
