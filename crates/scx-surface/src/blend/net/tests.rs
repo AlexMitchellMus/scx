@@ -2,7 +2,7 @@
 //! The blend net's truths (row BL3): the bound is at least the sampled distance on every
 //! span; a cylinder round's net is within its bound of the cylinder (and a rim round's of
 //! its torus); an edit certifies only the spans it touches; a Gⁿ section is certified by
-//! the feet's series (row BL3b), and unproven by name where it has none.
+//! the feet's series (row `BL3b`), and unproven by name where it has none.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
@@ -368,31 +368,4 @@ fn a_smooth_rim_is_certified() {
     let n = net(&b, run(0.3, 0.8), 1e-3);
     assert_eq!(n.undecided(), None);
     assert!(n.bound().unwrap() <= 1e-3);
-}
-
-#[test]
-#[ignore]
-fn zz_probe() {
-    // the G2 round of radius 5 on a right corner, 10 long, at the document's zone
-    let section = Section::Smooth {
-        order: SmoothOrder::G2,
-        fullness: Fullness::EqualArea,
-    };
-    let b = square(5.0, section, x_line(5.0));
-    for _ in 0..3 {
-        let t0 = std::time::Instant::now();
-        let mut budget = Budget::unlimited();
-        let n = b
-            .to_nurbs(run(0.0, 10.0), 1.0e-5, &mut budget, &Stop::new())
-            .unwrap();
-        eprintln!(
-            "ZZ {:?} spans {} units {} recertified {} bound {:?} undecided {:?}",
-            t0.elapsed(),
-            n.spans().len(),
-            budget.used(),
-            n.recertified(),
-            n.bound(),
-            n.undecided()
-        );
-    }
 }
