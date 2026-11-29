@@ -615,8 +615,9 @@ fn dense(t: Ivl, n: usize) -> Vec<f64> {
 /// The regrouped sums (`SM12b`) against the truth and against the pin's order, on random
 /// surfaces and boxes: every interval holds the exact partial at a 7 × 7 grid of the box
 /// (the piece's own side at a span's ends), and lies inside the pin-order interval but
-/// for rounding (half its width and `2^-40` of its magnitude). Prints how the
-/// widths compare.
+/// for rounding (half its width and `2^-40` of its magnitude), and no wider where the width
+/// is the box's own spread (past a billionth of the net's size). Prints how the widths
+/// compare.
 #[test]
 fn regrouped_sums_hold_the_truth_and_lie_inside_the_pin_order() {
     let mut rng = Mix(0x5eed_12b0);
@@ -625,14 +626,19 @@ fn regrouped_sums_hold_the_truth_and_lie_inside_the_pin_order() {
     let mut log_sum = 0.0f64;
     let mut ratios = 0usize;
     let mut excess = 0.0f64;
-    // the worst ratio where the pin interval is wider than a millionth of its size (the
-    // box's own spread, not rounding)
+    // the worst ratio where the pin interval is wider than a billionth of the net's size
+    // (the box's own spread, not rounding)
     let mut worst_real = 0.0f64;
     let mut boxes = 0usize;
     for _ in 0..60 {
         let d = random_surface(&mut rng);
         let (s, t) = (build(&d), d.exact().unwrap());
         let (p, q) = d.degrees;
+        let scale = d
+            .points
+            .iter()
+            .flatten()
+            .fold(0.0f64, |m, x| m.max(x.abs()));
         let spans_u: Vec<usize> = (p..d.knots_u.len() - p - 1)
             .filter(|&k| d.knots_u[k] < d.knots_u[k + 1])
             .collect();
@@ -722,7 +728,7 @@ fn regrouped_sums_hold_the_truth_and_lie_inside_the_pin_order() {
                     } else {
                         same += 1;
                     }
-                    if wo > 1e-6 * o.mag() {
+                    if wo > 1e-9 * scale {
                         worst_real = worst_real.max(wn / wo);
                     }
                     if wo > 0.0 && wn > 0.0 {
@@ -742,4 +748,6 @@ fn regrouped_sums_hold_the_truth_and_lie_inside_the_pin_order() {
          {excess:.3e} of its width"
     );
     assert!(boxes > 200, "{boxes}");
+    // wider than the pin's only by rounding
+    assert!(worst_real <= 1.0 + 1e-6, "{worst_real}");
 }
