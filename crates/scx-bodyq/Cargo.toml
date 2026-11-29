@@ -13,12 +13,13 @@ scx-brep = { path = "../scx-brep" }
 scx-curve = { path = "../scx-curve" }
 scx-nurbs = { path = "../scx-nurbs" }
 scx-num = { path = "../scx-num" }
+# The region Boolean that overlays two flush faces (research 74 §6, 01 layers).
+scx-planar = { path = "../scx-planar" }
 scx-ssi = { path = "../scx-ssi" }
 scx-surface = { path = "../scx-surface" }
 
 [dev-dependencies]
 scx-nurbs-surface = { path = "../scx-nurbs-surface" }
-scx-planar = { path = "../scx-planar" }
 scx-testkit = { path = "../scx-testkit", features = ["bodies"] }
 
 [lints]

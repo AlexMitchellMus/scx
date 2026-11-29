@@ -1815,7 +1815,7 @@ fn cases_frames() -> Vec<Case7> {
                         start: p3(r, 0.0, 0.0),
                         angle: FRAC_PI_2,
                     }],
-                    &doc(),
+                    doc().resolution(),
                 )
                 .unwrap();
                 frames_run(&path, &[0.0, 0.25, 0.5, 0.75, 1.0], |u, s| {
@@ -1849,7 +1849,7 @@ fn cases_frames() -> Vec<Case7> {
                         angle: TAU,
                         rise: b,
                     }],
-                    &doc(),
+                    doc().resolution(),
                 )
                 .unwrap();
                 let c = (a * a + b * b).sqrt();

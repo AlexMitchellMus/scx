@@ -252,10 +252,28 @@ struct Item {
     ranges: Vec<[f64; 2]>,
     pieces: Vec<Piece>,
     cuts: Vec<f64>,
+    /// The cuts found in closed form where a silhouette meets this edge (also in `cuts`):
+    /// a meet of the images whose bracket holds one of them is that meet, already cut.
+    exact: Vec<f64>,
     /// Parameter ranges whose visibility waits, with the reason.
     pending: Vec<([f64; 2], Pending)>,
     /// How far the curve may lie from where it is drawn: its edge's recorded accuracy.
     accuracy: f64,
+}
+
+impl Item {
+    /// Whether a meet whose bracket runs from `a` to `b` on this curve is one of its exact
+    /// cuts: one lies in the bracket, or within `pad` of its ends.
+    fn holds_exact(&self, a: f64, b: f64, pad: f64) -> bool {
+        let (lo, hi) = (a.min(b), a.max(b));
+        self.exact.iter().any(|&e| {
+            (lo..=hi).contains(&e)
+                || self.curve.as_ref().is_some_and(|c| {
+                    let p = c.point(e);
+                    p.distance(c.point(lo)) <= pad || p.distance(c.point(hi)) <= pad
+                })
+        })
+    }
 }
 
 /// An outline whose image is not known: every span behind its box waits on it.
@@ -312,7 +330,18 @@ impl<'a> Work<'a, '_> {
     fn gather(&mut self) -> Result<(), HlrError> {
         for (i, body) in self.bodies.clone().into_iter().enumerate() {
             let lens = *at(&self.lenses, i)?;
+            let first_edge = self.items.len();
             self.edges(i, body, &lens);
+            let drawn: BTreeMap<EdgeId, usize> = self
+                .items
+                .iter()
+                .enumerate()
+                .skip(first_edge)
+                .filter_map(|(n, item)| match item.source {
+                    Source::Edge(e) => Some((e, n)),
+                    Source::Silhouette { .. } => None,
+                })
+                .collect();
             let found = of_body(
                 &mut Faces::new(body),
                 &lens.local,
@@ -322,6 +351,15 @@ impl<'a> Work<'a, '_> {
             )?;
             let mut held: Vec<(SilhouetteCurve, FaceId, Vec<[f64; 2]>)> = Vec::new();
             for s in found.curves {
+                // Where a silhouette meets a drawn edge of its face, the edge is cut: its
+                // image only touches the silhouette's there (research 74 §55b).
+                for m in &s.meets {
+                    if let Some(&n) = drawn.get(&m.edge) {
+                        let item = at_mut(&mut self.items, n)?;
+                        item.cuts.push(m.t);
+                        item.exact.push(m.t);
+                    }
+                }
                 let face = s.face;
                 match s.on_face {
                     OnFace::Proved(ps) => {
@@ -345,6 +383,7 @@ impl<'a> Work<'a, '_> {
                             ranges: vec![range],
                             pieces: Vec::new(),
                             cuts: Vec::new(),
+                            exact: Vec::new(),
                             pending: vec![(range, Pending::Silhouette(why))],
                             accuracy: 0.0,
                         });
@@ -357,6 +396,7 @@ impl<'a> Work<'a, '_> {
                     SilhouetteCurve::Line(l) => Some(Curve::Line(*l)),
                     SilhouetteCurve::Circle(c) => Some(Curve::Circle(*c)),
                     SilhouetteCurve::Torus(_) => None,
+                    SilhouetteCurve::Traced(t) => Some(Curve::Nurbs(t.curve().clone())),
                 };
                 let mut item = Item {
                     body: i,
@@ -365,6 +405,7 @@ impl<'a> Work<'a, '_> {
                     ranges,
                     pieces: Vec::new(),
                     cuts: Vec::new(),
+                    exact: Vec::new(),
                     pending: Vec::new(),
                     accuracy: 0.0,
                 };
@@ -416,6 +457,7 @@ impl<'a> Work<'a, '_> {
                 ranges: vec![[interval.min(), interval.max()]],
                 pieces: Vec::new(),
                 cuts: Vec::new(),
+                exact: Vec::new(),
                 pending: Vec::new(),
                 accuracy: e.accuracy().map_or(0.0, |r| r.acc.length().mm()),
             };
@@ -506,9 +548,14 @@ impl<'a> Work<'a, '_> {
                     let (ma, mb) = (pa.map, pb.map);
                     let mut ca = Vec::new();
                     let mut cb = Vec::new();
+                    let (ia, ib) = (at(&self.items, i)?, at(&self.items, j)?);
                     for m in &found.meets {
-                        ca.push(ma.t(0.5 * (m.a[0] + m.a[1])));
-                        cb.push(mb.t(0.5 * (m.b[0] + m.b[1])));
+                        if !ia.holds_exact(ma.t(m.a[0]), ma.t(m.a[1]), pad) {
+                            ca.push(ma.t(0.5 * (m.a[0] + m.a[1])));
+                        }
+                        if !ib.holds_exact(mb.t(m.b[0]), mb.t(m.b[1]), pad) {
+                            cb.push(mb.t(0.5 * (m.b[0] + m.b[1])));
+                        }
                     }
                     for o in &found.overlaps {
                         ca.extend([ma.t(o.a[0]), ma.t(o.a[1])]);

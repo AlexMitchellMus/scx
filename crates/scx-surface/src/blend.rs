@@ -1,0 +1,611 @@
+// Written for solidcorex. Apache-2.0.
+//! The blend definition (research 80 §2.7, row BL1): two supports, a spine, a [`Size`] and a
+//! [`Section`], as plain data; and its station, the ball's two feet and centre at a spine
+//! parameter, certified by Krawczyk's test ([`Blend::station_in`]).
+//!
+//! # The station's system
+//!
+//! A support is a surface `S_i`, the side of it the ball lies on (`s_i = ±1` along
+//! `S_u x S_v`, [`Side`]) and a rail, a uv curve on it that seeds the foot at each spine
+//! parameter (the edge's pcurve, or a traced contact curve). With `m_i = s_i N_i` the unit
+//! normal towards the ball and `r` the radius, the station at `t` is the root in the feet's
+//! parameters `x = (u1, v1, u2, v2)` of
+//!
+//! ```text
+//! F(x) = [ S_1 + r m_1 - S_2 - r m_2 ,  (S_1 + r m_1 - C(t)) . C'(t) ]
+//! ```
+//!
+//! (three equations for the offset surfaces meeting, one for the centre lying in the plane
+//! square to the spine `C` at `C(t)`), the pin's `sm_GnSystem` at `tau = 1`. A constant size
+//! is `r`; a chord width `w` makes `r = w / |m_1 - m_2|`, the radius whose feet are `w` apart
+//! (`F_1 - F_2 = -r (m_1 - m_2)`), so the system keeps four unknowns.
+//!
+//! Newton's root from the rails' seed is the station's value. Krawczyk's test over a box about
+//! it, with `F` and its Jacobian enclosed over the box from each support's
+//! [`Patch`](crate::patch::Patch) jet, proves one root in the box and none other there, or
+//! the station is [`StationError::Undecided`]: there is no try-chain and no fallback. The
+//! station carries the certified upper bound on how far its centre and feet lie from the
+//! exact ones (R16).
+//!
+//! # No cache in the definition (R15)
+//!
+//! [`Blend`] is immutable data, `Send + Sync`, and its `PartialEq` and `Clone` are over its
+//! geometry only. The memo of recent stations is a [`StationCache`] the caller owns, local to
+//! one trace or one corner build. A station is a function of the blend and `t` alone (its
+//! seed is the rails' point, never a cached neighbour), so a cache hit equals a fresh solve
+//! bit for bit.
+//!
+//! # The section
+//!
+//! [`Blend::section_at`] gives a station's cross-section as a rational Bézier curve (row
+//! BL2, its own module's docs); the equal-area weights one call solves are kept in a
+//! [`SectionMemo`] the caller owns.
+
+use core::fmt;
+use std::sync::Arc;
+
+use scx_curve::{Curve, Curve2};
+use scx_num::error::ErrorKind;
+use scx_num::interval::Ivl;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
+
+use crate::Surface;
+
+pub use exact::ExactRound;
+pub use offset::{NoIdentityCause, OffsetBlendError};
+
+mod exact;
+mod offset;
+mod section;
+mod station;
+#[cfg(test)]
+mod tests;
+
+pub use section::{SectionCurve, SectionMemo};
+
+/// Which side of a support's surface the ball lies on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Side {
+    /// Along the surface's normal `S_u x S_v`.
+    Front,
+    /// Against it.
+    Back,
+}
+
+impl Side {
+    /// `+1` for [`Side::Front`], `-1` for [`Side::Back`].
+    #[must_use]
+    pub const fn sign(self) -> f64 {
+        match self {
+            Self::Front => 1.0,
+            Self::Back => -1.0,
+        }
+    }
+}
+
+/// One of a blend's two supports: a surface, the side of it the ball lies on, and the rail
+/// that seeds the foot (module docs).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Support {
+    surface: Arc<Surface>,
+    side: Side,
+    rail: Curve2,
+}
+
+impl Support {
+    /// The support on `surface`, the ball on `side` of it, its foot at spine parameter `t`
+    /// seeded at `rail`'s point at `t` (in `surface`'s uv).
+    #[must_use]
+    pub const fn new(surface: Arc<Surface>, side: Side, rail: Curve2) -> Self {
+        Self {
+            surface,
+            side,
+            rail,
+        }
+    }
+
+    /// The surface.
+    #[must_use]
+    pub fn surface(&self) -> &Surface {
+        &self.surface
+    }
+
+    /// The shared surface.
+    #[must_use]
+    pub const fn shared(&self) -> &Arc<Surface> {
+        &self.surface
+    }
+
+    /// The side the ball lies on.
+    #[must_use]
+    pub const fn side(&self) -> Side {
+        self.side
+    }
+
+    /// The rail (in the surface's uv, by spine parameter).
+    #[must_use]
+    pub const fn rail(&self) -> &Curve2 {
+        &self.rail
+    }
+}
+
+/// A blend's size, separate from its shape (R13): the request is `(Size, Section)`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum Size {
+    /// The ball's radius, the same at every station.
+    Constant(Length),
+    /// The distance between the two feet, the same at every station; the radius follows
+    /// from the angle between the supports' normals there.
+    ChordWidth(Length),
+}
+
+impl Size {
+    /// The length the size states.
+    #[must_use]
+    pub const fn length(self) -> Length {
+        match self {
+            Self::Constant(l) | Self::ChordWidth(l) => l,
+        }
+    }
+}
+
+/// A Gⁿ section's order of contact with its supports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SmoothOrder {
+    /// Curvature-continuous.
+    G2,
+    /// Third order.
+    G3,
+    /// Fourth order.
+    G4,
+}
+
+/// How full a Gⁿ section is between its feet.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[non_exhaustive]
+pub enum Fullness {
+    /// The area between the section and the corner equals the circular round's (04, 11-27:
+    /// the default).
+    #[default]
+    EqualArea,
+    /// The section's radius of curvature at its middle (parameter 1/2) is this length.
+    MiddleRadius(Length),
+}
+
+/// A conic section's shape factor, `0 < rho < 1` (`1/2` a parabola, `√2 - 1` the circle
+/// at a square edge).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rho(f64);
+
+impl Rho {
+    /// The factor `rho`.
+    ///
+    /// # Errors
+    ///
+    /// [`SectionError::RhoOutOfRange`] unless `0 < rho < 1`.
+    pub fn new(rho: f64) -> Result<Self, SectionError> {
+        if rho > 0.0 && rho < 1.0 {
+            Ok(Self(rho))
+        } else {
+            Err(SectionError::RhoOutOfRange { rho })
+        }
+    }
+
+    /// The factor.
+    #[must_use]
+    pub const fn get(self) -> f64 {
+        self.0
+    }
+}
+
+/// The blend's cross-section between its feet (04, 11-27): data from the request to the
+/// record (R13). Its generator is row BL2.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum Section {
+    /// The straight chord between the feet.
+    Chord,
+    /// The ball's circular arc.
+    Circle,
+    /// A Gⁿ section.
+    Smooth {
+        /// Its order of contact.
+        order: SmoothOrder,
+        /// How full it is.
+        fullness: Fullness,
+    },
+    /// A conic tangent to both supports.
+    Conic(Rho),
+}
+
+/// The blend definition (module docs): immutable data with no cache (R15).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Blend {
+    supports: [Support; 2],
+    spine: Curve,
+    size: Size,
+    section: Section,
+}
+
+impl Blend {
+    /// The blend between `supports`, its stations in the planes square to `spine`, of
+    /// `size` and `section`.
+    ///
+    /// # Errors
+    ///
+    /// [`BlendError::SizeNotPositive`] for a size that is not finite and above zero.
+    pub fn new(
+        supports: [Support; 2],
+        spine: Curve,
+        size: Size,
+        section: Section,
+    ) -> Result<Self, BlendError> {
+        let l = size.length().mm();
+        if !(l.is_finite() && l > 0.0) {
+            return Err(BlendError::SizeNotPositive {
+                size: size.length(),
+            });
+        }
+        Ok(Self {
+            supports,
+            spine,
+            size,
+            section,
+        })
+    }
+
+    /// The two supports.
+    #[must_use]
+    pub const fn supports(&self) -> &[Support; 2] {
+        &self.supports
+    }
+
+    /// The spine.
+    #[must_use]
+    pub const fn spine(&self) -> &Curve {
+        &self.spine
+    }
+
+    /// The size.
+    #[must_use]
+    pub const fn size(&self) -> Size {
+        self.size
+    }
+
+    /// The section.
+    #[must_use]
+    pub const fn section(&self) -> Section {
+        self.section
+    }
+
+    /// The station at spine parameter `t` (module docs), from `cache` where it holds the
+    /// station at this `t` of this blend, else solved and kept there.
+    ///
+    /// # Errors
+    ///
+    /// [`StationError::ParamNotFinite`] for `t` not finite, [`StationError::NoFoot`] where a
+    /// support has no normal at its foot's iterate (a pole, an apex, a support with no
+    /// enclosure), and [`StationError::Undecided`] where Newton's iterate is not proved to
+    /// be a root by Krawczyk's test.
+    pub fn station_in<'b>(
+        &'b self,
+        t: f64,
+        cache: &mut StationCache<'b>,
+    ) -> Result<Station, StationError> {
+        if let Some(s) = cache.get(self, t) {
+            return Ok(s);
+        }
+        let s = station::solve(self, t)?;
+        cache.put(self, s);
+        Ok(s)
+    }
+}
+
+/// A certified station: the feet on the two supports and the ball's centre at a spine
+/// parameter, with the box proved to hold the exact feet's parameters.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Station {
+    t: f64,
+    uv: [Point2; 2],
+    feet: [Point3; 2],
+    centre: Point3,
+    radius: f64,
+    proved: [Ivl; 4],
+    bound: f64,
+}
+
+impl Station {
+    /// The spine parameter.
+    #[must_use]
+    pub const fn t(&self) -> f64 {
+        self.t
+    }
+
+    /// The feet's parameters on the two supports.
+    #[must_use]
+    pub const fn uv(&self) -> [Point2; 2] {
+        self.uv
+    }
+
+    /// The feet.
+    #[must_use]
+    pub const fn feet(&self) -> [Point3; 2] {
+        self.feet
+    }
+
+    /// The ball's centre.
+    #[must_use]
+    pub const fn centre(&self) -> Point3 {
+        self.centre
+    }
+
+    /// The ball's radius (the size for [`Size::Constant`]).
+    #[must_use]
+    pub const fn radius(&self) -> f64 {
+        self.radius
+    }
+
+    /// The box `[u1, v1, u2, v2]` proved to hold the exact feet's parameters, the only root
+    /// of the station's system in the box Krawczyk's test ran on.
+    #[must_use]
+    pub const fn proved(&self) -> [Ivl; 4] {
+        self.proved
+    }
+
+    /// A certified upper bound on how far [`Station::centre`] and each of
+    /// [`Station::feet`] lie from the exact ones (R16).
+    #[must_use]
+    pub const fn bound(&self) -> f64 {
+        self.bound
+    }
+}
+
+/// How many stations a [`StationCache`] keeps.
+const SLOTS: usize = 4;
+
+/// The last few stations of one blend: owned by the caller, local to one trace or one
+/// corner build, and dropped with it (R15). It answers only for the blend it was last used
+/// with (the same value, not an equal clone); another blend empties it.
+#[derive(Debug, Clone, Default)]
+pub struct StationCache<'b> {
+    owner: Option<&'b Blend>,
+    slots: [Option<Station>; SLOTS],
+    next: usize,
+}
+
+impl<'b> StationCache<'b> {
+    /// How many stations it keeps (the pin's memo of four).
+    pub const SLOTS: usize = SLOTS;
+
+    /// An empty cache.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn get(&mut self, blend: &'b Blend, t: f64) -> Option<Station> {
+        if !self.owner.is_some_and(|o| core::ptr::eq(o, blend)) {
+            *self = Self {
+                owner: Some(blend),
+                ..Self::default()
+            };
+            return None;
+        }
+        self.slots
+            .iter()
+            .flatten()
+            .find(|s| s.t.to_bits() == t.to_bits())
+            .copied()
+    }
+
+    fn put(&mut self, blend: &'b Blend, s: Station) {
+        self.owner = Some(blend);
+        if let Some(slot) = self.slots.get_mut(self.next) {
+            *slot = Some(s);
+        }
+        self.next = (self.next + 1) % SLOTS;
+    }
+}
+
+/// Why a blend cannot be built.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum BlendError {
+    /// The size is not finite and above zero.
+    SizeNotPositive {
+        /// The length given.
+        size: Length,
+    },
+}
+
+impl BlendError {
+    /// The cause's kind (research 62 §10).
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        ErrorKind::Refused
+    }
+
+    /// A stable name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::SizeNotPositive { .. } => "blend_size_not_positive",
+        }
+    }
+}
+
+impl fmt::Display for BlendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SizeNotPositive { size } => {
+                write!(
+                    f,
+                    "the blend's size {} mm is not finite and above zero",
+                    size.mm()
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for BlendError {}
+
+/// Why a section cannot be built.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum SectionError {
+    /// A conic's `rho` is not inside `(0, 1)`.
+    RhoOutOfRange {
+        /// The value given.
+        rho: f64,
+    },
+    /// The radii to the feet coincide or are opposite: no wedge, no apex.
+    NoWedge {
+        /// The cosine of the angle between the radii.
+        cos: f64,
+    },
+    /// The equal-area weight is not proved (no bracket, an integral past its cells, or the
+    /// interval Newton step not contracting).
+    WeightUndecided {
+        /// The section's order.
+        order: SmoothOrder,
+        /// Half the angle between the radii.
+        half_angle: f64,
+    },
+    /// No weight gives this middle radius (it is not finite and above zero, or outside the
+    /// range the section's weights reach).
+    MiddleRadiusUnreachable {
+        /// The radius asked for.
+        radius: Length,
+    },
+    /// A support's jet at its foot is missing or not finite (`Some(support)`), or the
+    /// station's Jacobian is singular (`None`).
+    NoJet {
+        /// Which support, 0 or 1.
+        support: Option<usize>,
+    },
+    /// A control point is not finite.
+    NotFinite,
+}
+
+impl SectionError {
+    /// The cause's kind (research 62 §10).
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::RhoOutOfRange { .. } | Self::MiddleRadiusUnreachable { .. } => ErrorKind::Refused,
+            Self::NoWedge { .. }
+            | Self::WeightUndecided { .. }
+            | Self::NoJet { .. }
+            | Self::NotFinite => ErrorKind::Unsupported,
+        }
+    }
+
+    /// A stable name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::RhoOutOfRange { .. } => "section_rho_out_of_range",
+            Self::NoWedge { .. } => "section_no_wedge",
+            Self::WeightUndecided { .. } => "section_weight_undecided",
+            Self::MiddleRadiusUnreachable { .. } => "section_middle_radius_unreachable",
+            Self::NoJet { .. } => "section_no_jet",
+            Self::NotFinite => "section_not_finite",
+        }
+    }
+}
+
+impl fmt::Display for SectionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::RhoOutOfRange { rho } => write!(f, "the conic's rho {rho} is not inside (0, 1)"),
+            Self::NoWedge { cos } => {
+                write!(f, "the radii to the feet make no wedge (cosine {cos})")
+            }
+            Self::WeightUndecided { order, half_angle } => write!(
+                f,
+                "the {order:?} equal-area weight at half angle {half_angle} is not proved"
+            ),
+            Self::MiddleRadiusUnreachable { radius } => {
+                write!(f, "no weight gives the middle radius {} mm", radius.mm())
+            }
+            Self::NoJet { support: Some(s) } => {
+                write!(f, "support {s}'s jet at its foot is missing or not finite")
+            }
+            Self::NoJet { support: None } => {
+                write!(f, "the station's Jacobian is singular")
+            }
+            Self::NotFinite => write!(f, "a control point of the section is not finite"),
+        }
+    }
+}
+
+impl std::error::Error for SectionError {}
+
+/// Why a station is not given.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum StationError {
+    /// The spine parameter is not finite.
+    ParamNotFinite {
+        /// The parameter given.
+        t: f64,
+    },
+    /// A support has no normal (or no enclosure) at its foot's iterate.
+    NoFoot {
+        /// The spine parameter.
+        t: f64,
+        /// Which support, 0 or 1.
+        support: usize,
+    },
+    /// Newton's iterate is not proved to be a root (no root near the rails' seed, the
+    /// supports' normals parallel there, or the root not isolated).
+    Undecided {
+        /// The spine parameter.
+        t: f64,
+        /// A certified upper bound on the largest component of the system's value at the
+        /// iterate, where Newton gave one.
+        residual: Option<f64>,
+    },
+}
+
+impl StationError {
+    /// The cause's kind (research 62 §10).
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::ParamNotFinite { .. } => ErrorKind::Refused,
+            Self::NoFoot { .. } | Self::Undecided { .. } => ErrorKind::Unsupported,
+        }
+    }
+
+    /// A stable name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::ParamNotFinite { .. } => "station_param_not_finite",
+            Self::NoFoot { .. } => "station_no_foot",
+            Self::Undecided { .. } => "station_undecided",
+        }
+    }
+}
+
+impl fmt::Display for StationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ParamNotFinite { t } => write!(f, "the spine parameter {t} is not finite"),
+            Self::NoFoot { t, support } => {
+                write!(f, "support {support} has no normal at its foot at t = {t}")
+            }
+            Self::Undecided { t, residual } => match residual {
+                Some(r) => write!(f, "the station at t = {t} is not proved (residual {r})"),
+                None => write!(f, "the station at t = {t} is not proved (no Newton root)"),
+            },
+        }
+    }
+}
+
+impl std::error::Error for StationError {}

@@ -208,8 +208,8 @@ pub enum Unsupported {
         /// The index of the second.
         second: usize,
     },
-    /// A face on a NURBS surface whose boundary meets itself (a seam of a closed surface, a side
-    /// collapsed to a point), or that has an end of its domain no knot insertion reaches.
+    /// A face on a NURBS surface whose boundary meets itself (a seam of a closed surface), or
+    /// that has an end of its domain no knot insertion reaches.
     NurbsFace,
     /// The construction needs a surface kind this build does not have yet (step 5's).
     NeedsKind {

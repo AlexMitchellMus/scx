@@ -22,7 +22,7 @@
 //! changes nothing; only a missed crossing could, and none is missed: every crossing is a
 //! root of a closed form or of `scx_surface::intersect_curve`, which is complete.
 
-use core::f64::consts::{PI, TAU};
+use core::f64::consts::TAU;
 use std::collections::BTreeMap;
 
 use scx_brep::op::{Cx, Event, Trace};
@@ -41,6 +41,7 @@ use scx_surface::{CurveSurfaceHit, Plane, Surface, SurfaceError, intersect_curve
 
 use crate::contour::{self, TorusContour};
 use crate::error::HlrError;
+use crate::freeform::{Refusal, TracedSilhouette};
 use crate::outline::{FaceState, Faces};
 use crate::tolerance::{PARALLEL, ROUNDING, Tolerances};
 use crate::view::{View, place_point, place_vec};
@@ -68,10 +69,13 @@ pub struct Unsupported {
 #[non_exhaustive]
 pub enum Why {
     /// A NURBS surface that is no analytic surface within the recognition accuracy: its
-    /// silhouette is a curve traced on the surface (research 74 HL4, on step 5's marcher).
+    /// silhouette is a traced curve. [`silhouettes`](crate::silhouettes) traces it instead
+    /// (research 74 HL4); the outline still names it until it uses the trace.
     Freeform,
     /// The face reaches infinity or has no box, so its curves have no finite extent.
     Unbounded,
+    /// A freeform face's silhouette was traced and the trace refused (research 74 HL4).
+    Refused(Refusal),
 }
 
 /// One silhouette curve of one face.
@@ -86,7 +90,25 @@ pub struct Silhouette {
     pub accuracy: Exactness,
     /// The part of the curve on the face.
     pub on_face: OnFace,
+    /// Where the curve meets the face's boundary edges, found in closed form while it was
+    /// trimmed (empty where the crossings were not found against a plane: a torus's, a
+    /// traced curve's). The curve's image only touches such an edge's image there (the
+    /// edge lies on the surface), and a touch at a curve's end is not certain to survive
+    /// the rounding of the two images, so the drawing cuts the edge here itself (research
+    /// 74 §55b).
+    pub(crate) meets: Vec<EdgeMeet>,
 }
+
+/// A point where a silhouette meets a boundary edge of its face: the edge and its own
+/// parameter there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct EdgeMeet {
+    pub(crate) edge: EdgeId,
+    pub(crate) t: f64,
+}
+
+/// The splits on a silhouette curve and the edge meets found with them.
+type Splits = (Vec<f64>, Vec<EdgeMeet>);
 
 /// A silhouette curve, in closed form.
 #[derive(Debug, Clone, PartialEq)]
@@ -98,6 +120,8 @@ pub enum SilhouetteCurve {
     Circle(Circle),
     /// One branch of a torus's contour.
     Torus(TorusContour),
+    /// A freeform face's silhouette, traced within its deviation; `t` the chord length.
+    Traced(TracedSilhouette),
 }
 
 impl SilhouetteCurve {
@@ -108,6 +132,7 @@ impl SilhouetteCurve {
             Self::Line(l) => l.point(t),
             Self::Circle(c) => c.point(t),
             Self::Torus(c) => c.point(t),
+            Self::Traced(c) => c.point(t),
         }
     }
 }
@@ -121,6 +146,12 @@ pub enum Exactness {
     /// `deviation` of the face's surface.
     Recognized {
         /// How far the recognised surface may stand from the face's.
+        deviation: Length,
+    },
+    /// A freeform face's traced silhouette, within `deviation` of the face's surface's
+    /// silhouette both ways.
+    Traced {
+        /// How far the traced curve may stand from the silhouette.
         deviation: Length,
     },
 }
@@ -160,6 +191,12 @@ pub enum Undecided {
     /// A point on the curve could not be placed inside or outside the face
     /// (`Face::contains_uv` could not tell).
     Classification,
+    /// A freeform face's boundary pcurve is neither a line nor of degree 1, whose
+    /// crossings with a traced silhouette in uv are not found.
+    TrimCurve {
+        /// The edge.
+        edge: EdgeId,
+    },
 }
 
 /// The silhouettes of `body`, in its own coordinates, under `view`.
@@ -198,6 +235,14 @@ pub(crate) fn of_body(
         // A plane has none: its closed forms are not asked for here.
         if !matches!(face.surface(), Surface::Plane(_)) {
             let found = match faces.state(face, budget, stop)? {
+                // A NURBS face that is no quadric: its silhouette is traced.
+                Err(Why::Freeform) => Run {
+                    face,
+                    res: body.resolution(),
+                    budget,
+                    stop,
+                }
+                .freeform(view)?,
                 Err(why) => Err(*why),
                 Ok(state) => Run {
                     face,
@@ -250,6 +295,11 @@ impl Silhouette {
             SilhouetteCurve::Torus(t) => {
                 SilhouetteCurve::Torus(t.placed(frame).ok_or(HlrError::Defect {
                     reason: "a placed torus's axes give no frame",
+                })?)
+            }
+            SilhouetteCurve::Traced(t) => {
+                SilhouetteCurve::Traced(t.placed(frame).ok_or(HlrError::Defect {
+                    reason: "a placed traced silhouette's points give no curve",
                 })?)
             }
         };
@@ -311,6 +361,7 @@ fn locate(curve: &SilhouetteCurve, p: Point3) -> (f64, f64) {
             let t = c.angle_of(p);
             (t, p.distance(c.point(t)))
         }
+        SilhouetteCurve::Traced(c) => c.locate(p),
     }
 }
 
@@ -353,8 +404,8 @@ impl Run<'_, '_> {
             s => (s.clone(), Exactness::Exact),
         };
         let tol = match accuracy {
-            Exactness::Exact => tol,
             Exactness::Recognized { deviation } => tol.with_deviation(deviation.mm()),
+            Exactness::Exact | Exactness::Traced { .. } => tol,
         };
         Ok(Ok(Quadric {
             surface,
@@ -386,12 +437,12 @@ impl Run<'_, '_> {
             s => match ruled_or_round(id, s, view, fbox)? {
                 Some(c) => c,
                 // A NURBS surface `recognize` left as one, or a kind added later.
-                None => return Ok(Err(Why::Freeform)),
+                None => return self.freeform(view),
             },
         };
         let mut out = Vec::with_capacity(candidates.len());
         for cand in candidates {
-            let on_face = self.trim(&cand, rims, uv, fbox, tol.near(None))?;
+            let (on_face, meets) = self.trim(&cand, rims, uv, fbox, tol.near(None))?;
             // A candidate wholly off the face is not one of its silhouettes.
             if matches!(&on_face, OnFace::Proved(p) if p.is_empty()) {
                 continue;
@@ -401,6 +452,7 @@ impl Run<'_, '_> {
                 curve: cand.curve,
                 accuracy,
                 on_face,
+                meets,
             });
         }
         Ok(Ok(out))
@@ -416,18 +468,21 @@ impl Run<'_, '_> {
         uv: &Extent2d,
         fbox: &Extent3d,
         near: f64,
-    ) -> Result<OnFace, HlrError> {
-        let splits = match &cand.splitter {
-            Splitter::Found(found) => found.clone(),
+    ) -> Result<(OnFace, Vec<EdgeMeet>), HlrError> {
+        let found = match &cand.splitter {
+            Splitter::Found(found) => found.clone().map(|s| (s, Vec::new())),
             Splitter::Plane(frame) => self.plane_splits(&cand.curve, frame, rims, fbox)?,
         };
-        let splits = match splits {
+        let (splits, meets) = match found {
             Ok(s) => s,
             Err(why) => {
-                return Ok(OnFace::Undecided {
-                    over: cand.range,
-                    why,
-                });
+                return Ok((
+                    OnFace::Undecided {
+                        over: cand.range,
+                        why,
+                    },
+                    Vec::new(),
+                ));
             }
         };
         let face = self.face;
@@ -455,25 +510,27 @@ impl Run<'_, '_> {
         } else {
             open_pieces(cand.range, splits, &mut keep)?
         };
-        Ok(match pieces {
+        let on_face = match pieces {
             Some(p) => OnFace::Proved(p),
             None => OnFace::Undecided {
                 over: cand.range,
                 why: Undecided::Classification,
             },
-        })
+        };
+        Ok((on_face, meets))
     }
 
     /// The parameters on `curve` where the boundary edges cross the plane of `frame` near
-    /// it.
+    /// it, and the edges' own parameters there.
     fn plane_splits(
         &mut self,
         curve: &SilhouetteCurve,
         frame: &Frame,
         rims: &[Rim<'_>],
         fbox: &Extent3d,
-    ) -> Result<Result<Vec<f64>, Undecided>, HlrError> {
+    ) -> Result<Result<Splits, Undecided>, HlrError> {
         let mut splits = Vec::new();
+        let mut meets = Vec::new();
         for rim in rims {
             let hits = match plane_hits(
                 self.face.id(),
@@ -487,23 +544,27 @@ impl Run<'_, '_> {
                 Ok(h) => h,
                 Err(why) => return Ok(Err(why)),
             };
-            let mut at = |p: Point3| {
+            let mut at = |p: Point3, on_edge: f64| {
                 let (t, dist) = locate(curve, p);
                 if dist <= rim.near {
                     splits.push(t);
+                    meets.push(EdgeMeet {
+                        edge: rim.edge,
+                        t: on_edge,
+                    });
                 }
             };
             for hit in hits {
                 match hit {
-                    CurveSurfaceHit::Point { point, .. } => at(point),
+                    CurveSurfaceHit::Point { point, t, .. } => at(point, t),
                     CurveSurfaceHit::Overlap { t } => {
-                        at(rim.curve.point(t.min()));
-                        at(rim.curve.point(t.max()));
+                        at(rim.curve.point(t.min()), t.min());
+                        at(rim.curve.point(t.max()), t.max());
                     }
                 }
             }
         }
-        Ok(Ok(splits))
+        Ok(Ok((splits, meets)))
     }
 }
 
@@ -738,7 +799,7 @@ fn closed_pieces(
         cuts.pop();
     }
     let Some(&first) = cuts.first() else {
-        return Ok(match keep(PI)? {
+        return Ok(match probe(0.0, TAU, keep)? {
             None => None,
             Some(true) => Some(vec![whole_turn()?]),
             Some(false) => Some(Vec::new()),
@@ -767,6 +828,31 @@ fn closed_pieces(
     Ok(Some(pieces))
 }
 
+/// Whether the span `[a, b]`, which no cut divides, is kept: `keep` at its midpoint, and where
+/// that cannot tell (a point level with a vertex of the face's boundary in uv), at its quarter
+/// points, then its eighths, to six levels as for a ray's probes (63 points). `None` when none
+/// can be told. The first probe is the midpoint, so what was decided there is unchanged.
+fn probe(
+    a: f64,
+    b: f64,
+    keep: &mut impl FnMut(f64) -> Result<Option<bool>, HlrError>,
+) -> Result<Option<bool>, HlrError> {
+    for level in 1..=6u32 {
+        let n = 1u32 << level;
+        for k in (1..n).step_by(2) {
+            let at = if n == 2 {
+                0.5 * (a + b)
+            } else {
+                a + (b - a) * f64::from(k) / f64::from(n)
+            };
+            if let Some(verdict) = keep(at)? {
+                return Ok(Some(verdict));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// The spans between consecutive `cuts` whose midpoints `keep` keeps, adjacent ones merged.
 fn kept(
     cuts: &[f64],
@@ -777,7 +863,7 @@ fn kept(
         if b <= a {
             continue;
         }
-        match keep(0.5 * (a + b))? {
+        match probe(a, b, keep)? {
             None => return Ok(None),
             Some(false) => {}
             Some(true) => match out.last_mut() {

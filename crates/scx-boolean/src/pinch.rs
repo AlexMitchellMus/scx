@@ -17,14 +17,16 @@
 //!   that keeps laminas or sheets (BO25) may end one at the edge.
 //! - **Links.** Shells meeting across a sector of such an edge are one shell: the sector is
 //!   one piece of space. A sector between a material and a void shell is a defect.
-//! - **Nesting.** Each shell gets its region from its volume's sign and the shells that
-//!   enclose it: a positive material shell bounds its own solid region, a negative one (a
-//!   cavity's wall) goes to the region of the innermost positive material shell holding
-//!   it; a positive void shell (inside a cavity) bounds a new void region, a negative one
-//!   (round a lump) goes to the innermost positive void shell's region holding it, else to
-//!   the outside. Which shell holds which is a point-in-shell test per pair, run only
-//!   where the boxes leave a choice; two shells sharing a face (across a wall) never hold
-//!   each other, and a shell of laminas only (no volume) lies in the void round it.
+//! - **Nesting.** Each shell gets its region from its volume's sign (read off a supporting
+//!   plane or its connected set of faces where they settle it, else measured) and the
+//!   shells that enclose it: a positive material shell bounds its own solid region, a
+//!   negative one (a cavity's wall) goes to the region of the innermost positive material
+//!   shell holding it; a positive void shell (inside a cavity) bounds a new void region, a
+//!   negative one (round a lump) goes to the innermost positive void shell's region holding
+//!   it, else to the outside. Which shell holds which is a point-in-shell test per pair,
+//!   run only where the boxes leave a choice; two shells sharing a face (across a wall)
+//!   never hold each other, and a shell of laminas only (no volume) lies in the void round
+//!   it.
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -357,26 +359,17 @@ const fn nesting() -> BooleanError {
     BooleanError::Unsupported(BooleanUnsupported::Nesting)
 }
 
-/// How [`nest`] measures the sign of a shell it is not given.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Measure {
-    /// By its signed volume.
-    Volume,
-    /// By a face whose plane supports it ([`supported`]), else by its signed volume.
-    Support,
-}
-
 /// Gives every shell in `shells` its region (see the module doc). `mirrored` lists the
 /// pairs of shells on the two sides of one set of faces: the second's sign is the first's
 /// turned over. `known` holds the signs already settled (a set that is an operand shell
-/// whole); the rest are measured as `measure` says.
-#[allow(clippy::too_many_arguments)]
+/// whole); the rest are read off a face whose plane supports the shell ([`supported`]),
+/// then off their connected sets of faces ([`by_component`]), and only where neither
+/// settles one is the signed volume measured.
 pub(crate) fn nest(
     draft: &mut Draft,
     shells: &[ShellId],
     mirrored: &[(ShellId, ShellId)],
     known: &BTreeMap<ShellId, Sign>,
-    measure: Measure,
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
@@ -384,16 +377,25 @@ pub(crate) fn nest(
     let (body, _) = draft.clone().finish(&doc).map_err(|_| defect())?;
     let mirror: BTreeMap<ShellId, ShellId> = mirrored.iter().map(|&(m, v)| (v, m)).collect();
     let mut sign: BTreeMap<ShellId, Sign> = BTreeMap::new();
+    let mut pending: Vec<ShellId> = Vec::new();
     for &s in shells.iter().filter(|s| !mirror.contains_key(s)) {
-        let support = match (known.get(&s), measure) {
-            (Some(_), _) | (None, Measure::Volume) => None,
-            (None, Measure::Support) => supported(&body, s, budget)?,
-        };
-        let v = match known.get(&s).copied().or(support) {
-            Some(v) => v,
-            None => volume_sign(&body, s, budget, stop).map_err(mass)?,
-        };
-        sign.insert(s, v);
+        match known.get(&s).copied() {
+            Some(v) => {
+                sign.insert(s, v);
+            }
+            None => match supported(&body, s, budget)? {
+                Some(v) => {
+                    sign.insert(s, v);
+                }
+                None => pending.push(s),
+            },
+        }
+    }
+    if !pending.is_empty() {
+        pending = by_component(&body, &pending, &mirror, &mut sign, budget)?;
+    }
+    for s in pending {
+        sign.insert(s, volume_sign(&body, s, budget, stop).map_err(mass)?);
     }
     for (&v, &m) in &mirror {
         let turned = match sign.get(&m).copied().ok_or_else(defect)? {
@@ -479,6 +481,152 @@ pub(crate) fn nest(
         draft.shell_mut(s).ok_or_else(defect)?.region = r;
     }
     Ok(())
+}
+
+/// Signs the shells of `pending` that their connected set of faces settles, returning the
+/// rest. A connected set of faces leaves the unbounded part of its complement one connected
+/// frontier (space is unicoherent): of its shells exactly one faces that part, and it is the
+/// negative one; every other shell encloses the part it faces and is positive. So a shell is
+/// negative when every other shell of its set is positive, and positive when another is
+/// negative or when its box falls short of a vertex of the set (see [`settle`]). Passes
+/// repeat while they sign something, one charge of the faces and edges each. A shell is left
+/// to be measured when it bounds no volume on its own faces (each face on both its sides:
+/// laminas), when it is one of a mirrored pair (its partner then settles nothing), or when
+/// its set settles nothing.
+fn by_component(
+    body: &Brep,
+    pending: &[ShellId],
+    mirror: &BTreeMap<ShellId, ShellId>,
+    sign: &mut BTreeMap<ShellId, Sign>,
+    budget: &mut Budget,
+) -> Result<Vec<ShellId>, BooleanError> {
+    budget.charge(body.faces().len() as u64 + body.edges().len() as u64)?;
+    // The faces' connected sets, joined across edges.
+    let mut root: BTreeMap<FaceId, FaceId> = body.faces().map(|f| (f.id(), f.id())).collect();
+    for e in body.edges() {
+        let mut fins = e.fins();
+        let Some(first) = fins.next() else { continue };
+        let a = find(&root, first.face);
+        for fin in fins {
+            let b = find(&root, fin.face);
+            if a != b {
+                root.insert(b, a);
+            }
+        }
+    }
+    let paired: BTreeSet<ShellId> = mirror.iter().flat_map(|(&v, &m)| [v, m]).collect();
+    let slack = body.resolution().xsect().mm();
+    let mut rest: Vec<ShellId> = pending.to_vec();
+    loop {
+        budget.charge(body.faces().len() as u64 + body.edges().len() as u64)?;
+        let before = rest.len();
+        let mut left = Vec::new();
+        for &p in &rest {
+            match settle(body, p, &root, &paired, sign, slack)? {
+                Some(v) => {
+                    sign.insert(p, v);
+                }
+                None => left.push(p),
+            }
+        }
+        rest = left;
+        if rest.is_empty() || rest.len() == before {
+            break;
+        }
+    }
+    Ok(rest)
+}
+
+/// The root of `f`'s set in the union-find `root`.
+fn find(root: &BTreeMap<FaceId, FaceId>, mut f: FaceId) -> FaceId {
+    while let Some(&r) = root.get(&f) {
+        if r == f {
+            break;
+        }
+        f = r;
+    }
+    f
+}
+
+/// One shell's sign from its connected set of faces ([`by_component`]), where the set
+/// settles it: negative when every other shell of the set is positive, positive when
+/// another is negative or when its box falls short of a vertex of the set along an axis
+/// (the shell facing the unbounded part reaches every extreme of the set, and a vertex is
+/// a point of the set: a shell short of one faces a bounded part).
+fn settle(
+    body: &Brep,
+    p: ShellId,
+    root: &BTreeMap<FaceId, FaceId>,
+    paired: &BTreeSet<ShellId>,
+    sign: &BTreeMap<ShellId, Sign>,
+    slack: f64,
+) -> Result<Option<Sign>, BooleanError> {
+    let sh = body.shell(p).ok_or_else(defect)?;
+    let Some((first, _)) = sh.faces().next() else {
+        return Ok(None);
+    };
+    let lamina_only = sh
+        .faces()
+        .all(|(f, _)| f.shell(FaceSide::Front).id() == f.shell(FaceSide::Back).id());
+    if lamina_only || paired.contains(&p) {
+        return Ok(None);
+    }
+    let set = find(root, first.id());
+    let mut others: BTreeSet<ShellId> = BTreeSet::new();
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for f in body.faces().filter(|f| find(root, f.id()) == set) {
+        for side in [FaceSide::Front, FaceSide::Back] {
+            let s = f.shell(side).id();
+            if s != p {
+                others.insert(s);
+            }
+        }
+        for l in f.loops() {
+            for u in l.uses() {
+                let q = u.start().point().to_vec().to_array();
+                for (k, c) in q.into_iter().enumerate() {
+                    if let (Some(a), Some(b)) = (lo.get_mut(k), hi.get_mut(k)) {
+                        *a = a.min(c);
+                        *b = b.max(c);
+                    }
+                }
+            }
+        }
+    }
+    let mut negatives = 0usize;
+    let mut settled = true;
+    for s in &others {
+        match sign.get(s) {
+            Some(Sign::Positive) => {}
+            Some(Sign::Negative) => negatives += 1,
+            Some(Sign::Zero) | None => settled = false,
+        }
+    }
+    if settled {
+        return Ok(match negatives {
+            0 => Some(Sign::Negative),
+            1 => Some(Sign::Positive),
+            _ => None,
+        });
+    }
+    if negatives > 0 {
+        return Ok(Some(Sign::Positive));
+    }
+    let mut bbox: Option<Extent3d> = None;
+    for (f, _) in sh.faces() {
+        let b = f.bounding_box().ok_or_else(defect)?;
+        bbox = Some(bbox.map_or(b, |x| x.union(b)));
+    }
+    let Some(bbox) = bbox else { return Ok(None) };
+    let (bl, bh) = (
+        bbox.min().to_vec().to_array(),
+        bbox.max().to_vec().to_array(),
+    );
+    let short = (0..3).any(|k| match (bl.get(k), bh.get(k), lo.get(k), hi.get(k)) {
+        (Some(&bl), Some(&bh), Some(&lo), Some(&hi)) => bl > lo + slack || bh < hi - slack,
+        _ => false,
+    });
+    Ok(short.then_some(Sign::Positive))
 }
 
 /// The sign of `shell` read off a face whose plane supports it, where one does: a planar

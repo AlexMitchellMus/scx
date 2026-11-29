@@ -20,11 +20,24 @@
 //! bound adds the certified gap of that approximation ([`Screw::approx`]) to the
 //! rounding, so `to_nurbs` refuses it ([`ProceduralError::Inexact`]).
 //!
+//! A path sweep's ([`Motion::Path`], [`PathMotion`]: a profile carried in a path's
+//! rotation-minimising frame, with a twist and an end scale) is `FT7`'s cubic fit of the
+//! definition over its domain, aimed at the resolution, its work bounded by `FT7`'s constant
+//! cap; where the certificate stops past the aim the net is kept with the bound reached
+//! ([`NetProof::Unproven`]). `to_nurbs` refuses it. Its `u` is the path's arc length.
+//!
 //! An in-volume surface's ([`InVolume`]: a surface through a
 //! [`VolumeMap`](crate::VolumeMap) where no rule names an exact image) is a cubic B-spline
 //! fitted to the definition over the face's uv box by `approximate`, its bound certified
 //! there; `to_nurbs` refuses it too, and it has no net outside that box. Its uv is the base
 //! surface's, so a face's pcurves carry over unchanged.
+//!
+//! An offset ([`Offset`]: any surface moved a distance along its unit normal) is fitted the
+//! same way, in the base's uv. Before the fit a curvature enclosure decides the box: where
+//! the offset would fold (the distance at or past a principal radius) it is refused
+//! ([`ProceduralError::SelfIntersecting`]); where the enclosure cannot decide in its pieces,
+//! or the fit ends past its aim, the offset is made [`OffsetProof::Unproven`], its net's
+//! bound still certified. A procedural base nests to [`base::MAX_NESTING`] levels.
 //!
 //! | solidcore at the pin | here |
 //! |---|---|
@@ -32,6 +45,7 @@
 //! | the NURB built from the generator's NURB, its rounding unstated | the net built from exact control data in `f64` and, alongside, in intervals; the gap is [`Procedural::bound`] |
 //! | `ProceduralSweep` beside the B-spline wall `sweep::screw` builds, riding on a `Nurbs` surface | [`Definition::Sweep`]: its own arm, the net built from the definition in [`Procedural::new`] |
 //! | a deformed face rebuilt as an approximate NURB, its pcurves refitted | [`Definition::InVolume`]: the base, the map and a fitted net with a certified bound, in the base's uv |
+//! | `OffsetSurface` over any base, a nested offset folded into one distance and an offset nested twice refused, no fold check | [`Definition::Offset`]: the base, the distance and a fitted net with a certified bound; a fold refused by a curvature enclosure; nesting to three levels |
 //! | the generator any curve | a line, a circle or ellipse over whole quarter arcs, or a NURBS curve over its domain; a parabola or hyperbola is [`ProceduralError::Generator`] for now |
 //!
 //! # The uv
@@ -71,13 +85,21 @@ use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 use crate::approximate::{ApproximateError, Ended};
 use crate::edit::{UvMap, similar};
 use crate::error::SurfaceError;
+use crate::extend::within;
 use crate::invert::{self, Closest, Inversion, Periods};
 
+mod base;
+mod dual;
 mod in_volume;
+mod offset;
+mod path;
 mod screw;
 mod series;
 
+use base::{Depth, Top};
 pub use in_volume::InVolume;
+pub use offset::{Fold, MAX_FOLD_PIECES, Offset, OffsetProof};
+pub use path::PathMotion;
 pub use screw::{RadialLaw, Screw};
 
 /// The turn about a revolution's axis, and a conic generator's angle: four quarter arcs over
@@ -159,6 +181,30 @@ pub enum ProceduralError {
         /// Why the search stopped.
         ended: Ended,
     },
+    /// An offset folds over its box: at `at` (the base's uv) a factor `1 - k d` of the
+    /// offset's area element is not proved positive even as a point ([`Offset`]). `Refused`.
+    SelfIntersecting {
+        /// The middle of the piece where the fold was found.
+        at: Point2,
+        /// The least radius of curvature there on the offset's side.
+        radius: f64,
+    },
+    /// A chain of bases would hold more offsets than are read ([`Offset`]). `Unsupported`.
+    Nested {
+        /// The offsets the chain would hold.
+        depth: usize,
+    },
+    /// A path motion's path has a corner: the swept surface is not one smooth surface (a
+    /// sweep mitres it into one per smooth run). `Refused`.
+    Corner {
+        /// The fraction of the path's length at the first corner.
+        fraction: f64,
+    },
+    /// A path motion's end scale is not finite and positive. `Refused`.
+    EndScale {
+        /// The scale given.
+        scale: f64,
+    },
 }
 
 impl ProceduralError {
@@ -166,14 +212,19 @@ impl ProceduralError {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::Generator { .. } | Self::Inexact { .. } => ErrorKind::Unsupported,
+            Self::Generator { .. } | Self::Inexact { .. } | Self::Nested { .. } => {
+                ErrorKind::Unsupported
+            }
             Self::Range { .. }
             | Self::NotFinite
             | Self::ZeroDirection
             | Self::OnAxis
             | Self::Flat
             | Self::Law
-            | Self::ZeroPitch => ErrorKind::Refused,
+            | Self::ZeroPitch
+            | Self::Corner { .. }
+            | Self::EndScale { .. }
+            | Self::SelfIntersecting { .. } => ErrorKind::Refused,
             Self::TooFine { .. } | Self::NotWithin { .. } => ErrorKind::Exhausted,
             Self::Net(e) => e.kind(),
             Self::Fit(e) => e.kind(),
@@ -197,6 +248,10 @@ impl ProceduralError {
             Self::Inexact { .. } => "procedural_not_exact",
             Self::Fit(_) => "procedural_fit",
             Self::NotWithin { .. } => "procedural_not_within",
+            Self::SelfIntersecting { .. } => "procedural_self_intersecting",
+            Self::Nested { .. } => "procedural_nested",
+            Self::Corner { .. } => "procedural_path_corner",
+            Self::EndScale { .. } => "procedural_end_scale",
         }
     }
 }
@@ -236,6 +291,23 @@ impl fmt::Display for ProceduralError {
                 f,
                 "the in-volume surface's fit stopped ({ended:?}) at {bound}, past its aim"
             ),
+            Self::SelfIntersecting { at, radius } => write!(
+                f,
+                "the offset folds at ({}, {}), where the radius of curvature is {radius}",
+                at.x, at.y
+            ),
+            Self::Nested { depth } => write!(
+                f,
+                "a chain of {depth} nested offsets is past the {} read",
+                base::MAX_NESTING
+            ),
+            Self::Corner { fraction } => write!(
+                f,
+                "the sweep's path has a corner at {fraction} of its length"
+            ),
+            Self::EndScale { scale } => {
+                write!(f, "the end scale {scale} is not finite and positive")
+            }
         }
     }
 }
@@ -573,12 +645,15 @@ pub struct Extrusion {
     v: Extent1d,
 }
 
-/// How a sweep's profile moves. A screw now; a path motion joins as a variant.
+/// How a sweep's profile moves: a screw, or a path's rotation-minimising frame.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Motion {
     /// A screw about an axis, with a radial law.
     Screw(Screw),
+    /// Along a path of lines, arcs and helices in its rotation-minimising frame, with a
+    /// twist and an end scale.
+    Path(PathMotion),
 }
 
 /// A generator carried by a motion: `S(u, v)` is the generator's point at `v` moved by the
@@ -589,8 +664,8 @@ pub struct Sweep {
     motion: Motion,
 }
 
-/// What a procedural surface is. Revolution, extrusion, sweep and a surface carried through
-/// a volume map now; the other procedural kinds join as variants.
+/// What a procedural surface is. Revolution, extrusion, sweep, a surface carried through a
+/// volume map and an offset now; the other procedural kinds join as variants.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum Definition {
@@ -602,6 +677,8 @@ pub enum Definition {
     Sweep(Sweep),
     /// A surface carried through a volume map with no exact image by rule.
     InVolume(InVolume),
+    /// A surface moved along its normal by a distance.
+    Offset(Offset),
 }
 
 impl Revolution {
@@ -782,6 +859,8 @@ impl Sweep {
                     return Err(ProceduralError::TooFine { spans: s.spans() });
                 }
             }
+            // The fit's cap bounds its net; nothing more to check here.
+            Motion::Path(_) => {}
         }
         Ok(Self { profile, motion })
     }
@@ -798,9 +877,17 @@ impl Sweep {
         self.profile.range
     }
 
-    fn screw(&self) -> &Screw {
+    const fn screw(&self) -> Option<&Screw> {
         match &self.motion {
-            Motion::Screw(s) => s,
+            Motion::Screw(s) => Some(s),
+            Motion::Path(_) => None,
+        }
+    }
+
+    const fn path(&self) -> Option<&PathMotion> {
+        match &self.motion {
+            Motion::Path(m) => Some(m),
+            Motion::Screw(_) => None,
         }
     }
 }
@@ -808,6 +895,18 @@ impl Sweep {
 impl From<Screw> for Motion {
     fn from(s: Screw) -> Self {
         Self::Screw(s)
+    }
+}
+
+impl From<Offset> for Definition {
+    fn from(o: Offset) -> Self {
+        Self::Offset(o)
+    }
+}
+
+impl From<PathMotion> for Motion {
+    fn from(m: PathMotion) -> Self {
+        Self::Path(m)
     }
 }
 
@@ -893,9 +992,12 @@ fn net_data<T: Trig>(
                 w,
             }
         }
-        Definition::Sweep(s) => {
-            let g = s.profile.controls(root_half, vq);
-            let (knots, pts, w) = s.screw().rows(&g.pts, &g.w);
+        Definition::Sweep(Sweep {
+            profile,
+            motion: Motion::Screw(screw),
+        }) => {
+            let g = profile.controls(root_half, vq);
+            let (knots, pts, w) = screw.rows(&g.pts, &g.w);
             NetData {
                 ku: (2, knots),
                 kv: (g.degree, g.knots),
@@ -904,8 +1006,14 @@ fn net_data<T: Trig>(
                 w,
             }
         }
-        // No closed-form net: `build` takes the fit the definition holds.
-        Definition::InVolume(_) => NetData {
+        // No closed-form net: `build` takes the fit the definition holds, and a path
+        // sweep's is fitted in `Procedural::new`.
+        Definition::InVolume(_)
+        | Definition::Offset(_)
+        | Definition::Sweep(Sweep {
+            motion: Motion::Path(_),
+            ..
+        }) => NetData {
             ku: (0, Vec::new()),
             kv: (0, Vec::new()),
             cols: 0,
@@ -931,8 +1039,10 @@ fn build(
     uq: Option<(i64, i64)>,
     vq: Option<(i64, i64)>,
 ) -> Result<(NurbsSurface<3>, f64), ProceduralError> {
-    if let Definition::InVolume(v) = def {
-        return Ok((v.net().clone(), v.bound()));
+    match def {
+        Definition::InVolume(v) => return Ok((v.net().clone(), v.bound())),
+        Definition::Offset(o) => return Ok((o.net().clone(), o.bound())),
+        _ => {}
     }
     let f = net_data::<f64>(def, FRAC_1_SQRT_2, uq, vq);
     let x = net_data::<Ivl>(def, Ivl::from(0.5).sqrt(), uq, vq);
@@ -973,7 +1083,7 @@ fn build(
     let dm = Ivl::from(spread.hi).sqrt() + delta + delta;
     let e = Ivl::from(eps);
     let approx = match def {
-        Definition::Sweep(s) => s.screw().approx(),
+        Definition::Sweep(s) => s.screw().map_or(0.0, Screw::approx),
         _ => 0.0,
     };
     let bound = (delta + e / (Ivl::from(1.0) - e) * dm + Ivl::from(approx)).hi;
@@ -1008,6 +1118,27 @@ pub struct Procedural {
     def: Definition,
     net: NurbsSurface<3>,
     bound: f64,
+    ended: Ended,
+}
+
+/// How far a procedural surface's net is from its definition ([`Procedural::proof`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum NetProof {
+    /// Certified within the net's aim: every point of the net over its box is within
+    /// `bound` of the definition at the same `uv`, every rounding included.
+    Certified {
+        /// The bound.
+        bound: f64,
+    },
+    /// The certificate did not come within the aim (a fitted net whose search stopped
+    /// first). `bound` is the certificate reached, still an upper bound of the gap,
+    /// possibly infinite; a caller records it and warns (04, 11-27).
+    Unproven {
+        /// The bound reached.
+        bound: f64,
+        /// Why the fit's search stopped.
+        ended: Ended,
+    },
 }
 
 /// A closed-form view of a revolution or extrusion whose generator is a line or conic: its
@@ -1044,8 +1175,46 @@ impl Procedural {
     /// [`ProceduralError::Net`] where the net cannot be built (overflow).
     pub fn new(def: impl Into<Definition>) -> Result<Self, ProceduralError> {
         let def = def.into();
+        if let Definition::Sweep(s) = &def
+            && let Some(m) = s.path()
+        {
+            let (net, bound, ended) = path::fit(&s.profile, m)?;
+            return Ok(Self {
+                def,
+                net,
+                bound,
+                ended,
+            });
+        }
         let (net, bound) = build(&def, None, None)?;
-        Ok(Self { def, net, bound })
+        let ended = match &def {
+            Definition::Offset(o) => match o.proof() {
+                OffsetProof::Unproven { ended, .. } => ended,
+                OffsetProof::Certified => Ended::Within,
+            },
+            _ => Ended::Within,
+        };
+        Ok(Self {
+            def,
+            net,
+            bound,
+            ended,
+        })
+    }
+
+    /// Whether the net's bound is certified within its aim: always for a net built in
+    /// closed form or an in-volume fit (which refuses past its aim); a path sweep's or an
+    /// offset's fit may stop past it ([`NetProof::Unproven`]). An offset's fold check is
+    /// [`Offset::proof`]'s, not this.
+    #[must_use]
+    pub const fn proof(&self) -> NetProof {
+        match self.ended {
+            Ended::Within => NetProof::Certified { bound: self.bound },
+            ended => NetProof::Unproven {
+                bound: self.bound,
+                ended,
+            },
+        }
     }
 
     /// The definition.
@@ -1086,7 +1255,7 @@ impl Procedural {
         match &self.def {
             Definition::Revolution(r) => Some(ClosedForm::Revolution(r, shape)),
             Definition::Extrusion(e) => Some(ClosedForm::Extrusion(e, shape)),
-            Definition::Sweep(_) | Definition::InVolume(_) => None,
+            Definition::Sweep(_) | Definition::InVolume(_) | Definition::Offset(_) => None,
         }
     }
 
@@ -1096,7 +1265,7 @@ impl Procedural {
             Definition::Revolution(r) => Some(&r.profile),
             Definition::Extrusion(e) => Some(&e.profile),
             Definition::Sweep(s) => Some(&s.profile),
-            Definition::InVolume(_) => None,
+            Definition::InVolume(_) | Definition::Offset(_) => None,
         }
     }
 
@@ -1108,7 +1277,7 @@ impl Procedural {
             Definition::Revolution(_) => ((Some(TURN), per), (g, per)),
             Definition::Extrusion(_) => ((g, per), (None, 1)),
             Definition::Sweep(_) => ((None, per), (g, per)),
-            Definition::InVolume(_) => ((None, per), (None, per)),
+            Definition::InVolume(_) | Definition::Offset(_) => ((None, per), (None, per)),
         }
     }
 
@@ -1123,14 +1292,27 @@ impl Procedural {
     /// base's breaks itself and reads no `near`.
     #[must_use]
     pub fn eval<T: Trig>(&self, u: T, v: T, near: Point2) -> Point3<T> {
+        self.eval_at::<T, Top>(u, v, near)
+    }
+
+    /// [`Procedural::eval`] with the offsets a chain of bases may still hold bounded by `N`
+    /// (the `base` module's nesting docs).
+    pub(crate) fn eval_at<T: Trig, N: Depth>(&self, u: T, v: T, near: Point2) -> Point3<T> {
         match &self.def {
             Definition::Revolution(r) => {
                 let (c, s) = TURN.cos_sin(u, TURN.piece(near.x, Approach::Above));
                 r.at(c, s, r.profile.point(v, near.y))
             }
             Definition::Extrusion(e) => e.at(v, e.profile.point(u, near.x)),
-            Definition::Sweep(s) => s.screw().eval(u, s.profile.point(v, near.y)),
-            Definition::InVolume(iv) => iv.eval(u, v),
+            Definition::Sweep(s) => {
+                let g = s.profile.point(v, near.y);
+                match &s.motion {
+                    Motion::Screw(m) => m.eval(u, g),
+                    Motion::Path(m) => m.eval(u, g, Approach::Above),
+                }
+            }
+            Definition::InVolume(iv) => iv.eval_at::<T, N>(u, v),
+            Definition::Offset(o) => N::offset(o, u, v),
         }
     }
 
@@ -1170,9 +1352,31 @@ impl Procedural {
                     _ => zero,
                 })
             }
-            Definition::Sweep(sw) => {
-                let s = sw.screw();
-                let g = sw.profile.jet::<D>(uv.y, side[1]);
+            Definition::Sweep(Sweep {
+                profile,
+                motion: Motion::Path(m),
+            }) => {
+                let order = D.min(series::MAX);
+                let u = series::Ser::variable(uv.x, 1.0, 0, order);
+                let v = series::Ser::variable(uv.y, 1.0, 1, order);
+                let near = if side[1] == Approach::Below {
+                    uv.y.next_down()
+                } else {
+                    uv.y
+                };
+                let p = m.eval(u, profile.point(v, near), side[0]);
+                SurfaceJet::from_fn(|i, j| {
+                    if i + j > series::MAX {
+                        return Vec3::splat(f64::NAN);
+                    }
+                    Vec3::new(p.x.partial(i, j), p.y.partial(i, j), p.z.partial(i, j))
+                })
+            }
+            Definition::Sweep(Sweep {
+                profile,
+                motion: Motion::Screw(s),
+            }) => {
+                let g = profile.jet::<D>(uv.y, side[1]);
                 SurfaceJet::from_fn(|i, j| {
                     let pj = match j.checked_sub(1) {
                         None => g.point - s.origin(),
@@ -1182,6 +1386,7 @@ impl Procedural {
                 })
             }
             Definition::InVolume(iv) => iv.jet::<D>(uv, side),
+            Definition::Offset(o) => o.jet::<D>(uv, side),
         }
     }
 
@@ -1207,9 +1412,14 @@ impl Procedural {
                 UvDomain::new(e.profile.domain(), ParamDomain::Bounded(e.v))
             }
             Definition::Sweep(s) => {
-                UvDomain::new(ParamDomain::Bounded(s.screw().turn()), s.profile.domain())
+                let u = match &s.motion {
+                    Motion::Screw(m) => m.turn(),
+                    Motion::Path(m) => m.turn(),
+                };
+                UvDomain::new(ParamDomain::Bounded(u), s.profile.domain())
             }
             Definition::InVolume(iv) => iv.domain(),
+            Definition::Offset(o) => o.domain(),
         }
     }
 
@@ -1224,7 +1434,10 @@ impl Procedural {
     /// [`SurfaceError::Nurbs`] only on overflow; [`SurfaceError::Procedural`] with
     /// [`ProceduralError::Inexact`] (`Unsupported`) for a sweep, whose net is not exact.
     pub fn to_nurbs(&self, over: &Extent2d) -> Result<NurbsSurface<3>, SurfaceError> {
-        if matches!(self.def, Definition::Sweep(_) | Definition::InVolume(_)) {
+        if matches!(
+            self.def,
+            Definition::Sweep(_) | Definition::InVolume(_) | Definition::Offset(_)
+        ) {
             return Err(SurfaceError::Procedural(ProceduralError::Inexact {
                 bound: self.bound,
             }));
@@ -1273,7 +1486,10 @@ impl Procedural {
         stop: &scx_num::budget::Stop,
     ) -> Result<Inversion<Point2>, SurfaceError> {
         let inv = crate::nurbs_invert::invert(&self.net, p, near, domain, budget, stop)?;
-        if !matches!(self.def, Definition::Sweep(_) | Definition::InVolume(_)) {
+        if !matches!(
+            self.def,
+            Definition::Sweep(_) | Definition::InVolume(_) | Definition::Offset(_)
+        ) {
             return Ok(inv);
         }
         let start = inv.foot().at;
@@ -1348,7 +1564,10 @@ impl Procedural {
                 ..e.clone()
             }),
             (Definition::Sweep(s), ParamAxis::U) => Definition::Sweep(Sweep {
-                motion: Motion::Screw(s.screw().reversed()),
+                motion: match &s.motion {
+                    Motion::Screw(m) => Motion::Screw(m.reversed()),
+                    Motion::Path(m) => Motion::Path(m.reversed()),
+                },
                 ..s.clone()
             }),
             (Definition::Sweep(s), ParamAxis::V) => Definition::Sweep(Sweep {
@@ -1356,11 +1575,13 @@ impl Procedural {
                 ..s.clone()
             }),
             (Definition::InVolume(iv), axis) => Definition::InVolume(iv.reversed(axis)),
+            (Definition::Offset(o), axis) => Definition::Offset(o.reversed(axis)),
         };
         let s = Self {
             def,
             net: self.net.reversed(axis),
             bound: self.bound,
+            ended: self.ended,
         };
         (s, UvMap::negating(axis))
     }
@@ -1376,8 +1597,9 @@ impl Procedural {
     /// # Errors
     ///
     /// [`SurfaceError::MapNotFinite`]; [`SurfaceError::NotSimilar`] (`Unsupported`) for a
-    /// revolution or sweep under a map that is not a similarity; [`SurfaceError::Procedural`] for an
-    /// image the definition refuses (flattened by the map).
+    /// revolution or screw sweep under a map that is not a similarity (a path sweep takes any
+    /// map); [`SurfaceError::Procedural`] for an image the definition refuses (flattened by
+    /// the map).
     pub fn transformed(&self, a: &Affine) -> Result<(Self, UvMap), SurfaceError> {
         if !a.is_finite() {
             return Err(SurfaceError::MapNotFinite);
@@ -1407,26 +1629,225 @@ impl Procedural {
                     v: e.v,
                 })
             }
-            Definition::Sweep(sw) => {
+            Definition::Sweep(Sweep {
+                profile,
+                motion: Motion::Path(m),
+            }) => {
+                let (net, bound) = base::mapped_net(&self.net, self.bound, a)?;
+                let def = Definition::Sweep(Sweep {
+                    profile: profile.clone(),
+                    motion: Motion::Path(m.transformed(a)),
+                });
+                let s = Self {
+                    def,
+                    net,
+                    bound,
+                    ended: self.ended,
+                };
+                return Ok((s, UvMap::IDENTITY));
+            }
+            Definition::Sweep(Sweep {
+                profile,
+                motion: Motion::Screw(s),
+            }) => {
                 if !similar(&axes) {
                     return Err(SurfaceError::NotSimilar);
                 }
-                let s = sw.screw();
                 let scale = axes[0].length();
                 let z = a.apply_vec(s.axis().as_vec()) * det.signum();
                 let screw = s
                     .transformed(a.apply(s.origin()), z, scale, det < 0.0, |d| a.apply_vec(d))
                     .map_err(SurfaceError::Procedural)?;
-                let profile = sw.profile.transformed(a)?;
+                let profile = profile.transformed(a)?;
                 Definition::Sweep(Sweep {
                     profile,
                     motion: Motion::Screw(screw),
                 })
             }
             Definition::InVolume(iv) => Definition::InVolume(iv.transformed(a)?),
+            Definition::Offset(o) => Definition::Offset(o.transformed(a)?),
         };
         let s = Self::new(def).map_err(SurfaceError::Procedural)?;
         Ok((s, UvMap::IDENTITY))
+    }
+}
+
+// ---------------------------------------------------------------- extension
+
+/// A NURBS generator's failed continuation, as the surface's error along `axis`.
+fn edit_error(axis: ParamAxis) -> impl Fn(scx_nurbs::NurbsError) -> SurfaceError {
+    move |cause| SurfaceError::Nurbs(NurbsSurfaceError::Edit { axis, cause })
+}
+
+impl Profile {
+    /// The generator over a range that covers `to` (direction `axis` of the surface), with
+    /// the old ends a NURBS generator was continued past; `None` where `to` lies in the
+    /// direction's domain already. A line's range is widened; a conic's goes to the whole
+    /// quarter arcs that cover it, at most a turn (the same conic, exactly); a NURBS
+    /// generator is continued by its end pieces ([`NurbsCurve::extended`]).
+    fn extended(
+        &self,
+        axis: ParamAxis,
+        to: Extent1d,
+    ) -> Result<Option<(Self, Vec<f64>)>, SurfaceError> {
+        let domain = self.domain();
+        if within(domain, to) {
+            return Ok(None);
+        }
+        let outside = SurfaceError::OutsideDomain {
+            axis,
+            min: to.min(),
+            max: to.max(),
+        };
+        let wide = self.range.union(to);
+        match &self.shape {
+            // A whole turn holds every `to` up to a period long; past that, no conic does.
+            _ if domain.period().is_some() => Err(outside),
+            Shape::Closed(Closed::Line { .. }) => Ok(Some((
+                Self {
+                    shape: self.shape.clone(),
+                    range: wide,
+                },
+                Vec::new(),
+            ))),
+            Shape::Closed(Closed::Conic { .. }) => {
+                let (k0, k1) = ((4.0 * wide.min()).floor(), (4.0 * wide.max()).ceil());
+                if k1 - k0 > 4.0 {
+                    return Err(outside);
+                }
+                let range = Extent1d::new(k0 / 4.0, k1 / 4.0).ok_or(outside)?;
+                let shape = self.shape.clone();
+                Ok(Some((Self { shape, range }, Vec::new())))
+            }
+            Shape::Nurbs(n) => {
+                let c = n.extended(to).map_err(edit_error(axis))?;
+                let (lo, hi) = (self.range.min(), self.range.max());
+                let joints = [(to.min() < lo).then_some(lo), (to.max() > hi).then_some(hi)];
+                let range = c.domain();
+                Ok(Some((
+                    Self {
+                        shape: Shape::Nurbs(Arc::new(c)),
+                        range,
+                    },
+                    joints.into_iter().flatten().collect(),
+                )))
+            }
+        }
+    }
+}
+
+/// The joints an extension left: each continued NURBS generator end, as (direction, old end).
+type Joints = Vec<(ParamAxis, f64)>;
+
+impl Procedural {
+    /// The same surface over a domain that covers `to`, with the joints a continued NURBS
+    /// generator left (direction, old end): a revolution's generator, an extrusion's
+    /// generator and `v`, a sweep's generator, each by its definition ([`Profile`]'s
+    /// rules); `None` where `to` lies in the domain.
+    ///
+    /// # Errors
+    ///
+    /// `Refused`: [`SurfaceError::OutsideDomain`] for more than a period of a periodic
+    /// direction (a revolution's turn, a conic's whole turn) or more than a turn of a conic
+    /// generator; `Unsupported`: [`SurfaceError::NotExtendable`] past a sweep's turn or
+    /// path, a surface carried through a volume map or an offset (its fitted box);
+    /// [`SurfaceError::Nurbs`] for a NURBS generator
+    /// whose continuation is refused; [`SurfaceError::Procedural`] where the extended
+    /// definition's net cannot be built (overflow, [`ProceduralError::TooFine`]).
+    pub(crate) fn extended(&self, to: Extent2d) -> Result<Option<(Self, Joints)>, SurfaceError> {
+        let (tu, tv) = (to.x_interval(), to.y_interval());
+        let d = self.domain();
+        let outside = |axis: ParamAxis, e: Extent1d| SurfaceError::OutsideDomain {
+            axis,
+            min: e.min(),
+            max: e.max(),
+        };
+        let mut joints = Vec::new();
+        let mut note = |axis: ParamAxis, at: Vec<f64>| {
+            joints.extend(at.into_iter().map(|t| (axis, t)));
+        };
+        let def = match &self.def {
+            Definition::Revolution(r) => {
+                if !within(d.u, tu) {
+                    return Err(outside(ParamAxis::U, tu));
+                }
+                r.profile.extended(ParamAxis::V, tv)?.map(|(profile, at)| {
+                    note(ParamAxis::V, at);
+                    Definition::Revolution(Revolution {
+                        profile,
+                        ..r.clone()
+                    })
+                })
+            }
+            Definition::Extrusion(e) => {
+                let profile = e.profile.extended(ParamAxis::U, tu)?;
+                let v = (!within(ParamDomain::Bounded(e.v), tv)).then(|| e.v.union(tv));
+                if profile.is_none() && v.is_none() {
+                    None
+                } else {
+                    let profile = profile.map_or_else(
+                        || e.profile.clone(),
+                        |(p, at)| {
+                            note(ParamAxis::U, at);
+                            p
+                        },
+                    );
+                    Some(Definition::Extrusion(Extrusion {
+                        profile,
+                        along: e.along,
+                        v: v.unwrap_or(e.v),
+                    }))
+                }
+            }
+            Definition::Sweep(sw) => {
+                if !within(d.u, tu) {
+                    return Err(SurfaceError::NotExtendable {
+                        axis: ParamAxis::U,
+                        kind: "sweep",
+                    });
+                }
+                match sw.profile.extended(ParamAxis::V, tv)? {
+                    None => None,
+                    Some((profile, at)) => {
+                        // A path sweep refits its net in `Self::new`, under the fit's cap.
+                        if let Some(screw) = sw.screw() {
+                            let spans = screw.spans();
+                            let points = profile.controls(FRAC_1_SQRT_2, None).pts.len();
+                            if (2 * spans + 1).saturating_mul(points) > MAX_NET_POINTS {
+                                return Err(SurfaceError::Procedural(ProceduralError::TooFine {
+                                    spans,
+                                }));
+                            }
+                        }
+                        note(ParamAxis::V, at);
+                        Some(Definition::Sweep(Sweep {
+                            profile,
+                            motion: sw.motion.clone(),
+                        }))
+                    }
+                }
+            }
+            Definition::InVolume(_) | Definition::Offset(_) => {
+                let kind = if matches!(self.def, Definition::Offset(_)) {
+                    "offset surface"
+                } else {
+                    "surface carried through a volume map"
+                };
+                for (axis, dom, e) in [(ParamAxis::U, d.u, tu), (ParamAxis::V, d.v, tv)] {
+                    if !within(dom, e) {
+                        return Err(SurfaceError::NotExtendable { axis, kind });
+                    }
+                }
+                None
+            }
+        };
+        match def {
+            None => Ok(None),
+            Some(def) => Ok(Some((
+                Self::new(def).map_err(SurfaceError::Procedural)?,
+                joints,
+            ))),
+        }
     }
 }
 
@@ -1938,7 +2359,9 @@ mod tests {
         let Definition::Sweep(s) = p.definition() else {
             unreachable!()
         };
-        let Motion::Screw(m) = s.motion();
+        let Motion::Screw(m) = s.motion() else {
+            unreachable!()
+        };
         m
     }
 
@@ -2319,5 +2742,98 @@ mod tests {
         let e = SurfaceError::Procedural(ProceduralError::Inexact { bound: 1e-7 });
         assert_eq!(e.kind(), ErrorKind::Unsupported);
         assert!(!ProceduralError::ZeroPitch.to_string().is_empty());
+    }
+
+    fn boxed(u0: f64, v0: f64, u1: f64, v1: f64) -> Extent2d {
+        Extent2d::from_bounds(u0, v0, u1, v1).unwrap()
+    }
+
+    fn extended(p: &Procedural, to: Extent2d) -> (Procedural, Joints) {
+        p.extended(to).unwrap().unwrap()
+    }
+
+    /// A line generator is widened: the extended cone is the cone `r = 2 - z / 3` past its
+    /// old `v`, the same surface on it.
+    #[test]
+    fn an_extended_line_revolution_is_its_cone() {
+        let c = cone();
+        let (e, joints) = extended(&c, boxed(0.0, -0.5, 1.0, 1.5));
+        assert!(joints.is_empty());
+        assert_eq!(e.domain().v, ParamDomain::Bounded(ext(-0.5, 1.5)));
+        for i in 0..=20 {
+            for j in 0..=20 {
+                let uv = Point2::new(f64::from(i) / 20.0, -0.5 + 2.0 * f64::from(j) / 20.0);
+                let p = e.point(uv);
+                let r = fmath::hypot(p.x, p.y);
+                assert!((r - (2.0 - p.z / 3.0)).abs() <= 1e-14 * 8.0, "{uv:?}");
+                if (0.0..=1.0).contains(&uv.y) {
+                    assert_eq!(p, c.point(uv), "the same surface on the old domain");
+                }
+            }
+        }
+    }
+
+    /// A NURBS generator is continued by its end pieces (a joint at each old end) and an
+    /// extrusion's `v` widened: the same surface, bit for bit on the old domain.
+    #[test]
+    fn an_extended_nurbs_extrusion_is_the_same_surface() {
+        let along = Vec3::new(1.0, -2.0, 0.5);
+        let x = Extrusion::new(&bezier(), ext(0.0, 1.0), along, ext(-1.0, 2.0)).unwrap();
+        let s = Procedural::new(x).unwrap();
+        let (e, joints) = extended(&s, boxed(-0.5, -2.0, 1.5, 3.0));
+        assert_eq!(joints, vec![(ParamAxis::U, 0.0), (ParamAxis::U, 1.0)]);
+        let d = e.domain();
+        assert_eq!(d.u, ParamDomain::Bounded(ext(-0.5, 1.5)));
+        assert_eq!(d.v, ParamDomain::Bounded(ext(-2.0, 3.0)));
+        for i in 0..=20 {
+            for j in 0..=10 {
+                let uv = Point2::new(-0.5 + 2.0 * f64::from(i) / 20.0, -2.0 + f64::from(j) / 2.0);
+                let (p, q) = (e.point(uv), s.point(uv));
+                if (0.0..=1.0).contains(&uv.x) {
+                    assert_eq!(p, q, "bit for bit on the old domain at {uv:?}");
+                } else {
+                    assert!((p - q).length() <= 1e-12, "the end piece at {uv:?}");
+                }
+            }
+        }
+        // Only `v`: no joint.
+        let (_, joints) = extended(&s, boxed(0.0, -3.0, 1.0, 2.0));
+        assert!(joints.is_empty());
+    }
+
+    /// A conic generator goes out to whole quarter arcs (here a whole turn, so periodic), the
+    /// same conic; more than a turn, or more than a revolution's period, is refused.
+    #[test]
+    fn an_extended_conic_revolution_keeps_its_conic() {
+        let f = Frame::new(
+            Point3::new(4.0, 1.0, 2.0),
+            Vec3::new(0.2, 1.0, 0.1),
+            Vec3::X,
+        )
+        .unwrap();
+        let circle = Curve::Circle(Circle::new(f, Length::from_mm(1.0), Sense::Reversed).unwrap());
+        let s = rev(&circle, ext(-FRAC_PI_2, core::f64::consts::PI));
+        assert_eq!(s.domain().v, ParamDomain::Bounded(ext(-0.25, 0.5)));
+        let (e, joints) = extended(&s, boxed(0.0, -0.25, 1.0, 0.7));
+        assert!(joints.is_empty());
+        assert_eq!(e.domain().v.period(), Some(1.0));
+        let form = s.closed_form().unwrap();
+        for i in 0..=16 {
+            for j in 0..=24 {
+                let uv = Point2::new(f64::from(i) / 16.0, -0.25 + 0.95 * f64::from(j) / 24.0);
+                let want = form.eval(uv.x, uv.y, uv);
+                assert!((e.point(uv) - want).length() <= 1e-13 * 8.0, "{uv:?}");
+            }
+        }
+        let refused = |to: Extent2d, axis: ParamAxis| {
+            let err = s.extended(to).unwrap_err();
+            assert!(
+                matches!(err, SurfaceError::OutsideDomain { axis: a, .. } if a == axis),
+                "{err:?}"
+            );
+        };
+        refused(boxed(0.0, -0.6, 1.0, 0.7), ParamAxis::V);
+        refused(boxed(-0.1, 0.0, 1.0, 0.5), ParamAxis::U);
+        assert!(s.extended(boxed(0.2, -0.25, 1.2, 0.5)).unwrap().is_none());
     }
 }

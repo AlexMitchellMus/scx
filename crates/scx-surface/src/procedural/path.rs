@@ -1,0 +1,455 @@
+// Written for solidcorex. Apache-2.0.
+//! [`PathMotion`]: a profile carried along a path of lines, circular arcs and helices in the
+//! path's rotation-minimising frame, with a twist and an end scale (research 77 `PK3b`).
+//!
+//! # The definition
+//!
+//! With `a` the arc length along the path (`u`, or `-u` once the surface is reversed in `u`),
+//! `L` the path's length, `P(a)` its point, `R(a)` the rotation of its rotation-minimising
+//! frame from the start ([`crate::frames`]), `t0` the start tangent, `P0` the start point and
+//! `C(v)` the profile:
+//!
+//! `S(u, v) = place(P(a) + R(a) k(a) Rot(t0, twist a / L) (C(v) - P0))`,
+//! `k(a) = 1 + (end_scale - 1) a / L`.
+//!
+//! The profile is drawn where it stands at the path's start and is carried rigidly, turned
+//! by the twist about the start tangent and scaled about the path, both in proportion to the
+//! arc length (`MK7b`'s law). `place` is the identity until the surface is transformed.
+//!
+//! `P` and `R` are `MK7a`'s closed forms, written once more over any [`Trig`] scalar: on a
+//! line `R` is constant; on an arc or helix about the unit axis `n`, of radius `r` and rise
+//! `b` per radian, with `c = sqrt(r^2 + b^2)` and `phi = s / c` at the arc length `s` into
+//! the piece, the point is `foot + Rot(n, phi) radial + n b phi` and the frame
+//! `Rot(t(phi), -b phi / c) Rot(n, phi)` after the frame at the piece's start. So a point is
+//! one profile point, one or two sine-cosine pairs and the twist's, in `f64`; an enclosure
+//! over a box is the same code in intervals, cut at the pieces' joints; a jet is the same
+//! code in a truncated Taylor series.
+//!
+//! The pieces of a [`Path`] meet within the resolution, not exactly. The definition closes
+//! each joint's gap `g` (the previous piece's end less this piece's start) across the piece,
+//! adding `g (1 - s / l)` on a piece of length `l`, so the surface is continuous and every
+//! point stays within its own piece's joint gap of the piece. A path with a corner (a
+//! tangent jump past [`G1_TANGENTS`](crate::frames::G1_TANGENTS)) is not one smooth surface
+//! and is refused ([`ProceduralError::Corner`]); a sweep mitres it into one surface per
+//! smooth run (`MK7b`).
+//!
+//! # The net
+//!
+//! `FT7`'s certified fit ([`approximate`]) of the definition over its domain, cubic in both
+//! directions, aimed at the resolution's approximation tolerance, the pieces' joints and the
+//! profile's breaks its breaks. Its work is bounded by `FT7`'s constant control-point cap, not
+//! by a budget: the fit is part of building the value. Where the certificate does not come
+//! within the aim (the cap reached, or the aim under the evaluation's rounding) the net is
+//! kept with the bound reached, and [`Procedural::proof`](super::Procedural::proof) says
+//! [`NetProof::Unproven`](super::NetProof::Unproven).
+
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
+use scx_num::math::Affine;
+use scx_num::ring::Ring;
+use scx_num::trig::Trig;
+use scx_num::units::Resolution;
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+use scx_nurbs::Approach;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+
+use super::base::placed;
+use super::{ProceduralError, Profile, Shape};
+use crate::approximate::{Ended, SurfaceAim, SurfaceFn, approximate};
+use crate::frames::{Path, Piece, Rotation};
+
+/// A path motion: the path, the twist and the end scale (module docs).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PathMotion {
+    path: Path,
+    twist: f64,
+    end_scale: f64,
+    aim: f64,
+    legs: Vec<Leg>,
+    start: Point3,
+    tangent: UnitVec3,
+    span: Extent1d,
+    flip: bool,
+    place: Affine,
+}
+
+/// One piece as the definition reads it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Leg {
+    /// The arc length at its start.
+    start: f64,
+    /// Its arc length.
+    length: f64,
+    /// The previous piece's end less this piece's start (zero for the first).
+    mend: Vec3,
+    /// The frame's rotation at its start.
+    before: Rotation,
+    form: Form,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Form {
+    /// `from + dir s`.
+    Line { from: Point3, dir: Vec3 },
+    /// `foot + Rot(axis, s / c) radial + axis rise s / c`, `c = sqrt(|radial|^2 + rise^2)`.
+    Screw {
+        foot: Point3,
+        axis: Vec3,
+        radial: Vec3,
+        rise: f64,
+        c: f64,
+    },
+}
+
+impl PathMotion {
+    /// `path` as a motion, the profile turned by `twist` radians about the start tangent and
+    /// scaled to `end_scale` by the end, both in proportion to the arc length; its net fitted
+    /// within `res.approx()`.
+    ///
+    /// # Errors
+    ///
+    /// `Refused`: [`ProceduralError::NotFinite`] for a twist not finite;
+    /// [`ProceduralError::EndScale`] for an end scale not finite and positive;
+    /// [`ProceduralError::Corner`] for a path with a corner.
+    pub fn new(
+        path: Path,
+        twist: f64,
+        end_scale: f64,
+        res: Resolution,
+    ) -> Result<Self, ProceduralError> {
+        if !twist.is_finite() {
+            return Err(ProceduralError::NotFinite);
+        }
+        if !(end_scale.is_finite() && end_scale > 0.0) {
+            return Err(ProceduralError::EndScale { scale: end_scale });
+        }
+        if let Some(c) = path.corners().next() {
+            return Err(ProceduralError::Corner {
+                fraction: c.fraction,
+            });
+        }
+        let mut legs = Vec::with_capacity(path.pieces.len());
+        let mut transport = Rotation::IDENTITY;
+        let mut last_end: Option<Point3> = None;
+        let mut first: Option<(Point3, UnitVec3)> = None;
+        for m in &path.pieces {
+            let (p0, t0, _) = m.piece.at(0.0).ok_or(ProceduralError::NotFinite)?;
+            let (_, _, whole) = m.piece.at(1.0).ok_or(ProceduralError::NotFinite)?;
+            let (p1, _, _) = m.piece.at(1.0).ok_or(ProceduralError::NotFinite)?;
+            first.get_or_insert((p0, t0));
+            let before = m.turn.after(&transport);
+            let form = match m.piece.screw() {
+                Some(s) => Form::Screw {
+                    foot: s.foot,
+                    axis: s.axis.as_vec(),
+                    radial: s.radial,
+                    rise: s.rise,
+                    c: scx_num::fmath::hypot(s.radial.length(), s.rise),
+                },
+                None => match m.piece {
+                    Piece::Line { from, to } => Form::Line {
+                        from,
+                        dir: (to - from) / m.length,
+                    },
+                    _ => return Err(ProceduralError::NotFinite),
+                },
+            };
+            legs.push(Leg {
+                start: m.start,
+                length: m.length,
+                mend: last_end.map_or(Vec3::splat(0.0), |e| e - p0),
+                before,
+                form,
+            });
+            transport = whole.after(&before);
+            last_end = Some(p1);
+        }
+        let (start, tangent) = first.ok_or(ProceduralError::NotFinite)?;
+        let span = Extent1d::new(0.0, path.length()).ok_or(ProceduralError::NotFinite)?;
+        Ok(Self {
+            path,
+            twist,
+            end_scale,
+            aim: res.approx().mm(),
+            legs,
+            start,
+            tangent,
+            span,
+            flip: false,
+            place: Affine::IDENTITY,
+        })
+    }
+
+    /// The path.
+    #[must_use]
+    pub const fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The twist about the start tangent by the end (radians).
+    #[must_use]
+    pub const fn twist(&self) -> f64 {
+        self.twist
+    }
+
+    /// The profile's scale at the end (1 at the start).
+    #[must_use]
+    pub const fn end_scale(&self) -> f64 {
+        self.end_scale
+    }
+
+    /// The aim the net is fitted within (the resolution's approximation tolerance, mm).
+    #[must_use]
+    pub const fn aim(&self) -> f64 {
+        self.aim
+    }
+
+    /// Whether `u` runs against the path: `u = -a` once the surface is reversed in `u`.
+    #[must_use]
+    pub const fn flipped(&self) -> bool {
+        self.flip
+    }
+
+    /// The affine map applied after the motion ([`Affine::IDENTITY`] until the surface is
+    /// transformed).
+    #[must_use]
+    pub const fn place(&self) -> &Affine {
+        &self.place
+    }
+
+    /// The range of `u`: `[0, L]`, or `[-L, 0]` once reversed.
+    pub(crate) const fn turn(&self) -> Extent1d {
+        self.span
+    }
+
+    /// The joints between pieces, in `u`, increasing.
+    pub(crate) fn joints(&self) -> Vec<f64> {
+        let mut out: Vec<f64> = self.legs.iter().skip(1).map(|l| l.start).collect();
+        if self.flip {
+            out = out.into_iter().rev().map(|a| -a).collect();
+        }
+        out
+    }
+
+    /// The motion run the other way in `u`.
+    pub(crate) fn reversed(&self) -> Self {
+        Self {
+            flip: !self.flip,
+            span: Extent1d::new(-self.span.max(), -self.span.min()).unwrap_or(self.span),
+            ..self.clone()
+        }
+    }
+
+    /// The motion with `a` applied after it.
+    pub(crate) fn transformed(&self, a: &Affine) -> Self {
+        Self {
+            place: *a * self.place,
+            ..self.clone()
+        }
+    }
+
+    /// The profile point `g` moved by the motion at `u`, in any [`Trig`] scalar; a range of
+    /// `u` is cut at the joints, a point at a joint read on the piece `side` picks.
+    pub(crate) fn eval<T: Trig>(&self, u: T, g: Point3<T>, side: Approach) -> Point3<T> {
+        let (a, side) = if self.flip {
+            let other = match side {
+                Approach::Above => Approach::Below,
+                Approach::Below => Approach::Above,
+            };
+            (T::lift(0.0) - u, other)
+        } else {
+            (u, side)
+        };
+        let undefined = Point3::new(T::undefined(), T::undefined(), T::undefined());
+        let (lo, hi) = a.ends();
+        if !(lo.is_finite() && hi.is_finite() && lo <= hi) {
+            return undefined;
+        }
+        let p = if lo == hi {
+            match self.leg_at(lo, side) {
+                Some(leg) => self.on(leg, a, g),
+                None => return undefined,
+            }
+        } else {
+            let mut all: Option<Point3<T>> = None;
+            for (i, leg) in self.legs.iter().enumerate() {
+                // The first and last legs extend past the path's ends.
+                let s0 = if i == 0 { f64::NEG_INFINITY } else { leg.start };
+                let s1 = self.legs.get(i + 1).map_or(f64::INFINITY, |n| n.start);
+                let (from, to) = (lo.max(s0), hi.min(s1));
+                if from >= to {
+                    continue;
+                }
+                let q = self.on(leg, a.clip(from, to), g);
+                all = Some(match all {
+                    None => q,
+                    Some(p) => Point3::new(p.x.join(q.x), p.y.join(q.y), p.z.join(q.z)),
+                });
+            }
+            match all {
+                Some(p) => p,
+                None => return undefined,
+            }
+        };
+        if self.place == Affine::IDENTITY {
+            p
+        } else {
+            placed(&self.place, p)
+        }
+    }
+
+    /// The leg holding the arc length `a` (the first or last past the ends), the one after
+    /// a joint for [`Approach::Above`] and before it for [`Approach::Below`].
+    fn leg_at(&self, a: f64, side: Approach) -> Option<&Leg> {
+        let i = match side {
+            Approach::Above => self.legs.partition_point(|l| l.start <= a),
+            Approach::Below => self.legs.partition_point(|l| l.start < a),
+        };
+        self.legs.get(i.saturating_sub(1))
+    }
+
+    /// The definition on one leg, at the arc length `a`.
+    fn on<T: Trig>(&self, leg: &Leg, a: T, g: Point3<T>) -> Point3<T> {
+        let l = T::lift;
+        let total = self.path.length();
+        let f = a / l(total);
+        let one = l(1.0);
+        // The profile turned about the start tangent and scaled, in the start frame.
+        let t0 = self.tangent.as_vec().map(l);
+        let w = g - self.start.map(l);
+        let (st, ct) = (l(self.twist) * f).sin_cos();
+        let w = rotate(t0, st, ct, w);
+        let w = w * (one + l(self.end_scale - 1.0) * f);
+        // Carried to the leg's start.
+        let w = apply(&leg.before, w);
+        let s = a - l(leg.start);
+        let mend = leg.mend.map(l) * (one - s / l(leg.length));
+        match leg.form {
+            Form::Line { from, dir } => from.map(l) + dir.map(l) * s + mend + w,
+            Form::Screw {
+                foot,
+                axis,
+                radial,
+                rise,
+                c,
+            } => {
+                let n = axis.map(l);
+                let phi = s / l(c);
+                let (sp, cp) = phi.sin_cos();
+                let r0 = radial.map(l);
+                let r = r0 * cp + n.cross(r0) * sp;
+                let p = foot.map(l) + r + n * (l(rise) * phi);
+                let w = rotate(n, sp, cp, w);
+                let w = if rise == 0.0 {
+                    w
+                } else {
+                    let t = (n.cross(r) + n * l(rise)) / l(c);
+                    let (ss, cs) = (l(-rise / c) * phi).sin_cos();
+                    rotate(t, ss, cs, w)
+                };
+                p + mend + w
+            }
+        }
+    }
+}
+
+/// `v` turned about the unit `n` by the angle of sine `s` and cosine `c` (Rodrigues).
+fn rotate<T: Ring>(n: Vec3<T>, s: T, c: T, v: Vec3<T>) -> Vec3<T> {
+    v * c + n.cross(v) * s + n * (n.dot(v) * (T::lift(1.0) - c))
+}
+
+/// `R v` for a rotation in `f64`.
+fn apply<T: Ring>(r: &Rotation, v: Vec3<T>) -> Vec3<T> {
+    let [a, b, c] = r.0.map(|col| col.map(T::lift));
+    a * v.x + b * v.y + c * v.z
+}
+
+/// The definition over its domain, for [`approximate`].
+struct Source<'a> {
+    profile: &'a Profile,
+    motion: &'a PathMotion,
+    over: Extent2d,
+    breaks: [Vec<f64>; 2],
+}
+
+impl SurfaceFn<3> for Source<'_> {
+    fn domain(&self) -> Extent2d {
+        self.over
+    }
+
+    fn breaks(&self, axis: ParamAxis) -> &[f64] {
+        let [u, v] = &self.breaks;
+        match axis {
+            ParamAxis::U => u,
+            ParamAxis::V => v,
+        }
+    }
+
+    fn eval<T: Trig>(&self, u: T, v: T) -> [T; 3] {
+        let (lo, hi) = v.ends();
+        let g = self.profile.point(v, lo + (hi - lo) / 2.0);
+        let p = self.motion.eval(u, g, Approach::Above);
+        [p.x, p.y, p.z]
+    }
+}
+
+/// The profile's parameters inside its range where it may fail to be twice differentiable:
+/// a conic's quarter-arc breaks, a NURBS curve's interior knots.
+fn profile_breaks(profile: &Profile) -> Vec<f64> {
+    let (lo, hi) = (profile.range.min(), profile.range.max());
+    let mut out: Vec<f64> = match &profile.shape {
+        Shape::Nurbs(n) => n
+            .knots()
+            .iter()
+            .copied()
+            .filter(|&k| lo < k && k < hi)
+            .collect(),
+        Shape::Closed(_) => profile
+            .arcs()
+            .and_then(|a| a.breaks(lo, hi))
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|&k| lo < k && k < hi)
+            .collect(),
+    };
+    out.sort_by(f64::total_cmp);
+    out.dedup();
+    out
+}
+
+/// The fitted net of `profile` carried by `motion`, its certified bound and why the search
+/// stopped (module docs).
+///
+/// # Errors
+///
+/// [`ProceduralError::Fit`] over the fit's refusals (a definition not finite on the domain).
+pub(super) fn fit(
+    profile: &Profile,
+    motion: &PathMotion,
+) -> Result<(NurbsSurface<3>, f64, Ended), ProceduralError> {
+    let (u, v) = (motion.turn(), profile.range);
+    let over = Extent2d::from_bounds(u.min(), v.min(), u.max(), v.max())
+        .ok_or(ProceduralError::NotFinite)?;
+    let source = Source {
+        profile,
+        motion,
+        over,
+        breaks: [motion.joints(), profile_breaks(profile)],
+    };
+    // The cap bounds the work; nothing else stops the fit.
+    let fit = approximate(
+        &source,
+        &SurfaceAim {
+            within: motion.aim,
+            degrees: (3, 3),
+        },
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .map_err(ProceduralError::Fit)?;
+    Ok((fit.surface, fit.bound.value(), fit.ended))
+}
+
+#[cfg(test)]
+mod tests;
