@@ -17,6 +17,7 @@ off-seam-cylinder-sphere 4
 seam-torus-sphere 9
 seam-sphere-sphere 9
 seam-box-minus-sphere 78
+tpipe 30376
 coplanar-offset-0 622
 coplanar-offset-0.1c 586
 coplanar-offset-0.5c 586
