@@ -24,5 +24,10 @@ scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 scx-p21 = { path = "../scx-p21" }
 scx-surface = { path = "../scx-surface" }
 
+# HL6 (74 §55) draws the MFCAD gate sample's imported bodies with hlr (layers.txt: step is above
+# hlr, so this is a dev-dependency edge only).
+[dev-dependencies]
+scx-hlr = { path = "../scx-hlr" }
+
 [lints]
 workspace = true

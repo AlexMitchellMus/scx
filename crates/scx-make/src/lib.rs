@@ -35,7 +35,8 @@ mod error;
 mod extrude;
 mod face;
 mod face_nurbs;
-mod frames;
+// MK7a's frames live in scx-surface (research 77 PK3b) and are re-exported here.
+use scx_surface::frames;
 pub mod loft;
 mod nurbs_form;
 mod patch;

@@ -5153,11 +5153,7 @@ pub struct ScxGap7 {
 
 /// scx's known gaps.
 pub fn slice7_scx_gaps() -> Vec<ScxGap7> {
-    vec![ScxGap7 {
-        case: "meet-equal-crossed-cylinders",
-        shows: "LooseSection",
-        reason: "`intersect` of two equal cylinders crossed at right angles stops at Defect(LooseSection): the two ellipses meet at two points of the seam planes, which stage 4 reads as loose sections; found by DT4, to the Boolean's owner (BO10b's successor)",
-    }]
+    vec![]
 }
 
 /// The pin's contradictions of truth, found by `t_slice7`.
