@@ -563,11 +563,31 @@ impl March<'_, '_> {
         let end = |v: &Vert| -> Option<(f64, f64)> {
             let uv = *v.uv.get(k)?;
             let vel = *v.vel.get(k)?;
+            // A function of the vertex alone, asked again at every depth its spans split to.
+            let key = [
+                k as u64,
+                uv.x.to_bits(),
+                uv.y.to_bits(),
+                vel.x.to_bits(),
+                vel.y.to_bits(),
+                v.p.x.to_bits(),
+                v.p.y.to_bits(),
+                v.p.z.to_bits(),
+                v.t.x.to_bits(),
+                v.t.y.to_bits(),
+                v.t.z.to_bits(),
+                0,
+            ];
+            if let Some(&hit) = self.ends.borrow().get(&key) {
+                return Some(hit);
+            }
             let j = jets::<1>(n, [iv(uv.x), iv(uv.y)], 0)?;
             let s = part(&j, 0, 0)?;
             let e = s - iv3(v.p - Point3::new(0.0, 0.0, 0.0));
             let d = part(&j, 1, 0)? * iv(vel.x) + part(&j, 0, 1)? * iv(vel.y) - iv3(v.t);
-            Some((mag3(e), mag3(d)))
+            let out = (mag3(e), mag3(d));
+            self.ends.borrow_mut().insert(key, out);
+            Some(out)
         };
         let (e0, d0) = end(a)?;
         let (e1, d1) = end(b)?;
