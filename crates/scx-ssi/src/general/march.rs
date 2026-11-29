@@ -558,7 +558,7 @@ struct March<'a, 'b> {
     stop: &'b Stop,
     /// The certificate's vertex terms (`certify::March::ends`), by the vertex's bits: a vertex
     /// is an end of the spans either side of it, at every depth they are split to.
-    ends: std::cell::RefCell<std::collections::BTreeMap<[u64; 12], (f64, f64)>>,
+    ends: std::collections::BTreeMap<[u64; 12], (f64, f64)>,
 }
 
 fn stalled(at: Point3, h: f64) -> SsiError {
@@ -597,7 +597,7 @@ pub(crate) fn march(
         seams: Vec::new(),
         budget,
         stop,
-        ends: std::cell::RefCell::default(),
+        ends: std::collections::BTreeMap::new(),
     };
     for s in seeds {
         let st = m.state(s.uv).ok_or_else(|| stalled(s.point, 0.0))?;
