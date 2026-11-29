@@ -3139,3 +3139,67 @@ Not done / open:
 1. **Clip candidates.** The clip still sees about 60 box-tree candidates per face-side piece at n = 256 (467k), but clips at most 48. A tighter pre-filter (the plain distance against the part's bound) would cut the ranking work. Only time is affected; soundness and piece counts are not.
 2. **Trimmed cylinder cells** (Q2), as above.
 3. **NURBS and other face kinds** on both sides, for ME5 and ME6. They are still refused by name. Once their closed forms exist, a face kind with no cover bound would fall back to the rim and Lipschitz bounds. That costs pieces, not soundness.
+
+## ME7 as built (11-29)
+
+`scx-mesh::reduce` is solidcore's `mesh_reduce`, ported, with exact guards. Its signature:
+
+```rust
+pub fn reduce(mesh: &TriMesh, normals: Option<&[[Vec3; 3]]>, target: Target, report: Report,
+              budget: &mut Budget, stop: &Stop) -> Result<Reduced, MeshError>;
+pub enum Target { Triangles(usize) }
+pub enum Report { Nothing, Deviation { within: Length } }
+pub struct Reduced { pub mesh: TriMesh, pub normals: Option<Vec<[Vec3; 3]>>, pub deviation: Option<Length> }
+```
+
+New refusals: `MeshRefusal::NormalsCount`, `NormalNotFinite` and `PrecisionNotPositive`. New error: `MeshError::Exhausted`. `scx_algo::BoxTree` gains `refit(item, box) -> bool`, which is O(depth) after the first call builds its parent links once in O(n).
+
+How it differs from the pin:
+- **The algorithm is kept.** Quadrics are taken relative to the first position. The queue is the same banded heap with deferral. The rank and the target rule are the same. Each step collapses one endpoint into its best neighbour, and the result has the remaining input positions in input order.
+- **Guards.** Crossings use exact `orient3d`/`orient2d` from scx-num in place of the filtered expansions. This changes one pin expectation, and the truth is now exact: a sliver 1e-17 above a triangle no longer conflicts with it. Box queries use tolerance 0, because closed boxes keep touching faces, in place of 64ε padding. The BVH is replaced by a `BoxTree` that is refitted.
+- **Hazards removed.** The out-param `propose(.., &mut Vec)` is gone: `candidate` returns `Option<Collapse>`. The bool-mode `star(.., require_interior)` is gone: `load_interior` fills a reused link buffer. Incident lists unlink by a slot index with `swap_remove` instead of `Vec::position`. The star is no longer rebuilt for each candidate: the common-neighbour test binary-searches the link once loaded, and `to`'s star is never built. The 128-face star cap is dropped.
+- **Literals.** The fold cosine 0.95 is the named `FOLD_COS`, and the crease cosine is `CREASE_COS`, documented as 30°. The `1e-14` face-normal floor is replaced by a derived bound: `FaceNormal` carries `48ε/L + 4ε`, and an angle test passes only with that bound counted against it. The `2^54` cost scale is replaced by `BAND_SHIFT`, the top bits of the cost.
+- **Seams.** Two corner normals agree only in exactly the same direction: the cross product is zero by exact orient2d on each component, and the sense is the same. The pin allowed 32ε after scaling. A near-equal pair such as (0.6, 0, 0.8) against (3, 0, 4) is now a seam. This keeps a vertex and never makes a wrong mesh. A change of length alone is still not a seam.
+- **Degenerate faces** protect their corners instead of refusing the whole mesh. Topology refusals belong to `TriMesh`.
+- **The retained normal** at `to` is that of its lowest-id face, used when all of its corner normals agree.
+- **Budget and Stop.** Each queue pop and each exact pair test is charged one unit and polls `stop`. A budget spent during the reduction gives `Err(Exhausted)`. A budget spent during the proof gives `deviation: None` (ruling J).
+- **`Report::Deviation { within }`** runs ME11's `mesh_hausdorff` with `Aim::Within(within)`. `Proven` gives `Some`, anything else `None`, and nothing collapsed gives `Some(0)`. The judged `Reached` count is dropped: it equals `mesh.triangles().len()`. Budget and stop are parameters, matching the rest of scx-mesh, in place of `Cx`.
+
+Tests. `reduce/guard.rs` has the pin's guard tests, including `coplanar_separation_matches_existing_edge_checks` against its legacy edge oracle, plus a same-three-ids case and a `tiny_crossing` case. `reduce/quadric.rs` and `reduce/protect.rs` hold the quadric and protection tests. `tests/reduce.rs` covers:
+- a planar grid keeps its area (64), boundary vertices, boundary length, plane and winding
+- a tilted plane keeps its input positions on 2z = 3x − y
+- an interior fan collapses to 2 triangles whose corner normals follow their vertices
+- per-corner seams keep the mesh unchanged
+- a seam at one end of an edge is kept, while a length change alone reduces
+- a curved scan reaches its target
+- at targets 100, 60 and 20, the deviation is at least a sampled Ericson oracle both ways, and within `within` + 5% of it
+- `Report::Nothing` gives `None` and the same mesh
+- results are deterministic
+- malformed normals and precisions are refused
+- a stop gives `Stopped` and a 3-unit budget gives `Exhausted`
+- a budget that covers only the reduction gives the same mesh and `deviation: None`
+
+Pin tests removed on purpose:
+- `cancellation_stops_after_reduction_has_started` proved that the closure was polled during the loop. It is replaced by the stop and budget tests; the callback count has no counterpart.
+- `orientation_filters_match_expansions`, `structural_zero_orientations_match_exact` and `orientation_extremes_fall_back_and_duplicates_are_zero` proved the filtered expansions. Those are gone, and exact `orient3d` is tested in scx-num (ME1).
+- `index_refits_removed_and_moved_faces`, `construction_permutation_keeps_bounds_with_stable_ids`, `overlap_traversal_short_circuits_and_matches_query_after_refits`, `oversized_bvh_refuses_before_reading_triangles` and `cancellation_interrupts_overlap_traversal` proved the pin's BVH. It is gone; `BoxTree::refit` has `refitted_queries_match_brute_force`.
+- `malformed_meshes_are_refused`, `accepts_open_and_closed…` and `rejects_invalid_topology` proved topology checks that now live in `weld`/`TriMesh`, and are covered there.
+
+Counts (Q11 and §7.2). These are release builds on the main box under load. The input is a scan, z = 0.002·r² + 0.05·sin(0.7x), on an n×n grid. Units are budget units: reduction units are pops plus exact tests, and proof pieces are `mesh_hausdorff` pieces at `within` 1e-3. "Cand" is candidates evaluated. "Star faces" is the incident faces of both endpoints over all candidates, which is what the pin rebuilt for each candidate and ME7 does not.
+
+| triangles → target | units | cand | star faces | proof pieces | piece share of units | reduce | with proof | deviation |
+|---|---|---|---|---|---|---|---|---|
+| 512 → 256 | 13,775 | 128 | 1,396 | 782 | 6% | 3.7 ms | 70 ms | 0.0040 |
+| 512 → 64 | 21,153 | 512 | 7,319 | 900 | 4% | 3.5 ms | 179 ms | 0.058 |
+| 8,192 → 4,096 | 225,361 | 2,048 | 22,826 | 12,350 | 5% | 35 ms | 848 ms | 0.0040 |
+| 8,192 → 1,024 | 304,804 | 4,037 | 44,005 | 10,636 | 3% | 45 ms | 1.15 s | 0.031 |
+| 32,768 → 16,384 | 898,949 | 8,193 | 91,676 | 49,344 | 5% | 139 ms | 3.41 s | 0.0040 |
+| 32,768 → 4,096 | 1,216,484 | 15,271 | 167,390 | 42,908 | 4% | 180 ms | 4.71 s | 0.029 |
+
+The pieces are 3–6% of the reduction's units, but each piece costs far more than a pair test: with the proof on, the time grows about 20 to 26 times. Pairs dominate the reduction's units, at about 75 to 100 exact tests for each candidate. The pin was not rebuilt to compare times, because the pin workspace is not built here. Its per-candidate star rebuild and `Vec::position` scans, the work counted in "star faces", are gone.
+
+Open:
+1. **Proof cost.** `Report::Deviation` costs 20 to 26 times the reduction. Collapse-local bounds, such as each collapse's quadric error or a per-patch Hausdorff, could replace a whole-mesh proof, but they would need their own soundness argument. For now the caller opts in.
+2. **Exact pairs per candidate (~90).** In a flat region the patch box meets many faces. A tighter patch, such as the fan's own boxes instead of their union, would cut this. Only time is affected.
+3. **Seam strictness.** Exact direction equality keeps vertices whose normals differ only by rounding from different sources. A caller with such normals gets less reduction, never a wrong mesh. A derived tolerance in the style of `FaceNormal` is possible if that bites.
+4. **ME11b's clip pre-filter** (open Q1) is not touched: ME7 calls `mesh_hausdorff` and does not reach the clip.
