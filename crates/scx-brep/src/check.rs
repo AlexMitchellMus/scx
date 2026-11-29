@@ -14,6 +14,8 @@
 mod geometry;
 mod radial;
 
+pub(crate) use geometry::WRAP_SLACK;
+
 use std::collections::BTreeSet;
 
 use scx_num::frame::Sense;

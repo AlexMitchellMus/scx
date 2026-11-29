@@ -6945,3 +6945,60 @@ stays on `Measure::Volume` with its `whole_shell` signs, as the brief asked.
 - Curved tool surfaces (a cylinder or sphere tool) need a block for the side behind the
   surface, or the sheet path on a face of the surface.
 - Several tools in one pass (`split_faces`) is BO15b.
+
+### 13.81 RP7b as built (11-29)
+
+RP7b follows up three open questions from 13.49: the rebuild becomes a repair step, a whole-turn face whose fitted axis is off its seam now installs, and there is a search for a test that reaches `EdgeOff` or `Pcurve`.
+
+**Step.** `repair::Step::Rebuild` runs `rebuild_analytic` as one entry of the step list. Its result goes through `widen(done, step, RepairCause::Rebuild)`, like the other entries. Its `Done` is the list's, so a refuted or undecided face is neither a change nor an item. A face that is not installed is a `Skipped` item with `RepairCause::Rebuild` as its cause.
+
+**Order.** The order is decided by the caller's list, as for every step. The pin's Repair Part runs heal, then analytic rebuild, then sew, then hole patches (`A/repair.rs:9-21`), and the module docs say so. The rebuild goes before the sew for this reason: a sew writes the absorbed edge's pcurves by projection, and a projection has a closed form only on an analytic face. On a NURBS lid the sew alone ends `Stitch(Unsupported(Edges { why: Fit }))`. After `[Heal, Rebuild, Sew]` the lid is a plane again and the body is closed. The step list does not enforce this order.
+- For enforcing it: a caller could get the sew-first failure without knowing why.
+- Against enforcing it: RP8's runner says that order belongs to the list, and the error is typed and names `Fit`.
+
+**Seam line.** The fix is in `Draft::write_pcurves_projecting`, in a private pass called `seam_pair` that runs after `placed`.
+- **What was wrong.** 13.49 assumed the cause was a projected or `OnChart` seam that could not be shifted. That was wrong. Both of the seam's pcurves were exact `Line2` rulings. `ruling` takes the line's azimuth at the sample farthest from the axis. With the fitted axis off by about 1e-7 rad, that azimuth is about 1.2e-7 below where the caps' `AngleLine`s meet the seam's vertices. The face then spanned the period plus about 1e-8 relative, against the check's `WRAP_SLACK` of 1e-9, so the check gave `FaceWraps`.
+- **When the pass acts.** It acts only in a closed direction where a loop uses one edge twice, in opposite senses, with both pcurves iso lines across that direction. It then reads the uses' ends. It moves the pair only when those ends span more than `period * (1 + WRAP_SLACK)`, which is the check's own test. A face the check passes is therefore written exactly as before.
+- **Where the pair goes.** It goes to `c` and to `c` plus the whole periods between the two uses. `c` is the mean, over both uses, of where the uses before and after each one meet it.
+- **How it is certified.** The moved uses are flagged as projected. The existing certification then bounds their gap with `pcurve_edge_gap` and records it as a `Certified` `PcurveOnSurface` bound. Each moved use is returned in `Projected`.
+- **Within reach.** The rebuild's install holds each gap to the seam edge's reach. A gap past the reach would be `EdgeOff`. A search with no certified gap would be `Pcurve(Gap)`, and the face would keep its pcurves.
+
+For and against putting the pass in the writer rather than in `ruling`:
+- For the writer: `ruling` is exact by contract (`pcurve_of`) and has no vertices to align to. The writer sees the joints and can certify the move.
+- Against the writer: every caller of `write_pcurves_projecting` gets the pass, including the stitch's sew. That is harmless, because a face the pass moves is one the check would refuse anyway.
+
+Another option was to widen `WRAP_SLACK` to the zone over the radius. That was rejected because it would accept a face with uncertified seam pcurves.
+
+**Tests (scx-repair).**
+- `repair::the_rebuild_is_a_step_and_goes_before_the_sew`:
+  - Through the step runner against the entries called by hand: `[Rebuild]`, `[Rebuild, Sew]`, `[Sew, Rebuild]` and `[Heal, Rebuild, Sew]`, under `Stop` and `Skip`. Six lists end done and two end in the sew's error.
+  - The pin's order closes the body with the lid on a plane.
+  - The list's work is the sum of its entries' work.
+  - A sew first ends `Stitch(Unsupported(Edges { why: Fit }))`.
+- `rebuild::a_whole_turn_whose_fit_leaves_its_seam_is_put_on_one_seam_line` replaces `a_whole_turn_whose_fit_leaves_its_seam_is_not_installed`. The removal is on purpose. The old test proved that a wrapping face was refused, put back and reported as `Finish(FaceWraps)` in every mode. The same face now installs. The `Finish` path keeps its handling, but no test body reaches it now. The new test checks:
+  - `Rebuilt` as a cylinder, with the check clean;
+  - the seam's two uses are iso lines exactly one period apart, to rounding;
+  - each use has a certified bound above zero and within the zone.
+- `rebuild::a_whole_turn_off_its_seam_is_rebuilt_wherever_the_bulge_is`: a bulge at the middle and a bulge beside a cap (which tilts the axis), at 0.1, 0.5 and 0.9 of the tolerance. All six install and pass the check.
+- `rebuild::the_seam_line_is_written_only_with_its_gap_certified`: the install done by hand on the exact body with the fitted cylinder.
+  - With an unlimited budget, the two seam uses come back as `Projected`, each with a gap within the zone (1.87e-7 mm), and the draft finishes.
+  - With a budget of one unit, the search proves no finite upper end. The result is `PcurveWriteError::Gap(Undecided { why: Exhausted })` and the face keeps its loops.
+  - A set stop does not refuse here: the first bracket already meets the search's aim, so the search never checks the stop.
+
+**EdgeOff and Pcurve are still not reached through the rebuild.** A rebuild test reaches neither, and doing so is not cheap:
+- Under the proof's tolerance (approx = zone / 2), the seam gap stays below about half the deviation: 2.3e-7 mm for a 5e-7 mm bulge. That is a quarter of the zone at most, under the seam edge's reach (at least the zone). A bulge large enough to push the gap past the reach is refuted first.
+- A budget cut anywhere in the bulged case's 191 units ends `Exhausted`, never a partial bracket past the reach.
+- A stop ends the call `Cancelled` before the install.
+- The writer-level test reaches `PcurveWriteError::Gap`, which is the error the rebuild reports as `Pcurve`.
+
+**Measured** (throwaway counters, not committed), over the `scx-repair`, `scx-brep`, `scx-surface` and `scx-stitch` suites (598 tests):
+- `seam_pair` ran 11195 times, once per `write_pcurves_projecting`. Each run is one scan of the uses per closed direction, with no evaluation.
+- In 23 runs a face had a seam pair, so 4 uses' ends were read: 184 pcurve point evaluations in all.
+- 19 of those runs moved the pair, all of them in rebuilds of a face that would wrap.
+- Before the change: none of these, because the pass did not exist. The added work on a face with no seam pair is one scan. On a face with a seam pair that the check passes, it is 2 point evaluations per use.
+
+**Open.**
+- A seam whose caps meet it at different heights' azimuths gets the mean. The gap is still certified, but the face can still span past the period by the difference between those azimuths and be refused by the check. No body here reaches that case.
+- A seam pair on an `AngleLine` or `OnChart` seam (a sphere's or torus's meridian off its fit) is not handled. The pass takes only iso `Line2` pairs.
+
+Proposed 04 row: "RP7b (11-29): `Step::Rebuild` in RP8's list. The pin's order is heal, then rebuild, then sew; a sew first on a NURBS face ends `Unsupported(Fit)`. The writer puts a wrapping face's iso seam pair on one line where its joints stand, certified, so a fit off its seam installs. There is no change on a face the check passes."
