@@ -544,7 +544,7 @@ impl fmt::Display for BooleanError {
                     "no face is split, and tool {tool} ends inside {face}"
                 ),
                 SplitRefusal::ToolsOverlap { tools: [p, q], face } => {
-                    write!(f, "tools {p} and {q} cut {face} along a shared stretch")
+                    write!(f, "tools {p} and {q} cut {face} along part of one stretch")
                 }
             },
             Self::Unsupported(BooleanUnsupported::Split(c)) => match c {

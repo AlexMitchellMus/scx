@@ -34,17 +34,27 @@
 //!   reported as a [`Mismatch`]; all of it a [`Development`] returned by value.
 //!
 //! [`JointFrame`] and [`BendMap`] are a joint's frame in the flat and where a bend at its sharp
-//! carries its panels' material into the zone. Rips, corner reliefs and the reliefs past a
-//! notch are [`SheetCause`]s until SH4.
+//! carries its panels' material into the zone.
+//!
+//! SH4 lays out rips, reliefs, torn ends and corners: each rip cuts its panels back and joins
+//! its new edge to theirs by what the two do where they meet ([`EdgeFrom::Rip`]); a torn end
+//! breaks at its closed-form corner, proved by Krawczyk's test, and is followed by cubic pieces
+//! proved by the Hermite remainder; an end that follows the outlines, and a rip's edge that is
+//! not a closed form, records its bound ([`Fit`]); slots, obrounds and corner reliefs are cut,
+//! and one that cannot be is refused. Curves are crossed by pairs from a box tree, under a work
+//! limit ([`CROSSING_WORK`]).
 
 mod bend;
 mod chart;
+mod cross;
 mod develop;
 pub mod hermite;
 mod joint;
 mod outline;
 mod refusal;
+mod relief;
 mod rigid;
+mod rip;
 mod rule;
 mod seg;
 mod sheet;
@@ -53,7 +63,8 @@ mod surface;
 pub use bend::{BendMap, JointFrame, Side};
 pub use chart::{Aim, Chart, Flat, Followed};
 pub use develop::{
-    Development, EDGE_TOL, EdgeFrom, FlatPanel, Mismatch, PIECE_GAP, REACH_TOL, Trim, Zone, develop,
+    CROSSING_WORK, Development, EDGE_TOL, EdgeFrom, Fit, FitBound, Fitted, FlatPanel, Mismatch,
+    PIECE_GAP, REACH_TOL, Trim, Zone, develop,
 };
 pub use joint::{
     Anchor, Bend, BendSide, Corner, CornerRelief, Cut, Datum, Joint, JointKind, LAP_ALONG_TOL, Lap,

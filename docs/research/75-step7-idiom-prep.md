@@ -6493,6 +6493,100 @@ pin's limit). Coons' net writer moved into a shared `from_net` (positive weights
   crossing search by Step 5's curve-curve intersector, or switching it to Newton once a
   run is isolated (it now halves to the zone, the bulk of the units).
 
+### 13.80 MK11c as built (11-29)
+
+Builder MK11c: the Gordon crossing search (13.66) stops halving once a pair of pieces
+isolates its crossing, in `crates/scx-make/src/patch/gordon.rs`. No API change; results
+and bounds are bit-identical on every measured network.
+
+- **Isolation by convexity.** A pair of boxes is kept as a leaf, not halved, when the
+  squared distance `g(s, t) = |a(s) - b(t)|^2 / 2` is proved strictly convex over it: both
+  curves C1 there (no knot of multiplicity at least the degree strictly inside either
+  piece), and the Hessian's enclosure from `jet_over::<Ivl, 2>` positive definite
+  (`F = a - b`, `h11 = |a'|^2 + a''.F`, `h22 = |b'|^2 - b''.F`, `h12 = -a'.b'`; `h11.lo > 0`,
+  `h22.lo > 0`, `(h11.lo h22.lo - h12^2).lo > 0` in intervals). A strictly convex `g` has at
+  most one minimum over the box, so one descent from the box finds it. Leaves that are small
+  (both diagonals within the zone, as before) are still grouped into runs.
+  - For: one interval jet a pair, no new dependency; the proof is the same kind as the gap
+    test's (outward-rounded enclosures), and it holds for rational curves, so lines, conics
+    and free curves share it. A crossing pair of lines is one pair of boxes.
+  - Against (Krawczyk on the gradient): it proves a unique zero of `grad g` in the box, which
+    needs the minimum inside; a crossing on a box's edge, or a near miss whose minimum lies
+    just outside, fails Krawczyk and halves on, where convexity needs no zero inside and
+    keeps the box. Krawczyk's Jacobian enclosure is this same Hessian, so it costs no less.
+  - Against (cone test, non-overlapping tangent cones): proves at most one intersection, not
+    one closest pair, so near misses within the zone would still halve to the zone; the
+    closest pair is what the zone and `Order` read.
+- **Candidates and joining.** Each convex leaf gives a candidate from `closest` over that
+  leaf, each run of small leaves one from its best leaf as before; candidates further than
+  the zone apart are dropped. Candidates are joined (union-find) when the enclosure of
+  `|a(s) - b(t)|` over the box spanning their parameters is within the zone, and each joined
+  group is one crossing, its closest candidate. This keeps a crossing on a split of the
+  search (found by two neighbouring leaves) one crossing, and two crossings of one pair
+  apart (a sup over a box spanning both is above the zone).
+  - For: joining reads the same zone the search does; neighbours on a split reduce to one.
+  - Against: two genuine crossings within one zone of each other on both curves join into
+    one, which the small-leaf runs did as well (same as 13.66).
+- **`closest`.** Gauss-Newton with an active set: a parameter at its bound whose step points
+  out is held and the other solved alone; at most `CLOSEST_STEPS` (64) steps, each with
+  backtracking halving (at most `CLOSEST_HALVINGS`, 40) until the distance falls.
+  - For: a crossing at a box corner (curve ends, splits) converges instead of oscillating on
+    the clamp; deterministic.
+  - Against: two more constants; both far above what the tests use.
+- **Overlapping curves.** Still `Touching { u, v }` at `MAX_LEAVES`. Where the curves run
+  together their tangents are parallel, `h11 h22 - h12^2` is zero there and the Hessian is
+  never proved positive definite, so the new test never keeps such a pair: the search runs
+  to the leaf limit as before. The test does not catch overlap earlier. A cheaper refusal
+  would need a separate overlap proof (e.g. the gap test failing with tangents enclosed
+  parallel over a whole run), left open.
+- **The refit's 49 ms: shared certificate.** Throwaway timers showed the slanted refit's
+  time almost all in its certificates (about 48 of 50 ms a call; skins about 1 ms, curves
+  17 us), and inside `span_bound` almost all in rebuilding, on every call, the Bezier
+  patches of the whole 33 x 47 net and every patch's Bernstein forms, which a span between
+  two neighbouring sites mostly never touches. New `scx_surface::certificate::SpanCertificate
+  { new(surface, rail), bound(&mut self, a, b, tol, budget, stop) }` builds the patches, the
+  rail's spans and the knot lines once (at the first span) and each patch's forms when a
+  segment first lands in it; `span_bound` is now `SpanCertificate::new(..).bound(..)`, the
+  same arithmetic in the same order, and Gordon's `bound` uses one certificate a curve.
+  - For: nothing about the proof changes (same segments, same forms, same halvings and
+    node searches), so it stays certified and bit-identical; `&mut self` says the cache grows.
+  - Against: a patch's forms that cannot be built (`Defect`) are now reported only if a
+    segment lands in that patch, not for any patch of the surface: truer (the bound never
+    reads it), but a behaviour change on a defective net. A struct beside the function: the
+    function stays for one-span callers.
+  - Rejected: refitting a whole family at one degree (at least the cross degree) to shrink
+    the net. Lines raised to degree 2 lose the parametric correspondence the certificate
+    reads, and the slanted test failed with a bound of 1.0e-5 past its zone
+    (`crossings_off_common_parameters_are_refitted`).
+- **Measured against truth.** Every network's fit, per-curve bounds and surface (control
+  points, weights, knots, `Debug`) were dumped before (main) and after and compared byte for
+  byte: identical on all five. New tests: a crossing pair of lines is one box pair (budget 1),
+  crossing at (0.5, 0.5) to 1e-12; a parabola crossing a line exactly on a split of the
+  search is found once at (0.5, 0.5) to 1e-9 in under 100 units; overlapping lines give no
+  crossing; `curves_running_together_are_refused` (a v-curve laid along a u-curve of the
+  square network is `Touching { u: 0, v: 1 }`); `SpanCertificate` over four spans of a
+  cubic rail against a cylinder matches `span_bound` per span, bound and budget used.
+- **Work before and after.** Throwaway timers, release, min of 100 runs (20 for the refit),
+  before = main 1c7c77df measured back to back on the same machine (main's DF3b enclosures
+  already cut the units from 13.66's numbers); units include the certificates':
+
+  | network | before | after |
+  | --- | --- | --- |
+  | lines 3 x 3 (`Exact`) | 1702 us, 1209 units | 106 us, 21 units |
+  | parabolas 3 x 3 (`Exact`) | 2419 us, 1245 units | 945 us, 289 units |
+  | arcs-and-lines cylinder (`Exact`) | 1921 us, 1031 units | 531 us, 165 units |
+  | slanted refit (`Refitted { points: 8 }`, 33 x 47) | 48.4 ms, 1365 units | 3.5 ms, 237 units |
+  | flat square 8 x 8 (`Exact`) | 13.6 ms, 6168 units | 1.5 ms, 240 units |
+
+  Against 13.66's figures (1723, 4667, 21102 units) the units fall 82, 28 and 88 times. Other
+  `span_bound` callers (blends, guided lofts, sheet blends, Coons) do the same arithmetic as
+  before; they gain nothing until they share a certificate across spans.
+- **Removed on purpose.** None.
+- Open: overlapping curves still cost `MAX_LEAVES` box pairs before `Touching`; the other
+  multi-span `span_bound` callers (`loft/guide.rs`, Coons' sides) could share one
+  `SpanCertificate` a rail (main's node search, Newton then the patches' branch and bound,
+  now reads the certificate's shared patches too); replacing the crossing search by Step 5's
+  curve-curve intersector.
 
 ### 13.49 RP7 as built (11-28)
 
@@ -7072,6 +7166,101 @@ operations gain no work: the other changes are visibility only.
   for curve-on-surface crossings (or each section's uv curve into `scx_planar`).
 - Seam-crossing pieces as single faces in stage 5 (merge across the seam edge).
 - Tool lineage in `changes`, if a caller needs to know which tool made an edge.
+
+### 13.70c BO15c as built (11-29)
+
+**What.** `split_faces` (§13.70b) now says which tool made each new edge, and tools
+whose cuts of a face are one stretch make one edge instead of being refused. The
+signature is unchanged: `Done<NoItems>`.
+
+**Idiom.** Lineage lives in `Done::changes`, declared with `Draft::derive`, as every
+operation here does. `Done<C>`'s `C` only types skipped items, and `split_faces` skips
+nothing, so `NoItems` stays. The origin used is the one stage 5 and `intersect` already
+give a boolean's section edge for the tool's face: `Origin::Operand(operand, Face(g))`.
+- Tool `i` is operand `i + 1`; the body is operand 0. This matches the operand numbering
+  in the errors (§13.70b).
+- For a sheet, `g` is the sheet's face the cut lies on.
+- For a plane, `g` is the face on the plane of the block it is met as. That is
+  `section`'s lineage (its module doc: "the block's face on the plane is its only face
+  that can be an origin"). A caller keys on the operand; the face says nothing more for
+  a plane.
+- Each cut edge keeps stage 5's `Origin::Face(f)` (it is a piece of nothing; it lies on
+  `f`). Each new vertex a cut ends at gets the same tool origins as the cut, so a
+  crossing names both tools, and a vertex where a cut meets the face's edge names that
+  edge (stage 5's `Origin::Edge`) and the tool. Pieces of the face and of its edges keep
+  their own origins only: a tool makes no piece of them.
+
+**Built.** After stage 5, before `finish_target`: stage 5's `sections` list is in the
+cuts' order and `points` in the points' order, so each cut's edge and its new end
+vertices are derived from its tools. An end that is a vertex the body already had is not
+derived (`derive` refuses an entity the draft started with). No stage 5 change.
+
+**One stretch, two tools (open question 3 of §13.70b).**
+- *Rule.* When two tools' cuts of a face meet `Along` (closed form or planar overlap),
+  they are one cut if they have the same ends (or are both a whole turn with none) and
+  the points at 1/4, 1/2 and 3/4 of each lie on the other within the coincidence
+  distance. Then the later cut is dropped before crossings are applied, and its tools
+  join the kept cut's list, so the edge names every tool on it. Otherwise
+  `ToolsOverlap` as before.
+- *Why the test settles it.* `Along` already means one cut lies in the other's tool
+  plane on the face (closed form, from an exact distance range) or that certified planar
+  crossings found an overlap. Two such cuts are pieces of the face's section by that
+  plane, a line or a conic on an analytic face. Two pieces of one such curve with the
+  same ends and a shared inside point are the same piece. The other arc of a circle with
+  the same ends fails the 1/2 point.
+- *Adversarial.*
+  - "Three tools on one stretch": pairs run in cut order and skip a dropped cut, so the
+    first cut keeps all three. A dropped cut's crossing marks are the kept cut's too
+    (same curve), so nothing is lost.
+  - "Stopping short": a dropped twin no longer counts toward a point's degree, so a
+    dangling shared stretch is still pruned and reported, naming the lower tool, the
+    first such tool as before.
+  - "The pin": one tool at a time, the second tool's cut lies along the first's edge.
+    `split_faces` one tool at a time gives the same faces (tested on the rod, x=3, y=4).
+  - "A partial overlap": merging one needs the overlap's ends in both parameterisations,
+    new points there (face feet), each cut split, and care at near-tangent ends. That is
+    not cheap and not clearly right at tolerance, so it is still refused, now documented
+    as part of a stretch.
+  - Cost: only when `Along` is found. Six curve points and six inversions. No pair that
+    crosses or misses does more.
+
+**Truths (tests/split_faces.rs, 12 tests, 2 new and 1 rewritten).**
+- `each_cut_names_the_tool_that_made_it`: cube top by x=3 and y=4. Four new edges, each
+  naming exactly its plane's operand (checked by its midpoint) and `Face(top)`. The one
+  crossing vertex names operands 1 and 2. Each vertex on the top's edges names one tool
+  and its edge. A strip sheet's cut names `Operand(2, Face(strip face))`.
+- `tools_on_one_stretch_make_one_edge_of_both` (was `tools_that_share_a_stretch_are_
+  refused`): rod side by x=3 and y=4.
+  - The cuts at (3,4,z) are one edge naming both; three cut edges in all.
+  - Piece areas match the angles, with the piece across the seam two faces (§13.70b).
+  - The pieces match one tool at a time.
+  - The same plane twice gives one set of cuts, each naming both.
+- `tools_sharing_part_of_a_stretch_are_refused`: the strip (y 0 to 5) along the plane
+  x=5 (y 0 to 10) on the cube top gives `ToolsOverlap { tools: [0, 1], face: top }`.
+
+**Work.** `derive` charges no budget, and the twin test only runs on `Along`.
+- *Units.* The six cases of `one_pass_matches_one_tool_at_a_time` give the same units
+  as §13.70b: 34, 49, 154, 266, 115 and 134.
+- *Time.* A throwaway timer (not committed) measured the lineage step against the whole
+  call, 200 calls per case, debug build:
+
+  | Case | `derive` calls | Lineage step (µs) | Whole call (µs) | Share |
+  |---|---|---|---|---|
+  | cube top, x=3 y=4 | 12 | 5.8 | 1654 | 0.35% |
+  | cube top, x=3 y=4 x=7 | 21 | 8.0 | 2218 | 0.36% |
+  | cube all, three planes | 60 | 20.9 | 3329 | 0.63% |
+  | cube all, five planes | 156 | 52.0 | 5778 | 0.90% |
+  | cylinder all, x=1 y=2 | 36 | 12.9 | 2508 | 0.51% |
+  | cylinder all, x=1 y=2 z=6 | 63 | 23.6 | 3898 | 0.61% |
+
+  Under 1% everywhere, within run-to-run noise of the whole call; each `derive` is one
+  ordered-map insert, about a third of a microsecond.
+
+**Deviations.** None beyond §13.70b's, less its first: lineage to the tools is there.
+
+**Open.**
+- A partial overlap of two tools' cuts is still refused (above).
+- Seam-crossing pieces as single faces in stage 5 (§13.70b).
 
 ### 13.81 RP7b as built (11-29)
 
