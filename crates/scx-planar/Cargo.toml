@@ -11,6 +11,8 @@ publish.workspace = true
 [dependencies]
 # scx-algo (layers.txt): the box tree that finds the pairs of segments to test.
 scx-algo = { path = "../scx-algo" }
+# The curve layer's ellipse, which an ellipse arc converts to (DX6).
+scx-curve = { path = "../scx-curve" }
 scx-num = { path = "../scx-num" }
 
 # The profile fixtures the region tests adapt (layers.txt [testkit]).
