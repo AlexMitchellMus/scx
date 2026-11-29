@@ -41,6 +41,8 @@ use scx_surface::{CurveSurfaceHit, Plane, Surface, SurfaceError, intersect_curve
 
 use crate::contour::{self, TorusContour};
 use crate::error::HlrError;
+use crate::freeform::{Refusal, TracedSilhouette};
+use crate::outline::{FaceState, Faces};
 use crate::tolerance::{PARALLEL, ROUNDING, Tolerances};
 use crate::view::{View, place_point, place_vec};
 
@@ -67,10 +69,13 @@ pub struct Unsupported {
 #[non_exhaustive]
 pub enum Why {
     /// A NURBS surface that is no analytic surface within the recognition accuracy: its
-    /// silhouette is a curve traced on the surface (research 74 HL4, on step 5's marcher).
+    /// silhouette is a traced curve. [`silhouettes`](crate::silhouettes) traces it instead
+    /// (research 74 HL4); the outline still names it until it uses the trace.
     Freeform,
     /// The face reaches infinity or has no box, so its curves have no finite extent.
     Unbounded,
+    /// A freeform face's silhouette was traced and the trace refused (research 74 HL4).
+    Refused(Refusal),
 }
 
 /// One silhouette curve of one face.
@@ -97,6 +102,8 @@ pub enum SilhouetteCurve {
     Circle(Circle),
     /// One branch of a torus's contour.
     Torus(TorusContour),
+    /// A freeform face's silhouette, traced within its deviation; `t` the chord length.
+    Traced(TracedSilhouette),
 }
 
 impl SilhouetteCurve {
@@ -107,6 +114,7 @@ impl SilhouetteCurve {
             Self::Line(l) => l.point(t),
             Self::Circle(c) => c.point(t),
             Self::Torus(c) => c.point(t),
+            Self::Traced(c) => c.point(t),
         }
     }
 }
@@ -120,6 +128,12 @@ pub enum Exactness {
     /// `deviation` of the face's surface.
     Recognized {
         /// How far the recognised surface may stand from the face's.
+        deviation: Length,
+    },
+    /// A freeform face's traced silhouette, within `deviation` of the face's surface's
+    /// silhouette both ways.
+    Traced {
+        /// How far the traced curve may stand from the silhouette.
         deviation: Length,
     },
 }
@@ -159,6 +173,12 @@ pub enum Undecided {
     /// A point on the curve could not be placed inside or outside the face
     /// (`Face::contains_uv` could not tell).
     Classification,
+    /// A freeform face's boundary pcurve is neither a line nor of degree 1, whose
+    /// crossings with a traced silhouette in uv are not found.
+    TrimCurve {
+        /// The edge.
+        edge: EdgeId,
+    },
 }
 
 /// The silhouettes of `body`, in its own coordinates, under `view`.
@@ -173,18 +193,19 @@ pub enum Undecided {
 /// refuses a query; [`HlrError::Curve`] when a curve's coordinates overflow.
 pub fn silhouettes(body: &Brep, view: &View, cx: &mut Cx<'_>) -> Result<Silhouettes, HlrError> {
     let mut budget = cx.budget();
-    of_body(body, view, &mut budget, cx.stop, cx.trace)
+    of_body(&mut Faces::new(body), view, &mut budget, cx.stop, cx.trace)
 }
 
 /// [`silhouettes`] on a budget shared with other bodies.
 pub(crate) fn of_body(
-    body: &Brep,
+    faces: &mut Faces<'_>,
     view: &View,
     budget: &mut Budget,
     stop: &Stop,
     trace: &dyn Trace,
 ) -> Result<Silhouettes, HlrError> {
     trace.event(Event::Phase("hlr.silhouettes"));
+    let body = faces.body();
     let total = body.faces().len() as u64;
     let mut out = Silhouettes {
         curves: Vec::new(),
@@ -193,18 +214,33 @@ pub(crate) fn of_body(
     for (done, face) in (1u64..).zip(body.faces()) {
         stop.check()?;
         budget.charge(1)?;
-        let mut run = Run {
-            face,
-            res: body.resolution(),
-            budget,
-            stop,
-        };
-        match run.face(view)? {
-            Ok(mut curves) => out.curves.append(&mut curves),
-            Err(why) => out.unsupported.push(Unsupported {
-                face: face.id(),
-                why,
-            }),
+        // A plane has none: its closed forms are not asked for here.
+        if !matches!(face.surface(), Surface::Plane(_)) {
+            let found = match faces.state(face, budget, stop)? {
+                // A NURBS face that is no quadric: its silhouette is traced.
+                Err(Why::Freeform) => Run {
+                    face,
+                    res: body.resolution(),
+                    budget,
+                    stop,
+                }
+                .freeform(view)?,
+                Err(why) => Err(*why),
+                Ok(state) => Run {
+                    face,
+                    res: body.resolution(),
+                    budget,
+                    stop,
+                }
+                .face(state, view)?,
+            };
+            match found {
+                Ok(mut curves) => out.curves.append(&mut curves),
+                Err(why) => out.unsupported.push(Unsupported {
+                    face: face.id(),
+                    why,
+                }),
+            }
         }
         trace.event(Event::Progress { done, total });
     }
@@ -241,6 +277,11 @@ impl Silhouette {
             SilhouetteCurve::Torus(t) => {
                 SilhouetteCurve::Torus(t.placed(frame).ok_or(HlrError::Defect {
                     reason: "a placed torus's axes give no frame",
+                })?)
+            }
+            SilhouetteCurve::Traced(t) => {
+                SilhouetteCurve::Traced(t.placed(frame).ok_or(HlrError::Defect {
+                    reason: "a placed traced silhouette's points give no curve",
                 })?)
             }
         };
@@ -302,6 +343,7 @@ fn locate(curve: &SilhouetteCurve, p: Point3) -> (f64, f64) {
             let t = c.angle_of(p);
             (t, p.distance(c.point(t)))
         }
+        SilhouetteCurve::Traced(c) => c.locate(p),
     }
 }
 
@@ -344,8 +386,8 @@ impl Run<'_, '_> {
             s => (s.clone(), Exactness::Exact),
         };
         let tol = match accuracy {
-            Exactness::Exact => tol,
             Exactness::Recognized { deviation } => tol.with_deviation(deviation.mm()),
+            Exactness::Exact | Exactness::Traced { .. } => tol,
         };
         Ok(Ok(Quadric {
             surface,
@@ -356,37 +398,33 @@ impl Run<'_, '_> {
         }))
     }
 
-    /// The face's silhouettes, or why it has none computed.
-    fn face(&mut self, view: &View) -> Result<Result<Vec<Silhouette>, Why>, HlrError> {
-        let face = self.face;
-        let id = face.id();
-        if matches!(face.surface(), Surface::Plane(_)) {
-            return Ok(Ok(Vec::new()));
-        }
-        let q = match self.quadric()? {
-            Ok(q) => q,
-            Err(why) => return Ok(Err(why)),
-        };
+    /// The silhouettes of the face whose closed forms are `state`.
+    fn face(
+        &mut self,
+        state: &FaceState<'_>,
+        view: &View,
+    ) -> Result<Result<Vec<Silhouette>, Why>, HlrError> {
+        let id = self.face.id();
         let Quadric {
             surface,
             accuracy,
             tol,
             fbox,
             uv,
-        } = q;
-        let rims = rims(face, &tol);
-        let candidates = match &surface {
+        } = &state.quadric;
+        let (accuracy, rims) = (*accuracy, &state.rims);
+        let candidates = match surface {
             Surface::Plane(_) => Vec::new(),
-            Surface::Torus(t) => contour::candidates(id, t, view, &rims)?,
-            s => match ruled_or_round(id, s, view, &fbox)? {
+            Surface::Torus(t) => contour::candidates(id, t, view, rims)?,
+            s => match ruled_or_round(id, s, view, fbox)? {
                 Some(c) => c,
                 // A NURBS surface `recognize` left as one, or a kind added later.
-                None => return Ok(Err(Why::Freeform)),
+                None => return self.freeform(view),
             },
         };
         let mut out = Vec::with_capacity(candidates.len());
         for cand in candidates {
-            let on_face = self.trim(&cand, &rims, &uv, &fbox, tol.near(None))?;
+            let on_face = self.trim(&cand, rims, uv, fbox, tol.near(None))?;
             // A candidate wholly off the face is not one of its silhouettes.
             if matches!(&on_face, OnFace::Proved(p) if p.is_empty()) {
                 continue;

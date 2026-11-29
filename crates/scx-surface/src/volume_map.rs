@@ -449,7 +449,8 @@ impl VolumeMap {
     /// The image of `s` when a rule on its kind and frame names one (the module's table);
     /// [`Image::NotExact`] otherwise. `near` is a point of the face on `s`: the unbend takes
     /// the half-plane or cone nappe it lies on, since the other maps elsewhere, and a chain
-    /// carries it through each step.
+    /// carries it through each step. [`VolumeMap::image_over`] gives the in-volume surface
+    /// where no rule names an image.
     #[must_use]
     pub fn image(&self, s: &Surface, near: Point3) -> Image {
         match self {
@@ -493,6 +494,29 @@ fn along_axis(n: [f64; 3], k: usize) -> bool {
         0 => small(b, 1.0) && small(c, 1.0),
         1 => small(a, 1.0) && small(c, 1.0),
         _ => small(a, 1.0) && small(b, 1.0),
+    }
+}
+
+/// Whether a direction's lean `a` off an axis (a component of its unit vector) is within
+/// [`ALIGNED`], judged by the position it moves a point `reach` along the line, against the
+/// size `scale` positions are judged at: `a * reach <= ALIGNED * scale`, and never stricter
+/// than the bare angle test. A short edge far from the origin is built from vertices that
+/// round by `eps |p|`, so its direction leans by `eps |p| / length`, over the angle's
+/// tolerance, yet the far end is within rounding of the axis line (75 §13.75).
+fn leans_within(a: f64, reach: f64, scale: f64) -> bool {
+    let room = if reach > 0.0 { scale / reach } else { 1.0 };
+    a.abs() <= ALIGNED * room.max(1.0)
+}
+
+/// [`along_axis`] for a direction whose points are at most `reach` from the origin it leans
+/// from (a line's span, a circle's radius).
+fn along_axis_over(n: [f64; 3], k: usize, reach: f64, scale: f64) -> bool {
+    let [a, b, c] = n;
+    let ok = |x: f64, y: f64| leans_within(x, reach, scale) && leans_within(y, reach, scale);
+    match k {
+        0 => ok(b, c),
+        1 => ok(a, c),
+        _ => ok(a, b),
     }
 }
 

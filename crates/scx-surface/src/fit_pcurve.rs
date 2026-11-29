@@ -1,0 +1,1088 @@
+// Written for solidcorex. Apache-2.0.
+//! A pcurve fitted to an edge (FT5; 75 §13.54, 77 §2): the 2-D B-spline in a face's uv
+//! whose image on the surface is within an aim of the edge's 3-D curve at the edge's own
+//! parameter, for the curves [`pcurve_of`] has no exact pcurve for.
+//!
+//! [`fit_pcurve`] tries [`pcurve_of`] first and returns its exact pcurve where there is
+//! one; [`spline_pcurve`] always fits (a caller that needs a B-spline: a writer, a
+//! sweep). The fit:
+//!
+//! - **The uv source**: the 3-D curve through the surface's closed-form chart inverse
+//!   ([`OnChart`]), each periodic coordinate unwrapped along the curve as [`pcurve_of`]
+//!   does (a dense walk, each step halved while it turns an eighth of a period) and lifted
+//!   by the straight line through the middle of the band the walk spans. A band half a
+//!   period wide or more is refused ([`PcurveFitError::WideBand`]); a curve meeting the
+//!   axis inside the interval is [`PcurveFitError::CrossesPole`] (the caller splits there).
+//!   An end on the axis (a sphere's pole, a cone's apex) takes the angle's limit along the
+//!   curve there, the azimuth of the curve's tangent leaving the axis into the interval.
+//! - **The fit**: FT3's halving search ([`fit_within_by`]) samples that source in uv and
+//!   fits it by least squares at the edge's parameters, one knot a round at the middle of
+//!   the worst span.
+//! - **The acceptance**: every span of every fit is certified by [`pcurve_edge_gap`], the
+//!   distance in 3-D between the surface's point at the fit and the edge's point at the
+//!   same parameter, to the aim. A fit is returned only when every span is within it
+//!   ([`Ended::Within`]); otherwise [`PcurveFitError::Missed`] holds the last fit made.
+//!
+//! The gap is in 3-D, not in uv: a pcurve's error in uv near a pole moves the surface's
+//! point by next to nothing, and on a cylinder of radius `r` an error in `u` moves it by
+//! `r` times as much as the same error in `v` would on a plane.
+//!
+//! A curve whose certified distance from the surface is past the aim has no pcurve within
+//! it, so that is refused ([`PcurveFitError::OffSurface`]) rather than fitted to the cap.
+//! The distance is asked before the fit when the curve is seen off the surface at a sample
+//! (its nearest point there farther than the aim), and otherwise only if the search ends
+//! short: proving a long curve on the surface costs about as much as the fit's last round.
+//!
+//! On a NURBS face, which has no chart, the uv source is the surface's certified nearest
+//! point ([`Surface::invert`]) at each sample, warm-started from a dense walk along the
+//! curve; the acceptance is the same [`pcurve_edge_gap`]. The NURBS uv has no period: a
+//! closed face's uv meets itself along its seam, so a curve that crosses the seam inside the
+//! interval (or whose nearest point jumps anywhere) is [`PcurveFitError::Jumps`] and the
+//! caller splits there; an end on the seam takes the copy of the seam nearest the rest of
+//! the curve, and an end on a degenerate edge (a pole) takes the coordinate the curve tends
+//! to there. A procedural face is [`PcurveFitError::ProceduralFace`], as its gap is.
+
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use scx_curve::{Chart, Curve, Curve2, OnChart};
+use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::cert::Method;
+use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
+use scx_num::trig::Trig;
+use scx_num::units::Resolution;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
+use scx_nurbs::fit::{
+    CLOSE, Certified, CurveFn, Ended, FitAim, FitError, SpanBound, SpanCertificate, fit_within_by,
+};
+use scx_nurbs::{Approach, NurbsCurve};
+
+use crate::common::Axes;
+use crate::gap::{Aim, Bracket, GapError, Short, curve_surface_gap, pcurve_edge_gap};
+use crate::pcurve::{DENSE, PcurveError, axis_crossing, coord, in_window, pcurve_of, step};
+use crate::{Surface, SurfaceError};
+
+/// The degree a pcurve is fitted at unless the caller asks for another.
+pub const PCURVE_DEGREE: usize = 3;
+
+/// The halvings the walk takes into an end on the axis before it takes the angle's limit
+/// there.
+const POLE_APPROACH: i32 = 8;
+
+/// What a fitted pcurve is asked for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PcurveAim {
+    /// The largest distance, in mm, between the surface's point at the pcurve and the
+    /// edge's point at the same parameter: finite and above zero.
+    pub within: f64,
+    /// The fit's degree, `1..=MAX_DEGREE` ([`PCURVE_DEGREE`] unless asked otherwise).
+    pub degree: usize,
+}
+
+impl PcurveAim {
+    /// A fit to `within` mm at [`PCURVE_DEGREE`].
+    #[must_use]
+    pub const fn within(within: f64) -> Self {
+        Self {
+            within,
+            degree: PCURVE_DEGREE,
+        }
+    }
+}
+
+/// A pcurve fitted within its aim ([`spline_pcurve`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FittedPcurve {
+    /// The pcurve: clamped, of the aim's degree, on the edge's interval, its interior knots
+    /// simple.
+    pub pcurve: Arc<NurbsCurve<2>>,
+    /// Every span and its certified 3-D gap, in order.
+    pub spans: Vec<SpanBound>,
+    /// The largest of the spans' gaps: at most the aim.
+    pub bound: f64,
+    /// How many fits the search made.
+    pub fits: usize,
+}
+
+impl FittedPcurve {
+    /// The pcurve as a [`Curve2`].
+    #[must_use]
+    pub fn curve(&self) -> Curve2 {
+        Curve2::Nurbs(Arc::clone(&self.pcurve))
+    }
+}
+
+/// An edge's pcurve from [`fit_pcurve`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum PcurveFit {
+    /// The exact pcurve ([`pcurve_of`]).
+    Exact(Curve2),
+    /// A B-spline fitted within the aim.
+    Fitted(FittedPcurve),
+}
+
+impl PcurveFit {
+    /// The pcurve.
+    #[must_use]
+    pub fn curve(&self) -> Curve2 {
+        match self {
+            Self::Exact(c) => c.clone(),
+            Self::Fitted(f) => f.curve(),
+        }
+    }
+}
+
+/// Why an edge has no fitted pcurve.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum PcurveFitError {
+    /// The interval is a single parameter or not finite.
+    EmptyInterval {
+        /// Its start.
+        at: f64,
+    },
+    /// The aim's distance is not finite and above zero.
+    Aim {
+        /// The distance given.
+        within: f64,
+    },
+    /// The curve meets the surface's axis (a pole, an apex) at `at`, inside the interval:
+    /// the angle jumps there, so no one pcurve covers it. The caller splits the edge at
+    /// `at`; each part ends on the axis, which the fit takes.
+    CrossesPole {
+        /// The curve's parameter at the axis.
+        at: f64,
+    },
+    /// The curve's certified distance from the surface is past the aim: no pcurve is within
+    /// it.
+    OffSurface {
+        /// The distance's bracket.
+        bracket: Bracket,
+    },
+    /// The face is a procedural surface, whose gap is not built ([`GapError::Procedural`]).
+    ProceduralFace,
+    /// On a NURBS face, the uv of the curve's nearest point jumps at `at`: the curve crosses
+    /// the face's seam (where a closed face's uv meets itself) or a degenerate edge there,
+    /// or its nearest point moves to another sheet. The caller splits the edge at `at`.
+    Jumps {
+        /// The curve's parameter at the jump, to the walk's last halving.
+        at: f64,
+    },
+    /// A search inside the fit (a NURBS face's nearest point, its gap) failed: the
+    /// kernel's own fault.
+    Defect {
+        /// What failed.
+        reason: &'static str,
+    },
+    /// The curve's lifted angle spans a band half a period wide or more about the line
+    /// between its ends, so the lift nearest that line is not the curve's own.
+    WideBand,
+    /// The curve ends on the surface's axis at `at` along it, so the angle there has no
+    /// limit.
+    PoleTangent {
+        /// The curve's parameter at the end.
+        at: f64,
+    },
+    /// The curve, or the uv it lifts to, is not finite at `at`.
+    NotFinite {
+        /// The curve's parameter.
+        at: f64,
+    },
+    /// The fit's own cause ([`fit_within_by`]).
+    Fit(FitError),
+    /// The search stopped (`ended`) before every span came within the aim; `fit` is the last
+    /// fit made, its spans' gaps certified.
+    Missed {
+        /// Why the search stopped.
+        ended: Ended,
+        /// The last fit made.
+        fit: Box<FittedPcurve>,
+    },
+    /// The budget ran out.
+    Exhausted(Exhausted),
+    /// The caller stopped it.
+    Stopped,
+}
+
+impl PcurveFitError {
+    /// The cause's kind (research 62 §10).
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::EmptyInterval { .. }
+            | Self::Aim { .. }
+            | Self::CrossesPole { .. }
+            | Self::Jumps { .. }
+            | Self::OffSurface { .. }
+            | Self::NotFinite { .. } => ErrorKind::Refused,
+            Self::ProceduralFace
+            | Self::WideBand
+            | Self::PoleTangent { .. }
+            | Self::Missed { .. } => ErrorKind::Unsupported,
+            Self::Fit(e) => e.kind(),
+            Self::Defect { .. } => ErrorKind::Defect,
+            Self::Exhausted(_) => ErrorKind::Exhausted,
+            Self::Stopped => ErrorKind::Cancelled,
+        }
+    }
+
+    /// The cause's stable name (62 D6).
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::EmptyInterval { .. } => "fit_pcurve_interval_empty",
+            Self::Aim { .. } => "fit_pcurve_bad_aim",
+            Self::CrossesPole { .. } => "fit_pcurve_crosses_pole",
+            Self::OffSurface { .. } => "fit_pcurve_off_surface",
+            Self::ProceduralFace => "fit_pcurve_procedural_face",
+            Self::Jumps { .. } => "fit_pcurve_jumps",
+            Self::Defect { .. } => "fit_pcurve_defect",
+            Self::WideBand => "fit_pcurve_wide_band",
+            Self::PoleTangent { .. } => "fit_pcurve_pole_tangent",
+            Self::NotFinite { .. } => "fit_pcurve_not_finite",
+            Self::Fit(e) => e.name(),
+            Self::Missed { .. } => "fit_pcurve_missed",
+            Self::Exhausted(_) => "fit_pcurve_exhausted",
+            Self::Stopped => "fit_pcurve_stopped",
+        }
+    }
+}
+
+impl core::fmt::Display for PcurveFitError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::EmptyInterval { at } => write!(f, "pcurve interval at {at} is empty"),
+            Self::Aim { within } => write!(f, "pcurve aim {within} is not a positive distance"),
+            Self::CrossesPole { at } => write!(f, "curve crosses the surface's axis at {at}"),
+            Self::OffSurface { bracket } => write!(
+                f,
+                "curve is at least {} mm from the surface, past the aim",
+                bracket.lower()
+            ),
+            Self::ProceduralFace => f.write_str("pcurve fit on a procedural face is not built"),
+            Self::Jumps { at } => write!(f, "curve's uv on the NURBS face jumps at {at}"),
+            Self::Defect { reason } => write!(f, "pcurve fit failed inside: {reason}"),
+            Self::WideBand => f.write_str("curve's angle spans half a period or more"),
+            Self::PoleTangent { at } => write!(f, "curve leaves the axis along it at {at}"),
+            Self::NotFinite { at } => write!(f, "curve or its uv is not finite at {at}"),
+            Self::Fit(e) => write!(f, "pcurve fit: {e}"),
+            Self::Missed { ended, fit } => write!(
+                f,
+                "pcurve fit stopped ({ended:?}) at a gap of {} mm",
+                fit.bound
+            ),
+            Self::Exhausted(_) => f.write_str("pcurve fit ran out of budget"),
+            Self::Stopped => f.write_str("pcurve fit was stopped"),
+        }
+    }
+}
+
+impl std::error::Error for PcurveFitError {}
+
+impl From<FitError> for PcurveFitError {
+    fn from(e: FitError) -> Self {
+        match e {
+            FitError::Exhausted(x) => Self::Exhausted(x),
+            FitError::Stopped(_) => Self::Stopped,
+            e => Self::Fit(e),
+        }
+    }
+}
+
+impl From<SurfaceError> for PcurveFitError {
+    fn from(e: SurfaceError) -> Self {
+        match e {
+            SurfaceError::Exhausted(x) => Self::Exhausted(x),
+            SurfaceError::Stopped => Self::Stopped,
+            SurfaceError::Defect { reason } => Self::Defect { reason },
+            // The inversion returns no other cause.
+            _ => Self::Defect {
+                reason: "a NURBS face's nearest point failed",
+            },
+        }
+    }
+}
+
+impl From<GapError> for PcurveFitError {
+    fn from(e: GapError) -> Self {
+        match e {
+            GapError::Undecided {
+                why: Short::Exhausted(x),
+                ..
+            } => Self::Exhausted(x),
+            GapError::Undecided {
+                why: Short::Stopped,
+                ..
+            } => Self::Stopped,
+            GapError::Undecided {
+                why: Short::Defect(reason),
+                ..
+            } => Self::Defect { reason },
+            GapError::Procedural => Self::ProceduralFace,
+            GapError::BadAim { value } => Self::Aim { within: value },
+            // Precision is a span's floor, taken where the gap is read; the rest is the
+            // range's or the geometry's overflow.
+            GapError::Undecided { .. } | GapError::NotFinite => Self::NotFinite { at: f64::NAN },
+        }
+    }
+}
+
+/// The pcurve of `curve` over `over` on `surface`: [`pcurve_of`]'s exact pcurve where it
+/// has one (within `res`), and otherwise [`spline_pcurve`]'s fit within `aim`.
+///
+/// # Errors
+///
+/// [`PcurveFitError::EmptyInterval`] and [`PcurveFitError::CrossesPole`] as [`pcurve_of`]
+/// refuses them; otherwise those of [`spline_pcurve`].
+pub fn fit_pcurve(
+    curve: &Curve,
+    surface: &Surface,
+    over: Extent1d,
+    aim: PcurveAim,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<PcurveFit, PcurveFitError> {
+    match pcurve_of(curve, surface, over, res) {
+        Ok(exact) => Ok(PcurveFit::Exact(exact)),
+        Err(PcurveError::EmptyInterval { at }) => Err(PcurveFitError::EmptyInterval { at }),
+        Err(PcurveError::CrossesPole { at }) => Err(PcurveFitError::CrossesPole { at }),
+        // Off the surface by more than `res` but perhaps within the aim, a pair with no
+        // closed form, a closed form that misses, a chart check undecided: fit.
+        Err(_) => {
+            spline_pcurve(curve, surface, over, aim, res, budget, stop).map(PcurveFit::Fitted)
+        }
+    }
+}
+
+/// A B-spline pcurve of `curve` over `over` on `surface`, its image within `aim.within` of
+/// the curve at every parameter, certified span by span by [`pcurve_edge_gap`] (the module
+/// docs). `res` is the distance within which the curve meets the surface's axis.
+///
+/// The budget is charged one unit for each sample of the source and each point the gap
+/// evaluates.
+///
+/// # Errors
+///
+/// [`PcurveFitError::EmptyInterval`], [`PcurveFitError::Aim`] for the request;
+/// [`PcurveFitError::ProceduralFace`]; [`PcurveFitError::OffSurface`] for a curve farther than
+/// the aim from the surface; [`PcurveFitError::CrossesPole`], [`PcurveFitError::WideBand`],
+/// [`PcurveFitError::PoleTangent`], [`PcurveFitError::NotFinite`], [`PcurveFitError::Jumps`]
+/// for the uv source;
+/// [`PcurveFitError::Missed`] when the search stops short of the aim;
+/// [`PcurveFitError::Fit`] for the fit's own causes; [`PcurveFitError::Defect`] where a
+/// search inside fails; [`PcurveFitError::Exhausted`] and [`PcurveFitError::Stopped`].
+pub fn spline_pcurve(
+    curve: &Curve,
+    surface: &Surface,
+    over: Extent1d,
+    aim: PcurveAim,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<FittedPcurve, PcurveFitError> {
+    let (lo, hi) = (over.min(), over.max());
+    if !(lo.is_finite() && hi.is_finite() && lo < hi) {
+        return Err(PcurveFitError::EmptyInterval { at: lo });
+    }
+    let within = aim.within;
+    if !(within.is_finite() && within > 0.0) {
+        return Err(PcurveFitError::Aim { within });
+    }
+    if matches!(surface, Surface::Procedural(_)) {
+        return Err(PcurveFitError::ProceduralFace);
+    }
+    // A curve seen off the surface past the aim (or where its nearest point is not found)
+    // is asked at once whether it is off past the aim, before any fit is made.
+    if seen_off(curve, surface, over, within, budget, stop) {
+        off_surface(curve, over, surface, within, budget, stop)?;
+    }
+    let tol = res.approx().mm();
+    let fit_aim = FitAim {
+        within,
+        degree: aim.degree,
+        start: None,
+        end: None,
+    };
+    let mut gap = EdgeGap { surface, curve };
+    let fitted = match (surface, surface.chart()) {
+        (_, Some(chart)) => {
+            let source = UvSource::new(curve, surface, chart, over, tol)?;
+            fit_within_by(&source, &fit_aim, &mut gap, budget, stop)?
+        }
+        (Surface::Nurbs(n), None) => {
+            let source = InverseSource::new(curve, surface, n.domain(), over, tol, budget, stop)?;
+            let fitted = fit_within_by(&source, &fit_aim, &mut gap, budget, stop);
+            // The inversions' work, charged once the fit is made (its samples cannot
+            // charge the caller's budget as they go).
+            let (fault, used) = source.finish();
+            if let Some(e) = fault {
+                return Err(e);
+            }
+            budget.charge(used).map_err(PcurveFitError::Exhausted)?;
+            fitted?
+        }
+        _ => return Err(PcurveFitError::ProceduralFace),
+    };
+    let fit = FittedPcurve {
+        pcurve: Arc::new(fitted.curve),
+        spans: fitted.spans,
+        bound: fitted.bound,
+        fits: fitted.fits,
+    };
+    if fitted.ended == Ended::Within {
+        return Ok(fit);
+    }
+    // A search that ends short on a curve off the surface past the aim is refused for that.
+    off_surface(curve, over, surface, within, budget, stop)?;
+    Err(PcurveFitError::Missed {
+        ended: fitted.ended,
+        fit: Box::new(fit),
+    })
+}
+
+/// The points along the curve at which it is first looked at against the surface.
+const SEEN_OFF: u32 = 64;
+
+/// Whether the curve is seen off the surface past `within` at one of [`SEEN_OFF`] points
+/// over `over`, or at one whose nearest point on the surface is not found: either way the
+/// certified gap is asked at once ([`off_surface`]). Proving a long curve on the surface
+/// costs about as much as a fit's last round, so a curve seen on it is proved only if its
+/// search ends short.
+fn seen_off(
+    curve: &Curve,
+    surface: &Surface,
+    over: Extent1d,
+    within: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> bool {
+    for i in 0..=SEEN_OFF {
+        let s = f64::from(i) / f64::from(SEEN_OFF);
+        let p = curve.point(over.min() * (1.0 - s) + over.max() * s);
+        let Ok(foot) = surface.invert(p, None, None, budget, stop) else {
+            return true;
+        };
+        if (surface.point(foot.into_foot().at) - p).length() > within {
+            return true;
+        }
+    }
+    false
+}
+
+/// [`PcurveFitError::OffSurface`] for a curve off the surface past `within` over `over`, as
+/// no pcurve's image is nearer the curve than the surface is; `Ok` otherwise (on it, or
+/// undecided at the rounding).
+fn off_surface(
+    curve: &Curve,
+    over: Extent1d,
+    surface: &Surface,
+    within: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), PcurveFitError> {
+    match curve_surface_gap(curve, &over, surface, Aim::Against(within), budget, stop) {
+        Ok(bracket) if bracket.exceeds(within) == Some(true) => {
+            Err(PcurveFitError::OffSurface { bracket })
+        }
+        Ok(_)
+        | Err(GapError::Undecided {
+            why: Short::Precision,
+            ..
+        }) => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The uv a fit follows: the curve through the chart ([`OnChart`]), the angle at an end on
+/// the axis taken as its limit there.
+struct UvSource {
+    on_chart: OnChart,
+    over: Extent1d,
+    breaks: Vec<f64>,
+    /// The lifted uv at the start and at the end where that end is on the axis: the angle's
+    /// limit there and the other coordinate's own value (the chart's lift of an axis point
+    /// is not finite).
+    limits: [Option<Point2>; 2],
+}
+
+impl UvSource {
+    fn new(
+        curve: &Curve,
+        surface: &Surface,
+        chart: Chart,
+        over: Extent1d,
+        tol: f64,
+    ) -> Result<Self, PcurveFitError> {
+        let axes = Axes::new(chart.frame(), chart.sense());
+        let off_axis = |t: f64| {
+            let (x, y, _) = axes.local(curve.point(t));
+            fmath::hypot(x, y)
+        };
+        let (lo, hi) = (over.min(), over.max());
+        let ts: [f64; DENSE] = core::array::from_fn(|i| match i {
+            0 => lo,
+            i if i == DENSE - 1 => hi,
+            i => lo + (hi - lo) * (i as f64 / (DENSE - 1) as f64),
+        });
+        let points = ts.map(|t| curve.point(t));
+        if let Some((&t, _)) = ts
+            .iter()
+            .zip(&points)
+            .find(|(_, p)| !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()))
+        {
+            return Err(PcurveFitError::NotFinite { at: t });
+        }
+        let axis = !matches!(surface, Surface::Plane(_) | Surface::Cylinder(_));
+        let on_axis = [axis && off_axis(lo) <= tol, axis && off_axis(hi) <= tol];
+        if axis && let Some(at) = axis_crossing(&ts, &points, &axes, off_axis, tol) {
+            return Err(PcurveFitError::CrossesPole { at });
+        }
+        let periods = chart.periods();
+        let windows = [surface.domain().u, surface.domain().v];
+        let first = chart.inverse(curve.point(lo));
+        let mut start = [first.x, first.y];
+        if on_axis[0] {
+            start[0] = limit_u(curve, &chart, &axes, lo, Approach::Above)?;
+        }
+        for ((s, w), p) in start.iter_mut().zip(windows).zip(periods) {
+            if p.is_some() {
+                *s = in_window(*s, w);
+            }
+        }
+        let mut walk: Vec<(f64, [f64; 2])> = vec![(lo, start)];
+        let last = if on_axis[1] { DENSE - 2 } else { DENSE - 1 };
+        for (&t, &p) in ts.iter().zip(&points).take(last + 1).skip(1) {
+            let (t0, at0) = walk.last().copied().unwrap_or((lo, start));
+            step(&chart, curve, periods, (t0, at0), (t, p), 0, &mut walk);
+        }
+        if on_axis[1] {
+            // Into the end by halvings, then the angle's limit there, the period's copy
+            // nearest the last.
+            let from = walk.last().map_or(lo, |w| w.0);
+            for k in 1..=POLE_APPROACH {
+                let t = hi - (hi - from) * fmath::powi(0.5, k);
+                let (t0, at0) = walk.last().copied().unwrap_or((lo, start));
+                if t > t0 {
+                    step(
+                        &chart,
+                        curve,
+                        periods,
+                        (t0, at0),
+                        (t, curve.point(t)),
+                        0,
+                        &mut walk,
+                    );
+                }
+            }
+            let (_, prev) = walk.last().copied().unwrap_or((lo, start));
+            let raw = chart.inverse(curve.point(hi));
+            let mut at = [limit_u(curve, &chart, &axes, hi, Approach::Below)?, raw.y];
+            for ((a, &b), p) in at.iter_mut().zip(&prev).zip(periods) {
+                if let Some(p) = p {
+                    *a = nearest(*a, b, p);
+                }
+            }
+            walk.push((hi, at));
+        }
+        let end = walk.last().map_or(start, |w| w.1);
+        let mut reference = [start, end];
+        for (k, p) in periods.iter().enumerate() {
+            let Some(p) = *p else { continue };
+            let (a, b) = (coord(start, k), coord(end, k));
+            let (low, high) = walk
+                .iter()
+                .fold((0.0_f64, 0.0_f64), |(low, high), &(t, at)| {
+                    let d = coord(at, k) - (a + (b - a) * ((t - lo) / (hi - lo)));
+                    (low.min(d), high.max(d))
+                });
+            let band = high - low;
+            if band.is_nan() || band >= 0.5 * p {
+                return Err(PcurveFitError::WideBand);
+            }
+            let mid = 0.5 * (low + high);
+            for r in &mut reference {
+                if let Some(c) = r.get_mut(k) {
+                    *c += mid;
+                }
+            }
+        }
+        let [r0, r1] = reference.map(|r| Point2::new(r[0], r[1]));
+        let on_chart = OnChart::new(curve.clone(), chart, over, [r0, r1])
+            .map_err(|_| PcurveFitError::NotFinite { at: lo })?;
+        // The limits, lifted as the chart lifts the rest: nearest the reference line.
+        let lift = |at: [f64; 2], r: Point2| {
+            let [pu, pv] = periods.map(|p| p.unwrap_or(0.0));
+            Point2::new(nearest(at[0], r.x, pu), nearest(at[1], r.y, pv))
+        };
+        let limits = [
+            on_axis[0].then(|| lift(start, r0)),
+            on_axis[1].then(|| lift(end, r1)),
+        ];
+        let breaks = match curve {
+            Curve::Nurbs(n) => n
+                .knots()
+                .iter()
+                .copied()
+                .filter(|&k| lo < k && k < hi)
+                .collect(),
+            _ => Vec::new(),
+        };
+        Ok(Self {
+            on_chart,
+            over,
+            breaks,
+            limits,
+        })
+    }
+}
+
+impl CurveFn<2> for UvSource {
+    fn domain(&self) -> Extent1d {
+        self.over
+    }
+
+    fn breaks(&self) -> &[f64] {
+        &self.breaks
+    }
+
+    fn eval<T: Trig>(&self, t: T) -> [T; 2] {
+        let (a, b) = t.ends();
+        let end = |k: usize| {
+            self.limits.get(k).copied().flatten().filter(|_| {
+                a == b
+                    && a == if k == 0 {
+                        self.over.min()
+                    } else {
+                        self.over.max()
+                    }
+            })
+        };
+        if let Some(uv) = end(0).or_else(|| end(1)) {
+            [T::lift(uv.x), T::lift(uv.y)]
+        } else {
+            let p = self.on_chart.point_over(t);
+            [p.x, p.y]
+        }
+    }
+}
+
+/// The halvings the walk takes between two samples of a NURBS face's inverse whose uv jump
+/// before it calls the jump [`PcurveFitError::Jumps`].
+const JUMP_HALVINGS: usize = 40;
+
+/// The largest step of a walk on a NURBS face, as a part of the domain's width in each
+/// direction: a longer one is halved.
+const JUMP: f64 = 0.125;
+
+/// A partial of the surface at most this part of the other's length is a degenerate edge
+/// there (a pole): the coordinate along it is the curve's limit, not the inverse's.
+const DEGENERATE: f64 = 1e-9;
+
+/// The uv a fit follows on a NURBS face: the nearest point of the surface to the curve at
+/// each sample ([`Surface::invert`]), warm-started from the walk's uv at that parameter.
+///
+/// The inverse is a search that can run out or be stopped, while a fit's sample cannot
+/// fail: the inversions charge a budget of their own (the caller's remaining at the start),
+/// the first failure is kept and the sample is NaN (which ends the fit), and
+/// [`InverseSource::finish`] hands both back.
+struct InverseSource<'a> {
+    curve: &'a Curve,
+    surface: &'a Surface,
+    domain: [Extent1d; 2],
+    /// The directions in which the face's uv closes on itself (its seam).
+    closed: [bool; 2],
+    over: Extent1d,
+    breaks: Vec<f64>,
+    /// The dense walk, every step under [`JUMP`].
+    walk: Vec<(f64, Point2)>,
+    budget: Mutex<Budget>,
+    stop: &'a Stop,
+    fault: Mutex<Option<PcurveFitError>>,
+}
+
+impl<'a> InverseSource<'a> {
+    fn new(
+        curve: &'a Curve,
+        surface: &'a Surface,
+        domain: scx_num::extent2d::Extent2d,
+        over: Extent1d,
+        tol: f64,
+        budget: &Budget,
+        stop: &'a Stop,
+    ) -> Result<Self, PcurveFitError> {
+        let domain = [domain.x_interval(), domain.y_interval()];
+        let closed = [0, 1].map(|k| closes(surface, domain, k, tol));
+        let breaks = match curve {
+            Curve::Nurbs(n) => {
+                let (lo, hi) = (over.min(), over.max());
+                n.knots()
+                    .iter()
+                    .copied()
+                    .filter(|&k| lo < k && k < hi)
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+        let mut source = Self {
+            curve,
+            surface,
+            domain,
+            closed,
+            over,
+            breaks,
+            walk: Vec::new(),
+            budget: Mutex::new(Budget::new(budget.remaining())),
+            stop,
+            fault: Mutex::new(None),
+        };
+        source.walk = source.walk()?;
+        Ok(source)
+    }
+
+    /// The inversions' first failure and their work.
+    fn finish(&self) -> (Option<PcurveFitError>, u64) {
+        (lock(&self.fault).take(), lock(&self.budget).used())
+    }
+
+    /// The uv of the curve's nearest point at `t`, from `near`, each coordinate on a seam
+    /// taken as the copy nearest `near`'s.
+    fn foot(&self, t: f64, near: Option<Point2>) -> Result<Point2, PcurveFitError> {
+        let q = self.curve.point(t);
+        if !(q.x.is_finite() && q.y.is_finite() && q.z.is_finite()) {
+            return Err(PcurveFitError::NotFinite { at: t });
+        }
+        let inv = self
+            .surface
+            .invert(q, near, None, &mut lock(&self.budget), self.stop)?;
+        let uv = inv.into_foot().at;
+        if !(uv.x.is_finite() && uv.y.is_finite()) {
+            return Err(PcurveFitError::NotFinite { at: t });
+        }
+        Ok(near.map_or(uv, |near| self.seam_nearest(uv, near)))
+    }
+
+    /// `uv` with each coordinate on a closed direction's seam moved to the seam's copy
+    /// nearest `near`.
+    fn seam_nearest(&self, uv: Point2, near: Point2) -> Point2 {
+        let mut c = [uv.x, uv.y];
+        let n = [near.x, near.y];
+        for (k, x) in c.iter_mut().enumerate() {
+            let (Some(&closed), Some(d), Some(&m)) =
+                (self.closed.get(k), self.domain.get(k), n.get(k))
+            else {
+                continue;
+            };
+            let (a, b) = (d.min(), d.max());
+            if closed && (*x == a || *x == b) {
+                *x = if (m - a).abs() <= (b - m).abs() { a } else { b };
+            }
+        }
+        Point2::new(c[0], c[1])
+    }
+
+    /// At an end `t` whose uv lies on a degenerate edge, the coordinate along that edge
+    /// taken from the curve [`POLE_APPROACH`] halvings toward `inner`.
+    fn end_foot(&self, t: f64, inner: f64, near: Option<Point2>) -> Result<Point2, PcurveFitError> {
+        let uv = self.foot(t, near)?;
+        let side = [Approach::Above, Approach::Above];
+        let jet = self.surface.jet::<1>(uv, side);
+        let (Some(su), Some(sv)) = (jet.get(1, 0), jet.get(0, 1)) else {
+            return Ok(uv);
+        };
+        let (lu, lv) = (su.length(), sv.length());
+        let flat = [lu <= DEGENERATE * lv, lv <= DEGENERATE * lu];
+        if !(flat[0] || flat[1]) {
+            return Ok(uv);
+        }
+        let toward = t + (inner - t) * fmath::powi(0.5, POLE_APPROACH);
+        let approach = self.foot(toward, Some(uv))?;
+        Ok(Point2::new(
+            if flat[0] { approach.x } else { uv.x },
+            if flat[1] { approach.y } else { uv.y },
+        ))
+    }
+
+    /// The longest of a step's moves, as a part of the domain's width.
+    fn step_size(&self, a: Point2, b: Point2) -> f64 {
+        let [du, dv] = self.domain.map(|d| d.max() - d.min());
+        ((b.x - a.x).abs() / du).max((b.y - a.y).abs() / dv)
+    }
+
+    /// The dense walk: [`DENSE`] samples, each step longer than [`JUMP`] halved.
+    fn walk(&self) -> Result<Vec<(f64, Point2)>, PcurveFitError> {
+        let (lo, hi) = (self.over.min(), self.over.max());
+        let ts: [f64; DENSE] = core::array::from_fn(|i| match i {
+            0 => lo,
+            i if i == DENSE - 1 => hi,
+            i => lo + (hi - lo) * (i as f64 / (DENSE - 1) as f64),
+        });
+        let (t1, tn) = (ts[1], ts[DENSE - 2]);
+        // The start's seam copy is the one nearest the next sample's.
+        let first = self.end_foot(lo, t1, None)?;
+        let next = self.foot(t1, Some(first))?;
+        let first = self.seam_nearest(first, next);
+        let mut walk = vec![(lo, first)];
+        for (i, &t) in ts.iter().enumerate().skip(1) {
+            let (t0, a) = walk.last().copied().unwrap_or((lo, first));
+            let b = if i == DENSE - 1 {
+                self.end_foot(hi, tn, Some(a))?
+            } else {
+                self.foot(t, Some(a))?
+            };
+            self.bridge((t0, a), (t, b), &mut walk)?;
+        }
+        Ok(walk)
+    }
+
+    /// Pushes `b` after `a` with the halvings between them that keep each step under
+    /// [`JUMP`].
+    fn bridge(
+        &self,
+        a: (f64, Point2),
+        b: (f64, Point2),
+        walk: &mut Vec<(f64, Point2)>,
+    ) -> Result<(), PcurveFitError> {
+        let mut pending = vec![(b, 0usize)];
+        let mut from = a;
+        while let Some((to, depth)) = pending.pop() {
+            if self.step_size(from.1, to.1) <= JUMP {
+                walk.push(to);
+                from = to;
+                continue;
+            }
+            let t = 0.5 * (from.0 + to.0);
+            if depth >= JUMP_HALVINGS || !(from.0 < t && t < to.0) {
+                return Err(PcurveFitError::Jumps { at: t });
+            }
+            let mid = (t, self.foot(t, Some(from.1))?);
+            pending.push((to, depth + 1));
+            pending.push((mid, depth + 1));
+        }
+        Ok(())
+    }
+
+    /// The walk's uv at `t`, between its samples by the straight line.
+    fn guess(&self, t: f64) -> Option<Point2> {
+        let i = self.walk.partition_point(|w| w.0 <= t);
+        let (t1, b) = *self.walk.get(i)?;
+        let (t0, a) = *self.walk.get(i.checked_sub(1)?)?;
+        let s = if t1 > t0 { (t - t0) / (t1 - t0) } else { 0.0 };
+        Some(a + (b - a) * s)
+    }
+}
+
+/// The face's uv closes on itself in direction `k`: its boundary curves at the two ends of
+/// `k` meet within `tol` at every one of a few samples across.
+fn closes(surface: &Surface, domain: [Extent1d; 2], k: usize, tol: f64) -> bool {
+    let (Some(along), Some(across)) = (domain.get(k), domain.get(1 - k)) else {
+        return false;
+    };
+    (0..=8).all(|i| {
+        let s = across.min() + (across.max() - across.min()) * (f64::from(i) / 8.0);
+        let at = |x: f64| {
+            if k == 0 {
+                Point2::new(x, s)
+            } else {
+                Point2::new(s, x)
+            }
+        };
+        let (p, q) = (
+            surface.point(at(along.min())),
+            surface.point(at(along.max())),
+        );
+        p.distance(q) <= tol
+    })
+}
+
+/// The cell's value. Only a panic while held poisons it, and the search is then over.
+fn lock<T>(cell: &Mutex<T>) -> MutexGuard<'_, T> {
+    cell.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl CurveFn<2> for InverseSource<'_> {
+    fn domain(&self) -> Extent1d {
+        self.over
+    }
+
+    fn breaks(&self) -> &[f64] {
+        &self.breaks
+    }
+
+    /// At a parameter, the nearest point's uv. The inverse is a search taken at points: over
+    /// an interval or a jet it is NaN (no enclosure), which the plugged search never asks
+    /// for (no end direction is held).
+    fn eval<T: Trig>(&self, t: T) -> [T; 2] {
+        let nan = [T::lift(f64::NAN), T::lift(f64::NAN)];
+        let (a, b) = t.ends();
+        if a != b || lock(&self.fault).is_some() {
+            return nan;
+        }
+        let ends = (self.walk.first(), self.walk.last());
+        let at = match ends {
+            (Some(&(lo, uv)), _) if a == lo => Ok(uv),
+            (_, Some(&(hi, uv))) if a == hi => Ok(uv),
+            _ => self.foot(a, self.guess(a)),
+        };
+        match at {
+            Ok(uv) => [T::lift(uv.x), T::lift(uv.y)],
+            Err(e) => {
+                lock(&self.fault).get_or_insert(e);
+                nan
+            }
+        }
+    }
+}
+
+/// `a` moved by whole periods `p` nearest `b`; `a` for no period.
+fn nearest(a: f64, b: f64, p: f64) -> f64 {
+    if p > 0.0 {
+        a + p * ((b - a) / p).round()
+    } else {
+        a
+    }
+}
+
+/// The principal `u` the curve's angle tends to at `t`, an end on the axis: the azimuth of
+/// its tangent's part across the axis, pointing into the interval (`side`
+/// [`Approach::Above`] at the start, [`Approach::Below`] at the end).
+fn limit_u(
+    curve: &Curve,
+    chart: &Chart,
+    axes: &Axes,
+    t: f64,
+    side: Approach,
+) -> Result<f64, PcurveFitError> {
+    let d = curve.jet::<1>(t, side).d[0];
+    let sign = if matches!(side, Approach::Below) {
+        -1.0
+    } else {
+        1.0
+    };
+    let (x, y) = (sign * d.dot(axes.x), sign * d.dot(axes.y));
+    let across = fmath::hypot(x, y);
+    // Along the axis to within rounding of the tangent's length: no limit.
+    if across.is_nan() || across <= 1e-12 * d.length() {
+        return Err(PcurveFitError::PoleTangent { at: t });
+    }
+    let p: Point3 = axes.o + axes.x * (x / across) + axes.y * (y / across);
+    let u = chart.inverse(p).x;
+    if u.is_finite() {
+        Ok(u)
+    } else {
+        Err(PcurveFitError::NotFinite { at: t })
+    }
+}
+
+/// The certificate: every span's 3-D gap between the surface at the fit and the edge.
+struct EdgeGap<'a> {
+    surface: &'a Surface,
+    curve: &'a Curve,
+}
+
+/// The samples inside each span at which a round is first looked at.
+const SEEN: u32 = 16;
+
+impl EdgeGap<'_> {
+    /// The largest distance seen at [`SEEN`] points inside `span` between the surface at
+    /// the pcurve and the edge, less its rounding: a distance the span is known to reach.
+    fn seen(
+        &self,
+        pcurve: &Curve2,
+        span: &Extent1d,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<f64, PcurveFitError> {
+        stop.check().map_err(|_| PcurveFitError::Stopped)?;
+        budget
+            .charge(u64::from(SEEN))
+            .map_err(PcurveFitError::Exhausted)?;
+        let mut most = 0.0_f64;
+        for i in 1..=SEEN {
+            let s = (f64::from(i) - 0.5) / f64::from(SEEN);
+            let t = span.min() * (1.0 - s) + span.max() * s;
+            let (p, q) = (self.surface.point(pcurve.point(t)), self.curve.point(t));
+            let d = (p - q).length();
+            // Each point is a few roundings from the true one, relative to its size.
+            let rounding = 64.0
+                * f64::EPSILON
+                * (p - Point3::ORIGIN)
+                    .length()
+                    .max((q - Point3::ORIGIN).length())
+                    .max(1.0);
+            if d.is_finite() {
+                most = most.max(d - rounding);
+            }
+        }
+        Ok(most)
+    }
+}
+
+impl SpanCertificate<2> for EdgeGap<'_> {
+    type Error = PcurveFitError;
+
+    fn certify(
+        &mut self,
+        fit: &NurbsCurve<2>,
+        spans: &[Extent1d],
+        within: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<Certified>, PcurveFitError> {
+        let pcurve = Curve2::Nurbs(Arc::new(fit.clone()));
+        // A round some span of which is seen past the aim at a sample is not the last: the
+        // search halves the span seen furthest past, so the round is not certified (its
+        // bounds are left infinite, which they are).
+        let mut seen = Vec::with_capacity(spans.len());
+        for span in spans {
+            seen.push(self.seen(&pcurve, span, budget, stop)?);
+        }
+        if seen.iter().any(|&d| d > within) {
+            return Ok(seen
+                .into_iter()
+                .map(|lower| Certified {
+                    bound: f64::INFINITY,
+                    lower,
+                    method: Method::Interval,
+                    floor: false,
+                })
+                .collect());
+        }
+        // Within the aim, or past it, or straddling it in a bracket an eighth of it wide:
+        // a straddling span is halved, not refined to the rounding. A span decided past
+        // keeps the lower end, which ranks it (its upper end may be left infinite).
+        let aim = Aim::Decide {
+            allowance: within,
+            width: CLOSE * within,
+        };
+        spans
+            .iter()
+            .map(|span| {
+                match pcurve_edge_gap(self.surface, &pcurve, self.curve, span, aim, budget, stop) {
+                    Ok(b) => Ok(Certified {
+                        bound: b.upper(),
+                        lower: b.lower(),
+                        method: Method::Interval,
+                        floor: false,
+                    }),
+                    Err(GapError::Undecided {
+                        reached,
+                        why: Short::Precision,
+                    }) => Ok(Certified {
+                        bound: reached.upper(),
+                        lower: reached.lower(),
+                        method: Method::Interval,
+                        floor: true,
+                    }),
+                    Err(e) => Err(e.into()),
+                }
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+#[path = "fit_pcurve_tests.rs"]
+mod tests;
