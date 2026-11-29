@@ -2,8 +2,10 @@
 // `Fillet::signed_height`, `value`, `value_and_slope`, `enclosure`, `separation`, `keeps`,
 // `higher`) and `solidcore/crates/solidcore/src/teeth/bound.rs` (`half_width`, `taylor`,
 // `taylor_from_end`) at commit 03e16c9ee766de5b9b1ced845e5149d62ff493b8.
-// Upstream record (none at the pin; involute.rs's first module-doc paragraph, verbatim):
+// Upstream record (involute.rs has none at the pin, so its first module-doc paragraph, then
+// bound.rs's record, verbatim):
 // Involute splines: the teeth of the shaft and the tooth spaces of its hub.
+// Not upstream: SolidCraft's tooth outlines (see [`crate::teeth`]). No recursion.
 // Changes: the test's function is evaluated through the fillet's one generic evaluator over
 // `Ivl` (a point) and `Jet2` (the value and slope at a point; the second derivative over a
 // stretch), where the pin hand-wrote `local` (the unturned vectors of `P`, `P'`, `P''`) and
