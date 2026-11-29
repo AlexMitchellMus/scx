@@ -5130,7 +5130,7 @@ The fit:
 - Removed on purpose: the `NurbsFace` refusal assertion in `refusals_are_typed` (it proved a
   NURBS face was `Unsupported` before FT4; FT5's NURBS arm lifts it).
 
-**Counts** (release, single thread, but on a host at load 22, so ms are indicative and units
+**Counts** (release, one test run alone, but on a host at load 22, so ms are indicative and units
 exact; one fit per span, the pin's search):
 
 | case | aim | spans | units | ms |
