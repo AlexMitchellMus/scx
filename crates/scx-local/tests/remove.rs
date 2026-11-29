@@ -33,7 +33,7 @@ fn boundary(b: &Brep, gone: &[FaceId]) -> Vec<EdgeId> {
         .filter(|e| {
             e.fins().any(|f| gone.contains(&f.face)) && e.fins().any(|f| !gone.contains(&f.face))
         })
-        .map(|e| e.id())
+        .map(scx_brep::Edge::id)
         .collect()
 }
 

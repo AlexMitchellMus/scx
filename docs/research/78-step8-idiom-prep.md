@@ -1518,3 +1518,131 @@ Recommendation: step 8 matches the pin's forms.
   planes and cylinders (Q6), or 3MF (Q7, deferred).
 - It did not check the testkit's recipes for step-8 coverage. LO10, ME10, SH7 and TA5 add what is
   missing.
+
+## LO2 and LO7 as built (11-29)
+
+Branch `lo2`. `scx-local` has its first code: `remove.rs` (LO2), `untrim.rs` (LO7) and `error.rs`.
+Dependencies added: scx-brep, scx-make, scx-num and scx-surface (normal); scx-check, scx-curve,
+scx-mass, scx-nurbs, scx-nurbs-surface and scx-planar (dev). `layers.txt` lists crates in order
+and has no edge table, so it needed no edit; `cargo xtask layers` passes. 01's edge row for
+`scx-local` already names make, brep and surface.
+
+### What was built
+
+- **`remove_faces(&Brep, &[FaceId], &mut Cx) -> Result<Removal, LocalError>`.** One `Draft` from
+  `body.edit()`:
+  1. `Draft::remove_face` for each face named;
+  2. the edges only those faces used go, and the vertices only those edges ended at;
+  3. what is left becomes a sheet: both sides of each face are put in one shell of the outside
+     region (one shell for each connected piece), and the solid and void regions and their
+     shells go.
+
+  `Removal { done, open }`: `done` is the usual `Done`, `open` the edges that bounded a removed
+  face and a kept one, ascending. A face of a body that was a sheet already is not written when
+  its piece is still the shell it was in (the changes show it).
+- **`untrim(&Brep, FaceId, Untrim, &mut Cx) -> Result<Untrimmed, LocalError>`** with `Untrim::
+  {Outer { holes }, Holes(holes)}` and `Holes::{All, Kept(Vec<LoopId>)}`. `LoopId` is the loop's
+  place among the face's loops (0 is the outer one). One `Draft`, no copy:
+  - kept holes are carried into the face record as they are: the same edges (ids unchanged),
+    vertices and pcurves;
+  - the outer loop is replaced by the boundary of `scx_make::face` over the natural box: a NURBS
+    surface's own domain (MK15b), else the face's `uv_box()` (the hull of its outer loop, MK15).
+    Its vertices and edges are grafted into the draft as new entities, exact pcurves included;
+  - removed holes go with their edges unless another face uses one, and with the vertices only
+    they ended at;
+  - only the face's record is written; no other face is.
+  `Untrimmed { done, face, removed, kept, copied_out }`.
+- **A face of a solid is copied out**, as the pin does (`in_place: false`): the other faces are
+  taken away by the same routine as `remove_faces`, and the face, now a sheet of its own, is
+  untrimmed. The face keeps its id and the input is not touched.
+- **Errors** (`LocalError`): `Refused` (`OtherDocument`, `NoFaces`, `EveryFace`, `NoFace`,
+  `NotAHole`, `NoOuterLoop`, `NothingToUntrim`), `Unsupported` (`WireOrVertex`, `Boundary(MakeError)`,
+  `NoUvBox`, `SharedBoundary`), `Defect` (`Full`, `Absent`, `Make`, `Boundary`, `Finish`). Each
+  has a computed kind. No status number, no string.
+
+### Decisions, with cases for and against
+
+1. **`remove_faces` flattens the whole body to a sheet.**
+   - For: the pin's kernel has one body kind at a time and does the same; it is one rule, with no
+     question of which solid a region belongs to; a solid with a hollow, whose lining would
+     otherwise bound a solid that no longer exists, needs no case.
+   - Against: a body of two solids loses both when a face of one is taken. The caller who wants
+     one solid's faces removed splits first. Recorded in the module docs.
+2. **A body with a wire edge or a lone vertex is `Unsupported(WireOrVertex)`** rather than
+   guessing a shell for the wire. For: no guess. Against: a few legal bodies are refused; none
+   of the tasks' truths has one.
+3. **`Holes::Kept` names the holes that stay (78 §2.6), so `Holes::All` is `Kept(vec![])`.** To
+   untrim the outer loop and keep every hole one lists them all (`LoopId::holes_of` gives the
+   list). For: it follows 78's types, and a hole to keep is what the caller has in hand. Against:
+   "outer only" is longer to say than the pin's `Along(&[])`. A `Holes::None` variant would fix
+   that and is a one-line change.
+4. **A solid's face is copied out by reusing `remove_faces`'s routine on the same draft**, not by
+   a second construction. For: one tested routine, one draft, the face keeps its id. Against: the
+   draft does the removal's writes (counts below) before the face's own.
+5. **A sheet's outer loop is replaced only when no other face uses its edges**
+   (`Unsupported(SharedBoundary)`). For: the new boundary would not meet the neighbour, and the
+   sheet would come apart. Against: untrimming the outer boundary of one face of a connected sheet
+   is refused; the pin lets it through and leaves the neighbours.
+6. **The natural box of an analytic face is the hull of its outer loop (`Face::uv_box`),** as the
+   pin takes the union of its trims' boxes. For a disc on a plane that is the bounding square
+   (areas 400 and 400 - 16 pi, to 1e-12 relative). A hull of enclosures could be larger than the
+   exact span for a loop of arcs on a curved surface; every test here has an exact box. Not
+   measured further.
+
+### Truths (tests)
+
+All pass on the build machine. Areas are the closed forms to 1e-12 relative on planes and 1e-10 on
+curved faces.
+
+- `remove`: a box without its top is 5 faces, area 500, 4 open edges; two adjacent faces (shared
+  edge gone, 11 edges, 6 open); five faces round the bottom (one face, 4 edges, 4 vertices, area
+  100); four sides taken (two shells, 8 open edges); a sheet loses a face in place (no face is
+  rewritten); a cylinder's cap (area less the disc, one rim open); order and repeats do not
+  change the result; refusals. Every result: the check's class is `Sheet`; area = solid's less the
+  removed faces'; open edges = the independent boundary computation; the kept faces' surfaces and
+  loops equal the input's.
+- `untrim`: the pin's three: a sheet 20 x 20 with a round hole r 4 (400; 400 - 16 pi kept), a
+  block's top copied out (400), a quarter cylinder with a window (100 pi); a disc back to its box;
+  an L on a cylinder back to the box (100 pi); a flat NURBS patch with a hole back to its natural
+  domain (400 and 384); a kept hole's loop is equal to the input's (edge ids and pcurves); a
+  removed hole's edge and vertex are gone; the other face of a two-face sheet is equal to the
+  input's and the changes name one replaced face; the input is untouched; refusals.
+- **Removed on purpose, from the pin's tests:** `lists_out_of_id_order_untrim_the_face_asked`
+  proved that a mapped copy renumbered the record's indices; the loop here is a place in the face
+  record, so the case does not exist. The three `corpus_*` cases compared counts against the
+  pin's rig's raw record; counts here are asserted against the closed forms instead. `a_hole_of_
+  a_solid_stays_in_place` (an in-place untrim of a solid's hole is `Unsupported` in the pin): a
+  solid's face is copied out here, so the case is `a_solids_face_is_copied_out_as_a_sheet`.
+- A test caught a wrong expectation of mine: the cylinder's `u` is the pin's rational quarter
+  arcs, proportional to the angle at the quarters only, so a window's area is `r` times its
+  angle (read off the surface's points) times its height, not `du dv`.
+
+### Counts (throwaway `Changes` counters, not committed)
+
+Work added per call, in Draft writes (faces replaced / removed; edges created / removed;
+vertices created / removed). "Before" is the pin's: a whole-body copy for untrim
+(`O/untrim.rs:270-281`, and again when the face comes out) and a hole rebuild by making edges
+and deleting a split-off disc. Here no body is copied and no kept hole is rebuilt.
+
+| call | input | faces | edges | vertices |
+|---|---|---|---|---|
+| remove the top of a box | 6 faces, 12 edges | 5 replaced (sides), 1 removed | 0 | 0 |
+| remove 4 sides of a box | 6 faces, 12 edges | 2 replaced, 4 removed | 4 removed | 0 |
+| remove 1 more from a sheet | 5 faces, 12 edges | 0 replaced, 1 removed | 1 removed | 0 |
+| untrim, outer + hole kept (disc) | 1 face, 2 edges | 1 replaced | 4 created, 1 removed | 4 created, 1 removed |
+| untrim, outer + hole gone | 1 face, 2 edges | 1 replaced | 4 created, 2 removed | 4 created, 2 removed |
+| untrim, hole gone | 1 face, 2 edges | 1 replaced | 1 removed | 1 removed |
+| untrim a solid's top, hole gone | 4 faces, 6 edges | 1 replaced, 3 removed | 5 removed | 3 removed |
+
+`remove_faces` writes each kept face once (its sides) when the body was a solid, and nothing but
+the removals when it was a sheet already. It reads the input's removed faces' edges and each
+piece's faces once: linear in the faces and uses touched, with no search.
+
+### Not done
+
+- The corpus-case counts of the pin's `untrim` (rig raw counts) are not compared: LO10 does the
+  family's difftest.
+- No `Holes::None`, no lineage for the grafted outer loop (its edges and vertices are `Free`).
+- NURBS faces whose natural boundary meets itself (a seam) are `Unsupported(Boundary(..))`, as
+  MK15b says.
+
