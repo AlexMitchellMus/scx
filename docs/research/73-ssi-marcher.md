@@ -3978,3 +3978,292 @@ main a74cde5c against the merged iv1:
 - **Fused or reordered sums** would change bits; they belong with SM12c, not here.
 - **Inlining `mul` across crates** is the next measurable step; the call boundary is now a
   visible share of `mul`'s own count.
+## 34. SM6e: a curve on the rim, as the rim (11-29)
+
+Branch `sm6e`. Class A of §26b.1: a curve of the intersection that runs along an extent's
+rim, a seam, a pole or the domain boundary. §19 refused it on purpose: the grid's signs
+(zero counted positive) see a curve on a cell edge only from the cell where the field is
+negative inside, and on the extent's rim there is no outside cell. SM6e answers it with a
+branch that *is* the rim isocurve, proved to lie within the coincidence of the other
+surface, on the field path. The survey path is designed here and staged (§34.5), with the
+four survey cases proved class A one by one. API unchanged: a rim branch is an ordinary
+`Branch` (both pcurves `Within`, certificate as any field branch); no scx-ssi consumer
+changes.
+
+### 34.1 The design (field path)
+
+**The rim factor.** On a square `q` with an edge `k` on the rim along which the field is
+within the margin (§19's test, unchanged), orient the square so that the edge is its first
+row in `d` (the distance from the edge in the square's unit square). Exactly,
+
+```text
+g(d, t) = g0(t) + d h(d, t),   h_ij = n / (i + 1) (b_{i+1, j} - b_{0, j}),
+```
+
+with `n` the degree across the edge and `b` the square's Bernstein coefficients. `h` is
+computed in floating point; its error bound is `2 n err + γ(4) max |h|`. When `h` is
+strictly signed past that bound, every exact zero of the field in the square has
+`d |h| <= |g0| + err`, so
+
+```text
+d <= (max |g0| + err) / min |h|,
+strip = that d · side · len · J    (side: the square's side in the cell; len: the cell's
+                                    side in uv; J: the bound of |S_d| the cell carries),
+```
+
+all in outward interval arithmetic. The square is answered as the rim (`Class::Rim`) when
+`strip <= tol / 8`. The window within which a segment's root is taken at its end is a
+quarter of the tolerance, so a zero on the square's other edges (which lies within the
+strip) is inside it: no arc of a neighbour is left without a partner.
+
+**Edges crossed, not followed.** Under the rim rules (`Rules::RIM`, the field path only) an
+edge along which the field is strictly monotone is passed over by the rim test: the field
+has at most one zero on it, so the curve crosses the rim there and does not run along it.
+HLR's `trace_zeros` keeps `RIM = false` and is unchanged.
+
+**Runs.** The rim squares' spans are collected per piece (in grid order) and, after the
+link, merged into runs per extent side: two spans join when their ends are the same bits
+(as the squares' edges are). A run's vertices lie on the rim isocurve, `n = ceil(len /
+sqrt(4 bar / d2))` of them, so each chord's sag is within half of `bar`; each vertex carries
+the strip as its distance bound, and the run's sag is `h^2 d2 / 8 + strip`.
+
+- **Seam.** A run on the high side of a parameter (`u = u1` or `v = v1`) whose low side has
+  a run over the same range, and whose every vertex lies within `tol / 8` of the low side's
+  point at the same place (`ns.point`), is the other copy of one seam curve: dropped. The
+  NURBS forms of the cylinder, sphere and torus are closed but not marked periodic, so this
+  is the only place the seam is seen.
+- **Pole.** A run whose points all lie within `tol / 4` of its first is a degenerate edge:
+  no curve. It is dropped; its squares' zeros all lie within the strip of that point.
+- **Ends.** A run's end on another side of the extent is on the rim (`Open::Rim`); any
+  other end is `Open::Loose`, joined to the traced chain whose rim end is at the same uv
+  (the curve leaves the rim into the extent there). A loose end no chain continues is
+  refused by `runs` unless it lies outside the field side's extent, as before.
+
+The runs then go through the existing `runs` (clipped to the field side's extent) and
+`branch`, so the field side's inverse, its extent and the certificate are those of any
+traced chain.
+
+### 34.2 Adversarial analysis
+
+1. **Can a rim square hide a curve that is not the rim?** Every exact zero in it lies
+   within the strip (at most `tol / 8` in space) of the edge, by the factor alone. A
+   curve that crosses the rim inside the square also lies within the strip there, so
+   the rim branch is within the coincidence of it; the scorer and the certificate see
+   one curve within the tolerance. A curve that leaves the rim into the extent is
+   outside the strip in the next square along, which is not a rim square, and is traced
+   there; its end joins the run (34.1, Ends) or refuses.
+2. **Can a curve near the rim but not on it be answered as the rim?** Only within the
+   strip, which is at most `tol / 8`: within the coincidence, so the answer is equally
+   correct (§ truth over the pin). A wall at a small angle (its offset more than the
+   strip in some square) fails the strip test in that square: the square is refused as
+   §19 refused it, or its neighbours trace the curve. The test
+   `a_wall_at_a_small_angle_to_the_rim_is_not_answered_as_the_edge` pins this.
+3. **Tangential contact along the rim** (`c5n_cylN_quilt_seam`, a G1 quilt): `h`
+   vanishes along the edge, is not strictly signed, and the square is refused as before.
+   SM6e answers transversal rims only; class B keeps the tangent ones.
+4. **A seam run dropped wrongly.** The high side's run is dropped only when the low side
+   has a run over its whole range and every vertex's point lies within `tol / 8` of the
+   low side's at the same place. Both runs are within their strips of the curve, so the
+   dropped one is a duplicate within the coincidence. An extent that is not closed has
+   no such match and keeps both rims (two different curves).
+5. **The pole.** A degenerate edge gives a run that is one point; it is dropped, never a
+   zero-length branch. The meridians through the pole (on interior knot lines) are traced
+   by the negative-side piece, but the squares at the pole whose `h` changes sign across
+   the meridian are refused as before: `c8n_sphereN_poles` still refuses (34.7).
+6. **The end window is capped** at an eighth of a segment. On a segment shorter than the
+   tolerance in space, a neighbour's root within the strip may fall outside the window;
+   its arc then has no partner in the rim square and the link refuses. A refusal, never
+   a dropped curve.
+7. **Determinism.** Spans are kept in grid order per cell and the pieces in their fixed
+   order; the merge sorts by side, fixed value, start (total order on bits). The answer
+   does not depend on the work order. The field path is symmetric by its own side
+   choice, so a swap of operands gives the same bits.
+8. **Tolerance.** None is loosened. `tol / 8` is tighter than the coincidence; the
+   certificate's sag adds the strip.
+
+### 34.3 The survey cases, one by one
+
+§26b.1 inferred the four survey cases from their names and a refused root at the parameter
+corner `(0, 0, 0)`. Each is now checked by itself, with two diagnostics on a local copy
+(never committed): a comparison of the patches' boundary control rows, and the distance
+from 41 points of every rim of one surface to the other surface (a grid then pattern
+search for the closest point, both surfaces evaluated from the case file). A rim listed
+lies within the stated distance of the other surface at every sample.
+
+| case | rims on the other surface | how shown | what else the case holds | would a survey rim answer it? |
+| --- | --- | --- | --- | --- |
+| `y23_t6_ex5` | all four of each patch, each on the other's same rim | **exact**: the boundary rows are identical (to `2.2e-16`); the patches differ only in the centre control point, so `S_A - S_B = Δ · 4u(1-u)v(1-v)` vanishes on the rims and nowhere inside at equal parameters | nothing (truth: four boundary curves) | yes, by rows alone |
+| `y23_t6_ex6` | the dome's `v = 0` on the trough's `v = 0`; its `u = 0`, `u = 1` on the trough's (the rows are collinear, parametrised differently); its `v = 1` inside the trough at `v ≈ 0.5` | `v = 0` exact (identical rows); the others sampled, `4.1e-14` and `8.9e-12` | the four curves meet at the corners | needs inversion for `v = 1` (inside the other surface) |
+| `y23_fig1c` | the sheet's `u = 0` on the saddle's `u = 0`; the sheet's `v = 0` (degree 6) on the saddle's `v = 0` (degree 2); the sheet's `u = 1` is degenerate (one corner point) | `u = 0` exact (identical rows); `v = 0` sampled, `3.5e-14` (exact after degree elevation) | an interior crossing curve from corner to corner, which meets the rims at singular corners | needs degree elevation, and the corners where the crossing meets the rims |
+| `y23_fig1d` | three shared edges (`u = 0`, `v = 0`, `v = 1`), each on both | sampled, `1.6e-9`, `1.8e-14`, `1.9e-13` | a tangent interior curve (class B) | no: it still refuses on the tangent curve |
+
+So all four are class A as inferred: in each, the curves the truth lists as boundary
+curves are rims on the other surface, and the refused root is at a corner of those rims.
+Only `y23_t6_ex5` would pass with a survey rim build alone.
+
+### 34.4 Tests
+
+- **Changed on purpose:** `a_curve_along_the_rim_is_refused_not_dropped` is now
+  `a_curve_along_the_rim_is_answered_as_the_edge`. The old test proved that a plane
+  through the edge `u = 0` of a NURBS plane was refused, never dropped (§19's decision).
+  That refusal is what SM6e replaces, so the test now asserts one branch from `(0, 0)` to
+  `(0, 2)`, every point on the wall within the accuracy. Its second half (the plane a
+  little inside is traced) is kept.
+- **Changed on purpose:** `a_curve_along_a_knot_line_is_traced_once` asserted that the
+  whole NURBS torus against its equator plane was refused (the outer circle on the seam
+  `v = 0` / `v = 1`). It now asserts the two circles, radii 4 and 2, each once: the seam
+  copy is dropped.
+- **New:** `a_wall_at_a_small_angle_to_the_rim_is_not_answered_as_the_edge`: a wall through
+  the corner `(0, 0)` four tolerances off the edge at the far end. The answer is a refusal
+  or one branch on the wall, never the edge alone and never empty.
+- No test removed.
+
+### 34.5 The survey path: design, staged (deviation)
+
+**Deviation, for review.** The task asked for the rim answer on both paths. This branch
+builds the field path and stages the survey path as SM6f, for these reasons:
+
+- The survey's refusal is not one test. A rim on the other surface makes every solve
+  that touches it non-isolated: the pairs' apartness, the valley search, the critical
+  solve, the edge seeds and the rays. Each needs the rim's strip taken out with a proof
+  that the strip holds no other zero. That is four solvers and the march's join, a change
+  the size of this one again.
+- Per 34.3 the build would gain one case (`y23_t6_ex5`); `ex6` also needs inversion onto
+  the other surface's inside, `fig1c` degree elevation and the singular corners, and
+  `fig1d` still refuses on its tangent curve.
+
+**The design, for SM6f.**
+
+1. **Proved rims, before the survey.** For each side of each extent, either (a) *shared
+   rows*: the rim's control row equals one of the other surface's rim rows, after
+   reversal, degree elevation and knot insertion to a common basis, within `e <= tol / 8`;
+   then by partition of unity `|C_A(t) - C_B(t)| <= e` everywhere (exact, cheap); or (b)
+   *inside*: the rim's pcurve on the other surface by inversion, bounded by SM8's
+   on-surface enclosure (`OnSurface::Within`).
+2. **A tube with no other zero.** Along a proved rim, the normals' angle bounded away from
+   0 over a tube of radius `r` (interval normals over the pieces that hold the rim) gives,
+   by the implicit-function argument the Sederberg-Meyers test already uses, that the
+   intersection inside the tube is the rim alone. Pairs inside the tube are dropped from
+   the survey; edge seeds and rays stop at the tube's wall.
+3. **Seeds at the wall.** An interior curve that reaches the rim crosses the tube's wall:
+   it is seeded there, and the march joins it to the rim run at the corner or crossing
+   (a node when two or more meet, as at `fig1c`'s corners).
+4. **Output** as the field path: an ordinary `Branch`, pcurves `Within`. No API change.
+
+### 34.6 Measurements
+
+SM10 corpus, release, on one build machine. Main is `e6a83394`; `sm6e` is that plus this
+change. One run each (counts are deterministic; times are not):
+
+| | pass | refused (singular, unresolved, untraced) | failed (incomplete, wrong topology, bad cert) | total | slowest |
+| --- | --- | --- | --- | --- | --- |
+| main | 71 of 113 | 36 (5, 30, 1) | 6 (1, 5, 0) | 2,842 ms | `y23_t2_ex3` 1,667 ms |
+| sm6e | 74 of 113 | 33 (5, 27, 1) | 6 (1, 5, 0) | 2,828 ms | `y23_t2_ex3` 1,624 ms |
+
+No verdict is worse and no certificate fails. The three that change, from
+`ssi_unresolved` to a pass:
+
+| case | main | sm6e | answer |
+| --- | --- | --- | --- |
+| `c5n_curve_on_edge` | 0.12 ms (refused) | 0.34 ms | 1 branch, certified, `h_out` 0 |
+| `c8n_cylN_seam_line` | 0.09 ms (refused) | 3.9 ms | 2 lines (one on the seam, kept once), certified, `h_out` 1.2e-16 |
+| `c8n_torusN_equator_seam` | 0.19 ms (refused) | 11.7 ms | 2 circles (outer on the seam, kept once), certified, `h_out` 1.2e-6 (the chords' sag, within the accuracy) |
+
+Counts, side-channel only (counters on a local copy, never committed): squares
+classified, `derivative_bounds` calls, field pieces traced, rim squares, survey solves,
+summed over the 113 cases:
+
+| | squares | partial bounds | pieces | rim squares | solves |
+| --- | --- | --- | --- | --- | --- |
+| main | 3,435 | 261 | 220 | 0 | 3,947 |
+| sm6e | 3,483 | 281 | 240 | 13 | 3,947 |
+
+All the added work is in the three cases that now pass (they stopped at their first
+square before): `c5n_curve_on_edge` 1 to 3 squares, `c8n_cylN_seam_line` 1 to 16,
+`c8n_torusN_equator_seam` 1 to 32. Every other case's counts are identical, `y23_t2_ex3`
+included; the strictly-monotone pass-over and the strip test cost nothing where no edge is
+within the margin.
+
+### 34.7 Open
+
+- **The pole** (`c8n_sphereN_poles`). The squares at the pole whose quotient changes sign
+  across a meridian are refused as before. Proposed: in the corner square, trace `h`'s
+  zero (the meridian's continuation) as a graph and give the pole a `Pole` node.
+- **Tangent rims** (`c5n_cylN_quilt_seam`): class B, with the other tangent curves.
+- **A run's loose end** is joined only to a traced chain whose rim end is the same uv to
+  rounding. A curve that leaves the rim mid-span ends at a root on the rim, not at the
+  run's grid point, so it refuses. No corpus case has one; the join should snap within
+  the strip, with the strip as the vertex bound.
+- **SM6f**: the survey design of 34.5.
+
+## 35. IV2 as built (11-29)
+
+Row IV2, the follow-up to §33: make `Ivl::mul` and `point_times` cheaper across crates
+(36% and 19% of `spheres` after IV1), and settle whether `ders_basis` needs its work array
+cleared. Every change is bit for bit: the 30 hashed march and invert results are identical
+across all four builds below (the same hash as main's).
+
+### 35.1 What changed (one commit each, measured in order)
+
+1. **ders**: `NurbsSurface::homogeneous` no longer clears `work` between the u and the v
+   `ders_basis` calls. `ders_basis` writes every slot before it reads it in the same call:
+   step `j` writes `ndu` row and column `j` and `left[j]`, `right[j]`; for each `r`, `a[0][0]`
+   is written first; row `s1` is read only at the entries step `kk - 1` wrote; row `s2` is
+   read only after it is written. This was checked by simulating the index flow for every
+   degree from 0 to 63, which found no read before a write. The test
+   `work_contents_never_reach_the_bases` runs degrees 0 to 12 at the span ends and middles
+   with `work` holding zeros, NaN and `[-3.5, 7.25]`, and gets the same bits each time. The
+   first zeroing, inside `scratch()`, stays: safe Rust needs the array initialised, and the
+   rest of the scratch needs zeros anyway.
+2. **cold**: `product_subnormal`, `widening_tiny` and `Ivl::four_products` are marked
+   `#[cold] #[inline(never)]`. They are the rare paths: a subnormal product, a tiny widening,
+   and a factor that is infinite, NaN or out of order. The hot paths that inline into their
+   callers are smaller as a result.
+3. **pt**: `point_times` makes one NaN test on both products and then rounds directly,
+   instead of testing `p1` and then going through `checked`. It is the same: a NaN `p0` with
+   a number `p1` reached `checked` as `cmin`'s first argument. `Ivl::times_point(c)` names
+   `self * Ivl::from(c)` for every `c`, including NaN. It serves the net sums in `homogeneous`
+   (`n.times_point(x)`), where `point_times` now partly inlines. The point-factor test also
+   checks `times_point` against the four products over its whole pool, NaN included.
+
+### 35.2 Instructions (callgrind, millions; base is main 68e6b223)
+
+| case | tol | base | ders | cold | pt | base to pt |
+|---|---|---|---|---|---|---|
+| `tiny0.5` | 1e-6 | 227.3 | 227.0 | 222.6 | 215.2 | -5.3 % |
+| `tiny0.5` | 1e-9 | 485.6 | 485.1 | 476.6 | 462.5 | -4.8 % |
+| `tiny1e-3` | 1e-6 | 143.0 | 142.9 | 140.0 | 135.5 | -5.3 % |
+| `tiny1e-3` | 1e-9 | 188.8 | 188.6 | 185.1 | 179.3 | -5.0 % |
+| `spheres` | 1e-6 | 21964.5 | 21947.5 | 21482.6 | 20794.5 | -5.3 % |
+| `spheres` | 1e-9 | 22409.8 | 22392.5 | 21919.6 | 21219.8 | -5.3 % |
+| `cyl0.3` | 1e-6 | 390.1 | 389.6 | 382.2 | 370.3 | -5.1 % |
+| `cyl0.3` | 1e-9 | 694.8 | 694.1 | 681.9 | 662.9 | -4.6 % |
+| `cyl1.6` | 1e-6 | 359.9 | 359.5 | 352.6 | 341.5 | -5.1 % |
+| `cyl1.6` | 1e-9 | 599.4 | 598.8 | 588.1 | 571.4 | -4.7 % |
+| `cyl0` | 1e-6 | 1030.2 | 1029.0 | 1008.8 | 977.7 | -5.1 % |
+| `cyl0` | 1e-9 | 1558.9 | 1557.3 | 1529.2 | 1486.2 | -4.7 % |
+| `Surface::invert` | | 7052.2 | 7052.2 | 7052.2 | 7050.5 | -0.02 % |
+
+On `spheres` at 1e-6, `point_times` drops from 3,449 to 1,363 million on its own (the rest
+moves into `homogeneous`, net -1,170 million). `mul` itself drops from 7,100 to 6,869 million,
+about 104 million calls at about 66 instructions each.
+
+### 35.3 What stays: `mul` out of line
+
+`mul` is `#[inline]`, so each calling crate gets its own copy. LLVM still declines to inline it
+under the default release profile: its body (the nine sign cases, each with two `product`
+range tests and two widenings) is over the inline threshold. LTO would not change this, since
+the copy is already local to the caller; what is missing is the threshold, not visibility.
+The call itself is a small part of the 66 instructions. Most of the cost is the arithmetic
+the certificate needs: the finite test, the sign dispatch, two products with their subnormal
+guard, and two outward roundings. The options that would inline it, all outside this row:
+
+- `#[inline(always)]` on `mul`. It is denied by the workspace lints (`clippy::inline_always`
+  under pedantic).
+- A raised LLVM inline threshold for release, `-C llvm-args=-inline-threshold=N`
+  (rustflags). That is a profile or rustflags change, which belongs to XT3.
+- `codegen-units = 1` and `lto = "fat"` (XT3) only help where a function is not `#[inline]`,
+  so they do not inline `mul`. They may still help the callers' code around it.
+
+A sign-case `point_times` was not tried: it has only two products and a `cmin`/`cmax`
+pair, and its NaN and ordering tests are what make it the general product's bits.

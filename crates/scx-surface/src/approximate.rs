@@ -64,17 +64,25 @@
 //! derivative enclosed on each smooth part, so a box crosses no break, where `F` may fail to
 //! be three times differentiable.
 //!
-//! A source may also give tighter, costlier enclosures ([`SurfaceFn::partials_over_tight`];
-//! the in-volume image's Taylor forms, research 75 §13.79). A box takes them where its bound
-//! from the cheaper ones is past what the search needs (for the first boxes always, so the
-//! rank does not depend on the aim), unless its parent took them and they did not bring its
-//! bound to [`TIGHTEN`] of the cheaper. Whether they help is a property of the source and the
-//! region, not of the box's size: where the cheaper enclosure is held up by the fit's own, or
-//! by a source whose interval evaluation repeats little, the first try fails and the
-//! descendants pay nothing more. The source is handed the cheaper enclosures at the box's
-//! centre (to order 3, past what the centred forms read), which a form about the centre
-//! reuses; what a box takes is kept, so a box the next
-//! round meets again (its cell's knots unchanged) takes it without asking the source again.
+//! A source may also give its partials over the box to order 4, tighter and costlier
+//! ([`SurfaceFn::partials_over_deep`]; the in-volume image's series, research 75 §13.79).
+//! With them a box writes `g` as its Taylor form about the centre, the fit subtracted term by
+//! term: below order 4 the coefficients are `F`'s and `S`'s partials at the centre,
+//! differenced as points, and the order-4 remainder is `F`'s deep enclosures less `S`'s over
+//! the box. Where the fit matches `F`'s low-order terms they cancel exactly, so each partial
+//! `(a, b)` of `g` is enclosed `O(h^(4-a-b))` wide whatever the size of `F`'s own partials;
+//! the difference of enclosures over the box keeps `F`'s variation across it and floors the
+//! bound at `h^3`. The form is met with the cheaper enclosures (research 75 §13.79b).
+//!
+//! A box takes them where its bound from the cheaper ones is past what the search needs, but
+//! not past [`REACH`] times it (for the first boxes always, so the rank does not depend on the
+//! aim), unless its parent took them and they did not bring its bound to [`TIGHTEN`] of the
+//! cheaper. Whether they help is a property of the source and the region, not of the box's
+//! size: where the cheaper enclosure is held up by a source whose interval evaluation repeats
+//! little, the first try fails and the descendants pay nothing more. A box farther past what
+//! is needed is halved whatever they give. What a box takes is the source's alone and is kept,
+//! so a box the next round meets again (its cell's knots unchanged) takes it with the new fit
+//! without asking the source again.
 //!
 //! The cell is cut first at the source's breaks inside it. The box with the largest bound is
 //! halved in the direction of its larger share, a child never above its parent, until the
@@ -113,7 +121,7 @@ use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::{Ivl, round_up};
 use scx_num::jet::{SurfaceJet, norm};
-use scx_num::trig::Trig;
+use scx_num::trig::{Ranged, Trig};
 use scx_nurbs::fit::{CLOSE, FLOOR_UNITS};
 use scx_nurbs::{Approach, KnotVector, MAX_DEGREE, NurbsError};
 use scx_nurbs_surface::fit::{SurfaceFitError, interpolate_on};
@@ -177,20 +185,15 @@ pub trait SurfaceFn<const D: usize> {
         ))
     }
 
-    /// Enclosures as [`SurfaceFn::partials_over`] gives, tighter but costlier, or `None` (the
-    /// default: there are none). A box takes them, met with the cheaper ones, only where those
-    /// leave its bound past what the search needs and its parent's did not fail to tighten
-    /// (module docs). `at` is [`SurfaceFn::partials_over`] at the point `about` of the box,
-    /// which a form about that point reuses. The same rule: every partial at every point of
-    /// the box.
-    fn partials_over_tight(
-        &self,
-        u: Ivl,
-        v: Ivl,
-        about: [f64; 2],
-        at: &SurfaceJet<[Ivl; D], 3>,
-    ) -> Option<SurfaceJet<[Ivl; D], 3>> {
-        let _ = (u, v, about, at);
+    /// Enclosures over the box of `F` and of its partials to total order 4, tighter than
+    /// [`SurfaceFn::partials_over`] gives but costlier, or `None` (the default: there are
+    /// none). The certificate takes the order-4 ones as the remainder of the Taylor form of
+    /// `F - S` about the box's centre, and meets the others with the cheaper ones (module
+    /// docs). A box takes them only where the cheaper ones leave its bound past what the
+    /// search needs and its parent's did not fail to tighten. The same rule: every partial at
+    /// every point of the box.
+    fn partials_over_deep(&self, u: Ivl, v: Ivl) -> Option<SurfaceJet<[Ivl; D], 4>> {
+        let _ = (u, v);
         None
     }
 }
@@ -791,10 +794,10 @@ fn meet(a: Ivl, b: Ivl) -> Ivl {
 struct Certified<'a, S, const D: usize> {
     source: &'a S,
     cuts: [Vec<f64>; 2],
-    /// The source's tighter enclosures over each box that took them, by the box's ends: a
-    /// box the search meets again in a later round (its cell's knots unchanged) takes them
-    /// from here. They are the source's alone, whatever the fit.
-    taken: BTreeMap<[u64; 4], SurfaceJet<[Ivl; D], 3>>,
+    /// What each box took from the source ([`Deep`]), by the box's ends: a box the search
+    /// meets again in a later round (its cell's knots unchanged) takes it from here. It is the
+    /// source's alone, whatever the fit.
+    taken: BTreeMap<[u64; 4], Deep<D>>,
 }
 
 impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
@@ -843,8 +846,9 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
     }
 
     /// A box's bound from the enclosures over it, at its centre, and of `|g|` at its corners.
-    /// Past `need`, the source's tighter enclosures are met with the first unless `tight`,
-    /// the parent's outcome, is [`Tight::Failed`] (module docs).
+    /// Past `need` (and within [`REACH`] of it), the Taylor form from the source's deep
+    /// enclosures is met with the first unless `tight`, the parent's outcome, is
+    /// [`Tight::Failed`] (module docs).
     #[allow(clippy::too_many_arguments)]
     fn over_box(
         &mut self,
@@ -881,9 +885,9 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
         let hu = (Ivl::from(b) - Ivl::from(a)).hi;
         let hv = (Ivl::from(d) - Ivl::from(c)).hi;
         let (du, dv) = (u - cu, v - cv);
-        // The bound from the source's enclosures `f` over the box.
-        let bound_of = |f: &SurfaceJet<[Ivl; D], 3>| {
-            let g = |i, j| diff(f.get(i, j), s.get(i, j));
+        // The bound from the enclosures of `g` over the box.
+        let bound_of = |gj: &SurfaceJet<[Ivl; D], 3>| {
+            let g = |i, j| gj.get(i, j).unwrap_or([Ivl::whole(); D]);
             // The mean-value form about the centre, met with the enclosure over the box.
             let centred = |over: [Ivl; D], at: [Ivl; D], by_u: [Ivl; D], by_v: [Ivl; D]| {
                 let mut out = over;
@@ -904,27 +908,35 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
             let g0 = centred(g(0, 0), gm(0, 0), gu, gv);
             box_bound([g0, gu, gv, guu, gvv], corners, hu, hv)
         };
-        let mut out = bound_of(&f);
+        let mut out = bound_of(&SurfaceJet::from_fn(|i, j| diff(f.get(i, j), s.get(i, j))));
         let mut tight = tight;
-        if out.0 > need && tight != Tight::Failed {
+        if out.0 > need && tight != Tight::Failed && (need == 0.0 || out.0 <= REACH * need) {
             let key = [a.to_bits(), b.to_bits(), c.to_bits(), d.to_bits()];
             let mut t = self.taken.get(&key).copied();
             if t.is_none() {
-                let at = self.source.partials_over(cu, cv);
-                t = self.source.partials_over_tight(u, v, [mu, mv], &at);
+                t = self.source.partials_over_deep(u, v).map(|over| Deep {
+                    at: self.source.partials_over(cu, cv),
+                    over,
+                });
                 if let Some(t) = t {
                     budget.charge(2)?;
                     self.taken.insert(key, t);
                 }
             }
             if let Some(t) = t {
+                let s_at = fit.partials_over_piece::<3>(spans, [cu, cv], About::Origin)?;
+                let s_over = fit.partials_over_piece::<4>(spans, [u, v], About::Origin)?;
+                let form = g_taylor(&t, &s_at, &s_over, du, dv);
                 let met = SurfaceJet::from_fn(|i, j| {
-                    let (Some(x), Some(y)) = (f.get(i, j), t.get(i, j)) else {
-                        return [Ivl::whole(); D];
-                    };
-                    let mut m = x;
-                    for (m, y) in m.iter_mut().zip(y) {
-                        *m = meet(*m, y);
+                    let mut m = diff(f.get(i, j), s.get(i, j));
+                    let others = [
+                        diff(t.over.get(i, j), s_over.get(i, j)),
+                        form.get(i, j).unwrap_or([Ivl::whole(); D]),
+                    ];
+                    for o in others {
+                        for (m, y) in m.iter_mut().zip(o) {
+                            *m = meet(*m, y);
+                        }
                     }
                     m
                 });
@@ -950,10 +962,95 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
     }
 }
 
-/// A box that took the source's tighter enclosures ([`SurfaceFn::partials_over_tight`])
-/// and whose bound did not fall to this fraction of the cheaper enclosures' is
+/// A box that took the source's deep enclosures ([`SurfaceFn::partials_over_deep`]) and
+/// whose bound did not fall to this fraction of the cheaper enclosures' is
 /// [`Tight::Failed`]: its halves do not take them.
 const TIGHTEN: f64 = 0.5;
+
+/// A box whose bound from the cheaper enclosures is past this multiple of what the search
+/// needs does not take [`SurfaceFn::partials_over_deep`] (the first boxes, which need 0, always
+/// do): it will be halved whatever they give (research 75 §13.79b).
+const REACH: f64 = 64.0;
+
+/// What a box took from the source: [`SurfaceFn::partials_over`] at its centre and
+/// [`SurfaceFn::partials_over_deep`] over it. Both are the source's alone, so a box met again
+/// after a refit takes them again with the new fit's.
+#[derive(Clone, Copy)]
+struct Deep<const D: usize> {
+    at: SurfaceJet<[Ivl; D], 3>,
+    over: SurfaceJet<[Ivl; D], 4>,
+}
+
+/// The total order of [`g_taylor`]'s forms.
+const TAYLOR: usize = 4;
+
+/// The partials of `g = F - S` to total order 3 over the box `centre + (du, dv)`, as the
+/// Taylor form of `g` about the centre with the fit subtracted term by term: the terms below
+/// order [`TAYLOR`] are `F`'s and `S`'s partials at the centre, differenced before they meet
+/// the box, and those of order `TAYLOR` the differences of their partials over the box. A
+/// fit that matches `F`'s low-order terms cancels them exactly, so the form is `O(h^(4-a-b))`
+/// wide for the partial `(a, b)` whatever the size of `F`'s own partials (research 75
+/// §13.79b).
+fn g_taylor<const D: usize>(
+    t: &Deep<D>,
+    s_at: &SurfaceJet<[Ivl; D], 3>,
+    s_over: &SurfaceJet<[Ivl; D], 4>,
+    du: Ivl,
+    dv: Ivl,
+) -> SurfaceJet<[Ivl; D], 3> {
+    let fact = |i: usize, j: usize| Ivl::from(falling(i, i) * falling(j, j));
+    let coef = |i: usize, j: usize, k: usize| -> Ivl {
+        let (f, s) = if i + j < TAYLOR {
+            (t.at.get(i, j), s_at.get(i, j))
+        } else {
+            (t.over.get(i, j), s_over.get(i, j))
+        };
+        match (
+            f.and_then(|f| f.get(k).copied()),
+            s.and_then(|s| s.get(k).copied()),
+        ) {
+            (Some(f), Some(s)) => (f - s) / fact(i, j),
+            _ => Ivl::whole(),
+        }
+    };
+    let (pu, pv) = (powers(du), powers(dv));
+    let pow = |p: &[Ivl; TAYLOR + 1], k: usize| p.get(k).copied().unwrap_or_else(Ivl::whole);
+    SurfaceJet::from_fn(|a, b| {
+        let mut out = [Ivl::whole(); D];
+        for (k, o) in out.iter_mut().enumerate() {
+            let mut sum = Ivl::from(0.0);
+            for i in a..=TAYLOR {
+                for j in b..=TAYLOR.saturating_sub(i) {
+                    let f = Ivl::from(falling(i, a) * falling(j, b));
+                    sum = sum + coef(i, j, k) * f * pow(&pu, i - a) * pow(&pv, j - b);
+                }
+            }
+            *o = sum;
+        }
+        out
+    })
+}
+
+/// `d^k` for `k <= TAYLOR`, the even powers squares (not below zero).
+fn powers(d: Ivl) -> [Ivl; TAYLOR + 1] {
+    let mut p = [Ivl::from(1.0); TAYLOR + 1];
+    for k in 1..=TAYLOR {
+        let next = if k % 2 == 0 {
+            p.get(k / 2).map_or_else(Ivl::whole, |h| h.sqr())
+        } else {
+            p.get(k - 1).map_or_else(Ivl::whole, |&h| h * d)
+        };
+        if let Some(slot) = p.get_mut(k) {
+            *slot = next;
+        }
+    }
+    p
+}
+
+/// `i! / (i - a)!`, exact for the small orders here.
+fn falling(i: usize, a: usize) -> f64 {
+    (i + 1 - a..=i).fold(1.0, |acc, k| acc * k as f64)
+}
 
 /// The bound of `|g|` over a box of widths `hu`, `hv` from the enclosures of `g`, `g_u`,
 /// `g_v`, `g_uu`, `g_vv` over it and of `|g|` at its corners: the chord bound on `g`, the same

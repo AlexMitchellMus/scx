@@ -76,7 +76,8 @@ use crate::Surface;
 
 mod ser;
 
-use ser::{D1, K, Ser};
+pub(super) use ser::K;
+use ser::{D1, Ser};
 
 /// The bisections below a first span, at most.
 const MAX_DEPTH: usize = 12;
@@ -473,6 +474,44 @@ fn station_series(blend: &Blend, ts: Ivl, home: [f64; 4], ov: &Over) -> Option<F
     let [a, b, c, d] = home;
     let homes = [Point2::new(a, b), Point2::new(c, d)];
     let spine = spine_series(blend.spine(), ts);
+    let x = feet_series(blend, homes, &spine, ov)?;
+    system_series(blend, homes, &x, &spine).map(|(_, feet)| feet)
+}
+
+/// The feet's parameters' Taylor coefficients `x_0 ..= x_4` about each `t` of `ts`, per
+/// unknown (`u1, v1, u2, v2`), enclosed (module docs, step 2): the rail's certificate reads
+/// the same series the net's does (row BL6).
+pub(super) fn feet_coefficients(
+    blend: &Blend,
+    ts: Ivl,
+    home: [f64; 4],
+    ov: &Over,
+) -> Option<[[Ivl; K]; 4]> {
+    let [a, b, c, d] = home;
+    let homes = [Point2::new(a, b), Point2::new(c, d)];
+    let spine = spine_series(blend.spine(), ts);
+    feet_series(blend, homes, &spine, ov).map(|x| x.map(|s| s.c))
+}
+
+/// The station's system's derivative along `t` at the feet's parameters `x`, held fixed,
+/// enclosed for every `t` of `ts`: the slope of the centred form a span's box test reads
+/// the system over its run by (row BL6).
+pub(super) fn system_slope(blend: &Blend, ts: Ivl, x: [f64; 4]) -> Option<[Ivl; 4]> {
+    let [a, b, c, d] = x;
+    let homes = [Point2::new(a, b), Point2::new(c, d)];
+    let spine = spine_series(blend.spine(), ts);
+    let xs = x.map(|v| Ser::constant(Ivl::from(v)));
+    let (f, _) = system_series(blend, homes, &xs, &spine)?;
+    Some(f.map(|s| s.at(1)))
+}
+
+/// The feet's parameters as series (module docs, step 2).
+fn feet_series(
+    blend: &Blend,
+    homes: [Point2; 2],
+    spine: &(Vec3<Ser>, Vec3<Ser>),
+    ov: &Over,
+) -> Option<[Ser; 4]> {
     let y = ov
         .columns
         .map(|col| col.map(Ivl::mid))
@@ -498,7 +537,7 @@ fn station_series(blend: &Blend, ts: Ivl, home: [f64; 4], ov: &Over) -> Option<F
     }
     let mut x = ov.root.map(Ser::constant);
     for k in 1..K {
-        let (f, _) = system_series(blend, homes, &x, &spine)?;
+        let (f, _) = system_series(blend, homes, &x, spine)?;
         let ck = f.map(|s| s.at(k));
         let yc = y.map(|r| dot_ivl(r, ck));
         let top = yc.iter().fold(0.0_f64, |m, v| m.max(v.mag()));
@@ -515,7 +554,7 @@ fn station_series(blend: &Blend, ts: Ivl, home: [f64; 4], ov: &Over) -> Option<F
             }
         }
     }
-    system_series(blend, homes, &x, &spine).map(|(_, feet)| feet)
+    Some(x)
 }
 
 // ------------------------------------------------------------------- the stations

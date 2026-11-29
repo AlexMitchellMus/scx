@@ -113,6 +113,16 @@ pub enum Quantity {
     TipClearance,
     /// The least gap kept between a hub's tips and the start of its shaft's flanks.
     FormClearance,
+    /// The aim of a certified distance: how wide the interval that holds it may be.
+    Aim,
+    /// A turn, in radians.
+    Turn,
+    /// A count of steps.
+    Steps,
+    /// An angle, in radians or degrees as the function says.
+    Angle,
+    /// A tooth's number.
+    Tooth,
     /// A major diameter (the tips of a shaft's teeth, the bottoms of a hub's spaces).
     MajorDiameter,
     /// A minor diameter (the bottoms of a shaft's spaces, the tips of a hub's teeth).
@@ -203,6 +213,13 @@ pub enum TeethRefusal {
     HubTipsTooClose,
     /// The hub touches its shaft at no turn within a pitch.
     TurnsFreely,
+    /// The two parts overlap where they were to be clear.
+    PartsOverlap,
+    /// No joint of a part's pieces lies on the circle a master spline's arc is to lie on.
+    NoCornerOnCircle,
+    /// A master spline needs a shaft (material inside) and its hub (outside), of one count of
+    /// teeth on one axis, turning as one.
+    NotAShaftAndHub,
 }
 
 impl fmt::Display for Quantity {
@@ -225,6 +242,11 @@ impl fmt::Display for Quantity {
             Self::HubAddendum => "hub addendum",
             Self::TipClearance => "tip clearance",
             Self::FormClearance => "form clearance",
+            Self::Aim => "aim",
+            Self::Turn => "turn",
+            Self::Steps => "count of steps",
+            Self::Angle => "angle",
+            Self::Tooth => "tooth",
             Self::MajorDiameter => "major diameter",
             Self::MinorDiameter => "minor diameter",
             Self::ToothWidth => "tooth width",
@@ -284,7 +306,10 @@ impl fmt::Display for TeethRefusal {
             Self::HubTipsTooClose => {
                 f.write_str("the hub's tips come closer to the shaft than the clearance")
             }
+            Self::PartsOverlap => f.write_str("the parts overlap"),
             Self::TurnsFreely => f.write_str("the hub turns on its shaft without touching"),
+            Self::NoCornerOnCircle => f.write_str("no joint of the pieces lies on that circle"),
+            Self::NotAShaftAndHub => f.write_str("not a shaft and its hub turning as one"),
         }
     }
 }

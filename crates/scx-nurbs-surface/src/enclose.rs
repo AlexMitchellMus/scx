@@ -303,8 +303,8 @@ impl<const D: usize> NurbsSurface<D> {
         let (p, q) = (lay.p, lay.q);
         let (nu, rest) = bases.split_at_mut(lay.nu);
         let (nv, work) = rest.split_at_mut(lay.nv);
+        // `work` is not cleared between the two: `ders_basis` writes every slot it reads.
         ders_basis(self.knots(ParamAxis::U), ku, p, Ivl::from(um), nu, work);
-        work.fill(IZ);
         ders_basis(self.knots(ParamAxis::V), kv, q, Ivl::from(vm), nv, work);
 
         // The orders of `H` the Taylor sum reads: every one across a box, `N` along a point.
@@ -375,10 +375,10 @@ impl<const D: usize> NurbsSurface<D> {
                     let (point, w) = net(i, j);
                     let (tx, tw) = ta.split_at_mut(D);
                     for (te, &x) in tx.iter_mut().zip(&point) {
-                        *te = *te + n * Ivl::from(x);
+                        *te = *te + n.times_point(x);
                     }
                     if w_too && let Some(te) = tw.first_mut() {
-                        *te = *te + n * Ivl::from(w);
+                        *te = *te + n.times_point(w);
                     }
                 }
             }
@@ -986,8 +986,17 @@ fn knot(knots: &[f64], i: isize) -> f64 {
 
 /// A2.3 in intervals at the point `x` on the span `k`: every derivative to order `p` of the
 /// `p + 1` basis functions there, into `ders` (row `kk` the `kk`-th derivatives, `(p + 1)²`),
-/// in the pin's order (`station::ders_basis`), so its bits. `work` is zero and holds A2.3's
-/// tables. The scale `p! / (p - kk)!` is the pin's double while that is exact (below 2^53,
+/// in the pin's order (`station::ders_basis`), so its bits. `work` holds A2.3's tables and
+/// may hold anything on entry: every slot is written before it is read, so its contents
+/// never reach a result.
+///
+/// Why: `ndu` row `j` and column `j` (and `left[j]`, `right[j]`) are written in step `j`
+/// before any read of them, and step `j` reads only `ndu` entries of steps before it and
+/// `left`, `right` at `1..=j`. The derivative loop writes `a[0][0]` first for each `r`, then
+/// at step `kk` reads only row `s1` at the entries step `kk - 1` wrote (`0` where `r >= kk -
+/// 1`, `j1..=j2` and `kk - 1` where `r <= p - kk + 1`), the textbook's own invariant, and
+/// row `s2` only after writing it. `work_contents_never_reach_the_bases` checks every
+/// degree to 12 with the tables filled with NaN and with finite junk. The scale `p! / (p - kk)!` is the pin's double while that is exact (below 2^53,
 /// every degree the pin allows); past it, the exact integer rounded one ulp outward.
 fn ders_basis(knots: &[f64], k: usize, p: usize, x: Ivl, ders: &mut [Ivl], work: &mut [Ivl]) {
     let r1 = work.len();
