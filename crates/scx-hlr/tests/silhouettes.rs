@@ -21,8 +21,8 @@ use scx_brep::{
 };
 use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_hlr::{
-    BadView, Branch, Exactness, HlrError, OnFace, Silhouette, SilhouetteCurve, Silhouettes, View,
-    prepare, silhouettes,
+    BadView, Branch, EdgeMeet, Exactness, HlrError, OnFace, Silhouette, SilhouetteCurve,
+    Silhouettes, View, prepare, silhouettes,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
@@ -36,7 +36,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::Surface;
-use scx_testkit::bodies::made::{cone, cylinder, sphere, torus};
+use scx_testkit::bodies::made::{cone, cut_torus, cylinder, sphere, torus};
 use scx_testkit::bodies::{Kind, generate};
 
 // ---- helpers -------------------------------------------------------------------------------
@@ -850,4 +850,128 @@ fn a_freeform_face_has_its_silhouette_traced() {
             );
         }
     }
+}
+
+/// Each traced generator of the freeform extrusion meets the bottom and top rims, and each
+/// meet is the root of `n · d` along the rim itself (research 74 §55c), not the traced
+/// curve's end: the normal there is square to the sight to rounding, while the traced end
+/// is only within the curve's deviation of it.
+#[test]
+fn a_traced_silhouette_meets_its_rims_where_the_normal_is_square_to_the_sight() {
+    let (body, bottom) = trimmed(0.5, false);
+    let w = view(v(1.0, 0.3, 0.2));
+    let d = w.d().as_vec();
+    let got = run(&body, &w);
+    let face = body.faces().next().unwrap();
+    assert!(!got.curves.is_empty());
+    for s in &got.curves {
+        let (Exactness::Traced { deviation }, SilhouetteCurve::Traced(t)) = (s.accuracy, &s.curve)
+        else {
+            panic!("{:?}", s.curve)
+        };
+        let p = proved(s);
+        let ends = [t.point(p[0].min()), t.point(p[0].max())];
+        assert_eq!(s.meets.len(), 2, "{:?}", s.meets);
+        assert_eq!(s.meets.iter().filter(|m| m.edge == bottom).count(), 1);
+        for m in &s.meets {
+            let EdgeShape::Curve { curve, interval } = body.edge(m.edge).unwrap().shape() else {
+                panic!()
+            };
+            assert!(interval.contains_value(m.t, 0.0), "{m:?}");
+            let q = curve.point(m.t);
+            // On this net the parameter along each rim is the surface's u, and v is z.
+            let nd = face
+                .surface()
+                .normal(Point2::new(m.t, q.z), ABOVE)
+                .unwrap()
+                .dot(d);
+            assert!(nd.abs() <= 1e-12, "{m:?} {nd:e}");
+            let near = ends
+                .iter()
+                .map(|e| e.distance(q))
+                .fold(f64::INFINITY, f64::min);
+            assert!(near <= deviation.mm() + 1e-12, "{m:?} {near:e}");
+        }
+    }
+}
+
+/// A sample of `n` directions spread over the sphere (a golden-angle spiral).
+fn spread(n: usize) -> Vec<Vec3> {
+    (0..n)
+        .map(|k| {
+            let z = 1.0 - 2.0 * (k as f64 + 0.5) / n as f64;
+            let r = (1.0 - z * z).sqrt();
+            let a = k as f64 * std::f64::consts::PI * (3.0 - 5.0_f64.sqrt());
+            v(r * fmath::cos(a), r * fmath::sin(a), z)
+        })
+        .collect()
+}
+
+/// A torus cut by the plane `z = h` ([`cut_torus`]): its contour meets each cut parallel
+/// (radius `rho`) where the normal is square to the sight `d`. There `n · d` is a multiple
+/// of `(rho - R) m cos(th - phi) + h d_z`, `m` the sight's length across the axis and `phi`
+/// its angle, so the meets are at `th = phi +- acos q`, `q = -d_z h / (m (rho - R))`, and
+/// there are none where `|q| > 1` (or `m = 0`, along the axis). Each meet is recorded on
+/// its parallel at that angle (the edge's own parameter), over 60 views spread over the
+/// sphere and the two special ones, along and across the axis (research 74 §55c).
+#[test]
+fn a_cut_torus_contour_meets_its_parallels_in_closed_form() {
+    let doc = Document::default();
+    let (big, small, h) = (4.0, 1.0, 0.5);
+    let body = cut_torus(&Frame::WORLD, mm(big), mm(small), mm(h), &doc)
+        .unwrap()
+        .body;
+    let c = (small * small - h * h).sqrt();
+    let rims: Vec<(EdgeId, f64)> = body
+        .edges()
+        .filter_map(|e| match e.shape() {
+            EdgeShape::Curve {
+                curve: Curve::Circle(k),
+                ..
+            } if (k.radius().mm() - small).abs() > 1e-9 => Some((e.id(), k.radius().mm())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rims.len(), 2);
+    let mut dirs = spread(60);
+    dirs.extend([v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0)]);
+    let (mut worst, mut met) = (0.0_f64, 0);
+    for dir in dirs {
+        let w = view(dir);
+        let s = w.d().as_vec();
+        let got = run(&body, &w);
+        let meets: Vec<EdgeMeet> = got
+            .curves
+            .iter()
+            .flat_map(|c| c.meets.iter().copied())
+            .collect();
+        for &(edge, rho) in &rims {
+            assert!((rho - big).abs() - c < 1e-9);
+            let m = fmath::hypot(s.x, s.y);
+            let mut want = Vec::new();
+            if m > 0.0 {
+                let q = -s.z * h / (m * (rho - big));
+                assert!((q.abs() - 1.0).abs() > 1e-9, "{dir:?}: a grazing view");
+                if q.abs() < 1.0 {
+                    let (phi, g) = (fmath::atan2(s.y, s.x), fmath::acos(q));
+                    want = vec![(phi - g).rem_euclid(TAU), (phi + g).rem_euclid(TAU)];
+                }
+            }
+            let mut on: Vec<f64> = meets
+                .iter()
+                .filter(|m| m.edge == edge)
+                .map(|m| m.t)
+                .collect();
+            on.sort_by(f64::total_cmp);
+            want.sort_by(f64::total_cmp);
+            assert_eq!(on.len(), want.len(), "{dir:?} rho {rho}: {on:?} {want:?}");
+            for (a, b) in on.iter().zip(&want) {
+                let e = (a - b).rem_euclid(TAU);
+                worst = worst.max(e.min(TAU - e));
+                met += 1;
+            }
+        }
+    }
+    assert!(met > 60, "{met}");
+    assert!(worst < 1e-12, "{worst:e}");
 }
