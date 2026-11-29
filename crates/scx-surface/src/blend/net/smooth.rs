@@ -258,6 +258,7 @@ pub(super) fn controls(
     let [u1, v1, u2, v2] = sol.x;
     let (a1, a2) = ([u1, v1], [u2, v2]);
     let (c, d) = sol.spine;
+    let r = sol.feet.r;
     let ctx = Ctx {
         supports: [
             (s1.surface(), h1, g1, [u1, v1]),
