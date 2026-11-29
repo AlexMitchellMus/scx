@@ -235,7 +235,8 @@ mod tests {
             let (gs, gc) = (sind(x), cosd(x));
             // A zero is +0 for cosd, and for sind follows the argument's sign.
             assert_eq!(gc.to_bits(), c.to_bits(), "cosd({x})");
-            let s = if x < 0.0 { -s } else { s };
+            // sind is odd: the table gives sin(90 k) already, only a zero's sign follows x.
+            let s = if s == 0.0 && x < 0.0 { -s } else { s };
             assert_eq!(gs.to_bits(), s.to_bits(), "sind({x})");
         }
         // Of any size a double can hold, where 90 divides it: 90 * 2^j is a multiple of
@@ -324,7 +325,7 @@ mod tests {
                     res = res * 2 % 360;
                 }
                 assert_eq!(
-                    (90 * u128::from(n) + 360 + r as i128 as u128) % 360,
+                    (90 * i128::from(n) + r as i128).rem_euclid(360) as u128,
                     res,
                     "{a:e}"
                 );
@@ -381,18 +382,5 @@ mod tests {
                 }
             }
         }
-    }
-}
-#[cfg(test)]
-mod probe {
-    #[test]
-    fn probe() {
-        let r = 8.580732530678289e-308_f64;
-        let y = super::radians(r * super::dd::pow2(200));
-        println!("PROBE {:x} {:x}", y.0.to_bits(), y.1.to_bits());
-        println!("PROBE {} {}", y.0.to_bits(), y.1.to_bits());
-        println!("PROBE hex {:e} {:e}", y.0, y.1);
-        let v = super::dd::round_scaled(y.0, y.1, -200);
-        println!("PROBE scaled {}", v.to_bits());
     }
 }
