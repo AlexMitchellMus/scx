@@ -195,9 +195,9 @@ fn stacked_circles_loft_to_the_cylinder() {
     ] {
         let m = made(&sections, &Loft::new().with_ends(ends[0], ends[1]));
         assert_valid(&m.body);
-        // A wall per quarter turn.
-        assert_eq!(m.faces.walls.len(), 4, "{ends:?}");
-        assert_eq!(m.body.faces().len(), 6, "{ends:?}");
+        // One wall: the circle's section is one edge, its arcs spans of one curve.
+        assert_eq!(m.faces.walls.len(), 1, "{ends:?}");
+        assert_eq!(m.body.faces().len(), 3, "{ends:?}");
         let mass = measure(&m.body);
         assert_near(mass.volume, 25.0 * PI * 12.0, 1e-9, "cylinder volume");
         assert!(mass.error.volume <= 1e-9 * mass.volume);

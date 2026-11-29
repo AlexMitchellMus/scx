@@ -1,0 +1,262 @@
+// Written for solidcorex. Apache-2.0.
+//! A NURBS curve's enclosure over a parameter range by its control hull (BR12).
+//!
+//! On each knot span the curve is a rational Bezier piece. Its control points over `[a, b]`
+//! inside the span are the blossom values `f(a, ..., a, b, ..., b)` of the homogeneous
+//! points (`j` copies of `b` for the `j`-th), each by de Boor's recurrence with the span's
+//! knots. With every weight positive the piece lies in the convex hull of those points
+//! divided by their weights, so the box of the quotients holds the curve over `[a, b]`.
+//! The recurrence runs in [`Ivl`], so the box holds the exact hull, not a rounded one.
+//!
+//! The derivative over `[a, b]` comes the same way. A polynomial piece's derivative is the
+//! Bezier piece of `p (Q[j+1] - Q[j]) / (b - a)`; a rational one's is `(A' - w' C) / w`,
+//! each factor enclosed by its own hull (`A` the homogeneous point, `w` the weight).
+//!
+//! The pieces shrink to the curve quadratically as the range does, where the interval
+//! evaluator ([`NurbsCurve::point_over`]) shrinks linearly from a width set by the basis
+//! functions' dependency; and an interval evaluation of a rational piece whose weights
+//! interpolate through small values can reach weight 0 and be infinite over the range,
+//! where the hull of positive weights cannot. A weight at or below zero has no hull: then
+//! `None`, and the caller keeps the interval evaluator's enclosure.
+
+use scx_num::interval::Ivl;
+use scx_nurbs::{Approach, MAX_DEGREE, NurbsCurve};
+
+/// A homogeneous point: the weighted coordinates and the weight.
+#[derive(Clone, Copy)]
+struct Homog<const D: usize> {
+    p: [Ivl; D],
+    w: Ivl,
+}
+
+impl<const D: usize> Homog<D> {
+    const ZERO: Self = Self {
+        p: [Ivl::new(0.0, 0.0); D],
+        w: Ivl::new(0.0, 0.0),
+    };
+
+    /// `(1 - alpha) self + alpha next`, with `beta = 1 - alpha` enclosed apart.
+    fn lerp(self, next: Self, alpha: Ivl, beta: Ivl) -> Self {
+        let mut p = self.p;
+        for (x, y) in p.iter_mut().zip(next.p) {
+            *x = *x * beta + y * alpha;
+        }
+        Self {
+            p,
+            w: self.w * beta + next.w * alpha,
+        }
+    }
+}
+
+/// The hull boxes of a range: the points and, apart, their derivatives.
+#[derive(Clone, Copy)]
+pub(crate) struct Hull<const D: usize> {
+    /// The box of the points.
+    pub(crate) point: [Ivl; D],
+    /// The box of the first derivatives.
+    pub(crate) d: [Ivl; D],
+}
+
+impl<const D: usize> Hull<D> {
+    fn join(self, other: Self) -> Self {
+        let mut out = self;
+        for (x, y) in out.point.iter_mut().zip(other.point) {
+            *x = x.hull(y);
+        }
+        for (x, y) in out.d.iter_mut().zip(other.d) {
+            *x = x.hull(y);
+        }
+        out
+    }
+}
+
+/// The hull boxes of `curve` over `[a, b]`: every span the range meets, each over its part
+/// of the range (the end spans continuing past the domain, as the curve does). `None` when
+/// the range is not finite or empty (`a < b` is needed for the derivative), a weight of a
+/// piece is not positive, or a box is not finite.
+pub(crate) fn hull<const D: usize>(curve: &NurbsCurve<D>, a: f64, b: f64) -> Option<Hull<D>> {
+    if !(a.is_finite() && b.is_finite() && a < b) {
+        return None;
+    }
+    let kv = curve.knot_vector();
+    let knots = curve.knots();
+    let first = kv.span(a, Approach::Above).ok()?;
+    let last = kv.span(b, Approach::Below).ok()?;
+    let mut all: Option<Hull<D>> = None;
+    for s in first..=last.max(first) {
+        let (lo, hi) = (*knots.get(s)?, *knots.get(s + 1)?);
+        if lo >= hi {
+            continue;
+        }
+        let (x, y) = (
+            if s == first { a } else { a.max(lo) },
+            if s == last { b } else { b.min(hi) },
+        );
+        if x >= y {
+            continue;
+        }
+        let h = piece(curve, s, x, y)?;
+        all = Some(all.map_or(h, |acc| acc.join(h)));
+    }
+    let h = all?;
+    h.point
+        .iter()
+        .chain(&h.d)
+        .all(|x| x.is_finite())
+        .then_some(h)
+}
+
+/// The hull boxes of span `s`'s piece over `[a, b]`, `a < b`.
+fn piece<const D: usize>(curve: &NurbsCurve<D>, s: usize, a: f64, b: f64) -> Option<Hull<D>> {
+    let p = curve.degree();
+    if p > MAX_DEGREE {
+        return None;
+    }
+    let knots = curve.knots();
+    let first = s.checked_sub(p)?;
+    let control = |i: usize| -> Option<Homog<D>> {
+        let k = first + i;
+        Some(match (curve.weighted_points(), curve.weights()) {
+            (Some(wp), Some(w)) => Homog {
+                p: wp.get(k)?.map(Ivl::from),
+                w: Ivl::from(*w.get(k)?),
+            },
+            _ => Homog {
+                p: curve.points().get(k)?.map(Ivl::from),
+                w: Ivl::from(1.0),
+            },
+        })
+    };
+    let mut q = [Homog::<D>::ZERO; MAX_DEGREE + 1];
+    let mut d = [Homog::<D>::ZERO; MAX_DEGREE + 1];
+    for j in 0..=p {
+        for i in 0..=p {
+            *d.get_mut(i)? = control(i)?;
+        }
+        // Blossom f(a^(p-j), b^j): level r takes b for its last j arguments.
+        for r in 1..=p {
+            let u = Ivl::from(if r > p - j { b } else { a });
+            for i in (r..=p).rev() {
+                let lo = *knots.get(first + i)?;
+                let hi = *knots.get(s + 1 + i - r)?;
+                let span = Ivl::from(hi) - Ivl::from(lo);
+                let alpha = (u - Ivl::from(lo)) / span;
+                let beta = (Ivl::from(hi) - u) / span;
+                *d.get_mut(i)? = d.get(i - 1)?.lerp(*d.get(i)?, alpha, beta);
+            }
+        }
+        *q.get_mut(j)? = *d.get(p)?;
+    }
+    let q = q.get(..=p)?;
+    let w = q.iter().map(|h| h.w).reduce(Ivl::hull)?;
+    if w.lo <= 0.0 {
+        return None;
+    }
+    let mut point = [Ivl::new(f64::INFINITY, f64::NEG_INFINITY); D];
+    for h in q {
+        for (x, y) in point.iter_mut().zip(h.p) {
+            let c = y / h.w;
+            *x = Ivl::new(x.lo.min(c.lo), x.hi.max(c.hi));
+        }
+    }
+    let rational = curve.is_rational();
+    let scale = Ivl::from(p as f64) / (Ivl::from(b) - Ivl::from(a));
+    let mut dp = [Ivl::new(0.0, 0.0); D];
+    let mut dw = Ivl::new(0.0, 0.0);
+    for (k, pair) in q.windows(2).enumerate() {
+        let [h0, h1] = pair else { return None };
+        let mut step = [Ivl::new(0.0, 0.0); D];
+        for ((s, &y0), &y1) in step.iter_mut().zip(&h0.p).zip(&h1.p) {
+            *s = (y1 - y0) * scale;
+        }
+        let sw = (h1.w - h0.w) * scale;
+        if k == 0 {
+            dp = step;
+            dw = sw;
+        } else {
+            for (x, y) in dp.iter_mut().zip(step) {
+                *x = x.hull(y);
+            }
+            dw = dw.hull(sw);
+        }
+    }
+    let d = if rational {
+        let mut out = dp;
+        for (o, &c) in out.iter_mut().zip(&point) {
+            *o = (*o - dw * c) / w;
+        }
+        out
+    } else {
+        dp
+    };
+    Some(Hull { point, d })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use super::*;
+    use scx_nurbs::KnotVector;
+
+    fn holds(b: Ivl, x: f64) -> bool {
+        b.lo <= x && x <= b.hi
+    }
+
+    /// A cubic of two spans and a rational quadratic quarter circle: the hull over each
+    /// range holds every sampled point and derivative, and shrinks as the range does.
+    #[test]
+    fn the_hull_holds_the_curve_and_shrinks() {
+        let kv = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 0.4, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let cubic = NurbsCurve::<2>::new(
+            kv,
+            vec![[0.0, 0.0], [1.0, 3.0], [2.0, -1.0], [4.0, 2.0], [5.0, 0.0]],
+            None,
+        )
+        .unwrap();
+        let s = core::f64::consts::FRAC_1_SQRT_2;
+        let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let quarter = NurbsCurve::<2>::new(
+            kv,
+            vec![[1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+            Some(vec![1.0, s, 1.0]),
+        )
+        .unwrap();
+        for c in [&cubic, &quarter] {
+            for (a, b) in [(0.0, 1.0), (0.1, 0.7), (0.35, 0.45), (0.6, 0.61)] {
+                let h = hull(c, a, b).unwrap();
+                for i in 0..=64 {
+                    let t = a + (b - a) * f64::from(i) / 64.0;
+                    let (pt, [dv]) = c.jet::<1>(t, Approach::Above).unwrap();
+                    for k in 0..2 {
+                        assert!(holds(h.point[k], pt[k]), "{a} {b} {t} point {k}");
+                        assert!(holds(h.d[k], dv[k]), "{a} {b} {t} derivative {k}");
+                    }
+                }
+            }
+            let wide = hull(c, 0.5, 0.6).unwrap().point[0];
+            let narrow = hull(c, 0.5, 0.51).unwrap().point[0];
+            let (ww, wn) = (wide.hi - wide.lo, narrow.hi - narrow.lo);
+            assert!(wn < 0.2 * ww, "{wn} against {ww}");
+        }
+    }
+
+    /// A weight at zero has no hull; an empty or reversed range has none either.
+    #[test]
+    fn no_hull_without_positive_weights_or_a_range() {
+        let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let c = NurbsCurve::<2>::new(
+            kv,
+            vec![[1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+            Some(vec![1.0, -0.5, 1.0]),
+        );
+        if let Ok(c) = c {
+            assert!(hull(&c, 0.0, 1.0).is_none());
+        }
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let line = NurbsCurve::<2>::new(kv, vec![[0.0, 0.0], [1.0, 1.0]], None).unwrap();
+        assert!(hull(&line, 0.5, 0.5).is_none());
+        assert!(hull(&line, 0.6, 0.5).is_none());
+        assert!(hull(&line, 0.0, f64::INFINITY).is_none());
+    }
+}

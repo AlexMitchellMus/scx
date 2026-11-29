@@ -8,6 +8,8 @@
 //!
 //! - **Faces.** The surface by [`VolumeMap::image`], `near` the middle of the first edge of
 //!   the face's outer loop that has a curve (a point of the face, fixed by the face alone).
+//!   A finished body has one on every face: `finish` refuses a face with no loop, and a
+//!   loop of pole uses alone is open in uv.
 //! - **Edges.** The curve by VM2's rules alone ([`VolumeMap::exact_image_curve`]), its
 //!   interval by the image's [`CurveParam`](scx_surface::CurveParam). A rule checks the edge
 //!   against the map's domain (the bend's `u > 0`, `|v| <= pi d`; the unbend's axis and
@@ -47,7 +49,6 @@ use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::units::{Accuracy, Length};
-use scx_num::vector3d::Point3;
 use scx_surface::{CurveImage, CurveNot, CurveParam, Image, NotExact, Surface, Uv, VolumeMap};
 
 /// A deformation has no items to skip: it finishes whole or fails.
@@ -122,12 +123,6 @@ pub enum DeformUnsupported {
         /// The edge.
         edge: EdgeId,
     },
-    /// A face with no edge under a map with a bend or unbend step: its domain is checked
-    /// from its boundary, which it has not.
-    Loopless {
-        /// The face.
-        face: FaceId,
-    },
     /// The moved face needs a pcurve the exact writer has no form for (a fitted one).
     Pcurve {
         /// The face.
@@ -147,6 +142,11 @@ pub enum DeformDefect {
         face: FaceId,
         /// The writer's cause.
         cause: PcurveWriteError,
+    },
+    /// A face whose outer loop has no edge with a curve, which a finished body has not.
+    NoPoint {
+        /// The face.
+        face: FaceId,
     },
     /// A point, interval or bound of the entity is not finite after the map.
     Overflow {
@@ -180,11 +180,11 @@ impl DeformError {
             Self::Unsupported(DeformUnsupported::Surface { .. }) => "surface_image_pending",
             Self::Unsupported(DeformUnsupported::Curve { .. }) => "curve_image_pending",
             Self::Unsupported(DeformUnsupported::Wire { .. }) => "wire_image_pending",
-            Self::Unsupported(DeformUnsupported::Loopless { .. }) => "loopless_face",
             Self::Unsupported(DeformUnsupported::Pcurve { .. }) => "pcurve_pending",
             Self::Exhausted { .. } => "exhausted",
             Self::Cancelled => "cancelled",
             Self::Defect(DeformDefect::Pcurve { .. }) => "pcurve",
+            Self::Defect(DeformDefect::NoPoint { .. }) => "no_point",
             Self::Defect(DeformDefect::Overflow { .. }) => "overflow",
             Self::Defect(DeformDefect::Finish(_)) => "finish",
         }
@@ -278,10 +278,6 @@ impl fmt::Display for DeformError {
             Self::Unsupported(DeformUnsupported::Wire { edge }) => {
                 write!(f, "deform: wire {edge}: no exact image in the map's domain")
             }
-            Self::Unsupported(DeformUnsupported::Loopless { face }) => write!(
-                f,
-                "deform: {face}: no boundary to check against the bend's domain"
-            ),
             Self::Unsupported(DeformUnsupported::Pcurve { face, cause }) => {
                 write!(f, "deform: {face}: {cause}")
             }
@@ -289,6 +285,9 @@ impl fmt::Display for DeformError {
             Self::Cancelled => f.write_str("deform: stopped"),
             Self::Defect(DeformDefect::Pcurve { face, cause }) => {
                 write!(f, "deform: {face}: the pcurve writer refused it: {cause}")
+            }
+            Self::Defect(DeformDefect::NoPoint { face }) => {
+                write!(f, "deform: {face}: no edge with a curve on its outer loop")
             }
             Self::Defect(DeformDefect::Overflow { entity }) => {
                 write!(f, "deform: {entity} overflows")
@@ -303,15 +302,6 @@ impl fmt::Display for DeformError {
 impl std::error::Error for DeformError {}
 
 type Result<T> = core::result::Result<T, DeformError>;
-
-/// The map has a bend or unbend step, whose domain a face is checked against.
-fn has_domain(map: &VolumeMap) -> bool {
-    match map {
-        VolumeMap::Bend(_) | VolumeMap::Unbend(_) => true,
-        VolumeMap::Chain(maps) => maps.iter().any(has_domain),
-        VolumeMap::Twist(_) => false,
-    }
-}
 
 /// A recorded bound after a map that stretches distances by at most `grow` (the rule of
 /// `Draft::transform`): `None` (within the resolution `zone`) stays so unless the map
@@ -475,11 +465,11 @@ fn overflow(entity: Entity) -> DeformError {
 /// - [`DeformError::Unsupported`] where no rule names an exact image, or the moved face
 ///   needs a fitted pcurve;
 /// - [`DeformError::Exhausted`], [`DeformError::Cancelled`];
-/// - [`DeformError::Defect`] for an overflow or a draft that does not finish.
+/// - [`DeformError::Defect`] for an overflow, a face with no point to read (which a finished
+///   body has not), or a draft that does not finish.
 pub fn deform(body: &Brep, map: &VolumeMap, cx: &mut Cx<'_>) -> Result<Done<NoItems>> {
     let mut budget = cx.budget();
     let zone = cx.doc.resolution().zone();
-    let bounded = has_domain(map);
 
     // Every image first, faces in id order and each face's edges in loop order: the first
     // face whose loop meets an edge is the one a refusal names.
@@ -503,17 +493,8 @@ pub fn deform(body: &Brep, map: &VolumeMap, cx: &mut Cx<'_>) -> Result<Done<NoIt
             .find_map(|u| match &u.edge().geometry().shape {
                 EdgeShape::Curve { curve, interval } => Some(curve.point(interval.mid())),
                 EdgeShape::Collapsed => None,
-            });
-        let near = match near {
-            Some(p) => p,
-            None if bounded => {
-                return Err(DeformError::Unsupported(DeformUnsupported::Loopless {
-                    face: id,
-                }));
-            }
-            // The twist's rules read no point.
-            None => Point3::new(0.0, 0.0, 0.0),
-        };
+            })
+            .ok_or(DeformError::Defect(DeformDefect::NoPoint { face: id }))?;
         let (surface, uv) = match map.image(face.surface(), near) {
             Image::Exact { surface, uv } => (surface, uv),
             Image::NotExact(why) => return Err(DeformError::not_exact(why.into(), id, None)),
