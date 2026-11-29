@@ -7,7 +7,7 @@
 
 use core::fmt;
 
-use scx_brep::{EdgeId, Entity, FaceId, FinishCause, PcurveWriteError, VertexId};
+use scx_brep::{EdgeId, Entity, FaceId, FinishCause, GeometryCause, PcurveWriteError, VertexId};
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
 use scx_surface::{Bracket, SurfaceError};
@@ -71,15 +71,25 @@ pub enum RebuildCause {
         /// The edge's reach.
         allowed: Length,
     },
+    /// The face, its pcurves written, does not pass the body's check on the analytic
+    /// surface: for a face that goes all round, a seam whose pcurves are not one iso line
+    /// of the kind (its fitted axis a little off the seam) spans more than a period.
+    Finish {
+        /// The face.
+        face: FaceId,
+        /// The check's cause.
+        cause: GeometryCause,
+    },
 }
 
 impl RebuildCause {
-    /// The kind.
+    /// The kind: the pcurve writer's own for [`Self::Pcurve`] (`Unsupported` where a fitted
+    /// pcurve would do, `Refused` where the topology needs a split, seam or pole edge).
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::Pcurve { .. } => ErrorKind::Unsupported,
-            Self::EdgeOff { .. } => ErrorKind::Refused,
+            Self::Pcurve { cause, .. } => cause.kind(),
+            Self::EdgeOff { .. } | Self::Finish { .. } => ErrorKind::Refused,
         }
     }
 
@@ -89,6 +99,7 @@ impl RebuildCause {
         match self {
             Self::Pcurve { .. } => "pcurve",
             Self::EdgeOff { .. } => "edge_off",
+            Self::Finish { .. } => "finish",
         }
     }
 }
@@ -107,6 +118,9 @@ impl fmt::Display for RebuildCause {
             } => {
                 write!(f, "{face}: {edge}'s projected pcurve is past its reach: ")?;
                 bracket(f, gap, *allowed)
+            }
+            Self::Finish { face, cause } => {
+                write!(f, "{face}: does not check on the analytic surface: {cause}")
             }
         }
     }

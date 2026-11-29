@@ -358,6 +358,33 @@ fn every_kind_s_exact_image_is_proved() {
     assert!(1e-6 < by.mm() && by.mm() <= 0.01 * (1.0 + 1e-9), "{by:?}");
 }
 
+/// A cone's exact image up to its apex, whole turn and part: proved at the tolerance, the
+/// pieces at the apex bounded by their distance from it, halved only towards it, so the
+/// budget stays small; a wider angle is refuted.
+#[test]
+fn a_cone_through_its_apex_is_proved() {
+    let f = frame([1.5, -2.0, 0.7], [0.3, -0.4, 0.86]);
+    for sense in [Sense::Forward, Sense::Reversed] {
+        let c = Cone::new(f, mm(2.0), -0.6, sense).unwrap();
+        let apex = 2.0 / 0.6_f64.tan();
+        for over in [ext((0.0, 1.0), (0.0, apex)), ext((0.1, 0.35), (1.0, apex))] {
+            let s = Surface::Cone(c);
+            let n = s.to_nurbs(&over).unwrap();
+            let k = Analytic::of(&s).unwrap();
+            let mut budget = Budget::unlimited();
+            let proof = on_analytic(&n, &k, acc(5e-7), &mut budget, &Stop::new()).unwrap();
+            let Proof::Proved { bound } = proof else {
+                panic!("{over:?}: {proof:?}");
+            };
+            assert!(bound.mm() <= 5e-7, "{bound:?}");
+            assert!(budget.used() < 4096, "{}", budget.used());
+            let wider = Surface::Cone(Cone::new(f, mm(2.0), -0.61, sense).unwrap());
+            let proof = analytic(&n, &Analytic::of(&wider).unwrap(), acc(5e-7));
+            assert!(matches!(proof, Proof::Refuted { .. }), "{proof:?}");
+        }
+    }
+}
+
 /// A rational cylinder with one interior control point moved out by 1e-3: refuted at 1e-6,
 /// the witness's bound above the tolerance and at most its true distance; proved at 1e-2, the
 /// bound at least the largest sampled distance.

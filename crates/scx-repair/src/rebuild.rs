@@ -26,7 +26,9 @@
 //! one on the kind (lines and circles on it), and else as its projection with the certified
 //! gap recorded as the use's bound. No accuracy grows: a gap past its edge's reach fails
 //! the item ([`RebuildCause::EdgeOff`]), as does a face whose pcurves cannot be written
-//! ([`RebuildCause::Pcurve`]). Such a face is kept, its old surface put back.
+//! ([`RebuildCause::Pcurve`]). Such a face is kept, its old surface put back. So is a face
+//! the body's check refuses at the finish ([`RebuildCause::Finish`]): a face that goes all
+//! round whose fitted axis is a little off its seam spans more than a period.
 //!
 //! **What is a failure.** A refuted or undecided face is an answer, not a failure: it is in
 //! [`Rebuild::faces`] with its verdict and never in the errors or `skipped`. Only a proved
@@ -38,7 +40,7 @@
 use std::collections::BTreeSet;
 
 use scx_brep::op::{Cx, Done, Report, Skipped};
-use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId};
+use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, FinishCause, PcurveWriteError};
 use scx_num::cert::Recorded;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length, Resolution};
@@ -46,13 +48,15 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::certificate::{Analytic, on_analytic};
-use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface, SurfaceError, Torus, candidates};
+use scx_surface::{
+    Cone, Cylinder, GapError, Plane, Short, Sphere, Surface, SurfaceError, Torus, candidates,
+};
 
 use crate::error::{RebuildCause, RepairCause, RepairDefect, RepairError};
 use crate::heal::OnItemFailure;
 
 /// A rebuild: the body, and each NURBS face's verdict.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct Rebuild {
     /// The body with the proved faces on their analytic surfaces; a failing item's in
@@ -87,7 +91,8 @@ pub enum Outcome {
         deviation: Length,
     },
     /// Proved but not installed: its pcurves could not be written within the edges'
-    /// reaches. The face is kept; the cause is the item's failure.
+    /// reaches, or the face does not pass the body's check on the surface. The face is
+    /// kept; the cause is the item's failure.
     NotInstalled {
         /// The proved surface.
         surface: Analytic,
@@ -157,7 +162,6 @@ pub fn rebuild_analytic(
     let mut d = body.edit();
     let mut faces = Vec::with_capacity(items.len());
     let mut failed: Vec<Skipped<RebuildCause>> = Vec::new();
-    let mut installed = false;
     for (item, &face) in items.iter().enumerate() {
         cx.stop.check().map_err(|_| RepairError::Cancelled)?;
         let before = budget.used();
@@ -170,11 +174,14 @@ pub fn rebuild_analytic(
         let outcome = match verdict {
             Verdict::Proved { surface, deviation } => {
                 match install(&mut d, body, face, surface, deviation, res, cx, &mut budget) {
-                    Ok(()) => {
-                        installed = true;
-                        Outcome::Rebuilt { surface, deviation }
-                    }
+                    Ok(()) => Outcome::Rebuilt { surface, deviation },
                     Err(Install::Error(e)) => return Err(e),
+                    Err(Install::Cause(cause)) if ran_short(&cause) == Some(true) => {
+                        return Err(RepairError::Exhausted { item, work: before });
+                    }
+                    Err(Install::Cause(cause)) if ran_short(&cause) == Some(false) => {
+                        return Err(RepairError::Cancelled);
+                    }
                     Err(Install::Cause(cause)) => {
                         if on_failure == OnItemFailure::Stop {
                             return Err(RepairError::Cause(RepairCause::Rebuild(cause)));
@@ -196,6 +203,8 @@ pub fn rebuild_analytic(
             work: budget.used() - before,
         });
     }
+    let finished = finish(d, body, on_failure, cx, &mut faces, &mut failed)?;
+    failed.sort_by_key(|s| s.item);
     if on_failure == OnItemFailure::Collect && !failed.is_empty() {
         return Err(RepairError::Items(
             failed
@@ -210,15 +219,67 @@ pub fn rebuild_analytic(
     }
     let work = budget.used();
     let report = Report::new(Vec::new(), failed, Vec::new(), work);
-    let done = if installed {
-        let (rebuilt, changes) = d
-            .finish(cx.doc)
-            .map_err(|u| RepairError::Defect(RepairDefect::Finish(Box::new(u.cause))))?;
-        Done::new(rebuilt, changes, report)
-    } else {
-        Done::new(body.clone(), Changes::default(), report)
+    let done = match finished {
+        Some((rebuilt, changes)) => Done::new(rebuilt, changes, report),
+        None => Done::new(body.clone(), Changes::default(), report),
     };
     Ok(Rebuild { done, faces })
+}
+
+fn is_rebuilt(f: &FaceRebuild) -> bool {
+    matches!(f.outcome, Outcome::Rebuilt { .. })
+}
+
+/// Finishes `d` (`None` where no face is rebuilt, and nothing to finish). A face the body's
+/// check refuses on its new surface is put back as it was and fails its item
+/// ([`RebuildCause::Finish`]), and the draft is finished again: at most once more per
+/// rebuilt face. A refusal at anything other than a rebuilt face is a defect.
+fn finish(
+    mut d: scx_brep::Draft,
+    body: &Brep,
+    on_failure: OnItemFailure,
+    cx: &Cx<'_>,
+    faces: &mut [FaceRebuild],
+    failed: &mut Vec<Skipped<RebuildCause>>,
+) -> Result<Option<(Brep, Changes)>, RepairError> {
+    let defect = || RepairError::Defect(RepairDefect::Draft);
+    while faces.iter().any(is_rebuilt) {
+        let u = match d.finish(cx.doc) {
+            Ok(fin) => return Ok(Some(fin)),
+            Err(u) => *u,
+        };
+        let at = match u.cause {
+            FinishCause::Geometry(g) => g.face().and_then(|face| {
+                let item = faces.iter().position(|f| f.face == face && is_rebuilt(f))?;
+                Some((item, face, g))
+            }),
+            _ => None,
+        };
+        let Some((item, face, g)) = at else {
+            return Err(RepairError::Defect(RepairDefect::Finish(Box::new(u.cause))));
+        };
+        let cause = RebuildCause::Finish { face, cause: g };
+        if on_failure == OnItemFailure::Stop {
+            return Err(RepairError::Cause(RepairCause::Rebuild(cause)));
+        }
+        let entry = faces.get_mut(item).ok_or_else(defect)?;
+        if let Outcome::Rebuilt { surface, deviation } = entry.outcome {
+            entry.outcome = Outcome::NotInstalled { surface, deviation };
+        }
+        failed.push(Skipped {
+            item,
+            round: 1,
+            cause,
+        });
+        d = u.draft;
+        let back = body.face(face).ok_or_else(defect)?.record().clone();
+        d.edit_face(face, |rec| {
+            rec.surface = back.surface;
+            rec.loops = back.loops;
+        })
+        .ok_or_else(defect)?;
+    }
+    Ok(None)
 }
 
 /// A face's verdict before it is installed.
@@ -399,6 +460,26 @@ fn reframed(a: Analytic, mid: Point3, normal: Option<Vec3>, poles: &[Point3]) ->
             Analytic::Sphere(Sphere::new(f, k.radius(), s).ok()?)
         }
     })
+}
+
+/// Whether `cause` is the call's budget (`Some(true)`) or stop (`Some(false)`) ending a
+/// projected pcurve's gap search: not the item's failure but the call's.
+fn ran_short(cause: &RebuildCause) -> Option<bool> {
+    match cause {
+        RebuildCause::Pcurve {
+            cause:
+                PcurveWriteError::Gap {
+                    cause: GapError::Undecided { why, .. },
+                    ..
+                },
+            ..
+        } => match why {
+            Short::Exhausted(_) => Some(true),
+            Short::Stopped => Some(false),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// The surface `a` is.
