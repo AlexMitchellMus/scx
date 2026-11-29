@@ -4984,3 +4984,41 @@ Open questions.
   - a local refit.
   Each wants its own analysis and adversarial analysis against the consumers' tests (FT5, FT7, VM2).
 - `TAYLOR_DEGREE` could rise to `MAX_DEGREE` now that the factor is enclosed: a tighter bound for degrees 19-31, at the cost of new bits for those degrees.
+
+### 13.48 DT4 as built (11-28)
+
+`t_slice7` (`scx-difftest/tests/diff/t_slice7.rs`) runs 48 cases over the built step-7 entries
+and constructors: `boolean`, `boolean_all`, `combine`, `boolean_given`, `imprint`,
+`imprint_curves`, `intersect`, `section`, `planar`, `prism`, `sheet`, `revolve`,
+`revolve_sheet`, `radial`, `torus`, `face`, `frames`, `section_blend`, `blend_edges`,
+`fillet_sheets`, plus the pin's solid `blend` and the #20408 records. Each side is judged
+against a closed form stated in the case (Pappus, cone and torus formulas, lens volumes,
+inclusion-exclusion, ellipse length by Simpson, frames by their torsion), never against the
+other side. The pin side is `solidcore-ops` (added as a difftest dependency and to xtask's
+`PINNED`); where it has no matching entry the case says why and runs scx alone (18 cases).
+
+Result: scx 45 pass, 1 known gap, 2 unreadable; pin 29 cases agree with truth, 2 findings.
+
+- **Pin defects** (`pin_defects::slice7`): `revolve` of a circle touching the axis (horn
+  torus, WR-590) ends `NotSolidBecause(Invalid)`, so volume and area have no answer.
+- **By design** (`slice7_by_design`): none needed; the entries the pin lacks are listed as
+  "no pin entry" with the reason.
+- **scx gap** (`slice7_scx_gaps`, fails when it stops failing): `intersect` of two equal
+  cylinders crossed at right angles stops at `Defect(LooseSection)`. Found by DT4; for the
+  Boolean's owner.
+- **#20408 records**: the pin reads both `.smb` files and its `union_copies` loses
+  pi r^2 l = pi 1.3^2 2 of the volume sum, one solid, inputs unchanged (agrees with truth).
+  scx has no SMLib record reader, so its side is `unreadable`; the same geometry runs in
+  `scx-boolean/tests/algebra.rs`.
+- **Work**: 23 `s7-` rows in `slice_work.txt` (`Report::work`, summed per case; a rise over
+  10% fails; `SCX_BLESS_WORK=1` rewrites only the `s7-` rows from t_slice7 and t_slice keeps
+  them). Nothing is counted in the crates. The pin has no work counter and is not compared.
+  Baseline for BB1: e.g. all-union-chain-5-boxes 2488, combine-symmetric-difference 8269,
+  planar-discs 235, imprint 92-108, section 29-88.
+- **Time**: t_slice7 about 6 s; t_slice about 50 s unchanged.
+
+Choices. Judging the pin through `solidcore-ops` rather than the kernel: for, it is the layer
+apps call and has `union_all`, `boolean2d`, `extrude_planar_regions`; against, some entries
+(frames, sections, fills) have no ops twin. Truth tolerance 1e-6 relative on both sides.
+Open: the sheet blends and `blend_edges` have no pin twin; a solid-fillet scx twin and an
+`.smb` reader would let the collar records run on both sides.
