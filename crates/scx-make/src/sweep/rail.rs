@@ -284,6 +284,17 @@ pub(crate) fn crossing(
     t: UnitVec3,
     tiny: f64,
 ) -> Result<Point3, RailFault> {
+    crossing_at(rail, p, t, tiny).map(|(_, at)| at)
+}
+
+/// As [`crossing`], with the crossing's parameter on the rail's spans (a NURBS rail's own
+/// parameter).
+pub(crate) fn crossing_at(
+    rail: &Rail,
+    p: Point3,
+    t: UnitVec3,
+    tiny: f64,
+) -> Result<(f64, Point3), RailFault> {
     let spans = rail.spans()?;
     let t = t.as_vec();
     let floor = gamma(5) * (1.0 + gamma(6));
@@ -338,13 +349,14 @@ pub(crate) fn crossing(
         }
     }
     match roots.as_slice() {
-        [(_, k, s)] => {
+        [(x, k, s)] => {
             let same_side = ends.is_some_and(|(a, b)| (a > 0.0 && b > 0.0) || (a < 0.0 && b < 0.0));
             if same_side {
                 return Err(RailFault::Touches);
             }
             let span = spans.get(*k).ok_or(RailFault::Shape)?;
-            point_at(&span.hom, *s).ok_or(RailFault::Shape)
+            let at = point_at(&span.hom, *s).ok_or(RailFault::Shape)?;
+            Ok((*x, at))
         }
         [] => Err(RailFault::Short),
         _ => Err(RailFault::Twice),

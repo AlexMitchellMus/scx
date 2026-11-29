@@ -344,6 +344,11 @@ impl Draft {
     /// within `within` of the face (a stitch's coincidence) names that distance; whether a
     /// gap past the edge's reach is a raise is the caller's to say. All or nothing.
     ///
+    /// A seam whose two exact pcurves, iso lines, would leave the face spanning more than
+    /// a period (a surface's axis put slightly off the seam's line) is written as one iso
+    /// line pair where the uses joining it stand. The pair is the seam's pcurves only to
+    /// within a gap, so each of its two uses is certified and returned as a projected use is.
+    ///
     /// The search runs on `budget`: one that runs out, or meets the precision floor, still
     /// leaves a certified bracket, and its upper end is what is recorded.
     ///
@@ -399,7 +404,12 @@ impl Draft {
             flags.push(core::mem::take(&mut l.projected));
             alone.push(l);
         }
-        let written = placed(&surface, alone)?;
+        let mut written = placed(&surface, alone)?;
+        for (lp, i) in seam_pair(&surface, &mut written) {
+            if let Some(f) = flags.get_mut(lp).and_then(|f| f.get_mut(i)) {
+                *f = true;
+            }
+        }
         let width = res.zone().mm() / 64.0;
         let mut out = Vec::new();
         let mut bounds: Vec<Vec<Option<Arc<Recorded>>>> = Vec::with_capacity(written.len());
@@ -778,6 +788,115 @@ fn use_ends(pc: &Curve2, interval: Extent1d, sense: Sense) -> [Point2; 2] {
         Sense::Forward => [a, b],
         Sense::Reversed => [b, a],
     }
+}
+
+/// A seam written as one iso line pair, where the face's uses would span more than a
+/// period across it. A face that turns once round a closed direction meets itself along a
+/// seam edge, used twice, once each way; where both its pcurves are lines across that
+/// direction (constant there) but not a period apart, or not where the uses joining them
+/// stand, the face spans more than a turn and the body's check refuses it. Such a pair is
+/// put at `c` and `c` plus the whole periods between them, `c` the mean, over both uses,
+/// of where the uses before and after each one meet it. Gives the moved uses as (loop,
+/// use), for their gaps to be certified as a projection's are.
+///
+/// Only a face with such a pair has its uses' ends read, and only one that spans more than
+/// `period (1 + WRAP_SLACK)` there (the check's own test) is moved: a face the check
+/// passes is written as before.
+fn seam_pair(surface: &Surface, loops: &mut [LoopRecord]) -> Vec<(usize, usize)> {
+    let domain = surface.domain();
+    let periods = [domain.u.period(), domain.v.period()];
+    let mut moved = Vec::new();
+    for (d, period) in periods.iter().enumerate() {
+        let Some(period) = *period else { continue };
+        let iso = |g: &UseGeom| match g {
+            UseGeom::Pcurve {
+                curve: Curve2::Line(l),
+                ..
+            } => {
+                let (o, v) = (l.origin(), l.direction());
+                let (c, across) = if d == 0 { (o.x, v.x) } else { (o.y, v.y) };
+                (across == 0.0).then_some(c)
+            }
+            _ => None,
+        };
+        // The seam pairs: (loop, use) of each of an edge's two uses, both iso.
+        let mut pairs = Vec::new();
+        for (lp, l) in loops.iter().enumerate() {
+            for (i, a) in l.uses.iter().enumerate() {
+                if iso(&a.geom).is_none() {
+                    continue;
+                }
+                for (j, b) in l.uses.iter().enumerate().skip(i + 1) {
+                    if b.edge == a.edge && b.sense != a.sense && iso(&b.geom).is_some() {
+                        pairs.push((lp, i, j));
+                    }
+                }
+            }
+        }
+        if pairs.is_empty() {
+            continue;
+        }
+        let at = |p: Point2| if d == 0 { p.x } else { p.y };
+        let ends = |u: &EdgeUse| match &u.geom {
+            UseGeom::Point(p) => [*p, *p],
+            UseGeom::Pcurve { curve, interval } => use_ends(curve, *interval, u.sense),
+        };
+        let all: Vec<Vec<[Point2; 2]>> = loops
+            .iter()
+            .map(|l| l.uses.iter().map(ends).collect())
+            .collect();
+        let (lo, hi) = all
+            .iter()
+            .flatten()
+            .flatten()
+            .map(|&p| at(p))
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), c| {
+                (lo.min(c), hi.max(c))
+            });
+        if hi - lo <= period * (1.0 + crate::check::WRAP_SLACK) {
+            continue;
+        }
+        for (lp, i, j) in pairs {
+            let Some(ends) = all.get(lp) else { continue };
+            let n = ends.len();
+            // Where the uses before and after use `k` meet it, in its own window.
+            let met = |k: usize, c: f64| {
+                let before = ends.get((k + n - 1) % n).map_or(c, |e| at(e[1]));
+                let after = ends.get((k + 1) % n).map_or(c, |e| at(e[0]));
+                let near = |x: f64| x - (((x - c) / period).round() * period);
+                0.5 * (near(before) + near(after))
+            };
+            let Some(l) = loops.get_mut(lp) else { continue };
+            let (Some(ci), Some(cj)) = (
+                l.uses.get(i).and_then(|u| iso(&u.geom)),
+                l.uses.get(j).and_then(|u| iso(&u.geom)),
+            ) else {
+                continue;
+            };
+            let k = ((cj - ci) / period).round() * period;
+            let c = 0.5 * (met(i, ci) + met(j, cj) - k);
+            for (idx, to) in [(i, c), (j, c + k)] {
+                let Some(UseGeom::Pcurve {
+                    curve: Curve2::Line(line),
+                    ..
+                }) = l.uses.get_mut(idx).map(|u| &mut u.geom)
+                else {
+                    continue;
+                };
+                let o = line.origin();
+                let o = if d == 0 {
+                    Point2::new(to, o.y)
+                } else {
+                    Point2::new(o.x, to)
+                };
+                if let Ok(n) = Line2::new(o, line.direction()) {
+                    *line = n;
+                    moved.push((lp, idx));
+                }
+            }
+        }
+    }
+    moved
 }
 
 /// The whole periods nearest `gap`, per direction; 0 where a direction is not periodic.

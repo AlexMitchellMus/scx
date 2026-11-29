@@ -248,7 +248,9 @@ pub(crate) fn build(
     if body.bounding_box().is_none() && body.faces().next().is_some() {
         return Err(defect());
     }
-    let cells = cells.then(|| region_cells(&body, &kept)).transpose()?;
+    let cells = cells
+        .then(|| region_cells(&body, &kept, rule))
+        .transpose()?;
     Ok(Built {
         body,
         changes,
@@ -257,17 +259,25 @@ pub(crate) fn build(
 }
 
 /// The cell of each of `body`'s regions, read from the kept faces bounding it: every face
-/// of a region must say one cell, and the outside none.
+/// of a solid region must say one cell. A void region is labelled no operand's cell: its
+/// faces may face different void cells (outside both operands, or in an operand `rule`
+/// leaves void), but each must be one `rule` leaves void.
 fn region_cells(
     body: &Brep,
     kept: &BTreeMap<FaceId, Kept>,
+    rule: &Rule<'_>,
 ) -> Result<BTreeMap<RegionId, Membership>, BooleanError> {
     let mut cells = BTreeMap::from([(body.outside().id(), Membership::NONE)]);
     for face in body.faces() {
         let k = kept.get(&face.id()).ok_or_else(defect)?;
         for (fs, m) in [FaceSide::Front, FaceSide::Back].into_iter().zip(k.cells) {
-            let r = face.shell(fs).region().id();
-            if *cells.entry(r).or_insert(m) != m {
+            let region = face.shell(fs).region();
+            let solid = region.is_solid();
+            if (rule.solid)(m) != solid {
+                return Err(defect());
+            }
+            let label = if solid { m } else { Membership::NONE };
+            if *cells.entry(region.id()).or_insert(label) != label {
                 return Err(defect());
             }
         }
@@ -995,17 +1005,7 @@ fn shells(
                 known.insert(*root, flip(s));
             }
         }
-        let measure = pinch::Measure::Volume;
-        pinch::nest(
-            &mut m.draft,
-            &all,
-            &mirrored,
-            &known,
-            measure,
-            doc,
-            budget,
-            stop,
-        )?;
+        pinch::nest(&mut m.draft, &all, &mirrored, &known, doc, budget, stop)?;
         unused(m, &claimed);
     }
     Ok(())

@@ -182,6 +182,11 @@ pub enum BodyqDefect {
     /// No boundary point was found for a point inside the body's box: a body whose faces
     /// do not enclose its box.
     NoBoundary,
+    /// The overlay of two faces' regions did not close into loops (`flush_contact`).
+    Overlay {
+        /// The face of the first body.
+        face: FaceId,
+    },
     /// An edge whose curve over its interval cannot be enclosed: a value that is not
     /// finite.
     NoEdgeBox {
@@ -260,6 +265,7 @@ impl BodyqError {
             Self::Defect(BodyqDefect::NoNormal { .. }) => "no_normal",
             Self::Defect(BodyqDefect::Ray) => "ray",
             Self::Defect(BodyqDefect::NoBoundary) => "no_boundary",
+            Self::Defect(BodyqDefect::Overlay { .. }) => "overlay",
             Self::Defect(BodyqDefect::NoEdgeBox { .. }) => "no_edge_box",
             Self::Defect(BodyqDefect::Betti { .. }) => "betti",
             Self::Defect(BodyqDefect::Tolerance) => "bad_accuracy",
@@ -403,6 +409,9 @@ impl fmt::Display for BodyqError {
             }
             Self::Defect(BodyqDefect::Betti { shell }) => {
                 write!(f, "{shell}: the cells give a negative first Betti number")
+            }
+            Self::Defect(BodyqDefect::Overlay { face }) => {
+                write!(f, "{face}: the overlay of two faces' regions did not close")
             }
             Self::Defect(BodyqDefect::NoBoundary) => {
                 f.write_str("no boundary point inside the body's box")

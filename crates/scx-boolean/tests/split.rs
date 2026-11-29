@@ -1,0 +1,590 @@
+// Written for solidcorex. Apache-2.0.
+//! [`split`] (BO15) judged against closed forms: each side's volume, the two sides adding
+//! to the body, every vertex of a side on its side of the plane (the half-space oracle),
+//! a sheet's sides named from either of its faces, and the typed refusals. No answer is
+//! read from the pin; its `body_by_a_plane`, `body_missed_by_the_tool`,
+//! `a_sheet_is_not_split_into_two_bodies`, `body_by_a_tool_ending_inside_is_refused`,
+//! `the_body_stays_as_it_was`, `body_by_an_l_sheet` and `by_a_sheet_refuses` are ported,
+//! and corpus 4654's body split by its own face extended.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use core::f64::consts::PI;
+use std::collections::BTreeMap;
+
+use scx_boolean::{
+    BooleanError, BooleanOp, BooleanRefusal, BooleanUnsupported, Sides, SplitRefusal,
+    SplitUnsupported, Tool, boolean, section, split,
+};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{
+    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, RegionId, ShellRecord,
+    VertexId, VertexRecord,
+};
+use scx_curve::{Curve, Line};
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::{Plane, Sphere, Surface, SurfaceKind};
+use scx_testkit::bodies::made::{block, cylinder, sphere, torus};
+
+fn frame(o: [f64; 3], z: [f64; 3]) -> Frame {
+    let x = if z[2].abs() > 0.5 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 0.0, 1.0]
+    };
+    let z = Vec3::new(z[0], z[1], z[2]);
+    let x = Vec3::new(x[0], x[1], x[2]);
+    let x = x - z * (x.dot(z) / z.dot(z));
+    Frame::new(Point3::new(o[0], o[1], o[2]), z, x).unwrap()
+}
+
+fn plane(o: [f64; 3], n: [f64; 3]) -> Surface {
+    Surface::Plane(Plane::new(frame(o, n)))
+}
+
+fn cuboid(lo: [f64; 3], hi: [f64; 3], doc: Document) -> Brep {
+    let size = [0, 1, 2].map(|i| Length::from_mm(hi[i] - lo[i]));
+    block(&frame(lo, [0.0, 0.0, 1.0]), size, &doc).unwrap().body
+}
+
+fn run<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    f(&mut cx)
+}
+
+fn cut(body: &Brep, tool: &Tool<'_>) -> Result<Sides, BooleanError> {
+    run(|cx| split(body, tool, cx))
+}
+
+fn by_plane(body: &Brep, o: [f64; 3], n: [f64; 3]) -> Sides {
+    let s = plane(o, n);
+    cut(body, &Tool::Surface(&s)).unwrap()
+}
+
+fn volume(b: &Brep) -> f64 {
+    scx_mass::volume(
+        b,
+        scx_mass::RelAccuracy::new(1e-9).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// A region's volume: the midpoints of its shells' enclosures, each at most `1e-4` wide.
+fn region_volume(b: &Brep, r: RegionId) -> f64 {
+    let region = b.region(r).unwrap();
+    let mut v = 0.0;
+    for s in region.shells() {
+        let e = scx_mass::enclose_shell(b, s.id(), 1e-4, &mut Budget::unlimited(), &Stop::new())
+            .unwrap();
+        v += 0.5 * (e.lo + e.hi);
+    }
+    v
+}
+
+fn side_volume(b: &Brep, regions: &[RegionId]) -> f64 {
+    regions.iter().map(|&r| region_volume(b, r)).sum()
+}
+
+fn close(got: f64, want: f64) {
+    assert!(
+        (got - want).abs() <= 1e-6 * want.abs().max(1.0),
+        "got {got}, want {want}"
+    );
+}
+
+/// Every vertex of the regions' faces at signed distance `>= -tol` along `n` from `o`
+/// (`sign` +1), or `<= tol` (`sign` -1).
+fn on_side(b: &Brep, regions: &[RegionId], o: [f64; 3], n: [f64; 3], sign: f64) {
+    let o = Point3::new(o[0], o[1], o[2]);
+    let n = Vec3::new(n[0], n[1], n[2]);
+    let n = n * (1.0 / n.dot(n).sqrt());
+    for &r in regions {
+        for s in b.region(r).unwrap().shells() {
+            for (f, _) in s.faces() {
+                for l in f.loops() {
+                    for u in l.uses() {
+                        let d = (u.start().point() - o).dot(n) * sign;
+                        assert!(
+                            d >= -1e-9,
+                            "a vertex of region {r:?} is {d} on the wrong side"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The checks every split answers: front and back disjoint and covering the solid
+/// regions, the two adding to the body's volume.
+fn sound(body: &Brep, s: &Sides) {
+    let b = &s.done.body;
+    let solid: Vec<RegionId> = b
+        .regions()
+        .filter(|r| r.is_solid())
+        .map(scx_brep::Region::id)
+        .collect();
+    let mut both: Vec<RegionId> = s.front.iter().chain(&s.back).copied().collect();
+    both.sort_unstable();
+    assert_eq!(both, solid, "the sides are the solid regions, each once");
+    close(
+        side_volume(b, &s.front) + side_volume(b, &s.back),
+        volume(body),
+    );
+    close(volume(b), volume(body));
+}
+
+#[test]
+fn a_box_by_a_plane() {
+    // The pin's `body_by_a_plane`: a 10 mm cube cut at x = 3.
+    let body = cuboid([0.0; 3], [10.0; 3], Document::default());
+    let s = by_plane(&body, [3.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    sound(&body, &s);
+    assert_eq!((s.front.len(), s.back.len()), (1, 1));
+    close(side_volume(&s.done.body, &s.back), 300.0);
+    close(side_volume(&s.done.body, &s.front), 700.0);
+    on_side(
+        &s.done.body,
+        &s.front,
+        [3.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        1.0,
+    );
+    on_side(
+        &s.done.body,
+        &s.back,
+        [3.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        -1.0,
+    );
+    let b = &s.done.body;
+    assert_eq!(b.faces().len(), 11, "six faces a side, the wall shared");
+    for &r in s.front.iter().chain(&s.back) {
+        let faces: usize = b
+            .region(r)
+            .unwrap()
+            .shells()
+            .map(|sh| sh.faces().count())
+            .sum();
+        assert_eq!(faces, 6);
+    }
+    let walls = b
+        .faces()
+        .filter(|f| {
+            f.shell(scx_brep::FaceSide::Front).region().is_solid()
+                && f.shell(scx_brep::FaceSide::Back).region().is_solid()
+        })
+        .count();
+    assert_eq!(walls, 1);
+}
+
+#[test]
+fn a_box_by_tilted_planes() {
+    let body = cuboid([0.0; 3], [10.0; 3], Document::default());
+    let n = [1.0, 1.0, 1.0];
+    let s = by_plane(&body, [5.0; 3], n);
+    sound(&body, &s);
+    close(side_volume(&s.done.body, &s.front), 500.0);
+    on_side(&s.done.body, &s.front, [5.0; 3], n, 1.0);
+    on_side(&s.done.body, &s.back, [5.0; 3], n, -1.0);
+    // The corner x + y + z < 3: a tetrahedron of legs 3.
+    let s = by_plane(&body, [1.0; 3], n);
+    sound(&body, &s);
+    close(side_volume(&s.done.body, &s.back), 4.5);
+    on_side(&s.done.body, &s.back, [1.0; 3], n, -1.0);
+    let n = [0.3, -0.5, 0.8];
+    let s = by_plane(&body, [4.0, 6.0, 5.0], n);
+    sound(&body, &s);
+    on_side(&s.done.body, &s.front, [4.0, 6.0, 5.0], n, 1.0);
+    on_side(&s.done.body, &s.back, [4.0, 6.0, 5.0], n, -1.0);
+}
+
+#[test]
+fn curved_bodies_by_planes() {
+    let doc = Document::default();
+    let cyl = cylinder(
+        &frame([0.0; 3], [0.0, 0.0, 1.0]),
+        Length::from_mm(5.0),
+        Length::from_mm(10.0),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let s = by_plane(&cyl, [0.0, 0.0, 4.0], [0.0, 0.0, 1.0]);
+    sound(&cyl, &s);
+    close(side_volume(&s.done.body, &s.back), 25.0 * PI * 4.0);
+    // Along the axis: two halves.
+    let s = by_plane(&cyl, [0.0; 3], [1.0, 0.0, 0.0]);
+    sound(&cyl, &s);
+    close(side_volume(&s.done.body, &s.front), 125.0 * PI);
+    on_side(&s.done.body, &s.front, [0.0; 3], [1.0, 0.0, 0.0], 1.0);
+    let ball = sphere(
+        &frame([0.0; 3], [0.0, 0.0, 1.0]),
+        Length::from_mm(5.0),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    // A cap of height h = 3 above z = 2: pi h^2 (3r - h) / 3.
+    let s = by_plane(&ball, [0.0, 0.0, 2.0], [0.0, 0.0, 1.0]);
+    sound(&ball, &s);
+    close(side_volume(&s.done.body, &s.front), PI * 9.0 * 12.0 / 3.0);
+}
+
+#[test]
+fn bodies_bounded_only_by_curved_faces() {
+    // The outside's shell of these splits has no planar face: its sign is read off the
+    // others of its connected set of faces, not measured.
+    let doc = Document::default();
+    let ring = torus(
+        &frame([0.0; 3], [0.0, 0.0, 1.0]),
+        Length::from_mm(6.0),
+        Length::from_mm(2.0),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let s = by_plane(&ring, [0.0; 3], [0.0, 0.0, 1.0]);
+    sound(&ring, &s);
+    close(side_volume(&s.done.body, &s.front), PI * PI * 6.0 * 4.0);
+    // Across the hole: one C-shaped piece a side.
+    let s = by_plane(&ring, [0.0; 3], [1.0, 0.0, 0.0]);
+    sound(&ring, &s);
+    assert_eq!((s.front.len(), s.back.len()), (1, 1));
+    close(side_volume(&s.done.body, &s.front), PI * PI * 6.0 * 4.0);
+    // A hollow ball, radii 5 and 3: each half holds half the shell.
+    let outer = sphere(
+        &frame([0.0; 3], [0.0, 0.0, 1.0]),
+        Length::from_mm(5.0),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let inner = sphere(
+        &frame([0.0; 3], [0.0, 0.0, 1.0]),
+        Length::from_mm(3.0),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let hollow = run(|cx| boolean(&outer, &inner, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    let s = by_plane(&hollow, [0.0, 0.0, 1.0], [0.0, 0.0, 1.0]);
+    sound(&hollow, &s);
+    // Above z = 1: the outer cap (h = 4) less the inner cap (h = 2).
+    let cap = |r: f64, h: f64| PI * h * h * (3.0 * r - h) / 3.0;
+    close(
+        side_volume(&s.done.body, &s.front),
+        cap(5.0, 4.0) - cap(3.0, 2.0),
+    );
+    // A plane missing the cavity: the cavity stays a void inside the back.
+    let s = by_plane(&hollow, [0.0, 0.0, 4.0], [0.0, 0.0, 1.0]);
+    sound(&hollow, &s);
+    close(side_volume(&s.done.body, &s.front), cap(5.0, 1.0));
+}
+
+#[test]
+fn a_side_of_two_regions() {
+    // A slab with a slot across its top: the plane through the slot leaves two prongs in
+    // front, one base behind.
+    let doc = Document::default();
+    let slab = cuboid([0.0; 3], [30.0, 10.0, 10.0], doc);
+    let slot = cuboid([10.0, -1.0, 5.0], [20.0, 11.0, 11.0], doc);
+    let body = run(|cx| boolean(&slab, &slot, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    close(volume(&body), 2500.0);
+    let s = by_plane(&body, [0.0, 0.0, 7.0], [0.0, 0.0, 1.0]);
+    sound(&body, &s);
+    assert_eq!((s.front.len(), s.back.len()), (2, 1));
+    for &r in &s.front {
+        close(region_volume(&s.done.body, r), 300.0);
+    }
+    close(side_volume(&s.done.body, &s.back), 1900.0);
+}
+
+#[test]
+fn an_l_body_by_its_own_face_extended() {
+    // Corpus 4654's shape: an L whose inner face's plane cuts it into 9000 and 5000.
+    let doc = Document::default();
+    let leg = cuboid([0.0; 3], [30.0, 30.0, 10.0], doc);
+    let foot = cuboid([0.0; 3], [10.0, 30.0, 25.0], doc);
+    let body = run(|cx| boolean(&leg, &foot, BooleanOp::Union, cx))
+        .unwrap()
+        .body;
+    close(volume(&body), 9000.0 + 4500.0);
+    let s = by_plane(&body, [0.0, 0.0, 10.0], [0.0, 0.0, 1.0]);
+    sound(&body, &s);
+    close(side_volume(&s.done.body, &s.back), 9000.0);
+    close(side_volume(&s.done.body, &s.front), 4500.0);
+}
+
+#[test]
+fn a_plane_that_misses_leaves_the_body_whole_on_one_side() {
+    // The pin's `body_missed_by_the_tool`.
+    let body = cuboid([0.0; 3], [10.0; 3], Document::default());
+    let s = by_plane(&body, [20.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    assert_eq!((s.front.len(), s.back.len()), (0, 1));
+    sound(&body, &s);
+    let s = by_plane(&body, [20.0, 0.0, 0.0], [-1.0, 0.0, 0.0]);
+    assert_eq!((s.front.len(), s.back.len()), (1, 0));
+    // A plane on a face: the body lies wholly on one side.
+    let s = by_plane(&body, [10.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    sound(&body, &s);
+    assert_eq!(s.front.len(), 0);
+}
+
+#[test]
+fn the_body_stays_as_it_was() {
+    let body = cuboid([0.0; 3], [10.0; 3], Document::default());
+    let before = (body.faces().len(), body.edges().len(), volume(&body));
+    let _ = by_plane(&body, [3.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    assert_eq!(
+        (body.faces().len(), body.edges().len(), volume(&body)),
+        before
+    );
+}
+
+#[test]
+fn refusals() {
+    let doc = Document::default();
+    let body = cuboid([0.0; 3], [10.0; 3], doc);
+    // A sheet is not split (the pin's `a_sheet_is_not_split_into_two_bodies`).
+    let s = plane([0.0, 0.0, 5.0], [0.0, 0.0, 1.0]);
+    let sheet = run(|cx| section(&body, &s, cx)).unwrap().body;
+    let x = plane([3.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    assert_eq!(
+        cut(&sheet, &Tool::Surface(&x)).unwrap_err(),
+        BooleanError::Refused(BooleanRefusal::Split(SplitRefusal::NotSolid))
+    );
+    // A curved surface waits.
+    let round = Surface::Sphere(
+        Sphere::new(
+            frame([0.0; 3], [0.0, 0.0, 1.0]),
+            Length::from_mm(4.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        cut(&body, &Tool::Surface(&round)).unwrap_err(),
+        BooleanError::Unsupported(BooleanUnsupported::Split(SplitUnsupported::Surface(
+            SurfaceKind::Sphere
+        )))
+    );
+    // A solid is no sheet; a face the sheet lacks.
+    let other = cuboid([20.0; 3], [30.0; 3], doc);
+    let f = other.faces().next().unwrap().id();
+    assert_eq!(
+        cut(
+            &body,
+            &Tool::Sheet {
+                sheet: &other,
+                facing: f
+            }
+        )
+        .unwrap_err(),
+        BooleanError::Refused(BooleanRefusal::Split(SplitRefusal::NotSheet))
+    );
+    let missing = FaceId::from_raw(999);
+    assert_eq!(
+        cut(
+            &body,
+            &Tool::Sheet {
+                sheet: &sheet,
+                facing: missing
+            }
+        )
+        .unwrap_err(),
+        BooleanError::Refused(BooleanRefusal::Split(SplitRefusal::NoFace(missing)))
+    );
+}
+
+// ---------------------------------------------------------------------------------------
+// Sheets.
+
+/// A sheet of planar polygons, each listed anticlockwise about its normal; corners at the
+/// same point are one vertex and sides between the same corners one edge.
+fn sheet(polys: &[(&[[f64; 3]], [f64; 3])], doc: Document) -> (Brep, Vec<FaceId>) {
+    let mut draft = Draft::new();
+    let mut vertices: BTreeMap<[u64; 3], VertexId> = BTreeMap::new();
+    let mut edges: BTreeMap<([u64; 3], [u64; 3]), EdgeId> = BTreeMap::new();
+    let key = |p: [f64; 3]| p.map(f64::to_bits);
+    let outside = draft
+        .add_shell(ShellRecord::new(RegionId::OUTSIDE))
+        .unwrap();
+    let mut faces = Vec::new();
+    for &(corners, n) in polys {
+        let mut uses = Vec::new();
+        for i in 0..corners.len() {
+            let (p, q) = (corners[i], corners[(i + 1) % corners.len()]);
+            for c in [p, q] {
+                if let std::collections::btree_map::Entry::Vacant(slot) = vertices.entry(key(c)) {
+                    let v = draft
+                        .add_vertex(VertexRecord::new(Point3::new(c[0], c[1], c[2])))
+                        .unwrap();
+                    slot.insert(v);
+                }
+            }
+            if let Some(&e) = edges.get(&(key(q), key(p))) {
+                uses.push((e, Sense::Reversed));
+                continue;
+            }
+            if let Some(&e) = edges.get(&(key(p), key(q))) {
+                uses.push((e, Sense::Forward));
+                continue;
+            }
+            let (a, b) = (Point3::new(p[0], p[1], p[2]), Point3::new(q[0], q[1], q[2]));
+            let shape = EdgeShape::Curve {
+                curve: Curve::Line(Line::new(a, b - a).unwrap()),
+                interval: Extent1d::new(0.0, 1.0).unwrap(),
+            };
+            let e = draft
+                .add_edge(EdgeGeom::new(shape, [vertices[&key(p)], vertices[&key(q)]]))
+                .unwrap();
+            edges.insert((key(p), key(q)), e);
+            uses.push((e, Sense::Forward));
+        }
+        let surface = plane(corners[0], n);
+        let loops = draft.exact_loops(&surface, &[uses], &doc).unwrap();
+        let f = draft
+            .add_face(FaceRecord::new(surface, [outside, outside], loops))
+            .unwrap();
+        faces.push(f);
+    }
+    let (body, _) = draft.finish(&doc).unwrap();
+    (body, faces)
+}
+
+const TOP: [[f64; 3]; 4] = [
+    [-20.0, -20.0, 5.0],
+    [5.0, -20.0, 5.0],
+    [5.0, 20.0, 5.0],
+    [-20.0, 20.0, 5.0],
+];
+const SIDE: [[f64; 3]; 4] = [
+    [5.0, -20.0, -20.0],
+    [5.0, 20.0, -20.0],
+    [5.0, 20.0, 5.0],
+    [5.0, -20.0, 5.0],
+];
+
+#[test]
+fn a_box_by_an_l_sheet_read_from_either_face() {
+    // The pin's `body_by_an_l_sheet`: the top and the +x side of the slab
+    // [-20, 5] x [-20, 20] x [-20, 5] cut the corner x < 5, z < 5 from the cube 0..10.
+    let doc = Document::default();
+    let body = cuboid([0.0; 3], [10.0; 3], doc);
+    let (l, faces) = sheet(&[(&TOP, [0.0, 0.0, 1.0]), (&SIDE, [1.0, 0.0, 0.0])], doc);
+    for &facing in &faces {
+        let s = cut(&body, &Tool::Sheet { sheet: &l, facing }).unwrap();
+        sound(&body, &s);
+        close(side_volume(&s.done.body, &s.back), 250.0);
+        close(side_volume(&s.done.body, &s.front), 750.0);
+    }
+    // The side face turned: read from it, the sides swap; from the top, they do not.
+    let mut side = SIDE;
+    side.reverse();
+    let (l, faces) = sheet(&[(&TOP, [0.0, 0.0, 1.0]), (&side, [-1.0, 0.0, 0.0])], doc);
+    let s = cut(
+        &body,
+        &Tool::Sheet {
+            sheet: &l,
+            facing: faces[0],
+        },
+    )
+    .unwrap();
+    close(side_volume(&s.done.body, &s.front), 750.0);
+    let s = cut(
+        &body,
+        &Tool::Sheet {
+            sheet: &l,
+            facing: faces[1],
+        },
+    )
+    .unwrap();
+    close(side_volume(&s.done.body, &s.front), 250.0);
+}
+
+#[test]
+fn a_sheet_that_ends_inside_or_misses_does_not_divide() {
+    // The pin's `body_by_a_tool_ending_inside_is_refused` and `by_a_sheet_refuses`.
+    let doc = Document::default();
+    let body = cuboid([0.0; 3], [10.0; 3], doc);
+    let nick: [[f64; 3]; 4] = [
+        [-5.0, -5.0, 5.0],
+        [5.0, -5.0, 5.0],
+        [5.0, 15.0, 5.0],
+        [-5.0, 15.0, 5.0],
+    ];
+    let (s, faces) = sheet(&[(&nick, [0.0, 0.0, 1.0])], doc);
+    let got = cut(
+        &body,
+        &Tool::Sheet {
+            sheet: &s,
+            facing: faces[0],
+        },
+    );
+    assert_eq!(
+        got.unwrap_err(),
+        BooleanError::Refused(BooleanRefusal::Split(SplitRefusal::DoesNotDivide))
+    );
+    let away: [[f64; 3]; 4] = [
+        [20.0, 0.0, 5.0],
+        [30.0, 0.0, 5.0],
+        [30.0, 10.0, 5.0],
+        [20.0, 10.0, 5.0],
+    ];
+    let (s, faces) = sheet(&[(&away, [0.0, 0.0, 1.0])], doc);
+    let got = cut(
+        &body,
+        &Tool::Sheet {
+            sheet: &s,
+            facing: faces[0],
+        },
+    );
+    assert_eq!(
+        got.unwrap_err(),
+        BooleanError::Refused(BooleanRefusal::Split(SplitRefusal::DoesNotDivide))
+    );
+    // A sheet across the whole body divides it.
+    let across: [[f64; 3]; 4] = [
+        [-5.0, -5.0, 4.0],
+        [15.0, -5.0, 4.0],
+        [15.0, 15.0, 4.0],
+        [-5.0, 15.0, 4.0],
+    ];
+    let (s, faces) = sheet(&[(&across, [0.0, 0.0, 1.0])], doc);
+    let s = cut(
+        &body,
+        &Tool::Sheet {
+            sheet: &s,
+            facing: faces[0],
+        },
+    )
+    .unwrap();
+    sound(&body, &s);
+    close(side_volume(&s.done.body, &s.back), 400.0);
+    on_side(
+        &s.done.body,
+        &s.front,
+        [0.0, 0.0, 4.0],
+        [0.0, 0.0, 1.0],
+        1.0,
+    );
+}

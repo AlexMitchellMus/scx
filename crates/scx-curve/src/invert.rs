@@ -351,6 +351,35 @@ impl Curve {
     }
 }
 
+impl Curve {
+    /// [`Curve::invert`] for every kind, a NURBS curve's by a certified search over its Bezier
+    /// pieces (research 77 RY4) charged to `budget` and polled against `stop`: the nearest
+    /// point of the curve inside `domain` when `domain` meets the curve's own (then the foot
+    /// is [`Inversion::Inside`]), else of the whole curve and [`Inversion::Outside`]. The
+    /// foot's distance is the least over that range to a gap of `1e-12` of its size, no less
+    /// than a few dozen ulps of the largest coordinate, and a tie (a circle queried at its
+    /// centre) gives any one of the tied feet. The analytic kinds take neither `budget` nor
+    /// `stop` and answer as [`Curve::invert`].
+    ///
+    /// # Errors
+    ///
+    /// [`CurveError::Exhausted`] when `budget` runs out and [`CurveError::Stopped`] when `stop`
+    /// is set (neither leaves a partial foot); [`Unsupported::NurbsInversion`] for a NURBS
+    /// curve with a weight that is not positive.
+    pub fn invert_within(
+        &self,
+        p: Point3,
+        domain: Option<&Extent1d>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Inversion, CurveError> {
+        match self {
+            Self::Nurbs(n) => crate::nurbs_invert::invert(n, p, domain, budget, stop),
+            other => other.invert(p, domain),
+        }
+    }
+}
+
 impl Curve2 {
     /// The nearest points to `p`; see [`Curve::closest`]. Only a curve on a chart searches
     /// ([`OnChart::closest`](crate::OnChart::closest)), under `budget` and `stop`; the

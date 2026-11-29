@@ -848,6 +848,222 @@ stored), and `scx-make`'s sweep is unchanged.
 - **No exact net:** a twist or scale law, or a helix, makes the definition non-rational, so
   `to_nurbs` refuses `Inexact` for every path sweep (as for screws with a law).
 
+## As built: RY4 (11-29)
+
+`Curve::invert_within(p, domain, budget, stop)` in `scx-curve` (`nurbs_invert.rs`): the nearest
+point of a NURBS curve, certified. `Curve::invert` keeps its signature (a NURBS curve there is
+still `Unsupported::NurbsInversion`; the analytic kinds take neither budget nor stop), so
+`invert_within` is a stepping-stone pair, not the final shape.
+
+- **Pieces.** Each knot span, cut to the domain, is a rational Bezier piece. Its homogeneous
+  points are enclosed in `Ivl` by `hull::controls` (the existing blossom, factored out of
+  `hull::piece`), taken as `D = w (P - q)`, the difference before the weight, so the
+  enclosure is as wide as `D` and not as the coordinates (the blossom is affine in its points).
+- **Bound, search, gap.** As the surface's: `min_k N_k / W_k` of `N = D . D`, `W = w^2` with a
+  running error (`Bounded`, exact where the distance is constant, so a circle queried at its
+  centre closes at once), pieces taken best bound first (bound, then sequence number) and halved
+  by de Casteljau until the least bound is not below the incumbent less `eps`, then Newton on
+  `|C - q|^2 / 2`. `eps` is `1e-12 (size + distance)`, never under `32 eps` of the largest
+  coordinate. The hull bound `(C - q) . n` is not built (the quotient alone sufficed).
+- **Bounded.** Budget one unit per piece taken and per Newton evaluation, `Stop` at the same
+  places, and a depth floor: a piece narrower than `2^-30` of the searched range is settled
+  by its ends (its `h^2` is far under `eps`). With an unlimited budget the first version spun for
+  38 minutes in the far frame: with `D` formed as `w P - q w` the enclosure was an ulp of
+  1.2e4 wide, no piece could certify, and pieces halved to the ulp. Forming `w (P - q)` fixed
+  it; the floor makes the failure a finite error, not a spin.
+- **Domain.** With `domain` meeting the curve's own, the search runs over it and the foot is
+  `Inside` (what `edge_foot` needs: the nearest point of the edge, not of the whole curve);
+  otherwise the whole curve and `Outside`.
+- **`scx-bodyq`.** `geom::edge_foot` takes the `Stop` and calls `invert_within`; `Exhausted`
+  and `Stopped` map to their own errors, any other failure stays `Unsupported(Nurbs)` (a
+  non-positive weight). `reads.rs` and `pick_at.rs` call it with a fresh `Stop` (their public
+  signatures carry only a budget).
+- **Work (units per query).** Analytic edges: unchanged (closed forms, one unit). NURBS edges,
+  before: `Unsupported`. After: a circle of 9 points at its centre 2, off it 22 to 25 (origin,
+  offset and (12000, -8000, 5000) frames alike), a cubic of two spans 2 to 35.
+- **Tests.** `scx-curve` (4): circle in three frames against the analytic distance and at the
+  centre, a cubic against 20,000 samples, domain `Inside`/`Outside`, budget exactness and
+  stop. The SM9 skips are removed (`algebra.rs`: the NURBS-edge arm; `t_slice`: the tpipe
+  `ScxGap`, so `scx_gaps()` is empty): `algebra` 15 passed (514 s on a loaded machine; it
+  was 311 s with the points skipped) and `t_slice` 4 passed (it failed on 66 of 1223 tpipe
+  points before).
+
+## FT7c as built (11-29)
+
+PK3b's open item: the certified fit of a path sweep was slow at the default zone (`5e-6`).
+The quarter torus took 31 s, and the battery wire reached the cap after 149 s, `Unproven` with
+a bound of `6.8e-5`. The change is all in `scx-surface` (`approximate.rs`, with the new private
+`approximate/box_jet.rs`). Every user of `approximate` benefits: path sweeps and in-volume
+images.
+
+### What the time was
+
+Before changing anything, each cell's bound was measured against the true error. The true
+error was sampled on a 9 x 9 grid per cell, and the ratio is bound over sampled.
+
+The median ratio grew as the aim fell:
+
+| surface | 1e-3 | 1e-4 | 1e-5 | 5e-6 |
+|---|---|---|---|---|
+| torus | 12.5 | 169 | 142 | 1,126 |
+| cylinder | 7.0 | 45 | 77 | 1,246 |
+
+The cause is in the certificate. It encloses `g_uu` as `F_uu(B) - S_uu(B)` over the box `B`.
+Each term varies by `O(h)` over a box of width `h`, so the difference is `O(h)` wide. But
+`g_uu` itself is `O(h^2)` where the fit converges. The bound therefore fell as `h^3` while the
+error fell as `h^4`, and each halving bought half of what it should have. The result was more
+spans than the error needs: 262 `v` spans for a circle at `5e-6`.
+
+The work had a second cost, separate from the first. Every round, every cell ran the branch and
+bound to `CLOSE` or `MAX_PIECES`. That included rounds whose fit was still orders of magnitude
+from the aim, which the aim could never accept. With the centred form alone, the torus's rounds
+6 to 8 at the default zone were still about 145 evaluations per cell, every cell over.
+
+### What changed
+
+1. **The mean-value form.** `g_uu` over a box is also enclosed about the box's centre `m`:
+   `g_uu(m) + g_uuu(B) (u - m_u) + g_uuv(B) (v - m_v)`.
+   - The centre's partials are enclosed at the point, and the third partials over the box.
+   - The two enclosures of `g_uu` are met.
+   - `g_vv`, `g_u`, `g_v` and `g` are treated the same way. `g_u` and `g_v` use the met
+     second partials, and `g` uses the met first.
+   - This keeps the bound at `O(h^4)`.
+   - It needs `F`'s third partials, so `SurfaceFn::partials_over` now returns total order 3.
+     By default this is one evaluation over a bivariate interval Taylor series (`BoxJet`,
+     coefficients `F^(i,j)/(i!j!)`, `i + j <= 3`), in place of two `Jet2`.
+   - `breaks` now names where `F` may fail to be three times differentiable. Every provider
+     already lists knots, conic breaks and joints, so no provider changed.
+   - The budget is still 2 units per box: the box and its centre.
+2. **A cell surely past the aim stops early.** The branch and bound stops once the lower end of
+   `|g|` at one of the cell's points is above the aim and above `FLOOR_UNITS` point widths.
+   - No certificate can bring such a cell within the aim, and its bound is not at the
+     rounding.
+   - The rank comes from the first boxes, so it is unchanged. The knots, and so every fit,
+     are therefore the same as with the full branch and bound.
+   - When the search stops past the aim (cap, floor or no room), the early cells of the last
+     fit are measured again to the end. The bounds it reports are therefore the full branch
+     and bound's.
+   - This is `Effort::{Decide, Tighten}` on the private `Measure::cell`.
+3. **The cut retreats at the cap.** Previously, where halving every span ranked at least
+   `SPLIT` of the top would pass `MAX_CONTROL_POINTS`, the search stopped with `Cap`.
+   - Now the fraction moves halfway to one (3/4, 7/8, and so on) until the knots fit.
+   - It is `Cap` only when the top spans alone would pass the cap.
+   - The cap is a constant, so the sequence of fits is still the same for every aim.
+   - This is what lets the wire at the default zone finish: see the counts.
+4. **`BoxJet`'s product skips exact zeros.** These are the variables' and constants' terms,
+   and `compose`'s constant term. This is faster, and a sum no longer widens by adding exact
+   zeros.
+
+### Why not "recertify only split cells"
+
+The brief's first remedy was not built, and it would not be sound as stated.
+- The fit is a global interpolation. A knot anywhere moves every control point, so an unsplit
+  cell's old bound does not hold for the new fit.
+- A sound reuse is `old bound + sup |S_old - S_new|` over the cell. The second term would come
+  from the difference of the two nets, after inserting the new knots into the old one.
+- That costs a net difference per cell. It saves nothing for the rounds that dominated, where
+  most spans split: the torus went 8 x 42 to 16 x 64, and the wire 169 x 76 to 206 x 118.
+- Reusing only where the aim is met would make a cell's rank depend on the aim. That breaks
+  "a looser aim's knots are among a tighter one's".
+
+What the brief's remedy was after is round work the aim never uses. Item 2 removes that and
+re-proves nothing. Before, the torus at `1e-5` spent 1.18M of its 1.43M evaluations in rounds 8
+to 12, whose worst cells were 3x to 60x past the aim.
+
+The other two remedies were not needed for the targets and are not built:
+- a centre-form `partials_over` for path sweeps (the default `BoxJet`'s wrapping no longer
+  dominates);
+- a net rational in `v` for conic profiles.
+
+### Counts (release, on a loaded build machine, one sample each)
+
+The table compares ac0e83be with FT7c. Each cell of the table is cells / evaluations (budget
+units) / ms:
+
+| surface | aim | ac0e83be | FT7c |
+|---|---|---|---|
+| torus | 1e-3 | 512 / 50,024 / 746 | 240 / 8,737 / 211 |
+| torus | 1e-4 | 3,456 / 305,219 / 3,558 | 1,120 / 54,457 / 1,264 |
+| torus | 1e-5 | 8,960 / 1,426,317 / 60,497 (a load spike) | 3,008 / 123,456 / 2,914 |
+| torus | 5e-6 (default) | 33,536 / 2,802,596 / 34,108 | 4,480 / 235,177 / 5,483 |
+| cylinder | 1e-3 | 32 / 1,838 / 18 | 24 / 942 / 13 |
+| cylinder | 1e-4 | 96 / 4,986 / 48 | 62 / 2,718 / 36 |
+| cylinder | 1e-5 | 140 / 12,022 / 127 | 76 / 5,378 / 77 |
+| cylinder | 5e-6 (default) | 262 / 15,242 / 142 | 124 / 6,726 / 92 |
+| wire | 1e-3 | 20,096 / 948,385 / 9,593 | 8,960 / 255,307 / 5,553 |
+| wire | 1e-4 | 33,232 / 3,022,290 / 31,536 | 11,552 / 561,809 / 10,697 |
+| wire | 1e-5 | `Cap`, `Unproven` 6.8e-5: 33,232 / 7,974,072 / 83,333 | `Within` 9.6e-6: 36,450 / 2,086,475 / 44,123 |
+| wire | 5e-6 (default) | `Cap`, `Unproven` 6.8e-5: 33,232 / 11,374,626 / 293,336 | `Within` 4.2e-6: 52,976 / 2,840,938 / 60,962 |
+| torus patch (R 5, r 1.5, uv [0, 2]^2) | 1e-3 | 32 / 15,000 / 91 | 56 / 1,936 / 19 |
+| torus patch | 1e-4 | 128 / 60,716 / 365 | 208 / 13,833 / 140 |
+| torus patch | 1e-5 | 512 / 299,746 / 1,824 | 256 / 28,354 / 291 |
+| torus patch | 5e-6 | 512 / 366,592 / 2,188 | 896 / 54,711 / 581 |
+| in-volume bent plane | 1e-3 | 208 / 1.6 | 64 / 0.8 |
+| bent plane | 1e-4 | 2,237 / 17.2 | 282 / 3.6 |
+| bent plane | 1e-5 | 10,516 / 74.0 | 887 / 11.6 |
+| bent plane | 5e-6 | 16,660 / 116.1 | 1,427 / 18.8 |
+| in-volume twisted cylinder | 1e-3 | 16,174 / 129.7 | 3,367 / 52.9 |
+| twisted cylinder | 1e-4 | 110,578 / 908.3 | 16,041 / 253.8 |
+| twisted cylinder | 1e-5 | 430,201 / 3,488.8 | 44,591 / 758.4 |
+| twisted cylinder | 5e-6 | 544,622 / 4,501.7 | 67,408 / 1,137.6 |
+
+The in-volume rows give evaluations / ms only, because their cells are not exposed.
+
+The wire's baseline at the default zone (293 s) ran beside other loads. PK3b measured the same
+case at 149 s, ending at the same cap and bound. By stage, on the torus at the default zone:
+- the centred form alone gives 4,480 / 409,645 / 19,296;
+- adding the early stop gives 235,177 evaluations;
+- a box costs about twice what it did, because the order-3 series is heavier than two `Jet2`.
+
+On the wire at the default zone, the centred form with the early stop still ended at `Cap`.
+That run took 52,212 ms at 243 x 150 spans, with a bound of 5.3e-6 and 68 cells over. The cap
+retreat then made one more fit, 308 x 172 spans (54,425 control points), and every cell was
+within the aim.
+
+The spans and bounds:
+- **Torus at the default zone:** 128 x 262 spans become 32 x 140, so 33,536 control points
+  become 4,862.
+- **Cylinder:** 262 `v` spans become 124.
+- **Torus patch at `5e-6`:** this net grows, from 32 x 16 spans to 32 x 28. The ranks
+  changed, so the sequence of fits is a different one. Its evaluations fall 6.7x.
+- **Fits:** mostly fewer for each aim (8 to 6 for the torus at `1e-3`). The exceptions:
+  - the wire at `1e-5` and below takes one or two more, where the old search stopped at the
+    cap;
+  - the cylinder at `1e-4` and below takes one more, with fewer spans: fewer spans are halved
+    each round.
+- **Truth tests:** every existing truth test of FT7, path sweeps and in-volume images passes
+  unchanged.
+
+### Tests
+
+- `box_jet/tests.rs`: all ten partials of `u^2 v`, `sin(uv)`, `1/(1+u^2+v^2)`, `sqrt(2+uv)`,
+  `cosh(u-v)` and `atan2(v, u)` at interior points of a box. Truth is the closed form or central
+  differences. The pure partials are compared with the univariate `Jet2`'s width.
+- `a_cell_surely_past_the_aim_is_measured_to_the_end_when_the_search_stops`: a cell of a
+  capped search is early under `Decide` and not under `Tighten`. The ranks are bitwise equal,
+  and the reported bound is the tightened one.
+- Every existing FT7, path sweep and in-volume truth passes unchanged.
+
+### Open
+
+- **The wire's net is large.** At the default zone it has 54,425 control points, 83% of the
+  cap, after 61 s. The torus at the default zone is 5.5 s and 4,862 points.
+  - What remains is the second-order certificate: `1/sqrt(aim)` spans each way where the
+    bound is `O(h^2)`.
+  - It is also the median bound being 18x to 28x the sampled error at the default zone.
+    Part of that is the `h^2/8 sup |g_uu|` chord term's own slack against a fourth-order
+    error.
+  - A higher-order certificate (cubic chord terms through the third partials `BoxJet`
+    already gives), or the rational-in-`v` net for conic profiles, are the next remedies.
+    Neither is built.
+- **A box costs about twice what it did** (the order-3 series). Possible savings:
+  - a cheaper centre jet (only the pure partials to order 2 are read there);
+  - a `partials_over` for path sweeps in centred form.
+- **Ranks changed, so nets changed.** Most cases need fewer spans. The torus patch at `5e-6`
+  needs more (32 x 28 against 32 x 16), for 6.7x fewer evaluations.
+- **The cap retreat can add rounds near the cap.** The wire needed one. Each retreat round
+  halves at least the top spans, so the search still ends.
+
 ## FT6 as built (11-29)
 
 FT6 adds two things in `scx_brep`. The first is the fitting writer (BR9), which fits a missing pcurve to D10's aim. The second is the refit that lifts 04 row 128's `Unsupported`, so `Draft::transform` now takes a map that is not a similarity on a face of revolution. Both build on FT5's `spline_pcurve`.
