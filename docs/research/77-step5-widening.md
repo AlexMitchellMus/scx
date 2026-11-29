@@ -1124,14 +1124,15 @@ Open choices, each with the case for and against:
   plane, cylinder and torus, which the tests check), so flattening would be wrong in general.
   Against: each level re-reads its base in a dual of the level above, so cost grows with depth.
   Flattening the cases where it is exact (a single closed form) is OF2a's.
-- **No centred enclosure for the fit (tried, not kept).** FT7's `SurfaceFn::partials_over`
-  invites a tighter enclosure for an offset. A centred second-order form (one `D1<Jet2>` read
-  per direction and a `Jet2` read at the middle) cut the sphere's fit from 143,729 to 97,597
-  budget units, but each unit costs about three times as much, so the build went from 3.3 s to
-  7.6 s (release, aim 1e-3). The default natural `Jet2` form stays. The fit's knot count
-  (27 x 33) did not change, so the units go to the boxes of the bound, not to the net. Against
-  keeping the default: the gap may reverse at tighter aims; at 1e-6 the natural form did not
-  finish in four minutes.
+- **No offset override of the fit's enclosure.** FT7's `SurfaceFn::partials_over` invites a
+  tighter enclosure for an offset. Before FT7c a centred second-order override (one `D1<Jet2>`
+  read per direction and a `Jet2` read at the middle) cut the sphere's fit from 143,729 to
+  97,597 budget units, but each unit cost about three times as much, so the build went from
+  3.3 s to 7.6 s (release, aim 1e-3); it was not kept. FT7c now applies a centred certificate
+  in the fitter itself over order-3 jets, and with it the sphere takes 92,087 units with no
+  override. Against: each order-3 enclosure costs more than the old `Jet2` one, so the debug
+  tests got slower (below); an offset-specific order-3 override is a possible follow-up. At
+  aim 1e-6 the pre-FT7c sphere took 283 s and stopped at the cap (`Unproven`, bound 5.5e-6).
 - **Flip and transform.** Reversing a direction negates that parameter of the base (the
   points are kept, the surface's normal turns), so the distance keeps its sign against the
   base's own normal. `transformed` keeps the definition in the base's frame and applies the map
@@ -1143,3 +1144,18 @@ Open choices, each with the case for and against:
   are not decided; the fold check is a curvature test only. Open.
 
 Measured (release, throwaway timer, not committed):
+
+| case (box in turns, aim 1e-3) | build | budget units | knots | bound | fold check |
+| --- | --- | --- | --- | --- | --- |
+| sphere r 1, d 0.25, 0.05..0.45 x 0.15..0.85 | 8 to 15 s (noisy) | 92,087 | 31 x 43 | 9.99e-4, Certified | Clear, 292 units, 20 ms |
+| torus 4/1, d 0.25, same box | 8.4 s | 118,676 | 39 x 43 | under 1e-3, Certified | Clear, 3,144 units, 0.25 s |
+| plane, d 0.25 | 0.16 ms | 23 | | 4.6e-13, Certified | Clear, 1 unit |
+
+Per call: an offset point costs 71 to 148 ns on the sphere (the base point 20 to 46 ns), 95 ns
+on the torus and 48 ns on the plane; an interval enclosure over a box 2.0 to 3.1 µs (sphere),
+2.5 µs (torus), 0.8 µs (plane). Existing kinds, main against this branch on the same main
+(quietest pair): in-volume build 12.52 against 12.63 ms with 875 budget units on both, its point
+72.0 against 66.7 ns, its `Jet2` 2,566 against 2,663 ns, a revolution's interval enclosure 425
+against 410 ns; unchanged within noise. The offset tests take about 150 s in a debug build
+(the biquadratic base the longest; the pole refusal spends the whole fold cap before the fit
+refuses), against about 56 s before FT7c.
