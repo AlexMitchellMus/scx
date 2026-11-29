@@ -7073,6 +7073,101 @@ operations gain no work: the other changes are visibility only.
 - Seam-crossing pieces as single faces in stage 5 (merge across the seam edge).
 - Tool lineage in `changes`, if a caller needs to know which tool made an edge.
 
+### 13.70c BO15c as built (11-29)
+
+**What.** `split_faces` (§13.70b) now says which tool made each new edge, and tools
+whose cuts of a face are one stretch make one edge instead of being refused. The
+signature is unchanged: `Done<NoItems>`.
+
+**Idiom.** Lineage lives in `Done::changes`, declared with `Draft::derive`, as every
+operation here does. `Done<C>`'s `C` only types skipped items, and `split_faces` skips
+nothing, so `NoItems` stays. The origin used is the one stage 5 and `intersect` already
+give a boolean's section edge for the tool's face: `Origin::Operand(operand, Face(g))`.
+- Tool `i` is operand `i + 1`; the body is operand 0. This matches the operand numbering
+  in the errors (§13.70b).
+- For a sheet, `g` is the sheet's face the cut lies on.
+- For a plane, `g` is the face on the plane of the block it is met as. That is
+  `section`'s lineage (its module doc: "the block's face on the plane is its only face
+  that can be an origin"). A caller keys on the operand; the face says nothing more for
+  a plane.
+- Each cut edge keeps stage 5's `Origin::Face(f)` (it is a piece of nothing; it lies on
+  `f`). Each new vertex a cut ends at gets the same tool origins as the cut, so a
+  crossing names both tools, and a vertex where a cut meets the face's edge names that
+  edge (stage 5's `Origin::Edge`) and the tool. Pieces of the face and of its edges keep
+  their own origins only: a tool makes no piece of them.
+
+**Built.** After stage 5, before `finish_target`: stage 5's `sections` list is in the
+cuts' order and `points` in the points' order, so each cut's edge and its new end
+vertices are derived from its tools. An end that is a vertex the body already had is not
+derived (`derive` refuses an entity the draft started with). No stage 5 change.
+
+**One stretch, two tools (open question 3 of §13.70b).**
+- *Rule.* When two tools' cuts of a face meet `Along` (closed form or planar overlap),
+  they are one cut if they have the same ends (or are both a whole turn with none) and
+  the points at 1/4, 1/2 and 3/4 of each lie on the other within the coincidence
+  distance. Then the later cut is dropped before crossings are applied, and its tools
+  join the kept cut's list, so the edge names every tool on it. Otherwise
+  `ToolsOverlap` as before.
+- *Why the test settles it.* `Along` already means one cut lies in the other's tool
+  plane on the face (closed form, from an exact distance range) or that certified planar
+  crossings found an overlap. Two such cuts are pieces of the face's section by that
+  plane, a line or a conic on an analytic face. Two pieces of one such curve with the
+  same ends and a shared inside point are the same piece. The other arc of a circle with
+  the same ends fails the 1/2 point.
+- *Adversarial.*
+  - "Three tools on one stretch": pairs run in cut order and skip a dropped cut, so the
+    first cut keeps all three. A dropped cut's crossing marks are the kept cut's too
+    (same curve), so nothing is lost.
+  - "Stopping short": a dropped twin no longer counts toward a point's degree, so a
+    dangling shared stretch is still pruned and reported, naming the lower tool, the
+    first such tool as before.
+  - "The pin": one tool at a time, the second tool's cut lies along the first's edge.
+    `split_faces` one tool at a time gives the same faces (tested on the rod, x=3, y=4).
+  - "A partial overlap": merging one needs the overlap's ends in both parameterisations,
+    new points there (face feet), each cut split, and care at near-tangent ends. That is
+    not cheap and not clearly right at tolerance, so it is still refused, now documented
+    as part of a stretch.
+  - Cost: only when `Along` is found. Six curve points and six inversions. No pair that
+    crosses or misses does more.
+
+**Truths (tests/split_faces.rs, 12 tests, 2 new and 1 rewritten).**
+- `each_cut_names_the_tool_that_made_it`: cube top by x=3 and y=4. Four new edges, each
+  naming exactly its plane's operand (checked by its midpoint) and `Face(top)`. The one
+  crossing vertex names operands 1 and 2. Each vertex on the top's edges names one tool
+  and its edge. A strip sheet's cut names `Operand(2, Face(strip face))`.
+- `tools_on_one_stretch_make_one_edge_of_both` (was `tools_that_share_a_stretch_are_
+  refused`): rod side by x=3 and y=4.
+  - The cuts at (3,4,z) are one edge naming both; three cut edges in all.
+  - Piece areas match the angles, with the piece across the seam two faces (§13.70b).
+  - The pieces match one tool at a time.
+  - The same plane twice gives one set of cuts, each naming both.
+- `tools_sharing_part_of_a_stretch_are_refused`: the strip (y 0 to 5) along the plane
+  x=5 (y 0 to 10) on the cube top gives `ToolsOverlap { tools: [0, 1], face: top }`.
+
+**Work.** `derive` charges no budget, and the twin test only runs on `Along`.
+- *Units.* The six cases of `one_pass_matches_one_tool_at_a_time` give the same units
+  as §13.70b: 34, 49, 154, 266, 115 and 134.
+- *Time.* A throwaway timer (not committed) measured the lineage step against the whole
+  call, 200 calls per case, debug build:
+
+  | Case | `derive` calls | Lineage step (µs) | Whole call (µs) | Share |
+  |---|---|---|---|---|
+  | cube top, x=3 y=4 | 12 | 5.8 | 1654 | 0.35% |
+  | cube top, x=3 y=4 x=7 | 21 | 8.0 | 2218 | 0.36% |
+  | cube all, three planes | 60 | 20.9 | 3329 | 0.63% |
+  | cube all, five planes | 156 | 52.0 | 5778 | 0.90% |
+  | cylinder all, x=1 y=2 | 36 | 12.9 | 2508 | 0.51% |
+  | cylinder all, x=1 y=2 z=6 | 63 | 23.6 | 3898 | 0.61% |
+
+  Under 1% everywhere, within run-to-run noise of the whole call; each `derive` is one
+  ordered-map insert, about a third of a microsecond.
+
+**Deviations.** None beyond §13.70b's, less its first: lineage to the tools is there.
+
+**Open.**
+- A partial overlap of two tools' cuts is still refused (above).
+- Seam-crossing pieces as single faces in stage 5 (§13.70b).
+
 ### 13.81 RP7b as built (11-29)
 
 RP7b follows up three open questions from 13.49: the rebuild becomes a repair step, a whole-turn face whose fitted axis is off its seam now installs, and there is a search for a test that reaches `EdgeOff` or `Pcurve`.
