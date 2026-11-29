@@ -1,60 +1,80 @@
 // Written for solidcorex. Apache-2.0.
-//! [`Ser`]: a truncated Taylor series in two variables over `f64`, a [`Trig`] scalar, so an
-//! evaluator written over a scalar (an analytic kind's `eval`, a NURBS net's `point_over`, a
-//! volume map's `map`) gives the partials of what it computes at a point: forward
-//! differentiation to any order up to [`MAX`], the chain rule in every operation.
+//! [`Ser`]: a truncated Taylor series in two variables, a [`Trig`] scalar over a [`Trig`]
+//! coefficient (`f64` or [`Ivl`](scx_num::interval::Ivl)), so an evaluator written over a
+//! scalar (an analytic kind's `eval`, a NURBS net's `point_over`, a volume map's `map`)
+//! gives the partials of what it computes: forward differentiation to any order its storage
+//! holds ([`MAX`] by default), the chain rule in every operation.
 //!
 //! The coefficient `(i, j)` is `F^(i,j) / (i! j!)`, for `i + j <= order`. Arithmetic is the
 //! Cauchy product truncated at the lower order of its operands; a function of one value is
-//! its Taylor series about the constant term composed with the rest (Horner), its
-//! coefficients from the function's own recurrence: `sin`/`cos` and `sinh`/`cosh` cycle,
-//! `sqrt` and the reciprocal are binomial series, and `atan2(y, x)` is
-//! `atan2(y0, x0) + atan(Y / X)` with `(X, Y)` the point turned by `-atan2(y0, x0)` (so `Y`
-//! has no constant term and the arctangent's odd series applies).
+//! its Taylor series about the constant term composed with the rest (whose powers a pair such
+//! as `sin` and `cos` shares), its coefficients from the function's own recurrence:
+//! `sin`/`cos` and `sinh`/`cosh` cycle, `sqrt` and the reciprocal are binomial series, and
+//! `atan2(y, x)` is `atan2(y0, x0)` plus the series whose Euler derivative (`u d/du + v d/dv`,
+//! which multiplies the part of total degree `k` by `k`) is `(x E(y) - y E(x)) / (x^2 + y^2)`,
+//! the chain rule for the angle.
 //!
-//! It is a point ring, as `f64` is ([`Ranged`]): its range is its value, `clip` keeps it,
-//! and two values join only where they agree, so a piecewise evaluator reads the one piece
-//! its parameter picks.
+//! Over `f64` it is a point ring, as `f64` is ([`Ranged`]): its range is its value, `clip`
+//! keeps it, and two values join only where they agree, so a piecewise evaluator reads the
+//! one piece its parameter picks. Over intervals every coefficient is an enclosure: with
+//! the variables' constant terms the sides of a box, the coefficient `(i, j)` holds
+//! `F^(i,j)(p) / (i! j!)` for every point `p` of the box (each operation is the same
+//! identity of the partials at `p`, in outward arithmetic), which is the remainder of a
+//! Taylor form over the box ([`InVolume`](super::InVolume)'s enclosures, 75 §13.79). A
+//! piecewise evaluator clips the constant term to each piece and joins the pieces' series
+//! by the hull of each coefficient.
 
 use core::ops::{Add, Div, Mul, Neg, Sub};
 
-use scx_num::fmath;
 use scx_num::ring::Ring;
 use scx_num::trig::{Ranged, Trig};
 
-/// The highest total order a [`Ser`] holds.
+/// The highest total order a [`Ser`] of the default storage holds.
 pub(crate) const MAX: usize = 6;
 
-const W: usize = MAX + 1;
-
-/// A truncated Taylor series in two variables (module docs).
+/// A truncated Taylor series in two variables (module docs), stored to total order `W - 1`
+/// (the work of each operation grows with the storage, so a series sized to the order it
+/// needs is cheaper).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Ser {
+pub(crate) struct Ser<S, const W: usize = { MAX + 1 }> {
     /// `c[i][j] = F^(i,j) / (i! j!)`, zero past `i + j > order`.
-    c: [[f64; W]; W],
-    /// The highest total order held, `0..=MAX`.
+    c: [[S; W]; W],
+    /// The highest total order held, `0..W`.
     order: usize,
 }
 
-impl Ser {
-    /// The constant `x` to order [`MAX`] (a constant is exact to every order).
-    fn constant(x: f64) -> Self {
-        let mut c = [[0.0; W]; W];
+impl<S: Trig, const W: usize> Ser<S, W> {
+    /// The constant `x` to the storage's order (a constant is exact to every order).
+    fn constant(x: S) -> Self {
+        let mut c = [[S::lift(0.0); W]; W];
         put(&mut c, 0, 0, x);
-        Self { c, order: MAX }
+        Self {
+            c,
+            order: W.saturating_sub(1),
+        }
     }
 
-    /// The coefficient `(i, j)`; zero outside the triangle's storage.
-    fn at(&self, i: usize, j: usize) -> f64 {
-        self.c.get(i).and_then(|r| r.get(j)).copied().unwrap_or(0.0)
+    /// The coefficient `(i, j)`, `F^(i,j) / (i! j!)`; zero outside the triangle's storage.
+    pub(crate) fn at(&self, i: usize, j: usize) -> S {
+        self.c
+            .get(i)
+            .and_then(|r| r.get(j))
+            .copied()
+            .unwrap_or_else(|| S::lift(0.0))
     }
 
-    /// The variable `axis` (0 for `u`, 1 for `v`) at `x`, to `order` (at most [`MAX`]), its
-    /// first partial `slope`: a parameter run the other way has slope `-1`.
-    pub(crate) fn variable(x: f64, slope: f64, axis: usize, order: usize) -> Self {
-        let mut c = [[0.0; W]; W];
+    /// The highest total order held.
+    pub(crate) const fn order(&self) -> usize {
+        self.order
+    }
+
+    /// The variable `axis` (0 for `u`, 1 for `v`) at `x`, to `order` (at most `W - 1`), its
+    /// first partial `slope`: a parameter run the other way has slope `-1`. Over intervals,
+    /// `x` is the side of the box.
+    pub(crate) fn variable(x: S, slope: S, axis: usize, order: usize) -> Self {
+        let mut c = [[S::lift(0.0); W]; W];
         put(&mut c, 0, 0, x);
-        let order = order.min(MAX);
+        let order = order.min(W.saturating_sub(1));
         if order >= 1 {
             if axis == 0 {
                 put(&mut c, 1, 0, slope);
@@ -65,95 +85,122 @@ impl Ser {
         Self { c, order }
     }
 
-    /// The partial `F^(i,j)`; NaN past the order held.
-    pub(crate) fn partial(&self, i: usize, j: usize) -> f64 {
+    /// The partial `F^(i,j)`; undefined (NaN, or the whole line) past the order held.
+    pub(crate) fn partial(&self, i: usize, j: usize) -> S {
         if i + j > self.order {
-            return f64::NAN;
+            return S::undefined();
         }
-        self.at(i, j) * factorial(i) * factorial(j)
+        self.at(i, j) * S::lift(factorial(i) * factorial(j))
     }
 
     /// The value.
-    pub(crate) fn value(&self) -> f64 {
+    pub(crate) fn value(&self) -> S {
         self.at(0, 0)
     }
 
-    /// Every coefficient NaN: the series of a value that cannot be taken.
-    fn nan(order: usize) -> Self {
+    /// Every coefficient undefined: the series of a value that cannot be taken.
+    fn undefined_to(order: usize) -> Self {
         Self {
-            c: [[f64::NAN; W]; W],
+            c: [[S::undefined(); W]; W],
             order,
         }
     }
 
-    fn scaled(mut self, k: f64) -> Self {
-        for row in &mut self.c {
-            for x in row {
-                *x *= k;
+    /// Whether every coefficient past the constant term is exactly zero.
+    fn is_constant(&self) -> bool {
+        self.c.iter().flatten().skip(1).all(|&x| is_zero(x))
+    }
+
+    /// Each coefficient `(i, j)` times `i + j`: the Euler derivative `u d/du + v d/dv`.
+    fn euler(mut self) -> Self {
+        for (i, row) in self.c.iter_mut().enumerate() {
+            for (j, x) in row.iter_mut().enumerate() {
+                let k = (i + j) as f64;
+                *x = *x * S::lift(k);
             }
         }
         self
     }
 
-    /// `Σ_k f[k] (self - self(0))^k`, `f[k]` the `k`-th Taylor coefficient of the function at
-    /// the value; `f` holds at least `order + 1` entries.
-    fn compose(self, f: &[f64; W]) -> Self {
+    /// `Σ_k f[k] (self - self(0))^k` for each `f` of `fs`, `f[k]` the `k`-th Taylor
+    /// coefficient of a function at the value; each `f` holds at least `order + 1` entries.
+    /// The powers of `self - self(0)` are shared by the functions.
+    fn compose_all<const K: usize>(self, fs: [&[S; W]; K]) -> [Self; K] {
         let n = self.order;
+        let zero = S::lift(0.0);
         let mut h = self;
-        put(&mut h.c, 0, 0, 0.0);
-        let mut out = Self::constant(f.get(n).copied().unwrap_or(0.0));
-        out.order = n;
-        for &fk in f.iter().take(n).rev() {
-            out = out * h;
-            let c0 = out.at(0, 0) + fk;
-            put(&mut out.c, 0, 0, c0);
+        put(&mut h.c, 0, 0, zero);
+        let mut outs = fs.map(|f| {
+            let mut o = Self::constant(f.first().copied().unwrap_or(zero));
+            o.order = n;
+            o
+        });
+        let mut p = h;
+        for k in 1..=n {
+            for (o, f) in outs.iter_mut().zip(fs) {
+                *o = *o + p.scaled(f.get(k).copied().unwrap_or(zero));
+            }
+            if k < n {
+                p = p * h;
+            }
         }
+        outs
+    }
+
+    /// `Σ_k f[k] (self - self(0))^k` ([`Ser::compose_all`] for one function).
+    fn compose(self, f: &[S; W]) -> Self {
+        let [out] = self.compose_all([f]);
         out
+    }
+
+    /// Each coefficient times `k` (an exact zero kept).
+    fn scaled(mut self, k: S) -> Self {
+        for row in &mut self.c {
+            for y in row {
+                if !is_zero(*y) {
+                    *y = *y * k;
+                }
+            }
+        }
+        self
     }
 
     /// `1 / self`.
     fn recip(self) -> Self {
         let a = self.value();
-        let mut f = [0.0; W];
-        let mut g = 1.0 / a;
+        let mut f = [S::lift(0.0); W];
+        let mut g = S::lift(1.0) / a;
         for fk in &mut f {
             *fk = g;
-            g = -g / a;
-        }
-        self.compose(&f)
-    }
-
-    /// `atan(self)` for a series with no constant term.
-    fn atan_small(self) -> Self {
-        let mut f = [0.0; W];
-        for (k, fk) in f.iter_mut().enumerate() {
-            if k % 2 == 1 {
-                let sign = if k % 4 == 1 { 1.0 } else { -1.0 };
-                *fk = sign / k as f64;
-            }
+            g = -(g / a);
         }
         self.compose(&f)
     }
 }
 
 /// Sets the coefficient `(i, j)` (inside the storage).
-fn put(c: &mut [[f64; W]; W], i: usize, j: usize, x: f64) {
+fn put<S, const W: usize>(c: &mut [[S; W]; W], i: usize, j: usize, x: S) {
     if let Some(slot) = c.get_mut(i).and_then(|r| r.get_mut(j)) {
         *slot = x;
     }
 }
 
-/// `k!` for `k <= MAX`, exact.
+/// `k!` for the small orders here, exact.
 fn factorial(k: usize) -> f64 {
     (1..=k).fold(1.0, |acc, i| acc * i as f64)
 }
 
-impl Add for Ser {
+/// Whether `x` is exactly zero (both ends, over intervals).
+fn is_zero<S: Ranged>(x: S) -> bool {
+    x.ends() == (0.0, 0.0)
+}
+
+impl<S: Trig, const W: usize> Add for Ser<S, W> {
     type Output = Self;
     fn add(mut self, o: Self) -> Self {
         for (row, orow) in self.c.iter_mut().zip(&o.c) {
             for (x, y) in row.iter_mut().zip(orow) {
-                *x += y;
+                *x = *x + *y;
             }
         }
         self.order = self.order.min(o.order);
@@ -161,31 +208,47 @@ impl Add for Ser {
     }
 }
 
-impl Sub for Ser {
+impl<S: Trig, const W: usize> Sub for Ser<S, W> {
     type Output = Self;
     fn sub(self, o: Self) -> Self {
         self + (-o)
     }
 }
 
-impl Neg for Ser {
+impl<S: Trig, const W: usize> Neg for Ser<S, W> {
     type Output = Self;
-    fn neg(self) -> Self {
-        self.scaled(-1.0)
+    fn neg(mut self) -> Self {
+        for row in &mut self.c {
+            for x in row {
+                *x = -*x;
+            }
+        }
+        self
     }
 }
 
-impl Mul for Ser {
+impl<S: Trig, const W: usize> Mul for Ser<S, W> {
     type Output = Self;
     fn mul(self, o: Self) -> Self {
         let n = self.order.min(o.order);
-        let mut c = [[0.0; W]; W];
+        // A constant factor scales each coefficient: the same sums, without the loops.
+        for (x, k) in [(self, o), (o, self)] {
+            if k.is_constant() {
+                let mut out = x.scaled(k.value());
+                out.order = n;
+                return out;
+            }
+        }
+        let mut c = [[S::lift(0.0); W]; W];
         for (i, row) in c.iter_mut().enumerate().take(n + 1) {
             for (j, out) in row.iter_mut().enumerate().take(n + 1 - i) {
-                let mut s = 0.0;
+                let mut s = S::lift(0.0);
                 for a in 0..=i {
                     for b in 0..=j {
-                        s += self.at(a, b) * o.at(i - a, j - b);
+                        let (x, y) = (self.at(a, b), o.at(i - a, j - b));
+                        if !(is_zero(x) || is_zero(y)) {
+                            s = s + x * y;
+                        }
                     }
                 }
                 *out = s;
@@ -195,18 +258,17 @@ impl Mul for Ser {
     }
 }
 
-impl Div for Ser {
+impl<S: Trig, const W: usize> Div for Ser<S, W> {
     type Output = Self;
     fn div(self, o: Self) -> Self {
-        // A constant divisor divides each coefficient, as `f64` does.
+        // A constant divisor divides each coefficient, as the coefficient ring does.
         let n = o.order;
-        let constant = o.c.iter().flatten().skip(1).all(|&x| x == 0.0);
-        if constant {
+        if o.is_constant() {
             let d = o.value();
             let mut out = self;
             for row in &mut out.c {
                 for x in row {
-                    *x /= d;
+                    *x = *x / d;
                 }
             }
             out.order = self.order.min(n);
@@ -216,55 +278,64 @@ impl Div for Ser {
     }
 }
 
-impl Ring for Ser {
+impl<S: Trig, const W: usize> Ring for Ser<S, W> {
     fn lift(d: f64) -> Self {
-        Self::constant(d)
+        Self::constant(S::lift(d))
     }
 }
 
-/// A point ring, as `f64` (module docs).
-impl Ranged for Ser {
+/// The value's range is the constant term's (module docs).
+impl<S: Trig, const W: usize> Ranged for Ser<S, W> {
     fn ends(self) -> (f64, f64) {
-        (self.value(), self.value())
+        self.value().ends()
     }
 
-    fn clip(self, _lo: f64, _hi: f64) -> Self {
+    fn clip(mut self, lo: f64, hi: f64) -> Self {
+        let c0 = self.value().clip(lo, hi);
+        put(&mut self.c, 0, 0, c0);
         self
     }
 
-    fn join(self, other: Self) -> Self {
-        let same = self
-            .c
-            .iter()
-            .flatten()
-            .zip(other.c.iter().flatten())
-            .all(|(a, b)| a.to_bits() == b.to_bits());
-        if same && self.order == other.order {
-            self
-        } else {
-            Self::nan(self.order.min(other.order))
+    fn join(mut self, other: Self) -> Self {
+        for (row, orow) in self.c.iter_mut().zip(&other.c) {
+            for (x, y) in row.iter_mut().zip(orow) {
+                *x = x.join(*y);
+            }
         }
+        self.order = self.order.min(other.order);
+        self
     }
 
     fn undefined() -> Self {
-        Self::nan(MAX)
+        Self::undefined_to(W.saturating_sub(1))
     }
 
-    fn gap(right: Self, left: Self, _high: f64, _low: f64) -> Self {
-        right + left
+    /// `high - low` as the coefficient ring takes it, its other coefficients the sum's.
+    fn gap(right: Self, left: Self, high: f64, low: f64) -> Self {
+        let mut out = right + left;
+        put(
+            &mut out.c,
+            0,
+            0,
+            S::gap(right.value(), left.value(), high, low),
+        );
+        out
     }
 
+    /// The product, its constant term the coefficient ring's square (not below zero).
     fn sqr(self) -> Self {
-        self * self
+        let mut out = self * self;
+        put(&mut out.c, 0, 0, self.value().sqr());
+        out
     }
 }
 
-impl Trig for Ser {
+impl<S: Trig, const W: usize> Trig for Ser<S, W> {
     fn sin_cos(self) -> (Self, Self) {
-        let (s, c) = fmath::sin_cos(self.value());
-        let (mut fs, mut fc) = ([0.0; W], [0.0; W]);
+        let (s, c) = self.value().sin_cos();
+        let (mut fs, mut fc) = ([S::lift(0.0); W], [S::lift(0.0); W]);
         for (k, (fs, fc)) in fs.iter_mut().zip(&mut fc).enumerate() {
-            let k_fact = factorial(k);
+            let k_fact = S::lift(factorial(k));
             let (ds, dc) = match k % 4 {
                 0 => (s, c),
                 1 => (c, -s),
@@ -274,47 +345,64 @@ impl Trig for Ser {
             *fs = ds / k_fact;
             *fc = dc / k_fact;
         }
-        (self.compose(&fs), self.compose(&fc))
+        {
+            let [s, c] = self.compose_all([&fs, &fc]);
+            (s, c)
+        }
     }
 
     fn sinh_cosh(self) -> (Self, Self) {
-        let (s, c) = fmath::sinh_cosh(self.value());
-        let (mut fs, mut fc) = ([0.0; W], [0.0; W]);
+        let (s, c) = self.value().sinh_cosh();
+        let (mut fs, mut fc) = ([S::lift(0.0); W], [S::lift(0.0); W]);
         for (k, (fs, fc)) in fs.iter_mut().zip(&mut fc).enumerate() {
-            let k_fact = factorial(k);
+            let k_fact = S::lift(factorial(k));
             let (ds, dc) = if k % 2 == 0 { (s, c) } else { (c, s) };
             *fs = ds / k_fact;
             *fc = dc / k_fact;
         }
-        (self.compose(&fs), self.compose(&fc))
+        {
+            let [s, c] = self.compose_all([&fs, &fc]);
+            (s, c)
+        }
     }
 
     fn sqrt(self) -> Self {
         let a = self.value();
-        let mut f = [0.0; W];
+        let mut f = [S::lift(0.0); W];
         let mut g = a.sqrt();
         for (k, fk) in f.iter_mut().enumerate() {
             *fk = g;
             // binom(1/2, k + 1) / binom(1/2, k) = (1/2 - k) / (k + 1).
-            g *= (0.5 - k as f64) / ((k + 1) as f64 * a);
+            let (num, den) = (0.5 - k as f64, (k + 1) as f64);
+            g = g * S::lift(num) / (S::lift(den) * a);
         }
         self.compose(&f)
     }
 
     fn atan2(y: Self, x: Self) -> Self {
-        let (y0, x0) = (y.value(), x.value());
-        let theta = fmath::atan2(y0, x0);
-        let big_x = x * Self::constant(x0) + y * Self::constant(y0);
-        let mut big_y = y * Self::constant(x0) - x * Self::constant(y0);
-        put(&mut big_y.c, 0, 0, 0.0);
-        let mut out = (big_y / big_x).atan_small();
+        let theta = S::atan2(y.value(), x.value());
+        let r2 = x.sqr() + y.sqr();
+        let e = (x * y.euler() - y * x.euler()) / r2;
+        let mut out = e;
+        for (i, row) in out.c.iter_mut().enumerate() {
+            for (j, c) in row.iter_mut().enumerate() {
+                if i + j > 0 {
+                    let k = (i + j) as f64;
+                    *c = *c / S::lift(k);
+                }
+            }
+        }
         put(&mut out.c, 0, 0, theta);
+        out.order = x.order.min(y.order);
         out
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use scx_num::fmath;
+    use scx_num::interval::Ivl;
+
     use super::*;
 
     fn close(a: f64, b: f64, tol: f64) -> bool {
@@ -326,8 +414,8 @@ mod tests {
     #[test]
     fn series_partials_match_closed_forms() {
         let (u0, v0) = (0.7, -0.4);
-        let u = Ser::variable(u0, 1.0, 0, 4);
-        let v = Ser::variable(v0, 1.0, 1, 4);
+        let u: Ser<f64> = Ser::variable(u0, 1.0, 0, 4);
+        let v: Ser<f64> = Ser::variable(v0, 1.0, 1, 4);
         // sin(u v): d/du = v cos(uv), d2/du dv = cos(uv) - uv sin(uv).
         let (s, _) = (u * v).sin_cos();
         let (sn, cs) = fmath::sin_cos(u0 * v0);
@@ -363,5 +451,46 @@ mod tests {
         assert!(close(ch.partial(0, 3), fmath::sinh_cosh(v0).0, 1e-14));
         // Past the order: NaN.
         assert!(s.partial(3, 2).is_nan());
+    }
+
+    /// Every operation at once, over any coefficient ring.
+    fn mixed<S: Trig>(u: Ser<S>, v: Ser<S>) -> Ser<S> {
+        let (s, c) = (u * v).sin_cos();
+        let (_, ch) = v.sinh_cosh();
+        let r = (u.sqr() + v * v + Ser::lift(1.0)).sqrt();
+        s * r + Ser::atan2(v, u) / ch - c / (u + Ser::lift(2.0))
+    }
+
+    /// Over intervals: at a point every coefficient holds the `f64` series' there; over a
+    /// box every coefficient holds the `f64` series' at points of the box, so it is a
+    /// Taylor remainder's enclosure.
+    #[test]
+    fn interval_series_hold_the_point_series() {
+        let one = Ivl::from(1.0);
+        let (u, v) = (Ivl::new(0.6, 0.8), Ivl::new(-0.5, -0.3));
+        let over = mixed(Ser::variable(u, one, 0, 5), Ser::variable(v, one, 1, 5));
+        for a in 0..=6_u32 {
+            for b in 0..=6_u32 {
+                let (u0, v0) = (
+                    0.6 + 0.2 * f64::from(a) / 6.0,
+                    -0.5 + 0.2 * f64::from(b) / 6.0,
+                );
+                let p = mixed(Ser::variable(u0, 1.0, 0, 5), Ser::variable(v0, 1.0, 1, 5));
+                let at = mixed(
+                    Ser::variable(Ivl::from(u0), one, 0, 5),
+                    Ser::variable(Ivl::from(v0), one, 1, 5),
+                );
+                for i in 0..=5 {
+                    for j in 0..=5 - i {
+                        let x = p.at(i, j);
+                        let slack = 1e-12 * (1.0 + x.abs());
+                        let holds = |e: Ivl| e.lo - slack <= x && x <= e.hi + slack;
+                        assert!(holds(at.at(i, j)), "{i} {j}: {x} {:?}", at.at(i, j));
+                        assert!(holds(over.at(i, j)), "{i} {j}: {x} {:?}", over.at(i, j));
+                        assert!(at.at(i, j).hi - at.at(i, j).lo <= slack);
+                    }
+                }
+            }
+        }
     }
 }

@@ -1,0 +1,1632 @@
+# 81 - Pin test inventory: what of solidcore's kernel tests solidcorex keeps
+
+Written for solidcorex, 2026-11-29 (task TI1). The pin is solidcore at `03e16c9e`. This note
+sorts every kernel-relevant pin test into one class, so that the switch of the application to
+solidcorex loses no edge case without saying so. No test was ported or run. The row-level data
+is `81-data/inventory.tsv` (one row per pin test). Pin paths are relative to the pin repository
+root.
+
+## 1. Classes
+
+| Class | Meaning |
+|---|---|
+| P | ported: an scx test checks the same behaviour (named) |
+| C | covered: a property test, truth suite, difftest entry or census proves it (named) |
+| D | dropped on purpose: a doc removes the mechanism or behaviour (cited) |
+| N | not yet ported: its scx area is not built (plan row cited, or "no task row yet") |
+| G | gap: the scx area is built and nothing found covers the test |
+| X | application code the switch leaves in place (app `geom`, the app half of `sketch`) |
+
+## 2. Method (MEASURED)
+
+1. **Scan.** Every `#[test]`, `#[test_case]` and `#[rstest]` in the pin's kernel crates
+   (`solidcore/crates/*`) and the application's `kernel`, `smlib`, `geom` and `sketch` crates:
+   14,842 tests. The same scan of solidcorex's `crates/`: 3,597 tests, plus the 449 `diff!`
+   entries of `scx-difftest`. Application UI crates are excluded.
+2. **Home crate.** Each pin file gets its scx crate from research 56's assignment table
+   (`56-data/assignment.py`, longest prefix wins), refined by a keyword table on the file path
+   and test name for the integration-test directories, the ops crate and the app crates.
+3. **Rules, in order** (first match wins):
+   - removed classes and mechanisms by path: old corner classes and custom solvers (61 §0.7,
+     04 row 113), SmHCR (04 11-27, 74 §11.6), files 56 marks not ported (ambient state, object
+     identity, caches, the error enum: 01 §1.3, §3, §5, §6.3, §11.1), `solidcore-convert`
+     (01 §1.3), the goldens crate (02 §1; 04 11-26), the SMLib healer (75 §1.3 ledger, Q7), the
+     pin's Boolean passes (75 §2.1), `teeth::fit` (79 §1.3 ledger);
+   - unbuilt areas by crate or sub-area: steps 9 to 11 (blend, offset, helpers), the app sketch
+     solver (79 SK1-SK4), taper (78 TA2-TA5), STEP writing (74 SP3), NURBS STEP and Boolean
+     (74 SP5, SP6; 75 BO23), SSI marching (73 SM6b-SM8), teeth views and planning (79 TE4-TE8),
+     mesh reconstruction (78 ME4-ME6), local delete and fillet removal (78 LO5, LO6), and four
+     areas with no task row (§8);
+   - references: a pin test named (by `file.rs:LINE` or by name) in an scx doc or scx test, read
+     as ported or removed by the words around it (653 hits);
+   - similarity: a TF-IDF cosine of the test's name and body tokens (identifiers split on case
+     and underscores, light stemming, name weighted 3) against the scx tests of the home crate.
+     P at ≥ 0.5, or ≥ 0.35 with the same file stem; C when a difftest entry exercises the pin
+     module or the score is ≥ 0.35; G otherwise, with the nearest scx test recorded.
+4. **Judgement** went to the unmatched remainder, group by group (pin file × home crate,
+   largest first). Groups with one cause got one citation (the rules above came from this pass).
+5. **Spot-check** of a stratified random sample of 100 (§6); its verdicts replace the
+   mechanical class for those 100 rows.
+
+## 3. Counts (area × class)
+
+| Area | Tests | P | C | D | N | G | X |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| kernel src | 6847 | 913 | 868 | 870 | 1313 | 2883 | 0 |
+| kernel tests | 2303 | 116 | 147 | 126 | 1308 | 606 | 0 |
+| solidcore-ops | 1301 | 190 | 178 | 86 | 438 | 409 | 0 |
+| app kernel | 1236 | 50 | 119 | 55 | 509 | 501 | 2 |
+| goldens | 1108 | 0 | 0 | 1108 | 0 | 0 | 0 |
+| app sketch | 661 | 0 | 0 | 1 | 363 | 0 | 297 |
+| app geom | 434 | 0 | 0 | 0 | 0 | 0 | 434 |
+| STEP (solidcore-step, step-export) | 280 | 20 | 33 | 1 | 90 | 136 | 0 |
+| app smlib | 272 | 18 | 30 | 29 | 111 | 84 | 0 |
+| tess (solidcore-tess, nurbs-grid-mesh) | 148 | 6 | 23 | 0 | 0 | 119 | 0 |
+| solidcore-record | 119 | 66 | 4 | 0 | 29 | 20 | 0 |
+| solidcore-cadir | 61 | 0 | 0 | 0 | 61 | 0 | 0 |
+| solidcore-convert | 38 | 0 | 0 | 38 | 0 | 0 | 0 |
+| ssi crates | 34 | 3 | 9 | 1 | 2 | 19 | 0 |
+| **all** | **14842** | **1382** | **1411** | **2315** | **4224** | **4777** | **733** |
+
+## 4. Reading the counts (MEASURED from §6; JUDGED where said)
+
+- **D and N are sound.** All 10 sampled D and N rows held. They rest on a doc or a plan row, so
+  they need no further work before the switch beyond the rows they cite.
+- **P is mostly right.** 9 of 15 held; 3 were really D (a nearby scx test, but the behaviour is
+  removed), 1 N, 1 C, and 1 a gap.
+- **C (mechanical) is weak.** 2 of 15 held. The rule "a difftest touches this pin module" says
+  little about one test. Of the 15: 3 P, 5 N, 2 D, 3 G. Read the 1,411 C rows as "unsorted,
+  probably fine": about 1 in 5 is a gap.
+- **G is an upper bound.** 23 of 60 held (38%). The rest were D (15: removed mechanisms the
+  rules missed), N (11: unbuilt sub-areas inside built crates), P or C (9), X (2).
+- **Estimated true gaps (JUDGED arithmetic):** 4,777 × 0.38 + 1,411 × 0.2 + 1,382 × 0.07 ≈
+  2,200, with a wide range (the G rate alone has a 95% interval of about 26% to 51%, so
+  roughly 1,500 to 2,900). The G list below is the set those gaps are in. A port task's first
+  step is to sort its slice (§8).
+- **Missed D causes** (from the sample), worth a doc line each so later sorting is quick:
+  typed errors in place of status codes; notify callbacks and in-place edits (01 §11.1);
+  stored-and-stale fields the scx types cannot hold (a cylinder's semi-angle); Chebyshev and
+  polar-box proofs replaced by Taylor models and survey proofs (04 BW4; 65); region ray votes
+  (04 11-27, 74 §11.1); surface extension modes reported instead of built (78 LO1); the pin's
+  winding hull and grid-reversal helpers.
+- **Missed N causes:** IGES curves beyond entity 128, CV editing, `scx-features` operations
+  (emboss), `scx-frames` members, `scx-import-sc`, the face-tube clearance check (CF2), NURBS
+  pole detection (63 §6.7), seam bounds of rational rows (SU6b).
+
+## 5. The G list
+
+Grouped by scx crate, then by pin area and file. Each entry is the pin test's name with
+underscores read as spaces: the names are sentences that state the behaviour pinned, and the
+exact `path::name` is the file plus the entry joined by underscores (also in the TSV).
+Counts in brackets. The 2 hlr, 4 p21 and 2 mesh entries are at the end.
+
+### 5.1 Largest G groups by crate
+
+| scx crate | G | Largest pin files |
+|---|---:|---|
+| scx-surface | 877 | `surface/extend/tests.rs` 47, `query/curve_surface_gap.rs` 39, `surface/surf_of_extrusion/p2.rs` 36 |
+| scx-make | 620 | ops `tests/prism.rs` 27, `sweep/loft_sections.rs` 26, `tests/prism_fill.rs` 21 |
+| scx-curve | 492 | `eval/tests.rs` 38, `nurbs/b_spline_curve/p3.rs` 34, `eval/pcurve_tests.rs` 31 |
+| scx-brep | 476 | `topology/brep/local_operation.rs` 37, `topology/brep/p3.rs` 26, `topology/trimming_tools.rs` 20 |
+| scx-bodyq | 433 | `query/face/p3.rs` 29, `intersect/curve_class/p3.rs` 29, `query/api_queries.rs` 26 |
+| scx-boolean | 417 | ops `tests/boolean.rs` 54, `intersect/curve_class/witness.rs` 15, app `tests/boolean_props.rs` 15 |
+| scx-step | 196 | `solidcore-step/src/topology_tests.rs` 82, app `step_in/tests.rs` 53 |
+| scx-nurbs | 186 | ops `curve.rs` 20, ops `curve_fit.rs` 12, `nurbs/crv_proportion.rs` 10 |
+| scx-tess | 154 | `solidcore-tess` mesher tests 36, app `display_plan_tests.rs` 13 |
+| scx-mass | 115 | ops `measure.rs` 28, ops `tests/measure.rs` 25 |
+| scx-check | 113 | `validation/pointers.rs` 18, app `step_in/tests.rs` 13 |
+| scx-local | 113 | `tests/fork_eb883ad_keep_features.rs` 17, app `surface_extend.rs` 9 |
+| scx-ssi | 110 | `intersect/surface_intersector/p1..p5` 50, `adv_surface_intersector.rs` 10 |
+| scx-record | 99 | app `record_eval_tests.rs` 15, `topology/database_io.rs` 12 |
+| others | 376 | nurbs-surface 83, stitch 62, planar 52, algo 49, teeth 38, repair 32, hlr 22, num 18, sheetmetal 14 |
+
+(Kernel paths are under `solidcore/crates/solidcore/src/` unless marked ops, app or a crate.)
+
+### 5.2 Every G entry
+
+### scx-surface (877)
+
+
+**app kernel**
+
+- `crates/kernel/src/face_source_tests.rs` (2): construction planes follow reflected and sheared affine images; reflected hole walls and low caps keep exact outward planes
+- `crates/kernel/src/issue_1510_tests.rs` (1): a face only nearly in the plane is not moved
+- `crates/kernel/src/issue_679_tests.rs` (1): random rectangles either side of a plane fuse exactly
+- `crates/kernel/src/placement_tests.rs` (1): a box scaled or sheared keeps its planes
+- `crates/kernel/src/planar_sources.rs` (1): coincident competing source planes and tool planes stay unknown
+- `crates/kernel/src/seam_faces_tests.rs` (1): a block pressed into a read cones side matches the built cone
+- `crates/kernel/src/smooth_edges.rs` (1): a plane tangent to a cylinder is drawn
+- `crates/kernel/src/surface_second_derivative_tests.rs` (3): bspline surface second derivatives match finite differences; nurbs surface second derivatives match finite differences; second derivatives hold at a boundary carried off by rounding
+- `crates/kernel/src/surfaces.rs` (1): a sheet turned in part keeps each faces side
+- `crates/kernel/src/tests.rs` (2): similar spheres meet; a line meets a cylinders face ahead on a tie and not at all along it
+
+**solidcore-ops**
+
+- `solidcore/crates/solidcore-ops/src/curve_plane.rs` (2): a planar spline and line give their plane; a twisted spline or collinear lines give none
+- `solidcore/crates/solidcore-ops/tests/coincidence_gate_definitions.rs` (2): cylinder shorter along its axis is the same surface; faces on other surfaces are told by their definitions
+- `solidcore/crates/solidcore-ops/tests/ep_curve_ends.rs` (4): an end square to the points own plane is left free and said; points off the plane by less than the model tolerance are in it; ends square to planes the points leave run along their normals toward the curve; the sense is the side the points first leave the ends plane to
+- `solidcore/crates/solidcore-ops/tests/offset_surface.rs` (3): planes move and sharp edges come apart; a cylinder side changes radius; bad arguments are refused
+- `solidcore/crates/solidcore-ops/tests/plane_match.rs` (2): half a deck is made square to its mirror plane; malformed plane matches are refused
+
+**kernel src**
+
+- `solidcore/crates/solidcore/src/blend/fillet_section/certificate.rs` (13): a box past its span keeps the unclipped weight; an order past max k is refused before allocating; cylinder plane span bound is the closed form; arc terms hold their sampled rows on wide pieces; a plane s box past its ends is the plane; a span over its least values stops at its first piece; k against its box is inside off or straddling; cells across a knot line are decided or refused by name; a box across two knot lines is proved one level down; the trigger is knot cuts refusal; a foot on a c0 fold is proved for a pointwise use only; a curve without a span is a typed failure; a rational curve far from the origin is enclosed about a near point
+- `solidcore/crates/solidcore/src/blend/fillet_section/continuation.rs` (1): a weight not proved positive is a typed failure
+- `solidcore/crates/solidcore/src/blend/fillet_section/definition.rs` (1): a power of a zero constant is a typed failure
+- `solidcore/crates/solidcore/src/blend/fillet_section/definition_box.rs` (2): a round ending flush with its pipe is enclosed at its end; a failed piece reports the same failure on every read
+- `solidcore/crates/solidcore/src/blend/fillet_section/form.rs` (1): hermite points sided interpolate values and derivatives
+- `solidcore/crates/solidcore/src/blend/fillet_section/offset_box.rs` (1): offset crossed knot jumps distinguish g1 arc knot from c0 crease
+- `solidcore/crates/solidcore/src/blend/fillet_section/recertify.rs` (4): the growth past the section is the closed form; the circles weight past its arc is above one; extrapolating over 0 1 returns the curve and agrees with sub curve inside; extrapolating past 0 1 is the same curve within its rounding
+- `solidcore/crates/solidcore/src/blend/fillet_section/section.rs` (3): past its face a section rolls on the offset s extension; a round halving every first span twice builds on the per span part alone; a certificate s work is the same for a model scaled with its tolerance
+- `solidcore/crates/solidcore/src/blend/fillet_section/setback_station.rs` (3): a hemisphere rim s feet are its closed forms; a chord s setback on the hemisphere rim; between planes the feet are the straight setbacks
+- `solidcore/crates/solidcore/src/blend/fillet_section/smooth_interior.rs` (5): sided jumps cancel first and second derivative jumps; endpoint jets join zero and match endpoint hermite polynomials; shrinking window has the designs normal and tangential rail orders; invalid widths and unrepresentable jets are errors; large width does not overflow a representable station jet
+- `solidcore/crates/solidcore/src/blend/fillet_section/smooth_interior_plan.rs` (4): uniform bounds enclose kernels and hermite residual through shrinking windows; hermite error bound converges quadratically without inverse rail width; exact rails and disjoint windows have zero correction; invalid enclosures and spans crossing the station are refused
+- `solidcore/crates/solidcore/src/blend/fillet_section/station.rs` (4): equal setback uses the oriented wedge and its derivative; equal setback encloses the radius only inside its wedge domain; square corner station is the closed form; a sided span takes the piece on its side
+- `solidcore/crates/solidcore/src/curve/crv_in_volume.rs` (7): huge derivative orders are rejected; construct and flags; edits; read stops at the volume; wr33 generate mults subsets and non break queries; wr33 near break tolerance and repeated queries; wr33 error conditions
+- `solidcore/crates/solidcore/src/curve/crv_on_surf.rs` (13): a failing knot status is passed on by the arc length and max distance; tangent field exact and snapshot preserve populated base state; tangent field exact copies share the plane nurb cell; copy rejects overdeep borrowed surface definition; evaluate excessive request preserves uv error precedence; direct curve depth boundary rejects construction and replacement; boundary transform allows absorption and an append with one level left; shared close knots remain exact through evaluation and approximation; construct and query; huge derivative orders are rejected; lifts match the formulas; read stops at the surface; wr36 surface curve max distance single sample midpoint
+- `solidcore/crates/solidcore/src/curve/iso_curve.rs` (1): equality and types
+- `solidcore/crates/solidcore/src/curve/projected_curve.rs` (9): nonzero proj vec is unitized; rotation aux is made orthonormal; zero proj vec is rejected; reads ascii; wr28 parallel non unit proj vec evaluates without skew; wr28 zero and uninitialized proj vec fail with sm err; wr28 rotation orthonormalizes and rejects degenerate aux data; wr29 owned projected curve transforms all projection types; wr29 borrowed still rejected and unsure and identity unchanged
+- `solidcore/crates/solidcore/src/curve/tangent_field.rs` (3): equality same surface; create checks ends; curve kind round trips through the database
+- `solidcore/crates/solidcore/src/eval/collapse/tests.rs` (13): a singular point is no pole and a doubly degenerate corner is both; only the iso lines own weights matter; malformed knots and axes are named; a swapped mapped revolution and a producer tolerance row; a point past the range is asked at the range with the reach less its shift; the step faces whose pcurves end past their patch are answered; a partial bound of a net whose points overflow is refused; a pcurve past a rational net is put on it within the tolerance; a pcurve along a rational net past its range is bounded in parts; a pcurve past a rational net far from the origin is put on it; a rational net moved only by its tiny weights is bounded over its move; a rational net whose span times its weight overflows is not bounded by zero; a rational net that jumps at a knot is refused
+- `solidcore/crates/solidcore/src/eval/pole/tests.rs` (4): the three faces have their closed form limits; the limit and its order survive a scaled parametrisation; a pole within a reach gets its directional limit; the certified bound covers a weight near zero the model did not
+- `solidcore/crates/solidcore/src/eval/query.rs` (2): a ray meets a ball patch on its sphere and refuses a torus; a trim piece past degree nine is read on itself
+- `solidcore/crates/solidcore/src/eval/sphere.rs` (1): a great circle arc is on its sphere near and far
+- `solidcore/crates/solidcore/src/eval/uv.rs` (3): closure rejects impossible degrees without overflowing; a revolution of a closed profile is periodic along it; unwraps across the period
+- `solidcore/crates/solidcore/src/geom/grid.rs` (7): stalled walk is an error; find and add; expanding a surface hierarchy adds its leaves; add surface node makes the leaf from the node; add surface node rejects what has no patch; expand hierarchy over a tree; insertion order
+- `solidcore/crates/solidcore/src/geom/plane_height.rs` (3): a section faces back when its normal and the one before part along the step; a value that is not finite is no such plane; a face is on the plane only when every corner is
+- `solidcore/crates/solidcore/src/intersect/surface_drop_curve.rs` (5): kind; add break sorts and dedups; point values on plane; hooks; interior drop on plane
+- `solidcore/crates/solidcore/src/intersect/surface_drop_lib/boundary_moves.rs` (8): an isoline is snapped on every side; a shallow arrival is made collinear on every side; upstreams flatten is kept only bounded and counted; a cancelled fix up returns cancelled; an outside neighbour is moved in or the curve refused; upstreams proved flatten is kept and counted past the tolerance; an unmoved curve is kept with a negative budget; a wrong breakpoint count is refused
+- `solidcore/crates/solidcore/src/intersect/surface_drop_lib/clamped_sliver.rs` (7): a span along the boundary is kept; a tiny span inside the domain is kept; a long curve piece is kept; a restored end takes the saved pole flag; the fix up moves only a point along a boundary; a dog leg on a pole is straightened; a line derivative holds its slope in every parameterisation
+- `solidcore/crates/solidcore/src/intersect/surface_drop_lib/cylinder_section.rs` (4): join rejects nan domain bounds; a joint well clear of a knot is a break; degree zero exact uv pieces are ineligible; degree zero public drop keeps the normal refusal
+- `solidcore/crates/solidcore/src/intersect/surface_drop_lib/knot_lines.rs` (1): the lines are the c0 knots inside the domain
+- `solidcore/crates/solidcore/src/intersect/surface_drop_lib/p1.rs` (9): new is uninitialised; good tangent drop limits; stack round trip; near a boundary only a curve running along it is flattened; fix boundary tangents on umin; moving along plane boundary; drop and trim iso line; motion along a seam keeps one parameter side in both directions; an along seam hint cannot move a point beyond the 3d bound
+- `solidcore/crates/solidcore/src/intersect/surface_drop_lib/p2.rs` (5): preserving a uv drop refuses an unproved span instead of snapping it; set properties degenerate curve; set properties tangent along normal is sm err; set properties zero tangent keeps the angle error; a pole point off the seam or on an open surface is unchanged
+- `solidcore/crates/solidcore/src/intersect/surface_drop_lib/p3.rs` (14): negative tolerance runs as its absolute value; restored endpoints keep the initial approximation recovery policy; successful redrops reject interior poles and domain exits; a redrop at an interior pole or domain exit is not taken; subdivided tolerant seam traces keep their parameter side; a poll limit stops the span walk with its own refusal; wr100 v domain degeneracy flag reports a degenerate v surface; wr100 u domain degeneracy keeps its status and clears the v flag; wr100 normal domain is unaffected by the v domain fix; crossing a closed seam splits into two pieces in both directions and axes; crossing a closed seam twice produces three pieces; sub domain and non seam exit do not wrap or leak partial pieces; seam crossing refuses no foot probe and enforces approx tol 3d; seam touch at knot and doubly closed single axis wrap
+- `solidcore/crates/solidcore/src/intersect/surface_tracer.rs` (6): start points are unique; reverse reparameterises; flush single tangent point is degenerate; flush two close points makes nothing; base hooks fail; test point on boundary removes start points
+- `solidcore/crates/solidcore/src/nurbs/b_spline_surface/closure.rs` (16): proportional weights add no spread; unequal weights bound the rational gap; the v direction reads the columns; an unclamped direction certifies nothing; a weight not positive certifies nothing; an interior weight not positive certifies nothing; a nan refuses in an unclamped net too; subnormal weight ratios certify nothing; a subnormal weight certifies nothing; a weight with a subnormal reciprocal certifies nothing; a nan refuses; an unclamped other direction certifies nothing; end knots past the degree certify nothing; an overflowing bound certifies nothing; closes within needs equal boundary weights; full revolutions close in their sweep
+- `solidcore/crates/solidcore/src/nurbs/b_spline_surface/p1.rs` (6): greville and knots; cone patch forms; back edges are unported; read rejects oversized header; read ascii db; wr39 bent non parallel surface false positive rejected
+- `solidcore/crates/solidcore/src/nurbs/b_spline_surface/p2.rs` (13): wr562 iso curve over a sliver domain is degenerate; iso sides of a sub domain meet exactly in the net coordinates; sphere from arcs common centre refuses two centres; four arcs get their sphere; transpose matches smtarray; control points expert max end v rejected; control points expert invalid ranges and strides; control points expert huge output is refused; control points expert single point ignores strides; copy and add analytics preserves extrusion geometry; rational half cylinder copy keeps parameterization; back edges are wired; trimmed plane from rectangle
+- `solidcore/crates/solidcore/src/nurbs/b_spline_surface_n_lib/approx.rs` (2): a grid is fitted with one control point per sample; short and empty grids fail
+- `solidcore/crates/solidcore/src/nurbs/b_spline_surface_n_lib/p1.rs` (5): a bicubic coons patch without derivative curves names them; wr 613 face sides meet their cross derivative; make knots greville; trim boundaries; make knots absurd sizes are errors
+- `solidcore/crates/solidcore/src/nurbs/b_spline_surface_n_lib/p2.rs` (17): snapping covers upper and v boundaries; snapping leaves boundaries beyond eff zero param to upstream; corner blend needs four curves; wr 613 corner point goes into the face sides plane; wr 613 corner spans are graded along the blend side; wr 613 face sided patch is held to the shipped patchs largest angle; wr 613 a candidate past the certification budget is refused; wr 613 an error in the face sided attempt keeps the shipped patch; coons side angle leaves out a collapsed corner; no corner stations at a collapsed corner; a patch with no certified station is kept; a bound of a right angle certifies nothing; candidates are measured at common stations; a lost certification is not better; a certain rise within the resolution trades only for a lower seam; lowers sup compares the candidate upper end with the held lower end; skinned surface needs sections
+- `solidcore/crates/solidcore/src/nurbs/gordon.rs` (7): mismatched networks are refused; the bound follows the networks size far from the origin; curves weighted one throughout are polynomial; a deck whose crossings are not at common parameters has a surface; the decks refit goes through the rails at their crossings; a compatible network is built as before; the monotone map goes through its points and increases
+- `solidcore/crates/solidcore/src/query/curve_surface_gap.rs` (39): trim subdivision reuses certified endpoints; a trim is bounded by its distance not its parameter slip; a same parameter bound counts the slip; a trim off its curve is not bounded close; a trim that turns back over a tiny span is bounded by its distance; a trim that stops short of its curve end is bounded by its distance; a trim whose nearest curve point jumps is bounded by its distance; psi at is within psi over; a nan piece bound is not enclosed; looking at the end values changes no bound; a cancellation during the look at the end values cancels it; a slack no cut shrinks does not hold the bisection open; a slack a cut shrinks is cut down; a bound up to a cutoff answers as the full bound; a cutoff counts a line edges slack; a trim with a corner is bounded; a line piece far from its point has a slack at the point scale; an arc against its chord is bounded by at least the sagitta; a piece on the plane at both ends that bows off it is refused; a circle in its plane face is bounded without cutting it; a cancelled kernel stops the plane shortcut; a plane nets distance to its plane is enclosed tightly; a plane net off its plane is counted in the bisections; a circles trims on its caps and side are bounded without cutting them; an extruded round profiles circle trims are answered at once; a circles backward iso trim on its cylinder is bounded without cutting it; a product whose residual ties to zero is enclosed; a trim on its plane nets edge is in the box; an extruded rectangles trims are answered at once; a circles iso trim on its cylinder is bounded without cutting it; a cylinders trims are proved at equal parameters without bisecting them; a same parameter bound counts how far the structured map slips; a circles iso trim on its swapped cylinder gets the same bound; a structured trim bound still sees a moved curve or trim; a trim past its bases kink is bounded to its image point; a short part past a low line is one span; an offset across its bases kink is never bounded below its distance; an offset across its bases kink has twice its jump in the slack; an offset box ending on its bases kink holds the next sheets end
+- `solidcore/crates/solidcore/src/query/curve_surface_gap/polynomial_pieces.rs` (7): a stationary quotient is enclosed by its own variation; a trim off its edge is bounded above the tolerance; a trim past the net end takes the slack; a trim with its own parameterisation is bounded by its distance; shifted recentres a polynomial; a spike between knots is seen; a range it cannot take encloses nothing
+- `solidcore/crates/solidcore/src/query/deviation/tests.rs` (2): a curve lying on a plane does not deviate; a station count out of range is refused
+- `solidcore/crates/solidcore/src/query/distance_bound.rs` (14): rectangle bounds stay below exact distances; sphere bounds stay below exact distances; extracted and restricted bounds stay below the exact plane; a box past every patch is refused by name; a far rational sheet is bounded below its height; the exact knot insertion reproduces a square; an extracted ridge is bounded below its knot point; a bound asked beyond the distance stays below it; a point not finite is refused; a face bounded over part of its box takes the part; a multi span spline is bounded; what cannot be bounded is refused; the cap stops a bound below the distance; a large net on a tiny box stays below the distance
+- `solidcore/crates/solidcore/src/query/seam_bound.rs` (2): a leaning surface encloses its largest angle; surfaces turning together are proved in long pieces
+- `solidcore/crates/solidcore/src/surface/b_spline_volume.rs` (2): accessors; failing upstream paths
+- `solidcore/crates/solidcore/src/surface/b_spline_volume_n_lib.rs` (10): representational continuities; interior knot multiplicity above degree is discontinuous; interior knot multiplicity equal to degree is c0; geometric path fails after setting params; single knot fails; has discontinuities; sample knot lists; wr49 single span clamped volume ends and has discontinuities; wr49 multi span cubic interior continuities; wr49 volume wrapper
+- `solidcore/crates/solidcore/src/surface/bend_volume.rs` (6): create repairs input and evaluates in frame; trim; bounding boxes; equality and helpers; read from db reads the base data; wr60 across period and shifted period trim
+- `solidcore/crates/solidcore/src/surface/cone/continued.rs` (3): the low end grows down; exactly to the apex is refused not decided at a tolerance; a moved form is refused
+- `solidcore/crates/solidcore/src/surface/cone/p1.rs` (8): canonical cone shape; negative radius cylinder has no polar curve; read from db; non planar flag step inversion converts through the cone; wr63 semi angle with height keeps inside out; wr63 semi angle and two radii overloads agree; a derivative past order 3 is the callers; typed surface failures keep their upstream answers
+- `solidcore/crates/solidcore/src/surface/cone/p2.rs` (22): an extruded short arc is recognised on its form; an extruded very short arc has its generator on the form; a very short extruded arc is a cylinder whatever its legs normal; a short arc wall off its circle by less than the zero is no cylinder; a top row turned about the axis is a cylinder within the angle tolerance only; cone inversion answers read as locations; nearly flat cone keeps its analytic parametrisation; rejects non cones; rebuild keeps the cone; rebuild cylinder roundoff preserves zero semi angle; reverse of an uncertifiable cylinder fails unchanged; rebuild cylinder records the centre line of a slightly moved top; rebuild cylinder rejects a taper before changing analytic state; rebuild refuses a tilted top circle; rebuild shallow cone keeps its nonzero angle; issue 713 cylinder rebuild keeps zero semi angle; rebuild cylinder within eff zero copies the bottom radius; offset truncation keeps the surviving ends parameters; offset truncation of a truncated cone keeps its slope; trim of a cross section; seam crossing below a trimmed domain keeps the ellipse; lean cylinder keeps the parameters and changes the radius
+- `solidcore/crates/solidcore/src/surface/cone/p3.rs` (13): issue711 overlapping holes keep both trimmed intersections; issue711 lines end where either face ends; issue711 axial disjoint and touching domains; issue711 trimmed cylinder with nonzero step origin; issue711 coaxial faces apart along the axis share nothing; parallel cylinders without polar converter refuse; a plane dipped into a cone past its tolerance crosses it instead of touching; issue1525 plane within tolerance of wall is tangent; a wall that starts between the tangent line and a crossing touches along its start; the touch along a walls start is only the faces own contact; cylinder target reaches intersect with cone; identical object needs no geometry or general fallback; boundary dedup validates parallel arrays
+- `solidcore/crates/solidcore/src/surface/continued.rs` (5): swapped and inside out spheres and tori grow alike; a plane grows by the distance over its scale; a plane grows its face box at the side not its domain; a sphere grows round and toward its pole; no analytic continuation for a spline and a moved form is refused
+- `solidcore/crates/solidcore/src/surface/curve_bounded_surface.rs` (7): types; equality; read ascii; read uv without 3d uses its own type; read rejects huge counts and deep nesting; wr43 uv only and implicit outer round trip ascii and binary; wr43 mismatched 3d and uv curve types and implicit false
+- `solidcore/crates/solidcore/src/surface/extend/local_iso.rs` (1): a common frame continuation keeps the source even for large probes
+- `solidcore/crates/solidcore/src/surface/extend/tests.rs` (47): natural continues the parabola on itself at both ends; curvature on a quadratic is its natural continuation; a circle continues on itself and mirrors tangent and curvature continuous; a weight reaching zero is refused naming the distance that works; bad asks are refused; curvature meets every distance across a mirror knot; natural carries a bound that holds the closed form; a length not measured to the stop is unproved; the stop is the reported parts; mirrors on a rational row past every side; every side extends in turn and closed or collapsed sides are left; an infinite planes sides are unbounded and a finite planes extend its own net; ruled on a rational row is the straight tangent line at any distance; ruled with end weight ratios that differ is c1 straight and reaches any distance; the ruled product form past every side keeps the source and every row is straight; the ruled product form extends past a second side; the ruled product form past the largest degree keeps the rows refusal; a round continues on its ball past a foot with its bound grown in closed form; a gn section continues past a foot with its bound grown over its weight in closed form; an equal area gn section continues over its thumbweights proved enclosure; a round along past its supports is refused naming a distance that works; a ball patch extends its own net on its sphere up to its caps; a small tilted plane far from the origin extends far on its plane; a narrow cylinder far from the origin extends far on its cylinder; a label its form does not prove extends as the form; a rounding sized distance leaves a cylinder unchanged; a rounding sized distance leaves a widened cylinder unchanged; a cylinder widens by small distances along its axis; a rounding sized distance keeps a planes own form; a rounding sized distance leaves a b spline side unchanged; a distance past the least step extends a b spline side; a tolerance sized extension of a part size side is certified; a pyramid side extends by its tolerance past its base after its ends; a far torus patch extends round its axis by a tolerance as at the origin; least step accepts only a length proved to reach; tangent reflecting within the merge scale of a knot leaves no sliver span; curvature across the last span is continuous in the ask; a reflection inside the merge scale snaps and one outside is untouched; a snapped step leaves no short remainder; the length solve at a snapped ask meets the length or names one that works; a ball side is met only within the bisections stop; a huge bilinear sheet extends as its closed form; a round side just before a station is not joined on a sliver; sides extended in turn each meet the distance at the face; a mirror extension far from the origin is bounded in difference form; a distance the stored net cannot resolve is refused naming the reachable length; a ruled extension that would merge source knots names a distance that works
+- `solidcore/crates/solidcore/src/surface/from_parameters.rs` (4): a plane runs along its axes made unit; interior points are the records at their parameters; a spline box outside its knots is refused; splines polynomial and rational
+- `solidcore/crates/solidcore/src/surface/implicit.rs` (2): a plane patch off a plane is bounded by its distance; the rounding count covers the insertion chains
+- `solidcore/crates/solidcore/src/surface/offset_surface.rs` (13): upper half with unequal orders writes past the array; face owned box expansion needs the face tolerance; default singularities come from the base; transform needs an owned base and uniform scale; issue 419 offset extension does not depend on evaluation order; wr 164 swap uv with an extension negates once; wr 164 swap uv without an extension negates once; wr 164 swap uv non owned keeps the extension negation and error; wr633 offset of a cylinder continues as itself past its domain; wr650 half cylinder extension continues in quarter turns; wr650 partial cylinder extension closes its turn; wr650 sphere and torus generators continue as circles; the offset surface causes keep their operation and status
+- `solidcore/crates/solidcore/src/surface/plane/cover.rs` (2): the margin is the nearest rectangle side; nearly square axes widen the enclosure to the true foot
+- `solidcore/crates/solidcore/src/surface/plane/p1.rs` (11): a reversed plane evaluates as its nurb; a turned plane reversed and back evaluates as its nurb; zero line vector is sm err invalid input; a crossing too small to solve and an operation not taken are named; drop point and line; toggle and trim; wr41 plane identity reparam keeps origin exactly; wr41 plane reparam moves origin matches nurb; wr41 plane reparam via surface dispatcher; wr41 plane reparam huge scale stays on nurb; wr41 plane reparam arbitrary frame and scale
+- `solidcore/crates/solidcore/src/surface/plane/p2.rs` (12): translated spline rows give one section in either parameter direction; a section with an isolated endpoint and a crossing defers to the full intersector; spline sections distinguish a thin plane patch from a failed boundary solve; issue 15020 the near singular warning reaches the callers that stop on it; clipping preserves a large arc on a short parameter interval; clipping keeps the size of signed analytic geometry; clipping retains a curve at the extent rounding boundary; clipped sub tolerance tails are point contacts; trims curves lines and ellipses; a long ellipse past a side by more than the tolerance is cut there; reads binary plane; typed surface failures keep their upstream answers
+- `solidcore/crates/solidcore/src/surface/procedural_blend.rs` (3): the map follows reverse reparameterize and swap; net scopes nest; a copy takes a new serial and a split keeps the map
+- `solidcore/crates/solidcore/src/surface/procedural_blend/convert.rs` (2): the record conversion causes keep the status they replaced; the rebuild refusal keeps its face and cause
+- `solidcore/crates/solidcore/src/surface/sphere.rs` (5): rejects degenerate radii; sphere failures keep their upstream answers; rebuild recovers the sphere; spheres meet in a circle; read reaches the base record
+- `solidcore/crates/solidcore/src/surface/srf_in_volume.rs` (1): point evaluation without upper half succeeds
+- `solidcore/crates/solidcore/src/surface/step_seam.rs` (7): cylinder seam into its widest gap; cylinder seam in a general frame; cylinder full band keeps its seam; cylinder with a spline edge; sphere lune seam into its longitude gap; a face without boundary keeps its seam; invalid inputs are refused
+- `solidcore/crates/solidcore/src/surface/step_window.rs` (12): a rectangle on a plane; a spherical cap to the pole; a tilted great circle on a sphere; a cone frustum; a hole in the period of the outer loop; a margin widens by exactly itself; a vertex loop at the apex; faces without edge loops; a spline arc on a plane; two stationary points close together on a spline; rates outside the domain are the surfaces own; off surface reads the status of a typed failure
+- `solidcore/crates/solidcore/src/surface/surf_of_extrusion/p1.rs` (9): kept made nurb is bit identical to a fresh one; canonical extrusion makes a lazy line nurb; step clamp overrides the generator flag; seam inversion follows the guess; directrix spans the extrusion; lazy extrusion degree callers see the made nurb; lazy extrusion knots read the made nurb; lazy extrusion knot callers make the nurb; seam drop keeps the inward end
+- `solidcore/crates/solidcore/src/surface/surf_of_extrusion/p2.rs` (36): surface wrapped cone takes the cone special case; plane parallel to the extrusion gives directrices; parallel directrix respects the requested plane domain; zero tolerance plane fallback does not claim empty; discontinuous generator does not certify a plane crossing; parallel coplanar sweep intersection is not duplicated; parallel coplanar sweep respects reparameterized source domain; parallel flat generator range declines without partial coverage; parallel rational sweep keeps both far tails; parallel line deviation covers bounded source endpoints; linear generator and missed bounded plane give nothing; linear generator line is classified on the surface; extrusion in a bounded plane gives the clipped patch; copies on the domain sides are not repeated; folded generator with a short sweep declines; crossing directrix through the region declines; touching directrix on the region edge declines; flat stretch longer than the sweep declines; partly coincident generator keeps its crossing directrix; rational profile in the plane gives its patch; uncertified range falls back to the general intersection; slow departure extends the range or declines; clipped rational patch reports the generator offset; tangential departure declines; point solutions in a departure zone decline; far rotated regions are whole; far origin corner slab has a closed boundary; nearly parallel long sweep respects reported plane deviation; parallel patch deviation covers profile and sweep; slab merges a far cut corner into the corner; small regions far from the origin are closed; corner coincident regions at unit scale build; corner noise far from the origin gives no tiny edge; slab keeps a real short edge beside a far generator; truncated binary record fails; orientation codes
+- `solidcore/crates/solidcore/src/surface/surf_of_extrusion/plane_patch.rs` (2): slab ring merges cuts on two sides into their corner; slab ring merges non transitive chains until closed
+- `solidcore/crates/solidcore/src/surface/surf_of_revolution/p1.rs` (6): polar rebuild retains the original curve identity; bounded profile frame is upstreams; start plane of an axis point has two angles; near parallel planes beyond tol 3d are not coincident by the helper tolerance; a later parallel non coincident plane has no common axis; the larger circles extent also counts
+- `solidcore/crates/solidcore/src/surface/surf_of_revolution/p2.rs` (2): issue 973 offset cut at axis below origin; off generator reads the status of a typed failure
+- `solidcore/crates/solidcore/src/surface/surf_of_revolution/p3.rs` (3): empty surface and oversized trim name their causes; rebuild reparameterize and transform; update analytical domain follows the nurb
+- `solidcore/crates/solidcore/src/surface/surface/approximate.rs` (5): copies b splines when asked; approximates a b spline exactly; wr726 every row checked keeps the fit within the tolerance; wr726 every row checked refuses when the last subdivision misses; a starter given with simple end knots is clamped and fits
+- `solidcore/crates/solidcore/src/surface/surface/assert_valid.rs` (31): valid surfaces pass at every level; b spline knot multiplicity above degree; b spline internal pole; wr 538 torus check reads its v interval; wr 539 spindle torus reports an apex inside; issue 1515 horn torus has no internal pole; issue 1515 real pole at a double knot is found; a knot repeated past degree plus one is not a pole; a full break on a plain grid is not a pole; equal rows at a full break are not a pole; a collapsed left end row at a full break is a pole; a collapsed right start row at a full break is a pole; a patch whose first points differ is not a pole; a zero control line stride returns invalid input; refinement refuses an end knot and preserves other errors; an interior control line turn is retained in either direction; boundary control polygon can reverse on a monotone curve; b spline net doubles back; issue 2560 a reversal after a step of rounding is refused; issue 2560 a reversal of a tenth of a micron is refused; issue 2560 a closed seam step of rounding is not a reversal; issue 2683 closed seam reversal across coincident points is found; issue 2683 open line does not gain a closing step; issue 2683 closed lines without a real reversal are accepted; cone whose angle rounds to flat is refused; consistent cone at 89 999999 degrees is accepted; curve bounded given is defined and base continuity fails test 4; curve bounded failing basis retains default label and distinct identities; curve bounded checks both boundary lists without reports; curve bounded identity callback keeps accumulated roots separate; curve bounded validity depth is explicitly bounded
+- `solidcore/crates/solidcore/src/surface/surface/certified_line.rs` (30): two crossings near a torus crown are certified apart; a shallow secant is two certified crossings; a line farther than the tolerance is excluded; a crossing on a knot line is one root; a line just beyond a rim is kept in edge boxes; a torus quarter knot keeps edge boxes; a pass at its limit records the boxes it did not visit; a pass that does not run is not counted at the limit; excluded by t reads the line s interval not the leaf s; a set with no root fenced by excluded boxes is dropped; an edge box is dropped only with its border side shown farther; a set of plain and edge boxes is dropped whole; boxes excluded by t do not fence a set; a set on a leaf border reads the leaf across; leaf sides visit only the sides that may meet; an exclusion out of budget keeps its boxes and the pass finished; a seam side counts as a border; a culled strip excluded by distance reads as searched; a culled strip out of budget is undecided over its boxes only; the side record has three states; the side bounds stop at a cancel; the foot rule types b spline tangencies; the seam joins only where the net closes exactly; a line is typed alike with the seam on it or turned away; a seam not proved c1 is crossed by the foot along a frame; a component around the whole turn is undecided; a whole turn of regular boxes is typed by its count; a seam crossing reported on both ends is one contact; a seam pair needs every condition; a kept key is charged by its storage
+- `solidcore/crates/solidcore/src/surface/surface/exact_pieces.rs` (11): a later trims knot snap is given to the curves trimmed before; a 3d curve and its uv curves trimmed to the common interval end together; a circle starting on the seam is one piece given once; a circle starting on the seam over a quadrant is its quarter once; a circle across the seam twice is two pieces between the crossings; a circle crossing no seam is one closed piece; the drop of an iso circle starting on the seam gives it once; a full circular edge is mateable on its one piece; a clamped plane keeps the derivative along its boundary; certified lift checks supremum on plane bspline and offset; certified lift outward rounding unbounded cone and depth cap
+- `solidcore/crates/solidcore/src/surface/surface/fold_certificate.rs` (1): a coefficient or bound not finite proves nothing
+- `solidcore/crates/solidcore/src/surface/surface/p1.rs` (7): cancellation status ignored surface result preserves control errors; issue 2009 unevaluable param direction is passed on; evaluation wrappers; create offset surface dispatches to revolution; degeneracy and periodicity; curve bounded domain with continuity is the basis s; curve bounded knots stay the base error
+- `solidcore/crates/solidcore/src/surface/surface/p10.rs` (8): leading point on coincident line becomes range; empty solutions stay empty; typed surface failures keep their upstream answers; a line through a torus near its crown gets every crossing; a leaf the pass does not finish adds no crossing; a shallow secant s crossings are typed crossings; a solve whose culled strips are excluded is complete; the side record is scaled back before a ray keeps its first hit
+- `solidcore/crates/solidcore/src/surface/surface/p11.rs` (5): a lazy uv line lifts as an iso curve; wr99 surface1 u solution not lost on v max retry; wr99 other surface max retries do not clobber earlier boundary hits; wr99 true max boundary solution still found when prior checks miss; typed surface failures keep their upstream answers
+- `solidcore/crates/solidcore/src/surface/surface/p2.rs` (32): reversing a nonplanar revolution is consistent or fails unchanged; canonical spheres and tori reverse their public parameterization; circular boundaries keep their exact common plane; pending geometry is one lifo stack past its inline entries; evaluation copy leaf depth boundary matches general walk; retained end definition obeys geometry depth limit; retained swept definition obeys geometry depth limit; evaluation copy bounds compound surface nesting; constructors bound nested trim curves and volume maps; curve on surface rejects surface depth before domain and owned copy; evaluation copy walks offset bases; failed zero tangent eval keeps the written position and derivatives; merge drops tail; small helpers; geometric properties of cylinder point; principal direction pairing; point type keeps upstream bug; read from db unported types; original surface names the callers tree; drop curve fail record; lsi branch test; step inversion answered reads the status of a typed failure; inside curve ends take the mid classification; unowned surface records nothing; evaluation copy keeps and clone resets; analytic evaluation keeps the callers context and class; evaluation and read errors keep resource bounds; issue 892 hole touching outline is one loop; issue 892 touching hole is the plate less the hole; an edit detaches the made kind from evaluation copies; a swap keeps an inside out torus inside out; a swap the polar converter refuses leaves the surface as it was
+- `solidcore/crates/solidcore/src/surface/surface/p3.rs` (15): out of bounds change leaves the generator flag; issue 434 default refuses the fold of a planar sheet; issue 434 the inversion answer behind the old search failure was not the closest point; wr 407 degenerate edge of the domain is no fold; wr 407 fold through a zero normal is still a fold; wr 407 fold between samples is not accepted; wr 407 bilinear shortcut runs the fold rule; wr 407 fold certificate refuses a turn back at a c0 knot; wr 407 extruded b spline generator continues to its turn; wr 407 revolved line continues past its rim not its pole; wr 407 collapsed edge of the continuation refuses; wr 407 collapsed edge of the domain is no fold; typed surface failures keep their upstream answers; remembered singular sides are the search; unevaluated guess is kept only as a zero gap
+- `solidcore/crates/solidcore/src/surface/surface/p4.rs` (5): plane step inversion uses the plane overrides; a cones seam is its ruling as a line parameter for parameter; a plane has no seam; a target distance bounds a minimize; a target distance never empties a minimize with a point within it
+- `solidcore/crates/solidcore/src/surface/surface/p5.rs` (10): iso curve outside requested region is refused at a singularity; iso curves keep the requested region across surface kinds; plane has no singularity; intersect drop converges on a plane; drop point uses the fast drop of a plane; intersect drop respects its tolerance with or without a guess; filter keeps exact solutions; cover with context matches the plain path without faces; a plane covers an identical plane; typed surface failures keep their upstream answers
+- `solidcore/crates/solidcore/src/surface/surface/p6.rs` (9): continuities of smooth bspline; plane trim loop has four sides; point solution is degenerate; plane pairs with distinct points differ; sample status retains native zero filled tail; boundary sample count is bounded before padding; singular end prefers shared domain end; typed surface failures keep their upstream answers; continuities are a function of the surface
+- `solidcore/crates/solidcore/src/surface/surface/p7.rs` (18): issue 2009 unevaluable points are not shown converged; issue 2009 unevaluable surface is not shown closed; issue 525 flat corners keep their bits; flat corner points preserve each mask bit; flat corner points preserve multiple bits and regular corners; wr 56 good drop result compares the right distances; wr 56 good drop result takes only a tightly converged foot; issue 1852 good drop compares the actual guess distance; wr56 a result at its guess is not farther than it; wr56 intersect drop from a guess answers as without one; wr57 sphere pole seam tiebreak on non unit and unit domains; wr57 nurbs degenerate patch shifted domains and both singular directions; wr57 newton starts at the sample not the collapsed corner; wr57 an unbounded charge proves no sign; wr57 plateau keeps the input parameter; wr57 an end maximum replaces an interior minimum; wr57 a kink maximum is the knot; wr57 a maximum below the best sample is not kept
+- `solidcore/crates/solidcore/src/surface/surface/p8.rs` (14): a repeated line solution merges its contact into the kept one; a range joined from points is unclassified; invert near singularity keeps the guess own point on a far net; invert near singularity refuses a drop farther than its guess; invert near singularity maximize keeps a guess farther than its drops; invert near singularity refuses a distance that is not a number; point rounding scales with the net and its extrapolation; same surface is coincident; disjoint boxes are not coincident; a total coincidence keeps a pass that ran; zero line vector is rejected; caller context does not prepare an analytic fast path; invalid line is rejected before context preparation; local line intersect hits a plane like patch
+- `solidcore/crates/solidcore/src/surface/surface/p9.rs` (2): plane splits and natural boundaries; excessive split count returns error before allocating
+- `solidcore/crates/solidcore/src/surface/surface_point_solve/p1.rs` (11): problem data; objective and guesses; control net helpers; seams from control points; extremum and boundary tests; bad guess stride; bounds check; wr72 propagates bbox failure in constructors; wr72 propagates bbox failure in end to end solves; wr72 non directed ops ignore a failed bbox; wr72 valid surfaces directed maximize
+- `solidcore/crates/solidcore/src/surface/surface_point_solve/p2.rs` (6): rough and polygon guesses; refinements; seams and solve; stepper norms and tests; adjust and line search; out of bounds in place is scoped and restored on error
+- `solidcore/crates/solidcore/src/surface/torus.rs` (11): rejects degenerate radii; torus failures keep their upstream answers; offset follows the nurb normal in every orientation; rebuild recovers the torus; a support on its form reads the conventions the recogniser finds; a support reads its forms conventions off the net; read reaches the base record; non planar flag step inversion converts through the torus; small far half torus is found with near parallel iso planes; issue 1470 1471 tube turn from bottom is found with its radii; issue 1514 horn torus minor iso circle takes direction from midpoint
+- `solidcore/crates/solidcore/src/surface/twist_volume.rs` (4): bounding boxes; solvers; equality compares only the minimum; helpers
+- `solidcore/crates/solidcore/src/surface/unbend_volume.rs` (5): boundaries and lines; solvers; bounding boxes; equality compares only the tolerance; helpers
+- `solidcore/crates/solidcore/src/surface/volume/p1.rs` (7): map inverts the orientation first; copies drop maps they cannot copy; equality; find pv intersect; b spline overrides and inherited base; orient directional derivs; wr45 lift third derivative vol matches finite differences
+- `solidcore/crates/solidcore/src/surface/volume/p2.rs` (6): base sampler samples the compound map; base solvers without an evaluation; discontinuities of chains; reads chains; nesting bound is not an ignored status; nested reads are bounded
+
+**kernel tests**
+
+- `solidcore/crates/solidcore/tests/face_editable_sheet.rs` (5): a cylinders side is its exact form with one seam edge; a cones side is its exact form with one seam edge; a sphere is its exact form with one seam edge; a torus is its exact form with its two seam edges; a face over part of its surface is refused
+- `solidcore/crates/solidcore/tests/far_sphere_recognised.rs` (2): a far sphere is recognised on its own numbers; the half meridian is allowed its rounding and no more
+- `solidcore/crates/solidcore/tests/fork_099cf96_exact_class_cases.rs` (1): the grading distinguishes a definition from a fitted surface
+- `solidcore/crates/solidcore/tests/fork_1279539_cone_iso_circle_at_axial_height.rs` (1): sphere crossing just past the apex
+- `solidcore/crates/solidcore/tests/issue_1056_plane_recognition_origin_after_axes.rs` (1): recognition places the origin along the plane axes
+- `solidcore/crates/solidcore/tests/issue_1507_1477_arc_flags_compose.rs` (1): arc flags exact arcs keep their cylinders
+- `solidcore/crates/solidcore/tests/issue_1570_near_flat_point_solve.rs` (1): normal after a failed evaluation is the evaluation error
+- `solidcore/crates/solidcore/tests/issue_16669_pole_trace_span_certified.rs` (1): every traced span near a sphere pole maps onto its 3d span
+- `solidcore/crates/solidcore/tests/issue_1672_torus_minus_z.rs` (1): closed form is pappus
+- `solidcore/crates/solidcore/tests/issue_18325_iso_drop_exact_ends.rs` (3): a sub interval of an iso edge drops to its exact parameters; a curve that is not the iso curve keeps the computed ends; a curve on the face surface has its own uv as foot
+- `solidcore/crates/solidcore/tests/issue_2009_group_c_inversion.rs` (1): tiny sphere centre is a failure
+- `solidcore/crates/solidcore/tests/issue_2313_unbounded_cone_iso_circle.rs` (2): issue trigger circles are through the point; create canonical negative semi angle net is its cone
+- `solidcore/crates/solidcore/tests/issue_2349_closed_angle.rs` (1): teardrop reaches the real closed angle topology
+- `solidcore/crates/solidcore/tests/issue_2656_point_solve_at_interval_end.rs` (2): a foot before a start a rounding before its knot solves to the start; a foot inside the interval is unchanged
+- `solidcore/crates/solidcore/tests/issue_2928_cone_whole_turn_window.rs` (1): a whole turn window a rounding error past 180 is accepted
+- `solidcore/crates/solidcore/tests/issue_2978_local_reach_beside_nets.rs` (6): a curved net given its tangent plane is sound or refused unchanged; another curved net given its tangent plane is sound or refused unchanged; two curved nets given tilted planes are sound or refused unchanged; three revolution faces given planes build a sound solid; a revolution face given two planes is refused unchanged; two revolution faces given planes build a sound solid
+- `solidcore/crates/solidcore/tests/issue_396_small_loops.rs` (3): sphere plane loop above tolerance is a circle; sphere plane loop below tolerance touches; box and sphere poking a hair through a face is a closed solid
+- `solidcore/crates/solidcore/tests/lazy_analytic_nurb.rs` (1): lazy analytic surfaces answer as if their nurb were made
+- `solidcore/crates/solidcore/tests/net_ties.rs` (3): a cylinders seam columns move together; a spheres two pole rows each move as one; a torus is tied across both seams
+- `solidcore/crates/solidcore/tests/recognise_analytic.rs` (2): a cylinder form is its cylinder far from the origin; a free form is not recognised
+- `solidcore/crates/solidcore/tests/sphere_drop_spans_certified.rs` (1): the moved golden families sphere trims are certified on their edges
+- `solidcore/crates/solidcore/tests/wr46_twist_simple_duw.rs` (1): mapped surface mixed derivative
+- `solidcore/crates/solidcore/tests/wr_540_tangent_cylinder_edge_order.rs` (1): wr 540 tangent cylinder edge order passes with the fix
+
+**app smlib**
+
+- `crates/smlib/src/import/tests.rs` (2): a plane on other axes goes as smlibs plane; revolutions become the same surface as a rational spline
+
+### scx-make (620)
+
+
+**app kernel**
+
+- `crates/kernel/src/boolean_history_tests.rs` (1): box minus cylinder prism
+- `crates/kernel/src/boundary_network.rs` (9): coons patch of lines is a hyperbolic paraboloid; coplanar sketch curves give a plane; a three sided patch is one face with three edges; two curves meeting at both ends are a lens; smooth spline sections with a tight bend loft; g1 meets the sheet tangent; g3 is not supported; bad boundaries are refused; an unproved side is refused by name
+- `crates/kernel/src/boundary_tests.rs` (3): a two sided patch is a bridge that holds both ends; a two sided patch meets its walls up to the curvature; the patch refuses what it cannot hold
+- `crates/kernel/src/coplanar_tests.rs` (1): a disc joined into the hole it fills
+- `crates/kernel/src/display_plan_tests.rs` (1): primitives are watertight with the right volume
+- `crates/kernel/src/fair.rs` (14): a perturbed curve is faired back to its smooth shape and its ends stay put; a half strength run walks to the same shape over its iterations; the faired curve stays within the tolerance of the design; a sketch curve of two dimensions fairs the same way; a perturbed net is faired back to its plane with its boundary rows held; a faired geom surface stays within the tolerance of the design and keeps its weights; the record wrappers fair a spline curve and surface with their ends held; a rational surface fairs with its boundary and tolerance intact; hostile fairing inputs are refused; a small quadratic net and a quintic curve fair the same way; a net of degree one across fairs along its curved direction only; a face whose edges hold its whole net is left as it is; a body face is faired with its edges untouched and its history kept; an already fair curve is left where it is
+- `crates/kernel/src/fill.rs` (10): regular rims of three to eight sides fill with one face and close the cup; concave rims fill with one face; the fill does not depend on pick order or where the body is; a saddle rim of two intersection curves fills; imported edges whose vertices are off their curves fill; a spline edge bulging out of plane is never given a flat face; a loop that does not bound a height field fills with one face; the general fill of half a post side is that half side; open partial or hostile picks are refused; a crowned patch fills its middle and keeps its edges
+- `crates/kernel/src/fill_general_tests.rs` (2): a five sided window fills g1 and through a point; per edge continuity and hostile specs
+- `crates/kernel/src/helix.rs` (2): pyramid; cone from a circle to a point
+- `crates/kernel/src/history_tests.rs` (2): collinear profile lines extrude into one side face; pieces of one curve extrude into one wall
+- `crates/kernel/src/issue_12126_tests.rs` (1): a sweep clear of its bends is swept whole
+- `crates/kernel/src/issue_13455_tests.rs` (1): a plate on a tubes wall with tangent sides joins
+- `crates/kernel/src/issue_2005_tests.rs` (1): closed holed sweep joins every loop
+- `crates/kernel/src/loft_region_tests.rs` (3): loft regions smooth inner and outer walls together; loft regions match holes in opposite curve orders and facing planes; loft regions refuse ambiguous hole pairings in any draw order
+- `crates/kernel/src/matchsurf_tests.rs` (3): a g2 match meets a cylinder with its own curvature; a match refuses what it cannot hold; a target that jumps in curvature supplies only g1
+- `crates/kernel/src/native/smlib_import_tests.rs` (2): extruded circles go as cylinders; a revolved annulus goes with its flat faces
+- `crates/kernel/src/network.rs` (6): coons patch reproduces a hyperbolic paraboloid and a plane; three sides collapse one to a point; curves one way that meet end to end are refused not folded; gordon surface passes through every curve; g1 and g2 conditions meet the face; crossing curves must agree with a g1 face
+- `crates/kernel/src/planar_faces_tests.rs` (1): a cut of an extruded spline keeps its spline wall
+- `crates/kernel/src/planar_sources.rs` (1): many coplanar pieces of a holed plate all keep their cap source
+- `crates/kernel/src/prism.rs` (11): single prism intersection uses common height in both orders; shared arc line endpoint roundoff does not open a union; a ledge shorter than the record tolerance reads back as one region; free form cut outs stay exact whole or cut; free form loops that are not finite are refused; many small cut outs far apart cut as before; ray parity closes the gaps chaining leaves; overlapping lines a hair from parallel do not cross; tiny tool between circle and display chord is not lost; an arc tangent to the edges it ends on leaves no hairline edges; planar region api rejects hostile values and budgets
+- `crates/kernel/src/prism_curve.rs` (5): sample aliasing does not certify spline caps; genuine curves and oriented traversal are certified; a curve near a circle is not an arc ending off it; a short piece of a circle or an ellipse is not a line; discontinuous and multiple winding curves decline
+- `crates/kernel/src/prism_measure.rs` (7): a trimmed tool reads as the prism of its current section; actual drilled prism and step reopen are certified without history; poorly conditioned plane walls do not get certificates; rotated current boolean prism step and wrong surface incidence; cap support origin is not a trimmed face height; winding retracing and uncertain material do not get certificates; current rational circle green interval encloses independent area
+- `crates/kernel/src/record_tests.rs` (5): extrude sides follow profile segments in any order; primitives report their construction; revolve partial and full; revolve with an edge on the axis; emboss reports kept trimmed and profile faces
+- `crates/kernel/src/sew.rs` (2): a ruled wall between quintic chains closes the same solid; coaxial cones sharing circle edges sew at non quarter sweeps
+- `crates/kernel/src/smlib_sweeps_tests.rs` (12): an extrusion names its caps and walls and keeps their sources; an extrusion of one curve drawn in many pieces names every piece on its wall; a revolution names its walls by segment and skips the axis; a sweep follows a free form path as a curve; a twisted sweep builds circles about its path as exact cylinders; a sweep follows the whole path from a profile drawn part way along it; a controlled sweep takes a profile drawn part way along its path as its start; an extrusion of a cubic whose control points fold back passes the check; an extrusion of one closed curve with a sharp seam passes the check; an extrusion of one closed curve turning back mid run passes the check as it is; fast cylinder matches extrude geometry seam and roles; fast cylinder rejects invalid inputs
+- `crates/kernel/src/smooth_edges.rs` (1): actual authored split of a curved ruled wall stays visible
+- `crates/kernel/src/step_in/tests.rs` (8): half tube a hair off its torus imports as a solid; periodic knot tube faces import and mesh; explicit outer bound keeps shallow cylinder patch trimmed; extruded ellipse patch crossing profile seam stays trimmed; a swept tube wall with its seam on the knots start reads whole; a patch side shrunk within its vertexs tolerance is a pole of the loop; a cap whose rim is one closed edge measures its whole volume; a coil spring wire cut by a plane tangent to its tube imports closed
+- `crates/kernel/src/surface_ruled.rs` (4): a straight edge in every mode; a circle in every mode; a far curve is smooth where its edge repeats a knot; hostile settings are refused
+- `crates/kernel/src/surfaces.rs` (6): revolve sheet areas; revolve sheet faces follow the curves; a revolved profile trims and splits with its walls facing out; revolve sheet refuses bad input; sweep sheet along a closed spline is one closed wall; sweep sheet refuses bad input
+- `crates/kernel/src/sweep_path.rs` (3): scaled sweep is a frustum; twist turns about the path whatever the profiles plane; sweep options refuse hostile values
+- `crates/kernel/src/tests.rs` (7): revolve washer and sphere; revolve adjacent profiles on the axis; revolve a spline dome ending a hair past the axis; trimmed revolved faces measure exactly; partial revolve on the axis; boolean identity on tangent primitives; loft wall over a spline takes a slanted cut however the spline is divided
+- `crates/kernel/src/trimmed_face_mesh_tests.rs` (1): trimmed ruled loft faces mesh on their surfaces
+- `crates/kernel/src/tspline.rs` (3): regular tspline becomes one nurbs face; tspline with t junctions becomes sewn bezier faces; hostile tsplines never panic
+- `crates/kernel/tests/revolve_on_axis.rs` (2): revolves that end on the axis along a curve have their volume; a half slot revolved about a centreline in a face cuts it
+
+**solidcore-ops**
+
+- `solidcore/crates/solidcore-ops/src/surface.rs` (3): three splines bound a patch with a side at a corner; too few curves and circles are refused and five fill; five splines on a saddle bound their patch
+- `solidcore/crates/solidcore-ops/src/sweep.rs` (1): curved profile segments become nurbs
+- `solidcore/crates/solidcore-ops/src/sweep/record.rs` (5): a line is its points at the interval ends; a polyline is a line a segment cut to the interval; a circle becomes an arc; splines and ellipses are their nets cut to the interval; bad intervals and traced curves are refused
+- `solidcore/crates/solidcore-ops/src/tests.rs` (1): every primitive is valid at every level
+- `solidcore/crates/solidcore-ops/tests/blend_surface.rs` (3): each side holds its own order; a radius 5 fillet sits in the quadrant the sides choose; a g1 blend from a plate s top to a deck below leaves it upward
+- `solidcore/crates/solidcore-ops/tests/controlled_sweep.rs` (5): its faces are the caps and a wall per profile line; a shuffled profile s walls are its own lines; opposite axial twists cut a cylinder with equal volumes; opposite axial twists cut a profile touching the cylinder; solidcraft s limits refuse here
+- `solidcore/crates/solidcore-ops/tests/issue_2906_loft_cut_rim.rs` (4): the floor edges of the long sides take their closed forms; the rest of the rim builds; the cut from a pocket floor takes the same closed forms; bodies for the pictures
+- `solidcore/crates/solidcore-ops/tests/kernel_cases.rs` (7): sweep replay keeps follow and translate frames distinct; sweep replay forwards oblique path and caps; sweep replay metadata does not satisfy a refusal; station sweep replays all five captured cases; station sweep keeps affine axis images in order; station sweep metadata is distinct from operation refusal; the disk joined with its lofted blades passes the check
+- `solidcore/crates/solidcore-ops/tests/prism.rs` (27): shared arc line endpoint roundoff does not open a union; a ledge shorter than the tolerance reads back as one region; a taper passing a hair off a corner intersects to one triangle; a taper near a flange corner cuts to the exact area or within its sliver; free form cut outs stay exact whole or cut; free form loops that are not finite are refused; many small cut outs far apart cut as before; ray parity closes the gaps chaining leaves; overlapping lines a hair from parallel do not cross; tiny tool between circle and display chord is not lost; an arc tangent to the edges it ends on leaves no hairline edges; a bent edge crossing its neighbour by their corner leaves no sliver; shuffled operands give the same regions; leftmost points a rounding apart keep one order; leftmost points straddling zero keep one order; far faces of recorded sheet cuts build and their areas agree; planar region api rejects hostile values and budgets; loop holds a point on an edge line off the loop; a hole is told from another and named beside itself; directed planar sweep preserves record coordinates; coarse section polygons are not rounded and a fine one is the exact circle; a hole drawn as two arcs keeps both points where they meet; a strip with small holes starting past a whole turn intersects to itself; a round notch drawn as two arcs keeps their meeting points on its outline; a face strays across a direction by its tilt over its own size; a channel is filled in the records types and a refusal comes back with its fit; an extruded rectangle on a tilted plane reads its record back
+- `solidcore/crates/solidcore-ops/tests/railed.rs` (1): a frame query off the body is refused
+- `solidcore/crates/solidcore-ops/tests/sheet_reverse.rs` (2): turned over each face s surface is swapped and its shell normal negated; a face used backward keeps its side through the kernel
+- `solidcore/crates/solidcore-ops/tests/sweep.rs` (17): rel; a circle in pieces joins into one circle that sweeps one wall; an open run of arcs joins into one arc; arcs on one circle and curves meeting are answered certified; a moved arc is refused; a path whose pieces do not meet is refused before the curve sweep; the route taken is reported; a closed path whose ends are almost meeting is refused; a swept circle s record opens again; a swept circle saved with its caps off square opens; the runs of a profile join as join arcs joins them; a profile bezier that turns sharply at its end extrudes to a solid; a profile bezier that turns sharply at its end revolves to a solid; a profile bezier with an ordinary end extrudes one wall per curve; a profile bezier that turns sharply at its start extrudes to a solid; a profile bezier that turns sharply at its end joins its plate; a profile bezier that turns sharply at its end cuts through its plate
+- `solidcore/crates/solidcore-ops/tests/sweep_upright.rs` (3): round a closed outline a screen kept upright stays vertical; a path running vertical somewhere is refused; an up direction not finite is refused
+
+**kernel src**
+
+- `solidcore/crates/solidcore/src/intersect/views.rs` (4): a side and a plan view meet in the curve seen in both; views at model scale meet within the tolerance; parallel or zero directions are refused; views whose runs do not overlap do not meet
+- `solidcore/crates/solidcore/src/nurbs/certificate.rs` (6): a circle that is not finite is refused; a curve that is not finite is refused; the circle certificates poll the cancel token; an exact arc through the axis collapses past its radius; a far axis point gives the near answers; a bulged arc is decided only away from its radius
+- `solidcore/crates/solidcore/src/primitive/api_curve_ops.rs` (3): interp checks inputs; continuity rejects outside parameters; compatible and order need two curves
+- `solidcore/crates/solidcore/src/primitive/api_curves.rs` (6): line segment and zero direction; ellipse radius checks; circle bounds; curves; polygon with absurd side count is an error; create curve and segments degenerate inputs do not panic
+- `solidcore/crates/solidcore/src/primitive/api_primitives.rs` (7): the primitive creation of a negative radius is the sphere of its magnitude; complete solids construct and partial solids report dependencies; pole free sphere translates geometry with its vertices; pyramid ray fire preserves lazy trim creation; static sheets build one face; surfaces are bounded as upstream; extreme inputs do not panic
+- `solidcore/crates/solidcore/src/primitive/api_surface_ops.rs` (2): create surface checks the net; corner surface and offset
+- `solidcore/crates/solidcore/src/primitive/primitive_creation/model.rs` (5): adding many faces readies the records without reseeding the whole brep; hcr scene is a model brep until deleted; delete brep refuses the main brep; rotational face deletion edits only the selected model brep; unlock mark with nonexistent or multiple locks
+- `solidcore/crates/solidcore/src/primitive/primitive_creation/p1.rs` (6): audit 483 pivot and extensions stop at failed evaluations; audit 483 failed path extension is returned; audit 483 placement read failures keep the successful prefix; audit 483 placement rejects failed box before appending copy; wr632 returns first failed placement status and keeps edits; wr632 well conditioned placement succeeds
+- `solidcore/crates/solidcore/src/primitive/primitive_creation/p1/primitives.rs` (6): square to sweep counts a skewed frame; a flat cylinder is a primitive failure; failed static circle geometry reports native sm err; boolean 2d refuses a face without a surface; boolean 2d covers plane domains before intersection; boolean 2d uses vector default parallel tolerance and restores state
+- `solidcore/crates/solidcore/src/primitive/primitive_creation/p2.rs` (6): partial cone checks height and turn before edit mode; a skin of one profile fails with cleared outputs and report; a curves normal that cannot be computed is zero; the tolerance and manifold queries call the brep ports; boolean trees checks its list before moving a brep; a line paths box is its end points as an smline gives
+- `solidcore/crates/solidcore/src/primitive/primitive_creation/p2/planar_path.rs` (1): a profile below the tolerance is refused at a mitre
+- `solidcore/crates/solidcore/src/primitive/primitive_creation/p2/planar_path/audit_tests.rs` (9): audit 483 planar straight sweep keeps valid result with all flags; audit 483 planar failures release owned bodies and stop; audit 483 planar trim stops before second operand after failure; audit 483 checked sweep supports wr400 open profiles; audit 483 union failure releases every owned piece; audit 483 failed mitre search is returned; issue 2009 taper passes on a failed scratch stitch; issue 2009 taper passes on a failed stitch and orient; issue 2009 pipe sweep passes on a failed circle
+- `solidcore/crates/solidcore/src/primitive/primitive_creation/p2/rotational.rs` (2): a full turn is within 360 times the effective zero; one revolution is capped unless it is a full turn
+- `solidcore/crates/solidcore/src/primitive/primitive_creation/p2/taper.rs` (1): split curves are found among the segments by interval and ends
+- `solidcore/crates/solidcore/src/primitive/primitive_creation/p2/taper_walls.rs` (8): a straight bspline is one whose control points are on its chord; quartic multiplies bernstein quadratics; seam point interpolates the conic; two circles touching within rounding touch; two large circles touching inside touch where they do; a line far from its start misses a circle it misses; a line touching a circle within rounding touches it; has corner empty composite does not panic
+- `solidcore/crates/solidcore/src/primitive/primitive_creation/p3/construct.rs` (7): a loop that dwells near its start still leaves it; a rational arc leaves its start by its radius; closed sections allow proportional rational weights; swung builder materializes lazy line nurbs; swung scale keeps analytic profile when no plane intersection exists; swung scale keeps analytic path after plane intersection; issue 411 holed profile sweeps along a curved path
+- `solidcore/crates/solidcore/src/primitive/primitive_creation/p3/geometry.rs` (4): a sweep without profiles is refused by name; preparation keeps analytic scale reference; issue 434 planar path frame keeps the plane normal as the frame z; preparation preserves inputs and recovers the original path
+- `solidcore/crates/solidcore/src/primitive/primitive_creation/p3/ruled.rs` (3): missing face keeps the transform and marriage side effect; a missing or wrong offset map is refused by name; issue 479 two curve loop taper is closed
+- `solidcore/crates/solidcore/src/primitive/primitive_creation/p3/skin_sources.rs` (8): faces take the curves whose spans they cover; sections whose knots differ go through their maps; open segments name their curves and a gap line none; a curve merged to one knot is not traced; a missing or broken map is not traced; a face bound off the knots is not traced; a break off the surface s knots is not traced; an edge with no recorded curve is not traced
+- `solidcore/crates/solidcore/src/primitive/primitive_creation/p3/sweeps.rs` (8): a line skew to the axis revolves onto its hyperboloid; issue 478 full turn nested shell is a cavity; issue 17204 dome pole a hair past the axis; issue 17204 on axis tolerance must be finite; holed profile full turn leaves the hole a void; issue 1113 open chain revolves into a joined sheet; issue 1463 drilled hole profile revolves part way into a joined sheet; issue 21672 a revolve by almost nothing is refused
+- `solidcore/crates/solidcore/src/sweep/analytic_revolution.rs` (7): each profile curve sweeps its analytic surface in the b spline layout; the analytic surface is the swept one; a curve only near an arc keeps the upstream surface; other curves keep the upstream surface; a cone lower than the recogniser floor keeps the surface of revolution; wr471 arc ends within tolerance of the axis are the poles; wr471 sphere with poles on the axis replaces the b spline
+- `solidcore/crates/solidcore/src/sweep/api_brep.rs` (7): consuming sweeps copy then run or defer; a pipe reaching past a bend centre is refused; pipe and planar path validate then run or defer; curve sweeps validate then run or defer; issue 1123 arc centred within tolerance of the axis is a sphere with its pole on it; wr471 half circle ending within tolerance of the axis is a whole sphere; issue 21673 a face swept into its box is refused
+- `solidcore/crates/solidcore/src/sweep/api_surfaces.rs` (2): skin needs two profiles; revolution and skin primitive validate and construct
+- `solidcore/crates/solidcore/src/sweep/directed.rs` (1): a direction is made unit or refused
+- `solidcore/crates/solidcore/src/sweep/loft_rails.rs` (1): a relative tolerance is its fraction of the size at least the floor
+- `solidcore/crates/solidcore/src/sweep/loft_rails/warp.rs` (2): a warped circle stays tangent where its arcs meet; a follower line within the pairing tolerance is raised with its leader
+- `solidcore/crates/solidcore/src/sweep/loft_sections.rs` (26): the search over starts is as good as trying every start; a point pairs with the middle of a round end; corners pair when each profile has a vertex the other lacks; tilted and turned planes pair the same points; a circle between two sections splits at their corners; a segment of no length is left out; lone vertices landing on one point are spread apart; large stadiums of different proportions pair; a half circle and its reverse is not a circle; geometry that is not finite is refused; plane axes that are not perpendicular are refused; a circle that is not finite is refused; a circle on a plane facing back splits at the corners; a lone vertex lands at its share of a curves length; a cut carried to an earlier section lands at its share of the length; a curve with repeated end control points has its limiting tangent; a cut carried to a cubic lands at its share of the length; a cut carried to a conic lands at its share of the length; a bezier with repeated end control points has its limiting tangent; two cuts of one conic land at their parameters; lone vertices whose shares nearly agree pair; the share placement pairs lone vertices closer than an edge; a lone vertex landing beside a corner keeps an edge away; plane axes are refused by how far they move the points; spans whose speeds change alike in every section are one run; spans at one speed or that the sections disagree on are left
+- `solidcore/crates/solidcore/src/sweep/member.rs` (8): a pieces own fields make it again and others are refused; traversal reverses drawn curves but does not sort picks; compound terminal frames carry the section and its anchor; reversing a compound path keeps its endpoints and terminal normals; bend clearance accounts for the anchored section enclosure; arc endpoint agreement uses the absolute join gap at large radii; round section clearance is independent of section rotation; nonfinite circle and retained line data are refused
+- `solidcore/crates/solidcore/src/sweep/rotational_sweep_geometry.rs` (5): constructor unitizes axis and copies; coord systems; lazy line edges sweep; analytic revolutions keep the b spline loop; rot on curve
+- `solidcore/crates/solidcore/src/sweep/screw.rs` (2): the start cap and the walls first station are the same points; the end cap and the walls last station are the same points
+- `solidcore/crates/solidcore/src/sweep/segments.rs` (1): segments that do not make one path are refused
+- `solidcore/crates/solidcore/src/sweep/skin_ends.rs` (8): two sections are the hermite rows; weight one along the rows is the straight skin; each point takes its own length; rational sections leave along the direction everywhere; v curves skin the same surface with u and v swapped; given parameters set the speed; a strip point that overflows is refused; hostile end conditions are refused
+- `solidcore/crates/solidcore/src/sweep/skin_flat_walls.rs` (6): a skin through three squares in line has planar walls; a skin through three squares out of line keeps curved walls; a skin of lines and an arc has planar walls on the lines; walls are planes whichever way the sections run; the plane faces the way the spline does; a large tilted skin still has planar walls
+- `solidcore/crates/solidcore/src/sweep/topology_sweep.rs` (1): defaults
+- `solidcore/crates/solidcore/src/sweep/topology_sweep/access.rs` (2): stitch callback preserves brep namespace and map side effects; stitch callback propagates conflicting sweep originals
+- `solidcore/crates/solidcore/src/sweep/topology_sweep/engine.rs` (8): a recorded image of another kind is refused as input; error releases scene and wire breps and restores shared context; failed second context guard restores first; extreme repetitions fail before allocating or mutating context; a failed collect is returned so no unmarked face is retried; consuming union is not deleted twice or reused on next repetition; tolerance helpers apply zone conversion in the entity context; stitch default calls port and restores caller state
+- `solidcore/crates/solidcore/src/sweep/topology_sweep/store.rs` (19): a direct tagging edge sweep refuses an untagged edge as input; higher vertex sweep constructs the real wire and preserves contexts; topology marks tags and native cleanup share one record store; primitive access uses the same brep and runs the planar face constructor; inserted bodies bring their attributes and taken bodies take them back; callback scope preserves live kernel changes and restores callbacks on error; inserted breps record face tolerances on their surfaces; axis classification reaches the native face boundary; native curve identity domains do not mix attributes across contexts; adopted bodies keep their identities and can be taken back; actual shared and distinct contexts and borrow orders; retained marks partial traversal and owned cleanup; borrowed bounding box includes curved edge and honours lock; borrowed bounding box includes trimmed surface interior; bounding box replaces empty output and preserves it on error; public sweep early failure restores shared and distinct flags; hcr scene access and idempotent release; public translation builds a wire in borrowed shared and distinct contexts; borrowed vertex copies keep real contexts attributes and merge mates
+- `solidcore/crates/solidcore/src/sweep/topology_sweep/store/merge.rs` (12): merging a body copies topology without consuming the source; merge constructor context can differ from the primary body context; empty piecewise merge keeps both operands and releases marks; empty union runs the native engine; face copy keeps the canonical edge mates and constructs native topology; scoped merge releases native temporary bodies on error; changing operands does not reuse marks from another body; unwinding a merge scope releases its retained temporary; unwinding a boolean returns bodies records and callbacks to the store; a merge whose other body was consumed refuses further calls as input; only pairs of the next merge operands are registered; registering a pair outside the operands succeeds without an entry
+- `solidcore/crates/solidcore/src/sweep/trans_sweep_geometry.rs` (4): vertex tolerance threshold is inclusive; zero sweep transforms but cannot define a frame; incomplete topology and unknown ids return errors; copy retains configuration and frames translate
+
+**kernel tests**
+
+- `solidcore/crates/solidcore/tests/assert_valid_level0_helpers.rs` (1): valid primitives pass every level0 helper
+- `solidcore/crates/solidcore/tests/boolean_api.rs` (1): sphere box edge cutting a shallow cap
+- `solidcore/crates/solidcore/tests/check_memo_incremental.rs` (1): primitives and a boolean check the same incrementally
+- `solidcore/crates/solidcore/tests/curve_sweep_from_faces_box.rs` (1): capped box face sweep is the prism
+- `solidcore/crates/solidcore/tests/derive_revolved_supports.rs` (5): a shallow cylinders endpoints stay on the derived support; a torus label stands on a form that shows a short arc of its tube; short swept revolution nets derive about their own axis; a revolution net swept past half a turn derives about its own axis; a reader takes a torus labels own numbers only where the form is off the torus it finds
+- `solidcore/crates/solidcore/tests/edge_properties_hold_their_accuracy.rs` (1): a wire without a cross section has zero tube properties
+- `solidcore/crates/solidcore/tests/fork_099cf96_exact_class_cases.rs` (1): the pipes join
+- `solidcore/crates/solidcore/tests/fork_ea59e9c_section_orders.rs` (3): the sections give the fork s volumes on the pipe; the pipe root at order 2 is g2 with its faces; the pipe root at thumbweight one half is g2 with its faces
+- `solidcore/crates/solidcore/tests/fork_edf7414_perforated_plate_work.rs` (1): an extruded plate walks each hole a fixed number of times
+- `solidcore/crates/solidcore/tests/general_path_sweep.rs` (9): a circle along a line then an arc has one definition; the frame does not depend on how the path is sampled; the path definition follows its nets edits; issue 2572 every path wall is a definition or in the ledger; issue 2572 the balance wire spline pipe is in the ledger; the definitions partials at the ends are its slopes; the definitions partials at the joints are right sided; the definitions partials at a faces ends are its own sides; a circle along arcs in perpendicular planes has a net that does not double back
+- `solidcore/crates/solidcore/tests/hang_swing_huge_scale.rs` (1): capped linear sweep with u64 max repetitions returns
+- `solidcore/crates/solidcore/tests/issue_1036_coincident_skin_sides.rs` (2): issue 1036 probe; issue 17200 no dangling vertex after failed squeeze
+- `solidcore/crates/solidcore/tests/issue_1058_pleated_skins_speck_face.rs` (1): issue 1058 join keeps its tolerances with the fix
+- `solidcore/crates/solidcore/tests/issue_13685_tube_folds.rs` (4): the ridges tube past its radius is refused naming it; the ridges tube short of its radius builds; a tube facing away from its edges centre never folds; the ridges decision cost
+- `solidcore/crates/solidcore/tests/issue_1435_precise_properties_split_at_knots.rs` (1): curved primitive areas hold their accuracy
+- `solidcore/crates/solidcore/tests/issue_1450_curve_sweep_profile_placement.rs` (3): default sweep moves the profile rim onto the path; translational placements are the path points; placements of a scaled sweep are refused
+- `solidcore/crates/solidcore/tests/issue_1462_sweep_attributes.rs` (3): linear sweep of a tagged face carries its origins; revolve of a tagged face carries its origins; tag ordinals step by sweep step delta
+- `solidcore/crates/solidcore/tests/issue_1463_revolve_inside_out_cylinder.rs` (2): issue 1463 inside out nurb cylinder keeps its axis; issue 1463 revolved cylinders are never inside out
+- `solidcore/crates/solidcore/tests/issue_1477_arc_sweep_cylinder.rs` (7): issue 1477 an arc extruded square to its plane is a cylinder; issue 1477 the frame is turned to the arc start; issue 1477 an extruded l with a modelled bend has two cylinders; issue 1477 a sweep not square to the arc stays a surface of extrusion; issue 1477 a whole circle keeps upstream cylinder; issue 17462 a short arc tilted about its chord stays on its cylinder; issue 17462 a very short arc swept square is a cylinder about the sweep direction
+- `solidcore/crates/solidcore/tests/issue_1480_pleated_loft_union_edge_ends.rs` (2): issue 1480 union edges end at their own vertices; wr469 union flag alone grows eight vertex tolerances
+- `solidcore/crates/solidcore/tests/issue_1490_revolve_torus_inside_out.rs` (3): issue 1490 inside out torus keeps its flag; issue 1490 revolved torus is never inside out; issue 1490 revolved sphere is never inside out
+- `solidcore/crates/solidcore/tests/issue_1491_revolve_circle_seam_at_profile.rs` (2): issue 1491 whole circle revolve has its seam at the profile; issue 1491 seam at the profile unions with a square ring
+- `solidcore/crates/solidcore/tests/issue_1507_linear_sweep_arc_zero.rs` (3): issue 1507 a curve near a circle is swept as itself; issue 1507 a circle is still a cylinder; issue 1507 a text outline is swept exactly
+- `solidcore/crates/solidcore/tests/issue_1508_extrusion_origin_scaled_zero.rs` (5): ordinary origin is valid; issue scale origin at the solver residual needs the scaled zero; an origin off the generator still fails; a made nurb extrusion passes at every level; made nurb issue scale residual needs the scaled zero
+- `solidcore/crates/solidcore/tests/issue_1511_revolve_disc_touching_axis.rs` (1): issue 1511 disc touching the axis builds a sound body
+- `solidcore/crates/solidcore/tests/issue_1528_orphan_records.rs` (1): primitives and sweeps keep no deleted records
+- `solidcore/crates/solidcore/tests/issue_1570_near_flat_point_solve.rs` (1): global point solve lands on the flat direction of a near flat patch
+- `solidcore/crates/solidcore/tests/issue_1631_caller_keyed_ops_check.rs` (1): extrude onto keyed copy checks valid
+- `solidcore/crates/solidcore/tests/issue_1671_uncapped_revolve_owner.rs` (2): uncapped half turn of a quarter arc checks valid; uncapped quarter turn of a slanted line checks valid
+- `solidcore/crates/solidcore/tests/issue_1672_torus_minus_z.rs` (1): issue 1672 revolve about either z is valid
+- `solidcore/crates/solidcore/tests/issue_1799_tight_box_divides_at_knots.rs` (1): tight box cells are solved on their own subpatch
+- `solidcore/crates/solidcore/tests/issue_1937_bottle_sweep.rs` (4): bottle sweep regularizes degenerate output; regularization preserves ordinary box sweeps; near parallel generator returns invalid surface; a stitched sweep keeps a glue whose region nesting fails
+- `solidcore/crates/solidcore/tests/issue_2009_group_c_sweep_p3.rs` (4): curve sweep passes on a failed profile split; curve sweep passes on a failed profile reference point; curve sweep passes on a failed path frame; rotational sweep passes on a failed profile split
+- `solidcore/crates/solidcore/tests/issue_2009_group_c_sweep_statuses.rs` (2): linear sweep passes on failed caps; whole brep sweep passes on a failed box
+- `solidcore/crates/solidcore/tests/issue_2091_precise_volume_spans.rs` (1): multi span prism volume matches closed form
+- `solidcore/crates/solidcore/tests/issue_2174_cap_rim_two_edges.rs` (1): write issue 2174 operand
+- `solidcore/crates/solidcore/tests/issue_2192_closed_curve_sweep.rs` (2): closed sweep joins its end to its start; a path shorter than the tolerance is not joined
+- `solidcore/crates/solidcore/tests/issue_2540_near_straight_spline_extrusion.rs` (2): near straight spline extrudes to the prism its profile describes; the swept span is recognised as a surface of extrusion not a cylinder
+- `solidcore/crates/solidcore/tests/issue_2978_local_reach_beside_nets.rs` (2): two walls moved out build the prism of their profile; a cubic wall given its tangent plane builds the prism of its profile
+- `solidcore/crates/solidcore/tests/issue_410_screw_thread_vertex_gaps.rs` (2): issue 410 m33x3 5 edges end at their vertices; issue 410 internal m10x1 5 has no vertex gap
+- `solidcore/crates/solidcore/tests/issue_435_screw_thread_groove.rs` (2): issue 435 m10 full length is valid; boolean result uv trims are owned by their edge uses
+- `solidcore/crates/solidcore/tests/issue_948_ruled_skin_difference.rs` (1): issue 948 difference of two ruled skins is a solid
+- `solidcore/crates/solidcore/tests/panic_fuzz.rs` (2): panic fuzz sweeps; panic fuzz nm sweeps
+- `solidcore/crates/solidcore/tests/primitive_infinite_region_searches.rs` (5): a box or a cylinder made alone searches for its infinite region once; a thin or far cylinder searches at each closure; a cone searches at each closure; a box added to a b rep that holds another searches at its closure; a box far larger than its tolerance serves searches at each closure
+- `solidcore/crates/solidcore/tests/primitives_solid.rs` (1): pole free sphere tolerance is explicit and validated
+- `solidcore/crates/solidcore/tests/prism_fill.rs` (21): a groove that matches no standard is filled as modelled; convex faces add their segments and a one sided root stays flat; a concave face is built and says how deep it dips; a concave face across the walls is refused with the deepest that builds; a depth fills the channel only that deep; a depth past a closed groove fills the groove and says so; bad walls contours and depths are refused as invalid input; the depth is measured from the deeper toe along the depth normal; a depth normal that is not finite or points into the channel is refused; a concave face on square walls is refused where it touches them; an overlap within the zone tolerance is built with sharp toes; a concave face is sized against every other side of the section; a concave face that touches nothing builds up to its half circle; a face shallower than any arc is built flat or refused with the smallest arc; a face is checked against the walls as built not as its chord; a shallow concave face and what it touches agree on one fit that builds; a concave fit against a wall builds on a large section; a concave fit against a step in the wall builds on every scale; concave fits build when retried on every scale; concave fits build beside shallow and curved walls that leave the toe; a depth cut on a large section lies at its level
+- `solidcore/crates/solidcore/tests/screw_sweep.rs` (9): issue 1162 coil walls stay within the tolerance; issue 1163 axial lines sweep exact cylinders; radial runout stays within the tolerance; out of range inputs are refused; body variants stop before the solid check; issue 2572 m10 groove walls are their definitions; issue 2572 net scope reads the net at or above the bound; issue 2572 the definition follows its nets edits; issue 2572 every wall is a definition or in the ledger
+- `solidcore/crates/solidcore/tests/section_frames.rs` (6): a support frame refuses a leave direction that crosses back at a fold; a cylinder rim left askew bends by the wall s normal curvature; a box edge left into its top is flat; solidcraft s stencils read the bend within their truncation; malformed frame queries are refused; a repeated point moves no station
+- `solidcore/crates/solidcore/tests/skin_parallel_sections.rs` (2): a skin through parallel sections joins a slab under its first section; lofts that stay between their end planes keep their chord length shape
+- `solidcore/crates/solidcore/tests/skin_sources.rs` (6): a shuffled square s walls are its sides; the traced skin is the skin; sections whose knots differ are traced through the skin s maps; a kinked curve spans a wall per kink; open profiles are traced through the builder s segments; a skin returning to its start plane has two outward downward caps
+- `solidcore/crates/solidcore/tests/wr490_equal_rods_and_tubes.rs` (4): equal rods join in either order; steel 026 tubes join; coped tubes join; coped tubes join known failing
+- `solidcore/crates/solidcore/tests/wr501_torus_major_radius_from_origin.rs` (1): wr501 revolved torus reports its major radius from the torus origin
+- `solidcore/crates/solidcore/tests/wr579_near_coincident_tube_ends_join.rs` (7): wr579 near coincident tube ends join; wr533 tube ends union measures lie in their closed forms; wr575 tube ends join adds no check failure at any gap; wr575 every fix at 1e 6 adds no check failure; wr741 the notched tool checks clean; wr741 e3 cone minus the notched tool; wr741 periph case minus the notched tool
+- `solidcore/crates/solidcore/tests/wr580_tube_joint_no_coincident_edges.rs` (1): wr580 tube joint no coincident edges
+- `solidcore/crates/solidcore/tests/wr591_touching_loops_sweep_any_order.rs` (3): wr591 on cap plane is one loop in every order; wr591 on sweep is the plate less the hole; wr591 on sweep is the plate less the hole in every order
+- `solidcore/crates/solidcore/tests/wr_440_revolved_line_seam_check.rs` (1): wr 440 revolved line passes the body check
+
+**app smlib**
+
+- `crates/smlib/src/check.rs` (1): every primitive is valid at every level
+- `crates/smlib/src/core/convert_tests.rs` (1): a torus showing a short arc of its tube comes back a valid body
+- `crates/smlib/src/core/sweep_tests.rs` (6): solidcore matches the closed form; arcs on one circle sweep one wall; sweep placed reports the motions; project a line onto a face; a box top section is the line across it; hostile arguments are refused
+- `crates/smlib/src/import/tests.rs` (1): a patch across an extruded circles seam is its exact cylinder
+- `crates/smlib/src/sweeps_tests.rs` (2): revolutions whole and partial; hostile curve lists are refused
+- `crates/smlib/src/tests.rs` (2): an edge starting a hair across a closed patchs seam keeps its interval; an edge a few um past its patch keeps its interval
+
+### scx-curve (492)
+
+
+**app kernel**
+
+- `crates/kernel/src/face_source_tests.rs` (1): linear side frame stays fixed when endpoints and depth change
+- `crates/kernel/src/issue_2005_tests.rs` (1): one full arc closes like a sketch circle
+- `crates/kernel/src/issue_851_tests.rs` (1): arc top edge sizes never panic
+- `crates/kernel/src/route/curves.rs` (1): routed curves are solidcores
+
+**solidcore-ops**
+
+- `solidcore/crates/solidcore-ops/tests/curve_crossings.rs` (4): two lines cross half way along each; a line through a circle crosses it twice at its angles; a spline crosses a line where both are; malformed crossings are refused
+- `solidcore/crates/solidcore-ops/tests/curve_extras.rs` (4): an arc about a centre runs anticlockwise about its normal; an arc with its start or end on the axis is refused; a proportional extension stretches the cvs along the curve; a flat arc about a far centre is built on its circle
+- `solidcore/crates/solidcore-ops/tests/curve_join.rs` (2): the joined curve s ends are the outer ends; curves whose ends are apart are refused
+- `solidcore/crates/solidcore-ops/tests/ep_curve_ends.rs` (3): both ends given and a reversed direction kept; both ends free is the fit without directions; hostile end conditions and points are refused
+
+**kernel src**
+
+- `solidcore/crates/solidcore/src/curve/arc.rs` (13): an arc from points sweeps anticlockwise to the end direction; an arc starts and ends at its angles on its circle; an angle just below a whole turn is in range; a full turn closes; bad definitions are refused; pieces of one circle lie on it and share its frame; a moved arc is on another circle; the tilt is measured by the rim s move; an open run joins into one arc; a closed run is the full circle with its seam where asked; equal pieces put the seam in the first; a run off one circle or apart is refused; a closed run of two turns is refused
+- `solidcore/crates/solidcore/src/curve/arc_of.rs` (1): a circle is the arc about x cross y from x
+- `solidcore/crates/solidcore/src/curve/blend.rs` (4): two lines at g0 g1 and g2; a circle arc to a line at g2; a larger shape factor pushes the inner points out; degenerate asks are refused
+- `solidcore/crates/solidcore/src/curve/composite_curve/p1.rs` (9): set segment rejects excessive nesting without changing composite; gaps follow upstream; build square; orientation of square; hermite copy fails; wr34 first segment non zero start and sub interval; wr34 multi segment non zero starts 5 7 and 10 13; wr34 reversed same sense false segment sub interval; wr34 disjoint degenerate and empty queries
+- `solidcore/crates/solidcore/src/curve/composite_curve/p2.rs` (6): segment new defaults; make copy is equal; read rejects segment without curve; read rejects unreadable count; bow ties closed chain has none; fix bow tie without points is noop
+- `solidcore/crates/solidcore/src/curve/conic.rs` (5): natural shapes; knots kind eq; read ascii and binary; wr27 zero and tiny tangent ellipse uses computed second deriv; wr27 other deriv orders unchanged
+- `solidcore/crates/solidcore/src/curve/curve/p1.rs` (12): issue 527 refine cc range end; tessellation covers the interval; approximation is within tolerance; approximation bounds outside domain refinement without rejecting tolerance; approximation fails when native midpoint overflows; projected extremum at an interval starting at a corner uses the inside tangent; all with a wide tolerance keeps only minima or only maxima; a corner stays the farthest or nearest point of a polyline; point solution range is degenerate; range refinement polishes both ends in each parameter direction; range refinement rejects an end jump to the start; span accuracy of exact hermite passes
+- `solidcore/crates/solidcore/src/curve/curve/p2.rs` (11): evaluation copy preserves composite segment state; evaluation copy keeps iso and curve on surface data; evaluation copy depth bound spans curve and surface branches; dispatcher rejects huge derivative orders; issue 2009 unevaluable curve has no length; continuity of a curve with itself; stacks and bezier assembly; wr35 base opt vectors; wr35 angle minimize eight corners keeps valid branch; wr35 perpendicular and maxima to plane convert turning angle to radians; wr35 global property analysis perpendicular and maxima preserve solutions and prune
+- `solidcore/crates/solidcore/src/curve/curve/p3.rs` (18): issue 15020 the corner note stops the global solve with status 1; issue 1776 concave loop normal follows orientation; area normal is invariant under start point and chord subdivision; area normal reports a zero area and keeps the single line error; open chain of cancelling area answers its plane; tilted chains of cancelling area answer their plane at every scale; collinear chain and closed loop of no area still refuse; nearly parallel fans keep their certain area; flat z path within the angular zero is collinear; loop normal of samples too large is scaled; area normal returns a failed point evaluation; arc length on a line; closest point on a hermite curve; a ray solve without an option names it and is no defect; an intersection is decided by the distance not by where the search stops; point extrema rejects overflowed hermite tangent without scaling forever; issue 2546 closest point from near an arcs centre; crossing lines intersect locally
+- `solidcore/crates/solidcore/src/curve/curve/p4.rs` (6): projected maximum equation has its actual derivative; chain orders and reverses hermite links; issue 2009 unreversible link ends the chain; issue 2009 unevaluable curves link nothing and have no polar box; chain deletes duplicates; issue 2009 unevaluable curve is not shown degenerate or closed
+- `solidcore/crates/solidcore/src/curve/curve/p5.rs` (11): issue 2009 unevaluable curve is kept by cleanup; issue 2009 unevaluable curves are not duplicates; issue 2009 unevaluable curve is not linear arc or line; issue 2009 unevaluable end length is passed on; cleanup removes tiny curves; duplicates are removed; arc and line recognition; periodicity and domain boundary; length of linear and curved spans; projected maximum is a maximum of the projected distance; issue 481 the failed last guess is no root
+- `solidcore/crates/solidcore/src/curve/curve/p6.rs` (9): issue 2009 unboxable curve is not shown planar; a certified box shrinks with its interval inside a span; planar line and hermite; drop point with guess; drop point without guess uses the global solve; surface deformation edits uv and honors opposite orientation; deform hermite without slot is invalid; wr36 curve max distance single sample hermite midpoint; wr36 curve max distance single sample bspline midpoint
+- `solidcore/crates/solidcore/src/curve/curve/p7.rs` (4): crossing curves intersect once; solver without curves is invalid; a leaf without a span is the callers tree; plane intersection and classification
+- `solidcore/crates/solidcore/src/curve/curve/p8.rs` (8): moved contacts go back into first parameter order; a contact beside a coincident range is not moved across it; helpers; far apart curves have no solutions; kept slots are filled when the top boxes are apart; crossing hermites; two meetings within the meeting zero are not at most once; a run within the zero over the stretch is not a lone touch
+- `solidcore/crates/solidcore/src/curve/curve/p9.rs` (20): tight box reaches the peak where a curve turns back; projected pair maximum respects projection scale and trimmed domains; projected pair maximum same curve distinct intervals and target; projected pair maximum zero retention and cancellation propagate; projected pair maximum rational quadratic single variant 1839; projected pair maximum generated line 0844 clips to natural domain; projected pair maximum repeated knot keeps isolated upper value; projected pair maximum refuses rounded incumbent boundary; projected pair maximum preserves coordinate guard; projected pair maximum keeps stored z despite dimension metadata; projected pair maximum refuses nonclamped definition domain; projected pair maximum empty natural domain is empty success; projected pair all public dispatch preserves ties and refusals; projected pair maximum retention does not relax interior peak; projected pair maximum includes constrained corners; minimum between parallel segments; at distance needs a target; tight box over a sub interval holds the knots inside; planar segment is on its plane; a parallel projected solve without its vector fails in the solver
+- `solidcore/crates/solidcore/src/curve/curve/projected_pair_all.rs` (8): all retains both isolated equal maxima; all refuses unresolved reported value ordering without borrowing rounding; all zero retention slack accepts its own arithmetic enclosure; structural selector excludes unowned geometric classes; all preserves existing ordered parameter duplicate rule; all band retains or excludes second maximum by caller tolerance; all refuses a continuous projected maximum set; all applies an external incumbent without blanket refusal
+- `solidcore/crates/solidcore/src/curve/curve/projected_pair_all_fixtures.rs` (1): original affine all cases have complete near best corner sets
+- `solidcore/crates/solidcore/src/curve/curve/projected_pair_ellipse.rs` (6): edge isolation proves unique maximum and excludes minimum; edge isolation refuses unresolved endpoint and continuum; edge subdivision covers two maxima and refuses a multiple root; projected conic frame and closed seam boundaries are explicit; public original ellipse all constructs complete pairs and propagates refusal; original ellipse edge encloses the stronger native parameter witness
+- `solidcore/crates/solidcore/src/curve/curve/projected_pair_monotone.rs` (7): original gen1839 identical rational all has the opposite corner maximum; public api original gen1839 all is green and selected refusals propagate; monotone certificate is not limited to axis projection; selected nonmonotone definition refuses instead of falling back; distinct definitions are outside the structural class; ordered parameter extrema cover disjoint overlap and touching intervals; zero normal refuses a nonisolated projected solution set
+- `solidcore/crates/solidcore/src/curve/curve/turning.rs` (16): halving reproduces the polynomial; isolation brackets every root of a cubic; tight box reaches a peak where the curve nearly stops; tight box reaches a rational curves peak where it nearly stops; hermite box past the natural domain reaches the extrapolated extremes; b spline box past its knots reaches the extrapolated extremes; a circle arcs extension reaches the circles extremes; a rational extension with a negative bezier weight is halved; a rational extension through a pole is refused; a flat segment under heavy weights ends in a few pieces; an unclamped curves turning points reach its peak; heavy end weights do not widen a bumps turning point; a cancelled search stops at its poll; an overflowing node is refused; huge equal weights keep the peak; extraction bounds are local
+- `solidcore/crates/solidcore/src/curve/curve_cache.rs` (4): needs a tolerance; spans cover the interval; hermite spans; polygon skips shared vertices
+- `solidcore/crates/solidcore/src/curve/ellipse/p1.rs` (12): step interval checks allow turn preserving mapping; invalid step interval is rejected before an ellipse edit; step interval past a turn keeps its length with the fix; circle class and types; polar round trip and validity; reverse and trim; simple offset and join; wr32 circle offset antiparallel shrinks positive radius; wr32 circle offset antiparallel negative radius error; wr32 circle offset parallel normal expands; wr31 tilted circle projection unequal semi axes; open arc trimmed short of its seam keeps its end angle
+- `solidcore/crates/solidcore/src/curve/ellipse/p2.rs` (9): full circle has polar tables; polar set up bounds period shifts; step inversion round trips; max analytic domain cases; drop point on circle; point solve keeps a nonzero arc parameter domain; degenerate and types; out of bounds flag controls evaluation without editing geometry; a line a hair inside a circle touches it only in its plane
+- `solidcore/crates/solidcore/src/curve/from_parameters/tests.rs` (13): an arc past a turn moves back by whole turns; a circle on its form keeps it and a moved form is refused; a trim runs over its edges kernel interval; a line goes back as the kernel holds it; a reversed line goes back with its vector turned; a circle goes back as its label on its form; a trim goes back onto its edges record interval; a form that turns back between samples is refused; a form past a whole turn is refused; an arc that needs five quarters of its grid is taken on its form; an unevenly parameterised closed form is the whole turn; a polynomial spline and polyline are non rational; a flat arc about a far centre is proved on its circle and no further
+- `solidcore/crates/solidcore/src/curve/hermite_curve.rs` (10): cubic chord bound covers closed and overshooting control hulls; hermite trait rejects order above evaluation bound; hermite direct bound and values; write then read round trips; interpolates ends; knots and kind; chord height of closed curve is polygon length; read ascii; wr26 evaluate zeroes all higher derivative slots including last; wr26 curve dispatch preserves zero last slot
+- `solidcore/crates/solidcore/src/curve/hyperbola.rs` (3): equality copy and reverse; unported paths and step solve; read ascii
+- `solidcore/crates/solidcore/src/curve/line.rs` (6): segments apart only where line line finds nothing; tessellate rejects unallocatable segment counts; line join refusals name the check; drop and solve; trim and reverse; segment requires distinct points
+- `solidcore/crates/solidcore/src/curve/native_affine.rs` (2): affine point enclosure uses actual right value at a jump; native line jets follow stored mapping
+- `solidcore/crates/solidcore/src/curve/offset_curve.rs` (6): reverse and trim; equality copy and types; evolute point gets a tangent from the second derivative; parallel normal fails; zero tangent names the parameter asked; reversed offset curve reports knots in order and respects interval
+- `solidcore/crates/solidcore/src/curve/parabola.rs` (4): inversion; reverse keeps shape; types and eq; transform rejects nonuniform
+- `solidcore/crates/solidcore/src/curve/path.rs` (6): collinear lines are one line; a path bent within the turn tolerance but off its gap is not a line; arcs whose axes turn within the turn tolerance are not one arc; segments that kink part or turn backwards do not join; a square is a closed loop and an apex above it is off its plane; a closed path is not segments
+- `solidcore/crates/solidcore/src/curve/plane_of.rs` (5): a spline and a line in one plane give it; a twisted spline is no plane unless the tolerance takes it; collinear curves or one point span no plane; a circle lies in its frames plane; curves too large for the bound are refused not read as a plane
+- `solidcore/crates/solidcore/src/curve/proximity.rs` (10): subnormal split rounding cannot prove crossing curves disjoint; disjoint curves need whole span separation; a circle and an ellipse through one top are together as far as their gap; a spline with a gap does not prove an unbroken seam; a chord and its arc are together within the sagitta; lines along one another run together over their shared part; two closed curves along one another run together over the whole of each; a chord and its arc run together only within the sagitta; a crossing s reach is enclosed and a grazing one has none; a curved edge s stray from its tangent is enclosed
+- `solidcore/crates/solidcore/src/curve/step_edge.rs` (8): arc of a circle with and against the sense; a full circle from one vertex; an arc over the seam; a degree one spline; a closed spline with a vertex on its seam; a closed spline across its seam is refused; a vertex off its curve reports its gap; invalid edges are refused
+- `solidcore/crates/solidcore/src/curve/stretch.rs` (3): without falloff every picked point moves whole; kept in a plane an off plane drag stays in it; bad picks are refused
+- `solidcore/crates/solidcore/src/eval/folded.rs` (2): a chain is read from each side of its joint; a folded pcurve turns with its edge at a joint
+- `solidcore/crates/solidcore/src/eval/hole_stacks_tests.rs` (13): two halves of one cylinder close into one round hole; a round hole is one bore with its extent; a boss is not a bore; two facing half walls are one slot; a countersink extends the walls extent; a bitten wall is not a bore; a counterbore and its hole are one layer of their narrowest opening; plates a millimetre apart are no stack; two stacks on one axis; a round hole over a slot is a stack; slots on one centre line stack through their shared middle; a chain of slots past its own start stacks in runs; a bore far along the axis holds no slot
+- `solidcore/crates/solidcore/src/eval/normal_section.rs` (3): a sphere is a constant curvature every way; a cylinder is a circle across and a line along; a polynomial graph reads its own derivatives
+- `solidcore/crates/solidcore/src/eval/pcurve_tests.rs` (31): radial order uses exact face directions in every input order; faces tangent along an edge are ordered by how fast they curve away; radial order refuses undefined and indistinguishable directions; a spline on a plane over an interval whose even steps round past its end is mapped; lines polylines and splines on planes are their points mapped; a g4 blend of degree 9 and the face extruded from it get exact pcurves; rulings are v lines; curves without a closed form are refused; a seam used twice gets pcurves a period apart; meridians at a pole span the face box; a torus bounded by its seams spans both periods; a loop a hair below a closed splines range stays on it; stored trim hulls leaving a base period request a topology edit; a seam on a spline closed in u gets pcurves a period apart; a loop round a closed spline given a period on and a rounding short lands in its range; a loop whose control polygon reaches past its period stays in it; a loop outside the range a period lower too stays where its lowest point puts it; a loop whose uses meet at a pole a radian apart stays where its lowest point puts it; intersection curves lie on both surfaces; edges on a spline winding several turns stay on their turn; an edge along the rim of a band winding close to itself stays on its turn; a curve weaving across a thread flank is refused; a spline edge ending on a closed forms seam gets the segment between its ends; hostile records give errors; an edge is fitted to its own tolerance; restarting a closed curve preserves both pieces; restarting a decimal seam accepts only endpoint rounding; restarting weighted seams encloses random coordinate rounding; restarting a curve returns typed errors with its operation; flux pieces are one to a straight span two to a curved one and at most 64; a pcurves derivative is answered on its interval and only in numbers
+- `solidcore/crates/solidcore/src/eval/plan.rs` (3): rational quarter circle profile is exact; bilinear nurbs patch and derivatives; hostile surfaces do not panic
+- `solidcore/crates/solidcore/src/eval/plan/partials.rs` (3): a parameter line uses the end span and leaves an interior knot to its caller; every partial is the derivative of the order below; a rational quarter circle has the circles derivatives
+- `solidcore/crates/solidcore/src/eval/plan/uv.rs` (3): a spline closed on itself is periodic over its knot interval; a revolution of a closed profile is periodic along it; unwraps across the period
+- `solidcore/crates/solidcore/src/eval/tests.rs` (38): closed forms and exact forms lie on their surfaces; analytic forms refuse invalid angular domains; a whole turn round a tube off a quarter line spans five quarters; analytic forms keep the existing whole turn rounding window; a revolution form validates its angle without limiting its profile parameter; a form is its label at the mapped parameters; a circles forms have its curvature; an arcs form of five quarters is cut to the arc; analytic partials are the derivatives of the order below; every spline partial is the derivative of the order below; a rational quarter circle has the circles derivatives; a bezier piece ending at a knot is its own spans; rational quarter circle profile is exact; bilinear nurbs patch and derivatives; a rational patch matches de boor; overflowing control counts are unevaluable; hostile surfaces do not panic; a point beside a pole is one within its reach; a surface no wider than the reach is thin not a pole; a nested intersection is refused without descending into it; a spline curve continues past its knots; a form on arcs of its own is the surface and does not close around an open face; a hole beside the seam lies in its face turn; a loop through a pole closes its turn from the seam; a loop over both poles turns the way its face lies; a loop out of a revolutions pole reaches the meridian it leaves on; a face box reaches its boundary extremes; a loop that goes round once and backs up a little does not wind; an edge that winds more than sixteen turns is measured whole; an edge of a million turns is refused not read as one turn; a spheres flux is its volume; a pole takes the limit normal; higher derivatives take a rounding past the end as the end; analytic apexes and rings of radius zero are poles; an imported pole row is a pole within the extents reach; a whole turn a rounding short of a quarter line has its form from it; a lune between two poles keeps its width round the axis; a half sphere lune is the half on its loops left
+- `solidcore/crates/solidcore/src/nurbs/b_spline_curve/affine.rs` (2): a weight not positive is refused; a singular map is refused
+- `solidcore/crates/solidcore/src/nurbs/b_spline_curve/p1.rs` (5): zero tangent replaced; factories; edits; arc from points names unequal radii; fair blend
+- `solidcore/crates/solidcore/src/nurbs/b_spline_curve/p2.rs` (9): issue 2009 curve without nurb is not shown degenerate; unique knots and c0; join two lines; match weights takes curves with as many control points; read ascii; control points expert absurd stride is an error; wr37 bspline simple offset matches parameterization; wr37 bspline simple offset unmatched lies on the offset; wr37 linear bspline and ellipse simple offset with match parameterization
+- `solidcore/crates/solidcore/src/nurbs/b_spline_curve/p3.rs` (34): scale trans rot moves ends; issue 2009 trim gap unfixed without end points; trim gap early exits; join with gap too large; join with keeps the join construction error as its cause; join with curves; assert valid reports tiny curvature radius in 2d and 3d; assert valid accepts regular curvature and linear empty analysis; assert valid reports bad knots; issue 475 min radius of curvature test; subdivide single span; issue 891 uv trim radius is measured on its surface; no search solution lies below the span bounds; issue 1524 uv trim control points are measured on its surface; a trim on a plane clears the radius of its image; a trim near a sphere pole clears the radius of its image; a trim on the boundary of a sphere s domain clears the radius of its image; a trim into a sphere pole beside the seam clears the radius of its image; a sliver on the boundary of a sphere s domain is certified; a cusp near a sphere pole is reported; a turn past a collapsed end span is not cleared; a c0 corner at a knot is not cleared; a straight run with rounded control points clears; a radius below half the growth line is reported; a stretch whose sliver the ulp binds is not cleared; a turn near a sphere pole that is smooth on the ball is passed over; a kink on the ball off a turns parameter is not cleared; wr 668 radius stretch is read in the end frame; wr 668 coincident points without curvature stay a fault; issue 2009 assert valid failed property analyses fail tests 11 to 14; a cubic that turns sharply at its end is cut there exactly; a cubic that turns sharply at its start is cut there exactly; a cubic that turns sharply inside is not cut; a cubic too sharp at its end to cut off is not cut
+- `solidcore/crates/solidcore/src/nurbs/b_spline_curve_n_lib.rs` (22): the removal certificate bounds the move and sees a moved point; interpolating curve at given params; spacing drops weight; arc and helix; interpolate and extend; knots edit and trim; trim uses caller zone tolerance for short end span; wr 575 trim keeps a rational short end span on the circle; issue 2090 kept rational end span passes check test 15; issue 2424 both pieces of a split end at the same parameter; wr 575 split pieces of a circle within the zone tolerance tile as asked; wr 575 trim end moves to the nearer end of its own knot span; wr 575 non rational short end span is still removed; uv trim keeps short head and tail spans; model space trim still removes short end spans; uv trim with a pole end keeps its short other end; uv trim removes the whole run of pole spans at an end; uv trim fix preserves interval only and curve dispatch; deform and backedges; argument checks name their causes; compat scale and points; dampen absurd multiplicity is an error
+
+**kernel tests**
+
+- `solidcore/crates/solidcore/tests/curve_length_bound.rs` (2): a circular arc is its radius times its angle; a length limit is settled from the enclosure where narrowing to it is not
+- `solidcore/crates/solidcore/tests/curve_length_holds_its_accuracy.rs` (7): a smooth arc holds every requested accuracy; a circle of unequal arcs holds every requested accuracy; a small curve far from the origin holds every requested accuracy; a rationally parametrised parabola holds every requested accuracy; a circular arc is its radius times its angle; a piece of a circle is its radius times its angle; a small circle far from the origin has the length it has at the origin
+- `solidcore/crates/solidcore/tests/curve_point_handles.rs` (1): opaque curve comparison uses natural not query interval
+- `solidcore/crates/solidcore/tests/face_editable_sheet.rs` (1): a spline face has none and the input is unchanged
+- `solidcore/crates/solidcore/tests/face_spline_sheet.rs` (1): a face with a hole or five edges is refused
+- `solidcore/crates/solidcore/tests/issue_15282_tilt_cyl_mate_pair.rs` (1): tilt cyl fixture mate is the exact ellipse
+- `solidcore/crates/solidcore/tests/issue_17062_ellipse_rounding_only_interval.rs` (1): resolved small intervals still install
+- `solidcore/crates/solidcore/tests/issue_17985_projected_arc_vertex_tolerance.rs` (1): the projected arcs end vertex covers its gap
+- `solidcore/crates/solidcore/tests/issue_2479_pcurve_ends_in_domain.rs` (2): every pcurve ends in its face domain; survey
+- `solidcore/crates/solidcore/tests/issue_2568_curve_analysis_shortcuts.rs` (2): bench plate with 400 holes; bench plate with 400 holes shortcuts on
+- `solidcore/crates/solidcore/tests/issue_933_geometric_g2.rs` (1): issue 838 reparametrised curve is geometrically g2
+- `solidcore/crates/solidcore/tests/net_ties.rs` (1): an open spline has no ties
+- `solidcore/crates/solidcore/tests/wr46_twist_simple_duw.rs` (1): mapped curve second derivative through compounding
+- `solidcore/crates/solidcore/tests/wr_407_swept_arc_walls_join_without_fold.rs` (1): wr 407 walls join to the closed form with the fix
+- `solidcore/crates/solidcore/tests/wr_647_concentric_arcs_nearest_point.rs` (7): wr 647 concentric arcs intersect in one range; wr 647 the same arc twice stays a range; wr 647 a curve lying on part of a line stays a range; wr 647 a coincidence running to a curve end is not a crossing; wr 647 three crossings in one stretch are not one point; wr 647 two touches in one stretch keep their range; wr 647 an exact overlap with a conic stays a range
+
+**app smlib**
+
+- `crates/smlib/src/core/convert.rs` (1): clamped polynomial bspline curves import as non rational
+
+### scx-brep (476)
+
+
+**app kernel**
+
+- `crates/kernel/src/body_lump_tests.rs` (7): nested cavities stay with their material islands; translated and scaled nested voids keep material membership; spheres apart join as two lumps; grouping lumps does not infer absent or misaligned sources; point lies on face answers through solidcore; face normal at answers through solidcore; a bodys solidcore ops form runs with the kernels fixes
+- `crates/kernel/src/face_source_tests.rs` (1): constructed side identity survives affine placement without recognition
+- `crates/kernel/src/history_tests.rs` (4): a transform keeps every face and edge in place; substitute a body made from a sketch; substitute refuses lineage it cannot express and leaves history unchanged; sides and meetings are canonical
+- `crates/kernel/src/modify_history_tests.rs` (3): surfaces keep their faces; mirrored copy keeps every face and edge; a wall with no room inside is refused
+- `crates/kernel/src/placement_tests.rs` (1): a placed body is moved only when its geometry is read
+- `crates/kernel/src/provenance.rs` (1): swept origins names the caps and each planar and curved wall
+
+**solidcore-ops**
+
+- `solidcore/crates/solidcore-ops/src/body.rs` (1): a proof builds each missing trim once
+- `solidcore/crates/solidcore-ops/src/tests.rs` (5): an unmatched ring does not export the input for history; a singular transform is refused and the body kept; one provenance type per id; a copy keeps the provenance on its faces and edges; a panicking edit leaves the body as it was and usable
+- `solidcore/crates/solidcore-ops/tests/issue_2952_tee_equal.rs` (1): body for the picture
+- `solidcore/crates/solidcore-ops/tests/kernel_cases.rs` (2): a pre edit copy failure cannot count as the edits refusal; an invalid copy order cannot count as an expected refusal
+
+**kernel src**
+
+- `solidcore/crates/solidcore/src/geom/tools.rs` (7): point single hit; point double hit is accepted; point bad target; vertex empty list; unported paths; a curve the proof cannot enclose matches no edge; vertex balls that reach each other prove no edge
+- `solidcore/crates/solidcore/src/heal/gap.rs` (1): wr90 default append matches scanned maximum
+- `solidcore/crates/solidcore/src/query/poly.rs` (19): the callers poly brep is named at its sites; destroy clears original back pointers; square topology and normal; containment; edge set aux data rejects invalid replacement without mutation; edge set aux data same live id preserves counts; edge set aux data replacement deletes exclusively owned record; edge set aux data shared record survives until last user clears; delete edge unlinks; original face context is required only after changed enabled assignment; original face copy rejects inconsistent identities after assignment; transform scales and rejects undefined; upstream quirks; nested composite rejected; degeneracy resolves real face but not an opaque key; kinds and helpers; wr81 remove poly face non member; wr82 rejects self and nested composite faces preserving state; wr82 valid multi face composite queries succeed
+- `solidcore/crates/solidcore/src/query/poly/copy.rs` (2): copy keeps the topology; copy takes the lasting attributes
+- `solidcore/crates/solidcore/src/topology.rs` (5): build single triangle face; snapshot checks face and deleted definition roots before edit; a snapshot put back is the brep as it was; a trial copy keeping definitions keeps every face s definition; rollback preserves iso edge sweep definition
+- `solidcore/crates/solidcore/src/topology/brep/enclosing.rs` (1): cancellation status enclosing shell boxes do not become missing candidates
+- `solidcore/crates/solidcore/src/topology/brep/local_operation.rs` (37): parallel plane origin uses determinants before rounding the origin difference; parallel net moves every control point using the given stored plane axes; perpendicularity to the rounded normal does not prove parallel planes; moves the top of a box and keeps it a solid; a seamed face given a plane is refused unchanged; a short surface list is a null pointer; a tilted box top meets its sides at the exact plane meets; moves the top of a box further than its size; a raised cylinder top mates on its exact circle within the derived reach; a far top on a unit square plane is refused as not sound; a cylinder given its own cylinder is unchanged; a cone given its own cone is unchanged; a sphere given its own sphere is unchanged; a torus given its own torus is unchanged; a torus given a wider coaxial torus moves to it; a plane a subnormal coordinate apart is not its own; a cylinder given one a rounding wider moves by it; a raised top keeps the bottom edges as they were; a pyramid side given the plane through its edges stays sound; a pyramid side moved past its apex splits it on the planes beside; the gate refuses a body whose sign it cannot prove; the gate refuses a body whose geometry it cannot check; a torus given a cylinder is refused as a seam opened; a cylinder given a coaxial cylinder of another radius is refused as a seam opened; a cylinder given its cylinder swapped is refused as a seam opened; a seam opening between the old samples is refused; a closed net whose end columns differ in weight is refused; a cylinder given an offset surface is refused as a seam opened; a round given a narrower coaxial cylinder is refused at its loop gap; a pyramid side split is independent of replacement selection order; a failure the input has on an untouched face is not the operations; a creased roof on a defective input is refused as unsound; failures beyond counts lines per class; tangent edges a side moved into its round has its closed form volume; tangent edges a round given a wider coaxial cylinder meets its sides on the corner side; a side moved off its round gets a step wall; a coplanar neighbour raised off its twin is refused as not sound
+- `solidcore/crates/solidcore/src/topology/brep/mirror.rs` (11): mirrored revolution patches keep their parameterization; shallow arc top round reloads as a closed solid with analytic volume; mirrors a box in a plane through its side; a reflection keeps each faces uv domain; mirrors a cylinder s circles as circles; a singular matrix refuses a solid and leaves it untouched; a tiny uniform scale refuses a solid it would shrink below its tolerances; a matrix the decomposition refuses keeps its error as the cause; a degenerate matrix upstreams branch would not reproduce is refused; a singular matrix maps a planar sheet to its exact image; a degenerate matrix with a zero row is refused before any copy
+- `solidcore/crates/solidcore/src/topology/brep/outer_shells.rs` (1): the outer shell of a solid whose void is listed first
+- `solidcore/crates/solidcore/src/topology/brep/p1.rs` (14): brep intersect mut empty controls and point options; brep intersect mut transverse geometry and reversal; seam redistribution preserves trims after failed projection; seam redistribution requires four uses and usable trims; reflection updates shell members and links; reflection rejects bad lists before mutation; reflection edgeuses require live members of the edge; type queries; region list rotates to head; a point beyond the end of a curve has no side; the side of a closed curve does not depend on its seam; size estimates follow the context; object maps; a uv piece crossing the seam between samples is not moved a period
+- `solidcore/crates/solidcore/src/topology/brep/p10.rs` (9): cancellation status subdivision retains control errors; square sheet builds a closed loop; healing runs and manifold is computed; malformed indices are rejected; iges solid gets implied regions; closure test needs a spine edge; a face whose side projection fails is not classified; side of curve tells a failed projection from a point on the curve; a face the curve ends inside is kept with the reference point
+- `solidcore/crates/solidcore/src/topology/brep/p2.rs` (10): region only keys decode as the tracker reads them; mating without editing is a typed failure; edge between shell vertices deletes the merged shell; point from solution odd objects; check and fix without edge uses; every kept trim is within its edge tolerance; a trim off its edge raises the tolerance to its distance; the plane sphere sheet area is bounded by its edges; a cover raise does not loosen the fit; a cancelled cover raises nothing
+- `solidcore/crates/solidcore/src/topology/brep/p3.rs` (26): retained face deletion uses real marks body callbacks and failure prefix; lazy plane gets its nurb before the copy; curve identities are distinct; bound curves never share a key; curve keys belong to their context; one context issues the identities of edits in two kernels; caller keys cannot take a kernel identity; copies and merges carry the callers records and attributes; nested lent edits are refused; identities are unique only within one domain; deleted faceuses leave the merged shell; api copy of null is invalid input; constructor makes a void infinite region; delete face needs editing and a face of the brep; turn to nurbs of an empty brep is a no op; region list head moves on removal; region list appends before a moved head; new objects cannot take a reserved key; copies take their own caller identity; new breps construct under their own identities; plain p5 edits of two breps never share a key; copy vertices checks a key for every entry; orienting with a face whose swap is refused leaves that face as it was; orienting a solid takes its box once per pass; seed records since visits only new objects; reseed records equals a fresh seeding
+- `solidcore/crates/solidcore/src/topology/brep/p4.rs` (3): shrinking past an interior knot leaves no sliver span; deletions report the edit lock and a broken link by cause; removing a faceuse moves the shell head and keeps the faces in step
+- `solidcore/crates/solidcore/src/topology/brep/p5.rs` (17): a targeted line join keeps the existing edge and vertex tolerances; an edge the join raised covers its trims; stitch and orient passes on a failed stitch; stitch and orient passes on a failed region box; a missing sector names its end; supplied uv reaches both sectors and insertion; the callers input is refused by cause with upstreams status; squeeze cleanup continues after typed native failures; failure outputs follow native lifecycle; transform scales each tolerance wr507; transform sizes a body without vertices wr508; pending failure detaches borrowed dependent attributes; pending release preserves attributes and transfers object; no vertex sector reads the status of a typed failure; wr598 only an exactly constant uv line is an iso curve; wr598 bound within tolerance refuses nan; wr598 iso curve on a sweep wall is the net s
+- `solidcore/crates/solidcore/src/topology/brep/p6.rs` (7): a closed face splits off and releases only its own lock; ignored native status preserves outputs but never hides rust refusals; missing split links are outer errors even for unchecked callers; extreme loop counts fail before allocation from the count; edgeless face gets a new shell and its primary faceuse; a shell vertex becomes a vertex loop and its shell is deleted; a null surface or region fails before allocation
+- `solidcore/crates/solidcore/src/topology/brep/p7.rs` (14): unstitch refuses a face listed twice and keeps the body; unstitch refuses a skipped face hidden by another faces two copies; unstitch refuses a copy of the wrong source and keeps the body; face copy provenance omits the source that the merge skips; emptied region resets the infinite region to the list head; a vertex slot is made no edge whatever it lifts to; glue no ops; glue destroys transferred edge after last pair; make face needs a surface; transfer installs original surface identity in actual face; failed transfer retains original surface and partial wire topology; kernel face constructor validates before and after shell vertex construction; face with curves input errors; read errors and deferral
+- `solidcore/crates/solidcore/src/topology/brep/p8.rs` (5): horn faces keep the internal pole on the boundary; domain outside the natural one is sm err and editing is untouched; open or empty curve sets make no plane; a caught error gives the plane and face failures their class; a square reaches the face construction and restores editing
+- `solidcore/crates/solidcore/src/topology/brep/p9.rs` (18): issue 15020 reorienting a sheet returns its note with the result; a failed uv trim split still completes the edge split; actual split issues copied curve identity and retains refusal prefix; split uses real stores callbacks and restores each context on success; ray errors without an upstream status propagate; zero ray direction retains the defined native status; new edge grows its vertices tolerance to twice the end gap; extreme parameters do not panic and editing refusal clears outputs; a helical strip lifts to a disk; a strip run clockwise bounds its complement and gets no box; a band winding once gets no box; gaps of half a period get no box; a band with its seam lifts to a rectangle along v; a band winding once with area gets no box by its winding; a cone side face gets the box of its frustum; a cylinder side face gets the box of its drum; a cone whose nurb sweep is not its turn gets no box; a vertex loop on a face without face uses is invalid input
+- `solidcore/crates/solidcore/src/topology/brep/primitive_outward.rs` (5): each primitive is certified by its closed form; a body far from its template is not certified; a side net moved from its recipe is refused; no template out of domain; tiny primitives and the full proof
+- `solidcore/crates/solidcore/src/topology/brep/sheet.rs` (4): a sheet cut from a surface gives the surface back; faces that do not continue each other are not one surface; a seam within ten tolerances of a boundary edge is gone and its faces merge; the flat arch merges into one face its halves into one edge
+- `solidcore/crates/solidcore/src/topology/brep/trim_extend.rs` (6): a rectangle grows on the side of its edge; a trapezoid s sides are carried along; an arc is offset and its neighbours meet it; a curved neighbour gets an edge along its tangent; an edge moved through a point is the edge moved by its distance; a distance not positive is refused
+- `solidcore/crates/solidcore/src/topology/brep_constructor.rs` (3): cube counts and closure; state errors; a call out of order names the part
+- `solidcore/crates/solidcore/src/topology/brep_data.rs` (9): reads version 30 ascii topology; reads binary records and attributes; huge counts are rejected; last record ending at eof reads fully; huge count on a failed ascii stream is rejected; huge count on a failed binary stream is rejected; key counter exhaustion is rejected; old curve types and attribute slots; read from file headers
+- `solidcore/crates/solidcore/src/topology/brep_data_write.rs` (8): a swept surface without generator names it; an edge without edge use names it; a lazy line writes the nurb it makes at version 32; lazy surfaces write the nurb they make; fixed16 matches percent 16f; ascii write reproduces the file; binary write reads back; indexed attributes line
+- `solidcore/crates/solidcore/src/topology/edge.rs` (11): cancellation status failed preserves control errors; cancellation status survives failed radial classification; retained curve replacement invalidates real uv and uses issued body; insert manifold end appends the new vertexuses in native order; kind and constructor; wire queries; orientation and tolerance; issue 521 failed reversal preserves edge interval uses and trims; reversing an edge without curve keeps its interval; reverse and reset primary; ode evaluate needs room
+- `solidcore/crates/solidcore/src/topology/edge/edge_form.rs` (1): box edges are on their face edge form
+- `solidcore/crates/solidcore/src/topology/edgeuse/p1.rs` (11): type system; faceuse collections; uv trim curves live on the same member; issue 521 loop gap is big without trim and edge evaluations; start point uv loop gap uses trim curves; gaps of loop edge uses; missing links are errors; issue 521 dist and dev is none without surface derivatives; dist and dev on a plane; seam curves; step off equations
+- `solidcore/crates/solidcore/src/topology/edgeuse/p2.rs` (5): issue 2009 side in surface without sample points is true; wr84 flag default off and lookup by name; wr84 valid convex and concave sectors agree across modes; wr84 step off leaving face domain propagates under opt in; wr84 radial partner step off failure propagates under opt in
+- `solidcore/crates/solidcore/src/topology/edgeuse/p3.rs` (14): a sphere s edges are lowered to their bound; without the proof a sphere s edges keep upstream s raise; a lowering covers the evaluation rounding where the edge lies; a rigid move keeps a proved tolerance covering its trims; missing curve is not built when not allowed; point drop interpolation follows an arc across a periodic seam; point drop over a face box narrower than the edge covers the whole edge; uv trim fix survives edge zone kernel; uv trim fix survives edge zone kernel on a polynomial curve; longest drop run joins the pieces that meet; a joined trim raise whose tube would reach is withheld; a joined trim raise cut short by an error is put back; a settle round refuses a bound past its cap; a settle round takes a circle trims structured bound at once
+- `solidcore/crates/solidcore/src/topology/face/assert_tests.rs` (7): cancellation status face assertion failures are not inconclusive; box faces pass; coincident vertices and edges fail; candidate searches match all pairs; loops crossing in uv fail; face38 pruned matches all pairs; face38 work is linear in trims
+- `solidcore/crates/solidcore/src/topology/face/curve_on.rs` (3): a segment across a face lies on that face only; a segment off the surface or past the trim lies on no face; a tolerance that is not positive is refused
+- `solidcore/crates/solidcore/src/topology/face/p1.rs` (10): plan type codes; imported trim periods keep both sides of the cut and request crossing splits; rectangular trim needs one loop; shrink skips faces without owned surface; seams quiet and non periodic; split at seam depth is bounded; split at seam merges only across a direction that closes; oriented boundary of a face without loops; a face whose surface refuses the swap is left as it was; the retained seam attempt returns an error that is not the untranslatable trim
+- `solidcore/crates/solidcore/src/topology/face/p2.rs` (20): type strings and kind; accessors on a bare face; faceuses and loops; seam crossing; seam crossing unclosed returns false; precise property layout; iso curve integrand on a plane; points in a rectangular face; face uses sharing a generator take successive draws; points in face boundary counts; curves from face need a kind; trimming skips missing and degenerate curves; issue 959 fix uv trim curves keeps interior parameters; issue 14257 an end move longer than the end leg is spread; issue 14257 an end move small against the end leg is upstream s; issue 14257 an end move does not stop at a knot of full multiplicity; issue 14257 an end move is the same at either end and for a rational trim; issue 14257 closing a gap longer than the end leg leaves no hook; issue 14257 an end move of a polyline trim; review of an empty classification is rejected
+- `solidcore/crates/solidcore/src/topology/face/p3.rs` (1): an unheard face edit does not walk the edge uses
+- `solidcore/crates/solidcore/src/topology/face/p4.rs` (6): find vertex sector lifts uv curve on plane surface; an offset boundary still crosses its cylinders seam; seam trim identity uses the whole curve; seam segments must cover the whole trim; raw seam touches use their original edge verdicts; a line lying on a cylinders side is its range not a failure
+- `solidcore/crates/solidcore/src/topology/loopuse.rs` (14): types; accessors and walks; closure; local vertex zone closes only a shared bounded junction; surface loop and curve closure share bounded vertex junctions; is closed 3d reports open gaps; is closed 3d picks first or largest exceedance; connectivity; mutation; issue 521 uv corners skip an edgeuse whose ends fail; vertex loop and corners; quadrants; requested trim prepares only the visited use and bounds retries; prepared trims preserve own failure status and corner behavior
+- `solidcore/crates/solidcore/src/topology/shell.rs` (5): region order rotates the circular head without moving other links; changing shell type preserves the list head and members; move faceuse removes then post inserts and relinks siblings; single member remove and post insert; ray along a cavity floor classifies its overlap
+- `solidcore/crates/solidcore/src/topology/stamped.rs` (3): a read keeps the stamp and a mutable access moves it; values of other origins never share a stamp; debug shows the value alone
+- `solidcore/crates/solidcore/src/topology/topology.rs` (14): reset to keys matches a fresh seeding; stop tracking records the dependencies of an edge split; record dependencies adds a box vertex s edges and faces; types and defaults; tracking installs and removes callback; tracker snapshots real callback changes on stop; captured lists survive callback replacement and active reset; small topology predicate is false; tracker key and brep accessors; change tracker maintains lists and events; wr17 unstarted tracker preserves foreign callback; wr17 replaced callback preserved on stop; wr17 tracker started twice stops; wr17 active tracker still clears and records dependencies
+- `solidcore/crates/solidcore/src/topology/topology_traverser.rs` (3): face edges deduplicates within each loop but retains cross loop repeats; long wire chain uses no recursion and keeps depth first order; a shell walk asked about vertices ends at the last of them
+- `solidcore/crates/solidcore/src/topology/trimming_tools.rs` (20): nearly isoparametric gap uses a containing strip; a blend gap reserves the certified distance from its net; retained original trim records consumption and installation; issue 476 loop gap uses shared vertex tolerance; issue 476 loop junction uses previous end not previous start; issue 530 projected rotational sweep loops cross periodic seams; issue 476 and 530 fixes combine on a mixed seam gap; min and type; iso curves; mirror reflects coordinate; mirror rational keeps euclidean control points; mirror rational middle point closed form; mirror rational twice is the identity; mirror non rational reflects control points; issue 17033 collapsed curve at the vertex runs forwards; square orders into one loop; open curves are reported; wr97 nurb less bspline curve is an error; wr97 valid iso non iso and non bspline curves unchanged; wr97 callers reject nurb less uv curves
+- `solidcore/crates/solidcore/src/topology/trimming_tools/curve_loops.rs` (3): start index and start end; entering and leaving; segment indices
+- `solidcore/crates/solidcore/src/topology/vertex.rs` (17): types and simple access; tangency and topological vertices; failed end tangent reads the default vector; issue 2009 vertex without tangent angle is kept; wr92 rejects cusps and keeps smooth g1 and corners; wr92 reversed and inside out edges distinguish g1 from cusp; wr92 propagates failed start tangent evaluation; issue 21340 merged vertex covers ends inside its ball; issue 21340 merged vertex keeps its tolerance past its ball; issue 21340 merged vertex takes no uncertified end; issue 21511 sss point carries its edge ends; issue 21511 sss point on a conic keeps the conic; issue 21882 combine in brep sss point carries edge ends; issue 21511 point on an arc far from the old end keeps the arc; issue 21511 cancelled point on curve solve is passed on; issue 21511 point at a circle seam keeps the circle; issue 21511 end at exactly the tolerance is carried
+- `solidcore/crates/solidcore/src/topology/vertexuse.rs` (8): cancellation status ignored preserves control errors; cancellation status ignored status preserves control errors; connections; gaps and null paths; read only uv sector is the sector on a copy; read only uv sector reads a copy of its face surface; kept uv points are the solved ones; uv point bodies check as before
+
+**kernel tests**
+
+- `solidcore/crates/solidcore/tests/brep_query_cache_lifetime.rs` (1): an open loop mid edit is refused naming its face
+- `solidcore/crates/solidcore/tests/constructed_transforms.rs` (1): foreign and unowned geometry remains filtered
+- `solidcore/crates/solidcore/tests/curve_length_bound.rs` (1): a bracket asked below its floor is refused naming it
+- `solidcore/crates/solidcore/tests/curve_owner_zone_tol.rs` (1): a borrowed owned edge curve stays unported
+- `solidcore/crates/solidcore/tests/face37_winding_hulls.rs` (1): every vendored body has the same test 37 with and without the winding hulls
+- `solidcore/crates/solidcore/tests/issue_1452_sm_status.rs` (1): identity misuse is a port invariant without status
+- `solidcore/crates/solidcore/tests/issue_1507_1477_arc_flags_compose.rs` (1): arc flags near circle is an arc only to the brep tolerance
+- `solidcore/crates/solidcore/tests/issue_1570_transform_matrix.rs` (2): issue 1570 non uniform scale; issue 1570 sv decompose reconstructs the matrix
+- `solidcore/crates/solidcore/tests/issue_1628_copy_faces_into_nonempty_brep.rs` (2): copy faces twice into one brep; copy faces three times into one brep
+- `solidcore/crates/solidcore/tests/issue_1730_application_attribute_handlers.rs` (1): join replaces a foreign attribute of the tag id
+- `solidcore/crates/solidcore/tests/issue_1766_notify_ref_public.rs` (2): a face and a vertex are named by type code kind and index; every kind has its own type code and keys
+- `solidcore/crates/solidcore/tests/issue_2009_group_a_statuses.rs` (1): matrix transform passes on a failed angle
+- `solidcore/crates/solidcore/tests/issue_2011_edit_brep.rs` (2): an edit that fails still restores and refreshes; the b rep keeps its attributes through the edit
+- `solidcore/crates/solidcore/tests/issue_2978_local_reach_beside_nets.rs` (1): a flat face given its own plane leaves the body unchanged
+- `solidcore/crates/solidcore/tests/join_owns_curve_by_edge_identity.rs` (3): a joined edge curve is owned by its edge; reverse orientation leaves no gap with a stale parameter; the join leaves its survivor no gap with a stale parameter
+- `solidcore/crates/solidcore/tests/panic_fuzz.rs` (2): panic fuzz transforms; panic fuzz body queries
+- `solidcore/crates/solidcore/tests/public_scale_ownership.rs` (1): converted geometry moves again without rebinding
+- `solidcore/crates/solidcore/tests/wr507_508_transform_matrix_tolerances.rs` (2): wr507 transform matrix keeps or scales an edge tolerance; wr508 transform matrix sizes a lone torus from its box
+- `solidcore/crates/solidcore/tests/wr_647_concentric_arcs_nearest_point.rs` (1): an arc and its shorter copy coincide over the copy
+
+**app smlib**
+
+- `crates/smlib/src/core/transform_tests.rs` (4): solidcore matches the closed form; hostile matrices are refused; degenerate matrices do not crash; the body stays as it was
+- `crates/smlib/src/history/tests.rs` (1): new edges are where their faces meet
+
+### scx-bodyq (433)
+
+
+**app kernel**
+
+- `crates/kernel/src/body_lump_tests.rs` (2): a long thin cylinder comes out outward; points classify exactly against the body
+- `crates/kernel/src/bridge_tests.rs` (2): nearest distance uses a point on the curve not its chord; frames read a plane and a cylinder wall
+- `crates/kernel/src/continuity.rs` (4): a line tangent into an arc reports one over its radius; a plane into a g2 transition is curvature continuous but not g3; a plane into a g3 transition holds the change of curvature but not g4; the highest order met needs every order below it
+- `crates/kernel/src/continuity_order.rs` (1): a construction refuses what it does not build and names what it does
+- `crates/kernel/src/issue_616_tests.rs` (1): ribs joined flush to the lid change nothing else
+- `crates/kernel/src/issue_674_tests.rs` (1): partial circular contact preserves material and history
+- `crates/kernel/src/issue_679_tests.rs` (1): several contact regions and edge contact
+- `crates/kernel/src/profile.rs` (1): nothing is timed outside a capture
+- `crates/kernel/src/smooth_edges.rs` (1): a hole of one closed edge is classified
+- `crates/kernel/src/tangent_edge.rs` (1): periodic knot lines repeat by whole periods
+- `crates/kernel/src/tests.rs` (1): connected logo join preserves exact faces at edge contact
+
+**solidcore-ops**
+
+- `solidcore/crates/solidcore-ops/src/contact.rs` (1): interiors disjoint distinguishes flush contact from overlap
+- `solidcore/crates/solidcore-ops/src/mid_sheet.rs` (1): area projection and frames through ops
+- `solidcore/crates/solidcore-ops/src/pick.rs` (2): stored hits validate the named trimmed entity with exact scale; stored hit allowance keeps absolute and record tolerance floors
+- `solidcore/crates/solidcore-ops/src/query/tests.rs` (5): queries find a tetrahedrons faces from its record; queries read a tube side on its form; a faces boundary is measured in space; a tetrahedrons outline from above is its slanted faces edges; a tubes outline across its axis is its rims near halves
+- `solidcore/crates/solidcore-ops/tests/classify_point_grazing_ray.rs` (2): points beside an extruded circle wall classify by their distance to its axis; points beside a cylinder wall classify by their distance to its axis
+- `solidcore/crates/solidcore-ops/tests/coincidence_gate_definitions.rs` (1): an edge within its own tolerance does not part one plane
+- `solidcore/crates/solidcore-ops/tests/contact.rs` (3): a body meets itself and one it encloses; meets each answers each with its own tolerance; a tolerance inside the bracket is refused with it
+- `solidcore/crates/solidcore-ops/tests/continuity_report.rs` (2): two sheets sharing an edge meet in one seam measured as when sewn; sheets sharing half an edge meet over that half
+- `solidcore/crates/solidcore-ops/tests/curvature_deviation.rs` (5): a cylinder reads its inverse radius round and nothing along; a trimmed saddle reads curvature at its nearest boundary point; a plane has zero curvature instead of no value; two lines five apart deviate by five; a curve on a flat sheet deviates by nothing
+- `solidcore/crates/solidcore-ops/tests/curve_closest_point.rs` (1): a circle record is nearest along the radius in radians
+- `solidcore/crates/solidcore-ops/tests/curve_closest_to_ray.rs` (1): malformed rays are refused
+- `solidcore/crates/solidcore-ops/tests/face_surface_eval.rs` (2): a variable rounds definition is within its bound of its net; a face past the records is refused
+- `solidcore/crates/solidcore-ops/tests/kernel_cases.rs` (1): a copied edit preserves the supplied face pick order
+- `solidcore/crates/solidcore-ops/tests/tangent_chain.rs` (6): a passed over edge stops the chain; one pick follows the boss rim at any part size; walls at the asked angle are listed undecided; a sheet s one face edges do not join; a chain stops where it would turn over; a chain on a body without uv trims builds them
+
+**kernel src**
+
+- `solidcore/crates/solidcore/src/intersect/api_intersectors.rs` (11): curve plane crossings include both arc ends and respect the interval; curve plane crossings find interior contacts but not coplanar ranges; a curve lying in a plane is in it over its whole interval; ranges cover an interval only end to end; a curve partly in a plane gives a range and keeps its crossings; curve crossings are found in space or as seen along a direction; intersect curves reports the crossings and no crossing is an error; intersect breps of overlapping boxes gives curves; curve through a box meets two faces and misses far away; intersect surfaces returns the curves with the status; zero normal is invalid input and length does not matter
+- `solidcore/crates/solidcore/src/intersect/curve_class/p1.rs` (4): a missing kernel link is a defect with the null pointer status; winding count; set size and remove; squeeze end and references
+- `solidcore/crates/solidcore/src/intersect/curve_class/p2.rs` (3): insert reset assign; assign owned curve without copy; connect and edit
+- `solidcore/crates/solidcore/src/intersect/curve_class/p3.rs` (29): find interval inside and boundary; find interval does not snap a 3d distinct point on a fast curve; find interval snaps on the parameter without a curve; find interval beyond the ends snaps on a straight curve; insert splits the interval; remove end resets classification; a parameter off the curve names the end and its distance; find interval without intervals is an error; find point class returns the boundary or interior; is coincident follows the interval interiors; squeeze without overlaps changes nothing; an unclassified end of a curve that bows out of the band is left alone; a short piece that crosses the edge into its end is left alone; an unclassified end off the edge or at its vertex is left alone; a curved piece with both ends on the edge that bows out of the band is left alone; an unclassified end of a piece leaving a knot across the edge is left alone; a curved piece whose ends are within the band of each other is left alone; a curved piece longer than the band and within it is on the edge; a curved piece leaving the edge tangentially into its vertex ball raises the edge; a curved piece leaving the edge past its vertex ball is left alone; a curved piece bowing off the edge farther than its vertex ball is left alone; an arc overhanging a circular edge by the band runs along it in closed form; an arc overhanging a circular edge past the resolution does not run along it; an arc whose nurb bulges past the band does not run along it; an arc whose nurb leaves its circles plane does not run along it; a nurb whose weights square past the doubles is not bounded; a classification that may not set tolerances gets no raise; the enclosed angle and cosine bound their values; a tangent arc clipped at a padded face domain is left alone
+- `solidcore/crates/solidcore/src/intersect/curve_class/p4.rs` (2): distinct end type keeps genuine end touches; distinct end type splits both per end
+- `solidcore/crates/solidcore/src/intersect/curve_class/p5.rs` (9): blend vertex contact does not use the curve allowance as body resolution; unresolved vertex point is invalid input; large gap adapter is only required when a face exists; no face large gap keeps default cutoff; read only edits defer to the mutable owning context; paired classification lengths fail before mutation; collapsed range keeps end and unrelated parameters; failed merge retains completed intervals in native visit order; drop reach box holds a cubic running past its ends
+- `solidcore/crates/solidcore/src/intersect/curve_class/p6.rs` (6): full interval combines all three classifications; collapsed interval combines start then end and preserves sss; missing curve and extreme indices return errors; fff input ending inside a classified interval keeps its far end; fff input inside two intervals labels only its extent; unclassified merge and empty homogenization use real api
+- `solidcore/crates/solidcore/src/intersect/curve_class/p7.rs` (11): an isoparametric trim does not certify its stored edges hidden bow; rational isoparametric identity requires the whole finite image; isoparametric identity refuses a trim bowing between three stations; a seam collinear at three stations but not a ruling gets no frame; boundary indices and mates; collapse degenerate interval; partial coincidence needs intervals; a vertex is a near miss of a curve only across it in the surface; agreement at three stations does not hide a spike between them; a midpoint coincidence does not hide a bow beside the seam; a seam vertex uses its coincident interval from either side
+- `solidcore/crates/solidcore/src/intersect/curve_class/p8.rs` (4): no discontinuities preserves state but still rejects uv curve; empty discontinuity classification returns error; wr156 v and w unaligned reports are rejected; wr156 u unaligned compounded and aligned volumes
+- `solidcore/crates/solidcore/src/intersect/curve_class/p9.rs` (3): face gap threshold changes the intersection tolerance; missing trim does not mean lazy creation in the fallback; checked drop preserves the native aliased zero guess
+- `solidcore/crates/solidcore/src/intersect/point_class.rs` (11): new resets; set class object rules; combine prefers lower dimension; combine propagates sss point; find point and errors; merge rejects geometry; merge neighborhood cases; load from intersection kinds; space bend types; wr58 gap 3d passes on object point errors; wr58 gap 3d within drop range and without surface
+- `solidcore/crates/solidcore/src/intersect/ray_tracer.rs` (6): a poly brep adds one polygon element per surface tree leaf; rays outside or along the poly faces hit nothing; convert to parameter delta projects on the tangent; constructor sets the solver like upstream; a leaf the ray cannot reach is rejected before the solver; adding a surface expands it into surface leaves
+- `solidcore/crates/solidcore/src/intersect/topology_solver/p1.rs` (13): shape topology keys resolve to the stored geometry; constructor sets category and projection; best answer for signed is signed root; may contain answer culls far boxes; projected box culling retains answers within query tolerance; directed culling keeps admissible answers and culls the rest; point vertex minimize adds distance; abstract solver and null face inputs fail; face point classify reads the face the adapter names; point edge names the edge; wr62 rayfire vertex just behind start snaps to zero; wr62 rayfire swapped order keeps positive distance; wr62 non rayfire operations unchanged
+- `solidcore/crates/solidcore/src/intersect/topology_solver/p2.rs` (3): a curve solve without its curve names the missing edge curve or setup; nodes without object lists solve as empty in both orders; edge vertex rejects the upstream wrong class operand
+- `solidcore/crates/solidcore/src/intersect/topology_solver/projected_bound.rs` (12): bounded native proposals cannot certify a missed peak; bounded proposals preserve a 512 cell affine definition; upper domain jump is not omitted from whole face proof; curved native edge point uses only its default knot side; projected native refinement removes small normal candidate deficit; point enclosure excludes an unrelated discontinuous knot limit; maximum uses only candidate point enclosure; analytic trim proof uses exact members not a stale net or rounded endpoints; almost rectangular trims do not prove feasibility; a missed interior maximum cannot be certified; exact zero projection succeeds but invalid bounds refuse; cancellation is not reported as an unproved bound
+- `solidcore/crates/solidcore/src/intersect/topology_solver/projected_residual.rs` (6): homogeneous hidden peak bound is sharp without retention slack; blossom extracts both non bezier knot spans; rational weights and nonunit normal preserve the bound; right valued upper jump is not certified by left patch; rational sphere and trim band close at point rounding bounds; supported degree boundary is explicit
+- `solidcore/crates/solidcore/src/intersect/topology_solver/silhouette_accuracy_tests.rs` (14): projected sphere face maximum matches surface and closed form; projected tilted sphere face maximum uses projection metric; projected trimmed sphere maximum keeps the trim endpoint; projected torus maximum matches the capsule projection; projected plane maximum uses its boundary without a silhouette; projected sphere band maximum uses a trim away from the silhouette; projected sphere band original maximum is not certified; projected brep maximum is certified in either face order; projected full sphere pole seeds remain only proposals; native vertex face proposals cover the seven analytic fixtures; distance maximum does not stop at coincident seam vertex; directed maximum does not stop at nearby seam vertex; zero slack projected face maximum accepts plane corner; projected two tree vertex face keeps each query point separate
+- `solidcore/crates/solidcore/src/prism/measure.rs` (2): winding retracing and uncertain material do not get certificates; an extrusion wall is bounded by its direction
+- `solidcore/crates/solidcore/src/query/api_queries.rs` (26): a plane square to the direction is found at its signed level; closest between faces respects selected faces and their boundaries; the callers argument and body are named with their status; a forced status loses only its own pair and a cancellation fails the pass; a status is no answer for its pair and a cancellation still fails; an empty brep lists are typed failures; point distance is proved where the squares underflow; point displacement is from first point to second and refuses bad values; vertex distance is the point distance to the vertex; edge face gap samples of a box edge on its own and a far face; a gap sample s surface bound covers the exact surface; a sample where the weight is not proved positive has no bound; face point candidates preserve order tolerance and selection; edgeuse face frame normals of a box edge; closed touching solids of a box a sheet and two boxes on an edge; material census of a box and an empty brep; solution point preserves upstream parameter advances; solution point ignores ordinary evaluation failures; edge plane crossings of an elliptical edge; edge plane crossings follow the edge s own tolerance; edge plane crossings of a rational quarter circle; edge plane crossings refuses what has no plane or edge; edge plane crossings of an edge that misses the plane is empty; edge plane crossings at a vertex name it; edge crossing on face solves on the face and refuses what it cannot; polyline 2d queries and tangent contacts match exact geometry
+- `solidcore/crates/solidcore/src/query/brep.rs` (8): rejects missing surface and out of domain parameters; bounding box lock and vertex only paths; classifier fires rays on a copy and leaves the callers brep alone; ray fires make missing uv trims on the callers brep; lazy brep edits the callers brep or a copy; a standing copy keeps the locked box; decimation attribute copies reset sort indices; evaluates a plane
+- `solidcore/crates/solidcore/src/query/brep/ray.rs` (3): fast drop point test on a face without loops does not depend on the tree build; point test of a face with loops does not depend on the build mode; a read solve leaves the lent copy as a fresh copy
+- `solidcore/crates/solidcore/src/query/edge.rs` (5): vertices and tight box of a line; edge without curve; cross brep classification does not alias equal local ids; radial classifications reach the step off; a vector operations error stays the cause
+- `solidcore/crates/solidcore/src/query/exact.rs` (3): the sum keeps its residual; the product keeps its cancellation sign; decimal inputs are compared as exact binary values
+- `solidcore/crates/solidcore/src/query/face/p1.rs` (5): lift to face preserves borrowed close uv knots and derivatives; evaluate curve rejects null nan and outside; null edge is null pointer; a curved edge parts from a plane between samples; a circular edge parts from a plane by its enclosure
+- `solidcore/crates/solidcore/src/query/face/p2.rs` (13): no loop classifying the point is a query failure at the face; outside the domain is unknown without work; vertices are found first; interior point is on the face; prepared classification matches mutable state; prepared classification does not require unvisited trims; out of bounds evaluation copy keeps surface tolerance; classify param on faces by domain; missing surface is a null pointer; proto vertex containment uses the larger tolerance; query gap state retains sibling invalidation after classification error; query gap state keeps resets before a failed projection; a failed boundary intersection keeps its cause
+- `solidcore/crates/solidcore/src/query/face/p3.rs` (29): tight box finds a trimmed faces peak when the surface peaks outside; rational patch with raised middle is not monotone along x; an offset faces tight box is its trims not its surfaces; a cell at the limits counts with its bound not the solvers value; the offsets enclosure bounds a cell and decides its monotony; a cell the trims do not meet is outside when its middle is; unsolved cell at the search limits keeps a bound on the face; a solve that misses the peak does not set its cell aside; a cancelled search stops at its next cell; sub patch rounding overflow falls back to the loose box; a procedural blends hull is raised by its nets bound; a cell past its surfaces domain is decided on the part inside it; edgeless face on a non finite net is refused; tight box holds a face side that turns back; edgeless plane box holds its analytic points; edgeless face bodies fail check brep level 2; sector classification into the face is inside; loop object curves resolve the stored curves; bisector target out of range is invalid; bisector into sets its outputs before failing; wr167 default mask membership; wr167 find element in masked array by bit; wr167 bisector skips each masked pole edge; is between is open; project is double cross; classify problem codes; a point beside a hole is in the face only outside every other loop; a point a period away is read in each loops period; a zero vectors status keeps the operations error
+- `solidcore/crates/solidcore/src/query/face/p4.rs` (6): missing seam cylinder pairs bot and top loops; missing seam touch past the target loops reads the zeroed slack; classify loop io records keep smtarray allocation; uv containment flips seam ends against their inward neighbours; checks face and surface; no loops is sm err
+- `solidcore/crates/solidcore/src/query/face_surface.rs` (1): a face without a surface is refused by name
+- `solidcore/crates/solidcore/src/query/line_meeting.rs` (2): a meeting ahead or behind is chosen by distance; directions points and distances across a surface
+- `solidcore/crates/solidcore/src/query/loop.rs` (18): issue 2009 unevaluable trim is unknown; a winding hull excludes only points the walk finds not inside; a winding hull of line trims excludes only not inside points; no winding hull where the walk could do more; no winding hull where a trim may leave its box; a walk exclusion leaves out only walks off a square; a loop with an edge the walk does not step along has no hull; a loop with an unclamped circle edge is walked near it; a point on a line edges infinite line is walked; a line edge with a tiny direction bounds by its line; a line edges exclusion holds for extreme directions; a walk exclusion walks a point on a side of the domain; a walk exclusion walks loops of b spline edges; a walk exclusion leaves out only walks off a circle; a loop with an ellipse edge of decreasing knots is walked; vertex loop face and missing trim; prepared walk keeps lazy trim order; quadrants
+- `solidcore/crates/solidcore/src/query/normal.rs` (11): a box faces normals are their axes in their sense; a sphere normal is radial times its reversal flag; a pole is proved on a sphere and refused on its net; a cone side normal and its apex; a torus normal points from its tube centre; a revolution and an extrusion of a line; a curve bounded surface is its basis; a ball patch normal is radial in its net s sense; an offset surface and a value off the normal are refused; a moved normal is measured by how far it moved; a rounded net normal on a rational patch is enclosed
+- `solidcore/crates/solidcore/src/query/planar_disjoint.rs` (8): flush tenon in slot with 3e5 vertex shift is certified disjoint; tenon penetrating slot wall is rejected even sub tolerance; crossing bars with no vertex inside are rejected; identical coinciding boxes are rejected; curved overlap without separating plane is undecided; concentric hollow cubes with separated boundaries are not disjoint; tiny slab penetration is not certified disjoint; polygon overlap budget exhaustion returns none
+- `solidcore/crates/solidcore/src/query/point_identity.rs` (3): ordered moves are distinct from permutations and ambiguous matches; translated small relative moves keep a bounded unique match; overflowing identity arithmetic refuses
+- `solidcore/crates/solidcore/src/query/poly_properties.rs` (3): cube is a manifold solid of volume one; mass properties ignore the winding; open mesh is not a manifold solid
+- `solidcore/crates/solidcore/src/query/tangent_edge.rs` (25): a cancelled decision returns cancelled; a cancelled procedural round decision returns cancelled; a face in power basis form is refused; a procedural round s edges carry its margin; a line pcurve s box is its piece; the sine form bounds a small angle linearly; second derivatives of a bernstein basis; a piece s bound covers the angle between its points; the points rounding widens the bound; the floor of q is its middle less l half ranges; the obtuse bound is the angle s upper end; a box s obtuse bound is at its lower ends; p and q in proportion are bounded by their angle; the points rounding widens the obtuse bound; a piece s obtuse bound covers the angle between its points; a p that turns round is bounded on short pieces only; no point of a piece is over its bound; an edge past square is decided in few points; p and q in proportion are bounded by their acute angle; a part s bound counts the turning of p; a part s bound counts p against its direction; a part s bound is the piece s where there is no tighter; an edge under the angle asked is decided in few points; a box beside a knot line or past the domain; g2 degrees follow the module docs
+- `solidcore/crates/solidcore/src/query/tube_cope.rs` (6): a path end turns its section round into the stock; a square mate reaches its radius in and spans the tube along itself; refusals carry what failed; a tight tolerance or a cancel refuses the template; a mate axis a hair off unit length is rescaled before the cut; end cuts cross when they meet within the clearance
+- `solidcore/crates/solidcore/src/query/vertex_meet.rs` (1): a point or tolerance that is not a number never meets
+- `solidcore/crates/solidcore/src/surface/face_pair.rs` (1): a tilt within the angular tolerance pairs and one past it does not
+- `solidcore/crates/solidcore/src/surface/face_pair_cylinder.rs` (1): a rounded bend pairs its inside and outside radii
+- `solidcore/crates/solidcore/src/surface/face_surface/tests.rs` (12): a revolved line along the axis is its cylinder; a sliver off a cylinder stays its nurbs; a label whose numbers are off its form is dropped not rewritten; a label with its origin elsewhere on the axis keeps its numbers; a small cylinder far from the origin is proved on its form; an extruded circle is its cylinder; a ball patch is certified on its sphere; a plane a little off square goes back square; degenerate cone and torus faces go round with their label; a torus label stands on a short arc of its tube; a label with its origin elsewhere on the axis passes the kernels check; plane axes that cannot be squared are refused
+- `solidcore/crates/solidcore/src/surface/side.rs` (6): a pole is a point and the equator its chord; a half circle is enclosed between its chord and its hull; a coarser ask gives a wider enclosure; a box past the knots is refused not clamped; a form moved off its label is refused; the rounding scales with the part not its square
+- `solidcore/crates/solidcore/src/topology/vertex/corner.rs` (3): issue 2009 parallel faces skip an unevaluable pair; vertex off its faces fails the gap test; vertex within xsect tol but off the corner fails
+
+**kernel tests**
+
+- `solidcore/crates/solidcore/tests/brep_query_cache_lifetime.rs` (1): classification is unchanged once editing is on
+- `solidcore/crates/solidcore/tests/curve_length_holds_its_accuracy.rs` (1): a near point curve has length within its rounding
+- `solidcore/crates/solidcore/tests/face_closest_point_live_box.rs` (1): box face centres are their own closest points
+- `solidcore/crates/solidcore/tests/face_turn_over.rs` (1): a closed body is refused before anything changes
+- `solidcore/crates/solidcore/tests/fork_577f7be_hair_off_pin_seam.rs` (1): fork 577f7be hair off pin shares nothing
+- `solidcore/crates/solidcore/tests/fork_69c5198_closure_both_sides.rs` (1): open face both sides marks nothing
+- `solidcore/crates/solidcore/tests/fork_edf7414_perforated_plate_work.rs` (1): a plate classifies its points the same with its holes left out
+- `solidcore/crates/solidcore/tests/iso_curve_continuity.rs` (2): continuity follows each varying direction with unequal knot counts; projected query uses the varying knot without a list mismatch
+- `solidcore/crates/solidcore/tests/issue_1054_tight_box_interval_knots.rs` (3): half quarter circle stops at its own 45 degree point; degree one interval keeps interior extremum and excludes outside discontinuities; interval end knots are covered by endpoints and full domain is unchanged
+- `solidcore/crates/solidcore/tests/issue_1440_identity_of_copy.rs` (1): face closest point on a caller keyed copy
+- `solidcore/crates/solidcore/tests/issue_1570_flat_body_ray_fire.rs` (1): issue 1570 mirror of a flattened revolution finds its infinite region
+- `solidcore/crates/solidcore/tests/issue_1799_tight_box_divides_at_knots.rs` (1): a dip the whole domain solve misses is inside the box
+- `solidcore/crates/solidcore/tests/issue_19829_mixed_classification.rs` (4): both pegs are mixed; not mixed is a value; an edge without a curve beside the seam is not mixed; create passes a classification failure on
+- `solidcore/crates/solidcore/tests/net_ties.rs` (1): a tolerance that is not a distance is refused
+- `solidcore/crates/solidcore/tests/recognise_analytic.rs` (1): a form off its cylinder is one only within a tolerance covering the move
+- `solidcore/crates/solidcore/tests/tangent_edge.rs` (3): a frustum s side meets its base past square; a frustum s side meets its top under square; walls three tenths of a degree apart
+- `solidcore/crates/solidcore/tests/wr69_dupin_bottom_hyperbola.rs` (1): bottom hyperbola uses other principal curvature
+- `solidcore/crates/solidcore/tests/wr96_curve_loop_start.rs` (1): adjacency and sampling wrap within the second loop
+- `solidcore/crates/solidcore/tests/wr_647_concentric_arcs_nearest_point.rs` (6): wr 647 concentric arcs within tolerance are a range; wr 647 a copy changing sides within tolerance stays a range; wr 647 a curve lying within tolerance on part of a line stays a range; wr 647 a flat touch whose run within the zero the tolerance resolves stays a range; wr 647 near overlaps within the zero stay ranges; wr 647 a run within the zero resolved by the tolerance stays a range
+
+**app smlib**
+
+- `crates/smlib/src/core/convert_tests.rs` (1): nurbs weights far from the origin compare within their rounding
+- `crates/smlib/src/core/measure_tests.rs` (1): points classify as the capi
+- `crates/smlib/src/measure.rs` (1): points classify exactly
+- `crates/smlib/src/tests.rs` (1): a pcurve smlib ends within the edges tolerance is mapped onto our interval
+
+### scx-boolean (417)
+
+
+**app kernel**
+
+- `crates/kernel/src/body_lump_tests.rs` (2): grouping lumps preserves only unchanged face certificates and trimmed caps; outline cuts answer through solidcore
+- `crates/kernel/src/boolean_history_tests.rs` (8): trivial paths; a cut of two pieces composes the pieces; faceted tool; stepped cut keeps the stock walls whole; regularized step cut; stacked pieces of one cylinder keep their walls; a cut leaving pieces along a line gives two solids; holes tangent to the side come back as one solid
+- `crates/kernel/src/coplanar_tests.rs` (3): faces in a common plane cut and join; a block flush with the flat face of a hemisphere joins exactly; a cylinder whose rim is a great circle through a sphere s poles joins it
+- `crates/kernel/src/display_plan_tests.rs` (2): holes and trimmed faces are watertight; the halves of a split smlib coil measure as the whole
+- `crates/kernel/src/drawing_centre_mark_tests.rs` (1): dimension gaps merge and keep distances for dash phase
+- `crates/kernel/src/face_source_tests.rs` (1): union with a surface crossing a certified face keeps the circle it meets it along
+- `crates/kernel/src/history_tests.rs` (2): substitute composes kept split merged and generated faces; substitute composes a meeting with a merged face
+- `crates/kernel/src/hlr.rs` (1): hidden lines share the section item limit
+- `crates/kernel/src/intersection_curve_tests.rs` (1): meshing an edge that does not evaluate neither panics nor goes non finite
+- `crates/kernel/src/issue_1038_tests.rs` (1): a small hole in a large spline face cuts cleanly
+- `crates/kernel/src/issue_674_tests.rs` (2): split contact arc crossing one edge twice preserves the body; partial contact retains an authored split away from the contact
+- `crates/kernel/src/mesh_memo_tests.rs` (1): regions cut from a body keeping its meshes are unchanged
+- `crates/kernel/src/native/smlib_import_tests.rs` (1): a hole in a dome by its seam measures as smlib cuts it
+- `crates/kernel/src/pinch_tests.rs` (4): hole touching the outline stays one piece; hole tangent inside a stepped boss cuts exactly; hole tangent to a flat side of a stepped block cuts exactly; stepped cuts touching along a line keep their pieces
+- `crates/kernel/src/planar_sources.rs` (3): coplanar faces are decided by group in linear work; union keeps unchanged supports of both operands and drops shared ones; pocket cut removes internal wall faces in actual topology
+- `crates/kernel/src/profile.rs` (1): a faceted boolean is boolean time and a reference mesh tessellation
+- `crates/kernel/src/provenance.rs` (1): provenance through booleans
+- `crates/kernel/src/regularization_protection_tests.rs` (1): protection is identity and survives tool operand and compounds
+- `crates/kernel/src/route/frames.rs` (1): routed member trims are solidcores
+- `crates/kernel/src/seam_faces_tests.rs` (1): a block pressed into a read pins side is intersected and cut exactly
+- `crates/kernel/src/smooth_edges.rs` (1): authored split unknown adjacency and exhausted work stay visible
+- `crates/kernel/src/split_cone_tests.rs` (1): a box splits by a cone narrowing along its axis
+- `crates/kernel/src/splitface.rs` (5): export keeps faces split on purpose; sketch curve splits a cylinder side and a circle splits a top; a cylinder through a sphere splits by its face into core and ends; sketch arc splits exactly and misses are named; a bar is cut where it crosses the cylinder as at the pick
+- `crates/kernel/src/step_in/tests.rs` (2): a planar face with a slit for an inner bound keeps the solid closed; an edge over a spheres pole is split there
+- `crates/kernel/src/surface_trim.rs` (12): regions keep what the points pick; whole sheet trim uses every face with its boundaries; whole sheet trim keeps regions across a closed targets seams; whole sheet trim follows a spline and its tangent line; several curves cut regions; curves swept aslant; a slot projected onto a cylinder; a slot dropped square onto a cylinder; crossing sheets trim each other into an l; hostile trims are refused; walls stop at the first body in their way; a turned wall trims and keeps its side
+- `crates/kernel/src/surfaces.rs` (1): trim keeps one side
+- `crates/kernel/src/tests.rs` (10): through cut preserves a larger blind pocket; union and intersect; moving a body with an intersection curve edge ends; booleans found by the survey; tangent holes pinch alike; a cancelled watch stops the boolean; sections too large to match are re split and turned once; sections whose match is past the segment bound are re split; test issue 19602 tilted jamb block cylinder cut; iso line crosses a quadratic trim twice within one sample step
+- `crates/kernel/src/thread_tests.rs` (4): faceted cut of a helical groove; faceted cut into a bore; a long thread cuts to its groove volume; a bolt length thread cuts to its groove volume
+- `crates/kernel/src/untouched_faces_tests.rs` (2): random cuts and joins never split other faces; cuts leave straight edges whole
+- `crates/kernel/tests/boolean_props.rs` (15): identity generic; identity on grid; commutative; translation invariant; scale invariant; self operations; face touching boxes fuse; edge only box contact is scale invariant; cylinder resting on a box edge is scale invariant; generic box cylinder intersect; grid sphere box union is sound; grid small sphere thin box union is sound; disjoint sphere box union moved far; crossing cylinders union moved far; half cylinder intersection scales with the solid
+- `crates/kernel/tests/hidden_lines.rs` (1): a cut cylinders rims are drawn on their own arc
+
+**solidcore-ops**
+
+- `solidcore/crates/solidcore-ops/src/boolean.rs` (3): disjoint boxes intersect to no result with the update in place; disjoint boxes union all measures the closed form with the update in place; a single body union all is not repaired
+- `solidcore/crates/solidcore-ops/src/split/tests.rs` (7): faces by a cylinder; bad asks are refused; a spline sheet is cut by strips inside it; corpus split face by a sketch circle; corpus split face by another bodys face; corpus split cup by extended spline surface; a face list out of id order splits the faces asked
+- `solidcore/crates/solidcore-ops/src/tests.rs` (6): provenance goes through splits and merges; provenance goes through merges and coincidences; a union keeps both boxes provenance on what it merges; a face merge by delete edge keeps both faces provenance; periodic seam completion replaces a seam that overshoots the cut; periodic seam completion keeps every trim over its edge interval
+- `solidcore/crates/solidcore-ops/tests/boolean.rs` (54): wedges of a grooved ring unite and wedges apart pair no faces; a join of pocketed plates proves its carried trims without bisecting them; a union that fills a void is the whole box; a cavity touching the outside along a line is one solid with a void; a large cylinder resting on a box edge unions; a cylinder sunk a hair into a flat face joins it; a box edge grazing a tiny sphere across its seam gives valid solids; parallel holes a hair less than tangent cut as touching; a cusp swept onto a coaxial cylinder cuts whatever the sketch rounding; a rod cut by two counter wound channel sweeps is valid; a rod cut by the union of two counter wound channel sweeps is valid; a dome 1e 8 off its circle joins flat to a cylinder; a dome 1e 8 off its circle joins to its mirror; the check of a long coil cut stops on cancel; sectors of a rounded sketch turned 120 degrees union; a ball centred on a rolls face with its poles on the face is cut in every frame; a ball with its poles on a rolls face and its seam turned slightly off is cut; a round notch overlapping a cones seam backwards is cut; a ball with its poles within tolerance of a rolls face is cut; a ball with its poles within tolerance and its seam turned off the line is cut; a ball with its poles within tolerance and its seam turned is cut in the controls; filling a pocket whose corner a hole reaches joins; filling a pocket whose corner a hole reaches joins after a record round trip; filling a pocket without the hole joins; two solids touching along an edge survive a round trip and booleans; a cut whose bottom is a hair above a stadium holes flat side removes the rest; a traced cut flush with an earlier stadium cut is its closed form; an intersection answered empty while a vertex lies in the other operand is refused; truly empty differences and intersections are not refuted; a traced cut whose round is tangent to a thin ribs side removes its tool; a traced intersect keeps every 5 mm round beside the grooves 1 mm rounds; a traced join onto a chamfered holes face is their sum; a traced cut by a wedge grazing the grooves 1 mm rounds removes the wedge; a traced join of each of ten wedges in turn adds what lies outside the target; a traced join of each wedge alone is the first join turned into place; a traced join of the ten wedges in turn has the vertices and edges of each join alone; a traced join of the ten wedges in turn lies on its operands and inside none; rectangle at; a join whose hole lines up with a bore run the other way is one bore; a join past an imported edge that lies off its face keeps the tool; a cylinder cut flush with a rounded bore ceiling is one valid solid; a drum cut on its void ceiling with a hole through both is two valid solids; an insert whose top is tangent to the floor at a corner round joins its bin; an insert whose flatter top is tangent to the floor at a corner round joins its bin; a boss overhanging a half torus flat face by a tolerance at its seam joins; a boss overhanging a frustums rim by exactly the tolerance joins; a notch passing within a tolerance outside a balls seam corner cuts it; a ring turned about an axis within tolerance of a balls centre joins it; a short edge joined onto a body read coarser is kept; a bore starting at a clipped spheres rim opens the bottom; a drill grazing the seam vertex of a cut balls rim cuts it; a traced revolved counterbore a hair off the holes axis cuts the part; a hole crossing equal holes a hair off their axes cuts a drilled cube; a fitted loft insert with a knife on the floor gets through imprint and relate
+- `solidcore/crates/solidcore-ops/tests/coincidence_gate_definitions.rs` (1): parallel planar faces part only past the intersection tolerance
+- `solidcore/crates/solidcore-ops/tests/edge_as_curve_sections.rs` (1): every edge of the walks flat slab comes back within the position tolerance
+- `solidcore/crates/solidcore-ops/tests/ep_curve_ends.rs` (1): a half section square to the mirror plane at its start
+- `solidcore/crates/solidcore-ops/tests/kernel_cases.rs` (14): union all replays an odd operand list without consuming inputs; union all replays captured cases; union all preparation failure is not an operation refusal; split sheet keeps distinct parts in normal order and preserves inputs; split sheet replays the cup and retains the tool; split faces forwards the tool and record face order; split faces distinguishes faces and finite tool extents; split faces cylinder parameters keep their record units; split faces replays the sketch circle; split faces replays another bodys face; split body keeps distinct parts and preserves input; merge faces keeps record edges and preserves input; split body and merge faces metadata do not masquerade as refusals; split body replays face plane
+- `solidcore/crates/solidcore-ops/tests/profile_hook.rs` (1): a cut counts its decisions in closed form
+- `solidcore/crates/solidcore-ops/tests/trim.rs` (9): a complete sheet cuts regions without extending its faces; a complete sheet trims a target of several separate sheets; whole sheet trim refuses non cuts and ambiguous or hostile picks; bad asks are refused; a slot drawn farther away drops onto a narrower piece; a face the dropped curves bound nothing on stays whole; a dropped trim refuses what does not cut or cannot be picked; a dropped curve past a faces boundary is cut at the boundary; a chain that ends on another chains line cuts in either order
+
+**kernel src**
+
+- `solidcore/crates/solidcore/src/boolean/api_brep.rs` (10): a failed gluing restores the operand and the ub list; glue edges general failures leave the operand as given; copies are checked against every face already glued; an arc and a cubic along it have a bound; two edges whose ends differ by rounding are proved coincident; tessellate boundaries of a box; kernel operation mapping; extract separate is rejected; merge breps rejects without consuming; tree api preserves defined null outputs and failure slots
+- `solidcore/crates/solidcore/src/boolean/merge/p1.rs` (4): issue 3090 parallel faces a corner inside the bound and the residual is moved to; issue 3090 parallel faces a corner past half the tolerance is left; issue 3090 parallel faces a residual past the intersection tolerance is left; audit 483 boxes fail before temporary translation
+- `solidcore/crates/solidcore/src/boolean/merge/p4.rs` (2): wr 619 leak with a use left follows that use; wr 619 leak with no use left falls back to a solid region
+- `solidcore/crates/solidcore/src/intersect/curve_class/witness.rs` (15): a line crossing the arc meets it twice; a line through the plane meets the arc where it pierces it; a near coplanar line crossing the arc inside is undecided; a shallow line through the plane near the circle is undecided; a shallow line meeting the circle twice within its window is undecided; a tilted circle is flattened only within the tolerance; a face with a wider zone meets e within its own gap; circles tangent externally and internally meet once; circles inside the tangent band that cross give their true crossings; a line inside the tangent band gives both crossings; a near parallel line that changes side along the stretch is undecided; a line along the plane that leaves it along the stretch is undecided; a stretch inside the band of nearly equal circles is kept; a line edge meets a line once or overlaps it; a stretch inside the tolerance band of a touch is kept
+- `solidcore/crates/solidcore/src/topology/brep/cutting.rs` (1): a failed stitch fails the cut
+- `solidcore/crates/solidcore/src/topology/brep/planar_section.rs` (5): plane from bbox misses a far box; a face on a spline that winds round its circle is cut once; a piece a little longer than another is kept; of exact copies the first is kept; a failed coincidence check is not read as not covered
+- `solidcore/crates/solidcore/src/topology/proto_topology/p1.rs` (1): issue 848 no hit is false
+- `solidcore/crates/solidcore/src/topology/proto_topology/p2.rs` (1): wr95 combine proto edge moves all definitions
+- `solidcore/crates/solidcore/src/topology/proto_topology/p2/imprint_ends.rs` (4): wr601 continued circle stays a circle; wr601 circle not continued out of its analytic domain; wr601 continued ellipse stays an ellipse; wr601 continued line stays a line
+- `solidcore/crates/solidcore/src/topology/proto_topology/p3.rs` (1): issue 1059 a steeper crossing places the vertex definition
+
+**kernel tests**
+
+- `solidcore/crates/solidcore/tests/assert_valid_level0_helpers.rs` (1): a uv trim curve turning along a pole is a dog leg
+- `solidcore/crates/solidcore/tests/boolean_api.rs` (13): public booleans never return unported; a slice by a solid fails with a typed reason; boolean sources name no smlib symbol in a string; a bore minus its copy is empty when the sector steps off; a circle passing near a spheres poles gets a trim curve on the circle; a tiny sphere and a box edge grazing it across its seam give valid solids; an arc grazing a coplanar box face joins; an arc bowing past a coplanar box face keeps its segment; relating coincident edges needs their curves within tolerance; an arc tangent to a coplanar box face joins; a nearly axial bore through a cylinder with step tolerances; a pocket tangent to a bore just past its axis cuts; a box face past a spheres poles does not touch them
+- `solidcore/crates/solidcore/tests/boolean_coplanar_merge.rs` (1): deleting faces inside a union walks only near the face
+- `solidcore/crates/solidcore/tests/boolean_uv_trim_owners.rs` (3): box union trims are owned by their edge uses; crescent union trims are owned by their edge uses; flat hole trims are owned by their edge uses
+- `solidcore/crates/solidcore/tests/copy_faces_merge_key_aliasing.rs` (3): copies through the merge carry only their own sources attributes; one naming for both breps is refused where the source has attributes; one naming for both breps without attributes still copies
+- `solidcore/crates/solidcore/tests/curve_owner_zone_tol.rs` (1): evaluation curves of boolean edges measure at the edge tolerance
+- `solidcore/crates/solidcore/tests/face37_winding_hulls.rs` (1): holes with missing trims check the same with and without the winding hulls
+- `solidcore/crates/solidcore/tests/face_loop_orientation_pole_point_test.rs` (1): moved grown pole vertex does not join the trims
+- `solidcore/crates/solidcore/tests/fork_69c5198_closure_both_sides.rs` (1): a missing radial fails both searches before any split
+- `solidcore/crates/solidcore/tests/fork_b518bbe_cover_wraps_seam_on_trims_only.rs` (1): fork b518bbe broad stored domains merge to the trims
+- `solidcore/crates/solidcore/tests/fork_e36feb1_boundary_row_trim_pace.rs` (1): fork e36feb1 every trim lifts onto its edge with the fix
+- `solidcore/crates/solidcore/tests/fork_ea59e9c_section_orders.rs` (7): with solidcraft s fixes the chords and circles have the fork s marks; on the default kernel the chords and circles pass but the boss root s chord; the boss root s chord is exact as its definition and with the cone on the arc; the sections give the fork s areas on the box edge; the section gives the fork s figures on the boss root; the box edge at the equal area thumbweight is g3 with its planes; the box edge at thumbweight one half is g3 with its planes
+- `solidcore/crates/solidcore/tests/fork_edf7414_perforated_plate_work.rs` (2): plate cut solves no proto vertex that has proto edges; a solid plate cut a group at a time drops only its own vertices
+- `solidcore/crates/solidcore/tests/hang_swing_huge_scale.rs` (1): merge of a swung body scaled past the coincidence bound returns
+- `solidcore/crates/solidcore/tests/intersect_faces_read_only.rs` (1): faces kept as their definition are read as intersect faces reads them
+- `solidcore/crates/solidcore/tests/issue_1057_cylinder_grazing_box_edge.rs` (1): issue 1057 grazing cut leaves one solid
+- `solidcore/crates/solidcore/tests/issue_1105_trim_knot_properties.rs` (1): narrow trim feature is integrated by default
+- `solidcore/crates/solidcore/tests/issue_1419_brep_check.rs` (2): local vertex tolerances do not refuse a valid body or its cut; a face without uv trims is checked like one with them
+- `solidcore/crates/solidcore/tests/issue_1435_precise_properties_split_at_knots.rs` (2): cylinder side face area holds its accuracy; torus mass properties hold their accuracy
+- `solidcore/crates/solidcore/tests/issue_1462_boolean_2d_attributes.rs` (3): boolean 2d preserves attributes from both operands; boolean 2d coincident edges keep both sources; boolean 2d coincident edges with the same id keep one value
+- `solidcore/crates/solidcore/tests/issue_1462_boolean_attributes.rs` (2): temporary attributes are not propagated and references stay shared; clone copies attributes and dead entities have none
+- `solidcore/crates/solidcore/tests/issue_1462_boolean_family_attributes.rs` (4): merge breps fold of three boxes keeps each face origin; api brep copy keeps copy and reference and drops temp; plain edits split and delete as upstream; boolean lists reference users are the result objects
+- `solidcore/crates/solidcore/tests/issue_1462_split_attributes.rs` (3): slice by a sheet keeps the origins of the trimmed faces; merge curves on surface splits a face onto both pieces; copy faces with a merge copies the face attributes
+- `solidcore/crates/solidcore/tests/issue_1513_crescent_on_rim_union.rs` (8): swept crescent at 0 degrees; swept crescent at 45 degrees; swept crescent at 90 degrees; swept crescent at 180 degrees; booleaned crescent at 0 degrees; booleaned crescent at 45 degrees; booleaned crescent at 90 degrees; booleaned crescent at 180 degrees
+- `solidcore/crates/solidcore/tests/issue_1556_unbounded_v_face_properties.rs` (1): trim base v gives exact area and centroid
+- `solidcore/crates/solidcore/tests/issue_1584_check_brep_naming.rs` (1): copied trims are owned by their edge use
+- `solidcore/crates/solidcore/tests/issue_1631_caller_keyed_ops_check.rs` (3): union of two keyed copies checks valid; union of keyed copy with box checks valid; project and trim names split trims by caller keys
+- `solidcore/crates/solidcore/tests/issue_16669_pole_trace_span_certified.rs` (1): every traced trim near a sphere pole is monotone in u where its longitude is
+- `solidcore/crates/solidcore/tests/issue_16735_trims_past_domain.rs` (6): an open loop is integrated closed; an open loop is origin independent; a plane trimmed past its domain is integrated unclamped; a nurb trimmed past its knots is integrated unclamped; a nurb trimmed past its knots with out of bounds on is integrated unclamped; the 2907c hull agrees about every origin
+- `solidcore/crates/solidcore/tests/issue_16735_volume_moves_are_the_old_leak.rs` (1): an edge off its trims keeps its pieces where its nearest points bend
+- `solidcore/crates/solidcore/tests/issue_1730_application_attribute_handlers.rs` (2): issue minimal test split merge coincident copy; merge runs once per attribute id
+- `solidcore/crates/solidcore/tests/issue_1799_tight_box_divides_at_knots.rs` (1): wr 588 barrel cut below its waist is boxed to its upper bulge
+- `solidcore/crates/solidcore/tests/issue_1869_copy_faces_merge_into_empty.rs` (2): copy faces without the merge copies the face; copy faces through the merge copies the face
+- `solidcore/crates/solidcore/tests/issue_2010_plain_brep_copy.rs` (1): union of plain copies matches named copies
+- `solidcore/crates/solidcore/tests/issue_2015_helpers.rs` (1): face surface helper preserves domains tolerances values and trim side effects
+- `solidcore/crates/solidcore/tests/issue_2058_ascii_junk_read.rs` (1): ascii box cut short never reads a partial box
+- `solidcore/crates/solidcore/tests/issue_2091_precise_volume_spans.rs` (3): an unbanded long face integrates its trim pieces by gauss kronrod; a trim along the base evaluates no iso line; a sphere faces trim integrals cost few evaluations
+- `solidcore/crates/solidcore/tests/issue_2109_cylinder_plane_section_trims.rs` (2): plane section trims on a tilted peg are exact; plane section trims in a tilted hole are exact
+- `solidcore/crates/solidcore/tests/issue_2110_tangent_cylinders_union.rs` (5): split keeps b where upstream drops it; split builds where upstream fails 1001; split side seams; split seams through the node; split with uv spans kept checks clean at every seam
+- `solidcore/crates/solidcore/tests/issue_2177_crescent_on_top_of_rim.rs` (1): crescent on top of the rim is exact with the fix
+- `solidcore/crates/solidcore/tests/issue_2273_slit_edge_is_topological.rs` (2): issue 2273 slit paired across the faces two sides is not removed; issue 2273 slit in one loopuse is still removed
+- `solidcore/crates/solidcore/tests/issue_2349_closed_angle.rs` (1): closed angle solver still allocates unlinked zero tolerance split vertices
+- `solidcore/crates/solidcore/tests/issue_2479_pcurve_ends_in_domain.rs` (1): swap uv transposes every trim bit for bit
+- `solidcore/crates/solidcore/tests/issue_2574_straight_trim_min_radius.rs` (6): the trim is a straight line without curvature; the min radius search finds no radius below the tolerance; the check passes on the straight 2d trim; the check passes on the straight 3d curve; the check still reports a tight bend next to a domain end; a slow parametrisation keeps its minimum radius
+- `solidcore/crates/solidcore/tests/issue_2867_uv_line_end_past_coordinate_bound.rs` (2): a trim ending at 1e300 is refused at the first coincidence check; a trim ending below the bound is classified
+- `solidcore/crates/solidcore/tests/issue_394_ssi_tangent_contact_points.rs` (1): nearby distinct contacts survive certification against a trim edge
+- `solidcore/crates/solidcore/tests/issue_396_probation_start_points.rs` (1): transversal cut is one crossing loop
+- `solidcore/crates/solidcore/tests/issue_575_split_rim_join.rs` (1): issue 575 join is valid with the strut clean up
+- `solidcore/crates/solidcore/tests/keepuv_intersection_pcurves.rs` (1): intersection edges keep the dropped trim on a tangent torus
+- `solidcore/crates/solidcore/tests/list_operand_merge_work.rs` (1): list operand merges visit records in proportion to the tools
+- `solidcore/crates/solidcore/tests/max_solve_branches_tiny_torus.rs` (1): max solve branches tiny torus booleans finish
+- `solidcore/crates/solidcore/tests/panic_fuzz.rs` (1): panic fuzz boolean sets
+- `solidcore/crates/solidcore/tests/patterned_cut.rs` (2): copied faces keep their tolerance on their surfaces; patterned sphere cut matches two separate cuts
+- `solidcore/crates/solidcore/tests/sphere_drop_spans_certified.rs` (1): the trims of a circle near a spheres poles are certified on the circle
+- `solidcore/crates/solidcore/tests/subdivide_face_v_knots.rs` (4): a v knot alone is cut; a u knot alone is cut; surf rev is cut at every v knot; nurb nurb 2 is cut at every v knot
+- `solidcore/crates/solidcore/tests/trim_boundary_seam_wrap.rs` (4): wr491 seam wrap fix gives the exact frustum; wr491 seam wrap fix keeps a sound body; i1437 pole gaps are not seam crossings; i1437 sphere properties with the fix
+- `solidcore/crates/solidcore/tests/uv_trim_edge_tolerance.rs` (2): a lazy trim raises its edge by its proved distance; every edge use on a face gets its missing uv trim curve
+- `solidcore/crates/solidcore/tests/uv_trim_owner_default_naming.rs` (1): new uv trim curves are owned by their holder under the default naming
+- `solidcore/crates/solidcore/tests/wr263_public_uv_domain_failed_trim_evaluation.rs` (1): wr263 public uv domain gap propagates a failed trim endpoint
+- `solidcore/crates/solidcore/tests/wr406_uv_trim_reversal_check.rs` (2): wr406 bored plate check keeps the hole trims; wr406 axis aligned bore keeps the check clean
+- `solidcore/crates/solidcore/tests/wr493_class_proofs.rs` (2): found spheres and tori keep the file nurb and trims; box w slot volume and mass are those their trims bound
+- `solidcore/crates/solidcore/tests/wr73_proto_vertex_miss_is_false.rs` (1): wr73 proto vertex miss is false lip union builds
+- `solidcore/crates/solidcore/tests/wr_407_swept_arc_walls_join_without_fold.rs` (1): wr 407 default join keeps its trims in their domains
+- `solidcore/crates/solidcore/tests/wr_528_crescent_on_rim_join.rs` (1): crescent on rim join is exact with the fix
+- `solidcore/crates/solidcore/tests/wr_614_coincident_strip_crossing.rs` (5): wr 614 union 1e5 matches 5e6 shape; wr 614 union 1e5 is one valid solid; wr 614 all booleans at 1e5 and 5e6; wr 614 imported tolerances union and intersection at 5e6; curved strip join union is one valid solid
+- `solidcore/crates/solidcore/tests/wr_619_imprint_skips_collapsed_definition.rs` (6): wr 619 strip union is one solid; wr 619 strip union 1e5 is recorded; wr 619 keeps closed edges on a vertex; wr 619 strip 1 5e5 is recorded; wr 619 strip intersection is empty; wr 619 leaves coplanar bottoms alone
+- `solidcore/crates/solidcore/tests/wr_619_union_solid_leak.rs` (4): wr 619 union is one valid solid by default; wr 619 guard leaves an ordinary union alone; wr 619 union leaking both solids is refused; wr 619 union leaking one of two solids is refused
+- `solidcore/crates/solidcore/tests/wr_797_far_union_beside_a_narrow_first_face.rs` (2): a far cube joins a cube whose first face is narrower than the step; a far cube joins a plain cube as before
+
+**app smlib**
+
+- `crates/smlib/src/core/boolean_tests.rs` (13): solidcore matches the analytic volume; boolean2d combines overlapping squares; not one foot travels by its type; cubes touching along an edge join closed nonmanifold; a failed closest point counts as off the piece; a ring and a lip with walls nearly together; tags cross a copy; a face whose edge is only cut by a vertex is kept; a copy onto a tagged face keeps its own tag; a face bounded by closed edges is kept; a merge of several origins on each side stands for all; a status error with a port failure or cancellation as cause fails the call; a boolean failure from another operation keeps its status
+- `crates/smlib/src/core/convert_tests.rs` (1): a hole cut a hair across a torus seam comes back
+- `crates/smlib/src/core/merge_tests.rs` (4): solidcore matches the closed form; hostile arguments are refused; a flap on a cube edge stays beside it; merge faces keeping edges keeps named edges and exceeds max points
+- `crates/smlib/src/core/split_tests.rs` (3): solidcore matches the closed form; hostile arguments are refused; a spline sheet is cut by strips inside it
+- `crates/smlib/src/core/trim_tests.rs` (5): solidcore matches the closed form; hostile arguments are refused; solidcore matches the closed form; a sub resolution extension is not reported as a changed sheet; a holed plane sheet grows its trim
+- `crates/smlib/src/history/tests.rs` (1): a split line comes from nothing
+- `crates/smlib/src/ops_tests.rs` (1): subtract cuts a slot
+- `crates/smlib/src/tests.rs` (2): a tagged boolean is the boolean of tagged copies; a tagged union is the union of tagged copies
+
+### scx-step (196)
+
+
+**app kernel**
+
+- `crates/kernel/src/placement_tests.rs` (1): periodic step seam survives identity rotation and translation
+- `crates/kernel/src/step_in/p21.rs` (1): a step file too large for the memory is named before it is read
+- `crates/kernel/src/step_in/tests.rs` (53): recent step lookups survive more than four live imports; seam only torus imports as a whole ring; a torus bounded by seam edges imports as a whole ring; a closed edge off its curves start keeps the solids volume; benchmark independent step solids; parallel import retains units order sources and partial failure across batches; parallel body preparation reports errors in place and preserves placement; parallel import does not prepare past body budget with duplicates or mapped items; several bodies and names; imported bodies take features; a micro edge on a bezier with a tiny knot span keeps the block; a spline edge starting just past its first knot near zero keeps the solid; assembly placement items in any order; bodies know their product and instance; repeated items are shared and one use items are not; unsupported face is left out and reported; hostile files never panic; spindle torus pin tip imports whole; spindle torus lemon with a negative major radius imports whole; faces with too many bounds are refused; watched import reports progress and stops on cancel without caching; large imports are freed with their last user; implicit bound against its face sense turns the face over; step conformance parts read back their exact shape; faces smaller than a coarse tolerance read; a cylinder whose rims are splines of two half circles keeps its wall; a cylinder whose rim lies a little off its wall keeps its wall; a closed spline wall with a curved seam keeps all faces; step conformance parts read into smlib; spline edges off their plane by less than the file states get their closed form; a file whose only face cannot be made names it and how far off; a face smlib refuses by its index is named as the files face; a refused solid comes in as a surface body of the faces that read; a refused solid with a cavity comes in as surfaces; a circle edge between two vertices closer than the tolerance is the arc between them; colour names come in with their colours and go out again; a curve style beside a surface style does not colour the solid; an unknown ap242 edition is read with a warning; a solid with edges shorter than the stated tolerance is read at its own; a rational net ending just short of its edge within the tolerance imports closed; a short edge on a spline face imports closed on any knot range; a shoulder cone flatter than smlib names a cone imports closed; a coil spring wire with its surface a little off its edges imports in bounded work; a coil spring wire with a surface off its edges measures the wire below its end plane; a bore tangent to a floor imports whichever way its line edges are paired; a pocketed cylinder imports the same whatever order its bounds are listed in; a thin ring with a far side vertex keeps both rings in its area; a wide thin ring whose inner circles are two arcs keeps both rings in its area; one solid mapped several times in a part comes in at each placement; mapped template product adds no standalone cube; repeated mapped placements count toward the discovery limit; a product with an unmapped shape stays in the import; failed mappings keep the source product
+
+**solidcore-ops**
+
+- `solidcore/crates/solidcore-ops/src/step_assembly.rs` (2): a placed child body is transformed by its occurrence; a cycle is refused
+- `solidcore/crates/solidcore-ops/tests/step_assembly_real.rs` (1): a real assembly places each foot instance at its real offset
+
+**kernel tests**
+
+- `solidcore/crates/solidcore/tests/issue_17062_ellipse_rounding_only_interval.rs` (1): step interval below the angle rounding is refused
+- `solidcore/crates/solidcore/tests/wr211_ellipse_step_interval_full_turn.rs` (1): a full turn step move keeps its arc
+
+**STEP (solidcore-step, step-export)**
+
+- `solidcore/crates/solidcore-step/src/assembly/touching.rs` (2): a hole touching the outer loop is walked at the vertex; loops that cut the face or meet three at a vertex are left
+- `solidcore/crates/solidcore-step/src/assembly/tracked.rs` (2): a followed trim a period off moves the seam use after it; a followed trim that cannot meet both neighbours is not put in
+- `solidcore/crates/solidcore-step/src/assembly/wound.rs` (3): a hole goes on the turn of the strip it is inside; a piece cut at a quarter boundary is not cut there again; a hole low in the strip stays on the first turn
+- `solidcore/crates/solidcore-step/src/assembly_tests.rs` (26): a box assembled from its parts is a closed solid record; a spline edge off its plane between the even samples keeps its face; a partial edge contact is ordered by geometry instead of face order; malformed splines are refused; weighted control points that overflow are refused; an ellipse swept across its parameter origin bounds only its face; a profile revolved through the entry covers its face; a cone of nearly a right angle is its plane and a steeper one a cone; an edge across a periodic splines seam keeps its points; an edge a rounding from the seam starts at the seam; a line edges length does not depend on its parameter scale; a patch whose trims run past it is continued to them unchanged on its range; a patch is not continued far round where it closes or where its trims are on it; a patch continuation keeps its shape on an unclamped start and its limits on the given spans; a rational patch whose boundaries share control points but not weights is open; an arc wholly past the quarter line its faces form ends on takes its closed form; a closed patch started elsewhere is the same surface a period on; a seam is moved into the widest gap round the face; a plane faces trims are made within its boundarys box; a disagreement on a face names the files face; a face narrower than the tolerance that cannot be read is left out its sides made one; a splines excursion between samples is not a short edge; a splines excursion between samples is not within the long edges tolerance; a side within its vertexs tolerance is reached from its end; a wall no wider than the tolerance is left out; nested loops of nearly one size are told apart whatever their parameterisation
+- `solidcore/crates/solidcore-step/src/geom_tests.rs` (17): line; circle and ellipse; polyline and trimmed curve; analytic surfaces; placement axes are made orthonormal; swept surfaces; offset and trimmed surfaces; offset curve reads and round trips; topology curve normalizes minor major ellipse; curve replica is its parent moved and scaled; curve replica scales its placement with the file units; curve replica round trips; surface replica is its parent moved; surface replica refuses a scale its surface cannot carry and a mirror; hostile geometry is an error never a panic; a curve that refers to itself is an error never a crash; corpus geometry reads and round trips
+- `solidcore/crates/solidcore-step/src/topology_tests.rs` (82): a loop whose ends are apart is still refused; the two ends of an edge read later are never joined; a loop through three vertices at one point joins all three; a round thinner than the tolerance reads; a dome whose rim runs through both poles of its sphere; a half sphere cap centred on its spheres seam keeps its sense; a band narrower than its tolerance at a vertex gets its seam where it is wider; a seam to a rim a little off its cylinder is no farther off than the rim; a band whose vertices line up across a hole gets its seam clear of it; a cone to its tip whose edge turns back gets its seam where the edge passes once; a near miss piece blocks a seam over its whole height range; a long wound rational edge with coarse accuracy is split for its pcurve fit; a seam that ends beside a joint of a helixs pieces is not taken to meet the next piece; a ruling is not certified one way by its rounding; blocked arcs keep a seam off by the tolerance; a piece half way round the axis is halved for its arcs; an arc of points not finite is none; a half torus between its rims gets a seam round the tube; a band round a spindle torus gets its seam on a quarter line; a spindle torus band splits its circle just short of a vertex near the quarter line; a horn torus face to its pole has a form that ends on the pole; a spindle torus a hair from a horn ends its form where its tube crosses the axis; a quarter elbow gets a seam round the axis; a tube swept round a corner reads closed whatever its second legs direction; a faceted brep of poly loops is a closed solid; a hole that touches its faces outer edge at one vertex is in the outer loop; a hole that touches its faces outer loop at two vertices is left and named; a full circle edge between two vertices at one point closes its loop; the two ends at one point of an edge read later meet; a two vertex circle never joins the two ends of a line read after it; spline edges get their vertices parameters; a cylinder with edges across closed spline seams is solid; closed spline seam mapping preserves sense and geometry; vertex parameters on lines conics and splines; a nearly straight rational spline far from the origin is not a circle; a straight rational spline within reach of a huge circle is not a circle; a spline that departs from its circle between the samples is not a circle; a closed edge on a spline that runs on past a full turn is the turn between its passes; an edge on a curve replica is the moved curve; a face on a surface replica is the moved surface; hostile topology is an error never a panic; step conformance parts; rod doubled edge names the face of its folded rim; face domain sliver at a natural bound; a spline closed in v without a seam gets one; a wavy spline prism with its seam gets no other; a loop within the tolerance of two parts of a surface keeps its turns; pcurves past a quarter line the form ends on are put on the form; pcurves a few microns past the height a cone form ends at are put on the form; a skewed edge past the quarter line a face form ends on stays in the face domain; a torus face running a hair past the quarter line its form ends on keeps its closed form pcurves; a corner off a face where it ends on its seam is on the face and its trims in its domain; a rim arc that ends within the tolerance past a quarter line has a form of one turn; a pcurve a little past a spline patchs knot range is put on it; a pcurve its fit leaves past a closed surfaces seam is put on it; an edge to a vertex a hair off a closed splines seam ends at the seam; a closed edge whose vertex is off its closed splines seam starts there; an edge on a flat ellipse takes its vertices nearest points; a closed spline whose ends meet within the tolerance restarts at its vertex; a spline surface whose ends meet within the tolerance is closed; a spline side that closes to a point within the tolerance is made an exact pole; a spline face whose side closes to its vertex within the tolerance reads with an exact pole; a strip whose end is one vertex within its tolerance reads; a loop round a closed profile takes the whole turn; a spline surface on unclamped knots is not closed; a control polygon that turns back within the tolerance is unfolded; a control net that turns back within the tolerance is unfolded; a run back to a polygons last point is moved onto it; a control point moved by its row and its column stays within the tolerance; a run out of a polygons first point that the next step turns back past is turned the way it goes; a spline edge that runs out of its start vertex the wrong way reads without a turn back; a rational surface is closed only while its weights move it within the tolerance; a short edge across a closed splines seam is refused not made the whole curve; a walk past the start covers the gap found before it; restarted curve errors keep their step messages; a spline face imported with coarse distance accuracy keeps its boundary; a micro edge on a bezier with a tiny knot span reads as the block; a small cylinder imported with coarse distance accuracy keeps its cylinder; a measured gap smaller than source uncertainty keeps its pcurve allowance; a rational curve that resolves its edges keeps its knots; whole turn cone faces close on their seam beside a quarter line; a finer read holds only while no edge gap reaches the shortest edge
+- `solidcore/crates/solidcore-step/src/write.rs` (1): a finite reals text fits the stack buffer
+- `solidcore/crates/solidcore-step/tests/panic_fuzz.rs` (3): entity edit lands on an entity name; panic fuzz step import; a solid read back builds a body that passes the integrity check
+
+### scx-nurbs (186)
+
+
+**solidcore-ops**
+
+- `solidcore/crates/solidcore-ops/src/bspline_tests.rs` (5): partial orders and tables; trig derivatives turn by quarter periods; domains and closure; projection finds the parameters; unwrap and poles
+- `solidcore/crates/solidcore-ops/src/curve.rs` (20): piece plane crossings keep shared endpoints once; piece plane crossings follow the kernel zone boundary; plane crossings keep line endpoints and refuse hostile inputs; moving a cv changes only that point; moving a repeated cv of a closed curve moves its copy; a record line and polyline follow an affine map; a record ellipse keeps its exact conic under shear scale and reflection; a cubic reflected about y 0 has its cvs mirrored exactly; a motion takes rows as the axes images and row 3 as the move; a closed curve stays closed; a singular matrix or traced intersection is refused; transformed record curves reject bad input and invalid images; a side and a plan view give the curve on both extrusions; views at model scale give the curve within the tolerance; parallel directions are refused and views apart are empty; an arcs comb points at its centre with the inverse radius; a straight splines comb is zero and bad counts are refused; a circle with a bad radius or frame is refused; a linear extension is straight along the end tangent and as long as asked; a natural extension keeps the ends curvature
+- `solidcore/crates/solidcore-ops/src/curve_fit.rs` (12): a cubic passes through its points at their share of the length; bad points are refused; a closed curve joins itself smoothly; a closed curve of degree p is c p minus 1 across its seam; a curve rebuilt in its own space is itself; a rebuilt curves bound holds its gap everywhere; a curve on another domain is rebuilt on zero to one; a rebuild with bad arguments is refused; a fit spline is bounded against its polygon and its merged points; bad fit spline pieces are refused; a trimmed edge is refitted on it within its bound; a circular edge waits and bad asks are refused
+- `solidcore/crates/solidcore-ops/src/curve_knots.rs` (6): a repeated knot is removed one copy at a time; a knot the shape needs is not removed; a raised degree keeps the shape; a degree is lowered only within the certified tolerance; a raised arc stays on its circle; joints are the knots held as many times as the degree
+
+**kernel src**
+
+- `solidcore/crates/solidcore/src/nurbs/basis_adv.rs` (6): increase mult repeats inner knots; increase mult rejects degree that overflows signed index; increase mult rejects increment that overflows signed sum; derivs array refuses runaway derivative storage; derivs array budget includes vector metadata and square workspace; derivs array storage allocation fails softly
+- `solidcore/crates/solidcore/src/nurbs/basis_basic.rs` (8): derivs partition of unity and zero derivative sum; derivs bounded high orders preserve full output shape; global max stalled step is an error; span maxima shapes; reparam maps ends and inner; compatible tolerant merge and endless; make compatible rescales shorter range; make compatible huge degree is an error not a panic
+- `solidcore/crates/solidcore/src/nurbs/circle_deviation.rs` (4): concentric arcs are bounded by their closed form distance; arcs of one circle differing in extent are bounded by their end chord; an interior knot past the degree is refused; a bound does not depend on the weights scale
+- `solidcore/crates/solidcore/src/nurbs/crv_adv/p1.rs` (3): even spaced points; max second derivative of line is small; extensions keep the original curve
+- `solidcore/crates/solidcore/src/nurbs/crv_adv/p2.rs` (7): sum and difference; refine to knot vector keeps curve; reparam rat keeps shape; reparam weights equalises end weights; unbounded eval extends and wraps; remove knots deriv constraints keeps ends; huge degree and derivative order do not overflow
+- `solidcore/crates/solidcore/src/nurbs/crv_approx.rs` (4): num cpts table values; num cpts errors; arc fit errors; absurd cpt count is an error
+- `solidcore/crates/solidcore/src/nurbs/crv_basic.rs` (9): clones share storage until written; size arrays allocates zeroed exact storage; size arrays rejects overflow and over budget without inserting; size arrays reuses existing storage and preserves storage errors; accessors; counts are valid refuses mixed points and counts; degree and weight failures carry the values; num denom round trip; reparam
+- `solidcore/crates/solidcore/src/nurbs/crv_common.rs` (4): full circles close; partial arcs lie on circle; parallel tangents fail as typed input failures; non finite end angle is rejected
+- `solidcore/crates/solidcore/src/nurbs/crv_deviation.rs` (2): intervals that differ are bounded through the common ends; span bounds refuse what the distance refuses under their own name
+- `solidcore/crates/solidcore/src/nurbs/crv_fit/end_directions.rs` (4): the curve leaves along the start direction through every point; an end square to a plane runs along its normal the way the points leave it; the sense skips points within the tolerance of the ends plane; off the model the ends hold their directions and the normal equations hold
+- `solidcore/crates/solidcore/src/nurbs/crv_fit/p1.rs` (1): absurd degree is an error
+- `solidcore/crates/solidcore/src/nurbs/crv_fit/p2.rs` (3): interp hits points; func interp matches curve interp; absurd degree is an error
+- `solidcore/crates/solidcore/src/nurbs/crv_fit/p3.rs` (4): end derivs inherited keeps knots and checks storage; end derivs rejects degree and short estimates; high derivs is params at its parametrization; absurd counts are errors
+- `solidcore/crates/solidcore/src/nurbs/crv_fit/p4.rs` (3): approximation passes through the ends; no points is an input error; huge counts are rejected without overflow
+- `solidcore/crates/solidcore/src/nurbs/crv_fit/within.rs` (2): a leg a few roundings long is not called along its direction; the samples hold every span and need room
+- `solidcore/crates/solidcore/src/nurbs/crv_geom.rs` (5): tolerance kind flags round trip; arc length of circle line and freeform; polyline vertices lie on curve; polyline of degree one is its polygon; polyline zero tolerance gives up
+- `solidcore/crates/solidcore/src/nurbs/crv_nurb.rs` (7): curvature of unit circle is one; greville; reverse forms agree; type recognition; degen segments need arc length; maps; huge degree is an error
+- `solidcore/crates/solidcore/src/nurbs/crv_offset.rs` (3): bad tolerance and normal; sample count and degree are bounded; a cancel token ends the offset and an unfired one changes nothing
+- `solidcore/crates/solidcore/src/nurbs/crv_proportion.rs` (10): a line grows along itself from its pinned start; a straight cubic keeps each cvs share of its polygon; a curved cubic grows by the length asked; grown at its start the end stays; bad lengths and polygons are refused; a hooked cubic grows by the length asked; every extension reaches the length asked or is refused; a rational arc reaches the length asked; a tiny growth on a long curve is refused not skipped; the length enclosure holds closed forms
+- `solidcore/crates/solidcore/src/nurbs/crv_tool/p1.rs` (5): remove knot respects tolerance; decompose bez gives one segment per span; refine matches repeated insertion; huge degree is an error; extract seg over skipped tiny span is invalid input
+- `solidcore/crates/solidcore/src/nurbs/crv_tool/p2.rs` (6): the map follows the merge; make compatible common degree and knots; adj knots removes short last span; remove degen segs single segment is noop; remove segs removes the given segments and refuses others; huge degree is an error
+- `solidcore/crates/solidcore/src/nurbs/fit_arrays.rs` (2): signed access and blocks; huge sizes fail softly
+- `solidcore/crates/solidcore/src/nurbs/funcs_adv.rs` (4): refine keeps function; refine errors; product rescales shorter range; product degree limit
+- `solidcore/crates/solidcore/src/nurbs/funcs_basic.rs` (8): curve param out of bounds; curve short values is invalid input; curve sizing and compact; surface sizing; curve sizing rejects unrepresentable allocations without changing slot; surface sizing rejects unrepresentable allocations without changing slot; surface sizing checks the whole grid before allocating rows; oversized requests preserve existing functions and storage errors
+- `solidcore/crates/solidcore/src/nurbs/geom.rs` (6): normalize zero is geo error; angles; line plane and projections; segment distances; boxes; implicit plane
+- `solidcore/crates/solidcore/src/nurbs/index.rs` (2): signed access; storage sizes
+- `solidcore/crates/solidcore/src/nurbs/knots.rs` (7): periodic uniform knots are evenly spaced with the domain zero to one; joints are the inner knots held as many times as the degree; bounds and end params; validate clamped; short knot vectors error instead of panicking; wr24 degenerate clamped vectors rejected; wr24 valid and invalid vectors and extreme degree
+- `solidcore/crates/solidcore/src/nurbs/nurbs_crv.rs` (7): knots and multiplicities; fixup spreads close knots; eval at nan below p plus one control points is sm err; bezier segments reproduce curve; split and trim reproduce curve; split and trim keep a shared coordinate; stack basis eval is bit identical to the heap path
+- `solidcore/crates/solidcore/src/nurbs/spiral.rs` (6): fixed point count and hand; input errors; span limit reports incremented count; volume rejects control points above allocation ceiling; volume rejects knots above allocation ceiling; volume allocate and copy
+
+**kernel tests**
+
+- `solidcore/crates/solidcore/tests/subdivide_face_v_knots.rs` (1): one u knot and two v knots make six faces
+
+### scx-tess (154)
+
+
+**app kernel**
+
+- `crates/kernel/src/display_mesh_tests.rs` (3): an arc the chord tolerance already divides finely is left alone; a radius far below the tolerance keeps its chord facets; a face crowded with holes gets a coarser angle and bounded work
+- `crates/kernel/src/display_plan_tests.rs` (13): flat faces beside curved ones stay watertight and within the chord; holes touching at a point are watertight; render wireframes; a drill point apex leaves no zero area triangles; a half sphere from smlib is closed along its seam; display plans stay within the chord tolerance; an smlib torus stays within the chord tolerance; a hole far below the tolerance keeps its area; a thin lune whose chords cross meshes; a face bounded by two short arcs keeps an area to mesh; a small sphere void in a large block meshes; a ring touching itself at a vertex meshes strictly; a face whose edge cannot be sampled is left out and the rest meshed
+- `crates/kernel/src/mesh_memo_tests.rs` (1): a placed copy is planned as its original moved
+- `crates/kernel/src/native/preview.rs` (1): native preview is finite and budgeted before meshing
+- `crates/kernel/src/step_in/records_tests.rs` (2): a spline face imported with coarse distance accuracy meshes; a small cylinder imported with coarse distance accuracy meshes
+- `crates/kernel/src/step_in/tests.rs` (6): parallel curved import keeps face colours and exact display meshes; ap242 tessellated part keeps assembly placement; ap242 tessellated part maps coordinate indices; ap242 unreadable tessellation warns with product name; later instances show the first instances mesh placed; hostile boundaries mesh in bounded time
+- `crates/kernel/src/tests.rs` (2): ray meets exact bounds culls misses and keeps hits for solid and mesh; a panic the mesher catches counts as guarded
+- `crates/kernel/src/thread_display_tests.rs` (1): write thread step
+
+**kernel src**
+
+- `solidcore/crates/solidcore/src/query/tess.rs` (6): constructor and types; drivers; attributes copy; flat plane builds one node; implant without poly brep is null pointer; a poly brep without a face is the callers and named
+
+**tess (solidcore-tess, nurbs-grid-mesh)**
+
+- `solidcore/crates/nurbs-grid-mesh/tests/mesh.rs` (10): covers exactly the region inside a loop facing the normal; cuts a hole and turns every triangle over when reversed; takes loops either way round; spaces grid lines so a cell strays no more than the tolerance; a trimmed bumpy face stays near its surface; a rational cylinder lands on its radius; finds a point on the surface again from a nearby seed; refuses bad input by name; a reflex corner on an ears edge is not cut across; a cut cell is triangulated facing the surface
+- `solidcore/crates/solidcore-tess/src/curve.rs` (4): a curves points stay within the tolerance and end on its ends; a straight spline is one chord and a bad interval is refused; a closed curve starts from four segments; a closed curves points close on themselves and sag within tolerance across the seam
+- `solidcore/crates/solidcore-tess/src/eval.rs` (2): the basis is the kernels; partials and parameters are the kernels
+- `solidcore/crates/solidcore-tess/src/hash.rs` (1): fixed and spread
+- `solidcore/crates/solidcore-tess/src/iso.rs` (8): a boxs lines are at their parameters and end on its edges; lines stop at a hole; a cylinders lines sag within the tolerance; a whole spheres lines are one run each; a half spheres lines stay on its half; a pocketed spheres lines lie on it; the tolerance is the plans for the bodys size; a concave necks lines lie on its triangles
+- `solidcore/crates/solidcore-tess/src/lib.rs` (3): planar region triangulation keeps holes; planar region triangulation clips crossing and overlapping holes; a plans surfaces are built and read through this crate
+- `solidcore/crates/solidcore-tess/src/mesher/cdt.rs` (5): square with a hole keeps its boundary; crossing loops are refused unless lenient; a flat disc keeps its rim and has no slivers; lattice seeds are equilateral and clear of the boundary; coordinates that underflow are taken as zero
+- `solidcore/crates/solidcore-tess/src/mesher/coons.rs` (4): trapezoid is tiled exactly; the interior level is the larger sides and the sparser side steps down; five corners is not a coons patch; a blend folding beside a short side is refused not overlapped
+- `solidcore/crates/solidcore-tess/src/mesher/cutgrid.rs` (6): a disc is cells and a band; a square with a hole; a curved triangle in a stretched metric; a square with a hole and its traces; nothing kept is refused; segments meet boxes
+- `solidcore/crates/solidcore-tess/src/mesher/edges.rs` (3): circle edges are within tolerance and end on vertices; edges are split to the side length and turn; edge nodes carry their parameters on both faces
+- `solidcore/crates/solidcore-tess/src/mesher/grid.rs` (5): grid and strips tile the box exactly; a pole side is a two node chain; straight faces are one strip; a strip splits its quads alike when its nodes are off by rounding; not a quad
+- `solidcore/crates/solidcore-tess/src/mesher/mesh_tests.rs` (16): an edge at the node budget keeps its existing boundary; two faces splitting one side put one node on its edge; a plate a ball sinks into has no needles on the mesh path; a short cylinder keeps both rims when its vertices have a larger tolerance; a pole ring is even round the pole in 3d; a loop collapsed at a pole bounds no area on the mesh path; a loop collapsed at a pole with the patch on its left is refused; an all pole loop is refused when one point and left to its nodes when spread; a sliver narrower than the reach is meshed by its boundary nodes; a tiny open patch within the reach is never given an empty plan; an open patch with a span under a billionth of its domain is never given an empty plan; a pole run at two points is fanned evenly; a pole run at more points than inner nodes is fanned; a pole run bending toward its ring is not fanned over itself; a pole run at two points needs an inner ring node; a pole ring is moved only off a boundary it meets
+- `solidcore/crates/solidcore-tess/src/mesher/motorcycle.rs` (4): a convex face has no traces; a hole sends four traces to the outside; an l is cut at its reflex corner; traces meet head on and never cross
+- `solidcore/crates/solidcore-tess/src/mesher/pieces.rs` (2): a cross cuts a square into four; no segments no cut
+- `solidcore/crates/solidcore-tess/src/mesher/poles.rs` (2): the pole classifier is asked once per iso line; a node past the range is clamped within the tolerance and refused beyond
+- `solidcore/crates/solidcore-tess/src/mesher/sag.rs` (1): the pole question is asked once per node
+- `solidcore/crates/solidcore-tess/src/mesher/size.rs` (4): a cylinder is sized by its radius; a flat spline is planar and a bent one is not; a tiny radius does not shrink the side below the floor; a plane has no size cap
+- `solidcore/crates/solidcore-tess/src/mesher/surface.rs` (2): primitives evaluate like the record; transformed and mirrored bodies evaluate like the record
+- `solidcore/crates/solidcore-tess/src/mesher/tangle.rs` (1): crossing chords are found and touching ones are not
+- `solidcore/crates/solidcore-tess/src/mesher/tests.rs` (20): trace seeds grade from one end to the other; thinned grid lines stay within the cap; loops touching at a shared vertex bound the face; a curved face crossing itself is filled on its surface; a face filled leniently is named in the stats; a face untangling cannot resolve is filled leniently and named; sag refinement across an inflection ends without slivers; sag refinement keeps a displaced flat boundary without splitting; sag refinement keeps displaced cylinder rims and reports their gap; an edge stopped at its depth bound is named within its tolerance; a face whose refinement reaches its bound is named with its sag; a face whose surface does not evaluate is refused through plan; an edge that cannot be sampled refuses both its faces by name; a face with a loop of fewer than two nodes is refused naming the loop; a sliver whose vertices come twice is still drawn; crossing refinement keeps the crossing parameter near an end; near end crossings part in one round on forward and reversed uses; two faces report one crossing event despite metric rounding; terminal touch keeps a strictly interior near end node; a thin half torus is sized by its edges not its vertices
+- `solidcore/crates/solidcore-tess/src/mesher/uv.rs` (3): divides the turn but not the straight direction; a quarter turn is read from the surface not the parameter; divides with the ends exactly
+- `solidcore/crates/solidcore-tess/src/par.rs` (2): keeps order and errors; a panicking item is that items error
+- `solidcore/crates/solidcore-tess/src/plan.rs` (2): a transformed plan evaluates to the moved points; evaluate uses fixed points and drops bad indices
+- `solidcore/crates/solidcore-tess/src/simplify/tests.rs` (5): a sphere comes down to each target within its error; a flat sheet keeps its outline; unused welded vertices need no collapse state; indexed facets weld in corner order; simplify timing
+- `solidcore/crates/solidcore-tess/src/weld_symbol.rs` (2): matches the kernel function; refusals are errors
+- `solidcore/crates/solidcore-tess/tests/pole.rs` (2): a pole of order two or three has the exact limit normal per triangle; a pole across a closed spline s end has the limit normal between its corners
+
+### scx-mass (115)
+
+
+**app kernel**
+
+- `crates/kernel/src/body_lump_tests.rs` (1): curved internal void and disconnected material keep analytic volume
+- `crates/kernel/src/measure.rs` (7): mass alone is the full measure; a tool among the bodys vertices is not apart without measuring; bodies among each others vertices are not joined apart without measuring; ring volume does not depend on placement; a large radius face s centre of mass is inside the body; measure many matches sequential bit for bit; measure mass many matches sequential bit for bit and propagates errors
+- `crates/kernel/src/tests.rs` (2): measure of a body with many faces; perf measure 5000 faces
+
+**solidcore-ops**
+
+- `solidcore/crates/solidcore-ops/src/measure.rs` (28): closest faces of nested cylinders are their radii apart; closest faces keep their trimmed boundaries; a box edge gap samples distances and normals; a face distance is to the trimmed face; a pick names the record s entity; a batch refuses an unsure region point by point; a cavity s normals point into the cavity whatever its surfaces; point normals face out of material in record order; batched point normals skip unrelated partitions; classify points with normals resolves boundary hits beyond strict zone tol; boundary points on a partition edge reach the exterior face; degenerate and unsure are typed; a partition has no outward normal; a box faces and edges measure their closed forms; a box face square to a direction is found at its level; face and edge measures refuse an index past the lists; an l block tensor holds its negated product; outline cuts of a sphere with a hole are the contour s closed form angles; outline cuts of a hole seen off axis are exact inside its rims; outline cuts of a cut cone keep only its own silhouette; outline cuts at a vertex cut once; outline cuts keep a rim where the faces meet smoothly; outline cuts refuse what they cannot read; adjacency is a boxs topology; edge samples run from start to end; face loops are the outer loop then the holes; rim edges are the edges with the set on one side; curve arc length and 2d polyline ops wrappers round trip
+- `solidcore/crates/solidcore-ops/src/tests.rs` (1): a volume accuracy is the kernels to refuse
+- `solidcore/crates/solidcore-ops/tests/measure.rs` (25): a box mass properties are its closed form; a box classifies many points as each alone; a box locates points as it classifies them; a box own order names its picked edges; a box edge largest gap is its largest sample; a box checks the same in either scope; a batch of face distances matches one face at a time within its reach; a ray beside a box is nearest the edge it passes; a ray through a tube hits its nearer side with the face and uv; a ray through a tube hits both sides nearest first; a line meets each kind of face on its exact surface both ways; a line lying on a face is left out of its hits; a ray through a sphere hits its near side; a ray at a box hits the face whose plane it crosses first; a ray through a box edge hits one of its two faces on the edge; a ray through a box edge or corner hits every face there once; a box face holds the points on it and no others; points above a sheet and past its edge read their height off its surface; points round a closed surface read their distance across its seam; points beside a surface read none; face surface gaps refuse hostile input; a fired ray meets the exact face edge or nothing; edge points spread evenly inside an edge and refuse a bad count; line helpers make unit choose the nearer meeting and measure across; a body of unknown naming is refused by the check
+
+**kernel src**
+
+- `solidcore/crates/solidcore/src/mass/integrator/properties.rs` (13): vector attribute subclasses supply mass values; trims a period round a closed spline are moved onto its range; face area makes missing uv trims on the callers brep; a missing link of the callers body is refused by name; a non finite trim point is refused by name; a constant is integrated exactly; a body with no material measures its area and its centroid; a solid has no sheet faces; a fin inside the material is counted once; merged cubes area counts solid void faces only; a partition is no part of the area; prepared measures match the mutable ones bit for bit; prepared measures ask for a missing trim
+- `solidcore/crates/solidcore/src/mass/loop_area.rs` (4): a far thin quarter annulus decides around its closed form; a loop of zero area stays undecided; a nan point decides nothing; a remembered loop area is the certificate
+
+**kernel tests**
+
+- `solidcore/crates/solidcore/tests/curve_owner_zone_tol.rs` (1): an unowned copy is measured at the system tolerance
+- `solidcore/crates/solidcore/tests/fork_099cf96_exact_class_cases.rs` (1): the grading refuses a wrong volume and a wrong kind
+- `solidcore/crates/solidcore/tests/fork_b9d6a72_equal_area_wedges.rs` (2): the sharp wedge takes off the circle s area; the twisted wedge takes off the circle s area at every plane station
+- `solidcore/crates/solidcore/tests/issue_1570_transform_matrix.rs` (1): issue 1570 shear keeps the volume
+- `solidcore/crates/solidcore/tests/issue_18325_iso_drop_exact_ends.rs` (1): an exact iso drop measures its quality on the exact line
+- `solidcore/crates/solidcore/tests/issue_2015_helpers.rs` (1): default mass helpers match empty attributes and the boxs closed form
+- `solidcore/crates/solidcore/tests/issue_2091_precise_volume_spans.rs` (4): multispan face holds tight accuracies; a long face costs linearly in its knot spans; a non finite accuracy is refused; a dense grid face costs few evaluations per cell
+- `solidcore/crates/solidcore/tests/issue_2356_smooth_interior.rs` (1): corrected station jets cancel measured jumps including equal area rows
+- `solidcore/crates/solidcore/tests/issue_2972_volume_sign_enclosure.rs` (8): a box and its inside out twin decide their signs; a sphere is enclosed across its seam and poles; face areas are enclosed one face at a time; a face area is enclosed relative to itself in one refinement; a sphere closed along its pole decides; solids touching along an edge pair their sides; a gap as large as the volume leaves the sign undecided; a face without a nurbs form is an error not a sign
+- `solidcore/crates/solidcore/tests/issue_2978_local_reach_beside_nets.rs` (1): a top moved down and tilted holds its height over the centroid
+- `solidcore/crates/solidcore/tests/issue_383_tangent_torus_volume.rs` (1): issue 383 box and tangent torus volumes
+- `solidcore/crates/solidcore/tests/precise_area_holds_its_accuracy.rs` (1): quarter annuli hold every requested accuracy
+- `solidcore/crates/solidcore/tests/wr493_class_proofs.rs` (1): ss plane sph area is the area its edges bound
+- `solidcore/crates/solidcore/tests/wr507_508_transform_matrix_tolerances.rs` (1): a scaled body is measured the same whether or not another body was made
+
+**app smlib**
+
+- `crates/smlib/src/core/measure_tests.rs` (8): mass properties match the closed forms; is one solid; is a manifold solid; edges lie on their faces; a valid box passes level 2; hostile numbers are refused; a sealed void measures its volume; a sheet hung on a solid counts in the area
+- `crates/smlib/src/measure.rs` (1): bad accuracies are errors
+
+### scx-check (113)
+
+
+**app kernel**
+
+- `crates/kernel/src/history_tests.rs` (1): check refuses a history that does not describe the body
+- `crates/kernel/src/placement_tests.rs` (1): mirrored bodies read back from their records valid
+- `crates/kernel/src/record_eval_tests.rs` (1): hostile records never panic the geometry check
+- `crates/kernel/src/step_in/tests.rs` (13): an imported part is planned once for its check and its display; a spline face whose control net steps back within the tolerance imports checked; a part smlibs check fails is reported at import by name; a placement that scales a part is checked as placed; a stopped import stops in the check; the end of an imports check wakes once and not before; an import with no check wakes nothing; a part placed twice rigidly is checked once and counted twice; the check runs after a shared import returns and reports when done; the checks report in read order whatever the threads; validator catches broken files; knot multiplicities are checked before they are expanded; a cylinder whose circles start a hair apart gets a seam that passes the check
+- `crates/kernel/src/tests.rs` (1): orientation mesh reuses missing face check at matching tolerance
+- `crates/kernel/src/validation.rs` (6): a step is checked only under each step; a detached check stops with the work that detached it; a failing check stops with the work and names each failed test; the mode reaches the kernels worker threads; a body the check refuses is refused at the step or at the end; modes are named as they are saved
+
+**solidcore-ops**
+
+- `solidcore/crates/solidcore-ops/src/tests.rs` (3): a failed check reports its lines; check solid names the test a body fails; pcurves of malformed records are refused as invalid
+- `solidcore/crates/solidcore-ops/tests/check_cost.rs` (2): a holed plates check classifies each seam in closed form; a decoded holed plates check bounds its trims in closed form
+
+**kernel src**
+
+- `solidcore/crates/solidcore/src/topology/brep/validation/assert_valid.rs` (10): an edge use end without vertex is a typed failure; warning is not a failure; failed assert valid with only a warning is invalid; a pointer pass that writes nothing is not run again; a check of faces without trims leaves their trims and tolerances; a reversed end is reported not repaired; a face checked on a standing copy leaves the pass whole; a first check on faces without trims runs one pointer pass; face34 edges that only share a vertex are not partially coincident; face34 edges that share a stretch stay partially coincident
+- `solidcore/crates/solidcore/src/topology/brep/validation/assert_valid/edge.rs` (3): wr 668 edge ends read the faces tangency; binormal bodies check as before; kept binormals are the evaluated ones
+- `solidcore/crates/solidcore/src/topology/brep/validation/assert_valid/seams.rs` (1): vertex face gap is not the ideal corner displacement
+- `solidcore/crates/solidcore/src/topology/brep/validation/assert_valid/tangent_sections.rs` (8): a plane within the contact tolerance of a cylinder is read past its band; a plane dipping past the contact tolerance keeps the first step; faces that never part keep the first step; small cylinders and split overlaps within the contact tolerance are read past their band; small cylinders and split overlaps past the contact tolerance keep the first step; a face crossing a non tangent neighbour keeps the first step; the order read is the side past the band; a neighbouring edge whose box fails keeps the first step
+- `solidcore/crates/solidcore/src/topology/brep/validation/pointers.rs` (18): issue 891 exact trim is not straightened; the reversal test reads before it writes; an edge end off its vertex reports the gap and the tolerance; vertex ball cannot reach a separate wire edge; distinct boundary ids in the edge zones are local neighbours; widening a vertex does not expand its neighbourhood to the opposite face; inconclusive exclusion queries preserve operational errors; unevaluable separate curve reports each uncertain vertex and continues; incident curve end touching a separate face interior is local; issue 891 kernel fix keeps the exact trim; a curve on surface has no certified box and counts as reaching; a curve with only a sampled box counts as reaching; a ball on the axis of a round wall is proved clear of the wall; a ball at the centre of a rim is proved clear of the rim; a surface without a cell box is clear only by its whole box; wr446 validation does not make uv trims; wr446 all trims present is inert; wr446 no trims is unchanged
+- `solidcore/crates/solidcore/src/topology/brep/validation/wide_vertices.rs` (9): a vertex whose move does not fit is left as it was; a body inside the limit is unchanged; ends within measures each end against both tolerances; ends within sees a trim end off its vertex; a kept move spreads its edges tolerances; a move refused after its tolerances spread is put back; a vertex past the ratio limit is accepted only where its ball clears other topology; the limit itself is outside; a cancelled pass returns cancelled and puts everything back
+- `solidcore/crates/solidcore/src/topology/integrity.rs` (1): a box is intact and a stale end pair is reported
+
+**kernel tests**
+
+- `solidcore/crates/solidcore/tests/assert_valid_level0_helpers.rs` (6): assert no periodic jump flags a control polygon crossing the period; seam edgeuses run on a natural boundary; a repeated control point does not hide a later dog leg; check pointers fails on a broken mate link; face37 fails when the outer loop is not first; the downward face use of a box face has its side outside the surface
+- `solidcore/crates/solidcore/tests/check_memo_incremental.rs` (4): plates with holes check the same incrementally; another body tolerance is tested again; moving one hole leaves the other vertices clean; every vendored body checks the same incrementally
+- `solidcore/crates/solidcore/tests/curve_assert_valid.rs` (1): hermite curve
+- `solidcore/crates/solidcore/tests/face37_winding_hulls.rs` (1): plates with holes check the same with and without the winding hulls
+- `solidcore/crates/solidcore/tests/face_turn_over.rs` (1): a sheet turned over faces the other way and stays valid
+- `solidcore/crates/solidcore/tests/integrity_public_outputs.rs` (1): every public brep output passes the integrity check
+- `solidcore/crates/solidcore/tests/issue_1419_brep_check.rs` (4): valid bodies report no failures at level 2; invalid vertex tolerances are still refused; mutated bodies report exact lines; moved sphere pole reports upstream lines
+- `solidcore/crates/solidcore/tests/issue_1584_check_brep_naming.rs` (4): array import without uv curves checks valid with keys; array import checks valid without keys; caller keyed copy checks valid; caller body without keys is checked under the default identities
+- `solidcore/crates/solidcore/tests/issue_1945_fork_1207_step4.rs` (1): step4 checks the same with and without the curve analysis shortcuts
+- `solidcore/crates/solidcore/tests/issue_1954_wr382_wire_check.rs` (1): whole body check rejects only the under radius wire with wr382
+- `solidcore/crates/solidcore/tests/issue_2013_brep_check_warnings.rs` (1): check brep refuses an unknown naming
+- `solidcore/crates/solidcore/tests/issue_2568_curve_analysis_shortcuts.rs` (1): every vendored body checks the same with and without the shortcuts
+- `solidcore/crates/solidcore/tests/issue_2621_m16_groove.rs` (1): issue 2621 m16 groove at every phase passes the check
+- `solidcore/crates/solidcore/tests/issue_431_check_toothed_plate.rs` (1): toothed plate checks clean at level 2
+- `solidcore/crates/solidcore/tests/wr_450_box_minus_rational_cylinder.rs` (1): wr 450 box minus rational cylinder is valid
+
+**app smlib**
+
+- `crates/smlib/src/check.rs` (2): a stopped token stops an owned check and never a shared one; a box is valid at every level
+- `crates/smlib/src/core/measure_tests.rs` (3): check refuses only an unknown naming; checks valid; a vertex off its edges fails the check
+- `crates/smlib/src/tests.rs` (1): a stopped call ends at its next check and holds up nothing
+
+### scx-local (113)
+
+
+**app kernel**
+
+- `crates/kernel/src/coplanar_tests.rs` (1): a step round tripped rounded box joins a plate extending past its fillets
+- `crates/kernel/src/drawing_centre_mark_tests.rs` (1): a centre line extends both ends of projected points
+- `crates/kernel/src/splitface.rs` (1): picked faces of a bent sheet split as they are not extended
+- `crates/kernel/src/surface_extend.rs` (9): a planar extension is unchanged; a cylinder strip extended along its axis and around; an extruded cylinder strip continues on its cylinder; a bspline extended naturally; extended back to the surfaces bounds; a sheet of tangent faces grows face by face; a crease grows only when both edges are picked; extends up to every face of a whole body; hostile requests are refused
+- `crates/kernel/src/surface_trim.rs` (1): a short sheet is extended to meet
+- `crates/kernel/src/surface_untrim.rs` (8): plate with three holes untrimmed to its rectangle; a trimmed cylinder face is restored to its full span; a trimmed cone face is restored to its span; a torus face cut at one side is restored whole; a free form face is restored to its surfaces bounds; an imported step face is untrimmed; in place untrims a surface and copies a solids face; hostile inputs are refused
+- `crates/kernel/src/surfaces.rs` (1): extend a planar surface
+
+**solidcore-ops**
+
+- `solidcore/crates/solidcore-ops/src/extend.rs` (5): the quarter cylinder continues along its axis as itself; round the axis tangent is the mirrored spline; an edge list out of id order extends the side asked; the corpus quarter cylinder continues as the rig measured; a rounding sized distance is no effect
+- `solidcore/crates/solidcore-ops/tests/curve_extras.rs` (1): a hooked cubic extended keeping proportion has the length asked
+- `solidcore/crates/solidcore-ops/tests/extend_dispatch.rs` (5): one face is extended as that face; pieces of one surface are extended as that surface; coplanar faces are extended as one plane face; a curved face and the planes beside it are extended as one side; a sheet no route fits is refused with its reason
+- `solidcore/crates/solidcore-ops/tests/extend_plane.rs` (8): the flat skin is a plane face; each edge of a flat skin extends by five mm on its side; each edge of a trapezoid extends with its neighbours carried along; a curved edge is offset and its neighbours meet it; a neighbour along the picked edge s line is refused; every continuation of a plane is the same; a plane face that is its whole box grows its plane; a sub resolution extension of a whole plane face has no effect
+- `solidcore/crates/solidcore-ops/tests/extend_split_sheet.rs` (3): the arch is two faces split at its join; the arch top grows whole from either face; a sheet whose faces are not one surfaces pieces is refused
+- `solidcore/crates/solidcore-ops/tests/kernel_cases.rs` (6): all hole untrim restores the analytic area and preserves its operand; an untrim face index past the record cannot satisfy a refusal; split body replays own extended face; extend sheet replays the quarter cylinder; extend sheet preserves edge order distance and operand; extend sheet metadata and refusal are distinct
+
+**kernel src**
+
+- `solidcore/crates/solidcore/src/blend/identify_fillet.rs` (2): iso curves in neither direction are an input check; issue 2009 radii solve takes no value from a failed guess
+- `solidcore/crates/solidcore/src/topology/brep/side_extend.rs` (3): the legs arch is two planes and a curved top; the whole top rises from the arc or a leg; a legs outer edge is refused
+
+**kernel tests**
+
+- `solidcore/crates/solidcore/tests/delete_inner_loop.rs` (2): deleting every hole gives the outer area and a clean brep; a hole edge takes its attribute with it
+- `solidcore/crates/solidcore/tests/extend_short_arc_long_rulings.rs` (2): a short arc extends along long rulings on its cylinder; a small arc extends far beyond its size on its cylinder
+- `solidcore/crates/solidcore/tests/faces_continue.rs` (1): a hole s pieces continue and nothing else does
+- `solidcore/crates/solidcore/tests/fork_a96ce9f_offset_faces.rs` (1): a face without blends moves as the local operation moves it
+- `solidcore/crates/solidcore/tests/fork_eb883ad_keep_features.rs` (17): the boss in the band is kept; a band short of the feature leaves it; cylinders keep their pinned volumes; prisms keep their pinned volumes; transposed pins lie within their sums rounding of the references; cones keep their pinned volumes; cone pit volume at the default accuracy is converged; a boss leaning past the angular tolerance is refused as the fork; a leaning boss clear of a rim round is left alone; an upright boss clear of a rim round is left alone; a leaning boss on a rim round is refused; a boss astride the contact line is refused as the fork; a pocket astride the contact line matches the fork; walls are read from one copy per body; crease pieces are classified on one snapshot per copy; a boss beside one chain is not reached by another chain s round; a leaning boss beside one chain is not reached by another chain s round
+- `solidcore/crates/solidcore/tests/issue_1061_moved_boss_top_extends_cylinder.rs` (1): issue 1061 moved boss top is exact with exact mate edges
+- `solidcore/crates/solidcore/tests/issue_1442_local_operation_offset_status.rs` (2): issue 1442 local operation passes on the offset status; issue 2615 local operation names the walls that touch
+- `solidcore/crates/solidcore/tests/issue_1462_boolean_family_attributes.rs` (1): plain remove faces clears the deleted face attributes
+- `solidcore/crates/solidcore/tests/issue_1462_split_attributes.rs` (1): local operation keeps every face origin
+- `solidcore/crates/solidcore/tests/issue_1795_extended_edges_mated.rs` (1): shell with an unmated edge closes under wr344
+- `solidcore/crates/solidcore/tests/issue_1875_local_operation_marks.rs` (2): the moved face keeps the mark of the face it moves; each moved face keeps its own mark
+- `solidcore/crates/solidcore/tests/issue_1952_extended_rail_end_unsolved_section.rs` (1): issue 1952 every box rounds
+- `solidcore/crates/solidcore/tests/issue_2370_keep_features_band_clear_of_boss.rs` (4): solidcraft body rounds clear of the boss; solidcraft body rounds clear of the boss default fixes; primitive body rounds clear of the boss; primitive body with a hole rounds clear of the boss
+- `solidcore/crates/solidcore/tests/issue_2393_extended_offset_tiny_approx_tol.rs` (2): an effectively zero approx tol is refused naming it; the fixture tolerance offsets a sphere to the concentric sphere
+- `solidcore/crates/solidcore/tests/lazy_analytic_nurb.rs` (1): an offset extends a lazy base as a made one
+- `solidcore/crates/solidcore/tests/offset_shell_extrusion_extend.rs` (2): inset by the rounds radius is refused naming why; inset past face 2s radius is refused naming its largest wall
+- `solidcore/crates/solidcore/tests/wr460_untrimmed_rails.rs` (2): wr460 rounded box top loop is kept; wr460 chamfered box top loop is kept
+- `solidcore/crates/solidcore/tests/wr598_delete_vertex_seam_iso_curve.rs` (3): wr598 seam curve deleted joins; wr598 line deleted into seam curve joins; wr598 bspline survivor joins a line without its nurb
+- `solidcore/crates/solidcore/tests/wr605_ring_fillet_fixtures.rs` (2): defillet ring fillet removal leaves cube and boss; nurb fillet ring fillet removal takes material away
+- `solidcore/crates/solidcore/tests/wr_530_local_operation_loose_tangent_edge.rs` (2): wr 530 moved boss wall beside its round is refused as its seam opened; wr 530 turned and raised piece beside its coplanar twin is refused as loose
+- `solidcore/crates/solidcore/tests/wr_530_local_operation_step_walls.rs` (4): wr 530 step up on a split block top is built; wr 530 step up and down on a split block top is built; wr 530 step on the imprinted piece is built; wr 530 boss wall beside a torus round is refused as reach uncertified
+- `solidcore/crates/solidcore/tests/wr_534_local_operation_moves_a_face_far.rs` (1): wr 534 far moved top closes
+- `solidcore/crates/solidcore/tests/wr_566_local_operation_closes_a_wall.rs` (2): wr 566 low top up onto the high top closes the wall; wr 566 high top down onto the low top closes the wall
+
+**app smlib**
+
+- `crates/smlib/src/core/trim_tests.rs` (1): hostile extend arguments are refused
+
+### scx-ssi (110)
+
+
+**kernel src**
+
+- `solidcore/crates/solidcore/src/intersect/adv_surface_intersector.rs` (10): audit 483 singularity alignment skips a failed angle; crossing start is traced both ways; construct defaults; dupin kinds; plane against saddle is singular; singular start uses the only inside direction when fixed; singular start uses the nearest first inside direction when fixed; singular start still takes a later inside direction when fixed; add sing dir dedupes and bounds; add sing dir keeps close branches
+- `solidcore/crates/solidcore/src/intersect/adv_surface_intersector/tangent_contacts.rs` (3): an inconclusive contact comparison uses the distance check; solve4 solves and rejects singular; cpp min max keep operand order
+- `solidcore/crates/solidcore/src/intersect/surface_intersector/p1.rs` (15): compute curve type judges a curve with a singular midpoint elsewhere; compute curve type with parallel normals and no curvatures is tangent; user pointers follow copies; default point; assign skips unused entries; construct two planes; an unbounded cone scales by its base circle; an extrusion scales by its profile over an unbounded sweep; a surface that cannot be measured leaves the other one; lists and reverse; empty reverse is null pointer; is point on start point accepts a real distance; flush needs knots; wr52 is point on curve nondegenerate drop failure; wr52 valid curves and tsect span parity
+- `solidcore/crates/solidcore/src/intersect/surface_intersector/p2.rs` (5): a law point with no delta step keeps the last tries failure; crossing point of two planes; flush single and traced points; unique points; plane boundary test of perpendicular planes is unknown
+- `solidcore/crates/solidcore/src/intersect/surface_intersector/p3.rs` (11): a point on a regular boundary away from the corner is not the pole; next point from a tangent point back to the corner is good; next point outside the domain is sm err; next point clipped to zero is a boundary hit; test point snaps to end point; test point needs a previous point; test point on boundary is done; update rejects alias; a crossing curve along the boundary of a deferred contact gives way to it; find boundary start points with a far box finds nothing; a boundary curve ending at a knot inside the domain is intersected over its interval
+- `solidcore/crates/solidcore/src/intersect/surface_intersector/p4.rs` (12): closed extensions share the gap as when the first closes; closed extensions never cut into the traced curve; closed extensions within half keep the first and halve the second; trace with points is traced back; unknown start point traces nothing more; trace steps are bounded by the start point loop budget; linked start point is rejected; point intersection needs points on both surfaces; a reentrant override that loses the start point is the callers; law intersection needs two offset surfaces; interior curves reject self intersection and skip near pairs; a span snapped during step growth on a sphere is certified
+- `solidcore/crates/solidcore/src/intersect/surface_intersector/p5.rs` (6): grazing corner entering the other surface needs more work; grazing without coincident corners needs more work; do intersection bounds its start point loop traces; do intersection keeps the tree build error as its cause; a closed ribbon crosses itself once and its seam is no crossing; a crossing on the seam line is kept
+- `solidcore/crates/solidcore/src/intersect/surface_intersector/singular_splits.rs` (3): a split piece s deviation covers its move from the parent; a rational piece is kept only as the parent s restriction; a refused singular split restores the parents exactly
+- `solidcore/crates/solidcore/src/intersect/surface_intersector/sphere_span.rs` (9): a span whose uv image leaves the curve is not certified; a net that is only c0 at a double knot is refused; a plane is not a sphere; a span zigzagging in u next to a pole turns back; the sign test holds either side of the vertex; a zigzagging chain next to a pole is refitted monotone; a chain whose points run back in u keeps the turn at the joint; a cancelled fit is cancelled not refused; a refit off the 3d curve is refused
+- `solidcore/crates/solidcore/src/intersect/surface_intersector/tangent_curves.rs` (1): a contact where the surfaces do not meet is no node
+- `solidcore/crates/solidcore/src/intersect/surface_intersector/tangent_tracer.rs` (1): the probe continues only where the surfaces meet
+
+**kernel tests**
+
+- `solidcore/crates/solidcore/tests/issue_2136_cooperative_cancellation.rs` (1): ssi marched torus cylinder parity and cancellation
+- `solidcore/crates/solidcore/tests/issue_394_ssi_tangent_contact_points.rs` (5): issue 394 finds the paraboloid apex; issue 394 finds the four points; a distant c0 knot preserves nearby distinct contacts; issue 394 finds the y23 tangential point; isolated contact near a crossing curve is retained
+- `solidcore/crates/solidcore/tests/issue_395_tangential_contact_corpus.rs` (2): issue 395 tracer covers every contact curve; issue 395 point contacts found by wr74
+
+**app smlib**
+
+- `crates/smlib/src/ssi.rs` (2): bad input is an argument error; a plane through a spheres centre is a great circle
+- `crates/smlib/tests/ssi_corpus.rs` (5): every case parses and cites its source; the truth itself passes; python number formatting; parity with python scorer; solidcore global intersect at 1e 6
+
+**ssi crates**
+
+- `solidcore/crates/solidcore-ssi/src/lib.rs` (2): a great circle through the poles; engines share one entry point
+- `solidcore/crates/solidcore-ssi/src/patch.rs` (1): patch parameters are the surfaces
+- `solidcore/crates/ssi/src/algebraic.rs` (1): a null vector of points on a sphere is the sphere
+- `solidcore/crates/ssi/src/intersect.rs` (1): an arc that runs back along itself is its way out
+- `solidcore/crates/ssi/src/surface3.rs` (2): analytic feet are critical points; nurbs closest beats dense sampling
+- `solidcore/crates/ssi/src/taylor.rs` (2): gate fig1a singular point; a window past the square matches the polynomial
+- `solidcore/crates/ssi/src/trace2d.rs` (5): a minimum and a saddle are found with their index; g along a segment and raised keeps its values; an edge factor divides out exactly; a critical point on a corner is the cells; a sweep solves every point to a root of g
+- `solidcore/crates/ssi/tests/intersect.rs` (5): bezier pieces reproduce the bspline they came from rational and clamped or not; bodies that do not meet give no curve and one inside the other none either; patches on one plane meet in the boundary of the region they share; a plane 5e 15 under a spheres pole cuts its loop of radius 1e 7; a plane 1e 14 over a paraboloids apex cuts its loop of radius 1e 7
+
+### scx-record (99)
+
+
+**app kernel**
+
+- `crates/kernel/src/backend/mod.rs` (1): a body exports as its record and imports back
+- `crates/kernel/src/continuity_order.rs` (1): labels are words and tips are their own
+- `crates/kernel/src/form_cell.rs` (1): a refusal is kept unless the record gave a form before
+- `crates/kernel/src/measure.rs` (1): mass properties are cached per record and reset on move
+- `crates/kernel/src/native.rs` (5): native solids keep geometry metadata and later modelling; the encoding is the bytes of the record as a json value; malformed native geometry is bounded and never panics; a kernel body past the file item budget is taken and a file of it refused; native preserves face appearance and authored boundaries
+- `crates/kernel/src/native/metadata.rs` (1): independent certificate records preserve all variants
+- `crates/kernel/src/native/smlib_import_tests.rs` (5): numbering a cylinder operand needs no geometry export; revolutions keep their analytic volume; smlib results go back into smlib; a cavity comes back from smlib; a cone apex comes back measuring as it went
+- `crates/kernel/src/record_eval_tests.rs` (15): one defect fixtures on forms are refused; a pcurve a rounding short of its edge is read at its end; geometric defects are refused by record; frames planes placements and apexes are the kernels; a hole beside the seam lies in its face turn; a loop through a pole closes its turn from the seam; a face box reaches its boundary extremes; a point beside a pole is one within its reach; analytic partials are the derivatives of the order below; curve jets are exact on every record; the flux of p over 3 out of a tetrahedron is its volume; a whole turn a rounding short of a quarter line has its form from it; a disc scaled and sheared is a plane bounded by an ellipse; a plane through points stays importable after successive rigid turns; aligned to frame turns coaxial surfaces onto one quarter grid
+- `crates/kernel/src/record_tests.rs` (2): clockwise loops and a circle of arcs keep their numbers; a new edge meets whole faces
+- `crates/kernel/src/step_in/records_tests.rs` (9): records build the bodies the step text builds; a stored trees left out solids are kept where they are; a broken record is left out with the reason and the others still come in; a record body has its colour and face sources; an open record marked closed is still open; a copy is the same part placed again; a copy of nothing it can use is left out with why; a record bodys paint is on its own faces within range; notes about the file are its imports file issues
+- `crates/kernel/src/step_in/tests.rs` (1): an invisibility record hides its styled item and representation
+- `crates/kernel/src/tests.rs` (1): released kernel forms are made again from the record
+
+**solidcore-ops**
+
+- `solidcore/crates/solidcore-ops/src/tests.rs` (1): a copy maps record order through renumbered entities
+- `solidcore/crates/solidcore-ops/tests/kernel_cases.rs` (4): record order lookup distinguishes unsupported from failed preparation; a body touching itself along a line is counted as its record; smb export replaces the case files and reports failures; record picks preserve order and duplicate parameter alignment
+- `solidcore/crates/solidcore-ops/tests/turn_over.rs` (1): a turned cylinder sheet keeps its label
+
+**solidcore-record**
+
+- `solidcore/crates/solidcore-record/src/accuracy.rs` (1): the serde form is tagged by kind
+- `solidcore/crates/solidcore-record/src/brep/curve2.rs` (1): pcurves validate and round trip
+- `solidcore/crates/solidcore-record/src/brep/tests.rs` (9): one defect fixtures are refused; a reversed face is walked backwards; the item budget bounds input records and not the kernels own; spline domains weights and nesting are bounded; exact procedural records are validated and round trip; analytic records are unbounded with independent frames; degenerate cone and torus labels are valid only with their form; a chamfer of setbacks is its kind and the edge; an older reader refuses a blend face by name
+- `solidcore/crates/solidcore-record/src/curve_query.rs` (1): curve query data keeps its serde names
+- `solidcore/crates/solidcore-record/src/frame.rs` (1): frame data keeps its serde names
+- `solidcore/crates/solidcore-record/src/projection.rs` (1): projection data keeps its serde names
+- `solidcore/crates/solidcore-record/src/vec.rs` (2): operators are component wise and serde is an array; a point shows as parameters write it
+
+**kernel src**
+
+- `solidcore/crates/solidcore/src/topology/api_files.rs` (2): null inputs are invalid input; output slots grow by none and refuse big sizes
+- `solidcore/crates/solidcore/src/topology/database_io.rs` (12): a read without a stream names it; offset surface chain reads to the bound; revolution iso chain is bounded; swaps; binary reads and short read; no stream is null pointer; ascii type header; integer extraction rules; double extraction rules; ignore get unget; wr47 foreign endian read boolean vs read booleans; wr47 byte swap 32 u16 swaps the two bytes
+- `solidcore/crates/solidcore/src/topology/part_file.rs` (6): scan long follows sscanf; getline follows libstdcxx; counts beyond the input are rejected; counted loops fail closed; attribute past the table is rejected; create attribute by id
+
+**kernel tests**
+
+- `solidcore/crates/solidcore/tests/far_sphere_recognised.rs` (1): a form or label 1e3 off is refused to 1e6
+- `solidcore/crates/solidcore/tests/issue_1528_write_operand.rs` (2): write issue 1528 operand; write issue 1528 box cylinder operand
+- `solidcore/crates/solidcore/tests/issue_2058_ascii_junk_read.rs` (3): ascii junk is refused; ascii without data is refused; ascii box still reads
+- `solidcore/crates/solidcore/tests/issue_2857_smb_writers.rs` (3): composite curves write back their records; surfaces of revolution write back their records; surfaces in volumes write back their records
+
+**app smlib**
+
+- `crates/smlib/src/core/convert_tests.rs` (1): exports a valid record
+- `crates/smlib/src/import/tests.rs` (2): records smlib cannot take are errors; a cube record imports into smlib
+- `crates/smlib/src/ssi.rs` (1): a record cone narrowing along its axis converts
+- `crates/smlib/src/tests.rs` (1): solidcore refuses an ascii file of junk
+
+### scx-nurbs-surface (83)
+
+
+**solidcore-ops**
+
+- `solidcore/crates/solidcore-ops/src/network.rs` (2): mismatched networks are refused naming the pair; a network of cubic splines builds
+
+**kernel src**
+
+- `solidcore/crates/solidcore/src/nurbs/nurbs_srf.rs` (16): request selects outputs; surf constants of a plane; angle length diagnostic uses differences not positions; net constants delegate to surface; decompose matches nlib; alloc copy degenerate; allocate absurd surface is an error; alloc zero fills small surface; storage bytes counts headers and payload; storage boundary uses one surface budget; tall narrow net headers count; storage bytes overflow is none; allocate over cap is refused before allocation; allocate overflow is index too large; a piece box holds its rectangle s samples and shrinks with it; a rectangle that is empty or outside the domain has no piece box
+- `solidcore/crates/solidcore/src/nurbs/srf_adv.rs` (1): allocation failures and degree range are errors
+- `solidcore/crates/solidcore/src/nurbs/srf_adv/p1.rs` (4): vector field strip left and top; vector field knot mismatch; unbounded extends plane; absurd subdivision is an error
+- `solidcore/crates/solidcore/src/nurbs/srf_adv/p3.rs` (8): extensions keep old domain; large extension splits; sweeps; absurd degrees are errors; g1r mixed ratios build the homogeneous ruled row; g1r far step keeps far weights positive; g1r equal ratios keep upstream row; g1r inward par is refused as upstream
+- `solidcore/crates/solidcore/src/nurbs/srf_adv/p4.rs` (5): merge knot vectors basic; merge knot vectors start index overflow; b vectors on a line stay constant; adjust deriv srf same boundary copies; absurd cross section degree is an error
+- `solidcore/crates/solidcore/src/nurbs/srf_adv/p6.rs` (5): only a fixed profile end skins at the path parameter; linear trajectory gives ruled surface; bent linear trajectory is rejected; too few or open boundaries are rejected; absurd degrees are errors
+- `solidcore/crates/solidcore/src/nurbs/srf_basic.rs` (7): clones share storage until written; falloff is one at the moved points and zero past the radius; displaced points move by their fraction of the delta; mixed rationality is refused where built; swap and closed and flat; reparam and size arrays; closed cylinder is not flat
+- `solidcore/crates/solidcore/src/nurbs/srf_common.rs` (2): corner net layout; extrude makes curve 3d
+- `solidcore/crates/solidcore/src/nurbs/srf_deviation.rs` (3): a moved control point is bounded by its move and holds every sampled gap; the bound follows the surfaces size not their place; surfaces the bound does not take are refused
+- `solidcore/crates/solidcore/src/nurbs/srf_fit.rs` (3): huge u degree is rejected as input mismatch; huge v degree is rejected as input mismatch; oversized degrees are rejected by conversion
+- `solidcore/crates/solidcore/src/nurbs/srf_match/tests.rs` (9): a two degree kink is taken out at g1; a curvature jump is taken out at g2; a g2 match holds curvature when the target normal turns; a turning normal g2 match holds on every side and at refined stations; rows and blend set how far a move spreads; a bottom boundary matches as a left one; a boundary leaning off its mirror plane is made square to it; a curved boundary off its plane meets its mirror at g2; degenerate planes and boundaries are refused
+- `solidcore/crates/solidcore/src/nurbs/srf_nurb.rs` (3): reverse forms agree; closed smooth absurd degree is an error; closed smooth pole noise does not decide
+- `solidcore/crates/solidcore/src/nurbs/srf_offset.rs` (4): extrusion test is independent of length and rejects oblique axes; large patches take area bound and total cap; bad tolerance; sample counts follow the nl index cast
+- `solidcore/crates/solidcore/src/nurbs/srf_seam.rs` (4): two panels on one row pair each point with itself; a row running the other way on scaled knots pairs reversed; rows of other knots or degrees or apart are named; a closed row pairs the way it runs
+- `solidcore/crates/solidcore/src/nurbs/srf_tool/p1.rs` (3): decompose counts spans; extract patch whole and part; absurd degrees and sizes are errors
+- `solidcore/crates/solidcore/src/nurbs/srf_tool/p3.rs` (2): piece mixed through cpt mut is refused; stuck removal loop is not converged
+- `solidcore/crates/solidcore/src/nurbs/srf_tool/p4.rs` (2): no constraints is remove all; kept knots survive
+
+### scx-stitch (62)
+
+
+**app kernel**
+
+- `crates/kernel/src/sew.rs` (6): a chain has one key both ways; disconnected closed faces keep every material component; sewing preserves inward cavity orientation and refuses vertex contact; flat arcs far from the origin keep their ends and their faces planes; edge ends a hair apart across a grid border weld; hostile bezier chains are refused
+- `crates/kernel/src/surfaces.rs` (1): unstitch a box and stitch it back
+
+**solidcore-ops**
+
+- `solidcore/crates/solidcore-ops/src/stitch.rs` (2): a lid on a pocket s rim fills the pocket; a material side lost is an opened solid whatever the counts
+- `solidcore/crates/solidcore-ops/tests/kernel_cases.rs` (2): a stitch sews a copy at the traced tolerance; a stitch refusal is the operations and a missing tolerance is not
+- `solidcore/crates/solidcore-ops/tests/stitch.rs` (1): a boxs six faces as six sheets sew closed
+
+**kernel src**
+
+- `solidcore/crates/solidcore/src/heal/stitch/bounds.rs` (22): whole curve bound catches the interior bump five samples miss; positive rational weights are enclosed without a polynomial substitute; reversed and subdomain correspondences cover every parameter; point and growth bounds do not underflow or accept nonfinite results; planar conic enclosures hold their evaluations on every cell; two conics of one kind are bounded by their coefficient difference; malformed weights knots storage and unsupported kinds fail explicitly; hermite enclosure holds dense samples and the interior extreme; hermite pair bound holds the interior gap and proves identity; composite enclosure is the union of its mapped segments; composite recursion is refused past the nesting limit; composite spans start at the first minimum and reverse within their length; line polynomials match the line on every parameterization; reversed hermite pairs cover every parameter; iso and on surface enclosures hold their evaluations; a tangent field lies in the box of its thales spheres; on surface pairs are bounded by their mean value form; unclamped ends are held or refused; a jump at a range end holds the piece after it; a short tangent field holds both stored tangents; nested surface curves are not split; surface curve nesting is refused past the geometry limit
+- `solidcore/crates/solidcore/src/heal/stitch/p1.rs` (6): cancellation status split refusal is not a boundary answer; cancellation status stitch glue errors propagate even when problems are ignored; a failed edge glue is the cause of edges not glued; the stitch argument checks are named causes; sort by param matches insertion order; glue edges general forwards callbacks and defers at delete edge
+- `solidcore/crates/solidcore/src/heal/stitch/p2.rs` (5): glue or squeeze defaults to glue; empty lists return at once; stitch glues a pair past curves that only touch its mid point; radial glue leaves a face meeting the curve twice to the gluing; radial glue takes each edge on the curve at its own tolerance
+
+**kernel tests**
+
+- `solidcore/crates/solidcore/tests/issue_2975_stitch_gap_report.rs` (13): a known gap reports its bound and the growth its closure applied; an exact match reports no growth; an interior vertex split reports the original curve gap; certificate failure propagates and rolls back earlier closures with flags off or on; a hermite shared edge reports a certified gap; stacked cylinder faces report the circle gap; stacked cylinder faces that match exactly report no growth; faces split by a hyperbola report its gap; faces split by a parabola report its gap; faces split by an ellipse report its gap; a planar conic disc in a holed face reports its gap; a stitch sews a gap within its tolerance and leaves a larger one; a gap inside the summed local zones is taken only by the stitch scope
+- `solidcore/crates/solidcore/tests/unstitch_faces.rs` (3): a face unstitched has edges of its own and stitches back; a face the copy skips is refused and the body kept; every face unstitched is on its own and stitches back
+
+**app smlib**
+
+- `crates/smlib/src/core/merge_tests.rs` (1): a cover sews onto a cube into a closed solid
+
+### scx-planar (52)
+
+
+**solidcore-ops**
+
+- `solidcore/crates/solidcore-ops/src/cell_grid.rs` (3): a square field is planned in record types; a refused parameter is an error not a panic; the centre of the anchor cell is the anchor
+- `solidcore/crates/solidcore-ops/src/conic_projection.rs` (3): two identical semicircles are not a full circle; two halves end to end are the whole circle; a circle seen edge on is its whole diameter
+
+**kernel src**
+
+- `solidcore/crates/solidcore/src/curve/conic_projection.rs` (1): a retraced linear image keeps its complete extent once
+- `solidcore/crates/solidcore/src/curve/fit_projection.rs` (6): directed rounding preserves binary64 boundary values; scalar range encloses interior and rational extrema; compact fit reconstructs whole bezier coefficients; cyclic fit is c2 on unequal chords; line extent ignores shared weight scale and refuses planar controls; control metadata rejects hostile values and limits effective degree
+- `solidcore/crates/solidcore/src/curve/spline_projection.rs` (10): cylinder support recovers marched minor and major arcs without extra turns; parallel projection eligibility follows the selected spline interval; closed circle projects as one circle while outline keeps two halves; analytic ellipse keeps its shifted nurbs interval and projected image; ellipse label does not hide a perturbed form or a collapsed image; projected ellipse respects the sketch ceiling and storage precision; planar rational spline keeps unequal endpoint weights and speed; tilted spline projection preserves the selected interval; splitting preserves knots geometry and shared endpoints; heavy weight knot insertion keeps the small blend factor
+- `solidcore/crates/solidcore/src/geom/paper_gaps.rs` (3): projected endpoints must be distinct in the view; crossings and text boxes merge and preserve start distances; short perpendicular crossing and box scale with the geometry
+- `solidcore/crates/solidcore/src/prism/fit.rs` (2): coarse polygons are not rounded and a fine one is the circle; straight runs join into the corners
+- `solidcore/crates/solidcore/src/prism/tests.rs` (24): distance to a line or an arc is exact and a curve has none; placement decides inside outside along and crossing with arcs exact; a piece made a curve reads back as itself; a full circle arc at a nonzero start is the closed form; a ccw arc starting past a whole turn is the closed form; a curve near a circle is not an arc ending off it; a circular reading ends within tolerance of its vertices; a spline of several spans is one planar spline; discontinuous splines are not read; directed planar sweep keeps quadrants and tiny seam angles; profile ellipse rejects distinct supports even with shared endpoints; symmetric offset intervals and probes are symmetric about sketch plane; a plane meets the line along the extrusion at its closed form level; a slanted planes rise over a profile is exact at lines and arcs; a free form pieces extremes are values it takes; a free form piece that touches a zero level settles at any size; the gap between two planes over a profile turns negative only where they cross; a line without length or a section without area is degenerate; a slanted end crosses the middle line where the plane does; end planes facing into the member running along it or too far are refused; a trim to a plane moves the nearer end short of it by the gap; a butt joint cuts the nearer end on the targets side facing it; gusset face boundaries are measured on their exact curves; gusset plan keeps the joint offset contacts and fabrication cuts
+
+### scx-algo (49)
+
+
+**kernel src**
+
+- `solidcore/crates/solidcore/src/geom/assert_array.rs` (8): label lists dispatch; warnings are classified by label not text; new report from label; optional message overrides unless empty; poly loop label without message; general format matches printf; log message and type strings; equality and unique add
+- `solidcore/crates/solidcore/src/geom/global_solver.rs` (10): projected extrema bounds share objective units; codes round trip; solve depth is restored after a recursive error; maximize resets big best answer; missing top node is an error; cyclic or too deep trees are errors; add sorted solution sorts and absorbs points; a range made from a point is unclassified; a dropped duplicate merges its contact into the kept one; wr21 add sorted solution keeps true interior maximum
+- `solidcore/crates/solidcore/src/geom/point_set.rs` (6): negative tolerance is its magnitude; wr15 default centroid includes every full block; wr15 empty and non multiple block sizes; wr15 multiples of 50 points 50 100 150; wr15 nonfinite coordinates follow existing arithmetic; wr10 point set collinear axes
+- `solidcore/crates/solidcore/src/geom/solution_array.rs` (7): enums and types; contact survives copy and sort; end access; huge sizes fail softly; equality; borrowed access; the side record has three states and follows the line parameter
+- `solidcore/crates/solidcore/src/geom/tree.rs` (15): spatial insert and query; re adding grows box and remove; outside box rebuilds; non finite boxes rebuild at most once; empty curve data preserves tree equality; cloned curve tree shares completed data; mapped curve tree shares completed data; retagged curve tree shares completed data; mapped surface tree preserves neighbors and classification; grid neighbors; cyclic links are errors; right neighbors deep u split sibling chain; mixed split neighbors preserve depth first order; downward side cycles preserve error timing; propagate marks and classes
+- `solidcore/crates/solidcore/src/mass/integrator.rs` (2): safety and upstream quirks; wr94 curve length and surface area propagate failure
+- `solidcore/crates/solidcore/src/topology/brep/validation/spatial.rs` (1): candidates preserve order and boundaries
+
+### scx-teeth (38)
+
+
+**kernel src**
+
+- `solidcore/crates/solidcore/src/teeth/tests/basics.rs` (19): outlines of lines arcs and splines; a spline is evaluated and cut into chords within the tolerance; what is not a spline is refused; a checked spline gives exactly the points bspline point gives; a long spline is cut into chords without checking it at every point; turning is checked; a turn of too many steps for its outlines is refused before it starts; a tiny reach is measured whatever it is; a tiny reach still finds overlaps and contact; parts that are not at a finite place are refused by the measurement; a pentagram a bow tie and a clockwise square are refused; bound enclosures hold dense values; span bends hold the spline; a bump between probes is caught; spline chains are never coarser; arc counts against the old rule; hostile bends refuse; ends gaps and what is not a number are counted; a curve keeps room for the gap its closing chord bridges
+- `solidcore/crates/solidcore/src/teeth/tests/hostile.rs` (4): a serration with all but parallel flanks has no sharp tip to give; the list names every public function of the sources; the planner names the numbers it named before; the plan makes each chamfer as its numbers say
+- `solidcore/crates/solidcore/src/teeth/tests/involute.rs` (2): internal teeth that cannot be made are refused; a fillet close to the line of rolling counts its conditioning
+- `solidcore/crates/solidcore/src/teeth/tests/round_face.rs` (13): a free end has nothing past it; a shoulder shuts the end; a neck is a step with its radius; a chamfer is read as a cone with its rim; a carried chamfer reaches in by its cone; a round is told from a chamfer by its slope; a long taper is open with no end of its own; a counterbore is a step and an entry chamfer a cone; what stands over a stretch is its largest radius; the map into a seat takes its plane to the origin; the far end is the free end seen from the other side; the block of a grown stretch is wider than the body and the face; hostile numbers are refused or answered plainly
+
+### scx-repair (32)
+
+
+**app kernel**
+
+- `crates/kernel/src/heal.rs` (1): smlib edges for record handles identity permuted and split pieces
+- `crates/kernel/src/step_in/tests.rs` (12): a sliver planar face passes smlibs check; an imported part whose check fails is healed where it is read; a scaled instance that fails as placed heals nothing; the heal of an imported part reuses the imports check of it; a translated part is healed on its own check and checked again; the instance a part is read at never decides its heal; a stopped heal at a stretched placement stops the import; a part checked once heals every instance; a placement the healed part fails keeps the part as read; a token stopped after the heals stops the run; a heal stopped with one worker fails the import uncached; with the heal preference off a failing part stays as read
+- `crates/kernel/src/tests.rs` (2): packed mesh winding repairs pairs and leaves non manifold edges alone; a flat scan keeps its welded source and rebuilds the same winding
+- `crates/kernel/src/tolerance_heal.rs` (3): a healed body is kept only when its check is better at every kind; a test turning the heal preference turns it for its own thread alone; a healed body is kept only when better than smlibs own check
+
+**solidcore-ops**
+
+- `solidcore/crates/solidcore-ops/tests/rebuild_within.rs` (5): a span too narrow for zero to one is not lost; a polyline with a span one float wide in its middle is rebuilt; a tolerance below the rounding of the curve is past the tolerance; an end leg a few roundings long is refused not turned; bad arguments are refused
+
+**kernel src**
+
+- `solidcore/crates/solidcore/src/heal/tolerance_defects.rs` (2): the multiplicity table reads as the scan; a root lookup compresses the chain it walks
+
+**kernel tests**
+
+- `solidcore/crates/solidcore/tests/drop_clamped_sliver.rs` (2): the trim over the sliver is monotone and passes the curve checks; a sliver whose neighbour was clamped too is kept
+- `solidcore/crates/solidcore/tests/heal_edge_tolerance_covers_edge_face_gap.rs` (4): sphere plane circle edge covers its gap; revolution mold edges cover their gaps; sphere plane trim fit does not grow with the gap cover; corpus reads cover every edge face gap
+- `solidcore/crates/solidcore/tests/wr266_public_heal_stage3_failure_uv_trims.rs` (1): wr266 public heal stage3 failure does not quarantine the face
+
+### scx-hlr (22)
+
+
+**app kernel**
+
+- `crates/kernel/src/drawing_centre_mark_tests.rs` (4): diameter twenty and paper overshoot at both scales; invalid sizes and coordinates are refused; geometry is valid paper scene input and moves with its centre; measured text box moves its gap and removing it restores the stroke
+- `crates/kernel/src/hlr.rs` (1): an accuracy on paper scales with the view
+- `crates/kernel/src/outline_tests.rs` (1): a swept lips foot is a plane
+- `crates/kernel/src/route/projection.rs` (1): routed projection is solidcores
+- `crates/kernel/src/smooth_edges.rs` (1): measuring the ends keeps a g2 join hidden
+
+**solidcore-ops**
+
+- `solidcore/crates/solidcore-ops/src/hlr.rs` (2): procedural and placed records are not supported yet; accuracy scales with the curve
+
+**kernel src**
+
+- `solidcore/crates/solidcore/src/eval/outline/pieces.rs` (6): four quarter conics of a circle are the circle; a tiny arc whose ends meet stays an arc; arcs over opposite parts of a circle are both kept; a quarter conic is a counter clockwise arc and lies on it; a rational spline with double knots is its conic spans; ends within the gap meet at the first
+- `solidcore/crates/solidcore/src/topology/api_projection.rs` (2): null and zero inputs; each missing argument names its cause
+
+**kernel tests**
+
+- `solidcore/crates/solidcore/tests/issue_2009_group_a_statuses.rs` (1): projection onto plane passes on a failed box
+- `solidcore/crates/solidcore/tests/wr_550_projection_through_sphere_poles.rs` (3): wr 550 line projected through sphere poles stays on the sphere; wr 550 pole tangent keeps the projection within a tight tolerance; a trace into a pole past the seam takes the derivatives on the curves meridian
+
+### scx-num (18)
+
+
+**solidcore-ops**
+
+- `solidcore/crates/solidcore-ops/src/affine.rs` (4): a line uses the frames inverse and only its point is translated; a placed axis is oriented in world before entering the author frame; a scale keeps its centre and moves stack; span along takes the box corners either way round and refuses what is not finite
+
+**kernel src**
+
+- `solidcore/crates/solidcore/src/blend/fillet_section/tay.rs` (1): cells hold the series over their cells
+- `solidcore/crates/solidcore/src/geom/polar_box.rs` (5): polar coord round trip; cross and union; wr9 preset basis region collapse transposes arc domain; wr9 nonzero subthreshold x span negates into y bounds; wr9 single point arc region collapse
+- `solidcore/crates/solidcore/src/geom/pseudo_box.rs` (3): my test pseudobox; axis aligned box queries; planar normal is the flat direction
+- `solidcore/crates/solidcore/src/geom/step_matrix.rs` (1): an omitted frame axis is z and omitted x is chosen
+- `solidcore/crates/solidcore/src/geom/transform.rs` (4): wr8 non uniform scale and translation; wr8 three cycle param basis and three cycle transform; wr8 shear with translation; wr8 partially unbounded and singular and volume dispatch
+
+### scx-sheetmetal (14)
+
+
+**app kernel**
+
+- `crates/kernel/src/issue_12126_tests.rs` (1): a profile touching the centre of a bend is swept whole
+- `crates/kernel/src/route/develop.rs` (1): routed development is solidcores
+
+**solidcore-ops**
+
+- `solidcore/crates/solidcore-ops/src/develop.rs` (1): a contour offset comes back as record segments
+
+**kernel src**
+
+- `solidcore/crates/solidcore/src/develop/bead_tests.rs` (2): an outline is placed against the footprint exactly; a segment lies in a region unless it crosses a hole
+- `solidcore/crates/solidcore/src/develop/hermite.rs` (1): a traced intersection has no smooth pieces
+- `solidcore/crates/solidcore/src/develop/layout.rs` (3): a bands extent is read off the outlines curves; a bands extent holds a curves furthest point between its ends; two circles cross where they should on each
+- `solidcore/crates/solidcore/src/develop/tests.rs` (5): a relieved end stops the base at its tangent line; a hole in a roll flattens to an exact ellipse; a square free end follows its outlines straight across; a free end laid out too far to carry within its tolerance is refused; a note beside a hole stands level with its centre clear of its rim
+
+### scx-p21 (4)
+
+
+**solidcore-record**
+
+- `solidcore/crates/solidcore-record/src/step/p21.rs` (4): common face names use decoded labels and ignore oriented wrappers; common face names do not guess missing mixed or invalid labels; run terminators are searched once; a text s counts follow its own length
+
+### scx-mesh (2)
+
+
+**solidcore-ops**
+
+- `solidcore/crates/solidcore-ops/src/mesh.rs` (1): source meshes export analytic and faceted records
+
+**kernel src**
+
+- `solidcore/crates/solidcore/src/mesh_reduce/topology.rs` (1): accepts open and closed manifolds and disconnected vertex links
+
+## 6. Spot-check (MEASURED)
+
+A random sample (seed 81) of 100 rows, stratified: 60 G, 15 P, 15 C, 6 D, 4 N. Four read-only
+reviewers each took 25. For every row they read the pin test and the code it tests, searched
+scx (tests, difftests and docs) for the behaviour, and gave a class with a counterpart or a
+citation. Their verdicts replace the mechanical class in the TSV (confidence high, citation
+"spot-check (81 §6)").
+
+| Mechanical | n | held | became |
+|---|---:|---:|---|
+| G | 60 | 23 | D 15, N 11, C 4, P 5, X 2 |
+| P | 15 | 9 | D 3, N 1, C 1, G 1 |
+| C | 15 | 2 | P 3, N 5, D 2, G 3 |
+| D | 6 | 6 | — |
+| N | 4 | 4 | — |
+| all | 100 | 44 | — |
+
+**Error rate: 56 of 100 overall.** By what matters for the switch: of the 40 non-G rows, 4
+(10%) hid a gap (1 P, 3 C); of the 60 G rows, 37 (62%) were not gaps. So the inventory errs
+towards over-reporting gaps, and its D and N rows were right every time. Reviewers marked about
+a fifth of their own calls low confidence (G on a grep search only, or D by analogy to a ruling
+that does not name the test).
+
+## 7. Confidence notes
+
+- Every mechanical row is `low` (G, C) or `med` (P above 0.6, X, rule-based N). The `high` rows
+  are the doc-cited D and N groups and the 100 spot-checked rows.
+- The home-crate step is coarse for the app `kernel` crate and the integration-test
+  directories. A test can sit under the wrong scx crate; its class is then judged against the
+  wrong neighbours. The sample found no case where that alone made the class wrong.
+- The Boolean pass rule (190 rows, D low) keeps every test whose name carries an issue or audit
+  number as G. The rest test the proto-topology, intersector and merge passes that scx's stages
+  replace; their recorded lessons are answered one by one in 75 §2.1.
+- Test bodies were read only by the sample. Names in this codebase are sentences, so the name is
+  a fair statement of the behaviour, but a G entry can still be a case scx covers under a name
+  the similarity did not find (9 of 60 in the sample).
+- Counts are of test functions. `#[test_case]` lines count once each. Doc tests are not counted.
+
+## 8. Follow-up
+
+Port tasks, one per crate (or per pair of small crates). Each: (1) sort its G and C slice with
+the §6 procedure, recording D or N with a citation in the TSV; (2) port the true gaps as scx
+tests against truth (closed forms, certificates, round trips), not pin output; (3) report
+before/after test counts. Sizes assume about 40% of G and 20% of C turn out real.
+
+- TP-surface (scx-surface, ~350 + ~90): two tasks, analytic kinds and extension; then
+  NURBS-surface queries and the curve-surface gap.
+- TP-make (~250 + ~25): prism and fill; sweep and loft.
+- TP-curve (~200 + ~25) with TP-nurbs (~75 + ~20): evaluation and pcurves; then fitting and
+  editing.
+- TP-brep (~190) with TP-check (~45): trimming tools, the body's local edits, validation.
+- TP-bodyq (~175 + ~20): face and loop queries, point and curve classes.
+- TP-boolean (~170 + ~25): the ops Boolean and kernel cases first (most are whole recipes).
+- TP-step (~80 + ~10): topology and assembly import; read-side only until SP3.
+- TP-tess-mass (~110): mesher and display plan; measure.
+- TP-ssi-local (~90): surface intersector cases; the keep-features cases (`tests/fork_eb883ad_keep_features.rs`).
+- TP-small (~150): record, stitch, planar, algo, teeth, repair, hlr, num, sheetmetal.
+
+Planning gaps to rule (no task row): cell grids (91 tests) and line families (114) in
+`scx-planar`; IGES entities other than 128 (19); CV editing in `scx-nurbs-surface` (31). Each
+needs a row or a D ruling.
+
+## 9. TP-surface-a as built (11-29)
+
+**Slice.** The first TP-surface task: the analytic kinds and extension. These are the G and C rows
+whose pin home is `surface/{plane,cone}/`, `surface/{sphere,torus,continued,offset_surface}.rs`,
+`eval/sphere.rs`, `surface/surf_of_{extrusion,revolution}/` or `surface/extend/`, plus the matching
+pin integration tests (far sphere, analytic recognition, cone iso circles, the whole-turn window,
+the closed angle, the exact-class cases, `plane_match`, `offset_surface`), the kernel's
+`surface_second_derivative_tests` and `surfaces`, and the ops `curve_plane`. A row is in the
+slice only when the §2 match put it in `scx-surface`. That gives 352 rows (G 235, C 117). Every
+row was sorted with the §6 procedure, reading both test bodies, and the TSV now holds each
+verdict with its citation.
+
+**Counts (MEASURED).**
+
+| class | before | after |
+|---|---|---|
+| G | 235 | 5 |
+| C | 117 | 72 |
+| D | 0 | 189 |
+| N | 0 | 60 |
+| P | 0 | 26 |
+
+Where the 235 G rows went: D 128, N 50, C 38, P 14, G 5. Where the 117 C rows went: D 61,
+C 34, P 12, N 10. Of the original C rows, 34 of 117 stand as covered, which is close to the
+spot-check's 2 in 15. 38 G rows were in fact covered by scx tests the name match missed.
+
+The main D citations:
+- the extension header tables (`scx-nurbs/src/extend.rs`: the distance solve is not ported, 33
+  rows; `scx-surface/src/extend.rs` with 04 11-29 LO1 and 78 LO1, 26 rows);
+- 04 11-27 (an analytic parametrisation with no carried NURB, 16 rows);
+- 75 §13.27 decision 3 (9 rows);
+- 63 §4.2 and D4 (16 rows);
+- 01 §1.3/§5/§6.3 (caches and identity, 7 rows);
+- 04 11-28 (one Procedural arm, 7 rows);
+- 62 typed errors (7 rows).
+
+The main N citations: 04 11-28 PK1 (general SSI on procedural surfaces, 41 rows), then 80
+OF5/OF7 (offset and thicken, 5 rows).
+
+**Ports.** 14 new scx tests cover the 23 rows marked P from G and the bare-surface half of 2
+rows marked C. Each test asserts truth (closed forms, points on the form, the side asked), not
+the pin's numbers.
+- `scx-surface/tests/recognize.rs` (5 tests):
+  - very short extruded arcs, including rounded end arcs, are their cylinders;
+  - hard tori are found with their radii: a thin far tube, one a rounding short of a horn,
+    the tube turn from the bottom, and a small far half torus;
+  - a short sweep torus;
+  - far spheres on their own numbers;
+  - whole forms and far cylinders.
+- `truth.rs`: a whole-turn window one rounding past a turn builds on the cone.
+- `invert.rs`: a profile crossing the axis inverts on both sides; a point drops onto a revolved
+  cone in its meridian, at the closed-form foot.
+- `extend.rs`: a bilinear sheet 1e9 across extends as its closed form, with the old box bit for
+  bit the same.
+- `offset_definition.rs`: an offset answers from the side asked at a C0 knot of its base.
+- `scx-ssi/tests/quadrics.rs`: parallel cylinders end their lines where either extent ends; the
+  same cylinders apart, or abutting along their axes.
+- `coaxial.rs`: a sphere crossing just past a cone's apex.
+- `plane_sections.rs`: a narrow wall past the tangent line keeps its crossing.
+
+Suite time added: about 0.53 s of test time in debug over the 14 tests (MEASURED, nextest per test: the hard tori take 0.18 s and the offset 0.23 s, the rest 0.003 to 0.035 s each). The offset port uses a degree-1 base, because a cubic one took 11 s to certify and shows the same C0 knot.
+
+**Kernel bugs found (2, fixed).**
+1. A whole-turn `u` window that came out an ulp long after converting from degrees was
+   refused. For example, `-0.5000000000000016 .. 0.4999999999999986` in turns gave
+   OutsideDomain on cones, spheres and tori (`to_nurbs.rs`, `Dir::new`). It is now taken as
+   the whole turn when it is past a turn only by `4 eps (max|end| + turn)`. Anything longer is
+   still refused. Added work: none (one comparison).
+2. Two extents that abut at a crossing returned nothing: the point they share was dropped
+   (`scx-ssi/src/analytic/clip.rs`). The module doc says that a piece no longer than the
+   tolerance is a point, but after the cuts are deduped no window is left to hold one. `spans`
+   now keeps a crossing whose windows on both sides are outside as a zero-length piece. It
+   does so only when two sides cross the curve at that same parameter and the point lies in
+   both extents, and `branched` passes such pieces through. The test reads the window flags
+   `spans` already computes; it does not compare parameters, because a span's ends are moved
+   by whole turns and need not equal the cut bit for bit. Without the two-sides condition,
+   every crossing between two outside windows paid for a `contains`: 9,724 more on top of
+   13,557 over the scx-ssi suite. With it, there are 2 more in 2,430 clips (MEASURED, by
+   counting with a local patch), and the cuts get one more pass.
+
+**Remaining G (5), with owners.**
+- The long ellipse cut at a side by more than the tolerance goes to the curve-surface clip in
+  TP-surface-b.
+- Three NURBS-plane sections go to the SSI slice (73 SM6a/6b).
+- The issue-1514 horn torus tube circle waits for an analytic iso-curve API (see the open list).
+
+**Open API list (not built; each needs a task row or a D ruling).**
+- Analytic iso curves on the kinds (a torus tube circle at fixed `u`, a cone circle at a
+  height).
+- `curve_plane`, the ops table row in 01.
+- Matching a surface to a mirror plane (`plane_match`).
+- The spindle torus kind (04 11-28 MK4).
+
+**Left unassigned.** These pin areas are not in this slice and have no TP-surface task. A
+later slice, TP-surface-b, should take them or rule them D:
+- `surface/surface/*`;
+- volumes;
+- `blend/fillet_section`;
+- `step_seam` and `step_window`;
+- `from_parameters`;
+- `implicit`;
+- `curve_bounded_surface`;
+- `surface_point_solve`;
+- `procedural_blend`.
+
+**Decisions (JUDGED, for review).**
+- A whole turn means a whole turn up to the rounding of its ends.
+  - For: the pin accepts the same window (its issue 2928), and a window of exactly `[-180°,
+    180°]` that the conversion makes an ulp long is the whole turn by any reading.
+  - Against: the slack is a new tolerance in the turn check.
+  - Bound: the slack scales with the size of the ends, so it is a few ulps and never a length
+    a caller could mean.
+- Abutting extents keep their shared point.
+  - For: the module's own rule, and truth (both faces contain the point).
+  - Against: one more `contains` per uncovered crossing.
+- A recognised cylinder's radius is checked to what its arc fixes at the accuracy, `a + 2 a /
+  (1 - cos half)`, not to the accuracy itself.
+  - For: a short arc does not fix its radius (#17462's sagitta is 9e-8, #16488's 0.046 degrees
+    allow 0.25 mm at 1e-8), and any cylinder that holds the form within the accuracy is
+    correct; the form's points are checked within the proved deviation in every case.
+  - Against: the radius check is weaker than the pin's on the shortest arcs.
+  - Truth over pin: a radius the data does not fix is not something to assert.
+- Two "wall" rows are C, not P. The bare-surface crossing is ported. The face zone tolerance
+  they also assert is topology and belongs to the boolean's slice.

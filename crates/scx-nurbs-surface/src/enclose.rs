@@ -82,6 +82,10 @@ const SMALL: usize = 144;
 /// three dimensions.
 const TINY: usize = 48;
 
+/// The middle stack tier: a biquadratic surface in three dimensions (the conics' and the
+/// quadrics' NURBS form) needs 81 for its whole enclosure.
+const MID: usize = 96;
+
 impl<const D: usize> NurbsSurface<D> {
     /// The partials `S^(a,b)`, `a + b <= N`, of the polynomial piece on the spans `span =
     /// [u span, v span]` over the box `uv = [u range, v range]`, enclosed: each interval
@@ -653,6 +657,9 @@ impl Table {
 fn scratch<R>(n: usize, f: impl FnOnce(&mut [Ivl]) -> R) -> R {
     if n <= TINY {
         let mut buf = [IZ; TINY];
+        f(buf.get_mut(..n).unwrap_or_default())
+    } else if n <= MID {
+        let mut buf = [IZ; MID];
         f(buf.get_mut(..n).unwrap_or_default())
     } else if n <= SMALL {
         let mut buf = [IZ; SMALL];
