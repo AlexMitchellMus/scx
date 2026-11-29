@@ -75,16 +75,19 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 
 use crate::approximate::{ApproximateError, Ended};
+use crate::blend::NetError;
 use crate::edit::{UvMap, similar};
 use crate::error::SurfaceError;
 use crate::extend::within;
 use crate::invert::{self, Closest, Inversion, Periods};
 
+mod blend;
 mod in_volume;
 mod path;
 mod screw;
 mod series;
 
+pub use blend::BlendSurface;
 pub use in_volume::InVolume;
 pub use path::PathMotion;
 pub use screw::{RadialLaw, Screw};
@@ -179,6 +182,8 @@ pub enum ProceduralError {
         /// The scale given.
         scale: f64,
     },
+    /// A blend's net could not be built or edited ([`BlendNet::edited`]). Its kind.
+    BlendNet(NetError),
 }
 
 impl ProceduralError {
@@ -199,6 +204,7 @@ impl ProceduralError {
             Self::TooFine { .. } | Self::NotWithin { .. } => ErrorKind::Exhausted,
             Self::Net(e) => e.kind(),
             Self::Fit(e) => e.kind(),
+            Self::BlendNet(e) => e.kind(),
         }
     }
 
@@ -221,6 +227,7 @@ impl ProceduralError {
             Self::NotWithin { .. } => "procedural_not_within",
             Self::Corner { .. } => "procedural_path_corner",
             Self::EndScale { .. } => "procedural_end_scale",
+            Self::BlendNet(_) => "procedural_blend_net",
         }
     }
 }
@@ -267,6 +274,7 @@ impl fmt::Display for ProceduralError {
             Self::EndScale { scale } => {
                 write!(f, "the end scale {scale} is not finite and positive")
             }
+            Self::BlendNet(_) => f.write_str("the blend's net could not be built"),
         }
     }
 }
@@ -276,6 +284,7 @@ impl std::error::Error for ProceduralError {
         match self {
             Self::Net(e) => Some(e),
             Self::Fit(e) => Some(e),
+            Self::BlendNet(e) => Some(e),
             _ => None,
         }
     }
@@ -636,6 +645,8 @@ pub enum Definition {
     Sweep(Sweep),
     /// A surface carried through a volume map with no exact image by rule.
     InVolume(InVolume),
+    /// A blend's face: its certified net, the blend its record ([`BlendSurface`]).
+    Blend(BlendSurface),
 }
 
 impl Revolution {
@@ -867,6 +878,12 @@ impl From<InVolume> for Definition {
     }
 }
 
+impl From<BlendSurface> for Definition {
+    fn from(b: BlendSurface) -> Self {
+        Self::Blend(b)
+    }
+}
+
 impl From<Sweep> for Definition {
     fn from(s: Sweep) -> Self {
         Self::Sweep(s)
@@ -960,6 +977,7 @@ fn net_data<T: Trig>(
         // No closed-form net: `build` takes the fit the definition holds, and a path
         // sweep's is fitted in `Procedural::new`.
         Definition::InVolume(_)
+        | Definition::Blend(_)
         | Definition::Sweep(Sweep {
             motion: Motion::Path(_),
             ..
@@ -991,6 +1009,9 @@ fn build(
 ) -> Result<(NurbsSurface<3>, f64), ProceduralError> {
     if let Definition::InVolume(v) = def {
         return Ok((v.net().clone(), v.bound()));
+    }
+    if let Definition::Blend(b) = def {
+        return Ok((b.net().clone(), b.bound()));
     }
     let f = net_data::<f64>(def, FRAC_1_SQRT_2, uq, vq);
     let x = net_data::<Ivl>(def, Ivl::from(0.5).sqrt(), uq, vq);
@@ -1135,11 +1156,17 @@ impl Procedural {
             });
         }
         let (net, bound) = build(&def, None, None)?;
+        // A blend's unproven span has no `Ended` of its own: its cause is
+        // `BlendNet::undecided`, and the bound is infinite.
+        let ended = match &def {
+            Definition::Blend(b) if b.base().undecided().is_some() => Ended::Floor,
+            _ => Ended::Within,
+        };
         Ok(Self {
             def,
             net,
             bound,
-            ended: Ended::Within,
+            ended,
         })
     }
 
@@ -1195,7 +1222,7 @@ impl Procedural {
         match &self.def {
             Definition::Revolution(r) => Some(ClosedForm::Revolution(r, shape)),
             Definition::Extrusion(e) => Some(ClosedForm::Extrusion(e, shape)),
-            Definition::Sweep(_) | Definition::InVolume(_) => None,
+            Definition::Sweep(_) | Definition::InVolume(_) | Definition::Blend(_) => None,
         }
     }
 
@@ -1205,7 +1232,7 @@ impl Procedural {
             Definition::Revolution(r) => Some(&r.profile),
             Definition::Extrusion(e) => Some(&e.profile),
             Definition::Sweep(s) => Some(&s.profile),
-            Definition::InVolume(_) => None,
+            Definition::InVolume(_) | Definition::Blend(_) => None,
         }
     }
 
@@ -1217,7 +1244,7 @@ impl Procedural {
             Definition::Revolution(_) => ((Some(TURN), per), (g, per)),
             Definition::Extrusion(_) => ((g, per), (None, 1)),
             Definition::Sweep(_) => ((None, per), (g, per)),
-            Definition::InVolume(_) => ((None, per), (None, per)),
+            Definition::InVolume(_) | Definition::Blend(_) => ((None, per), (None, per)),
         }
     }
 
@@ -1246,6 +1273,7 @@ impl Procedural {
                 }
             }
             Definition::InVolume(iv) => iv.eval(u, v),
+            Definition::Blend(b) => b.eval(u, v),
         }
     }
 
@@ -1319,6 +1347,7 @@ impl Procedural {
                 })
             }
             Definition::InVolume(iv) => iv.jet::<D>(uv, side),
+            Definition::Blend(b) => b.jet::<D>(uv, side),
         }
     }
 
@@ -1351,6 +1380,7 @@ impl Procedural {
                 UvDomain::new(ParamDomain::Bounded(u), s.profile.domain())
             }
             Definition::InVolume(iv) => iv.domain(),
+            Definition::Blend(b) => b.domain(),
         }
     }
 
@@ -1500,6 +1530,7 @@ impl Procedural {
                 ..s.clone()
             }),
             (Definition::InVolume(iv), axis) => Definition::InVolume(iv.reversed(axis)),
+            (Definition::Blend(b), axis) => Definition::Blend(b.reversed(axis)),
         };
         let s = Self {
             def,
@@ -1592,6 +1623,7 @@ impl Procedural {
                 })
             }
             Definition::InVolume(iv) => Definition::InVolume(iv.transformed(a)?),
+            Definition::Blend(b) => Definition::Blend(b.transformed(a)?),
         };
         let s = Self::new(def).map_err(SurfaceError::Procedural)?;
         Ok((s, UvMap::IDENTITY))
@@ -1763,6 +1795,7 @@ impl Procedural {
                 }
                 None
             }
+            Definition::Blend(b) => b.extended(to)?.map(Definition::Blend),
         };
         match def {
             None => Ok(None),
