@@ -1,7 +1,7 @@
 # Written for solidcorex.
 [package]
 name = "scx-teeth"
-description = "solidcorex layer 4: involute spline teeth as exact 2-D curve pieces; outlines and views follow"
+description = "solidcorex layer 4: involute spline teeth as exact 2-D curve pieces and outlines; views follow"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
@@ -15,6 +15,7 @@ publish.workspace = true
 scx-algo = { path = "../scx-algo" }
 scx-num = { path = "../scx-num" }
 scx-nurbs = { path = "../scx-nurbs" }
+scx-planar = { path = "../scx-planar" }
 
 [lints]
 workspace = true
