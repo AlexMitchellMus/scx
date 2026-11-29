@@ -31,6 +31,9 @@
 //!   lying on it ([`CurveSurfaceHit`]); closed forms, a NURBS pair `Unsupported` (63 SU6).
 //!   [`curve_on_surface`] is its answer for a curve stated to lie on the kind, read as
 //!   whether it does ([`OnSurface`]), the roots skipped where a closed-form bound proves it.
+//! - Offset: [`Surface::offset`] and each analytic kind's `offset`, the surface of the points
+//!   `p + d n(p)` as the same kind with the same uv, in closed form, or a typed
+//!   [`OffsetError`] where it collapses (research 80 `OF2a`).
 //! - [`plane_bound`]: how far a piece of one plane, over its box, lies from another plane, in
 //!   closed form; planes that cross at an angle or face each other are typed ([`NotNear`])
 //!   (research 74 §42.5, §46).
@@ -95,6 +98,7 @@ mod invert;
 mod meet;
 mod nurbs_hits;
 mod nurbs_invert;
+mod offset;
 mod one_plane;
 pub mod patch;
 mod pcurve;
@@ -129,6 +133,7 @@ pub use hull::{Hull, Hulls};
 pub use intersect::{Contact, CurveSurfaceHit, OnSurface, curve_on_surface, intersect_curve};
 pub use invert::{Closest, Foot, Inversion};
 pub use meet::{Meet, MeetError, points_meet};
+pub use offset::{Collapse, OffsetError};
 pub use one_plane::{CREASE, NotNear, plane_bound};
 pub use pcurve::{Check, CurveKind, PcurveError, SurfaceKind, pcurve_of, pcurve_of_projection};
 pub use plane::Plane;
