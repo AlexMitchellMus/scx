@@ -1481,3 +1481,77 @@ Each is O(1): a sum or two, the constructor's checks, and for the cone one `fmat
 Open questions:
 1. `Cone::offset` could take the new-apex truncation as an option (`Reach`) so OF2 need not check the pole; left to OF2.
 2. The pin's offset of a surface of revolution is not here (a procedural kind, `OffsetError::Unsupported`); OF1 and PK2 decide whether a generator arc of a circle offsets in closed form (the pin's `revolution_offset_collapses`).
+
+## 16. BL4 as built (11-29)
+
+`Blend::exact(&self) -> Option<ExactRound>` in `scx_surface::blend` (module `blend/exact.rs`). `ExactRound` is `#[non_exhaustive] { Plane, Cylinder, Cone, Sphere, Torus }`, each holding its kind, and `ExactRound::surface()` gives the `Surface`. Nothing is built or traced first. The predicate reads the definition only: each support at its rail's point at one spine parameter (the domain's middle), the section and the size. It takes the place of the pin's `c3_try_analytic` and of the exact-class flag the pin's blend carries. There is no flag and no fallback: the caller asks `exact()` and builds the analytic face, or builds the procedural blend.
+
+**The classes.** A ball touching two supports has its centre where the supports' offsets by `s_i r` meet. Where both supports are invariant along one line or about one axis, that meeting is a 2-D problem, and the round is the 2-D answer swept or revolved:
+- **The line class**: two non-parallel planes, a plane and a cylinder whose axis is parallel to it, or two cylinders with parallel axes that are not coaxial. Each section square to the line is a line or a circle. A circular section gives a `Cylinder` of radius `r` about the centre's line. A chord gives the `Plane` through the feet's lines.
+- **The circle class**: supports of revolution about one axis (a plane square to it, a cylinder, cone or torus on it, a sphere centred on it), worked in the meridian half-plane `(rho, h)`. A circular section gives a `Torus` when `rho > r`, a horn torus when `rho = r`, and a `Sphere` when `rho = 0`. A spindle (`0 < rho < r`) is `None`, since no torus kind holds it. A chord gives the `Plane` (`dh = 0`), `Cylinder` (`drho = 0`) or `Cone` that the chord between the feet sweeps.
+- **A ball that does not move**: a cylinder of radius `r` with the ball inside offsets to its axis. Where that axis meets the other support's offset at one point (an oblique plane, or another such axis), a circular round is the `Sphere` about that point. The corner of three planes, rounded edge then corner, is the circle class's centre on the axis: the plane square to the edge round's axis.
+
+The 2-D meeting (`meet`) is line-line, line-circle or circle-circle. The candidate nearest the seed (the average of `P_i + s_i r N_i` at the rails' points) is the centre. A chord width gives a radius only when both sections are lines (`w / |m_0 - m_1|`, with `m` the unit normals towards the ball). Elsewhere the radius the width needs varies, and the answer is `None`.
+
+**Orientation.** The round's normal agrees with support `0`'s at its foot. A cylinder, sphere or torus round is `Forward` exactly when support `0`'s side is `Back`. A chord's plane or cone takes the sense whose normal matches.
+
+**Decisions.**
+- **The chord classes are exact too** (Plane, Cylinder, Cone). The plan listed the five kinds without saying which sections give them. For: the pin's chamfer of planes is a plane and its boss chamfer a cone, and calling those procedural would build a fitted surface where a closed form exists. Against: the predicate has two branches per class instead of one. They share every step but the last.
+- **Rounding, not a body tolerance.** Sizes and directions are compared to `1e-12` of the scale. A blend is classed when its data says it is one (the planes are parallel to the bit's rounding), not when it is near one. For: the decision is the definition's, and a caller with a modelling tolerance cannot make a near-cylinder into a cylinder silently. Against: data that went through a lossy import may miss a class it was meant to be in. It then traces the procedural blend, which is correct, only slower.
+- **Two collapsed cylinder axes that meet give a `Sphere`.** The pin calls line-and-line a point class and circle-and-line traced. Here every fixed centre is a sphere, because the ball is the same ball at every station.
+- **The spine is read only for its seed parameter.** The classes are the supports' geometry, and the spine is the station's seed. For: a spine with a stray kink does not change the class. Against: a spine far from the round would seed the wrong meeting point when there are two. The rails seed the station the same way, so the two cannot disagree.
+
+**Tests** (`scx-surface/tests/blend_exact.rs`, 8). Each checks the kind, its closed-form size and frame, and that the stations (`station_in` at several `t`) have their feet on the round to `1e-9` with the round's normal agreeing with support `0`'s:
+- `two_planes_give_a_cylinder_about_the_centres`: three wedges (`cos a` = 0, 0.6, −0.6), both sides.
+- `two_planes_give_a_chord_plane_and_a_width_its_radius`.
+- `a_plane_and_a_perpendicular_cylinder_give_a_torus`: a boss and a hole. Includes the horn torus at `rho = r`, and `None` for the spindle.
+- `a_boss_chord_is_a_cone_and_its_width_a_torus`.
+- `three_planes_give_a_sphere_at_the_corner`: the corner of three planes, as the plane and the edge round's cylinder, gives the sphere at `(r, r, r)`.
+- `a_collapsed_cylinder_crossed_by_a_plane_is_the_ball`.
+- `the_other_blends_are_none`: Smooth, Conic, an oblique plane and cylinder, a chord width along a cylinder, and coaxial cylinders.
+- `a_tilted_boss_is_its_torus`: axis `(1, 2, 2)/3`.
+
+These are the pin's `fillet_exact` kind assertions (line, circle and point classes), restated as the kinds they build. The pin's rational, conic and traced classes are `None` here.
+
+**Added work** (release timer, 200,000 calls each, throwaway, not committed): `exact()` costs 174–205 ns on the four classed cases (square round, square chord, boss round, boss chord) and 1.2 ns for a Gⁿ section (refused on the section). For scale: one cold `station_in` on the square is 23 µs, and a `Blend` clone is 28 ns. It is O(1) and allocates only the meeting points' small `Vec`. Nothing called it before; the pin's `c3_try_analytic` ran after the build had started.
+
+Open questions:
+1. The pin's point class of a torus tube collapsed and crossed by a plane through its axis is `None` here. It would need the torus's own collapsed circle as a trace.
+2. The exact-round ops front (the pin's fallback to the sessions) has no caller in this repo yet. BL5 and the ops front call `exact()` first.
+3. A rounding-only comparison may leave imported near-classes procedural. A caller-supplied tolerance could be added as a separate predicate if a corpus shows it matters.
+
+## 17. OF1 as built (11-29)
+
+`Blend::offset(&self, d: Length) -> Result<Blend, OffsetBlendError>` (module `blend/offset.rs`): the blend whose round is this one's offset by `d` along the round's normal (support `0`'s at its foot), its supports the supports' offsets (`Surface::offset`, 80 §14), its sides, section and spine the same.
+
+**The identity.** Offsetting the round by `d` moves support `i` by `sigma_i d` along its own normal, with `sigma_i = s_0 s_i`, and leaves every station's centre where it was exactly when `r' = r - s_0 d`. So:
+- **A circular round of constant radius** on analytic supports offsets to the circular round of radius `r - s_0 d`, whether it is an exact class or not.
+- **A chord** is the identity only across a wedge (both sections lines, in either exact class). There the chord's distance `l` from the apex scales with the radius, and the offset chord is the chord of radius `r l' / l`, with `l' = l + s_0 d (1 - |c - apex| / r)`.
+- **A chord width** across a wedge scales by the same factor.
+
+**Errors** (typed, `#[non_exhaustive]`, with `kind()` and `name()`):
+- `NotFinite`.
+- `NoIdentity { cause: Section | Size | Support { support, surface } }` (Unsupported). This covers a Gⁿ or conic section, a chord or chord width off a wedge, and a NURBS or procedural support.
+- `Collapses { radius, at }` (Refused): `radius` is what the offset would have and `at` the signed distance where it is zero. That is `s_0 r` for a round and `-r / rate` for a chord.
+- `Support { support, cause: OffsetError }`, for a support whose own offset collapses.
+- `RailNotMapped { support }`, for a cylinder support (its uv map is not the identity) whose rail is not a line.
+
+**Decisions.**
+- **The identity is stated for the round, not checked by building.** For: it is exact algebra (the centre equation), so `offset` costs two surface offsets and no station. Against: a blend whose definition is inconsistent (rails off their surfaces) offsets to a blend just as inconsistent. `Blend::new` does not check rails today either.
+- **Wedge chords and widths are included**, beyond the row's "circle, constant". For: a box chamfer offsets to the parallel chamfer, which the pin's offset tests use, and closed forms check it. Against: one more branch, which needs `analyse` (BL4's) for the apex.
+- **Exact zero for `Collapses`**, as in OF2a: a caller with a tolerance compares `radius`.
+- **Rails through a non-identity map**: only a line is mapped (an affine image of a line is a line). Any other rail on a cylinder is `RailNotMapped`, not an approximation.
+
+**Tests** (`scx-surface/tests/blend_offset.rs`, 6), against closed forms. The offset blend's `exact()` must equal the source's `exact()` offset by `d` (radius, axis, frame and sense), and every station's centre must be the source's:
+- `a_planes_round_offsets_to_the_round_of_r_minus_d`.
+- `a_boss_round_offsets_to_its_torus_offset`: the floor plane moves to `z = d`, and the cylinder's line rail is mapped.
+- `the_box_chamfer_offsets_to_its_parallel_chamfer`: the plane `y + z = 48 + d√2` with legs `2 + d(2 − √2)`, and `Collapses` at `−(2 + √2)`.
+- `collapses_are_named`: the round at `d = r` and past it, a support's collapse named with its index, and NaN.
+- `the_other_offsets_have_no_identity`: Smooth, a chord off a wedge, a chord width off a wedge, and a NURBS support.
+- `a_wedge_width_scales_with_the_radius`.
+
+**Added work** (same timer): `offset` costs 109 ns for a constant round between planes, 121 ns for the boss round, and 288 ns for the square chord (it runs BL4's `analyse` for the apex). That is two `Surface::offset`, two `Arc`s and `Blend::new`, all O(1). Nothing existed before. The pin builds offset procedural surfaces instead.
+
+Open questions:
+1. Non-line rails on a cylinder support: scx-brep's pcurve mapping is private. Moving it to scx-curve would let `offset` map circles and NURBS rails too.
+2. A spindle exact round's offset would need the spindle kind (same as BL4 Q1's gap).
