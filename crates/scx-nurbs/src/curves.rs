@@ -183,6 +183,22 @@ impl<const D: usize> CompatibleCurves<D> {
         ))
     }
 
+    /// The same curves run the other way, each [`NurbsCurve::reversed`]: the knots negated
+    /// and each run of points reversed, exactly.
+    #[must_use]
+    pub(crate) fn reversed(&self) -> Self {
+        let n = self.knots.point_count();
+        Self {
+            knots: self.knots.negated(),
+            count: self.count,
+            points: runs_backwards(&self.points, n),
+            rational: self
+                .rational
+                .as_ref()
+                .map(|(w, wp)| (runs_backwards(w, n), runs_backwards(wp, n))),
+        }
+    }
+
     /// The knot vector, the control points, and for rational curves the weights and the
     /// homogeneous points.
     #[must_use]
@@ -333,6 +349,11 @@ fn check_count(
     } else {
         Err(count_error(len, expected))
     }
+}
+
+/// Each run of `n` values reversed, the runs in order.
+fn runs_backwards<T: Copy>(values: &[T], n: usize) -> Vec<T> {
+    lines(values, n).flat_map(|c| c.iter().rev().copied()).collect()
 }
 
 /// The curves' runs of `n` values (`n >= 1` for every knot vector).

@@ -24,6 +24,9 @@
 //! - Edits by value: `reversed` and `transformed` on each kind and on [`Surface`], with the
 //!   [`UvMap`] from the original's parameters to the edit's, and [`Surface::restrict`]
 //!   (63 SU7).
+//! - [`extend`]: a surface over a wider face domain, exactly (78 LO1): an analytic kind is
+//!   itself, a NURBS surface continued by its end pieces, a procedural one by its
+//!   definition; each continued end a [`Joint`] with its reported [`Continuity`].
 //! - [`Closed`]: a closed-form answer or [`Closed::General`] (research 63 D6), shared with
 //!   `scx-ssi`.
 //! - [`intersect_curve`]: where a line, circle or ellipse meets a kind, every point in
@@ -82,6 +85,7 @@ mod cylinder;
 mod edit;
 mod enclose;
 mod error;
+mod extend;
 mod gap;
 mod hull;
 mod intersect;
@@ -114,6 +118,7 @@ pub use cylinder::Cylinder;
 pub use edit::UvMap;
 pub use enclose::Along;
 pub use error::{Size, SurfaceError};
+pub use extend::{Continuity, Extended, Joint, extend};
 pub use gap::{
     Aim, Bracket, GapError, Short, curve_curve_gap, curve_surface_gap, pcurve_edge_gap,
     point_curve_gap, vertex_curve_gap,

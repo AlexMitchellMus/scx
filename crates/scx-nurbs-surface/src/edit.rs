@@ -1,6 +1,7 @@
 // Written for solidcorex. Apache-2.0.
-//! By-value edits of a NURBS surface: knot insertion, degree elevation and splitting in
-//! either direction, reversal of a direction, swapping u and v, and affine transforms.
+//! By-value edits of a NURBS surface: knot insertion, degree elevation, splitting and
+//! continuation past the domain in either direction, reversal of a direction, swapping u
+//! and v, and affine transforms.
 //!
 //! Every edit reads `&self` and returns a new surface; nothing edits a surface in place
 //! (research 63 §2.2). Insertion, elevation and splitting edit the lines of the net along the
@@ -19,7 +20,10 @@
 //! | `srf_basic::Surface::swap_uv(&mut self)` | [`NurbsSurface::swapped`] |
 //! | `srf_nurb::Surface::transform(&mut self, &RealMatrix)` | [`NurbsSurface::transformed`], affine only |
 //! | `Direction::UV` (both directions at once) | none: one call per direction |
+//! | `Surface::extended_by_distance`, Natural mode (`surface/extend.rs`) | [`NurbsSurface::extended`], to a parameter box (no distance solve) |
 
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_num::math::Affine;
 use scx_num::vector3d::Point3;
 use scx_nurbs::{CompatibleCurves, NurbsError};
@@ -78,6 +82,36 @@ impl<const D: usize> NurbsSurface<D> {
             Ok([l, r])
         })?;
         Ok((below, above))
+    }
+
+    /// The same surface over a domain that covers `to`: along each direction, every line of
+    /// the net continued past each end `to` reaches beyond, as its own end piece's polynomial
+    /// ([`NurbsCurve::extended`](scx_nurbs::NurbsCurve::extended) on each line, on the
+    /// homogeneous points for a rational surface). A direction `to` stays inside is kept
+    /// as it is; a `to` inside the domain gives the surface, cloned.
+    ///
+    /// The surface on its own domain is unchanged, its knots and points bit for bit where
+    /// the continued ends' knots are clamped; each continued end becomes an interior knot of
+    /// multiplicity equal to the degree, across which the surface is smooth to every order.
+    ///
+    /// # Errors
+    ///
+    /// [`NurbsSurfaceError::Edit`] over the curve's cause: `Refused` with
+    /// [`NurbsError::Weight`] where a continued weight is not positive (the denominator may
+    /// vanish past the domain), [`NurbsError::PointNotFinite`] where a new point overflows.
+    pub fn extended(&self, to: Extent2d) -> Result<Self> {
+        let d = self.domain();
+        let past = |have: Extent1d, want: Extent1d| {
+            want.min() < have.min() || want.max() > have.max()
+        };
+        let mut s = self.clone();
+        if past(d.x_interval(), to.x_interval()) {
+            [s] = s.edit_lines(ParamAxis::U, |c| Ok([c.extended(to.x_interval())?]))?;
+        }
+        if past(d.y_interval(), to.y_interval()) {
+            [s] = s.edit_lines(ParamAxis::V, |c| Ok([c.extended(to.y_interval())?]))?;
+        }
+        Ok(s)
     }
 
     /// The same surface traversed the other way along `axis`, with that parameter negated:

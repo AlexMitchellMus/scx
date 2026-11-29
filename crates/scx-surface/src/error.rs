@@ -110,6 +110,15 @@ pub enum SurfaceError {
     /// kind does not carry (`to_nurbs`; research 63 §4.9). Refused, not snapped to the
     /// nearest similarity.
     NotSimilar,
+    /// An extension (`extend`) along `axis` of a procedural kind whose definition has no
+    /// exact continuation there yet: a sweep's turn, a surface carried through a volume map.
+    /// Named, never a fit.
+    NotExtendable {
+        /// The direction.
+        axis: ParamAxis,
+        /// The kind.
+        kind: &'static str,
+    },
     /// Building, splitting or editing a NURBS surface failed (`to_nurbs`, `restrict`): a
     /// context frame over the `scx-nurbs-surface` error, whose kind it has. From finite
     /// sizes and extents `to_nurbs` reaches it only on overflow (sizes near the largest
@@ -158,6 +167,7 @@ impl SurfaceError {
             }
             Self::SelfIntersecting { .. }
             | Self::NotSimilar
+            | Self::NotExtendable { .. }
             | Self::NurbsIntersection
             | Self::Undecided { .. } => ErrorKind::Unsupported,
             Self::EmptyExtent { .. }
@@ -187,6 +197,7 @@ impl SurfaceError {
             Self::MapNotFinite => "map_not_finite",
             Self::MapFlattens => "map_flattens",
             Self::NotSimilar => "map_not_similar",
+            Self::NotExtendable { .. } => "extension_unbuilt",
             Self::Nurbs(_) => "nurbs_failed",
             Self::Procedural(_) => "procedural_failed",
             Self::NurbsIntersection => "nurbs_intersection_unbuilt",
@@ -234,6 +245,10 @@ impl fmt::Display for SurfaceError {
             Self::MapFlattens => f.write_str("the transform flattens the surface"),
             Self::NotSimilar => f.write_str(
                 "the transform is not a similarity, so the image is not a surface of the kind",
+            ),
+            Self::NotExtendable { axis, kind } => write!(
+                f,
+                "extending a {kind} along {axis} is not built yet"
             ),
             Self::Nurbs(_) => f.write_str("the NURBS surface could not be built or edited"),
             Self::Procedural(_) => f.write_str("the procedural surface could not be built"),
@@ -310,6 +325,15 @@ mod tests {
             (n.kind(), n.name()),
             (ErrorKind::Unsupported, "nurbs_intersection_unbuilt")
         );
+        let e = SurfaceError::NotExtendable {
+            axis: ParamAxis::U,
+            kind: "sweep",
+        };
+        assert_eq!(
+            (e.kind(), e.name()),
+            (ErrorKind::Unsupported, "extension_unbuilt")
+        );
+        assert!(e.to_string().contains("sweep"));
         let x = SurfaceError::Exhausted(Exhausted { limit: 3 });
         assert_eq!(
             (x.kind(), x.name()),
