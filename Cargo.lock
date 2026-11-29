@@ -534,6 +534,8 @@ dependencies = [
  "scx-tess",
  "scx-testkit",
  "solidcore",
+ "solidcore-ops",
+ "solidcore-record",
 ]
 
 [[package]]
@@ -647,6 +649,7 @@ dependencies = [
  "serde_json",
  "solidcore",
  "solidcore-convert",
+ "solidcore-ops",
  "solidcore-record",
  "solidcore-step",
 ]

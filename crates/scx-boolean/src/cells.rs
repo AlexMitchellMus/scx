@@ -22,6 +22,7 @@
 //!   for a manifold result. A shell of laminas only bounds no volume: it lies in the void
 //!   that holds it.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{
@@ -417,7 +418,35 @@ pub(crate) fn shells(
     }
     unused(m, &claimed);
     if all.len() > 1 {
-        pinch::nest(&mut m.draft, &all, &[], &BTreeMap::new(), doc, budget, stop)?;
+        // Two sets on the two sides of one list of faces (no lamina among them) bound
+        // one volume from either side: the second's sign is the first's turned over.
+        let mut by_faces: BTreeMap<Vec<FaceId>, ShellId> = BTreeMap::new();
+        let mut mirrored: Vec<(ShellId, ShellId)> = Vec::new();
+        for ((_, members), &shell) in sets.values().zip(&all) {
+            let mut faces: Vec<FaceId> = members.iter().map(|&(f, _)| f).collect();
+            faces.sort_unstable();
+            if faces.windows(2).any(|w| matches!(w, [a, b] if a == b)) {
+                continue;
+            }
+            match by_faces.entry(faces) {
+                Entry::Vacant(v) => {
+                    v.insert(shell);
+                }
+                Entry::Occupied(o) => mirrored.push((*o.get(), shell)),
+            }
+        }
+        let known = BTreeMap::new();
+        let measure = pinch::Measure::Support;
+        pinch::nest(
+            &mut m.draft,
+            &all,
+            &mirrored,
+            &known,
+            measure,
+            doc,
+            budget,
+            stop,
+        )?;
         unused(m, &claimed);
     }
     Ok(())
