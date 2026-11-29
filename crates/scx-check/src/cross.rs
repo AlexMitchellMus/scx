@@ -46,6 +46,24 @@
 //! complement when the classifier found them leaving a shared edge apart, and then clean;
 //! else undecided ([`Why::Enclosure`]).
 //!
+//! **The short-cut in uv** (task `CF3b`) comes before the search and settles a pair only
+//! when it proves every item scores within the allowance; otherwise the search runs on
+//! every item as if it had not been tried, so a pair it does not settle gets the same
+//! verdict and bracket. An item is scored against the faces whose `sd` bounds it (both for
+//! an intersection curve, the other face for a boundary edge). Each end of the item that
+//! lies within the allowance of a boundary end of such a face is cut off as far as every
+//! point of the piece cut stays within the allowance of that boundary point: `sd` is no
+//! more than the distance to any boundary point. The rest is cut into cells (at most
+//! [`UV_CELLS`] an item) and each cell read in the face's uv by
+//! [`Face::side_of_cell`]; a cell outside one such face scores at most zero there. A
+//! plane's cell is the item's box projected on the plane's frame: the feet themselves,
+//! so a cell outside the face is `sd` below zero by its definition. On one surface in one
+//! parameterization (the two faces' surfaces equal) a boundary edge's cell is its
+//! pcurve's: each pcurve point lies outside the other face, and the edge lies within its
+//! use's bound of it (at most the face's accuracy, so within the allowance), which `sd`
+//! being 1-Lipschitz carries. A cell inside, or one still near the boundary at the cap,
+//! sends the pair to the search.
+//!
 //! **Verdict** (74 R2): a lower bound past `allowed` is [`Finding::FacesCross`] with its
 //! witness; an upper bound within it is clean; a bracket that closes to within
 //! [`NEAR`]` allowed` still holding it is [`Why::AtAllowance`]; a piece that cannot be cut
@@ -59,13 +77,15 @@ use core::cmp::Ordering;
 use std::collections::{BTreeSet, BinaryHeap};
 
 use scx_bodyq::{BodyqError, face_uv};
-use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, UvSide};
-use scx_curve::Curve;
+use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, UseGeom, UvSide};
+use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
+use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, Length, coincident};
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_ssi::analytic::{self, Contact, Intersection};
 use scx_surface::{
     Aim, Bracket, Closed, GapError, Short, Surface, curve_curve_gap, point_curve_gap,
@@ -85,6 +105,10 @@ pub(crate) const PIECES: usize = 1 << 16;
 /// The samples of a shared edge that must lie on an intersection curve for the curve to be
 /// taken to follow the edge there.
 const FOLLOW_SAMPLES: usize = 9;
+
+/// The most uv cells one item is cut into by the short-cut in uv before the pair goes to
+/// the search in space.
+const UV_CELLS: usize = 64;
 
 /// Every crossing of two faces of `body` (see the module doc). Never a false finding, and
 /// never an error but the stop.
@@ -134,12 +158,14 @@ fn pairs(body: &Brep) -> Vec<(FaceId, FaceId)> {
     set.into_iter().collect()
 }
 
-/// A boundary edge of a face: its curve, interval and certified box.
+/// A boundary edge of a face: its curve, interval and certified box, and its pcurve on the
+/// face (over the same interval).
 struct Bound<'a> {
     edge: EdgeId,
     curve: &'a Curve,
     over: Extent1d,
     bx: [Ivl; 3],
+    uv: Option<&'a Curve2>,
 }
 
 /// The face's boundary edges: every edge with a curve that is not a seam (both of its uses
@@ -161,11 +187,16 @@ fn bounds(face: Face<'_>) -> Option<Vec<Bound<'_>>> {
             if !bx.iter().all(|c| c.is_finite()) {
                 return None;
             }
+            let uv = match u.geom() {
+                UseGeom::Pcurve { curve, .. } => Some(curve),
+                UseGeom::Point(_) => None,
+            };
             out.push(Bound {
                 edge: e.id(),
                 curve,
                 over: *interval,
                 bx,
+                uv,
             });
         }
     }
@@ -269,6 +300,7 @@ fn pair(
                             s0,
                             s1,
                             target: Target::Both,
+                            uv: None,
                         })
                 })
                 .collect()
@@ -283,6 +315,7 @@ fn pair(
                         s0: bd.over.min(),
                         s1: bd.over.max(),
                         target: Target::Against(other),
+                        uv: bd.uv,
                     });
                 }
             }
@@ -300,6 +333,21 @@ fn pair(
     };
     if items.is_empty() {
         return Ok(());
+    }
+    // The short-cut in uv first; the search in space where it does not settle every item.
+    stop.check().map_err(|_| CheckError::Cancelled)?;
+    match pair.outside(&items, budget) {
+        Ok(true) => return Ok(()),
+        Ok(false) => {}
+        Err(Halt::Cancelled) => return Err(CheckError::Cancelled),
+        Err(Halt::Exhausted) => {
+            out.undecided.push(open(Why::Exhausted));
+            return Ok(());
+        }
+        Err(Halt::Enclosure) => {
+            out.undecided.push(open(Why::Enclosure));
+            return Ok(());
+        }
     }
     match pair.search(&items, allowed, budget, stop)? {
         Outcome::Clean => {}
@@ -410,12 +458,53 @@ enum Target {
     Against(usize),
 }
 
-/// A span of a curve to score.
+/// A span of a curve to score, and its pcurve where it is a face's boundary edge.
 struct Item<'a> {
     curve: &'a Curve,
     s0: f64,
     s1: f64,
     target: Target,
+    uv: Option<&'a Curve2>,
+}
+
+/// Where the short-cut in uv reads a piece of an item in a face's uv.
+#[derive(Clone, Copy)]
+enum Chart<'a> {
+    /// The face is a plane: the feet of the piece's points, its box projected on the
+    /// plane's frame.
+    Plane(&'a Frame),
+    /// Both faces lie on one surface in one parameterization: the piece's pcurve.
+    Pcurve(&'a Curve2),
+}
+
+impl Chart<'_> {
+    /// The uv cell holding the piece `[t0, t1]` of `curve` (of its pcurve on the one
+    /// surface); `None` when it cannot be enclosed.
+    fn cell(self, curve: &Curve, t0: f64, t1: f64) -> Option<Extent2d> {
+        match self {
+            Self::Plane(f) => {
+                let [x, y, z] = boxed(curve.enclose_over(t0, t1));
+                let o = f.origin();
+                let d = [x - Ivl::from(o.x), y - Ivl::from(o.y), z - Ivl::from(o.z)];
+                let dot = |a: Vec3| {
+                    let [dx, dy, dz] = d;
+                    dx * Ivl::from(a.x) + dy * Ivl::from(a.y) + dz * Ivl::from(a.z)
+                };
+                let (u, v) = (dot(f.x().as_vec()), dot(f.y().as_vec()));
+                // The inverter's own rounding: a few ulps of the coordinates.
+                let grow = 16.0
+                    * f64::EPSILON
+                    * [u.lo, u.hi, v.lo, v.hi, o.x, o.y, o.z]
+                        .iter()
+                        .fold(1.0, |m: f64, c| m.max(c.abs()));
+                Extent2d::from_bounds(u.lo - grow, v.lo - grow, u.hi + grow, v.hi + grow)
+            }
+            Self::Pcurve(pc) => {
+                let c = pc.enclose_over(t0, t1);
+                Extent2d::from_bounds(c.x.lo, c.y.lo, c.x.hi, c.y.hi)
+            }
+        }
+    }
 }
 
 /// A scored piece, in the search's heap by its upper bound.
@@ -486,6 +575,138 @@ struct Pair<'a> {
 }
 
 impl Pair<'_> {
+    /// Whether every item is proved to score no more than the allowance in uv (see the
+    /// module doc): its ends within the allowance of a boundary end of a face it is scored
+    /// against cut off, and the rest in cells that lie outside such a face. `false` sends
+    /// the pair to the search in space. One unit per end cut and per cell asked;
+    /// [`Halt::Exhausted`] when the budget runs out.
+    fn outside(&self, items: &[Item<'_>], budget: &mut Budget) -> Result<bool, Halt> {
+        // Each face's boundary ends: points of its boundary, from which no point lies
+        // further inside it than from them.
+        let ends: [Vec<[Ivl; 3]>; 2] = self.bounds.each_ref().map(|bs| {
+            bs.iter()
+                .flat_map(|b| [(b.curve, b.over.min()), (b.curve, b.over.max())])
+                .map(|(c, t)| boxed(c.point_over(Ivl::new(t, t))))
+                .collect()
+        });
+        for it in items {
+            // The faces whose `sd` bounds the item's score, and their charts.
+            let scored: &[usize] = match it.target {
+                Target::Both => &[0, 1],
+                Target::Against(0) => &[0],
+                Target::Against(_) => &[1],
+            };
+            let mut charts: Vec<(Face<'_>, Chart<'_>)> = Vec::with_capacity(2);
+            for &k in scored {
+                let Some(&face) = self.faces.get(k) else {
+                    return Ok(false);
+                };
+                let chart = match (face.surface(), it.uv) {
+                    (Surface::Plane(p), _) => Chart::Plane(p.frame()),
+                    (s, Some(pc)) if self.faces.iter().all(|f| f.surface() == s) => {
+                        Chart::Pcurve(pc)
+                    }
+                    _ => continue,
+                };
+                charts.push((face, chart));
+            }
+            if charts.is_empty() {
+                return Ok(false);
+            }
+            let near: Vec<[Ivl; 3]> = scored
+                .iter()
+                .filter_map(|&k| ends.get(k))
+                .flatten()
+                .copied()
+                .collect();
+            let s0 = match self.trim(it.curve, (it.s0, it.s1), true, &near, budget)? {
+                Some(t) => t,
+                None => it.s0,
+            };
+            let s1 = match self.trim(it.curve, (s0, it.s1), false, &near, budget)? {
+                Some(t) => t,
+                None => it.s1,
+            };
+            if s0 >= s1 {
+                continue;
+            }
+            let mut cells = vec![(s0, s1)];
+            let mut asked = 0;
+            while let Some((t0, t1)) = cells.pop() {
+                if asked == UV_CELLS {
+                    return Ok(false);
+                }
+                asked += 1;
+                budget.charge(1).map_err(|_| Halt::Exhausted)?;
+                let mut inside = true;
+                let mut out = false;
+                for (face, chart) in &charts {
+                    let side = chart
+                        .cell(it.curve, t0, t1)
+                        .and_then(|cell| face.side_of_cell(cell));
+                    match side {
+                        Some(UvSide::Outside) => out = true,
+                        Some(UvSide::Inside) => {}
+                        Some(UvSide::Near) | None => inside = false,
+                    }
+                }
+                if out {
+                    continue;
+                }
+                let m = 0.5 * (t0 + t1);
+                if inside || !(t0 < m && m < t1) {
+                    return Ok(false);
+                }
+                cells.push((m, t1));
+                cells.push((t0, m));
+            }
+        }
+        Ok(true)
+    }
+
+    /// The end of `span` of `curve` at its start (`from_start`) or its end, when that end
+    /// lies within the allowance of one of `ends`: the parameter that cuts off the longest
+    /// end piece (halving from the whole span) every point of which lies within the
+    /// allowance of that end, and so reaches no further into the face it bounds. One unit
+    /// when an end is near.
+    fn trim(
+        &self,
+        curve: &Curve,
+        (s0, s1): (f64, f64),
+        from_start: bool,
+        ends: &[[Ivl; 3]],
+        budget: &mut Budget,
+    ) -> Result<Option<f64>, Halt> {
+        let t = if from_start { s0 } else { s1 };
+        let p = boxed(curve.point_over(Ivl::new(t, t)));
+        let Some(x) = ends
+            .iter()
+            .map(|x| (boxes_far(&p, x), x))
+            .filter(|(d, _)| *d <= self.allowed)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, x)| x)
+        else {
+            return Ok(None);
+        };
+        budget.charge(1).map_err(|_| Halt::Exhausted)?;
+        let mut h = s1 - s0;
+        while h > 0.0 {
+            let (a, b) = if from_start {
+                (s0, s0 + h)
+            } else {
+                (s1 - h, s1)
+            };
+            if a.partial_cmp(&b) != Some(Ordering::Less) {
+                break;
+            }
+            if boxes_far(&boxed(curve.enclose_over(a, b)), x) <= self.allowed {
+                return Ok(Some(if from_start { b } else { a }));
+            }
+            h *= 0.5;
+        }
+        Ok(None)
+    }
+
     /// The signed distance from `p` to face `k`'s boundary, `p`'s distance from the face's
     /// surface, and the boundary edge found nearest.
     fn sd(
@@ -756,6 +977,21 @@ impl Pair<'_> {
             }
         }
     }
+}
+
+/// A point box as three intervals.
+fn boxed(p: Point3<Ivl>) -> [Ivl; 3] {
+    [p.x, p.y, p.z]
+}
+
+/// An upper bound on the distance between any point of `a` and any point of `b`.
+fn boxes_far(a: &[Ivl; 3], b: &[Ivl; 3]) -> f64 {
+    let far = |x: Ivl, y: Ivl| (x.hi - y.lo).abs().max((y.hi - x.lo).abs());
+    let [ax, ay, az] = a;
+    let [bx, by, bz] = b;
+    let [fx, fy, fz] = [far(*ax, *bx), far(*ay, *by), far(*az, *bz)];
+    let d = (fx * fx + fy * fy + fz * fz).sqrt();
+    d * (1.0 + 4.0 * f64::EPSILON)
 }
 
 /// A lower bound on the distance from `p` to the box `bx`.

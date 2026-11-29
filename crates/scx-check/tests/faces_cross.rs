@@ -259,6 +259,31 @@ fn valid_bodies_have_no_crossings() {
     }
 }
 
+/// Pairs of faces on one surface, and planes that meet, are settled by the short-cut in uv
+/// (CF3b): on these valid bodies the Full scope costs less than three times the Import
+/// scope (the search in space alone cost up to a thousand times as much).
+#[test]
+fn one_surface_pairs_are_settled_in_uv() {
+    for kind in [
+        Kind::Block,
+        Kind::Cylinder,
+        Kind::Cone,
+        Kind::Sphere,
+        Kind::Torus,
+        Kind::Cavity,
+    ] {
+        let b = finish(generate(kind, 1, 3).unwrap().draft);
+        let import = found(&b, Scope::Import).spent.work;
+        let full = found(&b, Scope::Full);
+        assert!(full.is_clean(), "{kind:?}");
+        assert!(
+            full.spent.work < 3 * import,
+            "{kind:?}: {import} -> {}",
+            full.spent.work
+        );
+    }
+}
+
 #[test]
 fn the_same_body_gives_the_same_findings() {
     let (b, _, _) = poking(10.0 * ACC);
