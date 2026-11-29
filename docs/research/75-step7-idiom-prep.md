@@ -2271,7 +2271,7 @@ Costs, release build on the build server, timed with throwaway timers:
   - The on-surface rail takes 1 segment in 6.7 us.
   - The free cubic rail takes 7 segments in 0.48 ms, about 70 us a segment.
   - The off-surface rail at a tolerance 5e-4 above the exact distance 0.5 takes 1,403 segments in 48 ms, about 34 us a segment. Each segment is one inversion of the rail's middle plus a diagonal of degree `du + dv` and its `max_ratio`. The segment count grows as the tolerance nears the true distance. MK10's caller should pass its loft tolerance, not the distance it expects.
-- **`recognize`:** the suite takes 10 to 12 ms on base 7c1b668 and 10 ms on the branch. No change is measurable on its tests: the halving that replaced the early exit is bounded by `NEAR` and the piece limit.
+- **`recognize`:** the suite takes 10 to 12 ms on base 8fe3f67 and 10 ms on the branch. No change is measurable on its tests: the halving that replaced the early exit is bounded by `NEAR` and the piece limit.
 
 ### 13.20 BR11b as built (11-28)
 
@@ -5120,7 +5120,7 @@ passes `Measure::Support` and its mirrored pairs.
   `NonManifold { at: Face(0) }`. They now merge, with the closed-form volumes.
 
 **Measured** (throwaway `budget.used()` prints in `staged` and `Fold::built`, plus a
-throwaway comparison test; 223913f against this branch). In a throwaway build, every shortcut
+throwaway comparison test; 0655da4 against this branch). In a throwaway build, every shortcut
 sign was also checked against `volume_sign` across the whole `scx-boolean` suite:
 
 - 1,225 shells were signed by a plane and 26 by a mirrored pair, with no mismatch.
@@ -5396,6 +5396,158 @@ Lines are exact; a bowed edge's error is its bow over 256².
   claims the faces coincide, a sliver-of-faces item would be a new kind (not in 75).
 - A face of several loops squeezed whole by one item, or one an earlier collapse touched, is still
   `LoopVanishes`. None of the pin's cases needs more.
+
+### 13.61 MK6 as built (11-28)
+
+`scx_make::screw(region, frame, &Screw, doc) -> Result<Made<ScrewFaces>, MakeError>` in
+`crates/scx-make/src/screw.rs` (row MK6), on PK3a's procedural sweep (§13.29). Ported from the
+pin's `screw_sweep` (`O/sweep.rs:1824-1871`, the radial law) and the app's joined walls
+(`join_spline_walls`).
+
+- `Screw { pitch, turns, law: Vec<LawPoint>, walls: Walls }`, `LawPoint { turn, offset }`,
+  `Walls::{Pieces, Joined}`. The region is in the frame's `x, y` plane and turns about the
+  frame's y axis, as for `revolve`; `pitch` is signed (positive right handed), `turns` need not
+  be whole, the law's points are in whole turns from the start (linear between, held past the
+  ends; no points, no law).
+- `ScrewFaces { start, end, walls: Vec<Vec<Vec<FaceId>>> }`: the caps, and each segment's wall
+  pieces by `[loop][segment][piece]` at the segment's given index.
+- `ScrewFault::{Pitch, Turns, Law, Axis, Coils, TooFine}` under the new
+  `Refusal::Screw(ScrewFault)` (`name()` "screw").
+- `scx_surface::Screw::path(p) -> NurbsCurve<3>`: the net's row through `p`, the edge both walls
+  beside a profile vertex share.
+- `assembly::face_records`: a face from hand-made loop records (the procedural walls'
+  pcurves are their uv rectangles' sides, `Line2`s).
+- `scx-nurbs` `point_over` and `jet_over` over a wide interval are taken about the piece's first
+  control point (below).
+
+**Walls.** One `scx_surface::Screw` carries every wall, so every wall's net has the same
+stations and a vertex's path (its row) is exactly the edge of both walls beside it. A line along
+the axis (its ends' radii within the zone) is an exact `Cylinder` on every piece where the law
+holds its offset; the rows lie on it exactly (the turn is exact in the net) and the placed lines
+are its rulings. Every other wall piece is the procedural sweep, a `uv` rectangle between two
+stations. Every wall breaks at the law's angles (the surface creases there). A cylinder face
+must stay under one turn, so with any cylinder the station nearest each half turn is a break too
+(skipped within an eighth of a turn of a law break): for every wall in `Pieces`, for the
+cylinder walls only in `Joined`, whose other walls run on with their paths split where a
+cylinder's are. The ops example (a 1 x 1 square from radius 5 to 6, two turns at pitch 2) is 18
+faces in `Pieces` (4 walls x 4 pieces + 2 caps) and 12 in `Joined` (2 cylinders x 4 + 2 helicoid
+walls x 1 + 2 caps). The caps are the region placed at each end, in the meridian planes.
+
+**Enclosures far from the origin (scx-nurbs).** The cylinder faces' chart pcurves are certified
+(`chart_check::certify`) through the rows' `jet_over::<Ivl>`. For a screw placed at
+`(1250, -2125, 600)` the enclosure of a radius-6 row over a box `1e-4` wide was 8 mm wide
+(true change 6e-4 mm), so the band walk ran out of boxes (`Undecided { check: Band }`): each basis
+interval's width was multiplied by `|P| ~ 2500`. A wide interval is now evaluated about the
+piece's first control point `o`, `C = o + sum R_i (P_i - o)` (exact, the rational basis sums
+to one; the differences taken in `Ivl`, so enclosed), and the derivatives are unchanged. A point
+(an `f64` or an interval of one value) is not shifted, so the bit-for-bit contract with
+`NurbsCurve::point` and `derivs` holds. New test
+`enclosures_do_not_grow_with_the_distance_from_the_origin`.
+
+**Truths tested** (`crates/scx-make/tests/screw.rs`, 11 tests, every body through the testkit
+oracle at the screw's `approx`):
+
+- `the_ops_example_is_18_faces_in_pieces_and_12_joined`;
+- `a_square_thread_holds_pappus`: volume `A (Theta r_bar)` = `4 pi 5.5` to `1e-9` relative, in
+  both modes (the flux of `z k` through every face by Gauss quadrature split at the stations;
+  scx-mass does not measure procedural faces yet);
+- `the_walls_lie_on_the_screw_surface` and, with laws, tilted frames, left hands, far sides,
+  holes, circles and arcs, every edge undone by the motion lands on its profile segment within
+  `approx`;
+- `a_point_sweeps_a_helix`: the corners' paths at radius `c + delta` (exact with no law) and
+  height `h + pitch theta / 2 pi` within `approx`, read at each point's own angle (the net's
+  parameter is not the angle between stations);
+- `a_line_along_the_axis_sweeps_its_cylinder`: the cylinders' radii, and the law's held
+  stretches making cylinders at `r + delta`;
+- `the_law_offsets_the_profile_at_its_turns`: the profile at each law point's turn is offset by
+  its value;
+- `left_hands_far_sides_and_tilts_keep_the_volume`, `a_hole_sweeps_an_inner_wall`,
+  `circles_and_arcs_sweep_coils`, `a_partial_turn_may_be_taller_than_its_pitch`, `refusals`.
+
+In scx-surface, `a_path_is_the_row_through_its_point`; in scx-nurbs, the enclosure test above.
+No test was removed.
+
+Decisions (analysis and adversarial pass):
+
+1. *The axis is the frame's y, the region in its `x, y` plane* (pin: an axis argument). For: the
+   same placement as `revolve`, so a profile drawn once serves both. Against: a caller with an
+   axis must build a frame.
+2. *The law in whole turns, an empty `Vec` for none* (pin: radians, an optional law). For: the
+   ops input is in turns and the turns already bound it; an empty law is no law, not a refusal.
+   Against: a caller with angles divides by `2 pi`.
+3. *`Joined` still breaks at the law's angles.* For: the surface creases there (the offset's
+   slope jumps), and a face across a crease is not smooth. Against: the app's joined walls
+   are one face per wall; with a law, ours are one per law stretch.
+4. *Cylinder half-turn breaks at the nearest station*, not at an exact half turn. For: the rows
+   and every wall's net share the stations, so no wall is split off its knots. Against: pieces
+   are not exactly half turns.
+5. *`Coils` is conservative*: with a whole turn or more, a profile no less tall than `|pitch|`
+   less the zone is refused, though a slanted profile might clear its next coil. For: the
+   exact test needs the profile's intersection with its lifted copy. Against: some valid
+   threads are refused (open).
+6. *The oracle reads at `approx`* (`res.approx()`: `5e-6` mm at the default resolution, where
+   the screw's gap is `4.8e-6` and the oracle's own default is `1e-7`). For: the paths are the
+   net's rows, within the certified gap of the definition; `approx` is within the resolution,
+   so no edge bound is recorded. Against: a check at the oracle's default would flag every
+   procedural edge.
+7. *The NURBS enclosure about a local origin* (above). For: a certified check's answer must
+   not depend on where a model is placed; it is exact, adds a subtraction per term on wide
+   intervals only, and measured faster (below). Against: it touches scx-nurbs, under every
+   certified check; tighter enclosures may now decide boxes that were undecided.
+
+Measured with throwaway timers (release, 20 builds or 2,000,000 calls each), the evaluator
+alternated after, before, after its change:
+`jet_over::<Ivl, 1>` of a two-piece rational degree-2 curve over boxes `0.01` wide, 0.77, 1.39,
+0.72 us per call at the origin and 0.70, 1.33, 0.65 us at `(1250, -2125, 600)`; the ops example's
+build 6.3, 35.1, 5.9 ms (`Pieces`), 6.4, 39.2, 6.2 ms (`Joined`); twenty turns `Joined` 64.6,
+366.0, 60.2 ms. The tighter enclosures decide the certify walk's boxes sooner, which is most of
+the build. The far-placed example did not build before (`Undecided { check: Band }`) and takes
+6.8, 5.9 ms after. Within the build: the motion 4.6 us (103 stations), a wall's sweep and
+procedural surface 197 us, a vertex's path 11 us (205 points); a full `revolve` of the same
+square 19 us. The screw is a new operation, so there is no before for it.
+
+Open questions:
+
+- An exact `Coils` test (the profile against its copy lifted by the pitch).
+- Build cost: the example takes about 6 ms, against 19 us for a revolve. The motion, sweeps
+  and paths are under 1 ms of it; the rest is the assembly, which certifies the cylinder
+  faces' chart pcurves along the long rows. A pcurve given from the helix's uv line with a
+  certified gap could replace that walk.
+- scx-mass for procedural faces (the volume test integrates itself).
+
+### 13.59 RP8 as built (11-28)
+
+The app's Repair Part as a step list, `scx_repair::repair`, composing the steps' changes with BO12's `Changes::then` (13.44; this branch first wrote its own composition, found main's after merging, and dropped it).
+
+Public API:
+- `scx_repair::repair(&Brep, &[Step], OnItemFailure, &mut Cx) -> Result<Done<StepCause>, RepairError>`.
+- `Step::{Heal, Sew { gap: Length }}` (non-exhaustive, `Copy`); `StepCause { step: usize, cause: RepairCause }` (the entry's cause for each skipped item, tagged by its place in the list).
+- `RepairError::Step { step, error: Box<RepairError> }`: the failing step's own error, `kind` and `name` those of the inner one. `RepairCause::NothingToRepair` (`Refused`). No change to `scx-brep`.
+
+How it runs. The steps go in order, each on the previous body; every step is the entry of the same name called with the list's `on_failure`. The settings' budget is the list's: each step gets what the steps before it left, so `Exhausted` names the failing step and its `work` counts the whole list. `report.work` is the sum of the entries'; the loop itself charges nothing. Warnings, skipped items and raises are the entries', in step order. Skip mode is the call's mode, so it carries across steps; under `Stop` and `Collect` the first failing step ends the call. A list in which no step changed anything and none left an item is `NothingToRepair` (the app's "nothing to repair" refusal that RP5 left here); an item left in Skip mode is something to repair that could not be done, so the body comes back.
+
+Composition. `repair` folds `done.changes` with `Changes::then(self, next, body, operand)`; `body` is the step's result. A step names its operands from 1 (a sew's pieces), so each step's operands are renumbered past the highest the earlier steps named (`operand(o) = o + base`, operand 0 kept), and two sews compose without a clash. Heal names none.
+
+Decisions.
+1. **Reuse BO12's `then`, not a second composition.** The first draft wrote `Changes::then(&self, &Changes)` with its own refusals; main's has splits from composed origins, operand renumbering and lineage through merges, so it was dropped with its tests (8 in `changes/tests/compose.rs`, which proved chained merges, made-then-removed, split pieces removed, refusals; the same truths are BO12's). For: one implementation. Against: `then` takes the final body, so the loop passes each step's result.
+2. **Operands are numbered by the list** (the renumber closure above). For: a sew's operand 1 in step 3 is not step 1's. Against: the numbers name nothing a caller holds; they only keep lineage entries distinct.
+3. **`on_failure` is one mode for the list**, not per step. For: it is what the pin's list meant ("a heal that cannot run is skipped and the steps below go on"), stated once. Against: a caller wanting Skip for the heal and Stop for the sew writes two calls.
+4. **Budget as a remainder** (as BO's fold, 13.44): a limit bounds the call. Against: a step's `Exhausted` item index is the step's, so the step is named by `RepairError::Step`.
+5. **Order matters and is the caller's.** A heal must come before a sew when a piece has a short-edge cluster: the stitch refuses a piece with two vertices within coincidence (`StitchRefusal::VerticesWithinCoincidence`), which comes back as `Step { step, Stitch(..) }`. The list does not reorder. For: the order is data. Against: the app's pin ran heal first by `heal_first`; the caller now writes `[Heal, Sew]`.
+6. **Extension point.** RP3's sliver collapse, RP6's `patch_holes` and RP7's `rebuild_analytic` are each a `Step` variant, one arm of the loop in `repair.rs` and one `RepairCause` variant; none was on main when this was built.
+
+Tests (`scx-repair/tests/repair.rs`, 7):
+- The box-and-lid fixture of `sew.rs` and the same gathered with a hip roof whose ridge is a cluster (zone 1e-4 mm). Eight orders (heal; sew; heal, sew; sew, heal; heal, heal, sew; sew, heal, sew; sew, sew; heal, sew, heal) on both, in Stop and Skip, each equal bit for bit (body, changes, warnings, skipped, raises, work) to the entries run and composed by hand, or equal as the same refusal (sew before heal on the roof).
+- The list's work is the sum of the entries'; a budget the heal fits in leaves the sew nothing and the list stops at step 1 with the sew's own `Exhausted`, `work` the heal's (a budget of exactly the total is not enough for the sew: its per-edge shares of a limited budget are smaller than unlimited work, so it leaves an `Undecided` item; a property of the entry).
+- Composed changes carried over faces, edges and vertices equal the two edits carried in turn.
+- Skip across steps: the sew's four `TooFar` items are tagged with step 1, the heal after it ran, two sews equal the entries by hand, the body keeps its eight open edges; Stop names step 1 with the lowest item; Collect gives four.
+- Nothing to repair for empty, heal-only and heal-sew lists on a closed block; another document, a set stop, determinism.
+
+Measured (`report.work`, box-and-lid plus hip roof, heal then sew within 0.08): heal 87, sew 239, list 326 = the sum. Before: no list; after: the loop charges nothing.
+
+Open questions:
+- Whether a `Remedy`-like type should choose a step order (a sew refused by a cluster naming a heal first).
+- Whether the list should stop early under `Skip` when a step leaves everything it was asked.
 
 ### 13.72 BR12 as built (11-29)
 

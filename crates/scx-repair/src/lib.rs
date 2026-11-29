@@ -12,15 +12,18 @@
 //! - [`sew`] makes one of each pair of open edges within a gap, over `scx-stitch` (RP5): the
 //!   kept edge's accuracy is the certified gap, recorded; a pair past it is
 //!   [`SewCause::TooFar`].
+//! - [`repair`] runs [`Step`]s in order and composes their changes: the app's Repair Part (RP8).
 //! - Items are in order and an [`OnItemFailure`] says what a failing one does (01 §5.2).
 //! - Errors are [`RepairError`] in 01 §5.1's shape; an item's cause is a [`HealCause`].
 
 mod error;
 mod heal;
+mod repair;
 mod sew;
 mod sliver;
 
 pub use error::{HealCause, RepairCause, RepairDefect, RepairError, SewCause};
 pub use heal::{Cluster, EmptyPieces, Item, OnItemFailure, heal, items};
+pub use repair::{Step, StepCause, repair};
 pub use sew::sew;
 pub use sliver::Sliver;
