@@ -8513,3 +8513,137 @@ and lunes, and the memo. They pass unedited. No test removed.
 ### 55c.8 Proposed 04 row
 
 | 11-29 | (For the owner's review) HL8: a sphere face's tight box side is found in closed form. The surface's extreme is the side when the face holds that point, and the edges' maximum when the face proves it outside. The interval search runs only where the region test cannot tell. Results unchanged on every named part | Sphere views 5-33 ms -> 0.1-0.3 ms (the cut ball 16 -> 1.9 ms); the cost was `prepare`'s cold tight box, not `hidden_lines`. Other surfaces unchanged (one kind match per side). drawing_perf's prepare column now cold. Open: the cut ball's +y side is loose where `contains_uv` cannot tell at a vertex level, and the T-pipe's 250 ms is the same tight-box search on intersection-curve trims (and a warm memo miss) | 74 §55c |
+
+## 55d. HL7b as built (11-29)
+
+HL7b closes §55b.5's items 1 and 2. A torus contour and a traced (freeform) silhouette now
+record where they meet their face's boundary edges, as the plane-cut silhouettes have since
+§55b, so the drawing cuts those edges at the meet itself. An `Overlap` hit's parameter on a
+closed edge is brought into the edge's interval. `Silhouette::meets` and `EdgeMeet` are now
+public (both `#[non_exhaustive]`), so the meets can be read and tested.
+
+### 55d.1 The torus contour's meets
+
+A torus face's candidates carry closed-form splits (`Splitter::Found`): a meridian edge at its
+angle, a parallel at `phi +- acos q` (§43). `trim` now takes each split's point on the
+candidate and inverts it onto every boundary edge (`Curve::invert_within` in the edge's
+interval). The edge is met where the foot is inside the interval and within the edge's
+`near`, the same distance test `plane_splits` uses. Both branches of the contour get both
+angles of a parallel, and at each angle only one branch is on the edge. The other branch's
+point lies off the edge and is rejected by the distance test.
+
+For: no change to `contour.rs` or to `Splitter`. A split at a vertex meets both edges there,
+which is correct, since the silhouette passes through the vertex. The test that rejects the
+other branch is the plane path's own.
+
+Against: each split is inverted against every rim, `rims x splits` inversions per candidate,
+where carrying the rim's index with each split would invert once. A torus face has a few
+rims and splits, and the inversions are closed form (a torus rim is always
+a circle, or `kind` leaves it `Undecided`). Each one is charged one work unit, so the cost is
+visible. Carrying the index would still need the branch test, and it would change the
+`Splitter` shape that HL3's outline shares.
+
+### 55d.2 The traced silhouette's meets
+
+`trim_traced` cuts the traced uv polyline at its crossings with the face's boundary segments
+(a line pcurve, or a degree-1 NURBS pcurve's control polygon). `boundary` now keeps, for
+each segment, its edge, the edge's parameters at its two ends (a pcurve shares its edge's
+parameter, `UseGeom::Pcurve`), and the pcurve with its interval. `crossing` returns the
+fraction along both segments. At a crossing, the new `Run::edge_meet` starts from the
+segment's lerped parameter. It brackets a sign change of `g = (S_u x S_v) . d` along the
+pcurve outward from there, at most 4 doublings from half a segment, within the pcurve's
+interval, and halves the bracket down to rounding. The root is the meet, in the edge's own
+parameter. With no sign change it records no meet: the traced curve only grazes the edge, or
+the crossing is the end of a collinear overlap. That crossing's cut then rests on the images,
+as before. Repeated meets (a crossing at a segment's shared end) are dropped.
+
+For: no change in `scx-ssi`. HL4d is working inside `zeros.rs` and SM6c is porting onto
+`field.rs`, and the meet is taken entirely on the hlr side as the brief asked. The edge's
+parameter is exact to rounding along the edge, and it does not depend on the trace's
+deviation (up to 1e-3 at the trace's accuracy).
+
+Against:
+- A meet costs about 55 evaluations of the surface's first jet: one at the start, two per
+  doubling, about 50 halvings. Each evaluation is charged one work unit.
+- If two silhouettes cross one edge within a few segment lengths, the bracket can catch the
+  other one's root. That point is still a true meet of the silhouette set with the edge, so
+  the cut is correct. The missed crossing falls back to the images, which is no worse than
+  before.
+- A curved pcurve (`Undecided::TrimCurve`) still gets no meets, as it gets no trim (HL4's
+  open item).
+
+The other place to take the meets was the trace's chain ends in `scx_ssi::general::zeros`.
+That would need a new public result from ssi, which is under change by two builders, and the
+ends still carry the trace's deviation. It was not taken.
+
+### 55d.3 The overlap's parameter
+
+`plane_splits` now passes an overlap end's edge parameter through `into_interval`. On a
+closed edge (a periodic curve) a parameter outside the edge's interval by whole periods is
+moved back into it. Any other parameter, or any parameter on an open edge, is left as it is.
+The cut was already harmless, since `spans` filters every cut by the drawn ranges. The meet
+parameter is now the edge's own, which is what the public `EdgeMeet` says it is.
+
+### 55d.4 Tests
+
+- `silhouettes.rs::a_cut_torus_contour_meets_its_parallels_in_closed_form`. Body: new
+  testkit `made::cut_torus` (R 4, r 1, cut at z 0.5: two parallels, one seam meridian, a flat
+  annulus). Views: 60 spread over the sphere, plus along and across the axis. Every meet on
+  each parallel equals `phi +- acos q` from the closed form. There are none where `|q| > 1`
+  or along the axis, and the count matches. The worst angle error is held under 1e-12.
+- `silhouettes.rs::a_traced_silhouette_meets_its_rims_where_the_normal_is_square_to_the_sight`.
+  Body: the polynomial extrusion of HL4's freeform test. Each traced generator has exactly two
+  meets, one on the bottom rim and one on the top. At each, `n . d` is under 1e-12 and the
+  point is within the trace's deviation of the traced end.
+- `silhouette::tests::a_closed_edges_parameter_is_brought_into_its_interval` (unit test).
+- No test was removed or changed.
+
+A drawing-level closed form, as in the cut ball's test, is not possible yet. Over all 60
+views, each parallel of the cut torus is one `Pending` span: the torus contour has no image
+(`Pending::TorusContour`), so the face's outline is unknown and every span behind its box
+waits on it. Measured with a temporary test, since deleted. The outer parallel's seen length
+has a closed form, `rho_o (2 pi - 2 acos k)` with `k = -tan a d_z / |d_h|`, ready for when
+the torus contour gets an image (step 5). The inner parallel can be hidden across the hole,
+and that depends on the contour's image.
+
+### 55d.5 Perf
+
+(Numbered §55d: HL8 took §55c on main while this was built. The rounds below ran before
+HL8 merged, so both sides use the warm `prepare` column.)
+
+`drawing_perf` over its 43 parts, five interleaved rounds of main (84899494) and HL7b, least
+µs per view (with prepare) of the five. Lines, spans, hidden and pending match on every
+part, and so does the work count: none of the 43 parts has a torus face with boundary rims
+or a traced silhouette that meets an edge, so no inversion or jet evaluation is added on
+them. The times move by -7.7% to +2.3% (median +0.8%); the -7.7% is the 1.2 µs wire edge.
+The spread is within the rounds' own noise on these parts.
+
+| part | µs per view before | after | work before = after |
+|---|---|---|---|
+| torus | 77.5 | 76.7 | 272 |
+| torus-minus-box | 88.1 | 89.2 | 566 |
+| seam-torus-sphere | 10550.2 | 10528.1 | 939 |
+| ball cut by a plane | 15085.6 | 15213.0 | 1233 |
+| tpipe | 229354.0 | 228411.3 | 242226 |
+| plate-12 | 95485.7 | 96692.1 | 210692 |
+| gear-60 | 24075.4 | 24404.9 | 89770 |
+| interleaved-grids-8 | 36271.7 | 36832.7 | 113365 |
+
+The added work falls on the new tests' bodies only: per torus candidate, one inversion per
+rim per split; per traced crossing with a sign change, about 55 jet evaluations.
+
+### 55d.6 Gates
+
+On the branch after merging main (84899494), before HL8 and HL4d's `zeros.rs` change merged: fmt clean; clippy `-p scx-hlr -p scx-testkit
+--all-targets -D warnings` clean; nextest `-p scx-hlr -p scx-testkit -p scx-boolean
+-p scx-make` 823 passed, 21 skipped; difftest `t_slice` 4 passed. After marking the two types
+`#[non_exhaustive]`: clippy clean, `scx-hlr` nextest 107 passed.
+After merging main again (b5a44f33, with HL8 and HL4d): fmt clean, clippy clean, the same
+nextest set 833 passed, 21 skipped, `t_slice` 4 passed.
+
+### 55d.7 Open
+
+1. The cut torus's drawing-level closed form waits on an image for the torus contour (step 5).
+2. A traced silhouette's crossing with a curved pcurve has neither a trim nor a meet (HL4's
+   `Undecided::TrimCurve`).
+3. §55.4 finding 3 (`contains_uv` returning `None` at a boundary vertex's level) is unchanged.
