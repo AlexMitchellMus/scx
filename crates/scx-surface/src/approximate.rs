@@ -70,7 +70,9 @@
 //! bound to [`TIGHTEN`] of the cheaper. Whether they help is a property of the source and the
 //! region, not of the box's size: where the cheaper enclosure is held up by the fit's own, or
 //! by a source whose interval evaluation repeats little, the first try fails and the
-//! descendants pay nothing more.
+//! descendants pay nothing more. The source is handed the cheaper enclosures at the box's
+//! centre, which a form about the centre reuses; what a box takes is kept, so a box the next
+//! round meets again (its cell's knots unchanged) takes it without asking the source again.
 //!
 //! The cell is cut first at the source's breaks inside it. The box with the largest bound is
 //! halved in the direction of its larger share, a child never above its parent, until the
@@ -101,7 +103,7 @@
 //! - The aim is an `f64` in the source's units, as FT3's.
 
 use core::cmp::Ordering;
-use std::collections::BinaryHeap;
+use std::collections::{BTreeMap, BinaryHeap};
 
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::Method;
@@ -165,9 +167,17 @@ pub trait SurfaceFn<const D: usize> {
     /// Enclosures as [`SurfaceFn::partials_over`] gives, tighter but costlier, or `None` (the
     /// default: there are none). A box takes them, met with the cheaper ones, only where those
     /// leave its bound past what the search needs and its parent's did not fail to tighten
-    /// (module docs). The same rule: every partial at every point of the box.
-    fn partials_over_tight(&self, u: Ivl, v: Ivl) -> Option<SurfaceJet<[Ivl; D], 3>> {
-        let _ = (u, v);
+    /// (module docs). `at` is [`SurfaceFn::partials_over`] at the point `about` of the box,
+    /// which a form about that point reuses. The same rule: every partial at every point of
+    /// the box.
+    fn partials_over_tight(
+        &self,
+        u: Ivl,
+        v: Ivl,
+        about: [f64; 2],
+        at: &SurfaceJet<[Ivl; D], 3>,
+    ) -> Option<SurfaceJet<[Ivl; D], 3>> {
+        let _ = (u, v, about, at);
         None
     }
 }
@@ -427,7 +437,13 @@ pub fn approximate<const D: usize>(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Approximation<D>, ApproximateError> {
-    search(&Certified::new(source), aim, Limits::DEFAULT, budget, stop)
+    search(
+        &mut Certified::new(source),
+        aim,
+        Limits::DEFAULT,
+        budget,
+        stop,
+    )
 }
 
 /// [`approximate`] for a source known only in `f64`: the same interpolation and halving, each
@@ -444,7 +460,7 @@ pub fn approximate_sampled<const D: usize>(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Approximation<D>, ApproximateError> {
-    search(&Sampled(source), aim, Limits::DEFAULT, budget, stop)
+    search(&mut Sampled(source), aim, Limits::DEFAULT, budget, stop)
 }
 
 /// The search's constants, as a value so the tests can lower the cap.
@@ -503,7 +519,7 @@ trait Measure<const D: usize> {
     fn floor(&self, domain: &Extent2d) -> Option<f64>;
 
     fn cell(
-        &self,
+        &mut self,
         fit: &NurbsSurface<D>,
         cell: Cell,
         within: f64,
@@ -515,7 +531,7 @@ trait Measure<const D: usize> {
 
 /// The search of the module docs.
 fn search<const D: usize>(
-    source: &impl Measure<D>,
+    source: &mut impl Measure<D>,
     aim: &SurfaceAim,
     limits: Limits,
     budget: &mut Budget,
@@ -593,9 +609,9 @@ fn search<const D: usize>(
         }
         // A cell stopped early is measured again to the end, so the bounds a search reports
         // past the aim are those of the full branch and bound.
-        let done = |ended,
-                    measured: &mut Vec<(Cell, Measured)>,
-                    budget: &mut Budget|
+        let mut done = |ended,
+                        measured: &mut Vec<(Cell, Measured)>,
+                        budget: &mut Budget|
          -> Result<Approximation<D>, ApproximateError> {
             for (c, m) in measured.iter_mut() {
                 if m.early {
@@ -762,6 +778,10 @@ fn meet(a: Ivl, b: Ivl) -> Ivl {
 struct Certified<'a, S, const D: usize> {
     source: &'a S,
     cuts: [Vec<f64>; 2],
+    /// The source's tighter enclosures over each box that took them, by the box's ends: a
+    /// box the search meets again in a later round (its cell's knots unchanged) takes them
+    /// from here. They are the source's alone, whatever the fit.
+    taken: BTreeMap<[u64; 4], SurfaceJet<[Ivl; D], 3>>,
 }
 
 impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
@@ -780,6 +800,7 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
         };
         Self {
             source,
+            taken: BTreeMap::new(),
             cuts: [
                 cut(ParamAxis::U, domain.x_min(), domain.x_max()),
                 cut(ParamAxis::V, domain.y_min(), domain.y_max()),
@@ -813,7 +834,7 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
     /// the parent's outcome, is [`Tight::Failed`] (module docs).
     #[allow(clippy::too_many_arguments)]
     fn over_box(
-        &self,
+        &mut self,
         fit: &NurbsSurface<D>,
         spans: [usize; 2],
         (a, b, c, d): (f64, f64, f64, f64),
@@ -872,28 +893,35 @@ impl<'a, S: SurfaceFn<D>, const D: usize> Certified<'a, S, D> {
         };
         let mut out = bound_of(&f);
         let mut tight = tight;
-        if out.0 > need
-            && tight != Tight::Failed
-            && let Some(t) = self.source.partials_over_tight(u, v)
-        {
-            budget.charge(2)?;
-            let met = SurfaceJet::from_fn(|i, j| {
-                let (Some(x), Some(y)) = (f.get(i, j), t.get(i, j)) else {
-                    return [Ivl::whole(); D];
-                };
-                let mut m = x;
-                for (m, y) in m.iter_mut().zip(y) {
-                    *m = meet(*m, y);
+        if out.0 > need && tight != Tight::Failed {
+            let key = [a.to_bits(), b.to_bits(), c.to_bits(), d.to_bits()];
+            let mut t = self.taken.get(&key).copied();
+            if t.is_none() {
+                t = self.source.partials_over_tight(u, v, [mu, mv], &fm);
+                if let Some(t) = t {
+                    budget.charge(2)?;
+                    self.taken.insert(key, t);
                 }
-                m
-            });
-            let was = out.0;
-            out = bound_of(&met);
-            tight = if out.0 <= TIGHTEN * was {
-                Tight::Helped
-            } else {
-                Tight::Failed
-            };
+            }
+            if let Some(t) = t {
+                let met = SurfaceJet::from_fn(|i, j| {
+                    let (Some(x), Some(y)) = (f.get(i, j), t.get(i, j)) else {
+                        return [Ivl::whole(); D];
+                    };
+                    let mut m = x;
+                    for (m, y) in m.iter_mut().zip(y) {
+                        *m = meet(*m, y);
+                    }
+                    m
+                });
+                let was = out.0;
+                out = bound_of(&met);
+                tight = if out.0 <= TIGHTEN * was {
+                    Tight::Helped
+                } else {
+                    Tight::Failed
+                };
+            }
         }
         let (upper, eu, ev) = out;
         Ok(Piece {
@@ -1028,7 +1056,7 @@ impl<S: SurfaceFn<D>, const D: usize> Measure<D> for Certified<'_, S, D> {
     }
 
     fn cell(
-        &self,
+        &mut self,
         fit: &NurbsSurface<D>,
         cell: Cell,
         within: f64,
@@ -1205,7 +1233,7 @@ impl<S: SurfaceFnF64<D>, const D: usize> Measure<D> for Sampled<'_, S> {
     /// second differences of `F - S` across the middle lines (`|g(a) - 2 g(m) + g(b)| / 2`,
     /// the `h^2 / 8 |g''|` of the certificate at the middle).
     fn cell(
-        &self,
+        &mut self,
         fit: &NurbsSurface<D>,
         cell: Cell,
         _within: f64,

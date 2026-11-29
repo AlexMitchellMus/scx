@@ -425,7 +425,17 @@ fn taylor_forms_hold_the_partials() {
         };
         let (lo, hi) = (over.min(), over.max());
         let (u, v) = (Ivl::new(lo.x, hi.x), Ivl::new(lo.y, hi.y));
-        let t = taylor_over(&def, u, v);
+        let source = Source {
+            def,
+            over: *over,
+            breaks: [
+                breaks(base, ParamAxis::U, over.x_interval()),
+                breaks(base, ParamAxis::V, over.y_interval()),
+            ],
+        };
+        let about = [u.mid(), v.mid()];
+        let at = source.partials_over(Ivl::from(about[0]), Ivl::from(about[1]));
+        let t = source.partials_over_tight(u, v, about, &at).unwrap();
         let orders = [
             (0, 0),
             (1, 0),
@@ -481,7 +491,14 @@ fn taylor_forms_hold_the_partials() {
         place: &Affine::IDENTITY,
         flip: [false, false],
     };
-    let t = taylor_over(&def, Ivl::new(0.0, f64::INFINITY), Ivl::new(0.0, 0.1));
+    let at = SurfaceJet::from_fn(|_, _| [Ivl::from(0.0); 3]);
+    let t = taylor_over(
+        &def,
+        Ivl::new(0.0, f64::INFINITY),
+        Ivl::new(0.0, 0.1),
+        [0.0, 0.05],
+        &at,
+    );
     assert!(
         t.get(0, 0)
             .unwrap()

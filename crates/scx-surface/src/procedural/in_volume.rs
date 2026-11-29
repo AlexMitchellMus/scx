@@ -307,8 +307,14 @@ impl SurfaceFn<3> for Source<'_> {
         [p.x, p.y, p.z]
     }
 
-    fn partials_over_tight(&self, u: Ivl, v: Ivl) -> Option<SurfaceJet<[Ivl; 3], 3>> {
-        Some(taylor_over(&self.def, u, v))
+    fn partials_over_tight(
+        &self,
+        u: Ivl,
+        v: Ivl,
+        about: [f64; 2],
+        at: &SurfaceJet<[Ivl; 3], 3>,
+    ) -> Option<SurfaceJet<[Ivl; 3], 3>> {
+        Some(taylor_over(&self.def, u, v, about, at))
     }
 }
 
@@ -316,24 +322,37 @@ impl SurfaceFn<3> for Source<'_> {
 const TAYLOR: usize = 4;
 
 /// FT7's tighter enclosures over `u x v` ([`SurfaceFn::partials_over_tight`]): each partial
-/// to total order 3 as the Taylor form about the box's middle, the terms below order
-/// [`TAYLOR`] from the series at the middle in intervals and those of order `TAYLOR` from the
-/// series over the box, met with the box series' own enclosure. The series over the box
-/// repeats the box in every step of the definition, which the form leaves only in its last
-/// terms, `O(h^(TAYLOR - a - b))` for the partial `(a, b)` (research 75 §13.79). Whole where
-/// the box is not finite or a series is cut short.
-fn taylor_over(def: &Def<'_>, u: Ivl, v: Ivl) -> SurfaceJet<[Ivl; 3], 3> {
+/// to total order 3 as the Taylor form about the point `about` of the box, the terms below
+/// order [`TAYLOR`] from `at`, the enclosures of the partials at that point, and those of
+/// order `TAYLOR` from the series over the box, met with the box series' own enclosure. The
+/// series over the box repeats the box in every step of the definition, which the form leaves
+/// only in its last terms, `O(h^(TAYLOR - a - b))` for the partial `(a, b)` (research 75
+/// §13.79). Whole where the box is not finite, does not hold `about`, or its series is cut
+/// short.
+fn taylor_over(
+    def: &Def<'_>,
+    u: Ivl,
+    v: Ivl,
+    about: [f64; 2],
+    at: &SurfaceJet<[Ivl; 3], 3>,
+) -> SurfaceJet<[Ivl; 3], 3> {
     let whole = || SurfaceJet::from_fn(|_, _| [Ivl::whole(); 3]);
-    let (cu, cv) = (u.mid(), v.mid());
-    if !(u.is_finite() && v.is_finite() && cu.is_finite() && cv.is_finite()) {
+    let [cu, cv] = about;
+    let inside = |x: Ivl, c: f64| x.is_finite() && x.lo <= c && c <= x.hi;
+    if !(inside(u, cu) && inside(v, cv)) {
         return whole();
     }
     let fact = |i: usize, j: usize| Ivl::from(falling(i, i) * falling(j, j));
-    let at = series::<{ TAYLOR }>(def, Ivl::from(cu), Ivl::from(cv));
     let over = series::<{ TAYLOR + 1 }>(def, u, v);
-    if at.iter().any(|s| s.order() < TAYLOR - 1) || over.iter().any(|s| s.order() < TAYLOR) {
+    if over.iter().any(|s| s.order() < TAYLOR) {
         return whole();
     }
+    // The coefficient `(i, j)` of component `k` at `about`, `F^(i,j) / (i! j!)`.
+    let centre = |i: usize, j: usize, k: usize| {
+        at.get(i, j)
+            .and_then(|p| p.get(k).copied())
+            .map_or_else(Ivl::whole, |x| x / fact(i, j))
+    };
     let (pu, pv) = (powers(u - Ivl::from(cu)), powers(v - Ivl::from(cv)));
     let pow = |p: &[Ivl; TAYLOR + 1], k: usize| p.get(k).copied().unwrap_or_else(Ivl::whole);
     SurfaceJet::from_fn(|a, b| {
@@ -341,17 +360,17 @@ fn taylor_over(def: &Def<'_>, u: Ivl, v: Ivl) -> SurfaceJet<[Ivl; 3], 3> {
         if a + b >= TAYLOR {
             return out;
         }
-        for ((o, p), q) in out.iter_mut().zip(&at).zip(&over) {
+        for (k, (o, q)) in out.iter_mut().zip(&over).enumerate() {
             let mut s = Ivl::from(0.0);
             for i in a..=TAYLOR {
                 for j in b..=TAYLOR - i {
                     let c = if i + j < TAYLOR {
-                        p.at(i, j)
+                        centre(i, j, k)
                     } else {
                         q.at(i, j)
                     };
-                    let k = Ivl::from(falling(i, a) * falling(j, b));
-                    s = s + c * k * pow(&pu, i - a) * pow(&pv, j - b);
+                    let f = Ivl::from(falling(i, a) * falling(j, b));
+                    s = s + c * f * pow(&pu, i - a) * pow(&pv, j - b);
                 }
             }
             let direct = q.at(a, b) * fact(a, b);
