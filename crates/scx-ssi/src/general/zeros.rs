@@ -349,7 +349,9 @@ fn transpose(b: &Bounded) -> Option<Bounded> {
     })
 }
 
-/// The value at `t` of the 1D Bernstein polynomial `c` (de Casteljau).
+/// The value at `t` of the 1D Bernstein polynomial `c` (de Casteljau). A vertex's bound
+/// relies on each level being one convex combination with at most three roundings
+/// (research 74 §53c).
 fn eval1(c: &[f64], t: f64) -> f64 {
     let mut w = c.to_vec();
     let n = w.len();
@@ -422,7 +424,8 @@ fn column(b: &Bernstein2, j: usize) -> Vec<f64> {
         .collect()
 }
 
-/// The 1D polynomial in the second parameter at first parameter `s`.
+/// The 1D polynomial in the second parameter at first parameter `s`, each column by
+/// [`eval1`] (a vertex's bound relies on it: research 74 §53c).
 fn at_first(b: &Bernstein2, s: f64) -> Vec<f64> {
     let (_, dv) = b.degrees();
     (0..=dv).map(|j| eval1(&column(b, j), s)).collect()

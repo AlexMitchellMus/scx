@@ -7356,8 +7356,8 @@ were on a busier box.
   vertices are unchanged on every case.
 - About 60 evaluations a vertex go: bisection's 64 halvings become about two Newton steps.
   The rest are the parity memo's edge samples and one 2D evaluation a vertex for its bound.
-- On the small loop at 1e-3 the time is the 97 squares' classification, so Newton changes
-  almost nothing there.
+- On the small loop at 1e-3 Newton changes almost nothing; its time is per-cell setup, not
+  the column roots (§53c.5 corrects an earlier reading of it as classification).
 
 ### 53b.5 Gates
 
@@ -7379,6 +7379,166 @@ were on a busier box.
 ### 53b.7 Proposed 04 row
 
 | 11-29 | (For the owner's review) **HL4b: hlr calls ssi's zero-set trace; Newton places the vertices.** The field path's core moves to `scx_ssi::general::zeros`, behind a crate-private `Rules` trait (the field path's box, partner and coincidence screens; or `Plain`, the sign proof only). The plain case is public as `trace_zeros(surface, over, cells, tol, ..) -> Result<Result<Vec<ZeroChain>, Stall>, Interrupted>` with `StallWhy { EdgeOn, AlongRim, Unresolved, NoBound }`. `scx-hlr` drops its copy (about 1,000 lines) and calls it. The edge hlr → ssi was already allowed by `layers.txt`. Each column root is found by Newton inside the sign bracket, run until the step is below the rounding, instead of 64 bisection steps; the per-vertex bound is still taken at the place returned | For: one implementation of the trace. Evaluations fall 5 to 6 times and time 2.5 to 2.8 times at 1e-6 on §53's cases (1.8 times on the small loop, which is classification-bound); vertices move by at most 4e-15 and every deviation is unchanged; the field path's classification and error places are unchanged. Against: a caller needing weight powers or overlaps would need `Rules` made public; stopping at `\|g\| <= eval_err` was tried and rejected (vertices moved up to 2.5e-8 and a loop test failed) | 74 §53b |
+
+## 53c. HL4c as built (11-29)
+
+HL4c answers §53b.6's open question 1. An arc's interior vertex took its distance bound from a
+fresh 2D evaluation of the field `g` at the place `root1` returned. `root1` had just evaluated
+the column polynomial at that place, so the bound now reads that value. The proof below shows
+it bounds `g` within the same rounding bound as the 2D evaluation. The arc's two end vertices
+(edge crossings, not column roots) still evaluate in 2D.
+
+### 53c.1 What changed (`scx-ssi`'s `general/zeros.rs` only; no public API change)
+
+- `root1(c) -> (f64, f64)` returns the place and `eval1(c, place)` as computed:
+  - at an end, the end coefficient (`eval1` at 0 or 1 returns it exactly);
+  - inside, the value of its last evaluation;
+  - after a bisection fallback or the 64-step cap, one more `eval1` at the place returned.
+- `arc` bounds an interior vertex by `bound(g) = up((|g| + eval_err + exact · wk_max) / m1 ·
+  h_tau · j_tau)` with that `g`. This is the same expression as before; only where `g` comes
+  from changes. The vertex places are unchanged bit for bit.
+
+### 53c.2 The proof
+
+Notation:
+- `p.f` has coefficients `c_ij`, degrees `(du, dv)`, `i` along the first parameter `sigma`
+  and `j` along the second `tau`, and `M = max |c_ij|`.
+- `G` is the field that `p` bounds: `|G - p.f| <= p.err` on the unit square.
+- `u = 2^-53` and `gamma_k = k u / (1 - k u)` (Higham's standard model; no fused
+  multiply-add, which Rust does not contract to).
+- `eval_err = casteljau_err(p, du + dv) = up(p.err + gamma_{3(du+dv)+6} · M)`.
+
+The claim: for `sigma`, `tau` in `[0, 1]`, let `col = at_first(p.f, sigma)` (each column `j`
+evaluated by `eval1` at `sigma`) and `g = eval1(col, tau)`, all computed. Then
+`|G(sigma, tau) - g| <= eval_err`. So `|G(sigma, tau)| <= |g| + eval_err`, which is the
+premise of the vertex bound's distance argument (§53.1: the distance to the zero along `tau`
+is at most `|G| / min |G_tau|` times the column's length and `|S_tau|`). Steps 1 and 2 bound
+the two stages of the computation; steps 3 and 4 combine them.
+
+1. **One `eval1` of degree `n` at `t` in `[0, 1]`.** Each level computes
+   `fl(fl(fl(1 - t) · a) + fl(t · b))`. A coefficient reaching the result through one de
+   Casteljau path meets at most three rounding factors `(1 + delta)`, `|delta| <= u`, per
+   level: `1 - t`, the product and the sum on the `a` side; the product and the sum on the
+   `b` side. The weights along a path are the exact `1 - t` or `t`. Over a coefficient's
+   paths they add to `B_k^n(t)`, with every product of factors within `gamma_{3n}` of 1
+   (Higham, Lemma 3.1). So the computed value is `sum_k c_k B_k^n(t) (1 + theta_k)` with
+   `|theta_k| <= gamma_{3n}`.
+2. **Stage one (`at_first`).** Each column `j` is an `eval1` of degree `du` at `sigma`:
+   `col_j = sum_i c_ij B_i(sigma) (1 + theta_ij)`, `|theta_ij| <= gamma_{3 du}`.
+3. **Stage two (`eval1(col, tau)`).** By step 1 with `n = dv`:
+   `g = sum_j col_j B_j(tau) (1 + theta'_j)`, `|theta'_j| <= gamma_{3 dv}`. Substituting step
+   2, `g = sum_ij c_ij B_i(sigma) B_j(tau) (1 + theta_ij)(1 + theta'_j)`, and
+   `(1 + theta_ij)(1 + theta'_j) = 1 + theta''_ij` with `|theta''_ij| <= gamma_{3(du+dv)}`
+   (Higham, Lemma 3.3).
+4. **Together.** `p.f(sigma, tau) = sum_ij c_ij B_i(sigma) B_j(tau)` exactly. The weights
+   `B_i B_j` are non-negative and add to 1 on the square, so
+   `|g - p.f(sigma, tau)| <= gamma_{3(du+dv)} · sum B_i B_j |c_ij| <= gamma_{3(du+dv)} · M`.
+   With `|G - p.f| <= p.err`, `|G(sigma, tau) - g| <= p.err + gamma_{3(du+dv)} · M <= eval_err`.
+   `casteljau_err`'s `+6` and `up`'s widening cover `gamma`'s own rounding.
+
+The 2D `Bernstein2::eval` that the bound used before runs the same two stages in the other
+order (rows at `tau`, then the result at `sigma`). The same argument gives it the same bound,
+so `eval_err` was and is the bound for both. The two computed values differ by rounding, which
+can move a vertex's bound either way by a few ulps of `|g| / m1`. Each bound is certified, and
+neither is tighter in general.
+
+**Underflow.** The standard model assumes no underflow. A product that underflows commits an
+absolute error of at most `2^-1075` instead of a relative one. The 2D bound made the same
+assumption, so this change neither adds nor removes it. With `M` above `2^-1000`, the
+`gamma_6 · M` slack (more than `2^-1050`) covers at most `3(du + dv)` such errors per path.
+`up` adds `f64::MIN_POSITIVE` besides.
+
+### 53c.3 Cases for and against
+
+- **For:** the 2D evaluation was the largest per-vertex cost left after HL4b. It costs `du + 1`
+  `eval1`s of degree `du` plus one of degree `dv`; the column's value costs nothing extra or
+  one `eval1` of degree `dv`. Places do not change, and the bound keeps its form and constant.
+- **Against:** a vertex's bound now depends on which rounding path computed `g`, so bounds
+  move by a few ulps of `|g| / m1` (measured below). The bound's correctness now rests on the
+  column computation (`at_first` and `eval1`) keeping the de Casteljau form. Their doc
+  comments and `root1`'s now cite this section.
+- **Not chosen:** a tighter bound from the column's own size (`max |col_j|` in place of `M`).
+  It needs stage one's error carried separately, and the vertex bounds are already 10^3 to
+  10^5 times below the accuracy (largest 9.3e-8 at 1e-6 on the small loop, 2.2e-9 on the
+  sphere). The sag dominates the deviation everywhere.
+
+### 53c.4 Measurements
+
+The same cases as §53.4 and §53b.4, from one release binary on the local box.
+- An uncommitted toggle picks the vertex bound, with uncommitted counters.
+- Times are the best of three rounds of 20 calls, the two modes alternating.
+- Evaluations count the parity memo, the 2D bounds and each `eval1` in `root1`.
+
+| case | accuracy | verts | evals: 2D bound | evals: column | ms: 2D bound | ms: column | deviation |
+|---|---|---|---|---|---|---|---|
+| sphere r 2.5 | 1e-3 | 3,517 | 35,588 | 32,078 | 2.67 | 1.92 | 4.9977e-4 (same) |
+| sphere r 2.5 | 1e-6 | 56,071 | 645,526 | 572,028 | 48.9 | 34.5 | 5.0220e-7 (same) |
+| cylinder r 1.5 | 1e-3 | 310 | 3,348 | 3,042 | 0.25 | 0.22 | 4.9924e-4 (same) |
+| cylinder r 1.5 | 1e-6 | 9,738 | 105,894 | 96,162 | 6.62 | 5.59 | 4.9979e-7 (same) |
+| torus 3 / 1.25 | 1e-3 | 11,398 | 119,978 | 108,596 | 9.35 | 7.23 | 4.9987e-4 (same) |
+| torus 3 / 1.25 | 1e-6 | 90,534 | 812,027 | 721,541 | 73.6 | 56.2 | 5.0180e-7 (same) |
+| bump | 1e-3 | 3,062 | 31,015 | 27,964 | 2.77 | 2.19 | 4.9989e-4 (same) |
+| bump | 1e-6 | 22,534 | 316,143 | 282,432 | 25.8 | 19.9 | 5.0091e-7 (same) |
+| small loop | 1e-3 | 113 | 1,134 | 1,032 | 1.82 | 1.78 | 4.8120e-4 (same) |
+| small loop | 1e-6 | 3,361 | 35,549 | 32,199 | 4.45 | 4.04 | 5.9214e-7 (same) |
+
+- The "2D bound" columns are HL4b as merged. Their evaluations equal §53b.4's Newton column
+  on every case.
+- Time falls 1.14 to 1.42 times on the sphere, cylinder, torus and bump, 1.02 and 1.10 times
+  on the small loop. One 2D evaluation per vertex goes (evaluations fall about 10 %), and it
+  was the most expensive one.
+- Squares, curves, vertices and every vertex place are unchanged on every case (the point
+  arrays compare equal). Every deviation is unchanged to five figures, because the vertex
+  bounds sit far below the sag.
+- **Bounds, both computed at every column vertex in one diagnostic run.** The column bound is
+  larger at 40 to 54 % of the vertices, equal at 0 to 7 %, and smaller at the rest.
+  - The largest relative difference is 6.0e-6 (torus at 1e-3). It is relative to bounds of
+    1e-10 to 1e-7.
+  - The difference is the two rounding paths' `|g|`. Both sit inside `eval_err`, which
+    dominates each bound.
+  - The diagnostic counts include vertices of arcs whose assembly was retried, so at 1e-6 it
+    sees more vertices than the output keeps.
+
+### 53c.5 Where the time goes now (for the coordinator; not changed here)
+
+The same binary, with uncommitted timers on `trace_zeros` as a whole, `classify` and
+`assemble` (which places the vertices), in µs per call (mean of 20 calls):
+
+| case | accuracy | total | `trace_zeros` | `classify` | `assemble` | rest of `trace_zeros` | outside `trace_zeros` |
+|---|---|---|---|---|---|---|---|
+| sphere r 2.5 | 1e-3 | 2,054 | 1,382 | 4 | 1,301 | 77 | 672 |
+| sphere r 2.5 | 1e-6 | 36,486 | 25,830 | 16 | 25,519 | 295 | 10,656 |
+| torus 3 / 1.25 | 1e-6 | 57,205 | 40,790 | 31 | 40,168 | 591 | 16,415 |
+| bump | 1e-6 | 19,639 | 15,351 | 15 | 15,047 | 289 | 4,288 |
+| small loop | 1e-3 | 1,796 | 1,095 | 12 | 98 | 985 | 701 |
+| small loop | 1e-6 | 3,991 | 2,709 | 13 | 1,654 | 1,042 | 1,282 |
+
+- **Classification is not the larger cost anywhere.** It is 4 to 31 µs a call, at most 1 %.
+  §53b.4's reading of the small loop as classification-bound was wrong.
+- On the small loop at 1e-3, the time is per-cell setup:
+  - the rest of `trace_zeros`, 985 µs: each cell's `derivative_bounds`, building the cell, and
+    the link; not split further;
+  - outside it, 701 µs: hlr's per-cell field `g = M · d` and the output.
+  - The surface has 9 × 9 spans, so 81 cells, though only a few squares carry the curve.
+- At fine accuracy on the large cases, `assemble` (the column roots and the bound per vertex)
+  is 70 to 77 % of the time, and hlr's field and output most of the rest.
+- Next candidates, not built here (HL7 and HL8 are working in scx-hlr):
+  - skip a cell's `derivative_bounds` until a square of it needs them (only graph squares
+    read them);
+  - reject cells whose field's coefficients are signed before building their derivative
+    bounds;
+  - in hlr, build each cell's field only when its normal cone can contain the sight
+    direction.
+
+### 53c.6 Gates
+
+- `cargo clippy -p scx-ssi -p scx-hlr --all-targets -- -D warnings`: clean.
+- `cargo nextest run -p scx-ssi -p scx-hlr`: 196 passed, 2 skipped.
+- `cargo test -p scx-difftest --release --test diff t_ssi`: 2 passed.
+
+### 53c.7 Proposed 04 row
+
+| 11-29 | (For the owner's review) **HL4c: a vertex's bound from its column's value.** `root1` returns the place and the column polynomial's computed value there; an arc's interior vertex is bounded from that value instead of a fresh 2D evaluation of the field. 74 §53c proves the column value is within the same `casteljau_err(p, du + dv)` of the field: two de Casteljau stages of `du` and `dv` levels with at most three roundings per level, weights non-negative and adding to 1, as the 2D evaluation is in the other order | For: the bound keeps its form and constant; places are unchanged bit for bit and every deviation is unchanged; 1.14 to 1.42 times faster on §53's sphere, cylinder, torus and bump. Against: a bound now moves by a few ulps of `\|g\| / m1` with the rounding path (larger at 40–54 % of vertices, by at most 6e-6 relative); its correctness rests on `at_first`/`eval1` keeping the de Casteljau form. Classification is not the small loop's cost (4–31 µs a call); per-cell setup is | 74 §53c |
 
 ## 54. HL5b as built (11-29)
 
