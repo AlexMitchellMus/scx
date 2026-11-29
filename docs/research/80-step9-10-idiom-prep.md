@@ -1287,3 +1287,150 @@ Questions that belong to the owner stay open.
 - It did not re-derive 76's corner census or 61's fallback list. It cites them.
 - It did not count swallows by kind beyond the §0 patterns. Some of the 194 in `FE/` may be
   benign reads of an optional.
+
+## 13. BL1 as built (11-29)
+
+BL1 adds `scx_surface::blend` (the definition and its certified station) and moves the
+interval patch jets from `scx-ssi` into `scx_surface::patch`, so the station can certify
+without depending upward. `scx-ssi` re-exports them and is otherwise unchanged.
+
+### 13.1 What exists
+
+- `Blend { supports: [Support; 2], spine: Curve, size: Size, section: Section }`, built by
+  `Blend::new` (refuses a size that is not positive and finite, `BlendError::SizeNotPositive`).
+  It derives `Debug`, `Clone` and `PartialEq`, it is `Send + Sync`, and it holds geometry only.
+- `Support { surface: Arc<Surface>, side: Side, rail: Curve2 }`. `Side::{Front, Back}` says
+  which side of `S_u x S_v` the ball lies on. The rail is the uv curve that seeds the foot at
+  each spine parameter (the edge's pcurve, or a traced contact curve), as the pin's definition
+  holds its rails.
+- `Size::{Constant(Length), ChordWidth(Length)}` (`#[non_exhaustive]`, room for BL17's laws).
+- `Section::{Chord, Circle, Smooth { order: SmoothOrder, fullness: Fullness }, Conic(Rho)}`
+  (`#[non_exhaustive]`). `SmoothOrder::{G2, G3, G4}`; `Fullness::EqualArea` (the default; the
+  enum is `#[non_exhaustive]` for BL2); `Rho::new` refuses ρ outside (0, 1) with
+  `SectionError::RhoOutOfRange`. The section is data only (R13): BL2 builds it.
+- `Blend::station_in(t, &mut StationCache) -> Result<Station, StationError>`.
+  `Station` holds `t`, the feet's parameters `uv`, the `feet`, the `centre`, the `radius`, the
+  proved box `proved: [Ivl; 4]` in `(u1, v1, u2, v2)`, and `bound`, the certified upper bound on
+  how far the centre and the feet lie from the exact ones (R16).
+- `StationCache<'b>`: four slots (`StationCache::SLOTS`, the pin's memo of four), owned by the
+  caller, keyed by the blend's identity (`ptr::eq` under the borrow `'b`) and `t`'s bits.
+  A different blend empties it.
+- `StationError::{ParamNotFinite { t }, NoFoot { t, support }, Undecided { t, residual }}`.
+  Each error type has `kind()`, `name()`, `Display` and `std::error::Error`.
+- `scx_surface::patch::{Patch, Jet, Jet1}`: `Patch::new(surface, &Extent2d)` as before, and the
+  new `Patch::at(surface, uv)`, which homes the patch at a point. `Jet` is now `Jet<T = Ivl>`
+  with public fields, so the station builds an `f64` jet with the same type.
+
+### 13.2 How the station is solved
+
+The system is the module's: `F(x) = [S1 + r m1 − S2 − r m2, (S1 + r m1 − C(t)) · C'(t)]` in
+`x = (u1, v1, u2, v2)`, with `m_i` the unit normal towards the ball. `ChordWidth(w)` puts
+`r = w / |m1 − m2|` into the system, so there are still four unknowns. It is written once,
+generic over `Trig` (implemented by `f64` and `Ivl`).
+
+1. Seed from the rails at `t`. Newton (`scx_algo::krawczyk::newton`) runs in `f64` on the
+   surfaces' own second-order jets.
+2. Home each support's `Patch` at Newton's foot. Precondition with the inverse of the
+   Jacobian's midpoints, then run `krawczyk_region` with `F` and its Jacobian enclosed over
+   boxes by the patch jets.
+3. A proved box gives the station: the value at Newton's root, and `bound`, the largest
+   distance from it to the enclosures of the two offset points and the two feet over the
+   proved box.
+
+Nothing falls back. A support with no normal at an iterate is `NoFoot`; a root Krawczyk does
+not prove is `Undecided`, carrying the point residual when it could be enclosed.
+
+### 13.3 Decisions, for and against
+
+- **`Definition::Blend` is not a `Procedural` variant yet.** The data type is
+  `scx_surface::blend::Blend`. It joins `Definition` with BL3, which builds the net that
+  `Procedural` evaluates. For: adding the variant now would need an arm that fails in
+  `Procedural::new` and in every evaluator, the failing default R1 forbids. Against: BL1's
+  row names `Definition::Blend`, and BL20 (record) needs the variant. BL20 already waits on
+  BL1 and is better placed after BL3.
+- **Patch jets moved to `scx-surface`.** For: the station needs interval jets of a support, and
+  they are surface geometry. Leaving them in `scx-ssi` would make `scx-surface` depend upward.
+  The move is mechanical; `scx-ssi` re-exports and its `dot`, `lift` and `mid` helpers stay
+  there. Against: the move touches compared code in `scx-ssi`, so `t_ssi` must stay green
+  (it does, §13.5).
+- **The rails are in the definition, and the station is a pure function of `(blend, t)`.** The
+  seed is the rail's point, never a cached neighbour's root. For: a cache hit equals a fresh
+  solve bit for bit, so the cache cannot change a result, and no inversion or budget is needed
+  to seed. Against: a rail far from the true contact costs Newton steps, and a rail on the wrong
+  branch gives the wrong station (certified as a root, but of the other branch). A traced rail
+  (BL6) is close by construction.
+- **The cache is keyed by the blend's identity, not equality.** For: an equality test over two
+  `Surface`s and two curves costs more than a solve's first step. Under the `'b` borrow the
+  blend cannot change while the cache refers to it. Against: two equal clones do not share
+  hits. Neither the trace nor a corner build uses two clones of one blend.
+- **`Undecided` carries `residual: Option<f64>`, not the plan's width.** For: the box width
+  means nothing when no box was proved; the residual at Newton's point says how far it is from
+  a root. Against: a caller wanting the width of a failed box gets nothing. No caller wants it.
+- **The spine is `scx_curve::Curve`.** For: no new type. Its jet and interval jet already
+  exist. Against: none known.
+- **`Fullness` has only `EqualArea`.** `MiddleRadius` comes with BL2, which builds sections.
+  `Rho` is checked now, so a bad conic is refused when the definition is made.
+- **Procedural supports have no `Patch` enclosure yet**, so their stations are `Undecided`,
+  not guessed. That is honest until the procedural kinds get interval jets.
+- **`bound` covers the centre and both feet.** One number, the largest of the four reaches,
+  since the trace and the certificate need all three points.
+
+### 13.4 Tests
+
+All are new; none were removed. `patch::tests::jets_hold_the_surface_partials` moved with
+the patch from `scx-ssi` to `scx-surface`, unchanged except for its imports.
+
+- `constant_round_between_planes_is_at_the_closed_form_centre`: three wedges (90°,
+  cos a = ±3/5) × three radii × four `t`. The centre is within `bound` of `(t, r cot(a/2), r)`,
+  `bound < 1e-9`, and the proved box holds the closed-form feet.
+- `square_edge_box_holds_the_exact_feet`: at the 90° wedge the frames are exact, and the box
+  holds the exact feet with no slack.
+- `chord_width_round_between_planes`: `r = w / (2 cos(a/2))`, and the centre is checked
+  against the closed form.
+- `cache_hit_equals_fresh_solve`: a hit equals a fresh solve bit for bit. A cache used with
+  another blend answers for that one. Past the four slots the oldest is replaced and the
+  answers do not change.
+- `blend_is_plain_shareable_data`: `Send + Sync`. A clone equals the original and still does
+  after a station is solved; a different size is unequal.
+- `round_between_plane_and_cylinder`: centre `(t, 2√(Rr), r)` and the cylinder's foot. The
+  rails are off the feet, so Newton does the work. The closed-form cylinder and its NURBS net
+  give the same stations to 1e-12.
+- `station_is_rigid_and_scale_invariant`: rotation, translation and uniform scaling by 2.5,
+  with the rails moved through the uv map and the spine's reparameterisation. The station
+  moves with the motion.
+- `a_foot_with_no_normal_names_its_support`: a rail held at a sphere's pole gives
+  `NoFoot { support: 1 }`.
+- `refusals_are_typed`: a size that is not positive, ρ outside (0, 1), and `t` not finite are
+  refused by type. Two facing parallel planes 1 mm apart with a radius-2 round have no
+  station, and the answer is `Undecided`.
+
+### 13.5 Measured (throwaway counters in `station.rs`, not committed; release)
+
+Best of one release run of 1,000 calls per row, on wedges with radius or chord width 2 mm.
+"Newton evals" are calls of the `f64` system with its Jacobian. "Interval evals" are enclosures
+of the system over a box: one at Newton's point (the residual and the preconditioner), then
+one each for Krawczyk's value and Jacobian.
+
+| case | solves per call | Newton evals per solve | interval evals per solve | µs per call |
+|---|---|---|---|---|
+| constant, fresh cache each call (3 wedges) | 1 | 2 | 3 | 22.8-24.7 |
+| chord width, fresh cache each call (3 wedges) | 1 | 2 | 3 | 25.3-25.7 |
+| constant, four `t` repeated with one cache | 0.004 | 2 | 3 | 0.09-0.10 |
+
+A cache hit costs about 0.1 µs, against 23 µs for a solve. Planes are linear in uv, so
+Newton takes one step and one check here; curved supports take more steps (§13.6).
+
+Before: there was no station in scx. The pin's station sits behind its four-slot memo; BL1
+keeps four slots, owned by the caller. A per-round count on the fillets corpus needs a caller
+(the trace, BL6), so it moves to BL6, which counts solves per round with and without the
+cache.
+
+### 13.6 Open
+
+- Newton steps on curved supports, and the cost of a solve on the fillets corpus, are counted
+  by BL6, which has the rails a trace gives.
+- BL3 adds `Definition::Blend` to `Procedural` once the net exists.
+- Procedural supports (offset, extrusion, revolution, blend-on-blend) need interval jets to
+  be certified. Until then they are `Undecided`.
+- A rail on the wrong branch is certified on the wrong branch. BL6's trace owns the choice of
+  branch, and its truth row should include a case where the branches are close.
