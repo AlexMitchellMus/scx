@@ -142,17 +142,19 @@ fn the_box_contains_dense_samples_and_is_tight() {
             h * h
         } / 2.0
             + 1e-13 * a_len;
+        // How far each box side lies beyond the samples' extreme: at least 0 (contained).
         for (got, want) in [
-            (b.x_min(), lo.0),
-            (b.y_min(), lo.1),
-            (hi.0, b.x_max()),
-            (hi.1, b.y_max()),
+            (lo.0, b.x_min()),
+            (lo.1, b.y_min()),
+            (b.x_max(), hi.0),
+            (b.y_max(), hi.1),
         ] {
+            assert!(got - want >= 0.0, "{a:?}");
             assert!(
                 got - want <= miss + 1e-12 * (a.centre().x.abs() + a.centre().y.abs()),
                 "{a:?}: {got} {want}"
             );
-            slack = slack.max((got - want) / a_len);
+            slack = slack.max((got - want).abs() / a_len);
         }
     }
     println!("largest box slack over the samples, in major semi-axes: {slack:e}");
