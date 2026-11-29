@@ -661,9 +661,7 @@ impl Piece {
             if self.flat.0 && !self.flat.1 {
                 // The distance is constant along `u`: only `v` tightens the bound.
                 su = false;
-            } else if self.flat.1 && !self.flat.0 {
-                sv = false;
-            } else if lu > 2.0 * lv {
+            } else if (self.flat.1 && !self.flat.0) || lu > 2.0 * lv {
                 sv = false;
             } else if lv > 2.0 * lu {
                 su = false;
