@@ -12,7 +12,8 @@
 // rack's search takes 4,000 steps rather than 20,000 (a debug-build test) before the same
 // ternary refinement. Added: the closed-form radii and thickness over every case, the flank
 // normal tangent to the base circle, the undercut limit of a sharp rack, the enclosures over
-// intervals, the hub flank's involute form and the series' narrowing near the base circle.
+// intervals and the hub flank's involute form (TE1's test of the series' narrowing near the
+// base circle went with the series in TE3, 79 §22).
 // Outline, hub-from-shaft and fillet-proof tests are TE2's and TE3's.
 //! Truths of the involute tooth, judged by closed forms.
 #![allow(clippy::panic)] // a test helper names the case it fails on
@@ -1000,51 +1001,6 @@ fn the_hub_flank_is_the_involute_of_the_base_circle() {
             "normal at {roll}: {along}"
         );
     }
-}
-
-/// Near the base circle the hub flank's enclosure takes the series for its turn: narrower
-/// than the closed form's over the same lengths, and still holding the points.
-#[test]
-fn near_the_base_circle_the_hub_flank_enclosure_is_narrower() {
-    let f = match hub().form() {
-        Ok(f) => f,
-        Err(e) => panic!("{e}"),
-    };
-    let flank = f.flank();
-    let (rb, c) = (f.base_radius(), f.half_at_base());
-    let closed = |l: Ivl| {
-        let u = l / Ivl::from(rb);
-        let psi = Ivl::from(c) - (u - <Ivl as scx_num::trig::Trig>::atan2(u, Ivl::from(1.0)));
-        let rho = (scx_num::trig::Ranged::sqr(l) + Ivl::from(rb) * Ivl::from(rb)).sqrt();
-        let (s, co) = scx_num::trig::Trig::sin_cos(psi);
-        [rho * co, rho * s]
-    };
-    for &(l0, w) in &[(1e-3, 1e-6), (0.01, 1e-4), (0.5, 1e-3), (2.0, 1e-2)] {
-        let l = Ivl::new(l0, l0 + w);
-        let series = flank.eval(l);
-        let plain = closed(l);
-        for t in samples(l.lo, l.hi, 8) {
-            let p = flank.point(t);
-            assert!(holds(series[0], p[0]) && holds(series[1], p[1]), "{t}");
-        }
-        let size = |e: [Ivl; 2]| (e[0].hi - e[0].lo).max(e[1].hi - e[1].lo);
-        println!(
-            "hub flank at {l0} + {w}: width {:.3e} vs closed {:.3e}",
-            size(series),
-            size(plain)
-        );
-        assert!(
-            size(series) <= size(plain),
-            "at {l0}: {series:?} vs {plain:?}"
-        );
-        if l0 < 0.5 {
-            assert!(size(series) < 0.6 * size(plain), "at {l0}: no narrower");
-        }
-    }
-    // The roll angle the flank turns by is the f64 function at a point.
-    let p = flank.point(1.0);
-    let expected = c - roll_angle(1.0 / rb);
-    assert!((fmath::atan2(p[1], p[0]) - expected).abs() < 1e-15);
 }
 
 #[test]

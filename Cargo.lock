@@ -993,6 +993,7 @@ dependencies = [
  "scx-algo",
  "scx-num",
  "scx-nurbs",
+ "scx-planar",
 ]
 
 [[package]]
