@@ -523,11 +523,24 @@ impl Arcs {
     /// turned to the arc's middle. The weights `1 + x y` are positive (`|tau| <= tan(pi/8)`),
     /// and at a break the point is the axis exactly.
     ///
+    /// An end past a break by no more than the rounding `to_nurbs` allows past a turn (a
+    /// face's uv box rounded out a few ulps) does not open a span of its own: the arc
+    /// before it runs on to that end by its own formula, whose `tau` is affine in `t`, so
+    /// the image is no less exact. A sliver span of a few ulps left the patch at the seam
+    /// too thin for a certified test to place a point on.
+    ///
     /// `lo < hi`, both finite and inside one copy of the direction's domain (checked by the
     /// caller): at most five spans.
     pub fn bezier(self, lo: f64, hi: f64) -> (Vec<f64>, Vec<(f64, f64, f64)>) {
-        let first = self.piece(lo, Approach::Above).k;
-        let last = self.piece(hi, Approach::Below).k.max(first);
+        let slack = 4.0 * f64::EPSILON * (lo.abs().max(hi.abs()) + self.length());
+        let mut first = self.piece(lo, Approach::Above).k;
+        let mut last = self.piece(hi, Approach::Below).k.max(first);
+        if last > first && hi - self.start_of(last) <= slack {
+            last -= 1;
+        }
+        if last > first && self.start_of(first + 1) - lo <= slack {
+            first += 1;
+        }
         let spans = usize::try_from(last - first + 1).unwrap_or(1);
         let mut knots = Vec::with_capacity(2 * spans + 4);
         let mut ctrl = Vec::with_capacity(2 * spans + 1);
@@ -842,5 +855,24 @@ mod tests {
             Arcs::try_turn(f64::NAN).map_err(|e| e.to_string()),
             Err("the period is not finite".to_owned())
         );
+    }
+    /// A turn whose ends are rounded a few ulps past its breaks (a face's uv box, 2e-14 past
+    /// `4 pi` on a cylinder of radius 2) gives four spans, as the exact turn does, with no
+    /// sliver span at either end; the end points are the circle's within rounding.
+    #[test]
+    fn a_turn_rounded_past_its_breaks_opens_no_sliver_span() {
+        let a = Arcs::turn(4.0 * core::f64::consts::PI);
+        let l = a.length();
+        for (lo, hi) in [(0.0, l), (0.0, 12.566_370_614_359_192), (-2e-14, l + 2e-14)] {
+            let (knots, ctrl) = a.bezier(lo, hi);
+            let mut inner: Vec<f64> = knots.clone();
+            inner.dedup();
+            assert_eq!(inner.len(), 5, "{lo} {hi}: {knots:?}");
+            assert!(inner.windows(2).all(|w| w[1] - w[0] > 1.0), "{knots:?}");
+            assert_eq!(ctrl.len(), 9);
+            for &(c, s, _) in &[ctrl[0], ctrl[8]] {
+                assert!((c - 1.0).abs() < 1e-13 && s.abs() < 1e-13, "{c} {s}");
+            }
+        }
     }
 }
