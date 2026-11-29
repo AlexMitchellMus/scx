@@ -288,7 +288,7 @@ pub enum ApproximateError {
 impl ApproximateError {
     /// The kind (62 §10).
     #[must_use]
-    pub fn kind(&self) -> ErrorKind {
+    pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Aim { .. }
             | Self::Degree { .. }
