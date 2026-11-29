@@ -201,8 +201,8 @@ impl<const D: usize> NurbsSurface<D> {
     /// of the two directions' factors for every term, `(p + 1)² (q + 1)²` of them for the
     /// partials. Both are tensor products, and here each is summed one direction at a time:
     ///
-    /// - `H^(a,b)(m) = Σ_j N_b,j (Σ_i N_a,i P_ij)` (or `v` first, whichever direction needs
-    ///   fewer orders, see below), `(p + 1)(q + 1)(p + q + 2)` products per lane;
+    /// - `H^(a,b)(m) = Σ_j N_b,j (Σ_i N_a,i P_ij)` (or `v` first when only `v` is one point
+    ///   wide, see below), `(p + 1)(q + 1)(p + q + 2)` products per lane;
     /// - `A^(a,b) = Σ_i du^(i-a)/(i-a)! R_b,i` with `R_b,i = Σ_j H^(i,j) dv^(j-b)/(j-b)!`.
     ///
     /// The regrouping is distributivity, exact in the reals. Interval arithmetic rounded
@@ -270,9 +270,10 @@ impl<const D: usize> NurbsSurface<D> {
                 w.unwrap_or(f64::NAN),
             )
         };
-        // The cheaper order: u first costs `(q + 1)(ou + 1)(p + 1 + ov + 1)` products a
-        // lane, v first the same with the directions swapped (equal across a box).
-        let u_first = (q + 1) * (ou + 1) * (p + ov + 2) <= (p + 1) * (ov + 1) * (q + ou + 2);
+        // The point-wide direction first, where one is: its sum then runs over `N + 1` orders,
+        // not `p + 1`. Chosen by the box alone, never by `N`, so a lower order gives the same
+        // bits for the partials it has.
+        let u_first = !(flat_v && !flat_u);
         let (first, second) = if u_first {
             (
                 Dir {

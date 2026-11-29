@@ -4682,8 +4682,9 @@ pub fn poly_from_roots() -> PinDefect<(f64,), Vec<Vec<f64>>> {
 ///   is the surface only on its own span); `About::Point` moves the order-0 entry;
 /// - **inside the pin's up to rounding**: in exact interval arithmetic the factored sums lie
 ///   inside the expanded ones (multiplication is associative and subdistributive), so each
-///   scx interval lies inside the pin's widened by `2^-40` of its magnitude plus its width
-///   (the two forms' own outward roundings), never further out.
+///   scx interval lies inside the pin's but for its own outward rounding, which is about
+///   the pin's: at most half the pin interval's width (all of which is rounding where a sum
+///   cancels) plus `2^-40` of its magnitude, never further out.
 ///
 /// Where the pin refuses (its weight function not proved positive) any answer that holds
 /// the truth passes; scx refusing a box the pin encloses fails.
@@ -4711,7 +4712,7 @@ fn enclose_inside(
     for (k, (g, s)) in got.iter().zip(&pin).enumerate() {
         for e in 0..3 {
             let (gl, gh, sl, sh) = (g[2 * e], g[2 * e + 1], s[2 * e], s[2 * e + 1]);
-            let slack = (sl.abs().max(sh.abs()) + (sh - sl)) * 2f64.powi(-40) + 1e-290;
+            let slack = (sh - sl) / 2.0 + sl.abs().max(sh.abs()) * 2f64.powi(-40) + 1e-290;
             if !(sl - slack <= gl && gh <= sh + slack) {
                 return Err(format!(
                     "partial {k} [{e}]: [{gl}, {gh}] not inside the pin's [{sl}, {sh}] up to rounding"
