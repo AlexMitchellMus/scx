@@ -221,6 +221,46 @@ Costs: the shards repeat each process's fixed setup (the case lists, the exact o
 which is per process), so the difftest's total CPU rose about 20% (767 s to 900 to 950 s of user
 time on a 24-core build box); its wall fell from 141 s to about 60 s.
 
+### 8.3 Algebra sweeps slowed, and dev builds optimised (XT3, 11-29)
+
+**Why the sweeps slowed.** The `scx-boolean` algebra laws (associativity, distributivity,
+partition, determinism, absorption, rigid motion) took 7 to 76 times the CPU after SM9b. A
+bisect in one window (release, associativity of intersection) put all of it on SM9b's stage-4
+tolerance, `within = res.approx()`: 70 s before SM9b, 75 s with SM9b but `res.zone()`, 722 s
+with SM9b. Nothing after SM9b moved it. The tolerance lets cases that used to stop at once as
+`ssi_pair` trace their curves and go on downstream: 7 of the 53 associativity cases change
+verdict (3 now pass), and a few that still end `ssi_pair` now trace for tens of seconds first.
+The Boolean itself is not the cost (about 1.4 s, work 41 to 132,092). The judging is: on each
+side the contract takes about 13 s and the 1000-point classification about 49 s, because a point
+test against a face with a many-span traced trim costs about 41 ms of unmetered time, plus about
+87k work units of ray casting per point (an analytic body costs about 5). The classifier's cost on
+traced faces is separate work.
+
+**Fix in the harness.** `eval` ran a Boolean that answered `Unsupported` a second time only to
+read the error's name. It now keeps the first error. One case, debug build at the profile below
+(CPU s): `boxC/turned/torus` 27.2 to 13.9, `boxB/turned/torus` 20.3 to 12.2.
+
+**Dev and test builds optimised.** `[profile.dev]` is `opt-level = 2` with
+`debug = "line-tables-only"`, third-party packages are `opt-level = 3`, and `xtask`,
+`scx-difftest` and `scx-bench` stay at 0. Debug assertions, overflow checks and incremental
+builds stay on. Four variants were measured one after another on one lane of a 24-core build box,
+with no sccache (cold build is `scx-boolean`'s tests, then every default member's tests;
+incremental builds are `scx-boolean`'s tests after a one-line edit). Wall times were taken under
+other lanes' load, so CPU seconds (user plus sys) are the measure, wall in brackets:
+
+| variant | cold build | edit scx-num | edit scx-boolean | absorption | rigid_motion | walls_meeting | target |
+|---|---|---|---|---|---|---|---|
+| V0 as was (opt 0) | 515 (63) | 33 (12.1) | 32 (2.1) | 248 | 1913 | 101 | 35G |
+| V1 kernel crates opt 1 | 1438 (406) | 26 (9.4) | 20 (2.9) | 66 | 574 | 14.4 | 41G |
+| V2 kernel crates opt 2 | 1601 (157) | 25 (5.9) | 20 (1.8) | 55 | 470 | 12.3 | 38G |
+| V3 V2, deps opt 3, line tables | 1165 (102) | 13 (3.1) | 8 (1.1) | 56 | 458 | 7.2 | 14G |
+
+The three tests together go from 2262 CPU s to 655, 538 and 521. Test seconds saved per
+extra cold-build second: V1 1.7, V2 1.6, V3 2.7. V3 is the one built. It is also faster than V0
+for incremental builds (less debug info to write and link) and leaves a target directory about
+40% the size. Against it: a debugger sees line numbers but not local variables; build a crate
+at `debug = true` locally when that is needed.
+
 ### 8.1 Benchmarks (`scx-bench`)
 
 Added 11-27 (proposed; 04 §3). scx against the pin, case by case: wall time with criterion,
