@@ -128,6 +128,15 @@ pub enum SplitUnsupported {
         /// The face.
         face: FaceId,
     },
+    /// Two tools' cuts (by index, ascending) are circles touching on the planar `face`:
+    /// they meet within the resolution of a tangency, and the regions are not traced
+    /// reliably there yet (81 §12), so the split is not answered rather than answered wrong.
+    Touching {
+        /// The tools.
+        tools: [usize; 2],
+        /// The face.
+        face: FaceId,
+    },
 }
 
 const fn refused(cause: SplitRefusal) -> BooleanError {

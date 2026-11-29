@@ -127,6 +127,11 @@ pub enum CutUnsupported {
     /// The curve (by index) is not a line or a circle: it has no exact pcurve here (the
     /// fitter's).
     Curve(usize),
+    /// Two circles (by index, ascending) touch inside the face: one meets the other within
+    /// the resolution of a tangency, there or a rounding either side of it. Four edges then
+    /// leave the touch in one direction, and the regions are not traced reliably there yet
+    /// (81 §12), so the cut is not answered rather than answered wrong.
+    Touching([usize; 2]),
 }
 
 /// One cut curve read in the face's plane.
@@ -155,8 +160,9 @@ struct Read {
 ///   surface, outside the face or along its boundary only, two curves sharing a stretch, or
 ///   a curve with an end inside the face that meets nothing;
 /// - [`BooleanUnsupported::Cut`]: a face that is not a plane, a curve that is not a line or
-///   a circle (no exact pcurve; the fitter's), and as [`planar`](crate::planar) crossings
-///   the certified arithmetic cannot settle;
+///   a circle (no exact pcurve; the fitter's), two circles touching inside the face
+///   ([`CutUnsupported::Touching`]), and as [`planar`](crate::planar) crossings the
+///   certified arithmetic cannot settle;
 /// - [`BooleanRefusal::OtherDocument`], exhaustion and stop as the other entries.
 pub fn imprint_curves(
     body: &Brep,
@@ -194,6 +200,11 @@ pub fn imprint_curves(
     }
     let reach = reach_of(&boundary);
     let cuts = read(body, view, curves, &frame, reach, res, &mut budget, stop)?;
+    if let Some(pair) = touching_cuts(&cuts, &frame, reach, res.zone().mm()) {
+        return Err(BooleanError::Unsupported(BooleanUnsupported::Cut(
+            CutUnsupported::Touching(pair),
+        )));
+    }
     let coin = coincidence(body, res);
     let mut pts: Vec<Point2> = Vec::new();
     let mut marks: Vec<Vec<(usize, Point2)>> = vec![Vec::new(); cuts.len()];
@@ -296,6 +307,68 @@ pub fn imprint_curves(
     }
     regions.sort_by_key(|r| r.face);
     Ok(Imprinted { done, regions })
+}
+
+/// The first two circles (by index) that touch inside the face's box, the touch on both
+/// their spans.
+fn touching_cuts(
+    cuts: &[Read],
+    frame: &Frame,
+    reach: [Point2; 2],
+    zone: f64,
+) -> Option<[usize; 2]> {
+    let [lo, hi] = reach;
+    let on_span = |r: &Read, p: Point3| {
+        r.closed
+            || r.curve.invert(p, None).is_ok_and(|inv| {
+                let t = r.span.min() + (inv.foot().at - r.span.min()).rem_euclid(TAU);
+                t <= r.span.max()
+            })
+    };
+    for (i, a) in cuts.iter().enumerate() {
+        for (j, b) in cuts.iter().enumerate().skip(i + 1) {
+            let (Curve::Circle(ca), Curve::Circle(cb)) = (&a.curve, &b.curve) else {
+                continue;
+            };
+            let Some(p) = touch(ca, cb, zone) else {
+                continue;
+            };
+            let (uv, _) = local(frame, p);
+            let inside = uv.x >= lo.x - zone
+                && uv.x <= hi.x + zone
+                && uv.y >= lo.y - zone
+                && uv.y <= hi.y + zone;
+            if inside && on_span(a, p) && on_span(b, p) {
+                return Some([i, j]);
+            }
+        }
+    }
+    None
+}
+
+/// Where two coplanar circles touch, outside or inside, when their centres are a sum or a
+/// difference of their radii apart to within `zone`; `None` for concentric circles (equal
+/// ones share their stretch, which the crossings refuse) and for circles that cross or miss.
+pub(crate) fn touch(a: &scx_curve::Circle, b: &scx_curve::Circle, zone: f64) -> Option<Point3> {
+    let (oa, ob) = (a.frame().origin(), b.frame().origin());
+    let (ra, rb) = (a.radius().mm(), b.radius().mm());
+    let d = oa.distance(ob);
+    if d <= zone {
+        return None;
+    }
+    let toward = (ob - oa) * (1.0 / d);
+    if (d - (ra + rb)).abs() <= zone {
+        return Some(oa + toward * ra);
+    }
+    if (d - (ra - rb).abs()).abs() <= zone {
+        // The touch lies on the larger circle, away from its centre through the smaller's.
+        return Some(if ra >= rb {
+            oa + toward * ra
+        } else {
+            ob - toward * rb
+        });
+    }
+    None
 }
 
 /// The coincidence distance of the document.
@@ -415,8 +488,9 @@ pub(crate) fn segment(curve: &Curve, span: &Extent1d, closed: bool, frame: &Fram
     }
 }
 
-/// The places atoms `p` and `q` meet, on both: a meet moved onto both curves, a shared
-/// stretch's two ends. A shared stretch of two cuts (`cuts`) is refused.
+/// The places atoms `p` and `q` meet, on both: a meet moved onto both curves (or to an end
+/// of either within the resolution), a shared stretch's two ends, and an end of either
+/// within the resolution of the other. A shared stretch of two cuts (`cuts`) is refused.
 fn meets(
     p: &Atom,
     q: &Atom,
@@ -438,15 +512,19 @@ fn meets(
             CutRefusal::Overlap(pair),
         )));
     }
+    let zone = res.zone().mm();
     let ends = found
         .overlaps
         .iter()
         .flat_map(|o| o.a.map(|t| point_on(p.conic(), t)));
+    // As the planar Boolean places them (81 §11): a meet a rounding before an end is that
+    // end, and an end on the other curve a rounding short of it cuts it there.
     Ok(found
         .meets
         .iter()
-        .map(|m| p.polish(q, m.at))
+        .map(|m| p.settle(q, m.at, zone))
         .chain(ends)
+        .chain(p.ends_on(q, zone))
         .collect())
 }
 
