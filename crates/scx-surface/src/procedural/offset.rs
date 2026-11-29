@@ -321,7 +321,7 @@ impl Offset {
         let order = D.min(MAX);
         let u = Ser::variable(uv.x, 1.0, 0, order);
         let v = Ser::variable(uv.y, 1.0, 1, order);
-        let p = self.def().eval::<Ser, Below>(u, v, side);
+        let p = self.def().eval::<Ser<f64>, Below>(u, v, side);
         SurfaceJet::from_fn(|i, j| {
             if i + j > MAX {
                 return Vec3::splat(f64::NAN);

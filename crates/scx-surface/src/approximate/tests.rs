@@ -407,7 +407,7 @@ fn the_cap_ends_the_search_with_the_last_fit() {
         split: SPLIT,
     };
     let a = search(
-        &Certified::new(&f),
+        &mut Certified::new(&f),
         &aim(1e-8),
         limits,
         &mut Budget::unlimited(),
@@ -428,10 +428,10 @@ fn a_cell_surely_past_the_aim_is_measured_to_the_end_when_the_search_stops() {
         most: 100,
         split: SPLIT,
     };
-    let source = Certified::new(&f);
+    let mut source = Certified::new(&f);
     let within = 1e-8;
     let a = search(
-        &source,
+        &mut source,
         &aim(within),
         limits,
         &mut Budget::unlimited(),
@@ -446,7 +446,7 @@ fn a_cell_surely_past_the_aim_is_measured_to_the_end_when_the_search_stops() {
         v: (first.uv.y_min(), first.uv.y_max()),
         spans: [3, 3],
     };
-    let measure = |effort| {
+    let mut measure = |effort| {
         source
             .cell(
                 &a.surface,
