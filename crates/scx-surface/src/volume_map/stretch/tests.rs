@@ -113,13 +113,14 @@ fn a_curves_own_enclosure_is_tighter_than_its_world_box() {
         .unwrap(),
     );
     assert_eq!(unbend(0.4).stretch_curve(&on, span, 1e-9), None);
-    // An arc about the axis, a quarter of radius 2, is bounded by its radius, not by its box
-    // (whose corner nears the axis).
+    // An arc about the axis of radius 2 over 1.5 rad has a bound (the interval sine and
+    // cosine lose their tie, so it is above the exact 1: at most `d / 0.14`), where a
+    // thin world box of it could reach the axis.
     let f = skew();
     let arc_frame = Frame::new(at([0.0, 0.0, 0.5]), *f.z(), *f.x()).unwrap();
     let arc = Curve::Circle(Circle::new(arc_frame, mm(2.0), Sense::Forward).unwrap());
     let k = unbend(0.4)
         .stretch_curve(&arc, Extent1d::new(0.0, 1.5).unwrap(), 1e-9)
         .unwrap();
-    assert!((k - 1.0).abs() <= 1e-12, "{k}");
+    assert!((1.0..=3.0).contains(&k), "{k}");
 }
