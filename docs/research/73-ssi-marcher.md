@@ -3479,3 +3479,106 @@ in all seven, so each is equally correct.
 - **SM12c**: three `over` calls per solver box (the box, the grown box, its middle) stand.
   The survey is still 78% of `y23_t2_ex3`, and `partials_over_piece` is 74% of the case.
 - **SM8c** (`certify`'s failing Krawczyk spans) is unchanged.
+
+## 31. SM12c as built (11-29), with SM8c
+
+### 31.1 What changed
+
+- **One expansion per solver box** (`scx-nurbs-surface`). `NurbsSurface::expansion::<N>(span,
+  uv, about)` sums a piece's homogeneous partials `H^(a,b)(m)` at the box's middle `m` once
+  and keeps them (`Expansion`, inline up to a bicubic piece in three dimensions).
+  `Expansion::partials_over(uv')` then encloses the partials over any box `uv'` by the Taylor
+  sums about `m` and the quotient alone. `piece_in` is now the same two steps
+  (`homogeneous`, then `taylor`), so over the box the expansion was taken from the result is
+  `partials_over_piece`'s bit for bit. A direction one point wide at `m` holds only the
+  orders a point needs, so a box wider there is refused with the new typed cause
+  `EnclosureCause::OffExpansion` (kind `Refused`) rather than enclosed wrongly.
+- **The solver shares it** (`scx-surface`, `scx-ssi`). `Patch::near::<N>(u, v)` gives a
+  `Near` that encloses jets (`N = 2`) or first partials (`N = 1`) from one expansion; an
+  analytic patch, or a box off a one-point direction, falls back to `Patch::jet` /
+  `Patch::jet1`. `System` gains `near(x)` returning a `solve::Near` (a generic associated
+  type). `roots` takes the box's enclosure, the grown box's and the middle's from it: three
+  homogeneous sums per tested box become one. `Crit` (`CritNear`) and `Iso` (`IsoNear`)
+  implement it; Newton's and `krawczyk_region`'s own enclosures still use `System::over`.
+- **SM8c, the same idea in `certify`.** The parametric Krawczyk test encloses each surface's
+  first partials over the span's box and then over that box widened by the test's radius.
+  `Firsts` takes the piece's expansion at the box's middle where the box lies inside one
+  piece and inside the domain, and serves both from it; a widened box that leaves the piece
+  (or a box one point wide) goes to `jets` as before.
+
+### 31.2 Why it still encloses
+
+The Taylor form about `m` is exact for a polynomial piece whatever box it is evaluated over,
+and `m` need not lie in the box (`piece_in`'s proof never uses it: each power interval holds
+`(x - m)^k / k!` for every `x` of the box). So the grown box and the middle, taken about the
+box's middle instead of their own, are enclosures by the same argument; they differ from the
+old ones by rounding. Krawczyk's point is now the box's middle, which lies in the grown box,
+so the test's hypothesis holds. Over a one-point direction the expansion has only the orders
+`<= N` there (the zero-width shortcut of SM12b), so another box is refused, not enclosed.
+The weights are proved positive per box in `taylor`, as before.
+
+### 31.3 Choices, with the case for and against
+
+- **Share the expansion (chosen)** rather than derive the grown box's enclosure from the
+  box's by interval growth. For: one homogeneous sum per box, exact algebra, the box's own
+  enclosure unchanged in its bits. Against: the grown box's and the middle's bits move by
+  rounding, so solver decisions can move by one step; a generic associated type in `System`.
+  Deriving by growth (a Lipschitz bound from the next order) would need order `N + 1` and is
+  wider.
+- **Corner exclusion (rejected).** 73 §29 noted that an exclusion over the box's corners
+  saves a jet per rejected box. Measured: 29,494 of 89,090 boxes in `y23_t2_ex3` (33%) are
+  excluded by the box's enclosure. Values at the corners prove nothing about the box: a
+  certified exclusion needs the enclosure, and with sharing the box's enclosure is the
+  expansion the box needs anyway if it is not excluded. A corner test could only order work
+  (a sign change at the corners proves a zero, never the converse), so it saves nothing here.
+- **SM8c's "cheaper pre-test" (not built; sharing built instead).** A failing test is one
+  whose Krawczyk image is not strictly inside the radius. The radius depends on the residual
+  through `fsum`, and the image on the widened box's Jacobian; a bound on the mid Jacobian's
+  conditioning against the box width can predict failure but not prove it (the floor terms
+  make failure unprovable at a tiny `fsum`). A heuristic pre-test would change verdicts, a
+  rigorous one costs the widened enclosure it would save. Sharing the expansion cuts every
+  test's cost, passing or failing, with the answer unchanged.
+- **Inline table of 64 intervals** (`clippy::large_enum_variant` allowed, with its reason).
+  For: no allocation per solver box. Against: a 1 KiB move per expansion, far below a
+  homogeneous sum.
+
+### 31.4 Counts
+
+Callgrind instructions inside `intersect`, release, on `coord-main` 3f35e6bb (before) and the
+branch (SM12c alone, then with SM8c):
+
+| case | before | SM12c | + SM8c | change |
+| --- | --- | --- | --- | --- |
+| `y23_t2_ex3` | 66.32e9 | 46.10e9 | 43.06e9 | -35.1% |
+| (`Survey::plans`) | 51.59e9 | 31.33e9 | 31.32e9 | -39.3% |
+| (`march`, certify) | 14.73e9 | 14.76e9 | 11.74e9 | -20.3% |
+| `y23_t2_ex6` | 3.014e9 | 2.012e9 | 1.996e9 | -33.8% |
+| `y23_t6_ex3` | 0.2254e9 | 0.1766e9 | 0.1765e9 | -21.7% |
+| `y23_fig1d` | 2.933e9 | 1.810e9 | 1.810e9 | -38.3% |
+
+Work added: none. Per tested solver box the homogeneous sums go from three to one (in
+`y23_t2_ex3`, 89,090 boxes of which 59,596 reach the test: about 208,000 sums to 89,090),
+and per Krawczyk span test in `certify` from two to one on each surface where the widened
+box stays in its piece. The Taylor sums and quotients are unchanged in number.
+
+### 31.5 The corpus, before and after
+
+The 113-case table is byte-identical (verdicts, branch, node and touch counts, claims,
+certificates; 68 pass, 39 refused, 6 failed on this base). Budget units and solver boxes
+(side-channel counts, not committed) move in one case:
+
+| case | units | boxes | excluded |
+| --- | --- | --- | --- |
+| `c2n_quartic_contact_parabola` | 1,295 to 1,285 | 1,136 to 1,126 | 503 to 498 |
+
+A Krawczyk test on a grown box, now enclosed about the box's middle instead of its own,
+came out a rounding narrower and closed one bisection earlier (back to SM12's 1,285, §30.5).
+The answer is the same, so it is equally correct. `y23_t2_ex3` keeps 109,679 units.
+
+### 31.6 Open
+
+- `homogeneous::<1>` (the edge solves' first partials) is now the largest single term of
+  `y23_t2_ex3` (12.1e9). Newton's and `krawczyk_region`'s enclosures inside a unique-root
+  test, and `partials_over_piece::<0>` in the pieces' apartness, still take their own sums.
+- `certify`'s residual (`jets::<4>`, 5.5e9) is over the same box as the Krawczyk test's first
+  partials, at a higher order; one expansion to order 4 could serve both.

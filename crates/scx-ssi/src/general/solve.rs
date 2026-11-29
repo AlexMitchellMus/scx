@@ -35,6 +35,24 @@ pub(crate) struct Enclosed<const N: usize> {
 
 /// A square system of `N` equations in `N` unknowns.
 pub(crate) trait System<const N: usize> {
+    /// The system expanded at a box's middle ([`System::near`]).
+    type Near<'a>: Near<N>
+    where
+        Self: 'a;
+
+    /// The system over `x`, `None` where it cannot be enclosed.
+    fn over(&self, x: &[Ivl; N]) -> Option<Enclosed<N>>;
+
+    /// The system expanded at the middle of `x`: enclosed over `x`, over `x` grown and at
+    /// its middle (a box's three enclosures in [`roots`]) with the work at that point done
+    /// once. `None` where it cannot be expanded.
+    fn near(&self, x: &[Ivl; N]) -> Option<Self::Near<'_>>;
+}
+
+/// A system expanded at a point, enclosed over boxes about it: each enclosure as
+/// [`System::over`]'s (over the box it was expanded from, the same bits), or by the Taylor
+/// form about that point, rounding apart.
+pub(crate) trait Near<const N: usize> {
     /// The system over `x`, `None` where it cannot be enclosed.
     fn over(&self, x: &[Ivl; N]) -> Option<Enclosed<N>>;
 }
@@ -63,14 +81,14 @@ where
         if found.iter().any(|r| within(&x, &r.region)) {
             continue;
         }
-        let Some(e) = sys.over(&x) else {
+        let Some((near, e)) = sys.near(&x).and_then(|n| n.over(&x).map(|e| (n, e))) else {
             return Err(refusal(sys, &x));
         };
         if e.f.iter().any(|f| f.lo > 0.0 || f.hi < 0.0) {
             continue;
         }
         let grown = grow(&x);
-        match test(sys, &grown)? {
+        match test(sys, &near, x.map(Ivl::mid), &grown)? {
             Test::None => continue,
             Test::Unique(root) => {
                 if meets(&root.root, &start) && !found.iter().any(|r| meets(&r.root, &root.root)) {
@@ -111,13 +129,18 @@ enum Test<const N: usize> {
     Open,
 }
 
-/// Krawczyk's test over `x` about its middle, with the inverse of the Jacobian there.
-fn test<S: System<N>, const N: usize>(sys: &S, x: &[Ivl; N]) -> Result<Test<N>, SsiError>
+/// Krawczyk's test over `x` about `m` (a point of `x`), with the inverse of the Jacobian
+/// there; `near` the system expanded at `m`, for the enclosures at `m` and over `x`.
+fn test<S: System<N>, const N: usize>(
+    sys: &S,
+    near: &S::Near<'_>,
+    m: [f64; N],
+    x: &[Ivl; N],
+) -> Result<Test<N>, SsiError>
 where
     [[f64; N]; N]: Invert,
 {
-    let m = x.map(Ivl::mid);
-    let (Some(at), Some(over)) = (sys.over(&m.map(Ivl::from)), sys.over(x)) else {
+    let (Some(at), Some(over)) = (near.over(&m.map(Ivl::from)), near.over(x)) else {
         return Ok(Test::Open);
     };
     let Some(c) = mid_columns(&at).inverse_of_columns() else {
@@ -250,10 +273,23 @@ mod tests {
 
     use super::*;
 
+    /// A system with nothing to share: expanded, it is itself.
+    impl<S: System<2>> Near<2> for &S {
+        fn over(&self, x: &[Ivl; 2]) -> Option<Enclosed<2>> {
+            System::over(*self, x)
+        }
+    }
+
     /// `x^2 + y^2 = 1, x = y`: two roots, at `±(1/√2)(1, 1)`.
     struct Circle;
 
     impl System<2> for Circle {
+        type Near<'a> = &'a Self;
+
+        fn near(&self, _: &[Ivl; 2]) -> Option<&Self> {
+            Some(self)
+        }
+
         fn over(&self, x: &[Ivl; 2]) -> Option<Enclosed<2>> {
             let [a, b] = *x;
             let two = Ivl::from(2.0);
@@ -271,6 +307,12 @@ mod tests {
 
     /// `x^2 = 0, y = 0`: a double root at the origin.
     impl System<2> for Double {
+        type Near<'a> = &'a Self;
+
+        fn near(&self, _: &[Ivl; 2]) -> Option<&Self> {
+            Some(self)
+        }
+
         fn over(&self, x: &[Ivl; 2]) -> Option<Enclosed<2>> {
             let [a, b] = *x;
             let (zero, one) = (Ivl::from(0.0), Ivl::from(1.0));

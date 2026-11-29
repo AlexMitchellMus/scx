@@ -242,6 +242,57 @@ fn piece_is_over_inside_a_span() {
     }
 }
 
+/// An expansion's partials over the box it was taken from are the piece form's bits; over
+/// the box grown, its middle, a box beside it and a point off its middle they hold the exact
+/// partials. Taken one point wide, it serves boxes at that point and refuses others.
+#[test]
+fn an_expansion_serves_every_box_about_its_point() {
+    let r = Ivl::new;
+    for rational in [false, true] {
+        for far in [false, true] {
+            let d = data(rational, far);
+            let (s, t) = (build(&d), d.exact().unwrap());
+            let base = [r(0.1, 0.2), r(0.3, 0.4)];
+            let m = base.map(Ivl::mid);
+            for about in [About::Origin, About::Middle] {
+                let e = s.expansion::<2>([2, 4], base, about).unwrap();
+                assert_eq!(e.at(), m);
+                assert_eq!(
+                    e.partials_over(base).unwrap(),
+                    s.partials_over_piece::<2>([2, 4], base, about).unwrap()
+                );
+                for uv in [
+                    [r(0.0875, 0.2125), r(0.2875, 0.4125)],
+                    m.map(Ivl::from),
+                    [r(0.3, 0.45), r(0.5, 0.9)],
+                    [Ivl::from(0.12), r(0.3, 0.4)],
+                ] {
+                    check_holds(&t, &e.partials_over(uv).unwrap(), uv, [0.0; 3]);
+                }
+            }
+            let line = [r(0.1, 0.2), Ivl::from(0.3)];
+            let e = s.expansion::<1>([2, 4], line, About::Middle).unwrap();
+            assert_eq!(
+                e.partials_over(line).unwrap(),
+                s.partials_over_piece::<1>([2, 4], line, About::Middle)
+                    .unwrap()
+            );
+            let wider = [r(0.05, 0.25), Ivl::from(0.3)];
+            check_holds(&t, &e.partials_over(wider).unwrap(), wider, [0.0; 3]);
+            let off = e.partials_over([line[0], r(0.3, 0.31)]).unwrap_err();
+            assert_eq!(
+                off,
+                NurbsSurfaceError::Enclosure(EnclosureCause::OffExpansion {
+                    axis: ParamAxis::V,
+                    range: [0.3, 0.31],
+                    at: 0.3,
+                })
+            );
+            assert_eq!(off.kind(), ErrorKind::Refused);
+        }
+    }
+}
+
 /// Past degree 18 the factorial scale is inexact in doubles and enclosed outward; the
 /// enclosure still holds. The scratch is on the heap there.
 #[test]
