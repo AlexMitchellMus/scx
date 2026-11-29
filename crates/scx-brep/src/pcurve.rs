@@ -21,7 +21,9 @@
 //!   whole period cannot close (beyond the two ends' budgets, taken to uv by the surface's
 //!   speed) is refused, [`PcurveWriteError::PoleNeedsEdge`] where the joint is at a pole
 //!   and [`PcurveWriteError::LoopOpen`] elsewhere. A loop that comes back a whole period
-//!   away winds round the surface and needs a seam edge, [`PcurveWriteError::Winds`].
+//!   away winds round the surface and needs a seam edge, [`PcurveWriteError::Winds`],
+//!   unless it passed a pole twice and one pass took a whole turn: that pass is then no
+//!   turn (`unturned`, BO24).
 //! - **Poles.** A collapsed edge whose vertex is a pole of the surface (a sphere's two, a
 //!   cone's apex, a horn torus's touch on its axis) gets the segment along `u` at the pole's `v` from where the loop
 //!   arrives to where it leaves, over `[0, 1]`, in the direction that keeps the face on
@@ -586,9 +588,11 @@ impl Draft {
             .get(first)
             .and_then(|p| p.as_ref())
             .map(|(_, [s, _])| *s);
-        if let (Some((end, budget)), Some(start)) = (at, first_start) {
-            if whole(end - start, periods) != [0.0, 0.0] {
-                return Err(PcurveWriteError::Winds { lp });
+        if let (Some((mut end, budget)), Some(start)) = (at, first_start) {
+            let w = whole(end - start, periods);
+            if w != [0.0, 0.0] {
+                end = unturned(&items, &mut placed, first, w, periods)
+                    .ok_or(PcurveWriteError::Winds { lp })??;
             }
             let b = items.get(first).map_or(zone, |i| i.start_budget);
             joint(surface, end, start, budget + b, lp, first)?;
@@ -1165,6 +1169,57 @@ fn toward(gap: f64, period: f64, sign: f64) -> f64 {
     m * sign
 }
 
+/// A loop that passes one pole twice (a cut ending at the pole the face's own pole use
+/// also stands on: BO24's fitted sections through a sphere's pole) gets a whole turn at
+/// the pass where its ends meet at one angle ([`toward`] reads a gap of zero as the whole
+/// turn), and then winds by `w`. That pass is made no turn instead, and the uses after it
+/// in the walk move back by `w` periods. Gives the loop's new end; `None` when no pole
+/// segment turns by exactly `w`.
+fn unturned(
+    items: &[Item],
+    placed: &mut [Option<(UseGeom, [Point2; 2])>],
+    first: usize,
+    w: [f64; 2],
+    periods: [Option<f64>; 2],
+) -> Option<Result<Point2, PcurveWriteError>> {
+    let n = items.len();
+    let d = Vec2::new(
+        -w[0] * periods[0].unwrap_or(0.0),
+        -w[1] * periods[1].unwrap_or(0.0),
+    );
+    let order = (0..n).map(|j| (first + j) % n);
+    let turn = order.clone().position(|k| {
+        matches!(
+            items.get(k).map(|i| &i.kind),
+            Some(Kind::Collapsed { pole: Some(_) })
+        ) && matches!(placed.get(k), Some(Some((_, [s, e]))) if whole(*e - *s, periods) == w)
+    })?;
+    let mut end = None;
+    for (j, k) in order.enumerate().skip(turn) {
+        let (Some(item), Some(Some((geom, ends)))) = (items.get(k), placed.get_mut(k)) else {
+            continue;
+        };
+        if j == turn {
+            *geom = UseGeom::Point(ends[0]);
+            ends[1] = ends[0];
+        } else {
+            *geom = match &*geom {
+                UseGeom::Point(p) => UseGeom::Point(*p + d),
+                UseGeom::Pcurve { curve, interval } => UseGeom::Pcurve {
+                    curve: match shifted(curve, [-w[0], -w[1]], periods) {
+                        Some(c) => c,
+                        None => return Some(Err(PcurveWriteError::NeedsFit { edge: item.edge })),
+                    },
+                    interval: *interval,
+                },
+            };
+            *ends = [ends[0] + d, ends[1] + d];
+        }
+        end = Some(ends[1]);
+    }
+    end.map(Ok)
+}
+
 /// The pole segment from `start` to `end` in the use's direction, over `[0, 1]`.
 fn pole_segment(
     start: Point2,
@@ -1555,6 +1610,27 @@ impl Draft {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(Vec<LoopRecord>, Vec<FittedUse>), PcurveWriteError> {
+        let (alone, fitted) = self.fitted_loops_alone(surface, loops, doc, budget, stop)?;
+        Ok((placed(surface, alone)?, fitted))
+    }
+
+    /// Each of `loops` written alone, as [`Draft::exact_loop`] writes one, except that a
+    /// use with no exact pcurve is fitted as [`Draft::fitted_loops`] fits it; an edge used
+    /// in several of the loops (a cut both pieces of a face run along) is fitted once.
+    /// So `fitted_loops` of some loops is [`placed`] of these, and a caller that sorts
+    /// loops into faces first (the Boolean's trace) writes each loop once.
+    ///
+    /// # Errors
+    ///
+    /// As [`Draft::fitted_loops`], less the placing.
+    pub fn fitted_loops_alone(
+        &self,
+        surface: &Surface,
+        loops: &[Vec<(EdgeId, Sense)>],
+        doc: &Document,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Vec<ExactLoop>, Vec<FittedUse>), PcurveWriteError> {
         let res = doc.resolution();
         let mut mode = Mode::Fit(Fitter {
             budget,
@@ -1569,7 +1645,7 @@ impl Draft {
         let Mode::Fit(fitter) = mode else {
             unreachable!("the mode is set to fit above")
         };
-        Ok((placed(surface, alone)?, fitter.out))
+        Ok((alone, fitter.out))
     }
 
     /// Writes every use of `face` as [`Draft::fitted_loops`] gives for the face's own

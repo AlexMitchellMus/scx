@@ -35,6 +35,7 @@ use scx_brep::{
 use scx_curve::Curve;
 use scx_mass::Sign;
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::units::Accuracy;
@@ -462,7 +463,7 @@ fn splice(
     doc: Document,
 ) -> Result<Vec<LoopRecord>, BooleanError> {
     let side = kept.get(&survivor).map_or(Side::A, |k| k.side);
-    let refused = |e: PcurveWriteError| loops_error(e.kind(), side.operand(), survivor);
+    let refused = |e: PcurveWriteError| loops_error(&e, side.operand(), survivor);
     match spliced(m, faces, survivor, kept, doc, false)? {
         Err(PcurveWriteError::Winds { .. }) => {
             spliced(m, faces, survivor, kept, doc, true)?.map_err(refused)
@@ -709,6 +710,7 @@ fn vertices(m: &mut Imprint) {
 /// Joins two edges that meet at a vertex no other edge ends at, run on along one curve and
 /// bound the same faces the same way: the vertex goes.
 fn join_edges(ops: Operands<'_>, m: &mut Imprint, doc: Document) -> Result<(), BooleanError> {
+    let mut kept = BTreeSet::new();
     loop {
         let mut ends: BTreeMap<VertexId, Vec<EdgeId>> = BTreeMap::new();
         for e in m.draft.edges() {
@@ -721,13 +723,15 @@ fn join_edges(ops: Operands<'_>, m: &mut Imprint, doc: Document) -> Result<(), B
             let (Some(&e0), Some(&e1), 2) = (es.first(), es.get(1), es.len()) else {
                 continue;
             };
-            if e0 == e1 {
+            if e0 == e1 || kept.contains(&v) {
                 continue;
             }
             if let Some(plan) = join_plan(ops, m, v, e0, e1) {
-                apply_join(m, v, &plan, doc)?;
-                joined = true;
-                break;
+                if apply_join(m, v, &plan, doc)? {
+                    joined = true;
+                    break;
+                }
+                kept.insert(v);
             }
         }
         if !joined {
@@ -854,32 +858,65 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
     })
 }
 
-fn apply_join(m: &mut Imprint, v: VertexId, j: &Join, doc: Document) -> Result<(), BooleanError> {
-    m.draft.merge_edge(j.gone, j.keep).ok_or_else(defect)?;
-    {
+/// Joins `j` at `v`, or leaves both edges (`false`) when a face has no exact pcurve for
+/// the joined curve (BO24: two pieces of a traced section, each with its own pcurve, can
+/// join into a curve whose angle on a periodic face spans half a period or more, which
+/// neither the closed forms nor the fitter take). The pieces keep their pcurves then.
+fn apply_join(m: &mut Imprint, v: VertexId, j: &Join, doc: Document) -> Result<bool, BooleanError> {
+    let (shape, ends) = {
         let g = m.draft.edge_mut(j.keep).ok_or_else(defect)?;
+        let old = (g.shape.clone(), g.ends);
         g.shape = EdgeShape::Curve {
             curve: j.curve.clone(),
             interval: j.interval,
         };
         g.ends = j.ends;
-    }
+        old
+    };
     let mut faces = j.faces.clone();
     faces.dedup();
-    for f in faces {
+    let mut written = Vec::with_capacity(faces.len());
+    for &f in &faces {
+        let view = m.draft.face(f).ok_or_else(defect)?;
+        let loops: Vec<Vec<(EdgeId, Sense)>> = view
+            .record()
+            .loops
+            .iter()
+            .map(|l| {
+                l.uses
+                    .iter()
+                    .filter(|u| u.edge != j.gone)
+                    .map(|u| (u.edge, u.sense))
+                    .collect()
+            })
+            .collect();
+        match m.draft.exact_loops(view.surface(), &loops, &doc) {
+            Ok(w) => written.push(w),
+            Err(e) if e.kind() == ErrorKind::Unsupported => {
+                let g = m.draft.edge_mut(j.keep).ok_or_else(defect)?;
+                g.shape = shape;
+                g.ends = ends;
+                return Ok(false);
+            }
+            Err(e) => return Err(loops_error(&e, Side::A.operand(), f)),
+        }
+    }
+    m.draft.merge_edge(j.gone, j.keep).ok_or_else(defect)?;
+    for (f, w) in faces.into_iter().zip(written) {
         m.draft
             .edit_face(f, |r| {
-                for lp in &mut r.loops {
+                for (lp, w) in r.loops.iter_mut().zip(w) {
                     lp.uses.retain(|u| u.edge != j.gone);
+                    for (u, w) in lp.uses.iter_mut().zip(w.uses) {
+                        u.geom = w.geom;
+                        u.bound = None;
+                    }
                 }
             })
             .ok_or_else(defect)?;
-        m.draft
-            .write_pcurves(f, &doc)
-            .map_err(|e| loops_error(e.kind(), Side::A.operand(), f))?;
     }
     m.draft.remove_vertex(v);
-    Ok(())
+    Ok(true)
 }
 
 /// Gives each connected set of kept faces its region and shells.
