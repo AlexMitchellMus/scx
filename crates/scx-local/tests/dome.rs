@@ -22,17 +22,18 @@
 use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, FaceId};
+use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_local::{DomeError, DomeRefusal, DomeShape, DomeUnsupported, Profile, dome};
-use scx_make::{Span, block, cylinder, extrude};
-use scx_mass::{MassSpec, RelAccuracy, mass};
+use scx_make::{Bound, Span, block, cylinder, extrude, face};
+use scx_mass::{MassSpec, RelAccuracy, face_area, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
+use scx_surface::Surface;
 
 fn doc() -> Document {
     Document::default()
@@ -75,8 +76,24 @@ fn volume(b: &Brep) -> f64 {
     .volume
 }
 
+/// The highest point of the body: the apex vertex, with every sampled point of every NURBS face
+/// checked not to rise above it (the body's own box is the control hull's, not tight).
 fn top_z(b: &Brep) -> f64 {
-    b.bounding_box().unwrap().max().z
+    let apex = b.vertices().map(|v| v.point().z).fold(f64::MIN, f64::max);
+    for f in b.faces() {
+        if let Surface::Nurbs(n) = f.surface() {
+            let d = n.domain();
+            for i in 0..=24 {
+                for j in 0..=24 {
+                    let u = d.x_interval().min() + d.x_interval().length() * f64::from(i) / 24.0;
+                    let v = d.y_interval().min() + d.y_interval().length() * f64::from(j) / 24.0;
+                    let z = f.surface().point(Point2::new(u, v)).z;
+                    assert!(z <= apex + 1e-9, "a cap point {z} above the apex {apex}");
+                }
+            }
+        }
+    }
+    apex
 }
 
 fn counts(b: &Brep) -> [usize; 3] {
@@ -240,9 +257,10 @@ fn a_dome_on_a_circle_keeps_the_face_count_and_adds_one_seam_edge() {
     let domed = run(&b, top, 6.0, outward()).unwrap();
     let after = counts(&domed);
     // an outline without corners is one smooth run: one cap face for the top face, its seam
-    // the one edge added, the apex the one vertex
+    // the one edge added, the apex the one vertex; scx also counts the pole, a collapsed edge
+    // at the apex (the pin has none), so the edges grow by two
     assert_eq!(after[0], before[0], "faces {after:?}");
-    assert_eq!(after[1], before[1] + 1, "edges {after:?}");
+    assert_eq!(after[1], before[1] + 2, "edges {after:?}");
     assert_eq!(after[2], before[2] + 1, "vertices {after:?}");
 }
 
@@ -253,10 +271,21 @@ fn a_dome_on_a_box_top_has_a_face_per_side_and_an_edge_per_corner() {
     let domed = run(&b, top, 10.0, outward()).unwrap();
     let after = counts(&domed);
     // a face's surface must be smooth across its knots, so the cap is one face per smooth run
-    // of the outline: four for the top face, a meridian edge from each corner to the apex
+    // of the outline: four for the top face, a meridian edge from each corner to the apex, and
+    // each face's pole, a collapsed edge at the apex (scx has them, the pin does not)
     assert_eq!(after[0], before[0] + 3, "faces {after:?}");
-    assert_eq!(after[1], before[1] + 4, "edges {after:?}");
+    assert_eq!(after[1], before[1] + 8, "edges {after:?}");
     assert_eq!(after[2], before[2] + 1, "vertices {after:?}");
+}
+
+#[test]
+fn a_bottom_face_domes_downward_along_its_outward_normal() {
+    let made = block(&plain(), [mm(30.0), mm(20.0), mm(10.0)], &doc()).unwrap();
+    let domed = run(&made.body, made.faces.bottom, 10.0, outward()).unwrap();
+    volume_is(&domed, 6000.0 + 4000.0);
+    let low = domed.vertices().map(|v| v.point().z).fold(f64::MAX, f64::min);
+    assert!((low + 10.0).abs() <= 1e-9, "apex {low}");
+    is_solid(&domed);
 }
 
 #[test]
@@ -330,4 +359,51 @@ fn an_inward_dome_is_not_supported_yet() {
     let (b, top) = the_block();
     let err = run(&b, top, 4.0, DomeShape::Inward(Profile::Elliptical)).err();
     assert_eq!(err, Some(DomeError::Unsupported(DomeUnsupported::Inward)));
+}
+
+/// Research 78's LO9 note 23: the cap face is a NURBS face whose outline edges are iso-lines
+/// and whose top is a pole. `scx_make::face` (MK15b) takes the cap's own surface over its whole
+/// domain, with the pole as a collapsed edge, and makes the same face: one more face's worth of
+/// proof that the dome's faces are ordinary faces of their surface.
+#[test]
+fn the_cap_face_is_what_make_builds_on_its_surface_with_its_pole_edge() {
+    let (b, top) = the_block();
+    let domed = run(&b, top, 10.0, outward()).unwrap();
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let accuracy = RelAccuracy::new(1e-12).unwrap();
+    let mut seen = 0;
+    for cap in domed.faces().filter(|f| matches!(f.surface(), Surface::Nurbs(_))) {
+        let Surface::Nurbs(n) = cap.surface() else {
+            unreachable!()
+        };
+        let rebuilt = face(cap.surface(), &Bound::Box(n.domain()), &doc()).unwrap();
+        let sheet = &rebuilt.body;
+        assert_eq!((sheet.vertices().len(), sheet.edges().len()), (3, 4));
+        let poles = sheet
+            .edges()
+            .filter(|e| *e.shape() == EdgeShape::Collapsed)
+            .count();
+        assert_eq!(poles, 1);
+        let own = face_area(
+            cap,
+            accuracy,
+            &mut scratch,
+            &mut Budget::unlimited(),
+            &stop,
+        )
+        .unwrap()
+        .value;
+        let made = face_area(
+            sheet.face(rebuilt.faces).unwrap(),
+            accuracy,
+            &mut scratch,
+            &mut Budget::unlimited(),
+            &stop,
+        )
+        .unwrap()
+        .value;
+        assert!((own - made).abs() <= own * 1e-9, "{own} vs {made}");
+        seen += 1;
+    }
+    assert_eq!(seen, 4);
 }

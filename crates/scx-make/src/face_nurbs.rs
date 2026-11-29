@@ -10,8 +10,9 @@
 //!
 //! What is not made stays typed [`Unsupported`]: a segment that is not along `u` or `v`
 //! waits on a curve-on-surface kind (step 5), and a boundary that meets itself (a seam of a
-//! closed surface, a side collapsed to a point) is [`Unsupported::NurbsFace`], since its
-//! edges would need merging or collapsing.
+//! closed surface) is [`Unsupported::NurbsFace`], since its edges would need merging. A side
+//! the surface collapses to a point (a pole, as a cone's apex or a dome's) is accepted: its
+//! two ends are one vertex and the edge between them is collapsed.
 
 use std::sync::Arc;
 
@@ -129,6 +130,39 @@ fn within_domain(n: &NurbsSurface<3>, loops: Loops) -> Result<Loops, MakeError> 
         .collect())
 }
 
+/// The class of `i` in the union-find `rep`.
+fn find(rep: &[usize], mut i: usize) -> usize {
+    while let Some(&up) = rep.get(i) {
+        if up == i {
+            break;
+        }
+        i = up;
+    }
+    i
+}
+
+/// Whether the iso-line the segment `a` to `b` lies on is a point of the surface (a pole, as a
+/// sphere's or a cone's apex has): every control point of the iso-curve within `zone` of the
+/// first.
+fn is_pole(n: &NurbsSurface<3>, a: Point2, b: Point2, zone: f64) -> bool {
+    let (axis, t) = if a.y == b.y {
+        (ParamAxis::V, a.y)
+    } else {
+        (ParamAxis::U, a.x)
+    };
+    let Ok(iso) = n.iso(axis, t) else {
+        return false;
+    };
+    let points = iso.points();
+    let Some(&first) = points.first() else {
+        return false;
+    };
+    points.iter().all(|&q| {
+        let d = [q[0] - first[0], q[1] - first[1], q[2] - first[2]];
+        (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() <= zone
+    })
+}
+
 fn build(surface: &Surface, loops: &Loops, doc: Document) -> Result<Made<FaceId>, MakeError> {
     let Surface::Nurbs(n) = surface else {
         return Err(meets_itself());
@@ -140,14 +174,32 @@ fn build(surface: &Surface, loops: &Loops, doc: Document) -> Result<Made<FaceId>
     let mut points: Vec<Point3> = Vec::new();
     let mut records = Vec::with_capacity(loops.len());
     for segs in loops {
+        // A pole is a side the surface collapses to a point: its two ends are one vertex and
+        // the edge between them is collapsed.
+        let poles: Vec<bool> = segs.iter().map(|&[a, b]| is_pole(n, a, b, zone)).collect();
+        let mut rep: Vec<usize> = (0..segs.len()).collect();
+        for (i, _) in poles.iter().enumerate().filter(|&(_, &p)| p) {
+            let (a, b) = (find(&rep, i), find(&rep, (i + 1) % segs.len()));
+            if let Some(slot) = rep.get_mut(a) {
+                *slot = b;
+            }
+        }
+        let mut made: Vec<(usize, VertexId)> = Vec::new();
         let mut ids = Vec::with_capacity(segs.len());
-        for [start, _] in segs {
+        for (i, [start, _]) in segs.iter().enumerate() {
+            let r = find(&rep, i);
+            if let Some(&(_, v)) = made.iter().find(|&&(k, _)| k == r) {
+                ids.push(v);
+                continue;
+            }
             let p = surface.point(*start);
             if points.iter().any(|q| q.distance(p) <= zone) {
                 return Err(meets_itself());
             }
             points.push(p);
-            ids.push(draft.add_vertex(VertexRecord::new(p))?);
+            let v = draft.add_vertex(VertexRecord::new(p))?;
+            made.push((r, v));
+            ids.push(v);
         }
         let mut uses = Vec::with_capacity(segs.len());
         for (i, ([start, end], &from)) in segs.iter().zip(&ids).enumerate() {
@@ -155,6 +207,21 @@ fn build(surface: &Surface, loops: &Loops, doc: Document) -> Result<Made<FaceId>
                 .get((i + 1) % segs.len())
                 .copied()
                 .ok_or(MakeError::Defect(Defect::Interval))?;
+            if poles.get(i).copied().unwrap_or(false) {
+                let edge = draft.add_edge(EdgeGeom::new(EdgeShape::Collapsed, [from, to]))?;
+                let line = Line2::new(*start, *end - *start)
+                    .map_err(|e| MakeError::Defect(Defect::Curve(e)))?;
+                let unit = Extent1d::new(0.0, 1.0).ok_or(MakeError::Defect(Defect::Interval))?;
+                uses.push(EdgeUse::new(
+                    edge,
+                    Sense::Forward,
+                    UseGeom::Pcurve {
+                        curve: Curve2::Line(line),
+                        interval: unit,
+                    },
+                ));
+                continue;
+            }
             // The edge runs up the parameter; the use runs the segment's way.
             let (sense, lo, hi, ends) = if start.x < end.x || start.y < end.y {
                 (Sense::Forward, *start, *end, [from, to])

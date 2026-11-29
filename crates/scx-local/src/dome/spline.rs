@@ -179,10 +179,9 @@ pub(super) fn end_tangent(c: &NurbsCurve<3>, end: bool) -> Option<[f64; 3]> {
     (len > 0.0 && len.is_finite()).then(|| d.map(|x| x / len))
 }
 
-/// The pieces joined into one curve, in order, each moved onto `[i, i + 1]` ... no: each
-/// kept on its own parameter range, which must already abut: piece `i` ends where piece
-/// `i + 1` begins. Degrees are raised to the largest. The joints are knots of multiplicity
-/// `degree`, so the curve is C0 there.
+/// The pieces joined into one curve, in order. Each keeps its own parameter range, and the
+/// ranges must abut: piece `i` ends where piece `i + 1` begins. Degrees are raised to the
+/// largest. The joints are knots of multiplicity `degree`, so the curve is C0 there.
 pub(super) fn join(pieces: &[NurbsCurve<3>]) -> Result<NurbsCurve<3>, NurbsError> {
     let degree = pieces.iter().map(NurbsCurve::degree).max().unwrap_or(1);
     let mut raised = Vec::with_capacity(pieces.len());

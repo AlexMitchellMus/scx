@@ -36,10 +36,11 @@ pub(super) struct Piece {
     /// The form running the way the cap does, on the parameter `[0, length]`, `length` the
     /// interval's.
     pub run: NurbsCurve<3>,
-    /// The vertex the cap leaves from, and the one it arrives at.
+    /// The arc length of the edge, which the cap's parameter follows so that its speed does not
+    /// jump at a joint between pieces.
+    pub length: f64,
+    /// The vertex the cap leaves this edge from.
     pub from: VertexId,
-    /// The arrival vertex.
-    pub to: VertexId,
 }
 
 /// A dome's outline.
@@ -51,8 +52,6 @@ pub(super) struct Outline {
     pub normal: [f64; 3],
     /// The area centroid.
     pub centre: [f64; 3],
-    /// The face's area.
-    pub area: f64,
     /// The radius, when the outline is one whole circle about the centroid.
     pub circle_radius: Option<f64>,
     /// The face's shells (front, back) swapped so that the cap's front is outside.
@@ -111,8 +110,9 @@ pub(super) fn read(body: &Brep, face: FaceId) -> Result<Outline, super::DomeErro
             spline::affine(&form, -1.0, t1)
         }
         .map_err(|_| DomeUnsupported::EdgeCurve { edge: edge.id() })?;
-        let (a, b) = (u.start().id(), u.end().id());
-        let (from, to) = if flipped { (b, a) } else { (a, b) };
+        let length = arc_length(&run)
+            .ok_or_else(|| DomeUnsupported::EdgeCurve { edge: edge.id() })?;
+        let from = if flipped { u.end().id() } else { u.start().id() };
         pieces.push(Piece {
             edge: edge.id(),
             forward,
@@ -120,14 +120,14 @@ pub(super) fn read(body: &Brep, face: FaceId) -> Result<Outline, super::DomeErro
             form,
             replace,
             run,
+            length,
             from,
-            to,
         });
     }
     if flipped {
         pieces.reverse();
     }
-    let (area, centre) = area_and_centre(&pieces, plane.frame())?;
+    let centre = centre_of(&pieces, plane.frame())?;
     let circle_radius = match pieces.as_slice() {
         [only] => circle_about(body, only.edge, centre),
         _ => None,
@@ -136,10 +136,25 @@ pub(super) fn read(body: &Brep, face: FaceId) -> Result<Outline, super::DomeErro
         pieces,
         normal,
         centre,
-        area,
         circle_radius,
         sides,
     })
+}
+
+/// The arc length of `c`, by Gauss-Legendre on each span.
+fn arc_length(c: &NurbsCurve<3>) -> Option<f64> {
+    let nodes = gauss_legendre(NODES);
+    let cuts: Vec<f64> = c.knot_vector().breakpoints().map(|(k, _)| k).collect();
+    let mut sum = 0.0;
+    for w in cuts.windows(2) {
+        let [a, b] = w else { continue };
+        let (half, mid) = (0.5 * (b - a), 0.5 * (a + b));
+        for &(x, weight) in &nodes {
+            let [_, d] = c.derivs::<2>(mid + half * x, Approach::Above).ok()?;
+            sum += weight * half * (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        }
+    }
+    (sum > 0.0 && sum.is_finite()).then_some(sum)
 }
 
 /// Relative slack on a circle's radius and centre, for rounding only.
@@ -166,13 +181,13 @@ fn circle_about(body: &Brep, edge: EdgeId, centre: [f64; 3]) -> Option<f64> {
     round.then_some(rx)
 }
 
-/// The area and the centroid of the region the pieces bound, by Green's theorem on each span:
+/// The centroid of the region the pieces bound, by Green's theorem on each span:
 /// `A = 1/2 oint (x dy - y dx)`, `A cx = oint x^2/2 dy`, `A cy = -oint y^2/2 dx`, in the
 /// plane's coordinates about the first point, with Gauss-Legendre nodes.
-fn area_and_centre(
+fn centre_of(
     pieces: &[Piece],
     frame: &scx_num::frame::Frame,
-) -> Result<(f64, [f64; 3]), super::DomeError> {
+) -> Result<[f64; 3], super::DomeError> {
     let first = pieces
         .first()
         .and_then(|p| p.run.points().first().copied())
@@ -225,7 +240,7 @@ fn area_and_centre(
         first[1] + cx * ex[1] + cy * ey[1],
         first[2] + cx * ex[2] + cy * ey[2],
     ];
-    Ok((area_signed.abs(), centre))
+    Ok(centre)
 }
 
 /// The nodes and weights of the `n`-point Gauss-Legendre rule on `[-1, 1]`, by Newton's

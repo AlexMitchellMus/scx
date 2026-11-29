@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use scx_brep::{
-    Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, LoopRecord, Origin,
+    Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, LoopRecord, Origin,
     UseGeom, VertexRecord,
 };
 use scx_curve::{Curve, Curve2, Line2};
@@ -128,8 +128,6 @@ pub(super) fn smooth_runs(pieces: &[Piece]) -> Vec<Vec<usize>> {
 /// What the cap added to the body.
 #[derive(Debug)]
 pub(super) struct Built {
-    /// The cap's faces, one per smooth run.
-    pub faces: Vec<FaceId>,
     /// Cap control points over all the faces (the cost of the cap).
     pub control_points: usize,
 }
@@ -138,12 +136,11 @@ pub(super) struct Built {
 /// the outline's own edges and vertices.
 pub(super) fn build(
     draft: &mut Draft,
-    body: &Brep,
     face: FaceId,
     outline: &Outline,
     meridian: &Meridian,
     height: f64,
-    doc: &scx_brep::Document,
+    doc: scx_brep::Document,
 ) -> Result<Built, DomeError> {
     let (centre, normal) = (outline.centre, outline.normal);
     let runs = smooth_runs(&outline.pieces);
@@ -172,7 +169,7 @@ pub(super) fn build(
     beside.sort_unstable();
     beside.dedup();
     for f in beside {
-        draft.write_pcurves(f, doc).map_err(DomeDefect::Pcurves)?;
+        draft.write_pcurves(f, &doc).map_err(DomeDefect::Pcurves)?;
     }
     let apex = draft.add_vertex(VertexRecord::new(apex_at)).map_err(DomeDefect::Full)?;
     // one meridian per corner, shared by the run that ends there and the one that starts
@@ -194,7 +191,6 @@ pub(super) fn build(
             .map_err(DomeDefect::Full)?;
         meridians.push(edge);
     }
-    let mut faces = Vec::with_capacity(runs.len());
     let mut control_points = 0;
     for (r, run) in runs.iter().enumerate() {
         let pieces: Vec<&Piece> = run.iter().filter_map(|&i| outline.pieces.get(i)).collect();
@@ -235,13 +231,8 @@ pub(super) fn build(
         draft
             .derive(id, Origin::Face(face))
             .map_err(DomeDefect::Lineage)?;
-        faces.push(id);
     }
-    let _ = body;
-    Ok(Built {
-        faces,
-        control_points,
-    })
+    Ok(Built { control_points })
 }
 
 fn unit() -> Result<Extent1d, DomeDefect> {
@@ -265,20 +256,29 @@ fn run_curve_and_uses(pieces: &[&Piece]) -> Result<(NurbsCurve<3>, Vec<EdgeUse>)
     let mut uses = Vec::with_capacity(pieces.len() + 3);
     let mut at = 0.0;
     for piece in pieces {
-        let length = piece.interval.length();
-        moved.push(spline::affine(&piece.run, 1.0, at).map_err(DomeDefect::Nurbs)?);
+        // the cap's `u` runs at the outline's own speed: the edge's parameter, scaled
+        let scale = piece.length / piece.interval.length();
+        moved.push(spline::affine(&piece.run, scale, at).map_err(DomeDefect::Nurbs)?);
         let (t0, t1) = (piece.interval.min(), piece.interval.max());
         let (origin, velocity, sense) = if piece.forward {
-            (Point2::new(at - t0, 0.0), Vec2::new(1.0, 0.0), Sense::Forward)
+            (
+                Point2::new(at - scale * t0, 0.0),
+                Vec2::new(scale, 0.0),
+                Sense::Forward,
+            )
         } else {
-            (Point2::new(at + t1, 0.0), Vec2::new(-1.0, 0.0), Sense::Reversed)
+            (
+                Point2::new(at + scale * t1, 0.0),
+                Vec2::new(-scale, 0.0),
+                Sense::Reversed,
+            )
         };
         uses.push(EdgeUse::new(
             piece.edge,
             sense,
             line(origin, velocity, piece.interval)?,
         ));
-        at += length;
+        at += piece.length;
     }
     let curve = spline::join(&moved).map_err(DomeDefect::Nurbs)?;
     Ok((curve, uses))

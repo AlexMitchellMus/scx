@@ -242,7 +242,7 @@ pub fn dome(
     prove_star(&outline, &mut steps)?;
     let meridian = cap::meridian(profile, &outline, h)?;
     let mut draft = body.edit();
-    let built = cap::build(&mut draft, body, face, &outline, &meridian, h, cx.doc)?;
+    let built = cap::build(&mut draft, face, &outline, &meridian, h, *cx.doc)?;
     let (made, changes) = draft
         .finish(cx.doc)
         .map_err(|un| DomeDefect::Finish(Box::new(un.cause)))?;

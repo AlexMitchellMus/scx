@@ -18,7 +18,7 @@
 use super::spline::Hom;
 
 /// How many times a Bezier span whose sign is not yet proved is split in two, at most.
-pub(super) const MAX_SUBDIVISIONS: usize = 8;
+pub const MAX_SUBDIVISIONS: usize = 8;
 
 /// A coefficient smaller than this share of the span's largest is not trusted for a proof
 /// of the opposite sign: it may be rounding.
@@ -48,9 +48,8 @@ impl Verdict {
     /// The verdict of two parts of one whole.
     pub(super) fn and(self, other: Self) -> Self {
         match (self, other) {
-            (Self::Mixed, _) | (_, Self::Mixed) => Self::Mixed,
             (Self::Sign(a), Self::Sign(b)) if a == b => Self::Sign(a),
-            (Self::Sign(_), Self::Sign(_)) => Self::Mixed,
+            (Self::Mixed, _) | (_, Self::Mixed) | (Self::Sign(_), Self::Sign(_)) => Self::Mixed,
             _ => Self::Unproven,
         }
     }
@@ -205,4 +204,51 @@ pub(super) fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
         a[2] * b[0] - a[0] * b[2],
         a[0] * b[1] - a[1] * b[0],
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A span `x = 1`, `y(t)` of the given Bezier values, about the origin with normal `z`:
+    /// then `g = x y' - y x' = y'`.
+    fn column(y: &[f64]) -> Vec<Hom> {
+        y.iter().map(|&y| ([1.0, y, 0.0], 1.0)).collect()
+    }
+
+    const NORMAL: [f64; 3] = [0.0, 0.0, 1.0];
+
+    #[test]
+    fn a_span_touching_zero_inside_is_unproven_at_the_limit_and_counts_its_splits() {
+        // y = (t - 1/3)^3, so g = 3 (t - 1/3)^2 >= 0 with a double root: no split ever shows
+        // a coefficient of each sign at its ends, and every piece over the root keeps a
+        // negative coefficient
+        let span = column(&[-1.0 / 27.0, 2.0 / 27.0, -4.0 / 27.0, 8.0 / 27.0]);
+        let mut steps = 0;
+        let v = verdict(&[span], [0.0; 3], NORMAL, &mut steps);
+        assert_eq!(v, Verdict::Unproven);
+        // one piece over the root at each depth, and its sibling that is decided: the span, then
+        // two pieces for each of the MAX_SUBDIVISIONS splits
+        assert_eq!(steps, 1 + 2 * MAX_SUBDIVISIONS as u64);
+    }
+
+    #[test]
+    fn a_span_with_a_simple_root_is_proved_mixed_once_a_split_separates_it() {
+        // y = t^2 - 2t/3, g = 2t - 2/3: root at 1/3, negative before and positive after
+        let span = column(&[0.0, -1.0 / 3.0, 1.0 / 3.0]);
+        let mut steps = 0;
+        let v = verdict(&[span], [0.0; 3], NORMAL, &mut steps);
+        assert_eq!(v, Verdict::Mixed);
+        assert!(steps <= 3, "steps {steps}");
+    }
+
+    #[test]
+    fn a_span_turning_one_way_is_proved_with_one_step() {
+        // a line passing the origin on its left: g > 0 everywhere
+        let span = vec![([1.0, -1.0, 0.0], 1.0), ([1.0, 1.0, 0.0], 1.0)];
+        let mut steps = 0;
+        let v = verdict(&[span], [0.0; 3], NORMAL, &mut steps);
+        assert_eq!(v, Verdict::Sign(Turn::Positive));
+        assert_eq!(steps, 1);
+    }
 }
