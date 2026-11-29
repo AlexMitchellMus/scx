@@ -25,7 +25,11 @@
 //!   follows the edge within `rb`;
 //! - the target is clear of every other vertex, by more than the larger reach ([`NotClear`]);
 //! - no loop is left with all its uses squeezed or the survivor twice, and none with fewer
-//!   than three uses unless it is a sliver collapsed with the item (below).
+//!   than three uses unless it is a sliver collapsed with the item (below). A face whose
+//!   one loop the item squeezes whole (a cap the cluster's short edges bound) vanishes with
+//!   them, when it is a plane ([`FaceKind`]): its region lies in its boundary's hull, so
+//!   within the survivor's reach of the target, as its edges are, and each edge's other use
+//!   goes with it.
 //!
 //! **Slivers** ([`Sliver`], RP3). A face of one loop of two edges between the same two
 //! vertices, whose curves' midpoints are within the larger edge reach of each other, is a
@@ -506,6 +510,8 @@ struct Plan {
     squeezed_uses: BTreeMap<(FaceId, usize), usize>,
     /// The slivers it leaves, collapsed.
     collapses: Vec<Collapse>,
+    /// The faces whose one loop it squeezes whole.
+    vanished: Vec<FaceId>,
 }
 
 /// Squeezed uses counted by face and loop index.
@@ -537,6 +543,8 @@ struct State<'a> {
     /// item editing one is refused.
     collapsed_faces: BTreeSet<FaceId>,
     collapsed_edges: BTreeSet<EdgeId>,
+    /// The faces done clusters squeezed whole.
+    vanished: BTreeSet<FaceId>,
 }
 
 /// Charges `n` units, or returns `Ok(None)` from the enclosing certification.
@@ -575,6 +583,7 @@ impl<'a> State<'a> {
             collapsed: Vec::new(),
             collapsed_faces: BTreeSet::new(),
             collapsed_edges: BTreeSet::new(),
+            vanished: BTreeSet::new(),
         }
     }
 
@@ -659,7 +668,8 @@ impl<'a> State<'a> {
             return Ok(None);
         };
         faces.extend(squeezed_uses.keys().copied());
-        let Some(collapses) = self.loops(c, &members, &faces, &squeezed_uses, &rebuilt, budget)?
+        let Some((collapses, vanished)) =
+            self.loops(c, &members, &faces, &squeezed_uses, &rebuilt, budget)?
         else {
             return Ok(None);
         };
@@ -675,6 +685,7 @@ impl<'a> State<'a> {
             reshaped,
             squeezed_uses,
             collapses,
+            vanished,
         }))
     }
 
@@ -836,7 +847,9 @@ impl<'a> State<'a> {
 
     /// Each loop at the cluster keeps a use, three or more if they are all lines, and
     /// passes the survivor once; or it is a sliver of two lines this item rebuilt, and is
-    /// collapsed.
+    /// collapsed; or it is a plane face's one loop of edges this item squeezes, and the face
+    /// vanishes.
+    #[allow(clippy::type_complexity)]
     fn loops(
         &self,
         c: &Cluster,
@@ -845,9 +858,10 @@ impl<'a> State<'a> {
         squeezed_uses: &BTreeMap<(FaceId, usize), usize>,
         rebuilt: &BTreeMap<EdgeId, Rebuilt>,
         budget: &mut Budget,
-    ) -> Result<Option<Vec<Collapse>>, HealCause> {
+    ) -> Result<Option<(Vec<Collapse>, Vec<FaceId>)>, HealCause> {
         let squeezed: BTreeSet<EdgeId> = c.edges.iter().copied().collect();
         let mut collapses: Vec<Collapse> = Vec::new();
+        let mut vanished: Vec<FaceId> = Vec::new();
         for &(f, l) in faces {
             let Some(lp) = self.body.face(f).and_then(|face| face.loops().nth(l)) else {
                 continue;
@@ -863,7 +877,21 @@ impl<'a> State<'a> {
                 })
                 .collect();
             if kept.is_empty() || gone >= lp.len() {
-                return Err(HealCause::LoopVanishes { face: f });
+                let Some(face) = self.body.face(f) else {
+                    continue;
+                };
+                // Squeezed whole by this item: the face is a point the cluster records.
+                let whole = face.loops().len() == 1
+                    && !self.collapsed_faces.contains(&f)
+                    && lp.uses().all(|u| squeezed.contains(&u.edge().id()));
+                if !whole {
+                    return Err(HealCause::LoopVanishes { face: f });
+                }
+                if !matches!(face.surface(), Surface::Plane(_)) {
+                    return Err(HealCause::FaceKind { face: f });
+                }
+                vanished.push(f);
+                continue;
             }
             let lines = kept.iter().all(|u| {
                 matches!(
@@ -900,7 +928,7 @@ impl<'a> State<'a> {
                 return Err(HealCause::Pinch { face: f });
             }
         }
-        Ok(Some(collapses))
+        Ok(Some((collapses, vanished)))
     }
 
     /// The sliver `f` a cluster leaves, of the two lines `pair` as this item rebuilt them,
@@ -1109,6 +1137,8 @@ impl<'a> State<'a> {
         }
         self.rebuilt.extend(plan.rebuilt);
         self.reshaped.extend(plan.reshaped);
+        self.collapsed_faces.extend(plan.vanished.iter().copied());
+        self.vanished.extend(plan.vanished);
         for x in plan.collapses {
             self.record(x);
         }
@@ -1122,7 +1152,12 @@ impl<'a> State<'a> {
         for (&v, &p) in &self.targets {
             d.vertex_mut(v).ok_or_else(defect)?.point = p;
         }
-        let removed: BTreeSet<FaceId> = self.collapsed.iter().map(|x| x.face).collect();
+        let removed: BTreeSet<FaceId> = self
+            .collapsed
+            .iter()
+            .map(|x| x.face)
+            .chain(self.vanished.iter().copied())
+            .collect();
         for &f in &removed {
             d.remove_face(f).ok_or_else(defect)?;
         }

@@ -32,7 +32,7 @@ use scx_planar::{Which, crossings};
 use scx_surface::{Contact, CurveSurfaceHit, Plane, Surface, intersect_curve};
 
 use crate::error::{BadView, HlrError};
-use crate::outline::{self, FACING, FaceState, Outline, Outward};
+use crate::outline::{self, FACING, FaceState, Faces, Outline, Outward};
 use crate::project::{Lens, NoImage, Piece, meet, pieces};
 use crate::silhouette::{self, OnFace, Silhouettes, Undecided, Why};
 use crate::tolerance::{PARALLEL, ROUNDING};
@@ -526,17 +526,19 @@ pub struct SweepRim {
 pub fn sweep_rim(tool: &Brep, along: UnitVec3, cx: &mut Cx<'_>) -> Result<SweepRim, HlrError> {
     let view = View::along(*along)?;
     let mut budget = cx.budget();
-    let silhouettes = silhouette::of_body(tool, &view, &mut budget, cx.stop, cx.trace)?;
-    let outline = outline::of_body(tool, &view, &mut budget, cx.stop, cx.trace)?;
+    // One set of closed forms per face, read by all three passes.
+    let mut states = Faces::new(tool);
+    let silhouettes = silhouette::of_body(&mut states, &view, &mut budget, cx.stop, cx.trace)?;
+    let outline = outline::of_body(&mut states, &view, &mut budget, cx.stop, cx.trace)?;
     cx.trace.event(Event::Phase("hlr.lean"));
     let mut faces = Vec::with_capacity(tool.faces().len());
     for face in tool.faces() {
         cx.stop.check()?;
         budget.charge(1)?;
         let id = face.id();
-        let lean = match FaceState::of(face, tool.resolution(), &mut budget, cx.stop)? {
-            Err(why) => Lean::Unsupported(why),
-            Ok(state) => lean_of(&state, &silhouettes, &view, &mut budget, cx.stop)?,
+        let lean = match states.state(face, &mut budget, cx.stop)? {
+            Err(why) => Lean::Unsupported(*why),
+            Ok(state) => lean_of(state, &silhouettes, &view, &mut budget, cx.stop)?,
         };
         faces.push(FaceLean { face: id, lean });
     }
@@ -575,7 +577,9 @@ fn lean_of(
                     }
                     // A silhouette that runs inside the face, not along its boundary.
                     let p = s.curve.point(0.5 * (e.min() + e.max()));
-                    if let Some((_, true, _)) = state.lean(p, v, budget, stop)? {
+                    if let Some(at) = state.lean(p, v, budget, stop)?
+                        && state.holds(&at)
+                    {
                         return Ok(Lean::Split);
                     }
                 }
