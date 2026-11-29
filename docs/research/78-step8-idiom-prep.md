@@ -3495,3 +3495,133 @@ Open:
 2. **Exact pairs per candidate (~90).** In a flat region the patch box meets many faces. A tighter patch, such as the fan's own boxes instead of their union, would cut this. Only time is affected.
 3. **Seam strictness.** Exact direction equality keeps vertices whose normals differ only by rounding from different sources. A caller with such normals gets less reduction, never a wrong mesh. A derived tolerance in the style of `FaceNormal` is possible if that bites.
 4. **ME11b's clip pre-filter** (open Q1) is not touched: ME7 calls `mesh_hausdorff` and does not reach the clip.
+## ME4 as built (11-29)
+
+`scx-mesh` recognises a closed mesh that is a straight extrusion of a planar profile and
+rebuilds it as an MK14 prism, accepted by ME11's proof. It is new code in the crate; the
+counts below compare its box-tree queries with the pin's pairwise loops.
+
+What was built:
+- `extrusion.rs` (private, re-exported):
+  - `extrusion(&TriMesh, Fit, &mut Cx) -> Result<Recognised<Extruded, NotExtrusion>, MeshError>`.
+  - `Recognised<T, W>::{Found(T), NotRecognised { why: W }}`, generic so ME5 and ME6 reuse it.
+  - `Extruded { made: Made<PrismFaces>, frame: Frame, span: Span, proof: Proof }`.
+  - `NotExtrusion::{NoCaps, Flat, Side { triangle }, Boundary { vertex }, OffProfile { vertex },
+    LoopsMeet { vertex }, Profile(PlanarError), RegionsMeet { first, second }, Exceeds { at_least }}`
+    (`#[non_exhaustive]`). The cause returned is the one for the axis of largest area.
+  - `AXIS_KEY = 1e7` (the pin's normal key).
+  - Steps: axes by area (normals keyed into one hemisphere; an axis only when triangles face
+    both ways along it; every such axis tried, largest area first); caps and walls by the
+    straight-extrusion predicate; the lower cap's boundary chained into loops; each loop fitted
+    (`fit_loop`: a whole circle by Kåsa, else collinear corners removed and circular runs
+    replaced by arcs, the rest lines); every wall vertex against the fitted segments by the box
+    tree; nesting by ray parity over the raw segments' box tree and `orient2d`; `Region::new`
+    certifies the fitted loops; `scx_make::prism` builds one solid per region; `prove_fit`
+    accepts.
+- `error.rs`: `MeshError::Make(Box<MakeError>)`, and `MeshError::Exhausted(Exhausted)` (added
+  by ME7 at the same time; the two merged into ME7's form).
+  `MeshError` is now `Clone + PartialEq`, no longer `Copy + Eq` (`MakeError` is neither).
+  `weld.rs` builds its `TooLarge` refusal by closure for that reason.
+- `Cargo.toml`: `scx-make` and `scx-planar` (layer 4 → 3 and 2, inside 01's edges for
+  scx-mesh), dev-dependency `scx-mass` for the volume truths.
+
+Decisions (for / against):
+1. **A wall's thickness along the axis is at most the fit's deviation** (twice the projected
+   area over the longest projected side). The pin uses 3ε of the part's size. For: the proof
+   would refuse anything thicker anyway, and the tolerance is the caller's stated one, not a
+   size guess. Against: a mesh noisier than its stated fit ends at `Side` rather than at
+   `Exceeds`; both are `NotRecognised`.
+2. **ε is the resolution** (`tol.zone`) everywhere the pin derived one from the bounding box:
+   cap heights, the arc fitter's slack, the `ON_CIRCLE` floor. For: one documented source.
+   Against: none found on the ported cases.
+3. **Every two-faced axis is tried** (no top-16). The work is charged; a wrong axis ends at
+   its first wrong triangle, so the cost is at most one pass per axis.
+4. **Arc runs grow by galloping, then bisection** (`longest_arc`), not one point at a time
+   with a 4M refit cap. This assumes "fits within the deviation" is monotone in the run's
+   length, which holds for points on one circle and for a run that leaves it, but is not
+   proved for noisy input: a longer run that fits after a shorter one failed is missed, and
+   the loop keeps lines there (still correct, maybe more faces).
+5. **The pin's caps are budget** (R6): `MAX_TRIANGLES`, `MAX_BOUNDARY`, `MAX_LOOPS`, the 32M
+   side-vertex cap, the 16M nesting cap and the 4M refit cap are gone. One budget from `cx`
+   is charged per triangle classified, boundary edge chained, point fitted per try, box-tree
+   candidate tested and ray candidate decided, and the proof draws on the rest of it.
+6. **The volume test is dropped** (§3.6); `Proof::Unproven` is still `Found`.
+7. **`MR/tests.rs:238` at 64/72**: the caps are annuli whose outer rings are subdivided
+   independently (64 and 72 points) and must give one extrusion. The pin's 64/68 went
+   through `reconstruct`; the predicate here is the same.
+8. **20 × 20 perforated plate ends `Unproven`**: recognition charges 49,445 units and the
+   test grants 50,000, so the proof stops on the budget (16 s in debug instead of minutes).
+   The faces and the volume are still checked by construction. The 7 × 7 plate and the
+   slotted plate are proven in full.
+
+Idiom hunt (pin shapes not ported):
+- `extrusion(...) -> Result<Option<Brep>>` and `nest_regions -> Result<Option<..>>`: `None`
+  for every failure → `Recognised::NotRecognised { why }`, typed.
+- `fit_loop` returned a bare loop with no fit bound → each segment is fitted within the
+  stated deviation and ME11 accepts the whole.
+- `resolve_slivers(&mut Vec<..>)` out-parameter: belongs to the weld domain; not needed here
+  (ME1's weld refuses stray zero-area triangles).
+- `TriMesh::volume` with `unwrap_or(Vec3::ZERO)` → the volume test is dropped.
+- `&mut Kernel` handed down every call → `&mut Cx` (budget, stop, document).
+- `scx-planar::fit` (DX4's fitter, merged alongside) fits a free-form curve with a proved
+  bound; ME4 fits a ring of mesh vertices, which has no curve to bound against, so the two
+  do not share code. ME11 then proves the whole prism against the mesh.
+- Errors classified by message text → `MakeError` causes matched by variant
+  (`Unsupported::RegionsMeet`, `Unsupported::Profile`).
+
+Truths (`crates/scx-mesh/tests/extrusion.rs`; the pin's `MR/tests.rs` rows named):
+- `a_plate_with_a_hole_is_its_prism` (`:151`): the truth's plate (an L-shaped outline of six
+  sides round a hole of radius 4, the hole a 96-gon), 15 thick, fit 0.01: `Proven` (deviation
+  0.00994, lower 0.00214); 9 faces by construction (two caps, six sides, the hole's
+  cylinder, which is checked for radius and axis); volume
+  `(1000 − 16π)·15` within the fit; every vertex within the deviation by ME11's
+  `vertex_distances`, checked apart from the proof.
+- `caps_tessellated_differently_are_one_extrusion` (`:238`).
+- `a_box_is_a_prism` (`:247`).
+- `triangles_of_no_area` (`:304`): refused by ME1's weld as typed.
+- `a_fit_that_crosses_its_square_is_not_a_profile` (`:328`, the 12-gon crossing):
+  `NotRecognised { Profile(..) }`.
+- `a_plate_of_20_by_20_holes_is_a_prism` (`:366`), `a_plate_of_7_by_7_holes_is_a_prism`
+  (`:371`): faces `6 + 4n²`, volume exact.
+- `a_taper_is_not_an_extrusion`, `a_coarse_ring_stays_a_polygon`,
+  `refusals_and_endings_are_typed` (open mesh, deviation below resolution, budget, stop).
+- Unit tests in `extrusion.rs`: coarse polygons are not rounded, a twelve-gon fits its circle,
+  a partial circle becomes one arc, straight corners keep the corners.
+- Removed tests: none (the pin's tests were never in this crate).
+
+Work counts (debug build, loaded machine; throwaway counters, removed before commit). "Pin
+V·S" is wall vertices × fitted segments, the pin's `MR/mod.rs:549` loop; "pin L²" is its
+pairwise nesting. Candidates are the segments the box tree returned and that were tested.
+
+| mesh | triangles | loops | raw / fitted segments | wall-vertex queries | candidates | pin V·S | rays | ray candidates | pin L² | recognition | proof |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| box | 12 | 1 | 4 / 4 | 18 | 30 | 72 | — | — | — | 0.9 ms | 0.2 s |
+| holed plate (96) | 784 | 2 | 150 / 7 | 300 | 504 | 2,100 | 2 | 5 | 4 | 2.2 ms | 27.9 s |
+| holed plate (1024) | 8,208 | 2 | 1,542 / 7 | 3,084 | 5,148 | 21,588 | 2 | 5 | 4 | 9.2 ms | 162 s |
+| perforated 7 × 7 | 1,216 | 50 | 256 / 200 | 512 | 1,272 | 102,400 | 50 | 427 | 2,500 | 18 ms | 50.8 s |
+| perforated 20 × 20 | 8,652 | 401 | 1,764 / 1,604 | 3,528 | 9,728 | 5,658,912 | 401 | 7,029 | 160,801 | 128 ms | budget (16 s) |
+| perforated 40 × 40 | 33,292 | 1,601 | 6,724 / 6,404 | 13,448 | 38,256 | 86,120,992 | 1,601 | 49,805 | 2,563,201 | 581 ms | not run |
+
+On the large perforated plates the box tree tests 0.17 % (20 × 20) and 0.044 % (40 × 40) of the
+pin's side-vertex pairs and 4.4 % and 1.9 % of its nesting pairs (the pin's 32M side-vertex
+cap alone would have refused the 40 × 40 plate); the pin's 50-loop cap refuses both. Recognition charges 214,189 units on the 40 × 40 plate,
+about linear in the triangles (49,445 at 20 × 20). On the
+holed plates the profile has 7 fitted segments, so V·S is small either way and the box tree
+saves a factor of 4. Recognition is milliseconds; ME11's proof is the whole cost (measured
+before ME11b merged; see below).
+
+After merging ME11b (the proof over every triangle point, with strip boxes and staged
+nearest), whole test times in debug: the holed plate 13.3 s (was ≈ 28 s), the 7 × 7 plate
+35 s (was ≈ 51 s), the 20 × 20 plate 7.7 s (its proof still ends on the budget). ME4's code
+did not change: it calls `prove_fit` through the public API only.
+
+Open questions:
+- Proof cost: still seconds against recognition's milliseconds (the 7 × 7 test is 35 s in
+  debug). A release-build figure and a budget for the 7 × 7 proof are open.
+- Galloping assumes monotone fits (decision 4). A noisy run could be missed; the cost is
+  extra faces, not a wrong body. A proof of monotonicity, or a bounded linear scan after a
+  failed gallop, is open.
+- The 20 × 20 test's budget sits 555 units above recognition's charge; a change to what
+  recognition charges must move it.
+- Loops of one region that touch at a vertex (`LoopsMeet`) and regions that meet
+  (`RegionsMeet`) are refused, not split; the pin went to the general reconstruction there.
