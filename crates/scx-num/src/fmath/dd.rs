@@ -85,10 +85,10 @@ pub(crate) fn round_scaled(hi: f64, lo: f64, k: i32) -> f64 {
     let d = hi - scale(r, -k);
     let half = scale(1.0, -1075 - k).copysign(hi);
     let step = f64::from_bits(1).copysign(hi);
-    if d == half && lo * hi > 0.0 {
+    if d == half && lo != 0.0 && (lo > 0.0) == (hi > 0.0) {
         // hi lay half-way and rounded toward zero; lo is beyond the half.
         r + step
-    } else if d == -half && lo * hi < 0.0 {
+    } else if d == -half && lo != 0.0 && (lo > 0.0) != (hi > 0.0) {
         // hi lay half-way and rounded away from zero; lo is short of the half.
         r - step
     } else {
