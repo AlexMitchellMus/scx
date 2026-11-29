@@ -102,10 +102,16 @@ fn a_curves_own_enclosure_is_tighter_than_its_world_box() {
     .unwrap();
     assert_eq!(chain.stretch(&world), None);
     let own = chain.stretch_curve(&l, span, 1e-9).unwrap();
-    // The bend's `u / d` then the unbend's `max(1, d / r)`: 2.25 / 0.4 times 1.
-    assert!((5.6..=5.7).contains(&own), "{own}");
+    // The bend's `u / d` then the unbend's `max(1, d / r)`: 2.0 / 0.4 times 1.
+    assert!((5.0..=5.001).contains(&own), "{own}");
     // On the axis, truly: no bound.
-    let on = Curve::Line(Line::new(at([0.0, 0.0, 0.0]), at([0.0, 0.0, 1.0]) - at([0.0, 0.0, 0.0])).unwrap());
+    let on = Curve::Line(
+        Line::new(
+            at([0.0, 0.0, 0.0]),
+            at([0.0, 0.0, 1.0]) - at([0.0, 0.0, 0.0]),
+        )
+        .unwrap(),
+    );
     assert_eq!(unbend(0.4).stretch_curve(&on, span, 1e-9), None);
     // An arc about the axis, a quarter of radius 2, is bounded by its radius, not by its box
     // (whose corner nears the axis).

@@ -537,12 +537,13 @@ fn unbend_lays_a_slanted_line_holding_the_axis_flat() {
 
 #[test]
 fn alignment_is_judged_by_where_the_far_end_lands() {
-    // A short edge far from the origin, built from vertices, leans off the axis by
+    // Leaning out of the plane `v = v0`, where the slanted-line rule would take it. A short
+    // edge far from the origin, built from vertices, leans off the axis by
     // eps |p| / length: over the angle's tolerance, within the position's. Along the axis at
     // u = 30 under a bend of d = 4.
     let m = bend(world(), 4.0);
     let lean = |tilt: f64, over: Extent1d| {
-        let l = line(p(30.0, 1.0, 0.0), Vec3::new(tilt, 0.0, 1.0));
+        let l = line(p(30.0, 1.0, 0.0), Vec3::new(0.0, tilt, 1.0));
         m.exact_image_curve(&l, over)
     };
     // 6e-14 over 0.25 is 1.5e-14 of position, within 16 eps of 31.
@@ -555,7 +556,7 @@ fn alignment_is_judged_by_where_the_far_end_lands() {
     let Ok(Some(CurveImage::Exact { curve, over, .. })) = lean(6e-14, span(0.0, 0.25)) else {
         panic!("no image");
     };
-    let l = line(p(30.0, 1.0, 0.0), Vec3::new(6e-14, 0.0, 1.0));
+    let l = line(p(30.0, 1.0, 0.0), Vec3::new(0.0, 6e-14, 1.0));
     for t in [0.0, 0.25] {
         let want = m.map(l.point(t));
         assert!(dist(curve.point(t), want) <= 1e-12, "{t}");
