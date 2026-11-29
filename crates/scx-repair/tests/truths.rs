@@ -32,7 +32,8 @@ use scx_brep::{
 };
 use scx_check::{Finding, Findings, Scope};
 use scx_curve::{Curve, Line};
-use scx_num::budget::Stop;
+use scx_mass::RelAccuracy;
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Recorded};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -280,53 +281,28 @@ fn clean(b: &Brep) {
     assert!(f.is_clean(), "{:?} {:?}", f.list, f.undecided);
 }
 
-// scx-mass refuses a face bounded by NURBS pcurves (`NoBox`, RP2), so the faces, all
-// planar, are measured on a dense polyline of each edge: a third of the sum of `n · x0`
-// times each face's vector area. Exact for lines; a bowed edge's error is its bow times
-// `1 / SAMPLES^2`.
-const SAMPLES: usize = 256;
-
-fn face_areas(b: &Brep) -> Vec<(Point3, Vec3)> {
-    b.faces()
-        .map(|f| {
-            let mut pts = Vec::new();
-            for u in f.uses() {
-                let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
-                    panic!("a collapsed edge");
-                };
-                let (lo, hi) = (interval.min(), interval.max());
-                let n = if matches!(curve, Curve::Line(_)) {
-                    1
-                } else {
-                    SAMPLES
-                };
-                let at = |i: usize| lo + (hi - lo) * i as f64 / n as f64;
-                let ts: Vec<f64> = if u.sense() == Sense::Reversed {
-                    (1..=n).rev().map(at).collect()
-                } else {
-                    (0..n).map(at).collect()
-                };
-                pts.extend(ts.into_iter().map(|t| curve.point(t)));
-            }
-            let mut twice = Vec3::ZERO;
-            for (k, p) in pts.iter().enumerate() {
-                let q = pts[(k + 1) % pts.len()];
-                twice += (*p - Point3::ORIGIN).cross(q - Point3::ORIGIN);
-            }
-            (pts[0], twice * 0.5)
-        })
-        .collect()
-}
-
 fn volume(b: &Brep) -> f64 {
-    face_areas(b)
-        .iter()
-        .map(|(p, a)| (*p - Point3::ORIGIN).dot(*a) / 3.0)
-        .sum()
+    scx_mass::volume(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
 }
 
 fn area(b: &Brep) -> f64 {
-    face_areas(b).iter().map(|(_, a)| a.length()).sum()
+    scx_mass::area(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
 }
 
 /// The largest recorded accuracy or use bound of `b`, at least the zone.

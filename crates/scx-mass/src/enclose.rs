@@ -392,7 +392,7 @@ const SPLITS: u32 = 6;
 /// enclosure, or the hull of its halves' where that is not finite (a pcurve seen through a
 /// chart's inverse, near the chart's pole, encloses only in pieces), to `depth` halvings.
 fn strip_box(surface: &Surface, curve: &Curve2, lo: f64, hi: f64, depth: u32) -> Option<Extent3d> {
-    let trim = curve.point_over(Ivl::new(lo, hi));
+    let trim = curve.enclose_over(lo, hi);
     let whole = Extent2d::from_bounds(trim.x.lo, trim.y.lo, trim.x.hi, trim.y.hi)
         .and_then(|uv| surface.box_over(uv));
     if whole.is_some() {

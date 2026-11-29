@@ -611,7 +611,7 @@ impl Tree {
                         } else {
                             let mut sum = Ivl::from(0.0);
                             for (a, b) in parts(lo, hi, k) {
-                                let j = curve.jet_over::<Ivl, 1>(Ivl::new(a, b), Approach::Above);
+                                let j = curve.enclose_jet_over(a, b);
                                 let [d] = j.d;
                                 let w = Ivl::from(b) - Ivl::from(a);
                                 sum = sum + w * (j.point.x - c) * d.y;
@@ -735,6 +735,14 @@ impl Seg<'_> {
         }
     }
 
+    /// An enclosure over `a..b`, `a < b`.
+    fn enclose_range(&self, a: f64, b: f64) -> P {
+        match self {
+            Self::Part(c, _) => c.enclose_over(a, b),
+            Self::Gap(..) => self.enclose(Ivl::new(a, b)),
+        }
+    }
+
     /// The start and end parameters of `a..b` in the walking direction.
     const fn ends(&self, a: f64, b: f64) -> (f64, f64) {
         match self {
@@ -758,7 +766,7 @@ fn halve(
         return Step::Undecided;
     }
     *budget -= 1;
-    let Some(bx) = uv_box(seg.enclose(Ivl::new(a, b))) else {
+    let Some(bx) = uv_box(seg.enclose_range(a, b)) else {
         return Step::Undecided;
     };
     match classify(rot(r, box_ivl(bx)), q) {
@@ -959,7 +967,7 @@ fn enclosed(
     depth: u32,
     out: &mut Vec<(f64, f64, Extent2d)>,
 ) -> Option<()> {
-    if let Some(bx) = uv_box(curve.point_over(Ivl::new(a, b))) {
+    if let Some(bx) = uv_box(curve.enclose_over(a, b)) {
         out.push((a, b, bx));
         return Some(());
     }
