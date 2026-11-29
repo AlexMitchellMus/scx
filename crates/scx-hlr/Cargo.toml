@@ -17,6 +17,7 @@ scx-nurbs = { path = "../scx-nurbs" }
 scx-num = { path = "../scx-num" }
 scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 scx-planar = { path = "../scx-planar" }
+scx-ssi = { path = "../scx-ssi" }
 scx-surface = { path = "../scx-surface" }
 
 [dev-dependencies]
