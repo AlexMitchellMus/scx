@@ -6645,6 +6645,76 @@ Open:
 - **`HornPole` on reuse** (§13.52 open) was not taken. It is in the imprint's pole map, not in
   stage 4.
 
+### 13.71b BO27b as built (11-29)
+
+**What.** A subtract that leaves more than one piece spent about 6k to 40k work against
+about 50 for its union and intersection. Examples: the crossed cylinders (§13.71),
+cylinder − block, and BO26's coaxial cylinder − sphere (§13.52). All of it went to
+`build::shells` → `pinch::nest`, which signed each piece's shells by a volume integral.
+`whole_shell` signs only a set that is an operand shell whole, and a cut piece never is.
+BO12b's supporting-plane sign (§13.64) was used only by the walls build, held back from
+the regular build to keep two-operand totals fixed. `nest` now always tries it before the
+integral, and `pinch::Measure` is gone.
+
+The sign of each unknown shell is found in this order:
+1. the known sign (`whole_shell`);
+2. a mirrored pair;
+3. a planar face whose plane supports the shell (`supported`);
+4. BO15's connected-set rule (`by_component`), which came in from main during this work and
+   now runs in both builds;
+5. only then `volume_sign`.
+
+The holding test (a point in a shell, where the boxes leave a choice) is unchanged; it
+was not the cost.
+
+**Correct.** The plane sign uses cached, conservative boxes, so a supported answer is never
+wrong where the boxes hold. A throwaway build also measured `volume_sign` for every shell
+signed by a plane or by its connected set, and panicked on any mismatch. It ran over the
+scx-boolean suite and the `t_slice` difftests: 1,312 shells were signed by a plane and 8 by
+a connected set, with no mismatch. Every outcome and
+every result's shell count is unchanged.
+
+**Measured** (the Boolean's `report.work`; a throwaway probe test, not committed; main at
+36428612 against this branch). Each cell gives intersect / ∪ / − / ∩; cylinders are length 6, crossed
+along `x` and `y`:
+
+| case | before | after |
+|---|---|---|
+| equal crossed, r 1, four frames | 29-53 / 57-112 / 10 653-11 574 / 57-112 | − 63-117, rest same |
+| equal crossed, r 1.7, four frames | 29-53 / 60-112 / 12 672-14 212 / 60-112 | − 66-117, rest same |
+| unequal 1/0.7 and offset 1/0.5/0.3 (frames that build) | 11 555-27 506 | same (one piece: nothing to nest) |
+| cylinder r 1 − block 4³, axis through | 12 / 43 / 6 232 / 43 | − 49 |
+| cylinder − sphere r 1.5, coaxial | 21 / 59 / 10 437 / 59 | − 65 |
+| cylinder along `x` − slab 1 thick | 12 / 43 / 6 545 / 43 | − 49 |
+| block − cylinder (one shell) | 12 / 41 / 41 / 41 | same |
+| block − sphere inside (cavity, known signs) | 0 / 3 / 3 / 3 | same |
+| sphere r 1.5 − slab | 14 / 51 / 39 719 / 51 | − 39 731 (falls back) |
+
+`slice_work.txt`, blessed before and after: every row is unchanged except
+`s7-combine-symmetric-difference`, 8 269 → 157. The committed row is lowered to match.
+The sphere − slab rise of 12 is the connected-set pass, which costs one charge of the faces
+and edges and settles nothing there: in the regular build each piece's two shells are a
+mirrored pair, which that rule leaves to its partner.
+
+**Choices, for and against.**
+- **Reuse the plane test rather than add a point classification first.** For: it is
+  already written and was checked against the integral by BO12b on 1,251 shells and here on
+  1,312. It costs one unit per face per candidate (at most six) and needs no new code path.
+  Against: a shell with no planar face at its box's extreme still pays the integral.
+- **One way of signing for both builds (`Measure` removed).** For: no setter-like mode, and
+  one rule to keep correct. Against: the two-operand totals now move, but only downwards and
+  only where the integral ran.
+
+**Open.**
+- **Sphere − slab still pays the integral (39 719).** Each cap has a planar face at its box's
+  extreme, but the cap's sphere face box is loose: its uv box spans the sphere's latitudes,
+  so the box crosses the plane and the test cannot decide. An exact extent of the face
+  along the plane's normal (the boundary's extent, plus the surface's own extreme points
+  where they lie inside the face) would sign it. So would a ray-parity point test as a
+  second tier. Either is a follow-up.
+- Tilted bodies (§13.64 open) are unchanged: tilted planar neighbours' boxes fail the test
+  needlessly and fall back.
+
 ### 13.69 MK10b as built (11-29)
 
 The rail lofts and the two-rail sweep now plug into MK10's `Guides` seam (13.57). The guided loop
@@ -6876,6 +6946,133 @@ stays on `Measure::Volume` with its `whole_shell` signs, as the brief asked.
   surface, or the sheet path on a face of the surface.
 - Several tools in one pass (`split_faces`) is BO15b.
 
+### 13.70b BO15b as built (11-29)
+
+**What.** `scx_boolean::split_faces(body, &[FaceId], &[Tool], cx) -> Result<Done<NoItems>,
+BooleanError>` cuts the asked faces of a body by several tools in one pass (§2.6, §7). It
+replaces the pin's `split_faces` (`O/split.rs:282`), which cuts with one tool at a time,
+each tool cutting every piece the earlier ones left. The tools are BO15's `Tool`: a plane
+becomes section's block (`section::tool`), and a sheet is used as it is. `Done.changes`
+names each asked face's pieces (`changes.faces.split_of(f)`) in place of the pin's count
+per face. The body's material and outward sense are unchanged, and the tools' faces are
+not in the result.
+
+The pass has four steps (module doc of `split_faces.rs`):
+1. Stages 1 to 4 of the body against each tool, over the face pairs whose body face is
+   asked. Section ends are merged across tools within the coincidence distance.
+2. Where two tools' sections cross on one face. When one of the two came from a plane,
+   this is a closed form: the other's signed distance from that plane is affine along a
+   line and `c + p cos s + q sin s` along a circle or an ellipse. Each root is kept if it
+   lies on the plane's section. Otherwise, on a planar face, lines and circles go through
+   `scx_planar::crossings`.
+3. Sections with an end inside the face that nothing else reaches are dropped, repeatedly.
+4. One stage-5 imprint of every section left, in the shape `imprint_curves` uses
+   (sections `[face, face]` against an empty operand), then `finish_target`.
+
+Refusals are under `BooleanRefusal::Split(SplitRefusal)`, new variants:
+- `NoFaces`, `NoTools`, `NotBodyFace(face)` and `FaceTwice(face)`: the pin's
+  `Error::Argument`, now typed. The pin's `MAX_FACES` and `MAX_TOOLS` caps are not
+  ported; the budget bounds the work.
+- `ToolStopsShort { tool, face }`, when no face is split and a tool ends inside one. It
+  names the lowest such (tool, face).
+- `ToolsOverlap { tools, face }`, when two tools cut a face along a shared stretch.
+
+Crossings with no closed form and no planar path give
+`BooleanUnsupported::Split(SplitUnsupported::Crossing { tools, face })`. A non-plane
+surface tool is `Surface(kind)`, as in BO15. Sheets get BO15's checks (`NotSheet`).
+Visibility only: `imprint_curves::{place, segment}` and `boolean::interfere_pairs` are now
+`pub(crate)`.
+
+**Truths (§8.2), tests/split_faces.rs, 10 tests.** In every case each asked face's piece
+areas add up to the face's area, and the volume is unchanged.
+- A cube's top by x=3 and y=4 (crossing): pieces 12, 18, 28 and 42; 9 faces.
+- Every cube face by x=3 and x=7 (the pin's `faces_by_two_planes_in_turn`): pieces 30, 40
+  and 30 on the four faces they cross, and the x faces whole; 14 faces.
+- A cylinder (r 5, h 10):
+  - by z=3 and z=7: caps 25π, side bands 30π, 40π and 30π;
+  - by x=0 and y=0: cap quarters of 25π/4;
+  - by z=5 and x=0, which cross on the curved side in closed form: caps in halves of
+    12.5π, and each side piece within one quarter-band (checked on its vertices).
+- A plane that misses: changes empty, 6 faces.
+- The body is unchanged afterwards.
+- A short tool, the pin's strip (x=5, y in [-1, 5], z in [-1, 11]):
+  - on the top alone: `ToolStopsShort { tool: 0, face: top }`;
+  - after a plane that misses: `tool: 1`;
+  - on every face: the face y=0 split 50/50, and the top and bottom left whole (the
+    dangling ends are dropped);
+  - with y=5 added: the strip ends on that cut, so the top is in 25, 25 and 50.
+- Refusals: no faces, no tools, a face twice, a face that is not the body's, a solid as a
+  sheet, a sphere tool.
+- On the cylinder side, x=3 and y=4 share the line (3, 4, z): `ToolsOverlap`.
+- One pass against one tool at a time (the pin's way, each tool on the pieces left): same
+  face count and the same piece areas per asked face, over six cases. Work is counted
+  both ways, below, and the test asserts one pass ≤ one at a time.
+
+**Work (units).** "One at a time" runs `split_faces` once per tool on the pieces left,
+the pin's loop in our units. The pin's own path has no comparable counter. "BO15 per
+tool" is the sum of one independent `split` per tool on the original body. BO15 calls
+cannot be chained (a split's walls body is refused `NotSolid`), so that sum is the least
+a sequence of BO15 calls would cost, and it splits the whole body, not the asked faces.
+
+| case | one pass | one at a time | BO15 per tool |
+|---|---|---|---|
+| cube top, x=3 y=4 | 34 | 50 | 220 |
+| cube top, x=3 y=4 x=7 | 49 | 82 | 330 |
+| cube all faces, x=3 y=4 x=7 | 154 | 224 | 330 |
+| cube all faces, five planes | 266 | 504 | 550 |
+| cylinder all faces, x=1 y=2 | 115 | 154 | 204 |
+| cylinder all faces, x=1 y=2 z=6 | 134 | 224 | 241 |
+
+Where the five-plane case spends its 266 units (throwaway timers): 140 in stages 1-4
+against 252 one at a time, and 86 in the single imprint against 252 one at a time.
+Before the closed form, crossings went through `scx_planar::crossings` for every pair.
+That step alone cost 376 and the total was 602, worse than one at a time. Existing
+operations gain no work: the other changes are visibility only.
+
+**Choices, for and against.**
+- Every tool meets the asked faces as they are, and crossings are found between sections
+  rather than by intersecting a tool with another tool's pieces.
+  - For: each tool is intersected once, and the body is edited once.
+  - Against: a crossing step that the pin does not need. It is closed form for planes
+    and certified on planar faces, but other pairs wait (`Crossing`).
+- Closed-form crossings against a plane's section, rather than planar crossings for
+  every pair.
+  - For: it cut the five-plane case from 602 to 266. It is exact, and it works on curved
+    faces (the cylinder case).
+  - Against: two paths to keep. The closed form needs one tool face to be a plane.
+- Dangling sections are dropped rather than imprinted.
+  - For: a section that cuts nothing off would leave a crack edge, and the pin's own
+    `ToolStopsShort` treats such a section as no cut. The strip on every face splits
+    y=0 and leaves the top whole.
+  - Against: the pin leaves the crack edge when another face does split. A caller that
+    wanted it would need it asked for.
+- Unchanged body (empty changes) when nothing is crossed, rather than the pin's `None`.
+  - For: `Done.changes.is_empty()` says the same thing, with one return type.
+  - Against: a caller must test the changes rather than match an option.
+- `ToolsOverlap` refused, rather than one stretch kept.
+  - For: either choice of stretch would hide which tool cut it.
+  - Against: the pin cuts with the first tool and the second then lies on an edge. Here
+    that is a refusal.
+
+**Deviations.**
+- No lineage to the tools: sections reach stage 5 as `[face, face]`, and the tools' side
+  of each point is dropped, so `changes` names pieces but not the tool that made each
+  edge.
+- `facing` is not read: a split of faces has no sides to name.
+- A sheet target is allowed. The pin allowed any body too.
+- A multi-face sheet crossing one body face leaves a degree-2 vertex inside that face,
+  where the sheet's two faces meet.
+- Stage 5 can leave a piece that runs over a cylinder's seam as two faces (the z=5 and
+  x=0 case: 6 side faces where 4 regions are). Areas still add up. This is stage 5's
+  behaviour, not this pass's: in the two cylinder cases compared, one at a time gives the
+  same face count.
+
+**Open.**
+- Crossings between two non-plane tools, or on a curved face without a plane tool, wait
+  for curve-on-surface crossings (or each section's uv curve into `scx_planar`).
+- Seam-crossing pieces as single faces in stage 5 (merge across the seam edge).
+- Tool lineage in `changes`, if a caller needs to know which tool made an edge.
+
 ### 13.81 RP7b as built (11-29)
 
 RP7b follows up three open questions from 13.49: the rebuild becomes a repair step, a whole-turn face whose fitted axis is off its seam now installs, and there is a search for a test that reaches `EdgeOff` or `Pcurve`.
@@ -6932,3 +7129,74 @@ Another option was to widen `WRAP_SLACK` to the zone over the radius. That was r
 - A seam pair on an `AngleLine` or `OnChart` seam (a sphere's or torus's meridian off its fit) is not handled. The pass takes only iso `Line2` pairs.
 
 Proposed 04 row: "RP7b (11-29): `Step::Rebuild` in RP8's list. The pin's order is heal, then rebuild, then sew; a sew first on a NURBS face ends `Unsupported(Fit)`. The writer puts a wrapping face's iso seam pair on one line where its joints stand, certified, so a fit off its seam installs. There is no change on a face the check passes."
+
+### 13.67 RP6 as built (11-28)
+
+`scx_repair::patch_holes(&Brep, OnItemFailure, &mut Cx) -> Result<Patched, RepairError>` fills each loop of a body's open edges: a plane face where the loop is certified on one plane, otherwise MK11's patch (§13.51) joined in place, with the tangency to each neighbour measured. The public API:
+- `scx_repair::{patch_holes, Patched, Hole, Fill, Join, PatchCause}`.
+  - `Patched { done: Done<PatchCause>, holes: Vec<Hole> }`.
+  - `Hole { item, edges, fill, faces, joins, inner }`: the item number, the hole's edges in loop order, `Fill::{Plane, Coons, NSided}`, the new faces, the joins to the neighbours and, for an n-sided patch, the joins between its own faces.
+  - `Join { edge, faces: [FaceId; 2], tangency: Tangency }`, the patch's face first.
+  - `PatchCause::{NotALoop { edges, vertex }, Patch { edges, cause: PatchError }, Pcurve { edges, cause: PcurveWriteError }}`, with `kind()`, `name()` and `edges()`; `RepairCause::Patch` and `RepairDefect::Patch`.
+- `Step::Patch` in RP8's list (§13.59), added on the merge with main: `patch_holes` called with the list's mode and budget, its causes as `RepairCause::Patch`, as the list's module asked of RP6.
+- In `scx-mass` (no API change), three fixes to the enclosure engine that the patched body needed, below.
+
+Decisions.
+- **Holes are loops of open edges in id order, and a vertex where open edges branch is `NotALoop`.** Each loop runs against the senses its neighbours use, so the patch uses each edge the other way, as a closed body does. Items are numbered by the lowest edge; Stop reports the lowest failure and Skip patches the rest.
+  - For: which loop is meant at a branch is not guessed.
+  - Against: two holes that touch at a vertex are refused together, though each is a loop on its own.
+- **A plane fill is exact and changes nothing else.** The plane is that of a circle or ellipse in the loop, else the loop's Newell plane through its middle. Each edge is bounded from it in closed form (a line by its ends, a conic by its centre and axes, a NURBS curve by its control points), and the loop must be within the zone. The face uses the loop's own edges, its pcurves written by `Draft::write_pcurves_projecting`.
+  - For: a box's top and a cylinder's cap come back as the faces they were.
+  - Against: a loop just off a plane (beyond the zone) goes to MK11, which then makes a nearly flat Coons patch.
+- **MK11's patch is joined in place, not sewn by RP5 (deviation from §7).** Its corners are mapped to the hole's vertices (each within the zone). Each hole edge takes the patch's side curve, its iso-curve to one rounding, so the patch's pcurves stay exact. An n-sided patch's halves replace the edge, its middle a new vertex. The neighbours' pcurves are written again on the new curves, and a patch running the hole the wrong way is turned over by `Draft::reverse_sheet`. A closed result is then oriented by `stitch(&[&joined], Want::Closed)`, which joins nothing.
+  - For: the sew's fit failed on curved holes (a cylinder's arc against the Coons side, each on its own parameter). Here no curve is fitted, and the edge ids and vertices of the hole are kept.
+  - Against: a neighbour on a NURBS surface has no exact pcurve for a new curve until BR9, so it gives `PatchCause::Pcurve`.
+- **G1 is measured, not imposed.** For each join, nine stations are sampled. If the largest angle is above `G1_ANGLE` the join is `Unproven { sampled }`. Otherwise the edge is cut into four pieces, each enclosed (halved up to 10 times), and the join is `Within { angle }` when every piece proves it. Each enclosed piece is one budget unit. The patch is kept either way, as 01's hole fill does.
+  - For: R10, a bound or an honest `Unproven`.
+  - Against: both sides are read over the patch use's interval, which holds because the edge's curve is the patch's side; a join whose neighbour runs on a different parameter would need its own.
+- **A rational pcurve is enclosed in pieces.** A neighbour's pcurve that is a rational line (weights `(1-t)+t`) has no finite `point_over` over `[0, 1]`, because the weight's naive enclosure is `[0, 2]`. `uv_box` takes the union over four sub-intervals, so the net exists and the enclosure proves the join.
+- **Three `scx-mass` enclosure fixes.** The patched curved body's volume sign (the stitch's orientation) was `Undecided` after 131,072 cells (`CellCap`, about 40 s):
+  1. `rough()` counted a NURBS surface's end knots as break lines. Every cell's rounded range straddled the domain's edge, so every cell took the cross-line branch, whose hull was infinite. End knots are no longer lines.
+  2. In a Taylor span cell over a wide `u` range, the interval weight held 0, so the remainder was infinite and both widths `0 x inf = NaN`. `wt >= ws` was then false and the engine split only along `s`. Non-finite widths now alternate by depth.
+  3. The running `lo` and `hi` drifted after huge finite cells were tallied in and out (lo -1003 against a true -982.83), so `done` never held. The drift is now counted per tally, and `lo` and `hi` are summed afresh from the cells when it passes `1e-9` of their size (at most every eighth growth of the cell list).
+  - After: 139 cells. No existing enclosure changes its value; one changes its work (below).
+
+Truths (`scx-repair/tests/patch.rs`, 9 tests, each patched solid checked by `scx_check`):
+- A box less its top is patched with one plane face back to a solid of 6 faces and volume 6000.
+- A cylinder less a cap is patched with a plane face on the circle, the volume `250 pi`.
+- A rounded-corner extrusion less its fillet face is patched by a Coons patch (two arcs and two lines, MK11's exact cylinder): one face, four joins, the two to the tangent walls `Within` (`<= G1_ANGLE`; 1.6e-151 and 1.3e-5), the two to the caps `Unproven` at `pi/2`, and the volume `5 (200 - 16 + 4 pi)` to `1e-6`.
+- A closed body is returned as it is, with no work.
+- Holes meeting at a vertex are `NotALoop` under Stop, every item under Skip as `Items`, and a hole on its own is still patched.
+- A body of another document is `OtherDocument`. A budget of 1 is `Exhausted`, and a set stop `Cancelled`.
+- Patching is deterministic to the bit.
+- `repair(&[Step::Patch])` is the entry run by hand (body, changes, work), and on a closed body `NothingToRepair`.
+
+No test was removed. The `scx-mass` fixes are covered through the curved-hole test and the existing `scx-mass` and difftest `t_mass` and `t_slice` suites, with no direct `scx-mass` test added.
+
+Work. Release timer on the main box, best of 21; units are the call's budget:
+
+| case | fill | units | time |
+|---|---|---|---|
+| box less top | Plane | 1,259 | 269 us |
+| cylinder less cap | Plane | 3,092 | 888 us |
+| curved hole | Coons | 11,619 | 13.2 ms |
+| closed body | none | 0 | 0.1 us |
+| two holes at a vertex, Stop | refused | - | 1.7 us |
+| two holes at a vertex, Skip | refused | - | 5.3 us |
+| one hole beside them | Plane | 1 | 9.4 us |
+
+Enclosure cells before and after the `scx-mass` fixes, as a multiset of the engine's runs over the `scx-mass` and `scx-repair` tests and difftest `t_mass` and `t_slice` (a throwaway counter):
+- Every existing run is identical except `scx-mass/tests/knot_spans.rs::an_enclosure_across_a_c0_knot_holds_its_closed_form`, whose enclosure went from 3,694 to 2,660 cells (both holding 1.08533...) and whose two volume signs went from 253 to 208 cells each. That surface's end knots were counted as lines before.
+- The curved hole's sign went from 131,072 cells (`CellCap`) to 139.
+- The resum never fires on the existing runs.
+- In total 630,061 cells before and 367,426 after.
+
+Deviations from §7:
+- The patch is joined in place, not sewn by RP5 (above).
+- `scx-mass`'s enclosure engine is changed (three fixes), outside the crate the task names.
+- A neighbour on a NURBS surface is `PatchCause::Pcurve` until BR9.
+
+Open questions:
+1. Holes that touch at a vertex: split them by the faces' sense round the vertex, as a closed body's loops are, instead of refusing?
+2. The tangency reads both sides over the patch use's interval. Should `Join` carry each side's interval for a future fill whose sides are not the edge's curve?
+3. Should the drift resum in `scx-mass` also run once before `CellCap` is reported, so a cap is never the drift's?
