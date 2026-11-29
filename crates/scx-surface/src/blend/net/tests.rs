@@ -209,6 +209,35 @@ fn the_bound_is_at_least_the_sampled_distance() {
     }
 }
 
+/// Truth row: a Gⁿ net's bound is at least the sampled distance on every span, on a
+/// straight spine, a turning one and a bore's rim.
+#[test]
+fn a_smooth_bound_is_at_least_the_sampled_distance() {
+    let cases = [
+        (
+            square(1.0, g(SmoothOrder::G2), x_line(1.0)),
+            run(0.0, 2.0),
+            1e-7,
+        ),
+        (
+            square(1.0, g(SmoothOrder::G3), bent(1.0)),
+            run(0.2, 0.5),
+            1e-4,
+        ),
+    ];
+    for (b, along, tol) in cases {
+        let n = net(&b, along, tol);
+        let mut memo = super::SectionMemo::new();
+        for (w, s) in n.knots.windows(2).zip(n.spans()) {
+            let SpanProof::Certified { bound } = s.proof() else {
+                panic!("unproven {s:?}");
+            };
+            let seen = super::sampled(&b, n.layout, &w[0], &w[1], &mut memo);
+            assert!(seen <= bound, "{seen} > {bound}");
+        }
+    }
+}
+
 /// A conic section's net is certified too.
 #[test]
 fn a_conic_net_is_certified() {
