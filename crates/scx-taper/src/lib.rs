@@ -1,5 +1,27 @@
 // Written for solidcorex. Apache-2.0.
-//! solidcorex layer 9: tapered extrusion (research 78, tasks TA1-TA5).
+//! solidcorex layer 9: tapered extrusion (research 78 §5, tasks TA1-TA5).
 //!
-//! Empty until TA2: the crate exists so that its place in `layers.txt` (after `scx-repair`) is
-//! fixed before work starts (task LY3).
+//! [`extrude`] sweeps a planar region of lines and arcs along its frame's z axis while every
+//! wall leans by one angle: a line's wall is a plane, an arc's a cone about the vertical
+//! through its centre. The walls' sections at each height are the region's exact offset
+//! (`scx_planar::offset`, TA1), which also gives the first height where the section changes
+//! shape. A section that shrinks to a point or a segment there closes the solid (an apex or
+//! a ridge); any other change before the span's end is refused where it happens.
+//!
+//! | solidcore at the pin | here |
+//! |---|---|
+//! | `create_taper_extrude(.., draft_deg, end_caps: i32, normal: &mut Vec3)`, `OffsetCornerType` | [`extrude`]`(region, frame, span, `[`Taper`]`, doc)`, [`Corner`] |
+//! | the angle in degrees at the ops edge, radians in the kernel, two limits (`PI/2 - 1e-6`, `FRAC_PI_2 - 1e-3`), 90° to 180° read as a tangent (DOC-5) | radians, one rule: `|angle| < 90°`, [`TaperRefusal::AngleOutOfRange`] outside |
+//! | wall closings found by 64 section steps and 100 halvings | TA1's closed-form roots, certified |
+//! | conic seams with rational quartic pcurves | the SSI's analytic plane sections, with `OnChart` pcurves from `exact_loops` |
+//! | a ridge at the span's end refused (`WallCloses`) | built: the closing is the same solid at its height |
+//! | the surface-intersection fallback for corners the exact walls cannot close | none: refused by name |
+
+mod error;
+mod extrude;
+mod writer;
+
+pub use error::{TaperDefect, TaperError, TaperRefusal, TaperUnsupported};
+pub use extrude::{Taper, TaperFaces, extrude};
+pub use scx_make::Span;
+pub use scx_planar::Corner;
