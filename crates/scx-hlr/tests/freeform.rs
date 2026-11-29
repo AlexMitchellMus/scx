@@ -558,6 +558,29 @@ fn twice_gives_the_same_bits() {
     assert_eq!(a, b);
 }
 
+/// The trace cuts each column of cells from a strip `[u0, u1]` by the whole `v` domain, not
+/// from the surface: a cell cut from the strip is the cell cut from the surface, bit for bit,
+/// at the ends and inside the domain alike.
+#[test]
+fn a_cell_from_its_strip_is_the_cell_from_the_surface() {
+    let k = [
+        0.0, 0.0, 0.0, 0.0, 0.25, 0.5, 0.501, 0.75, 1.0, 1.0, 1.0, 1.0,
+    ];
+    let s = sheet(&k, 10.0, 4, 2.0);
+    let cuts = [0.0, 0.1, 0.25, 0.5, 0.501, 0.6, 1.0];
+    for u in cuts.windows(2) {
+        let over = Extent2d::from_bounds(u[0], 0.0, u[1], 1.0).unwrap();
+        let strip = Surface::Nurbs(Arc::new(s.to_nurbs(&over).unwrap()));
+        for v in cuts.windows(2) {
+            let cell = Extent2d::from_bounds(u[0], v[0], u[1], v[1]).unwrap();
+            let a = s.to_nurbs(&cell).unwrap();
+            let b = strip.to_nurbs(&cell).unwrap();
+            assert_eq!(format!("{a:?}"), format!("{b:?}"), "{cell:?}");
+            assert_eq!(a.domain(), cell);
+        }
+    }
+}
+
 #[test]
 fn stop_and_budget_end_the_work_by_name() {
     let s = sheet(

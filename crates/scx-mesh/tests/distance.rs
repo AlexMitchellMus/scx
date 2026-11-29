@@ -2,7 +2,9 @@
 //! The two-sided distance proof (research 78 ME11, R13): a cube's mesh against the cube
 //! proven at 0 plus rounding, both sides; a mesh displaced by a known `d` inside one face
 //! bounded in `[d, d + slack]`; a face moved by `d` measured as `d` by the face side; an
-//! inscribed prism against its cylinder at the closed-form sagitta; sampled Hausdorff
+//! inscribed prism against its cylinder at the closed-form sagitta, both sides; a chord
+//! across a concave body's notch found by the mesh side, where the vertices and the face
+//! side see nothing; sampled Hausdorff
 //! oracles never above the reported bounds; mesh to mesh both ways; and each refusal and
 //! ending (a deviation below the resolution, an unsupported face, an empty mesh, a spent
 //! budget, a stop) typed.
@@ -19,14 +21,16 @@ use core::f64::consts::TAU;
 use scx_brep::{Brep, Document};
 use scx_mesh::{
     Aim, Fit, MeshCause, MeshError, MeshRefusal, Proof, Short, TriMesh, Weld, face_to_mesh,
-    mesh_hausdorff, mesh_to_mesh, prove_fit, vertex_distances, weld,
+    mesh_hausdorff, mesh_to_body, mesh_to_mesh, prove_fit, vertex_distances, weld,
 };
 use scx_num::budget::{Budget, Stop};
-use scx_num::fmath::{cos, sin};
+use scx_num::fmath::{cos, hypot, sin};
 use scx_num::frame::Frame;
 use scx_num::units::{Length, Resolution};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_testkit::bodies::made::{block, cylinder, sphere};
+use scx_planar::{Region, Segment};
+use scx_testkit::bodies::made::{Span, block, cylinder, extrude, sphere};
 
 const fn p(x: f64, y: f64, z: f64) -> Point3 {
     Point3 { x, y, z }
@@ -214,6 +218,12 @@ fn cube_mesh_against_the_cube_is_proven_at_zero() {
     assert!(dev <= 1e-11 && lower == 0.0, "{dev} {lower}");
     // One piece per face: each lies over its two triangles, bounded by rounding alone.
     assert_eq!(budget.used(), 6);
+    // The mesh side: one piece per triangle, each flat on its face and inside it.
+    let mut budget = big();
+    let (dev, lower) =
+        proven(mesh_to_body(&m, &body, Aim::Below(mm(1e-9)), &mut budget, &stop).unwrap());
+    assert!(dev <= 1e-11 && lower <= dev, "{dev} {lower}");
+    assert_eq!(budget.used(), 12);
     let mut budget = big();
     let (dev, _) = proven(
         prove_fit(
@@ -318,6 +328,30 @@ fn an_inscribed_prism_against_its_cylinder_is_the_sagitta() {
         "{lower} {sagitta} {dev}"
     );
     println!("prism {n}: {} pieces", budget.used());
+    // The mesh side: a wall facet's chord runs the sagitta inside the surface, a cap's fan
+    // triangle lies on the cap; each is bounded at once, one piece per triangle.
+    let mut budget = big();
+    let (dev, lower) = proven(
+        mesh_to_body(
+            &m,
+            &body,
+            Aim::Below(mm(1.001 * sagitta)),
+            &mut budget,
+            &stop,
+        )
+        .unwrap(),
+    );
+    assert!(
+        lower <= sagitta && sagitta <= dev,
+        "{lower} {sagitta} {dev}"
+    );
+    assert_eq!(budget.used(), 4 * n as u64);
+    let (dev, lower) =
+        proven(mesh_to_body(&m, &body, Aim::Within(mm(slack)), &mut big(), &stop).unwrap());
+    assert!(
+        lower <= sagitta && sagitta <= dev && dev - lower <= slack,
+        "{lower} {sagitta} {dev}"
+    );
     let (dev, _) = proven(
         prove_fit(
             &m,
@@ -343,6 +377,98 @@ fn an_inscribed_prism_against_its_cylinder_is_the_sagitta() {
         &stop,
     );
     assert!(matches!(r, Ok(Proof::Exceeds { .. })), "{r:?}");
+}
+
+// ---- A concave body ----------------------------------------------------------------------
+
+/// The L-shaped prism: `[0, 2]²` less `[1, 2]²`, from height 0 to 1.
+fn l_body() -> Brep {
+    let p = Point2::new;
+    let corners = [
+        p(0.0, 0.0),
+        p(2.0, 0.0),
+        p(2.0, 1.0),
+        p(1.0, 1.0),
+        p(1.0, 2.0),
+        p(0.0, 2.0),
+    ];
+    let outer = (0..6)
+        .map(|i| Segment::line(corners[i], corners[(i + 1) % 6]))
+        .collect();
+    let region = Region::new(outer, vec![], doc().resolution()).unwrap();
+    extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(1.0)), &doc())
+        .unwrap()
+        .body
+}
+
+/// The L prism's exact triangulation, each cap a fan from the corner at the origin.
+fn l_soup() -> Vec<[Point3; 3]> {
+    let xy = [
+        (0.0, 0.0),
+        (2.0, 0.0),
+        (2.0, 1.0),
+        (1.0, 1.0),
+        (1.0, 2.0),
+        (0.0, 2.0),
+    ];
+    let at = |i: usize, z: f64| p(xy[i % 6].0, xy[i % 6].1, z);
+    let mut soup = Vec::new();
+    for i in 0..6 {
+        soup.extend(quads(&[[
+            at(i, 0.0),
+            at(i + 1, 0.0),
+            at(i + 1, 1.0),
+            at(i, 1.0),
+        ]]));
+    }
+    for i in 1..5 {
+        soup.push([at(0, 1.0), at(i, 1.0), at(i + 1, 1.0)]);
+        soup.push([at(0, 0.0), at(i + 1, 0.0), at(i, 0.0)]);
+    }
+    soup
+}
+
+#[test]
+fn a_chord_across_a_concave_notch_is_found_by_the_mesh_side() {
+    // A fin with its corners on the two walls either side of the notch: its edge from
+    // (2, 0.9) to (0.9, 2) at height 0.1 crosses the notch, 0.45 from the body at its
+    // middle (1.45, 1.45), the farthest point of the fin.
+    let body = l_body();
+    let mut soup = l_soup();
+    soup.push([p(2.0, 0.9, 0.1), p(0.9, 2.0, 0.1), p(2.0, 0.9, 0.9)]);
+    let m = mesh(&soup);
+    let truth = 0.45;
+    let stop = Stop::new();
+    // The vertices all lie on the body, and every face point on the mesh: those two
+    // sides, the whole of the fit before the mesh side, see nothing.
+    for v in vertex_distances(&m, &body, &stop).unwrap() {
+        assert!(v.upper.mm() <= 1e-11, "{v:?}");
+    }
+    let (dev, _) =
+        proven(face_to_mesh(&body, &m, Aim::Below(mm(1e-9)), &mut big(), &stop).unwrap());
+    assert!(dev <= 1e-11, "{dev}");
+    // The mesh side finds the chord.
+    let slack = 1e-3;
+    let (dev, lower) =
+        proven(mesh_to_body(&m, &body, Aim::Within(mm(slack)), &mut big(), &stop).unwrap());
+    assert!(
+        lower <= truth && truth <= dev && dev - lower <= slack,
+        "{lower} {dev}"
+    );
+    let fit = |x: f64| {
+        prove_fit(
+            &m,
+            &body,
+            Fit { deviation: mm(x) },
+            &doc(),
+            &mut big(),
+            &stop,
+        )
+        .unwrap()
+    };
+    assert!(matches!(fit(0.1), Proof::Exceeds { at_least } if at_least.mm() > 0.1));
+    let (dev, _) = proven(fit(0.5));
+    assert!(truth <= dev && dev <= 0.5);
 }
 
 // ---- Oracles -----------------------------------------------------------------------------
@@ -472,6 +598,100 @@ fn sampled_face_oracle_never_exceeds_the_bound() {
     }
 }
 
+/// The distance from `q` to the axis-aligned rectangle `lo`..`hi` (one coordinate equal).
+fn oracle_rectangle(q: Point3, lo: Point3, hi: Point3) -> f64 {
+    let c = p(
+        q.x.clamp(lo.x, hi.x),
+        q.y.clamp(lo.y, hi.y),
+        q.z.clamp(lo.z, hi.z),
+    );
+    (q - c).length()
+}
+
+/// The distance from `q` to the L prism's faces, each a rectangle or two.
+fn oracle_l(q: Point3) -> f64 {
+    let r = [
+        // The caps, each two rectangles.
+        (p(0.0, 0.0, 0.0), p(2.0, 1.0, 0.0)),
+        (p(0.0, 1.0, 0.0), p(1.0, 2.0, 0.0)),
+        (p(0.0, 0.0, 1.0), p(2.0, 1.0, 1.0)),
+        (p(0.0, 1.0, 1.0), p(1.0, 2.0, 1.0)),
+        // The six walls.
+        (p(0.0, 0.0, 0.0), p(2.0, 0.0, 1.0)),
+        (p(2.0, 0.0, 0.0), p(2.0, 1.0, 1.0)),
+        (p(1.0, 1.0, 0.0), p(2.0, 1.0, 1.0)),
+        (p(1.0, 1.0, 0.0), p(1.0, 2.0, 1.0)),
+        (p(0.0, 2.0, 0.0), p(1.0, 2.0, 1.0)),
+        (p(0.0, 0.0, 0.0), p(0.0, 2.0, 1.0)),
+    ];
+    r.iter()
+        .map(|&(lo, hi)| oracle_rectangle(q, lo, hi))
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// The distance from `q` to the faces of the cylinder of radius `r` about `z` from 0 to `h`.
+fn oracle_cylinder(q: Point3, r: f64, h: f64) -> f64 {
+    let rho = hypot(q.x, q.y);
+    let wall = hypot(rho - r, q.z - q.z.clamp(0.0, h));
+    let cap = |z: f64| hypot(rho - rho.min(r), q.z - z);
+    wall.min(cap(0.0)).min(cap(h))
+}
+
+/// An exact distance to a body's faces.
+type Oracle = dyn Fn(Point3) -> f64;
+
+#[test]
+fn sampled_mesh_side_oracle_never_exceeds_the_bound() {
+    // Random triangles, slivers among them, about a concave body (planes) and a cylinder;
+    // each triangle's points sampled on a grid against an exact distance to the faces.
+    let mut rng = Rng(23);
+    let stop = Stop::new();
+    let l = l_body();
+    let cyl = cylinder_body(1.0, 1.0);
+    let bodies: [(&Brep, &Oracle, f64); 2] = [
+        (&l, &oracle_l, 2.0),
+        (&cyl, &|q| oracle_cylinder(q, 1.0, 1.0), 1.0),
+    ];
+    for (b, (body, oracle, size)) in bodies.iter().enumerate() {
+        for case in 0..10 {
+            let mut corner = || {
+                p(
+                    (rng.next() * 1.4 - 0.2) * size,
+                    (rng.next() * 1.4 - 0.2) * size,
+                    rng.next() * 1.4 - 0.2,
+                )
+            };
+            let t = [corner(), corner(), corner()];
+            let m = mesh(&[t]);
+            let slack = 1e-3;
+            let (dev, lower) =
+                proven(mesh_to_body(&m, body, Aim::Within(mm(slack)), &mut big(), &stop).unwrap());
+            let k = 40_u32;
+            let mut truth: f64 = 0.0;
+            for i in 0..=k {
+                for j in 0..=k - i {
+                    let (s, w) = (f64::from(i) / f64::from(k), f64::from(j) / f64::from(k));
+                    let q = t[0] + (t[1] - t[0]) * s + (t[2] - t[0]) * w;
+                    truth = truth.max(oracle(q));
+                }
+            }
+            let spacing = [(t[1] - t[0]), (t[2] - t[1]), (t[0] - t[2])]
+                .iter()
+                .map(|e| e.length())
+                .fold(0.0, f64::max)
+                / f64::from(k);
+            assert!(
+                truth <= dev * (1.0 + 1e-12) + 1e-12,
+                "body {b} case {case}: sampled {truth} above {dev}"
+            );
+            assert!(
+                dev - lower <= slack && truth >= dev - slack - spacing,
+                "body {b} case {case}: {lower} {dev} {truth}"
+            );
+        }
+    }
+}
+
 // ---- Refusals and endings ----------------------------------------------------------------
 
 #[test]
@@ -515,6 +735,8 @@ fn an_empty_mesh_is_refused() {
     let body = cube_body(10.0);
     let m = mesh(&[]);
     let r = face_to_mesh(&body, &m, Aim::Below(mm(1.0)), &mut big(), &Stop::new());
+    assert_eq!(r, Err(MeshError::Refused(MeshRefusal::Empty)));
+    let r = mesh_to_body(&m, &body, Aim::Below(mm(1.0)), &mut big(), &Stop::new());
     assert_eq!(r, Err(MeshError::Refused(MeshRefusal::Empty)));
 }
 
