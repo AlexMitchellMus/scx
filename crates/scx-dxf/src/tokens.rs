@@ -195,18 +195,19 @@ impl<'a> Tokens<'a> {
         }
         let code = parse_int(code_text)
             .and_then(|c| i32::try_from(c).ok())
-            .ok_or(DxfError::malformed(at, Malformed::BadCode))?;
-        let value_line =
-            take_line(&mut self.rest).ok_or(DxfError::malformed(at, Malformed::MissingValue))?;
+            .ok_or_else(|| DxfError::malformed(at, Malformed::BadCode))?;
+        let value_line = take_line(&mut self.rest)
+            .ok_or_else(|| DxfError::malformed(at, Malformed::MissingValue))?;
         self.line = self.line.saturating_add(2);
         let value = match value_kind(code) {
             None | Some(ValueKind::Text) => Value::Text(value_line),
             Some(ValueKind::Real) => Value::Real(
-                parse_real(trim(value_line)).ok_or(DxfError::malformed(at, Malformed::BadReal))?,
+                parse_real(trim(value_line))
+                    .ok_or_else(|| DxfError::malformed(at, Malformed::BadReal))?,
             ),
             Some(_) => Value::Int(
                 parse_int(trim(value_line))
-                    .ok_or(DxfError::malformed(at, Malformed::BadInteger))?,
+                    .ok_or_else(|| DxfError::malformed(at, Malformed::BadInteger))?,
             ),
         };
         Ok(Some(Group { code, value }))
@@ -232,19 +233,21 @@ impl<'a> Tokens<'a> {
             }
         };
         let code = i32::try_from(code).unwrap_or(i32::MAX);
-        let kind = value_kind(code).ok_or(DxfError::malformed(
-            at,
-            Malformed::UnknownGroup {
-                code: code.unsigned_abs(),
-            },
-        ))?;
+        let kind = value_kind(code).ok_or_else(|| {
+            DxfError::malformed(
+                at,
+                Malformed::UnknownGroup {
+                    code: code.unsigned_abs(),
+                },
+            )
+        })?;
         let value = match kind {
             ValueKind::Text => {
                 let end = self
                     .rest
                     .iter()
                     .position(|&b| b == 0)
-                    .ok_or(DxfError::malformed(at, Malformed::UnterminatedText))?;
+                    .ok_or_else(|| DxfError::malformed(at, Malformed::UnterminatedText))?;
                 let (text, tail) = self.rest.split_at(end);
                 self.rest = tail.get(1..).unwrap_or(&[]);
                 Value::Text(text)
