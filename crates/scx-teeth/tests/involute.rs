@@ -27,7 +27,6 @@ use scx_num::jet::Jet2;
 use scx_nurbs::fit::CurveFn;
 use scx_teeth::{
     HubSpaces, InvoluteRack, Join, Proof, Quantity, RackCut, TeethError, TeethRefusal, inv,
-    roll_angle,
 };
 
 type Point = [f64; 2];
