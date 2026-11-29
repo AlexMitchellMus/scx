@@ -74,7 +74,7 @@ impl Scene<'_> {
     /// The box's largest side, in mm (0 for an empty scene).
     #[must_use]
     pub fn scale(&self) -> f64 {
-        self.bounds.map_or(0.0, |b| b.max_dimension())
+        self.bounds.map_or(0.0, |b| b.max_length())
     }
 
     /// Every body's silhouettes under `view`, in world coordinates, in the scene's order,
