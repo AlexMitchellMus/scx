@@ -96,7 +96,11 @@ pub fn grid(nx: usize, ny: usize, pitch: f64) -> Result<Vec<Frame>, MakeError> {
     (0..nx * ny)
         .map(|k| {
             let (i, j) = (k % nx, k / nx);
-            let x = if k % 4 < 2 { Vec3::new(1.0, 0.0, 0.0) } else { Vec3::new(0.0, 1.0, 0.0) };
+            let x = if k % 4 < 2 {
+                Vec3::new(1.0, 0.0, 0.0)
+            } else {
+                Vec3::new(0.0, 1.0, 0.0)
+            };
             let origin = Point3::new(i as f64 * pitch, j as f64 * pitch, 0.0);
             Frame::new(origin, Vec3::new(0.0, 0.0, 1.0), x)
                 .ok_or(MakeError::Defect(Defect::PlaneFrame))

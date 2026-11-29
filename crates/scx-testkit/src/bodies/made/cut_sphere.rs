@@ -10,9 +10,9 @@ use scx_num::units::Length;
 use scx_surface::{Plane, Sphere, Surface};
 use std::f64::consts::PI;
 
+use super::Made;
 use super::assembly::Assembly;
 use super::error::{self, Defect, Dimension, MakeError};
-use super::Made;
 
 /// The faces of a [`cut_sphere`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,7 +80,10 @@ pub fn cut_sphere(
             vec![(ring, Sense::Reversed)],
         ],
     )?;
-    let disc = asm.face(Surface::Plane(Plane::new(cut)), &[vec![(ring, Sense::Forward)]])?;
+    let disc = asm.face(
+        Surface::Plane(Plane::new(cut)),
+        &[vec![(ring, Sense::Forward)]],
+    )?;
     Ok(Made {
         body: asm.finish()?,
         faces: CutSphereFaces { sphere, disc },

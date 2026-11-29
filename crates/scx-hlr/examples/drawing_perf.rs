@@ -54,7 +54,9 @@ fn work(part: &Named, w: &scx_hlr::View) -> u64 {
 
 fn main() {
     let w = view(v(1.0, -2.0, 0.5));
-    println!("| part | faces | lines | spans | hidden | pending | µs prepare | µs per view with prepare | work |");
+    println!(
+        "| part | faces | lines | spans | hidden | pending | µs prepare | µs per view with prepare | work |"
+    );
     println!("|---|---|---|---|---|---|---|---|---|");
     for part in common::primitives().into_iter().chain(common::booleans()) {
         let bodies = part.scene();

@@ -271,17 +271,41 @@ pub fn primitives() -> Vec<Named> {
             radius: 2.0,
         })
         .collect();
-    let wire = scx_curve::Curve::Line(scx_curve::Line::new(p(-3.0, 0.0, 1.0), v(1.0, 0.0, 0.0)).unwrap());
+    let wire =
+        scx_curve::Curve::Line(scx_curve::Line::new(p(-3.0, 0.0, 1.0), v(1.0, 0.0, 0.0)).unwrap());
     vec![
-        one("block", made::block(w, [mm(4.0), mm(3.0), mm(2.0)], &doc).unwrap().body),
-        one("cylinder", made::cylinder(w, mm(2.0), mm(5.0), &doc).unwrap().body),
-        one("cone", made::cone(w, [mm(2.0), mm(0.5)], mm(4.0), &doc).unwrap().body),
-        one("cone to an apex", made::cone(w, [mm(2.0), mm(0.0)], mm(4.0), &doc).unwrap().body),
+        one(
+            "block",
+            made::block(w, [mm(4.0), mm(3.0), mm(2.0)], &doc)
+                .unwrap()
+                .body,
+        ),
+        one(
+            "cylinder",
+            made::cylinder(w, mm(2.0), mm(5.0), &doc).unwrap().body,
+        ),
+        one(
+            "cone",
+            made::cone(w, [mm(2.0), mm(0.5)], mm(4.0), &doc)
+                .unwrap()
+                .body,
+        ),
+        one(
+            "cone to an apex",
+            made::cone(w, [mm(2.0), mm(0.0)], mm(4.0), &doc)
+                .unwrap()
+                .body,
+        ),
         one("sphere", made::sphere(w, mm(2.5), &doc).unwrap().body),
-        one("torus", made::torus(w, mm(4.0), mm(1.0), &doc).unwrap().body),
+        one(
+            "torus",
+            made::torus(w, mm(4.0), mm(1.0), &doc).unwrap().body,
+        ),
         one(
             "plate with 6 holes",
-            made::plate(w, [36.0, 24.0], mm(3.0), &holes, &doc).unwrap().body,
+            made::plate(w, [36.0, 24.0], mm(3.0), &holes, &doc)
+                .unwrap()
+                .body,
         ),
         one(
             "ball cut by a plane",

@@ -56,5 +56,10 @@ pub fn plate(
         })
         .collect();
     let region = Region::new(outer, holes, doc.resolution())?;
-    extrude(&region, frame, Span::new(Length::from_mm(0.0), thickness), doc)
+    extrude(
+        &region,
+        frame,
+        Span::new(Length::from_mm(0.0), thickness),
+        doc,
+    )
 }

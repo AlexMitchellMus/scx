@@ -32,7 +32,12 @@ fn sample() -> Vec<String> {
         .lines()
         .skip(1)
         .filter_map(|l| l.split('\t').next())
-        .filter(|n| n.starts_with("mfcad/") && n.ends_with(".step"))
+        .filter(|n| {
+            n.starts_with("mfcad/")
+                && std::path::Path::new(n)
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("step"))
+        })
         .map(str::to_string)
         .collect()
 }
@@ -61,7 +66,9 @@ fn the_mfcad_sample_draws_with_no_uncertain_span() {
             return;
         };
         files += 1;
-        let exchange = parse(&text).unwrap_or_else(|e| panic!("{name}: {}", e.one_line())).exchange;
+        let exchange = parse(&text)
+            .unwrap_or_else(|e| panic!("{name}: {}", e.one_line()))
+            .exchange;
         let (settings, stop) = (Settings::new(), Stop::new());
         let mut scratch = Scratch::default();
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
@@ -101,6 +108,11 @@ fn the_mfcad_sample_draws_with_no_uncertain_span() {
     eprintln!(
         "MFCAD sample: {files} files, {drawn} drawings, {spans} spans ({hidden} hidden), {unbuilt} bodies not built, pending {pending:?}"
     );
-    assert!(bad.is_empty(), "{} failures: {:?}", bad.len(), &bad[..bad.len().min(10)]);
+    assert!(
+        bad.is_empty(),
+        "{} failures: {:?}",
+        bad.len(),
+        &bad[..bad.len().min(10)]
+    );
     assert!(pending.is_empty(), "{pending:?}");
 }
