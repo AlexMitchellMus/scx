@@ -4933,3 +4933,166 @@ of n faces round a centre). Code in `scx-make/src/patch/` (`mod.rs`, `coons.rs`,
 - **Removed on purpose.** None.
 - Open: a Moebius-aware correspondence in `span_bound` (tight bounds for non-standard rational
   sides); G1 inner curves for n-sided (Gregory-style centre and tangents); Gordon (MK11b).
+
+### 13.54 FT5 as built (11-28)
+
+**Built.** `crates/scx-surface/src/fit_pcurve.rs` (77 FT5; the pin's `drop_curve` and
+`create_uv_trim_curve_fitted`): a B-spline pcurve in a face's uv, its image within an aim of the
+edge's 3-D curve at the edge's own parameter, for the curves `pcurve_of` has no exact pcurve for.
+FT3's search is made pluggable for it (`scx_nurbs::fit`).
+
+API:
+- `fit_pcurve(&Curve, &Surface, over: Extent1d, PcurveAim, Resolution, &mut Budget, &Stop) ->
+  Result<PcurveFit, PcurveFitError>`: `pcurve_of`'s exact pcurve where there is one
+  (`PcurveFit::Exact(Curve2)`), otherwise the fit (`PcurveFit::Fitted(FittedPcurve)`).
+- `spline_pcurve(...) -> Result<FittedPcurve, PcurveFitError>`: always fits (for a caller that
+  needs a B-spline: a writer, a sweep).
+- `PcurveAim { within, degree }` with `PcurveAim::within(mm)` at `PCURVE_DEGREE = 3`.
+  `FittedPcurve { pcurve: Arc<NurbsCurve<2>>, spans: Vec<SpanBound>, bound, fits }`.
+- `PcurveFitError`, kind and name per variant: `EmptyInterval`, `Aim`, `CrossesPole { at }`,
+  `OffSurface { bracket }`, `Jumps { at }`, `WideBand`, `PoleTangent`, `NotFinite` (Refused);
+  `ProceduralFace` (Unsupported); `Defect { reason }`; `Fit(FitError)`;
+  `Missed { ended, fit }` (the last fit, kept); `Exhausted`, `Stopped`.
+- `scx_nurbs::fit::fit_within_by(&impl CurveFn<D>, &FitAim<D>, &mut impl SpanCertificate<D>,
+  ...)`: FT3's search with the caller's certificate in place of the source's distance.
+  `SpanCertificate::certify(fit, spans, within, ..) -> Vec<Certified>`, where
+  `Certified { bound, lower, method, floor }`. `floor` ends the search (`Ended::Floor`). `lower`
+  is a distance the span is known to reach. Once any span is known past the aim (`lower >
+  within`), the round's bounds may be left loose or infinite, and every span ranks by `lower`.
+
+The fit:
+- **The uv source.** On an analytic face it is the closed-form chart inverse (`OnChart`), each
+  periodic coordinate unwrapped by `pcurve_of`'s walk and lifted by the middle of the band it
+  spans. A band of half a period or more is `WideBand`, and a curve meeting the axis inside the
+  interval is `CrossesPole` (the caller splits there). An end on the axis takes the limit of
+  both coordinates along the curve: `u` is the azimuth of the tangent leaving the axis, and `v`
+  comes from the raw inverse.
+- **On a NURBS face**, the source is `Surface::invert`'s certified nearest point at each sample,
+  warm-started from a dense walk along the curve. The budget is held in a `Mutex` (the source evaluates through
+  `&self`), capped at the caller's remaining budget and charged once the fit is made. The first fault is kept and
+  returned in place of the fit.
+  - The NURBS uv has no period. An end exactly on a closed seam takes the copy nearest the rest
+    of the curve. A step of the walk over an eighth of the domain is halved, and still past it
+    after `JUMP_HALVINGS` it is `Jumps { at }` (the caller splits there).
+  - An end on a degenerate edge (a pole: `|S_u| <= 1e-9 |S_v|`) takes that coordinate from the
+    foot `POLE_APPROACH` halvings inside.
+- **The search** is FT3's, sampled in uv, fitted by least squares at the edge's parameters, one
+  knot a round at the middle of the worst span.
+- **The acceptance**: every span of the returned fit is certified by `pcurve_edge_gap` (SU6;
+  FT4 on NURBS faces), in 3-D at the edge's parameter, to `Aim::Decide { allowance: within,
+  width: CLOSE * within }`. `Short::Precision` is a floor.
+
+**Choices, with the case for and against.**
+
+1. **A round is first looked at by samples; only a round with none seen past is certified.** The
+   plug evaluates `|S(p(t)) - C(t)|` at `SEEN = 16` points inside each span, less 64 ulps of
+   the points' size. If any span is seen past the aim, the round's bounds are left infinite and
+   the seen distances rank the spans. Otherwise every span is certified.
+   - For: before this, the gap ran on every span every round. The spiric at 1e-3 spent 1.2 s
+     certifying its last round and 0.6 ms on all the sampled rounds before it. A sample never
+     accepts a span: acceptance is still the certified gap (04's "never sampled acceptance"
+     holds). A seen-past span is truly past up to rounding, so a round it rejects would not
+     have been accepted.
+   - Against: a certified round that finds a span past (its bracket straddles or exceeds the
+     aim) recertifies every span next round. At 1e-7 the spiric took 149 rounds and 530k
+     units (below).
+2. **`Certified::lower` and ranking by it**, an FT3 change. With a plug, the search had ranked by
+   `bound`. A gap decided past the aim stops with an infinite upper end. The first infinite span
+   then always ranked first and was halved until there was no room (knots 1e-14 apart at
+   t = 5.0805, `Ended::NoRoom`), while the span really furthest past (lower end 9.4e-3) was
+   never cut.
+   - For: ranking by what each span is known to reach halves the span furthest past. Plugs
+     that leave `lower` at zero rank as before (FT3's tests are unchanged, and
+     `a_round_known_past_ranks_by_what_spans_reach` gives FT1's own fits).
+   - Against: one more field on a public struct.
+3. **The off-surface refusal is asked lazily.** The curve is looked at against the surface at
+   `SEEN_OFF = 64` points by `invert`. If a point is seen off past the aim, or one cannot be
+   inverted, the certified `curve_surface_gap` is asked at once (`OffSurface`, as before).
+   Otherwise it is asked only if the search ends short.
+   - For: proving a 480-span edge on the torus took 0.88 s and 61.6k units, which was 65% of
+     the spiric's units at 1e-3. A curve off the surface is still refused before any fit when
+     a sample shows it.
+   - Against: a curve within the aim at all 65 points but off past it between them is fitted
+     until the search ends short, and only then refused.
+4. **The analytic uv is the pin's, so a helix is not a line in it (a deviation from 77).** 63
+   D13's cylinder `u` is each quarter arc's rational parameter, stretched to a quarter of
+   `2 pi r`, not the angle (at `u = 1` the point is at 0.4867 rad on `r = 2`). `to_nurbs` shares
+   it exactly. 77's row asked that a helix fit a degree-1 pcurve in one span.
+   - The test asks it of the curve that is a line in this uv, `S(1.1 t, 0.3 t)` within one
+     quarter: 1 span, 1 fit, its points the line's.
+   - The helix itself is fitted at degree 3: 15 spans at 1e-3, 52 at 1e-6.
+   - Changing the uv to the angle would be a 63 D13 change (pin bits), not FT5's.
+5. **Exact pcurves first** (`fit_pcurve` tries `pcurve_of`; a pole or `EmptyInterval` is
+   refused as `pcurve_of` refuses it). Every other `pcurve_of` refusal falls through to the
+   fit: off the surface but within the aim, no closed form, a closed form that misses, a chart
+   check undecided.
+6. **The plug's bounds depend on the aim** (`Decide` stops once decided). As FT3 warned, a
+   looser aim's knots are then not always among a tighter one's. The spans only grow with the
+   aim on the tests (23 / 50 spiric, 15 / 52 helix, 20 / 78 NURBS cylinder), but nesting is
+   not promised for plugged searches.
+
+**Tests** (`fit_pcurve_tests.rs`, 8; truth by closed forms):
+- `a_spiric_section_of_a_torus_fits_within_each_aim`: the oblique-plane section of the torus
+  (3, 1) at 0.25. The edge is a 480-point interpolant with tangent ends, its own error from the
+  torus and from the spiric under 1e-8.
+  - At 1e-3 and 1e-5: each span within the aim, the sampled image within the aim of the edge
+    and of the closed form, the closed lift a whole turn of `u`, and the spans growing.
+  - At `res` 1e-6, `fit_pcurve` gives the exact `OnChart`.
+  - 1e-7 is measured, not tested (16 s under load; below).
+- `a_helix_on_a_cylinder_fits_one_line` (choice 4).
+- `a_circle_through_a_sphere_pole_fits_each_side`: across the pole it is `CrossesPole` at
+  `t = 0`. Each side fits within 1e-6, with `u` at the pole the azimuth of the circle's tangent
+  there, to 1e-9.
+- `refusals_are_typed`: `OffSurface` with a bracket past the aim, `EmptyInterval`, `Aim`.
+- `a_circle_on_a_nurbs_cylinder_fits_within_each_aim` (77's row): the cylinder's `to_nurbs` over
+  `[0, 2 pi r] x [-1, 1]`, at 1e-3 and 1e-5 (1e-6 took 74 s in a debug build; it is in the
+  table below).
+  - The image is within the aim of the closed form, `v` is the height, `u` rises, and each end
+    is on its own copy of the seam.
+  - Started past the seam it is `Jumps` at `2 pi`, and each part fits within 1e-5.
+- `a_meridian_to_a_nurbs_sphere_pole_fits`: the degenerate edge. `u` is constant, equal to the
+  analytic sphere's to 1e-4, and the gap is within 1e-6.
+- `a_line_on_a_nurbs_plane_fits`: uv the line's own.
+- `scx-nurbs` `a_plugged_certificate_drives_the_same_search` (FT1's bound plugged gives FT3's
+  own fits; a floor ends it; a bad count or bound is a defect) and
+  `a_round_known_past_ranks_by_what_spans_reach`.
+- Removed on purpose: the `NurbsFace` refusal assertion in `refusals_are_typed` (it proved a
+  NURBS face was `Unsupported` before FT4; FT5's NURBS arm lifts it).
+
+**Counts** (release, single thread, but on a host at load 22, so ms are indicative and units
+exact; one fit per span, the pin's search):
+
+| case | aim | spans | units | ms |
+|---|---|---|---|---|
+| spiric on the torus (480-span edge) | 1e-3 / 1e-5 / 1e-7 | 23 / 50 / 149 | 32.9k / 83.1k / 530k | 743 / 1735 / 16169 |
+| uv line on the cylinder, degree 1 (400-span edge) | 1e-6 | 1 | 51.5k | 1313 |
+| helix on the cylinder (240-span edge) | 1e-3 / 1e-6 | 15 / 52 | 6.9k / 75.4k | 103 / 1175 |
+| circle to the sphere's pole | 1e-3 / 1e-6 | 1 / 4 | 91 / 1489 | 7 / 96 |
+| circle on the NURBS cylinder | 1e-3 / 1e-6 | 20 / 78 | 51.7k / 718k | 96 / 2181 |
+| meridian to the NURBS sphere's pole | 1e-3 / 1e-6 | 1 / 14 | 3.1k / 35.3k | 11 / 493 |
+
+The spiric at 1e-3 went from 142.6k units (every round certified, eager precheck) to 94.6k
+(sampled rounds, choice 1) to 32.9k (lazy refusal, choice 3). Spans and fits are unchanged.
+Where a sampled edge's units dominate (spiric, uv line), the cost is the gap over the edge's
+own knot pieces (SU6), not the search.
+
+**Coordination.** ST4a's `pcurve_of_projection` (on main) is the exact closed-form pcurve of a
+curve's projection, for a curve standing off the surface. FT5 does not duplicate it. FT5 fits
+where no closed form exists, and `fit_pcurve` tries `pcurve_of` first. A caller wanting the
+projection's form for an off-surface curve tries `pcurve_of_projection` before `fit_pcurve`.
+
+**Open questions.**
+- Tight aims recertify every span after each certified round that finds a span past the aim
+  (spiric at 1e-7: 149 rounds, 16 s). Spans whose fit did not change could keep their bounds
+  across rounds, or several knots could be added a round (FT3's open question; it changes the
+  pin's search).
+- Wide bands (`WideBand`, half a period or more) are refused, not split. FT6 or the caller
+  splits.
+- The cone's chart keeps the height, so an off-surface curve's uv source misses the cone's
+  nearest point by `d tan` of the half-angle. Within the aim it fits, and past it the search
+  ends short and is refused.
+- `seen` pads 64 ulps of the points' size, which is not a certificate. It only rejects rounds
+  and ranks spans, and no span is accepted by it.
+- A NURBS face's inversions are charged after the fit (their samples cannot reach the caller's
+  budget as they go; their own cell is capped at the caller's remaining budget). A fit can
+  spend up to twice what remained before it is refused as `Exhausted`.

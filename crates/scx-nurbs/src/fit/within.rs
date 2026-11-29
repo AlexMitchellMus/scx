@@ -240,6 +240,73 @@ pub fn fit_within<const D: usize>(
     search(source, aim, MAX_CONTROL_POINTS, budget, stop)
 }
 
+/// A caller's certificate of a fit's spans, in its own distance, in place of the
+/// same-parameter distance from the source: a pcurve fitted in uv and accepted by its gap in
+/// 3D (FT5). [`fit_within_by`] samples the source to seed each fit, as [`fit_within`] does,
+/// and asks this for every span's bound.
+pub trait SpanCertificate<const D: usize> {
+    /// The certificate's errors; the fit's own causes convert into them.
+    type Error: From<FitError>;
+
+    /// A bound, every rounding counted, for each of `spans` of `fit` in order (the spans
+    /// cover its domain, between its breaks). `within` is the aim: a certificate may stop
+    /// refining a span once its bound is decided against it, so a bound past the aim may
+    /// depend on it (a looser aim's knots are then not always among a tighter one's).
+    ///
+    /// # Errors
+    ///
+    /// The certificate's own; the search returns them as they are.
+    fn certify(
+        &mut self,
+        fit: &NurbsCurve<D>,
+        spans: &[Extent1d],
+        within: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<Certified>, Self::Error>;
+}
+
+/// One span's bound from a [`SpanCertificate`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Certified {
+    /// A bound of the caller's distance over the span, every rounding included; not negative.
+    pub bound: f64,
+    /// A distance the span is known to reach, at most `bound` (zero when not known). Once
+    /// any span of a fit is known past the aim the fit is not the last, so a certificate may
+    /// leave the bounds of that round loose or infinite: the search then ranks every span by
+    /// this, and halves the one known furthest past.
+    pub lower: f64,
+    /// How it was proved.
+    pub method: Method,
+    /// No fit can be proved closer on this span (the certificate's pieces cannot be cut finer
+    /// in floating point): a search that would halve it stops ([`Ended::Floor`]).
+    pub floor: bool,
+}
+
+/// [`fit_within`] with every span certified by `certificate`, in its distance, and `aim.within`
+/// in that distance's units: the same search, the same samples of `source` seeding each fit,
+/// the same [`MAX_CONTROL_POINTS`] cap and [`Ended`] causes.
+///
+/// # Errors
+///
+/// As [`fit_within`] (converted into the certificate's error), and the certificate's own.
+pub fn fit_within_by<const D: usize, C: SpanCertificate<D>>(
+    source: &impl CurveFn<D>,
+    aim: &FitAim<D>,
+    certificate: &mut C,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Fitted<D>, C::Error> {
+    search_by(
+        source,
+        aim,
+        MAX_CONTROL_POINTS,
+        Some(certificate),
+        budget,
+        stop,
+    )
+}
+
 /// The source's certificate: FT1's alone, FT1's then the branch and bound, or the branch and
 /// bound alone.
 enum Certify<'a, const D: usize> {
@@ -304,16 +371,47 @@ pub(super) fn search<const D: usize>(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Fitted<D>, FitError> {
+    search_by::<D, Unplugged>(source, aim, most, None, budget, stop)
+}
+
+/// The certificate's type when the search certifies by its own distance: never called.
+enum Unplugged {}
+
+impl<const D: usize> SpanCertificate<D> for Unplugged {
+    type Error = FitError;
+
+    fn certify(
+        &mut self,
+        _: &NurbsCurve<D>,
+        _: &[Extent1d],
+        _: f64,
+        _: &mut Budget,
+        _: &Stop,
+    ) -> Result<Vec<Certified>, FitError> {
+        match *self {}
+    }
+}
+
+/// [`search`], each span certified by `plug` where one is given (its distance, not the
+/// source's), and by the source's distance otherwise.
+fn search_by<const D: usize, C: SpanCertificate<D>>(
+    source: &impl CurveFn<D>,
+    aim: &FitAim<D>,
+    most: usize,
+    mut plug: Option<&mut C>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Fitted<D>, C::Error> {
     let within = aim.within;
     if !(within.is_finite() && within > 0.0) {
-        return Err(FitError::Aim { within });
+        return Err(FitError::Aim { within }.into());
     }
     let p = aim.degree;
     if p == 0 || p > MAX_DEGREE {
-        return Err(FitError::Degree { degree: p });
+        return Err(FitError::Degree { degree: p }.into());
     }
     if (aim.start.is_some() || aim.end.is_some()) && p < 2 {
-        return Err(FitError::Directions { degree: p });
+        return Err(FitError::Directions { degree: p }.into());
     }
     let start = aim.start.map(unit).transpose()?;
     let end = aim.end.map(unit).transpose()?;
@@ -321,7 +419,7 @@ pub(super) fn search<const D: usize>(
     let (lo, hi) = (domain.min(), domain.max());
     let short = FitError::Domain { lo, hi };
     if !(lo.is_finite() && hi.is_finite() && lo < hi) {
-        return Err(short);
+        return Err(short.into());
     }
     // A direction against the source's own tangent cannot be held: the reach would stay
     // negative however short the end span became. Unit against the tangent's value.
@@ -333,17 +431,25 @@ pub(super) fn search<const D: usize>(
         })
     };
     if against(start, lo) {
-        return Err(FitError::StartAgainst);
+        return Err(FitError::StartAgainst.into());
     }
     if against(end, hi) {
-        return Err(FitError::EndAgainst);
+        return Err(FitError::EndAgainst.into());
     }
     let (certify, floor) = match source.as_nurbs() {
+        // A caller's certificate states its own floor, span by span.
+        _ if plug.is_some() => (Certify::General, None),
         Some(c) if c.is_rational() => match Homogeneous::of(c)? {
             Some(h) => (Certify::Rational(c, Box::new(h)), None),
-            None => (Certify::Polynomial(c), Some(distance_floor(c)?)),
+            None => (
+                Certify::Polynomial(c),
+                Some(distance_floor(c).map_err(FitError::from)?),
+            ),
         },
-        Some(c) => (Certify::Polynomial(c), Some(distance_floor(c)?)),
+        Some(c) => (
+            Certify::Polynomial(c),
+            Some(distance_floor(c).map_err(FitError::from)?),
+        ),
         None => (Certify::General, Some(rounding_floor(source, lo, hi))),
     };
     let mut cuts: Vec<f64> = source
@@ -361,7 +467,8 @@ pub(super) fn search<const D: usize>(
         return Err(FitError::TooFewControlPoints {
             count: most,
             needed: p + first_spans,
-        });
+        }
+        .into());
     }
     let mut breaks = if both_on_quadratic {
         vec![lo, middle(lo, hi).ok_or(short)?, hi]
@@ -371,34 +478,37 @@ pub(super) fn search<const D: usize>(
     let mut params = samples(&breaks, p).ok_or(short)?;
     let mut fits = 0_usize;
     loop {
-        stop.check()?;
-        let knots = KnotVector::new(p, knots_of(&breaks, p))?;
-        budget.charge(params.len() as u64)?;
+        stop.check().map_err(FitError::from)?;
+        let knots = KnotVector::new(p, knots_of(&breaks, p)).map_err(FitError::from)?;
+        budget.charge(params.len() as u64).map_err(FitError::from)?;
         let mut data = Vec::with_capacity(params.len());
         for &t in &params {
             let q = source.eval(t);
             if !q.iter().all(|x| x.is_finite()) {
-                return Err(FitError::SourceNotFinite { t });
+                return Err(FitError::SourceNotFinite { t }.into());
             }
             data.push(q);
         }
         let fit = least_squares_along(&knots, &data, &params, start, end)?;
-        let curve = fit.spline.into_curve()?;
+        let curve = fit.spline.into_curve().map_err(FitError::from)?;
         fits += 1;
         // Each span's bound, and the rank the search halves by: the same but for a rational
         // source, ranked by FT1's bound alone (see the rational arm).
-        let (spans, ranks): (Vec<Span>, Vec<f64>) = match &certify {
-            Certify::Polynomial(c) => {
-                let spans = by_hull(&breaks, &distance_by_span(c, &curve)?)?;
+        let (spans, ranks): (Vec<Span>, Vec<f64>) = match (&certify, plug.as_deref_mut()) {
+            (_, Some(plug)) => plugged(plug, &curve, &breaks, within, budget, stop)?,
+            (Certify::Polynomial(c), None) => {
+                let by_span = distance_by_span(c, &curve).map_err(FitError::from)?;
+                let spans = by_hull(&breaks, &by_span)?;
                 let ranks = spans.iter().map(|s| s.bound).collect();
                 (spans, ranks)
             }
-            Certify::Rational(c, h) => {
+            (Certify::Rational(c, h), None) => {
                 let source = Source {
                     curve: source,
                     homogeneous: Some(h),
                 };
-                let mut spans = by_hull(&breaks, &distance_by_span(c, &curve)?)?;
+                let by_span = distance_by_span(c, &curve).map_err(FitError::from)?;
+                let mut spans = by_hull(&breaks, &by_span)?;
                 let ranks: Vec<f64> = spans.iter().map(|s| s.bound).collect();
                 // The spans past the aim by FT1, the closest first: the branch and bound tries
                 // to bring each within, and the first it cannot ends the try, since the search
@@ -429,7 +539,7 @@ pub(super) fn search<const D: usize>(
                 }
                 (spans, ranks)
             }
-            Certify::General => {
+            (Certify::General, None) => {
                 let source = Source {
                     curve: source,
                     homogeneous: None,
@@ -484,7 +594,7 @@ pub(super) fn search<const D: usize>(
             && !end_short
             && spans
                 .get(at)
-                .is_some_and(|s| s.bound <= FLOOR_UNITS * s.width);
+                .is_some_and(|s| s.floor || s.bound <= FLOOR_UNITS * s.width);
         let done = |ended| Fitted {
             curve: curve.clone(),
             bound: spans.iter().fold(0.0, |m: f64, s| m.max(s.bound)),
@@ -527,6 +637,52 @@ const DEFECT_SPAN: FitError = FitError::Defect {
     why: "the breaks of the search increase strictly",
 };
 
+/// The spans of `curve` on `breaks`, each bound by the caller's certificate.
+fn plugged<const D: usize, C: SpanCertificate<D>>(
+    plug: &mut C,
+    curve: &NurbsCurve<D>,
+    breaks: &[f64],
+    within: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<Span>, Vec<f64>), C::Error> {
+    let mut extents = Vec::with_capacity(breaks.len());
+    for w in breaks.windows(2) {
+        let &[a, b] = w else { continue };
+        extents.push(Extent1d::new(a, b).ok_or(DEFECT_SPAN)?);
+    }
+    let bounds = plug.certify(curve, &extents, within, budget, stop)?;
+    if bounds.len() != extents.len()
+        || bounds
+            .iter()
+            .any(|c| !(c.bound >= 0.0 && c.lower >= 0.0 && c.lower <= c.bound))
+    {
+        return Err(FitError::Defect {
+            why: "a span certificate gives one bound a span, not negative, not below its lower bound",
+        }
+        .into());
+    }
+    // A span known past the aim makes the round not the last: the spans then rank by what
+    // they are known to reach, as their bounds may be left loose or infinite.
+    let past = bounds.iter().any(|c| c.lower > within);
+    let ranks = bounds
+        .iter()
+        .map(|c| if past { c.lower } else { c.bound })
+        .collect();
+    let spans = extents
+        .into_iter()
+        .zip(bounds)
+        .map(|(extent, c)| Span {
+            extent,
+            bound: c.bound,
+            method: c.method,
+            width: 0.0,
+            floor: c.floor,
+        })
+        .collect();
+    Ok((spans, ranks))
+}
+
 /// A span's bound in the making: its certified bound, how it was proved, and the largest width
 /// of the point enclosures the branch and bound took in it (zero for FT1's hull).
 #[derive(Debug, Clone, Copy)]
@@ -535,6 +691,8 @@ struct Span {
     bound: f64,
     method: Method,
     width: f64,
+    /// A caller's certificate said no fit can be proved closer on this span.
+    floor: bool,
 }
 
 impl Span {
@@ -641,6 +799,7 @@ fn by_hull(breaks: &[f64], by_span: &[SpanDistance]) -> Result<Vec<Span>, FitErr
             bound: largest.ok_or(NESTED)?,
             method: Method::Bernstein,
             width: 0.0,
+            floor: false,
         });
     }
     if rest.next().is_some() {
@@ -885,5 +1044,6 @@ fn branch_and_bound<S: CurveFn<D>, const D: usize>(
         bound,
         method: Method::Interval,
         width,
+        floor: false,
     })
 }
