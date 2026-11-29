@@ -1226,3 +1226,57 @@ Open questions:
 1. DX3 maps `DirectedEllipseArc` to its ordered `(t0, t1)` as the pin does; if DX2 wants the same direction on `EllipseArc2`, that is a separate change.
 2. `ellipse_local_resolution` and the `EllipseScalar` operations are crate-private until DX3 reads them.
 
+## 19. DX3 as built (11-29)
+
+Arc conversion, the scalar-encoding certificate, conservative bounds and the planar transforms, in `scx-planar`: `arc_conversion.rs`, `bounds.rs` and `transform.rs`, ported from the pin's `prism/{arc_conversion, bounds, bounds/bulges, transform}.rs` on DX8's types. `EllipseArc2` and everything DX2 reads are untouched; the change is additive (three modules, `mod` lines and exports, and a `pub(crate)` on DX8's `Vector2` helper trait).
+
+### 19.1 What exists
+
+- **Conversion.** `path_shapes(PlanarPath, PathStyle, ScalarEncoding) -> Result<Vec<PathShape>, PathRefusal>`, with `admit_path`, `admit_piece`, `exact_piece` and `recognized_path` as the pin splits them. `PathShape` is `Line`, `Circle`, `Arc` (degrees, counter-clockwise), `Ellipse` (centre, major, ratio, `t0`, `t1`), `Spline` (degree, clamped knots, controls, optional weights; original values kept) and `BulgedPolyline` (`Vertex { at, bulge }`, `closed`). `PlanarPath::{Open(&[Seg2]), Closed(&Loop2)}`; `PathStyle::{Exact, Polyline, Arcs { tolerance: Resolution }}`.
+- **The certificate.** `ScalarEncoding { length, dimensionless, min_ellipse_ratio, turn_snap_radians }` is the caller's round trip: a result is accepted only when what the writer would decode is still distinct, positive and finite where it must be. The arc-degree certificate (`arc_degrees_certified`, on `EllipseScalar` double-doubles and the enclosure of `180/pi` by `16 atan(1/5) - 4 atan(1/239)`) bounds the degree conversion by one canonical turn's roundoff (`gamma_2 * 360`), so an unreduced phase cannot enlarge it, and also certifies the directed span, so a wrap cannot select a different arc.
+- **Packing.** An arc is packed into a polyline bulge only when the support residuals of the serialised vertices and bulge are within `gamma_21` (centre) and `gamma_19` (radius), by interval arithmetic with outward ulps; otherwise the arc is written exactly. An arc past a half turn is split at its midpoint angle and both halves must qualify.
+- **`PathRefusal { piece: Option<PieceRef { index, total }>, cause: PathCause }`**, `PathCause` `#[non_exhaustive]` with 29 variants (each pin reason string is one), `kind()` (the four budgets `Exhausted`, the rest `Refused`), `name()` and a `Display` that keeps the pin's words. The piece is always the original index, also after a split.
+- **`bulge_arc(Vertex, Point2) -> Result<Seg2, BulgeError>`**, the writer's reading: `|b| <= 1`, so a half turn at most. `BulgeError::{NotFinite, Straight, PastHalfTurn, ZeroChord, Geometry}`. `bulged_edge_points` gives the ends and the directed cardinal extrema (at most six points).
+- **Bounds** (`Bounds { min, max }`): `supporting_circle`, `point_bounds`, `ellipse_bounds` (outward L1 axis bounds) and `bulged_bounds(vertices, closed, max_vertices, max_work)` (whole supporting circles, interval arithmetic that refuses nonzero subnormals, work charged before the scan). `BoundsRefusal { cause: BoundsCause }`, 18 causes.
+- **Transforms**: `scale_point`, `scale_value`, `transform_anchor` and `transformed_point` (one rounding by `eft::fma`), `scaled_positive`, `scaled_axis`, `chord_coordinates`.
+- **The writer's field checks**: `arc_fields_finite`, `axis_nonzero`, `finite_span`, `finite_degrees`, `distinct_degrees`, `ellipse_support` (`EllipseSupport::{Valid, InvalidMajor, CollapsedMinor}`).
+
+### 19.2 Decisions, for and against
+
+- **Typed causes, one enum for conversion and another for bounds.** The pin shares `PathRefusal { reason: String }` for both and its tests compare strings. For: a caller matches a cause; the two domains have different budgets. Against: 47 variants in all; each is one pin reason, none is new.
+- **The resolution replaces the `1e-9` mm floor** by `PathStyle::Arcs { tolerance: Resolution }`: a `Resolution` is finite and above zero by construction, so the check the pin made (`tolerance_mm >= 1e-9`) has nothing left to refuse. For: the tolerance is the caller's modelling choice, in the unit the kernel already uses for "one place". Against: a tolerance of `1e-300` is admitted (it only labels an upstream fit; `admit_path` reads nothing else from the style).
+- **The writer-side `bulge_arc` refuses `|b| > 1` and is kept apart from DX2's reader**, which takes any bulge. They share no function. For: a writer states a bulge only up to a half turn (an arc past it is split first, as `polylines` does); a reader has no such limit and must read what is written. Against: two bulge-to-arc constructions in the workspace. They differ in domain, and a reader's is a few lines.
+- **`PathShape` is not generic** over the vector type. The pin made it generic for a field-for-field record conversion; here the record layer reads `PathShape` as it is.
+- **The pin's `Seg2::Bezier { n, p }` degree check** (4 to 9, because a cubic is its own piece) stays in admission as `PathCause::BezierDegree`; `Bezier` itself (DX8) accepts 1 to 9.
+- **libm replaced by `fmath`** (`tan`, `atan`, `sin_cos`, `atan2`, `hypot`) and `mul_add` by `eft::fma`, so every number is the same on every target. The certificates do not assume a libm accuracy (the intervals enclose the real arithmetic on the stored `f64`s), so the change does not weaken them; the tests judge by closed forms and exact rules, not by the pin's bits.
+- **Not ported**: `PlanarPath` fitting (the pin's caller fits; `PathStyle::Arcs` only labels it), and the pin's `Region2`, areas and member code that share its `tests.rs`.
+
+### 19.3 Tests
+
+`tests/arc_conversion.rs` (17): the pin's twelve `arc_conversion_regressions` with their refusals as causes (a tiny arc and a collapsed wire angle; a large phase for both orientations; the source addition residual; quadrants, wraparound and small arcs in exact degrees; a refused line end; polylines and centres as the encoding writes them; a one-sided angle refusal; a refused ellipse parameter keeps the rational controls; a translated conic at `2^52`; a refused spline control; non-finite decoded scalars; the directed cardinal extremum), and closed-form cases beyond them: a bulge `tan(pi/8)` is the unit circle's quarter, a negative bulge runs clockwise, a semicircle has bulge 1; the writer's bulge refuses zero, past 1, a zero chord, non-finite and an overflowing support; a closed loop of arcs converts to its circle and four conic quarters to their ellipse (semi-axes 5 and 2 about `(3, -2)`, ratio 0.4, `t0 = 0`, `t1 = 2 pi`); a closed square of lines is one closed polyline and a gap opens it; admission names the original piece for eight causes, the arc style admits any positive resolution, and the budgets are `Exhausted`.
+
+`tests/bounds.rs` (7): the circle's box against its closed form widened by one ulp, an ellipse's box containing 720 points of the ellipse and meeting the L1 bound, a bulged polyline holding the whole circle (a semicircle of bulge 1 gives `[-1, 1]` in `y`), each refusal domain named, the pin's chord-coordinates case, and the one-rounding FMA transform.
+
+`src/recognition_scalar_tests.rs` (4, in the crate because `EllipseScalar` is crate-private): the pin's four `EllipseScalar` arithmetic tests (the pin has four; DX8's note counted nine, which were these four and its recognition cases) against closed forms: exact dyadic residuals are retained (`(1+2^-27)(1-2^-27) = 1-2^-54`), quotients and roots are certified (`1/3` with its `1/(3 * 2^54)` correction between two dyadics), uncertainty and subnormal underflow are refused or enclosed, and the weight cells are asymmetric about a power of two.
+
+### 19.4 Added work
+
+Nothing existed before; the pin does this in the application. Release build, throwaway timer in an uncommitted test (not committed), mean of the calls:
+
+| call | time |
+|---|---|
+| `exact_piece`, a line | 14 ns |
+| `exact_piece`, an arc (the degree certificate) | 1.75 us |
+| `exact_piece`, a conic to its ellipse | 1.20 us |
+| `path_shapes`, a closed loop of 4 arcs to a circle | 0.77 us |
+| `path_shapes` `Exact`, 100 / 1,000 arcs | 177 us / 1.81 ms |
+| `path_shapes` `Polyline`, 100 / 1,000 arcs | 256 us / 2.97 ms |
+| `bulge_arc` | 62 ns |
+| `bulged_bounds`, 1,000 vertices | 442 us |
+
+So a conversion costs about 1.8 us per arc (the certificate's double-double work, 1.75 us) and 3.0 us per arc when packed into a polyline (it adds the support residual intervals); both are linear. `bulged_bounds` costs 0.44 us per bulged edge.
+
+Open questions:
+1. DX4 chooses the real `ScalarEncoding` for DXF (a decimal spelling's round trip) and the `PathStyle::Arcs` fitter's place; neither exists here.
+2. `PathShape::BulgedPolyline` keeps the pin's rule that a closed run takes the closing flag only when its first vertex is its last end, bitwise; a path whose arcs end on computed points never closes. A writer that wants those closed passes the stored ends through `scx_planar::join` first (DX9).
+
