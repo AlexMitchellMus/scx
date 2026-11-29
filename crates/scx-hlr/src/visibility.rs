@@ -40,6 +40,7 @@ use scx_planar::{CrossError, crossings};
 use scx_surface::{CurveSurfaceHit, Plane, Surface, SurfaceError, intersect_curve};
 
 use crate::error::HlrError;
+use crate::outline::Faces;
 use crate::project::{Lens, NoImage, Piece, meet, pieces};
 use crate::scene::Scene;
 use crate::silhouette::{OnFace, SilhouetteCurve, Undecided, Unsupported, of_body, rims};
@@ -313,7 +314,7 @@ impl<'a> Work<'a, '_> {
             let lens = *at(&self.lenses, i)?;
             self.edges(i, body, &lens);
             let found = of_body(
-                body,
+                &mut Faces::new(body),
                 &lens.local,
                 self.budget,
                 self.stop,

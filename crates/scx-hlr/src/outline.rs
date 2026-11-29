@@ -142,7 +142,7 @@ pub enum OutlineUndecided {
 /// refuses a query; [`HlrError::Curve`] when a curve's coordinates overflow.
 pub fn outline(body: &Brep, view: &View, cx: &mut Cx<'_>) -> Result<Outline, HlrError> {
     let mut budget = cx.budget();
-    of_body(body, view, &mut budget, cx.stop, cx.trace)
+    of_body(&mut Faces::new(body), view, &mut budget, cx.stop, cx.trace)
 }
 
 /// Which way a face's normal out of the material lies against its surface's natural one.
@@ -156,6 +156,17 @@ pub(crate) enum Outward {
     Inside,
 }
 
+/// How a face leans at one point ([`FaceState::lean`]).
+pub(crate) struct Leaning {
+    /// `n · v` of the normal out of the material; minus infinity for a face between two
+    /// solids.
+    pub(crate) lean: f64,
+    /// The surface's normal at the point's foot.
+    pub(crate) normal: UnitVec3,
+    /// The foot's parameter, where the inversion proved it in the searched domain.
+    within: Option<Point2>,
+}
+
 /// One face's closed forms.
 pub(crate) struct FaceState<'a> {
     pub(crate) face: Face<'a>,
@@ -167,45 +178,86 @@ pub(crate) struct FaceState<'a> {
 
 type Placed<T> = Result<T, OutlineUndecided>;
 
+/// Each face's closed forms, found once for one body and read by every pass over it: the
+/// silhouettes, the outline and a sweep's leans ask for the same face's quadric, rims and
+/// material side, which do not depend on the view.
+pub(crate) struct Faces<'a> {
+    body: &'a Brep,
+    states: BTreeMap<FaceId, Result<FaceState<'a>, Why>>,
+}
+
+impl<'a> Faces<'a> {
+    /// None found yet.
+    pub(crate) const fn new(body: &'a Brep) -> Self {
+        Self {
+            body,
+            states: BTreeMap::new(),
+        }
+    }
+
+    /// The body.
+    pub(crate) const fn body(&self) -> &'a Brep {
+        self.body
+    }
+
+    /// The closed forms of `face`, a face of the body, found on first asking.
+    pub(crate) fn state(
+        &mut self,
+        face: Face<'a>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<&Result<FaceState<'a>, Why>, HlrError> {
+        Ok(match self.states.entry(face.id()) {
+            Entry::Occupied(slot) => slot.into_mut(),
+            Entry::Vacant(slot) => {
+                slot.insert(FaceState::of(face, self.body.resolution(), budget, stop)?)
+            }
+        })
+    }
+
+    /// The closed forms of `face` if they have been found.
+    pub(crate) fn filled(&self, face: FaceId) -> Option<&Result<FaceState<'a>, Why>> {
+        self.states.get(&face)
+    }
+}
+
 /// [`outline`] on a budget shared with other bodies.
 pub(crate) fn of_body(
-    body: &Brep,
+    faces: &mut Faces<'_>,
     view: &View,
     budget: &mut Budget,
     stop: &Stop,
     trace: &dyn Trace,
 ) -> Result<Outline, HlrError> {
     trace.event(Event::Phase("hlr.outline"));
+    let body = faces.body();
     let total = body.edges().len() as u64;
     let mut out = Outline {
         stretches: Vec::new(),
         undecided: Vec::new(),
     };
-    let mut cache: BTreeMap<FaceId, Result<FaceState<'_>, Why>> = BTreeMap::new();
     for (done, edge) in (1u64..).zip(body.edges()) {
         stop.check()?;
         budget.charge(1)?;
         let fins: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
-        let faces: BTreeSet<FaceId> = fins.iter().copied().collect();
+        let on: BTreeSet<FaceId> = fins.iter().copied().collect();
         // A wire has none; a seam (one face on both its sides) is not a change of face.
-        let seam = faces.len() == 1 && fins.len() > 1;
-        if let (false, EdgeShape::Curve { curve, interval }) =
-            (faces.is_empty() || seam, edge.shape())
+        let seam = on.len() == 1 && fins.len() > 1;
+        if let (false, EdgeShape::Curve { curve, interval }) = (on.is_empty() || seam, edge.shape())
         {
             let id = edge.id();
             let found = if fins.len() > 2 {
                 Err(OutlineUndecided::MoreThanTwoUses)
             } else {
-                for &f in &faces {
-                    if let Entry::Vacant(slot) = cache.entry(f) {
-                        let Some(face) = body.face(f) else { continue };
-                        slot.insert(FaceState::of(face, body.resolution(), budget, stop)?);
+                for &f in &on {
+                    if let Some(face) = body.face(f) {
+                        faces.state(face, budget, stop)?;
                     }
                 }
                 let mut states = Vec::with_capacity(2);
                 let mut refused = None;
-                for &f in &faces {
-                    match cache.get(&f) {
+                for &f in &on {
+                    match faces.filled(f) {
                         Some(Ok(s)) => states.push(s),
                         Some(Err(why)) => {
                             refused = Some(OutlineUndecided::Face { face: f, why: *why });
@@ -389,41 +441,48 @@ impl<'a> FaceState<'a> {
         })
     }
 
-    /// The normal out of the material at the body point `p` of the face, as `n · v`, whether
-    /// `p`'s foot is proved inside the face, and the surface's normal there.
+    /// The normal out of the material at the body point `p` of the face, as `n · v`, with
+    /// the surface's normal at `p`'s foot. Whether the foot is on the face is a separate
+    /// question ([`Self::holds`]): a point on an edge has its foot on the boundary, where
+    /// the answer costs the most and is never `Inside`.
     pub(crate) fn lean(
         &self,
         p: Point3,
         v: Vec3,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Option<(f64, bool, UnitVec3)>, HlrError> {
+    ) -> Result<Option<Leaning>, HlrError> {
         let id = self.face.id();
         let inv = self
             .quadric
             .surface
             .invert(p, None, Some(&self.quadric.uv), budget, stop)
             .map_err(|e| HlrError::surface(id, e))?;
-        let foot = inv.foot().at;
-        let on_face = match inv {
-            Inversion::Outside(_) => false,
-            // Proved inside: a point that is only near the boundary may be on the face on
-            // the other side of the edge, whose lean has the other sign.
-            Inversion::Inside(_) => matches!(self.face.contains_uv(foot), Some(UvSide::Inside)),
+        let (foot, within) = match inv {
+            Inversion::Inside(f) => (f.at, Some(f.at)),
+            Inversion::Outside(f) => (f.at, None),
         };
-        let Some(n) = analytic_normal(&self.quadric.surface, foot) else {
+        let Some(normal) = analytic_normal(&self.quadric.surface, foot) else {
             return Ok(None);
         };
-        let s = n.dot(v);
-        Ok(Some((
-            match self.outward {
+        let s = normal.dot(v);
+        Ok(Some(Leaning {
+            lean: match self.outward {
                 Outward::Sign(k) => k * s,
                 Outward::Sheet => s.abs(),
                 Outward::Inside => f64::NEG_INFINITY,
             },
-            on_face,
-            n,
-        )))
+            normal,
+            within,
+        }))
+    }
+
+    /// Whether the foot `at` was found for is proved inside the face. A point only near the
+    /// boundary may be on the face on the other side of the edge, whose lean has the other
+    /// sign, so it is not.
+    pub(crate) fn holds(&self, at: &Leaning) -> bool {
+        at.within
+            .is_some_and(|uv| matches!(self.face.contains_uv(uv), Some(UvSide::Inside)))
     }
 
     /// Whether the face faces the viewer at the point `t` of `curve`, which lies on it;
@@ -456,7 +515,10 @@ impl<'a> FaceState<'a> {
         let v = -*view.d();
         let jet = curve.jet::<1>(t, Approach::Above);
         let (p, [along]) = (jet.point, jet.d);
-        let Some((s, _, n)) = self.lean(p, v, budget, stop)? else {
+        let Some(Leaning {
+            lean: s, normal: n, ..
+        }) = self.lean(p, v, budget, stop)?
+        else {
             return Ok(None);
         };
         if s == f64::NEG_INFINITY || s.abs() > EDGE_ON {
@@ -473,10 +535,11 @@ impl<'a> FaceState<'a> {
         let mut best = s;
         for side in [1.0, -1.0] {
             let q = p + *across * (step * side);
-            if let Some((lean, true, _)) = self.lean(q, v, budget, stop)?
-                && lean.abs() > best.abs()
+            if let Some(at) = self.lean(q, v, budget, stop)?
+                && at.lean.abs() > best.abs()
+                && self.holds(&at)
             {
-                best = lean;
+                best = at.lean;
             }
         }
         Ok(Some(best))

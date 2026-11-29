@@ -34,6 +34,14 @@ pub enum RepairError {
     Cancelled,
     /// The method failed on a body it accepted: a bug.
     Defect(RepairDefect),
+    /// A step of [`repair`](crate::repair) failed, with `error` as the entry would have given
+    /// it. `Exhausted`'s `work` counts the whole list: the steps before it and this one.
+    Step {
+        /// The step's place in the list.
+        step: usize,
+        /// What it failed with; never a `Step`.
+        error: Box<RepairError>,
+    },
 }
 
 /// One failure of a repair.
@@ -56,6 +64,9 @@ pub enum RepairCause {
     Sew(SewCause),
     /// The stitch under a sew refused the body or cannot sew it yet (its cause says which).
     Stitch(scx_stitch::StitchError),
+    /// No step changed anything and none left an item: the steps list decides what an empty
+    /// repair is, and it is this refusal, not a body returned as it was.
+    NothingToRepair,
 }
 
 /// Why a pair of open edges is not sewn. Edges are the input body's.
@@ -334,7 +345,7 @@ impl RepairCause {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::OtherDocument | Self::Gap { .. } => ErrorKind::Refused,
+            Self::OtherDocument | Self::Gap { .. } | Self::NothingToRepair => ErrorKind::Refused,
             Self::Heal(c) => c.kind(),
             Self::Sew(c) => c.kind(),
             Self::Stitch(e) => e.kind(),
@@ -350,6 +361,7 @@ impl RepairCause {
             Self::Gap { .. } => "gap",
             Self::Sew(c) => c.name(),
             Self::Stitch(e) => e.name(),
+            Self::NothingToRepair => "nothing_to_repair",
         }
     }
 }
@@ -364,12 +376,13 @@ impl RepairError {
             Self::Exhausted { .. } => ErrorKind::Exhausted,
             Self::Cancelled => ErrorKind::Cancelled,
             Self::Defect(_) => ErrorKind::Defect,
+            Self::Step { error, .. } => error.kind(),
         }
     }
 
     /// A stable name.
     #[must_use]
-    pub const fn name(&self) -> &'static str {
+    pub fn name(&self) -> &'static str {
         match self {
             Self::Cause(c) => c.name(),
             Self::Items(_) => "items",
@@ -378,6 +391,7 @@ impl RepairError {
             Self::Defect(RepairDefect::Draft) => "draft",
             Self::Defect(RepairDefect::Finish(_)) => "finish",
             Self::Defect(RepairDefect::Stitch(_)) => "stitch",
+            Self::Step { error, .. } => error.name(),
         }
     }
 }
@@ -501,6 +515,7 @@ impl fmt::Display for RepairCause {
             ),
             Self::Sew(c) => c.fmt(f),
             Self::Stitch(e) => e.fmt(f),
+            Self::NothingToRepair => f.write_str("no step found anything to repair"),
         }
     }
 }
@@ -552,6 +567,7 @@ impl fmt::Display for RepairError {
                 write!(f, "the healed body did not finish: {cause}")
             }
             Self::Defect(RepairDefect::Stitch(e)) => write!(f, "the sew's stitch failed: {e}"),
+            Self::Step { step, error } => write!(f, "step {step}: {error}"),
         }
     }
 }
