@@ -25,7 +25,7 @@ use scx_num::ring::Ring;
 use scx_num::trig::Ranged;
 
 /// The coefficients held: `sigma^0` to `sigma^4`, what the cubic Hermite remainder reads.
-pub(super) const K: usize = 5;
+pub(in crate::blend) const K: usize = 5;
 
 /// A truncated series in `sigma` with interval coefficients (module docs).
 #[derive(Debug, Clone, Copy, PartialEq)]
