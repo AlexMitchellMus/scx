@@ -17,6 +17,10 @@ root.
 | G | gap: the scx area is built and nothing found covers the test |
 | X | application code the switch leaves in place (app `geom`, the app half of `sketch`) |
 
+TV1 (11-30, research 83) splits C in `inventory.tsv` into **C-truth** (a test outside `scx-difftest`,
+a truth suite, a census or a doc proves it) and **C-pin** (only a difftest entry is cited). The
+counts below predate the split; 83 §1 has the split counts.
+
 ## 2. Method (MEASURED)
 
 1. **Scan.** Every `#[test]`, `#[test_case]` and `#[rstest]` in the pin's kernel crates
