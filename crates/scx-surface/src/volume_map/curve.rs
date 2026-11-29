@@ -16,6 +16,7 @@
 //! | unbend | line along the axis | the line along the axis at `(r, d theta)` |
 //! | unbend | line through the axis, one side of it | the line along `u` at `d theta` |
 //! | unbend | circle about the axis in a plane square to it | the line along `v` at `u = r` |
+//! | unbend | circle in a plane holding the axis, off it | the circle in the plane `v = d theta` |
 //!
 //! A rule's image is the same curve at the same parameter ([`CurveParam::Same`]) or the same
 //! points at an affine parameter ([`CurveParam::Affine`]).
@@ -233,6 +234,27 @@ impl VolumeMap {
             spans: fitted.spans,
             fits: fitted.fits,
         }))
+    }
+
+    /// The image of `curve` over `over` by rule alone, `None` where no rule names one: what
+    /// [`VolumeMap::image_curve`] tries before it fits, for a caller that takes only exact
+    /// images (a deformed body's edges, which keep their pcurves by the parameter).
+    ///
+    /// # Errors
+    ///
+    /// As [`VolumeMap::image_curve`]'s rules: [`CurveNot::BadSpan`],
+    /// [`CurveNot::MeetsAxis`], [`CurveNot::OnCut`] and [`CurveNot::OutsideDomain`].
+    pub fn exact_image_curve(
+        &self,
+        curve: &Curve,
+        over: Extent1d,
+    ) -> Result<Option<CurveImage>, CurveNot> {
+        if !(over.min().is_finite() && over.max().is_finite()) {
+            return Err(CurveNot::BadSpan);
+        }
+        Ok(self
+            .exact_curve(curve, over)?
+            .map(|(curve, over, param)| CurveImage::Exact { curve, over, param }))
     }
 
     /// The rule's image of `curve` over `over`, or `None`: every step of a chain by rule.
@@ -456,7 +478,7 @@ fn unbend_curve(b: &Bend, curve: &Curve, over: Extent1d) -> Result<Step, CurveNo
             let (o, z, scale) = placed(m, c.frame(), rho);
             let [ox, oy, ow] = o;
             if !(along_axis(z, 2) && small(ox, scale) && small(oy, scale)) {
-                return Ok(None);
+                return unbend_flat_circle(m, d, c, o, z, scale, over);
             }
             let x = dir_local(m, *c.frame().x());
             // `angle(t) = phi0 + eps t`: the circle runs about its own z, which is the map's
@@ -473,6 +495,48 @@ fn unbend_curve(b: &Bend, curve: &Curve, over: Extent1d) -> Result<Step, CurveNo
         }
         _ => Ok(None),
     }
+}
+
+/// A circle in a plane holding the unbend's axis (local `o`, `z`), off it: the half-plane laid
+/// flat at `v = d theta`, a vector `a e + b z` of it going to `(a, 0, b)`, at the same
+/// parameter (the inverse of the bend's circle in a plane `v = v0`).
+fn unbend_flat_circle(
+    m: &Frame,
+    d: f64,
+    c: &Circle,
+    o: [f64; 3],
+    z: [f64; 3],
+    scale: f64,
+    over: Extent1d,
+) -> Result<Step, CurveNot> {
+    let [ox, oy, ow] = o;
+    if !(small(z[2], 1.0) && small(ox * z[0] + oy * z[1], scale)) {
+        return Ok(None);
+    }
+    // The plane's direction away from the axis, on the circle's centre's side.
+    let e0 = [-z[1], z[0]];
+    let len = fmath::hypot(e0[0], e0[1]);
+    let side = sign(ox * e0[0] + oy * e0[1]);
+    let e = [side * e0[0] / len, side * e0[1] / len];
+    let rho = ox * e[0] + oy * e[1];
+    if rho - c.radius().mm() <= ALIGNED * scale {
+        return Err(CurveNot::MeetsAxis);
+    }
+    let theta = fmath::atan2(e[1], e[0]);
+    if PI - theta.abs() <= ALIGNED * PI {
+        return Err(CurveNot::OnCut);
+    }
+    let flat = |v: [f64; 3]| [v[0] * e[0] + v[1] * e[1], 0.0, v[2]];
+    let (x, y) = (dir_local(m, *c.frame().x()), dir_local(m, *c.frame().y()));
+    let image = circle_at(
+        m,
+        [rho, d * theta, ow],
+        flat(x),
+        flat(y),
+        c.radius(),
+        c.sense(),
+    );
+    done(image, over, CurveParam::Same)
 }
 
 #[cfg(test)]

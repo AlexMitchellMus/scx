@@ -306,6 +306,69 @@ fn unbend_rules() {
 }
 
 #[test]
+fn a_circle_in_a_plane_holding_the_axis_is_laid_flat_by_the_unbend() {
+    let d = 2.0;
+    let f = skew();
+    let m = unbend(f, d);
+    let at_ = |x: f64, y: f64, w: f64| f.origin() + *f.x() * x + *f.y() * y + *f.z() * w;
+    // The half-plane at 2.2 rad holds the centre, 2 from the axis; the plane's normal is
+    // square to it and to the axis. Either normal, either sense.
+    let (s, c) = fmath::sin_cos(2.2);
+    let normal = *f.x() * -s + *f.y() * c;
+    for (z, sense) in [(normal, Sense::Forward), (-normal, Sense::Reversed)] {
+        let cf = Frame::new(at_(2.0 * c, 2.0 * s, 0.4), z, *f.z()).unwrap();
+        let circle = Curve::Circle(Circle::new(cf, mm(1.5), sense).unwrap());
+        let img = assert_exact(&m, &circle, span(0.0, 2.0 * PI));
+        assert!(matches!(
+            img,
+            CurveImage::Exact {
+                curve: Curve::Circle(_),
+                param: CurveParam::Same,
+                ..
+            }
+        ));
+        // The bend takes it back.
+        if let CurveImage::Exact { curve, over, .. } = &img {
+            let back = assert_exact(&bend(f, d), curve, *over);
+            assert!((at(&back, 1.0) - circle.point(1.0)).length() <= 1e-12);
+        }
+    }
+    // Reaching the axis, and on the cut.
+    let cf = Frame::new(at_(2.0 * c, 2.0 * s, 0.4), normal, *f.z()).unwrap();
+    let wide = Curve::Circle(Circle::new(cf, mm(2.5), Sense::Forward).unwrap());
+    assert!(matches!(
+        m.exact_image_curve(&wide, span(0.0, 1.0)),
+        Err(CurveNot::MeetsAxis)
+    ));
+    let cf = Frame::new(at_(-2.0, 0.0, 0.4), *f.y(), *f.z()).unwrap();
+    let cut = Curve::Circle(Circle::new(cf, mm(1.0), Sense::Forward).unwrap());
+    assert!(matches!(
+        m.exact_image_curve(&cut, span(0.0, 1.0)),
+        Err(CurveNot::OnCut)
+    ));
+}
+
+#[test]
+fn exact_image_curve_takes_only_the_rules() {
+    // A circle no rule names is `None`, and nothing of the budget is spent on a fit.
+    let m = bend(world(), 4.0);
+    let cf = Frame::new(
+        p(3.0, 0.0, 1.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let c = Curve::Circle(Circle::new(cf, mm(1.0), Sense::Forward).unwrap());
+    assert_eq!(m.exact_image_curve(&c, span(0.0, 1.0)), Ok(None));
+    let l = line(p(3.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+    let (rule, _) = image(&m, &l, span(0.0, 1.0), 1e-6);
+    assert_eq!(
+        m.exact_image_curve(&l, span(0.0, 1.0)),
+        Ok(Some(rule.unwrap()))
+    );
+}
+
+#[test]
 fn a_general_line_under_an_unbend_is_fitted() {
     let m = unbend(world(), 2.0);
     // Off the axis, in the x > 0 half, with a z rise.
