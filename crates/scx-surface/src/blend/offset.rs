@@ -5,11 +5,14 @@
 //! the round by `d` along it moves support `i` by `sigma_i d` along its own normal, with
 //! `sigma_i = s_0 s_i`, and leaves the ball's centre where it was: the centre is `S_i + s_i r
 //! N_i = S_i' + s_i r' N_i` for the offset supports `S_i' = S_i + sigma_i d N_i` exactly when
-//! `r' = r - s_0 d`. So a circular round of constant radius on analytic supports offsets to
-//! the circular round of radius `r - s_0 d` on the supports' closed-form offsets
-//! ([`Surface::offset`]), with the same sides and spine: every station's centre stays and its
-//! feet move along the normals. That is the identity for every such round, an exact class
-//! or not.
+//! `r' = r - s_0 d`. So a circular round of constant radius offsets to the circular round of
+//! radius `r - s_0 d` on the supports' offsets ([`crate::Surface::offset`]), with the same
+//! sides and spine: every station's centre stays and its feet move along the
+//! normals. That is the identity for every such round, an exact class or not, and on every
+//! support kind: an analytic support's offset is its closed form, a NURBS or procedural
+//! support's the procedural [`Definition::Offset`](crate::Definition::Offset) in the same uv,
+//! whose definition is the exact offset (its net fitted over the support's own box, the
+//! knots' domain or the procedural surface's, within the caller's aim).
 //!
 //! A chord is the identity only across a wedge (both supports' sections lines, in either of
 //! the exact classes): there the chord's distance `l` from the apex is proportional to the
@@ -19,26 +22,29 @@
 //! width across a wedge (by `r' / r`, its radius fixed by the width there).
 //!
 //! Every other blend has no blend for its offset ([`OffsetBlendError::NoIdentity`]): a Gⁿ or
-//! conic section, whose offset is not that section of the offset supports; a chord or chord
-//! width off a wedge, where the radius the offset needs varies along the round; and a NURBS
-//! or procedural support, whose offset is not a surface of its kind (research 80 row `OF2b`).
+//! conic section, whose offset is not that section of the offset supports; and a chord or
+//! chord width off a wedge, where the radius the offset needs varies along the round.
 
 use core::fmt;
 use std::sync::Arc;
 
 use scx_curve::{Curve2, Line2};
+use scx_num::budget::{Budget, Stop};
+use scx_num::domain::Clamp;
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
 use scx_num::vector2d::Vec2;
 
 use super::exact::{Analysis, analyse};
 use super::{Blend, Section, Size, Support};
-use crate::pcurve::SurfaceKind;
-use crate::{OffsetError, Surface, UvMap};
+use crate::{OffsetError, UvMap};
 
 impl Blend {
     /// The blend whose round is this one's offset by `d` along the round's normal (module
     /// docs; the normal is support `0`'s at its foot), its supports the supports' offsets.
+    /// `aim`, the budget and the stop are read only for a NURBS or procedural support, whose
+    /// offset's net is fitted within `aim` over its own box ([`crate::Surface::offset`]); a
+    /// blend on analytic supports offsets in closed form.
     ///
     /// # Errors
     ///
@@ -47,11 +53,18 @@ impl Blend {
     ///   size on the offset supports;
     /// - [`OffsetBlendError::Collapses`] where the offset's radius is zero or less (the round
     ///   has collapsed onto its spine or passed it);
-    /// - [`OffsetBlendError::Support`] where a support's offset collapses or is no surface
-    ///   of its kind ([`Surface::offset`]);
+    /// - [`OffsetBlendError::Support`] where a support's offset collapses, or its definition
+    ///   cannot be made ([`crate::Surface::offset`]: a fold, the fit, the budget, the
+    ///   stop);
     /// - [`OffsetBlendError::RailNotMapped`] where a support's offset moves its parameters
     ///   (a cylinder's arc length) and its rail is not a line, which this does not map.
-    pub fn offset(&self, d: Length) -> Result<Self, OffsetBlendError> {
+    pub fn offset(
+        &self,
+        d: Length,
+        aim: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, OffsetBlendError> {
         let dd = d.mm();
         if !dd.is_finite() {
             return Err(OffsetBlendError::NotFinite { value: dd });
@@ -61,16 +74,6 @@ impl Blend {
             section => {
                 return Err(OffsetBlendError::NoIdentity {
                     cause: NoIdentityCause::Section(section),
-                });
-            }
-        }
-        for (i, s) in self.supports.iter().enumerate() {
-            if matches!(s.surface(), Surface::Nurbs(_) | Surface::Procedural(_)) {
-                return Err(OffsetBlendError::NoIdentity {
-                    cause: NoIdentityCause::Support {
-                        support: i,
-                        surface: SurfaceKind::of(s.surface()),
-                    },
                 });
             }
         }
@@ -93,11 +96,14 @@ impl Blend {
                 Self::scaled(size, &a, section, s0, dd)?
             }
         };
-        let moved = |i: usize, s: &Support| -> Result<Support, OffsetBlendError> {
+        let mut moved = |i: usize, s: &Support| -> Result<Support, OffsetBlendError> {
             let sigma = s0 * s.side().sign();
-            let (surface, map) = s
-                .surface()
-                .offset(Length::from_mm(sigma * dd))
+            let surface = s.surface();
+            // The support's own box: its knots' domain or a procedural surface's (bounded or
+            // periodic); an analytic kind does not read it.
+            let over = surface.domain().working(Clamp::Sample, Clamp::Sample);
+            let (surface, map) = surface
+                .offset(Length::from_mm(sigma * dd), over, aim, budget, stop)
                 .map_err(|cause| OffsetBlendError::Support { support: i, cause })?;
             let rail =
                 mapped(s.rail(), &map).ok_or(OffsetBlendError::RailNotMapped { support: i })?;
@@ -191,13 +197,6 @@ pub enum NoIdentityCause {
     Section(Section),
     /// The size: a circular round's chord width off a wedge.
     Size(Size),
-    /// A support whose offset is no surface of its kind.
-    Support {
-        /// Which support, `0` or `1`.
-        support: usize,
-        /// Its kind.
-        surface: SurfaceKind,
-    },
 }
 
 /// Why a blend has no blend for its offset by a distance ([`Blend::offset`]).

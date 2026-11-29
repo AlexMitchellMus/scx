@@ -756,6 +756,9 @@ version = "0.1.0"
 dependencies = [
  "proptest",
  "scx-num",
+ "scx-nurbs",
+ "scx-planar",
+ "scx-testkit",
 ]
 
 [[package]]
@@ -834,6 +837,7 @@ dependencies = [
  "scx-brep",
  "scx-curve",
  "scx-num",
+ "scx-planar",
  "scx-surface",
  "scx-testkit",
 ]
@@ -904,6 +908,7 @@ dependencies = [
  "scx-brep",
  "scx-check",
  "scx-curve",
+ "scx-make",
  "scx-mass",
  "scx-num",
  "scx-nurbs",
@@ -917,6 +922,7 @@ dependencies = [
 name = "scx-sheetmetal"
 version = "0.1.0"
 dependencies = [
+ "scx-algo",
  "scx-num",
  "scx-planar",
 ]
@@ -987,8 +993,10 @@ version = "0.1.0"
 name = "scx-teeth"
 version = "0.1.0"
 dependencies = [
+ "scx-algo",
  "scx-num",
  "scx-nurbs",
+ "scx-planar",
 ]
 
 [[package]]

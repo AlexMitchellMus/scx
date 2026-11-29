@@ -1,0 +1,260 @@
+// Written for solidcorex. Apache-2.0.
+//! [`interference`] (`BO19`) judged against closed forms: the gap bracket of spheres and
+//! boxes apart holds the distance between them, the depth bracket of spheres and boxes
+//! overlapping holds the penetration (the shortest translation that parts them), and
+//! touching bodies name their contacts: a box on a box and a frustum in a countersink by
+//! their flush patch (its area against the closed form), a sphere on a box by the nearest
+//! points. Operands with no solid region or of another document are refused. The pin has
+//! no such entry, so nothing is ported.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use core::f64::consts::PI;
+
+use scx_bodyq::Chart;
+use scx_boolean::{
+    BooleanError, BooleanRefusal, Contact, Interference, InterferenceRefusal, interference,
+};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, Entity, Operand};
+use scx_curve::{Curve, Line};
+use scx_num::budget::Stop;
+use scx_num::extent1d::Extent1d;
+use scx_num::frame::Frame;
+use scx_num::units::{Length, Resolution};
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Bracket;
+use scx_testkit::bodies::made::{block, cone, countersink, sphere, wire};
+
+fn mm(v: f64) -> Length {
+    Length::from_mm(v)
+}
+
+fn at(x: f64, y: f64, z: f64) -> Frame {
+    Frame::new(
+        Point3::new(x, y, z),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap()
+}
+
+fn ball(c: [f64; 3], r: f64) -> Brep {
+    sphere(&at(c[0], c[1], c[2]), mm(r), &Document::default())
+        .unwrap()
+        .body
+}
+
+fn cuboid(lo: [f64; 3], hi: [f64; 3]) -> Brep {
+    let size = [0, 1, 2].map(|i| mm(hi[i] - lo[i]));
+    block(&at(lo[0], lo[1], lo[2]), size, &Document::default())
+        .unwrap()
+        .body
+}
+
+fn run_in(a: &Brep, b: &Brep, doc: Document) -> Result<Interference, BooleanError> {
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    interference(a, b, &mut cx)
+}
+
+fn run(a: &Brep, b: &Brep) -> Interference {
+    run_in(a, b, Document::default()).unwrap()
+}
+
+/// The bracket holds `want`, to the floating point.
+fn holds(b: Bracket, want: f64) {
+    let slack = 1e-9 * (1.0 + want.abs());
+    assert!(
+        b.lower() <= want + slack && want - slack <= b.upper(),
+        "[{}, {}] does not hold {want}",
+        b.lower(),
+        b.upper()
+    );
+}
+
+fn gap(i: &Interference) -> Bracket {
+    match i {
+        Interference::Apart { gap } => *gap,
+        other => panic!("not apart: {other:?}"),
+    }
+}
+
+fn depth(i: &Interference) -> Bracket {
+    match i {
+        Interference::Overlap { depth } => *depth,
+        other => panic!("not overlapping: {other:?}"),
+    }
+}
+
+fn contacts(i: Interference) -> Vec<Contact> {
+    match i {
+        Interference::Touch { at } => at,
+        other => panic!("not touching: {other:?}"),
+    }
+}
+
+fn dist(p: [f64; 3], q: [f64; 3]) -> f64 {
+    let d = [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+}
+
+/// Two spheres apart: the gap is the distance between centres less the radii, along an
+/// axis and slantwise, either way round.
+#[test]
+fn spheres_apart_bracket_their_distance() {
+    let a = ball([0.0; 3], 1.0);
+    for c in [[4.0, 0.0, 0.0], [2.0, 2.5, -1.5], [0.0, 0.0, 3.01]] {
+        let b = ball(c, 2.0);
+        let want = dist([0.0; 3], c) - 3.0;
+        holds(gap(&run(&a, &b)), want);
+        holds(gap(&run(&b, &a)), want);
+    }
+}
+
+/// Two spheres overlapping: the penetration is the radii less the distance between
+/// centres, and one inside the other must travel the radii plus the distance's shortfall
+/// (`r1 + r2 - d` both ways). Along an axis with equal radii the bracket is the point to
+/// within a few coincidences.
+#[test]
+fn spheres_overlapping_bracket_their_penetration() {
+    let a = ball([0.0; 3], 1.0);
+    let b = ball([1.5, 0.0, 0.0], 1.0);
+    let d = depth(&run(&a, &b));
+    holds(d, 0.5);
+    assert!(d.width() < 1e-4, "{d:?}");
+    for (c, r) in [
+        ([1.0, 1.0, 0.5], 2.0),
+        ([0.0, 0.0, 2.5], 2.0),
+        ([0.3, 0.0, 0.0], 3.0),
+    ] {
+        let b = ball(c, r);
+        let want = 1.0 + r - dist([0.0; 3], c);
+        let d = depth(&run(&a, &b));
+        holds(d, want);
+        assert!(d.lower() > 0.0, "{d:?}");
+        holds(depth(&run(&b, &a)), want);
+    }
+}
+
+/// Boxes apart face to face and edge to edge: the gap is the distance between them.
+#[test]
+fn boxes_apart_bracket_their_distance() {
+    let a = cuboid([0.0; 3], [1.0; 3]);
+    let face = cuboid([2.5, 0.2, 0.2], [3.0, 0.8, 0.8]);
+    holds(gap(&run(&a, &face)), 1.5);
+    let edge = cuboid([2.0, 2.0, 0.0], [3.0, 3.0, 1.0]);
+    holds(gap(&run(&a, &edge)), 2.0_f64.sqrt());
+    let corner = cuboid([2.0, 3.0, 4.0], [3.0, 4.0, 5.0]);
+    holds(gap(&run(&corner, &a)), (1.0 + 4.0 + 9.0_f64).sqrt());
+}
+
+/// Boxes square to the axes overlapping: the penetration is the least push along an axis,
+/// and the bracket is that point to within a few coincidences.
+#[test]
+fn boxes_overlapping_bracket_their_penetration() {
+    let a = cuboid([0.0; 3], [2.0; 3]);
+    for (lo, hi, want) in [
+        ([1.5, 0.5, -1.0], [3.5, 1.5, 3.0], 0.5),
+        ([0.5, 0.5, 0.5], [1.5, 1.5, 1.5], 1.5),
+        ([-1.0, -1.0, 1.25], [3.0, 3.0, 4.0], 0.75),
+    ] {
+        let b = cuboid(lo, hi);
+        let d = depth(&run(&a, &b));
+        holds(d, want);
+        assert!(d.width() < 1e-4, "{d:?}");
+        holds(depth(&run(&b, &a)), want);
+    }
+}
+
+/// A box resting on a box: one flush patch, the top of the lower on the bottom of the
+/// upper, of the overlap's area.
+#[test]
+fn a_box_on_a_box_touches_over_their_overlap() {
+    let a = cuboid([0.0; 3], [2.0, 2.0, 1.0]);
+    let b = cuboid([0.5, 0.5, 1.0], [1.5, 3.0, 2.0]);
+    for (x, y) in [(&a, &b), (&b, &a)] {
+        let at = contacts(run(x, y));
+        assert_eq!(at.len(), 1, "{at:?}");
+        let Contact::Flush(f) = &at[0] else {
+            panic!("not flush: {at:?}");
+        };
+        assert!((f.area - 1.5).abs() < 1e-9, "{f:?}");
+        assert!(matches!(f.chart, Chart::Plane { .. }), "{f:?}");
+    }
+}
+
+/// A sphere resting on a box touches at a point: the nearest points, at the box's top.
+#[test]
+fn a_sphere_on_a_box_touches_at_a_point() {
+    let a = cuboid([0.0; 3], [2.0, 2.0, 1.0]);
+    let b = ball([1.0, 0.7, 2.0], 1.0);
+    let at = contacts(run(&a, &b));
+    assert_eq!(at.len(), 1, "{at:?}");
+    let Contact::Near(w) = at[0] else {
+        panic!("not a point contact: {at:?}");
+    };
+    for p in [w.a.point, w.b.point] {
+        assert!(dist([p.x, p.y, p.z], [1.0, 0.7, 1.0]) < 1e-5, "{w:?}");
+    }
+    assert!(matches!(w.a.entity, Entity::Face(_)), "{w:?}");
+}
+
+/// A frustum in a countersink of its radii touches over its wall, `pi (r0 + r1)` times the
+/// slant; raised by `h` it stands off by `h` times the cone's sine across the walls, and
+/// lowered by `h` it overlaps by `h`.
+#[test]
+fn a_frustum_in_a_countersink_touches_over_its_wall() {
+    let doc = Document::default();
+    let sink = countersink(&Frame::WORLD, [mm(1.0), mm(2.0)], mm(2.0), mm(4.0), &doc).unwrap();
+    let frustum = |z: f64| cone(&at(0.0, 0.0, z), [mm(1.0), mm(2.0)], mm(2.0), &doc).unwrap();
+    let seated = frustum(0.0);
+    let at = contacts(run(&sink.body, &seated.body));
+    assert_eq!(at.len(), 1, "{at:?}");
+    let Contact::Flush(f) = &at[0] else {
+        panic!("not flush: {at:?}");
+    };
+    assert_eq!(f.a, sink.faces.seat);
+    assert!(matches!(f.chart, Chart::Cone { .. }), "{f:?}");
+    assert!((f.area - 3.0 * PI * 5.0_f64.sqrt()).abs() < 1e-6, "{f:?}");
+    // the walls lie 0.5 / 2 apart radially at a slope of 1 in 2: sine 1 / sqrt 5
+    holds(
+        gap(&run(&sink.body, &frustum(0.5).body)),
+        0.25 * 2.0 / 5.0_f64.sqrt(),
+    );
+    // lifting it 0.5 seats it again; no shorter push parts two nested cones
+    holds(depth(&run(&sink.body, &frustum(-0.5).body)), 0.5);
+}
+
+/// A wire has no interior: refused, naming the operand. So is a body of another
+/// document.
+#[test]
+fn operands_with_no_solid_or_of_another_document_are_refused() {
+    let doc = Document::default();
+    let line = Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let w = wire(&Curve::Line(line), Extent1d::new(0.0, 1.0).unwrap(), &doc).unwrap();
+    let a = cuboid([0.0; 3], [1.0; 3]);
+    for (x, y, operand) in [(&w, &a, 0), (&a, &w, 1)] {
+        let err = run_in(x, y, doc).unwrap_err();
+        assert_eq!(
+            err,
+            BooleanError::Refused(BooleanRefusal::Interference(InterferenceRefusal::NotSolid(
+                Operand::from_raw(operand)
+            )))
+        );
+        assert_eq!(err.name(), "interference_refused");
+    }
+    let other = Document::with_resolution(Resolution::new(mm(1e-4)).unwrap());
+    let err = run_in(&a, &a, other).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            BooleanError::Refused(BooleanRefusal::OtherDocument { .. })
+        ),
+        "{err:?}"
+    );
+}

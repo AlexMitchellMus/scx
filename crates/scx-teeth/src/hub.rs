@@ -7,7 +7,8 @@
 // and the teeth count from one; the length caps (`MAX_LENGTH`) and the teeth cap are gone,
 // the geometric refusals deciding, and a size beyond the doubles is `Overflow`. The roll's
 // `max(0.0)` is gone: the radii it takes are at or above the base circle by the checks before
-// it. `hub_for` (the hub numbers from a shaft and a fit) is TE3's.
+// it. `hub_for` (TE3) drops the pin's slack `1 + 1e-12` on the rounds' reach and its caps (hub
+// addendum up to 5 modules, lengths up to `MAX_LENGTH`).
 //! [`HubSpaces`]: the numbers of a hub's (broached) involute spaces, and [`HubForm`], the
 //! space worked out from them in closed form.
 
@@ -16,9 +17,10 @@ use core::f64::consts::PI;
 use scx_num::fmath;
 
 use crate::error::{Quantity, TeethError, TeethRefusal, above, refused, within};
+use crate::involute::roll_angle;
+use crate::outline::{HubTooth, Outline};
 use crate::piece::HubFlank;
-use crate::rack::{Base, base, extent, finite};
-use crate::series::roll_angle;
+use crate::rack::{Base, RackCut, base, extent, finite};
 
 /// The spaces of a hub that fits a splined shaft: involute flanks inward from the tips of its
 /// teeth (the minor radius) to rounds at its roots (the major radius).
@@ -184,4 +186,96 @@ impl HubForm {
     pub const fn flank(&self) -> HubFlank {
         self.flank
     }
+
+    /// The outline of the hub: one tooth from the middle of a hub tooth to the middle of the
+    /// next, counter-clockwise: the half tip arc, the lower flank, the lower root round, the
+    /// root arc, the upper root round, the upper flank, the half tip arc (no rounds where the
+    /// corners are sharp, no root arc where the rounds meet). Repeated `z` times by exact
+    /// rotation.
+    ///
+    /// # Errors
+    /// [`TeethRefusal::Overflow`] where an end of a piece, or the gap at a join, is beyond the
+    /// doubles.
+    pub fn outline(&self) -> Result<Outline, TeethError> {
+        let tooth = HubTooth {
+            flank: self.flank,
+            minor: self.minor,
+            major: self.major,
+            rho: self.rho,
+            centre_radius: self.centre_radius,
+            centre_angle: self.centre_angle,
+            z: self.base.z,
+        };
+        Outline::new(self.base.teeth, tooth.pieces())
+    }
+}
+
+/// How a hub fits its shaft ([`hub_for`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HubFit {
+    /// The play between the flanks, both sides together, as an arc on the pitch circle. At
+    /// least 0.
+    pub side_clearance: f64,
+    /// How far the hub's teeth reach inward from the pitch circle, in modules.
+    pub hub_addendum: f64,
+    /// The gap between the shaft's tips and the hub's roots. At least 0.
+    pub tip_clearance: f64,
+    /// The radius of the rounds at the hub's root corners ([`HubSpaces::fillet_radius`]).
+    pub hub_fillet_radius: f64,
+    /// The least gap kept between the hub's tips and the radius where the shaft's flanks
+    /// begin ([`RackCut::form_radius`]). At least 0.
+    pub form_clearance: f64,
+}
+
+/// The hub that fits `shaft` as `fit` says: the shaft's flanks moved apart by the side
+/// clearance (`space_width = s + side`, so on every radius each hub flank is `side/(2r)` turned
+/// from the shaft's, the same involute), roots `tip_clearance` beyond the shaft's tips, and
+/// tips `hub_addendum` modules inside the pitch circle, on the shaft's flanks clear of its root
+/// fillets by at least the form clearance.
+///
+/// # Errors
+/// [`TeethError::Refused`] naming the number out of range, [`TeethRefusal::HubReachesFillet`]
+/// where the tips come nearer the shaft's root fillets than the form clearance,
+/// [`TeethRefusal::HubRoundsReachTips`] where, with the hub turned on the shaft as far as
+/// the side clearance lets it (half of it either way), a root round would reach a tip corner
+/// of the shaft, and the refusals of [`HubSpaces::form`].
+pub fn hub_for(shaft: &RackCut, fit: &HubFit) -> Result<HubSpaces, TeethError> {
+    let side = within(Quantity::SideClearance, fit.side_clearance, 0.0, f64::MAX)?;
+    let reach = within(Quantity::HubAddendum, fit.hub_addendum, -f64::MAX, f64::MAX)?;
+    let tip = within(Quantity::TipClearance, fit.tip_clearance, 0.0, f64::MAX)?;
+    let form = within(Quantity::FormClearance, fit.form_clearance, 0.0, f64::MAX)?;
+    let minor = shaft.pitch_radius() - reach * shaft.module();
+    let spaces = HubSpaces {
+        module: shaft.module(),
+        teeth: shaft.teeth(),
+        pressure_angle: shaft.pressure_angle(),
+        space_width: shaft.tooth_thickness() + side,
+        minor_radius: minor,
+        major_radius: shaft.tip_radius() + tip,
+        fillet_radius: fit.hub_fillet_radius,
+    };
+    let lowest = shaft.form_radius() + form;
+    finite(&[minor, lowest, spaces.space_width, spaces.major_radius])?;
+    if minor < lowest {
+        return Err(refused(TeethRefusal::HubReachesFillet));
+    }
+    let f = spaces.form()?;
+    // Beyond the hub's form radius its space narrows into the root rounds; the shaft's tip
+    // corners, its points nearest them there, must stay inside the space.
+    let ra = shaft.tip_radius();
+    if f.rho > 0.0 && ra > f.form_radius() {
+        let c = f.centre_radius;
+        // Where the round's circle crosses the tip circle, seen from the axis: the angle at
+        // the axis of the triangle axis, centre, crossing (law of cosines).
+        let cos_reach = (ra * ra + c * c - f.rho * f.rho) / (2.0 * ra * c);
+        finite(&[cos_reach])?;
+        let reach = fmath::acos(cos_reach.clamp(-1.0, 1.0));
+        // Turned on the shaft as far as it goes, the flanks touching, a tip corner stands
+        // `side / (2r)` nearer a round.
+        let turned = side / (2.0 * f.base.r);
+        if shaft.tip_half_angle() + turned > f.centre_angle + reach {
+            return Err(refused(TeethRefusal::HubRoundsReachTips));
+        }
+    }
+    Ok(spaces)
 }

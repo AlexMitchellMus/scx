@@ -588,6 +588,7 @@ pub fn run_case(case: &Case) -> Row {
         &b.extent,
         acc,
         res,
+        scx_num::units::coincident(res, acc[0], acc[1]),
         &mut budget,
         &stop,
     );

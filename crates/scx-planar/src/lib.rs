@@ -26,12 +26,15 @@
 //! intervals rounded outward over the band of radii an arc's two ends allow. There is no
 //! fixed epsilon: the one length is the caller's resolution.
 
+mod arc_conversion;
 mod boolean;
+mod bounds;
 mod cert;
 mod contact;
 mod cross;
 mod ellipse_arc;
 pub mod error;
+mod fit;
 mod join;
 mod offset;
 mod polyline;
@@ -39,12 +42,24 @@ mod profile;
 mod recognition;
 mod region;
 mod segment;
+mod transform;
 mod winding;
 
+pub use arc_conversion::{
+    BulgeError, EllipseSupport, MAX_PATH_ITEMS, PathCause, PathRefusal, PathShape, PathStyle,
+    PieceRef, PlanarPath, Quantity, ScalarEncoding, Vertex, admit_path, admit_piece,
+    arc_fields_finite, axis_nonzero, bulge_arc, bulged_edge_points, distinct_degrees,
+    ellipse_support, exact_piece, finite_degrees, finite_span, path_shapes, recognized_path,
+};
 pub use boolean::{Atom, Bbox, RegionBooleanError, RegionOp, RegionPiece, boolean, point_on};
+pub use bounds::{
+    Bounds, BoundsCause, BoundsRefusal, bulged_bounds, ellipse_bounds, point_bounds,
+    supporting_circle,
+};
 pub use cross::{CrossError, Crossings, Curve2, Meet, Overlap, Pending, Which, crossings};
 pub use ellipse_arc::{EllipseArc2, EllipseArcError};
 pub use error::{Degenerate, LoopId, PlanarError, SegmentRef};
+pub use fit::{FitError, FitOptions, Fitted, FittedPath, fit_path, fit_piece};
 pub use join::{
     Chain, EndRef, Join, JoinError, Joined, Member, PieceEnd, Simplified, join, simplify,
 };
@@ -60,3 +75,7 @@ pub use recognition::{
 pub use region::{Loop, Place, Region};
 pub use scx_num::frame::Sense;
 pub use segment::Segment;
+pub use transform::{
+    chord_coordinates, scale_point, scale_value, scaled_axis, scaled_positive, transform_anchor,
+    transformed_point,
+};
