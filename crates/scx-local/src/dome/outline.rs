@@ -60,8 +60,8 @@ pub(super) struct Outline {
 
 /// Reads the outline of `face`, which must be a planar face of one loop between a solid and a
 /// void.
-pub(super) fn read(body: &Brep, face: FaceId) -> Result<Outline, super::DomeError> {
-    let f = body.face(face).ok_or(DomeRefusal::NoSuchFace)?;
+pub(super) fn read(body: &Brep, face: FaceId) -> Result<Outline, crate::LocalError> {
+    let f = body.face(face).ok_or(crate::LocalRefusal::NoFace(face))?;
     let Surface::Plane(plane) = f.surface() else {
         return Err(DomeRefusal::NotPlanar.into());
     };
@@ -195,7 +195,7 @@ fn circle_about(body: &Brep, edge: EdgeId, centre: [f64; 3]) -> Option<f64> {
 fn centre_of(
     pieces: &[Piece],
     frame: &scx_num::frame::Frame,
-) -> Result<[f64; 3], super::DomeError> {
+) -> Result<[f64; 3], crate::LocalError> {
     let first = pieces
         .first()
         .and_then(|p| p.run.points().first().copied())

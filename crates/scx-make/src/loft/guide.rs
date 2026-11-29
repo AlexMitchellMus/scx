@@ -39,6 +39,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_nurbs::{CompatibleCurves, NurbsCurve};
+use scx_nurbs_surface::skin::Skinned;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::certificate::{Node, SpanBound, span_bound};
 
@@ -144,15 +145,31 @@ pub fn loft_guided(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Made<LoftFaces>, MakeError> {
+    check_tolerance(tolerance, doc)?;
+    let plan = Plan::new(sections, how, *doc, budget, stop)?;
+    guided(&plan, guides, tolerance, *doc, budget, stop)
+}
+
+/// Refuses a `tolerance` below the document's resolution.
+pub(super) fn check_tolerance(tolerance: Accuracy, doc: &Document) -> Result<(), LoftError> {
     let tol = tolerance.length().mm();
     if tol.is_nan() || tol < doc.resolution().zone().mm() {
-        return Err(LoftError::Refused(LoftRefusal::Tolerance { value: tol }).into());
+        return Err(LoftError::Refused(LoftRefusal::Tolerance { value: tol }));
     }
-    let plan = Plan::new(sections, how, *doc, budget, stop)?;
-    let rails = guides.rails();
-    let n = plan.pieces() as f64;
+    Ok(())
+}
+
+/// The loft of `plan` held to `guides` ([`loft_guided`] past its checks).
+pub(super) fn guided(
+    plan: &Plan,
+    guides: &dyn Guides,
+    tolerance: Accuracy,
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Made<LoftFaces>, MakeError> {
     let count = plan.v.len();
-    let mut wires: Vec<Held> = Vec::with_capacity(count);
+    let mut start = Vec::with_capacity(count);
     for (k, &v) in plan.v.iter().enumerate() {
         let curve = plan
             .curves
@@ -163,74 +180,24 @@ pub fn loft_guided(
         } else {
             (k, 0.0)
         };
-        let at = WireAt::Section(k);
-        let nodes = checked(guides, rails, &curve, at, k, n)?;
-        wires.push(Held {
-            curve,
-            place,
-            v,
-            nodes,
-        });
+        start.push(Start { curve, place, v });
     }
-    let (skinned, spans) = loop {
-        let curves: Vec<NurbsCurve<3>> = wires.iter().map(|w| w.curve.clone()).collect();
-        let compatible = CompatibleCurves::from_curves(&curves).map_err(LoftError::from)?;
-        let v: Vec<f64> = wires.iter().map(|w| w.v).collect();
-        let skinned = plan.skin(&compatible, &v)?;
-        let spans = certify(&skinned.surface, rails, &wires, tolerance, budget, stop)?;
-        let mut failing: Vec<usize> = spans
-            .iter()
-            .filter(|s| !within(s.bound, tol))
-            .map(|s| s.wires[0])
-            .collect();
-        failing.dedup();
-        if failing.is_empty() || wires.len() >= MAX_WIRES {
-            break (skinned, spans);
-        }
-        failing.truncate(MAX_WIRES - wires.len());
-        let mut added = Vec::with_capacity(failing.len());
-        for &i in &failing {
-            let (Some(a), Some(b)) = (wires.get(i), wires.get(i + 1)) else {
-                return Err(LoftError::Defect(LoftDefect::Matching).into());
-            };
-            let span = a.place.0;
-            let f_end = if b.place.0 == span { b.place.1 } else { 1.0 };
-            let f = (a.place.1 + f_end) / 2.0;
-            let v = (a.v + b.v) / 2.0;
-            let row = skinned
-                .surface
-                .iso(ParamAxis::V, v)
-                .map_err(LoftError::from)?;
-            let curve = guides.station(span, f, &row)?;
-            let wire = i + 1 + added.len();
-            if curve.degree() != row.degree() || curve.knots() != row.knots() {
-                return Err(LoftError::Refused(LoftRefusal::Guide { wire }).into());
-            }
-            let at = WireAt::Station { span, f };
-            let nodes = checked(guides, rails, &curve, at, wire, n)?;
-            added.push(Held {
-                curve,
-                place: (span, f),
-                v,
-                nodes,
-            });
-        }
-        wires.extend(added);
-        wires.sort_by(|x, y| x.v.total_cmp(&y.v));
-    };
-    let (body, faces) = plan.body(*doc, &skinned.surface)?;
+    let skin = |wires: &CompatibleCurves<3>, v: &[f64]| plan.skin(wires, v);
+    let done = rounds(
+        start,
+        plan.pieces() as f64,
+        guides,
+        tolerance,
+        &skin,
+        budget,
+        stop,
+    )?;
+    let (body, faces) = plan.body(doc, &done.skinned.surface)?;
     let mut worst: Vec<Option<f64>> = vec![None; faces.walls.len()];
-    for s in spans.iter().filter(|s| !within(s.bound, tol)) {
-        let SpanBound::Bounded(x) = s.bound else {
-            return Err(LoftError::Unbounded {
-                rail: s.rail,
-                span: s.wires[0],
-            }
-            .into());
-        };
+    for (s, x) in unproved(&done.spans, tolerance.length().mm())? {
         for j in crossed(s.nodes, faces.walls.len()) {
             if let Some(w) = worst.get_mut(j) {
-                *w = Some(w.map_or(x.mm(), |y| y.max(x.mm())));
+                *w = Some(w.map_or(x, |y| y.max(x)));
             }
         }
     }
@@ -251,13 +218,122 @@ pub fn loft_guided(
             end: faces.end,
             walls: faces.walls,
             certificate: LoftCertificate {
-                through: skinned.through,
-                wires: wires.len(),
-                spans,
+                through: done.skinned.through,
+                wires: done.wires,
+                spans: done.spans,
                 raised,
             },
         },
     })
+}
+
+/// A first wire of the loop: wire `k` is [`WireAt::Section`]`(k)`.
+pub(super) struct Start {
+    pub(super) curve: NurbsCurve<3>,
+    /// The span and share it is at, the last at its span's end.
+    pub(super) place: (usize, f64),
+    pub(super) v: f64,
+}
+
+/// What the loop ends with.
+pub(super) struct Rounds {
+    /// The last skin.
+    pub(super) skinned: Skinned<3>,
+    /// The wires it is through.
+    pub(super) wires: usize,
+    /// Every rail's bound on every span of it.
+    pub(super) spans: Vec<RailSpan>,
+}
+
+/// The [module](self)'s loop from the wires `start` (on `u` in `[0, n]`), each round's skin
+/// made by `skin`.
+pub(super) fn rounds(
+    start: Vec<Start>,
+    n: f64,
+    guides: &dyn Guides,
+    tolerance: Accuracy,
+    skin: &dyn Fn(&CompatibleCurves<3>, &[f64]) -> Result<Skinned<3>, LoftError>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Rounds, LoftError> {
+    let tol = tolerance.length().mm();
+    let rails = guides.rails();
+    let mut wires: Vec<Held> = Vec::with_capacity(start.len());
+    for (k, s) in start.into_iter().enumerate() {
+        let nodes = checked(guides, rails, &s.curve, WireAt::Section(k), k, n)?;
+        wires.push(Held {
+            curve: s.curve,
+            place: s.place,
+            v: s.v,
+            nodes,
+        });
+    }
+    loop {
+        let curves: Vec<NurbsCurve<3>> = wires.iter().map(|w| w.curve.clone()).collect();
+        let compatible = CompatibleCurves::from_curves(&curves)?;
+        let v: Vec<f64> = wires.iter().map(|w| w.v).collect();
+        let skinned = skin(&compatible, &v)?;
+        let spans = certify(&skinned.surface, rails, &wires, tolerance, budget, stop)?;
+        let mut failing: Vec<usize> = spans
+            .iter()
+            .filter(|s| !within(s.bound, tol))
+            .map(|s| s.wires[0])
+            .collect();
+        failing.dedup();
+        if failing.is_empty() || wires.len() >= MAX_WIRES {
+            return Ok(Rounds {
+                skinned,
+                wires: wires.len(),
+                spans,
+            });
+        }
+        failing.truncate(MAX_WIRES - wires.len());
+        let mut added = Vec::with_capacity(failing.len());
+        for &i in &failing {
+            let (Some(a), Some(b)) = (wires.get(i), wires.get(i + 1)) else {
+                return Err(LoftError::Defect(LoftDefect::Matching));
+            };
+            let span = a.place.0;
+            let f_end = if b.place.0 == span { b.place.1 } else { 1.0 };
+            let f = (a.place.1 + f_end) / 2.0;
+            let v = (a.v + b.v) / 2.0;
+            let row = skinned.surface.iso(ParamAxis::V, v)?;
+            let curve = guides.station(span, f, &row)?;
+            let wire = i + 1 + added.len();
+            if curve.degree() != row.degree() || curve.knots() != row.knots() {
+                return Err(LoftError::Refused(LoftRefusal::Guide { wire }));
+            }
+            let at = WireAt::Station { span, f };
+            let nodes = checked(guides, rails, &curve, at, wire, n)?;
+            added.push(Held {
+                curve,
+                place: (span, f),
+                v,
+                nodes,
+            });
+        }
+        wires.extend(added);
+        wires.sort_by(|x, y| x.v.total_cmp(&y.v));
+    }
+}
+
+/// The spans of `spans` not proved within `tol`, each with its bound in mm.
+///
+/// # Errors
+///
+/// [`LoftError::Unbounded`] for a span with no bound.
+pub(super) fn unproved(spans: &[RailSpan], tol: f64) -> Result<Vec<(&RailSpan, f64)>, LoftError> {
+    spans
+        .iter()
+        .filter(|s| !within(s.bound, tol))
+        .map(|s| match s.bound {
+            SpanBound::Bounded(x) => Ok((s, x.mm())),
+            _ => Err(LoftError::Unbounded {
+                rail: s.rail,
+                span: s.wires[0],
+            }),
+        })
+        .collect()
 }
 
 /// Whether `bound` is proved within `tol`.

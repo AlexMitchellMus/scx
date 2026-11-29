@@ -1,15 +1,22 @@
 // Written for solidcorex. Apache-2.0.
 //! [`LocalError`]: why a local operation did not finish, in 01 §5.1's shape (research 78 §2.6).
 //!
+//! One error for the crate: every operation returns it. Causes every operation can meet
+//! (another document, no such face, a full table, a refused curve) are its own variants; an
+//! operation's own causes are its nested enum ([`DomeRefusal`], [`ReplaceUnsupported`], ...).
 //! A cause's kind is computed from its variant, never stored. No variant carries a solver
 //! status number.
 
 use core::fmt;
 
-use scx_brep::{Absent, EdgeId, FaceId, FinishCause, TableFull};
+use scx_brep::{Absent, EdgeId, FaceId, FinishCause, PcurveWriteError, TableFull};
+use scx_curve::CurveError;
 use scx_make::MakeError;
 use scx_num::error::ErrorKind;
+use scx_surface::SurfaceError;
 
+use crate::dome::{DomeDefect, DomeRefusal, DomeUnsupported};
+use crate::replace::{ReplaceRefusal, ReplaceUnsupported};
 use crate::untrim::LoopId;
 
 /// Why a local operation did not finish.
@@ -22,10 +29,12 @@ pub enum LocalError {
     Unsupported(LocalCause),
     /// A stage of the operation failed its own exact postcondition: a bug.
     Defect(LocalDefect),
+    /// The caller's stop flag was set.
+    Stopped,
 }
 
 /// Why the input was refused. Each is checkable before the call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LocalRefusal {
     /// The body was finished under another resolution than the operation's document.
@@ -47,6 +56,10 @@ pub enum LocalRefusal {
     NoOuterLoop(FaceId),
     /// The holes named leave the face as it is and no outer boundary was asked for.
     NothingToUntrim(FaceId),
+    /// A face or height the dome cannot take.
+    Dome(DomeRefusal),
+    /// New surfaces the body cannot be closed around.
+    Replace(ReplaceRefusal),
 }
 
 /// Valid input this build cannot do.
@@ -69,6 +82,10 @@ pub enum LocalCause {
         /// An edge of its outer loop that another face uses.
         edge: EdgeId,
     },
+    /// A dome this build does not make.
+    Dome(DomeUnsupported),
+    /// A replacement this build does not make.
+    Replace(ReplaceUnsupported),
 }
 
 /// A fault of the operation itself, detected.
@@ -85,16 +102,91 @@ pub enum LocalDefect {
     Boundary,
     /// `Draft::finish` refused the result.
     Finish(FinishCause),
+    /// A curve was refused.
+    Curve(CurveError),
+    /// A surface query was refused.
+    Surface(SurfaceError),
+    /// A face's pcurves could not be written.
+    Pcurves(PcurveWriteError),
+    /// The body has no box.
+    NoBox,
+    /// A part of the dome failed.
+    Dome(DomeDefect),
 }
 
 impl LocalError {
-    /// The kind: [`ErrorKind::Refused`], [`ErrorKind::Unsupported`] or [`ErrorKind::Defect`].
+    /// The kind: [`ErrorKind::Refused`], [`ErrorKind::Unsupported`], [`ErrorKind::Defect`]
+    /// or [`ErrorKind::Cancelled`].
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Refused(_) => ErrorKind::Refused,
             Self::Unsupported(_) => ErrorKind::Unsupported,
             Self::Defect(_) => ErrorKind::Defect,
+            Self::Stopped => ErrorKind::Cancelled,
+        }
+    }
+}
+
+impl From<LocalRefusal> for LocalError {
+    fn from(r: LocalRefusal) -> Self {
+        Self::Refused(r)
+    }
+}
+
+impl From<LocalCause> for LocalError {
+    fn from(c: LocalCause) -> Self {
+        Self::Unsupported(c)
+    }
+}
+
+impl From<LocalDefect> for LocalError {
+    fn from(d: LocalDefect) -> Self {
+        Self::Defect(d)
+    }
+}
+
+impl From<DomeRefusal> for LocalError {
+    fn from(r: DomeRefusal) -> Self {
+        Self::Refused(LocalRefusal::Dome(r))
+    }
+}
+
+impl From<DomeUnsupported> for LocalError {
+    fn from(u: DomeUnsupported) -> Self {
+        Self::Unsupported(LocalCause::Dome(u))
+    }
+}
+
+impl From<DomeDefect> for LocalError {
+    fn from(d: DomeDefect) -> Self {
+        Self::Defect(LocalDefect::Dome(d))
+    }
+}
+
+impl From<ReplaceRefusal> for LocalError {
+    fn from(r: ReplaceRefusal) -> Self {
+        Self::Refused(LocalRefusal::Replace(r))
+    }
+}
+
+impl From<ReplaceUnsupported> for LocalError {
+    fn from(u: ReplaceUnsupported) -> Self {
+        Self::Unsupported(LocalCause::Replace(u))
+    }
+}
+
+impl From<CurveError> for LocalError {
+    fn from(e: CurveError) -> Self {
+        Self::Defect(LocalDefect::Curve(e))
+    }
+}
+
+impl From<SurfaceError> for LocalError {
+    fn from(e: SurfaceError) -> Self {
+        match e {
+            SurfaceError::Stopped => Self::Stopped,
+            e => Self::Defect(LocalDefect::Surface(e)),
         }
     }
 }
@@ -149,7 +241,20 @@ impl fmt::Display for LocalError {
                     "{face}: its outer boundary edge {edge} is shared with another face"
                 )
             }
+            Self::Refused(LocalRefusal::Dome(r)) => write!(f, "dome refused: {r}"),
+            Self::Refused(LocalRefusal::Replace(r)) => write!(f, "replace refused: {r:?}"),
+            Self::Unsupported(LocalCause::Dome(DomeUnsupported::Unproven { edge, limit })) => {
+                write!(
+                    f,
+                    "the outline's star shape was not decided on edge {edge} within {limit} subdivisions"
+                )
+            }
+            Self::Unsupported(LocalCause::Dome(u)) => write!(f, "dome not supported: {u:?}"),
+            Self::Unsupported(LocalCause::Replace(u)) => {
+                write!(f, "replace not supported: {u:?}")
+            }
             Self::Defect(d) => write!(f, "defect: {d:?}"),
+            Self::Stopped => f.write_str("stopped"),
         }
     }
 }

@@ -24,7 +24,9 @@ use core::f64::consts::{FRAC_PI_2, PI};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
-use scx_local::{DomeError, DomeRefusal, DomeShape, DomeUnsupported, Profile, dome};
+use scx_local::{
+    DomeRefusal, DomeShape, DomeUnsupported, LocalCause, LocalError, LocalRefusal, Profile, dome,
+};
 use scx_make::{Bound, Span, block, cylinder, extrude, face};
 use scx_mass::{MassSpec, RelAccuracy, face_area, mass};
 use scx_num::budget::{Budget, Stop};
@@ -52,7 +54,7 @@ fn plain() -> Frame {
     .unwrap()
 }
 
-fn run(body: &Brep, face: FaceId, h: f64, shape: DomeShape) -> Result<Brep, DomeError> {
+fn run(body: &Brep, face: FaceId, h: f64, shape: DomeShape) -> Result<Brep, LocalError> {
     let doc = doc();
     let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
@@ -310,7 +312,12 @@ fn a_bottom_face_domes_downward_along_its_outward_normal() {
 fn a_dome_on_a_non_planar_face_is_refused() {
     let (b, _, wall) = the_cylinder();
     let err = run(&b, wall, 2.0, outward()).err();
-    assert_eq!(err, Some(DomeError::Refused(DomeRefusal::NotPlanar)));
+    assert_eq!(
+        err,
+        Some(LocalError::Refused(LocalRefusal::Dome(
+            DomeRefusal::NotPlanar
+        )))
+    );
 }
 
 #[test]
@@ -320,7 +327,10 @@ fn a_dome_on_a_face_with_a_hole_is_refused() {
     let r = Region::new(outer, vec![hole], doc().resolution()).unwrap();
     let made = extrude(&r, &plain(), Span::new(mm(0.0), mm(10.0)), &doc()).unwrap();
     let err = run(&made.body, made.faces.end, 4.0, outward()).err();
-    assert_eq!(err, Some(DomeError::Refused(DomeRefusal::Holes)));
+    assert_eq!(
+        err,
+        Some(LocalError::Refused(LocalRefusal::Dome(DomeRefusal::Holes)))
+    );
 }
 
 #[test]
@@ -349,7 +359,12 @@ fn a_teardrop_top_domed_matches_two_thirds_a_h() {
 fn a_dome_on_an_outline_the_centroid_does_not_see_round_is_refused() {
     let (b, top) = prism(u_shape(), 10.0);
     let err = run(&b, top, 4.0, outward()).err();
-    assert_eq!(err, Some(DomeError::Refused(DomeRefusal::NotStar)));
+    assert_eq!(
+        err,
+        Some(LocalError::Refused(LocalRefusal::Dome(
+            DomeRefusal::NotStar
+        )))
+    );
 }
 
 #[test]
@@ -359,7 +374,9 @@ fn a_dome_height_that_is_not_positive_or_finite_is_refused() {
         let err = run(&b, top, h, outward()).err();
         assert_eq!(
             err,
-            Some(DomeError::Refused(DomeRefusal::NonPositiveHeight)),
+            Some(LocalError::Refused(LocalRefusal::Dome(
+                DomeRefusal::NonPositiveHeight
+            ))),
             "h {h}"
         );
     }
@@ -367,7 +384,9 @@ fn a_dome_height_that_is_not_positive_or_finite_is_refused() {
         let err = run(&b, top, h, outward()).err();
         assert_eq!(
             err,
-            Some(DomeError::Refused(DomeRefusal::NonFiniteHeight)),
+            Some(LocalError::Refused(LocalRefusal::Dome(
+                DomeRefusal::NonFiniteHeight
+            ))),
             "h {h}"
         );
     }
@@ -379,7 +398,9 @@ fn a_spherical_dome_needs_a_circular_face() {
     let err = run(&b, top, 4.0, DomeShape::Outward(Profile::Spherical)).err();
     assert_eq!(
         err,
-        Some(DomeError::Refused(DomeRefusal::SphericalNeedsCircle))
+        Some(LocalError::Refused(LocalRefusal::Dome(
+            DomeRefusal::SphericalNeedsCircle
+        )))
     );
 }
 
@@ -387,7 +408,12 @@ fn a_spherical_dome_needs_a_circular_face() {
 fn an_inward_dome_is_not_supported_yet() {
     let (b, top) = the_block();
     let err = run(&b, top, 4.0, DomeShape::Inward(Profile::Elliptical)).err();
-    assert_eq!(err, Some(DomeError::Unsupported(DomeUnsupported::Inward)));
+    assert_eq!(
+        err,
+        Some(LocalError::Unsupported(LocalCause::Dome(
+            DomeUnsupported::Inward
+        )))
+    );
 }
 
 /// Research 78's LO9 note 23: the cap face is a NURBS face whose outline edges are iso-lines
