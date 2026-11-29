@@ -771,6 +771,7 @@ dependencies = [
  "scx-nurbs",
  "scx-nurbs-surface",
  "scx-planar",
+ "scx-ssi",
  "scx-surface",
  "scx-testkit",
 ]
@@ -831,7 +832,10 @@ version = "0.1.0"
 dependencies = [
  "scx-algo",
  "scx-brep",
+ "scx-curve",
  "scx-num",
+ "scx-surface",
+ "scx-testkit",
 ]
 
 [[package]]
