@@ -2836,7 +2836,7 @@ its pcurves; it was not split further.
    branch to its coincidence tolerance, the zone, while stage 4 needs half of it. The
    tpipe's forward claim (`4.99994e-6`) passes by a hair and the swapped order is refused.
    `general::intersect` taking the bound to certify to would let stage 4 ask for
-   `approx()` and get it, or a refusal that says so.
+   `approx()` and get it, or a refusal that says so. Done in SM9b (27.1).
 2. **A touch within the resolution proved apart.** The block clear of the torus by half
    the coincidence (`5e-6`) is proved apart by the intersector and the pair is dropped,
    where the closed forms would report a touch within coincidence. The result is two
@@ -2849,9 +2849,132 @@ its pcurves; it was not split further.
    torus/abut case, which maps it to `Defect(Build)` (now in `KNOWN` with BO10b's other
    build case). Typing `pinch`'s mass errors (an `Unsupported` stays one) and a sign by
    support plane for such a shell are the follow-ups; `pinch.rs` is BO12b's, left alone.
+   SM9b typed the mass errors (`Unsupported(Mass)`); the sign by support plane is open.
 4. **The classifier across NURBS edges.** `scx_bodyq::classify_point` still refuses a
    point whose ray meets a NURBS edge (244 points over the algebra suite, skipped). Each
    such body is still judged by its measures and its other points.
 5. **The torus-box pairs** stay refused by the intersector (`Unresolved` at the
    tangency, or `Uncertified` for the branch through it): SM6b's touches and SM7's
    valleys.
+   SM9b builds both: a closed form answers the tangent plane (27.1).
+
+## 27. SM9b as built (11-29)
+
+SM9b closes three of SM9's open items (25.5, items 1, 3 and 5). The general intersector
+certifies to a bound its caller passes, so the Boolean asks for `approx()` and the swapped
+tpipe builds. A mass query scx-mass does not answer stays a typed `Unsupported`. The two
+torus-box recipes build: their pair is a plane tangent to the tube's outside, which a
+closed form now answers with the touch point. Item 4, the classifier across NURBS edges,
+is RY3b's and is left alone.
+
+### 27.1 What exists
+
+- **`general::intersect(a, ae, b, be, acc, res, within, budget, stop)`.** `within` is the
+  bound the caller asks of each branch's certificate. The field path keeps the chords' sag
+  within half of `min(within, zone)` (`Cell::bar`), where it kept it within half the zone
+  before. The Boolean's stage 4 passes `res.approx()`; the SSI's own entry
+  (`scx_ssi::intersect`) and the tests pass the zone, so their curves are unchanged.
+  `Found::traced` still refuses a looser certificate as `Uncertified`, so the check
+  stays where the edges are written.
+- **`BooleanUnsupported::Mass(MassUnsupported)`** (`"mass_unsupported"`). `pinch::mass`
+  maps `MassError::Unsupported(cause)` to it; a refusal or defect of a query the build asks
+  of its own result is still `Defect(Build)`. The algebra suite's de-morgan torus/abut
+  case now passes (its sweep counts an `Unsupported` as unsupported, not a failure) and is
+  out of `KNOWN`.
+- **A plane tangent to the tube's outside** (`analytic::section`, the torus arm). A plane
+  at distance `d` from the centre whose normal leans `s = sin` of its angle from the axis
+  touches the torus once when the core circle's reach `s big` plus the tube's `small`
+  equals `|d|`. The relative form there is definite (curvature `1 / small` across the tube,
+  `s / (big + small s)` along the parallel), so the touch is isolated. The arm reports the
+  touch point when `reach - |d| <= kappa tol^2 / 2`, `kappa = s / (big + small s)`: cut no
+  deeper than that, the loop about the touch is no wider than the tolerance, the same rule
+  the general intersector's touches follow. Cut deeper, the section is a spiric oval and
+  stays `General`.
+- **A seam node meeting a rim at the same point closes the arc** (`Found::traced`). When
+  both cylinders' seams cross the curve at one point (the crossed cylinders' `(1, 0, 1)`),
+  the joined arc runs from the seam node to a rim end at the same point and stayed open;
+  stage 4 then cut it at the merged point at its end and left the start loose
+  (`LooseSection`). An arc with one seam or pole end and one rim end whose two ends are
+  within `tol` is now closed, as two rim ends that meet are (25.1).
+
+### 27.2 Decisions
+
+1. **The bound is the caller's, the check stays in stage 4.** The intersector cannot know
+   what accuracy its caller's records hold; the Boolean writes its edges with none, so it
+   needs `approx()`. Tightening the field path's own target to `approx()` for every caller
+   would cost the SSI's tests and corpus work they do not need. Before, the forward
+   tpipe's claim was `4.99994e-6` against `approx() = 5e-6`, and the swapped order's
+   claim was over it. Now the sag target is half of `approx()`.
+2. **Why a closed form and not the field path for the torus-box touch.** The touch is at
+   torus uv `(0.25, 0)` in one recipe and on the seam vertex in the other: on the torus's
+   v-seam rim and on the block face's edge. The survey proves the touch
+   (`CriticalKind::Touch`), but the edge solve on that side meets a double root and
+   answers `Unresolved`, and the field refuses a square inside the zone at depth above 0.
+   A fallback that kept only the survey's touches was tried and dropped: the survey's plans
+   refuse at the same edge. The closed form answers exactly and costs nothing.
+3. **The touch on both boundaries adds nothing in stage 4.** The touch lies on the block's
+   edge and the torus's seam circle, so stage 3 already holds it as an edge-edge point. The
+   recipes build `.pinched()`: the two bodies meet at one point and stay two lumps.
+4. **The 4 algebra cases newly reached are in `KNOWN`.** With `within` = the zone, these
+   cases are `Unsupported(SsiPair)` (the certificate refused), not passes. They now trace,
+   and they fail downstream in BO10b's causes:
+   - associativity-union boxC/turned/torus: `Defect(Build)`
+   - associativity-intersection boxB/sphere/torus: `Defect(LooseSpan)`
+   - associativity-intersection turned/cone/torus: `Defect(LooseSection)`, a new cause
+     with its own `known_loosesection` test
+   - distributivity cyl/boxB/cone: `Defect(Build)`
+
+   They are typed defects, not wrong answers. They are left for BO10b, as that row's other
+   cases are.
+
+### 27.3 Tests
+
+- `recipes::the_tpipe_swapped_has_the_same_volume` (renamed from the swapped refusal
+  test): the swapped tpipe must build and match the truth volume.
+- `face_face::crossed_cylinders_are_traced_into_two_loops` (was
+  `crossed_cylinders_have_no_closed_form_here`, which expected `SsiPair`). Every traced
+  piece lies on both walls, the pieces add up to two loops' length (within `1e-4`), and
+  the other sections are the thin wall's tangent rulings on the caps.
+- `apart::a_block_touching_a_torus_on_its_seam_leaves_the_touch_to_the_edges` (was
+  `a_block_touching_a_torus_keeps_the_touching_pair`, which expected `SsiPair` with an
+  `Unresolved` or `Uncertified` cause at the touch). The pair is still kept in stage 1,
+  and stage 4 answers it with nothing, at gaps 0 and `5e-6`.
+- `contacts::point_contacts_are_built` now covers the two torus-box recipes; their `ssi`
+  flag and branch are gone. The testkit recipe counts are now 17 built, 0 refused, and
+  13 contact points.
+- **Removed on purpose:**
+  `unsupported::torus_box_on_a_seam_circle_and_at_the_seam_vertex_meets_in_a_spiric_section`,
+  and with it the whole `tests/unsupported.rs`. It proved that both torus-box cases were
+  refused as `SsiPair` naming the torus face and the block side (`[Torus, Plane]`), in
+  either operand order, with an `Unresolved` cause. Both now build, and their volumes and
+  touch topology are judged in `contacts` and the testkit recipes.
+
+### 27.4 Measured
+
+`t_slice` records `Report::work` (steps summed) for each built Boolean recipe
+(`slice_work.txt`). It was re-blessed on SM9b, and every line was compared with the base:
+
+| Recipe | base | SM9b |
+|---|---|---|
+| tpipe | 30,376 | 23,496 (0.77 times) |
+| seam-torus-box | refused `SsiPair` | built, 30 |
+| seam-vertex-torus-box | refused `SsiPair` | built, 34 |
+| the other 59 recipes | | the same, unit for unit |
+
+The two torus-box recipes, refused before, now build at a work of 30 and 34. The bless
+also moved the tpipe's line and two sphere recipes' lines into recipe order; the sphere
+values are unchanged. The tpipe does less work with the tighter sag target. That drop was measured, not attributed: the
+traced curve was not split by stage.
+
+The 546 tests of `scx-ssi`, `scx-boolean` and `scx-testkit` pass, the algebra sweeps
+included. The 4 cases of 27.2 (decision 4) are skipped, and the de-morgan torus/abut case
+is swept. `t_slice` and `t_ssi` pass.
+
+### 27.5 Open
+
+1. **The field path refuses a touch inside the zone at depth.** Item 3 is answered by a
+   closed form. A general pair touching on a face's seam rim would still be refused
+   (`Unresolved`): the survey's edge solve meets a double root at a touch on the rim.
+2. **The 4 algebra cases in 27.2, decision 4**, for BO10b.
+3. SM9's items 2 and 4 stand: a touch inside the resolution that is proved apart, and the
+   classifier across NURBS edges (RY3b).

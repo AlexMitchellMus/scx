@@ -56,7 +56,7 @@ pub use traced::{Branch, Certificate, End, Ends, Node, NodeKind, OnSurface, Rim,
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
-use scx_num::units::{Accuracy, Resolution};
+use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::Point3;
 use scx_surface::Surface;
 
@@ -76,6 +76,11 @@ use crate::error::{SingularKind, SsiError};
 /// node holds touches only. The march runs in one order of the operands (by their extents,
 /// then their points), so either order gives the same bits.
 ///
+/// `within` is the bound the caller needs of each branch's [`Certificate`]: the field path
+/// places its vertices so the chords' sag is within half of it (half the coincidence when
+/// `within` is larger). The certificate states what was proved, and the march's is what its
+/// test proves (looser beside a node): the caller judges it.
+///
 /// # Errors
 ///
 /// [`SsiError::Unresolved`], [`SsiError::Stalled`], [`SsiError::Singular`],
@@ -93,6 +98,7 @@ pub fn intersect(
     be: &Extent2d,
     acc: [Accuracy; 2],
     res: Resolution,
+    within: Length,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Traced, SsiError> {
@@ -115,7 +121,15 @@ pub fn intersect(
     };
     let survey = Survey::new(a, ae, b, be, acc, res, budget, stop)?;
     let found = survey.candidates();
-    if let Some(t) = field::trace(found, [a, b], [ae, be], found.floor(), budget, stop)? {
+    if let Some(t) = field::trace(
+        found,
+        [a, b],
+        [ae, be],
+        found.floor(),
+        within.mm(),
+        budget,
+        stop,
+    )? {
         return Ok(t);
     }
     let tol = found.tolerance();

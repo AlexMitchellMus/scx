@@ -42,8 +42,8 @@
 //! as one root per the parity: topology is claimed up to the coincidence (04 R73, Q3).
 //!
 //! Each arc is a polyline in the net side's uv: its vertices are column roots, as many as
-//! the chord's sag needs to stay within half the coincidence (a bound of the curve's second
-//! derivative from those of `g` and of the surface). The polylines link through their
+//! the chord's sag needs to stay within half the caller's bar, at most the coincidence (a
+//! bound of the curve's second derivative from those of `g` and of the surface). The polylines link through their
 //! crossings into chains, and the chains are cut where the field side's inverse leaves its
 //! extent (bisection on the chord: [`Rim`]) and where it crosses a periodic seam
 //! ([`NodeKind::Seam`]).
@@ -431,6 +431,9 @@ struct Cell<'a> {
     uv: Extent2d,
     partners: Vec<Extent3d>,
     tol: f64,
+    /// The bound the caller asks of each branch's certificate, at most `tol`: the chords'
+    /// sag is kept within half of it.
+    bar: f64,
     floor: f64,
     g: Bounded,
     b: Bounds,
@@ -1074,7 +1077,7 @@ impl Cell<'_> {
         let (h_sig, h_tau, j_tau) = if over_s { (wu, wv, jv) } else { (wv, wu, ju) };
         let lead = h_sig + phi1.mag() * h_tau;
         let k = up(phi2.mag() * h_tau * j_tau + lead * lead * self.d2);
-        let target = 0.5 * self.tol;
+        let target = 0.5 * self.bar;
         let length = (sb - sa).abs();
         let n = if k > 0.0 && length > 0.0 {
             (length * (k / (8.0 * target)).sqrt()).ceil()
@@ -1938,12 +1941,14 @@ fn branch(
 }
 
 /// Where the surfaces meet, by the field path (module docs), when a side has an implicit
-/// form; `Ok(None)` when neither has one.
+/// form; `Ok(None)` when neither has one. The chords' sag is kept within half of `bar`
+/// (taken at most the coincidence).
 pub(crate) fn trace(
     found: &Candidates<'_>,
     surfaces: [&Surface; 2],
     extents: [&Extent2d; 2],
     floor: f64,
+    bar: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Traced>, SsiError> {
@@ -1958,6 +1963,7 @@ pub(crate) fn trace(
         (sb, sa, eb, ea)
     };
     let tol = found.tolerance();
+    let bar = bar.min(tol);
     // The pieces of the net side the pairs name, in order of first appearance, each with
     // its partners' boxes.
     let mut order: Vec<(Extent2d, Extent3d, Vec<Extent3d>)> = Vec::new();
@@ -2008,6 +2014,7 @@ pub(crate) fn trace(
             uv,
             partners,
             tol,
+            bar,
             floor,
             g,
             b,

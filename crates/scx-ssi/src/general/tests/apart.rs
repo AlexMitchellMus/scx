@@ -112,6 +112,7 @@ fn run(a: &Part, b: &Part) -> Result<Traced, SsiError> {
         &b.1,
         acc(),
         res(),
+        scx_num::units::coincident(res(), acc()[0], acc()[1]),
         &mut Budget::unlimited(),
         &Stop::new(),
     )
@@ -399,6 +400,7 @@ fn the_answer_is_deterministic_and_independent_of_the_budget() {
                 &b.1,
                 acc(),
                 res(),
+                scx_num::units::coincident(res(), acc()[0], acc()[1]),
                 &mut counted,
                 &Stop::new(),
             );
@@ -413,6 +415,7 @@ fn the_answer_is_deterministic_and_independent_of_the_budget() {
                 &b.1,
                 acc(),
                 res(),
+                scx_num::units::coincident(res(), acc()[0], acc()[1]),
                 &mut exact,
                 &Stop::new(),
             );
@@ -425,6 +428,7 @@ fn the_answer_is_deterministic_and_independent_of_the_budget() {
                 &b.1,
                 acc(),
                 res(),
+                scx_num::units::coincident(res(), acc()[0], acc()[1]),
                 &mut short,
                 &Stop::new(),
             );
@@ -449,6 +453,7 @@ fn a_set_stop_ends_the_proofs() {
         &b.1,
         acc(),
         res(),
+        scx_num::units::coincident(res(), acc()[0], acc()[1]),
         &mut Budget::unlimited(),
         &stop,
     );
@@ -481,6 +486,7 @@ fn the_tolerance_is_the_coincidence() {
         &gap[1].1,
         acc(),
         res(),
+        scx_num::units::coincident(res(), acc()[0], acc()[1]),
         &mut Budget::unlimited(),
         &Stop::new(),
     );
@@ -492,6 +498,7 @@ fn the_tolerance_is_the_coincidence() {
         &gap[1].1,
         [coarse, coarse],
         Resolution::new(mm(1e-9)).unwrap(),
+        scx_num::units::coincident(Resolution::new(mm(1e-9)).unwrap(), coarse, coarse),
         &mut Budget::unlimited(),
         &Stop::new(),
     );
@@ -596,6 +603,7 @@ fn near_touching_analytic_spheres_are_cleared_at_the_cells() {
             &b.1,
             acc(),
             res(),
+            scx_num::units::coincident(res(), acc()[0], acc()[1]),
             &mut budget,
             &Stop::new(),
         )
@@ -631,6 +639,7 @@ fn a_tilted_near_touch_is_still_cheap() {
             &b.1,
             acc(),
             res(),
+            scx_num::units::coincident(res(), acc()[0], acc()[1]),
             &mut budget,
             &Stop::new(),
         )

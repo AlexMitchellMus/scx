@@ -16,14 +16,12 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
-use scx_ssi::SsiError;
-use scx_surface::SurfaceKind;
 use scx_testkit::bodies::made::{BlockFaces, TorusFaces, block, cylinder, sphere, torus};
 
 use super::{pt, run};
+use crate::BooleanError;
 use crate::faceface::{FaceFace, face_face};
 use crate::geom::Operands;
-use crate::{BooleanError, BooleanUnsupported};
 
 const Z: [f64; 3] = [0.0, 0.0, 1.0];
 const X: [f64; 3] = [1.0, 0.0, 0.0];
@@ -94,52 +92,18 @@ fn a_block_just_clear_of_a_torus_is_dropped_pair_by_pair() {
 
 /// Touching at `(x0, -3, 0)` (a point of the outer equator), or clear by half the
 /// coincidence, which is touching too: `sides[0]` is clear by `sqrt(x0^2 + 16) - 6.5`,
-/// about 0.53, and dropped; `sides[2]` (`y = -3`) holds the touch on its edge and is the
-/// first pair kept. Since SM9 (73 §25) the general intersector answers the pair, and it
-/// refuses with its own cause at the touch: `Unresolved` with a region holding it, or
-/// `Uncertified` where the branch it traced through the tangency is not certified. Clear
-/// by half the coincidence it may instead prove the pair apart (an open question).
+/// about 0.53, and dropped; `sides[2]` (`y = -3`) holds the touch on its edge. The plane
+/// is parallel to the torus's axis at the tube's reach, so the closed form answers the
+/// pair with the one touch (73 §27). The touch lies on the block face's edge and on the
+/// torus's seam circle (its outer equator), both faces' boundaries, so it is where their
+/// edges meet, a stage-3 point: stage 4 adds nothing for the pair, as for any closed-form
+/// touch on both boundaries.
 #[test]
-fn a_block_touching_a_torus_keeps_the_touching_pair() {
+fn a_block_touching_a_torus_on_its_seam_leaves_the_touch_to_the_edges() {
     for gap in [0.0, 5e-6] {
-        let Case { t, b, f, .. } = torus_and_block(gap);
-        // Clear by half the coincidence, the intersector proves the pair apart: a
-        // touch within the resolution answered as no contact (73 §25.5).
-        if gap > 0.0 && f.as_ref().is_ok_and(|f| *f == FaceFace::default()) {
-            continue;
-        }
-        let e = f.unwrap_err();
-        let BooleanError::Unsupported(BooleanUnsupported::SsiPair {
-            a,
-            b: fb,
-            kinds,
-            cause,
-        }) = e
-        else {
-            panic!("gap {gap}: {e:?}");
-        };
-        assert_eq!(
-            (a, fb, kinds),
-            (t.face, b.sides[2], [SurfaceKind::Torus, SurfaceKind::Plane]),
-            "gap {gap}"
-        );
-        let x0 = ((6.5 + gap) * (6.5 + gap) - 9.0).sqrt();
-        let touch = pt([x0, -3.0, 0.0]);
-        match cause {
-            SsiError::Unresolved { at, size } => {
-                assert!(
-                    at.distance(touch) <= size.mm(),
-                    "gap {gap}: {at:?} {size:?}"
-                );
-                assert!(size.mm() < 0.25, "gap {gap}: {size:?}");
-            }
-            // The refusal names the start of the branch traced through the tangency.
-            SsiError::Uncertified { at } => {
-                assert!(at.distance(touch) <= 1e-3, "gap {gap}: {at:?}");
-            }
-            other => panic!("gap {gap}: {other:?}"),
-        }
-        assert_eq!(e.name(), "ssi_pair");
+        let Case { pairs, t, b, f } = torus_and_block(gap);
+        assert!(pairs.contains(&(t.face, b.sides[2])), "gap {gap}");
+        assert_eq!(f.unwrap(), FaceFace::default(), "gap {gap}");
     }
 }
 

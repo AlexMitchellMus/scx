@@ -12,12 +12,14 @@ tangent-sphere-box 9
 seam-sphere-box 27
 seam-box-sphere 21
 off-seam-sphere-box 33
+seam-sphere-sphere 9
+seam-box-minus-sphere 78
+tpipe 23496
 seam-cylinder-sphere 7
 off-seam-cylinder-sphere 4
 seam-torus-sphere 9
-seam-sphere-sphere 9
-seam-box-minus-sphere 78
-tpipe 30376
+seam-torus-box 30
+seam-vertex-torus-box 34
 coplanar-offset-0 622
 coplanar-offset-0.1c 586
 coplanar-offset-0.5c 586
