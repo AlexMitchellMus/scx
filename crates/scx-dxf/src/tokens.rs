@@ -164,7 +164,7 @@ impl<'a> Tokens<'a> {
         stop: &Stop,
     ) -> Result<Option<Group<'a>>, DxfError> {
         let at = self.line;
-        if self.groups % STOP_EVERY == 0 && stop.check().is_err() {
+        if self.groups.is_multiple_of(STOP_EVERY) && stop.check().is_err() {
             return Err(DxfError::at(at, DxfCause::Cancelled));
         }
         let before = self.rest.len();
