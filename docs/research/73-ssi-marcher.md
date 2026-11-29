@@ -4267,3 +4267,178 @@ guard, and two outward roundings. The options that would inline it, all outside 
 
 A sign-case `point_times` was not tried: it has only two products and a `cmin`/`cmax`
 pair, and its NaN and ordering tests are what make it the general product's bits.
+
+## 36. SM6f: two patches whose rims are shared, on the survey path (11-29)
+
+`y23_t6_ex5` is a dome over an arched sheet: two biquadratic Bézier patches with the same
+eight boundary control points and different centres. They meet along their four rims and
+nowhere else. Before this row the survey refused it: every solve that reaches a rim is
+non-isolated there, and at the four corners, where two rims meet, the surfaces are
+tangent. This row answers such pairs before the survey runs, in
+`crates/scx-ssi/src/general/shared.rs`, called from `general::intersect` after the closed
+forms and the apartness proof and before the valleys. No API change.
+
+### 36.1 The proof (a cone, not 34.5's tube)
+
+The two patches are on one basis: same degrees, the same clamped knots, the same weights
+(or none). Then `E(p) = S_A(p) - S_B(p) = Σ ΔP_ij R_ij(p)` with `ΔP = P^A - P^B`. Split
+`E` into the rim rows' part `E_K` and the interior's `E_I`. When every rim control point
+differs by at most `e`, `|E_K| <= e` by partition of unity, and each rim of `A` is within
+`e` of the same rim of `B`.
+
+A common point is `S_A(p) = S_B(q)`. By the mean value theorem along the segment from `p`
+to `q`, `E(p) = S_B(q) - S_B(p) = J d`, where `d = q - p` and `J` is the mean of `S_B`'s
+Jacobian along the segment. Over a pair of uv boxes `P` and `Q` (with `p` in `P` and `q`
+in `Q`), the segment lies in their hull `H`. So `J`'s columns lie in the interval
+enclosures of `S_B`'s partials over `H` (`partials_over::<1>`), and `ν = J_u x J_v` lies
+in their interval cross product. Since `ν . J d = 0`, we get `ν . E_I(p) = -ν . E_K(p)`.
+
+Suppose `ν . ΔP_ij` keeps one sign, with magnitude at least `m`, for every interior
+control point whose basis function reaches `P`. Then `|ν . E_I(p)| >= m W(p)`, where
+`W = Σ_interior R_ij`. Hence `W(p) <= e |ν| / m`. If the interval does not exclude 0,
+the test fails, so `ν != 0` whenever it passes.
+
+**Pair recursion.**
+
+- Start from the whole domain against itself.
+- A pair whose space boxes are apart (`box_over`) holds no common point and is dropped.
+- A pair whose bound `e |ν| / m` is under the strip's floor `w` (below) holds no common
+  point off the strip, and is done.
+- Otherwise the larger box of the pair is split in four.
+- Each pair tested is charged 1 to the budget, and `Stop` is checked.
+- Past 16,384 tests the proof is given up (`None`), and the survey runs as before.
+
+**The strip.**
+
+- `W >= (w_min / w_max) f(u) g(v)`, where `f` and `g` are the sums of each direction's
+  interior B-splines.
+- On a clamped knot vector the first B-spline is `((k_{p+1} - u) / s_1)^p` on the first
+  span and zero past it, and the last is its mirror.
+- Off a strip of width `ρ = x · max(s_1, s_last)` (rounded up) at each end, `f` is at
+  least `1 - (1 - x)^p` with more than one span (the two supports do not overlap), and
+  `1 - (1 - x)^p - x^p` on a single span.
+- In space the strip is `δ = ρ · max |S_u|` (or `|S_v|`, over the domain). `x` is
+  searched from `2^-2` down to `2^-40`, and the first (widest) strip with
+  `δ <= tol / 4` is taken. Its floor `w = (w_min / w_max) f_lo g_lo` is the target the
+  pair recursion must get under. The strip is fixed before the pairs, not derived from
+  the largest pair bound. The first build did it that way round: the coarse pairs'
+  bounds (`|ν| / m` near 210) set `w` and gave `δ = 4.8e-7` against `tol / 4 = 2.5e-7`,
+  so `ex5` still refused. Fixing the strip first makes the recursion refine only where
+  its bound is too coarse: 53 pairs against 45.
+- Then every common point lies within `δ` of a rim of `A`.
+- Required: `e <= tol / 8`.
+
+**Output.** The four rim isocurves of `A` (`iso`), as `Ends::Open` with `Rim::Both` at
+both ends (they end at the corners) and `Contact::Transversal`. A rim whose control row is
+one point is left out. The pcurve is the rim line, the same on both surfaces, on the
+iso's knots with Greville points. Orientation is along `n_a x n_b` at the rim's middle,
+in the caller's order. Certificates:
+
+- `on_surface` is `round` on `A` and `e + round` on `B`, swapped with the operands, where
+  `round = γ(64) (reach + slope · span)`.
+- `to_intersection = δ + e + round`.
+
+### 36.2 Why not 34.5's tube
+
+34.5 bounded the normals' angle away from 0 over a tube around each proved rim. At
+`ex5`'s corners two rims meet, `E` vanishes to second order (`ΔP_11 B_1(u) B_1(v)`), and
+the normals agree. No tube around a corner has its angle bounded away from 0, so the tube
+proof cannot close there. The cone test needs no angle. It asks only that the interior
+control-point differences stay on one side of `S_B`'s tangent plane: for `ex5`, the angle
+between `B`'s normal and `ΔP_11` stays in `[97.7°, 179.7°]` over the whole domain.
+
+### 36.3 Adversarial analysis
+
+- **The strip is wider than `e` at the corners, and must be.** `ex5`'s rims are not bit
+  for bit equal: one corner differs by `2.2e-16` in `z`. Where two tangent surfaces meet
+  at a corner, a rim offset of `e` can move the intersection by about `sqrt(e)`, not
+  `e`. The bound has the same shape: `W` is near `4 u v` at a corner, so `W < w` allows
+  `u = v` near `sqrt(w) / 2`. That is why `δ` (`2.4e-7` here) is far above `e`. It is
+  not loose by a constant to be tuned away. Equal coordinates are differenced as exactly
+  0, not as an interval `ulp` wide, so bit-equal rims give `e = 0` and `W = 0` exactly.
+
+- **The claim is one-sided.** Every common point is within `δ` of the rims, and every rim
+  point is a common point to within `e`. So the answer has no missed and no extra
+  branch. `Certificate`'s doc speaks of "a unique true intersection point" by Krawczyk.
+  Uniqueness across the curve is not shown here, and at the corners (tangent contact) it
+  is false at any scale. The bound is a Hausdorff bound on the set, which is what the
+  scorer checks. *Recorded as a deviation*; a `Method` other than `Krawczyk` for this
+  certificate is a follow-up if review wants the record to say so.
+- **Contact at the corners is tangent, not transversal.** Along each rim's interior,
+  `∂E/∂n` is `ΔP_11` times a nonzero factor, so the rim is transversal there. The corners
+  are tangent points shared by two branches. We answer `Transversal` with `Rim::Both`
+  ends, not `Tangent` nodes, because the corner lies on the extent's corner, where a
+  `Rim` end already says where the branch stops. Against: a consumer that splits faces at
+  tangent points will not see these.
+- **The strip `ρ` was first written on the shorter end span.** Then `ρ / s_1 < x` on a
+  knot vector with unequal end spans, and the bound on `f` would be too large. Fixed
+  before any test ran: `ρ` is `x` times the longer end span. No corpus case has unequal
+  end spans; the fix is by proof.
+- **Interior curves.** Two patches on one basis that also cross in the interior make
+  `ν . ΔP` change sign near the crossing, so the test fails, the proof is given up, and
+  the survey refuses as before. Nothing is answered wrongly.
+- **Cost on other pairs.** `Shared::of` compares the two bases (degrees, knots,
+  weights) and gives up at the first difference, before any interval work. The counts
+  below show no added pair test outside `ex5`.
+- **Determinism.** The recursion is depth-first in a fixed order, and every bound is a
+  max over a fixed set. The answer does not depend on the budget once the budget is
+  enough.
+
+### 36.4 Restrictions (deviations from 34.5, for review)
+
+- Same basis only: no reversal, degree elevation or knot insertion to a common basis.
+  `ex5` needs none.
+- All four rims shared, and both extents equal to the domain.
+- No interior curves: a curve that reaches a rim fails the test, and the survey runs as
+  before (no seeds at a wall).
+- `ex6`'s inversion onto the other surface's inside is not taken: not cheap. It needs
+  34.5 (1b) and a pcurve on `B` that is not `A`'s.
+
+### 36.5 Tests
+
+`general/tests/shared.rs`:
+
+- An arched sheet and a dome on it (centre moved by `(0.1, 0.2, -0.8)`) give four open
+  `Rim::Both` branches on the net's rims, each within the zone, with the same set in
+  either operand order.
+- The centre slid along the sheet's tangent plane, `(0.3, 0, 0)`: the cone test cannot
+  keep one sign, so `None`.
+- A corner moved by `tol / 4`: rims not shared, so `None` before any pair is tested
+  (budget used 0).
+
+### 36.6 Measurements
+
+SM10 corpus, release, on one build machine. `b2e690f8` is main (SM6e merged); `sm6f` is
+that plus this change. Timings are from one run each; counts are deterministic.
+
+| | pass | refused (singular, unresolved, untraced) | failed (incomplete, wrong topology, bad cert) | total | slowest |
+| --- | --- | --- | --- | --- | --- |
+| main | 74 of 113 | 33 (5, 27, 1) | 6 (1, 5, 0) | 3,198 ms | `y23_t2_ex3` 1,732 ms |
+| sm6f | 75 of 113 | 32 (5, 26, 1) | 6 (1, 5, 0) | 3,386 ms | `y23_t2_ex3` 1,861 ms |
+
+The one change is `y23_t6_ex5`: refused (13.2 ms) on main, a pass (0.41 ms) on `sm6f`,
+with 4 branches, certified, `h_out` 4.7e-16. No other verdict moves. The difference in
+totals is noise: `y23_t2_ex3`'s work is identical, as the counts below show.
+
+Counts, side-channel only (counters on a local copy, never committed), summed over the
+113 cases: squares classified, `derivative_bounds` calls, field pieces, shared pair
+tests, shared proofs started (two patches on one basis), and survey solves.
+
+| | squares | partial bounds | pieces | pair tests | proofs started | solves |
+| --- | --- | --- | --- | --- | --- | --- |
+| main | 3,483 | 281 | 240 | 0 | 0 | 3,947 |
+| sm6f | 3,483 | 281 | 240 | 53 | 14 | 3,945 |
+
+All 53 pair tests are `ex5`'s; its 2 survey solves are gone. Thirteen other cases have
+two patches on one basis (the `c1n`/`c2n`/`c3n` parabola pairs, `fig1a`, `fig1e`, the
+six `t2` cases, and `t6_ex4` and `ex6`). Each is stopped by the rim test
+(`e > tol / 8`), after one pass over the control points and before any interval work.
+Every other count is identical case by case.
+
+### 36.7 Open
+
+- `ex6`: rims of each patch inside the other (34.5 (1b)), with a pcurve on `B` by
+  inversion.
+- Common bases by reversal, elevation and knot insertion; partly shared rims, with seeds
+  at the strip's wall for interior curves that reach a rim (34.5 (3)).
+- A certificate method for set bounds that are not Krawczyk (36.3).
