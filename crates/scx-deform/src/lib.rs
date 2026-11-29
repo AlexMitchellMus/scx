@@ -20,9 +20,9 @@
 //! - **Pcurves.** Kept where the face's image keeps its uv ([`Uv::Same`]) and every edge of
 //!   it keeps its parameter: then `S'(p(t)) = M(S(p(t))) = M(C(t)) = C'(t)`. Otherwise
 //!   written again from the new edges by [`Draft::write_pcurves`](scx_brep::Draft), and on a
-//!   face with a fitted edge by the fitted writer, each such use within the edge's reach of
-//!   the image surface and its certified gap recorded (`fitted_pcurves`, the one place
-//!   FT5's `fit_pcurve` takes over).
+//!   face with a fitted edge by the fitted writer (`fitted_pcurves`): FT5's B-spline for each
+//!   use of a fitted edge, within the edge's reach of the image surface, its certified gap
+//!   recorded.
 //! - **Sides and fins.** Kept: every map keeps orientation (the Jacobian's determinant is
 //!   `u / d`, `d / r` or one, all positive on the domain), so each face's front and each
 //!   edge's radial order stay.
@@ -53,12 +53,12 @@ use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
-use scx_num::units::{Accuracy, Length};
+use scx_num::units::{Accuracy, Length, Resolution};
 use scx_nurbs::fit::FitError;
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::{
-    Aim, CurveImage, CurveNot, CurveParam, GapError, Image, NotExact, Short, Surface, Uv,
-    VolumeMap, pcurve_edge_gap,
+    CurveImage, CurveNot, CurveParam, Image, NotExact, PcurveAim, Surface, Uv, VolumeMap,
+    spline_pcurve,
 };
 
 /// A deformation has no items to skip: it finishes whole or fails.
@@ -534,22 +534,20 @@ fn forward(curve: Curve, over: Extent1d, param: CurveParam) -> (EdgeShape, bool)
 }
 
 /// Writes every use of `face`, whose loops hold the edges `fitted` by VM2, each standing within
-/// `within` mm of the face's image surface: the one place the fitted pcurve is made, so
-/// FT5's `fit_pcurve` can take it over.
+/// `within` mm of the face's image surface: the one place a fitted edge's pcurve is made.
 ///
-/// Until then, [`Draft::write_pcurves_projecting`](scx_brep::Draft) writes each such use as
-/// the pcurve of its curve's closest point on the surface (exact where `pcurve_of` has a
-/// closed form, else the chart lift [`Curve2::OnChart`]), places the loop (a seam's two uses
-/// a whole period apart), and records the certified gap `|S(p(t)) - C(t)|`. A chart lift is
-/// then replaced by a degree-1 spline through its points ([`straightened`]): its pieces have
-/// constant derivatives, so the face's region sign is decided from them as from lines, where
-/// a lift's derivative enclosures through the 3-D fit's spans are too wide to sign. The
-/// spline is kept only where its own certified gap is within `within`; otherwise the lift
-/// stays.
+/// [`Draft::write_pcurves_projecting`](scx_brep::Draft) writes each use first, as the pcurve
+/// of its curve's closest point on the surface (exact where `pcurve_of` has a closed form,
+/// else the chart lift [`Curve2::OnChart`]), places the loop (a seam's two uses a whole period
+/// apart), and records the certified gap `|S(p(t)) - C(t)|`. Each chart lift of a fitted edge
+/// is then replaced by FT5's B-spline ([`spline_pcurve`], [`fitted`]), moved by whole periods
+/// onto the lift's place: a spline's control hull encloses it, where a lift's enclosure goes
+/// through the 3-D fit's spans and is too wide for the face's region sign to decide. A use
+/// FT5 does not fit within `within` keeps its lift.
 fn fitted_pcurves(
     draft: &mut scx_brep::Draft,
     face: FaceId,
-    fitted: &[EdgeId],
+    fitted_edges: &[EdgeId],
     doc: &scx_brep::Document,
     within: f64,
     budget: &mut Budget,
@@ -560,27 +558,25 @@ fn fitted_pcurves(
         return Ok(());
     };
     let surface = view.surface().clone();
-    let width = doc.resolution().zone().mm() / 64.0;
     let mut swaps = Vec::new();
     for (l, lp) in view.record().loops.iter().enumerate() {
         for (i, u) in lp.uses.iter().enumerate() {
             let UseGeom::Pcurve {
-                curve: pc @ Curve2::OnChart(_),
+                curve: lift @ Curve2::OnChart(_),
                 interval,
             } = &u.geom
             else {
                 continue;
             };
-            if !fitted.contains(&u.edge) {
+            if !fitted_edges.contains(&u.edge) {
                 continue;
             }
             let Some(EdgeShape::Curve { curve, .. }) = draft.edge(u.edge).and_then(Edge::shape)
             else {
                 continue;
             };
-            if let Some(w) =
-                straightened(&surface, pc, curve, *interval, within, width, budget, stop)
-            {
+            let res = doc.resolution();
+            if let Some(w) = fitted(&surface, lift, curve, *interval, within, res, budget, stop) {
                 swaps.push((l, i, w));
             }
         }
@@ -599,103 +595,72 @@ fn fitted_pcurves(
     Ok(())
 }
 
-/// The most spans [`straightened`] tries (a power of two). A cylinder's chart `u` is each
-/// quarter arc's half-angle parameter, not the angle, so a helix's lift is curved in the uv: the
-/// twisted rod's seam needs 256 spans for the default resolution's reach.
-const MOST_SPANS: usize = 1024;
-
-/// `pc` as a degree-1 spline in the uv through its own points at `n` even steps of `over`,
-/// the first `n` of powers of two up to `MOST_SPANS` (each at least double the last, aimed by the
-/// last gap's square-root rate) whose certified gap from `curve` on
-/// `surface`, searched to `width`, is within `within`; and that gap as the use's recorded
-/// bound. `None` where no such `n` is found (or the budget runs out first): the caller keeps
-/// `pc` then, whose own gap is certified.
-///
-/// Each spline is judged by the claim it records ([`pcurve_edge_gap`]), not by a fit's own
-/// certificate: a fit to the lift would enclose the lift through the 3-D fit's spans, too
-/// widely to prove a chord within the reach (75 §13.76).
-fn straightened(
+/// FT5's B-spline pcurve of `curve` over `over` on `surface` within `within` mm
+/// ([`spline_pcurve`] at [`PcurveAim::within`]), moved by whole periods so that it starts
+/// where `lift`, the use's placed pcurve, starts; and its certified bound as the use's record.
+/// A whole period moves the surface's point by nothing, as the writer's own moves take it.
+/// `None` where FT5 gives no fit (refused, missed, out of budget or stopped): the caller
+/// keeps `lift`, whose own gap is certified.
+#[allow(clippy::too_many_arguments)]
+fn fitted(
     surface: &Surface,
-    pc: &Curve2,
+    lift: &Curve2,
     curve: &Curve,
     over: Extent1d,
     within: f64,
-    width: f64,
+    res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<(UseGeom, Arc<Recorded>)> {
-    let (lo, hi) = (over.min(), over.max());
-    let mut n = 1;
-    while n <= MOST_SPANS {
-        let at = |i: usize| {
-            if i == n {
-                hi
-            } else {
-                lo + (hi - lo) * (i as f64) / (n as f64)
-            }
-        };
-        let mut knots = vec![lo];
-        knots.extend((0..=n).map(at));
-        knots.push(hi);
-        let points = (0..=n)
-            .map(|i| {
-                let q = pc.point(at(i));
-                [q.x, q.y]
-            })
+    let fit = spline_pcurve(
+        curve,
+        surface,
+        over,
+        PcurveAim::within(within),
+        res,
+        budget,
+        stop,
+    )
+    .ok()?;
+    let domain = surface.domain();
+    let periods = [domain.u.period(), domain.v.period()];
+    let (want, got) = (lift.point(over.min()), fit.curve().point(over.min()));
+    let shift = |gap: f64, period: Option<f64>| period.map_or(0.0, |p| (gap / p).round() * p);
+    let d = [
+        shift(want.x - got.x, periods[0]),
+        shift(want.y - got.y, periods[1]),
+    ];
+    let pcurve = if d == [0.0, 0.0] {
+        fit.curve()
+    } else {
+        let n = &fit.pcurve;
+        let points = n
+            .points()
+            .iter()
+            .map(|p| [p[0] + d[0], p[1] + d[1]])
             .collect();
-        let line = KnotVector::new(1, knots)
-            .and_then(|k| NurbsCurve::new(k, points, None))
-            .ok()
-            .map(|c| Curve2::Nurbs(Arc::new(c)))?;
-        let gap = match pcurve_edge_gap(
-            surface,
-            &line,
-            curve,
-            &over,
-            Aim::Width(width),
-            budget,
-            stop,
-        ) {
-            Ok(b) => b,
-            Err(GapError::Undecided {
-                reached,
-                why: Short::Exhausted(_) | Short::Precision,
-            }) => reached,
-            Err(_) => return None,
-        };
-        let bound = gap.upper();
-        if bound <= within {
-            let bound = Length::from_mm(bound);
-            let recorded = Recorded {
-                acc: Accuracy::new(bound)?,
-                basis: Basis::Certified(Cert {
-                    claim: Claim::PcurveOnSurface,
-                    bound,
-                    method: Method::Interval,
-                    reads: Reads::NONE,
-                }),
-            };
-            return Some((
-                UseGeom::Pcurve {
-                    curve: line,
-                    interval: over,
-                },
-                Arc::new(recorded),
-            ));
-        }
-        if budget.remaining() == 0 {
-            return None;
-        }
-        // A chord's gap falls as the square of the step on a smooth uv path: aim the next
-        // count at a quarter of the margin past the square-root estimate, at least doubling.
-        let guess = (n as f64) * (bound / within).sqrt() * 1.25;
-        n = if guess.is_finite() && guess < MOST_SPANS as f64 {
-            (guess.ceil() as usize).next_power_of_two().max(2 * n)
-        } else {
-            2 * n
-        };
-    }
-    None
+        let moved = KnotVector::new(n.degree(), n.knots().to_vec())
+            .and_then(|k| NurbsCurve::new(k, points, n.weights().map(<[f64]>::to_vec)))
+            .ok()?;
+        Curve2::Nurbs(Arc::new(moved))
+    };
+    let bound = Length::from_mm(fit.bound);
+    let recorded = Recorded {
+        acc: Accuracy::new(bound)?,
+        basis: Basis::Certified(Cert {
+            claim: Claim::PcurveOnSurface,
+            bound,
+            method: Method::Interval,
+            reads: Reads::NONE,
+        }),
+    };
+    Some((
+        UseGeom::Pcurve {
+            curve: pcurve,
+            interval: over,
+        },
+        Arc::new(recorded),
+    ))
 }
 
 fn overflow(entity: Entity) -> DeformError {

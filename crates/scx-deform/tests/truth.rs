@@ -287,7 +287,7 @@ fn a_coaxial_cylinder_twisted_is_itself_and_its_seam_a_fitted_helix() {
         acc > gap && acc <= zone * grow + aim * (1.0 + 1e-9),
         "{acc} {grow}"
     );
-    // Each use's pcurve, a degree-1 spline in the wall's uv, within that reach.
+    // Each use's pcurve, FT5's spline in the wall's uv, within that reach.
     for u in twisted.edge(s).unwrap().uses() {
         let UseGeom::Pcurve {
             curve: Curve2::Nurbs(n),
@@ -296,7 +296,7 @@ fn a_coaxial_cylinder_twisted_is_itself_and_its_seam_a_fitted_helix() {
         else {
             panic!("{:?}", u.geom());
         };
-        assert_eq!(n.degree(), 1);
+        assert_eq!(n.degree(), scx_surface::PCURVE_DEGREE);
         assert!(
             u.bound().unwrap().acc.length().mm() <= acc,
             "{:?}",

@@ -11,7 +11,7 @@ publish.workspace = true
 [dependencies]
 # scx-surface's volume maps and their surface and curve images; scx-brep's draft writes them;
 # scx-curve reverses an image that runs against its edge; scx-nurbs names the fit's budget
-# and stop causes.
+# and stop causes, and rebuilds a fitted pcurve moved by whole periods.
 scx-brep = { path = "../scx-brep" }
 scx-curve = { path = "../scx-curve" }
 scx-num = { path = "../scx-num" }
