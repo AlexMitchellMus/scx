@@ -24,8 +24,8 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::Approach;
-use scx_nurbs_surface::ParamAxis;
+use scx_nurbs::{Approach, KnotVector};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{
     Cone, Continuity, Cylinder, Joint, Plane, Sphere, Surface, SurfaceError, Torus, extend,
 };
@@ -194,4 +194,36 @@ fn a_rational_sphere_patch_continues_on_the_sphere() {
         panic!();
     };
     assert!(Arc::ptr_eq(k, &n));
+}
+
+/// Ported from the pin (81 §9): a degree-1 sheet with corners 1e9 apart, one corner raised,
+/// widened by 1% each way (1e7 at its scale) is its bilinear closed form everywhere on the
+/// new box, to rounding at that scale, and keeps the old net bit for bit.
+#[test]
+fn a_huge_bilinear_sheet_extends_as_its_closed_form() {
+    let p = [
+        [0.0, 0.0, 0.0],
+        [0.0, 1e9, 0.0],
+        [1e9, 0.0, 62_500_000.0],
+        [1e9, 1e9, 187_500_000.0],
+    ];
+    let knots = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let n = NurbsSurface::new(knots(), knots(), Net::new(2, 2, p.to_vec()).unwrap(), None).unwrap();
+    let s = Surface::Nurbs(Arc::new(n));
+    let closed = |uv: Point2| {
+        let (u, v) = (uv.x, uv.y);
+        let w = [(1.0 - u) * (1.0 - v), (1.0 - u) * v, u * (1.0 - v), u * v];
+        let c = |i: usize| w.iter().zip(&p).map(|(w, q)| w * q[i]).sum::<f64>();
+        Point3::new(c(0), c(1), c(2))
+    };
+    let to = boxed(-0.01, -0.01, 1.01, 1.01);
+    let e = extend(&s, to).unwrap();
+    assert_eq!(e.joints.len(), 4);
+    for uv in grid(&to) {
+        let got = e.surface.point(uv);
+        assert!(got.distance(closed(uv)) <= 1e-6, "{uv:?}: {got:?}");
+    }
+    for uv in grid(&boxed(0.0, 0.0, 1.0, 1.0)) {
+        assert_eq!(e.surface.point(uv), s.point(uv), "{uv:?}");
+    }
 }
