@@ -279,7 +279,10 @@ impl Sheet {
                     }
                     let e = bend.ends;
                     let ends = [e.near.0, e.near.1, e.far.0, e.far.1, e.length.mm()];
-                    if !ends.iter().all(|v| v.is_finite()) {
+                    if !ends.iter().all(|v| v.is_finite())
+                        || e.near.1 < e.near.0
+                        || e.far.1 < e.far.0
+                    {
                         return refuse(JointRefusal::ZoneEnds);
                     }
                     let flat = |a: &Anchor| {
