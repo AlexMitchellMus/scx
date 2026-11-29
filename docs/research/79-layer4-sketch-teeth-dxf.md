@@ -1142,7 +1142,7 @@ Open questions:
 - **Joining is by ends only, never to the interior of a segment.** A T-junction stays open; splitting a segment at a meeting is `scx_planar::crossings`' job.
 - **No direction is read from a reader.** Pieces may be reversed freely, as DXF has no direction.
 
-### 17.4 Tests (`scx-planar/tests/join.rs`, 11)
+### 17.4 Tests (`scx-planar/tests/join.rs`, 13)
 
 - `ends_within_the_gap_join_and_ends_outside_do_not`: the pin's gappy square (ends miss by 5e-5): at 1e-4 one closed chain with four joins; at 1e-6 only the exact corner joins.
 - `the_gap_is_inclusive_and_each_join_reports_its_distance`: ends 5 apart (3-4-5) join at gap 5 with `gap == 5` and the midpoint, and not at 4.999.
