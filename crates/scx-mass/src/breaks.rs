@@ -5,7 +5,7 @@
 //! kink; a missed split costs only bisections, never accuracy.
 
 use scx_curve::arcs::Arcs;
-use scx_curve::{Curve, Curve2};
+use scx_curve::{Curve, Curve2, ParamShift};
 use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
@@ -43,9 +43,13 @@ pub(crate) fn surface_breaks(s: &Surface, dir: Dir, lo: f64, hi: f64) -> Vec<f64
 pub(crate) fn curve_breaks(c: &Curve2, lo: f64, hi: f64) -> Vec<f64> {
     match c {
         Curve2::Nurbs(n) => inside(n.knots(), lo, hi),
-        // Its smoothness is its 3D curve's.
+        // Its smoothness is its 3D curve's, at the parameter moved by its shift.
         Curve2::OnChart(o) => match o.curve() {
-            Curve::Nurbs(n) => inside(n.knots(), lo, hi),
+            Curve::Nurbs(n) if o.shift() == ParamShift::NONE => inside(n.knots(), lo, hi),
+            Curve::Nurbs(n) => {
+                let moved: Vec<f64> = n.knots().iter().map(|&k| o.shift().apply(k)).collect();
+                inside(&moved, lo, hi)
+            }
             _ => Vec::new(),
         },
         _ => Vec::new(),

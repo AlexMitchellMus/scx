@@ -5,6 +5,7 @@
 
 use core::fmt;
 
+use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
 
 use scx_brep::{EdgeId, FaceId};
@@ -21,6 +22,8 @@ pub enum MeshError {
     Unsupported(MeshCause),
     /// The caller's stop flag was set.
     Stopped,
+    /// The caller's budget ran out.
+    Exhausted(Exhausted),
 }
 
 /// What an operation does not handle yet.
@@ -115,6 +118,21 @@ pub enum MeshRefusal {
     DeviationBelowResolution,
     /// A mesh with no triangles, or a body with no faces, to measure a distance to.
     Empty,
+    /// Corner normals not one triple per triangle.
+    NormalsCount {
+        /// The mesh's triangles.
+        triangles: usize,
+        /// The normal triples given.
+        normals: usize,
+    },
+    /// A corner normal with a coordinate that is not finite.
+    NormalNotFinite {
+        /// The corner.
+        at: Corner,
+    },
+    /// A precision that is not positive and finite: a bound is enclosed to some positive
+    /// width.
+    PrecisionNotPositive,
 }
 
 impl MeshError {
@@ -125,6 +143,7 @@ impl MeshError {
             Self::Refused(_) => ErrorKind::Refused,
             Self::Unsupported(_) => ErrorKind::Unsupported,
             Self::Stopped => ErrorKind::Cancelled,
+            Self::Exhausted(e) => e.kind(),
         }
     }
 
@@ -143,10 +162,14 @@ impl MeshError {
             Self::Refused(MeshRefusal::OpenEdge { .. }) => "open_edge",
             Self::Refused(MeshRefusal::DeviationBelowResolution) => "deviation_below_resolution",
             Self::Refused(MeshRefusal::Empty) => "empty",
+            Self::Refused(MeshRefusal::NormalsCount { .. }) => "normals_count",
+            Self::Refused(MeshRefusal::NormalNotFinite { .. }) => "normal_not_finite",
+            Self::Refused(MeshRefusal::PrecisionNotPositive) => "precision_not_positive",
             Self::Unsupported(MeshCause::FaceKind { .. }) => "unsupported_face_kind",
             Self::Unsupported(MeshCause::EdgeKind { .. }) => "unsupported_edge_kind",
             Self::Unsupported(MeshCause::Unbounded { .. }) => "unbounded_face",
             Self::Stopped => "stopped",
+            Self::Exhausted(e) => e.name(),
         }
     }
 }
@@ -199,6 +222,18 @@ impl fmt::Display for MeshError {
             Self::Refused(MeshRefusal::Empty) => {
                 write!(f, "nothing to measure a distance to")
             }
+            Self::Refused(MeshRefusal::NormalsCount { triangles, normals }) => {
+                write!(
+                    f,
+                    "{normals} corner normal triples for {triangles} triangles"
+                )
+            }
+            Self::Refused(MeshRefusal::NormalNotFinite { at }) => {
+                write!(f, "{at}: a normal coordinate is not finite")
+            }
+            Self::Refused(MeshRefusal::PrecisionNotPositive) => {
+                write!(f, "the precision is not positive and finite")
+            }
             Self::Unsupported(MeshCause::FaceKind { face }) => {
                 write!(f, "{face}: no closed-form distance for its surface")
             }
@@ -209,7 +244,20 @@ impl fmt::Display for MeshError {
                 write!(f, "{face}: no bounded box in uv")
             }
             Self::Stopped => write!(f, "stopped"),
+            Self::Exhausted(e) => e.fmt(f),
         }
+    }
+}
+
+impl From<Stopped> for MeshError {
+    fn from(_: Stopped) -> Self {
+        Self::Stopped
+    }
+}
+
+impl From<Exhausted> for MeshError {
+    fn from(e: Exhausted) -> Self {
+        Self::Exhausted(e)
     }
 }
 

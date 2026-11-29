@@ -432,7 +432,13 @@ pub fn pcurve_of_projection(
         }
         Ok(())
     };
-    let missed = match closed_form(curve, surface, &points, over)? {
+    let near = || near_form(curve, surface, over, Length::from_mm(reach));
+    let form = match closed_form(curve, surface, &points, over) {
+        // A meridian past a pole of a sphere the curve stands off: the one ending on it.
+        Err(e @ PcurveError::CrossesPole { .. }) => Some(near().ok_or(e)?),
+        form => form?,
+    };
+    let missed = match form {
         Some(pc) => match onto(&pc) {
             Ok(()) => return Ok(pc),
             Err(e) => e,
@@ -441,7 +447,68 @@ pub fn pcurve_of_projection(
     };
     match on_chart(curve, surface, over, tol)? {
         Some(pc) => onto(&pc).map(|()| pc),
-        None => Err(missed),
+        // Last, a circle off its exact form by more than `NEAR` that the chart cannot
+        // carry (a sphere's meridian, which ends on the poles): the near one.
+        None => near().ok_or(missed).and_then(|pc| onto(&pc).map(|()| pc)),
+    }
+}
+
+/// The closed form of a circle standing within `within` (mm) of a surface of revolution
+/// but off the circle its fit takes it for by more than `NEAR` allows: a parallel, a
+/// sphere's meridian or a torus's tube circle whose axis and centre are within
+/// `within / rho` (`rho` the circle's radius) of the surface's, as the exact forms are
+/// within `NEAR`. It keeps the circle's parameter, so its image is a circle of the surface
+/// near the curve; how near is the caller's to certify (scx-brep's writer gives it to a
+/// wrapping face's seam and the uses along it, 75 §13.81b). `None` for other curves and
+/// surfaces, and where no such circle is near; a meridian past a pole by at most `near`
+/// (radians of latitude) is moved back to end on it, as [`sphere_meridian`] says.
+#[must_use]
+pub fn near_form(
+    curve: &Curve,
+    surface: &Surface,
+    over: Extent1d,
+    within: Length,
+) -> Option<Curve2> {
+    let Curve::Circle(c) = curve else {
+        return None;
+    };
+    let near = (within.mm() / c.radius().mm()).max(NEAR);
+    if !near.is_finite() || over.min() >= over.max() {
+        return None;
+    }
+    let turn = |d: ParamDomain| d.period().map(Arcs::turn);
+    match surface {
+        Surface::Cylinder(s) => {
+            let (axes, u) = (Axes::new(s.frame(), s.sense()), s.domain().u);
+            turn(u).and_then(|a| parallel(c, &axes, over, a, u, |h, _| h, near))
+        }
+        Surface::Cone(s) => {
+            let (axes, u) = (Axes::new(s.frame(), s.sense()), s.domain().u);
+            turn(u).and_then(|a| parallel(c, &axes, over, a, u, |h, _| h, near))
+        }
+        Surface::Sphere(s) => {
+            let (axes, u) = (Axes::new(s.frame(), s.sense()), s.domain().u);
+            let ua = turn(u)?;
+            let lat = |h: f64, rho: f64| s.from_step(Point2::new(0.0, fmath::atan2(h, rho))).y;
+            parallel(c, &axes, over, ua, u, lat, near)
+                .or_else(|| sphere_meridian(c, &axes, over, (ua, u), near, near).ok()?)
+        }
+        Surface::Torus(s) => {
+            let (u, v) = (s.domain().u, s.domain().v);
+            let (ua, va) = (turn(u)?, turn(v)?);
+            let axes = Axes::new(s.frame(), s.sense());
+            let major = s.major().mm();
+            let tube = |h: f64, rho: f64| {
+                in_window(
+                    s.from_step(Point2::new(0.0, fmath::atan2(h, rho - major)))
+                        .y,
+                    v,
+                )
+            };
+            parallel(c, &axes, over, ua, u, tube, near)
+                .or_else(|| tube_circle(c, &axes, major, over, (ua, u), (va, v), near))
+        }
+        Surface::Plane(_) | Surface::Nurbs(_) | Surface::Procedural(_) => None,
     }
 }
 
@@ -573,7 +640,9 @@ fn closed_form(
             let from_step = |phi: f64| s.from_step(Point2::new(phi, 0.0)).x;
             let u = s.domain().u;
             match curve {
-                Curve::Circle(c) => turn(u).and_then(|a| parallel(c, &axes, over, a, u, |h, _| h)),
+                Curve::Circle(c) => {
+                    turn(u).and_then(|a| parallel(c, &axes, over, a, u, |h, _| h, NEAR))
+                }
                 Curve::Ellipse(e) => {
                     turn(u).and_then(|a| section(e, &axes, s.radius().mm(), over, a, u))
                 }
@@ -585,7 +654,9 @@ fn closed_form(
             let from_step = |phi: f64| s.from_step(Point2::new(phi, 0.0)).x;
             let u = s.domain().u;
             match curve {
-                Curve::Circle(c) => turn(u).and_then(|a| parallel(c, &axes, over, a, u, |h, _| h)),
+                Curve::Circle(c) => {
+                    turn(u).and_then(|a| parallel(c, &axes, over, a, u, |h, _| h, NEAR))
+                }
                 _ => ruling(curve, &axes, points, from_step, u),
             }
         }
@@ -596,9 +667,9 @@ fn closed_form(
             let axes = Axes::new(s.frame(), s.sense());
             let u = s.domain().u;
             let lat = |h: f64, rho: f64| s.from_step(Point2::new(0.0, fmath::atan2(h, rho))).y;
-            match parallel(c, &axes, over, ua, u, lat) {
+            match parallel(c, &axes, over, ua, u, lat, NEAR) {
                 Some(pc) => Some(pc),
-                None => sphere_meridian(c, &axes, over, ua, u)?,
+                None => sphere_meridian(c, &axes, over, (ua, u), NEAR, POLE_SLACK)?,
             }
         }
         Surface::Torus(s) => {
@@ -615,8 +686,8 @@ fn closed_form(
                     v,
                 )
             };
-            parallel(c, &axes, over, ua, u, tube)
-                .or_else(|| tube_circle(c, &axes, major, over, (ua, u), (va, v)))
+            parallel(c, &axes, over, ua, u, tube, NEAR)
+                .or_else(|| tube_circle(c, &axes, major, over, (ua, u), (va, v), NEAR))
         }
         Surface::Nurbs(_) | Surface::Procedural(_) => None,
     })
@@ -864,7 +935,8 @@ fn place(start: f64, s: Sense, t0: f64, arcs: Arcs, window: ParamDomain) -> f64 
 
 /// A circle about the axis (a parallel): `u` the arc parameter of the azimuth, `v` fixed at
 /// `v_of(h, rho)` for the circle's height `h` along the axis and its radius `rho`. `None`
-/// when the circle's axis or centre is not within `NEAR` of the surface's axis.
+/// when the circle's axis or centre is not within `near` of the surface's axis (`NEAR`, or
+/// a reach as [`near_form`] gives it).
 fn parallel(
     c: &Circle,
     axes: &Axes,
@@ -872,12 +944,13 @@ fn parallel(
     arcs: Arcs,
     window: ParamDomain,
     v_of: impl Fn(f64, f64) -> f64,
+    near: f64,
 ) -> Option<Curve2> {
     let rho = c.radius().mm();
     let d = c.frame().origin() - axes.o;
     let h = d.dot(axes.z);
     let off_axis = (d - axes.z * h).length();
-    if c.frame().z().cross(axes.z).length() > NEAR || off_axis > NEAR * rho {
+    if c.frame().z().cross(axes.z).length() > near || off_axis > near * rho {
         return None;
     }
     let (alpha, s) = in_plane(c, axes.x, axes.y);
@@ -946,19 +1019,25 @@ struct Half {
 
 /// A sphere's great circle through the poles (a meridian): `v` the latitude's arc
 /// parameter, `u` fixed at the azimuth of the half of the circle the interval runs on.
-/// `Ok(None)` when the circle is not within `NEAR` of a meridian;
-/// [`PcurveError::CrossesPole`] when the interval passes a pole.
+/// `Ok(None)` when the circle is not within `near` of a meridian;
+/// [`PcurveError::CrossesPole`] when the interval passes a pole by more than `slack`
+/// (radians of latitude). A half that passes a pole by more than `POLE_SLACK` but at most
+/// `slack` (a sphere fitted with its pole a little off the meridian's end) has its
+/// latitude moved back by that much, to end on the pole: it is then not the circle's
+/// pcurve but one within `slack` times the radius of it, which only the projection asks
+/// for; the exact pcurve passes `POLE_SLACK` and is never moved.
 fn sphere_meridian(
     c: &Circle,
     axes: &Axes,
     over: Extent1d,
-    ua: Arcs,
-    u: ParamDomain,
+    (ua, u): (Arcs, ParamDomain),
+    near: f64,
+    slack: f64,
 ) -> Result<Option<Curve2>, PcurveError> {
     let rho = c.radius().mm();
     let fz = *c.frame().z();
     let off_centre = (c.frame().origin() - axes.o).length();
-    if fz.dot(axes.z).abs() > NEAR || off_centre > NEAR * rho {
+    if fz.dot(axes.z).abs() > near || off_centre > near * rho {
         return Ok(None);
     }
     let Some(d) = axes.z.cross(fz).normalized() else {
@@ -973,8 +1052,7 @@ fn sphere_meridian(
         let lat0 = raw - TAU * ((raw - PI) / TAU).ceil();
         let start = lat0 - sign * t0;
         let lat1 = start + sign * t1;
-        let fits =
-            lat0.min(lat1) >= -FRAC_PI_2 - POLE_SLACK && lat0.max(lat1) <= FRAC_PI_2 + POLE_SLACK;
+        let fits = lat0.min(lat1) >= -FRAC_PI_2 - slack && lat0.max(lat1) <= FRAC_PI_2 + slack;
         Half {
             d,
             start,
@@ -986,7 +1064,22 @@ fn sphere_meridian(
     let halves = [half(*d), half(-*d)];
     if let Some(h) = halves.iter().find(|h| h.fits) {
         let other = azimuth(axes, h.d, ua, u);
-        let line = AngleLine2::new(Arcs::half(), AngleAxis::V, h.start, h.s, other, 0.0);
+        // Past a pole by more than `POLE_SLACK` (only under a `slack` beyond it): moved
+        // back onto it. Past both is longer than a half and refused.
+        let lat1 = h.start + h.s.sign() * t1;
+        let (lo, hi) = (h.lat0.min(lat1), h.lat0.max(lat1));
+        let (under, over) = (-FRAC_PI_2 - lo, hi - FRAC_PI_2);
+        let start = match (under > POLE_SLACK, over > POLE_SLACK) {
+            (false, false) => h.start,
+            (true, false) => h.start + under,
+            (false, true) => h.start - over,
+            (true, true) => {
+                return Err(PcurveError::CrossesPole {
+                    at: (FRAC_PI_2 * h.s.sign() - h.start) * h.s.sign(),
+                });
+            }
+        };
+        let line = AngleLine2::new(Arcs::half(), AngleAxis::V, start, h.s, other, 0.0);
         return Ok(line.ok().map(Curve2::AngleLine));
     }
     // The interval starts on one half and leaves it through the pole it moves toward.
@@ -1001,7 +1094,7 @@ fn sphere_meridian(
 }
 
 /// A torus's tube circle (a meridian): `v` the tube angle's arc parameter, `u` fixed at the
-/// azimuth of the tube's centre. `None` when the circle is not within `NEAR` of one.
+/// azimuth of the tube's centre. `None` when the circle is not within `near` of one.
 fn tube_circle(
     c: &Circle,
     axes: &Axes,
@@ -1009,6 +1102,7 @@ fn tube_circle(
     over: Extent1d,
     (ua, u): (Arcs, ParamDomain),
     (va, v): (Arcs, ParamDomain),
+    near: f64,
 ) -> Option<Curve2> {
     let rho = c.radius().mm();
     let to_centre = c.frame().origin() - axes.o;
@@ -1016,11 +1110,11 @@ fn tube_circle(
     let (dist, d) = (to_centre - axes.z * h).length_and_unit()?;
     let d = *d;
     let fz = *c.frame().z();
-    let near = h.abs() <= NEAR * rho
-        && (dist - major).abs() <= NEAR * major
-        && fz.dot(d).abs() <= NEAR
-        && fz.dot(axes.z).abs() <= NEAR;
-    if !near {
+    let fits = h.abs() <= near * rho
+        && (dist - major).abs() <= near * major
+        && fz.dot(d).abs() <= near
+        && fz.dot(axes.z).abs() <= near;
+    if !fits {
         return None;
     }
     let (alpha, s) = in_plane(c, d, axes.z);

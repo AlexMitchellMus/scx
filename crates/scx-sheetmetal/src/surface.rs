@@ -1,8 +1,12 @@
 // Written for solidcorex. Apache-2.0.
 //! A sheet's faces: the surface each lies on and its material in that surface's parameters.
 
-use crate::outline::Outline;
+use scx_num::fmath;
 use scx_num::units::Length;
+use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
+
+use crate::outline::Outline;
 
 /// Which side of its surface a roll's or cone's material lies: toward the axis, or away.
 /// Replaces the pin's `material_inward: bool`.
@@ -54,4 +58,108 @@ pub struct Panel {
     pub surface: Surface,
     /// Its material, in its surface's parameters.
     pub region: Option<Outline>,
+}
+
+impl Material {
+    /// Which way a surface's angle turns round its frame's `z` axis: from `x` toward `y` (1)
+    /// with the material inside, toward `−y` (−1) with it outside, so that the parameter ways
+    /// along and round cross toward the material either way.
+    const fn turn_sign(self) -> f64 {
+        match self {
+            Self::Inside => 1.0,
+            Self::Outside => -1.0,
+        }
+    }
+}
+
+impl Surface {
+    /// [`Material`]'s turn sign of a roll or a cone. `None` for a plane.
+    pub(crate) const fn turn_sign(&self) -> Option<f64> {
+        match *self {
+            Self::Plane => None,
+            Self::Cylinder { material, .. } | Self::Cone { material, .. } => {
+                Some(material.turn_sign())
+            }
+        }
+    }
+
+    /// The point at the parameters `q`, `depth` into the material, in the surface's own frame,
+    /// and the unit normal toward the material there. A plane is its frame's `z = 0`; a
+    /// cylinder's or a cone's axis is its `z` axis (a cone's apex at its origin), the angle
+    /// `q.y` round it from `x` (see [`Material`]'s sign), a cylinder's length `q.x` along it and
+    /// a cone's distance `q.x` from the apex along a ruling.
+    #[must_use]
+    pub fn embed(&self, q: Point2, depth: f64) -> (Point3, Vec3) {
+        match *self {
+            Self::Plane => (Point3::new(q.x, q.y, depth), Vec3::Z),
+            Self::Cylinder { radius, material } => {
+                let s = material.turn_sign();
+                let (sin, cos) = fmath::sin_cos(q.y);
+                let out = Vec3::new(cos, s * sin, 0.0);
+                let normal = out * -s;
+                (
+                    (out * radius.mm() + Vec3::Z * q.x + normal * depth).to_point(),
+                    normal,
+                )
+            }
+            Self::Cone {
+                half_angle,
+                material,
+            } => {
+                let s = material.turn_sign();
+                let (sin, cos) = fmath::sin_cos(q.y);
+                let (sa, ca) = fmath::sin_cos(half_angle);
+                let out = Vec3::new(cos, s * sin, 0.0);
+                let normal = (out * ca - Vec3::Z * sa) * -s;
+                (
+                    ((out * sa + Vec3::Z * ca) * q.x + normal * depth).to_point(),
+                    normal,
+                )
+            }
+        }
+    }
+
+    /// The unit direction, in the surface's frame, of the parameter direction `dir` at `q`.
+    /// `None` where it has no length there (round a cone's apex).
+    #[must_use]
+    pub fn tangent(&self, q: Point2, dir: Vec2) -> Option<UnitVec3> {
+        let along = match *self {
+            Self::Plane => Vec3::new(dir.x, dir.y, 0.0),
+            Self::Cylinder { radius, material } => {
+                let s = material.turn_sign();
+                let (sin, cos) = fmath::sin_cos(q.y);
+                Vec3::Z * dir.x + Vec3::new(-sin, s * cos, 0.0) * (radius.mm() * dir.y)
+            }
+            Self::Cone {
+                half_angle,
+                material,
+            } => {
+                let s = material.turn_sign();
+                let (sin, cos) = fmath::sin_cos(q.y);
+                let (sa, ca) = fmath::sin_cos(half_angle);
+                let out = Vec3::new(cos, s * sin, 0.0);
+                (out * sa + Vec3::Z * ca) * dir.x
+                    + Vec3::new(-sin, s * cos, 0.0) * (q.x * sa * dir.y)
+            }
+        };
+        along.normalized()
+    }
+
+    /// The first fundamental form at the parameters `q`, `[E, F, G]`: how parameter steps come
+    /// out as lengths on the surface, in closed form ([`Surface::embed`]). A plane's parameters
+    /// are lengths. A cylinder's run along its axis and round it, square to each other, a radian
+    /// round it `radius` long. A cone's run along a ruling and round its axis, square, and a
+    /// point `d` from the apex lies `d sin(half angle)` from the axis, so a radian round it there
+    /// is that long.
+    #[must_use]
+    pub fn metric(&self, q: Point2) -> [f64; 3] {
+        match *self {
+            Self::Plane => [1.0, 0.0, 1.0],
+            Self::Cylinder { radius, .. } => [1.0, 0.0, radius.mm() * radius.mm()],
+            Self::Cone { half_angle, .. } => {
+                let round = q.x * fmath::sin(half_angle);
+                [1.0, 0.0, round * round]
+            }
+        }
+    }
 }

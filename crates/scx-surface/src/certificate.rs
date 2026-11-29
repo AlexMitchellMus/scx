@@ -35,7 +35,7 @@ use scx_nurbs::NurbsCurve;
 pub use circle::{Turn, on_circle, turn_about_axis};
 pub use kind::{Analytic, on_analytic};
 pub(crate) use kind::{Local, Placed, prove};
-pub use span::{Node, SpanBound, span_bound};
+pub use span::{Node, SpanBound, SpanCertificate, span_bound};
 
 use crate::error::SurfaceError;
 use crate::nurbs_invert::{Hb, spans, up};
@@ -97,42 +97,43 @@ fn forms(net: &[Hb], degrees: (usize, usize)) -> Result<[Bounded; 4], SurfaceErr
 /// on, each with its error bound (the inputs' carried, and the roundings of the shift and
 /// the dot product).
 fn local_net(net: &[Hb], origin: Point3, axes: [Vec3; 3]) -> Vec<Hb> {
+    net.iter().map(|p| local_point(p, origin, axes)).collect()
+}
+
+/// One homogeneous point of [`local_net`].
+fn local_point((h, e): &Hb, origin: Point3, axes: [Vec3; 3]) -> Hb {
     let o = [origin.x, origin.y, origin.z];
-    net.iter()
-        .map(|(h, e)| {
-            let (w, ew) = (h[3], e[3]);
-            let mut d = [0.0; 3];
-            let mut ed = [0.0; 3];
-            for k in 0..3 {
-                let (hk, ok) = (
-                    h.get(k).copied().unwrap_or(f64::NAN),
-                    o.get(k).copied().unwrap_or(f64::NAN),
-                );
-                let ek = e.get(k).copied().unwrap_or(f64::NAN);
-                if let (Some(dk), Some(edk)) = (d.get_mut(k), ed.get_mut(k)) {
-                    *dk = hk - ok * w;
-                    *edk = up(ek + ok.abs() * ew + 2.0 * EPS * (hk.abs() + (ok * w).abs()));
-                }
-            }
-            let mut out = ([0.0, 0.0, 0.0, w], [0.0, 0.0, 0.0, ew]);
-            for (j, a) in axes.iter().enumerate() {
-                let av = [a.x, a.y, a.z];
-                let mut v = 0.0;
-                let mut size = 0.0;
-                let mut err = 0.0;
-                for ((dk, edk), ak) in d.iter().zip(&ed).zip(&av) {
-                    v += dk * ak;
-                    size += (dk * ak).abs();
-                    err += ak.abs() * edk;
-                }
-                if let (Some(slot), Some(se)) = (out.0.get_mut(j), out.1.get_mut(j)) {
-                    *slot = v;
-                    *se = up(err + 4.0 * EPS * size);
-                }
-            }
-            out
-        })
-        .collect()
+    let (w, ew) = (h[3], e[3]);
+    let mut d = [0.0; 3];
+    let mut ed = [0.0; 3];
+    for k in 0..3 {
+        let (hk, ok) = (
+            h.get(k).copied().unwrap_or(f64::NAN),
+            o.get(k).copied().unwrap_or(f64::NAN),
+        );
+        let ek = e.get(k).copied().unwrap_or(f64::NAN);
+        if let (Some(dk), Some(edk)) = (d.get_mut(k), ed.get_mut(k)) {
+            *dk = hk - ok * w;
+            *edk = up(ek + ok.abs() * ew + 2.0 * EPS * (hk.abs() + (ok * w).abs()));
+        }
+    }
+    let mut out = ([0.0, 0.0, 0.0, w], [0.0, 0.0, 0.0, ew]);
+    for (j, a) in axes.iter().enumerate() {
+        let av = [a.x, a.y, a.z];
+        let mut v = 0.0;
+        let mut size = 0.0;
+        let mut err = 0.0;
+        for ((dk, edk), ak) in d.iter().zip(&ed).zip(&av) {
+            v += dk * ak;
+            size += (dk * ak).abs();
+            err += ak.abs() * edk;
+        }
+        if let (Some(slot), Some(se)) = (out.0.get_mut(j), out.1.get_mut(j)) {
+            *slot = v;
+            *se = up(err + 4.0 * EPS * size);
+        }
+    }
+    out
 }
 
 /// The curve's Bezier spans: each its parameter range and its homogeneous control points
@@ -157,7 +158,12 @@ pub(crate) fn curve_spans(
     };
     spans(c.knots(), c.degree(), &hom)
         .into_iter()
-        .map(|(a, b, net)| (a, b, local_net(&net, origin, axes)))
+        .map(|(a, b, mut net)| {
+            for p in &mut net {
+                *p = local_point(p, origin, axes);
+            }
+            (a, b, net)
+        })
         .collect()
 }
 

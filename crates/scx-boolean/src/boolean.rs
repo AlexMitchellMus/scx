@@ -58,6 +58,8 @@ pub enum NoItems {}
 ///   non-manifold at a place a query reads.
 /// - [`BooleanUnsupported::Nesting`] where the result's connected sets of faces nest in a
 ///   way other than cavities of one set.
+/// - [`BooleanUnsupported::Mass`] where the shell placement needs a volume sign scx-mass
+///   cannot settle yet.
 /// - [`BooleanError::Exhausted`] when `cx`'s budget runs out, [`BooleanError::Cancelled`]
 ///   when `cx.stop` is set, and [`BooleanError::Defect`] for the method's own failure.
 pub fn boolean(

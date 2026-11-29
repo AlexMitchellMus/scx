@@ -444,7 +444,8 @@ fn sphere(k: &Sphere, plane: &Plane, p0: Point3, tol: f64, found: &mut Found) {
     found.conic(o + n * d, *fp.x() * rho, *fp.y() * rho, true, Transversal);
 }
 
-/// A torus: circles across the axis, meridians along it, else `General`.
+/// A torus: circles across the axis, a touch on the tube's outside, meridians along it,
+/// else `General`.
 fn torus(
     k: &Torus,
     clip: &Clip<'_>,
@@ -479,6 +480,20 @@ fn torus(
                 found.conic(c, axes.x * rho, axes.y * rho, true, Transversal);
             }
         }
+        return Some(());
+    }
+    // Tangent to the tube's outside: the plane stands the core circle's reach `big s` and
+    // the tube's `small` from the centre, touching once where the circle's point farthest
+    // along `n` sends the tube out to it. The relative form there is definite (the tube's
+    // curvature `1 / small` across, the parallel's `s / (big + small s)` along), so the
+    // touch is isolated. Cut deeper than `kappa tol^2 / 2` the loop about it is wider
+    // than the tolerance, a spiric oval (`General`) (73 §27).
+    let reach = s * big + small;
+    let kappa = s / (big + small * s);
+    if s > 0.0 && reach - d.abs() <= 0.5 * kappa * tol * tol {
+        let side = d.signum();
+        let core = axes.vec(scale(e_r, side * big));
+        found.touches.push(axes.o + core + n * (side * small));
         return Some(());
     }
     if s > 0.0 && d.abs() + nz.abs() * small <= tol {

@@ -42,18 +42,29 @@
 //!   torus ([`Torus::horn`]); more is a spindle torus, which is no kind here
 //!   ([`OffsetError::Spindle`], Unsupported, as [`SurfaceError::SelfIntersecting`] is).
 //!
-//! Every other kind (NURBS, procedural) is [`OffsetError::Unsupported`]: its offset is a
-//! definition or a certified net (research 77 PK2, 80 OF1), not a closed form.
+//! **Every other kind** (NURBS, procedural) has no closed form: [`Surface::offset`] makes its
+//! offset the procedural [`Definition::Offset`] (research 77 `PK2`, 80 `OF2`) in the same uv,
+//! its net fitted within an aim over a box the caller names, after the fold check over that
+//! box. An offset of such an offset folds into one offset of the base by the sum where the
+//! inner offset is proved regular over the box. Its normal is then the base's: with `S` the
+//! shape operator, `O_u x O_v = det(I - d S) (B_u x B_v)`, and the check proves
+//! `det(I - d S) = (1 - k1 d)(1 - k2 d)` above zero; so moving it again by `e` is moving the
+//! base by `d + e`.
 
 use core::fmt;
 
+use std::sync::Arc;
+
+use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
+use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 
 use crate::UvMap;
-use crate::pcurve::SurfaceKind;
+use crate::procedural::{Definition, Fold, Offset, OffsetProof, Procedural, ProceduralError};
 use crate::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
 
 /// What collapsed.
@@ -97,22 +108,22 @@ pub enum OffsetError {
     },
     /// A size or the frame's origin overflowed.
     Overflow,
-    /// The kind has no closed-form offset: NURBS and procedural surfaces.
-    Unsupported {
-        /// The kind.
-        surface: SurfaceKind,
-    },
+    /// A NURBS or procedural surface's offset definition could not be made
+    /// ([`Offset::new`]): a fold over the box, the fit's refusals, the budget or the stop. A
+    /// context frame: the cause through [`std::error::Error::source`].
+    Definition(ProceduralError),
 }
 
 impl OffsetError {
     /// The cause's kind: [`ErrorKind::Refused`] where the offset is no surface of the kind
     /// (a non-finite distance, a collapse, an overflow), [`ErrorKind::Unsupported`] for the
-    /// spindle and the kinds with no closed form.
+    /// spindle, and the definition's own kind for [`OffsetError::Definition`].
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::NotFinite { .. } | Self::Collapses { .. } | Self::Overflow => ErrorKind::Refused,
-            Self::Spindle { .. } | Self::Unsupported { .. } => ErrorKind::Unsupported,
+            Self::Spindle { .. } => ErrorKind::Unsupported,
+            Self::Definition(e) => e.kind(),
         }
     }
 
@@ -124,7 +135,7 @@ impl OffsetError {
             Self::Collapses { .. } => "offset_collapses",
             Self::Spindle { .. } => "offset_spindle_torus",
             Self::Overflow => "offset_overflow",
-            Self::Unsupported { .. } => "offset_unsupported_kind",
+            Self::Definition(_) => "offset_definition",
         }
     }
 }
@@ -143,14 +154,19 @@ impl fmt::Display for OffsetError {
                  torus"
             ),
             Self::Overflow => f.write_str("an offset size overflowed"),
-            Self::Unsupported { surface } => {
-                write!(f, "a {surface:?} surface has no closed-form offset")
-            }
+            Self::Definition(_) => f.write_str("the offset's definition could not be made"),
         }
     }
 }
 
-impl std::error::Error for OffsetError {}
+impl std::error::Error for OffsetError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Definition(e) => Some(e),
+            _ => None,
+        }
+    }
+}
 
 /// The finite distance in mm.
 fn finite(d: Length) -> Result<f64, OffsetError> {
@@ -299,25 +315,96 @@ impl Torus {
 }
 
 impl Surface {
-    /// The surface of the points `p + d n(p)`, `n` the unit normal along `S_u x S_v`, as a
-    /// surface of the same kind and the [`UvMap`] from the source's parameters to its own
-    /// (module docs): a plane, cylinder, cone, sphere or torus. O(1), with no allocation.
+    /// The surface of the points `p + d n(p)`, `n` the unit normal along `S_u x S_v`, and the
+    /// [`UvMap`] from the source's parameters to its own (module docs).
+    ///
+    /// A plane, cylinder, cone, sphere or torus offsets in closed form: O(1), no allocation,
+    /// and `over`, `aim`, the budget and the stop are not read. A NURBS or procedural
+    /// surface offsets to [`Definition::Offset`] (research 77 `PK2`) in the same uv, so the map
+    /// is the identity: its net fitted within `aim` over `over`, a box of the source's uv,
+    /// after the fold check over the same box. A distance of zero is the surface itself. An
+    /// offset of an offset that is neither transformed nor reversed, whose fold check proved
+    /// its box clear and whose box holds `over`, is the offset of its base by the sum (module
+    /// docs), so the chain does not grow.
     ///
     /// # Errors
     ///
-    /// The kind's ([`Plane::offset`], [`Cylinder::offset`], [`Cone::offset`],
-    /// [`Sphere::offset`], [`Torus::offset`]); [`OffsetError::Unsupported`] for a NURBS or
-    /// procedural surface.
-    pub fn offset(&self, d: Length) -> Result<(Self, UvMap), OffsetError> {
+    /// [`OffsetError::NotFinite`] for `d`; the analytic kind's ([`Plane::offset`],
+    /// [`Cylinder::offset`], [`Cone::offset`], [`Sphere::offset`], [`Torus::offset`]);
+    /// [`OffsetError::Overflow`] where the summed distance does; and
+    /// [`OffsetError::Definition`] with [`Offset::new`]'s refusal (a fold over the box, the
+    /// fit's refusals, a chain past its nesting limit, the budget and the stop).
+    pub fn offset(
+        &self,
+        d: Length,
+        over: Extent2d,
+        aim: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(Self, UvMap), OffsetError> {
         match self {
             Self::Plane(s) => s.offset(d).map(|(k, m)| (Self::Plane(k), m)),
             Self::Cylinder(s) => s.offset(d).map(|(k, m)| (Self::Cylinder(k), m)),
             Self::Cone(s) => s.offset(d).map(|(k, m)| (Self::Cone(k), m)),
             Self::Sphere(s) => s.offset(d).map(|(k, m)| (Self::Sphere(k), m)),
             Self::Torus(s) => s.offset(d).map(|(k, m)| (Self::Torus(k), m)),
-            Self::Nurbs(_) | Self::Procedural(_) => Err(OffsetError::Unsupported {
-                surface: SurfaceKind::of(self),
-            }),
+            Self::Nurbs(_) | Self::Procedural(_) => defined(self, d, over, aim, budget, stop),
         }
     }
+}
+
+/// [`Surface::offset`] of a NURBS or procedural surface: [`Definition::Offset`], folded. Kept
+/// out of line so the analytic arms stay as cheap as each kind's own `offset`.
+#[inline(never)]
+fn defined(
+    s: &Surface,
+    d: Length,
+    over: Extent2d,
+    aim: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Surface, UvMap), OffsetError> {
+    let dd = finite(d)?;
+    if dd == 0.0 {
+        return Ok((s.clone(), UvMap::IDENTITY));
+    }
+    let (base, total) = match folded(s, over) {
+        Some(o) => (o.base(), o.distance().mm() + dd),
+        None => (s, dd),
+    };
+    if !total.is_finite() {
+        return Err(OffsetError::Overflow);
+    }
+    if total == 0.0 {
+        return Ok((base.clone(), UvMap::IDENTITY));
+    }
+    let made = Offset::new(
+        base.clone(),
+        Length::from_mm(total),
+        over,
+        aim,
+        budget,
+        stop,
+    )
+    .and_then(Procedural::new)
+    .map_err(OffsetError::Definition)?;
+    Ok((Surface::Procedural(Arc::new(made)), UvMap::IDENTITY))
+}
+
+/// The offset `s` is, where moving it again is moving its base by the sum over `over`: not
+/// transformed or reversed, its box holding `over`, and that box proved free of folds.
+fn folded(s: &Surface, over: Extent2d) -> Option<&Offset> {
+    let Surface::Procedural(p) = s else {
+        return None;
+    };
+    let Definition::Offset(o) = p.definition() else {
+        return None;
+    };
+    let clear = match o.proof() {
+        OffsetProof::Certified => true,
+        OffsetProof::Unproven { fold, .. } => fold == Fold::Clear,
+    };
+    let (a, b, c, e) = (o.over().min(), o.over().max(), over.min(), over.max());
+    let holds = a.x <= c.x && a.y <= c.y && e.x <= b.x && e.y <= b.y;
+    (clear && holds && *o.place() == Affine::IDENTITY && o.flip() == [false, false]).then_some(o)
 }
