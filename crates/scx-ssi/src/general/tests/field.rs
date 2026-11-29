@@ -709,6 +709,7 @@ fn the_field_path_answers_the_sm0_touches() {
                     ae,
                     acc(),
                     res(),
+                    zone(),
                     &mut Budget::unlimited(),
                     &Stop::new(),
                 )
