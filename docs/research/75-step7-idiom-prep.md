@@ -3823,6 +3823,168 @@ refusal by place. Every result also passes `scx_check::contract`.
 `boolean` steps; the intermediates' faces are what the later steps read (the cost BB1 will
 measure against BO12's merge). Four blocks: three steps, summed work equal to the hand sum.
 
+### 13.44 BO12 as built (11-28)
+
+`scx_boolean::merge(operands, cx) -> Merged`, `Merged::select(rule, cx)`, `Merged::cells(cx)`
+in `scx-boolean/src/merge.rs`; `Changes::then` in `scx-brep/src/changes/then.rs`. `boolean`
+(through `combine`) is `merge(&[a, b])` then the selection `Rule::of(op)`.
+
+**Shape.**
+- **Cells by a fold.** `merge` folds the operands a tool at a time. The merge of operands
+  `0..k` is a *walls body*: the selection `WALLS` (every cell in some operand solid, every
+  face between two solid cells of different membership kept, `Faces::Walls`), so each cell
+  is its own region and each region carries its cell's `Membership`. Stages 1 to 6 of that
+  body against operand `k` cut every cell in two. A piece of the walls body lies between its
+  two regions' cells, with bit `k` added on both sides (the piece is in `k`), neither (out)
+  or the side `k`'s material faces (`On`); a piece of `k` lies in one region of the walls
+  body, bit `k` added on its material side (`cells::Labels::sides`). The pick is the one of
+  two operands generalised: sides of different solidity are a boundary (material on the
+  solid side), sides of equal solidity stay only if the rule's `Faces` asks
+  (`cells::pick`). For two plain operands this is exactly the old pick (checked case by case:
+  `In`, `Out`, `On{same}`, `On{opposite}` for each side), so `boolean` is unchanged.
+- **Lazy.** The last operand's stages 1 to 6 are kept unbuilt in `Merged` (`Meet`: the
+  imprint, the classes and the touches). Each `select` builds from a copy of them;
+  `boolean` hands the merge over (`into_select`) and copies nothing. `Merged::cells` is the
+  walls selection with each region's membership.
+- **Work.** One budget covers the merge (all its steps). A selection opens a fresh budget,
+  charges the merge's work first, then its own build: its report counts both. For two
+  operands the charges are the ones `boolean` made before, in the same order, so the work
+  units are identical (measured below).
+- **Lineage over every operand.** Each fold step's `Changes` are composed with the fold's so
+  far by `Changes::then` (scx-brep): what one step makes and the next removes is in neither;
+  a later origin naming an earlier step's new entity stands for that entity's origins, and
+  one naming a merge survivor for it and what it took in; the step's operand 1 is renumbered
+  to the fold's operand `k`; splits are re-derived from the composed origins and ordered by
+  the same piece keys as within one edit. A selection's changes are against operand 0,
+  operand `k`'s entities named as operand `k`.
+- **Refusals.** `NoOperands` (empty list) and `TooManyOperands { count }` (over 64, the bits a
+  `Membership` holds). `OtherDocument` names the operand by its place, before any step. An
+  error while operand `k` is merged names operand `k` for the tool's entities and operand 0
+  for the fold body's (`BooleanError::at_step`).
+- **One operand.** `merge(&[a])` merges `a` against an empty body, so `select` and `cells`
+  work uniformly (its union is `a`).
+
+**Geometry alone (the proof).** (1) A cell's membership is the set of operands whose material
+holds its points: each step decides bit `k` of a piece from the piece's class against `k`
+(in, out, on), and of a region from where its pieces lie, never from `k`'s place in the list,
+and the bits from earlier steps are carried by region, which is a set of points. So the
+memberships of the final cells are a function of the point sets, and any order of the operands
+gives the same cells with the same memberships once the bits are renumbered. (2) The radial
+order of the faces about an edge is the cyclic order of their fins' angles about the edge's
+tangent (`pinch`), which is a property of the faces' geometry at the edge; which fin the sort
+starts from, and so which operand contributed it, rotates the cycle and does not reorder it.
+(3) The ids differ by order (the fold names entities in the order it makes them), so the
+claim is up to ids. The test `four_boxes_make_the_same_cells_and_radial_orders_in_every_order`
+checks both: across all 24 orders of four boxes it compares the multiset of cell memberships
+(renumbered to the input boxes) and, for every straight edge with three or more fins, the
+cyclic ring of cells met on a small circle round the edge's midpoint (taken by point
+classification, independent of the build's own radial sort). The build also checks it
+internally: `region_cells` refuses (`Defect(Build)`) when two faces bounding one region
+disagree on its membership, which is what a wrong radial order would produce.
+
+**Tests.**
+- `tests/merge.rs` (8, all new):
+  - three boxes in general position, in all 6 orders: each of the 7 cells, selected alone
+    (`Rule` solid on that membership), has its closed-form volume;
+  - boxes sharing planes (coincident faces between operands): the same;
+  - four boxes in all 24 orders: every nonempty cell present, the same count of regions per
+    membership (renumbered to the input) and the same cyclic ring of cells about every edge of three or more fins (the proof
+    above);
+  - the union of four boxes in general position (volume by inclusion-exclusion over the 15
+    intersections) and of coaxial collars (pi r^2 10), in every order;
+  - two blocks with a collar between them, overlapping (2) and as a ring, in all 24 orders
+    of the four operands (432 + pi r^2 8);
+  - `boolean` equals `merge(&[a, b])` then `select(&Rule::of(op))` for three tool shapes and
+    the three operations: equal changes, work, faces and volume;
+  - one operand: its union is it (volume 8); an empty list is `NoOperands` and 65
+    operands `TooManyOperands { count: 65 }`;
+  - a selection's work is at least the merge's, and its changes name operand 0's faces by
+    their own ids and operands 1 and 2's as those operands.
+- `scx-brep/src/changes/tests.rs` (2 new, for `Changes::then`): an edit then an empty edit is
+  the edit; what one edit makes and the next removes is in neither, the next's new face
+  derived from it names the first body's face, and that face's split is re-derived.
+- No test removed. The existing `boolean` suites (algebra, given, horn, mass_memo, recipes,
+  section, the unit tests) pass unchanged.
+
+**Measured (throwaway counters, not committed).** Two operands: every Boolean of the
+scx-boolean suites before (main at the branch point) and after, by `Report.work`: algebra
+2681 Booleans, 1 918 233 units both; recipes 258, 80 390 both; mass_memo 221, 53 599 both;
+given, horn and section equal; the unit tests common to both equal per test. No two-operand
+Boolean got slower in work units. Measured before main's BO22 merged; after it, `Meet` carries
+stage 4's `FaceFace` (BO22's build reads its sections) in place of a copy of its touches, no
+charge added, and the difftest slice passes against its recorded work (no bless).
+
+n operands, `boolean_all`'s fold against `merge` then `select`, same volumes and faces in
+every case:
+
+| Case | fold | merge + select |
+|---|---|---|
+| chain of 2 blocks, union | 622 | 622 |
+| chain of 3 | 1 244 | 8 086 |
+| chain of 5 | 2 488 | 34 654 |
+| chain of 8 | 4 354 | 103 606 |
+| three cubes, union / subtract / intersect | 260 / 274 / 242 | 8 513 each |
+| plate less two bores | 75 | 17 622 |
+| three disjoint cylinders | 6 | 6 |
+| 3 x 3 grid of blocks, union | 4 857 | 161 776 |
+| plate less four bores | 146 | 89 118 |
+
+The stages are cheap per step (a step of 16 against 6 faces: interfere 244, face-face 720,
+imprint 66, classify 22). About 95% of the merge's work is the walls build signing every
+shell of every intermediate: `cells::shells` hands `pinch::nest` no known signs, so each
+shell's sign is a volume integral (`scx_mass::volume_sign`), 1.6k to 1.9k units a shell. The
+fold's intermediates are manifold and never take that path.
+
+**Choices, for and against.**
+- A fold a tool at a time, not every operand imprinted on every other at once. For: stages 1
+  to 6 are reused as they are (two bodies), the walls body is an ordinary `Brep` with regions,
+  and two operands are the old `boolean` exactly. Against: n - 1 builds of intermediate
+  bodies, each signing its shells (the cost above); an all-pairs imprint would build once but
+  needs a stage 5 over many bodies, which does not exist.
+- `Merged` lazy (last stages unbuilt) rather than eager `body`, `changes` and `cells` fields
+  as 75 §6 sketched. For: `boolean` builds once, not a walls body and then a selection, so
+  its work is unchanged; several selections share one merge. Against: `Merged` borrows the
+  operands, and the cells body costs a build when asked (`Merged::cells`).
+- `select(&Rule)` rather than a `keep` closure over memberships. For: `Rule` already says both
+  which cells are solid and which faces between cells stay (BO25's `Faces`), so one type
+  serves `boolean`, the walls body and the non-regularised selections. Against: the n-ary
+  intersection needs a closure (`m == all bits`); `Rule::of(Intersect)` is two-operand only.
+- Errors at a step name operand `k` for the tool's entities and operand 0 for the fold
+  body's, rather than a new error naming the step. For: the caller's own numbering. Against:
+  an entity of the walls body is named as operand 0 even when an earlier tool made it.
+- A coincidence onto an entity the first edit made is dropped in `Changes::then`. For: it
+  names nothing of the first body, which is what the composed changes are against. Against:
+  a caller loses that a later operand lay on an earlier one's face; the coincidence of the
+  earlier operand with the body is still kept.
+- One operand merges against an empty body. For: `select` and `cells` need no special case.
+  Against: one stage run against nothing (cheap: three disjoint cylinders, which meet
+  nothing either, cost 6 units).
+- `boolean_all` stays the fold, not a selection over `merge` (75 §7 said both become
+  selections). For: the fold is 5 to 600 times less work on every case measured and its
+  bodies are the same. Against: its changes are the last step's only; its documentation now
+  points to `merge` + `select` for lineage over every operand. BB1 measures the two again
+  once the follow-up below lands.
+
+**Deviations from 75.** `Merged` has no public `body`, `changes` or `cells` fields (lazy,
+above); `select` takes a `Rule`; `Merged::cells` returns `Cells { done, regions }`, the walls
+body with each region's membership; `boolean_all` not routed through the merge.
+
+**Open.**
+- Shell signs in the walls build: the fold knows them (a cell cut by operand `k` gives shells
+  whose side is known from the cell's) and the mirrored pairs, so `pinch::nest` could be given
+  them and skip the volume integrals. Expected to remove most of the merge's work; then BB1
+  decides between the fold and the merge for `boolean_all`.
+- Void shells nested in a cell on points (BO25's nesting) are untested beyond the collar ring.
+- A helper for the n-ary intersection rule (`Rule::all(n)` or similar), so callers do not
+  write the closure.
+- Sheet and lamina operands (not solids) are not merge inputs yet; the merge's operands are
+  solids, laminas appear only as selected faces.
+
+**Proposed 04 row.** | 11-28 | `merge` is a fold a tool at a time over walls bodies, lazy
+until a selection; `boolean` is its two-operand selection with unchanged work; `boolean_all`
+stays a balanced fold until the walls build stops signing shells by volume | (coordinator) |
+75 §13.44: the fold is 5-600 times cheaper today; the merge gives lineage over every operand |
+
 ### 13.45 MK12b as built (11-28)
 
 `scx_make::{blend_edges, fillet_sheets, fillet_crossing, Fillet, SectionBlendDefinition, point_frames, open_section_turns, section_frames, section_frames_outward}` and their types live in `crates/scx-make/src/sheet_blend/` (one module tree; `blend.rs` from MK12 is unchanged). scx-make gains the `scx-boolean` dependency, which layers.txt allows. It reuses MK12's `section_blend`, MK10c's `span_bound`, BO13b's `imprint_curves` and MK15's `face`. Nothing on an existing path changed.
@@ -4412,6 +4574,123 @@ difference through the full pipeline (no case was refused or failed).
 
 **Added work.** On the path where `a` and `b` are different, one pointer comparison. The
 same-body path does one entity walk of `a` for a difference and none for union or intersection.
+
+### 13.53 FT7 as built (11-28)
+
+`crates/scx-surface/src/approximate.rs` (77 row FT7; 01 C10). It is a new module with tests in `approximate/tests.rs`. It reuses FT3's `Jet2`, the chord-bound argument and the constants `CLOSE` and `FLOOR_UNITS`, plus CN3's `interpolate_on` and NS4's `partials_over_piece`. No other crate is touched.
+
+Public API (re-exported at the crate root):
+
+- **`SurfaceFn<const D>`**, the source trait:
+  - `domain() -> Extent2d`;
+  - `breaks(ParamAxis) -> &[f64]`: where the source may not be twice differentiable;
+  - `eval<T: Trig>(u, v) -> [T; D]`: one code path for `f64`, `Ivl` and `Jet2`;
+  - a provided `partials_over(u: Ivl, v: Ivl) -> SurfaceJet<[Ivl; D], 2>`.
+
+  The default `partials_over` makes two `Jet2` evaluations. Each varies one direction and holds the other as an interval. The `(1, 1)` entry is the whole line and is never read. A procedural kind with a tighter enclosure overrides it; PK2's offset would use research 55's base-partials form.
+- **`SurfaceFnF64<const D>`**: `domain` and `eval(f64, f64)`.
+- **`approximate(&impl SurfaceFn<D>, &SurfaceAim, &mut Budget, &Stop) -> Result<Approximation<D>, ApproximateError>`**.
+- **`approximate_sampled`**, the same for an `f64`-only source. Every bound it returns is `Bound::Unproven { sampled }`.
+- **`SurfaceAim { within, degrees: (p, q) }`**.
+- **`Approximation { surface: NurbsSurface<D>, cells: Vec<CellBound>, bound, fits, ended: Ended }`**:
+  - `cells` lists every cell in u-major order;
+  - `CellBound { uv: Extent2d, bound: Bound }`;
+  - `Bound::{Certified { bound, method }, Unproven { sampled }}`;
+  - `Ended::{Within, Cap, Floor, NoRoom}`.
+- **`ApproximateError`**. Its variants are `Aim`, `Degree`, `Domain`, `SourceNotFinite`, `Knots`, `Fit`, `Surface`, `Exhausted`, `Stopped` and `Defect`, each with `kind()`, `name()`, a one-frame Display and `source()`.
+- **Named constants**:
+  - `MAX_CONTROL_POINTS = 65_536`: the cap over the whole net, 256 x 256;
+  - `MAX_PIECES = 64`: boxes per cell in the branch and bound;
+  - `SPLIT = 0.5`;
+  - `SAMPLE_STEPS = 4`: 5 x 5 samples a cell on the f64 path.
+
+Decisions.
+
+- **The surface is polynomial and clamped, interpolated at the Greville points.** Each net is CN3's tensor interpolation of the source at the Greville abscissae of both knot vectors. Every fit has simple interior knots, and the source's own breaks are not forced into the fit.
+  - For: this is one solve per round. Interpolating at the domain corners makes the rounding floor exact (see below), and the knots alone decide the fit.
+  - Against: it is a few times off the best fit for its spans, which least squares would get closer to. Least squares, though, would need a sampling density, and a looser aim's fit would then depend on it.
+- **The certificate is a branch and bound over uv boxes, research 55's interval Taylor model in tensor form.** On a box, with `g = F - S`, the bound is `|g| <= max |g(corners)| + hu^2/8 sup|g_uu| + hv^2/8 sup|g_vv|`.
+  - Why it holds: `g` minus its bilinear interpolant is the linear-interpolation error along `u`, plus the `v` error at the two `u` ends interpolated. Both kernels are sign-definite, so no mixed partial is needed. This is why the default `partials_over` may leave `(1, 1)` whole.
+  - The same bound is also taken on `|g|^2`, and so is the direct enclosure; the smallest of the three holds.
+  - The fit's partials come from NS4's centred Taylor form, so their excess falls as the cube of the box. This is FT3's lesson.
+  - The cell is cut first at the source's breaks. The worst box is then halved in the direction of its larger second-derivative term, and a child is never above its parent. It stops within the aim, within `CLOSE` of the largest `|g|` found at a point, or at `MAX_PIECES`.
+  - The method is `Method::Interval`.
+- **Several knots a round, per direction: the measured change from FT3.** Each cell's *rank* is the largest bound over its first boxes, which are its break-cut boxes before the branch and bound halves them. The rank does not depend on the aim, and it is at least the cell's certified bound.
+  - The rank is split into a `u` share and a `v` share as that box's two second-derivative terms are.
+  - A `u` span's rank is the largest `u` share over its column of cells, and a `v` span's rank the largest `v` share over its row.
+  - Every span whose rank is at least `SPLIT` times the largest of either direction is halved at its middle.
+  - The ranks depend only on the fit, which depends only on the knots. So the fit sequence is the same for every aim, and the aim decides only where the search stops: a looser aim's knots are among a tighter one's. This is tested in every ladder.
+  - Against greedy (FT3's one knot a round, `SPLIT = 1`):
+    - fits drop from O(spans) to O(log spans);
+    - evaluations drop 1.6 to 66 times (counts below);
+    - the cost is sometimes more spans than greedy reaches: the torus at 1e-6 has 32 x 57 against greedy's 32 x 32.
+  - `SPLIT = 0.25` was measured too. It halves the plane's evaluations at 1e-8, but on the torus it gives more spans at 1e-2 and 1e-8 (4 x 4 against 2 x 4, and 128 x 256 against 128 x 227). 0.5 is kept as the middle.
+- **One constant cap per fitter (77 Q6).** The cap is `MAX_CONTROL_POINTS` over the whole net, not a cap per direction. The search stops with `Ended::Cap` and the last fit before the next round would pass it.
+- **Two rules for the rounding floor, as in FT3.**
+  - The first stops on an aim under half the widest of the source's enclosures at the four domain corners. The fit interpolates there, and `g` is at least as wide as `F`.
+  - The second stops when a cell past the aim is within `FLOOR_UNITS` widths of its point enclosures.
+  - Either rule gives `Ended::Floor`.
+- **The f64-only path runs the same search on the measured values.** The grid, the interpolation and the halving are the same. Each cell's value is the largest `|F - S|` at 5 x 5 samples. Its shares are the second differences across the middle lines, which play the part of `h^2/8 |g''|`. The f64 path has no floor rule, and its bounds are never certified (01 C10).
+- **Against 01 C10.**
+  - `eval` is bounded by `Trig` (FT3's `CurveFn`), not by `JetScalar`, and returns `D` coordinates.
+  - The function returns `Approximation`, not a `(BSplineSurface, Vec<SpanCert>)` pair.
+  - The f64 path is its own trait and function, not a flag.
+  - The aim is an `f64` in the source's units.
+  - `breaks` is new.
+- **The budget is charged one unit per source evaluation.** A grid point and a point enclosure each cost one. A box costs two, because the default `partials_over` makes two jets.
+
+Tests (`approximate/tests.rs`, 12). Every certified cell is checked against the truth on a 9 x 9 grid: the f64 same-parameter `|F - S|`, and the closed-form distance from the analytic surface.
+
+- `an_affine_plane_is_one_cell_at_rounding`: one fit and one cell; the bound is under 1e-10.
+- `a_curved_plane_is_within_every_aim`, `a_sphere_is_within_every_aim` and `a_torus_is_within_every_aim`:
+  - the plane is checked against `|n . (S - o)|`, the sphere (r = 3) against `||S| - r|` and the torus (R = 5, r = 1.5) against the closed-form torus distance;
+  - each is run on a ladder of aims from 1e-1 down to 1e-4 (1e-3 for the torus);
+  - every result must be `Within` and certified, and each looser aim's knots must be among the tighter's.
+- `a_torus_at_degree_two_and_five`.
+- `an_f64_source_is_never_certified`: every cell is `Unproven`.
+- `a_break_cuts_the_certificate`: the source is `u |u|`, run with and without its break given.
+- `hostile_input_is_refused`: covers the aim, the degree, the domain, a source that is not finite, the budget and the stop flag.
+- `an_aim_under_the_rounding_is_the_floor`: one fit, `Floor`.
+- `the_cap_ends_the_search_with_the_last_fit`: a cap of 100 points.
+- `the_default_enclosure_holds_the_partials`: checked against central differences.
+- `errors_name_themselves`.
+
+No test was removed.
+
+Counts. Release build on the 24-core build box, single-threaded, cubic in both directions:
+
+- the plane is `Curved` on `[0, 2] x [-1, 1]`, quadratic in `v`, so it has one `v` span;
+- the sphere covers `[0, 1.5] x [-0.7, 0.7]`;
+- the torus covers `[0, 1.2] x [-1, 2]`.
+
+An evaluation is one point or one box jet. Every row ended `Within`.
+
+| source | aim | spans (u x v) | fits | evaluations | ms | greedy (SPLIT 1): spans, fits, evaluations |
+|---|---|---|---|---|---|---|
+| plane | 1e-2 | 8 x 1 | 4 | 786 | 7 | 6 x 1, 6, 1,278 |
+| plane | 1e-4 | 15 x 1 | 5 | 4,962 | 55 | 15 x 1, 15, 22,308 |
+| plane | 1e-6 | 66 x 1 | 9 | 67,202 | 539 | 61 x 1, 61, 694,804 |
+| plane | 1e-8 | 516 x 1 | 15 | 672,164 | 5,051 | 479 x 1, 479, 44,563,116 |
+| sphere | 1e-2 | 2 x 2 | 2 | 809 | 5 | 2 x 2, 3, 1,597 |
+| sphere | 1e-4 | 8 x 8 | 4 | 18,955 | 119 | 8 x 8, 15, 107,233 |
+| sphere | 1e-6 | 32 x 32 | 6 | 329,349 | 2,050 | 30 x 32, 61, 6,201,138 |
+| sphere | 1e-8 | 128 x 128 | 8 | 8,408,603 | 50,546 | 128 x 128, 255, 538,376,385 |
+| torus | 1e-2 | 2 x 4 | 3 | 1,991 | 12 | 2 x 3, 4, 3,919 |
+| torus | 1e-4 | 8 x 15 | 6 | 41,948 | 256 | 8 x 16, 23, 273,927 |
+| torus | 1e-6 | 32 x 57 | 10 | 890,060 | 5,375 | 32 x 32, 63, 8,304,619 |
+| torus | 1e-8 | 128 x 227 | 14 | 14,276,065 | 91,946 | did not finish in about 2 h (over 300 fits) |
+
+At these counts an evaluation costs about 6 to 8 us, and each cell is recertified every round.
+
+Open questions.
+
+- **Time per span (77 §9, for PK2-4).** Re-proving every cell on every fit dominates. At 1e-8, a cell costs about 3 ms over the search.
+  - The fit is a global interpolation, so every cell moves each round and none can be kept.
+  - A cell that is already within the aim could skip its branch and bound and be bounded once at the end. That would make the search aim-dependent again, which is the FT3 trade.
+  - Evaluating the cells in parallel would remove most of the wall time.
+- **Spans are slightly above greedy's at some aims** (the torus at 1e-6: 1,824 cells against 1,024). A last round that halves only the cells still past the aim, or a finer `SPLIT` near the stop, could close the gap. It needs measurement against PK2's sources.
+- **The default `partials_over` overestimates `F` near poles.** Both `Jet2` passes hold the other variable as an interval. No pole sources were measured; PK kinds that have one should override it.
+- **The source's breaks are not knots of the fit.** A C1 source converges only as `h^2` at its break. Making the breaks double knots of the fit is a CN3 question.
 
 ### 13.56 RP3 as built (11-28)
 
