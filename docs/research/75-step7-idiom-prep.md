@@ -4984,3 +4984,72 @@ Open questions.
   - a local refit.
   Each wants its own analysis and adversarial analysis against the consumers' tests (FT5, FT7, VM2).
 - `TAYLOR_DEGREE` could rise to `MAX_DEGREE` now that the factor is enclosed: a tighter bound for degrees 19-31, at the cost of new bits for those degrees.
+
+### 13.67 RP6 as built (11-28)
+
+`scx_repair::patch_holes(&Brep, OnItemFailure, &mut Cx) -> Result<Patched, RepairError>` fills each loop of a body's open edges: a plane face where the loop is certified on one plane, otherwise MK11's patch (§13.51) joined in place, with the tangency to each neighbour measured. The public API:
+- `scx_repair::{patch_holes, Patched, Hole, Fill, Join, PatchCause}`.
+  - `Patched { done: Done<PatchCause>, holes: Vec<Hole> }`.
+  - `Hole { item, edges, fill, faces, joins, inner }`: the item number, the hole's edges in loop order, `Fill::{Plane, Coons, NSided}`, the new faces, the joins to the neighbours and, for an n-sided patch, the joins between its own faces.
+  - `Join { edge, faces: [FaceId; 2], tangency: Tangency }`, the patch's face first.
+  - `PatchCause::{NotALoop { edges, vertex }, Patch { edges, cause: PatchError }, Pcurve { edges, cause: PcurveWriteError }}`, with `kind()`, `name()` and `edges()`; `RepairCause::Patch` and `RepairDefect::Patch`.
+- In `scx-mass` (no API change), three fixes to the enclosure engine that the patched body needed, below.
+
+Decisions.
+- **Holes are loops of open edges in id order, and a vertex where open edges branch is `NotALoop`.** Each loop runs against the senses its neighbours use, so the patch uses each edge the other way, as a closed body does. Items are numbered by the lowest edge; Stop reports the lowest failure and Skip patches the rest.
+  - For: which loop is meant at a branch is not guessed.
+  - Against: two holes that touch at a vertex are refused together, though each is a loop on its own.
+- **A plane fill is exact and changes nothing else.** The plane is that of a circle or ellipse in the loop, else the loop's Newell plane through its middle. Each edge is bounded from it in closed form (a line by its ends, a conic by its centre and axes, a NURBS curve by its control points), and the loop must be within the zone. The face uses the loop's own edges, its pcurves written by `Draft::write_pcurves_projecting`.
+  - For: a box's top and a cylinder's cap come back as the faces they were.
+  - Against: a loop just off a plane (beyond the zone) goes to MK11, which then makes a nearly flat Coons patch.
+- **MK11's patch is joined in place, not sewn by RP5 (deviation from §7).** Its corners are mapped to the hole's vertices (each within the zone). Each hole edge takes the patch's side curve, its iso-curve to one rounding, so the patch's pcurves stay exact. An n-sided patch's halves replace the edge, its middle a new vertex. The neighbours' pcurves are written again on the new curves, and a patch running the hole the wrong way is turned over by `Draft::reverse_sheet`. A closed result is then oriented by `stitch(&[&joined], Want::Closed)`, which joins nothing.
+  - For: the sew's fit failed on curved holes (a cylinder's arc against the Coons side, each on its own parameter). Here no curve is fitted, and the edge ids and vertices of the hole are kept.
+  - Against: a neighbour on a NURBS surface has no exact pcurve for a new curve until BR9, so it gives `PatchCause::Pcurve`.
+- **G1 is measured, not imposed.** For each join, nine stations are sampled. If the largest angle is above `G1_ANGLE` the join is `Unproven { sampled }`. Otherwise the edge is cut into four pieces, each enclosed (halved up to 10 times), and the join is `Within { angle }` when every piece proves it. Each enclosed piece is one budget unit. The patch is kept either way, as 01's hole fill does.
+  - For: R10, a bound or an honest `Unproven`.
+  - Against: both sides are read over the patch use's interval, which holds because the edge's curve is the patch's side; a join whose neighbour runs on a different parameter would need its own.
+- **A rational pcurve is enclosed in pieces.** A neighbour's pcurve that is a rational line (weights `(1-t)+t`) has no finite `point_over` over `[0, 1]`, because the weight's naive enclosure is `[0, 2]`. `uv_box` takes the union over four sub-intervals, so the net exists and the enclosure proves the join.
+- **Three `scx-mass` enclosure fixes.** The patched curved body's volume sign (the stitch's orientation) was `Undecided` after 131,072 cells (`CellCap`, about 40 s):
+  1. `rough()` counted a NURBS surface's end knots as break lines. Every cell's rounded range straddled the domain's edge, so every cell took the cross-line branch, whose hull was infinite. End knots are no longer lines.
+  2. In a Taylor span cell over a wide `u` range, the interval weight held 0, so the remainder was infinite and both widths `0 x inf = NaN`. `wt >= ws` was then false and the engine split only along `s`. Non-finite widths now alternate by depth.
+  3. The running `lo` and `hi` drifted after huge finite cells were tallied in and out (lo -1003 against a true -982.83), so `done` never held. The drift is now counted per tally, and `lo` and `hi` are summed afresh from the cells when it passes `1e-9` of their size (at most every eighth growth of the cell list).
+  - After: 139 cells. No existing enclosure changes its value; one changes its work (below).
+
+Truths (`scx-repair/tests/patch.rs`, 8 tests, each result checked by `scx_check`):
+- A box less its top is patched with one plane face back to a solid of 6 faces and volume 6000.
+- A cylinder less a cap is patched with a plane face on the circle, the volume `250 pi`.
+- A rounded-corner extrusion less its fillet face is patched by a Coons patch (two arcs and two lines, MK11's exact cylinder): one face, four joins, the two to the tangent walls `Within` (`<= G1_ANGLE`; 1.6e-151 and 1.3e-5), the two to the caps `Unproven` at `pi/2`, and the volume `5 (200 - 16 + 4 pi)` to `1e-6`.
+- A closed body is returned as it is, with no work.
+- Holes meeting at a vertex are `NotALoop` under Stop, every item under Skip as `Items`, and a hole on its own is still patched.
+- A body of another document is `OtherDocument`. A budget of 1 is `Exhausted`, and a set stop `Cancelled`.
+- Patching is deterministic to the bit.
+
+No test was removed. The `scx-mass` fixes are covered through the curved-hole test and the existing `scx-mass` and difftest `t_mass` and `t_slice` suites, with no direct `scx-mass` test added.
+
+Work. Release timer on the main box, best of 21; units are the call's budget:
+
+| case | fill | units | time |
+|---|---|---|---|
+| box less top | Plane | 1,259 | 269 us |
+| cylinder less cap | Plane | 3,092 | 888 us |
+| curved hole | Coons | 11,619 | 13.2 ms |
+| closed body | none | 0 | 0.1 us |
+| two holes at a vertex, Stop | refused | - | 1.7 us |
+| two holes at a vertex, Skip | refused | - | 5.3 us |
+| one hole beside them | Plane | 1 | 9.4 us |
+
+Enclosure cells before and after the `scx-mass` fixes, as a multiset of the engine's runs over the `scx-mass` and `scx-repair` tests and difftest `t_mass` and `t_slice` (a throwaway counter):
+- Every existing run is identical except `scx-mass/tests/knot_spans.rs::an_enclosure_across_a_c0_knot_holds_its_closed_form`, whose enclosure went from 3,694 to 2,660 cells (both holding 1.08533...) and whose two volume signs went from 253 to 208 cells each. That surface's end knots were counted as lines before.
+- The curved hole's sign went from 131,072 cells (`CellCap`) to 139.
+- The resum never fires on the existing runs.
+- In total 630,061 cells before and 367,426 after.
+
+Deviations from §7:
+- The patch is joined in place, not sewn by RP5 (above).
+- `scx-mass`'s enclosure engine is changed (three fixes), outside the crate the task names.
+- A neighbour on a NURBS surface is `PatchCause::Pcurve` until BR9.
+
+Open questions:
+1. Holes that touch at a vertex: split them by the faces' sense round the vertex, as a closed body's loops are, instead of refusing?
+2. The tangency reads both sides over the patch use's interval. Should `Join` carry each side's interval for a future fill whose sides are not the edge's curve?
+3. Should the drift resum in `scx-mass` also run once before `CellCap` is reported, so a cap is never the drift's?
