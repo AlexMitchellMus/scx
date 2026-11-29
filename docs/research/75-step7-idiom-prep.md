@@ -8060,8 +8060,9 @@ evaluation counts charge a take 2 units as before.
   non-finite box gives `None`.
 - `the_taylor_form_of_the_difference_holds_it_and_cancels_the_source` (approximate): for a
   torus and the torus plus a known cubic, `g_taylor` holds `g`'s closed-form partials to
-  order 3 at points of the box, and its value is under 1% of the width of the difference of
-  the enclosures over the box.
+  order 3 at points of the box; its value is under 1% of the width of the difference of
+  the enclosures over the box where `g` is zero, and under 10% where it is the cubic (about
+  the cubic's own variation across the box).
 
 **Follow-ups.**
 - Identity and bent-NURBS are held by the deep series' own width (interval dependency in

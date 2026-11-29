@@ -72,7 +72,7 @@
 //! the box. Where the fit matches `F`'s low-order terms they cancel exactly, so each partial
 //! `(a, b)` of `g` is enclosed `O(h^(4-a-b))` wide whatever the size of `F`'s own partials;
 //! the difference of enclosures over the box keeps `F`'s variation across it and floors the
-//! bound at `h^3`. The form is met with the cheaper enclosures (75 "FT7d as built").
+//! bound at `h^3`. The form is met with the cheaper enclosures (research 75 §13.79b).
 //!
 //! A box takes them where its bound from the cheaper ones is past what the search needs, but
 //! not past [`REACH`] times it (for the first boxes always, so the rank does not depend on the
@@ -969,7 +969,7 @@ const TIGHTEN: f64 = 0.5;
 
 /// A box whose bound from the cheaper enclosures is past this multiple of what the search
 /// needs does not take [`SurfaceFn::partials_over_deep`] (the first boxes, which need 0, always
-/// do): it will be halved whatever they give (75 "FT7d as built").
+/// do): it will be halved whatever they give (research 75 §13.79b).
 const REACH: f64 = 64.0;
 
 /// What a box took from the source: [`SurfaceFn::partials_over`] at its centre and
@@ -989,8 +989,8 @@ const TAYLOR: usize = 4;
 /// order [`TAYLOR`] are `F`'s and `S`'s partials at the centre, differenced before they meet
 /// the box, and those of order `TAYLOR` the differences of their partials over the box. A
 /// fit that matches `F`'s low-order terms cancels them exactly, so the form is `O(h^(4-a-b))`
-/// wide for the partial `(a, b)` whatever the size of `F`'s own partials (75 "FT7d as
-/// built").
+/// wide for the partial `(a, b)` whatever the size of `F`'s own partials (research 75
+/// §13.79b).
 fn g_taylor<const D: usize>(
     t: &Deep<D>,
     s_at: &SurfaceJet<[Ivl; D], 3>,

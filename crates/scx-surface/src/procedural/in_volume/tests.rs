@@ -377,7 +377,7 @@ fn refusals_are_typed() {
     ));
 }
 
-/// FT7's deeper enclosures of the definition (research 75 "FT7d as built"): over boxes of
+/// FT7's deeper enclosures of the definition (research 75 §13.79b): over boxes of
 /// each truth, they hold the value and every partial to total order 4 at points of the box;
 /// a box not finite has none.
 #[test]

@@ -316,7 +316,7 @@ impl SurfaceFn<3> for Source<'_> {
 /// definition's series over the box to total order 4, each coefficient `(i, j)` times
 /// `i! j!`. The certificate takes the order-4 ones as the remainder of its Taylor form about
 /// the box's centre, where the series repeats the box in every step of the definition only in
-/// the last terms (research 75 §13.79, "FT7d as built"). `None` where the box is not finite or
+/// the last terms (research 75 §13.79 and §13.79b). `None` where the box is not finite or
 /// the series is cut short.
 fn deep_over(def: &Def<'_>, u: Ivl, v: Ivl) -> Option<SurfaceJet<[Ivl; 3], 4>> {
     if !(u.is_finite() && v.is_finite()) {

@@ -563,10 +563,11 @@ fn the_taylor_form_of_the_difference_holds_it_and_cancels_the_source() {
             }
         }
     }
-    // The torus's own terms cancel below order 4, so its value's form is far narrower than the
-    // difference of the enclosures over the box, which keep the torus's slope across it.
+    // The torus's own terms cancel below order 4, so where `g` is zero its value's form is far
+    // narrower than the difference of the enclosures over the box, which keep the torus's
+    // slope across it.
     let width = |x: Ivl| x.hi - x.lo;
-    for c in 0..3 {
+    for c in 1..3 {
         let plain = f_over.get(0, 0).unwrap()[c] - s_over.get(0, 0).unwrap()[c];
         let taylor = form.get(0, 0).unwrap()[c];
         assert!(
@@ -574,6 +575,10 @@ fn the_taylor_form_of_the_difference_holds_it_and_cancels_the_source() {
             "{c}: {taylor:?} vs {plain:?}"
         );
     }
+    // Where `g` is the cubic, the form is about its own variation across the box.
+    let plain = f_over.get(0, 0).unwrap()[0] - s_over.get(0, 0).unwrap()[0];
+    let taylor = form.get(0, 0).unwrap()[0];
+    assert!(width(taylor) < 0.1 * width(plain), "{taylor:?} vs {plain:?}");
 }
 
 #[test]
