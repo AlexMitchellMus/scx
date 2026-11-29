@@ -90,6 +90,21 @@ pub struct Silhouette {
     pub accuracy: Exactness,
     /// The part of the curve on the face.
     pub on_face: OnFace,
+    /// Where the curve meets the face's boundary edges, found in closed form while it was
+    /// trimmed (empty where the crossings were not found against a plane: a torus's, a
+    /// traced curve's). The curve's image only touches such an edge's image there (the
+    /// edge lies on the surface), and a touch at a curve's end is not certain to survive
+    /// the rounding of the two images, so the drawing cuts the edge here itself (research
+    /// 74 §55b).
+    pub(crate) meets: Vec<EdgeMeet>,
+}
+
+/// A point where a silhouette meets a boundary edge of its face: the edge and its own
+/// parameter there.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct EdgeMeet {
+    pub(crate) edge: EdgeId,
+    pub(crate) t: f64,
 }
 
 /// A silhouette curve, in closed form.
@@ -424,7 +439,7 @@ impl Run<'_, '_> {
         };
         let mut out = Vec::with_capacity(candidates.len());
         for cand in candidates {
-            let on_face = self.trim(&cand, rims, uv, fbox, tol.near(None))?;
+            let (on_face, meets) = self.trim(&cand, rims, uv, fbox, tol.near(None))?;
             // A candidate wholly off the face is not one of its silhouettes.
             if matches!(&on_face, OnFace::Proved(p) if p.is_empty()) {
                 continue;
@@ -434,6 +449,7 @@ impl Run<'_, '_> {
                 curve: cand.curve,
                 accuracy,
                 on_face,
+                meets,
             });
         }
         Ok(Ok(out))
@@ -449,18 +465,21 @@ impl Run<'_, '_> {
         uv: &Extent2d,
         fbox: &Extent3d,
         near: f64,
-    ) -> Result<OnFace, HlrError> {
-        let splits = match &cand.splitter {
-            Splitter::Found(found) => found.clone(),
+    ) -> Result<(OnFace, Vec<EdgeMeet>), HlrError> {
+        let found = match &cand.splitter {
+            Splitter::Found(found) => found.clone().map(|s| (s, Vec::new())),
             Splitter::Plane(frame) => self.plane_splits(&cand.curve, frame, rims, fbox)?,
         };
-        let splits = match splits {
+        let (splits, meets) = match found {
             Ok(s) => s,
             Err(why) => {
-                return Ok(OnFace::Undecided {
-                    over: cand.range,
-                    why,
-                });
+                return Ok((
+                    OnFace::Undecided {
+                        over: cand.range,
+                        why,
+                    },
+                    Vec::new(),
+                ));
             }
         };
         let face = self.face;
@@ -488,25 +507,27 @@ impl Run<'_, '_> {
         } else {
             open_pieces(cand.range, splits, &mut keep)?
         };
-        Ok(match pieces {
+        let on_face = match pieces {
             Some(p) => OnFace::Proved(p),
             None => OnFace::Undecided {
                 over: cand.range,
                 why: Undecided::Classification,
             },
-        })
+        };
+        Ok((on_face, meets))
     }
 
     /// The parameters on `curve` where the boundary edges cross the plane of `frame` near
-    /// it.
+    /// it, and the edges' own parameters there.
     fn plane_splits(
         &mut self,
         curve: &SilhouetteCurve,
         frame: &Frame,
         rims: &[Rim<'_>],
         fbox: &Extent3d,
-    ) -> Result<Result<Vec<f64>, Undecided>, HlrError> {
+    ) -> Result<Result<(Vec<f64>, Vec<EdgeMeet>), Undecided>, HlrError> {
         let mut splits = Vec::new();
+        let mut meets = Vec::new();
         for rim in rims {
             let hits = match plane_hits(
                 self.face.id(),
@@ -520,23 +541,27 @@ impl Run<'_, '_> {
                 Ok(h) => h,
                 Err(why) => return Ok(Err(why)),
             };
-            let mut at = |p: Point3| {
+            let mut at = |p: Point3, on_edge: f64| {
                 let (t, dist) = locate(curve, p);
                 if dist <= rim.near {
                     splits.push(t);
+                    meets.push(EdgeMeet {
+                        edge: rim.edge,
+                        t: on_edge,
+                    });
                 }
             };
             for hit in hits {
                 match hit {
-                    CurveSurfaceHit::Point { point, .. } => at(point),
+                    CurveSurfaceHit::Point { point, t, .. } => at(point, t),
                     CurveSurfaceHit::Overlap { t } => {
-                        at(rim.curve.point(t.min()));
-                        at(rim.curve.point(t.max()));
+                        at(rim.curve.point(t.min()), t.min());
+                        at(rim.curve.point(t.max()), t.max());
                     }
                 }
             }
         }
-        Ok(Ok(splits))
+        Ok(Ok((splits, meets)))
     }
 }
 

@@ -1613,6 +1613,7 @@ impl Run<'_, '_> {
                 },
                 curve: SilhouetteCurve::Traced(t),
                 on_face,
+                meets: Vec::new(),
             });
         }
         Ok(Ok(out))
