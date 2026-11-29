@@ -11,12 +11,10 @@
 //! round the pole passes it twice, the seam between. A tilted axis keeps the poles off
 //! every face, the regular case.
 //!
-//! Open (75 §13.52): with the tilted axis every Boolean builds, but its sphere pieces'
-//! oblique sections are `OnChart` pcurves whose region the face boundary cannot enclose
-//! (no uv box, region unproved), so `contract` and the mass refuse them: those runs are held
-//! to building only. And the face-centre ball past the half-width with its axis along x has
-//! its seam on the top face's section: the union's outer piece wraps (`FaceWraps`), left
-//! out below.
+//! The tilted runs are judged like the others (75 §13.72: they were held to building only
+//! while their `OnChart` sections had no uv box). Open (75 §13.52): the face-centre ball
+//! past the half-width with its axis along x has its seam on the top face's section: the
+//! union's outer piece wraps (`FaceWraps`), left out below.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -48,14 +46,11 @@ fn frame(o: [f64; 3], z: [f64; 3], x: [f64; 3]) -> Frame {
 }
 
 /// The ball's axes: z (poles on z), x (poles on x), and tilted (poles off every face).
-/// [`TILTED`] is held to building only (the module docs).
 const AXES: [([f64; 3], [f64; 3]); 3] = [
     ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
     ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
     ([0.48, 0.6, 0.64], [0.8, -0.6, 0.0]),
 ];
-
-const TILTED: usize = 2;
 
 const OPS: [BooleanOp; 3] = [BooleanOp::Union, BooleanOp::Subtract, BooleanOp::Intersect];
 
@@ -75,28 +70,19 @@ fn ball(o: [f64; 3], r: f64, (z, x): ([f64; 3], [f64; 3]), doc: Document) -> Bre
         .body
 }
 
-/// The Boolean, checked by `scx_check::contract` when `checked`; the error as text.
-fn try_run(
-    a: &Brep,
-    b: &Brep,
-    op: BooleanOp,
-    checked: bool,
-    doc: Document,
-) -> Result<Brep, String> {
+/// The Boolean, checked by `scx_check::contract`; the error as text.
+fn try_run(a: &Brep, b: &Brep, op: BooleanOp, doc: Document) -> Result<Brep, String> {
     let (mut scratch, stop, settings) = (Scratch::new(), Stop::new(), Settings::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let body = boolean(a, b, op, &mut cx)
         .map_err(|e| format!("{e:?}"))?
         .body;
-    if checked {
-        scx_check::contract(&body, &cx, Contacts::Refused)
-            .map_err(|e| format!("contract {e:?}"))?;
-    }
+    scx_check::contract(&body, &cx, Contacts::Refused).map_err(|e| format!("contract {e:?}"))?;
     Ok(body)
 }
 
 fn run(a: &Brep, b: &Brep, op: BooleanOp, doc: Document) -> Brep {
-    try_run(a, b, op, true, doc).unwrap_or_else(|e| panic!("{op:?}: {e}"))
+    try_run(a, b, op, doc).unwrap_or_else(|e| panic!("{op:?}: {e}"))
 }
 
 fn acc() -> RelAccuracy {
@@ -143,8 +129,7 @@ struct Inside {
 
 /// Checks the three Booleans of the box and the ball against `t`, for each of [`AXES`]
 /// but the (axis, op) pairs in `open`: intersection `V` and `S + F`, union `8 + Vb - V`
-/// and `(24 - F) + (Sb - S)`, subtraction `8 - V` and `(24 - F) + S`. The [`TILTED`] axis
-/// is held to building only.
+/// and `(24 - F) + (Sb - S)`, subtraction `8 - V` and `(24 - F) + S`.
 #[track_caller]
 fn judge(o: [f64; 3], r: f64, t: &Inside, open: &[(usize, BooleanOp)]) {
     let doc = Document::default();
@@ -158,16 +143,13 @@ fn judge(o: [f64; 3], r: f64, t: &Inside, open: &[(usize, BooleanOp)]) {
                 continue;
             }
             let what = format!("{o:?} r {r} axes {axes:?} {op:?}");
-            let body = match try_run(&a, &b, op, k != TILTED, doc) {
+            let body = match try_run(&a, &b, op, doc) {
                 Ok(body) => body,
                 Err(e) => {
                     failed.push(format!("{what}: {e}"));
                     continue;
                 }
             };
-            if k == TILTED {
-                continue;
-            }
             let (v, s) = match op {
                 BooleanOp::Union => (8.0 + vb - t.volume, 24.0 - t.faces + sb - t.sphere),
                 BooleanOp::Subtract => (8.0 - t.volume, 24.0 - t.faces + t.sphere),

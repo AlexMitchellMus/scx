@@ -41,6 +41,7 @@
 //! whole domain, and the n-sided sheet writes the same iso-curve edges and line pcurves.
 
 mod coons;
+mod gordon;
 mod join;
 mod n_sided;
 
@@ -59,7 +60,8 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve, NurbsError};
-use scx_nurbs_surface::NurbsSurfaceError;
+use scx_nurbs_surface::fit::SurfaceFitError;
+use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError};
 use scx_surface::SurfaceError;
 use scx_surface::certificate::{Node, SpanBound, span_bound};
 
@@ -163,6 +165,43 @@ pub enum PatchRefusal {
         /// The number given.
         given: usize,
     },
+    /// A Gordon network with a family of fewer than [`MIN_CURVES`] or more than
+    /// [`MAX_CURVES`] curves.
+    Curves {
+        /// The number of u-curves given.
+        us: usize,
+        /// The number of v-curves given.
+        vs: usize,
+    },
+    /// A u-curve and a v-curve of a Gordon network do not cross exactly once within the zone.
+    Crossings {
+        /// The u-curve.
+        u: usize,
+        /// The v-curve.
+        v: usize,
+        /// How many crossings were found.
+        count: usize,
+    },
+    /// A u-curve and a v-curve of a Gordon network run within the zone of each other along
+    /// more than a point: the crossing search passed its limit.
+    Touching {
+        /// The u-curve.
+        u: usize,
+        /// The v-curve.
+        v: usize,
+    },
+    /// A Gordon curve's crossings are not in the order of the other family, either way (the
+    /// u-curves counted first, then the v-curves).
+    Order(usize),
+    /// A Gordon curve runs past an outer curve of the other family: its first or last crossing
+    /// is further than the zone from its end (the u-curves counted first, then the v-curves).
+    Overhang(usize),
+    /// No Gordon surface was proved within the zone of every curve, the refit at its most
+    /// points included: the largest bound reached.
+    PastTolerance {
+        /// The bound.
+        bound: SpanBound,
+    },
 }
 
 /// What this build does not make.
@@ -190,6 +229,8 @@ pub enum PatchError {
     Compatible(NurbsError),
     /// The constructor's own fault: the net was refused as a surface.
     Surface(NurbsSurfaceError),
+    /// The constructor's own fault: a fit through the crossings failed.
+    Fit(SurfaceFitError),
     /// A certificate's own error.
     Certificate(SurfaceError),
     /// The budget ran out.
@@ -217,7 +258,7 @@ impl PatchError {
             Self::Exhausted(e) => e.kind(),
             Self::Stopped => ErrorKind::Cancelled,
             Self::Make(e) => e.kind(),
-            Self::Surface(_) | Self::Defect { .. } => ErrorKind::Defect,
+            Self::Surface(_) | Self::Fit(_) | Self::Defect { .. } => ErrorKind::Defect,
         }
     }
 
@@ -229,11 +270,18 @@ impl PatchError {
             Self::Refused(PatchRefusal::Interval(_)) => "patch_interval",
             Self::Refused(PatchRefusal::Closed(_)) => "patch_closed_side",
             Self::Refused(PatchRefusal::Count { .. }) => "patch_side_count",
+            Self::Refused(PatchRefusal::Curves { .. }) => "patch_curve_count",
+            Self::Refused(PatchRefusal::Crossings { .. }) => "patch_crossings",
+            Self::Refused(PatchRefusal::Touching { .. }) => "patch_touching",
+            Self::Refused(PatchRefusal::Order(_)) => "patch_order",
+            Self::Refused(PatchRefusal::Overhang(_)) => "patch_overhang",
+            Self::Refused(PatchRefusal::PastTolerance { .. }) => "patch_past_tolerance",
             Self::Unsupported(PatchUnsupported::Form(_)) => "patch_curve_form",
             Self::Unsupported(PatchUnsupported::Weights) => "patch_weights",
             Self::Unsupported(PatchUnsupported::Centre) => "patch_centre",
             Self::Compatible(_) => "patch_not_compatible",
             Self::Surface(_) => "patch_surface",
+            Self::Fit(_) => "patch_fit",
             Self::Certificate(_) => "patch_certificate",
             Self::Exhausted(_) => "patch_exhausted",
             Self::Stopped => "patch_stopped",
@@ -250,6 +298,7 @@ impl fmt::Display for PatchError {
             Self::Unsupported(u) => write!(f, "patch: unsupported: {u:?}"),
             Self::Compatible(e) => write!(f, "patch: the sides cannot be made compatible: {e}"),
             Self::Surface(e) => write!(f, "patch: the net is not a surface: {e}"),
+            Self::Fit(e) => write!(f, "patch: a fit through the crossings failed: {e}"),
             Self::Certificate(e) => write!(f, "patch: certificate: {e}"),
             Self::Exhausted(e) => write!(f, "patch: {e}"),
             Self::Stopped => write!(f, "patch: stopped"),
@@ -282,6 +331,7 @@ const fn defect(why: &'static str) -> PatchError {
 }
 
 pub use coons::coons;
+pub use gordon::{GordonFaces, GordonFit, MAX_CURVES, MIN_CURVES, gordon};
 pub use n_sided::n_sided;
 
 /// A homogeneous point `(w x, w y, w z, w)`.
@@ -333,20 +383,7 @@ fn ends(c: &NurbsCurve<3>) -> Result<[Point3; 2], PatchError> {
 fn looped(sides: &[PatchSide], zone: f64) -> Result<Vec<Side>, PatchError> {
     let mut forms = Vec::with_capacity(sides.len());
     for (k, s) in sides.iter().enumerate() {
-        if !(s.interval.min().is_finite() && s.interval.max().is_finite()) {
-            return Err(PatchError::Refused(PatchRefusal::Interval(k)));
-        }
-        let f = exact_form(&s.curve, s.interval).map_err(|f| match f {
-            FormFault::Nurbs(e) => PatchError::Compatible(e),
-            FormFault::Unsupported => PatchError::Unsupported(PatchUnsupported::Form(k)),
-            FormFault::Interval => PatchError::Refused(PatchRefusal::Interval(k)),
-            FormFault::Defect(why) => defect(why),
-        })?;
-        let [a, b] = ends(&f)?;
-        if a.distance(b) <= zone {
-            return Err(PatchError::Refused(PatchRefusal::Closed(k)));
-        }
-        forms.push(f);
+        forms.push(form_of(k, s, zone)?);
     }
     let gap = |join, d: f64| {
         PatchError::Refused(PatchRefusal::Gap {
@@ -408,6 +445,56 @@ fn looped(sides: &[PatchSide], zone: f64) -> Result<Vec<Side>, PatchError> {
         out.push(Side { rail, work, rho });
     }
     Ok(out)
+}
+
+/// Side `k`'s exact NURBS form over its interval, refused where its ends meet.
+fn form_of(k: usize, s: &PatchSide, zone: f64) -> Result<NurbsCurve<3>, PatchError> {
+    if !(s.interval.min().is_finite() && s.interval.max().is_finite()) {
+        return Err(PatchError::Refused(PatchRefusal::Interval(k)));
+    }
+    let f = exact_form(&s.curve, s.interval).map_err(|f| match f {
+        FormFault::Nurbs(e) => PatchError::Compatible(e),
+        FormFault::Unsupported => PatchError::Unsupported(PatchUnsupported::Form(k)),
+        FormFault::Interval => PatchError::Refused(PatchRefusal::Interval(k)),
+        FormFault::Defect(why) => defect(why),
+    })?;
+    let [a, b] = ends(&f)?;
+    if a.distance(b) <= zone {
+        return Err(PatchError::Refused(PatchRefusal::Closed(k)));
+    }
+    Ok(f)
+}
+
+/// The surface of a homogeneous net of `nu` by `nv` points on `ku` by `kv`: polynomial where
+/// every weight is 1, refused where one is not positive.
+fn from_net(
+    ku: KnotVector,
+    kv: KnotVector,
+    nu: usize,
+    nv: usize,
+    homogeneous: &[H],
+) -> Result<NurbsSurface<3>, PatchError> {
+    if homogeneous.len() != nu * nv {
+        return Err(defect("the net's size"));
+    }
+    if homogeneous
+        .iter()
+        .any(|h| !(h[3] > 0.0 && h[3].is_finite()))
+    {
+        return Err(PatchError::Unsupported(PatchUnsupported::Weights));
+    }
+    let surface = if homogeneous.iter().all(|h| h[3] == 1.0) {
+        let points = homogeneous.iter().map(|h| [h[0], h[1], h[2]]).collect();
+        let net = Net::new(nu, nv, points).map_err(PatchError::Surface)?;
+        NurbsSurface::new(ku, kv, net, None)
+    } else {
+        let weighted = homogeneous.iter().map(|h| [h[0], h[1], h[2]]).collect();
+        let weights = homogeneous.iter().map(|h| h[3]).collect();
+        let weighted = Net::new(nu, nv, weighted).map_err(PatchError::Surface)?;
+        let weights = Net::new(nu, nv, weights).map_err(PatchError::Surface)?;
+        NurbsSurface::from_homogeneous(ku, kv, weighted, weights)
+    };
+    surface.map_err(PatchError::Surface)
 }
 
 /// `p` with weight `w`, homogeneous.
@@ -527,7 +614,7 @@ fn with_ends(c: &NurbsCurve<4>, start: H, end: H) -> Result<NurbsCurve<4>, Patch
 /// The proved bound of the distance between the side's rail between the working parameters
 /// `s0` and `s1` and `surface` between `uv0` and `uv1`.
 fn side_bound(
-    surface: &scx_nurbs_surface::NurbsSurface<3>,
+    surface: &NurbsSurface<3>,
     side: &Side,
     s: [f64; 2],
     uv: [Point2; 2],
@@ -560,6 +647,6 @@ fn target(doc: Document) -> Result<Accuracy, PatchError> {
 }
 
 /// The surface as the kind a face holds.
-fn held(s: scx_nurbs_surface::NurbsSurface<3>) -> scx_surface::Surface {
+fn held(s: NurbsSurface<3>) -> scx_surface::Surface {
     scx_surface::Surface::Nurbs(Arc::new(s))
 }

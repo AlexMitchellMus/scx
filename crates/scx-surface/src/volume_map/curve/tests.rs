@@ -449,3 +449,117 @@ fn a_nurbs_curve_is_fitted_breaking_at_its_knots() {
     let fit = assert_fitted(&m, &c, span(0.0, 3.0), 1e-6);
     eprintln!("nurbs under twist: spans {}", fit.spans.len());
 }
+
+#[test]
+fn a_slanted_line_in_a_plane_of_constant_v_is_a_line_under_the_bend_and_back() {
+    let d = 3.0;
+    for f in [world(), skew()] {
+        let m = bend(f, d);
+        let at_ = |u: f64, v: f64, w: f64| f.origin() + *f.x() * u + *f.y() * v + *f.z() * w;
+        // A wedge's edge: u falls as w rises, in the plane v = 2 (inside pi d).
+        let dir = *f.x() * -1.0 + *f.z() * 3.0;
+        let src = line(at_(4.0, 2.0, 0.0), dir);
+        let img = assert_exact(&m, &src, span(0.0, 1.0));
+        let CurveImage::Exact {
+            curve: ref bent @ Curve::Line(_),
+            over,
+            param: CurveParam::Same,
+        } = img
+        else {
+            panic!("a line at the same parameter: {img:?}")
+        };
+        // The unbend lays it back, at the same parameter again, from either end's side.
+        let back = assert_exact(&unbend(f, d), bent, over);
+        assert!(matches!(
+            back,
+            CurveImage::Exact {
+                curve: Curve::Line(_),
+                param: CurveParam::Same,
+                ..
+            }
+        ));
+        for t in samples(over, 16) {
+            assert!(dist(at(&back, t), src.point(t)) <= 1e-12 * 8.0);
+        }
+        // Reaching u <= 0 over the span, or past pi d, is refused.
+        assert_eq!(
+            m.exact_image_curve(&src, span(0.0, 5.0)),
+            Err(CurveNot::MeetsAxis)
+        );
+        let far = line(at_(4.0, 10.0, 0.0), dir);
+        assert_eq!(
+            m.exact_image_curve(&far, span(0.0, 1.0)),
+            Err(CurveNot::OutsideDomain)
+        );
+    }
+}
+
+#[test]
+fn unbend_lays_a_slanted_line_holding_the_axis_flat() {
+    let d = 2.0;
+    let f = skew();
+    let m = unbend(f, d);
+    let at_ = |x: f64, y: f64, w: f64| f.origin() + *f.x() * x + *f.y() * y + *f.z() * w;
+    // In the half-plane at 45 degrees, rising, on either end's side of the line's origin.
+    let dir = *f.x() * 0.5 + *f.y() * 0.5 + *f.z() * 2.0;
+    for over in [span(0.2, 2.0), span(1.0, 3.0)] {
+        let img = assert_exact(&m, &line(at_(0.5, 0.5, 0.3), dir), over);
+        assert!(matches!(
+            img,
+            CurveImage::Exact {
+                curve: Curve::Line(_),
+                param: CurveParam::Same,
+                ..
+            }
+        ));
+    }
+    // The origin across the axis from the span: the image is the same line's.
+    assert_exact(&m, &line(at_(-1.0, -1.0, 0.0), dir), span(3.0, 4.0));
+    // Across the axis, onto it, and on the cut.
+    let l = line(at_(0.5, 0.5, 0.3), dir);
+    assert_eq!(
+        m.exact_image_curve(&l, span(-2.0, 2.0)),
+        Err(CurveNot::MeetsAxis)
+    );
+    assert_eq!(
+        m.exact_image_curve(&l, span(-1.0, 1.0)),
+        Err(CurveNot::MeetsAxis)
+    );
+    let cut = line(at_(-1.0, 0.0, 0.0), *f.x() * -1.0 + *f.z());
+    assert_eq!(
+        m.exact_image_curve(&cut, span(0.0, 1.0)),
+        Err(CurveNot::OnCut)
+    );
+    // Off every plane holding the axis: no rule, fitted as before.
+    let skewed = line(at_(1.0, 0.5, 0.0), *f.x() + *f.y() + *f.z() * 0.5);
+    assert_eq!(m.exact_image_curve(&skewed, span(0.0, 2.0)), Ok(None));
+}
+
+#[test]
+fn alignment_is_judged_by_where_the_far_end_lands() {
+    // Leaning out of the plane `v = v0`, where the slanted-line rule would take it. A short
+    // edge far from the origin, built from vertices, leans off the axis by
+    // eps |p| / length: over the angle's tolerance, within the position's. Along the axis at
+    // u = 30 under a bend of d = 4.
+    let m = bend(world(), 4.0);
+    let lean = |tilt: f64, over: Extent1d| {
+        let l = line(p(30.0, 1.0, 0.0), Vec3::new(0.0, tilt, 1.0));
+        m.exact_image_curve(&l, over)
+    };
+    // 6e-14 over 0.25 is 1.5e-14 of position, within 16 eps of 31.
+    assert!(matches!(lean(6e-14, span(0.0, 0.25)), Ok(Some(_))));
+    // The same lean over 30 is 1.8e-12 of position: a different line, no rule.
+    assert_eq!(lean(6e-14, span(0.0, 30.0)), Ok(None));
+    // A lean of 1e-6 is no alignment however short.
+    assert_eq!(lean(1e-6, span(0.0, 0.25)), Ok(None));
+    // The rule's image is the map of the line itself at its ends, to the lean's position.
+    let Ok(Some(CurveImage::Exact { curve, over, .. })) = lean(6e-14, span(0.0, 0.25)) else {
+        panic!("no image");
+    };
+    let l = line(p(30.0, 1.0, 0.0), Vec3::new(0.0, 6e-14, 1.0));
+    for t in [0.0, 0.25] {
+        let want = m.map(l.point(t));
+        assert!(dist(curve.point(t), want) <= 1e-12, "{t}");
+    }
+    let _ = over;
+}
