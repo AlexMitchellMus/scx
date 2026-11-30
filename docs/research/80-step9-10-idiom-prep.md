@@ -3252,4 +3252,4 @@ Budget is charged per corner, per clipped polygon vertex, and pieces × (segment
 4. The gate is not narrowed. `Scope::Full` still runs on both paths and is most of the cost.
 5. The arrangement and vertex clustering are O(n²) per plane. A sweep or grid is needed once faces have hundreds of edges.
 6. A `Draft::finish` refusal maps to `TopologyChanges`, losing its cause.
-7. Carried over from OF3a: the sphere seam in LO3, tangent meets (SM6b), the non-convex reach measuring a shortfall for `NoSolid`, and OF3n.
+7. Carried over from OF3a: tangent meets (SM6b), the non-convex reach measuring a shortfall for `NoSolid`, and OF3n.
