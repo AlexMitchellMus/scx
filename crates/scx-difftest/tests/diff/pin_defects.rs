@@ -3766,6 +3766,47 @@ fn tangent_answer(a: &NurbsAt, from_left: bool, got: &Option<[f64; 3]>) -> Resul
     }
 }
 
+/// `Curve::jet` on a NURBS curve where the pin's derivatives carry rounding the curve does
+/// not: the pin sums a point's derivatives about the coordinate origin, so each term is of the
+/// points' distance from the origin over the knot gaps and their rounding stays in the sum;
+/// scx sums them about a local control point (the basis derivatives sum to zero, so the value
+/// is the same), and a coordinate the local points share comes out exactly zero. Truth: every
+/// order within a few rounding units of the exact derivative.
+pub fn curve_nurbs_jet() -> PinDefect<(NurbsAt, bool), Vec<[f64; 3]>> {
+    PinDefect {
+        reason: "the pin sums a point's derivatives about the origin, carrying its rounding",
+        applies: Applies::Disagreeing,
+        check: |(a, from_left), r| jet_answer(a, *from_left, r),
+    }
+}
+
+fn jet_answer(a: &NurbsAt, from_left: bool, got: &[[f64; 3]]) -> Result<(), String> {
+    let side = if from_left {
+        tk::Side::Above
+    } else {
+        tk::Side::Below
+    };
+    let c = a.0.curve.exact().map_err(|e| format!("{e:?}"))?;
+    let d = c
+        .derivs(a.0.u, side, got.len().saturating_sub(1))
+        .map_err(|e| format!("{e:?}"))?;
+    if d.len() < got.len() {
+        return Err(format!(
+            "{} exact orders for {} answers",
+            d.len(),
+            got.len()
+        ));
+    }
+    for (k, (g, e)) in got.iter().zip(&d).enumerate() {
+        let w = e.rounded;
+        let scale = w.iter().fold(1.0_f64, |m, x| m.max(x.abs()));
+        if (0..3).any(|i| (g[i] - w[i]).abs() > 4.0 * f64::EPSILON * scale) {
+            return Err(format!("order {k} is exactly {w:?}"));
+        }
+    }
+    Ok(())
+}
+
 /// `Curve::tangent_dir` on a NURBS curve where the pin's `non_zero_tangents` points the wrong
 /// way or nowhere: where the first derivative vanishes the pin takes the second, negated
 /// past the middle of the domain whichever side is asked, so a cusp at a double knot inside

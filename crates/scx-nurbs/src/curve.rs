@@ -259,10 +259,20 @@ impl<const D: usize> NurbsCurve<D> {
         let mut out = [[0.0; D]; K];
         match &self.rational {
             None => {
-                // C^(k) = sum_i N^(k)[i] P[i].
-                for (c, row) in out.iter_mut().zip(&nd) {
+                // C^(k) = sum_i N^(k)[i] P[i]; for `k >= 1` the basis functions sum to zero,
+                // so the points are taken about `derivative_origin` (as
+                // [`NurbsCurve::jet`] does): where the points lie far from the origin, the
+                // terms are then of their spread over the knot gaps.
+                let first = crate::eval_over::derivative_origin(points)?;
+                for (k, (c, row)) in out.iter_mut().zip(&nd).enumerate() {
                     for (&b, q) in row.iter().zip(points) {
-                        *c = c.blend(b, *q);
+                        let mut q = *q;
+                        if k > 0 {
+                            for (x, &o) in q.iter_mut().zip(&first) {
+                                *x -= o;
+                            }
+                        }
+                        *c = c.blend(b, q);
                     }
                 }
             }
