@@ -899,3 +899,94 @@ fn a_value_no_constructor_builds_is_not_written() {
 fn read_errors_stay_small() {
     assert!(size_of::<ReadError>() <= 32, "{}", size_of::<ReadError>());
 }
+
+// ---- refusals of degenerate analytic kinds and rational pcurves (TP-small-a) -------------
+
+fn surface_refusal(v: &Surface, old: f64, new: f64) -> [SurfaceError; 2] {
+    refused(v, old, new).map(|cause| {
+        let ReadCause::Surface(e) = cause else {
+            panic!("{cause:?}")
+        };
+        *e
+    })
+}
+
+/// A cone of half-angle zero is a cylinder and one of `pi/2` or more is a plane: each has
+/// its own kind, so a record that names one as a cone is refused, whatever the sign. A
+/// half-angle a hair off zero is still a cone, and reads back to the bit.
+#[test]
+fn a_cone_that_is_a_cylinder_or_a_plane_is_refused() {
+    let f = plain_frame();
+    let cone = Surface::Cone(Cone::new(f, Length::from_mm(1.375), 0.4375, Sense::Forward).unwrap());
+    for flat in [
+        0.0,
+        -0.0,
+        core::f64::consts::FRAC_PI_2,
+        -core::f64::consts::FRAC_PI_2,
+        3.0,
+    ] {
+        for e in surface_refusal(&cone, 0.4375, flat) {
+            assert!(
+                matches!(e, SurfaceError::Degenerate { value, .. } if value.to_bits() == flat.to_bits()),
+                "{flat}: {e:?}"
+            );
+        }
+    }
+    for hair in [1e-13, -1e-13] {
+        let c = Surface::Cone(Cone::new(f, Length::from_mm(1.375), hair, Sense::Forward).unwrap());
+        round_trip(&c);
+    }
+}
+
+/// A torus whose tube is as wide as its ring or wider crosses itself: the record is refused
+/// with the constructor's cause (the horn torus is its own constructor, so no record spells
+/// it as a ring).
+#[test]
+fn a_torus_that_crosses_itself_is_refused() {
+    let t = Surface::Torus(
+        Torus::new(
+            plain_frame(),
+            Length::from_mm(4.5),
+            Length::from_mm(1.375),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    round_trip(&t);
+    for minor in [4.5, 5.0, 1000.0] {
+        for e in surface_refusal(&t, 1.375, minor) {
+            assert!(
+                matches!(e, SurfaceError::SelfIntersecting { .. }),
+                "{minor}: {e:?}"
+            );
+        }
+    }
+}
+
+/// A rational curve in the plane (a pcurve): a weight that is zero or negative is refused
+/// with its index, and a coordinate that is not finite is refused as such, in both encodings.
+#[test]
+fn a_rational_plane_curve_refuses_a_bad_weight_or_coordinate() {
+    let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let c =
+        NurbsCurve::<2>::new(knots, vec![[0.0, 0.0], [1.5, 2.5]], Some(vec![2.0, 0.625])).unwrap();
+    round_trip(&c);
+    for new in [0.0, -0.625] {
+        for cause in refused(&c, 0.625, new) {
+            let ReadCause::Curve(e) = cause else {
+                panic!("{cause:?}")
+            };
+            assert_eq!(
+                *e,
+                CurveError::Nurbs(NurbsError::Weight {
+                    index: 1,
+                    weight: new
+                })
+            );
+        }
+    }
+    let b = from_bin::<NurbsCurve<2>>(&swap_f64(&bin(&c), 1.5, f64::NAN)).unwrap_err();
+    assert_eq!(b.cause, ReadCause::NonFinite);
+    let t = from_txt::<NurbsCurve<2>>(&swap_word(&txt(&c), "1.5", "NaN")).unwrap_err();
+    assert_eq!(t.cause, ReadCause::NonFinite);
+}
