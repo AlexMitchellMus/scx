@@ -58,7 +58,7 @@ use scx_brep::{
     Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, FinishCause,
     LineageError, LoopRecord, Origin, TableFull, UseGeom, VertexId, VertexRecord,
 };
-use scx_curve::Curve2;
+use scx_curve::{Curve2, Inversion};
 use scx_num::budget::{Budget, Exhausted, Stopped};
 use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::domain::UvDomain;
@@ -75,8 +75,8 @@ use crate::corner::{self, CornerFace};
 use crate::overflow::{OverflowPlan, RollWhy, plan_overflow};
 use crate::{
     BlendAsk, BlendFace, BlendOptions, CornerError, CornerEvent, CornerKind, CornerRoute, EndKind,
-    FaceEnd, GeomError, JoinKind, Overflow, Plan, PlanError, Rib, SetbackWhy, classify, faces,
-    plan,
+    FaceEnd, FaceRail, GeomError, JoinKind, Overflow, Plan, PlanError, Rib, SetbackWhy, classify,
+    faces, plan,
 };
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
@@ -491,6 +491,7 @@ pub fn blend_with(
         reach,
         verts: Vec::new(),
         ribs: Vec::new(),
+        splits: Vec::new(),
     };
     ins.all(&all, &extra, tol, &mut budget, &mut made)?;
     cx.stop.check()?;
@@ -600,10 +601,16 @@ struct Insert<'a> {
     reach: f64,
     verts: Vec<NewVertex>,
     ribs: Vec<(RibKey, EdgeId)>,
+    /// Each support whose closed rail was split at a seam, with the rail's pieces.
+    splits: Vec<(FaceId, Vec<EdgeId>)>,
 }
 
-/// One chain's rails, each with its edge and end vertices.
-type Rails = Vec<[(EdgeId, [VertexId; 2]); 2]>;
+/// One piece of a rail: its edge, end vertices and run of spine parameters.
+type Piece = (EdgeId, [VertexId; 2], Extent1d);
+
+/// One chain's rails, each its pieces in increasing spine parameter (one, except where a
+/// closed edge's rail is split at a seam).
+type Rails = Vec<[Vec<Piece>; 2]>;
 
 impl Insert<'_> {
     /// Inserts every chain's faces in plan order, then the corners' faces: all rails first,
@@ -686,6 +693,10 @@ impl Insert<'_> {
         for (x, w, v) in self.rolls.reends() {
             self.reend(x, w, v)?;
         }
+        // a split closed rail starts where the edge before it now ends
+        for (face, pieces) in core::mem::take(&mut self.splits) {
+            self.connect(face, &pieces)?;
+        }
         // each end face takes its rib in the gap its trimmed edges leave
         for (face, id, on_face, over) in cuts {
             self.close_gap(face, id, on_face, over)?;
@@ -711,7 +722,7 @@ impl Insert<'_> {
             let mut chain_ids = Vec::with_capacity(got.len());
             for ((f, blend), (rail, rib)) in got.iter().zip(blends).zip(rail.iter().zip(rib)) {
                 budget.charge(1)?;
-                let face = self.add_face(f, *rail, *rib)?;
+                let face = self.add_face(f, rail, *rib)?;
                 chain_ids.push(face);
                 made.push(MadeFace {
                     face,
@@ -720,7 +731,7 @@ impl Insert<'_> {
                     ask: planned.ask(),
                     blend: blend.clone(),
                 });
-                touched.extend(f.rails().iter().map(crate::FaceRail::face));
+                touched.extend(f.rails().iter().map(FaceRail::face));
                 for end in f.ends() {
                     if let FaceEnd::Cut { face, .. } = end {
                         touched.push(*face);
@@ -735,7 +746,13 @@ impl Insert<'_> {
         }
         touched.sort_unstable();
         touched.dedup();
-        let mut new_edges: Vec<EdgeId> = rails.iter().flatten().flatten().map(|r| r.0).collect();
+        let mut new_edges: Vec<EdgeId> = rails
+            .iter()
+            .flatten()
+            .flatten()
+            .flatten()
+            .map(|p| p.0)
+            .collect();
         new_edges.extend(ribs.iter().flatten().flatten());
         for face in touched {
             self.fit_face(face, &new_edges)?;
@@ -751,6 +768,8 @@ impl Insert<'_> {
     }
 
     /// Each face's rails as edges, and each support's use of the edge replaced by its rail's.
+    /// A closed edge's rail is split where it crosses each other edge of its support at the
+    /// edge's one vertex that its own end misses ([`Insert::crossings`]).
     fn rails(
         &mut self,
         got: &[BlendFace],
@@ -761,43 +780,118 @@ impl Insert<'_> {
         let mut rails = Vec::with_capacity(got.len());
         for (f, ends) in got.iter().zip(olds) {
             budget.charge(1)?;
-            let mut pair = [None, None];
+            let mut pair = [Vec::new(), Vec::new()];
             for (slot, r) in pair.iter_mut().zip(f.rails()) {
                 let over = r.over();
-                let v0 = self.vertex_at(ends[0], r.curve().point(over.min()), Some(r.face()))?;
-                let v1 = self.vertex_at(ends[1], r.curve().point(over.max()), Some(r.face()))?;
-                let id = self.draft.add_edge(EdgeGeom::new(
-                    EdgeShape::Curve {
-                        curve: r.curve().clone(),
-                        interval: over,
-                    },
-                    [v0, v1],
-                ))?;
-                self.draft.derive(id, Origin::Edge(f.edge()))?;
                 let bound =
                     use_bound(r.bound(), tol).map_err(|Uncertified| InsertError::Unbounded {
                         edge: f.edge(),
                         face: r.face(),
                     })?;
-                let mut new = EdgeUse::new(
-                    id,
-                    Sense::Forward,
-                    UseGeom::Pcurve {
-                        curve: r.on_support().clone(),
-                        interval: over,
-                    },
-                );
-                new.bound = bound;
+                let cuts = if ends[0] == ends[1] {
+                    self.crossings(ends[0], r, budget)?
+                } else {
+                    Vec::new()
+                };
+                let first = self.vertex_at(ends[0], r.curve().point(over.min()), Some(r.face()))?;
+                let mut knots = vec![(over.min(), first)];
+                for t in cuts {
+                    let id = self.vertex_at(ends[0], r.curve().point(t), Some(r.face()))?;
+                    if knots.iter().all(|k| k.1 != id) {
+                        knots.push((t, id));
+                    }
+                }
+                let last = self.vertex_at(ends[1], r.curve().point(over.max()), Some(r.face()))?;
+                knots.push((over.max(), last));
+                let mut news = Vec::with_capacity(knots.len() - 1);
+                for w in knots.windows(2) {
+                    let &[(a, v0), (b, v1)] = w else { continue };
+                    let piece = Extent1d::new(a, b).ok_or_else(|| InsertError::Trim {
+                        edge: f.edge(),
+                        vertex: ends[0],
+                    })?;
+                    let id = self.draft.add_edge(EdgeGeom::new(
+                        EdgeShape::Curve {
+                            curve: r.curve().clone(),
+                            interval: piece,
+                        },
+                        [v0, v1],
+                    ))?;
+                    self.draft.derive(id, Origin::Edge(f.edge()))?;
+                    let mut new = EdgeUse::new(
+                        id,
+                        Sense::Forward,
+                        UseGeom::Pcurve {
+                            curve: r.on_support().clone(),
+                            interval: piece,
+                        },
+                    );
+                    new.bound.clone_from(&bound);
+                    news.push(new);
+                    slot.push((id, [v0, v1], piece));
+                }
+                if news.len() > 1 {
+                    self.splits
+                        .push((r.face(), slot.iter().map(|p| p.0).collect()));
+                }
                 let (old, against) = self.rolls.replaced(r.face(), f.edge());
-                self.replace_use(r.face(), old, new, against)?;
-                *slot = Some((id, [v0, v1]));
+                self.replace_use(r.face(), old, &news, against)?;
             }
-            let [Some(a), Some(b)] = pair else {
-                return Err(InsertError::Full);
-            };
+            let [a, b] = pair;
             rails.push([a, b]);
         }
         Ok(rails)
+    }
+
+    /// The spine parameters, in increasing order, where a closed edge's rail `r` crosses
+    /// each other edge of its support at the edge's one vertex `v` that the rail's own end
+    /// misses (a seam running down the face from the rim, where the round's section through
+    /// the vertex is not the seam's: a rim on a tilted plane). Each is the root of the
+    /// rail's signed offset across the other edge, `(R(t) - C(s)) . (C'(s) x N)` with `C(s)`
+    /// the rail point's foot on the edge and `N` the support's normal there, bracketed on a
+    /// grid of the run and bisected; of the roots, the one whose foot lies on the edge
+    /// within the reach is kept. Nothing is solved where the rail's end already meets the
+    /// edge (a rim square to its seam), so those rails are one edge as before.
+    fn crossings(
+        &self,
+        v: VertexId,
+        r: &FaceRail,
+        budget: &mut Budget,
+    ) -> Result<Vec<f64>, InsertError> {
+        let others = self.plan.corner(v).map(|c| c.others().to_vec());
+        let mut cuts = Vec::new();
+        for x in others.unwrap_or_default() {
+            let Some(e) = self.draft.edge(x) else {
+                continue;
+            };
+            if !e.fins().any(|fin| fin.face == r.face()) {
+                continue;
+            }
+            let EdgeShape::Curve { curve, interval } = e.geometry().shape.clone() else {
+                continue;
+            };
+            let over = r.over();
+            let off = |t: f64| foot_on(&curve, &interval, r.curve().point(t));
+            if off(over.min()).is_some_and(|d| d <= self.reach) {
+                continue;
+            }
+            let support = self
+                .draft
+                .face(r.face())
+                .ok_or_else(|| InsertError::Loop { face: r.face() })?
+                .record()
+                .surface
+                .clone();
+            budget.charge(1)?;
+            let t = crossing(&curve, &interval, r, &support, self.reach)
+                .ok_or(InsertError::Trim { edge: x, vertex: v })?;
+            if !(over.min() < t && t < over.max()) {
+                return Err(InsertError::Trim { edge: x, vertex: v });
+            }
+            cuts.push(t);
+        }
+        cuts.sort_by(f64::total_cmp);
+        Ok(cuts)
     }
 
     /// The rib edge `key` names at `vertex`, made from `rib` the first time.
@@ -991,21 +1085,41 @@ impl Insert<'_> {
         Ok(id)
     }
 
-    /// Puts `new` in place of `face`'s one use of `old`, keeping that use's sense (turned
-    /// where `new` runs `against` it).
+    /// Puts `news` (in their own order, forward) in place of `face`'s one use of `old`,
+    /// keeping that use's sense (turned where they run `against` it): a reversed use takes
+    /// them last to first.
     fn replace_use(
         &mut self,
         face: FaceId,
         old: EdgeId,
-        mut new: EdgeUse,
+        news: &[EdgeUse],
         against: bool,
     ) -> Result<(), InsertError> {
         let n = self.draft.edit_face(face, |rec| {
             let mut n = 0;
-            for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
-                if u.edge == old {
-                    new.sense = if against { u.sense.reversed() } else { u.sense };
-                    *u = new.clone();
+            for l in &mut rec.loops {
+                let mut k = 0;
+                while k < l.uses.len() {
+                    let Some(u) = l.uses.get(k) else { break };
+                    if u.edge != old {
+                        k += 1;
+                        continue;
+                    }
+                    let sense = if against { u.sense.reversed() } else { u.sense };
+                    let mut put: Vec<EdgeUse> = news
+                        .iter()
+                        .cloned()
+                        .map(|mut x| {
+                            x.sense = sense;
+                            x
+                        })
+                        .collect();
+                    if sense == Sense::Reversed {
+                        put.reverse();
+                    }
+                    let m = put.len();
+                    l.uses.splice(k..=k, put);
+                    k += m;
                     n += 1;
                 }
             }
@@ -1091,6 +1205,56 @@ impl Insert<'_> {
         Ok(())
     }
 
+    /// Turns the run of `pieces` (a closed rail split at a seam, one cycle) in `face`'s loop
+    /// so it starts at the vertex the use before it ends at, once the seam is re-ended.
+    fn connect(&mut self, face: FaceId, pieces: &[EdgeId]) -> Result<(), InsertError> {
+        let bad = InsertError::Loop { face };
+        let rec = self
+            .draft
+            .face(face)
+            .ok_or_else(|| bad.clone())?
+            .record()
+            .clone();
+        let ends = self.use_ends(&rec);
+        let mut loops = rec.loops.clone();
+        for (l, l_ends) in loops.iter_mut().zip(&ends) {
+            let n = l.uses.len();
+            let on = |k: usize| l.uses.get(k).is_some_and(|u| pieces.contains(&u.edge));
+            let Some(before) = (0..n).find(|&k| !on(k) && on((k + 1) % n)) else {
+                continue;
+            };
+            let Some(Some([_, want])) = l_ends.get(before) else {
+                return Err(bad);
+            };
+            let mut run: Vec<(EdgeUse, VertexId)> = Vec::new();
+            let mut k = (before + 1) % n;
+            while on(k) && run.len() < n {
+                let (Some(u), Some(Some([start, _]))) = (l.uses.get(k), l_ends.get(k)) else {
+                    return Err(bad);
+                };
+                run.push((u.clone(), *start));
+                k = (k + 1) % n;
+            }
+            let turn = run
+                .iter()
+                .position(|(_, start)| start == want)
+                .ok_or_else(|| bad.clone())?;
+            run.rotate_left(turn);
+            for (j, (u, _)) in run.into_iter().enumerate() {
+                if let Some(slot) = l.uses.get_mut((before + 1 + j) % n) {
+                    *slot = u;
+                }
+            }
+        }
+        self.draft
+            .edit_face(face, |rec| {
+                for (l, n) in rec.loops.iter_mut().zip(loops) {
+                    l.uses = n.uses;
+                }
+            })
+            .ok_or(bad)
+    }
+
     /// The start and end vertex of each use of `face`'s loops, as the draft holds them now.
     fn use_ends(&self, rec: &FaceRecord) -> Vec<Vec<Option<[VertexId; 2]>>> {
         rec.loops
@@ -1173,11 +1337,17 @@ impl Insert<'_> {
     fn add_face(
         &mut self,
         f: &BlendFace,
-        rails: [(EdgeId, [VertexId; 2]); 2],
+        rails: &[Vec<Piece>; 2],
         ribs: [EdgeId; 2],
     ) -> Result<FaceId, InsertError> {
         let e = f.edge();
-        let [(r0, [s0, e0]), (r1, [s1, e1])] = rails;
+        let ends = |pieces: &[Piece]| match (pieces.first(), pieces.last()) {
+            (Some(a), Some(b)) => Some([a.1[0], b.1[1]]),
+            _ => None,
+        };
+        let (Some([s0, e0]), Some([s1, e1])) = (ends(&rails[0]), ends(&rails[1])) else {
+            return Err(InsertError::Side { edge: e });
+        };
         let rib_ends = |id: EdgeId| self.draft.edge(id).map(scx_brep::Edge::ends);
         let (Some(a), Some(b)) = (rib_ends(ribs[0]), rib_ends(ribs[1])) else {
             return Err(InsertError::Rib { vertex: s0 });
@@ -1214,12 +1384,23 @@ impl Insert<'_> {
             curve: curve.clone(),
             interval,
         };
-        let mut uses = vec![
-            EdgeUse::new(r0, Sense::Forward, pc(rail0.on_blend(), rail0.over())),
-            EdgeUse::new(ribs[1], end_sense, pc(rib1.on_blend(), i1)),
-            EdgeUse::new(r1, Sense::Reversed, pc(rail1.on_blend(), rail1.over())),
-            EdgeUse::new(ribs[0], start_sense, pc(rib0.on_blend(), i0)),
-        ];
+        let mut uses = Vec::with_capacity(rails[0].len() + rails[1].len() + 2);
+        for (id, _, over) in &rails[0] {
+            uses.push(EdgeUse::new(
+                *id,
+                Sense::Forward,
+                pc(rail0.on_blend(), *over),
+            ));
+        }
+        uses.push(EdgeUse::new(ribs[1], end_sense, pc(rib1.on_blend(), i1)));
+        for (id, _, over) in rails[1].iter().rev() {
+            uses.push(EdgeUse::new(
+                *id,
+                Sense::Reversed,
+                pc(rail1.on_blend(), *over),
+            ));
+        }
+        uses.push(EdgeUse::new(ribs[0], start_sense, pc(rib0.on_blend(), i0)));
         let surface = f.surface();
         if !fit_loop(&mut uses, 0, &surface.domain()) {
             return Err(InsertError::Loop { face: rail0.face() });
@@ -1395,4 +1576,75 @@ fn signed_area(uses: &[EdgeUse]) -> f64 {
         }
     }
     0.5 * area
+}
+
+/// The distance from `p` to its foot on `curve` within `interval`, `None` where the foot
+/// lies outside it (or the curve cannot be inverted).
+fn foot_on(curve: &scx_curve::Curve, interval: &Extent1d, p: Point3) -> Option<f64> {
+    match curve.invert(p, Some(interval)).ok()? {
+        Inversion::Inside(foot) => Some(foot.distance),
+        Inversion::Outside(_) => None,
+    }
+}
+
+/// The samples of a closed rail's run its crossing of a seam is bracketed on.
+const CROSS_GRID: u32 = 32;
+
+/// The bisection steps that close a crossing's bracket below an ulp of the run.
+const CROSS_STEPS: u32 = 64;
+
+/// Where rail `r` crosses `curve` (over `interval`) on `support`: the root of the rail's
+/// signed offset across the curve whose foot lies on it within `reach`, nearest the curve.
+fn crossing(
+    curve: &scx_curve::Curve,
+    interval: &Extent1d,
+    r: &FaceRail,
+    support: &scx_surface::Surface,
+    reach: f64,
+) -> Option<f64> {
+    let side = |t: f64| -> Option<f64> {
+        let q = r.curve().point(t);
+        let (Inversion::Inside(foot) | Inversion::Outside(foot)) =
+            curve.invert(q, Some(interval)).ok()?;
+        let jet = curve.jet::<1>(foot.at, Approach::Above);
+        let n = support.normal(r.on_support().point(t), ABOVE)?;
+        let across = jet.d[0].cross(Vec3::from(n));
+        Some((q - foot.point).dot(across))
+    };
+    let over = r.over();
+    let at = |k: u32| over.min() + over.length() * f64::from(k) / f64::from(CROSS_GRID);
+    let mut best: Option<(f64, f64)> = None;
+    let mut prev = (at(0), side(at(0))?);
+    for k in 1..=CROSS_GRID {
+        let t = at(k);
+        let here = (t, side(t)?);
+        if prev.1 == 0.0 || prev.1.signum() != here.1.signum() {
+            let (mut lo, mut hi) = (prev, here);
+            for _ in 0..CROSS_STEPS {
+                let mid = 0.5 * (lo.0 + hi.0);
+                if !(lo.0 < mid && mid < hi.0) {
+                    break;
+                }
+                let m = side(mid)?;
+                if m == 0.0 {
+                    (lo, hi) = ((mid, m), (mid, m));
+                    break;
+                }
+                if m.signum() == lo.1.signum() {
+                    lo = (mid, m);
+                } else {
+                    hi = (mid, m);
+                }
+            }
+            let t = if lo.1.abs() <= hi.1.abs() { lo.0 } else { hi.0 };
+            if let Some(d) = foot_on(curve, interval, r.curve().point(t))
+                && d <= reach
+                && best.is_none_or(|b| d < b.1)
+            {
+                best = Some((t, d));
+            }
+        }
+        prev = here;
+    }
+    best.map(|b| b.0)
 }

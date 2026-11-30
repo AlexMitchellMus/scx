@@ -78,8 +78,8 @@ fn slices(c: f64, overlap: f64, op: BooleanOp, want: f64) {
     let got =
         boolean(&a, &b, op, &mut cx).unwrap_or_else(|e| panic!("{c} {overlap} {op:?}: {e:?}"));
     let body = &got.body;
-    let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    scx_check::contract(body, &cx, Contacts::Radial)
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    scx_check::contract(body, &mut cx, Contacts::Radial)
         .unwrap_or_else(|e| panic!("{c} {overlap} {op:?}: {e:?}"));
     assert_eq!(
         body.regions().count(),
