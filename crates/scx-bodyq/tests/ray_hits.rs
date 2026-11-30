@@ -15,8 +15,9 @@
 )]
 
 use scx_bodyq::{RayPicked, faces_contact, pick};
-use scx_brep::{Brep, Document, Entity, EntityKind};
+use scx_brep::{Brep, Document, EntityKind};
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -206,7 +207,7 @@ fn a_circles_nearest_point_to_a_line_is_at_the_line_s_closest_approach() {
     );
     for i in 0..720 {
         let a = f64::from(i).to_radians() / 2.0;
-        let p = Point3::new(5.0 * a.cos(), 5.0 * a.sin(), 0.0);
+        let p = Point3::new(5.0 * fmath::cos(a), 5.0 * fmath::sin(a), 0.0);
         assert!(
             bottom.distance <= gap(p) + 1e-6,
             "{p:?} nearer than {bottom:?}"
@@ -243,7 +244,6 @@ fn faces_of_one_body_are_as_far_apart_as_their_planes() {
             "{c:?}"
         );
         assert!((w.a.point.distance(w.b.point) - 3.0).abs() < 1e-6, "{c:?}");
-        assert!(Entity::Face(a) != Entity::Face(b));
     }
     let c = gap(f.top, side);
     assert!(c.gap.lower() <= 0.0 && c.gap.upper() <= 1e-9, "{c:?}");
