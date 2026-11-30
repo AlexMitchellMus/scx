@@ -2947,3 +2947,136 @@ These were not read in this task.
 `drop_and_solve` (the pin clamps to the end where scx reports an Outside foot; the solver modes are D),
 `bad_definitions_are_refused` (the cited constructors do not cover every case of the pin's list), `natural_shapes`
 (cited to the general points test, not a quarter-turn assertion), and the `wr27_*` and `wr31_*` rows (tails not read).
+
+## 23. TP-nurbs-a as built (11-30)
+
+The fitting, deviation, helper and arc-form rows of the pin's `nurbs` module that have `scx-nurbs` (or the
+`scx-num` / `scx-algo` / `scx-curve` code it leans on) as their home. Branch `tp-nurbs-a`, 11-30. The curve half of
+`nurbs` that 81 §13 gave to TP-curve-b, and the surface half (`scx-nurbs-surface`), are left; the list is at the end.
+
+**Slice.** 93 G rows, chosen by pin file, each read in the pin and against its scx counterpart (83 §5):
+- `crv_fit/` (29 rows: `end_directions`, `p1` to `p4`, `within`): interpolation, least squares, end directions and the
+  certified refit, scx `fit/` (FT2, FT3);
+- `crv_deviation` (4) and `circle_deviation` (7): the certified distance of two curves and the Hausdorff bound of arcs
+  about a circle, scx `deviation.rs` (FT1);
+- `crv_geom` (7), `crv_common` (7), `crv_approx` (6), `spiral` (6), `fit_arrays` (3): closest point, polyline, arc
+  length, arcs and ellipses as NURBS, arc fits, spirals and volumes, and the signed-index arrays;
+- `geom` (7) and `math` (10): the nurbs module's own copy of vector, plane, box, matrix and Pascal helpers (56 homes
+  them in `scx-num`);
+- `basis_adv` (2), `nurbs_crv` (3: split, trim, the stack basis) and `iges` (2).
+The rest of the module's G rows (163) stay G; see Open.
+
+**Counts (MEASURED, against the branch point `ee3308cb`).**
+
+| | G | P | C-truth | D | N |
+|---|---:|---:|---:|---:|---:|
+| the 93 rows, before | 93 | 0 | 0 | 0 | 0 |
+| the 93 rows, after | 0 | 24 | 15 | 26 | 28 |
+| whole inventory, before | 3,909 | 1,689 | 398 | 3,319 | 4,793 |
+| whole inventory, after | 3,816 | 1,713 | 413 | 3,345 | 4,821 |
+
+By file, after (P / C-truth / D / N): `crv_fit/end_directions` 7/1/0/3, `crv_fit/p1` 1/0/0/1, `p2` 2/1/0/0, `p3` 2/1/2/2,
+`p4` 3/1/0/0, `within` 1/1/0/0; `crv_deviation` 1/0/2/1, `circle_deviation` 0/0/0/7, `crv_geom` 2/0/1/4, `crv_common`
+2/0/3/2, `crv_approx` 0/2/4/0, `spiral` 0/0/2/4, `fit_arrays` 0/0/3/0, `geom` 0/5/0/2, `math` 1/1/7/1, `basis_adv` 0/0/2/0,
+`nurbs_crv` 3/0/0/0, `iges` 0/1/0/1.
+
+**Where the rows went.**
+- *P (24).* The directed least-squares fit (`approx_end_directions`) is ported by six tests of `fit_tp.rs`: a direction
+  is read as its unit, the ends hold their directions, the residual is orthogonal to the basis, hostile inputs are refused
+  by their causes. The rest: absurd degrees and counts (four pin rows, one test), a scalar fit as a coordinate, the turn of
+  a held leg a few roundings long, two splits as a trim and the shared coordinate of an iso-line piece, `binomial` against
+  Pascal's triangle, the stack basis (already `basis.rs::small_scratch_is_full_scratch_bit_for_bit`), the foot of a
+  NURBS curve on a quarter circle and past an end, and the rational form of the angle arcs.
+- *C-truth (15).* Each is "pin test read; scx test checks that behaviour" in the TSV: `fit/tests.rs` (interpolation, end
+  conditions, averaging knots, refusals), `fit/within_tests.rs` (a cubic comes back with its own end legs; a rational
+  circle is refitted within its aims; a domain too short to sample is refused), `scx-nurbs-surface/src/iges.rs` (unclamped
+  knots clamp in both directions), `scx-num` and `scx-algo` for the pin's private geometry helpers (angles, box of
+  points, normalising, segment distance, line and plane).
+- *D (26).*
+  - Raw storage and its checks (13 rows): signed-index arrays and blocks (`fit_arrays`), matrix storage types, the null
+    matrix, `realloc`, byte budgets, volume allocation ceilings: 01 §5, §6.3. `CPoint` with `NOZ`/`NOW` markers: 57 §8.
+  - Removed representations (9): the fixed-count arc fits and the control-point count table (`crv_approx`, 77 §2.3: a
+    fit to a distance is `fit_within`), the quartic and quintic arc forms and the pin's weight vector, the inherited-curve
+    slot of `interp_end_derivs` (an out-param), `interp_high_derivs` as a function of its parametrisation, a homogeneous
+    point times a 4x4 matrix, integer tolerance flags.
+  - C++ residue (4): the NL_INP_ERR-numbered failure, a zero axis (a `Frame` is orthonormal), per-function names in the
+    deviation refusals, and a curve of a degree past `MAX_DEGREE`.
+- *N (28).* Seven rows are `circle_deviation` (the Hausdorff bound about a circle has "no row yet" in `deviation.rs`);
+  four are `approx_spiral` and one is NURBS volumes; four are polyline and arc length of a curve; three are
+  `square_to_plane` and `interp_end_directions`; the others are the surface fit's first derivatives and LU reuse (CN3),
+  power-basis surface evaluation, the NURBS form of an ellipse arc (two), IGES entity 126, an implicit plane, a
+  frame-to-frame matrix, and the deviation over given sub-intervals. None has a caller found in this slice or a task row.
+
+**Tests added (17 in four files, 15 pass and 2 ignored: about 0.02 s in all).**
+- `scx-nurbs/tests/fit_tp.rs` (10, two ignored):
+  - a direction scaled by a power of two gives the same fit to the bit, by any other finite factor to rounding;
+  - for an arc of a helix and a parabola, each way of holding the ends, the first and last control point are the end data
+    exactly, the first leg lies on the start direction, and the normal equations hold: the residual is orthogonal to
+    every free column of the basis and to each reach's column;
+  - with no direction the fit is the plain least-squares fit;
+  - zero, NaN and infinite directions, a degree below 2, three control points for two directions, data not finite, knots
+    not clamped, interior parameters all equal, no data and mismatched counts are each refused by their own cause;
+  - absurd degrees (`usize::MAX`, `2^61`, `2^31`) and no data are errors in every entry point;
+  - a scalar fit is a coordinate of the vector fit, degrees 1 to 4;
+  - two points with two end tangents give the cubic Hermite curve (closed form), a degree-1 fit is refused;
+  - a refit whose start leg is a few roundings long (a grid of floats near `2^29`) reports a turn equal to the angle
+    between the stored leg and the direction, no less than the nearest grid step's; the same shape at the origin holds the
+    direction to `1e-12`;
+  - two ignored tests expose bug B2 (below).
+- `scx-nurbs/tests/curve_tp.rs` (4): a split and a trim keep a coordinate shared by all control points to the bit,
+  integer and rational; two splits are the curve on the interval; `binomial(n, k)` is Pascal's triangle in `u128` for every
+  row to 70, exact to `2^53` and `None` above; the span bounds of finite extremes (`f64::MAX`, the least subnormal, knots of
+  `1e300`) chain over the domain, are finite and not negative, or are refused.
+- `scx-curve/tests/arcs_tp.rs` (1): `Arcs::bezier` over seven intervals and three periods is a rational quadratic whose
+  every point is on the unit circle at the angle `Arcs::angle` gives its parameter; a full turn closes and passes the axes.
+- `scx-curve/tests/foot_tp.rs` (2): the foot of a point on a rational quarter circle is the radial projection with the
+  parameter symmetry fixes and the distance `hypot(|p| - 1, z)`; the foot on a cubic that runs away is its start (or its
+  end), at the distance to it; a search with no budget is an error with no foot.
+
+**Bugs found.** Two, both in `scx-nurbs/src/fit`.
+- *B1 (fixed, tiny).* `along.rs::unit` took the largest coordinate with `f64::max`, which skips a NaN, so a direction
+  with a NaN coordinate passed the finite check and the fit failed later with `Reaches` (or would give NaN). The check is
+  now `v.iter().all(f64::is_finite)`; a NaN direction is `FitError::Direction` as the doc says (`fit_within` already
+  refused it by its own check). Work: one pass over the `N` (at most 4) coordinates of a direction, at most twice per call,
+  against a banded solve of `O(n p^2)`; before, one pass; after, two. No other behaviour changes.
+- *B2 (reported, two tests `#[ignore]`d).* A data coordinate near `f64::MAX` (a sample of `(MAX, MAX, 0)` at one interior
+  point of twelve) gives `Ok` with infinite or NaN control points from `least_squares_along` and from `interpolate`
+  (`fit_tp.rs::huge_samples_never_give_a_curve_of_numbers_that_are_not_finite`, `::huge_samples_in_the_plain_fits_give_a_refusal_or_finite_points`).
+  The pin's `data_not_finite_or_too_large_never_give_a_curve_of_such_numbers` asserts the opposite. The fix is a finite
+  check on the solved points and reaches with a typed cause (a new `FitError` or `Singular`), which is a design choice, so
+  it is left for review. `least_squares` of the same samples passed.
+
+**Decisions (JUDGED, for review).**
+- *The slice is "fitting and its neighbours", not the whole of `nurbs`.* 81 §13 lists `b_spline_curve/*`, `crv_tool`,
+  `crv_proportion`, `crv_adv`, `crv_offset` as TP-curve-b's, and the surface files as TP-nurbs-surface's. I took the rest.
+  - For: no two tasks sort one row; the merge of two TSV verdicts is then never a question.
+  - Against: the 93 rows are about a third of the module's 256 G, and the brief's task line named all 256.
+- *A pin helper with no scx counterpart and no caller is N, not G* (as §13).
+- *A pin check that scx answers more generally is P with the difference stated.* The pin refuses two points with end
+  derivatives; scx gives the exact Hermite cubic, and the test says so.
+- *The ignored tests keep their rows P.* The behaviour is ported; that it fails is B2's, not the row's.
+
+**Spot-check (15 decisions re-read after writing: `a_directions_length_does_not_change_the_fit`,
+`approx_end_directions_refuses_bad_directions_degrees_and_counts`, `end_derivs_rejects_degree_and_short_estimates`,
+`interp_hits_points`, `the_samples_hold_every_span_and_need_room`, `points_of_a_cubic_b_spline_on_the_two_lines_give_it_back`,
+`full_circles_close`, `weights_of_half_circle`, `boxes`, `angles`, `closest_point_clamps_and_reports_best`,
+`stack_basis_eval_is_bit_identical_to_the_heap_path`, `surface_128_clamps_both_directions`, `non_rat_approx_of_quarter_circle`,
+`an_extreme_degree_is_refused_not_overflowed`).** 11 stood. Four changed while writing:
+- `approx_end_directions_refuses_bad_directions...` was ported with fewer cases than the pin body (equal interior
+  parameters, wrong counts); the test now has them, and found B1 on the NaN case;
+- `end_derivs_rejects_degree_and_short_estimates` was a C-truth on `refusals_are_typed`; the pin's second half refuses two
+  points, scx does not, so it is P with the Hermite test;
+- `interp_hits_points` cited only polynomials coming back; it now also cites the random-data case;
+- `data_not_finite_or_too_large...` was a plain P; the test found B2 and is ignored.
+Looser than the rest: `boxes` (the box diagonal is not checked by the cited test), `stack_basis_eval...` (the curve half is
+read as following from the basis half), `non_rat_approx_of_quarter_circle` (the cited refit is of a half circle with a
+rational source, the pin's is a quarter), and `with_no_direction_the_fit_is_approx_knots_bit_for_bit` (ported to `1e-13`).
+
+**Left G (163), with owners (the Open list).**
+- `b_spline_curve/*` (65) and `b_spline_curve_n_lib` (23): the object model of the NURBS-as-STEP curve (canonical data,
+  affine image, queries, edits). TP-curve-b by 81 §13.
+- `crv_tool` (15), `crv_adv` (13), `crv_proportion` (10), `crv_offset` (4), `crv_nurb` (2), `bezier` (2), `nurbs_crv`
+  `accel_bound` (1): curve editing, proportion fits, offsets, type recognition and affine maps, arc length, the acceleration
+  bound. TP-curve-b (81 §13); `crv_offset` is step 10 (80 OF1-OF7).
+- The surface files (`nurbs_srf` 13, `b_spline_surface_n_lib` 8, `srf_tool` 3, `srf_adv` 2, `b_spline_surface` 1,
+  `n_sided` 1): `scx-nurbs-surface` and `scx-surface`; TP-nurbs-surface or TP-surface-b.
