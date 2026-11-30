@@ -2947,3 +2947,110 @@ These were not read in this task.
 `drop_and_solve` (the pin clamps to the end where scx reports an Outside foot; the solver modes are D),
 `bad_definitions_are_refused` (the cited constructors do not cover every case of the pin's list), `natural_shapes`
 (cited to the general points test, not a quarter-turn assertion), and the `wr27_*` and `wr31_*` rows (tails not read).
+
+## 25. TP-bodyq-b as built (11-30)
+
+Second part of TP-bodyq: the `query/` files of the pin that are not face or loop queries.
+Branch `tp-bodyq-b`.
+
+**Slice.** 80 G rows, each sorted by reading the pin test body and the scx test it was set
+against: `query/api_queries.rs` (35), `query/brep.rs` (10), `query/brep/ray.rs` (3), `query/edge.rs`
+(6), `query/exact.rs` (3), `query/line_meeting.rs` (3), `query/vertex_meet.rs` (2),
+`query/point_identity.rs` (3), `query/planar_disjoint.rs` (8) and `query/tube_cope.rs` (7). This is
+part of the 130 G rows under `query/`; the 121 under `src/geom` are other crates' work (below).
+
+| | P | C-truth | D | N | G |
+|---|---:|---:|---:|---:|---:|
+| before | 0 | 0 | 0 | 0 | 80 |
+| after | 10 | 9 | 33 | 24 | 4 |
+
+Citations. D (33): typed errors in place of SM status codes, forced statuses, cause chains and
+missing parts (01 §5, 62; 8); certified brackets in place of gap samples (74 §45.1, SU6; 3); the
+74 §45.1 map's one-line answers (`Point3::distance`, `Vec3::length_and_unit`, `Brep::regions`,
+`Vertex::point`, `faces_at`, `face_uv` with `outward_normal`; 8); lazy copies, locked boxes,
+build modes and trims made on the caller's body, all removed with the caches (01 §3, §11.1; 63
+§6.9, 72 §12.4 row 1; 8); attributes (01 §2.6; 1); the radial sector classifier (72 §3.5; 2); the
+pin's `Solution` protocol (1); a fixed cap in a polygon helper, now `Budget` (74 §48; 1); one change
+on purpose (below; 1). N (24): `edge_plane_crossings` (9 rows) and `edge_crossing_on_face`, which have
+no scx function and no task row; curve arc length and point-at-length (no row); `closest_to_curve`
+(3 rows, open in 74 §45.5); `ordered_nearby_points` (3, 01 places `point_identity` in scx-brep,
+nothing builds it); `tube_cope` (7, no scx-frames, step 11 helper). C-truth (9): `certified::distance`
+(2), the expansion oracle's three tests against scx-num's production expansion (3), the line
+tie rule in `face_line_nearest` (2), `is_square_plane_at_height` (1), the wire box (1). P (10):
+the six new tests below, `points_meet` (2 rows, `scx-surface/tests/vertex_meet.rs`) and the
+planar polyline queries (1).
+
+**Tests added (18 across two files, 5 ignored), all in `scx-bodyq/tests`.** Judged by closed forms
+and by what the geometry says, never the pin's verdict names.
+- `ray_hits.rs` (6): rays 1e-3 and 1e-4 inside a cylinder's, a sphere's, a 0.4 mm cylinder's and a
+  torus's inner tangent have two hits a chord `2 sqrt(r^2 - d^2)` apart; a ray 1e-6 inside is
+  within the coincidence and hits only near the tangent; a ray along a block's top face is hit
+  only at the walls' depths 15 and 25; the nearest point of a rim to a line (closed form
+  (5,0,0) at 15, and a slanted line against a sweep of 720 points of the circle); a 1x2x3 block's
+  bottom and top are 3 apart both ways (`faces_contact` on one body), a face against one beside it
+  0; a ray's direction of length 1e200 to 1e308, or 2e-12, picks as the unit one does.
+- `interiors.rs` (12, 5 ignored): `contact`'s `interiors` for a tenon in a slot (never
+  `Overlap`), a tenon sunk 0.5 to 3e-5 into the wall (never `Disjoint`), boxes sunk by 5e-7 or set
+  apart by 0, 3e-5 and 1 (`Disjoint`), crossing bars with no vertex inside (`Overlap`; the other
+  order is never `Disjoint`), a body against its copy (`Overlap`), a cylinder or a ring set clear
+  (`Disjoint`), and a cylinder through a wall, two square rings of one axis with apart
+  boundaries and bars with ends inside each other's height (never `Disjoint`).
+
+**Limitations found (not fixed; no library change).** `interiors` answers `Undecided`, never
+wrongly, where the overlap has a shared point but no vertex of either body is in the other and no
+probe beside the witness works: a cylinder through a box's wall, square rings of one axis, bars
+crossing inside each other's height (and the first bars asked in the other order), and a tenon
+sunk into a slot's wall at any depth (the pin proved `No` for these). And it answers `Undecided`
+for a tenon exactly in its slot, the pin's `Yes`: the plate is not convex, so no separating plane
+proves it. Four ignored tests state the overlaps, one the disjointness; each names its reason.
+
+**One change on purpose, for ruling.** The pin never certified a pair that overlaps by 5e-7 as
+disjoint (`tiny_slab_penetration_is_not_certified_disjoint`). `contact` answers `Disjoint` for it,
+because its rule (the module's `Interiors`) is "no point inside both except within coincidence of
+both boundaries", and 5e-7 is below the document's coincidence. Row D, test
+`a_pair_overlapping_by_less_than_the_coincidence_only_touches`. For: one rule, coincidence, the same
+one every other query uses. Against: a Boolean that seeds on `Disjoint` may drop a real sliver.
+It is asked for ruling, not assumed.
+
+**Also found.** A ray 1e-5 inside a tangent (the pin's 4.99999 on a radius 5 cylinder) has one
+hit in scx, not the pin's two: the chord is 0.006 and the offset is the document's coincidence
+(1e-5). Offsets of 1e-4 and more give both hits (tested). A ray along a face's plane enters the
+face at the wall's depth, where the pin reported no hit.
+
+**Work counts.** No library code changed: none added. Suite time added is under 0.03 s.
+
+**Left for others (rows not touched).** `query/tangent_edge.rs` (30 G rows, with its three
+`tests/tangent_edge.rs` ones) and the 30 `curve_class`, 50 `topology_solver` and `ray_tracer` rows
+of the 81 §18 Open list: TP-bodyq-c. `query/poly.rs` (24) and `copy.rs` (2) are scx-brep's
+(TP-brep). The 121 `src/geom` G rows are `scx-num`, `scx-algo` and `scx-planar` areas (trees, the
+global solver, grids), not body queries: TP-small and TP-bodyq-c. `brep.rs::evaluates_a_plane`
+stays G for TP-surface.
+`wr_647_concentric_arcs_nearest_point.rs` (6) tests the curve intersector, TP-curve. The two
+`curve_lies_on_face` questions of §18 were not reopened.
+
+**Spot-check (15 decisions re-read after the table was made).** Held: the line tie rule
+(`reads.rs::a_line_through_a_cylinders_axis...`, both tie and nearer-behind), `point_distance`
+underflow (the very points, `truth_vectors.rs`), the expansion sum and the product-cancellation
+rows (`expansion.rs`), `is_square_plane_at_height` (square either way round, at a height),
+`tangent_segment_circle` (tangent foot, crossing, miss, refusals), `polyline_closest`, the two
+zigzag crossings, `points_meet` (3-4-5, apart, not a number), `a_spent_budget_gives_the_bracket_reached`
+(a bracket on a budget, not a polygon helper), the `Accuracy` that cannot be negative or NaN.
+Narrowed: `decimal_inputs_are_compared_as_exact_binary_values` (0.1 + 0.2 - 0.3 is not a case in
+`expansion.rs`), `points_meet_up_to_the_sum...` (exact ties are `Undecided` in scx, the pin's
+`Some`), `vertices_and_tight_box_of_a_line` (the wire tests box arcs and degree-one corners, not
+a line by name), the fast-drop row (its stand-in `a_hit_equals_the_fill...` is the tight box's
+memo, not the face tree: citation changed to say so).
+
+**Decisions (JUDGED).**
+- A ray along a face's plane is hit at the face's entry depth and not along it. For: the entry
+  is on the face. Against: the pin gave none.
+- Soundness tests first: where `interiors` is `Undecided`, the active test asserts the answer is
+  not the wrong one, and an ignored test asks for the right one. For: the regression net holds
+  today and the limitation is named. Against: five ignored tests.
+- `exact.rs`'s three rows go to scx-num's production expansion tests, not to a new test of the
+  pin's test-only oracle. For: the oracle is not ported. Against: 0.1 + 0.2 - 0.3 is not tested.
+
+**Open.** 282 bodyq G rows remain: tangent edges and continuity (62), the SSI topology solver
+(50), `curve_class` (about 80), `ray_tracer` and `api_intersectors` (21), thin walls and contact
+(39 less the ports above), the app's `kernel` `continuity` and `smooth_edges` rows, and
+`ops/tests` (curvature_deviation, tangent_chain, continuity_report, curve_closest_point).
