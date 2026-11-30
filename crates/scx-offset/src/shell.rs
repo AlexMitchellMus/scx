@@ -588,7 +588,7 @@ fn reshapes(e: &OffsetError) -> bool {
 
 /// Whether the offset's refusal is a face's surface collapsing (a round's radius, a
 /// cylinder's), which the plane reading may settle by dropping the face.
-const fn collapses(e: &OffsetError) -> bool {
+pub(crate) const fn collapses(e: &OffsetError) -> bool {
     matches!(
         e,
         OffsetError::Faces(OffsetFacesError::Face {

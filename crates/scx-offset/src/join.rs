@@ -109,13 +109,30 @@ pub fn offset_faces(
     if asks.is_empty() {
         return Err(OffsetError::NoFaces);
     }
-    match join {
+    let made = match join {
         Join::Extend => match crate::blends::with_blends(body, asks, cx)? {
             Some(done) => Ok(done),
             None => extend_resolved(body, asks, cx),
         },
         Join::Round => crate::round::round(body, asks, cx),
+    };
+    match made {
+        // A face that collapses, or a cone's apex the round join would ball: a solid of
+        // revolution offset whole is read in its meridian plane (research 74 §97, `CO18`,
+        // `CO19`); any other body keeps the refusal.
+        Err(e) if crate::shell::collapses(&e) || apex(&e) => {
+            match crate::regions::by_section(body, asks, join, cx)? {
+                Some(done) => Ok(done),
+                None => Err(e),
+            }
+        }
+        made => made,
     }
+}
+
+/// Whether the refusal is the round join's at a cone's apex.
+const fn apex(e: &OffsetError) -> bool {
+    matches!(e, OffsetError::Unsupported(OffsetUnsupported::Apex { .. }))
 }
 
 /// [`Join::Extend`] on faces that touch no blend: the extended join, gated, with a refusal or
