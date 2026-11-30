@@ -18,10 +18,16 @@ scx-curve = { path = "../scx-curve", optional = true }
 scx-nurbs = { path = "../scx-nurbs", optional = true }
 scx-planar = { path = "../scx-planar", optional = true }
 scx-surface = { path = "../scx-surface", optional = true }
+# The result relations alone (`relations`, research 74 MR1): the measure and the checker.
+scx-mass = { path = "../scx-mass", optional = true }
+scx-check = { path = "../scx-check", optional = true }
 
 [features]
 # Seeded valid and broken bodies, built through `scx-brep`'s `Draft`.
 bodies = ["dep:scx-brep", "dep:scx-curve", "dep:scx-nurbs", "dep:scx-surface", "dep:scx-planar"]
+
+# Result relations (equivariance, round trips, cut then join) judged by measure and checker.
+relations = ["bodies", "dep:scx-mass", "dep:scx-check"]
 
 [lints]
 workspace = true

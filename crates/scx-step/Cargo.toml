@@ -35,6 +35,8 @@ scx-make = { path = "../scx-make" }
 scx-boolean = { path = "../scx-boolean" }
 # SP5 (74 §67): lofts give the freeform bodies the B-spline tests write and read back.
 scx-planar = { path = "../scx-planar" }
+# The result relations (research 74 MR1).
+scx-testkit = { path = "../scx-testkit", features = ["relations"] }
 
 [lints]
 workspace = true
