@@ -129,6 +129,10 @@ pub fn offset_faces(
         }),
     };
     match made {
+        // A ball offset inward by its radius or more leaves no solid (research 80 `OF10`).
+        Err(e) if ball_reach(body, asks, &e).is_some() => Err(OffsetError::Collapses {
+            short: ball_reach(body, asks, &e).unwrap_or(0.0),
+        }),
         // A face that collapses, a cone's apex the round join would ball, a change of
         // topology, a seam or a meet the face-by-face join cannot follow: a solid of
         // revolution offset whole is read in its meridian plane, where the offset is exact
@@ -156,6 +160,52 @@ fn joined(
         },
         Join::Round => crate::round::round(body, asks, cx),
     }
+}
+
+/// How far past its radius a ball is offset inward, when `refused` is a face's radius
+/// collapsing and the body is a ball: every face on one sphere (the same centre and radius
+/// within the intersection tolerance), solid on one side (so inside: the outside reaches infinity), and
+/// every face asked at the same distance `d <= -r`. The regularized offset is then empty
+/// (research 80 `OF10`): at `d = -r` the erosion is the centre alone, a set of no volume, so
+/// `short` is zero, as for a block whose walls just meet; beyond it, `|d| - r`.
+fn ball_reach(body: &Brep, asks: &[(FaceId, Length)], refused: &OffsetError) -> Option<f64> {
+    let OffsetError::Faces(OffsetFacesError::Face {
+        cause:
+            OffsetSurfaceError::Collapses {
+                part: crate::error::Part::Radius,
+                ..
+            },
+        ..
+    }) = refused
+    else {
+        return None;
+    };
+    let tol = body.resolution().xsect().mm();
+    let d = asks.first()?.1.mm();
+    if asks.len() != body.faces().len() || asks.iter().any(|&(_, a)| a.mm() != d) {
+        return None;
+    }
+    let mut ball: Option<(Point3, f64)> = None;
+    for face in body.faces() {
+        let Surface::Sphere(s) = face.surface() else {
+            return None;
+        };
+        if !asks.iter().any(|&(f, _)| f == face.id()) {
+            return None;
+        }
+        let solid = |side| face.shell(side).region().is_solid();
+        if solid(scx_brep::FaceSide::Front) == solid(scx_brep::FaceSide::Back) {
+            return None;
+        }
+        let (c, r) = (s.frame().origin(), s.radius().mm());
+        match ball {
+            None => ball = Some((c, r)),
+            Some((c0, r0)) if c.distance(c0) <= tol && (r - r0).abs() <= tol => {}
+            Some(_) => return None,
+        }
+    }
+    let (_, r) = ball?;
+    (-d >= r - tol).then(|| (-d - r).max(0.0))
 }
 
 /// Whether the face-by-face refusal is one the meridian section may settle: any refusal

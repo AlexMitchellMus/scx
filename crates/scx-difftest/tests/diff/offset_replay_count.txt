@@ -1,13 +1,12 @@
-# pin differs 9
+# pin differs 8
 # pin input 3
 # pin refused 5
 # pin refused-as-truth 18
-# pin truth 63
-# scx input 5
-# scx refused 4
+# pin truth 64
+# scx refused 1
 # scx refused-as-truth 14
-# scx truth 64
-# scx unsupported 11
+# scx truth 69
+# scx unsupported 14
 block-shell-in-2-open-top truth=vol scx=truth pin=truth
 block-shell-in-2-closed truth=vol scx=truth pin=truth
 block-shell-out-1-open-top truth=vol scx=truth pin=truth
@@ -23,7 +22,7 @@ pin-on-cut-ball-cap-shell-in-3-closed truth=vol scx=truth pin=truth
 boss-touching-rim-r70-on-r600-shell-in-72-closed truth=refuse scx=refused:WallTooThin pin=refused:OffsetRefused
 cut-ball-cap-moves-out-10 truth=vol scx=truth pin=truth
 cut-ball-cap-moves-out-25-past-the-sphere truth=refuse scx=unsupported:Unsupported.TopologyChanges pin=refused:OffsetRefused
-cone-side-broken-by-a-hole-shell-in-2-open-bottom truth=vol scx=input:build boolean pin=differs:1.6e-4
+cone-side-broken-by-a-hole-shell-in-2-open-bottom truth=vol scx=refused:Local.Unsupported.Replace.Section pin=truth
 slotted-frustum-lens-shell-in-1-closed truth=vol scx=truth pin=truth
 slotted-frustum-lens-shell-in-0.1-closed truth=vol scx=truth pin=truth
 frustum-on-ledge-shell-in-0.5-open-end-and-lid truth=vol scx=unsupported:Unsupported.TopologyChanges pin=truth
@@ -34,15 +33,15 @@ countersink-cone-moves-out-1 truth=vol scx=truth pin=truth
 countersink-cone-moves-out-1.4 truth=vol scx=truth pin=truth
 countersink-cone-moves-out-1.5 truth=vol scx=truth pin=truth
 countersink-cone-moves-out-2 truth=vol scx=truth pin=truth
-countersink-cone-moves-out-2.9 truth=vol scx=refused:Faces.Face pin=truth
-countersink-cone-moves-out-3 truth=vol scx=refused:Faces.Face pin=truth
-countersink-cone-moves-out-3.1 truth=vol scx=refused:Faces.Face pin=truth
-countersink-cone-moves-out-3.18 truth=vol scx=refused:Faces.Face pin=truth
-countersink-cone-moves-out-3.5-past-the-wells-foot truth=refuse scx=refused:Faces.Face pin=refused:OffsetRefused
-ringed-countersink-cone-moves--2-closes-a-face truth=refuse scx=input:build boolean pin=refused:OffsetRefused
-ringed-countersink-cone-moves-2-closes-a-face truth=refuse scx=input:build boolean pin=refused:OffsetRefused
-ringed-countersink-cone-moves-4-closes-a-face truth=refuse scx=input:build boolean pin=refused:OffsetRefused
-ringed-countersink-cone-moves-in-0.005-within-the-ring truth=vol scx=input:build boolean pin=truth
+countersink-cone-moves-out-2.9 truth=vol scx=truth pin=truth
+countersink-cone-moves-out-3 truth=vol scx=truth pin=truth
+countersink-cone-moves-out-3.1 truth=vol scx=truth pin=truth
+countersink-cone-moves-out-3.18 truth=vol scx=truth pin=truth
+countersink-cone-moves-out-3.5-past-the-wells-foot truth=refuse scx=unsupported:Unsupported.TopologyChanges pin=refused:OffsetRefused
+ringed-countersink-cone-moves--2-closes-a-face truth=refuse scx=unsupported:Unsupported.TopologyChanges pin=refused:OffsetRefused
+ringed-countersink-cone-moves-2-closes-a-face truth=refuse scx=unsupported:Unsupported.TopologyChanges pin=refused:OffsetRefused
+ringed-countersink-cone-moves-4-closes-a-face truth=refuse scx=refused:Local.Refused.Replace.ConePastApex pin=refused:OffsetRefused
+ringed-countersink-cone-moves-in-0.005-within-the-ring truth=vol scx=truth pin=truth
 plate-30x20-thicken-2-symmetric-false truth=vol scx=truth pin=truth
 plate-30x20-thicken-2-symmetric-true truth=vol scx=truth pin=truth
 plate-round-corners-r16-thicken-2-symmetric-false truth=vol scx=truth pin=truth
@@ -58,7 +57,7 @@ plate-round-corners-r18-thicken-2-symmetric-true truth=vol scx=truth pin=truth
 plate-round-corners-r18-thicken-104-symmetric-false truth=vol scx=truth pin=truth
 plate-round-corners-r18-thicken-104-symmetric-true truth=vol scx=truth pin=truth
 ball-r10-offsets-out-2-as-a-sheet truth=vol scx=truth pin=truth
-ball-r10-offsets-in-10-to-its-centre truth=refuse scx=refused:Faces.Face pin=refused:Empty
+ball-r10-offsets-in-10-to-its-centre truth=refuse scx=refused:Collapses pin=refused:Empty
 hostile-shell-0 truth=refuse scx=refused:Thickness pin=refused:Argument
 hostile-offset-faces-0 truth=exact scx=truth pin=refused:Argument
 hostile-thicken-0 truth=refuse scx=refused:Thickness pin=refused:Argument

@@ -1124,11 +1124,14 @@ gap heal.
 | BL44 | blend | Rolling-ball stations fold near high spine curvature: on the slant-cut cylinder (R 5, 45°) grown by d ≥ 1.5, face 12's u-parametrization reverses within about ±0.58 rad of the ellipse's major end, so area counts the fold (+25.7 at d=2) while volume cancels it. Find whether the spine or Newton's root branch causes it and build the face injective. Truth at d=2: face area 97.1418 (Steiner total less the other faces). Check fillets of radius ≈2 on the same edge | OF14 | — | Opus |
 | BL36b | blend | Chamfer rim past its wall (t_fillets 2893): the chamfer's cone band onto a plane square to the axis, as BL36 rolls a round rim; refused as Section until then | BL36 | — | Sonnet |
 | BL45 | blend | Rails across NURBS knot lines (7 t_fillets calls): a zero-length rail step (an infinite RailKnot rate where the probe meets a knot line) is refused as `rail_order`, 5 calls misnamed; name it, then trace across the knot | BL37 | — | Opus |
+| BL45b | blend | Rails across NURBS knot lines, sub-step 2: trace across the knot (80 "BL45 as built" Decision 2) — a one-sided rate probe, a station pinned on the knot line, one-sided pieces either side, a certified bound for the few-ulp sliver, and C0 joints accepted in rail_curve and the faces' consumers; the 7 t_fillets calls (1213 bent tube, 15858 lofts) build to truth or keep a named refusal | BL45 | — | Opus |
 | BL46 | blend | Tangent fade-out ends (6 t_fillets calls): a round whose edge fades to tangent at an end, refused today | BL37 | — | Opus |
 | BL47 | blend | Roll-on across a G1 seam onto a round (7 t_fillets calls), with BL36's rim work | BL37, BL36 | — | Opus |
 | BL52 | blend | Tangent-end run-out (9 t_fillets calls now `trace_tangent_end`, XT10; the pin builds `14283-chamfer-tangent-bore-edges#3` to truth): a round or chamfer whose edge ends where its faces meet tangentially. Stop the march at a certified angle off tangency and close the end on the faces' common tangent plane, not by marching into the singularity (rate grows as the angle off tangency to the -4). Overlaps BL46 (rounds that fade out at a tangent end); do them as one task | XT10 | — | Opus |
 | BL52a | blend | Tangent-end chamfer without the virtual ball: a setback chamfer station system with no 1/θ term, proved regular at the tangent end, so `14283-chamfer-tangent-bore-edges#3` builds to the pin's truth (80 BL52+BL46 as built) | BL52 | — | Opus |
 | BL52b | blend | Tangent-end endgame for rounds: blow up the tangent vertex (numerical-continuation endgame) so the certified march stays regular to the end, plus an insert end kind for rails meeting at a vertex; the 7 round calls (BL46's six, `cov-junction-y-junction-120-round#3`) (80 BL52+BL46 as built) | BL52 | — | Opus |
+| BL53 | blend | Slow cone chamfers: a single blend call chamfering the README pulley's 4 web edges, or the enclosure's 4 boss feet (cones), takes about 515 ms against 1.3 ms for the 12-edge rounded block (82 "README3 as built"); profile it, find the cost (station count, SSI, setback or checks), fix it with the same bodies (bytes or closed forms) | — | — | Opus |
+| BL54 | blend | Chamfers on curved supports: (1) a certified fold check so a held-setback chamfer whose feet leave the wedge refuses by name, never builds (BL17c decision 3 is false on curved supports, 80 "BL52a as built"); (2) analysis plus an adversarial pass on the chamfer definition on curved supports, fixed offsets against held setbacks, scored against every corpus truth (14283, 2893-elliptical, t_fillets, blend replay), then a ruling and the build if it moves | BL52a | — | Opus |
 | OF2a | surface | Analytic surface offsets in closed form: plane, cylinder, cone, sphere, torus, with `Collapses` named. One function, called by 78's LO4 and by OF2 (ruling C). No blend dependency | — | — | Sonnet |
 | OF1 | surface | `Blend::offset(d)`, exact only for `Section::Circle` with constant size on non-B-spline supports, and for BL4's exact classes: the blend of the offset supports (by OF2a), radius r ± d. `Collapses` when r − d ≤ 0. Any other blend answers `NoIdentity` (pin `procedural_blend/offset.rs` header) | BL1, BL4, OF2a | — | Opus |
 | OF2 | offset | Offset faces by kind, with a distance per face (new): OF2a for analytic kinds, OF1 where its identity holds, `Definition::Offset` (PK2) for everything else, including other blends. `Collapses` named. The fixed paths of `offset_extension_as_itself` and `offset_extension_from_base` are the only paths | LY4, OF2a; PK2 and OF1 for the rest | offset → surface, brep | Opus |
@@ -6708,3 +6711,237 @@ blend is unchanged. Added work: none.
 at the end first; check every built chamfer against truth before and after). BL52b: the blow-up endgame for
 rounds (7 calls), plus the insert end kind for rails that meet at a vertex. Identify XT10's ninth
 row.
+## BL41 as built (11-30)
+
+**Cause.** A round whose edge `e` runs on tangentially into an unasked sharp edge `o` took
+`AtSmooth`, a cap square to `e` at the vertex, whatever `o` did past it. Where `o` turns into
+the face `A` the two share, toward the round's side (an earlier round's end arc, or a wall
+running on into a convex cylinder), the part falls away from the round run on: the rolling
+ball runs on past the vertex until it leaves the material, and the cap built a body off that
+truth (rig_1207, upright#r3, round_runs_out r0.42 to r2: 7e-7 to 1e-4 off). Planned as the
+run-on end, the box case still failed on one mirror side (`SidesDisagree`): the round's two
+rails read the periodic cylinder on different turns (u = 18.85 and 4.71 at r = 3), so the
+round's box spanned the long way; and the closed cylinder-cylinder cut over a bounded domain
+put a foot on its seam at the wrong end, so the rib took the three-quarter arc round the far
+side.
+
+**What was built.** `plan::end_at` takes `AtSmooth` only where `run_on_leaves` is false: the
+pin's `run_on_leaves_the_part` test (#2656, its `depth_under_edge_continued` too), comparing
+`e` and `o` as heights over the distance past the vertex into `A`, third order, over the
+shorter chord, against the resolution. Otherwise the end is the trace's (`OnEndFace` or
+`RunsOut`). `geom::same_turn` moves rail 1's pcurve on the round by whole periods to rail 0's
+turn; `Ctx::inner_arc` takes, for a closed cut piece with a foot at a domain end whose arc's
+middle falls off the round's box, the other arc when its middle falls on it.
+
+**For.** The run-on is the rolling ball's own continuation, the closed form the rows are
+judged by; the pin made the same change (#2656, solidcore-ops
+`round_runs_out_past_its_side_edge`). The test is local to the vertex (one read, two order-3
+jets). **Against.** It changes `BL10`'s cap at a wall running on into a tangent arc (scx's
+`line_and_arc`): that body was the cap convention, now off the run-on truth.
+**Adversarial check.** The wall case is the box case turned on its side (the face continuing
+tangentially, the arc turning into the shared face, convex); a rule telling them apart would
+be arbitrary, so both run on. At r = 2 the wall case builds and meets its closed form to
+1e-9; at r = 0.5 and r = 1 the trace runs out and it is refused as `End(RunsOut)`.
+Neither body is wrong geometry: the cap body (removed volume `(1 − π/4) r² · 10`, sound) and
+the run-on body (that, less the run-on's closed form) are both valid solids, and the rolling
+ball alone does not fix where a round stops at a tangent continuation: they differ by the end
+convention. The corpus's truths for this turn use the run-on (the pin's #2656 regression rows
+and `round_runs_out_past_its_side_edge`, as SMLib did before smlib#124); no corpus row holds
+the cap where the continuing edge turns into the shared face toward the round, and the cap
+rows that remain (continuing edge straight, or turning away) are unchanged. Both mirror sides of
+the box case meet the closed form to 1e-9.
+
+**Counts.** t_blend_replay built/differs/refused/unsupported 159/16/10/54 → 160/4/10/65:
+rig_1207 builds its truth; upright#r3, round_runs_out r1 and r2 refused
+`rib_needs_general`, r0.7 `rib_trace`, r0.42 to r0.65 `End(RunsOut)`; ladder_012 moves
+between unsupported names (`AtSmooth` → `rib_needs_general`). t_fillets: no row moved. Added
+work (side-channel counts, replay / fillets): `run_on_leaves` 27 / 2 calls, only at tangent
+continuations; `same_turn` 422 / 370 calls, two pcurve evaluations each (103 / 81 shifted);
+`inner_arc` 495 / 304 calls, a domain match, plus two curve points on 12 / 1 closed pieces and
+two inversions on 12 / 1 seam feet.
+
+**Tests.** Added `crates/scx-blend/tests/run_on.rs`: the box run-on on both mirror sides
+(8 faces, volume to 1e-9), and the wall into a tangent arc (built: 7 faces and its run-on
+volume; else refused `End(RunsOut)`). Changed on purpose: end.rs
+`a_line_round_running_on_into_a_tangent_arc_ends_on_a_cap_square_to_it` removed (it proved
+the cap at the vertex, now off truth; the run_on.rs test replaces it) and plan.rs
+`a_line_asked_alone_ends_at_the_smooth_vertex_into_the_arc` became
+`..._runs_on_past_the_smooth_vertex_into_the_arc` (`End(RunsOut)`).
+
+**Open.** The run-on that ends across two faces (the third step's upright and upright#r3:
+the earlier round and the top, Cuts/BL14h) and a run-on end where the rail runs out (`BL10`
+RunsOut) are refused by name; ladder_021's third step stays unsupported (its edge address).
+## OF10 as built (11-30)
+
+**Diagnosis.**
+- *The countersink cone moved out by 2.9 to 3.18.* The cone runs at 45 degrees from the well's rim (radius 4, z = 1.5) to the hole's (radius 2, z = 3.5). The surface step (`surface::cone`) carries the face's own radii along the normals and refuses `Part::Apex` when the least goes below zero: `2 - d cos 45` is negative from d = 2 sqrt 2 = 2.83, so 2.9 and up refused before any join ran. But the join does not carry the face's edges; the replacement makes them again where the moved cone meets its neighbours, and the hole's wall meets it at radius 2, at z = 3.5 - d sqrt 2, far from the new apex (z = 5.5 - d sqrt 2). The refusal was the surface step's, not the geometry's.
+- *The ball offset to its centre.* The sphere's radius reaches zero: `Faces(Face { Collapses { Radius } })`, a name for the face's surface, not for the result.
+
+**Built.**
+- `surface::Apex { Carried, Remade }` and `offset_with` (crate-private). `offset_over` and the public `offset_surface` keep `Carried` (a face offset alone still refuses past its apex). The join's `meet_surface` asks `Remade`: the cone is the closed form whatever the face's old radii, and `scx_local::replace_faces` already refuses any new vertex at or past the new apex (`ReplaceRefusal::ConePastApex`, the pin's #21188 check), so a face that truly reaches the apex is still refused by name.
+- `join::ball_reach`: when the face-by-face refusal is a radius collapse and the body is a ball (every face on one sphere within the intersection tolerance, solid on one side, every face asked at one distance `d <= -r`), `offset_faces` returns `OffsetError::Collapses { short: |d| - r }` (zero at the centre). `shell` then reads a wall of exactly the radius as a cavity of no volume and returns the ball, as it already does for a block whose walls just meet.
+
+**Decisions (proposed coordinator rulings).**
+1. *The apex check moves to the replacement for joined faces.* For: the replacement makes every vertex of the face again and checks each against the new cone's nappe, so a face reaching the apex is still refused, now with its true cause; a connected edge between two vertices on one nappe cannot cross the apex. No body that built before changes (the check only ever returned early). Against: a face with no vertex on an edge it gains at the apex (a ring) would escape the vertex check. Adversarial check: such a face had least radius 0 before, which the old check also let through (`least > 0`), so nothing is newly unguarded; the built cases match closed-form volume and area to 1e-9.
+2. *The ball at its centre is a named refusal, not a point body.* For: solids here are regularized sets (r-sets); the erosion of a ball by its radius is its centre, a set of no volume, whose regularization is empty. A point is not a solid: it has no face, so it cannot meet the body contract (the checker's `Solid`), and an acorn body is not a kind this kernel has. `Collapses { short: 0 }` is the existing name for exactly this (a block offset inward by half its least width), so a caller already handles it. Against: a point-degenerate body would carry the centre's location. Adversarial check: the centre is available from the input sphere; the pin also refuses (`Empty`). Beyond the radius the same name carries the overshoot.
+
+**Counts** (release; before = e77f2318).
+
+| | before | after |
+|---|---|---|
+| t_offset_replay scx | truth 59, refused-as-truth 14, refused 4, unsupported 11, differs 5, input 5 | truth 63, refused-as-truth 13, refused 0, unsupported 12, differs 5, input 5 |
+| bbench offset (built/refused/wrong) | 50/12/0 | 50/12/0 |
+| bbench shell | 51/0/0 | 51/0/0 |
+
+Rows moved (re-blessed): countersink-cone-moves-out-{2.9, 3, 3.1, 3.18} `refused:Faces.Face` → `truth`; ball-r10-offsets-in-10-to-its-centre `refused:Faces.Face` → `refused:Collapses`; countersink-cone-moves-out-3.5-past-the-wells-foot `refused:Faces.Face` → `unsupported:Unsupported.TopologyChanges`. That last row ranks lower (truth `refuse`, landing unsupported): its old refusal was the apex check, a wrong cause, since the hole's wall still meets the moved cone at radius 2. The true cause is that the moved cone's foot (z = 1.5 - 3.5 sqrt 2) passes below the block, so the well's wall vanishes: a change of topology, `Unsupported` because the extended offset exists (the block less a frustum of radii 8.5 - 3.5 sqrt 2 and 2 under the hole). Flagged for the coordinator.
+
+**Work on existing paths.** None on cases that built before: `Apex::Remade` only skips an early return that never fired on them, and `ball_reach` runs only on the error path (once per refused `offset_faces` call, O(faces)). bbench offset and shell result files are byte-identical before and after. Replay wall 30.1 s before, 26.6 s after (noise, shared host).
+
+**Tests.** `crates/scx-offset/tests/offset_apex.rs` (new): `a_countersinks_cone_moves_past_its_narrow_rims_apex` (d = 1, 2.9, 3, 3.1, 3.18: volume `V0 + 12 pi d sqrt 2` and area `4640 + 54 pi + 12 sqrt 2 pi - 4 sqrt 2 pi d` to 1e-9 relative, the checker's `Solid`, equal record bytes on a second run); `a_countersinks_cone_moved_past_the_wells_foot_is_refused`; `a_ball_offset_to_its_centre_leaves_no_solid` (`Collapses` short 0 at -10 and 2 at -12; -9 builds 4 pi / 3); `a_ball_shelled_by_its_radius_is_the_ball`. Changed on purpose: `offset_executive::a_sphere_past_its_radius_collapses_and_grows_past_its_seam` now expects `Collapses { short: 0.0 }` instead of the face's surface collapse (the decision above); it asserts a stricter name, nothing weakened. No test removed.
+
+**Checks.** fmt clean; `clippy -p scx-offset --all-targets -D warnings` clean; nextest offset_apex, offset_faces, offset_reshaped, offset_executive, offset_topology: 37 run, all pass after the executive test's update; `xtask lint`: "lint: passed"; t_offset_replay: "1 passed; 0 failed" (re-blessed).
+
+**Sources.** Requicha, "Representations for rigid solids" (ACM Computing Surveys 1980), on r-sets and regularization; Rossignac and Requicha, "Offsetting operations in solid modelling" (CAGD 1986), offsets as regularized erosions; the pin's offset executive and #21188 apex check (reference only).
+
+**Open.** The 3.5 row: build the vanishing well face (a topology-change event in the join) or give the row its closed-form truth. The ringed countersink rows still fail at input (the scx Boolean).
+## BL45 as built (11-30): the knot line in the rate probe is named; the crossing stays Open
+
+**Scope landed.** Sub-step 1 of BL45: the zero-length step is refused by its true cause. The crossing itself (sub-step 2) is designed below and left Open; it did not fit this sitting's budget with a sound certificate (see Decision 2).
+
+**Cause, confirmed.** `Blend::rail_knot` sizes the next step by `RailKnot::rate`, Krawczyk's contraction over a probe of `PROBE` (1/1024) about the knot. Where that probe's box meets an interior knot line of a NURBS support, `station::contraction_over` returned `None`, the rate became infinite, `Tracer::step` gave `h = 0`, and the march asked for a span over `[t, t]`, refused as `rail_order` ("the ends are not increasing and finite"). The knot line was the cause; the empty span was a symptom.
+
+**What changed.**
+- `scx-surface` `blend::station::contraction_over` returns `Result<f64, Miss>` (was `Option<f64>`), so a probe that met a knot line says so (`Miss::KnotLine`), as `over_met` and `over_box_met` already did (BL8n decision 5). Crate-private.
+- `scx-surface` `blend::rail`: `RailKnot` keeps whether its rate's probe met a knot line; new `RailKnot::rate_knot_line() -> Option<RailError>` gives `RailError::KnotLine` over the probe's span `[t - PROBE/2, t + PROBE/2]`. `rate()` is unchanged (still infinite there).
+- `scx-blend` `trace::Tracer::march`: when the step is not above zero and the current knot's probe met a knot line, the march refuses with `TraceError::Rail { cause: RailError::KnotLine }` before asking for the empty span. Any other zero step still reaches `rail_order` as before.
+
+**Decision 1 (proposed ruling): the name is `rail_knot_line`, over the probe's span.**
+- For: it is the cause (the rail would have to cross the knot line within the probe), the same stable name BL8n gives a crossing found by the predicted landing or by the proof, so the 7 calls now share one name and one row (BL45) and the harness groups them.
+- Against: a separate name (say `rail_knot_probe`) would tell "the probe met it" from "the step would cross it". That difference is where the line was found, not why the rail cannot go on; both are cured by the same crossing.
+- Adversarial check: could the probe meet a knot line the rail never crosses (a line just behind the knot, opposite to the march)? Yes: the probe is two-sided, so a line within `PROBE/2 |x'|` behind the station also stops the march. The name is still honest (a knot line is within the probe), and the one-sided probe of Decision 2 removes that case. No body changes: every such call was refused before and is refused now.
+
+**Decision 2 (proposed design for the crossing, Open): split at the knot with one-sided pieces.** From the papers (Piegl-Tiller §2.2, §5.2: a B-spline is a polynomial on each knot span and `C^(p-k)` across a knot of multiplicity `k`; de Boor's *Practical Guide* for the truncated-power form `P_hi - P_lo = c (u - u_k)^p` at a simple knot; Patrikalakis-Maekawa §5.8 for the marching rail with fixed parameter constraints) and BL8n Open 1:
+1. When a step's predicted landing crosses a knot line `u = u_k` of support `j` (BL8n's `knot_free` test), solve for the station on the line: unknowns `t` and the three other foot parameters, `u_j` pinned at `u_k` (a 4x4 Newton from the predicted crossing), and take the f64 `t*` on the near side (nudged by ulps until the computed foot is not past the line).
+2. The span `cur..t*` is proved in the piece `cur` lies in, its box allowed past `u_k` by the polynomial's continuation, with the crossing unknown's derivative over the span box (`feet_coefficients` order 1, already computed) of one strict sign. Then the continued root stays on the near side on `[cur, t*)`, so it is the true root there (the two systems agree on the near piece).
+3. A second knot at `t*` homed in the far piece (`Approach::Below`/`Above` by the march's direction, in `Patch::at`, `in_piece` and the rate probe, which becomes one-sided along the march). Position is shared; the tangent `x'` is shared for `p >= 3` and may jump for `p = 2` (the normal's derivative jumps), so spans meet `C0` there and each span keeps its own end derivative.
+4. What is not yet settled: the sliver between the near-side `t*` and the line is a few ulps of `u` read on the far piece's continuation; its error is `|c| δ^p` with `δ` the sliver, which must enter `RailSpan::bound` through `||C|| / (1 - q)` to keep the certificate honest; and the rail's consumers (`rail_curve`, `faces`) must accept a `C0` joint.
+- For: every span stays one polynomial piece, so the Hermite remainder `h^4/16 |x_4|` stays valid; no new tolerance; cost only at crossings (one pinned solve and one extra `rail_knot`).
+- Against: two knots at one `t` (or one-ulp apart) need care in every consumer that assumes strictly increasing span ends.
+- Rejected: a piecewise (hulled) enclosure over a box straddling the line. It is sound for Krawczyk (the mean-value inclusion holds for a piecewise `C1` map with the hull of both Jacobians), but the series bound needs `x` in `C^4` over the span, which fails across the line.
+- Pin: builds these calls without a certificate (read as lessons only; not copied).
+
+**Truth.** No call builds that did not before, so there is no new body to check against pin truth. The five renamed calls (pin truth: 1213 bent tube V 131367.94 built truth; the four 15858 lofts pin-built, no truth) stay refused.
+
+**Counts** (t_fillets outcome table, base e77f2318 vs this branch; categories in `fillets_count.txt` unchanged, both `unsupported`):
+
+| call | before | after |
+|---|---|---|
+| `1213-round-end-circle-of-bent-tube#3` | `rail_order` over `[0.5, 0.5]` | `rail_knot_line` over `[0.49951, 0.50049]` |
+| `15858-chamfer-spline-loft-larger-end-rim#4` | `rail_order` `[6, 6]` | `rail_knot_line` `[5.99951, 6.00049]` |
+| `15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-11#4` | `rail_order` | `rail_knot_line` |
+| `15858-round-loft-circle-to-ellipse-rim-normal-jump-7e-9#4` | `rail_order` | `rail_knot_line` |
+| `15858-round-spline-loft-larger-end-rim#4` | `rail_order` | `rail_knot_line` |
+| every other call | | identical line for line |
+
+t_blend_replay passes before and after, identical. Wall time (debug difftest binaries, back to back on one host, base / new / base / new): t_fillets 71.9 / 66.2 / 73.0 / 81.4 s (load noise, shared host); t_blend_replay 0.49 / 0.49 / 0.49 / 0.49 s.
+
+**Work added on calls that already built: none.** The rate probe runs exactly as before (the same `contraction_over` call; only its error is typed). The march adds one `!(h > 0.0)` test per step; the `rate_knot_line` read happens only on a zero step, which no building call takes (a zero step always ended in `rail_order`).
+
+bbench (brep-bench fd392175, `--no-pin fillet chamfer`, release), before and after identical row for row: fillet 32 built / 6 refused / 0 wrong, chamfer 27 / 0 / 0.
+
+**Tests.** New: `scx-blend/tests/nurbs_support.rs` `a_knot_line_in_the_first_knots_probe_is_named` (a u knot 3e-5 either side of the first station, inside its probe but not its proved box: `rail_knot_line`; it failed before with `rail_order`). None removed or weakened.
+
+**Checks.** fmt clean; `clippy -p scx-surface -p scx-blend --all-targets -D warnings` clean; nextest `scx-blend` + `scx-surface` filtered to `nurbs_support`, `/blend/`, `/trace/`: 72 passed; `xtask lint` passed; difftest t_fillets and t_blend_replay pass (above). scx-surface's blend module is not compared by difftest beyond t_fillets/t_blend_replay.
+
+**Sources.** Piegl and Tiller, *The NURBS Book* §2.2, §5.2 (continuity across knots); de Boor, *A Practical Guide to Splines* (truncated powers); Patrikalakis and Maekawa §5.8 (marching with a pinned parameter); the pin as reference only. The permissive kernels in 60 and 66 were not read: the open questions are certificate questions the texts settle.
+
+**Open.** The crossing itself (Decision 2), 7 calls: the pinned station on the line, one-sided homes and probe, the sliver's bound, and `C0` joints in `rail_curve`/`faces`.
+
+## BL52a as built (11-30)
+
+**Outcome: named refusal, no code.** The row asked for a setback chamfer station system with no 1/θ term, proved regular at the tangent end, so that `14283-chamfer-tangent-bore-edges#3` builds to truth. The analysis below shows two things. First, no regular held-setback system exists at that end: the held chamfer degenerates long before the end. Second, the case's truth is not a held-setback chamfer at all. 14283 therefore stays `unsupported` with its present refusal (`trace_tangent_end`). Building it to truth needs a coordinator decision on the chamfer's definition (see the proposed ruling) and then BL52b's endgame. No code changed, so the t_fillets, t_blend_replay, bbench chamfer and work-count rows are unchanged by construction and were not run.
+
+### The case
+
+- **Geometry.** The bore is the cylinder x² + y² = 625. The cut is a torus with major radius 50 and minor radius 25, centred at (−50, 0, 0) with its axis along y. Edges 17 and 18 are x = 25 cos α, y = 25 sin α, z = sqrt(−200x) for α in [π/2, π]. They run from (−25, 0, 70.71) down to V = (0, ±25, 0) on the floor z = 0.
+- **The tangency is degenerate.** The cylinder and the torus are tangent along the whole circle z = 0, so the contact is degenerate, not transversal: the gap between the two faces goes as z² times a smooth factor. The dihedral defect φ between the face normals along the edge falls as z²:
+  - 1.91 rad at the top;
+  - 0.58 at z = 39;
+  - 0.12 at z = 17.7;
+  - 0.031 at z = 8.9.
+- **What the truth is.** The case JSON gives the volume 740832.7227191 (abs tolerance 0.03) and the removed volume 272.7938832, described as "symmetric offset wedges". The topology is 10 faces, 24 edges and 15 vertices, which means the rails meet at V.
+  - Our own mesh integration (signed tetrahedra) of the **fixed-offsets** chamfer reproduces this. The offsets are measured once, at the edge's arc-length middle (α = 1.93627, wedge 141.56°, offset r = tan(a/2) = 2.86850). That gives a removed volume of 136.3817 per edge, converged to about 2e-4, against the truth's 136.3969.
+  - The gap is consistent with where the middle is read. dV/dr ≈ 92, so the gap equals Δr ≈ 1.7e-4. Spline length 87.134 against arc length 87.139 accounts for it.
+  - This is the pin's `prepare_chamfers_along` (two_offsets.rs): "with fixed offsets on a curved face, the sizes hold where the wedge was measured". The offsets' contact curves converge at V, which matches the truth's topology.
+- **A held-setback chamfer is a different body.** With setbacks held at 1 and 1 (BL17c), the removed volume is about 24.6 per edge. The feet stay at least the setback away from the edge and cannot meet at V.
+
+### Analysis: the feet form, and where it loses rank
+
+The held-setback station (`SizeAt::Setbacks`) solves for r1 = (d2 + d1 q)/s and r2 = (d1 + d2 q)/s, where q = m1·m2 and s = sqrt(1 − q²). The 1/s term is the 1/θ term the row names. Multiplying through by s gives the **feet form**, which has no division:
+
+- (p2 − p1)·m1 = d2 s
+- (p1 − p2)·m2 = d1 s
+- (p2 − p1)·(m1 × m2) = 0 (the feet and the normals are coplanar)
+- the station plane equation
+
+With unsigned s, the form is not C¹ at s = 0. With signed s = (m1 × m2)·T it is smooth.
+
+**It is still not regular at the end.** At s = 0 we have m1 = ±m2, so:
+
+- the first two equations become the same equation;
+- the coplanarity equation vanishes identically.
+
+The Jacobian loses rank 2 at the end. No Krawczyk box around the end point contracts, so the regularity the row asked for cannot be proved, because it does not hold.
+
+### Numbers: what held setbacks do on this edge
+
+Newton continuation of the signed-s feet form, from the middle towards V (scratch script, not committed):
+
+| z | s | \|p1 − E\| | \|p2 − E\| |
+|---|---|---|---|
+| 33 | 0.34 | ~1 | ~1 |
+| 16.6 | 0.036 | 1.02 | |
+| 13 | 0.0059 | 1.64 | |
+| 10 | 0.001 | 4.0 | |
+| 3 | 1e-5 | 10.9 | |
+| 1.8 | 1.9e-6 | 12.09 | 11.98 |
+| 0.014 | 4.0e-12 | 13.87 | 13.74 |
+
+- The residual stays at round-off (≤ 4e-14) all the way down. So this is the solve's true root, not a Newton failure: the held feet **run away from the edge**, to nearly 14 setbacks away.
+- A circle model explains it. On circles of radius R, the chord of setback d enters the opposite face once φ < 2d/R, which is about 0.08 rad here (z ≈ 13).
+- So the held chamfer leaves the wedge from about z ≈ 13–15 onward. This contradicts BL17c decision 3 ("No fold check for held setbacks ... the chamfer cannot leave the wedge"), which holds only for planar supports.
+
+### Decisions (proposed rulings)
+
+1. **Refuse; land no feet-form system.**
+   - For: the brief requires a proof of regularity and forbids wrong bodies. The proof fails (the rank drops by 2 at s = 0), and even a regular held system would build a body about 5.5 times smaller in removed volume than the truth.
+   - Against: the feet form is still a cleaner station system than the 1/s form for held chamfers away from the end. It could land on its own merit.
+   - Adversarial check: "a blow-up chart (divide out s, or use (s, t) polar coordinates) would make it regular". A blow-up regularises the parameterisation, but the limit it reaches is the held body, which here runs off the edge by 14 setbacks. It cannot reach this case's truth, so it does not serve the row.
+   - The feet form is left for a design row of its own, if wanted.
+2. **14283's truth is the fixed-offsets chamfer, and that needs a coordinator ruling.** Building it means measuring the chamfer once, at the middle, as the pin does and as the case's own method describes. That reverses BL17c (held setbacks) for at least this family of chamfers.
+   - For: the truth says so, and the mesh check agrees to 1.7e-4 in r. Fixed offsets are a round with a known ball (radius r, offset supports), so they inherit OF1/BL4 machinery and are well defined at every station.
+   - Against: on curved supports, fixed offsets drift from the stated sizes away from the middle, which is why BL17c chose held setbacks. Other rows that build today under held setbacks may move.
+   - Adversarial check: are other varying-wedge chamfer truths fixed-offset too? `2893-chamfer-two-distances-elliptical-rim` is: its JSON measures one wedge (86.43°) and gives the offsets 1.9415 and 0.8772. Today it is `failed`. `4332-two-distance-chamfer-of-spline-rim` is invariants-only (built, no volume truth). So the truths lean towards fixed offsets, and the ruling should cover the family, not one case.
+3. **Even with fixed offsets, 14283 needs BL52b's endgame.** The offsets' ball centre curve is the intersection of the cylinder of radius 25 + 2.87 with the torus tube of radius 25 + 2.87. That has the same degenerate tangency along z = 0, so the round station system's end needs the same treatment as BL52b's (blow-up or limit end).
+
+### Sources
+
+- The pin: `two_offsets.rs` (`prepare_chamfers_along`, fixed offsets at the middle) and `setback_station.rs` (unbuilt, refused).
+- The case JSONs: 14283, 2893-elliptical-rim and 4332.
+- 80 BL17c as built and 80 BL52+BL46 as built; 04's BL17c ruling.
+- Literature on numerical continuation at singular endpoints: endgames, deflation and blow-up of rank-deficient roots (Sommese–Wampler, *The Numerical Solution of Systems of Polynomials*, ch. 10; Allgower–Georg, *Introduction to Numerical Continuation Methods*, on turning points and bifurcation).
+- Hoschek–Lasser on rolling-ball and chordal blends, for the definitions of held setbacks and constant chord.
+
+### Checks
+
+- No code changed.
+- Docs only: doc 80 (this section) and 05 (the row clause).
+- t_fillets, t_blend_replay, bbench chamfer, the work counts and nextest: not run, because nothing compiled changed.
+- `14283-chamfer-tangent-bore-edges#3` stays `unsupported`.
+
+### Open
+
+- **Coordinator: definition ruling.** Use fixed offsets measured at the middle for chamfers on curved supports whose truth says "offset wedges" (14283, 2893-elliptical). This is a partial BL17c reversal.
+- **BL52b:** the round tangent-end endgame (needed by 14283 under fixed offsets).
+- **Held-setback fold check:** BL17c decision 3 is wrong on curved supports. A held chamfer can leave the wedge (here from z ≈ 13). Add a check that refuses when a foot leaves its face's wedge side, or when s falls below a tolerance-scaled bound. Until then, a held chamfer on curved tangent-ending supports may build a wrong body instead of refusing. In 14283 the tangent_end refusal fires first, so nothing wrong is built today.
+- **Optional:** the feet form as a division-free held-setback station away from the ends (a design row of its own).

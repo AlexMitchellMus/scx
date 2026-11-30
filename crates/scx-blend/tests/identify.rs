@@ -167,8 +167,19 @@ fn not_yet(body: &Brep, chain: &FilletChain) {
     assert!(matches!(got, Err(LocalError::Unsupported(_))), "{got:?}");
 }
 
+/// Removal of a chain that closes on itself or runs on past one round (LO14 band closures): the
+/// result is a solid with the volume (closed form) and the face count of the body before rounding.
+fn removed_back(rounded_body: &Brep, chain: &FilletChain, unrounded: &Brep, volume: f64) {
+    let back = with_cx(|cx| remove(rounded_body, core::slice::from_ref(chain), cx))
+        .unwrap()
+        .body;
+    solid(&back);
+    close(vol(&back), volume);
+    assert_eq!(back.faces().len(), unrounded.faces().len());
+}
+
 #[test]
-fn the_four_top_rounds_of_a_block_are_one_closed_chain_of_turns() {
+fn the_four_top_rounds_of_a_block_are_one_closed_chain_of_turns_removed_back_to_the_block() {
     let body = block();
     let top = [
         p(5.0, 0.0, 10.0),
@@ -182,7 +193,7 @@ fn the_four_top_rounds_of_a_block_are_one_closed_chain_of_turns() {
     let chain = one_chain(out, &faces_of(&got));
     assert_eq!(chain.kinds(), &[RoundKind::Cylinder; 4]);
     assert!(chain.closed());
-    not_yet(out, &chain);
+    removed_back(out, &chain, &body, 1000.0);
 }
 
 #[test]
@@ -220,7 +231,7 @@ fn every_edge_of_a_block_rounded_is_one_closed_chain_of_twenty() {
 }
 
 #[test]
-fn a_tangent_line_and_arc_round_is_one_chain_of_two() {
+fn a_tangent_line_and_arc_round_is_one_chain_of_two_removed_back_to_the_extrusion() {
     let doc = Document::default();
     let segs = vec![
         Segment::line(Point2::new(0.0, 0.0), Point2::new(10.0, 0.0)),
@@ -249,7 +260,8 @@ fn a_tangent_line_and_arc_round_is_one_chain_of_two() {
     kinds.sort_unstable();
     assert_eq!(kinds, [RoundKind::Cylinder, RoundKind::Torus]);
     assert!(!chain.closed());
-    not_yet(out, &chain);
+    // Area: the 10 x 5 rectangle plus the quarter disc of radius 5; height 4.
+    removed_back(out, &chain, &body, 4.0 * (50.0 + 25.0 * PI / 4.0));
 }
 
 /// A section `BL4` has no exact class for: the face carries its definition.

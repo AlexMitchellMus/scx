@@ -35,7 +35,7 @@ use scx_num::vector2d::Point2;
 use scx_surface::{Definition, Surface, extend};
 
 use crate::error::{NetWhy, OffsetSurfaceError};
-use crate::surface::{Route, clamped, offset_over};
+use crate::surface::{Apex, Route, clamped, offset_with};
 
 /// How far past the face's box a net is fitted (module docs): `distances` of the offset in
 /// each direction's parameter, at most `widths` of the box's own width.
@@ -73,7 +73,7 @@ pub(crate) enum Meet {
 ///
 /// # Errors
 ///
-/// The surface step's refusals ([`offset_over`]): a collapse, a fold, a missing box, the
+/// The surface step's refusals ([`offset_with`]): a collapse, a fold, a missing box, the
 /// budget, the stop.
 pub(crate) fn meet_surface(
     face: Face<'_>,
@@ -101,7 +101,8 @@ pub(crate) fn meet_surface(
         (None, Surface::Cone(_)) => face.uv_extent(),
         (None, _) => face.uv_box(),
     };
-    let made = offset_over(&base, along, reach, aim, budget, stop)?;
+    // The replacement makes the face's edges again: a cone is not held to its old radii.
+    let made = offset_with(&base, along, reach, Apex::Remade, aim, budget, stop)?;
     if made.route != Route::Defined {
         return Ok(Meet::Exact(made.surface));
     }

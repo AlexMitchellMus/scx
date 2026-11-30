@@ -22,7 +22,7 @@ booleans/1858-shallow-cuts-after-earlier-pocket#6 built truth+pin
 booleans/1865-tube-and-sector-meeting-along-cylinder-walls#6 built truth+pin
 booleans/18828-slanted-foot-flush-with-joined-rounded-plate#6 built truth+pin
 booleans/1910-coaxial-cylinders-intersect#6 built truth+pin
-booleans/1984-near-coaxial-pin-overlaps-bore-wall#6 failed classify_point
+booleans/1984-near-coaxial-pin-overlaps-bore-wall#6 built truth+pin
 booleans/1984-rivet-with-flush-heads-a-hair-off-its-hole#6 built truth+pin
 booleans/2003-mirror-feature-join-flush-with-mirror-plane#6 unsupported nurbs
 booleans/2008-coaxial-cylinders-join-one-wall#6 built truth+pin
@@ -129,7 +129,7 @@ fillets/16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5#8 built pin
 fillets/16654-fillet-drum-rim-under-a-box-standing-across-it-r4#8 built pin
 fillets/16654-fillet-drum-rim-under-a-tube-standing-across-it-r4#8 built pin
 fillets/16654-fillet-equal-tube-tee-pinched-at-the-sides-r2#8 built pin
-fillets/16654-fillet-tube-joint-across-a-chamfer-crease-r1#12 unsupported ssi_pair
+fillets/16654-fillet-tube-joint-across-a-chamfer-crease-r1#12 built pin
 fillets/16654-fillet-tube-joint-through-its-cylinders-own-splits-r4#8 built pin
 fillets/20421-round-ending-on-a-side-a-hair-inside-its-cylinders-tangent-plane#8 failed classify_seeds
 fillets/20450-two-chamfers-that-exactly-use-up-the-face-between-them#8 built pin
@@ -181,7 +181,7 @@ ladder/02-booleans/019-notch-flush-with-end-face#6 built truth+pin
 ladder/02-booleans/020-part-back-wall#6 built truth+pin
 ladder/02-booleans/021-holes-touching-at-a-point#6 built truth+pin
 ladder/02-booleans/022-cylinder-grazing-a-hole-edge#6 built truth+pin
-ladder/02-booleans/023-lips-1e-4-off-the-walls-joined#6 failed classify_point
+ladder/02-booleans/023-lips-1e-4-off-the-walls-joined#6 built truth+pin
 ladder/02-booleans/024-wall-halves-merged-into-a-flange#6 built truth+pin
 ladder/02-booleans/025-flush-chord-layers-joined#6 built truth+pin
 ladder/03-analytic-profiles/009-part-boss-and-slot#6 built truth+pin

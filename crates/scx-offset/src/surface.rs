@@ -131,6 +131,31 @@ pub(crate) fn offset_over(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<SurfaceOffset, OffsetSurfaceError> {
+    offset_with(surface, d, over, Apex::Carried, aim, budget, stop)
+}
+
+/// What a cone face's offset assumes of the face's edges (research 80 `OF10`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Apex {
+    /// The face's own region is carried along the normals: a face whose least radius goes
+    /// past the new apex is refused ([`Part::Apex`]).
+    Carried,
+    /// The face's edges are made again by its neighbours (the join's replacement): the cone
+    /// is the closed form whatever the face's old radii, and the replacement refuses a
+    /// vertex at or past the new apex by name (`ReplaceRefusal::ConePastApex`).
+    Remade,
+}
+
+/// [`offset_over`] with the cone's [`Apex`] rule named.
+pub(crate) fn offset_with(
+    surface: &Surface,
+    d: Length,
+    over: impl FnOnce() -> Option<Extent2d>,
+    apex: Apex,
+    aim: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<SurfaceOffset, OffsetSurfaceError> {
     let dd = d.mm();
     if !dd.is_finite() {
         return Err(OffsetSurfaceError::NotFinite { value: dd });
@@ -159,7 +184,7 @@ pub(crate) fn offset_over(
             },
             Err(e) => Err(from_surface(e, dd)),
         },
-        Surface::Cone(c) => cone(c, dd, over()),
+        Surface::Cone(c) => cone(c, dd, over(), apex),
         Surface::Procedural(p) => {
             if let Definition::Blend(b) = p.definition()
                 && let Some(made) = identity(surface, b, dd, aim, budget, stop)?
@@ -203,7 +228,17 @@ fn from_surface(e: OffsetError, d: f64) -> OffsetSurfaceError {
 /// A cone face's offset: its radii over the face's `v` range checked against the new apex,
 /// then the closed form, re-placed at the face's wide end where the kind's radius at `v = 0`
 /// would be negative (80 `OF2a` as built: the cone is not truncated; the face decides).
-fn cone(c: &Cone, d: f64, over: Option<Extent2d>) -> Result<SurfaceOffset, OffsetSurfaceError> {
+///
+/// Under [`Apex::Remade`] the face's least radius is not checked: the face's edges are made
+/// again where the new cone meets its neighbours, which may lie clear of the apex though the
+/// old edges carried along the normals would not (a countersink's cone moved past its narrow
+/// rim's radius, the hole's wall meeting it further down).
+fn cone(
+    c: &Cone,
+    d: f64,
+    over: Option<Extent2d>,
+    apex: Apex,
+) -> Result<SurfaceOffset, OffsetSurfaceError> {
     let h = c.half_angle();
     let (k, cos) = (fmath::tan(h), fmath::cos(h));
     let s = c.sense().sign();
@@ -224,7 +259,7 @@ fn cone(c: &Cone, d: f64, over: Option<Extent2d>) -> Result<SurfaceOffset, Offse
     let moved = least + s * d * cos;
     // A face that reaches its apex has none of its radii to lose: the offset is the cone
     // whose apex has moved along the axis, and the face runs to the new apex.
-    if moved < 0.0 && least > 0.0 {
+    if apex == Apex::Carried && moved < 0.0 && least > 0.0 {
         return Err(OffsetSurfaceError::Collapses {
             part: Part::Apex,
             radius: moved,

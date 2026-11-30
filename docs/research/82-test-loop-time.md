@@ -746,3 +746,65 @@ was not needed.
 - Splitting span cells at the pcurve's knots, or a remainder in the spline's own degree there, is the
   next step.
 - The far case's `volume` and `area` estimates (Kronrod, about 7-8 s each) are a separate path.
+
+## README3 as built (11-30)
+
+`crates/scx-bench/examples/render_svg.rs` now times how long the kernel takes to build each README
+scene, and the README captions carry the figure.
+
+- What is timed: only the kernel calls of the modelling ops (`block`, `cylinder`, `revolve`, `boolean`,
+  `blend`, `shell`), each wrapped in a small `timed` helper that logs label and duration on a
+  thread-local. Edge and face selection, region setup, the contract check, the volume checks,
+  tessellation and SVG writing are outside it. The scene total is the sum of its op times.
+- Method: one warm-up build (its body is the one checked and drawn), then runs filling about 2 s,
+  at least 5 and at most 501, made odd; the total is the median of the per-run sums, and each ops
+
+## README3 as built (11-30)
+
+`crates/scx-bench/examples/render_svg.rs` now times how long the kernel takes to build each README
+scene, and the README captions carry the figure.
+
+- What is timed: only the kernel calls of the modelling ops (`block`, `cylinder`, `revolve`, `boolean`,
+  `blend`, `shell`), each wrapped in a small `timed` helper that logs label and duration on a
+  thread-local. Edge and face selection, region setup, the contract check, the volume checks,
+  tessellation and SVG writing are outside it. The scene total is the sum of its op times.
+- Method: one warm-up build (its body is the one checked and drawn), then runs filling about 2 s,
+  at least 5 and at most 501, made odd; the total is the median of the per-run sums, and each op's
+  time is its median over the runs (the op sequence is the same every run, asserted). Release build,
+  one thread. The example prints the per-scene table at the end.
+- Result (two runs agreed to 1%; desktop-class CPU, nothing else on the lane):
+
+| scene | build | ops | runs | slowest op (median, share) |
+|---|---|---|---|---|
+| rounded block | 1.36 ms | 2 | 501 | #2 blend 1.33 ms (98%) |
+| bracket | 1.18 ms | 13 | 501 | #3 boolean 0.24 ms (20%) |
+| tray | 1.51 ms | 3 | 501 | #3 shell 1.16 ms (77%) |
+| housing | 3.7 ms | 23 | 501 | #5 blend 0.33 ms (9%) |
+| pulley | 517 ms | 14 | 5 | #2 blend 515 ms (100%) |
+| enclosure | 520 ms | 22 | 5 | #14 blend 516 ms (99%) |
+
+- Geometry unchanged: the example was rerun into `docs/assets` and `git status` shows the six SVGs
+  unmodified, so they are byte-identical to the committed ones.
+- Flags (not fixed here): no scene takes over 1 s. Two scenes are one op: the pulley's single
+  `blend` (the four chamfers on the revolved web, whose faces are cones and planes) takes 515 ms of
+  517 ms, and the enclosure's `blend` #14 (the four foot chamfers on the boss cylinders' cone) 516 ms
+  of 520 ms. Both are about 400x the cost of the rounded block's 12-edge blend. The tray's `shell` is
+  77% of its scene, and the rounded block's blend 98% (it is one blend plus a block).
+- Added work on existing paths: none (timing is outside the kernel; the example takes about 2 s of
+  repeated builds per fast scene).
+## GT84 as built (11-30)
+
+Main failed three tests whose expectations were stale improvements. No library code changed.
+
+- **Blend, found by probing.** At 5d00e42e (parent of LO14 merge cc2cdef9) both old tests pass; at cc2cdef9 both fail. LO14 (band closures for delete_faces) made `remove` succeed on a closed chain of turns and on a line-and-arc round.
+- **Blend, proof before changing the tests.** The removal passes the checker (`Class::Solid` at `Scope::Import`), its volume equals the unrounded body to 1e-9 against a closed form (block 1000; extrusion 4 (50 + 25 pi/4)), and its face count equals the unrounded body's.
+- **Ball corner kept.** The ball-corner chain (open, with a sphere) still refuses with Unsupported, so `not_yet` stays for it.
+- **Boolean, found by probing.** The cylinder-seam test with the two refusals dropped fails at 49dbe5f0, b5b3b61a (BO30) and 1a8448f2, and passes at f3efef4d (BO29, cone SSI branch certificates). BO29 made the two solid-cylinder cuts build ("turned 0" and "turned 1.5707963267948966").
+- **Boolean, proof.** The test's own check is the contract (Radial), one solid, and volume within 1e-8 of pi 50^2 40 less the ball inside radius 50. Both bodies pass it. The two roll's-end-edge refusals remain expected.
+
+**Tests changed** (on purpose; each old expectation was a refusal that no longer happens):
+- `scx-blend` `identify`: `the_four_top_rounds_of_a_block_are_one_closed_chain_of_turns` renamed `..._removed_back_to_the_block`; it now proves the removal.
+- `scx-blend` `identify`: `a_tangent_line_and_arc_round_is_one_chain_of_two` renamed `..._removed_back_to_the_extrusion`; same.
+- `scx-boolean` `ops_cases`: `a_ball_with_its_poles_on_a_cylinders_seam_is_cut` loses two expected refusals ("turned 0 Subtract: ssi_pair", "turned 1.5707963267948966 Subtract: ssi_pair"); the cases are proved by the test's own checks.
+
+**Added work:** none (tests only).

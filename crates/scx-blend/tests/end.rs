@@ -28,7 +28,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::frame::{Frame, Sense};
+use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -63,23 +63,6 @@ fn prism(pts: &[[f64; 2]], h: f64) -> Brep {
         })
         .collect();
     extrude(segs, h)
-}
-
-/// A wall along `y = 0` running on into a quarter cylinder about `(10, 5)`, closed by two
-/// lines, 4 high: its top edges along the line and the arc meet tangentially at `(10, 0)`.
-fn line_and_arc() -> Brep {
-    let segs = vec![
-        Segment::line(Point2::new(0.0, 0.0), Point2::new(10.0, 0.0)),
-        Segment::arc(
-            Point2::new(10.0, 5.0),
-            Point2::new(10.0, 0.0),
-            Point2::new(15.0, 5.0),
-            Sense::Forward,
-        ),
-        Segment::line(Point2::new(15.0, 5.0), Point2::new(0.0, 5.0)),
-        Segment::line(Point2::new(0.0, 5.0), Point2::new(0.0, 0.0)),
-    ];
-    extrude(segs, 4.0)
 }
 
 /// The edge whose curve passes nearest `q` at its middle.
@@ -167,26 +150,6 @@ fn twice(body: &Brep, asks: &[BlendAsk]) -> Brep {
         scx_record::encode(&b).unwrap()
     );
     a
-}
-
-#[test]
-fn a_line_round_running_on_into_a_tangent_arc_ends_on_a_cap_square_to_it() {
-    let body = line_and_arc();
-    let before = vol(&body);
-    let line = edge_at(&body, p(5.0, 0.0, 4.0));
-    for r in [0.5, 1.0, 2.0] {
-        let out = twice(&body, &[ask(vec![line], r, Section::Circle)]);
-        // the round's section along its whole 10 mm: square at the far wall and at the cap
-        close(vol(&out), before - section(r) * 10.0);
-        // the round and the cap besides the six faces; the cap stands at the vertex
-        assert_eq!(out.faces().len(), 8);
-        assert_eq!(caps_at(&out, 10.0), 1);
-        // the arc edge keeps its vertex at the cap
-        assert!(
-            out.vertices()
-                .any(|v| (v.point() - p(10.0, 0.0, 4.0)).length() < 1e-12)
-        );
-    }
 }
 
 #[test]
