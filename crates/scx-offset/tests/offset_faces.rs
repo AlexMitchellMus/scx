@@ -27,7 +27,7 @@ use scx_offset::{
 };
 use scx_surface::blend::{Blend, Fullness, Section, Side, Size, SmoothOrder, Support};
 use scx_surface::{
-    BlendSurface, Cone, Cylinder, Definition, Plane, Procedural, Surface, Torus, UvMap,
+    BlendSurface, Cone, Cylinder, Definition, OffsetProof, Plane, Procedural, Surface, Torus, UvMap,
 };
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
@@ -257,15 +257,18 @@ fn a_cone_face_clear_of_its_apex_is_placed_again_at_its_wide_end() {
     let at = off.offset.map.apply(Point2::new(0.25, 8.0));
     assert!(at.distance(Point2::new(0.25, 0.0)) < 1e-12, "{at:?}");
     moved_along_normal(&s, &off.offset, -1.0, &grid(b, 4), 1e-12);
-    // Its least radius, 2 at v = 4, reaches zero at a depth of 2 / cos h.
+    // Its least radius, 2 at v = 4, reaches zero at a depth of 2 / cos h: the face's extent
+    // decides, so a step just short of it still builds.
     let limit = -2.0 / (2.0 / 5f64.sqrt());
+    let near = one(&made.body, made.faces, 0.999 * limit).unwrap();
+    moved_along_normal(&s, &near.offset, 0.999 * limit, &grid(b, 4), 1e-9);
     let OffsetSurfaceError::Collapses { part, at, .. } =
         refusal(&made.body, made.faces, 1.01 * limit)
     else {
         panic!()
     };
     assert_eq!(part, Part::Apex);
-    close(at, limit, 1e-9);
+    close(at, limit, 1e-12);
 }
 
 #[test]
@@ -416,12 +419,34 @@ fn a_g2_round_has_no_identity_and_offsets_to_its_definition() {
     .unwrap();
     assert_eq!(off.route, Route::Defined);
     moved_along_normal(source, &off, 0.5, &grid(part, 3), 1e-9);
-    // The whole face takes the same route: with a small budget, the definition's fit is what
-    // runs out (research 80 "OF2 brep half as built", open item: the whole face's fit does
-    // not finish).
-    let mut small = Budget::new(2_000);
-    let e = faces(body, &[(id, 0.5)], &mut small).unwrap_err();
-    assert_eq!(e.kind(), scx_num::error::ErrorKind::Exhausted, "{e:?}");
+    // The whole face, its net reaching both rails, is certified within the aim: every net
+    // point is within the net's bound of the source's moved along its normal.
+    let made = one(body, id, 0.5).unwrap();
+    assert_eq!(made.offset.route, Route::Defined);
+    let whole = body.face(id).unwrap().uv_extent().unwrap();
+    moved_along_normal(source, &made.offset, 0.5, &grid(whole, 5), 1e-9);
+    net_within_aim(source, &made.offset, 0.5, &grid(whole, 9));
+}
+
+/// The offset's net is certified within the aim, and at every `uv` its point is within its
+/// bound of the source's at `uv` moved `d` along its normal.
+fn net_within_aim(source: &Surface, off: &SurfaceOffset, d: f64, uvs: &[Point2]) {
+    let Surface::Procedural(p) = &off.surface else {
+        panic!()
+    };
+    let Definition::Offset(o) = p.definition() else {
+        panic!()
+    };
+    assert_eq!(o.proof(), OffsetProof::Certified);
+    assert!(o.bound() <= AIM, "{}", o.bound());
+    for &uv in uvs {
+        let n = Vec3::from(source.normal(uv, ABOVE).unwrap());
+        let want = source.point(uv) + n * d;
+        let at = off.map.apply(uv);
+        let q = o.net().point([at.x, at.y], ABOVE).unwrap();
+        let gap = Point3::new(q[0], q[1], q[2]).distance(want);
+        assert!(gap <= o.bound(), "at {uv:?}: {gap} past {}", o.bound());
+    }
 }
 
 // ------------------------------------------------------- the blend identity
@@ -464,6 +489,7 @@ fn boss_net() -> scx_surface::blend::BlendNet {
         .to_nurbs(
             Extent1d::new(0.2, 1.2).unwrap(),
             1e-9,
+            scx_surface::blend::NetFit::Exact,
             &mut Budget::unlimited(),
             &Stop::new(),
         )
@@ -544,28 +570,53 @@ fn a_circular_round_offsets_as_the_round_of_the_offset_supports() {
 
 #[test]
 fn a_round_scaled_by_its_placement_takes_its_definition() {
-    // Within a budget the identity needs (its net built again, about a thousand units), the
-    // rigid round offsets as a round, and the scaled one takes its definition, whose fit is
-    // what runs out (research 80 "OF2 brep half as built", open item: that fit does not
-    // finish).
+    // Scaled by 2 about the origin, the boss round is a round of radius 4 about a spine of
+    // radius 24 at height 4. Its offset by 0.5 takes its definition (no identity for a scaled
+    // placement), and every point lies 4 + 0.5 or 4 - 0.5 from that spine, by the face's
+    // normal's side.
     let rigid = round_face(&Affine::IDENTITY, [false, false]);
+    assert_eq!(
+        surface_offset_over(&rigid, 0.5, round_box(&rigid)).route,
+        Route::Identity
+    );
     let scaled = round_face(
         &Affine::uniform_scaling(Point3::ORIGIN, 2.0).unwrap(),
         [false, false],
     );
-    let within = |s: &Surface| {
-        offset_surface(
-            s,
-            mm(0.5),
-            Some(ext([0.6, 0.62], [0.45, 0.55])),
-            AIM,
-            &mut Budget::new(3_000),
-            &Stop::new(),
-        )
+    let whole = round_box(&scaled);
+    let off = surface_offset_over(&scaled, 0.5, whole);
+    assert_eq!(off.route, Route::Defined);
+    let from_spine = |q: Point3| {
+        let (a, b) = ((q.x * q.x + q.y * q.y).sqrt() - 24.0, q.z - 4.0);
+        (a * a + b * b).sqrt()
     };
-    assert_eq!(within(&rigid).unwrap().route, Route::Identity);
-    let e = within(&scaled).unwrap_err();
-    assert_eq!(e.kind(), scx_num::error::ErrorKind::Exhausted, "{e:?}");
+    let uvs = grid(whole, 6);
+    for &uv in &uvs {
+        close(from_spine(scaled.point(uv)), 4.0, 1e-6);
+    }
+    let side = from_spine(off.surface.point(off.map.apply(uvs[0]))) - 4.0;
+    assert!((side.abs() - 0.5).abs() < 1e-6, "{side}");
+    for &uv in &uvs {
+        close(
+            from_spine(off.surface.point(off.map.apply(uv))),
+            4.0 + side,
+            1e-6,
+        );
+    }
+    moved_along_normal(&scaled, &off, 0.5, &uvs, 1e-9);
+    net_within_aim(&scaled, &off, 0.5, &grid(whole, 9));
+}
+
+fn surface_offset_over(s: &Surface, d: f64, over: Extent2d) -> SurfaceOffset {
+    offset_surface(
+        s,
+        mm(d),
+        Some(over),
+        AIM,
+        &mut Budget::new(50_000_000),
+        &Stop::new(),
+    )
+    .unwrap()
 }
 
 // ---------------------------------------------------------------- refusals

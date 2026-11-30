@@ -3,9 +3,11 @@
 //! cylinders, cones, spheres and tori; lines, circles, ellipses, parabolas and hyperbolas.
 //!
 //! A B-spline surface goes through `scx_surface::recognize` over its whole domain and is a
-//! quadric only where that proves it within the body's allowance (`SP2b`, 74 §38); a cone or
-//! torus whose written sizes the kinds refuse goes through `recognize_written`. Every other
-//! kind is a typed [`Waits`](crate::Waits): the B-splines no quadric fits are task SP5's. A
+//! quadric only where that proves it within the body's allowance (`SP2b`, 74 §38); otherwise
+//! it is the `Surface::Nurbs` the file writes, its net unchanged (`SP5`, 74 §67). A
+//! `B_SPLINE_CURVE_WITH_KNOTS` is the `Curve::Nurbs` of its net and a `POLYLINE` the degree-1
+//! spline through its points. A cone or torus whose written sizes the kinds refuse goes
+//! through `recognize_written`. Every other kind is a typed [`Waits`](crate::Waits). A
 //! swept surface is the quadric its generator sweeps where it is one (`SP6`, 74 §63, the
 //! `swept` module), and an offset of an exact analytic basis its closed form; a procedural
 //! one waits as the file's kind. Nothing is approximated without a record. A `SURFACE_CURVE` or `SEAM_CURVE` is its 3-D
@@ -25,7 +27,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Accuracy;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::KnotVector;
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 use scx_p21::part42::geom::{self, Placement};
 use scx_surface::{
@@ -150,11 +152,41 @@ pub(crate) fn curve(c: &geom::Curve) -> Result<Curve, NotMade> {
         }
         geom::Curve::SurfaceCurve { curve_3d, .. } => curve(curve_3d)?,
         geom::Curve::Trimmed { basis, .. } => curve(basis)?,
-        geom::Curve::BSpline(_) => return Err(NotMade::Waits(Waits::BSplineCurve)),
-        geom::Curve::Polyline(_) => return Err(NotMade::Waits(Waits::Polyline)),
+        geom::Curve::BSpline(b) => Curve::Nurbs(std::sync::Arc::new(nurbs_curve(b)?)),
+        geom::Curve::Polyline(p) => Curve::Nurbs(std::sync::Arc::new(polyline(p)?)),
         geom::Curve::OffsetCurve3d { .. } => return Err(NotMade::Waits(Waits::OffsetCurve)),
         _ => return Err(NotMade::Waits(Waits::OtherCurve)),
     })
+}
+
+/// A B-spline curve as a file writes it (distinct knots and multiplicities; weights where
+/// rational), as the kernel's NURBS curve on the same parameter: ISO 10303-42's
+/// `B_SPLINE_CURVE_WITH_KNOTS` is the curve over `[U[p], U[m-p]]` of its full knot vector,
+/// which is [`NurbsCurve`]'s own domain. The form, closure, self-intersection and knot-type
+/// flags are the writer's notes and change nothing: the points and knots are the curve.
+fn nurbs_curve(b: &geom::BSplineCurve) -> Result<NurbsCurve<3>, NotMade> {
+    let all = b
+        .knots
+        .iter()
+        .zip(&b.multiplicities)
+        .flat_map(|(&k, &m)| core::iter::repeat_n(k, m))
+        .collect();
+    let bad = |e| curve_err(CurveError::Nurbs(e));
+    let kv = KnotVector::new(b.degree, all).map_err(bad)?;
+    NurbsCurve::new(kv, b.points.clone(), b.weights.clone()).map_err(bad)
+}
+
+/// A `POLYLINE` as the degree-1 spline through its points, segment `i` over `[i, i + 1]`
+/// (ISO 10303-42's parametrisation of a polyline).
+fn polyline(p: &[[f64; 3]]) -> Result<NurbsCurve<3>, NotMade> {
+    let n = p.len();
+    let mut all = Vec::with_capacity(n + 2);
+    all.push(0.0);
+    all.extend((0..n).map(|i| i as f64));
+    all.push(n.saturating_sub(1) as f64);
+    let bad = |e| curve_err(CurveError::Nurbs(e));
+    let kv = KnotVector::new(1, all).map_err(bad)?;
+    NurbsCurve::new(kv, p.to_vec(), None).map_err(bad)
 }
 
 /// A B-spline surface's distinct knots and multiplicities as one knot vector.
@@ -263,11 +295,13 @@ pub(crate) fn surface(
             let n = nurbs(b)?;
             let over = n.domain();
             let given = Surface::Nurbs(std::sync::Arc::new(n));
+            // A quadric where one is proved within the allowance (SP2b); otherwise the
+            // surface the file writes, exactly (SP5).
             match recognize(&given, &over, rec.accuracy, rec.budget, rec.stop)
                 .map_err(surface_err)?
             {
                 Some(r) => Ok((r.surface, Some(r.deviation))),
-                None => Err(NotMade::Waits(Waits::BSplineSurface)),
+                None => Ok((given, None)),
             }
         }
         geom::Surface::Revolution { profile, axis } => swept::revolution(profile, axis, rec, None),
@@ -498,18 +532,104 @@ mod tests {
         }
     }
 
+    /// SP5 (74 §67): a B-spline no quadric fits within the allowance is the surface the file
+    /// writes, its net unchanged; within the allowance it is the quadric (`SP2b`).
     #[test]
-    fn a_bspline_beyond_coincidence_with_a_quadric_stays_pending() {
+    fn a_bspline_beyond_coincidence_with_a_quadric_is_the_written_surface() {
         let cyl = Surface::Cylinder(
             Cylinder::new(frame3(), Length::from_mm(2.5), Sense::Forward).unwrap(),
         );
         let over = (0.05, 0.8, -1.0, 4.0);
         // A control point moved 1e-9 is within 1e-6; moved 1e-3 it is not.
-        assert!(through(&cyl, over, 1e-6, Some(1e-9)).is_ok());
+        let (near, dev) = through(&cyl, over, 1e-6, Some(1e-9)).unwrap();
+        assert!(matches!(near, Surface::Cylinder(_)) && dev.is_some());
+        let (far, dev) = through(&cyl, over, 1e-6, Some(1e-3)).unwrap();
+        assert_eq!(dev, None);
+        let Surface::Nurbs(got) = far else {
+            panic!("{far:?}")
+        };
+        let ext = Extent2d::from_bounds(over.0, over.2, over.1, over.3).unwrap();
+        let mut want = written_bspline(&cyl.to_nurbs(&ext).unwrap());
+        want.points[1][1][0] += 1e-3;
+        assert_eq!(*got, nurbs(&want).unwrap());
+        let net = got.points();
+        for (i, row) in want.points.iter().enumerate() {
+            for (j, p) in row.iter().enumerate() {
+                assert_eq!(net.points()[i * net.ncols() + j], *p, "({i}, {j})");
+            }
+        }
         assert_eq!(
-            through(&cyl, over, 1e-6, Some(1e-3)).map(|_| ()),
-            Err(NotMade::Waits(Waits::BSplineSurface))
+            got.weights().unwrap().points(),
+            want.weights.unwrap().concat().as_slice()
         );
+    }
+
+    /// SP5: a `B_SPLINE_CURVE_WITH_KNOTS` (rational or not) is the kernel's NURBS curve with
+    /// the written degree, knots, points and weights, on the same parameter; a `POLYLINE` is
+    /// the degree-1 spline through its points, segment `i` over `[i, i + 1]`.
+    #[test]
+    fn a_bspline_curve_and_a_polyline_are_their_written_nets() {
+        use scx_p21::part42::geom::CurveForm;
+        let points = vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 2.0, 0.5],
+            [3.0, 2.5, -1.0],
+            [4.0, 0.0, 0.25],
+            [5.5, -1.0, 0.0],
+        ];
+        for weights in [None, Some(vec![1.0, 0.7, 1.3, 0.9, 1.0])] {
+            let b = geom::BSplineCurve {
+                degree: 3,
+                points: points.clone(),
+                weights: weights.clone(),
+                knots: vec![-1.0, 0.25, 2.0],
+                multiplicities: vec![4, 1, 4],
+                form: CurveForm::Unspecified,
+                closed: Logical::False,
+                self_intersect: Logical::False,
+                knot_spec: KnotSpec::Unspecified,
+            };
+            let Curve::Nurbs(n) = curve(&geom::Curve::BSpline(Box::new(b))).unwrap() else {
+                panic!()
+            };
+            assert_eq!(n.degree(), 3);
+            assert_eq!(
+                n.knots(),
+                &[-1.0, -1.0, -1.0, -1.0, 0.25, 2.0, 2.0, 2.0, 2.0]
+            );
+            assert_eq!(n.points(), points.as_slice());
+            assert_eq!(n.weights(), weights.as_deref());
+            // Clamped: the ends are the end points, at the written ends of the domain.
+            let c = Curve::Nurbs(n);
+            assert!((c.point(-1.0) - point(points[0])).length() < 1e-15);
+            assert!((c.point(2.0) - point(points[4])).length() < 1e-15);
+        }
+        let Curve::Nurbs(p) = curve(&geom::Curve::Polyline(points.clone())).unwrap() else {
+            panic!()
+        };
+        let c = Curve::Nurbs(p);
+        for (i, q) in points.iter().enumerate() {
+            assert!((c.point(i as f64) - point(*q)).length() < 1e-15, "{i}");
+        }
+        let mid = c.point(1.5);
+        let want = point(points[1]).lerp(point(points[2]), 0.5);
+        assert!((mid - want).length() < 1e-15);
+        // Knots that do not add up are the curve constructor's refusal, by name.
+        let bad = geom::BSplineCurve {
+            degree: 3,
+            points,
+            weights: None,
+            knots: vec![0.0, 1.0],
+            multiplicities: vec![4, 4],
+            form: CurveForm::Unspecified,
+            closed: Logical::False,
+            self_intersect: Logical::False,
+            knot_spec: KnotSpec::Unspecified,
+        };
+        assert!(matches!(
+            curve(&geom::Curve::BSpline(Box::new(bad))),
+            Err(NotMade::Bad(GeomCause::Curve(CurveError::Nurbs(_))))
+        ));
     }
 
     #[test]

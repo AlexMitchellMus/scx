@@ -621,6 +621,31 @@ fn a_round_hole_is_one_bore_with_its_extent() {
     assert_eq!(b, bores_of(&body));
 }
 
+/// A bore's extent is the span its wall reaches along the axis: the plate's thickness, from
+/// the wall face's own extent, in a turned frame too (where the axis is no world direction).
+#[test]
+fn a_bores_extent_is_the_span_its_wall_reaches() {
+    let f = turned([30.0, 20.0, 10.0]);
+    let body = drilled(&f, 3.0, 0.0);
+    let b = bores_of(&body);
+    assert_eq!(b.len(), 1, "{b:?}");
+    // The wall's points at its two ends lie on the caps: their heights along the frame's z
+    // are 0 and 10, from wherever the bore's point sits on the axis.
+    let height = |t: f64| (b[0].point + *b[0].axis * t - f.origin()).dot(f.z().as_vec());
+    let (h0, h1) = (height(b[0].t[0]), height(b[0].t[1]));
+    let (lo, hi) = (h0.min(h1), h0.max(h1));
+    assert!(close(lo, 0.0, 1e-9) && close(hi, 10.0, 1e-9), "{lo} {hi}");
+    assert!(close(b[0].t[1] - b[0].t[0], 10.0, 1e-12), "{:?}", b[0].t);
+    // The reach is the wall face's extent, which its pcurves' enclosure holds.
+    let wall = body
+        .faces()
+        .find(|w| matches!(w.surface(), Surface::Cylinder(_)))
+        .unwrap();
+    let (reach, loose) = (wall.uv_extent().unwrap(), wall.uv_box().unwrap());
+    assert_eq!([reach.y_min(), reach.y_max()], b[0].t);
+    assert!(loose.y_min() <= reach.y_min() && reach.y_max() <= loose.y_max());
+}
+
 #[test]
 fn two_halves_of_one_cylinder_close_into_one_round_hole() {
     let c = pt(20.0, 20.0);
