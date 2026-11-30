@@ -7813,8 +7813,8 @@ PointAlong, ArcSweep, SlotOverallLength, Pierce, pattern kinds. Curve kinds: cir
 variable, ellipse, conic, spline. Features: profile detection (SK3d), 3-D wire sketches (50 pin tests), links,
 text, offsets, sketch fillets. Semantics: an orientation-keeping solve (the side of a triangle, an elbow, an
 apex) across edits and drags; a distance within tolerance of zero as coincident, with rank; `DistanceX/Y` as the
-magnitude of an offset (the adapter signs it by the start side and keeps the sign). Proposed rows: SK5 orientation
-memory for drags and edits; SK6 distance near zero as coincident (including the rank analysis); SK7 the kinds
+magnitude of an offset (the adapter signs it by the start side and keeps the sign). Proposed rows (filed as SK8, SK9, SK10, since SK5 is taken): SK8 orientation
+memory for drags and edits; SK9 distance near zero as coincident (including the rank analysis); SK10 the kinds
 above, in the order of tests unblocked (circle/arc kinds and Tangent/Radius/Equal first: about 90 tests).
 
 **Adapter rules** are in the file header. **Sources.** The pin's tests only (reference and lessons); truth for
