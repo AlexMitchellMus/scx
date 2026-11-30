@@ -2645,7 +2645,7 @@ BL16 builds the blend overflow in its own module, `scx-blend/src/overflow.rs`. `
   - It is a `&Brep` read and charges 1 per `Overflow::Off`.
   - An overflow it cannot build is `InsertError::Unrolled { overflow: Box<Overflow>, why: RollWhy }`, with kind `Unsupported`, name `blend_unrolled` and row `BL16`.
 - `OverflowPlan::{rolls, roll(chain)}`. Each `Roll` exposes `chain`, `edge`, `off` (the face consumed), `onto` (the face across), `blend` (the definition kept) and `face` (the `BlendFace` built).
-- `RollWhy` is `#[non_exhaustive]`. Its variants are `Partway`, `Chain`, `NotPlane`, `NotLine`, `NotStrip`, `Crowded`, `NoCrossing`, `Blocked`, `Interacts` and `NotExact`.
+- `RollWhy` is `#[non_exhaustive]`. Its variants are `Partway`, `Chain`, `NotPlane`, `NotLine`, `NotStrip`, `Crowded`, `NoCrossing`, `Blocked`, `Interacts`, `NotExact` and `Section`. `Section` covers BL17's chords, chamfers and chord widths, which do not roll yet.
 - The edits to `insert.rs` are small:
   - `refuse_corners` stops refusing overflows.
   - A rolled chain's faces come from its `Roll`.
@@ -2729,5 +2729,6 @@ No pin numbers are used as expectations.
 1. `Overflow::Leaves`, where a rail leaves partway (`RollWhy::Partway`). The face across must be cut at the leave point, and the round split into a kept piece and a rolled piece.
 2. `Unsettled` ends still refused by `refuse_ends` (`InsertError::Overflow`).
 3. Both rails off (`Blocked`), chains of several edges (`Chain`), curved strips and curved supports. The NURBS cases follow BL7n.
+6. Overflow of BL17's chords, chamfers and chord widths (`RollWhy::Section`). The crossing is a plane, not a cylinder, so the construction carries over.
 4. The cliff-edge roll along E2 (a pipe about the far edge), as a user option. It needs a new definition and a row.
 5. Overflow at a corner (an `Off` chain meeting another round) is refused as `Interacts`. BL12 and BL15 take it.

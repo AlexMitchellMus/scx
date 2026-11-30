@@ -104,6 +104,9 @@ pub enum RollWhy {
     },
     /// The round is not the analytic cylinder the roll is built on.
     NotExact,
+    /// The ask is not a circular round of a radius (chords, chamfers and chord widths
+    /// overflow in a later step).
+    Section,
 }
 
 impl fmt::Display for RollWhy {
@@ -121,6 +124,7 @@ impl fmt::Display for RollWhy {
             Self::Blocked { face } => write!(f, "the new boundary on face {face:?} is blocked"),
             Self::Interacts { chain } => write!(f, "chain {chain} changes the same faces"),
             Self::NotExact => write!(f, "the round is not its cylinder"),
+            Self::Section => write!(f, "the ask is not a circular round of a radius"),
         }
     }
 }
@@ -460,10 +464,12 @@ impl At<'_> {
         if planned.chain().links().len() != 1 || planned.chain().is_closed() {
             return Ok(Err(RollWhy::Chain));
         }
-        let r = asks
+        let ask = asks
             .get(planned.ask())
-            .map(|a| a.radius)
             .ok_or_else(|| InsertError::Plan(PlanError::NoEdges { ask: planned.ask() }))?;
+        let (crate::Size::Radius(r), Section::Circle) = (ask.size, ask.section) else {
+            return Ok(Err(RollWhy::Section));
+        };
         let rr = r.mm();
         let (l, span) = why!(self.line(e));
         let [v0, v1] = why!(self.ends(e));

@@ -20,7 +20,7 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, Blended, InsertError, Overflow, RollWhy, blend};
+use scx_blend::{BlendAsk, Blended, InsertError, Overflow, RollWhy, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
@@ -92,7 +92,7 @@ fn run(body: &Brep, e: EdgeId, r: f64) -> Result<Blended, InsertError> {
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let asks = [BlendAsk {
         edges: vec![e],
-        radius: mm(r),
+        size: Size::Radius(mm(r)),
         section: Section::Circle,
     }];
     blend(body, &asks, &mut cx)
