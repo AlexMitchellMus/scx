@@ -1,0 +1,1245 @@
+// Written for solidcorex. Apache-2.0.
+//! The analytic build on cases the pin's topology and assembly tests pose, judged against
+//! closed forms (research 81 §27, TP-step-a): a cylinder under an uncertainty wider than its
+//! radius, a line whose parameter scale is huge, two nested loops of nearly one size, a dome
+//! and a rod's cap on spheres of every frame, the kinds and shapes the build waits on or
+//! refuses instead of changing the file's topology, and a file hostile at each reference. The
+//! files are written here entity by entity.
+
+#![allow(
+    clippy::pedantic,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::float_cmp,
+    dead_code
+)]
+
+use std::f64::consts::PI;
+use std::fmt::Write as _;
+
+use scx_brep::Document;
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_mass::{RelAccuracy, area, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
+use scx_p21::{Exchange, parse};
+use scx_step::{BuildError, Built, Note, ReadOptions, SolidOrSheet, Waits, build, import, read};
+
+type V = [f64; 3];
+
+fn real(x: f64) -> String {
+    format!("{x:.17E}")
+}
+
+fn sub3(a: V, b: V) -> V {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn neg(a: V) -> V {
+    [-a[0], -a[1], -a[2]]
+}
+
+fn b(x: bool) -> &'static str {
+    if x { ".T." } else { ".F." }
+}
+
+fn list(ids: &[u64]) -> String {
+    ids.iter()
+        .map(|i| format!("#{i}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// Writes a STEP data section one entity at a time.
+#[derive(Default)]
+struct W {
+    s: String,
+    n: u64,
+}
+
+impl W {
+    fn add(&mut self, body: impl AsRef<str>) -> u64 {
+        self.n += 1;
+        let _ = writeln!(self.s, "#{}={};", self.n, body.as_ref());
+        self.n
+    }
+    fn pt(&mut self, p: V) -> u64 {
+        self.add(format!(
+            "CARTESIAN_POINT('',({},{},{}))",
+            real(p[0]),
+            real(p[1]),
+            real(p[2])
+        ))
+    }
+    fn dir(&mut self, d: V) -> u64 {
+        self.add(format!(
+            "DIRECTION('',({},{},{}))",
+            real(d[0]),
+            real(d[1]),
+            real(d[2])
+        ))
+    }
+    fn axis(&mut self, o: V, z: V, x: V) -> u64 {
+        let (o, z, x) = (self.pt(o), self.dir(z), self.dir(x));
+        self.add(format!("AXIS2_PLACEMENT_3D('',#{o},#{z},#{x})"))
+    }
+    fn vertex(&mut self, p: V) -> u64 {
+        let p = self.pt(p);
+        self.add(format!("VERTEX_POINT('',#{p})"))
+    }
+    /// A line edge from `a` to `b`; with `same_sense` false its LINE runs from b to a.
+    fn line_edge(&mut self, (va, pa): (u64, V), (vb, pb): (u64, V), same_sense: bool) -> u64 {
+        let (o, d) = if same_sense {
+            (pa, sub3(pb, pa))
+        } else {
+            (pb, sub3(pa, pb))
+        };
+        let (o, d) = (self.pt(o), self.dir(d));
+        let v = self.add(format!("VECTOR('',#{d},1.)"));
+        let l = self.add(format!("LINE('',#{o},#{v})"));
+        self.add(format!("EDGE_CURVE('',#{va},#{vb},#{l},{})", b(same_sense)))
+    }
+    fn circle(&mut self, c: V, z: V, x: V, r: f64) -> u64 {
+        let a = self.axis(c, z, x);
+        self.add(format!("CIRCLE('',#{a},{})", real(r)))
+    }
+    fn oe(&mut self, edge: u64, orientation: bool) -> u64 {
+        self.add(format!("ORIENTED_EDGE('',*,*,#{edge},{})", b(orientation)))
+    }
+    fn bound(&mut self, oes: &[u64], outer: bool, orientation: bool) -> u64 {
+        let l = self.add(format!("EDGE_LOOP('',({}))", list(oes)));
+        let kind = if outer {
+            "FACE_OUTER_BOUND"
+        } else {
+            "FACE_BOUND"
+        };
+        self.add(format!("{kind}('',#{l},{})", b(orientation)))
+    }
+    fn plane(&mut self, o: V, z: V, x: V) -> u64 {
+        let a = self.axis(o, z, x);
+        self.add(format!("PLANE('',#{a})"))
+    }
+    fn face(&mut self, bounds: &[u64], surface: u64, same_sense: bool) -> u64 {
+        self.add(format!(
+            "ADVANCED_FACE('',({}),#{surface},{})",
+            list(bounds),
+            b(same_sense)
+        ))
+    }
+    /// The file: millimetres, radians, an uncertainty of 1e-7 mm, every item in one
+    /// representation.
+    fn file(self, items: &[u64]) -> Exchange {
+        self.file_in(items, 1e-7, false)
+    }
+
+    /// [`W::file`] with the file's uncertainty (in the file's unit) and its length unit the
+    /// inch when `inch`.
+    fn file_in(mut self, items: &[u64], uncertainty: f64, inch: bool) -> Exchange {
+        self.rep(items, uncertainty, inch);
+        exchange(&self.s)
+    }
+
+    /// [`W::file`] with the representation the shape of one part.
+    fn part(mut self, items: &[u64]) -> Exchange {
+        let rep = self.rep(items, 1e-7, false);
+        let app = self.add("APPLICATION_CONTEXT('')");
+        let ctx = self.add(format!(
+            "PRODUCT_DEFINITION_CONTEXT('part definition',#{app},'design')"
+        ));
+        let product = self.add("PRODUCT('p','p','',())");
+        let formation = self.add(format!("PRODUCT_DEFINITION_FORMATION('','',#{product})"));
+        let pd = self.add(format!(
+            "PRODUCT_DEFINITION('design','',#{formation},#{ctx})"
+        ));
+        let pds = self.add(format!("PRODUCT_DEFINITION_SHAPE('','',#{pd})"));
+        self.add(format!("SHAPE_DEFINITION_REPRESENTATION(#{pds},#{rep})"));
+        exchange(&self.s)
+    }
+
+    /// The shape representation of `items`, with its context; its id.
+    fn rep(&mut self, items: &[u64], uncertainty: f64, inch: bool) -> u64 {
+        let mm = self.add("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))");
+        let l = if inch {
+            let m = self.add(format!(
+                "LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#{mm})"
+            ));
+            let d = self.add("DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.)");
+            self.add(format!(
+                "(CONVERSION_BASED_UNIT('INCH',#{m})LENGTH_UNIT()NAMED_UNIT(#{d}))"
+            ))
+        } else {
+            mm
+        };
+        let a = self.add("(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))");
+        let u = self.add(format!(
+            "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({}),#{l},'distance_accuracy_value','')",
+            real(uncertainty)
+        ));
+        let c = self.add(format!(
+            "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{u}))\
+             GLOBAL_UNIT_ASSIGNED_CONTEXT((#{l},#{a}))REPRESENTATION_CONTEXT('',''))"
+        ));
+        self.add(format!(
+            "ADVANCED_BREP_SHAPE_REPRESENTATION('',({}),#{c})",
+            list(items)
+        ))
+    }
+}
+
+fn exchange(data: &str) -> Exchange {
+    let t = format!(
+        "ISO-10303-21;\nHEADER;FILE_DESCRIPTION(('t'),'2;1');FILE_NAME('t','',(''),(''),'','','');\
+         FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));ENDSEC;\nDATA;\n{data}ENDSEC;\nEND-ISO-10303-21;\n"
+    );
+    match parse(&t) {
+        Ok(p) => p.exchange,
+        Err(e) => panic!("{}\n{t}", e.one_line()),
+    }
+}
+
+/// How a box is written.
+#[derive(Clone, Copy, Default)]
+struct BoxStyle {
+    /// Every other face on a plane facing into the box, with same_sense .F.
+    flip_faces: bool,
+    /// Every other edge with same_sense .F. (its line running from its end to its start).
+    flip_edges: bool,
+    /// Every face's bound written the other way round with orientation .F.
+    flip_bounds: bool,
+    /// One face's same_sense written wrong (its plane facing in, same_sense .T.).
+    wrong_face: bool,
+    /// One edge's same_sense written wrong (its line running from start to end, same_sense .F.).
+    wrong_edge: bool,
+    /// The first edge starts at a second VERTEX_POINT at its first corner's point moved by
+    /// the given distance along x (0 for the same point).
+    dup_vertex: Option<f64>,
+    /// Corner 0's VERTEX_POINT written the given distance along x off the corner its edges'
+    /// lines run through.
+    off_vertex: Option<f64>,
+}
+
+/// The box from `lo` to `hi`: its faces (outward normals), with the extra inner bounds of
+/// its top and bottom faces written by `inner` (given the face's axis sign).
+fn box_faces(
+    w: &mut W,
+    lo: V,
+    hi: V,
+    style: BoxStyle,
+    inner: &mut dyn FnMut(&mut W, f64) -> Vec<u64>,
+) -> Vec<u64> {
+    let corner = |i: usize| {
+        [
+            if i & 1 == 0 { lo[0] } else { hi[0] },
+            if i & 2 == 0 { lo[1] } else { hi[1] },
+            if i & 4 == 0 { lo[2] } else { hi[2] },
+        ]
+    };
+    let vs: Vec<(u64, V)> = (0..8)
+        .map(|i| {
+            let mut at = corner(i);
+            if i == 0 {
+                at[0] += style.off_vertex.unwrap_or(0.0);
+            }
+            (w.vertex(at), corner(i))
+        })
+        .collect();
+    let mut edges: std::collections::BTreeMap<(usize, usize), u64> = Default::default();
+    let mut faces = Vec::new();
+    let mut count = 0;
+    for a in 0..3 {
+        for side in [false, true] {
+            let (bx, cx) = ((a + 1) % 3, (a + 2) % 3);
+            let bit = |axis: usize| 1usize << axis;
+            let base = if side { bit(a) } else { 0 };
+            let mut ring = [
+                base,
+                base | bit(bx),
+                base | bit(bx) | bit(cx),
+                base | bit(cx),
+            ];
+            if !side {
+                ring.reverse();
+            }
+            let mut oes = Vec::new();
+            for k in 0..4 {
+                let (p, q) = (ring[k], ring[(k + 1) % 4]);
+                let key = (p.min(q), p.max(q));
+                let e = if let Some(e) = edges.get(&key) {
+                    *e
+                } else {
+                    let n = edges.len();
+                    let flip = style.flip_edges && n % 2 == 1;
+                    let e = if style.wrong_edge && n == 3 {
+                        // Its line runs from start to end, but it says it runs against it.
+                        let (va, pa) = vs[key.0];
+                        let (vb, pb) = vs[key.1];
+                        let (o, d) = (w.pt(pa), w.dir(sub3(pb, pa)));
+                        let v = w.add(format!("VECTOR('',#{d},1.)"));
+                        let l = w.add(format!("LINE('',#{o},#{v})"));
+                        w.add(format!("EDGE_CURVE('',#{va},#{vb},#{l},.F.)"))
+                    } else if let Some(off) = style.dup_vertex.filter(|_| n == 0) {
+                        let at = [vs[key.0].1[0] + off, vs[key.0].1[1], vs[key.0].1[2]];
+                        let twin = (w.vertex(at), at);
+                        w.line_edge(twin, vs[key.1], !flip)
+                    } else {
+                        w.line_edge(vs[key.0], vs[key.1], !flip)
+                    };
+                    edges.insert(key, e);
+                    e
+                };
+                oes.push(w.oe(e, p == key.0));
+            }
+            let mut normal = [0.0; 3];
+            normal[a] = if side { 1.0 } else { -1.0 };
+            let mut x = [0.0; 3];
+            x[bx] = 1.0;
+            let mut center = [
+                0.5 * (lo[0] + hi[0]),
+                0.5 * (lo[1] + hi[1]),
+                0.5 * (lo[2] + hi[2]),
+            ];
+            center[a] = if side { hi[a] } else { lo[a] };
+            let mut bounds = if style.flip_bounds {
+                let rev: Vec<u64> = oes
+                    .iter()
+                    .rev()
+                    .map(|&oe| {
+                        // The same edges, the other way round.
+                        let line =
+                            w.s.lines()
+                                .find(|l| l.starts_with(&format!("#{oe}=")))
+                                .unwrap()
+                                .to_string();
+                        let flipped = if line.ends_with(".T.);") {
+                            line.replace(".T.);", ".F.);")
+                        } else {
+                            line.replace(".F.);", ".T.);")
+                        };
+                        let body = flipped.split_once('=').unwrap().1.trim_end_matches(';');
+                        w.add(body)
+                    })
+                    .collect();
+                vec![w.bound(&rev, true, false)]
+            } else {
+                vec![w.bound(&oes, true, true)]
+            };
+            if a == 2 {
+                bounds.extend(inner(w, normal[2]));
+            }
+            let flip = style.flip_faces && count % 2 == 1;
+            let wrong = style.wrong_face && count == 4;
+            let plane = w.plane(center, if flip || wrong { neg(normal) } else { normal }, x);
+            faces.push(w.face(&bounds, plane, !flip));
+            count += 1;
+        }
+    }
+    faces
+}
+
+fn closed_shell(w: &mut W, faces: &[u64]) -> u64 {
+    w.add(format!("CLOSED_SHELL('',({}))", list(faces)))
+}
+
+fn cube(style: BoxStyle) -> Exchange {
+    let mut w = W::default();
+    let faces = box_faces(&mut w, [0.0; 3], [10.0, 20.0, 30.0], style, &mut |_, _| {
+        Vec::new()
+    });
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('cube',#{shell})"));
+    w.file(&[solid])
+}
+
+/// The file's one body, built in a document at the default resolution.
+fn try_built(ex: &Exchange) -> Result<Built, BuildError> {
+    let r = read(ex, &ReadOptions::default()).unwrap();
+    assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+    assert_eq!(r.bodies.len(), 1);
+    let doc = Document::default();
+    let (settings, stop) = (Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    build(ex, &r.bodies[0], &mut cx)
+}
+
+/// The file's one body, built, with no findings and nothing raised.
+#[track_caller]
+fn built(ex: &Exchange) -> Built {
+    let b = try_built(ex).unwrap_or_else(|e| panic!("{e} ({})", e.name()));
+    assert!(b.findings.list.is_empty(), "{:?}", b.findings.list);
+    assert!(
+        b.findings.undecided.is_empty(),
+        "{:?}",
+        b.findings.undecided
+    );
+    b
+}
+
+/// [regions, shells, faces, edges, vertices]. A solid's closed shell is two shells, one
+/// each side: the outside's and the material's (a void's, the cavity's and the lining).
+fn counts(b: &Built) -> [usize; 5] {
+    let body = &b.body;
+    [
+        body.regions().len(),
+        body.shells().len(),
+        body.faces().len(),
+        body.edges().len(),
+        body.vertices().len(),
+    ]
+}
+
+/// The solid regions' volume; `volume` refuses a body set inside out, so a value is also
+/// the proof every shell faces away from its material.
+fn vol(b: &Built) -> f64 {
+    volume(
+        &b.body,
+        RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::default(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+fn sheet_area(b: &Built) -> f64 {
+    area(
+        &b.body,
+        RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::default(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+#[track_caller]
+fn near(got: f64, want: f64) {
+    assert!(
+        (got - want).abs() <= 1e-7 * want.abs().max(1.0),
+        "{got} against {want}"
+    );
+}
+
+/// The cylinder of radius `r` from z0 to z1 about (cx, cy): its vertices on the seam at
+/// angle 0, its circles (counter-clockwise about +z) and its seam line (upwards).
+struct Cyl {
+    circles: [u64; 2],
+    seam: u64,
+    surface: u64,
+}
+
+fn cylinder(w: &mut W, c: [f64; 2], r: f64, z: [f64; 2]) -> Cyl {
+    let p = |h: f64| [c[0] + r, c[1], h];
+    let (v0, v1) = (w.vertex(p(z[0])), w.vertex(p(z[1])));
+    let circle = |w: &mut W, v: u64, h: f64| {
+        let k = w.circle([c[0], c[1], h], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], r);
+        w.add(format!("EDGE_CURVE('',#{v},#{v},#{k},.T.)"))
+    };
+    let circles = [circle(w, v0, z[0]), circle(w, v1, z[1])];
+    let seam = w.line_edge((v0, p(z[0])), (v1, p(z[1])), true);
+    let a = w.axis([c[0], c[1], 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let surface = w.add(format!("CYLINDRICAL_SURFACE('',#{a},{})", real(r)));
+    Cyl {
+        circles,
+        seam,
+        surface,
+    }
+}
+
+/// The cylinder's side as a face whose normal points out of the cylinder (`outward`) or
+/// into it.
+fn side(w: &mut W, c: &Cyl, outward: bool) -> u64 {
+    let [b, t] = c.circles;
+    // Counter-clockwise in (angle, height): about the outward normal.
+    let ring = [(b, true), (c.seam, true), (t, false), (c.seam, false)];
+    let oes: Vec<u64> = if outward {
+        ring.iter().map(|&(e, o)| w.oe(e, o)).collect()
+    } else {
+        ring.iter().rev().map(|&(e, o)| w.oe(e, !o)).collect()
+    };
+    let bound = w.bound(&oes, true, true);
+    w.face(&[bound], c.surface, outward)
+}
+
+/// The cylinder body: radius `r`, height `h`, about (0, 0), its end caps on planes.
+fn cylinder_body(w: &mut W, r: f64, h: f64) -> u64 {
+    let c = cylinder(w, [0.0, 0.0], r, [0.0, h]);
+    let side_face = side(w, &c, true);
+    let ob = w.oe(c.circles[0], false);
+    let bottom_bound = w.bound(&[ob], true, true);
+    let bottom_plane = w.plane([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let bottom = w.face(&[bottom_bound], bottom_plane, false);
+    let ot = w.oe(c.circles[1], true);
+    let top_bound = w.bound(&[ot], true, true);
+    let top_plane = w.plane([0.0, 0.0, h], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let top = w.face(&[top_bound], top_plane, true);
+    let shell = closed_shell(w, &[bottom, side_face, top]);
+    w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"))
+}
+
+/// A uncertainty wider than the whole part is the file's own statement: a cylinder 0.05 mm in
+/// radius and 0.1 mm tall under an uncertainty of 0.01 and of 0.005 mm is still that
+/// cylinder, with the volume of its closed form, never a prism or a body the accuracy swallows.
+#[test]
+fn a_small_cylinder_under_a_coarse_uncertainty_keeps_its_volume() {
+    for uncertainty in [0.01, 0.005, 1e-7] {
+        let mut w = W::default();
+        let solid = cylinder_body(&mut w, 0.05, 0.1);
+        let ex = w.file_in(&[solid], uncertainty, false);
+        let s = try_built(&ex).unwrap_or_else(|e| panic!("{uncertainty}: {e} ({})", e.name()));
+        assert_eq!(counts(&s), [2, 2, 3, 3, 2], "{uncertainty}");
+        let want = PI * 0.05 * 0.05 * 0.1;
+        assert!(
+            (vol(&s) - want).abs() < 1e-9 * want,
+            "{uncertainty}: {} against {want}",
+            vol(&s)
+        );
+    }
+}
+
+/// A quarter of a cylinder 0.05 mm in radius, a sheet 1 mm long, under an uncertainty of 0.1 mm,
+/// twice its radius: its area is the quarter turn times radius times length.
+#[test]
+fn a_round_thinner_than_the_uncertainty_is_still_its_area() {
+    let r = 0.05;
+    let mut w = W::default();
+    let (p0, p1, p2, p3) = ([r, 0.0, 0.0], [r, 1.0, 0.0], [0.0, 1.0, r], [0.0, 0.0, r]);
+    let v: Vec<u64> = [p0, p1, p2, p3].iter().map(|&p| w.vertex(p)).collect();
+    // The cylinder's frame: axis -y, angle 0 on +x, a quarter turn on +z.
+    let (axis, x) = ([0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let along = w.line_edge((v[0], p0), (v[1], p1), true);
+    let k1 = w.circle([0.0, 1.0, 0.0], axis, x, r);
+    let far = w.add(format!("EDGE_CURVE('',#{},#{},#{k1},.T.)", v[1], v[2]));
+    let back = w.line_edge((v[2], p2), (v[3], p3), true);
+    let k0 = w.circle([0.0; 3], axis, x, r);
+    let near_arc = w.add(format!("EDGE_CURVE('',#{},#{},#{k0},.T.)", v[0], v[3]));
+    let a = w.axis([0.0; 3], axis, x);
+    let cylinder = w.add(format!("CYLINDRICAL_SURFACE('',#{a},{})", real(r)));
+    let uses = [
+        w.oe(along, true),
+        w.oe(far, true),
+        w.oe(back, true),
+        w.oe(near_arc, false),
+    ];
+    let bound = w.bound(&uses, true, true);
+    let face = w.face(&[bound], cylinder, true);
+    let open = w.add(format!("OPEN_SHELL('',(#{face}))"));
+    let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{open}))"));
+    let s = try_built(&w.file_in(&[model], 0.1, false))
+        .unwrap_or_else(|e| panic!("{e} ({})", e.name()));
+    assert_eq!(s.kind, SolidOrSheet::Sheet);
+    assert_eq!(counts(&s), [1, 1, 1, 4, 4]);
+    let want = 0.5 * PI * r * 1.0;
+    assert!(
+        (sheet_area(&s) - want).abs() < 1e-6 * want,
+        "{} against {want}",
+        sheet_area(&s)
+    );
+}
+
+/// A line's parameter scale is the file's own number: the same cube written with every
+/// `VECTOR` of magnitude 1, 1e8 and 1e-8 is one and the same body, since an edge is bounded
+/// by its vertices. A magnitude of 1e13 is past the reader's bound on a number (1e9): the file
+/// is refused at the read with a typed cause, not built on a curve no edge can use.
+#[test]
+fn a_line_edge_does_not_depend_on_its_parameter_scale() {
+    let mut w = W::default();
+    let faces = box_faces(
+        &mut w,
+        [0.0; 3],
+        [10.0, 20.0, 30.0],
+        BoxStyle::default(),
+        &mut |_, _| Vec::new(),
+    );
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('cube',#{shell})"));
+    let items = [solid];
+    let rep = w.rep(&items, 1e-7, false);
+    let _ = rep;
+    let text = w.s.clone();
+    let mut first: Option<String> = None;
+    for magnitude in ["1.", "1.E8", "1.E-8"] {
+        let scaled: String = text
+            .lines()
+            .map(|l| {
+                if l.contains("=VECTOR(") {
+                    l.replacen(",1.);", &format!(",{magnitude});"), 1)
+                } else {
+                    l.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(magnitude == "1." || scaled != text, "the edit applied");
+        let s = built(&exchange(&format!("{scaled}\n")));
+        assert_eq!(counts(&s), [2, 2, 6, 12, 8], "{magnitude}");
+        near(vol(&s), 6000.0);
+        let shape = format!("{:?}", s.body);
+        match &first {
+            None => first = Some(shape),
+            Some(f) => assert_eq!(&shape, f, "{magnitude}"),
+        }
+    }
+    let huge = text
+        .lines()
+        .map(|l| {
+            if l.contains("=VECTOR(") {
+                l.replacen(",1.);", ",1.E13);", 1)
+            } else {
+                l.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let ex = exchange(&format!("{huge}\n"));
+    assert!(try_built(&ex).is_err());
+}
+
+/// A tube whose two circles are 0.05 mm apart at a radius of 1550 mm, with every bound
+/// written `FACE_BOUND` and the hole first: no bound is marked outer, so the outer loop is the
+/// one whose region alone is bounded, however near in size the two are. The volume is the
+/// annulus times the height.
+#[test]
+fn nested_loops_of_nearly_one_size_are_told_apart_without_a_mark() {
+    let (ro, ri, h) = (1550.0, 1549.95, 10.0);
+    let mut w = W::default();
+    let outer = cylinder(&mut w, [0.0, 0.0], ro, [0.0, h]);
+    let inner = cylinder(&mut w, [0.0, 0.0], ri, [0.0, h]);
+    let wall_out = side(&mut w, &outer, true);
+    let wall_in = side(&mut w, &inner, false);
+    // Top (normal +z): the outer circle counter-clockwise, the hole clockwise.
+    let (o_top, i_top) = (w.oe(outer.circles[1], true), w.oe(inner.circles[1], false));
+    let (b_hole, b_out) = (
+        w.bound(&[i_top], false, true),
+        w.bound(&[o_top], false, true),
+    );
+    let top_plane = w.plane([0.0, 0.0, h], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let top = w.face(&[b_hole, b_out], top_plane, true);
+    // Bottom (normal -z, from a +z plane with same_sense false).
+    let (o_bot, i_bot) = (w.oe(outer.circles[0], false), w.oe(inner.circles[0], true));
+    let (b_hole, b_out) = (
+        w.bound(&[i_bot], false, true),
+        w.bound(&[o_bot], false, true),
+    );
+    let bottom_plane = w.plane([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let bottom = w.face(&[b_hole, b_out], bottom_plane, false);
+    let shell = closed_shell(&mut w, &[top, bottom, wall_out, wall_in]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('tube',#{shell})"));
+    let s = try_built(&w.file(&[solid])).unwrap_or_else(|e| panic!("{e} ({})", e.name()));
+    assert_eq!(counts(&s), [2, 2, 4, 6, 4]);
+    let want = PI * (ro * ro - ri * ri) * h;
+    assert!(
+        (vol(&s) - want).abs() < 1e-7 * want,
+        "{} against {want}",
+        vol(&s)
+    );
+}
+
+/// A rod 25 mm long capped by a half sphere, and a cylinder capped by a dome: the cap's rim is
+/// a great circle, so it runs through both poles of the sphere when the sphere's axis lies in
+/// the rim's plane. Whatever the sphere's axis and reference direction, the solid is the rod
+/// plus half a ball: `pi r^2 h + 2/3 pi r^3` in volume and `2 pi r h + 3 pi r^2` in area.
+fn capped_rod(r: f64, h: f64, cap_axis: V, cap_ref: V) -> Exchange {
+    let x = [1.0, 0.0, 0.0];
+    let mut w = W::default();
+    let (vb, vt) = (w.vertex([0.0, 0.0, r]), w.vertex([h, 0.0, r]));
+    let kb = w.circle([0.0; 3], x, [0.0, 0.0, 1.0], r);
+    let kt = w.circle([h, 0.0, 0.0], x, [0.0, 0.0, 1.0], r);
+    let bottom = w.add(format!("EDGE_CURVE('',#{vb},#{vb},#{kb},.T.)"));
+    let top = w.add(format!("EDGE_CURVE('',#{vt},#{vt},#{kt},.T.)"));
+    let seam = w.line_edge((vb, [0.0, 0.0, r]), (vt, [h, 0.0, r]), true);
+    let a = w.axis([0.0; 3], x, [0.0, 0.0, 1.0]);
+    let cyl = w.add(format!("CYLINDRICAL_SURFACE('',#{a},{})", real(r)));
+    let uses = [
+        w.oe(bottom, true),
+        w.oe(seam, true),
+        w.oe(top, false),
+        w.oe(seam, false),
+    ];
+    let bx = w.bound(&uses, true, true);
+    let wall = w.face(&[bx], cyl, true);
+    let plane = w.plane([0.0; 3], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+    let o = w.oe(bottom, false);
+    let bx = w.bound(&[o], true, true);
+    let base = w.face(&[bx], plane, true);
+    let a = w.axis([h, 0.0, 0.0], cap_axis, cap_ref);
+    let sphere = w.add(format!("SPHERICAL_SURFACE('',#{a},{})", real(r)));
+    let o = w.oe(top, true);
+    let bx = w.bound(&[o], true, true);
+    let cap = w.face(&[bx], sphere, true);
+    let shell = closed_shell(&mut w, &[wall, base, cap]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('rod',#{shell})"));
+    w.file(&[solid])
+}
+
+fn check_cap(axis: V, reference: V) -> Result<(), String> {
+    let (r, h) = (1.0, 25.0);
+    let want_v = PI * r * r * h + 2.0 / 3.0 * PI * r * r * r;
+    let want_a = 2.0 * PI * r * h + 3.0 * PI * r * r;
+    let s = try_built(&capped_rod(r, h, axis, reference))
+        .map_err(|e| format!("{axis:?} {reference:?}: {e} ({})", e.name()))?;
+    assert_eq!(s.kind, SolidOrSheet::Solid);
+    assert!(
+        (vol(&s) - want_v).abs() < 1e-6 * want_v,
+        "{axis:?} {reference:?}: {} against {want_v}",
+        vol(&s)
+    );
+    assert!(
+        (sheet_area(&s) - want_a).abs() < 1e-6 * want_a,
+        "{axis:?} {reference:?}: {} against {want_a}",
+        sheet_area(&s)
+    );
+    Ok(())
+}
+
+/// The sphere's axis along the rod: the rim is the sphere's equator and clears both poles, but
+/// the cap's one loop winds round the sphere's axis with no seam edge in the file, so the build
+/// waits by name (adding the seam is a change to the file's topology; 74 section 29.8 leaves
+/// open whose it is).
+#[test]
+fn a_half_sphere_cap_whose_rim_clears_the_poles_waits_for_a_seam() {
+    let (x, z, y) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]);
+    for (axis, reference) in [(x, z), (x, y), ([-1.0, 0.0, 0.0], z), ([-1.0, 0.0, 0.0], y)] {
+        let e = try_built(&capped_rod(1.0, 25.0, axis, reference)).unwrap_err();
+        assert!(
+            matches!(
+                e,
+                BuildError::Pending {
+                    waits: Waits::Seamless,
+                    ..
+                }
+            ),
+            "{axis:?} {reference:?}: {e:?}"
+        );
+    }
+}
+
+/// The sphere's axis across the rod: the rim is a great circle through both poles, and the
+/// build refuses the cap (`BuildError::Pcurve`, "crosses a pole: split it there"), though the
+/// file is a valid hemisphere on a rod (the pin splits the two edges at the poles). The truth
+/// is the volume and area of the rod plus half a ball in each frame.
+#[test]
+#[ignore = "BuildError::Pcurve: an edge through a sphere's pole is refused, not split (TP-step-a finding)"]
+fn a_half_sphere_cap_is_half_a_ball_when_its_rim_runs_through_both_poles() {
+    let (x, z, y) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]);
+    for (axis, reference) in [(z, x), (y, x), (z, y)] {
+        check_cap(axis, reference).unwrap();
+    }
+}
+
+/// A sphere bounded by two `VERTEX_LOOP`s at its poles: the build needs an edge at each pole
+/// and a seam between them, the pin adds both, and adding them is a change to the file's
+/// topology, so the face waits by name (the cone's apex waits the same way).
+#[test]
+fn a_ball_bounded_by_vertex_loops_at_its_poles_waits() {
+    let mut w = W::default();
+    let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let sphere = w.add(format!("SPHERICAL_SURFACE('',#{a},5.)"));
+    let (n, s_) = (w.vertex([0.0, 0.0, 5.0]), w.vertex([0.0, 0.0, -5.0]));
+    let (ln, ls) = (
+        w.add(format!("VERTEX_LOOP('',#{n})")),
+        w.add(format!("VERTEX_LOOP('',#{s_})")),
+    );
+    let (bn, bs) = (
+        w.add(format!("FACE_OUTER_BOUND('',#{ln},.T.)")),
+        w.add(format!("FACE_BOUND('',#{ls},.T.)")),
+    );
+    let face = w.face(&[bn, bs], sphere, true);
+    let shell = closed_shell(&mut w, &[face]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('ball',#{shell})"));
+    let e = try_built(&w.file(&[solid])).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            BuildError::Pending {
+                waits: Waits::VertexLoop,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+}
+
+/// A band round an axis whose two rims are circles and which has no seam edge: the build
+/// does not add the seam (the file's topology is the file's), so the face waits by name.
+#[test]
+fn a_band_round_its_axis_with_no_seam_edge_waits() {
+    let mut w = W::default();
+    let c = cylinder(&mut w, [0.0, 0.0], 3.0, [0.0, 5.0]);
+    // The side face bounded by the two circles alone.
+    let (b, t) = (w.oe(c.circles[0], true), w.oe(c.circles[1], false));
+    let (bound_b, bound_t) = (w.bound(&[b], true, true), w.bound(&[t], false, true));
+    let wall = w.face(&[bound_b, bound_t], c.surface, true);
+    let ob = w.oe(c.circles[0], false);
+    let bottom_bound = w.bound(&[ob], true, true);
+    let bottom_plane = w.plane([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let bottom = w.face(&[bottom_bound], bottom_plane, false);
+    let ot = w.oe(c.circles[1], true);
+    let top_bound = w.bound(&[ot], true, true);
+    let top_plane = w.plane([0.0, 0.0, 5.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let top = w.face(&[top_bound], top_plane, true);
+    let shell = closed_shell(&mut w, &[bottom, wall, top]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+    let e = try_built(&w.file(&[solid])).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            BuildError::Pending {
+                waits: Waits::Seamless,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+}
+
+/// A circle written between two vertices at one point is not closed on one vertex: the
+/// build does not join them (74 §29.3), so the loops through it do not close and the body is
+/// refused with a typed cause, never built open.
+#[test]
+fn a_full_circle_between_two_vertices_at_one_point_is_refused_not_joined() {
+    let mut w = W::default();
+    let (r, h) = (5.0, 10.0);
+    let p = |z: f64| [r, 0.0, z];
+    let (v0, v1) = (w.vertex(p(0.0)), w.vertex(p(h)));
+    let twin = w.vertex(p(0.0));
+    let circle = |w: &mut W, a: u64, b_: u64, z: f64| {
+        let k = w.circle([0.0, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], r);
+        w.add(format!("EDGE_CURVE('',#{a},#{b_},#{k},.T.)"))
+    };
+    let circles = [circle(&mut w, v0, twin, 0.0), circle(&mut w, v1, v1, h)];
+    let seam = w.line_edge((v0, p(0.0)), (v1, p(h)), true);
+    let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let surface = w.add(format!("CYLINDRICAL_SURFACE('',#{a},{})", real(r)));
+    let c = Cyl {
+        circles,
+        seam,
+        surface,
+    };
+    let wall = side(&mut w, &c, true);
+    let ob = w.oe(c.circles[0], false);
+    let bb = w.bound(&[ob], true, true);
+    let bp = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let bottom = w.face(&[bb], bp, false);
+    let ot = w.oe(c.circles[1], true);
+    let tb = w.bound(&[ot], true, true);
+    let tp = w.plane([0.0, 0.0, h], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let top = w.face(&[tb], tp, true);
+    let shell = closed_shell(&mut w, &[bottom, wall, top]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+    let e = try_built(&w.file(&[solid])).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            BuildError::Unfinished(_)
+                | BuildError::Degenerate { .. }
+                | BuildError::Malformed { .. }
+        ),
+        "{e:?}"
+    );
+}
+
+/// A cube file with one reference or kind spoilt at a time: each is a typed refusal (a body
+/// skipped with its reason, an unbuilt body with its cause, or an error of the whole file) and
+/// the unspoilt cube is the only body built; none panics.
+#[test]
+fn a_hostile_topology_is_a_typed_refusal_never_a_panic() {
+    let mut w = W::default();
+    let faces = box_faces(
+        &mut w,
+        [0.0; 3],
+        [10.0, 20.0, 30.0],
+        BoxStyle::default(),
+        &mut |_, _| Vec::new(),
+    );
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+    w.rep(&[solid], 1e-7, false);
+    let text = w.s.clone();
+    let imported = |t: &str| {
+        let ex = exchange(t);
+        let doc = Document::default();
+        let (settings, stop) = (Settings::new(), Stop::new());
+        let mut scratch = Scratch::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        import(&ex, &ReadOptions::default(), &mut cx).map(|i| i.built.len())
+    };
+    assert_eq!(imported(&text), Ok(1));
+    let first_id = |t: &str, head: &str| -> String {
+        t.split_once(head)
+            .unwrap()
+            .1
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect()
+    };
+    let cases: Vec<(&str, String)> = vec![
+        (
+            "missing shell",
+            text.replace("MANIFOLD_SOLID_BREP('',#", "MANIFOLD_SOLID_BREP('',#9999"),
+        ),
+        (
+            "missing face",
+            text.replacen("CLOSED_SHELL('',(#", "CLOSED_SHELL('',(#9999,#", 1),
+        ),
+        ("a face twice", {
+            let f = first_id(&text, "CLOSED_SHELL('',(#");
+            text.replacen("CLOSED_SHELL('',(#", &format!("CLOSED_SHELL('',(#{f},#"), 1)
+        }),
+        ("a face missing", {
+            let (head, rest) = text.split_once("CLOSED_SHELL('',(#").unwrap();
+            let (_, rest) = rest.split_once(',').unwrap();
+            format!("{head}CLOSED_SHELL('',({rest}")
+        }),
+        (
+            "a cycle of oriented faces",
+            format!("{text}#9000=ORIENTED_FACE('',*,#9000,.T.);").replacen(
+                "CLOSED_SHELL('',(#",
+                "CLOSED_SHELL('',(#9000,#",
+                1,
+            ),
+        ),
+        (
+            "a cycle of oriented edges",
+            format!("{text}#9000=ORIENTED_EDGE('',*,*,#9000,.T.);").replacen(
+                "EDGE_LOOP('',(#",
+                "EDGE_LOOP('',(#9000,#",
+                1,
+            ),
+        ),
+        ("an open loop", {
+            let (head, rest) = text.split_once("EDGE_LOOP('',(#").unwrap();
+            let (_, rest) = rest.split_once(',').unwrap();
+            format!("{head}EDGE_LOOP('',({rest}")
+        }),
+        (
+            "an unsupported vertex",
+            text.replacen("=VERTEX_POINT(", "=VERTEX_X(", 1),
+        ),
+        (
+            "an unsupported edge",
+            text.replacen("=EDGE_CURVE(", "=SUBEDGE(", 1),
+        ),
+        (
+            "a face on a hyperbola's plane",
+            text.replacen("PLANE('',", "HYPERBOLA('',", 1),
+        ),
+        ("a degenerate torus", {
+            let (head, rest) = text.split_once("PLANE('',#").unwrap();
+            let a: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            let (_, rest) = rest.split_once(')').unwrap();
+            format!("{head}DEGENERATE_TOROIDAL_SURFACE('',#{a},1.,2.,.T.){rest}")
+        }),
+        ("a non-boolean same_sense", {
+            let (head, rest) = text.split_once("ADVANCED_FACE(").unwrap();
+            format!(
+                "{head}ADVANCED_FACE({}",
+                rest.replacen(",.T.);", ",.U.);", 1)
+            )
+        }),
+        (
+            "an unsupported loop",
+            text.replacen("EDGE_LOOP(", "POLY_LOOP(", 1),
+        ),
+    ];
+    for (what, t) in &cases {
+        assert_ne!(t, &text, "{what}: the edit applied");
+        assert_ne!(imported(t), Ok(1), "{what}: still built a body");
+    }
+}
+
+/// The data section of a file of one cube, one cylinder and one cube with a void: the three
+/// bases the sweep below spoils, and the source of the check that a body read back from them
+/// passes the import check with nothing found.
+fn fuzz_bases() -> Vec<String> {
+    let none = &mut |_: &mut W, _: f64| Vec::new();
+    let mut bases = Vec::new();
+    let mut w = W::default();
+    let faces = box_faces(
+        &mut w,
+        [0.0; 3],
+        [10.0, 20.0, 30.0],
+        BoxStyle::default(),
+        none,
+    );
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('cube',#{shell})"));
+    w.rep(&[solid], 1e-7, false);
+    bases.push(w.s);
+    let mut w = W::default();
+    let solid = cylinder_body(&mut w, 5.0, 10.0);
+    w.rep(&[solid], 1e-7, false);
+    bases.push(w.s);
+    let mut w = W::default();
+    let outer = box_faces(&mut w, [0.0; 3], [10.0; 3], BoxStyle::default(), none);
+    let outer = closed_shell(&mut w, &outer);
+    let flip = BoxStyle {
+        flip_faces: true,
+        ..Default::default()
+    };
+    let inner = box_faces(&mut w, [4.0; 3], [6.0; 3], flip, none);
+    let inner = closed_shell(&mut w, &inner);
+    let void = w.add(format!("ORIENTED_CLOSED_SHELL('',*,#{inner},.F.)"));
+    let solid = w.add(format!("BREP_WITH_VOIDS('',#{outer},(#{void}))"));
+    w.rep(&[solid], 1e-7, false);
+    bases.push(w.s);
+    bases
+}
+
+/// Parse and import `data` as a file; whatever the file says, the answer is an `Ok` or a
+/// typed `Err`, never a panic. Returns the number of bodies built.
+fn import_text(data: &str) -> Option<usize> {
+    let t = format!(
+        "ISO-10303-21;\nHEADER;FILE_DESCRIPTION(('t'),'2;1');FILE_NAME('t','',(''),(''),'','','');\
+         FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));ENDSEC;\nDATA;\n{data}ENDSEC;\nEND-ISO-10303-21;\n"
+    );
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let ex = parse(&t).ok()?.exchange;
+        let doc = Document::default();
+        let (settings, stop) = (Settings::new(), Stop::new());
+        let mut scratch = Scratch::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        import(&ex, &ReadOptions::default(), &mut cx)
+            .ok()
+            .map(|i| i.built.len())
+    }));
+    outcome.unwrap_or_else(|_| panic!("a panic on:\n{t}"))
+}
+
+/// Every unspoilt base builds its one body with nothing found by the import check; then
+/// seeded changes (a digit, a number past any range, a line deleted or doubled, a reference
+/// moved to another entity) to each base are read and built without a panic.
+#[test]
+fn a_file_spoilt_at_random_is_a_typed_answer_never_a_panic() {
+    use scx_num::hash::Rng;
+    for base in fuzz_bases() {
+        assert_eq!(import_text(&base), Some(1));
+        let ex = exchange(&base);
+        let r = read(&ex, &ReadOptions::default()).unwrap();
+        let doc = Document::default();
+        let (settings, stop) = (Settings::new(), Stop::new());
+        let mut scratch = Scratch::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let got = build(&ex, &r.bodies[0], &mut cx).unwrap();
+        assert!(
+            got.findings.list.is_empty() && got.findings.undecided.is_empty(),
+            "{:?}",
+            got.findings
+        );
+        let lines: Vec<&str> = base.lines().collect();
+        let mut rng = Rng::new(0x57E9_0001);
+        let numbers = [
+            "1.E308", "-1.E308", "0.", "1.E-300", "-0.", "9.E9", "2.", "-1.",
+        ];
+        for _ in 0..250 {
+            let mut v: Vec<String> = lines.iter().map(|s| (*s).to_string()).collect();
+            for _ in 0..=(rng.next_u64() % 3) {
+                let i = (rng.next_u64() as usize) % v.len();
+                match rng.next_u64() % 5 {
+                    0 => {
+                        v.remove(i);
+                    }
+                    1 => {
+                        let dup = v[i].clone();
+                        v.insert(i, dup);
+                    }
+                    2 => {
+                        // One digit becomes another.
+                        let digits: Vec<usize> = v[i]
+                            .match_indices(|c: char| c.is_ascii_digit())
+                            .map(|(k, _)| k)
+                            .collect();
+                        if let Some(&k) =
+                            digits.get((rng.next_u64() as usize) % digits.len().max(1))
+                        {
+                            let d = char::from(b'0' + (rng.next_u64() % 10) as u8);
+                            v[i].replace_range(k..=k, &d.to_string());
+                        }
+                    }
+                    3 => {
+                        // The first real number of the line becomes an awkward one.
+                        if let Some(k) = v[i]
+                            .find(['(', ','])
+                            .and_then(|k| v[i][k..].find("0.").map(|j| j + k))
+                        {
+                            let end = v[i][k..].find([',', ')']).map_or(v[i].len(), |j| j + k);
+                            let n = numbers[(rng.next_u64() as usize) % numbers.len()];
+                            v[i].replace_range(k..end, n);
+                        }
+                    }
+                    _ => {
+                        // A reference moves to another entity.
+                        if let Some(k) = v[i]
+                            .find("=")
+                            .and_then(|k| v[i][k..].find('#').map(|j| j + k))
+                        {
+                            let end = v[i][k + 1..]
+                                .find(|c: char| !c.is_ascii_digit())
+                                .map_or(v[i].len(), |j| j + k + 1);
+                            let to = 1 + rng.next_u64() % (lines.len() as u64);
+                            v[i].replace_range(k..end, &format!("#{to}"));
+                        }
+                    }
+                }
+                if v.is_empty() {
+                    break;
+                }
+            }
+            let _ = import_text(&(v.join("\n") + "\n"));
+        }
+    }
+}
+
+/// An `ORIENTED_FACE` in a shell wraps a face and may reverse it: a sheet of one face of the
+/// unit cube, listed as the face and as an oriented face of either orientation, is the same
+/// sheet of area 1 (a closed form), whichever way the wrapper turns the face.
+#[test]
+#[ignore = "ORIENTED_FACE in a shell is a skipped body (Malformed, WrongType): not read (TP-step-a finding)"]
+fn a_shell_listing_an_oriented_face_reads_the_face_it_wraps() {
+    for wrapper in [None, Some(".T."), Some(".F.")] {
+        let mut w = W::default();
+        let none = &mut |_: &mut W, _: f64| Vec::new();
+        let faces = box_faces(&mut w, [0.0; 3], [1.0; 3], BoxStyle::default(), none);
+        let listed = match wrapper {
+            None => faces[0],
+            Some(o) => w.add(format!("ORIENTED_FACE('',*,#{},{o})", faces[0])),
+        };
+        let shell = w.add(format!("OPEN_SHELL('',(#{listed}))"));
+        let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
+        let s = try_built(&w.file(&[model]))
+            .unwrap_or_else(|e| panic!("{wrapper:?}: {e} ({})", e.name()));
+        assert_eq!(s.kind, SolidOrSheet::Sheet);
+        assert!(
+            (sheet_area(&s) - 1.0).abs() < 1e-9,
+            "{wrapper:?}: {}",
+            sheet_area(&s)
+        );
+    }
+}
+
+/// A wedge of a cylinder 10 mm in radius and 5 mm high, from -120 to 180 degrees, whose one top
+/// corner is written 8 um off the cylinder and 0.1 um low, under an uncertainty of 0.02 mm. The
+/// gap is inside the uncertainty, but the edge from that corner is a line 8 um skew to every
+/// ruling of the cylinder, so it has no closed-form pcurve there: the build waits by name for
+/// the step-5 pcurve fitter (`PcurveFit`, SP5) and builds nothing, never a pcurve by guess.
+#[test]
+fn a_line_a_hair_skew_to_its_cylinders_ruling_waits_for_the_pcurve_fit() {
+    let (r, h): (f64, f64) = (10.0, 5.0);
+    let (from, to) = (-2.0 * PI / 3.0, PI);
+    let (off, below, past) = (0.008, 1e-4, 1e-4);
+    let mut w = W::default();
+    let v = |w: &mut W, p: V| (w.vertex(p), p);
+    let on = |a: f64, rr: f64, z: f64| [rr * fmath::cos(a), rr * fmath::sin(a), z];
+    let (a0, a1) = (v(&mut w, [0.0; 3]), v(&mut w, [0.0, 0.0, h]));
+    let (p0, p1) = (v(&mut w, on(from, r, 0.0)), v(&mut w, on(from, r, h)));
+    let (q0, q1) = (
+        v(&mut w, on(to, r, 0.0)),
+        v(&mut w, on(to + past, r + off, h - below)),
+    );
+    let edge = |w: &mut W, a: (u64, V), b: (u64, V)| w.line_edge(a, b, true);
+    let (axis, e_p, e_q) = (
+        edge(&mut w, a0, a1),
+        edge(&mut w, p0, p1),
+        edge(&mut w, q0, q1),
+    );
+    let (r_pb, r_qb) = (edge(&mut w, a0, p0), edge(&mut w, a0, q0));
+    let (r_pt, r_qt) = (edge(&mut w, a1, p1), edge(&mut w, a1, q1));
+    let arc = |w: &mut W, a: (u64, V), b: (u64, V), z: f64| {
+        let c = w.circle([0.0, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], r);
+        w.add(format!("EDGE_CURVE('',#{},#{},#{c},.T.)", a.0, b.0))
+    };
+    let (arc_b, arc_t) = (arc(&mut w, p0, q0, 0.0), arc(&mut w, p1, q1, h));
+    let ax = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let cyl = w.add(format!("CYLINDRICAL_SURFACE('',#{ax},{})", real(r)));
+    let face = |w: &mut W, uses: &[(u64, bool)], surface: u64, same_sense: bool| {
+        let oes: Vec<u64> = uses.iter().map(|&(e, f)| w.oe(e, f)).collect();
+        let b = w.bound(&oes, true, true);
+        w.face(&[b], surface, same_sense)
+    };
+    let bottom = w.plane([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let top = w.plane([0.0, 0.0, h], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let side_q = w.plane(
+        [0.0; 3],
+        [-fmath::sin(to), fmath::cos(to), 0.0],
+        [fmath::cos(to), fmath::sin(to), 0.0],
+    );
+    let side_p = w.plane(
+        [0.0; 3],
+        [fmath::sin(from), -fmath::cos(from), 0.0],
+        [fmath::cos(from), fmath::sin(from), 0.0],
+    );
+    let faces = [
+        face(
+            &mut w,
+            &[(e_q, true), (arc_t, false), (e_p, false), (arc_b, true)],
+            cyl,
+            true,
+        ),
+        face(
+            &mut w,
+            &[(r_qb, true), (arc_b, false), (r_pb, false)],
+            bottom,
+            false,
+        ),
+        face(
+            &mut w,
+            &[(r_pt, true), (arc_t, true), (r_qt, false)],
+            top,
+            true,
+        ),
+        face(
+            &mut w,
+            &[(axis, true), (r_qt, true), (e_q, false), (r_qb, false)],
+            side_q,
+            true,
+        ),
+        face(
+            &mut w,
+            &[(r_pb, true), (e_p, true), (r_pt, false), (axis, false)],
+            side_p,
+            true,
+        ),
+    ];
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('wedge',#{shell})"));
+    let e = try_built(&w.file_in(&[solid], 2e-2, false)).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            BuildError::Pending {
+                waits: Waits::PcurveFit,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
+}
+
+/// A corner written 5 mm off the lines through it, under an uncertainty of 0.1 um, is not
+/// refused for its size: the build raises the vertex's accuracy to the certified gap, which
+/// encloses the 5 mm, records the raise, and notes that it is past the accuracy ratio.
+#[test]
+fn a_vertex_far_off_its_edges_is_raised_and_noted_not_refused() {
+    let off = 5.0;
+    let s = try_built(&cube(BoxStyle {
+        off_vertex: Some(off),
+        ..Default::default()
+    }))
+    .unwrap_or_else(|e| panic!("{e} ({})", e.name()));
+    let raised: Vec<_> = s.raised.iter().collect();
+    assert_eq!(raised.len(), 1, "{raised:?}");
+    assert!(
+        raised[0].after >= off && raised[0].after <= off + 1e-3,
+        "{:?}",
+        raised[0]
+    );
+    assert!(
+        s.notes.iter().any(|n| matches!(n, Note::PastRatio { .. })),
+        "{:?}",
+        s.notes
+    );
+}
