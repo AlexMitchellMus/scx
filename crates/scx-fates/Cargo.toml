@@ -11,10 +11,12 @@ publish.workspace = true
 [dependencies]
 scx-brep = { path = "../scx-brep" }
 scx-num = { path = "../scx-num" }
+scx-record = { path = "../scx-record" }
 
 [dev-dependencies]
 scx-boolean = { path = "../scx-boolean" }
 scx-make = { path = "../scx-make" }
+scx-planar = { path = "../scx-planar" }
 
 [lints]
 workspace = true

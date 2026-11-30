@@ -6,8 +6,8 @@
 use std::collections::BTreeMap;
 
 use scx_brep::{
-    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, RegionId, ShellId,
-    ShellRecord, VertexId, VertexRecord,
+    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, LoopRecord, RegionId,
+    ShellId, ShellRecord, VertexId, VertexRecord,
 };
 use scx_curve::{Curve, Line};
 use scx_make::Defect;
@@ -95,9 +95,19 @@ impl<'d> Writer<'d> {
         loops: &[Vec<(EdgeId, Sense)>],
     ) -> Result<FaceId, TaperError> {
         let records = self.draft.exact_loops(&surface, loops, self.doc)?;
+        self.face_records(surface, records)
+    }
+
+    /// The face on `surface` with loops whose pcurves the caller gives (a drafted wall's,
+    /// which `exact_loops` has no closed form on), the outside in front.
+    pub(crate) fn face_records(
+        &mut self,
+        surface: Surface,
+        loops: Vec<LoopRecord>,
+    ) -> Result<FaceId, TaperError> {
         Ok(self
             .draft
-            .add_face(FaceRecord::new(surface, self.sides, records))?)
+            .add_face(FaceRecord::new(surface, self.sides, loops))?)
     }
 
     pub(crate) fn finish(self) -> Result<Brep, TaperError> {

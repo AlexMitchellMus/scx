@@ -368,7 +368,7 @@ pub(super) fn range(b: &Bounded) -> Ivl {
 }
 
 /// `b` with its parameters exchanged (the error bound is unchanged: no arithmetic).
-fn transpose(b: &Bounded) -> Option<Bounded> {
+pub(super) fn transpose(b: &Bounded) -> Option<Bounded> {
     let (du, dv) = b.f.degrees();
     let c = b.f.coefficients();
     let mut out = Vec::with_capacity(c.len());
@@ -386,7 +386,7 @@ fn transpose(b: &Bounded) -> Option<Bounded> {
 /// The value at `t` of the 1D Bernstein polynomial `c` (de Casteljau). A vertex's bound
 /// relies on each level being one convex combination with at most three roundings
 /// (research 74 §53c).
-fn eval1(c: &[f64], t: f64) -> f64 {
+pub(super) fn eval1(c: &[f64], t: f64) -> f64 {
     eval1_in(c.iter().copied(), t, &mut Vec::new())
 }
 
@@ -484,7 +484,7 @@ fn row(b: &Bernstein2, i: usize) -> Vec<f64> {
 }
 
 /// The column `j` (fixed second parameter index).
-fn column(b: &Bernstein2, j: usize) -> Vec<f64> {
+pub(super) fn column(b: &Bernstein2, j: usize) -> Vec<f64> {
     let (_, dv) = b.degrees();
     b.coefficients()
         .iter()
@@ -496,7 +496,7 @@ fn column(b: &Bernstein2, j: usize) -> Vec<f64> {
 
 /// The 1D polynomial in the second parameter at first parameter `s`, each column by
 /// [`eval1`] (a vertex's bound relies on it: research 74 §53c).
-fn at_first(b: &Bernstein2, s: f64) -> Vec<f64> {
+pub(super) fn at_first(b: &Bernstein2, s: f64) -> Vec<f64> {
     let mut out = Vec::new();
     at_first_in(b, s, &mut out, &mut Vec::new());
     out

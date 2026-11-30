@@ -44,7 +44,7 @@ use scx_surface::Surface;
 use crate::binary::{Reader, Writer};
 use crate::error::{ReadCause, ReadError, WriteError};
 use crate::geom::{Record, put_all, put_sense, take_sense};
-use crate::tag::tags;
+use crate::tags;
 use crate::text::{TextReader, TextWriter};
 use crate::wire::{Magic, Sink, Source};
 

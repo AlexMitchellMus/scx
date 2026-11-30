@@ -4578,3 +4578,220 @@ every failure mode leaves the old answer, never a wrong touch.
   be re-stated as a touch under the ruling.
 - Option B of the ruling (the exact circle and its proved depth in the answer) is deferred
   until a consumer outside the Boolean needs it.
+
+## 38. SM6b as built (11-30)
+
+Second part of row SM6b. §22 (11-28) taught the survey to find an order-2 valley and refuse
+it as `Untraced`. This part answers tangent contacts on the field path (one side implicit,
+§14): a tangent curve as a branch with `Contact::Tangent`, and a touch at a pole of the net
+side as a `Touch`. Nodes, the survey path (B-spline against B-spline) and the poles of a
+survey stay refused (§38.6).
+
+### 38.1 What exists
+
+- `general/valley.rs` (new, private). `valley::piece` takes a piece whose trace stalled and
+  cuts it into dyadic squares, each of which is:
+  - a **valley square**, where one second partial of `sigma g` (`g_dd`, after orienting the
+    square) is proved at least `lambda > 0`, and `h = sigma g_d` is negative along `d = 0`
+    and positive along `d = 1` over a span `[u_a, u_b]`. Along each of those edges `h` is
+    either strictly of that sign or strictly monotone with one root (from its Bernstein
+    coefficients); the root cuts the span. Each column of `sigma g` in the span is then
+    strictly convex with its least point inside the square, so the floor `h = 0` is one
+    graph `d = t*(u)`, entering and leaving through any two edges;
+  - a square with no exact zero (`sigma g` signed past `exact W^k`), dropped;
+  - a **shoulder** (below);
+  - anything else is split, down to depth 14. A piece with a square at that depth, or with a
+    vertex deeper than the coincidence under a floor (a crossing, not a tangency), is
+    refused as before.
+- The floor is answered when it is proved within the coincidence along its whole length:
+  - vertices are placed on it by 64 bisection steps on `h`;
+  - each chord is bounded by `|phi| <= max(|g_i|, |g_i+1|) + |phi''| du^2 / 8`, with
+    `|phi''| <= |g_uu| + 2 |g_ud| |l'| + |g_dd| l'^2`;
+  - below the floor, the column minimum `m(u) >= g_i - h_i^2 / (2 lambda)` at each vertex,
+    and `|m''| <= |g_uu| + g_ud^2 / lambda` between vertices, so `m >= -coincident W^k`.
+    No pair of crossings deeper than the coincidence hides under the floor.
+  - Chords are also limited by the sag bar (half the tolerance) and at most 256 per square.
+- **A floor on an edge.** Where the tangency runs along a knot line of the net side, the
+  floor lies on the edge two pieces share. `h` is zero within its rounding along the whole
+  edge, and neither square sees a sign change. The square below the edge owns it: a square
+  answers a floor along its upper edge `d = 1` (its lower edge strict). A square whose lower
+  edge holds the floor is a shoulder. It is dropped once its least value, within
+  `err^2 / (2 lambda)` of that edge's, is proved above `-coincident W^k`, and split
+  otherwise. The exception is the net side's rim, where no square lies below: that square
+  answers the floor on its lower edge (`Margins::rim`). That exception does not apply when the
+  rim is *glued* to the opposite rim, which is the seam of a closed side. The test is three
+  evaluations along the square's edge: the two rims are within `tol` of each other there.
+  The square across the seam then answers the floor along its upper edge, by the ordinary
+  rule.
+- **Joining.** Neighbouring floors meet on a common edge, each end at its own root. They are
+  joined when one end lies within the other's slack, the stretch of the edge where the
+  convex column is proved within the coincidence:
+  `sigma g(d) <= g_e + |h_e| delta + G delta^2 / 2`. `valley::chains` links them into
+  chains. An end that joins nothing on an interior edge refuses the intersection at that
+  point (`Unresolved`).
+- `general/field.rs`, `trace`:
+  - a piece whose `trace_cell` stalls goes to `valley::piece`. Floors are kept, and `None`
+    leaves the stall's refusal;
+  - a piece whose only answer is touches is remembered. If `touches` then fails to make
+    them isolated contacts, those pieces are offered to `valley::piece` and their touches
+    are dropped. Otherwise the refusal stands;
+  - tangent chains go through the same `runs` and `branch` as transversal ones, with
+    `Contact::Tangent` (a new `contact` argument to `branch`);
+  - a chain whose image in space has no length (a floor along a pole's row, where the
+    whole row maps to one point) becomes a `Touch` there, deduplicated within `tol`;
+  - `branch` keeps a vertex only where it increases the running arc length
+    (`len + d > len`), so the knot vector strictly increases. Before, a chord shorter than
+    the rounding of the running length made a repeated knot. A 194k-vertex circle at
+    `tol = 1e-9` hit it (`KnotVector` multiplicity).
+- `zeros.rs`, `field.rs`: helpers made `pub(super)` for `valley.rs` (`column`, `eval1`,
+  `transpose`, `signed_past`, `Bounds::exact`). No public API change. The answer types
+  (`Contact::Tangent`, `Touch`) already existed.
+
+### 38.2 Sources
+
+- Patrikalakis and Maekawa, *Shape Interrogation for Computer Aided Design and
+  Manufacturing* (2002), ch. 5 (surface intersections, tangential intersections and
+  singular points) and ch. 6 (distance functions). The tangential curve as the minimum set
+  of a nonnegative distance function is the idea used here, in the squared/implicit form
+  `g = f(S)`.
+- Ye and Maekawa, "Differential geometry of intersection curves of two surfaces", CAGD 16
+  (1999). Tangential intersection curves and their order of contact. This is why an
+  order-2 contact has `g_dd > 0` across it (and why order 4, `g_dd = 0`, is left to §22's
+  flat-valley refusal).
+- Markot and Magedson, "Solutions of tangential surface and curve intersections", CAD 21
+  (1989). Tangential curves found as the critical set of an auxiliary function rather than
+  by marching `n_A x n_B`, which vanishes there.
+- Bajaj, Hoffmann, Lynch and Hopcroft, "Tracing surface intersections", CAGD 5 (1988).
+  Singular points of the intersection, and why a march through a node needs its own
+  analysis (the reason nodes stay Open, §38.6).
+- Farouki, "The characterization of parametric surface sections", CVGIP 33 (1986), and
+  Grandine and Klein, "A new approach to the surface intersection problem", CAGD 14
+  (1997). The algebraic and topological framing of `g = f(S(s,t))` on a B-spline net.
+- The pin, as a record. Its general intersector is SMLib behind FFI (`smlib/src/ssi.rs`):
+  it types curves `Tangent` or `NearTangent` and gives no bound on a tangent curve's depth.
+  Its lessons, that tangency is typed and that a near-tangent band is real, are kept. Its
+  method, marching within a tolerance, is not, because nothing proves that no crossing
+  pair hides inside the band.
+
+### 38.3 Decisions, for and against
+
+1. **A tangent curve is the floor of a convex column, proved square by square, not a
+   march.**
+   - For: the field path already has exact Bernstein forms of `g` per piece. Convexity
+     (`g_dd >= lambda`) plus a sign change of `g_d` across the square make the floor a
+     graph with a certified depth bound, using only coefficient tests that are deterministic
+     and independent of the budget. A march needs `n_A x n_B`, which is zero on the curve
+     (§21 decision 3).
+   - Against: squares are split until `g_dd` and the edge signs settle. This costs pieces
+     near the curve, and at tight tolerances the sag-limited chords are very short
+     (§38.5).
+   - Adversarial: could a floor be answered where the surfaces actually cross twice, close
+     together? Only if the column minimum is below `-coincident W^k` somewhere. The `m(u)`
+     bound (vertex value minus `h^2 / 2 lambda`, plus `|m''|` between) is a lower bound on
+     the true minimum, so a deeper pair is a vertex past `-cW` or an unsettled chord, and
+     either refuses. Could a near miss with no exact zero be answered as tangent? A piece
+     with no floor and no shoulder returns `None` and its refusal stands. This was found by
+     a test: a 9e-13 gap first came back empty, now refused (`apart.rs`).
+2. **A floor on a shared edge belongs to the square below.**
+   - For: exactly one square answers it, so it is never doubled or lost, and it is
+     deterministic. The shoulder's drop is a proof (its least value is above `-cW`), not a
+     guess.
+   - Against: a shoulder that cannot be proved splits to the depth limit and refuses. The
+     rim exception is one more rule.
+   - Adversarial: the cylinder and torus cases put the tangency exactly on a quarter-arc
+     knot line of the B-spline (`net` and `swapped` forms), and both pass with one branch
+     or a full circle.
+   - Adversarial, and a bug found by it: on a closed side the net's two rims are one curve
+     in space. The corpus case `c2_cones_tangent_ruling` (two cones on a common apex,
+     tangent along a ruling on the B-spline's seam) first came back with the line twice
+     (`WRONG TOPOLOGY`, 2 branches for 1): the lower rim's exception and the upper rim's
+     ordinary rule both answered it. The rim exception now skips a glued rim. The
+     cylinder test gained a seam case (`x` along `-z`), and the corpus case passes.
+3. **A floor of zero length in space is a touch.**
+   - For: at a sphere's pole the whole parameter row maps to one point, so the "curve" is a
+     point contact, and `Touch` is the true answer.
+   - Against: a floor that is genuinely tiny but not degenerate (shorter than the running
+     length's rounding) would also become a touch. That is within the resolution, the same
+     as the closed forms' thin-lens rule (§37).
+4. **No new difftest entry.** The pin's comparable function is SMLib's general SSI. No
+   difftest compares scx's general intersector with it; the corpus (SM10) is that
+   comparison and is scored against truth. A tangent curve's fingerprint against an
+   uncertified march would compare with the pin, not truth. The truth tests below take its
+   place. `t_ssi` (closed forms) is run unchanged.
+
+### 38.4 Tests
+
+`tests/tangent.rs` (new). Each case is asked in three forms: the closed form as the
+implicit against the other's B-spline (`field`), the B-spline as the implicit side's
+partner the other way (`net`), and swapped. Each form is asked twice, and the `Debug` of
+both answers must be identical. Tolerance 1e-6, resolution 1e-9.
+- `sphere_touches_a_plane_at_a_point`: r = 2 on z = 2. One touch within 1e-3 of the pole,
+  no branches.
+- `cylinder_is_tangent_to_a_plane_along_a_line`: r = 1 about x on z = -1, asked twice:
+  with the line on a quarter-arc knot line, and with the line on the seam. Each gives one
+  `Tangent` branch, every vertex within its claim of the line, claim at most 2 tol, x span
+  exactly [-0.7, 1.3] (1e-9), and open ends.
+- `torus_is_tangent_to_a_plane_along_a_circle`: R 3, r 1 on z = 1. Every vertex within its
+  claim of the circle, total length 6 pi within 1e-4.
+- `nodes_are_refused_where_they_lie`: two equal cylinders (two ellipses through two nodes)
+  and the torus's bitangent plane (Villarceau circles). Each is refused `Unresolved` within
+  1e-3 of a node, deterministically. This pins the Open item, so a later change that
+  answers nodes must change this test on purpose.
+
+Changed tests in `general/tests/apart.rs`. Each now expects a stronger answer, on purpose:
+- `touching_and_crossing_pairs_are_never_dropped`. It proved that a touching or crossing
+  pair is never answered empty. Its box containment check gains a slack of
+  `8 EPSILON max_length`, because a tangent answer's points are net evaluations (the NURBS
+  sphere's pole evaluates at z = 3 + 1.3e-15). The claim it proves is unchanged.
+- `a_refusal_at_a_touch_names_the_touch`. It proved that a refusal at a touch names the
+  touch. The first case (analytic sphere against a plane at the pole) is now answered: one
+  touch within 1e-6 of (0, 0, 3) and no branches. The second case (two NURBS spheres, the
+  survey path) is still refused and still checked.
+- `the_sm0_truths...` parallel cylinders at e = 1.5 and 0.5. They proved these were
+  refused near the line of contact. They now expect `Tangent` branches within claim of the
+  line (1, 0, z), spanning z from -4 to 4.
+- `the_answer_is_deterministic_and_independent_of_the_budget` is unchanged. Its tangent
+  cases are now answered at tol 1e-9 instead of refused, which costs more time (§38.5).
+
+### 38.5 Measurements
+
+Work units (`Budget::used`, summed per `scx_ssi::intersect` call; scratch side-channel
+instrumentation, not committed), release, base `b5728186` against this branch.
+
+| Set | base | SM6b | Note |
+|---|---:|---:|---|
+| Corpus, 77 cases answered by both | 551,673 | 551,673 | the same work, case by case |
+| Corpus, 33 cases refused by both | 72,662 | 73,028 | +366 (+0.5%): the valley test before a refusal stands |
+| Corpus, 3 cases refused before, now passing | 159 | 83,430 | `c2_cones_tangent_ruling` 50,510, `c2n_parabcyl_plane` 5,783, `c2n_sphereN_in_cyl` 27,137 |
+| Corpus, total (113) | 624,494 | 708,131 | |
+| `tests/tangent.rs`, refused to answered | 442 | 484,608 | sphere 152,728, cylinder (both cases) 41,308, torus 290,572; three forms, two runs each |
+| `nodes_are_refused_where_they_lie` (still refused) | 49,952 | 50,406 | +0.9% |
+
+Corpus verdicts went from 73 pass, 32 refused, 8 failed to 76 pass, 29 refused, 8 failed. No
+verdict went down. The pin's crate passes 118 of 119, and the SMLib port 78. The table counts
+only `scx_ssi::intersect` calls. The crate's unit tests call the general path directly, so
+their work is not in it. The whole scx-ssi suite in debug takes 15.6 s
+on the build machine, where its longest test is
+`the_answer_is_deterministic_and_independent_of_the_budget`. On a loaded machine that test
+took about 35 s with this branch, against 13 to 18 s on base, because it answers tangent
+cases at tol 1e-9. The release-only failure of
+`march::every_branch_is_on_the_truth_and_covers_it` (`cylinders_perpendicular`, 1.18e-6) is the
+same on base and is not from this branch. The ignored `scx-boolean` `known_loops` gives 13
+failed on both.
+
+### 38.6 Open
+
+- **Nodes** (two equal cylinders, Villarceau circles). Still refused at the node,
+  deterministically (`nodes_are_refused_where_they_lie`). A node needs the two branches'
+  directions from the Hessian of `g` and a proof that only they leave it (Bajaj et al.).
+- **The survey path** (B-spline against B-spline). Its valleys are still refused
+  `Untraced` (§22). It has no implicit `g`, so valley squares would need the distance
+  function of the pair.
+- **Poles beyond a pole row.** A pole is handled where the whole row collapses to one
+  touch. A tangent curve that runs through a pole, and poles of the survey, are not.
+- **Cost at tight tolerance.** At tol 1e-9 the sag-limited chords are about 1e-4 mm (sag
+  scales as chord squared over radius), so an R = 3 circle takes about 194k vertices. That
+  is correct but heavy. A curve fitted with a certified bound (SM8) would replace the
+  chords.
+- **Order 4 and higher** (`g_dd = 0` along the curve). Still §22's flat-valley refusal
+  (`Singular`).
