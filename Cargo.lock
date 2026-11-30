@@ -638,6 +638,7 @@ dependencies = [
  "scx-brep",
  "scx-check",
  "scx-curve",
+ "scx-local",
  "scx-mass",
  "scx-num",
  "scx-nurbs",
@@ -688,6 +689,7 @@ dependencies = [
 name = "scx-brep"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "scx-curve",
  "scx-num",
  "scx-nurbs",
@@ -780,6 +782,16 @@ dependencies = [
  "scx-nurbs",
  "scx-planar",
  "scx-testkit",
+]
+
+[[package]]
+name = "scx-fates"
+version = "0.1.0"
+dependencies = [
+ "scx-boolean",
+ "scx-brep",
+ "scx-make",
+ "scx-num",
 ]
 
 [[package]]
