@@ -77,6 +77,16 @@ impl<I: Id, T> Table<I, T> {
         self.live
     }
 
+    /// How many live records.
+    pub(crate) const fn live(&self) -> usize {
+        self.live
+    }
+
+    /// Whether both tables share one copy of their records.
+    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.slots, &other.slots)
+    }
+
     /// How many slots, live or not: one past the highest id ever given.
     pub(crate) fn slots(&self) -> usize {
         self.slots.len()
