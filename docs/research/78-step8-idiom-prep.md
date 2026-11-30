@@ -5546,3 +5546,41 @@ Checks:
   round". It was left as is.
 - BL19 adds stored definitions (`Identified` grows) and BL4's certificate. `remove` could
   then check its chains.
+
+## TA5 as built (11-30)
+
+TA5 adds the tapered-extrusion family to `scx-difftest` as `tests/diff/t_taper.rs` (`scx-taper`
+joins the dev-dependencies; `pin_defects::taper` is the empty record list). It changes no library.
+
+**Cases (16).** Each states closed-form truths, never output of either side:
+- square frusta at 10, -10 and 30 degrees, a 6 x 3 rectangle, and circular frusta both ways, by the
+  prismatoid formula `h/6 (A0 + 4 Am + A1)` (exact for a section area quadratic in height);
+- a circle's cone (`pi r^2 h/3`, no end cap), the 3-4-5 triangle's pyramid (volume 2, inradius 1),
+  a 3 x 2 strip's ridge (7/3);
+- rounded outward corners by Steiner's formula `A h + P t h^2/2 + pi t^2 h^3/3` (rectangle, half disc);
+- the half disc under `Tangent` (integral of `pi r^2/2 + 2 r k z`, the pin's 6555.9139, derived)
+  and `Extend` (integral of the offset region's area);
+- the dumbbell just below its neck's closing height, `A0 H - P H^2/2 + 4 H^3/3`;
+- a square with a round hole and a descending span (scx alone: the pin's drafted extrude takes one
+  loop and has a direction, not a span).
+
+**Judged by the test.** Volume at 1e-6 on both sides; face counts (6, 10, 3, 2, 4, 5, 6, 7) against
+construction, and the faces `TaperFaces` names (walls, corners, caps) must equal the body's; the
+result contract, `scx_check::contract(.., Contacts::Refused)`, applied by the test since operations do
+not run it (04, 27 Nov); two builds equal in answer bits and in `scx_record::encode`. `t_taper_refusals`
+checks `WallsMeet` at height 0.5 with its point, and `AngleOutOfRange` at +-90 degrees, 2 rad, NaN.
+`t_taper_controls` checks that a wrong volume, a wrong face count and a pin volume off truth are caught.
+
+**Result.** 16 scx pass; the pin agrees with truth on 14 and on the 2 others has no entry; no pin
+findings, so `pin_defects::taper` stays empty (a stale entry would fail). Run time about 4 to 7 s.
+
+**Decisions.** (1) Truth by the prismatoid formula rather than the integral where the section area is
+quadratic, an independent form from `scx-taper`'s own tests' `rectangle_volume`. For: a different
+derivation; Against: two forms to keep. (2) No work rows: `extrude` keeps no counter and none is added.
+(3) Pin cases use `solidcore_ops::sweep::extrude` with `end cap` true and the pin's corner kinds
+(Curvature = Extend, Tangent, Round).
+
+**Work counts.** No library code touched: none added.
+
+**Open.** General-profile (TA3b) cases are not in the difftest: the pin has no general drafted
+extrude, and the ellipse build takes seconds at 1e-5. Multi-event tapers stay open as in TA2.

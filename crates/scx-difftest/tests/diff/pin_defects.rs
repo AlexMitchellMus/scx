@@ -5385,6 +5385,12 @@ pub fn sheet() -> Vec<PinDefect7> {
     vec![]
 }
 
+/// The pin's contradictions of truth, found by `t_taper`: the case and the quantity, as
+/// `PinDefect7`. An entry that covers no finding fails the run.
+pub fn taper() -> Vec<PinDefect7> {
+    vec![]
+}
+
 // ---- TV3b: the four truth-test defects scx fixed (research 83 §8) ------------------------
 
 type E1Ops = Option<(

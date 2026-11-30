@@ -1,0 +1,472 @@
+// Written for solidcorex. Apache-2.0.
+//! [`scx_planar::find_profiles`] (research 79 `SK3d`): the regions a drawing's lines and arcs
+//! bound equal the hand-built [`Region`]s, and the pin's `AS/profiles.rs` truths that assert
+//! geometry (a circle in a rectangle gives the rectangle with a hole and the disc; an outline
+//! of thousands of short segments is one profile; ends that miss are joined; a stray end that
+//! joins nothing cuts nothing; many islands are all found) are ported as closed forms. The
+//! pin's tests of its island cache, its edge limit, splines, text and ellipses test machinery
+//! this module does not have and are not ported.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::float_cmp
+)]
+
+use core::f64::consts::{PI, TAU};
+
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
+use scx_num::frame::Sense;
+use scx_num::hash::Rng;
+use scx_num::units::{Length, Resolution};
+use scx_num::vector2d::Point2;
+use scx_planar::{
+    Loop, Profile, Profiles, ProfilesError, Region, RegionBooleanError, Segment, find_profiles,
+};
+
+fn res(mm: f64) -> Resolution {
+    Resolution::new(Length::from_mm(mm)).unwrap()
+}
+
+fn p(x: f64, y: f64) -> Point2 {
+    Point2::new(x, y)
+}
+
+fn line(a: (f64, f64), b: (f64, f64)) -> Segment {
+    Segment::line(p(a.0, a.1), p(b.0, b.1))
+}
+
+fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<Segment> {
+    vec![
+        line((x0, y0), (x1, y0)),
+        line((x1, y0), (x1, y1)),
+        line((x1, y1), (x0, y1)),
+        line((x0, y1), (x0, y0)),
+    ]
+}
+
+fn circle(x: f64, y: f64, r: f64) -> Segment {
+    Segment::circle(p(x, y), r, Sense::Forward)
+}
+
+fn find_at(pieces: &[Segment], r: f64) -> Profiles {
+    find_profiles(pieces, res(r), &mut Budget::unlimited(), &Stop::new())
+        .unwrap_or_else(|e| panic!("{e}"))
+}
+
+fn find(pieces: &[Segment]) -> Vec<Profile> {
+    find_at(pieces, 1e-7).profiles
+}
+
+/// A loop's corner points (segment starts), sorted, with its signed area.
+fn corners(l: &Loop) -> (Vec<(i64, i64)>, f64) {
+    let mut c: Vec<(i64, i64)> = l
+        .segments()
+        .iter()
+        .map(|s| {
+            let q = s.start();
+            // Nanometre keys, so a rounding does not split a corner.
+            ((q.x * 1e6).round() as i64, (q.y * 1e6).round() as i64)
+        })
+        .collect();
+    c.sort_unstable();
+    (c, l.signed_area())
+}
+
+/// Whether two regions are the same loops (same corners and areas, any start, any order of
+/// holes), which a hand-built region and a found one are.
+fn same_region(a: &Region, b: &Region) -> bool {
+    let key = |r: &Region| {
+        let mut holes: Vec<_> = r.holes().iter().map(corners).collect();
+        holes.sort_by(|x, y| x.0.cmp(&y.0));
+        (corners(r.outer()), holes)
+    };
+    let (ka, kb) = (key(a), key(b));
+    let near = |x: f64, y: f64| (x - y).abs() <= 1e-9 * (1.0 + x.abs());
+    ka.0.0 == kb.0.0
+        && near(ka.0.1, kb.0.1)
+        && ka.1.len() == kb.1.len()
+        && ka
+            .1
+            .iter()
+            .zip(&kb.1)
+            .all(|(x, y)| x.0 == y.0 && near(x.1, y.1))
+}
+
+fn areas(ps: &[Profile]) -> Vec<f64> {
+    let mut a: Vec<f64> = ps.iter().map(|q| q.region.area()).collect();
+    a.sort_by(f64::total_cmp);
+    a
+}
+
+fn close(a: f64, b: f64, tol: f64) -> bool {
+    (a - b).abs() <= tol
+}
+
+#[test]
+fn a_closed_set_of_segments_gives_the_hand_built_regions() {
+    // Two squares, a triangle and a D (a line and a half circle), drawn as loose pieces.
+    let mut pieces = rect(0.0, 0.0, 10.0, 10.0);
+    pieces.extend(rect(20.0, 0.0, 30.0, 5.0));
+    pieces.extend([
+        line((40.0, 0.0), (50.0, 0.0)),
+        line((50.0, 0.0), (45.0, 8.0)),
+        line((45.0, 8.0), (40.0, 0.0)),
+    ]);
+    pieces.extend([
+        line((60.0, 0.0), (70.0, 0.0)),
+        Segment::arc(p(65.0, 0.0), p(70.0, 0.0), p(60.0, 0.0), Sense::Forward),
+    ]);
+    let r = res(1e-7);
+    let want = [
+        Region::new(rect(0.0, 0.0, 10.0, 10.0), vec![], r).unwrap(),
+        Region::new(rect(20.0, 0.0, 30.0, 5.0), vec![], r).unwrap(),
+        Region::new(
+            vec![
+                line((40.0, 0.0), (50.0, 0.0)),
+                line((50.0, 0.0), (45.0, 8.0)),
+                line((45.0, 8.0), (40.0, 0.0)),
+            ],
+            vec![],
+            r,
+        )
+        .unwrap(),
+        Region::new(
+            vec![
+                line((60.0, 0.0), (70.0, 0.0)),
+                Segment::arc(p(65.0, 0.0), p(70.0, 0.0), p(60.0, 0.0), Sense::Forward),
+            ],
+            vec![],
+            r,
+        )
+        .unwrap(),
+    ];
+    let got = find(&pieces);
+    assert_eq!(got.len(), 4);
+    for w in &want {
+        assert!(
+            got.iter().any(|g| same_region(&g.region, w)),
+            "no found region equals the hand-built one of area {}",
+            w.area()
+        );
+    }
+    // Every region is the closed form too: 100, 50, 40 and the half disc.
+    for want in [100.0, 50.0, 40.0, PI * 25.0 / 2.0] {
+        assert!(got.iter().any(|g| close(g.region.area(), want, 1e-9)));
+    }
+    assert!(
+        got.iter()
+            .any(|g| close(g.region.area(), PI * 25.0 / 2.0, 1e-9))
+    );
+}
+
+#[test]
+fn a_circle_in_a_rectangle_gives_the_rectangle_with_a_hole_and_the_disc() {
+    let mut pieces = rect(0.0, 0.0, 20.0, 20.0);
+    pieces.push(circle(10.0, 10.0, 4.0));
+    let got = find(&pieces);
+    assert_eq!(got.len(), 2);
+    let plate = got.iter().find(|g| !g.region.holes().is_empty()).unwrap();
+    let disc = got.iter().find(|g| g.region.holes().is_empty()).unwrap();
+    assert!(close(plate.region.area(), 400.0 - 16.0 * PI, 1e-9));
+    assert!(close(disc.region.area(), 16.0 * PI, 1e-9));
+    assert_eq!(plate.outer_pieces, vec![0, 1, 2, 3]);
+    assert_eq!(plate.hole_pieces, vec![vec![4]]);
+    assert_eq!(disc.outer_pieces, vec![4]);
+}
+
+#[test]
+fn concentric_circles_are_an_annulus_and_a_disc() {
+    let got = find(&[circle(0.0, 0.0, 10.0), circle(0.0, 0.0, 5.0)]);
+    assert_eq!(got.len(), 2);
+    let ring = got.iter().find(|g| !g.region.holes().is_empty()).unwrap();
+    assert!(close(ring.region.area(), 75.0 * PI, 1e-9));
+    assert_eq!(ring.outer_pieces, vec![0]);
+    assert_eq!(ring.hole_pieces, vec![vec![1]]);
+    // A line through them cuts every circle into bounded stretches, and the pieces tile.
+    let cut = find(&[
+        circle(0.0, 0.0, 10.0),
+        circle(0.0, 0.0, 5.0),
+        line((-12.0, 0.0), (12.0, 0.0)),
+    ]);
+    assert_eq!(cut.len(), 4, "two half discs, two half annuli");
+    assert!(close(
+        cut.iter().map(|g| g.region.area()).sum::<f64>(),
+        100.0 * PI,
+        1e-9
+    ));
+    assert!(cut.iter().all(|g| g.region.holes().is_empty()));
+}
+
+#[test]
+fn a_chord_through_a_circle_splits_it_into_the_two_segments() {
+    let (r, y) = (5.0, 2.0);
+    let got = find(&[circle(0.0, 0.0, r), line((-8.0, y), (8.0, y))]);
+    assert_eq!(got.len(), 2);
+    // The cap above the chord: r^2 (t - sin t) / 2 with t twice the angle from the axis.
+    let t = 2.0 * fmath::acos(y / r);
+    let cap = r * r * (t - fmath::sin(t)) / 2.0;
+    let a = areas(&got);
+    assert!(close(a[0], cap, 1e-9), "{a:?} cap {cap}");
+    assert!(close(a[1], PI * r * r - cap, 1e-9));
+    assert!(close(
+        got.iter().map(|g| g.region.area()).sum::<f64>(),
+        PI * r * r,
+        1e-9
+    ));
+    for g in &got {
+        assert_eq!(g.outer_pieces, vec![0, 1]);
+        assert_eq!(g.region.outer().segments().len(), 2);
+    }
+}
+
+#[test]
+fn a_dangling_line_a_stray_end_and_open_pieces_bound_nothing() {
+    let mut pieces = rect(0.0, 0.0, 10.0, 10.0);
+    // A spur out of a corner and one into the inside, and a stray end 5e-4 off the top.
+    pieces.push(line((10.0, 10.0), (15.0, 15.0)));
+    pieces.push(line((5.0, 0.0), (5.0, 4.0)));
+    pieces.push(line((5.0 + 5e-4, 10.0 + 5e-4), (5.0, 14.0)));
+    let got = find(&pieces);
+    assert_eq!(got.len(), 1);
+    assert!(close(got[0].region.area(), 100.0, 1e-9));
+    assert_eq!(
+        got[0].outer_pieces,
+        vec![0, 1, 2, 3],
+        "the spurs are not on the outline"
+    );
+    // An open path bounds nothing.
+    assert!(find(&[line((0.0, 0.0), (5.0, 0.0)), line((5.0, 0.0), (5.0, 5.0))]).is_empty());
+    assert!(find(&[]).is_empty());
+}
+
+#[test]
+fn ends_that_miss_are_joined_and_reported_and_a_tighter_resolution_does_not_join() {
+    let miss = 5e-5;
+    let tri = [
+        line((70.0, 0.0), (80.0, 0.0)),
+        line((80.0 + miss, 0.0), (75.0, 8.0)),
+        line((75.0, 8.0 + miss), (70.0, 0.0)),
+    ];
+    let loose = find_at(&tri, 1e-4);
+    assert_eq!(loose.profiles.len(), 1);
+    assert!(close(loose.profiles[0].region.area(), 40.0, 1e-3));
+    assert_eq!(loose.joins.len(), 3);
+    assert!(loose.joins.iter().all(|j| j.gap <= 1e-4));
+    assert!(find_at(&tri, 1e-7).profiles.is_empty());
+}
+
+#[test]
+fn a_rectangle_cut_by_a_line_next_to_a_stray_end_is_two_halves() {
+    // The pin's islands drawing: a line down the middle of a 10 square and another line
+    // starting 5e-4 off its corner, which joins nothing at the pin's 1e-4.
+    let mut pieces = rect(90.0, 0.0, 100.0, 10.0);
+    pieces.push(line((95.0, -5.0), (95.0, 15.0)));
+    pieces.push(line((95.0 + 5e-4, 10.0 + 5e-4), (105.0, 20.0)));
+    let got = find_at(&pieces, 1e-4).profiles;
+    assert_eq!(got.len(), 2);
+    assert!(areas(&got).iter().all(|a| close(*a, 50.0, 1e-9)));
+}
+
+#[test]
+fn an_outline_of_thousands_of_short_segments_is_one_profile_with_every_piece() {
+    let n = 3000;
+    let at = |k: usize| {
+        let a = TAU * (k % n) as f64 / n as f64;
+        (100.0 * fmath::cos(a), 100.0 * fmath::sin(a))
+    };
+    let pieces: Vec<Segment> = (0..n).map(|k| line(at(k), at(k + 1))).collect();
+    let got = find(&pieces);
+    assert_eq!(got.len(), 1, "one closed outline");
+    assert!(got[0].region.holes().is_empty());
+    assert_eq!(
+        got[0].outer_pieces.len(),
+        n,
+        "every segment is on the outline"
+    );
+}
+
+#[test]
+fn many_separate_islands_are_all_found() {
+    let mut pieces = Vec::new();
+    for k in 0..30 {
+        let x = f64::from(k) * 20.0;
+        pieces.extend(rect(x, 0.0, x + 10.0, 10.0));
+    }
+    let got = find(&pieces);
+    assert_eq!(got.len(), 30);
+    assert!(areas(&got).iter().all(|a| close(*a, 100.0, 1e-9)));
+}
+
+#[test]
+fn a_plate_with_circles_and_lines_through_them_tiles_exactly() {
+    // The pin's point-lookup drawing: a 110 x 90 plate, 8 x 5 circles of radius 4, and three
+    // lines through the centres of rows 0, 2 and 4.
+    let mut pieces = rect(-5.0, -5.0, 105.0, 85.0);
+    for i in 0..8 {
+        for j in 0..5 {
+            pieces.push(circle(
+                8.0 + 12.0 * f64::from(i),
+                6.0 + 11.0 * f64::from(j),
+                4.0,
+            ));
+        }
+    }
+    for j in 0..3 {
+        let y = 6.0 + 22.0 * f64::from(j);
+        pieces.push(line((-5.0, y), (105.0, y)));
+    }
+    let got = find(&pieces);
+    // Rows 0, 2 and 4 hold 16 halves each; rows 1 and 3 hold 16 whole discs; the plate is
+    // four strips (the three lines fall at y = 6, 28 and 50, so 4 strips).
+    assert_eq!(got.len(), 48 + 16 + 4, "{}", got.len());
+    let total: f64 = got.iter().map(|g| g.region.area()).sum();
+    assert!(close(total, 110.0 * 90.0, 1e-6), "{total}");
+}
+
+#[test]
+fn a_bridge_between_loops_is_dropped_and_the_nested_loop_becomes_a_hole() {
+    // Two squares joined by a line: two profiles, the bridge on neither.
+    let mut pieces = rect(0.0, 0.0, 10.0, 10.0);
+    pieces.extend(rect(20.0, 0.0, 30.0, 10.0));
+    pieces.push(line((10.0, 5.0), (20.0, 5.0)));
+    let got = find(&pieces);
+    assert_eq!(got.len(), 2);
+    assert!(got.iter().all(|g| !g.outer_pieces.contains(&8)));
+    // A square inside another, tied to it by a line: the outer with a hole, and the inner.
+    let mut nested = rect(0.0, 0.0, 20.0, 20.0);
+    nested.extend(rect(5.0, 5.0, 15.0, 15.0));
+    nested.push(line((5.0, 10.0), (0.0, 10.0)));
+    let got = find(&nested);
+    assert_eq!(got.len(), 2);
+    let a = areas(&got);
+    assert!(
+        close(a[0], 100.0, 1e-9) && close(a[1], 300.0, 1e-9),
+        "{a:?}"
+    );
+}
+
+#[test]
+fn duplicate_outlines_drawn_both_ways_keep_one_region_and_name_both_copies() {
+    // A lens of two arcs, drawn twice, the second copy reversed.
+    let (a, b) = (p(-3.0, 0.0), p(3.0, 0.0));
+    let up = Segment::arc(p(0.0, -4.0), b, a, Sense::Forward);
+    let down = Segment::arc(p(0.0, 4.0), a, b, Sense::Forward);
+    let got = find(&[up, down, up.reversed(), down.reversed()]);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].outer_pieces, vec![0, 1, 2, 3]);
+    // The lens: two segments of a circle of radius 5 over a chord of 6.
+    let t = 2.0 * fmath::asin(3.0 / 5.0);
+    let lens = 25.0 * (t - fmath::sin(t));
+    assert!(
+        close(got[0].region.area(), lens, 1e-9),
+        "{} vs {lens}",
+        got[0].region.area()
+    );
+}
+
+#[test]
+fn two_triangles_meeting_at_a_vertex_are_two_regions() {
+    let pieces = [
+        line((0.0, 0.0), (4.0, 4.0)),
+        line((4.0, 4.0), (4.0, 0.0)),
+        line((4.0, 0.0), (0.0, 0.0)),
+        line((4.0, 4.0), (8.0, 0.0)),
+        line((8.0, 0.0), (8.0, 8.0)),
+        line((8.0, 8.0), (4.0, 4.0)),
+    ];
+    let got = find(&pieces);
+    assert_eq!(got.len(), 2, "{}", got.len());
+    assert!(close(areas(&got)[0], 8.0, 1e-9));
+}
+
+#[test]
+fn a_line_ending_on_the_middle_of_a_side_cuts_it() {
+    let mut pieces = rect(0.0, 0.0, 10.0, 10.0);
+    pieces.push(line((0.0, 4.0), (10.0, 4.0)));
+    let got = find(&pieces);
+    assert_eq!(got.len(), 2);
+    let a = areas(&got);
+    assert!(close(a[0], 40.0, 1e-9) && close(a[1], 60.0, 1e-9));
+}
+
+#[test]
+fn circles_that_touch_at_a_point_are_refused_as_undecided_not_guessed() {
+    // The certified crossings cannot say whether two circles tangent within the resolution
+    // cross; the Boolean refuses them the same way (research 79 `SK3d`, Open).
+    let e = find_profiles(
+        &[circle(0.0, 0.0, 5.0), circle(2.0, 0.0, 3.0)],
+        res(1e-7),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap_err();
+    assert_eq!(e, ProfilesError::Arrangement(RegionBooleanError::Undecided));
+}
+
+#[test]
+fn the_pieces_order_and_directions_do_not_change_the_regions() {
+    let mut base = rect(0.0, 0.0, 20.0, 20.0);
+    base.push(circle(10.0, 10.0, 4.0));
+    base.push(line((-2.0, 8.0), (22.0, 8.0)));
+    base.push(Segment::arc(
+        p(30.0, 0.0),
+        p(35.0, 0.0),
+        p(25.0, 0.0),
+        Sense::Forward,
+    ));
+    base.push(line((25.0, 0.0), (35.0, 0.0)));
+    let want = find(&base);
+    let mut rng = Rng::new(7);
+    for _ in 0..20 {
+        let mut shuffled: Vec<Segment> = base.clone();
+        for i in (1..shuffled.len()).rev() {
+            let j = (rng.next_u64() % (i as u64 + 1)) as usize;
+            shuffled.swap(i, j);
+        }
+        for s in &mut shuffled {
+            if rng.next_u64().is_multiple_of(2) {
+                *s = s.reversed();
+            }
+        }
+        let got = find(&shuffled);
+        assert_eq!(got.len(), want.len());
+        for w in &want {
+            assert!(got.iter().any(|g| same_region(&g.region, &w.region)));
+        }
+    }
+}
+
+#[test]
+fn the_same_drawing_twice_gives_the_same_answer() {
+    let mut pieces = rect(0.0, 0.0, 20.0, 20.0);
+    pieces.push(circle(10.0, 10.0, 4.0));
+    pieces.push(line((-2.0, 8.0), (22.0, 8.0)));
+    let (a, b) = (find(&pieces), find(&pieces));
+    assert_eq!(a.len(), b.len());
+    for (x, y) in a.iter().zip(&b) {
+        assert_eq!(x.outer_pieces, y.outer_pieces);
+        assert_eq!(x.hole_pieces, y.hole_pieces);
+        assert_eq!(x.region.area().to_bits(), y.region.area().to_bits());
+    }
+}
+
+#[test]
+fn refusals_are_typed() {
+    let e = find_profiles(
+        &[line((0.0, 0.0), (f64::NAN, 1.0))],
+        res(1e-7),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap_err();
+    assert!(matches!(e, ProfilesError::Join(_)));
+    let cubic = Segment::cubic(p(0.0, 0.0), p(1.0, 2.0), p(2.0, 2.0), p(3.0, 0.0));
+    let e = find_profiles(&[cubic], res(1e-7), &mut Budget::unlimited(), &Stop::new()).unwrap_err();
+    assert_eq!(
+        e,
+        ProfilesError::Arrangement(RegionBooleanError::GeneralCurve)
+    );
+}
