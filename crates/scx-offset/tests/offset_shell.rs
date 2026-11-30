@@ -726,3 +726,244 @@ fn walls_that_just_meet_leave_the_body() {
     );
     assert_eq!(counts(&b), [6, 12, 8]);
 }
+
+// ---- a dome open across its seam and pole, written directly (research 74 §94, CO14b) ----
+
+/// The upper half of the ball of radius 5, turned about the frame's y axis, and its dome.
+fn half_ball() -> (Brep, Vec<FaceId>) {
+    let b = revolved(vec![
+        Segment::arc(p(0.0, 0.0), p(5.0, 0.0), p(0.0, 5.0), Sense::Forward),
+        Segment::line(p(0.0, 5.0), p(0.0, 0.0)),
+        Segment::line(p(0.0, 0.0), p(5.0, 0.0)),
+    ]);
+    let dome = b
+        .faces()
+        .filter(|f| matches!(f.surface(), scx_surface::Surface::Sphere(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    (b, dome)
+}
+
+#[test]
+fn a_half_ball_shelled_outward_open_at_its_dome() {
+    // The flat face moves t out and the dome stays: the shell is the slice of the ball of
+    // radius 5 between the flat face and its offset, pi (25 t - t^3 / 3). The dome's rim is
+    // the band between the two circles: the result keeps three faces, the seam narrowed to
+    // the band and no pole.
+    let (b, dome) = half_ball();
+    for t in [0.5, 1.0, 2.0] {
+        let s = held(
+            || shelled(&b, &dome, t).unwrap().body,
+            PI * (25.0 * t - t * t * t / 3.0),
+        );
+        assert_eq!(counts(&s), [3, 3, 2], "t = {t}");
+        assert!(
+            s.edges()
+                .all(|e| !matches!(e.shape(), scx_brep::EdgeShape::Collapsed)),
+            "t = {t}"
+        );
+    }
+}
+
+#[test]
+fn a_half_ball_shelled_inward_open_at_its_dome_keeps_its_band() {
+    // Inward the flat face moves 1 up, the dome stays: the shell is the slice 0 <= y <= 1,
+    // pi (25 - 1 / 3), the dome's rim the band above the moved face's circle.
+    let (b, dome) = half_ball();
+    let s = held(
+        || shelled(&b, &dome, -1.0).unwrap().body,
+        PI * (25.0 - 1.0 / 3.0),
+    );
+    assert_eq!(counts(&s), [3, 3, 2]);
+}
+
+// ---- offsets that change the topology (research 74 §94, CO13) ----
+
+/// The faces of `b` on a plane through `q` with its normal along an axis.
+fn plane_faces(b: &Brep, q: [f64; 3]) -> Vec<FaceId> {
+    let q = Point3::new(q[0], q[1], q[2]);
+    b.faces()
+        .filter(|f| match f.surface() {
+            scx_surface::Surface::Plane(pl) => {
+                (q - pl.frame().origin()).dot(pl.frame().z().as_vec()).abs() < 1e-9
+            }
+            _ => false,
+        })
+        .map(scx_brep::Face::id)
+        .collect()
+}
+
+/// The turned frustum, radius 6 at y = 0 to 3 at y = 4, bored by `bore` (zero: solid), every
+/// length times `s`.
+fn frustum(bore: f64, s: f64) -> Brep {
+    revolved(polygon(&[
+        [bore * s, 0.0],
+        [6.0 * s, 0.0],
+        [3.0 * s, 4.0 * s],
+        [bore * s, 4.0 * s],
+    ]))
+}
+
+#[test]
+fn a_bored_frustum_sealed_below_its_opening() {
+    // 80 pi of material. The cavity's meridian is the bore moved out to 2, the base up to 1
+    // and the cone in by 1 ((4 rho + 3 y) / 5 <= 19 / 5): the triangle (2, 1), (4, 1),
+    // (2, 11/3), below the open top. Area 8/3 about rho 8/3: 128 pi / 9 by Pappus.
+    for s in [1.0, 3.1] {
+        let b = frustum(1.0, s);
+        let top = plane_faces(&b, [0.0, 4.0 * s, 0.0]);
+        held(
+            || shelled(&b, &top, -s).unwrap().body,
+            (80.0 - 128.0 / 9.0) * PI * s * s * s,
+        );
+    }
+}
+
+#[test]
+fn a_frustum_whose_cavity_closes_past_its_apex() {
+    // 84 pi of material; the cone moved in by d is rho <= (24 - 5 d - 3 y) / 4.
+    let b = frustum(0.0, 1.0);
+    let top = plane_faces(&b, [0.0, 4.0, 0.0]);
+    let base = plane_faces(&b, [0.0, 0.0, 0.0]);
+    // Wall 2.7: the cavity is the cone of radius 0.6 from y = 2.7 to its apex at 3.5.
+    let cone = |r: f64, h: f64| PI * r * r * h / 3.0;
+    held(
+        || shelled(&b, &top, -2.7).unwrap().body,
+        84.0 * PI - cone(0.6, 0.8),
+    );
+    // The base open too: the cavity runs from below the base to the apex.
+    let both: Vec<FaceId> = top.iter().chain(&base).copied().collect();
+    held(
+        || shelled(&b, &both, -2.7).unwrap().body,
+        84.0 * PI - cone(2.625, 3.5),
+    );
+    // Wall 3.5: the moved cone's apex is below the moved base; no cavity, the body.
+    held(|| shelled(&b, &top, -3.5).unwrap().body, 84.0 * PI);
+}
+
+#[test]
+fn a_ball_whose_wall_seals_its_opening() {
+    // The ball of radius 5 below y = 4.5, open there: the cavity, the ball of radius 4,
+    // stays below the opening. The cap above 4.5 is pi h^2 (3 r - h) / 3 with h = 1/2.
+    let x = (25.0f64 - 4.5 * 4.5).sqrt();
+    let b = revolved(vec![
+        Segment::arc(p(0.0, 0.0), p(0.0, -5.0), p(x, 4.5), Sense::Forward),
+        Segment::line(p(x, 4.5), p(0.0, 4.5)),
+        Segment::line(p(0.0, 4.5), p(0.0, -5.0)),
+    ]);
+    let top = plane_faces(&b, [1.0, 4.5, 0.0]);
+    held(
+        || shelled(&b, &top, -1.0).unwrap().body,
+        500.0 * PI / 3.0 - PI * 0.25 * 14.5 / 3.0 - 256.0 * PI / 3.0,
+    );
+}
+
+#[test]
+fn a_half_torus_open_at_its_ends() {
+    // Tube radius 2 about the circle of radius 6, half a turn, both ends open, wall 1/2:
+    // half of 2 pi 6 times pi (4 - 9/4). (The tube profiled as two arcs reaches the same
+    // cavity, but the Boolean that subtracts it refuses that body as a defect; research 74
+    // §94 Open.)
+    let region = Region::new(
+        vec![Segment::circle(p(6.0, 0.0), 2.0, Sense::Forward)],
+        vec![],
+        doc().resolution(),
+    )
+    .unwrap();
+    let b = scx_make::revolve(
+        &region,
+        &plain(),
+        Turn::Partial { from: 0.0, to: PI },
+        &doc(),
+    )
+    .unwrap()
+    .body;
+    let ends: Vec<FaceId> = b
+        .faces()
+        .filter(|f| matches!(f.surface(), scx_surface::Surface::Plane(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(ends.len(), 2);
+    held(
+        || shelled(&b, &ends, -0.5).unwrap().body,
+        6.0 * PI * PI * 1.75,
+    );
+}
+
+#[test]
+fn a_hole_whose_skin_merges_with_the_wall() {
+    // 20 x 20 x 10 bored along z by radius 3 at (15.5, 10), open at the top, wall 1: the
+    // cavity is [1, 19]^2 less the disc of radius 4, from z = 1 up. The disc reaches past
+    // x = 19 by the segment at distance 3.5: 16 acos(7/8) - 7 sqrt(15) / 4.
+    let m = block(20.0, 20.0, 10.0);
+    let tool = scx_make::cylinder(
+        &Frame::new(
+            Point3::new(15.5, 10.0, -1.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+        mm(3.0),
+        mm(12.0),
+        &doc(),
+    )
+    .unwrap()
+    .body;
+    let b =
+        with_cx(|cx| scx_boolean::boolean(&m.body, &tool, scx_boolean::BooleanOp::Subtract, cx))
+            .unwrap()
+            .body;
+    let top = plane_faces(&b, [2.0, 2.0, 10.0]);
+    let seg = 16.0 * scx_num::fmath::acos(7.0 / 8.0) - 7.0 * 15.0f64.sqrt() / 4.0;
+    let cavity = 9.0 * (324.0 - (16.0 * PI - seg));
+    held(
+        || shelled(&b, &top, -1.0).unwrap().body,
+        4000.0 - 90.0 * PI - cavity,
+    );
+}
+
+/// The L prism, z from 0 to 20, and its face at y = 5 (the step).
+fn l_step() -> (Brep, Vec<FaceId>) {
+    let region = Region::new(
+        polygon(&[
+            [0.0, 0.0],
+            [20.0, 0.0],
+            [20.0, 20.0],
+            [15.0, 20.0],
+            [15.0, 5.0],
+            [0.0, 5.0],
+        ]),
+        vec![],
+        doc().resolution(),
+    )
+    .unwrap();
+    let b = scx_make::extrude(
+        &region,
+        &plain(),
+        scx_make::Span::new(mm(0.0), mm(20.0)),
+        &doc(),
+    )
+    .unwrap()
+    .body;
+    let step = plane_faces(&b, [7.0, 5.0, 10.0]);
+    (b, step)
+}
+
+#[test]
+fn an_l_block_open_at_its_step() {
+    // 175 x 20 of material, the step (y = 5, x <= 15) open. Inward, wall 1: the cavity is
+    // the bar's [1, 19] x [1, 5] and the arm's [16, 19] x [5, 19], area 114, from z = 1 to
+    // 19, reaching through the step; the direct write's faces cross there and the Boolean
+    // gives the shell.
+    let (b, step) = l_step();
+    held(
+        || shelled(&b, &step, -1.0).unwrap().body,
+        3500.0 - 18.0 * (18.0 * 4.0 + 3.0 * 14.0),
+    );
+    // Outward, wall 1: the grown L, [-1, 21] x [-1, 5] and [14, 21] x [5, 21] (the step
+    // stays at y = 5), z from -1 to 21, less the body.
+    held(
+        || shelled(&b, &step, 1.0).unwrap().body,
+        22.0 * (22.0 * 6.0 + 7.0 * 16.0) - 3500.0,
+    );
+}
