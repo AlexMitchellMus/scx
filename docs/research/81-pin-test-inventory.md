@@ -5633,3 +5633,105 @@ the pin read for its placements and lessons (the interior-maximum case), never f
   that need a second look; `grid` and `tree` need the surface and curve trees.
 - `ByValueWithParameter` with equal values: a test that ties settle by the parameters.
 - `SideRecord` and the line solve that uses it, when the curve and surface crates build it.
+
+## 45. FX2 as built (11-30)
+
+Fix of §42 bug 1: untrim restored an analytic face to `Face::uv_box`, an enclosure of its loops'
+pcurves, so a quarter cone cut by a slanted plane came back with area 93.75 against the true
+84.58 (u overshot by about 0.02 at each end, from the interval form of the cut's pcurve through
+the cone's chart inverse).
+
+**Built.**
+- `Curve2::extent_over(lo, hi, tol) -> Option<Extent2d>` (new module `scx-curve/src/extent.rs`):
+  the box a plane curve's points over a range reach. Each side is a coordinate of a point of the
+  curve. Closed form for a line (its ends), a circle and an ellipse (a coordinate
+  `o + a cos t + b sin t` is stationary only at `atan2(b, a) + k pi`). Every other kind (parabola,
+  hyperbola, NURBS, the angle pcurves, `OnChart`) takes a certified branch and bound on
+  `enclose_jet_over`: a cell is dropped when its enclosure is within `tol` of the best value at a
+  point, or when its derivative's enclosure excludes 0 (its ends are evaluated), else halved and
+  its middle evaluated. A side that cannot be proved within 4096 cells or 60 halvings is the
+  largest enclosure left (a certified overshoot, never a cut); an enclosure that stays infinite
+  gives `None`.
+- `FaceRecord::uv_extent` and `Face::uv_extent`: where the loops bound the region from outside,
+  the union of every use's `extent_over` (points as themselves), with `tol = 1e-12` times the uv
+  box's largest coordinate (at least 1), met with `uv_box` (never wider). Otherwise (holes in the
+  whole domain, undecided sign) it is `uv_box`. Computed on each read, not cached.
+- `scx-local` untrim: one line, `view.uv_box()` to `view.uv_extent()` for an analytic surface.
+  `a_cone_face_cut_aslant_is_restored_to_its_span` is un-ignored and passes (rel < 1e-9).
+
+**Decision (proposed ruling): a new tight query, `uv_box` untouched.**
+- For: about 40 production callers use `uv_box` as an enclosure (inversion windows,
+  curve-on-surface and ray windows, cell roots, `range_along` bounds, the surface box over uv). It
+  is filled once per face in `Boundary::made`, the hot path of every Boolean, and seeded cells
+  promise the same bits as a fresh build. A tight search there would add cells to every face for
+  callers that cannot use them. Keeping the two apart also keeps the meanings apart: `uv_box`
+  encloses, `uv_extent` is attained.
+- Against: two queries with near names, so a caller could pick the wrong one. Both docs say
+  which one encloses. A certified tight side, rounded outward, would also be an enclosure, so
+  tightening `uv_box` would be sound. It would only be slower, and it would change the bits of
+  every caller's windows (difftest churn) for no correctness gain.
+- Adversarial check: is `uv_extent` safe for untrim when a side falls short of the truth by
+  `tol`? The restored face is a box of the surface. A shortfall of 1e-12 of scale trims a sliver
+  of the original face at most that thin, below the resolution in uv for any model coordinate.
+  Each side is attained (a vertex, a stationary angle, a sample), so a vertex extreme, the common
+  case, is exact. The cone gives u [0, 0.25000000000000006], v [-10, -4.4]. Pin: `loop_uv_span`
+  takes the outer loop's per-trim `calculate_tight_bounding_box`. We take every loop, which is the
+  same set for a valid face and keeps every hole that stays inside the restored box.
+
+**Callers of `uv_box` (production).** Every one wants an enclosure except untrim and, as an
+open question, bores:
+- scx-boolean: imprint_curves 414 (`curve_on_surface` window), geom 101 and cells 495 and build
+  127 (inversion domain), interference 449 (`range_along`), pinch 858 (cell search root), build 426
+  (two faces' boxes overlap), given 304 and contact 525 (curve windows), faceface 1413 (window).
+- scx-blend: trace 492 (period shift towards the window; either works), geom 718 (padded window).
+- scx-bodyq: rays 126, pick 233/363, reads 499 (ray windows), face_surface 64 (domain), side 174
+  (window), geom 59 (inversion), contact 517 (cell root), contact 1493 (`range_along` upper
+  bound), tight 590 (interior search domain), tight 837 (inversion hint). These use only a
+  middle or samples, so either works: flush 286, near 330, contact 1343, contact 1458.
+  recognize/bores 211 reads the v span as "the face's extent along its axis": it **wants the
+  tight extent**. A cylinder cut aslant reads its v overshoot (about 1e-14 measured on the
+  §42 cylinder, larger on cones and NURBS pcurves). Not changed here, because it is a
+  recognition change and needs its own truth test (Open).
+- scx-mesh distance 766, scx-repair rebuild 312 (restricts a NURBS surface to the box; an
+  enclosure keeps the face on it), scx-check cross 278, scx-hlr silhouette 378, freeform 611,
+  visibility 614/801: enclosure.
+- scx-brep cells 163 (surface box over uv, certified) and 228 (`spans_a_period`: an overshoot
+  only makes it conservative): enclosure.
+- scx-local untrim 158: **tight**, changed.
+- Tests (scx-brep, -make, -blend, -bodyq, -boolean, -check, -mass, -repair, -hlr) use it as a
+  sampling or conversion domain: either works, unchanged.
+
+**Work counts** (side-channel counters, removed).
+- `uv_box` and all its callers: the non-test code of `boundary.rs` is unchanged, so the added
+  work is 0.
+- New cost, untrim of an analytic face, one `uv_extent` per call:
+
+  | Case | Uses | Cells (one `enclose_jet_over` each) | Before: extent | After: extent |
+  |---|---|---|---|---|
+  | Cone cut aslant | 4 | 14 | u [-0.0199, 0.2597] | u [0, 0.25] v [-10, -4.4] |
+  | Cylinder cut aslant | 4 | 10 | u [-3.2e-14, 31.41592653589799] | u [0, 31.41592653589793] v [0, 15] |
+
+  Lines and conics cost no cells, only their end points and stationary angles.
+
+**Tests.**
+- Un-ignored: `a_cone_face_cut_aslant_is_restored_to_its_span`.
+- Added in `scx-curve` `extent::tests`: `a_line_reaches_its_ends`,
+  `a_tilted_ellipse_reaches_its_closed_form_span` (semi-axes 3 and 1 at 30°, ±sqrt(9c²+s²),
+  ±sqrt(9s²+c²); the enclosure overshoots by more than 0.1), and
+  `a_quadratic_nurbs_reaches_its_apex` (y = 4t(1-t) peaks at 1; over [0.6, 1] the span is 0.96
+  and 1.2).
+- Added in `scx-brep` `boundary::tests`: `an_ellipse_loop_extends_to_its_closed_form_span` (an
+  ellipse-pcurve face) and `a_nurbs_arch_extends_to_its_apex` (a NURBS-pcurve face, (2t, 4t-3t²),
+  apex 4/3 inside a part, where the enclosure passes it by more than 1e-3).
+
+**Sources.**
+- Our own `scx-bodyq` tight box (74 §2.3), the same drop-by-best and drop-by-monotone rules.
+- Interval branch and bound for global optimisation (Moore; Hansen and Walster).
+- The convex-hull property of NURBS (Piegl and Tiller §4), which `enclose_over` uses.
+- The pin's `loop_uv_span`, as above.
+
+**Open.**
+- `recognize/bores` should read `uv_extent` (needs its own test).
+- A NURBS pcurve of degree 3 or less, not rational, could take a closed form per span (the roots
+  of its derivative) in place of the search. It is not needed for correctness.
+- `uv_extent` is not memoised. It is cheap and only untrim calls it.
