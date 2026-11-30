@@ -34,7 +34,15 @@
 //! **Topology changes** (research 74 §94, `CO13`). Where the offset itself refuses with
 //! `TopologyChanges` or `ConePastApex`, an inward shell of a revolved or prism body that is
 //! the intersection of its faces' sides is built from its plane section (`regions`): the body
-//! less the closed faces' offset sides, by the Boolean. Anything else keeps the refusal.
+//! less the closed faces' offset sides, by the Boolean. A face's surface collapsing (a round
+//! the wall turns inside out) goes the same way, its convex rounds read by their support
+//! lines (research 74 §95, `CO12b`); a cavity that vanishes there keeps the refusal.
+//! Anything else keeps the refusal.
+//!
+//! **Rounded wall** ([`Join::Round`], research 74 §95, `CO17`). The rounded offset adds faces
+//! (tubes and balls where the offsets part), so the shell is always the Boolean of the body
+//! and the offset. Where the offset refuses for a change of topology or a collapse, a prism
+//! open only at its caps is shelled by its section's erosion (`regions`).
 //!
 //! The result passes the executive's gate (no loops crossing on a plane face, no two faces
 //! passing through each other), so a cavity reaching through the outside is
@@ -63,11 +71,10 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 
 use crate::error::{
-    JoinWhy, OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported,
-    ShellWhy,
+    OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, ShellWhy,
 };
 use crate::join::{Join, Offset, gate, offset_faces};
-use crate::regions::by_regions;
+use crate::regions::{Route, by_regions};
 
 /// The result kind of [`shell`]: nothing is skipped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,8 +141,7 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 /// - [`OffsetError::WallTooThin`] when the wall does not fit, with the room it has;
 ///   [`OffsetError::NoSolid`] when the cavity of a body that is not convex vanishes (the
 ///   room is not measured there);
-/// - [`OffsetError::Unsupported`]: [`ShellWhy`], [`Join::Round`] (not built for a shell),
-///   and every refusal of [`offset_faces`]
+/// - [`OffsetError::Unsupported`]: [`ShellWhy`], and every refusal of [`offset_faces`]
 ///   (`TopologyChanges` among them, also for a cavity that reaches the outside);
 /// - [`OffsetError::Exhausted`], [`OffsetError::Stopped`], [`OffsetError::Local`],
 ///   [`OffsetError::Defect`].
@@ -152,13 +158,6 @@ pub fn shell(
     }
     if body.resolution() != cx.doc.resolution() {
         return Err(OffsetError::OtherDocument);
-    }
-    // The wall is copied in with the body's topology; a rounded wall adds faces (OF4 Open).
-    if join == Join::Round {
-        return Err(OffsetError::Unsupported(OffsetUnsupported::Join {
-            edge: None,
-            why: JoinWhy::Round,
-        }));
     }
     let pair = pair(body)?;
     let mut opened: BTreeSet<FaceId> = BTreeSet::new();
@@ -193,8 +192,44 @@ pub fn shell(
         // The offsets change the topology (a wall sealing below an opening, a cone past
         // its apex): a body that is the intersection of its faces' sides is shelled in one
         // plane (research 74 §94, `CO13`); any other keeps the refusal.
+        // A rounded wall's cavity is the body's erosion: a prism's is its section's,
+        // whatever the offsets do to the topology (research 74 §95, `CO17`).
+        Err(e) if join == Join::Round => {
+            let route = if reshapes(&e) || collapses(&e) {
+                by_regions(body, &opened, t, Route::Erosion, cx)?
+            } else {
+                None
+            };
+            return route.ok_or_else(|| wall(e, thickness));
+        }
         Err(e) if reshapes(&e) => {
-            return match by_regions(body, &opened, t, cx)? {
+            return match by_regions(
+                body,
+                &opened,
+                t,
+                Route::Sides {
+                    empty_refuses: false,
+                },
+                cx,
+            )? {
+                Some(done) => Ok(done),
+                None => Err(wall(e, thickness)),
+            };
+        }
+        // A face's surface collapses (a round turned inside out): a body that is the
+        // intersection of its faces' sides, its rounds read by their support lines, drops
+        // the face; a cavity that vanishes keeps the wall's refusal (research 74 §95,
+        // `CO12b`).
+        Err(e) if collapses(&e) => {
+            return match by_regions(
+                body,
+                &opened,
+                t,
+                Route::Sides {
+                    empty_refuses: true,
+                },
+                cx,
+            )? {
                 Some(done) => Ok(done),
                 None => Err(wall(e, thickness)),
             };
@@ -202,6 +237,10 @@ pub fn shell(
         Err(e) => return Err(wall(e, thickness)),
     };
     let work = other.report.work;
+    // A rounded wall adds faces the direct writer does not copy: the Boolean takes it.
+    if join == Join::Round {
+        return by_boolean(body, &other, &opened, t, work, cx);
+    }
     let Some(rims) = direct(body, &other, &opened, t < 0.0) else {
         return by_boolean(body, &other, &opened, t, work, cx);
     };
@@ -544,6 +583,18 @@ fn reshapes(e: &OffsetError) -> bool {
             | OffsetError::Local(LocalError::Refused(LocalRefusal::Replace(
                 ReplaceRefusal::ConePastApex { .. }
             )))
+    )
+}
+
+/// Whether the offset's refusal is a face's surface collapsing (a round's radius, a
+/// cylinder's), which the plane reading may settle by dropping the face.
+const fn collapses(e: &OffsetError) -> bool {
+    matches!(
+        e,
+        OffsetError::Faces(OffsetFacesError::Face {
+            cause: OffsetSurfaceError::Collapses { .. },
+            ..
+        })
     )
 }
 

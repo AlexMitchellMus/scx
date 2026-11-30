@@ -23,8 +23,8 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{
-    Join, JoinWhy, OffsetError, OffsetFacesError, OffsetUnsupported, SheetWhy, Thicken,
-    offset_sheet, shell, thicken,
+    Join, OffsetError, OffsetFacesError, OffsetUnsupported, SheetWhy, Thicken, offset_sheet, shell,
+    thicken,
 };
 use scx_planar::{Region, Segment};
 
@@ -374,13 +374,6 @@ fn shell_refusals_are_typed() {
     assert!(matches!(
         shelled(&m.body, &[m.faces.top, m.faces.top], -1.0),
         Err(OffsetError::Faces(OffsetFacesError::Repeated { .. }))
-    ));
-    assert!(matches!(
-        with_cx(|cx| shell(&m.body, &[], mm(-1.0), Join::Round, cx)),
-        Err(OffsetError::Unsupported(OffsetUnsupported::Join {
-            why: JoinWhy::Round,
-            ..
-        }))
     ));
 }
 
@@ -965,5 +958,169 @@ fn an_l_block_open_at_its_step() {
     held(
         || shelled(&b, &step, 1.0).unwrap().body,
         22.0 * (22.0 * 6.0 + 7.0 * 16.0) - 3500.0,
+    );
+}
+
+// ---- convex rounds the wall turns inside out (research 74 §95, CO12b) ----
+
+/// The puck of radius 6 and height 4 turned about the frame's y axis, its outer bottom
+/// edge rounded by 1 and, with `top`, its outer top edge too.
+fn rounded_puck(top: bool) -> Brep {
+    let ccw = Sense::Forward;
+    let mut profile = vec![
+        Segment::line(p(0.0, 0.0), p(5.0, 0.0)),
+        Segment::arc(p(5.0, 1.0), p(5.0, 0.0), p(6.0, 1.0), ccw),
+    ];
+    if top {
+        profile.extend([
+            Segment::line(p(6.0, 1.0), p(6.0, 3.0)),
+            Segment::arc(p(5.0, 3.0), p(6.0, 3.0), p(5.0, 4.0), ccw),
+            Segment::line(p(5.0, 4.0), p(0.0, 4.0)),
+        ]);
+    } else {
+        profile.extend([
+            Segment::line(p(6.0, 1.0), p(6.0, 4.0)),
+            Segment::line(p(6.0, 4.0), p(0.0, 4.0)),
+        ]);
+    }
+    profile.push(Segment::line(p(0.0, 4.0), p(0.0, 0.0)));
+    revolved(profile)
+}
+
+/// The volume the unit round takes off a corner at radius 5 to 6: the unit square turned
+/// (centroid 5.5) less the quarter disc turned (centroid `5 + 4 / (3 pi)`), by Pappus.
+fn round_cut() -> f64 {
+    2.0 * PI * 5.5 - 2.0 * PI * (PI / 4.0) * (5.0 + 4.0 / (3.0 * PI))
+}
+
+#[test]
+fn a_rounded_puck_hollowed_past_its_rounds() {
+    // Wall 1.5, past both rounds of radius 1: they drop out and the cavity is the sharp
+    // cylinder rho <= 4.5, 1.5 <= y <= 2.5.
+    let b = rounded_puck(true);
+    let body = 144.0 * PI - 2.0 * round_cut();
+    held(
+        || {
+            with_cx(|cx| shell(&b, &[], mm(-1.5), Join::Extend, cx))
+                .unwrap()
+                .body
+        },
+        body - PI * 4.5 * 4.5,
+    );
+}
+
+#[test]
+fn a_puck_shelled_open_past_its_bottom_round() {
+    // Open at its top, wall 1.5: the cavity is rho <= 4.5 from y = 1.5 out through the top.
+    let b = rounded_puck(false);
+    let top = plane_faces(&b, [1.0, 4.0, 0.0]);
+    held(
+        || shelled(&b, &top, -1.5).unwrap().body,
+        144.0 * PI - round_cut() - PI * 4.5 * 4.5 * 2.5,
+    );
+}
+
+#[test]
+fn a_round_ending_on_the_opening_keeps_the_refusal() {
+    // Open at its top with the top edge rounded: the top round's lines would close the
+    // cavity across the opening, so the wall past it is refused by name.
+    let b = rounded_puck(true);
+    let top = plane_faces(&b, [1.0, 4.0, 0.0]);
+    let e = shelled(&b, &top, -1.5).unwrap_err();
+    assert!(
+        matches!(e, OffsetError::WallTooThin { face: Some(_), .. }),
+        "{e:?}"
+    );
+    // A wall past the whole puck has no cavity: refused, not the body.
+    let e = with_cx(|cx| shell(&b, &[], mm(-2.5), Join::Extend, cx)).unwrap_err();
+    assert!(matches!(e, OffsetError::WallTooThin { .. }), "{e:?}");
+}
+
+// ---- the rounded wall (research 74 §95, CO17) ----
+
+fn rounded_shell(b: &Brep, open: &[FaceId], t: f64) -> Brep {
+    with_cx(|cx| shell(b, open, mm(t), Join::Round, cx))
+        .unwrap()
+        .body
+}
+
+#[test]
+fn a_block_shelled_round_inward_is_its_sharp_shell() {
+    // Convex: the rounded offset inward meets at every edge, the cavity 28 x 18 x 8.
+    let m = block(30.0, 20.0, 10.0);
+    held(
+        || rounded_shell(&m.body, &[], -1.0),
+        6000.0 - 28.0 * 18.0 * 8.0,
+    );
+}
+
+#[test]
+fn a_box_shelled_round_outward_open_at_its_top() {
+    // 10 x 8 x 6 grown by 1 below its top: the ball's sum with the box, less the slab, the
+    // half cylinders and the balls above the top; 2 (ab + bc + ca) + pi (a + b + c) +
+    // 4 pi / 3, less ab + pi (a + b) / 2 + 2 pi / 3.
+    let m = block(10.0, 8.0, 6.0);
+    held(
+        || rounded_shell(&m.body, &[m.faces.top], 1.0),
+        296.0 + 15.0 * PI + 2.0 * PI / 3.0,
+    );
+}
+
+/// The L of legs 20 x 5 and 5 x 15, 8 high, and its top.
+fn l_prism() -> (Brep, Vec<FaceId>) {
+    let pts = [
+        [0.0, 0.0],
+        [20.0, 0.0],
+        [20.0, 5.0],
+        [5.0, 5.0],
+        [5.0, 15.0],
+        [0.0, 15.0],
+    ];
+    let region = Region::new(polygon(&pts), vec![], doc().resolution()).unwrap();
+    let span = scx_make::Span::new(mm(0.0), mm(8.0));
+    let m = scx_make::extrude(&region, &plain(), span, &doc()).unwrap();
+    (m.body, vec![m.faces.end])
+}
+
+#[test]
+fn an_l_block_shelled_round_open_at_its_top() {
+    // Wall 1: the cavity's section is the L moved in (84), its inner corner filled round
+    // about the L's (1 - pi / 4), from 1 up through the top: 1200 - 7 (85 - pi / 4).
+    let (b, top) = l_prism();
+    held(
+        || rounded_shell(&b, &top, -1.0),
+        1200.0 - 7.0 * (85.0 - PI / 4.0),
+    );
+}
+
+#[test]
+fn a_dumbbell_whose_neck_the_wall_fills() {
+    // Two 6 x 6 lobes joined by a neck 4 long and 2 wide, 6 high, open at the top, wall 1.5:
+    // the neck is narrower than the two walls, so the cavity is one pocket per lobe, each the
+    // square 3 x 3 and a bulge into the neck's mouth, outside the circles of radius 1.5 about
+    // the mouth's corners (below y = 2 the lobe's wall holds it to x <= 4.5): twice the
+    // integral over u in [0, 1] of 1.5 - sqrt(2.25 - u^2).
+    let pts = [
+        [0.0, 0.0],
+        [6.0, 0.0],
+        [6.0, 2.0],
+        [10.0, 2.0],
+        [10.0, 0.0],
+        [16.0, 0.0],
+        [16.0, 6.0],
+        [10.0, 6.0],
+        [10.0, 4.0],
+        [6.0, 4.0],
+        [6.0, 6.0],
+        [0.0, 6.0],
+    ];
+    let region = Region::new(polygon(&pts), vec![], doc().resolution()).unwrap();
+    let span = scx_make::Span::new(mm(0.0), mm(6.0));
+    let m = scx_make::extrude(&region, &plain(), span, &doc()).unwrap();
+    let prim = |u: f64| 0.5 * (u * (2.25 - u * u).sqrt() + 2.25 * scx_num::fmath::asin(u / 1.5));
+    let bulge = 2.0 * (1.5 - (prim(1.0) - prim(0.0)));
+    held(
+        || rounded_shell(&m.body, &[m.faces.end], -1.5),
+        80.0 * 6.0 - 2.0 * (9.0 + bulge) * 4.5,
     );
 }
