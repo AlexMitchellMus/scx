@@ -59,10 +59,10 @@ pub use pieces::{Candidates, Piece, PiecePair};
 pub use traced::{Branch, Certificate, End, Ends, Node, NodeKind, OnSurface, Rim, Touch, Traced};
 pub use zeros::{Interrupted, Stall, StallWhy, ZeroChain, trace_zeros};
 
+use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::units::{Accuracy, Length, Resolution};
-use scx_curve::Curve2;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_surface::Surface;
@@ -280,7 +280,7 @@ fn key(s: &Surface, e: &Extent2d) -> Vec<u64> {
     for i in 0..3 {
         for j in 0..3 {
             let (fu, fv) = (f64::from(i) / 2.0, f64::from(j) / 2.0);
-            let uv = scx_num::vector2d::Point2::new(
+            let uv = Point2::new(
                 e.x_min() + (e.x_max() - e.x_min()) * fu,
                 e.y_min() + (e.y_max() - e.y_min()) * fv,
             );

@@ -423,8 +423,8 @@ fn closed_forms_and_the_general_path_type_a_thin_cap_alike() {
 
 /// What the general path answers for a lens `depth` deep (by its closed form) with the
 /// coincidence `zone`: no curve and one touch within the zone of both surfaces when
-/// `depth <= zone`, one closed loop within it of both and no touch past it (04 11-30, SS4
-/// thin lens). `on` is each surface's distance from a point.
+/// `depth <= zone`, one loop (closed, or from a node back to it) within it of both and no
+/// touch past it (04 11-30, SS4 thin lens). `on` is each surface's distance from a point.
 fn typed_by_depth(
     got: &Traced,
     depth: f64,
@@ -446,7 +446,11 @@ fn typed_by_depth(
         let [c] = got.branches.as_slice() else {
             panic!("{what} {depth}: {}", show(got))
         };
-        assert_eq!(c.ends, general::Ends::Closed, "{what} {depth}");
+        let closes = match c.ends {
+            general::Ends::Closed => true,
+            general::Ends::Open { start, end } => start == end,
+        };
+        assert!(closes, "{what} {depth}: {:?}", c.ends);
         let t = c.curve.domain().min();
         let [x, y, z] = c.curve.point(t, scx_nurbs::Approach::Above).unwrap();
         let q = p(x, y, z);
@@ -519,13 +523,21 @@ fn the_field_path_types_a_lens_of_two_spheres_by_its_depth() {
 }
 
 /// A NURBS sphere against a NURBS plane (the survey and the march): the cap typed by its
-/// depth, the sphere turned so the cap lies on its equator.
+/// depth. The cap lies off the pieces' edges in both uv (the plane's frame is off the
+/// cap's middle, the sphere turned by angles no halving reaches), so the loop stays in one pair, whose proof bounds the lens's
+/// depth by the gap. A loop that crosses the pieces' edges stays traced (the next test).
 #[test]
 fn the_survey_types_a_nurbs_cap_by_its_depth() {
     let tol = 1e-6;
     let r = 3.0;
+    let (ca, sa, cb, sb) = (
+        fmath::cos(0.3),
+        fmath::sin(0.3),
+        fmath::cos(0.4),
+        fmath::sin(0.4),
+    );
     let s = sphere(
-        frame(p(0.0, 0.0, 0.0), v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0)),
+        frame(p(0.0, 0.0, 0.0), v(ca, 0.0, sa), v(-sa * cb, sb, ca * cb)),
         r,
         Sense::Forward,
         TURN,
@@ -536,7 +548,7 @@ fn the_survey_types_a_nurbs_cap_by_its_depth() {
         let height = r - k * tol;
         let depth = r - height;
         let pl = plane_side(
-            frame(p(0.0, 0.0, height), v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0)),
+            frame(p(0.1, 0.2, height), v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0)),
             [-1.0, 1.0],
             [-1.0, 1.0],
         );
@@ -546,6 +558,37 @@ fn the_survey_types_a_nurbs_cap_by_its_depth() {
         let on_plane = |q: Point3| (q.z - height).abs();
         typed_by_depth(&got, depth, tol, [&on_sphere, &on_plane], "nurbs cap");
     }
+}
+
+/// The residual case of the survey (research 73, "SS-align as built"): the same thin cap
+/// centred on the pieces' edges, so its loop leaves the pair whose proof bounds the lens.
+/// The edges' seeds trace it, and the loop is answered, not the touch it surrounds: the
+/// depth is not bounded across pairs, and the answer errs towards the trace.
+#[test]
+fn the_survey_keeps_a_thin_loop_that_leaves_its_pair_traced() {
+    let tol = 1e-6;
+    let r = 3.0;
+    let s = sphere(
+        frame(p(0.0, 0.0, 0.0), v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0)),
+        r,
+        Sense::Forward,
+        TURN,
+        [-PI / 2.0, PI / 2.0],
+    );
+    let ns = (nurbs_of(&s.surface, &s.extent), s.extent);
+    let pl = plane_side(
+        frame(
+            p(0.0, 0.0, r - 0.5 * tol),
+            v(0.0, 0.0, 1.0),
+            v(1.0, 0.0, 0.0),
+        ),
+        [-1.0, 1.0],
+        [-1.0, 1.0],
+    );
+    let np = (nurbs_of(&pl.surface, &pl.extent), pl.extent);
+    let got = run_general(&ns, &np, tol).unwrap();
+    assert_eq!(got.branches.len(), 1, "{:?}", got.touches);
+    assert!(got.touches.is_empty(), "{:?}", got.touches);
 }
 
 // ---------------------------------------------------------------- graphs touching a plane

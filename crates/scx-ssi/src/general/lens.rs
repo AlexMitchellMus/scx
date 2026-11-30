@@ -48,6 +48,9 @@ use crate::error::SsiError;
 /// leaves the loop traced.
 const LEVELS: u32 = 6;
 
+/// Newton steps towards the lens's deepest point.
+const NEWTON: usize = 8;
+
 /// Squares per loop past which the proof leaves the loop traced.
 const SQUARES: usize = 4096;
 
@@ -106,7 +109,7 @@ fn one(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Point2>, SsiError> {
-    let side = b.max_dimension();
+    let side = longer(&b);
     let Some(g_box) = (side > 0.0)
         .then(|| b.expanded(0.5 * side))
         .flatten()
@@ -190,7 +193,7 @@ fn one(
         }
         best = Some((sg.mid() / w.mid(), centroid));
     }
-    let floor = g_box.max_dimension() / f64::from(1_u32 << LEVELS);
+    let floor = longer(&g_box) / f64::from(1_u32 << LEVELS);
     let mut squares = 0_usize;
     for f in &fields {
         let mut stack = vec![(f.uv, f.g.clone(), f.wk.clone())];
@@ -218,7 +221,7 @@ fn one(
             if inner && best.is_none_or(|(d, _)| depth < d) {
                 best = Some((depth, mid));
             }
-            if rect.max_dimension() <= floor || squares >= SQUARES {
+            if longer(&rect) <= floor || squares >= SQUARES {
                 return Ok(None);
             }
             for (hu, hv) in [
@@ -243,7 +246,7 @@ fn one(
             }
         }
     }
-    Ok(best.map(|(_, uv)| uv))
+    Ok(best.map(|(_, uv)| deepest(&fields, uv, s, &g_box)))
 }
 
 /// `g`, `W^k` (each with its rounding) and the coincidence bound at `uv`, from the first
@@ -260,4 +263,45 @@ fn at(fields: &[Field], uv: Point2) -> Option<(Ivl, Ivl, f64)> {
         Ivl::new((v - e).lo, (v + e).hi)
     };
     Some((value(&f.g), value(&f.wk), f.c))
+}
+
+/// The longer side of a box.
+fn longer(b: &Extent2d) -> f64 {
+    let d = b.size();
+    d.x.max(d.y)
+}
+
+/// From `start`, a point of the lens, the stationary point of `s g` that Newton's method on
+/// its gradient reaches within `G` and its piece, while `s g` keeps falling: the lens's
+/// deepest point, where the closed forms answer a touch. `start` when the first step fails.
+/// (`W^k` is left out: the point is only chosen here, and placed and checked by the caller.)
+fn deepest(fields: &[Field], start: Point2, s: f64, g_box: &Extent2d) -> Point2 {
+    let Some(f) = fields.iter().find(|f| f.uv.contains_point(start, 0.0)) else {
+        return start;
+    };
+    let g = &f.g.f;
+    let (gu, gv) = (g.deriv_u(), g.deriv_v());
+    let (guu, guv, gvv) = (gu.deriv_u(), gu.deriv_v(), gv.deriv_v());
+    let (x0, y0) = (f.uv.x_min(), f.uv.y_min());
+    let (wx, wy) = (f.uv.x_length(), f.uv.y_length());
+    let to_uv = |(a, b): (f64, f64)| Point2::new(x0 + a * wx, y0 + b * wy);
+    let mut at = ((start.x - x0) / wx, (start.y - y0) / wy);
+    let mut low = s * g.eval(at.0, at.1);
+    for _ in 0..NEWTON {
+        let (u, v) = at;
+        let (p, q) = (gu.eval(u, v), gv.eval(u, v));
+        let (h11, h12, h22) = (guu.eval(u, v), guv.eval(u, v), gvv.eval(u, v));
+        let det = h11 * h22 - h12 * h12;
+        if det.is_nan() || det == 0.0 {
+            break;
+        }
+        let next = (u - (h22 * p - h12 * q) / det, v - (h11 * q - h12 * p) / det);
+        let inside = (0.0..=1.0).contains(&next.0) && (0.0..=1.0).contains(&next.1);
+        let value = s * g.eval(next.0, next.1);
+        if !inside || !g_box.contains_point(to_uv(next), 0.0) || value.is_nan() || value > low {
+            break;
+        }
+        (at, low) = (next, value);
+    }
+    to_uv(at)
 }
