@@ -14095,7 +14095,7 @@ Six cases now build, and none got worse:
 - General (non-revolution) NURBS poles.
 - A revolution group that is open, or that touches non-revolution faces, still runs the old route.
 
-## 105. MR1q as built (11-30)
+## 106. MR1q as built (11-30)
 
 Row MR1q (§85, §89): the brep-bench variants (`bbench --variants`, recipes rebuilt under a
 map and graded against truth times `s³` and `s²` at 1e-6) found 4 wrong `far` bodies and 7
@@ -14125,7 +14125,7 @@ in the bench's grade, and one class left for a ruling.
    1e-6 grade. Fix in the bench, not the kernel: the volume grade of a variant adds the
    map's rounding bound, `4 ε × max|coord of the result's box| × area` (as
    `scx_testkit::relations::Map::rounding`); the area grade is unchanged.
-4. Left for a ruling: `small-cube` / `small-cylinder-raised-a-hundredth-common` and
+4. Within the resolution (ruled MR1w, below): `small-cube` / `small-cylinder-raised-a-hundredth-common` and
    `-united`, and `boxes-a-hair-apart-united`, at x0.3 (dV 1e-2 on the small parts,
    2.6e-6 on the boxes). At 0.3 scale the hair gap (4.5e-6, 1.5e-5 × 0.3) is inside the
    default resolution, so the inputs *are* coincident at that resolution, and the sliver
@@ -14133,6 +14133,15 @@ in the bench's grade, and one class left for a ruling.
    bodies differ from truth by the gap times the face (common: `s³` against `s²(s − t)`),
    that is by less than the zone times the area. These are not kernel bugs; the bench's
    1e-6 grade does not know the resolution.
+
+**MR1w, ruled 11-30 (coordinator), for review.** CO8 stands: a sliver within the
+resolution joined to solid is kept, and no operation refuses it. bbench grades such a
+variant apart, `within`: off the 1e-6 grade, but its volume within the zone times the
+faces' area (the larger of truth's and the result's, times `s²`) of truth, plus the input
+rounding, where the untransformed case is graded built. The summary line counts it on its
+own (`built / refused / within / wrong`), neither correct nor wrong, and it is still listed
+as a variant finding, so nothing is hidden. A real error that small would land there too;
+it stays visible in the findings.
 
 **Decisions.**
 - Guard floor relative to the faces' size plus coordinate roundings. For: a sliver's
@@ -14168,6 +14177,14 @@ in the bench's grade, and one class left for a ruling.
 | far | 49/18/4 | 52/19/0 |
 | x0.3 | 50/14/7 | 50/16/5 |
 | x3 | 65/6/0 | 65/6/0 |
+
+After the MR1w grade and the merge of main 51a1f9f4, Boolean groups only (`bbench --no-pin
+--variants boolean tangent`; built/refused/within/wrong): far 41/16/0/0, x0.3 39/13/4/1,
+x3 51/6/0/0, turned and mirrored 46/11/0/0. The 4 within are the small cube and cylinder
+common and united. The 1 wrong is `boxes-a-hair-apart-united` x0.3 (dV 2.6e-6): its
+untransformed case now refuses `near_without_boundary`, so by the ruling it cannot be
+graded within; it is a body inside the resolution of a case that refuses in place, left
+for the coordinator.
 | turned | 57/14/0 | 57/14/0 |
 | mirrored | 57/14/0 | 57/14/0 |
 
@@ -14193,11 +14210,8 @@ difference of close floats, why the feet's offset carries only their own roundin
 pin's guard has no such check (pin reference only for the lens case).
 
 **Open.**
-- Cause 4 needs a ruling: grade variants with a resolution band (report "within
-  resolution" apart from wrong), or refuse coincident sub-resolution slivers in every
-  operation (against CO8's "joins solid, kept"). Proposed row MR1w.
 - Far mass precision: integrating about the body's centre rather than the origin would
-  shrink the far slack (§83.7). Proposed row MR1x.
+  shrink the far slack (§83.7). Row MR1x, open (not built).
 - Other variant findings, all refusals (not wrong), outside this row: viviani `ssi_pair`
   (all maps), tangent-tee `ssi_pair` (turned, mirrored, far), torus-slab far (MR1p),
   cube-turned-a-hair far `loose_span` (MR1o), small-cylinder-raised far `build`.

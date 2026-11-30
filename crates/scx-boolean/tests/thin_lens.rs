@@ -9,7 +9,7 @@
 //!
 //! The empty answers stay answers: `A - A`, disjoint `A ∩ B` and a cut that takes all.
 //!
-//! `MR1q` (74 §103): the same lens a million out is refused as in place, and a cube less a
+//! `MR1q` (74 §106): the same lens a million out is refused as in place, and a cube less a
 //! copy of itself raised by less than the resolution (stage 4 reads the faces coincident) is
 //! refused rather than returned empty.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -224,7 +224,7 @@ fn a_wall_thinned_to_the_resolution_at_a_touch_is_kept() {
 
 #[test]
 fn a_lens_a_million_out_is_refused_as_in_place() {
-    // MR1q (74 §103): the guard read the feet's offset against `1e-12` times the distance
+    // MR1q (74 §106): the guard read the feet's offset against `1e-12` times the distance
     // from the origin, so a million out the 1e-6 lens was "rounding" and came back empty.
     let doc = doc(1e-5);
     let d = 9.999_999;
@@ -260,7 +260,7 @@ fn cube_and_raised(s: f64, t: f64, doc: Document) -> (Brep, Brep) {
 
 #[test]
 fn a_cube_less_itself_raised_within_the_resolution_is_refused() {
-    // MR1q (74 §103): brep-bench `small-cube-raised-a-hundredth-cut` at 0.3 its size. The
+    // MR1q (74 §106): brep-bench `small-cube-raised-a-hundredth-cut` at 0.3 its size. The
     // copy's bottom stands 4.5e-6 over the cube's, within the 1e-5 resolution, so stage 4
     // finds the two coincident; the slab between them is all the cut keeps, and no body of
     // that resolution holds it. It was returned empty; it is refused by name.

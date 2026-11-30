@@ -23,7 +23,7 @@
 //!
 //! The map rounds every point it moves by up to `4 ε` of the largest coordinate it writes, so
 //! the moved input's own volume differs from `s³ V` by up to that times its area (`MR1q`,
-//! research 74 §103). The volume grade adds that bound; the area grade is unchanged. The
+//! research 74 §106). The volume grade adds that bound; the area grade is unchanged. The
 //! cases it decides are tiny parts far out, whose rounding is a larger share of their volume
 //! than the grade.
 
@@ -69,7 +69,7 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_make::{Span, block, cone, cylinder, extrude, sphere, torus};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2 as XP2;
 use scx_num::vector3d::{Point3 as XP3, Vec3 as XV3};
 use scx_testkit::analytic::Frame as TFrame;
@@ -750,6 +750,11 @@ enum Outcome {
     Built,
     Refused(String),
     Wrong(String),
+    /// A variant off the grade but whose volume is within the resolution times the faces'
+    /// area of the truth, where the case itself builds (`MR1w`, ruled 11-30): a sliver
+    /// thinner than the resolution joined to solid, kept as `CO8` rules. Counted on its own,
+    /// neither built nor wrong.
+    Within(String),
 }
 
 impl Outcome {
@@ -758,13 +763,14 @@ impl Outcome {
             Outcome::Built => "built",
             Outcome::Refused(_) => "refused",
             Outcome::Wrong(_) => "wrong",
+            Outcome::Within(_) => "within",
         }
     }
 
     fn detail(&self) -> String {
         match self {
             Outcome::Built => String::new(),
-            Outcome::Refused(s) | Outcome::Wrong(s) => s.clone(),
+            Outcome::Refused(s) | Outcome::Wrong(s) | Outcome::Within(s) => s.clone(),
         }
     }
 }
@@ -1042,7 +1048,17 @@ fn run() -> Result<(), String> {
             let v = match got {
                 Ok(((gv, ga), d)) => {
                     let slack = d * area * s * s;
-                    grade_within(Ok((gv, ga)), vol * s * s * s, area * s * s, slack)
+                    let (want_v, want_a) = (vol * s * s * s, area * s * s);
+                    match grade_within(Ok((gv, ga)), want_v, want_a, slack) {
+                        Outcome::Wrong(d)
+                            if scx == Outcome::Built
+                                && (gv - want_v).abs()
+                                    <= Resolution::DEFAULT.zone().mm() * want_a.max(ga) + slack =>
+                        {
+                            Outcome::Within(d)
+                        }
+                        o => o,
+                    }
                 }
                 Err(e) => grade(Err(e), vol, area),
             };
@@ -1110,9 +1126,10 @@ fn run() -> Result<(), String> {
     }
     for (m, t) in &by_map {
         println!(
-            "variant {m}: built {} refused {} wrong {}",
+            "variant {m}: built {} refused {} within {} wrong {}",
             n(t, "built"),
             n(t, "refused"),
+            n(t, "within"),
             n(t, "wrong")
         );
     }

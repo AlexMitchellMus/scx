@@ -10,7 +10,7 @@
 //!   [`BooleanRefusal::ThinnerThanResolution`]. A sliver that joins solid on one side (a union's
 //!   neck, a subtraction's dimple) is within the resolution of the result and passes; so does
 //!   a void sliver (a gap closed within the resolution). Faces stage 4 found coincident over a
-//!   patch are asked the same at a point of the patch (`MR1q`, 74 §103): a cube less a copy of
+//!   patch are asked the same at a point of the patch (`MR1q`, 74 §106): a cube less a copy of
 //!   itself raised by less than the resolution would otherwise lose the slab between them.
 //! - **A body enclosing no volume** ([`encloses_volume`]). Every solid region of a built
 //!   result must enclose a certified volume above the resolution's cube; a region whose
@@ -152,7 +152,7 @@ fn lost_sliver(
     // Below this `s` is the feet's rounding: relative to the faces' own size, plus a few
     // units in the last place of the coordinates the feet are written in. Not relative to
     // the distance from the origin, which read a lens 1e-6 thick a million out as rounding
-    // and lost it (`MR1q`, 74 §103).
+    // and lost it (`MR1q`, 74 §106).
     let size = [face_a.bounding_box(), face_b.bounding_box()]
         .into_iter()
         .flatten()
