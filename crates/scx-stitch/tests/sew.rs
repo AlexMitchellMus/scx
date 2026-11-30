@@ -81,7 +81,7 @@ fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
 
 fn assert_contract(b: &Brep, what: &str) {
     with_cx(|cx| {
-        contract(b, &*cx, Contacts::Refused).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        contract(b, &mut *cx, Contacts::Refused).unwrap_or_else(|e| panic!("{what}: {e:?}"));
     });
 }
 
@@ -343,7 +343,13 @@ fn sewn_loose_sheets_are_the_stitched_solid() {
             close(vol(b), v, &what);
             close(surface_area(b), a, &what);
         }
-        outward(b, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        outward(
+            b,
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
         assert_contract(b, &what);
         // The same bits as the stitch of the sheets, and of any order of them.
         let sheets = explode(&body, |_| false);
@@ -629,7 +635,13 @@ fn two_boxes_merge_into_one_box() {
     assert_eq!(counts(b), [2, 6, 12, 8]);
     close(vol(b), 2.0, "volume");
     close(surface_area(b), 10.0, "area");
-    outward(b, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    outward(
+        b,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     assert_contract(b, "merged");
     assert_eq!(m.report.faces.len(), 4);
     assert_eq!(m.report.edges.len(), 4);
@@ -673,7 +685,13 @@ fn a_subdivided_block_merges_back_to_six_faces() {
         assert_eq!(counts(out), [2, 6, 12, 8], "{what} {:?}", m.report);
         close(vol(out), vol(&b), &what);
         close(surface_area(out), surface_area(&b), &what);
-        outward(out, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        outward(
+            out,
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
         assert_contract(out, &what);
         if seed == 0 {
             close(vol(out), 1.0, &what);
@@ -705,7 +723,13 @@ fn merging_keeps_every_recipe_the_same_solid() {
         assert_eq!(out.regions().count(), b.regions().count(), "{what}");
         close(vol(out), vol(&b), &what);
         close(surface_area(out), surface_area(&b), &what);
-        outward(out, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        outward(
+            out,
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
         assert_contract(out, &what);
     }
 }

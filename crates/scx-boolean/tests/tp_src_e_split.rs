@@ -56,8 +56,8 @@ fn cut(
 fn sound(b: &Brep) {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
-    let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    scx_check::contract(b, &cx, scx_check::Contacts::Radial).unwrap();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    scx_check::contract(b, &mut cx, scx_check::Contacts::Radial).unwrap();
 }
 
 fn area(b: &Brep, f: FaceId) -> f64 {

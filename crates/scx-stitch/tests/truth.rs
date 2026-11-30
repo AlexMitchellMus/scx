@@ -91,13 +91,19 @@ fn same_solid(body: &Brep, truth: Truth, what: &str) -> Brep {
         close(vol(&b), v, what);
         close(surface_area(&b), a, what);
     }
-    outward(&b, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    outward(
+        &b,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     let doc = Document::default();
     let mut scratch = Scratch::new();
     let settings = Settings::new();
     let stop = Stop::new();
-    let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    contract(&b, &cx, Contacts::Refused).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    contract(&b, &mut cx, Contacts::Refused).unwrap_or_else(|e| panic!("{what}: {e:?}"));
     b
 }
 
@@ -256,7 +262,13 @@ fn a_sheet_just_inside_the_coincidence_stitches_and_just_outside_does_not() {
                     (v - vol(&body)).abs() <= 4e-5 * vol(&body).max(1.0),
                     "{what}: volume {v}"
                 );
-                outward(b, &mut Budget::unlimited(), &Stop::new()).unwrap();
+                outward(
+                    b,
+                    &mut Scratch::new(),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap();
             }
             // Outside: nothing of the moved sheet joins; as sheets it is the body less
             // the moved face's joins, and as a solid it is refused at an open edge.
@@ -501,7 +513,13 @@ fn a_cap_on_an_open_box_closes_it() {
     close(vol(&closed), 1000.0, "cap");
     close(surface_area(&closed), 600.0, "cap");
     assert_eq!(counts(&closed), counts(&block));
-    outward(&closed, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    outward(
+        &closed,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
 }
 
 /// Every use with a certified bound: its claim and bound, which the bound's accuracy is.
@@ -553,8 +571,8 @@ fn a_join_past_the_pcurve_tolerance_records_its_certified_gap() {
     let mut scratch = Scratch::new();
     let settings = Settings::new();
     let stop = Stop::new();
-    let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    contract(b, &cx, Contacts::Refused).unwrap();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    contract(b, &mut cx, Contacts::Refused).unwrap();
 }
 
 /// The truth the stitch owes (74 §4.4): a sheet 0.9 of the coincidence off stitches, for
@@ -574,8 +592,8 @@ fn a_sheet_at_nine_tenths_of_the_coincidence_stitches() {
             let mut scratch = Scratch::new();
             let settings = Settings::new();
             let stop = Stop::new();
-            let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            contract(b, &cx, Contacts::Refused).unwrap_or_else(|e| panic!("face {i}: {e:?}"));
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            contract(b, &mut cx, Contacts::Refused).unwrap_or_else(|e| panic!("face {i}: {e:?}"));
         }
     }
 }
@@ -595,9 +613,16 @@ fn checked(sheets: &[Brep], what: &str) -> scx_stitch::Stitched {
     let mut scratch = Scratch::new();
     let settings = Settings::new();
     let stop = Stop::new();
-    let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    contract(&out.done.body, &cx, Contacts::Refused).unwrap_or_else(|e| panic!("{what}: {e:?}"));
-    outward(&out.done.body, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    contract(&out.done.body, &mut cx, Contacts::Refused)
+        .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+    outward(
+        &out.done.body,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     out
 }
 
