@@ -3529,6 +3529,9 @@ volumes, as the pin's counts); the empty operand in every Boolean.
 3. `Defect(LooseSpan)` for the union of two cylinders 5 - eps apart, eps 1e-9 to 1e-7 (`parallel_holes_a_hair_less_than_tangent_cut_as_touching_whole`);
    the cuts of the plate by the same holes are exact for every eps tried.
 
+*Fixed by BO-defects (11-30, 75 §13.88).* The twins run. Bug 3 builds two solids. Bug 2 refuses `non_manifold`
+at every size. Bug 1 is the typed refusal `touch_spread` (a touch spread over more than the coincidence).
+
 **Work counts.** No library change, so none added. Test time (MEASURED, nextest, the optimised test profile on
 a 24-core machine): 26 tests in 3.3 s wall; the crossfire integral (16 million chord evaluations) is 1.5 s of it, the
 half-roll and bore tests under 0.7 s each.
