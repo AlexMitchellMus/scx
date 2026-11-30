@@ -13504,3 +13504,57 @@ Three constructors the offset group's bases lacked, in `scx-make`, and the two m
 **Checks.** `cargo fmt --check`, `clippy -p scx-make -p scx-bench --all-targets -D warnings`, nextest of all of `scx-make` (373 / 373), `xtask lint`, difftest groups `t_local` and `t_slice` (which build with `block` and `revolve`): see the tails in the hand-back.
 
 **Open.** Offset of a NURBS face through its poles (CO19/CO20's file) and of a procedural revolution (`Unsupported/Kind`, three cases now: the oblate spheroid and both cavity offsets); a cavity of an extruded or swept region, and several cavities in one body; faces with holes in `polyhedron`; a NURBS solid of more than one face or with a non-point end; the polyhedron's self-intersection check.
+
+## 101. CO10d as built (11-30)
+
+Recipes for the edit (53), draft (15), sweep (15) and loft (7) groups in `examples/bbench`, in `benches/common/edit_cases.rs` (the shell and offset slices' pattern: a case becomes a plan, both sides run on a 120 s thread, truth is the manifest's, a refusal keeps its name). Recipes only: no library source changed; `scx-bench` gains the `scx-local` dependency, and `shell_cases.rs` makes `scx_cut` and `pin_cut` `pub`.
+
+**Recipes.** A base from the description (a closed (rho, z) profile turned about z, with `rounded()` corners or arcs placed from the description's own numbers; a prism; a Boolean step; or a `blend_cases` plan where the round is the point: block edges, hole rims, the rim chain), the faces named by a point on each (or "every face that is not a plane" for rounds), then:
+- edit: `scx_local::delete_faces` (45 cases), `move_faces` with `Translate` (top face, riser, top with its round) or `Offset(-d)` (the two hole-widening cases). The pin has no delete-with-heal in `solidcore-ops` (`remove_faces` leaves a sheet), so edit runs scx only, except the two wall offsets, which run the pin's `offset_faces`.
+- draft: `scx_local::draft_faces` and the pin's `draft`, about the plane z = z0, pull +z (the parted cylinder drafts its lower half with pull -z; `box-outward` is the negative angle). The parted cylinder's side is two faces by a split profile.
+- sweep and loft: `scx_make::sweep` (plain, mitered by the path), `revolve` (a hollow square turned a quarter), `screw`, `loft`, `loft_rails` (four Bezier guides), scx only. A Boolean of two made bodies is named `boolean:`, never `base:`. A case that needs an operation scx lacks runs as a named refusal `Lacks:<what>`, never skipped.
+
+No recipe (3, `Lookup::No`): `domed-post-cap-turned-rounds-deleted`, `double-frustum-turned-rounds-deleted`, `turned-post-cone-turned-rounds-deleted`: the base is a union of a turned part and a blend whose rim and round are two edges and two faces; a turned profile makes one face, so the plain sibling cases stand for them.
+
+**Counts** (release; scx built / refused / wrong; pin the same where it runs):
+
+| group | cases | no recipe | scx | pin |
+|---|---|---|---|---|
+| edit | 53 | 3 | 27 / 22 / 1 | 1 / 1 / 0 (2 cases run) |
+| draft | 15 | 0 | 12 / 3 / 0 | 12 / 3 / 0 |
+| sweep | 15 | 0 | 8 / 7 / 0 | not run |
+| loft | 7 | 0 | 1 / 3 / 3 | not run |
+
+scx built: edit 27 (the plain rounds and bevels of prisms and turned solids, boss, hole, step, riser and top moves, both of `hole-widened`), draft 12 (every box, the boss, the tapered hole, the pocket, both rounded sides, the parted cylinder), sweep 8 (circle and square along an arc, 350 degrees too; duct elbow; mitered elbow, picture frame and pipe; twisted duct), loft 1 (slab on four guides). The draft pin agrees case for case: the three arms-close drafts are `OffsetRefused` for the pin and `Replace/GapDoesNotClose` for scx.
+
+**scx wrong (4), each a body the gate does not catch.**
+1. `edit/holes-widened-until-merged` (dV 9.2e-3, dA 2.6e-2): `move_faces` offsets both hole walls to radius 6 and the result keeps both full cylinders where the truth trims each inside the other hole; the pin refuses (`OffsetRefused`). A wrong answer where a refusal or the merged opening is right.
+2. `loft/square-to-octagon` (dV 3.1e-2, dA 1.2e-2), `square-to-round` and `-three-times-larger` (dV 3.6e-2, dA 1.1e-2): the two-section loft pairs the corners and sides its own way and skins them, where the truth's walls are four flat trapezoids and four triangles (the octagon) or tangent triangles and oblique cones (the round). Not isolated here: the pairing or the skin.
+
+**scx refusals, by cause (as the error names it), for the coordinator's rows, not fixed here.** 22 edit, 3 draft, 7 sweep, 3 loft:
+1. `Refused/Delete/GapDoesNotClose` (12): `delete_faces` where the neighbours' extensions do not meet or the gap needs a curved closing: the ring grooves (`shaft-ring-groove`, `frustum-ring-groove`, `tube-bore-ring-groove`), `shaft-round-groove`, `shaft-v-groove`, `shaft-two-flats`, `side-notch`, `open-slot`, `countersink`, `box-every-round`, and the two hole-rim rounds. The truth's own wording for most of them is "neighbour runs on across the gap" (a cylinder continuing over a groove, a side across a notch): one rule for a gap closed by the same surface on both sides.
+2. `Unsupported/Delete/NeighbourCount` (4): `ball-flat`, `frustum-flat`, `shaft-open-keyway` (a face bordered by one neighbour all round, or by more than the rule takes), `cube-corner-rounds` (four faces meeting at the corner).
+3. `Unsupported/Delete/RepeatedNeighbour` (2): `shaft-flat`, `hub-keyway` (the same neighbour on both long sides).
+4. `Unsupported/Delete/Surface` (2): the half torus rim rounds (a torus neighbour).
+5. `Unsupported/Delete/MixedLoops` (1): `rounded-box-top-rim-chain` (a closed chain of eight faces).
+6. `Refused/Move/TouchesBlend` (1): `rounded-block-top-moved-up` (the top and its round are asked together; the move refuses by the blend; cause not isolated).
+7. `Refused/Replace/GapDoesNotClose` (3, draft): the three drafts that consume the top (`box-top-drafted-away`, `l-block-sides-drafted-until-its-arms-close`, `t-block-sides-...-close`); the pin refuses them too.
+8. `Unsupported/HelixPiece` (3, sweep): the three helical pipes; the 40-turn spring needs the same piece.
+9. `boolean:nurbs` (2, sweep): `coil-united-with-a-leaning-rod` (the screw body unites with the rod) and `hollow-reducer` (the outer loft minus the inner loft): the Boolean refuses a NURBS wall.
+10. `Unsupported/NeedsKind` (1, sweep): `narrowing-bend` (a scaled section needs the procedural sweep kind).
+11. `Lacks:CornerStyleRound` (1): `round-cornered-pipe` (the sweep's corners are mitred only). `Lacks:LoftToPoint` (1): `square-spire-on-four-guides` (a loft closing to a point). `Lacks:SpiralGuides` (2): `twisted-tapering-square`, `twisted-thin-blade` (the guides are spirals, not polynomial rails).
+
+**Proposed new plan rows.**
+- CO22 (local): `delete_faces` where the neighbours on both sides of the gap are one surface (grooves, notches, slots, flats, keyways: 12 + 2 + 4 cases), by running the surface on across the gap; and the ball and torus rounds of a corner or half torus (`NeighbourCount`, `Surface`).
+- CO23 (local): `holes-widened-until-merged` returns a wrong body: trim each wall inside the other hole (or refuse by name); with a guard that a moved wall never leaves the body self-overlapping.
+- CO24 (local): draft that consumes a face (the arms-close and the hip-roof cases): run the planes to their ridge and drop the face.
+- CO25 (make): `sweep` of a helix piece (3 helical pipes) and the screw's Boolean with a rod; `sweep` with a round corner style; `sweep` of a scaled section.
+- CO26 (make): `loft` pairing so a square to an octagon or to a circle gives the truth's flat and conic walls (3 wrong); loft to a point; spiral rails (a certified rational fit of a helix).
+- CO27 (boolean): a Boolean of a lofted or screwed NURBS wall with a plane or a quadric (`coil`, `hollow-reducer`).
+- Recipe layer: a seamed base (a union of a turned part with a blend) for the three `turned` edit cases.
+
+**Cost and counts.** No existing code path changed (the helpers made `pub` are two lines), so no work counts are added. Pin is not run for sweep and loft (the pin's sweep and loft entry points take curves and stations, not a profile on a path; not cheap).
+
+**Checks.** `cargo fmt --check`, `clippy -p scx-bench --all-targets -D warnings` clean; `cargo test --release -p scx-bench --example bbench` 7 of 7 (the new test names a recipe or a reason for each of the 90 rows); `xtask lint` passed.
+
+Sources: the brep-bench descriptions (Apache-2.0 OR MIT) and their closed forms; the pin for the pin column and as lesson. No kernel code read.
