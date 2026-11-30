@@ -13,7 +13,7 @@ use common::record_samples::{point, saved};
 use common::record_writer as w;
 use proptest::prelude::*;
 use scx_import_sc::record::Step;
-use scx_import_sc::{Limits, Object, OpenError, RecordError, Saved, Value, decode_value, open};
+use scx_import_sc::{Limits, Object, ReadError, RecordError, Saved, Value, decode_value, read};
 
 const ISSUE_17016: &[u8] = include_bytes!("data/issue_17016_six_section_loft_boss.brep");
 
@@ -171,9 +171,9 @@ fn check(tree: &Value) {
     }
     // The bytes and the tree are refused alike (the tree holds finite floats, sorted keys and
     // the writer's integers, so the value reader accepts what it spells).
-    match (open(&file(tree), &Limits::FORMAT), Saved::from_value(tree)) {
+    match (read(&file(tree), &Limits::FORMAT), Saved::from_value(tree)) {
         (Ok(a), Ok(b)) => assert_eq!(a, b),
-        (Err(OpenError::Record(a)), Err(b)) => assert_eq!(a, b),
+        (Err(ReadError::Record(a)), Err(b)) => assert_eq!(a, b),
         (a, b) => panic!(
             "the bytes and the tree disagree: {:?} / {:?}",
             a.err(),
@@ -309,10 +309,10 @@ proptest! {
             let n = bytes.len();
             bytes.truncate(c % n);
         }
-        match open(&bytes, &Limits::FORMAT) {
+        match read(&bytes, &Limits::FORMAT) {
             Ok(r) => assert_eq!(Saved::from_value(&w::saved(&r)).as_ref(), Ok(&r)),
-            Err(OpenError::Decode(e)) => assert!(e.at <= bytes.len()),
-            Err(OpenError::Record(e)) => {
+            Err(ReadError::Decode(e)) => assert!(e.at <= bytes.len()),
+            Err(ReadError::Record(e)) => {
                 let tree = decode_value(&bytes, &Limits::FORMAT).unwrap();
                 assert!(resolves(&tree, &e.path));
             }
@@ -324,7 +324,7 @@ proptest! {
 fn the_error_type_is_a_plain_value() {
     fn is_error<E: std::error::Error + Send + Sync + 'static>() {}
     is_error::<RecordError>();
-    is_error::<OpenError>();
+    is_error::<ReadError>();
 }
 
 /// Every object field of the sample bodies and the real file, removed one at a time: the map

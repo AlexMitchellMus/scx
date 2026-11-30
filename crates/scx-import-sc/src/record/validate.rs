@@ -397,7 +397,18 @@ impl Brep {
     /// As [`Brep::validate`].
     pub fn validate_within(&self, items: usize) -> Result<(), StructureError> {
         geometry::check(self, items)?;
-        topology::check(self)
+        topology::check(self, true)
+    }
+
+    /// [`Brep::validate`] but for where each shell sits among the regions: what a build as
+    /// sheets reads, which places every shell in the outside region itself.
+    ///
+    /// # Errors
+    ///
+    /// As [`Brep::validate`], never [`StructureCause::ShellRegions`].
+    pub(crate) fn validate_sheets(&self) -> Result<(), StructureError> {
+        geometry::check(self, MAX_ITEMS)?;
+        topology::check(self, false)
     }
 }
 

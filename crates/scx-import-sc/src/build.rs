@@ -17,7 +17,17 @@
 //!   side is the region that is not material (the surrounding one for a solid, the void for a
 //!   void), as the pin's `to_kernel` has it, turned by the oriented face's `forward`.
 //! - **Loops.** Loops are kept as written, relative to the surface's natural normal; the first
-//!   is the outer one. A vertex loop is a loop of one collapsed edge at that vertex.
+//!   is the outer one. A vertex loop off any pole is a loop of one collapsed edge at that
+//!   vertex.
+//! - **Poles** (86 IS3). Where a loop passes a pole of its sphere, cone or horn torus (a
+//!   joint of two uses at a vertex within reach of the pole), the kernel's loop runs along
+//!   the pole's line in uv: the build inserts a collapsed edge at that vertex, as `scx-step`
+//!   does, and inserts one wherever the exact writer asks for it
+//!   ([`PcurveWriteError::PoleNeedsEdge`]). A vertex loop at a pole that an edge loop of the
+//!   face passes through is that joint's collapsed edge, so it is not added again; one at a
+//!   pole no loop passes would need a seam the record does not have and is refused
+//!   ([`BuildCause::PoleVertexLoop`], unsupported). The collapsed edges the build adds are not
+//!   record entities: [`Index`] does not name them.
 //! - **Pcurves.** The record's pcurves are in the uv of its surface's form: a conic's NURBS
 //!   form, a plane's `origin + u a + v b`, a spline's own knots. On a face the kernel holds as
 //!   an analytic kind, that is not the kernel's uv, so the record's are not read: each use gets
@@ -28,9 +38,13 @@
 //!   use whose edge has no form: there the record's uv is the kernel's and the edge's
 //!   parameter the record's. Finishing the draft checks every pcurve against its edge. The
 //!   record's structure check has already seen that each pcurve runs over its edge's interval.
-//! - **Tolerances.** Neither the body's, an edge's nor a vertex's tolerance is stored in the
-//!   draft: the kernel's checks run at the [`Document`]'s resolution. A form is proved on its
-//!   label within the body's tolerance (a face) or the edge's.
+//! - **Tolerances** (86 IS3). An edge's or vertex's tolerance `t` is the diameter of the zone
+//!   it is within (the pin's `zone_tolerance`): where `t / 2` is past the [`Document`]'s zone
+//!   (by more than rounding, [`ROUNDING`]) it is the entity's recorded accuracy,
+//!   [`Basis::Stated`] (taken from the file, not measured); otherwise the entity is within the
+//!   resolution. The body's tolerance has no kernel field (the resolution is the caller's
+//!   document); a form is proved on its label within it (a face) or the edge's. Pcurves carry
+//!   no bound of their own.
 //! - **Definitions.** A face whose record is a ball patch, a placed revolution or a blend
 //!   keeps its form as the geometry, and its record is returned in [`Built::stored`] so the
 //!   definition is not lost (86 Q13). An intersection curve has no constructor from its leader
@@ -39,6 +53,7 @@
 mod error;
 mod geom;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use scx_brep::{
@@ -47,8 +62,11 @@ use scx_brep::{
 };
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
+use scx_num::units::{Accuracy, Length};
+use scx_num::vector3d::Point3;
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::Surface;
 
@@ -85,7 +103,8 @@ pub struct Index {
     pub shells: Vec<ShellIds>,
     /// Faces.
     pub faces: Vec<FaceId>,
-    /// Edges (collapsed edges the build adds for vertex loops come after them, unnamed).
+    /// Edges (collapsed edges the build adds for vertex loops and poles come after them,
+    /// unnamed).
     pub edges: Vec<EdgeId>,
     /// Vertices.
     pub vertices: Vec<VertexId>,
@@ -134,6 +153,27 @@ pub struct Built {
     pub fitted: Vec<(u32, FittedUse)>,
 }
 
+/// A tolerance's half within this much (relative) of the document's zone is the zone: the
+/// record's `2.0000000001e-5` is the default zone's diameter, written with rounding.
+pub const ROUNDING: f64 = 1e-6;
+
+/// The recorded accuracy of an entity whose record tolerance is `tolerance` (a diameter, mm)
+/// in a document whose zone is `zone` mm: `None` within the zone, otherwise `tolerance / 2`,
+/// [`Basis::Stated`].
+#[must_use]
+pub fn stated(tolerance: f64, zone: f64) -> Option<Arc<Recorded>> {
+    let half = 0.5 * tolerance;
+    if half.is_nan() || half <= zone * (1.0 + ROUNDING) {
+        return None;
+    }
+    Accuracy::new(Length::from_mm(half)).map(|acc| {
+        Arc::new(Recorded {
+            acc,
+            basis: Basis::Stated,
+        })
+    })
+}
+
 /// The error for a position the record's tables do not hold: the structure check has seen that
 /// every one does, so this is the type's way of not indexing.
 fn missing(site: Site) -> BuildError {
@@ -166,7 +206,34 @@ fn plan(body: &Brep) -> Plan {
     Plan { listed }
 }
 
-/// The body as a draft.
+/// How the record's regions and shells become the draft's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layout {
+    /// As the record has them: see the [module](self).
+    Record,
+    /// Every shell an open shell of the outside, each face with that shell on both sides and
+    /// its `forward` not read: the sheets a heal stitches and orients (86 IS3). The faces,
+    /// edges and vertices get the same ids as in [`Layout::Record`]. The record is checked but
+    /// for where its shells sit among its regions.
+    Sheets,
+}
+
+/// The body as a draft, its regions and shells as the record has them
+/// ([`build_as`] with [`Layout::Record`]).
+///
+/// # Errors
+///
+/// As [`build_as`].
+pub fn build(
+    body: &Brep,
+    doc: &Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Built, BuildError> {
+    build_as(body, Layout::Record, doc, budget, stop)
+}
+
+/// The body as a draft, its regions and shells laid out as `layout` says.
 ///
 /// Fitting a pcurve is work: it is charged to `budget` and polled against `stop`.
 ///
@@ -174,38 +241,50 @@ fn plan(body: &Brep) -> Plan {
 ///
 /// [`BuildError`]: the record is not well formed ([`BuildCause::Structure`]), a curve or
 /// surface does not build, a pcurve cannot be written, a sheet's face is used backward or a face
-/// is used by two shells (both [`Unsupported`](scx_num::error::ErrorKind::Unsupported)).
-pub fn build(
+/// is used by two shells (both [`Unsupported`](scx_num::error::ErrorKind::Unsupported)), or a
+/// vertex loop stands at a pole no loop passes ([`BuildCause::PoleVertexLoop`]).
+pub fn build_as(
     body: &Brep,
+    layout: Layout,
     doc: &Document,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Built, BuildError> {
-    body.validate()?;
+    let sheets = layout == Layout::Sheets;
+    if sheets {
+        body.validate_sheets()?;
+    } else {
+        body.validate()?;
+    }
+    let zone = doc.resolution().zone().mm();
     let mut draft = Draft::new();
     let mut index = Index::default();
 
     for (i, v) in body.vertices.iter().enumerate() {
+        let mut rec = VertexRecord::new(p3(v.point));
+        rec.accuracy = stated(v.tolerance, zone);
         let id = draft
-            .add_vertex(VertexRecord::new(p3(v.point)))
+            .add_vertex(rec)
             .map_err(full(Site::Vertex(i as u32)))?;
         index.vertices.push(id);
     }
+    let mut ends: BTreeMap<EdgeId, [VertexId; 2]> = BTreeMap::new();
     let mut intervals: Vec<Extent1d> = Vec::with_capacity(body.edges.len());
     for (i, e) in body.edges.iter().enumerate() {
         let site = Site::Edge(i as u32);
         let made = geom::edge_curve(e, e.tolerance).map_err(|c| BuildError::at(site, c))?;
         let [a, z] = e.vertices;
-        let ends = [at(&index.vertices, a, site)?, at(&index.vertices, z, site)?];
-        let id = draft
-            .add_edge(EdgeGeom::new(
-                EdgeShape::Curve {
-                    curve: made.curve,
-                    interval: made.interval,
-                },
-                ends,
-            ))
-            .map_err(full(site))?;
+        let vs = [at(&index.vertices, a, site)?, at(&index.vertices, z, site)?];
+        let mut rec = EdgeGeom::new(
+            EdgeShape::Curve {
+                curve: made.curve,
+                interval: made.interval,
+            },
+            vs,
+        );
+        rec.accuracy = stated(e.tolerance, zone);
+        let id = draft.add_edge(rec).map_err(full(site))?;
+        ends.insert(id, vs);
         index.edges.push(id);
         intervals.push(made.interval);
     }
@@ -213,6 +292,9 @@ pub fn build(
     // Regions: the first is the outside already in the draft.
     index.regions.push(RegionId::OUTSIDE);
     for (r, region) in body.regions.iter().enumerate().skip(1) {
+        if sheets {
+            break;
+        }
         let id = draft
             .add_region(!region.void)
             .map_err(full(Site::Region(r as u32)))?;
@@ -224,6 +306,8 @@ pub fn build(
     for (s, shell) in body.shells.iter().enumerate() {
         let site = Site::Shell(s as u32);
         let listed = plan.listed.get(s).ok_or_else(|| missing(site))?;
+        let one = [(0usize, false)];
+        let listed: &[(usize, bool)] = if sheets { &one } else { listed };
         let mut make = |region: usize| -> Result<ShellId, BuildError> {
             let region_id = index
                 .regions
@@ -245,7 +329,7 @@ pub fn build(
             }
             draft.add_shell(rec).map_err(full(site))
         };
-        let ids = if let [a, b] = listed.as_slice() {
+        let ids = if let [a, b] = listed {
             // Inside first: the region it is the outer shell of.
             let (inside, other) = if a.1 { (a.0, b.0) } else { (b.0, a.0) };
             let i = make(inside)?;
@@ -282,6 +366,10 @@ pub fn build(
     for (fi, f) in body.faces.iter().enumerate() {
         let site = Site::Face(fi as u32);
         let sides = match uses.get(fi).map(Vec::as_slice) {
+            Some([(s, _)]) if sheets => {
+                let sh = index.shells.get(*s).ok_or_else(|| missing(site))?.inside;
+                [sh, sh]
+            }
             Some([(s, forward)]) => sides(body, &plan, &index, *s, *forward)
                 .ok_or_else(|| BuildError::at(site, BuildCause::BackwardSheetFace))?,
             _ => return Err(BuildError::at(site, BuildCause::SharedFace)),
@@ -304,8 +392,8 @@ pub fn build(
                 });
             }
         }
-        let all = loops(&mut draft, &index, f, site)?;
-        let edge_loops: Vec<Vec<(EdgeId, Sense)>> = all
+        let mut all = loops(&index, f, site)?;
+        let mut edge_loops: Vec<Vec<(EdgeId, Sense)>> = all
             .iter()
             .filter_map(|l| match l {
                 LoopIn::Edges(e) => Some(e.clone()),
@@ -317,9 +405,33 @@ pub fn build(
         } else {
             Vec::new()
         };
+        let poles = poles(&surf);
+        if !poles.is_empty() {
+            at_poles(
+                &mut draft,
+                &ends,
+                &poles,
+                zone,
+                &mut edge_loops,
+                &mut all,
+                site,
+            )?;
+        }
         let pc = |c| BuildError::at(site, BuildCause::Pcurve(c));
-        let (written, used) =
-            write_loops(&draft, &surf, &edge_loops, &given, *doc, budget, stop).map_err(pc)?;
+        let (written, used) = write_loops(
+            &mut draft,
+            &ends,
+            &surf,
+            &mut edge_loops,
+            &given,
+            *doc,
+            budget,
+            stop,
+        )
+        .map_err(|c| match c {
+            Written::Pcurve(c) => pc(c),
+            Written::Full(e) => BuildError::at(site, BuildCause::TableFull(e)),
+        })?;
         fitted.extend(used.into_iter().map(|u| (fi as u32, u)));
         let mut written = written.into_iter();
         let mut records = Vec::with_capacity(all.len());
@@ -328,8 +440,12 @@ pub fn build(
                 LoopIn::Edges(_) => written
                     .next()
                     .ok_or_else(|| pc(PcurveWriteError::NoCurveUse { lp: 0 }))?,
-                LoopIn::Vertex(c, v) => {
-                    vertex_loop(&draft, &surf, *c, *v, budget, stop).map_err(pc)?
+                LoopIn::Vertex(v) => {
+                    // A vertex loop off any pole: a loop of one collapsed edge there.
+                    let c = draft
+                        .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [*v, *v]))
+                        .map_err(full(site))?;
+                    vertex_loop(&draft, &surf, c, *v, budget, stop).map_err(pc)?
                 }
             });
         }
@@ -372,20 +488,99 @@ fn sides(body: &Brep, plan: &Plan, index: &Index, s: usize, forward: bool) -> Op
     }
 }
 
+/// The poles of a surface: a sphere's two, a cone's apex, a horn torus's centre.
+fn poles(s: &Surface) -> Vec<Point3> {
+    match s {
+        Surface::Sphere(s) => s.poles().iter().map(|p| p.point).collect(),
+        Surface::Cone(c) => vec![c.pole().point],
+        Surface::Torus(t) => t.pole().map(|p| p.point).into_iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Whether `v` is within its reach (the zone, or its recorded accuracy past it) of a pole.
+fn at_pole(draft: &Draft, v: VertexId, poles: &[Point3], zone: f64) -> bool {
+    draft.vertex(v).is_some_and(|x| {
+        let reach = x.accuracy().map_or(zone, |r| r.acc.length().mm().max(zone));
+        poles.iter().any(|&p| (x.point() - p).length() <= reach)
+    })
+}
+
+/// The vertex a use starts at: its edge's start forward, its end reversed.
+fn start(ends: &BTreeMap<EdgeId, [VertexId; 2]>, (e, s): (EdgeId, Sense)) -> Option<VertexId> {
+    ends.get(&e)
+        .map(|v| if s == Sense::Forward { v[0] } else { v[1] })
+}
+
+/// A collapsed edge at each joint of an edge loop at a pole (none beside it already), and the
+/// face's vertex loops at poles settled: one an edge loop passes through is dropped (the
+/// joint's collapsed edge is it), one no loop passes is refused.
+fn at_poles(
+    draft: &mut Draft,
+    ends: &BTreeMap<EdgeId, [VertexId; 2]>,
+    poles: &[Point3],
+    zone: f64,
+    edge_loops: &mut [Vec<(EdgeId, Sense)>],
+    all: &mut Vec<LoopIn>,
+    site: Site,
+) -> Result<(), BuildError> {
+    let mut through: Vec<VertexId> = Vec::new();
+    for l in edge_loops.iter_mut() {
+        let mut at = 0;
+        while at < l.len() {
+            let n = l.len();
+            let (Some(&here), Some(&before)) = (l.get(at), l.get((at + n - 1) % n)) else {
+                break;
+            };
+            let collapsed = |e: EdgeId| !ends.contains_key(&e);
+            if !collapsed(here.0)
+                && !collapsed(before.0)
+                && let Some(v) = start(ends, here)
+                && at_pole(draft, v, poles, zone)
+            {
+                let c = draft
+                    .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [v, v]))
+                    .map_err(full(site))?;
+                l.insert(at, (c, Sense::Forward));
+                through.push(v);
+                at += 1;
+            }
+            at += 1;
+        }
+        // A loop already through a pole by a collapsed edge of its own (none in a record).
+        through.extend(l.iter().filter_map(|&u| start(ends, u)));
+    }
+    let mut kept = Vec::with_capacity(all.len());
+    let mut lp = 0usize;
+    for l in all.drain(..) {
+        match l {
+            LoopIn::Edges(_) => {
+                let e = edge_loops.get(lp).cloned().unwrap_or_default();
+                lp += 1;
+                kept.push(LoopIn::Edges(e));
+            }
+            LoopIn::Vertex(v) if at_pole(draft, v, poles, zone) => {
+                // The joint's collapsed edge stands for it.
+                if !through.contains(&v) {
+                    return Err(BuildError::at(site, BuildCause::PoleVertexLoop));
+                }
+            }
+            other @ LoopIn::Vertex(_) => kept.push(other),
+        }
+    }
+    *all = kept;
+    Ok(())
+}
+
 /// A face's loop as the writer takes it, or a lone vertex.
 enum LoopIn {
     Edges(Vec<(EdgeId, Sense)>),
-    /// A vertex loop: its collapsed edge and its vertex.
-    Vertex(EdgeId, VertexId),
+    /// A vertex loop at its vertex.
+    Vertex(VertexId),
 }
 
-/// A face's loops as edge ids and senses; a vertex loop gets a collapsed edge there.
-fn loops(
-    draft: &mut Draft,
-    index: &Index,
-    f: &record::Face,
-    site: Site,
-) -> Result<Vec<LoopIn>, BuildError> {
+/// A face's loops as edge ids and senses, or vertices.
+fn loops(index: &Index, f: &record::Face, site: Site) -> Result<Vec<LoopIn>, BuildError> {
     let mut out = Vec::with_capacity(f.loops.len());
     for l in &f.loops {
         out.push(match l {
@@ -402,13 +597,7 @@ fn loops(
                     })
                     .collect::<Result<_, BuildError>>()?,
             ),
-            Loop::Vertex { vertex } => {
-                let v = at(&index.vertices, *vertex, site)?;
-                let c = draft
-                    .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [v, v]))
-                    .map_err(full(site))?;
-                LoopIn::Vertex(c, v)
-            }
+            Loop::Vertex { vertex } => LoopIn::Vertex(at(&index.vertices, *vertex, site)?),
         });
     }
     Ok(out)
@@ -441,27 +630,57 @@ fn vertex_loop(
     )]))
 }
 
-fn p3([x, y, z]: [f64; 3]) -> scx_num::vector3d::Point3 {
-    scx_num::vector3d::Point3::new(x, y, z)
+fn p3([x, y, z]: [f64; 3]) -> Point3 {
+    Point3::new(x, y, z)
+}
+
+/// Why a face's loops were not written.
+enum Written {
+    Pcurve(PcurveWriteError),
+    Full(scx_brep::TableFull),
 }
 
 /// The face's loops written as the exact writer gives them; where it has no closed form, as the
-/// fitter does, handed `given`.
+/// fitter does, handed `given`. Where the writer asks for a collapsed edge at a pole joint, one
+/// is inserted there (at most once per joint: a joint asked for again is refused).
+#[allow(clippy::too_many_arguments)]
 fn write_loops(
-    draft: &Draft,
+    draft: &mut Draft,
+    ends: &BTreeMap<EdgeId, [VertexId; 2]>,
     surface: &Surface,
-    loops: &[Vec<(EdgeId, Sense)>],
+    loops: &mut [Vec<(EdgeId, Sense)>],
     given: &[Given],
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(Vec<LoopRecord>, Vec<FittedUse>), PcurveWriteError> {
-    match draft.exact_loops(surface, loops, &doc) {
-        Ok(r) => Ok((r, Vec::new())),
-        Err(PcurveWriteError::NeedsFit { .. }) => {
+) -> Result<(Vec<LoopRecord>, Vec<FittedUse>), Written> {
+    let mut fitting = false;
+    let joints: usize = loops.iter().map(Vec::len).sum();
+    let mut inserted = 0usize;
+    loop {
+        let written = if fitting {
             draft.fitted_loops(surface, loops, given, &doc, budget, stop)
+        } else {
+            draft
+                .exact_loops(surface, loops, &doc)
+                .map(|r| (r, Vec::new()))
+        };
+        match written {
+            Ok(r) => return Ok(r),
+            Err(PcurveWriteError::NeedsFit { .. }) if !fitting => fitting = true,
+            Err(e @ PcurveWriteError::PoleNeedsEdge { lp, at }) if inserted < joints => {
+                let l = loops.get_mut(lp).ok_or(Written::Pcurve(e))?;
+                let n = l.len().max(1);
+                let &u = l.get(at % n).ok_or(Written::Pcurve(e))?;
+                let v = start(ends, u).ok_or(Written::Pcurve(e))?;
+                let c = draft
+                    .add_edge(EdgeGeom::new(EdgeShape::Collapsed, [v, v]))
+                    .map_err(Written::Full)?;
+                l.insert(at % n, (c, Sense::Forward));
+                inserted += 1;
+            }
+            Err(e) => return Err(Written::Pcurve(e)),
         }
-        Err(e) => Err(e),
     }
 }
 
