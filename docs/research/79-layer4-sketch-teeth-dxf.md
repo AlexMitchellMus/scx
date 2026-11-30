@@ -2265,3 +2265,80 @@ These are throwaway timers on the main build box, release build, best of 20, nev
 - The slow final convergence on inconsistent systems (33.2.4). An inconsistent `best` is the least-squares point to about `1e-10` relative.
 - Rescaling of very large or small sketches for the circle's `1e±70` range (§31.6). The solve does not rescale yet.
 - More constraint kinds (angle, tangency, the plane residuals) arrive with SK3b and the features that need them.
+
+## 34. SK4 as built (11-30)
+
+Rank and redundancy in `scx-sketch` (`rank`, one new module, plus a small hook in `solve.rs`). Still `scx-num` only. Rulings asked: the SK4 row of §5 and §6, and §33.6's first Open item.
+
+### 34.1 What exists
+
+- **`rank::analyze(&System, values, Resolution, &mut Budget, &Stop) -> Result<Analysis, RankError>`**, usable at any values (a solved point, a start).
+  - `Analysis { unknowns, rows, rank, components: Vec<ComponentRank>, redundant, conflicting: Vec<Redundancy>, gap: Option<Gap> }`, with `dof()` (`unknowns - rank`, the free variables including unconstrained ones) and `certified()`.
+  - `Redundancy { constraint, by }`: a constraint all of whose rows lie in the span of earlier rows, and the earlier constraints whose rows combine to it.
+  - `Gap { above, below }`: a lower bound of the rank-th singular value and an upper bound of the next.
+  - `RankError::{Start, Derivative { constraint, cause }, Exhausted, Cancelled}`. One Budget unit per Jacobian row.
+- **`SolveError::Inconsistent` gained `stationarity: Stationarity::{Dependent, Stalled, Undecided}`**, from `analyze` on the returned point (the error path only).
+  - `Dependent`: rank certified and some row dependent. A first-order conflict, which is a stationary point (conflict, saddle or local minimum).
+  - `Stalled`: rank certified and every row independent. `Jᵀr = 0` then forces `r = 0`, so the point is not stationary: the iteration stopped at rounding.
+  - `Undecided`: no certified rank, or the analysis was refused (budget, stop, a derivative-less row).
+- **Redundant against conflicting.** A dependent constraint is redundant when its residual is within the zone and conflicting when it is not (the pin's rule). A constraint on fixed variables only has a zero row and is redundant or conflicting by its residual with `by` empty.
+
+### 34.2 Decisions (proposed rulings)
+
+1. **Singular values by one-sided Jacobi, not QR with pivoting or the Gram matrix.**
+   - For: high relative accuracy (Demmel and Veselic 1992) and a simple a priori bound; deterministic cyclic sweeps; no squared condition number (an eigenvalue solve on `JᵀJ` would lose the small values the gap is about).
+   - Against: about `6 n² m` flops per sweep set, so 128 unknowns on 213 rows takes 0.11 s and 288 unknowns 1.5 s. A bidiagonal QR is several times cheaper.
+   - Adversarial check: the cost is paid only when asked for and on the `Inconsistent` path, and the work is capped (decision 5). Accepted.
+2. **The gap is `Some` only when it is certified.**
+   - The tolerance `E = |J|_F (64 (m + n + 8) u + zone/size)`, `u = 2^-53`.
+     - The first term is an a priori allowance for the rotations' rounding and the entries' (one forward pass each). It is generous, not interval-verified.
+     - The second is the first-order change of the rows when the points move by the zone. Positions are only known to the zone.
+   - Rank is `#{σ > 2E}`. `Gap { above: σ_r - E, below: σ_{r+1} + E }` is given only when `above > below` (so `σ_r > 4E` is needed) and the row walk found as many independent rows as the rank. Otherwise the rank is reported with `gap: None`.
+   - For: a number inside the uncertain band is not given as a count. The scan test finds hairs on both sides and a band with none.
+   - Against: the zone term makes the rank a rank at the resolution. A sketch much smaller than `zone / σ` has rank 0.
+   - Adversarial check, found while building: the first version used the rounding term only, and the 1-1-3 solve then read `Stalled` (full rank). The solve stops about `1e-10` from the collinear least-squares point (§33.2.4), where the three rows are not yet dependent; their smallest singular value is `1e-10`, far above rounding and far below the zone. Positions known to the zone are what make it dependent, so the zone term is principled and matches the pin's `1e-6` relative.
+   - Proposed ruling: accept. The "certified" claim is a priori, not interval-verified (Open).
+3. **Redundant rows by an ordered row walk, the rank by the singular values.** The walk (modified Gram-Schmidt, twice) is the pin's idea. It also gives the support: each orthonormal direction carries its expression over the independent rows, so a dependent row's combination is read off without a solve. A term counts when `|a_j| |b_j| > 2E`. The two counts must agree for a gap to be reported.
+   - For: the row order names the later row as the redundant one, which is what a user expects (the one added last).
+   - Against: which of a dependent set is named depends on the order; how many does not.
+4. **`Dependent` means first order only.** Rank cannot tell a conflict from a saddle of a feasible system: A and B fixed 4 apart, P between them, both distances 3. The rows are dependent and the residuals unmet, yet P off the axis solves. A test records this limit. What rank does show is the non-stationary case (`Stalled`). The brief's "where rank shows it" is exactly that. Telling a saddle from a minimum needs second derivatives or a probe along the null space (Open).
+5. **Work cap `SVD_WORK = 4·10^6`** on `min(m,n)² max(m,n)`. Past it the rank is the row walk's and the gap is absent (`Undecided` in the hook), so an inconsistent large sketch costs at most about 0.13 s extra.
+6. **The hook spends the caller's Budget** (one unit a row). If it is spent, the verdict is `Undecided`: the error is the same, only without the extra detail.
+
+### 34.3 Tests (`tests/rank.rs`, 10; one existing test pattern gained `..`)
+
+- The unit square (A fixed, B, C, D free, six rows, six unknowns): rank 6, 0 degrees of freedom, certified, nothing redundant.
+- The square plus `|CD| = 1`: the extra row, and only it, is redundant, with earlier rows named; the same from a rough start after the solve. With `|CD| = 1.5` it is conflicting.
+- A free point has 2 degrees of freedom; a level constraint to a fixed point leaves 1.
+- 1-1-3: `Inconsistent` with `Dependent`, rank 2 of 3 rows, the third named as conflicting by the first two.
+- The saddle limit (decision 4).
+- The gap scan: a hair-thin pair of rows, 9 decades at ×1.5. Whenever a gap is given the rank is right for the hair, and some hairs fall in the uncertain band.
+- Determinism (equal results twice), budget (`Exhausted`), stop, wrong-length start, constraints on fixed points only.
+- A 160-point chain is over the work cap: rank 320 by the walk, no gap.
+
+### 34.4 Cost
+
+- **On `solve`'s success path nothing is added**: the analysis runs only where `Inconsistent` is returned. Trials, Jacobians and residual evaluations are unchanged by construction: `solve`'s loop was not touched, and the counts of §33.4 hold (the 3-4-5 triangle 6 trials, the 12 × 12 lattice 13).
+- **On the `Inconsistent` path**: 1-1-3 solve 19.3 µs including the analysis, which is 2.0 µs of it (4 variables of 6 are free; 3 rows).
+- Analysis alone, throwaway timers, release, best of 20, on lattices with both diagonals, so overdetermined with redundant rows:
+
+| lattice | unknowns | rows | redundant | analysis |
+|---|---|---|---|---|
+| 3 × 3 | 18 | 23 | 5 | 115 µs |
+| 5 × 5 | 50 | 75 | 25 | 2.8 ms |
+| 8 × 8 | 128 | 213 | 85 | 112 ms |
+| 12 × 12 | 288 | 509 | 221 | 1.5 s (now capped: rank by walk only) |
+
+### 34.5 Sources
+
+- Demmel and Veselic, "Jacobi's method is more accurate than QR" (1992), for the singular values.
+- Golub and Van Loan, "Matrix Computations", the rank decision by singular values and Weyl's perturbation bound.
+- The pin's `crates/sketch/src/redundancy.rs`, as reference and lessons: the ordered row walk, "a constraint none of whose rows adds rank is redundant", the residual that separates redundant from conflicting. Its `1e-6` pivot, `MAX_REDUNDANCY_VARS = 400` and `1e-6 * big` support cut-off were not kept.
+- No other kernel's code was read.
+
+### 34.6 Open
+
+- A verified gap: an interval Jacobian and a verified singular value bound (Rump-style) in place of the a priori allowance.
+- A cheaper singular value method (bidiagonal QR, or preconditioning by the row walk's triangular factor) to lift the work cap.
+- Saddle against conflict: a second-order test (Hessian along the Jacobian's null space) or a probe step.
+- Named rows for rank-deficient *columns* (which variables are free) beyond the count. The null space is available from the same factorisation.

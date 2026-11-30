@@ -139,6 +139,137 @@ impl Surface {
             Self::Procedural(p) => procedural_along(p, d, uv),
         }
     }
+
+    /// A box holding the normal vector `S_u x S_v` (not unit: its length is the area
+    /// element) for every `(u, v)` in `uv`, certified as [`Surface::box_over`] is (outward
+    /// interval arithmetic, never samples). Its direction is [`Surface::normal`]'s wherever
+    /// that is defined; where the surface is degenerate (a cone's apex, a sphere's pole) the
+    /// box holds the zero vector.
+    ///
+    /// Each part of the box (cut at the arc breaks of an analytic kind, at the knot lines of
+    /// a NURBS surface) has its two partials enclosed over the part, an analytic kind's by
+    /// its own formulas in a ring of values with their two partials, a NURBS surface's by
+    /// [`NurbsSurface::partials_over_piece`]; the result is the hull over the parts, so
+    /// across a knot where the surface is only continuous it holds both sides' normals.
+    ///
+    /// `None` when the box cannot be enclosed (as [`Surface::box_over`]) and for a
+    /// procedural surface, whose partials have no enclosure yet.
+    #[must_use]
+    pub fn normal_over(&self, uv: Extent2d) -> Option<Vec3<Ivl>> {
+        let u = (uv.min().x, uv.max().x);
+        let v = (uv.min().y, uv.max().y);
+        macro_rules! normal {
+            ($s:expr, $cu:expr, $cv:expr) => {{
+                let s = $s;
+                normal_parts(u, v, $cu, $cv, |a, b, n| s.eval(a, b, n))
+            }};
+        }
+        match self {
+            Self::Plane(s) => normal!(s, (None, 1), (None, 1)),
+            Self::Cylinder(s) => normal!(s, (Some(s.arcs()), 1), (None, 1)),
+            Self::Cone(s) => normal!(s, (Some(cone::U), 1), (None, 1)),
+            Self::Sphere(s) => normal!(s, (Some(sphere::U), 1), (Some(sphere::V), 1)),
+            Self::Torus(s) => normal!(s, (Some(torus::TURN), 1), (Some(torus::TURN), 1)),
+            Self::Nurbs(n) => nurbs_normal(n, uv),
+            Self::Procedural(_) => None,
+        }
+    }
+}
+
+/// The componentwise hull of two interval vectors.
+fn vec_hull(a: Vec3<Ivl>, b: Vec3<Ivl>) -> Vec3<Ivl> {
+    Vec3::new(a.x.hull(b.x), a.y.hull(b.y), a.z.hull(b.z))
+}
+
+/// `Some(n)` when every component of `n` is finite.
+fn finite_vec(n: Vec3<Ivl>) -> Option<Vec3<Ivl>> {
+    (n.x.is_finite() && n.y.is_finite() && n.z.is_finite()).then_some(n)
+}
+
+/// The hull over the parts of `u x v` of `S_u x S_v` (see [`Surface::normal_over`]):
+/// `eval_g` is the kind's formula in [`Grad`], each part with the arc that holds its start.
+fn normal_parts(
+    u: (f64, f64),
+    v: (f64, f64),
+    cut_u: (Option<Arcs>, usize),
+    cut_v: (Option<Arcs>, usize),
+    eval_g: impl Fn(Grad, Grad, Point2) -> Point3<Grad>,
+) -> Option<Vec3<Ivl>> {
+    let us = parts(u, cut_u)?;
+    let vs = parts(v, cut_v)?;
+    let one = Ivl::from(1.0);
+    let zero = Ivl::from(0.0);
+    let mut out: Option<Vec3<Ivl>> = None;
+    for &(u0, u1) in &us {
+        for &(v0, v1) in &vs {
+            let g = eval_g(
+                Grad {
+                    f: Ivl::new(u0, u1),
+                    u: one,
+                    v: zero,
+                },
+                Grad {
+                    f: Ivl::new(v0, v1),
+                    u: zero,
+                    v: one,
+                },
+                Point2::new(u0, v0),
+            );
+            let su = Vec3::new(g.x.u, g.y.u, g.z.u);
+            let sv = Vec3::new(g.x.v, g.y.v, g.z.v);
+            let n = finite_vec(su.cross(sv))?;
+            out = Some(out.map_or(n, |o| vec_hull(o, n)));
+        }
+    }
+    out
+}
+
+/// The hull of `S_u x S_v` of a NURBS surface over its knot-span parts of `uv`.
+fn nurbs_normal(n: &NurbsSurface<3>, uv: Extent2d) -> Option<Vec3<Ivl>> {
+    let ku = n.knot_vector(ParamAxis::U);
+    let kv = n.knot_vector(ParamAxis::V);
+    let us = knot_parts(ku, uv.min().x, uv.max().x)?;
+    let vs = knot_parts(kv, uv.min().y, uv.max().y)?;
+    let mut out: Option<Vec3<Ivl>> = None;
+    for &(u0, u1, su) in &us {
+        for &(v0, v1, sv) in &vs {
+            let r = patch_normal(n, [su, sv], [Ivl::new(u0, u1), Ivl::new(v0, v1)], BISECT)?;
+            out = Some(out.map_or(r, |o| vec_hull(o, r)));
+        }
+    }
+    out
+}
+
+/// `S_u x S_v` of the piece on `span` over `uv`, bisected where the form cannot prove its
+/// weights positive, `depth` times at most.
+fn patch_normal(
+    n: &NurbsSurface<3>,
+    span: [usize; 2],
+    uv: [Ivl; 2],
+    depth: u32,
+) -> Option<Vec3<Ivl>> {
+    match n.partials_over_piece::<1>(span, uv, About::Middle) {
+        Ok(j) => {
+            let (su, sv) = (j.get(1, 0)?, j.get(0, 1)?);
+            finite_vec(Vec3::from(su).cross(Vec3::from(sv)))
+        }
+        Err(NurbsSurfaceError::Enclosure(EnclosureCause::WeightsNotPositive { .. }))
+            if depth > 0 =>
+        {
+            let [u, v] = uv;
+            let halves = if u.hi - u.lo >= v.hi - v.lo {
+                let m = u.mid();
+                [[Ivl::new(u.lo, m), v], [Ivl::new(m, u.hi), v]]
+            } else {
+                let m = v.mid();
+                [[u, Ivl::new(v.lo, m)], [u, Ivl::new(m, v.hi)]]
+            };
+            let a = patch_normal(n, span, halves[0], depth - 1)?;
+            let b = patch_normal(n, span, halves[1], depth - 1)?;
+            Some(vec_hull(a, b))
+        }
+        Err(_) => None,
+    }
 }
 
 /// The range of `dir . S` over a box and the ranges of its two partials there (see
@@ -727,6 +858,85 @@ mod tests {
             holds(s, *b);
             // A point box holds as well.
             holds(s, uv(b.min().x, b.min().y, b.min().x, b.min().y));
+        }
+    }
+
+    /// The normal box over `uv` holds the point normal at every sample, and the point normal
+    /// (a point box's) is along the kind's own unit normal, same way.
+    fn normal_holds(s: &Surface, uv: Extent2d) {
+        let wide = s
+            .normal_over(uv)
+            .unwrap_or_else(|| panic!("no normal box for {uv:?}"));
+        let n = 12;
+        for i in 0..=n {
+            for j in 0..=n {
+                let t = |a: f64, b: f64, k: usize| a + (b - a) * (k as f64 / n as f64);
+                let q = Point2::new(t(uv.min().x, uv.max().x, i), t(uv.min().y, uv.max().y, j));
+                let at = s
+                    .normal_over(
+                        Extent2d::from_bounds(q.x, q.y, q.x, q.y).unwrap_or_else(|| panic!("box")),
+                    )
+                    .unwrap_or_else(|| panic!("no point normal at {q:?}"));
+                let m = Vec3::new(at.x.mid(), at.y.mid(), at.z.mid());
+                let len = m.length();
+                let slack = 1e-9 * (1.0 + len);
+                for (c, w) in [(m.x, wide.x), (m.y, wide.y), (m.z, wide.z)] {
+                    assert!(
+                        w.lo - slack <= c && c <= w.hi + slack,
+                        "{m:?} outside {wide:?} at {q:?}"
+                    );
+                }
+                let unit = s
+                    .normal(q, [Approach::Above, Approach::Above])
+                    .unwrap_or_else(|| panic!("no normal at {q:?}"));
+                let cross = m.cross(unit.as_vec()).length();
+                assert!(
+                    cross <= 1e-9 * (1.0 + len),
+                    "{m:?} not along {unit:?} at {q:?}"
+                );
+                assert!(
+                    m.dot(unit.as_vec()) > 0.0,
+                    "{m:?} against {unit:?} at {q:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn normal_boxes_hold_the_normal() {
+        let f = frame();
+        let t = Torus::new(f, mm(3.0), mm(1.0), Sense::Forward).unwrap_or_else(|e| panic!("{e}"));
+        let tn: Surface = Arc::new(
+            t.to_nurbs(&uv(0.0, 0.0, 1.0, 1.0))
+                .unwrap_or_else(|e| panic!("{e}")),
+        )
+        .into();
+        let kinds: Vec<(Surface, Extent2d)> = vec![
+            (Plane::new(f).into(), uv(-2.0, -1.0, 3.0, 0.5)),
+            (
+                Cylinder::new(f, mm(1.5), Sense::Reversed)
+                    .unwrap_or_else(|e| panic!("{e}"))
+                    .into(),
+                uv(0.3, -1.0, 7.9, 2.0),
+            ),
+            (
+                Cone::new(f, mm(1.0), 0.4, Sense::Reversed)
+                    .unwrap_or_else(|e| panic!("{e}"))
+                    .into(),
+                uv(-0.1, 0.0, 0.8, 2.0),
+            ),
+            (
+                Sphere::new(f, mm(2.0), Sense::Forward)
+                    .unwrap_or_else(|e| panic!("{e}"))
+                    .into(),
+                uv(0.1, 0.05, 0.6, 0.95),
+            ),
+            (t.into(), uv(-0.2, 0.3, 0.45, 1.2)),
+            (tn.clone(), uv(0.1, 0.2, 0.3, 0.9)),
+            (tn, uv(0.0, 0.0, 1.0, 1.0)),
+        ];
+        for (s, b) in &kinds {
+            normal_holds(s, *b);
         }
     }
 

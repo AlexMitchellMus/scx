@@ -1,0 +1,330 @@
+// Written for solidcorex. Apache-2.0.
+//! The pin's kernel `fill` cases (TP-kernel-c, 81 §46) that `patch_holes` answers: the rim a
+//! sideways cylinder leaves on a prism, patched back. The prism's top is cut by the cylinder
+//! (axis along y through (0, 50), radius 40, so the cut is a bowl z = 50 - sqrt(1600 - x^2),
+//! between 10 and 15.4 high over the polygon); the cut face is left out and the hole patched.
+//!
+//! The truth held is what any membrane across the rim must satisfy:
+//!
+//! - one hole, one patch face on exactly the rim's edges, of the kind the side count names
+//!   (three or five and more are n-sided, four is Coons);
+//! - the patched body is one closed solid that passes `scx-check`;
+//! - its volume is at least the cut prism's (the bowl is convex, so a membrane over the rim
+//!   lies on or above it) and at most the polygon over the highest rim point.
+//!
+//! (The pin integrates its own fill's height as the check; a fill is not unique, so only these
+//! bounds are truth.)
+#![allow(
+    missing_docs,
+    clippy::pedantic,
+    clippy::disallowed_methods,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::collections::BTreeMap;
+
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, Draft, EdgeId, RegionId, ShellRecord, VertexId};
+use scx_check::Scope;
+use scx_mass::RelAccuracy;
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::Frame;
+use scx_num::units::{Length, Resolution};
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_repair::{Fill, OnItemFailure, patch_holes};
+use scx_stitch::{Want, open_edges, stitch};
+use scx_surface::Surface;
+use scx_testkit::bodies::made::{self, Region, Segment, Span, extrude};
+
+const ZONE: f64 = 1e-6;
+
+fn doc() -> Document {
+    Document::with_resolution(Resolution::new(Length::from_mm(ZONE)).unwrap())
+}
+
+fn with_cx<T>(d: &Document, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(d, &settings, &mut scratch, &stop, &NoTrace);
+    f(&mut cx)
+}
+
+fn volume(b: &Brep) -> f64 {
+    scx_mass::volume(
+        b,
+        RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// The bowl's height over `x`.
+fn bowl(x: f64) -> f64 {
+    50.0 - (1600.0 - x * x).sqrt()
+}
+
+/// `body`'s faces but the one the closure names, each its own sheet, stitched open.
+fn without(body: &Brep, leave: impl Fn(&scx_brep::Face<'_>) -> bool, d: &Document) -> Brep {
+    let mut sheets = Vec::new();
+    for f in body.faces().filter(|f| !leave(f)) {
+        let mut dr = Draft::new();
+        let shell = dr.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+        let mut vs: BTreeMap<VertexId, VertexId> = BTreeMap::new();
+        let mut es: BTreeMap<EdgeId, EdgeId> = BTreeMap::new();
+        let mut rec = f.record().clone();
+        for u in rec.loops.iter_mut().flat_map(|l| l.uses.iter_mut()) {
+            let e = u.edge;
+            if let Some(&x) = es.get(&e) {
+                u.edge = x;
+                continue;
+            }
+            let mut g = body.edge(e).unwrap().geometry().clone();
+            for end in &mut g.ends {
+                let v = *end;
+                *end = *vs.entry(v).or_insert_with(|| {
+                    dr.add_vertex(body.vertex(v).unwrap().record().clone())
+                        .unwrap()
+                });
+            }
+            let x = dr.add_edge(g).unwrap();
+            es.insert(e, x);
+            u.edge = x;
+        }
+        rec.sides = [shell, shell];
+        dr.add_face(rec).unwrap();
+        sheets.push(dr.finish(d).map_err(|u| u.cause).unwrap().0);
+    }
+    let refs: Vec<&Brep> = sheets.iter().collect();
+    with_cx(d, |cx| stitch(&refs, Want::Sheets, cx))
+        .unwrap()
+        .done
+        .body
+}
+
+/// A prism on the polygon 20 high, cut at the top by the cylinder: (the cut solid, the open
+/// cup without the cylinder's face).
+fn cup(corners: &[[f64; 2]], d: &Document) -> (Brep, Brep) {
+    let n = corners.len();
+    let segs: Vec<Segment> = (0..n)
+        .map(|k| {
+            let (p, q) = (corners[k], corners[(k + 1) % n]);
+            Segment::line(Point2::new(p[0], p[1]), Point2::new(q[0], q[1]))
+        })
+        .collect();
+    let region = Region::new(segs, vec![], d.resolution()).unwrap();
+    let prism = extrude(
+        &region,
+        &Frame::WORLD,
+        Span::new(Length::from_mm(0.0), Length::from_mm(20.0)),
+        d,
+    )
+    .unwrap()
+    .body;
+    let axis = Frame::new(
+        Point3::new(0.0, -60.0, 50.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let tool = made::cylinder(&axis, Length::from_mm(40.0), Length::from_mm(120.0), d)
+        .unwrap()
+        .body;
+    let solid = with_cx(d, |cx| boolean(&prism, &tool, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    // The cut face is the one on the tool's cylinder: the only cylinder face of the result.
+    let open = without(&solid, |f| matches!(f.surface(), Surface::Cylinder(_)), d);
+    (solid, open)
+}
+
+fn regular(n: usize, phase: f64) -> Vec<[f64; 2]> {
+    (0..n)
+        .map(|k| {
+            let a = phase + k as f64 * core::f64::consts::TAU / n as f64;
+            [20.0 * a.cos(), 20.0 * a.sin()]
+        })
+        .collect()
+}
+
+/// Area of a simple polygon (shoelace).
+fn polygon_area(p: &[[f64; 2]]) -> f64 {
+    let n = p.len();
+    (0..n)
+        .map(|k| p[k][0] * p[(k + 1) % n][1] - p[(k + 1) % n][0] * p[k][1])
+        .sum::<f64>()
+        .abs()
+        / 2.0
+}
+
+fn check_fill(name: &str, corners: &[[f64; 2]]) {
+    let d = doc();
+    let (solid, open) = cup(corners, &d);
+    let n = corners.len();
+    assert_eq!(open_edges(&open).len(), n, "{name}: the rim's edges");
+    let patched = with_cx(&d, |cx| patch_holes(&open, OnItemFailure::Stop, cx))
+        .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+    let s = &patched.done.body;
+    assert_eq!(patched.holes.len(), 1, "{name}");
+    let h = &patched.holes[0];
+    assert_eq!((h.edges.len(), h.faces.len()), (n, 1), "{name}");
+    assert_ne!(h.fill, Fill::Plane, "{name}: the rim is not flat");
+    assert!(open_edges(s).is_empty(), "{name}");
+    assert_eq!(s.regions().filter(|r| r.is_solid()).count(), 1, "{name}");
+    let findings = with_cx(&d, |cx| scx_check::check(s, cx, Scope::Import)).unwrap();
+    assert!(findings.is_clean(), "{name}: {:?}", findings.list);
+    let (low, got) = (volume(&solid), volume(s));
+    let top = corners
+        .iter()
+        .map(|c| bowl(c[0]))
+        .fold(f64::MIN, f64::max)
+        .max(15.4);
+    let high = low + polygon_area(corners) * (top - 10.0);
+    assert!(
+        got >= low - 1e-6 * low && got <= high,
+        "{name}: {got} not within [{low}, {high}]"
+    );
+}
+
+#[test]
+#[ignore = "N: a patch side takes no exact NURBS form of an ellipse yet (PatchUnsupported::Form); the rim here is plane-cylinder ellipse arcs (81 §46)"]
+fn regular_rims_of_three_to_eight_sides_fill_with_one_face_and_close_the_cup() {
+    for n in 3..=8 {
+        check_fill(&format!("{n} sides"), &regular(n, 0.3));
+    }
+}
+
+#[test]
+#[ignore = "N: a patch side takes no exact NURBS form of an ellipse yet (PatchUnsupported::Form); the rim here is plane-cylinder ellipse arcs (81 §46)"]
+fn concave_rims_fill_with_one_face_and_close_the_cup() {
+    let dart = vec![[-10.0, 0.0], [15.0, -12.0], [3.0, 0.0], [15.0, 12.0]];
+    let arrow = vec![
+        [-12.0, 0.0],
+        [0.0, -10.0],
+        [0.0, -4.0],
+        [14.0, 0.0],
+        [0.0, 4.0],
+    ];
+    let plus = vec![
+        [-4.0, -14.0],
+        [4.0, -14.0],
+        [4.0, -4.0],
+        [14.0, -4.0],
+        [14.0, 4.0],
+        [4.0, 4.0],
+        [4.0, 14.0],
+        [-4.0, 14.0],
+        [-4.0, 4.0],
+        [-14.0, 4.0],
+        [-14.0, -4.0],
+        [-4.0, -4.0],
+    ];
+    for (name, c) in [("dart", dart), ("arrow", arrow), ("plus", plus)] {
+        check_fill(name, &c);
+    }
+}
+
+#[test]
+fn an_elliptic_rim_is_a_typed_refusal_not_a_wrong_patch() {
+    // The rim's sides are plane-cylinder sections, ellipse arcs, which have no exact NURBS
+    // form here: the patch answers `Unsupported(Form)` naming the edges, and builds nothing.
+    for n in 3..=8 {
+        let d = doc();
+        let (_, open) = cup(&regular(n, 0.3), &d);
+        let got = with_cx(&d, |cx| patch_holes(&open, OnItemFailure::Stop, cx));
+        let text = format!("{got:?}");
+        assert!(
+            got.is_err() && text.contains("Unsupported(Form("),
+            "{n} sides: {text}"
+        );
+    }
+}
+
+/// A post of radius 10 and height 20 whose top is cut by the plane through (0, 0, 15) with
+/// normal `n` (a block's floor), the cut face left out and the hole patched.
+fn tilted_post(n: [f64; 3]) -> (Brep, Brep) {
+    let d = doc();
+    let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+    let n = n.map(|c| c / len);
+    // An x axis square to n, then y = n x x.
+    let helper = if n[0].abs() < 0.9 {
+        [1.0, 0.0, 0.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let dot = helper[0] * n[0] + helper[1] * n[1] + helper[2] * n[2];
+    let ex = [0, 1, 2].map(|i| helper[i] - dot * n[i]);
+    let el = (ex[0] * ex[0] + ex[1] * ex[1] + ex[2] * ex[2]).sqrt();
+    let ex = ex.map(|c| c / el);
+    let ey = [
+        n[1] * ex[2] - n[2] * ex[1],
+        n[2] * ex[0] - n[0] * ex[2],
+        n[0] * ex[1] - n[1] * ex[0],
+    ];
+    let o = [0, 1, 2].map(|i| [0.0, 0.0, 15.0][i] - 50.0 * ex[i] - 50.0 * ey[i]);
+    let frame = Frame::new(
+        Point3::new(o[0], o[1], o[2]),
+        Vec3::new(n[0], n[1], n[2]),
+        Vec3::new(ex[0], ex[1], ex[2]),
+    )
+    .unwrap();
+    let post = made::cylinder(
+        &Frame::WORLD,
+        Length::from_mm(10.0),
+        Length::from_mm(20.0),
+        &d,
+    )
+    .unwrap()
+    .body;
+    let tool = made::block(&frame, [100.0, 100.0, 50.0].map(Length::from_mm), &d)
+        .unwrap()
+        .body;
+    let solid = with_cx(&d, |cx| boolean(&post, &tool, BooleanOp::Subtract, cx))
+        .unwrap()
+        .body;
+    // The cut face is the plane face that is not the post's floor.
+    let open = without(
+        &solid,
+        |f| {
+            matches!(f.surface(), Surface::Plane(_))
+                && f.loops()
+                    .any(|l| l.uses().any(|u| u.start().point().z > 5.0))
+        },
+        &d,
+    );
+    (solid, open)
+}
+
+#[test]
+fn a_rim_cut_by_a_tilted_plane_is_one_planar_face_and_the_post_closes_to_its_volume() {
+    // The plane through the axis at height 15: the cut post is pi r^2 x 15 whatever the tilt
+    // (a linear height has its mean at the centre of the disc).
+    for n in [[0.2, 0.0, 1.0], [0.0, 0.5, 1.0], [-0.3, 0.4, 1.0]] {
+        let (solid, open) = tilted_post(n);
+        let d = doc();
+        assert_eq!(
+            open_edges(&open).len(),
+            1,
+            "{n:?}: one rim edge round the post"
+        );
+        let patched = with_cx(&d, |cx| patch_holes(&open, OnItemFailure::Stop, cx))
+            .unwrap_or_else(|e| panic!("{n:?}: {e:?}"));
+        assert_eq!(patched.holes[0].fill, Fill::Plane, "{n:?}");
+        let s = &patched.done.body;
+        assert!(open_edges(s).is_empty());
+        let want = core::f64::consts::PI * 100.0 * 15.0;
+        assert!((volume(&solid) - want).abs() < 1e-6 * want, "{n:?}: solid");
+        assert!(
+            (volume(s) - want).abs() < 1e-6 * want,
+            "{n:?}: {}",
+            volume(s)
+        );
+    }
+}
