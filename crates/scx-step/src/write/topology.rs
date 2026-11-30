@@ -17,6 +17,8 @@
 
 use std::collections::BTreeMap;
 
+use scx_brep::op::Scratch;
+
 use scx_brep::{
     Brep, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, RegionId, Shell, UseGeom,
     VertexId,
@@ -179,7 +181,9 @@ fn split<'b>(
         let mut outer = None;
         let mut voids = Vec::new();
         for &sh in shells {
-            match volume_sign(b, sh.id(), budget, stop).map_err(BodyCause::Sign)? {
+            match volume_sign(b, sh.id(), &mut Scratch::new(), budget, stop)
+                .map_err(BodyCause::Sign)?
+            {
                 Sign::Positive if outer.is_none() => outer = Some(sh),
                 Sign::Negative => voids.push(sh),
                 _ => return Err(none().into()),
