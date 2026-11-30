@@ -10,6 +10,10 @@
 //! - a ball where three equal rounds meet on a block corner: the corner cube `r³` less the
 //!   sphere's octant, `r³ (1 − π/6)`, with each round's straight part `L − r`.
 //!
+//! - a mixed corner on an L prism of height `h` (row `BL11`): the concave fillet adds its
+//!   section along `h`, and each convex round, ending on the fillet's tangent line on the
+//!   top face, takes its section off its length `5 − r` from there.
+//!
 //! [`setbacks`] gives the least, default and chosen distances read off the block's faces by
 //! hand; a corner that is not a closed form is routed to the vertex blend by name.
 
@@ -24,8 +28,8 @@ use core::f64::consts::{FRAC_PI_4, PI};
 
 use scx_blend::{
     BlendAsk, BlendOptions, Blended, Chamfer, CornerEvent, CornerKind, CornerRoute, EdgeLaw,
-    Fallback, InsertError, SetBack, SetbackError, SetbackWhy, Size, TurnKind, blend, blend_with,
-    classify, plan, setbacks,
+    InsertError, SetBack, SetbackError, SetbackWhy, Size, TurnKind, blend, blend_with, classify,
+    plan, setbacks,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -150,7 +154,7 @@ fn sound(b: &Brep) {
     let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
     let report = scx_check::check(b, &mut cx, Scope::Import).unwrap();
     assert_eq!(report.class, Class::Solid, "{report:?}");
-    scx_check::contract(b, &cx, Contacts::Refused).unwrap();
+    scx_check::contract(b, &mut cx, Contacts::Refused).unwrap();
 }
 
 fn close(a: f64, b: f64) {
@@ -465,9 +469,9 @@ fn every_corner_gets_a_route() {
     }
 }
 
-#[test]
-fn a_mixed_corner_names_concave_first() {
-    // an L prism: the inside edge along z at (5, 5) is concave, the top edges convex
+/// An L prism of height `h`: the inside edge along z at `(5, 5)` is concave, the top edges
+/// convex.
+fn l_prism(h: f64) -> Brep {
     let doc = Document::default();
     let pts = [
         [0.0, 0.0],
@@ -484,13 +488,40 @@ fn a_mixed_corner_names_concave_first() {
         })
         .collect();
     let region = Region::new(segs, vec![], doc.resolution()).unwrap();
-    let body = made::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(4.0)), &doc)
+    made::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(h)), &doc)
         .unwrap()
-        .body;
-    let inside = edge_at(&body, p(5.0, 5.0, 2.0));
-    let top = edge_at(&body, p(7.5, 5.0, 4.0));
-    let asks = [ask(vec![inside, top], 1.0)];
-    let plan = planned(&body, &asks);
+        .body
+}
+
+/// Whether some vertex of `b` is at `q`, within the document's resolution (an end cut by
+/// a face lands within it of the face, not on it).
+fn vertex_at(b: &Brep, q: Point3) -> bool {
+    let tol = Document::default().resolution().approx().mm();
+    b.vertices().any(|v| (v.point() - q).length() <= tol)
+}
+
+/// Blends `asks` twice: both runs pass, are solids, and give the same record bytes.
+fn twice(body: &Brep, asks: &[BlendAsk]) -> Blended {
+    let a = run(body, asks).unwrap();
+    let b = run(body, asks).unwrap();
+    sound(&a.done.body);
+    assert_eq!(
+        scx_record::encode(&a.done.body).unwrap(),
+        scx_record::encode(&b.done.body).unwrap()
+    );
+    a
+}
+
+#[test]
+fn a_mixed_corner_is_built_concave_first() {
+    // the old 3x2 (the L notch): the concave inside edge and one convex top edge meet at
+    // (5, 5, h), the third edge convex and not asked
+    let h = 4.0;
+    let body = l_prism(h);
+    let before = vol(&body);
+    let inside = edge_at(&body, p(5.0, 5.0, h / 2.0));
+    let top = edge_at(&body, p(7.5, 5.0, h));
+    let plan = planned(&body, &[ask(vec![inside, top], 1.0)]);
     let corner = plan
         .corners()
         .iter()
@@ -498,18 +529,72 @@ fn a_mixed_corner_names_concave_first() {
         .unwrap();
     assert_eq!(corner.kind(), CornerKind::Mixed);
     assert_eq!(
-        classify(&body, &plan, &asks, corner, &BlendOptions::default()),
-        CornerRoute::ViaSetback {
-            event: CornerEvent::Mixed,
-            why: SetbackWhy::MixedConvexity,
-            fallback: Some(Fallback::ConcaveFirst {
-                concave: vec![inside],
-                convex: vec![top],
-            }),
-        }
+        classify(
+            &body,
+            &plan,
+            &[ask(vec![inside, top], 1.0)],
+            corner,
+            &BlendOptions::default()
+        ),
+        CornerRoute::Built(CornerEvent::Mixed)
     );
-    let err = run(&body, &asks).unwrap_err();
-    assert_eq!(err.row(), Some("BL14d"));
+    for r in [0.5, 1.0, 2.0] {
+        let got = twice(&body, &[ask(vec![inside, top], r)]);
+        let b = &got.done.body;
+        // the fillet adds its section along the full height; the round, ending on the
+        // fillet's tangent line on the top face, takes its section off its 5 - r
+        close(vol(b), before + section(r) * h - section(r) * (5.0 - r));
+        // the fillet's tangent lines on the top face; the round's rails end square to its
+        // edge where it meets the first, on the cap plane x = 5 + r
+        for q in [
+            p(5.0, 5.0 + r, h),
+            p(5.0 + r, 5.0, h - r),
+            p(5.0 + r, 5.0 - r, h),
+            p(10.0, 5.0, h - r),
+            p(10.0, 5.0 - r, h),
+        ] {
+            assert!(vertex_at(b, q), "r {r}: no vertex at {q:?}");
+        }
+        let caps = b
+            .faces()
+            .filter(|f| match f.surface() {
+                Surface::Plane(pl) => {
+                    let fr = pl.frame();
+                    Vec3::from(fr.z()).cross(Vec3::new(1.0, 0.0, 0.0)).length() < 1e-12
+                        && (fr.origin().x - (5.0 + r)).abs() < 1e-12
+                }
+                _ => false,
+            })
+            .count();
+        assert_eq!(caps, 1, "r {r}");
+        // one face per asked edge, named by the asked plan's chain and ask
+        assert_eq!(got.made.len(), 2);
+        assert!(got.made.iter().all(|m| m.ask() == 0));
+        let edges: Vec<EdgeId> = got.made.iter().map(scx_blend::MadeFace::edge).collect();
+        assert!(edges.contains(&inside) && edges.contains(&top));
+    }
+}
+
+#[test]
+fn a_concave_edge_between_two_asked_convex_edges_is_built_concave_first() {
+    // both top edges at the inside corner and the inside edge: one concave and two convex
+    // rounds at (5, 5, h); each round ends on the fillet's tangent line
+    let h = 4.0;
+    let body = l_prism(h);
+    let before = vol(&body);
+    let inside = edge_at(&body, p(5.0, 5.0, h / 2.0));
+    let tops = [p(7.5, 5.0, h), p(5.0, 7.5, h)].map(|q| edge_at(&body, q));
+    for r in [0.5, 1.0] {
+        let asks = [ask(vec![inside], r), ask(tops.to_vec(), r)];
+        let got = twice(&body, &asks);
+        close(
+            vol(&got.done.body),
+            before + section(r) * h - 2.0 * section(r) * (5.0 - r),
+        );
+        let mut asked: Vec<usize> = got.made.iter().map(scx_blend::MadeFace::ask).collect();
+        asked.sort_unstable();
+        assert_eq!(asked, [0, 1, 1]);
+    }
 }
 
 /// The three-round corner of `asks` on `body`.

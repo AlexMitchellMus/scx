@@ -33,6 +33,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_bodyq::{BodyqError, PointClass, classify_point};
+use scx_brep::op::Scratch;
 use scx_brep::{
     Brep, Document, Draft, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Fin, RegionId,
     ShellId, ShellRecord, UseGeom, UvSide, VertexId,
@@ -399,7 +400,10 @@ pub(crate) fn nest(
         pending = by_component(&body, &pending, &mirror, &mut sign, budget)?;
     }
     for s in pending {
-        sign.insert(s, volume_sign(&body, s, budget, stop).map_err(mass)?);
+        sign.insert(
+            s,
+            volume_sign(&body, s, &mut Scratch::new(), budget, stop).map_err(mass)?,
+        );
     }
     for (&v, &m) in &mirror {
         let turned = match sign.get(&m).copied().ok_or_else(defect)? {

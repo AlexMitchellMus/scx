@@ -96,7 +96,7 @@ fn assert_outward(b: &Brep, what: &str) {
     for r in b.regions() {
         let mut positive: Vec<ShellId> = Vec::new();
         for s in r.shells() {
-            match volume_sign(b, s.id(), &mut budget, &stop).unwrap() {
+            match volume_sign(b, s.id(), &mut Scratch::new(), &mut budget, &stop).unwrap() {
                 Sign::Positive => positive.push(s.id()),
                 Sign::Negative => {}
                 Sign::Zero => panic!("{what}: {} is zero", s.id()),
@@ -105,7 +105,7 @@ fn assert_outward(b: &Brep, what: &str) {
         let want = usize::from(!r.is_outside());
         assert_eq!(positive.len(), want, "{what}: {positive:?}");
     }
-    outward(b, &mut budget, &stop).unwrap();
+    outward(b, &mut Scratch::new(), &mut budget, &stop).unwrap();
 }
 
 /// The pin's `box_and_its_inside_out_twin` (positive part) and `the_box_*`: the box's
@@ -137,11 +137,11 @@ fn the_inside_out_box_is_refused_by_name() {
         .id();
     let (mut budget, stop) = run();
     assert_eq!(
-        volume_sign(&b, solid, &mut budget, &stop),
+        volume_sign(&b, solid, &mut Scratch::new(), &mut budget, &stop),
         Ok(Sign::Negative)
     );
     let refused = |e: &MassError| matches!(e, MassError::Refused(MassRefusal::NotOutward { .. }));
-    let e = outward(&b, &mut budget, &stop).unwrap_err();
+    let e = outward(&b, &mut Scratch::new(), &mut budget, &stop).unwrap_err();
     assert!(refused(&e), "{e:?}");
     let acc = RelAccuracy::new(1e-9).unwrap();
     let e = volume(&b, acc, &mut Scratch::new(), &mut budget, &stop).unwrap_err();
@@ -277,7 +277,10 @@ fn a_sheet_shell_is_zero() {
     let b = finish(mapped_draft(Kind::QuadSheet, 1, EYE, [0.0; 3]));
     let (mut budget, stop) = run();
     for s in b.shells() {
-        assert_eq!(volume_sign(&b, s.id(), &mut budget, &stop), Ok(Sign::Zero));
+        assert_eq!(
+            volume_sign(&b, s.id(), &mut Scratch::new(), &mut budget, &stop),
+            Ok(Sign::Zero)
+        );
     }
 }
 
@@ -296,7 +299,7 @@ fn the_budget_and_the_stop_flag_end_it() {
         .id();
     for limit in [0, 10] {
         let mut budget = Budget::new(limit);
-        let e = volume_sign(&b, shell, &mut budget, &Stop::new());
+        let e = volume_sign(&b, shell, &mut Scratch::new(), &mut budget, &Stop::new());
         assert_eq!(e, Err(MassError::Exhausted { limit }), "{limit}");
     }
     let stop = Stop::new();

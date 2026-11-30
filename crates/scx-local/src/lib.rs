@@ -12,6 +12,8 @@
 //!   outward normal, over [`replace_faces`]; faces tangent to a blend are refused.
 //! - [`delete_faces`] (LO5): faces taken away and the gap closed by the neighbours: a
 //!   hole loop dropped, or the neighbours extended to their closed-form meet.
+//! - [`blend::identify`] and [`blend::remove`] (LO6): the chain of analytic rounds through a
+//!   face read by exact predicates, and chains deleted with the gap closed by their supports.
 //! - [`dome`] (LO9): a planar face raised into an exact rational cap on its own edges.
 //! - [`extend_sheet`] (LO8): a sheet grown past line and arc boundary edges on planes and
 //!   cylinders, the neighbours carried along.
@@ -23,6 +25,7 @@
 //! Every operation takes `&Brep`, builds one [`Draft`](scx_brep::Draft), does not run the
 //! result contract (research 78 R11) and fails with the crate's one [`LocalError`].
 
+pub mod blend;
 mod delete;
 pub mod dome;
 mod draft;

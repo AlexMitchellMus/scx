@@ -1003,7 +1003,6 @@ fn edge_lengths(b: &Brep) -> Result<Vec<f64>, String> {
             scx_mass::edge_length(
                 e,
                 scx_mass::RelAccuracy::new(1e-10).unwrap(),
-                &mut Scratch::new(),
                 &mut Budget::unlimited(),
                 &Stop::new(),
             )
@@ -2422,8 +2421,8 @@ fn judge_scx(c: &Case7, a: &Run7, b: &Run7) -> Vec<String> {
                 let settings = Settings::new();
                 let mut scratch = Scratch::default();
                 let stop = Stop::new();
-                let cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
-                if let Err(e) = scx_check::contract(body, &cx, scx_check::Contacts::Refused) {
+                let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+                if let Err(e) = scx_check::contract(body, &mut cx, scx_check::Contacts::Refused) {
                     f.push(format!("contract: {e} ({e:?})"));
                 }
             }

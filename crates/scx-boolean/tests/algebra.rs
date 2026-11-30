@@ -244,8 +244,8 @@ fn judge(body: &Brep, tree: &Csg, seed: u64) -> Result<Measure, Verdict> {
         let settings = Settings::new();
         let mut scratch = Scratch::new();
         let stop = Stop::new();
-        let cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        match scx_check::contract(body, &cx, Contacts::Radial) {
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        match scx_check::contract(body, &mut cx, Contacts::Radial) {
             // Where the contract's volume enclosure still cannot settle a sign beside a
             // traced edge of many spans (73 §25.5; 75 §13.85e settles the suite's cases),
             // the body is judged on by its measure and points.

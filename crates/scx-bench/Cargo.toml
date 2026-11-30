@@ -30,6 +30,8 @@ scx-planar = { path = "../scx-planar" }
 scx-boolean = { path = "../scx-boolean" }
 scx-mass = { path = "../scx-mass" }
 scx-bodyq = { path = "../scx-bodyq" }
+# The rebuild-reuse history (`benches/common/rebuild_history.rs`) proves each step.
+scx-check = { path = "../scx-check" }
 scx-tess = { path = "../scx-tess" }
 # The pin's application layer and record types, for the step-7 work tables
 # (`examples/step7_work.rs`): its unions (`union_copies`), `union_all` and loft pairing.
