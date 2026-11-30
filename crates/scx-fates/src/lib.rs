@@ -17,6 +17,11 @@
 //! - [`FateError`] is every refusal, typed: a stale or unknown name, a body past the end, a
 //!   walk the wrong way, a step that does not fit, a body that is not the history's head.
 //!
+//! - A [`History`] is also a record (FA3): [`History::to_bytes`] and [`History::to_text`] write
+//!   the start's ids, each step's `Changes` and its `Roles`, under its own magic and
+//!   version 1; [`History::from_bytes`] and [`History::from_text`] read one back, checking
+//!   every step against the one before ([`LoadError`]). Ids are stored, never positions.
+//!
 //! The walks read each step in order. [`History::fold`] instead composes steps with
 //! [`Changes::then`](scx_brep::Changes::then) into one edit, which answers many queries for
 //! one composition. Where a later step splits the survivor of an earlier merge, the fold
@@ -27,11 +32,13 @@ mod alive;
 mod error;
 mod fate;
 mod history;
+mod record;
 mod role;
 mod step;
 
 pub use error::{Conflict, FateError};
 pub use fate::{Fate, Source};
 pub use history::History;
+pub use record::LoadError;
 pub use role::{End, Part, Role, RoleError, Roles, SegmentFaces};
 pub use step::Step;

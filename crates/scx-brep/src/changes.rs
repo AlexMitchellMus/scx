@@ -157,7 +157,14 @@ impl Ord for Origins {
 }
 
 impl Origins {
-    /// From `list` in any order: sorted, deduplicated, `Free` dropped beside others.
+    /// From `list` in any order: sorted, deduplicated, `Free` dropped beside others. A record
+    /// reader checks that `as_slice` gives back what it read, to refuse a non-canonical list.
+    #[must_use]
+    pub fn new(list: Vec<Origin>) -> Self {
+        Self::normal(list)
+    }
+
+    /// [`Origins::new`].
     fn normal(mut list: Vec<Origin>) -> Self {
         list.sort_unstable();
         list.dedup();

@@ -54,6 +54,10 @@ impl Magic {
     }
 }
 
+/// The magic of a history record (`scx-fates`): `SCXH`. The magics of the format are kept
+/// where this crate can see them all, so no two records share one.
+pub const HISTORY: Magic = Magic(*b"SCXH");
+
 /// Where a record writes itself: the binary [`Writer`](crate::Writer) or the
 /// [`TextWriter`](crate::TextWriter).
 pub trait Sink {

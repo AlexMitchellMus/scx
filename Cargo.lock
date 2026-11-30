@@ -638,6 +638,7 @@ dependencies = [
  "scx-brep",
  "scx-check",
  "scx-curve",
+ "scx-local",
  "scx-mass",
  "scx-num",
  "scx-nurbs",
@@ -790,6 +791,8 @@ dependencies = [
  "scx-brep",
  "scx-make",
  "scx-num",
+ "scx-planar",
+ "scx-record",
 ]
 
 [[package]]

@@ -1229,3 +1229,97 @@ and `Cap` (reference only, not ported: it names by position and is stored beside
 - Screw, cone, cylinder and the other primitives' face maps are not covered (86 §8 names extrude,
   revolve, sweep and loft).
 - Sheet makers (`revolve_sheet`, `sheet`) fit `walls` and `revolved` with no caps, untested here.
+
+## FA3 as built (11-30)
+
+### What landed
+
+`History::{to_bytes, to_text, from_bytes, from_text}` (`scx-fates/src/record.rs`): the history as a
+record through `scx-record`'s `Sink`/`Source`, magic `SCXH` (`scx_record::HISTORY`), format version
+1, binary and text from one `put`/`take`. `LoadError::{Read(ReadError), Fit(FateError)}`.
+
+Layout: header; the start's faces, edges, vertices as three tables by id (`Sink::slots`, a live
+slot per held id, runs of gaps as counts); then a list of steps. A step is its `Changes` (per kind:
+`replaced`, `created` with each origin list, `merged`, `coincident`, `removed`, `split`, every list
+as the operation returned it, ids as `u32`) and a flag then, if set, its `Roles` as (face, role)
+pairs in ascending face order. Not stored: heirs (`Step::new` rebuilds them), the head (rebuilt by
+`push`), the bodies.
+
+### Decisions (proposed coordinator rulings)
+
+1. **The start is stored as held ids, the next id derived.** For: `Alive::of` gives next = greatest
+   held + 1, so the held set fixes it; a table ending in a gap would be a second spelling, so the
+   reader refuses it (`NonCanonical "start"`). Ids not positions: a face is the number it has in
+   its body, and the test uses a body with gaps in every table. Against: a live slot costs a tag
+   byte per held id, where runs of (first, count) would cost less on a dense start. The primitive
+   gives the cap check (`Limits`, `TooMany`) and the gap rules for free, and a start is read once.
+   Adversarial: a start of 1e6 faces is 1 MB of tags; acceptable beside the body record it
+   accompanies, which is far larger.
+2. **Reading is `take` then `push` per step; a step that does not fit is `LoadError::Fit` with the
+   push cause.** For: a decoded history is one `push` could have built, and the fit check (live,
+   fresh ids, roles on made faces) is the same code, not a second one. Against: `ReadError` has no
+   offset for a fit refusal (it names the step instead); `scx-record` cannot hold the cause (the
+   crate edge would point up). Rejected: a `ReadCause::History` variant in scx-record.
+3. **The reader enforces what `Changes` documents** (lists sorted by id, `merged` by survivor,
+   `coincident` by (operand, entity), `absorbed` ascending, `taken` sorted, new origins in
+   `Origins::normal` form, roles faces ascending and unique) with `NonCanonical`, at the offset of the
+   list. For: consumers binary-search these lists; a record is untrusted input. Against: the writer
+   does not check (hand-built unsorted `Changes`, since the fields are public, are written and then
+   refused). A writer check needs a `WriteCause` scx-record does not have; operations return sorted
+   lists, so only a hand-built value meets it. Tested as such.
+4. **`Option<Roles>` is a flag, so no roles and empty roles are two records** (each reads back to
+   itself). For: `Step::roles()` tells them apart, so the record does too. Against: a maker with
+   no faces cannot make it matter.
+5. **Two small edits outside scx-fates.** `scx_brep::Origins::new` (public form of the private
+   `normal`, which the reader needs to build and to check the normal form) and `scx_record::tags!`
+   exported (`#[macro_export]`; the history's six enums use it, so the tag/word maps stay
+   exhaustive matches) plus `HISTORY` beside the other magics (one place sees every magic). Rejected:
+   a copy of the macro in scx-fates; hand-written `Tag` impls.
+6. **Version dispatch.** One version; `take` reads it and a later one adds a `match` there (01 §7.4).
+7. **Fold results are histories**, so they are records: tested.
+
+### Sources
+
+Only scx-record's own primitives and the body record's conventions (63 §7, `body.rs`). The pin
+stores no history (its `History` lives in `Metadata`, 86 §2.2), so there was nothing to compare; no
+other kernel's history format was read.
+
+### Work and cost
+
+- Existing paths: none changed in work done. `Origins::new` and the macro export add no work;
+  `History`'s three fields became `pub(crate)`.
+- New code, optimised test profile, the 4-step block chain (10 faces at the end): 1711 bytes, 1936
+  bytes of text; write 2.6 us, read (decode plus four `push`es) 12.4 us.
+
+### Tests (`scx-fates/tests/record.rs`, 15)
+
+Truth tests: a chain of real booleans and a face merge round-trips in both encodings, every prefix
+of it too, and text to binary gives the same bytes; every query (fate, origins, `check_head`, a
+fold) on the read history equals the written one; the start of a body with id gaps keeps ids;
+the empty history is exactly `SCXH`, version 1 and zeros; a maker's roles and one of every `Role`
+variant round-trip; every list and every `Origin` kind round-trips; wrong magic (and the body
+record's), newer version (`Unsupported`), version 0, every truncation, trailing byte, a start table
+ending in a gap, a table over `Limits` (`Exhausted`), unsorted `removed`, `Free` beside another
+origin, and a step that names entities the start lacks (`Fit(Conflict)`, then the same bytes on the
+right start fit); every single-bit flip of the chain's bytes either is refused or re-encodes to
+itself; same edits, same bytes.
+
+### Checks
+
+- `cargo fmt`: clean.
+- `cargo clippy -p scx-fates -p scx-record -p scx-brep --all-targets -- -D warnings`: clean.
+- `cargo nextest run -p scx-fates -p scx-record`: 101 passed (with the 15 new and the earlier
+  FA1/FA2 tests; scx-record's 3 skipped are its own ignored ones); `-p scx-brep -E 'test(changes)'`:
+  38 passed.
+- `cargo run -q -p xtask -- lint`: passed (37 crates in order).
+- No difftest (nothing compared to the pin); no wasm check (scx-num/algo/nurbs untouched).
+- `BR-then` (`Changes::then`) is not in this branch's base; nothing here depends on it.
+
+### Open
+
+- `ReadError` has no slot for a fit refusal's step; `LoadError::Fit` carries it. If more records
+  need a checked rebuild, a shared "checked after read" cause in scx-record is the place.
+- Compaction (`IdMap`) is not a step kind (as 13.8): a history across one starts again.
+- The writer does not refuse unsorted hand-built `Changes` (decision 3).
+- A record that wraps a history inside a larger one (a saved design) needs a nested form without
+  header; `put`/`take` are private until that caller exists.

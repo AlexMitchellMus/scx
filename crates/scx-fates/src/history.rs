@@ -18,9 +18,9 @@ use crate::{Fate, Role, Roles, Source, Step};
 /// read as kept.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct History {
-    start: Alive,
-    head: Alive,
-    steps: Vec<Step>,
+    pub(crate) start: Alive,
+    pub(crate) head: Alive,
+    pub(crate) steps: Vec<Step>,
 }
 
 impl History {
