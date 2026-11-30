@@ -36,6 +36,8 @@ scx-brep = { path = "../scx-brep" }
 scx-make = { path = "../scx-make" }
 # The solid blend beside the pin's (`t_slice7`'s blend cases).
 scx-blend = { path = "../scx-blend" }
+# The record reader, for the fillets corpus (`t_fillets`): the rig's records opened as scx bodies.
+scx-import-sc = { path = "../scx-import-sc" }
 scx-planar = { path = "../scx-planar" }
 scx-record = { path = "../scx-record" }
 scx-bodyq = { path = "../scx-bodyq" }
