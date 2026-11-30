@@ -3129,3 +3129,95 @@ data, not geometry. A `Params` record for the profile-bearing features (needs a 
 record in scx-record). `extrude_to_next` for an extension of a surface is still FE2's
 `to_next` only. A buried tool (a cavity) is not refused. A merge-with-the-stops option for
 `extrude_to_next` (the caller unites today).
+## CD2 as built (11-30)
+
+`scx_cadir::read(model, gaps, cx) -> Result<Read, ModelError>`: each body, each region in one
+pass (R22), into a closed solid or a sheet through the shared finishing step
+(`scx_step::assemble`), checked as the STEP build checks its bodies (`scx_check`, import scope).
+
+### What landed
+
+- `scx-step/src/carriers.rs` (new, public): `curve(entity, &Curve)` and
+  `surface(entity, &Surface, &mut Recognize)`, the STEP build's own Part 42 carrier conversion
+  behind a front-end-neutral facade (errors mapped by `NotMade::at`, which `build.rs` now uses
+  too). `Recognize` became a public struct; `Recognition::new` added (the type is
+  non-exhaustive). The STEP path does the same work in the same order: none added.
+- `scx-cadir`: `key` (`Kind`, `key(kind, index) -> u64`, `entity`, `Model::id_of`), `cause`
+  (`ModelError::{Unit, Tolerance}`, `Cause` with 14 typed variants, `PlacementFault`), `index`
+  (one hash per id per kind; a repeated id resolves to `Ambiguous`, never to the first),
+  `carrier` (placed carriers resolved to rigid copies, memoized, iterative, cycles caught by a
+  busy mark; base carriers scaled to millimetres and checked finite), `read` (the reader).
+  `Body` gained `name` and `placement`; `Region.shells`' doc says first outer, rest voids.
+- Per body: a wire body is refused (`Cause::Wire`); a body placement must be rigid and is given
+  back in millimetres, not applied. Per region: ownership and once-only checks on every region,
+  shell, face, loop and coedge; a fault refuses the face it is in (`Refusal { face, cause }`),
+  and a region with a face refused is a sheet of the rest. Wire edges and free vertices of a
+  shell come back as `unread`. Each face, edge and vertex comes back keyed by its `u64` key.
+- `Gaps::Closing` mirrors STEP's `build_closing_gaps`: when the build is unfinished, not
+  orientable, waiting on a pcurve fit, or a sheet with open edges, the faces are rebuilt one
+  shell per face with the allowance as join distance and sewn (`sew`), reusing phase 1's
+  decisions (no second read).
+
+### Decisions (JUDGED)
+
+- **One carrier conversion, STEP's (G1).** For: STEP parity is structural; ~700 lines not
+  duplicated; one place to fix a carrier. Against: cadir's front end speaks Part 42 vocabulary
+  (it builds `scx_p21::part42::geom` values) and gains edges to p21, curve, surface, num and
+  check. Rejected G2 (a cadir copy of `geom.rs`): two conversions drift. Adversarial: "the
+  facade makes scx-step's internals public API" — only two functions and `Recognize`, whose
+  fields were already the build's inputs; the rest stays crate-private.
+- **Caps become ownership and once-only checks.** The pin's `MAX_*` caps bound work on hostile
+  input; here every entity is visited at most once per owner and refused on a second listing
+  (`Twice`) or a foreign owner (`Owner`), so the work is linear in the model with no number to
+  tune. Placed chains are followed iteratively (100 000 deep in a test). Adversarial: "a model
+  of 10⁹ faces is still read" — yes, linearly; the caller bounds its input size, as for STEP.
+- **Rigid within 64 ε, no snapping.** Columns square and of one length within 64 ε (the pin's
+  `SIMILARITY`), determinant positive, scale 1 within 64 ε; otherwise `NotSimilar`, `Mirrored`
+  or `Scales`. The matrix is used as given; nothing is rounded to an exact rotation.
+- **Uncertainty:** the region's largest face tolerance, else the model's, in mm when > 0, else
+  absent; the allowance is `assemble::allowance` of it, as STEP.
+- **Collapsed edges** (an edge with no curve) join their vertices by union-find (lower index
+  kept, so the result does not depend on face order) when within the allowance, recorded as
+  `Joined`; farther apart the face is refused (`Collapsed`). A loop of only collapsed edges is a
+  point bound. The pin's lesson, kept.
+- **`General` bodies** are solids when every edge is used exactly twice, else sheets.
+- **An assembler failure refuses the region** (`Cause::Build`), with no retry (R22).
+
+### Sources
+
+The pin's `solidcore-cadir` (`lib.rs`: caps, `SIMILARITY`, collapsed-edge join, region
+tolerance, wire bodies skipped) for lessons only; cadmpeg-ir 0.6.12 `topology.rs` (Apache-2.0)
+for CADIR's shell and region conventions; ISO 10303-42 via scx-step's conversion; OCCT's
+`ShapeFix_Wire::FixSmall` documentation for the treatment of degenerate (collapsed) edges as a
+vertex merge within tolerance; Tarjan's union-find with path compression.
+
+### Tests and work counts
+
+- `scx-cadir/tests/read.rs` (15, new): unit cube 8/12/6, volume 1, solid, clean; same cube in
+  inches is 25.4³; `General` cube is a solid; body placement given back in mm and each bad
+  placement its fault; a seamed cylinder πr²h under the identity and a turned, translated
+  placement (all carriers `Placed`); a cone stays a cone (frustum closed form, nothing
+  recognized); a dangling surface refuses one face and leaves a five-face sheet; nine hostile
+  references each their own cause; a face listed twice; bad unit and tolerance refuse the
+  model; wire body and placement cycle; 100 000-deep placed chain; split tetrahedron joined at
+  gaps 0 and 1e-9 (volume 1/6) and refused at 0.5; a cube read here, written to STEP and read
+  back, every face `same_content`; `Closing` leaves a closed cube unchanged and sews an open one.
+- Timing (release, main box, throwaway harness not committed): an n×n-faceted box reads in
+  0.81 ms (6 faces), 64 ms (384), 150 ms (1 536), 517 ms (6 144): ~100 µs per face, linear.
+  STEP import of the same bodies: 0.62, 34, 143, 492 ms; the reader costs what the STEP build
+  costs, the finishing step and check dominating both. The pin's `read_bodies` on cadmpeg's
+  unit cube: 0.22 ms (it does not run the import check). The converter's copy, measured as a
+  deep clone (the `CadIr` cube 7.6 µs, the `Model` cube 7.7 µs; 6.3 ms at 6 144 faces), is 3.5 %
+  of the pin's read and ~1 % of ours.
+- Work added to the STEP path: none (the same mapping through `NotMade::at`).
+- Checks: fmt clean; `clippy -p scx-cadir -p scx-step --all-targets -D warnings` clean;
+  nextest scx-cadir plus scx-step lib, analytic, nurbs, synthetic, assemble, write: 114 passed;
+  `xtask lint`: passed. Difftest and wasm not run (neither covers these crates).
+
+### Open
+
+- Not read: an edge's `Bounded` interval (the curve between its vertices is used), edge and
+  vertex tolerances, NURBS `periodic` flags (the knots are taken as written).
+- A failed finishing step refuses the whole region; a per-face fallback would be a second
+  decision on the same entities, against R22.
+- Angular tolerance is still absent from `Model`.
