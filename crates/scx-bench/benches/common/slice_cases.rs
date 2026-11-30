@@ -254,7 +254,7 @@ fn pin_extrusion(
 
 /// A part in the pin: built at its origin when its frame has the world's axes, else at the
 /// world's origin and placed by `transform`.
-fn pin_part(k: &mut Kernel, part: &Part) -> Option<PinBrep> {
+pub fn pin_part(k: &mut Kernel, part: &Part) -> Option<PinBrep> {
     let world = is_world(&part.frame);
     let o = if world {
         part.frame.origin
@@ -285,7 +285,7 @@ fn pin_part(k: &mut Kernel, part: &Part) -> Option<PinBrep> {
     Some(b)
 }
 
-fn pin_step(k: &mut Kernel, acc: PinBrep, tool: PinBrep, o: Op) -> Option<PinBrep> {
+pub fn pin_step(k: &mut Kernel, acc: PinBrep, tool: PinBrep, o: Op) -> Option<PinBrep> {
     match o {
         Op::Union => boolean_union(k, acc, tool),
         Op::Intersection => boolean_intersection(k, acc, tool),

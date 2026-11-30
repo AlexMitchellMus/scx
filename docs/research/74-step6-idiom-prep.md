@@ -11877,3 +11877,62 @@ On plate-12, 2 of 144 steps fell back to a whole certificate after the first; on
    judged unequal, so tests 2 and the lone-vertex test read the whole body each time (cheap, but
    needless). Find out why.
 5. **The generic proof slot on `Brep`**: for review.
+
+## 75. CO5 licence check (11-30)
+
+Verdict: **passes the corpus bar** (permissive only, usable and shareable by anyone), with one case held out.
+
+Source: github.com/bmander/brep-bench (the repository the cadrs/solidcore gist points at), read at commit `fd392175c5e34da4200fb5273d9a462ffc87fe2f`. Its README states that the harness, the cases and the implementations are `MIT OR Apache-2.0`, at the user's option, and the repository carries `LICENSE-MIT` and `LICENSE-APACHE`. Each kernel it compares keeps its own licence; the runners only call their kernels and include none. No other licence or notice file is in the tree.
+
+What it ships, and the licence of each:
+- 596 case descriptions (`cases/<category>/<name>.md`, TOML header with closed forms, then prose): written by the repository's author, `MIT OR Apache-2.0`. Their numbers are closed forms, or the mean of two independent kernels that agree to 1e-8, or (Benchy) the reference file's own.
+- Cases whose header names an origin: geomsolver (115 cases, MIT), jyviko/ssi-corpus (10, Apache-2.0), brep-conformance (28, MIT in brep-bench's own text, Apache-2.0 on its repository page). The origin is an idea or a count, not copied data; every one is permissive.
+- `cases/integration/benchy.step.gz` and `benchy.stl.gz`: 3DBenchy by Daniel Norée, the CAD file released in 2025 under **CC0 1.0** (its STEP product name reads "3DBenchy by Daniel Norée - CC0 1.0 Universal"). Passes. (The 2015 mesh release was CC BY-ND; the CAD release is the one shipped, and it is CC0.)
+- `results/*.json`, `harness/`, `kernels/*` runners, `site`: measured results and tooling, not imported. Not read as data by us.
+- `cases/integration/utah-teapot.md` (the 32 Newell patches, written out as control points): the 1975 teapot data has no formal licence (widely treated as public domain, never licensed by a grant). Under the strict bar it is **held out**: the manifest has no row for it and the runner never reads it. A ruling can admit it.
+- No NIST, grabcad, Thingiverse or commercial-CAD model is shipped, and no terms-of-service-bound data.
+
+Manifest: `corpus/brep-bench.tsv` (598 rows: 596 cases less the teapot, plus the two Benchy files), each row with its raw URL at that commit, SHA-256, size and licence.
+
+## 76. CO5 as built (11-30)
+
+Step 2 ran because step 1 passed. **A clean first sub-step, not the whole import**: every case is imported with its truth and hash, and 71 of the 572 cases with a truth have a recipe; the rest are counted, not guessed.
+
+### 75.1 What landed
+
+- `corpus/brep-bench.tsv`: id, URL at the pinned commit, SHA-256, size, licence, settled, volume, area, origin. 24 cases are unsettled and 2 files (Benchy) have no volume here, so 26 rows have no truth.
+- `crates/scx-bench/examples/bbench.rs` (`cargo run --release -p scx-bench --example bbench -- [--cache DIR] [--out FILE] [--no-pin] [group ...]`). The cache is a checkout of brep-bench at the manifest's commit (`--cache` or `$SCX_BBENCH_DIR`); each case file is hashed against the manifest before use, and a drifted cache is an error naming the case. The recipes are `scx_testkit::recipe` parts and Boolean steps read by hand from each description. scx builds them with `scx_make` and `scx_boolean`, measures with `scx_mass` at accuracy 1e-9, and grades volume and area at 1e-6 relative to the manifest's truth (brep-bench's own grade). Outcome per case: built, refused (by the error's stable name) or wrong (with dV, dA). The pin column runs the same recipe through `solidcore` where it can (refused is unnamed there; its mass errors count as wrong).
+- `benches/common/slice_cases.rs`: `pin_part` and `pin_step` made `pub` (nothing else changed) so the runner reuses them.
+- Truths are the manifest's, never a kernel's output. The two kernels agreeing on a case is not what grades it. A recipe both kernels get "wrong" the same way would be a misread description; none of the 71 does that apart from `tangent/thin-lens` (below, which is a real failure: volume of a 1e-6 lens comes back as zero).
+- Tests (`cargo nextest run -p scx-bench --example bbench`): the manifest parses with unique ids and a licence on every row; no row's licence names a copyleft, non-commercial, no-derivatives or share-alike term; three recipes exist and have truths; scx builds and measures the box to the manifest's truth.
+
+### 75.2 Counts (scx, then the pin; 596 cases, 24 no truth, 71 recipes)
+
+| group | cases | recipes | scx built / refused / wrong | pin built / refused / wrong |
+|---|---|---|---|---|
+| primitives | 8 | 6 | 6 / 0 / 0 | 6 / 0 / 0 |
+| boolean | 37 | 20 | 20 / 0 / 0 | 20 / 0 / 0 |
+| tangent | 51 | 37 | 25 / 11 / 1 | 25 / 0 / 12 |
+| scale | 15 | 8 | 5 / 3 / 0 | 7 / 0 / 1 |
+| every other group (chamfer, fillet, shell, offset, swept, draft, edit, thicken, geometry, nurbs, loft, sweep, singular, spline, cnc, feature, fill, parts, integration; 24 of them have no truth) | 485 | 0 | no recipe | no recipe |
+
+### 75.3 Wrong and refused, by group (scx)
+
+- **tangent, refused (11)**: `ssi_pair` on Viviani common/cut/union, the tangent tee common/union and equal-cylinders-crossing-a-hair-apart (curve pairs the analytic SSI does not take: a ball against a cylinder whose wall passes through its centre, and cylinders crossed with axes a hair or a fixed offset apart); `imprint_trace` on the cylinder bored to a ten-thousandth and to a thirty-thousandth wall; `classify_point` on the cylinder bored to a thousandth wall and on the cone hollowed to a thousandth wall; `near_without_boundary` on boxes a hair apart united.
+- **tangent, wrong (1)**: `thin-lens`, two balls overlapping by 1e-6: a body whose volume and area read as zero (dV = dA = 1.0). The pin is wrong the same way.
+- **scale, refused (3)**: `ssi_pair` on the three Viviani cases a thousand times larger (the same family as the tangent ones).
+- **pin wrong where scx built**: 10 tangent cases (the small cube, cylinder-raised and cylinder-slid families at 1.5e-5: the cube ones are volume off by 1e-2 to 1, the cylinder ones area off by 4e-3 to 2e-2). The pin also gets `boxes-a-hair-apart-united` and `thin-lens` wrong, where scx refuses or is wrong too and `grazing-cylinders` (area off by 1e-5), and in scale `micron-balls-united` (area off by 5e-6). scx builds all of these to 1e-6.
+
+### 75.4 Rows for the coordinator
+
+- Viviani, tangent tee, equal cylinders a hair apart: one analytic-SSI row (ball or cylinder against an offset cylinder whose wall passes through a tangency or a ball's centre).
+- Bored walls at 1e-3 to 3e-5 (`classify_point`, `imprint_trace`): one row; these are thin-wall refusals the mass of which no tolerance rule is meant to decide.
+- Thin lens (1e-6): one row; a built body of zero volume is a wrong answer, which should be a refusal at the least.
+- Boxes a hair apart (`near_without_boundary`): one row.
+- Recipes for the other 18 groups: the blend groups (chamfer 41, fillet 46) need `scx-blend`'s entry points as recipes (BL29 is the octahedron chamfer row), shell, offset, thicken, draft, edit need their op crates; swept, sweep, loft, nurbs, spline need the sweep and NURBS constructors; each is a mechanical translation of a description, 60 to 100 cases per slice.
+
+### 75.5 Sources and Open
+
+Sources: brep-bench's SPEC.md and case files (MIT OR Apache-2.0), the pin's `bench` slice cases for the pin-side reuse, 74 §69 (CO1) for the manifest-and-cache pattern. No other kernel's code was read.
+
+Open: the teapot (held out, licence); Benchy (CC0, listed in the manifest, not fetched or built: it needs a STEP reader scored against the reference's mass, which is CO1's runner, not recipes); the per-group recipes above; the 24 unsettled cases need two agreeing kernels before they have a truth. No existing code path changed, so no before/after work counts.
