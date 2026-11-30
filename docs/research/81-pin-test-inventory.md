@@ -7527,3 +7527,14 @@ the five `ops/query` bodies (4 C-truth held; the first moved from C-truth to P w
 **Checks.** fmt clean; `cargo clippy -p scx-bodyq -p scx-boolean -p scx-surface -p scx-sheetmetal -p scx-tess -p scx-planar --all-targets -- -D warnings` clean;
 `cargo run -q -p xtask -- lint`: passed; nextest of the new tests: 11 run, 11 passed, 2 ignored (the cylinder gap and the seam bug, which fail when run, as intended; the
 cylinder failure is `Unsupported(Split(Surface(Cylinder)))`). wasm and difftest not run: no library code changed (one `#[cfg(test)]` test added).
+
+## 57. Parity from the pin's own tests (plan, 11-30)
+
+The N class was sorted while blend, offset and sketch were unbuilt; 3,500 N rows cite BL1 (2,344), OF1 (787)
+and SK1 (370), whose crates now exist. Op-level parity with the pin is measured only for fillets and
+chamfers (`t_fillets`, 307 calls). These rows turn the pin's own tests into parity counts.
+
+| ID | Crate | What | Needs | Model |
+|---|---|---|---|---|
+| TP-resort | difftest | Triage the N rows whose area is now built (BL1, OF1, SK1, SP3, TA2, LO5 and the rest) by pin file, not by row: per file, D (internals the plan removes) or replayable (the test builds a body from stated inputs and checks its outcome or measures); list the replayable files with case counts, ranked by count, as input to PR rows | — | Sonnet |
+| PR1 | difftest | Replay the pin's Boolean op tests in scx the way `t_fillets` replays fillets: each case's operands and op, scx outcome (built and matching the pin's volume and area at 1e-6, refused by name, or differing) in a committed count file; differences triaged against truth where one exists (truth over pin) | — | Sonnet |
