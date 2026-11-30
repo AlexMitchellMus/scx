@@ -54,6 +54,8 @@ sha2 = { version = "0.10.9", default-features = false }
 scx-stitch = { path = "../scx-stitch" }
 # The CO10b shell and thicken recipes (`benches/common/shell_cases.rs`).
 scx-offset = { path = "../scx-offset" }
+# The CO10d edit and draft recipes (`benches/common/edit_cases.rs`).
+scx-local = { path = "../scx-local" }
 scx-hlr = { path = "../scx-hlr" }
 # The recipes of the step-4 slice (T12): the parts and Boolean steps both sides build.
 # `relations` for bbench --variants (research 74 MR1).

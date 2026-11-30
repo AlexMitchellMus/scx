@@ -672,7 +672,7 @@ pub fn scx_base(b: &Base, doc: Document) -> Result<Brep, String> {
     }
 }
 
-fn scx_cut(body: &Brep, tool: &Brep, op: Op, doc: Document) -> Result<Brep, String> {
+pub fn scx_cut(body: &Brep, tool: &Brep, op: Op, doc: Document) -> Result<Brep, String> {
     let mut scratch = Scratch::new();
     let settings = Settings::new().with_budget(1_000_000_000);
     let stop = Stop::new();
@@ -782,7 +782,7 @@ pub fn pin_base(b: &Base) -> Result<ops::Body, String> {
     }
 }
 
-fn pin_cut(body: ops::Body, tool: ops::Body, op: Op) -> Result<ops::Body, String> {
+pub fn pin_cut(body: ops::Body, tool: ops::Body, op: Op) -> Result<ops::Body, String> {
     let o = match op {
         Op::Union => ops::BooleanOp::Union,
         Op::Intersection => ops::BooleanOp::Intersect,

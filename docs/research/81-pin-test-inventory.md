@@ -7663,6 +7663,120 @@ IDs checked absent with `grep -rlw`: PR2 to PR12 are free.
 planar and cadir rows need task rows before PR8 and PR9 start; the 1,945 rows citing unbuilt crates are
 not re-sorted here.
 
+## 60. PR3 as built (11-30)
+
+PR3 replays the pin's blend tests beyond `t_fillets` through `scx_blend::blend_with`, as the new
+difftest file `crates/scx-difftest/tests/diff/t_blend_replay.rs` (one `mod` line in `main.rs`; no
+other shared file touched; `scx-blend` unchanged). It writes one line per case to the committed
+`blend_replay_count.txt`: `<file>::<test>[#<row>] <outcome> <detail>`.
+
+**How a case runs.** The pin's input is built in scx with `scx_make` (block, cylinder, cone,
+sphere, extrude of a planar region with lines and arcs, polyhedron) and `scx_boolean`; edges and
+vertices are found by position as the pin's `edge_at` does (the edge's curve within 1e-9 of the
+point); the blend is asked with `blend_with` (rounds, chamfers, chord and curvature sections,
+two-distance and distance-angle chamfers, setbacks, radius laws, `ChamferCorner`); a sequence of
+blends re-finds each edge on the body the last one built. The result must pass
+`scx_check::contract` and its volume must meet the test's own closed form (the section area times
+the length, a Pappus or Green integral, Steiner's formula for the rounded tetrahedron) to the test's
+tolerance. The closed form is the truth; the pin was not run (its numbers are never an
+expectation), so no case is "built pin". A test that expects a refusal passes when scx refuses
+(kind `Refused`).
+
+**Outcomes** (239 cases, 0.7 s in the gate, deterministic: two blessed runs are byte-identical):
+
+| Outcome | Count |
+|---|---|
+| built truth | 135 |
+| refused (the test asks for a refusal) | 4 |
+| unsupported | 61 |
+| differs | 39 |
+
+Cases by file (rows; a loop in a test is several rows): `blend.rs` 131 rows from about 24 of its 104 tests, `wr697_ball_corner.rs` 11 of 29,
+`tangent_rollover.rs` 21 of 59, `blend_bead_section.rs` 2 of 35, `blend_chamfer_corner.rs` 8 of 13,
+`blend_hollow.rs` 15 rows from 8 of 11, `issue_2656_blend_regressions.rs` 5 of 20, `issue_3045` 15 rows from 1,
+`round_runs_out_past_its_side_edge` 10, `issue_2845_stepped_wall` 5, `round_end_past_side_edge` 7,
+`round_past_its_wall_on_the_continued_wall` 5, `wr697_end_and_join` 4 of 15.
+
+**Unsupported (61), by name.** `BL16 unrolled NotPlane` 17 (a round rolling over onto a round or
+cylinder: the BL25 rollover), `BL16 unrolled Partway` 13 (the second of two chamfers or a round
+that rolls over part of its edge), `BL10 corner End` 13 (`RunsOut` and `AtSmooth`: a round that
+runs on past the end of its side edge or ends at a smooth vertex), `setback Crowded` 4 and `BL9
+corner Turn` 4 (post-foot blends beside a through cut), `BL9 corner Meet` 4 (the chamfer corner's
+mitre point outside the corner: the pin names a fit, scx answers unsupported), `BL16 NotStrip` 3,
+`BL16 Chain` 1, the swept-turn option (`BL15`, no option in `BlendOptions`) 1, and one pick the
+pin's text gives that is off scx's edges (`no edge at`).
+
+**Refused (4).** All `plan_trace_trace_size`: the distance-angle chamfer asked past its bound on a
+block, a cylinder rim and a frustum (the pin names the bound as `ChamferAngleTooLarge`).
+
+**Differs (39), triaged against truth.**
+
+1. Rounds that consume a face exactly or a refusal that scx fails instead (7): `controls_build_exactly`
+   `(3, 2, 1)` (the foot round r = the flat left, a = 1), a 4 x 4 bar with its four long edges
+   rounded r 2 (the rod, 80 pi), the 2 mm wall's chamfer 1.0 (`#fit`, faces meeting exactly) and 1.5
+   (`#asked`), the round 1.5 on both edges of the wall, the round 1e-4 on a 5 degree crease and the
+   R30 outside round of the U shell. The truth for the exact-fit ones is a built solid (the rod, the
+   wall with its top face gone to a line: the pin builds both); for the three that ask too much,
+   the pin names a size that fits and scx's answer is `failed` (`blend_trim`, `blend_finish`,
+   `blend_rib`), not a refusal. Two bugs: the exact-fit boundary, and refusals typed `Failed`.
+2. Rounds at near-straight corners (14 `failed`): a plate whose two top edges meet at a kink of
+   1e-5 to 3e-4 degrees (10 rows: 8 `blend_trim`, 2 `blend_corner_solve`) and at 1.0e-3, 1.14e-3,
+   1.15e-3 degrees (4 rows); the pin builds them all to the 1e-6 closed form and scx does at 1.5e-3
+   and above (the convex round at 1.14e-3 and the chamfers at every kink build).
+3. A round that breaks into the hollow (6 `built_where_the_pin_refuses`): the pin refuses a round
+   whose arc uncovers the corner of the cavity behind a 2 mm wall (`BreaksThrough`); scx builds a
+   solid with an opening there. Policy, not geometry: scx has no room check for the hollow.
+4. A round that runs on past the end of its edge into an earlier round's end arc (12, `volume`
+   2.7e-5 to 1.1e-4): the pin's closed forms are the rolling ball's run-on; scx's volume is the
+   capped one (`rig_1207`: 7957.7234 against 7957.5052, the difference the pin's own "capped (#2364)"
+   value in its test header, 0.2182) and the `round_runs_out` radii 0.42 to 2 differ from the run-on
+   closed form by 6.9e-7 to 3.2e-5, growing with r. Truth is the run-on (the ball leaves the
+   material where the closed form says); the cap is the legacy end. `upright_runs_on_r3` is the same
+   in a test whose closed form holds only within 2 mm; scx is 3.9 mm off it.
+
+**Decisions (proposed coordinator rulings, JUDGED).**
+
+- Judge on the test's own closed form, never on the pin's numbers; do not run the pin.
+  For: truth over pin; the pin's own volumes in these tests are asserted against the same forms.
+  Against: a closed form in a test can itself be wrong (a pin test whose form holds to 2 mm only),
+  and a case where both are off then reads as a scx fault. Check: each differ above was re-read
+  against its test's derivation; case 4 is the only one with a competing truth (the cap) and it is
+  listed apart.
+- One count file, rank-gated (built > refused > unsupported > differs), improvement allowed.
+  For: matches `t_fillets`; a fix to scx moves a line up without editing the gate. Against: a case
+  can move from `unsupported` to `differs` unnoticed if the gate only forbids falling below; here a
+  case moving up to `differs` from nothing is a fall and fails.
+- A test's loop rows are separate cases (`#row`), so the counts here are rows, not tests.
+  For: each row has its own outcome. Against: inflates the count against the inventory's test
+  count (`blend.rs` 131 rows of about 24 tests).
+- Skipped: swept turns (no option), open corners (`Corners::Open`), cases that need the pin's
+  internal fill and section APIs (`fork_870c970`, `blend_bead_section` beads: those are `scx-weld`
+  section tests, BL2), cases that read a record file from the pin's data directory.
+
+**Proposed new rows** (for review; none needs an scx-blend change in PR3):
+
+1. BL33 trim of an exactly consumed face: a round or chamfer whose size equals the face's width
+   (the rod from a 4 x 4 bar at r 2, the foot round at r = the flat, a chamfer 1.0 on both sides of
+   a 2 mm wall) fails in `blend_trim`/`blend_finish`; the pin builds them.
+2. BL34 refusals that are `Failed`: a round or chamfer too large for its wall, a round below the
+   crease's tolerance, an outside round past an inside round, end `blend_trim`/`blend_rib` and not
+   `Refused` with a size that fits.
+3. BL35 near-tangent corners: two top edges at a kink of 1e-5 to 1.15e-3 degrees fail (`blend_trim`,
+   `blend_corner_solve`); the pin builds to 1e-6.
+4. BL36 hollow room check: refuse (or report) a round that opens the cavity behind a thin wall.
+5. BL37 run-on end: a round running on into an earlier round's end arc takes the cap; the run-on
+   (the rolling ball's) is the closed form of 12 pin cases.
+6. BL38 post-foot corner: `BL9 Turn` and `Crowded` for a post's foot blends beside a through cut
+   (8 cases).
+7. BL39 chamfer corner outside the corner (`BL9 Meet`): name the size that fits as a refusal.
+
+Pin-vs-truth: no case where the pin is wrong and scx right; one where the pin's own test form holds
+only to 2 mm (`upright_runs_on_r3`). The first PR3 slice has run 239 of about 800 rows; the rest
+(`blend.rs` about 30 tests that need the record order, offsets or sweeps; `tangent_rollover.rs` 38
+more, the boss and foot-round bodies; the bead section 33 (weld bead definitions);
+`wr697_ball_corner.rs` 19 (pyramids, polyhedra, `FilletSession` corners), `kernel/blend.rs`
+about 61, the tail's `tests/` blend files about 450) remain.
+
 ## 62. PR4 as built (11-30)
 
 **Built (first slice).** `tests/diff/t_sketch_replay.rs` replays the pin's sketch tests against `scx-sketch`
