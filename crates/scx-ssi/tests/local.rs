@@ -380,7 +380,6 @@ fn trace(
 }
 
 #[test]
-#[ignore = "contradiction (81 section 15): the closed forms type a thin lens by its depth (04 11-27, SS4), the general path by its width (73 section 26b, class D); a coordinator ruling is proposed"]
 fn closed_forms_and_the_general_path_type_a_thin_cap_alike() {
     let tol = 1e-6;
     let delta = 1.6e-9;
@@ -420,6 +419,176 @@ fn closed_forms_and_the_general_path_type_a_thin_cap_alike() {
         "{} touches",
         general.touches.len()
     );
+}
+
+/// What the general path answers for a lens `depth` deep (by its closed form) with the
+/// coincidence `zone`: no curve and one touch within the zone of both surfaces when
+/// `depth <= zone`, one loop (closed, or from a node back to it) within it of both and no
+/// touch past it (04 11-30, SS4 thin lens). `on` is each surface's distance from a point.
+fn typed_by_depth(
+    got: &Traced,
+    depth: f64,
+    zone: f64,
+    on: [&dyn Fn(Point3) -> f64; 2],
+    what: &str,
+) {
+    let show = |t: &Traced| format!("{} branches, touches {:?}", t.branches.len(), t.touches);
+    if depth <= zone {
+        assert!(got.branches.is_empty(), "{what} {depth}: {}", show(got));
+        let [q] = got.touches.as_slice() else {
+            panic!("{what} {depth}: {}", show(got))
+        };
+        for d in on {
+            assert!(d(q.point) <= zone, "{what} {depth}: {q:?}");
+        }
+    } else {
+        assert!(got.touches.is_empty(), "{what} {depth}: {}", show(got));
+        let [c] = got.branches.as_slice() else {
+            panic!("{what} {depth}: {}", show(got))
+        };
+        let closes = match c.ends {
+            general::Ends::Closed => true,
+            general::Ends::Open { start, end } => start == end,
+        };
+        assert!(closes, "{what} {depth}: {:?}", c.ends);
+        let t = c.curve.domain().min();
+        let [x, y, z] = c.curve.point(t, scx_nurbs::Approach::Above).unwrap();
+        let q = p(x, y, z);
+        for d in on {
+            assert!(d(q) <= zone, "{what} {depth}: {q:?}");
+        }
+    }
+}
+
+/// The general path types a thin cap by its depth, as the closed forms do: a sphere against
+/// a NURBS plane (the field path), just inside and just outside the coincidence.
+#[test]
+fn the_field_path_types_a_sphere_cap_by_its_depth() {
+    let tol = 1e-6;
+    let r = 3.0;
+    let s = sphere_at(p(0.0, 0.0, 0.0), r);
+    for k in [0.5, 0.9, 1.2, 2.0] {
+        let height = r - k * tol;
+        let depth = r - height;
+        let pl = plane_side(
+            frame(p(0.0, 0.0, height), v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0)),
+            [-1.0, 1.0],
+            [-1.0, 1.0],
+        );
+        let got = trace(
+            &s.surface,
+            &s.extent,
+            &nurbs_of(&pl.surface, &pl.extent),
+            &pl.extent,
+            tol,
+            &mut Budget::unlimited(),
+        )
+        .unwrap();
+        let on_sphere = |q: Point3| (dist(q, p(0.0, 0.0, 0.0)) - r).abs();
+        let on_plane = |q: Point3| (q.z - height).abs();
+        typed_by_depth(&got, depth, tol, [&on_sphere, &on_plane], "sphere-plane");
+    }
+}
+
+/// Two spheres overlapping by a thin lens along their centres' line, the second as a NURBS
+/// turned so the lens lies on its equator (the field path).
+#[test]
+fn the_field_path_types_a_lens_of_two_spheres_by_its_depth() {
+    let tol = 1e-6;
+    let (r1, r2) = (2.0, 1.0);
+    let a = sphere_at(p(0.0, 0.0, 0.0), r1);
+    for k in [0.5, 0.9, 1.2, 2.0] {
+        let d = r1 + r2 - k * tol;
+        let depth = r1 + r2 - d;
+        let b = sphere(
+            frame(p(0.0, 0.0, d), v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0)),
+            r2,
+            Sense::Forward,
+            TURN,
+            [-PI / 2.0, PI / 2.0],
+        );
+        let got = trace(
+            &a.surface,
+            &a.extent,
+            &nurbs_of(&b.surface, &b.extent),
+            &b.extent,
+            tol,
+            &mut Budget::unlimited(),
+        )
+        .unwrap();
+        let on_a = |q: Point3| (dist(q, p(0.0, 0.0, 0.0)) - r1).abs();
+        let on_b = |q: Point3| (dist(q, p(0.0, 0.0, d)) - r2).abs();
+        typed_by_depth(&got, depth, tol, [&on_a, &on_b], "sphere-sphere");
+    }
+}
+
+/// A NURBS sphere against a NURBS plane (the survey and the march): the cap typed by its
+/// depth. The cap lies off the pieces' edges in both uv (the plane's frame is off the
+/// cap's middle, the sphere turned by angles no halving reaches), so the loop stays in one pair, whose proof bounds the lens's
+/// depth by the gap. A loop that crosses the pieces' edges stays traced (the next test).
+#[test]
+fn the_survey_types_a_nurbs_cap_by_its_depth() {
+    let tol = 1e-6;
+    let r = 3.0;
+    let (ca, sa, cb, sb) = (
+        fmath::cos(0.3),
+        fmath::sin(0.3),
+        fmath::cos(0.4),
+        fmath::sin(0.4),
+    );
+    let s = sphere(
+        frame(p(0.0, 0.0, 0.0), v(ca, 0.0, sa), v(-sa * cb, sb, ca * cb)),
+        r,
+        Sense::Forward,
+        TURN,
+        [-PI / 2.0, PI / 2.0],
+    );
+    let ns = (nurbs_of(&s.surface, &s.extent), s.extent);
+    for k in [0.5, 0.9, 1.2, 2.0] {
+        let height = r - k * tol;
+        let depth = r - height;
+        let pl = plane_side(
+            frame(p(0.1, 0.2, height), v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0)),
+            [-1.0, 1.0],
+            [-1.0, 1.0],
+        );
+        let np = (nurbs_of(&pl.surface, &pl.extent), pl.extent);
+        let got = run_general(&ns, &np, tol).unwrap();
+        let on_sphere = |q: Point3| (dist(q, p(0.0, 0.0, 0.0)) - r).abs();
+        let on_plane = |q: Point3| (q.z - height).abs();
+        typed_by_depth(&got, depth, tol, [&on_sphere, &on_plane], "nurbs cap");
+    }
+}
+
+/// The residual case of the survey (research 73, "SS-align as built"): the same thin cap
+/// centred on the pieces' edges, so its loop leaves the pair whose proof bounds the lens.
+/// The edges' seeds trace it, and the loop is answered, not the touch it surrounds: the
+/// depth is not bounded across pairs, and the answer errs towards the trace.
+#[test]
+fn the_survey_keeps_a_thin_loop_that_leaves_its_pair_traced() {
+    let tol = 1e-6;
+    let r = 3.0;
+    let s = sphere(
+        frame(p(0.0, 0.0, 0.0), v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0)),
+        r,
+        Sense::Forward,
+        TURN,
+        [-PI / 2.0, PI / 2.0],
+    );
+    let ns = (nurbs_of(&s.surface, &s.extent), s.extent);
+    let pl = plane_side(
+        frame(
+            p(0.0, 0.0, r - 0.5 * tol),
+            v(0.0, 0.0, 1.0),
+            v(1.0, 0.0, 0.0),
+        ),
+        [-1.0, 1.0],
+        [-1.0, 1.0],
+    );
+    let np = (nurbs_of(&pl.surface, &pl.extent), pl.extent);
+    let got = run_general(&ns, &np, tol).unwrap();
+    assert_eq!(got.branches.len(), 1, "{:?}", got.touches);
+    assert!(got.touches.is_empty(), "{:?}", got.touches);
 }
 
 // ---------------------------------------------------------------- graphs touching a plane
