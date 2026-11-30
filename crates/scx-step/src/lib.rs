@@ -40,6 +40,8 @@
 mod build;
 mod error;
 mod geom;
+#[cfg(test)]
+mod geom_truth;
 mod import;
 mod products;
 mod read;
