@@ -2986,3 +2986,38 @@ The torus band's after figure at aim 1e-4 does not change the path it takes (no 
 **Open.**
 1. Analytic bases still read the naive box jet. The torus band at aim 1e-4 is the slowest case left (447 409 units). A centred form for analytic and other procedural bases would apply the same cure.
 2. `uv_extent` is recomputed on every read. If more callers move to it, caching it with the face's cells would remove the bores cost.
+
+## PF-proc as built (11-30)
+
+Open 2 of "BL17b as built": a blended face on a net failed `scx_check::contract` (`FaceUnbounded`) and `scx_mass` had no arm for `Surface::Procedural` (`NoSeries`).
+
+**Causes.** (1) The face's `uv_box` is the hull of its loops' enclosures, rounded outward, so it ran about 1e-300 to 1 ulp past the net's domain (`[0, 1]` by `[-1, -0.0]`); `Procedural::net_over` then refused, the box fell to `analytic`, which has no blend, and `Face::bounding_box` was `None` (`mass::volume` said `NoBox`). (2) `scx_mass` evaluated no procedural kind in series. (3) Found on the way: a rational net's cell on a knot line never refined its `s` (it split `t` only), so its weight over the whole `s` range held zero and the cell stayed infinite to the cell cap.
+
+**Built.**
+- `scx-brep` `Boundary::made`: the face's `uv_box` is cut to the ends of each bounded direction of its surface's domain (`within_domain`; periodic and open directions, and a box not meeting the domain, are left). A face lies on its surface's domain, so the cut box still holds the region; `Face::uv_extent` and the boxes of every other face are unchanged unless they protruded.
+- `scx-mass`: `patch::net_of` (a NURBS surface, or a procedural surface's net) feeds the series (`patch::eval`), the break lines (`surface_breaks`, `rough`) and the torn-knot test. `walk`'s `strip_box` cuts a pcurve's enclosure to the domain the same way. In `engine`, each procedural face adds `net_allowance` to the caps: the net's `bound` times a certified upper bound of the net's area over the face's uv box (8 x 8 cells, each its area times the largest `|S_u x S_v|` from `Surface::normal_over`, halved up to 6 times where a rational cell's weights cannot be signed). A knot-straddling cell with a non-finite value alternates `t` and `s` splits, as the smooth cells do.
+- The guarantee, stated honestly: the enclosure is certified for the body whose face is the net (series are the net's, its strips close the net to the edges, which lie on the definition), plus the gap's lens to first order (`bound x area`). The net's gap is certified in value only, not in slope, so a second-order term in the gap's slope is not bounded; Open 1.
+- The estimate (`volume`, `mass`, `area`) needed only the box: it integrates the definition itself through `Surface::point`/`jet` with the `Unknown` rounding terms.
+
+**Decisions** (proposed rulings).
+1. *Clip the face's box to the surface domain in `scx-brep`, not widen `net_over` to accept a box within rounding of the domain.* For: the face is a region of the domain, so the cut box is as true as the loose one and tighter; every consumer (the 3D box, mass, contract, bodyq) gains and none needs a tolerance; `net_over`'s bound stays exact ("inside the knots' box"). Against: it changes `Face::uv_box` bits for NURBS and procedural faces that protruded by rounding. Adversarial check: `uv_box` stays an enclosure of the true region; 389 faces' boxes changed over the scx-brep, scx-check and scx-mass tests, all by rounding past a domain end, every test passing. A widened `net_over` would have read the net where its bound does not hold. PK2fix's switch to `uv_extent` is orthogonal.
+2. *Net body plus a first-order allowance, not a derivative-bounded series of the definition.* For: the net is an exact NURBS, so the whole existing engine applies; the blend definition is a solved system with no series form. Against: second order not bounded (Open 1). Adversarial check: the allowance is 4.6e-11 on a 10 mm blend of radius 1, far under any enclosure width asked.
+3. *Coarse area bound for the allowance (8 x 8 normal boxes).* For: cheap and certified; the allowance is `bound` (1e-9 to 1e-12) times it, so overshoot does not matter. Against: a face with a degenerate net could fail to enclose the normal (then `NoBox`, by name).
+
+**Tests.** `crates/scx-blend/tests/law.rs`: `made_face` now asserts `scx_check::contract` clean for every made face, and `holds` reads the body's volume through `scx_mass::volume` (within its stated error) and `enclose_volume` (width 1; must hold the block's volume less the closed form), for the linear, chord-width, falling-law, Smooth G2-G4 and conic cases; the cubic test gets the contract. Closed forms: `(1 - pi/4) L (r0^2 + r0 r1 + r1^2)/3` and the section areas of BL17b's header. No test removed or weakened.
+
+**Work counts** (throwaway `eprintln!` in `within_domain` and `net_allowance`, never committed; scx-brep, scx-check and scx-mass tests together, 351 tests, all pass, before and after):
+
+| | box cuts that changed a box | strip cuts that changed a box | allowances | tests |
+|---|---|---|---|---|
+| before | 0 | 0 | 0 | 351 pass |
+| after | 389 | 354 | 0 | 351 pass |
+
+No existing test reaches a procedural face, so no allowance runs there (the new arm costs nothing on other kinds: one `match`). The cuts are a min and a max per box; they changed boxes only by rounding past a domain end. New code on the blend cases: the volume enclosure at width 1 takes 20 s for a 10 mm radius-1 block edge in the dev profile (a 32-span rational net, about 20 000 cells); the contract on the same body decides its signs in under 2 s; the law tests run 10-60 s each, up from 0.3-0.9 s (the enclosure, not the blend, is the cost).
+
+**Sources.** The pin (`scx_mass`'s own series engine as reference); Piegl-Tiller (convex hull and the weight positivity of rational patches); Patrikalakis-Maekawa (offset and approximation gaps of surfaces); no other kernel's code.
+
+**Open.**
+1. A second-order bound of the net-versus-definition lens from a derivative gap of the blend (the net fit would certify slopes).
+2. The enclosure is slow on nets of many spans: a coarse sign-only path (contract) is fast, a tight volume is not; refining by span-local widths, or a net of fewer spans, would help.
+3. A procedural face whose net does not cover the face's uv (a periodic revolution past its base box) is not read by the series arm.
