@@ -267,6 +267,15 @@ pub enum OffsetUnsupported {
         /// The faces where it was found, in id order.
         faces: Vec<FaceId>,
     },
+    /// [`Join::Round`](crate::Join::Round): the face is a cone that reaches its apex, and
+    /// the offsets part there (a convex tip grown, a concave tip shrunk). The rounded join
+    /// is a ball about the apex, which the extended join's sharp tip is not, and no edge
+    /// carries it; a solid of revolution is built by its meridian section instead
+    /// (research 74 §97, `CO18`).
+    Apex {
+        /// The cone face.
+        face: FaceId,
+    },
     /// The shell cannot be built this way yet ([`crate::shell`], research 80 `OF5`).
     Shell(ShellWhy),
     /// The sheet cannot be thickened or offset this way yet ([`crate::thicken`],
@@ -520,6 +529,7 @@ impl OffsetError {
             Self::Unsupported(OffsetUnsupported::TopologyChanges { .. }) => {
                 "offset_unsupported_topology_change"
             }
+            Self::Unsupported(OffsetUnsupported::Apex { .. }) => "offset_unsupported_apex",
             Self::Unsupported(OffsetUnsupported::Shell(_)) => "offset_unsupported_shell",
             Self::Unsupported(OffsetUnsupported::Sheet(_)) => "offset_unsupported_sheet",
             Self::Unsupported(OffsetUnsupported::Blend { .. }) => "offset_unsupported_blend",
