@@ -2860,7 +2860,7 @@ Every existing test does the same number of spans and stations; the whole differ
 
 **Sources.** The pin as reference and lessons: `fillet_custom_solver.rs` (the law trace and its band check `law_fits_band`) and `chamfer_side.rs` (`widest_wedge_bound`, for the Open held setbacks). Farin, *Curves and Surfaces for CAGD*, and Piegl-Tiller, *The NURBS Book* (Bernstein form, de Casteljau, the convex hull bound). Várady, Rockwood et al. (the survey of vertex and edge blending) and Hoschek-Lasser (variable-radius rolling-ball blends, the conic section and its rho). Public docs of Parasolid, ACIS and OCCT for variable-radius fillet asks (values at vertices, a law along the edge) and conic chamfers, docs only. truck and Fornjot have no variable fillet to compare against.
 
-**Difftest.** No comparable pin function is exposed for laws (the pin's custom solver works on a `&mut Brep`). `t_slice7` and `t_kraw` were rerun because the station and net code changed: DIFFTEST.
+**Difftest.** No comparable pin function is exposed for laws (the pin's custom solver works on a `&mut Brep`). `t_slice7` and `t_kraw` were rerun after the merge of main because the station and net code changed: `t_slice7` 2 passed, `t_kraw` 10 passed. Checks after the merge: fmt clean; clippy on scx-surface, scx-record, scx-blend and scx-make clean; nextest scx-blend, scx-record, scx-make 465 passed, scx-surface blend 48 passed; `xtask lint` passed.
 
 **Open.**
 1. Laws of several pieces (a B-spline law with interior knots), with the march stopping at each break.
