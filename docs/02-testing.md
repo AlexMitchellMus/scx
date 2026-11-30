@@ -187,7 +187,7 @@ count of cells filled, as reported by the test harness's own `FaceCell` wrappers
     starts the longest tests first. The longest tests are split into tests of their own so the
     pool can spread them (XT2, 11-28, section 8.2); the one that now sets the time is
     `scx-mass`'s `widths_fall_to_the_floor`, a single call that runs to its cell cap (about 60 s).
-  - **Tier 2, CI:** every crate's tests, the full difftest, every case at both worker counts, the
+  - **Tier 2, CI:** every crate's tests (the algebra laws in full; the gate runs a sample, 8.5), the full difftest, every case at both worker counts, the
     corpora, the work gate of section 7.
   - **Nightly:** property tests with thousands of cases from the same generators, random operation
     sequences, fuzzing, full audit of every certificate, coverage.
@@ -288,6 +288,34 @@ traced faces (8.3) or points judged in parallel inside a case.
 
 Reserving each part's eight threads keeps the runner from oversubscribing cores, but a part's few
 uneven cases leave most of those threads idle, and the binary's wall time rose to 1454 s. It is not set.
+
+### 8.5 The algebra sample (XT7, 11-30)
+
+The algebra laws take 9 to 10 minutes of wall time (8.4), so the pre-push gate runs a sample and CI
+runs the full sweep. `SCX_ALGEBRA_SAMPLE=1` (or `2`) in the environment of the algebra binary makes
+each law run its cheapest one (or two) cases of every shape family; unset, the sweep is the full
+one, case for case as before. The gate sets the variable; CI never does. Any other value panics,
+so a misspelt setting cannot quietly run the full sweep or nothing.
+
+- **Family.** A case's law, the leading word of its label where it has one (rigid motion and
+  determinism name the operation), and the set of solid kinds of its operands: box (boxA, boxB, boxC,
+  flush, abut), turned, quadric (cyl, sphere, sphereOnFace, cone) and torus, the NURBS-bound solid.
+  A label that names no pool pieces (the collar cases) is a family of its own.
+- **Choice.** `KNOWN` cases are removed first, so a family's representative is never a known
+  failure. The cheapest case of a family is the one whose operands have the lowest total rank
+  (box 0, turned 1, cyl 1, sphere 2, cone 3, torus 3; ranks from a one-off timing of an earlier
+  sample, in which cone, sphere and torus operands made the slowest cases), ties by list order.
+  The sample is chosen from the whole law, then dealt to the `part_k` tests in turn, so the parts
+  still partition it.
+- **Report.** Each coverage line ends `[SAMPLE n of the law's N cases]`.
+- **Measured (32-core box, binary alone).** 154 cases of the full sweep's 1,171 (pairs and triples
+  8 and 11 families a law; 24 for rigid motion and for determinism, which name three operations).
+  Wall 93 s (libtest 92.3 s), 746 s of case time, against 566 s wall and 14,232 CPU s for the full
+  sweep. The wall time is the longest case, `associativity-union cyl/sphere/cone` at 92 s, the only
+  case of its family; the next longest are 88, 88, 76, 74 and 72 s.
+- **What the sample misses.** Within a family one case runs, so a defect that only some operand
+  pairs of a family show (cone against sphere, say, where the family also holds cyl against sphere)
+  is for CI to find. All 17 laws and every family each law has are present.
 
 ### 8.1 Benchmarks (`scx-bench`)
 
