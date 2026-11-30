@@ -1022,6 +1022,9 @@ crate, Q2).
 | MR1l | record | `scx-record` writes a horn torus (equal radii) its reader refuses, so a horn-torus body does not round-trip; read it as `Torus::horn` (74 §84) | MR1k | — | Sonnet |
 | MR1m | testkit | `wide_fillets_corpus_transformed` on main: 20 stale MR1h KNOWN entries (now held) and 2 broken `2903-original-rim-*#0 far`; prune the stale entries, root-cause the far pair (74 §84) | MR1 | — | Sonnet |
 | MR1n | check | `2903-original-rim-*#0 far`: the fillet result moved far out leaves 4 faces undecided (`RadialOrder { edge 6, t in [4.8685e-4, 4.8733e-4], Exhausted }`) where the result in place is decided; the radial-order test should be frame-invariant (pairs with MR1i) (74 §86) | MR1m | — | Opus |
+| MR1o | boolean | the contact stage in the pair's local frame, as MR1f did for SSI (`cube-turned-a-hair` far: LooseSpan from 1e6 rounding amplified by 1/θ) (74 §85) | MR1f | — | Opus |
+| MR1p | boolean | the lens proof joins seam-cut arcs into a closed chain, so a touch loop split by periodic seams is recognised (`torus-through-a-square-slab` far) (74 §85.6) | MR1f | — | Opus |
+| MR1q | boolean | wrong results on bbench variants: 4 `far` and 7 `x0.3` cases build bodies that miss truth; find each cause, fix or refuse by name (74 §85) | MR1f | — | Opus |
 
 ### 8.1 Graph and critical path
 
