@@ -62,6 +62,13 @@ pub fn extrude_cut(
     cut: &ExtrudeCut<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Featured<NoItems>, CutError> {
+    let t = tool(body, cut, cx)?;
+    subtract(Feature::ExtrudeCut, body, &t, cx)
+}
+
+/// The cut's tool against `body`: the profile extruded over the extent, the through ends
+/// reaching out of `body`'s box.
+pub(crate) fn tool(body: &Brep, cut: &ExtrudeCut<'_>, cx: &Cx<'_>) -> Result<Brep, CutError> {
     let f = Feature::ExtrudeCut;
     let floor = cx.doc.resolution().zone().mm();
     let len = |v| size(f, Quantity::Extent, v, floor);
@@ -79,6 +86,5 @@ pub fn extrude_cut(
             [-behind, ahead]
         }
     };
-    let tool = prism_tool(f, cut.profile, &cut.plane, span, cx)?;
-    subtract(f, body, &tool, cx)
+    prism_tool(f, cut.profile, &cut.plane, span, cx)
 }
