@@ -289,3 +289,188 @@ fn every_corner_round_deleted_gives_the_box() {
     // One round alone still closes, as before.
     healed(&m.body, &rounds[..1], 2680.0 + 30.0 * std::f64::consts::PI);
 }
+
+/// A 40 x 20 x 10 block with a V notch (`tip` deep, its far side at `y = shift`) cut through
+/// its front, and the notch's two walls.
+fn notched(tip: f64, shift: f64) -> (Brep, Vec<FaceId>) {
+    let m = extrude(
+        polygon(&[
+            [0.0, 0.0],
+            [14.0, 0.0],
+            [20.0, tip],
+            [26.0, shift],
+            [40.0, shift],
+            [40.0, 20.0],
+            [0.0, 20.0],
+        ]),
+        vec![],
+        10.0,
+    );
+    let walls = vec![m.faces.walls[0][1], m.faces.walls[0][2]];
+    (m.body, walls)
+}
+
+#[test]
+fn a_v_notch_deleted_fuses_the_front_into_one_face() {
+    // The front's two pieces are one plane (LO12): the top and the bottom run straight on
+    // across the notch and the two pieces become one face.
+    let (body, walls) = notched(6.0, 0.0);
+    close(vol(&body), 8000.0 - 0.5 * 12.0 * 6.0 * 10.0);
+    let done = healed(&body, &walls, 8000.0);
+    assert_eq!(done.body.faces().len(), 6);
+}
+
+#[test]
+fn a_v_notch_between_two_planes_is_refused() {
+    // The front's pieces are parallel but half a unit apart: not one surface, so no closure.
+    let (body, walls) = notched(6.0, 0.5);
+    let err = delete(&body, &walls).unwrap_err();
+    assert!(matches!(
+        err,
+        LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::GapDoesNotClose {
+            why: NoClosure::NoMeet,
+            ..
+        }))
+    ));
+}
+
+#[test]
+fn a_ring_groove_deleted_fuses_the_shaft_into_one_face() {
+    // A shaft of radius 5 and length 12 with a groove to radius 3 between z = 4 and 8: the
+    // shaft's two pieces are one cylinder (LO12) and become one face.
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let pts = [
+        p(0.0, 0.0),
+        p(5.0, 0.0),
+        p(5.0, 4.0),
+        p(3.0, 4.0),
+        p(3.0, 8.0),
+        p(5.0, 8.0),
+        p(5.0, 12.0),
+        p(0.0, 12.0),
+    ];
+    let segs = (0..pts.len())
+        .map(|i| Segment::line(pts[i], pts[(i + 1) % pts.len()]))
+        .collect();
+    let region = Region::new(segs, vec![], doc().resolution()).unwrap();
+    let up = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let m = scx_make::revolve(&region, &up, scx_make::Turn::Full, &doc()).unwrap();
+    let pi = core::f64::consts::PI;
+    close(vol(&m.body), pi * (25.0 * 8.0 + 9.0 * 4.0));
+    let groove = faces_in(&m.body, ext([-5.0, -5.0, 4.0], [5.0, 5.0, 8.0]));
+    assert_eq!(groove.len(), 3);
+    let done = healed(&m.body, &groove, pi * 25.0 * 12.0);
+    assert_eq!(done.body.faces().len(), 3);
+}
+
+/// A shaft of radius 5 and length 12 with a groove to radius 3 between z = 4 and 8, and its
+/// groove's three faces.
+fn grooved_shaft() -> (Brep, Vec<FaceId>) {
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let pts = [
+        p(0.0, 0.0),
+        p(5.0, 0.0),
+        p(5.0, 4.0),
+        p(3.0, 4.0),
+        p(3.0, 8.0),
+        p(5.0, 8.0),
+        p(5.0, 12.0),
+        p(0.0, 12.0),
+    ];
+    let segs = (0..pts.len())
+        .map(|i| Segment::line(pts[i], pts[(i + 1) % pts.len()]))
+        .collect();
+    let region = Region::new(segs, vec![], doc().resolution()).unwrap();
+    let up = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let m = scx_make::revolve(&region, &up, scx_make::Turn::Full, &doc()).unwrap();
+    let groove = faces_in(&m.body, ext([-5.0, -5.0, 4.0], [5.0, 5.0, 8.0]));
+    assert_eq!(groove.len(), 3);
+    (m.body, groove)
+}
+
+/// `body` with a ball of radius `r` about `at` as a second shell, its poles on the x axis,
+/// and the ball's face.
+fn with_ball(body: &Brep, at: [f64; 3], r: f64) -> (Brep, FaceId) {
+    let f = Frame::new(
+        Point3::new(at[0], at[1], at[2]),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap();
+    let ball = scx_make::sphere(&f, mm(r), &doc()).unwrap().body;
+    let b = combine(body, &ball, BooleanOp::Union);
+    let at = Point3::new(at[0], at[1], at[2]);
+    let face = b
+        .faces()
+        .find(|f| {
+            f.bounding_box().unwrap().is_contained_by(
+                &ext(
+                    [at.x - r, at.y - r, at.z - r],
+                    [at.x + r, at.y + r, at.z + r],
+                ),
+                1e-3,
+            )
+        })
+        .map(scx_brep::Face::id)
+        .unwrap();
+    (b, face)
+}
+
+fn refusal(b: &Brep, faces: &[FaceId]) -> DeleteRefusal {
+    match delete(b, faces).unwrap_err() {
+        LocalError::Refused(LocalRefusal::Delete(r)) => r,
+        e => panic!("expected a named refusal, got {e:?}"),
+    }
+}
+
+#[test]
+fn a_ball_touching_the_healing_cylinder_at_one_point_is_refused_by_name() {
+    // The ball (radius 0.5, pole on the x axis) reaches r = 5 at one point of the cylinder
+    // the groove would heal to: the healed body would pinch there, so no solid is built.
+    let (body, groove) = grooved_shaft();
+    let (b, ball) = with_ball(&body, [4.5, 0.0, 6.0], 0.5);
+    assert_eq!(
+        refusal(&b, &groove),
+        DeleteRefusal::PatchIntersectsFace { face: ball }
+    );
+}
+
+#[test]
+fn a_ball_through_the_healing_cylinder_is_refused_by_name() {
+    let (body, groove) = grooved_shaft();
+    let (b, ball) = with_ball(&body, [5.0, 0.0, 6.0], 0.5);
+    assert_eq!(
+        refusal(&b, &groove),
+        DeleteRefusal::PatchIntersectsFace { face: ball }
+    );
+}
+
+#[test]
+fn a_ball_wholly_inside_the_missing_material_is_refused_as_swallowed() {
+    let (body, groove) = grooved_shaft();
+    let (b, ball) = with_ball(&body, [4.0, 0.0, 6.0], 0.5);
+    assert_eq!(
+        refusal(&b, &groove),
+        DeleteRefusal::PatchEnclosesFace { face: ball }
+    );
+}
+
+#[test]
+fn a_ball_clear_of_the_healing_cylinder_does_not_stop_the_heal() {
+    // Beyond the shaft's end: not near the patch.
+    let (body, groove) = grooved_shaft();
+    let (b, _) = with_ball(&body, [4.0, 0.0, 20.0], 0.5);
+    let pi = core::f64::consts::PI;
+    let done = delete(&b, &groove).unwrap();
+    close(vol(&done.body), pi * 25.0 * 12.0 + 4.0 / 3.0 * pi * 0.125);
+}

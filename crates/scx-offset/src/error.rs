@@ -482,6 +482,16 @@ pub enum OffsetError {
     /// its recorded size and section (research 80 `OF6`). A context frame: the cause through
     /// [`std::error::Error::source`].
     Reblend(InsertError),
+    /// A blend face [`Join::Round`](crate::Join::Round) made folds: its normal `Su x Sv`
+    /// reverses over part of the face, so its area would count the fold twice while its
+    /// volume cancels it (research 80 `OF14`; the stations are built injective by `BL44`).
+    /// The face is in the blended body, which is dropped.
+    Fold {
+        /// The folded face.
+        face: FaceId,
+        /// The first sample found on the minority side of the normal, in the face's uv.
+        at: Point2,
+    },
     /// The shell's Boolean of the body and its offset (where the rim is not one face gaining
     /// one hole: open faces that meet, an open face of several loops or with a pole) is
     /// refused. A context frame: the cause through [`std::error::Error::source`].
@@ -505,7 +515,7 @@ impl OffsetError {
             | Self::NoSolid => ErrorKind::Refused,
             Self::Defect(_) => ErrorKind::Defect,
             Self::Faces(e) => e.kind(),
-            Self::Unsupported(_) => ErrorKind::Unsupported,
+            Self::Unsupported(_) | Self::Fold { .. } => ErrorKind::Unsupported,
             Self::Exhausted => ErrorKind::Exhausted,
             Self::Local(e) => e.kind(),
             Self::Round(e) | Self::Reblend(e) => e.kind(),
@@ -544,6 +554,7 @@ impl OffsetError {
             Self::Local(_) => "offset_local",
             Self::Round(_) => "offset_round",
             Self::Reblend(_) => "offset_reblend",
+            Self::Fold { .. } => "offset_blend_fold",
             Self::Boolean(_) => "offset_boolean",
             Self::Stopped => "offset_stopped",
         }
@@ -582,6 +593,11 @@ impl fmt::Display for OffsetError {
             Self::Round(_) => f.write_str("the round join's tubes and balls could not be built"),
             Self::Reblend(_) => f.write_str("a blend could not be made again on the offset"),
             Self::Boolean(_) => f.write_str("the shell's Boolean with the offset was refused"),
+            Self::Fold { face, at } => write!(
+                f,
+                "the round's blend face {face:?} folds near uv ({}, {})",
+                at.x, at.y
+            ),
         }
     }
 }

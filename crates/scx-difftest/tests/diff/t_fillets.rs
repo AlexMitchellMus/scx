@@ -571,7 +571,7 @@ fn landed(e: &InsertError) -> Land {
     use scx_blend::PlanError;
     let detail = match e {
         InsertError::Plan(PlanError::Trace { cause, .. } | PlanError::Read { cause, .. }) => {
-            format!(" {}", cause.name())
+            format!(" {} ({cause})", cause.name())
         }
         InsertError::Corner { kind, .. } => format!(" {kind:?}"),
         InsertError::Unrolled { why, .. } => {

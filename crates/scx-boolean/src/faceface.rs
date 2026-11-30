@@ -768,7 +768,7 @@ fn normal(s: &Surface, uv: Point2) -> Option<Vec3> {
 }
 
 /// The centroid of a polygon's vertices.
-fn centroid(poly: &[Point2]) -> Option<Point2> {
+pub(crate) fn centroid(poly: &[Point2]) -> Option<Point2> {
     let n = poly.len();
     if n == 0 {
         return None;

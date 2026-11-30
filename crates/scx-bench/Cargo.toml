@@ -100,5 +100,11 @@ name = "bbench"
 path = "examples/bbench.rs"
 test = true
 
+# The CAD acid tests runner (`examples/acid.rs`, research 74 AC1).
+[[example]]
+name = "acid"
+path = "examples/acid.rs"
+test = true
+
 [lints]
 workspace = true

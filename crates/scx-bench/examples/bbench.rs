@@ -20,6 +20,12 @@
 //! [`scx_testkit::relations::wide_maps`]: every operand built, then moved, mirrored or scaled
 //! by the map, then combined, and graded against the truths times `s³` and `s²`. A variant
 //! that refuses or is wrong where the case builds untransformed is listed as a finding.
+//!
+//! The map rounds every point it moves by up to `4 ε` of the largest coordinate it writes, so
+//! the moved input's own volume differs from `s³ V` by up to that times its area (`MR1q`,
+//! research 74 §106). The volume grade adds that bound; the area grade is unchanged. The
+//! cases it decides are tiny parts far out, whose rounding is a larger share of their volume
+//! than the grade.
 
 // A command-line tool over fixed inputs: printing is its output, and the counts are statistics.
 #![allow(
@@ -63,7 +69,7 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_make::{Span, block, cone, cylinder, extrude, sphere, torus};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2 as XP2;
 use scx_num::vector3d::{Point3 as XP3, Vec3 as XV3};
 use scx_testkit::analytic::Frame as TFrame;
@@ -744,6 +750,11 @@ enum Outcome {
     Built,
     Refused(String),
     Wrong(String),
+    /// A variant off the grade but whose volume is within the resolution times the faces'
+    /// area of the truth (`MR1w`, ruled 11-30), whether or not the case itself builds: a sliver
+    /// thinner than the resolution joined to solid, kept as `CO8` rules. Counted on its own,
+    /// neither built nor wrong.
+    Within(String),
 }
 
 impl Outcome {
@@ -752,13 +763,14 @@ impl Outcome {
             Outcome::Built => "built",
             Outcome::Refused(_) => "refused",
             Outcome::Wrong(_) => "wrong",
+            Outcome::Within(_) => "within",
         }
     }
 
     fn detail(&self) -> String {
         match self {
             Outcome::Built => String::new(),
-            Outcome::Refused(s) | Outcome::Wrong(s) => s.clone(),
+            Outcome::Refused(s) | Outcome::Wrong(s) | Outcome::Within(s) => s.clone(),
         }
     }
 }
@@ -769,11 +781,28 @@ fn rel(got: f64, want: f64) -> f64 {
 
 /// Built within the grade, else wrong with both errors; a refusal keeps its name.
 fn grade(got: Result<(f64, f64), String>, vol: f64, area: f64) -> Outcome {
+    grade_within(got, vol, area, 0.0)
+}
+
+/// How far the map may have moved a point of `b` by rounding: `4 ε` of the largest
+/// coordinate of its box (as [`Map::rounding`]); 0 for an empty body.
+fn input_rounding(b: &Brep) -> f64 {
+    b.bounding_box().map_or(0.0, |x| {
+        let (lo, hi) = (x.min(), x.max());
+        let m = [lo.x, lo.y, lo.z, hi.x, hi.y, hi.z]
+            .into_iter()
+            .fold(0.0_f64, |m, c| m.max(c.abs()));
+        4.0 * f64::EPSILON * m
+    })
+}
+
+/// [`grade`] with `slack` added to the volume's allowed error (absolute, mm³).
+fn grade_within(got: Result<(f64, f64), String>, vol: f64, area: f64, slack: f64) -> Outcome {
     match got {
         Err(name) => Outcome::Refused(name),
         Ok((v, a)) => {
             let (ev, ea) = (rel(v, vol), rel(a, area));
-            if ev <= TOL && ea <= TOL {
+            if (v - vol).abs() <= TOL * vol.abs() + slack && ea <= TOL {
                 Outcome::Built
             } else {
                 Outcome::Wrong(format!("dV={ev:.1e} dA={ea:.1e}"))
@@ -1014,8 +1043,24 @@ fn run() -> Result<(), String> {
         for m in recipe_cases {
             let Some(r) = recipe(&row.id) else { break };
             let s = m.scale;
-            let got = scx_build_under(&r, Some(m)).and_then(|b| scx_measure(&b));
-            let v = grade(got, vol * s * s * s, area * s * s);
+            let got = scx_build_under(&r, Some(m))
+                .and_then(|b| scx_measure(&b).map(|va| (va, input_rounding(&b))));
+            let v = match got {
+                Ok(((gv, ga), d)) => {
+                    let slack = d * area * s * s;
+                    let (want_v, want_a) = (vol * s * s * s, area * s * s);
+                    match grade_within(Ok((gv, ga)), want_v, want_a, slack) {
+                        Outcome::Wrong(d)
+                            if (gv - want_v).abs()
+                                <= Resolution::DEFAULT.zone().mm() * want_a.max(ga) + slack =>
+                        {
+                            Outcome::Within(d)
+                        }
+                        o => o,
+                    }
+                }
+                Err(e) => grade(Err(e), vol, area),
+            };
             *by_map
                 .entry(m.name)
                 .or_default()
@@ -1032,6 +1077,16 @@ fn run() -> Result<(), String> {
             );
             if scx == Outcome::Built && v != Outcome::Built {
                 findings.push(format!("{} {}: {} {}", row.id, m.name, v.tag(), v.detail()));
+            } else if scx != Outcome::Built && matches!(v, Outcome::Within(_)) {
+                findings.push(format!(
+                    "{} {}: {} {} (untransformed: {} {})",
+                    row.id,
+                    m.name,
+                    v.tag(),
+                    v.detail(),
+                    scx.tag(),
+                    scx.detail()
+                ));
             }
         }
         if scx != Outcome::Built {
@@ -1080,9 +1135,10 @@ fn run() -> Result<(), String> {
     }
     for (m, t) in &by_map {
         println!(
-            "variant {m}: built {} refused {} wrong {}",
+            "variant {m}: built {} refused {} within {} wrong {}",
             n(t, "built"),
             n(t, "refused"),
+            n(t, "within"),
             n(t, "wrong")
         );
     }
