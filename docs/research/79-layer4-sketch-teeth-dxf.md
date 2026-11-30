@@ -2553,3 +2553,75 @@ The owner's SK-arch ruling (04, 11-30) keeps interactive speed-ups open without 
    - Removing or changing a constraint is not an operation yet. When one arrives, it must keep the ids (tombstones, not renumbering) for this point to keep holding.
 
 No point fails. The open item is the one 04 names: SK5, which re-solves only the edited part with work counts per drag step.
+
+## 36. TE6 as built (11-30)
+
+Branch `te6` (seed `ae7ba642`). `scx-teeth` gains the views of an exact outline: `points` (certified chords), `nurbs` (FT3 spans with their bounds), and `section` (profile segments for the tools). New files `chords.rs`, `spline.rs`, `section.rs`, `view.rs` and `tests/views.rs`; `lib.rs` gains four `mod` lines and three `pub use` lines. No existing function changed, so no existing path gained work.
+
+### 36.1 What exists
+
+- **`Piece::sampled(aim, budget, stop) -> Chain`** and **`Outline::points(aim, ..) -> Sampled`** (`outline::sampled` kept as this view). A `Chain` is points plus a `bound`: every point of every chord is within `bound <= aim` of the exact piece.
+  - A line is its two ends.
+  - An arc is `n` chords, each at most a quarter turn, with `n` the least count such that `r (w/2n)^2 / 2` (an upper bound of the sagitta `r (1 - cos(w/2n))`) plus a rounding margin (`16 eps` of the coordinate scale plus the two ends' radius difference) is within the aim. `n` is charged on the budget before any point is made.
+  - A curve is halved in its parameter (an explicit stack, left to right, also cut at its `breaks`). An interval is accepted when `h^2/8 sup |C''|` (the second derivative from `Jet2` over the interval) plus the worse vertex's distance from its interval enclosure is within the aim. The vertices are `f64` points of the curve, so neighbouring pieces share ends.
+  - The outline's chain joins the pieces, drops each tooth's last point (it is the next tooth's first to within `Outline::gap`, which the bound counts), and turns tooth `k` by the exact `Outline::turn(k)`; the rotation adds `16 eps` of the largest radius to the bound.
+- **`Piece::nurbs(within, degree, ..) -> Option<Fitted<2>>`**: FT3's `fit_within` on the piece as the outline runs it. A private `Run` adapter is a `CurveFn<2>`: `Lower` is the curve mirrored (same parameter), `Upper` is the curve at `-t`. So every span's `SpanBound` is the same-parameter distance from the exact piece, and no mirroring or reversing of a fitted spline is needed. `None` for a segment. `Piece::Spline` is gone (it was removed in TE3); this is its view.
+- **`Piece::draw(within, ..) -> Drawn`**: a segment as itself (bound 0), a curve as the cubic spans of its degree-3 fit (every interior knot raised to multiplicity 3, controls cut in fours), each a `Segment::Cubic`. A span whose legs are not in one open half-plane (the condition `Segment::Cubic` states) or has a zero leg is `ViewError::SpanTurns`; a fit that ends short of the aim is `NotWithin { ended, bound }`. `Drawn` has `segments`, `bound`, `joints` (where two spans of one curve meet), `reversed`, `from_segments`.
+- **`section`**: `outline_loop(&Outline, turn, within, ..) -> OutlineLoop` (segments, joints, `LoopPiece { kind, top, middle, corner, first, segments }`, and a `bound`); `cutter_section(floor, root, cutter_radius, out_to)`; `space_region(floor, out_to)`; `chamfer_section(&EndChamfer, margin, outside)`; `chamfer_plane(&Frame, Sense, seam) -> Result<Frame, FrameError>`; `tooth_at -> Option<u32>`; `MOST_SPACE`. `floor` is `&[Drawn]`, from the corner of the tooth after the space down round to the corner before it.
+- **`ViewError`** and **`SectionRefusal`** (`view.rs`), `ChamferRefusal` (`section.rs`): every cause named; budget and stop pass through.
+
+### 36.2 Decisions (proposed coordinator rulings)
+
+1. **Chords by our own jets search, not FT3 at degree 1.** For: a degree-1 least-squares fit has vertices off the curve, so neighbouring pieces would not share ends; the search gives points on the curve with the proof `h^2/8 sup |C''|`; no LSQ solve. Against: a second certificate to keep. Adversarial: is the vertex enclosure term needed? Yes: a chord of rounded vertices is within the vertices' error of the true chord, and `Ivl` gives it. Measured against the pin (36.4): at a fine aim ours takes up to about 1.4 times the pin's points, because `sup |C''|` over an interval is an enclosure, not the true supremum; at coarse aims ours takes fewer. Kept: the bound is proved, and the count is a property of the aim, not of a sample.
+2. **A `Run` adapter instead of mirroring and reversing fitted splines.** For: the bound is against the piece as run, by construction; `Ivl` and `Jet2` pass through unchanged. Against: the two flanks of a tooth are fitted twice (the pin fitted one and mirrored it). Open 1.
+3. **Cubic spans from a degree-3 fit, not Bezier pieces of any degree.** For: `Segment` has lines, arcs and cubics, and the 79 §3 row says `scx-planar` segments; no degree lowering (`profile_pieces`) is needed. Against: a higher-degree fit would need fewer spans. `nurbs` takes any degree for callers that want it.
+4. **Floors are `&[Drawn]` and the corners are the floor's ends.** For: the pin passed `after`, `before` and a floor that could disagree; one source of truth. Against: a caller builds the floor from loop segments (`Drawn::from_segments`).
+5. **A space too wide for a cutter is `SectionRefusal::TooWide`**, not `Ok(None)`; `tooth_at` is `None` for no teeth. For: a cause, not a flag. Against: a caller that always falls back to `space_region` writes one `match`.
+6. **`Role` is `Kind`** (line, arc, flank, fillet, hub flank), plus `LoopPiece::top` for an arc about the axis within `16 eps` of the largest such radius. For: the outline knows geometry; "tip" and "root" are the caller's words, and a hub's arcs swap them. Against: `shaft_spline` will map kinds to its roles itself.
+7. **No floors on short pieces.** The pin dropped lines under `1e-12 (1 + |p|)` and arcs under radius `1e-9` or sweep `1e-12`; here a piece is never dropped, and a zero-length one is the caller's to see.
+
+### 36.3 Tests (`tests/views.rs`, 16, all pass)
+
+- Chords: every piece of five outlines (shaft 20, undercut shaft 7, shifted shaft 10, sharp tool, hub 20) at three aims, 3,000 exact points per piece within the chain's `bound`, `bound <= aim`, first point is the piece's start; a finer aim never gives fewer points; an arc takes the chords its closed-form sagitta needs (quarter circle, four aims; vertices on the circle to `1e-13`; a clockwise half turn takes at least two chords).
+- Outline points: tooth `k` is tooth 0 turned by `turn(k)` vertex for vertex (bit equal), every exact point of every tooth within the bound of the closed chain, counter-clockwise.
+- Spline: for the same five outlines at degrees 2, 3 and 5, `Ended::Within`, bound at most the aim, the fit starts and ends on the piece's ends, and every span's bound holds against the exact piece at 401 parameters inside it (dense). A looser aim never needs more spans.
+- Draw: pieces are joined cubics sharing ends bit for bit, every exact point is within the bound of the dense chain of the cubics, `reversed().reversed()` is the piece.
+- Sections: `tooth_at` closed forms; the loop is closed within its bound, counter-clockwise, the turned loop is the rotated one with the same area, tops are at `2 pi k / z`, a shaft of 20 has 40 flanks; the disc of radius `out_to` equals the outline's area plus `z` space regions plus `z` top rings (to `2e-6`), on four shafts; the cutter section's middle is `pi/z`, its corners are mirrors, its walls reach `out_to` on the middle line, its axis is square to it; refusals by cause (too wide at 170.5 degrees but fine at 169, no width, circle inside, not finite, empty floor), and a region's area against sector minus triangle; the chamfer section against its closed form (triangle of area 1, 4 with margin, the bore, the step), five refusals; the chamfer plane's axes.
+- Determinism: every view twice is equal, budget use included.
+
+**Pin tests not ported (removed on purpose).** `teeth/tests/fit.rs` has 20 tests; the representation they assert (a fitted `Piece::Spline` in the outline, the pin's own B-spline evaluator, solver and certificate) is gone, so:
+- `fitted_splines_stay_within_the_tolerance_of_the_true_curve_and_keep_its_joins` (bound against the true curve: now the span-bound test; joins kept smooth: Open 2), `an_external_fitted_tooth_is_what_the_rack_leaves` and `the_claim_holds_against_dense_points` (same bound, now against the exact piece), `the_certificate_bounds_every_spline_on_its_parameters_and_refuses_the_others` (FT3's own tests), `a_coarser_tolerance_never_fails_where_a_finer_one_succeeds` (now `a_looser_aim_never_needs_more_spans`), `the_degree_is_a_parameter_and_every_spline_is_its_bezier_segments` (degrees 2, 3, 5), `the_bezier_segments_of_a_turned_flank_share_their_ends_bit_for_bit` (`drawn_pieces_are_joined_cubics`), `the_fit_is_the_same_on_every_run` (determinism test) are replaced by the tests named.
+- Removed with the pin's machinery, none proving something the exact outline lacks: `the_least_squares_solver_solves_and_refuses_what_cannot_be_solved` (FT2's tests), `a_failed_solve_refuses_and_nothing_is_solved_again` (the `FAILED_SOLVES` work counter), `the_proved_fit_is_never_looser_than_the_old_one` (against the pin's earlier fit), `profile_pieces_lower_a_high_degree_within_the_tolerance` and `profile_pieces_refuse_what_they_cannot_hold_in_typed_words` (no degree lowering), `a_fitted_shaft_and_hub_keep_their_gap_within_twice_the_tolerance` (gaps are measured on exact pieces, TE5).
+- Not ported, Open 2: `the_source_decides_which_joins_are_smooth`, `smooth_joins_stay_smooth_whether_or_not_a_piece_is_a_mirror_image`, `the_two_flanks_of_a_tooth_are_mirror_images`; `what_cannot_be_fitted_is_refused` and `hostile_numbers_never_panic` and `a_sweep_of_plausible_teeth_gives_sound_splines_or_a_refusal` are covered in part by the refusal and five-outline cases above, not by a proptest sweep.
+- `teeth/tests/section.rs` has 9: `an_angle_belongs_to_the_tooth_whose_top_is_nearest`, `an_outline_is_one_loop_with_its_pieces_in_order`, `a_cutter_section_follows_the_space_and_keeps_its_arcs`, `a_space_too_wide_for_one_cutter_ends_square`, `an_involute_space_region_closes`, `a_chamfer_section_takes_off_the_corner` and `a_chamfer_plane_runs_through_the_axis` are ported as truths above; `a_spline_of_a_high_degree_becomes_pieces_a_profile_holds` is removed (no degree lowering); `an_outline_that_is_no_profile_is_refused_as_data` cannot be built (an `Outline` holds only pieces it can draw; `NotDrawable` is for a future segment kind).
+
+### 36.4 Measured
+
+Throwaway timers on the second build machine (release), the pin's `External::outline(tol/50)` then `fit::fit(tol, degree 3)` against our `Piece::nurbs(tol, 3)`, one tooth, spans per curve piece in tooth order (fillet, flank, flank, fillet), bound reached by ours in brackets; the pin's own fit time includes its source outline.
+
+| shaft, tol | pin spans | ours (bound) | pin fit | ours | budget units |
+|---|---|---|---|---|---|
+| 20 teeth m2, 1e-2 | 1 3 3 1 | 2 1 1 2 (9.7e-3) | 1.9 ms | 0.6 ms | 286 |
+| 20 m2, 1e-3 | 3 5 5 3 | 4 2 2 4 (9.0e-4) | 8.8 ms | 4.9 ms | 958 |
+| 20 m2, 1e-4 | 5 6 6 5 | 9 4 4 9 (8.9e-5) | 39 ms | 10 ms | 3,692 |
+| 7 m3 undercut, 1e-4 | 8 5 5 8 | 7 4 4 7 (9.9e-5) | 35 ms | 5.8 ms | 2,896 |
+| spline 20 m1.5 30 deg, 1e-4 | 3 4 4 3 | 6 1 1 6 (9.8e-5) | 8.9 ms | 2.8 ms | 1,478 |
+| 120 m0.5, 1e-4 | 3 4 4 3 | 6 1 1 6 (9.7e-5) | 5.2 ms | 2.4 ms | 1,310 |
+
+Flanks take fewer spans (a flank is nearly a quarter-wave of one involute), fillets up to twice as many: the pin's fit holds the end directions to the neighbours (so fits the fillet's smooth join with fewer controls), ours holds only the ends. The pin's bound is against its own polyline plus the source share of the aim; ours is against the exact piece, so the aims are not the same aim (ours is the stricter statement). Total time is 2 to 6 times lower.
+
+Points on the whole outline (`Outline::points` against the pin's `outline(tol).points().len()`), points and budget units for ours: shaft 20 m2 at 1e-2: 1,200 (1,432 units) against 820; at 1e-3: 2,600 against 2,200; at 1e-4: 8,980 against 6,580; 120 teeth m0.5 at 1e-2: 3,240 against 4,080; at 1e-4: 18,600 against 12,720. Time: 0.06 to 1.3 ms against 0.15 to 1.2 ms. So the counts are within a factor of 1.45 either way; the pin's chords are not an interval proof.
+
+Work added on existing paths: none (new methods and modules only). A chain's work is its budget units (one per interval tested, two per vertex, `n` per arc), counted before any allocation for an arc.
+
+### 36.5 Sources
+
+Hoschek and Lasser (distance of a curve from its chord, `h^2/8 sup |C''|`); Piegl and Tiller (Bezier extraction by knot insertion to multiplicity `p`, A5.1); the `Jet2` chord bound already in `scx-num` (SU6, FT3); the pin's `outline.rs`, `section.rs` and `fit.rs` for reference and lessons (the tooth template turned per tooth, the middle-line construction of the cutter section, the chamfer's closed form). No other kernel's code was read.
+
+### 36.6 Open
+
+1. **Fit one flank and mirror it**, halving the fit work (the `Run` adapter fits the lower and the upper flank separately; their spans are symmetric but not bit mirrors).
+2. **G1 at joins.** The pin held a fit's end directions to the neighbour where the source ran smoothly (fillet into flank). `FitAim::start` and `end` can take the tangent of the neighbour (the curves' own derivatives are exact); until then the fits meet within the aim, not tangentially, and the fillet takes more spans than the pin's.
+3. **Not ported here:** `Outline::radii`, `space_section` (and `space_section_of`), `outline_crossings` and the crossing tree (`Ring`); `radii` and `space_section` read the outline's pieces and belong with the seat work (TE8) or `scx-features`; the crossing tree has no caller until the pin's `outline_crossings` tests are ported.
+4. A tighter chord bound (a second-order box in the normal direction of the chord) would cut the points at fine aims to about the pin's count; not done, the proof is the point.
+5. A sweep (proptest) of plausible teeth through all three views.
