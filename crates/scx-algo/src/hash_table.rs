@@ -1086,8 +1086,10 @@ mod tests {
             Some(h.extent),
             Extent3d::from_bounds(0.5, 0.5, 0.0, 0.75, 1.0, 1.0)
         );
-        // below the box: the unsigned conversion wraps, then clamps high
+        // before the box: the first voxel; past it: the last
         let h = v.map_point_to_voxel(Point3::new(-2.0, 0.1, 0.1)).unwrap();
+        assert_eq!(h.ix, 0);
+        let h = v.map_point_to_voxel(Point3::new(2.0, 0.1, 0.1)).unwrap();
         assert_eq!(h.ix, 3);
         assert_eq!(v.map_voxel_index_to_indices(6).unwrap(), (2, 1, 0));
         let u: ObjsInVoxels<u32> = ObjsInVoxels::new(2, 2, 2, None, 0).unwrap();
