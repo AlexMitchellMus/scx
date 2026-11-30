@@ -3929,3 +3929,137 @@ pin's writer refuses (a float over 1e12) never reaches scx; none of the corpus d
 row in the hand-back.
 
 **Open.** None.
+
+## ST11a inventory (11-30)
+
+First pass of the scx half of ST11 (row ST11a). Method: for each row of 01 §1.3 (pin crates, kernel
+areas, `solidcore-ops` modules), the home crate was read from `crates/` at the seed (d9177b39), the
+public entry point from the crate's `lib.rs` exports, and the covering tests from `crates/<home>/tests`
+and the difftest groups in `crates/scx-difftest/tests/diff`. Nothing was built or run: "tested" means a
+test file or difftest group for the row exists, not that it passed on this pass (ST11 re-runs them).
+Names that the port changed on purpose (idiom, 04) were searched under both names; a sub-part marked
+"not found" had no hit under either. Status: **PT** ported+tested, **PU** ported, untested, **PA**
+partial, **NP** not ported. A row that is NP by an accepted design choice (cells, no Kernel, no
+tolerances) says "by design" and is not a gap.
+
+Plan rows named below are in docs/research/72-86. "none" means `grep -rlw` over docs found no row
+(proposed rows IN1-IN7 follow the tables; IN1-IN8 were unused in docs when named).
+
+### Pin crates
+
+| Row | Home | Entry point | Tests / benches | St | Reason, plan row |
+|---|---|---|---|---|---|
+| `solidcore` | split by area | see area table | see area table | PA | gaps listed in the area table |
+| `solidcore-ops` | split by module | see module table | see module table | PA | gaps listed in the module table |
+| `solidcore-record` | `scx-record`, `scx-fates`, `scx-import-sc` | `scx_record::{body::encode,decode,read_text,write_text}`, `scx_fates::History`, `scx_import_sc::open` | scx-record tests (roundtrip, corrupt, body, geometry, blend); scx-fates (history, record, roles); scx-import-sc (open, record, build, native, fuzz); difftest `pin_record`, `t_open_corpus` | PT | metadata is the application's (86 §1.2) |
+| `solidcore-convert` | none | none | none | NP | by design: the stored form is the `Brep` (01 §1.3) |
+| `solidcore-step`, `step-export` | `scx-step` over `scx-p21` | `scx_step::{read,import,build,write}` (`ProductTree`, `assemble`) | scx-step (analytic, nurbs, assemble, write, products, tp_step); scx-p21 (grammar, round_trip, part42_*); difftest `t_p21` | PT | |
+| `solidcore-cadir` | `scx-cadir` | `scx_cadir::{read,write}` | scx-cadir tests (model, read, write) | PT | application half of ST11 covers the converter (86 §8) |
+| `solidcore-tess`, `nurbs-grid-mesh` | `scx-tess` | `scx_tess::{tessellate,tessellate_faces,wireframe}`, `TessSpec` | scx-tess (face, curved, wire, truth, tp_src_e) | PT | the 2 tess `weld_symbol` rows are application (86 §1.2); `nurbs-grid-mesh`'s grid mesher is `cdt` + `curved`, no separate crate |
+| `ssi`, `solidcore-ssi` | `scx-ssi` | `scx_ssi::analytic::*`, `scx_ssi::general::intersect` | scx-ssi (quadrics, coaxial, tangent, march, plane_sections, pole_trace, survey, corpus); difftest `t_ssi`, `t_ssi_coaxial` | PT | |
+| `goldens` | `scx-difftest`, `scx-testkit` corpus | cases only | difftest 56 modules | PT | golden files not carried, by design |
+| `diagnostics` | `Cx`, `Budget`/`Stop` | `scx_brep::op::Cx`, `scx_num::budget` | scx-num budget tests; scx-brep op tests | PT | by design replaced by the trace sink (6.3); trace-sink consumers are not inventoried here |
+| `xtask` | `xtask/` | `cargo xtask fast`, `lint` | the gate itself | PT | |
+
+### Kernel areas
+
+| Row | Home | Entry point | Tests / benches | St | Reason, plan row |
+|---|---|---|---|---|---|
+| `math`, `limits` | `scx-num` | `scx_num::{fmath,math,limits,consts}` | scx-num fmath*, properties; difftest `t_math`, `t_vector`; bench `num`, `num_ic` | PT | |
+| `geom` | `scx-num`, `scx-algo`, `scx-surface`, `scx-brep` | `scx_num::{tol,expansion,transform,extent*}`, `scx_algo::{polynomial,global_solve,krawczyk,hash_table,point_set,pseudo_box}`, `scx_surface::{trough,axial}` | scx-num, scx-algo truth tests; difftest `t_tol`, `t_gsolve`, `t_kraw`, `t_hash`, `t_pset`, `t_pbox`; scx-surface `facing_trough`, `axial_section` | PA | `grid`/`SmGrid`, `paper_gaps`, `SmTools`, `SmRelation`, `plane_departures` not built; no task row (04 11-30 TP-geom-d). IN1 |
+| `nurbs` | `scx-nurbs`, `scx-nurbs-surface`, `scx-curve`, `scx-surface` | `NurbsCurve`, `NurbsSurface`, `scx_nurbs_surface::iges`, `scx_surface::certificate`, `gordon`/`n_sided` in `scx_make::patch` | scx-nurbs, scx-nurbs-surface tests; difftest `t_nurbs`, `t_nurbs_surface*` (incl. iges) | PT | `gordon`/`n_sided` homed in scx-make `patch` (not scx-surface as 01 says): 01 §1.3 to correct |
+| `eval` | per kind | `Curve::point/jet`, `Surface::eval`, `scx_hlr::outline`, `scx_brep::pcurve`, `scx_bodyq::recognize::stacks` | scx-curve, scx-surface `eval_tp`; scx-hlr `outline`; scx-bodyq `recognize` | PA | `label` (to scx-record): no label module found. IN2 |
+| `curve` | `scx-curve`, `scx-surface`, `scx-planar` | `scx_curve::{Line,Circle,Ellipse,Parabola,Hyperbola,Curve}`, `scx_surface::{AnyCurve,CurveOnSurface,project_curve,drop_curve}`, `scx_nurbs_surface::iso` | scx-curve (kinds_tp, closest_tp, arcs_tp); scx-surface (curves_on_surfaces, project, any_curve); difftest `t_curve`, `t_curve_query`, `t_open_conic` | PA | `tangent_field`, `geodesic_offset`, an `AnyCurve` arm for `iso_curve`/`projected_curve` not found (any_curve.rs says they "join as arms when built"); `conic_projection`, `spline_projection` not found, `fit_projection` only as a curve-fit test; PL6 is crossings only. IN3 |
+| `surface` | `scx-surface`, `scx-bodyq` | `Surface`, `Procedural`, `VolumeMap` (bend, unbend, twist), `InVolume`, `scx_surface::recognize`, `scx_bodyq::{face_surface,mid_sheet,mid_joint,cylinder_wall,side}` | scx-surface (volume_exact, drop_truth, recognize, validity_truth, tp_src_e_volume); scx-bodyq (face_surface, joint, wall); difftest `t_surface`, `t_pcurve` | PT | `surface_point_solve` has no module of its own; its job is `Surface::closest`/`invert` (tests `invert`, `nurbs_invert`); `surface_cache`, `trim_srf_cache` by design (cells) |
+| `intersect` | `scx-ssi`, `scx-surface`, `scx-bodyq`, `scx-curve`, `scx-hlr`, `scx-make` | `scx_ssi::general`, `scx_surface::{intersect_curve,drop_curve}`, `scx_bodyq::{classify_point,rays}`, `scx_hlr::silhouette` | scx-ssi; scx-surface `intersect`, `intersect_nurbs`; scx-bodyq `classify`, `ray_hits`, `ray_edges`; scx-hlr `silhouettes`; difftest `t_curve_surface` | PA | `topology_solver` not found; `views` (to scx-make) not found. IN4 |
+| `topology` | `scx-brep`, `scx-check`, `scx-bodyq`, `scx-boolean`, `scx-local`, `scx-hlr`, `scx-record` | `Brep`, `Draft`, `Changes`, `scx_check::check`, `scx_boolean::*`, `scx_local::extend_sheet` | scx-brep (bodies, finish, heal, transform, pcurve); scx-check (contract, structure, pin_validation); difftest `t_bodies`, `t_pcurve`, `t_pcurve_write` | PA | `ShellRayWorld`, `VertexSector`, `vertex/corner` not found as such (ray and corner reads are in `rays`, `near`, `on`); projection onto a body not found; `LazyBrep` and `brep_cache` by design. IN4 |
+| `query` | `scx-bodyq`, `scx-brep`, `scx-tess`, `scx-surface` | `scx_bodyq::{tight,pick,classify_point,contact,continuity}`, `scx_surface::gap`, `scx_brep` cells | scx-bodyq (tight_box, pick, classify, contact, continuity, curvature); scx-surface `gap_truth`, `gap_curves_tp` | PT | `poly` has no counterpart (`scx_bodyq::geom` polylines); `LazyBrep` by design |
+| `mass` | `scx-mass`, `scx-algo` | `scx_mass::{mass,area,volume,face_area,edge_length,faceted_volume}`, `scx_algo::ode` | scx-mass (truth, enclosure, memo, faces, far, rounding); difftest `t_mass`, `t_ode`, `odes` | PT | |
+| `boolean` | `scx-boolean` | `boolean`, `boolean_all`, `combine`, `section`, `split`, `trim`, `imprint`, `interference` | scx-boolean 37 test files (algebra, ops_cases, tp_kernel_*, crossed_cylinders); difftest `t_bodies` | PT | `operand_tolerances` by design; algebra tests are slow (10-40 min) |
+| `blend` | `scx-blend`, `scx-make`, `scx-local`, `scx-surface`, `scx-weld` | `scx_blend::blend`/`blend_with`, `trace`, `plan_overflow`, `scx_make::sheet_blend`, `scx_surface::blend`, `scx_local::remove_faces` | scx-blend 28 test files; scx-surface `blend_exact`, `blend_tp`; difftest `t_fillets` | PA | analytic blends built; NURBS-support blend cases and BL rows beyond the built set are the 80 plan's later waves (80 BL1-BL27); `hcr`/SmHCR not ported by design (74 Q3) |
+| `offset` | `scx-offset`, `scx-algo` | `offset_faces`, `offset_surface`, `shell`, `thicken`, `certified_offset_net`, `outline_touch` | scx-offset 12 test files; difftest `t_offset` | PT | |
+| `sweep`, `primitive` | `scx-make`, `scx-boolean`, `scx-taper` | `extrude`, `revolve`, `loft`, `sweep`, `block`, `cylinder`, `cone`, `sphere`, `torus`, `polyhedron`, `screw`, `scx_taper::extrude` | scx-make 40 test files; scx-taper (extrude, general); difftest `t_taper`, `t_bodies` | PT | |
+| `heal` | `scx-stitch`, `scx-brep`, `scx-bodyq`, `scx-repair` | `stitch`, `sew`, `rebase`, `scx_repair::{heal,repair,patch_holes,rebuild_analytic}` | scx-stitch 8, scx-repair 10 test files | PA | `face_props` (to scx-bodyq) not found; the SMLib healer is deliberately not ported (75 R3), `tolerance_defects` is `scx_repair::heal`/`Sliver` (RP1-RP4). IN5 |
+| `prism` | `scx-planar`, `scx-make`, `scx-bodyq`, `scx-frames` | `Region`, `profiles`, `loop_circle`, `loop_ellipse`, `scx_make::prism`, `scx_bodyq::recognize::prism`, `scx_frames::{member,gusset}` | scx-planar (profiles, recognition, arc_conversion, fit); scx-make `prism`; scx-bodyq `recognize`; scx-frames | PT | |
+| `cell_grid` | `scx-planar` | none | none | NP | no module; `find_profiles` is built on the Boolean's arrangement and `join` (79 SK3d, `scx_planar::find_profiles`), so the pin's grid is replaced, not ported. IN6 asks to record that |
+| `develop` | `scx-sheetmetal` | `Sheet`, `develop`, `fold`, `BendRule`, `offset_contour` | scx-sheetmetal (develop, fold, chart, contour, slit, bead); difftest `t_sheet` | PT | |
+| `hlr` | `scx-hlr` | `prepare`, `trace_silhouettes`, `Visibility`, `outline`, `View` | scx-hlr (visibility, drawings, silhouettes, freeform, outline, pin_cases) | PT | |
+| `teeth` | `scx-teeth` | `gear`, `pair`, `outline::{external,hub}`, `shaft_spline`, `involute`, `seat` | scx-teeth (gear, involute, outline, pair, seat, series, straight, views) | PT | |
+| `weld_symbol` | `scx-weld` | `contour_mark`, `v_groove_height`, `WeldContour` | scx-weld `symbol` | PT | |
+| `mesh_reconstruction`, `mesh_reduce` | `scx-mesh` | `reconstruct`, `reduce`, `faceted`, `extrusion`, `revolution`, `parts`, `mixed`, STL | scx-mesh 11 test files; difftest `t_mesh` | PT | |
+| `kernel` (`fixes`) | none | none | none | NP | by design: no switches (6.3) |
+| `error` | each crate's `*Error` | per crate | per crate | PT | |
+| `profile.rs` | trace sink | `Cx` | none | NP | by design: the trace sink (6.3) |
+
+### `solidcore-ops` modules
+
+| Row | Home | Entry point | Tests / benches | St | Reason, plan row |
+|---|---|---|---|---|---|
+| `affine` | `scx-num` | `scx_num::transform` | scx-num `frame_map_truth`; difftest `t_transform` | PT | |
+| `bspline`, `curve`, `curve_fit`, `curve_knots` | `scx-nurbs` | `NurbsCurve`, `fit::*`, `KnotVector`, `KnotRemoval` | scx-nurbs (curve_tp, edit_tp, fit_tp, eval_tp); difftest `t_nurbs` | PT | |
+| `surface_cvs`, `network` | `scx-nurbs-surface`, `scx-make` | `Net`, `NurbsSurface::edit`, `scx_make::patch::gordon` | scx-nurbs-surface `truth_tb2`; scx-make `gordon`, `gordon_truth`; difftest `t_nurbs_surface_edit` | PT | `network` lands in scx-make `patch`, not scx-nurbs-surface (01 to correct, with the nurbs row above) |
+| `curve_plane`, `curve_gap`, `axial_section`, `facing_trough`, `vertex_meet` | `scx-surface` | `axial_section`, `facing_trough`, `points_meet`, `scx_surface::gap` | scx-surface `axial_section`, `facing_trough`, `vertex_meet`, `gap_truth`, `gap_curves_tp` | PA | `curve_plane` not found. IN3 |
+| `profile`, `cell_grid`, `paper_gaps`, `conic_projection`, `spline_projection`, `fit_projection`, 2-D `prism` | `scx-planar` | `Region`, `profiles`, `fit_path`, `boolean`, `crossings`, `offset`, `find_profiles` | scx-planar (profiles, fit, region_boolean, crossings, offset, recognition) | PA | `cell_grid` (IN6), `paper_gaps` (IN1), `conic_projection`, `spline_projection` (IN3) not found; `fit_projection` is `fit_path`? unconfirmed |
+| `constraint`, `sketch_arc` | `scx-sketch` | `System`, `Constraint`, `solve`, `motion`, `arc` | scx-sketch 7 test files | PT | |
+| `body`, `provenance`, `history`, `point_identity`, `pcurve` | `scx-brep` | `Brep` (copy, transform), `Changes`, `carry`, `pcurve::*` | scx-brep (bodies, transform, pcurve, touched); difftest `t_pcurve`, `t_pcurve_write` | PA | `point_identity` not found (no hit under either name; the pin's query reads which point is the same). IN4 |
+| `measure` (mass part) | `scx-mass` | `mass`, `area`, `volume` | scx-mass | PT | |
+| `measure`, `contact`, `continuity`, `pick`, `query`, `tangent`, `face_pair`, `face_surface`, `round_face`, `cap`, `mid_sheet`, `mid_joint`, `cylinder_wall`, `joint_turn`, `hole_stacks`, recognition half of `prism` | `scx-bodyq` | modules of the same names (`contact`, `continuity`, `pick`, `pick_at`, `tangent`, `face_pair`, `face_surface`, `round_face`, `cap`, `mid_sheet`, `mid_joint`, `cylinder_wall`, `joint`, `recognize::stacks`) | scx-bodyq 39 test files, one per module | PT | |
+| `check`, `finish_proved` | `scx-check`, `scx-brep` | `scx_check::check`, `faces_cross`, `Brep::finish`, `ContractProof` | scx-check (contract, structure, gaps, never_writes); scx-brep `finish` | PT | |
+| `file`, `blend_definition`, `label`, `record_check`, `order` | `scx-record`, `scx-import-sc` | `scx_record::body::{encode,decode}`, `scx_import_sc::{open,read}`, `validate` | scx-record (blend, body, roundtrip); scx-import-sc (record, validate, record_fuzz) | PA | `label` and `record_check` have no module under those names: the checks live in `scx_import_sc::record::validate`; whether a label table is kept is unconfirmed. `order` gone by design. IN2 |
+| `stitch` | `scx-stitch` | `stitch`, `sew`, `rebase` | scx-stitch | PT | |
+| `heal` | `scx-repair` | `heal`, `repair`, `patch_holes` | scx-repair | PT | |
+| `boolean`, `split`, `trim` | `scx-boolean` | `boolean`, `split`, `trim`, planar sheet Booleans in `planar` | scx-boolean `ops_cases`, `split`, `trim`, `tp_kernel_*` | PT | |
+| `sweep`, `surface`, `blend_surface`, extrusion half of `prism` | `scx-make` | `sweep`, `patch::{coons,n_sided}`, `section_blend`, `extrude` | scx-make `sweep*`, `patch*`, `extrude`, `prism` | PT | |
+| `blend` | `scx-blend` | `blend`, `blend_with`, `trace`, `Chain` | scx-blend 28 test files | PA | see `blend` area row: NURBS-support later waves |
+| `untrim`, `extend`, `dome` | `scx-local` | `untrim`, `extend_sheet`, `dome` | scx-local (untrim, extend, dome, tp_kernel_untrim) | PT | |
+| `offset` | `scx-offset` | `offset_faces`, `shell`, `thicken` | scx-offset | PT | |
+| `develop` | `scx-sheetmetal` | `develop`, `fold` | scx-sheetmetal | PT | |
+| faceting calls of `measure` and `hlr` | `scx-tess` | `tessellate`, `wireframe` | scx-tess | PT | |
+| `hlr`, `outline` | `scx-hlr` | `trace_silhouettes`, `Visibility`, `outline` | scx-hlr | PT | |
+| `mesh`, `faceted` | `scx-mesh` | `reconstruct`, `reduce`, `faceted` | scx-mesh | PT | |
+| `step_assembly` | `scx-step` | `ProductTree`, `PlacedBody`, `assemble` | scx-step `assemble`, `products` | PT | |
+| `dxf` | `scx-dxf` | `read`, `write`, `FileModel` | scx-dxf (corpus, entities, tokens, write) | PT | |
+| `stop` (extrude to next), `shaft_spline` | `scx-features` | `extrude_to_next`, `to_next`, `shaft_spline` | scx-features (to_next, up_to, shaft_spline) | PT | |
+| `frame_member`, `frame_gusset`, `frame_trim`, `tube_cope`, `section_corners` | `scx-frames` | `member`, `gusset`, `trim`, `cope`, `corners` | scx-frames 5 test files (one per module) | PT | |
+| `bead` | `scx-weld` | `bead`, `beads` | scx-weld `bead`, `beads` | PT | |
+| `test_corpus` | `scx-testkit` | `corpus` | scx-testkit `corpus.rs`, `pin_layout.rs` | PT | |
+| `session`, `cancel`, `fuel`, `error` | `Cx`, `Settings`, `Budget`/`Stop`, each crate's error | `scx_brep::op::{Cx,Settings}`, `scx_num::budget` | scx-brep op; every crate's `Stop` and budget tests | PT | `session` gone by design |
+
+Extra crates present but not in 01 §1.3: `scx-deform` (tests jacobian, truth, wrap) and `scx-taper`
+(counted above), `scx-bench`, `scx-features`, `scx-fates`, `scx-import-sc`. None is a gap.
+
+### Counts
+
+Counted from the three tables with the St column (a row of `solidcore` and `solidcore-ops` counts as
+PA; rows that are NP by design are included in NP and listed).
+
+65 rows: ported+tested (PT) 47, ported untested (PU) 0, partial (PA) 14, not ported (NP) 4 (all by design except `cell_grid`: `solidcore-convert`, `cell_grid`, `kernel` (`fixes`), `profile.rs`).
+
+### Gaps and proposed rows
+
+Gaps with an existing plan row: blend NURBS-support waves (80 BL rows); SMLib healer and `tolerance_defects`
+(75 RP1-RP4, the healer not ported on purpose); SmHCR (74 Q3, each caller has a row); conic and spline
+crossings (74 PL6) for drawings only.
+
+Gaps with no plan row (all found by name search over the crates and `grep -rlw` over docs; the first
+needs only a decision):
+
+- IN1: `geom` leftovers: `SmGrid`/`grid`, `paper_gaps`, `SmTools`, `SmRelation`, `plane_departures`, the
+  contact-tolerance helpers (04 11-30 TP-geom-d: "wait on two modules with no task row"). Row: decide per
+  item whether it is needed (callers: `paper_gaps` is `scx-planar` per 01 §1.3) or recorded as replaced; build the needed ones.
+- IN2: `label` (pin `eval/label`, to `scx-record`) and `record_check`: confirm whether `scx_import_sc::record::validate`
+  covers `record_check` and whether labels are carried; if not, a row in `scx-record`.
+- IN3: curve-on-surface and projection family: `tangent_field`, `geodesic_offset`, `AnyCurve` arms for iso
+  and projected curves, `curve_plane`, `conic_projection`, `spline_projection` (planar), `fit_projection`. Row: list the
+  callers in the app corpus (ST11 application half) and build only those, else mark replaced.
+- IN4: body-query leftovers: `topology_solver`, `ShellRayWorld`/`VertexSector`/`vertex/corner` as named
+  reads, projection of a curve onto a body, `views` (to `scx-make`), `point_identity`. Row: confirm each is covered
+  by `rays`/`near`/`on`/`scx_hlr::project` or build it.
+- IN5: `face_props` (to `scx-bodyq`): confirm it is replaced by `scx_bodyq::reads`/`scx_brep` cell reads, or build.
+- IN6: `cell_grid` (to `scx-planar`): record that `find_profiles` over the Boolean arrangement replaces it (a decision row, no code).
+- IN7: 01 §1.3 corrections: `gordon`, `n_sided` and `network` are in `scx-make::patch`, not
+  `scx-surface`/`scx-nurbs-surface`; the `diagnostics` and `profile.rs` rows name `Cx`/`Budget`.
+
+**Caveat.** "Not found" was a name search, not a read of every module: IN2 to IN5 are most likely
+renamed or folded into other reads, and ST11 (the step gate) should settle each by a one-line pointer
+or a row. No library code was changed and nothing was built.
