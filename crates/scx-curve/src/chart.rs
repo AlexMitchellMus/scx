@@ -186,8 +186,12 @@ impl Chart {
     /// own inverse, bit for bit (a point on the axis gets `u = 0`, a pole the pole's `v`).
     #[must_use]
     pub fn inverse(&self, p: Point3) -> Point2 {
+        self.inverse_of(p - self.local().o)
+    }
+
+    /// [`Chart::inverse`] of the point `d` from the frame's origin.
+    fn inverse_of(&self, d: Vec3) -> Point2 {
         let f = self.local();
-        let d = p - f.o;
         let (x, y, z) = (d.dot(f.x), d.dot(f.y), d.dot(f.z));
         let rho = || fmath::hypot(x, y);
         match self.shape() {
@@ -368,7 +372,8 @@ impl OnChart {
     /// and for `D >= 16`; an interval meeting several arcs holds each arc's values.
     #[must_use]
     pub fn jet_over<T: Trig, const D: usize>(&self, t: T, side: Approach) -> CurveJet2<D, T> {
-        self.jet_through(t, side, |at| self.curve.jet_over::<T, D>(at, side))
+        let o = self.chart.frame.origin();
+        self.shifted_jet(t, side, |at| self.curve.jet_about_over::<T, D>(at, side, o))
     }
 
     /// As [`OnChart::jet_over`], the 3-D curve's jet at its parameter (`t` moved by the
@@ -377,6 +382,26 @@ impl OnChart {
     /// the chart here.
     #[must_use]
     pub fn jet_through<T: Trig, const D: usize>(
+        &self,
+        t: T,
+        side: Approach,
+        curve_jet: impl FnOnce(T) -> CurveJet<D, T>,
+    ) -> CurveJet2<D, T> {
+        self.shifted_jet(t, side, |at| self.about(curve_jet(at)))
+    }
+
+    /// The 3-D curve's jet `c` with its point taken less the chart's origin: what
+    /// [`OnChart::chart_jet`] takes.
+    fn about<T: Trig, const D: usize>(&self, mut c: CurveJet<D, T>) -> CurveJet<D, T> {
+        let (o, l) = (self.chart.frame.origin(), T::lift);
+        let p = c.point;
+        c.point = Point3::new(p.x - l(o.x), p.y - l(o.y), p.z - l(o.z));
+        c
+    }
+
+    /// [`OnChart::jet_through`] with the 3-D curve's jet about the chart's origin given by
+    /// `curve_jet`, at the curve's parameter.
+    fn shifted_jet<T: Trig, const D: usize>(
         &self,
         t: T,
         side: Approach,
@@ -418,10 +443,10 @@ impl OnChart {
     pub fn enclose_over(&self, a: f64, b: f64) -> Point2<Ivl> {
         let ts = self.curve_span(a, b);
         let (ta, tb) = (ts.lo, ts.hi);
-        let c = CurveJet {
+        let c = self.about(CurveJet {
             point: self.curve.enclose_over(ta, tb),
             d: [],
-        };
+        });
         self.chart_jet::<Ivl, 0>(ts, c, Approach::Above).point
     }
 
@@ -431,7 +456,7 @@ impl OnChart {
     pub fn enclose_jet_over(&self, a: f64, b: f64) -> CurveJet2<1, Ivl> {
         let ts = self.curve_span(a, b);
         let (ta, tb) = (ts.lo, ts.hi);
-        let mut c = self.curve.enclose_jet_over(ta, tb);
+        let mut c = self.about(self.curve.enclose_jet_over(ta, tb));
         if self.shift != ParamShift::NONE {
             let k = Ivl::from(self.shift.stretch());
             for d in &mut c.d {
@@ -441,9 +466,11 @@ impl OnChart {
         self.chart_jet(ts, c, Approach::Above)
     }
 
-    /// The uv and its first `D` derivatives at `t` from the 3-D curve's jet `c` at `t`
-    /// ([`OnChart::jet_over`] with the jet given): over a box, an enclosure for every
-    /// 3-D point and derivative in `c`'s boxes.
+    /// The uv and its first `D` derivatives at `t` from the 3-D curve's jet `c` at `t`, its
+    /// point less the chart's origin ([`OnChart::jet_over`] with the jet given): over a box,
+    /// an enclosure for every 3-D point and derivative in `c`'s boxes. The curve's point is
+    /// taken less the origin by the caller, so a curve that sums its point from its own
+    /// origin takes the two origins' difference first (research 74 §83).
     fn chart_jet<T: Trig, const D: usize>(
         &self,
         t: T,
@@ -461,11 +488,7 @@ impl OnChart {
         let mut y = [zero; TERMS];
         let mut z = [zero; TERMS];
         let at = |v: Vec3<T>, a: Vec3| v.x * l(a.x) + v.y * l(a.y) + v.z * l(a.z);
-        let p0 = Vec3::new(
-            c.point.x - l(f.o.x),
-            c.point.y - l(f.o.y),
-            c.point.z - l(f.o.z),
-        );
+        let p0 = c.point.to_vec();
         x[0] = at(p0, f.x);
         y[0] = at(p0, f.y);
         z[0] = at(p0, f.z);
@@ -1201,15 +1224,51 @@ pub(crate) mod tests {
         }
     }
 
+    /// A sphere's oblique section moved 2^20 mm along each axis has the same uv as at the
+    /// origin to the roundings of its own size (research 74 §83). The move is exact in every
+    /// coordinate, so in exact arithmetic the two are the same pcurve; summed about the world
+    /// origin, the far circle's points carried `eps 1e6` each, `1e-10` of angle on a 5 mm
+    /// sphere, which stopped scx-mass's step control on balls a million out.
+    #[test]
+    fn a_far_section_has_the_near_uv() {
+        let shift = f64::from(1_u32 << 20);
+        let make = |by: f64| {
+            let o = Point3::new(0.75 + by, -1.25 + by, 2.125 + by);
+            let sphere = Frame::new(o, Vec3::new(0.2, -0.3, 1.0), Vec3::new(1.0, 0.4, 0.1));
+            let chart = Chart::new(sphere.unwrap(), Sense::Forward, ChartKind::Sphere).unwrap();
+            // The plane through `o + n` normal to the oblique `n` cuts the 5 mm sphere; `n`'s
+            // coordinates are dyadic, so the far centre is exact too.
+            let n = Vec3::new(1.5, -2.0, 1.5);
+            let r = (25.0 - n.dot(n)).sqrt();
+            whole_turn(circle(o + n, Vec3::new(1.0, 1.0, 0.25), n, r), chart)
+        };
+        let (near, far) = (make(0.0), make(shift));
+        let mut worst = 0.0_f64;
+        for i in 0..64 {
+            let t = TAU * f64::from(i) / 64.0 + 0.01;
+            let (a, b) = (
+                near.jet::<1>(t, Approach::Above),
+                far.jet::<1>(t, Approach::Above),
+            );
+            worst = worst
+                .max((a.point - b.point).length())
+                .max((a.d[0] - b.d[0]).length());
+        }
+        assert!(worst <= 64.0 * f64::EPSILON, "{worst:e}");
+    }
+
     #[test]
     fn the_value_is_the_chart_inverse() {
-        // Off the lift, the value is the surfaces' own inverse (of_direction) to the bit.
+        // Off the lift, the value is the surfaces' own inverse (of_direction) to the bit, of
+        // the curve's point taken about the chart's origin (research 74 §83).
         let (mut exact, mut n) = (0, 0);
         for (oc, _) in pairs() {
+            let o = oc.chart().frame().origin();
             for i in 0..50 {
                 let t = 0.12 * f64::from(i) + 0.05;
                 let got = oc.point(t);
-                let p = oc.chart().inverse(oc.curve().point(t));
+                let about = oc.curve().jet_about_over::<f64, 0>(t, Approach::Above, o);
+                let p = oc.chart().inverse_of(about.point.to_vec());
                 let [pu, pv] = oc.chart().periods();
                 let m = |g: f64, e: f64, per: Option<f64>| {
                     per.map_or(g, |q| g - ((g - e) / q).round() * q)

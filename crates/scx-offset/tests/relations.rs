@@ -242,13 +242,6 @@ const KNOWN: &[Known] = &[
                 edge's convexity as undecided and refuses, though the offset by 3 builds",
         row: "MR1b",
     },
-    Known {
-        case: "sphere d* far",
-        cause: "a sphere a million millimetres out: its offset's pcurve check finds the \
-                seam crossing a pole (`Pcurves(CrossesPole)`), a defect the same sphere at \
-                the origin does not have",
-        row: "MR1c",
-    },
 ];
 
 fn equivariance(cases: &[Case], maps: &[Map], sweep: &mut Sweep, tag: &str) {

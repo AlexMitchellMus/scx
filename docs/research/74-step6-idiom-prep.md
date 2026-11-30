@@ -12520,3 +12520,154 @@ Found, not fixed: `scx-record` writes a horn torus as a torus with equal radii a
 Sources: 74 §80.5 (the findings), this repo's `scx-stitch` merge and `scx-brep` heal modules (read for the join), the transform's own notes on orientation. The pin and other kernels' documents were not consulted: the side-by-point choice is argued from the data model, and no reference was found to rest it on.
 
 Open: the record's horn torus (above); `Thicken::Both` with unequal parts still follows the normal (symmetric parts are equivariant; an unequal pair needs `Toward`-style naming if a caller wants it under a mirror); `sweep_turn`'s result is not joined (the relations hold for it; no count case fails).
+
+## 83. MR1c/MR1g as built (11-30)
+
+MR1c and MR1g (§8 rows; MR1's findings in §80.5) are parts that build at the origin but fail a
+million millimetres out: a sphere whose offset refuses with `CrossesPole` and whose STEP round
+trip leaves its face unbuilt (MR1c), and balls whose volume refuses with `StepControl` (MR1g).
+Both had the cause the brief expected: a value carried the rounding of a far coordinate and was
+then held to a bar set at the origin.
+
+### 83.1 What landed
+
+- **MR1c: the meridian's pole test takes its points' rounding**
+  (`crates/scx-surface/src/pcurve.rs`, `sphere_meridian`, new `pole_rounding`).
+  - Root cause: a meridian's end parameters are inverses of stored points (a vertex, a cut's
+    end). A point stored to `eps` of coordinates near 1e6 subtends `eps (|o| + r) / r` radians
+    of the circle, about 1e-11 to 1e-10 rad on a 4 mm sphere 1e6 out. The test compared that
+    against `POLE_SLACK` = 1e-14, an absolute angle sized for `atan2` at the origin, so a
+    pole-to-pole seam ended "past the pole" and was refused (`CrossesPole`, offset) or left
+    unbuilt (STEP read).
+  - Fix: `pole_rounding(c) = POLE_SLACK + 4 eps (|o| + r) / r`, and the slack is the larger of
+    the caller's and that. A half within the rounding past both poles (a hair longer than a
+    half, the far STEP seam) is centred: each end passes its pole by half the excess. At the
+    origin the slack is `POLE_SLACK` plus a few ulps, as before.
+  - Test: `a_far_meridian_ends_on_its_poles_within_its_points_rounding` (passes of 5e-11 and
+    1.5e-10 build far out with each end on its pole and the curve on the circle; 1e-8 far out
+    and 5e-11 at the origin still refuse).
+  - Relations: `scx-step/tests/relations.rs` KNOWN is now empty (`sphere far` holds);
+    `scx-offset/tests/relations.rs` drops the five `sphere d* far` entries (MR1a, MR1b stay).
+- **MR1g: a curve seen through a chart is evaluated about the chart's origin**
+  (`crates/scx-curve/src/chart.rs`, `OnChart`; `jet_about_over` on `Curve`, `Line`, `Circle`,
+  `Ellipse`).
+  - Root cause, found by instrumenting the Kronrod driver (throwaway, reverted): the sphere's
+    section circle was evaluated as a world point, `frame origin + r cos x + r sin y`, summed
+    about the world origin, and only then had the chart origin subtracted. The point carried
+    `eps * 1e6` of rounding, about 4e-11 rad of `uv` noise on a 5 mm sphere. The outer
+    integral of the divergence-theorem volume (`-G(u(t), v(t)) u'(t)`) then saw relative noise
+    of 1.4e-10 to 3.1e-10 on pieces held to 1e-10: failing pieces 1.8e-15 wide at depth 47
+    near `t` = 4.87, until `MAX_PIECES` stopped it with `StepControl` after ~64M evaluations.
+    The noise was in the integrand's input, not the integrator.
+  - Fix: `chart_jet` takes the curve's jet about the chart origin. For a line, circle or ellipse
+    the origins are subtracted first (`o - about`, one rounding of a small difference) and the
+    local terms added after, the same move as TR-cubic-fix (82 §10) made for NURBS derivatives.
+    `Chart::inverse` splits into the subtraction and a private `inverse_of(d)`; the public
+    `jet_through` keeps its signature. Other curve kinds (parabola, hyperbola, NURBS) still
+    subtract after evaluating (Open).
+  - Tests: `a_far_section_has_the_near_uv` (scx-curve: a sphere at a dyadic origin and the same
+    shifted by 2^20 on each axis, 64 parameters; near and far `uv` jets agree within 64 eps;
+    before, they differed by 4.1e-11). `far_oblique_balls_unite_to_their_closed_form_volume`
+    (new `scx-boolean/tests/far_balls_mass.rs`: two oblique balls, r 5 and 4, centres 7 apart,
+    at the origin and three far placements; the volume matches 5120π/21 within its stated error
+    plus 1e-9 relative and the error is within 1e-9 relative; before, the first far placement
+    refused with `StepControl`).
+  - `the_value_is_the_chart_inverse` now compares against `inverse_of` on the jet taken about
+    the origin, so its to-the-bit claim is unchanged in strength: it still checks that the
+    value is exactly the chart's inverse of the curve's point, on the same input.
+
+### 83.2 Decision: a slack from the points' rounding, not a looser absolute one (proposed ruling)
+
+- **For.** The far end parameter cannot be better than the angle one rounding of its point
+  subtends. Scaling the slack by `(|o| + r) / r` says exactly that, leaves the origin's bar where
+  it was, and grows only with what the data cannot resolve.
+- **Against.** It admits a far meridian that truly misses its pole by up to ~4e-10 rad; a fit
+  that far off is moved onto the pole. And it is a second scale rule next to the caller's
+  `slack`.
+- **Adversarial check.** Could a real error be hidden? The admitted pass is at most four
+  roundings of the circle's own points, below any distance the model can store at that
+  placement; the test shows 1e-8 far out still refused. Could this be fixed upstream instead
+  (store end parameters exactly)? The ends are read from points in STEP and in the offset's
+  cuts, so their rounding is in the data, not in our arithmetic. A looser absolute slack
+  (say 1e-9) was rejected: it would admit 1e-9 rad at the origin, where `atan2` resolves ulps.
+
+### 83.3 Decision: evaluate about the chart's origin, not translate the body (proposed ruling)
+
+- **For.** §80.5 proposed integrating about the body's own centre. The noise is born earlier,
+  in the curve's point before the chart sees it, so translating the body would move it, not
+  remove it: the chart origin is already near. Evaluating about the chart origin removes it at
+  the source for every caller of `OnChart` (mass, pcurve checks, SSI enclosures), with the same
+  flop count.
+- **Against.** Every pcurve evaluation through a chart changes in its last bits. Results that
+  compared bit-exactly may move.
+- **Adversarial check.** The new values are closer to truth (the near/far test, and the far
+  volumes now land on the closed form). Difftest groups over the touched code all pass (83.5),
+  so no comparison with the pin depended on the old bits. Parabola, hyperbola and NURBS keep the
+  old path, so a far one of those can still show the noise; no failing case uses them (Open).
+
+### 83.4 Work counts
+
+Evaluations (`scx_mass::volume`, accuracy 1e-9, two balls r 5 and r 4 united; throwaway probe,
+not committed):
+
+| placement | before | after |
+|---|---|---|
+| base | 260,645 (V = 765.9502088737422) | 244,853 (V = 765.9502088743457 ± 5.3e-8) |
+| turned | `StepControl` after 63,955,271 | 268,488 (V = 765.9502088752002 ± 1.17e-7) |
+| far | `StepControl` after 63,949,619 | 268,061 (V = 765.950208876435 ± 1.35e-7) |
+
+Truth 5120π/21 = 765.95020887...
+
+Relations (wall time, server lanes):
+
+| run | before | after |
+|---|---|---|
+| offset `wide_offsets_of_moved_bodies` | 215 held, 10 known, 11.3 s | all held, 12.1 to 14.8 s (the five far spheres now build instead of refusing) |
+| step `wide_a_far_body_written_and_read_is_itself` | 7 held, 1 known, 0.13 s | all held, 0.2 s |
+
+Added work: MR1c, one `pole_rounding` (a length and five flops) per `sphere_meridian` call,
+no loop. MR1g, none: the same subtractions, moved before the local terms.
+
+`bbench --variants` (no pin), after: `balls-united-a-million-from-the-origin` turned and far are
+no longer findings (both built and right; before, §80.5, both refused `StepControl`). The tiny
+far parts are unchanged: `pole-cap-a-ten-thousandth-high` far dV 1.4e-6,
+`small-cube-raised-a-hundredth-cut` far dV 3.0e-6, `small-cylinder-slid-a-fiftieth-cut` far
+dV 3.3e-6. Their cause is not the chart's rounding (Open). Totals: far 47 built, 20 refused,
+4 wrong; turned 56 / 15 / 0; mirrored 56 / 15 / 0; x3 57 / 14 / 0; x0.3 48 / 16 / 7.
+
+### 83.5 Checks
+
+- fmt clean; clippy `--all-targets -D warnings` on scx-curve, scx-surface, scx-step,
+  scx-offset, scx-boolean, scx-mass: clean.
+- nextest scx-curve, scx-surface, scx-mass: 793 run, 793 passed, 3 skipped; meridian and pole
+  filter 17 passed; `far_balls_mass` 1 passed; relations (scx-step, scx-offset, ignored
+  included) 8 passed.
+- difftest `t_pcurve t_curve t_curve_query t_curve_surface t_mass t_offset t_surface t_local
+  t_slice t_slice7 t_bodies t_taper t_mesh solvers odes`: 45 run, 45 passed.
+- `xtask lint`: passed (layers 42 crates in order; headers 1387 files).
+- No wasm check (scx-num, scx-algo, scx-nurbs untouched).
+
+### 83.6 Sources
+
+- TR-cubic-fix (82 §10): derivatives about a near origin, the same class of fix.
+- Higham, *Accuracy and Stability of Numerical Algorithms* (2nd ed., §2 and §4): the rounding
+  of a sum is relative to its largest term, so a point summed about a far origin keeps
+  `eps |o|` absolute error whatever is subtracted after.
+- 09-tolerances §3: a stored coordinate is good to its own rounding, which sets 83.2's bar.
+- The pin, as reference only: its sphere code was located (`crates/ssi/src/shapes.rs`) but
+  neither fix follows it; no pin code was ported. No other kernel's code was read.
+
+### 83.7 Open
+
+- Parabola, hyperbola and NURBS curves through a chart still subtract the chart origin after
+  evaluating; a far one keeps `eps |o|` of `uv` noise. A NURBS form about a near origin would
+  reuse TR-cubic-fix's shifted control points.
+- scx-mass noise floors (`far_noise`, `COORD_ROUNDINGS`) are unchanged; with the input noise
+  gone they may now be larger than needed.
+- The tiny far parts of §80.5 MR1g (`pole-cap-a-ten-thousandth-high`,
+  `small-cube-raised-a-hundredth-cut`, `small-cylinder-slid-a-fiftieth-cut`, far: dV 1.4e-6 to
+  3.3e-6 relative, over the bench's 1e-6) are not fixed here. Part volumes of 1e-2 to 1 mm³ at
+  1e6 mm carry `eps |o| / size` of relative rounding in their boundary points themselves, so
+  §80.5's proposal (integrate about the body's centre) may still be the fix; needs a row.
+- Other absolute angle tolerances in `pcurve.rs` (seam wraps on cylinders, cones, tori) were not
+  audited for far placements; none fails in the relations.
