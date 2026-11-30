@@ -21,6 +21,11 @@
 //! - where three rounded edges meet at a vertex, the ball about the vertex: the rolling
 //!   ball's corner, a sphere centred on the old vertex.
 //!
+//! **Convexity** is proved along the whole edge ([`convex_along`], research 74 §87): an edge
+//! convex (or concave) wherever its faces are not tangent parts (or not) by that side alone,
+//! so a crease whose faces become tangent at its ends (two rim tubes crossing on a Steinmetz
+//! ellipse) is read from its interior; an edge tangent everywhere never parts.
+//!
 //! So the join is built in three steps: [`extend`] (the extended join, ungated), the
 //! rolling ball of `scx_blend` on the edges where the offsets part (radius `|d|`, the
 //! circular section), and the executive's gate on the result (no two faces passing through
@@ -41,7 +46,7 @@
 use std::collections::BTreeMap;
 
 use scx_blend::{BlendAsk, Size};
-use scx_bodyq::{Convexity, convex_at, convex_mid};
+use scx_bodyq::{BodyqError, ConvexAlong, convex_along};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeId, FaceId};
 use scx_num::units::Length;
@@ -63,7 +68,7 @@ pub(crate) fn round(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
     let ext = extend(body, asks, cx)?;
-    let tubes = gaps(body, asks)?;
+    let tubes = gaps(body, asks, cx)?;
     if tubes.is_empty() {
         gate(&ext.body, cx)?;
         return Ok(ext);
@@ -110,7 +115,11 @@ fn fins(body: &Brep, e: EdgeId) -> Option<[FaceId; 2]> {
 }
 
 /// The edges of `body` whose offsets part, each with its tube's radius, in id order.
-fn gaps(body: &Brep, asks: &[(FaceId, Length)]) -> Result<Vec<(EdgeId, f64)>, OffsetError> {
+fn gaps(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    cx: &mut Cx<'_>,
+) -> Result<Vec<(EdgeId, f64)>, OffsetError> {
     let dist: BTreeMap<FaceId, f64> = asks.iter().map(|&(f, d)| (f, d.mm())).collect();
     let join = |edge, why| {
         OffsetError::Unsupported(OffsetUnsupported::Join {
@@ -119,6 +128,7 @@ fn gaps(body: &Brep, asks: &[(FaceId, Length)]) -> Result<Vec<(EdgeId, f64)>, Of
         })
     };
     let mut out = Vec::new();
+    let mut budget = cx.budget();
     for edge in body.edges() {
         let e = edge.id();
         let Some([fa, fb]) = fins(body, e) else {
@@ -134,7 +144,14 @@ fn gaps(body: &Brep, asks: &[(FaceId, Length)]) -> Result<Vec<(EdgeId, f64)>, Of
         if da == 0.0 && db == 0.0 {
             continue;
         }
-        let bend = convexity(body, e).ok_or_else(|| join(e, JoinWhy::Convexity))?;
+        let bend = match convex_along(body, e, SMOOTH, &mut budget, cx.stop) {
+            Ok(ConvexAlong::Convex) => Bend::Convex,
+            Ok(ConvexAlong::Concave) => Bend::Concave,
+            Ok(ConvexAlong::Tangent) => Bend::Tangent,
+            Err(BodyqError::Exhausted { .. }) => return Err(OffsetError::Exhausted),
+            Err(BodyqError::Cancelled) => return Err(OffsetError::Stopped),
+            Ok(_) | Err(_) => return Err(join(e, JoinWhy::Convexity)),
+        };
         let parts = |d: f64| match bend {
             Bend::Tangent => false,
             Bend::Convex => d > 0.0,
@@ -151,31 +168,11 @@ fn gaps(body: &Brep, asks: &[(FaceId, Length)]) -> Result<Vec<(EdgeId, f64)>, Of
     Ok(out)
 }
 
-/// An edge's convexity, proved and the same along it.
+/// An edge's convexity, proved along all of it: convex (or tangent) everywhere, concave
+/// (or tangent) everywhere, or tangent everywhere.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Bend {
     Convex,
     Concave,
     Tangent,
-}
-
-/// `e`'s convexity read at its middle and at each distinct end, `None` where one reading is
-/// not proved or two disagree.
-fn convexity(body: &Brep, e: EdgeId) -> Option<Bend> {
-    let read = |c: Convexity| match c {
-        Convexity::Convex => Some(Bend::Convex),
-        Convexity::Concave => Some(Bend::Concave),
-        Convexity::Tangent => Some(Bend::Tangent),
-        _ => None,
-    };
-    let mid = read(convex_mid(body, e, SMOOTH).ok()?)?;
-    let ends = body.edge(e)?.ends();
-    if ends[0] != ends[1] {
-        for v in ends {
-            if read(convex_at(body, e, v, SMOOTH).ok()?)? != mid {
-                return None;
-            }
-        }
-    }
-    Some(mid)
 }

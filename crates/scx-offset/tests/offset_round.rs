@@ -354,3 +354,47 @@ fn unequal_distances_across_a_parting_edge_are_typed() {
     });
     assert_eq!(named.name(), "offset_unsupported_join");
 }
+
+/// The L prism of [`ELL`], `h` high, grown by a ball of radius `d`, by hand (research 74
+/// §87): the L is the union of the boxes `A = 20 x 10` and `C = 10 x 20` (each `h` high), which
+/// overlap in `D = 10 x 10`, so the grown L is `A+ ∪ C+`, of volume `|A+| + |C+| - |A+ ∩ C+|`.
+/// `A+ ∩ C+` is `D+` and, at the reflex edge, the points within `d` of both `A` and `C` but
+/// not of `D`: along the edge the square `d x d` less its quarter disc, and past each end, at
+/// height `c` above it, the same with `d^2 - c^2` for `d^2`, `∫₀^d (d² - c²) dc = 2 d³ / 3`
+/// per end (the Steinmetz corner where the rim tubes cross).
+fn grown_ell(h: f64, d: f64) -> f64 {
+    let notch = (1.0 - PI / 4.0) * (h * d * d + 2.0 * (2.0 / 3.0) * d * d * d);
+    2.0 * steiner_block(20.0, 10.0, h, d) - steiner_block(10.0, 10.0, h, d) - notch
+}
+
+#[test]
+fn an_ell_prism_rounded_by_one_then_two_is_rounded_by_three() {
+    // Research 74 §87: the L rounded by 1 has two concave creases where its rim tubes cross (each a
+    // Steinmetz ellipse, the tubes tangent where they leave the cap). Read at that end alone
+    // the crease is tangent, at its middle concave; along all of it, concave, proved. So
+    // the second offset adds no tube there and builds: the Minkowski sums add.
+    let (body, ends, walls) = prism(&ELL, 10.0);
+    let mut faces = ends.clone();
+    faces.extend(&walls);
+    let once = rounded(&body, &all(&faces, 1.0), grown_ell(10.0, 1.0));
+    let ids: Vec<FaceId> = once.body.faces().map(scx_brep::Face::id).collect();
+    let mut creases = 0;
+    for e in once.body.edges() {
+        let (id, ends) = (e.id(), e.ends());
+        let mut budget = Budget::unlimited();
+        let along =
+            scx_bodyq::convex_along(&once.body, id, 1e-4, &mut budget, &Stop::new()).unwrap();
+        let at = ends.map(|v| scx_bodyq::convex_at(&once.body, id, v, 1e-4).unwrap());
+        if at.contains(&scx_bodyq::Convexity::Tangent)
+            && at.contains(&scx_bodyq::Convexity::Concave)
+        {
+            assert_eq!(along, scx_bodyq::ConvexAlong::Concave, "{id:?}");
+            creases += 1;
+        }
+    }
+    assert_eq!(creases, 2);
+    let twice = rounded(&once.body, &all(&ids, 2.0), grown_ell(10.0, 3.0));
+    let thrice = rounded(&body, &all(&faces, 3.0), grown_ell(10.0, 3.0));
+    assert_eq!(twice.body.faces().len(), thrice.body.faces().len());
+    assert_eq!(twice.body.edges().len(), thrice.body.edges().len());
+}
