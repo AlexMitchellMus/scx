@@ -259,6 +259,13 @@ fn a_chamfer_of_two_offsets_round_trips() {
     }
 }
 
+#[test]
+fn a_chamfer_of_two_held_setbacks_round_trips() {
+    for (a, b) in [(0.3, 1.0), (2.0, 1.0), (2.5e-9, 1e12), (0.1 + 0.2, 0.3)] {
+        round_trip(&square(Size::Setbacks([mm(a), mm(b)]), Section::Chord));
+    }
+}
+
 /// A small bilinear patch with weights: a NURBS support.
 fn nurbs() -> Surface {
     let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();

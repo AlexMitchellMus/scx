@@ -19,6 +19,7 @@ use crate::imprint_curves::{CutRefusal, CutUnsupported};
 use crate::interference::{InterferenceRefusal, InterferenceUnsupported};
 use crate::section::{SectionRefusal, SectionUnsupported};
 use crate::split::{SplitRefusal, SplitUnsupported};
+use crate::trim::TrimRefusal;
 
 /// Why a Boolean did not finish.
 ///
@@ -101,6 +102,9 @@ pub enum BooleanRefusal {
     Split(SplitRefusal),
     /// An [`interference`](crate::interference) refused.
     Interference(InterferenceRefusal),
+    /// A [`trim`](crate::trim) of a sheet by a sheet that does not cut it, or with a point
+    /// that picks no region for sure.
+    Trim(TrimRefusal),
 }
 
 /// What this method does not answer yet.
@@ -416,6 +420,7 @@ impl BooleanError {
             Self::Refused(BooleanRefusal::Split(_)) => "split_refused",
             Self::Unsupported(BooleanUnsupported::Split(_)) => "split_unsupported",
             Self::Refused(BooleanRefusal::Interference(_)) => "interference_refused",
+            Self::Refused(BooleanRefusal::Trim(_)) => "trim_refused",
             Self::Unsupported(BooleanUnsupported::Interference(_)) => "interference_unsupported",
             Self::Unsupported(BooleanUnsupported::Nurbs { .. }) => "nurbs",
             Self::Unsupported(BooleanUnsupported::Chain { .. }) => "chain",
@@ -601,6 +606,16 @@ impl fmt::Display for BooleanError {
                 InterferenceRefusal::NotSolid(operand) => {
                     write!(f, "{operand}: no solid region to interfere")
                 }
+            },
+            Self::Refused(BooleanRefusal::Trim(c)) => match c {
+                TrimRefusal::NotSheet(operand) => write!(f, "{operand}: not a sheet"),
+                TrimRefusal::NoPicks => f.write_str("no point to keep a region by"),
+                TrimRefusal::NotFinite(i) => write!(f, "point {i} is not finite"),
+                TrimRefusal::DoesNotCut => f.write_str("the tool does not cut the sheet"),
+                TrimRefusal::AmbiguousPick(i) => write!(
+                    f,
+                    "point {i} is as near one region as another: pick inside the region to keep"
+                ),
             },
             Self::Unsupported(BooleanUnsupported::Interference(c)) => match c {
                 InterferenceUnsupported::AtCoincidence { gap } => write!(

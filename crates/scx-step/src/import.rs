@@ -11,6 +11,7 @@ use scx_mass::MassError;
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
 use scx_p21::P21Error;
+use scx_stitch::{StitchError, StitchReport};
 use scx_surface::{Bracket, GapError, OffsetError, Surface, SurfaceError};
 
 use crate::{GapKind, Imported, Raise, SolidOrSheet};
@@ -155,6 +156,10 @@ pub enum BuildError {
     },
     /// The records do not make a valid body.
     Unfinished(FinishCause),
+    /// Closing gaps (SP4): the stitch of the faces refused or could not finish, as for a
+    /// gap past the allowance that leaves an edge open. Its operand and entity name the
+    /// sheets of the faces, not the file's entities.
+    Stitch(StitchError),
     /// A shell's volume sign could not be certified.
     Mass {
         /// The shell.
@@ -190,6 +195,7 @@ impl BuildError {
             Self::Mass { cause, .. } => cause.kind(),
             Self::Check(e) => e.kind(),
             Self::TableFull(e) => e.kind(),
+            Self::Stitch(e) => e.kind(),
         }
     }
 
@@ -210,6 +216,7 @@ impl BuildError {
             Self::Mass { cause, .. } => cause.name(),
             Self::Check(e) => e.name(),
             Self::TableFull(e) => e.name(),
+            Self::Stitch(e) => e.name(),
         }
     }
 }
@@ -246,6 +253,7 @@ impl fmt::Display for BuildError {
             Self::Mass { shell, cause } => write!(f, "shell #{shell}: {cause}"),
             Self::Check(e) => write!(f, "{e}"),
             Self::TableFull(e) => write!(f, "{e}"),
+            Self::Stitch(e) => write!(f, "closing gaps: {e}"),
         }
     }
 }
@@ -293,6 +301,20 @@ pub enum Note {
         face: u64,
         /// The proved deviation, mm.
         deviation: f64,
+    },
+    /// The edge has no exact pcurve on the face: the step-5 fitter fitted one, whose image
+    /// is within `bound` (mm) of the edge's curve, certified where `proved`, else the
+    /// largest certified span gap when the search's cap ended it (recorded `Unproven` on
+    /// the use).
+    Fitted {
+        /// The face.
+        face: u64,
+        /// The `EDGE_CURVE`.
+        edge: u64,
+        /// The fit's gap, mm.
+        bound: f64,
+        /// Whether every span came within the aim.
+        proved: bool,
     },
     /// A raise past `MAX_ACCURACY_RATIO` of the resolution: made, but the entity is
     /// coarser than the kernel's accuracy policy keeps.
@@ -347,6 +369,11 @@ pub struct Built {
     pub edges: Vec<(u64, EdgeId)>,
     /// Each `VERTEX_POINT` and its vertex, in the order first used.
     pub vertices: Vec<(u64, VertexId)>,
+    /// What closing gaps joined, cut and left (SP4); `None` for a body built as the file
+    /// wrote it. A stitched body's [`edges`](Built::edges) and
+    /// [`vertices`](Built::vertices) are empty: each face was built on its own, and the
+    /// stitch identified them.
+    pub stitch: Option<StitchReport>,
 }
 
 /// A body read but not built.

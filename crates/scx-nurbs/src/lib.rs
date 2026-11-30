@@ -9,6 +9,11 @@
 //! - [`NurbsCurve`]: a validated curve in `D` dimensions, polynomial or rational, with
 //!   evaluation, derivatives, knot insertion, splitting, reversal, degree elevation and
 //!   continuation past its domain by its end pieces ([`NurbsCurve::extended`]);
+//! - curve edits that return new curves: a trim to a range ([`NurbsCurve::trimmed`]),
+//!   clamping, splits at C0 knots and corners, a join of two curves end to end within a
+//!   gap ([`NurbsCurve::joined`]), knot removal within a certified bound
+//!   ([`NurbsCurve::remove_knot`], [`KnotRemoval`]) and a linear extension past an end
+//!   ([`NurbsCurve::extended_linearly`]);
 //! - [`CompatibleCurves`]: curves of one knot vector (a surface's net lines, skinning
 //!   sections), with the curve edits applied to all of them at once, bit for bit.
 //!
@@ -39,13 +44,16 @@ mod extend;
 pub mod fit;
 mod knots;
 mod point;
+mod removal;
 mod reverse;
+mod trim;
 
 pub use basis::{Basis, BasisDerivs, BasisJet};
 pub use curve::NurbsCurve;
 pub use curves::{CompatibleCurves, Homogeneous};
 pub use error::NurbsError;
 pub use knots::{Approach, KnotVector};
+pub use removal::KnotRemoval;
 
 /// The highest degree supported, of a basis, a curve or a Bezier piece.
 ///
@@ -72,4 +80,5 @@ const _: () = {
     ok::<CompatibleCurves<3>>();
     ok::<Homogeneous<3>>();
     ok::<NurbsError>();
+    ok::<KnotRemoval<3>>();
 };

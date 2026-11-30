@@ -35,7 +35,10 @@
 //!
 //! `scx-step` never heals. The raises the build makes to enclosed gaps are recorded
 //! ([`ImportReport::raised`]); gap closing is `scx-stitch`'s and is requested with
-//! [`ReadOptions::closing_gaps`], which is [`StepError::Pending`] until SP4.
+//! [`ReadOptions::closing_gaps`] ([`build_closing_gaps`]): a body the file's topology leaves
+//! open is built a sheet per face and sewn within the file's allowance, and what stays open
+//! past it is a typed [`BuildError::Stitch`]. A body that closes without it is built exactly
+//! as without the option.
 
 mod build;
 mod error;
@@ -50,8 +53,8 @@ mod skeleton;
 pub mod units;
 pub mod write;
 
-pub use build::{build, import};
-pub use error::{Pending, StepError};
+pub use build::{build, build_closing_gaps, import};
+pub use error::StepError;
 pub use import::{BuildError, Built, GeomCause, Import, Note, Recognition, Unbuilt, Waits};
 pub use products::{Instance, Part, PlacedBody, ProductTree, Unplaced, Use, World};
 pub use read::{Imported, ImportedBody, ReadOptions, SolidOrSheet, read};
