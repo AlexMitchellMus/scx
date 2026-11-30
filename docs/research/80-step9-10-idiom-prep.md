@@ -5976,3 +5976,75 @@ Single-pass calls do no added work. t_fillets ran in 104.7 s before and 107.3 s 
   - `law:Law`: variable-radius-to-a-point.
 
   Proposed: one row, **BL34, bbench singletons by cause.**
+
+## BL35 as built (11-30)
+
+**Task.** Pin parity for the 41 `t_fillets` calls that the pin builds and scx refused as `BL10: blend_corner End(RunsOut)`: a round whose trace runs past its end vertex on a smooth face without leaving it.
+
+**What a run-out end is.** A probe over the 41 calls (throwaway, side channel) showed one shape in most of them. The vertex `v` has two other edges, `e_j` on support `S_j` and the end face `F`, and `e_k` on `S_k` and `F`. One rail leaves onto `F` as usual. The other rail's support edge `e_k` meets the rail exactly at `v`'s own parameter, so the leave search, which skips the vertex's own crossing, finds nothing and the trace runs out. There are two cases:
+
+- **A, on the edge.** Rail `k` crosses `e_k` itself, at (or within tolerance of) `v`. The end is just `OnEndFace`'s cut by `F`.
+- **B, a spoke.** Rail `k` crosses only the extension of `e_k` past `v`, for example a pocket-corner rim. Here `F` must grow, and a new edge on `S_k` from the rail's end back to `v` along `F ∩ S_k` closes it. The pin's "degenerate corner" does this.
+
+**Built (case A).**
+
+- `crate::runout` (new):
+  - `end_face` checks, from topology only, that `v` has exactly two other edges, both on one non-support face `F`, each on a different support, and that each rail either leaves onto `F` or runs out.
+  - `crossing` finds rail `k`'s end as the root of the signed side `g(t) = (x_k(t) − q)·(n_k × τ(q))`, where `q` is the foot of the rail point on `e_k`'s curve. It scans 32 samples, from as far before the vertex as the trace ran past it out to where the trace stopped, then bisects 64 times. An exact zero is taken as is.
+  - The root is kept only if its point lies on `e_k` within its interval, to the trace's reach `4·tol + bound`. Otherwise the call is refused as the typed `GeomError::RunOut { edge, face }` (`geom_run_out`). That covers case B and a tangent end face with no sign change.
+- `geom::face`: at a `RunsOut` end with an end face, each run-out rail's range ends at its crossing, and the end becomes `EndAt::Cut(v, F)`. From there the existing end-face cut (`cut_between`) and Insert's Cut path (re-end the two other edges, close `F`) build it unchanged.
+- `corner::classify` routes `End(RunsOut)` to `Built` only when there is one blended edge and `end_face` holds. Otherwise it stays `BL10`.
+- Insert, the trim code and other shared files are untouched.
+
+**Sources.**
+
+- The pin's `fillet_corner`, its degenerate-corner topology and `trace_reach` (WR-609 lesson: a trace ending exactly at the vertex is not a leave). Read as reference.
+- Várady, Martin and Vida's blend survey for ends on a third face: the end is the blend's cut by the end face, bounded by the rail crossings.
+- Piegl and Tiller for the inversion and bisection.
+
+The pin builds case B by growing the end face. We build case A the same way the pin does: the end face's cut. Case B is left to a follow-up because it needs Insert arms, which BL33 owns now.
+
+**Decision: find the crossing by a side-function root, not by re-running the leave search with the vertex included.**
+
+- For: the root is found and certified directly against `e_k`'s own curve, including its extension, so case B is detected, not mistaken. The work is bounded (at most about 100 inversions per run-out end) and deterministic. Nothing on existing paths changes.
+- Against: it is a second crossing finder beside the leave search. A rail that touches `e_k` tangentially (no sign change) is refused rather than solved.
+- Adversarial check: could the root land on a wrong branch, for example a closed `e_k` crossed twice? The scan starts inside the run, no further before `v` than the trace ran past it, and takes the first sign change. The interval check then rejects any crossing off the edge.
+
+**Results.**
+
+t_fillets (re-blessed; no call worse, by rank):
+
+| scx outcome | before | after |
+|---|---|---|
+| built truth | 106 | 112 |
+
+bbench (`--no-pin fillet chamfer`): fillet 27/11/0 and chamfer 25/2/0, unchanged (no brep-bench case has a run-out end).
+
+Of the 41:
+
+- 6 build and match truth: 1262 boss-bottom-arc, 4702 slot-wall chamfer, 556 edge on the curved boss, 5129 concave edge at the cylinder, 12342 wall-and-ledge r2.5, and peg concave chamfer d2.
+- 1 builds without corpus truth: peg front-and-concave chamfers together, V = 9393.03 against the pin's 9383.37. The run-out end there is the same one that meets truth in peg concave chamfer d2. The difference comes from the front corner, where both chamfers meet. That corner is a `Join` that was masked before, because the call was refused at the back end. This is flagged as unexplained: neither value has a closed form.
+- 1 moves to setback NotPlanar.
+- The other 33 are now refused under the cause they really meet:
+  - 14 `BL7n` rib-needs-general: the end face's cut has no closed form, and the traced piece misses the second rail end, for example on the every-block crease;
+  - 10 `BL16` Chain;
+  - 6 `geom_run_out`, case B;
+  - 1 `BL9` Turn;
+  - 2 still `BL10`: one with two blended edges, one AtSmooth.
+
+**Work on existing paths.** The budget work (`w`) of every call that built both before and after is identical: 122 calls, 165620 before and after. The new code runs only at `RunsOut` corners, which were refused before. Its cost is a topology check in `classify`, and in `geom` at most `32 + 64 + 2` side evaluations, each one curve inversion, per run-out rail. t_fillets wall time went from 123.5 s to 159 s (nextest, same machine), from calls that now go on to build or to later stages. That is not added work on paths that existed before.
+
+**Tests.** `tests/run_out.rs`, `a_round_on_a_boss_s_bottom_half_circle_runs_out_onto_the_box_side`:
+
+- Box 40 × 40 × 20 ∪ cylinder R12 on its side.
+- The bottom half circle is rounded at r = 0.5, 0.8 and 2. The removed volume must equal Pappus `(1 − π/4) r² π (R − x̄)` to 1e-7 relative.
+- Each result passes as a solid, a repeat run gives the same record bytes, and every run-out corner routes `Built`.
+
+The peg concave chamfer was not added as a test: the testkit union of the stacked bar and disc fails (`Defect(Loops)`, a boolean issue, not blend code).
+
+**Open.**
+
+- **Case B (spoke):** 6 calls. Grow `F` with a spoke edge on `S_k` from the rail end to `v`. This needs a new `FaceEnd` variant and Insert arms. Proposed row **BL35s**, after BL33 lands.
+- **The rib-needs-general family:** 14 calls. These are the end-face cuts with no closed form (`BL7n`).
+- **The 10 `BL16` Chain calls on 18823:** `BL16`.
+- **The peg front-and-concave join:** check its volume against a closed form or quadrature. Proposed row **BL35j**.

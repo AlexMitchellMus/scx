@@ -329,10 +329,16 @@ pub fn classify(
                 _ => CornerRoute::Unsupported { event, row: "BL10" },
             }
         }
-        CornerKind::End(kind @ EndKind::RunsOut) => CornerRoute::Unsupported {
-            event: CornerEvent::End(kind),
-            row: "BL10",
-        },
+        // a run-out end at one end face (row BL35, crate::runout): that face's cut
+        CornerKind::End(kind @ EndKind::RunsOut) => {
+            let event = CornerEvent::End(kind);
+            match blended {
+                [e] if crate::runout::end_face(body, plan, v, *e).is_some() => {
+                    CornerRoute::Built(event)
+                }
+                _ => CornerRoute::Unsupported { event, row: "BL10" },
+            }
+        }
         CornerKind::Join(JoinKind::Plain) => CornerRoute::Built(CornerEvent::Join(JoinKind::Plain)),
         CornerKind::Join(JoinKind::Unequal) => via(
             CornerEvent::Join(JoinKind::Unequal),
