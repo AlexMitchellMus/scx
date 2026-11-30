@@ -3577,3 +3577,141 @@ bore rows (the pin's face-area and ray-hit asserts are not repeated; volume, val
 profile; scx cuts a ring by a half space, so its cylinder seams sit where the frame puts them, not at the pin's four
 framings by mirror), and `a_traced_cut_flush...` (the pin's records carry 3.756e-11 of sketch noise that the closed form
 states as a number).
+
+## 34. TP-boolean-b as built (11-30)
+
+**Slice.** Part of TP-boolean-a's Open list (§26): the 49 G rows of the pin's own Boolean, its public cases
+`solidcore/tests/boolean_api.rs` (22) and its internals `solidcore/src/boolean/` (27: `api_brep` 13, `merge/p1` 8,
+`merge/p4` 5, `merge/p4/kernel_adapter` 1). Every row was sorted with the §6 procedure by reading its pin test body,
+and for a C-truth row the scx body too. Owning crate `scx-boolean`. No library code changed (added work: none). The
+other Open rows were not started after the 11-30 priority change (new functionality before test porting) and are
+listed below.
+
+**Counts (MEASURED from the TSV diff).**
+
+| class | before | after |
+|---|---|---|
+| G | 49 | 1 |
+| P | 0 | 19 |
+| C-truth | 0 | 1 |
+| D | 0 | 28 |
+
+**Where the rows went.**
+- *P (19).* 18 rows go to 14 live tests and 7 `#[ignore]`d strict twins (see Bugs) in the new
+  `crates/scx-boolean/tests/api_cases.rs`. Each recipe is rebuilt from blocks, cylinders, cones, balls and extruded
+  regions, placed as in the pin, and the answer is judged by the contract (`scx_check::contract`, radial contacts
+  allowed), its solids and shells, and its volume against a closed form. The closed forms are a ball cut by a plane
+  and a half space (a tanh-sinh integral of circular segments, checked against the cap and half-ball formulas at
+  1e-12 in its own test), frusta, circular segments and cylinder sections. They never use the pin's numbers. The
+  shallow-cap and two-crossing rows share one test, as do the two pole rows, the three arc rows and the two 18639
+  rows. The tiny-sphere row is already ported by §26 (`tests/ops_cases.rs::a_block_edge_grazing_a_tiny_sphere_across_its_seam_gives_valid_solids`).
+  The union sealing a void (issue 388) becomes `a_lid_on_a_cup_seals_its_cavity`: volume 1e6 - 80^3, one solid, two
+  shells, in both orders.
+- *C-truth (1).* A slice by a solid: `tests/split.rs::refusals` answers `SplitRefusal::NotSheet` for a solid tool.
+  Both bodies were read.
+- *D (28).*
+  - Never returns unported: scx has no such class, since every error is a typed `BooleanError` and a stated
+    refusal is `Unsupported` (`src/error.rs`, the §26 convention).
+  - No SMLib symbol in a string: scx has no SMLib layer.
+  - Op-code mapping and extract-separate: `BooleanOp` has three operations (75 §1.3 merge row, BO12).
+  - Merge rejects without consuming: the operands are `&Brep`, so they cannot be consumed.
+  - Lists and trees and the tree API's null slots: these map to `scx_boolean::merge` (75 §1.3, BO12).
+  - The four curve-bound tests and the three gluing tests serve the gluing pass, which is not ported (75 §1.3
+    glue_self_touching_edges, WR-754: "a body that needs it fails finish"), and certified coincidence (75 §2.1).
+  - Coincident edges within tolerance: the set_relationships and tangent-patch pass (75 line 265, BO22).
+  - audit 483: temporary_brep_transform is not ported (75 §1.3).
+  - The seven issue 3090 rows: the pin's vertex repair moves vertices, and scx moves nothing (lib.rs, 75 §2.1
+    WR-452/453, R3).
+  - The cone face bound: a tangent-patch helper (75 line 182, BO22).
+  - Slice keeps a coincident pair: the pin's Slice keep rule (Slice maps to `split`, BO15).
+  - The two WR-619 leak rows: the pin's SolidLeak bookkeeping. scx has no leak-tolerant pass; an unclosed result
+    fails finish as a `Defect`.
+  - The kernel adapter's edge-map direction: scx has one Brep model and decides coincidence with
+    `units::coincident`.
+  - Mixed rows split the same way. The STEP tolerance settings of the bore rows, the Level2 SmEdge check of 18639
+    and the shell order of 388 are D. The geometry of each is P.
+- *G (1).* `tessellate_boundaries_of_a_box` belongs to the scx-tess TP task.
+
+**Ported cases that answer `Unsupported` today (stated, not wrong).** `non_manifold` for the union of a cone lying
+along a generator on a block face, in three placements: R 2 r 0 turned 61, R 3 r 0 turned 0, and R 4 r 2 turned 0.
+The test lists them by name and fails if one disappears or another appears.
+
+**What scx builds and gets exactly right.**
+- A bored part less its rebuilt copy is empty.
+- A box face beside a sphere's seam cuts its slab, for all three operations.
+- A nearly axial bore through a cylinder.
+- A slot across a hole tangent to its face.
+- A cylinder sunk by the resolution on its seam unites, in both orders (issue 21104).
+- The lid on the cup.
+- The arcs tangent to, and bowing past, a coplanar box face.
+
+**Bugs found (7, reported for BO-defects; each has an `#[ignore]`d strict twin `*_whole`, none fixed here).** All
+seven are `Defect`, the method's own failure, not a stated refusal. Each live test passes the defect leniently and
+its twin asserts the whole answer.
+1. `Defect(LooseSection)` in 4 of 8 placements of a 3e-4 sphere against a box edge: the shallow cap and the edge
+   crossing it twice (`a_box_edge_cutting_a_small_spheres_shallow_cap_or_crossing_it_twice_whole`).
+2. `Defect(Build)` for a box face 1e-5 to 6e-5 beside a sphere's poles, for every operation and both turns. Only
+   the face through the pole is answered (`a_box_face_beside_a_spheres_poles_cuts_its_cap_whole`).
+3. `Defect(LooseSpan)` for a boss overhanging a cylinder's rim by 1e-6 or 1e-7, and `Defect(Trace)` at an overhang
+   of 0 and -1e-6 (`a_boss_a_hair_past_a_cylinders_rim_joins_whole`).
+4. `Defect(LooseSpan)` for a pocket tangent to a bore just past its axis
+   (`a_pocket_tangent_to_a_bore_just_past_its_axis_cuts_whole`).
+5. `Defect(Loops)` for a pointed cone (R 3) lying on a face turned 30 degrees, and `Defect(LooseSection)` turned 137
+   degrees (`a_cone_lying_on_a_face_along_a_generator_touches_it_along_that_line_whole`).
+6. `Defect(LooseSpan)` for every union of a box face a hair inside a cylinder wall (issue 18639)
+   (`a_box_face_a_hair_inside_a_cylinder_wall_unites_whole`).
+7. `Defect(LooseSpan)` for an arc grazing a coplanar box face. The tangent and bowing arcs are exact
+   (`arcs_tangent_to_bowing_past_or_grazing_a_coplanar_box_face_join_whole`).
+
+**Work counts.** No library change, so none is added. Test time (MEASURED, nextest, the dev profile on a 24-core
+machine): 14 tests in 0.50 s wall.
+
+**Decisions (JUDGED, for review).**
+- *A pin internal whose mechanism scx does not have is D, citing the ledger row that drops it, even when it guards a
+  real case.* This covers gluing, vertex repair, tangent patches and leak bookkeeping.
+  - For: research 75 §1.3 and §2.1 decide these passes, so a test of the pass has nothing to test in scx, and the
+    observable recipes are P in `api_cases`.
+  - Against: a pin internal can encode a geometric case that no public recipe reaches. The issue 3090 vertex
+    placements are the likeliest. If BO-defects meets them, they come back as recipes, not as internals.
+- *Lenient live test plus strict ignored twin for each `Defect`, as in §26.*
+  - For: the suite stays green, and each bug is named with its placements.
+  - Against: two tests per recipe. A fix must delete the lenient escape as well as un-ignore the twin.
+- *The slot is built as a block less a cylinder, not as an extruded region.*
+  - For: `Region` refuses the touching profile by design, and the closed form is the same.
+  - Against: a Boolean builds the operand. The set-up step must answer, and it panics if it does not.
+- *The tight-zone (1e-7) cone variant of the pin is not ported.* It belongs to the pin's tolerance zone, and scx
+  has one resolution. Open, if a resolution choice ever lands.
+
+**Spot-check (15 re-read after writing).**
+- Live tests: `a_bore_minus_its_copy_is_empty_when_the_sector_steps_off`, `sphere_box_edge_cutting_a_shallow_cap`,
+  `a_box_face_past_a_spheres_poles_does_not_touch_them`, `a_box_face_beside_a_spheres_seam_does_not_touch_it`,
+  `a_cone_lying_on_a_face_along_a_generator_touches_it_along_that_line`, `issue_21104_...`,
+  `issue_18639_small_cylinders_...`, `a_slot_across_a_hole_tangent_to_its_face_cuts`, `issue_388_union_sealing_a_void_puts_the_outer_shell_first`.
+- Sorted rows: `a_slice_by_a_solid_fails_with_a_typed_reason` (both bodies),
+  `merge_breps_rejects_without_consuming`, `issue_3090_a_corner_inside_half_the_tolerance_is_moved_to`,
+  `wr_619_leak_with_no_use_left_falls_back_to_a_solid_region`, `the_coincidence_bound_of_two_lines_is_their_end_distance`,
+  `coincidence_uses_each_operand_edge_map_direction`.
+- Looser than the rest:
+  - The pole rows: the pin checks a trim curve on the circle. scx checks the cut's volume and validity, since it
+    has no trim curves.
+  - The seam row: the pin asserts no contact. scx asserts each operation's closed-form slab.
+  - 18639: its Level2 edge check is D.
+
+**Sources.**
+- Closed forms from standard geometry: the cap volume pi h^2 (3r - h) / 3, the circular segment area, the frustum
+  volume and ellipse section areas.
+- Tanh-sinh quadrature (Takahasi and Mori, 1974) for the ball cut by two planes.
+- Research 75, for which pin passes are not ported.
+- The pin, read for its placements and its lessons only, never for its numbers.
+
+**Open (for later TP-boolean tasks or others).**
+- The 7 `Defect` twins above (BO-defects).
+- The app kernel's Boolean rows: `boolean_props` (17), the `kernel_cases` Boolean rows, the kernel `tests.rs` (5)
+  and `boolean_history_tests` (14).
+- `smlib` `boolean_tests` (19) and the other `smlib` Boolean rows (4).
+- The remaining `solidcore/tests` Boolean files: the issue 1513 crescent, issue 2110, the WR-619 union leak, the
+  wr490 rods and tubes, the issue 1462 family, `boolean_uv_trim_owners` and the other Boolean-named files.
+- The 18 sketch-recipe G rows of §26.
+- `tessellate_boundaries_of_a_box` (TP-tess).
+- The tight-zone cone variant.
+- The `database_io` rows (TP-record).
