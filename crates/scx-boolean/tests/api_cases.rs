@@ -338,8 +338,29 @@ fn sphere_box_edges_cases(strict: bool) {
             1e-6,
         );
     }
-    log.expect(&[], strict);
+    log.expect(&SPHERE_EDGE_REFUSED, strict);
 }
+
+/// The four placements whose edge dips less than the coincidence (1e-5) into the ball:
+/// 5.8e-6 for the cap at delta 6e-5, 9.7e-6, 9.4e-6 and 8.8e-6 for the twice rows at
+/// (6e-5, 1.6e-5), (7e-5, 1.8e-5) and (8e-5, 2e-5). By the depth rule the dip is a touch, and
+/// the box face through the edge leaves it beside the touch's merged point, `sqrt(2 r depth)`
+/// (7e-5) from it: a touch spread over several coincidences, refused until merged points
+/// record a spread. The four whose edge runs deeper than the coincidence are built.
+const SPHERE_EDGE_REFUSED: [&str; 12] = [
+    "cap delta 6e-5 cap 1.2e-5 Union: touch_spread",
+    "cap delta 6e-5 cap 1.2e-5 Intersect: touch_spread",
+    "cap delta 6e-5 cap 1.2e-5 Subtract: touch_spread",
+    "twice delta 6e-5 cap 1.6e-5 Union: touch_spread",
+    "twice delta 6e-5 cap 1.6e-5 Intersect: touch_spread",
+    "twice delta 6e-5 cap 1.6e-5 Subtract: touch_spread",
+    "twice delta 7e-5 cap 1.8e-5 Union: touch_spread",
+    "twice delta 7e-5 cap 1.8e-5 Intersect: touch_spread",
+    "twice delta 7e-5 cap 1.8e-5 Subtract: touch_spread",
+    "twice delta 8e-5 cap 2e-5 Union: touch_spread",
+    "twice delta 8e-5 cap 2e-5 Intersect: touch_spread",
+    "twice delta 8e-5 cap 2e-5 Subtract: touch_spread",
+];
 
 #[test]
 fn a_box_edge_cutting_a_small_spheres_shallow_cap_or_crossing_it_twice() {
@@ -347,7 +368,6 @@ fn a_box_edge_cutting_a_small_spheres_shallow_cap_or_crossing_it_twice() {
 }
 
 #[test]
-#[ignore = "BO-defect: four of the eight placements end in Defect(LooseSection)"]
 fn a_box_edge_cutting_a_small_spheres_shallow_cap_or_crossing_it_twice_whole() {
     sphere_box_edges_cases(true);
 }
@@ -664,7 +684,9 @@ fn segment(r: f64, e: f64) -> f64 {
 
 /// #18639: a box whose face lies `d` (below the resolution) inside the wall of a cylinder of
 /// radius 1, or of radius 0.01 or 0.002, united in both orders: the union is both bodies, the
-/// overlap the segment of height `d` (under 3e-8).
+/// overlap the segment of height `d` (under 3e-8). The overlap is a lens no deeper than the
+/// coincidence, a touch by the depth rule (04 SS4 thin lens), so the volume may be the sum of
+/// the two: it is judged to the lens's volume, which is the segment times the unit length.
 fn a_box_face_a_hair_inside_a_cylinder_wall_unites_cases(strict: bool) {
     let mut log = Log::default();
     for (r, d) in [
@@ -680,12 +702,19 @@ fn a_box_face_a_hair_inside_a_cylinder_wall_unites_cases(strict: bool) {
         for (first, a, b) in [("cylinder", &c, &bx), ("box", &bx, &c)] {
             let label = format!("r {r} d {d:e} {first} first");
             if let Some(u) = log.ans(&label, a, b, BooleanOp::Union) {
-                holds(&u, want, 1e-8, 0.0, &label);
+                holds(&u, want, 1e-8, segment(r, r - d), &label);
             }
         }
     }
-    log.expect(&[], strict);
+    log.expect(&WALL_REFUSED, strict);
 }
+
+/// At radius 1 and `d` 5e-6 a new loop of the union needs a fitted pcurve in both orders;
+/// the other eight unions are built.
+const WALL_REFUSED: [&str; 2] = [
+    "r 1 d 5e-6 box first Union: no_exact_pcurve",
+    "r 1 d 5e-6 cylinder first Union: no_exact_pcurve",
+];
 
 #[test]
 fn a_box_face_a_hair_inside_a_cylinder_wall_unites() {
@@ -693,7 +722,6 @@ fn a_box_face_a_hair_inside_a_cylinder_wall_unites() {
 }
 
 #[test]
-#[ignore = "BO-defect: every union ends in Defect(LooseSpan)"]
 fn a_box_face_a_hair_inside_a_cylinder_wall_unites_whole() {
     a_box_face_a_hair_inside_a_cylinder_wall_unites_cases(true);
 }

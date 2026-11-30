@@ -10687,11 +10687,157 @@ Throwaway timers and counters were used and not committed. scx-step tests ran 5 
 - Four pin cases stay G in the inventory: the seam shorter than its tolerance, the hole across the vertices' meridian, the loop that turns back, and the rim 0.2 um off its cylinder. The read handles their general shape. Their specific geometry is not yet a truth test.
 - More than two winding loops, and periodic faces whose seam is partly given, still wait.
 
-## 63. SP3 as built (11-30)
+## 63. CF4 as built (11-30)
+
+CF4 gives NURBS and procedural face pairs, and analytic pairs the closed forms answer
+`Closed::General` for, a certified `FacesCross` verdict. Before it they were all
+`Undecided::NeedsSsi`, so no body with a NURBS face pair whose boxes meet was ever clean
+under `Scope::Full` (§57's Against).
+
+### 63.1 What these pairs got before, and what they get now
+
+- **Gaps** (CF2a, CF2b): unchanged. A NURBS face's edges and vertices have had certified
+  `EdgeOffFace`/`VertexOffFace` brackets since FT4, through the surface's own enclosures;
+  CF4 does not touch `gaps.rs` beyond the renamed undecided key.
+- **Crossings** (CF3, CF3b): `cross::pair` runs the contact classifier as before. Then it
+  calls `scx_ssi::analytic::intersect` when both faces are analytic and the answer is
+  solved; otherwise it calls `scx_ssi::general::intersect` over the faces' uv boxes (cut by
+  the rim strips, §63.3) at the same tolerance. Each fitted transversal branch becomes a
+  scored item with a claim of `3 c` (§63.2). Closed-form pieces are scored as in CF3.
+  Coincident pieces from either path are handled by CF3's coincident rule.
+- **Refusals** are the new `Undecided::SsiRefused { a, b, cause: SsiError }`, which
+  replaces `NeedsSsi`. The intersector's `Budget` becomes `Why::Exhausted` and its `Stopped`
+  becomes `CheckError::Cancelled`, so `cause` is never either of those. Every result is a
+  certified `Finding::FacesCross` bracket, a clean proof, or a typed undecided. Nothing is
+  sampled.
+
+**Tolerance.** The checks use `allowed = coincident(res, acc_a, acc_b)`, the largest of the
+three. That is the tolerance every operation intersects these faces to (§57). The
+published sources add the two accuracies instead. That remains the open SS4 item, and CF4
+does not change the rule.
+
+**pcurve_edge_gap.** CF4 never calls `pcurve_edge_gap`, so the far-from-origin 1e-9 bug
+path is not touched.
+
+### 63.2 Decisions
+
+1. **Branch claim `3 c (1 + 4 eps)`.** `c` is the branch certificate's `to_intersection`.
+   The true point `q` lies within `c` of the fitted point `p`, and `p` lies within `c` of
+   each surface, so `p`'s foot is within `2 c` of `q`. `min(sd_a, sd_b)` therefore moves by
+   at most `3 c`. The claim widens each piece's bracket both ways. It is taken off the
+   allowance in the end cuts and in the plane cells, and twice the largest claim is added to
+   the band at which the search settles.
+   - For: the bound is exact for this score, and it keeps a finding a finding.
+   - Against: a branch with a loose certificate settles at the allowance more often.
+   - Adversarial check: the poke twins at 10 acc give brackets that hold the truth at
+     raise 0 and raise 1 (§63.4).
+2. **`WITHIN = 1/16`.** Each branch's certificate is asked to be within `allowed / 16`.
+   - For: the claim is then at most about a fifth of the allowance, so the search can still
+     settle a crossing at `NEAR`.
+   - Against: a tighter request costs more Krawczyk refinement on long branches. Not
+     measured beyond the bodies here.
+3. **Branch pcurve cells.** In the uv short-cut, a branch's cell on face `k` is read on its
+   own pcurve when `r_k` plus the claim is within the allowance.
+   - For: it is the same argument as CF3b's boundary pcurves, with `r_k` in place of the
+     use's bound.
+   - Against: a large residual drops the pair to the search, which costs more but gives the
+     same verdict.
+4. **Rim strips, `RIM = NEAR` (1e-3).** The general method documents that curves along its
+   extent's rim stay `Unresolved`, and adjacent faces meet exactly along that rim. Without
+   strips, every adjacent pair of a twin was refused: the block went from 338 to 3,021
+   units with 12 refusals. Each box is cut at each side by a strip whose image is at most
+   `RIM allowed / 3` wide. The width uses a certified speed bound from `Surface::along`. A
+   strip point reaches a curve edge within `RIM allowed` (module doc), so a strip holds
+   nothing deeper than `allowed (1 + RIM) + g`, where `g` is the edge's distance from its
+   pcurve and is at most the face's accuracy. Sides stay whole on a face with no loop,
+   across a closed direction whose whole period the box spans, and where a collapsed edge's
+   point or a seam comes within the strip. The exception is a seam that runs from side to
+   side and is no wider across than the other direction's strip (a cylinder's or a cone's):
+   it lets both sides be cut, because a strip point that reaches it first is within
+   `2 RIM allowed / 3` of the seam's end, which is a vertex of curve edges.
+   - For: the excess lies inside the band the verdict already leaves to `AtAllowance`. It
+     is the cheapest sound way past the rim limit; even `k = 0.001` resolves the planar
+     twins.
+   - Against: near box rims, the result is certified against `allowed (1 + RIM)` plus `g`
+     rather than exactly `allowed`. **This is a deviation.**
+   - Adversarial check: a large `k` is unsound. At `k = 4`, the poke at acc (true depth
+     1.41 allowed) came out clean. That is why `k` is kept at `NEAR`.
+   - The classical alternative (Patrikalakis-Maekawa, ch. 5) seeds the boundary points by
+     intersecting each face's boundary curves with the other surface. That is the
+     intersector's job (`scx-ssi`, owned elsewhere), so it goes in Open.
+
+### 63.3 Sources
+
+- In-repo: §57 and §58 (CF3 and CF3b), and the `scx_ssi::general` docs (the parametric
+  Krawczyk certificate and the rim limit).
+- Patrikalakis and Maekawa, *Shape Interrogation for Computer Aided Design and
+  Manufacturing*, ch. 5 (subdivision SSI, boundary-point seeding).
+- Piegl and Tiller, *The NURBS Book* (degree elevation, used for the test twins).
+- The pin was used only as a reference for what these pairs never got: it has no certified
+  crossing check on NURBS pairs to keep or depart from.
+- No kernel source was read.
+
+### 63.4 Measurements (work units, `Settings::new()` budget)
+
+Twins are made BO23's way: each face's surface is replaced by its NURBS image over the
+face's uv box, then degree-elevated in U and V by `raise`. The table gives raise 0; raise 1
+is within 5%.
+
+| body (faces) | analytic Full | twin Import | twin Full before | twin Full after |
+|---|---|---|---|---|
+| block, tilted frame (6) | 338 | 284 | 284, 12 `NeedsSsi` | 516, clean |
+| testkit Block / Prism (6) | 338 / 341 | 284 | 284, all `NeedsSsi` | 452 / 457, clean |
+| testkit Cavity (12) | 663 | 568 | 568, all `NeedsSsi` | 929, clean |
+| cylinder (3) | 73 | 1,123 | 1,123, 2 `NeedsSsi` | 4,255, clean |
+| cone (3) | 73 | 993 | 993, 2 `NeedsSsi` | 5,077, clean |
+| cylinder, tilted frame (3) | 73 | 1,123 | 1,123, 2 `NeedsSsi` | 1.8M to 2.4M, `SsiRefused` Unresolved |
+| sphere, torus (1) | 29, 47 | 289, 1,391 | same | same (no pair) |
+| poke twin 10 acc | 663 | 568 | 568, `NeedsSsi` | about 1,240, 4 findings, brackets hold the truth |
+| poke twin acc, acc/10 | 663 | 568 | 568, `NeedsSsi` | 970, 2 `SsiRefused` Stalled |
+
+- Analytic bodies' work is identical before and after: `Closed::General` pairs are the only
+  analytic pairs that change, and none of these bodies has one.
+- Per pair, a planar twin adds about 15 to 20 units over Import (block: 232 units over 12
+  pairs). The cylinder and cone add about 1,600 to 2,000 units for each side/cap pair.
+
+### 63.5 Tests (`crates/scx-check/tests/faces_cross_nurbs.rs`)
+
+- `valid_twins_are_clean`: block, cylinder, cone, sphere, torus, and testkit Block, Cavity
+  and Prism, each at raise 0 and raise 1. All clean, with Full at most 8 times Import.
+- `an_unresolved_pair_is_refused_not_found`: the tilted cylinder never gives a finding, and
+  any undecided is about its pairs.
+- `a_void_poking_through_its_wall_is_found_on_nurbs_twins`, at raise 0 and raise 1:
+  - 10 acc: 4 findings, truth inside each bracket, nothing undecided;
+  - acc: not clean, and everything said is about the near pairs;
+  - acc/10: no finding.
+- `the_same_twin_gives_the_same_findings`.
+- `a_small_budget_never_finds_a_false_crossing_on_twins`.
+- `a_stop_ends_it_cancelled_on_twins`.
+- `explore` (ignored) prints the table above.
+
+No test was removed or weakened.
+
+### 63.6 Open
+
+1. **Rim corners stall.** On the poke twins at acc and acc/10, the (wall, side) pairs give
+   `SsiRefused Stalled step 0` at the strip corner where the side face's edge meets the
+   wall. The truth at acc/10 is clean, so the right answer there is clean, not refused. The
+   fix is in `scx-ssi`: seed boundary points by curve-surface intersection, or trace a
+   branch that starts on the extent's rim.
+2. **Tilted cylinder.** The twin costs 1.8M to 2.4M units and is still Unresolved along the
+   cap circles. The axis-aligned twin costs 4k. This is an `scx-ssi` cost and resolution
+   issue with skewed enclosures.
+3. **`RIM` deviation.** Results near box rims are certified to `allowed (1 + RIM) + g`, not
+   exactly `allowed`. This goes away once item 1 lands and the strips can be dropped.
+4. **SS4** (max versus sum) stays as ruled.
+
+CF4 unblocks SP5.
+
+## 64. SP3 as built (11-30)
 
 SP3 is the STEP writer, `scx_step::write` (`write.rs`, `write/{geometry,topology,validation,error}.rs`). It writes one AP242 file from parts of bodies and placed children, and nothing else in the crate changed (`lib.rs` gains one line, `Cargo.toml` the dev-dependencies `scx-make` and `scx-boolean`).
 
-### 63.1 API
+### 64.1 API
 
 - `write(&[Part], root, &WriteOptions, &mut Cx) -> Result<Written, WriteError>` and `write_bodies(name, &[Body], ...)` for one part.
 - A `Part` has a name, `Body { name, body: &Brep }` items and `Child { part, placement: Frame, name }` items. A `Frame` is orthonormal and right-handed, so a placement is rigid by construction; the pin's `NotRigid` is gone.
@@ -10699,7 +10845,7 @@ SP3 is the STEP writer, `scx_step::write` (`write.rs`, `write/{geometry,topology
 - `WriteError` is typed (`Nothing`, `BadReference`, `Recursive`, `Body { part, body, cause }`, `Exchange`); each cause has a kind and a stable name. `BodyCause` names a face or edge the file has no form for, a shell of wires, a region with no single outer shell, a number that is not finite, and an undecided volume sign.
 - `validation_properties(&Exchange)` reads the properties back (also the way the tests check them).
 
-### 63.2 What is written
+### 64.2 What is written
 
 - **Solids.** Each solid region is a `MANIFOLD_SOLID_BREP`, or a `BREP_WITH_VOIDS` when it has several shells. The outer shell of a region with several is the one whose certified volume sign (`scx_mass::volume_sign`) is positive; a region with one shell pays nothing. Voids are `ORIENTED_CLOSED_SHELL` with orientation `.T.` of shells whose faces point into the void.
 - **Sheets.** Faces with the same shell on both sides go to one `SHELL_BASED_SURFACE_MODEL`.
@@ -10709,14 +10855,14 @@ SP3 is the STEP writer, `scx_step::write` (`write.rs`, `write/{geometry,topology
 - **Nothing is shared between solids.** A face between two solids is written once for each, with its own edges.
 - **Validation properties** (volume, surface area, centroid) per part, as the CAx-IF recommended practice for geometric validation properties names them (`PROPERTY_DEFINITION('geometric validation property', ...)` on the part's `PRODUCT_DEFINITION_SHAPE`, a `REPRESENTATION` of a `MEASURE_REPRESENTATION_ITEM` named `volume measure` or `surface area measure`, and a `CARTESIAN_POINT` named `centre point`). The values are `scx_mass::mass` at `WriteOptions::validation` (1e-6 relative by default). They are written only when the integrator's own error estimate is within the accuracy; otherwise the part is in `Written::omitted` with the cause.
 
-### 63.3 Sources
+### 64.3 Sources
 
 - The pin's `write/product.rs` and `write/topology.rs` (reference and lessons): the product structure entities, the void and sheet layout, the side rule (first use fixes the face's side), the check that `same_sense` and the loops agree.
 - ISO 10303-42 through the public STEP Tools schema pages (`advanced_face`, `face_bound`, `oriented_closed_shell`, `brep_with_voids`): the normal is out of the material and the loops are counter-clockwise about it.
 - CAx-IF "Recommended Practices for Geometric and Assembly Validation Properties" (v4.2 text read; names and the entity chain above).
 - OCCT's STEP writer documentation, read for how it handles tolerances: the context carries one accuracy, shape healing on read repairs the rest.
 
-### 63.4 Decisions
+### 64.4 Decisions
 
 1. **The context states the document's resolution; per-entity accuracies are reported, and the read re-certifies them.**
    - For: one context per document (the plan); the number means the same thing everywhere, and it is the accuracy the kernel keeps. The scx reader takes it as the allowance for gaps, certifies each gap past it and records a raise (`ImportReport::raised`), so the accuracy comes back from the geometry, not from a side channel. `Written::accuracies` names each worse entity by entity id.
@@ -10731,11 +10877,11 @@ SP3 is the STEP writer, `scx_step::write` (`write.rs`, `write/{geometry,topology
 4. **Measures in SI base units.** The validation volume and area are in cubic and square metres with no prefix, since a prefixed area or volume unit is read both ways in the wild; the centroid is in millimetres. Against: the CAx-IF text read does not give the unit entity; this follows ISO 10303-41's `si_unit` names. Open below.
 5. **Placements are `Frame`s, not 4x4 matrices.** For: a frame cannot be non-rigid, so no rigidity check or error. Against: a caller with a matrix makes a frame first (`Frame::from_axes`).
 
-### 63.5 Adversarial check
+### 64.5 Adversarial check
 
 *Is "written right side out" proved, or only agreed with the reader?* Both. (a) The tests read the file without the reader: a planar body's signed volume from the entity graph (`1/3 sum p0 . A`, each face's area vector from its own bounds), which fails if a loop runs clockwise about the stated normal, and for the curved kinds each face's stated normal from the STEP surface's closed-form formula at the face's vertices. (b) The reader reads the file back and reports no `TurnedFace`, `TurnedShell` or `Recognized`: the reader turns a face when its `same_sense` disagrees with its loops, and a shell when its certified volume is negative. Two mutations of the writer (`same_sense` flipped; the edge senses not turned on a back-side face) each fail 4 and 2 of the 11 tests respectively.
 
-### 63.6 Tests (`tests/write.rs`, `write/geometry.rs`)
+### 64.6 Tests (`tests/write.rs`, `write/geometry.rs`)
 
 | Test | Truth |
 |---|---|
@@ -10754,7 +10900,7 @@ SP3 is the STEP writer, `scx_step::write` (`write.rs`, `write/{geometry,topology
 
 Not ported from `write_signed_volume.rs` (15 tests): the curved-face Green integrals over pcurves (the pin's file carries about 1,000 lines of an independent surface evaluator), the lofted, extruded and revolved B-spline solids and the rounded box (they need SP5's B-spline faces and SP6's procedural ones on the read side), the reversed-bound mutation tests (they edit a file and read it with the pin's reader; here the reader's `TurnedFace` and `TurnedShell` notes are the check, in every round trip), and the intersecting-holes case (a Boolean case, not a writer one). The cases they stand for that this writer covers are listed above.
 
-### 63.7 Cost
+### 64.7 Cost
 
 New code, nothing existing changed. Release-equivalent (the `dev` profile here is optimised), one write, 20 runs:
 
@@ -10766,11 +10912,11 @@ New code, nothing existing changed. Release-equivalent (the `dev` profile here i
 
 Validation is the mass integral and is the cost; `without_validation()` skips it. Added work to existing paths: none (the read and the build are untouched; 113 scx-step tests pass).
 
-### 63.8 Bugs found
+### 64.8 Bugs found
 
 None in other crates. One shape to note: `scx_surface` normals of a reversed `Cone` are in terms of the frame's z and the slope, so the radius along z is `r + k s h` (`s` the sense); the writer's cone and `surface_normal_agrees` rest on that and the mirror-image test proves it.
 
-### 63.9 Open
+### 64.9 Open
 
 - **Pcurves** (decision 3) and colours/styles are not written.
 - **Procedural surfaces** (`Surface::Procedural`) are `Unwritable::Surface`; writing their exact net, or a `SURFACE_OF_REVOLUTION` / `SURFACE_OF_LINEAR_EXTRUSION` for a recognised definition, waits for the SP6 reader to say what it reads back.

@@ -1,4 +1,4 @@
-// Written for solidcorex (docs/research/74-step6-idiom-prep.md §6.3, §70).
+// Written for solidcorex (docs/research/74-step6-idiom-prep.md §6.3, §64).
 //! The writer: bodies and assemblies as an ISO 10303-21 file, AP242.
 //!
 //! - **One context per document.** Every shape representation is in one geometric

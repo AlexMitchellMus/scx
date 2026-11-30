@@ -1,4 +1,4 @@
-// Written for solidcorex (docs/research/74-step6-idiom-prep.md §70).
+// Written for solidcorex (docs/research/74-step6-idiom-prep.md §64).
 //! The writer (SP3). A body written and read back keeps its topology, its geometry within the
 //! context's uncertainty and its signed volume; the file's own entities, read without this
 //! crate's reader, say every face's normal points out of the material and its loops run
