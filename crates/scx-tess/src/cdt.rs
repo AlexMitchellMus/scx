@@ -15,7 +15,7 @@
 //! - **Constraints.** Each segment's crossed edges are flipped away (Sloan, 1993: flip a
 //!   crossed edge whose quadrilateral is strictly convex, else requeue it), then the new
 //!   edges are made Delaunay again by Lawson's flips, never flipping a constraint. A point
-//!   exactly on a segment splits it. Two segments crossing are refused ([`Fault::Crossing`]).
+//!   exactly on a segment splits it. Two segments crossing are refused ([`CdtError::Crossing`]).
 //! - **Inside.** A walk over the triangles from the enclosing triangle's corner, the side
 //!   toggling across each constraint used an odd number of times; the triangles on the
 //!   odd side are the region's. A constraint used twice (a slit) does not toggle.
@@ -24,9 +24,11 @@
 //! triangle or on an edge, and a flip is made only across a strictly convex quadrilateral.
 
 use core::cmp::Ordering;
+use core::fmt;
 use std::collections::VecDeque;
 
 use scx_num::budget::{Budget, Exhausted};
+use scx_num::error::ErrorKind;
 use scx_num::predicates::{incircle, orient2d};
 use scx_num::vector2d::Point2;
 
@@ -37,9 +39,30 @@ const SIDE: u32 = 1 << 16;
 
 /// Why a triangulation did not finish.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Fault {
+#[non_exhaustive]
+pub enum CdtError {
+    /// A point with a coordinate that is not finite.
+    NotFinite {
+        /// The point's index.
+        point: u32,
+    },
+    /// More points than a triangulation indexes (`u32::MAX - 4` at most).
+    TooLarge {
+        /// The points given.
+        points: usize,
+    },
+    /// A segment that names a point not given.
+    NoSuchPoint {
+        /// The segment's index.
+        segment: usize,
+    },
     /// Two distinct points at the same coordinates.
-    Duplicate,
+    Duplicate {
+        /// The lesser index.
+        first: u32,
+        /// The greater index.
+        second: u32,
+    },
     /// Two segments cross. (A segment through a point that is not its end is split there.)
     Crossing,
     /// The structure lost a triangle it should hold: a bug.
@@ -51,7 +74,46 @@ pub(crate) enum Fault {
     Exhausted(Exhausted),
 }
 
-impl From<Exhausted> for Fault {
+impl CdtError {
+    /// The kind: the input's faults are refusals, `Lost` and `Parity` defects.
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::NotFinite { .. }
+            | Self::TooLarge { .. }
+            | Self::NoSuchPoint { .. }
+            | Self::Duplicate { .. }
+            | Self::Crossing => ErrorKind::Refused,
+            Self::Lost | Self::Parity => ErrorKind::Defect,
+            Self::Exhausted(e) => e.kind(),
+        }
+    }
+}
+
+impl fmt::Display for CdtError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::NotFinite { point } => write!(f, "point {point}: a coordinate is not finite"),
+            Self::TooLarge { points } => {
+                write!(f, "{points} points: more than a triangulation indexes")
+            }
+            Self::NoSuchPoint { segment } => {
+                write!(f, "segment {segment}: names a point not given")
+            }
+            Self::Duplicate { first, second } => {
+                write!(f, "points {first} and {second}: at the same coordinates")
+            }
+            Self::Crossing => write!(f, "two segments cross"),
+            Self::Lost => write!(f, "the triangulation lost a triangle"),
+            Self::Parity => write!(f, "a triangle lies on both sides of the segments"),
+            Self::Exhausted(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for CdtError {}
+
+impl From<Exhausted> for CdtError {
     fn from(e: Exhausted) -> Self {
         Self::Exhausted(e)
     }
@@ -105,18 +167,48 @@ impl Tri {
     }
 }
 
-/// The triangles inside `segments`, each counter-clockwise by index into `points`.
+/// The triangles of the region `segments` bound, each counter-clockwise by index into
+/// `points`, with no point added: the constrained Delaunay triangulation of `points` with
+/// `segments` kept as edges, and of it the triangles inside an odd number of times (a
+/// segment given twice is a slit and bounds nothing). The order of `points` and
+/// `segments` changes the indices out, never the triangles.
 ///
 /// One unit of `budget` per point and per flip.
-pub(crate) fn triangulate(
+///
+/// # Errors
+///
+/// - [`CdtError::NotFinite`], [`CdtError::TooLarge`] and [`CdtError::NoSuchPoint`] for
+///   input that is not points and segments between them; [`CdtError::Duplicate`] for two
+///   points at one place; [`CdtError::Crossing`] for two segments that cross.
+/// - [`CdtError::Exhausted`] when the budget runs out.
+/// - [`CdtError::Parity`] for segments that do not bound a region (a triangle on both
+///   sides), and [`CdtError::Lost`] for a bug.
+pub fn triangulate(
     points: &[Point2],
     segments: &[[u32; 2]],
     budget: &mut Budget,
-) -> Result<Vec<[u32; 3]>, Fault> {
+) -> Result<Vec<[u32; 3]>, CdtError> {
+    if points.len() >= (NONE - 3) as usize {
+        return Err(CdtError::TooLarge {
+            points: points.len(),
+        });
+    }
+    if let Some(point) = (0..)
+        .zip(points)
+        .find_map(|(i, q): (u32, &Point2)| (!(q.x.is_finite() && q.y.is_finite())).then_some(i))
+    {
+        return Err(CdtError::NotFinite { point });
+    }
+    if let Some(segment) = segments
+        .iter()
+        .position(|s| s.iter().any(|&v| v as usize >= points.len()))
+    {
+        return Err(CdtError::NoSuchPoint { segment });
+    }
     let mut t = Cdt::new(points)?;
     // Insertion along a Hilbert curve over the points' box, so each walk is short; ties
     // on the curve in `(x, y)` order, which puts equal points side by side.
-    let pts = t.p.get(..t.n as usize).ok_or(Fault::Lost)?;
+    let pts = t.p.get(..t.n as usize).ok_or(CdtError::Lost)?;
     let mut keyed: Vec<(u32, Point2, u32)> = hilbert_keys(pts)
         .into_iter()
         .zip(pts.iter().copied())
@@ -129,10 +221,13 @@ pub(crate) fn triangulate(
             .then(a.y.total_cmp(&b.y))
     });
     for w in keyed.windows(2) {
-        if let [(_, a, _), (_, b, _)] = w
+        if let [(_, a, i), (_, b, j)] = w
             && a == b
         {
-            return Err(Fault::Duplicate);
+            return Err(CdtError::Duplicate {
+                first: (*i).min(*j),
+                second: (*i).max(*j),
+            });
         }
     }
     let order: Vec<u32> = keyed.into_iter().map(|(_, _, i)| i).collect();
@@ -151,7 +246,7 @@ pub(crate) fn triangulate(
     let mut segs = Vec::with_capacity(segments.len());
     for &[a, b] in segments {
         let (Some(&ra), Some(&rb)) = (rank.get(a as usize), rank.get(b as usize)) else {
-            return Err(Fault::Lost);
+            return Err(CdtError::Lost);
         };
         if a != b {
             segs.push([ra.min(rb), ra.max(rb)]);
@@ -160,7 +255,7 @@ pub(crate) fn triangulate(
     segs.sort_unstable();
     for [ra, rb] in segs {
         let (Some(&a), Some(&b)) = (order.get(ra as usize), order.get(rb as usize)) else {
-            return Err(Fault::Lost);
+            return Err(CdtError::Lost);
         };
         t.constrain(a, b, budget)?;
     }
@@ -235,18 +330,18 @@ struct Round {
 }
 
 impl Cdt {
-    fn new(points: &[Point2]) -> Result<Self, Fault> {
+    fn new(points: &[Point2]) -> Result<Self, CdtError> {
         let n = u32::try_from(points.len())
             .ok()
             .filter(|&n| n < NONE - 3)
-            .ok_or(Fault::Lost)?;
+            .ok_or(CdtError::Lost)?;
         let (mut lo, mut hi) = (
             Point2::new(f64::MAX, f64::MAX),
             Point2::new(f64::MIN, f64::MIN),
         );
         for q in points {
             if !(q.x.is_finite() && q.y.is_finite()) {
-                return Err(Fault::Lost);
+                return Err(CdtError::Lost);
             }
             lo = Point2::new(lo.x.min(q.x), lo.y.min(q.y));
             hi = Point2::new(hi.x.max(q.x), hi.y.max(q.y));
@@ -279,32 +374,32 @@ impl Cdt {
         })
     }
 
-    fn pt(&self, v: u32) -> Result<Point2, Fault> {
-        self.p.get(v as usize).copied().ok_or(Fault::Lost)
+    fn pt(&self, v: u32) -> Result<Point2, CdtError> {
+        self.p.get(v as usize).copied().ok_or(CdtError::Lost)
     }
 
-    fn tri(&self, t: u32) -> Result<Tri, Fault> {
-        self.tris.get(t as usize).copied().ok_or(Fault::Lost)
+    fn tri(&self, t: u32) -> Result<Tri, CdtError> {
+        self.tris.get(t as usize).copied().ok_or(CdtError::Lost)
     }
 
-    fn tri_mut(&mut self, t: u32) -> Result<&mut Tri, Fault> {
-        self.tris.get_mut(t as usize).ok_or(Fault::Lost)
+    fn tri_mut(&mut self, t: u32) -> Result<&mut Tri, CdtError> {
+        self.tris.get_mut(t as usize).ok_or(CdtError::Lost)
     }
 
-    fn orient(&self, a: u32, b: u32, c: u32) -> Result<Ordering, Fault> {
+    fn orient(&self, a: u32, b: u32, c: u32) -> Result<Ordering, CdtError> {
         Ok(orient2d(self.pt(a)?, self.pt(b)?, self.pt(c)?))
     }
 
     /// The neighbour `u` of `t` turned so its first corner faces `t`, and that corner's
     /// place in `u`.
-    fn facing(&self, t: u32, u: u32) -> Result<(Tri, usize), Fault> {
+    fn facing(&self, t: u32, u: u32) -> Result<(Tri, usize), CdtError> {
         let ut = self.tri(u)?;
-        let j = ut.n.iter().position(|&x| x == t).ok_or(Fault::Lost)?;
+        let j = ut.n.iter().position(|&x| x == t).ok_or(CdtError::Lost)?;
         Ok((ut.turned(j), j))
     }
 
     /// Points the neighbour `of`'s side that faced `old` at `new`.
-    fn repoint(&mut self, of: u32, old: u32, new: u32) -> Result<(), Fault> {
+    fn repoint(&mut self, of: u32, old: u32, new: u32) -> Result<(), CdtError> {
         if of == NONE {
             return Ok(());
         }
@@ -314,16 +409,16 @@ impl Cdt {
         Ok(())
     }
 
-    fn set(&mut self, t: u32, tri: Tri) -> Result<(), Fault> {
+    fn set(&mut self, t: u32, tri: Tri) -> Result<(), CdtError> {
         *self.tri_mut(t)? = tri;
         for v in tri.v {
-            *self.at.get_mut(v as usize).ok_or(Fault::Lost)? = t;
+            *self.at.get_mut(v as usize).ok_or(CdtError::Lost)? = t;
         }
         self.last = t;
         Ok(())
     }
 
-    fn push(&mut self, tri: Tri) -> Result<u32, Fault> {
+    fn push(&mut self, tri: Tri) -> Result<u32, CdtError> {
         let t = self.next_id(0)?;
         self.tris.push(tri);
         self.set(t, tri)?;
@@ -331,15 +426,15 @@ impl Cdt {
     }
 
     /// The index the triangle made `ahead` after the next will have.
-    fn next_id(&self, ahead: usize) -> Result<u32, Fault> {
+    fn next_id(&self, ahead: usize) -> Result<u32, CdtError> {
         u32::try_from(self.tris.len() + ahead)
             .ok()
             .filter(|&t| t != NONE)
-            .ok_or(Fault::Lost)
+            .ok_or(CdtError::Lost)
     }
 
     /// The triangle holding `q`: a visibility walk, which ends on a Delaunay triangulation.
-    fn locate(&self, q: u32) -> Result<Found, Fault> {
+    fn locate(&self, q: u32) -> Result<Found, CdtError> {
         let mut t = self.last;
         for _ in 0..=4 * self.tris.len() + 8 {
             let tri = self.tri(t)?;
@@ -357,7 +452,7 @@ impl Cdt {
                 }
             }
             match next {
-                Some(NONE) => return Err(Fault::Lost),
+                Some(NONE) => return Err(CdtError::Lost),
                 Some(u) => t = u,
                 None => {
                     return Ok(match on {
@@ -367,10 +462,10 @@ impl Cdt {
                 }
             }
         }
-        Err(Fault::Lost)
+        Err(CdtError::Lost)
     }
 
-    fn insert(&mut self, q: u32, budget: &mut Budget) -> Result<(), Fault> {
+    fn insert(&mut self, q: u32, budget: &mut Budget) -> Result<(), CdtError> {
         let mut todo = Vec::new();
         match self.locate(q)? {
             Found::Inside(t) => {
@@ -409,7 +504,7 @@ impl Cdt {
                     c: [m, cb, cc],
                 } = self.tri(t)?.turned(k);
                 if u == NONE {
-                    return Err(Fault::Lost);
+                    return Err(CdtError::Lost);
                 }
                 // u is (d, c, b).
                 let Tri {
@@ -454,7 +549,7 @@ impl Cdt {
 
     /// Flips the side opposite corner `k` of `t`: `t = (a, b, c)` and its neighbour
     /// `(d, c, b)` become `(a, b, d)` (kept as `t`) and `(a, d, c)` (kept as the neighbour).
-    fn flip(&mut self, t: u32, k: usize, budget: &mut Budget) -> Result<u32, Fault> {
+    fn flip(&mut self, t: u32, k: usize, budget: &mut Budget) -> Result<u32, CdtError> {
         budget.charge(1)?;
         let Tri {
             v: [a, b, c],
@@ -462,7 +557,7 @@ impl Cdt {
             c: [_, cb, cc],
         } = self.tri(t)?.turned(k);
         if u == NONE {
-            return Err(Fault::Lost);
+            return Err(CdtError::Lost);
         }
         let Tri {
             v: [d, ..],
@@ -499,7 +594,7 @@ impl Cdt {
         mut todo: Vec<(u32, usize)>,
         all: bool,
         budget: &mut Budget,
-    ) -> Result<(), Fault> {
+    ) -> Result<(), CdtError> {
         while let Some((t, k)) = todo.pop() {
             let Tri {
                 v: [a, b, c],
@@ -523,13 +618,13 @@ impl Cdt {
 
     /// The triangles round `v`, counter-clockwise from the one `at` holds: a full turn for
     /// an inserted point.
-    fn fan(&self, v: u32) -> Result<Vec<Round>, Fault> {
-        let start = *self.at.get(v as usize).ok_or(Fault::Lost)?;
+    fn fan(&self, v: u32) -> Result<Vec<Round>, CdtError> {
+        let start = *self.at.get(v as usize).ok_or(CdtError::Lost)?;
         let mut out = Vec::new();
         let mut t = start;
         for _ in 0..=self.tris.len() {
             let tri = self.tri(t)?;
-            let i = tri.v.iter().position(|&x| x == v).ok_or(Fault::Lost)?;
+            let i = tri.v.iter().position(|&x| x == v).ok_or(CdtError::Lost)?;
             out.push(Round {
                 t,
                 i,
@@ -541,16 +636,16 @@ impl Cdt {
                 return Ok(out);
             }
             if t == NONE {
-                return Err(Fault::Lost);
+                return Err(CdtError::Lost);
             }
         }
-        Err(Fault::Lost)
+        Err(CdtError::Lost)
     }
 
     /// The triangle with the side from `x` to `y` counter-clockwise, and the corner opposite.
     /// A crossed side may end at the enclosing triangle's corner, whose fan is open, so
     /// that end is looked up from the other.
-    fn side(&self, x: u32, y: u32) -> Result<Option<(u32, usize)>, Fault> {
+    fn side(&self, x: u32, y: u32) -> Result<Option<(u32, usize)>, CdtError> {
         Ok(if x < self.n {
             self.fan(x)?
                 .into_iter()
@@ -565,7 +660,7 @@ impl Cdt {
     }
 
     /// Whether `w`, collinear with `a` and `b`, lies on the ray from `a` through `b`.
-    fn ahead(&self, a: u32, b: u32, w: u32) -> Result<bool, Fault> {
+    fn ahead(&self, a: u32, b: u32, w: u32) -> Result<bool, CdtError> {
         let (a, b, w) = (self.pt(a)?, self.pt(b)?, self.pt(w)?);
         Ok(if a.x == b.x {
             (w.y > a.y) == (b.y > a.y)
@@ -574,18 +669,18 @@ impl Cdt {
         })
     }
 
-    fn mark(&mut self, t: u32, k: usize) -> Result<(), Fault> {
+    fn mark(&mut self, t: u32, k: usize) -> Result<(), CdtError> {
         let u = nth(self.tri(t)?.n, k);
         self.tri_mut(t)?.bump(k);
         if u == NONE {
-            return Err(Fault::Lost);
+            return Err(CdtError::Lost);
         }
         let (_, j) = self.facing(t, u)?;
         self.tri_mut(u)?.bump(j);
         Ok(())
     }
 
-    fn constrain(&mut self, a: u32, b: u32, budget: &mut Budget) -> Result<(), Fault> {
+    fn constrain(&mut self, a: u32, b: u32, budget: &mut Budget) -> Result<(), CdtError> {
         let mut todo = vec![(a, b)];
         while let Some((a, b)) = todo.pop() {
             if let Some((t, k)) = self.side(a, b)? {
@@ -596,7 +691,7 @@ impl Cdt {
                 Walk::Hit(w) => todo.extend([(w, b), (a, w)]),
                 Walk::Crossed(sides) => {
                     let made = self.clear(a, b, sides, budget)?;
-                    let (t, k) = self.side(a, b)?.ok_or(Fault::Lost)?;
+                    let (t, k) = self.side(a, b)?.ok_or(CdtError::Lost)?;
                     self.mark(t, k)?;
                     let mut again = Vec::new();
                     for (x, y) in made {
@@ -613,7 +708,7 @@ impl Cdt {
 
     /// The sides the segment from `a` to `b` crosses, each as (right end, left end), or the
     /// first point it runs through.
-    fn crossed(&self, a: u32, b: u32) -> Result<Walk, Fault> {
+    fn crossed(&self, a: u32, b: u32) -> Result<Walk, CdtError> {
         let mut start = None;
         for r in self.fan(a)? {
             let [_, y, z] = r.v;
@@ -633,7 +728,7 @@ impl Cdt {
             mut t,
             i: mut k,
             v: [_, mut r, mut l],
-        } = start.ok_or(Fault::Lost)?;
+        } = start.ok_or(CdtError::Lost)?;
         let mut sides = Vec::new();
         for _ in 0..=self.tris.len() {
             let Tri {
@@ -642,11 +737,11 @@ impl Cdt {
                 ..
             } = self.tri(t)?.turned(k);
             if m > 0 {
-                return Err(Fault::Crossing);
+                return Err(CdtError::Crossing);
             }
             sides.push((r, l));
             if u == NONE {
-                return Err(Fault::Lost);
+                return Err(CdtError::Lost);
             }
             let (ut, j) = self.facing(t, u)?;
             let [w, ..] = ut.v;
@@ -669,7 +764,7 @@ impl Cdt {
             }
             t = u;
         }
-        Err(Fault::Lost)
+        Err(CdtError::Lost)
     }
 
     /// Flips the crossed sides away (Sloan); returns the sides made that do not cross.
@@ -679,7 +774,7 @@ impl Cdt {
         b: u32,
         sides: Vec<(u32, u32)>,
         budget: &mut Budget,
-    ) -> Result<Vec<(u32, u32)>, Fault> {
+    ) -> Result<Vec<(u32, u32)>, CdtError> {
         let cap = 16 * sides.len() * sides.len() + 64;
         let mut queue: VecDeque<(u32, u32)> = sides.into();
         let mut made = Vec::new();
@@ -687,11 +782,11 @@ impl Cdt {
         while let Some((x, y)) = queue.pop_front() {
             turns += 1;
             if turns > cap {
-                return Err(Fault::Lost);
+                return Err(CdtError::Lost);
             }
             let (t, k) = match self.side(x, y)? {
                 Some(s) => s,
-                None => self.side(y, x)?.ok_or(Fault::Lost)?,
+                None => self.side(y, x)?.ok_or(CdtError::Lost)?,
             };
             let Tri {
                 v: [p, x, y],
@@ -721,27 +816,27 @@ impl Cdt {
     }
 
     /// The triangles on the odd side of the constraints, input corners only.
-    fn inside(&self) -> Result<Vec<[u32; 3]>, Fault> {
+    fn inside(&self) -> Result<Vec<[u32; 3]>, CdtError> {
         const UNSEEN: u8 = 2;
         let mut side = vec![UNSEEN; self.tris.len()];
-        let start = *self.at.get(self.n as usize).ok_or(Fault::Lost)?;
-        *side.get_mut(start as usize).ok_or(Fault::Lost)? = 0;
+        let start = *self.at.get(self.n as usize).ok_or(CdtError::Lost)?;
+        *side.get_mut(start as usize).ok_or(CdtError::Lost)? = 0;
         let mut stack = vec![start];
         while let Some(t) = stack.pop() {
             let tri = self.tri(t)?;
-            let s = *side.get(t as usize).ok_or(Fault::Lost)?;
+            let s = *side.get(t as usize).ok_or(CdtError::Lost)?;
             for (u, c) in tri.n.into_iter().zip(tri.c) {
                 if u == NONE {
                     continue;
                 }
                 let want = s ^ (c & 1);
-                let slot = side.get_mut(u as usize).ok_or(Fault::Lost)?;
+                let slot = side.get_mut(u as usize).ok_or(CdtError::Lost)?;
                 match *slot {
                     UNSEEN => {
                         *slot = want;
                         stack.push(u);
                     }
-                    got if got != want => return Err(Fault::Parity),
+                    got if got != want => return Err(CdtError::Parity),
                     _ => {}
                 }
             }
@@ -750,7 +845,7 @@ impl Cdt {
         for (tri, &s) in self.tris.iter().zip(&side) {
             if s == 1 {
                 if tri.v.iter().any(|&v| v >= self.n) {
-                    return Err(Fault::Parity);
+                    return Err(CdtError::Parity);
                 }
                 out.push(tri.v);
             }
@@ -790,7 +885,7 @@ mod tests {
         (pts, segs)
     }
 
-    fn run(pts: &[Point2], segs: &[[u32; 2]]) -> Result<Vec<[u32; 3]>, Fault> {
+    fn run(pts: &[Point2], segs: &[[u32; 2]]) -> Result<Vec<[u32; 3]>, CdtError> {
         triangulate(pts, segs, &mut Budget::unlimited())
     }
 
@@ -1130,11 +1225,33 @@ mod tests {
     #[test]
     fn crossings_and_duplicates_are_refused() {
         let pts = vec![p(0.0, 0.0), p(2.0, 2.0), p(0.0, 2.0), p(2.0, 0.0)];
-        assert_eq!(run(&pts, &[[0, 1], [2, 3]]), Err(Fault::Crossing));
+        assert_eq!(run(&pts, &[[0, 1], [2, 3]]), Err(CdtError::Crossing));
         let pts = vec![p(0.0, 0.0), p(1.0, 0.0), p(1.0, 0.0), p(0.0, 1.0)];
-        assert_eq!(run(&pts, &[[0, 1], [2, 3], [3, 0]]), Err(Fault::Duplicate));
+        assert_eq!(
+            run(&pts, &[[0, 1], [2, 3], [3, 0]]),
+            Err(CdtError::Duplicate {
+                first: 1,
+                second: 2
+            })
+        );
         let pts = vec![p(-0.0, 0.0), p(0.0, 0.0), p(1.0, 1.0)];
-        assert_eq!(run(&pts, &[]), Err(Fault::Duplicate));
+        assert_eq!(
+            run(&pts, &[]),
+            Err(CdtError::Duplicate {
+                first: 0,
+                second: 1
+            })
+        );
+        // Input that is not points and segments between them is refused by name.
+        let pts = vec![p(0.0, 0.0), p(f64::NAN, 0.0), p(1.0, 1.0)];
+        assert_eq!(run(&pts, &[]), Err(CdtError::NotFinite { point: 1 }));
+        let pts = vec![p(0.0, 0.0), p(1.0, 0.0), p(1.0, 1.0)];
+        assert_eq!(
+            run(&pts, &[[0, 1], [1, 3]]),
+            Err(CdtError::NoSuchPoint { segment: 1 })
+        );
+        assert_eq!(CdtError::Crossing.kind(), ErrorKind::Refused);
+        assert_eq!(CdtError::Parity.kind(), ErrorKind::Defect);
     }
 
     #[test]
@@ -1147,7 +1264,7 @@ mod tests {
         assert!(used >= 50);
         assert!(matches!(
             triangulate(&pts, &segs, &mut Budget::new(used - 1)),
-            Err(Fault::Exhausted(_))
+            Err(CdtError::Exhausted(_))
         ));
         triangulate(&pts, &segs, &mut Budget::new(used)).unwrap();
     }

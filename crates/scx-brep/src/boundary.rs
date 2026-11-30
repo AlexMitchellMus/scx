@@ -1255,6 +1255,73 @@ mod tests {
         assert!(FaceCells::seeded(&unread, &new).is_empty());
     }
 
+    /// A tilted ellipse's loop on a plane: the extent is the closed-form span, the
+    /// enclosure larger (research 81 §45).
+    #[test]
+    fn an_ellipse_loop_extends_to_its_closed_form_span() {
+        let (s, c) = (0.5, 0.75_f64.sqrt());
+        let frame = Frame2::new(Point2::new(2.0, -1.0), Vec2::new(c, s)).unwrap();
+        let el = scx_curve::Ellipse2::new(
+            frame,
+            Length::from_mm(3.0),
+            Length::from_mm(1.0),
+            Sense::Forward,
+        )
+        .unwrap();
+        let lp = LoopRecord::new(vec![EdgeUse::new(
+            EdgeId::from_raw(0),
+            Sense::Forward,
+            UseGeom::Pcurve {
+                curve: Curve2::Ellipse(el),
+                interval: Extent1d::new(0.0, TAU).unwrap(),
+            },
+        )]);
+        let f = face(plane(), vec![lp]);
+        let (hx, hy) = ((9.0 * c * c + s * s).sqrt(), (9.0 * s * s + c * c).sqrt());
+        let e = f.uv_extent().unwrap();
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-12;
+        assert!(
+            near(e.min().x, 2.0 - hx) && near(e.max().x, 2.0 + hx),
+            "{e:?}"
+        );
+        assert!(
+            near(e.min().y, -1.0 - hy) && near(e.max().y, -1.0 + hy),
+            "{e:?}"
+        );
+        let loose = Boundary::build(&f).uv_box().unwrap();
+        assert!(loose.max().x > e.max().x + 1e-3 && loose.min().y < e.min().y - 1e-3);
+    }
+
+    /// A quadratic NURBS arch over two segments: through (0,0), (1,2), (2,1) it is
+    /// `(2 t, 4 t - 3 t^2)`, peaking at `y = 4/3` at `t = 2/3`, inside a part of the pcurve
+    /// the enclosure cuts it into, so the extent reaches the apex and the enclosure passes it.
+    #[test]
+    fn a_nurbs_arch_extends_to_its_apex() {
+        let kv = scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let arch =
+            scx_nurbs::NurbsCurve::<2>::new(kv, vec![[0.0, 0.0], [1.0, 2.0], [2.0, 1.0]], None)
+                .unwrap();
+        let lp = LoopRecord::new(vec![
+            seg((0.0, 0.0), (2.0, 0.0)),
+            seg((2.0, 0.0), (2.0, 1.0)),
+            EdgeUse::new(
+                EdgeId::from_raw(1),
+                Sense::Reversed,
+                UseGeom::Pcurve {
+                    curve: Curve2::from(arch),
+                    interval: Extent1d::new(0.0, 1.0).unwrap(),
+                },
+            ),
+        ]);
+        let f = face(plane(), vec![lp]);
+        assert_eq!(f.is_bounded_region(), Some(true));
+        let e = f.uv_extent().unwrap();
+        assert_eq!((e.min().x, e.max().x, e.min().y), (0.0, 2.0, 0.0));
+        assert!((e.max().y - 4.0 / 3.0).abs() < 1e-12, "{e:?}");
+        let loose = Boundary::build(&f).uv_box().unwrap();
+        assert!(loose.max().y > 4.0 / 3.0 + 1e-3, "{loose:?}");
+    }
+
     #[test]
     fn a_square_holds_its_inside() {
         let f = face(plane(), vec![polygon(&SQUARE)]);
