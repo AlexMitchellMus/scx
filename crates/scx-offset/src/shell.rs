@@ -75,6 +75,7 @@ use crate::error::{
 };
 use crate::join::{Join, Offset, gate, offset_faces};
 use crate::regions::{Route, by_regions};
+use crate::terms::by_terms;
 use crate::thin::shell_without_pins;
 
 /// The result kind of [`shell`]: nothing is skipped.
@@ -214,9 +215,13 @@ pub fn shell(
                 cx,
             )? {
                 Some(done) => Ok(done),
-                // A boss the wall reaches through holds no cavity (research 80 `OF9`, `thin`).
-                None => shell_without_pins(body, &opened, thickness, cx)?
-                    .ok_or_else(|| wall(e, thickness)),
+                // A boss the wall reaches through holds no cavity (research 80 `OF9`, `thin`);
+                // a body with a concave edge is read as a union of terms of its sides
+                // (research 80 `OF15`, `terms`).
+                None => match shell_without_pins(body, &opened, thickness, cx)? {
+                    Some(done) => Ok(done),
+                    None => by_terms(body, &opened, t, cx)?.ok_or_else(|| wall(e, thickness)),
+                },
             };
         }
         // A face's surface collapses (a round turned inside out): a body that is the

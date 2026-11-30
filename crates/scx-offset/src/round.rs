@@ -209,7 +209,7 @@ fn apex(body: &Brep, asks: &[(FaceId, Length)]) -> Option<FaceId> {
 }
 
 /// The two faces of `e`, when it has two fins.
-fn fins(body: &Brep, e: EdgeId) -> Option<[FaceId; 2]> {
+pub(crate) fn fins(body: &Brep, e: EdgeId) -> Option<[FaceId; 2]> {
     let edge = body.edge(e)?;
     let mut it = edge.fins().map(|f| f.face);
     let (a, b) = (it.next()?, it.next()?);
