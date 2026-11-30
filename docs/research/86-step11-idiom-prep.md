@@ -638,3 +638,124 @@ record, check, make, boolean, planar).
 - It did not plan `scx-rebuild` (85) or RB6 itself (84).
 - It did not read the application beyond the files 01 and the inventory name.
 - It moves the two offset-ribbon inventory rows to 80's OF rows without editing 81-data.
+
+## IS1a as built (11-30)
+
+**What was built.** A new crate, `crates/scx-import-sc`, std-only (R20). Its library depends on
+`scx-num` only (for `ErrorKind`). Its one dev-dependency is `proptest`, already in `[external]`.
+`layers.txt` lists it after `scx-step`, so its later edge to `scx-record` is allowed. The crate's
+one entry point is `native::decode_value(bytes, &Limits) -> Result<Value, DecodeError>`. It reads
+`SCBREP05`: an 8-byte magic, one tagged value (0 null, 1/2 bool, 3 i64, 4 u64, 5 f64 bits,
+6 text, 7 array, 8 object), and nothing after it. The output is a plain `Value` tree, with
+`Object` as a sorted `Vec<(String, Value)>` looked up by binary search. Mapping the tree to a
+record (body, metadata) is IS1b's job. There is no encoder in the library: the library opens
+files and does not write the pin's format (R23). The tests carry their own writer.
+
+**Caps, checked before allocation.** `Limits::FORMAT` repeats the pin's caps: 256 MiB file,
+2e7 values, 1e6 items per collection, depth 48 (root at 0), 1 MiB texts. The file size is
+checked before anything is read. A text's length is checked against its cap and the bytes left
+before any copy. A collection's count is checked against three things before `with_capacity`:
+the item cap, the values left after those owed to collections still open, and the bytes left
+after those owed (1 byte per array item, 5 per object entry). The owed accounting makes nested
+claims share one budget. So the slots allocated are never more than `limits.values`, plus text
+no longer than the input. The pin's reader instead checks `n <= remaining` per level, which lets
+nested collections claim the same bytes again.
+
+**Errors.** They follow scx-record's shape: a `DecodeError { at, cause }` frame, where `at` is
+the byte offset of the field that failed (the magic, a tag, a count, a length or a key), and a
+`#[non_exhaustive]` `DecodeCause` with 16 variants. Each variant has a computed `kind()` and a
+stable `name()`. Seven are Refused (malformed). Five are Exhausted (`TooLarge`, `TooDeep`,
+`TooManyItems`, `TextTooLong`, `TooManyValues`). `Version` is Unsupported (`SCBREP` with another
+two bytes).
+
+**Decisions.**
+
+- *Canonical reading.*
+  - The reader refuses keys out of ascending order (`KeyOrder`), a key repeated (`DuplicateKey`)
+    and a non-negative integer under tag 3 (`NonCanonical`). So a file that reads is its tree's
+    one spelling, and writing the tree back gives the same bytes.
+  - For: the pin's writer always sorts keys (serde_json `Map` without `preserve_order`; the pin's
+    `Cargo.toml` does not enable it) and writes non-negative integers under tag 4. Dedup
+    and replay can compare bytes.
+  - Against: the pin's reader accepts both spellings, so a hand-made file the pin opens is refused
+    here.
+  - Adversarial check: re-encoding the pin's real saved body (`tests/data`, 88,108 bytes) gives
+    it back byte for byte, and the proptest `any_bytes_are_total_and_canonical` checks the
+    claim on random and mutated input.
+- *Owed-bytes accounting, stricter than the pin.*
+  - For: allocation is bounded by the caps, whatever the nesting.
+  - Against: one more pair of counters per read.
+  - Adversarial check: could it refuse a valid file? The proptest
+    `the_caps_refuse_exactly_the_trees_past_them` draws random caps and trees. A tree reads
+    exactly when it is within every cap, and any refusal is Exhausted, never Truncated.
+- *Floats.*
+  - Non-finite (`NonFinite`) and |x| > 1e12 (`FloatTooLarge`) are refused anywhere in the tree,
+    at value level. This is the pin's `check_value` rule.
+  - For: one rule for every field.
+  - Against: a record-level field with a wider range would need a looser reader. None exists in
+    the pin.
+- *No `scx-record` Cargo dependency yet.*
+  - `scx-record`'s `Source` has no byte-slice read for texts, and its frame is shaped for scx's
+    own format.
+  - The `layers.txt` edge is in place for IS3, when the re-saved truth goes through `scx-record`.
+
+**Inventory rows (81-data, `native.rs`, 10 rows).** Each row's value-level half is a test in
+`tests/native.rs`. The record-level half (runtime size, face sources, colour, paint, counts) is
+IS1b's, and each test's docs say which. The mapping:
+
+| inventory row | test |
+|---|---|
+| `a_file_is_its_record_number_for_number` | `a_file_is_its_tree_number_for_number` |
+| `existing_errors_precede_nonfinite_metadata` | `the_first_fault_in_byte_order_is_reported` |
+| `finite_writer_limits_and_empty_metadata` | `writer_limits_and_empty_collections` |
+| `malformed_files_are_refused_and_never_panic` | the same name, plus the fuzz tests |
+| `metadata_that_disagrees_with_its_record_is_refused` | `a_float_past_the_cap_is_refused_anywhere` |
+| `nonfinite_boundary_is_refused` | the same name |
+| `nonfinite_metadata_fields_are_refused` | `nonfinite_floats_are_refused_in_every_field` |
+| `runtime_size_negative_file_refused` | `a_negative_float_reads_at_the_value_level` |
+| `runtime_size_valid_bits_and_bytes_roundtrip` | `float_bits_round_trip` |
+| `source_variants_and_finite_bytes` | `tiny_floats_keep_their_bits_nested` |
+
+**Tests.** 21 in all:
+
+- 17 in `tests/native.rs`: the 10 row tests, 6 cause and offset tests, and 1 fixture test.
+  - The cause and offset tests cover each refusal at its exact offset; caps at their field;
+    nested claims refused before allocation; the size cap first; names, kinds and messages.
+  - The fixture test reads the pin's saved body `issue_17016_six_section_loft_boss.brep`, copied
+    with its origin in `tests/data/README.md`, and writes it back byte for byte.
+- 4 proptests at 1024 cases each in `tests/fuzz.rs`: every tree round-trips to the bit; arbitrary
+  bytes are total and canonical; mutated real trees are total and canonical; the caps refuse
+  exactly the trees past them.
+
+**Work counts.**
+
+- On the fixture, release-optimised test profile, measured with a throwaway timer that is not in
+  the repo: 88,108 bytes and 9,343 values take 238 µs per decode (about 370 MB/s, ~26 ns per
+  value).
+- One pass, no backtracking. Per value, the added work is one depth compare and one budget
+  decrement; per collection, three compares and two adds. No pin code runs.
+
+**Bugs found.** None in the pin. The pin's per-level `n <= remaining` check allows nested
+over-claims (bounded by its caps). This is a hardening note, not a correctness bug.
+
+**Checks.** Results of the final runs:
+
+- `cargo clippy -p scx-import-sc --all-targets -- -D warnings`: clean.
+- `cargo nextest run -p scx-import-sc`: 21 passed.
+- `xtask lint`: passed (headers 1186 files).
+- `xtask layers`: 36 crates in order.
+- Difftest: not run. No compared code changed.
+
+**Sources.** The pin's `solidcore-record` `native.rs` and `native/binary.rs`: the format, caps
+and `check_value`. scx-record's `binary.rs`, `error.rs` and `wire.rs`: frame and cause
+conventions. scx-p21's `Limits` style.
+
+**Open.**
+
+- IS1b maps the tree to the record and carries the record-level halves of the 10 rows.
+- The `scx-record` Cargo edge waits for IS3.
+- An optional difftest `t_native` against the pin's `read_value` + `check_value`, with
+  `KeyOrder`/`NonCanonical` as declared differences, was not built: it costs a pin build for a
+  reader the fixture already pins.
+- Q12: JSON records appear only as pin test fixtures. `SCBREP05` is the cache format, so IS1a
+  has no JSON reader.

@@ -799,6 +799,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "scx-import-sc"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "scx-num",
+]
+
+[[package]]
 name = "scx-local"
 version = "0.1.0"
 dependencies = [
