@@ -346,16 +346,17 @@ fn controls<T: Field>(layout: Layout, feet: &Feet<T>, o: Vec3) -> Option<Vec<Hom
 
 fn station_feet(s: &Station) -> Feet<f64> {
     let [f1, f2] = s.feet();
-    let (f, c, r) = (
+    let (f, c, [r1, r2]) = (
         [f1 - Point3::ORIGIN, f2 - Point3::ORIGIN],
         s.centre() - Point3::ORIGIN,
-        s.radius(),
+        s.offsets(),
     );
+    let [p1, p2] = f;
     Feet {
         f,
         c,
-        r,
-        m: f.map(|p| (c - p) * (1.0 / r)),
+        r: r1,
+        m: [(c - p1) * (1.0 / r1), (c - p2) * (1.0 / r2)],
     }
 }
 
@@ -454,14 +455,16 @@ fn system_series(
     };
     let (p1, m1) = foot(s1, h1, u1, v1)?;
     let (p2, m2) = foot(s2, h2, u2, v2)?;
-    let r = match blend.size() {
-        Size::Constant(l) => Ser::lift(l.mm()),
+    let (r, r2) = match blend.size() {
+        Size::Constant(l) => (Ser::lift(l.mm()), Ser::lift(l.mm())),
         Size::ChordWidth(w) => {
             let g = m1 - m2;
-            Ser::lift(w.mm()) / g.dot(g).sqrt()
+            let r = Ser::lift(w.mm()) / g.dot(g).sqrt();
+            (r, r)
         }
+        Size::Offsets([l1, l2]) => (Ser::lift(l1.mm()), Ser::lift(l2.mm())),
     };
-    let (o1, o2) = (p1 + m1 * r, p2 + m2 * r);
+    let (o1, o2) = (p1 + m1 * r, p2 + m2 * r2);
     let (c, d) = *spine;
     let g = o1 - o2;
     let f = [g.x, g.y, g.z, (o1 - c).dot(d)];
