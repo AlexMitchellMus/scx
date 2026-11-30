@@ -993,6 +993,11 @@ crate, Q2).
 | CO3 | bench | Perf rows, before and after: `check` at each scope against the Boolean on the slice's cases; `Full` against `Import` on the gate sample; stitch on exploded recipes; STEP read per file; drawing time | CF2a, ST3, SP2, HL2 | — | Sonnet |
 | CO4 | bench | The MFCAD gate: verify the model count, fix and hash a sample of up to 1,000 parts, manifest in `crates/scx-bench` | — | — | Sonnet |
 | CO5 | bench | brep-bench as a corpus: check its licence against the permissive-only corpus bar; if it passes, import its cases with truths into the bench and report built/refused/wrong per case beside the pin (from the 11-30 gist review) | CO1 | — | Sonnet |
+| CO6 | ssi | Analytic surface pairs brep-bench refuses in `ssi_pair` (74 §75.3): a ball against a cylinder whose wall passes through its centre (Viviani, also at 1000x scale), the tangent tee, and equal cylinders crossed a hair or a fixed offset apart; built through their tangency nodes (73 §4.6) or refused only where no certified answer exists | CO5 | — | Opus |
+| CO7 | boolean | Thin bored walls (1e-3 to 3e-5) that `classify_point` and `imprint_trace` refuse in brep-bench (74 §75.3): build them where the wall is above tolerance, else refuse with a typed thin-wall cause | CO5 | — | Opus |
+| CO8 | boolean | `thin-lens` (two balls overlapping by 1e-6) builds a body of zero volume and area (74 §75.3): a wrong answer; build the true lens or refuse, and add the guard that keeps any Boolean from returning a degenerate body as a success | CO5 | — | Opus |
+| CO9 | boolean | Boxes a hair apart united: `near_without_boundary` refuses (74 §75.3); decide the gap rule (separate lumps, or merged within tolerance) and build it | CO5 | — | Opus |
+| CO10 | bench | brep-bench recipes for the other groups (chamfer, fillet, shell, offset, thicken, draft, edit, sweep, loft, nurbs, spline and the rest, 485 truthed cases), 60 to 100 cases per slice, blend groups first | CO5 | — | Sonnet |
 
 ### 8.1 Graph and critical path
 
