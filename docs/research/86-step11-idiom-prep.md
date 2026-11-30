@@ -576,7 +576,7 @@ IS1a → IS3 is the second longest and feeds ST11's design corpus.
 **Can start now:** FA1, FE1, FE5a, FR1, WE1, CD0, IS1a. Each touches only built crates (brep,
 record, check, make, boolean, planar).
 
-**Waits on:** FE4 on 79's TE6 and TE8; CD1 on the Q2 and Q7 rulings; FE5b on FE5a (built 11-30); FE5c on FE5b and FE1.
+**Waits on:** FE4 on 79's TE6 and TE8; CD1 on the Q2 and Q7 rulings; FE5b on FE5a (both built 11-30); FE5c on FE5b and FE1 (both built 11-30).
 
 ## 9. Open questions
 
@@ -1430,3 +1430,154 @@ rational helix); ISO 10303-42 (no helix curve entity known; not checked against 
 
 **Open.** A `Curve::Helix` edge kind (core owner; record format and STEP export); the piecewise
 map for the tangent-plane chain (FE5c); whether radial emboss needs more than the bend.
+
+## FE5b as built (11-30)
+
+**Built (core half of the coordinator's row; FE5c, the `scx-features` composition, is Open).**
+`scx_deform::deform` under `VolumeMap::Bend` now wraps an emboss tool body (a prism of a profile
+in the plane `u = r`, extruded to `u = rr`) with slanted and curved profiles. Before, any slanted
+segment was refused (`Unsupported::Surface`: its helicoid wall had no exact image). One file
+changed in the core (`crates/scx-deform/src/lib.rs`), one test file added
+(`crates/scx-deform/tests/wrap.rs`).
+
+- **Helix edges.** A line under a bend is asked `Bend::helix_image` first. If it is a slanted
+  line in a plane `u = u0`, the 3-D edge is the FT3 fit of the map along the source line run at
+  the helix angle `tau = k s + c` (`k = |a/d| > 0`), with its bound recorded. The edge's
+  parameter is therefore `tau`, an increasing affine function of the source parameter.
+- **Exact pcurves on the footprint and the cap.** On the cylinder its plane maps to, a helix
+  edge's pcurve is the exact `AngleLine2` of `helix_image`, at `tau` and moved by whole turns
+  onto the loop's place. FT5's spline fallback is skipped there. The face cylinder and the
+  helix's cylinder must have the same frame and sense, and radii within `1e-12` relative (the
+  same plane's `u0` found from two origins). The radius gap is added to the use's bound, so the
+  recorded bound is the fit bound plus that gap.
+- **Helicoid and arc walls.** A face whose surface has no exact rule (`NotExact::NoRule`) gets
+  PK4's in-volume kind (`VolumeMap::image_over` over `Face::uv_box`, at the doc's aim, under the
+  op budget and stop). It is exact by definition in the source uv, with a certified net. This
+  rewrite is called `Rewrite::Carried`. Its uses keep the source pcurves, reparametrised to each
+  edge's new parameter (`Line2` and NURBS exactly by `t -> k t + c`; any other kind is refused
+  by name, `DeformUnsupported::Carry { face, edge }`). Its bounds are widened by each fitted
+  edge's fit bound.
+- **Image records survive the write.** The edge write keeps the images (shape moved out, not
+  the whole record), so the pcurve pass can read each helix.
+- **Seam case.** A wrap reaching past `|v| = pi d` is refused as before (`OutsideDomain`).
+
+**Decisions (proposed for ruling).**
+
+1. *Fit helix edges at the helix angle, not at the source parameter.*
+   - For: the exact `AngleLine2` is then the pcurve at the edge's own parameter, so the
+     footprint and cap carry the closed form instead of FT5's spline. The face sign then reads
+     an exact line, which is what made the inward half-disc decide; FT5's two splines left it
+     undecided.
+   - Against: the edge's parameter changes from the source's (an affine change, kept
+     increasing). A caller that matched old and new parameters by value must use `k, c`.
+   - Adversarial: "the fit is now in a different parameter, so its bound means something
+     else". No: the bound is a distance, `|C(tau) - exact(tau)|`. The test checks it against the
+     closed-form helix at 65 points per edge, at four depths.
+2. *Certify no-rule walls as PK4 in-volume faces rather than fit a helicoid (PK3a screw) or a
+   spline surface.*
+   - For: it exists and is certified. It is exact by definition, needs no new surface kind, and
+     needs no surface fit or tolerance choice. The source pcurves stay valid (`Uv::Same`). It
+     covers both the helicoid and the arc wall (the bend of a cylinder whose axis runs along
+     `u`).
+   - Against: downstream operations on a procedural face are slower and some are undecided
+     (see Open). The change applies under every map, not only the bend: a twist's no-rule face
+     is now certified instead of refused.
+   - Adversarial: "a certified net over `uv_box` may cover more than the face". The box
+     encloses the region (it is `Face::uv_box`, an enclosure), and `image_over` refuses past the
+     domain before any net is built. The edges are checked first, so `OutsideDomain` still names
+     the edge.
+   - Not chosen: a PK3a screw kind for the helicoid (exact, but a new `Surface` kind across the
+     workspace, and no arc-wall answer); an FT fit of the wall (a second tolerance on top of the
+     edge fits).
+3. *Carry an in-volume face's pcurves by the affine reparam; do not switch existing exact
+   faces to carrying.*
+   - For: exact for the kinds the extrude makes (lines and NURBS). Existing exact faces keep
+     their path, so no added work and no change of result there.
+   - Against: a pcurve kind other than `Line2` or NURBS on such a face is refused (`Carry`),
+     not converted.
+   - Adversarial: such faces arise only from no-rule surfaces, whose builders write lines,
+     arcs-as-NURBS or splines. An arc `Curve2` would be refused by name. No current maker does
+     that on a plane wall, but it is listed as Open.
+4. *Radii compared within `1e-12` relative, not bit-equal.*
+   - For: bit equality failed on the inward tool (the cap plane's origin is `o + z*10`, the
+     helix's `u0` is from the line's origin), which sent the use to FT5 and an undecided face.
+   - Against: a tolerance in a certified path.
+   - Adversarial: the gap is added to the recorded bound, so nothing is claimed beyond what
+     holds.
+
+**Sources.**
+- The application's emboss source (MIT/Apache, reference only): it fits oblique edges and walls
+  with cubic Hermite splines. We keep the walls exact by definition instead.
+- scx's own rulings: VM2 (volume map fits), PK4 (in-volume kind), FT3/FT5 (curve and pcurve
+  fits), DF1/DF2 (deform), research 63 §4.11 (`AngleLine2`).
+- Piegl-Tiller (a helix is not rational, so no exact NURBS edge).
+- The pin has no emboss; it served for nothing beyond the inventory names.
+
+**Work counts (release, a throwaway timing test, not committed; 300 runs each; the main box at
+load about 20, so timings are noisy).**
+
+| case | before | after |
+| --- | --- | --- |
+| bent block (12 axis lines) | 45.6 us | 49.8 us |
+| bent wedge (12 lines, slanted in `v = const`) | 42.9 us | 41.2 us |
+| rectangle emboss tool (exact) | 41.7 us | 35.4 us |
+| slanted emboss tool | refused (1.5 us) | 1.14 ms (4 helix fits, 2 in-volume walls) |
+
+Added work on existing paths: one `helix_image` call per line edge under a bend (109 ns each,
+FE5a; it exits early for lines not in a plane `u = const` or not slanted), so 12 calls, about
+1.3 us, on the block and the wedge. That is within the noise above. Twist and unbend do no new
+work. No other existing path changed: a solid with a slanted line in a plane `u = u0` always
+also had a no-rule face, so it was refused before.
+
+**Tests (`crates/scx-deform/tests/wrap.rs`, 6; skew frame; closed forms only).**
+- Volume = area · `|rr^2 - r^2| / 2r` to `1e-9` relative for four profiles (slanted
+  parallelogram, rectangle, circle, half disc on a slanted chord) at four depths. The depths
+  cover raised and sunk tools on a wall of radius 10, and the bore-style inward case at radius
+  8. A holed profile (parallelogram less a circle, `15 - pi`) is tested at the same depths.
+- Every slanted edge is within its recorded accuracy (at most `1e-3`) of the closed-form helix
+  `(u cos(v/d), u sin(v/d), w)` at 65 points. Each of its uses evaluates to the exact helix to
+  `1e-9` and lies within its recorded bound of the edge. The footprint and cap uses are
+  `Curve2::AngleLine`, one per edge.
+- A helicoid wall equals the bend of its source wall at 81 uv points (to `1e-12`).
+- A profile past half a turn is refused `OutsideDomain`.
+- Two runs give the same edges and exact faces by content, and the same wall points to the bit.
+  Procedural surfaces compare by address in `content`, so the walls are compared by points.
+- The contract holds on every result.
+- Inventory rows whose geometry truth is now held:
+  - `curved_and_slanted_profiles_wrap_to_the_analytic_volume` (the tool body);
+  - `exact_wrapped_rectangle_is_connected_and_has_radial_depth`;
+  - `wrapped_curves_are_checked_as_curves_not_chords`;
+  - `a_bore_is_embossed_and_debossed_to_exact_geometry` (the tool);
+  - `wrapped_holes_and_concave_profiles_preserve_material_on_rotated_axes` (holes; concave
+    not yet).
+- The other 13 need the Boolean, wall selection, projection, the seam split or the tangent
+  chain (FE5c).
+
+**Bug found and fixed.** The inward tool's footprint missed the exact pcurve, because the two
+cylinders were compared bit-equal. It fell back to FT5, and the face's region sign was
+undecided (contract `Undecided`). Fixed by decision 4.
+
+**Merge fix-up.** FE1's `scx_features::exit` took `&Cx`, but main's `contract` now takes
+`&mut Cx`, so the fe1 + main merge did not compile. `exit` now takes `&mut Cx`, and its one
+test call is changed to match.
+
+**Checks.**
+- `cargo fmt --all --check` clean.
+- `cargo clippy -p scx-deform --all-targets -- -D warnings` clean.
+- `cargo clippy -p scx-features --all-targets -- -D warnings` clean.
+- nextest scx-deform: 25 passed. nextest scx-features: 12 passed.
+- `xtask lint`: "lint: passed".
+- Difftest not run: scx-deform is not compared, and scx-surface is unchanged.
+- wasm not needed.
+
+**Open.**
+- FE5c: `emboss`/`wrap` in `scx-features` (extrude, deform, Boolean, partial walls, the
+  tangent chain as a piecewise map).
+- Whether the Boolean and mass take in-volume faces at speed: volume did here, in tests up to
+  about 4 s in debug for 16 cases.
+- Exact faces with affine-reparametrised edges (`Uv::Same` surfaces next to a helix): carry
+  instead of re-projecting.
+- Carrying arc and other `Curve2` kinds.
+- A `Curve::Helix` edge kind (from FE5a).
+- FT5's spline pair leaving a half-disc footprint undecided (seen before the fix; a pcurve-fit
+  matter for 77).
