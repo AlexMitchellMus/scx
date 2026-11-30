@@ -1977,6 +1977,7 @@ cases at every 5°. `scx-make/tests/split_by_sheets.rs` `an_arc_ending_on_a_circ
 `touching_circles_are_not_answered_yet`, in both files, asserts the `Touching` refusal for
 touching outside and inside, in 3 directions, at every 5° (432 cases each).
 
+
 ## 13. TP-curve-a as built (11-30)
 
 First part of TP-curve with TP-nurbs: evaluation, derivatives, knots, splitting and the pcurve rows
@@ -2144,6 +2145,7 @@ Looser than the rest: row 6293 (the intersection-curve arm of the pin's jet test
 kind, which the cited tests do not reach), rows 6215 and 6226 (read from the head of each body, the
 tail assertions assumed to be of the same kind), and row 6258 (an N for the NURBS form, with the circle
 half cited).
+
 ## 14. TP-surface-b as built (11-30)
 
 **Slice.** The second TP-surface task, the NURBS-surface queries and the curve-surface gap. It
@@ -2249,3 +2251,161 @@ certified_line, assert_valid, p1-p11, exact_pieces, approximate), and the group 
 `procedural_blend`, `from_parameters`, `implicit`, `curve_bounded_surface`, `geom/grid`,
 `kernel` and ops tests homed in scx-surface; 267 rows). Planning gaps: CV editing, surface join,
 the degenerate-net test, closure detection of a written net.
+
+## 15. TP-make-b as built (11-30)
+
+Second half of TP-make: the sweep, loft, revolve, screw and ruled rows that §10 left. Branch
+`tp-make-b`, 11-30.
+
+**Slice.** Rows that are G with a nearest counterpart in `crates/scx-make` and that §10 did not
+touch (no `(TP-make-a)` in the citation): 399 rows, all G (no C or C-pin rows were left in
+the slice). By pin file: `sweep/loft_sections.rs` 28, `solidcore-ops/tests/sweep.rs`
+25, `sweep/topology_sweep/*` and `trans_sweep_geometry.rs` 46, `kernel/src/smlib_sweeps_tests.rs` 16, the `issue_*` and `wr*`
+sweep, revolve and screw tests about 100, the blend rows (`blend_surface.rs`, `railed.rs`,
+`matchsurf_tests.rs`, `section_frames.rs`, `issue_2906_*`, `derive_revolved_supports.rs`,
+`fork_ea59e9c_section_orders.rs`) 47, and the rest. The blend and fillet rows are N, owned by the BL tasks
+(brief), and went to N with the citation their sibling rows already carry. The prism and fill
+rows were §10's. Rows whose home is `scx-planar` (`prism/tests.rs`, 30 G) stay for TP-small.
+
+**Counts (399 rows, MEASURED from the TSV).**
+
+| | P | C-truth | D | N | G |
+|---|---:|---:|---:|---:|---:|
+| before | 0 | 0 | 0 | 0 | 399 |
+| after | 18 | 51 | 161 | 83 | 86 |
+
+Every class came from the pin test's name and, for the C-truth, P and the rows near them, its
+body (the digest of `assert` lines and doc comment, then the whole body where the verdict
+rests on it). TV12's lesson held: 68 rows carried a citation saying the cited test "does not
+check it", and only 14 of them are C-truth (12) or P (2) now. The C-truth rows name both tests.
+
+**Where the rows went.**
+
+- *D, 161.*
+  - 64 rows of pin internals and typed errors: the `topology_sweep` stores, engines, merges
+    and access (46 rows; `01 §3, §11.1` and `§5`, the cause the 13 sibling rows of those files
+    already cite), deferred-consumption APIs, `issue_2009` status pass-through, a sweep's
+    stitch (`01 §6.3`, `§5`).
+  - 22 rows of the pin's NURBS-to-analytic recognisers and revolve geometry classes, and
+    arc-extrusion recognition behind a fix switch (`04 11-28 "Make builds exactly"`: no
+    recogniser exists).
+  - 13 trace-through-the-skin rows (`skin_sources`): typed face records give each wall by
+    segment index (R7).
+  - 5 `solidcore-ops` record-to-curve rows (`01 §1.3`).
+  - The loft pairing's placement rules (cut at a share of a length, `MIN_EDGE`, runs at one
+    speed): the alignment lands a lone vertex on a segment and places no cut.
+  - Rows about touching loops (`Region::new` takes loops that are apart, PL1; the new test
+    `a_hole_touching_the_outline_at_a_vertex_is_refused_as_touching` pins the refusal).
+  - 2 rows of plane-wall bookkeeping (R5 is decided before building).
+- *N, 83.* Blend, fillet and section-frame rows (the BL tasks, 47 rows); sweeps with a twist,
+  end scale, rails or a direction law (`NeedsKind(ProceduralSweep)`, `sweep/mod.rs:623`, 04
+  11-28 MK7b; 10 rows); profile and section pieces that are cubic or Bezier (`Segment` is a
+  line or arc; 17 rows); a sweep along a free-form path, a pipe along an ellipse, a tube along a
+  body ridge, an edge-curve section (the other 9).
+- *G left, 86 (66 sorted here, 20 left as found).* By cause (new API or another task):
+  - Boolean on a made body (23 rows: tube joints, notched tools, skins united, screw
+    grooves): TP-boolean.
+  - A loft to a point, a cone or pyramid from an apex (5 rows).
+  - A loft section with holes (6 rows).
+  - A sheet from an open profile or open sections (9 rows: `revolve_sheet` and open-chain
+    revolves, lofted sheets, an uncapped box face, a revolved line).
+  - Plane walls for coplanar loft sections (R5, deferred; 8 rows, each with an ignored port).
+  - A revolve of a line skew to the axis; a body face as the sweep's profile; a section or a
+    projection (3 rows: TP-bodyq, TP-boolean).
+  - The hollow-ball and horn-torus defects (below).
+  - Pairing outcomes with arcs or a degenerate segment (5 rows), a warped circle's tangency,
+    a revolve's seam, the waist loft's volume (no closed form found).
+  - The 20 rows left as found: procedural sweep definitions and net edits (11 rows,
+    TP-surface), the skin end-condition API (8 rows, TP-nurbs), and a torus iso-curve (1,
+    TP-surface).
+- *C-truth, 51.* Each names both tests: 9 on `revolve.rs`, 7 on `screw.rs`, and the rest on
+  `frames.rs`, `sweep_laws.rs`, `sweep.rs`, `extrude.rs`, `round.rs`, `pair.rs`, `loft.rs` and
+  `closed_form.rs`.
+- *P, 18.* Rows of the new tests: the arc near the axis (4), the corner directions (2), the bend's
+  reach (2), a circle in two halves (2), and one each for the shapes on the axis, the swept
+  circle's record, the path piece not finite, the arch, the square end, three squares out of
+  line, the torus halves, and TP-make-a's own
+  `a_point_only_one_section_has_splits_the_other_straight_across` (row 163, still G in the TSV).
+
+**Tests added (23 in 3 files in `crates/scx-make/tests/`; 18 run, 5 ignored).**
+
+- `loft_walls.rs` (11, 3 ignored): the frustum of two squares at three tapers; three squares in
+  line are one duct, both windings; three squares out of line keep curved walls; two D shapes
+  (lines and an arc) are a generalised frustum; a circle after a square or a rectangle is cut at the
+  corners' directions, its plane facing either way; a square end with no side is refused; an
+  arch returns to its start plane with both caps outward. Ignored: the walls of a two-square
+  loft, of three squares in line (both windings) and of the D shape's lines are planes (R5).
+- `revolve_axis.rs` (7, 2 ignored): a half annulus turned a part turn is a hollow hemisphere; an
+  arc ending within the resolution of the axis is the sphere with poles on the axis (4 offsets);
+  past it, a crossing refused; a circle in two halves off the axis sweeps two tori of one radius
+  pair; capsule, bullet, half ball and drill point have their closed-form volume (whole and part
+  turns, plain and tilted). Ignored: the hollow ball (a whole turn), the horn torus WR-552.
+- `sweep_profiles.rs` (5): a circle in two halves extrudes and sweeps the cylinder; a hole that
+  touches the outline is refused as touching (and moved 0.01 off it is the plate less the
+  hole); a bend refuses a profile at its reach whatever the profile's turn; a path piece that
+  is not finite is refused; a small circle far from the origin round trips through its record.
+
+Each asserts a closed form (frustum, Pappus, ball, torus volume), a count, a refusal by cause,
+or a certificate. No pin number is copied. All 18 run in under 0.6 s (opt-level 0 on the lane's
+profile, the slowest 0.52 s).
+
+**Bugs found (2, both ignored with the reason in the attribute).**
+
+- *A whole turn of a half annulus about its diameter fails to finish.* `revolve` answers
+  `Defect(Finish(Structure(ShellNotConnected { shell: 0 })))`. The two spheres are disjoint
+  shells from one loop (the outer and the inner arc each end on the axis), and the draft's finish takes
+  them for one. A hole in the profile, whose whole turn is also a void, finishes
+  (`revolve.rs::a_profile_with_holes_sweeps_their_walls_inward`). A part turn of the same
+  profile is fine (the caps join the spheres). The pin's `issue_478_full_turn_nested_shell_is_a_cavity`
+  is that case. Test: `revolve_axis.rs::a_half_annulus_turned_about_its_diameter_is_a_hollow_ball`.
+- *An arc ending on the axis whose circle passes 1e-10 beyond it* (WR-552) answers
+  `Defect(Pcurve(Winds { lp: 0 }))`; the pin's symptom, a loop turned over at the collapsed arc
+  end, fixed there. The exact touch (`revolve.rs::wr590_*`) builds. Test:
+  `revolve_axis.rs::an_arc_reaching_a_hair_past_the_axis_sweeps_a_horn_torus`.
+
+Neither was fixed: both are in `assembly`'s finish and the collapsed-edge pcurve handling, not
+one local function. Each needs its own branch.
+
+**Decisions (JUDGED).**
+
+- *Plane walls are G, not N.* A plane-walls row names a behaviour scx lacks inside a built area, and
+  the deferral is recorded (75 §13.57). For N: the plan row says "deferred". Against: N would
+  hide it from the TP lists. The three ports are ignored and read "un-ignore with R5".
+- *Blend rows N by their siblings.* The files' sibling rows were already N with
+  `step 9 (01 §10.2), research 80 BL1-BL27`. For: one cause, one citation. Against: three blend
+  files (`section_frames.rs`, `railed.rs`, `blend_surface.rs`) also hold loft-with-rail and
+  skin-with-frames checks that the BL tasks may not cover; BL owners should re-read them.
+- *A touching hole is D, with a test.* The pin joined loops that touch at a vertex (WR-405); scx
+  refuses them as touching (PL1). For: PL1 was ruled on its own truth (apart loops); one loop
+  through the touch is the caller's. Against: a sketch with a hole at a vertex is valid to the
+  app; the switch will need the caller to draw it apart.
+- *Walls per segment, not per curve.* A circle in two halves has two walls on one cylinder,
+  where the pin joined them. For: §10's rule and `ExtrudeFaces::walls[loop][segment]`. Against:
+  false faces for a downstream reader; `scx_planar::boolean` does join them.
+- *A part-turn row is P, not C-truth, when the new test is closer than any old one.* Rows 132,
+  133, 138 and 141 (arc ends within the tolerance of the axis) are P on the new
+  `an_arc_ending_within...` test, which asserts the poles to the resolution and not exactly on
+  the axis (the pin's latitudes -90 and 90 exactly). The sphere's volume and area agree to
+  1e-5 in all four offsets.
+
+**Spot-check (15 decisions re-read against both bodies; 4 revised).** Rows 1 (screw coil),
+2 (cone to the apex), 40 (polyline tube), 85 (path gap), 118 (holed full turn), 144 (skin
+needs two profiles), 336 (closed sweep), 301 (arc sweep, a fix switch), 335 (short path), 98 (a helper),
+31 (cylinder sizes, no upper bound found in scx), 60, 392, 292 and 291 were re-read. Rows 60
+(only the caps at stations and the closed body are checked; which wall holds which line is
+by index), 392 (a negative distance extrudes the other way in scx), 292 (the arc half is
+`frames.rs`) had their citations narrowed; 291 went from N to D (scx places a scaled sweep, it
+does not refuse one). The other 11 stood.
+
+**Work.** Library code did not change; no work is added.
+
+**Open.**
+
+- Plane walls (R5) for coplanar loft sections; the three ignored ports un-ignore with it.
+- A loft to a point, sections with holes, and sheets from open profiles (new API, each a task row).
+- The two revolve defects above.
+- The 21 Boolean rows: a made tube, skin or screw groove into `scx_boolean`, for TP-boolean.
+- Pairing outcomes with arcs (rectangle to rounded rectangle, a point meeting a round end, a
+  zero-length segment, a half circle and its reverse).
+- The skin end-condition API (rows 201 to 208) for TP-nurbs; procedural sweep definitions
+  (rows 271 to 277, 280, 345, 347, 348) for TP-surface.
