@@ -113,7 +113,7 @@ booleans/562-press-pull-floor-beside-rounds#6 built truth+pin
 booleans/cov-boundary-fill-crescent-inside-one-tool#6 built truth+pin
 booleans/cov-boundary-fill-lens-of-two-cylinders#6 built truth+pin
 booleans/cov-pattern-path-bosses-along-a-line#15 built truth+pin
-booleans/fragmented-hemisphere-cut-at-hex-corners#2 unsupported operand made by extrude
+booleans/fragmented-hemisphere-cut-at-hex-corners#2 unsupported operand made by revolve
 booleans/pocket-grazing-a-slanted-face#9 failed imprint_trace
 crashes/1219-bore-fillet-then-grooves-cut#6 built truth+pin
 crashes/140-join-pad-hanging-past-the-edge#6 built truth+pin
@@ -292,24 +292,24 @@ sweeps/4708-revolve-cut-slot-through-shelled-cup-wall#6 unsupported nurbs
 sweeps/487-cut-disc-by-revolved-adjacent-profiles#7 built pin
 sweeps/5037-sweep-wall-round-rounded-rectangle-rim#6 unsupported nurbs
 sweeps/5195-revolve-cut-cove-replacing-a-chamfer#6 built truth+pin
-sweeps/5323-sweep-circle-along-polyline-turning-in-two-planes#2 unsupported operand made by sweep
-sweeps/5323-sweep-circle-along-polyline-turning-in-two-planes#5 unsupported operand made by sweep
-sweeps/5323-sweep-circle-along-polyline-turning-in-two-planes#7 unsupported operand made by boolean
-sweeps/5323-sweep-circle-along-polyline-turning-in-two-planes#8 unsupported operand made by boolean
-sweeps/5323-sweep-circle-along-polyline-turning-in-two-planes#11 unsupported operand made by sweep
-sweeps/5323-sweep-circle-along-polyline-turning-in-two-planes#12 unsupported operand made by boolean
-sweeps/5324-sweep-square-round-closed-path-from-mid-edge#2 unsupported operand made by sweep
-sweeps/5324-sweep-square-round-closed-path-from-mid-edge#5 unsupported operand made by sweep
-sweeps/5324-sweep-square-round-closed-path-from-mid-edge#7 unsupported operand made by boolean
-sweeps/5324-sweep-square-round-closed-path-from-mid-edge#8 unsupported operand made by boolean
-sweeps/5324-sweep-square-round-closed-path-from-mid-edge#11 unsupported operand made by sweep
-sweeps/5324-sweep-square-round-closed-path-from-mid-edge#13 unsupported operand made by boolean
-sweeps/5324-sweep-square-round-closed-path-from-mid-edge#14 unsupported operand made by boolean
-sweeps/5324-sweep-square-round-closed-path-from-mid-edge#17 unsupported operand made by sweep
-sweeps/5324-sweep-square-round-closed-path-from-mid-edge#19 unsupported operand made by boolean
-sweeps/5324-sweep-square-round-closed-path-from-mid-edge#20 unsupported operand made by boolean
-sweeps/5324-sweep-square-round-closed-path-from-mid-edge#23 unsupported operand made by sweep
-sweeps/5324-sweep-square-round-closed-path-from-mid-edge#24 unsupported operand made by boolean
+sweeps/5323-sweep-circle-along-polyline-turning-in-two-planes#2 built unchecked
+sweeps/5323-sweep-circle-along-polyline-turning-in-two-planes#5 built unchecked
+sweeps/5323-sweep-circle-along-polyline-turning-in-two-planes#7 built unchecked
+sweeps/5323-sweep-circle-along-polyline-turning-in-two-planes#8 failed loose_span
+sweeps/5323-sweep-circle-along-polyline-turning-in-two-planes#11 built unchecked
+sweeps/5323-sweep-circle-along-polyline-turning-in-two-planes#12 unsupported earlier failed loose_span
+sweeps/5324-sweep-square-round-closed-path-from-mid-edge#2 built unchecked
+sweeps/5324-sweep-square-round-closed-path-from-mid-edge#5 built unchecked
+sweeps/5324-sweep-square-round-closed-path-from-mid-edge#7 built unchecked
+sweeps/5324-sweep-square-round-closed-path-from-mid-edge#8 built unchecked
+sweeps/5324-sweep-square-round-closed-path-from-mid-edge#11 built unchecked
+sweeps/5324-sweep-square-round-closed-path-from-mid-edge#13 built unchecked
+sweeps/5324-sweep-square-round-closed-path-from-mid-edge#14 built unchecked
+sweeps/5324-sweep-square-round-closed-path-from-mid-edge#17 built unchecked
+sweeps/5324-sweep-square-round-closed-path-from-mid-edge#19 built unchecked
+sweeps/5324-sweep-square-round-closed-path-from-mid-edge#20 built unchecked
+sweeps/5324-sweep-square-round-closed-path-from-mid-edge#23 built unchecked
+sweeps/5324-sweep-square-round-closed-path-from-mid-edge#24 failed build
 sweeps/5325-sweep-cut-along-quarter-arc-from-face#6 built truth+pin
 sweeps/561-extrude-the-end-face-of-a-loft#6 unsupported nurbs
 sweeps/561-extrude-the-end-face-of-a-sweep#6 built truth+pin
@@ -319,9 +319,9 @@ sweeps/793-coil-split-by-a-plane-across-its-axis#6 unsupported nurbs
 sweeps/793-coil-split-by-a-plane-across-its-axis#13 unsupported nurbs
 sweeps/844-join-two-overlapping-swept-arc-walls#6 unsupported nurbs
 sweeps/96-shallow-loft-cut-starting-in-the-top-face#6 unsupported nurbs
-sweeps/96-sweep-rectangle-round-a-mitred-corner#2 unsupported operand made by sweep
-sweeps/96-sweep-rectangle-round-a-mitred-corner#5 unsupported operand made by sweep
-sweeps/96-sweep-rectangle-round-a-mitred-corner#6 unsupported operand made by boolean
+sweeps/96-sweep-rectangle-round-a-mitred-corner#2 built unchecked
+sweeps/96-sweep-rectangle-round-a-mitred-corner#5 built unchecked
+sweeps/96-sweep-rectangle-round-a-mitred-corner#6 built truth
 sweeps/968-loft-hollow-elbow-60deg-5sections#6 unsupported nurbs
 sweeps/968-loft-hollow-elbow-90deg-10sections#6 unsupported nurbs
 sweeps/cov-rib-in-plane-gusset-in-a-corner#6 built truth+pin

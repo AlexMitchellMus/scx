@@ -8185,3 +8185,48 @@ path is the 30 s call.
 - Add the five new `failed` lines to PR1b's scope.
 
 Proposed 04 row: `| 11-30 | Ruled 11-30 (coordinator), for review | PR1d: t_booleans replays every corpus area (246 more calls, 363 in all); gate unchanged; the pin's 234 s sweep cut listed as a hang. Accepted. | For: no scx call misses truth or the pin (differs 0); the gaps are named by cause. Against: 98 nurbs and 21 missing-operand lines say little until the spline path and chained operands land. Open: PR1e hang, PR1f operands, five new defects into PR1b. | 81 §63 |`
+
+## 66. PR1f as built (11-30)
+
+`t_booleans` now builds operands that no record holds. An operand is a `Src`: a recorded body, an `extrude` step,
+a `sweep` step, or an earlier `boolean`/`union_all` step with its own operands. scx builds it by recursion, so the
+earlier Boolean is scx's own result (the pin is never consulted for it). Test only; no scx-make change, none
+needed: `scx_make::sweep` and `scx_make::extrude` were enough. The pin side still runs only on recorded
+operands (`unsupported operand is a built step`), so the closed form is the judge of these calls.
+
+**What the constructors cover.** `extrude`: line profile, any direction, no draft, capped (frame at the profile's
+first point, z along the direction, span 0..distance). `sweep`: `follow` frame, a path of lines (plain frame,
+`Shape::PLAIN`), line or whole-circle profile placed in the plane at the path's start; the sweeps here run along
+straight, collinear pieces (a mitred-corner test cut in pieces), so scx's mitre code meets joints of zero turn.
+Anything else (arc profile pieces, an arc path, an open sweep, a draft, a twist) lands `unsupported <name>`.
+
+**The 21 calls (all in sweeps).**
+
+| class | calls | detail |
+|---|---|---|
+| built, meets closed form | 1 | 96-sweep-rectangle-round-a-mitred-corner#6 (V = 2800) |
+| built, no closed form for the step | 17 | the sweeps' own Boolean steps, intermediate results; `built unchecked` |
+| failed, typed | 2 | 5323#8 `loose_span`, 5324#24 `build` (final union of the case: 3200 not reached) |
+| unsupported, earlier step failed | 1 | 5323#12 `earlier failed loose_span` (listed as such, rank unchanged) |
+
+Also: `booleans/fragmented-hemisphere-cut-at-hex-corners#2` moved from `operand made by extrude` to `operand made
+by revolve` (its extrusion is built now; a revolve is the next missing constructor).
+
+**Gate.** The two `failed` lines are scx defects that were hidden behind `unsupported`; the count file records
+them as the new floor (rank 3 -> 1 on those two rows, an advance in what is measured, not a regression of a call
+that built). They join PR1b's list (typed `Defect`/`loose_span` and `build` on chained sweep results). No `differs`.
+`sweeps/4305#6` stays on `HANGS`; scx-boolean untouched. No new hang: the new chains run in 0.1 s all told.
+
+**Time (release, a shared 20-core build host, one `--light` run each, noisy).** before 39.2, 46.3, 50.4 s; after 52.0,
+48.2 s. The 30 s `crashes/2357#270` call is the critical path; the chains add about 0.2 s.
+
+**Decisions (JUDGED, for review).**
+- *Recompute the chain per call, no cache.* For: calls run in parallel in any order, a cache needs locking and
+  order; the chains are 12 Booleans at most (0.1 s). Against: O(n^2) work in a longer chain.
+- *An earlier step that does not build lands `unsupported earlier <how> <name>`.* For: never `differs`, and rank 3
+  keeps a row from getting worse for a cause that is not its own. Against: a failure two steps back is named by
+  the first one only.
+- *Collinear path pieces passed to `sweep` unmerged.* For: exercises scx's joint code, which built. Against: a
+  merged path would be cheaper; not needed.
+
+Proposed 04 row: `| 11-30 | Ruled 11-30 (coordinator), for review | PR1f: t_booleans threads scx's own earlier result and builds extrude and straight-path sweep operands with scx_make; 18 of 21 calls build (1 meets closed form), 2 fail typed, 1 unsupported-earlier. Accepted. | For: no scx-make change, no differs, time unchanged. Against: 16 built calls have no closed form for intermediates; two defects surface. Open: loose_span and build into PR1b; revolve operand next. | 81 §66 |`
