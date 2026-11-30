@@ -56,7 +56,7 @@ const CONTRACTION: f64 = 0.15;
 /// contraction limit shrinks the step toward a point the march may never pass (the fillets
 /// corpus has two such legs, still shrinking after 36,000 spans), and the budget only meters
 /// that spin at about a millisecond a span. The longest leg the corpus completes takes about
-/// 29,500 spans (research 80, BL18b as built), under half of this.
+/// 29,500 spans (research 80, the `BL18b` as built section), under half of this.
 const MAX_SPANS: usize = 65_536;
 
 /// How a rail ends at one end of its run.
@@ -631,7 +631,7 @@ fn worst(span: &RailSpan) -> f64 {
 /// surface bends towards that side): the largest root `k` of `det(II - k I) = 0` with the
 /// normal turned to `to` (the pin's `sm_LargestCurvatureTowardBall`). Zero where the surface
 /// has no normal or degenerate partials there: nothing is refused on a reading that fails.
-fn curvature_toward(surface: &scx_surface::Surface, uv: Point2, to: Vec3) -> f64 {
+fn curvature_toward(surface: &Surface, uv: Point2, to: Vec3) -> f64 {
     let Some(n) = surface.normal(uv, ABOVE) else {
         return 0.0;
     };
