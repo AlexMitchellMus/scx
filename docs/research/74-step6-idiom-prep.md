@@ -13877,7 +13877,7 @@ Newly built:
 - CO19b remainder, 8 `Collapses`: `blind-bored-block`, `drilled-plate` ×2, `wide-hole-plate`, `pocketed-block`, `recessed-plate`, `windowed-plate` and `l-block-rounded-inside`, each grown past a hole, pocket or round. Their truths carry dimples about the hole axes, or rounds that are not one turned section, so they need a 3D route (moved faces with edge tubes and vertex balls as a Boolean, or a local section about each hole's axis). They are not settled here.
 - `dumbbell-split`: it would leave two bodies, which the single-piece rule refuses.
 
-## 103. AC1 as built (11-30)
+## 107. AC1 as built (11-30)
 
 Task AC1 (69 B6): the CAD acid tests (https://github.com/theironchef/cad-acid-tests, commit 240eec6d, Apache-2.0 per the owner's ruling of 11-30) as `scx-bench` recipes. No library source changed.
 
