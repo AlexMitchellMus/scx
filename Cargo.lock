@@ -826,6 +826,7 @@ dependencies = [
  "scx-brep",
  "scx-check",
  "scx-curve",
+ "scx-hlr",
  "scx-mass",
  "scx-num",
  "scx-nurbs",
@@ -856,6 +857,7 @@ name = "scx-mesh"
 version = "0.1.0"
 dependencies = [
  "scx-algo",
+ "scx-boolean",
  "scx-brep",
  "scx-curve",
  "scx-make",
@@ -863,6 +865,7 @@ dependencies = [
  "scx-num",
  "scx-planar",
  "scx-surface",
+ "scx-tess",
  "scx-testkit",
 ]
 
@@ -894,6 +897,14 @@ dependencies = [
 [[package]]
 name = "scx-offset"
 version = "0.1.0"
+dependencies = [
+ "scx-brep",
+ "scx-curve",
+ "scx-make",
+ "scx-num",
+ "scx-nurbs",
+ "scx-surface",
+]
 
 [[package]]
 name = "scx-p21"
@@ -929,6 +940,7 @@ dependencies = [
 name = "scx-repair"
 version = "0.1.0"
 dependencies = [
+ "scx-boolean",
  "scx-brep",
  "scx-check",
  "scx-curve",

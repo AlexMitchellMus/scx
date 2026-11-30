@@ -47,7 +47,7 @@ use scx_num::vector3d::{Point3, Vec3, sqrt};
 use scx_nurbs::Approach;
 use scx_surface::Surface;
 
-use crate::cdt::{Fault, triangulate};
+use crate::cdt::{CdtError, triangulate};
 use crate::error::{TessDefect, TessError, TessRefusal};
 use crate::mesh::Mesh;
 use crate::spec::TessSpec;
@@ -596,10 +596,16 @@ pub(crate) fn curved_face(
             }));
         }
         tris = triangulate(&s.xy, &s.segments, budget).map_err(|f| match f {
-            Fault::Duplicate => defect(TessDefect::Duplicate { face: id }),
-            Fault::Crossing => defect(TessDefect::Crossing { face: id }),
-            Fault::Lost | Fault::Parity => lost(),
-            Fault::Exhausted(e) => e.into(),
+            CdtError::Duplicate { .. } => defect(TessDefect::Duplicate { face: id }),
+            CdtError::Crossing => defect(TessDefect::Crossing { face: id }),
+            // The mesher's own points and segments are finite and in range: as before the
+            // entry was public, any of these is the triangulation's fault.
+            CdtError::Lost
+            | CdtError::Parity
+            | CdtError::NotFinite { .. }
+            | CdtError::TooLarge { .. }
+            | CdtError::NoSuchPoint { .. } => lost(),
+            CdtError::Exhausted(e) => e.into(),
         })?;
         let mut added = Vec::new();
         worst = 0.0;

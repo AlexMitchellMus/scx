@@ -1,0 +1,606 @@
+// Written for solidcorex. Apache-2.0.
+//! The whole-body sweep: the solid a body fills as it moves (75 "MK8 as built").
+//!
+//! A body `B` moved by `t v`, `t` in `[0, 1]`, fills the Minkowski sum `B + [0, v]`. It is
+//! built as a union of solids, each inside the sum, that together cover it:
+//!
+//! - **Planar route** (every face the motion does not slide along itself is planar): `B`
+//!   and, for each leading face `f` (its outward normal has a positive part along `v`), the
+//!   oblique prism `f + [0, v]`. A point `b + t v` outside `B` lies past the last point where
+//!   the segment from `b` leaves `B`, and that point is on a leading face, so the prisms
+//!   cover the rest. This holds for any shape, convex or not.
+//! - **Quadric route** (the other faces lie on one sphere, cylinder or cone): `B`, `B + v`,
+//!   the prisms of every planar face that is not along `v`, and the prisms of `B`'s section by
+//!   the quadric's diametral plane conjugate to `v`. Every chord of `B` along `v` ends on a
+//!   planar face or has both ends on the quadric, and then its midpoint is on that plane;
+//!   either way some prism's base crosses it, and a point of the sum outside `B` and `B + v`
+//!   is that crossing moved forward by less than `v`.
+//!
+//! The faces' leans come from HL5's [`sweep_rim`]; the union is BO12's balanced fold
+//! [`boolean_all`].
+
+use core::fmt;
+
+use scx_boolean::{BooleanError, BooleanOp, boolean_all, section};
+use scx_brep::op::Cx;
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, Face, FaceId, FinishCause, TransformError};
+use scx_curve::Curve;
+use scx_hlr::{HlrError, Lean, sweep_rim};
+use scx_num::error::ErrorKind;
+use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
+use scx_num::units::{Length, Resolution};
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
+use scx_surface::{Plane, Surface};
+
+use crate::MakeError;
+use crate::extrude::{Span, extrude};
+
+/// Two axes closer than this (the sine of the angle between them) are taken as one.
+const PARALLEL: f64 = 1e-9;
+
+/// How the body moves.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum Motion {
+    /// A straight move by the vector, in millimetres.
+    Translate(Vec3),
+}
+
+/// Which covering the sweep was built from (the module docs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Route {
+    /// The body and the prisms of its leading faces.
+    Planar,
+    /// The body at both ends, the prisms of its planar faces and of its diametral section.
+    Quadric,
+}
+
+/// A swept body.
+#[derive(Debug, Clone)]
+pub struct Swept {
+    /// The solid the body fills over the motion.
+    pub body: Brep,
+    /// The covering it was built from.
+    pub route: Route,
+    /// The number of solids united with the body.
+    pub pieces: usize,
+}
+
+/// Why the input is wrong.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum SweepSolidRefusal {
+    /// The motion is not finite or not longer than the resolution.
+    Motion {
+        /// The vector given, in millimetres.
+        vector: [f64; 3],
+        /// The resolution it must exceed.
+        floor: Length,
+    },
+    /// The face bounds no material on one side (a sheet, or a face between two solids).
+    NotSolid {
+        /// The face.
+        face: FaceId,
+    },
+}
+
+/// What this build does not sweep yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SweepSolidUnsupported {
+    /// A face across the motion lies on a surface other than a plane, a sphere, a cylinder or
+    /// a cone (a torus, a NURBS surface, an offset).
+    Surface {
+        /// The face.
+        face: FaceId,
+    },
+    /// Two curved faces across the motion lie on different quadrics: no one plane holds the
+    /// midpoints of every chord between them.
+    Quadrics {
+        /// The first face's.
+        first: FaceId,
+        /// The other one's.
+        second: FaceId,
+    },
+    /// HL5 did not decide which way the face leans.
+    Lean {
+        /// The face.
+        face: FaceId,
+    },
+    /// A planar face with a circular edge crosses the motion obliquely: its prism's wall
+    /// is an elliptic cylinder, a NURBS face the Boolean does not take yet, so it is refused
+    /// before any work.
+    ObliqueArc {
+        /// The face.
+        face: FaceId,
+        /// The circular edge.
+        edge: EdgeId,
+    },
+    /// A planar face has an edge other than a line or a circle.
+    Edge {
+        /// The face.
+        face: FaceId,
+        /// The edge.
+        edge: EdgeId,
+    },
+}
+
+/// Why no swept body was made.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum SweepSolidError {
+    /// The input is wrong.
+    Refused(SweepSolidRefusal),
+    /// The input is valid but this build does not sweep it.
+    Unsupported(SweepSolidUnsupported),
+    /// The faces' leans were not found.
+    Rim(HlrError),
+    /// A prism was not made.
+    Make(MakeError),
+    /// The union (or the section) refused.
+    Boolean(BooleanError),
+    /// A prism or the moved body was not mapped.
+    Transform(TransformError),
+    /// A mapped body did not finish.
+    Finish(FinishCause),
+    /// The constructor's own fault.
+    Defect {
+        /// Where.
+        why: &'static str,
+    },
+}
+
+impl SweepSolidError {
+    /// The kind.
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Refused(_) => ErrorKind::Refused,
+            Self::Unsupported(_) => ErrorKind::Unsupported,
+            Self::Rim(e) => e.kind(),
+            Self::Make(e) => e.kind(),
+            Self::Boolean(e) => e.kind(),
+            Self::Transform(_) | Self::Finish(_) | Self::Defect { .. } => ErrorKind::Defect,
+        }
+    }
+
+    /// The stable name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Refused(SweepSolidRefusal::Motion { .. }) => "sweep_solid_motion",
+            Self::Refused(SweepSolidRefusal::NotSolid { .. }) => "sweep_solid_not_solid",
+            Self::Unsupported(SweepSolidUnsupported::Surface { .. }) => "sweep_solid_surface",
+            Self::Unsupported(SweepSolidUnsupported::Quadrics { .. }) => "sweep_solid_quadrics",
+            Self::Unsupported(SweepSolidUnsupported::Lean { .. }) => "sweep_solid_lean",
+            Self::Unsupported(SweepSolidUnsupported::ObliqueArc { .. }) => {
+                "sweep_solid_oblique_arc"
+            }
+            Self::Unsupported(SweepSolidUnsupported::Edge { .. }) => "sweep_solid_edge",
+            Self::Rim(e) => e.name(),
+            Self::Make(e) => e.name(),
+            Self::Boolean(e) => e.name(),
+            Self::Transform(_) => "sweep_solid_transform",
+            Self::Finish(_) => "sweep_solid_finish",
+            Self::Defect { .. } => "sweep_solid_defect",
+        }
+    }
+}
+
+impl fmt::Display for SweepSolidError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Refused(SweepSolidRefusal::Motion { vector, floor }) => write!(
+                f,
+                "sweep_solid: the motion {vector:?} mm is not finite and longer than the resolution {} mm",
+                floor.mm()
+            ),
+            Self::Refused(SweepSolidRefusal::NotSolid { face }) => {
+                write!(f, "sweep_solid: {face:?} bounds no material on one side")
+            }
+            Self::Unsupported(SweepSolidUnsupported::Surface { face }) => write!(
+                f,
+                "sweep_solid: {face:?} lies on a surface not swept yet (only planes and one quadric)"
+            ),
+            Self::Unsupported(SweepSolidUnsupported::Quadrics { first, second }) => write!(
+                f,
+                "sweep_solid: {first:?} and {second:?} lie on different quadrics, not swept yet"
+            ),
+            Self::Unsupported(SweepSolidUnsupported::Lean { face }) => {
+                write!(f, "sweep_solid: the lean of {face:?} is undecided")
+            }
+            Self::Unsupported(SweepSolidUnsupported::ObliqueArc { face, edge }) => write!(
+                f,
+                "sweep_solid: the circular {edge:?} of {face:?} crosses the motion obliquely; its elliptic wall is not united yet"
+            ),
+            Self::Unsupported(SweepSolidUnsupported::Edge { face, edge }) => write!(
+                f,
+                "sweep_solid: {edge:?} of the planar {face:?} is neither a line nor a circle"
+            ),
+            Self::Rim(e) => write!(f, "sweep_solid: the rim: {e}"),
+            Self::Make(e) => write!(f, "sweep_solid: a prism: {e}"),
+            Self::Boolean(e) => write!(f, "sweep_solid: the union: {e}"),
+            Self::Transform(e) => write!(f, "sweep_solid: a map: {e:?}"),
+            Self::Finish(e) => write!(f, "sweep_solid: a mapped body: {e:?}"),
+            Self::Defect { why } => write!(f, "sweep_solid: internal defect: {why}"),
+        }
+    }
+}
+
+impl core::error::Error for SweepSolidError {}
+
+impl From<MakeError> for SweepSolidError {
+    fn from(e: MakeError) -> Self {
+        Self::Make(e)
+    }
+}
+
+impl From<BooleanError> for SweepSolidError {
+    fn from(e: BooleanError) -> Self {
+        Self::Boolean(e)
+    }
+}
+
+/// The solid `body` fills as it moves by `motion`: the union of every position it passes
+/// through, built by the covering of the module docs and united by [`boolean_all`].
+///
+/// # Errors
+///
+/// - [`SweepSolidRefusal::Motion`] for a vector not finite or not longer than the
+///   resolution, and [`SweepSolidRefusal::NotSolid`] for a sheet or a face between solids.
+/// - [`SweepSolidUnsupported`] for a face across the motion on a torus or a freeform
+///   surface, curved faces on two quadrics, an undecided lean, or a planar face with an edge
+///   that is neither a line nor a circle.
+/// - HL5's error ([`SweepSolidError::Rim`]), a prism's ([`SweepSolidError::Make`]), the
+///   section's or the union's ([`SweepSolidError::Boolean`]), and a map's.
+pub fn sweep_solid(
+    body: &Brep,
+    motion: &Motion,
+    cx: &mut Cx<'_>,
+) -> Result<Swept, SweepSolidError> {
+    let Motion::Translate(v) = *motion;
+    let doc = *cx.doc;
+    let floor = doc.resolution().zone();
+    let dir = v
+        .length_and_unit()
+        .filter(|(len, _)| len.is_finite() && *len > floor.mm())
+        .map(|(_, d)| d)
+        .ok_or(SweepSolidError::Refused(SweepSolidRefusal::Motion {
+            vector: [v.x, v.y, v.z],
+            floor,
+        }))?;
+    let rim = sweep_rim(body, dir, cx).map_err(SweepSolidError::Rim)?;
+    if rim.faces.len() != body.faces().len() {
+        return Err(SweepSolidError::Defect {
+            why: "the rim has another number of faces than the body",
+        });
+    }
+    // The planar faces across the motion, with whether each leads, and the one quadric.
+    let mut planar: Vec<(Face<'_>, bool)> = Vec::new();
+    let mut quadric: Option<(FaceId, Quadric)> = None;
+    // The planar faces with a circular edge whose prism would be oblique.
+    let mut planar_arcs: Vec<(FaceId, EdgeId)> = Vec::new();
+    for (face, lean) in body.faces().zip(&rim.faces) {
+        let id = face.id();
+        if lean.face != id {
+            return Err(SweepSolidError::Defect {
+                why: "the rim's faces are not in the body's order",
+            });
+        }
+        let leads = match lean.lean {
+            // A face the motion slides along itself (HL5 judges the lean over the whole rim,
+            // BO-tilt 81 §34) adds nothing to the sum.
+            Lean::Along => continue,
+            Lean::Leading => true,
+            Lean::Trailing | Lean::Split => false,
+            Lean::Sheet | Lean::Inside => {
+                return Err(SweepSolidError::Refused(SweepSolidRefusal::NotSolid {
+                    face: id,
+                }));
+            }
+            _ => {
+                return Err(SweepSolidError::Unsupported(SweepSolidUnsupported::Lean {
+                    face: id,
+                }));
+            }
+        };
+        if let Surface::Plane(p) = face.surface() {
+            if p.frame().z().as_vec().cross(dir.as_vec()).length() > PARALLEL
+                && let Some(edge) = circle_edge(face)
+            {
+                planar_arcs.push((id, edge));
+            }
+            planar.push((face, leads));
+            continue;
+        }
+        let q = Quadric::of(face.surface()).ok_or(SweepSolidError::Unsupported(
+            SweepSolidUnsupported::Surface { face: id },
+        ))?;
+        match &quadric {
+            None => quadric = Some((id, q)),
+            Some((_, held)) if held.same(&q, floor.mm()) => {}
+            Some((first, _)) => {
+                return Err(SweepSolidError::Unsupported(
+                    SweepSolidUnsupported::Quadrics {
+                        first: *first,
+                        second: id,
+                    },
+                ));
+            }
+        }
+    }
+    // The prisms the route builds: every planar face's on the quadric route, the leading
+    // ones' on the planar route.
+    let leading = |id: FaceId| planar.iter().any(|(f, leads)| f.id() == id && *leads);
+    if let Some(&(face, edge)) = planar_arcs
+        .iter()
+        .find(|(id, _)| quadric.is_some() || leading(*id))
+    {
+        return Err(SweepSolidError::Unsupported(
+            SweepSolidUnsupported::ObliqueArc { face, edge },
+        ));
+    }
+    let mut pieces: Vec<Brep> = Vec::new();
+    let route = if let Some((_, q)) = quadric {
+        pieces.push(moved(body, &Affine::translation(v), doc)?);
+        for (face, _) in &planar {
+            pieces.extend(prism(*face, v, doc)?);
+        }
+        let plane = q.diametral(v).ok_or(SweepSolidError::Defect {
+            why: "the quadric has no diametral plane across the motion",
+        })?;
+        let cut = section(body, &Surface::Plane(Plane::new(plane)), cx)?;
+        for face in cut.body.faces() {
+            pieces.extend(prism(face, v, doc)?);
+        }
+        Route::Quadric
+    } else {
+        for (face, leads) in &planar {
+            if *leads {
+                pieces.extend(prism(*face, v, doc)?);
+            }
+        }
+        Route::Planar
+    };
+    let rest: Vec<&Brep> = pieces.iter().collect();
+    let done = boolean_all(body, &rest, BooleanOp::Union, cx)?;
+    Ok(Swept {
+        body: done.body,
+        route,
+        pieces: pieces.len(),
+    })
+}
+
+/// A circular edge of `face`, if it has one.
+fn circle_edge(face: Face<'_>) -> Option<EdgeId> {
+    face.loops().flat_map(scx_brep::Loop::uses).find_map(|u| {
+        let edge = u.edge();
+        matches!(
+            edge.shape(),
+            EdgeShape::Curve {
+                curve: Curve::Circle(_),
+                ..
+            }
+        )
+        .then(|| edge.id())
+    })
+}
+
+/// `body` mapped by `a`.
+fn moved(body: &Brep, a: &Affine, doc: Document) -> Result<Brep, SweepSolidError> {
+    let mut draft = body.edit();
+    draft
+        .transform(a, &doc)
+        .map_err(SweepSolidError::Transform)?;
+    let (b, _) = draft
+        .finish(&doc)
+        .map_err(|e| SweepSolidError::Finish(e.cause))?;
+    Ok(b)
+}
+
+/// The oblique prism `face + [0, v]` of a planar face: the face extruded along its normal
+/// (turned to lean with `v`) to the height of `v` across it, then sheared so the extrusion
+/// runs along `v`. `None` when `v` crosses the face's plane by no more than the resolution:
+/// such a prism has no thickness to add.
+fn prism(face: Face<'_>, v: Vec3, doc: Document) -> Result<Option<Brep>, SweepSolidError> {
+    let Surface::Plane(plane) = face.surface() else {
+        return Err(SweepSolidError::Defect {
+            why: "a prism's base is not planar",
+        });
+    };
+    let f = plane.frame();
+    let n = f.z().as_vec();
+    let across = n.dot(v);
+    let (z, h) = if across < 0.0 {
+        (-n, -across)
+    } else {
+        (n, across)
+    };
+    if h <= doc.resolution().zone().mm() {
+        return Ok(None);
+    }
+    let frame = Frame::new(f.origin(), z, f.x().as_vec()).ok_or(SweepSolidError::Defect {
+        why: "a face's frame has parallel axes",
+    })?;
+    let region = face_region(face, &frame, doc.resolution())?;
+    let made = extrude(
+        &region,
+        &frame,
+        Span::new(Length::from_mm(0.0), Length::from_mm(h)),
+        &doc,
+    )?;
+    // p -> p + ((p - o).z / h) w, which keeps the base and takes its height along z to v.
+    let w = v - z * h;
+    if w.length() <= doc.resolution().zone().mm() {
+        return Ok(Some(made.body));
+    }
+    let o = f.origin();
+    let oz = Vec3::new(o.x, o.y, o.z).dot(z);
+    let shear = Affine::from_axes(
+        Vec3::X + w * (z.x / h),
+        Vec3::Y + w * (z.y / h),
+        Vec3::Z + w * (z.z / h),
+        Point3::new(0.0, 0.0, 0.0) - w * (oz / h),
+    );
+    moved(&made.body, &shear, doc).map(Some)
+}
+
+/// A planar face's region in `frame`'s `x, y` plane: its loops, outer first, of lines and
+/// arcs (scx-boolean's planar reader, which is crate-private there).
+fn face_region(face: Face<'_>, frame: &Frame, res: Resolution) -> Result<Region, SweepSolidError> {
+    let id = face.id();
+    let local = |p: Point3| {
+        let d = p - frame.origin();
+        Point2::new(d.dot(*frame.x()), d.dot(*frame.y()))
+    };
+    let mut loops: Vec<Vec<Segment>> = Vec::new();
+    for lp in face.loops() {
+        let mut segs = Vec::new();
+        for u in lp.uses() {
+            let edge = u.edge();
+            let unsupported = SweepSolidError::Unsupported(SweepSolidUnsupported::Edge {
+                face: id,
+                edge: edge.id(),
+            });
+            let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                return Err(unsupported);
+            };
+            let (s, e) = (local(u.start().point()), local(u.end().point()));
+            match curve {
+                Curve::Line(_) => segs.push(Segment::line(s, e)),
+                Curve::Circle(c) => {
+                    let cf = c.frame();
+                    // Counter-clockwise about the frame's z along the use.
+                    let flips = [
+                        c.sense() == Sense::Reversed,
+                        u.sense() == Sense::Reversed,
+                        cf.z().dot(*frame.z()) < 0.0,
+                    ];
+                    let ccw = flips.into_iter().filter(|&b| b).count() % 2 == 0;
+                    let sense = if ccw { Sense::Forward } else { Sense::Reversed };
+                    let centre = local(cf.origin());
+                    let [e0, e1] = edge.ends();
+                    let whole =
+                        e0 == e1 && interval.max() - interval.min() > core::f64::consts::TAU - 1e-9;
+                    segs.push(if whole {
+                        Segment::circle(centre, c.radius().mm(), sense)
+                    } else {
+                        Segment::arc(centre, s, e, sense)
+                    });
+                }
+                _ => return Err(unsupported),
+            }
+        }
+        loops.push(segs);
+    }
+    let mut it = loops.into_iter();
+    let outer = it.next().ok_or(SweepSolidError::Defect {
+        why: "a planar face has no loop",
+    })?;
+    Region::new(outer, it.collect(), res).map_err(|e| SweepSolidError::Make(e.into()))
+}
+
+/// A quadric face's surface, as its centre (or apex, or a point of its axis) and shape.
+#[derive(Debug, Clone, Copy)]
+enum Quadric {
+    Sphere {
+        centre: Point3,
+        radius: f64,
+    },
+    Cylinder {
+        at: Point3,
+        axis: Vec3,
+        radius: f64,
+    },
+    Cone {
+        apex: Point3,
+        axis: Vec3,
+        slope: f64,
+    },
+}
+
+impl Quadric {
+    fn of(s: &Surface) -> Option<Self> {
+        match s {
+            Surface::Sphere(sp) => Some(Self::Sphere {
+                centre: sp.frame().origin(),
+                radius: sp.radius().mm(),
+            }),
+            Surface::Cylinder(c) => Some(Self::Cylinder {
+                at: c.frame().origin(),
+                axis: c.frame().z().as_vec(),
+                radius: c.radius().mm(),
+            }),
+            Surface::Cone(c) => {
+                let slope = fmath::tan(c.half_angle());
+                let axis = c.frame().z().as_vec();
+                Some(Self::Cone {
+                    apex: c.frame().origin() + axis * (-c.radius().mm() / slope),
+                    axis,
+                    slope,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether `other` is the same point set, to `zone`.
+    fn same(&self, other: &Self, zone: f64) -> bool {
+        let parallel = |a: Vec3, b: Vec3| a.cross(b).length() <= PARALLEL;
+        match (*self, *other) {
+            (
+                Self::Sphere { centre, radius },
+                Self::Sphere {
+                    centre: c2,
+                    radius: r2,
+                },
+            ) => (centre - c2).length() <= zone && (radius - r2).abs() <= zone,
+            (
+                Self::Cylinder { at, axis, radius },
+                Self::Cylinder {
+                    at: a2,
+                    axis: x2,
+                    radius: r2,
+                },
+            ) => {
+                parallel(axis, x2)
+                    && (a2 - at).cross(axis).length() <= zone
+                    && (radius - r2).abs() <= zone
+            }
+            (
+                Self::Cone { apex, axis, slope },
+                Self::Cone {
+                    apex: p2,
+                    axis: x2,
+                    slope: s2,
+                },
+            ) => {
+                parallel(axis, x2)
+                    && (apex - p2).length() <= zone
+                    && (slope.abs() - s2.abs()).abs() <= PARALLEL * slope.abs().max(1.0)
+            }
+            _ => false,
+        }
+    }
+
+    /// The plane through the centre that holds the midpoint of every chord along `v`: with
+    /// the quadric `(p - c)^T M (p - c) = const`, the midpoint `m` of a chord along `v` has
+    /// `v^T M (m - c) = 0`, so the plane's normal is `M v`.
+    fn diametral(&self, v: Vec3) -> Option<Frame> {
+        let (at, normal, hint) = match *self {
+            Self::Sphere { centre, .. } => (centre, v, Vec3::X),
+            Self::Cylinder { at, axis, .. } => (at, v - axis * axis.dot(v), axis),
+            Self::Cone { apex, axis, slope } => {
+                (apex, v - axis * ((1.0 + slope * slope) * axis.dot(v)), axis)
+            }
+        };
+        Frame::new(at, normal, hint)
+            .or_else(|| Frame::new(at, normal, Vec3::Y))
+            .or_else(|| Frame::new(at, normal, Vec3::Z))
+    }
+}

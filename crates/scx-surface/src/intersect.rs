@@ -141,6 +141,11 @@ impl CurveSurfaceHit {
 /// `ce.min()`. The analytic arms are closed forms: they charge `budget` one unit for each
 /// polynomial isolated and check `stop` before each piece of the curve.
 ///
+/// `se` is judged within `tol` too: a point past a side of `se` by no more than `tol` is
+/// taken onto it (its uv clamped there), and a side the curve runs along within `tol` over
+/// the whole extent is not cut at, so the answer does not hang on the rounding of the
+/// surface's axes (BO-tilt, 81 §34: a tilted frame lost a crossing and half a line).
+///
 /// # Errors
 ///
 /// - [`SurfaceError::NurbsIntersection`] (Unsupported) when both are NURBS: not built
@@ -250,7 +255,12 @@ pub fn curve_on_surface(
             budget.charge(1).map_err(SurfaceError::Exhausted)?;
             if height <= res.zone().mm() - rounding {
                 return Ok(OnSurface::Proved(nurbs_curve::clip_whole(
-                    c, n, ce, &target, se,
+                    c,
+                    n,
+                    ce,
+                    &target,
+                    se,
+                    res.zone().mm(),
                 )));
             }
         }
@@ -260,7 +270,12 @@ pub fn curve_on_surface(
         stop.check().map_err(|_| SurfaceError::Stopped)?;
         budget.charge(1).map_err(SurfaceError::Exhausted)?;
         if height <= res.zone().mm() - path.rounding(&target) {
-            return Ok(OnSurface::Proved(path.clip(c, &target, se)));
+            return Ok(OnSurface::Proved(path.clip(
+                c,
+                &target,
+                se,
+                res.zone().mm(),
+            )));
         }
     }
     isolate(c, ce, &path, &target, se, res, budget, stop)
@@ -318,7 +333,7 @@ fn isolate(
         a.kind == b.kind && (b.t - a.t).abs() <= 8.0 * f64::EPSILON * a.t.abs().max(1.0)
     });
     if events.iter().all(|e| e.near) {
-        return Ok(OnSurface::Isolated(path.clip(c, target, se)));
+        return Ok(OnSurface::Isolated(path.clip(c, target, se, tol)));
     }
     // A closed curve's events are a cycle: start after a far one, so no run is cut in two.
     if path.closed
@@ -330,7 +345,7 @@ fn isolate(
     for run in events.split(|e| !e.near) {
         if let Some((t, contact)) = classify(run) {
             let point = c.point(t);
-            if let Some(uv) = target.uv_in(point, se) {
+            if let Some(uv) = target.uv_near(point, se, tol) {
                 hits.push(CurveSurfaceHit::Point {
                     t,
                     uv,
@@ -659,6 +674,33 @@ impl Path {
         })
     }
 
+    /// A bound on the size of the curve's signed distance to `side`'s plane over the
+    /// extent, in the target's axes: the plane height's bounds (`plane_height`) for a
+    /// general plane.
+    fn side_height(&self, target: &Target, side: &SidePlane) -> f64 {
+        let ax = &target.axes;
+        let n = side.normal;
+        let at = |p: Point3| {
+            let (x, y, z) = ax.local(p);
+            (n[0] * x + n[1] * y + n[2] * z - side.offset).abs()
+        };
+        let along = |v: Vec3| n[0] * v.dot(ax.x) + n[1] * v.dot(ax.y) + n[2] * v.dot(ax.z);
+        let (lo, hi) = (self.extent.min(), self.extent.max());
+        let s = lo.abs().max(hi.abs());
+        match self.kind {
+            PathKind::Line { origin, direction } => {
+                at(origin + direction * lo).max(at(origin + direction * hi))
+            }
+            PathKind::Conic { centre, a, b } => at(centre) + fmath::hypot(along(a), along(b)),
+            PathKind::Parabola { vertex, a, b } => {
+                at(vertex) + along(a).abs() * s * s + along(b).abs() * s
+            }
+            PathKind::Hyperbola { centre, a, b } => {
+                at(centre) + (along(a).abs() + along(b).abs()) * fmath::cosh(s)
+            }
+        }
+    }
+
     /// A bound on the rounding of an event's distance in [`Event::new`]: the curve's point
     /// at any `t` of the extent, taken into the target's axes and measured there, each a
     /// few rounded steps on numbers no larger than `m` (the point's and the axes' origin's
@@ -751,14 +793,31 @@ impl Path {
     /// of `se`, which the midpoint decides; neighbouring pieces inside merge, and on a
     /// closed curve the pieces at the turn's two ends join across it. A piece of zero
     /// length (a touch of a side from outside) is dropped.
-    fn clip(&self, c: &Curve, target: &Target, se: &Extent2d) -> Vec<Extent1d> {
+    ///
+    /// A side the curve runs along, within `tol` of its plane over the whole extent, is not
+    /// a cut: where the curve meets that plane is decided by the rounding alone (a line along
+    /// a plane face's edge in a tilted frame meets it at a parameter of the rounding's
+    /// choosing, and the half past it was dropped). The curve is on that side within the
+    /// tolerance, so it is in `se` across it, and the other sides decide
+    /// ([`Target::in_along`]). A side with no one way in (a torus's tube angle) is cut at as
+    /// before.
+    fn clip(&self, c: &Curve, target: &Target, se: &Extent2d, tol: f64) -> Vec<Extent1d> {
         let (lo, hi) = (self.extent.min(), self.extent.max());
         let end = if self.closed { lo + TAU } else { hi };
         let mut cuts: Vec<f64> = Vec::with_capacity(18);
         cuts.push(lo);
         cuts.push(end);
-        for (normal, offset) in target.sides(se) {
-            for t in self.meets(target, normal, offset).into_iter().flatten() {
+        let mut along: Vec<SidePlane> = Vec::new();
+        for side in target.sides(se) {
+            if side.inward.is_some() && self.side_height(target, &side) <= tol {
+                along.push(side);
+                continue;
+            }
+            for t in self
+                .meets(target, side.normal, side.offset)
+                .into_iter()
+                .flatten()
+            {
                 if let Some(t) = self.place(t).filter(|t| *t > lo && *t < end) {
                     cuts.push(t);
                 }
@@ -769,7 +828,13 @@ impl Path {
         let mut pieces: Vec<(f64, f64)> = Vec::new();
         for w in cuts.windows(2) {
             let &[a, b] = w else { continue };
-            if target.uv_in(c.point(0.5 * (a + b)), se).is_none() {
+            let mid = c.point(0.5 * (a + b));
+            let inside = if along.is_empty() {
+                target.uv_in(mid, se).is_some()
+            } else {
+                target.in_along(mid, se, &along, tol)
+            };
+            if !inside {
                 continue;
             }
             match pieces.last_mut() {
@@ -896,6 +961,16 @@ enum Shape {
 }
 
 /// The surface's axes, equation and uv.
+/// A plane in a target's axes, `normal . l = offset`, holding the points where the uv meets
+/// a side of an extent, and the way into the extent across it: `Some(1.0)` along `normal`,
+/// `Some(-1.0)` against it, `None` when neither is (a torus's tube-angle side).
+#[derive(Clone, Copy, Debug)]
+struct SidePlane {
+    normal: [f64; 3],
+    offset: f64,
+    inward: Option<f64>,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Target {
     axes: Axes,
@@ -1023,57 +1098,138 @@ impl Target {
 
     /// Planes in the axes, `normal . l = offset`, that hold every point on the surface
     /// where its uv meets a side of `se` (see [`Path::clip`]); a side at an infinite bound,
-    /// or an angle range of a whole period or more, has none.
-    fn sides(&self, se: &Extent2d) -> Vec<([f64; 3], f64)> {
+    /// or an angle range of a whole period or more, has none. Each names the way into `se`
+    /// across it where that is one way of its normal (`inward`).
+    fn sides(&self, se: &Extent2d) -> Vec<SidePlane> {
         const Z: [f64; 3] = [0.0, 0.0, 1.0];
         let (lo, hi) = (se.min(), se.max());
         let mut out = Vec::with_capacity(4);
-        // An angle direction's sides: the planes through the axis at their azimuths.
+        let side = |normal, offset, inward| SidePlane {
+            normal,
+            offset,
+            inward,
+        };
+        // An angle direction's sides: the planes through the axis at their azimuths. The
+        // normal is the way the angle grows, so `se` lies along it from the low side.
         let angles = |out: &mut Vec<_>, arcs: Arcs, period: f64| {
             if hi.x - lo.x < period {
-                for u in [lo.x, hi.x] {
+                for (u, inward) in [(lo.x, 1.0), (hi.x, -1.0)] {
                     let phi = arcs.angle(u);
-                    out.push(([-fmath::sin(phi), fmath::cos(phi), 0.0], 0.0));
+                    out.push(side(
+                        [-fmath::sin(phi), fmath::cos(phi), 0.0],
+                        0.0,
+                        Some(inward),
+                    ));
                 }
             }
         };
+        let pair = |out: &mut Vec<_>, normal, [a, b]: [f64; 2]| {
+            out.extend([side(normal, a, Some(1.0)), side(normal, b, Some(-1.0))]);
+        };
         match self.shape {
             Shape::Plane => {
-                out.extend([([1.0, 0.0, 0.0], lo.x), ([1.0, 0.0, 0.0], hi.x)]);
-                out.extend([([0.0, 1.0, 0.0], lo.y), ([0.0, 1.0, 0.0], hi.y)]);
+                pair(&mut out, [1.0, 0.0, 0.0], [lo.x, hi.x]);
+                pair(&mut out, [0.0, 1.0, 0.0], [lo.y, hi.y]);
             }
             Shape::Cylinder { r, arcs } => {
                 angles(&mut out, arcs, 2.0 * PI * r);
-                out.extend([(Z, lo.y), (Z, hi.y)]);
+                pair(&mut out, Z, [lo.y, hi.y]);
             }
             Shape::Cone { .. } => {
                 angles(&mut out, TURN, 1.0);
-                out.extend([(Z, lo.y), (Z, hi.y)]);
+                pair(&mut out, Z, [lo.y, hi.y]);
             }
             Shape::Sphere { r } => {
                 angles(&mut out, TURN, 1.0);
-                for v in [lo.y, hi.y] {
-                    out.push((Z, r * fmath::sin(HALF.angle(v))));
-                }
+                // The latitude grows with the height.
+                let at = |v: f64| r * fmath::sin(HALF.angle(v));
+                pair(&mut out, Z, [at(lo.y), at(hi.y)]);
             }
             Shape::Torus { small, .. } => {
                 angles(&mut out, TURN, 1.0);
                 if hi.y - lo.y < 1.0 {
+                    // A tube angle's plane holds two of them, on either side of the
+                    // equator: no one way in.
                     for v in [lo.y, hi.y] {
-                        out.push((Z, small * fmath::sin(TURN.angle(v))));
+                        out.push(side(Z, small * fmath::sin(TURN.angle(v)), None));
                     }
                 }
             }
         }
-        out.retain(|(_, offset)| offset.is_finite());
+        out.retain(|s| s.offset.is_finite());
         out
+    }
+
+    /// Whether `p` lies in `se` once moved onto each of the `along` sides (a side the curve
+    /// runs along within `tol`, which [`Path::clip`] does not cut at) and then `tol` into
+    /// `se` across it: so the side is passed, whatever the rounding of the curve's height
+    /// above it, and the other sides decide. The move is along each side's normal, at most
+    /// `2 tol` (the sides of one direction are parallel, and of two directions orthogonal).
+    fn in_along(&self, p: Point3, se: &Extent2d, along: &[SidePlane], tol: f64) -> bool {
+        let (x, y, z) = self.axes.local(p);
+        let mut l = [x, y, z];
+        for s in along {
+            let Some(inward) = s.inward else { continue };
+            let n = s.normal;
+            let d = n[0] * l[0] + n[1] * l[1] + n[2] * l[2] - s.offset;
+            let step = inward * tol - d;
+            for (c, k) in l.iter_mut().zip(n) {
+                *c += step * k;
+            }
+        }
+        self.uv_in_local((l[0], l[1], l[2]), se).is_some()
     }
 
     /// The foot of `p` in D13's uv, wrapped by the periods into `se`, or `None` outside.
     fn uv_in(&self, p: Point3, se: &Extent2d) -> Option<Point2> {
-        let (x, y, z) = self.axes.local(p);
+        self.uv_in_local(self.axes.local(p), se)
+    }
+
+    /// [`Target::uv_in`] of a point in the axes.
+    fn uv_in_local(&self, l: (f64, f64, f64), se: &Extent2d) -> Option<Point2> {
+        let (uv, periods) = self.uv_raw(l);
+        let (lo, hi) = (se.min(), se.max());
+        let u = wrap(uv.x, periods.0, lo.x, hi.x)?;
+        let v = wrap(uv.y, periods.1, lo.y, hi.y)?;
+        Some(Point2::new(u, v))
+    }
+
+    /// The foot of `p` in D13's uv in `se`, as [`Target::uv_in`], or for a point outside `se`
+    /// within `tol` of the planes of the sides it is past, its uv there brought onto `se`
+    /// (each coordinate by whole periods to its nearest copy, then clamped): a point on a
+    /// side within the tolerance is on it, whatever the rounding of the axes says (a
+    /// crossing at a face's rim in a tilted frame read `1e-16` outside its uv box and was
+    /// dropped). `None` when it is past a side by more than `tol`, or past a side with no
+    /// one way in.
+    fn uv_near(&self, p: Point3, se: &Extent2d, tol: f64) -> Option<Point2> {
+        if let Some(uv) = self.uv_in(p, se) {
+            return Some(uv);
+        }
+        let l = self.axes.local(p);
+        let near: Vec<SidePlane> = self
+            .sides(se)
+            .into_iter()
+            .filter(|s| {
+                let n = s.normal;
+                s.inward.is_some() && (n[0] * l.0 + n[1] * l.1 + n[2] * l.2 - s.offset).abs() <= tol
+            })
+            .collect();
+        if near.is_empty() || !self.in_along(p, se, &near, tol) {
+            return None;
+        }
+        let (uv, periods) = self.uv_raw(l);
+        let (lo, hi) = (se.min(), se.max());
+        Some(Point2::new(
+            onto(uv.x, periods.0, lo.x, hi.x),
+            onto(uv.y, periods.1, lo.y, hi.y),
+        ))
+    }
+
+    /// The foot of a point in the axes in D13's uv, unwrapped, and the periods of `u` and
+    /// `v`.
+    fn uv_raw(&self, (x, y, z): (f64, f64, f64)) -> (Point2, (Option<f64>, Option<f64>)) {
         let rho = || fmath::hypot(x, y);
-        let (uv, periods) = match self.shape {
+        match self.shape {
             Shape::Plane => (Point2::new(x, y), (None, None)),
             Shape::Cylinder { r, arcs } => (
                 Point2::new(arcs.of_direction(x, y), z),
@@ -1092,12 +1248,25 @@ impl Target {
                 Point2::new(TURN.of_direction(x, y), TURN.of_direction(rho() - big, z)),
                 (Some(1.0), Some(1.0)),
             ),
-        };
-        let (lo, hi) = (se.min(), se.max());
-        let u = wrap(uv.x, periods.0, lo.x, hi.x)?;
-        let v = wrap(uv.y, periods.1, lo.y, hi.y)?;
-        Some(Point2::new(u, v))
+        }
     }
+}
+
+/// `x` moved by whole periods to its copy nearest `[lo, hi]`, then clamped into it.
+fn onto(x: f64, period: Option<f64>, lo: f64, hi: f64) -> f64 {
+    let x = match period {
+        Some(p) if x < lo || x > hi => {
+            let above = x + p * ((lo - x) / p).ceil();
+            let below = above - p;
+            if above - hi <= lo - below {
+                above
+            } else {
+                below
+            }
+        }
+        _ => x,
+    };
+    x.clamp(lo, hi)
 }
 
 /// The height of the foot of `(rho, h)` on the generator `rho = r + k v`.

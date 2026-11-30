@@ -18,7 +18,7 @@
 use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 use scx_blend::{
-    BlendAsk, Blended, CornerEvent, GeomError, InsertError, JoinKind, SetbackWhy, blend,
+    BlendAsk, Blended, CornerEvent, GeomError, InsertError, JoinKind, SetbackWhy, Size, blend,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
@@ -31,7 +31,7 @@ use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
-use scx_surface::blend::Section;
+use scx_surface::blend::{Rho, Section};
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 fn mm(x: f64) -> Length {
@@ -102,7 +102,7 @@ fn edge_at(body: &Brep, q: Point3) -> EdgeId {
 fn ask(edges: Vec<EdgeId>, r: f64) -> BlendAsk {
     BlendAsk {
         edges,
-        radius: mm(r),
+        size: Size::Radius(mm(r)),
         section: Section::Circle,
     }
 }
@@ -313,16 +313,14 @@ fn unequal_sizes_at_a_join_go_to_the_vertex_blend() {
 }
 
 #[test]
-fn other_sections_are_row_bl17() {
+fn a_conic_section_is_built_no_longer_refused() {
+    // BL17b lifted the BL17 refusal; tests/law.rs holds the conic's volume to its closed form
     let body = block();
     let e = edge_at(&body, p(5.0, 0.0, 10.0));
     let mut a = ask(vec![e], 1.0);
-    a.section = Section::Chord;
-    let err = run(&body, &[ask(vec![e], 1.0), a]).unwrap_err();
-    assert_eq!(err, InsertError::Section { ask: 1 });
-    assert_eq!(err.kind(), ErrorKind::Unsupported);
-    assert_eq!(err.row(), Some("BL17"));
-    assert_eq!(err.name(), "blend_section");
+    a.section = Section::Conic(Rho::new(0.5).unwrap());
+    let got = run(&body, &[a]).unwrap();
+    assert_eq!(got.made.len(), 1);
 }
 
 #[test]
@@ -345,15 +343,15 @@ fn plan_refusals_pass_through_by_name() {
 }
 
 #[test]
-fn a_round_too_wide_for_its_faces_overflows_row_bl16() {
+fn a_round_too_wide_for_both_its_faces_is_unrolled_row_bl16() {
     // a 12 mm round on a 10 mm block runs off the faces it rolls on
     let body = block();
     let e = edge_at(&body, p(5.0, 0.0, 10.0));
     let err = run(&body, &[ask(vec![e], 12.0)]).unwrap_err();
-    assert!(matches!(err, InsertError::Overflow(_)), "{err:?}");
+    assert!(matches!(err, InsertError::Unrolled { .. }), "{err:?}");
     assert_eq!(err.kind(), ErrorKind::Unsupported);
     assert_eq!(err.row(), Some("BL16"));
-    assert_eq!(err.name(), "blend_overflow");
+    assert_eq!(err.name(), "blend_unrolled");
 }
 
 #[test]

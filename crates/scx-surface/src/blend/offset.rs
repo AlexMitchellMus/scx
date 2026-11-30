@@ -23,7 +23,8 @@
 //!
 //! Every other blend has no blend for its offset ([`OffsetBlendError::NoIdentity`]): a Gⁿ or
 //! conic section, whose offset is not that section of the offset supports; and a chord or
-//! chord width off a wedge, where the radius the offset needs varies along the round.
+//! chord width off a wedge, where the radius the offset needs varies along the round; and two
+//! offsets (an unequal chamfer), which no ball's offset carries.
 
 use core::fmt;
 use std::sync::Arc;
@@ -88,6 +89,13 @@ impl Blend {
                     });
                 }
                 Size::Constant(Length::from_mm(r1))
+            }
+            // two offsets are not one ball's, and a law's offset is no law of one: the
+            // offset is `Definition::Offset`'s (PK2)
+            (_, size @ (Size::Offsets(_) | Size::Law(_))) => {
+                return Err(OffsetBlendError::NoIdentity {
+                    cause: NoIdentityCause::Size(size),
+                });
             }
             (section, size) => {
                 let a = analyse(self)

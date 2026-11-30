@@ -24,7 +24,7 @@ use core::f64::consts::{FRAC_PI_4, PI};
 
 use scx_blend::{
     BlendAsk, BlendOptions, Blended, CornerEvent, CornerKind, CornerRoute, Fallback, InsertError,
-    SetBack, SetbackError, SetbackWhy, TurnKind, blend, blend_with, classify, plan, setbacks,
+    SetBack, SetbackError, SetbackWhy, Size, TurnKind, blend, blend_with, classify, plan, setbacks,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -99,7 +99,7 @@ fn edge_at(body: &Brep, q: Point3) -> EdgeId {
 fn ask(edges: Vec<EdgeId>, r: f64) -> BlendAsk {
     BlendAsk {
         edges,
-        radius: mm(r),
+        size: Size::Radius(mm(r)),
         section: Section::Circle,
     }
 }
@@ -363,6 +363,7 @@ fn an_asked_setback_is_honoured_and_one_under_the_least_refused() {
             vertex: Some(corner.vertex()),
             distance: mm(2.0),
         }],
+        ..BlendOptions::default()
     };
     let got = setbacks(&body, &plan, &asks, corner, &opts).unwrap();
     for s in &got {
@@ -395,6 +396,7 @@ fn an_asked_setback_is_honoured_and_one_under_the_least_refused() {
             vertex: None,
             distance: mm(0.5),
         }],
+        ..BlendOptions::default()
     };
     let err = setbacks(&body, &plan, &asks, corner, &short).unwrap_err();
     let SetbackError::TooShort { edge, least } = err else {
@@ -409,6 +411,7 @@ fn an_asked_setback_is_honoured_and_one_under_the_least_refused() {
             vertex: Some(edge_far(&body, x, corner.vertex())),
             distance: mm(2.0),
         }],
+        ..BlendOptions::default()
     };
     assert_eq!(
         classify(&body, &plan, &asks, corner, &elsewhere),

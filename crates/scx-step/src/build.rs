@@ -24,7 +24,7 @@
 //!    the exact pcurve writer, with a collapsed edge where a loop passes a pole. A use the
 //!    closed forms do not give is the certified uv line of a B-spline face's net where its
 //!    curve lies along one, else fitted by the step-5 fitter ([`Note::Fitted`]); one whose
-//!    edge is off the face past the zone waits ([`Waits::PcurveFit`], 74 §66). A face
+//!    edge is off the face past the zone waits ([`Waits::PcurveFit`], 74 §67). A face
 //!    with an outer bound, or on a plane, whose loops prove to bound the region from inside
 //!    is turned ([`Note::TurnedFace`]). Where no bound is marked outer, the loop that alone
 //!    bounds a region is put first.
@@ -799,7 +799,7 @@ impl Builder<'_> {
     /// [`BuildError::Pending`] ([`Waits::PcurveFit`]) for a use left to the fitter whose edge
     /// is off the face past the zone (its accuracy recorded by the gaps): the fitter's
     /// certificate aims at the zone plus that accuracy, which no fit of an off-surface edge
-    /// has been seen to reach (74 §66), so it is not run.
+    /// has been seen to reach (74 §67), so it is not run.
     fn givens(
         draft: &Draft,
         doc: Document,

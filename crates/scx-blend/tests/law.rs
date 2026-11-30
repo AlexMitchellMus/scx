@@ -1,0 +1,388 @@
+// Written for solidcorex. Apache-2.0.
+//! Size laws and the Smooth and Conic sections against closed forms (the 80 `BL17b` truth).
+//!
+//! On the block's top front edge (a right angle between the planes `z = 10` and `y = 0`, 10
+//! long) every section lies in the plane square to the edge, so the blend takes from each
+//! cross-section the region between the section and the corner, and from the block that
+//! area swept along the edge:
+//!
+//! - a ball of radius `r` takes `r^2 (1 - π/4)` from each cross-section, so a linear radius
+//!   law `r0 → r1` over the length `L` takes `(1 - π/4) L (r0^2 + r0 r1 + r1^2) / 3`;
+//! - a chord-width law `w` is the radius law `w / √2` at the right angle;
+//! - a Smooth section of `EqualArea` fullness takes the circle's area (its definition);
+//! - the parabola (`rho = 1/2`) takes a third of its control triangle `r^2 / 2`, and
+//!   `rho = √2 - 1` is the circle;
+//! - near its feet a Gⁿ section meets its plane with contact of order `n + 1`: its distance
+//!   to the plane falls as the `n + 1`th power of the distance along the plane.
+//!
+//! The areas are read off the made face itself: its sections (the net's rows across the
+//! edge) sampled and closed at the corner, each held to its closed form within the net's
+//! certified bound times the section's length; the volume is their three-point Gauss sum
+//! along the edge (exact for the quadratic area of a linear law). Each blended body checks
+//! as a solid. The contract and `scx_mass` do not yet take a face on a procedural surface
+//! (the 80 `BL17b` write-up, Open), so the volume is not read through them.
+//!
+//! A law that falls to zero on the run the trace marches, and a law whose vertex is off the
+//! edge, are refused by name.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use core::f64::consts::{FRAC_PI_4, SQRT_2};
+
+use scx_blend::{
+    BlendAsk, Blended, EdgeLaw, InsertError, PlanError, Size, SizeError, TraceError, blend,
+};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, VertexId};
+use scx_check::{Class, Scope};
+use scx_num::budget::Stop;
+use scx_num::fmath;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
+use scx_surface::blend::{Fullness, Measure, Rho, Section, SmoothOrder};
+use scx_surface::{NetProof, Surface};
+use scx_testkit::bodies::made;
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn block() -> Brep {
+    made::block(&Frame::WORLD, [mm(10.0); 3], &Document::default())
+        .unwrap()
+        .body
+}
+
+/// The block's top front edge, from `(0, 0, 10)` to `(10, 0, 10)`, and its vertex at
+/// `x = 0`.
+fn top_front(body: &Brep) -> (EdgeId, VertexId) {
+    let q = Point3::new(5.0, 0.0, 10.0);
+    let e = body
+        .edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                (curve.point(interval.mid()) - q).length() < 1e-9
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .unwrap();
+    let v = e
+        .ends()
+        .into_iter()
+        .find(|v| {
+            body.vertex(*v)
+                .is_some_and(|x| (x.point() - Point3::new(0.0, 0.0, 10.0)).length() < 1e-9)
+        })
+        .unwrap();
+    (e.id(), v)
+}
+
+fn run(body: &Brep, asks: &[BlendAsk]) -> Result<Blended, InsertError> {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend(body, asks, &mut cx)
+}
+
+/// The made face of an ask on the block's top front edge: its surface, its uv box, and
+/// the net's certified bound.
+struct Made {
+    surface: Surface,
+    u: [f64; 2],
+    v: [f64; 2],
+    bound: f64,
+}
+
+/// The block blended by `ask`, checked as a solid, and its one made face.
+fn made_face(ask: BlendAsk) -> Made {
+    let body = block();
+    let got = run(&body, &[ask]).unwrap();
+    let out = got.done.body;
+    let d = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let report = scx_check::check(&out, &mut cx, Scope::Import).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    assert_eq!(got.made.len(), 1);
+    let face = out.face(got.made[0].face()).unwrap();
+    let uv = face.uv_box().unwrap();
+    let surface = face.surface().clone();
+    let bound = match &surface {
+        Surface::Procedural(p) => match p.proof() {
+            NetProof::Certified { bound } => bound,
+            other @ NetProof::Unproven { .. } => panic!("the net is certified: {other:?}"),
+        },
+        _ => 0.0,
+    };
+    Made {
+        surface,
+        u: [uv.x_interval().min(), uv.x_interval().max()],
+        v: [uv.y_interval().min(), uv.y_interval().max()],
+        bound,
+    }
+}
+
+const SAMPLES: usize = 4000;
+
+/// The samples' chord error on the area: well under `r^2 (π / SAMPLES)^2`.
+const CHORD: f64 = 1e-6;
+
+impl Made {
+    /// The parameter `u` whose section lies in the plane `x`, by bisection (the net's rows
+    /// across the edge run with `x`).
+    fn u_at(&self, x: f64) -> f64 {
+        let vm = 0.5 * (self.v[0] + self.v[1]);
+        let at = |u: f64| self.surface.point(Point2::new(u, vm)).x;
+        let [mut a, mut b] = self.u;
+        let rising = at(b) > at(a);
+        for _ in 0..80 {
+            let m = 0.5 * (a + b);
+            if (at(m) < x) == rising {
+                a = m;
+            } else {
+                b = m;
+            }
+        }
+        0.5 * (a + b)
+    }
+
+    /// The area between the section in the plane `x` and the corner `(y, z) = (0, 10)`, and
+    /// the section's length; every sample in that plane.
+    fn area_at(&self, x: f64) -> (f64, f64) {
+        let u = self.u_at(x);
+        let pts: Vec<Point3> = (0..=SAMPLES)
+            .map(|k| {
+                let t = k as f64 / SAMPLES as f64;
+                let v = self.v[0] + (self.v[1] - self.v[0]) * t;
+                self.surface.point(Point2::new(u, v))
+            })
+            .collect();
+        let mut ring = vec![(0.0, 10.0)];
+        let mut length = 0.0;
+        for (k, q) in pts.iter().enumerate() {
+            assert!(
+                (q.x - x).abs() < 1e-6,
+                "a section off its plane: {q:?} at {x}"
+            );
+            ring.push((q.y, q.z));
+            if k > 0 {
+                length += (*q - pts[k - 1]).length();
+            }
+        }
+        let mut twice = 0.0;
+        for k in 0..ring.len() {
+            let (a, b) = (ring[k], ring[(k + 1) % ring.len()]);
+            twice += a.0 * b.1 - b.0 * a.1;
+        }
+        (0.5 * twice.abs(), length)
+    }
+
+    /// Each section's area at `x = 0.5 .. 9.5` against `want(x)`, within the net's bound
+    /// times the section's length and the samples' chord error; the three-point Gauss
+    /// volume over the edge against `volume`.
+    fn holds(&self, want: impl Fn(f64) -> f64, volume: f64) {
+        for k in 0..10 {
+            let x = 0.5 + f64::from(k);
+            let (a, len) = self.area_at(x);
+            let room = self.bound * len + CHORD;
+            assert!(
+                (a - want(x)).abs() <= room,
+                "area {a} at x = {x}, want {} within {room}",
+                want(x)
+            );
+        }
+        let g = 0.6_f64.sqrt();
+        let (mut got, mut room) = (0.0, 0.0);
+        for (s, w) in [(-g, 5.0 / 9.0), (0.0, 8.0 / 9.0), (g, 5.0 / 9.0)] {
+            let (a, len) = self.area_at(5.0 + 5.0 * s);
+            got += 5.0 * w * a;
+            room += 5.0 * w * (self.bound * len + CHORD);
+        }
+        assert!(
+            (got - volume).abs() <= room,
+            "volume {got}, want {volume} within {room}"
+        );
+    }
+}
+
+const CIRCLE: f64 = 1.0 - FRAC_PI_4;
+
+fn law(measure: Measure, values: &[f64], from: VertexId) -> Size {
+    let v: Vec<Length> = values.iter().map(|&x| mm(x)).collect();
+    Size::Law(EdgeLaw::new(measure, &v, from).unwrap())
+}
+
+fn ask(size: Size, section: Section) -> BlendAsk {
+    let (e, _) = top_front(&block());
+    BlendAsk {
+        edges: vec![e],
+        size,
+        section,
+    }
+}
+
+#[test]
+fn a_linear_radius_law_removes_its_closed_form() {
+    let v0 = top_front(&block()).1;
+    for (r0, r1) in [(1.0, 2.0), (2.0, 1.0), (1.5, 1.5)] {
+        let m = made_face(ask(law(Measure::Radius, &[r0, r1], v0), Section::Circle));
+        let r = |x: f64| r0 + (r1 - r0) * x / 10.0;
+        m.holds(
+            |x| CIRCLE * r(x) * r(x),
+            CIRCLE * 10.0 * (r0 * r0 + r0 * r1 + r1 * r1) / 3.0,
+        );
+    }
+}
+
+#[test]
+fn a_cubic_law_runs_its_bernstein_values() {
+    // each section's area reads the law back: r(x)^2 (1 - π/4)
+    let v0 = top_front(&block()).1;
+    let b = [1.0, 2.0, 0.8, 1.5];
+    let m = made_face(ask(law(Measure::Radius, &b, v0), Section::Circle));
+    let r = |x: f64| {
+        let s = x / 10.0;
+        let t = 1.0 - s;
+        b[0] * t * t * t + 3.0 * b[1] * s * t * t + 3.0 * b[2] * s * s * t + b[3] * s * s * s
+    };
+    for k in 0..10 {
+        let x = 0.5 + f64::from(k);
+        let (a, len) = m.area_at(x);
+        let want = CIRCLE * r(x) * r(x);
+        assert!(
+            (a - want).abs() <= m.bound * len + CHORD,
+            "{a} at {x}, want {want}"
+        );
+    }
+}
+
+#[test]
+fn a_chord_width_law_is_the_radius_law_over_root_two() {
+    let v0 = top_front(&block()).1;
+    let (w0, w1) = (2.0, 3.0);
+    let m = made_face(ask(
+        law(Measure::ChordWidth, &[w0, w1], v0),
+        Section::Circle,
+    ));
+    let (r0, r1) = (w0 / SQRT_2, w1 / SQRT_2);
+    let r = |x: f64| r0 + (r1 - r0) * x / 10.0;
+    m.holds(
+        |x| CIRCLE * r(x) * r(x),
+        CIRCLE * 10.0 * (r0 * r0 + r0 * r1 + r1 * r1) / 3.0,
+    );
+}
+
+fn size_cause(err: InsertError) -> SizeError {
+    match err {
+        InsertError::Plan(PlanError::Trace {
+            cause: TraceError::Size { cause, .. },
+            ..
+        }) => cause,
+        other => panic!("not a size refusal: {other:?}"),
+    }
+}
+
+#[test]
+fn a_law_that_falls_to_zero_past_the_edge_is_marched_only_where_it_holds() {
+    // positive along the edge, but the line runs below zero within the reach past x = 0: the
+    // march stops short of that, and the sections still read the law back
+    let v0 = top_front(&block()).1;
+    let (r0, r1) = (0.2, 3.0);
+    let m = made_face(ask(law(Measure::Radius, &[r0, r1], v0), Section::Circle));
+    let r = |x: f64| r0 + (r1 - r0) * x / 10.0;
+    m.holds(
+        |x| CIRCLE * r(x) * r(x),
+        CIRCLE * 10.0 * (r0 * r0 + r0 * r1 + r1 * r1) / 3.0,
+    );
+}
+
+#[test]
+fn a_law_off_the_edge_is_refused_by_name() {
+    let body = block();
+    let far = body
+        .vertices()
+        .find(|v| (v.point() - Point3::new(10.0, 10.0, 0.0)).length() < 1e-9)
+        .unwrap()
+        .id();
+    let err = run(
+        &body,
+        &[ask(law(Measure::Radius, &[1.0, 2.0], far), Section::Circle)],
+    )
+    .unwrap_err();
+    assert_eq!(size_cause(err).name(), "size_law_not_on_edge");
+}
+
+#[test]
+fn an_equal_area_smooth_section_removes_the_circles_area() {
+    let r = 1.5;
+    for order in [SmoothOrder::G2, SmoothOrder::G3, SmoothOrder::G4] {
+        let section = Section::Smooth {
+            order,
+            fullness: Fullness::EqualArea,
+        };
+        let m = made_face(ask(Size::Radius(mm(r)), section));
+        m.holds(|_| CIRCLE * r * r, CIRCLE * r * r * 10.0);
+    }
+}
+
+#[test]
+fn a_parabola_removes_a_third_of_its_triangle_and_rho_root_two_less_one_the_circle() {
+    let r = 1.5;
+    for (rho, area) in [(0.5, r * r / 6.0), (SQRT_2 - 1.0, CIRCLE * r * r)] {
+        let m = made_face(ask(
+            Size::Radius(mm(r)),
+            Section::Conic(Rho::new(rho).unwrap()),
+        ));
+        m.holds(|_| area, area * 10.0);
+    }
+}
+
+/// A Gⁿ section meets each support with contact of order n + 1 at least; between two planes
+/// the section's own curvature terms vanish at the foot too, and the contact is n + 2 (as the
+/// section's own test in scx-surface measures on the bare section).
+#[test]
+fn a_smooth_section_meets_its_planes_with_contact_of_order_n_plus_two() {
+    let r = 2.0;
+    for (order, n) in [
+        (SmoothOrder::G2, 2),
+        (SmoothOrder::G3, 3),
+        (SmoothOrder::G4, 4),
+    ] {
+        let section = Section::Smooth {
+            order,
+            fullness: Fullness::EqualArea,
+        };
+        let m = made_face(ask(Size::Radius(mm(r)), section));
+        let u = m.u_at(5.0);
+        let at = |v: f64| m.surface.point(Point2::new(u, v));
+        for (end, other) in [(m.v[0], m.v[1]), (m.v[1], m.v[0])] {
+            let foot = at(end);
+            // (along the plane, off the plane) from the foot
+            let split = |q: Point3| {
+                if (foot.z - 10.0).abs() < 1e-7 {
+                    ((q.y - foot.y).abs(), (q.z - 10.0).abs())
+                } else {
+                    assert!(foot.y.abs() < 1e-7, "a foot off both planes: {foot:?}");
+                    ((q.z - foot.z).abs(), q.y.abs())
+                }
+            };
+            // the slope of log(off) against log(along) between two points near the foot
+            let pt = |tau: f64| split(at(end + (other - end) * tau));
+            let (s1, d1) = pt(0.01);
+            let (s2, d2) = pt(0.02);
+            let slope = fmath::ln(d2 / d1) / fmath::ln(s2 / s1);
+            let want = f64::from(n + 2);
+            assert!(
+                (slope - want).abs() < 0.15,
+                "{order:?}: off ~ along^{slope}, want {want} ({s1}, {d1}; {s2}, {d2})"
+            );
+        }
+    }
+}

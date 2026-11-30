@@ -17,6 +17,8 @@ scx-make = { path = "../scx-make" }
 scx-nurbs = { path = "../scx-nurbs" }
 scx-nurbs-surface = { path = "../scx-nurbs-surface" }
 scx-num = { path = "../scx-num" }
+# An extended plane face's loops are checked for crossings as a region (LO8).
+scx-planar = { path = "../scx-planar" }
 # The closed-form intersections a replaced face's new edges come from (LO3).
 scx-ssi = { path = "../scx-ssi" }
 scx-surface = { path = "../scx-surface" }
@@ -26,7 +28,6 @@ scx-surface = { path = "../scx-surface" }
 scx-boolean = { path = "../scx-boolean" }
 scx-check = { path = "../scx-check" }
 scx-mass = { path = "../scx-mass" }
-scx-planar = { path = "../scx-planar" }
 scx-record = { path = "../scx-record" }
 
 [lints]

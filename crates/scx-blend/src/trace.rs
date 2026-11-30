@@ -19,11 +19,13 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::blend::{
-    Blend, ExactRound, RailKnot, RailSpan, Section, Side, Size, Station, Support, rail_curve,
+    Blend, ExactRound, Law, Measure, RailKnot, RailSpan, Section, Side, Station, Support,
+    rail_curve,
 };
 
 use crate::TraceError;
 use crate::chain::{Chain, ROUNDING, curve_of, decide_sides, read};
+use crate::size::{Size, SizeError};
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 
@@ -155,7 +157,7 @@ impl Trace {
     }
 }
 
-/// The constant-size round of `radius` and `section` along `chain` of `body`, its rails
+/// The round or chamfer of `size` and `section` along `chain` of `body`, its rails
 /// within about `tolerance` of the exact feet (the crate docs). Each work unit is one
 /// station, one rail knot, one span (two) or one cell.
 ///
@@ -164,11 +166,11 @@ impl Trace {
 /// The [`TraceError`] causes: the knife-edge rule's ([`TraceError::Smooth`],
 /// [`TraceError::Osculating`], [`TraceError::KnifeEdge`]), a first foot outside its face or
 /// on another root, a station or span along an edge not certified (never retried with a
-/// smaller step), the blend definition's, the budget's and the stop's.
+/// smaller step), the size's at the edge ([`TraceError::Size`]), the blend definition's, the budget's and the stop's.
 pub fn trace(
     body: &Brep,
     chain: &Chain,
-    radius: Length,
+    size: Size,
     section: Section,
     tolerance: Length,
     budget: &mut Budget,
@@ -196,7 +198,7 @@ pub fn trace(
             body,
             link.edge(),
             joins,
-            radius,
+            size,
             section,
             tolerance.mm(),
             budget,
@@ -204,6 +206,68 @@ pub fn trace(
         )?);
     }
     Ok(Trace { runs })
+}
+
+/// A law's certified range over the spine parameters `run`, refused unless above zero there
+/// ([`SizeError::LawNotPositive`]); its top as the largest offset and setback across a
+/// wedge of angle `wedge` (`crate::size`'s ball: `d = r / tan(a/2)`).
+fn law_top(law: Law, e: EdgeId, run: [f64; 2], wedge: f64) -> Result<[f64; 2], TraceError> {
+    let range = law.range(run[0], run[1]).ok_or(TraceError::Size {
+        edge: e,
+        cause: SizeError::LawNotPositive {
+            edge: e,
+            low: f64::NAN,
+        },
+    })?;
+    if !(range.lo > 0.0) {
+        return Err(TraceError::Size {
+            edge: e,
+            cause: SizeError::LawNotPositive {
+                edge: e,
+                low: range.lo,
+            },
+        });
+    }
+    let half_tan = fmath::tan(0.5 * wedge);
+    let r = match law.measure() {
+        Measure::Radius => range.hi,
+        Measure::ChordWidth => range.hi / (2.0 * fmath::sin(0.5 * wedge)) * half_tan,
+    };
+    Ok([r, r / half_tan])
+}
+
+/// The low end of a law's certified range over the edge's parameters `run`, refused unless
+/// above zero ([`SizeError::LawNotPositive`]).
+fn law_low(law: Law, e: EdgeId, run: [f64; 2]) -> Result<f64, TraceError> {
+    let lo = law.range(run[0], run[1]).map_or(f64::NAN, |r| r.lo);
+    if lo > 0.0 {
+        Ok(lo)
+    } else {
+        Err(TraceError::Size {
+            edge: e,
+            cause: SizeError::LawNotPositive { edge: e, low: lo },
+        })
+    }
+}
+
+/// The furthest parameter from the edge's end `end` towards `limit` over which the law's
+/// certified range stays above `floor`: `limit` itself where it does, else bisected (40
+/// steps, each one [`Law::range`]) to the last certified parameter.
+fn law_held(law: Law, end: f64, limit: f64, floor: f64) -> f64 {
+    let holds = |t: f64| law.range(end, t).is_some_and(|r| r.lo > floor);
+    if holds(limit) {
+        return limit;
+    }
+    let (mut good, mut bad) = (end, limit);
+    for _ in 0..40 {
+        let mid = 0.5 * (good + bad);
+        if holds(mid) {
+            good = mid;
+        } else {
+            bad = mid;
+        }
+    }
+    good
 }
 
 /// One edge's leg in one direction: its spans in march order, each rail's exit, and the
@@ -229,7 +293,7 @@ fn run(
     body: &Brep,
     e: EdgeId,
     joins: [Option<VertexId>; 2],
-    radius: Length,
+    asked: Size,
     section: Section,
     tol: f64,
     budget: &mut Budget,
@@ -237,21 +301,45 @@ fn run(
 ) -> Result<Run, TraceError> {
     let (curve, [ta, tb]) = curve_of(body, e)?;
     let tm = 0.5 * (ta + tb);
-    let r = radius.mm();
     let reading = read(body, e, tm, budget, stop)?;
-    let (sides, cusp) = decide_sides(body, e, &reading, r)?;
+    let (sides, cusp) = decide_sides(body, e, &reading, asked.scale().mm())?;
     if cusp {
         return Err(TraceError::KnifeEdge { edge: e });
     }
-    // the wedge the ball sits in: its feet `r / tan(theta / 2)` from the edge
+    // the wedge the ball sits in, read at the edge's middle; the size there (crate::size):
+    // the centre's offsets off each face and its feet's setbacks back from the edge
     let [b0, b1] = reading.into;
     let theta = fmath::acos(b0.dot(b1).clamp(-1.0, 1.0));
-    let d = r / fmath::tan(0.5 * theta);
-    if !(d.is_finite() && d >= 0.0) {
+    let size_err = |cause| match cause {
+        SizeError::NoWedge { .. } => TraceError::KnifeEdge { edge: e },
+        cause => TraceError::Size { edge: e, cause },
+    };
+    // a law is mapped onto the edge and read at its middle; its reach is judged by the top
+    // of its certified range over the edge (the march's run is certified below)
+    let law = match asked {
+        Size::Law(l) => {
+            let ends = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?.ends();
+            Some(l.on(e, [ta, tb], ends).map_err(size_err)?)
+        }
+        _ => None,
+    };
+    let at = match law {
+        Some(l) => crate::size::law_at_wedge(l, e, tm, theta).map_err(size_err)?,
+        None => asked
+            .at_wedge(e, reading.faces, theta, section)
+            .map_err(size_err)?,
+    };
+    let [mut r_hi, mut d_hi] = [at.offsets, at.setbacks].map(|x| x[0].max(x[1]));
+    if let Some(l) = law {
+        let top = law_top(l, e, [ta, tb], theta)?;
+        r_hi = r_hi.max(top[0]);
+        d_hi = d_hi.max(top[1]);
+    }
+    if !(d_hi.is_finite() && at.setbacks.iter().all(|d| *d >= 0.0)) {
         return Err(TraceError::KnifeEdge { edge: e });
     }
     // WR-609: the trace reaches twice the feet's distance plus the radius past an open end
-    let reach = 2.0 * d + r;
+    let reach = 2.0 * d_hi + r_hi;
 
     let mut seeds = [Point2::ORIGIN; 2];
     let mut supports = Vec::with_capacity(2);
@@ -263,11 +351,12 @@ fn run(
             return Err(TraceError::RegionUnproved { face: *face_id });
         }
         let s = face.surface();
-        let at = reading.uv.get(k).copied().unwrap_or(Point2::ORIGIN);
+        let uv = reading.uv.get(k).copied().unwrap_or(Point2::ORIGIN);
         let w = reading.into.get(k).copied().unwrap_or(b0);
+        let d = at.setbacks.get(k).copied().unwrap_or(d_hi);
         budget.charge(1)?;
         let seed = s
-            .invert(reading.p + w * d, Some(at), None, budget, stop)
+            .invert(reading.p + w * d, Some(uv), None, budget, stop)
             .map_err(|_| TraceError::NoFoot {
                 edge: e,
                 face: *face_id,
@@ -282,8 +371,7 @@ fn run(
     }
     let [s0, s1] =
         <[Support; 2]>::try_from(supports).map_err(|_| TraceError::NotTwoFaces { edge: e })?;
-    let size = Size::Constant(radius);
-    let seed_blend = Blend::new([s0.clone(), s1.clone()], curve.clone(), size, section)
+    let seed_blend = Blend::new([s0.clone(), s1.clone()], curve.clone(), at.size, section)
         .map_err(|cause| TraceError::Blend { cause })?;
     let tracer = Tracer {
         body,
@@ -327,8 +415,19 @@ fn run(
         None => t + dir * closing.map_or_else(|| reach / speed(t), |c| c.min(reach / speed(t))),
     };
     let [start_join, end_join] = joins;
-    let fwd = tracer.march(&k0, 1.0, limit(end_join, tb, 1.0), budget, stop)?;
-    let bwd = tracer.march(&k0, -1.0, limit(start_join, ta, -1.0), budget, stop)?;
+    let mut lims = [limit(start_join, ta, -1.0), limit(end_join, tb, 1.0)];
+    if let Some(l) = law {
+        // past an open end the polynomial runs on and may fall to zero within the reach: each
+        // limit is drawn in to where the law stays, certified, above half its least value
+        // over the edge
+        let low = law_low(l, e, [ta, tb])?;
+        lims = [
+            law_held(l, ta, lims[0], 0.5 * low),
+            law_held(l, tb, lims[1], 0.5 * low),
+        ];
+    }
+    let fwd = tracer.march(&k0, 1.0, lims[1], budget, stop)?;
+    let bwd = tracer.march(&k0, -1.0, lims[0], budget, stop)?;
 
     let mut spans: Vec<RailSpan> = bwd.spans.iter().rev().copied().collect();
     spans.extend(fwd.spans.iter().copied());
@@ -372,7 +471,7 @@ fn run(
             Support::new(s1.shared().clone(), s1.side(), c1),
         ],
         curve.clone(),
-        size,
+        at.size,
         section,
     )
     .map_err(|cause| TraceError::Blend { cause })?;

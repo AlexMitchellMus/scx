@@ -468,8 +468,9 @@ pub(super) fn analyse(blend: &Blend) -> Option<Analysis> {
         .map(|(m, tr)| (Class::Line(m), tr))
         .or_else(|| circle_class(&reads, tol).map(|(m, tr)| (Class::Circle(m), tr)))
     {
-        let radius = radius(blend.size, traces, sides)?;
-        let seed = seed_centre(&reads, radius);
+        let radii = radii(blend.size, traces, sides)?;
+        let [radius, _] = radii;
+        let seed = seed_centre(&reads, radii);
         let seed = match class {
             Class::Line(m) => m.to2(seed),
             Class::Circle(m) => m.to2(seed),
@@ -477,8 +478,8 @@ pub(super) fn analyse(blend: &Blend) -> Option<Analysis> {
         };
         let [a, b] = traces;
         let centre = meet(
-            a.offset(r0.side * radius, tol)?,
-            b.offset(r1.side * radius, tol)?,
+            a.offset(r0.side * radii[0], tol)?,
+            b.offset(r1.side * radii[1], tol)?,
             tol,
         )
         .into_iter()
@@ -515,28 +516,32 @@ pub(super) fn analyse(blend: &Blend) -> Option<Analysis> {
     })
 }
 
-/// The ball's radius: the constant one, or a chord width's where both sections are lines
-/// (`w / |m_0 - m_1|`, the same at every station).
-fn radius(size: Size, traces: [Trace; 2], sides: [Side; 2]) -> Option<f64> {
+/// How far the centre stands off each support: the constant radius twice, a chord width's
+/// where both sections are lines (`w / |m_0 - m_1|`, the same at every station), or the
+/// two offsets; `None` for a law.
+fn radii(size: Size, traces: [Trace; 2], sides: [Side; 2]) -> Option<[f64; 2]> {
     match size {
-        Size::Constant(r) => Some(r.mm()),
+        Size::Constant(r) => Some([r.mm(); 2]),
+        Size::Offsets([a, b]) => Some([a.mm(), b.mm()]),
+        // a law's round is no analytic surface: the net's
+        Size::Law(_) => None,
         Size::ChordWidth(w) => {
             let [Trace::Line { n, .. }, Trace::Line { n: m, .. }] = traces else {
                 return None;
             };
             let [s0, s1] = sides;
             let gap = (n * s0.sign() - m * s1.sign()).length();
-            (gap > ROUNDING).then(|| w.mm() / gap)
+            (gap > ROUNDING).then(|| [w.mm() / gap; 2])
         }
     }
 }
 
 /// The mean of the supports' points moved `r` towards the ball: near the centre the rails
 /// seed.
-fn seed_centre(reads: &[Read; 2], r: f64) -> Point3 {
+fn seed_centre(reads: &[Read; 2], r: [f64; 2]) -> Point3 {
     let [a, b] = reads;
-    let pa = a.p + a.n * (a.side * r);
-    let pb = b.p + b.n * (b.side * r);
+    let pa = a.p + a.n * (a.side * r[0]);
+    let pb = b.p + b.n * (b.side * r[1]);
     pa + (pb - pa) * 0.5
 }
 

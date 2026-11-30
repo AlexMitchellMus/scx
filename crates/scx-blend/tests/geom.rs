@@ -18,7 +18,7 @@
 
 use std::sync::Arc;
 
-use scx_blend::{BlendAsk, BlendFace, FaceEnd, GeomError, Plan, Rib, faces, plan};
+use scx_blend::{BlendAsk, BlendFace, FaceEnd, GeomError, Plan, Rib, Size, faces, plan};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
@@ -29,7 +29,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::blend::{ExactRound, Rho, Section};
+use scx_surface::blend::{ExactRound, NetFit, Rho, Section};
 use scx_surface::{NetProof, Surface};
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
@@ -120,7 +120,7 @@ fn plan_with(body: &Brep, edges: Vec<EdgeId>, r: f64, section: Section) -> Plan 
     let mut budget = Budget::new(10_000_000);
     let ask = BlendAsk {
         edges,
-        radius: mm(r),
+        size: Size::Radius(mm(r)),
         section,
     };
     plan(body, &[ask], mm(TOL), &mut budget, &Stop::new()).unwrap()
@@ -128,7 +128,15 @@ fn plan_with(body: &Brep, edges: Vec<EdgeId>, r: f64, section: Section) -> Plan 
 
 fn faces_of(body: &Brep, plan: &Plan, chain: usize) -> Result<Vec<BlendFace>, GeomError> {
     let mut budget = Budget::new(10_000_000);
-    faces(body, plan, chain, mm(TOL), &mut budget, &Stop::new())
+    faces(
+        body,
+        plan,
+        chain,
+        mm(TOL),
+        NetFit::Exact,
+        &mut budget,
+        &Stop::new(),
+    )
 }
 
 fn samples(over: Extent1d) -> impl Iterator<Item = f64> {
@@ -510,14 +518,79 @@ fn bad_reads_are_named() {
         GeomError::NoChain { chain: 1 }
     );
     let mut budget = Budget::new(1_000_000);
-    let err = faces(&body, &plan, 0, mm(0.0), &mut budget, &Stop::new()).unwrap_err();
+    let err = faces(
+        &body,
+        &plan,
+        0,
+        mm(0.0),
+        NetFit::Exact,
+        &mut budget,
+        &Stop::new(),
+    )
+    .unwrap_err();
     assert_eq!(err, GeomError::Tolerance);
     let mut budget = Budget::new(0);
-    let err = faces(&body, &plan, 0, mm(TOL), &mut budget, &Stop::new()).unwrap_err();
+    let err = faces(
+        &body,
+        &plan,
+        0,
+        mm(TOL),
+        NetFit::Exact,
+        &mut budget,
+        &Stop::new(),
+    )
+    .unwrap_err();
     assert!(matches!(err, GeomError::Exhausted(_)), "{err:?}");
     let stop = Stop::new();
     stop.set();
     let mut budget = Budget::new(1_000_000);
-    let err = faces(&body, &plan, 0, mm(TOL), &mut budget, &stop).unwrap_err();
+    let err = faces(&body, &plan, 0, mm(TOL), NetFit::Exact, &mut budget, &stop).unwrap_err();
     assert_eq!(err, GeomError::Stopped);
+}
+
+/// Row BL26: the fit is the caller's choice and nothing retries. A conic round's net is
+/// certified within the fit's stated bound under reduce and taper; a Gⁿ round answers by name
+/// (62 F16) under either, and builds under exact.
+#[test]
+fn fit_modes_pass_to_the_net_and_a_smooth_round_answers_by_name() {
+    use scx_surface::blend::{Fullness, NetError, SmoothOrder};
+    let body = block();
+    let e = edge_at(&body, p(5.0, 0.0, 10.0));
+    let rho = Rho::new(0.5).unwrap();
+    let plan = plan_with(&body, vec![e], 1.0, Section::Conic(rho));
+    let loose = 1e-4;
+    for fit in [
+        NetFit::Reduce { bound: loose },
+        NetFit::Taper { bound: loose },
+    ] {
+        let mut budget = Budget::new(10_000_000);
+        let got = faces(&body, &plan, 0, mm(TOL), fit, &mut budget, &Stop::new()).unwrap();
+        let Some(NetProof::Certified { bound }) = got[0].proof() else {
+            panic!("certified: {:?}", got[0].proof());
+        };
+        assert!(bound <= loose, "{fit:?}: {bound}");
+    }
+    let g2 = Section::Smooth {
+        order: SmoothOrder::G2,
+        fullness: Fullness::EqualArea,
+    };
+    let plan = plan_with(&body, vec![e], 1.0, g2);
+    faces_of(&body, &plan, 0).unwrap();
+    for fit in [
+        NetFit::Reduce { bound: loose },
+        NetFit::Taper { bound: loose },
+    ] {
+        let mut budget = Budget::new(10_000_000);
+        let err = faces(&body, &plan, 0, mm(TOL), fit, &mut budget, &Stop::new()).unwrap_err();
+        let GeomError::Net { cause, .. } = err else {
+            panic!("{err:?}");
+        };
+        assert_eq!(
+            cause,
+            NetError::ContactNeedsExact {
+                fit,
+                order: SmoothOrder::G2
+            }
+        );
+    }
 }

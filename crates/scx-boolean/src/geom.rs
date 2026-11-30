@@ -2,11 +2,14 @@
 //! The operands as sides, coincidence, and the two feet every test uses.
 
 use scx_brep::{Brep, Edge, EdgeShape, Entity, Face, Operand, UvSide};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Recorded;
+use scx_num::extent1d::Extent1d;
 use scx_num::units::{Accuracy, coincident};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
+use scx_nurbs::NurbsCurve;
 
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 
@@ -120,16 +123,28 @@ pub(crate) fn face_foot(
 /// The foot of `p` on `edge` of `side` inside its interval: its parameter, point and
 /// distance; `None` for a collapsed edge or a foot outside the interval (the nearest point
 /// is then an end, which the vertex tests cover). One unit.
+///
+/// A NURBS edge (a traced intersection, which has no inversion yet) is `None` when its
+/// control hull over the interval lies farther than `reach` from `p`: the curve lies in
+/// it, so no foot is within `reach`. A NURBS edge nearer than that is refused. The edge's
+/// box alone would refuse a point far from a planar curve whose box is fat in a tilted
+/// frame (BO-tilt, 81 §34).
 pub(crate) fn edge_foot(
     edge: Edge<'_>,
     side: Side,
     p: Point3,
+    reach: f64,
     budget: &mut Budget,
 ) -> Result<Option<(f64, Point3, f64)>, BooleanError> {
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return Ok(None);
     };
     budget.charge(1)?;
+    if let Curve::Nurbs(n) = curve
+        && hull_beyond(n, *interval, p, reach)
+    {
+        return Ok(None);
+    }
     let inv = curve.invert(p, Some(interval)).map_err(|_| {
         BooleanError::Unsupported(BooleanUnsupported::Nurbs {
             operand: side.operand(),
@@ -140,4 +155,47 @@ pub(crate) fn edge_foot(
         let f = inv.foot();
         (f.at, f.point, f.distance)
     }))
+}
+
+/// Whether every span of `n` over `interval` has its control points' box farther than
+/// `reach` from `p` (a rational curve's weights are positive, so each span lies in its
+/// points' hull). `false` when `interval` runs past the knots' domain, where the end
+/// pieces continue beyond the hull.
+fn hull_beyond(n: &NurbsCurve<3>, interval: Extent1d, p: Point3, reach: f64) -> bool {
+    let domain = n.domain();
+    if interval.min() < domain.min() || interval.max() > domain.max() {
+        return false;
+    }
+    let (deg, knots, points) = (n.degree(), n.knots(), n.points());
+    let q = [p.x, p.y, p.z];
+    (deg..points.len()).all(|j| {
+        let (Some(&k0), Some(&k1)) = (knots.get(j), knots.get(j + 1)) else {
+            return false;
+        };
+        if k1 <= k0 || k1 < interval.min() || k0 > interval.max() {
+            return true;
+        }
+        let Some(span) = points.get(j - deg..=j) else {
+            return false;
+        };
+        let (lo, hi) = span.iter().fold(
+            ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]),
+            |(mut lo, mut hi), c| {
+                for ((l, h), &x) in lo.iter_mut().zip(hi.iter_mut()).zip(c) {
+                    *l = l.min(x);
+                    *h = h.max(x);
+                }
+                (lo, hi)
+            },
+        );
+        let gap2: f64 = q
+            .iter()
+            .zip(lo.iter().zip(&hi))
+            .map(|(&x, (&l, &h))| {
+                let g = (l - x).max(x - h).max(0.0);
+                g * g
+            })
+            .sum();
+        gap2 > reach * reach
+    })
 }

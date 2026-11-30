@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! B-spline curves and surfaces on read (SP5, research 74 §66). Bodies with freeform faces
+//! B-spline curves and surfaces on read (SP5, research 74 §67). Bodies with freeform faces
 //! (lofts, whose walls are B-spline surfaces and whose side edges are B-spline curves) are
 //! written by the SP3 writer and read back. The truths: each B-spline curve and surface is
 //! built equal to the written control net (degree, knots, points, weights); the volume is the

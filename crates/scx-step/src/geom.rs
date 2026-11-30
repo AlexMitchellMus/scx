@@ -4,7 +4,7 @@
 //!
 //! A B-spline surface goes through `scx_surface::recognize` over its whole domain and is a
 //! quadric only where that proves it within the body's allowance (`SP2b`, 74 §38); otherwise
-//! it is the `Surface::Nurbs` the file writes, its net unchanged (`SP5`, 74 §66). A
+//! it is the `Surface::Nurbs` the file writes, its net unchanged (`SP5`, 74 §67). A
 //! `B_SPLINE_CURVE_WITH_KNOTS` is the `Curve::Nurbs` of its net and a `POLYLINE` the degree-1
 //! spline through its points. A cone or torus whose written sizes the kinds refuse goes
 //! through `recognize_written`. Every other kind is a typed [`Waits`](crate::Waits). A
@@ -532,7 +532,7 @@ mod tests {
         }
     }
 
-    /// SP5 (74 §66): a B-spline no quadric fits within the allowance is the surface the file
+    /// SP5 (74 §67): a B-spline no quadric fits within the allowance is the surface the file
     /// writes, its net unchanged; within the allowance it is the quadric (`SP2b`).
     #[test]
     fn a_bspline_beyond_coincidence_with_a_quadric_is_the_written_surface() {

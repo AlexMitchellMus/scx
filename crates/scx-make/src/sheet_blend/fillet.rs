@@ -26,7 +26,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::blend::{Blend, ExactRound, Section, Side, Size, SmoothOrder, Support};
+use scx_surface::blend::{Blend, ExactRound, NetFit, Section, Side, Size, SmoothOrder, Support};
 use scx_surface::{
     BlendSurface, Cylinder, Definition, NetProof, Procedural, Sphere, Surface, Torus,
 };
@@ -865,7 +865,13 @@ fn rolling_face(
         )));
     }
     let net = blend
-        .to_nurbs(across.interval, res, &mut Budget::unlimited(), &Stop::new())
+        .to_nurbs(
+            across.interval,
+            res,
+            NetFit::Exact,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
         .map_err(SheetBlendError::Net)?;
     let mut surface = BlendSurface::from(net.clone());
     let mid = {

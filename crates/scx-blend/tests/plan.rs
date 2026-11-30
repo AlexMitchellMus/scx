@@ -12,7 +12,8 @@
 )]
 
 use scx_blend::{
-    Bend, BlendAsk, CornerKind, EndKind, JoinKind, Overflow, Plan, PlanError, TraceError, plan,
+    Bend, BlendAsk, CornerKind, EndKind, JoinKind, Overflow, Plan, PlanError, Size, TraceError,
+    plan,
 };
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, VertexId};
 use scx_num::budget::{Budget, Stop};
@@ -111,7 +112,7 @@ fn p(x: f64, y: f64, z: f64) -> Point3 {
 fn ask(edges: Vec<EdgeId>, r: f64) -> BlendAsk {
     BlendAsk {
         edges,
-        radius: mm(r),
+        size: Size::Radius(mm(r)),
         section: Section::Circle,
     }
 }

@@ -407,7 +407,7 @@ fn ve(
     {
         return Ok(None);
     }
-    let Some((t, foot, d)) = edge_foot(ed, side.other(), p, budget)? else {
+    let Some((t, foot, d)) = edge_foot(ed, side.other(), p, reach, budget)? else {
         return Ok(None);
     };
     Ok((d <= reach).then(|| {
@@ -557,7 +557,12 @@ fn ef(
                 contact,
             } => {
                 let s = fc.contains_uv(uv).ok_or_else(|| undecided(fc, fside, f))?;
-                if s == UvSide::Outside {
+                // The boundary first, as stage 4 places a sample (`faceface::place`): a
+                // point within coincidence of a boundary edge or vertex is on it, whatever
+                // the rounding of the uv test says. A crossing at a face's rim in a tilted
+                // frame reads a hair outside the region and was dropped (BO-tilt, 81 §34).
+                let near = boundary_near(ops, touched, fside, f, point, acc, budget)?;
+                if s == UvSide::Outside && matches!(near, Near::Clear) {
                     continue;
                 }
                 let tangent = contact == HitContact::Tangent;
@@ -565,7 +570,7 @@ fn ef(
                     on: On::Edge { edge: e, t },
                     point,
                 };
-                match boundary_near(ops, touched, fside, f, point, acc, budget)? {
+                match near {
                     Near::Vertex => {}
                     Near::Edges(near) => {
                         contacts.extend(near.into_iter().map(|(edge, t2, foot, r)| {
@@ -645,7 +650,7 @@ fn boundary_near(
         {
             continue;
         }
-        if let Some((t, foot, d)) = edge_foot(ed, side, p, budget)?
+        if let Some((t, foot, d)) = edge_foot(ed, side, p, reach, budget)?
             && d <= reach
         {
             near.push((ed.id(), t, foot, reach));

@@ -1204,7 +1204,7 @@ fn a_cylinder_written_as_a_bspline_is_built_as_the_cylinder() {
 /// A B-spline moved off the cylinder past the stated uncertainty is built as its own net
 /// (SP5; the net itself is checked in geom.rs's unit tests), never the cylinder. Its edges,
 /// the cylinder's circles, then lie off it past the zone: no fit of an off-surface edge is
-/// certified yet, so the build waits for the fitter by name (74 §66) rather than run it.
+/// certified yet, so the build waits for the fitter by name (74 §67) rather than run it.
 #[test]
 fn a_bspline_beyond_coincidence_with_a_cylinder_is_its_net_not_the_cylinder() {
     // The control point moved 0.05 mm against a stated uncertainty of 1e-7.
@@ -1227,7 +1227,7 @@ fn a_bspline_beyond_coincidence_with_a_cylinder_is_its_net_not_the_cylinder() {
     assert!(b.recognized[0].deviation.mm() <= 1e-7);
 }
 
-/// SP5 (74 §66): the cylinder of `cylinder` (radius 5 about (1, 2), 0 to 10 high) with each
+/// SP5 (74 §67): the cylinder of `cylinder` (radius 5 about (1, 2), 0 to 10 high) with each
 /// circle written as the rational quadratic B-spline of the circle (nine points, closed,
 /// from the seam's corner counter-clockwise): each circle edge is its written spline, whole
 /// from its one vertex. The cylinder and the caps have charts, so its pcurves are the
@@ -1327,7 +1327,7 @@ fn a_cylinder_with_spline_circles_is_built_on_its_charts() {
     );
 }
 
-/// SP5 (74 §66): a sheet on the saddle `z = x y` over the unit square, written as the
+/// SP5 (74 §67): a sheet on the saddle `z = x y` over the unit square, written as the
 /// bilinear B-spline of its corners (no quadric), bounded by its four sides. The side at
 /// `x = 1` is written as a quadratic B-spline of that line whose parameter runs unevenly
 /// (its middle point a tenth of the way along), so its pcurve is no uv line and the step-5
