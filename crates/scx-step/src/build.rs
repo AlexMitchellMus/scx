@@ -55,6 +55,8 @@ use scx_surface::{Aim, Bracket, GapError, Surface, curve_surface_gap, vertex_cur
 use crate::geom::{self, NotMade};
 use crate::import::{BuildError, Built, GeomCause, Import, Note, Recognition, Unbuilt, Waits};
 use crate::skeleton::{boolean, get, reference, refs, wrong};
+mod seam;
+
 use crate::{
     GapKind, ImportedBody, Raise, ReadOptions, ShellRole, SolidOrSheet, StepError, Uncertainty,
     read,
@@ -89,6 +91,8 @@ struct EdgeIn {
     curve: Curve,
     interval: Extent1d,
     ends: [VertexId; 2],
+    /// Whether it is (a piece of) the file's edge; a seam the build adds is not.
+    file: bool,
 }
 
 /// A face as the build holds it.
@@ -106,6 +110,9 @@ struct FaceIn {
     /// Its loops in the file's senses about the face's normal, the outer bound first, with
     /// a collapsed edge at each joint at a pole.
     loops: Vec<Vec<(EdgeId, Sense)>>,
+    /// The vertices of its `VERTEX_LOOP` bounds: each must be a pole of the surface, which
+    /// the seam pass ([`seam`]) takes into the loop it adds there.
+    points: Vec<VertexId>,
     id: Option<FaceId>,
 }
 
@@ -162,10 +169,12 @@ pub fn build(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Buil
                 budget: &mut recognition_budget,
                 stop: cx.stop,
             };
-            let f = b.face(plan.entity, plan.surface, plan.same_sense, k, &mut rec)?;
+            let f = b.face(plan, k, &mut rec)?;
             b.faces.push(f);
         }
     }
+    b.split_at_poles()?;
+    b.seams()?;
     let mut budget = cx.budget();
     b.gaps(&mut budget, cx.stop)?;
     let shells = b.shells()?;
@@ -188,7 +197,12 @@ pub fn build(ex: &Exchange, body: &ImportedBody, cx: &mut Cx<'_>) -> Result<Buil
             .iter()
             .filter_map(|f| f.id.map(|id| (f.entity, id)))
             .collect(),
-        edges: b.edges.iter().map(|e| (e.entity, e.id)).collect(),
+        edges: b
+            .edges
+            .iter()
+            .filter(|e| e.file)
+            .map(|e| (e.entity, e.id))
+            .collect(),
         vertices: b.vertices.iter().map(|&(s, v, _)| (s, v)).collect(),
     })
 }
@@ -315,20 +329,21 @@ impl Builder<'_> {
             curve,
             interval,
             ends,
+            file: true,
         });
         self.edge_at.insert(id, (eid, flipped));
         Ok((eid, flipped))
     }
 
-    /// A face's surface and loops, in the file's senses about the face's normal.
+    /// A face's surface and loops, in the file's senses about the face's normal (turned
+    /// where an `ORIENTED_FACE` reverses it).
     fn face(
         &mut self,
-        id: u64,
-        surface: u64,
-        same_sense: bool,
+        plan: &crate::FacePlan,
         shell: usize,
         rec: &mut geom::Recognize<'_>,
     ) -> Result<FaceIn> {
+        let (id, surface) = (plan.entity, plan.surface);
         let e = get(self.ex, id)?;
         let p = e
             .record("ADVANCED_FACE")
@@ -351,6 +366,7 @@ impl Builder<'_> {
         }
         let mut outer = None;
         let mut loops = Vec::with_capacity(bounds.len());
+        let mut points = Vec::new();
         for bid in bounds {
             let be = get(self.ex, bid)?;
             let (bp, is_outer) = if let Some(bp) = be.record("FACE_OUTER_BOUND") {
@@ -363,11 +379,11 @@ impl Builder<'_> {
             let lid = reference(bid, bp, 1)?;
             let orientation = boolean(bid, bp, 2)?;
             let le = get(self.ex, lid)?;
-            if le.record("VERTEX_LOOP").is_some() {
-                return Err(BuildError::Pending {
-                    entity: id,
-                    waits: Waits::VertexLoop,
-                });
+            if let Some(vp) = le.record("VERTEX_LOOP") {
+                // A point bound: the seam pass takes it where it is a pole.
+                let (v, _) = self.vertex(reference(lid, vp, 1)?)?;
+                points.push(v);
+                continue;
             }
             let lp = le
                 .record("EDGE_LOOP")
@@ -389,7 +405,9 @@ impl Builder<'_> {
                 let (edge, flipped) = self.edge(ec)?;
                 uses.push((edge, sense(along != flipped)));
             }
-            if !orientation {
+            if orientation == plan.reversed {
+                // `FACE_BOUND.orientation`, turned again by an `ORIENTED_FACE` that
+                // reverses the face (its bounds are `conditional_reverse`d).
                 uses = reversed(&uses);
             }
             if is_outer && outer.is_none() {
@@ -406,10 +424,11 @@ impl Builder<'_> {
             entity: id,
             shell,
             surface: surf,
-            natural: same_sense,
+            natural: plan.same_sense != plan.reversed,
             bounded,
             marked: outer.is_some(),
             loops,
+            points,
             id: None,
         })
     }
