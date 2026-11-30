@@ -166,6 +166,27 @@ impl Atom {
     pub fn polish(&self, q: &Self, at: Point2) -> Point2 {
         polish(self, q, at)
     }
+
+    /// The meet `at` polished, then moved to an end of either atom where that end lies
+    /// within `zone` of the other atom and so does the stretch between (its midpoint, to
+    /// half of `zone`): at the resolution the two are one point, and the end is already a
+    /// vertex. [`boolean`] places its meets so.
+    #[must_use]
+    pub fn settle(&self, q: &Self, at: Point2, zone: f64) -> Point2 {
+        to_end(self, q, polish(self, q, at), zone)
+    }
+
+    /// The ends of either atom that lie within `zone` of the other, between its ends: where
+    /// one curve ends on the other a rounding short of it, a place to cut both that the
+    /// crossings need not find. [`boolean`] cuts at them too.
+    #[must_use]
+    pub fn ends_on(&self, q: &Self, zone: f64) -> Vec<Point2> {
+        [(q, self.a), (q, self.b), (self, q.a), (self, q.b)]
+            .into_iter()
+            .filter(|&(atom, end)| lies_on(atom, end, zone))
+            .map(|(_, end)| end)
+            .collect()
+    }
 }
 
 /// A value for each operand.

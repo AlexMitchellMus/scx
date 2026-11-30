@@ -187,7 +187,7 @@ count of cells filled, as reported by the test harness's own `FaceCell` wrappers
     starts the longest tests first. The longest tests are split into tests of their own so the
     pool can spread them (XT2, 11-28, section 8.2); the one that now sets the time is
     `scx-mass`'s `widths_fall_to_the_floor`, a single call that runs to its cell cap (about 60 s).
-  - **Tier 2, CI:** every crate's tests (the algebra laws in full; the gate runs a sample, 8.5), the full difftest, every case at both worker counts, the
+  - **Tier 2, CI:** every crate's tests (the algebra laws in full; the gate runs a sample, 8.6), the full difftest, every case at both worker counts, the
     corpora, the work gate of section 7.
   - **Nightly:** property tests with thousands of cases from the same generators, random operation
     sequences, fuzzing, full audit of every certificate, coverage.
@@ -289,7 +289,30 @@ traced faces (8.3) or points judged in parallel inside a case.
 Reserving each part's eight threads keeps the runner from oversubscribing cores, but a part's few
 uneven cases leave most of those threads idle, and the binary's wall time rose to 1454 s. It is not set.
 
-### 8.5 The algebra sample (XT7, 11-30)
+### 8.5 Verified means a truth test, not the pin (ruled 11-30, TV1)
+
+Ruled by the owner 11-30; the measurements and task rows are in research 83.
+
+1. **The difftest stays as the edge-case net.** It keeps running alongside the truth tests,
+   because it reaches edge-case behaviours that are hard to capture or set up as explicit tests.
+   Every disagreement with the pin is investigated: the truth decides which side is right, and an
+   edge case it turns up becomes a truth test. Agreement with the pin is not evidence that scx is
+   right, and a difftest entry alone never closes a behaviour. Retiring it is a later decision,
+   not part of this rule.
+2. **A behaviour counts as verified only when a truth test checks it.** A truth test checks a
+   closed form, a higher-precision or exact reference, an invariant, a metamorphic relation or a
+   census. It builds and runs without the pin, in the scx crate or `scx-testkit`, never in
+   `scx-difftest`. It must not assert a number copied from the pin's output.
+3. **Truth oracles that live in the difftest move out.** `TruthDefect` judges, `pin_truths` and
+   `pin_geom_truths` count once they run in a native test (research 83, TV13). A `PinDefect`
+   entry counts only when its property check moves the same way.
+4. **Nothing may be C-pin at the switch.** In research 81's inventory, every C-pin row becomes
+   C-truth (a native truth test named and read), G, D or N before the switch. C-truth rows that
+   rest on a similarity guess are sorted (TV12) before they count.
+5. **New ports follow this from now on.** A port whose only check is a difftest entry is not done.
+
+
+### 8.6 The algebra sample (XT7, 11-30)
 
 The algebra laws take 9 to 10 minutes of wall time (8.4), so the pre-push gate runs a sample and CI
 runs the full sweep. `SCX_ALGEBRA_SAMPLE=1` (or `2`) in the environment of the algebra binary makes
