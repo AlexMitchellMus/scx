@@ -1457,7 +1457,8 @@ itself; same edits, same bytes.
   38 passed.
 - `cargo run -q -p xtask -- lint`: passed (37 crates in order).
 - No difftest (nothing compared to the pin); no wasm check (scx-num/algo/nurbs untouched).
-- `BR-then` (`Changes::then`) is not in this branch's base; nothing here depends on it.
+- Run again after merging main (which carries BR-then's `Changes::then`): same results. Nothing here
+  calls `then` except the fold test, which passes with the fix.
 
 ### Open
 
