@@ -3806,6 +3806,22 @@ work: the writer (SP3) is not built.
 rows are in it). The 20 P, 3 C-truth and 1 D rows were left, apart from the spot-check below. Every pin body was
 read to its head and assertions (the long ones to the lines that fix the case); the scx counterpart named for
 each verdict was read before the verdict, and every cited test name was checked to exist by script.
+## 29. TP-eval-blend as built (11-30)
+
+Seventh part of the 81 sort for `eval/` and the blend certificate files. Branch `tp-eval-blend`, 11-30. The
+section number is fixed by the coordinator.
+
+**Slice.** The G rows (and the C rows that were not yet C-truth) under `solidcore/crates/solidcore/src/eval/` and
+`src/blend/`: 99 G in `eval/` (`tests.rs` 37, `pcurve_tests.rs` 18, `hole_stacks_tests.rs` 14, `outline/pieces.rs` 8,
+`plan.rs` 5, `plan/partials.rs` 4, `normal_section.rs` 3, `plan/uv.rs` 3, `uv.rs` 2, `ruling/tests.rs` 2,
+`collapse/tests.rs` 2, `folded.rs` 1) and 62 G in `blend/` (`fillet_section/certificate.rs` 21, `station.rs` 9,
+`smooth_interior.rs` 5, `smooth_interior_plan.rs` 5, `recertify.rs` 4, `section.rs` 4, `setback_station.rs` 4,
+`identify_fillet.rs` 2, `tay.rs` 2, `definition_box.rs` 2, and one each in `continuation`, `definition`, `form`,
+`offset_box`). The 13 C-truth rows already in the slice (TP-curve-a, TP-surface-b, TV-checked) were left as
+they were. Every G row's pin body was read; each scx counterpart
+named was read before its verdict (83 §5). Blend work is active on another branch (BL8c): no `scx-blend` library
+code was touched, and the blend truth tests are in a new file in `scx-surface` (the crate that holds the blend
+definition, section and net, BL1 to BL3c).
 
 **Counts (MEASURED).**
 
@@ -4041,3 +4057,110 @@ rational source, the pin's is a quarter), and `with_no_direction_the_fit_is_appr
   bound. Next: TP-nurbs-b; `crv_offset` is step 10 (80 OF1-OF7).
 - The surface files (`nurbs_srf` 13, `b_spline_surface_n_lib` 8, `srf_tool` 3, `srf_adv` 2, `b_spline_surface` 1,
   `n_sided` 1): `scx-nurbs-surface` and `scx-surface`; TP-surface (a later "-c") or TP-nurbs-b.
+| all `eval/` rows (183), before | 99 | 25 | 11 | 26 | 22 |
+| all `eval/` rows, after | 3 | 62 | 32 | 61 | 25 |
+| all `blend/` rows (873), before | 62 | 38 | 2 | 78 | 693 |
+| all `blend/` rows, after | 0 | 44 | 8 | 103 | 718 |
+| the 161 G rows sorted, before | 161 | 0 | 0 | 0 | 0 |
+| the 161 G rows sorted, after | 3 | 43 | 27 | 60 | 28 |
+
+The 161 G rows went to P 43, C-truth 27, D 60, N 28, G 3. The 3 G rows are fitting rows with an owner (below).
+
+**Where the rows went.**
+- *P by an existing scx test (13 of the 43).* `hole_stacks_tests.rs` is `scx-bodyq/tests/recognize.rs` by name and by fixture
+  (a round hole, two halves, a boss, a slot, a countersink, stacks, slots on one line, the chain of slots, a bore
+  far along the axis): the file was ported whole into `scx-bodyq` and the name match had missed it. The cap on
+  faces (`MAX_FACES`) is the caller's `Budget` (D).
+- *C-truth (27).* Surface evaluation against exact references: `scx-nurbs-surface/src/eval.rs`
+  (`jet_is_the_exact_partials_to_order_four`, `point_is_the_exact_point`, `refusals`), `truth_tv14.rs` (the bilinear
+  saddle), `scx-surface/tests/truth.rs` (`jets_match_the_exact_nurbs`, `to_nurbs_is_on_the_quadric_and_keeps_uv`,
+  `to_nurbs_is_refused_with_kinds`, `poles_and_apex`, `normal_curvature_is_the_closed_forms`), the radial order of
+  fins (`scx-brep/tests/radial.rs`, `check/radial.rs`), `scx-mass` (a sphere's volume by face integrals), and the
+  blend's budget, area cells and closed-form stations.
+- *D (60).* The pin's `eval` form machinery that scx replaces by `Surface::to_nurbs(window)` (quarter-aligned
+  forms, label-to-form parameter maps, `tube_quarters`); the extents of faces (ruling, outline, collapse), read from
+  pcurves as `Face::uv_box`; the pin's pole reach (poles are exact in scx); a closed spline's period (04 11-27 SU7:
+  a closed written form becomes its analytic kind through `recognize`); the sampled-outline repairs (`round_conics`,
+  `conic_spans`, `meet_at_shared_ends`: scx images are exact conics); the pin's Gⁿ certificate internals
+  (`gn_enclose_over`, the end continuation of bounded nets, the try-chain, the halving budget, the incremental
+  evaluation, the extrapolated recertification); typed errors (01 §5).
+- *N (28).* Knot lines of NURBS supports (`Undecided::Break`, BL3, BL7n, BL8n: 6 rows) and a blend face's end ribs
+  on a NURBS support (BL8b: 1), the setback geometry (BL14a: 6), identify (BL19: 2), the smooth-interior correction
+  (10 rows, no task row yet), the curvature's change and rate along a normal section (1), the pole of a procedural
+  revolution in the loop writer (1), and the NURBS form of a conic arc (81 §13 N: 1).
+- *G (3), owner TP-curve-b (fitting).* `a_folded_pcurve_turns_with_its_edge_at_a_joint`,
+  `a_spline_edge_ending_on_a_closed_forms_seam_gets_the_segment_between_its_ends`,
+  `an_edge_is_fitted_to_its_own_tolerance`. The fitting writer (`Draft::fitted_loops`, D10's aim, 77 FT6) is built
+  and has tests on planes only. Each of the three needs a fitted pcurve on a cylinder or a sphere with a known lift.
+
+**Tests added (21, all pass, about 0.3 s of test time in debug in all).**
+- `scx-brep/tests/loops_tp.rs` (8): a seam used twice on a cylinder has its two pcurves exactly one period apart,
+  the loop closes, runs counter-clockwise and is one period by the wall's height; a seam from pole to pole on a sphere
+  (the two pole segments are whole turns, the loop is the whole domain); a torus cut along both seams is one period
+  by one; a lune between two meridians is the angle on the loop's left (a quarter, three quarters, a half; three
+  frames); the face box of a cylinder wall under a tilted section reaches `h + |k| r`; a loop that winds round a
+  cylinder with no seam edge is refused by name (`Winds`); an edge of 1, 16 and 33 turns has a pcurve of all of them
+  and one of a million turns is refused (`Inexact`), not read as one; a hole beside the seam is placed in the wall's
+  own turn, for the seam on either side of it.
+- `scx-surface/tests/eval_tp.rs` (6): a normal follows the parametrisation under every similarity (rotation, scale,
+  mirror) on the four quadrics and both senses, and turns over under a mirror; a revolution's normal follows the sign
+  of the map's determinant; a reversed parameter turns the normal over; a revolved rational quarter circle is the
+  sphere (radius, normal along the radius, curvature `1/r` along the profile); a whole turn off a quarter line, at
+  2e-12, 1e-9 and 3e-7 either side, is on the surface and is the window asked for (cylinder and torus); the
+  enclosure of a rational curve at `x = -300` over a span of `2.44e-4` is as wide as the curve's own change.
+- `scx-surface/tests/blend_tp.rs` (5): a net between two planes on a straight spine is exact to a rounding; the
+  certificate's work is the same at units 1/8, 8 and 1000; a ball of radius 9.99 in a cylinder of radius 10 (a focal
+  distance) has its closed-form station, certified; a net on a wide arc (30 degrees to 120 degrees edges) is
+  within its bound of the cylinder of its radius; a net between a plane and a cylinder over several spans is a ball
+  radius from its centres.
+- `scx-hlr/tests/outline_pieces_tp.rs` (2): a rim seen edge-on is the diameter it covers; arcs over opposite parts of
+  a circle are both kept and a repeated or reversed arc once.
+
+**Bugs found.** None. Library code is unchanged, so no work is added (tests only). Two things were found that are
+not bugs:
+- *A mirror turns a surface's normal over, in scx, for every kind.* The pin's revolved evaluation surface keeps the
+  normal outward under a mirror (`mirror_transform_keeps_the_normal_outward`); scx keeps `S_u x S_v` of the image
+  (63 D14: a mirror reverses the kind's sense), so the normal at the image is `det(A)` times the image of the normal, on
+  the quadrics and on `Procedural` alike. The body's mirror swaps each face's sides to match. This is by design and is
+  now a test (`eval_tp.rs`); the row is D.
+- *u of an analytic kind is not an arc length.* A cylinder's period is `2 pi r` and its `u` runs along the rational
+  quarter-arc parameter, so a 10 degree hole is not `r` times 10 degrees wide in `u` (the layout is the NURBS form's,
+  63 §4.5). A first draft of the hole test assumed it was and failed; the fix was the test's.
+
+**Open (not ruled, no row).**
+- Whether a free-form NURBS that closes on itself is detected as periodic (`uv.rs`: 4 rows, D here). scx keeps
+  bounded knots and relies on `recognize` for written analytic forms.
+- Fitted pcurves on closed analytic surfaces (the 3 G rows): TP-curve-b.
+- A task row for the smooth-interior correction (`smooth_interior`, `smooth_interior_plan`: 10 N rows). Research 80
+  places the modules "with the row that needs them"; the rows that read them (BL14c G2 beside a curved face) are
+  not built.
+- The nested-cylinder sweep of `faces_tangent_along_an_edge_are_ordered...` (24 input orders, an internal tangent):
+  `check/radial.rs` tests a plane and a cylinder only.
+
+**Decisions (JUDGED, for review).**
+- *The pin's Gⁿ enclosure internals are D, not N.* For: scx's certificate is one bisection per span with a
+  floor and a budget (04 row 93), and the behaviour the pin's tests defend (the bound holds the sampled distance on
+  every span; the work does not depend on the unit; wide arcs certify; an unbounded support has no end to continue
+  past) is stated as truth in `blend_tp.rs` and `net/tests.rs`. Against: the pin's cases of a foot at a bounded
+  NURBS end are lost until BL7n/BL8n build the NURBS-support path; those rows are N (knot lines).
+- *`mirror_transform_keeps_the_normal_outward` is D with the scx rule as a test.* For: truth over pin; the normal is a
+  function of the parametrisation, and the Brep's mirror swaps sides (63 D14). Against: a caller expecting the
+  pin's outward normal on a mirrored revolved surface gets the other one; they read the face's sides.
+- *A seam-less winding loop is `Winds`, not an extent.* For: the loop does wind; the refusal is by name and the
+  fix (a seam edge) is the caller's. Against: the pin gives a one-turn extent; a caller that built such a loop by hand
+  must now add the seam.
+
+**Spot-check (15 re-read after writing: `a_ball_between_a_plane_and_a_cone_is_proved_at_the_cone_s_end`,
+`a_curve_without_a_span_is_a_typed_failure`, `an_order_past_max_k_is_refused_before_allocating`,
+`cylinder_plane_span_bound_is_the_closed_form`, `square_corner_station_is_the_closed_form`,
+`plane_partials_by_its_net`, `a_hole_beside_the_seam_lies_in_its_face_turn`,
+`a_loop_that_goes_round_once_and_backs_up_a_little_does_not_wind`, `radial_order_uses_exact_face_directions_in_every_input_order`,
+`faces_tangent_along_an_edge_are_ordered_by_how_fast_they_curve_away`, `a_spheres_flux_is_its_volume`,
+`a_pole_takes_the_limit_normal`, `a_rational_patch_matches_de_boor`, `a_conic_seen_edge_on_is_the_line_it_covers`,
+`a_round_hole_over_a_slot_is_a_stack`).** Looser than the rest: `cylinder_plane_span_bound_is_the_closed_form`
+(P by the net-level truth; the pin's `h^4/384` lower bound is the Hermite remainder, internal),
+`radial_order_uses_exact_face_directions_in_every_input_order` (C-truth on the axis-aligned fixture; oblique edges are
+not in it), `faces_tangent_along_an_edge...` (plane and cylinder only), `a_spheres_flux_is_its_volume` (the volume of a
+body, not one face's flux), `square_corner_station_is_the_closed_form` (the series half is `ser.rs`, cited),
+`a_loop_whose_uses_meet_at_a_pole_a_radian_apart...` (P by the lune test; the pin's window rule for given pcurves is
+its own), and `a_hole_beside_the_seam...` (the pin's hole is a spline, the port's four exact edges).
