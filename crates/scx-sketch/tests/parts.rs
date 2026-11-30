@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! The solver's component contract (04, SK-arch; research 79 §34.7): independent parts are
+//! The solver's component contract (04, SK-arch; research 79 §35.7): independent parts are
 //! public, solve alone and merge to the whole solve bit for bit in any order; budget is
 //! charged per part; ids survive edits that add to a system.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]

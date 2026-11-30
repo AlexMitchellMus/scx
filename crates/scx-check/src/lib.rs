@@ -51,11 +51,18 @@
 //!   bending further counter-clockwise (its normal curvature along `d`, with the use's
 //!   sense) by more than both bends' slack, as scx-brep's radial check orders them
 //!   (BO22); faces whose bends tie agree to second order and are refused, and
-//! - the region after each fin is solid and void by turns.
+//! - the region after each fin is solid and void by turns, and
+//! - the order holds along the whole edge (`CF2c`, 74 §3.3): every pair of consecutive
+//!   fins not tied at the middle keeps its angle clear of zero over the whole interval,
+//!   by the certificate [`check`] uses (interval enclosures of the normals and tangent over
+//!   pieces, halved until each pair is shown clear). A pair tied at the middle is ordered
+//!   by its bends there only: no enclosure of the bends along the edge is built.
 //!
 //! Anything else is [`Breach::NonManifoldEdge`] (an odd count, or a count under two) or
-//! [`Breach::EdgeNotRadial`] (the angles or the sectors), naming the edge. Only edges of
-//! more than two fins are tested, so a body without one costs what it did.
+//! [`Breach::EdgeNotRadial`] (the angles, the sectors, or a pair proved to pass through
+//! zero along the edge), naming the edge; a certificate that cannot close (a piece it
+//! cannot cut finer, the budget) is [`ContractError::EdgeUndecided`]. Only edges of more
+//! than two fins are tested, so a body without one costs what it did.
 //!
 //! **Closed** follows from 2 and 3 with finish: two fins per edge, both faces bounding the
 //! same solid and void (finish's radial check), leave no edge of a shell open.
@@ -84,6 +91,7 @@ mod cross;
 mod error;
 mod findings;
 mod gaps;
+mod radial;
 mod structure;
 
 use std::collections::BTreeMap;
@@ -150,10 +158,13 @@ impl AsRef<Brep> for Proved {
 ///
 /// [`ContractError::Broken`] naming the first test the body fails, at its lowest id;
 /// [`ContractError::Undecided`] for a face whose region the loops' area cannot sign;
+/// [`ContractError::EdgeUndecided`] for a radial edge whose order along it the certificate
+/// cannot close;
 /// [`ContractError::Mass`] when the certified sign cannot be finished (a sign still
 /// undecided at its cap, the budget, the stop flag).
 pub fn contract(body: &Brep, cx: &Cx<'_>, contacts: Contacts) -> Result<Proved, ContractError> {
-    structure(body, contacts).map_err(ContractError::Broken)?;
+    let mut budget = cx.budget();
+    structure(body, contacts, &mut budget)?;
     for f in body.faces() {
         if !f.is_region_proved() {
             return Err(ContractError::Undecided { face: f.id() });
@@ -164,7 +175,6 @@ pub fn contract(body: &Brep, cx: &Cx<'_>, contacts: Contacts) -> Result<Proved, 
             }));
         }
     }
-    let mut budget = cx.budget();
     outward(body, &mut budget, cx.stop).map_err(|e| match e {
         MassError::Refused(MassRefusal::NotOutward { shell }) => {
             ContractError::Broken(Breach::NotOutward { shell })
@@ -277,39 +287,43 @@ const fn negated(s: Sign) -> Sign {
     }
 }
 
-/// Tests 1 to 3 and the vertex test: the records alone.
-fn structure(body: &Brep, contacts: Contacts) -> Result<(), Breach> {
+/// Tests 1 to 3 and the vertex test: the records, and a radial edge's order along it,
+/// charged to `budget`.
+fn structure(body: &Brep, contacts: Contacts, budget: &mut Budget) -> Result<(), ContractError> {
+    let broken = |b| Err(ContractError::Broken(b));
     if body.faces().len() == 0 {
-        return Err(Breach::Empty);
+        return broken(Breach::Empty);
     }
     for f in body.faces() {
         let solid = |side| f.shell(side).region().is_solid();
         if solid(FaceSide::Front) == solid(FaceSide::Back) {
-            return Err(Breach::FaceNotBounding { face: f.id() });
+            return broken(Breach::FaceNotBounding { face: f.id() });
         }
     }
+    let zone = body.resolution().zone().mm();
     for e in body.edges() {
         let fins = e.fins().len();
         if fins == 2 || matches!(e.shape(), EdgeShape::Collapsed) {
             continue;
         }
         if contacts == Contacts::Radial && fins > 2 && fins % 2 == 0 {
-            if !radial(e, body.resolution().zone().mm()) {
-                return Err(Breach::EdgeNotRadial { edge: e.id() });
+            if !radial(e, zone) {
+                return broken(Breach::EdgeNotRadial { edge: e.id() });
             }
+            along(e, zone, budget)?;
         } else {
-            return Err(Breach::NonManifoldEdge { edge: e.id(), fins });
+            return broken(Breach::NonManifoldEdge { edge: e.id(), fins });
         }
     }
     for s in body.shells() {
         if let Some(v) = s.lone_vertices().next() {
-            return Err(Breach::LoneVertex { vertex: v.id() });
+            return broken(Breach::LoneVertex { vertex: v.id() });
         }
     }
     if contacts == Contacts::Manifold
         && let Some(p) = structure::pinched(body).first()
     {
-        return Err(Breach::VertexNotManifold {
+        return broken(Breach::VertexNotManifold {
             vertex: p.vertex,
             pieces: p.pieces,
         });
@@ -317,8 +331,34 @@ fn structure(body: &Brep, contacts: Contacts) -> Result<(), Breach> {
     Ok(())
 }
 
+/// The order of a radial edge (already in order at its middle) along the whole interval:
+/// each pair not within [`TIED`] at the middle certified clear of zero (see the crate doc).
+fn along(edge: Edge<'_>, zone: f64, budget: &mut Budget) -> Result<(), ContractError> {
+    let id = edge.id();
+    let Some(w) = radial::Edgewise::new(edge, zone) else {
+        return Err(ContractError::EdgeUndecided {
+            edge: id,
+            why: Why::Enclosure,
+        });
+    };
+    let ask: Vec<usize> = w
+        .pairs()
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.theta.abs() > TIED)
+        .map(|(k, _)| k)
+        .collect();
+    match w.certify(&ask, budget) {
+        radial::Verdict::Kept => Ok(()),
+        radial::Verdict::Swapped { .. } => {
+            Err(ContractError::Broken(Breach::EdgeNotRadial { edge: id }))
+        }
+        radial::Verdict::Open { why, .. } => Err(ContractError::EdgeUndecided { edge: id, why }),
+    }
+}
+
 /// Two directions closer than this, in radians, are one: the faces are tangent.
-const TIED: f64 = 1e-9;
+pub(crate) const TIED: f64 = 1e-9;
 
 /// The relative rounding of a curvature from an analytic surface's second partials.
 const CURVATURE_SLACK: f64 = 1e-9;

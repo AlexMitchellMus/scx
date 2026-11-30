@@ -2266,11 +2266,88 @@ These are throwaway timers on the main build box, release build, best of 20, nev
 - Rescaling of very large or small sketches for the circle's `1e±70` range (§31.6). The solve does not rescale yet.
 - More constraint kinds (angle, tangency, the plane residuals) arrive with SK3b and the features that need them.
 
-## 34. SK3b as built (11-30)
+## 34. SK4 as built (11-30)
+
+Rank and redundancy in `scx-sketch` (`rank`, one new module, plus a small hook in `solve.rs`). Still `scx-num` only. Rulings asked: the SK4 row of §5 and §6, and §33.6's first Open item.
+
+### 34.1 What exists
+
+- **`rank::analyze(&System, values, Resolution, &mut Budget, &Stop) -> Result<Analysis, RankError>`**, usable at any values (a solved point, a start).
+  - `Analysis { unknowns, rows, rank, components: Vec<ComponentRank>, redundant, conflicting: Vec<Redundancy>, gap: Option<Gap> }`, with `dof()` (`unknowns - rank`, the free variables including unconstrained ones) and `certified()`.
+  - `Redundancy { constraint, by }`: a constraint all of whose rows lie in the span of earlier rows, and the earlier constraints whose rows combine to it.
+  - `Gap { above, below }`: a lower bound of the rank-th singular value and an upper bound of the next.
+  - `RankError::{Start, Derivative { constraint, cause }, Exhausted, Cancelled}`. One Budget unit per Jacobian row.
+- **`SolveError::Inconsistent` gained `stationarity: Stationarity::{Dependent, Stalled, Undecided}`**, from `analyze` on the returned point (the error path only).
+  - `Dependent`: rank certified and some row dependent. A first-order conflict, which is a stationary point (conflict, saddle or local minimum).
+  - `Stalled`: rank certified and every row independent. `Jᵀr = 0` then forces `r = 0`, so the point is not stationary: the iteration stopped at rounding.
+  - `Undecided`: no certified rank, or the analysis was refused (budget, stop, a derivative-less row).
+- **Redundant against conflicting.** A dependent constraint is redundant when its residual is within the zone and conflicting when it is not (the pin's rule). A constraint on fixed variables only has a zero row and is redundant or conflicting by its residual with `by` empty.
+
+### 34.2 Decisions (proposed rulings)
+
+1. **Singular values by one-sided Jacobi, not QR with pivoting or the Gram matrix.**
+   - For: high relative accuracy (Demmel and Veselic 1992) and a simple a priori bound; deterministic cyclic sweeps; no squared condition number (an eigenvalue solve on `JᵀJ` would lose the small values the gap is about).
+   - Against: about `6 n² m` flops per sweep set, so 128 unknowns on 213 rows takes 0.11 s and 288 unknowns 1.5 s. A bidiagonal QR is several times cheaper.
+   - Adversarial check: the cost is paid only when asked for and on the `Inconsistent` path, and the work is capped (decision 5). Accepted.
+2. **The gap is `Some` only when it is certified.**
+   - The tolerance `E = |J|_F (64 (m + n + 8) u + zone/size)`, `u = 2^-53`.
+     - The first term is an a priori allowance for the rotations' rounding and the entries' (one forward pass each). It is generous, not interval-verified.
+     - The second is the first-order change of the rows when the points move by the zone. Positions are only known to the zone.
+   - Rank is `#{σ > 2E}`. `Gap { above: σ_r - E, below: σ_{r+1} + E }` is given only when `above > below` (so `σ_r > 4E` is needed) and the row walk found as many independent rows as the rank. Otherwise the rank is reported with `gap: None`.
+   - For: a number inside the uncertain band is not given as a count. The scan test finds hairs on both sides and a band with none.
+   - Against: the zone term makes the rank a rank at the resolution. A sketch much smaller than `zone / σ` has rank 0.
+   - Adversarial check, found while building: the first version used the rounding term only, and the 1-1-3 solve then read `Stalled` (full rank). The solve stops about `1e-10` from the collinear least-squares point (§33.2.4), where the three rows are not yet dependent; their smallest singular value is `1e-10`, far above rounding and far below the zone. Positions known to the zone are what make it dependent, so the zone term is principled and matches the pin's `1e-6` relative.
+   - Proposed ruling: accept. The "certified" claim is a priori, not interval-verified (Open).
+3. **Redundant rows by an ordered row walk, the rank by the singular values.** The walk (modified Gram-Schmidt, twice) is the pin's idea. It also gives the support: each orthonormal direction carries its expression over the independent rows, so a dependent row's combination is read off without a solve. A term counts when `|a_j| |b_j| > 2E`. The two counts must agree for a gap to be reported.
+   - For: the row order names the later row as the redundant one, which is what a user expects (the one added last).
+   - Against: which of a dependent set is named depends on the order; how many does not.
+4. **`Dependent` means first order only.** Rank cannot tell a conflict from a saddle of a feasible system: A and B fixed 4 apart, P between them, both distances 3. The rows are dependent and the residuals unmet, yet P off the axis solves. A test records this limit. What rank does show is the non-stationary case (`Stalled`). The brief's "where rank shows it" is exactly that. Telling a saddle from a minimum needs second derivatives or a probe along the null space (Open).
+5. **Work cap `SVD_WORK = 4·10^6`** on `min(m,n)² max(m,n)`. Past it the rank is the row walk's and the gap is absent (`Undecided` in the hook), so an inconsistent large sketch costs at most about 0.13 s extra.
+6. **The hook spends the caller's Budget** (one unit a row). If it is spent, the verdict is `Undecided`: the error is the same, only without the extra detail.
+
+### 34.3 Tests (`tests/rank.rs`, 10; one existing test pattern gained `..`)
+
+- The unit square (A fixed, B, C, D free, six rows, six unknowns): rank 6, 0 degrees of freedom, certified, nothing redundant.
+- The square plus `|CD| = 1`: the extra row, and only it, is redundant, with earlier rows named; the same from a rough start after the solve. With `|CD| = 1.5` it is conflicting.
+- A free point has 2 degrees of freedom; a level constraint to a fixed point leaves 1.
+- 1-1-3: `Inconsistent` with `Dependent`, rank 2 of 3 rows, the third named as conflicting by the first two.
+- The saddle limit (decision 4).
+- The gap scan: a hair-thin pair of rows, 9 decades at ×1.5. Whenever a gap is given the rank is right for the hair, and some hairs fall in the uncertain band.
+- Determinism (equal results twice), budget (`Exhausted`), stop, wrong-length start, constraints on fixed points only.
+- A 160-point chain is over the work cap: rank 320 by the walk, no gap.
+
+### 34.4 Cost
+
+- **On `solve`'s success path nothing is added**: the analysis runs only where `Inconsistent` is returned. Trials, Jacobians and residual evaluations are unchanged by construction: `solve`'s loop was not touched, and the counts of §33.4 hold (the 3-4-5 triangle 6 trials, the 12 × 12 lattice 13).
+- **On the `Inconsistent` path**: 1-1-3 solve 19.3 µs including the analysis, which is 2.0 µs of it (4 variables of 6 are free; 3 rows).
+- Analysis alone, throwaway timers, release, best of 20, on lattices with both diagonals, so overdetermined with redundant rows:
+
+| lattice | unknowns | rows | redundant | analysis |
+|---|---|---|---|---|
+| 3 × 3 | 18 | 23 | 5 | 115 µs |
+| 5 × 5 | 50 | 75 | 25 | 2.8 ms |
+| 8 × 8 | 128 | 213 | 85 | 112 ms |
+| 12 × 12 | 288 | 509 | 221 | 1.5 s (now capped: rank by walk only) |
+
+### 34.5 Sources
+
+- Demmel and Veselic, "Jacobi's method is more accurate than QR" (1992), for the singular values.
+- Golub and Van Loan, "Matrix Computations", the rank decision by singular values and Weyl's perturbation bound.
+- The pin's `crates/sketch/src/redundancy.rs`, as reference and lessons: the ordered row walk, "a constraint none of whose rows adds rank is redundant", the residual that separates redundant from conflicting. Its `1e-6` pivot, `MAX_REDUNDANCY_VARS = 400` and `1e-6 * big` support cut-off were not kept.
+- No other kernel's code was read.
+
+### 34.6 Open
+
+- A verified gap: an interval Jacobian and a verified singular value bound (Rump-style) in place of the a priori allowance.
+- A cheaper singular value method (bidiagonal QR, or preconditioning by the row walk's triangular factor) to lift the work cap.
+- Saddle against conflict: a second-order test (Hessian along the Jacobian's null space) or a probe step.
+- Named rows for rank-deficient *columns* (which variables are free) beyond the count. The null space is available from the same factorisation.
+
+## 35. SK3b as built (11-30)
 
 Construction and elimination ahead of LM in `scx-sketch`: a private `reduce` module, the solve rewritten over the unknowns it leaves, and four constraint kinds. The crate still depends on `scx-num` only. Rulings asked: the SK3b rows of §5 and §6. `rank` and redundancy stay with SK4.
 
-### 34.1 What exists
+### 35.1 What exists
 
 - **`solve` constructs first.** `solve` is now `solve_with(.., Prepare::Construct, ..)`. `Prepare::AsGiven` is SK3a's solve, bit for bit: on every system in 33.4 it gives the same values and the same component reports as the SK3a commit (hashed and compared in a throwaway harness).
 - **`Solved::construction`** (`Construction { placed, eliminated, unknowns }`) reports what construction and elimination did. `Solved::components` lists only what LM still solved, so a fully constructive system has none: zero LM iterations.
@@ -2307,12 +2384,12 @@ Construction and elimination ahead of LM in `scx-sketch`: a private `reduce` mod
 
   A non-finite offset is `SystemError::BadDistance` when the constraint is added.
 
-### 34.2 Decisions
+### 35.2 Decisions
 
 1. **Point-by-point propagation (Owen's triangle step, Fudos-Hoffmann's cluster rule restricted to one known cluster), not the full cluster-merging decomposition.**
    - For:
      - It needs no virtual bonds and no floating-cluster bookkeeping, and every placement is verified against all its constraints, so a wrong placement cannot get through.
-     - It makes every rigid lattice of 33.4 and the mixed sketch of 34.3 fully constructive.
+     - It makes every rigid lattice of 33.4 and the mixed sketch of 35.3 fully constructive.
      - Its cost is linear in constraints times the number of times a point is woken.
    - Against:
      - A rigid sketch with no fixed point, or one whose construction needs a three-cluster merge (Owen's case where no point has two known loci) gets nothing from this pass and falls to LM.
@@ -2320,13 +2397,13 @@ Construction and elimination ahead of LM in `scx-sketch`: a private `reduce` mod
    - Adversarial check:
      - A pass that places one point at a time can place it on the wrong branch where the full decomposition would see the whole triangle. The branch rule takes the start's side of the bisector of the two candidates. For a triangle on a known base that is exactly Owen's "keep the start's orientation" rule, and a third locus overrides it when one exists.
      - An undecidable start (on the bisector) is left unplaced rather than guessed.
-   - Proposed ruling: accept. Cluster merging is Open (34.6).
+   - Proposed ruling: accept. Cluster merging is Open (35.6).
 2. **Exact elimination in place of penalty weights; the pin's `SLIDE_WEIGHT` and `MIRROR_AXIS_WEIGHT` have no counterpart.**
    - SK3a never had the pin's per-variable damping weights. The constraints they softened are linear once their operands are known, so they are eliminated outright:
      - a slide is one unknown along the line;
      - a mirror image is an affine function of its source.
    - For:
-     - The lines and mirrors hold exactly, not to the zone: `y = 0` and `q_x = -p_x` bit for bit in 34.3.
+     - The lines and mirrors hold exactly, not to the zone: `y = 0` and `q_x = -p_x` bit for bit in 35.3.
      - LM gets fewer unknowns and rows (6 → 2 unknowns, 5 → 1 row in the slide-and-mirror test).
      - Nothing remains to tune.
    - Against:
@@ -2363,7 +2440,7 @@ Construction and elimination ahead of LM in `scx-sketch`: a private `reduce` mod
    - Against: some linear systems (two midpoints sharing ends both ways) keep an unknown LM could have dropped.
    - Proposed ruling: accept.
 
-### 34.3 Tests
+### 35.3 Tests
 
 `tests/construct.rs` (10) and one added to `tests/solve.rs`:
 - **The truth.** A sketch with every SK3b kind is fully constructive:
@@ -2396,7 +2473,7 @@ Construction and elimination ahead of LM in `scx-sketch`: a private `reduce` mod
 
   The triangle's mirrored case, the free-triangle invariance, 1-1-3, fixed `Horizontal` and the degeneracy tests run under `Construct`. No test was removed.
 
-### 34.4 Cost
+### 35.4 Cost
 
 These are throwaway timers on the main build box (loaded, load average 13-17), in a release build, best of 20 (5 for the largest), never committed. They cover the 33.4 systems, comparing `AsGiven` (identical to SK3a, same hashes) with `Construct`. Steps and trials are LM's.
 
@@ -2418,7 +2495,7 @@ These are throwaway timers on the main build box (loaded, load average 13-17), i
   - 1-1-3 (no fixed point) pays about 1 µs.
 - **The SK3a path itself** (`AsGiven`) does the same arithmetic. A trial now copies only the component's values, not the whole vector. Its times match the SK3a commit's within noise: 4.9, 37, 151, 1008 µs, 3.9, 10.1, 226, 3.5 and 26.9 ms measured on the same run.
 
-### 34.5 Sources
+### 35.5 Sources
 
 - J. C. Owen, "Algebraic solution for geometry from dimensional constraints", ACM Symposium on Solid Modeling Foundations (1991): triangle decomposition, and branch choice by keeping the sketch's orientation.
 - I. Fudos and C. M. Hoffmann, "A graph-constructive approach to solving systems of geometric constraints", ACM TOG 16(2) (1997): cluster formation and point placement from two known loci.
@@ -2431,15 +2508,15 @@ These are throwaway timers on the main build box (loaded, load average 13-17), i
   Its cluster bookkeeping and weights were not kept.
 - No other kernel's code was read.
 
-### 34.6 Open
+### 35.6 Open
 
 - **Cluster merging** (Fudos-Hoffmann's three-cluster rule, Owen's recursive split). It would serve sketches with no fixed point, or whose rigid parts must be built in their own frames and then placed. Today those go to LM whole.
 - **Angle, tangency and the plane residuals as loci** (a ray at a known angle, a circle tangent to known circles), as their constraint kinds arrive.
-- **Least motion** for classes and branch-free choices (34.2.2-3), with SK3c.
-- **The flex-lattice overhead** (34.4): skip the pass when no point has two loci (one scan), and keep the SK3a column order for an unchanged component.
-- **`rank`, redundancy and the naming of redundant class rows** (two fixed members of a class) as redundant rather than unmet: SK4.
+- **Least motion** for classes and branch-free choices (35.2.2-3), with SK3c.
+- **The flex-lattice overhead** (35.4): skip the pass when no point has two loci (one scan), and keep the SK3a column order for an unchanged component.
+- **Redundant and conflicting class rows** (two fixed members of a class): the verdict reports them unmet; SK4's `rank::analyze` (§34) names them at the returned values. Whether the solve itself should name them is open.
 
-### 34.7 The component contract (04, SK-arch)
+### 35.7 The component contract (04, SK-arch)
 
 The owner's SK-arch ruling (04, 11-30) keeps interactive speed-ups open without building them. `SK3b` adds an API shape and tests for it, and no new machinery. Each point holds as follows.
 
@@ -2459,12 +2536,13 @@ The owner's SK-arch ruling (04, 11-30) keeps interactive speed-ups open without 
      - the earlier components solved;
      - that component at its best iterate;
      - the later components at their start values.
+   - An inconsistent solve's `stationarity` (SK4, §34) analyses only the selected parts, so `solve_part` neither reads nor charges the others there either.
    - The SK3a budget tests are unchanged and still pass (an exact limit completes; one less refuses; 0 returns the start).
    - Test `the_budget_is_charged_per_part_whatever_the_order` checks:
      - each part's charge is the same in either order;
      - the whole solve's charge is their sum;
      - a limit one short fails on the last part, with the earlier parts' values equal to the full solve's.
-   - Construction is not charged (34.2). It is bounded by the system's size.
+   - Construction is not charged (35.2). It is bounded by the system's size.
 4. **No shared mutable state.** scx-sketch has no `static`, `Cell`, `RefCell`, `Mutex` or atomic (checked by grep). The only shared flag is the caller's `Stop`, which is read only to stop. Test `the_solver_types_are_plain_data` asserts that `System`, `Part`, `Solved`, `SolveError` and `Construction` are `Send + Sync`.
 5. **Stable ids.**
    - `Var` and `ConstraintId` are indices into a system that only appends, so an edit that adds keeps every existing id.

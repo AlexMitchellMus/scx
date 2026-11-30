@@ -7,8 +7,12 @@
 //! ([`sample_edge`], [`wireframe`]) (TS1); planar faces by a constrained Delaunay
 //! triangulation ([`tessellate`], [`tessellate_faces`]) (TS2); cylinder, cone, sphere and
 //! torus faces triangulated in their own `uv` and refined to the chord (TS3).
+//!
+//! The planar constrained Delaunay triangulation under them is public as
+//! [`cdt::triangulate`]: points and segments in, the triangles of the region the segments
+//! bound out, with no point added (research 78 ME5, for the mesh caps of a cut).
 
-mod cdt;
+pub mod cdt;
 mod curved;
 mod edge;
 mod error;

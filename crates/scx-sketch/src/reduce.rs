@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! Construction and elimination ahead of LM (research 79 `SK3b`, §34).
+//! Construction and elimination ahead of LM (research 79 `SK3b`, §35).
 //!
 //! Three steps run before the numerical solve, each exact or verified:
 //!

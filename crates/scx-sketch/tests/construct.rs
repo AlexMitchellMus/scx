@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! `SK3b` truths (research 79 §34): construction and elimination ahead of LM.
+//! `SK3b` truths (research 79 §35): construction and elimination ahead of LM.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use scx_num::budget::{Budget, Stop};

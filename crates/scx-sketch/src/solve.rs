@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! The 2-D solve (research 79 `SK3a`, `SK3b`): construction and elimination (the private
-//! `reduce` module, research 79 §34) and then Levenberg-Marquardt over a [`System`]'s residuals
+//! `reduce` module, research 79 §35) and then Levenberg-Marquardt over a [`System`]'s residuals
 //! with exact [`Grad`](crate::Grad) Jacobians, split into independent components, each
 //! solved on a dense or a sparse factorisation chosen by the fill of its normal matrix.
 //!
@@ -14,7 +14,7 @@
 //!   constraint; components are solved in that order, columns in variable order, rows in
 //!   constraint order. A constraint on fixed variables only is checked, not solved.
 //!   [`System::parts`] exposes the independent parts and [`solve_part`] solves one alone;
-//!   the parts merge to the whole solve bit for bit (04, SK-arch; research 79 §34.7).
+//!   the parts merge to the whole solve bit for bit (04, SK-arch; research 79 §35.7).
 //! - **The step.** `(JᵀJ + μI) h = -Jᵀr` (Levenberg's damping by distance moved: of the
 //!   steps that fit the residuals equally well it takes the shortest, so what the
 //!   constraints leave free moves least). `μ` starts at `τ trace(JᵀJ)/n` with `τ = 1e-3`
@@ -132,7 +132,7 @@ pub struct Solved {
     pub components: Vec<Component>,
 }
 
-/// How a solve prepares the system before LM (research 79 `SK3b`, §34).
+/// How a solve prepares the system before LM (research 79 `SK3b`, §35).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Prepare {
     /// Classes, construction and affine elimination first; LM solves what is left.
@@ -152,6 +152,24 @@ pub struct Construction {
     pub eliminated: u32,
     /// The unknowns left to LM.
     pub unknowns: usize,
+}
+
+/// What the Jacobian's rank says about the point an inconsistent solve ended at (research 79
+/// SK4, [`crate::rank`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Stationarity {
+    /// The rank is certified and some rows are dependent: a first-order conflict, a point no
+    /// direction improves. Whether it is a conflict of the constraints or a saddle or local
+    /// minimum of a feasible system, rank cannot show; [`crate::rank::analyze`] names the
+    /// conflicting rows.
+    Dependent,
+    /// The rank is certified and every row is independent: `Jᵀr = 0` cannot hold with
+    /// `r != 0`, so the point is not stationary and the iteration stopped at rounding (an
+    /// ill-conditioned step), not at a conflict or a minimum.
+    Stalled,
+    /// The rank is not a certified count, or the analysis was refused (no derivative, the
+    /// budget or the stop).
+    Undecided,
 }
 
 /// A constraint left unmet.
@@ -193,8 +211,8 @@ pub enum SolveError {
         cause: ResidualError,
     },
     /// The iteration reached a stationary point at which some residuals are outside the
-    /// zone: the constraints conflict there (or the start lies in a local minimum's basin;
-    /// SK4 tells the two apart by rank).
+    /// zone: the constraints conflict there, or the start lies in a local minimum's basin
+    /// (`stationarity` says what rank can show of which).
     Inconsistent {
         /// The values reached (the least-squares point).
         best: Vec<f64>,
@@ -202,6 +220,8 @@ pub enum SolveError {
         residual: f64,
         /// The constraints left outside the zone, in constraint order.
         unmet: Vec<Unmet>,
+        /// What the Jacobian's rank at `best` says about the stationary point (SK4).
+        stationarity: Stationarity,
     },
     /// The budget ran out.
     Exhausted {
@@ -251,12 +271,12 @@ impl fmt::Display for SolveError {
 impl core::error::Error for SolveError {}
 
 /// The values of constraint `c`'s variables in `x`.
-fn local(c: &Constraint, x: &[f64]) -> [f64; MAX_LOCAL] {
+pub(crate) fn local(c: &Constraint, x: &[f64]) -> [f64; MAX_LOCAL] {
     c.gather(|v| x.get(v.index()).copied().unwrap_or(f64::NAN), 0.0)
 }
 
 /// The largest `|residual|` of constraint `c` at `x`.
-fn worst(c: &Constraint, x: &[f64]) -> Result<f64, ResidualError> {
+pub(crate) fn worst(c: &Constraint, x: &[f64]) -> Result<f64, ResidualError> {
     let rows = c.value(local(c, x))?;
     Ok(rows
         .r
@@ -290,6 +310,20 @@ fn join(parent: &mut [usize], a: usize, b: usize) {
     }
 }
 
+/// The structural components ([`System::parts`]) as constraint and variable indices.
+pub(crate) fn components(system: &System) -> Vec<(Vec<usize>, Vec<usize>)> {
+    system
+        .parts()
+        .iter()
+        .map(|p| {
+            (
+                p.constraints().iter().map(|c| c.index()).collect(),
+                p.vars().iter().map(|v| v.index()).collect(),
+            )
+        })
+        .collect()
+}
+
 /// One component: its constraints, unknowns (columns) and the variables that follow them,
 /// each ascending.
 struct Block {
@@ -306,9 +340,9 @@ fn terms(red: &Reduction, v: usize) -> &[(usize, f64)] {
     }
 }
 
-/// The components over the reduction's unknowns, ordered by first constraint. A variable
+/// The LM components over the reduction's unknowns, ordered by first constraint. A variable
 /// bound to several unknowns joins them.
-fn components(system: &System, red: &Reduction) -> Vec<Block> {
+fn blocks(system: &System, red: &Reduction) -> Vec<Block> {
     let m = red.z.len();
     let mut parent: Vec<usize> = (0..m).collect();
     let active = |ci: usize| red.active.get(ci).copied().unwrap_or(false);
@@ -867,7 +901,7 @@ fn solve_selected(
             });
         }
     }
-    // Construction is bounded (research 79 §34.2) and not charged to the budget; a stop set
+    // Construction is bounded (research 79 §35.2) and not charged to the budget; a stop set
     // before the solve still cancels it.
     stop.check().map_err(|_| SolveError::Cancelled)?;
     let zone = resolution.zone().mm();
@@ -902,7 +936,7 @@ fn solve_selected(
     // component order: its work does not depend on which components ran before it, so the
     // verdict does not depend on the order they are solved in (04, SK-arch (3)).
     let share = budget.remaining();
-    for part in components(system, &red) {
+    for part in blocks(system, &red) {
         for (k, &col) in part.cols.iter().enumerate() {
             if let Some(e) = local_of.get_mut(col) {
                 *e = Some(k);
@@ -949,10 +983,19 @@ fn solve_selected(
         }
     }
     if !unmet.is_empty() {
+        let stationarity =
+            match crate::rank::analyze_selected(system, sel, &x, resolution, budget, stop) {
+                Ok(a) if a.certified() && a.rank < a.components.iter().map(|c| c.rows).sum() => {
+                    Stationarity::Dependent
+                }
+                Ok(a) if a.certified() => Stationarity::Stalled,
+                _ => Stationarity::Undecided,
+            };
         return Err(SolveError::Inconsistent {
             best: x,
             residual,
             unmet,
+            stationarity,
         });
     }
     let bound = certify(system, sel, &x, zone);

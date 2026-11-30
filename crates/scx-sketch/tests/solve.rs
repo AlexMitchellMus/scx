@@ -199,6 +199,7 @@ fn inconsistent_distances_report_their_rows_at_the_least_squares_point() {
         best,
         residual,
         unmet,
+        ..
     } = err
     else {
         panic!("{err:?}")

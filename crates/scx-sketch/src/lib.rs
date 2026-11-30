@@ -31,6 +31,7 @@ mod chol;
 mod error;
 mod grad;
 pub mod operand;
+pub mod rank;
 mod reduce;
 pub mod residual;
 mod scalar;
@@ -41,7 +42,7 @@ pub use error::{Degenerate, ResidualError, SeedOutOfRange};
 pub use grad::Grad;
 pub use scalar::Scalar;
 pub use solve::{
-    Component, Construction, End, Path, Prepare, SolveError, Solved, StartError, Unmet, solve,
-    solve_part, solve_with,
+    Component, Construction, End, Path, Prepare, SolveError, Solved, StartError, Stationarity,
+    Unmet, solve, solve_part, solve_with,
 };
 pub use system::{Constraint, ConstraintId, Part, PointVar, System, SystemError, Var};
