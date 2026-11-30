@@ -1012,6 +1012,8 @@ crate, Q2).
 | MR1i | check | check undecided on fillet variants (74 §80.5) | MR1 | — | Opus |
 | MR1j | boolean | duplicate vertices 1e-15 apart (74 §80.5) | MR1 | — | Opus |
 | MR1k | make | a transform refuses a horn torus as SelfIntersecting (74 §80.5) | MR1 | — | Sonnet |
+| MR1l | record | `scx-record` writes a horn torus (equal radii) its reader refuses, so a horn-torus body does not round-trip; read it as `Torus::horn` (74 §84) | MR1k | — | Sonnet |
+| MR1m | testkit | `wide_fillets_corpus_transformed` on main: 20 stale MR1h KNOWN entries (now held) and 2 broken `2903-original-rim-*#0 far`; prune the stale entries, root-cause the far pair (74 §84) | MR1 | — | Sonnet |
 
 ### 8.1 Graph and critical path
 
