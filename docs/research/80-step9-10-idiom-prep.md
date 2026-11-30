@@ -3742,3 +3742,104 @@ Difftest was not run, because scx-blend is not compared. The difftest's scx-blen
 - The peg (rails cross; 76's `MIXED_CORNER_RAILS_CROSS`): a convex and a concave round continuing each other G1. It goes through the same two passes. Pass 1's fillet then ends at a smooth vertex of the other convexity, which is untested here and refuses by its own pass's name if not built.
 - Reusing the first plan's concave chains for pass 1, to drop about half the work.
 - Removing `Fallback`, and `ViaSetback.fallback` (always `None` now), in a cleanup once parallel blend rows have merged.
+
+## BL12 as built (11-30)
+
+Corner step 4, a sub-step: the plane cliff join. Two concave rounds share a support `S` and run on into each other at a vertex where each one's other support `L_i` is pinched off by a plane cliff face `W_i`. The two cliffs meet on a third edge (the apex), a line lying in `S`'s plane. Each round runs on onto its cliff and is cut by that cliff's plane. The two cuts meet on `S`'s rail at the point where the apex line, run on, crosses it. The apex edge is re-ended there, and the old vertex is removed. That point `Q` becomes a vertex of five edges: two rails, two ribs and the apex. Every other cliff join stays `Unsupported { row: "BL12" }`.
+
+**What changed** (all in `scx-blend`):
+
+- `corner.rs`:
+  - `classify` routes `Join(Cliff)` to `Built(Join(Cliff))` when the shape qualifies: both rounds are ball rounds between planes along lines, they have equal sizes, and `plane_cliff` holds.
+  - `plane_cliff` (private) checks the topology and geometry:
+    - exactly two blended edges, both concave, sharing one face;
+    - three other edges: one rim edge on each pinched face, plus the apex on both cliffs;
+    - every cliff face a plane;
+    - the apex a line within cosine 1e-9 (`APEX`) of `S`'s plane.
+  - A cliff that fails this is not sent to the vertex blend. A cliff is not a corner of rounds, so no setback applies.
+- `geom.rs`:
+  - At a `Join(Cliff)` end, the face end is `FaceEnd::Cut` on the cliff when one rail runs on (`TraceEnd::Join`) and any rail that leaves does so onto that same cliff.
+  - The cliff is found from the topology by `cliff_face`: the face across the one corner edge that bounds exactly one of the run's supports.
+  - Anything else is `FaceEnd::Corner`, which is refused as before.
+  - The rib is the existing closed-form `round_cut`, which also checks that the cut reaches both rails' ends.
+- `insert.rs`:
+  - `refuse_ends` accepts a cut at a cliff vertex with three other edges.
+  - A cliff cut's rib marks its new vertices as lying on the cliff (`Insert::on_cliff`). The existing `reend` then re-ends the apex edge, run on, at `Q`, and trims each rim edge back to its ledge rail's end. The existing `close_gap` puts each rib into its cliff's loop.
+  - No new topology operator was needed.
+
+**Decisions** (proposed coordinator rulings):
+
+1. **Run on and cut by the cliff's plane, keeping the section.**
+   - For:
+     - It is BL16's one overflow behaviour (04, BL16 Q1) applied at a join: the face across is run on and the round keeps its circle.
+     - The pin's `blend/fillet_corner/topology/join.rs::tangent_cliff_join` does the same for its tangent-pinch case (12060: a boss whose side planes pinch the plate): the round runs past the rim and the cliff planes cut it.
+     - Vida, Martin and Várady's blending survey treats the constant-section round continued across a neighbour as the base case. Parasolid's public documentation describes cliff-edge overflow as the round trimmed by the face across a sharp edge. Both were recalled, not re-read for this row.
+   - Against:
+     - The result has a sharp edge where each round meets its cliff, and a five-edge vertex at `Q`.
+     - A user who wants the cliffs blended into the rounds needs another option: a cliff-edge roll, which is a new definition (BL16 Open 4).
+   - Adversarial check: is the extended cliff region inside the body? Yes. The region added to `W_i` lies between the old rim, the rib and the apex, all in `W_i`'s plane, which holds the apex line. It closes exactly the gap the cut opens. The closed-form volume below includes the spandrel's overlap with the notch extended upward, and it matches to 1e-9 relative.
+2. **Find the cliff from the topology, not from the leave.**
+   - For: a cliff square to the edge (the half-notch's `x = 5` wall) gives no leave. The pinched rail reaches the vertex's own section, so both rails trace as `Join`. Reading the face across the pinched support's rim edge covers both cases with one rule. A leave onto another face still refuses.
+   - Against: it depends on the corner having exactly one rim edge per pinched face. That is `plane_cliff`'s condition anyway.
+   - Adversarial check: the first version used the leave's `onto`. It built the V-notch but failed the half-notch at finish (`LoopNotConnected`) because the square cut came out as a `Join` rib. The truth test caught it.
+3. **Reuse `reend`, and mark rib vertices as on the cliff, instead of adding an apex operator.**
+   - For: the apex is just another edge at the old vertex. Its nearest new vertex on one of its faces is `Q`, at distance 0 on its line, and `reend` already runs an edge on past its end. The marking is limited to cliff cuts, so end-face cuts see exactly the candidates they saw before.
+   - Against: this relies on "nearest new vertex sharing a face", so a rim edge also sees `Q` as a candidate. `Q` is at least `r` from the rim's line, against 0 for the rail's end.
+   - Adversarial check: in both truth cases each rim ends at its rail's end. The degree-3 vertices at `(5 ∓ r/2, 4 - r, 5)` are asserted for all three radii.
+4. **Concave only, planes only.**
+   - For: a convex cliff needs the cliffs trimmed down rather than run on, and curved cliffs need a general cut (BL7n).
+   - Against: the pin's 12060 case is a tangent pinch on curved rims, which stays refused.
+   - Adversarial check: the curved-wall notch is asserted to be `Unsupported` BL12, both in `classify` and in `blend`'s error row.
+
+**Truth** (`crates/scx-blend/tests/cliff.rs`, new):
+
+- The body is a stepped block:
+  - a plate 10 x 10 x 5;
+  - a riser `y` 4..10, `z` 5..10;
+  - a V-notch through the plate with walls from `(3, 0)` and `(7, 0)` to the apex `(5, 4)`.
+- Rounding both halves of the step edge at `r` gives `V = 760 + 10 r² (1 - π/4) - r³ (5/6 - π/4)`. The last term is `∫₀ʳ (r - u)(r - sqrt(r² - u²)) du`, the spandrel over the notch, which is `r - u` wide at `u` from the ledge rail.
+- The half-notch has one wall at `x = 5` (a square cut) and loses half that overlap: `V = 780 + 10 r² (1 - π/4) - r³ (5/6 - π/4) / 2`.
+- Checks at `r` = 0.5, 1 and 2:
+  - volume to 1e-9 relative;
+  - `Class::Solid` and the contract;
+  - faces +2, edges +6, vertices +4;
+  - `Q` of degree 5;
+  - the rail ends of degree 3.
+- Further tests:
+  - `the_step_is_a_cliff_join_this_row_builds`: the plan names one `Join(Cliff)` with three others, and `classify` builds it;
+  - `a_cliff_join_is_the_same_bytes_twice`: bit-equal `scx_record` bytes on a rerun;
+  - `a_curved_cliff_stays_refused`: an arc wall stays BL12.
+- The task row named the pin's `blend_overflow_first.rs`. That test is about two-pass overflow-first rounds meeting as one blend, not a cliff join with a closed form, so the truth here is our own block. No pin numbers are used. No tests were removed or changed.
+
+**Work.** Throwaway count, never committed, over the `end`, `overflow`, `corner`, `insert` and `geom` test binaries (43 tests):
+
+| path | before | after |
+| --- | --- | --- |
+| a cut end (every existing end-face cut) | 0 corner lookups | 176 lookups in all (2 per cut end, each a linear find over the plan's few corners); no budget units, no geometry |
+| `geom::face` ends | — | one kind compare per end |
+| `classify`, non-cliff corners | n | n (the cliff arm runs only on cliffs) |
+| plane cliff (new) | refused BL12 | one closed-form cut per run, the same `round_cut` an end face uses (1 budget unit each); the 3-radius test with check and volume runs in 0.07 s |
+
+**Sources.**
+
+- The pin's `blend/fillet_corner/topology/join.rs` (`tangent_cliff_join` and the 12060 case) and its `blend_overflow_first.rs`, as reference.
+- BL16's write-up for the run-on rule and its sources: Vida, Martin and Várady; Parasolid's overflow documentation. These were recalled, not re-read.
+- No other kernel's code was read for this sub-step, which composes closed forms already built (BL8b's `round_cut`, BL8c's `reend` and `close_gap`). No code was copied.
+
+**Check tails:**
+
+- fmt clean;
+- `cargo clippy -p scx-blend --all-targets -- -D warnings`: clean;
+- `cargo nextest run -p scx-blend -E 'binary(cliff)|binary(corner)|binary(end)|binary(overflow)|binary(insert)|binary(geom)|binary(plan)'`: 61 tests run, 61 passed;
+- `xtask lint`: passed.
+
+Difftest was not run, because scx-blend is not compared.
+
+**Open.**
+
+1. The pin's tangent pinch (12060): curved rims tangent to the chain, on a boss foot that is not a plane round. It stays BL12 and needs the general cut (BL7n) and a rail that leaves tangentially.
+2. Cliffs whose apex is not in `S`'s plane: the two cuts then meet `S`'s rail at different points, and the gap needs a patch between them.
+3. Convex cliffs: the cliffs are trimmed rather than run on.
+4. A pinched ledge that is one face, with the vertex twice in its loop: the face splits in two. `plane_cliff` refuses it, because one rim edge per pinched face fails.
+5. Net rounds (Smooth, Conic, laws, chords) at a cliff: `round_cut` covers plane cuts of nets, but routing is limited to ball rounds for now.
+6. Overflow at a corner (BL16 Open 5), still `Interacts`.
