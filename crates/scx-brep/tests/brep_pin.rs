@@ -42,11 +42,11 @@ fn moved(b: &Brep, a: &Affine) -> Brep {
         .0
 }
 
-fn measured(mm: f64) -> Option<Arc<Recorded>> {
-    Some(Arc::new(Recorded {
+fn measured(mm: f64) -> Arc<Recorded> {
+    Arc::new(Recorded {
         acc: Accuracy::new(Length::from_mm(mm)).unwrap(),
         basis: Basis::Measured,
-    }))
+    })
 }
 
 fn edge_acc(b: &Brep, e: EdgeId) -> Option<f64> {
@@ -71,24 +71,28 @@ fn close(got: Option<f64>, want: f64) -> bool {
 fn recorded_bounds_ride_isometries_and_scale_with_similarities() {
     let zone = doc().resolution().zone().mm();
     let block = body(Kind::Block, 1, 1);
-    let edges: Vec<EdgeId> = block.edges().map(|e| e.id()).collect();
+    let edges: Vec<EdgeId> = block.edges().map(scx_brep::Edge::id).collect();
     let (wide_edge, narrow_edge) = (edges[0], edges[edges.len() - 1]);
     let v = block.edge(wide_edge).unwrap().ends()[0];
     assert!(!block.edge(narrow_edge).unwrap().ends().contains(&v));
     let wide = 1e-3;
     let narrow = 3.0 * zone;
     let mut d = block.edit();
-    d.edge_mut(wide_edge).unwrap().accuracy = measured(wide);
-    d.edge_mut(narrow_edge).unwrap().accuracy = measured(narrow);
-    d.vertex_mut(v).unwrap().accuracy = measured(wide);
+    d.edge_mut(wide_edge).unwrap().accuracy = Some(measured(wide));
+    d.edge_mut(narrow_edge).unwrap().accuracy = Some(measured(narrow));
+    d.vertex_mut(v).unwrap().accuracy = Some(measured(wide));
     let (b, _) = d.finish(&doc()).unwrap();
 
-    let turn = Affine::rotation(Point3::new(0.0, 0.0, 0.0), Vec3::Z, std::f64::consts::FRAC_PI_4).unwrap();
+    let turn = Affine::rotation(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::Z,
+        std::f64::consts::FRAC_PI_4,
+    )
+    .unwrap();
     let mirror = Affine::reflection(Point3::new(0.0, 0.0, 0.0), Vec3::X).unwrap();
     let k2 = Affine::uniform_scaling(Point3::new(0.5, 0.5, 0.5), 2.0).unwrap();
     let k4 = Affine::uniform_scaling(Point3::new(0.5, 0.5, 0.5), 0.25).unwrap();
-    // (name, map, ratio, the narrow edge's bound after, every other entity's bound after)
-    let cases: [(&str, Affine, f64, Option<f64>, Option<f64>); 4] = [
+    let cases: [Case; 4] = [
         ("mirror", mirror, 1.0, Some(narrow), None),
         ("rotate", turn, 1.0, Some(narrow), None),
         ("scale 2", k2, 2.0, Some(2.0 * narrow), Some(2.0 * zone)),
@@ -96,13 +100,19 @@ fn recorded_bounds_ride_isometries_and_scale_with_similarities() {
     ];
     for (name, map, k, narrow_after, rest) in cases {
         let m = moved(&b, &map);
-        assert!(close(edge_acc(&m, wide_edge), k * wide), "{name}: wide edge");
+        assert!(
+            close(edge_acc(&m, wide_edge), k * wide),
+            "{name}: wide edge"
+        );
         assert!(close(vertex_acc(&m, v), k * wide), "{name}: vertex");
         match narrow_after {
             Some(n) => assert!(close(edge_acc(&m, narrow_edge), n), "{name}: narrow edge"),
             None => assert_eq!(edge_acc(&m, narrow_edge), None, "{name}: narrow edge"),
         }
-        for e in m.edges().filter(|e| e.id() != wide_edge && e.id() != narrow_edge) {
+        for e in m
+            .edges()
+            .filter(|e| e.id() != wide_edge && e.id() != narrow_edge)
+        {
             match rest {
                 Some(r) => assert!(close(edge_acc(&m, e.id()), r), "{name}: {}", e.id()),
                 None => assert_eq!(edge_acc(&m, e.id()), None, "{name}: {}", e.id()),
@@ -119,6 +129,9 @@ fn recorded_bounds_ride_isometries_and_scale_with_similarities() {
         assert_eq!(using, 2, "{name}: an edge of a block bounds two faces");
     }
 }
+
+/// (name, map, ratio, the narrow edge's bound after, every other entity's bound after)
+type Case = (&'static str, Affine, f64, Option<f64>, Option<f64>);
 
 fn holds(b: Extent3d, p: Point3) -> bool {
     let (lo, hi) = (b.min(), b.max());
