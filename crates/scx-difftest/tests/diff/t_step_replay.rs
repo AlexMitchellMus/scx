@@ -678,9 +678,12 @@ fn export_cases(cs: &mut Vec<Case>) {
         || torus(4.0, 1.0),
     );
     // volume 2 pi^2 R r^2, here R = r = 3
-    one(cs, id(E, t, "horn_torus"), vol(2.0 * PI * PI * 27.0), || {
-        torus(3.0, 3.0)
-    });
+    one(
+        cs,
+        id(E, t, "horn_torus"),
+        vol(2.0 * PI * PI * 27.0),
+        || torus(3.0, 3.0),
+    );
     // Minkowski sum of a cube of side s with a ball of radius r
     one(
         cs,
