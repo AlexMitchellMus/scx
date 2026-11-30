@@ -260,6 +260,12 @@ pub enum OffsetError {
         /// The reach.
         reach: f64,
     },
+    /// The region has an ellipse arc or a cubic, which the offset does not move (a draft
+    /// wall over one is built without it, research 78 `TA3b`).
+    GeneralCurve {
+        /// The first such segment.
+        at: SegmentRef,
+    },
 }
 
 impl OffsetError {
@@ -270,7 +276,8 @@ impl OffsetError {
             Self::AngleOutOfRange { .. }
             | Self::HeightOutOfRange { .. }
             | Self::PastEvent { .. }
-            | Self::PastReach { .. } => ErrorKind::Refused,
+            | Self::PastReach { .. }
+            | Self::GeneralCurve { .. } => ErrorKind::Refused,
         }
     }
 
@@ -282,6 +289,7 @@ impl OffsetError {
             Self::HeightOutOfRange { .. } => "HeightOutOfRange",
             Self::PastEvent { .. } => "PastEvent",
             Self::PastReach { .. } => "PastReach",
+            Self::GeneralCurve { .. } => "GeneralCurve",
         }
     }
 }
@@ -304,6 +312,12 @@ impl fmt::Display for OffsetError {
             Self::PastReach { height, reach } => {
                 write!(f, "height {height} is past the searched reach {reach}")
             }
+            Self::GeneralCurve { at } => {
+                write!(
+                    f,
+                    "{at} is an ellipse arc or a cubic, which no offset moves"
+                )
+            }
         }
     }
 }
@@ -323,6 +337,7 @@ pub struct Offset {
     holes: Vec<Vec<Segment>>,
     first: Option<Event>,
     reach: f64,
+    general: Option<SegmentRef>,
 }
 
 /// The offset of `region` under `draft`, its corners filled by `corner`, with its first
@@ -357,7 +372,11 @@ pub fn offset_within(region: &Region, draft: Draft, corner: Corner, reach: f64) 
         holes: Vec::new(),
         first: None,
         reach,
+        general: general_segment(region),
     };
+    if o.general.is_some() {
+        return o;
+    }
     let dir = o.slope.signum();
     o.add_ring(&outer, LoopId::Outer, region.outer_reversed(), corner, dir);
     for (i, h) in holes.iter().enumerate() {
@@ -370,6 +389,24 @@ pub fn offset_within(region: &Region, draft: Draft, corner: Corner, reach: f64) 
         o.first = o.find_first(64.0 * f64::EPSILON * big.max(1.0));
     }
     o
+}
+
+/// The first ellipse arc or cubic of the region, outer loop first.
+fn general_segment(region: &Region) -> Option<SegmentRef> {
+    core::iter::once((LoopId::Outer, region.outer()))
+        .chain(
+            region
+                .holes()
+                .iter()
+                .enumerate()
+                .map(|(i, l)| (LoopId::Hole(i), l)),
+        )
+        .find_map(|(in_loop, l)| {
+            l.segments()
+                .iter()
+                .position(Segment::is_general)
+                .map(|segment| SegmentRef { in_loop, segment })
+        })
 }
 
 impl Offset {
@@ -424,6 +461,9 @@ impl Offset {
     }
 
     fn within_reach(&self, height: f64) -> Result<(), OffsetError> {
+        if let Some(at) = self.general {
+            return Err(OffsetError::GeneralCurve { at });
+        }
         // The search covers the reach and its resolution: a first event found there is
         // reported, so heights up to it are known.
         let known = self
@@ -1837,7 +1877,10 @@ fn sigma(s: Sense) -> f64 {
 
 fn carrier(seg: &Segment) -> Carrier {
     match *seg {
-        Segment::Line { start, end } => {
+        // A general segment is not reached (`offset_within` stops at one): its chord.
+        Segment::Line { start, end }
+        | Segment::Ellipse { start, end, .. }
+        | Segment::Cubic { start, end, .. } => {
             let (a, b) = (V::of(start), V::of(end));
             let n = b.sub(a).unit().perp();
             Carrier::Line { n, c: n.dot(a) }
@@ -1886,6 +1929,10 @@ fn tangent_at(seg: &Segment, at_end: bool) -> V {
                 .scale(sigma(sense))
         }
         Segment::Circle { sense, .. } => V::new(0.0, sigma(sense)),
+        // Not reached: `offset_within` stops at a general segment.
+        Segment::Ellipse { start, end, .. } | Segment::Cubic { start, end, .. } => {
+            V::of(end).sub(V::of(start)).unit()
+        }
     }
 }
 
@@ -1915,6 +1962,11 @@ fn extent(segs: &[Segment]) -> (f64, f64) {
                 grow(centre.x, centre.y, V::of(start).sub(V::of(centre)).norm());
             }
             Segment::Circle { centre, radius, .. } => grow(centre.x, centre.y, radius),
+            Segment::Ellipse { .. } | Segment::Cubic { .. } => {
+                let q = crate::general::bbox(s);
+                grow(q[0], q[2], 0.0);
+                grow(q[1], q[3], 0.0);
+            }
         }
     }
     let diam = fmath::hypot(b[2] - b[0], b[3] - b[1]);

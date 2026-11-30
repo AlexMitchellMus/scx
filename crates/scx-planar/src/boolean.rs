@@ -61,6 +61,8 @@ pub enum RegionBooleanError {
     Stopped,
     /// The kept pieces do not close into loops: a defect of the arrangement.
     Defect,
+    /// An operand has an ellipse arc or a cubic, which the arrangement does not take.
+    GeneralCurve,
 }
 
 impl core::fmt::Display for RegionBooleanError {
@@ -70,6 +72,7 @@ impl core::fmt::Display for RegionBooleanError {
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => f.write_str("stopped"),
             Self::Defect => f.write_str("the kept pieces do not close into loops"),
+            Self::GeneralCurve => f.write_str("an operand has an ellipse arc or a cubic"),
         }
     }
 }
@@ -100,6 +103,7 @@ pub struct RegionPiece {
 /// - [`RegionBooleanError::Exhausted`] and [`RegionBooleanError::Stopped`] from the
 ///   budget and the stop.
 /// - [`RegionBooleanError::Defect`] where the kept pieces do not close.
+/// - [`RegionBooleanError::GeneralCurve`] where an operand has an ellipse arc or a cubic.
 pub fn boolean(
     a: &[&Region],
     b: &[&Region],
@@ -108,6 +112,14 @@ pub fn boolean(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<RegionPiece>, RegionBooleanError> {
+    let general = a.iter().chain(b).any(|r| {
+        core::iter::once(r.outer())
+            .chain(r.holes())
+            .any(|l| l.segments().iter().any(Segment::is_general))
+    });
+    if general {
+        return Err(RegionBooleanError::GeneralCurve);
+    }
     let sides = Pair {
         a: a.to_vec(),
         b: b.to_vec(),
@@ -127,7 +139,8 @@ pub fn boolean(
 }
 
 impl Atom {
-    /// `seg` as atoms of operand `which`, tagged with `index`.
+    /// `seg` as atoms of operand `which`, tagged with `index`; none for an ellipse arc or a
+    /// cubic, which [`boolean`] refuses.
     #[must_use]
     pub fn split(seg: Segment, which: Which, index: usize) -> Vec<Self> {
         let mut out = Vec::new();
@@ -407,6 +420,8 @@ fn split(seg: Segment, side: Which, face: usize, out: &mut Vec<Atom>) {
                 out.push(piece(geo, *from, *to, FRAC_PI_2));
             }
         }
+        // No atoms: [`boolean`] refuses an operand with one (`GeneralCurve`).
+        Segment::Ellipse { .. } | Segment::Cubic { .. } => {}
     }
 }
 
@@ -991,6 +1006,9 @@ fn loop_area(segs: &[Segment]) -> f64 {
             Segment::Circle { radius, sense, .. } => {
                 a += sense.sign() * PI * radius * radius;
             }
+            Segment::Ellipse { .. } | Segment::Cubic { .. } => {
+                a += crate::general::area_term(s, Point2::new(0.0, 0.0)).0;
+            }
         }
     }
     a
@@ -1017,6 +1035,7 @@ fn probe(s: &Segment) -> Point2 {
             on(centre, r, a0 + sense.sign() * 0.5 * phi)
         }
         Segment::Circle { centre, radius, .. } => Point2::new(centre.x + radius, centre.y),
+        Segment::Ellipse { .. } | Segment::Cubic { .. } => crate::general::Param::of(s).at(0.5),
     }
 }
 

@@ -63,6 +63,7 @@ mod pairs;
 mod pinch;
 mod planar;
 mod points;
+mod quadric;
 mod section;
 mod split;
 mod split_faces;

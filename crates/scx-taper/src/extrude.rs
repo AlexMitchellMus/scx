@@ -46,6 +46,8 @@ use scx_surface::{Closed, Cone, Cylinder, Plane, Surface};
 use crate::error::{TaperDefect, TaperError, TaperRefusal, TaperUnsupported};
 use crate::writer::Writer;
 
+mod general;
+
 /// The taper: the walls' angle from the frame's z axis, radians, positive leaning inward
 /// (the region narrows toward the span's end) and negative outward, as the pin signs it;
 /// and the rule that fills a corner the moved segments open.
@@ -91,9 +93,13 @@ pub struct TaperFaces {
 ///   [`TaperRefusal::Span`] for heights not finite or not more than the resolution apart;
 ///   [`TaperRefusal::WallsMeet`] where walls meet below the end (within the resolution of
 ///   it) other than by closing to an apex or a ridge, at the exact height;
-///   [`TaperRefusal::CornerParts`] where a corner [`Corner::Extend`] continues parts there.
-/// - Unsupported: [`TaperUnsupported::GeneralCurve`] for a segment other than a line or an
-///   arc; [`TaperUnsupported::Seam`] where the SSI has no closed form for a seam.
+///   [`TaperRefusal::CornerParts`] where a corner [`Corner::Extend`] continues parts there;
+///   [`TaperRefusal::Folds`] where an ellipse arc's or a cubic's drafted wall folds below
+///   the end.
+/// - Unsupported: [`TaperUnsupported::GeneralCurve`] for a segment the build cannot place;
+///   [`TaperUnsupported::Seam`] where the SSI has no closed form for a seam, or, in a region
+///   with ellipse arcs or cubics, at a joint neither smooth nor two lines;
+///   [`TaperUnsupported::Undecided`] where such a region's walls are not proved apart.
 /// - A [`TaperDefect`] when the body does not finish, or [`TaperError::Full`].
 pub fn extrude(
     region: &Region,
@@ -122,6 +128,24 @@ pub fn extrude(
         .map_err(|_| TaperError::Refused(TaperRefusal::AngleOutOfRange { angle: taper.angle }))?;
     let place = Place::of(frame, start, if end > start { 1.0 } else { -1.0 });
     let tol = floor.mm();
+    if core::iter::once(region.outer())
+        .chain(region.holes())
+        .any(|l| l.segments().iter().any(Segment::is_general))
+    {
+        let mut b = Build {
+            w: Writer::new(doc)?,
+            place,
+            slope: draft.slope(),
+            h_top: apart,
+            tol,
+            res: doc.resolution(),
+        };
+        let faces = general::solid(&mut b, region, taper.corner)?;
+        return Ok(Made {
+            body: b.w.finish()?,
+            faces,
+        });
+    }
     // Only events up to the span (and its resolution) matter: the search stops there.
     let off = offset_within(region, draft, taper.corner, apart + tol);
     let (h_top, closing) = match off.first_event() {
@@ -278,27 +302,7 @@ impl Build<'_> {
             bottoms.push(bottom);
             top_loops.push(upper);
         }
-        let flip = |l: &Vec<(EdgeId, Sense)>| -> Vec<(EdgeId, Sense)> {
-            l.iter().rev().map(|&(e, s)| (e, s.reversed())).collect()
-        };
-        let ascending = self.place.g > 0.0;
-        // The start cap faces away from the end; the end cap toward beyond it.
-        let start_loops: Vec<Vec<(EdgeId, Sense)>> = if ascending {
-            bottoms.iter().map(flip).collect()
-        } else {
-            bottoms
-        };
-        let start = self.w.face(self.cap(0.0, -1.0)?, &start_loops)?;
-        let end = if closing.is_some() {
-            None
-        } else {
-            let loops: Vec<Vec<(EdgeId, Sense)>> = if ascending {
-                top_loops
-            } else {
-                top_loops.iter().map(flip).collect()
-            };
-            Some(self.w.face(self.cap(self.h_top, 1.0)?, &loops)?)
-        };
+        let (start, end) = self.caps(bottoms, top_loops, closing.is_some())?;
         let walls = walls
             .into_iter()
             .map(|l| l.into_iter().collect::<Option<Vec<FaceId>>>())
@@ -310,6 +314,38 @@ impl Build<'_> {
             walls,
             corners,
         })
+    }
+
+    /// The start cap on the rims at the start, and the end cap on the rims at the top
+    /// unless the walls `closed` below it, each rim use running along its ring.
+    fn caps(
+        &mut self,
+        bottoms: Vec<Vec<(EdgeId, Sense)>>,
+        top_loops: Vec<Vec<(EdgeId, Sense)>>,
+        closed: bool,
+    ) -> Result<(FaceId, Option<FaceId>), TaperError> {
+        let flip = |l: &Vec<(EdgeId, Sense)>| -> Vec<(EdgeId, Sense)> {
+            l.iter().rev().map(|&(e, s)| (e, s.reversed())).collect()
+        };
+        let ascending = self.place.g > 0.0;
+        // The start cap faces away from the end; the end cap toward beyond it.
+        let start_loops: Vec<Vec<(EdgeId, Sense)>> = if ascending {
+            bottoms.iter().map(flip).collect()
+        } else {
+            bottoms
+        };
+        let start = self.w.face(self.cap(0.0, -1.0)?, &start_loops)?;
+        let end = if closed {
+            None
+        } else {
+            let loops: Vec<Vec<(EdgeId, Sense)>> = if ascending {
+                top_loops
+            } else {
+                top_loops.iter().map(flip).collect()
+            };
+            Some(self.w.face(self.cap(self.h_top, 1.0)?, &loops)?)
+        };
+        Ok((start, end))
     }
 
     /// The plane of a cap at height `h`, its normal along the span (`side` 1) or against.
