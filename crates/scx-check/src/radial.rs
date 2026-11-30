@@ -547,11 +547,33 @@ fn kinks(curve: &Curve, lo: f64, hi: f64) -> Vec<f64> {
     let mut run = (f64::NAN, 0usize);
     for &k in n.knots() {
         run = if k == run.0 { (k, run.1 + 1) } else { (k, 1) };
-        if run.1 == p.max(1) && lo < k && k < hi {
+        if run.1 == p.max(1) && lo < k && k < hi && jumps(n, k) {
             out.push(k);
         }
     }
     out
+}
+
+/// Whether the derivative of `n` jumps at knot `k`: its one-sided values differ by more
+/// than [`TIED`] of the larger, or either cannot be read. A traced edge stores its
+/// Hermite pieces as Bezier spans, every inner knot at full multiplicity with the
+/// derivative continuous across it (research 74 §89: 22,000 such knots on one edge, each
+/// a run of its own, spent [`MAX_PIECES`] a quarter of the way along). Leaving such a
+/// knot uncut is sound either way: a piece over it encloses both sides' derivatives.
+fn jumps(n: &scx_nurbs::NurbsCurve<3>, k: f64) -> bool {
+    let (Ok((_, [below])), Ok((_, [above]))) = (
+        n.jet::<1>(k, Approach::Below),
+        n.jet::<1>(k, Approach::Above),
+    ) else {
+        return true;
+    };
+    let (mut gap, mut size) = (0.0f64, 0.0f64);
+    for (x, y) in below.iter().zip(&above) {
+        gap = gap.max((x - y).abs());
+        size = size.max(x.abs()).max(y.abs());
+    }
+    let tied = gap <= TIED * size;
+    !tied
 }
 
 /// [`Verdict::Open`] over `[a, b]`.
@@ -741,22 +763,49 @@ mod tests {
     fn cubic(knots: Vec<f64>) -> Curve {
         let n = knots.len() - 4;
         let pts = (0..n).map(|i| [i as f64, 0.0, 0.0]).collect();
+        through(knots, pts)
+    }
+
+    fn through(knots: Vec<f64>, pts: Vec<[f64; 3]>) -> Curve {
         Curve::Nurbs(Arc::new(
             NurbsCurve::new(KnotVector::new(3, knots).unwrap(), pts, None).unwrap(),
         ))
     }
 
     /// A cubic is `C^0` across a knot of multiplicity 3 and `C^1` or smoother across one of
-    /// 2 or 1: only the first are kinks, and only those strictly inside the interval.
+    /// 2 or 1: only the first can be kinks, only those strictly inside the interval, and
+    /// only where the derivative does jump (the left and right control legs differ).
     #[test]
-    fn kinks_are_the_knots_of_full_multiplicity_inside() {
+    fn kinks_are_the_knots_where_the_derivative_jumps() {
         let c = cubic(vec![
             0., 0., 0., 0., 0.5, 1., 1., 1., 2., 2., 2.5, 3., 3., 3., 3.,
         ]);
         assert_eq!(kinks(&c, 0.0, 3.0), vec![1.0]);
         assert_eq!(kinks(&c, 1.0, 3.0), Vec::<f64>::new());
-        let c = cubic(vec![0., 0., 0., 0., 1., 1., 1., 2., 2., 2., 3., 3., 3., 3.]);
-        assert_eq!(kinks(&c, 0.0, 3.0), vec![1.0, 2.0]);
-        assert_eq!(kinks(&c, 0.0, 1.5), vec![1.0]);
+        let knots = vec![0., 0., 0., 0., 1., 1., 1., 2., 2., 2., 3., 3., 3., 3.];
+        // Bezier spans with a corner at each inner knot: legs (1, 0) in, (0, 1) out at 1,
+        // (0, 1) in, (2, 1) out at 2.
+        let corners = through(
+            knots.clone(),
+            [
+                [0., 0.],
+                [1., 0.],
+                [2., 0.],
+                [3., 0.],
+                [3., 1.],
+                [3., 2.],
+                [3., 3.],
+                [5., 4.],
+                [7., 5.],
+                [9., 6.],
+            ]
+            .map(|[x, y]| [x, y, 0.0])
+            .to_vec(),
+        );
+        assert_eq!(kinks(&corners, 0.0, 3.0), vec![1.0, 2.0]);
+        assert_eq!(kinks(&corners, 0.0, 1.5), vec![1.0]);
+        // The same knots on points evenly spaced along a line: every leg is (1, 0), the
+        // derivative is continuous, and no knot is a kink (a traced edge's Bezier spans).
+        assert_eq!(kinks(&cubic(knots), 0.0, 3.0), Vec::<f64>::new());
     }
 }

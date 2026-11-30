@@ -11,6 +11,8 @@
 
 use core::ops::{Add, Div, Mul, Sub};
 use scx_curve::arcs::Arcs;
+use scx_num::domain::ParamDomain;
+use scx_num::eft::{two_prod, two_sum};
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
@@ -153,7 +155,9 @@ impl Surface {
     /// across a knot where the surface is only continuous it holds both sides' normals.
     ///
     /// `None` when the box cannot be enclosed (as [`Surface::box_over`]) and for a
-    /// procedural surface, whose partials have no enclosure yet.
+    /// procedural surface other than one that is exactly its net
+    /// ([`Procedural::exact_net`](crate::Procedural::exact_net), a blend's), whose
+    /// partials have no enclosure yet.
     #[must_use]
     pub fn normal_over(&self, uv: Extent2d) -> Option<Vec3<Ivl>> {
         let u = (uv.min().x, uv.max().x);
@@ -171,7 +175,7 @@ impl Surface {
             Self::Sphere(s) => normal!(s, (Some(sphere::U), 1), (Some(sphere::V), 1)),
             Self::Torus(s) => normal!(s, (Some(torus::TURN), 1), (Some(torus::TURN), 1)),
             Self::Nurbs(n) => nurbs_normal(n, uv),
-            Self::Procedural(_) => None,
+            Self::Procedural(p) => nurbs_normal(p.exact_net()?, uv),
         }
     }
 }
@@ -592,10 +596,70 @@ fn procedural(p: &Procedural, uv: Extent2d) -> Option<Extent3d> {
         );
         return Extent3d::from_bounds(l.x.lo, l.y.lo, l.z.lo, h.x.hi, h.y.hi, h.z.hi);
     }
+    // A periodic direction's range brought into the period the net covers: the surface
+    // over it is the same set, and a face's box past the seam by a rounding (a seam
+    // pcurve at `-1e-16`) is then the net's, not the definition's interval form, which a
+    // NURBS generator's spans make far wider or not finite.
+    let d = p.domain();
+    let (us, vs) = (
+        wrap((uv.min().x, uv.max().x), d.u),
+        wrap((uv.min().y, uv.max().y), d.v),
+    );
+    if us.is_some() || vs.is_some() {
+        let us = us.unwrap_or_else(|| vec![(uv.min().x, uv.max().x)]);
+        let vs = vs.unwrap_or_else(|| vec![(uv.min().y, uv.max().y)]);
+        let mut out: Option<Extent3d> = None;
+        for &(u0, u1) in &us {
+            for &(v0, v1) in &vs {
+                let b = procedural(p, Extent2d::from_bounds(u0, v0, u1, v1)?)?;
+                out = Some(out.map_or(b, |o| o.union(b)));
+            }
+        }
+        return out;
+    }
     let (cu, cv) = p.cuts(PER_ARC);
     let u = (uv.min().x, uv.max().x);
     let v = (uv.min().y, uv.max().y);
     analytic(u, v, cu, cv, |a, b, n| p.eval(a, b, n))
+}
+
+/// `(lo, hi)` in a periodic direction moved by whole periods into the one from its `base`:
+/// the whole period when the range spans one, else the range shifted, split in two where it
+/// runs over the period's end, each end rounded outward and kept within the period. `None`
+/// for a direction that is not periodic, a range already in the period, or one not finite.
+fn wrap((lo, hi): (f64, f64), d: ParamDomain) -> Option<Vec<(f64, f64)>> {
+    let ParamDomain::Periodic { period, base, .. } = d else {
+        return None;
+    };
+    let end = base + period;
+    if !(lo.is_finite() && hi.is_finite()) || (base <= lo && hi <= end) {
+        return None;
+    }
+    if hi - lo >= period {
+        return Some(vec![(base, end)]);
+    }
+    let k = ((lo - base) / period).floor();
+    let (a, b) = (
+        shift(lo, k, period, f64::next_down),
+        shift(hi, k, period, f64::next_up),
+    );
+    let a = a.clamp(base, end);
+    Some(if b <= end {
+        vec![(a, b.max(a))]
+    } else {
+        vec![
+            (a, end),
+            (base, shift(b, 1.0, period, f64::next_up).clamp(base, end)),
+        ]
+    })
+}
+
+/// `x - k·period`, exact when the product and difference are (a range ending on a knot then
+/// stays on it, so its box takes no neighbouring span), else rounded outward by `out`.
+fn shift(x: f64, k: f64, period: f64, out: fn(f64) -> f64) -> f64 {
+    let (kp, e1) = two_prod(k, period);
+    let (s, e2) = two_sum(x, -kp);
+    if e1 == 0.0 && e2 == 0.0 { s } else { out(s) }
 }
 
 /// A procedural surface's range along `d`: for a line or conic generator, the mean-value
