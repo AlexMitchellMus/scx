@@ -11,14 +11,15 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Class, Scope};
 use scx_local::LocalError;
-use scx_local::blend::{FilletChain, Recognised, RoundKind, identify, remove};
+use scx_local::blend::{FilletChain, Identified, Recognised, RoundKind, identify, remove};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::blend::Section;
+use scx_surface::Surface;
+use scx_surface::blend::{Fullness, Section, Size as DefSize, SmoothOrder};
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 fn mm(x: f64) -> Length {
@@ -117,7 +118,7 @@ fn faces_of(got: &Blended) -> Vec<FaceId> {
     let mut all: Vec<FaceId> = got.made.iter().map(scx_blend::MadeFace::face).collect();
     all.extend(
         body.faces()
-            .filter(|f| matches!(f.surface(), scx_surface::Surface::Sphere(_)))
+            .filter(|f| matches!(f.surface(), Surface::Sphere(_)))
             .map(scx_brep::Face::id),
     );
     all.sort_unstable();
@@ -249,4 +250,118 @@ fn a_tangent_line_and_arc_round_is_one_chain_of_two() {
     assert_eq!(kinds, [RoundKind::Cylinder, RoundKind::Torus]);
     assert!(!chain.closed());
     not_yet(out, &chain);
+}
+
+/// A section `BL4` has no exact class for: the face carries its definition.
+fn g2() -> Section {
+    Section::Smooth {
+        order: SmoothOrder::G2,
+        fullness: Fullness::EqualArea,
+    }
+}
+
+#[test]
+fn a_circular_block_round_is_certified_and_its_definition_is_the_face() {
+    for r in [0.5, 2.0] {
+        let body = block();
+        let got = rounded(&body, vec![edge_at(&body, p(5.0, 0.0, 10.0))], r);
+        let out = &got.done.body;
+        let chain = one_chain(out, &faces_of(&got));
+        assert_eq!(chain.how(), Identified::Certified);
+        let def = chain.definitions()[0].as_ref().unwrap();
+        assert_eq!(def.size(), DefSize::Constant(mm(r)));
+        assert_eq!(def.section(), Section::Circle);
+        let (Surface::Cylinder(x), Surface::Cylinder(y)) = (
+            def.exact().unwrap().surface(),
+            out.face(chain.faces()[0]).unwrap().surface().clone(),
+        ) else {
+            panic!()
+        };
+        close(x.radius().mm(), r);
+        assert!(
+            x.frame()
+                .z()
+                .as_vec()
+                .cross(y.frame().z().as_vec())
+                .length()
+                < 1e-12
+        );
+        let off = y.frame().origin() - x.frame().origin();
+        let z = y.frame().z().as_vec();
+        assert!((off - z * off.dot(z)).length() < 1e-12);
+    }
+}
+
+#[test]
+fn a_g2_block_round_is_read_from_its_stored_definition_and_round_trips() {
+    // The G2 round of radius 2 on the top front edge: its face carries the definition. Taken
+    // off, the block comes back (1000); blended again with the definition read, the rounded
+    // volume comes back.
+    let body = block();
+    let ask = BlendAsk {
+        edges: vec![edge_at(&body, p(5.0, 0.0, 10.0))],
+        size: Size::Radius(mm(2.0)),
+        section: g2(),
+    };
+    let got = with_cx(|cx| blend(&body, &[ask], cx)).unwrap();
+    let out = &got.done.body;
+    let chain = one_chain(out, &faces_of(&got));
+    assert_eq!(chain.kinds(), &[RoundKind::Blend]);
+    assert_eq!(chain.how(), Identified::Stored);
+    assert!(!chain.closed());
+    let def = chain.definitions()[0].clone().unwrap();
+    assert_eq!(def.section(), g2());
+    assert_eq!(def.size(), DefSize::Constant(mm(2.0)));
+    let back = with_cx(|cx| remove(out, core::slice::from_ref(&chain), cx))
+        .unwrap()
+        .body;
+    solid(&back);
+    close(vol(&back), 1000.0);
+    assert_eq!(back.faces().len(), 6);
+    let DefSize::Constant(radius) = def.size() else {
+        panic!()
+    };
+    let again = BlendAsk {
+        edges: vec![edge_at(&back, p(5.0, 0.0, 10.0))],
+        size: Size::Radius(radius),
+        section: def.section(),
+    };
+    let re = with_cx(|cx| blend(&back, &[again], cx)).unwrap();
+    let (a, b) = (vol(out), vol(&re.done.body));
+    assert!((a - b).abs() <= 1e-9 * a, "{a} != {b}");
+}
+
+#[test]
+fn a_moved_g2_round_is_still_read_from_its_stored_definition() {
+    // The G2-rounded block moved: the net carries the move as its `place`, its supports
+    // moved with it; the round is still read from its definition and taken off back to the
+    // block's volume. (Turned about an oblique axis it is read the same, but `LO5`'s
+    // axis-aligned box check refuses the removal: research 80 "BL19 as built", Open.)
+    let body = block();
+    let ask = BlendAsk {
+        edges: vec![edge_at(&body, p(5.0, 0.0, 10.0))],
+        size: Size::Radius(mm(2.0)),
+        section: g2(),
+    };
+    let got = with_cx(|cx| blend(&body, &[ask], cx)).unwrap();
+    let round = faces_of(&got)[0];
+    let doc = Document::default();
+    let turn = scx_num::math::Affine::translation(Vec3::new(3.0, -2.0, 7.5));
+    let mut d = got.done.body.edit();
+    d.transform(&turn, &doc).unwrap();
+    let moved = d.finish(&doc).unwrap().0;
+    let Surface::Procedural(net) = moved.face(round).unwrap().surface() else {
+        panic!()
+    };
+    let scx_surface::Definition::Blend(b) = net.definition() else {
+        panic!()
+    };
+    assert_ne!(*b.place(), scx_num::math::Affine::IDENTITY);
+    let chain = one_chain(&moved, &[round]);
+    assert_eq!(chain.how(), Identified::Stored);
+    let back = with_cx(|cx| remove(&moved, core::slice::from_ref(&chain), cx))
+        .unwrap()
+        .body;
+    solid(&back);
+    close(vol(&back), 1000.0);
 }
