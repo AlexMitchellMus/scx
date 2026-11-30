@@ -1,0 +1,358 @@
+// Written for solidcorex. Apache-2.0.
+//! [`trim`]: a sheet trimmed by another sheet, keeping the regions nearest given points
+//! (BO16; 75 §7; the pin's `trim_sheet`, `O/trim.rs:276`).
+//!
+//! 1. **The cut.** Every face of the target is cut where the tool crosses it, in one pass of
+//!    [`split_faces`](crate::split_faces) (stages 1 to 5, the tool's faces not kept). The
+//!    cut lines are the new edges the tool made: those with one of the tool's faces among
+//!    their origins.
+//! 2. **Regions.** Faces of the cut target that share an edge which is not a cut line are
+//!    in one region: a join of the target's own faces stays a join unless the tool crosses
+//!    it. A tool that crosses nothing, or whose cut lines all have one region on both sides
+//!    (a cut that does not go round: a slit, or a line along a closed tube), does not cut
+//!    ([`TrimRefusal::DoesNotCut`]).
+//! 3. **Picks.** Each point picks the region of the face nearest it, the distance to the
+//!    face as it is trimmed ([`scx_bodyq::pick_at`]). A point whose second-nearest region is
+//!    within the coincidence of the two faces of its nearest (a point on a cut, or one as
+//!    near one side of it as the other) picks nothing for sure and is refused
+//!    ([`TrimRefusal::AmbiguousPick`]); there is no tie-break by id.
+//! 4. **Kept.** The faces of the regions no point picks go, with the edges and vertices only
+//!    they used; the faces left are put in one shell of the outside per connected piece
+//!    (faces that share a vertex).
+//!
+//! The target is operand 0 of the result's lineage, the tool operand 1. Both are read only.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use scx_bodyq::{BodyqError, BodyqUnsupported, pick_at};
+use scx_brep::op::{Cx, Done, Report};
+use scx_brep::{Brep, EdgeId, Entity, EntityKind, FaceId, Operand, Origin, RegionId, ShellRecord};
+use scx_brep::{Changes, VertexId};
+use scx_num::units::{Length, coincident};
+use scx_num::vector3d::Point3;
+
+use crate::boolean::{NoItems, same_document};
+use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
+use crate::split::{SplitRefusal, Tool};
+use crate::split_faces::split_faces;
+
+/// Why a trim is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TrimRefusal {
+    /// The operand (0 the target, 1 the tool) is not a sheet: it has no face, or a solid
+    /// region.
+    NotSheet(Operand),
+    /// No point to keep a region by.
+    NoPicks,
+    /// Point `i` has a coordinate that is not finite.
+    NotFinite(usize),
+    /// The tool does not cut the target: it crosses no face, or every cut line has one
+    /// region on both sides.
+    DoesNotCut,
+    /// Point `i` is as near one region as another, within the coincidence of the faces
+    /// nearest it (it lies on a cut, or level with one): it picks no region for sure.
+    AmbiguousPick(usize),
+}
+
+const fn refused(cause: TrimRefusal) -> BooleanError {
+    BooleanError::Refused(BooleanRefusal::Trim(cause))
+}
+
+const fn defect() -> BooleanError {
+    BooleanError::Defect(BooleanDefect::Build)
+}
+
+/// Whether `b` is a sheet: some face, and no solid region.
+fn sheet(b: &Brep) -> bool {
+    b.faces().len() > 0 && !b.regions().any(scx_brep::Region::is_solid)
+}
+
+/// `target` trimmed by `tool`, built in `target.edit()`: the target cut where the tool
+/// crosses it, keeping the regions the points in `keep` pick (module docs). Each point picks
+/// the region of the face nearest it; several points may pick one region. When every region
+/// is picked the cut target is returned whole.
+///
+/// The changes are against the target; the cut lines have the tool's faces (operand 1) among
+/// their origins. The report's work is the cut's and the picks'.
+///
+/// # Errors
+///
+/// - [`TrimRefusal`] (as [`BooleanRefusal::Trim`]): an operand that is not a sheet, no point
+///   or one not finite, a tool that does not cut the target, a point that picks no region
+///   for sure.
+/// - [`BooleanRefusal::OtherDocument`] for an operand of another resolution than `cx.doc`'s.
+/// - As [`split_faces`](crate::split_faces) otherwise: tool sections that cross where
+///   crossings are not computed yet, NURBS faces, pairs with no closed form, the budget, the
+///   stop flag, defects.
+pub fn trim(
+    target: &Brep,
+    tool: &Brep,
+    keep: &[Point3],
+    cx: &mut Cx<'_>,
+) -> Result<Done<NoItems>, BooleanError> {
+    same_document(target, Operand::from_raw(0), cx)?;
+    same_document(tool, Operand::from_raw(1), cx)?;
+    for (i, b) in [target, tool].into_iter().enumerate() {
+        if !sheet(b) {
+            return Err(refused(TrimRefusal::NotSheet(Operand::from_raw(
+                u32::try_from(i).unwrap_or(1),
+            ))));
+        }
+    }
+    if keep.is_empty() {
+        return Err(refused(TrimRefusal::NoPicks));
+    }
+    if let Some(i) = keep.iter().position(|p| !p.is_finite()) {
+        return Err(refused(TrimRefusal::NotFinite(i)));
+    }
+    let faces: Vec<FaceId> = target.faces().map(scx_brep::Face::id).collect();
+    let facing = tool.faces().next().ok_or_else(defect)?.id();
+    // 1. The cut.
+    let cut = split_faces(
+        target,
+        &faces,
+        &[Tool::Sheet {
+            sheet: tool,
+            facing,
+        }],
+        cx,
+    )
+    .map_err(|e| match e {
+        BooleanError::Refused(BooleanRefusal::Split(SplitRefusal::ToolStopsShort { .. })) => {
+            refused(TrimRefusal::DoesNotCut)
+        }
+        e => e,
+    })?;
+    let mut budget = cx.budget();
+    budget.charge(cut.report.work)?;
+    let body = &cut.body;
+    let lines = cut_lines(body, &cut.changes);
+    if lines.is_empty() {
+        return Err(refused(TrimRefusal::DoesNotCut));
+    }
+    // 2. Regions.
+    let region = regions(body, &lines);
+    let separates = lines.iter().any(|&e| {
+        let mut fins = body.edge(e).into_iter().flat_map(scx_brep::Edge::fins);
+        let first = fins.next().and_then(|f| region.get(&f.face));
+        fins.any(|f| region.get(&f.face) != first)
+    });
+    if !separates {
+        return Err(refused(TrimRefusal::DoesNotCut));
+    }
+    // 3. Picks: an aperture that reaches every face from each point.
+    let bounds = body.bounding_box().ok_or_else(defect)?;
+    let reach = keep
+        .iter()
+        .map(|&p| bounds.max_distance_to_point(p))
+        .fold(0.0_f64, f64::max);
+    let picked = pick_at(
+        body,
+        keep,
+        EntityKind::Face,
+        Length::from_mm(reach),
+        &mut budget,
+        cx.stop,
+    )
+    .map_err(query)?;
+    let res = cx.doc.resolution();
+    let mut kept: BTreeSet<usize> = BTreeSet::new();
+    for (i, row) in picked.iter().enumerate() {
+        let mut best: Vec<(usize, f64, FaceId)> = Vec::with_capacity(2);
+        for p in row {
+            let Entity::Face(f) = p.entity else { continue };
+            let r = *region.get(&f).ok_or_else(defect)?;
+            if best.iter().any(|b| b.0 == r) {
+                continue;
+            }
+            best.push((r, p.distance, f));
+            if best.len() == 2 {
+                break;
+            }
+        }
+        let &(r, near, f) = best.first().ok_or_else(defect)?;
+        if let Some(&(_, second, g)) = best.get(1) {
+            let acc = |f: FaceId| body.face(f).and_then(scx_brep::Face::accuracy);
+            let coin = coincident(res, acc(f).unwrap_or_default(), acc(g).unwrap_or_default());
+            if second - near <= coin.mm() {
+                return Err(refused(TrimRefusal::AmbiguousPick(i)));
+            }
+        }
+        kept.insert(r);
+    }
+    // 4. Kept.
+    let removed: BTreeSet<FaceId> = region
+        .iter()
+        .filter(|(_, r)| !kept.contains(r))
+        .map(|(&f, _)| f)
+        .collect();
+    cx.stop.check()?;
+    if removed.is_empty() {
+        return Ok(Done::new(
+            cut.body,
+            cut.changes,
+            Report::empty(budget.used()),
+        ));
+    }
+    let (out, changes) = without(body, &removed, cx)?;
+    let changes = cut.changes.then(changes, &out, |o| o);
+    Ok(Done::new(out, changes, Report::empty(budget.used())))
+}
+
+/// A body query's error as the trim's.
+fn query(e: BodyqError) -> BooleanError {
+    match e {
+        BodyqError::Exhausted { limit } => BooleanError::Exhausted { limit },
+        BodyqError::Cancelled => BooleanError::Cancelled,
+        BodyqError::Unsupported(BodyqUnsupported::Nurbs { at }) => {
+            BooleanError::Unsupported(BooleanUnsupported::Nurbs {
+                operand: Operand::from_raw(0),
+                at,
+            })
+        }
+        e => BooleanError::Defect(BooleanDefect::Query(e)),
+    }
+}
+
+/// The edges of the cut body the tool made: one of its faces among their origins.
+fn cut_lines(body: &Brep, changes: &Changes) -> BTreeSet<EdgeId> {
+    body.edges()
+        .map(scx_brep::Edge::id)
+        .filter(|&e| {
+            changes.edges.origins(e).is_some_and(|os| {
+                os.iter()
+                    .any(|o| matches!(*o, Origin::Operand(op, Entity::Face(_)) if op.raw() == 1))
+            })
+        })
+        .collect()
+}
+
+/// Each face's region: faces that share an edge which is not a cut line are one, numbered
+/// by the lowest face's place in id order.
+fn regions(body: &Brep, lines: &BTreeSet<EdgeId>) -> BTreeMap<FaceId, usize> {
+    let ids: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+    let at: BTreeMap<FaceId, usize> = ids.iter().enumerate().map(|(i, &f)| (f, i)).collect();
+    let mut root: Vec<usize> = (0..ids.len()).collect();
+    for e in body.edges() {
+        if lines.contains(&e.id()) {
+            continue;
+        }
+        let mut fins = e.fins().filter_map(|f| at.get(&f.face).copied());
+        let Some(first) = fins.next() else { continue };
+        for other in fins {
+            let (a, b) = (find(&mut root, first), find(&mut root, other));
+            if let Some(slot) = root.get_mut(a.max(b)) {
+                *slot = a.min(b);
+            }
+        }
+    }
+    ids.iter()
+        .enumerate()
+        .map(|(i, &f)| (f, find(&mut root, i)))
+        .collect()
+}
+
+fn find(root: &mut [usize], mut i: usize) -> usize {
+    while let Some(&p) = root.get(i) {
+        if p == i {
+            break;
+        }
+        let up = root.get(p).copied().unwrap_or(p);
+        if let Some(slot) = root.get_mut(i) {
+            *slot = up;
+        }
+        i = up;
+    }
+    i
+}
+
+/// `body` (a sheet) less `removed`, with the edges and vertices only they used, the faces left
+/// in one shell of the outside per piece (faces that share a vertex).
+fn without(
+    body: &Brep,
+    removed: &BTreeSet<FaceId>,
+    cx: &Cx<'_>,
+) -> Result<(Brep, Changes), BooleanError> {
+    let mut draft = body.edit();
+    let mut orphans: BTreeSet<EdgeId> = BTreeSet::new();
+    for &f in removed {
+        let Some(face) = body.face(f) else { continue };
+        for u in face.uses() {
+            let e = u.record().edge;
+            let only = body
+                .edge(e)
+                .is_some_and(|e| e.fins().all(|fin| removed.contains(&fin.face)));
+            if only {
+                orphans.insert(e);
+            }
+        }
+    }
+    let mut lone: BTreeSet<VertexId> = BTreeSet::new();
+    for &e in &orphans {
+        let Some(edge) = body.edge(e) else { continue };
+        for v in edge.ends() {
+            if body
+                .vertex(v)
+                .is_some_and(|v| v.edges().all(|o| orphans.contains(&o.id())))
+            {
+                lone.insert(v);
+            }
+        }
+    }
+    // The pieces left, by shared vertices.
+    let left: Vec<FaceId> = body
+        .faces()
+        .map(scx_brep::Face::id)
+        .filter(|f| !removed.contains(f))
+        .collect();
+    let mut root: Vec<usize> = (0..left.len()).collect();
+    let mut first: BTreeMap<VertexId, usize> = BTreeMap::new();
+    for (i, &f) in left.iter().enumerate() {
+        let Some(face) = body.face(f) else { continue };
+        for u in face.uses() {
+            let Some(edge) = body.edge(u.record().edge) else {
+                continue;
+            };
+            for v in edge.ends() {
+                if let Some(&j) = first.get(&v) {
+                    let (a, b) = (find(&mut root, i), find(&mut root, j));
+                    if let Some(slot) = root.get_mut(a.max(b)) {
+                        *slot = a.min(b);
+                    }
+                } else {
+                    first.insert(v, i);
+                }
+            }
+        }
+    }
+    for &f in removed {
+        draft.remove_face(f);
+    }
+    for &e in &orphans {
+        draft.remove_edge(e);
+    }
+    for &v in &lone {
+        draft.remove_vertex(v);
+    }
+    let mut shells: BTreeMap<usize, scx_brep::ShellId> = BTreeMap::new();
+    for (i, &f) in left.iter().enumerate() {
+        let r = find(&mut root, i);
+        let s = if let Some(&s) = shells.get(&r) {
+            s
+        } else {
+            let s = draft
+                .add_shell(ShellRecord::new(RegionId::OUTSIDE))
+                .map_err(|_| defect())?;
+            shells.insert(r, s);
+            s
+        };
+        draft.face_mut(f).ok_or_else(defect)?.sides = [s, s];
+    }
+    for s in body.shells() {
+        if s.wires().next().is_none() && s.lone_vertices().next().is_none() {
+            draft.remove_shell(s.id());
+        }
+    }
+    draft.finish(cx.doc).map_err(|_| defect())
+}
