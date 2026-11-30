@@ -283,13 +283,10 @@ const WORK: u64 = 64;
 
 /// The tilted wall at 3 degrees, radius 0.5, asked a right angle: the rim's angle is exactly
 /// pi/2 at `t = pi/2`, the middle of its interval `[-0.5, pi + 0.5]`, and up to 93 degrees
-/// past it, so the truth is `NotTangent`. The driver does not split a piece whose middle
-/// straddles the angle asked (74 §25.1), so the whole rim is one piece and the answer is
-/// `Undecided` at `pi/2`: sound, but the witness past the middle is never looked for.
+/// past it, so the truth is `NotTangent`. The whole rim is one piece whose middle straddles
+/// the angle asked; the driver searches its halves for a witness (81 §39), and finds one
+/// past the middle.
 #[test]
-#[ignore = "tangent_all_along does not split a piece whose middle straddles the angle asked, \
-            so a rim reaching the angle at its middle and passing it elsewhere is Undecided \
-            (81 §32)"]
 fn an_angle_reached_at_a_middle_and_passed_elsewhere_is_refuted() {
     let tilt = deg(3.0);
     let (body, rim) = tilted_sheet(tilt, 0.5);

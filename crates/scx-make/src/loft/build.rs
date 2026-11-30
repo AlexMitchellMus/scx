@@ -145,8 +145,8 @@ pub struct RailSpan {
 /// # Errors
 ///
 /// [`MakeError::Loft`] with a [`LoftError`]: refused for fewer than two sections, a section
-/// open, degenerate or not finite, a square end's weight not finite and above 0 or with no
-/// side to leave to, or the second section's centre in the first's plane; the pairing's own
+/// open, degenerate or not finite, a square end's weight not finite and above 0, so large
+/// its derivative overflows, or with no side to leave to, or the second section's centre in the first's plane; the pairing's own
 /// refusals (a section that crosses itself); [`LoftError::Exhausted`] or
 /// [`LoftError::Stopped`] by `budget` or `stop`; and the constructor's defects.
 pub fn loft(
@@ -283,17 +283,28 @@ impl Plan {
         }
         let toward = if step > 0.0 { normal } else { -normal };
         let dir = if end == End::Start { toward } else { -toward };
+        // A finite weight can still overflow the derivative it scales (`f64::MAX` times a
+        // chord over the step), or pull the end so far (`weight` times the chord) that
+        // rounding at that length is past the resolution, so no body made from it could
+        // hold its own geometry: the caller's weight, refused by name (81 §39).
         let held = p
             .iter()
             .zip(q)
             .map(|(p, q)| {
                 let d = Vec3::new(q[0] - p[0], q[1] - p[1], q[2] - p[2]).length();
                 let s = weight * d / dv;
-                Held::Tangent {
-                    d1: [dir.x * s, dir.y * s, dir.z * s],
+                if s.is_finite() && weight * d * f64::EPSILON <= self.res {
+                    Ok(Held::Tangent {
+                        d1: [dir.x * s, dir.y * s, dir.z * s],
+                    })
+                } else {
+                    Err(LoftError::Refused(LoftRefusal::Weight {
+                        end,
+                        value: weight,
+                    }))
                 }
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
         Ok(Edge::Held(held))
     }
 
