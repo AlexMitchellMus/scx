@@ -8185,3 +8185,77 @@ path is the 30 s call.
 - Add the five new `failed` lines to PR1b's scope.
 
 Proposed 04 row: `| 11-30 | Ruled 11-30 (coordinator), for review | PR1d: t_booleans replays every corpus area (246 more calls, 363 in all); gate unchanged; the pin's 234 s sweep cut listed as a hang. Accepted. | For: no scx call misses truth or the pin (differs 0); the gaps are named by cause. Against: 98 nurbs and 21 missing-operand lines say little until the spline path and chained operands land. Open: PR1e hang, PR1f operands, five new defects into PR1b. | 81 §63 |`
+
+## 66. PR1b as built (11-30)
+
+PR1a, PR1e and the first PR1b group (§59 rows; branch `pr1b`). The hangs came first, by the
+11-30 priority ruling (slow-downs before parity).
+
+**PR1a and PR1e: the two hangs.** Both cases (`booleans/4829`, cut from a flat top bounded by a
+fillet edge, and `sweeps/4305`, a groove swept round a rounded pocket wall) spend their time in
+the curve-against-NURBS-surface search (`scx_surface::nurbs_hits`), found by stack samples of
+the release replay. Two causes:
+
+1. An uncharged quadratic loop. `Search::answer` grouped the stretches where the curve lies
+   along the surface into runs by testing each new stretch against every stretch of the last
+   run. A fillet edge lying along a bicubic face leaves 1,835,380 stretches in one run, so the
+   grouping took about 370 s of 4829's 549 s with no charge. The stretches are sorted by `lo`,
+   so the test against every member is exactly the test against the run's highest `hi`
+   (floating-point addition is monotone), kept as one number: the grouping is linear and gives
+   the same runs bit for bit.
+2. A unit that did not match its work. Each search step (box, piece of `T`, foot or crossing
+   refined) charged one unit, but encloses a surface piece afresh (about three enclosures,
+   ~48 µs a step on a bicubic piece): 4829's 3.68 M steps took 178 s and stayed under the
+   replay's 5 M budget. A step now charges as many units as a piece has control points
+   (`(p+1)(q+1)`, 16 for bicubic), so the budget measures the work done.
+
+Both cases now refuse `exhausted` quickly (the whole 363-call replay, both included, runs in
+46 s on the second build machine); they are off `HANGS`. No other call's outcome changed
+(diff of the outcome table against the blessed count file: only these two and the three below).
+For: the budget is the kernel's promise that work is bounded and charged; a refusal in seconds
+beats one in minutes. Against: other NURBS curve–surface searches now use 16× the units, so a
+caller with a tight budget may exhaust sooner; the replay shows none at 5 M. Adversarial check:
+would a finished search change its answer? No: the charge is only a count, and a search that
+finishes gives the same bits whatever the limit (the module's promise, kept). Open: the 1.8 M
+stretches come from cutting a curve that lies along the surface down to the floor; proving the
+lying-along stretch whole (as the pin's overlap detection does) would let 4829 build rather
+than refuse.
+
+**PR1b, group 1: imprint_loops (114, 1865, 4286).** Coincident faces of one cylinder from both
+operands (bands meeting along a whole circle, their seams at different angles) are merged by
+`build::splice`, which removes the edges used by two faces of the group. Removing all of them
+leaves each band's loop winding once round the surface on its own, which the exact pcurve
+writer refuses (`PcurveWriteError::Winds`), reported as `imprint_loops`. Now, only after both
+existing tries wind, edges inside the group stay as slits (each used both ways, a period
+apart, so the bands' seams join through it into one seam): one edge, else two, the first set in
+edge order whose loops the exact writer accepts (pairs only where the group has at most 16
+edges inside; one unit per try). 1865 (five faces, two bands) needs two slits. Every loop is
+still written and checked by the exact writer, so a wrong slit is refused, never built.
+For: the face keeps the same points; seams already are such edges in this model; no new
+geometry. Against: the merged face keeps an extra seam-like edge where the pin has one seam;
+the face count and volume match truth, the edge count differs from the pin. Alternative
+considered: re-seaming the merged face at one angle (re-parametrising every pcurve), more code
+on the common merge path for the same body. Sources: the pin's merge of coincident faces (as
+reference), Mäntylä's *An Introduction to Solid Modeling* (strut edges joining loops, the
+same device as a slit), our own pcurve writer's contract.
+
+Added work: none on the common path. The slit tries run only where both earlier tries already
+wound (before, a refusal). Measured with throwaway counters over the replay at the time (117
+calls): 1,004 `splice` calls, 22 slit tries, all in 114, 1865 and 4286. bbench `boolean`
+(`--variants`) could not run: the bench cache on the build machine is older than the manifest
+(a case file is missing), so it is not reported.
+
+Truth tests (`scx-boolean/tests/seam_slits.rs`): coaxial collars of one radius, abutting and
+overlapping, seams turned 0 to π apart, and a third collar with its own seam, all in both
+operand orders: one cylinder with its closed-form volume and area (1e-6) and three faces. All
+three fail at the seed (`imprint_loops`) and pass now.
+
+Counts (t_booleans): seed 117 calls, truth+pin 70; after (main merged, 363 calls) truth+pin 175
+with 114, 1865, 4286 built truth+pin and 4829, 4305 `failed exhausted` instead of hangs.
+
+Not done (listed for the next sitting): classify_point (1984, 3012 both orders; 3012's
+`point_class` finds every tried point On the other operand, likely the 1e-4 sliver inside the
+coincidence tolerance, unverified), classify_seeds (20390), imprint_trace (pocket grazing a
+slanted face), loose_span (3011), loose_section (17167 r2.5), build (4058), and PR1d's five
+(ladder 02-booleans/023 and 06-threads/023 classify_point; 02-booleans/025 and crashes/2357#270
+build; fillets/20421 classify_seeds).

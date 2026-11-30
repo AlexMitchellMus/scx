@@ -91,16 +91,7 @@ const AREAS: [&str; 19] = [
 /// Calls scx does not finish in reasonable time: the work they spend is not charged to the
 /// budget, so the run lands them as `failed` with this reason instead of running them. Each is a
 /// defect to fix, then to take off this list.
-const HANGS: [(&str, &str); 2] = [
-    (
-        "booleans/4829-cut-from-flat-top-bounded-by-fillet-edge#6",
-        "hang: 549 s (release) before refusing ssi_pair, none of it charged to the budget",
-    ),
-    (
-        "sweeps/4305-sweep-cut-groove-round-rounded-pocket-wall#6",
-        "hang: 234 s (release) before refusing nurbs, none of it charged to the budget",
-    ),
-];
+const HANGS: [(&str, &str); 0] = [];
 /// Calls that build a volume missing the closed form today, each with its cause. They are
 /// listed in the outcome table and do not fail the gate; a listed call that stops missing does.
 const KNOWN: [(&str, &str); 0] = [];

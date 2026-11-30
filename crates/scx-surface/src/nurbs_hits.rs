@@ -47,8 +47,10 @@
 //! seam of a closed surface, the next patch's grown box) are the same point within `tol` and
 //! kept once.
 //!
-//! The work is charged to the [`Budget`]: one unit for each tree node, each box, each piece of
-//! `T` and each foot or crossing refined; the [`Stop`] is polled at the same points. A search
+//! The work is charged to the [`Budget`]: one unit for each tree node, and for each box, each
+//! piece of `T` and each foot or crossing refined as many units as a piece of the surface has
+//! control points, since each such step encloses a piece afresh (a fillet edge lying along a
+//! bicubic face once took 180 s at one unit a step); the [`Stop`] is polled at the same points. A search
 //! that finishes gives the same bits whatever the budget's limit.
 
 use core::cmp::Ordering;
@@ -448,6 +450,8 @@ struct Search<'a> {
     clip: [Ivl; 2],
     tol: f64,
     stop: &'a Stop,
+    /// The units one step charges: the control points of one piece of the surface.
+    step_cost: u64,
     range: Ivl,
     closed: bool,
     jobs: Vec<Job>,
@@ -517,6 +521,10 @@ impl<'a> Search<'a> {
             clip: clip_ivl,
             tol,
             stop,
+            step_cost: [ParamAxis::U, ParamAxis::V]
+                .map(|a| n.degree(a) as u64 + 1)
+                .iter()
+                .product(),
             range,
             closed,
             jobs,
@@ -528,8 +536,9 @@ impl<'a> Search<'a> {
         })
     }
 
+    /// Charges one step: the units of [`Self::step_cost`].
     fn tick(&self, budget: &mut Budget) -> Result<(), Halt> {
-        budget.charge(1).map_err(Halt::Exhausted)?;
+        budget.charge(self.step_cost).map_err(Halt::Exhausted)?;
         self.stop.check().map_err(|_| Halt::Stopped)
     }
 
@@ -1159,12 +1168,22 @@ impl<'a> Search<'a> {
     fn answer(&mut self, budget: &mut Budget) -> Result<Vec<CurveSurfaceHit>, Halt> {
         let mut stretches = core::mem::take(&mut self.stretches);
         stretches.sort_by(|a, b| a.lo.total_cmp(&b.lo).then(a.hi.total_cmp(&b.hi)));
+        // Sorted by `lo`, a stretch joins the last run where it starts within `touch` of the
+        // run's highest `hi` (the same test as against each of its stretches, kept as one
+        // number so the grouping is linear in the stretches: PR1a).
         let mut runs: Vec<Vec<Stretch>> = Vec::new();
+        let mut top = f64::NEG_INFINITY;
         for s in stretches {
             let touch = TOUCH_REL * (s.lo.abs() + 1.0);
             match runs.last_mut() {
-                Some(run) if run.iter().any(|r| s.lo <= r.hi + touch) => run.push(s),
-                _ => runs.push(vec![s]),
+                Some(run) if s.lo <= top + touch => {
+                    top = top.max(s.hi);
+                    run.push(s);
+                }
+                _ => {
+                    top = s.hi;
+                    runs.push(vec![s]);
+                }
             }
         }
         let (lo_end, hi_end) = if self.closed {
