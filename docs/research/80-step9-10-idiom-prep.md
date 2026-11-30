@@ -6259,3 +6259,44 @@ No test was removed or weakened.
 - **OF15** (new): the slotted frustum at t = 1 (a vanishing face on a body with a concave notch) and the ledge frustum at 0.5, 1 and 2 (planes tangent to the cone and the cylinder). Both keep `TopologyChanges`. A CSG-of-sides reading, or a vanishing-face event in the join, would build them.
 - OF13 is narrowed: convex prism bosses of planes on a plane base are built here. Cones, non-convex bosses, and bosses on curved or open bases remain.
 - `a_dumbbell_whose_neck_the_wall_fills` fails on 087c7737 (see Counts) and passes after the merge of main; it is not touched here. After that merge: fmt and clippy clean, nextest offset_reshaped, offset_shell, offset_thin "49 tests run: 49 passed".
+
+## OF14 and OF14a as built (11-30)
+
+**Diagnosis (OF14).** Per-face closed forms of the slant-cut cylinder (radius 3, cut at 45 degrees)
+grown by d with `Join::Round` isolate the fault. Side 314.159, bottom 9 pi, slant top
+9 pi sqrt 2 and torus 2 pi d (3 pi / 2 + d) agree with the built faces; only the blend face (face 12) is off: 122.879 built against
+97.142 at d = 2. The volume is exact, since a fold cancels in the boundary integral and the
+area counts it twice. A sign map of `Su x Sv` shows the u-parametrization reversing within
+about +-0.58 rad of u = 0 (the ellipse's major end) for every v. d = 1 is sound; the fold
+appears between d = 1 and d = 1.5. Before mr1i-sq (c0744c1f) mass refused the procedural
+offset face with `NoBox`, which hid the fault.
+
+**Built (OF14a).** `OffsetError::Fold { face, at }` (name `offset_blend_fold`, kind
+`Unsupported`: the blend cannot yet build the face injective, BL44). After `scx_blend::blend`
+in `Join::Round`, `fold` checks every made face whose surface is procedural or NURBS: it samples
+the face's uv box on 64 x 5 points and compares the unit normal (`Su x Sv`) of each sample with
+its previous neighbours along u and v. A sound face's normal turns smoothly however far it goes
+round the ellipse; a fold reverses it across the line where `Su x Sv` vanishes, so a step with a
+negative dot finds it (a fold has two such edges). `at` is the first sample after the edge, in
+the face's uv. Faces of analytic kinds (plain rounds) are skipped.
+
+**Decision (proposed ruling).** Neighbour test, not a sign against the ball-to-foot direction.
+For: needs no spine parameter mapping (the net's u is not the spine's t) and no station
+solve, so it adds no blend work; the 64-sample step is 0.1 rad, 5 samples inside a 0.58 rad
+strip. Against: a legitimate normal turn of over 90 degrees within one step reads as a fold
+(a false refusal, never a wrong body), and a fold narrower than a step (and not reaching a
+sample) is missed. Adversary: the closed-form check on the bench cases and d = 1 and 0.5 builds
+pass; BL44 replaces this by building the stations injective.
+
+**Counts.** bbench offset group (scx built/refused/wrong): main 7afe1160 46/14/2, now 46/16/0
+(the two cases refuse `Fold`). The brief's 42/18/2 predates CO22. Offset replay and t_offset
+see no change from the gate (their results in the checks below). Time: the gate costs 88 us on
+d = 1 and 0.5 (two made faces), 14 us on a refusing case, against seconds for a round; the
+whole group ran 82 s on main and 66 s now (noise: shared host). No change on non-round joins:
+`fold` runs only after `scx_blend::blend` in `Join::Round`.
+
+**Tests.** Added `a_blend_face_that_folds_is_refused_by_name` in `offset_round_curved.rs`
+(d = 2 refuses `Fold`; d = 1 rounds to its Steiner volume). No test removed or weakened.
+
+**Open.** BL44 (build the stations injective); `Join::Reblend` (OF6) blends are not checked;
+fillets may fold the same way.
