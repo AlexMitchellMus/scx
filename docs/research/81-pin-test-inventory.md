@@ -2144,7 +2144,7 @@ Looser than the rest: row 6293 (the intersection-curve arm of the pin's jet test
 kind, which the cited tests do not reach), rows 6215 and 6226 (read from the head of each body, the
 tail assertions assumed to be of the same kind), and row 6258 (an N for the NURBS form, with the circle
 half cited).
-## 15. TP-tess-mass as built (11-30)
+## 16. TP-tess-mass as built (11-30)
 
 Branch `tp-tess-mass`. The tess and mass half of the port tasks (§8): the mesher, the display plan
 and the measure.
