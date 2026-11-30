@@ -2667,6 +2667,85 @@ kernel stores this record. Piegl-Tiller for the rational circle's form.
 - `Saved::check` against the pin's `native::check` and this validate against the pin's
   `Brep::validate` have no difftest (a pin build); the one-defect fixtures are the net.
 
+## FR5 as built (11-30)
+
+**Built.** `scx_frames::corners` (one new module; `lib.rs` gains `pub mod corners;`; its error enum
+`CornersError` lives in the module). Inventory: `section_corners` (the pin's two measures,
+`measure_corner_turns` and `exit_through_box`). The pin has **no test rows** for either (its
+inventory row count is 0), so the 18 tests in `tests/corners.rs` are all truths, not ports.
+
+- `corners(&Region) -> Result<Corners, CornersError>` on the region's outer loop. `Corners::turns()`
+  gives a `Turn { joint, at, angle, reach, inside }` per joint; `inward_arcs()` per segment;
+  `inside_joints()`, `sharpest()`, `is_open()`, `total_turning()`.
+- `SectionBox::new([Point3; 4], Resolution)` checks the rectangle once; `SectionBox::passage(end,
+  toward) -> Passage { enter, exit }` is the interval of the line inside both slabs, with `hits()` and
+  `exit() -> Option<f64>` (the pin's number).
+- `CornersError { General{segment}, NotFinite, ZeroDirection, DegenerateBox{side},
+  NotRectangle{deviation} }` with `kind()`/`name()`.
+
+**Decisions** (proposed coordinator rulings; For / Against, with the adversarial check):
+
+1. *The outline is a `Region`'s outer loop, not a loose `Loop2`.* It is closed, simple and
+   counter-clockwise already, so the winding sum goes. For: the pin's winding was a shoelace over
+   segment *ends* (chord polygon), which mis-signs an outline made mostly of arcs; the region decides
+   orientation exactly. Against: callers with a bare segment list must build a region first.
+   Answered: a section is a region everywhere else in the crate (members, gussets).
+2. *Turns are angles, `atan2(cross, dot)` of the unit-free tangents*, not `(b-a) x (d-c) * winding`.
+   For: scale-free (a channel scaled tenfold has the same sharpest turn; the pin's grew 100x), works
+   at arc joints through `derivative_at` (the pin only measured line-line joints, so an inside corner
+   between a line and an arc was invisible). Against: `atan2` per joint. Answered: one call, 4-12 joints.
+3. *"Inside corner" is a geometric rule on the region's zone, not `-1e-9`.* A negative turn is inside
+   when `|angle| x min(adjacent chord) > zone`, the sideways deviation the turn makes. For: the pin's
+   constant was scale-dependent (a cross product of side vectors); this one reads "the same place
+   as straight" off the document's own definition. Against: chord underestimates an arc's length, so a
+   long gentle arc joint is judged smooth sooner. Answered: conservative toward "no corner", and arcs
+   joint tangentially in real sections (angle ~ 1e-16).
+4. *Inward arcs are decided by sense* (reversed arc or ellipse arc in the counter-clockwise loop),
+   exact, for lines, arcs, circles, ellipse arcs. Cubic outlines are `General{segment}` (Unsupported):
+   a cubic has no one bend sense and the Boolean and offset refuse them too. Against: a cubic section
+   cannot be asked. Answered: refused by name, never guessed.
+5. *Only the outer loop.* A hole is a bore (concave to the material by construction), so a tube
+   is not "open"; the pin took one outline, so this is the same question.
+6. *`exit_through_box` becomes `SectionBox` plus `passage`.* The rectangle is checked once (a
+   typed `NotRectangle` when `c` is off `b + d - a` or the sides are skew, which the pin ignored: it
+   read only `a, b, d`); `toward` is a normalized direction. The pin's `PARALLEL = 1e-9` snap that
+   made a nearly-along slab "never stop" the line is gone: a line 1e-9 off a slab has a real,
+   far crossing (tested), and a line exactly along a slab it is outside of is a *miss*, not
+   "never leaves" as the pin's skip made it. Against: infinities in `Passage`. Answered: documented
+   (`-inf`/`inf` for along both and inside), `exit()` hides them as `None`.
+
+**Work.** New code only; no existing path changed. `corners` on a rectangle, an L and a beam are
+tens of nanoseconds per joint (one `atan2` and two `derivative_at` calls); `passage` is two dot
+products and two divisions per slab. No throwaway timers were kept (the cost is a handful of flops).
+
+**Tests** (`tests/corners.rs`, 18, all closed forms). Rectangle: four `pi/2` turns, clockwise and
+counter-clockwise alike; open sections: angle, channel, tee and beam have 1, 2, 2 and 4 inside joints
+and `convex - inside = 4`; the angle's root is at (5, 5) and is segment 3; a filleted root is
+exactly one inward arc with tangent joints (`|angle| < 1e-12`) while the square root has an inside
+joint; a stadium, a tube, a lone circle (either sense) are closed; a crescent-like arcs outline is
+flagged by sense; the total turning (joint turns plus arc sweeps) is `2 pi` for every straight and
+circular outline; a kink of height `h` turns `-2 atan(h/50)` and is inside only above the zone
+(0.1, 0.45, 0.55, 10 zones, and a convex bump); scale-free sharpest turn and a V apex at
+`-2 atan(35/20)`; a cubic is refused by name. Box: exits on a 4 x 2 box from the centre along x, y,
+the diagonal (`sqrt 2`) and backwards; a slanted direction with a z part; along-slab hit and miss;
+a line 1e-12 and 1e-9 off a slab; covariance under rotation and scale; the exit point lies on a side;
+every refusal.
+
+**Sources.** The pin's `section_corners` (reference and lessons: inward arcs, the open-section test,
+the slab exit); the turning-number theorem for simple closed curves (do Carmo, Differential Geometry
+of Curves and Surfaces, 5-7) and the exterior-angle identity for rectilinear polygons; the slab
+method for ray-box intersection (Kay and Kajiya, 1986, as in standard texts). Nothing was copied.
+
+**Checks.** `cargo fmt`; `cargo clippy -p scx-frames --all-targets -- -D warnings` clean;
+`cargo nextest run -p scx-frames`: "50 tests run: 50 passed" (32 before, 18 new); `xtask lint`:
+"lint: passed". No compared crate or scx-num/algo/nurbs change, so no difftest or wasm run.
+
+**Open.**
+
+- `Corners::total_turning` does not sum an ellipse arc's turning (a conic's tangent turn is not its
+  centre angle); ellipse arcs are classified by sense but the identity holds only for lines and arcs.
+- Holes' corners (a bore with a keyway) are not reported.
+- A face-based entry (a section read from a body's planar loop) belongs with the face queries.
 ## FE5a as built (11-30)
 
 **Ruling (proposed).** The wrap/emboss geometry core lives in `scx-surface`'s volume map, which
