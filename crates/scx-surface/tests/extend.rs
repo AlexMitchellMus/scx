@@ -265,3 +265,28 @@ fn a_short_far_cylinder_arc_extends_along_long_rulings_on_its_cylinder() {
         assert_eq!(p, q, "{uv:?}");
     }
 }
+
+/// A small cylinder arc (radius 1, 60 degrees, 1 high) extended along its rulings and round its
+/// axis by far more than its own size (1e5 along, 1e3 rad round): every point of the extension
+/// is on the cylinder (the pin's `a_small_arc_extends_far_beyond_its_size_on_its_cylinder`).
+#[test]
+fn a_small_cylinder_arc_extends_far_beyond_its_size_on_its_cylinder() {
+    let f = frame();
+    let cyl = Cylinder::new(f, mm(1.0), Sense::Forward).unwrap();
+    let old = boxed(0.0, 0.0, 60f64.to_radians(), 1.0);
+    let n = Arc::new(cyl.to_nurbs(&old).unwrap());
+    let s = Surface::Nurbs(n);
+    for (du, dv) in [(1.0, 1e2), (1e2, 1e5), (1e3, 1e5)] {
+        let to = boxed(-du, -dv, 60f64.to_radians() + du, 1.0 + dv);
+        let e = extend(&s, to).unwrap();
+        let mut worst = 0.0_f64;
+        for uv in grid(&to) {
+            let l = local(&f, e.surface.point(uv));
+            worst = worst.max((hypot(l[0], l[1]) - 1.0).abs());
+        }
+        assert!(
+            worst <= 1e-9,
+            "by ({du}, {dv}): off the cylinder by {worst:e}"
+        );
+    }
+}
