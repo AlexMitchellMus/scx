@@ -5384,6 +5384,146 @@ commercial kernel documents or other kernels' code were read.
 - Finite weights below the bound may still give a badly conditioned surface; nothing yet checks the
   surface's conditioning.
 
+## 42. TP-kernel-b as built (11-30)
+
+Second part of TP-kernel: the surface trim, untrim and extend rows of the pin's `kernel` crate.
+Branch `tp-kernel-b`, 11-30, seeded from main `e7abf9db` (after FX1, §39). §38's Open list was
+read first; its slit row was FX1's and is not touched. §41 (TP-geom-b) runs alongside and owns the
+geom rows: none of its rows are here.
+
+**Slice.** All 32 rows of three pin files, a coherent group because the pin's untrim, extend and
+trim are one family (extend "back to the bounds" is untrim; trim cuts, extend grows):
+`src/surface_untrim.rs` (8), `src/surface_extend.rs` (9) and `src/surface_trim.rs` (15). 31 were G.
+One (`a_tool_face_that_stops_inside_the_surface_is_refused_for_not_reaching_across`) was already
+P and is left. Every row touched cites `TP-kernel-b (81 §42):`. Owners: `scx-local` (untrim,
+extend, 78 LO7/LO8) and `scx-boolean` (the cuts, 75 §13, BO15).
+
+**Counts (31 rows, MEASURED from the TSV).**
+
+| | P | C-truth | D | N | G |
+|---|---:|---:|---:|---:|---:|
+| before | 0 | 0 | 0 | 0 | 31 |
+| after | 12 | 2 | 2 | 15 | 0 |
+
+Every pin test body was read in full; for the C-truth rows both test bodies were read (83 §5).
+
+**Where the rows went.**
+
+- **N, 15 rows.**
+  - 8 extend rows wait for LO8: `extend_sheet` is not built (`scx-local` has no extend module;
+    only the surface-level `scx_surface::extend`, LO1, exists). The closed forms in those pin
+    bodies (a cylinder strip 10 * pi/2 * 25 and 10 * (pi/2 + 1/2) * 20, a parabolic arc length,
+    a stair of risers 5 * 15 + 5 * 18) are the truth to port once it lands, and the TSV rows say
+    so. One of these is the hostile-requests row, whose NaN-point and pick-count refusals have no
+    scx shape (edges are picked by id).
+  - 2 slot-on-a-cylinder rows: `imprint_curves` answers a cylinder face `CutUnsupported::Surface`,
+    and the projection of a sketch onto a face (BO16) is unbuilt. Their closed forms
+    (`2 R asin(a/R)`, `32 R atan(a/d) + 2 pi R (sqrt(a^2 + d^2) - d)`) are kept in the row text.
+  - 1 sweep of sketch curves along a direction onto a face (the same projected tool).
+  - 1 wall swept to the next body (`stop_extension`, an up-to-body extension: with LO8).
+  - 1 cubic cutter (`split_faces` answers NURBS as unsupported, SP5). Truth to port: lower area
+    34.5 from x = 4 + 12u, y = 3 + 12u^2 - 8u^3.
+  - 1 torus cut by the plane x = 12: the section is spiric, with no closed form.
+  - 1 STEP round trip of the plate (needs the SP3 writer).
+- **C-truth, 2 rows.** `a_free_form_face_is_restored_to_its_surfaces_bounds` (the restore is
+  `untrim.rs::a_nurbs_face_goes_back_to_its_natural_domain`; the cut that makes the pin's half
+  saddle waits for SP5) and `in_place_untrims_a_surface_and_copies_a_solids_face`
+  (`a_solids_face_is_copied_out_as_a_sheet` and `the_rest_of_the_body_is_as_it_was`).
+- **D, 2 rows.** The pin's point picks (hole by point, trim side by point, empty, NaN and
+  10 001 picks) have no scx counterpart. Holes are picked by `LoopId` and a bad id is refused in
+  `untrim.rs::bad_asks_are_refused`. A trim's side is read off the pieces by the caller; the
+  cutters' typed refusals are in `split_faces.rs::refusals` and `imprint_curves.rs`.
+- **P, 12 rows**, listed under Tests added. One of them (the cone) is ignored (bug 1).
+
+**Tests added (11, one ignored).**
+
+`crates/scx-local/tests/tp_kernel_untrim.rs` (3):
+
+- `a_plate_top_loses_all_its_holes_or_one_of_three`: the 40 x 20 plate's top, 800 - 12 pi, loses
+  every hole (800) or each of the three in turn (800 - 8 pi, the two kept holes keep their
+  loops), is copied out as a sheet and the solid is as it was.
+- `a_cylinder_face_cut_aslant_is_restored_to_its_span`: a half cylinder face, cut by the plane
+  z = 15 - y/2 (the piece below has area 150 pi - 100, by the integral of 15 - 5 sin t), goes
+  back to 150 pi on the same cylinder. The cut is `split_faces`, the other piece is removed with
+  `remove_faces` (the pieces share the cut edge, which untrim refuses to tear), then untrim.
+- `a_cone_face_cut_aslant_is_restored_to_its_span` (**ignored**, bug 1): a quarter of a cone,
+  cut by z = -8 + y/2; the piece below spans z -10 to -4.4 (the cut meets the last edge where
+  5 - z/2 = 2(z + 8)), so the restored area is (pi/2) sqrt(5/4) times the integral of the radius
+  over it.
+
+`crates/scx-boolean/tests/tp_kernel_trim.rs` (8, all pass):
+
+- `two_crossing_lines_cut_a_sheet_into_four_equal_squares`: four squares of 100, one region point
+  in each quadrant and each region holds the right corners; a slit ending inside is `Dangles`.
+- `two_parallel_lines_cut_a_sheet_into_three_strips`: 30, 40, 30; the region nearest (5, 5) is the
+  40 and the two outer ones sum to 60.
+- `a_bent_cutter_of_two_faces_divides_a_square_35_to_65`, and the cutter cut by a sheet across it
+  (50 + 50 and two halves of 5 sqrt(116)).
+- `a_roof_of_two_faces_divides_the_walls_of_a_tube_215_to_185`: per-wall pieces 47.5/52.5,
+  40/60, 47.5/52.5 and 50/50, 215 below.
+- `a_plane_through_a_u_sheet_leaves_two_pieces_apart_and_one_hung_together`: the lower halves
+  and the base hang together through shared edges (200, 3 faces), the two upper halves do not
+  (2 x 50).
+- `two_crossing_sheets_cut_each_other_into_halves_that_meet_in_a_line`: 100 + 100 each way, and
+  the L's two halves both have the ends of the line x = z = 0 as corners.
+- `a_sheet_that_stops_short_of_another_cuts_nothing_of_it`.
+- `a_turned_wall_keeps_its_way_round_when_cut`: both ways round, the halves are 50 each and keep
+  the plane's facing.
+
+**Bugs found.**
+
+1. **Untrim restores to the face's enclosure, not its span (open, test ignored).** The box untrim
+   uses for an analytic surface is `Face::uv_box`, which is a conservative enclosure of the loop's
+   pcurves. On a cone cut by a plane the elliptical pcurve is enclosed 0.02 outside the face in
+   `u` at each end (measured: `u` from -0.0199 to 0.2597 for a face on 0 to 0.25), so the restored
+   quarter turn is 0.2796 and its area is 93.75 against 84.58 (11% over). `v` is exact (-10 to
+   -4.4). The cylinder case is exact (its test passes at 1e-9), so this is the loose enclosure of
+   the cone pcurve, not the rule. The pin takes the tight union of the trims' boxes. The fix is
+   to take the box from the loop's vertices and the pcurves' extreme points, not from the
+   enclosure, which is not local to `scx-local`, so it is left.
+2. No other defect: the cutters answered every case but the ones named N above. One of my own
+   test fixtures was wrong first (a wall turned over needs its corners reversed too), which the
+   cutter refused as `NoBox`; that is the fixture's fault, not the cutter's.
+
+**Library code** is unchanged; no work is added.
+
+**Spot-check (15 decisions re-read against the pin bodies).**
+
+- `a_bspline_extended_naturally` (N, LO8)
+- `a_crease_grows_only_when_both_edges_are_picked` (N, LO8)
+- `extended_back_to_the_surfaces_bounds` (P through untrim; "already there is refused" is D)
+- `a_slot_projected_onto_a_cylinder` (N, curved crossings)
+- `a_short_sheet_is_extended_to_meet` (P for the cut, N for the extension)
+- `curves_swept_aslant` (N, projected tool)
+- `hostile_trims_are_refused` (D, point picks)
+- `whole_sheet_trim_follows_a_spline_and_its_tangent_line` (N, NURBS cutter)
+- `regions_keep_what_the_points_pick` (P, regions as shared-edge connectivity)
+- `a_turned_wall_trims_and_keeps_its_side` (P, facing kept)
+- `a_free_form_face_is_restored_to_its_surfaces_bounds` (C-truth for the restore only)
+- `in_place_untrims_a_surface_and_copies_a_solids_face` (C-truth)
+- `an_imported_step_face_is_untrimmed` (N, SP3)
+- `a_torus_face_cut_at_one_side_is_restored_whole` (N, no closed-form section)
+- `a_tool_face_that_stops_inside_the_surface_is_refused_for_not_reaching_across` (already P, kept)
+
+All 15 held. For the trim rows the pin keeps a region by a point, where scx has no `trim` yet, so
+a ported test judges the pieces the cutters make (areas, which hang together, where they meet) and
+leaves the pick to the caller; when BO16's trim lands, its own tests take the pick.
+
+**Sources.** The pin's trim, untrim and extend tests, as the record of cases only. The truths are
+closed forms worked from the geometry (areas of a slanted cut of a cylinder and a cone, trapezoid
+areas, a roof over walls); no number is read from the pin. No papers or other kernels' code were
+needed beyond that.
+
+**Open.**
+
+- The rest of TP-kernel (about 300 rows): by file `src/tests.rs` 26, `boolean_history_tests` 14,
+  `splitface` 14, `step_in/records_tests.rs` 10, `body_lump` 9, `history` 9, `sew` 9,
+  `loft_region` 7, `smlib_import` 7, and 6 each in `continuity`, `coplanar`,
+  `drawing_centre_mark`, `face_source`, `fill`, `pinch`, `placement`, `smooth_edges` and
+  `validation`, and smaller files. The 12 G rows of §38.
+- Bug 1 (the untrim box); when fixed, un-ignore the cone test.
+- The N rows above are queued behind LO8, SP5, SP3, BO16 and the torus-plane section.
+
 
 ## §41 TP-geom-b (11-30)
 
