@@ -3468,3 +3468,112 @@ key, which `sort_by` with `total_cmp` does. Looser than the rest: `a_certified_b
 whole), `tight_box_of_a_segment` (cited to the degree-1 NURBS polyline test, a line kind is not asserted),
 `drop_point_*` (the pin's guess and success flag are not inputs of scx's search), and the N rows of `wr35_*`, `wr36_*`
 and `projected_pair_*` (read to their heads; they were sorted as a group on the absent solver).
+## 26. TP-boolean-a as built (11-30)
+
+**Slice.** The first half of TP-boolean: the 73 G rows of the application's operations crate Boolean files,
+`solidcore-ops/tests/boolean.rs` (67) and `solidcore-ops/src/boolean.rs` (6): the whole recipes of the ops Boolean.
+Every row was sorted with the §6 procedure by reading its pin test body. Owning crate `scx-boolean`. No library
+code changed (added work: none).
+
+**Counts (MEASURED from the TSV diff).**
+
+| class | before | after |
+|---|---|---|
+| G | 73 | 18 |
+| P | 0 | 32 |
+| C-truth | 0 | 4 |
+| D | 0 | 2 |
+| N | 0 | 17 |
+
+**Where the rows went.**
+- *P (32).* 26 live tests and 3 `#[ignore]`d twins (see Bugs) in `crates/scx-boolean/tests/ops_cases.rs`
+  state the recipes as placed blocks, cylinders, cones, balls and the half roll, and judge each answer by the
+  contract (`scx_check::contract`, radial contacts allowed), its solid regions and its volume against the closed
+  form (lens areas, tanh-sinh and Simpson integrals of the pin's own geometry, never the pin's numbers). The 8 rows of balls
+  with poles on a wall share 3 tests; the stadium and flush-cut rows share 2.
+- *C-truth (4).* `union_all` of disjoint and of overlapping boxes and of one body: `src/tests/nary.rs::two_disjoint_blocks_unite_to_the_sum`,
+  `::two_overlapping_blocks_unite_without_double_counting`, `::one_operand_is_no_boolean`; the imprint that cuts what
+  the tool crosses and leaves a tool apart: `tests/imprint.rs::overlapping_cubes_cut_three_faces_into_a_square_and_an_l`
+  and `::a_block_apart_changes_nothing`. Both bodies of each pair were read.
+- *N (17).* Ten traced SolidCraft regressions and the two counter-wound coil cuts, the imported edge off its face
+  and the folded cavity take their operands from the pin's `kernel_cases` records, which are application data and
+  outside the corpus licence bar (02 §corpus: permissive licence only); the cavity refusal also needs the
+  `EmptyRefuted` guard of 75 §2.6 (BO10b), which is not in the code (no `EmptyRefuted` under `crates/`). Three rows
+  meet a spline loft (the bin inserts and the fitted loft), research 75 BO23 (NURBS Boolean).
+- *D (2).* The failure hook (01 §11.1, the process statics row: none; operands are named by place) and `rectangle_at`
+  (a helper fn the scan listed, not a test).
+- *G (18, the Open list below).*
+
+**Ported cases that answer `Unsupported` today (stated, not wrong).** Each such test lists its refusals by name and
+fails if one disappears or another appears, so building the case turns a pin into a closed-form check.
+- `non_manifold`: a tangent line that ends inside a kept face. The cavity touching the wall along a line (both
+  placements), the cylinder resting on a block edge at 1 to 40 times the size (both orders), two cylinders touching
+  along a line (1, 100, 1000 times; the intersection is empty), a cylinder sunk 1e-6 to 1e-5 into a flat face.
+- `ssi_pair` (Cylinder with Sphere or Cone, certificate `Uncertified`): every ball with its poles on a wall: the cone,
+  the cylinder's seam and the half roll's end edge (4 cases), all 120 half-roll cases (5 offsets 0, +-1e-6, +-1e-4 by 4
+  frames by 6 seam turns), and the cone notch.
+- `nurbs`: the crossfire hole in the drilled cube (the integral reference is computed, so the check is armed).
+What scx builds and gets exactly right: voids filled, kept out and sealed; blocks touching along an edge or apart;
+two holes a hair less than tangent (all eps, either order); the stadium and its flush cuts; the drum; the boss on a frustum's rim; the notch past a ball's seam corner
+(volume to 1e-8); the drill grazing a clipped ball's rim (seven offsets); the bores at a clipped sphere's rim
+(13 offsets, one shell each: the opening); a row of four pocketed plates (42 faces, 108 edges, 72 vertices, the sum of
+volumes, as the pin's counts); the empty operand in every Boolean.
+
+**Bugs found (3, reported; each has an `#[ignore]`d strict twin `*_whole`, and none is fixed here).** All three are
+`Defect`, the method's own failure, not a stated refusal.
+1. `Defect(LooseSection)` for all three operations of a 0.68 mm sphere and a block edge 4.2e-6 inside it across the
+   sphere's seam (`a_block_edge_grazing_a_tiny_sphere_across_its_seam_gives_valid_solids_whole`).
+2. `Defect(LooseSpan)` for the union and intersection of a cylinder resting on a block edge at 100 and 1000 times the
+   size, while 1 to 40 times answer `Unsupported(non_manifold)`: the answer changes class with the scale
+   (`a_large_cylinder_resting_on_a_block_edge_unites_to_two_solids_whole`).
+3. `Defect(LooseSpan)` for the union of two cylinders 5 - eps apart, eps 1e-9 to 1e-7 (`parallel_holes_a_hair_less_than_tangent_cut_as_touching_whole`);
+   the cuts of the plate by the same holes are exact for every eps tried.
+
+**Work counts.** No library change, so none added. Test time (MEASURED, nextest, the optimised test profile on
+a 24-core machine): 26 tests in 3.3 s wall; the crossfire integral (16 million chord evaluations) is 1.5 s of it, the
+half-roll and bore tests under 0.7 s each.
+
+**Open (18 G rows, for TP-boolean-b or other tasks).**
+- Need a sketch extrusion or revolve from `scx-make` (a recipe, not new code): the cusp sweep (`a_cusp_swept_onto_a_coaxial_cylinder_cuts_whatever_the_sketch_rounding`),
+  the dome (2), the ring turned off a ball's centre, the pie slices and the 120 degree sectors (2), the hexagonal
+  pocket (3), the hole lined up with a bore run the other way, the L-bar cut by a tilted circle, the cylinder flush
+  with a rounded bore ceiling (needs `scx-blend` for the round), the half torus boss (testkit `cut_torus`), the
+  wedges of a grooved ring and their face-pair count.
+- The face box held by a toroidal groove (`the_box_a_face_is_paired_by_holds_the_face`) belongs with `scx-brep`
+  `Face::bounding_box` tests; the cancelled check of a coil cut (`the_check_of_a_long_coil_cut_stops_on_cancel`) is
+  TP-check's.
+- A record read at a coarser accuracy (`a_short_edge_joined_onto_a_body_read_coarser_is_kept`) and the sheet Boolean
+  of a body with no face (`sheets_with_no_face_give_no_result`).
+- Not in this slice and untouched: `solidcore/src/boolean/` (27 G: `api_brep`, `merge/p1`, `merge/p4`; most test the
+  pin's proto-topology passes, 75 §2.1), `solidcore/tests/` Boolean files (about 63 G), the app kernel's Boolean
+  tests (about 40 G) and the two `smlib` Boolean files (21 G).
+
+**Decisions (JUDGED, for review).**
+- *A case that scx answers `Unsupported` is P, with the refusal listed in the test, not N.* For: the closed-form
+  check is written and armed, the stated answer is asserted, and a later build or a regression to `Defect` fails a
+  named line; N would drop the recipe. Against: P overstates coverage while the behaviour (the cut itself) is not
+  yet checked; the counts above say how many are refused.
+- *A `Defect` is a bug and not a refusal.* The twin is `#[ignore]`d with its cause and the live test lets the defect
+  pass, where a named `Unsupported` must match the list exactly.
+- *Operand construction by Booleans, not sketches.* The stadium, the half roll and the pocketed plate are built by
+  cutting primitives. For: the closed forms are the same and the recipe needs no sweep. Against: a Boolean builds
+  the operand, so a Boolean bug could hide in the setup; the plate's counts and volume are asserted first (15, 36,
+  24) and each set-up step must answer (a refusal in the drilled cube's setup panics).
+- *The pin's count of same-parameter bisections is D, the plate join's volume and counts are P.* scx carries no
+  trims to re-prove (the mechanism is gone); the observable result is the same recipe.
+- *The traced regressions are N for their data, not D.* They may state real defects; each needs its operands rebuilt
+  from a sketch by a person who has the issue.
+
+**Spot-check (15 re-read after writing).** `a_cube_on_a_void_is_kept_out_by_a_difference_and_shares_nothing_with_it`,
+`a_union_that_fills_a_void_is_the_whole_box`, `a_cut_whose_bottom_is_a_hair_above_a_stadium_holes_flat_side_removes_the_rest`
+(and `a_traced_cut_flush_with_an_earlier_stadium_cut_is_its_closed_form`, the same case from records), `a_drum_cut_on_its_void_ceiling_with_a_hole_through_both_is_two_valid_solids`,
+`a_boss_overhanging_a_frustums_rim_by_exactly_the_tolerance_joins`, `a_notch_passing_within_a_tolerance_outside_a_balls_seam_corner_cuts_it`,
+`a_drill_grazing_the_seam_vertex_of_a_cut_balls_rim_cuts_it`, `a_bore_starting_at_a_clipped_spheres_rim_opens_the_bottom`,
+`two_solids_touching_along_an_edge_survive_a_round_trip_and_booleans`, `an_imprint_cuts_the_faces_the_tool_crosses`,
+`a_single_body_union_all_is_not_repaired`, `a_failed_boolean_reports_its_operands_as_they_came`, `rectangle_at`,
+`an_intersection_answered_empty_while_a_vertex_lies_in_the_other_operand_is_refused`. Looser than the rest: the
+bore rows (the pin's face-area and ray-hit asserts are not repeated; volume, validity and one shell are),
+`two_solids_touching_along_an_edge...` (its record round trip is not), the half-roll rows (the pin extrudes the roll's
+profile; scx cuts a ring by a half space, so its cylinder seams sit where the frame puts them, not at the pin's four
+framings by mirror), and `a_traced_cut_flush...` (the pin's records carry 3.756e-11 of sketch noise that the closed form
+states as a number).
