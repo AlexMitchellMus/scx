@@ -26,9 +26,13 @@
 //!   largest area first; the first cut whose every piece is an extrusion is kept. The
 //!   whole mesh is not tried as an extrusion: R14's order tries it first.
 //! - **The union** of the pieces' prisms by [`scx_boolean::boolean_all`], then
-//!   [`prove_fit`] of the union against the whole mesh. Each piece's prism was already
-//!   accepted by the proof against its piece (ME4); the union's proof is the result's.
-//!   [`Proof::Exceeds`] is not this form.
+//!   [`prove_fit`] of the union against the whole mesh: the one proof, and the result's.
+//!   The pieces are found by ME4's predicate and fit alone, with no proof each (research
+//!   78 ME6): the union's proof covers every point of every piece that is not inside
+//!   another, so a piece's own proof adds nothing to what is returned. Should the union
+//!   exceed the fit, the search is run once more with each piece proven against its own
+//!   piece of the mesh, so a piece that exceeds is passed over for the next cut, as when
+//!   every piece was proven; [`Proof::Exceeds`] of that union is not this form.
 //! - **"Not this form" is typed** ([`NotParts`], R14); any error stops the operation.
 //!   [`MAX_TRIANGLES`] is a refusal, since it bounds the recursion; the pin's caps that give
 //!   up quietly (32 components, 256 faces, 16 axes, 8 cuts a level) are not ported: the
@@ -43,6 +47,7 @@ use std::collections::BTreeMap;
 use scx_boolean::{BooleanError, BooleanOp, boolean_all};
 use scx_brep::Brep;
 use scx_brep::op::Cx;
+use scx_make::{Made, PrismFaces, Span};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -52,7 +57,9 @@ use scx_tess::cdt::{CdtError, triangulate};
 
 use crate::distance::{Fit, Proof, prove_fit};
 use crate::error::{MeshDefect, MeshError, MeshRefusal};
-use crate::extrusion::{AXIS_KEY, Extruded, NotExtrusion, Recognised, extrusion_on, hint};
+use crate::extrusion::{
+    AXIS_KEY, NotExtrusion, Recognised, Swept, extrusion_on, extrusion_unproven, hint,
+};
 use crate::mesh::{TriMesh, VertexId};
 
 /// The deepest a piece is cut: a piece made by this many cuts is not cut again (the pin's
@@ -77,14 +84,36 @@ pub struct Cut {
     pub height: Length,
 }
 
+/// A piece of shoulder parts: the prism recognised from its piece of the mesh (ME4's
+/// predicate and fit), accepted with the others by the union's proof.
+#[derive(Debug, Clone)]
+pub struct Piece {
+    /// The prism and its faces by region (face ids of this prism, not of the union).
+    pub made: Made<PrismFaces>,
+    /// The profile's plane: the regions lie in its `x, y` plane, the prism along its z.
+    pub frame: Frame,
+    /// The cap heights along the frame's z axis.
+    pub span: Span,
+}
+
+impl From<Swept> for Piece {
+    fn from(s: Swept) -> Self {
+        Self {
+            made: s.made,
+            frame: s.frame,
+            span: s.span,
+        }
+    }
+}
+
 /// A mesh recognised as shoulder parts.
 #[derive(Debug, Clone)]
 pub struct Parted {
     /// The union of the pieces' prisms.
     pub body: Brep,
     /// Each piece as recognised, in the order cut: the lower half's pieces before the
-    /// upper's, each with its proof against its own piece of the mesh.
-    pub pieces: Vec<Extruded>,
+    /// upper's.
+    pub pieces: Vec<Piece>,
     /// The planes cut at, each before the cuts of its halves.
     pub cuts: Vec<Cut>,
     /// The two-sided proof of [`Parted::body`] against the whole mesh:
@@ -124,7 +153,8 @@ pub enum NotParts {
 /// and accepted by the two-sided proof (research 78 ME5).
 ///
 /// One budget from `cx` ([`Cx::budget`]) is charged for the whole search: the shoulders,
-/// the cuts, the caps, every piece's extrusion and proof, the union and the final proof.
+/// the cuts, the caps, every piece's extrusion, the union and its proof (and, when that
+/// union exceeds the fit, the search again with each piece proven).
 ///
 /// # Errors
 ///
@@ -152,47 +182,76 @@ pub fn parts(
             triangles,
         }));
     }
-    let mut search = Search {
-        fit,
-        zone,
-        budget: cx.budget(),
-        attempts: 0,
-        first: None,
-    };
-    let Some((pieces, cuts)) = search.split(mesh, 0, cx)? else {
-        let why = search.first.unwrap_or(NotParts::NoShoulder);
-        return Ok(Recognised::NotRecognised { why });
-    };
-    let mut budget = search.budget;
-    let body = union(&pieces, cx, &mut budget)?;
-    let proof = prove_fit(mesh, &body, fit, cx.doc, &mut budget, cx.stop)?;
-    if let Proof::Exceeds { at_least } = proof {
-        return Ok(Recognised::NotRecognised {
-            why: NotParts::Exceeds { at_least },
-        });
-    }
-    Ok(Recognised::Found(Parted {
-        body,
-        pieces,
-        cuts,
-        proof,
-    }))
+    let mut budget = cx.budget();
+    parts_on(mesh, fit, cx, &mut budget)
 }
 
-/// The search's state: the fit, the resolution, the one budget, the cuts tried and the
-/// first reason met.
-struct Search {
+/// [`parts`] of a closed mesh within [`MAX_TRIANGLES`] and a checked fit, charged to
+/// `budget` ([`crate::reconstruct`] shares one budget over every form).
+pub(crate) fn parts_on(
+    mesh: &TriMesh,
+    fit: Fit,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Recognised<Parted, NotParts>, MeshError> {
+    let zone = cx.doc.resolution().zone().mm();
+    let mut exceeds = None;
+    for each in [Pieces::Unproven, Pieces::Proven] {
+        let mut search = Search {
+            fit,
+            zone,
+            pieces: each,
+            budget,
+            attempts: 0,
+            first: None,
+        };
+        let Some((pieces, cuts)) = search.split(mesh, 0, cx)? else {
+            let why = search.first.unwrap_or(NotParts::NoShoulder);
+            return Ok(Recognised::NotRecognised { why });
+        };
+        let body = union(&pieces, cx, budget)?;
+        let proof = prove_fit(mesh, &body, fit, cx.doc, budget, cx.stop)?;
+        if let Proof::Exceeds { at_least } = proof {
+            exceeds = Some(at_least);
+            continue;
+        }
+        return Ok(Recognised::Found(Parted {
+            body,
+            pieces,
+            cuts,
+            proof,
+        }));
+    }
+    let at_least = exceeds.unwrap_or(fit.deviation);
+    Ok(Recognised::NotRecognised {
+        why: NotParts::Exceeds { at_least },
+    })
+}
+
+/// Whether each piece is proven against its own piece of the mesh while searching.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pieces {
+    /// By ME4's predicate and fit alone; the union's proof accepts them.
+    Unproven,
+    /// Each by ME11's proof too, so a piece that exceeds the fit is passed over.
+    Proven,
+}
+
+/// The search's state: the fit, the resolution, how pieces are accepted, the one budget,
+/// the cuts tried and the first reason met.
+struct Search<'b> {
     fit: Fit,
     zone: f64,
-    budget: Budget,
+    pieces: Pieces,
+    budget: &'b mut Budget,
     attempts: usize,
     first: Option<NotParts>,
 }
 
 /// A piece's recognised pieces and the cuts that made them.
-type Split = (Vec<Extruded>, Vec<Cut>);
+type Split = (Vec<Piece>, Vec<Cut>);
 
-impl Search {
+impl Search<'_> {
     fn note(&mut self, why: NotParts) {
         self.first.get_or_insert(why);
     }
@@ -207,16 +266,30 @@ impl Search {
     ) -> Result<Option<Split>, MeshError> {
         poll(cx.stop)?;
         if depth > 0 {
-            match extrusion_on(mesh, self.fit, cx, &mut self.budget)? {
-                Recognised::Found(e) => return Ok(Some((vec![e], Vec::new()))),
-                Recognised::NotRecognised { why } => self.note(NotParts::Piece { why }),
+            let found = match self.pieces {
+                Pieces::Unproven => match extrusion_unproven(mesh, self.fit, cx, self.budget)? {
+                    Recognised::Found(s) => Ok(Piece::from(s)),
+                    Recognised::NotRecognised { why } => Err(why),
+                },
+                Pieces::Proven => match extrusion_on(mesh, self.fit, cx, self.budget)? {
+                    Recognised::Found(e) => Ok(Piece {
+                        made: e.made,
+                        frame: e.frame,
+                        span: e.span,
+                    }),
+                    Recognised::NotRecognised { why } => Err(why),
+                },
+            };
+            match found {
+                Ok(piece) => return Ok(Some((vec![piece], Vec::new()))),
+                Err(why) => self.note(NotParts::Piece { why }),
             }
         }
         if depth >= MAX_DEPTH {
             self.note(NotParts::Depth);
             return Ok(None);
         }
-        let candidates = shoulders(mesh, self.zone, &mut self.budget, cx.stop)?;
+        let candidates = shoulders(mesh, self.zone, self.budget, cx.stop)?;
         if candidates.is_empty() {
             self.note(NotParts::NoShoulder);
             return Ok(None);
@@ -227,7 +300,7 @@ impl Search {
                 return Ok(None);
             }
             self.attempts += 1;
-            let halves = match halve(mesh, &cut, self.zone, &mut self.budget, cx.stop)? {
+            let halves = match halve(mesh, &cut, self.zone, self.budget, cx.stop)? {
                 Ok(h) => h,
                 Err(why) => {
                     self.note(why);
@@ -642,7 +715,7 @@ fn join(parent: &mut [u32], a: u32, b: u32) {
 }
 
 /// The pieces' prisms joined by the n-ary union, its work charged to `budget`.
-fn union(pieces: &[Extruded], cx: &mut Cx<'_>, budget: &mut Budget) -> Result<Brep, MeshError> {
+fn union(pieces: &[Piece], cx: &mut Cx<'_>, budget: &mut Budget) -> Result<Brep, MeshError> {
     let Some((first, rest)) = pieces.split_first() else {
         return Err(MeshError::Defect(MeshDefect::SectionOffPlane));
     };

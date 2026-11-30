@@ -193,7 +193,7 @@ pub enum MeshRefusal {
         /// The shell's least triangle.
         triangle: TriangleId,
     },
-    /// More triangles than the shoulder-parts search takes (its recursion's bound).
+    /// More triangles than reconstruction and the shoulder-parts search take (their bound).
     TooManyTriangles {
         /// The mesh's triangle count.
         triangles: usize,
@@ -329,10 +329,7 @@ impl fmt::Display for MeshError {
                 )
             }
             Self::Refused(MeshRefusal::TooManyTriangles { triangles }) => {
-                write!(
-                    f,
-                    "{triangles} triangles: more than the shoulder-parts search takes"
-                )
+                write!(f, "{triangles} triangles: more than reconstruction takes")
             }
             Self::Defect(MeshDefect::SectionOffPlane) => {
                 write!(f, "a cut's section leaves its plane")
