@@ -577,18 +577,25 @@ fn centred_start(
 
 /// Krawczyk's contraction `||I - C F'||` (rows' sums) for the system over `ts` on the box
 /// about `x` of radii `radius`, `C` the inverse of `F'` at `x`: below 1 where the test on
-/// that box can pass. The trace sizes its steps by its growth.
+/// that box can pass. The trace sizes its steps by its growth. [`Miss::KnotLine`] where the
+/// box met a NURBS support's interior knot line (research 80, `BL45`).
 pub(super) fn contraction_over(
     blend: &Blend,
     ts: Ivl,
     x: [f64; 4],
     radius: [f64; 4],
-) -> Option<f64> {
-    let value = system_over(blend, ts, x)?;
-    let c_inv = point_columns(value(x.map(Ivl::from)).ok()?.as_ref())?.inverse_of_columns()?;
-    let rows = rows_of(&value(boxed(x, radius)).ok()??.columns);
+) -> Result<f64, Miss> {
+    let value = system_over(blend, ts, x).ok_or(Miss::NoBox)?;
+    let c_inv = point_columns(value(x.map(Ivl::from))?.as_ref())
+        .and_then(|c| c.inverse_of_columns())
+        .ok_or(Miss::NoBox)?;
+    let rows = rows_of(&value(boxed(x, radius))?.ok_or(Miss::NoBox)?.columns);
     let (_, q) = contraction(&c_inv, &rows);
-    q.is_finite().then_some(q)
+    if q.is_finite() {
+        Ok(q)
+    } else {
+        Err(Miss::NoBox)
+    }
 }
 
 /// The steps [`over_box`] widens for, as `krawczyk_region`'s.
