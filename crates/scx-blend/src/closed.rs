@@ -27,24 +27,45 @@
 //!    runs out at the march's limit.
 //! 5. **Rails.** Each rail's pcurve on its support is [`pcurve_of`]'s closed form.
 //!
+//! **Poles (row `BL31b`).** Two rims close the round to a point, where no station has a
+//! regular root:
+//!
+//! - a ball whose centre stands still on a circle spine's axis (the sphere class: a round
+//!   as large as a cylinder's top, a floor round as tight as a pocket's corners) is the
+//!   sphere about that centre, its foot on one support the axis point;
+//! - a chord whose foot on one support is on the axis (a chamfer as large as the top) is
+//!   the class's cone, its apex that foot.
+//!
+//! That rail is a pole: one point, its curves constant, its edge on the round collapsed.
+//! The feet are the seeds' points (a centre on the axis of a support of revolution has a
+//! circle of feet, so it is not inverted). A pole run is closed form only where exactly one
+//! rail is a pole and the other leaves its face nowhere; a sphere or chord class without a
+//! pole is the general trace's, as before, after two surface points. A grazing hit read as
+//! a crossing at a join (a corner arc's rail meeting the straight wall it runs on into) is
+//! passed over as a tangent one is.
+//!
 //! Every work unit is one inversion, one curve-surface cut or one pcurve.
 
 // `!(x < bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use scx_brep::{Brep, EdgeId, FaceId, UvSide, VertexId};
-use scx_curve::{Circle, Curve, Inversion, Line};
+use std::sync::Arc;
+
+use scx_curve::{Circle, Curve, Curve2, Inversion, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_surface::blend::{Blend, ExactRound, Section, Size as DefSize, Support};
-use scx_surface::{Contact, CurveSurfaceHit, Surface, SurfaceError, intersect_curve, pcurve_of};
+use scx_surface::{
+    Contact, CurveSurfaceHit, Sphere, Surface, SurfaceError, intersect_curve, pcurve_of,
+};
 
 use crate::leave::{Across, Candidate, candidates};
 use crate::{Leave, TraceEnd, TraceError};
@@ -66,6 +87,20 @@ const ROUNDING: f64 = 1e-12;
 pub(crate) struct Closed {
     pub(crate) bound: f64,
     pub(crate) leaves: Vec<Leave>,
+    /// The rail that is one point, where one is (row `BL31b`).
+    pub(crate) pole: Option<Pole>,
+}
+
+/// A rail that stays at one point on the spine's axis: the ball's foot there while its
+/// centre stands on the axis (a sphere's pole), or a chamfer's apex.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Pole {
+    /// Which rail.
+    pub(crate) rail: usize,
+    /// The point.
+    pub(crate) point: Point3,
+    /// Its parameters on the rail's support.
+    pub(crate) uv: Point2,
 }
 
 /// What the closed-form run is asked over: the trace's own reading of the edge.
@@ -76,6 +111,8 @@ pub(crate) struct Ask<'a> {
     pub(crate) lims: [f64; 2],
     pub(crate) tm: f64,
     pub(crate) joins: [Option<VertexId>; 2],
+    /// The chain's links across the joins, each end's.
+    pub(crate) beside: [Option<EdgeId>; 2],
     pub(crate) seeds: [Point2; 2],
     pub(crate) blend: &'a Blend,
     pub(crate) tol: f64,
@@ -91,9 +128,11 @@ pub(crate) struct Made {
 }
 
 /// The ball's centre along the spine.
+#[derive(Clone, Copy)]
 enum Centre {
     Axis { o: Point3, z: Vec3 },
     Ring { o: Point3, z: Vec3, major: f64 },
+    Fixed { c: Point3 },
 }
 
 impl Centre {
@@ -105,6 +144,7 @@ impl Centre {
                 let radial = (w - z * w.dot(z)).normalized()?.as_vec();
                 Some(o + radial * major)
             }
+            Self::Fixed { c } => Some(c),
         }
     }
 }
@@ -140,60 +180,35 @@ pub(crate) fn run(
     stop: &Stop,
 ) -> Result<Option<Made>, TraceError> {
     let blend = ask.blend;
-    // a constant radius, or a constant chord width whose wedge the class holds fixed (its
-    // radius the round's)
-    let asked = match (blend.size(), blend.section()) {
-        (DefSize::Constant(r), Section::Circle) => Some(r.mm()),
-        (DefSize::ChordWidth(_), Section::Circle) => None,
-        _ => return Ok(None),
-    };
     let spine = blend.spine();
-    let Some((centre, r)) = centre_of(spine, blend.exact(), asked) else {
-        return Ok(None);
-    };
     let res = ask.body.resolution();
-    let [lo, hi] = ask.lims;
-    let Some(reach) = Extent1d::new(lo, hi) else {
+    let Some(reach) = Extent1d::new(ask.lims[0], ask.lims[1]) else {
         return Ok(None);
     };
     let supports = blend.supports();
-
-    // the feet at the middle, the rails through them, and the bound over the reach
-    let mut rails3 = Vec::with_capacity(2);
-    let mut bound = 0.0_f64;
-    let mut scale = r;
-    for (j, s) in supports.iter().enumerate() {
-        let Some(c) = centre.at(spine.point(ask.tm)) else {
-            return Ok(None);
-        };
-        let seed = ask.seeds.get(j).copied();
-        let Some(foot) = foot_on(s.surface(), c, seed, budget, stop)? else {
-            return Ok(None);
-        };
-        if !(((foot.1 - c).length() - r).abs() <= ON_RADIUS * (1.0 + r)) {
-            return Ok(None);
-        }
-        if side(j, foot.0)? != UvSide::Inside {
-            return Ok(None);
-        }
-        let Some(rail) = rigid(spine, foot.1, ask.tm) else {
-            return Ok(None);
-        };
-        for t in [lo, ask.tm, hi] {
-            let p = rail.point(t);
-            let Some(c) = centre.at(spine.point(t)) else {
-                return Ok(None);
-            };
-            let Some(f) = foot_on(s.surface(), c, None, budget, stop)? else {
-                return Ok(None);
-            };
-            let off = ((f.1 - c).length() - r).abs();
-            bound = bound.max((p - f.1).length()).max(off);
-            scale = scale.max(p.to_vec().length());
-        }
-        rails3.push(rail);
+    let shape = match blend.section() {
+        Section::Chord => apex(ask, &side, budget, stop)?,
+        _ => ball(ask, &side, budget, stop)?,
+    };
+    let Some(Shape {
+        rails: rails3,
+        bound,
+        round,
+        pole,
+    }) = shape
+    else {
+        return Ok(None);
+    };
+    // a pole stands for the old edge only where the run is joined at both ends to links on
+    // the pole's support (a closed rim, a pocket floor's walls): their rails there carry the
+    // pole on, since a join's section is shared. At an unjoined end, or a join onto another
+    // pair of faces, the support's other edges still meet the old end, which the pole does
+    // not reach, so the general trace decides
+    if let Some(p) = &pole
+        && !held_on(ask, p.rail)
+    {
+        return Ok(None);
     }
-    let bound = up(2.0 * bound + ROUNDING * (1.0 + scale));
     if !(bound <= SHARE * ask.tol) {
         return Ok(None);
     }
@@ -202,7 +217,27 @@ pub(crate) fn run(
     let mut rails = [ask.lims; 2];
     let mut ends = [[TraceEnd::RunsOut { t: ask.tm }; 2]; 2];
     let mut leaves = Vec::new();
+    let unmet = |end: usize| {
+        let lim = ask.lims.get(end).copied().unwrap_or(ask.tm);
+        match ask.joins.get(end).copied().flatten() {
+            Some(vertex) => (lim, TraceEnd::Join { vertex }),
+            None => (lim, TraceEnd::RunsOut { t: lim }),
+        }
+    };
     for (j, rail) in rails3.iter().enumerate() {
+        let Rail3::Curve(rail) = rail else {
+            // a pole crosses no edge: it holds to the limits, as the other rail's run
+            for end in 0..2 {
+                let (t_end, how) = unmet(end);
+                if let (Some(run), Some(e)) = (rails.get_mut(j), ends.get_mut(j))
+                    && let (Some(x), Some(y)) = (run.get_mut(end), e.get_mut(end))
+                {
+                    *x = t_end;
+                    *y = how;
+                }
+            }
+            continue;
+        };
         let face = ask
             .faces
             .get(j)
@@ -228,6 +263,11 @@ pub(crate) fn run(
             let lim = ask.lims.get(end).copied().unwrap_or(ask.tm);
             let (t_end, how) = match first {
                 Some(h) => {
+                    if pole.is_some() {
+                        // a rail that leaves its face while the other stands at a pole:
+                        // the face's end there is not built in closed form
+                        return Ok(None);
+                    }
                     if ask.joins.get(end).copied().flatten().is_some()
                         && (lim - h.t).abs() <= 2.0 * h.delta
                     {
@@ -261,10 +301,7 @@ pub(crate) fn run(
                     let bracket = [h.t - dir * h.delta, h.t + dir * h.delta];
                     (bracket[1], TraceEnd::Boundary { bracket })
                 }
-                None => match ask.joins.get(end).copied().flatten() {
-                    Some(vertex) => (lim, TraceEnd::Join { vertex }),
-                    None => (lim, TraceEnd::RunsOut { t: lim }),
-                },
+                None => unmet(end),
             };
             if let (Some(run), Some(e)) = (rails.get_mut(j), ends.get_mut(j))
                 && let (Some(x), Some(y)) = (run.get_mut(end), e.get_mut(end))
@@ -277,16 +314,27 @@ pub(crate) fn run(
     // leaves in rail order, then start before end (as `crate::leaves`)
     leaves.sort_by_key(|l: &Leave| (l.rail, l.end));
 
-    // the pcurves, closed form
+    // the pcurves, closed form; a pole's is its one point
     let mut made = Vec::with_capacity(2);
     for (j, (s, rail)) in supports.iter().zip(&rails3).enumerate() {
-        let [a, b] = rails.get(j).copied().unwrap_or(ask.lims);
-        let Some(over) = Extent1d::new(a.min(b), a.max(b)) else {
-            return Ok(None);
-        };
-        budget.charge(1)?;
-        let Ok(pc) = pcurve_of(rail, s.surface(), over, res) else {
-            return Ok(None);
+        let pc = match rail {
+            Rail3::Curve(rail) => {
+                let [a, b] = rails.get(j).copied().unwrap_or(ask.lims);
+                let Some(over) = Extent1d::new(a.min(b), a.max(b)) else {
+                    return Ok(None);
+                };
+                budget.charge(1)?;
+                let Ok(pc) = pcurve_of(rail, s.surface(), over, res) else {
+                    return Ok(None);
+                };
+                pc
+            }
+            Rail3::Point => {
+                let Some(pc) = pole.and_then(|p| constant2(p.uv)) else {
+                    return Ok(None);
+                };
+                pc
+            }
         };
         made.push(Support::new(s.shared().clone(), s.side(), pc));
     }
@@ -295,7 +343,7 @@ pub(crate) fn run(
     };
     let out = Blend::new(pair, spine.clone(), blend.size(), blend.section())
         .map_err(|cause| TraceError::Blend { cause })?;
-    let Some(exact) = out.exact() else {
+    let Some(exact) = round.or_else(|| out.exact()) else {
         return Ok(None);
     };
     Ok(Some(Made {
@@ -303,8 +351,307 @@ pub(crate) fn run(
         ends,
         blend: out,
         exact,
-        closed: Closed { bound, leaves },
+        closed: Closed {
+            bound,
+            leaves,
+            pole,
+        },
     }))
+}
+
+/// One rail of a closed-form run: the spine's rigid copy through its foot, or the one point
+/// its foot stays at (a pole of the round).
+enum Rail3 {
+    Curve(Curve),
+    Point,
+}
+
+/// The rails, the bound and (where a rail is a pole) the round with its pole there.
+struct Shape {
+    rails: Vec<Rail3>,
+    bound: f64,
+    round: Option<ExactRound>,
+    pole: Option<Pole>,
+}
+
+/// The rolling ball's rails (steps 1 to 3): about a line or a circle's axis, or, a ball
+/// whose centre stays on a circle spine's axis, with one rail the pole its foot stays at on
+/// that axis (row `BL31b`).
+fn ball(
+    ask: &Ask<'_>,
+    side: &impl Fn(usize, Point2) -> Result<UvSide, TraceError>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Shape>, TraceError> {
+    let blend = ask.blend;
+    // a constant radius, or a constant chord width whose wedge the class holds fixed (its
+    // radius the round's)
+    let asked = match (blend.size(), blend.section()) {
+        (DefSize::Constant(r), Section::Circle) => Some(r.mm()),
+        (DefSize::ChordWidth(_), Section::Circle) => None,
+        _ => return Ok(None),
+    };
+    let spine = blend.spine();
+    let exact = blend.exact();
+    let Some((centre, r)) = centre_of(spine, exact, asked) else {
+        return Ok(None);
+    };
+    if let Centre::Fixed { c } = centre {
+        return dome(ask, side, c, r, budget, stop);
+    }
+    let [lo, hi] = ask.lims;
+    let mut rails3 = Vec::with_capacity(2);
+    let mut bound = 0.0_f64;
+    let mut scale = r;
+    for (j, s) in blend.supports().iter().enumerate() {
+        let Some(c) = centre.at(spine.point(ask.tm)) else {
+            return Ok(None);
+        };
+        let seed = ask.seeds.get(j).copied();
+        let Some(foot) = foot_on(s.surface(), c, seed, budget, stop)? else {
+            return Ok(None);
+        };
+        if !(((foot.1 - c).length() - r).abs() <= ON_RADIUS * (1.0 + r)) {
+            return Ok(None);
+        }
+        if side(j, foot.0)? != UvSide::Inside {
+            return Ok(None);
+        }
+        let Some(rail) = rigid(spine, foot.1, ask.tm) else {
+            return Ok(None);
+        };
+        for t in [lo, ask.tm, hi] {
+            let p = rail.point(t);
+            let Some(c) = centre.at(spine.point(t)) else {
+                return Ok(None);
+            };
+            let Some(f) = foot_on(s.surface(), c, None, budget, stop)? else {
+                return Ok(None);
+            };
+            let off = ((f.1 - c).length() - r).abs();
+            bound = bound.max((p - f.1).length()).max(off);
+            scale = scale.max(p.to_vec().length());
+        }
+        rails3.push(Rail3::Curve(rail));
+    }
+    Ok(Some(Shape {
+        rails: rails3,
+        bound: up(2.0 * bound + ROUNDING * (1.0 + scale)),
+        round: None,
+        pole: None,
+    }))
+}
+
+/// The ball that stands still on a circle spine's axis (row `BL31b`): the round is the
+/// sphere about its centre `c`, closed form only where one foot is on the axis (the pole,
+/// where the round closes to a point). The feet are the seeds' points (the centre's foot on
+/// a support of revolution about the same axis is any point of a circle, so it is not
+/// inverted for): each must be `r` from the centre with the support's normal along the
+/// radius there. The other rail is the spine's rigid copy through its foot; the bound is
+/// how far it is off its support and off the sphere at the reach's ends and middle.
+fn dome(
+    ask: &Ask<'_>,
+    side: &impl Fn(usize, Point2) -> Result<UvSide, TraceError>,
+    c: Point3,
+    r: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Shape>, TraceError> {
+    let blend = ask.blend;
+    let spine = blend.spine();
+    let (Some(ExactRound::Sphere(k)), [s0, s1]) = (blend.exact(), blend.supports()) else {
+        return Ok(None);
+    };
+    let supports = [s0, s1];
+    let feet = [(0, s0), (1, s1)].map(|(j, s)| {
+        let uv = ask.seeds.get(j).copied().unwrap_or(Point2::ORIGIN);
+        (uv, s.surface().point(uv))
+    });
+    let scale = r + c.to_vec().length();
+    // the pole first: a sphere-class rim without one is the general trace's, at two points'
+    // cost
+    let pk = match feet.map(|f| on_axis(spine, f.1, scale)) {
+        [true, false] => 0,
+        [false, true] => 1,
+        _ => return Ok(None),
+    };
+    let both = [Approach::Above, Approach::Above];
+    for (j, (s, f)) in supports.iter().zip(&feet).enumerate() {
+        let d = f.1 - c;
+        if !((d.length() - r).abs() <= ON_RADIUS * (1.0 + r)) {
+            return Ok(None);
+        }
+        let Some(n) = s.surface().normal(f.0, both) else {
+            return Ok(None);
+        };
+        if !(n.as_vec().cross(d).length() <= ON_RADIUS * (1.0 + r)) {
+            return Ok(None);
+        }
+        if side(j, f.0)? != UvSide::Inside {
+            return Ok(None);
+        }
+    }
+    let Some(&tip) = feet.get(pk) else {
+        return Ok(None);
+    };
+    let Some(round) = pole_sphere(c, r, tip.1, k.sense()) else {
+        return Ok(None);
+    };
+    let [lo, hi] = ask.lims;
+    let mut bound = 0.0_f64;
+    let mut scale = scale;
+    let mut rails3 = Vec::with_capacity(2);
+    for (j, (s, f)) in supports.iter().zip(&feet).enumerate() {
+        if j == pk {
+            rails3.push(Rail3::Point);
+            continue;
+        }
+        let Some(rail) = rigid(spine, f.1, ask.tm) else {
+            return Ok(None);
+        };
+        for t in [lo, ask.tm, hi] {
+            let p = rail.point(t);
+            let Some(g) = foot_on(s.surface(), p, None, budget, stop)? else {
+                return Ok(None);
+            };
+            bound = bound
+                .max((p - g.1).length())
+                .max(((p - c).length() - r).abs());
+            scale = scale.max(p.to_vec().length());
+        }
+        rails3.push(Rail3::Curve(rail));
+    }
+    Ok(Some(Shape {
+        rails: rails3,
+        bound: up(2.0 * bound + ROUNDING * (1.0 + scale)),
+        round: Some(round),
+        pole: Some(Pole {
+            rail: pk,
+            point: tip.1,
+            uv: tip.0,
+        }),
+    }))
+}
+
+/// The chamfer to an apex (row `BL31b`): a chord section on a circle spine whose foot on one
+/// support is on the spine's axis at the middle is the cone the class gives, its apex that
+/// foot. The other rail is the spine's rigid copy through its foot; the bound is how far
+/// that rail is off its support and off the cone at the reach's ends and middle.
+fn apex(
+    ask: &Ask<'_>,
+    side: &impl Fn(usize, Point2) -> Result<UvSide, TraceError>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Shape>, TraceError> {
+    let blend = ask.blend;
+    let spine = blend.spine();
+    if !matches!(spine, Curve::Circle(_)) {
+        return Ok(None);
+    }
+    let supports = blend.supports();
+    let feet = [0, 1].map(|j| {
+        let uv = ask.seeds.get(j).copied().unwrap_or(Point2::ORIGIN);
+        supports.get(j).map(|s| (uv, s.surface().point(uv)))
+    });
+    let [Some(f0), Some(f1)] = feet else {
+        return Ok(None);
+    };
+    let feet = [f0, f1];
+    let scale = f0.1.to_vec().length().max(f1.1.to_vec().length());
+    let on = feet.map(|f| on_axis(spine, f.1, scale));
+    let k = match on {
+        [true, false] => 0,
+        [false, true] => 1,
+        _ => return Ok(None),
+    };
+    let Some(ExactRound::Cone(cone)) = blend.exact() else {
+        return Ok(None);
+    };
+    let tip = feet.get(k).copied().unwrap_or(f0);
+    if !((cone.pole().point - tip.1).length() <= ON_RADIUS * (1.0 + scale)) {
+        return Ok(None);
+    }
+    for (j, f) in feet.iter().enumerate() {
+        if side(j, f.0)? != UvSide::Inside {
+            return Ok(None);
+        }
+    }
+    let round = Surface::Cone(cone);
+    let [lo, hi] = ask.lims;
+    let mut bound = 0.0_f64;
+    let mut scale = scale;
+    let mut rails3 = Vec::with_capacity(2);
+    for (j, (s, f)) in supports.iter().zip(feet).enumerate() {
+        if j == k {
+            rails3.push(Rail3::Point);
+            continue;
+        }
+        let Some(rail) = rigid(spine, f.1, ask.tm) else {
+            return Ok(None);
+        };
+        for t in [lo, ask.tm, hi] {
+            let p = rail.point(t);
+            for on in [s.surface(), &round] {
+                let Some(g) = foot_on(on, p, None, budget, stop)? else {
+                    return Ok(None);
+                };
+                bound = bound.max((p - g.1).length());
+            }
+            scale = scale.max(p.to_vec().length());
+        }
+        rails3.push(Rail3::Curve(rail));
+    }
+    Ok(Some(Shape {
+        rails: rails3,
+        bound: up(2.0 * bound + ROUNDING * (1.0 + scale)),
+        round: Some(ExactRound::Cone(cone)),
+        pole: Some(Pole {
+            rail: k,
+            point: tip.1,
+            uv: tip.0,
+        }),
+    }))
+}
+
+/// Whether `p` is on a circle spine's axis, to the radius rule at `scale`.
+fn on_axis(spine: &Curve, p: Point3, scale: f64) -> bool {
+    let Curve::Circle(c) = spine else {
+        return false;
+    };
+    let f = c.frame();
+    let z = f.z().as_vec();
+    let w = p - f.origin();
+    (w - z * w.dot(z)).length() <= ON_RADIUS * (1.0 + scale)
+}
+
+/// The sphere about `c` of radius `r` framed so its pole `v = 1` is at `pole`.
+fn pole_sphere(c: Point3, r: f64, pole: Point3, sense: Sense) -> Option<ExactRound> {
+    let z = (pole - c).normalized()?.as_vec();
+    let hint = if z.x.abs() <= z.y.abs() && z.x.abs() <= z.z.abs() {
+        Vec3::new(1.0, 0.0, 0.0)
+    } else if z.y.abs() <= z.z.abs() {
+        Vec3::new(0.0, 1.0, 0.0)
+    } else {
+        Vec3::new(0.0, 0.0, 1.0)
+    };
+    let frame = Frame::new(c, z, hint)?;
+    Sphere::new(frame, Length::from_mm(r), sense)
+        .ok()
+        .map(ExactRound::Sphere)
+}
+
+/// The constant curve at `p` in a support's parameters: a pole's rail.
+pub(crate) fn constant2(p: Point2) -> Option<Curve2> {
+    let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).ok()?;
+    let c = NurbsCurve::new(knots, vec![[p.x, p.y]; 2], None).ok()?;
+    Some(Curve2::Nurbs(Arc::new(c)))
+}
+
+/// The constant curve at `p`: a pole's rail in space.
+pub(crate) fn constant3(p: Point3) -> Option<Curve> {
+    let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).ok()?;
+    let c = NurbsCurve::new(knots, vec![[p.x, p.y, p.z]; 2], None).ok()?;
+    Some(Curve::Nurbs(Arc::new(c)))
 }
 
 /// The centre's path and the ball's radius where the class holds (step 1), the radius the
@@ -341,6 +688,13 @@ fn centre_of(
                 },
                 r,
             ))
+        }
+        (Curve::Circle(s), ExactRound::Sphere(k)) => {
+            // the ball's centre stands on the spine's axis (a sphere-class rim, BL31b)
+            let c = k.frame().origin();
+            let r = k.radius().mm();
+            (on_axis(spine, c, s.radius().mm().max(r)) && near(r))
+                .then_some((Centre::Fixed { c }, r))
         }
         _ => None,
     }
@@ -444,6 +798,11 @@ fn crossings(
             let speed = vel.length();
             let sine = n.as_vec().dot(vel).abs() / speed;
             if !(sine >= LEAST_SINE) {
+                if near_join(ask, rail, [t, t]) {
+                    // a grazing hit at a join, read as a crossing: the face across is the
+                    // next link's, met tangentially where the chain runs on (row `BL31b`)
+                    continue;
+                }
                 return Ok(None);
             }
             let delta = up(2.0 * bound / (speed * sine) + 4.0 * f64::EPSILON * (1.0 + t.abs()));
@@ -495,6 +854,23 @@ fn at_join(ask: &Ask<'_>, rail: &Curve, h: &CurveSurfaceHit) -> bool {
         CurveSurfaceHit::Point { t, .. } => [*t, *t],
         CurveSurfaceHit::Overlap { t } => [t.min(), t.max()],
     };
+    near_join(ask, rail, ts)
+}
+
+/// Whether every parameter in `ts` is within the tolerance (by the rail's speed) of a
+/// joined limit.
+/// Whether both ends of the run join links that bound the face of rail `j` too.
+fn held_on(ask: &Ask<'_>, j: usize) -> bool {
+    let Some(&face) = ask.faces.get(j) else {
+        return false;
+    };
+    ask.beside.iter().all(|b| {
+        b.and_then(|e| ask.body.edge(e))
+            .is_some_and(|e| e.fins().any(|fin| fin.face == face))
+    })
+}
+
+fn near_join(ask: &Ask<'_>, rail: &Curve, ts: [f64; 2]) -> bool {
     ask.joins.iter().zip(ask.lims).any(|(join, lim)| {
         let speed = rail.jet::<1>(lim, Approach::Above).d[0].length();
         join.is_some() && speed > 0.0 && ts.iter().all(|t| (t - lim).abs() * speed <= ask.tol)
