@@ -26,11 +26,13 @@ mod outline;
 mod planar;
 mod reach;
 mod regions;
+mod revolved;
 mod round;
 mod sheets;
 mod shell;
 mod surface;
 mod thicken;
+mod thin;
 
 pub use error::{
     BlendWhy, JoinWhy, NetWhy, OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError,

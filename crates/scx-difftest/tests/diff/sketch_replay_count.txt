@@ -10,22 +10,46 @@ circle_edge_tests.rs::the_dimensions_need_circles_or_arcs unsupported constraint
 circle_edge_tests.rs::the_dimensions_survive_a_round_trip_and_a_renumbering unsupported constraint kind missing: PointCircleDistance, CircleCircleDistance
 circle_edge_tests.rs::the_seed_places_them_by_construction unsupported constraint kind missing: PointCircleDistance, CircleCircleDistance
 circle_edge_tests.rs::two_circles_apart_are_placed_their_gap_from_each_other unsupported constraint kind missing: Tangent, CircleCircleDistance
-coincident_tangent_tests.rs::a_coincident_chain_still_finds_the_touch_point unsupported curve kind missing: Arc (the joint helper draws a line and a tangent arc)
-coincident_tangent_tests.rs::a_duplicate_dimension_beside_the_tangent_joint_is_still_redundant unsupported curve kind missing: Arc (the joint helper draws a line and a tangent arc)
-coincident_tangent_tests.rs::a_free_point_contact_is_tangent_and_counted_the_same_from_every_start unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
-coincident_tangent_tests.rs::a_midpoint_contact_is_tangent_and_counted_the_same_from_every_start unsupported constraint kind missing: Tangent ; curve kind: Circle
+coincident_tangent_tests.rs::a_coincident_chain_still_finds_the_touch_point match-truth dof 6
+coincident_tangent_tests.rs::a_duplicate_dimension_beside_the_tangent_joint_is_still_redundant match-pin dof 5
+coincident_tangent_tests.rs::a_free_point_contact_is_tangent_and_counted_the_same_from_every_start#tied=false,amp=0 match-truth dof 5
+coincident_tangent_tests.rs::a_free_point_contact_is_tangent_and_counted_the_same_from_every_start#tied=false,amp=0.01 match-truth dof 5
+coincident_tangent_tests.rs::a_free_point_contact_is_tangent_and_counted_the_same_from_every_start#tied=false,amp=0.05 match-truth dof 5
+coincident_tangent_tests.rs::a_free_point_contact_is_tangent_and_counted_the_same_from_every_start#tied=false,amp=0.5 match-truth dof 5
+coincident_tangent_tests.rs::a_free_point_contact_is_tangent_and_counted_the_same_from_every_start#tied=false,amp=1 match-truth dof 5
+coincident_tangent_tests.rs::a_free_point_contact_is_tangent_and_counted_the_same_from_every_start#tied=true,amp=0 match-truth dof 4
+coincident_tangent_tests.rs::a_free_point_contact_is_tangent_and_counted_the_same_from_every_start#tied=true,amp=0.01 match-truth dof 4
+coincident_tangent_tests.rs::a_free_point_contact_is_tangent_and_counted_the_same_from_every_start#tied=true,amp=0.05 match-truth dof 4
+coincident_tangent_tests.rs::a_free_point_contact_is_tangent_and_counted_the_same_from_every_start#tied=true,amp=0.5 match-truth dof 4
+coincident_tangent_tests.rs::a_free_point_contact_is_tangent_and_counted_the_same_from_every_start#tied=true,amp=1 match-truth dof 4
+coincident_tangent_tests.rs::a_midpoint_contact_is_tangent_and_counted_the_same_from_every_start#amp=0 match-truth dof 5
+coincident_tangent_tests.rs::a_midpoint_contact_is_tangent_and_counted_the_same_from_every_start#amp=0.05 match-truth dof 5
+coincident_tangent_tests.rs::a_midpoint_contact_is_tangent_and_counted_the_same_from_every_start#amp=0.5 match-truth dof 5
 coincident_tangent_tests.rs::a_tangent_is_never_failing_while_the_sketch_is_solved unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
-coincident_tangent_tests.rs::a_tangent_to_a_collapsed_round_curve_fails unsupported curve kind missing: Arc
+coincident_tangent_tests.rs::a_tangent_to_a_collapsed_round_curve_fails differs step 0: scx refused: rank analysis refused: constraint 0: degenerate operands: the point lies on the circle's axis
 coincident_tangent_tests.rs::an_infeasible_tangent_joint_names_the_tangent_too unsupported constraint kind missing: Radius, PointLineDistance ; curve kind: Arc
-coincident_tangent_tests.rs::coincident_tangent_dof_does_not_depend_on_the_start unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
-coincident_tangent_tests.rs::coincident_tangent_holds_in_the_stored_points unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
-coincident_tangent_tests.rs::conflicting_dimensions_beside_the_tangent_joint_still_fail unsupported curve kind missing: Arc (the joint helper draws a line and a tangent arc)
+coincident_tangent_tests.rs::coincident_tangent_dof_does_not_depend_on_the_start#exact match-truth dof 6
+coincident_tangent_tests.rs::coincident_tangent_dof_does_not_depend_on_the_start#rough match-truth dof 6
+coincident_tangent_tests.rs::coincident_tangent_holds_in_the_stored_points#0 match-truth dof 6
+coincident_tangent_tests.rs::coincident_tangent_holds_in_the_stored_points#1 match-truth dof 6
+coincident_tangent_tests.rs::coincident_tangent_holds_in_the_stored_points#10 match-truth dof 6
+coincident_tangent_tests.rs::coincident_tangent_holds_in_the_stored_points#11 match-truth dof 6
+coincident_tangent_tests.rs::coincident_tangent_holds_in_the_stored_points#2 match-truth dof 6
+coincident_tangent_tests.rs::coincident_tangent_holds_in_the_stored_points#3 match-truth dof 6
+coincident_tangent_tests.rs::coincident_tangent_holds_in_the_stored_points#4 match-truth dof 6
+coincident_tangent_tests.rs::coincident_tangent_holds_in_the_stored_points#5 match-truth dof 6
+coincident_tangent_tests.rs::coincident_tangent_holds_in_the_stored_points#6 match-truth dof 6
+coincident_tangent_tests.rs::coincident_tangent_holds_in_the_stored_points#7 match-truth dof 6
+coincident_tangent_tests.rs::coincident_tangent_holds_in_the_stored_points#8 match-truth dof 6
+coincident_tangent_tests.rs::coincident_tangent_holds_in_the_stored_points#9 match-truth dof 6
+coincident_tangent_tests.rs::conflicting_dimensions_beside_the_tangent_joint_still_fail refused-by-name named [4, 5]
 coincident_tangent_tests.rs::constraint_residual_still_shows_a_violated_tying_constraint unsupported constraint kind missing: Tangent ; curve kind: Circle
 construct_rounds_tests.rs::a_dimensioned_radius_is_seeded unsupported constraint kind missing: Diameter
 construct_rounds_tests.rs::a_dimensioned_radius_is_seeded_with_nothing_given unsupported constraint kind missing: Diameter ; curve kind: Circle
 construct_rounds_tests.rs::an_axis_aligned_line_angle_turned_half_a_turn_is_built_along_it skipped-D pin internals (seed_of) or seed statistics
 construct_rounds_tests.rs::contradictory_levels_still_read_each_line_on_its_own unsupported constraint kind missing: Parallel, Perpendicular
-construct_rounds_tests.rs::decomposition_grows_clusters_through_lines_and_tangency unsupported constraint kind missing: Tangent, Radius ; curve kind: Circle
+construct_rounds_tests.rs::decomposition_grows_clusters_through_lines_and_tangency#tangent=false match-truth dof 0
+construct_rounds_tests.rs::decomposition_grows_clusters_through_lines_and_tangency#tangent=true match-truth dof 0
 construct_rounds_tests.rs::every_point_of_every_family_is_constructed skipped-D pin internals (seed_of) or seed statistics
 construct_rounds_tests.rs::hostile_lines_and_rounds_neither_panic_nor_change_the_report unsupported constraint kind missing: Parallel, Perpendicular, Tangent, Equal, Concentric, Radius, Diameter, Angle, LineAngle, PointLineDistance, SlotOverallLength
 construct_rounds_tests.rs::long_growth_chains_are_not_starved match-truth dof 0
@@ -39,7 +63,7 @@ construct_tests.rs::a_drag_builds_no_graph_for_a_floating_part_it_does_not_reach
 construct_tests.rs::a_failed_pinned_solve_is_retried_once refused-by-name named [49, 50]
 construct_tests.rs::a_floated_pose_anchors_nothing skipped-D pin internals (seed_of) or seed statistics
 construct_tests.rs::a_tie_that_misses_floats_its_cluster unsupported constraint kind missing: PointLineDistance
-construct_tests.rs::an_arc_follows_its_constructed_centre unsupported curve kind missing: Arc
+construct_tests.rs::an_arc_follows_its_constructed_centre differs step 0: point 2 at (0.8565, 5.9958), wanted (0.0000, 6.0000) within 1e-9; step 0: point 3 at (1.1878, -5.9391), wanted (0.0000, -6.0000) within 1e-9
 construct_tests.rs::an_unseeded_failing_component_is_not_solved_twice refused-by-name named [4, 5]
 construct_tests.rs::conflicting_readings_of_one_pair_do_not_depend_on_order skipped-D pin internals (bracket_chain) or seed statistics
 construct_tests.rs::constructed_grid_leaves_nothing_to_lm skipped-D pin internals (crate::) or seed statistics
@@ -126,7 +150,7 @@ least_motion_tests.rs::the_far_corner_stays_when_the_side_a_point_is_held_on_tur
 line_circle_tests.rs::a_circle_below_the_line_stays_below_it unsupported constraint kind missing: LineCircleDistance
 line_circle_tests.rs::a_line_that_cuts_the_circle_measures_how_far_its_edge_reaches_past_it unsupported constraint kind missing: LineCircleDistance
 line_circle_tests.rs::a_line_to_circle_distance_places_the_circle_its_gap_from_the_line unsupported constraint kind missing: Tangent, LineCircleDistance
-line_circle_tests.rs::adding_a_length_dimension_keeps_a_tangent_circle_inside_the_angle unsupported constraint kind missing: Tangent, Radius ; curve kind: Circle
+line_circle_tests.rs::adding_a_length_dimension_keeps_a_tangent_circle_inside_the_angle match-pin dof 1
 line_circle_tests.rs::an_arc_is_measured_to_its_circle unsupported constraint kind missing: LineCircleDistance ; curve kind: Arc
 line_circle_tests.rs::the_dimension_needs_a_line_and_a_circle_or_arc unsupported constraint kind missing: LineCircleDistance ; curve kind: Circle
 line_circle_tests.rs::the_dimension_survives_a_round_trip_and_a_renumbering unsupported constraint kind missing: LineCircleDistance
@@ -228,7 +252,7 @@ tests.rs::cancelled_solve_stops_and_restores match-pin dof 2
 tests.rs::circle_crossing_hexagon_sides_near_the_corners_finds_every_region unsupported curve kind missing: Circle
 tests.rs::circle_just_inside_hexagon_corners_keeps_the_regions unsupported curve kind missing: Circle
 tests.rs::circle_touching_two_caps_corner_closes_the_regions_there unsupported curve kind missing: Arc, Circle
-tests.rs::circles_tangent_equal_concentric unsupported constraint kind missing: Tangent, Equal, Concentric, Radius ; curve kind: Circle
+tests.rs::circles_tangent_equal_concentric match-truth dof 2
 tests.rs::closed_control_polygon_shares_points_including_the_closing_side unsupported curve kind missing: Spline
 tests.rs::collinear_nurbs_ranges_ignore_uniform_weight_scale unsupported feature missing: spline curves
 tests.rs::component_distance_edited_from_zero_opens_again#vertical=false match-truth dof 0
@@ -249,7 +273,7 @@ tests.rs::line_tangent_to_circle_and_angles unsupported constraint kind missing:
 tests.rs::links_update_in_place_rebuild_and_break skipped-D pin internals (crate::) or seed statistics
 tests.rs::long_connected_chain_solves match-truth dof 0
 tests.rs::merging_adjacent_regions unsupported feature missing: profile detection (SK3d)
-tests.rs::midpoint_symmetry_point_on_curve_arc unsupported constraint kind missing: Radius ; curve kind: Arc
+tests.rs::midpoint_symmetry_point_on_curve_arc match-truth dof 14
 tests.rs::mirror_axis_does_not_drift_when_dimensioning_mirrored_geometry unsupported constraint kind missing: PointLineDistance
 tests.rs::near_overlaps_that_are_not_one_path_keep_their_regions unsupported curve kind missing: Arc, Circle, Spline
 tests.rs::pattern_checks_do_not_search_ids_per_reference unsupported constraint kind missing: PatternRadius ; curve kind: Circle
@@ -355,4 +379,4 @@ wire_solve_tests.rs::perpendicular_turns_lines_a_hair_off_parallel_beside_a_leng
 wire_solve_tests.rs::perpendicular_turns_lines_that_start_parallel unsupported 3-D wire sketch (scx-sketch is 2-D)
 wire_solve_tests.rs::plane_relations_and_dimensions_use_the_origin_planes unsupported 3-D wire sketch (scx-sketch is 2-D)
 wire_solve_tests.rs::references_name_ends_through_points_and_fit_indices unsupported 3-D wire sketch (scx-sketch is 2-D)
-# totals 357, differs 12, match-pin 9, match-truth 29, refused-by-name 5, skipped-D 55, unsupported 247
+# totals 381, differs 14, match-pin 11, match-truth 61, refused-by-name 6, skipped-D 55, unsupported 234

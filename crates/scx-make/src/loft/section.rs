@@ -133,7 +133,7 @@ impl Piece {
         }
     }
 
-    fn reversed(&self) -> Self {
+    pub(super) fn reversed(&self) -> Self {
         match *self {
             Self::Line { a, b } => Self::Line { a: b, b: a },
             Self::Arc {
@@ -150,6 +150,28 @@ impl Piece {
                 sweep: -sweep,
                 a: b,
                 b: a,
+            },
+        }
+    }
+
+    /// The piece moved by `d`.
+    pub(super) fn shifted(&self, d: Vec2) -> Self {
+        match *self {
+            Self::Line { a, b } => Self::Line { a: a + d, b: b + d },
+            Self::Arc {
+                c,
+                r,
+                from,
+                sweep,
+                a,
+                b,
+            } => Self::Arc {
+                c: c + d,
+                r,
+                from,
+                sweep,
+                a: a + d,
+                b: b + d,
             },
         }
     }
@@ -290,7 +312,7 @@ impl Placed {
 
 /// The loop of `segments` (in the plane of `frame`) as pieces in the coordinates of the
 /// orthonormal axes `a`, `s` of that plane.
-fn pieces_in(
+pub(super) fn pieces_in(
     section: usize,
     frame: &Frame,
     segments: &[Segment],
@@ -376,7 +398,7 @@ fn pieces_in(
 }
 
 /// Checks that `segments` close round within `res` and are finite.
-fn closed(section: usize, segments: &[Segment], res: f64) -> Result<(), LoftError> {
+pub(super) fn closed(section: usize, segments: &[Segment], res: f64) -> Result<(), LoftError> {
     let open = |segment| LoftError::Refused(LoftRefusal::Open { section, segment });
     if segments.is_empty() {
         return Err(open(0));

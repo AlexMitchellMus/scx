@@ -7542,6 +7542,8 @@ chamfers (`t_fillets`, 307 calls). These rows turn the pin's own tests into pari
 | PR1b | boolean | The 11 `Defect` failures the pin builds: imprint_loops (114, 1865, 4286), classify_point (1984 near-coaxial pin, 3012 both orders), classify_seeds (20390), imprint_trace (pocket grazing a slanted face), loose_span (3011 dome 1e-8 off a cylinder), loose_section (17167 torus seam r2.5), build (4058) (81 §59) | PR1 | Opus |
 | PR1c | import-sc | Records 4431 and 5413 do not build (`Face(0)`, `Face(1)`), so their Booleans are never asked (81 §59) | PR1 | Sonnet |
 | PR1d | difftest | Replay the other areas of the pin's Boolean cases: 240 more Boolean and 5 more union_all steps (ladder 82, sweeps 66, fillets 26, threads 23, the rest); `AREAS` is a one-line change; some operands need `scx-make` constructors (81 §59) | PR1 | Sonnet |
+| PR1e | boolean | Charge the uncharged loop behind `sweeps/4305-sweep-cut-groove-round-rounded-pocket-wall#6` (234 s, then `nurbs`) to `Budget`; fold into PR1a (81 §63) | PR1a | Opus |
+| PR1f | difftest, make | Thread an earlier Boolean's result as the next operand (11 calls) and add a `sweep`-along-path constructor to scx-make (10 calls) (81 §63) | PR1d | Opus |
 | PR2 | difftest | Replay the pin's offset and shell tests (about 150 rows, 81 §58; `offset/tests.rs` first) like PR1 | TP-resort | Sonnet |
 | PR3 | difftest | Replay the pin's blend tests beyond `t_fillets` (about 800 rows, 81 §58; `tests/blend.rs`, `kernel/blend.rs`, `tangent_rollover`, `blend_bead_section`, `wr697_ball_corner` first) like PR1 | TP-resort | Sonnet |
 | PR4 | difftest | Replay the pin's sketch tests (about 330 rows): an adapter from the pin's constraint kinds to `scx_sketch::Constraint`, then solve, degrees of freedom and conflicts compared | TP-resort | Sonnet |
@@ -8047,3 +8049,139 @@ the post in a conical recess, the basin and the lofted tunnel and flare (need lo
 **Cost.** Test only, no library change; no work added to any existing path.
 
 Proposed 04 row: `| 11-30 | Ruled 11-30 (coordinator), for review | PR2: offset and shell replay as a count file, 98 cases against closed forms, scx and pin side by side, gate on scx never ranking lower. Accepted. | For: truth is derived per case; the count shows scx's gaps by name. Against: a polytope truth needs scx and the pin to build the same body (the pin bevels chamfer corners). Open: the remaining files, the OF-a to OF-e rows. | 81 §61 |`
+
+## 65. PR7 as built (11-30)
+
+PR7 replays the pin's STEP write-then-read tests through `scx_step` as `crates/scx-difftest/tests/diff/t_step_replay.rs` (one
+`mod` line in `main.rs`, `scx-step` added to the difftest's dependencies; no library source changed). One line per case goes to
+the committed `step_replay_count.txt` (`<file>::<test>[#body] <class> <detail>`); the test fails when any line changes or goes
+missing, and `SCX_BLESS_STEP_REPLAY=1` rewrites it (`SCX_STEP_REPLAY_ONLY=text` runs and prints the cases whose id holds `text`).
+The slice is every test of the five named sources (154 rows, not the 100 asked: the unreplayable tests are one cheap line each, and
+listing them names the missing pieces). The test runs in 0.10 s (the debug test build; the 154 cases on threads),
+byte-identical on two blesses.
+
+**How a case runs.** The body the pin's test writes is built from its stated inputs (`scx_make` block, cylinder, cone, sphere, torus,
+extrude and revolve, `scx_boolean` for cuts, `scx_blend` for the rounded cube), written with `write_bodies` (or `write` with placed
+children for the assemblies), parsed again from the file text, and imported. The read must build one body per body written, with no
+findings, a solid, a positive volume equal to the closed form (a box 30, a cylinder `pi r^2 h`, a torus `2 pi^2 R r^2`, a rounded
+cube as the Minkowski sum, two equal through holes by the bicylinder's `16 r^3 / 3`), the faces and closed shells the test states, and
+the faces and shells the body had before it was written. The pin was not run.
+
+**Classes.** match-truth 57, match-pin 0, refused-by-name 0, differs 3, unsupported 94 (154). By file: `write_signed_volume.rs` 19 rows
+(12, 0, 0, 0, 7), `smlib/export/tests.rs` 29 (9, 0, 0, 1, 19), `topology_tests.rs` 32 (13, 0, 0, 1, 18), `assembly_tests.rs` 17 (4, 0, 0, 0, 13),
+`kernel/step_in/tests.rs` 57 (19, 0, 0, 1, 37). Every replayed test states a closed form or a body with one, so match-pin is empty.
+
+**Differs (3), one cause.** A horn torus (major radius equal to minor): scx writes it as a plain `TOROIDAL_SURFACE` and its own
+reader refuses the file (`unbuilt` with `Geometry` cause `Surface`: `SelfIntersecting`, since `minor >= major`; the reader's
+`DEGENERATE_TOROIDAL_SURFACE` entry is `Waits::DegenerateTorus`, unbuilt). The writer emits a file the reader of the same crate does
+not read; the pin reads it. Rows: `smlib/export ... #horn_torus`, `topology_tests::a_horn_torus_face_to_its_pole_...`,
+`step_in::horn_torus_written_as_one_spline_face`.
+
+**Unsupported (94), grouped by the missing piece.**
+- Hand-written Part 21 fragments and record-level inputs (16 + 12 + 2 + 2): the tests feed a record or a file with a defect (vertices
+  at one point, a loop with apart ends, a face left out, hostile arrays); `scx-step` writes only valid bodies and has no public record
+  assembly, so these belong to a reader test over text fixtures, not a round trip.
+- SMLib trim rounding (11): the pin's trims are rounded onto SMLib's knots; scx edges carry exact intervals, so the case has no
+  analogue.
+- Sheet models, mixed solid and sheet files and hand-written assemblies (8 + 3): the writer writes solids only.
+- Spline-surface and spline-edge body inputs (7 + 1 + 1), spline profiles (2), partial torus and swept tubes (4), an inside-out body
+  (1), an ellipse region (1): no `scx_make` or `scx_planar` entry builds the input.
+- Kernel session machinery (7), import-time heal and repair options (6), tessellated, style and feature layers (3): no `scx-step`
+  analogue (import only checks).
+- Single rows: the schema-4 writer option, the history export order, and an edit of a written exchange to flip a face bound (2 rows;
+  needs a P21 edit API).
+- Named by scx (3): the tangent hole's file reads `Pending:NonManifold` (the tangent cut is non-manifold, which is the truth for the
+  through case; the pin's test calls the result a manifold boundary); the tangent blind hole's `boolean` is `Unsupported`; a spindle
+  torus is refused by `scx_make::torus` (`SelfIntersecting`).
+
+**Notes.** `Brep::shells` lists each closed shell once per side, so the replay's shell count is half of it (a solid is 1, a body with
+one void 2); a first run that compared the raw count showed 13 false differs. The two-body "touching round a pocket" test holds two
+closed shells in two bodies and reads back as two.
+
+**Decisions (proposed coordinator rulings, JUDGED).**
+- A count file with every test of the named sources, replayable or not. For: the missing pieces are named per test, as `t_defeature_replay`
+  does; a later SP row removes lines from `unsupported`. Against: 94 lines say little; a reader test over fixtures would cover many.
+- The truth is the closed form and the body's own counts before writing, not the pin's output. For: truth over pin, the pin's tests assert
+  the same. Against: counts that are wrong on both sides of a round trip pass.
+- Face and shell counts after the read are held to the written body's, not to the pin's record counts (the pin's test counts regions,
+  edges and vertices of its own record model).
+
+**Cost.** Test only, no library change; no work added to any existing path.
+
+**Proposed new row** (for review; IDs checked absent in docs, crates and the other branches):
+- SP9 horn torus round trip: write a torus with `major == minor` as a `DEGENERATE_TOROIDAL_SURFACE` and read it (`Waits::DegenerateTorus`);
+  3 of the 3 differs.
+
+**Open.** A reader replay over the 28 hand-written fragments (needs a P21 text fixture per test); `scx-step` writing sheets; the tangent
+hole's non-manifold truth.
+
+## 63. PR1d as built (11-30)
+
+`AREAS` of `t_booleans` now lists every corpus area (the ladder's steps sit in subfolders, so the case walk
+descends into them). The count file grew from 117 to 363 calls: 246 more (the task's 240 Boolean and 5
+`union_all` steps, and one more that the walk found). Test only; no library change, no work added to any
+existing path. The 117 lines of `kernel_cases/booleans` are unchanged.
+
+**One test fix.** A case whose last step is a fillet or shell expects *that* step refused. The test took the
+refusal for the last Boolean's and called a built pocket `differs truth built-not-refused`
+(`fillets/cov-fillet-turn-swept-pocket-sharp-corner-refused-r1`). The refusal now belongs to the last Boolean only
+where nothing but `copy` and `tagged` follows it.
+
+**Totals by area (scx's outcome).**
+
+| area | calls | built truth+pin | built pin | unsupported | failed | input |
+|---|---|---|---|---|---|---|
+| booleans (PR1) | 117 | 70 | 10 | 23 | 12 | 2 |
+| ladder | 82 | 48 | 0 | 31 (nurbs 30, ssi_pair 1) | 3 (classify_point 2, build 1) | 0 |
+| sweeps | 70 | 22 | 2 | 45 (nurbs 23, operand made by sweep 10, by boolean 11, ssi_pair 1) | 1 (hang) | 0 |
+| threads | 24 | 5 | 0 | 19 (nurbs) | 0 | 0 |
+| fillets | 26 | 0 | 22 | 3 (ssi_pair) | 1 (classify_seeds) | 0 |
+| tessellation | 10 | 7 | 1 | 2 (nurbs 1, ssi_pair 1) | 0 | 0 |
+| crashes | 9 | 5 | 0 | 3 (nurbs 2, ssi_pair 1) | 1 (build) | 0 |
+| plastic | 9 | 5 | 0 | 4 (nurbs) | 0 | 0 |
+| history | 7 | 7 | 0 | 0 | 0 | 0 |
+| import | 3 | 1 | 2 | 0 | 0 | 0 |
+| shell | 3 | 1 | 1 | 1 (nurbs) | 0 | 0 |
+| frames | 2 | 0 | 2 | 0 | 0 | 0 |
+| sheet-metal | 1 | 1 | 0 | 0 | 0 | 0 |
+| all | 363 | 172 | 40 | 131 | 18 | 2 |
+
+`differs`: none. No built call misses its closed form or the pin. The fillets' 22 `built pin` have no closed form
+for the Boolean step (the case's truth is the fillet's), so the pin is their judge.
+
+**Failure causes (the 246 new calls).**
+- `unsupported nurbs` 98 in all (80 new): the operand has a spline face (lofts, sweeps, helical threads, text).
+  This is the largest block and is scx-boolean's spline path, not the test.
+- `unsupported operand made by ...` 21 (new): the second operand is a step output with no recorded body: `sweep`
+  10 and a chained `boolean` 11 (all in `sweeps`). The constructors scx-make lacks: a sweep along a path (named
+  `sweep` in each line), and the chained Boolean needs the earlier call's result as an operand (needs no
+  constructor, only a replay that threads the result: open). None built here.
+- `unsupported ssi_pair` 7 (all new; fillets 3, ladder 1, sweeps 1, tessellation 1, crashes 1).
+- `failed` (new): `classify_point` ladder 02-booleans/023 (lips 1e-4 off the walls) and 06-threads/023 (external
+  NPT); `build` ladder 02-booleans/025 (flush chord layers) and crashes/2357 (ring of 90 cylinder segments, the
+  270th call); `classify_seeds` fillets/20421 (a round ending a hair inside its cylinders' tangent plane).
+  Each is a typed `Defect` where the pin builds; same families as PR1b's list (classify_point, build,
+  classify_seeds), so they join PR1b's scope.
+
+**Hangs (`HANGS`).** One more call joins 4829: `sweeps/4305-sweep-cut-groove-round-rounded-pocket-wall#6`,
+234 s in release before scx refuses `nurbs`, none charged to the budget (same family as PR1a: an uncharged
+loop). It is listed and lands `failed hang`. Without it the run is 4 min. Slow but finishing calls kept in the
+run: crashes/2357 #270 about 30 s, crashes/2992 #111 20 s, ladder 06-threads/018 15 s, threads/3368 14 s (release,
+one lane, timed once with a throwaway timer).
+
+**Time.** 31.7 s to 33.4 s in release on 20 shared cores (build excluded; the PR1 run was 7.5 s). The critical
+path is the 30 s call.
+
+**Decisions (JUDGED, for review).**
+- *All areas listed, not only those with Boolean steps.* For: a new area's Booleans appear without an edit;
+  cases without a Boolean contribute nothing. Against: every case file is parsed (about 4,000 files, under 1 s).
+- *The refusal applies only to a trailing Boolean.* For: removes a false `differs`; Against: a Boolean refused
+  earlier in a chain that goes on after `copy`/`tagged` only still counts, as before.
+
+**Proposed rows (IDs checked free in docs and crates).**
+- PR1e, scx-boolean: charge the loop of `sweeps/4305#6` (234 s then `nurbs`) to `Budget`; fold into PR1a.
+- PR1f, difftest: thread an earlier Boolean's result as the next call's operand (11 `operand made by boolean`
+  calls), and add a `sweep` constructor to scx-make for the 10 `operand made by sweep` calls.
+- Add the five new `failed` lines to PR1b's scope.
+
+Proposed 04 row: `| 11-30 | Ruled 11-30 (coordinator), for review | PR1d: t_booleans replays every corpus area (246 more calls, 363 in all); gate unchanged; the pin's 234 s sweep cut listed as a hang. Accepted. | For: no scx call misses truth or the pin (differs 0); the gaps are named by cause. Against: 98 nurbs and 21 missing-operand lines say little until the spline path and chained operands land. Open: PR1e hang, PR1f operands, five new defects into PR1b. | 81 §63 |`

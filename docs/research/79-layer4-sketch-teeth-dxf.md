@@ -2854,3 +2854,134 @@ New code: release build, throwaway timer in an uncommitted test, one call each. 
 3. **The cut stage is quadratic in pieces** (every pair of boxes). A drawing of 4,000 pieces takes the time in 40.4; a box tree (`scx-algo`) would make the common case linear. The hole in a loop that touches itself (a clockwise outline with a pinch) is refused (`Undecided`).
 4. **A slit is a hole**: see decision 2.
 5. **Sources consulted:** the pin's `AS/profiles.rs` (header, tests, `drawn_loops`), scx-planar's `boolean.rs` (the arrangement), de Berg et al. (the DCEL face walk, which the "first clockwise turn" rule is), and Hopcroft-Tarjan's bridge finding (the low-link search used for the bridges).
+
+## 41. SK10 slice 1 as built (11-30)
+
+Circles and arcs with a radius, and the Tangent, Radius and Equal constraints, in
+`scx_sketch::Constraint`, with exact `Grad` residuals that decomposition (SK3b), least motion
+(SK3c) and rank (SK4) take as they take the point kinds. Parallel, Perpendicular, Angle,
+Concentric as a kind, the curve distances, ellipse, conic and spline are later slices.
+
+### 41.1 What was built
+
+- **Types.** `CircleVar { centre: PointVar, radius: Var }` (`System::circle()` gives a free
+  centre and a free radius); `Side { Left, Right }` of a directed line; `Contact { Outside,
+  BInsideA, AInsideB }` of two circles. `SystemError::BadRadius` refuses a radius that is not
+  finite and positive when added; every variable a constraint reads is checked (`UnknownVar`).
+- **Kinds** (each a typed row; degenerate operands are typed `ResidualError`s, never NaN):
+
+  | Kind | Variables | Row |
+  |---|---|---|
+  | `OnCircle { p, circle }` | p, c, r | `|p - c| - r` |
+  | `Radius { circle, radius }` | r | `r - radius` |
+  | `EqualRadius { a, b }` | ra, rb | `rb - ra` |
+  | `EqualLength { a0, b0, a1, b1 }` | 4 points | `|b1 - a1| - |b0 - a0|` |
+  | `TangentLine { circle, a, b, side }` | c, a, b, r | signed distance of c from a-b, minus r, on `side` |
+  | `TangentLineAt { circle, a, b, p }` | c, a, b, p | `(p - c) . unit(b - a)` |
+  | `TangentCircles { a, b, contact }` | ca, cb, ra, rb | `|cb - ca| - gap(contact)` |
+  | `TangentCirclesAt { a, b, p }` | p, ca, cb | `cross(p - ca, p - cb) / (|p - ca| + |p - cb|)` |
+
+- **An arc** is a circle and its two ends held on it by `OnCircle`: one variable and one row
+  more than the pin's arc (centre and ends, with an implicit equal-distance row), the same
+  freedoms.
+- **Decomposition (reduce.rs).** `EqualRadius` joins radii into a class (offset 0), so equal
+  radii leave the solve exactly; a `Radius` on an unknown class makes it known (a second,
+  conflicting one stays a row and is reported unmet). Construction gains three loci: a point on
+  a circle of known radius about a known point; the centre of a circle of known radius tangent
+  to a known line (the parallel at r on `side`); the centre of a circle of known radius tangent
+  to a known circle (the circle at `ra + rb` or `|ra - rb|` by `contact`). The check that a
+  placed point's constraints hold now reads every variable, radii included.
+- **Replay adapter.** Circles (a centre point and a start radius; radii follow the points in
+  the value vector) and arcs in the scene; `OnCirc`, `Rad`, `EqR`, `EqLen`, tangency of a
+  line and a circle or two circles, and `Conc` (concentric, composed as coincident centres).
+  A tangency uses the touch-point form when the pin's `touch_point` would find one (a point on
+  the round curve tied by `Coincident`s, possibly none, to a point on the other curve: an end,
+  a point held on it, a line's midpoint); otherwise the touch-free form with the side or
+  contact the start has, kept through edits like the `DistanceX` sign. The truth check reads
+  the pin's touch-free measures (`||dist| - r|`, the nearer of the two circle contacts).
+
+### 41.2 Decisions
+
+1. **The radius is a variable, and an arc is a circle plus two `OnCircle` rows.**
+   For: `Radius` and `EqualRadius` become linear, so the decomposition's classes take them
+   exactly (no LM iteration); one tangency row serves circles and arcs; construction gets
+   circle loci with a known radius. Against: an arc costs one variable and one row more than
+   the pin's, and an arc whose ends are given but radius is not starts its radius from the
+   centre-to-start distance. Adversarial check: the extra row is linear in r and the rank is
+   unchanged (the joint's 6 freedoms equal the pin's `4 + 5 - 2 - 1`, all 14 starts).
+2. **The side of a tangency is chosen by the caller and signed.** The pin takes `|dist| - r`
+   and chooses between external and internal contact by whichever residual is smaller at each
+   evaluation. Both are nonsmooth (a kink at the line, a switch between branches mid-solve).
+   For: smooth rows with exact gradients, the same branch at every evaluation, and branches the
+   caller sees (as `HorizontalDistance` is signed). Against: the caller must pick. The adapter
+   picks from the start, as the pin's first evaluation does. Adversarial check: a start with the
+   centre on the line picks Left. The pin's `abs` is not differentiable there either, so
+   nothing is lost.
+3. **The touch-point forms stay separate kinds.** Without a touch point, tangency together with
+   an `OnCircle` and a `PointOnLine` at the same point is a double root: the first-order rank
+   counts two freedoms where there are none (`a_fillet_arc_tangent_at_its_ends_is_rigid`:
+   dof 2, positions only to 1e-4). The pin's coincident-tangent header records the same.
+   For: rank and precision at joints. Against: two kinds per tangency. Adversarial check:
+   `TangentCirclesAt`'s row is divided by `|u| + |v|` so that it is a length that is never 0 on
+   distinct centres; a touch point at a centre is typed `ZeroVector`.
+4. **`EqualLength` is a row over four points**, not a class: lengths are not linear.
+
+### 41.3 Work and results
+
+- **Replay** (`sketch_replay_count.txt`). Before: match-truth 29, match-pin 9, refused 5,
+  differs 12, unsupported 247, skipped-D 55 (357 rows). After: match-truth 61, match-pin 11,
+  refused 6, differs 14, unsupported 234, skipped-D 55 (381 rows). 13 pin tests were
+  transcribed (37 rows with their variants). All 12 starts of `coincident_tangent_holds` and
+  the 10 free-point contacts meet at 1e-8 with the pin's freedoms. The two new `differs`:
+  - `a_tangent_to_a_collapsed_round_curve_fails`: scx converges to a radius of 0 and the rank
+    analysis refuses it as degenerate, where the pin reports failure. This is Open 1.
+  - `an_arc_follows_its_constructed_centre`: the pin carries an arc's free ends rigidly with
+    its constructed centre; scx's LM moves them to the nearest point on the circle. This is
+    pin behaviour, not truth: the ends are free.
+- **Added work on existing solves** (side-channel timers, release, the same host, the best of
+  20 runs per row; never committed): iterations, Jacobians and solves are unchanged on all 54
+  existing rows (152 / 176 / 80 before and after).
+  A callgrind profile of the 54 rows put the added cost in two places. `vars()` had stopped
+  inlining (an iterator over points then radii) and cost 28M of the 40M added instructions.
+  The replay adapter also built its tangency bookkeeping for every scene. `vars()` now
+  returns literal arrays and is `#[inline]`; the adapter builds the bookkeeping only for
+  scenes with circles. Instructions, per 2 runs of all 54 rows: +0.19% (7.880G to 7.895G).
+  On a 2.7 µs row: +0.46% (58,095 to 58,365). Time, best of 40 per row over 4 interleaved
+  runs on a loaded host: median +1.5%, total +1.1%. What remains is the wider match over 18
+  kinds in `vars()`/`gather` (about 110 instructions per small solve) and in
+  `residual::<Ivl>`, plus `Grad<4>::hypot3` no longer inlined (1.1M over the 54 rows).
+- **New rows**: 37 rows, 146 iterations and 178 Jacobians in all, 0.39 ms together (the largest row is 45 µs); the tangent cluster is placed by construction
+  with 7 LM iterations left on the rest of the component.
+- **Tests.** scx-sketch, 81 tests in all (12 new):
+  - system.rs: central-difference gradients of every new kind at 50 random points;
+    degenerate operands typed.
+  - tests/circles.rs, against closed forms:
+    - the fillet circle constructed at (3, 3) with no LM;
+    - the fillet arc tangent at its ends, dof 0, against the touch-free form's double root;
+    - the circle at (±√7, 2) tangent to a line and a circle;
+    - outside and inside contacts at 7 and 3;
+    - circles tangent at a touch point;
+    - equal radii eliminated exactly;
+    - an arc's ends staying on its circle (dof 2);
+    - equal lengths at (15, 0);
+    - conflicting radii refused;
+    - bad radii and unknown radius variables refused.
+
+### 41.4 Open
+
+1. **A radius driven to 0 is not refused by the solve.** The collapsed-tangent case solves to
+   r = 0 and only the rank analysis refuses it, as `Degenerate`. A positivity guard on radius
+   variables, or a typed `CircleCollapsed` from the solve, is for slice 2.
+2. **Diameter, Concentric as a kind, `PointLineDistance` (`an_infeasible_tangent_joint`), the
+   curve distances, and arcs in profiles and fillets** stay unsupported. The fillet tests also
+   need the arc's sweep direction, which the circle-plus-ends model does not carry.
+3. **Sources consulted:**
+   - the pin's `solver.rs` (Tangent, the TangentAt block, `touch_point`,
+     `contact_through_coincident`) and its `coincident_tangent_tests.rs` header;
+   - Fudos and Hoffmann, "A graph-constructive approach to solving systems of geometric
+     constraints" (ACM TOG 1997), and Owen, "Algebraic solution for geometry from dimensional
+     constraints" (1991): construction by loci, here the parallel line at r and the circle at
+     r ± r'.
+
+   The pin's touch-point rule is kept because it fixes a real rank defect. Its `abs` and
+   min-switching are replaced by signed branches the caller chooses (decision 2).
