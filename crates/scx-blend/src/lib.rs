@@ -86,11 +86,13 @@ mod trace;
 
 pub use chain::{Chain, Link, sides};
 pub use corner::{
-    BlendOptions, ChamferCorner, CornerError, CornerEvent, CornerRoute, EdgeSetback, Fallback,
-    SetBack, SetbackError, SetbackWhy, TurnKind, classify, setbacks,
+    BlendOptions, ChamferCorner, ContinuityDemand, CornerError, CornerEvent, CornerRoute,
+    EdgeSetback, Fallback, SetBack, SetbackError, SetbackWhy, TurnKind, classify, setbacks,
 };
 pub use error::{PlanError, TraceError};
-pub use fill::{FillError, SetbackFill, g1_scale, setback_fill};
+pub use fill::{
+    FillContinuity, FillError, SetbackFill, SmoothFill, g1_scale, setback_fill, setback_fill_g2,
+};
 pub use geom::{BlendFace, FaceEnd, FaceRail, GeomError, Rib, faces};
 pub use insert::{Blended, InsertError, MadeFace, NoItems, blend, blend_with};
 pub use leave::{Leave, leaves};

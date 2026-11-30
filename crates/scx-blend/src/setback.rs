@@ -48,7 +48,7 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 
-use crate::corner::{BlendOptions, EdgeSetback, SetBack, SetbackError, setbacks};
+use crate::corner::{BlendOptions, EdgeSetback, SetBack, SetbackError, ask_of, setbacks};
 use crate::{BlendAsk, Corner, Plan, Size};
 
 /// One round's end section at a setback corner: the arc of its ball between its rail ends.
@@ -285,17 +285,31 @@ pub fn setback_hole(
     corner: &Corner,
     opts: &BlendOptions,
 ) -> Result<SetbackHole, HoleError> {
+    hole(body, plan, asks, corner, opts, false)
+}
+
+/// [`setback_hole`], taking also rounds of a Gⁿ section where `smooth` (row `BL14c`): their
+/// balls are the circular rounds' (the same radius, the same feet), so the hole's setbacks,
+/// rail ends and springs are the same, and its sections are still the balls' arcs (the
+/// caller puts the Gⁿ curve in their place).
+pub(crate) fn hole(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    opts: &BlendOptions,
+    smooth: bool,
+) -> Result<SetbackHole, HoleError> {
     let v = corner.vertex();
     if let Some(&edge) = corner.others().first() {
         return Err(HoleError::SharpEdge { edge });
     }
     for &e in corner.blended() {
-        let ask = plan
-            .chains()
-            .iter()
-            .find(|c| c.chain().links().iter().any(|l| l.edge() == e))
-            .and_then(|c| asks.get(c.ask()));
-        if !ask.is_some_and(|a| a.section == Section::Circle && matches!(a.size, Size::Radius(_))) {
+        let taken =
+            |s: Section| s == Section::Circle || (smooth && matches!(s, Section::Smooth { .. }));
+        if !ask_of(plan, asks, e)
+            .is_some_and(|a| taken(a.section) && matches!(a.size, Size::Radius(_)))
+        {
             return Err(HoleError::NotCircle { edge: e });
         }
     }

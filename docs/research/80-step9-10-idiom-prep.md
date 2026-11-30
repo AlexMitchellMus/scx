@@ -4737,3 +4737,61 @@ No test removed or weakened.
 
 1. Speed. A closed-form tube for any edge between analytic supports whose offsets share the old uv: rail pcurves equal to the old edge's pcurves, no march. This would take Round on ellipse rims from seconds to milliseconds, and needs a blend face whose rails are given rather than fitted.
 2. The rail fits are large (11 386 control points on one cone rim). A coarser certified fit would cut both the blend's and the gate's cost.
+
+## BL14c as built (11-30)
+
+Corner step 6d (row BL14c): the Setback's fill for G2 rounds.
+
+**What landed.**
+- scx-make:
+  - `n_sided_curvature` makes the same patch as `n_sided_tangent` through one shared private core, so the work is the same. It then bounds the normal-curvature jump across every side: outer sides against the neighbour, inner sides between the two faces. The result is `CurvedFaces { tangent, outer, inner }`, each entry a `CurvatureJump::Within { jump, sampled }` or `Unbounded { sampled }`.
+  - New neighbour `Neighbour::Sweep { axis }`: a side curve swept along a line, with normal `a × X'` (rational: `a × (wX' − w'X)`).
+  - `Neighbour::cross_curvature()` is 0 for every kind. Plane, cylinder and sweep are all ruled along the direction across the side.
+- scx-blend:
+  - `setback_fill_g2` returns `SmoothFill { fill, continuity }`.
+  - `FillContinuity::G2Unproven { jump, outer, inner }`, or `G1Beside { face }` as the warning.
+  - `BlendOptions::continuity: ContinuityDemand` (`AcceptG1Fill` by default, or `RefuseBelowG2`).
+  - New `FillError::Net { edge, cause }` (kind from the `NetError`) and `FillError::BelowG2 { face }` (Refused).
+  - `setback_hole`'s builder is shared and now takes Gⁿ rounds (radius size) for this path.
+
+**Decisions (For / Against / adversarial).**
+1. *A Gⁿ round's side is its own section at the setback, with the round's sweep as neighbour.*
+   - For: between planes along a line the round is exactly the sweep of its section. `Blend::section_at` at the station in the section's plane gives the same ball's feet as the circle, so the hole still closes and the rail ends are unchanged.
+   - Against: the side is a rational NURBS of higher degree than the arc, so the certificate takes more pieces (below).
+   - Adversarial: keeping the circle as the side would leave a gap between the fill and a G2 round, since the round's boundary is not the circle. The spine is the edge's line through the point where both planes meet the section plane, computed from the two plane normals, not taken from the centre. The test checks each side's ends against the rail ends, tangency to both planes to 1e-9, and zero curvature at the feet, which is G2 contact with a plane.
+2. *G2 is never asserted; the result is `Unproven` with a certified jump bound or none.*
+   - For: the patch matches tangent planes only, and nothing constrains second order. A bound is honest, and the caller can judge it.
+   - Against: a caller asking for G2 gets a number, not a guarantee.
+   - Adversarial: the bound has to be a real enclosure, not a sample. It encloses the normal curvature `κ = n·((C·T)²S_TT − 2(C·T)|T|²S_TC + |T|⁴S_CC)/(|n|³|T|²)` (do Carmo §3-3; `T` along the side, `C` across) over Bernstein enclosures of the partials (`partials_over::<2>`). Pieces are halved, to depth 8, while the bound exceeds 1.125× the sampled jump. Middles are sampled first, and `jump = max(proved, sampled)`. A non-positive weight gives `Unbounded`, not a guess. The scx-make test checks every bound against an independent fundamental-forms sampling at 65 points.
+3. *F16 and the curved-face rule run before any work.*
+   - The F16 check is a `NetError::ContactNeedsExact` for a Gⁿ round under `Reduce`/`Taper`, as `BlendNet` does (62 F16).
+   - Beside a face that is not a plane, the fill can only be G1 (61 F11; 04 11-27). It is refused under `RefuseBelowG2` (budget unused, tested on a quarter-cylinder corner). Otherwise it goes on to the G1 fill and reports `G1Beside`.
+   - Against: today the hole itself is built only between planes, so the accepted path ends at the hole's error (`NotLine` on that corner). That is BL14e's, and is recorded as Open.
+
+Sources: do Carmo, *Differential Geometry of Curves and Surfaces* §3-3 (normal curvature, fundamental forms); Várady, Rockwood, Salvi on n-sided patches and setback vertex blends (G1 by construction, G2 needing curvature data at the sides); Farin, *Curves and Surfaces for CAGD*, on Bernstein bounds of rational partials; pin research 61 F11 and 62 F16. The pin builds no G2 corner fill to compare with. Truth here is closed form: plane curvature 0, the circle's 1/r, and the independent sampling.
+
+**Tests.**
+- `scx-make/tests/patch_curvature.rs` (3): a cylinder given as a sweep makes the same patch; a flat square has no jump; on a rounded corner every bound is at least the independently sampled jump, the patch equals `n_sided_tangent`'s, and runs are deterministic down to the budget used.
+- `scx-blend/tests/setback_fill_g2.rs` (5):
+  - G2 sides are the rounds' sections with zero curvature at the feet;
+  - the G2 corner is `Unproven` with a finite bound ≥ every sampled jump, and a repeat is bit-equal down to the budget;
+  - `Reduce` is refused with 0 units used;
+  - a circle corner through the G2 path gives the G1 fill unchanged (hole, joins, surfaces);
+  - `RefuseBelowG2` names the cylinder face with 0 units, and `AcceptG1Fill` is not refused.
+
+**Work** (block corner, radii 1/2/3; debug-optimised test profile; throwaway timers, not committed).
+
+| path | units | time |
+|---|---|---|
+| `setback_fill` (G1, before and after) | 30 | 1.3 ms |
+| `setback_fill_g2`, circle rounds | 1732 | 44 ms |
+| `setback_fill_g2`, G2 rounds | 3540 | 0.7 ms sections + 150 ms patch |
+
+- `n_sided_tangent` and `setback_fill` do exactly the same calls as before: no added work.
+- The new cost is all in the curvature certificate, one unit per piece. The largest bound is 31.7/mm (sampled 28.2) on one outer side of the G2 corner, and 33.4/mm (29.8) for circles. Inner sides stay under 2.1/mm.
+
+**Open.**
+1. A fill that is G2 by construction: match the neighbours' normal curvature across each side (Várady/Salvi curvature-matched n-sided patches). This would turn `Unproven` into a proof.
+2. The accepted path beside a curved face ends at the hole (`NotLine`/`NotPlanar`) until BL14e builds holes beside curved faces.
+3. The bounds are 10-15% over the samples at depth 8. Deeper halving or a tighter enclosure of `|n|³` would tighten them at more units.
+4. `Size::Radius` only. A chord or law size on a Gⁿ round is refused at the hole, as before.
