@@ -1866,3 +1866,81 @@ Open: edges that continue each other in a line (a mitre-free meeting); overlappi
 close parallel joints; the corner itself (mitre, #17916); per-joint crowns; `ObtuseToe`, throat
 (WE1).
 
+
+## WE3 as built (11-30)
+
+`scx_weld::{contour_mark, v_groove_height}` with `Facing`, `Side`, `WeldContour`, `SymbolError`,
+in `crates/scx-weld/src/symbol.rs`. Two plane constructions on `scx_planar::Seg2` and
+`scx_num::vector2d` types, no dependency added. The 8 inventory rows (kernel
+`weld_symbol/tests.rs`) are covered as outcomes in `tests/symbol.rs` (its header maps each pin
+test to ours); 9 tests. The tess wrapper (2 rows) is application, as 86 §1.2 says.
+
+- API. `contour_mark(face: Point2, Facing, size: Length, WeldContour) -> Result<Seg2,
+  SymbolError>`: a `Seg2::Line` for `Flush`, a `Seg2::Arc` (radius 1.5 g, sweep 60 degrees,
+  chord equal to the flush line) for `Convex` and `Concave`. `v_groove_height(Length) ->
+  Result<Length, SymbolError>`. `Facing::new(UnitVec2, Side)` is infallible;
+  `Facing::from_directions(tangent, outward)` takes vectors of any length but zero, as the pin
+  did, and refuses non-finite, zero, or more than 1e-9 off a right angle. `SymbolError::{NotFinite,
+  ZeroDirection, NotPerpendicular { dot }, Size { value }}` (all `Refused`).
+- Idiom hunted: the pin's call took two free vectors and then refused them for not being
+  perpendicular, and recovered the side from `signum` of their cross product. Here the
+  outward normal is the tangent's quarter turn to a `Side`, exactly, so the arc's turn needs no
+  recovery and a non-perpendicular pair has no way into `contour_mark`. The pin's `InvalidInput`
+  text becomes typed causes carrying the value that decided them.
+
+### Decisions (proposed coordinator rulings)
+
+1. **`Facing` (unit tangent plus `Side`) instead of tangent and outward vectors.**
+   For: perpendicularity is true by construction, the sign of the turn is a named type, and the
+   check happens once at the boundary where a caller holds raw vectors. Against: a caller with
+   two vectors makes one more call (`from_directions`); one more type than the pin.
+   Adversarial: does the check lose information? A pair within 1e-9 of square is accepted and
+   snapped to exactly square (the pin used the given outward in the offsets, off by at most
+   1e-9 of the size; below any drawing's resolution), and the side is decided by the same
+   handedness. Tested on both sides and at a 1e-10 skew.
+2. **Sizes as `Length`.** For: units say what the number is; matches `Crown`, `Legs`. Against:
+   a wrapper over `f64` for a drawing quantity. Adversarial: symbol sizes are drawing units, not
+   always mm? The type is a unit-free mm number in practice; the value is only scaled, never
+   compared with a tolerance.
+3. **Arc kept as `Seg2::Arc { centre, radius, start, sweep }`, not a conic or a Bezier.** For:
+   the type the planar crate and the drawing both use; the arc is exact, not approximated.
+   Against: angles are floats, so ends are within an ulp or two of the flush line's ends, not
+   bit equal. Adversarial: is that an error? No: the tests bound the ends at 1e-9 for size 4
+   (observed far less); `Seg2::end` computes them, never stored (as `Seg2` already says).
+4. **Own error type, not `PlanarError`.** For: none of the planar causes fit (they name loops
+   and segments), and `weld → planar` is already the edge. Against: another error type in the
+   crate (as `BeadError` is another). Adversarial: could one `WeldError` hold bead and symbol
+   causes? A caller of a drawing mark never meets a bead cause; merging would make every match
+   non-exhaustive for no reason.
+5. **`atan2` through `scx_num::fmath`**, as the workspace lint requires, so the arc's start
+   angle is the same on every platform.
+
+Sources: the pin's `weld_symbol.rs` and its 8 tests (shape and refusals read, not ported); the
+geometry is plane geometry (equilateral triangle, circle through a chord of one radius, sagitta
+`r (1 - cos 30)`); ISO 2553 / AWS A2.4 weld symbol conventions are not read here (the mark's
+size and where it is drawn stay with the caller, as at the pin). No other kernel has the
+construction (60 and 66 checked: none).
+
+### Cost (release build, measured outside the repo)
+
+No existing path changes. `contour_mark`: 6 ns flush, 10 ns arc (1e6 calls); `v_groove_height`:
+a multiply. No allocation.
+
+### Tests (9 in `tests/symbol.rs`, 40 in the crate)
+
+Over 32 facings (16 tilts, both sides): flush ends at exactly +-0.75 g along the tangent and
+`0.5 g + 1.5 g (1 - sqrt 3 / 2)` off the face; arcs start and end at the flush ends; radius
+1.5 g, sweep 60 degrees, chord equal to the radius; convex and concave bulge on the right
+side by `r (1 - cos 30)` with the crown over the chord's middle; the tilt from the tangent
+(`2 pi / 3 - pi / 4` for the fillet diagonal, `2 pi / 3` flat, mirrored for `Right`); any
+length is its own direction (diagonals, scale 2 and 3, 1e200); the groove's equilateral
+triangle; hostile input (each non-finite, zero, size cause typed); perpendicularity checked
+on the way in. None removed or weakened; no inventory row dropped (the two perpendicularity
+asserts of `hostile_input_is_refused` move to `Facing::from_directions`, where the check now is).
+
+Checks: fmt, clippy `-D warnings` on `scx-weld --all-targets`, nextest 40/40, rustdoc,
+`xtask lint`, `layers`, `headers`. Wasm and difftest not needed (no scx-num/algo/nurbs or
+compared code touched; the pin's function has no difftest row).
+
+Open: a caller in the application that holds the record's plane types needs a conversion at the
+edge (IS3, not here); the tess wrapper's 2 rows stay application tests; sizes per standard.
