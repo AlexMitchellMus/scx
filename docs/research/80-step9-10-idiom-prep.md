@@ -4362,3 +4362,62 @@ No test removed or weakened.
 1. *The gate's first half is not met:* a G2 (or conic, chord) round with all supports moved by `d` is `BlendWhy::NotExact`. The offset of such a round is not the same section at another size (the offset of a G2 curve is no curve of its family), so it needs the face put on `Definition::Offset` of the blend. The design: reblend at `r + d` with the recorded section, which puts the rails exactly where the offset's rails are (the section's feet are the ball's feet); then a draft edit puts the face on `offset_surface(blend, d)` (identity uv map), keeps the rail edges, and replaces the end edges on unmoved end faces with the offset net's end iso curves, with pcurves written and the gate run. `replace_faces` (LO3) is analytic only, so this needs its own draft step. Contact order 3 then follows from the offset of a G2 contact (curvature zero at the rails stays zero), and is measured the same way.
 2. Chains and corners of blends (`BlendWhy::Chain`), law and setback sizes (`BlendWhy::Size`), and `Join::Round` with blends.
 3. Exact rounds carry no record on the body (BL8c Open 1): an analytic round is recognised by LO6's predicate only, so a cylinder round between non-planar supports is not carried yet.
+
+## BL7n as built (11-30)
+
+A sub-step of row `BL7n`: the leave intersector (BL7a's `leaves`, where a rail leaves its face) now certifies the crossing with a **NURBS face across**, and the crossing on a **NURBS support** needs nothing new. Procedural faces are refused by name. The rib cut (`GeomError::RibNeedsGeneral`, the blend surface against an end face) is not part of this step (Open 1).
+
+**Prerequisites checked.** SM6b, SM7 and SM8 are built (04 rows 11-28). The leave intersector needs none of them directly. It uses `scx_surface::patch::Patch` (homed on one knot span, moved there from scx-ssi with BL1) and scx-algo's `newton` and `krawczyk_region`. scx-ssi's general marcher fits the rib cut (a surface-surface curve), not this question (a curve-surface point): decision 1.
+
+**API.**
+- `TraceError::NeedsGeneral { face }` is renamed `TraceError::Procedural { face }` (`trace_procedural`). It is now raised only for a procedural face across or a procedural support.
+- New `TraceError::Undecided { edge, boundary }` (`trace_undecided`, kind Unsupported). A NURBS crossing near `boundary` whose Krawczyk test proves no box, or an edge-curve inversion that fails there. Never a Newton point in place of a proof.
+- `leaves` itself has an unchanged signature. A NURBS face across now gives a `Leave` with the same contract as an analytic one: `point` within `bound` of the exact foot, `on_edge`/`gap` on the edge, the window `t` holding the crossing, unique within Krawczyk's region.
+- scx-blend depends on scx-algo (layers allow it).
+
+**How** (`crates/scx-blend/src/leave/patch.rs`). The crossing is a root of `F(t, a, b) = x_j(t) − S(a, b)`. Here `x_j` is the rail's exact foot (a certified station's proved box through the support's patch) and `S` is the NURBS face across through its patch on one knot span.
+1. Seed: the station at the middle of the trace's bracket, and its foot inverted onto `S` (the certified NURBS inversion, charged 1).
+2. Newton in `(t, a, b)`. The columns are `x'(t) = S_u·u' + S_v·v'` (from the station's knot velocity) and `−S_a`, `−S_b`. The home span moves to the root's span, at most twice. A step farther than 128 bracket widths from the seed stops Newton, and a root farther than 64 (the analytic path's `2^WIDEN` reach) is passed over: both are another crossing of the surface, as the analytic window passes over one outside it.
+3. Screen: the root's point must lie within 4 edge accuracies of the candidate's edge (or of an edge end), else the root is a crossing of the surface away from this edge and is passed over.
+4. Proof: `krawczyk_region` about the root. `F` at the middle comes from the station's proved box (taken once, before the test, since the test reads `F` only there). `F'` over a box is `x'(T)` from `Blend::rail_sweep` over `T` through the support's `Jet1`, with `−S_a`, `−S_b` from the face's `Jet1` over `A × B`. A box whose `A × B` leaves the home span is refused, except past the surface's own domain end (decision 2).
+5. The proved root's `T`, a station at its middle, and the sweep over `T` then take the analytic path's `offer` step unchanged (point and bound by `reach`, the edge inversion, the first along the march).
+
+The analytic faces across keep BL7a's window loop, run only over the analytic candidates, with the same stations in the same order. A NURBS support needed no change: `station::in_piece` already keeps a station's box in one span of a NURBS support, and `foot_over` and `slope` read the support through `Patch`. `closed.rs` (the closed-form trace) now declines a face whose candidates include a NURBS face across, as it did before by failing `candidates`. Its `intersect_curve` hit is not certified to the closed path's window rule, so the general trace decides.
+
+**Decisions (proposed coordinator rulings).**
+1. *A direct curve-surface Krawczyk system, not scx-ssi's general marcher.* For: the question is a point (where a curve meets a surface), so a 3 × 3 square system with a proof is the minimal certified answer. The marcher would give the curve support ∩ across, which is the boundary edge itself, and a second root-find along it would still be needed. SM7's marcher costs 440-4400× the pin per call (73), against about 2 ms here. Against: two certified intersectors to maintain, and this one finds one root per candidate (the one Newton reaches from the bracket's middle). Adversarial check: could Newton converge to a crossing other than the first one along the march and miss the true exit? The seed is the trace's own bracket, which holds the exact exit to the trace's bound, and the screen requires the root on this edge. A different crossing of the same surface on the same edge within 64 bracket widths would have to come within the bracket's reach, and the Krawczyk region then proves the root unique there. A missed root gives `NoCrossing`/`Undecided`, never a wrong point, unless an analytic candidate beyond it is certified first (Open 4).
+2. *Past the domain end the span polynomial is the surface.* For: an edge on the NURBS boundary (the usual case: a face trimmed to its patch, as `as_nurbs` makes it) puts the root on the domain edge, so a proof box must poke past it. `Patch` encloses there on the end span's continuation, which is the surface as an analytic formula continues an analytic kind. The face's crossing is still screened to the edge. Against: the continuation is not the face, so a root just outside the domain is accepted as a crossing of the edge. The `offer` step's edge test (gap within bound plus accuracy) still holds the point to the edge, as for analytic faces whose formulas continue too. Past an interior knot the box is refused: that would be another span's polynomial.
+3. *`Undecided` rather than pass-over when the proof fails.* For: a root Newton found on this edge is a likely exit, and passing over it could pick a later crossing, a wrong answer. Against: some cases that a sampled answer would get right now refuse. Adversarial check: a grazing NURBS crossing (tangent rail) is exactly where no box proves, and the analytic path gives `Grazing` there, a refusal too.
+4. *Procedural is a typed refusal.* Patch gives no enclosure of a procedural surface (its net plus an uncertified bound: PF-proc, research 75 §13.27), and scx-ssi refuses it too (`SsiError::Procedural`). A sampled answer is ruled out.
+
+**Sources.** The pin's `fillet_intersector` (lands a clipped marching step on the boundary, no certificate and no NURBS-specific path: lesson only, the window and on-edge screen kept from BL7a). Krawczyk (1969) and Moore, Kearfott and Cloud, *Introduction to Interval Analysis* (2009) for the existence-uniqueness test. Neumaier, *Interval Methods for Systems of Equations* (1990) for the region uniqueness. Patrikalakis and Maekawa, *Shape Interrogation for CAD/CAM* (2002), ch. 5 (curve-surface intersection as a square system, Newton then interval verification).
+
+**Tests** (`crates/scx-blend/tests/leave.rs`; truth is the closed forms, not the pin):
+- `a_nurbs_end_face_is_left_where_its_plane_is`: one end of the block as its NURBS image. All four leaves are at `x = 0, 10` on the rail lines, two of them onto the NURBS face, none at a vertex.
+- `both_nurbs_end_faces_are_left`: both ends NURBS, all four leaves onto NURBS.
+- `a_nurbs_round_bar_is_left_on_its_circle`: the bar's cylinder as its rational image. Leaves at `x = 5 ± √20` (cap) and `5 ± √11` (wall), bounds ≤ 1e-4, windows ≤ 1e-6.
+- Removed on purpose: `a_nurbs_face_across_is_row_bl7n` (it proved the NURBS refusal named BL7n). That refusal is what this row replaces, and the three truth tests above stand in for it.
+- All BL7a analytic tests unchanged and passing.
+
+**Work.**
+- Existing paths: no added work. The analytic leave cases (block, bar, cylinder support) charge 0 units before and after, because the closed-form path answers them. BL7a's general window loop runs the same stations in the same order. `closed.rs` adds one scan of the candidates.
+- New path (release, a loaded 24-core build machine, 20 repeats; throwaway timers, not committed), `leaves` of one run:
+
+| case | units | time |
+|---|---|---|
+| block, one NURBS end | 216 | 5.4-8.2 ms |
+| block, both NURBS ends | 390 | 8.7-13 ms |
+| bar's NURBS cylinder | 436 | 12-15 ms |
+
+- Per NURBS candidate: seed inversion about 70-130 µs, Newton about 0.55-0.8 ms (each step a station and a knot), Krawczyk proof about 1.0-1.6 ms (each `F'` box two stations, two knots and a sweep).
+- Stopping a far Newton early (the other end's face) took the units from 222/404/480 to 216/390/436.
+
+**Checks.** fmt clean; `cargo clippy -p scx-blend --all-targets -D warnings` clean (and after the merge of main); `cargo nextest run -p scx-blend --test leave --test trace` all passed; `xtask lint` clean. No compared crate changed, so no difftest.
+
+**Open.**
+1. The rib cut on a NURBS end face (`GeomError::RibNeedsGeneral`): the blend surface against the face, a surface-surface curve. This is where `scx_ssi::general::intersect` fits.
+2. Tracing on a NURBS support. Leaving one needs nothing new, but BL6's trace on the block with its top as a NURBS image runs out at its first station (`RunsOut { t: 0.5 }` both ends), so no leave is reached. That is a trace (BL6/BL8n) item, untested here.
+3. Procedural faces across and supports: certify on the net plus a derivative bound on the gap (PF-proc's open item).
+4. One root per NURBS candidate, the one Newton reaches from the bracket's middle. Two crossings of one NURBS face on one edge within the bracket's reach are not separated (a subdivision of the window, as the analytic path's sign test does, would be the fix).
+5. A proof region straddling an interior knot is refused (`Undecided`). Splitting the box at the knot, or a two-span patch, would prove it.
+6. Proof cost: the Krawczyk widenings each take fresh stations and knots at `T`'s ends. Caching them per end would roughly halve the proof.

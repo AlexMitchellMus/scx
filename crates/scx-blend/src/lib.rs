@@ -21,8 +21,9 @@
 //! its face's boundary crosses it, as a [`Leave`]: the boundary edge, the face across it (the
 //! one the section meets at the rail's end), the crossing's spine parameter certified as the
 //! unique root of the neighbour's implicit form along the rail by interval Newton, and the
-//! crossing's point on both the rail and the edge within a certified bound. A NURBS or
-//! procedural support or neighbour is row `BL7n`'s, refused by name.
+//! crossing's point on both the rail and the edge within a certified bound. A NURBS
+//! neighbour (row `BL7n`) is crossed where Krawczyk's test proves the rail's foot on its
+//! surface; a procedural support or neighbour is refused by name.
 //!
 //! `BL8a`, the plan: [`plan`] reads the asked edges ([`BlendAsk`]) of a `&Brep` into chains
 //! (asked edges linked where exactly two meet tangentially, of one convexity and one size and
