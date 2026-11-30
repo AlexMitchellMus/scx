@@ -9711,10 +9711,14 @@ its whole variant 10/10, two cylinders 6/6.
   edges (the old `2 shells` assumed the slit-free body), the sunk cylinder refuses only at
   1e-5, the resting cylinder and two-cylinder unions all build as 2 solids.
 
-**Bugs.** None in the new code found by the checks. Three failures predate the change (no
-`slit` call reached in any): see Checks.
+**Bugs.** None in the new code found by the checks. Before merging main, three tests failed
+with no `slit` call reached in any (so not this change): `api_cases`
+`arcs_tangent_to_bowing_past_or_grazing_a_coplanar_box_face_join` (`no_exact_pcurve`),
+`ops_cases` `a_bore_starting_at_a_clipped_spheres_rim_opens_the_bottom` (a wrong volume), and
+scx-make `a_sweep_of_a_moved_body_is_the_moved_sweep` (two stale known entries now hold). All
+three pass after merging main (its `scx-surface` intersect change).
 
-**Checks.** After merging main: `cargo fmt --all` clean; `cargo clippy -p scx-boolean -p scx-difftest --all-targets -- -D warnings` clean; `xtask lint` passed. Changed tests: tangent and contacts unit tests 18/18; `api_cases`, `ops_cases`, `drum` all pass but for the two that predate the change (below); difftest `t_line_touch` 1/1 (16 scenes). t_booleans: passed, blessed count file unchanged, so no changed rows (3665#6 was already `built truth+pin`). bbench `boolean` (release, `--no-pin`): 37 cases, 17 without a recipe, scx 20/0/0, unchanged. FULL_HERE
+**Checks.** After merging main: `cargo fmt --all` clean; `cargo clippy -p scx-boolean -p scx-difftest --all-targets -- -D warnings` clean; `xtask lint` passed. Changed tests: tangent and contacts unit tests 18/18; `api_cases`, `ops_cases`, `drum` pass; difftest `t_line_touch` 1/1 (16 scenes). t_booleans: passed, blessed count file unchanged, so no changed rows (3665#6 was already `built truth+pin`). bbench `boolean` (release, `--no-pin`): 37 cases, 17 without a recipe, scx 20/0/0, unchanged. Full unfiltered nextest of scx-boolean and scx-make after the merge: 867 run, 867 passed, 19 skipped.
 
 **Open.** The opt-in `Settings` contract switch from BO31 is
 still proposed, not built. Near the contact tolerance (the 1e-5 sunk cylinder) the line has no
