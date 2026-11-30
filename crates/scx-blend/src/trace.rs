@@ -263,6 +263,28 @@ pub fn trace(
 /// A law's certified range over the spine parameters `run`, refused unless above zero there
 /// ([`SizeError::LawNotPositive`]); its top as the largest offset and setback across a
 /// wedge of angle `wedge` (`crate::size`'s ball: `d = r / tan(a/2)`).
+/// The size of a ball in a cusp whose faces part by `gap` (`1/mm`, [`decide_sides`]): a
+/// circular round of radius `r`, or an equal chamfer `d` cut along the chord of the ball of radius
+/// `d` that fits there (the cusp has no wedge to measure a setback along), its feet
+/// `sqrt(4 r / gap)` back from the edge, where the faces part by `2 r` to second order (the
+/// seed; the station is solved from it). `None` for any other size or section: a chamfer by
+/// distances or by an angle, a chord width, a law, and a conic or smooth section (whose
+/// apex the near-parallel tangents put far off) are not defined in a cusp.
+fn in_cusp(asked: Size, section: Section, gap: f64) -> Option<crate::size::AtWedge> {
+    let r = match asked {
+        Size::Radius(r) if section == Section::Circle => r,
+        Size::Chamfer(Chamfer::Equal(d)) if section == Section::Chord => d,
+        _ => return None,
+    };
+    let x = r.mm();
+    let s = (4.0 * x / gap).sqrt();
+    (x.is_finite() && x > 0.0 && s.is_finite()).then_some(crate::size::AtWedge {
+        size: DefSize::Constant(r),
+        offsets: [x; 2],
+        setbacks: [s; 2],
+    })
+}
+
 fn law_top(law: Law, e: EdgeId, run: [f64; 2], wedge: f64) -> Result<[f64; 2], TraceError> {
     let range = law.range(run[0], run[1]).ok_or(TraceError::Size {
         edge: e,
@@ -358,9 +380,11 @@ fn run(
     let tm = 0.5 * (ta + tb);
     let reading = read(body, e, tm, budget, stop)?;
     let (sides, cusp) = decide_sides(body, e, &reading, asked.scale().mm())?;
-    if cusp {
-        return Err(TraceError::KnifeEdge { edge: e });
-    }
+    // at a cusp the ball sits back from the edge where the faces part by its diameter
+    let cusp = match cusp {
+        Some(gap) => Some(in_cusp(asked, section, gap).ok_or(TraceError::KnifeEdge { edge: e })?),
+        None => None,
+    };
     // the wedge the ball sits in, read at the edge's middle; the size there (crate::size):
     // the centre's offsets off each face and its feet's setbacks back from the edge
     let [b0, b1] = reading.into;
@@ -389,10 +413,11 @@ fn run(
         }
         _ => None,
     };
-    let at = match (law, true_feet) {
-        (Some(l), _) => crate::size::law_at_wedge(l, e, tm, theta).map_err(size_err)?,
-        (None, Some(t)) => t.at,
-        (None, None) => asked
+    let at = match (cusp, law, true_feet) {
+        (Some(at), _, _) => at,
+        (None, Some(l), _) => crate::size::law_at_wedge(l, e, tm, theta).map_err(size_err)?,
+        (None, None, Some(t)) => t.at,
+        (None, None, None) => asked
             .at_wedge(e, reading.faces, theta, section)
             .map_err(size_err)?,
     };
@@ -453,7 +478,8 @@ fn run(
     // a chamfer's setbacks are held at every station where no analytic class keeps the
     // wedge fixed (research 80 BL17c); where one does, the middle's offsets are the same
     // chamfer and keep the round's closed form
-    if let Some(held) = asked.held(e, reading.faces).map_err(size_err)?
+    if cusp.is_none()
+        && let Some(held) = asked.held(e, reading.faces).map_err(size_err)?
         && seed_blend.exact().is_none()
     {
         size = DefSize::Setbacks(held);
@@ -1466,6 +1492,37 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    /// A cusp between a plane and a wall of radius `R` tangent to it: the ball of radius `r`
+    /// touching both sits `sqrt((R + r)^2 - (R - r)^2) = sqrt(4 R r)` back from the edge,
+    /// and the faces' curvature gap is `1 / R`; an equal chamfer takes the ball of its
+    /// distance, and the sizes a cusp does not define are refused.
+    #[test]
+    fn a_cusp_seats_its_ball_where_the_faces_part_by_its_diameter() {
+        let (big, r) = (21.0, 2.0);
+        let mm = Length::from_mm;
+        let round = in_cusp(Size::Radius(mm(r)), Section::Circle, 1.0 / big).unwrap();
+        let back = (4.0 * big * r).sqrt();
+        assert!(
+            round
+                .setbacks
+                .iter()
+                .all(|s| (s - back).abs() <= 1e-12 * back)
+        );
+        assert_eq!(round.offsets, [r; 2]);
+        let cut = Size::Chamfer(Chamfer::Equal(mm(r)));
+        assert_eq!(in_cusp(cut, Section::Chord, 1.0 / big), Some(round));
+        assert_eq!(in_cusp(cut, Section::Circle, 1.0 / big), None);
+        assert_eq!(
+            in_cusp(Size::ChordWidth(mm(r)), Section::Chord, 1.0 / big),
+            None
+        );
+        assert_eq!(
+            in_cusp(Size::Radius(mm(r)), Section::Chord, 1.0 / big),
+            None
+        );
+        assert_eq!(in_cusp(Size::Radius(mm(r)), Section::Circle, 0.0), None);
+    }
 
     /// The unit circle's point and derivative at angle `a`.
     fn on_circle(a: f64) -> (Point3, Vec3) {

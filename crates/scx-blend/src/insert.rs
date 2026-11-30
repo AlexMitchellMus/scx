@@ -317,6 +317,17 @@ pub enum InsertError {
     Stopped,
     /// A new face runs through the cavity behind a wall (row `BL40`).
     BreaksThrough(Box<crate::room::BreaksThrough>),
+    /// Two rounds at a turn so near straight that their mitre's place is not certified
+    /// within the model's reach (row `BL39`): the corner, the sine of the turn and the bound
+    /// on the mitre's drift along the rounds, in mm.
+    NearStraight {
+        /// The corner's vertex.
+        vertex: VertexId,
+        /// The sine of the angle between the rounds' axes.
+        sine: f64,
+        /// The bound on the mitre's drift along them, in mm.
+        drift: f64,
+    },
 }
 
 impl InsertError {
@@ -324,7 +335,9 @@ impl InsertError {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::OtherDocument | Self::BreaksThrough(_) => ErrorKind::Refused,
+            Self::OtherDocument | Self::BreaksThrough(_) | Self::NearStraight { .. } => {
+                ErrorKind::Refused
+            }
             Self::Overflow(_)
             | Self::Unrolled { .. }
             | Self::Corner { .. }
@@ -374,6 +387,7 @@ impl InsertError {
             Self::Exhausted(_) => "blend_exhausted",
             Self::Stopped => "blend_stopped",
             Self::BreaksThrough(_) => "blend_breaks_through",
+            Self::NearStraight { .. } => "blend_near_straight",
         }
     }
 
@@ -460,6 +474,15 @@ impl fmt::Display for InsertError {
                 b.by(),
                 b.at(),
                 b.fit()
+            ),
+            Self::NearStraight {
+                vertex,
+                sine,
+                drift,
+            } => write!(
+                f,
+                "the rounds at {vertex:?} turn by a sine of {sine:e}, too near straight to place \
+                 their mitre: it may drift {drift:e} mm along them (row BL39)"
             ),
         }
     }
@@ -807,7 +830,14 @@ fn once_routed(
     let reach = 4.0 * tol + bound;
     let mut extra = Vec::new();
     for (v, route) in routes {
-        let solve = |cause| InsertError::CornerSolve { vertex: *v, cause };
+        let solve = |cause| match cause {
+            CornerError::NearStraight { sine, drift } => InsertError::NearStraight {
+                vertex: *v,
+                sine,
+                drift,
+            },
+            cause => InsertError::CornerSolve { vertex: *v, cause },
+        };
         match route {
             CornerRoute::Built(CornerEvent::Turn(_)) => {
                 budget.charge(1)?;

@@ -67,7 +67,7 @@ counts below predate the split; 83 §1 has the split counts.
 | app smlib | 272 | 18 | 30 | 29 | 111 | 84 | 0 |
 | tess (solidcore-tess, nurbs-grid-mesh) | 148 | 6 | 23 | 0 | 0 | 119 | 0 |
 | solidcore-record | 119 | 66 | 4 | 0 | 29 | 20 | 0 |
-| solidcore-cadir | 61 | 0 | 0 | 0 | 61 | 0 | 0 |
+| solidcore-cadir | 61 | 9 | 13 | 0 | 39 | 0 | 0 |
 | solidcore-convert | 38 | 0 | 0 | 38 | 0 | 0 | 0 |
 | ssi crates | 34 | 3 | 9 | 1 | 2 | 19 | 0 |
 | **all** | **14842** | **1382** | **1411** | **2315** | **4224** | **4777** | **733** |
@@ -7552,7 +7552,7 @@ chamfers (`t_fillets`, 307 calls). These rows turn the pin's own tests into pari
 | PR6 | difftest | Defeature and fillet removal (about 57 rows) | TP-resort | Sonnet |
 | PR7 | difftest | STEP write and read round trips (about 100 rows) | TP-resort | Sonnet |
 | PR8 | difftest | `scx-planar` closed forms (cell_grid, line_family, prism_fill; about 264 rows); waits on IN6 and a planar task row | TP-resort, IN6 | Sonnet |
-| PR9 | difftest | `scx-cadir` record round trips (about 61 rows; the not-built citation is stale) | TP-resort | Sonnet |
+| PR9 | difftest | `scx-cadir` record round trips (61 rows; the not-built citation was stale: corrected in §67) | TP-resort | Sonnet |
 
 ## 59. PR1 as built (11-30)
 
@@ -7734,7 +7734,7 @@ IDs checked absent with `grep -rlw`: PR2 to PR12 are free.
 | PR6 | difftest, local | Replay defeature and fillet-removal cases: `delete_face.rs` 16, `issue_3218` 18, `fillet_removal_check` 12, `issue_3093` 5 and small files, about 57: delete the named faces of a body built from stated inputs; volume and refusal name as the check | LO5 | Sonnet |
 | PR7 | difftest, step | Write-read round trips: `write_signed_volume` 14, `smlib/export` 19, `topology_tests` and `assembly_tests` about 30, `kernel/step_in` about 40: volume, sign, shell and face counts after `scx_step` write then read | SP3, TP-step-a | Sonnet |
 | PR8 | planar | A task row first, then replay (planning gap): `cell_grid` 96, `line_family` 111, `prism_fill` 30, `prism/tests` 27: lattice dimensions, chord counts and piece areas, dash and phase clip, channel fill areas as closed-form tests in `scx-planar` | 01 §1.3 row (new) | Sonnet |
-| PR9 | difftest, cadir | Record write and read-back of the pin's primitives and records through `scx-cadir`, the example cube's volume (about 61 rows; the "not built" citation is stale and is to be corrected) | — | Sonnet |
+| PR9 | difftest, cadir | Record write and read-back of the pin's primitives and records through `scx-cadir`, the example cube's volume (61 rows; built 11-30, §67; the stale "not built" citation is corrected) | — | Sonnet |
 
 **Decisions (JUDGED, for review).**
 - Triage by file with names and a few bodies, and the tail by directory (tests directories replayable,
@@ -8307,3 +8307,105 @@ are unchanged. The replay ran 56.2 s and 47.6 s (two runs, shared host, the seco
   merged path would be cheaper; not needed.
 
 Proposed 04 row: `| 11-30 | Ruled 11-30 (coordinator), for review | PR1f: t_booleans threads scx's own earlier result and builds extrude and straight-path sweep operands with scx_make; 18 of 21 calls build (1 meets closed form), 2 fail typed, 1 unsupported-earlier. Accepted. | For: no scx-make change, no differs, time unchanged. Against: 16 built calls have no closed form for intermediates; two defects surface. Open: loose_span and build into PR1b; revolve operand next. | 81 §67 |`
+
+
+## 68. PR9 as built (11-30)
+
+PR9 replays the pin's CADIR tests (`solidcore-cadir/src/tests.rs`, 34, the reader; `src/write/tests.rs`, 27, the writer: 61 tests) through
+`scx_cadir` as `crates/scx-difftest/tests/diff/t_cadir_replay.rs` (one `mod` line, `scx-cadir` added to the difftest's dependencies; no
+library source changed). One line per case goes to the committed `cadir_replay_count.txt`; the test fails when a line changes or goes
+missing (`SCX_BLESS_CADIR_REPLAY=1` rewrites it, `SCX_CADIR_REPLAY_ONLY=text` prints the cases whose id holds `text`). 67 case lines (a
+test with labelled bodies has one line per body). Added wall time: 0.18 s (the cases run on threads).
+
+**The gap, listed first.** The inventory sorted all 61 as N ("step 11 helper scx-cadir"); the crate was built (CD1-CD3), so the
+citation was stale, and is corrected in the inventory table and in `81-data/inventory.tsv`. The scx side already had 50 tests
+(`scx-cadir/tests/{model,read,write}.rs`: unit cube, hostile references and units, placements, collapsed edges, stitched reads, box,
+cylinder, sphere, cone, cavity, screw nets). What it lacked was the round trip of every primitive with closed boundary area, the carriers
+the writer picks, the cavity and blend cases, and a count file naming what is not replayed. The scx-cadir entry points used:
+`write(&Brep, &mut Cx) -> Written` (its `model`), `read(&Model, Gaps::AsWritten, &mut Cx) -> Read` (bodies, regions, `Loaded.body`,
+`refused`), and `Model`'s `bodies`, `surfaces` (`SurfaceCarrier`), `faces`, `edges`, `vertices`.
+
+**Method.** Each replayed case builds the body from the test's stated inputs with `scx_make` (and `scx_boolean`, `scx_blend`), writes
+it, reads the model, then writes and reads that again, and judges: one body, one region, no face refused, the written body's vertex,
+edge and face counts, volume and boundary area at 1e-6 of the closed form (box, cylinder, sphere, cone, frustum, torus, slot prism,
+cube with a box cavity and with a sphere cavity, a cube with its twelve edges rounded: `a^3 - 12(1-pi/4) r^2 (a-2r) - 8(r^3 - pi r^3/6)`),
+and the second trip equal to the first (volume, area, counts). One case reads the model's carriers: six planes, a cylinder of radius 4,
+a sphere of 6, a torus of 10 and 3, a cone whose `tan(half angle)` is 5/8. The pin is not run and its numbers are not used.
+
+**Result.** 61 tests: 13 replayed and equal to truth (18 case lines), 9 covered by a named existing scx-cadir test, 39 not replayed,
+none differing. In `81-data/inventory.tsv` the 13 are C, the 9 P, the 39 N with the reason; all cite "scx-cadir built". Findings (a
+pin test scx cannot pass): none. One expectation of my own was wrong at first (the slot's closed-form width) and was corrected to the
+closed form; no test was weakened.
+
+**Open (the 39 not replayed, by reason).**
+- 4 `kernel_cases` shares: application data outside the corpus licence bar (§58.2).
+- 8 write tests on cadmpeg's curve and surface parameter images and the arc comparison: scx's carriers hold their own frames, so
+  there is no image to compare. A truth test would compare an edge's end points and middle before and after; wanted for arcs on
+  spline forms.
+- 2 broken-record refusals: a `Brep` cannot be made broken through the API.
+- 2 general bodies with faces left out and 1 sheets-apart test: needs a body with a missing face, or a body of two sheets, built from
+  stated inputs (`scx_make` has no entry for sheets apart in one body; `a_hollow_solid_beside_a_sheet` was replayed as its cavity only,
+  labelled `#cavity-only`).
+- 5 reader tests wanting hand-edited models (reversed edge vertices, caps, a vertex far from its edges, a coedge on its own curve,
+  wire edges and free vertices); 10 on cadmpeg carrier forms (polyline parameters and deflection, fitted procedural caches, a periodic
+  seam, an extruded ellipse, near-right cones, negative radii, reversed NURBS, a procedural revolution, region tolerance); 5 on
+  placement rounding; 2 spindle tori (`scx_make::torus` refuses a minor radius above the major). Each wants a `Model` built by hand in
+  `scx-cadir/tests` with typed expectations; the cheapest next ones are the carriers (negative radius turns the side, reversed NURBS)
+  and placement rounding.
+
+**Decisions (proposed coordinator ruling).**
+- Cases keyed by the pin's test name with a `#body` label, as PR7 does.
+  For: the same gate and tooling as the other replays. Against: a row per test would hide the cases inside one test.
+- A hazard test whose input scx's typed `Model` cannot express is `unsupported` with the reason, not a weakened replay.
+  For: the count file lists exactly what is not proved. Against: the 39 stay N until a hand-built `Model` test is written.
+- `covered` is claimed only where a named scx-cadir test proves the same hazard.
+  For: no double counting. Against: the nine are matched by subject, not run against the same input.
+
+Added work on existing paths: none (tests only). New rows: none.
+## 69. PR1c as built (11-30)
+
+Records 4431 and 5413 of the Boolean replay now build, so `t_booleans` asks their Booleans.
+
+**Cause.** Both records hold a triangle written as a degenerate patch: a spline quad (4431 face 0) or a ball patch's
+rational spline (5413 face 1) one of whose sides is a single point (a row of equal control points). The record's loop
+runs the three real edges and its uv jumps by one whole side across the collapsed one, while the 3-D ends meet at one
+vertex. The pin accepts that (its loops close in space). `scx-import-sc` wrote the loop by the exact pcurve writer,
+which closes each joint in uv and refused it, `PcurveWriteError::LoopOpen` (gap 1.0), because it knows no pole of a
+spline surface (`poles()` knows a sphere's, a cone's apex and a horn torus). The record is valid and the pin is right to
+accept it; the refusal was our gap, not a defect of the record.
+
+**Built.** `build::at_collapsed_sides` (scx-import-sc, spline faces only): at each joint of an edge loop whose record uv
+jumps by more than 1e-6, it samples nine points on the straight uv segment from where the use before ends to where the
+next starts; if the surface is within the vertex's reach (zone, or its recorded accuracy) of that vertex at all of them,
+the side is collapsed and the build inserts a collapsed edge at the vertex, its pcurve that segment (a `Given`, the way
+the writer already takes a collapsed edge at no known pole). A jump that does not collapse is left to the writer, which
+refuses it as before. A use's uv ends are its spline pcurve's own domain ends: the record's pcurve parameter is not the
+edge's interval (a first version that read the pcurves at the interval missed on 5413).
+
+**Outcomes** (`booleans_count.txt`, two lines, none worse): 5413 `input` to `built truth+pin` (volume 30437.543482681, the
+pin's and the closed form's); 4431 `input` to `unsupported nurbs` (BO23, the NURBS Boolean, as its siblings; the pin
+builds it). Every other line is unchanged.
+
+**Work and time.** Added work: per edge loop of a spline face, two uv evaluations per use and, only at a joint whose uv
+jumps, nine surface evaluations; none for planes and analytic faces. The two cases ask in 0.3 s together. Whole replay,
+release, on a shared 20-core host at load 12-16: 40 s without the change, 43 s with it (after merging main; one
+earlier run read 66 s under heavier load); the documented 7.5 s was a quiet host. The two cases alone cost 0.3 s.
+
+**Tests.** New in `scx-import-sc/tests/build.rs`: `a_loop_across_a_collapsed_side_of_a_spline_patch_gets_a_collapsed_edge`
+(a tetrahedron whose bottom face is a degenerate bilinear patch: builds, finishes, volume 1/6 and area 1.5 + sqrt(3)/2
+at 1e-9) and `a_jump_along_a_side_that_does_not_collapse_is_still_refused` (a true quad: still a `Pcurve` refusal).
+None removed or weakened.
+
+**Decisions (JUDGED, for review).**
+- *Insert the collapsed edge in the build, not teach `scx-brep`'s writer a spline pole.* For: the build already inserts
+  collapsed edges for sphere, cone and torus poles (86 IS3) and `Given` is the writer's way to take a collapsed edge's
+  pcurve; scx-surface is not touched. Against: the writer still cannot meet a degenerate spline side for other
+  callers (a STEP file with such a patch). Open.
+- *Decide collapse by sampling the surface, not by reading the control net.* For: it covers a rational patch and any
+  degenerate side, and uses the document's zone. Against: nine samples could miss a side that leaves the vertex between
+  samples; that side is then not taken as collapsed and the refusal remains (the safe side).
+
+Sources: the pin's `to_kernel` handling as reference (it closes loops in space), the writer's own pole rules (63 §6.5),
+the record itself; no other kernel's code read.
+
+Proposed 04 row: `| 11-30 | Ruled 11-30 (coordinator), for review | PR1c: scx-import-sc inserts a collapsed edge where a spline face loop's uv jumps across a side the surface collapses to the loop vertex; records 4431 and 5413 build (5413 truth+pin; 4431 unsupported nurbs); no row worse. Accepted. | For: the record is valid and the pin builds it; the build already inserts pole edges. Against: the exact writer still knows no spline pole. Open: a writer-level spline pole (STEP callers). | 81 §69 |`
