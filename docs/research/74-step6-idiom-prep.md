@@ -971,6 +971,7 @@ crate, Q2).
 | ST4 | stitch | Truth tests: exploded recipes, perturbation at ±coincidence, permuted input bit-identical; port pin tests | ST3 | — | Sonnet |
 | ST5 | stitch | `sew`, `gather`, `open_edges`, `merge_faces` | ST2 | — | Sonnet |
 | ST6 | stitch | `rebase` to a new resolution; the `AccuracyPastResolution` warning kind | ST2, CF2b | — | Opus |
+| ST12 | stitch | Perf: stitch of exploded recipes 50-100x slower than the pin (§71.3); profile and fix, results unchanged or more correct (§72) | ST3, CO3 | — | Opus |
 | HL1 | hlr | Crate; HLR on scx evaluators: frames, exact quadric and torus silhouettes (SU7), `Stop`/`Trace`, typed errors, named tolerances | SU7 | hlr → bodyq | Opus |
 | HL2 | hlr | Visibility: all crossings (PL6), one classification per span, batched per face over a box tree; `uncertain` only on Exhausted | HL1, PL6 | hlr → planar | Opus |
 | HL3 | hlr | Port (C) as `outline`; port the 88 tests; new closed-form view tests | HL1 | — | Sonnet |
@@ -11455,4 +11456,82 @@ No existing code path changes (bench cases, corpus columns, two dev-dependencies
 - Profile and fix ST3's stitch on exploded bodies.
 - STEP read on the freeform NIST files (40 s) belongs to the B-spline build.
 - `Full` over the full corpus once the pending files import.
+
+## 72. ST12 as built (11-30)
+
+### 72.1 Cause
+
+Callgrind of `slice/stitch/box-cyl-hole` (one stitch plus the bench's own runs): 98.5% of the
+stitch's instructions in `scx_surface::curve_curve_gap`, 94% under `edges::tightened`. Every joined
+curved pair (each circle of a hole, the gear's curved flanks) is the same curve twice, since both
+faces' copies of an edge carry the edge's own geometry. `tightened` then searches both directed
+gaps of identical curves to a 1e-9 mm width, and the interval search on a zero plateau must bound
+every piece below the width: the cost grows as the width to the -1/3 (§17) for each joined arc,
+and the decision pass (`Aim::Against`) pays a smaller share of the same. Plate-12's superlinear
+growth is its number of hole circles times this per-arc cost, not a quadratic pairing: the
+candidate stage was already a box tree per end group (work there is a few hundred units).
+
+### 72.2 What was built
+
+`curve_curve_gap(a, a_over, b, b_over, ..)` answers exactly `[0, 0]`, with no search and no
+budget, when `a == b` (the same curve, `PartialEq` on its bits) and `a_over` lies inside
+`b_over`: every point of the first arc is a point of the second, so the one-sided Hausdorff
+distance is zero in exact arithmetic. Anything else (a different curve, or an overhanging
+interval) goes to the search as before. The rule sits in `scx-surface`, not in `scx-stitch`, so
+every caller (`scx-check` crossings, `scx-repair` sew and sliver, `scx-bodyq`) gets it.
+
+Test: `gap::tests::curves_against_curves` gains the exact cases (full range, a part inside a
+wider range, both with a zero budget) and the overhang case, which is still searched and
+matches its closed form (the chord `2r sin(1/2)`).
+
+Decisions (proposed for ruling):
+
+1. Where the shortcut lives. For `scx-surface`: one rule, true for every caller, and the cheapest
+   correct answer is the gap's own. Against: it changes a compared crate's output (brackets of
+   identical curves become exactly zero instead of a width-wide bracket). Adversarial: a caller
+   relying on a nonzero upper bound for identical curves would be relying on search slack; none
+   does (the stitch truth tests and the callers' tests pass unchanged).
+2. Bit equality, not geometric equality. For: exact and free; it is what an exploded or
+   unstitched body gives. Against: two separately built copies of one circle (another frame
+   phase, a rounded centre) still pay the search. Adversarial: a tolerant "same circle" test
+   would be a claim needing its own certificate; left Open as an analytic closed form (circle vs
+   circle, line vs line already has one) rather than guessed.
+3. Spatial hashing of vertices and edges by tolerance, as the brief suggested reading for. Not
+   pursued: the profile puts the pairing stage (already a vertex index plus a box tree per end
+   group) under 1% of the cost; the cost was certification. No other kernel's source was read for
+   this change; the pin's `bounds.rs` (64 cells of a mean-value form per pair, no equality
+   shortcut, edges.rs's table) was the reference, and its bounded-cell approach is why its pairs
+   cost little: it never certifies to a fixed tiny width.
+
+### 72.3 Before and after (main box, 32 cores, release)
+
+Work is the stitch's own budget units (`Report::work`, the side channel); times are criterion
+medians (after) and one run each (before, the same binary built without the change). The pin's
+row includes its Boolean build and `unstitch` (§71.1).
+
+| recipe | work before | work after | scx before | scx after | pin | pin / scx after |
+|---|---:|---:|---:|---:|---:|---:|
+| box-cyl-hole | 243,156 | 3,468 | 689 ms | 1.11 ms | 11.6 ms | 10 |
+| plate-4 | 3,902,685 | 15,389 | 11.4 s | 4.07 ms | 218 ms | 54 |
+| plate-12 | 35,213,173 | 266,725 | 120.8 s | 90 ms | 2.31 s | 26 |
+| gear-60 | 407,589 | 117,189 | 1.66 s | 32.1 ms | 1.05 s | 33 |
+
+Results: the body (every face, edge and vertex record), warnings, raises, identified vertices,
+splits and left edges hash identical before and after on all four recipes. The one change is
+`StitchReport::joined[].gap`: before, the curved joins reported the 1e-9 search's upper bound
+(max 9.0e-10 mm); after, identical arcs report 0 (exact) and the largest remaining gap is a line
+pair's 6.4e-14 mm. Equal or more correct.
+
+### 72.4 Checks
+
+fmt, clippy (`scx-surface`, `scx-stitch`, all targets, -D warnings), nextest of `scx-surface`,
+`scx-stitch` (ST4's truth tests), `scx-check` and `scx-repair`, `xtask lint`, and difftest
+`t_slice`, `t_sheet`, `pin_geom` (no difftest calls `curve_curve_gap` or the stitch directly).
+No test removed or weakened.
+
+### 72.5 Open
+
+- Same circle or line built twice with different bits (frame phase): an analytic closed-form
+  gap for conic and line pairs would make those exact too.
+- Plate-12 after the fix (90 ms) was not profiled further; it is 26x under the pin.
 
