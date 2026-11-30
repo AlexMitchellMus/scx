@@ -638,3 +638,67 @@ record, check, make, boolean, planar).
 - It did not plan `scx-rebuild` (85) or RB6 itself (84).
 - It did not read the application beyond the files 01 and the inventory name.
 - It moves the two offset-ribbon inventory rows to 80's OF rows without editing 81-data.
+
+## WE1 as built (11-30)
+
+`scx-weld` (layer 9, after `scx-step`; edge weld → make, plus brep, curve, num, planar,
+surface). One bead per call; the list is WE2.
+
+- API. `bead(&Brep, Joint { edge, legs, along }, Crown, &Cx) -> Result<Bead, BeadError>`.
+  `Legs::{Distances, DistanceAngle, Chord}`; `Crown::{Flat, Convex(h), Concave(h)}`. `Bead`
+  holds `done: Done<NoItems>` (a new body, empty `Changes`, R19), `faces: BeadFaces { crown,
+  sides, ends }` and the checked `Section` (legs, wedge, chord, toe angles, bound, arc, area in
+  closed form). `BeadError::{Refused, Unsupported, Exhausted, Stopped, Defect}`, each cause typed
+  with the numbers that decided it.
+- Build. The section (edge point, two toes, line or arc crown) goes to `scx_planar::Region` and
+  `scx_make::extrude` along the whole edge: the crown is an exact plane or cylinder through both
+  toe lines.
+- Toe and room check. Each face's trims are read once in closed form in the joint's frame
+  (line: linear; circle and ellipse: `k + a cos t + b sin t`). The slab ends are cut at exact
+  roots and `w`'s least value is taken at piece ends and its turns. `LegPastFace` names the exact
+  room. Other trim kinds are `Unsupported::TrimKind`.
+
+### Decisions
+
+1. **Typed `Crown` instead of a signed sagitta (86 §5.4).** For: the sign stops carrying
+   meaning, and a sagitta at or below the zone is refused as `Crown` instead of quietly becoming
+   flat. Against: one more type than the pin. Adversarial: is a tiny sagitta a valid ask that
+   should round to flat? No. Rounding would return a different face kind than the one asked for.
+2. **`ObtuseToe` kept, typed `Unsupported`, not `Refused`.** For: the pin refuses it because its
+   ball blend folds. That is a limit of the construction, not of the geometry; the extrude build
+   could make this bead. Against: the caller gets no bead where one exists. Open: lift it once
+   a truth for the obtuse crown is agreed.
+3. **Room over the whole strip, stricter than the pin's toe line.** For: a hole or notch between
+   the edge and the toe also leaves the bead off the face, and the pin's 33 toe stations miss it.
+   Against: some beads the pin makes are refused here. Adversarial: those beads hang over a hole,
+   so they are wrong per truth over pin.
+4. **`&Cx`, not `&mut Cx`.** Nothing in `Cx` is mutated; the budget is a local copy.
+5. **Throat and overhang bound left out.** Both are informational, with no refusal depending on
+   them; they go to WE2 or later if a caller asks.
+6. **Tangent and outside edges** are refused by `EFF_ZERO_RAD` on `out1 · into2`.
+
+Sources: the pin's `weld_bead.rs`, `bead.rs` and `chamfer.rs` (refusal set and closed forms
+read, not ported); laws of sines and cosines and circle segment geometry for the section;
+Piegl and Tiller, *The NURBS Book*, ch. 7, for the conic parametrization the room reads.
+
+### Cost (release build, measured outside the repo)
+
+- Square corner, legs 5: 8 work units (2 edge uses, 3 + 3 trim reads).
+- Flat bead built: 18.2 µs. Convex: 21.1 µs. `LegPastFace` refusal: 0.2-0.3 µs.
+- The pin: 2 × 33 point-on-face classifications per bead, plus up to 64 halvings × 33 on a
+  refusal. Here: 6 trim reads, one pass, no halvings.
+
+### Tests (14 in `tests/bead.rs`, 1 unit test in `room`)
+
+Volumes are checked against the closed-form area × length at 1e-9 relative (`scx_mass`), and
+each body passes `scx_check` at import scope. Pin rows covered: square flat bead (right
+triangle), 60° chord bead (equilateral), convex crown (cylinder through both toes), concave
+crown, distance-angle legs (law of sines), unequal legs along the picked face, sagitta past its
+bound (`BeadCutsFace` names the fit), leg past the face (room exactly 40), outside and tangent
+edges, curved joint, obtuse toe, leg below resolution, hostile sizes, `along` off the edge. Unit:
+the room reaches a dipping arc at its turn (`9 - √50`, 3 units).
+
+Checks: clippy `-D warnings`, nextest 15/15, fmt, `xtask layers` (36 crates), `xtask headers`,
+rustdoc `-D warnings`.
+
+Open: lift `ObtuseToe`; throat; WE2 bead lists and `BeadsMeetAtVertex`.

@@ -1,0 +1,32 @@
+// Written for solidcorex. Apache-2.0.
+//! solidcorex layer 9: weld beads (research 86 §5, task WE1).
+//!
+//! [`bead`] fills the inside corner along a straight edge between two planes with a bead body
+//! of its own: the section of the edge's point, the two toes at the legs along each face, and
+//! the crown between the toes (a line, or a circular arc of the asked sagitta), extruded along
+//! the whole edge by `scx_make::extrude`. The crown face is a plane or an exact cylinder
+//! through both toe lines; the section's numbers are closed forms ([`Section`]). The input
+//! body is only read, and the result is a [`Done`](scx_brep::op::Done) whose contract the
+//! caller runs (86 R19).
+//!
+//! Before building, each toe's strip on its face is checked against the face's trims in
+//! closed form (lines, circles and ellipses; no samples): a toe past the trim is refused with
+//! the room, the leg at which it reaches the trim. A crown that would cut a face is refused
+//! with the largest sagitta that fits.
+//!
+//! | solidcore at the pin | here |
+//! |---|---|
+//! | `beads_apart(k, target: &mut Brep, edges, sizes, sagitta: f64, along)`, one bead per edge | [`bead`]`(&Brep, `[`Joint`]`, `[`Crown`]`, &Cx)`, one joint (the list is WE2) |
+//! | a signed `sagitta: f64`, 0 the flat bead | [`Crown`]`::{Flat, Convex, Concave}` with a length |
+//! | the toe checked at 33 stations, the boundary at 32 points as a fallback, the fit by 64 halvings | the room on each face in closed form ([`BeadRefusal::LegPastFace`] names it) |
+//! | the bead face defined as a blend over a ball | a cylinder made by `extrude` from an arc segment |
+//! | `ObtuseToe` refused because the ball folds | still refused, as unsupported: a toe angle at or past 90° is a bead this build does not make yet (research 86, WE1 as built) |
+
+mod bead;
+mod error;
+mod room;
+mod section;
+
+pub use bead::{Bead, BeadFaces, Joint, NoItems, bead};
+pub use error::{BeadDefect, BeadError, BeadRefusal, BeadUnsupported};
+pub use section::{Crown, Legs, Section};
