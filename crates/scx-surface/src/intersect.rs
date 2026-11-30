@@ -825,17 +825,21 @@ impl Path {
         }
         cuts.sort_by(f64::total_cmp);
         cuts.dedup();
+        let slack = self.rounding(target);
         let mut pieces: Vec<(f64, f64)> = Vec::new();
         for w in cuts.windows(2) {
             let &[a, b] = w else { continue };
             let mid = c.point(0.5 * (a + b));
-            // A point within `tol` of a side is on it (as `uv_near` reads it). Where the
-            // curve touches a side from inside, the side's plane meets it in a double root
-            // that rounding splits into two roots a hair apart (or a pair a hair outside):
-            // the window between them is the curve at the side, its middle the farthest
-            // from it, and is kept, so the span is not cut in two at a touching point.
+            // Where the curve touches a side from inside, the side's plane meets it in a
+            // double root that rounding splits into two roots a hair apart (or a pair a
+            // hair outside): the window between them is the curve at the side, its middle
+            // past it by no more than the rounding of the distance, and is kept, so the span
+            // is not cut in two at a touching point. The slack is that rounding, never
+            // `tol`: a curve that crosses out and back by under `tol` (a bore `5e-6`
+            // inside a sphere's clipped rim) has a window truly outside, and keeping it
+            // gave a wrong body.
             let inside = if along.is_empty() {
-                target.uv_near(mid, se, tol).is_some()
+                target.uv_near(mid, se, slack).is_some()
             } else {
                 target.in_along(mid, se, &along, tol)
             };

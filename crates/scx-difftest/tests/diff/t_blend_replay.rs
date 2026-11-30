@@ -220,6 +220,19 @@ fn edge_at(body: &Brep, p: [f64; 3]) -> Result<EdgeId, Out> {
         .ok_or_else(|| Out::Unsupported(format!("no edge at {p:?}")))
 }
 
+/// The edge nearest `p` within 0.5, as the pin tests pick (`pick` in its blend regressions):
+/// for points copied from a golden run, which lie a little off the edge they mean (the r2 chain
+/// of ladder 021: 0.1 and 1e-3 away).
+fn edge_near(body: &Brep, p: [f64; 3]) -> Result<EdgeId, Out> {
+    let q = Point3::new(p[0], p[1], p[2]);
+    body.edges()
+        .map(|e| (edge_distance(body, e.id(), q), e.id()))
+        .filter(|(d, _)| *d < 0.5)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, e)| e)
+        .ok_or_else(|| Out::Unsupported(format!("no edge near {p:?}")))
+}
+
 fn vertex_at(body: &Brep, p: [f64; 3]) -> Result<VertexId, Out> {
     let q = Point3::new(p[0], p[1], p[2]);
     body.vertices()
@@ -1614,6 +1627,8 @@ fn solids(cs: &mut Vec<Case>) {
 /// One step of a sequence of blends on one body, each edge found again by position.
 enum Step {
     Round(Vec<[f64; 3]>, f64),
+    /// As `Round`, each edge the nearest to its point (within 0.5), as the pin picks.
+    RoundNear(Vec<[f64; 3]>, f64),
     /// A linear radius law from `r0` at the end nearest `start` to `r1`.
     Variable([f64; 3], [f64; 3], f64, f64),
 }
@@ -1626,6 +1641,16 @@ fn steps(body: &Brep, list: &[Step], want: &Want) -> Out {
                 Ok(es) => round(&es, *r),
                 Err(o) => return o,
             },
+            Step::RoundNear(at, r) => {
+                match at
+                    .iter()
+                    .map(|p| edge_near(&b, *p))
+                    .collect::<Result<Vec<_>, _>>()
+                {
+                    Ok(es) => round(&es, *r),
+                    Err(o) => return o,
+                }
+            }
             Step::Variable(at, start, r0, r1) => {
                 let e = match edge_at(&b, *at) {
                     Ok(e) => e,
@@ -1694,7 +1719,7 @@ fn ladders(cs: &mut Vec<Case>) {
                 &[
                     Step::Round(vec![[30.0, 40.0, 20.0]], 5.0),
                     Step::Round(vec![[60.0, 20.0, 20.0]], 3.0),
-                    Step::Round(
+                    Step::RoundNear(
                         vec![
                             [60.0, 40.0, 7.5],
                             [60.0, 39.791_287_847_477_925, 16.0],
