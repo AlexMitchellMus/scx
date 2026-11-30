@@ -46,6 +46,7 @@
 
 pub mod assemble;
 mod build;
+pub mod carriers;
 mod error;
 mod geom;
 #[cfg(test)]
