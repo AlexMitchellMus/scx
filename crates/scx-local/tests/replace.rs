@@ -20,6 +20,12 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Cone, Cylinder, Plane, Surface};
 
+use core::f64::consts::PI;
+use std::sync::Arc;
+
+use scx_nurbs::KnotVector;
+use scx_nurbs_surface::{Net, NurbsSurface};
+
 fn mm(v: f64) -> Length {
     Length::from_mm(v)
 }
@@ -130,7 +136,7 @@ fn cylinder_to_a_larger_radius() {
         let wall =
             Surface::Cylinder(Cylinder::new(frame_at(0.0, 1.0), mm(r), Sense::Forward).unwrap());
         let done = replace(&m.body, &[(m.faces.wall, wall)]).unwrap();
-        close(vol(&done.body), core::f64::consts::PI * r * r * 10.0);
+        close(vol(&done.body), PI * r * r * 10.0);
         assert_eq!(class(&done.body), Class::Solid);
         // Two rim sections; two vertex hits (the seam ruling on each cap).
         assert_eq!(done.report.work, 2 + 2, "work for r = {r}");
@@ -141,7 +147,7 @@ fn cylinder_to_a_larger_radius() {
 fn cylinder_cap_moved() {
     let m = cylinder();
     let done = replace(&m.body, &[(m.faces.top, plane(14.0, 1.0))]).unwrap();
-    close(vol(&done.body), core::f64::consts::PI * 25.0 * 14.0);
+    close(vol(&done.body), PI * 25.0 * 14.0);
     assert_eq!(class(&done.body), Class::Solid);
 }
 
@@ -152,7 +158,7 @@ fn cylinder_wall_to_a_frustum() {
     let a = scx_num::fmath::atan(-0.2);
     let wall = Surface::Cone(Cone::new(frame_at(0.0, 1.0), mm(5.0), a, Sense::Forward).unwrap());
     let done = replace(&m.body, &[(m.faces.wall, wall)]).unwrap();
-    let want = core::f64::consts::PI * 10.0 / 3.0 * (25.0 + 15.0 + 9.0);
+    let want = PI * 10.0 / 3.0 * (25.0 + 15.0 + 9.0);
     close(vol(&done.body), want);
     assert_eq!(class(&done.body), Class::Solid);
 }
@@ -233,7 +239,9 @@ fn seam_on_a_plane_opens() {
 }
 
 #[test]
-fn nurbs_surface_is_unsupported_by_name() {
+fn a_nurbs_top_raised_is_the_taller_block() {
+    // The top given the NURBS image of the plane z = 12 over [-20, 20]^2: its edges are
+    // traced (the general method) and its pcurves fitted (LO3n).
     let m = block();
     let Surface::Plane(p) = plane(12.0, 1.0) else {
         panic!()
@@ -242,20 +250,113 @@ fn nurbs_surface_is_unsupported_by_name() {
         Extent1d::new(-20.0, 20.0).unwrap(),
         Extent1d::new(-20.0, 20.0).unwrap(),
     );
-    let n = Surface::Nurbs(std::sync::Arc::new(p.to_nurbs(&over).unwrap()));
-    let e = replace(&m.body, &[(m.faces.top, n)]).unwrap_err();
+    let n = Surface::Nurbs(Arc::new(p.to_nurbs(&over).unwrap()));
+    let done = replace(&m.body, &[(m.faces.top, n)]).unwrap();
+    close(vol(&done.body), 1200.0);
+    assert_eq!(class(&done.body), Class::Solid);
+    assert!(done.report.work > 0);
+}
+
+/// A biquadratic Bezier patch over the square `[0, 10]^2` at height `h`: `x` and `y`
+/// linear in `u` and `v`, and `z = h + c B1(u) B1(v)` with `B1(t) = 2t(1 - t)`, its middle
+/// control point raised by `c`. It lies on the square's sides at `z = h`.
+fn bump(h: f64, c: f64) -> Surface {
+    let k = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let mut pts = Vec::new();
+    for i in 0..3_u8 {
+        for j in 0..3_u8 {
+            let z = if i == 1 && j == 1 { h + c } else { h };
+            pts.push([5.0 * f64::from(i), 5.0 * f64::from(j), z]);
+        }
+    }
+    let net = Net::new(3, 3, pts).unwrap();
+    Surface::Nurbs(Arc::new(NurbsSurface::new(k(), k(), net, None).unwrap()))
+}
+
+#[test]
+fn a_bezier_top_adds_its_closed_form_volume() {
+    // Over the unit square the bump's height above h integrates to c (1/3)^2: the block
+    // gains 100 c / 9.
+    let m = block();
+    let c = 3.0;
+    let done = replace(&m.body, &[(m.faces.top, bump(10.0, c))]).unwrap();
+    close(vol(&done.body), 100.0 * (10.0 + c / 9.0));
+    assert_eq!(class(&done.body), Class::Solid);
+}
+
+#[test]
+fn a_bspline_face_replaced_by_its_parallel_copy_moves_the_volume_by_its_area() {
+    // The bump top made first, then given its copy moved by d along z: the sides' edges
+    // with it are met again, and the volume changes by the square's area times d.
+    let m = block();
+    let c = 3.0;
+    let first = replace(&m.body, &[(m.faces.top, bump(10.0, c))]).unwrap();
+    let before = vol(&first.body);
+    for d in [2.0, -1.5] {
+        let done = replace(&first.body, &[(m.faces.top, bump(10.0 + d, c))]).unwrap();
+        close(vol(&done.body) - before, 100.0 * d);
+        assert_eq!(class(&done.body), Class::Solid);
+    }
+}
+
+/// The block with its x = 10 side on that plane's NURBS image over exactly the face's own
+/// uv box: a surface that ends at the face's edges, fitted pcurves on it.
+fn block_with_a_nurbs_side() -> (scx_make::Made<scx_make::BlockFaces>, Brep) {
+    let m = block();
+    let side = m.faces.sides[1];
+    let face = m.body.face(side).unwrap();
+    let s = face.surface().clone();
+    let Surface::Plane(p) = &s else { panic!() };
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let uvs: Vec<_> = face
+        .uses()
+        .map(|u| {
+            s.invert(u.start().point(), None, None, &mut budget, &stop)
+                .unwrap()
+                .foot()
+                .at
+        })
+        .collect();
+    let over = Extent2d::from_intervals(
+        Extent1d::hull(uvs.iter().map(|q| q.x)).unwrap(),
+        Extent1d::hull(uvs.iter().map(|q| q.y)).unwrap(),
+    );
+    let n = Surface::Nurbs(Arc::new(p.to_nurbs(&over).unwrap()));
+    let doc = Document::default();
+    let mut d = m.body.edit();
+    d.face_mut(side).unwrap().surface = n;
+    d.write_pcurves_fitting(side, &doc, &mut budget, &stop)
+        .unwrap();
+    let b = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    (m, b)
+}
+
+#[test]
+fn a_nurbs_side_is_extended_to_meet_a_raised_top() {
+    // The top raised to z = 13 leaves the side's NURBS domain (z up to 10): the side is
+    // continued past it (LO1) and keeps the continued surface, its new edge on it.
+    let (m, b) = block_with_a_nurbs_side();
+    assert_eq!(class(&b), Class::Solid);
+    let done = replace(&b, &[(m.faces.top, plane(13.0, 1.0))]).unwrap();
+    close(vol(&done.body), 1300.0);
+    assert_eq!(class(&done.body), Class::Solid);
+    // Lowered to z = 7 the side's new edges stay on its own domain: it keeps its surface.
+    let side = m.faces.sides[1];
+    let lowered = replace(&b, &[(m.faces.top, plane(7.0, 1.0))]).unwrap();
+    close(vol(&lowered.body), 700.0);
+    assert_eq!(class(&lowered.body), Class::Solid);
     assert_eq!(
-        e,
-        LocalError::Unsupported(LocalCause::Replace(ReplaceUnsupported::NotAnalytic {
-            face: m.faces.top
-        }))
+        lowered.body.face(side).unwrap().surface(),
+        b.face(side).unwrap().surface()
     );
 }
 
 #[test]
-fn tangent_meet_is_unsupported() {
+fn a_tangent_meet_at_a_half_cylinder_end_has_its_closed_form_volume() {
     // The +x side replaced by a cylinder about a y-parallel axis at x = z = 5 of radius 5:
-    // tangent to the top and the bottom.
+    // tangent to the top and the bottom along x = 5. The tangent edges are the closed-form
+    // lines; their vertices are placed where they cross the y sides. The block keeps
+    // x < 5 and gains the half disc: 10 (50 + 25 pi / 2).
     let m = block();
     let side = m.faces.sides[1];
     let axis = Frame::new(
@@ -265,14 +366,12 @@ fn tangent_meet_is_unsupported() {
     )
     .unwrap();
     let cyl = Surface::Cylinder(Cylinder::new(axis, mm(5.0), Sense::Forward).unwrap());
-    let e = replace(&m.body, &[(side, cyl)]).unwrap_err();
-    assert!(
-        matches!(
-            e,
-            LocalError::Unsupported(LocalCause::Replace(ReplaceUnsupported::TangentMeet { .. }))
-        ),
-        "{e:?}"
-    );
+    let done = replace(&m.body, &[(side, cyl)]).unwrap();
+    close(vol(&done.body), 500.0 + 125.0 * PI);
+    assert_eq!(class(&done.body), Class::Solid);
+    for p in [Point3::new(5.0, 0.0, 10.0), Point3::new(5.0, 10.0, 0.0)] {
+        assert!(done.body.vertices().any(|v| v.point().distance(p) <= 1e-9));
+    }
 }
 
 #[test]
@@ -302,15 +401,36 @@ fn errors_are_the_crates_one_type_with_computed_kinds() {
     let e = replace(&m.body, &[(nine, plane(11.0, 1.0))]).unwrap_err();
     assert_eq!(e, LocalError::Refused(LocalRefusal::NoFace(nine)));
     assert_eq!(e.kind(), ErrorKind::Refused);
-    let Surface::Plane(p) = plane(12.0, 1.0) else {
-        panic!()
-    };
-    let over = Extent2d::from_intervals(
-        Extent1d::new(-20.0, 20.0).unwrap(),
-        Extent1d::new(-20.0, 20.0).unwrap(),
-    );
-    let n = Surface::Nurbs(std::sync::Arc::new(p.to_nurbs(&over).unwrap()));
-    let e = replace(&m.body, &[(m.faces.top, n)]).unwrap_err();
+    // A procedural top (a NURBS one is answered since LO3n).
+    let e = replace(&m.body, &[(m.faces.top, extruded_plane(12.0))]).unwrap_err();
     assert_eq!(e.kind(), ErrorKind::Unsupported);
     assert_eq!(LocalError::Stopped.kind(), ErrorKind::Cancelled);
+}
+
+/// The plane `z = h` over `[-20, 20]^2` as a procedural surface: a line extruded.
+fn extruded_plane(h: f64) -> Surface {
+    let line =
+        scx_curve::Line::new(Point3::new(-20.0, -20.0, h), Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let e = scx_surface::Extrusion::new(
+        &scx_curve::Curve::Line(line),
+        Extent1d::new(0.0, 40.0).unwrap(),
+        Vec3::new(0.0, 40.0, 0.0),
+        Extent1d::new(0.0, 1.0).unwrap(),
+    )
+    .unwrap();
+    Surface::Procedural(Arc::new(scx_surface::Procedural::new(e).unwrap()))
+}
+
+#[test]
+fn a_procedural_top_is_unsupported_by_name() {
+    // The general method refuses procedural surfaces, so the replacement names the face
+    // rather than guessing.
+    let m = block();
+    let s = extruded_plane(12.0);
+    let top = m.faces.top;
+    assert!(matches!(
+        replace(&m.body, &[(top, s)]).unwrap_err(),
+        LocalError::Unsupported(LocalCause::Replace(ReplaceUnsupported::Procedural { face }))
+            if face == top
+    ));
 }
