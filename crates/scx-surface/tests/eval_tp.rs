@@ -1,0 +1,348 @@
+// Written for solidcorex. Apache-2.0.
+//! Surface evaluation against truth (research 81 §29, TP-eval-blend): the pin's `eval`
+//! module tests that have no scx test yet, as closed forms and invariants.
+//!
+//! - A revolved rational quarter circle is the sphere: on it, with the circle's curvature
+//!   along the profile, and normal along the radius.
+//! - A normal follows the parametrisation, not the outside: under a rotation or a uniform
+//!   scale the normal at the image is the image of the normal, and under a mirror it is turned
+//!   over (the sense reverses, 63 D14), for every kind and either sense. The pin keeps a
+//!   revolved surface's normal outward under a mirror; scx keeps `S_u x S_v` of the image, and
+//!   a body's mirror swaps its faces' sides to match.
+//! - Reversing a parameter turns the normal over.
+//! - A whole turn of an analytic kind, starting a rounding off a quarter line, is on the
+//!   surface and is the window asked for.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::cast_precision_loss
+)]
+
+use std::sync::Arc;
+
+use scx_curve::Curve;
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
+use scx_num::math::Affine;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
+use scx_surface::{Cone, Cylinder, Procedural, Revolution, Sphere, Surface, Torus};
+
+const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn frame() -> Frame {
+    Frame::new(
+        Point3::new(1.0, -2.0, 0.5),
+        Vec3::new(0.3, 0.4, 1.0),
+        Vec3::new(1.0, 0.0, -0.2),
+    )
+    .unwrap()
+}
+
+/// The quadrics and the points on them (in each kind's own parameters) tried below.
+fn quadrics(sense: Sense) -> Vec<(Surface, Vec<Point2>)> {
+    let f = frame();
+    let uvs = |us: &[f64], vs: &[f64]| -> Vec<Point2> {
+        us.iter()
+            .flat_map(|&u| vs.iter().map(move |&v| Point2::new(u, v)))
+            .collect()
+    };
+    vec![
+        (
+            Cylinder::new(f, mm(1.5), sense).unwrap().into(),
+            uvs(&[0.2, 1.7, 4.0], &[-1.0, 0.3, 2.0]),
+        ),
+        (
+            Cone::new(f, mm(1.5), 0.4, sense).unwrap().into(),
+            uvs(&[0.2, 1.7, 4.0], &[-1.0, 0.3, 2.0]),
+        ),
+        (
+            Sphere::new(f, mm(2.0), sense).unwrap().into(),
+            uvs(&[0.2, 1.7, 4.0], &[0.2, 0.5, 0.8]),
+        ),
+        (
+            Torus::new(f, mm(3.0), mm(1.0), sense).unwrap().into(),
+            uvs(&[0.1, 0.4, 0.9], &[0.15, 0.5, 0.85]),
+        ),
+    ]
+}
+
+/// A rotation, a uniform scale and a mirror, and their products.
+fn similarities() -> Vec<(Affine, f64)> {
+    let o = Point3::new(0.5, 0.25, -1.0);
+    let rot = Affine::rotation(o, Vec3::new(0.3, -0.4, 1.2), 0.9).unwrap();
+    let scale = Affine::uniform_scaling(o, 2.5).unwrap();
+    let mirror = Affine::reflection(o, Vec3::new(0.3, -1.0, 0.2)).unwrap();
+    vec![
+        (rot, 1.0),
+        (scale * rot, 2.5),
+        (mirror, 1.0),
+        (mirror * rot, 1.0),
+        (mirror * scale * rot, 2.5),
+    ]
+}
+
+/// A quadric's normal follows its parametrisation: under a similarity of determinant `d` the
+/// normal at the image of a point is `d` times the image of its normal (a mirror turns it
+/// over, because the image's sense reverses), for either sense of the quadric.
+#[test]
+fn a_quadrics_normal_follows_its_parametrisation_under_every_similarity() {
+    let mut checked = 0;
+    for sense in [Sense::Forward, Sense::Reversed] {
+        for (s, uvs) in quadrics(sense) {
+            for (a, _) in similarities() {
+                let (t, map) = s.transformed(&a).unwrap();
+                for &uv in &uvs {
+                    let Some(n) = s.normal(uv, ABOVE) else {
+                        continue;
+                    };
+                    let det = a.x_axis().cross(a.y_axis()).dot(a.z_axis()).signum();
+                    let want = (a.apply_vec(n.as_vec()) * det).normalized().unwrap();
+                    let got = t.normal(map.apply(uv), ABOVE).unwrap();
+                    assert!(
+                        (*got - *want).length() < 1e-12,
+                        "{s:?} under {a:?} at {uv:?}: {got:?} against {want:?}"
+                    );
+                    checked += 1;
+                }
+            }
+        }
+    }
+    assert!(checked > 200, "{checked}");
+}
+
+/// Reversing a parameter runs the same points the other way, so the normal turns over:
+/// at the mapped parameter it is the original's, negated.
+#[test]
+fn reversing_a_parameter_turns_the_normal_over() {
+    use scx_surface::UvMap;
+    let _ = UvMap::IDENTITY;
+    for (s, uvs) in quadrics(Sense::Forward) {
+        for axis in [
+            scx_nurbs_surface::ParamAxis::U,
+            scx_nurbs_surface::ParamAxis::V,
+        ] {
+            let Some((r, map)) = reversed(&s, axis) else {
+                continue;
+            };
+            for &uv in &uvs {
+                let (Some(n), Some(m)) = (s.normal(uv, ABOVE), r.normal(map.apply(uv), ABOVE))
+                else {
+                    continue;
+                };
+                assert!(
+                    (s.point(uv) - r.point(map.apply(uv))).length() < 1e-12,
+                    "{s:?} {axis:?} at {uv:?}"
+                );
+                assert!(
+                    (*n + *m).length() < 1e-9,
+                    "{s:?} {axis:?} at {uv:?}: {n:?} then {m:?}"
+                );
+            }
+        }
+    }
+}
+
+fn reversed(
+    s: &Surface,
+    axis: scx_nurbs_surface::ParamAxis,
+) -> Option<(Surface, scx_surface::UvMap)> {
+    match s {
+        Surface::Cylinder(c) => {
+            let (r, m) = c.reversed(axis);
+            Some((r.into(), m))
+        }
+        Surface::Cone(c) => {
+            let (r, m) = c.reversed(axis);
+            Some((r.into(), m))
+        }
+        Surface::Sphere(c) => {
+            let (r, m) = c.reversed(axis);
+            Some((r.into(), m))
+        }
+        Surface::Torus(c) => {
+            let (r, m) = c.reversed(axis);
+            Some((r.into(), m))
+        }
+        Surface::Procedural(p) => {
+            let (r, m) = p.reversed(axis);
+            Some((r.into(), m))
+        }
+        _ => None,
+    }
+}
+
+/// The rational quadratic quarter circle of radius `r` from `(r, 0, 0)` to `(0, 0, r)`.
+fn quarter_circle(r: f64) -> Curve {
+    let w = core::f64::consts::FRAC_1_SQRT_2;
+    let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let pts = vec![[r, 0.0, 0.0], [r, 0.0, r], [0.0, 0.0, r]];
+    Curve::Nurbs(Arc::new(
+        NurbsCurve::new(k, pts, Some(vec![1.0, w, 1.0])).unwrap(),
+    ))
+}
+
+fn revolved(g: &Curve, range: Extent1d, origin: Point3, axis: Vec3) -> Surface {
+    Procedural::new(Revolution::new(g, range, origin, axis).unwrap())
+        .unwrap()
+        .into()
+}
+
+/// A rational quarter circle revolved about the axis through its end is the sphere of its
+/// radius: every point is at `r` from the centre, the normal runs along the radius, and the
+/// profile bends with the circle's curvature `1 / r`, in the plane of the profile.
+#[test]
+fn a_revolved_rational_quarter_circle_is_the_sphere() {
+    for r in [3.0, 0.25] {
+        let g = quarter_circle(r);
+        let s = revolved(
+            &g,
+            Extent1d::new(0.0, 1.0).unwrap(),
+            Point3::ORIGIN,
+            Vec3::Z,
+        );
+        for i in 0..=10 {
+            for j in 0..=6 {
+                let uv = Point2::new(f64::from(i) / 10.0, f64::from(j) / 6.0);
+                let p = s.point(uv);
+                let rad = p.to_vec().length();
+                assert!((rad - r).abs() < 1e-12 * r.max(1.0), "{uv:?}: {rad}");
+                let Some(n) = s.normal(uv, ABOVE) else {
+                    // The pole, where the surface has no normal.
+                    assert!(uv.y > 1.0 - 1e-12 || p.to_vec().cross(Vec3::Z).length() < 1e-9);
+                    continue;
+                };
+                let radial = p.to_vec() * (1.0 / rad);
+                assert!(n.as_vec().cross(radial).length() < 1e-9, "{uv:?}");
+                // Along the profile: |S_v x S_vv| / |S_v|^3 is the circle's curvature.
+                let jet = s.jet::<2>(uv, ABOVE);
+                let (sv, svv) = (jet.get(0, 1).unwrap(), jet.get(0, 2).unwrap());
+                let k = sv.cross(svv).length() / fmath::powi(sv.length(), 3);
+                assert!((k - 1.0 / r).abs() < 1e-9 / r, "{uv:?}: {k}");
+                // The profile's plane holds the second derivative along it: no motion out of it.
+                assert!(jet.get(1, 1).unwrap().dot(Vec3::Z).abs() < 1e-9 * r.max(1.0) + 1e-9);
+            }
+        }
+    }
+}
+
+/// A procedural revolution has no sense: its normal is `S_u x S_v` of whatever image it has.
+/// Under a similarity that keeps the uv, the image's normal is the map's, turned over when
+/// the map's determinant is negative (a mirror).
+#[test]
+fn a_revolutions_normal_turns_with_the_determinant_of_the_map() {
+    let line = Curve::Line(
+        scx_curve::Line::through(Point3::new(2.0, 0.0, 0.0), Point3::new(1.0, 0.0, 3.0)).unwrap(),
+    );
+    let s = revolved(
+        &line,
+        Extent1d::new(0.0, 1.0).unwrap(),
+        Point3::ORIGIN,
+        Vec3::Z,
+    );
+    for (a, _) in similarities() {
+        let det = a.x_axis().cross(a.y_axis()).dot(a.z_axis()).signum();
+        let (t, map) = s.transformed(&a).unwrap();
+        for i in 1..=9 {
+            for j in 1..=4 {
+                let uv = Point2::new(f64::from(i) / 10.0, f64::from(j) / 5.0);
+                let n = s.normal(uv, ABOVE).unwrap();
+                let want = (a.apply_vec(n.as_vec()) * det).normalized().unwrap();
+                let got = t.normal(map.apply(uv), ABOVE).unwrap();
+                assert!((*got - *want).length() < 1e-10, "{a:?} at {uv:?}");
+                assert!(
+                    (t.point(map.apply(uv)) - a.apply(s.point(uv))).length() < 1e-10,
+                    "{a:?} at {uv:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A whole turn of an analytic kind that starts a rounding either side of a quarter line is
+/// on the surface and its net's domain is the window asked for, whichever of its ends the
+/// quarter line is near.
+#[test]
+fn a_whole_turn_off_a_quarter_line_is_on_the_surface_and_the_window() {
+    let f = frame();
+    let cyl: Surface = Cylinder::new(f, mm(2.0), Sense::Forward).unwrap().into();
+    let tor: Surface = Torus::new(f, mm(3.0), mm(1.0), Sense::Forward)
+        .unwrap()
+        .into();
+    for (s, period) in [(&cyl, cyl.domain().u.period().unwrap()), (&tor, 1.0)] {
+        for quarter in 0..4 {
+            for off in [0.0, 2e-12, -2e-12, 1e-9, -1e-9, 3e-7] {
+                let start = f64::from(quarter) * 0.25 * period + off * period;
+                let v = Extent1d::new(0.0, 0.5).unwrap();
+                let u = Extent1d::new(start, start + period).unwrap();
+                let n = s.to_nurbs(&Extent2d::from_intervals(u, v)).unwrap();
+                assert_eq!(n.domain().x_interval(), u, "{start}");
+                for k in 0..=24 {
+                    let uv = Point2::new(start + period * f64::from(k) / 24.0, 0.2);
+                    let on = n.point([uv.x, uv.y], ABOVE).unwrap();
+                    let want = s.point(uv);
+                    let d =
+                        fmath::hypot(fmath::hypot(on[0] - want.x, on[1] - want.y), on[2] - want.z);
+                    assert!(d < 1e-11, "start {start}: {d}");
+                }
+            }
+        }
+    }
+}
+
+/// A rational quarter circle of radius 0.2 at `x = -300`, enclosed over a span of `2.44e-4`:
+/// the enclosures of its point, tangent and second derivative are as wide as the curve's own
+/// change over the span (the third derivative times the span) and a few roundings of the far
+/// coordinate, not widened by the distance from the origin.
+#[test]
+fn a_rational_curve_far_from_the_origin_has_narrow_enclosures() {
+    use scx_num::interval::Ivl;
+    let (r, w) = (0.2, core::f64::consts::FRAC_1_SQRT_2);
+    let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let pts = vec![[-300.0 + r, 0.0], [-300.0 + r, r], [-300.0, r]];
+    let c = NurbsCurve::new(k, pts, Some(vec![1.0, w, 1.0])).unwrap();
+    let (a, h) = (0.5, 2.44e-4);
+    let (point, ders) = c.jet_over::<Ivl, 2>(Ivl::new(a, a + h), Approach::Above);
+    let width = |i: Ivl| i.hi - i.lo;
+    // The quarter turn is `pi / 2` of angle over the whole parameter (a rational quadratic's
+    // speed varies by at most a few tenths of it), so every derivative of the circle of
+    // radius r over the span moves by about r (pi/2)^(k+1) h.
+    let turn = core::f64::consts::FRAC_PI_2;
+    for (name, i, order) in [
+        ("point", point[0], 0),
+        ("point y", point[1], 0),
+        ("tangent x", ders[0][0], 1),
+        ("tangent y", ders[0][1], 1),
+        ("second x", ders[1][0], 2),
+        ("second y", ders[1][1], 2),
+    ] {
+        let moves = r * fmath::powi(turn, order + 1) * h * 4.0;
+        let far = 300.0 * 4.0 * f64::EPSILON;
+        assert!(
+            width(i) <= 4.0 * moves + 64.0 * far,
+            "{name}: width {} against the curve's own {moves} and the far coordinate's {far}",
+            width(i)
+        );
+    }
+    // Every sampled point of the span is held.
+    for j in 0..=8 {
+        let s = a + h * f64::from(j) / 8.0;
+        let p = c.point(s, Approach::Above).unwrap();
+        assert!(
+            point[0].lo <= p[0]
+                && p[0] <= point[0].hi
+                && point[1].lo <= p[1]
+                && p[1] <= point[1].hi
+        );
+    }
+}

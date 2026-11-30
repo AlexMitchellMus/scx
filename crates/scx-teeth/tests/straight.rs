@@ -1074,3 +1074,24 @@ fn plausible_numbers_give_a_sound_spline_or_a_refusal() {
     }
     assert!(made > 100, "{made} serrations made");
 }
+
+/// A serration whose flanks are all but parallel has no sharp tip to give: the answer is
+/// a refusal or a finite radius, never a number that is not one.
+#[test]
+fn a_serration_with_all_but_parallel_flanks_has_no_sharp_tip_to_give() {
+    for flank_angle in [f64::MIN_POSITIVE, 1e-300, 1e-12] {
+        let serration = Serration {
+            teeth: 36,
+            major_diameter: 20.0,
+            minor_diameter: 18.8,
+            flank_angle,
+            tip: TipCorner::Round { radius: 0.1 },
+            root_round: 0.03,
+        };
+        match serration.sharp_tip_radius() {
+            Ok(r) => assert!(r.is_finite(), "{flank_angle:e}: {r}"),
+            Err(TeethError::Refused(_)) => {}
+            Err(e) => panic!("{flank_angle:e}: {e:?}"),
+        }
+    }
+}

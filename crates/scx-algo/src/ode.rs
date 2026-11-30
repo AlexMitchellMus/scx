@@ -961,6 +961,57 @@ mod tests {
         }
     }
 
+    /// A rate that is not a finite number at least zero is refused before the integrand is
+    /// evaluated: NaN, either infinity, a negative one and the least negative one (the pin's
+    /// `a_rate_that_is_not_a_finite_nonnegative_number_is_refused`).
+    #[test]
+    fn a_rate_that_is_not_a_finite_nonnegative_number_is_refused() {
+        for rate in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            -1.0,
+            -f64::MIN_POSITIVE,
+        ] {
+            let ode = OdeIntegrator {
+                rate: Some(rate),
+                ..OdeIntegrator::<1>::new(1e-6, 0.1, 0.0)
+            };
+            let r = ode.integrate(0.0, 1.0, |_, _| -> Result<[f64; 1], Stop> {
+                panic!("a refused control must not evaluate")
+            });
+            assert!(
+                matches!(r, Err(SolveError::InvalidInput { operation: OP, .. })),
+                "rate {rate}: {r:?}"
+            );
+        }
+    }
+
+    /// An accuracy that cannot be held fails, never a zero reported as success (the pin's
+    /// WR-94: `f = 1` over `[0, 1]` is 1, and a zero, negative or NaN accuracy is an
+    /// error); an integrand that fails partway or returns a non-finite value fails the
+    /// integration.
+    #[test]
+    fn a_failed_integration_is_an_error_not_a_zero() {
+        let good = OdeIntegrator::<1>::new(1e-6, 0.1, 0.0)
+            .integrate(0.0, 1.0, unit)
+            .unwrap();
+        assert!((good.values[0] - 1.0).abs() < 1e-12);
+        for accuracy in [0.0, -1.0, -1e-6, f64::NAN] {
+            let r = OdeIntegrator::<1>::new(accuracy, 0.1, 0.0).integrate(0.0, 1.0, unit);
+            assert!(r.is_err(), "accuracy {accuracy}: {r:?}");
+        }
+        let partway = OdeIntegrator::<1>::new(1e-6, 0.1, 0.0).integrate(0.0, 1.0, |t, _| {
+            if t >= 0.5 { Err(Stop) } else { Ok([0.5 + t]) }
+        });
+        assert!(partway.is_err(), "{partway:?}");
+        for bad in [f64::NAN, f64::INFINITY] {
+            let r = OdeIntegrator::<1>::new(1e-6, 0.1, 0.0)
+                .integrate(0.0, 1.0, move |_, _| Ok::<_, Stop>([bad]));
+            assert!(r.is_err(), "{bad}: {r:?}");
+        }
+    }
+
     /// The integrand's error at the step's start is returned unchanged; inside a step,
     /// as a failed call; a non-finite sample is the integrand's failure.
     #[test]
