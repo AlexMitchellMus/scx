@@ -374,6 +374,7 @@ impl Gen for OnConic {
 
 diff!(
     curve_nurbs_jet,
+    pin_defect = pin_defects::curve_nurbs_jet,
     |a: NurbsAt, from_left: bool| x::nurbs_jet(&a, from_left),
     s::nurbs_jet(&a, from_left)
 );

@@ -36,6 +36,7 @@ pub mod op;
 pub mod pcurve;
 mod query;
 pub mod record;
+mod since;
 mod table;
 mod tables;
 mod touched;
@@ -60,6 +61,7 @@ pub use record::{
     EdgeAdj, EdgeGeom, EdgeShape, EdgeUse, FaceRecord, FaceSide, Fin, LoopRecord, RegionRecord,
     ShellRecord, UseGeom, VertexRecord,
 };
+pub use since::Since;
 pub use view::{Drafting, Edge, Face, Finished, Loop, Region, Shell, Stage, Use, Vertex};
 
 // A body crosses threads whole (01 §2.3, §8): every public type is `Send + Sync`.

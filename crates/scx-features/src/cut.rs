@@ -17,7 +17,7 @@ use scx_num::error::ErrorKind;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 
 use crate::error::{Caused, FeatureError, Stage, StepName};
-use crate::exit::{Featured, exit};
+use crate::exit::{Featured, exit_since};
 use crate::params::Feature;
 
 /// A number a cutting feature was given, for the causes that name it.
@@ -190,7 +190,7 @@ pub(crate) fn subtract(
     if done.changes.is_empty() {
         return Err(fail(feature, Stage::Boolean, CutCause::Misses));
     }
-    exit(feature, done, cx, Contacts::Refused)
+    exit_since(feature, target, done, cx, Contacts::Refused)
 }
 
 /// The prism of `region` in `plane`'s x, y plane from height `from` to height `to` along

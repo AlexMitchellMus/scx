@@ -36,7 +36,7 @@ use scx_num::vector3d::{Point3, Vec3};
 
 use crate::cut::CutCause;
 use crate::error::{Caused, FeatureError, Stage, StepName};
-use crate::exit::{Featured, exit};
+use crate::exit::{Featured, exit_since};
 use crate::extrude_cut::ExtrudeCut;
 use crate::hole::Hole;
 use crate::params::Feature;
@@ -789,8 +789,9 @@ pub fn pattern(
         report,
     } = done;
     let report = Report::new(report.warnings, skipped, report.raised, report.work);
-    exit(
+    exit_since(
         Feature::Pattern,
+        body,
         Done::new(result, changes, report),
         cx,
         Contacts::Refused,
