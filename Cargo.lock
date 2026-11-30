@@ -692,6 +692,7 @@ dependencies = [
  "scx-check",
  "scx-curve",
  "scx-local",
+ "scx-make",
  "scx-mass",
  "scx-num",
  "scx-nurbs",
@@ -827,6 +828,7 @@ dependencies = [
  "scx-local",
  "scx-make",
  "scx-mass",
+ "scx-mesh",
  "scx-num",
  "scx-nurbs",
  "scx-nurbs-surface",
@@ -884,6 +886,7 @@ dependencies = [
  "scx-planar",
  "scx-record",
  "scx-surface",
+ "scx-teeth",
  "scx-testkit",
 ]
 
@@ -970,6 +973,7 @@ dependencies = [
  "scx-planar",
  "scx-record",
  "scx-surface",
+ "scx-teeth",
  "scx-testkit",
 ]
 
