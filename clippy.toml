@@ -76,6 +76,9 @@ disallowed-methods = [
     { path = "f32::algebraic_mul", reason = "lets LLVM reassociate and fuse, so bits differ between targets: use the plain operator (01 §8.3)" },
     { path = "f32::algebraic_div", reason = "lets LLVM reassociate and fuse, so bits differ between targets: use the plain operator (01 §8.3)" },
     { path = "f32::algebraic_rem", reason = "lets LLVM reassociate and fuse, so bits differ between targets: use the plain operator (01 §8.3)" },
+    # research 74 CF7b: a kept proof is trusted by the scoped contract, so only scx-check's
+    # contract keeps one, on a body it has just proved.
+    { path = "scx_brep::Brep::keep_contract_proof", reason = "only scx-check's contract keeps a proof, on a body it has just proved (74 CF7b)" },
 ]
 disallowed-types = [
     { path = "std::collections::hash_map::DefaultHasher", reason = "seeded per process: use scx_num::hash (tests only)" },

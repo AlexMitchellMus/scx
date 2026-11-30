@@ -2549,9 +2549,16 @@ fn kept_sign(
     if faces.is_empty() {
         return Ok(SignedVolume::ZERO);
     }
-    sign_memo::sign(&faces, shell, nets, scratch, budget, stop, |budget| {
-        sign_of(&faces, shell, budget, stop, nets)
-    })
+    sign_memo::sign(
+        &faces,
+        shell,
+        nets,
+        false,
+        scratch,
+        budget,
+        stop,
+        |budget| sign_of(&faces, shell, budget, stop, nets),
+    )
 }
 
 /// How far from zero, in its own widths, [`net_volume_certified`] refines an enclosure.
@@ -2569,10 +2576,10 @@ fn firm(x: Ivl, k: f64) -> bool {
 
 /// As [`net_volume_signed`], refined past the sign until the enclosure lies four times its
 /// width from zero ([`SignedVolume::is_firm`] with room to spare), so a chain of changes
-/// ([`net_volume_since`]) can start from it. Not memoised: it is asked of a body once, when
-/// a change could not be decided from a looser certificate. If the cell cap or the floor
-/// ends the refinement first, the enclosure reached is returned as long as it decides the
-/// sign.
+/// ([`net_volume_since`]) can start from it. Kept in `scratch` beside the sign memo's
+/// entries, under its own key, so proving a rebuilt shell again charges the recorded work
+/// and skips the enclosure (as [`net_volume_signed`]). If the cell cap or the floor ends the
+/// refinement first, the enclosure reached is returned as long as it decides the sign.
 ///
 /// # Errors
 ///
@@ -2580,6 +2587,7 @@ fn firm(x: Ivl, k: f64) -> bool {
 pub fn net_volume_certified(
     body: &Brep,
     shell: ShellId,
+    scratch: &mut Scratch,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<SignedVolume, MassError> {
@@ -2587,11 +2595,22 @@ pub fn net_volume_certified(
     if faces.is_empty() {
         return Ok(SignedVolume::ZERO);
     }
-    let mut e = engine(&faces, Meter::new(budget, stop), Nets::Read)?;
-    let (v, _) = e.run(|x| firm(x, CERTIFIED))?;
-    SignedVolume::of(v.lo, v.hi).ok_or(MassError::Unsupported(MassUnsupported::SignUndecided {
+    sign_memo::sign(
+        &faces,
         shell,
-    }))
+        Nets::Read,
+        true,
+        scratch,
+        budget,
+        stop,
+        |budget| {
+            let mut e = engine(&faces, Meter::new(budget, stop), Nets::Read)?;
+            let (v, _) = e.run(|x| firm(x, CERTIFIED))?;
+            SignedVolume::of(v.lo, v.hi).ok_or(MassError::Unsupported(
+                MassUnsupported::SignUndecided { shell },
+            ))
+        },
+    )
 }
 
 /// An enclosure of the volume `shell` bounds in `after` (as [`enclose_shell`] counts it,

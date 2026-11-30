@@ -12694,3 +12694,147 @@ Adversarial check: a radius pair that is equal only to rounding stays a self-cro
 The 20 stale MR1h entries (4 cases x 5 variants) are removed; the run reports 0 stale. After merging coord-main (MR1c, 0c677421) the two `2903-original-rim-{chamfer,round}#0 far` cases still break, so they are not the MR1c class (pole slack and chart origin). `relations::valid` now names the first undecided finding. Cause as measured: `RadialOrder { edge: 6, at: [4.8685e-4, 4.8733e-4], why: Exhausted }`, so the checker's radial-order test spends its budget on an interval 5e-8 wide when the body sits far out (untransformed it decides). Listed as KNOWN under a new row MR1n (check: radial-order budget far from the origin); not fixed here. Result: 453 held, 2 known-listed, 0 stale, 0 broken.
 
 Sources: 74 §84.3, the format's own writer. Pin not consulted.
+
+## 88. CF7b as built (11-30)
+
+CF7b takes four items off CF7's Open list (§74): the proof slot, the shells' and regions'
+tables a Boolean rewrites, the firm certificate at import, and use-level matching (judged
+not cheap; still Open). Branch `cf7b`, from 7d1bdc37.
+
+### 88.1 Built
+
+- **Typed proof slot.** `scx_brep::ContractProof { contacts: Contacts, shells: BTreeMap<ShellId, Ivl> }`
+  (new `scx-brep/src/proof.rs`) replaces the `OnceLock<Box<dyn Any + Send + Sync>>` on the
+  body cells. Read with `Brep::contract_proof() -> Option<&ContractProof>`, kept with
+  `Brep::keep_contract_proof(proof) -> Result<(), ContractProof>` (first kept stays; the
+  rejected proof comes back). `Contacts` moved to scx-brep with it; scx-check re-exports it,
+  so no caller changes. The workspace `clippy.toml` lists `keep_contract_proof` under
+  `disallowed-methods`: only scx-check's private `keep` (after `contract` or `contract_since`
+  has proved the body) and one test that shows the first proof stays allow it.
+- **Boolean tables.** Cause: imprint adds a draft shell for each of the second body's
+  shells and a region for each of its solid regions; build reuses the first body's and
+  `unused()` removes the rest. The removals leave freed slots, so the tables are copies
+  with more slots than the base's, and `same_whole` (scx-brep `since.rs`) compared slot
+  counts, so `shells_same` and `regions_same` were false on every Boolean result and the
+  scoped contract ran test 2 on every face and the lone-vertex test on every shell. Fix:
+  `same_whole` compares the live records (count, then slot and content of each in order)
+  and ignores freed slots, which no reader sees. The Boolean itself is unchanged (it could
+  drop the unused drafts before pushing, but the tables would still be copies; the compare
+  is the right place).
+- **Reach per test.** `Reach::of` now gives each test the records it reads: test 3 reads an
+  edge's record and fins, so it takes `C`'s edges only (they already list every edge whose
+  record or fins differ), adding the edges of `C`'s faces only under `Contacts::Radial`
+  (whose order reads the faces' normals); test 4 reads a face's loops and box (its edges'
+  and their ends' accuracy), so it takes `C`'s faces and the faces at `C`'s edges and at the
+  edges of `C`'s vertices.
+- **Firm at import.** `contract` (the import path, and any base never proved) now certifies
+  each shell firm (`scx_mass::net_volume_certified`, four widths from zero) instead of
+  stopping at the sign, so the first scoped check after it starts from the change. The firm
+  certificate is now memoised in the caller's `Scratch` through the shell sign memo (its
+  key carries a firm bit beside the nets bit), so a rebuild still charges the recorded work
+  and skips the enclosure (RB4). `net_volume_certified` takes `scratch` (signature change).
+
+### 88.2 Decisions (proposed rulings)
+
+**Home of the proof type: scx-brep.** The body holds the cell, and scx-brep is below
+scx-check (`xtask layers`), so the type must live in scx-brep or below.
+For: typed (no downcast, no `Box`), `Debug` and `PartialEq` show and compare it, plain data
+(contacts and one interval per shell), and the cell keeps its life cycle (empty after
+`finish`/`compact`/`shed_cells`, shared by clones, never in content or files).
+Against: scx-brep now names a contract concept, and the constructor is public, so a proof
+could be forged in principle. Adversarial check: a forged proof would make
+`contract_since` skip records; the clippy `disallowed-methods` entry makes every call
+outside scx-check's `keep` a compile-time error under `-D warnings` (checked by removing the
+allow: clippy fails), which is the same strength as the other workspace bans. Alternatives:
+carrying the proof inside `Proved` (every feature would take and return `&Proved`: a large
+API change for one cell); keeping `dyn Any` (the task); moving `SignedVolume` down instead of
+storing `Ivl` (churn in scx-mass for no reader; the sign is recomputed from the interval, and
+a proved body's shells all exclude zero).
+
+**Freed slots in `same_whole`.** For: the scoped contract only needs "the same live
+records"; a freed slot is invisible to every reader. Against: `same_content` (content hash,
+RB5) still counts slots, so two bodies can be "shells same" for `changed_since` and differ
+in content. Adversarial check: `changed_since` only scopes the contract; a later push into
+a freed slot cannot happen (tables never reuse slots), so ids stay unique either way.
+
+**Firm at import: built.** For: measured below, the first scoped step after an import no
+longer certifies the whole result firm; on the bbench Booleans the scoped work falls 31%
+and its time by more than half, for 41k units more at import. Against: a body that is
+imported or made and never edited pays the firm refinement for nothing (1.55x the sign on
+the bbench bases and gear-60's first body, 1.81x on CK2's torus), and `contract` on a tight
+budget can now run out where it passed. Adversarial check: the verdict cannot change
+(`net_volume_certified` returns the reached enclosure whenever it decides the sign; only
+budget exhaustion differs), and the RB4 memo is kept by memoising the firm run. CK2's test
+said the contract spends half of `scx_mass::outward`'s work on a torus; it now spends 2,088
+units against 2,304, and the test asserts less than outward (renamed
+`the_contract_spends_less_than_outward`; weakened on purpose, see 88.4).
+
+**Use-level matching: not built.** `net_volume_since` matches whole loops; matching uses
+would need its strips, piece joins and corner caps split between matched and unmatched uses
+of one loop (a cap is bounded over a corner whose two uses may fall on different sides).
+Not cheap; stays Open.
+
+### 88.3 Work counts (release bbench harness on a 20-core build host, side-channel counters, not committed)
+
+Reads = test-2 faces + test-3 edges + lone-vertex shells + test-4 faces read by the scoped
+contract. Work in budget units. Times are wall, one run on a shared host (noise of 5-30% per
+row; the work columns are exact).
+
+| case | before (7d1bdc37) | steps 1-2 | + firm at import |
+|---|---|---|---|
+| gear-60, 60 steps: scoped reads | 29,998 | 1,794 | 1,794 |
+| gear-60 last step: scoped reads | 972 | 30 | 30 |
+| gear-60: scoped work / time | 2,615,594 / 423 ms | 2,615,594 / 410 ms | 2,623,526 / 438 ms |
+| gear-60 first import (contract) work | 2,810 | 2,810 | 4,362 |
+| gear-60 whole firm fallbacks | 2 | 2 | 1 |
+| bbench boolean, 28 checked steps (20 cases built): scoped reads | 792 | 353 | 353 |
+| bbench: scoped work / time | 14,553,524 / 15.6 s | 14,553,524 / 15.6 s | 9,967,859 / 7.0 s |
+| bbench: import contracts work | 74,674 | 74,674 | 115,546 |
+| bbench whole firm fallbacks | 11 | 11 | 0 |
+| shells_same / regions_same true | 0 of 88 | 88 of 88 | 88 of 88 |
+
+The whole `contract` on every result (the harness's comparison column, not a path a
+feature takes) rises with the firm certificate: bbench 9.60M to 14.63M units, gear-60
+2.88M to 2.92M. All verdicts agreed (scoped, whole, base) in every run. Test 5 dominates
+the scoped contract's time, so the read counts change little of it.
+
+Seen on the way: gear-60's first step, with every record changed (6/12/8), costs more by
+`net_volume_since` (14,772) than certifying the result whole (5,362); see Open.
+
+### 88.4 Tests
+
+- `scx-check/tests/since.rs`: `changes_and_the_proof_slot` moved to the typed API (no proof
+  before, the kept proof's contacts and one excluding-zero interval per shell, a second keep
+  refused and returned, clones share it, a finished edit has none); new
+  `freed_shell_and_region_slots_keep_the_tables_the_same` (a region and shell added and
+  removed again: `shells_same` and `regions_same` hold, the scoped contract passes).
+- `scx-check/tests/contract.rs`: `the_contract_spends_half_the_work` renamed
+  `the_contract_spends_less_than_outward` and its budget raised from 1/2 to 19/20 of
+  outward's work. It proved the CK2 mirror-pair saving at half; the firm certificate costs
+  more than the sign, so half no longer holds. Weakened on purpose; the mirror pairs are
+  still certified once.
+- Unit test `an_untouched_broken_record_is_not_read` keeps its proof through `keep`.
+
+### 88.5 Sources
+
+CF7 (§74) and its Open list; the pin as reference (it keeps no proof on a body; its
+check re-runs whole); interval refinement to a margin (Moore, Kearfott and Cloud,
+*Introduction to Interval Analysis*, ch. 5) for the firm certificate. No other kernel's
+code was read: the choices are data-shape and cost ones inside our own contract.
+
+### 88.6 Checks
+
+fmt clean; `cargo clippy -p scx-mass -p scx-brep -p scx-check -p scx-features --all-targets
+-- -D warnings` clean; nextest scx-brep 175/175, scx-check since+contract+lib 33/33,
+scx-features since+cuts+pattern 30/30, scx-mass memo+enclosure+lib 51/51; `xtask lint`
+passed; difftest `t_mass` 1 passed (scx-mass's memo key changed).
+
+### 88.7 Open
+
+1. Use-level matching in `net_volume_since` (88.2; not cheap).
+2. When the change set is most of the shell, `net_volume_since` costs more than the whole
+   firm certificate (gear-60 step 1: 14,772 against 5,362); a size test that certifies whole
+   when the change holds most of the shell's faces would avoid it.
+3. Scoped findings check (CF7 Open 2), unchanged.
+4. A body made or imported and never edited pays the firm refinement (1.55-1.81x of test 5);
+   an option to stop at the sign for one-shot checks could be added if a caller needs it.
