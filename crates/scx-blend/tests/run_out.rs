@@ -32,6 +32,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -187,5 +188,61 @@ fn a_round_on_a_boss_s_bottom_half_circle_runs_out_onto_the_box_side() {
             (got - removed).abs() <= 1e-7 * before,
             "r {r}: {got} != {removed}"
         );
+    }
+}
+
+fn poly(pts: &[(f64, f64)]) -> Vec<Segment> {
+    (0..pts.len())
+        .map(|i| {
+            let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+            Segment::line(q(a.0, a.1), q(b.0, b.1))
+        })
+        .collect()
+}
+
+/// The pin's `round_end_past_side_edge.rs` blocks: a step (the profile below, 20 deep) whose
+/// raised top-front edge is rounded `r`, and the same with its lower part sheared. At the
+/// step the end face is the riser, whose side edge on the front face is 2 long: a round of
+/// `r <= 2` crosses it (the cliff's cut, volume `8800 - 20 r^2 (1 - pi/4)`), and a larger
+/// one's front rail crosses only that edge's line, below its end, where the cut would need a
+/// face of its own across the lower part (research 80 `BL35` Open). That is refused by name
+/// (`geom_run_out`), never trimmed to a point off the edge.
+#[test]
+fn a_run_out_rail_crossing_its_side_edge_s_line_past_its_end_is_refused() {
+    let step = [
+        (0.0, 0.0),
+        (40.0, 0.0),
+        (40.0, 10.0),
+        (20.0, 10.0),
+        (20.0, 12.0),
+        (0.0, 12.0),
+    ];
+    let sheared = [
+        (12.0, 0.0),
+        (52.0, 0.0),
+        (42.0, 10.0),
+        (22.0, 10.0),
+        (20.0, 12.0),
+        (0.0, 12.0),
+    ];
+    for profile in [step, sheared] {
+        for r in [1.5, 2.5, 3.0, 4.0, 6.0] {
+            let b = extrude(poly(&profile), 0.0, 20.0);
+            let e = edge_at(&b, p(10.0, 12.0, 0.0));
+            let ask = BlendAsk {
+                edges: vec![e],
+                size: Size::Radius(mm(r)),
+                section: Section::Circle,
+            };
+            if r <= 2.0 {
+                let want = 8800.0 - 20.0 * r * r * (1.0 - FRAC_PI_4);
+                let got = vol(&twice(&b, &[ask]));
+                assert!((got - want).abs() <= 1e-9 * want, "r {r}: {got} vs {want}");
+            } else {
+                let err = run(&b, &[ask]).expect_err("built");
+                assert_eq!(err.name(), "geom_run_out", "r {r}: {err}");
+                assert_eq!(err.kind(), ErrorKind::Unsupported, "r {r}");
+            }
+        }
     }
 }

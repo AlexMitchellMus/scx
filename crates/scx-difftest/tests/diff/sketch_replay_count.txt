@@ -67,7 +67,7 @@ construct_tests.rs::an_arc_follows_its_constructed_centre differs step 0: point 
 construct_tests.rs::an_unseeded_failing_component_is_not_solved_twice refused-by-name named [4, 5]
 construct_tests.rs::conflicting_readings_of_one_pair_do_not_depend_on_order skipped-D pin internals (bracket_chain) or seed statistics
 construct_tests.rs::constructed_grid_leaves_nothing_to_lm skipped-D pin internals (crate::) or seed statistics
-construct_tests.rs::dragging_a_base_across_and_back_returns_to_the_start differs step 0: the turn 1-2-3 flipped; the pin keeps it
+construct_tests.rs::dragging_a_base_across_and_back_returns_to_the_start match-pin dof 0
 construct_tests.rs::edited_linkage_the_seeded_start_alone_cannot_solve unsupported feature missing: links to outside geometry
 construct_tests.rs::edited_linkages_never_fail_where_the_plain_start_solves skipped-D pin internals (seeded() or seed statistics
 construct_tests.rs::fan_polygons_keep_every_triangle_on_dimension_edits unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
@@ -87,14 +87,14 @@ construct_tests.rs::one_jump_drag_keeps_the_elbow_with_the_reference unsupported
 construct_tests.rs::points_out_of_dependency_order_are_seeded match-truth dof 0
 construct_tests.rs::propagation_and_decomposition_interleave skipped-D pin internals (propagation) or seed statistics
 construct_tests.rs::seed_is_independent_of_constraint_order skipped-D pin internals (bracket_chain) or seed statistics
-construct_tests.rs::short_reference_covers_its_points_and_long_one_is_ignored#extra=0 differs step 0: the turn 1-3-2 flipped; the pin keeps it
+construct_tests.rs::short_reference_covers_its_points_and_long_one_is_ignored#extra=0 match-pin dof 0
 construct_tests.rs::short_reference_covers_its_points_and_long_one_is_ignored#extra=5 match-pin dof 0
 construct_tests.rs::solved_fillet_stays_put_and_stays_in_its_corner_while_dragged skipped-D pin internals (drag() or seed statistics
 construct_tests.rs::solved_floating_parts_are_not_floated skipped-D pin internals (propagation) or seed statistics
 construct_tests.rs::the_decomposition_graph_is_reused_across_rounds skipped-D pin internals (crate::) or seed statistics
 construct_tests.rs::touching_cluster_merges_are_left_to_lm#dx=31 match-truth dof 0
 construct_tests.rs::touching_cluster_merges_are_left_to_lm#dx=32 differs step 0: dof 1, wanted 0
-construct_tests.rs::touching_loci_are_left_to_lm differs step 0: dof 1, wanted 0
+construct_tests.rs::touching_loci_are_left_to_lm match-truth dof 0
 construct_tests.rs::triangle_edits_keep_the_apex_side_far_from_the_origin unsupported feature missing: offset curves
 construct_tests.rs::triconnected_linkage_still_solves_exactly match-truth dof 0
 continuation_tests.rs::a_large_edit_moves_hexagons_on_a_lines_ends_instead_of_squeezing_their_sides unsupported constraint kind missing: Equal, Radius ; curve kind: Circle
@@ -113,7 +113,7 @@ continuation_tests.rs::linkage_family_counter unsupported feature missing: links
 continuation_tests.rs::small_value_edits_solve_as_before unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
 continuation_tests.rs::unchanged_values_solve_as_without_old_values unsupported feature missing: links to outside geometry
 decompose_tests.rs::a_busy_ground_point_does_not_exhaust_the_budget skipped-D pin internals (decompose_from) or seed statistics
-decompose_tests.rs::a_cluster_pinned_at_one_point_turns_about_it differs of 200 jumps: dof 1 in 200, turn kept in 115, moved with the pin (not turned) in 0
+decompose_tests.rs::a_cluster_pinned_at_one_point_turns_about_it match-pin 200 jumps: solved, turn kept, moved with the pin
 decompose_tests.rs::a_drag_frame_decomposes_within_its_budget skipped-D pin internals (crate::) or seed statistics
 decompose_tests.rs::a_floated_pose_that_breaks_a_relation_is_left_to_the_solver skipped-D pin internals (crate::) or seed statistics
 decompose_tests.rs::bracket_family_is_solved_exactly_by_solve unsupported feature missing: no constraint solve in the test (helper, id, saved form or geometry query)
@@ -128,7 +128,7 @@ decompose_tests.rs::fan_family_keeps_every_triangle skipped-D pin internals (fan
 decompose_tests.rs::floating_fan_family_keeps_every_triangle skipped-D pin internals (fan() or seed statistics
 decompose_tests.rs::gap_counter skipped-D pin internals (fan() or seed statistics
 decompose_tests.rs::growth_stops_at_the_budget skipped-D pin internals (crate::) or seed statistics
-decompose_tests.rs::hinge_side_comes_from_the_constrained_pivot differs step 0: point 5 at (-20.2237, 0.0000), wanted (20.2237, 0.0000) within 1e-9
+decompose_tests.rs::hinge_side_comes_from_the_constrained_pivot match-pin dof 0
 decompose_tests.rs::hostile_input_never_panics skipped-D pin internals (decompose_from) or seed statistics
 decompose_tests.rs::large_inputs_are_capped skipped-D pin internals (decompose_from) or seed statistics
 decompose_tests.rs::orient_tries_every_bond match-truth dof 0
@@ -136,7 +136,7 @@ decompose_tests.rs::oversized_dimensions_are_read_by_neither skipped-D pin inter
 decompose_tests.rs::rigid_cluster_with_a_horizontal_edge_is_oriented match-truth dof 0
 decompose_tests.rs::signs_come_from_the_constrained_point_not_its_coincident_group match-pin dof 0
 decompose_tests.rs::the_ground_has_no_nodes_to_grow skipped-D pin internals (crate::) or seed statistics
-decompose_tests.rs::triangle_turn_comes_from_the_constrained_point differs step 0: point 3 at (20.0000, -15.0000), wanted (20.0000, 15.0000) within 1e-9; step 0: point 4 at (20.0000, -15.0000), wanted (20.0000, 15.0000) within 1e-9
+decompose_tests.rs::triangle_turn_comes_from_the_constrained_point match-pin dof 0
 decompose_tests.rs::triconnected_linkage_is_left_to_the_solver skipped-D pin internals (decompose_from) or seed statistics
 decompose_tests.rs::work_is_bounded_on_a_star_of_oriented_pairs match-truth dof 0
 decompose_tests.rs::zero_distance_joins_points match-truth dof 0
@@ -318,9 +318,9 @@ tests.rs::zero_component_dimensions_keep_independent_rank#vertical=true,value=0.
 tests.rs::zero_component_dimensions_keep_independent_rank#vertical=true,value=1 match-truth dof 0
 tests.rs::zero_distance_edits_preserve_dimension_rank unsupported constraint kind missing: PointLineDistance
 tests.rs::zero_distance_matches_coincident#fixed=false,value=0 match-pin dof 2
-tests.rs::zero_distance_matches_coincident#fixed=false,value=1e-12 differs step 0: scx refused: rank analysis refused: constraint 0: the residual is not a finite double
+tests.rs::zero_distance_matches_coincident#fixed=false,value=1e-12 match-pin dof 2
 tests.rs::zero_distance_matches_coincident#fixed=true,value=0 match-pin dof 0
-tests.rs::zero_distance_matches_coincident#fixed=true,value=1e-12 differs step 0: scx refused: rank analysis refused: constraint 0: the residual is not a finite double
+tests.rs::zero_distance_matches_coincident#fixed=true,value=1e-12 match-pin dof 0
 tests.rs::zero_distance_to_line_matches_point_on_line unsupported constraint kind missing: PointLineDistance
 tests.rs::zero_length_keeps_the_line_constrained match-truth dof 0
 tests.rs::zigzag_points_beyond_the_tolerance_refuse skipped-D pin internals (crate::) or seed statistics
@@ -379,4 +379,4 @@ wire_solve_tests.rs::perpendicular_turns_lines_a_hair_off_parallel_beside_a_leng
 wire_solve_tests.rs::perpendicular_turns_lines_that_start_parallel unsupported 3-D wire sketch (scx-sketch is 2-D)
 wire_solve_tests.rs::plane_relations_and_dimensions_use_the_origin_planes unsupported 3-D wire sketch (scx-sketch is 2-D)
 wire_solve_tests.rs::references_name_ends_through_points_and_fit_indices unsupported 3-D wire sketch (scx-sketch is 2-D)
-# totals 381, differs 14, match-pin 11, match-truth 61, refused-by-name 6, skipped-D 55, unsupported 234
+# totals 381, differs 6, match-pin 18, match-truth 62, refused-by-name 6, skipped-D 55, unsupported 234
