@@ -228,7 +228,7 @@ pub fn sheet_with_lower_forms() -> Brep {
     b
 }
 
-fn frame(origin: [f64; 3]) -> Frame {
+pub fn frame(origin: [f64; 3]) -> Frame {
     Frame {
         origin,
         x_axis: [1., 0., 0.],

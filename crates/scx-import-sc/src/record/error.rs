@@ -274,16 +274,16 @@ impl fmt::Display for RecordCause {
 
 impl std::error::Error for RecordCause {}
 
-/// Why a body file did not open: its bytes did not read, or its tree is not a record.
+/// Why a body file did not read: its bytes did not read, or its tree is not a record.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum OpenError {
+pub enum ReadError {
     /// The bytes are not a value tree ([`decode_value`](crate::decode_value)).
     Decode(DecodeError),
     /// The tree is not a schema-4 body record.
     Record(RecordError),
 }
 
-impl OpenError {
+impl ReadError {
     /// What the caller does next.
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
@@ -303,7 +303,7 @@ impl OpenError {
     }
 }
 
-impl fmt::Display for OpenError {
+impl fmt::Display for ReadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Decode(e) => e.fmt(f),
@@ -312,7 +312,7 @@ impl fmt::Display for OpenError {
     }
 }
 
-impl std::error::Error for OpenError {
+impl std::error::Error for ReadError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Decode(e) => Some(e),
@@ -321,13 +321,13 @@ impl std::error::Error for OpenError {
     }
 }
 
-impl From<DecodeError> for OpenError {
+impl From<DecodeError> for ReadError {
     fn from(e: DecodeError) -> Self {
         Self::Decode(e)
     }
 }
 
-impl From<RecordError> for OpenError {
+impl From<RecordError> for ReadError {
     fn from(e: RecordError) -> Self {
         Self::Record(e)
     }
