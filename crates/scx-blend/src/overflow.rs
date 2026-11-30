@@ -276,6 +276,7 @@ impl Roll {
             | FaceEnd::Rounded { vertex, .. }
             | FaceEnd::Capped { vertex, .. }
             | FaceEnd::Mitred { vertex, .. }
+            | FaceEnd::Cuts { vertex, .. }
             | FaceEnd::Corner { vertex } => vertex,
         })
     }
