@@ -4686,3 +4686,112 @@ The analytic faces across keep BL7a's window loop, run only over the analytic ca
 4. One root per NURBS candidate, the one Newton reaches from the bracket's middle. Two crossings of one NURBS face on one edge within the bracket's reach are not separated (a subdivision of the window, as the analytic path's sign test does, would be the fix).
 5. A proof region straddling an interior knot is refused (`Undecided`). Splitting the box at the knot, or a two-span patch, would prove it.
 6. Proof cost: the Krawczyk widenings each take fresh stations and knots at `T`'s ends. Caching them per end would roughly halve the proof.
+
+## OF4n as built (11-30)
+
+OF4n asked for tubes on curved edges other than lines and circles, built with PK3b's pipe. `Join::Round` already builds them: OF4's round is the extended join plus `scx_blend`'s rolling ball of radius `|d|` on each parting edge, and the ball's centre runs on the old edge `E` for any edge curve, since both offset supports are `d` from it. OF4 refuses no edge by curve kind. Probing found one defect on the way, in the curve hull (below), and no new refusal to add. OF4n fixes that defect and adds closed-form truth tests on ellipse rims.
+
+**Decision: the rolling ball is the tube (A); no PK3b pipe (B).**
+
+- For A:
+  - It is exact by construction. The envelope of a ball of radius `|d|` whose centre runs on `E` is the tube, and the blend's stations are certified (Krawczyk) with the net's bound recorded. The ellipse-rim rounds below match Steiner's volume to 1e-9 relative (1e-12 in probes) and pass the check.
+  - It reuses the blend's ends, leaves, corner balls and insertion, so the tube meets the analytic tubes (OF4f) and vertex balls with the topology OF4's tests already hold.
+  - It covers every edge kind the blend's trace covers: ellipse, parabola, hyperbola and NURBS edges between analytic supports.
+- Against A: it marches and certifies. A cut-cylinder round costs about 1.2-2.9 s and a cut-cone round about 7 s, against milliseconds for OF4f's closed forms. Each rail is a NURBS fit with thousands of spans (the cone's top rail has 11 386 control points).
+- Against B:
+  - PK3b's `Path` has only lines, arcs and helices (`frames.rs` `Piece`). An ellipse or NURBS edge is not a path, so B would first need a new piece kind for every edge curve.
+  - PK3b certifies slowly (04 row: a quarter torus takes 31 s, and a straights-and-rounds wire stops `Unproven` after 149 s).
+  - The pipe would still need the blend's rails, ends and corners to sit in the body.
+  - The pin's pipe fallback (`offset_executive/p1.rs`, `create_pipe_sweep` along the edge's trimmed NURBS) is a sweep followed by a union. The plan forbids that union for Round (§6f; 04 row OF4).
+- Adversarial check: is the blend's tube the same surface as the pipe? Both are the set of points `|d|` from `E` on the parting side, bounded by the two contact rails. At each spine station the ball touches both offset supports, so its centre is `d` from both and lies on `E`. Every rim test below checks this through the volume, since Steiner's formula holds only for the exact Minkowski sum. The cases were also run inward: an elliptic boss probed inward (concave edges) builds too.
+
+**Defect fixed: a derivative box over a range a few ulps wide** (`scx-curve` `hull.rs`). A cut frustum of radii 6 and 3, cut at 0.4 rad, round `d = 1`: `Exhausted`, though the blend built. The offset top plane's single loop is one closed rail pcurve (degree 3, rational, 11 390 knots). `Boundary::made` could not sign its area, so the face had no `uv_box` and the gate's `faces_cross` stayed undecided (`Why::Enclosure`). The cause: an eighth-cut of the area's mean-value form landed 8.9e-16 below a knot. The hull's derivative over that sliver was the difference of its Bezier points over `b - a`, so rounding over ulps gave ±1447 for a derivative of size 5. Below a 1024th of its span, a range's derivative now comes from the blossoms with the unit direction as one argument (`p f(δ, a^(p-1-j), b^j)`). These divide by the recurrence's knot intervals, each at least the span's width, never by `b - a`. Wider ranges keep the old differences bit for bit.
+  - For: exact (the same Bezier hodograph, computed stably), local to the narrow case, and every hull caller gains: area signs, enclosures, `nurbs_invert` reads.
+  - Against: two code paths. One path everywhere would cost 1.55x per hull call (measured 240 against 370 ms for 200 000 calls, release build); the threshold keeps the common range at the old cost (225 against 228 ms, noise).
+  - Alternative weighed: snap area cuts to knots in `boundary.rs`. That fixes one caller and leaves `enclose_jet_over` wrong for the others.
+
+**Work counts** (side-channel prints, not committed; `report.work` of `offset_faces`).
+
+| Case | Before | After |
+|---|---|---|
+| cut cylinder r 5, α 0.35, d 1 | 3653 | 3653 |
+| cut cylinder r 5, α 0.8, d 0.5 | 3933 | 3933 |
+| cut cone 6→3, α 0.4, d 1 | `Exhausted` (blend built, gate undecided) | 39 479, about 7 s debug |
+| `enclose_jet_over`, range ≥ span/1024 | same code | same code, same bits |
+| hull call, range < span/1024 | differences | p more blossom passes |
+
+OF4's own code and the existing `Join::Round` and `Join::Extend` calls are unchanged. Their hull ranges are untouched unless a cut lands within a 1024th of a span from a knot.
+
+**Tests.**
+
+- `crates/scx-offset/tests/offset_round_curved.rs` (new). Two cut cylinders and a cut cone, each rounded with every face asked. The tests check that the rim is an `Ellipse` edge, the input volume, Steiner's volume `V + S d + M d² + (4/3)π d³`, `Class::Solid`, one procedural tube face, and equal bytes and work on a second run. `V`, `S` and `M` are closed-form integrands in the angle about the axis, summed by the midpoint rule (periodic, so 4096 points reach rounding). `M` is the side's mean curvature (`cos β / (2ρ)`) plus each rim's length times exterior angle over 2. The cone test fails before the hull fix (`Exhausted`) and passes after.
+- `hull::tests::an_ulp_range_keeps_a_tight_derivative` (new): a polynomial and a rational cubic over 4-ulp ranges either side of a knot hold the derivative with a box under 1e-6 wide.
+
+No test removed or weakened.
+
+**Sources.** The rolling-ball envelope definition of a constant-radius blend, and the canal surface (envelope of spheres on a spine curve) in Hoschek-Lasser and Patrikalakis-Maekawa: the tube about `E` is the canal surface of constant radius. Steiner's formula for convex bodies, with the mean-curvature integral for a smooth face plus the edge term. Piegl-Tiller on the derivative of a B-spline as a B-spline of degree `p - 1` on differences over knot intervals, and the blossom with a direction argument (Ramshaw's blossoming). PK3b as built and its 04 row. The pin's offset executive pipe fallback (reference only, not taken). No permissive kernel's code was read for this row.
+
+**Refusals kept.** Faces OF2 cannot offset (procedural screw faces: `Unsupported(Kind { face })`), NURBS supports in the blend (BL8n), unequal distances (`JoinWhy::Unequal`) and topology changes (OF3b) stay typed as before.
+
+**Open.**
+
+1. Speed. A closed-form tube for any edge between analytic supports whose offsets share the old uv: rail pcurves equal to the old edge's pcurves, no march. This would take Round on ellipse rims from seconds to milliseconds, and needs a blend face whose rails are given rather than fitted.
+2. The rail fits are large (11 386 control points on one cone rim). A coarser certified fit would cut both the blend's and the gate's cost.
+
+## BL14c as built (11-30)
+
+Corner step 6d (row BL14c): the Setback's fill for G2 rounds.
+
+**What landed.**
+- scx-make:
+  - `n_sided_curvature` makes the same patch as `n_sided_tangent` through one shared private core, so the work is the same. It then bounds the normal-curvature jump across every side: outer sides against the neighbour, inner sides between the two faces. The result is `CurvedFaces { tangent, outer, inner }`, each entry a `CurvatureJump::Within { jump, sampled }` or `Unbounded { sampled }`.
+  - New neighbour `Neighbour::Sweep { axis }`: a side curve swept along a line, with normal `a × X'` (rational: `a × (wX' − w'X)`).
+  - `Neighbour::cross_curvature()` is 0 for every kind. Plane, cylinder and sweep are all ruled along the direction across the side.
+- scx-blend:
+  - `setback_fill_g2` returns `SmoothFill { fill, continuity }`.
+  - `FillContinuity::G2Unproven { jump, outer, inner }`, or `G1Beside { face }` as the warning.
+  - `BlendOptions::continuity: ContinuityDemand` (`AcceptG1Fill` by default, or `RefuseBelowG2`).
+  - New `FillError::Net { edge, cause }` (kind from the `NetError`) and `FillError::BelowG2 { face }` (Refused).
+  - `setback_hole`'s builder is shared and now takes Gⁿ rounds (radius size) for this path.
+
+**Decisions (For / Against / adversarial).**
+1. *A Gⁿ round's side is its own section at the setback, with the round's sweep as neighbour.*
+   - For: between planes along a line the round is exactly the sweep of its section. `Blend::section_at` at the station in the section's plane gives the same ball's feet as the circle, so the hole still closes and the rail ends are unchanged.
+   - Against: the side is a rational NURBS of higher degree than the arc, so the certificate takes more pieces (below).
+   - Adversarial: keeping the circle as the side would leave a gap between the fill and a G2 round, since the round's boundary is not the circle. The spine is the edge's line through the point where both planes meet the section plane, computed from the two plane normals, not taken from the centre. The test checks each side's ends against the rail ends, tangency to both planes to 1e-9, and zero curvature at the feet, which is G2 contact with a plane.
+2. *G2 is never asserted; the result is `Unproven` with a certified jump bound or none.*
+   - For: the patch matches tangent planes only, and nothing constrains second order. A bound is honest, and the caller can judge it.
+   - Against: a caller asking for G2 gets a number, not a guarantee.
+   - Adversarial: the bound has to be a real enclosure, not a sample. It encloses the normal curvature `κ = n·((C·T)²S_TT − 2(C·T)|T|²S_TC + |T|⁴S_CC)/(|n|³|T|²)` (do Carmo §3-3; `T` along the side, `C` across) over Bernstein enclosures of the partials (`partials_over::<2>`). Pieces are halved, to depth 8, while the bound exceeds 1.125× the sampled jump. Middles are sampled first, and `jump = max(proved, sampled)`. A non-positive weight gives `Unbounded`, not a guess. The scx-make test checks every bound against an independent fundamental-forms sampling at 65 points.
+3. *F16 and the curved-face rule run before any work.*
+   - The F16 check is a `NetError::ContactNeedsExact` for a Gⁿ round under `Reduce`/`Taper`, as `BlendNet` does (62 F16).
+   - Beside a face that is not a plane, the fill can only be G1 (61 F11; 04 11-27). It is refused under `RefuseBelowG2` (budget unused, tested on a quarter-cylinder corner). Otherwise it goes on to the G1 fill and reports `G1Beside`.
+   - Against: today the hole itself is built only between planes, so the accepted path ends at the hole's error (`NotLine` on that corner). That is BL14e's, and is recorded as Open.
+
+Sources: do Carmo, *Differential Geometry of Curves and Surfaces* §3-3 (normal curvature, fundamental forms); Várady, Rockwood, Salvi on n-sided patches and setback vertex blends (G1 by construction, G2 needing curvature data at the sides); Farin, *Curves and Surfaces for CAGD*, on Bernstein bounds of rational partials; pin research 61 F11 and 62 F16. The pin builds no G2 corner fill to compare with. Truth here is closed form: plane curvature 0, the circle's 1/r, and the independent sampling.
+
+**Tests.**
+- `scx-make/tests/patch_curvature.rs` (3): a cylinder given as a sweep makes the same patch; a flat square has no jump; on a rounded corner every bound is at least the independently sampled jump, the patch equals `n_sided_tangent`'s, and runs are deterministic down to the budget used.
+- `scx-blend/tests/setback_fill_g2.rs` (5):
+  - G2 sides are the rounds' sections with zero curvature at the feet;
+  - the G2 corner is `Unproven` with a finite bound ≥ every sampled jump, and a repeat is bit-equal down to the budget;
+  - `Reduce` is refused with 0 units used;
+  - a circle corner through the G2 path gives the G1 fill unchanged (hole, joins, surfaces);
+  - `RefuseBelowG2` names the cylinder face with 0 units, and `AcceptG1Fill` is not refused.
+
+**Work** (block corner, radii 1/2/3; debug-optimised test profile; throwaway timers, not committed).
+
+| path | units | time |
+|---|---|---|
+| `setback_fill` (G1, before and after) | 30 | 1.3 ms |
+| `setback_fill_g2`, circle rounds | 1732 | 44 ms |
+| `setback_fill_g2`, G2 rounds | 3540 | 0.7 ms sections + 150 ms patch |
+
+- `n_sided_tangent` and `setback_fill` do exactly the same calls as before: no added work.
+- The new cost is all in the curvature certificate, one unit per piece. The largest bound is 31.7/mm (sampled 28.2) on one outer side of the G2 corner, and 33.4/mm (29.8) for circles. Inner sides stay under 2.1/mm.
+
+**Open.**
+1. A fill that is G2 by construction: match the neighbours' normal curvature across each side (Várady/Salvi curvature-matched n-sided patches). This would turn `Unproven` into a proof.
+2. The accepted path beside a curved face ends at the hole (`NotLine`/`NotPlanar`) until BL14e builds holes beside curved faces.
+3. The bounds are 10-15% over the samples at depth 8. Deeper halving or a tighter enclosure of `|n|³` would tighten them at more units.
+4. `Size::Radius` only. A chord or law size on a Gⁿ round is refused at the hole, as before.

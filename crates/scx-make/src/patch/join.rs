@@ -172,7 +172,7 @@ pub(super) fn outer_tangency(
             .ok_or(super::defect("a span's box"))?;
             let form = patch.bernstein_over(&boxed).map_err(PatchError::Surface)?;
             let side = edge_form(&form, edge)?;
-            let theirs = neighbour_normal(neighbour, &side.point, side.weight.as_ref(), flipped)?;
+            let theirs = neighbour_normal(neighbour, &side, flipped)?;
             pieces.push(Piece {
                 a,
                 b,
@@ -194,7 +194,7 @@ pub(super) fn outer_tangency(
             return Err(PatchError::Stopped);
         }
         let m = 0.5 * (a + b);
-        let measured = measured_outer(patch, at(m), neighbour, flipped)?;
+        let measured = measured_outer(patch, at(m), edge, neighbour, flipped)?;
         sampled = sampled.max(measured);
         if measured > G1_ANGLE {
             return Ok(Tangency::Unproven { sampled });
@@ -230,21 +230,25 @@ pub(super) fn outer_tangency(
     })
 }
 
-/// Whether the patch's normal at `uv` faces against `neighbour`'s outward normal at the
-/// patch's point there (their dot product negative).
+/// Whether the patch's normal at `uv`, a point of its side `edge`, faces against
+/// `neighbour`'s outward normal at the patch's point there (their dot product negative).
 pub(super) fn facing_against(
     patch: &NurbsSurface<3>,
     uv: [f64; 2],
+    edge: Edge,
     neighbour: &Neighbour,
 ) -> Result<bool, PatchError> {
-    let (ours, theirs) = normals_at(patch, uv, neighbour)?;
+    let (ours, theirs) = normals_at(patch, uv, edge, neighbour)?;
     Ok(ours.dot(theirs) < 0.0)
 }
 
-/// The patch's normal at `uv` and `neighbour`'s outward normal at the patch's point there.
+/// The patch's normal at `uv` and `neighbour`'s outward normal at the patch's point there,
+/// a point of the patch's side `edge` (`Bottom` runs in `u`, the others in `v`: a sweep's
+/// normal is taken against the side's tangent).
 fn normals_at(
     patch: &NurbsSurface<3>,
     uv: [f64; 2],
+    edge: Edge,
     neighbour: &Neighbour,
 ) -> Result<(Vec3, Vec3), PatchError> {
     let j = patch
@@ -260,6 +264,10 @@ fn normals_at(
             let y = Vec3::from_array(p) - Vec3::new(origin.x, origin.y, origin.z);
             axis.cross(y.cross(axis))
         }
+        Neighbour::Sweep { axis } => {
+            let t = if edge == Edge::Bottom { su } else { sv };
+            axis.cross(Vec3::from_array(t))
+        }
     };
     Ok((ours, theirs))
 }
@@ -269,10 +277,11 @@ fn normals_at(
 fn measured_outer(
     patch: &NurbsSurface<3>,
     uv: [f64; 2],
+    edge: Edge,
     neighbour: &Neighbour,
     flipped: bool,
 ) -> Result<f64, PatchError> {
-    let (p, q) = normals_at(patch, uv, neighbour)?;
+    let (p, q) = normals_at(patch, uv, edge, neighbour)?;
     let q = if flipped { -q } else { q };
     Ok(scx_num::fmath::atan2(p.cross(q).length(), p.dot(q)))
 }
@@ -283,13 +292,15 @@ fn measured_outer(
 /// axis), `|a|^2 w` times the radial vector from the axis to the point, a positive multiple
 /// where `w` is positive (the patch's weights are proved so when it is made). Only exact
 /// products and sums of the coordinates, each rounding counted, so the polynomial's direction
-/// is the true normal's.
+/// is the true normal's. A sweep's `a x (w X' - w' X)` (`a x X'` where not rational), `w^2`
+/// times `a x S'`, `S'` the side's tangent in its own variable, a positive multiple of the
+/// tangent along the side.
 fn neighbour_normal(
     neighbour: &Neighbour,
-    x: &Bounded3,
-    w: Option<&Bounded>,
+    side: &EdgeForm,
     flipped: bool,
 ) -> Result<Bounded3, PatchError> {
+    let (x, w) = (&side.point, side.weight.as_ref());
     let constant = |v: Vec3| {
         Poly3::new(
             Bounded::exact(Bernstein2::constant(v.x)),
@@ -309,6 +320,18 @@ fn neighbour_normal(
             let y = x.sub(&wo).map_err(bern)?;
             let a = constant(axis);
             a.cross(&y.cross(&a).map_err(bern)?).map_err(bern)?
+        }
+        Neighbour::Sweep { axis } => {
+            let t = match (w, side.weight_tangent.as_ref()) {
+                (Some(w), Some(wt)) => side
+                    .tangent
+                    .mul_each(w)
+                    .map_err(bern)?
+                    .sub(&x.mul_each(wt).map_err(bern)?)
+                    .map_err(bern)?,
+                _ => side.tangent.clone(),
+            };
+            constant(axis).cross(&t).map_err(bern)?
         }
     };
     Ok(n.map(|c| c.scale(sign)))
@@ -408,6 +431,11 @@ struct EdgeForm {
     point: Bounded3,
     /// The weight `w`, for a rational piece.
     weight: Option<Bounded>,
+    /// The derivative `X'` of the homogeneous coordinates along the side (`Bottom`, `Right`
+    /// only: `Start` and `Top` are taken for their normals).
+    tangent: Bounded3,
+    /// The weight's derivative `w'` along the side, for a rational piece.
+    weight_tangent: Option<Bounded>,
 }
 
 /// The polynomial `w X_u x X_v + w_v X x X_u + w_u X_v x X` (`X` the homogeneous
@@ -493,7 +521,7 @@ fn edge_form(form: &BernsteinForm<3>, edge: Edge) -> Result<EdgeForm, PatchError
         (tangent, across)
     };
     let mut n = xu.cross(&xv).map_err(bern)?;
-    let mut weight = None;
+    let (mut weight, mut weight_tangent) = (None, None);
     if let Some(w) = form.weight() {
         let [w0, wt, wa] = along(w)?;
         let (wu, wv) = if u_across { (wa, wt) } else { (wt, wa) };
@@ -507,6 +535,7 @@ fn edge_form(form: &BernsteinForm<3>, edge: Edge) -> Result<EdgeForm, PatchError
             &xv.cross(&x).map_err(bern)?.mul_each(&wu).map_err(bern)?,
         )?;
         weight = Some(w0);
+        weight_tangent = Some(if u_across { wv } else { wu });
     }
     let normal = match edge {
         Edge::Top => Poly3::new(reversed(&n.x)?, reversed(&n.y)?, reversed(&n.z)?),
@@ -516,6 +545,8 @@ fn edge_form(form: &BernsteinForm<3>, edge: Edge) -> Result<EdgeForm, PatchError
         normal,
         point: x,
         weight,
+        tangent: if u_across { xv } else { xu },
+        weight_tangent,
     })
 }
 

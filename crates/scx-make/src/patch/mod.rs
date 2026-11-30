@@ -66,6 +66,7 @@
 //! whole domain, and the n-sided sheet writes the same iso-curve edges and line pcurves.
 
 mod coons;
+mod curvature;
 mod gordon;
 mod hermite;
 mod join;
@@ -114,6 +115,28 @@ pub enum Neighbour {
         /// The axis direction.
         axis: Vec3,
     },
+    /// The surface swept by moving the side along `axis` (any length but zero): the side is
+    /// its profile and lies in a plane square to `axis`, as a round's section between two
+    /// planes does along a straight edge (research 80 `BL14c`). Its normal at a point of the
+    /// side is `axis x T`, `T` the side's tangent there; a [`Neighbour::Cylinder`] is the
+    /// sweep of a circle.
+    Sweep {
+        /// The direction of the sweep.
+        axis: Vec3,
+    },
+}
+
+impl Neighbour {
+    /// The neighbour's normal curvature (1/mm) in the direction across the side, square to
+    /// it in the tangent plane, at every point of the side: zero for each kind here. A
+    /// plane has none; a cylinder's and a sweep's direction across their side is the axis
+    /// (the side lies square to it), a ruling, along which the normal does not turn.
+    #[must_use]
+    pub const fn cross_curvature(&self) -> f64 {
+        match self {
+            Self::Plane { .. } | Self::Cylinder { .. } | Self::Sweep { .. } => 0.0,
+        }
+    }
 }
 
 /// An outer side of an n-sided patch made tangent to its [`Neighbour`]: the two edges it is
@@ -148,6 +171,69 @@ impl TangentFaces {
         let within = |t: &Tangency| matches!(t, Tangency::Within { .. });
         self.fill.joins.iter().all(|j| within(&j.tangency))
             && self.outer.iter().all(|j| within(&j.tangency))
+    }
+}
+
+/// How far the normal curvatures on the two sides of an edge differ in the direction across
+/// it ([`n_sided_curvature`]): the curvature jump that G2 would make zero.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CurvatureJump {
+    /// Bounded: at every point of the edge the two normal curvatures across it differ by at
+    /// most `jump` (1/mm), every rounding counted.
+    Within {
+        /// The bound (1/mm).
+        jump: f64,
+        /// The largest jump measured at the pieces' middles (1/mm), a measurement.
+        sampled: f64,
+    },
+    /// No bound: a piece's enclosure stayed unbounded (a normal or a weight not proved away
+    /// from zero) within its limit of halving.
+    Unbounded {
+        /// The largest jump measured at the pieces' middles (1/mm), a measurement.
+        sampled: f64,
+    },
+}
+
+impl CurvatureJump {
+    /// The bound, where there is one.
+    #[must_use]
+    pub const fn bound(&self) -> Option<f64> {
+        match self {
+            Self::Within { jump, .. } => Some(*jump),
+            Self::Unbounded { .. } => None,
+        }
+    }
+
+    /// The largest jump measured.
+    #[must_use]
+    pub const fn sampled(&self) -> f64 {
+        match self {
+            Self::Within { sampled, .. } | Self::Unbounded { sampled } => *sampled,
+        }
+    }
+}
+
+/// An n-sided patch made tangent to its neighbours with the curvature jump across every
+/// side bounded ([`n_sided_curvature`]). Nothing here makes it G2: the jumps are measured
+/// and bounded, never assumed zero.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CurvedFaces {
+    /// The patch and its tangency certificates, as [`n_sided_tangent`] gives.
+    pub tangent: TangentFaces,
+    /// For each side in the order given, the jump to its neighbour's normal curvature.
+    pub outer: Vec<CurvatureJump>,
+    /// For each inner side (as [`NSidedFaces::joins`]), the jump between its two faces.
+    pub inner: Vec<CurvatureJump>,
+}
+
+impl CurvedFaces {
+    /// The largest bound over every side, outer and inner; `None` where any side has none.
+    #[must_use]
+    pub fn jump(&self) -> Option<f64> {
+        self.outer
+            .iter()
+            .chain(&self.inner)
+            .try_fold(0.0_f64, |m, j| j.bound().map(|b| m.max(b)))
     }
 }
 
@@ -434,7 +520,7 @@ const fn defect(why: &'static str) -> PatchError {
 
 pub use coons::coons;
 pub use gordon::{GordonFaces, GordonFit, MAX_CURVES, MIN_CURVES, gordon};
-pub use n_sided::{n_sided, n_sided_tangent};
+pub use n_sided::{n_sided, n_sided_curvature, n_sided_tangent};
 
 /// A homogeneous point `(w x, w y, w z, w)`.
 type H = [f64; 4];

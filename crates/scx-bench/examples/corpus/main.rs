@@ -16,6 +16,8 @@
 //!   --no-round-trip      skip write and read-back
 //!   --no-pin             skip the pin's reader (the smoke column)
 //!   --full               also check each body at Scope::Full
+//!   --perf               also time Scope::Import on each body alone (check_ms; --full times full_ms;
+//!                        parse_ms is the parse; use with --no-determinism --no-round-trip --no-pin)
 //!   --gate               exit 1 unless "step 6 done" (§7.3) holds on the rows run
 //! ```
 //!
@@ -74,6 +76,7 @@ struct Args {
     no_round_trip: bool,
     no_pin: bool,
     full: bool,
+    perf: bool,
     gate: bool,
     prefixes: Vec<String>,
 }
@@ -107,6 +110,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "--no-round-trip" => a.no_round_trip = true,
             "--no-pin" => a.no_pin = true,
             "--full" => a.full = true,
+            "--perf" => a.perf = true,
             "--gate" => a.gate = true,
             s if s.starts_with("--") => return Err(format!("unknown option {s}")),
             _ => a.prefixes.push(arg),
@@ -353,6 +357,25 @@ fn summary(rows: &[Row]) -> String {
         percentile(&t, 1.0),
         t.iter().sum::<f64>()
     );
+    for (label, pick) in [
+        ("parse", (|r: &Row| r.parse_ms) as fn(&Row) -> f64),
+        ("check (import scope)", |r: &Row| r.check_ms),
+        ("check (full scope)", |r: &Row| r.full_ms),
+    ] {
+        let mut t: Vec<f64> = rows.iter().map(pick).filter(|v| *v > 0.0).collect();
+        if t.is_empty() {
+            continue;
+        }
+        t.sort_by(f64::total_cmp);
+        let _ = writeln!(
+            s,
+            "{label} ms: median {:.2}, p90 {:.2}, slowest {:.2}, total {:.0}",
+            percentile(&t, 0.5),
+            percentile(&t, 0.9),
+            percentile(&t, 1.0),
+            t.iter().sum::<f64>()
+        );
+    }
     s
 }
 
@@ -407,6 +430,7 @@ fn real_main() -> Result<bool, String> {
         determinism: !a.no_determinism,
         round_trip: !a.no_round_trip,
         full: a.full,
+        perf: a.perf,
         pin: !a.no_pin,
         timeout: Duration::from_secs(a.timeout.unwrap_or(120)),
     };

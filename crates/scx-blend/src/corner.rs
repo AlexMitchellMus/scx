@@ -205,6 +205,23 @@ pub struct BlendOptions {
     pub fit: NetFit,
     /// How three chords or chamfers meet at a corner (row `BL15`).
     pub chamfer_corner: ChamferCorner,
+    /// What a G2 corner does beside a curved face, where its fill can only be G1 (row
+    /// `BL14c`; 04, 11-27 and 11-29).
+    pub continuity: ContinuityDemand,
+}
+
+/// What a corner whose rounds ask G2 does where its fill cannot be: beside a face that is not
+/// a plane (research 61 F11, 04 11-27). The fill's continuity is never asserted, only
+/// recorded ([`FillContinuity`](crate::FillContinuity)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum ContinuityDemand {
+    /// Build the fill G1, record it and warn
+    /// ([`FillContinuity::G1Beside`](crate::FillContinuity::G1Beside)): the default.
+    #[default]
+    AcceptG1Fill,
+    /// Refuse the corner ([`FillError::BelowG2`](crate::FillError::BelowG2)).
+    RefuseBelowG2,
 }
 
 impl BlendOptions {
@@ -475,7 +492,7 @@ fn bend_of(plan: &Plan, e: EdgeId) -> Option<Bend> {
 }
 
 /// The ask that blends `e`.
-fn ask_of<'a>(plan: &Plan, asks: &'a [BlendAsk], e: EdgeId) -> Option<&'a BlendAsk> {
+pub(crate) fn ask_of<'a>(plan: &Plan, asks: &'a [BlendAsk], e: EdgeId) -> Option<&'a BlendAsk> {
     planned_of(plan, e).and_then(|c| asks.get(c.ask()))
 }
 
