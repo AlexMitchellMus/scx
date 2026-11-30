@@ -219,8 +219,9 @@ pub enum GapError {
         /// The value given.
         value: f64,
     },
-    /// The surface is procedural: its gap would be its exact net's, widened by the net's
-    /// bound, and that arm is not built.
+    /// The surface is procedural and not exactly its net (a blend's is, and is read as
+    /// that NURBS surface): its gap would be its net's, widened by the net's bound, and that
+    /// arm is not built.
     Procedural,
 }
 
@@ -927,7 +928,9 @@ fn kind_of(s: &Surface) -> Option<(Kind, Axes)> {
 /// [`GapError::Undecided`] with the bracket reached when the budget runs out, `stop` is
 /// set or floating point cannot cut finer (on a NURBS surface, also when the nearest
 /// point search runs out or fails); [`GapError::NotFinite`] for an infinite range;
-/// [`GapError::BadAim`]; [`GapError::Procedural`] for a procedural surface.
+/// [`GapError::BadAim`]; [`GapError::Procedural`] for a procedural surface that is not
+/// exactly its net (a blend's is: [`Procedural::exact_net`](crate::Procedural::exact_net),
+/// read as that NURBS surface).
 pub fn curve_surface_gap(
     curve: &Curve,
     over: &Extent1d,
@@ -940,10 +943,12 @@ pub fn curve_surface_gap(
     let (lo, hi) = range(over)?;
     let cuts = cuts_of(lo, hi, &knots3(curve));
     let Some((kind, axes)) = kind_of(surface) else {
-        if matches!(surface, Surface::Procedural(_)) {
-            return Err(GapError::Procedural);
-        }
-        let Surface::Nurbs(n) = surface else {
+        let n = match surface {
+            Surface::Nurbs(n) => Some(&**n),
+            Surface::Procedural(p) => Some(p.exact_net().ok_or(GapError::Procedural)?),
+            _ => None,
+        };
+        let Some(n) = n else {
             return Err(GapError::Undecided {
                 reached: Bracket {
                     lower: 0.0,
@@ -1412,12 +1417,22 @@ pub fn pcurve_edge_gap(
 ) -> Result<Bracket, GapError> {
     let aim = aim.check()?;
     let (lo, hi) = range(over)?;
-    if matches!(surface, Surface::Procedural(_)) {
-        return Err(GapError::Procedural);
-    }
+    let net = match surface {
+        Surface::Nurbs(n) => Some(&**n),
+        Surface::Procedural(p) => Some(p.exact_net().ok_or(GapError::Procedural)?),
+        _ => None,
+    };
     let mut breaks = knots3(curve);
     breaks.extend(knots2(pcurve));
-    if let Surface::Nurbs(n) = surface {
+    if let Some(n) = net {
+        // A first pass from the control points alone: a blend's rail is the row of its net
+        // the pcurve runs along, and that bound needs no search.
+        if let Some(upper) = nurbs::row_gap(n, pcurve, curve, (lo, hi)) {
+            let b = Bracket { lower: 0.0, upper };
+            if aim.met(b) {
+                return Ok(b);
+            }
+        }
         let field = nurbs::PcurveOnNurbs { n, pcurve, curve };
         return distance(search(&field, &cuts_of(lo, hi, &breaks), aim, budget, stop));
     }
