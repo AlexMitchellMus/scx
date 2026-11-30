@@ -8490,3 +8490,78 @@ No test was removed or weakened.
 the mitred-tube union: built from testkit cylinders cut by half-spaces it did not reproduce the shared
 half-edge, so the cause is covered by the scx-surface test and the replay row. `crashes/2357#270` and the other
 PR1b/PR1d defects stay open.
+
+## 71. PR1h as built (11-30)
+
+PR1h repairs three test results that PR1g (§70) changed. The commit before PR1g passes all three tests,
+and PR1g's merge fails all three.
+
+**Cause (measured, not guessed).** PR1g changed the `Path::clip` window test from `uv_in(mid)` to
+`uv_near(mid, se, tol)`. Throwaway logging printed every window that the tol rule keeps and a strict test
+drops. In the bore case (`a_bore_starting_at_a_clipped_spheres_rim_opens_the_bottom`, z = -6), the
+curve is the rim circle of radius 8. The face is the bore's coplanar cap, of radius 8 + offset, and its uv
+box is ±(8 + offset). The circle crosses each box side out and back. That gives four windows, about 1e-3
+wide in parameter, where the circle lies past the side by 3.7e-6 to 1e-5. Every one of those is within
+tol. Each window's middle is its farthest point, so a check of "within tol over the whole window" keeps
+them too. With the windows kept, the whole circle reads as lying on the cap. The coplanar annulus of width
+5e-6 merges away. The body is proved and has one shell. Its volume is 2292.3154, the value for a bore of
+radius exactly 8, against the closed form 2292.3169: the bore wall moved by the 5e-6 offset
+(2·π·8·6·5e-6 = 1.5e-3). The grazing union in `api_cases` has the same shape: an arc past the box side
+`y = 0` by 2.6e-7 over a 6.4e-4 window that starts at the arc's end. The touching case PR1g fixed
+(`tangent_side.rs`, the mitre ellipse) is a different kind. That window is 5.6e-8 wide and its middle is
+2e-14 past the side: a double root split by rounding.
+
+**Fix.** The window slack is now `Path::rounding(target)`, the existing bound on the rounding of a curve
+point's distance in the target's axes (64 ulps of the scale, about 4e-13 here). `tol` is no longer used.
+A double root split by rounding stays one span (its middle lies 20x inside the slack). A curve that truly
+crosses out and back, by any amount above rounding, is cut there. The `along` branch (a side the curve runs
+along within tol) is unchanged.
+
+**What PR1g's gain rested on.** Two of PR1g's seven better replay rows were the tol window, not the
+touching fix. The same logging shows them. `booleans/3011#8` is a circle of radius 10 + 1e-8 past a
+coplanar disc's box sides by 1e-8. `fillets/20421#8` is a circle of radius 12.5 past one side by 7.5e-8.
+Both have the bore's shape: a circle a hair outside a coplanar disc's rim, with no edge crossing. No
+window-local test separates 1e-8 and 7.5e-8 (kept) from 5e-6 (cut) without an arbitrary depth fraction of
+tol. Both rows return to their pre-PR1g lines, `failed loose_span` and `failed classify_seeds`: typed
+defects, not bodies. They are re-blessed in `booleans_count.txt`, and that file was changed on purpose for
+these two rows. The other five PR1g rows keep their gains: 4058#6, 025#6, 5323#8, 5323#12 and 5324#24.
+
+**Decisions (JUDGED, for review).**
+- *Slack is rounding (chosen) vs tol (PR1g) vs a depth fraction of tol.*
+  - For: no wrong body. The bore at 5e-6 inside the rim keeps its exact volume, and the touching double
+    root stays one span.
+  - Against: 3011#8 and 20421#8 go back to typed defects. By the SS4 depth rule (04 11-27, 11-30), a
+    circle within tol of a coplanar rim is a touch. Under that reading the merged body at 5e-6 is a
+    tolerant answer, the bore test's exact closed form at offset -5e-6 asks for more than the rule gives,
+    and PR1g's tol rule would be the consistent one.
+  - Adversarial check: a depth fraction (say tol/100) would keep all of PR1g's rows and drop the bore.
+    It has no source and would move the failure to whichever case sits at the fraction. Rejected.
+- *Proposed coordinator ruling (open):* if the SS4 depth rule is meant to govern lying-curve clips as well,
+  restore the tol slack. Then judge `ops_cases` offsets inside tol by the merged sliver's volume (as
+  `a_box_face_a_hair_inside_a_cylinder_wall_unites` judges its lens), and expect the grazing union's
+  `no_exact_pcurve` refusal (before PR1g it was a `LooseSpan` defect, tolerated by the non-strict log).
+  That would bring 3011#8 and 20421#8 back. It is a ruling, not a builder's choice, because it changes what
+  a test asserts.
+
+**Tests.**
+- `scx-surface/tests/tangent_side.rs`, new `a_curve_crossing_out_by_under_tol_leaves_a_gap`. The mitre
+  ellipse with the face's side moved 5e-6 inward, at tol 1e-5, gives two pieces with the closed-form gap
+  `2π ± acos(1 - 1e-6)` between them. With PR1g's rule it gives one piece (checked).
+- `scx-make/tests/relations.rs`: `frustum along turned` and `frustum along scaled x0.3` leave the known
+  list. They now hold, and that is an improvement from PR1g (the ring loop order in `spliced`). The cause
+  text of the remaining `slot along far` entry no longer points at a removed entry.
+- No test was removed or weakened. The two re-blessed replay rows are listed above.
+
+**Added work.** None. There is one `rounding()` per clip call, about 20 flops, and the same single
+`uv_near` per window as PR1g.
+
+**Checks (lane).** `cargo fmt --check` clean. Clippy (scx-surface, scx-make, scx-difftest,
+all targets, `-D warnings`) clean. Full nextest of scx-surface, scx-boolean, scx-make and scx-blend:
+1658 run, 1656 passed, 2 failed. Both failures are `scx-blend::identify`
+(`the_four_top_rounds_of_a_block_are_one_closed_chain_of_turns` and
+`a_tangent_line_and_arc_round_is_one_chain_of_two`, `not_yet` expects `Unsupported`, gets `Ok`). They
+fail the same way on main 1a8448f2 with PR1h's change reverted, so they are not caused by PR1h. t_booleans:
+`test result: ok. 1 passed` against the re-blessed file.
+
+**Open.** The coordinator ruling above. The `identify` failures on main (removal of multi-round chains now
+succeeds; the `not_yet` expectations are stale or the removal is wrong — needs its own row).
