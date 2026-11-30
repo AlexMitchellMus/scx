@@ -1023,6 +1023,13 @@ crate, Q2).
 | CO25 | make | Turning spheres, cones and tori in `sweep_solid` (18 cases `Unsupported/Turned`) and the torus slide (7 `Unsupported/Surface`) | CO10e | — | Opus |
 | CO26 | make | A general-motion sweep: curve carry, composed turn and slide, envelope, tumble, oblique arc (12 cases) | CO24 | — | Opus |
 | CO27 | bench | Recipe constructors the swept group lacks: triaxial ellipsoid, rounded block, drafted bar as a polyhedron (3 cases) | CO10e | — | Sonnet |
+| CO28 | local | `delete_faces` where both neighbours of the gap are one surface (grooves, notches, slots, flats, keyways), and the ball and torus corner rounds (the `GapDoesNotClose` block, 74 §101) | CO10d | — | Opus |
+| CO29 | local | Wrong answer: `edit/holes-widened-until-merged` (dV 9.2e-3): trim each wall inside the other hole, or refuse by name | CO10d | — | Opus |
+| CO30 | local | Draft that consumes a face (arms-close, hip roof) | CO10d | — | Opus |
+| CO31 | make | Sweep of a helix piece, a round corner style and a scaled section | CO10d | — | Opus |
+| CO32 | make | Wrong answers: loft square-to-octagon (dV 3.1e-2) and square-to-round (two cases, 3.6e-2); find whether pairing or skin is at fault; then loft to a point and spiral rails | CO10d | — | Opus |
+| CO33 | boolean | Boolean of a lofted or screwed NURBS wall (`coil`, `hollow-reducer`) | CO10d | — | Opus |
+| CO34 | bench | Recipe layer: the seamed base the three `*-turned-*` edit cases need | CO10d | — | Sonnet |
 | MR1 | test | Result-relation checks wherever they add value (Brett, 11-30): a shared harness in `scx-testkit` for the relations in 02 §5 and 69 §6 P5 (rigid move, mirror and uniform scale give the moved result with volume x s^3 and area x s^2; inclusion-exclusion, idempotence and cut-then-join; offset volume growing by area to first order; save and load, import and export round trips; a split then a stitch restoring the body; a 1e-9 jitter changing volume continuously), applied beyond BO10's Boolean algebra to blend, offset, sweep, stitch and import, and to every truthed brep-bench and fillets-corpus case as transformed variants; a failure is a KNOWN entry with its cause and a row, never a weakened tolerance | BO10, CO5 | — | Opus |
 | MR1a | offset | thicken is equivariant under a mirror: a sheet records its side (or thicken names it by a point) (74 §80.5) | MR1 | — | Sonnet |
 | MR1b | offset | convexity along an edge whose faces are tangent at its ends decided from its interior (rounded L, Join::Round Convexity) (74 §80.5) | MR1 | — | Opus |
