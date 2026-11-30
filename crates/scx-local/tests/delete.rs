@@ -1,0 +1,257 @@
+// Written for solidcorex. Apache-2.0.
+//! `delete_faces` (research 78 LO5): a boss, a pocket, a through hole, a chamfer and a
+//! frustum's top deleted, each held to its closed-form volume and to the check, run twice
+//! for the same record bytes; and the gaps that cannot close refused by name.
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+mod common;
+
+use common::{class, doc, mm, plain, with_cx};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::Done;
+use scx_brep::{Brep, FaceId};
+use scx_check::Class;
+use scx_local::{
+    DeleteRefusal, Deleted, LocalError, LocalRefusal, NoClosure, delete_faces, replace_faces,
+};
+use scx_make::Span;
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent3d::Extent3d;
+use scx_num::frame::{Frame, Sense};
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
+use scx_surface::{Plane, Surface};
+
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut scx_brep::op::Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+fn close(a: f64, b: f64) {
+    assert!((a - b).abs() <= 1e-9 * b.abs().max(1.0), "{a} != {b}");
+}
+
+fn delete(b: &Brep, faces: &[FaceId]) -> Result<Done<Deleted>, LocalError> {
+    with_cx(|cx| delete_faces(b, faces, cx))
+}
+
+/// Deletes, then holds the result to the check, its volume and a second run's bytes.
+fn healed(b: &Brep, faces: &[FaceId], want: f64) -> Done<Deleted> {
+    let done = delete(b, faces).unwrap();
+    close(vol(&done.body), want);
+    assert_eq!(class(&done.body), Class::Solid);
+    let again = delete(b, faces).unwrap();
+    assert_eq!(
+        scx_record::encode(&done.body).unwrap(),
+        scx_record::encode(&again.body).unwrap()
+    );
+    done
+}
+
+fn counts(b: &Brep) -> [usize; 3] {
+    [b.faces().len(), b.edges().len(), b.vertices().len()]
+}
+
+fn block_at(lo: [f64; 3], size: [f64; 3]) -> Brep {
+    let f = Frame::new(
+        Point3::new(lo[0], lo[1], lo[2]),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    scx_make::block(&f, size.map(mm), &doc()).unwrap().body
+}
+
+fn combine(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
+    with_cx(|cx| boolean(a, b, op, cx)).unwrap().body
+}
+
+/// The faces whose boxes lie inside `within`.
+fn faces_in(b: &Brep, within: Extent3d) -> Vec<FaceId> {
+    b.faces()
+        .filter(|f| f.bounding_box().unwrap().is_contained_by(&within, 1e-3))
+        .map(scx_brep::Face::id)
+        .collect()
+}
+
+fn ext(lo: [f64; 3], hi: [f64; 3]) -> Extent3d {
+    Extent3d::hull([
+        Point3::new(lo[0], lo[1], lo[2]),
+        Point3::new(hi[0], hi[1], hi[2]),
+    ])
+    .unwrap()
+}
+
+fn polygon(pts: &[[f64; 2]]) -> Vec<Segment> {
+    (0..pts.len())
+        .map(|i| {
+            let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+            Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
+        })
+        .collect()
+}
+
+fn extrude(
+    outer: Vec<Segment>,
+    holes: Vec<Vec<Segment>>,
+    h: f64,
+) -> scx_make::Made<scx_make::ExtrudeFaces> {
+    let region = Region::new(outer, holes, doc().resolution()).unwrap();
+    scx_make::extrude(&region, &plain(), Span::new(mm(0.0), mm(h)), &doc()).unwrap()
+}
+
+#[test]
+fn a_boss_deleted_gives_the_block_back() {
+    let block = block_at([0.0; 3], [10.0; 3]);
+    let boss = block_at([3.0, 3.0, 5.0], [4.0, 4.0, 8.0]);
+    let body = combine(&block, &boss, BooleanOp::Union);
+    close(vol(&body), 1000.0 + 16.0 * 3.0);
+    let gone = faces_in(&body, ext([3.0, 3.0, 10.0], [7.0, 7.0, 13.0]));
+    assert_eq!(gone.len(), 5);
+    let done = healed(&body, &gone, 1000.0);
+    assert_eq!(counts(&done.body), [6, 12, 8]);
+    // A loop drop computes nothing.
+    assert_eq!(done.report.work, 0);
+}
+
+#[test]
+fn a_pocket_deleted_closes() {
+    let block = block_at([0.0; 3], [10.0; 3]);
+    let cut = block_at([3.0, 3.0, 6.0], [4.0, 4.0, 9.0]);
+    let body = combine(&block, &cut, BooleanOp::Subtract);
+    close(vol(&body), 1000.0 - 16.0 * 4.0);
+    let gone = faces_in(&body, ext([3.0, 3.0, 6.0], [7.0, 7.0, 10.0]));
+    assert_eq!(gone.len(), 5);
+    let done = healed(&body, &gone, 1000.0);
+    assert_eq!(counts(&done.body), [6, 12, 8]);
+    assert_eq!(done.report.work, 0);
+}
+
+#[test]
+fn a_through_hole_deleted_closes() {
+    let hole = vec![Segment::circle(Point2::new(5.0, 5.0), 2.0, Sense::Reversed)];
+    let m = extrude(
+        polygon(&[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]),
+        vec![hole],
+        10.0,
+    );
+    let s = &m.faces;
+    close(vol(&m.body), 1000.0 - core::f64::consts::PI * 40.0);
+    let done = healed(&m.body, &s.walls[1], 1000.0);
+    assert_eq!(counts(&done.body), [6, 12, 8]);
+}
+
+#[test]
+fn a_chamfer_deleted_meets_at_the_corner_edge() {
+    let m = extrude(
+        polygon(&[
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 8.0],
+            [8.0, 10.0],
+            [0.0, 10.0],
+        ]),
+        vec![],
+        10.0,
+    );
+    close(vol(&m.body), 1000.0 - 2.0 * 10.0);
+    let chamfer = m.faces.walls[0][2];
+    let done = healed(&m.body, &[chamfer], 1000.0);
+    assert_eq!(counts(&done.body), [6, 12, 8]);
+    // The new edge: x = 10, y = 10, from z = 0 to z = 10.
+    let corner = done.body.edges().any(|e| {
+        let [a, b] = e.ends().map(|v| done.body.vertex(v).unwrap().point());
+        let on = |p: Point3| (p.x - 10.0).abs() < 1e-12 && (p.y - 10.0).abs() < 1e-12;
+        on(a) && on(b) && (a.z - b.z).abs() > 10.0 - 1e-12
+    });
+    assert!(corner);
+    // The pair of walls: two spoke hits and their section; the caps: one spoke hit misses.
+    assert_eq!(done.report.work, 4);
+}
+
+/// A triangular prism with its walls tilted to meet at `apex`, so its top is a frustum's.
+fn frustum(apex: Point3) -> (Brep, FaceId) {
+    let base = [[0.0, 0.0], [10.0, 0.0], [0.0, 10.0]];
+    let m = extrude(polygon(&base), vec![], 2.0);
+    let mut with = Vec::new();
+    for (i, &w) in m.faces.walls[0].iter().enumerate() {
+        let (a, b) = (base[i], base[(i + 1) % 3]);
+        let a = Point3::new(a[0], a[1], 0.0);
+        let b = Point3::new(b[0], b[1], 0.0);
+        let n = (b - a).cross(apex - a);
+        let f = Frame::new(a, n, b - a).unwrap();
+        with.push((w, Surface::Plane(Plane::new(f))));
+    }
+    let tilted = with_cx(|cx| replace_faces(&m.body, &with, cx))
+        .unwrap()
+        .body;
+    (tilted, m.faces.end)
+}
+
+#[test]
+fn a_frustum_top_deleted_closes_at_the_apex() {
+    let (body, top) = frustum(Point3::new(2.0, 2.0, 6.0));
+    let done = healed(&body, &[top], 50.0 * 6.0 / 3.0);
+    assert_eq!(counts(&done.body), [4, 6, 4]);
+    let apex = done
+        .body
+        .vertices()
+        .any(|v| v.point().distance(Point3::new(2.0, 2.0, 6.0)) < 1e-12);
+    assert!(apex);
+    // One spoke's hit with the third wall.
+    assert_eq!(done.report.work, 1);
+}
+
+#[test]
+fn a_box_top_is_refused_as_its_walls_never_meet() {
+    let block = block_at([0.0; 3], [10.0; 3]);
+    let top = faces_in(&block, ext([0.0, 0.0, 10.0], [10.0, 10.0, 10.0]));
+    let err = delete(&block, &top).unwrap_err();
+    assert_eq!(
+        err,
+        LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::GapDoesNotClose {
+            faces: top,
+            why: NoClosure::NoMeet,
+        }))
+    );
+}
+
+#[test]
+fn a_prism_top_over_three_parallel_walls_is_refused() {
+    let m = extrude(
+        polygon(&[[0.0, 0.0], [10.0, 0.0], [0.0, 10.0]]),
+        vec![],
+        2.0,
+    );
+    let err = delete(&m.body, &[m.faces.end]).unwrap_err();
+    assert!(matches!(
+        err,
+        LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::GapDoesNotClose {
+            why: NoClosure::NoMeet,
+            ..
+        }))
+    ));
+}
+
+#[test]
+fn bad_input_is_refused() {
+    let block = block_at([0.0; 3], [10.0; 3]);
+    assert_eq!(
+        delete(&block, &[]).unwrap_err(),
+        LocalError::Refused(LocalRefusal::NoFaces)
+    );
+    let all: Vec<FaceId> = block.faces().map(scx_brep::Face::id).collect();
+    assert_eq!(
+        delete(&block, &all).unwrap_err(),
+        LocalError::Refused(LocalRefusal::EveryFace)
+    );
+}

@@ -8609,3 +8609,110 @@ on each face, and stage 5 writes it as given in place of a fit.
   follow its chord, with the region between path and chord bounded by the integrand's
   range times the fan area, but the traced pcurves are `OnChart` (curved in `uv`), so each
   run's bulge needs its own bound. Not built.
+
+### 13.88 BO-defects as built (11-30): sub-coincidence dips and the spread touch
+
+The three `Defect`s TP-boolean-a found (81 §26, Bugs), each with a strict twin `*_whole` in
+`crates/scx-boolean/tests/ops_cases.rs`, now `#[ignore]`d no longer. The causes were found by
+throwaway prints in `faceface::sections` and `lying`, and the prints were removed before the commit.
+Sources: Jackson 1995 (local tolerances: an entity's tolerance is its own, and points within it
+are one), the OCCT fuzzy-Boolean docs (an additional tolerance under which near-touches are
+touches), springrep's touch rules and the component merge with a recorded spread (60 §3.1 T1),
+the 04 rows SS4 and SS4 thin lens (a lens no deeper than the coincidence is a touch, in every
+method), the 11-30 source re-check row (its Open item on merged points that record their spread)
+and TP-bodyq-b (sub-coincidence penetration is a touch). The pin was the record of the cases, not
+the answer.
+
+- **Defects 2 and 3, one cause (`LooseSpan`).** An operand edge (a circle) dips across the
+  other face's boundary by less than the coincidence. For the holes 5 - eps apart the depth is
+  eps. For the cylinder at 100x and 1000x the edge's span angle rounds by about 2.6e-8 rad at
+  any size, which is 1e-5 mm or more at r = 750 and 7500. Stage 2 gives a `Span` whose ends are
+  the exact crossings of the boundary. Stage 3 merges the dip into one tangent point. The
+  crossing lies a chord `sqrt(2 r depth)` from that point, more than `reach`, so `pieces`' stub
+  rule (a width rule) keeps the piece. `judge` places it along the boundary edge, and its open
+  end was `Defect(LooseSpan)`. The chord grows with the scale, so the answer changed class
+  between 40x and 100x. **Fix:** `lying` drops a piece that runs along a boundary edge
+  (`Verdict::Along`) and has one open end and one end at a tangent merged point (`touch_end`).
+  By the depth rule that lens is a touch, and the tangent point already stands for it.
+  **Result:** the holes' union is two solids with the closed-form volume for every eps, so
+  `parallel_holes_..._whole` runs. The cylinder union refuses `non_manifold` at all five sizes,
+  1, 10, 40, 100 and 1000 times, and the intersection is empty at every size, so
+  `REST_REFUSED` gains the four 100x/1000x union rows. The twin's want was "the refusal or
+  the answer the smaller sizes give", and the refusal is it. The case's comment named the
+  block's top edge as the touching line. That was wrong: the line is z = 2.5 k across the
+  face y = 7.5 k (the top edge is sqrt(62.5) k from the axis). The comment is corrected.
+- **Defect 1 (`LooseSection`).** The sphere's radius is 6.8e-4 mm, 68 coincidences. Block
+  edge E (x max, z min) runs 4.2e-6 inside the sphere across its seam, and stage 3 makes the
+  dip one tangent point (gap 2e-6). The section of the sphere with the block face x = x max
+  is a circle of radius 1.41e-4. Its arc rises 2.1e-5 above E and ends at the exact E-sphere
+  crossings, while the sphere stays within 4.2e-6 of that plane inside the face. That leaves
+  a kept piece whose far end is a crossing on E, 2e-5 from the tangent point: within the
+  coincidence of E, but not of the point. Building it needs a merged point that records a
+  spread of a few coincidences (60 §3.1 T1, the re-check row's Open item). The pin merged
+  three points up to 2.17e-5 apart here. **Fix:** in `sections`, a kept piece with one open
+  end is the new typed refusal when that end lies within `reach` of an edge through a tangent
+  merged point of the pair, farther than `reach` plus the point's gap from the point, and the
+  edge halfway between (in parameter) is still within `reach` plus the gap of the other
+  side's surface, so the dip runs unbroken from the point to the end (`spread_end`, via
+  `edge_foot` and `face_foot`). The measured end-to-point distances are 5.9e-5 to 7.6e-5,
+  `sqrt(2 r depth)` for the dips. That is the refusal
+  `BooleanUnsupported::TouchSpread { faces }`, name `touch_spread`. Any other open end stays
+  `Defect(LooseSection)`. All three operations refuse it, so `GRAZE_REFUSED` lists them. The
+  refusal is the same at every scale: the test is relative to `reach` and to the stage-3
+  points, never to an absolute length.
+- **Decided: drop the dip's span piece, not widen the stub rule.** For: the depth rule is
+  about depth, and the tangent point is stage 3's record that the depth is below the
+  coincidence. The test reads that record, so it holds at any size. Widening the stub rule
+  to `sqrt(2 r reach)` would be a length test standing in for a depth one, and it would drop
+  real short pieces on large curves. Against: a piece along a boundary edge that ends at a
+  tangent point and is open for some other reason (a stage-2 miss) is now dropped silently.
+  Adversarial check: such a piece runs along the boundary edge (every sample within
+  coincidence of it), so the boundary edge carries the same geometry, and the face's own
+  loop keeps it. Nothing is lost from the result.
+- **Decided: refuse the spread touch, not build it.** For: the brief accepts a typed
+  `Unsupported` that is the same at every scale. The case needs merged points with a spread,
+  a stage-3 change that is open in 04 and touches every Boolean. Against: a tiny sphere
+  grazed by an edge is a real modelling case, and the pin answers it. Adversarial check:
+  could the piece be dropped, like the span? No. It is a section curve inside both faces
+  that rises 2e-5 above E, two coincidences, so dropping it would lose a real piece of
+  boundary. The refusal names the faces.
+- **TP-boolean-b's twins (81 §34), merged in mid-task.** Two share the cause and are taken.
+  (6) #18639, a box face `d` inside a cylinder wall: the edge circles dip `d` across the box
+  face's boundary, so `touch_end` drops the span pieces (chords 1.4e-3 to 4.2e-3 at r = 1).
+  Eight of the ten unions are now built with the sum of the volumes. The test's tolerance
+  was 1e-8 relative to the exact union, tighter than the lens (5.1e-8 at d = 9e-6). By the
+  depth rule the lens is a touch, so the test now allows the lens's volume
+  (`segment(r, r - d)`) as well. The other two, r = 1 and d = 5e-6 in both orders, refuse
+  `no_exact_pcurve`: a new loop needs a fitted pcurve, a separate gap listed in
+  `WALL_REFUSED`. (1) The 3e-4 sphere's shallow cap and twice-crossed edge: the four failing
+  placements are exactly the four whose edge dips less than the coincidence (5.8e-6, 9.7e-6,
+  9.4e-6 and 8.8e-6). They are the spread touch and refuse `touch_spread` in all three
+  operations (`SPHERE_EDGE_REFUSED`). The four deeper ones are built, as before. A first
+  version of `spread_end` also caught the pointed cone turned 137 degrees. That piece's open
+  end is 2.2e-8 from the tangent point: a missed cut, not a spread, so the distance floor
+  was added and the cone stays `Defect(LooseSection)`. Cases (3) boss, (4) pocket and
+  (7) grazing arc are different: their open ends have no tangent merged point (the boss's
+  rim circle has no merged point at all; the pocket's and the arc's ends meet a vertex
+  point, not a tangent one). They and (2) the pole `Build` and (5) the cone are left Open.
+- **Work.** No added work on any path that succeeded before: `touch_end` and `spread_end`
+  run only where the code returned a `Defect`. `touch_end` is one index lookup.
+  `spread_end` costs one `edge_foot` (one budget unit) per edge listed on the pair's tangent
+  merged points. `ops_cases` (nextest, the optimised test profile, 24 cores): before, 26
+  passed and 3 twins failed in 4.4 s wall. After, 29 passed in 4.6 s wall, with the
+  machine at load 22. The three twins take 0.01 to 0.14 s each, and the 4.4 s seam-drill
+  test dominates both runs. The difftest `t_slice` groups (the only ones that call
+  `scx-boolean`) are unchanged.
+  `api_cases` after: 45 passed in 52 s wall. The two #18639 tests take 51 s each, now
+  building eight unions. Before this work they took 47 s with every union a `Defect`. The
+  other 43 tests take under 1 s.
+- **Tests.** The three `ops_cases` `*_whole` twins run, so the strict and lenient forms
+  agree. `REST_REFUSED` has 10 rows (from 6) and `GRAZE_REFUSED` has 3 (from 0). In
+  `api_cases`, the shallow-cap and #18639 twins run, with `SPHERE_EDGE_REFUSED` (12) and
+  `WALL_REFUSED` (2). No test was removed.
+- **Open.** `TouchSpread` waits on merged points that record their spread (60 §3.1 T1, with
+  a width cap). In 81 §34, these still fail: (2) the pole `Build`, (3) the boss's
+  `LooseSpan`/`Trace`, (4) the pocket's `LooseSpan`, (5) the cone's `Loops`/`LooseSection`
+  and (7) the grazing arc's `LooseSpan`. The #18639 `no_exact_pcurve` at r = 1, d = 5e-6 is
+  also open. `algebra.rs::known_loosespan` (BO10b, the torus against a moved box) is a
+  different `LooseSpan`, on a torus edge, and is unchanged by this work: it still gives 4
+  `Defect(LooseSpan)` rows.

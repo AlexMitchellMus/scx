@@ -521,10 +521,9 @@ fn a_torus_bounded_by_seam_edge_uses_is_a_whole_ring() {
 
 /// A plane face whose inner bound is a slit, one line edge used both ways, cuts nothing from
 /// the solid: the cube keeps its volume and every edge but the slit's has two uses, the
-/// slit's own two uses being on one face.
+/// slit's own two uses being on one face. The slit is its own reverse, so it has no way to
+/// turn and the orientation check takes it either way round (81 §39).
 #[test]
-#[ignore = "bug (81 §38): the built body fails validation, a slit inner loop (zero area in uv) is \
-            judged to turn the wrong way (loop_orientation)"]
 fn a_plane_face_with_a_slit_for_an_inner_bound_keeps_the_solid_closed() {
     for orientation in [true, false] {
         let mut w = W::default();

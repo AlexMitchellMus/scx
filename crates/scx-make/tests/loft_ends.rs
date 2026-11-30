@@ -12,7 +12,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use scx_brep::{Brep, Document, FaceId};
-use scx_make::loft::{Loft, LoftEnd, LoftFaces, Section, loft};
+use scx_make::loft::{End, Loft, LoftEnd, LoftError, LoftFaces, LoftRefusal, Section, loft};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
@@ -203,13 +203,31 @@ fn rational_sections_leave_along_the_direction_everywhere() {
 #[test]
 fn an_overflowing_end_is_refused_not_made() {
     // A finite weight whose derivative overflows (f64::MAX times a chord of 5 over the step)
-    // gives no body. Today it is the skin's fit that refuses the infinite derivative, as a
-    // `Defect` (research 81 §31: a refusal by name would say what the caller did).
+    // gives no body, refused by name as the end's weight (research 81 §31, §39), from the
+    // first end that overflows.
     let sections = [
         Section::new(level(0.0), square(5.0, 0.0, 0.0)),
         Section::new(level(5.0), square(5.0, 0.0, 0.0)),
     ];
+    let weight = |e: scx_make::MakeError| match e {
+        scx_make::MakeError::Loft(LoftError::Refused(LoftRefusal::Weight { end, value })) => {
+            (end, value)
+        }
+        other => panic!("{other:?}"),
+    };
     for w in [f64::MAX, f64::MAX / 4.0] {
-        assert!(run(&sections, w).is_err(), "w {w}");
+        assert_eq!(
+            weight(run(&sections, w).unwrap_err()),
+            (End::Start, w),
+            "w {w}"
+        );
+        let only_end = loft(
+            &sections,
+            &Loft::new().with_ends(LoftEnd::Free, LoftEnd::Square { weight: w }),
+            &Document::default(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        assert_eq!(weight(only_end.unwrap_err()), (End::End, w), "w {w}");
     }
 }
