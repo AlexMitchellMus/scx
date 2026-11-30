@@ -410,6 +410,40 @@ impl Curve2 {
         }
     }
 
+    /// [`Curve2::jet_over`] from above over `t`, met with the control hulls where `t` is
+    /// wider than a point and the curve is a NURBS curve, as [`Curve::enclose_derivs_over`]:
+    /// each enclosure is never wider than `jet_over`'s, and each order's hull is the same
+    /// whatever `K`.
+    #[must_use]
+    pub fn enclose_derivs_over<const K: usize>(&self, t: Ivl) -> CurveJet2<K, Ivl> {
+        let mut j = self.jet_over::<Ivl, K>(t, Approach::Above);
+        let Self::Nurbs(n) = self else {
+            return j;
+        };
+        if t.lo.is_nan() || t.hi.is_nan() || t.lo >= t.hi {
+            return j;
+        }
+        let meet2 = |v: &mut Vec2<Ivl>, h: [Ivl; 2]| {
+            let [x, y] = h;
+            *v = Vec2::new(meet(v.x, x), meet(v.y, y));
+        };
+        if let Some(h) = hull(n, t.lo, t.hi) {
+            let [x, y] = h.point;
+            j.point = Point2::new(meet(j.point.x, x), meet(j.point.y, y));
+            if let Some(d) = j.d.first_mut() {
+                meet2(d, h.d);
+            }
+        }
+        if K > 1
+            && let Some(hd) = derivatives::<2, K>(n, t.lo, t.hi)
+        {
+            for (d, h) in j.d.iter_mut().zip(hd).skip(1) {
+                meet2(d, h);
+            }
+        }
+        j
+    }
+
     /// The point at each of `ts`, into `out`, as [`Curve::eval_many`].
     ///
     /// # Panics
@@ -943,5 +977,50 @@ pub(crate) mod tests {
         let copy = c.clone();
         assert_eq!(Arc::strong_count(&n), 3);
         assert_eq!(copy, c);
+    }
+    /// A traced cubic pcurve of forty short spans (a circle's points, as a marcher leaves
+    /// them): over a box across several knots, [`Curve2::enclose_derivs_over`] holds every
+    /// sampled point and derivative, is never wider than `jet_over`'s at any order, is the
+    /// same at each order whatever `K`, and is much narrower in the first derivative.
+    #[test]
+    fn a_traced_pcurve_box_jet_meets_the_hulls() {
+        let spans = 40;
+        let mut knots = vec![0.0; 4];
+        knots.extend((1..spans).map(|i| f64::from(i) / f64::from(spans)));
+        knots.extend([1.0; 4]);
+        let pts: Vec<[f64; 2]> = (0..spans + 3)
+            .map(|i| {
+                let a = 1.5 * f64::from(i) / f64::from(spans + 2);
+                [2.0 * a.cos(), 2.0 * a.sin()]
+            })
+            .collect();
+        let kv = KnotVector::new(3, knots).unwrap();
+        let c = Curve2::Nurbs(Arc::new(NurbsCurve::<2>::new(kv, pts, None).unwrap()));
+        let width = |v: Ivl| v.hi - v.lo;
+        for (a, b) in [(0.31, 0.52), (0.0, 0.2), (0.6, 0.61), (0.2, 0.9)] {
+            let t = Ivl::new(a, b);
+            let met = c.enclose_derivs_over::<3>(t);
+            let low = c.enclose_derivs_over::<1>(t);
+            let plain = c.jet_over::<Ivl, 3>(t, Approach::Above);
+            assert_eq!(met.point, low.point);
+            assert_eq!(met.d[0], low.d[0]);
+            for k in 0..3 {
+                for (m, p) in [(met.d[k].x, plain.d[k].x), (met.d[k].y, plain.d[k].y)] {
+                    assert!(p.lo <= m.lo && m.hi <= p.hi, "order {} {m:?} {p:?}", k + 1);
+                }
+            }
+            for i in 0..=64 {
+                let at = a + (b - a) * f64::from(i) / 64.0;
+                let j = c.jet_over::<f64, 3>(at, Approach::Above);
+                let holds = |v: Ivl, x: f64| v.lo <= x && x <= v.hi;
+                assert!(holds(met.point.x, j.point.x) && holds(met.point.y, j.point.y));
+                for k in 0..2 {
+                    assert!(holds(met.d[k].x, j.d[k].x) && holds(met.d[k].y, j.d[k].y));
+                }
+            }
+            if b - a > 0.1 {
+                assert!(width(met.d[0].x) * 2.0 < width(plain.d[0].x), "{a} {b}");
+            }
+        }
     }
 }
