@@ -12995,3 +12995,38 @@ two creases tangent at one end 31 each (the only edges the old reading refused o
 offsets now: the L by 1 then by 2 3.3 ms (was 7.9 ms at 87.3; 4.4 ms on a loaded run), L by 1
 2.5 ms, block by 1 1.6 ms, cylinder by 1 0.5 ms. `offset_round`'s L test asserts every edge
 but the two creases costs one unit.
+## 90. CO10 as built, second slice: shell and thicken (11-30)
+
+Recipes for the shell (51) and thicken (24) groups in `examples/bbench`, in `benches/common/shell_cases.rs` (the first slice's pattern: a case becomes a plan, both sides run on a 120 s thread, truth is the manifest's, a refusal keeps its name). Recipes only: no `scx-offset` source changed (MR1b is in `round.rs`); `scx-bench` gains the `scx-offset` dependency and `blend_cases.rs` makes a dozen of its builders `pub` for reuse.
+
+**Recipes.** Each case's solid or sheet from its description, the faces it opens by a point on each, and its thickness (negative inward) through `scx_offset::shell` (`Join::Extend`, or `Join::Round` where the case's rounded corner is the point: outward box, L-plate concave edge) and the pin's `ops::shell`. Solids of revolution are a closed (rho, z) profile (lines, arcs, quarter ellipses) turned about z, with `rounded()` for the tangent rounds, spheroids as two ellipse quarters and the half torus as a half turn; the drilled blocks are a Boolean difference. Thicken sheets: scx builds each as faces on analytic surfaces (`scx_make::sheet` and `face`, joined by `scx_stitch`); the pin sweeps or turns an open profile with no caps (`sweep::extrude`/`revolve` with `cap` false, `planar_faces` for the holed plate). Errors from building a base or sheet are prefixed `base:` or `sheet:` so they never read as the operation's. The pin does not say which side of a sheet its normal is on, so the pin's side is the sign of the thickness whose result holds the point the description puts inside the thickened solid (a result on the wrong side is never graded: if the other sign refuses, the case is a refusal). The side is not chosen from any volume. Tests: every shell and thicken manifest row has a recipe or a stated reason (75 rows).
+
+No recipe (1): `thicken/parabolic-trough` (a B-spline surface sheet; the recipe layer has no constructor). The pin has no way to join planar faces into one sheet, so its three open-box thickens are refusals named `nosheet`, not pin answers.
+
+Counts (release; scx built / refused / wrong; pin the same):
+
+| group | cases | no recipe | recipes | scx | pin |
+|---|---|---|---|---|---|
+| shell | 51 | 0 | 51 | 17 / 34 / 0 | 38 / 10 / 3 |
+| thicken | 24 | 1 | 23 | 2 / 21 / 0 | 16 / 6 / 1 |
+
+scx built: shell 17 (box hollowed, open top, top and bottom, hairline, paper-thin, outward sharp; cylinder open top; capsule open base; hemisphere open; the three hemispheres shelled outward; sphere hollowed, open at a cap and with a pinhole; torus hollowed; L-plate sharp) and thicken 2 (rectangle, plate with holes). scx is never wrong: every miss is a named refusal.
+
+**scx refusals, by cause (as the error names it), for the coordinator's rows, not fixed here.**
+
+Shell (34):
+1. `WallTooThin` (10): a surface that collapses at the wall is taken as no room, where the truth drops it and runs its neighbours on: `ball-tipped-cone-hollowed-past-its-tip`, `ball-tipped-cone-shelled-open-past-its-tip` (the ball's face), `frustum-bottom-rounded-shelled-open-past-its-round`, `puck-bottom-rounded-shelled-open-past-its-round`, `rounded-frustum-hollowed-past-its-rounds`, `rounded-hemisphere-hollowed-past-its-round`, `rounded-puck-hollowed-past-its-rounds` (each a round turned inside out); `box-walls-meeting` (walls meeting in one plane, the truth is the box itself); `tall-frustum-sealed-below-its-opening`; and `cone-open-base`, whose 1 mm wall fits (the truth is the cone less its shrunk cone), so the cone's apex is the likely miss.
+2. `Unsupported/TopologyChanges` (7): a cavity that never reaches the opening or reaches it differently: `bored-frustum-sealed-below-its-opening` (and at 3.1 times the size), `sphere-opening-sealed`, `half-torus-open-ends`, `hole-skin-merging-wall` (the bore's offset runs into the inside wall), `l-block-open-at-its-step-sharp` and its outward form (the tall leg beyond the opening's plane).
+3. `Local/Refused/Replace/ConePastApex` (3): `frustum-sealed-below-its-opening`, `frustum-open-at-both-ends-closing-below-its-top`, `frustum-too-thick-to-hollow` (the moved cone closes past its apex; the truth is a closed cone cavity, or no cavity).
+4. `Local/Unsupported/Delete/Junction` (3): the rounded-corner prism, `rounded-tray` (the plain case: wall 1, rounds of radius 2), `round-consumed`, `round-shrunk-to-an-edge`.
+5. `Defect/Finish/Structure/LoopNotConnected` (3): `capsule-open-at-its-dome`, `cylinder-side-open`, `drilled-block-open-at-its-bore`; and `ShellNotConnected` (1): `dumbbell-neck-filled`. These are bodies scx writes that do not finish, not refusals of the input.
+6. `Unsupported/Shell/OpenFacesMeet` (2): `box-five-faces-open`, `box-open-top-and-front`.
+7. `Unsupported/Join` (2), `Join::Round` not built for a shell: `box-open-top-outward` (rounded outside), `l-block-open-top` (rounded concave edge).
+8. `Unsupported/Shell/RimSplits` (1): `drilled-block-open-top` (the opening has a hole).
+9. `base:segment_kind` (2), not the shell's: `oblate-spheroid-hollowed`, `prolate-spheroid-hollowed`, since `scx_make::revolve` takes lines, arcs and circles only (the spheroid is an ellipse turned).
+
+Thicken (21): `Unsupported/Sheet/Faces` (10: every sheet of two or more faces: the angle bracket inward and sharp, the v-bracket, both bent flanges, the three cups and the open box inward and outward sharp); `Unsupported/Sheet/NotPlane` (9: every curved single face: cone frustum, both half pipes, tube, the three hemispheres and skins, spherical cap, torus half); `Unsupported/Join` (2: `angle-bracket-rounded`, `open-box-outward-rounded`). The sheets built and stitched without a `sheet:` error, so these are the thicken's own limits (a one-plane-face sheet only).
+
+Where each builds alone: shell, both build 13, the pin alone 25, scx alone 4 (the three hemispheres shelled outward and `sphere-pinhole-opening`, which the pin refuses `OffsetRefused`); thicken, both build 2 (rectangle, plate with holes), the pin alone 14, scx none. The pin's wrong answers are all about rounding: it has no round join, so `box-open-top-outward` (dV 4.3e-2), `l-block-open-top` (2.5e-3) and `angle-bracket-rounded` (1.0e-2) come back sharp, and `capsule-open-at-its-dome` is 1.5e-1 off. Its refusals: `NoRoom` (`box-walls-meeting`, `frustum-too-thick-to-hollow`), `OffsetRefused` (the dumbbell, the two sealed frusta, the three outward hemispheres, `sphere-opening-sealed`, `sphere-pinhole-opening`), and for thicken `bent-flange-past-its-bend` (`OffsetRefused`), `hemisphere-to-its-center` (`NotSolidBecause`), `sphere-skin` (`Argument`).
+
+Open: the cause rows for the scx refusals are the coordinator's; the `parabolic-trough` sheet needs a B-spline surface constructor in the recipe layer; the pin's open-box thickens need a way to join planar faces on the pin side (an end-to-end sheet constructor there). No existing code path changed; no work counts.

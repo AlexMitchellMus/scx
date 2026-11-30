@@ -40,6 +40,8 @@
 
 #[path = "../benches/common/blend_cases.rs"]
 mod blend_cases;
+#[path = "../benches/common/shell_cases.rs"]
+mod shell_cases;
 #[path = "../benches/common/slice_cases.rs"]
 mod slice_cases;
 
@@ -891,6 +893,27 @@ fn run() -> Result<(), String> {
             let scx = grade(scx_build(&r).and_then(|b| scx_measure(&b)), vol, area);
             let pin = (!args.no_pin).then(|| grade(pin_run(&r), vol, area));
             (scx, pin)
+        } else if let Some(look) = shell_cases::lookup(&row.id) {
+            match look {
+                shell_cases::Lookup::Case(case) => {
+                    eprintln!("running {}", row.id);
+                    let case = std::sync::Arc::new(case);
+                    let c1 = case.clone();
+                    let got =
+                        timed(move || shell_cases::scx_run(&c1).and_then(|b| scx_measure(&b)));
+                    let scx = grade(got, vol, area);
+                    let pin = (!args.no_pin).then(|| {
+                        let c2 = case.clone();
+                        grade(timed(move || shell_cases::pin_run(&c2)), vol, area)
+                    });
+                    (scx, pin)
+                }
+                shell_cases::Lookup::No(why) => {
+                    t.no_recipe += 1;
+                    t.why.entry(why).or_default().push(row.id.clone());
+                    continue;
+                }
+            }
         } else {
             match blend_cases::lookup(&row.id) {
                 Some(blend_cases::Lookup::Plan(plan)) => {
@@ -1062,6 +1085,21 @@ mod tests {
             assert!(row.volume.is_some() && row.area.is_some(), "{id}");
             assert!(recipe(id).is_some(), "{id}");
         }
+    }
+
+    #[test]
+    fn every_shell_and_thicken_case_has_a_recipe_or_a_reason() {
+        let rows = parse_manifest(MANIFEST).unwrap();
+        let mut n = 0;
+        for row in rows
+            .iter()
+            .filter(|r| matches!(group(&r.id), "shell" | "thicken"))
+        {
+            assert!(row.volume.is_some() && row.area.is_some(), "{}", row.id);
+            assert!(shell_cases::lookup(&row.id).is_some(), "{}", row.id);
+            n += 1;
+        }
+        assert_eq!(n, 75);
     }
 
     #[test]

@@ -113,19 +113,19 @@ pub enum Lookup {
 // ---------------------------------------------------------------------------------------
 // Builders
 
-fn part(p: Part) -> Solid {
+pub fn part(p: Part) -> Solid {
     Solid::Part(p)
 }
 
-fn blk(o: Pt, size: Pt) -> Solid {
+pub fn blk(o: Pt, size: Pt) -> Solid {
     part(super::blk(o, size))
 }
 
-fn cyl(o: Pt, r: f64, h: f64) -> Solid {
+pub fn cyl(o: Pt, r: f64, h: f64) -> Solid {
     part(super::cyl(o, r, h))
 }
 
-fn ball(o: Pt, r: f64) -> Solid {
+pub fn ball(o: Pt, r: f64) -> Solid {
     part(super::ball(o, r))
 }
 
@@ -136,17 +136,17 @@ fn cone(o: Pt, radii: [f64; 2], h: f64) -> Solid {
     })
 }
 
-fn ln(a: Pt2, b: Pt2) -> Pc {
+pub fn ln(a: Pt2, b: Pt2) -> Pc {
     Pc::Line(a, b)
 }
 
-fn poly(pts: &[Pt2]) -> Vec<Pc> {
+pub fn poly(pts: &[Pt2]) -> Vec<Pc> {
     (0..pts.len())
         .map(|i| ln(pts[i], pts[(i + 1) % pts.len()]))
         .collect()
 }
 
-fn prism(outer: Vec<Pc>, z0: f64, h: f64) -> Solid {
+pub fn prism(outer: Vec<Pc>, z0: f64, h: f64) -> Solid {
     Solid::Prism {
         frame: world([0.0, 0.0, z0]),
         outer,
@@ -186,7 +186,7 @@ fn ellipse(c: Pt2, a: f64, b: f64) -> Vec<Pc> {
 }
 
 /// The polygon through `corners` (each with the radius its corner is rounded to), in order.
-fn rounded(corners: &[(Pt2, f64)]) -> Vec<Pc> {
+pub fn rounded(corners: &[(Pt2, f64)]) -> Vec<Pc> {
     let n = corners.len();
     let unit = |a: Pt2, b: Pt2| {
         let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
@@ -238,12 +238,12 @@ fn rounded(corners: &[(Pt2, f64)]) -> Vec<Pc> {
     out
 }
 
-fn arc(c: Pt2, s: Pt2, e: Pt2, ccw: bool) -> Pc {
+pub fn arc(c: Pt2, s: Pt2, e: Pt2, ccw: bool) -> Pc {
     Pc::Arc { c, s, e, ccw }
 }
 
 /// A point at distance `rho` from the z axis, at 135 degrees round it (off every seam), at `z`.
-fn rz(rho: f64, z: f64) -> Pt {
+pub fn rz(rho: f64, z: f64) -> Pt {
     let a = 135.0_f64.to_radians();
     [rho * a.cos(), rho * a.sin(), z]
 }
@@ -1010,7 +1010,7 @@ pub fn lookup(id: &str) -> Option<Lookup> {
 // ---------------------------------------------------------------------------------------
 // scx
 
-fn dbg_name(e: &dyn core::fmt::Debug) -> String {
+pub fn dbg_name(e: &dyn core::fmt::Debug) -> String {
     format!("{e:?}")
         .split([' ', '{', '(', '\n'])
         .next()
@@ -1022,7 +1022,7 @@ fn pt2(q: Pt2) -> XP2 {
     XP2::from(q)
 }
 
-fn scx_pc(p: &Pc) -> scx_planar::Segment {
+pub fn scx_pc(p: &Pc) -> scx_planar::Segment {
     use scx_num::frame::Sense;
     let sense = |ccw: bool| if ccw { Sense::Forward } else { Sense::Reversed };
     match *p {
@@ -1039,7 +1039,7 @@ fn scx_pc(p: &Pc) -> scx_planar::Segment {
     }
 }
 
-fn scx_solid(s: &Solid, doc: Document) -> Result<Brep, String> {
+pub fn scx_solid(s: &Solid, doc: Document) -> Result<Brep, String> {
     match s {
         Solid::Part(p) => scx_part(p, doc),
         Solid::Prism {
@@ -1084,7 +1084,7 @@ fn on_circle(s: &Samples, c: Pt, r: f64) -> bool {
         .all(|p| (p[2] - c[2]).abs() < 1e-7 && ((p[0] - c[0]).hypot(p[1] - c[1]) - r).abs() < 1e-6)
 }
 
-fn scx_at(body: &Brep, pts: &[Pt], want: EntityKind) -> Result<Vec<Entity>, String> {
+pub fn scx_at(body: &Brep, pts: &[Pt], want: EntityKind) -> Result<Vec<Entity>, String> {
     let q: Vec<_> = pts
         .iter()
         .map(|p| scx_num::vector3d::Point3::new(p[0], p[1], p[2]))
@@ -1247,7 +1247,7 @@ fn scx_run_inner(plan: &Plan) -> Result<Brep, String> {
 // ---------------------------------------------------------------------------------------
 // The pin
 
-fn perr(e: impl core::fmt::Debug) -> String {
+pub fn perr(e: impl core::fmt::Debug) -> String {
     dbg_name(&e)
 }
 
@@ -1303,7 +1303,7 @@ fn placed_body(b: ops::Body, f: &TFrame) -> Result<ops::Body, String> {
     Ok(b)
 }
 
-fn pin_solid(s: &Solid) -> Result<ops::Body, String> {
+pub fn pin_solid(s: &Solid) -> Result<ops::Body, String> {
     match s {
         Solid::Part(p) => {
             let (o, rest) = if is_world(&p.frame) {
@@ -1396,7 +1396,7 @@ fn pin_edges(body: &ops::Body, pick: &Pick) -> Result<Vec<usize>, String> {
     Ok(ids)
 }
 
-fn pin_one(body: &ops::Body, pt: Pt, face: bool) -> Result<usize, String> {
+pub fn pin_one(body: &ops::Body, pt: Pt, face: bool) -> Result<usize, String> {
     let r = if face {
         ops::pick::faces(body, &[pt], 1e-6)
     } else {
