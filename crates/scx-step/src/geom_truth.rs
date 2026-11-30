@@ -141,6 +141,51 @@ fn a_placement_is_made_orthonormal_by_the_standards_construction() {
     assert!(frame(&Reader::new(&ex, MM).placement(31).unwrap()).is_none());
 }
 
+/// ISO 10303-42 defaults for a placement that omits its axis or reference direction (research
+/// 81 §40): an omitted axis is +Z; an omitted reference direction is any unit direction square to
+/// the axis; a reference direction given is kept. In every case the frame is orthonormal with
+/// y = z cross x, at the given origin.
+#[test]
+fn an_omitted_placement_axis_is_z_and_an_omitted_reference_is_square_to_it() {
+    let ex = file(
+        "#40=AXIS2_PLACEMENT_3D('',#10,$,$);\
+#41=AXIS2_PLACEMENT_3D('',#10,#20,$);\
+#42=AXIS2_PLACEMENT_3D('',#10,$,#3);\
+#43=DIRECTION('',(0.,-3.,0.));\
+#44=AXIS2_PLACEMENT_3D('',#10,#43,$);\
+#45=AXIS2_PLACEMENT_3D('',#10,#21,$);",
+    );
+    let r = Reader::new(&ex, MM);
+    let v = |u: scx_num::vector3d::UnitVec3| [u.as_vec().x, u.as_vec().y, u.as_vec().z];
+    let dot = |a: V, b: V| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let cross = |a: V, b: V| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    // (placement, the axis it ends with, the reference it is given or None)
+    for (id, z, x) in [
+        (40, [0.0, 0.0, 1.0], None),
+        (41, [1.0, 0.0, 0.0], None),
+        (42, [0.0, 0.0, 1.0], Some([1.0, 0.0, 0.0])),
+        (44, [0.0, -1.0, 0.0], None),
+        (45, [0.0, 0.0, 1.0], None),
+    ] {
+        let f = frame(&r.placement(id).unwrap()).unwrap();
+        near(pt(f.origin()), [1.0, -2.0, 3.0], "origin");
+        near(v(f.z()), z, "z");
+        let (fx, fy, fz) = (v(f.x()), v(f.y()), v(f.z()));
+        assert!((dot(fx, fx) - 1.0).abs() < 1e-12, "{id}: x is a unit");
+        assert!(dot(fx, fz).abs() < 1e-12, "{id}: x is square to z");
+        near(fy, cross(fz, fx), "y = z cross x");
+        if let Some(x) = x {
+            near(fx, x, "the reference given");
+        }
+    }
+}
+
 /// A circle, an ellipse, a hyperbola and a parabola in a placed frame are
 /// `o + x(t) X + y(t) Y` for the kind's own `x(t), y(t)`; a line is `o + t d` at unit speed
 /// (the file's vector magnitude is a parameter scale the build does not keep: an edge is
