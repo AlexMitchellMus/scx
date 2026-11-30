@@ -33,6 +33,10 @@
 //!   torus within the body's allowance is built as that quadric, and the proved deviation is
 //!   recorded ([`Recognition`], [`Note::Recognized`]); one that is not stays pending.
 //!
+//! - **The finishing step** ([`assemble`]) is the build's second half with nothing of the file
+//!   in it: shared topology over made geometry, gaps, pcurves, orientation. The build feeds it
+//!   from the file's entities; `scx-cadir` feeds it from its neutral model (86 §9 Q7).
+//!
 //! `scx-step` never heals. The raises the build makes to enclosed gaps are recorded
 //! ([`ImportReport::raised`]); gap closing is `scx-stitch`'s and is requested with
 //! [`ReadOptions::closing_gaps`] ([`build_closing_gaps`]): a body the file's topology leaves
@@ -40,6 +44,7 @@
 //! past it is a typed [`BuildError::Stitch`]. A body that closes without it is built exactly
 //! as without the option.
 
+pub mod assemble;
 mod build;
 mod error;
 mod geom;

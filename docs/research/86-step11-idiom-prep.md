@@ -793,3 +793,94 @@ exact pin whose geometry changes in patch releases. Against: duplicated types; c
 only by the application and ST11; one linear copy per import (CD2 counts it). Open: an in-repo
 adapter group (option C) if the application asks; Q7 decides where Model and the finishing step
 live. | 86 CD0 study |`
+
+## CD1 as built (11-30)
+
+CD1 creates `scx-cadir` with the neutral `Model` and settles §9 Q7: the finishing step is now
+`scx_step::assemble`, a public module with no file reading in it, and scx-step's build is a front
+end that feeds it from the file's entities.
+
+### Q7: where the shared finishing step lives (decided)
+
+**Decision: in scx-step, as the public module `assemble`, free of `scx_p21`; the edge is cadir →
+step.** The builder's second half (gaps, pole joints, seams, pcurves, orientation, the draft's
+finish) reads only the shells' entity, role and reversal, the body's kind and its uncertainty, so
+it splits cleanly from the half that reads entities. `Assembler` takes vertices, edges and faces
+pushed by the caller under the caller's `u64` keys, then `finish`es; `sew` is the closing-gaps
+tail (exploded sheets sewn by `sew_within`).
+
+- For: the smallest move that shares the step. The code moves as it was, the STEP build makes the
+  same calls in the same order (the push API keeps step's lazy traversal, so the same error
+  surfaces first), and the module keeps scx-step's own result types (`BuildError`, `Raise`,
+  `Note`, `Recognition`) that the CADIR reader must also give. scx-p21 is std-only, so the edge
+  costs compile time and nothing else. The module imports nothing of p21, so a later move to
+  cadir or a crate of its own is a file move plus re-exports.
+- Against: a neutral reader depends on a crate named for a format and pulls scx-p21 in
+  transitively. The result types are named for STEP's build (`BuildError`), which a CADIR caller
+  will read as odd.
+- Alternatives rejected: **scx-stitch** (stitch heals within a distance; the assembler builds
+  exactly what the source says and only records raises, so putting it there blurs R22's line
+  between building and healing). **cadir below step** (cadir would own the types step returns:
+  `BuildError`, `Note`, `Raise` and the shell roles move, a public-API churn on every step
+  caller for a placement question). **A new crate `scx-assemble`** (cleanest name, but not in
+  01's crate table and it needs a ruling; it stays the move to make if a third reader appears).
+- Adversarial check. *"The model should carry step's plans too, so the model moves with the
+  step"* (CD0's conditional): step does not need `Model` as an intermediate; making the STEP build
+  copy its entities into string-keyed `Model` values would add a linear copy and string keys to
+  every STEP import for no correctness gain. Both readers share the step at the `Assembler` API
+  instead, which is where parity is decided. *"The `u64` keys leak STEP's entity numbers into a
+  neutral API"*: they are the caller's keys, never read for meaning; CD2 maps each string id to
+  its index. *"Opaque `Corner` is ceremony"*: it makes an edge whose vertex the assembly never
+  made unrepresentable, which matters once a hostile `Model` drives the API.
+
+### What landed
+
+- `crates/scx-step/src/assemble.rs` (+ `assemble/seam.rs`, moved from `build/seam.rs`):
+  `Assembler::{new, allowance, vertex_of, add_vertex, edge_of, add_edge, add_face, note,
+  recognized, finish}`, the specs `ShellSpec`, `EdgeSpec`, `BoundSpec`, `FaceSpec`, the opaque
+  vertex handle `Corner`, the result `Assembled`, and `allowance(doc, uncertainty)` and `sew`.
+  An edge's sense comes back as `Sense`, not a bool.
+- `crates/scx-step/src/build.rs`: the p21 front end (`Reading`: exchange, reader, assembler),
+  `build`, `build_closing_gaps`, `import` unchanged in signature and behaviour.
+- `crates/scx-cadir`: `Model` (units, `tolerance: Option<f64>`, and per-kind tables of bodies,
+  regions, shells, faces, loops, coedges, edges, vertices, curves, surfaces), all plain data
+  with public fields and `String` ids. Topology after STEP: `FaceLoops::{Unspecified,
+  Classified}`, `Boundary::{Vertex, Ring}`, `EdgeCarrier::{Free, Endpoints, Curve, Bounded}`,
+  a crate-local `Sense` and `BodyKind`. Carriers: `CurveCarrier::{Line, Circle, Ellipse,
+  Parabola, Hyperbola, Nurbs, Polyline, Degenerate, Placed, Other { kind }}` and
+  `SurfaceCarrier::{Plane, Cylinder, Cone, Sphere, Torus, Nurbs, Extrusion, Revolution, Placed,
+  Other { kind }}`; placements are a 3×4 matrix the reader checks for rigidity; `LengthUnit`
+  with `Other { name, millimetres }`. Nothing is validated on construction (CD2 does it).
+  `scx_cadir::assemble` re-exports the step. Edges: brep, step, stitch (brep and stitch for
+  CD2). The crate's own `Sense` is used rather than `scx_num::frame::Sense`, whose meaning is
+  about frame axes and which has a `Default`.
+- `layers.txt`: `scx-cadir` after `scx-step`. Workspace members and default-members.
+
+### Sources
+
+The pin's `solidcore-cadir` (`lib.rs`, `geometry.rs`) for what the reader needs from the model
+and the lesson that its records are finished as STEP's are; cadmpeg-ir 0.6.12's `topology.rs`
+(Apache-2.0, read for shape only: face loops, loop boundary, edge carrier, shell members); ISO
+10303-42's topology for the senses and `VERTEX_LOOP`. The decision to keep the pin's "finish as
+STEP does" is kept because it makes STEP parity structural, which beats a parity test.
+
+### Tests and work counts
+
+- `scx-step/tests/assemble.rs` (3, new): a box `[0,2]×[0,3]×[0,4]` fed straight to the
+  assembler: 8/12/6 entities, volume 24 (closed form), no notes, import check clean; fed with
+  every normal inward, one `TurnedShell` and volume +24; face keys back in order.
+- `scx-cadir/tests/model.rs` (4, new): a hand-built unit cube (counts; each edge used twice in
+  opposite senses; every loop closes) and a hostile model as a plain value.
+- The 138 existing scx-step tests pass unchanged (none edited or removed).
+- Work added to the STEP path: one `BTreeMap` lookup per vertex made and per edge made (the
+  assembler's own guard against a repeated key, which the front end already checked). Nothing
+  else: the same entity reads, inversions, gap enclosures and pcurve writes in the same order.
+- Difftest: not run; scx-difftest does not compare scx-step.
+
+### Open
+
+- CD2 maps string ids to `u64` keys and reads carriers through scx-step's `geom` equivalents;
+  any shared carrier-to-`Curve`/`Surface` conversion it needs is its call.
+- The result types keep STEP's names (`BuildError`, `Built`); a neutral rename is a later
+  cleanup if a third reader appears (with the move to `scx-assemble`).
+- Angular tolerance is not in `Model` (scx reads none); add it when a reader needs it.
