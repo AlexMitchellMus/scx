@@ -27,12 +27,18 @@ pub mod arc {
     };
 }
 
+mod chol;
 mod error;
 mod grad;
 pub mod operand;
+pub mod rank;
 pub mod residual;
 mod scalar;
+pub mod solve;
+pub mod system;
 
 pub use error::{Degenerate, ResidualError, SeedOutOfRange};
 pub use grad::Grad;
 pub use scalar::Scalar;
+pub use solve::{Component, End, Path, SolveError, Solved, StartError, Stationarity, Unmet, solve};
+pub use system::{Constraint, ConstraintId, PointVar, System, SystemError, Var};

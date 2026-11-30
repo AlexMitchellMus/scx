@@ -16,6 +16,8 @@
 //! - Extrusion recognition (task ME4): [`extrusion`], a closed mesh as the prism of a
 //!   profile fitted by lines and arcs, accepted by [`prove_fit`]; [`Recognised`] the form
 //!   or why not ([`NotExtrusion`]).
+//! - Shoulder parts (task ME5): [`parts`], a closed mesh cut at its planar shoulders into
+//!   extrusions, joined by the n-ary union and accepted by the distance proof.
 //! - The faceted body (task ME2): [`faceted`], planar faces through the mesh's own
 //!   vertices, one fixed plane per face from its seed triangle, cavities by exact winding,
 //!   accepted by [`prove_fit`]; [`FacetedFaces`] the triangles behind each face.
@@ -35,6 +37,7 @@ mod error;
 mod extrusion;
 mod faceted;
 mod mesh;
+mod parts;
 mod reduce;
 pub mod stl;
 mod weld;
@@ -47,5 +50,6 @@ pub use error::{Corner, MeshCause, MeshDefect, MeshError, MeshRefusal};
 pub use extrusion::{AXIS_KEY, Extruded, NotExtrusion, Recognised, extrusion};
 pub use faceted::{FaceSource, Faceted, FacetedFaces, faceted};
 pub use mesh::{TriMesh, TriangleId, VertexId};
+pub use parts::{Cut, MAX_ATTEMPTS, MAX_DEPTH, MAX_TRIANGLES, NotParts, Parted, parts};
 pub use reduce::{Reduced, Report, Target, reduce};
 pub use weld::{Weld, weld};
