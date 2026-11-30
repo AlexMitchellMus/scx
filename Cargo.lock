@@ -986,6 +986,7 @@ dependencies = [
  "scx-nurbs",
  "scx-nurbs-surface",
  "scx-p21",
+ "scx-planar",
  "scx-surface",
 ]
 

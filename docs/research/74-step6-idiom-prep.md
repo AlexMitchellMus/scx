@@ -11020,3 +11020,98 @@ No test was removed.
 - B-spline generators (after SP5).
 - The direction of folded, untrimmed generators in sheets.
 - Offsets of procedural surfaces.
+
+## 66. SP5 as built (11-30)
+
+SP5 reads B-spline curves and surfaces in `scx-step` and builds the faces and edges on them. Pcurves the closed forms do not give come from a certified uv line or from the step-5 fitter.
+
+### 66.1 What it builds
+
+- `B_SPLINE_CURVE_WITH_KNOTS` (rational or not; `geom::nurbs_curve`) is the `Curve::Nurbs` of its written net: the same degree, knots, points and weights. A `POLYLINE` is the degree-1 spline through its points, with knots at 0, 1, 2 and so on. Bad knots are `GeomCause::Curve(CurveError::Nurbs(_))`.
+- A `B_SPLINE_SURFACE` that SP2b does not prove within the allowance of a quadric is the `Surface::Nurbs` of its written net, unchanged. Before SP5 it waited as `Waits::BSplineSurface`.
+- Edge parameters: a vertex's foot on a NURBS curve is the certified search `Curve::invert_within`, charged to the build's budget. The analytic kinds keep their closed form, which is the same code path.
+- A closed B-spline (no period, its ends within the allowance):
+  - with one vertex, the edge is the whole curve from its start to its end;
+  - a piece through its closing point runs forward, to the domain's end or from its start. This is a loft's section spline, cut at the corners. Without the rule, the piece's feet at 3 and 0 were read as the wrong arc [0, 3].
+  - Any other single-vertex curve with no period stays `Degenerate`.
+- Pcurves, in `Builder::records`. The exact writer runs first, so a face whose uses are all exact does no new work. Only where it answers `NeedsFit` does `Builder::givens` run on that face's uses that have no closed form:
+  1. On a B-spline face, try the **uv line** (`uv_line`). This is the line through the feet of the curve's two ends, affine in the curve's parameter.
+     - An end on a side of a closed direction is tried on both sides.
+     - Lines are screened at three interior points against the zone, and certified by `pcurve_edge_gap` (`Aim::Against(zone)`, upper bound within the zone). A line that passes is a `Given` with no bound.
+     - For a seam used twice, the side follows the counter-clockwise rule: up the `u` end, down the `u` start, along the `v` start, back along the `v` end.
+     - Every edge of a loft is a uv line of its wall, since a section piece shares the wall's parameter and a column is an iso.
+  2. If the use's edge is off the face past the zone (its accuracy recorded by the gaps step), the build waits with `Pending { Waits::PcurveFit }`, as it did before SP5.
+  3. Otherwise the step-5 fitter fits the use (`Draft::fitted_loops`). Each fit gets `Note::Fitted { face, edge, bound, proved }`, and a raise (`PcurveToEdge`) when its bound is past the file's allowance.
+
+### 66.2 Decisions (proposed for ruling)
+
+1. **Certified uv lines before the fitter on B-spline faces.**
+   - For:
+     - The fitter on a curved NURBS face samples by `InverseSource`, which does a certified global inversion per sample, charged only at the end. On the bumped cylinder it ran for more than 60 s per edge without converging.
+     - A line is one inversion per end, three evaluations and one certificate (both lofts: under 0.2 s for the whole round trip, mass included). It is exact where the curve is an iso of the net.
+     - OCCT's public documentation of `ShapeConstruct_ProjectCurveOnSurface` describes the same isoline detection before approximating. Piegl-Tiller (ch. 5, 6) gives isoparametric curves of a net as the pcurves of its boundary and section curves. scx-make's loft writes exactly these identity iso pcurves.
+   - Against:
+     - It is a second path beside the fitter.
+     - A curve along an iso but parametrised unevenly still goes to the fitter. The saddle test pins that path.
+   - Adversarial check:
+     - A wrong line can never pass, since only `pcurve_edge_gap`'s certified upper bound within the zone admits it.
+     - A seam's two sides both certify, so the side rule decides. A wrong side would show as a joint failure in the writer, not as a silent body.
+2. **Wait rather than fit an edge that is off the face past the zone.**
+   - For:
+     - The fitter aims at the zone plus the recorded accuracy, and its certificate has not been seen to converge for such edges. Before this rule, the tp_step wedge gave `Missed`, and the fuzz cube ran 32 s and then gave `Missed`.
+     - Waiting by name is what the build did before SP5, so the outcome is unchanged for those files: `two_vertices_at_one_point_are_not_joined` and the skew-line wedge stay `Pending { PcurveFit }`, unedited.
+   - Against: a file whose B-spline face is a little off its edges builds nothing yet.
+   - Adversarial check: the refusal is typed and costs one `pcurve_of` per use. Running the fitter would spend the whole budget for a certain `Missed`.
+3. **A B-spline past the allowance of every quadric is its own net.**
+   - For: truth over pin. It is the surface the file writes, and nothing is approximated.
+   - Against: nothing found.
+
+### 66.3 Work counts
+
+- Existing paths:
+  - The foot of an analytic curve is the same call (`invert_within` forwards to `invert`), so 0 added work.
+  - Exact faces call the exact writer only, as before, so 0 added.
+  - The closed-curve rule adds two curve evaluations and one distance per edge, and only where a bounded curve's feet run backwards; there it used to turn the edge.
+- New work, only on faces that used to wait. Times are nextest wall time per test, dev profile, main box:
+
+| Case | Time |
+|---|---|
+| shifted-squares loft, write and read back, two masses | 0.06 s |
+| square-to-circle loft, same | 0.20 s |
+| saddle sheet, one fitted edge | 0.011 s |
+| bumped cylinder, waits `PcurveFit` (was 60 s or more in the fitter) | 0.013 s |
+| cylinder with spline circles, chart pcurves, nothing fitted | 0.12 s |
+| whole `scx-step` suite (133 tests) | 0.51 s |
+
+### 66.4 Tests
+
+New tests:
+- `tests/nurbs.rs`:
+  - `a_loft_of_shifted_squares_reads_back_with_its_closed_form_volume`: volume 800 to 1e-8, centroid, curve and surface nets equal bit for bit to the written ones, pcurves sampled within the zone, nothing fitted.
+  - `a_square_to_circle_loft_round_trips_with_its_volume`: volume and centroid against the original body, four B-spline walls equal to their nets.
+- `tests/analytic.rs`:
+  - `a_cylinder_with_spline_circles_is_built_on_its_charts`: rational circles, closed with one vertex; volume `π r² h`; pcurves sampled within the zone.
+  - `an_unevenly_written_side_of_a_saddle_is_fitted_within_the_zone`: one `Fitted` note, proved, with bound within the zone; 257 samples within the zone; area against quadrature of `√(1 + x² + y²)`.
+- `geom` unit test `a_bspline_curve_and_a_polyline_are_their_written_nets`.
+
+Tests changed, on purpose:
+- `geom::a_bspline_beyond_coincidence_with_a_quadric_stays_pending` is now `..._is_the_written_surface`. It proved that a 1e-3 bump waited. It now proves that the bump gives `Surface::Nurbs` equal to the written net, while 1e-9 still gives the cylinder with its deviation.
+- `analytic::a_bspline_beyond_coincidence_with_a_cylinder_is_pending_not_approximated` is now `..._is_its_net_not_the_cylinder`. The 0.05 bump used to wait as `BSplineSurface`; it now waits as `PcurveFit`, because its circles lie off the net past the zone. The 1e-9 half is kept.
+- `analytic::a_spline_edge_waits_for_its_task` is now `a_spline_edge_is_built_as_its_spline`. It proved the wait `BSplineCurve`; it now proves the sheet is built with the degree-1 spline edge and no raise.
+
+No test was removed.
+
+### 66.5 Sources
+
+- ISO 10303-42 `b_spline_curve` / `b_spline_surface` and `polyline`, through the public STEP Tools resource documentation (knot multiplicities, `closed_curve`, weights).
+- Piegl-Tiller, *The NURBS Book*, ch. 5-6 (iso curves, curves on surfaces).
+- The public OCCT documentation of `ShapeConstruct_ProjectCurveOnSurface` (isoline detection before approximation). Docs only.
+- scx-make's `loft/build.rs` (its identity iso pcurves) and scx-brep's `Draft::fitted_loops` / `Given`.
+
+### 66.6 Open
+
+- Fitter speed on curved NURBS faces. `InverseSource` does one certified global inversion per sample, charged only at the end; a cached local inversion seeded from the previous sample would fix it. This belongs to scx-surface.
+- The fitter's certificate for edges off the face past the zone. Until it converges, they wait as `PcurveFit`.
+- Seams on closed, non-periodic NURBS in the fitter: one cached fit per edge, so the second use of the seam gets the same side.
+- Swept surfaces with B-spline generators (SP6 Open), and offsets of B-spline bases.
+- SP4 (`close_gaps` through scx-stitch) was not started. It needs per-face sheets when loops do not close at shared vertices, then `scx_stitch` with `Want::Solid`. `read` still answers `Pending::CloseGaps`.

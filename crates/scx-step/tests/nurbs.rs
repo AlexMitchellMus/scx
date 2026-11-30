@@ -1,0 +1,273 @@
+// Written for solidcorex. Apache-2.0.
+//! B-spline curves and surfaces on read (SP5, research 74 §66). Bodies with freeform faces
+//! (lofts, whose walls are B-spline surfaces and whose side edges are B-spline curves) are
+//! written by the SP3 writer and read back. The truths: each B-spline curve and surface is
+//! built equal to the written control net (degree, knots, points, weights); the volume is the
+//! loft's closed form (the shifted squares' 800) or the original body's; every pcurve's image
+//! on a B-spline face (the uv line of the wall's net, certified) lies within the zone of its
+//! edge's curve, sampled independently of the certificate.
+
+#![allow(
+    clippy::pedantic,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::float_cmp
+)]
+
+use std::collections::BTreeMap;
+
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeShape, UseGeom};
+use scx_curve::Curve;
+use scx_make::loft::{Loft, LoftEnd, Section, loft};
+use scx_mass::{MassSpec, RelAccuracy, mass};
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::{Frame, Sense};
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_p21::parse;
+use scx_planar::Segment;
+use scx_step::write::{Body, WriteOptions, Written, write_bodies};
+use scx_step::{Built, Import, Note, ReadOptions, import};
+use scx_surface::Surface;
+
+fn run<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
+    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    f(&mut cx)
+}
+
+fn level(z: f64) -> Frame {
+    Frame::new(
+        Point3::new(0.0, 0.0, z),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap()
+}
+
+/// The square of half-side `h` about `(cx, cy)`, counter-clockwise.
+fn square(h: f64, cx: f64, cy: f64) -> Vec<Segment> {
+    let p = [
+        Point2::new(cx - h, cy - h),
+        Point2::new(cx + h, cy - h),
+        Point2::new(cx + h, cy + h),
+        Point2::new(cx - h, cy + h),
+    ];
+    (0..4)
+        .map(|i| Segment::line(p[i], p[(i + 1) % 4]))
+        .collect()
+}
+
+fn lofted(sections: &[Section], how: &Loft) -> Brep {
+    loft(
+        sections,
+        how,
+        &Document::default(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .body
+}
+
+/// The square of side 10 at `z = 0` to the same square moved 6 in x at `z = 8`, square ends
+/// of weights 1.2 and 0.6: every section is the square moved along the corner path, so the
+/// volume is `100 (z(1) - z(0)) = 800` exactly (scx-make's `tests/loft.rs`). The two walls
+/// across x are general cylinders over a Hermite path: B-spline surfaces no quadric fits.
+fn shifted_squares() -> Brep {
+    lofted(
+        &[
+            Section::new(level(0.0), square(5.0, 5.0, 5.0)),
+            Section::new(level(8.0), square(5.0, 11.0, 5.0)),
+        ],
+        &Loft::new().with_ends(
+            LoftEnd::Square { weight: 1.2 },
+            LoftEnd::Square { weight: 0.6 },
+        ),
+    )
+}
+
+/// A square to a circle: four freeform walls, each between one side and one quarter.
+fn square_to_circle() -> Brep {
+    lofted(
+        &[
+            Section::new(level(0.0), square(5.0, 0.0, 0.0)),
+            Section::new(
+                level(10.0),
+                vec![Segment::circle(Point2::new(0.0, 0.0), 5.0, Sense::Forward)],
+            ),
+        ],
+        &Loft::new(),
+    )
+}
+
+fn volume(b: &Brep) -> (f64, Point3) {
+    run(|cx| {
+        let spec = MassSpec::new(RelAccuracy::new(1e-10).unwrap()).with_about(Point3::ORIGIN);
+        let m = mass(b, &spec, cx.scratch, &mut cx.budget(), cx.stop).unwrap();
+        (m.volume, m.about + m.first / m.volume)
+    })
+}
+
+fn write(body: &Brep) -> Written {
+    run(|cx| {
+        write_bodies(
+            "part",
+            &[Body { name: "loft", body }],
+            &WriteOptions::default().without_validation(),
+            cx,
+        )
+    })
+    .unwrap()
+}
+
+/// Writes `body`, reads it back and checks what every such round trip keeps: one body built,
+/// no finding, no raise, nothing turned.
+fn round_trip(body: &Brep) -> (Written, Import) {
+    let w = write(body);
+    let ex = parse(&w.text).unwrap().exchange;
+    let imp = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
+    assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
+    assert_eq!(imp.built.len(), 1);
+    let b = &imp.built[0];
+    assert!(
+        b.findings.list.is_empty() && b.findings.undecided.is_empty(),
+        "{:?}",
+        b.findings
+    );
+    assert!(
+        imp.read.report.raised.is_empty(),
+        "{:?}",
+        imp.read.report.raised
+    );
+    let turned: Vec<_> = b
+        .notes
+        .iter()
+        .filter(|n| {
+            matches!(
+                n,
+                Note::TurnedFace { .. } | Note::TurnedEdge { .. } | Note::TurnedShell { .. }
+            )
+        })
+        .collect();
+    assert!(turned.is_empty(), "{turned:?}");
+    (w, imp)
+}
+
+/// Each B-spline edge curve and face surface of `body` against the one built from its entity:
+/// the same net, bit for bit (the writer's reals round-trip).
+fn same_nets(body: &Brep, w: &Written, b: &Built) -> (usize, usize) {
+    let edge_of: BTreeMap<u64, _> = b.edges.iter().copied().collect();
+    let face_of: BTreeMap<u64, _> = b.faces.iter().copied().collect();
+    let mut curves = 0;
+    for &(e, entity) in &w.edges[0][0] {
+        let EdgeShape::Curve { curve, .. } = body.edge(e).unwrap().shape() else {
+            continue;
+        };
+        let Curve::Nurbs(want) = curve else { continue };
+        let got = body_curve(&b.body, edge_of[&entity]);
+        let Curve::Nurbs(got) = got else {
+            panic!("edge #{entity}: {got:?}")
+        };
+        assert_eq!(got.knots(), want.knots(), "#{entity}");
+        assert_eq!(got.points(), want.points(), "#{entity}");
+        assert_eq!(got.weights(), want.weights(), "#{entity}");
+        curves += 1;
+    }
+    let mut surfaces = 0;
+    for &(f, entity) in &w.faces[0][0] {
+        let Surface::Nurbs(want) = body.face(f).unwrap().surface() else {
+            continue;
+        };
+        let got = b.body.face(face_of[&entity]).unwrap().surface();
+        // A wall that is a plane is built as the plane (SP2b's recognition, noted).
+        let Surface::Nurbs(got) = got else { continue };
+        assert_eq!(got.as_ref(), want.as_ref(), "#{entity}");
+        surfaces += 1;
+    }
+    (curves, surfaces)
+}
+
+fn body_curve(b: &Brep, e: scx_brep::EdgeId) -> Curve {
+    match b.edge(e).unwrap().shape() {
+        EdgeShape::Curve { curve, .. } => curve.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The largest sampled distance of any pcurve's image on a B-spline face from its edge's
+/// curve, and how many such uses there are.
+fn worst_pcurve(b: &Brep) -> (f64, usize) {
+    let mut worst: f64 = 0.0;
+    let mut n = 0;
+    for f in b.faces() {
+        let s = f.surface();
+        if !matches!(s, Surface::Nurbs(_)) {
+            continue;
+        }
+        for u in f.uses() {
+            let UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
+                continue;
+            };
+            let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
+                continue;
+            };
+            n += 1;
+            for k in 0..=64 {
+                let t = interval.min() + (interval.max() - interval.min()) * f64::from(k) / 64.0;
+                let d = (s.point(pc.point(t)) - curve.point(t)).length();
+                worst = worst.max(d);
+            }
+        }
+    }
+    (worst, n)
+}
+
+fn zone() -> f64 {
+    Document::default().resolution().zone().mm()
+}
+
+#[test]
+fn a_loft_of_shifted_squares_reads_back_with_its_closed_form_volume() {
+    let body = shifted_squares();
+    let (w, imp) = round_trip(&body);
+    let b = &imp.built[0];
+    assert_eq!(b.body.faces().len(), 6);
+    let (v, c) = volume(&b.body);
+    assert!((v - 800.0).abs() <= 1e-8 * 800.0, "{v}");
+    let (_, c0) = volume(&body);
+    assert!((c - c0).length() <= 1e-7, "{c:?} vs {c0:?}");
+    let (curves, surfaces) = same_nets(&body, &w, b);
+    assert!(curves >= 4, "{curves}");
+    assert!(surfaces >= 2, "{surfaces}");
+    // The walls' pcurves: the uv lines of their nets, certified within the zone (nothing
+    // fitted), and sampled within it here.
+    assert!(
+        !b.notes.iter().any(|n| matches!(n, Note::Fitted { .. })),
+        "{:?}",
+        b.notes
+    );
+    let (worst, n) = worst_pcurve(&b.body);
+    assert!(n >= 8, "{n}");
+    assert!(worst <= zone(), "{worst} past {}", zone());
+}
+
+#[test]
+fn a_square_to_circle_loft_round_trips_with_its_volume() {
+    let body = square_to_circle();
+    let (w, imp) = round_trip(&body);
+    let b = &imp.built[0];
+    let (v0, c0) = volume(&body);
+    let (v, c) = volume(&b.body);
+    assert!((v - v0).abs() <= 1e-8 * v0, "{v} vs {v0}");
+    assert!((c - c0).length() <= 1e-7, "{c:?} vs {c0:?}");
+    let (curves, surfaces) = same_nets(&body, &w, b);
+    assert!(curves >= 4 && surfaces == 4, "{curves} {surfaces}");
+    let (worst, n) = worst_pcurve(&b.body);
+    assert!(n >= 16, "{n}");
+    assert!(worst <= zone(), "{worst} past {}", zone());
+}

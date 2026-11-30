@@ -31,6 +31,8 @@ scx-hlr = { path = "../scx-hlr" }
 # SP3 (74 §64): the writer's tests make bodies with the constructors and read the file back.
 scx-make = { path = "../scx-make" }
 scx-boolean = { path = "../scx-boolean" }
+# SP5 (74 §66): lofts give the freeform bodies the B-spline tests write and read back.
+scx-planar = { path = "../scx-planar" }
 
 [lints]
 workspace = true
