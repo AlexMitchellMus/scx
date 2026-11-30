@@ -9,16 +9,18 @@
 
 use core::fmt;
 
+use scx_bodyq::BodyqError;
 use scx_brep::{Absent, EdgeId, FaceId, FinishCause, PcurveWriteError, TableFull};
 use scx_curve::CurveError;
 use scx_make::MakeError;
 use scx_num::error::ErrorKind;
-use scx_surface::SurfaceError;
+use scx_surface::{OffsetError, SurfaceError};
 
 use crate::delete::{DeleteRefusal, DeleteUnsupported};
 use crate::dome::{DomeDefect, DomeRefusal, DomeUnsupported};
 use crate::draft::{DraftRefusal, DraftUnsupported};
 use crate::extend::{ExtendRefusal, ExtendUnsupported};
+use crate::motion::{MoveRefusal, MoveUnsupported};
 use crate::replace::{ReplaceRefusal, ReplaceUnsupported};
 use crate::untrim::LoopId;
 
@@ -69,6 +71,8 @@ pub enum LocalRefusal {
     Extend(ExtendRefusal),
     /// Faces or a draft the face draft cannot take.
     Draft(DraftRefusal),
+    /// A motion or faces a move cannot take.
+    Move(MoveRefusal),
 }
 
 /// Valid input this build cannot do.
@@ -101,6 +105,8 @@ pub enum LocalCause {
     Extend(ExtendUnsupported),
     /// Faces the face draft does not handle yet.
     Draft(DraftUnsupported),
+    /// A move this build does not make.
+    Move(MoveUnsupported),
 }
 
 /// A fault of the operation itself, detected.
@@ -127,6 +133,10 @@ pub enum LocalDefect {
     NoBox,
     /// A part of the dome failed.
     Dome(DomeDefect),
+    /// A tangency proof failed on a valid body.
+    Tangency(BodyqError),
+    /// An offset of an analytic surface failed in a way its distance cannot cause.
+    Offset(OffsetError),
 }
 
 impl LocalError {
@@ -200,6 +210,18 @@ impl From<DeleteRefusal> for LocalError {
 impl From<DeleteUnsupported> for LocalError {
     fn from(u: DeleteUnsupported) -> Self {
         Self::Unsupported(LocalCause::Delete(u))
+    }
+}
+
+impl From<MoveRefusal> for LocalError {
+    fn from(r: MoveRefusal) -> Self {
+        Self::Refused(LocalRefusal::Move(r))
+    }
+}
+
+impl From<MoveUnsupported> for LocalError {
+    fn from(u: MoveUnsupported) -> Self {
+        Self::Unsupported(LocalCause::Move(u))
     }
 }
 
@@ -285,6 +307,14 @@ impl fmt::Display for LocalError {
             Self::Refused(LocalRefusal::Delete(r)) => write!(f, "delete refused: {r:?}"),
             Self::Refused(LocalRefusal::Extend(r)) => write!(f, "extend refused: {r:?}"),
             Self::Refused(LocalRefusal::Draft(r)) => write!(f, "draft refused: {r:?}"),
+            Self::Refused(LocalRefusal::Move(MoveRefusal::TouchesBlend { faces })) => {
+                write!(
+                    f,
+                    "the move would tear faces tangent to the curved faces {faces:?}: remove the \
+                     fillets first, or move with reblend"
+                )
+            }
+            Self::Refused(LocalRefusal::Move(r)) => write!(f, "move refused: {r:?}"),
             Self::Unsupported(LocalCause::Dome(DomeUnsupported::Unproven { edge, limit })) => {
                 write!(
                     f,
@@ -295,6 +325,7 @@ impl fmt::Display for LocalError {
             Self::Unsupported(LocalCause::Replace(u)) => {
                 write!(f, "replace not supported: {u:?}")
             }
+            Self::Unsupported(LocalCause::Move(u)) => write!(f, "move not supported: {u:?}"),
             Self::Unsupported(LocalCause::Draft(u)) => write!(f, "draft not supported: {u:?}"),
             Self::Unsupported(LocalCause::Delete(u)) => write!(f, "delete not supported: {u:?}"),
             Self::Unsupported(LocalCause::Extend(u)) => write!(f, "extend not supported: {u:?}"),
