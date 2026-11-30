@@ -107,17 +107,19 @@ pub fn gap_histogram_index(gap: f64) -> usize {
     }
 }
 
-/// The voxel along one axis for the position `v` in cell widths from the box's near side,
-/// clamped to `0..n` (`n >= 1`): a point before the near side is in the first voxel, one past
-/// the far side in the last. NaN (a zero-width axis hit by `0 / 0`, or a NaN coordinate) is
-/// the first voxel, the same as the saturating cast gives; it is stated so the answer does not
-/// rest on that rule. Upstream casts the position to `unsigned long` first, which is undefined
-/// for a negative value and wrapped to the last voxel on the reference build.
-fn voxel_along(v: f64, n: usize) -> usize {
-    if v.is_nan() {
+/// The voxel along one axis of `n >= 1` voxels each `step` wide, for a point `offset` past the
+/// box's near side: a point before the near side is in the first voxel, one past the far side in
+/// the last. The sign test is on the offset, not the quotient, so a zero-width axis (`step` of
+/// `0.0` or `-0.0`) still puts a point before the box in the first voxel. NaN (a NaN
+/// coordinate, or `0 / 0` at the near side of a zero-width axis) is the first voxel, the same as
+/// the saturating cast gives; it is stated so the answer does not rest on that rule. Upstream
+/// casts the quotient to `unsigned long` first, which is undefined for a negative value and
+/// wrapped to the last voxel on the reference build.
+fn voxel_along(offset: f64, step: f64, n: usize) -> usize {
+    if offset.is_nan() || offset < 0.0 {
         0
     } else {
-        (v as usize).min(n - 1)
+        ((offset / step.abs()) as usize).min(n - 1)
     }
 }
 
@@ -683,9 +685,9 @@ impl<T: Copy + PartialEq> ObjsInVoxels<T> {
         let dx = bbox.x_length() / self.x_cnt as f64;
         let dy = bbox.y_length() / self.y_cnt as f64;
         let dz = bbox.z_length() / self.z_cnt as f64;
-        let ix = voxel_along((p.x - bbox.min().x) / dx, self.x_cnt);
-        let iy = voxel_along((p.y - bbox.min().y) / dy, self.y_cnt);
-        let iz = voxel_along((p.z - bbox.min().z) / dz, self.z_cnt);
+        let ix = voxel_along(p.x - bbox.min().x, dx, self.x_cnt);
+        let iy = voxel_along(p.y - bbox.min().y, dy, self.y_cnt);
+        let iz = voxel_along(p.z - bbox.min().z, dz, self.z_cnt);
         let index = self.map_indices_to_voxel_index(ix, iy, iz);
         Some(VoxelHit {
             index,
@@ -1056,15 +1058,21 @@ mod tests {
 
     #[test]
     fn voxel_along_clamps_to_the_axis() {
-        assert_eq!(voxel_along(-0.5, 4), 0);
-        assert_eq!(voxel_along(-3.2, 4), 0);
-        assert_eq!(voxel_along(f64::NEG_INFINITY, 4), 0);
-        assert_eq!(voxel_along(f64::NAN, 4), 0);
-        assert_eq!(voxel_along(3.9, 4), 3);
-        assert_eq!(voxel_along(4.0, 4), 3);
-        assert_eq!(voxel_along(1e19, 4), 3);
-        assert_eq!(voxel_along(f64::INFINITY, 4), 3);
-        assert_eq!(voxel_along(2.5, 1), 0);
+        assert_eq!(voxel_along(-0.5, 0.25, 4), 0);
+        assert_eq!(voxel_along(-3.2, 0.25, 4), 0);
+        assert_eq!(voxel_along(f64::NEG_INFINITY, 0.25, 4), 0);
+        assert_eq!(voxel_along(f64::NAN, 0.25, 4), 0);
+        assert_eq!(voxel_along(0.975, 0.25, 4), 3);
+        assert_eq!(voxel_along(1.0, 0.25, 4), 3);
+        assert_eq!(voxel_along(1e19, 0.25, 4), 3);
+        assert_eq!(voxel_along(f64::INFINITY, 0.25, 4), 3);
+        assert_eq!(voxel_along(2.5, 1.0, 1), 0);
+        // a zero-width axis, either sign of zero
+        for w in [0.0, -0.0] {
+            assert_eq!(voxel_along(-0.1, w, 4), 0);
+            assert_eq!(voxel_along(0.0, w, 4), 0);
+            assert_eq!(voxel_along(0.1, w, 4), 3);
+        }
     }
 
     #[test]

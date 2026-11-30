@@ -357,12 +357,12 @@ clamped by the caller). `a_point_before_the_box_is_in_the_first_voxel`, ignored 
 float-to-integer cast in `scx-algo` can take a negative or NaN input to a wrong index (the rest are
 bit-field reads, a positive growth rule, `gap_histogram_index` after its `> 1e-6` test, and
 `usize` to `i32`/`isize` conversions of small counts). `ulong_from_f64` and `cvttsd2si` are
-removed; `voxel_along(v, n)` gives `min(v, n - 1)` through Rust's saturating cast, so a negative
+removed; `voxel_along(offset, step, n)` is 0 for a negative offset (the sign is read on the offset, not the quotient: a zero-width box axis has a width of `-0.0` in the difftest, whose quotient is `+inf`), else `min(offset / step, n - 1)` through Rust's saturating cast; so a negative
 position or `-inf` is voxel 0 and `+inf` the last. NaN (a NaN coordinate, or `0 / 0` on a
 zero-width axis) is voxel 0, written as an explicit branch: first because it is what the saturating
 cast gives, so no case differs from the plain clamp, and a NaN point has no side of the box to be
-nearer to. Work added: none; one `min` per axis replaces the cast's range compares (3 per point), no
-new calls. The ignored test is un-ignored. Test removed: `ulong_conversion_matches_x86_gcc`, which
+nearer to. Work: per axis one sign compare and one `min` (and an `abs`) replace the x86 cast's range
+compares (two to three per axis); no new calls, no allocation. The ignored test is un-ignored. Test removed: `ulong_conversion_matches_x86_gcc`, which
 proved only that the helper copied the x86 cast (wraps, `2^63` for NaN); replaced by
 `voxel_along_clamps_to_the_axis`. `hash_table::tests::map_point_and_bbox` asserted the defect
 (`ix == 3` at `x = -2`); it now asserts 0, with a point past the far side asserting 3. Difftest:
