@@ -3529,6 +3529,9 @@ volumes, as the pin's counts); the empty operand in every Boolean.
 3. `Defect(LooseSpan)` for the union of two cylinders 5 - eps apart, eps 1e-9 to 1e-7 (`parallel_holes_a_hair_less_than_tangent_cut_as_touching_whole`);
    the cuts of the plate by the same holes are exact for every eps tried.
 
+*Fixed by BO-defects (11-30, 75 §13.88).* The twins run. Bug 3 builds two solids. Bug 2 refuses `non_manifold`
+at every size. Bug 1 is the typed refusal `touch_spread` (a touch spread over more than the coincidence).
+
 **Work counts.** No library change, so none added. Test time (MEASURED, nextest, the optimised test profile on
 a 24-core machine): 26 tests in 3.3 s wall; the crossfire integral (16 million chord evaluations) is 1.5 s of it, the
 half-roll and bore tests under 0.7 s each.
@@ -4600,6 +4603,10 @@ its twin asserts the whole answer.
    (`a_box_face_a_hair_inside_a_cylinder_wall_unites_whole`).
 7. `Defect(LooseSpan)` for an arc grazing a coplanar box face. The tangent and bowing arcs are exact
    (`arcs_tangent_to_bowing_past_or_grazing_a_coplanar_box_face_join_whole`).
+
+*BO-defects (11-30, 75 §13.88) took 1 and 6 (same cause as 81 §26's bugs).* Bug 1's four placements are edges that
+dip less than the coincidence, and they now refuse `touch_spread`. Bug 6's unions are built, except r 1 d 5e-6,
+which refuses `no_exact_pcurve`. Both twins run. Bugs 2, 3, 4, 5 and 7 are open.
 
 **Work counts.** No library change, so none is added. Test time (MEASURED, nextest, the dev profile on a 24-core
 machine): 14 tests in 0.50 s wall.
