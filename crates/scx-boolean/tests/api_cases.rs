@@ -347,7 +347,7 @@ fn a_box_edge_cutting_a_small_spheres_shallow_cap_or_crossing_it_twice() {
 }
 
 #[test]
-#[ignore = "strict twin: run to see whether any case ends in a Defect"]
+#[ignore = "BO-defect: four of the eight placements end in Defect(LooseSection)"]
 fn a_box_edge_cutting_a_small_spheres_shallow_cap_or_crossing_it_twice_whole() {
     sphere_box_edges_cases(true);
 }
@@ -391,7 +391,7 @@ fn a_box_face_beside_a_spheres_poles_cuts_its_cap() {
 }
 
 #[test]
-#[ignore = "strict twin: run to see whether any case ends in a Defect"]
+#[ignore = "BO-defect: every placement with the face off the poles (delta 1e-5 to 6e-5) ends in Defect(Build)"]
 fn a_box_face_beside_a_spheres_poles_cuts_its_cap_whole() {
     poles_cases(true);
 }
@@ -430,12 +430,6 @@ fn seam_cases(strict: bool) {
 
 #[test]
 fn a_box_face_beside_a_spheres_seam_cuts_its_slab() {
-    seam_cases(false);
-}
-
-#[test]
-#[ignore = "strict twin: run to see whether any case ends in a Defect"]
-fn a_box_face_beside_a_spheres_seam_cuts_its_slab_whole() {
     seam_cases(true);
 }
 
@@ -444,8 +438,7 @@ fn a_box_face_beside_a_spheres_seam_cuts_its_slab_whole() {
 
 /// A boss on a cylinder's top face, its side a hair past the rim (1e-6, 1e-7), on it, or a
 /// hair inside: the union is the cylinder and the whole boss, which meet only in the top face.
-#[test]
-fn a_boss_a_hair_past_a_cylinders_rim_joins() {
+fn a_boss_a_hair_past_a_cylinders_rim_joins_cases(strict: bool) {
     let mut log = Log::default();
     for (r, h, br, bh) in [(5.0, 10.0, 1.2, 1.0), (0.5, 1000.0, 0.06, 0.1)] {
         for over in [1e-6, 1e-7, 0.0, -1e-6] {
@@ -458,7 +451,18 @@ fn a_boss_a_hair_past_a_cylinders_rim_joins() {
             }
         }
     }
-    log.expect(&[], false);
+    log.expect(&[], strict);
+}
+
+#[test]
+fn a_boss_a_hair_past_a_cylinders_rim_joins() {
+    a_boss_a_hair_past_a_cylinders_rim_joins_cases(false);
+}
+
+#[test]
+#[ignore = "BO-defect: every union ends in Defect(LooseSpan) (boss a hair past the rim) or Defect(Trace) (on or inside it)"]
+fn a_boss_a_hair_past_a_cylinders_rim_joins_whole() {
+    a_boss_a_hair_past_a_cylinders_rim_joins_cases(true);
 }
 
 /// `v` turned `angle` about the unit axis `k` (Rodrigues).
@@ -512,15 +516,14 @@ fn a_nearly_axial_bore_through_a_cylinder() {
         holds(&out, want, 1e-9, 0.0, "bore");
         assert_eq!(out.faces().len(), 4);
     }
-    log.expect(&[], false);
+    log.expect(&[], true);
 }
 
 /// #17098's numbers: a block with a bore of radius 4.5 along z, cut by a pocket 2 deep ending
 /// 1.5e-6 short of the block's end face, from the block's bottom to 0.005 above the bore's
 /// axis, its two sides tangent to the bore. The pocket takes its box less the bore's part of
 /// it, the disc below the chord `h` above its centre.
-#[test]
-fn a_pocket_tangent_to_a_bore_just_past_its_axis_cuts() {
+fn a_pocket_tangent_to_a_bore_just_past_its_axis_cuts_cases(strict: bool) {
     let (cx, cy, r) = (-26.724_830_725_384_454, 4.363_269_403_785_069, 4.5);
     let bottom = -2.311_730_596_423_852;
     let (x0, x1) = (-31.224_830_725_366_328, -22.224_830_725_456_723);
@@ -550,7 +553,18 @@ fn a_pocket_tangent_to_a_bore_just_past_its_axis_cuts() {
             "pocket",
         );
     }
-    log.expect(&[], false);
+    log.expect(&[], strict);
+}
+
+#[test]
+fn a_pocket_tangent_to_a_bore_just_past_its_axis_cuts() {
+    a_pocket_tangent_to_a_bore_just_past_its_axis_cuts_cases(false);
+}
+
+#[test]
+#[ignore = "BO-defect: the pocket cut ends in Defect(LooseSpan)"]
+fn a_pocket_tangent_to_a_bore_just_past_its_axis_cuts_whole() {
+    a_pocket_tangent_to_a_bore_just_past_its_axis_cuts_cases(true);
 }
 
 /// #16937: a block 40 x 20 x 60 less a hole of radius 8 about `(-20, -2)` touching its side
@@ -570,7 +584,7 @@ fn a_slot_across_a_hole_tangent_to_its_face_cuts() {
             holds(&out, want, 1e-9, 0.0, "slot");
         }
     }
-    log.expect(&[], false);
+    log.expect(&[], true);
 }
 
 /// The cone (or frustum) of radii `big`, `small` and height `h` lying on the plane `z = 0`
@@ -597,8 +611,7 @@ fn lying_cone(big: f64, small: f64, h: f64, turn: f64) -> Brep {
 /// A cone or frustum lying on a box's top face along a generator: the box less the cone is the
 /// box, the cone less the box is the cone, and the union is both, for seams on and off the
 /// touching line.
-#[test]
-fn a_cone_lying_on_a_face_along_a_generator_touches_it_along_that_line() {
+fn a_cone_lying_on_a_face_along_a_generator_touches_it_along_that_line_cases(strict: bool) {
     let mut log = Log::default();
     for (big, small, h, turn) in [
         (3.0_f64, 0.0_f64, 6.0_f64, 0.0_f64),
@@ -622,7 +635,26 @@ fn a_cone_lying_on_a_face_along_a_generator_touches_it_along_that_line() {
             }
         }
     }
-    log.expect(&[], false);
+    log.expect(&CONE_REFUSED, strict);
+}
+
+/// The unions refused today as non-manifold (the two solids share only the touching line):
+/// both seams on the line, and one placement off it. The other unions are answered.
+const CONE_REFUSED: [&str; 3] = [
+    "R 2 r 0 turn 61 union Union: non_manifold",
+    "R 3 r 0 turn 0 union Union: non_manifold",
+    "R 4 r 2 turn 0 union Union: non_manifold",
+];
+
+#[test]
+fn a_cone_lying_on_a_face_along_a_generator_touches_it_along_that_line() {
+    a_cone_lying_on_a_face_along_a_generator_touches_it_along_that_line_cases(false);
+}
+
+#[test]
+#[ignore = "BO-defect: the pointed cone turned 30 deg ends in Defect(Loops), turned 137 deg in Defect(LooseSection)"]
+fn a_cone_lying_on_a_face_along_a_generator_touches_it_along_that_line_whole() {
+    a_cone_lying_on_a_face_along_a_generator_touches_it_along_that_line_cases(true);
 }
 
 /// The circular segment of a circle of radius `r` beyond a chord `e` from its centre.
@@ -633,8 +665,7 @@ fn segment(r: f64, e: f64) -> f64 {
 /// #18639: a box whose face lies `d` (below the resolution) inside the wall of a cylinder of
 /// radius 1, or of radius 0.01 or 0.002, united in both orders: the union is both bodies, the
 /// overlap the segment of height `d` (under 3e-8).
-#[test]
-fn a_box_face_a_hair_inside_a_cylinder_wall_unites() {
+fn a_box_face_a_hair_inside_a_cylinder_wall_unites_cases(strict: bool) {
     let mut log = Log::default();
     for (r, d) in [
         (1.0, 1e-6),
@@ -653,7 +684,18 @@ fn a_box_face_a_hair_inside_a_cylinder_wall_unites() {
             }
         }
     }
-    log.expect(&[], false);
+    log.expect(&[], strict);
+}
+
+#[test]
+fn a_box_face_a_hair_inside_a_cylinder_wall_unites() {
+    a_box_face_a_hair_inside_a_cylinder_wall_unites_cases(false);
+}
+
+#[test]
+#[ignore = "BO-defect: every union ends in Defect(LooseSpan)"]
+fn a_box_face_a_hair_inside_a_cylinder_wall_unites_whole() {
+    a_box_face_a_hair_inside_a_cylinder_wall_unites_cases(true);
 }
 
 /// #21104: a cylinder of radius 5 and length 50 lying along a block's top face, axis along x,
@@ -680,7 +722,7 @@ fn a_cylinder_sunk_the_resolution_on_its_seam_unites() {
             holds(&u, want, 1e-9, 0.0, &label);
         }
     }
-    log.expect(&[], false);
+    log.expect(&[], true);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -726,8 +768,7 @@ fn arc_union(log: &mut Log, label: &str, c: [f64; 2], r: f64, deg: f64) {
 /// An arc tangent to the coplanar face `x = 10` at its start, an arc bowing 4e-5 or 1e-3 past
 /// it, and the reported placement of an arc grazing it (bowing 2.6e-7, below the resolution): each
 /// union is the closed form, the bow's segment kept.
-#[test]
-fn arcs_tangent_to_bowing_past_or_grazing_a_coplanar_box_face_join() {
+fn arcs_tangent_to_bowing_past_or_grazing_a_coplanar_box_face_join_cases(strict: bool) {
     let mut log = Log::default();
     arc_union(&mut log, "tangent", [5.0, 10.0], 5.0, 36.0);
     for b in [4e-5_f64, 1e-3] {
@@ -748,5 +789,16 @@ fn arcs_tangent_to_bowing_past_or_grazing_a_coplanar_box_face_join() {
         4.996_849_743_366_094,
         36.032_894_179_707_97,
     );
-    log.expect(&[], false);
+    log.expect(&[], strict);
+}
+
+#[test]
+fn arcs_tangent_to_bowing_past_or_grazing_a_coplanar_box_face_join() {
+    arcs_tangent_to_bowing_past_or_grazing_a_coplanar_box_face_join_cases(false);
+}
+
+#[test]
+#[ignore = "BO-defect: the grazing arc (bow 2.6e-7) ends in Defect(LooseSpan)"]
+fn arcs_tangent_to_bowing_past_or_grazing_a_coplanar_box_face_join_whole() {
+    arcs_tangent_to_bowing_past_or_grazing_a_coplanar_box_face_join_cases(true);
 }
