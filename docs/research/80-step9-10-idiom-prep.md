@@ -3439,3 +3439,69 @@ The scx-mass suite's wall times moved within the box's load noise (repeated runs
 2. The same centred form inside `scx_nurbs::NurbsCurve::jet_over` for its other callers.
 3. The tilted-bar round's contract still takes 4-6 s. It is not profiled, and the sliver bound (item 1) may be most of it.
 4. Power-form coefficient growth on spans far wider than the cell is untested at extreme scales.
+## OF7b as built (11-30)
+
+Two follow-ups to OF7's Open 1 and 3 and its cost line. Crates `scx-offset` (`sheets.rs`), `scx-mass` (new `closed.rs`, a hook in `enclose.rs`), `scx-surface` (`Cone::slope` made public).
+
+### Part 1: the edge image is proved, not sampled
+
+`certified_image` replaces the three-point line or circle and its nine-point check. The offset moves a point `x` of the source surface to `x + d n(x)`, so for each pair the image of a line or circle is again one, at the same parameter and over the same interval, built from the source curve and the image of its start point (the surface step's own, through the face's pcurve). The table:
+
+| surface | curve | image |
+|---|---|---|
+| plane | line, circle | translated by the start's move |
+| cylinder | ruling (parallel to the axis) | translated |
+| cone | ruling (through the apex) | translated (the normal is constant along a ruling) |
+| cylinder, cone, torus | circle about the axis | centre moved along the axis, radius changed, by the start's move in its meridian |
+| sphere | any circle | scaled about the centre by `\|start' - c\| / \|start - c\|` |
+| torus | meridian (tube) circle | scaled about its own centre |
+
+Every other pair is `EdgeImage::Off { surface, curve }` by name (the field `miss` is gone, there is no distance to report): a torus's Villarceau circle, a line on a sphere or torus, a circle off the axis. The structure tests (parallel, on the axis, through the apex, in a meridian plane, and that the start moved in its meridian) hold to `IMAGE` = 1e-9 of the curve's size. Ends of the new edge are the new curve's own points, so vertex and edge agree to the bit.
+
+**Decision: structure at 1e-9, not at the document's resolution.**
+- For: an image built from an idealised structure carries the idealisation's error into the sheet; at 1e-9 that is far below the document's 1e-5, so `exact_loops` and the stitch still decide the rest. It is as strict as the old nine-point check, so no body that used to move is refused now. It also gives a fixture: the body validity check lets an edge a hair off its surface through (a gap within 1e-5), and 1e-7 rad of tilt is above 1e-9, so the refusal is reachable on a finished body.
+- Against: a boolean's circle edge that is 1e-8 off its cylinder's axis is refused although the document would call it coincident. The document's resolution would take it and bake its 1e-5 into the sheet.
+- Adversarial check: nothing in the workspace's bodies is that far off (every `scx-make` primitive is exact to rounding, and the 9 offset_sheets tests, the offset_executive ones and the cone and torus closed forms all pass), and a refusal is typed and names the pair. Open: take the structure tolerance from the document if a caller needs it.
+
+**Fixtures for `Off`.** The only valid edges of an analytic face whose offset is no line or circle are a torus's Villarceau circles; no fixture builds one (a torus face cut by one needs a non-contractible loop). The tests are (1) `an_edge_whose_image_is_no_circle_is_refused_by_name`: a cylinder's and a cone's rim circle tilted by 1e-7 rad (the body still finishes, the rim's gap is 1e-6 under the resolution 1e-5) is refused with `Off { surface: "cylinder" | "cone", curve: "circle" }` through `offset_sheets`, and the same faces untilted, and a tilted face at distance 0 (copied, not moved), succeed; (2) unit tests of `certified_image`: a torus meridian at azimuth 0.7 comes out as the circle of radius `r + d` about the same centre and its points lie on the offset torus to 1e-11, a sphere's small circle on the sphere of radius `R + d`, and a line on a sphere and a slanted circle on a torus are `Off` by kind.
+
+**Sources.** The surface step's own forms (`scx-offset::surface`), the parametrisations in `scx-surface`; closed forms of offset surfaces of quadrics and tori (every text on offsets of surfaces of revolution: the offset of a circle on a surface of revolution about its axis is a circle). No other kernel's code was read.
+
+### Part 2: `outward` on an analytic body
+
+**Profile first.** `scx_mass::outward` of a ball took 33 ms (release, best of 5): 220 cells and 40 596 work units to reach a sign, 130 of the cells over the pole trim `v = const` (the piece whose span is the whole sphere), at order 8, split down to a depth of 6, each at 0.14 ms. The width at which the sign is decided is already the first that excludes zero (`run(|x| x.lo > 0.0 || x.hi < 0.0)`), so deciding earlier has nothing to gain: the cost is the interval Taylor series over the whole span, which is as wide as the surface and splits for its dependency blow-up, not for the answer. A torus took 51 ms (64 640 units), the cylinder 1.4 ms, the cone 2.0 ms, a block 0.36 ms.
+
+**What it is.** A span cell whose trim is a straight iso-`v` path (a `Segment`, a `Line`, or an `AngleLine` along `u` at rate zero) on a sphere, cylinder, cone or torus is the integral of the enclosure's integrand `-(S_z - z0)(S_u x S_v)_z` over a rectangle of the surface's own `(u, v)` (Green's theorem in the cell's own variables: `Phi_t x Phi_s = u'(t)(b - a)(S_u x S_v)` between two constant `v`). For these four kinds the integrand is `g0(v) + g1(v) A(u) + g2(v) A(u)^2` with `A = a cos u + b sin u` and `a, b, c` the world `z` components of the frame's axes (`c` times the sense), so its primitive `P = u G0 + A1 G1 + A2 G2` is closed (`A1 = a sin u - b cos u`, `A2 = (a^2 + b^2) u / 2 + (a^2 - b^2) sin 2u / 4 + a b sin^2 u`, the `G_i` the integrals of the `g_i`, tabulated per kind in `closed.rs`) and the rectangle is four corners in `Ivl`, with no remainder: the cell is exact and never splits (`depth = MAX_DEPTH`, `rem = 0`). The corners are put in the angles the formulas use through the surface's own rational quarter arcs (`2 atan(tau)` on arc `k`, `scx-curve`'s `Arcs`), or, on an angle line, the line's own `start + s t`; the sense multiplies `P` by `-1`; a cell on any other trim (a circle in a plane's uv, a NURBS pcurve, a slanted line) takes the old path unchanged, as does every other surface kind. Rounding: arc angles are padded by `8 eps` (the arcs' own rounded `tan(pi/8)` and the break), and `Cone::slope` is made public to read the stored slope the surface evaluates with.
+
+**Decision: a closed form inside the enclosure's cell, not a separate fast sign.**
+- For: the gap strips, caps, balance check and the sum stay the engine's, so the result is the same enclosure (rigorous, refinable to any width) and every existing guarantee holds; nothing new to trust but the primitive, which the unit test checks.
+- Against: only iso-`v` trims on four kinds benefit; a plane cap with a circular trim (a cylinder's and cone's caps) still runs the Taylor series. A separate closed-form body volume would be faster still (`O(faces)`) but would have to re-prove the gaps and refuse every other shape itself.
+- Adversarial check (the alternative of deciding the sign from the topmost point's normal is cheaper but trusts the shell to be embedded, which the stitch does not prove): the primitive is checked against a Simpson quadrature of the surface's own jet, cut at the arc breaks, to 2e-8 for sphere, cylinder, cone (widening and narrowing) and torus, at a rotated and offset frame, both senses, four rectangles including a backward range and a wrapped one; every `scx-mass` closed-form test (110) passes, among them `every_kind_holds_its_closed_form` and `every_kind_holds_at_random_frames`; the difftest `t_mass` against the pin passes.
+
+**Work and time (release, best of 5, one machine).**
+
+| case | before: ms / work | after: ms / work |
+|---|---|---|
+| `outward` ball | 33.4 / 40 596 | 1.0 / 1 656 |
+| `outward` torus | 50.7 / 64 640 | 1.65 / 2 160 |
+| `outward` cone (wall, base cap, apex) | 1.96 / 6 852 | 1.65 / 5 188 |
+| `outward` cylinder | 1.42 / 5 908 | 1.8 / 5 908 (no iso-`v` curved trim to close: its rims are on plane caps; noise) |
+| `outward` block | 0.36 / 2 328 | 0.47 / 2 328 (unchanged path) |
+| `enclose_volume` ball to width 1 | 911 cells, [4188.316, 4189.309] | 55 cells, [4188.345, 4189.235] (the true 4188.790) |
+| `offset_sheets` ball (+2) | 16.5 ms | 0.65 ms |
+| `offset_sheets` torus (+2) | 25.7 ms | 0.68 ms |
+| `offset_sheets` cylinder wall, block top | 13 µs, 7 µs | 13 µs, 7 µs |
+| `scx-mass` nextest (109 tests before, 110 after: one new) | 17.1 s (`widths_fall_to_the_floor` 17.1 s) | 5.0 s (5.0 s) |
+
+Added work on existing paths: one `match` per span cell on the trim's and the surface's kind, ahead of the series; cells on other trims pay it and nothing else.
+
+**Tests added.** `scx-mass`: `closed::tests::rectangle_integrals_match_quadrature`. `scx-offset`: `an_edge_whose_image_is_no_circle_is_refused_by_name`, `a_torus_meridian_scales_about_its_centre`, `a_sphere_circle_scales_and_the_rest_are_off_by_name`. None removed.
+
+**Checks.** `cargo fmt --check`, clippy `-D warnings` on `scx-mass`, `scx-offset`, `scx-surface` (`--all-targets`), `xtask lint`, nextest `scx-mass` (110), `scx-offset` lib and `offset_sheets`, `scx-stitch`, difftest `t_mass`. wasm check not run: `scx-num`, `scx-algo` and `scx-nurbs` are untouched.
+
+**Found.** `scx-offset`'s `offset_executive::a_sphere_past_its_radius_collapses_and_its_seam_is_typed` fails on main `e6edff5e` before this change (the offset of a ball by 2 now succeeds where the test expects `ReplaceUnsupported::Seam`); not touched here.
+
+**Open.**
+1. A plane face bounded by a circle (a cylinder's or cone's caps) is still on the Taylor path: a closed form for a plane over a circle trim is the same shape (`g` in one variable, the angle linear) and would take the cylinder's `outward` from 1.8 ms to about 0.5.
+2. Slanted trims on these kinds (a cylinder cut by a plane, a torus by a plane) are not iso-`v`: they stay on the series.
+3. The structure tolerance of `certified_image` from the document's resolution, if a caller meets a coincident-but-not-exact edge.
