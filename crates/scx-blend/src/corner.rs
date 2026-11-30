@@ -1300,7 +1300,7 @@ pub(crate) struct Contact {
 }
 
 /// A face end at the corner: chain, run, end.
-type At = (usize, usize, usize);
+pub(crate) type At = (usize, usize, usize);
 
 /// The face ends at vertex `v`, in chain and run order.
 fn ends_at(all: &[Vec<BlendFace>], v: VertexId) -> Vec<At> {
@@ -1990,4 +1990,63 @@ fn suitcase_ball(
         like,
         contacts: vec![contact],
     })
+}
+
+/// Solves a setback corner at `v` (row `BL14d`) on its `hole`: each round's rails trimmed at
+/// its section's plane (through the ball's centre, square to the edge), each rail end checked
+/// against the section's end on its face within `reach`, and the face's end at `v` the
+/// section arc as rib `slot` `i` (section `i`'s round). Gives each section's face end, in
+/// the hole's loop order.
+pub(crate) fn setback(
+    body: &Brep,
+    all: &mut [Vec<BlendFace>],
+    v: VertexId,
+    hole: &crate::SetbackHole,
+    reach: f64,
+    res: Resolution,
+) -> Result<Vec<At>, CornerError> {
+    let at = ends_at(all, v);
+    if at.len() != hole.sections.len() {
+        return Err(CornerError::Faces);
+    }
+    let mut out = Vec::with_capacity(at.len());
+    for (slot, section) in hole.sections.iter().enumerate() {
+        let x = *at
+            .iter()
+            .find(|x| {
+                all.get(x.0)
+                    .and_then(|f| f.get(x.1))
+                    .is_some_and(|f| f.edge == section.edge)
+            })
+            .ok_or(CornerError::Faces)?;
+        let Curve::Circle(circle) = &section.curve else {
+            return Err(CornerError::Shape);
+        };
+        let (q, n) = (circle.frame().origin(), circle.frame().z().as_vec());
+        let f = face_at(all, x)?;
+        let (surface, edge) = (f.surface.clone(), f.edge);
+        for r in &mut f.rails {
+            let p = trim_rail(body, &surface, r, x.2, q, n, res, edge)?;
+            let want = section
+                .faces
+                .iter()
+                .zip(section.ends)
+                .find_map(|(g, e)| (*g == r.face).then_some(e))
+                .ok_or(CornerError::Faces)?;
+            let gap = (p - want).length();
+            if !(gap <= reach) {
+                return Err(CornerError::Apart { gap });
+            }
+        }
+        let rib = rib_on(f, &section.curve, section.over, res)?;
+        if let Some(end) = f.ends.get_mut(x.2) {
+            *end = FaceEnd::Rounded {
+                vertex: v,
+                slot,
+                rib,
+            };
+        }
+        out.push(x);
+    }
+    Ok(out)
 }

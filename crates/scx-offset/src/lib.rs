@@ -20,6 +20,7 @@ mod blends;
 mod error;
 mod faces;
 mod join;
+mod meets;
 mod net;
 mod outline;
 mod planar;
@@ -31,7 +32,7 @@ mod surface;
 mod thicken;
 
 pub use error::{
-    BlendWhy, JoinWhy, OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError,
+    BlendWhy, JoinWhy, NetWhy, OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError,
     OffsetUnsupported, Part, SheetWhy, ShellWhy,
 };
 pub use faces::{FaceOffset, offset_surfaces};
