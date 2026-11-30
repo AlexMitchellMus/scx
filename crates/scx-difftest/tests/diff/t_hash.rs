@@ -152,7 +152,7 @@ diff!(
                     );
                     let hit = v.map_point_to_voxel(p);
                     let mut ints = vec![v.map_indices_to_voxel_index(ix, iy, iz)];
-                    let mut nums = Vec::new();
+                    let mut nums = vec![p.x, p.y, p.z];
                     if let Some(b) = m::ht_voxel_bbox(&v, i) {
                         let (lo, hi) = (b.min(), b.max());
                         nums.extend([lo.x, lo.y, lo.z, hi.x, hi.y, hi.z]);

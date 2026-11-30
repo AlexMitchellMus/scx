@@ -1140,18 +1140,48 @@ pub fn e3_line_hit_count() -> PinDefect<([f64; 6], V, V), Option<scx_num::Result
 /// One operation's record in `t_hash::ht_voxels`: kind, integers, numbers, error text.
 type VoxelRec = (usize, Vec<usize>, Vec<f64>, Option<String>);
 
-/// The voxel model over a box that reaches the end of the `f64` range: the voxel grid's
-/// ends `min + i * step` round past it. The pin stores those ends as infinity (the last
-/// voxel of the box itself among them); an extent's ends are finite in scx, so its last
-/// voxel closes on the box's max and a voxel past the counts with an end past the range has
-/// no box. The check holds scx to finite numbers throughout.
+/// The voxel model, where scx and the pin disagree for one of two reasons (each checked
+/// against its truth, whichever applies).
+///
+/// A box that reaches the end of the `f64` range: the voxel grid's ends `min + i * step`
+/// round past it. The pin stores those ends as infinity (the last voxel of the box itself among
+/// them); an extent's ends are finite in scx, so its last voxel closes on the box's max and a
+/// voxel past the counts with an end past the range has no box. The check holds scx to finite
+/// numbers throughout.
+///
+/// A point before the box's near side (TV14b, 83 section 9): the pin casts the negative
+/// position to `unsigned long` (undefined; the reference build wraps it to a huge index) and
+/// puts the point in the last voxel of that axis; the true voxel is the first. The box's near
+/// corner is the origin, and a kind-4 record starts its numbers with the point, so the check
+/// holds scx to index 0 on every axis where the point is negative.
 pub fn ht_voxels() -> PinDefect<(usize, [f64; 3], f64), Vec<VoxelRec>> {
     PinDefect {
-        reason: "the pin's voxel boxes at the end of the f64 range have infinite ends",
-        applies: Applies::Inputs(|(_, _, scale)| scale.abs() > f64::MAX / 4.0),
-        check: |_, r| match r.iter().flat_map(|rec| &rec.2).find(|x| !x.is_finite()) {
-            None => Ok(()),
-            Some(x) => Err(format!("scx records {x}")),
+        reason: "the pin's voxel boxes at the end of the f64 range have infinite ends, and it maps a point before the box to the last voxel",
+        applies: Applies::Disagreeing,
+        check: |_, r| {
+            for rec in r {
+                let (kind, ints, nums, err) = rec;
+                // A kind-4 record's first three numbers are the queried point.
+                let boxes = if *kind == 4 { &nums[3..] } else { &nums[..] };
+                if let Some(x) = boxes.iter().find(|x| !x.is_finite()) {
+                    return Err(format!("scx records {x}"));
+                }
+                if *kind == 4 {
+                    let hit_len = ints.len() - 1 - if err.is_none() { 3 } else { 0 };
+                    if hit_len == 4 {
+                        for a in 0..3 {
+                            if nums[a] < 0.0 && ints[2 + a] != 0 {
+                                return Err(format!(
+                                    "scx maps the point {:?} to voxel {} on axis {a}, not 0",
+                                    &nums[..3],
+                                    ints[2 + a]
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
         },
     }
 }

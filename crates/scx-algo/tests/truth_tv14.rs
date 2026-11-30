@@ -57,11 +57,10 @@ fn a_points_voxel_is_its_cell_and_the_cells_box_is_that_cell() {
 }
 
 /// A point before the near side of the box is in the boundary voxel on that side, as the doc of
-/// `map_point_to_voxel` says: `(-5, 2, 1/2)` is in voxel `(0, 3, 2)`. It is placed in voxel `3`
-/// along x: `ulong_from_f64` reproduces the C++ cast of a negative double to `unsigned long`
-/// (undefined; the reference build wraps to a huge index, then clamped to the last voxel).
+/// `map_point_to_voxel` says: `(-5, 2, 1/2)` is in voxel `(0, 3, 2)`. Upstream cast the
+/// negative position to `unsigned long` (undefined; the reference build wrapped it to the last
+/// voxel); the position is now clamped per axis.
 #[test]
-#[ignore = "defect: a point before the box's near side maps to the last voxel on that axis, not the first (hash_table.rs ulong_from_f64 reproduces the C++ negative-to-unsigned cast)"]
 fn a_point_before_the_box_is_in_the_first_voxel() {
     let bbox = Extent3d::from_bounds(0.0, 0.0, 0.0, 1.0, 1.0, 1.0).unwrap();
     let grid = ObjsInVoxels::<u32>::new(4, 4, 4, Some(&bbox), 8).unwrap();
