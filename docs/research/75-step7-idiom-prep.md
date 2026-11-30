@@ -967,6 +967,7 @@ names each new Cargo dependency; each must be legal under layers.txt after LY2.
 | BO28 | boolean | Box-disjoint composition for many tools (66 §11.2): tools whose boxes miss each other and every other tool's are set aside and applied as one combined cut with no tool-tool intersection, the rest go through BO11/BO12; a pattern of 1,000 separated holes must cost close to linear (from the 11-30 gist review) | BO11, BO12 | — | Opus |
 | BO29 | boolean | `scx_boolean` fails on a cone minus an off-axis cylinder and on the ringed countersink blocks (5 PR2 offset operands, 81 §61) | PR2 | — | Opus |
 | BO30 | boolean | A drum (cylinder, centre bore, eight radial holes) by successive subtraction: radial through-holes fail the first subtraction as `Defect(LooseSection)`; blind holes run more than 6 minutes with no answer under a 1e9 budget (uncharged work). Find the loose section; charge or bound the blind-hole work (found writing the README renders, 11-30) | README | — | Opus |
+| BO31 | boolean | A through hole whose flat end touches the bore along a line (its start on the bore's tangent plane) is subtracted into a body that breaks the contract (`NonManifoldEdge`, 4 fins) instead of a `NonManifold` refusal (found in BO30, 11-30) | BO30 | — | Opus |
 | BR11 | brep | Draft methods merging faces on one surface across an edge and edges on one curve at a free vertex, with a protected-edge set; called by the Boolean's build stage | — | — | Sonnet |
 | SF1 | surface | Curves projected along a direction and dropped along the normal onto a surface (`project_curves`, `drop_curves`): closed forms now (a line or circle onto a plane, a line onto a cylinder or cone along its axis), the fitter for the rest. Home: `scx-surface`, because the map is curve against surface with no view and no topology; the restriction to a face's trim is `scx-bodyq`'s existing curve-onto-body projection (01 row for bodyq). Not `scx-hlr`, whose projections are view-dependent visibility | general curves wait on the fitter | — | Opus |
 | DT4 | difftest | The step-7 outcome difftest: t_slice widened to every step-7 entry and constructor, each side judged against truth, pin defects in `pin_defects.rs`, work rows in `slice_work.txt` | BO11, MK4 (first rows); grows with each task | — | Sonnet |
@@ -9352,3 +9353,73 @@ boxes all meet pays the x-sweep only (tested bit- and work-equal to the fold).
   thousands of holes.
 - Build is the next superlinear stage on hole grids (about 70 ms at n = 48).
 - Lineage over the composed tools is the fold's (BO11); BO12 `merge` callers do not compose.
+
+## BO30 as built (11-30)
+
+**Case.** A drum (outer radius 30, height 20, bore 8) cut by eight radial holes of radius 3 at
+mid-height, bore first then the holes one at a time under a 1e9 budget, through holes (from inside
+the bore out past the wall) and blind holes (depth 12 from the outside). The README's scene was
+dropped unrecorded, so the scene was rebuilt and swept: hole seam angle about its axis (0, 30, 45,
+90, 137 and random), the holes' phase from the drum's seam (0, 7, 10, 22.5 and random), holes first
+or bore first, bore flush or past the caps, holes pointing in or out, and 128 random drums (outer
+15-50, bore, hole, height, depth all varied, including holes that overlap each other, holes touching
+both caps, and blind ends at or near the bore).
+
+**(a) Cause.** `Answer::traced` (faceface.rs) closes a traced arc into a loop when it comes back to
+its own start: both ends on the boxes' rims at one point (before the seam-node joins), a seam node
+met by its own start, or a seam node and a rim at one point (73 §27). A hole whose seam lies
+anywhere but through the drum's seam point makes a fourth shape: the section loop crosses the drum's
+seam twice (two seam nodes) and the hole's once (the rims), at three different points. The tracer
+returns two arcs, rim to node and node to node to rim; the node joins make one arc whose two ends are
+rims at one point, and no rule closed it. Stage 4 cut it at the merged points as an open curve and
+the piece across its start ended at no point: `Defect(LooseSection)`. Seam 0 always built because the
+hole's seam then passes through the drum's seam point on the section (the node-and-rim rule). The
+same shape on the bore gave `LooseSection { faces: [6, 0] }` for phases off the drum's seam.
+
+**Fix.** The last closing rule now takes any arc whose two ends are each a seam/pole node or a rim
+and meet in space within the resolution's `approx`: in space it is a loop, closed as the other rules
+close it, and stage 4 cuts it at its merged points as any closed curve. One condition widened in one
+loop; no new path. Decision, For: one rule for every way a loop's ends can land on seams (it already
+held for rim-rim before joins and node-rim after); the test is the same point test the other rules
+use. Against: an arc from one node to a different node at one point would also close; two distinct
+seam nodes at one point are one point of the curve, so closing it is right. Adversarial check: an
+arc that truly ends (a crossing, an unjoined pole) is not a node end (`joins` filters node kinds) and
+keeps its ends; an open arc whose ends are on rims far apart fails the point test. Sources: the three closing rules already
+here (73 §27, 75 §13.85d), of which this is the missing case; the pin was not consulted for it
+(a consistency fix, not a design choice).
+
+**(b).** Not reproduced on aa5291d3. Every swept drum answers in seconds: before the fix the blind
+drums with a seam off the drum's are refused at the first cut in about 25 ms (the same LooseSection);
+after it they build, 40-60 ms a cut (release), and every drum in the sweep built or was refused by
+name within 12 s including the 1e-10 volume. The budget answers at once when small (1e3: Exhausted
+in 4.7 ms; 1e4: 8 ms; 1e5 and above builds). No uncharged loop showed, so nothing was profiled; the
+README scene's exact frames are unknown. Named refusals seen: `NonManifold` where holes touch both
+caps (`h = 2a`, true) or a blind end touches the bore (`depth = R - b`, true), and once
+`Unsupported(Nurbs)` where neighbouring holes overlap at the bore (R 29.7, bore 8.2, hole 3.8).
+
+**Times (release, one cut).** Through drum, seam 90: refused at cut 1 in 24 ms before, built 8 cuts
+in 0.10-0.20 s each after. Blind drum, seam 90: refused in 26 ms before, 40-60 ms a cut after.
+
+**Truth.** The drum's volume is the annulus less eight hole shares, each
+`integral 2 a^2 cos^2 t (sqrt(R^2 - a^2 sin^2 t) - in) dt` (`in` the bore `sqrt(b^2 - y^2)` or the
+blind end `s`), a periodic analytic integrand the trapezoid rule gives to rounding (256 nodes). Built
+volumes (scx-mass at 1e-10) against it: through 47527.24537454235 (all seam/phase variants within
+3e-15 relative), blind 49821.58605163937 (within 3e-16); the tests ask 1e-9 and the final body passes
+`scx_check::contract`.
+
+**Bug found (not fixed, new row BO31).** A through hole whose flat start lies exactly on the bore's
+tangent plane (start 8 on bore 8, the hole's end disc touching the bore along a line) is subtracted
+into a body that breaks the contract (`NonManifoldEdge`, 4 fins) instead of being refused
+`NonManifold`; the next cut refuses. Pre-existing (same on aa5291d3 without this fix).
+
+**Added work.** The closing loop already visits every traced arc; the change adds two curve point
+evaluations for an arc whose ends are both rims or nodes, not already closed (before: only node+rim
+arcs). Bounded by two evaluations per such arc against the march that made it (hundreds of points);
+on the existing boolean and difftest cases see the check lines below.
+
+**Tests.** New `scx-boolean/tests/drum.rs`: `a_drum_with_radial_through_holes_is_its_closed_form`
+(30/20/8/3 seam 90; 26/17/7/2.5 phase 10 seam 137), `a_drum_with_blind_radial_holes_is_its_closed_form`
+(30/20/8/3 depth 12 seam 90). Removed or weakened: none.
+
+**Open.** BO30(b) as reported (over 6 minutes) is unreproduced: if the README scene is recovered, run
+it under perf. BO31.
