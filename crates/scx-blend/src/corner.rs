@@ -15,7 +15,11 @@
 //! mixed-convexity corner names the concave-first order the fill falls back on
 //! ([`Fallback::ConcaveFirst`]). A corner another row builds without a setback is
 //! [`CornerRoute::Unsupported`] with that row (`BL10`: ends that run out or meet a smooth
-//! edge; `BL12`: a cliff).
+//! edge; `BL12`: a cliff; `BL15`: a chord's or a chamfer's mitre or facet). A corner where a
+//! round sized by a law or a chord width ([`SetbackWhy::SizeNotRadius`]) or a Smooth or Conic
+//! round ([`SetbackWhy::Section`]) meets is the vertex blend's: a law's rail tilts by its
+//! slope and its surface is the net's, so no sphere or bisector plane meets it tangentially
+//! (research 80 `BL17c`).
 //!
 //! **Setbacks.** For a corner of plane rounds on line edges, each round's rail lies
 //! `r cot(φ/2)` into each face (`φ` the wedge the round sits in). On a face between round `i`
@@ -24,6 +28,14 @@
 //! `(rail_j + rail_i cos θ) / sin θ`; the default is `max(1.5 r, least + r/4)`, the
 //! distances measured on the app's three-edge corners (research 80, `BL21`). An asked
 //! [`SetBack`] overrides the default and is refused below the least.
+//!
+//! Any size the trace takes has rails at the wedge (`BL17c`): a ball's `r cot(φ/2)` (any
+//! section of radius `r`), a chord width's `w / 2 sin(φ/2)`, a chamfer's own setbacks per
+//! face. A linear law's rail is a straight line `ρ(x) = α + β x` in each face, and the rails
+//! of `i` and `j` meet where `x (sin θ - β_i cos θ - β_j cos θ - β_i β_j sin θ) =
+//! α_j + α_i cos θ + β_j α_i sin θ`, closed form; rails that run apart never clear
+//! ([`SetbackError::NeverClears`]), and a law that is not linear has no straight rail
+//! ([`SetbackError::LawNotLinear`]). The default's `r` is the round's radius at the vertex.
 
 // `!(x <= bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
@@ -38,9 +50,10 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::blend::{ExactRound, Section};
+use scx_surface::blend::{ExactRound, Measure, Section};
 use scx_surface::{PcurveError, Sphere, Surface, pcurve_of};
 
+use crate::size::{Size, SizeError};
 use crate::{
     Bend, BlendAsk, BlendFace, Corner, CornerKind, EndKind, FaceEnd, FaceRail, JoinKind, Plan, Rib,
 };
@@ -87,6 +100,13 @@ pub enum SetbackWhy {
     MixedConvexity,
     /// The end face does not cut both rails: the round's end needs a cap.
     CapNeedsFill,
+    /// A round's size is not one radius: a chord width, or a law varying along the edge
+    /// (research 80 `BL17c`). Its rail tilts or its radius follows the wedge, so neither the
+    /// sphere nor the mitre's bisector plane meets it tangentially.
+    SizeNotRadius,
+    /// A round's section is not a circle (Smooth or Conic): its surface is the net's, with
+    /// no closed form for a sphere or a plane to meet (research 80 `BL17c`).
+    Section,
 }
 
 /// What the vertex blend falls back on where it refuses a corner.
@@ -173,9 +193,21 @@ pub fn classify(
     };
     // the closed forms' conditions, in the order they are refused
     let closed = |event: CornerEvent, sharp: usize| {
-        if !blended.iter().all(|&e| ball_round(plan, asks, e)) {
-            // the mitre and the ball are a ball's: a chord's or a chamfer's corner is BL17's
-            CornerRoute::Unsupported { event, row: "BL17" }
+        let ask = |e: EdgeId| ask_of(plan, asks, e);
+        if blended
+            .iter()
+            .any(|&e| ask(e).is_none_or(|a| a.section == Section::Chord))
+        {
+            // the mitre and the ball are a ball's: a chord's or a chamfer's corner (a mitre
+            // or a facet) is row BL15's
+            CornerRoute::Unsupported { event, row: "BL15" }
+        } else if blended
+            .iter()
+            .any(|&e| ask(e).is_some_and(|a| a.size.radius().is_none()))
+        {
+            via(event, SetbackWhy::SizeNotRadius)
+        } else if !blended.iter().all(|&e| ball_round(plan, asks, e)) {
+            via(event, SetbackWhy::Section)
         } else if blended.iter().any(|&e| opts.asked(e, v).is_some()) {
             via(event, SetbackWhy::AskedSetback)
         } else if !equal_sizes(plan, asks, blended) {
@@ -243,11 +275,14 @@ fn bend_of(plan: &Plan, e: EdgeId) -> Option<Bend> {
     planned_of(plan, e).map(crate::Planned::bend)
 }
 
+/// The ask that blends `e`.
+fn ask_of<'a>(plan: &Plan, asks: &'a [BlendAsk], e: EdgeId) -> Option<&'a BlendAsk> {
+    planned_of(plan, e).and_then(|c| asks.get(c.ask()))
+}
+
 /// The ball's radius of the ask that blends `e`; `None` for a size that is not a ball's.
 fn size_of(plan: &Plan, asks: &[BlendAsk], e: EdgeId) -> Option<Length> {
-    planned_of(plan, e)
-        .and_then(|c| asks.get(c.ask()))
-        .and_then(|a| a.size.radius())
+    ask_of(plan, asks, e).and_then(|a| a.size.radius())
 }
 
 /// Whether `e` is blended by a ball's circular round, the only one the closed corners take.
@@ -344,6 +379,27 @@ pub enum SetbackError {
         /// The least.
         least: Length,
     },
+    /// The round's size gives no rail at the corner's wedge.
+    Size {
+        /// The edge.
+        edge: EdgeId,
+        /// Why.
+        cause: SizeError,
+    },
+    /// The round's law is not linear along the edge, so its rail is no straight line and
+    /// the least has no closed form (research 80 `BL17c`, Open).
+    LawNotLinear {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// The round's section never clears the rail of the edge beside it: the rails run
+    /// apart along the edges.
+    NeverClears {
+        /// The round's edge.
+        edge: EdgeId,
+        /// The edge beside it.
+        beside: EdgeId,
+    },
 }
 
 impl SetbackError {
@@ -351,7 +407,8 @@ impl SetbackError {
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::TooShort { .. } => ErrorKind::Refused,
+            Self::TooShort { .. } | Self::NeverClears { .. } => ErrorKind::Refused,
+            Self::Size { cause, .. } => cause.kind(),
             _ => ErrorKind::Unsupported,
         }
     }
@@ -372,11 +429,28 @@ impl fmt::Display for SetbackError {
                 "the setback asked along edge {edge:?} is under the least, {} mm",
                 least.mm()
             ),
+            Self::Size { edge, cause } => {
+                write!(f, "the size along edge {edge:?} gives no rail: {cause}")
+            }
+            Self::LawNotLinear { edge } => {
+                write!(f, "the law along edge {edge:?} is not linear")
+            }
+            Self::NeverClears { edge, beside } => write!(
+                f,
+                "the round along edge {edge:?} never clears the rail of edge {beside:?}"
+            ),
         }
     }
 }
 
-impl std::error::Error for SetbackError {}
+impl std::error::Error for SetbackError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Size { cause, .. } => Some(cause),
+            _ => None,
+        }
+    }
+}
 
 /// The unit direction of line edge `e` away from its end `v`, and its faces.
 fn away(body: &Brep, e: EdgeId, v: VertexId) -> Result<(Vec3, [FaceId; 2]), SetbackError> {
@@ -441,13 +515,18 @@ pub fn setbacks(
         .vertex(v)
         .map(scx_brep::Vertex::point)
         .ok_or(SetbackError::NoVertex { vertex: v })?;
-    // the rail distance of edge `e` from its edge, into either face: zero for a sharp edge
-    let rail = |e: EdgeId| -> Result<f64, SetbackError> {
-        if !blended.contains(&e) {
-            return Ok(0.0);
-        }
-        let r = size_of(plan, asks, e).ok_or(SetbackError::NoSize { edge: e })?;
+    // each edge's rails at `v`: per face (fin order), the rail's distance from the edge
+    // `x` along it as `alpha + beta x`, and the round's radius at `v`; zero for a sharp edge
+    let rails = |e: EdgeId| -> Result<Rails, SetbackError> {
         let (a, faces) = away(body, e, v)?;
+        if !blended.contains(&e) {
+            return Ok(Rails {
+                faces,
+                line: [[0.0; 2]; 2],
+                radius: 0.0,
+            });
+        }
+        let ask = ask_of(plan, asks, e).ok_or(SetbackError::NoSize { edge: e })?;
         let mut w = [Vec3::new(0.0, 0.0, 0.0); 2];
         for (slot, face) in w.iter_mut().zip(faces) {
             let (b, _) = away(body, beside(body, face, e, v)?, v)?;
@@ -457,16 +536,15 @@ pub fn setbacks(
                 .as_vec();
         }
         let phi = fmath::acos(w[0].dot(w[1]).clamp(-1.0, 1.0));
-        Ok(r.mm() / fmath::tan(0.5 * phi))
+        rails_of(body, e, v, ask, faces, phi)
     };
     let mut out = Vec::with_capacity(blended.len());
     for &e in blended {
-        let r = size_of(plan, asks, e).ok_or(SetbackError::NoSize { edge: e })?;
         let (a, faces) = away(body, e, v)?;
-        let mine = rail(e)?;
+        let mine = rails(e)?;
         let mut least = 0.0_f64;
         let mut into = [Vec3::new(0.0, 0.0, 0.0); 2];
-        for (slot, face) in into.iter_mut().zip(faces) {
+        for ((slot, face), [ai, bi]) in into.iter_mut().zip(faces).zip(mine.line) {
             if !body
                 .face(face)
                 .is_some_and(|x| matches!(x.surface(), Surface::Plane(_)))
@@ -480,13 +558,24 @@ pub fn setbacks(
             if !(sin > 1e-9) {
                 return Err(SetbackError::FaceCorner { face });
             }
-            least = least.max((rail(j)? + mine * cos) / sin);
+            // the rail of `e` meets the rail of `j` on this face where
+            // `x sin - rho_e(x) cos = rho_j(y)`, `y = x cos + rho_e(x) sin` along `j`:
+            // linear in `x`, the constant rails' `(rho_j + rho_e cos) / sin`
+            let theirs = rails(j)?;
+            let [aj, bj] = theirs.on(face).ok_or(SetbackError::FaceCorner { face })?;
+            let slope = sin - bi * cos - bj * cos - bj * bi * sin;
+            let reach = aj + ai * cos + bj * ai * sin;
+            if !(slope > 1e-12) {
+                return Err(SetbackError::NeverClears { edge: e, beside: j });
+            }
+            least = least.max(reach / slope);
             *slot = (b - a * cos)
                 .normalized()
                 .ok_or(SetbackError::FaceCorner { face })?
                 .as_vec();
         }
-        let default = (1.5 * r.mm()).max(least + 0.25 * r.mm());
+        let r = mine.radius;
+        let default = (1.5 * r).max(least + 0.25 * r);
         let chosen = match opts.asked(e, v) {
             Some(d) if !(d.mm() >= least * (1.0 - 1e-12)) => {
                 return Err(SetbackError::TooShort {
@@ -498,16 +587,118 @@ pub fn setbacks(
             None => default,
         };
         let foot = at + a * chosen;
+        let [p0, p1] = [0, 1].map(|k| {
+            let [al, be] = mine.line.get(k).copied().unwrap_or([0.0; 2]);
+            foot + into.get(k).copied().unwrap_or(a) * (al + be * chosen)
+        });
         out.push(EdgeSetback {
             edge: e,
             least: Length::from_mm(least),
             default: Length::from_mm(default),
             chosen: Length::from_mm(chosen),
             faces,
-            section: into.map(|w| foot + w * mine),
+            section: [p0, p1],
         });
     }
     Ok(out)
+}
+
+/// An edge's rails at a corner: on each face (fin order) the rail's distance from the edge
+/// at `x` along it from the vertex, `alpha + beta x`, and the round's radius at the vertex
+/// (the default setback's scale).
+struct Rails {
+    faces: [FaceId; 2],
+    line: [[f64; 2]; 2],
+    radius: f64,
+}
+
+impl Rails {
+    /// The rail on `face`.
+    fn on(&self, face: FaceId) -> Option<[f64; 2]> {
+        self.faces
+            .iter()
+            .zip(self.line)
+            .find_map(|(f, l)| (*f == face).then_some(l))
+    }
+}
+
+/// The rails of round `e` (asked by `ask`) at its end `v`, between planes `faces` meeting
+/// at the wedge `phi` (module docs): a size's setbacks at the wedge ([`Size::at_wedge`](crate::Size::at_wedge)),
+/// constant along the line; a law's run linearly from its value at `v` to its value at the
+/// edge's other end, where the law is linear.
+fn rails_of(
+    body: &Brep,
+    e: EdgeId,
+    v: VertexId,
+    ask: &BlendAsk,
+    faces: [FaceId; 2],
+    phi: f64,
+) -> Result<Rails, SetbackError> {
+    let size = |cause| SetbackError::Size { edge: e, cause };
+    let Size::Law(law) = ask.size else {
+        let at = ask
+            .size
+            .at_wedge(e, faces, phi, ask.section)
+            .map_err(size)?;
+        let [d0, d1] = at.setbacks;
+        return Ok(Rails {
+            faces,
+            line: [[d0, 0.0], [d1, 0.0]],
+            radius: at.offsets[0].max(at.offsets[1]),
+        });
+    };
+    // a polynomial in Bernstein form is linear where its values step evenly
+    let vals = law.values();
+    let (Some(&first), Some(&last)) = (vals.first(), vals.last()) else {
+        return Err(SetbackError::LawNotLinear { edge: e });
+    };
+    let n = vals.len().saturating_sub(1).max(1) as f64;
+    let tol = 1e-12 * vals.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    let linear = vals
+        .iter()
+        .enumerate()
+        .all(|(i, x)| (x - (first + (last - first) * i as f64 / n)).abs() <= tol);
+    if !linear {
+        return Err(SetbackError::LawNotLinear { edge: e });
+    }
+    let edge = body.edge(e).ok_or(SetbackError::NotLine { edge: e })?;
+    let [p0, p1] = edge
+        .ends()
+        .map(|x| body.vertex(x).map(scx_brep::Vertex::point));
+    let (Some(p0), Some(p1)) = (p0, p1) else {
+        return Err(SetbackError::NotLine { edge: e });
+    };
+    let length = (p1 - p0).length();
+    let (here, there) = if law.from() == v {
+        (first, last)
+    } else {
+        (last, first)
+    };
+    if !(here.is_finite() && here > 0.0 && length > 0.0) {
+        return Err(size(SizeError::LawNotPositive { edge: e, low: here }));
+    }
+    // the rail and the radius are each a fixed multiple of the law's value at the wedge
+    // (crate::size): a radius `r` lies `r cot(phi/2)` back; a chord width `w`, `w / 2 sin(phi/2)`
+    if !(phi.is_finite() && phi > 0.0 && phi <= core::f64::consts::PI) {
+        return Err(size(SizeError::NoWedge {
+            edge: e,
+            wedge: phi,
+        }));
+    }
+    let half_tan = fmath::tan(0.5 * phi);
+    let (k, kr) = match law.measure() {
+        Measure::Radius => (1.0 / half_tan, 1.0),
+        Measure::ChordWidth => {
+            let k = 1.0 / (2.0 * fmath::sin(0.5 * phi));
+            (k, k * half_tan)
+        }
+    };
+    let slope = (there - here) / length * k;
+    Ok(Rails {
+        faces,
+        line: [[here * k, slope]; 2],
+        radius: here * kr,
+    })
 }
 
 /// Why a built corner's closed form does not close.

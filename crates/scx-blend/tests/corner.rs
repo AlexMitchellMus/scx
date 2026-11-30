@@ -23,8 +23,9 @@
 use core::f64::consts::{FRAC_PI_4, PI};
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Blended, CornerEvent, CornerKind, CornerRoute, Fallback, InsertError,
-    SetBack, SetbackError, SetbackWhy, Size, TurnKind, blend, blend_with, classify, plan, setbacks,
+    BlendAsk, BlendOptions, Blended, Chamfer, CornerEvent, CornerKind, CornerRoute, EdgeLaw,
+    Fallback, InsertError, SetBack, SetbackError, SetbackWhy, Size, TurnKind, blend, blend_with,
+    classify, plan, setbacks,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -38,7 +39,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
-use scx_surface::blend::Section;
+use scx_surface::blend::{Measure, Rho, Section};
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 fn mm(x: f64) -> Length {
@@ -506,4 +507,185 @@ fn a_mixed_corner_names_concave_first() {
     );
     let err = run(&body, &asks).unwrap_err();
     assert_eq!(err.row(), Some("BL14d"));
+}
+
+/// The three-round corner of `asks` on `body`.
+fn three(plan: &scx_blend::Plan) -> &scx_blend::Corner {
+    plan.corners()
+        .iter()
+        .find(|c| c.blended().len() == 3)
+        .unwrap()
+}
+
+fn linear(e: EdgeId, from: scx_brep::VertexId, a: f64, b: f64) -> BlendAsk {
+    BlendAsk {
+        edges: vec![e],
+        size: Size::Law(EdgeLaw::new(Measure::Radius, &[mm(a), mm(b)], from).unwrap()),
+        section: Section::Circle,
+    }
+}
+
+#[test]
+fn law_chord_width_and_conic_corners_go_to_the_vertex_blend_by_name() {
+    let body = block();
+    let [x, y, z] = corner_edges(&body);
+    let v = three(&planned(&body, &[ask(vec![x, y, z], 1.0)])).vertex();
+    let width = |edges| BlendAsk {
+        edges,
+        size: Size::ChordWidth(mm(2.0_f64.sqrt())),
+        section: Section::Circle,
+    };
+    let conic = |edges| BlendAsk {
+        edges,
+        size: Size::Radius(mm(1.0)),
+        section: Section::Conic(Rho::new(0.5).unwrap()),
+    };
+    let cases = [
+        (
+            vec![linear(x, v, 1.0, 6.0), ask(vec![y, z], 1.0)],
+            SetbackWhy::SizeNotRadius,
+        ),
+        (vec![width(vec![x, y, z])], SetbackWhy::SizeNotRadius),
+        (vec![conic(vec![x, y, z])], SetbackWhy::Section),
+        (
+            vec![conic(vec![x]), linear(y, v, 1.0, 2.0), ask(vec![z], 1.0)],
+            SetbackWhy::SizeNotRadius,
+        ),
+    ];
+    for (asks, why) in cases {
+        let plan = planned(&body, &asks);
+        let corner = three(&plan);
+        assert_eq!(
+            classify(&body, &plan, &asks, corner, &BlendOptions::default()),
+            CornerRoute::ViaSetback {
+                event: CornerEvent::Ball,
+                why,
+                fallback: None,
+            }
+        );
+        let err = run(&body, &asks).unwrap_err();
+        assert!(
+            matches!(err, InsertError::ViaSetback { why: w, .. } if w == why),
+            "{err:?}"
+        );
+        assert_eq!(err.row(), Some("BL14d"));
+    }
+}
+
+#[test]
+fn a_linear_law_s_setbacks_are_where_its_straight_rails_meet() {
+    // on a block every wedge is square, so a radius r lies r into each face; x's law runs
+    // 1 -> 6 over its 10 mm from the corner, its rail 1 + x/2 (module docs of `corner`)
+    let body = block();
+    let [x, y, z] = corner_edges(&body);
+    let v = three(&planned(&body, &[ask(vec![x, y, z], 1.0)])).vertex();
+    let asks = [linear(x, v, 1.0, 6.0), ask(vec![y, z], 1.0)];
+    let plan = planned(&body, &asks);
+    let got = setbacks(&body, &plan, &asks, three(&plan), &BlendOptions::default()).unwrap();
+    // x clears its neighbours' rails at 1 (its radius 1 at the corner: default 1.5); y's
+    // rail, 1 off y, crosses the face 1 along x, where x's rail lies 1.5 out: y's least is
+    // 1.5, and z's the same
+    for (e, least, default) in [(x, 1.0, 1.5), (y, 1.5, 1.75), (z, 1.5, 1.75)] {
+        let s = got.iter().find(|s| s.edge == e).unwrap();
+        close(s.least.mm(), least);
+        close(s.default.mm(), default);
+    }
+    let sx = got.iter().find(|s| s.edge == x).unwrap();
+    for q in sx.section {
+        // 1.5 back from the corner, the rail 1.75 into each face
+        let ok =
+            (q - p(8.5, 8.25, 10.0)).length() < 1e-9 || (q - p(8.5, 10.0, 8.25)).length() < 1e-9;
+        assert!(ok, "{q:?}");
+    }
+    // rails parallel to each other never meet: two laws of slope 1 at a square corner
+    let apart = [
+        linear(x, v, 1.0, 11.0),
+        linear(y, v, 1.0, 11.0),
+        ask(vec![z], 1.0),
+    ];
+    let plan = planned(&body, &apart);
+    let err = setbacks(&body, &plan, &apart, three(&plan), &BlendOptions::default()).unwrap_err();
+    assert!(matches!(err, SetbackError::NeverClears { .. }), "{err:?}");
+    assert_eq!(err.kind(), ErrorKind::Refused);
+    // a law that bends has no straight rail
+    let bent = [
+        BlendAsk {
+            edges: vec![x],
+            size: Size::Law(
+                EdgeLaw::new(Measure::Radius, &[mm(1.0), mm(3.0), mm(2.0)], v).unwrap(),
+            ),
+            section: Section::Circle,
+        },
+        ask(vec![y, z], 1.0),
+    ];
+    let plan = planned(&body, &bent);
+    let err = setbacks(&body, &plan, &bent, three(&plan), &BlendOptions::default()).unwrap_err();
+    assert_eq!(err, SetbackError::LawNotLinear { edge: x });
+    // evenly stepped values are linear whatever the degree: 1, 2, 3 is the 1 -> 3 line
+    let even = [
+        BlendAsk {
+            edges: vec![x],
+            size: Size::Law(
+                EdgeLaw::new(Measure::Radius, &[mm(1.0), mm(3.5), mm(6.0)], v).unwrap(),
+            ),
+            section: Section::Circle,
+        },
+        ask(vec![y, z], 1.0),
+    ];
+    let plan = planned(&body, &even);
+    let same = setbacks(&body, &plan, &even, three(&plan), &BlendOptions::default()).unwrap();
+    assert_eq!(same, got);
+}
+
+#[test]
+fn chord_width_and_chamfer_rails_set_the_setbacks_per_face() {
+    let body = block();
+    let [x, y, z] = corner_edges(&body);
+    // a chord √2 across a square wedge is the radius-1 ball's: rail 1, radius 1
+    let asks = [BlendAsk {
+        edges: vec![x, y, z],
+        size: Size::ChordWidth(mm(2.0_f64.sqrt())),
+        section: Section::Circle,
+    }];
+    let plan = planned(&body, &asks);
+    for s in setbacks(&body, &plan, &asks, three(&plan), &BlendOptions::default()).unwrap() {
+        close(s.least.mm(), 1.0);
+        close(s.default.mm(), 1.5);
+    }
+    // x chamfered 1 back along the top and 2 down the side y = 10
+    let faces = |e: EdgeId| -> Vec<scx_brep::FaceId> {
+        body.edge(e).unwrap().fins().map(|f| f.face).collect()
+    };
+    let top = faces(x).into_iter().find(|f| faces(y).contains(f)).unwrap();
+    let asks = [
+        BlendAsk {
+            edges: vec![x],
+            size: Size::Chamfer(Chamfer::Distances {
+                first: mm(1.0),
+                second: mm(2.0),
+                along: top,
+            }),
+            section: Section::Chord,
+        },
+        ask(vec![y, z], 1.0),
+    ];
+    let plan = planned(&body, &asks);
+    let corner = three(&plan);
+    assert!(matches!(
+        classify(&body, &plan, &asks, corner, &BlendOptions::default()),
+        CornerRoute::Unsupported { row: "BL15", .. }
+    ));
+    let got = setbacks(&body, &plan, &asks, corner, &BlendOptions::default()).unwrap();
+    // y shares the top with x (rail 1), z the side (rail 2); x's radius at the corner is its
+    // larger offset, 2, so its default is 3
+    for (e, least, default) in [(x, 1.0, 3.0), (y, 1.0, 1.5), (z, 2.0, 2.25)] {
+        let s = got.iter().find(|s| s.edge == e).unwrap();
+        close(s.least.mm(), least);
+        close(s.default.mm(), default);
+    }
+    let sx = got.iter().find(|s| s.edge == x).unwrap();
+    for q in sx.section {
+        let ok = (q - p(7.0, 9.0, 10.0)).length() < 1e-9 || (q - p(7.0, 10.0, 8.0)).length() < 1e-9;
+        assert!(ok, "{q:?}");
+    }
 }

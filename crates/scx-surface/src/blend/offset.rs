@@ -92,7 +92,7 @@ impl Blend {
             }
             // two offsets are not one ball's, and a law's offset is no law of one: the
             // offset is `Definition::Offset`'s (PK2)
-            (_, size @ (Size::Offsets(_) | Size::Law(_))) => {
+            (_, size @ (Size::Offsets(_) | Size::Setbacks(_) | Size::Law(_))) => {
                 return Err(OffsetBlendError::NoIdentity {
                     cause: NoIdentityCause::Size(size),
                 });

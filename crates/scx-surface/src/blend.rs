@@ -153,6 +153,14 @@ pub enum Size {
     /// A radius or chord width that varies along the spine ([`Law`], research 80 row
     /// BL17).
     Law(Law),
+    /// A chamfer's setbacks, held at every station: how far back from where the supports'
+    /// tangent planes at the feet meet each foot lies, along support 1 and support 2
+    /// (research 80 row `BL17c`). The offsets follow the wedge between the feet's normals:
+    /// with `q = m_1 . m_2` (each unit normal towards the wedge) and `s = sqrt(1 - q^2)`,
+    /// `r_1 = (d_2 + d_1 q) / s` and `r_2 = (d_1 + d_2 q) / s`. Between planes they are the
+    /// setbacks back from the edge, as [`Size::Offsets`] converted at the planes' wedge.
+    /// Only a [`Section::Chord`] takes it.
+    Setbacks([Length; 2]),
 }
 
 impl Size {
@@ -162,7 +170,7 @@ impl Size {
     pub fn length(self) -> Length {
         match self {
             Self::Constant(l) | Self::ChordWidth(l) => l,
-            Self::Offsets([a, b]) => {
+            Self::Offsets([a, b]) | Self::Setbacks([a, b]) => {
                 if a.mm() >= b.mm() {
                     a
                 } else {
@@ -178,7 +186,7 @@ impl Size {
     pub fn lengths(self) -> [Length; 2] {
         match self {
             Self::Constant(l) | Self::ChordWidth(l) => [l, l],
-            Self::Offsets(o) => o,
+            Self::Offsets(o) | Self::Setbacks(o) => o,
             Self::Law(law) => [Length::from_mm(law.largest()); 2],
         }
     }
@@ -269,7 +277,8 @@ impl Blend {
     /// # Errors
     ///
     /// [`BlendError::SizeNotPositive`] for a size that is not finite and above zero, and
-    /// [`BlendError::OffsetsNeedChord`] for [`Size::Offsets`] with another section.
+    /// [`BlendError::OffsetsNeedChord`] for [`Size::Offsets`] or [`Size::Setbacks`] with
+    /// another section.
     pub fn new(
         supports: [Support; 2],
         spine: Curve,
@@ -281,7 +290,7 @@ impl Blend {
                 return Err(BlendError::SizeNotPositive { size: l });
             }
         }
-        if matches!(size, Size::Offsets(_)) && section != Section::Chord {
+        if matches!(size, Size::Offsets(_) | Size::Setbacks(_)) && section != Section::Chord {
             return Err(BlendError::OffsetsNeedChord { section });
         }
         Ok(Self {
@@ -463,7 +472,8 @@ pub enum BlendError {
         /// The length given.
         size: Length,
     },
-    /// [`Size::Offsets`] was asked with a section other than [`Section::Chord`].
+    /// [`Size::Offsets`] or [`Size::Setbacks`] was asked with a section other than
+    /// [`Section::Chord`].
     OffsetsNeedChord {
         /// The section asked.
         section: Section,
