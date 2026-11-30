@@ -11,286 +11,286 @@
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_planar::admit_path` | `fn admit_path(path: PlanarPath<'_>, _style: PathStyle) -> Result<()>` | [arc_conversion.rs:489](../../crates/scx-planar/src/arc_conversion.rs#L489) | Check only the original path's style, input budget and supported source geometry. |
-| `scx_planar::admit_piece` | `fn admit_piece(seg: &Seg2, index: usize, total: usize) -> Result<()>` | [arc_conversion.rs:653](../../crates/scx-planar/src/arc_conversion.rs#L653) | Admit one original source piece with its source index. |
-| `scx_planar::arc_fields_finite` | `fn arc_fields_finite(a0: f64, a1: f64) -> bool` | [arc_conversion.rs:1612](../../crates/scx-planar/src/arc_conversion.rs#L1612) | Whether the original degree-valued arc fields can be sampled finitely. |
-| `scx_planar::axis_nonzero` | `fn axis_nonzero(axis: Vec2) -> bool` | [arc_conversion.rs:1622](../../crates/scx-planar/src/arc_conversion.rs#L1622) | Whether an axis has a finite nonzero Euclidean length. |
-| `scx_planar::boolean` | `fn boolean(a: &[&Region], b: &[&Region], op: RegionOp, res: Resolution, budget: &mut Budget, stop: &Stop) -> Result<Vec<RegionPiece>, RegionBooleanError>` | [boolean.rs:107](../../crates/scx-planar/src/boolean.rs#L107) | The Boolean `op` of the regions `a` and `b`, as regions. |
-| `scx_planar::bulge_arc` | `fn bulge_arc(from: Vertex, to: Point2) -> core::result::Result<Seg2, BulgeError>` | [arc_conversion.rs:1500](../../crates/scx-planar/src/arc_conversion.rs#L1500) | The arc a polyline edge from `from` to `to` with `bulge` makes, for bounds and validation: its centre, radius, start angle and signed sweep (`4 atan b`). |
-| `scx_planar::bulged_bounds` | `fn bulged_bounds(vertices: &[Vertex], closed: bool, max_vertices: usize, max_work: usize) -> Result<Bounds>` | [bounds.rs:469](../../crates/scx-planar/src/bounds.rs#L469) | Validate and bound the vertices of a polyline with bulges, whole supporting circles included (not only the directed arcs), without copying. |
-| `scx_planar::bulged_edge_points` | `fn bulged_edge_points(from: Vertex, to: Point2) -> Result<Vec<Point2>>` | [arc_conversion.rs:1581](../../crates/scx-planar/src/arc_conversion.rs#L1581) | Ends and directed cardinal extrema of one admitted bulged edge (at most six points). |
-| `scx_planar::cell_grid::plan` | `fn plan(field: &[Region], lattice: &Lattice, clips: Clips, res: Resolution, budget: &mut Budget, stop: &Stop) -> Result<Plan, CellGridError>` | [cell_grid.rs:1206](../../crates/scx-planar/src/cell_grid.rs#L1206) | Lays `lattice` over `field` and settles each cell by `clips` (see the module docs). |
-| `scx_planar::chord_coordinates` | `fn chord_coordinates(point: Point2, leading_x: f64, trailing_x: f64) -> Result<Point2>` | [transform.rs:35](../../crates/scx-planar/src/transform.rs#L35) | Express a planar point in units of an axis-aligned chord, its nose at `x = 0`: the map `((x - leading_x) / c, y / c)` with `c = trailing_x - leading_x`. |
-| `scx_planar::conic_ellipse` | `fn conic_ellipse(a: Point2, apex: Point2, b: Point2, w: f64) -> Option<DirectedEllipseArc>` | [recognition.rs:116](../../crates/scx-planar/src/recognition.rs#L116) | Recognize the ellipse supporting a rational quadratic with endpoint weights 1. |
-| `scx_planar::crossings` | `fn crossings(a: &Curve2, b: &Curve2, res: Resolution, budget: &mut Budget, stop: &Stop) -> Result<Crossings, CrossError>` | [cross.rs:298](../../crates/scx-planar/src/cross.rs#L298) | Every meet and shared stretch of `a` and `b` on their bounded ranges, or `CrossError::Undecided`: none is missed. |
-| `scx_planar::distinct_degrees` | `fn distinct_degrees(start: f64, end: f64) -> bool` | [arc_conversion.rs:1640](../../crates/scx-planar/src/arc_conversion.rs#L1640) | Whether rounded degree ends remain distinct modulo one turn. |
-| `scx_planar::ellipse_bounds` | `fn ellipse_bounds(c: Point2, major: Vec2, ratio: f64, t0: f64, t1: f64) -> Result<Bounds>` | [bounds.rs:260](../../crates/scx-planar/src/bounds.rs#L260) | Enclose the supporting ellipse by outward L1 axis bounds. |
-| `scx_planar::ellipse_support` | `fn ellipse_support(centre: Point2, major: Vec2, ratio: f64) -> EllipseSupport` | [arc_conversion.rs:1659](../../crates/scx-planar/src/arc_conversion.rs#L1659) | Admit the original major and minor support without repairing a collapsed axis. |
-| `scx_planar::exact_piece` | `fn exact_piece(seg: &Seg2, index: usize, total: usize, encoding: ScalarEncoding) -> Result<PathShape>` | [arc_conversion.rs:662](../../crates/scx-planar/src/arc_conversion.rs#L662) | Convert one admitted piece, keeping its original source index in refusals. |
-| `scx_planar::find_profiles` | `fn find_profiles(pieces_in: &[Segment], res: Resolution, budget: &mut Budget, stop: &Stop) -> Result<Profiles, ProfilesError>` | [profiles.rs:94](../../crates/scx-planar/src/profiles.rs#L94) | The closed regions bounded by `pieces`, drawn as lines, arcs and circles. |
-| `scx_planar::finite_degrees` | `fn finite_degrees(angle: f64) -> bool` | [arc_conversion.rs:1634](../../crates/scx-planar/src/arc_conversion.rs#L1634) | Whether a degree value has a finite radian representation. |
-| `scx_planar::finite_span` | `fn finite_span(start: f64, end: f64) -> bool` | [arc_conversion.rs:1628](../../crates/scx-planar/src/arc_conversion.rs#L1628) | Whether the interval difference is finite. |
-| `scx_planar::fit_path` | `fn fit_path(pieces: &[Seg2], options: &FitOptions) -> Result<FittedPath, (usize, FitError)>` | [fit.rs:962](../../crates/scx-planar/src/fit.rs#L962) | Fit every free-form piece of a path, passing lines and arcs through unchanged. |
-| `scx_planar::fit_piece` | `fn fit_piece(seg: &Seg2, options: &FitOptions) -> Result<Fitted, FitError>` | [fit.rs:896](../../crates/scx-planar/src/fit.rs#L896) | Fit one free-form piece: a conic, a cubic or a Bézier with positive weights. |
-| `scx_planar::join` | `fn join(pieces: &[Segment], res: Resolution) -> Result<Joined, JoinError>` | [join.rs:222](../../crates/scx-planar/src/join.rs#L222) | The chains of `pieces` joined where two ends lie within `res` of each other. |
-| `scx_planar::loop_circle` | `fn loop_circle(lp: &Loop2) -> Option<LoopCircle>` | [recognition.rs:938](../../crates/scx-planar/src/recognition.rs#L938) | Recognize one directed turn of circular arcs on exactly the same center and radius. |
-| `scx_planar::loop_ellipse` | `fn loop_ellipse(lp: &Loop2) -> Option<LoopEllipse>` | [recognition.rs:1040](../../crates/scx-planar/src/recognition.rs#L1040) | Conservatively recognize one turn of an ellipse from rational quadratic pieces. |
-| `scx_planar::offset` | `fn offset(region: &Region, draft: Draft, corner: Corner) -> Offset` | [offset.rs:345](../../crates/scx-planar/src/offset.rs#L345) | The offset of `region` under `draft`, its corners filled by `corner`, with its first event found. |
-| `scx_planar::offset_within` | `fn offset_within(region: &Region, draft: Draft, corner: Corner, reach: f64) -> Offset` | [offset.rs:354](../../crates/scx-planar/src/offset.rs#L354) | The offset of `region` as `offset`, its first event looked for at heights up to `reach` only: a taper whose span ends there needs no event beyond it, and the search, which grows outward in height, stops sooner. |
-| `scx_planar::path_shapes` | `fn path_shapes(path: PlanarPath<'_>, style: PathStyle, encoding: ScalarEncoding) -> Result<Vec<PathShape>>` | [arc_conversion.rs:521](../../crates/scx-planar/src/arc_conversion.rs#L521) | Convert a path without changing it, dropping pieces or reordering them. |
-| `scx_planar::point_bounds` | `fn point_bounds(points: &[Point2]) -> Result<Bounds>` | [bounds.rs:240](../../crates/scx-planar/src/bounds.rs#L240) | Enclose stored points without reconstructing geometry. |
-| `scx_planar::point_identity::ordered_nearby_points` | `fn ordered_nearby_points(old: &[Point2], new: &[Point2], within: f64, budget: &mut Budget) -> Result<Identity, PointIdentityError>` | [point_identity.rs:133](../../crates/scx-planar/src/point_identity.rs#L133) | Whether `new` is `old` moved a little, point by point (see the module docs). |
-| `scx_planar::point_on` | `fn point_on(c: &Conic, t: f64) -> Point2` | [boolean.rs:442](../../crates/scx-planar/src/boolean.rs#L442) | A conic's point at `t` (rational Bezier). The point of a line or a rational quadratic at `t` in `[0, 1]`; the start for any other curve. |
-| `scx_planar::polyline_closest` | `fn polyline_closest(p: Point2, points: &[Point2]) -> Result<PolylineClosest, PolylineError>` | [polyline.rs:195](../../crates/scx-planar/src/polyline.rs#L195) | The point of the polyline through `points` nearest `p`. A polyline of one point is that point. |
-| `scx_planar::polyline_crossings` | `fn polyline_crossings(a: &[Point2], b: &[Point2], res: Resolution, budget: &mut Budget, stop: &Stop) -> Result<PolylineCrossings, CrossError>` | [polyline.rs:127](../../crates/scx-planar/src/polyline.rs#L127) | Every place the polyline through `a` meets the polyline through `b`, segment pair by segment pair (`crossings`): a vertex shared by two segments of one polyline that meets the other there is reported once for each segment pair, so a caller that wants points merges those with the same `at` itself. |
-| `scx_planar::recognized_path` | `fn recognized_path(path: PlanarPath<'_>, style: PathStyle, encoding: ScalarEncoding) -> Result<Option<PathShape>>` | [arc_conversion.rs:584](../../crates/scx-planar/src/arc_conversion.rs#L584) | A complete recognised analytic loop, without fitting or converting individual pieces. The caller admits every source piece first. |
-| `scx_planar::scale_point` | `fn scale_point(point: Point2, scale: f64) -> Point2` | [transform.rs:23](../../crates/scx-planar/src/transform.rs#L23) | Scale coordinates, with no refusal policy of its own (the reader's decides). |
-| `scx_planar::scale_value` | `fn scale_value(value: f64, scale: f64) -> f64` | [transform.rs:55](../../crates/scx-planar/src/transform.rs#L55) | Scale a stored scalar with ordinary binary64 multiplication. |
-| `scx_planar::scaled_axis` | `fn scaled_axis(axis: Vec2, scale: f64) -> Result<Vec2>` | [transform.rs:93](../../crates/scx-planar/src/transform.rs#L93) | Scale an axis without translating it, with ordinary multiplication rounding. |
-| `scx_planar::scaled_positive` | `fn scaled_positive(value: f64, scale: f64) -> Result<f64>` | [transform.rs:84](../../crates/scx-planar/src/transform.rs#L84) | Scale a dimension, refusing a result that is not finite and above zero. |
-| `scx_planar::simplify` | `fn simplify(segments: &[Segment], dist: Length, closed: bool) -> Simplified` | [join.rs:491](../../crates/scx-planar/src/join.rs#L491) | `segments`, a loop or an open chain, with each run of lines that meet end to end (the end of one exactly the start of the next) replaced by the fewest lines keeping every point of the run within `dist` of the new run. |
-| `scx_planar::smooth_joint` | `fn smooth_joint(a: &Segment, b: &Segment) -> bool` | [general.rs:598](../../crates/scx-planar/src/general.rs#L598) | Whether the joint from `a`'s end to `b`'s start is smooth: their tangents there point the same way, the cross product of the unit tangents within `1e-9`. |
-| `scx_planar::supporting_circle` | `fn supporting_circle(c: Point2, r: f64) -> Result<Bounds>` | [bounds.rs:224](../../crates/scx-planar/src/bounds.rs#L224) | Enclose a complete circular support, rounded outwards. |
-| `scx_planar::tangent_circles` | `fn tangent_circles(c1: Point2, r1: f64, c2: Point2, r2: f64, res: Resolution) -> Result<Option<Point2>, PolylineError>` | [polyline.rs:286](../../crates/scx-planar/src/polyline.rs#L286) | Where the circles about `c1` of radius `r1` and about `c2` of radius `r2` touch without crossing, to the resolution: outside (the distance of the centres within `res.zone()` of `r1 + r2`) or inside (of `\|r1 - r2\|`). |
-| `scx_planar::tangent_segment_circle` | `fn tangent_segment_circle(a: Point2, b: Point2, center: Point2, radius: f64, res: Resolution) -> Result<Option<Point2>, PolylineError>` | [polyline.rs:247](../../crates/scx-planar/src/polyline.rs#L247) | Where the segment from `a` to `b` touches the circle about `center` of `radius` without crossing it, to the resolution: the foot of the centre on the segment lies within the segment and its distance from the centre differs from `radius` by no more than `res.zone()`. |
-| `scx_planar::transform_anchor` | `fn transform_anchor(point: Point2, scale: f64, translation: Vec2) -> Point2` | [transform.rs:62](../../crates/scx-planar/src/transform.rs#L62) | Transform retained source anchors with one rounding per component. The owning reader or writer keeps its own validation and error order. |
-| `scx_planar::transformed_point` | `fn transformed_point(point: Point2, scale: f64, translation: Vec2) -> Result<Point2>` | [transform.rs:74](../../crates/scx-planar/src/transform.rs#L74) | Scale and translate with the one-rounding FMA, refusing a non-finite input or result. |
-| `scx_planar::walls_apart` | `fn walls_apart(region: &Region, offset: f64, reach: f64) -> Clearance` | [general.rs:655](../../crates/scx-planar/src/general.rs#L655) | Whether every segment of `region`, each point `p` moved to `p + v offset n(p)` for `v` in `[0, 1]` (`n` the unit left normal; at a corner of two lines, the moved lines' meet) and so by at most `reach` (a taper's largest joint travel over its heights, at least `\|offset\|`), is proved not to meet another, or another part of itself, but at a shared joint, given that no moved segment folds (the fold check of each wall, and a moved arc's radius above zero, are the caller's). |
+| `scx_planar::admit_path` | `fn admit_path(path: PlanarPath<'_>, _style: PathStyle) -> Result<()>` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | Check only the original path's style, input budget and supported source geometry. |
+| `scx_planar::admit_piece` | `fn admit_piece(seg: &Seg2, index: usize, total: usize) -> Result<()>` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | Admit one original source piece with its source index. |
+| `scx_planar::arc_fields_finite` | `fn arc_fields_finite(a0: f64, a1: f64) -> bool` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | Whether the original degree-valued arc fields can be sampled finitely. |
+| `scx_planar::axis_nonzero` | `fn axis_nonzero(axis: Vec2) -> bool` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | Whether an axis has a finite nonzero Euclidean length. |
+| `scx_planar::boolean` | `fn boolean(a: &[&Region], b: &[&Region], op: RegionOp, res: Resolution, budget: &mut Budget, stop: &Stop) -> Result<Vec<RegionPiece>, RegionBooleanError>` | [boolean.rs](../../crates/scx-planar/src/boolean.rs) | The Boolean `op` of the regions `a` and `b`, as regions. |
+| `scx_planar::bulge_arc` | `fn bulge_arc(from: Vertex, to: Point2) -> core::result::Result<Seg2, BulgeError>` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | The arc a polyline edge from `from` to `to` with `bulge` makes, for bounds and validation: its centre, radius, start angle and signed sweep (`4 atan b`). |
+| `scx_planar::bulged_bounds` | `fn bulged_bounds(vertices: &[Vertex], closed: bool, max_vertices: usize, max_work: usize) -> Result<Bounds>` | [bounds.rs](../../crates/scx-planar/src/bounds.rs) | Validate and bound the vertices of a polyline with bulges, whole supporting circles included (not only the directed arcs), without copying. |
+| `scx_planar::bulged_edge_points` | `fn bulged_edge_points(from: Vertex, to: Point2) -> Result<Vec<Point2>>` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | Ends and directed cardinal extrema of one admitted bulged edge (at most six points). |
+| `scx_planar::cell_grid::plan` | `fn plan(field: &[Region], lattice: &Lattice, clips: Clips, res: Resolution, budget: &mut Budget, stop: &Stop) -> Result<Plan, CellGridError>` | [cell_grid.rs](../../crates/scx-planar/src/cell_grid.rs) | Lays `lattice` over `field` and settles each cell by `clips` (see the module docs). |
+| `scx_planar::chord_coordinates` | `fn chord_coordinates(point: Point2, leading_x: f64, trailing_x: f64) -> Result<Point2>` | [transform.rs](../../crates/scx-planar/src/transform.rs) | Express a planar point in units of an axis-aligned chord, its nose at `x = 0`: the map `((x - leading_x) / c, y / c)` with `c = trailing_x - leading_x`. |
+| `scx_planar::conic_ellipse` | `fn conic_ellipse(a: Point2, apex: Point2, b: Point2, w: f64) -> Option<DirectedEllipseArc>` | [recognition.rs](../../crates/scx-planar/src/recognition.rs) | Recognize the ellipse supporting a rational quadratic with endpoint weights 1. |
+| `scx_planar::crossings` | `fn crossings(a: &Curve2, b: &Curve2, res: Resolution, budget: &mut Budget, stop: &Stop) -> Result<Crossings, CrossError>` | [cross.rs](../../crates/scx-planar/src/cross.rs) | Every meet and shared stretch of `a` and `b` on their bounded ranges, or `CrossError::Undecided`: none is missed. |
+| `scx_planar::distinct_degrees` | `fn distinct_degrees(start: f64, end: f64) -> bool` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | Whether rounded degree ends remain distinct modulo one turn. |
+| `scx_planar::ellipse_bounds` | `fn ellipse_bounds(c: Point2, major: Vec2, ratio: f64, t0: f64, t1: f64) -> Result<Bounds>` | [bounds.rs](../../crates/scx-planar/src/bounds.rs) | Enclose the supporting ellipse by outward L1 axis bounds. |
+| `scx_planar::ellipse_support` | `fn ellipse_support(centre: Point2, major: Vec2, ratio: f64) -> EllipseSupport` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | Admit the original major and minor support without repairing a collapsed axis. |
+| `scx_planar::exact_piece` | `fn exact_piece(seg: &Seg2, index: usize, total: usize, encoding: ScalarEncoding) -> Result<PathShape>` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | Convert one admitted piece, keeping its original source index in refusals. |
+| `scx_planar::find_profiles` | `fn find_profiles(pieces_in: &[Segment], res: Resolution, budget: &mut Budget, stop: &Stop) -> Result<Profiles, ProfilesError>` | [profiles.rs](../../crates/scx-planar/src/profiles.rs) | The closed regions bounded by `pieces`, drawn as lines, arcs and circles. |
+| `scx_planar::finite_degrees` | `fn finite_degrees(angle: f64) -> bool` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | Whether a degree value has a finite radian representation. |
+| `scx_planar::finite_span` | `fn finite_span(start: f64, end: f64) -> bool` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | Whether the interval difference is finite. |
+| `scx_planar::fit_path` | `fn fit_path(pieces: &[Seg2], options: &FitOptions) -> Result<FittedPath, (usize, FitError)>` | [fit.rs](../../crates/scx-planar/src/fit.rs) | Fit every free-form piece of a path, passing lines and arcs through unchanged. |
+| `scx_planar::fit_piece` | `fn fit_piece(seg: &Seg2, options: &FitOptions) -> Result<Fitted, FitError>` | [fit.rs](../../crates/scx-planar/src/fit.rs) | Fit one free-form piece: a conic, a cubic or a Bézier with positive weights. |
+| `scx_planar::join` | `fn join(pieces: &[Segment], res: Resolution) -> Result<Joined, JoinError>` | [join.rs](../../crates/scx-planar/src/join.rs) | The chains of `pieces` joined where two ends lie within `res` of each other. |
+| `scx_planar::loop_circle` | `fn loop_circle(lp: &Loop2) -> Option<LoopCircle>` | [recognition.rs](../../crates/scx-planar/src/recognition.rs) | Recognize one directed turn of circular arcs on exactly the same center and radius. |
+| `scx_planar::loop_ellipse` | `fn loop_ellipse(lp: &Loop2) -> Option<LoopEllipse>` | [recognition.rs](../../crates/scx-planar/src/recognition.rs) | Conservatively recognize one turn of an ellipse from rational quadratic pieces. |
+| `scx_planar::offset` | `fn offset(region: &Region, draft: Draft, corner: Corner) -> Offset` | [offset.rs](../../crates/scx-planar/src/offset.rs) | The offset of `region` under `draft`, its corners filled by `corner`, with its first event found. |
+| `scx_planar::offset_within` | `fn offset_within(region: &Region, draft: Draft, corner: Corner, reach: f64) -> Offset` | [offset.rs](../../crates/scx-planar/src/offset.rs) | The offset of `region` as `offset`, its first event looked for at heights up to `reach` only: a taper whose span ends there needs no event beyond it, and the search, which grows outward in height, stops sooner. |
+| `scx_planar::path_shapes` | `fn path_shapes(path: PlanarPath<'_>, style: PathStyle, encoding: ScalarEncoding) -> Result<Vec<PathShape>>` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | Convert a path without changing it, dropping pieces or reordering them. |
+| `scx_planar::point_bounds` | `fn point_bounds(points: &[Point2]) -> Result<Bounds>` | [bounds.rs](../../crates/scx-planar/src/bounds.rs) | Enclose stored points without reconstructing geometry. |
+| `scx_planar::point_identity::ordered_nearby_points` | `fn ordered_nearby_points(old: &[Point2], new: &[Point2], within: f64, budget: &mut Budget) -> Result<Identity, PointIdentityError>` | [point_identity.rs](../../crates/scx-planar/src/point_identity.rs) | Whether `new` is `old` moved a little, point by point (see the module docs). |
+| `scx_planar::point_on` | `fn point_on(c: &Conic, t: f64) -> Point2` | [boolean.rs](../../crates/scx-planar/src/boolean.rs) | A conic's point at `t` (rational Bezier). The point of a line or a rational quadratic at `t` in `[0, 1]`; the start for any other curve. |
+| `scx_planar::polyline_closest` | `fn polyline_closest(p: Point2, points: &[Point2]) -> Result<PolylineClosest, PolylineError>` | [polyline.rs](../../crates/scx-planar/src/polyline.rs) | The point of the polyline through `points` nearest `p`. A polyline of one point is that point. |
+| `scx_planar::polyline_crossings` | `fn polyline_crossings(a: &[Point2], b: &[Point2], res: Resolution, budget: &mut Budget, stop: &Stop) -> Result<PolylineCrossings, CrossError>` | [polyline.rs](../../crates/scx-planar/src/polyline.rs) | Every place the polyline through `a` meets the polyline through `b`, segment pair by segment pair (`crossings`): a vertex shared by two segments of one polyline that meets the other there is reported once for each segment pair, so a caller that wants points merges those with the same `at` itself. |
+| `scx_planar::recognized_path` | `fn recognized_path(path: PlanarPath<'_>, style: PathStyle, encoding: ScalarEncoding) -> Result<Option<PathShape>>` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | A complete recognised analytic loop, without fitting or converting individual pieces. The caller admits every source piece first. |
+| `scx_planar::scale_point` | `fn scale_point(point: Point2, scale: f64) -> Point2` | [transform.rs](../../crates/scx-planar/src/transform.rs) | Scale coordinates, with no refusal policy of its own (the reader's decides). |
+| `scx_planar::scale_value` | `fn scale_value(value: f64, scale: f64) -> f64` | [transform.rs](../../crates/scx-planar/src/transform.rs) | Scale a stored scalar with ordinary binary64 multiplication. |
+| `scx_planar::scaled_axis` | `fn scaled_axis(axis: Vec2, scale: f64) -> Result<Vec2>` | [transform.rs](../../crates/scx-planar/src/transform.rs) | Scale an axis without translating it, with ordinary multiplication rounding. |
+| `scx_planar::scaled_positive` | `fn scaled_positive(value: f64, scale: f64) -> Result<f64>` | [transform.rs](../../crates/scx-planar/src/transform.rs) | Scale a dimension, refusing a result that is not finite and above zero. |
+| `scx_planar::simplify` | `fn simplify(segments: &[Segment], dist: Length, closed: bool) -> Simplified` | [join.rs](../../crates/scx-planar/src/join.rs) | `segments`, a loop or an open chain, with each run of lines that meet end to end (the end of one exactly the start of the next) replaced by the fewest lines keeping every point of the run within `dist` of the new run. |
+| `scx_planar::smooth_joint` | `fn smooth_joint(a: &Segment, b: &Segment) -> bool` | [general.rs](../../crates/scx-planar/src/general.rs) | Whether the joint from `a`'s end to `b`'s start is smooth: their tangents there point the same way, the cross product of the unit tangents within `1e-9`. |
+| `scx_planar::supporting_circle` | `fn supporting_circle(c: Point2, r: f64) -> Result<Bounds>` | [bounds.rs](../../crates/scx-planar/src/bounds.rs) | Enclose a complete circular support, rounded outwards. |
+| `scx_planar::tangent_circles` | `fn tangent_circles(c1: Point2, r1: f64, c2: Point2, r2: f64, res: Resolution) -> Result<Option<Point2>, PolylineError>` | [polyline.rs](../../crates/scx-planar/src/polyline.rs) | Where the circles about `c1` of radius `r1` and about `c2` of radius `r2` touch without crossing, to the resolution: outside (the distance of the centres within `res.zone()` of `r1 + r2`) or inside (of `\|r1 - r2\|`). |
+| `scx_planar::tangent_segment_circle` | `fn tangent_segment_circle(a: Point2, b: Point2, center: Point2, radius: f64, res: Resolution) -> Result<Option<Point2>, PolylineError>` | [polyline.rs](../../crates/scx-planar/src/polyline.rs) | Where the segment from `a` to `b` touches the circle about `center` of `radius` without crossing it, to the resolution: the foot of the centre on the segment lies within the segment and its distance from the centre differs from `radius` by no more than `res.zone()`. |
+| `scx_planar::transform_anchor` | `fn transform_anchor(point: Point2, scale: f64, translation: Vec2) -> Point2` | [transform.rs](../../crates/scx-planar/src/transform.rs) | Transform retained source anchors with one rounding per component. The owning reader or writer keeps its own validation and error order. |
+| `scx_planar::transformed_point` | `fn transformed_point(point: Point2, scale: f64, translation: Vec2) -> Result<Point2>` | [transform.rs](../../crates/scx-planar/src/transform.rs) | Scale and translate with the one-rounding FMA, refusing a non-finite input or result. |
+| `scx_planar::walls_apart` | `fn walls_apart(region: &Region, offset: f64, reach: f64) -> Clearance` | [general.rs](../../crates/scx-planar/src/general.rs) | Whether every segment of `region`, each point `p` moved to `p + v offset n(p)` for `v` in `[0, 1]` (`n` the unit left normal; at a corner of two lines, the moved lines' meet) and so by at most `reach` (a taper's largest joint travel over its heights, at least `\|offset\|`), is proved not to meet another, or another part of itself, but at a shared joint, given that no moved segment folds (the fold check of each wall, and a moved arc's radius above zero, are the caller's). |
 
 ### Types
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_planar::Atom` | `struct Atom` | [boolean.rs:297](../../crates/scx-planar/src/boolean.rs#L297) | A piece of a quarter turn or less of one operand's loop segment, with its exact conic form for `crossings` and its box: what the arrangement cuts and groups. |
-| `Atom::split` | `fn split(seg: Segment, which: Which, index: usize) -> Vec<Self>` | [boolean.rs:147](../../crates/scx-planar/src/boolean.rs#L147) | `seg` as atoms of operand `which`, tagged with `index`; none for an ellipse arc or a cubic, which `boolean` refuses. |
-| `Atom::which` | `const fn which(&self) -> Which` | [boolean.rs:155](../../crates/scx-planar/src/boolean.rs#L155) | The operand the atom came from. |
-| `Atom::index` | `const fn index(&self) -> usize` | [boolean.rs:161](../../crates/scx-planar/src/boolean.rs#L161) | The index it was tagged with. |
-| `Atom::conic` | `const fn conic(&self) -> &Conic` | [boolean.rs:167](../../crates/scx-planar/src/boolean.rs#L167) | Its exact conic form. |
-| `Atom::bbox` | `const fn bbox(&self) -> Bbox` | [boolean.rs:173](../../crates/scx-planar/src/boolean.rs#L173) | Its box. |
-| `Atom::polish` | `fn polish(&self, q: &Self, at: Point2) -> Point2` | [boolean.rs:181](../../crates/scx-planar/src/boolean.rs#L181) | The meet `at` of this atom and `q` moved onto both curves: the crossing nearest it, from the closed forms of two lines, a line and a circle, or two circles. |
-| `Atom::settle` | `fn settle(&self, q: &Self, at: Point2, zone: f64) -> Point2` | [boolean.rs:190](../../crates/scx-planar/src/boolean.rs#L190) | The meet `at` polished, then moved to an end of either atom where that end lies within `zone` of the other atom and so does the stretch between (its midpoint, to half of `zone`): at the resolution the two are one point, and the end is already a vertex. |
-| `Atom::ends_on` | `fn ends_on(&self, q: &Self, zone: f64) -> Vec<Point2>` | [boolean.rs:198](../../crates/scx-planar/src/boolean.rs#L198) | The ends of either atom that lie within `zone` of the other, between its ends: where one curve ends on the other a rounding short of it, a place to cut both that the crossings need not find. |
-| `scx_planar::Bbox` | `struct Bbox` | [boolean.rs:250](../../crates/scx-planar/src/boolean.rs#L250) | A box by its corners. |
-| `Bbox::apart` | `fn apart(&self, o: &Self, pad: f64) -> bool` | [boolean.rs:286](../../crates/scx-planar/src/boolean.rs#L286) | Whether the boxes are more than `pad` apart along either axis. |
-| `scx_planar::Bezier` | `struct Bezier` | [profile.rs:73](../../crates/scx-planar/src/profile.rs#L73) | A polynomial Bézier of degree `1` to `MAX_BEZIER_DEGREE`. |
-| `Bezier::new` | `fn new(controls: &[Point2]) -> Result<Self, ProfileError>` | [profile.rs:86](../../crates/scx-planar/src/profile.rs#L86) | The Bézier over `controls`, one more than its degree. |
-| `Bezier::degree` | `const fn degree(&self) -> usize` | [profile.rs:108](../../crates/scx-planar/src/profile.rs#L108) | The degree. |
-| `Bezier::controls` | `fn controls(&self) -> &[Point2]` | [profile.rs:114](../../crates/scx-planar/src/profile.rs#L114) | The control points, `degree + 1` of them. |
-| `Bezier::start` | `const fn start(&self) -> Point2` | [profile.rs:121](../../crates/scx-planar/src/profile.rs#L121) | The first control. |
-| `Bezier::end` | `const fn end(&self) -> Point2` | [profile.rs:128](../../crates/scx-planar/src/profile.rs#L128) | The last control. |
-| `Bezier::reversed` | `fn reversed(&self) -> Self` | [profile.rs:134](../../crates/scx-planar/src/profile.rs#L134) | The same curve traversed the other way. |
-| `scx_planar::Bounds` | `struct Bounds` | [bounds.rs:167](../../crates/scx-planar/src/bounds.rs#L167) | Bounds with conservative extrema in planar coordinates. |
-| `Bounds::new` | `fn new(min: Point2, max: Point2) -> Result<Self>` | [bounds.rs:180](../../crates/scx-planar/src/bounds.rs#L180) | Validate bounds without changing either corner. |
-| `Bounds::union` | `fn union(self, other: Self) -> Self` | [bounds.rs:190](../../crates/scx-planar/src/bounds.rs#L190) | The enclosure of two boxes. |
-| `scx_planar::Chain` | `struct Chain` | [join.rs:74](../../crates/scx-planar/src/join.rs#L74) | Pieces joined end to end. |
-| `scx_planar::Clearance` | `enum Clearance` | [general.rs:612](../../crates/scx-planar/src/general.rs#L612) | What `walls_apart` proved. |
-| `scx_planar::Corner` | `enum Corner` | [offset.rs:87](../../crates/scx-planar/src/offset.rs#L87) | How a corner is filled where the moved segments part (a convex corner drafted outward, a concave one inward). Where they overlap, every rule trims at their meet. |
-| `scx_planar::Crossings` | `struct Crossings` | [cross.rs:131](../../crates/scx-planar/src/cross.rs#L131) | Every meet and shared stretch of two curves, in the order of the first curve's parameter. |
-| `scx_planar::Curve2` | `enum Curve2` | [cross.rs:56](../../crates/scx-planar/src/cross.rs#L56) | A bounded plane curve, parametrised by `t` in `[0, 1]`. |
-| `scx_planar::Degenerate` | `enum Degenerate` | [error.rs:50](../../crates/scx-planar/src/error.rs#L50) | Why a segment is too small, or inconsistent, to be part of a profile. |
-| `scx_planar::DirectedEllipseArc` | `struct DirectedEllipseArc` | [recognition.rs:88](../../crates/scx-planar/src/recognition.rs#L88) | The ellipse one conic piece lies on, with its directed, unwrapped parameter interval. Its points are `centre + major cos t + perp(major) ratio sin t`; `end < start` runs clockwise. |
-| `scx_planar::Draft` | `struct Draft` | [offset.rs:53](../../crates/scx-planar/src/offset.rs#L53) | The draft: an angle from the vertical, positive inward (the region narrows as it rises), negative outward. Only `\|angle\| < 90°` is a draft. |
-| `Draft::new` | `fn new(angle: f64) -> Result<Self, OffsetError>` | [offset.rs:60](../../crates/scx-planar/src/offset.rs#L60) | The draft at `angle` radians. Refused unless `\|angle\| < π/2`. |
-| `Draft::angle` | `const fn angle(self) -> f64` | [offset.rs:73](../../crates/scx-planar/src/offset.rs#L73) | The angle, radians. |
-| `Draft::slope` | `const fn slope(self) -> f64` | [offset.rs:79](../../crates/scx-planar/src/offset.rs#L79) | `tan(angle)`, rounded once: how far each segment moves per unit of height. |
-| `scx_planar::EllipseArc2` | `struct EllipseArc2` | [ellipse_arc.rs:96](../../crates/scx-planar/src/ellipse_arc.rs#L96) | An arc of an ellipse, as DXF's `ELLIPSE` gives it. |
-| `EllipseArc2::new` | `fn new(centre: Point2, major: Vec2, ratio: f64, start: f64, end: f64) -> Result<Self, EllipseArcError>` | [ellipse_arc.rs:117](../../crates/scx-planar/src/ellipse_arc.rs#L117) | The arc about `centre` whose major semi-axis is the vector `major`, minor over major `ratio`, from parameter `start` counter-clockwise to `end` (both radians). |
-| `EllipseArc2::from_sweep` | `fn from_sweep(centre: Point2, major: Vec2, ratio: f64, start: f64, sweep: f64) -> Result<Self, EllipseArcError>` | [ellipse_arc.rs:160](../../crates/scx-planar/src/ellipse_arc.rs#L160) | The arc about `centre` whose major semi-axis is the vector `major`, minor over major `ratio`, from parameter `start` counter-clockwise through `sweep` (radians), held as given: a whole ellipse is a `sweep` of exactly `2 pi` from any `start`, which `EllipseArc2::new` cannot say for a `start` other than 0 (`start + 2 pi - start` need not round to `2 pi`). |
-| `EllipseArc2::centre` | `const fn centre(&self) -> Point2` | [ellipse_arc.rs:182](../../crates/scx-planar/src/ellipse_arc.rs#L182) | The centre. |
-| `EllipseArc2::major` | `const fn major(&self) -> Vec2` | [ellipse_arc.rs:188](../../crates/scx-planar/src/ellipse_arc.rs#L188) | The major semi-axis as a vector from the centre. |
-| `EllipseArc2::ratio` | `const fn ratio(&self) -> f64` | [ellipse_arc.rs:194](../../crates/scx-planar/src/ellipse_arc.rs#L194) | The minor semi-axis over the major. |
-| `EllipseArc2::start` | `const fn start(&self) -> f64` | [ellipse_arc.rs:200](../../crates/scx-planar/src/ellipse_arc.rs#L200) | The parameter the arc starts at, as given. |
-| `EllipseArc2::sweep` | `const fn sweep(&self) -> f64` | [ellipse_arc.rs:206](../../crates/scx-planar/src/ellipse_arc.rs#L206) | How far the parameter runs, in `(0, 2 pi]`. |
-| `EllipseArc2::point` | `fn point(&self, t: f64) -> Point2` | [ellipse_arc.rs:212](../../crates/scx-planar/src/ellipse_arc.rs#L212) | The point at parameter `t`. |
-| `EllipseArc2::start_point` | `fn start_point(&self) -> Point2` | [ellipse_arc.rs:223](../../crates/scx-planar/src/ellipse_arc.rs#L223) | The first end. |
-| `EllipseArc2::end_point` | `fn end_point(&self) -> Point2` | [ellipse_arc.rs:229](../../crates/scx-planar/src/ellipse_arc.rs#L229) | The second end. |
-| `EllipseArc2::bounding_box` | `fn bounding_box(&self) -> Option<Extent2d>` | [ellipse_arc.rs:243](../../crates/scx-planar/src/ellipse_arc.rs#L243) | A box that contains the arc: see the module for what it is made of. `None` when a coordinate overflows. |
-| `EllipseArc2::residual` | `fn residual(&self, p: Point2) -> f64` | [ellipse_arc.rs:274](../../crates/scx-planar/src/ellipse_arc.rs#L274) | `(u/a)^2 + (v/b)^2 - 1` for `p`, `u` and `v` its coordinates along the major and minor axes about the centre: zero on the ellipse, negative inside, positive outside. |
-| `EllipseArc2::to_curve` | `fn to_curve(&self) -> Result<(Ellipse2, Extent1d), EllipseArcError>` | [ellipse_arc.rs:289](../../crates/scx-planar/src/ellipse_arc.rs#L289) | The same arc as the curve layer's ellipse and its parameter interval, for the intersection and projection code there: `Ellipse2::point` at `t` is `point` (`Self::point`) up to rounding. |
-| `scx_planar::EllipseSupport` | `enum EllipseSupport` | [arc_conversion.rs:1648](../../crates/scx-planar/src/arc_conversion.rs#L1648) | What is wrong with an ellipse support, if anything. |
-| `scx_planar::EndRef` | `struct EndRef` | [join.rs:43](../../crates/scx-planar/src/join.rs#L43) | One end of one input piece. |
-| `scx_planar::Event` | `struct Event` | [offset.rs:141](../../crates/scx-planar/src/offset.rs#L141) | The first height at which the offset's shape changes. |
-| `scx_planar::EventKind` | `enum EventKind` | [offset.rs:105](../../crates/scx-planar/src/offset.rs#L105) | What the first event is. |
-| `scx_planar::FitOptions` | `struct FitOptions` | [fit.rs:140](../../crates/scx-planar/src/fit.rs#L140) | What a fit may use. |
-| `FitOptions::new` | `const fn new(aim: Resolution) -> Self` | [fit.rs:152](../../crates/scx-planar/src/fit.rs#L152) | The options for `aim` with the default budgets: 4,096 pieces and 4,000,000 boxes. |
-| `scx_planar::Fitted` | `struct Fitted` | [fit.rs:163](../../crates/scx-planar/src/fit.rs#L163) | A fitted piece. |
-| `scx_planar::FittedPath` | `struct FittedPath` | [fit.rs:949](../../crates/scx-planar/src/fit.rs#L949) | What `fit_path` made. |
-| `scx_planar::Join` | `struct Join` | [join.rs:52](../../crates/scx-planar/src/join.rs#L52) | Two ends made one point. |
-| `scx_planar::Joined` | `struct Joined` | [join.rs:86](../../crates/scx-planar/src/join.rs#L86) | What `join` made. |
-| `scx_planar::Joint` | `enum Joint` | [offset.rs:192](../../crates/scx-planar/src/offset.rs#L192) | How the joint between two moved pieces moves as the draft grows. |
-| `scx_planar::JointPlan` | `struct JointPlan` | [offset.rs:204](../../crates/scx-planar/src/offset.rs#L204) | The joint at a piece's end: how it moves and where it starts. |
-| `scx_planar::Loop` | `struct Loop` | [region.rs:18](../../crates/scx-planar/src/region.rs#L18) | A closed loop: each segment ends exactly where the next (cyclically) starts. |
-| `Loop::segments` | `fn segments(&self) -> &[Segment]` | [region.rs:25](../../crates/scx-planar/src/region.rs#L25) | Its segments in order. |
-| `Loop::signed_area` | `fn signed_area(&self) -> f64` | [region.rs:31](../../crates/scx-planar/src/region.rs#L31) | The area it encloses, positive when counter-clockwise. |
-| `scx_planar::Loop2` | `struct Loop2` | [profile.rs:280](../../crates/scx-planar/src/profile.rs#L280) | A closed loop of segments, each starting where the one before ends (not checked: the recognitions decide what they accept). |
-| `Loop2::reversed` | `fn reversed(&self) -> Self` | [profile.rs:288](../../crates/scx-planar/src/profile.rs#L288) | The loop traversed the other way: the segments in reverse order, each reversed. |
-| `scx_planar::LoopCircle` | `struct LoopCircle` | [recognition.rs:65](../../crates/scx-planar/src/recognition.rs#L65) | The circle a loop of arcs is one turn of. |
-| `scx_planar::LoopEllipse` | `struct LoopEllipse` | [recognition.rs:74](../../crates/scx-planar/src/recognition.rs#L74) | The ellipse a loop of conic pieces is one turn of. |
-| `scx_planar::LoopId` | `enum LoopId` | [error.rs:31](../../crates/scx-planar/src/error.rs#L31) | Which loop of a profile: the outer loop, or a hole by its index in the holes given. |
-| `scx_planar::Meet` | `struct Meet` | [cross.rs:92](../../crates/scx-planar/src/cross.rs#L92) | Where two curves meet: one crossing, or a cluster of crossings closer than the resolution. |
-| `Meet::crosses` | `const fn crosses(&self) -> bool` | [cross.rs:113](../../crates/scx-planar/src/cross.rs#L113) | Whether the first curve passes from one side of the second to the other here: an odd multiplicity. |
-| `scx_planar::Member` | `struct Member` | [join.rs:65](../../crates/scx-planar/src/join.rs#L65) | One input piece as placed in a chain. |
-| `scx_planar::Offset` | `struct Offset` | [offset.rs:329](../../crates/scx-planar/src/offset.rs#L329) | A region's loops as they move under a draft, with their first event. |
-| `Offset::first_event` | `const fn first_event(&self) -> Option<&Event>` | [offset.rs:417](../../crates/scx-planar/src/offset.rs#L417) | The first event, or `None` when the shape never changes (an outward draft of a convex region, or a zero angle) up to the reach (`offset_within`; unbounded for `offset`). |
-| `Offset::section` | `fn section(&self, height: f64) -> Result<Section, OffsetError>` | [offset.rs:422](../../crates/scx-planar/src/offset.rs#L422) | The section at `height`, below the first event. |
-| `Offset::reach` | `const fn reach(&self) -> f64` | [offset.rs:459](../../crates/scx-planar/src/offset.rs#L459) | The heights the event search covered: every height up to here, or to the first event if that is lower. |
-| `Offset::plan` | `fn plan(&self) -> Vec<PlanRing>` | [offset.rs:493](../../crates/scx-planar/src/offset.rs#L493) | The moved loops' pieces and joints: what a builder of walls needs to know of the offset besides where the joints are (`Offset::joints_at`). |
-| `Offset::joints_at` | `fn joints_at(&self, height: f64) -> Result<Vec<Vec<Point2>>, OffsetError>` | [offset.rs:536](../../crates/scx-planar/src/offset.rs#L536) | Where each piece's end joint is at `height`, ring by ring in `Offset::plan`'s order (a whole circle's ring has none), up to and including the first event: at the event's height the joints of a closing coincide at its point or along its segment, within the rounding of their own formulas. |
-| `scx_planar::Overlap` | `struct Overlap` | [cross.rs:120](../../crates/scx-planar/src/cross.rs#L120) | A stretch the two curves share: every point of it is within the resolution of both. |
-| `scx_planar::PathShape` | `enum PathShape` | [arc_conversion.rs:359](../../crates/scx-planar/src/arc_conversion.rs#L359) | Exact export geometry. |
-| `scx_planar::PathStyle` | `enum PathStyle` | [arc_conversion.rs:429](../../crates/scx-planar/src/arc_conversion.rs#L429) | How a path's curves are represented. Coordinates and tolerances are in millimetres. |
-| `scx_planar::Pending` | `enum Pending` | [cross.rs:150](../../crates/scx-planar/src/cross.rs#L150) | Crossings of what wait on step 5's planar widening. |
-| `scx_planar::PieceCarrier` | `enum PieceCarrier` | [offset.rs:168](../../crates/scx-planar/src/offset.rs#L168) | A moved piece's carrier at height 0. |
-| `scx_planar::PieceEnd` | `enum PieceEnd` | [join.rs:34](../../crates/scx-planar/src/join.rs#L34) | Which end of a piece. |
-| `scx_planar::PieceRef` | `struct PieceRef` | [arc_conversion.rs:46](../../crates/scx-planar/src/arc_conversion.rs#L46) | Which source piece a refusal is about: its index in the path as given, and the path's piece count. |
-| `scx_planar::Place` | `enum Place` | [region.rs:43](../../crates/scx-planar/src/region.rs#L43) | Where a point lies against a region. |
-| `scx_planar::PlanPiece` | `struct PlanPiece` | [offset.rs:214](../../crates/scx-planar/src/offset.rs#L214) | One moved piece of a ring, in the ring's order. |
-| `scx_planar::PlanRing` | `struct PlanRing` | [offset.rs:228](../../crates/scx-planar/src/offset.rs#L228) | One loop's moved pieces: the outer loop first, then the holes in the region's order. |
-| `scx_planar::PlanarPath` | `enum PlanarPath<'a>` | [arc_conversion.rs:418](../../crates/scx-planar/src/arc_conversion.rs#L418) | A borrowed sequence of planar pieces, with the caller's closed-loop intent. |
-| `scx_planar::PolylineClosest` | `struct PolylineClosest` | [polyline.rs:176](../../crates/scx-planar/src/polyline.rs#L176) | The nearest point of a polyline to a point. |
-| `scx_planar::PolylineCrossings` | `struct PolylineCrossings` | [polyline.rs:108](../../crates/scx-planar/src/polyline.rs#L108) | Every meet and shared stretch of two polylines, ordered by the first polyline's segment and then the second's. |
-| `scx_planar::PolylineMeet` | `struct PolylineMeet` | [polyline.rs:85](../../crates/scx-planar/src/polyline.rs#L85) | A meet of two polylines: which segment of each, and where. |
-| `scx_planar::PolylineOverlap` | `struct PolylineOverlap` | [polyline.rs:96](../../crates/scx-planar/src/polyline.rs#L96) | A stretch two polylines share. |
-| `scx_planar::Profile` | `struct Profile` | [profiles.rs:35](../../crates/scx-planar/src/profiles.rs#L35) | One closed region of a drawing, with the pieces that bound it. |
-| `scx_planar::Profiles` | `struct Profiles` | [profiles.rs:46](../../crates/scx-planar/src/profiles.rs#L46) | What `find_profiles` found. |
-| `scx_planar::Quantity` | `enum Quantity` | [arc_conversion.rs:56](../../crates/scx-planar/src/arc_conversion.rs#L56) | A quantity that must be positive at the writer's precision. |
-| `scx_planar::Region` | `struct Region` | [region.rs:56](../../crates/scx-planar/src/region.rs#L56) | A planar region: one outer loop, counter-clockwise, and holes inside it, clockwise; no two segments cross or come within the resolution away from a shared joint, and no hole lies in another. |
-| `Region::new` | `fn new(outer: Vec<Segment>, holes: Vec<Vec<Segment>>, res: Resolution) -> Result<Self, PlanarError>` | [region.rs:92](../../crates/scx-planar/src/region.rs#L92) | The region bounded by `outer` with `holes`, at resolution `res`. |
-| `Region::outer` | `const fn outer(&self) -> &Loop` | [region.rs:159](../../crates/scx-planar/src/region.rs#L159) | The outer loop, counter-clockwise. |
-| `Region::holes` | `fn holes(&self) -> &[Loop]` | [region.rs:165](../../crates/scx-planar/src/region.rs#L165) | The holes, clockwise, in the order given. |
-| `Region::resolution` | `const fn resolution(&self) -> Resolution` | [region.rs:171](../../crates/scx-planar/src/region.rs#L171) | The resolution it was built at. |
-| `Region::outer_reversed` | `const fn outer_reversed(&self) -> bool` | [region.rs:177](../../crates/scx-planar/src/region.rs#L177) | The outer loop was given clockwise and was reversed. |
-| `Region::holes_reversed` | `fn holes_reversed(&self) -> &[bool]` | [region.rs:183](../../crates/scx-planar/src/region.rs#L183) | Per hole, it was given counter-clockwise and was reversed. |
-| `Region::area` | `fn area(&self) -> f64` | [region.rs:189](../../crates/scx-planar/src/region.rs#L189) | The area: the outer loop's, less the holes'. |
-| `Region::classify` | `fn classify(&self, p: Point2) -> Result<Place, PlanarError>` | [region.rs:195](../../crates/scx-planar/src/region.rs#L195) | Where `p` lies: `Place::Boundary` unless it is proved more than the resolution from every segment, then by winding number. |
-| `scx_planar::RegionOp` | `enum RegionOp` | [boolean.rs:41](../../crates/scx-planar/src/boolean.rs#L41) | A Boolean operation on two sets of regions. |
-| `scx_planar::RegionPiece` | `struct RegionPiece` | [boolean.rs:84](../../crates/scx-planar/src/boolean.rs#L84) | One region of a `boolean`'s answer. |
-| `scx_planar::ScalarEncoding` | `struct ScalarEncoding` | [arc_conversion.rs:344](../../crates/scx-planar/src/arc_conversion.rs#L344) | Caller-supplied scalar encoding used only to certify representability. |
-| `scx_planar::Section` | `struct Section` | [offset.rs:156](../../crates/scx-planar/src/offset.rs#L156) | The section of an offset at one height: the moved outer loop and holes, in the region's orientation (outer counter-clockwise, holes clockwise). |
-| `scx_planar::Seg2` | `enum Seg2` | [profile.rs:150](../../crates/scx-planar/src/profile.rs#L150) | One boundary segment, in a frame's coordinates, as a path gives it. |
-| `Seg2::start` | `fn start(&self) -> Option<Point2>` | [profile.rs:201](../../crates/scx-planar/src/profile.rs#L201) | Where it starts, or `None` for an arc whose centre, radius or start is not finite (its end point is not worked out here). |
-| `Seg2::end` | `fn end(&self) -> Option<Point2>` | [profile.rs:218](../../crates/scx-planar/src/profile.rs#L218) | Where it ends: as `Seg2::start`, an arc's is `centre + radius (cos, sin)` at `start + sweep`. |
-| `Seg2::reversed` | `fn reversed(&self) -> Self` | [profile.rs:234](../../crates/scx-planar/src/profile.rs#L234) | The same curve traversed the other way. |
-| `Seg2::is_line_or_arc` | `const fn is_line_or_arc(&self) -> bool` | [profile.rs:266](../../crates/scx-planar/src/profile.rs#L266) | Whether it is a line or an arc: the pieces a polyline with bulges holds. |
-| `scx_planar::Segment` | `enum Segment` | [segment.rs:14](../../crates/scx-planar/src/segment.rs#L14) | A segment of a profile loop, from `start` to `end`. |
-| `Segment::line` | `const fn line(start: Point2, end: Point2) -> Self` | [segment.rs:87](../../crates/scx-planar/src/segment.rs#L87) | The straight segment from `start` to `end`. |
-| `Segment::arc` | `const fn arc(centre: Point2, start: Point2, end: Point2, sense: Sense) -> Self` | [segment.rs:94](../../crates/scx-planar/src/segment.rs#L94) | The arc about `centre` from `start` to `end`, counter-clockwise when `sense` is `Sense::Forward`. |
-| `Segment::circle` | `const fn circle(centre: Point2, radius: f64, sense: Sense) -> Self` | [segment.rs:106](../../crates/scx-planar/src/segment.rs#L106) | The whole circle about `centre` of `radius`, counter-clockwise when `sense` is `Sense::Forward`. |
-| `Segment::ellipse` | `const fn ellipse(centre: Point2, major: Vec2, ratio: f64, [start, end]: [Point2; 2], sense: Sense) -> Self` | [segment.rs:118](../../crates/scx-planar/src/segment.rs#L118) | The arc of the ellipse about `centre` with semi-axis `major` and the other semi-axis `ratio` times its length, from `start` to `end`, counter-clockwise when `sense` is `Sense::Forward`. |
-| `Segment::cubic` | `const fn cubic(start: Point2, c1: Point2, c2: Point2, end: Point2) -> Self` | [segment.rs:137](../../crates/scx-planar/src/segment.rs#L137) | The cubic Bézier from `start` to `end` with inner control points `c1` and `c2`. |
-| `Segment::is_general` | `const fn is_general(&self) -> bool` | [segment.rs:144](../../crates/scx-planar/src/segment.rs#L144) | Whether it is an ellipse arc or a cubic: a segment the offset, the Boolean and the join do not take (they refuse it by name), and a taper builds as a drafted wall. |
-| `Segment::point_at` | `fn point_at(&self, s: f64) -> Point2` | [segment.rs:153](../../crates/scx-planar/src/segment.rs#L153) | The point at `s` in `[0, 1]` along it, the one parameter every kind shares: a line's fraction of its length, an arc's, a circle's or an ellipse arc's fraction of its sweep (an ellipse's parameter `φ` running from its start's to its end's), a cubic's Bernstein parameter. |
-| `Segment::derivative_at` | `fn derivative_at(&self, s: f64) -> Vec2` | [segment.rs:160](../../crates/scx-planar/src/segment.rs#L160) | The derivative along it at `s` in `[0, 1]`, by the parameter of `Segment::point_at`: it points the way the segment runs. |
-| `Segment::ellipse_angles` | `fn ellipse_angles(&self) -> Option<(f64, f64)>` | [segment.rs:170](../../crates/scx-planar/src/segment.rs#L170) | An ellipse arc's parameter `φ` at its start and its signed sweep (positive counter-clockwise), the arc being `centre + A cos φ + B sin φ` with `A` its major axis and `B` that turned a quarter turn counter-clockwise and scaled by its ratio, as a region reads it (`Segment::point_at`); `None` for any other kind. |
-| `Segment::start` | `const fn start(&self) -> Point2` | [segment.rs:190](../../crates/scx-planar/src/segment.rs#L190) | Where it starts: a circle's seam. |
-| `Segment::end` | `const fn end(&self) -> Point2` | [segment.rs:202](../../crates/scx-planar/src/segment.rs#L202) | Where it ends: a circle's seam, where it starts. |
-| `Segment::reversed` | `fn reversed(&self) -> Self` | [segment.rs:214](../../crates/scx-planar/src/segment.rs#L214) | The same point set traversed the other way. |
-| `scx_planar::SegmentRef` | `struct SegmentRef` | [error.rs:40](../../crates/scx-planar/src/error.rs#L40) | One segment of a profile: its loop and its index in that loop, as given. |
-| `scx_planar::Simplified` | `struct Simplified` | [join.rs:382](../../crates/scx-planar/src/join.rs#L382) | What `simplify` made. |
-| `scx_planar::Vertex` | `struct Vertex` | [arc_conversion.rs:447](../../crates/scx-planar/src/arc_conversion.rs#L447) | A polyline vertex. `bulge` describes the edge leaving `at`: `tan(sweep / 4)`. The last vertex of an open polyline has zero bulge. |
-| `scx_planar::Which` | `enum Which` | [cross.rs:140](../../crates/scx-planar/src/cross.rs#L140) | One of the two curves of a call. |
-| `scx_planar::cell_grid::Cell` | `struct Cell` | [cell_grid.rs:1065](../../crates/scx-planar/src/cell_grid.rs#L1065) | One planned cell. |
-| `scx_planar::cell_grid::CellKind` | `enum CellKind` | [cell_grid.rs:1052](../../crates/scx-planar/src/cell_grid.rs#L1052) | How a planned cell came out. |
-| `scx_planar::cell_grid::CellShape` | `enum CellShape` | [cell_grid.rs:87](../../crates/scx-planar/src/cell_grid.rs#L87) | The shape of a cell. |
-| `scx_planar::cell_grid::Clip` | `enum Clip` | [cell_grid.rs:111](../../crates/scx-planar/src/cell_grid.rs#L111) | How a cell that a loop reaches is settled. |
-| `Clip::WHOLE` | `const WHOLE: Self` | [cell_grid.rs:130](../../crates/scx-planar/src/cell_grid.rs#L130) | Whole with no margin. |
-| `scx_planar::cell_grid::Clips` | `struct Clips` | [cell_grid.rs:143](../../crates/scx-planar/src/cell_grid.rs#L143) | The clips of the field's outer loops and of its keep-outs (holes). |
-| `scx_planar::cell_grid::DotGrid` | `enum DotGrid` | [cell_grid.rs:78](../../crates/scx-planar/src/cell_grid.rs#L78) | How dot cells (circles, polygons) are arranged. |
-| `scx_planar::cell_grid::Lattice` | `struct Lattice` | [cell_grid.rs:274](../../crates/scx-planar/src/cell_grid.rs#L274) | The lattice: the cells' shape, size and spacing, and where the grid sits. |
-| `Lattice::new` | `fn new(shape: CellShape, size: f64, web: f64, angle: f64, anchor: Point2) -> Result<Self, CellGridError>` | [cell_grid.rs:514](../../crates/scx-planar/src/cell_grid.rs#L514) | The lattice of `shape` cells `size` across with `web` between neighbours, turned by `angle` (radians, counter-clockwise) about `anchor`, where cell `(0, 0)` is centred. |
-| `Lattice::shape` | `const fn shape(&self) -> CellShape` | [cell_grid.rs:590](../../crates/scx-planar/src/cell_grid.rs#L590) | The cell shape. |
-| `Lattice::size` | `const fn size(&self) -> f64` | [cell_grid.rs:596](../../crates/scx-planar/src/cell_grid.rs#L596) | The cell size. |
-| `Lattice::web` | `const fn web(&self) -> f64` | [cell_grid.rs:602](../../crates/scx-planar/src/cell_grid.rs#L602) | The web. |
-| `Lattice::angle` | `const fn angle(&self) -> f64` | [cell_grid.rs:608](../../crates/scx-planar/src/cell_grid.rs#L608) | The angle, radians. |
-| `Lattice::anchor` | `const fn anchor(&self) -> Point2` | [cell_grid.rs:614](../../crates/scx-planar/src/cell_grid.rs#L614) | The anchor: cell `(0, 0)`'s centre. |
-| `Lattice::pitch` | `const fn pitch(&self) -> f64` | [cell_grid.rs:623](../../crates/scx-planar/src/cell_grid.rs#L623) | The distance between neighbouring centres: `size + web` for the tilings' and the circles' rows, the triangle tiling's edge `2 sqrt(3) (size + web) / 2` along a row, and for a polygon the least pitch at which every neighbour is at least the web away (exactly the web for the nearest). |
-| `Lattice::is_tiling` | `const fn is_tiling(&self) -> bool` | [cell_grid.rs:630](../../crates/scx-planar/src/cell_grid.rs#L630) | Whether the cells tile the plane with lattice lines to snap to (hexagons, squares, triangles). |
-| `Lattice::cell_area` | `fn cell_area(&self) -> f64` | [cell_grid.rs:637](../../crates/scx-planar/src/cell_grid.rs#L637) | A whole cell's area, in closed form: `n a^2 tan(pi / n)` for a regular `n`-gon of apothem `a = size / 2`, `pi a^2` for a circle. |
-| `Lattice::centre` | `fn centre(&self, i: i64, j: i64) -> Point2` | [cell_grid.rs:696](../../crates/scx-planar/src/cell_grid.rs#L696) | Cell `(i, j)`'s centre. |
-| `Lattice::polygon` | `fn polygon(&self, i: i64, j: i64) -> Option<Vec<Point2>>` | [cell_grid.rs:714](../../crates/scx-planar/src/cell_grid.rs#L714) | Cell `(i, j)`'s polygon (counter-clockwise), or `None` for a circle cell. |
-| `Lattice::cell` | `fn cell(&self, i: i64, j: i64) -> Vec<Segment>` | [cell_grid.rs:727](../../crates/scx-planar/src/cell_grid.rs#L727) | Cell `(i, j)`'s boundary: its polygon's edges, or its circle, counter-clockwise. |
-| `scx_planar::cell_grid::Note` | `enum Note` | [cell_grid.rs:1098](../../crates/scx-planar/src/cell_grid.rs#L1098) | Something the plan did that the caller may want to tell the user. |
-| `scx_planar::cell_grid::Plan` | `struct Plan` | [cell_grid.rs:1115](../../crates/scx-planar/src/cell_grid.rs#L1115) | The plan: the cells kept, in lattice order (`i`, then `j`), and the notes. |
-| `Plan::whole` | `fn whole(&self) -> usize` | [cell_grid.rs:1125](../../crates/scx-planar/src/cell_grid.rs#L1125) | The whole cells. |
-| `Plan::partial` | `fn partial(&self) -> usize` | [cell_grid.rs:1131](../../crates/scx-planar/src/cell_grid.rs#L1131) | The cells cut along lattice lines or trimmed to the field. |
-| `Plan::fallback` | `fn fallback(&self) -> usize` | [cell_grid.rs:1137](../../crates/scx-planar/src/cell_grid.rs#L1137) | The fallback pieces. |
-| `Plan::count` | `fn count(&self, kind: CellKind) -> usize` | [cell_grid.rs:1143](../../crates/scx-planar/src/cell_grid.rs#L1143) | The cells of one kind. |
-| `Plan::open_area` | `fn open_area(&self) -> f64` | [cell_grid.rs:1149](../../crates/scx-planar/src/cell_grid.rs#L1149) | The kept area of every cell. |
-| `scx_planar::cell_grid::SnapRefusal` | `enum SnapRefusal` | [cell_grid.rs:1084](../../crates/scx-planar/src/cell_grid.rs#L1084) | Why a loop was not snapped and stays as drawn. |
-| `scx_planar::point_identity::Identity` | `enum Identity` | [point_identity.rs:38](../../crates/scx-planar/src/point_identity.rs#L38) | What `ordered_nearby_points` found. |
+| `scx_planar::Atom` | `struct Atom` | [boolean.rs](../../crates/scx-planar/src/boolean.rs) | A piece of a quarter turn or less of one operand's loop segment, with its exact conic form for `crossings` and its box: what the arrangement cuts and groups. |
+| `Atom::split` | `fn split(seg: Segment, which: Which, index: usize) -> Vec<Self>` | [boolean.rs](../../crates/scx-planar/src/boolean.rs) | `seg` as atoms of operand `which`, tagged with `index`; none for an ellipse arc or a cubic, which `boolean` refuses. |
+| `Atom::which` | `const fn which(&self) -> Which` | [boolean.rs](../../crates/scx-planar/src/boolean.rs) | The operand the atom came from. |
+| `Atom::index` | `const fn index(&self) -> usize` | [boolean.rs](../../crates/scx-planar/src/boolean.rs) | The index it was tagged with. |
+| `Atom::conic` | `const fn conic(&self) -> &Conic` | [boolean.rs](../../crates/scx-planar/src/boolean.rs) | Its exact conic form. |
+| `Atom::bbox` | `const fn bbox(&self) -> Bbox` | [boolean.rs](../../crates/scx-planar/src/boolean.rs) | Its box. |
+| `Atom::polish` | `fn polish(&self, q: &Self, at: Point2) -> Point2` | [boolean.rs](../../crates/scx-planar/src/boolean.rs) | The meet `at` of this atom and `q` moved onto both curves: the crossing nearest it, from the closed forms of two lines, a line and a circle, or two circles. |
+| `Atom::settle` | `fn settle(&self, q: &Self, at: Point2, zone: f64) -> Point2` | [boolean.rs](../../crates/scx-planar/src/boolean.rs) | The meet `at` polished, then moved to an end of either atom where that end lies within `zone` of the other atom and so does the stretch between (its midpoint, to half of `zone`): at the resolution the two are one point, and the end is already a vertex. |
+| `Atom::ends_on` | `fn ends_on(&self, q: &Self, zone: f64) -> Vec<Point2>` | [boolean.rs](../../crates/scx-planar/src/boolean.rs) | The ends of either atom that lie within `zone` of the other, between its ends: where one curve ends on the other a rounding short of it, a place to cut both that the crossings need not find. |
+| `scx_planar::Bbox` | `struct Bbox` | [boolean.rs](../../crates/scx-planar/src/boolean.rs) | A box by its corners. |
+| `Bbox::apart` | `fn apart(&self, o: &Self, pad: f64) -> bool` | [boolean.rs](../../crates/scx-planar/src/boolean.rs) | Whether the boxes are more than `pad` apart along either axis. |
+| `scx_planar::Bezier` | `struct Bezier` | [profile.rs](../../crates/scx-planar/src/profile.rs) | A polynomial Bézier of degree `1` to `MAX_BEZIER_DEGREE`. |
+| `Bezier::new` | `fn new(controls: &[Point2]) -> Result<Self, ProfileError>` | [profile.rs](../../crates/scx-planar/src/profile.rs) | The Bézier over `controls`, one more than its degree. |
+| `Bezier::degree` | `const fn degree(&self) -> usize` | [profile.rs](../../crates/scx-planar/src/profile.rs) | The degree. |
+| `Bezier::controls` | `fn controls(&self) -> &[Point2]` | [profile.rs](../../crates/scx-planar/src/profile.rs) | The control points, `degree + 1` of them. |
+| `Bezier::start` | `const fn start(&self) -> Point2` | [profile.rs](../../crates/scx-planar/src/profile.rs) | The first control. |
+| `Bezier::end` | `const fn end(&self) -> Point2` | [profile.rs](../../crates/scx-planar/src/profile.rs) | The last control. |
+| `Bezier::reversed` | `fn reversed(&self) -> Self` | [profile.rs](../../crates/scx-planar/src/profile.rs) | The same curve traversed the other way. |
+| `scx_planar::Bounds` | `struct Bounds` | [bounds.rs](../../crates/scx-planar/src/bounds.rs) | Bounds with conservative extrema in planar coordinates. |
+| `Bounds::new` | `fn new(min: Point2, max: Point2) -> Result<Self>` | [bounds.rs](../../crates/scx-planar/src/bounds.rs) | Validate bounds without changing either corner. |
+| `Bounds::union` | `fn union(self, other: Self) -> Self` | [bounds.rs](../../crates/scx-planar/src/bounds.rs) | The enclosure of two boxes. |
+| `scx_planar::Chain` | `struct Chain` | [join.rs](../../crates/scx-planar/src/join.rs) | Pieces joined end to end. |
+| `scx_planar::Clearance` | `enum Clearance` | [general.rs](../../crates/scx-planar/src/general.rs) | What `walls_apart` proved. |
+| `scx_planar::Corner` | `enum Corner` | [offset.rs](../../crates/scx-planar/src/offset.rs) | How a corner is filled where the moved segments part (a convex corner drafted outward, a concave one inward). Where they overlap, every rule trims at their meet. |
+| `scx_planar::Crossings` | `struct Crossings` | [cross.rs](../../crates/scx-planar/src/cross.rs) | Every meet and shared stretch of two curves, in the order of the first curve's parameter. |
+| `scx_planar::Curve2` | `enum Curve2` | [cross.rs](../../crates/scx-planar/src/cross.rs) | A bounded plane curve, parametrised by `t` in `[0, 1]`. |
+| `scx_planar::Degenerate` | `enum Degenerate` | [error.rs](../../crates/scx-planar/src/error.rs) | Why a segment is too small, or inconsistent, to be part of a profile. |
+| `scx_planar::DirectedEllipseArc` | `struct DirectedEllipseArc` | [recognition.rs](../../crates/scx-planar/src/recognition.rs) | The ellipse one conic piece lies on, with its directed, unwrapped parameter interval. Its points are `centre + major cos t + perp(major) ratio sin t`; `end < start` runs clockwise. |
+| `scx_planar::Draft` | `struct Draft` | [offset.rs](../../crates/scx-planar/src/offset.rs) | The draft: an angle from the vertical, positive inward (the region narrows as it rises), negative outward. Only `\|angle\| < 90°` is a draft. |
+| `Draft::new` | `fn new(angle: f64) -> Result<Self, OffsetError>` | [offset.rs](../../crates/scx-planar/src/offset.rs) | The draft at `angle` radians. Refused unless `\|angle\| < π/2`. |
+| `Draft::angle` | `const fn angle(self) -> f64` | [offset.rs](../../crates/scx-planar/src/offset.rs) | The angle, radians. |
+| `Draft::slope` | `const fn slope(self) -> f64` | [offset.rs](../../crates/scx-planar/src/offset.rs) | `tan(angle)`, rounded once: how far each segment moves per unit of height. |
+| `scx_planar::EllipseArc2` | `struct EllipseArc2` | [ellipse_arc.rs](../../crates/scx-planar/src/ellipse_arc.rs) | An arc of an ellipse, as DXF's `ELLIPSE` gives it. |
+| `EllipseArc2::new` | `fn new(centre: Point2, major: Vec2, ratio: f64, start: f64, end: f64) -> Result<Self, EllipseArcError>` | [ellipse_arc.rs](../../crates/scx-planar/src/ellipse_arc.rs) | The arc about `centre` whose major semi-axis is the vector `major`, minor over major `ratio`, from parameter `start` counter-clockwise to `end` (both radians). |
+| `EllipseArc2::from_sweep` | `fn from_sweep(centre: Point2, major: Vec2, ratio: f64, start: f64, sweep: f64) -> Result<Self, EllipseArcError>` | [ellipse_arc.rs](../../crates/scx-planar/src/ellipse_arc.rs) | The arc about `centre` whose major semi-axis is the vector `major`, minor over major `ratio`, from parameter `start` counter-clockwise through `sweep` (radians), held as given: a whole ellipse is a `sweep` of exactly `2 pi` from any `start`, which `EllipseArc2::new` cannot say for a `start` other than 0 (`start + 2 pi - start` need not round to `2 pi`). |
+| `EllipseArc2::centre` | `const fn centre(&self) -> Point2` | [ellipse_arc.rs](../../crates/scx-planar/src/ellipse_arc.rs) | The centre. |
+| `EllipseArc2::major` | `const fn major(&self) -> Vec2` | [ellipse_arc.rs](../../crates/scx-planar/src/ellipse_arc.rs) | The major semi-axis as a vector from the centre. |
+| `EllipseArc2::ratio` | `const fn ratio(&self) -> f64` | [ellipse_arc.rs](../../crates/scx-planar/src/ellipse_arc.rs) | The minor semi-axis over the major. |
+| `EllipseArc2::start` | `const fn start(&self) -> f64` | [ellipse_arc.rs](../../crates/scx-planar/src/ellipse_arc.rs) | The parameter the arc starts at, as given. |
+| `EllipseArc2::sweep` | `const fn sweep(&self) -> f64` | [ellipse_arc.rs](../../crates/scx-planar/src/ellipse_arc.rs) | How far the parameter runs, in `(0, 2 pi]`. |
+| `EllipseArc2::point` | `fn point(&self, t: f64) -> Point2` | [ellipse_arc.rs](../../crates/scx-planar/src/ellipse_arc.rs) | The point at parameter `t`. |
+| `EllipseArc2::start_point` | `fn start_point(&self) -> Point2` | [ellipse_arc.rs](../../crates/scx-planar/src/ellipse_arc.rs) | The first end. |
+| `EllipseArc2::end_point` | `fn end_point(&self) -> Point2` | [ellipse_arc.rs](../../crates/scx-planar/src/ellipse_arc.rs) | The second end. |
+| `EllipseArc2::bounding_box` | `fn bounding_box(&self) -> Option<Extent2d>` | [ellipse_arc.rs](../../crates/scx-planar/src/ellipse_arc.rs) | A box that contains the arc: see the module for what it is made of. `None` when a coordinate overflows. |
+| `EllipseArc2::residual` | `fn residual(&self, p: Point2) -> f64` | [ellipse_arc.rs](../../crates/scx-planar/src/ellipse_arc.rs) | `(u/a)^2 + (v/b)^2 - 1` for `p`, `u` and `v` its coordinates along the major and minor axes about the centre: zero on the ellipse, negative inside, positive outside. |
+| `EllipseArc2::to_curve` | `fn to_curve(&self) -> Result<(Ellipse2, Extent1d), EllipseArcError>` | [ellipse_arc.rs](../../crates/scx-planar/src/ellipse_arc.rs) | The same arc as the curve layer's ellipse and its parameter interval, for the intersection and projection code there: `Ellipse2::point` at `t` is `point` (`Self::point`) up to rounding. |
+| `scx_planar::EllipseSupport` | `enum EllipseSupport` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | What is wrong with an ellipse support, if anything. |
+| `scx_planar::EndRef` | `struct EndRef` | [join.rs](../../crates/scx-planar/src/join.rs) | One end of one input piece. |
+| `scx_planar::Event` | `struct Event` | [offset.rs](../../crates/scx-planar/src/offset.rs) | The first height at which the offset's shape changes. |
+| `scx_planar::EventKind` | `enum EventKind` | [offset.rs](../../crates/scx-planar/src/offset.rs) | What the first event is. |
+| `scx_planar::FitOptions` | `struct FitOptions` | [fit.rs](../../crates/scx-planar/src/fit.rs) | What a fit may use. |
+| `FitOptions::new` | `const fn new(aim: Resolution) -> Self` | [fit.rs](../../crates/scx-planar/src/fit.rs) | The options for `aim` with the default budgets: 4,096 pieces and 4,000,000 boxes. |
+| `scx_planar::Fitted` | `struct Fitted` | [fit.rs](../../crates/scx-planar/src/fit.rs) | A fitted piece. |
+| `scx_planar::FittedPath` | `struct FittedPath` | [fit.rs](../../crates/scx-planar/src/fit.rs) | What `fit_path` made. |
+| `scx_planar::Join` | `struct Join` | [join.rs](../../crates/scx-planar/src/join.rs) | Two ends made one point. |
+| `scx_planar::Joined` | `struct Joined` | [join.rs](../../crates/scx-planar/src/join.rs) | What `join` made. |
+| `scx_planar::Joint` | `enum Joint` | [offset.rs](../../crates/scx-planar/src/offset.rs) | How the joint between two moved pieces moves as the draft grows. |
+| `scx_planar::JointPlan` | `struct JointPlan` | [offset.rs](../../crates/scx-planar/src/offset.rs) | The joint at a piece's end: how it moves and where it starts. |
+| `scx_planar::Loop` | `struct Loop` | [region.rs](../../crates/scx-planar/src/region.rs) | A closed loop: each segment ends exactly where the next (cyclically) starts. |
+| `Loop::segments` | `fn segments(&self) -> &[Segment]` | [region.rs](../../crates/scx-planar/src/region.rs) | Its segments in order. |
+| `Loop::signed_area` | `fn signed_area(&self) -> f64` | [region.rs](../../crates/scx-planar/src/region.rs) | The area it encloses, positive when counter-clockwise. |
+| `scx_planar::Loop2` | `struct Loop2` | [profile.rs](../../crates/scx-planar/src/profile.rs) | A closed loop of segments, each starting where the one before ends (not checked: the recognitions decide what they accept). |
+| `Loop2::reversed` | `fn reversed(&self) -> Self` | [profile.rs](../../crates/scx-planar/src/profile.rs) | The loop traversed the other way: the segments in reverse order, each reversed. |
+| `scx_planar::LoopCircle` | `struct LoopCircle` | [recognition.rs](../../crates/scx-planar/src/recognition.rs) | The circle a loop of arcs is one turn of. |
+| `scx_planar::LoopEllipse` | `struct LoopEllipse` | [recognition.rs](../../crates/scx-planar/src/recognition.rs) | The ellipse a loop of conic pieces is one turn of. |
+| `scx_planar::LoopId` | `enum LoopId` | [error.rs](../../crates/scx-planar/src/error.rs) | Which loop of a profile: the outer loop, or a hole by its index in the holes given. |
+| `scx_planar::Meet` | `struct Meet` | [cross.rs](../../crates/scx-planar/src/cross.rs) | Where two curves meet: one crossing, or a cluster of crossings closer than the resolution. |
+| `Meet::crosses` | `const fn crosses(&self) -> bool` | [cross.rs](../../crates/scx-planar/src/cross.rs) | Whether the first curve passes from one side of the second to the other here: an odd multiplicity. |
+| `scx_planar::Member` | `struct Member` | [join.rs](../../crates/scx-planar/src/join.rs) | One input piece as placed in a chain. |
+| `scx_planar::Offset` | `struct Offset` | [offset.rs](../../crates/scx-planar/src/offset.rs) | A region's loops as they move under a draft, with their first event. |
+| `Offset::first_event` | `const fn first_event(&self) -> Option<&Event>` | [offset.rs](../../crates/scx-planar/src/offset.rs) | The first event, or `None` when the shape never changes (an outward draft of a convex region, or a zero angle) up to the reach (`offset_within`; unbounded for `offset`). |
+| `Offset::section` | `fn section(&self, height: f64) -> Result<Section, OffsetError>` | [offset.rs](../../crates/scx-planar/src/offset.rs) | The section at `height`, below the first event. |
+| `Offset::reach` | `const fn reach(&self) -> f64` | [offset.rs](../../crates/scx-planar/src/offset.rs) | The heights the event search covered: every height up to here, or to the first event if that is lower. |
+| `Offset::plan` | `fn plan(&self) -> Vec<PlanRing>` | [offset.rs](../../crates/scx-planar/src/offset.rs) | The moved loops' pieces and joints: what a builder of walls needs to know of the offset besides where the joints are (`Offset::joints_at`). |
+| `Offset::joints_at` | `fn joints_at(&self, height: f64) -> Result<Vec<Vec<Point2>>, OffsetError>` | [offset.rs](../../crates/scx-planar/src/offset.rs) | Where each piece's end joint is at `height`, ring by ring in `Offset::plan`'s order (a whole circle's ring has none), up to and including the first event: at the event's height the joints of a closing coincide at its point or along its segment, within the rounding of their own formulas. |
+| `scx_planar::Overlap` | `struct Overlap` | [cross.rs](../../crates/scx-planar/src/cross.rs) | A stretch the two curves share: every point of it is within the resolution of both. |
+| `scx_planar::PathShape` | `enum PathShape` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | Exact export geometry. |
+| `scx_planar::PathStyle` | `enum PathStyle` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | How a path's curves are represented. Coordinates and tolerances are in millimetres. |
+| `scx_planar::Pending` | `enum Pending` | [cross.rs](../../crates/scx-planar/src/cross.rs) | Crossings of what wait on step 5's planar widening. |
+| `scx_planar::PieceCarrier` | `enum PieceCarrier` | [offset.rs](../../crates/scx-planar/src/offset.rs) | A moved piece's carrier at height 0. |
+| `scx_planar::PieceEnd` | `enum PieceEnd` | [join.rs](../../crates/scx-planar/src/join.rs) | Which end of a piece. |
+| `scx_planar::PieceRef` | `struct PieceRef` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | Which source piece a refusal is about: its index in the path as given, and the path's piece count. |
+| `scx_planar::Place` | `enum Place` | [region.rs](../../crates/scx-planar/src/region.rs) | Where a point lies against a region. |
+| `scx_planar::PlanPiece` | `struct PlanPiece` | [offset.rs](../../crates/scx-planar/src/offset.rs) | One moved piece of a ring, in the ring's order. |
+| `scx_planar::PlanRing` | `struct PlanRing` | [offset.rs](../../crates/scx-planar/src/offset.rs) | One loop's moved pieces: the outer loop first, then the holes in the region's order. |
+| `scx_planar::PlanarPath` | `enum PlanarPath<'a>` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | A borrowed sequence of planar pieces, with the caller's closed-loop intent. |
+| `scx_planar::PolylineClosest` | `struct PolylineClosest` | [polyline.rs](../../crates/scx-planar/src/polyline.rs) | The nearest point of a polyline to a point. |
+| `scx_planar::PolylineCrossings` | `struct PolylineCrossings` | [polyline.rs](../../crates/scx-planar/src/polyline.rs) | Every meet and shared stretch of two polylines, ordered by the first polyline's segment and then the second's. |
+| `scx_planar::PolylineMeet` | `struct PolylineMeet` | [polyline.rs](../../crates/scx-planar/src/polyline.rs) | A meet of two polylines: which segment of each, and where. |
+| `scx_planar::PolylineOverlap` | `struct PolylineOverlap` | [polyline.rs](../../crates/scx-planar/src/polyline.rs) | A stretch two polylines share. |
+| `scx_planar::Profile` | `struct Profile` | [profiles.rs](../../crates/scx-planar/src/profiles.rs) | One closed region of a drawing, with the pieces that bound it. |
+| `scx_planar::Profiles` | `struct Profiles` | [profiles.rs](../../crates/scx-planar/src/profiles.rs) | What `find_profiles` found. |
+| `scx_planar::Quantity` | `enum Quantity` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | A quantity that must be positive at the writer's precision. |
+| `scx_planar::Region` | `struct Region` | [region.rs](../../crates/scx-planar/src/region.rs) | A planar region: one outer loop, counter-clockwise, and holes inside it, clockwise; no two segments cross or come within the resolution away from a shared joint, and no hole lies in another. |
+| `Region::new` | `fn new(outer: Vec<Segment>, holes: Vec<Vec<Segment>>, res: Resolution) -> Result<Self, PlanarError>` | [region.rs](../../crates/scx-planar/src/region.rs) | The region bounded by `outer` with `holes`, at resolution `res`. |
+| `Region::outer` | `const fn outer(&self) -> &Loop` | [region.rs](../../crates/scx-planar/src/region.rs) | The outer loop, counter-clockwise. |
+| `Region::holes` | `fn holes(&self) -> &[Loop]` | [region.rs](../../crates/scx-planar/src/region.rs) | The holes, clockwise, in the order given. |
+| `Region::resolution` | `const fn resolution(&self) -> Resolution` | [region.rs](../../crates/scx-planar/src/region.rs) | The resolution it was built at. |
+| `Region::outer_reversed` | `const fn outer_reversed(&self) -> bool` | [region.rs](../../crates/scx-planar/src/region.rs) | The outer loop was given clockwise and was reversed. |
+| `Region::holes_reversed` | `fn holes_reversed(&self) -> &[bool]` | [region.rs](../../crates/scx-planar/src/region.rs) | Per hole, it was given counter-clockwise and was reversed. |
+| `Region::area` | `fn area(&self) -> f64` | [region.rs](../../crates/scx-planar/src/region.rs) | The area: the outer loop's, less the holes'. |
+| `Region::classify` | `fn classify(&self, p: Point2) -> Result<Place, PlanarError>` | [region.rs](../../crates/scx-planar/src/region.rs) | Where `p` lies: `Place::Boundary` unless it is proved more than the resolution from every segment, then by winding number. |
+| `scx_planar::RegionOp` | `enum RegionOp` | [boolean.rs](../../crates/scx-planar/src/boolean.rs) | A Boolean operation on two sets of regions. |
+| `scx_planar::RegionPiece` | `struct RegionPiece` | [boolean.rs](../../crates/scx-planar/src/boolean.rs) | One region of a `boolean`'s answer. |
+| `scx_planar::ScalarEncoding` | `struct ScalarEncoding` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | Caller-supplied scalar encoding used only to certify representability. |
+| `scx_planar::Section` | `struct Section` | [offset.rs](../../crates/scx-planar/src/offset.rs) | The section of an offset at one height: the moved outer loop and holes, in the region's orientation (outer counter-clockwise, holes clockwise). |
+| `scx_planar::Seg2` | `enum Seg2` | [profile.rs](../../crates/scx-planar/src/profile.rs) | One boundary segment, in a frame's coordinates, as a path gives it. |
+| `Seg2::start` | `fn start(&self) -> Option<Point2>` | [profile.rs](../../crates/scx-planar/src/profile.rs) | Where it starts, or `None` for an arc whose centre, radius or start is not finite (its end point is not worked out here). |
+| `Seg2::end` | `fn end(&self) -> Option<Point2>` | [profile.rs](../../crates/scx-planar/src/profile.rs) | Where it ends: as `Seg2::start`, an arc's is `centre + radius (cos, sin)` at `start + sweep`. |
+| `Seg2::reversed` | `fn reversed(&self) -> Self` | [profile.rs](../../crates/scx-planar/src/profile.rs) | The same curve traversed the other way. |
+| `Seg2::is_line_or_arc` | `const fn is_line_or_arc(&self) -> bool` | [profile.rs](../../crates/scx-planar/src/profile.rs) | Whether it is a line or an arc: the pieces a polyline with bulges holds. |
+| `scx_planar::Segment` | `enum Segment` | [segment.rs](../../crates/scx-planar/src/segment.rs) | A segment of a profile loop, from `start` to `end`. |
+| `Segment::line` | `const fn line(start: Point2, end: Point2) -> Self` | [segment.rs](../../crates/scx-planar/src/segment.rs) | The straight segment from `start` to `end`. |
+| `Segment::arc` | `const fn arc(centre: Point2, start: Point2, end: Point2, sense: Sense) -> Self` | [segment.rs](../../crates/scx-planar/src/segment.rs) | The arc about `centre` from `start` to `end`, counter-clockwise when `sense` is `Sense::Forward`. |
+| `Segment::circle` | `const fn circle(centre: Point2, radius: f64, sense: Sense) -> Self` | [segment.rs](../../crates/scx-planar/src/segment.rs) | The whole circle about `centre` of `radius`, counter-clockwise when `sense` is `Sense::Forward`. |
+| `Segment::ellipse` | `const fn ellipse(centre: Point2, major: Vec2, ratio: f64, [start, end]: [Point2; 2], sense: Sense) -> Self` | [segment.rs](../../crates/scx-planar/src/segment.rs) | The arc of the ellipse about `centre` with semi-axis `major` and the other semi-axis `ratio` times its length, from `start` to `end`, counter-clockwise when `sense` is `Sense::Forward`. |
+| `Segment::cubic` | `const fn cubic(start: Point2, c1: Point2, c2: Point2, end: Point2) -> Self` | [segment.rs](../../crates/scx-planar/src/segment.rs) | The cubic Bézier from `start` to `end` with inner control points `c1` and `c2`. |
+| `Segment::is_general` | `const fn is_general(&self) -> bool` | [segment.rs](../../crates/scx-planar/src/segment.rs) | Whether it is an ellipse arc or a cubic: a segment the offset, the Boolean and the join do not take (they refuse it by name), and a taper builds as a drafted wall. |
+| `Segment::point_at` | `fn point_at(&self, s: f64) -> Point2` | [segment.rs](../../crates/scx-planar/src/segment.rs) | The point at `s` in `[0, 1]` along it, the one parameter every kind shares: a line's fraction of its length, an arc's, a circle's or an ellipse arc's fraction of its sweep (an ellipse's parameter `φ` running from its start's to its end's), a cubic's Bernstein parameter. |
+| `Segment::derivative_at` | `fn derivative_at(&self, s: f64) -> Vec2` | [segment.rs](../../crates/scx-planar/src/segment.rs) | The derivative along it at `s` in `[0, 1]`, by the parameter of `Segment::point_at`: it points the way the segment runs. |
+| `Segment::ellipse_angles` | `fn ellipse_angles(&self) -> Option<(f64, f64)>` | [segment.rs](../../crates/scx-planar/src/segment.rs) | An ellipse arc's parameter `φ` at its start and its signed sweep (positive counter-clockwise), the arc being `centre + A cos φ + B sin φ` with `A` its major axis and `B` that turned a quarter turn counter-clockwise and scaled by its ratio, as a region reads it (`Segment::point_at`); `None` for any other kind. |
+| `Segment::start` | `const fn start(&self) -> Point2` | [segment.rs](../../crates/scx-planar/src/segment.rs) | Where it starts: a circle's seam. |
+| `Segment::end` | `const fn end(&self) -> Point2` | [segment.rs](../../crates/scx-planar/src/segment.rs) | Where it ends: a circle's seam, where it starts. |
+| `Segment::reversed` | `fn reversed(&self) -> Self` | [segment.rs](../../crates/scx-planar/src/segment.rs) | The same point set traversed the other way. |
+| `scx_planar::SegmentRef` | `struct SegmentRef` | [error.rs](../../crates/scx-planar/src/error.rs) | One segment of a profile: its loop and its index in that loop, as given. |
+| `scx_planar::Simplified` | `struct Simplified` | [join.rs](../../crates/scx-planar/src/join.rs) | What `simplify` made. |
+| `scx_planar::Vertex` | `struct Vertex` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | A polyline vertex. `bulge` describes the edge leaving `at`: `tan(sweep / 4)`. The last vertex of an open polyline has zero bulge. |
+| `scx_planar::Which` | `enum Which` | [cross.rs](../../crates/scx-planar/src/cross.rs) | One of the two curves of a call. |
+| `scx_planar::cell_grid::Cell` | `struct Cell` | [cell_grid.rs](../../crates/scx-planar/src/cell_grid.rs) | One planned cell. |
+| `scx_planar::cell_grid::CellKind` | `enum CellKind` | [cell_grid.rs](../../crates/scx-planar/src/cell_grid.rs) | How a planned cell came out. |
+| `scx_planar::cell_grid::CellShape` | `enum CellShape` | [cell_grid.rs](../../crates/scx-planar/src/cell_grid.rs) | The shape of a cell. |
+| `scx_planar::cell_grid::Clip` | `enum Clip` | [cell_grid.rs](../../crates/scx-planar/src/cell_grid.rs) | How a cell that a loop reaches is settled. |
+| `Clip::WHOLE` | `const WHOLE: Self` | [cell_grid.rs](../../crates/scx-planar/src/cell_grid.rs) | Whole with no margin. |
+| `scx_planar::cell_grid::Clips` | `struct Clips` | [cell_grid.rs](../../crates/scx-planar/src/cell_grid.rs) | The clips of the field's outer loops and of its keep-outs (holes). |
+| `scx_planar::cell_grid::DotGrid` | `enum DotGrid` | [cell_grid.rs](../../crates/scx-planar/src/cell_grid.rs) | How dot cells (circles, polygons) are arranged. |
+| `scx_planar::cell_grid::Lattice` | `struct Lattice` | [cell_grid.rs](../../crates/scx-planar/src/cell_grid.rs) | The lattice: the cells' shape, size and spacing, and where the grid sits. |
+| `Lattice::new` | `fn new(shape: CellShape, size: f64, web: f64, angle: f64, anchor: Point2) -> Result<Self, CellGridError>` | [cell_grid.rs](../../crates/scx-planar/src/cell_grid.rs) | The lattice of `shape` cells `size` across with `web` between neighbours, turned by `angle` (radians, counter-clockwise) about `anchor`, where cell `(0, 0)` is centred. |
+| `Lattice::shape` | `const fn shape(&self) -> CellShape` | [cell_grid.rs](../../crates/scx-planar/src/cell_grid.rs) | The cell shape. |
+| `Lattice::size` | `const fn size(&self) -> f64` | [cell_grid.rs](../../crates/scx-planar/src/cell_grid.rs) | The cell size. |
+| `Lattice::web` | `const fn web(&self) -> f64` | [cell_grid.rs](../../crates/scx-planar/src/cell_grid.rs) | The web. |
+| `Lattice::angle` | `const fn angle(&self) -> f64` | [cell_grid.rs](../../crates/scx-planar/src/cell_grid.rs) | The angle, radians. |
+| `Lattice::anchor` | `const fn anchor(&self) -> Point2` | [cell_grid.rs](../../crates/scx-planar/src/cell_grid.rs) | The anchor: cell `(0, 0)`'s centre. |
+| `Lattice::pitch` | `const fn pitch(&self) -> f64` | [cell_grid.rs](../../crates/scx-planar/src/cell_grid.rs) | The distance between neighbouring centres: `size + web` for the tilings' and the circles' rows, the triangle tiling's edge `2 sqrt(3) (size + web) / 2` along a row, and for a polygon the least pitch at which every neighbour is at least the web away (exactly the web for the nearest). |
+| `Lattice::is_tiling` | `const fn is_tiling(&self) -> bool` | [cell_grid.rs](../../crates/scx-planar/src/cell_grid.rs) | Whether the cells tile the plane with lattice lines to snap to (hexagons, squares, triangles). |
+| `Lattice::cell_area` | `fn cell_area(&self) -> f64` | [cell_grid.rs](../../crates/scx-planar/src/cell_grid.rs) | A whole cell's area, in closed form: `n a^2 tan(pi / n)` for a regular `n`-gon of apothem `a = size / 2`, `pi a^2` for a circle. |
+| `Lattice::centre` | `fn centre(&self, i: i64, j: i64) -> Point2` | [cell_grid.rs](../../crates/scx-planar/src/cell_grid.rs) | Cell `(i, j)`'s centre. |
+| `Lattice::polygon` | `fn polygon(&self, i: i64, j: i64) -> Option<Vec<Point2>>` | [cell_grid.rs](../../crates/scx-planar/src/cell_grid.rs) | Cell `(i, j)`'s polygon (counter-clockwise), or `None` for a circle cell. |
+| `Lattice::cell` | `fn cell(&self, i: i64, j: i64) -> Vec<Segment>` | [cell_grid.rs](../../crates/scx-planar/src/cell_grid.rs) | Cell `(i, j)`'s boundary: its polygon's edges, or its circle, counter-clockwise. |
+| `scx_planar::cell_grid::Note` | `enum Note` | [cell_grid.rs](../../crates/scx-planar/src/cell_grid.rs) | Something the plan did that the caller may want to tell the user. |
+| `scx_planar::cell_grid::Plan` | `struct Plan` | [cell_grid.rs](../../crates/scx-planar/src/cell_grid.rs) | The plan: the cells kept, in lattice order (`i`, then `j`), and the notes. |
+| `Plan::whole` | `fn whole(&self) -> usize` | [cell_grid.rs](../../crates/scx-planar/src/cell_grid.rs) | The whole cells. |
+| `Plan::partial` | `fn partial(&self) -> usize` | [cell_grid.rs](../../crates/scx-planar/src/cell_grid.rs) | The cells cut along lattice lines or trimmed to the field. |
+| `Plan::fallback` | `fn fallback(&self) -> usize` | [cell_grid.rs](../../crates/scx-planar/src/cell_grid.rs) | The fallback pieces. |
+| `Plan::count` | `fn count(&self, kind: CellKind) -> usize` | [cell_grid.rs](../../crates/scx-planar/src/cell_grid.rs) | The cells of one kind. |
+| `Plan::open_area` | `fn open_area(&self) -> f64` | [cell_grid.rs](../../crates/scx-planar/src/cell_grid.rs) | The kept area of every cell. |
+| `scx_planar::cell_grid::SnapRefusal` | `enum SnapRefusal` | [cell_grid.rs](../../crates/scx-planar/src/cell_grid.rs) | Why a loop was not snapped and stays as drawn. |
+| `scx_planar::point_identity::Identity` | `enum Identity` | [point_identity.rs](../../crates/scx-planar/src/point_identity.rs) | What `ordered_nearby_points` found. |
 
 ### Errors
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_planar::BoundsCause` | `enum BoundsCause` | [bounds.rs:26](../../crates/scx-planar/src/bounds.rs#L26) | Why bounds cannot be made. |
-| `BoundsCause::kind` | `const fn kind(&self) -> ErrorKind` | [bounds.rs:68](../../crates/scx-planar/src/bounds.rs#L68) | What the caller does next: the work budget is `Exhausted`, the rest `Refused`. |
-| `BoundsCause::name` | `const fn name(&self) -> &'static str` | [bounds.rs:77](../../crates/scx-planar/src/bounds.rs#L77) | A stable name. |
-| `scx_planar::BoundsRefusal` | `struct BoundsRefusal` | [bounds.rs:132](../../crates/scx-planar/src/bounds.rs#L132) | Bounds or a planar transform refused. |
-| `BoundsRefusal::kind` | `const fn kind(&self) -> ErrorKind` | [bounds.rs:140](../../crates/scx-planar/src/bounds.rs#L140) | The cause's kind. |
-| `BoundsRefusal::name` | `const fn name(&self) -> &'static str` | [bounds.rs:146](../../crates/scx-planar/src/bounds.rs#L146) | The cause's stable name. |
-| `scx_planar::BulgeError` | `enum BulgeError` | [arc_conversion.rs:290](../../crates/scx-planar/src/arc_conversion.rs#L290) | Why a polyline edge with a bulge is not an arc (the writer's reading: a half turn at most, as a DXF polyline vertex writes it). |
-| `BulgeError::kind` | `const fn kind(&self) -> ErrorKind` | [arc_conversion.rs:307](../../crates/scx-planar/src/arc_conversion.rs#L307) | Always `ErrorKind::Refused`: the edge is the caller's. |
-| `BulgeError::name` | `const fn name(&self) -> &'static str` | [arc_conversion.rs:313](../../crates/scx-planar/src/arc_conversion.rs#L313) | A stable name. |
-| `scx_planar::CrossError` | `enum CrossError` | [cross.rs:164](../../crates/scx-planar/src/cross.rs#L164) | Why the crossings of two curves cannot be given. |
-| `CrossError::kind` | `const fn kind(&self) -> ErrorKind` | [cross.rs:202](../../crates/scx-planar/src/cross.rs#L202) | The kind (research 62 §10): the caller's input is `Refused`; what waits on step 5, or what the arithmetic cannot settle, is `Unsupported`. |
-| `CrossError::name` | `const fn name(&self) -> &'static str` | [cross.rs:214](../../crates/scx-planar/src/cross.rs#L214) | The cause's stable name. |
-| `scx_planar::EllipseArcError` | `enum EllipseArcError` | [ellipse_arc.rs:42](../../crates/scx-planar/src/ellipse_arc.rs#L42) | Why an ellipse arc cannot be made. |
-| `EllipseArcError::kind` | `const fn kind(&self) -> ErrorKind` | [ellipse_arc.rs:61](../../crates/scx-planar/src/ellipse_arc.rs#L61) | Always `ErrorKind::Refused`: the arc given is not one. |
-| `EllipseArcError::name` | `const fn name(&self) -> &'static str` | [ellipse_arc.rs:67](../../crates/scx-planar/src/ellipse_arc.rs#L67) | A stable name. |
-| `scx_planar::FitError` | `enum FitError` | [fit.rs:69](../../crates/scx-planar/src/fit.rs#L69) | Why a piece cannot be fitted. |
-| `FitError::kind` | `const fn kind(&self) -> ErrorKind` | [fit.rs:96](../../crates/scx-planar/src/fit.rs#L96) | What the caller does next: a budget is `Exhausted`, the rest is the piece or the aim (`Refused`); a piece with no fit is `Unsupported`. |
-| `FitError::name` | `const fn name(&self) -> &'static str` | [fit.rs:106](../../crates/scx-planar/src/fit.rs#L106) | A stable name. |
-| `scx_planar::JoinError` | `enum JoinError` | [join.rs:96](../../crates/scx-planar/src/join.rs#L96) | Why pieces cannot be joined. |
-| `JoinError::kind` | `const fn kind(&self) -> ErrorKind` | [join.rs:107](../../crates/scx-planar/src/join.rs#L107) | What the caller does next: the pieces are the caller's, so `Refused`. |
-| `JoinError::name` | `const fn name(&self) -> &'static str` | [join.rs:113](../../crates/scx-planar/src/join.rs#L113) | A stable name. |
-| `scx_planar::OffsetError` | `enum OffsetError` | [offset.rs:238](../../crates/scx-planar/src/offset.rs#L238) | Why an offset cannot be drafted or sectioned. |
-| `OffsetError::kind` | `const fn kind(&self) -> ErrorKind` | [offset.rs:274](../../crates/scx-planar/src/offset.rs#L274) | The cause's kind (research 62 §10): every cause is the caller's. |
-| `OffsetError::name` | `const fn name(&self) -> &'static str` | [offset.rs:286](../../crates/scx-planar/src/offset.rs#L286) | A stable name for the cause. |
-| `scx_planar::PathCause` | `enum PathCause` | [arc_conversion.rs:68](../../crates/scx-planar/src/arc_conversion.rs#L68) | Why a path cannot be converted. |
-| `PathCause::kind` | `const fn kind(&self) -> ErrorKind` | [arc_conversion.rs:142](../../crates/scx-planar/src/arc_conversion.rs#L142) | What the caller does next: the budgets are `Exhausted`, the rest `Refused` (the path or its encoding is the caller's). |
-| `PathCause::name` | `const fn name(&self) -> &'static str` | [arc_conversion.rs:156](../../crates/scx-planar/src/arc_conversion.rs#L156) | A stable name. |
-| `scx_planar::PathRefusal` | `struct PathRefusal` | [arc_conversion.rs:246](../../crates/scx-planar/src/arc_conversion.rs#L246) | A refused path conversion: why, and which original piece when it is about one. |
-| `PathRefusal::kind` | `const fn kind(&self) -> ErrorKind` | [arc_conversion.rs:256](../../crates/scx-planar/src/arc_conversion.rs#L256) | The cause's kind. |
-| `PathRefusal::name` | `const fn name(&self) -> &'static str` | [arc_conversion.rs:262](../../crates/scx-planar/src/arc_conversion.rs#L262) | The cause's stable name. |
-| `scx_planar::PlanarError` | `enum PlanarError` | [error.rs:66](../../crates/scx-planar/src/error.rs#L66) | Why a region cannot be built, or a point cannot be placed in it. |
-| `PlanarError::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs:143](../../crates/scx-planar/src/error.rs#L143) | The cause's kind (research 62 §10): the profile's fault, or a method's limit. |
-| `PlanarError::name` | `const fn name(&self) -> &'static str` | [error.rs:161](../../crates/scx-planar/src/error.rs#L161) | A stable name for the cause. |
-| `scx_planar::PolylineError` | `enum PolylineError` | [polyline.rs:32](../../crates/scx-planar/src/polyline.rs#L32) | Why a polyline or tangent request was refused. |
-| `PolylineError::kind` | `const fn kind(&self) -> ErrorKind` | [polyline.rs:46](../../crates/scx-planar/src/polyline.rs#L46) | The kind: every cause is the caller's input. |
-| `PolylineError::name` | `const fn name(&self) -> &'static str` | [polyline.rs:52](../../crates/scx-planar/src/polyline.rs#L52) | The cause's stable name. |
-| `scx_planar::ProfileError` | `enum ProfileError` | [profile.rs:33](../../crates/scx-planar/src/profile.rs#L33) | Why a profile piece cannot be made. |
-| `ProfileError::kind` | `const fn kind(&self) -> ErrorKind` | [profile.rs:45](../../crates/scx-planar/src/profile.rs#L45) | Always `ErrorKind::Refused`: the piece given is not one. |
-| `ProfileError::name` | `const fn name(&self) -> &'static str` | [profile.rs:51](../../crates/scx-planar/src/profile.rs#L51) | A stable name. |
-| `scx_planar::ProfilesError` | `enum ProfilesError` | [profiles.rs:56](../../crates/scx-planar/src/profiles.rs#L56) | Why `find_profiles` has no answer. |
-| `scx_planar::RegionBooleanError` | `enum RegionBooleanError` | [boolean.rs:53](../../crates/scx-planar/src/boolean.rs#L53) | Why `boolean` has no answer. |
-| `scx_planar::cell_grid::CellGridError` | `enum CellGridError` | [cell_grid.rs:153](../../crates/scx-planar/src/cell_grid.rs#L153) | Why a lattice or a plan is refused, or failed. |
-| `CellGridError::kind` | `const fn kind(&self) -> ErrorKind` | [cell_grid.rs:196](../../crates/scx-planar/src/cell_grid.rs#L196) | `ErrorKind::Exhausted` and `ErrorKind::Cancelled` for the budget and the stop, the trim's or the point test's own kind for theirs, else `ErrorKind::Refused`. |
-| `CellGridError::name` | `const fn name(&self) -> &'static str` | [cell_grid.rs:215](../../crates/scx-planar/src/cell_grid.rs#L215) | The cause's stable name. |
-| `scx_planar::point_identity::PointIdentityError` | `enum PointIdentityError` | [point_identity.rs:60](../../crates/scx-planar/src/point_identity.rs#L60) | Why `ordered_nearby_points` has no answer. |
-| `PointIdentityError::kind` | `const fn kind(&self) -> ErrorKind` | [point_identity.rs:85](../../crates/scx-planar/src/point_identity.rs#L85) | `ErrorKind::Exhausted` for a budget that ran out, else `ErrorKind::Refused`: the caller's input. |
-| `PointIdentityError::name` | `const fn name(&self) -> &'static str` | [point_identity.rs:94](../../crates/scx-planar/src/point_identity.rs#L94) | The cause's stable name. |
+| `scx_planar::BoundsCause` | `enum BoundsCause` | [bounds.rs](../../crates/scx-planar/src/bounds.rs) | Why bounds cannot be made. |
+| `BoundsCause::kind` | `const fn kind(&self) -> ErrorKind` | [bounds.rs](../../crates/scx-planar/src/bounds.rs) | What the caller does next: the work budget is `Exhausted`, the rest `Refused`. |
+| `BoundsCause::name` | `const fn name(&self) -> &'static str` | [bounds.rs](../../crates/scx-planar/src/bounds.rs) | A stable name. |
+| `scx_planar::BoundsRefusal` | `struct BoundsRefusal` | [bounds.rs](../../crates/scx-planar/src/bounds.rs) | Bounds or a planar transform refused. |
+| `BoundsRefusal::kind` | `const fn kind(&self) -> ErrorKind` | [bounds.rs](../../crates/scx-planar/src/bounds.rs) | The cause's kind. |
+| `BoundsRefusal::name` | `const fn name(&self) -> &'static str` | [bounds.rs](../../crates/scx-planar/src/bounds.rs) | The cause's stable name. |
+| `scx_planar::BulgeError` | `enum BulgeError` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | Why a polyline edge with a bulge is not an arc (the writer's reading: a half turn at most, as a DXF polyline vertex writes it). |
+| `BulgeError::kind` | `const fn kind(&self) -> ErrorKind` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | Always `ErrorKind::Refused`: the edge is the caller's. |
+| `BulgeError::name` | `const fn name(&self) -> &'static str` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | A stable name. |
+| `scx_planar::CrossError` | `enum CrossError` | [cross.rs](../../crates/scx-planar/src/cross.rs) | Why the crossings of two curves cannot be given. |
+| `CrossError::kind` | `const fn kind(&self) -> ErrorKind` | [cross.rs](../../crates/scx-planar/src/cross.rs) | The kind (research 62 §10): the caller's input is `Refused`; what waits on step 5, or what the arithmetic cannot settle, is `Unsupported`. |
+| `CrossError::name` | `const fn name(&self) -> &'static str` | [cross.rs](../../crates/scx-planar/src/cross.rs) | The cause's stable name. |
+| `scx_planar::EllipseArcError` | `enum EllipseArcError` | [ellipse_arc.rs](../../crates/scx-planar/src/ellipse_arc.rs) | Why an ellipse arc cannot be made. |
+| `EllipseArcError::kind` | `const fn kind(&self) -> ErrorKind` | [ellipse_arc.rs](../../crates/scx-planar/src/ellipse_arc.rs) | Always `ErrorKind::Refused`: the arc given is not one. |
+| `EllipseArcError::name` | `const fn name(&self) -> &'static str` | [ellipse_arc.rs](../../crates/scx-planar/src/ellipse_arc.rs) | A stable name. |
+| `scx_planar::FitError` | `enum FitError` | [fit.rs](../../crates/scx-planar/src/fit.rs) | Why a piece cannot be fitted. |
+| `FitError::kind` | `const fn kind(&self) -> ErrorKind` | [fit.rs](../../crates/scx-planar/src/fit.rs) | What the caller does next: a budget is `Exhausted`, the rest is the piece or the aim (`Refused`); a piece with no fit is `Unsupported`. |
+| `FitError::name` | `const fn name(&self) -> &'static str` | [fit.rs](../../crates/scx-planar/src/fit.rs) | A stable name. |
+| `scx_planar::JoinError` | `enum JoinError` | [join.rs](../../crates/scx-planar/src/join.rs) | Why pieces cannot be joined. |
+| `JoinError::kind` | `const fn kind(&self) -> ErrorKind` | [join.rs](../../crates/scx-planar/src/join.rs) | What the caller does next: the pieces are the caller's, so `Refused`. |
+| `JoinError::name` | `const fn name(&self) -> &'static str` | [join.rs](../../crates/scx-planar/src/join.rs) | A stable name. |
+| `scx_planar::OffsetError` | `enum OffsetError` | [offset.rs](../../crates/scx-planar/src/offset.rs) | Why an offset cannot be drafted or sectioned. |
+| `OffsetError::kind` | `const fn kind(&self) -> ErrorKind` | [offset.rs](../../crates/scx-planar/src/offset.rs) | The cause's kind (research 62 §10): every cause is the caller's. |
+| `OffsetError::name` | `const fn name(&self) -> &'static str` | [offset.rs](../../crates/scx-planar/src/offset.rs) | A stable name for the cause. |
+| `scx_planar::PathCause` | `enum PathCause` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | Why a path cannot be converted. |
+| `PathCause::kind` | `const fn kind(&self) -> ErrorKind` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | What the caller does next: the budgets are `Exhausted`, the rest `Refused` (the path or its encoding is the caller's). |
+| `PathCause::name` | `const fn name(&self) -> &'static str` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | A stable name. |
+| `scx_planar::PathRefusal` | `struct PathRefusal` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | A refused path conversion: why, and which original piece when it is about one. |
+| `PathRefusal::kind` | `const fn kind(&self) -> ErrorKind` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | The cause's kind. |
+| `PathRefusal::name` | `const fn name(&self) -> &'static str` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | The cause's stable name. |
+| `scx_planar::PlanarError` | `enum PlanarError` | [error.rs](../../crates/scx-planar/src/error.rs) | Why a region cannot be built, or a point cannot be placed in it. |
+| `PlanarError::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs](../../crates/scx-planar/src/error.rs) | The cause's kind (research 62 §10): the profile's fault, or a method's limit. |
+| `PlanarError::name` | `const fn name(&self) -> &'static str` | [error.rs](../../crates/scx-planar/src/error.rs) | A stable name for the cause. |
+| `scx_planar::PolylineError` | `enum PolylineError` | [polyline.rs](../../crates/scx-planar/src/polyline.rs) | Why a polyline or tangent request was refused. |
+| `PolylineError::kind` | `const fn kind(&self) -> ErrorKind` | [polyline.rs](../../crates/scx-planar/src/polyline.rs) | The kind: every cause is the caller's input. |
+| `PolylineError::name` | `const fn name(&self) -> &'static str` | [polyline.rs](../../crates/scx-planar/src/polyline.rs) | The cause's stable name. |
+| `scx_planar::ProfileError` | `enum ProfileError` | [profile.rs](../../crates/scx-planar/src/profile.rs) | Why a profile piece cannot be made. |
+| `ProfileError::kind` | `const fn kind(&self) -> ErrorKind` | [profile.rs](../../crates/scx-planar/src/profile.rs) | Always `ErrorKind::Refused`: the piece given is not one. |
+| `ProfileError::name` | `const fn name(&self) -> &'static str` | [profile.rs](../../crates/scx-planar/src/profile.rs) | A stable name. |
+| `scx_planar::ProfilesError` | `enum ProfilesError` | [profiles.rs](../../crates/scx-planar/src/profiles.rs) | Why `find_profiles` has no answer. |
+| `scx_planar::RegionBooleanError` | `enum RegionBooleanError` | [boolean.rs](../../crates/scx-planar/src/boolean.rs) | Why `boolean` has no answer. |
+| `scx_planar::cell_grid::CellGridError` | `enum CellGridError` | [cell_grid.rs](../../crates/scx-planar/src/cell_grid.rs) | Why a lattice or a plan is refused, or failed. |
+| `CellGridError::kind` | `const fn kind(&self) -> ErrorKind` | [cell_grid.rs](../../crates/scx-planar/src/cell_grid.rs) | `ErrorKind::Exhausted` and `ErrorKind::Cancelled` for the budget and the stop, the trim's or the point test's own kind for theirs, else `ErrorKind::Refused`. |
+| `CellGridError::name` | `const fn name(&self) -> &'static str` | [cell_grid.rs](../../crates/scx-planar/src/cell_grid.rs) | The cause's stable name. |
+| `scx_planar::point_identity::PointIdentityError` | `enum PointIdentityError` | [point_identity.rs](../../crates/scx-planar/src/point_identity.rs) | Why `ordered_nearby_points` has no answer. |
+| `PointIdentityError::kind` | `const fn kind(&self) -> ErrorKind` | [point_identity.rs](../../crates/scx-planar/src/point_identity.rs) | `ErrorKind::Exhausted` for a budget that ran out, else `ErrorKind::Refused`: the caller's input. |
+| `PointIdentityError::name` | `const fn name(&self) -> &'static str` | [point_identity.rs](../../crates/scx-planar/src/point_identity.rs) | The cause's stable name. |
 
 ### Constants, statics and macros
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_planar::MAX_BEZIER_CTRL` | `const MAX_BEZIER_CTRL: usize` | [profile.rs:28](../../crates/scx-planar/src/profile.rs#L28) | Control points a `Bezier` holds at most: its highest degree plus one. |
-| `scx_planar::MAX_BEZIER_DEGREE` | `const MAX_BEZIER_DEGREE: usize` | [profile.rs:25](../../crates/scx-planar/src/profile.rs#L25) | Highest degree of a `Bezier`. |
-| `scx_planar::MAX_PATH_ITEMS` | `const MAX_PATH_ITEMS: usize` | [arc_conversion.rs:456](../../crates/scx-planar/src/arc_conversion.rs#L456) | Maximum source pieces, result entities, or accumulated polyline vertices, each its own budget per path. They do not bound a drawing made of many calls. |
-| `scx_planar::cell_grid::ANGLE_TOL` | `const ANGLE_TOL: f64` | [cell_grid.rs:72](../../crates/scx-planar/src/cell_grid.rs#L72) | How near an edge's direction must be to a lattice direction, in radians, to snap. |
-| `scx_planar::cell_grid::MAX_ANGLE` | `const MAX_ANGLE: f64` | [cell_grid.rs:70](../../crates/scx-planar/src/cell_grid.rs#L70) | The largest grid angle in radians, beyond which its sine loses the lattice. |
-| `scx_planar::cell_grid::MAX_COORD` | `const MAX_COORD: f64` | [cell_grid.rs:64](../../crates/scx-planar/src/cell_grid.rs#L64) | The largest coordinate, size or web the planner takes, as the regions do. |
-| `scx_planar::cell_grid::MAX_INSET` | `const MAX_INSET: u32` | [cell_grid.rs:68](../../crates/scx-planar/src/cell_grid.rs#L68) | The most lattice lines a snap may move an edge past its first. |
-| `scx_planar::cell_grid::MAX_SIDES` | `const MAX_SIDES: u32` | [cell_grid.rs:66](../../crates/scx-planar/src/cell_grid.rs#L66) | The most sides a polygon cell may have. |
+| `scx_planar::MAX_BEZIER_CTRL` | `const MAX_BEZIER_CTRL: usize` | [profile.rs](../../crates/scx-planar/src/profile.rs) | Control points a `Bezier` holds at most: its highest degree plus one. |
+| `scx_planar::MAX_BEZIER_DEGREE` | `const MAX_BEZIER_DEGREE: usize` | [profile.rs](../../crates/scx-planar/src/profile.rs) | Highest degree of a `Bezier`. |
+| `scx_planar::MAX_PATH_ITEMS` | `const MAX_PATH_ITEMS: usize` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | Maximum source pieces, result entities, or accumulated polyline vertices, each its own budget per path. They do not bound a drawing made of many calls. |
+| `scx_planar::cell_grid::ANGLE_TOL` | `const ANGLE_TOL: f64` | [cell_grid.rs](../../crates/scx-planar/src/cell_grid.rs) | How near an edge's direction must be to a lattice direction, in radians, to snap. |
+| `scx_planar::cell_grid::MAX_ANGLE` | `const MAX_ANGLE: f64` | [cell_grid.rs](../../crates/scx-planar/src/cell_grid.rs) | The largest grid angle in radians, beyond which its sine loses the lattice. |
+| `scx_planar::cell_grid::MAX_COORD` | `const MAX_COORD: f64` | [cell_grid.rs](../../crates/scx-planar/src/cell_grid.rs) | The largest coordinate, size or web the planner takes, as the regions do. |
+| `scx_planar::cell_grid::MAX_INSET` | `const MAX_INSET: u32` | [cell_grid.rs](../../crates/scx-planar/src/cell_grid.rs) | The most lattice lines a snap may move an edge past its first. |
+| `scx_planar::cell_grid::MAX_SIDES` | `const MAX_SIDES: u32` | [cell_grid.rs](../../crates/scx-planar/src/cell_grid.rs) | The most sides a polygon cell may have. |
 
 ### Public modules
 
 | Module | Source | Description |
 |---|---|---|
-| `scx_planar::cell_grid` | [cell_grid.rs:1](../../crates/scx-planar/src/cell_grid.rs#L1) | The lattice cell planner: hexagon, square, triangle, circle and polygon cells laid over a field, each cell kept whole, trimmed to the field, or snapped to the lattice (research 86 IN11). |
-| `scx_planar::error` | [error.rs:1](../../crates/scx-planar/src/error.rs#L1) | Why a region cannot be built, or a point cannot be placed in it. |
-| `scx_planar::point_identity` | [point_identity.rs:1](../../crates/scx-planar/src/point_identity.rs#L1) | `ordered_nearby_points`: whether an ordered list of plane points is an older list moved a little, point by point, with no point taken for another (research 86 IN9). |
+| `scx_planar::cell_grid` | [cell_grid.rs](../../crates/scx-planar/src/cell_grid.rs) | The lattice cell planner: hexagon, square, triangle, circle and polygon cells laid over a field, each cell kept whole, trimmed to the field, or snapped to the lattice (research 86 IN11). |
+| `scx_planar::error` | [error.rs](../../crates/scx-planar/src/error.rs) | Why a region cannot be built, or a point cannot be placed in it. |
+| `scx_planar::point_identity` | [point_identity.rs](../../crates/scx-planar/src/point_identity.rs) | `ordered_nearby_points`: whether an ordered list of plane points is an older list moved a little, point by point, with no point taken for another (research 86 IN9). |
 
 ### Re-exports
 
@@ -298,128 +298,128 @@ Names a `pub use` makes public at a path other than where they are defined.
 
 | Public path | Defined at | Source | `use` line |
 |---|---|---|---|
-| `scx_planar::Atom` | `Atom` | [boolean.rs:297](../../crates/scx-planar/src/boolean.rs#L297) | [lib.rs:65](../../crates/scx-planar/src/lib.rs#L65) |
-| `scx_planar::Bbox` | `Bbox` | [boolean.rs:250](../../crates/scx-planar/src/boolean.rs#L250) | [lib.rs:65](../../crates/scx-planar/src/lib.rs#L65) |
-| `scx_planar::Bezier` | `Bezier` | [profile.rs:73](../../crates/scx-planar/src/profile.rs#L73) | [lib.rs:86](../../crates/scx-planar/src/lib.rs#L86) |
-| `scx_planar::Bounds` | `Bounds` | [bounds.rs:167](../../crates/scx-planar/src/bounds.rs#L167) | [lib.rs:66](../../crates/scx-planar/src/lib.rs#L66) |
-| `scx_planar::BoundsCause` | `BoundsCause` | [bounds.rs:26](../../crates/scx-planar/src/bounds.rs#L26) | [lib.rs:66](../../crates/scx-planar/src/lib.rs#L66) |
-| `scx_planar::BoundsRefusal` | `BoundsRefusal` | [bounds.rs:132](../../crates/scx-planar/src/bounds.rs#L132) | [lib.rs:66](../../crates/scx-planar/src/lib.rs#L66) |
-| `scx_planar::BulgeError` | `BulgeError` | [arc_conversion.rs:290](../../crates/scx-planar/src/arc_conversion.rs#L290) | [lib.rs:59](../../crates/scx-planar/src/lib.rs#L59) |
-| `scx_planar::Chain` | `Chain` | [join.rs:74](../../crates/scx-planar/src/join.rs#L74) | [lib.rs:75](../../crates/scx-planar/src/lib.rs#L75) |
-| `scx_planar::Clearance` | `Clearance` | [general.rs:612](../../crates/scx-planar/src/general.rs#L612) | [lib.rs:74](../../crates/scx-planar/src/lib.rs#L74) |
-| `scx_planar::Corner` | `Corner` | [offset.rs:87](../../crates/scx-planar/src/offset.rs#L87) | [lib.rs:78](../../crates/scx-planar/src/lib.rs#L78) |
-| `scx_planar::CrossError` | `CrossError` | [cross.rs:164](../../crates/scx-planar/src/cross.rs#L164) | [lib.rs:70](../../crates/scx-planar/src/lib.rs#L70) |
-| `scx_planar::Crossings` | `Crossings` | [cross.rs:131](../../crates/scx-planar/src/cross.rs#L131) | [lib.rs:70](../../crates/scx-planar/src/lib.rs#L70) |
-| `scx_planar::Curve2` | `Curve2` | [cross.rs:56](../../crates/scx-planar/src/cross.rs#L56) | [lib.rs:70](../../crates/scx-planar/src/lib.rs#L70) |
-| `scx_planar::Degenerate` | `Degenerate` | [error.rs:50](../../crates/scx-planar/src/error.rs#L50) | [lib.rs:72](../../crates/scx-planar/src/lib.rs#L72) |
-| `scx_planar::DirectedEllipseArc` | `DirectedEllipseArc` | [recognition.rs:88](../../crates/scx-planar/src/recognition.rs#L88) | [lib.rs:88](../../crates/scx-planar/src/lib.rs#L88) |
-| `scx_planar::Draft` | `Draft` | [offset.rs:53](../../crates/scx-planar/src/offset.rs#L53) | [lib.rs:78](../../crates/scx-planar/src/lib.rs#L78) |
-| `scx_planar::EllipseArc2` | `EllipseArc2` | [ellipse_arc.rs:96](../../crates/scx-planar/src/ellipse_arc.rs#L96) | [lib.rs:71](../../crates/scx-planar/src/lib.rs#L71) |
-| `scx_planar::EllipseArcError` | `EllipseArcError` | [ellipse_arc.rs:42](../../crates/scx-planar/src/ellipse_arc.rs#L42) | [lib.rs:71](../../crates/scx-planar/src/lib.rs#L71) |
-| `scx_planar::EllipseSupport` | `EllipseSupport` | [arc_conversion.rs:1648](../../crates/scx-planar/src/arc_conversion.rs#L1648) | [lib.rs:59](../../crates/scx-planar/src/lib.rs#L59) |
-| `scx_planar::EndRef` | `EndRef` | [join.rs:43](../../crates/scx-planar/src/join.rs#L43) | [lib.rs:75](../../crates/scx-planar/src/lib.rs#L75) |
-| `scx_planar::Event` | `Event` | [offset.rs:141](../../crates/scx-planar/src/offset.rs#L141) | [lib.rs:78](../../crates/scx-planar/src/lib.rs#L78) |
-| `scx_planar::EventKind` | `EventKind` | [offset.rs:105](../../crates/scx-planar/src/offset.rs#L105) | [lib.rs:78](../../crates/scx-planar/src/lib.rs#L78) |
-| `scx_planar::FitError` | `FitError` | [fit.rs:69](../../crates/scx-planar/src/fit.rs#L69) | [lib.rs:73](../../crates/scx-planar/src/lib.rs#L73) |
-| `scx_planar::FitOptions` | `FitOptions` | [fit.rs:140](../../crates/scx-planar/src/fit.rs#L140) | [lib.rs:73](../../crates/scx-planar/src/lib.rs#L73) |
-| `scx_planar::Fitted` | `Fitted` | [fit.rs:163](../../crates/scx-planar/src/fit.rs#L163) | [lib.rs:73](../../crates/scx-planar/src/lib.rs#L73) |
-| `scx_planar::FittedPath` | `FittedPath` | [fit.rs:949](../../crates/scx-planar/src/fit.rs#L949) | [lib.rs:73](../../crates/scx-planar/src/lib.rs#L73) |
-| `scx_planar::Join` | `Join` | [join.rs:52](../../crates/scx-planar/src/join.rs#L52) | [lib.rs:75](../../crates/scx-planar/src/lib.rs#L75) |
-| `scx_planar::JoinError` | `JoinError` | [join.rs:96](../../crates/scx-planar/src/join.rs#L96) | [lib.rs:75](../../crates/scx-planar/src/lib.rs#L75) |
-| `scx_planar::Joined` | `Joined` | [join.rs:86](../../crates/scx-planar/src/join.rs#L86) | [lib.rs:75](../../crates/scx-planar/src/lib.rs#L75) |
-| `scx_planar::Joint` | `Joint` | [offset.rs:192](../../crates/scx-planar/src/offset.rs#L192) | [lib.rs:78](../../crates/scx-planar/src/lib.rs#L78) |
-| `scx_planar::JointPlan` | `JointPlan` | [offset.rs:204](../../crates/scx-planar/src/offset.rs#L204) | [lib.rs:78](../../crates/scx-planar/src/lib.rs#L78) |
-| `scx_planar::Loop` | `Loop` | [region.rs:18](../../crates/scx-planar/src/region.rs#L18) | [lib.rs:91](../../crates/scx-planar/src/lib.rs#L91) |
-| `scx_planar::Loop2` | `Loop2` | [profile.rs:280](../../crates/scx-planar/src/profile.rs#L280) | [lib.rs:86](../../crates/scx-planar/src/lib.rs#L86) |
-| `scx_planar::LoopCircle` | `LoopCircle` | [recognition.rs:65](../../crates/scx-planar/src/recognition.rs#L65) | [lib.rs:88](../../crates/scx-planar/src/lib.rs#L88) |
-| `scx_planar::LoopEllipse` | `LoopEllipse` | [recognition.rs:74](../../crates/scx-planar/src/recognition.rs#L74) | [lib.rs:88](../../crates/scx-planar/src/lib.rs#L88) |
-| `scx_planar::LoopId` | `LoopId` | [error.rs:31](../../crates/scx-planar/src/error.rs#L31) | [lib.rs:72](../../crates/scx-planar/src/lib.rs#L72) |
-| `scx_planar::MAX_BEZIER_CTRL` | `MAX_BEZIER_CTRL` | [profile.rs:28](../../crates/scx-planar/src/profile.rs#L28) | [lib.rs:86](../../crates/scx-planar/src/lib.rs#L86) |
-| `scx_planar::MAX_BEZIER_DEGREE` | `MAX_BEZIER_DEGREE` | [profile.rs:25](../../crates/scx-planar/src/profile.rs#L25) | [lib.rs:86](../../crates/scx-planar/src/lib.rs#L86) |
-| `scx_planar::MAX_PATH_ITEMS` | `MAX_PATH_ITEMS` | [arc_conversion.rs:456](../../crates/scx-planar/src/arc_conversion.rs#L456) | [lib.rs:59](../../crates/scx-planar/src/lib.rs#L59) |
-| `scx_planar::Meet` | `Meet` | [cross.rs:92](../../crates/scx-planar/src/cross.rs#L92) | [lib.rs:70](../../crates/scx-planar/src/lib.rs#L70) |
-| `scx_planar::Member` | `Member` | [join.rs:65](../../crates/scx-planar/src/join.rs#L65) | [lib.rs:75](../../crates/scx-planar/src/lib.rs#L75) |
-| `scx_planar::Offset` | `Offset` | [offset.rs:329](../../crates/scx-planar/src/offset.rs#L329) | [lib.rs:78](../../crates/scx-planar/src/lib.rs#L78) |
-| `scx_planar::OffsetError` | `OffsetError` | [offset.rs:238](../../crates/scx-planar/src/offset.rs#L238) | [lib.rs:78](../../crates/scx-planar/src/lib.rs#L78) |
-| `scx_planar::Overlap` | `Overlap` | [cross.rs:120](../../crates/scx-planar/src/cross.rs#L120) | [lib.rs:70](../../crates/scx-planar/src/lib.rs#L70) |
-| `scx_planar::PathCause` | `PathCause` | [arc_conversion.rs:68](../../crates/scx-planar/src/arc_conversion.rs#L68) | [lib.rs:59](../../crates/scx-planar/src/lib.rs#L59) |
-| `scx_planar::PathRefusal` | `PathRefusal` | [arc_conversion.rs:246](../../crates/scx-planar/src/arc_conversion.rs#L246) | [lib.rs:59](../../crates/scx-planar/src/lib.rs#L59) |
-| `scx_planar::PathShape` | `PathShape` | [arc_conversion.rs:359](../../crates/scx-planar/src/arc_conversion.rs#L359) | [lib.rs:59](../../crates/scx-planar/src/lib.rs#L59) |
-| `scx_planar::PathStyle` | `PathStyle` | [arc_conversion.rs:429](../../crates/scx-planar/src/arc_conversion.rs#L429) | [lib.rs:59](../../crates/scx-planar/src/lib.rs#L59) |
-| `scx_planar::Pending` | `Pending` | [cross.rs:150](../../crates/scx-planar/src/cross.rs#L150) | [lib.rs:70](../../crates/scx-planar/src/lib.rs#L70) |
-| `scx_planar::PieceCarrier` | `PieceCarrier` | [offset.rs:168](../../crates/scx-planar/src/offset.rs#L168) | [lib.rs:78](../../crates/scx-planar/src/lib.rs#L78) |
-| `scx_planar::PieceEnd` | `PieceEnd` | [join.rs:34](../../crates/scx-planar/src/join.rs#L34) | [lib.rs:75](../../crates/scx-planar/src/lib.rs#L75) |
-| `scx_planar::PieceRef` | `PieceRef` | [arc_conversion.rs:46](../../crates/scx-planar/src/arc_conversion.rs#L46) | [lib.rs:59](../../crates/scx-planar/src/lib.rs#L59) |
-| `scx_planar::Place` | `Place` | [region.rs:43](../../crates/scx-planar/src/region.rs#L43) | [lib.rs:91](../../crates/scx-planar/src/lib.rs#L91) |
-| `scx_planar::PlanPiece` | `PlanPiece` | [offset.rs:214](../../crates/scx-planar/src/offset.rs#L214) | [lib.rs:78](../../crates/scx-planar/src/lib.rs#L78) |
-| `scx_planar::PlanRing` | `PlanRing` | [offset.rs:228](../../crates/scx-planar/src/offset.rs#L228) | [lib.rs:78](../../crates/scx-planar/src/lib.rs#L78) |
-| `scx_planar::PlanarError` | `PlanarError` | [error.rs:66](../../crates/scx-planar/src/error.rs#L66) | [lib.rs:72](../../crates/scx-planar/src/lib.rs#L72) |
-| `scx_planar::PlanarPath` | `PlanarPath` | [arc_conversion.rs:418](../../crates/scx-planar/src/arc_conversion.rs#L418) | [lib.rs:59](../../crates/scx-planar/src/lib.rs#L59) |
-| `scx_planar::PolylineClosest` | `PolylineClosest` | [polyline.rs:176](../../crates/scx-planar/src/polyline.rs#L176) | [lib.rs:82](../../crates/scx-planar/src/lib.rs#L82) |
-| `scx_planar::PolylineCrossings` | `PolylineCrossings` | [polyline.rs:108](../../crates/scx-planar/src/polyline.rs#L108) | [lib.rs:82](../../crates/scx-planar/src/lib.rs#L82) |
-| `scx_planar::PolylineError` | `PolylineError` | [polyline.rs:32](../../crates/scx-planar/src/polyline.rs#L32) | [lib.rs:82](../../crates/scx-planar/src/lib.rs#L82) |
-| `scx_planar::PolylineMeet` | `PolylineMeet` | [polyline.rs:85](../../crates/scx-planar/src/polyline.rs#L85) | [lib.rs:82](../../crates/scx-planar/src/lib.rs#L82) |
-| `scx_planar::PolylineOverlap` | `PolylineOverlap` | [polyline.rs:96](../../crates/scx-planar/src/polyline.rs#L96) | [lib.rs:82](../../crates/scx-planar/src/lib.rs#L82) |
-| `scx_planar::Profile` | `Profile` | [profiles.rs:35](../../crates/scx-planar/src/profiles.rs#L35) | [lib.rs:87](../../crates/scx-planar/src/lib.rs#L87) |
-| `scx_planar::ProfileError` | `ProfileError` | [profile.rs:33](../../crates/scx-planar/src/profile.rs#L33) | [lib.rs:86](../../crates/scx-planar/src/lib.rs#L86) |
-| `scx_planar::Profiles` | `Profiles` | [profiles.rs:46](../../crates/scx-planar/src/profiles.rs#L46) | [lib.rs:87](../../crates/scx-planar/src/lib.rs#L87) |
-| `scx_planar::ProfilesError` | `ProfilesError` | [profiles.rs:56](../../crates/scx-planar/src/profiles.rs#L56) | [lib.rs:87](../../crates/scx-planar/src/lib.rs#L87) |
-| `scx_planar::Quantity` | `Quantity` | [arc_conversion.rs:56](../../crates/scx-planar/src/arc_conversion.rs#L56) | [lib.rs:59](../../crates/scx-planar/src/lib.rs#L59) |
-| `scx_planar::Region` | `Region` | [region.rs:56](../../crates/scx-planar/src/region.rs#L56) | [lib.rs:91](../../crates/scx-planar/src/lib.rs#L91) |
-| `scx_planar::RegionBooleanError` | `RegionBooleanError` | [boolean.rs:53](../../crates/scx-planar/src/boolean.rs#L53) | [lib.rs:65](../../crates/scx-planar/src/lib.rs#L65) |
-| `scx_planar::RegionOp` | `RegionOp` | [boolean.rs:41](../../crates/scx-planar/src/boolean.rs#L41) | [lib.rs:65](../../crates/scx-planar/src/lib.rs#L65) |
-| `scx_planar::RegionPiece` | `RegionPiece` | [boolean.rs:84](../../crates/scx-planar/src/boolean.rs#L84) | [lib.rs:65](../../crates/scx-planar/src/lib.rs#L65) |
-| `scx_planar::ScalarEncoding` | `ScalarEncoding` | [arc_conversion.rs:344](../../crates/scx-planar/src/arc_conversion.rs#L344) | [lib.rs:59](../../crates/scx-planar/src/lib.rs#L59) |
-| `scx_planar::Section` | `Section` | [offset.rs:156](../../crates/scx-planar/src/offset.rs#L156) | [lib.rs:78](../../crates/scx-planar/src/lib.rs#L78) |
-| `scx_planar::Seg2` | `Seg2` | [profile.rs:150](../../crates/scx-planar/src/profile.rs#L150) | [lib.rs:86](../../crates/scx-planar/src/lib.rs#L86) |
-| `scx_planar::Segment` | `Segment` | [segment.rs:14](../../crates/scx-planar/src/segment.rs#L14) | [lib.rs:93](../../crates/scx-planar/src/lib.rs#L93) |
-| `scx_planar::SegmentRef` | `SegmentRef` | [error.rs:40](../../crates/scx-planar/src/error.rs#L40) | [lib.rs:72](../../crates/scx-planar/src/lib.rs#L72) |
-| `scx_planar::Sense` | [`scx-num`](scx-num.md) `Sense` | [frame.rs:36](../../crates/scx-num/src/frame.rs#L36) | [lib.rs:92](../../crates/scx-planar/src/lib.rs#L92) |
-| `scx_planar::Simplified` | `Simplified` | [join.rs:382](../../crates/scx-planar/src/join.rs#L382) | [lib.rs:75](../../crates/scx-planar/src/lib.rs#L75) |
-| `scx_planar::Vertex` | `Vertex` | [arc_conversion.rs:447](../../crates/scx-planar/src/arc_conversion.rs#L447) | [lib.rs:59](../../crates/scx-planar/src/lib.rs#L59) |
-| `scx_planar::Which` | `Which` | [cross.rs:140](../../crates/scx-planar/src/cross.rs#L140) | [lib.rs:70](../../crates/scx-planar/src/lib.rs#L70) |
-| `scx_planar::admit_path` | `admit_path` | [arc_conversion.rs:489](../../crates/scx-planar/src/arc_conversion.rs#L489) | [lib.rs:59](../../crates/scx-planar/src/lib.rs#L59) |
-| `scx_planar::admit_piece` | `admit_piece` | [arc_conversion.rs:653](../../crates/scx-planar/src/arc_conversion.rs#L653) | [lib.rs:59](../../crates/scx-planar/src/lib.rs#L59) |
-| `scx_planar::arc_fields_finite` | `arc_fields_finite` | [arc_conversion.rs:1612](../../crates/scx-planar/src/arc_conversion.rs#L1612) | [lib.rs:59](../../crates/scx-planar/src/lib.rs#L59) |
-| `scx_planar::axis_nonzero` | `axis_nonzero` | [arc_conversion.rs:1622](../../crates/scx-planar/src/arc_conversion.rs#L1622) | [lib.rs:59](../../crates/scx-planar/src/lib.rs#L59) |
-| `scx_planar::boolean` | `boolean` | [boolean.rs:107](../../crates/scx-planar/src/boolean.rs#L107) | [lib.rs:65](../../crates/scx-planar/src/lib.rs#L65) |
-| `scx_planar::bulge_arc` | `bulge_arc` | [arc_conversion.rs:1500](../../crates/scx-planar/src/arc_conversion.rs#L1500) | [lib.rs:59](../../crates/scx-planar/src/lib.rs#L59) |
-| `scx_planar::bulged_bounds` | `bulged_bounds` | [bounds.rs:469](../../crates/scx-planar/src/bounds.rs#L469) | [lib.rs:66](../../crates/scx-planar/src/lib.rs#L66) |
-| `scx_planar::bulged_edge_points` | `bulged_edge_points` | [arc_conversion.rs:1581](../../crates/scx-planar/src/arc_conversion.rs#L1581) | [lib.rs:59](../../crates/scx-planar/src/lib.rs#L59) |
-| `scx_planar::chord_coordinates` | `chord_coordinates` | [transform.rs:35](../../crates/scx-planar/src/transform.rs#L35) | [lib.rs:94](../../crates/scx-planar/src/lib.rs#L94) |
-| `scx_planar::conic_ellipse` | `conic_ellipse` | [recognition.rs:116](../../crates/scx-planar/src/recognition.rs#L116) | [lib.rs:88](../../crates/scx-planar/src/lib.rs#L88) |
-| `scx_planar::crossings` | `crossings` | [cross.rs:298](../../crates/scx-planar/src/cross.rs#L298) | [lib.rs:70](../../crates/scx-planar/src/lib.rs#L70) |
-| `scx_planar::distinct_degrees` | `distinct_degrees` | [arc_conversion.rs:1640](../../crates/scx-planar/src/arc_conversion.rs#L1640) | [lib.rs:59](../../crates/scx-planar/src/lib.rs#L59) |
-| `scx_planar::ellipse_bounds` | `ellipse_bounds` | [bounds.rs:260](../../crates/scx-planar/src/bounds.rs#L260) | [lib.rs:66](../../crates/scx-planar/src/lib.rs#L66) |
-| `scx_planar::ellipse_support` | `ellipse_support` | [arc_conversion.rs:1659](../../crates/scx-planar/src/arc_conversion.rs#L1659) | [lib.rs:59](../../crates/scx-planar/src/lib.rs#L59) |
-| `scx_planar::exact_piece` | `exact_piece` | [arc_conversion.rs:662](../../crates/scx-planar/src/arc_conversion.rs#L662) | [lib.rs:59](../../crates/scx-planar/src/lib.rs#L59) |
-| `scx_planar::find_profiles` | `find_profiles` | [profiles.rs:94](../../crates/scx-planar/src/profiles.rs#L94) | [lib.rs:87](../../crates/scx-planar/src/lib.rs#L87) |
-| `scx_planar::finite_degrees` | `finite_degrees` | [arc_conversion.rs:1634](../../crates/scx-planar/src/arc_conversion.rs#L1634) | [lib.rs:59](../../crates/scx-planar/src/lib.rs#L59) |
-| `scx_planar::finite_span` | `finite_span` | [arc_conversion.rs:1628](../../crates/scx-planar/src/arc_conversion.rs#L1628) | [lib.rs:59](../../crates/scx-planar/src/lib.rs#L59) |
-| `scx_planar::fit_path` | `fit_path` | [fit.rs:962](../../crates/scx-planar/src/fit.rs#L962) | [lib.rs:73](../../crates/scx-planar/src/lib.rs#L73) |
-| `scx_planar::fit_piece` | `fit_piece` | [fit.rs:896](../../crates/scx-planar/src/fit.rs#L896) | [lib.rs:73](../../crates/scx-planar/src/lib.rs#L73) |
-| `scx_planar::join` | `join` | [join.rs:222](../../crates/scx-planar/src/join.rs#L222) | [lib.rs:75](../../crates/scx-planar/src/lib.rs#L75) |
-| `scx_planar::loop_circle` | `loop_circle` | [recognition.rs:938](../../crates/scx-planar/src/recognition.rs#L938) | [lib.rs:88](../../crates/scx-planar/src/lib.rs#L88) |
-| `scx_planar::loop_ellipse` | `loop_ellipse` | [recognition.rs:1040](../../crates/scx-planar/src/recognition.rs#L1040) | [lib.rs:88](../../crates/scx-planar/src/lib.rs#L88) |
-| `scx_planar::offset` | `offset` | [offset.rs:345](../../crates/scx-planar/src/offset.rs#L345) | [lib.rs:78](../../crates/scx-planar/src/lib.rs#L78) |
-| `scx_planar::offset_within` | `offset_within` | [offset.rs:354](../../crates/scx-planar/src/offset.rs#L354) | [lib.rs:78](../../crates/scx-planar/src/lib.rs#L78) |
-| `scx_planar::path_shapes` | `path_shapes` | [arc_conversion.rs:521](../../crates/scx-planar/src/arc_conversion.rs#L521) | [lib.rs:59](../../crates/scx-planar/src/lib.rs#L59) |
-| `scx_planar::point_bounds` | `point_bounds` | [bounds.rs:240](../../crates/scx-planar/src/bounds.rs#L240) | [lib.rs:66](../../crates/scx-planar/src/lib.rs#L66) |
-| `scx_planar::point_on` | `point_on` | [boolean.rs:442](../../crates/scx-planar/src/boolean.rs#L442) | [lib.rs:65](../../crates/scx-planar/src/lib.rs#L65) |
-| `scx_planar::polyline_closest` | `polyline_closest` | [polyline.rs:195](../../crates/scx-planar/src/polyline.rs#L195) | [lib.rs:82](../../crates/scx-planar/src/lib.rs#L82) |
-| `scx_planar::polyline_crossings` | `polyline_crossings` | [polyline.rs:127](../../crates/scx-planar/src/polyline.rs#L127) | [lib.rs:82](../../crates/scx-planar/src/lib.rs#L82) |
-| `scx_planar::recognized_path` | `recognized_path` | [arc_conversion.rs:584](../../crates/scx-planar/src/arc_conversion.rs#L584) | [lib.rs:59](../../crates/scx-planar/src/lib.rs#L59) |
-| `scx_planar::scale_point` | `scale_point` | [transform.rs:23](../../crates/scx-planar/src/transform.rs#L23) | [lib.rs:94](../../crates/scx-planar/src/lib.rs#L94) |
-| `scx_planar::scale_value` | `scale_value` | [transform.rs:55](../../crates/scx-planar/src/transform.rs#L55) | [lib.rs:94](../../crates/scx-planar/src/lib.rs#L94) |
-| `scx_planar::scaled_axis` | `scaled_axis` | [transform.rs:93](../../crates/scx-planar/src/transform.rs#L93) | [lib.rs:94](../../crates/scx-planar/src/lib.rs#L94) |
-| `scx_planar::scaled_positive` | `scaled_positive` | [transform.rs:84](../../crates/scx-planar/src/transform.rs#L84) | [lib.rs:94](../../crates/scx-planar/src/lib.rs#L94) |
-| `scx_planar::simplify` | `simplify` | [join.rs:491](../../crates/scx-planar/src/join.rs#L491) | [lib.rs:75](../../crates/scx-planar/src/lib.rs#L75) |
-| `scx_planar::smooth_joint` | `smooth_joint` | [general.rs:598](../../crates/scx-planar/src/general.rs#L598) | [lib.rs:74](../../crates/scx-planar/src/lib.rs#L74) |
-| `scx_planar::supporting_circle` | `supporting_circle` | [bounds.rs:224](../../crates/scx-planar/src/bounds.rs#L224) | [lib.rs:66](../../crates/scx-planar/src/lib.rs#L66) |
-| `scx_planar::tangent_circles` | `tangent_circles` | [polyline.rs:286](../../crates/scx-planar/src/polyline.rs#L286) | [lib.rs:82](../../crates/scx-planar/src/lib.rs#L82) |
-| `scx_planar::tangent_segment_circle` | `tangent_segment_circle` | [polyline.rs:247](../../crates/scx-planar/src/polyline.rs#L247) | [lib.rs:82](../../crates/scx-planar/src/lib.rs#L82) |
-| `scx_planar::transform_anchor` | `transform_anchor` | [transform.rs:62](../../crates/scx-planar/src/transform.rs#L62) | [lib.rs:94](../../crates/scx-planar/src/lib.rs#L94) |
-| `scx_planar::transformed_point` | `transformed_point` | [transform.rs:74](../../crates/scx-planar/src/transform.rs#L74) | [lib.rs:94](../../crates/scx-planar/src/lib.rs#L94) |
-| `scx_planar::walls_apart` | `walls_apart` | [general.rs:655](../../crates/scx-planar/src/general.rs#L655) | [lib.rs:74](../../crates/scx-planar/src/lib.rs#L74) |
+| `scx_planar::Atom` | `Atom` | [boolean.rs](../../crates/scx-planar/src/boolean.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::Bbox` | `Bbox` | [boolean.rs](../../crates/scx-planar/src/boolean.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::Bezier` | `Bezier` | [profile.rs](../../crates/scx-planar/src/profile.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::Bounds` | `Bounds` | [bounds.rs](../../crates/scx-planar/src/bounds.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::BoundsCause` | `BoundsCause` | [bounds.rs](../../crates/scx-planar/src/bounds.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::BoundsRefusal` | `BoundsRefusal` | [bounds.rs](../../crates/scx-planar/src/bounds.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::BulgeError` | `BulgeError` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::Chain` | `Chain` | [join.rs](../../crates/scx-planar/src/join.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::Clearance` | `Clearance` | [general.rs](../../crates/scx-planar/src/general.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::Corner` | `Corner` | [offset.rs](../../crates/scx-planar/src/offset.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::CrossError` | `CrossError` | [cross.rs](../../crates/scx-planar/src/cross.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::Crossings` | `Crossings` | [cross.rs](../../crates/scx-planar/src/cross.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::Curve2` | `Curve2` | [cross.rs](../../crates/scx-planar/src/cross.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::Degenerate` | `Degenerate` | [error.rs](../../crates/scx-planar/src/error.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::DirectedEllipseArc` | `DirectedEllipseArc` | [recognition.rs](../../crates/scx-planar/src/recognition.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::Draft` | `Draft` | [offset.rs](../../crates/scx-planar/src/offset.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::EllipseArc2` | `EllipseArc2` | [ellipse_arc.rs](../../crates/scx-planar/src/ellipse_arc.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::EllipseArcError` | `EllipseArcError` | [ellipse_arc.rs](../../crates/scx-planar/src/ellipse_arc.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::EllipseSupport` | `EllipseSupport` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::EndRef` | `EndRef` | [join.rs](../../crates/scx-planar/src/join.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::Event` | `Event` | [offset.rs](../../crates/scx-planar/src/offset.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::EventKind` | `EventKind` | [offset.rs](../../crates/scx-planar/src/offset.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::FitError` | `FitError` | [fit.rs](../../crates/scx-planar/src/fit.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::FitOptions` | `FitOptions` | [fit.rs](../../crates/scx-planar/src/fit.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::Fitted` | `Fitted` | [fit.rs](../../crates/scx-planar/src/fit.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::FittedPath` | `FittedPath` | [fit.rs](../../crates/scx-planar/src/fit.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::Join` | `Join` | [join.rs](../../crates/scx-planar/src/join.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::JoinError` | `JoinError` | [join.rs](../../crates/scx-planar/src/join.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::Joined` | `Joined` | [join.rs](../../crates/scx-planar/src/join.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::Joint` | `Joint` | [offset.rs](../../crates/scx-planar/src/offset.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::JointPlan` | `JointPlan` | [offset.rs](../../crates/scx-planar/src/offset.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::Loop` | `Loop` | [region.rs](../../crates/scx-planar/src/region.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::Loop2` | `Loop2` | [profile.rs](../../crates/scx-planar/src/profile.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::LoopCircle` | `LoopCircle` | [recognition.rs](../../crates/scx-planar/src/recognition.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::LoopEllipse` | `LoopEllipse` | [recognition.rs](../../crates/scx-planar/src/recognition.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::LoopId` | `LoopId` | [error.rs](../../crates/scx-planar/src/error.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::MAX_BEZIER_CTRL` | `MAX_BEZIER_CTRL` | [profile.rs](../../crates/scx-planar/src/profile.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::MAX_BEZIER_DEGREE` | `MAX_BEZIER_DEGREE` | [profile.rs](../../crates/scx-planar/src/profile.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::MAX_PATH_ITEMS` | `MAX_PATH_ITEMS` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::Meet` | `Meet` | [cross.rs](../../crates/scx-planar/src/cross.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::Member` | `Member` | [join.rs](../../crates/scx-planar/src/join.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::Offset` | `Offset` | [offset.rs](../../crates/scx-planar/src/offset.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::OffsetError` | `OffsetError` | [offset.rs](../../crates/scx-planar/src/offset.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::Overlap` | `Overlap` | [cross.rs](../../crates/scx-planar/src/cross.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::PathCause` | `PathCause` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::PathRefusal` | `PathRefusal` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::PathShape` | `PathShape` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::PathStyle` | `PathStyle` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::Pending` | `Pending` | [cross.rs](../../crates/scx-planar/src/cross.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::PieceCarrier` | `PieceCarrier` | [offset.rs](../../crates/scx-planar/src/offset.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::PieceEnd` | `PieceEnd` | [join.rs](../../crates/scx-planar/src/join.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::PieceRef` | `PieceRef` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::Place` | `Place` | [region.rs](../../crates/scx-planar/src/region.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::PlanPiece` | `PlanPiece` | [offset.rs](../../crates/scx-planar/src/offset.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::PlanRing` | `PlanRing` | [offset.rs](../../crates/scx-planar/src/offset.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::PlanarError` | `PlanarError` | [error.rs](../../crates/scx-planar/src/error.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::PlanarPath` | `PlanarPath` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::PolylineClosest` | `PolylineClosest` | [polyline.rs](../../crates/scx-planar/src/polyline.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::PolylineCrossings` | `PolylineCrossings` | [polyline.rs](../../crates/scx-planar/src/polyline.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::PolylineError` | `PolylineError` | [polyline.rs](../../crates/scx-planar/src/polyline.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::PolylineMeet` | `PolylineMeet` | [polyline.rs](../../crates/scx-planar/src/polyline.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::PolylineOverlap` | `PolylineOverlap` | [polyline.rs](../../crates/scx-planar/src/polyline.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::Profile` | `Profile` | [profiles.rs](../../crates/scx-planar/src/profiles.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::ProfileError` | `ProfileError` | [profile.rs](../../crates/scx-planar/src/profile.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::Profiles` | `Profiles` | [profiles.rs](../../crates/scx-planar/src/profiles.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::ProfilesError` | `ProfilesError` | [profiles.rs](../../crates/scx-planar/src/profiles.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::Quantity` | `Quantity` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::Region` | `Region` | [region.rs](../../crates/scx-planar/src/region.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::RegionBooleanError` | `RegionBooleanError` | [boolean.rs](../../crates/scx-planar/src/boolean.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::RegionOp` | `RegionOp` | [boolean.rs](../../crates/scx-planar/src/boolean.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::RegionPiece` | `RegionPiece` | [boolean.rs](../../crates/scx-planar/src/boolean.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::ScalarEncoding` | `ScalarEncoding` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::Section` | `Section` | [offset.rs](../../crates/scx-planar/src/offset.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::Seg2` | `Seg2` | [profile.rs](../../crates/scx-planar/src/profile.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::Segment` | `Segment` | [segment.rs](../../crates/scx-planar/src/segment.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::SegmentRef` | `SegmentRef` | [error.rs](../../crates/scx-planar/src/error.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::Sense` | [`scx-num`](scx-num.md) `Sense` | [frame.rs](../../crates/scx-num/src/frame.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::Simplified` | `Simplified` | [join.rs](../../crates/scx-planar/src/join.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::Vertex` | `Vertex` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::Which` | `Which` | [cross.rs](../../crates/scx-planar/src/cross.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::admit_path` | `admit_path` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::admit_piece` | `admit_piece` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::arc_fields_finite` | `arc_fields_finite` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::axis_nonzero` | `axis_nonzero` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::boolean` | `boolean` | [boolean.rs](../../crates/scx-planar/src/boolean.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::bulge_arc` | `bulge_arc` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::bulged_bounds` | `bulged_bounds` | [bounds.rs](../../crates/scx-planar/src/bounds.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::bulged_edge_points` | `bulged_edge_points` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::chord_coordinates` | `chord_coordinates` | [transform.rs](../../crates/scx-planar/src/transform.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::conic_ellipse` | `conic_ellipse` | [recognition.rs](../../crates/scx-planar/src/recognition.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::crossings` | `crossings` | [cross.rs](../../crates/scx-planar/src/cross.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::distinct_degrees` | `distinct_degrees` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::ellipse_bounds` | `ellipse_bounds` | [bounds.rs](../../crates/scx-planar/src/bounds.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::ellipse_support` | `ellipse_support` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::exact_piece` | `exact_piece` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::find_profiles` | `find_profiles` | [profiles.rs](../../crates/scx-planar/src/profiles.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::finite_degrees` | `finite_degrees` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::finite_span` | `finite_span` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::fit_path` | `fit_path` | [fit.rs](../../crates/scx-planar/src/fit.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::fit_piece` | `fit_piece` | [fit.rs](../../crates/scx-planar/src/fit.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::join` | `join` | [join.rs](../../crates/scx-planar/src/join.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::loop_circle` | `loop_circle` | [recognition.rs](../../crates/scx-planar/src/recognition.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::loop_ellipse` | `loop_ellipse` | [recognition.rs](../../crates/scx-planar/src/recognition.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::offset` | `offset` | [offset.rs](../../crates/scx-planar/src/offset.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::offset_within` | `offset_within` | [offset.rs](../../crates/scx-planar/src/offset.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::path_shapes` | `path_shapes` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::point_bounds` | `point_bounds` | [bounds.rs](../../crates/scx-planar/src/bounds.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::point_on` | `point_on` | [boolean.rs](../../crates/scx-planar/src/boolean.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::polyline_closest` | `polyline_closest` | [polyline.rs](../../crates/scx-planar/src/polyline.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::polyline_crossings` | `polyline_crossings` | [polyline.rs](../../crates/scx-planar/src/polyline.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::recognized_path` | `recognized_path` | [arc_conversion.rs](../../crates/scx-planar/src/arc_conversion.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::scale_point` | `scale_point` | [transform.rs](../../crates/scx-planar/src/transform.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::scale_value` | `scale_value` | [transform.rs](../../crates/scx-planar/src/transform.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::scaled_axis` | `scaled_axis` | [transform.rs](../../crates/scx-planar/src/transform.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::scaled_positive` | `scaled_positive` | [transform.rs](../../crates/scx-planar/src/transform.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::simplify` | `simplify` | [join.rs](../../crates/scx-planar/src/join.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::smooth_joint` | `smooth_joint` | [general.rs](../../crates/scx-planar/src/general.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::supporting_circle` | `supporting_circle` | [bounds.rs](../../crates/scx-planar/src/bounds.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::tangent_circles` | `tangent_circles` | [polyline.rs](../../crates/scx-planar/src/polyline.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::tangent_segment_circle` | `tangent_segment_circle` | [polyline.rs](../../crates/scx-planar/src/polyline.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::transform_anchor` | `transform_anchor` | [transform.rs](../../crates/scx-planar/src/transform.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::transformed_point` | `transformed_point` | [transform.rs](../../crates/scx-planar/src/transform.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
+| `scx_planar::walls_apart` | `walls_apart` | [general.rs](../../crates/scx-planar/src/general.rs) | [lib.rs](../../crates/scx-planar/src/lib.rs) |
 
 <!-- api:end -->

@@ -11,106 +11,106 @@
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_record::decode` | `fn decode(bytes: &[u8], doc: &Document, limits: Limits) -> Result<Brep, ReadError>` | [body.rs:117](../../crates/scx-record/src/body.rs#L117) | The body a binary record holds, finished in `doc`. |
-| `scx_record::encode` | `fn encode(body: &Brep) -> Result<Vec<u8>, WriteError>` | [body.rs:93](../../crates/scx-record/src/body.rs#L93) | The body's binary record. |
-| `scx_record::read_text` | `fn read_text(text: &str, doc: &Document, limits: Limits) -> Result<Brep, ReadError>` | [body.rs:126](../../crates/scx-record/src/body.rs#L126) | The body a text record holds, finished in `doc`. |
-| `scx_record::write_text` | `fn write_text(body: &Brep) -> Result<String, WriteError>` | [body.rs:104](../../crates/scx-record/src/body.rs#L104) | The body's text record: the binary record's fields, one word each. |
+| `scx_record::decode` | `fn decode(bytes: &[u8], doc: &Document, limits: Limits) -> Result<Brep, ReadError>` | [body.rs](../../crates/scx-record/src/body.rs) | The body a binary record holds, finished in `doc`. |
+| `scx_record::encode` | `fn encode(body: &Brep) -> Result<Vec<u8>, WriteError>` | [body.rs](../../crates/scx-record/src/body.rs) | The body's binary record. |
+| `scx_record::read_text` | `fn read_text(text: &str, doc: &Document, limits: Limits) -> Result<Brep, ReadError>` | [body.rs](../../crates/scx-record/src/body.rs) | The body a text record holds, finished in `doc`. |
+| `scx_record::write_text` | `fn write_text(body: &Brep) -> Result<String, WriteError>` | [body.rs](../../crates/scx-record/src/body.rs) | The body's text record: the binary record's fields, one word each. |
 
 ### Types
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_record::Limits` | `struct Limits` | [body.rs:61](../../crates/scx-record/src/body.rs#L61) | How much a body record may make its reader allocate beyond its own bytes. |
-| `Limits::DEFAULT` | `const DEFAULT: Self` | [body.rs:69](../../crates/scx-record/src/body.rs#L69) | The default cap: 2^20 slots per table, which bounds a decode's memory past its input to about 0.3 GB at worst (every table a run of deleted slots). |
-| `Limits::new` | `const fn new(slots: u32) -> Self` | [body.rs:73](../../crates/scx-record/src/body.rs#L73) | The cap of `slots` per table. |
-| `scx_record::Magic` | `struct Magic` | [wire.rs:25](../../crates/scx-record/src/wire.rs#L25) | The four bytes that open a top-level record and say which record it is: ASCII letters and digits, so the text encoding writes them as a word. |
-| `Magic::new` | `const fn new(bytes: [u8; 4]) -> Option<Self>` | [wire.rs:30](../../crates/scx-record/src/wire.rs#L30) | The magic `bytes`, if all four are ASCII letters or digits. |
-| `Magic::bytes` | `const fn bytes(self) -> [u8; 4]` | [wire.rs:45](../../crates/scx-record/src/wire.rs#L45) | Its four bytes. |
-| `Magic::word` | `fn word(&self) -> &str` | [wire.rs:51](../../crates/scx-record/src/wire.rs#L51) | Its word: the four bytes as text. |
-| `scx_record::Reader` | `struct Reader<'a>` | [binary.rs:78](../../crates/scx-record/src/binary.rs#L78) | Reads a record from its bytes. |
-| `Reader::new` | `const fn new(bytes: &'a [u8]) -> Self` | [binary.rs:86](../../crates/scx-record/src/binary.rs#L86) | A reader at the start of `bytes`. |
-| `scx_record::TextReader` | `struct TextReader<'a>` | [text.rs:117](../../crates/scx-record/src/text.rs#L117) | Reads a record from its text. |
-| `TextReader::new` | `const fn new(text: &'a str) -> Self` | [text.rs:126](../../crates/scx-record/src/text.rs#L126) | A reader at the start of `text`. |
-| `scx_record::TextWriter` | `struct TextWriter` | [text.rs:25](../../crates/scx-record/src/text.rs#L25) | Writes a record's text. |
-| `TextWriter::new` | `const fn new() -> Self` | [text.rs:39](../../crates/scx-record/src/text.rs#L39) | An empty writer. |
-| `TextWriter::finish` | `fn finish(mut self) -> String` | [text.rs:48](../../crates/scx-record/src/text.rs#L48) | The text written, ended by its newline. |
-| `scx_record::Writer` | `struct Writer` | [binary.rs:18](../../crates/scx-record/src/binary.rs#L18) | Writes a record's bytes. |
-| `Writer::new` | `const fn new() -> Self` | [binary.rs:25](../../crates/scx-record/src/binary.rs#L25) | An empty writer. |
-| `Writer::finish` | `fn finish(self) -> Vec<u8>` | [binary.rs:31](../../crates/scx-record/src/binary.rs#L31) | The bytes written. |
+| `scx_record::Limits` | `struct Limits` | [body.rs](../../crates/scx-record/src/body.rs) | How much a body record may make its reader allocate beyond its own bytes. |
+| `Limits::DEFAULT` | `const DEFAULT: Self` | [body.rs](../../crates/scx-record/src/body.rs) | The default cap: 2^20 slots per table, which bounds a decode's memory past its input to about 0.3 GB at worst (every table a run of deleted slots). |
+| `Limits::new` | `const fn new(slots: u32) -> Self` | [body.rs](../../crates/scx-record/src/body.rs) | The cap of `slots` per table. |
+| `scx_record::Magic` | `struct Magic` | [wire.rs](../../crates/scx-record/src/wire.rs) | The four bytes that open a top-level record and say which record it is: ASCII letters and digits, so the text encoding writes them as a word. |
+| `Magic::new` | `const fn new(bytes: [u8; 4]) -> Option<Self>` | [wire.rs](../../crates/scx-record/src/wire.rs) | The magic `bytes`, if all four are ASCII letters or digits. |
+| `Magic::bytes` | `const fn bytes(self) -> [u8; 4]` | [wire.rs](../../crates/scx-record/src/wire.rs) | Its four bytes. |
+| `Magic::word` | `fn word(&self) -> &str` | [wire.rs](../../crates/scx-record/src/wire.rs) | Its word: the four bytes as text. |
+| `scx_record::Reader` | `struct Reader<'a>` | [binary.rs](../../crates/scx-record/src/binary.rs) | Reads a record from its bytes. |
+| `Reader::new` | `const fn new(bytes: &'a [u8]) -> Self` | [binary.rs](../../crates/scx-record/src/binary.rs) | A reader at the start of `bytes`. |
+| `scx_record::TextReader` | `struct TextReader<'a>` | [text.rs](../../crates/scx-record/src/text.rs) | Reads a record from its text. |
+| `TextReader::new` | `const fn new(text: &'a str) -> Self` | [text.rs](../../crates/scx-record/src/text.rs) | A reader at the start of `text`. |
+| `scx_record::TextWriter` | `struct TextWriter` | [text.rs](../../crates/scx-record/src/text.rs) | Writes a record's text. |
+| `TextWriter::new` | `const fn new() -> Self` | [text.rs](../../crates/scx-record/src/text.rs) | An empty writer. |
+| `TextWriter::finish` | `fn finish(mut self) -> String` | [text.rs](../../crates/scx-record/src/text.rs) | The text written, ended by its newline. |
+| `scx_record::Writer` | `struct Writer` | [binary.rs](../../crates/scx-record/src/binary.rs) | Writes a record's bytes. |
+| `Writer::new` | `const fn new() -> Self` | [binary.rs](../../crates/scx-record/src/binary.rs) | An empty writer. |
+| `Writer::finish` | `fn finish(self) -> Vec<u8>` | [binary.rs](../../crates/scx-record/src/binary.rs) | The bytes written. |
 
 ### Traits
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_record::Record` | `trait Record: Sized` | [geom.rs:54](../../crates/scx-record/src/geom.rs#L54) | A value that writes itself to a `Sink` and reads itself back from a `Source`, to the bit. A record nested in a larger one: no magic, no version (the enclosing record's header carries them). |
-| `Record::put` | `fn put<S: Sink>(&self, w: &mut S) -> Result<(), WriteError>` | [geom.rs:61](../../crates/scx-record/src/geom.rs#L61) | Write the value. |
-| `Record::take` | `fn take<R: Source>(r: &mut R) -> Result<Self, ReadError>` | [geom.rs:70](../../crates/scx-record/src/geom.rs#L70) | Read a value, rebuilt through its type's checked constructor. |
-| `scx_record::Sink` | `trait Sink` | [wire.rs:63](../../crates/scx-record/src/wire.rs#L63) | Where a record writes itself: the binary `Writer` or the `TextWriter`. |
-| `Sink::at` | `fn at(&self) -> usize` | [wire.rs:65](../../crates/scx-record/src/wire.rs#L65) | The output's length so far, in bytes. |
-| `Sink::magic` | `fn magic(&mut self, magic: Magic)` | [wire.rs:67](../../crates/scx-record/src/wire.rs#L67) | Write a magic. |
-| `Sink::u8` | `fn u8(&mut self, v: u8)` | [wire.rs:69](../../crates/scx-record/src/wire.rs#L69) | Write a byte. |
-| `Sink::u16` | `fn u16(&mut self, v: u16)` | [wire.rs:71](../../crates/scx-record/src/wire.rs#L71) | Write a `u16`. |
-| `Sink::u32` | `fn u32(&mut self, v: u32)` | [wire.rs:73](../../crates/scx-record/src/wire.rs#L73) | Write a `u32`. |
-| `Sink::u64` | `fn u64(&mut self, v: u64)` | [wire.rs:75](../../crates/scx-record/src/wire.rs#L75) | Write a `u64`. |
-| `Sink::f64` | `fn f64(&mut self, v: f64) -> Result<(), WriteError>` | [wire.rs:78](../../crates/scx-record/src/wire.rs#L78) | Write a finite `f64`, exactly. A NaN or an infinity is refused (`WriteCause::NonFinite`) and nothing is written. |
-| `Sink::tag` | `fn tag<T: Tag>(&mut self, t: T)` | [wire.rs:80](../../crates/scx-record/src/wire.rs#L80) | Write an enum's tag. |
-| `Sink::line` | `fn line(&mut self)` | [wire.rs:83](../../crates/scx-record/src/wire.rs#L83) | Start the next field on a new line. Layout only: binary writes nothing, and the reader states the same breaks with `Source::line`. |
-| `Sink::header` | `fn header(&mut self, magic: Magic)` | [wire.rs:86](../../crates/scx-record/src/wire.rs#L86) | Write a top-level record's header: `magic` and `FORMAT_VERSION`. |
-| `Sink::bool` | `fn bool(&mut self, v: bool)` | [wire.rs:92](../../crates/scx-record/src/wire.rs#L92) | Write a flag. |
-| `Sink::count` | `fn count(&mut self, len: usize) -> Result<(), WriteError>` | [wire.rs:97](../../crates/scx-record/src/wire.rs#L97) | Write a count: a `u32`, refused over `u32::MAX` (`WriteCause::TooLong`). |
-| `Sink::list` | `fn list<T>(&mut self, items: &[T], mut put: impl FnMut(&mut Self, &T) -> Result<(), WriteError>) -> Result<(), WriteError>` | [wire.rs:105](../../crates/scx-record/src/wire.rs#L105) | Write a list: its length, then each item through `put`. |
-| `Sink::slots` | `fn slots<'r, R: 'r, I>(&mut self, slots: I, mut put: impl FnMut(&mut Self, &R) -> Result<(), WriteError>) -> Result<(), WriteError>` | [wire.rs:119](../../crates/scx-record/src/wire.rs#L119) | Write a table by id (01 §2.2): its length (the next id), then each live record through `put` and each run of deleted slots as one count. Each entry starts a line. |
-| `scx_record::Source` | `trait Source` | [wire.rs:168](../../crates/scx-record/src/wire.rs#L168) | Where a record reads itself from: the binary `Reader` or the `TextReader`. |
-| `Source::at` | `fn at(&self) -> usize` | [wire.rs:170](../../crates/scx-record/src/wire.rs#L170) | The offset of the next field, in bytes. |
-| `Source::remaining` | `fn remaining(&self) -> usize` | [wire.rs:172](../../crates/scx-record/src/wire.rs#L172) | The bytes left. |
-| `Source::magic` | `fn magic(&mut self, magic: Magic) -> Result<(), ReadError>` | [wire.rs:174](../../crates/scx-record/src/wire.rs#L174) | Read `magic`, refusing anything else (`ReadCause::BadMagic`). |
-| `Source::u8` | `fn u8(&mut self) -> Result<u8, ReadError>` | [wire.rs:176](../../crates/scx-record/src/wire.rs#L176) | Read a byte. |
-| `Source::u16` | `fn u16(&mut self) -> Result<u16, ReadError>` | [wire.rs:178](../../crates/scx-record/src/wire.rs#L178) | Read a `u16`. |
-| `Source::u32` | `fn u32(&mut self) -> Result<u32, ReadError>` | [wire.rs:180](../../crates/scx-record/src/wire.rs#L180) | Read a `u32`. |
-| `Source::u64` | `fn u64(&mut self) -> Result<u64, ReadError>` | [wire.rs:182](../../crates/scx-record/src/wire.rs#L182) | Read a `u64`. |
-| `Source::f64` | `fn f64(&mut self) -> Result<f64, ReadError>` | [wire.rs:184](../../crates/scx-record/src/wire.rs#L184) | Read an `f64`, exactly, refusing a NaN or an infinity (`ReadCause::NonFinite`). |
-| `Source::tag` | `fn tag<T: Tag>(&mut self) -> Result<T, ReadError>` | [wire.rs:186](../../crates/scx-record/src/wire.rs#L186) | Read an enum's tag, refusing one that names no variant. |
-| `Source::line` | `fn line(&mut self)` | [wire.rs:188](../../crates/scx-record/src/wire.rs#L188) | The next field starts on a new line, as the writer's `Sink::line`. |
-| `Source::finish` | `fn finish(self) -> Result<(), ReadError>` | [wire.rs:190](../../crates/scx-record/src/wire.rs#L190) | The record is over: refuse anything after it (`ReadCause::Trailing`). |
-| `Source::header` | `fn header(&mut self, magic: Magic) -> Result<u16, ReadError>` | [wire.rs:194](../../crates/scx-record/src/wire.rs#L194) | Read a top-level record's header: `magic`, then the version, refused when it is 0 or newer than `FORMAT_VERSION`. Returns the version, for the record's `match`. |
-| `Source::bool` | `fn bool(&mut self) -> Result<bool, ReadError>` | [wire.rs:204](../../crates/scx-record/src/wire.rs#L204) | Read a flag. |
-| `Source::count` | `fn count(&mut self) -> Result<usize, ReadError>` | [wire.rs:210](../../crates/scx-record/src/wire.rs#L210) | Read a count of entries that each take at least one byte: refused as `ReadCause::Truncated` when the input has fewer bytes left. |
-| `Source::list` | `fn list<T>(&mut self, mut take: impl FnMut(&mut Self) -> Result<T, ReadError>) -> Result<Vec<T>, ReadError>` | [wire.rs:220](../../crates/scx-record/src/wire.rs#L220) | Read a list: its length, then each item through `take`. |
-| `Source::slots` | `fn slots<R>(&mut self, limit: u32, mut take: impl FnMut(&mut Self) -> Result<R, ReadError>) -> Result<Vec<Option<R>>, ReadError>` | [wire.rs:237](../../crates/scx-record/src/wire.rs#L237) | Read a table by id (01 §2.2): its length, then live records through `take` and runs of deleted slots, each run at least 1, never two in a row, and none past the table's end (`ReadCause::BadRun`). |
-| `scx_record::Tag` | `trait Tag: Copy + Sized` | [tag.rs:11](../../crates/scx-record/src/tag.rs#L11) | An enum written as its tag: a byte in binary, a word in text. |
-| `Tag::RECORD` | `const RECORD: &'static str` | [tag.rs:13](../../crates/scx-record/src/tag.rs#L13) | The enum's name, for errors: `"slot"`, `"bool"`. |
-| `Tag::code` | `fn code(self) -> u8` | [tag.rs:15](../../crates/scx-record/src/tag.rs#L15) | The variant's byte. |
-| `Tag::from_code` | `fn from_code(code: u8) -> Option<Self>` | [tag.rs:17](../../crates/scx-record/src/tag.rs#L17) | The variant with byte `code`, if any. |
-| `Tag::name` | `fn name(self) -> &'static str` | [tag.rs:19](../../crates/scx-record/src/tag.rs#L19) | The variant's word: lowercase ASCII letters, digits and `_`. |
-| `Tag::from_name` | `fn from_name(name: &str) -> Option<Self>` | [tag.rs:21](../../crates/scx-record/src/tag.rs#L21) | The variant with word `name`, if any. |
+| `scx_record::Record` | `trait Record: Sized` | [geom.rs](../../crates/scx-record/src/geom.rs) | A value that writes itself to a `Sink` and reads itself back from a `Source`, to the bit. A record nested in a larger one: no magic, no version (the enclosing record's header carries them). |
+| `Record::put` | `fn put<S: Sink>(&self, w: &mut S) -> Result<(), WriteError>` | [geom.rs](../../crates/scx-record/src/geom.rs) | Write the value. |
+| `Record::take` | `fn take<R: Source>(r: &mut R) -> Result<Self, ReadError>` | [geom.rs](../../crates/scx-record/src/geom.rs) | Read a value, rebuilt through its type's checked constructor. |
+| `scx_record::Sink` | `trait Sink` | [wire.rs](../../crates/scx-record/src/wire.rs) | Where a record writes itself: the binary `Writer` or the `TextWriter`. |
+| `Sink::at` | `fn at(&self) -> usize` | [wire.rs](../../crates/scx-record/src/wire.rs) | The output's length so far, in bytes. |
+| `Sink::magic` | `fn magic(&mut self, magic: Magic)` | [wire.rs](../../crates/scx-record/src/wire.rs) | Write a magic. |
+| `Sink::u8` | `fn u8(&mut self, v: u8)` | [wire.rs](../../crates/scx-record/src/wire.rs) | Write a byte. |
+| `Sink::u16` | `fn u16(&mut self, v: u16)` | [wire.rs](../../crates/scx-record/src/wire.rs) | Write a `u16`. |
+| `Sink::u32` | `fn u32(&mut self, v: u32)` | [wire.rs](../../crates/scx-record/src/wire.rs) | Write a `u32`. |
+| `Sink::u64` | `fn u64(&mut self, v: u64)` | [wire.rs](../../crates/scx-record/src/wire.rs) | Write a `u64`. |
+| `Sink::f64` | `fn f64(&mut self, v: f64) -> Result<(), WriteError>` | [wire.rs](../../crates/scx-record/src/wire.rs) | Write a finite `f64`, exactly. A NaN or an infinity is refused (`WriteCause::NonFinite`) and nothing is written. |
+| `Sink::tag` | `fn tag<T: Tag>(&mut self, t: T)` | [wire.rs](../../crates/scx-record/src/wire.rs) | Write an enum's tag. |
+| `Sink::line` | `fn line(&mut self)` | [wire.rs](../../crates/scx-record/src/wire.rs) | Start the next field on a new line. Layout only: binary writes nothing, and the reader states the same breaks with `Source::line`. |
+| `Sink::header` | `fn header(&mut self, magic: Magic)` | [wire.rs](../../crates/scx-record/src/wire.rs) | Write a top-level record's header: `magic` and `FORMAT_VERSION`. |
+| `Sink::bool` | `fn bool(&mut self, v: bool)` | [wire.rs](../../crates/scx-record/src/wire.rs) | Write a flag. |
+| `Sink::count` | `fn count(&mut self, len: usize) -> Result<(), WriteError>` | [wire.rs](../../crates/scx-record/src/wire.rs) | Write a count: a `u32`, refused over `u32::MAX` (`WriteCause::TooLong`). |
+| `Sink::list` | `fn list<T>(&mut self, items: &[T], mut put: impl FnMut(&mut Self, &T) -> Result<(), WriteError>) -> Result<(), WriteError>` | [wire.rs](../../crates/scx-record/src/wire.rs) | Write a list: its length, then each item through `put`. |
+| `Sink::slots` | `fn slots<'r, R: 'r, I>(&mut self, slots: I, mut put: impl FnMut(&mut Self, &R) -> Result<(), WriteError>) -> Result<(), WriteError>` | [wire.rs](../../crates/scx-record/src/wire.rs) | Write a table by id (01 §2.2): its length (the next id), then each live record through `put` and each run of deleted slots as one count. Each entry starts a line. |
+| `scx_record::Source` | `trait Source` | [wire.rs](../../crates/scx-record/src/wire.rs) | Where a record reads itself from: the binary `Reader` or the `TextReader`. |
+| `Source::at` | `fn at(&self) -> usize` | [wire.rs](../../crates/scx-record/src/wire.rs) | The offset of the next field, in bytes. |
+| `Source::remaining` | `fn remaining(&self) -> usize` | [wire.rs](../../crates/scx-record/src/wire.rs) | The bytes left. |
+| `Source::magic` | `fn magic(&mut self, magic: Magic) -> Result<(), ReadError>` | [wire.rs](../../crates/scx-record/src/wire.rs) | Read `magic`, refusing anything else (`ReadCause::BadMagic`). |
+| `Source::u8` | `fn u8(&mut self) -> Result<u8, ReadError>` | [wire.rs](../../crates/scx-record/src/wire.rs) | Read a byte. |
+| `Source::u16` | `fn u16(&mut self) -> Result<u16, ReadError>` | [wire.rs](../../crates/scx-record/src/wire.rs) | Read a `u16`. |
+| `Source::u32` | `fn u32(&mut self) -> Result<u32, ReadError>` | [wire.rs](../../crates/scx-record/src/wire.rs) | Read a `u32`. |
+| `Source::u64` | `fn u64(&mut self) -> Result<u64, ReadError>` | [wire.rs](../../crates/scx-record/src/wire.rs) | Read a `u64`. |
+| `Source::f64` | `fn f64(&mut self) -> Result<f64, ReadError>` | [wire.rs](../../crates/scx-record/src/wire.rs) | Read an `f64`, exactly, refusing a NaN or an infinity (`ReadCause::NonFinite`). |
+| `Source::tag` | `fn tag<T: Tag>(&mut self) -> Result<T, ReadError>` | [wire.rs](../../crates/scx-record/src/wire.rs) | Read an enum's tag, refusing one that names no variant. |
+| `Source::line` | `fn line(&mut self)` | [wire.rs](../../crates/scx-record/src/wire.rs) | The next field starts on a new line, as the writer's `Sink::line`. |
+| `Source::finish` | `fn finish(self) -> Result<(), ReadError>` | [wire.rs](../../crates/scx-record/src/wire.rs) | The record is over: refuse anything after it (`ReadCause::Trailing`). |
+| `Source::header` | `fn header(&mut self, magic: Magic) -> Result<u16, ReadError>` | [wire.rs](../../crates/scx-record/src/wire.rs) | Read a top-level record's header: `magic`, then the version, refused when it is 0 or newer than `FORMAT_VERSION`. Returns the version, for the record's `match`. |
+| `Source::bool` | `fn bool(&mut self) -> Result<bool, ReadError>` | [wire.rs](../../crates/scx-record/src/wire.rs) | Read a flag. |
+| `Source::count` | `fn count(&mut self) -> Result<usize, ReadError>` | [wire.rs](../../crates/scx-record/src/wire.rs) | Read a count of entries that each take at least one byte: refused as `ReadCause::Truncated` when the input has fewer bytes left. |
+| `Source::list` | `fn list<T>(&mut self, mut take: impl FnMut(&mut Self) -> Result<T, ReadError>) -> Result<Vec<T>, ReadError>` | [wire.rs](../../crates/scx-record/src/wire.rs) | Read a list: its length, then each item through `take`. |
+| `Source::slots` | `fn slots<R>(&mut self, limit: u32, mut take: impl FnMut(&mut Self) -> Result<R, ReadError>) -> Result<Vec<Option<R>>, ReadError>` | [wire.rs](../../crates/scx-record/src/wire.rs) | Read a table by id (01 §2.2): its length, then live records through `take` and runs of deleted slots, each run at least 1, never two in a row, and none past the table's end (`ReadCause::BadRun`). |
+| `scx_record::Tag` | `trait Tag: Copy + Sized` | [tag.rs](../../crates/scx-record/src/tag.rs) | An enum written as its tag: a byte in binary, a word in text. |
+| `Tag::RECORD` | `const RECORD: &'static str` | [tag.rs](../../crates/scx-record/src/tag.rs) | The enum's name, for errors: `"slot"`, `"bool"`. |
+| `Tag::code` | `fn code(self) -> u8` | [tag.rs](../../crates/scx-record/src/tag.rs) | The variant's byte. |
+| `Tag::from_code` | `fn from_code(code: u8) -> Option<Self>` | [tag.rs](../../crates/scx-record/src/tag.rs) | The variant with byte `code`, if any. |
+| `Tag::name` | `fn name(self) -> &'static str` | [tag.rs](../../crates/scx-record/src/tag.rs) | The variant's word: lowercase ASCII letters, digits and `_`. |
+| `Tag::from_name` | `fn from_name(name: &str) -> Option<Self>` | [tag.rs](../../crates/scx-record/src/tag.rs) | The variant with word `name`, if any. |
 
 ### Errors
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_record::ReadCause` | `enum ReadCause` | [error.rs:69](../../crates/scx-record/src/error.rs#L69) | Why a record did not read. Each cause has its own kind (63 X13). |
-| `ReadCause::kind` | `fn kind(&self) -> ErrorKind` | [error.rs:175](../../crates/scx-record/src/error.rs#L175) | What the caller does next. |
-| `ReadCause::name` | `const fn name(&self) -> &'static str` | [error.rs:209](../../crates/scx-record/src/error.rs#L209) | The cause's stable name. A frame, curve or surface cause is named for the frame; its own name is the source's. |
-| `scx_record::ReadError` | `struct ReadError` | [error.rs:20](../../crates/scx-record/src/error.rs#L20) | Bytes or text that did not read: where, and why. |
-| `ReadError::new` | `const fn new(at: usize, cause: ReadCause) -> Self` | [error.rs:31](../../crates/scx-record/src/error.rs#L31) | The error `cause` at byte `at`. |
-| `ReadError::kind` | `fn kind(&self) -> ErrorKind` | [error.rs:37](../../crates/scx-record/src/error.rs#L37) | What the caller does next: the cause's kind. |
-| `ReadError::name` | `fn name(&self) -> &'static str` | [error.rs:43](../../crates/scx-record/src/error.rs#L43) | The cause's stable name. |
-| `scx_record::WriteCause` | `enum WriteCause` | [error.rs:334](../../crates/scx-record/src/error.rs#L334) | Why a value could not be written. |
-| `WriteCause::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs:362](../../crates/scx-record/src/error.rs#L362) | What the caller does next. |
-| `WriteCause::name` | `const fn name(&self) -> &'static str` | [error.rs:373](../../crates/scx-record/src/error.rs#L373) | The cause's stable name. |
-| `scx_record::WriteError` | `struct WriteError` | [error.rs:291](../../crates/scx-record/src/error.rs#L291) | A value that could not be written: where, and why. |
-| `WriteError::new` | `const fn new(at: usize, cause: WriteCause) -> Self` | [error.rs:301](../../crates/scx-record/src/error.rs#L301) | The error `cause` at output length `at`. |
-| `WriteError::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs:308](../../crates/scx-record/src/error.rs#L308) | What the caller does next: the cause's kind. A writer of a type whose values are finite and short by construction (a body) re-judges these as `Defect` (01 §5.1). |
-| `WriteError::name` | `const fn name(&self) -> &'static str` | [error.rs:314](../../crates/scx-record/src/error.rs#L314) | The cause's stable name. |
+| `scx_record::ReadCause` | `enum ReadCause` | [error.rs](../../crates/scx-record/src/error.rs) | Why a record did not read. Each cause has its own kind (63 X13). |
+| `ReadCause::kind` | `fn kind(&self) -> ErrorKind` | [error.rs](../../crates/scx-record/src/error.rs) | What the caller does next. |
+| `ReadCause::name` | `const fn name(&self) -> &'static str` | [error.rs](../../crates/scx-record/src/error.rs) | The cause's stable name. A frame, curve or surface cause is named for the frame; its own name is the source's. |
+| `scx_record::ReadError` | `struct ReadError` | [error.rs](../../crates/scx-record/src/error.rs) | Bytes or text that did not read: where, and why. |
+| `ReadError::new` | `const fn new(at: usize, cause: ReadCause) -> Self` | [error.rs](../../crates/scx-record/src/error.rs) | The error `cause` at byte `at`. |
+| `ReadError::kind` | `fn kind(&self) -> ErrorKind` | [error.rs](../../crates/scx-record/src/error.rs) | What the caller does next: the cause's kind. |
+| `ReadError::name` | `fn name(&self) -> &'static str` | [error.rs](../../crates/scx-record/src/error.rs) | The cause's stable name. |
+| `scx_record::WriteCause` | `enum WriteCause` | [error.rs](../../crates/scx-record/src/error.rs) | Why a value could not be written. |
+| `WriteCause::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs](../../crates/scx-record/src/error.rs) | What the caller does next. |
+| `WriteCause::name` | `const fn name(&self) -> &'static str` | [error.rs](../../crates/scx-record/src/error.rs) | The cause's stable name. |
+| `scx_record::WriteError` | `struct WriteError` | [error.rs](../../crates/scx-record/src/error.rs) | A value that could not be written: where, and why. |
+| `WriteError::new` | `const fn new(at: usize, cause: WriteCause) -> Self` | [error.rs](../../crates/scx-record/src/error.rs) | The error `cause` at output length `at`. |
+| `WriteError::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs](../../crates/scx-record/src/error.rs) | What the caller does next: the cause's kind. A writer of a type whose values are finite and short by construction (a body) re-judges these as `Defect` (01 §5.1). |
+| `WriteError::name` | `const fn name(&self) -> &'static str` | [error.rs](../../crates/scx-record/src/error.rs) | The cause's stable name. |
 
 ### Constants, statics and macros
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_record::BODY` | `const BODY: Magic` | [body.rs:52](../../crates/scx-record/src/body.rs#L52) | The magic of a body record: `SCXB`. |
-| `scx_record::FORMAT_VERSION` | `const FORMAT_VERSION: u16` | [wire.rs:20](../../crates/scx-record/src/wire.rs#L20) | The format version this crate writes, and the newest it reads (63 §7.2). |
-| `scx_record::HISTORY` | `const HISTORY: Magic` | [wire.rs:59](../../crates/scx-record/src/wire.rs#L59) | The magic of a history record (`scx-fates`): `SCXH`. The magics of the format are kept where this crate can see them all, so no two records share one. |
-| `scx_record::tags` | `macro_rules! tags` | [tag.rs:27](../../crates/scx-record/src/tag.rs#L27) | Defines an enum with its `Tag`: each variant's byte and word, both maps exhaustive. Other crates' records (the history record of `scx-fates`) define their enums with it too. |
+| `scx_record::BODY` | `const BODY: Magic` | [body.rs](../../crates/scx-record/src/body.rs) | The magic of a body record: `SCXB`. |
+| `scx_record::FORMAT_VERSION` | `const FORMAT_VERSION: u16` | [wire.rs](../../crates/scx-record/src/wire.rs) | The format version this crate writes, and the newest it reads (63 §7.2). |
+| `scx_record::HISTORY` | `const HISTORY: Magic` | [wire.rs](../../crates/scx-record/src/wire.rs) | The magic of a history record (`scx-fates`): `SCXH`. The magics of the format are kept where this crate can see them all, so no two records share one. |
+| `scx_record::tags` | `macro_rules! tags` | [tag.rs](../../crates/scx-record/src/tag.rs) | Defines an enum with its `Tag`: each variant's byte and word, both maps exhaustive. Other crates' records (the history record of `scx-fates`) define their enums with it too. |
 
 ### Re-exports
 
@@ -118,27 +118,27 @@ Names a `pub use` makes public at a path other than where they are defined.
 
 | Public path | Defined at | Source | `use` line |
 |---|---|---|---|
-| `scx_record::BODY` | `BODY` | [body.rs:52](../../crates/scx-record/src/body.rs#L52) | [lib.rs:66](../../crates/scx-record/src/lib.rs#L66) |
-| `scx_record::FORMAT_VERSION` | `FORMAT_VERSION` | [wire.rs:20](../../crates/scx-record/src/wire.rs#L20) | [lib.rs:71](../../crates/scx-record/src/lib.rs#L71) |
-| `scx_record::HISTORY` | `HISTORY` | [wire.rs:59](../../crates/scx-record/src/wire.rs#L59) | [lib.rs:71](../../crates/scx-record/src/lib.rs#L71) |
-| `scx_record::Limits` | `Limits` | [body.rs:61](../../crates/scx-record/src/body.rs#L61) | [lib.rs:66](../../crates/scx-record/src/lib.rs#L66) |
-| `scx_record::Magic` | `Magic` | [wire.rs:25](../../crates/scx-record/src/wire.rs#L25) | [lib.rs:71](../../crates/scx-record/src/lib.rs#L71) |
-| `scx_record::ReadCause` | `ReadCause` | [error.rs:69](../../crates/scx-record/src/error.rs#L69) | [lib.rs:67](../../crates/scx-record/src/lib.rs#L67) |
-| `scx_record::ReadError` | `ReadError` | [error.rs:20](../../crates/scx-record/src/error.rs#L20) | [lib.rs:67](../../crates/scx-record/src/lib.rs#L67) |
-| `scx_record::Reader` | `Reader` | [binary.rs:78](../../crates/scx-record/src/binary.rs#L78) | [lib.rs:65](../../crates/scx-record/src/lib.rs#L65) |
-| `scx_record::Record` | `Record` | [geom.rs:54](../../crates/scx-record/src/geom.rs#L54) | [lib.rs:68](../../crates/scx-record/src/lib.rs#L68) |
-| `scx_record::Sink` | `Sink` | [wire.rs:63](../../crates/scx-record/src/wire.rs#L63) | [lib.rs:71](../../crates/scx-record/src/lib.rs#L71) |
-| `scx_record::Source` | `Source` | [wire.rs:168](../../crates/scx-record/src/wire.rs#L168) | [lib.rs:71](../../crates/scx-record/src/lib.rs#L71) |
-| `scx_record::Tag` | `Tag` | [tag.rs:11](../../crates/scx-record/src/tag.rs#L11) | [lib.rs:69](../../crates/scx-record/src/lib.rs#L69) |
-| `scx_record::TextReader` | `TextReader` | [text.rs:117](../../crates/scx-record/src/text.rs#L117) | [lib.rs:70](../../crates/scx-record/src/lib.rs#L70) |
-| `scx_record::TextWriter` | `TextWriter` | [text.rs:25](../../crates/scx-record/src/text.rs#L25) | [lib.rs:70](../../crates/scx-record/src/lib.rs#L70) |
-| `scx_record::WriteCause` | `WriteCause` | [error.rs:334](../../crates/scx-record/src/error.rs#L334) | [lib.rs:67](../../crates/scx-record/src/lib.rs#L67) |
-| `scx_record::WriteError` | `WriteError` | [error.rs:291](../../crates/scx-record/src/error.rs#L291) | [lib.rs:67](../../crates/scx-record/src/lib.rs#L67) |
-| `scx_record::Writer` | `Writer` | [binary.rs:18](../../crates/scx-record/src/binary.rs#L18) | [lib.rs:65](../../crates/scx-record/src/lib.rs#L65) |
-| `scx_record::decode` | `decode` | [body.rs:117](../../crates/scx-record/src/body.rs#L117) | [lib.rs:66](../../crates/scx-record/src/lib.rs#L66) |
-| `scx_record::encode` | `encode` | [body.rs:93](../../crates/scx-record/src/body.rs#L93) | [lib.rs:66](../../crates/scx-record/src/lib.rs#L66) |
-| `scx_record::read_text` | `read_text` | [body.rs:126](../../crates/scx-record/src/body.rs#L126) | [lib.rs:66](../../crates/scx-record/src/lib.rs#L66) |
-| `scx_record::write_text` | `write_text` | [body.rs:104](../../crates/scx-record/src/body.rs#L104) | [lib.rs:66](../../crates/scx-record/src/lib.rs#L66) |
+| `scx_record::BODY` | `BODY` | [body.rs](../../crates/scx-record/src/body.rs) | [lib.rs](../../crates/scx-record/src/lib.rs) |
+| `scx_record::FORMAT_VERSION` | `FORMAT_VERSION` | [wire.rs](../../crates/scx-record/src/wire.rs) | [lib.rs](../../crates/scx-record/src/lib.rs) |
+| `scx_record::HISTORY` | `HISTORY` | [wire.rs](../../crates/scx-record/src/wire.rs) | [lib.rs](../../crates/scx-record/src/lib.rs) |
+| `scx_record::Limits` | `Limits` | [body.rs](../../crates/scx-record/src/body.rs) | [lib.rs](../../crates/scx-record/src/lib.rs) |
+| `scx_record::Magic` | `Magic` | [wire.rs](../../crates/scx-record/src/wire.rs) | [lib.rs](../../crates/scx-record/src/lib.rs) |
+| `scx_record::ReadCause` | `ReadCause` | [error.rs](../../crates/scx-record/src/error.rs) | [lib.rs](../../crates/scx-record/src/lib.rs) |
+| `scx_record::ReadError` | `ReadError` | [error.rs](../../crates/scx-record/src/error.rs) | [lib.rs](../../crates/scx-record/src/lib.rs) |
+| `scx_record::Reader` | `Reader` | [binary.rs](../../crates/scx-record/src/binary.rs) | [lib.rs](../../crates/scx-record/src/lib.rs) |
+| `scx_record::Record` | `Record` | [geom.rs](../../crates/scx-record/src/geom.rs) | [lib.rs](../../crates/scx-record/src/lib.rs) |
+| `scx_record::Sink` | `Sink` | [wire.rs](../../crates/scx-record/src/wire.rs) | [lib.rs](../../crates/scx-record/src/lib.rs) |
+| `scx_record::Source` | `Source` | [wire.rs](../../crates/scx-record/src/wire.rs) | [lib.rs](../../crates/scx-record/src/lib.rs) |
+| `scx_record::Tag` | `Tag` | [tag.rs](../../crates/scx-record/src/tag.rs) | [lib.rs](../../crates/scx-record/src/lib.rs) |
+| `scx_record::TextReader` | `TextReader` | [text.rs](../../crates/scx-record/src/text.rs) | [lib.rs](../../crates/scx-record/src/lib.rs) |
+| `scx_record::TextWriter` | `TextWriter` | [text.rs](../../crates/scx-record/src/text.rs) | [lib.rs](../../crates/scx-record/src/lib.rs) |
+| `scx_record::WriteCause` | `WriteCause` | [error.rs](../../crates/scx-record/src/error.rs) | [lib.rs](../../crates/scx-record/src/lib.rs) |
+| `scx_record::WriteError` | `WriteError` | [error.rs](../../crates/scx-record/src/error.rs) | [lib.rs](../../crates/scx-record/src/lib.rs) |
+| `scx_record::Writer` | `Writer` | [binary.rs](../../crates/scx-record/src/binary.rs) | [lib.rs](../../crates/scx-record/src/lib.rs) |
+| `scx_record::decode` | `decode` | [body.rs](../../crates/scx-record/src/body.rs) | [lib.rs](../../crates/scx-record/src/lib.rs) |
+| `scx_record::encode` | `encode` | [body.rs](../../crates/scx-record/src/body.rs) | [lib.rs](../../crates/scx-record/src/lib.rs) |
+| `scx_record::read_text` | `read_text` | [body.rs](../../crates/scx-record/src/body.rs) | [lib.rs](../../crates/scx-record/src/lib.rs) |
+| `scx_record::write_text` | `write_text` | [body.rs](../../crates/scx-record/src/body.rs) | [lib.rs](../../crates/scx-record/src/lib.rs) |
 
 <!-- api:end -->
 

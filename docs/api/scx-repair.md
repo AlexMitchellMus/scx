@@ -11,58 +11,58 @@
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_repair::heal` | `fn heal(body: &Brep, on_failure: OnItemFailure, cx: &mut Cx<'_>) -> Result<Done<HealCause>, RepairError>` | [heal.rs:168](../../crates/scx-repair/src/heal.rs#L168) | Heals `body`: each `Item` done when every edit it makes is certified, in item order. The body's accuracies are kept; an item that would need a larger one fails. |
-| `scx_repair::items` | `fn items(body: &Brep) -> Vec<Item>` | [heal.rs:142](../../crates/scx-repair/src/heal.rs#L142) | The heal's items for `body`, in order: each edge's empty pieces by edge id, then each cluster by its lowest vertex id, then each sliver away from every cluster by its face id. |
-| `scx_repair::patch_holes` | `fn patch_holes(body: &Brep, on_failure: OnItemFailure, cx: &mut Cx<'_>) -> Result<Patched, RepairError>` | [patch.rs:135](../../crates/scx-repair/src/patch.rs#L135) | `body`'s holes patched (see the module). |
-| `scx_repair::rebuild_analytic` | `fn rebuild_analytic(body: &Brep, on_failure: OnItemFailure, cx: &mut Cx<'_>) -> Result<Rebuild, RepairError>` | [rebuild.rs:146](../../crates/scx-repair/src/rebuild.rs#L146) | Rebuilds `body`'s NURBS faces as analytic surfaces where a certificate proves them one, in item order (`rebuild_items`). |
-| `scx_repair::rebuild_items` | `fn rebuild_items(body: &Brep) -> Vec<FaceId>` | [rebuild.rs:125](../../crates/scx-repair/src/rebuild.rs#L125) | The rebuild's items for `body`, in order: its NURBS faces, by id. |
-| `scx_repair::repair` | `fn repair(body: &Brep, steps: &[Step], on_failure: OnItemFailure, cx: &mut Cx<'_>) -> Result<Done<StepCause>, RepairError>` | [repair.rs:82](../../crates/scx-repair/src/repair.rs#L82) | `body` repaired by `steps` in order (see the module). |
-| `scx_repair::sew` | `fn sew(body: &Brep, gap: Length, on_failure: OnItemFailure, cx: &mut Cx<'_>) -> Result<Done<SewCause>, RepairError>` | [sew.rs:64](../../crates/scx-repair/src/sew.rs#L64) | `body`'s open edges sewn within `gap` (see the module). |
+| `scx_repair::heal` | `fn heal(body: &Brep, on_failure: OnItemFailure, cx: &mut Cx<'_>) -> Result<Done<HealCause>, RepairError>` | [heal.rs](../../crates/scx-repair/src/heal.rs) | Heals `body`: each `Item` done when every edit it makes is certified, in item order. The body's accuracies are kept; an item that would need a larger one fails. |
+| `scx_repair::items` | `fn items(body: &Brep) -> Vec<Item>` | [heal.rs](../../crates/scx-repair/src/heal.rs) | The heal's items for `body`, in order: each edge's empty pieces by edge id, then each cluster by its lowest vertex id, then each sliver away from every cluster by its face id. |
+| `scx_repair::patch_holes` | `fn patch_holes(body: &Brep, on_failure: OnItemFailure, cx: &mut Cx<'_>) -> Result<Patched, RepairError>` | [patch.rs](../../crates/scx-repair/src/patch.rs) | `body`'s holes patched (see the module). |
+| `scx_repair::rebuild_analytic` | `fn rebuild_analytic(body: &Brep, on_failure: OnItemFailure, cx: &mut Cx<'_>) -> Result<Rebuild, RepairError>` | [rebuild.rs](../../crates/scx-repair/src/rebuild.rs) | Rebuilds `body`'s NURBS faces as analytic surfaces where a certificate proves them one, in item order (`rebuild_items`). |
+| `scx_repair::rebuild_items` | `fn rebuild_items(body: &Brep) -> Vec<FaceId>` | [rebuild.rs](../../crates/scx-repair/src/rebuild.rs) | The rebuild's items for `body`, in order: its NURBS faces, by id. |
+| `scx_repair::repair` | `fn repair(body: &Brep, steps: &[Step], on_failure: OnItemFailure, cx: &mut Cx<'_>) -> Result<Done<StepCause>, RepairError>` | [repair.rs](../../crates/scx-repair/src/repair.rs) | `body` repaired by `steps` in order (see the module). |
+| `scx_repair::sew` | `fn sew(body: &Brep, gap: Length, on_failure: OnItemFailure, cx: &mut Cx<'_>) -> Result<Done<SewCause>, RepairError>` | [sew.rs](../../crates/scx-repair/src/sew.rs) | `body`'s open edges sewn within `gap` (see the module). |
 
 ### Types
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_repair::Cluster` | `struct Cluster` | [heal.rs:126](../../crates/scx-repair/src/heal.rs#L126) | Vertices joined by edges and within coincidence of each other, to be one vertex. |
-| `scx_repair::EmptyPieces` | `struct EmptyPieces` | [ends.rs:63](../../crates/scx-repair/src/heal/ends.rs#L63) | An edge's empty interior pieces, to be cut. |
-| `scx_repair::FaceRebuild` | `struct FaceRebuild` | [rebuild.rs:72](../../crates/scx-repair/src/rebuild.rs#L72) | One NURBS face's verdict. |
-| `scx_repair::Fill` | `enum Fill` | [patch.rs:100](../../crates/scx-repair/src/patch.rs#L100) | What filled a hole. |
-| `scx_repair::Hole` | `struct Hole` | [patch.rs:80](../../crates/scx-repair/src/patch.rs#L80) | One hole, patched. |
-| `scx_repair::Item` | `enum Item` | [heal.rs:113](../../crates/scx-repair/src/heal.rs#L113) | One defect the heal treats as a unit. |
-| `scx_repair::Join` | `struct Join` | [patch.rs:111](../../crates/scx-repair/src/patch.rs#L111) | An edge between two faces and their tangent planes across it. |
-| `scx_repair::OnItemFailure` | `enum OnItemFailure` | [heal.rs:99](../../crates/scx-repair/src/heal.rs#L99) | What a heal does with an item that fails (01 §5.2). |
-| `scx_repair::Outcome` | `enum Outcome` | [rebuild.rs:84](../../crates/scx-repair/src/rebuild.rs#L84) | What the rebuild found for one face. |
-| `scx_repair::Patched` | `struct Patched` | [patch.rs:70](../../crates/scx-repair/src/patch.rs#L70) | A patched body and what each hole became. |
-| `scx_repair::Rebuild` | `struct Rebuild` | [rebuild.rs:61](../../crates/scx-repair/src/rebuild.rs#L61) | A rebuild: the body, and each NURBS face's verdict. |
-| `scx_repair::RepairDefect` | `enum RepairDefect` | [error.rs:441](../../crates/scx-repair/src/error.rs#L441) | Where a repair broke an invariant of its own. |
-| `scx_repair::Sliver` | `struct Sliver` | [sliver.rs:52](../../crates/scx-repair/src/sliver.rs#L52) | A two-edge face of the body to collapse onto one of its edges. |
-| `scx_repair::Step` | `enum Step` | [repair.rs:46](../../crates/scx-repair/src/repair.rs#L46) | One repair of the list: the entry of the same name. |
+| `scx_repair::Cluster` | `struct Cluster` | [heal.rs](../../crates/scx-repair/src/heal.rs) | Vertices joined by edges and within coincidence of each other, to be one vertex. |
+| `scx_repair::EmptyPieces` | `struct EmptyPieces` | [ends.rs](../../crates/scx-repair/src/heal/ends.rs) | An edge's empty interior pieces, to be cut. |
+| `scx_repair::FaceRebuild` | `struct FaceRebuild` | [rebuild.rs](../../crates/scx-repair/src/rebuild.rs) | One NURBS face's verdict. |
+| `scx_repair::Fill` | `enum Fill` | [patch.rs](../../crates/scx-repair/src/patch.rs) | What filled a hole. |
+| `scx_repair::Hole` | `struct Hole` | [patch.rs](../../crates/scx-repair/src/patch.rs) | One hole, patched. |
+| `scx_repair::Item` | `enum Item` | [heal.rs](../../crates/scx-repair/src/heal.rs) | One defect the heal treats as a unit. |
+| `scx_repair::Join` | `struct Join` | [patch.rs](../../crates/scx-repair/src/patch.rs) | An edge between two faces and their tangent planes across it. |
+| `scx_repair::OnItemFailure` | `enum OnItemFailure` | [heal.rs](../../crates/scx-repair/src/heal.rs) | What a heal does with an item that fails (01 §5.2). |
+| `scx_repair::Outcome` | `enum Outcome` | [rebuild.rs](../../crates/scx-repair/src/rebuild.rs) | What the rebuild found for one face. |
+| `scx_repair::Patched` | `struct Patched` | [patch.rs](../../crates/scx-repair/src/patch.rs) | A patched body and what each hole became. |
+| `scx_repair::Rebuild` | `struct Rebuild` | [rebuild.rs](../../crates/scx-repair/src/rebuild.rs) | A rebuild: the body, and each NURBS face's verdict. |
+| `scx_repair::RepairDefect` | `enum RepairDefect` | [error.rs](../../crates/scx-repair/src/error.rs) | Where a repair broke an invariant of its own. |
+| `scx_repair::Sliver` | `struct Sliver` | [sliver.rs](../../crates/scx-repair/src/sliver.rs) | A two-edge face of the body to collapse onto one of its edges. |
+| `scx_repair::Step` | `enum Step` | [repair.rs](../../crates/scx-repair/src/repair.rs) | One repair of the list: the entry of the same name. |
 
 ### Errors
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_repair::HealCause` | `enum HealCause` | [error.rs:310](../../crates/scx-repair/src/error.rs#L310) | Why one heal item cannot be done. Each names the entity it is at; the refused causes say what accuracy the item would need, which the heal never grows. |
-| `HealCause::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs:457](../../crates/scx-repair/src/error.rs#L457) | The kind. |
-| `HealCause::name` | `const fn name(&self) -> &'static str` | [error.rs:479](../../crates/scx-repair/src/error.rs#L479) | A stable name. |
-| `scx_repair::PatchCause` | `enum PatchCause` | [error.rs:83](../../crates/scx-repair/src/error.rs#L83) | Why a hole is not patched. Edges are the input body's, in the hole's loop order. |
-| `PatchCause::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs:115](../../crates/scx-repair/src/error.rs#L115) | The kind: unsupported but for the constructor's or the writer's cause. |
-| `PatchCause::name` | `const fn name(&self) -> &'static str` | [error.rs:125](../../crates/scx-repair/src/error.rs#L125) | A stable name. |
-| `PatchCause::edges` | `fn edges(&self) -> &[EdgeId]` | [error.rs:135](../../crates/scx-repair/src/error.rs#L135) | The edges it names. |
-| `scx_repair::RebuildCause` | `enum RebuildCause` | [error.rs:228](../../crates/scx-repair/src/error.rs#L228) | Why a face the rebuild proved analytic cannot be put on that surface. The face is kept. |
-| `RebuildCause::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs:263](../../crates/scx-repair/src/error.rs#L263) | The kind: the pcurve writer's own for `Self::Pcurve` (`Unsupported` where a fitted pcurve would do, `Refused` where the topology needs a split, seam or pole edge). |
-| `RebuildCause::name` | `const fn name(&self) -> &'static str` | [error.rs:272](../../crates/scx-repair/src/error.rs#L272) | A stable name. |
-| `scx_repair::RepairCause` | `enum RepairCause` | [error.rs:53](../../crates/scx-repair/src/error.rs#L53) | One failure of a repair. |
-| `RepairCause::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs:503](../../crates/scx-repair/src/error.rs#L503) | The kind. |
-| `RepairCause::name` | `const fn name(&self) -> &'static str` | [error.rs:516](../../crates/scx-repair/src/error.rs#L516) | A stable name. |
-| `scx_repair::RepairError` | `enum RepairError` | [error.rs:21](../../crates/scx-repair/src/error.rs#L21) | Why a repair did not finish. |
-| `RepairError::kind` | `fn kind(&self) -> ErrorKind` | [error.rs:533](../../crates/scx-repair/src/error.rs#L533) | The kind: of the lowest item's cause for `RepairError::Items`. |
-| `RepairError::name` | `fn name(&self) -> &'static str` | [error.rs:546](../../crates/scx-repair/src/error.rs#L546) | A stable name. |
-| `scx_repair::SewCause` | `enum SewCause` | [error.rs:147](../../crates/scx-repair/src/error.rs#L147) | Why a pair of open edges is not sewn. Edges are the input body's. |
-| `SewCause::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs:183](../../crates/scx-repair/src/error.rs#L183) | The kind: refused for a pair proved too far, unsupported for what the sew cannot decide. |
-| `SewCause::name` | `const fn name(&self) -> &'static str` | [error.rs:192](../../crates/scx-repair/src/error.rs#L192) | A stable name. |
-| `SewCause::resize` | `fn resize(&self) -> Option<Length>` | [error.rs:203](../../crates/scx-repair/src/error.rs#L203) | The `Resize` remedy of a `SewCause::TooFar`: the gap that sews the pair (its bracket's upper bound), when that is above the sew's. |
-| `scx_repair::StepCause` | `struct StepCause` | [repair.rs:66](../../crates/scx-repair/src/repair.rs#L66) | Why a step of a `repair` left an item: the step's place in the list, and the entry's cause for it. The item's index is `Skipped::item`, within the step. |
+| `scx_repair::HealCause` | `enum HealCause` | [error.rs](../../crates/scx-repair/src/error.rs) | Why one heal item cannot be done. Each names the entity it is at; the refused causes say what accuracy the item would need, which the heal never grows. |
+| `HealCause::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs](../../crates/scx-repair/src/error.rs) | The kind. |
+| `HealCause::name` | `const fn name(&self) -> &'static str` | [error.rs](../../crates/scx-repair/src/error.rs) | A stable name. |
+| `scx_repair::PatchCause` | `enum PatchCause` | [error.rs](../../crates/scx-repair/src/error.rs) | Why a hole is not patched. Edges are the input body's, in the hole's loop order. |
+| `PatchCause::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs](../../crates/scx-repair/src/error.rs) | The kind: unsupported but for the constructor's or the writer's cause. |
+| `PatchCause::name` | `const fn name(&self) -> &'static str` | [error.rs](../../crates/scx-repair/src/error.rs) | A stable name. |
+| `PatchCause::edges` | `fn edges(&self) -> &[EdgeId]` | [error.rs](../../crates/scx-repair/src/error.rs) | The edges it names. |
+| `scx_repair::RebuildCause` | `enum RebuildCause` | [error.rs](../../crates/scx-repair/src/error.rs) | Why a face the rebuild proved analytic cannot be put on that surface. The face is kept. |
+| `RebuildCause::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs](../../crates/scx-repair/src/error.rs) | The kind: the pcurve writer's own for `Self::Pcurve` (`Unsupported` where a fitted pcurve would do, `Refused` where the topology needs a split, seam or pole edge). |
+| `RebuildCause::name` | `const fn name(&self) -> &'static str` | [error.rs](../../crates/scx-repair/src/error.rs) | A stable name. |
+| `scx_repair::RepairCause` | `enum RepairCause` | [error.rs](../../crates/scx-repair/src/error.rs) | One failure of a repair. |
+| `RepairCause::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs](../../crates/scx-repair/src/error.rs) | The kind. |
+| `RepairCause::name` | `const fn name(&self) -> &'static str` | [error.rs](../../crates/scx-repair/src/error.rs) | A stable name. |
+| `scx_repair::RepairError` | `enum RepairError` | [error.rs](../../crates/scx-repair/src/error.rs) | Why a repair did not finish. |
+| `RepairError::kind` | `fn kind(&self) -> ErrorKind` | [error.rs](../../crates/scx-repair/src/error.rs) | The kind: of the lowest item's cause for `RepairError::Items`. |
+| `RepairError::name` | `fn name(&self) -> &'static str` | [error.rs](../../crates/scx-repair/src/error.rs) | A stable name. |
+| `scx_repair::SewCause` | `enum SewCause` | [error.rs](../../crates/scx-repair/src/error.rs) | Why a pair of open edges is not sewn. Edges are the input body's. |
+| `SewCause::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs](../../crates/scx-repair/src/error.rs) | The kind: refused for a pair proved too far, unsupported for what the sew cannot decide. |
+| `SewCause::name` | `const fn name(&self) -> &'static str` | [error.rs](../../crates/scx-repair/src/error.rs) | A stable name. |
+| `SewCause::resize` | `fn resize(&self) -> Option<Length>` | [error.rs](../../crates/scx-repair/src/error.rs) | The `Resize` remedy of a `SewCause::TooFar`: the gap that sews the pair (its bracket's upper bound), when that is above the sew's. |
+| `scx_repair::StepCause` | `struct StepCause` | [repair.rs](../../crates/scx-repair/src/repair.rs) | Why a step of a `repair` left an item: the step's place in the list, and the entry's cause for it. The item's index is `Skipped::item`, within the step. |
 
 ### Re-exports
 
@@ -70,33 +70,33 @@ Names a `pub use` makes public at a path other than where they are defined.
 
 | Public path | Defined at | Source | `use` line |
 |---|---|---|---|
-| `scx_repair::Cluster` | `Cluster` | [heal.rs:126](../../crates/scx-repair/src/heal.rs#L126) | [lib.rs:38](../../crates/scx-repair/src/lib.rs#L38) |
-| `scx_repair::EmptyPieces` | `EmptyPieces` | [ends.rs:63](../../crates/scx-repair/src/heal/ends.rs#L63) | [lib.rs:38](../../crates/scx-repair/src/lib.rs#L38) |
-| `scx_repair::FaceRebuild` | `FaceRebuild` | [rebuild.rs:72](../../crates/scx-repair/src/rebuild.rs#L72) | [lib.rs:40](../../crates/scx-repair/src/lib.rs#L40) |
-| `scx_repair::Fill` | `Fill` | [patch.rs:100](../../crates/scx-repair/src/patch.rs#L100) | [lib.rs:39](../../crates/scx-repair/src/lib.rs#L39) |
-| `scx_repair::HealCause` | `HealCause` | [error.rs:310](../../crates/scx-repair/src/error.rs#L310) | [lib.rs:35](../../crates/scx-repair/src/lib.rs#L35) |
-| `scx_repair::Hole` | `Hole` | [patch.rs:80](../../crates/scx-repair/src/patch.rs#L80) | [lib.rs:39](../../crates/scx-repair/src/lib.rs#L39) |
-| `scx_repair::Item` | `Item` | [heal.rs:113](../../crates/scx-repair/src/heal.rs#L113) | [lib.rs:38](../../crates/scx-repair/src/lib.rs#L38) |
-| `scx_repair::Join` | `Join` | [patch.rs:111](../../crates/scx-repair/src/patch.rs#L111) | [lib.rs:39](../../crates/scx-repair/src/lib.rs#L39) |
-| `scx_repair::OnItemFailure` | `OnItemFailure` | [heal.rs:99](../../crates/scx-repair/src/heal.rs#L99) | [lib.rs:38](../../crates/scx-repair/src/lib.rs#L38) |
-| `scx_repair::Outcome` | `Outcome` | [rebuild.rs:84](../../crates/scx-repair/src/rebuild.rs#L84) | [lib.rs:40](../../crates/scx-repair/src/lib.rs#L40) |
-| `scx_repair::PatchCause` | `PatchCause` | [error.rs:83](../../crates/scx-repair/src/error.rs#L83) | [lib.rs:35](../../crates/scx-repair/src/lib.rs#L35) |
-| `scx_repair::Patched` | `Patched` | [patch.rs:70](../../crates/scx-repair/src/patch.rs#L70) | [lib.rs:39](../../crates/scx-repair/src/lib.rs#L39) |
-| `scx_repair::Rebuild` | `Rebuild` | [rebuild.rs:61](../../crates/scx-repair/src/rebuild.rs#L61) | [lib.rs:40](../../crates/scx-repair/src/lib.rs#L40) |
-| `scx_repair::RebuildCause` | `RebuildCause` | [error.rs:228](../../crates/scx-repair/src/error.rs#L228) | [lib.rs:35](../../crates/scx-repair/src/lib.rs#L35) |
-| `scx_repair::RepairCause` | `RepairCause` | [error.rs:53](../../crates/scx-repair/src/error.rs#L53) | [lib.rs:35](../../crates/scx-repair/src/lib.rs#L35) |
-| `scx_repair::RepairDefect` | `RepairDefect` | [error.rs:441](../../crates/scx-repair/src/error.rs#L441) | [lib.rs:35](../../crates/scx-repair/src/lib.rs#L35) |
-| `scx_repair::RepairError` | `RepairError` | [error.rs:21](../../crates/scx-repair/src/error.rs#L21) | [lib.rs:35](../../crates/scx-repair/src/lib.rs#L35) |
-| `scx_repair::SewCause` | `SewCause` | [error.rs:147](../../crates/scx-repair/src/error.rs#L147) | [lib.rs:35](../../crates/scx-repair/src/lib.rs#L35) |
-| `scx_repair::Sliver` | `Sliver` | [sliver.rs:52](../../crates/scx-repair/src/sliver.rs#L52) | [lib.rs:43](../../crates/scx-repair/src/lib.rs#L43) |
-| `scx_repair::Step` | `Step` | [repair.rs:46](../../crates/scx-repair/src/repair.rs#L46) | [lib.rs:41](../../crates/scx-repair/src/lib.rs#L41) |
-| `scx_repair::StepCause` | `StepCause` | [repair.rs:66](../../crates/scx-repair/src/repair.rs#L66) | [lib.rs:41](../../crates/scx-repair/src/lib.rs#L41) |
-| `scx_repair::heal` | `heal` | [heal.rs:168](../../crates/scx-repair/src/heal.rs#L168) | [lib.rs:38](../../crates/scx-repair/src/lib.rs#L38) |
-| `scx_repair::items` | `items` | [heal.rs:142](../../crates/scx-repair/src/heal.rs#L142) | [lib.rs:38](../../crates/scx-repair/src/lib.rs#L38) |
-| `scx_repair::patch_holes` | `patch_holes` | [patch.rs:135](../../crates/scx-repair/src/patch.rs#L135) | [lib.rs:39](../../crates/scx-repair/src/lib.rs#L39) |
-| `scx_repair::rebuild_analytic` | `rebuild_analytic` | [rebuild.rs:146](../../crates/scx-repair/src/rebuild.rs#L146) | [lib.rs:40](../../crates/scx-repair/src/lib.rs#L40) |
-| `scx_repair::rebuild_items` | `rebuild_items` | [rebuild.rs:125](../../crates/scx-repair/src/rebuild.rs#L125) | [lib.rs:40](../../crates/scx-repair/src/lib.rs#L40) |
-| `scx_repair::repair` | `repair` | [repair.rs:82](../../crates/scx-repair/src/repair.rs#L82) | [lib.rs:41](../../crates/scx-repair/src/lib.rs#L41) |
-| `scx_repair::sew` | `sew` | [sew.rs:64](../../crates/scx-repair/src/sew.rs#L64) | [lib.rs:42](../../crates/scx-repair/src/lib.rs#L42) |
+| `scx_repair::Cluster` | `Cluster` | [heal.rs](../../crates/scx-repair/src/heal.rs) | [lib.rs](../../crates/scx-repair/src/lib.rs) |
+| `scx_repair::EmptyPieces` | `EmptyPieces` | [ends.rs](../../crates/scx-repair/src/heal/ends.rs) | [lib.rs](../../crates/scx-repair/src/lib.rs) |
+| `scx_repair::FaceRebuild` | `FaceRebuild` | [rebuild.rs](../../crates/scx-repair/src/rebuild.rs) | [lib.rs](../../crates/scx-repair/src/lib.rs) |
+| `scx_repair::Fill` | `Fill` | [patch.rs](../../crates/scx-repair/src/patch.rs) | [lib.rs](../../crates/scx-repair/src/lib.rs) |
+| `scx_repair::HealCause` | `HealCause` | [error.rs](../../crates/scx-repair/src/error.rs) | [lib.rs](../../crates/scx-repair/src/lib.rs) |
+| `scx_repair::Hole` | `Hole` | [patch.rs](../../crates/scx-repair/src/patch.rs) | [lib.rs](../../crates/scx-repair/src/lib.rs) |
+| `scx_repair::Item` | `Item` | [heal.rs](../../crates/scx-repair/src/heal.rs) | [lib.rs](../../crates/scx-repair/src/lib.rs) |
+| `scx_repair::Join` | `Join` | [patch.rs](../../crates/scx-repair/src/patch.rs) | [lib.rs](../../crates/scx-repair/src/lib.rs) |
+| `scx_repair::OnItemFailure` | `OnItemFailure` | [heal.rs](../../crates/scx-repair/src/heal.rs) | [lib.rs](../../crates/scx-repair/src/lib.rs) |
+| `scx_repair::Outcome` | `Outcome` | [rebuild.rs](../../crates/scx-repair/src/rebuild.rs) | [lib.rs](../../crates/scx-repair/src/lib.rs) |
+| `scx_repair::PatchCause` | `PatchCause` | [error.rs](../../crates/scx-repair/src/error.rs) | [lib.rs](../../crates/scx-repair/src/lib.rs) |
+| `scx_repair::Patched` | `Patched` | [patch.rs](../../crates/scx-repair/src/patch.rs) | [lib.rs](../../crates/scx-repair/src/lib.rs) |
+| `scx_repair::Rebuild` | `Rebuild` | [rebuild.rs](../../crates/scx-repair/src/rebuild.rs) | [lib.rs](../../crates/scx-repair/src/lib.rs) |
+| `scx_repair::RebuildCause` | `RebuildCause` | [error.rs](../../crates/scx-repair/src/error.rs) | [lib.rs](../../crates/scx-repair/src/lib.rs) |
+| `scx_repair::RepairCause` | `RepairCause` | [error.rs](../../crates/scx-repair/src/error.rs) | [lib.rs](../../crates/scx-repair/src/lib.rs) |
+| `scx_repair::RepairDefect` | `RepairDefect` | [error.rs](../../crates/scx-repair/src/error.rs) | [lib.rs](../../crates/scx-repair/src/lib.rs) |
+| `scx_repair::RepairError` | `RepairError` | [error.rs](../../crates/scx-repair/src/error.rs) | [lib.rs](../../crates/scx-repair/src/lib.rs) |
+| `scx_repair::SewCause` | `SewCause` | [error.rs](../../crates/scx-repair/src/error.rs) | [lib.rs](../../crates/scx-repair/src/lib.rs) |
+| `scx_repair::Sliver` | `Sliver` | [sliver.rs](../../crates/scx-repair/src/sliver.rs) | [lib.rs](../../crates/scx-repair/src/lib.rs) |
+| `scx_repair::Step` | `Step` | [repair.rs](../../crates/scx-repair/src/repair.rs) | [lib.rs](../../crates/scx-repair/src/lib.rs) |
+| `scx_repair::StepCause` | `StepCause` | [repair.rs](../../crates/scx-repair/src/repair.rs) | [lib.rs](../../crates/scx-repair/src/lib.rs) |
+| `scx_repair::heal` | `heal` | [heal.rs](../../crates/scx-repair/src/heal.rs) | [lib.rs](../../crates/scx-repair/src/lib.rs) |
+| `scx_repair::items` | `items` | [heal.rs](../../crates/scx-repair/src/heal.rs) | [lib.rs](../../crates/scx-repair/src/lib.rs) |
+| `scx_repair::patch_holes` | `patch_holes` | [patch.rs](../../crates/scx-repair/src/patch.rs) | [lib.rs](../../crates/scx-repair/src/lib.rs) |
+| `scx_repair::rebuild_analytic` | `rebuild_analytic` | [rebuild.rs](../../crates/scx-repair/src/rebuild.rs) | [lib.rs](../../crates/scx-repair/src/lib.rs) |
+| `scx_repair::rebuild_items` | `rebuild_items` | [rebuild.rs](../../crates/scx-repair/src/rebuild.rs) | [lib.rs](../../crates/scx-repair/src/lib.rs) |
+| `scx_repair::repair` | `repair` | [repair.rs](../../crates/scx-repair/src/repair.rs) | [lib.rs](../../crates/scx-repair/src/lib.rs) |
+| `scx_repair::sew` | `sew` | [sew.rs](../../crates/scx-repair/src/sew.rs) | [lib.rs](../../crates/scx-repair/src/lib.rs) |
 
 <!-- api:end -->

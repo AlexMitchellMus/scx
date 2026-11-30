@@ -5,384 +5,388 @@
 
 **Purpose:** The boundary representation (01 §2): typed ids, records with their geometry by value, the immutable `Brep` and the editable `Draft`, and the views and iterators over both.
 
-**Layer:** 4 · **Path:** `scx_brep` · **Depends on:** [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 346 (346 with a doc comment)
+**Layer:** 4 · **Path:** `scx_brep` · **Depends on:** [`scx-curve`](scx-curve.md), [`scx-num`](scx-num.md), [`scx-nurbs`](scx-nurbs.md), [`scx-nurbs-surface`](scx-nurbs-surface.md), [`scx-surface`](scx-surface.md) · **Public items:** 350 (350 with a doc comment)
 
 ### Entry-point functions
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_brep::carry` | `fn carry<I: Tracked, T: Clone>(changes: &EntityChanges<I>, own: &BTreeMap<I, T>, operands: &[&BTreeMap<I, T>], rule: &impl Carry<T>) -> BTreeMap<I, T>` | [changes.rs:441](../../crates/scx-brep/src/changes.rs#L441) | `own`, an application table over the edited body's entities of one kind, carried across `changes` by `rule`. `operands` are the tables over the operands' entities, by `Operand` index. |
-| `scx_brep::pcurve::moved_by_periods` | `fn moved_by_periods(surface: &Surface, geom: &UseGeom, m: [f64; 2]) -> Option<UseGeom>` | [pcurve.rs:1440](../../crates/scx-brep/src/pcurve.rs#L1440) | A use's image on `surface` moved by `m` whole periods along u and v, as `placed` moves a loop after the first (a direction with no period does not move). |
-| `scx_brep::pcurve::placed` | `fn placed(surface: &Surface, mut loops: Vec<ExactLoop>) -> Result<Vec<LoopRecord>, PcurveWriteError>` | [pcurve.rs:1344](../../crates/scx-brep/src/pcurve.rs#L1344) | The loop records of a face on `surface` whose loops, each written alone, are `loops` (the first the outer one): each loop after the first moved by whole periods so its centre is nearest the first's, as `Draft::exact_loops` places them. |
-| `scx_brep::pcurve::shifted` | `fn shifted(pc: &Curve2, m: [f64; 2], periods: [Option<f64>; 2]) -> Option<Curve2>` | [pcurve.rs:1136](../../crates/scx-brep/src/pcurve.rs#L1136) | `pc` moved by `m[i]` whole periods along u and v; `None` for a kind that has no exact move here (one `pcurve_of` gives only on a plane, which has no period). |
+| `scx_brep::carry` | `fn carry<I: Tracked, T: Clone>(changes: &EntityChanges<I>, own: &BTreeMap<I, T>, operands: &[&BTreeMap<I, T>], rule: &impl Carry<T>) -> BTreeMap<I, T>` | [changes.rs](../../crates/scx-brep/src/changes.rs) | `own`, an application table over the edited body's entities of one kind, carried across `changes` by `rule`. `operands` are the tables over the operands' entities, by `Operand` index. |
+| `scx_brep::pcurve::moved_by_periods` | `fn moved_by_periods(surface: &Surface, geom: &UseGeom, m: [f64; 2]) -> Option<UseGeom>` | [pcurve.rs](../../crates/scx-brep/src/pcurve.rs) | A use's image on `surface` moved by `m` whole periods along u and v, as `placed` moves a loop after the first (a direction with no period does not move). |
+| `scx_brep::pcurve::placed` | `fn placed(surface: &Surface, mut loops: Vec<ExactLoop>) -> Result<Vec<LoopRecord>, PcurveWriteError>` | [pcurve.rs](../../crates/scx-brep/src/pcurve.rs) | The loop records of a face on `surface` whose loops, each written alone, are `loops` (the first the outer one): each loop after the first moved by whole periods so its centre is nearest the first's, as `Draft::exact_loops` places them. |
+| `scx_brep::pcurve::shifted` | `fn shifted(pc: &Curve2, m: [f64; 2], periods: [Option<f64>; 2]) -> Option<Curve2>` | [pcurve.rs](../../crates/scx-brep/src/pcurve.rs) | `pc` moved by `m[i]` whole periods along u and v; `None` for a kind that has no exact move here (one `pcurve_of` gives only on a plane, which has no period). |
 
 ### Types
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_brep::Brep` | `struct Brep` | [brep.rs:26](../../crates/scx-brep/src/brep.rs#L26) | A finished body. |
-| `Brep::resolution` | `const fn resolution(&self) -> Resolution` | [brep.rs:66](../../crates/scx-brep/src/brep.rs#L66) | The resolution the body was finished under: an accuracy of `None` means within it. |
-| `Brep::edit` | `fn edit(&self) -> Draft` | [brep.rs:72](../../crates/scx-brep/src/brep.rs#L72) | A draft sharing every table with this body until it writes one. |
-| `Brep::into_draft` | `fn into_draft(self) -> Draft` | [brep.rs:78](../../crates/scx-brep/src/brep.rs#L78) | A draft of this body that writes in place wherever the body held the only reference. |
-| `Brep::compact` | `fn compact(&self) -> (Self, IdMap)` | [brep.rs:85](../../crates/scx-brep/src/brep.rs#L85) | The same body with its ids renumbered densely, keeping their order, and how. A body with no empty slot keeps every id. Never done implicitly (01 §2.2). |
-| `Brep::region` | `fn region(&self, id: RegionId) -> Option<Region<'_>>` | [brep.rs:135](../../crates/scx-brep/src/brep.rs#L135) | The region `id`. |
-| `Brep::shell` | `fn shell(&self, id: ShellId) -> Option<Shell<'_>>` | [brep.rs:141](../../crates/scx-brep/src/brep.rs#L141) | The shell `id`. |
-| `Brep::face` | `fn face(&self, id: FaceId) -> Option<Face<'_>>` | [brep.rs:147](../../crates/scx-brep/src/brep.rs#L147) | The face `id`. |
-| `Brep::edge` | `fn edge(&self, id: EdgeId) -> Option<Edge<'_>>` | [brep.rs:153](../../crates/scx-brep/src/brep.rs#L153) | The edge `id`. |
-| `Brep::vertex` | `fn vertex(&self, id: VertexId) -> Option<Vertex<'_>>` | [brep.rs:159](../../crates/scx-brep/src/brep.rs#L159) | The vertex `id`. |
-| `Brep::outside` | `fn outside(&self) -> Region<'_>` | [brep.rs:165](../../crates/scx-brep/src/brep.rs#L165) | The outside region: always there. |
-| `Brep::regions` | `fn regions(&self) -> impl ExactSizeIterator<Item = Region<'_>> + DoubleEndedIterator + Clone` | [brep.rs:170](../../crates/scx-brep/src/brep.rs#L170) | The live regions in id order, the outside first. |
-| `Brep::shells` | `fn shells(&self) -> impl ExactSizeIterator<Item = Shell<'_>> + DoubleEndedIterator + Clone` | [brep.rs:177](../../crates/scx-brep/src/brep.rs#L177) | The live shells in id order. |
-| `Brep::faces` | `fn faces(&self) -> impl ExactSizeIterator<Item = Face<'_>> + DoubleEndedIterator + Clone` | [brep.rs:182](../../crates/scx-brep/src/brep.rs#L182) | The live faces in id order. |
-| `Brep::edges` | `fn edges(&self) -> impl ExactSizeIterator<Item = Edge<'_>> + DoubleEndedIterator + Clone` | [brep.rs:187](../../crates/scx-brep/src/brep.rs#L187) | The live edges in id order. |
-| `Brep::vertices` | `fn vertices(&self) -> impl ExactSizeIterator<Item = Vertex<'_>> + DoubleEndedIterator + Clone` | [brep.rs:192](../../crates/scx-brep/src/brep.rs#L192) | The live vertices in id order. |
-| `Brep::bounding_box` | `fn bounding_box(&self) -> Option<Extent3d>` | [brep.rs:202](../../crates/scx-brep/src/brep.rs#L202) | A box holding the whole body (every face, edge and vertex, each grown by its accuracy and the resolution); `None` for an empty body or one that reaches infinity. |
-| `Brep::faces_meeting` | `fn faces_meeting(&self, b: Extent3d) -> impl ExactSizeIterator<Item = Face<'_>>` | [brep.rs:209](../../crates/scx-brep/src/brep.rs#L209) | The faces whose box (`Face::bounding_box`) meets `b`, and every face with no box, in id order: every face with a point within the resolution of `b` is among them. |
-| `Brep::face_tree` | `fn face_tree(&self) -> FaceTree<'_>` | [brep.rs:222](../../crates/scx-brep/src/brep.rs#L222) | The face box tree `faces_meeting` walks, read-only: for a query that descends two bodies' trees together (research 74 §48). Built on first read. |
-| `Brep::shed_cells` | `fn shed_cells(&mut self)` | [brep.rs:228](../../crates/scx-brep/src/brep.rs#L228) | Empties every cell: the body cells, and the cells of each record this body alone holds. What is shed is filled again on the next read that needs it. |
-| `Brep::region_slots` | `fn region_slots(&self) -> usize` | [brep.rs:247](../../crates/scx-brep/src/brep.rs#L247) | One past the highest region id ever given, the outside's included. |
-| `Brep::shell_slots` | `fn shell_slots(&self) -> usize` | [brep.rs:253](../../crates/scx-brep/src/brep.rs#L253) | One past the highest shell id ever given. |
-| `Brep::face_slots` | `fn face_slots(&self) -> usize` | [brep.rs:260](../../crates/scx-brep/src/brep.rs#L260) | One past the highest face id ever given: the length of a dense side table or bitset keyed by face id. |
-| `Brep::edge_slots` | `fn edge_slots(&self) -> usize` | [brep.rs:266](../../crates/scx-brep/src/brep.rs#L266) | One past the highest edge id ever given. |
-| `Brep::vertex_slots` | `fn vertex_slots(&self) -> usize` | [brep.rs:272](../../crates/scx-brep/src/brep.rs#L272) | One past the highest vertex id ever given. |
-| `Brep::content_hash` | `fn content_hash(&self) -> u64` | [content.rs:670](../../crates/scx-brep/src/content.rs#L670) | The body's content hash (`content` module, research 84 RB5): equal for bodies with the same content, ids included, on every run and target. |
-| `Brep::same_content` | `fn same_content(&self, other: &Self) -> bool` | [content.rs:679](../../crates/scx-brep/src/content.rs#L679) | Whether `other` has the same content to the bit: the same resolution, ids, topology and records (every number compared by its bits), so any operation on either gives the same result. |
-| `Brep::contract_proof` | `fn contract_proof(&self) -> Option<&ContractProof>` | [proof.rs:69](../../crates/scx-brep/src/proof.rs#L69) | The proof a body contract kept about this body, if one was kept. |
-| `Brep::keep_contract_proof` | `fn keep_contract_proof(&self, proof: ContractProof) -> Result<(), ContractProof>` | [proof.rs:81](../../crates/scx-brep/src/proof.rs#L81) | Keeps `proof` about this body (`Brep::contract_proof`); the first kept stays. |
-| `Brep::changed_since` | `fn changed_since(&self, base: &Self) -> Option<Since>` | [since.rs:90](../../crates/scx-brep/src/since.rs#L90) | The records of this body that are new or differ from `base`'s (module doc), or `None` when the two bodies have different resolutions (every box and allowance differs). |
-| `scx_brep::Changes` | `struct Changes` | [changes.rs:314](../../crates/scx-brep/src/changes.rs#L314) | What an edit changed, by kind. |
-| `Changes::made` | `fn made(body: &crate::Brep) -> Self` | [changes.rs:327](../../crates/scx-brep/src/changes.rs#L327) | What building `body` from nothing changed: every live face, edge and vertex created, with no origin (a maker's or a loader's first edit of the empty body). |
-| `Changes::is_empty` | `fn is_empty(&self) -> bool` | [changes.rs:343](../../crates/scx-brep/src/changes.rs#L343) | Whether the edit changed nothing. |
-| `Changes::then` | `fn then(self, next: Self, body: &Brep, operand: impl Fn(Operand) -> Operand) -> Self` | [then.rs:29](../../crates/scx-brep/src/changes/then.rs#L29) | This edit and then `next`, an edit of this one's result, as one edit of the body this one started from; `body` is `next`'s result. |
-| `scx_brep::Coincidence` | `struct Coincidence<I>` | [changes.rs:225](../../crates/scx-brep/src/changes.rs#L225) | An operand's entity found lying on one of the body's, which takes its place (57 §5.1). |
-| `scx_brep::Contacts` | `enum Contacts` | [proof.rs:28](../../crates/scx-brep/src/proof.rs#L28) | What a body contract does with an edge of more than two fins (a body meeting itself along a line, D5), and with a vertex whose faces are in more than one piece. |
-| `scx_brep::ContractProof` | `struct ContractProof` | [proof.rs:45](../../crates/scx-brep/src/proof.rs#L45) | What a body contract proved of a body: the contacts it was proved under, and an enclosure of each shell's signed volume (the true volume lies in it, and it excludes zero for every shell of a proved body). |
-| `ContractProof::new` | `const fn new(contacts: Contacts, shells: BTreeMap<ShellId, Ivl>) -> Self` | [proof.rs:55](../../crates/scx-brep/src/proof.rs#L55) | The proof of a body proved under `contacts` with these shell volumes. |
-| `scx_brep::Document` | `struct Document` | [document.rs:14](../../crates/scx-brep/src/document.rs#L14) | The settings bodies are finished under. |
-| `Document::with_resolution` | `const fn with_resolution(resolution: Resolution) -> Self` | [document.rs:21](../../crates/scx-brep/src/document.rs#L21) | A document whose bodies are stamped with `resolution`. |
-| `Document::resolution` | `const fn resolution(&self) -> Resolution` | [document.rs:27](../../crates/scx-brep/src/document.rs#L27) | The resolution. |
-| `scx_brep::Draft` | `struct Draft` | [draft.rs:54](../../crates/scx-brep/src/draft.rs#L54) | A body being edited. |
-| `Draft::new` | `fn new() -> Self` | [draft.rs:74](../../crates/scx-brep/src/draft.rs#L74) | An empty draft: the outside region alone. |
-| `Draft::finish` | `fn finish(self, doc: &Document) -> Result<(Brep, Changes), Box<Unfinished>>` | [draft.rs:108](../../crates/scx-brep/src/draft.rs#L108) | Checks the draft and stamps it with `doc`'s resolution, and says what the edit changed since the draft was made. |
-| `Draft::add_region` | `fn add_region(&mut self, solid: bool) -> Result<RegionId, TableFull>` | [draft.rs:167](../../crates/scx-brep/src/draft.rs#L167) | Adds a region, solid or void. |
-| `Draft::add_shell` | `fn add_shell(&mut self, shell: ShellRecord) -> Result<ShellId, TableFull>` | [draft.rs:176](../../crates/scx-brep/src/draft.rs#L176) | Adds a shell. |
-| `Draft::skip` | `fn skip(&mut self, kind: EntityKind, count: u32) -> Result<(), TableFull>` | [draft.rs:188](../../crates/scx-brep/src/draft.rs#L188) | Leaves the next `count` ids of `kind` unused, as if each had been added and removed: the next add of that kind gets the id after them. |
-| `Draft::add_vertex` | `fn add_vertex(&mut self, vertex: VertexRecord) -> Result<VertexId, TableFull>` | [draft.rs:206](../../crates/scx-brep/src/draft.rs#L206) | Adds a vertex. |
-| `Draft::add_edge` | `fn add_edge(&mut self, mut edge: EdgeGeom) -> Result<EdgeId, TableFull>` | [draft.rs:215](../../crates/scx-brep/src/draft.rs#L215) | Adds an edge with no fins; `Draft::add_face` adds them. |
-| `Draft::add_edge_pending` | `fn add_edge_pending(&mut self, ends: [VertexId; 2]) -> Result<EdgeId, TableFull>` | [draft.rs:230](../../crates/scx-brep/src/draft.rs#L230) | Adds an edge from `ends[0]` to `ends[1]` whose curve comes later, from `Draft::attach_curve`. |
-| `Draft::attach_curve` | `fn attach_curve(&mut self, edge: EdgeId, curve: Curve, interval: Extent1d) -> Result<(), Absent>` | [draft.rs:241](../../crates/scx-brep/src/draft.rs#L241) | Gives `edge` its curve over `interval`, whether or not it had one. |
-| `Draft::add_face` | `fn add_face(&mut self, mut face: FaceRecord) -> Result<FaceId, TableFull>` | [draft.rs:262](../../crates/scx-brep/src/draft.rs#L262) | Adds a face, and appends a fin for each of its uses to its edge's radial order, loop by loop. Where an edge has more than two fins, the caller puts them in radial order with `Draft::adjacency_mut`. |
-| `Draft::region_mut` | `fn region_mut(&mut self, id: RegionId) -> Option<&mut RegionRecord>` | [draft.rs:283](../../crates/scx-brep/src/draft.rs#L283) | The region's record, to write. |
-| `Draft::shell_mut` | `fn shell_mut(&mut self, id: ShellId) -> Option<&mut ShellRecord>` | [draft.rs:288](../../crates/scx-brep/src/draft.rs#L288) | The shell's record, to write. |
-| `Draft::face_mut` | `fn face_mut(&mut self, id: FaceId) -> Option<&mut FaceRecord>` | [draft.rs:301](../../crates/scx-brep/src/draft.rs#L301) | The face's record, to write: the only mutable path to it. Resets its cells, and copies the record first if it is shared. |
-| `Draft::edit_face` | `fn edit_face<R>(&mut self, id: FaceId, edit: impl FnOnce(&mut FaceRecord) -> R) -> Option<R>` | [draft.rs:317](../../crates/scx-brep/src/draft.rs#L317) | Edits the face's record with `edit`, as `Draft::face_mut`, and then keeps its edges' fins in step with its uses: a use removed takes one fin of its sense off its edge, and a use added appends one. |
-| `Draft::edge_mut` | `fn edge_mut(&mut self, id: EdgeId) -> Option<&mut EdgeGeom>` | [draft.rs:366](../../crates/scx-brep/src/draft.rs#L366) | The edge's geometry part, to write. Resets its cells; no face's cell reads it. |
-| `Draft::adjacency_mut` | `fn adjacency_mut(&mut self, id: EdgeId) -> Option<&mut EdgeAdj>` | [draft.rs:375](../../crates/scx-brep/src/draft.rs#L375) | The edge's adjacency part, to write: its radial order. Resets no cell. |
-| `Draft::vertex_mut` | `fn vertex_mut(&mut self, id: VertexId) -> Option<&mut VertexRecord>` | [draft.rs:381](../../crates/scx-brep/src/draft.rs#L381) | The vertex's record, to write. Resets no cell: no record's cell reads a vertex. |
-| `Draft::remove_region` | `fn remove_region(&mut self, id: RegionId) -> Option<RegionRecord>` | [draft.rs:390](../../crates/scx-brep/src/draft.rs#L390) | Removes the region. The outside region cannot be removed: `None`. |
-| `Draft::remove_shell` | `fn remove_shell(&mut self, id: ShellId) -> Option<ShellRecord>` | [draft.rs:400](../../crates/scx-brep/src/draft.rs#L400) | Removes the shell. |
-| `Draft::remove_face` | `fn remove_face(&mut self, id: FaceId) -> Option<FaceRecord>` | [draft.rs:407](../../crates/scx-brep/src/draft.rs#L407) | Removes the face, and its fins from its edges. |
-| `Draft::remove_edge` | `fn remove_edge(&mut self, id: EdgeId) -> Option<(EdgeGeom, EdgeAdj)>` | [draft.rs:435](../../crates/scx-brep/src/draft.rs#L435) | Removes the edge, both parts. |
-| `Draft::remove_vertex` | `fn remove_vertex(&mut self, id: VertexId) -> Option<VertexRecord>` | [draft.rs:450](../../crates/scx-brep/src/draft.rs#L450) | Removes the vertex. |
-| `Draft::derive` | `fn derive<I: Tracked>(&mut self, new: I, origin: Origin) -> Result<(), LineageError>` | [draft.rs:468](../../crates/scx-brep/src/draft.rs#L468) | Records that the new entity `new` came from `origin`; an entity may have several. |
-| `Draft::coincident` | `fn coincident<I: Tracked>(&mut self, operand: Operand, entity: I, onto: I) -> Result<(), Absent>` | [draft.rs:492](../../crates/scx-brep/src/draft.rs#L492) | Records that `operand`'s `entity` lies on `onto`, which takes its place. |
-| `Draft::merge_face` | `fn merge_face(&mut self, absorbed: FaceId, survivor: FaceId) -> Option<FaceRecord>` | [draft.rs:509](../../crates/scx-brep/src/draft.rs#L509) | Merges the face `absorbed` into `survivor`: removes it, and its fins, and gives it back. |
-| `Draft::merge_edge` | `fn merge_edge(&mut self, absorbed: EdgeId, survivor: EdgeId) -> Option<(EdgeGeom, EdgeAdj)>` | [draft.rs:521](../../crates/scx-brep/src/draft.rs#L521) | Merges the edge `absorbed` into `survivor`: removes it, both parts, and gives it back. `None` when either is not live, or they are one edge. |
-| `Draft::merge_vertex` | `fn merge_vertex(&mut self, absorbed: VertexId, survivor: VertexId) -> Option<VertexRecord>` | [draft.rs:537](../../crates/scx-brep/src/draft.rs#L537) | Merges the vertex `absorbed` into `survivor`: removes it and gives it back. `None` when either is not live, or they are one vertex. |
-| `Draft::region` | `fn region(&self, id: RegionId) -> Option<Region<'_, Drafting<'_>>>` | [draft.rs:563](../../crates/scx-brep/src/draft.rs#L563) | The region `id`. |
-| `Draft::shell` | `fn shell(&self, id: ShellId) -> Option<Shell<'_, Drafting<'_>>>` | [draft.rs:569](../../crates/scx-brep/src/draft.rs#L569) | The shell `id`. |
-| `Draft::face` | `fn face(&self, id: FaceId) -> Option<Face<'_, Drafting<'_>>>` | [draft.rs:575](../../crates/scx-brep/src/draft.rs#L575) | The face `id`. |
-| `Draft::edge` | `fn edge(&self, id: EdgeId) -> Option<Edge<'_, Drafting<'_>>>` | [draft.rs:581](../../crates/scx-brep/src/draft.rs#L581) | The edge `id`. |
-| `Draft::vertex` | `fn vertex(&self, id: VertexId) -> Option<Vertex<'_, Drafting<'_>>>` | [draft.rs:587](../../crates/scx-brep/src/draft.rs#L587) | The vertex `id`. |
-| `Draft::regions` | `fn regions(&self) -> impl ExactSizeIterator<Item = Region<'_, Drafting<'_>>> + DoubleEndedIterator + Clone` | [draft.rs:592](../../crates/scx-brep/src/draft.rs#L592) | The live regions in id order. |
-| `Draft::shells` | `fn shells(&self) -> impl ExactSizeIterator<Item = Shell<'_, Drafting<'_>>> + DoubleEndedIterator + Clone` | [draft.rs:599](../../crates/scx-brep/src/draft.rs#L599) | The live shells in id order. |
-| `Draft::faces` | `fn faces(&self) -> impl ExactSizeIterator<Item = Face<'_, Drafting<'_>>> + DoubleEndedIterator + Clone` | [draft.rs:606](../../crates/scx-brep/src/draft.rs#L606) | The live faces in id order. |
-| `Draft::edges` | `fn edges(&self) -> impl ExactSizeIterator<Item = Edge<'_, Drafting<'_>>> + DoubleEndedIterator + Clone` | [draft.rs:613](../../crates/scx-brep/src/draft.rs#L613) | The live edges in id order. |
-| `Draft::vertices` | `fn vertices(&self) -> impl ExactSizeIterator<Item = Vertex<'_, Drafting<'_>>> + DoubleEndedIterator + Clone` | [draft.rs:620](../../crates/scx-brep/src/draft.rs#L620) | The live vertices in id order. |
-| `Draft::merge_faces_across` | `fn merge_faces_across(&mut self, edge: EdgeId, protected: &BTreeSet<EdgeId>, doc: &Document) -> Result<FaceMerge, Refusal>` | [heal.rs:419](../../crates/scx-brep/src/draft/heal.rs#L419) | Merges the faces on both sides of `edge` with the pair's other twins, as the module says. |
-| `Draft::merge_faces` | `fn merge_faces(&mut self, protected: &BTreeSet<EdgeId>, doc: &Document) -> Result<Healed, Absent>` | [heal.rs:443](../../crates/scx-brep/src/draft/heal.rs#L443) | Merges every pair of faces on one surface that `Draft::merge_faces_across` would, in the order of the edges between them, once through. |
-| `Draft::join_edges_at` | `fn join_edges_at(&mut self, vertex: VertexId, protected: &BTreeSet<EdgeId>) -> Result<EdgeJoin, Refusal>` | [heal.rs:791](../../crates/scx-brep/src/draft/heal.rs#L791) | Joins the two edges at `vertex`, as the module says. |
-| `Draft::join_edges` | `fn join_edges(&mut self, protected: &BTreeSet<EdgeId>) -> Result<Healed, Absent>` | [heal.rs:814](../../crates/scx-brep/src/draft/heal.rs#L814) | Joins every pair of edges that `Draft::join_edges_at` would, in the order of the vertices between them, once through. |
-| `Draft::heal` | `fn heal(&mut self, protected: &BTreeSet<EdgeId>, doc: &Document) -> Result<Healed, Absent>` | [heal.rs:875](../../crates/scx-brep/src/draft/heal.rs#L875) | Merges faces and joins edges, again and again until neither finds more: a face merge frees the vertices its edges ended at, and an edge join can make two faces' shared edge one. |
-| `Draft::reverse_sheet` | `fn reverse_sheet(&mut self, doc: &Document) -> Result<(), ReverseError>` | [reverse.rs:119](../../crates/scx-brep/src/draft/reverse.rs#L119) | Turns every face over (module docs): the surfaces reversed, the loops run the other way, the same edges. The draft's faces must all be sheet faces. |
-| `Draft::transform` | `fn transform(&mut self, a: &Affine, doc: &Document) -> Result<()>` | [transform.rs:320](../../crates/scx-brep/src/draft/transform.rs#L320) | Moves the whole body by `a`, in place: every vertex, edge and face mapped by its kind's edit, the topology kept, and under a mirror each face's sides swapped and each edge's radial order reversed (module docs). |
-| `Draft::exact_loops` | `fn exact_loops(&self, surface: &Surface, loops: &[Vec<(EdgeId, Sense)>], doc: &Document) -> Result<Vec<LoopRecord>, PcurveWriteError>` | [pcurve.rs:282](../../crates/scx-brep/src/pcurve.rs#L282) | The loop records of a face on `surface` whose loops run through `loops`' edges in their senses (the first loop the outer one), every use given its exact pcurve as the module says, every `bound` `None`. |
-| `Draft::exact_face_loops` | `fn exact_face_loops(&self, surface: &Surface, loops: &[Vec<(EdgeId, Sense)>], doc: &Document) -> Result<Vec<LoopRecord>, PcurveWriteError>` | [pcurve.rs:313](../../crates/scx-brep/src/pcurve.rs#L313) | `Draft::exact_loops` for a face whose first loop is its outer loop: the same records, except that a first loop running clockwise in uv (seen from the front) is refused, `PcurveWriteError::Reversed`, where `exact_loops` writes it as given. |
-| `Draft::exact_loop` | `fn exact_loop(&self, surface: &Surface, uses: &[(EdgeId, Sense)], doc: &Document) -> Result<ExactLoop, PcurveWriteError>` | [pcurve.rs:332](../../crates/scx-brep/src/pcurve.rs#L332) | One loop of a face on `surface` through `uses`' edges in their senses, written alone: as `Draft::exact_loops` writes it as a face's only loop, with the centre `placed` needs to set it among the face's other loops. |
-| `Draft::write_pcurves` | `fn write_pcurves(&mut self, face: FaceId, doc: &Document) -> Result<(), PcurveWriteError>` | [pcurve.rs:349](../../crates/scx-brep/src/pcurve.rs#L349) | Writes every use of `face` with its exact pcurve from its edge, as `Draft::exact_loops` gives for the face's own surface, edges and senses; the uses' edges and senses, and so the fins, stay as they are. |
-| `Draft::write_pcurves_projecting` | `fn write_pcurves_projecting(&mut self, face: FaceId, doc: &Document, within: Length, budget: &mut Budget, stop: &Stop) -> Result<Vec<Projected>, PcurveWriteError>` | [pcurve.rs:407](../../crates/scx-brep/src/pcurve.rs#L407) | Writes every use of `face` as `Draft::write_pcurves` does, except a use whose edge's curve has no exact pcurve on the face's surface but stands within `within` of it: that one gets the pcurve of the curve's closest-point projection onto the surface (`pcurve_of_projection`), and its bound records the certified gap the pcurve's image leaves from the curve, `\|S(p(t)) - C(t)\|` (the claim `Claim::PcurveOnSurface`, by interval search, to a width of `1/64` of the zone). |
-| `Draft::fitted_loops` | `fn fitted_loops(&self, surface: &Surface, loops: &[Vec<(EdgeId, Sense)>], given: &[Given], doc: &Document, budget: &mut Budget, stop: &Stop) -> Result<(Vec<LoopRecord>, Vec<FittedUse>), PcurveWriteError>` | [pcurve.rs:1774](../../crates/scx-brep/src/pcurve.rs#L1774) | The loop records of a face on `surface` as `Draft::exact_loops` writes them, except a use whose edge has no exact pcurve there (what `exact_loops` refuses as `PcurveWriteError::NeedsFit`): that one gets a B-spline pcurve fitted to D10's aim (`spline_pcurve`; research 77 §FT6, BR9), and its bound records the fit's certified gap, `Certified`, or `Unproven` where the search's cap ended it first, whenever that is past the zone. |
-| `Draft::fitted_loops_alone` | `fn fitted_loops_alone(&self, surface: &Surface, loops: &[Vec<(EdgeId, Sense)>], given: &[Given], doc: &Document, budget: &mut Budget, stop: &Stop) -> Result<(Vec<ExactLoop>, Vec<FittedUse>), PcurveWriteError>` | [pcurve.rs:1796](../../crates/scx-brep/src/pcurve.rs#L1796) | Each of `loops` written alone, as `Draft::exact_loop` writes one, except that a use with no exact pcurve is fitted as `Draft::fitted_loops` fits it; an edge used in several of the loops (a cut both pieces of a face run along) is fitted once. |
-| `Draft::write_pcurves_fitting` | `fn write_pcurves_fitting(&mut self, face: FaceId, doc: &Document, budget: &mut Budget, stop: &Stop) -> Result<Vec<FittedUse>, PcurveWriteError>` | [pcurve.rs:1830](../../crates/scx-brep/src/pcurve.rs#L1830) | Writes every use of `face` as `Draft::fitted_loops` gives for the face's own surface, edges and senses; the uses' edges and senses stay as they are. All or nothing. |
-| `scx_brep::Drafting` | `struct Drafting<'a>` | [view.rs:80](../../crates/scx-brep/src/view.rs#L80) | The stage of a draft: a reference may name nothing yet. |
-| `scx_brep::Edge` | `struct Edge<'a, S: Stage = Finished>` | [view.rs:588](../../crates/scx-brep/src/view.rs#L588) | An edge: its geometry part and its adjacency part. |
-| `Edge::content_hash` | `fn content_hash(self) -> u64` | [content.rs:706](../../crates/scx-brep/src/content.rs#L706) | The edge's content hash: its shape and accuracy, not its id or its ends' ids (`content` module). It finds candidates; `Edge::same_content` decides. Filled on first read. |
-| `Edge::same_content` | `fn same_content(self, other: Edge<'_, Finished>) -> bool` | [content.rs:712](../../crates/scx-brep/src/content.rs#L712) | Whether `other` has the same shape and accuracy to the bit (ids not compared). |
-| `Edge::bounding_box` | `fn bounding_box(self) -> Option<Extent3d>` | [query.rs:141](../../crates/scx-brep/src/query.rs#L141) | A box holding the edge, grown by its accuracy and the body's resolution (for a collapsed edge, its vertex's box); `None` for a curve that cannot be enclosed. |
-| `Edge::id` | `const fn id(self) -> EdgeId` | [view.rs:598](../../crates/scx-brep/src/view.rs#L598) | The id. |
-| `Edge::geometry` | `const fn geometry(self) -> &'a EdgeGeom` | [view.rs:604](../../crates/scx-brep/src/view.rs#L604) | The geometry part. |
-| `Edge::adjacency` | `const fn adjacency(self) -> &'a EdgeAdj` | [view.rs:610](../../crates/scx-brep/src/view.rs#L610) | The adjacency part. |
-| `Edge::shape` | `fn shape(self) -> S::Look<&'a EdgeShape>` | [view.rs:615](../../crates/scx-brep/src/view.rs#L615) | The shape: total over a finished body; `None` in a draft until the curve is attached. |
-| `Edge::ends` | `const fn ends(self) -> [VertexId; 2]` | [view.rs:621](../../crates/scx-brep/src/view.rs#L621) | The start and end vertex ids. |
-| `Edge::start` | `fn start(self) -> S::Look<Vertex<'a, S>>` | [view.rs:626](../../crates/scx-brep/src/view.rs#L626) | The start vertex. |
-| `Edge::end` | `fn end(self) -> S::Look<Vertex<'a, S>>` | [view.rs:631](../../crates/scx-brep/src/view.rs#L631) | The end vertex. |
-| `Edge::accuracy` | `fn accuracy(self) -> Option<&'a Recorded>` | [view.rs:637](../../crates/scx-brep/src/view.rs#L637) | The recorded accuracy; `None` within the body's resolution. |
-| `Edge::is_wire` | `const fn is_wire(self) -> bool` | [view.rs:643](../../crates/scx-brep/src/view.rs#L643) | Whether no face uses it. |
-| `Edge::fins` | `fn fins(self) -> impl ExactSizeIterator<Item = Fin> + DoubleEndedIterator + Clone` | [view.rs:648](../../crates/scx-brep/src/view.rs#L648) | The fins, in radial order. |
-| `Edge::uses` | `fn uses(self) -> impl ExactSizeIterator<Item = S::Look<Use<'a, S>>> + DoubleEndedIterator + Clone` | [view.rs:653](../../crates/scx-brep/src/view.rs#L653) | The use behind each fin, in radial order: each found by scanning its face's loops. |
-| `scx_brep::EdgeAdj` | `struct EdgeAdj` | [record.rs:272](../../crates/scx-brep/src/record.rs#L272) | An edge's adjacency part: its fins in radial order. A wire edge has none. A write to it resets no cell, so a merge can reorder fins without touching geometry. |
-| `scx_brep::EdgeGeom` | `struct EdgeGeom` | [record.rs:212](../../crates/scx-brep/src/record.rs#L212) | An edge's geometry part: its shape, end vertices and accuracy. A write to it resets its own cells; no face's cell reads it. |
-| `EdgeGeom::new` | `fn new(shape: EdgeShape, ends: [VertexId; 2]) -> Self` | [record.rs:225](../../crates/scx-brep/src/record.rs#L225) | An edge of `shape` from `ends[0]` to `ends[1]`, within the resolution. |
-| `EdgeGeom::start` | `const fn start(&self, sense: Sense) -> VertexId` | [record.rs:236](../../crates/scx-brep/src/record.rs#L236) | The vertex a use in `sense` starts at. |
-| `EdgeGeom::end` | `const fn end(&self, sense: Sense) -> VertexId` | [record.rs:245](../../crates/scx-brep/src/record.rs#L245) | The vertex a use in `sense` ends at. |
-| `scx_brep::EdgeId` | `` struct EdgeId (made by `id!`) `` | [id.rs:84](../../crates/scx-brep/src/id.rs#L84) | An edge: its geometry part and its adjacency part share the id. |
-| `scx_brep::EdgeJoin` | `struct EdgeJoin` | [heal.rs:81](../../crates/scx-brep/src/draft/heal.rs#L81) | An edge join that was made. |
-| `scx_brep::EdgeShape` | `enum EdgeShape` | [record.rs:196](../../crates/scx-brep/src/record.rs#L196) | An edge's shape (63 D8): a curve over an interval, or collapsed to its vertex. |
-| `scx_brep::EdgeUse` | `struct EdgeUse` | [record.rs:155](../../crates/scx-brep/src/record.rs#L155) | One pass of a face's loop along an edge: the edge, which way, and its image in the face's uv. A seam edge has two uses in one face, of opposite sense. |
-| `EdgeUse::new` | `const fn new(edge: EdgeId, sense: Sense, geom: UseGeom) -> Self` | [record.rs:170](../../crates/scx-brep/src/record.rs#L170) | A use of `edge` in `sense` with image `geom`, within the resolution. |
-| `scx_brep::Entity` | `enum Entity` | [id.rs:131](../../crates/scx-brep/src/id.rs#L131) | An entity of any kind, by id: what an error names. |
-| `Entity::kind` | `const fn kind(self) -> EntityKind` | [id.rs:147](../../crates/scx-brep/src/id.rs#L147) | The entity's kind. |
-| `scx_brep::EntityChanges` | `struct EntityChanges<I>` | [changes.rs:248](../../crates/scx-brep/src/changes.rs#L248) | What an edit did to the entities of one kind. Every list is sorted by id. |
-| `EntityChanges::is_empty` | `fn is_empty(&self) -> bool` | [changes.rs:280](../../crates/scx-brep/src/changes.rs#L280) | Whether nothing of this kind changed. |
-| `EntityChanges::origins` | `fn origins(&self, id: I) -> Option<&Origins>` | [changes.rs:291](../../crates/scx-brep/src/changes.rs#L291) | The origins of the new entity `id`. |
-| `EntityChanges::touch` | `fn touch(&self, id: I) -> Option<Touch>` | [changes.rs:298](../../crates/scx-brep/src/changes.rs#L298) | How the kept entity `id` was touched. |
-| `EntityChanges::split_of` | `fn split_of(&self, from: I) -> Option<&Split<I>>` | [changes.rs:305](../../crates/scx-brep/src/changes.rs#L305) | The split of `from`. |
-| `scx_brep::EntityKind` | `enum EntityKind` | [id.rs:102](../../crates/scx-brep/src/id.rs#L102) | The kind of an entity, without its id. |
-| `EntityKind::name` | `const fn name(self) -> &'static str` | [id.rs:118](../../crates/scx-brep/src/id.rs#L118) | The kind's stable name. |
-| `scx_brep::ExactLoop` | `struct ExactLoop` | [pcurve.rs:1316](../../crates/scx-brep/src/pcurve.rs#L1316) | One loop's uses with their exact pcurves, written alone by `Draft::exact_loop`, and the centre of their starts in uv. |
-| `ExactLoop::record` | `const fn record(&self) -> &LoopRecord` | [pcurve.rs:1326](../../crates/scx-brep/src/pcurve.rs#L1326) | The loop as written alone: a face's only loop. |
-| `ExactLoop::into_record` | `fn into_record(self) -> LoopRecord` | [pcurve.rs:1332](../../crates/scx-brep/src/pcurve.rs#L1332) | The loop as written alone, owned. |
-| `scx_brep::Face` | `struct Face<'a, S: Stage = Finished>` | [view.rs:382](../../crates/scx-brep/src/view.rs#L382) | A face. |
-| `Face::content_hash` | `fn content_hash(self) -> u64` | [content.rs:689](../../crates/scx-brep/src/content.rs#L689) | The face's content hash: its surface and its uses' geometry and bounds, not its id, sides or edge ids (`content` module). It finds candidates; `Face::same_content` decides. Filled on first read. |
-| `Face::same_content` | `fn same_content(self, other: Face<'_, Finished>) -> bool` | [content.rs:696](../../crates/scx-brep/src/content.rs#L696) | Whether `other` has the same surface and uses' geometry and bounds to the bit, in the same order (ids not compared). |
-| `Face::uv_box` | `fn uv_box(self) -> Option<Extent2d>` | [query.rs:79](../../crates/scx-brep/src/query.rs#L79) | A box holding the face's region in uv: the hull of its loops when it has an outer loop, one window of its surface's domain when it is holes in the whole domain, and `None` when that is unbounded or a pcurve cannot be enclosed. |
-| `Face::uv_extent` | `fn uv_extent(self) -> Option<Extent2d>` | [query.rs:85](../../crates/scx-brep/src/query.rs#L85) | The extent the face's region actually reaches in uv: `FaceRecord::uv_extent`. |
-| `Face::is_region_proved` | `fn is_region_proved(self) -> bool` | [query.rs:94](../../crates/scx-brep/src/query.rs#L94) | Whether the face's region is proved: its loops' signed area (enclosed, refined until its sign shows) decides which side of them the face lies on. |
-| `Face::contains_uv` | `fn contains_uv(self, p: Point2) -> Option<UvSide>` | [query.rs:103](../../crates/scx-brep/src/query.rs#L103) | Where `p` lies against the face's region in uv: inside, outside, or near the boundary, as the pcurves' enclosures prove. |
-| `Face::side_of_cell` | `fn side_of_cell(self, cell: Extent2d) -> Option<UvSide>` | [query.rs:115](../../crates/scx-brep/src/query.rs#L115) | Where the whole of the uv box `cell` lies against the face's region: `UvSide::Outside` or `UvSide::Inside` only when no piece of the boundary can reach the cell and the pcurves' enclosures show the side, else `UvSide::Near` (the cell may meet the boundary); `None` when they cannot tell (see `Face::contains_uv`). |
-| `Face::accuracy` | `fn accuracy(self) -> Option<Accuracy>` | [query.rs:125](../../crates/scx-brep/src/query.rs#L125) | The face's accuracy: the largest recorded bound of its uses, its edges and their end vertices; `None` when all are within the body's resolution. Derived on each read, in time linear in its uses. |
-| `Face::bounding_box` | `fn bounding_box(self) -> Option<Extent3d>` | [query.rs:132](../../crates/scx-brep/src/query.rs#L132) | A box holding the face, grown by its accuracy and the body's resolution; `None` for a face that reaches infinity or cannot be enclosed. |
-| `Face::id` | `const fn id(self) -> FaceId` | [view.rs:391](../../crates/scx-brep/src/view.rs#L391) | The id. |
-| `Face::record` | `const fn record(self) -> &'a FaceRecord` | [view.rs:397](../../crates/scx-brep/src/view.rs#L397) | The record. |
-| `Face::surface` | `const fn surface(self) -> &'a Surface` | [view.rs:403](../../crates/scx-brep/src/view.rs#L403) | The surface. |
-| `Face::shell` | `fn shell(self, side: FaceSide) -> S::Look<Shell<'a, S>>` | [view.rs:408](../../crates/scx-brep/src/view.rs#L408) | The shell on `side`. |
-| `Face::loops` | `fn loops(self) -> impl ExactSizeIterator<Item = Loop<'a, S>> + DoubleEndedIterator + Clone` | [view.rs:413](../../crates/scx-brep/src/view.rs#L413) | The loops, outer first. |
-| `Face::uses` | `fn uses(self) -> impl DoubleEndedIterator<Item = Use<'a, S>> + Clone` | [view.rs:426](../../crates/scx-brep/src/view.rs#L426) | Every use of every loop, loop by loop. |
-| `scx_brep::FaceId` | `` struct FaceId (made by `id!`) `` | [id.rs:78](../../crates/scx-brep/src/id.rs#L78) | A face. |
-| `scx_brep::FaceMerge` | `struct FaceMerge` | [heal.rs:70](../../crates/scx-brep/src/draft/heal.rs#L70) | A face merge that was made. |
-| `scx_brep::FaceNode` | `struct FaceNode<'a>` | [body.rs:392](../../crates/scx-brep/src/body.rs#L392) | A node of a `FaceTree`: a box holding every face box under it. |
-| `FaceNode::bounding_box` | `const fn bounding_box(&self) -> Extent3d` | [body.rs:405](../../crates/scx-brep/src/body.rs#L405) | The box holding every face box under this node. |
-| `FaceNode::children` | `fn children(&self) -> Option<[FaceNode<'a>; 2]>` | [body.rs:411](../../crates/scx-brep/src/body.rs#L411) | The two children, `None` for a leaf. |
-| `FaceNode::faces` | `fn faces(&self) -> &'a [(FaceId, Extent3d)]` | [body.rs:423](../../crates/scx-brep/src/body.rs#L423) | The faces under this node with their boxes, in tree order. |
-| `scx_brep::FaceRecord` | `struct FaceRecord` | [record.rs:103](../../crates/scx-brep/src/record.rs#L103) | A face: its surface, the shell on each side, and its loops. |
-| `FaceRecord::is_bounded_region` | `fn is_bounded_region(&self) -> Option<bool>` | [query.rs:28](../../crates/scx-brep/src/query.rs#L28) | Whether the loops bound the region from outside, proved: `Some(true)` when their signed area in uv is positive (the outer loop runs counter-clockwise about the natural normal, the region is the inside), `Some(false)` when it is negative or there are no loops (the region is holes in the whole domain), and `None` when the sign does not show. |
-| `FaceRecord::uv_extent` | `fn uv_extent(&self) -> Option<Extent2d>` | [query.rs:45](../../crates/scx-brep/src/query.rs#L45) | The extent the face's region actually reaches in uv, where its loops bound it from outside: the box of its loops' points and pcurves, each side a coordinate of a point on them, within a tolerance of `1e-12` times the uv box's largest coordinate (at least 1) of the true extreme (`Curve2::extent_over`: closed form for lines, circles and ellipses, a certified search otherwise). |
-| `FaceRecord::new` | `fn new(surface: Surface, sides: [ShellId; 2], loops: Vec<LoopRecord>) -> Self` | [record.rs:116](../../crates/scx-brep/src/record.rs#L116) | A face on `surface` with `sides` (front, back) and `loops`. |
-| `FaceRecord::side` | `const fn side(&self, side: FaceSide) -> ShellId` | [record.rs:127](../../crates/scx-brep/src/record.rs#L127) | The shell on `side`. |
-| `scx_brep::FaceSide` | `enum FaceSide` | [record.rs:79](../../crates/scx-brep/src/record.rs#L79) | Which side of a face: the front is the side its surface's natural normal points into. |
-| `FaceSide::other` | `const fn other(self) -> Self` | [record.rs:89](../../crates/scx-brep/src/record.rs#L89) | The other side. |
-| `FaceSide::BOTH` | `const BOTH: [Self; 2]` | [record.rs:97](../../crates/scx-brep/src/record.rs#L97) | Both sides, front first: the order of `FaceRecord::sides`. |
-| `scx_brep::FaceTree` | `struct FaceTree<'a>` | [body.rs:372](../../crates/scx-brep/src/body.rs#L372) | A finished body's face box tree, read-only (`Brep::face_tree`): the bounded faces' boxes (each `Face::bounding_box`) under a binary tree of boxes, at most four faces to a leaf, and the faces with no box beside it. |
-| `FaceTree::root` | `fn root(&self) -> Option<FaceNode<'a>>` | [body.rs:379](../../crates/scx-brep/src/body.rs#L379) | The root, `None` when no face has a box. |
-| `FaceTree::unboxed` | `fn unboxed(&self) -> &'a [FaceId]` | [body.rs:385](../../crates/scx-brep/src/body.rs#L385) | The faces with no box (unbounded, or not enclosed), in id order. |
-| `scx_brep::Fin` | `struct Fin` | [record.rs:253](../../crates/scx-brep/src/record.rs#L253) | One face's pass through an edge, in the edge's radial order: the face and the sense of its use. A seam lists its face twice, once per sense. |
-| `Fin::new` | `const fn new(face: FaceId, sense: Sense) -> Self` | [record.rs:263](../../crates/scx-brep/src/record.rs#L263) | The pass of `face`'s use in `sense`. |
-| `scx_brep::Finished` | `struct Finished` | [view.rs:59](../../crates/scx-brep/src/view.rs#L59) | The stage of a finished body: every reference resolves. |
-| `scx_brep::FittedUse` | `struct FittedUse` | [pcurve.rs:1603](../../crates/scx-brep/src/pcurve.rs#L1603) | An edge the fitting writer fitted (`Draft::fitted_loops`), once however many uses it has on the face. |
-| `scx_brep::Given` | `struct Given` | [pcurve.rs:1585](../../crates/scx-brep/src/pcurve.rs#L1585) | A use's pcurve its caller already holds (`Draft::fitted_loops`): the operand's own pcurve of a boundary piece, or the pcurve the general intersector traced and certified beside a section's 3D curve, on the same parameter (`BO23c`). |
-| `scx_brep::Healed` | `struct Healed` | [heal.rs:183](../../crates/scx-brep/src/draft/heal.rs#L183) | What a batch merge or join, or `Draft::heal`, did. |
-| `scx_brep::IdMap` | `struct IdMap` | [id.rs:173](../../crates/scx-brep/src/id.rs#L173) | How `Brep::compact` renumbered: each old id's new id, `None` for an old id that named no live entity. |
-| `IdMap::renumber` | `fn renumber<I: Tracked, T>(&self, table: BTreeMap<I, T>) -> BTreeMap<I, T>` | [changes.rs:398](../../crates/scx-brep/src/changes.rs#L398) | An application table keyed by old ids, keyed by the new: what lineage across `Brep::compact` needs, after `carry` across the edit. |
-| `IdMap::region` | `fn region(&self, old: RegionId) -> Option<RegionId>` | [id.rs:188](../../crates/scx-brep/src/id.rs#L188) | The new id of region `old`. |
-| `IdMap::shell` | `fn shell(&self, old: ShellId) -> Option<ShellId>` | [id.rs:194](../../crates/scx-brep/src/id.rs#L194) | The new id of shell `old`. |
-| `IdMap::face` | `fn face(&self, old: FaceId) -> Option<FaceId>` | [id.rs:200](../../crates/scx-brep/src/id.rs#L200) | The new id of face `old`. |
-| `IdMap::edge` | `fn edge(&self, old: EdgeId) -> Option<EdgeId>` | [id.rs:206](../../crates/scx-brep/src/id.rs#L206) | The new id of edge `old`. |
-| `IdMap::vertex` | `fn vertex(&self, old: VertexId) -> Option<VertexId>` | [id.rs:212](../../crates/scx-brep/src/id.rs#L212) | The new id of vertex `old`. |
-| `IdMap::is_identity` | `fn is_identity(&self) -> bool` | [id.rs:218](../../crates/scx-brep/src/id.rs#L218) | Whether every old id kept its number. |
-| `scx_brep::Left` | `struct Left` | [heal.rs:174](../../crates/scx-brep/src/draft/heal.rs#L174) | A near miss: faces on one surface or edges on one curve that were left, and why. |
-| `scx_brep::Loop` | `struct Loop<'a, S: Stage = Finished>` | [view.rs:433](../../crates/scx-brep/src/view.rs#L433) | A loop of a face. |
-| `Loop::face` | `const fn face(self) -> Face<'a, S>` | [view.rs:442](../../crates/scx-brep/src/view.rs#L442) | Its face. |
-| `Loop::index` | `const fn index(self) -> usize` | [view.rs:448](../../crates/scx-brep/src/view.rs#L448) | Its position in the face's loops: 0 is the outer loop when there is one. |
-| `Loop::record` | `const fn record(self) -> &'a LoopRecord` | [view.rs:454](../../crates/scx-brep/src/view.rs#L454) | The record. |
-| `Loop::len` | `const fn len(self) -> usize` | [view.rs:460](../../crates/scx-brep/src/view.rs#L460) | How many uses. |
-| `Loop::is_empty` | `const fn is_empty(self) -> bool` | [view.rs:466](../../crates/scx-brep/src/view.rs#L466) | Whether it has no use (never, in a finished body). |
-| `Loop::uses` | `fn uses(self) -> impl ExactSizeIterator<Item = Use<'a, S>> + DoubleEndedIterator + Clone` | [view.rs:471](../../crates/scx-brep/src/view.rs#L471) | The uses, in loop order. |
-| `scx_brep::LoopRecord` | `struct LoopRecord` | [record.rs:138](../../crates/scx-brep/src/record.rs#L138) | A loop: a closed cycle of uses, each ending where the next starts. |
-| `LoopRecord::new` | `const fn new(uses: Vec<EdgeUse>) -> Self` | [record.rs:146](../../crates/scx-brep/src/record.rs#L146) | A loop of `uses`. |
-| `scx_brep::Merge` | `struct Merge<I>` | [changes.rs:212](../../crates/scx-brep/src/changes.rs#L212) | Entities merged into one that keeps its id (57 §5.1). |
-| `scx_brep::Operand` | `struct Operand` | [changes.rs:62](../../crates/scx-brep/src/changes.rs#L62) | One of the operation's operands, by its place in the operation's own list of them. A boolean's tool is commonly `Operand::from_raw(1)`, the body edited being operand 0. |
-| `Operand::from_raw` | `const fn from_raw(raw: u32) -> Self` | [changes.rs:67](../../crates/scx-brep/src/changes.rs#L67) | The operand numbered `raw`. |
-| `Operand::raw` | `const fn raw(self) -> u32` | [changes.rs:73](../../crates/scx-brep/src/changes.rs#L73) | Its number. |
-| `Operand::index` | `const fn index(self) -> usize` | [changes.rs:79](../../crates/scx-brep/src/changes.rs#L79) | Its number as an index into the operation's list. |
-| `scx_brep::Origin` | `enum Origin` | [changes.rs:93](../../crates/scx-brep/src/changes.rs#L93) | Where a new entity came from. The ids are the edited body's as it was before the edit, except in `Operand`, which names an entity of another body the operation took. |
-| `Origin::part_of` | `const fn part_of(self) -> Option<Entity>` | [changes.rs:115](../../crates/scx-brep/src/changes.rs#L115) | The edited body's entity this origin names as a part of it: `Face`, `Edge` and `Vertex`. |
-| `Origin::of` | `const fn of(entity: Entity) -> Option<Self>` | [changes.rs:126](../../crates/scx-brep/src/changes.rs#L126) | `entity` of the edited body as an origin. |
-| `scx_brep::Origins` | `struct Origins` | [changes.rs:139](../../crates/scx-brep/src/changes.rs#L139) | A new entity's origins: sorted, without repeats, never empty. `[Free]` when nothing was declared; `Free` never stands beside another origin. |
-| `Origins::new` | `fn new(list: Vec<Origin>) -> Self` | [changes.rs:163](../../crates/scx-brep/src/changes.rs#L163) | From `list` in any order: sorted, deduplicated, `Free` dropped beside others. A record reader checks that `as_slice` gives back what it read, to refuse a non-canonical list. |
-| `Origins::as_slice` | `fn as_slice(&self) -> &[Origin]` | [changes.rs:181](../../crates/scx-brep/src/changes.rs#L181) | The origins in order. |
-| `Origins::iter` | `fn iter(&self) -> core::slice::Iter<'_, Origin>` | [changes.rs:190](../../crates/scx-brep/src/changes.rs#L190) | The origins in order. |
-| `Origins::contains` | `fn contains(&self, origin: Origin) -> bool` | [changes.rs:196](../../crates/scx-brep/src/changes.rs#L196) | Whether `origin` is one of them. |
-| `scx_brep::Projected` | `struct Projected` | [pcurve.rs:856](../../crates/scx-brep/src/pcurve.rs#L856) | A use `Draft::write_pcurves_projecting` gave its curve's projection, with the certified gap its pcurve's image leaves from the curve (mm); its upper end is the use's recorded bound. |
-| `scx_brep::Region` | `struct Region<'a, S: Stage = Finished>` | [view.rs:264](../../crates/scx-brep/src/view.rs#L264) | A region. |
-| `Region::id` | `const fn id(self) -> RegionId` | [view.rs:273](../../crates/scx-brep/src/view.rs#L273) | The id. |
-| `Region::record` | `const fn record(self) -> &'a RegionRecord` | [view.rs:279](../../crates/scx-brep/src/view.rs#L279) | The record. |
-| `Region::is_solid` | `const fn is_solid(self) -> bool` | [view.rs:285](../../crates/scx-brep/src/view.rs#L285) | Whether it is material. |
-| `Region::is_outside` | `fn is_outside(self) -> bool` | [view.rs:291](../../crates/scx-brep/src/view.rs#L291) | Whether it is the infinite region outside everything. |
-| `Region::shells` | `fn shells(self) -> impl DoubleEndedIterator<Item = Shell<'a, S>> + Clone` | [view.rs:296](../../crates/scx-brep/src/view.rs#L296) | The shells that bound it, in id order. Over a draft, scans the shell table. |
-| `scx_brep::RegionId` | `` struct RegionId (made by `id!`) `` | [id.rs:66](../../crates/scx-brep/src/id.rs#L66) | A region: a volume. `RegionId::OUTSIDE` is the infinite region outside everything. |
-| `RegionId::OUTSIDE` | `const OUTSIDE: Self` | [id.rs:97](../../crates/scx-brep/src/id.rs#L97) | The infinite region outside everything: slot 0 of every body (01 §2.1). |
-| `scx_brep::RegionRecord` | `struct RegionRecord` | [record.rs:38](../../crates/scx-brep/src/record.rs#L38) | A region: a volume, solid or void. `RegionId::OUTSIDE` is never solid. |
-| `RegionRecord::new` | `const fn new(solid: bool) -> Self` | [record.rs:46](../../crates/scx-brep/src/record.rs#L46) | A region, solid or void. |
-| `scx_brep::Shell` | `struct Shell<'a, S: Stage = Finished>` | [view.rs:314](../../crates/scx-brep/src/view.rs#L314) | A shell. |
-| `Shell::id` | `const fn id(self) -> ShellId` | [view.rs:323](../../crates/scx-brep/src/view.rs#L323) | The id. |
-| `Shell::record` | `const fn record(self) -> &'a ShellRecord` | [view.rs:329](../../crates/scx-brep/src/view.rs#L329) | The record. |
-| `Shell::region` | `fn region(self) -> S::Look<Region<'a, S>>` | [view.rs:334](../../crates/scx-brep/src/view.rs#L334) | The region it bounds. |
-| `Shell::faces` | `fn faces(self) -> impl DoubleEndedIterator<Item = (Face<'a, S>, FaceSide)> + Clone` | [view.rs:340](../../crates/scx-brep/src/view.rs#L340) | Its face sides, in face id order, front before back: a face with both sides in this shell (a sheet) comes twice. Over a draft, scans the face table. |
-| `Shell::wires` | `fn wires(self) -> impl ExactSizeIterator<Item = S::Look<Edge<'a, S>>> + DoubleEndedIterator + Clone` | [view.rs:361](../../crates/scx-brep/src/view.rs#L361) | Its wire edges, in the record's order. |
-| `Shell::lone_vertices` | `fn lone_vertices(self) -> impl ExactSizeIterator<Item = S::Look<Vertex<'a, S>>> + DoubleEndedIterator + Clone` | [view.rs:369](../../crates/scx-brep/src/view.rs#L369) | Its lone vertices, in the record's order. |
-| `scx_brep::ShellId` | `` struct ShellId (made by `id!`) `` | [id.rs:72](../../crates/scx-brep/src/id.rs#L72) | A shell: a connected set of face sides, wire edges and lone vertices bounding one region. |
-| `scx_brep::ShellRecord` | `struct ShellRecord` | [record.rs:56](../../crates/scx-brep/src/record.rs#L56) | A shell: the region it bounds, its wire edges and its lone vertices. |
-| `ShellRecord::new` | `const fn new(region: RegionId) -> Self` | [record.rs:68](../../crates/scx-brep/src/record.rs#L68) | A shell bounding `region`, with no wires or lone vertices. |
-| `scx_brep::Since` | `struct Since` | [since.rs:31](../../crates/scx-brep/src/since.rs#L31) | The records of a body that are new or differ from a base's (`Brep::changed_since`), each list in id order. |
-| `Since::is_empty` | `fn is_empty(&self) -> bool` | [since.rs:48](../../crates/scx-brep/src/since.rs#L48) | Whether nothing differs. |
-| `scx_brep::Split` | `struct Split<I>` | [changes.rs:236](../../crates/scx-brep/src/changes.rs#L236) | An entity cut into pieces. |
-| `scx_brep::Touch` | `enum Touch` | [changes.rs:51](../../crates/scx-brep/src/changes.rs#L51) | How a kept entity's record changed. |
-| `scx_brep::Use` | `struct Use<'a, S: Stage = Finished>` | [view.rs:486](../../crates/scx-brep/src/view.rs#L486) | One use of an edge in a face's loop. |
-| `Use::lp` | `const fn lp(self) -> Loop<'a, S>` | [view.rs:495](../../crates/scx-brep/src/view.rs#L495) | Its loop. |
-| `Use::face` | `const fn face(self) -> Face<'a, S>` | [view.rs:501](../../crates/scx-brep/src/view.rs#L501) | Its face. |
-| `Use::position` | `const fn position(self) -> usize` | [view.rs:507](../../crates/scx-brep/src/view.rs#L507) | Its position in the loop. |
-| `Use::record` | `const fn record(self) -> &'a EdgeUse` | [view.rs:513](../../crates/scx-brep/src/view.rs#L513) | The record. |
-| `Use::sense` | `const fn sense(self) -> Sense` | [view.rs:519](../../crates/scx-brep/src/view.rs#L519) | Whether the loop runs with the edge or against it. |
-| `Use::geom` | `const fn geom(self) -> &'a UseGeom` | [view.rs:525](../../crates/scx-brep/src/view.rs#L525) | The image in the face's uv. |
-| `Use::bound` | `fn bound(self) -> Option<&'a Recorded>` | [view.rs:531](../../crates/scx-brep/src/view.rs#L531) | The pcurve's recorded bound; `None` within the body's resolution. |
-| `Use::fin` | `const fn fin(self) -> Fin` | [view.rs:537](../../crates/scx-brep/src/view.rs#L537) | Its fin in the edge's radial order. |
-| `Use::edge` | `fn edge(self) -> S::Look<Edge<'a, S>>` | [view.rs:542](../../crates/scx-brep/src/view.rs#L542) | The edge. |
-| `Use::start` | `fn start(self) -> S::Look<Vertex<'a, S>>` | [view.rs:547](../../crates/scx-brep/src/view.rs#L547) | The vertex the use starts at, in its own sense. |
-| `Use::end` | `fn end(self) -> S::Look<Vertex<'a, S>>` | [view.rs:554](../../crates/scx-brep/src/view.rs#L554) | The vertex the use ends at, in its own sense. |
-| `Use::next` | `fn next(self) -> Self` | [view.rs:562](../../crates/scx-brep/src/view.rs#L562) | The next use round the loop. |
-| `Use::prev` | `fn prev(self) -> Self` | [view.rs:568](../../crates/scx-brep/src/view.rs#L568) | The previous use round the loop. |
-| `scx_brep::UseGeom` | `enum UseGeom` | [record.rs:182](../../crates/scx-brep/src/record.rs#L182) | A use's image in its face's uv. |
-| `scx_brep::UvSide` | `enum UvSide` | [boundary.rs:49](../../crates/scx-brep/src/boundary.rs#L49) | Where a uv point lies against a face's region, as far as the enclosures prove. |
-| `scx_brep::Vertex` | `struct Vertex<'a, S: Stage = Finished>` | [view.rs:666](../../crates/scx-brep/src/view.rs#L666) | A vertex. |
-| `Vertex::id` | `const fn id(self) -> VertexId` | [view.rs:675](../../crates/scx-brep/src/view.rs#L675) | The id. |
-| `Vertex::record` | `const fn record(self) -> &'a VertexRecord` | [view.rs:681](../../crates/scx-brep/src/view.rs#L681) | The record. |
-| `Vertex::point` | `const fn point(self) -> Point3` | [view.rs:687](../../crates/scx-brep/src/view.rs#L687) | The point. |
-| `Vertex::accuracy` | `fn accuracy(self) -> Option<&'a Recorded>` | [view.rs:693](../../crates/scx-brep/src/view.rs#L693) | The recorded accuracy; `None` within the body's resolution. |
-| `Vertex::edges` | `fn edges(self) -> impl DoubleEndedIterator<Item = Edge<'a, S>> + Clone` | [view.rs:699](../../crates/scx-brep/src/view.rs#L699) | The edges that start or end here, each once, in id order. Over a draft, scans the edge table. |
-| `scx_brep::VertexId` | `` struct VertexId (made by `id!`) `` | [id.rs:90](../../crates/scx-brep/src/id.rs#L90) | A vertex. |
-| `scx_brep::VertexRecord` | `struct VertexRecord` | [record.rs:280](../../crates/scx-brep/src/record.rs#L280) | A vertex: its point and accuracy. A write to it resets no cell. |
-| `VertexRecord::new` | `const fn new(point: Point3) -> Self` | [record.rs:290](../../crates/scx-brep/src/record.rs#L290) | A vertex at `point`, within the resolution. |
-| `scx_brep::Why` | `enum Why` | [heal.rs:93](../../crates/scx-brep/src/draft/heal.rs#L93) | Why two faces on one surface, or two edges on one curve, were left as they are. |
-| `scx_brep::op::Cx` | `struct Cx<'a>` | [op.rs:24](../../crates/scx-brep/src/op.rs#L24) | What an operation reads besides its bodies. A plain bundle: split it by its fields. |
-| `Cx::new` | `fn new(doc: &'a Document, settings: &'a Settings, scratch: &'a mut Scratch, stop: &'a Stop, trace: &'a dyn Trace) -> Self` | [op.rs:40](../../crates/scx-brep/src/op.rs#L40) | A context over the given pieces. |
-| `Cx::budget` | `const fn budget(&self) -> Budget` | [op.rs:58](../../crates/scx-brep/src/op.rs#L58) | A fresh budget of the settings' limit, for one operation. |
-| `scx_brep::op::Done` | `struct Done<C>` | [op.rs:586](../../crates/scx-brep/src/op.rs#L586) | A finished operation. |
-| `Done::new` | `const fn new(body: Brep, changes: Changes, report: Report<C>) -> Self` | [op.rs:598](../../crates/scx-brep/src/op.rs#L598) | A finished operation. |
-| `scx_brep::op::Event` | `enum Event` | [op.rs:462](../../crates/scx-brep/src/op.rs#L462) | An event an operation reports. A sink receives values and returns nothing, so it cannot change a result. |
-| `scx_brep::op::Hit` | `struct Hit<V>` | [op.rs:272](../../crates/scx-brep/src/op.rs#L272) | A kept answer, given up only by charging its recorded work (`Hit::charge`). |
-| `Hit::work` | `const fn work(&self) -> u64` | [op.rs:280](../../crates/scx-brep/src/op.rs#L280) | The work the entry's fill charged. |
-| `Hit::charge` | `fn charge<E>(self, charge: impl FnOnce(u64) -> Result<(), E>) -> Result<V, E>` | [op.rs:290](../../crates/scx-brep/src/op.rs#L290) | Charges the recorded work with `charge` (the caller's budget, with its stop check and any allowance) and then gives the answer. |
-| `scx_brep::op::Limits` | `struct Limits` | [op.rs:164](../../crates/scx-brep/src/op.rs#L164) | How much a `Scratch` keeps between passes (`Scratch::end_pass`). |
-| `Limits::DEFAULT` | `const DEFAULT: Self` | [op.rs:176](../../crates/scx-brep/src/op.rs#L176) | Eight idle passes and 256 MiB: an edit session's recent rebuilds, well inside a desktop's memory. |
-| `scx_brep::op::Memo` | `enum Memo<K, V>` | [op.rs:262](../../crates/scx-brep/src/op.rs#L262) | What `Scratch::memo` found. |
-| `scx_brep::op::Miss` | `struct Miss<K, V>` | [op.rs:300](../../crates/scx-brep/src/op.rs#L300) | A lookup that found no equal input: it holds the key and the input until the answer is kept. |
-| `Miss::input` | `const fn input(&self) -> &K` | [op.rs:313](../../crates/scx-brep/src/op.rs#L313) | The input looked up. |
-| `Miss::keep` | `fn keep(self, scratch: &mut Scratch, value: V, work: u64)` | [op.rs:319](../../crates/scx-brep/src/op.rs#L319) | Keeps `value`, computed from the input with `work` units charged, replacing any entry of the same type under the same key (a collision). |
-| `scx_brep::op::NoTrace` | `struct NoTrace` | [op.rs:482](../../crates/scx-brep/src/op.rs#L482) | The sink that drops every event. |
-| `scx_brep::op::Raise` | `struct Raise` | [op.rs:512](../../crates/scx-brep/src/op.rs#L512) | An entity whose accuracy grew. Lost accuracy is never a failure (01 §5.2). |
-| `scx_brep::op::Report` | `struct Report<C>` | [op.rs:534](../../crates/scx-brep/src/op.rs#L534) | What an operation says about its result besides the body. |
-| `Report::empty` | `const fn empty(work: u64) -> Self` | [op.rs:548](../../crates/scx-brep/src/op.rs#L548) | A report of `work` units with nothing to say. |
-| `Report::new` | `fn new(mut warnings: Vec<Warning>, mut skipped: Vec<Skipped<C>>, mut raised: Vec<Raise>, work: u64) -> Self` | [op.rs:560](../../crates/scx-brep/src/op.rs#L560) | A report of the given parts in canonical order: whatever order they were found in. Equal keys keep their given order. |
-| `Report::is_clean` | `fn is_clean(&self) -> bool` | [op.rs:579](../../crates/scx-brep/src/op.rs#L579) | Whether the operation had nothing to report besides its work. |
-| `scx_brep::op::Scratch` | `struct Scratch` | [op.rs:136](../../crates/scx-brep/src/op.rs#L136) | A memo of work that outlives one call (research 84 §3.1, RB2, RB3). Entries are keyed by their type and a caller's key word, held in key order. |
-| `Scratch::new` | `fn new() -> Self` | [op.rs:344](../../crates/scx-brep/src/op.rs#L344) | An empty memo under `Limits::DEFAULT`. |
-| `Scratch::with_limits` | `const fn with_limits(limits: Limits) -> Self` | [op.rs:350](../../crates/scx-brep/src/op.rs#L350) | An empty memo under `limits`. |
-| `Scratch::memo` | `fn memo<K, V>(&mut self, key: u64, input: K) -> Memo<K, V>` | [op.rs:363](../../crates/scx-brep/src/op.rs#L363) | The answer kept for `input` under `key`, or a `Miss` to keep one. |
-| `Scratch::end_pass` | `fn end_pass(&mut self) -> Trimmed` | [op.rs:392](../../crates/scx-brep/src/op.rs#L392) | Ends a pass (a rebuild): drops the entries idle for `Limits::idle_passes` passes, then the least recently used, ties in key order (the key word, then the entry's type name), until the kept bytes are at most `Limits::byte_cap`. |
-| `Scratch::limits` | `const fn limits(&self) -> Limits` | [op.rs:428](../../crates/scx-brep/src/op.rs#L428) | The limits. |
-| `Scratch::len` | `fn len(&self) -> usize` | [op.rs:434](../../crates/scx-brep/src/op.rs#L434) | The number of entries. |
-| `Scratch::is_empty` | `fn is_empty(&self) -> bool` | [op.rs:440](../../crates/scx-brep/src/op.rs#L440) | Whether there are no entries. |
-| `Scratch::bytes` | `const fn bytes(&self) -> usize` | [op.rs:447](../../crates/scx-brep/src/op.rs#L447) | The kept entries' bytes: each entry's size plus its input's and answer's `Weigh::heap_bytes`. |
-| `Scratch::passes` | `const fn passes(&self) -> u64` | [op.rs:453](../../crates/scx-brep/src/op.rs#L453) | Passes ended so far. |
-| `scx_brep::op::Settings` | `struct Settings` | [op.rs:66](../../crates/scx-brep/src/op.rs#L66) | The choices that may change an answer. Each is part of every memo key its answer feeds. |
-| `Settings::new` | `const fn new() -> Self` | [op.rs:76](../../crates/scx-brep/src/op.rs#L76) | The default seed and an unlimited budget. |
-| `Settings::with_seed` | `const fn with_seed(mut self, seed: u64) -> Self` | [op.rs:85](../../crates/scx-brep/src/op.rs#L85) | These settings with `seed`. |
-| `Settings::with_budget` | `const fn with_budget(mut self, limit: u64) -> Self` | [op.rs:92](../../crates/scx-brep/src/op.rs#L92) | These settings with a budget of `limit` units. |
-| `Settings::budget` | `const fn budget(&self) -> Budget` | [op.rs:99](../../crates/scx-brep/src/op.rs#L99) | A fresh budget of the limit. |
-| `Settings::rng` | `fn rng(&self, op: u64, entity: u64) -> Rng` | [op.rs:106](../../crates/scx-brep/src/op.rs#L106) | The generator for operation `op` on entity word `entity`: fixed by the seed and the two words, never by the order of other draws. |
-| `scx_brep::op::Skipped` | `struct Skipped<C>` | [op.rs:523](../../crates/scx-brep/src/op.rs#L523) | An item an operation dropped, in a mode that skips failed items. |
-| `scx_brep::op::Trimmed` | `struct Trimmed` | [op.rs:190](../../crates/scx-brep/src/op.rs#L190) | What `Scratch::end_pass` dropped. |
-| `scx_brep::op::Warning` | `struct Warning` | [op.rs:503](../../crates/scx-brep/src/op.rs#L503) | A result that is right but the caller may want to know of. |
-| `scx_brep::op::WarningKind` | `enum WarningKind` | [op.rs:491](../../crates/scx-brep/src/op.rs#L491) | What a `Warning` says. |
+| `scx_brep::Brep` | `struct Brep` | [brep.rs](../../crates/scx-brep/src/brep.rs) | A finished body. |
+| `Brep::resolution` | `const fn resolution(&self) -> Resolution` | [brep.rs](../../crates/scx-brep/src/brep.rs) | The resolution the body was finished under: an accuracy of `None` means within it. |
+| `Brep::edit` | `fn edit(&self) -> Draft` | [brep.rs](../../crates/scx-brep/src/brep.rs) | A draft sharing every table with this body until it writes one. |
+| `Brep::into_draft` | `fn into_draft(self) -> Draft` | [brep.rs](../../crates/scx-brep/src/brep.rs) | A draft of this body that writes in place wherever the body held the only reference. |
+| `Brep::compact` | `fn compact(&self) -> (Self, IdMap)` | [brep.rs](../../crates/scx-brep/src/brep.rs) | The same body with its ids renumbered densely, keeping their order, and how. A body with no empty slot keeps every id. Never done implicitly (01 §2.2). |
+| `Brep::region` | `fn region(&self, id: RegionId) -> Option<Region<'_>>` | [brep.rs](../../crates/scx-brep/src/brep.rs) | The region `id`. |
+| `Brep::shell` | `fn shell(&self, id: ShellId) -> Option<Shell<'_>>` | [brep.rs](../../crates/scx-brep/src/brep.rs) | The shell `id`. |
+| `Brep::face` | `fn face(&self, id: FaceId) -> Option<Face<'_>>` | [brep.rs](../../crates/scx-brep/src/brep.rs) | The face `id`. |
+| `Brep::edge` | `fn edge(&self, id: EdgeId) -> Option<Edge<'_>>` | [brep.rs](../../crates/scx-brep/src/brep.rs) | The edge `id`. |
+| `Brep::vertex` | `fn vertex(&self, id: VertexId) -> Option<Vertex<'_>>` | [brep.rs](../../crates/scx-brep/src/brep.rs) | The vertex `id`. |
+| `Brep::outside` | `fn outside(&self) -> Region<'_>` | [brep.rs](../../crates/scx-brep/src/brep.rs) | The outside region: always there. |
+| `Brep::regions` | `fn regions(&self) -> impl ExactSizeIterator<Item = Region<'_>> + DoubleEndedIterator + Clone` | [brep.rs](../../crates/scx-brep/src/brep.rs) | The live regions in id order, the outside first. |
+| `Brep::shells` | `fn shells(&self) -> impl ExactSizeIterator<Item = Shell<'_>> + DoubleEndedIterator + Clone` | [brep.rs](../../crates/scx-brep/src/brep.rs) | The live shells in id order. |
+| `Brep::faces` | `fn faces(&self) -> impl ExactSizeIterator<Item = Face<'_>> + DoubleEndedIterator + Clone` | [brep.rs](../../crates/scx-brep/src/brep.rs) | The live faces in id order. |
+| `Brep::edges` | `fn edges(&self) -> impl ExactSizeIterator<Item = Edge<'_>> + DoubleEndedIterator + Clone` | [brep.rs](../../crates/scx-brep/src/brep.rs) | The live edges in id order. |
+| `Brep::vertices` | `fn vertices(&self) -> impl ExactSizeIterator<Item = Vertex<'_>> + DoubleEndedIterator + Clone` | [brep.rs](../../crates/scx-brep/src/brep.rs) | The live vertices in id order. |
+| `Brep::bounding_box` | `fn bounding_box(&self) -> Option<Extent3d>` | [brep.rs](../../crates/scx-brep/src/brep.rs) | A box holding the whole body (every face, edge and vertex, each grown by its accuracy and the resolution); `None` for an empty body or one that reaches infinity. |
+| `Brep::faces_meeting` | `fn faces_meeting(&self, b: Extent3d) -> impl ExactSizeIterator<Item = Face<'_>>` | [brep.rs](../../crates/scx-brep/src/brep.rs) | The faces whose box (`Face::bounding_box`) meets `b`, and every face with no box, in id order: every face with a point within the resolution of `b` is among them. |
+| `Brep::face_tree` | `fn face_tree(&self) -> FaceTree<'_>` | [brep.rs](../../crates/scx-brep/src/brep.rs) | The face box tree `faces_meeting` walks, read-only: for a query that descends two bodies' trees together (research 74 §48). Built on first read. |
+| `Brep::shed_cells` | `fn shed_cells(&mut self)` | [brep.rs](../../crates/scx-brep/src/brep.rs) | Empties every cell: the body cells, and the cells of each record this body alone holds. What is shed is filled again on the next read that needs it. |
+| `Brep::region_slots` | `fn region_slots(&self) -> usize` | [brep.rs](../../crates/scx-brep/src/brep.rs) | One past the highest region id ever given, the outside's included. |
+| `Brep::shell_slots` | `fn shell_slots(&self) -> usize` | [brep.rs](../../crates/scx-brep/src/brep.rs) | One past the highest shell id ever given. |
+| `Brep::face_slots` | `fn face_slots(&self) -> usize` | [brep.rs](../../crates/scx-brep/src/brep.rs) | One past the highest face id ever given: the length of a dense side table or bitset keyed by face id. |
+| `Brep::edge_slots` | `fn edge_slots(&self) -> usize` | [brep.rs](../../crates/scx-brep/src/brep.rs) | One past the highest edge id ever given. |
+| `Brep::vertex_slots` | `fn vertex_slots(&self) -> usize` | [brep.rs](../../crates/scx-brep/src/brep.rs) | One past the highest vertex id ever given. |
+| `Brep::content_hash` | `fn content_hash(&self) -> u64` | [content.rs](../../crates/scx-brep/src/content.rs) | The body's content hash (`content` module, research 84 RB5): equal for bodies with the same content, ids included, on every run and target. |
+| `Brep::same_content` | `fn same_content(&self, other: &Self) -> bool` | [content.rs](../../crates/scx-brep/src/content.rs) | Whether `other` has the same content to the bit: the same resolution, ids, topology and records (every number compared by its bits), so any operation on either gives the same result. |
+| `Brep::contract_proof` | `fn contract_proof(&self) -> Option<&ContractProof>` | [proof.rs](../../crates/scx-brep/src/proof.rs) | The proof a body contract kept about this body, if one was kept. |
+| `Brep::keep_contract_proof` | `fn keep_contract_proof(&self, proof: ContractProof) -> Result<(), ContractProof>` | [proof.rs](../../crates/scx-brep/src/proof.rs) | Keeps `proof` about this body (`Brep::contract_proof`); the first kept stays. |
+| `Brep::changed_since` | `fn changed_since(&self, base: &Self) -> Option<Since>` | [since.rs](../../crates/scx-brep/src/since.rs) | The records of this body that are new or differ from `base`'s (module doc), or `None` when the two bodies have different resolutions (every box and allowance differs). |
+| `scx_brep::Changes` | `struct Changes` | [changes.rs](../../crates/scx-brep/src/changes.rs) | What an edit changed, by kind. |
+| `Changes::made` | `fn made(body: &crate::Brep) -> Self` | [changes.rs](../../crates/scx-brep/src/changes.rs) | What building `body` from nothing changed: every live face, edge and vertex created, with no origin (a maker's or a loader's first edit of the empty body). |
+| `Changes::is_empty` | `fn is_empty(&self) -> bool` | [changes.rs](../../crates/scx-brep/src/changes.rs) | Whether the edit changed nothing. |
+| `Changes::then` | `fn then(self, next: Self, body: &Brep, operand: impl Fn(Operand) -> Operand) -> Self` | [then.rs](../../crates/scx-brep/src/changes/then.rs) | This edit and then `next`, an edit of this one's result, as one edit of the body this one started from; `body` is `next`'s result. |
+| `scx_brep::Coincidence` | `struct Coincidence<I>` | [changes.rs](../../crates/scx-brep/src/changes.rs) | An operand's entity found lying on one of the body's, which takes its place (57 §5.1). |
+| `scx_brep::Contacts` | `enum Contacts` | [proof.rs](../../crates/scx-brep/src/proof.rs) | What a body contract does with an edge of more than two fins (a body meeting itself along a line, D5), and with a vertex whose faces are in more than one piece. |
+| `scx_brep::ContractProof` | `struct ContractProof` | [proof.rs](../../crates/scx-brep/src/proof.rs) | What a body contract proved of a body: the contacts it was proved under, and an enclosure of each shell's signed volume (the true volume lies in it, and it excludes zero for every shell of a proved body). |
+| `ContractProof::new` | `const fn new(contacts: Contacts, shells: BTreeMap<ShellId, Ivl>) -> Self` | [proof.rs](../../crates/scx-brep/src/proof.rs) | The proof of a body proved under `contacts` with these shell volumes. |
+| `scx_brep::Document` | `struct Document` | [document.rs](../../crates/scx-brep/src/document.rs) | The settings bodies are finished under. |
+| `Document::with_resolution` | `const fn with_resolution(resolution: Resolution) -> Self` | [document.rs](../../crates/scx-brep/src/document.rs) | A document whose bodies are stamped with `resolution`. |
+| `Document::resolution` | `const fn resolution(&self) -> Resolution` | [document.rs](../../crates/scx-brep/src/document.rs) | The resolution. |
+| `scx_brep::Draft` | `struct Draft` | [draft.rs](../../crates/scx-brep/src/draft.rs) | A body being edited. |
+| `Draft::new` | `fn new() -> Self` | [draft.rs](../../crates/scx-brep/src/draft.rs) | An empty draft: the outside region alone. |
+| `Draft::finish` | `fn finish(self, doc: &Document) -> Result<(Brep, Changes), Box<Unfinished>>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | Checks the draft and stamps it with `doc`'s resolution, and says what the edit changed since the draft was made. |
+| `Draft::finish_unoriented` | `fn finish_unoriented(self, doc: &Document) -> Result<(Brep, Changes), Box<Unfinished>>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | `finish` without the orientation check of closed shells (`FinishCause::Orientation`): a closed shell may enclose the wrong side of its region. |
+| `Draft::add_region` | `fn add_region(&mut self, solid: bool) -> Result<RegionId, TableFull>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | Adds a region, solid or void. |
+| `Draft::add_shell` | `fn add_shell(&mut self, shell: ShellRecord) -> Result<ShellId, TableFull>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | Adds a shell. |
+| `Draft::skip` | `fn skip(&mut self, kind: EntityKind, count: u32) -> Result<(), TableFull>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | Leaves the next `count` ids of `kind` unused, as if each had been added and removed: the next add of that kind gets the id after them. |
+| `Draft::add_vertex` | `fn add_vertex(&mut self, vertex: VertexRecord) -> Result<VertexId, TableFull>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | Adds a vertex. |
+| `Draft::add_edge` | `fn add_edge(&mut self, mut edge: EdgeGeom) -> Result<EdgeId, TableFull>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | Adds an edge with no fins; `Draft::add_face` adds them. |
+| `Draft::add_edge_pending` | `fn add_edge_pending(&mut self, ends: [VertexId; 2]) -> Result<EdgeId, TableFull>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | Adds an edge from `ends[0]` to `ends[1]` whose curve comes later, from `Draft::attach_curve`. |
+| `Draft::attach_curve` | `fn attach_curve(&mut self, edge: EdgeId, curve: Curve, interval: Extent1d) -> Result<(), Absent>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | Gives `edge` its curve over `interval`, whether or not it had one. |
+| `Draft::add_face` | `fn add_face(&mut self, mut face: FaceRecord) -> Result<FaceId, TableFull>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | Adds a face, and appends a fin for each of its uses to its edge's radial order, loop by loop. Where an edge has more than two fins, the caller puts them in radial order with `Draft::adjacency_mut`. |
+| `Draft::region_mut` | `fn region_mut(&mut self, id: RegionId) -> Option<&mut RegionRecord>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | The region's record, to write. |
+| `Draft::shell_mut` | `fn shell_mut(&mut self, id: ShellId) -> Option<&mut ShellRecord>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | The shell's record, to write. |
+| `Draft::face_mut` | `fn face_mut(&mut self, id: FaceId) -> Option<&mut FaceRecord>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | The face's record, to write: the only mutable path to it. Resets its cells, and copies the record first if it is shared. |
+| `Draft::edit_face` | `fn edit_face<R>(&mut self, id: FaceId, edit: impl FnOnce(&mut FaceRecord) -> R) -> Option<R>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | Edits the face's record with `edit`, as `Draft::face_mut`, and then keeps its edges' fins in step with its uses: a use removed takes one fin of its sense off its edge, and a use added appends one. |
+| `Draft::edge_mut` | `fn edge_mut(&mut self, id: EdgeId) -> Option<&mut EdgeGeom>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | The edge's geometry part, to write. Resets its cells; no face's cell reads it. |
+| `Draft::adjacency_mut` | `fn adjacency_mut(&mut self, id: EdgeId) -> Option<&mut EdgeAdj>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | The edge's adjacency part, to write: its radial order. Resets no cell. |
+| `Draft::vertex_mut` | `fn vertex_mut(&mut self, id: VertexId) -> Option<&mut VertexRecord>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | The vertex's record, to write. Resets no cell: no record's cell reads a vertex. |
+| `Draft::remove_region` | `fn remove_region(&mut self, id: RegionId) -> Option<RegionRecord>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | Removes the region. The outside region cannot be removed: `None`. |
+| `Draft::remove_shell` | `fn remove_shell(&mut self, id: ShellId) -> Option<ShellRecord>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | Removes the shell. |
+| `Draft::remove_face` | `fn remove_face(&mut self, id: FaceId) -> Option<FaceRecord>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | Removes the face, and its fins from its edges. |
+| `Draft::remove_edge` | `fn remove_edge(&mut self, id: EdgeId) -> Option<(EdgeGeom, EdgeAdj)>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | Removes the edge, both parts. |
+| `Draft::remove_vertex` | `fn remove_vertex(&mut self, id: VertexId) -> Option<VertexRecord>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | Removes the vertex. |
+| `Draft::derive` | `fn derive<I: Tracked>(&mut self, new: I, origin: Origin) -> Result<(), LineageError>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | Records that the new entity `new` came from `origin`; an entity may have several. |
+| `Draft::coincident` | `fn coincident<I: Tracked>(&mut self, operand: Operand, entity: I, onto: I) -> Result<(), Absent>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | Records that `operand`'s `entity` lies on `onto`, which takes its place. |
+| `Draft::merge_face` | `fn merge_face(&mut self, absorbed: FaceId, survivor: FaceId) -> Option<FaceRecord>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | Merges the face `absorbed` into `survivor`: removes it, and its fins, and gives it back. |
+| `Draft::merge_edge` | `fn merge_edge(&mut self, absorbed: EdgeId, survivor: EdgeId) -> Option<(EdgeGeom, EdgeAdj)>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | Merges the edge `absorbed` into `survivor`: removes it, both parts, and gives it back. `None` when either is not live, or they are one edge. |
+| `Draft::merge_vertex` | `fn merge_vertex(&mut self, absorbed: VertexId, survivor: VertexId) -> Option<VertexRecord>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | Merges the vertex `absorbed` into `survivor`: removes it and gives it back. `None` when either is not live, or they are one vertex. |
+| `Draft::region` | `fn region(&self, id: RegionId) -> Option<Region<'_, Drafting<'_>>>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | The region `id`. |
+| `Draft::shell` | `fn shell(&self, id: ShellId) -> Option<Shell<'_, Drafting<'_>>>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | The shell `id`. |
+| `Draft::face` | `fn face(&self, id: FaceId) -> Option<Face<'_, Drafting<'_>>>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | The face `id`. |
+| `Draft::edge` | `fn edge(&self, id: EdgeId) -> Option<Edge<'_, Drafting<'_>>>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | The edge `id`. |
+| `Draft::vertex` | `fn vertex(&self, id: VertexId) -> Option<Vertex<'_, Drafting<'_>>>` | [draft.rs](../../crates/scx-brep/src/draft.rs) | The vertex `id`. |
+| `Draft::regions` | `fn regions(&self) -> impl ExactSizeIterator<Item = Region<'_, Drafting<'_>>> + DoubleEndedIterator + Clone` | [draft.rs](../../crates/scx-brep/src/draft.rs) | The live regions in id order. |
+| `Draft::shells` | `fn shells(&self) -> impl ExactSizeIterator<Item = Shell<'_, Drafting<'_>>> + DoubleEndedIterator + Clone` | [draft.rs](../../crates/scx-brep/src/draft.rs) | The live shells in id order. |
+| `Draft::faces` | `fn faces(&self) -> impl ExactSizeIterator<Item = Face<'_, Drafting<'_>>> + DoubleEndedIterator + Clone` | [draft.rs](../../crates/scx-brep/src/draft.rs) | The live faces in id order. |
+| `Draft::edges` | `fn edges(&self) -> impl ExactSizeIterator<Item = Edge<'_, Drafting<'_>>> + DoubleEndedIterator + Clone` | [draft.rs](../../crates/scx-brep/src/draft.rs) | The live edges in id order. |
+| `Draft::vertices` | `fn vertices(&self) -> impl ExactSizeIterator<Item = Vertex<'_, Drafting<'_>>> + DoubleEndedIterator + Clone` | [draft.rs](../../crates/scx-brep/src/draft.rs) | The live vertices in id order. |
+| `Draft::merge_faces_across` | `fn merge_faces_across(&mut self, edge: EdgeId, protected: &BTreeSet<EdgeId>, doc: &Document) -> Result<FaceMerge, Refusal>` | [heal.rs](../../crates/scx-brep/src/draft/heal.rs) | Merges the faces on both sides of `edge` with the pair's other twins, as the module says. |
+| `Draft::merge_faces` | `fn merge_faces(&mut self, protected: &BTreeSet<EdgeId>, doc: &Document) -> Result<Healed, Absent>` | [heal.rs](../../crates/scx-brep/src/draft/heal.rs) | Merges every pair of faces on one surface that `Draft::merge_faces_across` would, in the order of the edges between them, once through. |
+| `Draft::join_edges_at` | `fn join_edges_at(&mut self, vertex: VertexId, protected: &BTreeSet<EdgeId>) -> Result<EdgeJoin, Refusal>` | [heal.rs](../../crates/scx-brep/src/draft/heal.rs) | Joins the two edges at `vertex`, as the module says. |
+| `Draft::join_edges` | `fn join_edges(&mut self, protected: &BTreeSet<EdgeId>) -> Result<Healed, Absent>` | [heal.rs](../../crates/scx-brep/src/draft/heal.rs) | Joins every pair of edges that `Draft::join_edges_at` would, in the order of the vertices between them, once through. |
+| `Draft::heal` | `fn heal(&mut self, protected: &BTreeSet<EdgeId>, doc: &Document) -> Result<Healed, Absent>` | [heal.rs](../../crates/scx-brep/src/draft/heal.rs) | Merges faces and joins edges, again and again until neither finds more: a face merge frees the vertices its edges ended at, and an edge join can make two faces' shared edge one. |
+| `Draft::reverse_sheet` | `fn reverse_sheet(&mut self, doc: &Document) -> Result<(), ReverseError>` | [reverse.rs](../../crates/scx-brep/src/draft/reverse.rs) | Turns every face over (module docs): the surfaces reversed, the loops run the other way, the same edges. The draft's faces must all be sheet faces. |
+| `Draft::transform` | `fn transform(&mut self, a: &Affine, doc: &Document) -> Result<()>` | [transform.rs](../../crates/scx-brep/src/draft/transform.rs) | Moves the whole body by `a`, in place: every vertex, edge and face mapped by its kind's edit, the topology kept, and under a mirror each face's sides swapped and each edge's radial order reversed (module docs). |
+| `Draft::exact_loops` | `fn exact_loops(&self, surface: &Surface, loops: &[Vec<(EdgeId, Sense)>], doc: &Document) -> Result<Vec<LoopRecord>, PcurveWriteError>` | [pcurve.rs](../../crates/scx-brep/src/pcurve.rs) | The loop records of a face on `surface` whose loops run through `loops`' edges in their senses (the first loop the outer one), every use given its exact pcurve as the module says, every `bound` `None`. |
+| `Draft::exact_face_loops` | `fn exact_face_loops(&self, surface: &Surface, loops: &[Vec<(EdgeId, Sense)>], doc: &Document) -> Result<Vec<LoopRecord>, PcurveWriteError>` | [pcurve.rs](../../crates/scx-brep/src/pcurve.rs) | `Draft::exact_loops` for a face whose first loop is its outer loop: the same records, except that a first loop running clockwise in uv (seen from the front) is refused, `PcurveWriteError::Reversed`, where `exact_loops` writes it as given. |
+| `Draft::exact_loop` | `fn exact_loop(&self, surface: &Surface, uses: &[(EdgeId, Sense)], doc: &Document) -> Result<ExactLoop, PcurveWriteError>` | [pcurve.rs](../../crates/scx-brep/src/pcurve.rs) | One loop of a face on `surface` through `uses`' edges in their senses, written alone: as `Draft::exact_loops` writes it as a face's only loop, with the centre `placed` needs to set it among the face's other loops. |
+| `Draft::write_pcurves` | `fn write_pcurves(&mut self, face: FaceId, doc: &Document) -> Result<(), PcurveWriteError>` | [pcurve.rs](../../crates/scx-brep/src/pcurve.rs) | Writes every use of `face` with its exact pcurve from its edge, as `Draft::exact_loops` gives for the face's own surface, edges and senses; the uses' edges and senses, and so the fins, stay as they are. |
+| `Draft::write_pcurves_projecting` | `fn write_pcurves_projecting(&mut self, face: FaceId, doc: &Document, within: Length, budget: &mut Budget, stop: &Stop) -> Result<Vec<Projected>, PcurveWriteError>` | [pcurve.rs](../../crates/scx-brep/src/pcurve.rs) | Writes every use of `face` as `Draft::write_pcurves` does, except a use whose edge's curve has no exact pcurve on the face's surface but stands within `within` of it: that one gets the pcurve of the curve's closest-point projection onto the surface (`pcurve_of_projection`), and its bound records the certified gap the pcurve's image leaves from the curve, `\|S(p(t)) - C(t)\|` (the claim `Claim::PcurveOnSurface`, by interval search, to a width of `1/64` of the zone). |
+| `Draft::fitted_loops` | `fn fitted_loops(&self, surface: &Surface, loops: &[Vec<(EdgeId, Sense)>], given: &[Given], doc: &Document, budget: &mut Budget, stop: &Stop) -> Result<(Vec<LoopRecord>, Vec<FittedUse>), PcurveWriteError>` | [pcurve.rs](../../crates/scx-brep/src/pcurve.rs) | The loop records of a face on `surface` as `Draft::exact_loops` writes them, except a use whose edge has no exact pcurve there (what `exact_loops` refuses as `PcurveWriteError::NeedsFit`): that one gets a B-spline pcurve fitted to D10's aim (`spline_pcurve`; research 77 §FT6, BR9), and its bound records the fit's certified gap, `Certified`, or `Unproven` where the search's cap ended it first, whenever that is past the zone. |
+| `Draft::fitted_loops_alone` | `fn fitted_loops_alone(&self, surface: &Surface, loops: &[Vec<(EdgeId, Sense)>], given: &[Given], doc: &Document, budget: &mut Budget, stop: &Stop) -> Result<(Vec<ExactLoop>, Vec<FittedUse>), PcurveWriteError>` | [pcurve.rs](../../crates/scx-brep/src/pcurve.rs) | Each of `loops` written alone, as `Draft::exact_loop` writes one, except that a use with no exact pcurve is fitted as `Draft::fitted_loops` fits it; an edge used in several of the loops (a cut both pieces of a face run along) is fitted once. |
+| `Draft::write_pcurves_fitting` | `fn write_pcurves_fitting(&mut self, face: FaceId, doc: &Document, budget: &mut Budget, stop: &Stop) -> Result<Vec<FittedUse>, PcurveWriteError>` | [pcurve.rs](../../crates/scx-brep/src/pcurve.rs) | Writes every use of `face` as `Draft::fitted_loops` gives for the face's own surface, edges and senses; the uses' edges and senses stay as they are. All or nothing. |
+| `scx_brep::Drafting` | `struct Drafting<'a>` | [view.rs](../../crates/scx-brep/src/view.rs) | The stage of a draft: a reference may name nothing yet. |
+| `scx_brep::Edge` | `struct Edge<'a, S: Stage = Finished>` | [view.rs](../../crates/scx-brep/src/view.rs) | An edge: its geometry part and its adjacency part. |
+| `Edge::content_hash` | `fn content_hash(self) -> u64` | [content.rs](../../crates/scx-brep/src/content.rs) | The edge's content hash: its shape and accuracy, not its id or its ends' ids (`content` module). It finds candidates; `Edge::same_content` decides. Filled on first read. |
+| `Edge::same_content` | `fn same_content(self, other: Edge<'_, Finished>) -> bool` | [content.rs](../../crates/scx-brep/src/content.rs) | Whether `other` has the same shape and accuracy to the bit (ids not compared). |
+| `Edge::bounding_box` | `fn bounding_box(self) -> Option<Extent3d>` | [query.rs](../../crates/scx-brep/src/query.rs) | A box holding the edge, grown by its accuracy and the body's resolution (for a collapsed edge, its vertex's box); `None` for a curve that cannot be enclosed. |
+| `Edge::id` | `const fn id(self) -> EdgeId` | [view.rs](../../crates/scx-brep/src/view.rs) | The id. |
+| `Edge::geometry` | `const fn geometry(self) -> &'a EdgeGeom` | [view.rs](../../crates/scx-brep/src/view.rs) | The geometry part. |
+| `Edge::adjacency` | `const fn adjacency(self) -> &'a EdgeAdj` | [view.rs](../../crates/scx-brep/src/view.rs) | The adjacency part. |
+| `Edge::shape` | `fn shape(self) -> S::Look<&'a EdgeShape>` | [view.rs](../../crates/scx-brep/src/view.rs) | The shape: total over a finished body; `None` in a draft until the curve is attached. |
+| `Edge::ends` | `const fn ends(self) -> [VertexId; 2]` | [view.rs](../../crates/scx-brep/src/view.rs) | The start and end vertex ids. |
+| `Edge::start` | `fn start(self) -> S::Look<Vertex<'a, S>>` | [view.rs](../../crates/scx-brep/src/view.rs) | The start vertex. |
+| `Edge::end` | `fn end(self) -> S::Look<Vertex<'a, S>>` | [view.rs](../../crates/scx-brep/src/view.rs) | The end vertex. |
+| `Edge::accuracy` | `fn accuracy(self) -> Option<&'a Recorded>` | [view.rs](../../crates/scx-brep/src/view.rs) | The recorded accuracy; `None` within the body's resolution. |
+| `Edge::is_wire` | `const fn is_wire(self) -> bool` | [view.rs](../../crates/scx-brep/src/view.rs) | Whether no face uses it. |
+| `Edge::fins` | `fn fins(self) -> impl ExactSizeIterator<Item = Fin> + DoubleEndedIterator + Clone` | [view.rs](../../crates/scx-brep/src/view.rs) | The fins, in radial order. |
+| `Edge::uses` | `fn uses(self) -> impl ExactSizeIterator<Item = S::Look<Use<'a, S>>> + DoubleEndedIterator + Clone` | [view.rs](../../crates/scx-brep/src/view.rs) | The use behind each fin, in radial order: each found by scanning its face's loops. |
+| `scx_brep::EdgeAdj` | `struct EdgeAdj` | [record.rs](../../crates/scx-brep/src/record.rs) | An edge's adjacency part: its fins in radial order. A wire edge has none. A write to it resets no cell, so a merge can reorder fins without touching geometry. |
+| `scx_brep::EdgeGeom` | `struct EdgeGeom` | [record.rs](../../crates/scx-brep/src/record.rs) | An edge's geometry part: its shape, end vertices and accuracy. A write to it resets its own cells; no face's cell reads it. |
+| `EdgeGeom::new` | `fn new(shape: EdgeShape, ends: [VertexId; 2]) -> Self` | [record.rs](../../crates/scx-brep/src/record.rs) | An edge of `shape` from `ends[0]` to `ends[1]`, within the resolution. |
+| `EdgeGeom::start` | `const fn start(&self, sense: Sense) -> VertexId` | [record.rs](../../crates/scx-brep/src/record.rs) | The vertex a use in `sense` starts at. |
+| `EdgeGeom::end` | `const fn end(&self, sense: Sense) -> VertexId` | [record.rs](../../crates/scx-brep/src/record.rs) | The vertex a use in `sense` ends at. |
+| `scx_brep::EdgeId` | `` struct EdgeId (made by `id!`) `` | [id.rs](../../crates/scx-brep/src/id.rs) | An edge: its geometry part and its adjacency part share the id. |
+| `scx_brep::EdgeJoin` | `struct EdgeJoin` | [heal.rs](../../crates/scx-brep/src/draft/heal.rs) | An edge join that was made. |
+| `scx_brep::EdgeShape` | `enum EdgeShape` | [record.rs](../../crates/scx-brep/src/record.rs) | An edge's shape (63 D8): a curve over an interval, or collapsed to its vertex. |
+| `scx_brep::EdgeUse` | `struct EdgeUse` | [record.rs](../../crates/scx-brep/src/record.rs) | One pass of a face's loop along an edge: the edge, which way, and its image in the face's uv. A seam edge has two uses in one face, of opposite sense. |
+| `EdgeUse::new` | `const fn new(edge: EdgeId, sense: Sense, geom: UseGeom) -> Self` | [record.rs](../../crates/scx-brep/src/record.rs) | A use of `edge` in `sense` with image `geom`, within the resolution. |
+| `scx_brep::Entity` | `enum Entity` | [id.rs](../../crates/scx-brep/src/id.rs) | An entity of any kind, by id: what an error names. |
+| `Entity::kind` | `const fn kind(self) -> EntityKind` | [id.rs](../../crates/scx-brep/src/id.rs) | The entity's kind. |
+| `scx_brep::EntityChanges` | `struct EntityChanges<I>` | [changes.rs](../../crates/scx-brep/src/changes.rs) | What an edit did to the entities of one kind. Every list is sorted by id. |
+| `EntityChanges::is_empty` | `fn is_empty(&self) -> bool` | [changes.rs](../../crates/scx-brep/src/changes.rs) | Whether nothing of this kind changed. |
+| `EntityChanges::origins` | `fn origins(&self, id: I) -> Option<&Origins>` | [changes.rs](../../crates/scx-brep/src/changes.rs) | The origins of the new entity `id`. |
+| `EntityChanges::touch` | `fn touch(&self, id: I) -> Option<Touch>` | [changes.rs](../../crates/scx-brep/src/changes.rs) | How the kept entity `id` was touched. |
+| `EntityChanges::split_of` | `fn split_of(&self, from: I) -> Option<&Split<I>>` | [changes.rs](../../crates/scx-brep/src/changes.rs) | The split of `from`. |
+| `scx_brep::EntityKind` | `enum EntityKind` | [id.rs](../../crates/scx-brep/src/id.rs) | The kind of an entity, without its id. |
+| `EntityKind::name` | `const fn name(self) -> &'static str` | [id.rs](../../crates/scx-brep/src/id.rs) | The kind's stable name. |
+| `scx_brep::ExactLoop` | `struct ExactLoop` | [pcurve.rs](../../crates/scx-brep/src/pcurve.rs) | One loop's uses with their exact pcurves, written alone by `Draft::exact_loop`, and the centre of their starts in uv. |
+| `ExactLoop::record` | `const fn record(&self) -> &LoopRecord` | [pcurve.rs](../../crates/scx-brep/src/pcurve.rs) | The loop as written alone: a face's only loop. |
+| `ExactLoop::into_record` | `fn into_record(self) -> LoopRecord` | [pcurve.rs](../../crates/scx-brep/src/pcurve.rs) | The loop as written alone, owned. |
+| `scx_brep::Face` | `struct Face<'a, S: Stage = Finished>` | [view.rs](../../crates/scx-brep/src/view.rs) | A face. |
+| `Face::content_hash` | `fn content_hash(self) -> u64` | [content.rs](../../crates/scx-brep/src/content.rs) | The face's content hash: its surface and its uses' geometry and bounds, not its id, sides or edge ids (`content` module). It finds candidates; `Face::same_content` decides. Filled on first read. |
+| `Face::same_content` | `fn same_content(self, other: Face<'_, Finished>) -> bool` | [content.rs](../../crates/scx-brep/src/content.rs) | Whether `other` has the same surface and uses' geometry and bounds to the bit, in the same order (ids not compared). |
+| `Face::uv_box` | `fn uv_box(self) -> Option<Extent2d>` | [query.rs](../../crates/scx-brep/src/query.rs) | A box holding the face's region in uv: the hull of its loops when it has an outer loop, one window of its surface's domain when it is holes in the whole domain, and `None` when that is unbounded or a pcurve cannot be enclosed. |
+| `Face::uv_extent` | `fn uv_extent(self) -> Option<Extent2d>` | [query.rs](../../crates/scx-brep/src/query.rs) | The extent the face's region actually reaches in uv: `FaceRecord::uv_extent`. |
+| `Face::is_region_proved` | `fn is_region_proved(self) -> bool` | [query.rs](../../crates/scx-brep/src/query.rs) | Whether the face's region is proved: its loops' signed area (enclosed, refined until its sign shows) decides which side of them the face lies on. |
+| `Face::contains_uv` | `fn contains_uv(self, p: Point2) -> Option<UvSide>` | [query.rs](../../crates/scx-brep/src/query.rs) | Where `p` lies against the face's region in uv: inside, outside, or near the boundary, as the pcurves' enclosures prove. |
+| `Face::side_of_cell` | `fn side_of_cell(self, cell: Extent2d) -> Option<UvSide>` | [query.rs](../../crates/scx-brep/src/query.rs) | Where the whole of the uv box `cell` lies against the face's region: `UvSide::Outside` or `UvSide::Inside` only when no piece of the boundary can reach the cell and the pcurves' enclosures show the side, else `UvSide::Near` (the cell may meet the boundary); `None` when they cannot tell (see `Face::contains_uv`). |
+| `Face::accuracy` | `fn accuracy(self) -> Option<Accuracy>` | [query.rs](../../crates/scx-brep/src/query.rs) | The face's accuracy: the largest recorded bound of its uses, its edges and their end vertices; `None` when all are within the body's resolution. Derived on each read, in time linear in its uses. |
+| `Face::bounding_box` | `fn bounding_box(self) -> Option<Extent3d>` | [query.rs](../../crates/scx-brep/src/query.rs) | A box holding the face, grown by its accuracy and the body's resolution; `None` for a face that reaches infinity or cannot be enclosed. |
+| `Face::id` | `const fn id(self) -> FaceId` | [view.rs](../../crates/scx-brep/src/view.rs) | The id. |
+| `Face::record` | `const fn record(self) -> &'a FaceRecord` | [view.rs](../../crates/scx-brep/src/view.rs) | The record. |
+| `Face::surface` | `const fn surface(self) -> &'a Surface` | [view.rs](../../crates/scx-brep/src/view.rs) | The surface. |
+| `Face::shell` | `fn shell(self, side: FaceSide) -> S::Look<Shell<'a, S>>` | [view.rs](../../crates/scx-brep/src/view.rs) | The shell on `side`. |
+| `Face::loops` | `fn loops(self) -> impl ExactSizeIterator<Item = Loop<'a, S>> + DoubleEndedIterator + Clone` | [view.rs](../../crates/scx-brep/src/view.rs) | The loops, outer first. |
+| `Face::uses` | `fn uses(self) -> impl DoubleEndedIterator<Item = Use<'a, S>> + Clone` | [view.rs](../../crates/scx-brep/src/view.rs) | Every use of every loop, loop by loop. |
+| `scx_brep::FaceId` | `` struct FaceId (made by `id!`) `` | [id.rs](../../crates/scx-brep/src/id.rs) | A face. |
+| `scx_brep::FaceMerge` | `struct FaceMerge` | [heal.rs](../../crates/scx-brep/src/draft/heal.rs) | A face merge that was made. |
+| `scx_brep::FaceNode` | `struct FaceNode<'a>` | [body.rs](../../crates/scx-brep/src/body.rs) | A node of a `FaceTree`: a box holding every face box under it. |
+| `FaceNode::bounding_box` | `const fn bounding_box(&self) -> Extent3d` | [body.rs](../../crates/scx-brep/src/body.rs) | The box holding every face box under this node. |
+| `FaceNode::children` | `fn children(&self) -> Option<[FaceNode<'a>; 2]>` | [body.rs](../../crates/scx-brep/src/body.rs) | The two children, `None` for a leaf. |
+| `FaceNode::faces` | `fn faces(&self) -> &'a [(FaceId, Extent3d)]` | [body.rs](../../crates/scx-brep/src/body.rs) | The faces under this node with their boxes, in tree order. |
+| `scx_brep::FaceRecord` | `struct FaceRecord` | [record.rs](../../crates/scx-brep/src/record.rs) | A face: its surface, the shell on each side, and its loops. |
+| `FaceRecord::is_bounded_region` | `fn is_bounded_region(&self) -> Option<bool>` | [query.rs](../../crates/scx-brep/src/query.rs) | Whether the loops bound the region from outside, proved: `Some(true)` when their signed area in uv is positive (the outer loop runs counter-clockwise about the natural normal, the region is the inside), `Some(false)` when it is negative or there are no loops (the region is holes in the whole domain), and `None` when the sign does not show. |
+| `FaceRecord::uv_extent` | `fn uv_extent(&self) -> Option<Extent2d>` | [query.rs](../../crates/scx-brep/src/query.rs) | The extent the face's region actually reaches in uv, where its loops bound it from outside: the box of its loops' points and pcurves, each side a coordinate of a point on them, within a tolerance of `1e-12` times the uv box's largest coordinate (at least 1) of the true extreme (`Curve2::extent_over`: closed form for lines, circles and ellipses, a certified search otherwise). |
+| `FaceRecord::new` | `fn new(surface: Surface, sides: [ShellId; 2], loops: Vec<LoopRecord>) -> Self` | [record.rs](../../crates/scx-brep/src/record.rs) | A face on `surface` with `sides` (front, back) and `loops`. |
+| `FaceRecord::side` | `const fn side(&self, side: FaceSide) -> ShellId` | [record.rs](../../crates/scx-brep/src/record.rs) | The shell on `side`. |
+| `scx_brep::FaceSide` | `enum FaceSide` | [record.rs](../../crates/scx-brep/src/record.rs) | Which side of a face: the front is the side its surface's natural normal points into. |
+| `FaceSide::other` | `const fn other(self) -> Self` | [record.rs](../../crates/scx-brep/src/record.rs) | The other side. |
+| `FaceSide::BOTH` | `const BOTH: [Self; 2]` | [record.rs](../../crates/scx-brep/src/record.rs) | Both sides, front first: the order of `FaceRecord::sides`. |
+| `scx_brep::FaceTree` | `struct FaceTree<'a>` | [body.rs](../../crates/scx-brep/src/body.rs) | A finished body's face box tree, read-only (`Brep::face_tree`): the bounded faces' boxes (each `Face::bounding_box`) under a binary tree of boxes, at most four faces to a leaf, and the faces with no box beside it. |
+| `FaceTree::root` | `fn root(&self) -> Option<FaceNode<'a>>` | [body.rs](../../crates/scx-brep/src/body.rs) | The root, `None` when no face has a box. |
+| `FaceTree::unboxed` | `fn unboxed(&self) -> &'a [FaceId]` | [body.rs](../../crates/scx-brep/src/body.rs) | The faces with no box (unbounded, or not enclosed), in id order. |
+| `scx_brep::Fin` | `struct Fin` | [record.rs](../../crates/scx-brep/src/record.rs) | One face's pass through an edge, in the edge's radial order: the face and the sense of its use. A seam lists its face twice, once per sense. |
+| `Fin::new` | `const fn new(face: FaceId, sense: Sense) -> Self` | [record.rs](../../crates/scx-brep/src/record.rs) | The pass of `face`'s use in `sense`. |
+| `scx_brep::Finished` | `struct Finished` | [view.rs](../../crates/scx-brep/src/view.rs) | The stage of a finished body: every reference resolves. |
+| `scx_brep::FittedUse` | `struct FittedUse` | [pcurve.rs](../../crates/scx-brep/src/pcurve.rs) | An edge the fitting writer fitted (`Draft::fitted_loops`), once however many uses it has on the face. |
+| `scx_brep::Given` | `struct Given` | [pcurve.rs](../../crates/scx-brep/src/pcurve.rs) | A use's pcurve its caller already holds (`Draft::fitted_loops`): the operand's own pcurve of a boundary piece, or the pcurve the general intersector traced and certified beside a section's 3D curve, on the same parameter (`BO23c`). |
+| `scx_brep::Healed` | `struct Healed` | [heal.rs](../../crates/scx-brep/src/draft/heal.rs) | What a batch merge or join, or `Draft::heal`, did. |
+| `scx_brep::IdMap` | `struct IdMap` | [id.rs](../../crates/scx-brep/src/id.rs) | How `Brep::compact` renumbered: each old id's new id, `None` for an old id that named no live entity. |
+| `IdMap::renumber` | `fn renumber<I: Tracked, T>(&self, table: BTreeMap<I, T>) -> BTreeMap<I, T>` | [changes.rs](../../crates/scx-brep/src/changes.rs) | An application table keyed by old ids, keyed by the new: what lineage across `Brep::compact` needs, after `carry` across the edit. |
+| `IdMap::region` | `fn region(&self, old: RegionId) -> Option<RegionId>` | [id.rs](../../crates/scx-brep/src/id.rs) | The new id of region `old`. |
+| `IdMap::shell` | `fn shell(&self, old: ShellId) -> Option<ShellId>` | [id.rs](../../crates/scx-brep/src/id.rs) | The new id of shell `old`. |
+| `IdMap::face` | `fn face(&self, old: FaceId) -> Option<FaceId>` | [id.rs](../../crates/scx-brep/src/id.rs) | The new id of face `old`. |
+| `IdMap::edge` | `fn edge(&self, old: EdgeId) -> Option<EdgeId>` | [id.rs](../../crates/scx-brep/src/id.rs) | The new id of edge `old`. |
+| `IdMap::vertex` | `fn vertex(&self, old: VertexId) -> Option<VertexId>` | [id.rs](../../crates/scx-brep/src/id.rs) | The new id of vertex `old`. |
+| `IdMap::is_identity` | `fn is_identity(&self) -> bool` | [id.rs](../../crates/scx-brep/src/id.rs) | Whether every old id kept its number. |
+| `scx_brep::Left` | `struct Left` | [heal.rs](../../crates/scx-brep/src/draft/heal.rs) | A near miss: faces on one surface or edges on one curve that were left, and why. |
+| `scx_brep::Loop` | `struct Loop<'a, S: Stage = Finished>` | [view.rs](../../crates/scx-brep/src/view.rs) | A loop of a face. |
+| `Loop::face` | `const fn face(self) -> Face<'a, S>` | [view.rs](../../crates/scx-brep/src/view.rs) | Its face. |
+| `Loop::index` | `const fn index(self) -> usize` | [view.rs](../../crates/scx-brep/src/view.rs) | Its position in the face's loops: 0 is the outer loop when there is one. |
+| `Loop::record` | `const fn record(self) -> &'a LoopRecord` | [view.rs](../../crates/scx-brep/src/view.rs) | The record. |
+| `Loop::len` | `const fn len(self) -> usize` | [view.rs](../../crates/scx-brep/src/view.rs) | How many uses. |
+| `Loop::is_empty` | `const fn is_empty(self) -> bool` | [view.rs](../../crates/scx-brep/src/view.rs) | Whether it has no use (never, in a finished body). |
+| `Loop::uses` | `fn uses(self) -> impl ExactSizeIterator<Item = Use<'a, S>> + DoubleEndedIterator + Clone` | [view.rs](../../crates/scx-brep/src/view.rs) | The uses, in loop order. |
+| `scx_brep::LoopRecord` | `struct LoopRecord` | [record.rs](../../crates/scx-brep/src/record.rs) | A loop: a closed cycle of uses, each ending where the next starts. |
+| `LoopRecord::new` | `const fn new(uses: Vec<EdgeUse>) -> Self` | [record.rs](../../crates/scx-brep/src/record.rs) | A loop of `uses`. |
+| `scx_brep::Merge` | `struct Merge<I>` | [changes.rs](../../crates/scx-brep/src/changes.rs) | Entities merged into one that keeps its id (57 §5.1). |
+| `scx_brep::Operand` | `struct Operand` | [changes.rs](../../crates/scx-brep/src/changes.rs) | One of the operation's operands, by its place in the operation's own list of them. A boolean's tool is commonly `Operand::from_raw(1)`, the body edited being operand 0. |
+| `Operand::from_raw` | `const fn from_raw(raw: u32) -> Self` | [changes.rs](../../crates/scx-brep/src/changes.rs) | The operand numbered `raw`. |
+| `Operand::raw` | `const fn raw(self) -> u32` | [changes.rs](../../crates/scx-brep/src/changes.rs) | Its number. |
+| `Operand::index` | `const fn index(self) -> usize` | [changes.rs](../../crates/scx-brep/src/changes.rs) | Its number as an index into the operation's list. |
+| `scx_brep::Origin` | `enum Origin` | [changes.rs](../../crates/scx-brep/src/changes.rs) | Where a new entity came from. The ids are the edited body's as it was before the edit, except in `Operand`, which names an entity of another body the operation took. |
+| `Origin::part_of` | `const fn part_of(self) -> Option<Entity>` | [changes.rs](../../crates/scx-brep/src/changes.rs) | The edited body's entity this origin names as a part of it: `Face`, `Edge` and `Vertex`. |
+| `Origin::of` | `const fn of(entity: Entity) -> Option<Self>` | [changes.rs](../../crates/scx-brep/src/changes.rs) | `entity` of the edited body as an origin. |
+| `scx_brep::Origins` | `struct Origins` | [changes.rs](../../crates/scx-brep/src/changes.rs) | A new entity's origins: sorted, without repeats, never empty. `[Free]` when nothing was declared; `Free` never stands beside another origin. |
+| `Origins::new` | `fn new(list: Vec<Origin>) -> Self` | [changes.rs](../../crates/scx-brep/src/changes.rs) | From `list` in any order: sorted, deduplicated, `Free` dropped beside others. A record reader checks that `as_slice` gives back what it read, to refuse a non-canonical list. |
+| `Origins::as_slice` | `fn as_slice(&self) -> &[Origin]` | [changes.rs](../../crates/scx-brep/src/changes.rs) | The origins in order. |
+| `Origins::iter` | `fn iter(&self) -> core::slice::Iter<'_, Origin>` | [changes.rs](../../crates/scx-brep/src/changes.rs) | The origins in order. |
+| `Origins::contains` | `fn contains(&self, origin: Origin) -> bool` | [changes.rs](../../crates/scx-brep/src/changes.rs) | Whether `origin` is one of them. |
+| `scx_brep::Projected` | `struct Projected` | [pcurve.rs](../../crates/scx-brep/src/pcurve.rs) | A use `Draft::write_pcurves_projecting` gave its curve's projection, with the certified gap its pcurve's image leaves from the curve (mm); its upper end is the use's recorded bound. |
+| `scx_brep::Region` | `struct Region<'a, S: Stage = Finished>` | [view.rs](../../crates/scx-brep/src/view.rs) | A region. |
+| `Region::id` | `const fn id(self) -> RegionId` | [view.rs](../../crates/scx-brep/src/view.rs) | The id. |
+| `Region::record` | `const fn record(self) -> &'a RegionRecord` | [view.rs](../../crates/scx-brep/src/view.rs) | The record. |
+| `Region::is_solid` | `const fn is_solid(self) -> bool` | [view.rs](../../crates/scx-brep/src/view.rs) | Whether it is material. |
+| `Region::is_outside` | `fn is_outside(self) -> bool` | [view.rs](../../crates/scx-brep/src/view.rs) | Whether it is the infinite region outside everything. |
+| `Region::shells` | `fn shells(self) -> impl DoubleEndedIterator<Item = Shell<'a, S>> + Clone` | [view.rs](../../crates/scx-brep/src/view.rs) | The shells that bound it, in id order. Over a draft, scans the shell table. |
+| `scx_brep::RegionId` | `` struct RegionId (made by `id!`) `` | [id.rs](../../crates/scx-brep/src/id.rs) | A region: a volume. `RegionId::OUTSIDE` is the infinite region outside everything. |
+| `RegionId::OUTSIDE` | `const OUTSIDE: Self` | [id.rs](../../crates/scx-brep/src/id.rs) | The infinite region outside everything: slot 0 of every body (01 §2.1). |
+| `scx_brep::RegionRecord` | `struct RegionRecord` | [record.rs](../../crates/scx-brep/src/record.rs) | A region: a volume, solid or void. `RegionId::OUTSIDE` is never solid. |
+| `RegionRecord::new` | `const fn new(solid: bool) -> Self` | [record.rs](../../crates/scx-brep/src/record.rs) | A region, solid or void. |
+| `scx_brep::Shell` | `struct Shell<'a, S: Stage = Finished>` | [view.rs](../../crates/scx-brep/src/view.rs) | A shell. |
+| `Shell::id` | `const fn id(self) -> ShellId` | [view.rs](../../crates/scx-brep/src/view.rs) | The id. |
+| `Shell::record` | `const fn record(self) -> &'a ShellRecord` | [view.rs](../../crates/scx-brep/src/view.rs) | The record. |
+| `Shell::region` | `fn region(self) -> S::Look<Region<'a, S>>` | [view.rs](../../crates/scx-brep/src/view.rs) | The region it bounds. |
+| `Shell::faces` | `fn faces(self) -> impl DoubleEndedIterator<Item = (Face<'a, S>, FaceSide)> + Clone` | [view.rs](../../crates/scx-brep/src/view.rs) | Its face sides, in face id order, front before back: a face with both sides in this shell (a sheet) comes twice. Over a draft, scans the face table. |
+| `Shell::wires` | `fn wires(self) -> impl ExactSizeIterator<Item = S::Look<Edge<'a, S>>> + DoubleEndedIterator + Clone` | [view.rs](../../crates/scx-brep/src/view.rs) | Its wire edges, in the record's order. |
+| `Shell::lone_vertices` | `fn lone_vertices(self) -> impl ExactSizeIterator<Item = S::Look<Vertex<'a, S>>> + DoubleEndedIterator + Clone` | [view.rs](../../crates/scx-brep/src/view.rs) | Its lone vertices, in the record's order. |
+| `scx_brep::ShellId` | `` struct ShellId (made by `id!`) `` | [id.rs](../../crates/scx-brep/src/id.rs) | A shell: a connected set of face sides, wire edges and lone vertices bounding one region. |
+| `scx_brep::ShellRecord` | `struct ShellRecord` | [record.rs](../../crates/scx-brep/src/record.rs) | A shell: the region it bounds, its wire edges and its lone vertices. |
+| `ShellRecord::new` | `const fn new(region: RegionId) -> Self` | [record.rs](../../crates/scx-brep/src/record.rs) | A shell bounding `region`, with no wires or lone vertices. |
+| `scx_brep::Since` | `struct Since` | [since.rs](../../crates/scx-brep/src/since.rs) | The records of a body that are new or differ from a base's (`Brep::changed_since`), each list in id order. |
+| `Since::is_empty` | `fn is_empty(&self) -> bool` | [since.rs](../../crates/scx-brep/src/since.rs) | Whether nothing differs. |
+| `scx_brep::Split` | `struct Split<I>` | [changes.rs](../../crates/scx-brep/src/changes.rs) | An entity cut into pieces. |
+| `scx_brep::Touch` | `enum Touch` | [changes.rs](../../crates/scx-brep/src/changes.rs) | How a kept entity's record changed. |
+| `scx_brep::Use` | `struct Use<'a, S: Stage = Finished>` | [view.rs](../../crates/scx-brep/src/view.rs) | One use of an edge in a face's loop. |
+| `Use::lp` | `const fn lp(self) -> Loop<'a, S>` | [view.rs](../../crates/scx-brep/src/view.rs) | Its loop. |
+| `Use::face` | `const fn face(self) -> Face<'a, S>` | [view.rs](../../crates/scx-brep/src/view.rs) | Its face. |
+| `Use::position` | `const fn position(self) -> usize` | [view.rs](../../crates/scx-brep/src/view.rs) | Its position in the loop. |
+| `Use::record` | `const fn record(self) -> &'a EdgeUse` | [view.rs](../../crates/scx-brep/src/view.rs) | The record. |
+| `Use::sense` | `const fn sense(self) -> Sense` | [view.rs](../../crates/scx-brep/src/view.rs) | Whether the loop runs with the edge or against it. |
+| `Use::geom` | `const fn geom(self) -> &'a UseGeom` | [view.rs](../../crates/scx-brep/src/view.rs) | The image in the face's uv. |
+| `Use::bound` | `fn bound(self) -> Option<&'a Recorded>` | [view.rs](../../crates/scx-brep/src/view.rs) | The pcurve's recorded bound; `None` within the body's resolution. |
+| `Use::fin` | `const fn fin(self) -> Fin` | [view.rs](../../crates/scx-brep/src/view.rs) | Its fin in the edge's radial order. |
+| `Use::edge` | `fn edge(self) -> S::Look<Edge<'a, S>>` | [view.rs](../../crates/scx-brep/src/view.rs) | The edge. |
+| `Use::start` | `fn start(self) -> S::Look<Vertex<'a, S>>` | [view.rs](../../crates/scx-brep/src/view.rs) | The vertex the use starts at, in its own sense. |
+| `Use::end` | `fn end(self) -> S::Look<Vertex<'a, S>>` | [view.rs](../../crates/scx-brep/src/view.rs) | The vertex the use ends at, in its own sense. |
+| `Use::next` | `fn next(self) -> Self` | [view.rs](../../crates/scx-brep/src/view.rs) | The next use round the loop. |
+| `Use::prev` | `fn prev(self) -> Self` | [view.rs](../../crates/scx-brep/src/view.rs) | The previous use round the loop. |
+| `scx_brep::UseGeom` | `enum UseGeom` | [record.rs](../../crates/scx-brep/src/record.rs) | A use's image in its face's uv. |
+| `scx_brep::UvSide` | `enum UvSide` | [boundary.rs](../../crates/scx-brep/src/boundary.rs) | Where a uv point lies against a face's region, as far as the enclosures prove. |
+| `scx_brep::Vertex` | `struct Vertex<'a, S: Stage = Finished>` | [view.rs](../../crates/scx-brep/src/view.rs) | A vertex. |
+| `Vertex::id` | `const fn id(self) -> VertexId` | [view.rs](../../crates/scx-brep/src/view.rs) | The id. |
+| `Vertex::record` | `const fn record(self) -> &'a VertexRecord` | [view.rs](../../crates/scx-brep/src/view.rs) | The record. |
+| `Vertex::point` | `const fn point(self) -> Point3` | [view.rs](../../crates/scx-brep/src/view.rs) | The point. |
+| `Vertex::accuracy` | `fn accuracy(self) -> Option<&'a Recorded>` | [view.rs](../../crates/scx-brep/src/view.rs) | The recorded accuracy; `None` within the body's resolution. |
+| `Vertex::edges` | `fn edges(self) -> impl DoubleEndedIterator<Item = Edge<'a, S>> + Clone` | [view.rs](../../crates/scx-brep/src/view.rs) | The edges that start or end here, each once, in id order. Over a draft, scans the edge table. |
+| `scx_brep::VertexId` | `` struct VertexId (made by `id!`) `` | [id.rs](../../crates/scx-brep/src/id.rs) | A vertex. |
+| `scx_brep::VertexRecord` | `struct VertexRecord` | [record.rs](../../crates/scx-brep/src/record.rs) | A vertex: its point and accuracy. A write to it resets no cell. |
+| `VertexRecord::new` | `const fn new(point: Point3) -> Self` | [record.rs](../../crates/scx-brep/src/record.rs) | A vertex at `point`, within the resolution. |
+| `scx_brep::Why` | `enum Why` | [heal.rs](../../crates/scx-brep/src/draft/heal.rs) | Why two faces on one surface, or two edges on one curve, were left as they are. |
+| `scx_brep::op::Cx` | `struct Cx<'a>` | [op.rs](../../crates/scx-brep/src/op.rs) | What an operation reads besides its bodies. A plain bundle: split it by its fields. |
+| `Cx::new` | `fn new(doc: &'a Document, settings: &'a Settings, scratch: &'a mut Scratch, stop: &'a Stop, trace: &'a dyn Trace) -> Self` | [op.rs](../../crates/scx-brep/src/op.rs) | A context over the given pieces. |
+| `Cx::budget` | `const fn budget(&self) -> Budget` | [op.rs](../../crates/scx-brep/src/op.rs) | A fresh budget of the settings' limit, for one operation. |
+| `scx_brep::op::Done` | `struct Done<C>` | [op.rs](../../crates/scx-brep/src/op.rs) | A finished operation. |
+| `Done::new` | `const fn new(body: Brep, changes: Changes, report: Report<C>) -> Self` | [op.rs](../../crates/scx-brep/src/op.rs) | A finished operation. |
+| `scx_brep::op::Event` | `enum Event` | [op.rs](../../crates/scx-brep/src/op.rs) | An event an operation reports. A sink receives values and returns nothing, so it cannot change a result. |
+| `scx_brep::op::Hit` | `struct Hit<V>` | [op.rs](../../crates/scx-brep/src/op.rs) | A kept answer, given up only by charging its recorded work (`Hit::charge`). |
+| `Hit::work` | `const fn work(&self) -> u64` | [op.rs](../../crates/scx-brep/src/op.rs) | The work the entry's fill charged. |
+| `Hit::charge` | `fn charge<E>(self, charge: impl FnOnce(u64) -> Result<(), E>) -> Result<V, E>` | [op.rs](../../crates/scx-brep/src/op.rs) | Charges the recorded work with `charge` (the caller's budget, with its stop check and any allowance) and then gives the answer. |
+| `scx_brep::op::Limits` | `struct Limits` | [op.rs](../../crates/scx-brep/src/op.rs) | How much a `Scratch` keeps between passes (`Scratch::end_pass`). |
+| `Limits::DEFAULT` | `const DEFAULT: Self` | [op.rs](../../crates/scx-brep/src/op.rs) | Eight idle passes and 256 MiB: an edit session's recent rebuilds, well inside a desktop's memory. |
+| `scx_brep::op::Memo` | `enum Memo<K, V>` | [op.rs](../../crates/scx-brep/src/op.rs) | What `Scratch::memo` found. |
+| `scx_brep::op::Miss` | `struct Miss<K, V>` | [op.rs](../../crates/scx-brep/src/op.rs) | A lookup that found no equal input: it holds the key and the input until the answer is kept. |
+| `Miss::input` | `const fn input(&self) -> &K` | [op.rs](../../crates/scx-brep/src/op.rs) | The input looked up. |
+| `Miss::keep` | `fn keep(self, scratch: &mut Scratch, value: V, work: u64)` | [op.rs](../../crates/scx-brep/src/op.rs) | Keeps `value`, computed from the input with `work` units charged, replacing any entry of the same type under the same key (a collision). |
+| `scx_brep::op::NoTrace` | `struct NoTrace` | [op.rs](../../crates/scx-brep/src/op.rs) | The sink that drops every event. |
+| `scx_brep::op::Raise` | `struct Raise` | [op.rs](../../crates/scx-brep/src/op.rs) | An entity whose accuracy grew. Lost accuracy is never a failure (01 §5.2). |
+| `scx_brep::op::Report` | `struct Report<C>` | [op.rs](../../crates/scx-brep/src/op.rs) | What an operation says about its result besides the body. |
+| `Report::empty` | `const fn empty(work: u64) -> Self` | [op.rs](../../crates/scx-brep/src/op.rs) | A report of `work` units with nothing to say. |
+| `Report::new` | `fn new(mut warnings: Vec<Warning>, mut skipped: Vec<Skipped<C>>, mut raised: Vec<Raise>, work: u64) -> Self` | [op.rs](../../crates/scx-brep/src/op.rs) | A report of the given parts in canonical order: whatever order they were found in. Equal keys keep their given order. |
+| `Report::is_clean` | `fn is_clean(&self) -> bool` | [op.rs](../../crates/scx-brep/src/op.rs) | Whether the operation had nothing to report besides its work. |
+| `scx_brep::op::Scratch` | `struct Scratch` | [op.rs](../../crates/scx-brep/src/op.rs) | A memo of work that outlives one call (research 84 §3.1, RB2, RB3). Entries are keyed by their type and a caller's key word, held in key order. |
+| `Scratch::new` | `fn new() -> Self` | [op.rs](../../crates/scx-brep/src/op.rs) | An empty memo under `Limits::DEFAULT`. |
+| `Scratch::with_limits` | `const fn with_limits(limits: Limits) -> Self` | [op.rs](../../crates/scx-brep/src/op.rs) | An empty memo under `limits`. |
+| `Scratch::memo` | `fn memo<K, V>(&mut self, key: u64, input: K) -> Memo<K, V>` | [op.rs](../../crates/scx-brep/src/op.rs) | The answer kept for `input` under `key`, or a `Miss` to keep one. |
+| `Scratch::end_pass` | `fn end_pass(&mut self) -> Trimmed` | [op.rs](../../crates/scx-brep/src/op.rs) | Ends a pass (a rebuild): drops the entries idle for `Limits::idle_passes` passes, then the least recently used, ties in key order (the key word, then the entry's type name), until the kept bytes are at most `Limits::byte_cap`. |
+| `Scratch::limits` | `const fn limits(&self) -> Limits` | [op.rs](../../crates/scx-brep/src/op.rs) | The limits. |
+| `Scratch::len` | `fn len(&self) -> usize` | [op.rs](../../crates/scx-brep/src/op.rs) | The number of entries. |
+| `Scratch::is_empty` | `fn is_empty(&self) -> bool` | [op.rs](../../crates/scx-brep/src/op.rs) | Whether there are no entries. |
+| `Scratch::bytes` | `const fn bytes(&self) -> usize` | [op.rs](../../crates/scx-brep/src/op.rs) | The kept entries' bytes: each entry's size plus its input's and answer's `Weigh::heap_bytes`. |
+| `Scratch::passes` | `const fn passes(&self) -> u64` | [op.rs](../../crates/scx-brep/src/op.rs) | Passes ended so far. |
+| `scx_brep::op::Settings` | `struct Settings` | [op.rs](../../crates/scx-brep/src/op.rs) | The choices that may change an answer. Each is part of every memo key its answer feeds. |
+| `Settings::new` | `const fn new() -> Self` | [op.rs](../../crates/scx-brep/src/op.rs) | The default seed and an unlimited budget. |
+| `Settings::with_seed` | `const fn with_seed(mut self, seed: u64) -> Self` | [op.rs](../../crates/scx-brep/src/op.rs) | These settings with `seed`. |
+| `Settings::with_budget` | `const fn with_budget(mut self, limit: u64) -> Self` | [op.rs](../../crates/scx-brep/src/op.rs) | These settings with a budget of `limit` units. |
+| `Settings::budget` | `const fn budget(&self) -> Budget` | [op.rs](../../crates/scx-brep/src/op.rs) | A fresh budget of the limit. |
+| `Settings::rng` | `fn rng(&self, op: u64, entity: u64) -> Rng` | [op.rs](../../crates/scx-brep/src/op.rs) | The generator for operation `op` on entity word `entity`: fixed by the seed and the two words, never by the order of other draws. |
+| `scx_brep::op::Skipped` | `struct Skipped<C>` | [op.rs](../../crates/scx-brep/src/op.rs) | An item an operation dropped, in a mode that skips failed items. |
+| `scx_brep::op::Trimmed` | `struct Trimmed` | [op.rs](../../crates/scx-brep/src/op.rs) | What `Scratch::end_pass` dropped. |
+| `scx_brep::op::Warning` | `struct Warning` | [op.rs](../../crates/scx-brep/src/op.rs) | A result that is right but the caller may want to know of. |
+| `scx_brep::op::WarningKind` | `enum WarningKind` | [op.rs](../../crates/scx-brep/src/op.rs) | What a `Warning` says. |
 
 ### Traits
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_brep::Carry` | `trait Carry<T>` | [changes.rs:408](../../crates/scx-brep/src/changes.rs#L408) | An application's rule for its data at each change: what the entity named ends up holding, `None` for nothing. |
-| `Carry::split` | `fn split(&self, from: &T) -> Option<T>` | [changes.rs:411](../../crates/scx-brep/src/changes.rs#L411) | What a piece of an entity holding `from` holds. Every piece of a split gets it, the piece that kept the id too. |
-| `Carry::merge` | `fn merge(&self, values: &[&T]) -> Option<T>` | [changes.rs:416](../../crates/scx-brep/src/changes.rs#L416) | What a merge of entities holding `values` holds: the survivor's first when it held one, then the absorbed entities' in id order. |
-| `Carry::coincident` | `fn coincident(&self, onto: Option<&T>, from: &T) -> Option<T>` | [changes.rs:420](../../crates/scx-brep/src/changes.rs#L420) | What `onto`, holding `onto` (if anything), holds after an operand's entity holding `from` is found lying on it. |
-| `Carry::offset` | `fn offset(&self, from: &T) -> Option<T>` | [changes.rs:424](../../crates/scx-brep/src/changes.rs#L424) | What an offset of an entity holding `from` holds: a copy beside it, not a piece of it (a temporary mark is not copied, a shared reference is). |
-| `scx_brep::Stage` | `trait Stage: Copy + sealed::Sealed` | [view.rs:45](../../crates/scx-brep/src/view.rs#L45) | Whether the body under a view is finished or a draft; sealed. |
-| `Stage::Look` | `type Look` | [view.rs:48](../../crates/scx-brep/src/view.rs#L48) | What a reference across records answers: `T` over a finished body, `Option<T>` over a draft. |
-| `scx_brep::Tracked` | `trait Tracked: Copy + Ord + fmt::Debug + Send + Sync + Into<Entity> + sealed::Sealed + 'static` | [changes.rs:356](../../crates/scx-brep/src/changes.rs#L356) | The id of a kind `Changes` reports: `FaceId`, `EdgeId` or `VertexId`. |
-| `Tracked::of` | `fn of(entity: Entity) -> Option<Self>` | [changes.rs:360](../../crates/scx-brep/src/changes.rs#L360) | `entity` if it is of this kind. |
-| `Tracked::origin` | `fn origin(self) -> Origin` | [changes.rs:363](../../crates/scx-brep/src/changes.rs#L363) | The id as an origin of a new entity. |
-| `Tracked::renumbered` | `fn renumbered(self, map: &IdMap) -> Option<Self>` | [changes.rs:366](../../crates/scx-brep/src/changes.rs#L366) | The id after `map`'s renumbering: `None` for one it dropped. |
-| `scx_brep::op::Trace` | `trait Trace: Sync` | [op.rs:475](../../crates/scx-brep/src/op.rs#L475) | A sink for progress and diagnostics. |
-| `Trace::event` | `fn event(&self, event: Event)` | [op.rs:477](../../crates/scx-brep/src/op.rs#L477) | Receives one event. |
-| `scx_brep::op::Weigh` | `trait Weigh` | [op.rs:200](../../crates/scx-brep/src/op.rs#L200) | The heap bytes a memo input or answer owns beyond its own size, for the byte cap (`Limits::byte_cap`). |
-| `Weigh::heap_bytes` | `fn heap_bytes(&self) -> usize` | [op.rs:202](../../crates/scx-brep/src/op.rs#L202) | Bytes owned on the heap. |
+| `scx_brep::Carry` | `trait Carry<T>` | [changes.rs](../../crates/scx-brep/src/changes.rs) | An application's rule for its data at each change: what the entity named ends up holding, `None` for nothing. |
+| `Carry::split` | `fn split(&self, from: &T) -> Option<T>` | [changes.rs](../../crates/scx-brep/src/changes.rs) | What a piece of an entity holding `from` holds. Every piece of a split gets it, the piece that kept the id too. |
+| `Carry::merge` | `fn merge(&self, values: &[&T]) -> Option<T>` | [changes.rs](../../crates/scx-brep/src/changes.rs) | What a merge of entities holding `values` holds: the survivor's first when it held one, then the absorbed entities' in id order. |
+| `Carry::coincident` | `fn coincident(&self, onto: Option<&T>, from: &T) -> Option<T>` | [changes.rs](../../crates/scx-brep/src/changes.rs) | What `onto`, holding `onto` (if anything), holds after an operand's entity holding `from` is found lying on it. |
+| `Carry::offset` | `fn offset(&self, from: &T) -> Option<T>` | [changes.rs](../../crates/scx-brep/src/changes.rs) | What an offset of an entity holding `from` holds: a copy beside it, not a piece of it (a temporary mark is not copied, a shared reference is). |
+| `scx_brep::Stage` | `trait Stage: Copy + sealed::Sealed` | [view.rs](../../crates/scx-brep/src/view.rs) | Whether the body under a view is finished or a draft; sealed. |
+| `Stage::Look` | `type Look` | [view.rs](../../crates/scx-brep/src/view.rs) | What a reference across records answers: `T` over a finished body, `Option<T>` over a draft. |
+| `scx_brep::Tracked` | `trait Tracked: Copy + Ord + fmt::Debug + Send + Sync + Into<Entity> + sealed::Sealed + 'static` | [changes.rs](../../crates/scx-brep/src/changes.rs) | The id of a kind `Changes` reports: `FaceId`, `EdgeId` or `VertexId`. |
+| `Tracked::of` | `fn of(entity: Entity) -> Option<Self>` | [changes.rs](../../crates/scx-brep/src/changes.rs) | `entity` if it is of this kind. |
+| `Tracked::origin` | `fn origin(self) -> Origin` | [changes.rs](../../crates/scx-brep/src/changes.rs) | The id as an origin of a new entity. |
+| `Tracked::renumbered` | `fn renumbered(self, map: &IdMap) -> Option<Self>` | [changes.rs](../../crates/scx-brep/src/changes.rs) | The id after `map`'s renumbering: `None` for one it dropped. |
+| `scx_brep::op::Trace` | `trait Trace: Sync` | [op.rs](../../crates/scx-brep/src/op.rs) | A sink for progress and diagnostics. |
+| `Trace::event` | `fn event(&self, event: Event)` | [op.rs](../../crates/scx-brep/src/op.rs) | Receives one event. |
+| `scx_brep::op::Weigh` | `trait Weigh` | [op.rs](../../crates/scx-brep/src/op.rs) | The heap bytes a memo input or answer owns beyond its own size, for the byte cap (`Limits::byte_cap`). |
+| `Weigh::heap_bytes` | `fn heap_bytes(&self) -> usize` | [op.rs](../../crates/scx-brep/src/op.rs) | Bytes owned on the heap. |
 
 ### Errors
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_brep::Absent` | `struct Absent` | [error.rs:42](../../crates/scx-brep/src/error.rs#L42) | The draft holds no live entity with this id. |
-| `Absent::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs:50](../../crates/scx-brep/src/error.rs#L50) | `ErrorKind::Refused`: the caller names an entity the draft does not hold. |
-| `Absent::name` | `const fn name(&self) -> &'static str` | [error.rs:56](../../crates/scx-brep/src/error.rs#L56) | The stable name. |
-| `scx_brep::FinishCause` | `enum FinishCause` | [finish.rs:31](../../crates/scx-brep/src/finish.rs#L31) | Why `finish` refused a draft. |
-| `FinishCause::kind` | `const fn kind(&self) -> ErrorKind` | [finish.rs:49](../../crates/scx-brep/src/finish.rs#L49) | `ErrorKind::Defect` for a missing curve (D8); `ErrorKind::Refused` for a structure or geometry the draft's builder must change. |
-| `FinishCause::name` | `const fn name(&self) -> &'static str` | [finish.rs:58](../../crates/scx-brep/src/finish.rs#L58) | The stable name. |
-| `scx_brep::FitCause` | `enum FitCause` | [pcurve.rs:1623](../../crates/scx-brep/src/pcurve.rs#L1623) | Why the fitting writer could not fit a pcurve: `PcurveFitError`'s causes, less the fit itself (a search the cap ended is recorded, not refused). |
-| `FitCause::kind` | `const fn kind(&self) -> ErrorKind` | [pcurve.rs:1695](../../crates/scx-brep/src/pcurve.rs#L1695) | The cause's kind (research 62 §10). |
-| `FitCause::name` | `const fn name(&self) -> &'static str` | [pcurve.rs:1714](../../crates/scx-brep/src/pcurve.rs#L1714) | The cause's stable name. |
-| `scx_brep::GeometryCause` | `enum GeometryCause` | [finish.rs:334](../../crates/scx-brep/src/finish.rs#L334) | How a draft's geometry fails to fit its structure: the cheap check (research 60 V1), at a fixed set of samples per use. |
-| `GeometryCause::face` | `const fn face(&self) -> Option<FaceId>` | [finish.rs:480](../../crates/scx-brep/src/finish.rs#L480) | The face the cause is found on, where it names one: a use's or a loop's face, or the face that wraps; `None` for an edge's own causes. |
-| `GeometryCause::name` | `const fn name(&self) -> &'static str` | [finish.rs:499](../../crates/scx-brep/src/finish.rs#L499) | The stable name. |
-| `scx_brep::LineageError` | `enum LineageError` | [changes.rs:527](../../crates/scx-brep/src/changes.rs#L527) | Why `Draft::derive` refused. |
-| `LineageError::kind` | `const fn kind(&self) -> ErrorKind` | [changes.rs:545](../../crates/scx-brep/src/changes.rs#L545) | `ErrorKind::Refused`: the operation named the wrong entity. |
-| `LineageError::name` | `const fn name(&self) -> &'static str` | [changes.rs:551](../../crates/scx-brep/src/changes.rs#L551) | The stable name. |
-| `scx_brep::PcurveWriteError` | `enum PcurveWriteError` | [pcurve.rs:69](../../crates/scx-brep/src/pcurve.rs#L69) | Why the writer gave no pcurves. Nothing is written when it errs. |
-| `PcurveWriteError::kind` | `const fn kind(&self) -> ErrorKind` | [pcurve.rs:179](../../crates/scx-brep/src/pcurve.rs#L179) | `ErrorKind::Unsupported` for what a fitted or a further writer would give (`Self::NeedsFit`, `Self::NoCurveUse`, `Self::CollapsedRun`), and for a pcurve cause of that kind; `ErrorKind::Refused` for the rest, which the caller fixes in the topology (split, add a seam or a pole edge) or the geometry. |
-| `PcurveWriteError::name` | `const fn name(&self) -> &'static str` | [pcurve.rs:200](../../crates/scx-brep/src/pcurve.rs#L200) | The cause's stable name (62 D6). |
-| `scx_brep::Refusal` | `enum Refusal` | [heal.rs:133](../../crates/scx-brep/src/draft/heal.rs#L133) | Why a merge or join asked for by name was not made. Nothing is written. |
-| `scx_brep::ReverseError` | `enum ReverseError` | [reverse.rs:45](../../crates/scx-brep/src/draft/reverse.rs#L45) | Why `Draft::reverse_sheet` refused. The draft is unchanged. |
-| `ReverseError::kind` | `const fn kind(&self) -> ErrorKind` | [reverse.rs:65](../../crates/scx-brep/src/draft/reverse.rs#L65) | The kind: `ErrorKind::Refused` for a face of a solid, `ErrorKind::Unsupported` for an edge of more than two fins, and the pcurve cause's own. |
-| `ReverseError::name` | `const fn name(&self) -> &'static str` | [reverse.rs:75](../../crates/scx-brep/src/draft/reverse.rs#L75) | The stable name. |
-| `scx_brep::StructureCause` | `enum StructureCause` | [finish.rs:83](../../crates/scx-brep/src/finish.rs#L83) | How a draft's structure fails to be a body. The lowest failing id is named, so the cause is the same on every run. |
-| `StructureCause::name` | `const fn name(&self) -> &'static str` | [finish.rs:223](../../crates/scx-brep/src/finish.rs#L223) | The stable name. |
-| `scx_brep::TableFull` | `struct TableFull` | [error.rs:13](../../crates/scx-brep/src/error.rs#L13) | A table has given every `u32` id: the body cannot take another entity of this kind. |
-| `TableFull::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs:21](../../crates/scx-brep/src/error.rs#L21) | `ErrorKind::Exhausted`: a count ran out. |
-| `TableFull::name` | `const fn name(&self) -> &'static str` | [error.rs:27](../../crates/scx-brep/src/error.rs#L27) | The stable name. |
-| `scx_brep::TransformError` | `enum TransformError` | [transform.rs:82](../../crates/scx-brep/src/draft/transform.rs#L82) | Why `Draft::transform` refused. The draft is unchanged. |
-| `TransformError::kind` | `const fn kind(&self) -> ErrorKind` | [transform.rs:147](../../crates/scx-brep/src/draft/transform.rs#L147) | The kind: the surface's, curve's or pcurve's own for theirs (so a surface of revolution under a map that is not a similarity is `ErrorKind::Unsupported`), `ErrorKind::Unsupported` for a pcurve kind, and `ErrorKind::Refused` otherwise. |
-| `TransformError::name` | `const fn name(&self) -> &'static str` | [transform.rs:164](../../crates/scx-brep/src/draft/transform.rs#L164) | The stable name: the cause's own where there is one (`map_not_similar` for a surface of revolution under a map that is not a similarity). |
-| `scx_brep::Unfinished` | `struct Unfinished` | [finish.rs:640](../../crates/scx-brep/src/finish.rs#L640) | A draft `finish` refused, with the cause. |
-| `Unfinished::kind` | `const fn kind(&self) -> ErrorKind` | [finish.rs:650](../../crates/scx-brep/src/finish.rs#L650) | The cause's kind. |
-| `Unfinished::name` | `const fn name(&self) -> &'static str` | [finish.rs:656](../../crates/scx-brep/src/finish.rs#L656) | The cause's name. |
+| `scx_brep::Absent` | `struct Absent` | [error.rs](../../crates/scx-brep/src/error.rs) | The draft holds no live entity with this id. |
+| `Absent::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs](../../crates/scx-brep/src/error.rs) | `ErrorKind::Refused`: the caller names an entity the draft does not hold. |
+| `Absent::name` | `const fn name(&self) -> &'static str` | [error.rs](../../crates/scx-brep/src/error.rs) | The stable name. |
+| `scx_brep::FinishCause` | `enum FinishCause` | [finish.rs](../../crates/scx-brep/src/finish.rs) | Why `finish` refused a draft. |
+| `FinishCause::kind` | `const fn kind(&self) -> ErrorKind` | [finish.rs](../../crates/scx-brep/src/finish.rs) | `ErrorKind::Defect` for a missing curve (D8); `ErrorKind::Refused` for a structure or geometry the draft's builder must change. |
+| `FinishCause::name` | `const fn name(&self) -> &'static str` | [finish.rs](../../crates/scx-brep/src/finish.rs) | The stable name. |
+| `scx_brep::FitCause` | `enum FitCause` | [pcurve.rs](../../crates/scx-brep/src/pcurve.rs) | Why the fitting writer could not fit a pcurve: `PcurveFitError`'s causes, less the fit itself (a search the cap ended is recorded, not refused). |
+| `FitCause::kind` | `const fn kind(&self) -> ErrorKind` | [pcurve.rs](../../crates/scx-brep/src/pcurve.rs) | The cause's kind (research 62 §10). |
+| `FitCause::name` | `const fn name(&self) -> &'static str` | [pcurve.rs](../../crates/scx-brep/src/pcurve.rs) | The cause's stable name. |
+| `scx_brep::GeometryCause` | `enum GeometryCause` | [finish.rs](../../crates/scx-brep/src/finish.rs) | How a draft's geometry fails to fit its structure: the cheap check (research 60 V1), at a fixed set of samples per use. |
+| `GeometryCause::face` | `const fn face(&self) -> Option<FaceId>` | [finish.rs](../../crates/scx-brep/src/finish.rs) | The face the cause is found on, where it names one: a use's or a loop's face, or the face that wraps; `None` for an edge's own causes. |
+| `GeometryCause::name` | `const fn name(&self) -> &'static str` | [finish.rs](../../crates/scx-brep/src/finish.rs) | The stable name. |
+| `scx_brep::LineageError` | `enum LineageError` | [changes.rs](../../crates/scx-brep/src/changes.rs) | Why `Draft::derive` refused. |
+| `LineageError::kind` | `const fn kind(&self) -> ErrorKind` | [changes.rs](../../crates/scx-brep/src/changes.rs) | `ErrorKind::Refused`: the operation named the wrong entity. |
+| `LineageError::name` | `const fn name(&self) -> &'static str` | [changes.rs](../../crates/scx-brep/src/changes.rs) | The stable name. |
+| `scx_brep::OrientationCause` | `enum OrientationCause` | [finish.rs](../../crates/scx-brep/src/finish.rs) | How a closed shell fails the orientation check (74 §100). |
+| `OrientationCause::shell` | `const fn shell(&self) -> ShellId` | [finish.rs](../../crates/scx-brep/src/finish.rs) | The shell the cause names. |
+| `OrientationCause::name` | `const fn name(&self) -> &'static str` | [finish.rs](../../crates/scx-brep/src/finish.rs) | The stable name. |
+| `scx_brep::PcurveWriteError` | `enum PcurveWriteError` | [pcurve.rs](../../crates/scx-brep/src/pcurve.rs) | Why the writer gave no pcurves. Nothing is written when it errs. |
+| `PcurveWriteError::kind` | `const fn kind(&self) -> ErrorKind` | [pcurve.rs](../../crates/scx-brep/src/pcurve.rs) | `ErrorKind::Unsupported` for what a fitted or a further writer would give (`Self::NeedsFit`, `Self::NoCurveUse`, `Self::CollapsedRun`), and for a pcurve cause of that kind; `ErrorKind::Refused` for the rest, which the caller fixes in the topology (split, add a seam or a pole edge) or the geometry. |
+| `PcurveWriteError::name` | `const fn name(&self) -> &'static str` | [pcurve.rs](../../crates/scx-brep/src/pcurve.rs) | The cause's stable name (62 D6). |
+| `scx_brep::Refusal` | `enum Refusal` | [heal.rs](../../crates/scx-brep/src/draft/heal.rs) | Why a merge or join asked for by name was not made. Nothing is written. |
+| `scx_brep::ReverseError` | `enum ReverseError` | [reverse.rs](../../crates/scx-brep/src/draft/reverse.rs) | Why `Draft::reverse_sheet` refused. The draft is unchanged. |
+| `ReverseError::kind` | `const fn kind(&self) -> ErrorKind` | [reverse.rs](../../crates/scx-brep/src/draft/reverse.rs) | The kind: `ErrorKind::Refused` for a face of a solid, `ErrorKind::Unsupported` for an edge of more than two fins, and the pcurve cause's own. |
+| `ReverseError::name` | `const fn name(&self) -> &'static str` | [reverse.rs](../../crates/scx-brep/src/draft/reverse.rs) | The stable name. |
+| `scx_brep::StructureCause` | `enum StructureCause` | [finish.rs](../../crates/scx-brep/src/finish.rs) | How a draft's structure fails to be a body. The lowest failing id is named, so the cause is the same on every run. |
+| `StructureCause::name` | `const fn name(&self) -> &'static str` | [finish.rs](../../crates/scx-brep/src/finish.rs) | The stable name. |
+| `scx_brep::TableFull` | `struct TableFull` | [error.rs](../../crates/scx-brep/src/error.rs) | A table has given every `u32` id: the body cannot take another entity of this kind. |
+| `TableFull::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs](../../crates/scx-brep/src/error.rs) | `ErrorKind::Exhausted`: a count ran out. |
+| `TableFull::name` | `const fn name(&self) -> &'static str` | [error.rs](../../crates/scx-brep/src/error.rs) | The stable name. |
+| `scx_brep::TransformError` | `enum TransformError` | [transform.rs](../../crates/scx-brep/src/draft/transform.rs) | Why `Draft::transform` refused. The draft is unchanged. |
+| `TransformError::kind` | `const fn kind(&self) -> ErrorKind` | [transform.rs](../../crates/scx-brep/src/draft/transform.rs) | The kind: the surface's, curve's or pcurve's own for theirs (so a surface of revolution under a map that is not a similarity is `ErrorKind::Unsupported`), `ErrorKind::Unsupported` for a pcurve kind, and `ErrorKind::Refused` otherwise. |
+| `TransformError::name` | `const fn name(&self) -> &'static str` | [transform.rs](../../crates/scx-brep/src/draft/transform.rs) | The stable name: the cause's own where there is one (`map_not_similar` for a surface of revolution under a map that is not a similarity). |
+| `scx_brep::Unfinished` | `struct Unfinished` | [finish.rs](../../crates/scx-brep/src/finish.rs) | A draft `finish` refused, with the cause. |
+| `Unfinished::kind` | `const fn kind(&self) -> ErrorKind` | [finish.rs](../../crates/scx-brep/src/finish.rs) | The cause's kind. |
+| `Unfinished::name` | `const fn name(&self) -> &'static str` | [finish.rs](../../crates/scx-brep/src/finish.rs) | The cause's name. |
 
 ### Public modules
 
 | Module | Source | Description |
 |---|---|---|
-| `scx_brep::error` | [error.rs:1](../../crates/scx-brep/src/error.rs#L1) | The errors of building a draft (research 62): each has a `kind()` and a stable `name()`. The errors of finishing one are in `finish`. |
-| `scx_brep::finish` | [finish.rs:1](../../crates/scx-brep/src/finish.rs#L1) | What `finish` refuses (01 §2.3): the draft comes back whole with the cause, so the caller can repair it or report it. |
-| `scx_brep::id` | [id.rs:1](../../crates/scx-brep/src/id.rs#L1) | Entity ids (01 §2.2): typed `u32` newtypes, dense within one body's line of descent and never reused. |
-| `scx_brep::op` | [op.rs:1](../../crates/scx-brep/src/op.rs#L1) | The calling convention and result types of an operation (01 §5.2, §6.3; research 72 §1, S2). |
-| `scx_brep::pcurve` | [pcurve.rs:1](../../crates/scx-brep/src/pcurve.rs#L1) | The exact pcurve writer (research 63 §6.5 BR5, §6.11): each use of a face gets the closed-form pcurve `pcurve_of` gives its edge's curve on the face's surface, moved by whole periods into the window its loop needs, and each collapsed edge at a pole the pole's segment in uv. |
-| `scx_brep::record` | [record.rs:1](../../crates/scx-brep/src/record.rs#L1) | The records (01 §2.1, C4): what a body stores per entity, geometry by value. |
+| `scx_brep::error` | [error.rs](../../crates/scx-brep/src/error.rs) | The errors of building a draft (research 62): each has a `kind()` and a stable `name()`. The errors of finishing one are in `finish`. |
+| `scx_brep::finish` | [finish.rs](../../crates/scx-brep/src/finish.rs) | What `finish` refuses (01 §2.3): the draft comes back whole with the cause, so the caller can repair it or report it. |
+| `scx_brep::id` | [id.rs](../../crates/scx-brep/src/id.rs) | Entity ids (01 §2.2): typed `u32` newtypes, dense within one body's line of descent and never reused. |
+| `scx_brep::op` | [op.rs](../../crates/scx-brep/src/op.rs) | The calling convention and result types of an operation (01 §5.2, §6.3; research 72 §1, S2). |
+| `scx_brep::pcurve` | [pcurve.rs](../../crates/scx-brep/src/pcurve.rs) | The exact pcurve writer (research 63 §6.5 BR5, §6.11): each use of a face gets the closed-form pcurve `pcurve_of` gives its edge's curve on the face's surface, moved by whole periods into the window its loop needs, and each collapsed edge at a pole the pole's segment in uv. |
+| `scx_brep::record` | [record.rs](../../crates/scx-brep/src/record.rs) | The records (01 §2.1, C4): what a body stores per entity, geometry by value. |
 
 ### Re-exports
 
@@ -390,77 +394,78 @@ Names a `pub use` makes public at a path other than where they are defined.
 
 | Public path | Defined at | Source | `use` line |
 |---|---|---|---|
-| `scx_brep::Absent` | `Absent` | [error.rs:42](../../crates/scx-brep/src/error.rs#L42) | [lib.rs:57](../../crates/scx-brep/src/lib.rs#L57) |
-| `scx_brep::Brep` | `Brep` | [brep.rs:26](../../crates/scx-brep/src/brep.rs#L26) | [lib.rs:48](../../crates/scx-brep/src/lib.rs#L48) |
-| `scx_brep::Carry` | `Carry` | [changes.rs:408](../../crates/scx-brep/src/changes.rs#L408) | [lib.rs:49](../../crates/scx-brep/src/lib.rs#L49) |
-| `scx_brep::Changes` | `Changes` | [changes.rs:314](../../crates/scx-brep/src/changes.rs#L314) | [lib.rs:49](../../crates/scx-brep/src/lib.rs#L49) |
-| `scx_brep::Coincidence` | `Coincidence` | [changes.rs:225](../../crates/scx-brep/src/changes.rs#L225) | [lib.rs:49](../../crates/scx-brep/src/lib.rs#L49) |
-| `scx_brep::Contacts` | `Contacts` | [proof.rs:28](../../crates/scx-brep/src/proof.rs#L28) | [lib.rs:61](../../crates/scx-brep/src/lib.rs#L61) |
-| `scx_brep::ContractProof` | `ContractProof` | [proof.rs:45](../../crates/scx-brep/src/proof.rs#L45) | [lib.rs:61](../../crates/scx-brep/src/lib.rs#L61) |
-| `scx_brep::Document` | `Document` | [document.rs:14](../../crates/scx-brep/src/document.rs#L14) | [lib.rs:53](../../crates/scx-brep/src/lib.rs#L53) |
-| `scx_brep::Draft` | `Draft` | [draft.rs:54](../../crates/scx-brep/src/draft.rs#L54) | [lib.rs:54](../../crates/scx-brep/src/lib.rs#L54) |
-| `scx_brep::Drafting` | `Drafting` | [view.rs:80](../../crates/scx-brep/src/view.rs#L80) | [lib.rs:67](../../crates/scx-brep/src/lib.rs#L67) |
-| `scx_brep::Edge` | `Edge` | [view.rs:588](../../crates/scx-brep/src/view.rs#L588) | [lib.rs:67](../../crates/scx-brep/src/lib.rs#L67) |
-| `scx_brep::EdgeAdj` | `EdgeAdj` | [record.rs:272](../../crates/scx-brep/src/record.rs#L272) | [lib.rs:62](../../crates/scx-brep/src/lib.rs#L62) |
-| `scx_brep::EdgeGeom` | `EdgeGeom` | [record.rs:212](../../crates/scx-brep/src/record.rs#L212) | [lib.rs:62](../../crates/scx-brep/src/lib.rs#L62) |
-| `scx_brep::EdgeId` | `EdgeId` | [id.rs:84](../../crates/scx-brep/src/id.rs#L84) | [lib.rs:59](../../crates/scx-brep/src/lib.rs#L59) |
-| `scx_brep::EdgeJoin` | `EdgeJoin` | [heal.rs:81](../../crates/scx-brep/src/draft/heal.rs#L81) | [lib.rs:54](../../crates/scx-brep/src/lib.rs#L54) |
-| `scx_brep::EdgeShape` | `EdgeShape` | [record.rs:196](../../crates/scx-brep/src/record.rs#L196) | [lib.rs:62](../../crates/scx-brep/src/lib.rs#L62) |
-| `scx_brep::EdgeUse` | `EdgeUse` | [record.rs:155](../../crates/scx-brep/src/record.rs#L155) | [lib.rs:62](../../crates/scx-brep/src/lib.rs#L62) |
-| `scx_brep::Entity` | `Entity` | [id.rs:131](../../crates/scx-brep/src/id.rs#L131) | [lib.rs:59](../../crates/scx-brep/src/lib.rs#L59) |
-| `scx_brep::EntityChanges` | `EntityChanges` | [changes.rs:248](../../crates/scx-brep/src/changes.rs#L248) | [lib.rs:49](../../crates/scx-brep/src/lib.rs#L49) |
-| `scx_brep::EntityKind` | `EntityKind` | [id.rs:102](../../crates/scx-brep/src/id.rs#L102) | [lib.rs:59](../../crates/scx-brep/src/lib.rs#L59) |
-| `scx_brep::ExactLoop` | `ExactLoop` | [pcurve.rs:1316](../../crates/scx-brep/src/pcurve.rs#L1316) | [lib.rs:60](../../crates/scx-brep/src/lib.rs#L60) |
-| `scx_brep::Face` | `Face` | [view.rs:382](../../crates/scx-brep/src/view.rs#L382) | [lib.rs:67](../../crates/scx-brep/src/lib.rs#L67) |
-| `scx_brep::FaceId` | `FaceId` | [id.rs:78](../../crates/scx-brep/src/id.rs#L78) | [lib.rs:59](../../crates/scx-brep/src/lib.rs#L59) |
-| `scx_brep::FaceMerge` | `FaceMerge` | [heal.rs:70](../../crates/scx-brep/src/draft/heal.rs#L70) | [lib.rs:54](../../crates/scx-brep/src/lib.rs#L54) |
-| `scx_brep::FaceNode` | `FaceNode` | [body.rs:392](../../crates/scx-brep/src/body.rs#L392) | [lib.rs:46](../../crates/scx-brep/src/lib.rs#L46) |
-| `scx_brep::FaceRecord` | `FaceRecord` | [record.rs:103](../../crates/scx-brep/src/record.rs#L103) | [lib.rs:62](../../crates/scx-brep/src/lib.rs#L62) |
-| `scx_brep::FaceSide` | `FaceSide` | [record.rs:79](../../crates/scx-brep/src/record.rs#L79) | [lib.rs:62](../../crates/scx-brep/src/lib.rs#L62) |
-| `scx_brep::FaceTree` | `FaceTree` | [body.rs:372](../../crates/scx-brep/src/body.rs#L372) | [lib.rs:46](../../crates/scx-brep/src/lib.rs#L46) |
-| `scx_brep::Fin` | `Fin` | [record.rs:253](../../crates/scx-brep/src/record.rs#L253) | [lib.rs:62](../../crates/scx-brep/src/lib.rs#L62) |
-| `scx_brep::FinishCause` | `FinishCause` | [finish.rs:31](../../crates/scx-brep/src/finish.rs#L31) | [lib.rs:58](../../crates/scx-brep/src/lib.rs#L58) |
-| `scx_brep::Finished` | `Finished` | [view.rs:59](../../crates/scx-brep/src/view.rs#L59) | [lib.rs:67](../../crates/scx-brep/src/lib.rs#L67) |
-| `scx_brep::FitCause` | `FitCause` | [pcurve.rs:1623](../../crates/scx-brep/src/pcurve.rs#L1623) | [lib.rs:60](../../crates/scx-brep/src/lib.rs#L60) |
-| `scx_brep::FittedUse` | `FittedUse` | [pcurve.rs:1603](../../crates/scx-brep/src/pcurve.rs#L1603) | [lib.rs:60](../../crates/scx-brep/src/lib.rs#L60) |
-| `scx_brep::GeometryCause` | `GeometryCause` | [finish.rs:334](../../crates/scx-brep/src/finish.rs#L334) | [lib.rs:58](../../crates/scx-brep/src/lib.rs#L58) |
-| `scx_brep::Given` | `Given` | [pcurve.rs:1585](../../crates/scx-brep/src/pcurve.rs#L1585) | [lib.rs:60](../../crates/scx-brep/src/lib.rs#L60) |
-| `scx_brep::Healed` | `Healed` | [heal.rs:183](../../crates/scx-brep/src/draft/heal.rs#L183) | [lib.rs:54](../../crates/scx-brep/src/lib.rs#L54) |
-| `scx_brep::IdMap` | `IdMap` | [id.rs:173](../../crates/scx-brep/src/id.rs#L173) | [lib.rs:59](../../crates/scx-brep/src/lib.rs#L59) |
-| `scx_brep::Left` | `Left` | [heal.rs:174](../../crates/scx-brep/src/draft/heal.rs#L174) | [lib.rs:54](../../crates/scx-brep/src/lib.rs#L54) |
-| `scx_brep::LineageError` | `LineageError` | [changes.rs:527](../../crates/scx-brep/src/changes.rs#L527) | [lib.rs:49](../../crates/scx-brep/src/lib.rs#L49) |
-| `scx_brep::Loop` | `Loop` | [view.rs:433](../../crates/scx-brep/src/view.rs#L433) | [lib.rs:67](../../crates/scx-brep/src/lib.rs#L67) |
-| `scx_brep::LoopRecord` | `LoopRecord` | [record.rs:138](../../crates/scx-brep/src/record.rs#L138) | [lib.rs:62](../../crates/scx-brep/src/lib.rs#L62) |
-| `scx_brep::Merge` | `Merge` | [changes.rs:212](../../crates/scx-brep/src/changes.rs#L212) | [lib.rs:49](../../crates/scx-brep/src/lib.rs#L49) |
-| `scx_brep::Operand` | `Operand` | [changes.rs:62](../../crates/scx-brep/src/changes.rs#L62) | [lib.rs:49](../../crates/scx-brep/src/lib.rs#L49) |
-| `scx_brep::Origin` | `Origin` | [changes.rs:93](../../crates/scx-brep/src/changes.rs#L93) | [lib.rs:49](../../crates/scx-brep/src/lib.rs#L49) |
-| `scx_brep::Origins` | `Origins` | [changes.rs:139](../../crates/scx-brep/src/changes.rs#L139) | [lib.rs:49](../../crates/scx-brep/src/lib.rs#L49) |
-| `scx_brep::PcurveWriteError` | `PcurveWriteError` | [pcurve.rs:69](../../crates/scx-brep/src/pcurve.rs#L69) | [lib.rs:60](../../crates/scx-brep/src/lib.rs#L60) |
-| `scx_brep::Projected` | `Projected` | [pcurve.rs:856](../../crates/scx-brep/src/pcurve.rs#L856) | [lib.rs:60](../../crates/scx-brep/src/lib.rs#L60) |
-| `scx_brep::Refusal` | `Refusal` | [heal.rs:133](../../crates/scx-brep/src/draft/heal.rs#L133) | [lib.rs:54](../../crates/scx-brep/src/lib.rs#L54) |
-| `scx_brep::Region` | `Region` | [view.rs:264](../../crates/scx-brep/src/view.rs#L264) | [lib.rs:67](../../crates/scx-brep/src/lib.rs#L67) |
-| `scx_brep::RegionId` | `RegionId` | [id.rs:66](../../crates/scx-brep/src/id.rs#L66) | [lib.rs:59](../../crates/scx-brep/src/lib.rs#L59) |
-| `scx_brep::RegionRecord` | `RegionRecord` | [record.rs:38](../../crates/scx-brep/src/record.rs#L38) | [lib.rs:62](../../crates/scx-brep/src/lib.rs#L62) |
-| `scx_brep::ReverseError` | `ReverseError` | [reverse.rs:45](../../crates/scx-brep/src/draft/reverse.rs#L45) | [lib.rs:54](../../crates/scx-brep/src/lib.rs#L54) |
-| `scx_brep::Shell` | `Shell` | [view.rs:314](../../crates/scx-brep/src/view.rs#L314) | [lib.rs:67](../../crates/scx-brep/src/lib.rs#L67) |
-| `scx_brep::ShellId` | `ShellId` | [id.rs:72](../../crates/scx-brep/src/id.rs#L72) | [lib.rs:59](../../crates/scx-brep/src/lib.rs#L59) |
-| `scx_brep::ShellRecord` | `ShellRecord` | [record.rs:56](../../crates/scx-brep/src/record.rs#L56) | [lib.rs:62](../../crates/scx-brep/src/lib.rs#L62) |
-| `scx_brep::Since` | `Since` | [since.rs:31](../../crates/scx-brep/src/since.rs#L31) | [lib.rs:66](../../crates/scx-brep/src/lib.rs#L66) |
-| `scx_brep::Split` | `Split` | [changes.rs:236](../../crates/scx-brep/src/changes.rs#L236) | [lib.rs:49](../../crates/scx-brep/src/lib.rs#L49) |
-| `scx_brep::Stage` | `Stage` | [view.rs:45](../../crates/scx-brep/src/view.rs#L45) | [lib.rs:67](../../crates/scx-brep/src/lib.rs#L67) |
-| `scx_brep::StructureCause` | `StructureCause` | [finish.rs:83](../../crates/scx-brep/src/finish.rs#L83) | [lib.rs:58](../../crates/scx-brep/src/lib.rs#L58) |
-| `scx_brep::TableFull` | `TableFull` | [error.rs:13](../../crates/scx-brep/src/error.rs#L13) | [lib.rs:57](../../crates/scx-brep/src/lib.rs#L57) |
-| `scx_brep::Touch` | `Touch` | [changes.rs:51](../../crates/scx-brep/src/changes.rs#L51) | [lib.rs:49](../../crates/scx-brep/src/lib.rs#L49) |
-| `scx_brep::Tracked` | `Tracked` | [changes.rs:356](../../crates/scx-brep/src/changes.rs#L356) | [lib.rs:49](../../crates/scx-brep/src/lib.rs#L49) |
-| `scx_brep::TransformError` | `TransformError` | [transform.rs:82](../../crates/scx-brep/src/draft/transform.rs#L82) | [lib.rs:54](../../crates/scx-brep/src/lib.rs#L54) |
-| `scx_brep::Unfinished` | `Unfinished` | [finish.rs:640](../../crates/scx-brep/src/finish.rs#L640) | [lib.rs:58](../../crates/scx-brep/src/lib.rs#L58) |
-| `scx_brep::Use` | `Use` | [view.rs:486](../../crates/scx-brep/src/view.rs#L486) | [lib.rs:67](../../crates/scx-brep/src/lib.rs#L67) |
-| `scx_brep::UseGeom` | `UseGeom` | [record.rs:182](../../crates/scx-brep/src/record.rs#L182) | [lib.rs:62](../../crates/scx-brep/src/lib.rs#L62) |
-| `scx_brep::UvSide` | `UvSide` | [boundary.rs:49](../../crates/scx-brep/src/boundary.rs#L49) | [lib.rs:47](../../crates/scx-brep/src/lib.rs#L47) |
-| `scx_brep::Vertex` | `Vertex` | [view.rs:666](../../crates/scx-brep/src/view.rs#L666) | [lib.rs:67](../../crates/scx-brep/src/lib.rs#L67) |
-| `scx_brep::VertexId` | `VertexId` | [id.rs:90](../../crates/scx-brep/src/id.rs#L90) | [lib.rs:59](../../crates/scx-brep/src/lib.rs#L59) |
-| `scx_brep::VertexRecord` | `VertexRecord` | [record.rs:280](../../crates/scx-brep/src/record.rs#L280) | [lib.rs:62](../../crates/scx-brep/src/lib.rs#L62) |
-| `scx_brep::Why` | `Why` | [heal.rs:93](../../crates/scx-brep/src/draft/heal.rs#L93) | [lib.rs:54](../../crates/scx-brep/src/lib.rs#L54) |
-| `scx_brep::carry` | `carry` | [changes.rs:441](../../crates/scx-brep/src/changes.rs#L441) | [lib.rs:49](../../crates/scx-brep/src/lib.rs#L49) |
+| `scx_brep::Absent` | `Absent` | [error.rs](../../crates/scx-brep/src/error.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::Brep` | `Brep` | [brep.rs](../../crates/scx-brep/src/brep.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::Carry` | `Carry` | [changes.rs](../../crates/scx-brep/src/changes.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::Changes` | `Changes` | [changes.rs](../../crates/scx-brep/src/changes.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::Coincidence` | `Coincidence` | [changes.rs](../../crates/scx-brep/src/changes.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::Contacts` | `Contacts` | [proof.rs](../../crates/scx-brep/src/proof.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::ContractProof` | `ContractProof` | [proof.rs](../../crates/scx-brep/src/proof.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::Document` | `Document` | [document.rs](../../crates/scx-brep/src/document.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::Draft` | `Draft` | [draft.rs](../../crates/scx-brep/src/draft.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::Drafting` | `Drafting` | [view.rs](../../crates/scx-brep/src/view.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::Edge` | `Edge` | [view.rs](../../crates/scx-brep/src/view.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::EdgeAdj` | `EdgeAdj` | [record.rs](../../crates/scx-brep/src/record.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::EdgeGeom` | `EdgeGeom` | [record.rs](../../crates/scx-brep/src/record.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::EdgeId` | `EdgeId` | [id.rs](../../crates/scx-brep/src/id.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::EdgeJoin` | `EdgeJoin` | [heal.rs](../../crates/scx-brep/src/draft/heal.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::EdgeShape` | `EdgeShape` | [record.rs](../../crates/scx-brep/src/record.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::EdgeUse` | `EdgeUse` | [record.rs](../../crates/scx-brep/src/record.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::Entity` | `Entity` | [id.rs](../../crates/scx-brep/src/id.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::EntityChanges` | `EntityChanges` | [changes.rs](../../crates/scx-brep/src/changes.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::EntityKind` | `EntityKind` | [id.rs](../../crates/scx-brep/src/id.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::ExactLoop` | `ExactLoop` | [pcurve.rs](../../crates/scx-brep/src/pcurve.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::Face` | `Face` | [view.rs](../../crates/scx-brep/src/view.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::FaceId` | `FaceId` | [id.rs](../../crates/scx-brep/src/id.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::FaceMerge` | `FaceMerge` | [heal.rs](../../crates/scx-brep/src/draft/heal.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::FaceNode` | `FaceNode` | [body.rs](../../crates/scx-brep/src/body.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::FaceRecord` | `FaceRecord` | [record.rs](../../crates/scx-brep/src/record.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::FaceSide` | `FaceSide` | [record.rs](../../crates/scx-brep/src/record.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::FaceTree` | `FaceTree` | [body.rs](../../crates/scx-brep/src/body.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::Fin` | `Fin` | [record.rs](../../crates/scx-brep/src/record.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::FinishCause` | `FinishCause` | [finish.rs](../../crates/scx-brep/src/finish.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::Finished` | `Finished` | [view.rs](../../crates/scx-brep/src/view.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::FitCause` | `FitCause` | [pcurve.rs](../../crates/scx-brep/src/pcurve.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::FittedUse` | `FittedUse` | [pcurve.rs](../../crates/scx-brep/src/pcurve.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::GeometryCause` | `GeometryCause` | [finish.rs](../../crates/scx-brep/src/finish.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::Given` | `Given` | [pcurve.rs](../../crates/scx-brep/src/pcurve.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::Healed` | `Healed` | [heal.rs](../../crates/scx-brep/src/draft/heal.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::IdMap` | `IdMap` | [id.rs](../../crates/scx-brep/src/id.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::Left` | `Left` | [heal.rs](../../crates/scx-brep/src/draft/heal.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::LineageError` | `LineageError` | [changes.rs](../../crates/scx-brep/src/changes.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::Loop` | `Loop` | [view.rs](../../crates/scx-brep/src/view.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::LoopRecord` | `LoopRecord` | [record.rs](../../crates/scx-brep/src/record.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::Merge` | `Merge` | [changes.rs](../../crates/scx-brep/src/changes.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::Operand` | `Operand` | [changes.rs](../../crates/scx-brep/src/changes.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::OrientationCause` | `OrientationCause` | [finish.rs](../../crates/scx-brep/src/finish.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::Origin` | `Origin` | [changes.rs](../../crates/scx-brep/src/changes.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::Origins` | `Origins` | [changes.rs](../../crates/scx-brep/src/changes.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::PcurveWriteError` | `PcurveWriteError` | [pcurve.rs](../../crates/scx-brep/src/pcurve.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::Projected` | `Projected` | [pcurve.rs](../../crates/scx-brep/src/pcurve.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::Refusal` | `Refusal` | [heal.rs](../../crates/scx-brep/src/draft/heal.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::Region` | `Region` | [view.rs](../../crates/scx-brep/src/view.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::RegionId` | `RegionId` | [id.rs](../../crates/scx-brep/src/id.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::RegionRecord` | `RegionRecord` | [record.rs](../../crates/scx-brep/src/record.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::ReverseError` | `ReverseError` | [reverse.rs](../../crates/scx-brep/src/draft/reverse.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::Shell` | `Shell` | [view.rs](../../crates/scx-brep/src/view.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::ShellId` | `ShellId` | [id.rs](../../crates/scx-brep/src/id.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::ShellRecord` | `ShellRecord` | [record.rs](../../crates/scx-brep/src/record.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::Since` | `Since` | [since.rs](../../crates/scx-brep/src/since.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::Split` | `Split` | [changes.rs](../../crates/scx-brep/src/changes.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::Stage` | `Stage` | [view.rs](../../crates/scx-brep/src/view.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::StructureCause` | `StructureCause` | [finish.rs](../../crates/scx-brep/src/finish.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::TableFull` | `TableFull` | [error.rs](../../crates/scx-brep/src/error.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::Touch` | `Touch` | [changes.rs](../../crates/scx-brep/src/changes.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::Tracked` | `Tracked` | [changes.rs](../../crates/scx-brep/src/changes.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::TransformError` | `TransformError` | [transform.rs](../../crates/scx-brep/src/draft/transform.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::Unfinished` | `Unfinished` | [finish.rs](../../crates/scx-brep/src/finish.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::Use` | `Use` | [view.rs](../../crates/scx-brep/src/view.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::UseGeom` | `UseGeom` | [record.rs](../../crates/scx-brep/src/record.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::UvSide` | `UvSide` | [boundary.rs](../../crates/scx-brep/src/boundary.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::Vertex` | `Vertex` | [view.rs](../../crates/scx-brep/src/view.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::VertexId` | `VertexId` | [id.rs](../../crates/scx-brep/src/id.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::VertexRecord` | `VertexRecord` | [record.rs](../../crates/scx-brep/src/record.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::Why` | `Why` | [heal.rs](../../crates/scx-brep/src/draft/heal.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
+| `scx_brep::carry` | `carry` | [changes.rs](../../crates/scx-brep/src/changes.rs) | [lib.rs](../../crates/scx-brep/src/lib.rs) |
 
 <!-- api:end -->

@@ -11,42 +11,42 @@
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_check::check` | `fn check(body: &Brep, cx: &mut Cx<'_>, scope: Scope) -> Result<Findings, CheckError>` | [findings.rs:489](../../crates/scx-check/src/findings.rs#L489) | Checks `body` over `scope`. Reads only: the body, the document and `cx.scratch` are as they were. |
-| `scx_check::contract` | `fn contract(body: &Brep, cx: &mut Cx<'_>, contacts: Contacts) -> Result<Proved, ContractError>` | [lib.rs:162](../../crates/scx-check/src/lib.rs#L162) | Proves `body` keeps the contract (see the crate doc) and returns it as `Proved`; `contacts` says whether an edge of more than two fins may pass. |
-| `scx_check::contract_since` | `fn contract_since(body: &Brep, base: &Brep, cx: &mut Cx<'_>, contacts: Contacts) -> Result<Proved, ContractError>` | [lib.rs:204](../../crates/scx-check/src/lib.rs#L204) | As `contract`, proving only what an edit of `base` could have broken (research 74 CF7): the records of `body` that differ from `base`'s (`Brep::changed_since`) and their neighbours, and each shell's sign from `base`'s certified volume plus the change's (`scx_mass::net_volume_since`). |
-| `scx_check::faces_cross` | `fn faces_cross(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckError>` | [findings.rs:430](../../crates/scx-check/src/findings.rs#L430) | Only the faces-crossing part of `check` at `Scope::Full`: the pairs of faces that pass through each other (`Finding::FacesCross`, `Undecided::FacesCross`), with the body's class. |
-| `scx_check::faces_cross_pairs` | `fn faces_cross_pairs(body: &Brep, pairs: &[(FaceId, FaceId)], budget: &mut Budget, stop: &Stop) -> Result<(Vec<Finding>, Vec<Undecided>), CheckError>` | [findings.rs:461](../../crates/scx-check/src/findings.rs#L461) | Only the faces-crossing part of `check` at `Scope::Full`, and only for the pairs given (each asked once, the lower id first, as `faces_cross` asks it): for a caller that knows which faces are new (a blend's room check, research 80 row `BL40`). |
+| `scx_check::check` | `fn check(body: &Brep, cx: &mut Cx<'_>, scope: Scope) -> Result<Findings, CheckError>` | [findings.rs](../../crates/scx-check/src/findings.rs) | Checks `body` over `scope`. Reads only: the body, the document and `cx.scratch` are as they were. |
+| `scx_check::contract` | `fn contract(body: &Brep, cx: &mut Cx<'_>, contacts: Contacts) -> Result<Proved, ContractError>` | [lib.rs](../../crates/scx-check/src/lib.rs) | Proves `body` keeps the contract (see the crate doc) and returns it as `Proved`; `contacts` says whether an edge of more than two fins may pass. |
+| `scx_check::contract_since` | `fn contract_since(body: &Brep, base: &Brep, cx: &mut Cx<'_>, contacts: Contacts) -> Result<Proved, ContractError>` | [lib.rs](../../crates/scx-check/src/lib.rs) | As `contract`, proving only what an edit of `base` could have broken (research 74 CF7): the records of `body` that differ from `base`'s (`Brep::changed_since`) and their neighbours, and each shell's sign from `base`'s certified volume plus the change's (`scx_mass::net_volume_since`). |
+| `scx_check::faces_cross` | `fn faces_cross(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckError>` | [findings.rs](../../crates/scx-check/src/findings.rs) | Only the faces-crossing part of `check` at `Scope::Full`: the pairs of faces that pass through each other (`Finding::FacesCross`, `Undecided::FacesCross`), with the body's class. |
+| `scx_check::faces_cross_pairs` | `fn faces_cross_pairs(body: &Brep, pairs: &[(FaceId, FaceId)], budget: &mut Budget, stop: &Stop) -> Result<(Vec<Finding>, Vec<Undecided>), CheckError>` | [findings.rs](../../crates/scx-check/src/findings.rs) | Only the faces-crossing part of `check` at `Scope::Full`, and only for the pairs given (each asked once, the lower id first, as `faces_cross` asks it): for a caller that knows which faces are new (a blend's room check, research 80 row `BL40`). |
 
 ### Types
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_check::Breach` | `enum Breach` | [error.rs:43](../../crates/scx-check/src/error.rs#L43) | The test a body fails. |
-| `Breach::name` | `const fn name(&self) -> &'static str` | [error.rs:124](../../crates/scx-check/src/error.rs#L124) | A stable name. |
-| `scx_check::Class` | `enum Class` | [structure.rs:32](../../crates/scx-check/src/structure.rs#L32) | What a body is made of, by the regions on the two sides of its faces. |
-| `Class::name` | `const fn name(self) -> &'static str` | [structure.rs:46](../../crates/scx-check/src/structure.rs#L46) | A stable name. |
-| `scx_check::Finding` | `enum Finding` | [findings.rs:101](../../crates/scx-check/src/findings.rs#L101) | A defect of a body, with the entity it is at. Distances are millimetres; a gap's `Bracket` holds the true value and its lower bound is past `allowed`. |
-| `scx_check::Findings` | `struct Findings` | [findings.rs:398](../../crates/scx-check/src/findings.rs#L398) | What `check` found. |
-| `Findings::is_clean` | `fn is_clean(&self) -> bool` | [findings.rs:413](../../crates/scx-check/src/findings.rs#L413) | Whether nothing was found and nothing is undecided. |
-| `scx_check::Pinch` | `struct Pinch` | [structure.rs:58](../../crates/scx-check/src/structure.rs#L58) | A vertex whose link is in more than one piece. |
-| `scx_check::Proved` | `struct Proved` | [lib.rs:129](../../crates/scx-check/src/lib.rs#L129) | A body that `contract` proved: manifold, closed and outward. Only `contract` builds it. |
-| `Proved::body` | `const fn body(&self) -> &Brep` | [lib.rs:134](../../crates/scx-check/src/lib.rs#L134) | The body. |
-| `Proved::into_body` | `fn into_body(self) -> Brep` | [lib.rs:140](../../crates/scx-check/src/lib.rs#L140) | The body, given up. |
-| `scx_check::Scope` | `enum Scope` | [findings.rs:77](../../crates/scx-check/src/findings.rs#L77) | How much of the check to run. Every scope runs the structure part and the gaps; the scopes differ in what they hold a body to. |
-| `scx_check::Spent` | `struct Spent` | [findings.rs:390](../../crates/scx-check/src/findings.rs#L390) | The work a check spent, in budget units. |
-| `scx_check::Undecided` | `enum Undecided` | [findings.rs:252](../../crates/scx-check/src/findings.rs#L252) | A question the check could not decide: the bracket reached, the allowance and why. |
-| `scx_check::Why` | `enum Why` | [findings.rs:233](../../crates/scx-check/src/findings.rs#L233) | Why a gap is undecided. |
+| `scx_check::Breach` | `enum Breach` | [error.rs](../../crates/scx-check/src/error.rs) | The test a body fails. |
+| `Breach::name` | `const fn name(&self) -> &'static str` | [error.rs](../../crates/scx-check/src/error.rs) | A stable name. |
+| `scx_check::Class` | `enum Class` | [structure.rs](../../crates/scx-check/src/structure.rs) | What a body is made of, by the regions on the two sides of its faces. |
+| `Class::name` | `const fn name(self) -> &'static str` | [structure.rs](../../crates/scx-check/src/structure.rs) | A stable name. |
+| `scx_check::Finding` | `enum Finding` | [findings.rs](../../crates/scx-check/src/findings.rs) | A defect of a body, with the entity it is at. Distances are millimetres; a gap's `Bracket` holds the true value and its lower bound is past `allowed`. |
+| `scx_check::Findings` | `struct Findings` | [findings.rs](../../crates/scx-check/src/findings.rs) | What `check` found. |
+| `Findings::is_clean` | `fn is_clean(&self) -> bool` | [findings.rs](../../crates/scx-check/src/findings.rs) | Whether nothing was found and nothing is undecided. |
+| `scx_check::Pinch` | `struct Pinch` | [structure.rs](../../crates/scx-check/src/structure.rs) | A vertex whose link is in more than one piece. |
+| `scx_check::Proved` | `struct Proved` | [lib.rs](../../crates/scx-check/src/lib.rs) | A body that `contract` proved: manifold, closed and outward. Only `contract` builds it. |
+| `Proved::body` | `const fn body(&self) -> &Brep` | [lib.rs](../../crates/scx-check/src/lib.rs) | The body. |
+| `Proved::into_body` | `fn into_body(self) -> Brep` | [lib.rs](../../crates/scx-check/src/lib.rs) | The body, given up. |
+| `scx_check::Scope` | `enum Scope` | [findings.rs](../../crates/scx-check/src/findings.rs) | How much of the check to run. Every scope runs the structure part and the gaps; the scopes differ in what they hold a body to. |
+| `scx_check::Spent` | `struct Spent` | [findings.rs](../../crates/scx-check/src/findings.rs) | The work a check spent, in budget units. |
+| `scx_check::Undecided` | `enum Undecided` | [findings.rs](../../crates/scx-check/src/findings.rs) | A question the check could not decide: the bracket reached, the allowance and why. |
+| `scx_check::Why` | `enum Why` | [findings.rs](../../crates/scx-check/src/findings.rs) | Why a gap is undecided. |
 
 ### Errors
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_check::CheckError` | `enum CheckError` | [error.rs:199](../../crates/scx-check/src/error.rs#L199) | Why `check` did not finish. A body's defects are not errors: they are the `Findings`. |
-| `CheckError::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs:212](../../crates/scx-check/src/error.rs#L212) | The kind. |
-| `CheckError::name` | `const fn name(&self) -> &'static str` | [error.rs:221](../../crates/scx-check/src/error.rs#L221) | A stable name. |
-| `scx_check::ContractError` | `enum ContractError` | [error.rs:17](../../crates/scx-check/src/error.rs#L17) | Why `contract` did not prove a body. |
-| `ContractError::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs:97](../../crates/scx-check/src/error.rs#L97) | The kind. |
-| `ContractError::name` | `const fn name(&self) -> &'static str` | [error.rs:111](../../crates/scx-check/src/error.rs#L111) | A stable name. |
+| `scx_check::CheckError` | `enum CheckError` | [error.rs](../../crates/scx-check/src/error.rs) | Why `check` did not finish. A body's defects are not errors: they are the `Findings`. |
+| `CheckError::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs](../../crates/scx-check/src/error.rs) | The kind. |
+| `CheckError::name` | `const fn name(&self) -> &'static str` | [error.rs](../../crates/scx-check/src/error.rs) | A stable name. |
+| `scx_check::ContractError` | `enum ContractError` | [error.rs](../../crates/scx-check/src/error.rs) | Why `contract` did not prove a body. |
+| `ContractError::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs](../../crates/scx-check/src/error.rs) | The kind. |
+| `ContractError::name` | `const fn name(&self) -> &'static str` | [error.rs](../../crates/scx-check/src/error.rs) | A stable name. |
 
 ### Re-exports
 
@@ -54,22 +54,22 @@ Names a `pub use` makes public at a path other than where they are defined.
 
 | Public path | Defined at | Source | `use` line |
 |---|---|---|---|
-| `scx_check::Bracket` | [`scx-surface`](scx-surface.md) `Bracket` | [gap.rs:82](../../crates/scx-surface/src/gap.rs#L82) | [lib.rs:124](../../crates/scx-check/src/lib.rs#L124) |
-| `scx_check::Breach` | `Breach` | [error.rs:43](../../crates/scx-check/src/error.rs#L43) | [lib.rs:117](../../crates/scx-check/src/lib.rs#L117) |
-| `scx_check::CheckError` | `CheckError` | [error.rs:199](../../crates/scx-check/src/error.rs#L199) | [lib.rs:117](../../crates/scx-check/src/lib.rs#L117) |
-| `scx_check::Class` | `Class` | [structure.rs:32](../../crates/scx-check/src/structure.rs#L32) | [lib.rs:125](../../crates/scx-check/src/lib.rs#L125) |
-| `scx_check::Contacts` | [`scx-brep`](scx-brep.md) `Contacts` | [proof.rs:28](../../crates/scx-brep/src/proof.rs#L28) | [lib.rs:123](../../crates/scx-check/src/lib.rs#L123) |
-| `scx_check::ContractError` | `ContractError` | [error.rs:17](../../crates/scx-check/src/error.rs#L17) | [lib.rs:117](../../crates/scx-check/src/lib.rs#L117) |
-| `scx_check::Finding` | `Finding` | [findings.rs:101](../../crates/scx-check/src/findings.rs#L101) | [lib.rs:118](../../crates/scx-check/src/lib.rs#L118) |
-| `scx_check::Findings` | `Findings` | [findings.rs:398](../../crates/scx-check/src/findings.rs#L398) | [lib.rs:118](../../crates/scx-check/src/lib.rs#L118) |
-| `scx_check::Pinch` | `Pinch` | [structure.rs:58](../../crates/scx-check/src/structure.rs#L58) | [lib.rs:125](../../crates/scx-check/src/lib.rs#L125) |
-| `scx_check::Scope` | `Scope` | [findings.rs:77](../../crates/scx-check/src/findings.rs#L77) | [lib.rs:118](../../crates/scx-check/src/lib.rs#L118) |
-| `scx_check::Spent` | `Spent` | [findings.rs:390](../../crates/scx-check/src/findings.rs#L390) | [lib.rs:118](../../crates/scx-check/src/lib.rs#L118) |
-| `scx_check::Undecided` | `Undecided` | [findings.rs:252](../../crates/scx-check/src/findings.rs#L252) | [lib.rs:118](../../crates/scx-check/src/lib.rs#L118) |
-| `scx_check::Why` | `Why` | [findings.rs:233](../../crates/scx-check/src/findings.rs#L233) | [lib.rs:118](../../crates/scx-check/src/lib.rs#L118) |
-| `scx_check::check` | `check` | [findings.rs:489](../../crates/scx-check/src/findings.rs#L489) | [lib.rs:118](../../crates/scx-check/src/lib.rs#L118) |
-| `scx_check::faces_cross` | `faces_cross` | [findings.rs:430](../../crates/scx-check/src/findings.rs#L430) | [lib.rs:118](../../crates/scx-check/src/lib.rs#L118) |
-| `scx_check::faces_cross_pairs` | `faces_cross_pairs` | [findings.rs:461](../../crates/scx-check/src/findings.rs#L461) | [lib.rs:118](../../crates/scx-check/src/lib.rs#L118) |
+| `scx_check::Bracket` | [`scx-surface`](scx-surface.md) `Bracket` | [gap.rs](../../crates/scx-surface/src/gap.rs) | [lib.rs](../../crates/scx-check/src/lib.rs) |
+| `scx_check::Breach` | `Breach` | [error.rs](../../crates/scx-check/src/error.rs) | [lib.rs](../../crates/scx-check/src/lib.rs) |
+| `scx_check::CheckError` | `CheckError` | [error.rs](../../crates/scx-check/src/error.rs) | [lib.rs](../../crates/scx-check/src/lib.rs) |
+| `scx_check::Class` | `Class` | [structure.rs](../../crates/scx-check/src/structure.rs) | [lib.rs](../../crates/scx-check/src/lib.rs) |
+| `scx_check::Contacts` | [`scx-brep`](scx-brep.md) `Contacts` | [proof.rs](../../crates/scx-brep/src/proof.rs) | [lib.rs](../../crates/scx-check/src/lib.rs) |
+| `scx_check::ContractError` | `ContractError` | [error.rs](../../crates/scx-check/src/error.rs) | [lib.rs](../../crates/scx-check/src/lib.rs) |
+| `scx_check::Finding` | `Finding` | [findings.rs](../../crates/scx-check/src/findings.rs) | [lib.rs](../../crates/scx-check/src/lib.rs) |
+| `scx_check::Findings` | `Findings` | [findings.rs](../../crates/scx-check/src/findings.rs) | [lib.rs](../../crates/scx-check/src/lib.rs) |
+| `scx_check::Pinch` | `Pinch` | [structure.rs](../../crates/scx-check/src/structure.rs) | [lib.rs](../../crates/scx-check/src/lib.rs) |
+| `scx_check::Scope` | `Scope` | [findings.rs](../../crates/scx-check/src/findings.rs) | [lib.rs](../../crates/scx-check/src/lib.rs) |
+| `scx_check::Spent` | `Spent` | [findings.rs](../../crates/scx-check/src/findings.rs) | [lib.rs](../../crates/scx-check/src/lib.rs) |
+| `scx_check::Undecided` | `Undecided` | [findings.rs](../../crates/scx-check/src/findings.rs) | [lib.rs](../../crates/scx-check/src/lib.rs) |
+| `scx_check::Why` | `Why` | [findings.rs](../../crates/scx-check/src/findings.rs) | [lib.rs](../../crates/scx-check/src/lib.rs) |
+| `scx_check::check` | `check` | [findings.rs](../../crates/scx-check/src/findings.rs) | [lib.rs](../../crates/scx-check/src/lib.rs) |
+| `scx_check::faces_cross` | `faces_cross` | [findings.rs](../../crates/scx-check/src/findings.rs) | [lib.rs](../../crates/scx-check/src/lib.rs) |
+| `scx_check::faces_cross_pairs` | `faces_cross_pairs` | [findings.rs](../../crates/scx-check/src/findings.rs) | [lib.rs](../../crates/scx-check/src/lib.rs) |
 
 <!-- api:end -->
 

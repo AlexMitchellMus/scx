@@ -11,26 +11,26 @@
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_taper::extrude` | `fn extrude(region: &Region, frame: &Frame, span: Span, taper: Taper, doc: &Document) -> Result<Made<TaperFaces>, TaperError>` | [extrude.rs:104](../../crates/scx-taper/src/extrude.rs#L104) | Extrudes `region`, placed in `frame`'s `x, y` plane at `span.start`, along `frame`'s z axis to `span.end`, every wall leaning by `taper.angle`. |
+| `scx_taper::extrude` | `fn extrude(region: &Region, frame: &Frame, span: Span, taper: Taper, doc: &Document) -> Result<Made<TaperFaces>, TaperError>` | [extrude.rs](../../crates/scx-taper/src/extrude.rs) | Extrudes `region`, placed in `frame`'s `x, y` plane at `span.start`, along `frame`'s z axis to `span.end`, every wall leaning by `taper.angle`. |
 
 ### Types
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_taper::Taper` | `struct Taper` | [extrude.rs:55](../../crates/scx-taper/src/extrude.rs#L55) | The taper: the walls' angle from the frame's z axis, radians, positive leaning inward (the region narrows toward the span's end) and negative outward, as the pin signs it; and the rule that fills a corner the moved segments open. |
-| `Taper::new` | `const fn new(angle: f64, corner: Corner) -> Self` | [extrude.rs:65](../../crates/scx-taper/src/extrude.rs#L65) | `angle` radians with `corner`. |
-| `scx_taper::TaperDefect` | `enum TaperDefect` | [error.rs:121](../../crates/scx-taper/src/error.rs#L121) | The constructor's own fault. |
-| `scx_taper::TaperFaces` | `struct TaperFaces` | [extrude.rs:72](../../crates/scx-taper/src/extrude.rs#L72) | The faces of a tapered extrusion, by role. |
-| `scx_taper::TaperRefusal` | `enum TaperRefusal` | [error.rs:33](../../crates/scx-taper/src/error.rs#L33) | What is wrong with the input. |
-| `scx_taper::TaperUnsupported` | `enum TaperUnsupported` | [error.rs:92](../../crates/scx-taper/src/error.rs#L92) | What this build does not make. |
+| `scx_taper::Taper` | `struct Taper` | [extrude.rs](../../crates/scx-taper/src/extrude.rs) | The taper: the walls' angle from the frame's z axis, radians, positive leaning inward (the region narrows toward the span's end) and negative outward, as the pin signs it; and the rule that fills a corner the moved segments open. |
+| `Taper::new` | `const fn new(angle: f64, corner: Corner) -> Self` | [extrude.rs](../../crates/scx-taper/src/extrude.rs) | `angle` radians with `corner`. |
+| `scx_taper::TaperDefect` | `enum TaperDefect` | [error.rs](../../crates/scx-taper/src/error.rs) | The constructor's own fault. |
+| `scx_taper::TaperFaces` | `struct TaperFaces` | [extrude.rs](../../crates/scx-taper/src/extrude.rs) | The faces of a tapered extrusion, by role. |
+| `scx_taper::TaperRefusal` | `enum TaperRefusal` | [error.rs](../../crates/scx-taper/src/error.rs) | What is wrong with the input. |
+| `scx_taper::TaperUnsupported` | `enum TaperUnsupported` | [error.rs](../../crates/scx-taper/src/error.rs) | What this build does not make. |
 
 ### Errors
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_taper::TaperError` | `enum TaperError` | [error.rs:19](../../crates/scx-taper/src/error.rs#L19) | Why no body was made. |
-| `TaperError::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs:136](../../crates/scx-taper/src/error.rs#L136) | The kind. |
-| `TaperError::name` | `const fn name(&self) -> &'static str` | [error.rs:147](../../crates/scx-taper/src/error.rs#L147) | A stable name for the cause. |
+| `scx_taper::TaperError` | `enum TaperError` | [error.rs](../../crates/scx-taper/src/error.rs) | Why no body was made. |
+| `TaperError::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs](../../crates/scx-taper/src/error.rs) | The kind. |
+| `TaperError::name` | `const fn name(&self) -> &'static str` | [error.rs](../../crates/scx-taper/src/error.rs) | A stable name for the cause. |
 
 ### Re-exports
 
@@ -38,14 +38,14 @@ Names a `pub use` makes public at a path other than where they are defined.
 
 | Public path | Defined at | Source | `use` line |
 |---|---|---|---|
-| `scx_taper::Corner` | [`scx-planar`](scx-planar.md) `Corner` | [offset.rs:87](../../crates/scx-planar/src/offset.rs#L87) | [lib.rs:32](../../crates/scx-taper/src/lib.rs#L32) |
-| `scx_taper::Span` | [`scx-make`](scx-make.md) `Span` | [extrude.rs:46](../../crates/scx-make/src/extrude.rs#L46) | [lib.rs:31](../../crates/scx-taper/src/lib.rs#L31) |
-| `scx_taper::Taper` | `Taper` | [extrude.rs:55](../../crates/scx-taper/src/extrude.rs#L55) | [lib.rs:30](../../crates/scx-taper/src/lib.rs#L30) |
-| `scx_taper::TaperDefect` | `TaperDefect` | [error.rs:121](../../crates/scx-taper/src/error.rs#L121) | [lib.rs:29](../../crates/scx-taper/src/lib.rs#L29) |
-| `scx_taper::TaperError` | `TaperError` | [error.rs:19](../../crates/scx-taper/src/error.rs#L19) | [lib.rs:29](../../crates/scx-taper/src/lib.rs#L29) |
-| `scx_taper::TaperFaces` | `TaperFaces` | [extrude.rs:72](../../crates/scx-taper/src/extrude.rs#L72) | [lib.rs:30](../../crates/scx-taper/src/lib.rs#L30) |
-| `scx_taper::TaperRefusal` | `TaperRefusal` | [error.rs:33](../../crates/scx-taper/src/error.rs#L33) | [lib.rs:29](../../crates/scx-taper/src/lib.rs#L29) |
-| `scx_taper::TaperUnsupported` | `TaperUnsupported` | [error.rs:92](../../crates/scx-taper/src/error.rs#L92) | [lib.rs:29](../../crates/scx-taper/src/lib.rs#L29) |
-| `scx_taper::extrude` | `extrude` | [extrude.rs:104](../../crates/scx-taper/src/extrude.rs#L104) | [lib.rs:30](../../crates/scx-taper/src/lib.rs#L30) |
+| `scx_taper::Corner` | [`scx-planar`](scx-planar.md) `Corner` | [offset.rs](../../crates/scx-planar/src/offset.rs) | [lib.rs](../../crates/scx-taper/src/lib.rs) |
+| `scx_taper::Span` | [`scx-make`](scx-make.md) `Span` | [extrude.rs](../../crates/scx-make/src/extrude.rs) | [lib.rs](../../crates/scx-taper/src/lib.rs) |
+| `scx_taper::Taper` | `Taper` | [extrude.rs](../../crates/scx-taper/src/extrude.rs) | [lib.rs](../../crates/scx-taper/src/lib.rs) |
+| `scx_taper::TaperDefect` | `TaperDefect` | [error.rs](../../crates/scx-taper/src/error.rs) | [lib.rs](../../crates/scx-taper/src/lib.rs) |
+| `scx_taper::TaperError` | `TaperError` | [error.rs](../../crates/scx-taper/src/error.rs) | [lib.rs](../../crates/scx-taper/src/lib.rs) |
+| `scx_taper::TaperFaces` | `TaperFaces` | [extrude.rs](../../crates/scx-taper/src/extrude.rs) | [lib.rs](../../crates/scx-taper/src/lib.rs) |
+| `scx_taper::TaperRefusal` | `TaperRefusal` | [error.rs](../../crates/scx-taper/src/error.rs) | [lib.rs](../../crates/scx-taper/src/lib.rs) |
+| `scx_taper::TaperUnsupported` | `TaperUnsupported` | [error.rs](../../crates/scx-taper/src/error.rs) | [lib.rs](../../crates/scx-taper/src/lib.rs) |
+| `scx_taper::extrude` | `extrude` | [extrude.rs](../../crates/scx-taper/src/extrude.rs) | [lib.rs](../../crates/scx-taper/src/lib.rs) |
 
 <!-- api:end -->

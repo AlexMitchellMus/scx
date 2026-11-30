@@ -11,237 +11,237 @@
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_bodyq::axial_range_in` | `fn axial_range_in(a: &CylinderFace, b: &CylinderFace, range: [Length; 2]) -> Result<[Length; 2], BodyqError>` | [face_pair.rs:335](../../crates/scx-bodyq/src/face_pair.rs#L335) | The axial range `range` of cylinder `b` (distances from its axis point along its unit axis) read in cylinder `a`'s axial coordinates, low end first. |
-| `scx_bodyq::beside_clear` | `fn beside_clear(seat: &SeatFrame, radius: f64, within: f64, near: &Near, probe: &mut dyn FnMut(&Probe) -> Met) -> Result<bool, BodyqError>` | [round_face.rs:552](../../crates/scx-bodyq/src/round_face.rs#L552) | Whether a body leaves the stretch just past the seat's end (`BESIDE` coincidences) empty within `within` of the axis: a chamfer that wide at a bore's step cuts into no wall there. |
-| `scx_bodyq::betti` | `fn betti(body: &Brep, shell: ShellId) -> Result<Betti, BodyqError>` | [betti.rs:162](../../crates/scx-bodyq/src/betti.rs#L162) | The Betti numbers of `shell`'s cell complex (see the module doc for what is counted). |
-| `scx_bodyq::bores::bores` | `fn bores(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Vec<Bore>, BodyqError>` | [bores.rs:90](../../crates/scx-bodyq/src/recognize/bores.rs#L90) | The bores of `body`: every round hole and obround slot, with its wall's extent (a countersink or chamfer at a hole's end counts towards it). |
-| `scx_bodyq::classify_point` | `fn classify_point(body: &Brep, p: Point3, budget: &mut Budget, stop: &Stop) -> Result<PointClass, BodyqError>` | [classify.rs:41](../../crates/scx-bodyq/src/classify.rs#L41) | Where `p` lies against `body`: in a region, or on a face, edge or vertex (see the crate's note for the method). |
-| `scx_bodyq::closest_to_point` | `fn closest_to_point(body: &Brep, faces: &[FaceId], edges: &[EdgeId], p: Point3, budget: &mut Budget, stop: &Stop) -> Result<Option<Nearest>, BodyqError>` | [reads.rs:392](../../crates/scx-bodyq/src/reads.rs#L392) | The member of `faces` and `edges` nearest `p`, with the point on it, or `None` for no members. |
-| `scx_bodyq::contact` | `fn contact(a: &Brep, b: &Brep, aim: Aim, budget: &mut Budget, stop: &Stop) -> Result<Contact, ContactError>` | [contact.rs:210](../../crates/scx-bodyq/src/contact.rs#L210) | How bodies `a` and `b` meet: the gap between their boundaries, bracketed until `aim` holds, with two points that witness its upper end, and whether their interiors overlap (see the module note for the method). |
-| `scx_bodyq::continuity` | `fn continuity(body: &Brep, edge: EdgeId, tol: &ContinuityTolerances, budget: &mut Budget, stop: &Stop) -> Result<Continuity, BodyqError>` | [continuity.rs:116](../../crates/scx-bodyq/src/continuity.rs#L116) | The order of contact proved across `edge`, and the drops measured there. |
-| `scx_bodyq::convex_along` | `fn convex_along(body: &Brep, edge: EdgeId, smooth: f64, budget: &mut Budget, stop: &Stop) -> Result<ConvexAlong, BodyqError>` | [convex_along.rs:127](../../crates/scx-bodyq/src/convex_along.rs#L127) | Whether `edge` is convex, concave or tangent along all of it (module docs): the faces across it meet at less than 180 degrees inside the material at every point where they are not within `smooth` (radians, in `(0, pi / 2)`) of tangent, or more, or are tangent everywhere. |
-| `scx_bodyq::convex_at` | `fn convex_at(body: &Brep, edge: EdgeId, vertex: VertexId, smooth: f64) -> Result<Convexity, BodyqError>` | [joint.rs:248](../../crates/scx-bodyq/src/joint.rs#L248) | Whether edge `edge` is convex at its end `vertex`: the faces on its two sides meet at less than 180 degrees inside the material there. |
-| `scx_bodyq::convex_mid` | `fn convex_mid(body: &Brep, edge: EdgeId, smooth: f64) -> Result<Convexity, BodyqError>` | [joint.rs:279](../../crates/scx-bodyq/src/joint.rs#L279) | Whether edge `edge` is convex at the middle of its interval: `convex_at`'s reading there, for an edge with no end to name (a closed circle) or a caller that wants one answer along a line or circle between analytic faces, whose convexity does not change along it. |
-| `scx_bodyq::curve_lies_on_face` | `fn curve_lies_on_face(target: &Brep, face: FaceId, curve: &Curve, over: Extent1d, tol: Length, budget: &mut Budget, stop: &Stop) -> Result<Lies, BodyqError>` | [cap.rs:157](../../crates/scx-bodyq/src/cap.rs#L157) | Whether `curve` over `over` lies on face `face` of `target`, within `tol`: on its surface (the certified gap) and inside its trim. |
-| `scx_bodyq::cylinder_face` | `fn cylinder_face(body: &Brep, face: FaceId) -> Result<CylinderFace, BodyqError>` | [face_pair.rs:240](../../crates/scx-bodyq/src/face_pair.rs#L240) | The cylinder of cylindrical face `face` of `body`, with the side its material lies on. |
-| `scx_bodyq::edge_at` | `fn edge_at(body: &Brep, edge: EdgeId, t: f64) -> Result<EdgePoint, BodyqError>` | [reads.rs:73](../../crates/scx-bodyq/src/reads.rs#L73) | The point and derivative of edge `edge`'s curve at parameter `t`. |
-| `scx_bodyq::edge_closest_point` | `fn edge_closest_point(body: &Brep, edge: EdgeId, p: Point3, budget: &mut Budget) -> Result<EdgeClosest, BodyqError>` | [reads.rs:137](../../crates/scx-bodyq/src/reads.rs#L137) | The point of edge `edge`'s curve over its interval nearest `p` (the foot in closed form on every analytic curve, else an end), with its parameter. One unit of work for the foot. |
-| `scx_bodyq::edge_comb` | `fn edge_comb(body: &Brep, edge: EdgeId, teeth: usize, budget: &mut Budget, stop: &Stop) -> Result<Vec<Tooth>, BodyqError>` | [comb.rs:75](../../crates/scx-bodyq/src/comb.rs#L75) | The curvature comb of `edge`: `Tooth`s at `teeth` even steps of its curve's interval. |
-| `scx_bodyq::edge_distance` | `fn edge_distance(body: &Brep, edge: EdgeId, p: Point3, budget: &mut Budget) -> Result<Length, BodyqError>` | [reads.rs:172](../../crates/scx-bodyq/src/reads.rs#L172) | How far `p` is from edge `edge`: the least distance to its curve over its interval, the foot in closed form on every analytic curve and the two end vertices (a collapsed edge is its vertex). |
-| `scx_bodyq::extent` | `fn extent(seat: &SeatFrame, min: [f64; 3], max: [f64; 3]) -> Result<Extent, BodyqError>` | [round_face.rs:238](../../crates/scx-bodyq/src/round_face.rs#L238) | How far a body reaches in the seat's frame, from its exact box there (`min..max`, as the body moved by `into_seat` has it). |
-| `scx_bodyq::extent_in` | `fn extent_in(body: &Brep, seat: &SeatFrame, cx: &mut Cx<'_>) -> Result<Extent, BodyqError>` | [round_face.rs:266](../../crates/scx-bodyq/src/round_face.rs#L266) | How far `body` reaches in the seat's frame: the body is moved into the frame (a rigid motion, which keeps it exact) and boxed (`tight_body_box`), so a shaft that lies askew to the world axes is measured as truly as one along them. |
-| `scx_bodyq::face_contains` | `fn face_contains(body: &Brep, face: FaceId, p: Point3, budget: &mut Budget, stop: &Stop) -> Result<bool, BodyqError>` | [reads.rs:251](../../crates/scx-bodyq/src/reads.rs#L251) | Whether `p` is on face `face`: within coincidence of its surface and inside its loops, or within coincidence of one of its edges (a face holds its own edges). |
-| `scx_bodyq::face_line_hits` | `fn face_line_hits(body: &Brep, face: FaceId, through: Point3, direction: Vec3, budget: &mut Budget, stop: &Stop) -> Result<Vec<LineHit>, BodyqError>` | [reads.rs:480](../../crates/scx-bodyq/src/reads.rs#L480) | Every place the whole line through `through` along `direction` (both ways, as far as the body's box reaches) meets face `face` within its trim, ordered along the line, each place once (a place on a periodic surface's seam too). |
-| `scx_bodyq::face_line_nearest` | `fn face_line_nearest(body: &Brep, face: FaceId, through: Point3, direction: Vec3, tie: Length, budget: &mut Budget, stop: &Stop) -> Result<Option<Point3>, BodyqError>` | [reads.rs:541](../../crates/scx-bodyq/src/reads.rs#L541) | Of the places the line meets face `face` (`face_line_hits`), the nearest to `through` on either side. |
-| `scx_bodyq::face_surface` | `fn face_surface(body: &Brep, face: FaceId) -> Result<FaceSurface<'_>, BodyqError>` | [face_surface.rs:57](../../crates/scx-bodyq/src/face_surface.rs#L57) | Face `face` of `body`'s surface. |
-| `scx_bodyq::face_uv` | `fn face_uv(body: &Brep, face: FaceId, p: Point3, budget: &mut Budget, stop: &Stop) -> Result<FaceUv, BodyqError>` | [reads.rs:203](../../crates/scx-bodyq/src/reads.rs#L203) | The nearest point of face `face`'s surface to `p`, its uv and where that lies against the face. One unit of work. |
-| `scx_bodyq::faces_against` | `fn faces_against(body: &Brep, normal: Vec3, samples: &[(Point3, Vec3)], budget: &mut Budget, stop: &Stop) -> Result<Vec<FaceId>, BodyqError>` | [reads.rs:333](../../crates/scx-bodyq/src/reads.rs#L333) | The faces that face against the curves `samples` lie on, in id order. |
-| `scx_bodyq::faces_at` | `fn faces_at(body: &Brep, p: Point3, budget: &mut Budget, stop: &Stop) -> Result<Vec<(Length, FaceId)>, BodyqError>` | [reads.rs:295](../../crates/scx-bodyq/src/reads.rs#L295) | The faces `p` lies on (`face_contains`), nearest first (ties by id), each with how far `p` is from its surface. Only faces whose box holds `p` are read. |
-| `scx_bodyq::faces_contact` | `fn faces_contact(a: &Brep, faces_a: &[FaceId], b: &Brep, faces_b: &[FaceId], aim: Aim, budget: &mut Budget, stop: &Stop) -> Result<BoundaryGap, ContactError>` | [contact.rs:237](../../crates/scx-bodyq/src/contact.rs#L237) | How near the faces `faces_a` of `a` come to the faces `faces_b` of `b`, their edges and vertices among them: `contact`'s gap and witness over those faces alone (the port of `closest_faces`, research 74 §45). |
-| `scx_bodyq::faces_on_one_surface` | `fn faces_on_one_surface(body: &Brep, seeds: &[FaceId], keep: &[EdgeId], budget: &mut Budget, stop: &Stop) -> Result<OneSurface, BodyqError>` | [one_surface.rs:123](../../crates/scx-bodyq/src/one_surface.rs#L123) | `seeds` and every face of `body` joined to them across an edge not in `keep`, as the module says. |
-| `scx_bodyq::facing_cylinders` | `fn facing_cylinders(a: &CylinderFace, b: &CylinderFace, near: &Near) -> Result<Facing<FacingCylinders>, BodyqError>` | [face_pair.rs:164](../../crates/scx-bodyq/src/face_pair.rs#L164) | Whether `a` and `b` face each other across material: one axis (parallel over the reach, the second axis line through the first axis's point within coincidence), the outer one's material toward the axis and the inner's away, and radii farther apart than coincidence. |
-| `scx_bodyq::facing_planes` | `fn facing_planes(a: &OutwardPlane, b: &OutwardPlane, near: &Near) -> Result<Facing<FacingPlanes>, BodyqError>` | [face_pair.rs:91](../../crates/scx-bodyq/src/face_pair.rs#L91) | Whether `a` and `b` face each other across material, and if so across how much. |
-| `scx_bodyq::far_end` | `fn far_end(seat: &SeatFrame) -> Result<SeatFrame, BodyqError>` | [round_face.rs:289](../../crates/scx-bodyq/src/round_face.rs#L289) | The seat seen from the other end of its round face: the far end as the free end, the plane moved there along its normal with angle 0 where it was, the face running on the other way. |
-| `scx_bodyq::flush_contact` | `fn flush_contact(a: &Brep, b: &Brep, budget: &mut Budget, stop: &Stop) -> Result<FlushContact, BodyqError>` | [flush.rs:231](../../crates/scx-bodyq/src/flush.rs#L231) | Where `a` and `b` lie face to face: every pair of a face of `a` and a face of `b` whose surfaces are one surface turned over within the coincidence, with the regions where the faces overlap (research 74 §6, the port of `flush_contact`; it replaces the centroid test, which compared a face's centroid with the other's plane and never asked whether the faces overlap). |
-| `scx_bodyq::from_frame` | `fn from_frame(frame: &Frame, uv: Point2) -> Result<Point3, BodyqError>` | [mid_sheet.rs:172](../../crates/scx-bodyq/src/mid_sheet.rs#L172) | The point at coordinates `uv` of `frame`. |
-| `scx_bodyq::grow_block` | `fn grow_block(seat: &SeatFrame, radius: f64, body: &Extent, by: f64, before: f64, after: f64) -> Result<GrowBlock, BodyqError>` | [round_face.rs:711](../../crates/scx-bodyq/src/round_face.rs#L711) | The block that takes the stretch of a body a round face of radius `radius` runs along out of it, for the face to be grown by `by` there on its own: a round slab wider than the body (whose extent in the seat's frame is `body`) and than the grown face, from `before` past the free end to `after` past the far end. |
-| `scx_bodyq::hole_stacks` | `fn hole_stacks(bodies: &[&Brep], o: &Options, budget: &mut Budget, stop: &Stop) -> Result<Stacks, BodyqError>` | [stacks.rs:121](../../crates/scx-bodyq/src/recognize/stacks.rs#L121) | The hole stacks among `bodies`: every set of coaxial bores through two or more touching bodies, and the bores in none. |
-| `scx_bodyq::in_frame` | `fn in_frame(frame: &Frame, point: Point3) -> Result<Point2, BodyqError>` | [mid_sheet.rs:159](../../crates/scx-bodyq/src/mid_sheet.rs#L159) | `point`'s coordinates in `frame`: how far along each of its x and y axes it stands from the origin (the point dropped onto the frame's plane, read in its axes). |
-| `scx_bodyq::into_seat` | `fn into_seat(seat: &SeatFrame) -> Result<Affine, BodyqError>` | [round_face.rs:225](../../crates/scx-bodyq/src/round_face.rs#L225) | The map that takes world coordinates into the seat's frame: its plane's x, y and normal, its origin to zero. A rigid motion, so a body moved by it stays exact. |
-| `scx_bodyq::is_face_on_plane` | `fn is_face_on_plane(face_normal: Vec3, corners: &[Point3], normal: Vec3, height: Length, near: &Near) -> Result<bool, BodyqError>` | [cap.rs:86](../../crates/scx-bodyq/src/cap.rs#L86) | Whether a planar face with normal `face_normal`, whose boundary has the corners `corners`, lies on the plane at `height` along `normal` from the world origin: the normals point the same way (one line over the reach, the dot positive) and every corner is on the plane. |
-| `scx_bodyq::is_point_on_plane` | `fn is_point_on_plane(point: Point3, normal: Vec3, height: Length, near: &Near) -> Result<bool, BodyqError>` | [cap.rs:65](../../crates/scx-bodyq/src/cap.rs#L65) | Whether `point` lies within coincidence of the plane at `height` along the unit direction `normal` from the world origin. |
-| `scx_bodyq::is_square_plane_at_height` | `fn is_square_plane_at_height(face: &PlaneAt, origin: Point3, normal: Vec3, height: Length, near: &Near) -> Result<bool, BodyqError>` | [cap.rs:45](../../crates/scx-bodyq/src/cap.rs#L45) | Whether `face` is square to the direction `normal` (either way round) over the reach and lies at `height` along it from `origin`, within coincidence. |
-| `scx_bodyq::iso_comb` | `fn iso_comb(body: &Brep, face: FaceId, running: Running, fixed: f64, span: [f64; 2], teeth: usize, budget: &mut Budget, stop: &Stop) -> Result<Vec<Tooth>, BodyqError>` | [comb.rs:123](../../crates/scx-bodyq/src/comb.rs#L123) | The comb along a parameter line of `face`'s surface: the `running` parameter over `span` at the other held at `fixed`, `Tooth`s at `teeth` even steps of the span. |
-| `scx_bodyq::joint_turn` | `fn joint_turn(before: [f64; 2], after: [f64; 2]) -> Result<f64, BodyqError>` | [joint.rs:46](../../crates/scx-bodyq/src/joint.rs#L46) | The angle in radians, in `[0, pi]`, between the planar directions `before` (the first curve's end tangent) and `after` (the next curve's start tangent): 0 where a path runs straight on, pi where it doubles back. |
-| `scx_bodyq::leaving` | `fn leaving(body: &Brep, edge: EdgeId, vertex: VertexId) -> Result<Leaving, BodyqError>` | [joint.rs:133](../../crates/scx-bodyq/src/joint.rs#L133) | The unit direction edge `edge` leaves its end `vertex` in: its curve's tangent there from inside the edge (the span above the start, below the end), turned to point away from `vertex`. |
-| `scx_bodyq::material_toward_axis` | `fn material_toward_axis(axis_point: Point3, axis: Vec3, point: Point3, outward: Vec3, near: &Near) -> Result<bool, BodyqError>` | [face_pair.rs:265](../../crates/scx-bodyq/src/face_pair.rs#L265) | Whether a cylindrical face's material lies toward its axis (through `axis_point` along `axis`), read at the face's `point` from its `outward` normal there: the normal points away from the axis exactly when the material lies toward it (the outside of a tube), toward the axis on a bore. |
-| `scx_bodyq::move_edge_onto_line` | `fn move_edge_onto_line(polygon: &[Point3], edge: usize, line: &Line3, coincidence: Length) -> Result<Moved, BodyqError>` | [mid_joint.rs:151](../../crates/scx-bodyq/src/mid_joint.rs#L151) | Moves edge `edge` of `polygon` (from corner `edge` to the corner after it) onto `line`, and meets the edges beside it again there. |
-| `scx_bodyq::onto_plane` | `fn onto_plane(plane: &OutwardPlane, point: Point3) -> Result<Point3, BodyqError>` | [mid_sheet.rs:146](../../crates/scx-bodyq/src/mid_sheet.rs#L146) | `point` dropped onto `plane` along its normal. |
-| `scx_bodyq::outward_normal` | `fn outward_normal(body: &Brep, face: FaceId, uv: Point2) -> Result<Option<Vec3>, BodyqError>` | [reads.rs:229](../../crates/scx-bodyq/src/reads.rs#L229) | The unit normal of face `face` at `uv`, out of its material: the natural normal when the front side is air, its reverse when the front is solid. |
-| `scx_bodyq::outward_plane` | `fn outward_plane(body: &Brep, face: FaceId) -> Result<OutwardPlane, BodyqError>` | [face_pair.rs:223](../../crates/scx-bodyq/src/face_pair.rs#L223) | The plane of planar face `face` of `body` with the normal out of its material. |
-| `scx_bodyq::past_end` | `fn past_end(seat: &SeatFrame, radius: f64, bore: bool, reach: f64, body: &Extent, near: &Near, probe: &mut dyn FnMut(&Probe) -> Met) -> Result<End, BodyqError>` | [round_face.rs:384](../../crates/scx-bodyq/src/round_face.rs#L384) | What lies past the seat's free end of a round face of radius `radius` (a `bore`'s wall, else the outside of a shaft), on a body whose extent in the seat's frame is `body`; `reach` is the radius the cuts reach (the bottoms of a shaft's tooth spaces, of a hub's in a bore). |
-| `scx_bodyq::pick` | `fn pick(body: &Brep, origin: Point3, direction: Vec3, want: EntityKind, aperture: Length, budget: &mut Budget, stop: &Stop) -> Result<Vec<RayPicked>, BodyqError>` | [pick.rs:124](../../crates/scx-bodyq/src/pick.rs#L124) | Every face, edge or vertex of `body` (as `want` says) whose distance from the ray from `origin` along `direction` is within `aperture` of it (plus the entity's coincidence), sorted by (depth, id). |
-| `scx_bodyq::pick_at` | `fn pick_at(body: &Brep, points: &[Point3], want: EntityKind, aperture: Length, budget: &mut Budget, stop: &Stop) -> Result<Vec<Vec<Picked>>, BodyqError>` | [pick_at.rs:61](../../crates/scx-bodyq/src/pick_at.rs#L61) | For each of `points`, every entity of kind `want` (a face, edge or vertex) of `body` whose distance from the point is within `aperture` of it (plus the entity's coincidence, so a point on an entity is within an aperture of zero), sorted by (distance, id). |
-| `scx_bodyq::planes_meeting` | `fn planes_meeting(a: &OutwardPlane, b: &OutwardPlane, near: &Near) -> Result<Meeting, BodyqError>` | [mid_joint.rs:54](../../crates/scx-bodyq/src/mid_joint.rs#L54) | The line two planes meet in. |
-| `scx_bodyq::polygon_area` | `fn polygon_area(corners: &[Point3]) -> Result<f64, BodyqError>` | [mid_sheet.rs:126](../../crates/scx-bodyq/src/mid_sheet.rs#L126) | The area of the planar polygon through `corners` in order, in mm squared: the length of half the sum of the cross products of consecutive corners, measured from the first corner so the products follow the polygon's size and not its distance from the origin (for a polygon that is not planar, the area of its projection onto its best plane). |
-| `scx_bodyq::principal_curvatures` | `fn principal_curvatures(body: &Brep, face: FaceId, p: Point3, budget: &mut Budget, stop: &Stop) -> Result<Principal, BodyqError>` | [curvature.rs:79](../../crates/scx-bodyq/src/curvature.rs#L79) | The principal curvatures of `face` where `p` drops on its surface (the surface's natural domain, untrimmed: the foot need not lie in the face, and its `uv` is reported). |
-| `scx_bodyq::prism_equivalent` | `fn prism_equivalent(a: &Brep, b: &Brep, cx: &mut Cx<'_>) -> Result<Equivalence, BodyqError>` | [prism.rs:726](../../crates/scx-bodyq/src/recognize/prism.rs#L726) | Whether `a` and `b` are the same uniform prism (research 74 §33; the pin's `equivalent`). |
-| `scx_bodyq::prism_part` | `fn prism_part(target: &Brep, face: FaceId, part: &Brep, planar: &[PlaneAt], section: &[EdgeId], cut: &PrismCut, near: &Near, budget: &mut Budget, stop: &Stop) -> Result<PrismPart, BodyqError>` | [cap.rs:302](../../crates/scx-bodyq/src/cap.rs#L302) | What becomes of `part`, one piece of the prism `cut` cut at face `face` of `target`: `PrismPart::Dropped` unless one of its `planar` faces is the start cap; else `ReachesPast` when one is the far cap, when the `section` (edges of the part, the face the cut made) is empty, or when an edge of it is proved not on the target's face; else `Kept` when every edge is proved on it. |
-| `scx_bodyq::prism_section` | `fn prism_section(body: &Brep, frame: &Frame, cx: &mut Cx<'_>) -> Result<Recognition, BodyqError>` | [prism.rs:150](../../crates/scx-bodyq/src/recognize/prism.rs#L150) | The uniform prism `body` is along `frame`'s z axis, when its faces and edges prove it one (see the module's documentation for what is proved). |
-| `scx_bodyq::prism_section_charged` | `fn prism_section_charged(body: &Brep, frame: &Frame, reach: f64, scratch: &mut Scratch, budget: &mut Budget, stop: &Stop) -> Result<Recognition, BodyqError>` | [prism.rs:175](../../crates/scx-bodyq/src/recognize/prism.rs#L175) | `prism_section` charging a budget the caller keeps, for a caller that reads many bodies or directions under one budget. |
-| `scx_bodyq::rim_edges` | `fn rim_edges(body: &Brep, faces: &[FaceId]) -> Result<Vec<EdgeId>, BodyqError>` | [reads.rs:572](../../crates/scx-bodyq/src/reads.rs#L572) | The rim of the faces `faces`: the edges with a face of the set on one side and a face outside it on another, in id order. |
-| `scx_bodyq::round_directions` | `fn round_directions(axis: Vec3, along: Vec3, near: &Near) -> Result<Directions, BodyqError>` | [face_pair.rs:304](../../crates/scx-bodyq/src/face_pair.rs#L304) | The unit directions to step along from a point of a cylindrical face to stay on the face, where `along` is the direction of a curve of length `near.reach()` on the face through the point (an edge's tangent). |
-| `scx_bodyq::sheet_seams` | `fn sheet_seams(sheets: &[&Brep], zone: Length, tol: &ContinuityTolerances, budget: &mut Budget, stop: &Stop) -> Result<SheetSeams, BodyqError>` | [sheet_seam.rs:207](../../crates/scx-bodyq/src/sheet_seam.rs#L207) | The seams where the boundary edges of `sheets` meet within `zone`, each measured. |
-| `scx_bodyq::side_at_touch` | `fn side_at_touch<S: Stage>(face: Face<'_, S>, other: Face<'_>, at: Point3, budget: &mut Budget, stop: &Stop) -> Result<RegionId, BodyqError>` | [side.rs:138](../../crates/scx-bodyq/src/side.rs#L138) | The other body's region that `face` lies in round `at`, an isolated point where `other` (a face of the other body) touches it (see the module's note for the method). |
-| `scx_bodyq::sides_along` | `fn sides_along<S: Stage>(face: Face<'_, S>, other: Face<'_>, along: &Along<'_>, budget: &mut Budget, stop: &Stop) -> Result<Sides, BodyqError>` | [side.rs:107](../../crates/scx-bodyq/src/side.rs#L107) | The other body's region on each side of `face` along `along`, where `other` (a face of the other body) meets it (see the module's note for the method). |
-| `scx_bodyq::stack_bores` | `fn stack_bores(bodies: &[&[Bore]], o: &Options, budget: &mut Budget, stop: &Stop) -> Result<Stacks, BodyqError>` | [stacks.rs:231](../../crates/scx-bodyq/src/recognize/stacks.rs#L231) | The stacks among `bodies`' bores (each body's, from `bores`), and the bores in none. |
-| `scx_bodyq::stands_over` | `fn stands_over(seat: &SeatFrame, radius: f64, body: &Extent, above: f64, from: f64, to: f64, near: &Near, probe: &mut dyn FnMut(&Probe) -> Met) -> Result<f64, BodyqError>` | [round_face.rs:521](../../crates/scx-bodyq/src/round_face.rs#L521) | The largest radius a body reaches in the stretch `from..to` (measured from the seat's free end into a face of radius `radius`) outside the radius `above`; `above` itself where it has nothing there or the stretch is empty. |
-| `scx_bodyq::still_names` | `fn still_names(body: &Brep, stored: &[Stored], history: &[Step<'_>], budget: &mut Budget, stop: &Stop) -> Result<Vec<Standing>, BodyqError>` | [still.rs:125](../../crates/scx-bodyq/src/still.rs#L125) | For each stored reference, what it names in `body`, after the steps `history` that lead from the body the references were made on to `body` (in order; none when it is that body). |
-| `scx_bodyq::tangent_all_along` | `fn tangent_all_along(body: &Brep, edge: EdgeId, max_angle: f64, budget: &mut Budget, stop: &Stop) -> Result<Tangency, BodyqError>` | [tangent.rs:60](../../crates/scx-bodyq/src/tangent.rs#L60) | Whether the oriented normals of the two faces across `edge` make an angle below `max_angle` (radians, in `[0, pi)`) at every point of its curve. |
-| `scx_bodyq::tangent_face_chain_ordered` | `fn tangent_face_chain_ordered(body: &Brep, faces: &[FaceId], angle: f64, budget: &mut Budget, stop: &Stop) -> Result<FaceChain, BodyqError>` | [face_chain.rs:74](../../crates/scx-bodyq/src/face_chain.rs#L74) | `faces` of `body` and every face across a smooth edge from one of them, as the module says, at the caller's `angle` (radians, finite, from 0 to below pi). |
-| `scx_bodyq::thin_places` | `fn thin_places(body: &Brep, below: Length, budget: &mut Budget, stop: &Stop) -> Result<Vec<ThinPlace>, ThinError>` | [thin.rs:134](../../crates/scx-bodyq/src/thin.rs#L134) | Every pair of `body`'s faces that share no edge or vertex and come within `below` of each other, in face id order (see the module note). |
-| `scx_bodyq::tight_body_box` | `fn tight_body_box(body: &Brep, cx: &mut Cx<'_>) -> Result<Extent3d, BodyqError>` | [tight.rs:129](../../crates/scx-bodyq/src/tight.rs#L129) | A certified box of the whole body: every face, wire edge and lone vertex, each as `tight_box` gives it. Charged as `tight_box` is. |
-| `scx_bodyq::tight_box` | `fn tight_box(body: &Brep, e: Entity, cx: &mut Cx<'_>) -> Result<Extent3d, BodyqError>` | [tight.rs:96](../../crates/scx-bodyq/src/tight.rs#L96) | A certified box of `e`: the hull of its edges' and faces' tight boxes, each as tight as its trims allow, grown by its accuracy and the body's resolution (so it is within `Face::bounding_box` and `Edge::bounding_box` where those exist). |
-| `scx_bodyq::tight_box_charged` | `fn tight_box_charged(body: &Brep, e: Entity, scratch: &mut Scratch, budget: &mut Budget, stop: &Stop) -> Result<Extent3d, BodyqError>` | [tight.rs:107](../../crates/scx-bodyq/src/tight.rs#L107) | `tight_box` charging a budget the caller keeps, for a caller that boxes many entities under one budget. |
-| `scx_bodyq::turn_at` | `fn turn_at(body: &Brep, e: EdgeId, f: EdgeId, vertex: VertexId) -> Result<Turn, BodyqError>` | [joint.rs:173](../../crates/scx-bodyq/src/joint.rs#L173) | How far edge `f` turns at their shared end `vertex` from running straight on from edge `e`. |
-| `scx_bodyq::turn_to_parallel` | `fn turn_to_parallel(axis: Vec3, face_normal: Vec3, line: Vec3, near: &Near) -> Result<f64, ParallelTurnError>` | [reads.rs:620](../../crates/scx-bodyq/src/reads.rs#L620) | The turn about `axis`, in radians in `(-pi/2, pi/2]`, that makes a direction square to `axis` (the side whose normal is `face_normal`) parallel to `line`, a line having no sense. |
-| `scx_bodyq::wall_frame` | `fn wall_frame(normal: Vec3, w: Vec3, axis: Vec3, radius: Length, convex: bool, near: &Near) -> Result<Wrap, BodyqError>` | [cylinder_wall.rs:54](../../crates/scx-bodyq/src/cylinder_wall.rs#L54) | The frame of the plane with `normal`, through the point `w` (the vector from a point of the axis, direction `axis`, to a point of the plane), on the wall of radius `radius`. |
-| `scx_bodyq::wall_holds` | `fn wall_holds(wall: &Wall, points: &[Point3], slack: Length) -> Result<Holds, BodyqError>` | [mid_sheet.rs:69](../../crates/scx-bodyq/src/mid_sheet.rs#L69) | Whether every one of `points` lies in `wall`, within `slack`: no farther in front of the first face or behind the second than `slack` (flat), or no nearer the axis than the inner radius less `slack` nor farther than the outer radius and `slack` (round). |
-| `scx_bodyq::whole_band` | `fn whole_band(body: &Brep, seat: &SeatFrame, radius: f64, near: &Near) -> Result<Band, BodyqError>` | [round_face.rs:608](../../crates/scx-bodyq/src/round_face.rs#L608) | Whether the round face of radius `radius` on the seat is a whole band of `body`. |
+| `scx_bodyq::axial_range_in` | `fn axial_range_in(a: &CylinderFace, b: &CylinderFace, range: [Length; 2]) -> Result<[Length; 2], BodyqError>` | [face_pair.rs](../../crates/scx-bodyq/src/face_pair.rs) | The axial range `range` of cylinder `b` (distances from its axis point along its unit axis) read in cylinder `a`'s axial coordinates, low end first. |
+| `scx_bodyq::beside_clear` | `fn beside_clear(seat: &SeatFrame, radius: f64, within: f64, near: &Near, probe: &mut dyn FnMut(&Probe) -> Met) -> Result<bool, BodyqError>` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | Whether a body leaves the stretch just past the seat's end (`BESIDE` coincidences) empty within `within` of the axis: a chamfer that wide at a bore's step cuts into no wall there. |
+| `scx_bodyq::betti` | `fn betti(body: &Brep, shell: ShellId) -> Result<Betti, BodyqError>` | [betti.rs](../../crates/scx-bodyq/src/betti.rs) | The Betti numbers of `shell`'s cell complex (see the module doc for what is counted). |
+| `scx_bodyq::bores::bores` | `fn bores(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Vec<Bore>, BodyqError>` | [bores.rs](../../crates/scx-bodyq/src/recognize/bores.rs) | The bores of `body`: every round hole and obround slot, with its wall's extent (a countersink or chamfer at a hole's end counts towards it). |
+| `scx_bodyq::classify_point` | `fn classify_point(body: &Brep, p: Point3, budget: &mut Budget, stop: &Stop) -> Result<PointClass, BodyqError>` | [classify.rs](../../crates/scx-bodyq/src/classify.rs) | Where `p` lies against `body`: in a region, or on a face, edge or vertex (see the crate's note for the method). |
+| `scx_bodyq::closest_to_point` | `fn closest_to_point(body: &Brep, faces: &[FaceId], edges: &[EdgeId], p: Point3, budget: &mut Budget, stop: &Stop) -> Result<Option<Nearest>, BodyqError>` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | The member of `faces` and `edges` nearest `p`, with the point on it, or `None` for no members. |
+| `scx_bodyq::contact` | `fn contact(a: &Brep, b: &Brep, aim: Aim, budget: &mut Budget, stop: &Stop) -> Result<Contact, ContactError>` | [contact.rs](../../crates/scx-bodyq/src/contact.rs) | How bodies `a` and `b` meet: the gap between their boundaries, bracketed until `aim` holds, with two points that witness its upper end, and whether their interiors overlap (see the module note for the method). |
+| `scx_bodyq::continuity` | `fn continuity(body: &Brep, edge: EdgeId, tol: &ContinuityTolerances, budget: &mut Budget, stop: &Stop) -> Result<Continuity, BodyqError>` | [continuity.rs](../../crates/scx-bodyq/src/continuity.rs) | The order of contact proved across `edge`, and the drops measured there. |
+| `scx_bodyq::convex_along` | `fn convex_along(body: &Brep, edge: EdgeId, smooth: f64, budget: &mut Budget, stop: &Stop) -> Result<ConvexAlong, BodyqError>` | [convex_along.rs](../../crates/scx-bodyq/src/convex_along.rs) | Whether `edge` is convex, concave or tangent along all of it (module docs): the faces across it meet at less than 180 degrees inside the material at every point where they are not within `smooth` (radians, in `(0, pi / 2)`) of tangent, or more, or are tangent everywhere. |
+| `scx_bodyq::convex_at` | `fn convex_at(body: &Brep, edge: EdgeId, vertex: VertexId, smooth: f64) -> Result<Convexity, BodyqError>` | [joint.rs](../../crates/scx-bodyq/src/joint.rs) | Whether edge `edge` is convex at its end `vertex`: the faces on its two sides meet at less than 180 degrees inside the material there. |
+| `scx_bodyq::convex_mid` | `fn convex_mid(body: &Brep, edge: EdgeId, smooth: f64) -> Result<Convexity, BodyqError>` | [joint.rs](../../crates/scx-bodyq/src/joint.rs) | Whether edge `edge` is convex at the middle of its interval: `convex_at`'s reading there, for an edge with no end to name (a closed circle) or a caller that wants one answer along a line or circle between analytic faces, whose convexity does not change along it. |
+| `scx_bodyq::curve_lies_on_face` | `fn curve_lies_on_face(target: &Brep, face: FaceId, curve: &Curve, over: Extent1d, tol: Length, budget: &mut Budget, stop: &Stop) -> Result<Lies, BodyqError>` | [cap.rs](../../crates/scx-bodyq/src/cap.rs) | Whether `curve` over `over` lies on face `face` of `target`, within `tol`: on its surface (the certified gap) and inside its trim. |
+| `scx_bodyq::cylinder_face` | `fn cylinder_face(body: &Brep, face: FaceId) -> Result<CylinderFace, BodyqError>` | [face_pair.rs](../../crates/scx-bodyq/src/face_pair.rs) | The cylinder of cylindrical face `face` of `body`, with the side its material lies on. |
+| `scx_bodyq::edge_at` | `fn edge_at(body: &Brep, edge: EdgeId, t: f64) -> Result<EdgePoint, BodyqError>` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | The point and derivative of edge `edge`'s curve at parameter `t`. |
+| `scx_bodyq::edge_closest_point` | `fn edge_closest_point(body: &Brep, edge: EdgeId, p: Point3, budget: &mut Budget) -> Result<EdgeClosest, BodyqError>` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | The point of edge `edge`'s curve over its interval nearest `p` (the foot in closed form on every analytic curve, else an end), with its parameter. One unit of work for the foot. |
+| `scx_bodyq::edge_comb` | `fn edge_comb(body: &Brep, edge: EdgeId, teeth: usize, budget: &mut Budget, stop: &Stop) -> Result<Vec<Tooth>, BodyqError>` | [comb.rs](../../crates/scx-bodyq/src/comb.rs) | The curvature comb of `edge`: `Tooth`s at `teeth` even steps of its curve's interval. |
+| `scx_bodyq::edge_distance` | `fn edge_distance(body: &Brep, edge: EdgeId, p: Point3, budget: &mut Budget) -> Result<Length, BodyqError>` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | How far `p` is from edge `edge`: the least distance to its curve over its interval, the foot in closed form on every analytic curve and the two end vertices (a collapsed edge is its vertex). |
+| `scx_bodyq::extent` | `fn extent(seat: &SeatFrame, min: [f64; 3], max: [f64; 3]) -> Result<Extent, BodyqError>` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | How far a body reaches in the seat's frame, from its exact box there (`min..max`, as the body moved by `into_seat` has it). |
+| `scx_bodyq::extent_in` | `fn extent_in(body: &Brep, seat: &SeatFrame, cx: &mut Cx<'_>) -> Result<Extent, BodyqError>` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | How far `body` reaches in the seat's frame: the body is moved into the frame (a rigid motion, which keeps it exact) and boxed (`tight_body_box`), so a shaft that lies askew to the world axes is measured as truly as one along them. |
+| `scx_bodyq::face_contains` | `fn face_contains(body: &Brep, face: FaceId, p: Point3, budget: &mut Budget, stop: &Stop) -> Result<bool, BodyqError>` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | Whether `p` is on face `face`: within coincidence of its surface and inside its loops, or within coincidence of one of its edges (a face holds its own edges). |
+| `scx_bodyq::face_line_hits` | `fn face_line_hits(body: &Brep, face: FaceId, through: Point3, direction: Vec3, budget: &mut Budget, stop: &Stop) -> Result<Vec<LineHit>, BodyqError>` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | Every place the whole line through `through` along `direction` (both ways, as far as the body's box reaches) meets face `face` within its trim, ordered along the line, each place once (a place on a periodic surface's seam too). |
+| `scx_bodyq::face_line_nearest` | `fn face_line_nearest(body: &Brep, face: FaceId, through: Point3, direction: Vec3, tie: Length, budget: &mut Budget, stop: &Stop) -> Result<Option<Point3>, BodyqError>` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | Of the places the line meets face `face` (`face_line_hits`), the nearest to `through` on either side. |
+| `scx_bodyq::face_surface` | `fn face_surface(body: &Brep, face: FaceId) -> Result<FaceSurface<'_>, BodyqError>` | [face_surface.rs](../../crates/scx-bodyq/src/face_surface.rs) | Face `face` of `body`'s surface. |
+| `scx_bodyq::face_uv` | `fn face_uv(body: &Brep, face: FaceId, p: Point3, budget: &mut Budget, stop: &Stop) -> Result<FaceUv, BodyqError>` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | The nearest point of face `face`'s surface to `p`, its uv and where that lies against the face. One unit of work. |
+| `scx_bodyq::faces_against` | `fn faces_against(body: &Brep, normal: Vec3, samples: &[(Point3, Vec3)], budget: &mut Budget, stop: &Stop) -> Result<Vec<FaceId>, BodyqError>` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | The faces that face against the curves `samples` lie on, in id order. |
+| `scx_bodyq::faces_at` | `fn faces_at(body: &Brep, p: Point3, budget: &mut Budget, stop: &Stop) -> Result<Vec<(Length, FaceId)>, BodyqError>` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | The faces `p` lies on (`face_contains`), nearest first (ties by id), each with how far `p` is from its surface. Only faces whose box holds `p` are read. |
+| `scx_bodyq::faces_contact` | `fn faces_contact(a: &Brep, faces_a: &[FaceId], b: &Brep, faces_b: &[FaceId], aim: Aim, budget: &mut Budget, stop: &Stop) -> Result<BoundaryGap, ContactError>` | [contact.rs](../../crates/scx-bodyq/src/contact.rs) | How near the faces `faces_a` of `a` come to the faces `faces_b` of `b`, their edges and vertices among them: `contact`'s gap and witness over those faces alone (the port of `closest_faces`, research 74 §45). |
+| `scx_bodyq::faces_on_one_surface` | `fn faces_on_one_surface(body: &Brep, seeds: &[FaceId], keep: &[EdgeId], budget: &mut Budget, stop: &Stop) -> Result<OneSurface, BodyqError>` | [one_surface.rs](../../crates/scx-bodyq/src/one_surface.rs) | `seeds` and every face of `body` joined to them across an edge not in `keep`, as the module says. |
+| `scx_bodyq::facing_cylinders` | `fn facing_cylinders(a: &CylinderFace, b: &CylinderFace, near: &Near) -> Result<Facing<FacingCylinders>, BodyqError>` | [face_pair.rs](../../crates/scx-bodyq/src/face_pair.rs) | Whether `a` and `b` face each other across material: one axis (parallel over the reach, the second axis line through the first axis's point within coincidence), the outer one's material toward the axis and the inner's away, and radii farther apart than coincidence. |
+| `scx_bodyq::facing_planes` | `fn facing_planes(a: &OutwardPlane, b: &OutwardPlane, near: &Near) -> Result<Facing<FacingPlanes>, BodyqError>` | [face_pair.rs](../../crates/scx-bodyq/src/face_pair.rs) | Whether `a` and `b` face each other across material, and if so across how much. |
+| `scx_bodyq::far_end` | `fn far_end(seat: &SeatFrame) -> Result<SeatFrame, BodyqError>` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | The seat seen from the other end of its round face: the far end as the free end, the plane moved there along its normal with angle 0 where it was, the face running on the other way. |
+| `scx_bodyq::flush_contact` | `fn flush_contact(a: &Brep, b: &Brep, budget: &mut Budget, stop: &Stop) -> Result<FlushContact, BodyqError>` | [flush.rs](../../crates/scx-bodyq/src/flush.rs) | Where `a` and `b` lie face to face: every pair of a face of `a` and a face of `b` whose surfaces are one surface turned over within the coincidence, with the regions where the faces overlap (research 74 §6, the port of `flush_contact`; it replaces the centroid test, which compared a face's centroid with the other's plane and never asked whether the faces overlap). |
+| `scx_bodyq::from_frame` | `fn from_frame(frame: &Frame, uv: Point2) -> Result<Point3, BodyqError>` | [mid_sheet.rs](../../crates/scx-bodyq/src/mid_sheet.rs) | The point at coordinates `uv` of `frame`. |
+| `scx_bodyq::grow_block` | `fn grow_block(seat: &SeatFrame, radius: f64, body: &Extent, by: f64, before: f64, after: f64) -> Result<GrowBlock, BodyqError>` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | The block that takes the stretch of a body a round face of radius `radius` runs along out of it, for the face to be grown by `by` there on its own: a round slab wider than the body (whose extent in the seat's frame is `body`) and than the grown face, from `before` past the free end to `after` past the far end. |
+| `scx_bodyq::hole_stacks` | `fn hole_stacks(bodies: &[&Brep], o: &Options, budget: &mut Budget, stop: &Stop) -> Result<Stacks, BodyqError>` | [stacks.rs](../../crates/scx-bodyq/src/recognize/stacks.rs) | The hole stacks among `bodies`: every set of coaxial bores through two or more touching bodies, and the bores in none. |
+| `scx_bodyq::in_frame` | `fn in_frame(frame: &Frame, point: Point3) -> Result<Point2, BodyqError>` | [mid_sheet.rs](../../crates/scx-bodyq/src/mid_sheet.rs) | `point`'s coordinates in `frame`: how far along each of its x and y axes it stands from the origin (the point dropped onto the frame's plane, read in its axes). |
+| `scx_bodyq::into_seat` | `fn into_seat(seat: &SeatFrame) -> Result<Affine, BodyqError>` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | The map that takes world coordinates into the seat's frame: its plane's x, y and normal, its origin to zero. A rigid motion, so a body moved by it stays exact. |
+| `scx_bodyq::is_face_on_plane` | `fn is_face_on_plane(face_normal: Vec3, corners: &[Point3], normal: Vec3, height: Length, near: &Near) -> Result<bool, BodyqError>` | [cap.rs](../../crates/scx-bodyq/src/cap.rs) | Whether a planar face with normal `face_normal`, whose boundary has the corners `corners`, lies on the plane at `height` along `normal` from the world origin: the normals point the same way (one line over the reach, the dot positive) and every corner is on the plane. |
+| `scx_bodyq::is_point_on_plane` | `fn is_point_on_plane(point: Point3, normal: Vec3, height: Length, near: &Near) -> Result<bool, BodyqError>` | [cap.rs](../../crates/scx-bodyq/src/cap.rs) | Whether `point` lies within coincidence of the plane at `height` along the unit direction `normal` from the world origin. |
+| `scx_bodyq::is_square_plane_at_height` | `fn is_square_plane_at_height(face: &PlaneAt, origin: Point3, normal: Vec3, height: Length, near: &Near) -> Result<bool, BodyqError>` | [cap.rs](../../crates/scx-bodyq/src/cap.rs) | Whether `face` is square to the direction `normal` (either way round) over the reach and lies at `height` along it from `origin`, within coincidence. |
+| `scx_bodyq::iso_comb` | `fn iso_comb(body: &Brep, face: FaceId, running: Running, fixed: f64, span: [f64; 2], teeth: usize, budget: &mut Budget, stop: &Stop) -> Result<Vec<Tooth>, BodyqError>` | [comb.rs](../../crates/scx-bodyq/src/comb.rs) | The comb along a parameter line of `face`'s surface: the `running` parameter over `span` at the other held at `fixed`, `Tooth`s at `teeth` even steps of the span. |
+| `scx_bodyq::joint_turn` | `fn joint_turn(before: [f64; 2], after: [f64; 2]) -> Result<f64, BodyqError>` | [joint.rs](../../crates/scx-bodyq/src/joint.rs) | The angle in radians, in `[0, pi]`, between the planar directions `before` (the first curve's end tangent) and `after` (the next curve's start tangent): 0 where a path runs straight on, pi where it doubles back. |
+| `scx_bodyq::leaving` | `fn leaving(body: &Brep, edge: EdgeId, vertex: VertexId) -> Result<Leaving, BodyqError>` | [joint.rs](../../crates/scx-bodyq/src/joint.rs) | The unit direction edge `edge` leaves its end `vertex` in: its curve's tangent there from inside the edge (the span above the start, below the end), turned to point away from `vertex`. |
+| `scx_bodyq::material_toward_axis` | `fn material_toward_axis(axis_point: Point3, axis: Vec3, point: Point3, outward: Vec3, near: &Near) -> Result<bool, BodyqError>` | [face_pair.rs](../../crates/scx-bodyq/src/face_pair.rs) | Whether a cylindrical face's material lies toward its axis (through `axis_point` along `axis`), read at the face's `point` from its `outward` normal there: the normal points away from the axis exactly when the material lies toward it (the outside of a tube), toward the axis on a bore. |
+| `scx_bodyq::move_edge_onto_line` | `fn move_edge_onto_line(polygon: &[Point3], edge: usize, line: &Line3, coincidence: Length) -> Result<Moved, BodyqError>` | [mid_joint.rs](../../crates/scx-bodyq/src/mid_joint.rs) | Moves edge `edge` of `polygon` (from corner `edge` to the corner after it) onto `line`, and meets the edges beside it again there. |
+| `scx_bodyq::onto_plane` | `fn onto_plane(plane: &OutwardPlane, point: Point3) -> Result<Point3, BodyqError>` | [mid_sheet.rs](../../crates/scx-bodyq/src/mid_sheet.rs) | `point` dropped onto `plane` along its normal. |
+| `scx_bodyq::outward_normal` | `fn outward_normal(body: &Brep, face: FaceId, uv: Point2) -> Result<Option<Vec3>, BodyqError>` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | The unit normal of face `face` at `uv`, out of its material: the natural normal when the front side is air, its reverse when the front is solid. |
+| `scx_bodyq::outward_plane` | `fn outward_plane(body: &Brep, face: FaceId) -> Result<OutwardPlane, BodyqError>` | [face_pair.rs](../../crates/scx-bodyq/src/face_pair.rs) | The plane of planar face `face` of `body` with the normal out of its material. |
+| `scx_bodyq::past_end` | `fn past_end(seat: &SeatFrame, radius: f64, bore: bool, reach: f64, body: &Extent, near: &Near, probe: &mut dyn FnMut(&Probe) -> Met) -> Result<End, BodyqError>` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | What lies past the seat's free end of a round face of radius `radius` (a `bore`'s wall, else the outside of a shaft), on a body whose extent in the seat's frame is `body`; `reach` is the radius the cuts reach (the bottoms of a shaft's tooth spaces, of a hub's in a bore). |
+| `scx_bodyq::pick` | `fn pick(body: &Brep, origin: Point3, direction: Vec3, want: EntityKind, aperture: Length, budget: &mut Budget, stop: &Stop) -> Result<Vec<RayPicked>, BodyqError>` | [pick.rs](../../crates/scx-bodyq/src/pick.rs) | Every face, edge or vertex of `body` (as `want` says) whose distance from the ray from `origin` along `direction` is within `aperture` of it (plus the entity's coincidence), sorted by (depth, id). |
+| `scx_bodyq::pick_at` | `fn pick_at(body: &Brep, points: &[Point3], want: EntityKind, aperture: Length, budget: &mut Budget, stop: &Stop) -> Result<Vec<Vec<Picked>>, BodyqError>` | [pick_at.rs](../../crates/scx-bodyq/src/pick_at.rs) | For each of `points`, every entity of kind `want` (a face, edge or vertex) of `body` whose distance from the point is within `aperture` of it (plus the entity's coincidence, so a point on an entity is within an aperture of zero), sorted by (distance, id). |
+| `scx_bodyq::planes_meeting` | `fn planes_meeting(a: &OutwardPlane, b: &OutwardPlane, near: &Near) -> Result<Meeting, BodyqError>` | [mid_joint.rs](../../crates/scx-bodyq/src/mid_joint.rs) | The line two planes meet in. |
+| `scx_bodyq::polygon_area` | `fn polygon_area(corners: &[Point3]) -> Result<f64, BodyqError>` | [mid_sheet.rs](../../crates/scx-bodyq/src/mid_sheet.rs) | The area of the planar polygon through `corners` in order, in mm squared: the length of half the sum of the cross products of consecutive corners, measured from the first corner so the products follow the polygon's size and not its distance from the origin (for a polygon that is not planar, the area of its projection onto its best plane). |
+| `scx_bodyq::principal_curvatures` | `fn principal_curvatures(body: &Brep, face: FaceId, p: Point3, budget: &mut Budget, stop: &Stop) -> Result<Principal, BodyqError>` | [curvature.rs](../../crates/scx-bodyq/src/curvature.rs) | The principal curvatures of `face` where `p` drops on its surface (the surface's natural domain, untrimmed: the foot need not lie in the face, and its `uv` is reported). |
+| `scx_bodyq::prism_equivalent` | `fn prism_equivalent(a: &Brep, b: &Brep, cx: &mut Cx<'_>) -> Result<Equivalence, BodyqError>` | [prism.rs](../../crates/scx-bodyq/src/recognize/prism.rs) | Whether `a` and `b` are the same uniform prism (research 74 §33; the pin's `equivalent`). |
+| `scx_bodyq::prism_part` | `fn prism_part(target: &Brep, face: FaceId, part: &Brep, planar: &[PlaneAt], section: &[EdgeId], cut: &PrismCut, near: &Near, budget: &mut Budget, stop: &Stop) -> Result<PrismPart, BodyqError>` | [cap.rs](../../crates/scx-bodyq/src/cap.rs) | What becomes of `part`, one piece of the prism `cut` cut at face `face` of `target`: `PrismPart::Dropped` unless one of its `planar` faces is the start cap; else `ReachesPast` when one is the far cap, when the `section` (edges of the part, the face the cut made) is empty, or when an edge of it is proved not on the target's face; else `Kept` when every edge is proved on it. |
+| `scx_bodyq::prism_section` | `fn prism_section(body: &Brep, frame: &Frame, cx: &mut Cx<'_>) -> Result<Recognition, BodyqError>` | [prism.rs](../../crates/scx-bodyq/src/recognize/prism.rs) | The uniform prism `body` is along `frame`'s z axis, when its faces and edges prove it one (see the module's documentation for what is proved). |
+| `scx_bodyq::prism_section_charged` | `fn prism_section_charged(body: &Brep, frame: &Frame, reach: f64, scratch: &mut Scratch, budget: &mut Budget, stop: &Stop) -> Result<Recognition, BodyqError>` | [prism.rs](../../crates/scx-bodyq/src/recognize/prism.rs) | `prism_section` charging a budget the caller keeps, for a caller that reads many bodies or directions under one budget. |
+| `scx_bodyq::rim_edges` | `fn rim_edges(body: &Brep, faces: &[FaceId]) -> Result<Vec<EdgeId>, BodyqError>` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | The rim of the faces `faces`: the edges with a face of the set on one side and a face outside it on another, in id order. |
+| `scx_bodyq::round_directions` | `fn round_directions(axis: Vec3, along: Vec3, near: &Near) -> Result<Directions, BodyqError>` | [face_pair.rs](../../crates/scx-bodyq/src/face_pair.rs) | The unit directions to step along from a point of a cylindrical face to stay on the face, where `along` is the direction of a curve of length `near.reach()` on the face through the point (an edge's tangent). |
+| `scx_bodyq::sheet_seams` | `fn sheet_seams(sheets: &[&Brep], zone: Length, tol: &ContinuityTolerances, budget: &mut Budget, stop: &Stop) -> Result<SheetSeams, BodyqError>` | [sheet_seam.rs](../../crates/scx-bodyq/src/sheet_seam.rs) | The seams where the boundary edges of `sheets` meet within `zone`, each measured. |
+| `scx_bodyq::side_at_touch` | `fn side_at_touch<S: Stage>(face: Face<'_, S>, other: Face<'_>, at: Point3, budget: &mut Budget, stop: &Stop) -> Result<RegionId, BodyqError>` | [side.rs](../../crates/scx-bodyq/src/side.rs) | The other body's region that `face` lies in round `at`, an isolated point where `other` (a face of the other body) touches it (see the module's note for the method). |
+| `scx_bodyq::sides_along` | `fn sides_along<S: Stage>(face: Face<'_, S>, other: Face<'_>, along: &Along<'_>, budget: &mut Budget, stop: &Stop) -> Result<Sides, BodyqError>` | [side.rs](../../crates/scx-bodyq/src/side.rs) | The other body's region on each side of `face` along `along`, where `other` (a face of the other body) meets it (see the module's note for the method). |
+| `scx_bodyq::stack_bores` | `fn stack_bores(bodies: &[&[Bore]], o: &Options, budget: &mut Budget, stop: &Stop) -> Result<Stacks, BodyqError>` | [stacks.rs](../../crates/scx-bodyq/src/recognize/stacks.rs) | The stacks among `bodies`' bores (each body's, from `bores`), and the bores in none. |
+| `scx_bodyq::stands_over` | `fn stands_over(seat: &SeatFrame, radius: f64, body: &Extent, above: f64, from: f64, to: f64, near: &Near, probe: &mut dyn FnMut(&Probe) -> Met) -> Result<f64, BodyqError>` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | The largest radius a body reaches in the stretch `from..to` (measured from the seat's free end into a face of radius `radius`) outside the radius `above`; `above` itself where it has nothing there or the stretch is empty. |
+| `scx_bodyq::still_names` | `fn still_names(body: &Brep, stored: &[Stored], history: &[Step<'_>], budget: &mut Budget, stop: &Stop) -> Result<Vec<Standing>, BodyqError>` | [still.rs](../../crates/scx-bodyq/src/still.rs) | For each stored reference, what it names in `body`, after the steps `history` that lead from the body the references were made on to `body` (in order; none when it is that body). |
+| `scx_bodyq::tangent_all_along` | `fn tangent_all_along(body: &Brep, edge: EdgeId, max_angle: f64, budget: &mut Budget, stop: &Stop) -> Result<Tangency, BodyqError>` | [tangent.rs](../../crates/scx-bodyq/src/tangent.rs) | Whether the oriented normals of the two faces across `edge` make an angle below `max_angle` (radians, in `[0, pi)`) at every point of its curve. |
+| `scx_bodyq::tangent_face_chain_ordered` | `fn tangent_face_chain_ordered(body: &Brep, faces: &[FaceId], angle: f64, budget: &mut Budget, stop: &Stop) -> Result<FaceChain, BodyqError>` | [face_chain.rs](../../crates/scx-bodyq/src/face_chain.rs) | `faces` of `body` and every face across a smooth edge from one of them, as the module says, at the caller's `angle` (radians, finite, from 0 to below pi). |
+| `scx_bodyq::thin_places` | `fn thin_places(body: &Brep, below: Length, budget: &mut Budget, stop: &Stop) -> Result<Vec<ThinPlace>, ThinError>` | [thin.rs](../../crates/scx-bodyq/src/thin.rs) | Every pair of `body`'s faces that share no edge or vertex and come within `below` of each other, in face id order (see the module note). |
+| `scx_bodyq::tight_body_box` | `fn tight_body_box(body: &Brep, cx: &mut Cx<'_>) -> Result<Extent3d, BodyqError>` | [tight.rs](../../crates/scx-bodyq/src/tight.rs) | A certified box of the whole body: every face, wire edge and lone vertex, each as `tight_box` gives it. Charged as `tight_box` is. |
+| `scx_bodyq::tight_box` | `fn tight_box(body: &Brep, e: Entity, cx: &mut Cx<'_>) -> Result<Extent3d, BodyqError>` | [tight.rs](../../crates/scx-bodyq/src/tight.rs) | A certified box of `e`: the hull of its edges' and faces' tight boxes, each as tight as its trims allow, grown by its accuracy and the body's resolution (so it is within `Face::bounding_box` and `Edge::bounding_box` where those exist). |
+| `scx_bodyq::tight_box_charged` | `fn tight_box_charged(body: &Brep, e: Entity, scratch: &mut Scratch, budget: &mut Budget, stop: &Stop) -> Result<Extent3d, BodyqError>` | [tight.rs](../../crates/scx-bodyq/src/tight.rs) | `tight_box` charging a budget the caller keeps, for a caller that boxes many entities under one budget. |
+| `scx_bodyq::turn_at` | `fn turn_at(body: &Brep, e: EdgeId, f: EdgeId, vertex: VertexId) -> Result<Turn, BodyqError>` | [joint.rs](../../crates/scx-bodyq/src/joint.rs) | How far edge `f` turns at their shared end `vertex` from running straight on from edge `e`. |
+| `scx_bodyq::turn_to_parallel` | `fn turn_to_parallel(axis: Vec3, face_normal: Vec3, line: Vec3, near: &Near) -> Result<f64, ParallelTurnError>` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | The turn about `axis`, in radians in `(-pi/2, pi/2]`, that makes a direction square to `axis` (the side whose normal is `face_normal`) parallel to `line`, a line having no sense. |
+| `scx_bodyq::wall_frame` | `fn wall_frame(normal: Vec3, w: Vec3, axis: Vec3, radius: Length, convex: bool, near: &Near) -> Result<Wrap, BodyqError>` | [cylinder_wall.rs](../../crates/scx-bodyq/src/cylinder_wall.rs) | The frame of the plane with `normal`, through the point `w` (the vector from a point of the axis, direction `axis`, to a point of the plane), on the wall of radius `radius`. |
+| `scx_bodyq::wall_holds` | `fn wall_holds(wall: &Wall, points: &[Point3], slack: Length) -> Result<Holds, BodyqError>` | [mid_sheet.rs](../../crates/scx-bodyq/src/mid_sheet.rs) | Whether every one of `points` lies in `wall`, within `slack`: no farther in front of the first face or behind the second than `slack` (flat), or no nearer the axis than the inner radius less `slack` nor farther than the outer radius and `slack` (round). |
+| `scx_bodyq::whole_band` | `fn whole_band(body: &Brep, seat: &SeatFrame, radius: f64, near: &Near) -> Result<Band, BodyqError>` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | Whether the round face of radius `radius` on the seat is a whole band of `body`. |
 
 ### Types
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_bodyq::Across` | `enum Across` | [thin.rs:54](../../crates/scx-bodyq/src/thin.rs#L54) | What lies between a thin place's two faces, read at the witness's midpoint. |
-| `scx_bodyq::Along` | `struct Along<'a>` | [side.rs:59](../../crates/scx-bodyq/src/side.rs#L59) | Where two faces of two bodies meet along a curve: a piece of their intersection, as stage 4 of the Boolean keeps it (`scx-boolean`'s `Section`). |
-| `scx_bodyq::Apart` | `enum Apart` | [face_pair.rs:39](../../crates/scx-bodyq/src/face_pair.rs#L39) | Why two faces are not a wall. |
-| `scx_bodyq::Band` | `enum Band` | [round_face.rs:572](../../crates/scx-bodyq/src/round_face.rs#L572) | Whether the round face of radius `radius` on the seat is a whole band of the body. |
-| `scx_bodyq::Betti` | `struct Betti` | [betti.rs:38](../../crates/scx-bodyq/src/betti.rs#L38) | The Betti numbers of a shell's cell complex. |
-| `scx_bodyq::BodyqDefect` | `enum BodyqDefect` | [error.rs:153](../../crates/scx-bodyq/src/error.rs#L153) | The query's own failure on a valid body. |
-| `scx_bodyq::BodyqRefusal` | `enum BodyqRefusal` | [error.rs:35](../../crates/scx-bodyq/src/error.rs#L35) | Why a request was refused. |
-| `scx_bodyq::BodyqUnsupported` | `enum BodyqUnsupported` | [error.rs:121](../../crates/scx-bodyq/src/error.rs#L121) | What this method does not answer yet. |
-| `scx_bodyq::Bore` | `struct Bore` | [bores.rs:47](../../crates/scx-bodyq/src/recognize/bores.rs#L47) | One bore of one body: a round hole, or an obround slot. |
-| `scx_bodyq::BoundaryGap` | `struct BoundaryGap` | [contact.rs:114](../../crates/scx-bodyq/src/contact.rs#L114) | How near two boundaries come: the gap's bracket and the points that witness its upper end (`None` while the upper end is infinite). |
-| `scx_bodyq::Chart` | `enum Chart` | [flush.rs:79](../../crates/scx-bodyq/src/flush.rs#L79) | A chart of one surface, in millimetres. |
-| `Chart::place` | `fn place(&self, p: Point2) -> Point3` | [flush.rs:127](../../crates/scx-bodyq/src/flush.rs#L127) | The point of the surface at chart point `p`. |
-| `scx_bodyq::Closest` | `struct Closest` | [face_surface.rs:35](../../crates/scx-bodyq/src/face_surface.rs#L35) | The point of a face's surface nearest a given point. |
-| `scx_bodyq::Contact` | `struct Contact` | [contact.rs:136](../../crates/scx-bodyq/src/contact.rs#L136) | How two bodies meet: their boundaries' gap and whether their interiors overlap. |
-| `Contact::meets` | `fn meets(&self, tol: f64) -> Option<bool>` | [contact.rs:149](../../crates/scx-bodyq/src/contact.rs#L149) | Whether the bodies, as point sets, come within `tol` of each other: `Some(true)` when the boundaries' gap is at most `tol` or the interiors overlap, `Some(false)` when the gap is above `tol` and the interiors are disjoint, `None` when the bracket straddles `tol` or the interiors are undecided. |
-| `scx_bodyq::Continuity` | `struct Continuity` | [continuity.rs:83](../../crates/scx-bodyq/src/continuity.rs#L83) | The proved order and the measured drops of an edge. |
-| `scx_bodyq::ContinuityTolerances` | `struct ContinuityTolerances` | [continuity.rs:35](../../crates/scx-bodyq/src/continuity.rs#L35) | How far apart the faces may be at each order and still count as continuous there. |
-| `scx_bodyq::ConvexAlong` | `enum ConvexAlong` | [convex_along.rs:62](../../crates/scx-bodyq/src/convex_along.rs#L62) | What an edge's two faces do along all of it. |
-| `scx_bodyq::Convexity` | `enum Convexity` | [joint.rs:192](../../crates/scx-bodyq/src/joint.rs#L192) | Whether an edge is convex at an end. |
-| `scx_bodyq::Cut` | `struct Cut` | [thin.rs:80](../../crates/scx-bodyq/src/thin.rs#L80) | Where `thin_places` ended early: the pair it was on, what that pair's search reached, and the places found among the pairs before it. |
-| `scx_bodyq::CylinderFace` | `struct CylinderFace` | [face_pair.rs:126](../../crates/scx-bodyq/src/face_pair.rs#L126) | A cylindrical face's cylinder. |
-| `scx_bodyq::Directions` | `struct Directions` | [face_pair.rs:286](../../crates/scx-bodyq/src/face_pair.rs#L286) | The unit directions that stay on a cylindrical face from one of its points. |
-| `scx_bodyq::Doubt` | `enum Doubt` | [face_chain.rs:34](../../crates/scx-bodyq/src/face_chain.rs#L34) | Why an edge could not be settled. |
-| `scx_bodyq::EdgeClosest` | `struct EdgeClosest` | [reads.rs:88](../../crates/scx-bodyq/src/reads.rs#L88) | The point of an edge's curve nearest a point. |
-| `scx_bodyq::EdgePoint` | `struct EdgePoint` | [reads.rs:57](../../crates/scx-bodyq/src/reads.rs#L57) | A point of an edge's curve and the curve's derivative there. |
-| `scx_bodyq::End` | `struct End` | [round_face.rs:101](../../crates/scx-bodyq/src/round_face.rs#L101) | One end of a round face, as the body has it: what lies past it. |
-| `End::shut` | `const fn shut(radius: f64) -> Self` | [round_face.rs:129](../../crates/scx-bodyq/src/round_face.rs#L129) | An end nothing is known to be past, or that something stands in the way of, on a face of radius `radius`: the cuts stop at it. |
-| `End::run_out` | `fn run_out(&self) -> f64` | [round_face.rs:146](../../crates/scx-bodyq/src/round_face.rs#L146) | How far past the end the cuts run to come out of the body: the farther of `End::through` and `End::end` where the cuts come out, else zero. |
-| `End::run_past` | `fn run_past(&self, margin: f64) -> f64` | [round_face.rs:158](../../crates/scx-bodyq/src/round_face.rs#L158) | How far a tool that takes the whole round face runs on past this end, with `margin` to spare: through what the body has on its end and the margin, the margin past an end the body ends at, and not at all at a shoulder or a neck. |
-| `End::carried` | `fn carried(&self, from: f64, to: f64) -> f64` | [round_face.rs:175](../../crates/scx-bodyq/src/round_face.rs#L175) | How far into the round face, past the end's plane, a chamfer on this end reaches once the face has been moved from the radius `from` to the radius `to`: a moved face takes the chamfer with it along the chamfer's own cone, which meets the new surface further in by its slope times the move. |
-| `scx_bodyq::Equivalence` | `enum Equivalence` | [prism.rs:704](../../crates/scx-bodyq/src/recognize/prism.rs#L704) | Whether two bodies are the same uniform prism: the same levels and the same section, found along one direction in the frame built there. |
-| `scx_bodyq::Extent` | `struct Extent` | [round_face.rs:55](../../crates/scx-bodyq/src/round_face.rs#L55) | How far a body reaches in a seat's frame. |
-| `scx_bodyq::FaceChain` | `struct FaceChain` | [face_chain.rs:58](../../crates/scx-bodyq/src/face_chain.rs#L58) | The faces of a tangent chain. |
-| `scx_bodyq::FaceSurface` | `struct FaceSurface<'a>` | [face_surface.rs:46](../../crates/scx-bodyq/src/face_surface.rs#L46) | A body face's surface. |
-| `FaceSurface::surface` | `const fn surface(&self) -> &'a Surface` | [face_surface.rs:72](../../crates/scx-bodyq/src/face_surface.rs#L72) | The face's surface. |
-| `FaceSurface::kind` | `fn kind(&self) -> SurfaceKind` | [face_surface.rs:78](../../crates/scx-bodyq/src/face_surface.rs#L78) | What kind of surface the face is. |
-| `FaceSurface::domain` | `const fn domain(&self) -> Extent2d` | [face_surface.rs:84](../../crates/scx-bodyq/src/face_surface.rs#L84) | The face's parameter box in its own (u, v): a box holding its uv region. |
-| `FaceSurface::point` | `fn point(&self, uv: Point2) -> Result<Point3, BodyqError>` | [face_surface.rs:93](../../crates/scx-bodyq/src/face_surface.rs#L93) | The point at the face's `uv`. |
-| `FaceSurface::normal` | `fn normal(&self, uv: Point2) -> Result<Option<Vec3>, BodyqError>` | [face_surface.rs:105](../../crates/scx-bodyq/src/face_surface.rs#L105) | The unit normal at `uv`, as the surface's own sense gives it: `None` where the partials are parallel (a pole or an apex). |
-| `FaceSurface::closest_point` | `fn closest_point(&self, p: Point3, near: Option<Point2>, budget: &mut Budget, stop: &Stop) -> Result<Closest, BodyqError>` | [face_surface.rs:122](../../crates/scx-bodyq/src/face_surface.rs#L122) | The point of the face's surface nearest `p`, within the face's parameter box, starting the search of a NURBS surface at `near` (the analytic kinds ignore it: it changes only the work). |
-| `FaceSurface::recognized` | `fn recognized(&self, accuracy: Accuracy, budget: &mut Budget, stop: &Stop) -> Result<Option<Recognized>, BodyqError>` | [face_surface.rs:150](../../crates/scx-bodyq/src/face_surface.rs#L150) | The simplest analytic surface within `accuracy` of the face's surface over its uv box, and the proved bound of its deviation (a quadric written as a NURBS, or a cone that is a plane or a cylinder to within the accuracy), or `None` where none is proved (`scx_surface::recognize`). |
-| `scx_bodyq::FaceUv` | `struct FaceUv` | [reads.rs:184](../../crates/scx-bodyq/src/reads.rs#L184) | The foot of a point on a face's surface, and where it lies against the face. |
-| `scx_bodyq::Facing` | `enum Facing<T>` | [face_pair.rs:58](../../crates/scx-bodyq/src/face_pair.rs#L58) | The answer of a pairing. |
-| `scx_bodyq::FacingCylinders` | `struct FacingCylinders` | [face_pair.rs:140](../../crates/scx-bodyq/src/face_pair.rs#L140) | Two cylinders that face each other across material. |
-| `scx_bodyq::FacingPlanes` | `struct FacingPlanes` | [face_pair.rs:67](../../crates/scx-bodyq/src/face_pair.rs#L67) | Two planes that face each other across material. |
-| `scx_bodyq::Flush` | `struct Flush` | [flush.rs:64](../../crates/scx-bodyq/src/flush.rs#L64) | Two faces flush over an overlap. |
-| `scx_bodyq::FlushContact` | `struct FlushContact` | [flush.rs:55](../../crates/scx-bodyq/src/flush.rs#L55) | Where two bodies lie face to face. |
-| `scx_bodyq::FlushDoubt` | `enum FlushDoubt` | [flush.rs:200](../../crates/scx-bodyq/src/flush.rs#L200) | Why a pair of faces is `Unsettled`. |
-| `scx_bodyq::Foot` | `struct Foot` | [contact.rs:95](../../crates/scx-bodyq/src/contact.rs#L95) | A point of a body's boundary and the face, edge or vertex it is on. |
-| `scx_bodyq::GrowBlock` | `struct GrowBlock` | [round_face.rs:188](../../crates/scx-bodyq/src/round_face.rs#L188) | The block a round face is grown on its own stretch of a body with: a round slab about the seat's axis, wider than the body and than the grown face, over the stretch the face runs along. |
-| `scx_bodyq::Holds` | `enum Holds` | [mid_sheet.rs:50](../../crates/scx-bodyq/src/mid_sheet.rs#L50) | Whether points lie in a wall. |
-| `scx_bodyq::Interiors` | `enum Interiors` | [contact.rs:124](../../crates/scx-bodyq/src/contact.rs#L124) | Whether the two bodies' interiors overlap. |
-| `scx_bodyq::Layer` | `struct Layer` | [stacks.rs:139](../../crates/scx-bodyq/src/recognize/stacks.rs#L139) | One layer of a stack: the bores of one body that run together. |
-| `scx_bodyq::Leaving` | `enum Leaving` | [joint.rs:78](../../crates/scx-bodyq/src/joint.rs#L78) | The direction an edge leaves a vertex in. |
-| `scx_bodyq::Lies` | `enum Lies` | [cap.rs:107](../../crates/scx-bodyq/src/cap.rs#L107) | Whether a curve lies on a face. |
-| `scx_bodyq::Limit` | `enum Limit` | [continuity.rs:59](../../crates/scx-bodyq/src/continuity.rs#L59) | Why the proof stopped below G4. |
-| `scx_bodyq::Line3` | `struct Line3` | [mid_joint.rs:29](../../crates/scx-bodyq/src/mid_joint.rs#L29) | A line: a point on it and its unit direction. |
-| `scx_bodyq::LineHit` | `struct LineHit` | [reads.rs:459](../../crates/scx-bodyq/src/reads.rs#L459) | A place a line meets a face. |
-| `scx_bodyq::Lone` | `struct Lone` | [stacks.rs:170](../../crates/scx-bodyq/src/recognize/stacks.rs#L170) | A bore in no stack, oriented the stack's way round: the largest component of `axis` negative, `at` its entry point and `depth` its wall's extent. |
-| `scx_bodyq::Measured` | `struct Measured` | [continuity.rs:50](../../crates/scx-bodyq/src/continuity.rs#L50) | A drop measured across the edge at one parameter. |
-| `scx_bodyq::Meeting` | `enum Meeting` | [mid_joint.rs:39](../../crates/scx-bodyq/src/mid_joint.rs#L39) | Where two planes meet. |
-| `scx_bodyq::Met` | `enum Met` | [round_face.rs:84](../../crates/scx-bodyq/src/round_face.rs#L84) | What a probe met of the body. |
-| `scx_bodyq::Missing` | `enum Missing` | [joint.rs:66](../../crates/scx-bodyq/src/joint.rs#L66) | Why an edge has no direction at its end. |
-| `scx_bodyq::Moved` | `enum Moved` | [mid_joint.rs:89](../../crates/scx-bodyq/src/mid_joint.rs#L89) | What moving an edge of a polygon onto a line gave. |
-| `scx_bodyq::Near` | `struct Near` | [reach.rs:17](../../crates/scx-bodyq/src/reach.rs#L17) | A coincidence distance and the reach it is held over. |
-| `Near::new` | `fn new(coincidence: Length, reach: Length) -> Result<Self, BodyqError>` | [reach.rs:30](../../crates/scx-bodyq/src/reach.rs#L30) | `coincidence` held over `reach`. |
-| `Near::of` | `fn of(res: Resolution, a: Accuracy, b: Accuracy, reach: Length) -> Result<Self, BodyqError>` | [reach.rs:50](../../crates/scx-bodyq/src/reach.rs#L50) | The coincidence of two entities of accuracies `a` and `b` under `res` (`coincident`), held over `reach`. |
-| `Near::coincidence` | `const fn coincidence(&self) -> Length` | [reach.rs:61](../../crates/scx-bodyq/src/reach.rs#L61) | The distance within which two places are one. |
-| `Near::reach` | `const fn reach(&self) -> Length` | [reach.rs:67](../../crates/scx-bodyq/src/reach.rs#L67) | The stretch the directions are compared over. |
-| `Near::over` | `fn over(&self, reach: Length) -> Result<Self, BodyqError>` | [reach.rs:76](../../crates/scx-bodyq/src/reach.rs#L76) | The same, held over another reach. |
-| `scx_bodyq::Nearest` | `struct Nearest` | [reads.rs:369](../../crates/scx-bodyq/src/reads.rs#L369) | The nearest point of a set of faces and edges to a point. |
-| `scx_bodyq::NotCrossed` | `enum NotCrossed` | [one_surface.rs:65](../../crates/scx-bodyq/src/one_surface.rs#L65) | Why an edge did not lead from one face to the next. |
-| `scx_bodyq::NotOneSurface` | `enum NotOneSurface` | [one_surface.rs:46](../../crates/scx-bodyq/src/one_surface.rs#L46) | Why two faces are not proved to lie on one surface. |
-| `scx_bodyq::NotPrism` | `struct NotPrism` | [prism.rs:119](../../crates/scx-bodyq/src/recognize/prism.rs#L119) | The entity that is not part of a prism, and why. |
-| `scx_bodyq::OneSurface` | `struct OneSurface` | [one_surface.rs:104](../../crates/scx-bodyq/src/one_surface.rs#L104) | The faces on one surface with the seeds, and the edges that stopped the growth. |
-| `scx_bodyq::Order` | `enum Order` | [continuity.rs:15](../../crates/scx-bodyq/src/continuity.rs#L15) | An order of contact across an edge. |
-| `Order::ALL` | `const ALL: [Self; 5]` | [continuity.rs:30](../../crates/scx-bodyq/src/continuity.rs#L30) | The orders, lowest first. |
-| `scx_bodyq::OutwardPlane` | `struct OutwardPlane` | [face_pair.rs:29](../../crates/scx-bodyq/src/face_pair.rs#L29) | A planar face's plane: a point on it and the face's outward normal (any nonzero length). |
-| `scx_bodyq::Picked` | `struct Picked` | [pick_at.rs:24](../../crates/scx-bodyq/src/pick_at.rs#L24) | An entity within the aperture of a point. |
-| `scx_bodyq::Piece` | `enum Piece` | [piece.rs:15](../../crates/scx-bodyq/src/recognize/piece.rs#L15) | One piece of a planar loop, in the frame's coordinates. |
-| `Piece::start_point` | `fn start_point(&self) -> Point2` | [piece.rs:45](../../crates/scx-bodyq/src/recognize/piece.rs#L45) | The point it starts at. |
-| `Piece::end_point` | `fn end_point(&self) -> Point2` | [piece.rs:59](../../crates/scx-bodyq/src/recognize/piece.rs#L59) | The point it ends at. |
-| `Piece::reversed` | `fn reversed(&self) -> Self` | [piece.rs:73](../../crates/scx-bodyq/src/recognize/piece.rs#L73) | The same piece run the other way. |
-| `Piece::length` | `fn length(&self) -> f64` | [piece.rs:92](../../crates/scx-bodyq/src/recognize/piece.rs#L92) | Its length. |
-| `scx_bodyq::PlaneAt` | `struct PlaneAt` | [cap.rs:32](../../crates/scx-bodyq/src/cap.rs#L32) | A plane: a point on it and its normal (any nonzero length). |
-| `scx_bodyq::PointClass` | `enum PointClass` | [classify.rs:16](../../crates/scx-bodyq/src/classify.rs#L16) | Where a point lies against a body. |
-| `scx_bodyq::Principal` | `struct Principal` | [curvature.rs:32](../../crates/scx-bodyq/src/curvature.rs#L32) | The principal curvatures of a face at a point (`principal_curvatures`). |
-| `scx_bodyq::PrismCut` | `struct PrismCut` | [cap.rs:248](../../crates/scx-bodyq/src/cap.rs#L248) | The prism a part was cut from and where it was cut. |
-| `scx_bodyq::PrismPart` | `enum PrismPart` | [cap.rs:277](../../crates/scx-bodyq/src/cap.rs#L277) | What becomes of one part of a prism cut at a face. |
-| `scx_bodyq::PrismSection` | `struct PrismSection` | [prism.rs:73](../../crates/scx-bodyq/src/recognize/prism.rs#L73) | A uniform prism along a frame's z axis: its levels above the frame and its section in the frame's `x, y` coordinates. |
-| `scx_bodyq::Probe` | `struct Probe` | [round_face.rs:69](../../crates/scx-bodyq/src/round_face.rs#L69) | A plain ring (a disc where it has no hole) about a seat's axis, over a stretch along it: what a reading asks the body to be intersected with. |
-| `scx_bodyq::RayPicked` | `struct RayPicked` | [pick.rs:57](../../crates/scx-bodyq/src/pick.rs#L57) | A place on a ray within the aperture of an entity. |
-| `scx_bodyq::Reach` | `enum Reach` | [cap.rs:262](../../crates/scx-bodyq/src/cap.rs#L262) | Why a part reaches past the face. |
-| `scx_bodyq::Recognition` | `enum Recognition` | [prism.rs:129](../../crates/scx-bodyq/src/recognize/prism.rs#L129) | What `prism_section` found. |
-| `scx_bodyq::Running` | `enum Running` | [comb.rs:46](../../crates/scx-bodyq/src/comb.rs#L46) | Which parameter line of a surface runs. |
-| `scx_bodyq::SheetMeet` | `struct SheetMeet` | [sheet_seam.rs:45](../../crates/scx-bodyq/src/sheet_seam.rs#L45) | Two sheets' boundary edges that meet. |
-| `scx_bodyq::SheetSeam` | `struct SheetSeam` | [sheet_seam.rs:54](../../crates/scx-bodyq/src/sheet_seam.rs#L54) | A seam between two sheets, proved over its run. |
-| `scx_bodyq::SheetSeams` | `struct SheetSeams` | [sheet_seam.rs:69](../../crates/scx-bodyq/src/sheet_seam.rs#L69) | Where separate sheets meet. |
-| `scx_bodyq::Sides` | `struct Sides` | [side.rs:78](../../crates/scx-bodyq/src/side.rs#L78) | The other body's region on each side of a face, along a curve. |
-| `scx_bodyq::Slot` | `struct Slot` | [bores.rs:38](../../crates/scx-bodyq/src/recognize/bores.rs#L38) | An obround slot's shape across the axis. |
-| `scx_bodyq::Stack` | `struct Stack` | [stacks.rs:154](../../crates/scx-bodyq/src/recognize/stacks.rs#L154) | Bores that line up through two or more touching bodies. |
-| `scx_bodyq::StackOptions` | `struct Options` | [stacks.rs:38](../../crates/scx-bodyq/src/recognize/stacks.rs#L38) | What shapes the stacks. |
-| `StackOptions::new` | `fn new(touching: Length, axis_tolerance: Length) -> Result<Self, BodyqError>` | [stacks.rs:53](../../crates/scx-bodyq/src/recognize/stacks.rs#L53) | The largest gap between the layers of one stack (`touching`, at least 0) and the largest offset between the axes of one line of holes (`axis_tolerance`, above 0). |
-| `StackOptions::with_slots` | `fn with_slots(mut self, slots: bool) -> Self` | [stacks.rs:75](../../crates/scx-bodyq/src/recognize/stacks.rs#L75) | Whether obround slots count (they do unless set off). `hole_stacks` only. |
-| `StackOptions::with_diameters` | `fn with_diameters(mut self, ranges: &[(Length, Length)]) -> Result<Self, BodyqError>` | [stacks.rs:86](../../crates/scx-bodyq/src/recognize/stacks.rs#L86) | Only bores whose diameter (a slot's width) lies in one of these ranges `(min, max)` count; none given takes every size. `hole_stacks` only. |
-| `scx_bodyq::Stacks` | `struct Stacks` | [stacks.rs:189](../../crates/scx-bodyq/src/recognize/stacks.rs#L189) | The stacks among bodies' bores, and the bores in none. |
-| `scx_bodyq::Standing` | `enum Standing` | [still.rs:57](../../crates/scx-bodyq/src/still.rs#L57) | What a stored reference names in the body. |
-| `scx_bodyq::Step` | `enum Step<'a>` | [still.rs:47](../../crates/scx-bodyq/src/still.rs#L47) | One step from an earlier body to the next. |
-| `scx_bodyq::Stopped` | `struct Stopped` | [one_surface.rs:90](../../crates/scx-bodyq/src/one_surface.rs#L90) | An edge of a reached face that did not lead on. |
-| `scx_bodyq::Stored` | `struct Stored` | [still.rs:36](../../crates/scx-bodyq/src/still.rs#L36) | A stored reference: an entity of an earlier body, and a point on it when it was made. |
-| `scx_bodyq::Tangency` | `enum Tangency` | [tangent.rs:14](../../crates/scx-bodyq/src/tangent.rs#L14) | Whether an edge's faces meet within an angle all along it. |
-| `scx_bodyq::ThinPlace` | `struct ThinPlace` | [thin.rs:65](../../crates/scx-bodyq/src/thin.rs#L65) | Two faces of a body closer than the length asked about. |
-| `scx_bodyq::Tooth` | `struct Tooth` | [comb.rs:35](../../crates/scx-bodyq/src/comb.rs#L35) | A tooth of a curvature comb. |
-| `scx_bodyq::Turn` | `enum Turn` | [joint.rs:155](../../crates/scx-bodyq/src/joint.rs#L155) | How far two edges turn at a shared vertex. |
-| `scx_bodyq::Undecided` | `struct Undecided` | [face_chain.rs:49](../../crates/scx-bodyq/src/face_chain.rs#L49) | An edge of the chain's faces that the walk could neither cross nor rule out. |
-| `scx_bodyq::Under` | `enum Under` | [thin.rs:44](../../crates/scx-bodyq/src/thin.rs#L44) | How a thin place's gap stands against `below`. |
-| `scx_bodyq::Unsettled` | `struct Unsettled` | [flush.rs:188](../../crates/scx-bodyq/src/flush.rs#L188) | A pair of faces that may be flush, unsettled. |
-| `scx_bodyq::Wall` | `enum Wall` | [mid_sheet.rs:25](../../crates/scx-bodyq/src/mid_sheet.rs#L25) | A thin wall, as two faces that face each other bound it. |
-| `scx_bodyq::WallFrame` | `struct WallFrame` | [cylinder_wall.rs:24](../../crates/scx-bodyq/src/cylinder_wall.rs#L24) | The directions at the line where a plane touches a cylindrical wall. |
-| `scx_bodyq::Why` | `enum Why` | [prism.rs:94](../../crates/scx-bodyq/src/recognize/prism.rs#L94) | Why a body is not a prism along the frame's z axis. |
-| `scx_bodyq::Witness` | `struct Witness` | [contact.rs:104](../../crates/scx-bodyq/src/contact.rs#L104) | Two boundary points, one of each body, no farther apart than the bracket's upper end. |
-| `scx_bodyq::Wrap` | `enum Wrap` | [cylinder_wall.rs:35](../../crates/scx-bodyq/src/cylinder_wall.rs#L35) | Whether, and where, a plane touches a cylindrical wall. |
+| `scx_bodyq::Across` | `enum Across` | [thin.rs](../../crates/scx-bodyq/src/thin.rs) | What lies between a thin place's two faces, read at the witness's midpoint. |
+| `scx_bodyq::Along` | `struct Along<'a>` | [side.rs](../../crates/scx-bodyq/src/side.rs) | Where two faces of two bodies meet along a curve: a piece of their intersection, as stage 4 of the Boolean keeps it (`scx-boolean`'s `Section`). |
+| `scx_bodyq::Apart` | `enum Apart` | [face_pair.rs](../../crates/scx-bodyq/src/face_pair.rs) | Why two faces are not a wall. |
+| `scx_bodyq::Band` | `enum Band` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | Whether the round face of radius `radius` on the seat is a whole band of the body. |
+| `scx_bodyq::Betti` | `struct Betti` | [betti.rs](../../crates/scx-bodyq/src/betti.rs) | The Betti numbers of a shell's cell complex. |
+| `scx_bodyq::BodyqDefect` | `enum BodyqDefect` | [error.rs](../../crates/scx-bodyq/src/error.rs) | The query's own failure on a valid body. |
+| `scx_bodyq::BodyqRefusal` | `enum BodyqRefusal` | [error.rs](../../crates/scx-bodyq/src/error.rs) | Why a request was refused. |
+| `scx_bodyq::BodyqUnsupported` | `enum BodyqUnsupported` | [error.rs](../../crates/scx-bodyq/src/error.rs) | What this method does not answer yet. |
+| `scx_bodyq::Bore` | `struct Bore` | [bores.rs](../../crates/scx-bodyq/src/recognize/bores.rs) | One bore of one body: a round hole, or an obround slot. |
+| `scx_bodyq::BoundaryGap` | `struct BoundaryGap` | [contact.rs](../../crates/scx-bodyq/src/contact.rs) | How near two boundaries come: the gap's bracket and the points that witness its upper end (`None` while the upper end is infinite). |
+| `scx_bodyq::Chart` | `enum Chart` | [flush.rs](../../crates/scx-bodyq/src/flush.rs) | A chart of one surface, in millimetres. |
+| `Chart::place` | `fn place(&self, p: Point2) -> Point3` | [flush.rs](../../crates/scx-bodyq/src/flush.rs) | The point of the surface at chart point `p`. |
+| `scx_bodyq::Closest` | `struct Closest` | [face_surface.rs](../../crates/scx-bodyq/src/face_surface.rs) | The point of a face's surface nearest a given point. |
+| `scx_bodyq::Contact` | `struct Contact` | [contact.rs](../../crates/scx-bodyq/src/contact.rs) | How two bodies meet: their boundaries' gap and whether their interiors overlap. |
+| `Contact::meets` | `fn meets(&self, tol: f64) -> Option<bool>` | [contact.rs](../../crates/scx-bodyq/src/contact.rs) | Whether the bodies, as point sets, come within `tol` of each other: `Some(true)` when the boundaries' gap is at most `tol` or the interiors overlap, `Some(false)` when the gap is above `tol` and the interiors are disjoint, `None` when the bracket straddles `tol` or the interiors are undecided. |
+| `scx_bodyq::Continuity` | `struct Continuity` | [continuity.rs](../../crates/scx-bodyq/src/continuity.rs) | The proved order and the measured drops of an edge. |
+| `scx_bodyq::ContinuityTolerances` | `struct ContinuityTolerances` | [continuity.rs](../../crates/scx-bodyq/src/continuity.rs) | How far apart the faces may be at each order and still count as continuous there. |
+| `scx_bodyq::ConvexAlong` | `enum ConvexAlong` | [convex_along.rs](../../crates/scx-bodyq/src/convex_along.rs) | What an edge's two faces do along all of it. |
+| `scx_bodyq::Convexity` | `enum Convexity` | [joint.rs](../../crates/scx-bodyq/src/joint.rs) | Whether an edge is convex at an end. |
+| `scx_bodyq::Cut` | `struct Cut` | [thin.rs](../../crates/scx-bodyq/src/thin.rs) | Where `thin_places` ended early: the pair it was on, what that pair's search reached, and the places found among the pairs before it. |
+| `scx_bodyq::CylinderFace` | `struct CylinderFace` | [face_pair.rs](../../crates/scx-bodyq/src/face_pair.rs) | A cylindrical face's cylinder. |
+| `scx_bodyq::Directions` | `struct Directions` | [face_pair.rs](../../crates/scx-bodyq/src/face_pair.rs) | The unit directions that stay on a cylindrical face from one of its points. |
+| `scx_bodyq::Doubt` | `enum Doubt` | [face_chain.rs](../../crates/scx-bodyq/src/face_chain.rs) | Why an edge could not be settled. |
+| `scx_bodyq::EdgeClosest` | `struct EdgeClosest` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | The point of an edge's curve nearest a point. |
+| `scx_bodyq::EdgePoint` | `struct EdgePoint` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | A point of an edge's curve and the curve's derivative there. |
+| `scx_bodyq::End` | `struct End` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | One end of a round face, as the body has it: what lies past it. |
+| `End::shut` | `const fn shut(radius: f64) -> Self` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | An end nothing is known to be past, or that something stands in the way of, on a face of radius `radius`: the cuts stop at it. |
+| `End::run_out` | `fn run_out(&self) -> f64` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | How far past the end the cuts run to come out of the body: the farther of `End::through` and `End::end` where the cuts come out, else zero. |
+| `End::run_past` | `fn run_past(&self, margin: f64) -> f64` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | How far a tool that takes the whole round face runs on past this end, with `margin` to spare: through what the body has on its end and the margin, the margin past an end the body ends at, and not at all at a shoulder or a neck. |
+| `End::carried` | `fn carried(&self, from: f64, to: f64) -> f64` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | How far into the round face, past the end's plane, a chamfer on this end reaches once the face has been moved from the radius `from` to the radius `to`: a moved face takes the chamfer with it along the chamfer's own cone, which meets the new surface further in by its slope times the move. |
+| `scx_bodyq::Equivalence` | `enum Equivalence` | [prism.rs](../../crates/scx-bodyq/src/recognize/prism.rs) | Whether two bodies are the same uniform prism: the same levels and the same section, found along one direction in the frame built there. |
+| `scx_bodyq::Extent` | `struct Extent` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | How far a body reaches in a seat's frame. |
+| `scx_bodyq::FaceChain` | `struct FaceChain` | [face_chain.rs](../../crates/scx-bodyq/src/face_chain.rs) | The faces of a tangent chain. |
+| `scx_bodyq::FaceSurface` | `struct FaceSurface<'a>` | [face_surface.rs](../../crates/scx-bodyq/src/face_surface.rs) | A body face's surface. |
+| `FaceSurface::surface` | `const fn surface(&self) -> &'a Surface` | [face_surface.rs](../../crates/scx-bodyq/src/face_surface.rs) | The face's surface. |
+| `FaceSurface::kind` | `fn kind(&self) -> SurfaceKind` | [face_surface.rs](../../crates/scx-bodyq/src/face_surface.rs) | What kind of surface the face is. |
+| `FaceSurface::domain` | `const fn domain(&self) -> Extent2d` | [face_surface.rs](../../crates/scx-bodyq/src/face_surface.rs) | The face's parameter box in its own (u, v): a box holding its uv region. |
+| `FaceSurface::point` | `fn point(&self, uv: Point2) -> Result<Point3, BodyqError>` | [face_surface.rs](../../crates/scx-bodyq/src/face_surface.rs) | The point at the face's `uv`. |
+| `FaceSurface::normal` | `fn normal(&self, uv: Point2) -> Result<Option<Vec3>, BodyqError>` | [face_surface.rs](../../crates/scx-bodyq/src/face_surface.rs) | The unit normal at `uv`, as the surface's own sense gives it: `None` where the partials are parallel (a pole or an apex). |
+| `FaceSurface::closest_point` | `fn closest_point(&self, p: Point3, near: Option<Point2>, budget: &mut Budget, stop: &Stop) -> Result<Closest, BodyqError>` | [face_surface.rs](../../crates/scx-bodyq/src/face_surface.rs) | The point of the face's surface nearest `p`, within the face's parameter box, starting the search of a NURBS surface at `near` (the analytic kinds ignore it: it changes only the work). |
+| `FaceSurface::recognized` | `fn recognized(&self, accuracy: Accuracy, budget: &mut Budget, stop: &Stop) -> Result<Option<Recognized>, BodyqError>` | [face_surface.rs](../../crates/scx-bodyq/src/face_surface.rs) | The simplest analytic surface within `accuracy` of the face's surface over its uv box, and the proved bound of its deviation (a quadric written as a NURBS, or a cone that is a plane or a cylinder to within the accuracy), or `None` where none is proved (`scx_surface::recognize`). |
+| `scx_bodyq::FaceUv` | `struct FaceUv` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | The foot of a point on a face's surface, and where it lies against the face. |
+| `scx_bodyq::Facing` | `enum Facing<T>` | [face_pair.rs](../../crates/scx-bodyq/src/face_pair.rs) | The answer of a pairing. |
+| `scx_bodyq::FacingCylinders` | `struct FacingCylinders` | [face_pair.rs](../../crates/scx-bodyq/src/face_pair.rs) | Two cylinders that face each other across material. |
+| `scx_bodyq::FacingPlanes` | `struct FacingPlanes` | [face_pair.rs](../../crates/scx-bodyq/src/face_pair.rs) | Two planes that face each other across material. |
+| `scx_bodyq::Flush` | `struct Flush` | [flush.rs](../../crates/scx-bodyq/src/flush.rs) | Two faces flush over an overlap. |
+| `scx_bodyq::FlushContact` | `struct FlushContact` | [flush.rs](../../crates/scx-bodyq/src/flush.rs) | Where two bodies lie face to face. |
+| `scx_bodyq::FlushDoubt` | `enum FlushDoubt` | [flush.rs](../../crates/scx-bodyq/src/flush.rs) | Why a pair of faces is `Unsettled`. |
+| `scx_bodyq::Foot` | `struct Foot` | [contact.rs](../../crates/scx-bodyq/src/contact.rs) | A point of a body's boundary and the face, edge or vertex it is on. |
+| `scx_bodyq::GrowBlock` | `struct GrowBlock` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | The block a round face is grown on its own stretch of a body with: a round slab about the seat's axis, wider than the body and than the grown face, over the stretch the face runs along. |
+| `scx_bodyq::Holds` | `enum Holds` | [mid_sheet.rs](../../crates/scx-bodyq/src/mid_sheet.rs) | Whether points lie in a wall. |
+| `scx_bodyq::Interiors` | `enum Interiors` | [contact.rs](../../crates/scx-bodyq/src/contact.rs) | Whether the two bodies' interiors overlap. |
+| `scx_bodyq::Layer` | `struct Layer` | [stacks.rs](../../crates/scx-bodyq/src/recognize/stacks.rs) | One layer of a stack: the bores of one body that run together. |
+| `scx_bodyq::Leaving` | `enum Leaving` | [joint.rs](../../crates/scx-bodyq/src/joint.rs) | The direction an edge leaves a vertex in. |
+| `scx_bodyq::Lies` | `enum Lies` | [cap.rs](../../crates/scx-bodyq/src/cap.rs) | Whether a curve lies on a face. |
+| `scx_bodyq::Limit` | `enum Limit` | [continuity.rs](../../crates/scx-bodyq/src/continuity.rs) | Why the proof stopped below G4. |
+| `scx_bodyq::Line3` | `struct Line3` | [mid_joint.rs](../../crates/scx-bodyq/src/mid_joint.rs) | A line: a point on it and its unit direction. |
+| `scx_bodyq::LineHit` | `struct LineHit` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | A place a line meets a face. |
+| `scx_bodyq::Lone` | `struct Lone` | [stacks.rs](../../crates/scx-bodyq/src/recognize/stacks.rs) | A bore in no stack, oriented the stack's way round: the largest component of `axis` negative, `at` its entry point and `depth` its wall's extent. |
+| `scx_bodyq::Measured` | `struct Measured` | [continuity.rs](../../crates/scx-bodyq/src/continuity.rs) | A drop measured across the edge at one parameter. |
+| `scx_bodyq::Meeting` | `enum Meeting` | [mid_joint.rs](../../crates/scx-bodyq/src/mid_joint.rs) | Where two planes meet. |
+| `scx_bodyq::Met` | `enum Met` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | What a probe met of the body. |
+| `scx_bodyq::Missing` | `enum Missing` | [joint.rs](../../crates/scx-bodyq/src/joint.rs) | Why an edge has no direction at its end. |
+| `scx_bodyq::Moved` | `enum Moved` | [mid_joint.rs](../../crates/scx-bodyq/src/mid_joint.rs) | What moving an edge of a polygon onto a line gave. |
+| `scx_bodyq::Near` | `struct Near` | [reach.rs](../../crates/scx-bodyq/src/reach.rs) | A coincidence distance and the reach it is held over. |
+| `Near::new` | `fn new(coincidence: Length, reach: Length) -> Result<Self, BodyqError>` | [reach.rs](../../crates/scx-bodyq/src/reach.rs) | `coincidence` held over `reach`. |
+| `Near::of` | `fn of(res: Resolution, a: Accuracy, b: Accuracy, reach: Length) -> Result<Self, BodyqError>` | [reach.rs](../../crates/scx-bodyq/src/reach.rs) | The coincidence of two entities of accuracies `a` and `b` under `res` (`coincident`), held over `reach`. |
+| `Near::coincidence` | `const fn coincidence(&self) -> Length` | [reach.rs](../../crates/scx-bodyq/src/reach.rs) | The distance within which two places are one. |
+| `Near::reach` | `const fn reach(&self) -> Length` | [reach.rs](../../crates/scx-bodyq/src/reach.rs) | The stretch the directions are compared over. |
+| `Near::over` | `fn over(&self, reach: Length) -> Result<Self, BodyqError>` | [reach.rs](../../crates/scx-bodyq/src/reach.rs) | The same, held over another reach. |
+| `scx_bodyq::Nearest` | `struct Nearest` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | The nearest point of a set of faces and edges to a point. |
+| `scx_bodyq::NotCrossed` | `enum NotCrossed` | [one_surface.rs](../../crates/scx-bodyq/src/one_surface.rs) | Why an edge did not lead from one face to the next. |
+| `scx_bodyq::NotOneSurface` | `enum NotOneSurface` | [one_surface.rs](../../crates/scx-bodyq/src/one_surface.rs) | Why two faces are not proved to lie on one surface. |
+| `scx_bodyq::NotPrism` | `struct NotPrism` | [prism.rs](../../crates/scx-bodyq/src/recognize/prism.rs) | The entity that is not part of a prism, and why. |
+| `scx_bodyq::OneSurface` | `struct OneSurface` | [one_surface.rs](../../crates/scx-bodyq/src/one_surface.rs) | The faces on one surface with the seeds, and the edges that stopped the growth. |
+| `scx_bodyq::Order` | `enum Order` | [continuity.rs](../../crates/scx-bodyq/src/continuity.rs) | An order of contact across an edge. |
+| `Order::ALL` | `const ALL: [Self; 5]` | [continuity.rs](../../crates/scx-bodyq/src/continuity.rs) | The orders, lowest first. |
+| `scx_bodyq::OutwardPlane` | `struct OutwardPlane` | [face_pair.rs](../../crates/scx-bodyq/src/face_pair.rs) | A planar face's plane: a point on it and the face's outward normal (any nonzero length). |
+| `scx_bodyq::Picked` | `struct Picked` | [pick_at.rs](../../crates/scx-bodyq/src/pick_at.rs) | An entity within the aperture of a point. |
+| `scx_bodyq::Piece` | `enum Piece` | [piece.rs](../../crates/scx-bodyq/src/recognize/piece.rs) | One piece of a planar loop, in the frame's coordinates. |
+| `Piece::start_point` | `fn start_point(&self) -> Point2` | [piece.rs](../../crates/scx-bodyq/src/recognize/piece.rs) | The point it starts at. |
+| `Piece::end_point` | `fn end_point(&self) -> Point2` | [piece.rs](../../crates/scx-bodyq/src/recognize/piece.rs) | The point it ends at. |
+| `Piece::reversed` | `fn reversed(&self) -> Self` | [piece.rs](../../crates/scx-bodyq/src/recognize/piece.rs) | The same piece run the other way. |
+| `Piece::length` | `fn length(&self) -> f64` | [piece.rs](../../crates/scx-bodyq/src/recognize/piece.rs) | Its length. |
+| `scx_bodyq::PlaneAt` | `struct PlaneAt` | [cap.rs](../../crates/scx-bodyq/src/cap.rs) | A plane: a point on it and its normal (any nonzero length). |
+| `scx_bodyq::PointClass` | `enum PointClass` | [classify.rs](../../crates/scx-bodyq/src/classify.rs) | Where a point lies against a body. |
+| `scx_bodyq::Principal` | `struct Principal` | [curvature.rs](../../crates/scx-bodyq/src/curvature.rs) | The principal curvatures of a face at a point (`principal_curvatures`). |
+| `scx_bodyq::PrismCut` | `struct PrismCut` | [cap.rs](../../crates/scx-bodyq/src/cap.rs) | The prism a part was cut from and where it was cut. |
+| `scx_bodyq::PrismPart` | `enum PrismPart` | [cap.rs](../../crates/scx-bodyq/src/cap.rs) | What becomes of one part of a prism cut at a face. |
+| `scx_bodyq::PrismSection` | `struct PrismSection` | [prism.rs](../../crates/scx-bodyq/src/recognize/prism.rs) | A uniform prism along a frame's z axis: its levels above the frame and its section in the frame's `x, y` coordinates. |
+| `scx_bodyq::Probe` | `struct Probe` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | A plain ring (a disc where it has no hole) about a seat's axis, over a stretch along it: what a reading asks the body to be intersected with. |
+| `scx_bodyq::RayPicked` | `struct RayPicked` | [pick.rs](../../crates/scx-bodyq/src/pick.rs) | A place on a ray within the aperture of an entity. |
+| `scx_bodyq::Reach` | `enum Reach` | [cap.rs](../../crates/scx-bodyq/src/cap.rs) | Why a part reaches past the face. |
+| `scx_bodyq::Recognition` | `enum Recognition` | [prism.rs](../../crates/scx-bodyq/src/recognize/prism.rs) | What `prism_section` found. |
+| `scx_bodyq::Running` | `enum Running` | [comb.rs](../../crates/scx-bodyq/src/comb.rs) | Which parameter line of a surface runs. |
+| `scx_bodyq::SheetMeet` | `struct SheetMeet` | [sheet_seam.rs](../../crates/scx-bodyq/src/sheet_seam.rs) | Two sheets' boundary edges that meet. |
+| `scx_bodyq::SheetSeam` | `struct SheetSeam` | [sheet_seam.rs](../../crates/scx-bodyq/src/sheet_seam.rs) | A seam between two sheets, proved over its run. |
+| `scx_bodyq::SheetSeams` | `struct SheetSeams` | [sheet_seam.rs](../../crates/scx-bodyq/src/sheet_seam.rs) | Where separate sheets meet. |
+| `scx_bodyq::Sides` | `struct Sides` | [side.rs](../../crates/scx-bodyq/src/side.rs) | The other body's region on each side of a face, along a curve. |
+| `scx_bodyq::Slot` | `struct Slot` | [bores.rs](../../crates/scx-bodyq/src/recognize/bores.rs) | An obround slot's shape across the axis. |
+| `scx_bodyq::Stack` | `struct Stack` | [stacks.rs](../../crates/scx-bodyq/src/recognize/stacks.rs) | Bores that line up through two or more touching bodies. |
+| `scx_bodyq::StackOptions` | `struct Options` | [stacks.rs](../../crates/scx-bodyq/src/recognize/stacks.rs) | What shapes the stacks. |
+| `StackOptions::new` | `fn new(touching: Length, axis_tolerance: Length) -> Result<Self, BodyqError>` | [stacks.rs](../../crates/scx-bodyq/src/recognize/stacks.rs) | The largest gap between the layers of one stack (`touching`, at least 0) and the largest offset between the axes of one line of holes (`axis_tolerance`, above 0). |
+| `StackOptions::with_slots` | `fn with_slots(mut self, slots: bool) -> Self` | [stacks.rs](../../crates/scx-bodyq/src/recognize/stacks.rs) | Whether obround slots count (they do unless set off). `hole_stacks` only. |
+| `StackOptions::with_diameters` | `fn with_diameters(mut self, ranges: &[(Length, Length)]) -> Result<Self, BodyqError>` | [stacks.rs](../../crates/scx-bodyq/src/recognize/stacks.rs) | Only bores whose diameter (a slot's width) lies in one of these ranges `(min, max)` count; none given takes every size. `hole_stacks` only. |
+| `scx_bodyq::Stacks` | `struct Stacks` | [stacks.rs](../../crates/scx-bodyq/src/recognize/stacks.rs) | The stacks among bodies' bores, and the bores in none. |
+| `scx_bodyq::Standing` | `enum Standing` | [still.rs](../../crates/scx-bodyq/src/still.rs) | What a stored reference names in the body. |
+| `scx_bodyq::Step` | `enum Step<'a>` | [still.rs](../../crates/scx-bodyq/src/still.rs) | One step from an earlier body to the next. |
+| `scx_bodyq::Stopped` | `struct Stopped` | [one_surface.rs](../../crates/scx-bodyq/src/one_surface.rs) | An edge of a reached face that did not lead on. |
+| `scx_bodyq::Stored` | `struct Stored` | [still.rs](../../crates/scx-bodyq/src/still.rs) | A stored reference: an entity of an earlier body, and a point on it when it was made. |
+| `scx_bodyq::Tangency` | `enum Tangency` | [tangent.rs](../../crates/scx-bodyq/src/tangent.rs) | Whether an edge's faces meet within an angle all along it. |
+| `scx_bodyq::ThinPlace` | `struct ThinPlace` | [thin.rs](../../crates/scx-bodyq/src/thin.rs) | Two faces of a body closer than the length asked about. |
+| `scx_bodyq::Tooth` | `struct Tooth` | [comb.rs](../../crates/scx-bodyq/src/comb.rs) | A tooth of a curvature comb. |
+| `scx_bodyq::Turn` | `enum Turn` | [joint.rs](../../crates/scx-bodyq/src/joint.rs) | How far two edges turn at a shared vertex. |
+| `scx_bodyq::Undecided` | `struct Undecided` | [face_chain.rs](../../crates/scx-bodyq/src/face_chain.rs) | An edge of the chain's faces that the walk could neither cross nor rule out. |
+| `scx_bodyq::Under` | `enum Under` | [thin.rs](../../crates/scx-bodyq/src/thin.rs) | How a thin place's gap stands against `below`. |
+| `scx_bodyq::Unsettled` | `struct Unsettled` | [flush.rs](../../crates/scx-bodyq/src/flush.rs) | A pair of faces that may be flush, unsettled. |
+| `scx_bodyq::Wall` | `enum Wall` | [mid_sheet.rs](../../crates/scx-bodyq/src/mid_sheet.rs) | A thin wall, as two faces that face each other bound it. |
+| `scx_bodyq::WallFrame` | `struct WallFrame` | [cylinder_wall.rs](../../crates/scx-bodyq/src/cylinder_wall.rs) | The directions at the line where a plane touches a cylindrical wall. |
+| `scx_bodyq::Why` | `enum Why` | [prism.rs](../../crates/scx-bodyq/src/recognize/prism.rs) | Why a body is not a prism along the frame's z axis. |
+| `scx_bodyq::Witness` | `struct Witness` | [contact.rs](../../crates/scx-bodyq/src/contact.rs) | Two boundary points, one of each body, no farther apart than the bracket's upper end. |
+| `scx_bodyq::Wrap` | `enum Wrap` | [cylinder_wall.rs](../../crates/scx-bodyq/src/cylinder_wall.rs) | Whether, and where, a plane touches a cylindrical wall. |
 
 ### Errors
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_bodyq::BodyqError` | `enum BodyqError` | [error.rs:16](../../crates/scx-bodyq/src/error.rs#L16) | Why a query did not answer. |
-| `BodyqError::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs:218](../../crates/scx-bodyq/src/error.rs#L218) | The kind. |
-| `BodyqError::name` | `const fn name(&self) -> &'static str` | [error.rs:230](../../crates/scx-bodyq/src/error.rs#L230) | A stable name. |
-| `scx_bodyq::ContactError` | `enum ContactError` | [contact.rs:163](../../crates/scx-bodyq/src/contact.rs#L163) | Why a contact query gave no answer that meets its aim. |
-| `scx_bodyq::ParallelTurnError` | `enum ParallelTurnError` | [reads.rs:598](../../crates/scx-bodyq/src/reads.rs#L598) | Why `turn_to_parallel` cannot answer. |
-| `scx_bodyq::ThinError` | `enum ThinError` | [thin.rs:93](../../crates/scx-bodyq/src/thin.rs#L93) | Why `thin_places` gave no complete answer. |
+| `scx_bodyq::BodyqError` | `enum BodyqError` | [error.rs](../../crates/scx-bodyq/src/error.rs) | Why a query did not answer. |
+| `BodyqError::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs](../../crates/scx-bodyq/src/error.rs) | The kind. |
+| `BodyqError::name` | `const fn name(&self) -> &'static str` | [error.rs](../../crates/scx-bodyq/src/error.rs) | A stable name. |
+| `scx_bodyq::ContactError` | `enum ContactError` | [contact.rs](../../crates/scx-bodyq/src/contact.rs) | Why a contact query gave no answer that meets its aim. |
+| `scx_bodyq::ParallelTurnError` | `enum ParallelTurnError` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | Why `turn_to_parallel` cannot answer. |
+| `scx_bodyq::ThinError` | `enum ThinError` | [thin.rs](../../crates/scx-bodyq/src/thin.rs) | Why `thin_places` gave no complete answer. |
 
 ### Constants, statics and macros
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_bodyq::BESIDE` | `const BESIDE: f64` | [round_face.rs:49](../../crates/scx-bodyq/src/round_face.rs#L49) | The stretch beside an end that `beside_clear` reads: this many coincidences. |
-| `scx_bodyq::RAYS` | `const RAYS: [Vec3; 13]` | [rays.rs:31](../../crates/scx-bodyq/src/rays.rs#L31) | The ray directions, tried in this order (72 §12.4 row 2). |
-| `scx_bodyq::RIDGE` | `const RIDGE: f64` | [round_face.rs:47](../../crates/scx-bodyq/src/round_face.rs#L47) | A step or neck is clear of the face's end when it is farther than this many coincidences. |
-| `scx_bodyq::SAME_SIZE` | `const SAME_SIZE: f64` | [round_face.rs:45](../../crates/scx-bodyq/src/round_face.rs#L45) | A radius is "the same" as the face's within this fraction of it, or the coincidence. |
-| `scx_bodyq::SLOPE_TIE` | `const SLOPE_TIE: f64` | [round_face.rs:51](../../crates/scx-bodyq/src/round_face.rs#L51) | Two slopes along a chamfer tie when within this fraction of its length. |
+| `scx_bodyq::BESIDE` | `const BESIDE: f64` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | The stretch beside an end that `beside_clear` reads: this many coincidences. |
+| `scx_bodyq::RAYS` | `const RAYS: [Vec3; 13]` | [rays.rs](../../crates/scx-bodyq/src/rays.rs) | The ray directions, tried in this order (72 §12.4 row 2). |
+| `scx_bodyq::RIDGE` | `const RIDGE: f64` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | A step or neck is clear of the face's end when it is farther than this many coincidences. |
+| `scx_bodyq::SAME_SIZE` | `const SAME_SIZE: f64` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | A radius is "the same" as the face's within this fraction of it, or the coincidence. |
+| `scx_bodyq::SLOPE_TIE` | `const SLOPE_TIE: f64` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | Two slopes along a chamfer tie when within this fraction of its length. |
 
 ### Public modules
 
 | Module | Source | Description |
 |---|---|---|
-| `scx_bodyq::bores` | [bores.rs:1](../../crates/scx-bodyq/src/recognize/bores.rs#L1) | `bores`: the round holes and obround slots of a body, read from its faces (research 74 §2.3, §33, BW6; the pin's `eval::hole_stacks::bores`). |
+| `scx_bodyq::bores` | [bores.rs](../../crates/scx-bodyq/src/recognize/bores.rs) | `bores`: the round holes and obround slots of a body, read from its faces (research 74 §2.3, §33, BW6; the pin's `eval::hole_stacks::bores`). |
 
 ### Re-exports
 
@@ -249,188 +249,188 @@ Names a `pub use` makes public at a path other than where they are defined.
 
 | Public path | Defined at | Source | `use` line |
 |---|---|---|---|
-| `scx_bodyq::Across` | `Across` | [thin.rs:54](../../crates/scx-bodyq/src/thin.rs#L54) | [lib.rs:178](../../crates/scx-bodyq/src/lib.rs#L178) |
-| `scx_bodyq::Along` | `Along` | [side.rs:59](../../crates/scx-bodyq/src/side.rs#L59) | [lib.rs:175](../../crates/scx-bodyq/src/lib.rs#L175) |
-| `scx_bodyq::Apart` | `Apart` | [face_pair.rs:39](../../crates/scx-bodyq/src/face_pair.rs#L39) | [lib.rs:142](../../crates/scx-bodyq/src/lib.rs#L142) |
-| `scx_bodyq::BESIDE` | `BESIDE` | [round_face.rs:49](../../crates/scx-bodyq/src/round_face.rs#L49) | [lib.rs:169](../../crates/scx-bodyq/src/lib.rs#L169) |
-| `scx_bodyq::Band` | `Band` | [round_face.rs:572](../../crates/scx-bodyq/src/round_face.rs#L572) | [lib.rs:169](../../crates/scx-bodyq/src/lib.rs#L169) |
-| `scx_bodyq::Betti` | `Betti` | [betti.rs:38](../../crates/scx-bodyq/src/betti.rs#L38) | [lib.rs:126](../../crates/scx-bodyq/src/lib.rs#L126) |
-| `scx_bodyq::BodyqDefect` | `BodyqDefect` | [error.rs:153](../../crates/scx-bodyq/src/error.rs#L153) | [lib.rs:140](../../crates/scx-bodyq/src/lib.rs#L140) |
-| `scx_bodyq::BodyqError` | `BodyqError` | [error.rs:16](../../crates/scx-bodyq/src/error.rs#L16) | [lib.rs:140](../../crates/scx-bodyq/src/lib.rs#L140) |
-| `scx_bodyq::BodyqRefusal` | `BodyqRefusal` | [error.rs:35](../../crates/scx-bodyq/src/error.rs#L35) | [lib.rs:140](../../crates/scx-bodyq/src/lib.rs#L140) |
-| `scx_bodyq::BodyqUnsupported` | `BodyqUnsupported` | [error.rs:121](../../crates/scx-bodyq/src/error.rs#L121) | [lib.rs:140](../../crates/scx-bodyq/src/lib.rs#L140) |
-| `scx_bodyq::Bore` | `Bore` | [bores.rs:47](../../crates/scx-bodyq/src/recognize/bores.rs#L47) | [lib.rs:164](../../crates/scx-bodyq/src/lib.rs#L164) |
-| `scx_bodyq::BoundaryGap` | `BoundaryGap` | [contact.rs:114](../../crates/scx-bodyq/src/contact.rs#L114) | [lib.rs:133](../../crates/scx-bodyq/src/lib.rs#L133) |
-| `scx_bodyq::Chart` | `Chart` | [flush.rs:79](../../crates/scx-bodyq/src/flush.rs#L79) | [lib.rs:148](../../crates/scx-bodyq/src/lib.rs#L148) |
-| `scx_bodyq::Closest` | `Closest` | [face_surface.rs:35](../../crates/scx-bodyq/src/face_surface.rs#L35) | [lib.rs:147](../../crates/scx-bodyq/src/lib.rs#L147) |
-| `scx_bodyq::Contact` | `Contact` | [contact.rs:136](../../crates/scx-bodyq/src/contact.rs#L136) | [lib.rs:133](../../crates/scx-bodyq/src/lib.rs#L133) |
-| `scx_bodyq::ContactError` | `ContactError` | [contact.rs:163](../../crates/scx-bodyq/src/contact.rs#L163) | [lib.rs:133](../../crates/scx-bodyq/src/lib.rs#L133) |
-| `scx_bodyq::Continuity` | `Continuity` | [continuity.rs:83](../../crates/scx-bodyq/src/continuity.rs#L83) | [lib.rs:136](../../crates/scx-bodyq/src/lib.rs#L136) |
-| `scx_bodyq::ContinuityTolerances` | `ContinuityTolerances` | [continuity.rs:35](../../crates/scx-bodyq/src/continuity.rs#L35) | [lib.rs:136](../../crates/scx-bodyq/src/lib.rs#L136) |
-| `scx_bodyq::ConvexAlong` | `ConvexAlong` | [convex_along.rs:62](../../crates/scx-bodyq/src/convex_along.rs#L62) | [lib.rs:137](../../crates/scx-bodyq/src/lib.rs#L137) |
-| `scx_bodyq::Convexity` | `Convexity` | [joint.rs:192](../../crates/scx-bodyq/src/joint.rs#L192) | [lib.rs:149](../../crates/scx-bodyq/src/lib.rs#L149) |
-| `scx_bodyq::Cut` | `Cut` | [thin.rs:80](../../crates/scx-bodyq/src/thin.rs#L80) | [lib.rs:178](../../crates/scx-bodyq/src/lib.rs#L178) |
-| `scx_bodyq::CylinderFace` | `CylinderFace` | [face_pair.rs:126](../../crates/scx-bodyq/src/face_pair.rs#L126) | [lib.rs:142](../../crates/scx-bodyq/src/lib.rs#L142) |
-| `scx_bodyq::Directions` | `Directions` | [face_pair.rs:286](../../crates/scx-bodyq/src/face_pair.rs#L286) | [lib.rs:142](../../crates/scx-bodyq/src/lib.rs#L142) |
-| `scx_bodyq::Doubt` | `Doubt` | [face_chain.rs:34](../../crates/scx-bodyq/src/face_chain.rs#L34) | [lib.rs:141](../../crates/scx-bodyq/src/lib.rs#L141) |
-| `scx_bodyq::EdgeClosest` | `EdgeClosest` | [reads.rs:88](../../crates/scx-bodyq/src/reads.rs#L88) | [lib.rs:159](../../crates/scx-bodyq/src/lib.rs#L159) |
-| `scx_bodyq::EdgePoint` | `EdgePoint` | [reads.rs:57](../../crates/scx-bodyq/src/reads.rs#L57) | [lib.rs:159](../../crates/scx-bodyq/src/lib.rs#L159) |
-| `scx_bodyq::End` | `End` | [round_face.rs:101](../../crates/scx-bodyq/src/round_face.rs#L101) | [lib.rs:169](../../crates/scx-bodyq/src/lib.rs#L169) |
-| `scx_bodyq::Equivalence` | `Equivalence` | [prism.rs:704](../../crates/scx-bodyq/src/recognize/prism.rs#L704) | [lib.rs:164](../../crates/scx-bodyq/src/lib.rs#L164) |
-| `scx_bodyq::Extent` | `Extent` | [round_face.rs:55](../../crates/scx-bodyq/src/round_face.rs#L55) | [lib.rs:169](../../crates/scx-bodyq/src/lib.rs#L169) |
-| `scx_bodyq::FaceChain` | `FaceChain` | [face_chain.rs:58](../../crates/scx-bodyq/src/face_chain.rs#L58) | [lib.rs:141](../../crates/scx-bodyq/src/lib.rs#L141) |
-| `scx_bodyq::FaceSurface` | `FaceSurface` | [face_surface.rs:46](../../crates/scx-bodyq/src/face_surface.rs#L46) | [lib.rs:147](../../crates/scx-bodyq/src/lib.rs#L147) |
-| `scx_bodyq::FaceUv` | `FaceUv` | [reads.rs:184](../../crates/scx-bodyq/src/reads.rs#L184) | [lib.rs:159](../../crates/scx-bodyq/src/lib.rs#L159) |
-| `scx_bodyq::Facing` | `Facing` | [face_pair.rs:58](../../crates/scx-bodyq/src/face_pair.rs#L58) | [lib.rs:142](../../crates/scx-bodyq/src/lib.rs#L142) |
-| `scx_bodyq::FacingCylinders` | `FacingCylinders` | [face_pair.rs:140](../../crates/scx-bodyq/src/face_pair.rs#L140) | [lib.rs:142](../../crates/scx-bodyq/src/lib.rs#L142) |
-| `scx_bodyq::FacingPlanes` | `FacingPlanes` | [face_pair.rs:67](../../crates/scx-bodyq/src/face_pair.rs#L67) | [lib.rs:142](../../crates/scx-bodyq/src/lib.rs#L142) |
-| `scx_bodyq::Flush` | `Flush` | [flush.rs:64](../../crates/scx-bodyq/src/flush.rs#L64) | [lib.rs:148](../../crates/scx-bodyq/src/lib.rs#L148) |
-| `scx_bodyq::FlushContact` | `FlushContact` | [flush.rs:55](../../crates/scx-bodyq/src/flush.rs#L55) | [lib.rs:148](../../crates/scx-bodyq/src/lib.rs#L148) |
-| `scx_bodyq::FlushDoubt` | `FlushDoubt` | [flush.rs:200](../../crates/scx-bodyq/src/flush.rs#L200) | [lib.rs:148](../../crates/scx-bodyq/src/lib.rs#L148) |
-| `scx_bodyq::Foot` | `Foot` | [contact.rs:95](../../crates/scx-bodyq/src/contact.rs#L95) | [lib.rs:133](../../crates/scx-bodyq/src/lib.rs#L133) |
-| `scx_bodyq::GrowBlock` | `GrowBlock` | [round_face.rs:188](../../crates/scx-bodyq/src/round_face.rs#L188) | [lib.rs:169](../../crates/scx-bodyq/src/lib.rs#L169) |
-| `scx_bodyq::Holds` | `Holds` | [mid_sheet.rs:50](../../crates/scx-bodyq/src/mid_sheet.rs#L50) | [lib.rs:153](../../crates/scx-bodyq/src/lib.rs#L153) |
-| `scx_bodyq::Interiors` | `Interiors` | [contact.rs:124](../../crates/scx-bodyq/src/contact.rs#L124) | [lib.rs:133](../../crates/scx-bodyq/src/lib.rs#L133) |
-| `scx_bodyq::Inward` | [`scx-teeth`](scx-teeth.md) `Inward` | [seat.rs:128](../../crates/scx-teeth/src/seat.rs#L128) | [lib.rs:169](../../crates/scx-bodyq/src/lib.rs#L169) |
-| `scx_bodyq::Layer` | `Layer` | [stacks.rs:139](../../crates/scx-bodyq/src/recognize/stacks.rs#L139) | [lib.rs:164](../../crates/scx-bodyq/src/lib.rs#L164) |
-| `scx_bodyq::Leaving` | `Leaving` | [joint.rs:78](../../crates/scx-bodyq/src/joint.rs#L78) | [lib.rs:149](../../crates/scx-bodyq/src/lib.rs#L149) |
-| `scx_bodyq::Lies` | `Lies` | [cap.rs:107](../../crates/scx-bodyq/src/cap.rs#L107) | [lib.rs:127](../../crates/scx-bodyq/src/lib.rs#L127) |
-| `scx_bodyq::Limit` | `Limit` | [continuity.rs:59](../../crates/scx-bodyq/src/continuity.rs#L59) | [lib.rs:136](../../crates/scx-bodyq/src/lib.rs#L136) |
-| `scx_bodyq::Line3` | `Line3` | [mid_joint.rs:29](../../crates/scx-bodyq/src/mid_joint.rs#L29) | [lib.rs:152](../../crates/scx-bodyq/src/lib.rs#L152) |
-| `scx_bodyq::LineHit` | `LineHit` | [reads.rs:459](../../crates/scx-bodyq/src/reads.rs#L459) | [lib.rs:159](../../crates/scx-bodyq/src/lib.rs#L159) |
-| `scx_bodyq::Lone` | `Lone` | [stacks.rs:170](../../crates/scx-bodyq/src/recognize/stacks.rs#L170) | [lib.rs:164](../../crates/scx-bodyq/src/lib.rs#L164) |
-| `scx_bodyq::Measured` | `Measured` | [continuity.rs:50](../../crates/scx-bodyq/src/continuity.rs#L50) | [lib.rs:136](../../crates/scx-bodyq/src/lib.rs#L136) |
-| `scx_bodyq::Meeting` | `Meeting` | [mid_joint.rs:39](../../crates/scx-bodyq/src/mid_joint.rs#L39) | [lib.rs:152](../../crates/scx-bodyq/src/lib.rs#L152) |
-| `scx_bodyq::Met` | `Met` | [round_face.rs:84](../../crates/scx-bodyq/src/round_face.rs#L84) | [lib.rs:169](../../crates/scx-bodyq/src/lib.rs#L169) |
-| `scx_bodyq::Missing` | `Missing` | [joint.rs:66](../../crates/scx-bodyq/src/joint.rs#L66) | [lib.rs:149](../../crates/scx-bodyq/src/lib.rs#L149) |
-| `scx_bodyq::Moved` | `Moved` | [mid_joint.rs:89](../../crates/scx-bodyq/src/mid_joint.rs#L89) | [lib.rs:152](../../crates/scx-bodyq/src/lib.rs#L152) |
-| `scx_bodyq::Near` | `Near` | [reach.rs:17](../../crates/scx-bodyq/src/reach.rs#L17) | [lib.rs:158](../../crates/scx-bodyq/src/lib.rs#L158) |
-| `scx_bodyq::Nearest` | `Nearest` | [reads.rs:369](../../crates/scx-bodyq/src/reads.rs#L369) | [lib.rs:159](../../crates/scx-bodyq/src/lib.rs#L159) |
-| `scx_bodyq::NotCrossed` | `NotCrossed` | [one_surface.rs:65](../../crates/scx-bodyq/src/one_surface.rs#L65) | [lib.rs:154](../../crates/scx-bodyq/src/lib.rs#L154) |
-| `scx_bodyq::NotOneSurface` | `NotOneSurface` | [one_surface.rs:46](../../crates/scx-bodyq/src/one_surface.rs#L46) | [lib.rs:154](../../crates/scx-bodyq/src/lib.rs#L154) |
-| `scx_bodyq::NotPrism` | `NotPrism` | [prism.rs:119](../../crates/scx-bodyq/src/recognize/prism.rs#L119) | [lib.rs:164](../../crates/scx-bodyq/src/lib.rs#L164) |
-| `scx_bodyq::OneSurface` | `OneSurface` | [one_surface.rs:104](../../crates/scx-bodyq/src/one_surface.rs#L104) | [lib.rs:154](../../crates/scx-bodyq/src/lib.rs#L154) |
-| `scx_bodyq::Order` | `Order` | [continuity.rs:15](../../crates/scx-bodyq/src/continuity.rs#L15) | [lib.rs:136](../../crates/scx-bodyq/src/lib.rs#L136) |
-| `scx_bodyq::OutwardPlane` | `OutwardPlane` | [face_pair.rs:29](../../crates/scx-bodyq/src/face_pair.rs#L29) | [lib.rs:142](../../crates/scx-bodyq/src/lib.rs#L142) |
-| `scx_bodyq::ParallelTurnError` | `ParallelTurnError` | [reads.rs:598](../../crates/scx-bodyq/src/reads.rs#L598) | [lib.rs:159](../../crates/scx-bodyq/src/lib.rs#L159) |
-| `scx_bodyq::Picked` | `Picked` | [pick_at.rs:24](../../crates/scx-bodyq/src/pick_at.rs#L24) | [lib.rs:156](../../crates/scx-bodyq/src/lib.rs#L156) |
-| `scx_bodyq::Piece` | `Piece` | [piece.rs:15](../../crates/scx-bodyq/src/recognize/piece.rs#L15) | [lib.rs:164](../../crates/scx-bodyq/src/lib.rs#L164) |
-| `scx_bodyq::PlaneAt` | `PlaneAt` | [cap.rs:32](../../crates/scx-bodyq/src/cap.rs#L32) | [lib.rs:127](../../crates/scx-bodyq/src/lib.rs#L127) |
-| `scx_bodyq::PointClass` | `PointClass` | [classify.rs:16](../../crates/scx-bodyq/src/classify.rs#L16) | [lib.rs:131](../../crates/scx-bodyq/src/lib.rs#L131) |
-| `scx_bodyq::Principal` | `Principal` | [curvature.rs:32](../../crates/scx-bodyq/src/curvature.rs#L32) | [lib.rs:138](../../crates/scx-bodyq/src/lib.rs#L138) |
-| `scx_bodyq::PrismCut` | `PrismCut` | [cap.rs:248](../../crates/scx-bodyq/src/cap.rs#L248) | [lib.rs:127](../../crates/scx-bodyq/src/lib.rs#L127) |
-| `scx_bodyq::PrismPart` | `PrismPart` | [cap.rs:277](../../crates/scx-bodyq/src/cap.rs#L277) | [lib.rs:127](../../crates/scx-bodyq/src/lib.rs#L127) |
-| `scx_bodyq::PrismSection` | `PrismSection` | [prism.rs:73](../../crates/scx-bodyq/src/recognize/prism.rs#L73) | [lib.rs:164](../../crates/scx-bodyq/src/lib.rs#L164) |
-| `scx_bodyq::Probe` | `Probe` | [round_face.rs:69](../../crates/scx-bodyq/src/round_face.rs#L69) | [lib.rs:169](../../crates/scx-bodyq/src/lib.rs#L169) |
-| `scx_bodyq::RAYS` | `RAYS` | [rays.rs:31](../../crates/scx-bodyq/src/rays.rs#L31) | [lib.rs:157](../../crates/scx-bodyq/src/lib.rs#L157) |
-| `scx_bodyq::RIDGE` | `RIDGE` | [round_face.rs:47](../../crates/scx-bodyq/src/round_face.rs#L47) | [lib.rs:169](../../crates/scx-bodyq/src/lib.rs#L169) |
-| `scx_bodyq::RayPicked` | `RayPicked` | [pick.rs:57](../../crates/scx-bodyq/src/pick.rs#L57) | [lib.rs:155](../../crates/scx-bodyq/src/lib.rs#L155) |
-| `scx_bodyq::Reach` | `Reach` | [cap.rs:262](../../crates/scx-bodyq/src/cap.rs#L262) | [lib.rs:127](../../crates/scx-bodyq/src/lib.rs#L127) |
-| `scx_bodyq::Recognition` | `Recognition` | [prism.rs:129](../../crates/scx-bodyq/src/recognize/prism.rs#L129) | [lib.rs:164](../../crates/scx-bodyq/src/lib.rs#L164) |
-| `scx_bodyq::Running` | `Running` | [comb.rs:46](../../crates/scx-bodyq/src/comb.rs#L46) | [lib.rs:132](../../crates/scx-bodyq/src/lib.rs#L132) |
-| `scx_bodyq::SAME_SIZE` | `SAME_SIZE` | [round_face.rs:45](../../crates/scx-bodyq/src/round_face.rs#L45) | [lib.rs:169](../../crates/scx-bodyq/src/lib.rs#L169) |
-| `scx_bodyq::SLOPE_TIE` | `SLOPE_TIE` | [round_face.rs:51](../../crates/scx-bodyq/src/round_face.rs#L51) | [lib.rs:169](../../crates/scx-bodyq/src/lib.rs#L169) |
-| `scx_bodyq::SeatFrame` | [`scx-teeth`](scx-teeth.md) `SeatFrame` | [seat.rs:157](../../crates/scx-teeth/src/seat.rs#L157) | [lib.rs:169](../../crates/scx-bodyq/src/lib.rs#L169) |
-| `scx_bodyq::SheetMeet` | `SheetMeet` | [sheet_seam.rs:45](../../crates/scx-bodyq/src/sheet_seam.rs#L45) | [lib.rs:174](../../crates/scx-bodyq/src/lib.rs#L174) |
-| `scx_bodyq::SheetSeam` | `SheetSeam` | [sheet_seam.rs:54](../../crates/scx-bodyq/src/sheet_seam.rs#L54) | [lib.rs:174](../../crates/scx-bodyq/src/lib.rs#L174) |
-| `scx_bodyq::SheetSeams` | `SheetSeams` | [sheet_seam.rs:69](../../crates/scx-bodyq/src/sheet_seam.rs#L69) | [lib.rs:174](../../crates/scx-bodyq/src/lib.rs#L174) |
-| `scx_bodyq::Sides` | `Sides` | [side.rs:78](../../crates/scx-bodyq/src/side.rs#L78) | [lib.rs:175](../../crates/scx-bodyq/src/lib.rs#L175) |
-| `scx_bodyq::Slot` | `Slot` | [bores.rs:38](../../crates/scx-bodyq/src/recognize/bores.rs#L38) | [lib.rs:164](../../crates/scx-bodyq/src/lib.rs#L164) |
-| `scx_bodyq::Stack` | `Stack` | [stacks.rs:154](../../crates/scx-bodyq/src/recognize/stacks.rs#L154) | [lib.rs:164](../../crates/scx-bodyq/src/lib.rs#L164) |
-| `scx_bodyq::StackOptions` | `Options` | [stacks.rs:38](../../crates/scx-bodyq/src/recognize/stacks.rs#L38) | [lib.rs:164](../../crates/scx-bodyq/src/lib.rs#L164) |
-| `scx_bodyq::Stacks` | `Stacks` | [stacks.rs:189](../../crates/scx-bodyq/src/recognize/stacks.rs#L189) | [lib.rs:164](../../crates/scx-bodyq/src/lib.rs#L164) |
-| `scx_bodyq::Standing` | `Standing` | [still.rs:57](../../crates/scx-bodyq/src/still.rs#L57) | [lib.rs:176](../../crates/scx-bodyq/src/lib.rs#L176) |
-| `scx_bodyq::Step` | `Step` | [still.rs:47](../../crates/scx-bodyq/src/still.rs#L47) | [lib.rs:176](../../crates/scx-bodyq/src/lib.rs#L176) |
-| `scx_bodyq::Stopped` | `Stopped` | [one_surface.rs:90](../../crates/scx-bodyq/src/one_surface.rs#L90) | [lib.rs:154](../../crates/scx-bodyq/src/lib.rs#L154) |
-| `scx_bodyq::Stored` | `Stored` | [still.rs:36](../../crates/scx-bodyq/src/still.rs#L36) | [lib.rs:176](../../crates/scx-bodyq/src/lib.rs#L176) |
-| `scx_bodyq::Tangency` | `Tangency` | [tangent.rs:14](../../crates/scx-bodyq/src/tangent.rs#L14) | [lib.rs:177](../../crates/scx-bodyq/src/lib.rs#L177) |
-| `scx_bodyq::ThinError` | `ThinError` | [thin.rs:93](../../crates/scx-bodyq/src/thin.rs#L93) | [lib.rs:178](../../crates/scx-bodyq/src/lib.rs#L178) |
-| `scx_bodyq::ThinPlace` | `ThinPlace` | [thin.rs:65](../../crates/scx-bodyq/src/thin.rs#L65) | [lib.rs:178](../../crates/scx-bodyq/src/lib.rs#L178) |
-| `scx_bodyq::Tooth` | `Tooth` | [comb.rs:35](../../crates/scx-bodyq/src/comb.rs#L35) | [lib.rs:132](../../crates/scx-bodyq/src/lib.rs#L132) |
-| `scx_bodyq::Turn` | `Turn` | [joint.rs:155](../../crates/scx-bodyq/src/joint.rs#L155) | [lib.rs:149](../../crates/scx-bodyq/src/lib.rs#L149) |
-| `scx_bodyq::Undecided` | `Undecided` | [face_chain.rs:49](../../crates/scx-bodyq/src/face_chain.rs#L49) | [lib.rs:141](../../crates/scx-bodyq/src/lib.rs#L141) |
-| `scx_bodyq::Under` | `Under` | [thin.rs:44](../../crates/scx-bodyq/src/thin.rs#L44) | [lib.rs:178](../../crates/scx-bodyq/src/lib.rs#L178) |
-| `scx_bodyq::Unsettled` | `Unsettled` | [flush.rs:188](../../crates/scx-bodyq/src/flush.rs#L188) | [lib.rs:148](../../crates/scx-bodyq/src/lib.rs#L148) |
-| `scx_bodyq::Wall` | `Wall` | [mid_sheet.rs:25](../../crates/scx-bodyq/src/mid_sheet.rs#L25) | [lib.rs:153](../../crates/scx-bodyq/src/lib.rs#L153) |
-| `scx_bodyq::WallFrame` | `WallFrame` | [cylinder_wall.rs:24](../../crates/scx-bodyq/src/cylinder_wall.rs#L24) | [lib.rs:139](../../crates/scx-bodyq/src/lib.rs#L139) |
-| `scx_bodyq::Why` | `Why` | [prism.rs:94](../../crates/scx-bodyq/src/recognize/prism.rs#L94) | [lib.rs:164](../../crates/scx-bodyq/src/lib.rs#L164) |
-| `scx_bodyq::Witness` | `Witness` | [contact.rs:104](../../crates/scx-bodyq/src/contact.rs#L104) | [lib.rs:133](../../crates/scx-bodyq/src/lib.rs#L133) |
-| `scx_bodyq::Wrap` | `Wrap` | [cylinder_wall.rs:35](../../crates/scx-bodyq/src/cylinder_wall.rs#L35) | [lib.rs:139](../../crates/scx-bodyq/src/lib.rs#L139) |
-| `scx_bodyq::axial_range_in` | `axial_range_in` | [face_pair.rs:335](../../crates/scx-bodyq/src/face_pair.rs#L335) | [lib.rs:142](../../crates/scx-bodyq/src/lib.rs#L142) |
-| `scx_bodyq::beside_clear` | `beside_clear` | [round_face.rs:552](../../crates/scx-bodyq/src/round_face.rs#L552) | [lib.rs:169](../../crates/scx-bodyq/src/lib.rs#L169) |
-| `scx_bodyq::betti` | `betti` | [betti.rs:162](../../crates/scx-bodyq/src/betti.rs#L162) | [lib.rs:126](../../crates/scx-bodyq/src/lib.rs#L126) |
-| `scx_bodyq::classify_point` | `classify_point` | [classify.rs:41](../../crates/scx-bodyq/src/classify.rs#L41) | [lib.rs:131](../../crates/scx-bodyq/src/lib.rs#L131) |
-| `scx_bodyq::closest_to_point` | `closest_to_point` | [reads.rs:392](../../crates/scx-bodyq/src/reads.rs#L392) | [lib.rs:159](../../crates/scx-bodyq/src/lib.rs#L159) |
-| `scx_bodyq::contact` | `contact` | [contact.rs:210](../../crates/scx-bodyq/src/contact.rs#L210) | [lib.rs:133](../../crates/scx-bodyq/src/lib.rs#L133) |
-| `scx_bodyq::continuity` | `continuity` | [continuity.rs:116](../../crates/scx-bodyq/src/continuity.rs#L116) | [lib.rs:136](../../crates/scx-bodyq/src/lib.rs#L136) |
-| `scx_bodyq::convex_along` | `convex_along` | [convex_along.rs:127](../../crates/scx-bodyq/src/convex_along.rs#L127) | [lib.rs:137](../../crates/scx-bodyq/src/lib.rs#L137) |
-| `scx_bodyq::convex_at` | `convex_at` | [joint.rs:248](../../crates/scx-bodyq/src/joint.rs#L248) | [lib.rs:149](../../crates/scx-bodyq/src/lib.rs#L149) |
-| `scx_bodyq::convex_mid` | `convex_mid` | [joint.rs:279](../../crates/scx-bodyq/src/joint.rs#L279) | [lib.rs:149](../../crates/scx-bodyq/src/lib.rs#L149) |
-| `scx_bodyq::curve_lies_on_face` | `curve_lies_on_face` | [cap.rs:157](../../crates/scx-bodyq/src/cap.rs#L157) | [lib.rs:127](../../crates/scx-bodyq/src/lib.rs#L127) |
-| `scx_bodyq::cylinder_face` | `cylinder_face` | [face_pair.rs:240](../../crates/scx-bodyq/src/face_pair.rs#L240) | [lib.rs:142](../../crates/scx-bodyq/src/lib.rs#L142) |
-| `scx_bodyq::edge_at` | `edge_at` | [reads.rs:73](../../crates/scx-bodyq/src/reads.rs#L73) | [lib.rs:159](../../crates/scx-bodyq/src/lib.rs#L159) |
-| `scx_bodyq::edge_closest_point` | `edge_closest_point` | [reads.rs:137](../../crates/scx-bodyq/src/reads.rs#L137) | [lib.rs:159](../../crates/scx-bodyq/src/lib.rs#L159) |
-| `scx_bodyq::edge_comb` | `edge_comb` | [comb.rs:75](../../crates/scx-bodyq/src/comb.rs#L75) | [lib.rs:132](../../crates/scx-bodyq/src/lib.rs#L132) |
-| `scx_bodyq::edge_distance` | `edge_distance` | [reads.rs:172](../../crates/scx-bodyq/src/reads.rs#L172) | [lib.rs:159](../../crates/scx-bodyq/src/lib.rs#L159) |
-| `scx_bodyq::extent` | `extent` | [round_face.rs:238](../../crates/scx-bodyq/src/round_face.rs#L238) | [lib.rs:169](../../crates/scx-bodyq/src/lib.rs#L169) |
-| `scx_bodyq::extent_in` | `extent_in` | [round_face.rs:266](../../crates/scx-bodyq/src/round_face.rs#L266) | [lib.rs:169](../../crates/scx-bodyq/src/lib.rs#L169) |
-| `scx_bodyq::face_contains` | `face_contains` | [reads.rs:251](../../crates/scx-bodyq/src/reads.rs#L251) | [lib.rs:159](../../crates/scx-bodyq/src/lib.rs#L159) |
-| `scx_bodyq::face_line_hits` | `face_line_hits` | [reads.rs:480](../../crates/scx-bodyq/src/reads.rs#L480) | [lib.rs:159](../../crates/scx-bodyq/src/lib.rs#L159) |
-| `scx_bodyq::face_line_nearest` | `face_line_nearest` | [reads.rs:541](../../crates/scx-bodyq/src/reads.rs#L541) | [lib.rs:159](../../crates/scx-bodyq/src/lib.rs#L159) |
-| `scx_bodyq::face_surface` | `face_surface` | [face_surface.rs:57](../../crates/scx-bodyq/src/face_surface.rs#L57) | [lib.rs:147](../../crates/scx-bodyq/src/lib.rs#L147) |
-| `scx_bodyq::face_uv` | `face_uv` | [reads.rs:203](../../crates/scx-bodyq/src/reads.rs#L203) | [lib.rs:159](../../crates/scx-bodyq/src/lib.rs#L159) |
-| `scx_bodyq::faces_against` | `faces_against` | [reads.rs:333](../../crates/scx-bodyq/src/reads.rs#L333) | [lib.rs:159](../../crates/scx-bodyq/src/lib.rs#L159) |
-| `scx_bodyq::faces_at` | `faces_at` | [reads.rs:295](../../crates/scx-bodyq/src/reads.rs#L295) | [lib.rs:159](../../crates/scx-bodyq/src/lib.rs#L159) |
-| `scx_bodyq::faces_contact` | `faces_contact` | [contact.rs:237](../../crates/scx-bodyq/src/contact.rs#L237) | [lib.rs:133](../../crates/scx-bodyq/src/lib.rs#L133) |
-| `scx_bodyq::faces_on_one_surface` | `faces_on_one_surface` | [one_surface.rs:123](../../crates/scx-bodyq/src/one_surface.rs#L123) | [lib.rs:154](../../crates/scx-bodyq/src/lib.rs#L154) |
-| `scx_bodyq::facing_cylinders` | `facing_cylinders` | [face_pair.rs:164](../../crates/scx-bodyq/src/face_pair.rs#L164) | [lib.rs:142](../../crates/scx-bodyq/src/lib.rs#L142) |
-| `scx_bodyq::facing_planes` | `facing_planes` | [face_pair.rs:91](../../crates/scx-bodyq/src/face_pair.rs#L91) | [lib.rs:142](../../crates/scx-bodyq/src/lib.rs#L142) |
-| `scx_bodyq::far_end` | `far_end` | [round_face.rs:289](../../crates/scx-bodyq/src/round_face.rs#L289) | [lib.rs:169](../../crates/scx-bodyq/src/lib.rs#L169) |
-| `scx_bodyq::flush_contact` | `flush_contact` | [flush.rs:231](../../crates/scx-bodyq/src/flush.rs#L231) | [lib.rs:148](../../crates/scx-bodyq/src/lib.rs#L148) |
-| `scx_bodyq::from_frame` | `from_frame` | [mid_sheet.rs:172](../../crates/scx-bodyq/src/mid_sheet.rs#L172) | [lib.rs:153](../../crates/scx-bodyq/src/lib.rs#L153) |
-| `scx_bodyq::grow_block` | `grow_block` | [round_face.rs:711](../../crates/scx-bodyq/src/round_face.rs#L711) | [lib.rs:169](../../crates/scx-bodyq/src/lib.rs#L169) |
-| `scx_bodyq::hole_stacks` | `hole_stacks` | [stacks.rs:121](../../crates/scx-bodyq/src/recognize/stacks.rs#L121) | [lib.rs:164](../../crates/scx-bodyq/src/lib.rs#L164) |
-| `scx_bodyq::in_frame` | `in_frame` | [mid_sheet.rs:159](../../crates/scx-bodyq/src/mid_sheet.rs#L159) | [lib.rs:153](../../crates/scx-bodyq/src/lib.rs#L153) |
-| `scx_bodyq::into_seat` | `into_seat` | [round_face.rs:225](../../crates/scx-bodyq/src/round_face.rs#L225) | [lib.rs:169](../../crates/scx-bodyq/src/lib.rs#L169) |
-| `scx_bodyq::is_face_on_plane` | `is_face_on_plane` | [cap.rs:86](../../crates/scx-bodyq/src/cap.rs#L86) | [lib.rs:127](../../crates/scx-bodyq/src/lib.rs#L127) |
-| `scx_bodyq::is_point_on_plane` | `is_point_on_plane` | [cap.rs:65](../../crates/scx-bodyq/src/cap.rs#L65) | [lib.rs:127](../../crates/scx-bodyq/src/lib.rs#L127) |
-| `scx_bodyq::is_square_plane_at_height` | `is_square_plane_at_height` | [cap.rs:45](../../crates/scx-bodyq/src/cap.rs#L45) | [lib.rs:127](../../crates/scx-bodyq/src/lib.rs#L127) |
-| `scx_bodyq::iso_comb` | `iso_comb` | [comb.rs:123](../../crates/scx-bodyq/src/comb.rs#L123) | [lib.rs:132](../../crates/scx-bodyq/src/lib.rs#L132) |
-| `scx_bodyq::joint_turn` | `joint_turn` | [joint.rs:46](../../crates/scx-bodyq/src/joint.rs#L46) | [lib.rs:149](../../crates/scx-bodyq/src/lib.rs#L149) |
-| `scx_bodyq::leaving` | `leaving` | [joint.rs:133](../../crates/scx-bodyq/src/joint.rs#L133) | [lib.rs:149](../../crates/scx-bodyq/src/lib.rs#L149) |
-| `scx_bodyq::material_toward_axis` | `material_toward_axis` | [face_pair.rs:265](../../crates/scx-bodyq/src/face_pair.rs#L265) | [lib.rs:142](../../crates/scx-bodyq/src/lib.rs#L142) |
-| `scx_bodyq::move_edge_onto_line` | `move_edge_onto_line` | [mid_joint.rs:151](../../crates/scx-bodyq/src/mid_joint.rs#L151) | [lib.rs:152](../../crates/scx-bodyq/src/lib.rs#L152) |
-| `scx_bodyq::onto_plane` | `onto_plane` | [mid_sheet.rs:146](../../crates/scx-bodyq/src/mid_sheet.rs#L146) | [lib.rs:153](../../crates/scx-bodyq/src/lib.rs#L153) |
-| `scx_bodyq::outward_normal` | `outward_normal` | [reads.rs:229](../../crates/scx-bodyq/src/reads.rs#L229) | [lib.rs:159](../../crates/scx-bodyq/src/lib.rs#L159) |
-| `scx_bodyq::outward_plane` | `outward_plane` | [face_pair.rs:223](../../crates/scx-bodyq/src/face_pair.rs#L223) | [lib.rs:142](../../crates/scx-bodyq/src/lib.rs#L142) |
-| `scx_bodyq::past_end` | `past_end` | [round_face.rs:384](../../crates/scx-bodyq/src/round_face.rs#L384) | [lib.rs:169](../../crates/scx-bodyq/src/lib.rs#L169) |
-| `scx_bodyq::pick` | `pick` | [pick.rs:124](../../crates/scx-bodyq/src/pick.rs#L124) | [lib.rs:155](../../crates/scx-bodyq/src/lib.rs#L155) |
-| `scx_bodyq::pick_at` | `pick_at` | [pick_at.rs:61](../../crates/scx-bodyq/src/pick_at.rs#L61) | [lib.rs:156](../../crates/scx-bodyq/src/lib.rs#L156) |
-| `scx_bodyq::planes_meeting` | `planes_meeting` | [mid_joint.rs:54](../../crates/scx-bodyq/src/mid_joint.rs#L54) | [lib.rs:152](../../crates/scx-bodyq/src/lib.rs#L152) |
-| `scx_bodyq::polygon_area` | `polygon_area` | [mid_sheet.rs:126](../../crates/scx-bodyq/src/mid_sheet.rs#L126) | [lib.rs:153](../../crates/scx-bodyq/src/lib.rs#L153) |
-| `scx_bodyq::principal_curvatures` | `principal_curvatures` | [curvature.rs:79](../../crates/scx-bodyq/src/curvature.rs#L79) | [lib.rs:138](../../crates/scx-bodyq/src/lib.rs#L138) |
-| `scx_bodyq::prism_equivalent` | `prism_equivalent` | [prism.rs:726](../../crates/scx-bodyq/src/recognize/prism.rs#L726) | [lib.rs:164](../../crates/scx-bodyq/src/lib.rs#L164) |
-| `scx_bodyq::prism_part` | `prism_part` | [cap.rs:302](../../crates/scx-bodyq/src/cap.rs#L302) | [lib.rs:127](../../crates/scx-bodyq/src/lib.rs#L127) |
-| `scx_bodyq::prism_section` | `prism_section` | [prism.rs:150](../../crates/scx-bodyq/src/recognize/prism.rs#L150) | [lib.rs:164](../../crates/scx-bodyq/src/lib.rs#L164) |
-| `scx_bodyq::prism_section_charged` | `prism_section_charged` | [prism.rs:175](../../crates/scx-bodyq/src/recognize/prism.rs#L175) | [lib.rs:164](../../crates/scx-bodyq/src/lib.rs#L164) |
-| `scx_bodyq::rim_edges` | `rim_edges` | [reads.rs:572](../../crates/scx-bodyq/src/reads.rs#L572) | [lib.rs:159](../../crates/scx-bodyq/src/lib.rs#L159) |
-| `scx_bodyq::round_directions` | `round_directions` | [face_pair.rs:304](../../crates/scx-bodyq/src/face_pair.rs#L304) | [lib.rs:142](../../crates/scx-bodyq/src/lib.rs#L142) |
-| `scx_bodyq::sheet_seams` | `sheet_seams` | [sheet_seam.rs:207](../../crates/scx-bodyq/src/sheet_seam.rs#L207) | [lib.rs:174](../../crates/scx-bodyq/src/lib.rs#L174) |
-| `scx_bodyq::side_at_touch` | `side_at_touch` | [side.rs:138](../../crates/scx-bodyq/src/side.rs#L138) | [lib.rs:175](../../crates/scx-bodyq/src/lib.rs#L175) |
-| `scx_bodyq::sides_along` | `sides_along` | [side.rs:107](../../crates/scx-bodyq/src/side.rs#L107) | [lib.rs:175](../../crates/scx-bodyq/src/lib.rs#L175) |
-| `scx_bodyq::stack_bores` | `stack_bores` | [stacks.rs:231](../../crates/scx-bodyq/src/recognize/stacks.rs#L231) | [lib.rs:164](../../crates/scx-bodyq/src/lib.rs#L164) |
-| `scx_bodyq::stands_over` | `stands_over` | [round_face.rs:521](../../crates/scx-bodyq/src/round_face.rs#L521) | [lib.rs:169](../../crates/scx-bodyq/src/lib.rs#L169) |
-| `scx_bodyq::still_names` | `still_names` | [still.rs:125](../../crates/scx-bodyq/src/still.rs#L125) | [lib.rs:176](../../crates/scx-bodyq/src/lib.rs#L176) |
-| `scx_bodyq::tangent_all_along` | `tangent_all_along` | [tangent.rs:60](../../crates/scx-bodyq/src/tangent.rs#L60) | [lib.rs:177](../../crates/scx-bodyq/src/lib.rs#L177) |
-| `scx_bodyq::tangent_face_chain_ordered` | `tangent_face_chain_ordered` | [face_chain.rs:74](../../crates/scx-bodyq/src/face_chain.rs#L74) | [lib.rs:141](../../crates/scx-bodyq/src/lib.rs#L141) |
-| `scx_bodyq::thin_places` | `thin_places` | [thin.rs:134](../../crates/scx-bodyq/src/thin.rs#L134) | [lib.rs:178](../../crates/scx-bodyq/src/lib.rs#L178) |
-| `scx_bodyq::tight_body_box` | `tight_body_box` | [tight.rs:129](../../crates/scx-bodyq/src/tight.rs#L129) | [lib.rs:179](../../crates/scx-bodyq/src/lib.rs#L179) |
-| `scx_bodyq::tight_box` | `tight_box` | [tight.rs:96](../../crates/scx-bodyq/src/tight.rs#L96) | [lib.rs:179](../../crates/scx-bodyq/src/lib.rs#L179) |
-| `scx_bodyq::tight_box_charged` | `tight_box_charged` | [tight.rs:107](../../crates/scx-bodyq/src/tight.rs#L107) | [lib.rs:179](../../crates/scx-bodyq/src/lib.rs#L179) |
-| `scx_bodyq::turn_at` | `turn_at` | [joint.rs:173](../../crates/scx-bodyq/src/joint.rs#L173) | [lib.rs:149](../../crates/scx-bodyq/src/lib.rs#L149) |
-| `scx_bodyq::turn_to_parallel` | `turn_to_parallel` | [reads.rs:620](../../crates/scx-bodyq/src/reads.rs#L620) | [lib.rs:159](../../crates/scx-bodyq/src/lib.rs#L159) |
-| `scx_bodyq::wall_frame` | `wall_frame` | [cylinder_wall.rs:54](../../crates/scx-bodyq/src/cylinder_wall.rs#L54) | [lib.rs:139](../../crates/scx-bodyq/src/lib.rs#L139) |
-| `scx_bodyq::wall_holds` | `wall_holds` | [mid_sheet.rs:69](../../crates/scx-bodyq/src/mid_sheet.rs#L69) | [lib.rs:153](../../crates/scx-bodyq/src/lib.rs#L153) |
-| `scx_bodyq::whole_band` | `whole_band` | [round_face.rs:608](../../crates/scx-bodyq/src/round_face.rs#L608) | [lib.rs:169](../../crates/scx-bodyq/src/lib.rs#L169) |
+| `scx_bodyq::Across` | `Across` | [thin.rs](../../crates/scx-bodyq/src/thin.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Along` | `Along` | [side.rs](../../crates/scx-bodyq/src/side.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Apart` | `Apart` | [face_pair.rs](../../crates/scx-bodyq/src/face_pair.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::BESIDE` | `BESIDE` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Band` | `Band` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Betti` | `Betti` | [betti.rs](../../crates/scx-bodyq/src/betti.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::BodyqDefect` | `BodyqDefect` | [error.rs](../../crates/scx-bodyq/src/error.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::BodyqError` | `BodyqError` | [error.rs](../../crates/scx-bodyq/src/error.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::BodyqRefusal` | `BodyqRefusal` | [error.rs](../../crates/scx-bodyq/src/error.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::BodyqUnsupported` | `BodyqUnsupported` | [error.rs](../../crates/scx-bodyq/src/error.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Bore` | `Bore` | [bores.rs](../../crates/scx-bodyq/src/recognize/bores.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::BoundaryGap` | `BoundaryGap` | [contact.rs](../../crates/scx-bodyq/src/contact.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Chart` | `Chart` | [flush.rs](../../crates/scx-bodyq/src/flush.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Closest` | `Closest` | [face_surface.rs](../../crates/scx-bodyq/src/face_surface.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Contact` | `Contact` | [contact.rs](../../crates/scx-bodyq/src/contact.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::ContactError` | `ContactError` | [contact.rs](../../crates/scx-bodyq/src/contact.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Continuity` | `Continuity` | [continuity.rs](../../crates/scx-bodyq/src/continuity.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::ContinuityTolerances` | `ContinuityTolerances` | [continuity.rs](../../crates/scx-bodyq/src/continuity.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::ConvexAlong` | `ConvexAlong` | [convex_along.rs](../../crates/scx-bodyq/src/convex_along.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Convexity` | `Convexity` | [joint.rs](../../crates/scx-bodyq/src/joint.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Cut` | `Cut` | [thin.rs](../../crates/scx-bodyq/src/thin.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::CylinderFace` | `CylinderFace` | [face_pair.rs](../../crates/scx-bodyq/src/face_pair.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Directions` | `Directions` | [face_pair.rs](../../crates/scx-bodyq/src/face_pair.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Doubt` | `Doubt` | [face_chain.rs](../../crates/scx-bodyq/src/face_chain.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::EdgeClosest` | `EdgeClosest` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::EdgePoint` | `EdgePoint` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::End` | `End` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Equivalence` | `Equivalence` | [prism.rs](../../crates/scx-bodyq/src/recognize/prism.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Extent` | `Extent` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::FaceChain` | `FaceChain` | [face_chain.rs](../../crates/scx-bodyq/src/face_chain.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::FaceSurface` | `FaceSurface` | [face_surface.rs](../../crates/scx-bodyq/src/face_surface.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::FaceUv` | `FaceUv` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Facing` | `Facing` | [face_pair.rs](../../crates/scx-bodyq/src/face_pair.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::FacingCylinders` | `FacingCylinders` | [face_pair.rs](../../crates/scx-bodyq/src/face_pair.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::FacingPlanes` | `FacingPlanes` | [face_pair.rs](../../crates/scx-bodyq/src/face_pair.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Flush` | `Flush` | [flush.rs](../../crates/scx-bodyq/src/flush.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::FlushContact` | `FlushContact` | [flush.rs](../../crates/scx-bodyq/src/flush.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::FlushDoubt` | `FlushDoubt` | [flush.rs](../../crates/scx-bodyq/src/flush.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Foot` | `Foot` | [contact.rs](../../crates/scx-bodyq/src/contact.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::GrowBlock` | `GrowBlock` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Holds` | `Holds` | [mid_sheet.rs](../../crates/scx-bodyq/src/mid_sheet.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Interiors` | `Interiors` | [contact.rs](../../crates/scx-bodyq/src/contact.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Inward` | [`scx-teeth`](scx-teeth.md) `Inward` | [seat.rs](../../crates/scx-teeth/src/seat.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Layer` | `Layer` | [stacks.rs](../../crates/scx-bodyq/src/recognize/stacks.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Leaving` | `Leaving` | [joint.rs](../../crates/scx-bodyq/src/joint.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Lies` | `Lies` | [cap.rs](../../crates/scx-bodyq/src/cap.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Limit` | `Limit` | [continuity.rs](../../crates/scx-bodyq/src/continuity.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Line3` | `Line3` | [mid_joint.rs](../../crates/scx-bodyq/src/mid_joint.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::LineHit` | `LineHit` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Lone` | `Lone` | [stacks.rs](../../crates/scx-bodyq/src/recognize/stacks.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Measured` | `Measured` | [continuity.rs](../../crates/scx-bodyq/src/continuity.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Meeting` | `Meeting` | [mid_joint.rs](../../crates/scx-bodyq/src/mid_joint.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Met` | `Met` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Missing` | `Missing` | [joint.rs](../../crates/scx-bodyq/src/joint.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Moved` | `Moved` | [mid_joint.rs](../../crates/scx-bodyq/src/mid_joint.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Near` | `Near` | [reach.rs](../../crates/scx-bodyq/src/reach.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Nearest` | `Nearest` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::NotCrossed` | `NotCrossed` | [one_surface.rs](../../crates/scx-bodyq/src/one_surface.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::NotOneSurface` | `NotOneSurface` | [one_surface.rs](../../crates/scx-bodyq/src/one_surface.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::NotPrism` | `NotPrism` | [prism.rs](../../crates/scx-bodyq/src/recognize/prism.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::OneSurface` | `OneSurface` | [one_surface.rs](../../crates/scx-bodyq/src/one_surface.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Order` | `Order` | [continuity.rs](../../crates/scx-bodyq/src/continuity.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::OutwardPlane` | `OutwardPlane` | [face_pair.rs](../../crates/scx-bodyq/src/face_pair.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::ParallelTurnError` | `ParallelTurnError` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Picked` | `Picked` | [pick_at.rs](../../crates/scx-bodyq/src/pick_at.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Piece` | `Piece` | [piece.rs](../../crates/scx-bodyq/src/recognize/piece.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::PlaneAt` | `PlaneAt` | [cap.rs](../../crates/scx-bodyq/src/cap.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::PointClass` | `PointClass` | [classify.rs](../../crates/scx-bodyq/src/classify.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Principal` | `Principal` | [curvature.rs](../../crates/scx-bodyq/src/curvature.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::PrismCut` | `PrismCut` | [cap.rs](../../crates/scx-bodyq/src/cap.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::PrismPart` | `PrismPart` | [cap.rs](../../crates/scx-bodyq/src/cap.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::PrismSection` | `PrismSection` | [prism.rs](../../crates/scx-bodyq/src/recognize/prism.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Probe` | `Probe` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::RAYS` | `RAYS` | [rays.rs](../../crates/scx-bodyq/src/rays.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::RIDGE` | `RIDGE` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::RayPicked` | `RayPicked` | [pick.rs](../../crates/scx-bodyq/src/pick.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Reach` | `Reach` | [cap.rs](../../crates/scx-bodyq/src/cap.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Recognition` | `Recognition` | [prism.rs](../../crates/scx-bodyq/src/recognize/prism.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Running` | `Running` | [comb.rs](../../crates/scx-bodyq/src/comb.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::SAME_SIZE` | `SAME_SIZE` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::SLOPE_TIE` | `SLOPE_TIE` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::SeatFrame` | [`scx-teeth`](scx-teeth.md) `SeatFrame` | [seat.rs](../../crates/scx-teeth/src/seat.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::SheetMeet` | `SheetMeet` | [sheet_seam.rs](../../crates/scx-bodyq/src/sheet_seam.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::SheetSeam` | `SheetSeam` | [sheet_seam.rs](../../crates/scx-bodyq/src/sheet_seam.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::SheetSeams` | `SheetSeams` | [sheet_seam.rs](../../crates/scx-bodyq/src/sheet_seam.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Sides` | `Sides` | [side.rs](../../crates/scx-bodyq/src/side.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Slot` | `Slot` | [bores.rs](../../crates/scx-bodyq/src/recognize/bores.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Stack` | `Stack` | [stacks.rs](../../crates/scx-bodyq/src/recognize/stacks.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::StackOptions` | `Options` | [stacks.rs](../../crates/scx-bodyq/src/recognize/stacks.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Stacks` | `Stacks` | [stacks.rs](../../crates/scx-bodyq/src/recognize/stacks.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Standing` | `Standing` | [still.rs](../../crates/scx-bodyq/src/still.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Step` | `Step` | [still.rs](../../crates/scx-bodyq/src/still.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Stopped` | `Stopped` | [one_surface.rs](../../crates/scx-bodyq/src/one_surface.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Stored` | `Stored` | [still.rs](../../crates/scx-bodyq/src/still.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Tangency` | `Tangency` | [tangent.rs](../../crates/scx-bodyq/src/tangent.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::ThinError` | `ThinError` | [thin.rs](../../crates/scx-bodyq/src/thin.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::ThinPlace` | `ThinPlace` | [thin.rs](../../crates/scx-bodyq/src/thin.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Tooth` | `Tooth` | [comb.rs](../../crates/scx-bodyq/src/comb.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Turn` | `Turn` | [joint.rs](../../crates/scx-bodyq/src/joint.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Undecided` | `Undecided` | [face_chain.rs](../../crates/scx-bodyq/src/face_chain.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Under` | `Under` | [thin.rs](../../crates/scx-bodyq/src/thin.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Unsettled` | `Unsettled` | [flush.rs](../../crates/scx-bodyq/src/flush.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Wall` | `Wall` | [mid_sheet.rs](../../crates/scx-bodyq/src/mid_sheet.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::WallFrame` | `WallFrame` | [cylinder_wall.rs](../../crates/scx-bodyq/src/cylinder_wall.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Why` | `Why` | [prism.rs](../../crates/scx-bodyq/src/recognize/prism.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Witness` | `Witness` | [contact.rs](../../crates/scx-bodyq/src/contact.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::Wrap` | `Wrap` | [cylinder_wall.rs](../../crates/scx-bodyq/src/cylinder_wall.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::axial_range_in` | `axial_range_in` | [face_pair.rs](../../crates/scx-bodyq/src/face_pair.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::beside_clear` | `beside_clear` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::betti` | `betti` | [betti.rs](../../crates/scx-bodyq/src/betti.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::classify_point` | `classify_point` | [classify.rs](../../crates/scx-bodyq/src/classify.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::closest_to_point` | `closest_to_point` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::contact` | `contact` | [contact.rs](../../crates/scx-bodyq/src/contact.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::continuity` | `continuity` | [continuity.rs](../../crates/scx-bodyq/src/continuity.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::convex_along` | `convex_along` | [convex_along.rs](../../crates/scx-bodyq/src/convex_along.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::convex_at` | `convex_at` | [joint.rs](../../crates/scx-bodyq/src/joint.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::convex_mid` | `convex_mid` | [joint.rs](../../crates/scx-bodyq/src/joint.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::curve_lies_on_face` | `curve_lies_on_face` | [cap.rs](../../crates/scx-bodyq/src/cap.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::cylinder_face` | `cylinder_face` | [face_pair.rs](../../crates/scx-bodyq/src/face_pair.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::edge_at` | `edge_at` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::edge_closest_point` | `edge_closest_point` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::edge_comb` | `edge_comb` | [comb.rs](../../crates/scx-bodyq/src/comb.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::edge_distance` | `edge_distance` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::extent` | `extent` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::extent_in` | `extent_in` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::face_contains` | `face_contains` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::face_line_hits` | `face_line_hits` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::face_line_nearest` | `face_line_nearest` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::face_surface` | `face_surface` | [face_surface.rs](../../crates/scx-bodyq/src/face_surface.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::face_uv` | `face_uv` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::faces_against` | `faces_against` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::faces_at` | `faces_at` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::faces_contact` | `faces_contact` | [contact.rs](../../crates/scx-bodyq/src/contact.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::faces_on_one_surface` | `faces_on_one_surface` | [one_surface.rs](../../crates/scx-bodyq/src/one_surface.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::facing_cylinders` | `facing_cylinders` | [face_pair.rs](../../crates/scx-bodyq/src/face_pair.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::facing_planes` | `facing_planes` | [face_pair.rs](../../crates/scx-bodyq/src/face_pair.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::far_end` | `far_end` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::flush_contact` | `flush_contact` | [flush.rs](../../crates/scx-bodyq/src/flush.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::from_frame` | `from_frame` | [mid_sheet.rs](../../crates/scx-bodyq/src/mid_sheet.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::grow_block` | `grow_block` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::hole_stacks` | `hole_stacks` | [stacks.rs](../../crates/scx-bodyq/src/recognize/stacks.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::in_frame` | `in_frame` | [mid_sheet.rs](../../crates/scx-bodyq/src/mid_sheet.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::into_seat` | `into_seat` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::is_face_on_plane` | `is_face_on_plane` | [cap.rs](../../crates/scx-bodyq/src/cap.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::is_point_on_plane` | `is_point_on_plane` | [cap.rs](../../crates/scx-bodyq/src/cap.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::is_square_plane_at_height` | `is_square_plane_at_height` | [cap.rs](../../crates/scx-bodyq/src/cap.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::iso_comb` | `iso_comb` | [comb.rs](../../crates/scx-bodyq/src/comb.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::joint_turn` | `joint_turn` | [joint.rs](../../crates/scx-bodyq/src/joint.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::leaving` | `leaving` | [joint.rs](../../crates/scx-bodyq/src/joint.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::material_toward_axis` | `material_toward_axis` | [face_pair.rs](../../crates/scx-bodyq/src/face_pair.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::move_edge_onto_line` | `move_edge_onto_line` | [mid_joint.rs](../../crates/scx-bodyq/src/mid_joint.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::onto_plane` | `onto_plane` | [mid_sheet.rs](../../crates/scx-bodyq/src/mid_sheet.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::outward_normal` | `outward_normal` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::outward_plane` | `outward_plane` | [face_pair.rs](../../crates/scx-bodyq/src/face_pair.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::past_end` | `past_end` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::pick` | `pick` | [pick.rs](../../crates/scx-bodyq/src/pick.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::pick_at` | `pick_at` | [pick_at.rs](../../crates/scx-bodyq/src/pick_at.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::planes_meeting` | `planes_meeting` | [mid_joint.rs](../../crates/scx-bodyq/src/mid_joint.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::polygon_area` | `polygon_area` | [mid_sheet.rs](../../crates/scx-bodyq/src/mid_sheet.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::principal_curvatures` | `principal_curvatures` | [curvature.rs](../../crates/scx-bodyq/src/curvature.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::prism_equivalent` | `prism_equivalent` | [prism.rs](../../crates/scx-bodyq/src/recognize/prism.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::prism_part` | `prism_part` | [cap.rs](../../crates/scx-bodyq/src/cap.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::prism_section` | `prism_section` | [prism.rs](../../crates/scx-bodyq/src/recognize/prism.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::prism_section_charged` | `prism_section_charged` | [prism.rs](../../crates/scx-bodyq/src/recognize/prism.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::rim_edges` | `rim_edges` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::round_directions` | `round_directions` | [face_pair.rs](../../crates/scx-bodyq/src/face_pair.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::sheet_seams` | `sheet_seams` | [sheet_seam.rs](../../crates/scx-bodyq/src/sheet_seam.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::side_at_touch` | `side_at_touch` | [side.rs](../../crates/scx-bodyq/src/side.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::sides_along` | `sides_along` | [side.rs](../../crates/scx-bodyq/src/side.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::stack_bores` | `stack_bores` | [stacks.rs](../../crates/scx-bodyq/src/recognize/stacks.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::stands_over` | `stands_over` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::still_names` | `still_names` | [still.rs](../../crates/scx-bodyq/src/still.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::tangent_all_along` | `tangent_all_along` | [tangent.rs](../../crates/scx-bodyq/src/tangent.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::tangent_face_chain_ordered` | `tangent_face_chain_ordered` | [face_chain.rs](../../crates/scx-bodyq/src/face_chain.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::thin_places` | `thin_places` | [thin.rs](../../crates/scx-bodyq/src/thin.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::tight_body_box` | `tight_body_box` | [tight.rs](../../crates/scx-bodyq/src/tight.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::tight_box` | `tight_box` | [tight.rs](../../crates/scx-bodyq/src/tight.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::tight_box_charged` | `tight_box_charged` | [tight.rs](../../crates/scx-bodyq/src/tight.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::turn_at` | `turn_at` | [joint.rs](../../crates/scx-bodyq/src/joint.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::turn_to_parallel` | `turn_to_parallel` | [reads.rs](../../crates/scx-bodyq/src/reads.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::wall_frame` | `wall_frame` | [cylinder_wall.rs](../../crates/scx-bodyq/src/cylinder_wall.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::wall_holds` | `wall_holds` | [mid_sheet.rs](../../crates/scx-bodyq/src/mid_sheet.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
+| `scx_bodyq::whole_band` | `whole_band` | [round_face.rs](../../crates/scx-bodyq/src/round_face.rs) | [lib.rs](../../crates/scx-bodyq/src/lib.rs) |
 
 <!-- api:end -->

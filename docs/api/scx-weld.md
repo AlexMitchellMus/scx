@@ -11,60 +11,60 @@
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_weld::bead` | `fn bead(body: &Brep, joint: Joint, crown: Crown, cx: &Cx<'_>) -> Result<Bead, BeadError>` | [bead.rs:83](../../crates/scx-weld/src/bead.rs#L83) | The bead filling the inside corner at `joint.edge` of `body` with `crown`, as a new body of its own: the section (the edge's point, the toes at the legs along each face, and the crown between them) swept along the whole edge. |
-| `scx_weld::beads` | `fn beads(body: &Brep, joints: &[Joint], crown: Crown, cx: &Cx<'_>) -> Result<Vec<Bead>, BeadsError>` | [beads.rs:124](../../crates/scx-weld/src/beads.rs#L124) | The beads along `joints` of `body`, one for each, in the order of `joints`; every bead is built as `bead` builds it with `crown`, and none depends on the order or on the other joints. |
-| `scx_weld::contour_mark` | `fn contour_mark(face: Point2, facing: Facing, size: Length, contour: WeldContour) -> Result<Seg2, SymbolError>` | [symbol.rs:169](../../crates/scx-weld/src/symbol.rs#L169) | The contour mark over the weld face at `face`, as one segment of `scx_planar`. |
-| `scx_weld::v_groove_height` | `fn v_groove_height(width: Length) -> Result<Length, SymbolError>` | [symbol.rs:215](../../crates/scx-weld/src/symbol.rs#L215) | The depth of a sixty-degree (equilateral) V groove of the given opening `width`. |
+| `scx_weld::bead` | `fn bead(body: &Brep, joint: Joint, crown: Crown, cx: &Cx<'_>) -> Result<Bead, BeadError>` | [bead.rs](../../crates/scx-weld/src/bead.rs) | The bead filling the inside corner at `joint.edge` of `body` with `crown`, as a new body of its own: the section (the edge's point, the toes at the legs along each face, and the crown between them) swept along the whole edge. |
+| `scx_weld::beads` | `fn beads(body: &Brep, joints: &[Joint], crown: Crown, cx: &Cx<'_>) -> Result<Vec<Bead>, BeadsError>` | [beads.rs](../../crates/scx-weld/src/beads.rs) | The beads along `joints` of `body`, one for each, in the order of `joints`; every bead is built as `bead` builds it with `crown`, and none depends on the order or on the other joints. |
+| `scx_weld::contour_mark` | `fn contour_mark(face: Point2, facing: Facing, size: Length, contour: WeldContour) -> Result<Seg2, SymbolError>` | [symbol.rs](../../crates/scx-weld/src/symbol.rs) | The contour mark over the weld face at `face`, as one segment of `scx_planar`. |
+| `scx_weld::v_groove_height` | `fn v_groove_height(width: Length) -> Result<Length, SymbolError>` | [symbol.rs](../../crates/scx-weld/src/symbol.rs) | The depth of a sixty-degree (equilateral) V groove of the given opening `width`. |
 
 ### Types
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_weld::Bead` | `struct Bead` | [bead.rs:51](../../crates/scx-weld/src/bead.rs#L51) | A bead body, its faces and its section. |
-| `scx_weld::BeadDefect` | `enum BeadDefect` | [error.rs:125](../../crates/scx-weld/src/error.rs#L125) | The constructor's own fault. |
-| `scx_weld::BeadFaces` | `struct BeadFaces` | [bead.rs:40](../../crates/scx-weld/src/bead.rs#L40) | The faces of a bead body by role. |
-| `scx_weld::BeadRefusal` | `enum BeadRefusal` | [error.rs:32](../../crates/scx-weld/src/error.rs#L32) | What is wrong with the input, or why the bead does not fit. |
-| `BeadRefusal::largest_leg` | `fn largest_leg(&self, floor: Length) -> Option<Length>` | [error.rs:149](../../crates/scx-weld/src/error.rs#L149) | The largest leg that builds on the face the refusal names (`Self::LegPastFace`), or `None` for another cause or when that room is not above `floor` (the resolution's zone): no leg builds on a face with no room, and a retry at a leg of 0 or NaN would be a different refusal. |
-| `BeadRefusal::largest_sagitta` | `fn largest_sagitta(&self, floor: Length) -> Option<Length>` | [error.rs:161](../../crates/scx-weld/src/error.rs#L161) | The largest crown sagitta that builds (`Self::BeadCutsFace`), or `None` for another cause or when it is not above `floor`: no crown fits, only the flat one. |
-| `scx_weld::BeadUnsupported` | `enum BeadUnsupported` | [error.rs:99](../../crates/scx-weld/src/error.rs#L99) | What this build does not make. |
-| `scx_weld::Crown` | `enum Crown` | [section.rs:44](../../crates/scx-weld/src/section.rs#L44) | The bead's crown: the face between the two toes. |
-| `scx_weld::Facing` | `struct Facing` | [symbol.rs:54](../../crates/scx-weld/src/symbol.rs#L54) | How a weld face runs and where it leaves: a unit tangent along the face and the side outward lies on. The outward normal is exactly the tangent's quarter turn, so it is perpendicular by construction. |
-| `Facing::new` | `const fn new(tangent: UnitVec2, side: Side) -> Self` | [symbol.rs:100](../../crates/scx-weld/src/symbol.rs#L100) | A face running along `tangent` with the weld on `side`. |
-| `Facing::from_directions` | `fn from_directions(tangent: Vec2, outward: Vec2) -> Result<Self, SymbolError>` | [symbol.rs:111](../../crates/scx-weld/src/symbol.rs#L111) | The facing of two directions given as vectors of any length but zero: each is taken as its own direction, and their handedness decides the side. |
-| `Facing::tangent` | `const fn tangent(&self) -> UnitVec2` | [symbol.rs:137](../../crates/scx-weld/src/symbol.rs#L137) | The tangent along the face. |
-| `Facing::side` | `const fn side(&self) -> Side` | [symbol.rs:143](../../crates/scx-weld/src/symbol.rs#L143) | The side the weld leaves the face on. |
-| `Facing::outward` | `fn outward(&self) -> Vec2` | [symbol.rs:149](../../crates/scx-weld/src/symbol.rs#L149) | The outward normal: the tangent's quarter turn to the `Side`, exactly. |
-| `scx_weld::Input` | `enum Input` | [symbol.rs:61](../../crates/scx-weld/src/symbol.rs#L61) | Which input a `SymbolError` names. |
-| `scx_weld::Joint` | `struct Joint` | [bead.rs:28](../../crates/scx-weld/src/bead.rs#L28) | The joint a bead fills: an edge, the legs, and which of its faces the first leg runs along. |
-| `scx_weld::JointFailure` | `struct JointFailure` | [error.rs:136](../../crates/scx-weld/src/error.rs#L136) | A joint of a `crate::beads` call that has no bead, and why. |
-| `scx_weld::Legs` | `enum Legs` | [section.rs:26](../../crates/scx-weld/src/section.rs#L26) | The bead's legs: how far each toe lies from the edge along its face. |
-| `scx_weld::NoItems` | `enum NoItems` | [bead.rs:23](../../crates/scx-weld/src/bead.rs#L23) | The bead has no items to skip: it is made whole or refused. |
-| `scx_weld::Section` | `struct Section` | [section.rs:55](../../crates/scx-weld/src/section.rs#L55) | A checked section: its legs, wedge and signed sagitta (positive convex). |
-| `Section::new` | `fn new(legs: Legs, wedge: f64, crown: Crown, floor: Length) -> Result<Self, BeadError>` | [section.rs:72](../../crates/scx-weld/src/section.rs#L72) | The section of `legs` and `crown` in a corner of `wedge` radians, checked against the resolution's zone `floor`. |
-| `Section::legs` | `fn legs(&self) -> [Length; 2]` | [section.rs:147](../../crates/scx-weld/src/section.rs#L147) | The legs on the first and the second face. |
-| `Section::wedge` | `const fn wedge(&self) -> f64` | [section.rs:153](../../crates/scx-weld/src/section.rs#L153) | The wedge, radians. |
-| `Section::sagitta` | `const fn sagitta(&self) -> f64` | [section.rs:159](../../crates/scx-weld/src/section.rs#L159) | The signed sagitta, mm: positive convex, negative concave, 0 flat. |
-| `Section::chord` | `fn chord(&self) -> f64` | [section.rs:165](../../crates/scx-weld/src/section.rs#L165) | The chord between the toes, mm. |
-| `Section::toe_angles` | `fn toe_angles(&self) -> [f64; 2]` | [section.rs:174](../../crates/scx-weld/src/section.rs#L174) | The triangle's angles at the first and the second toe, radians. |
-| `Section::bound` | `fn bound(&self) -> f64` | [section.rs:186](../../crates/scx-weld/src/section.rs#L186) | The open bound on `\|sagitta\|` on the sagitta's side (the convex side for a flat crown), mm. |
-| `Section::arc` | `fn arc(&self) -> Option<(f64, f64)>` | [section.rs:198](../../crates/scx-weld/src/section.rs#L198) | The crown's radius (mm) and turn (radians); `None` for a flat crown. |
-| `Section::area` | `fn area(&self) -> f64` | [section.rs:212](../../crates/scx-weld/src/section.rs#L212) | The section's area, mm². |
-| `scx_weld::Side` | `enum Side` | [symbol.rs:43](../../crates/scx-weld/src/symbol.rs#L43) | Which side of the face's tangent the weld leaves it on. |
-| `scx_weld::WeldContour` | `enum WeldContour` | [symbol.rs:32](../../crates/scx-weld/src/symbol.rs#L32) | The finishing contour drawn over a weld face. |
+| `scx_weld::Bead` | `struct Bead` | [bead.rs](../../crates/scx-weld/src/bead.rs) | A bead body, its faces and its section. |
+| `scx_weld::BeadDefect` | `enum BeadDefect` | [error.rs](../../crates/scx-weld/src/error.rs) | The constructor's own fault. |
+| `scx_weld::BeadFaces` | `struct BeadFaces` | [bead.rs](../../crates/scx-weld/src/bead.rs) | The faces of a bead body by role. |
+| `scx_weld::BeadRefusal` | `enum BeadRefusal` | [error.rs](../../crates/scx-weld/src/error.rs) | What is wrong with the input, or why the bead does not fit. |
+| `BeadRefusal::largest_leg` | `fn largest_leg(&self, floor: Length) -> Option<Length>` | [error.rs](../../crates/scx-weld/src/error.rs) | The largest leg that builds on the face the refusal names (`Self::LegPastFace`), or `None` for another cause or when that room is not above `floor` (the resolution's zone): no leg builds on a face with no room, and a retry at a leg of 0 or NaN would be a different refusal. |
+| `BeadRefusal::largest_sagitta` | `fn largest_sagitta(&self, floor: Length) -> Option<Length>` | [error.rs](../../crates/scx-weld/src/error.rs) | The largest crown sagitta that builds (`Self::BeadCutsFace`), or `None` for another cause or when it is not above `floor`: no crown fits, only the flat one. |
+| `scx_weld::BeadUnsupported` | `enum BeadUnsupported` | [error.rs](../../crates/scx-weld/src/error.rs) | What this build does not make. |
+| `scx_weld::Crown` | `enum Crown` | [section.rs](../../crates/scx-weld/src/section.rs) | The bead's crown: the face between the two toes. |
+| `scx_weld::Facing` | `struct Facing` | [symbol.rs](../../crates/scx-weld/src/symbol.rs) | How a weld face runs and where it leaves: a unit tangent along the face and the side outward lies on. The outward normal is exactly the tangent's quarter turn, so it is perpendicular by construction. |
+| `Facing::new` | `const fn new(tangent: UnitVec2, side: Side) -> Self` | [symbol.rs](../../crates/scx-weld/src/symbol.rs) | A face running along `tangent` with the weld on `side`. |
+| `Facing::from_directions` | `fn from_directions(tangent: Vec2, outward: Vec2) -> Result<Self, SymbolError>` | [symbol.rs](../../crates/scx-weld/src/symbol.rs) | The facing of two directions given as vectors of any length but zero: each is taken as its own direction, and their handedness decides the side. |
+| `Facing::tangent` | `const fn tangent(&self) -> UnitVec2` | [symbol.rs](../../crates/scx-weld/src/symbol.rs) | The tangent along the face. |
+| `Facing::side` | `const fn side(&self) -> Side` | [symbol.rs](../../crates/scx-weld/src/symbol.rs) | The side the weld leaves the face on. |
+| `Facing::outward` | `fn outward(&self) -> Vec2` | [symbol.rs](../../crates/scx-weld/src/symbol.rs) | The outward normal: the tangent's quarter turn to the `Side`, exactly. |
+| `scx_weld::Input` | `enum Input` | [symbol.rs](../../crates/scx-weld/src/symbol.rs) | Which input a `SymbolError` names. |
+| `scx_weld::Joint` | `struct Joint` | [bead.rs](../../crates/scx-weld/src/bead.rs) | The joint a bead fills: an edge, the legs, and which of its faces the first leg runs along. |
+| `scx_weld::JointFailure` | `struct JointFailure` | [error.rs](../../crates/scx-weld/src/error.rs) | A joint of a `crate::beads` call that has no bead, and why. |
+| `scx_weld::Legs` | `enum Legs` | [section.rs](../../crates/scx-weld/src/section.rs) | The bead's legs: how far each toe lies from the edge along its face. |
+| `scx_weld::NoItems` | `enum NoItems` | [bead.rs](../../crates/scx-weld/src/bead.rs) | The bead has no items to skip: it is made whole or refused. |
+| `scx_weld::Section` | `struct Section` | [section.rs](../../crates/scx-weld/src/section.rs) | A checked section: its legs, wedge and signed sagitta (positive convex). |
+| `Section::new` | `fn new(legs: Legs, wedge: f64, crown: Crown, floor: Length) -> Result<Self, BeadError>` | [section.rs](../../crates/scx-weld/src/section.rs) | The section of `legs` and `crown` in a corner of `wedge` radians, checked against the resolution's zone `floor`. |
+| `Section::legs` | `fn legs(&self) -> [Length; 2]` | [section.rs](../../crates/scx-weld/src/section.rs) | The legs on the first and the second face. |
+| `Section::wedge` | `const fn wedge(&self) -> f64` | [section.rs](../../crates/scx-weld/src/section.rs) | The wedge, radians. |
+| `Section::sagitta` | `const fn sagitta(&self) -> f64` | [section.rs](../../crates/scx-weld/src/section.rs) | The signed sagitta, mm: positive convex, negative concave, 0 flat. |
+| `Section::chord` | `fn chord(&self) -> f64` | [section.rs](../../crates/scx-weld/src/section.rs) | The chord between the toes, mm. |
+| `Section::toe_angles` | `fn toe_angles(&self) -> [f64; 2]` | [section.rs](../../crates/scx-weld/src/section.rs) | The triangle's angles at the first and the second toe, radians. |
+| `Section::bound` | `fn bound(&self) -> f64` | [section.rs](../../crates/scx-weld/src/section.rs) | The open bound on `\|sagitta\|` on the sagitta's side (the convex side for a flat crown), mm. |
+| `Section::arc` | `fn arc(&self) -> Option<(f64, f64)>` | [section.rs](../../crates/scx-weld/src/section.rs) | The crown's radius (mm) and turn (radians); `None` for a flat crown. |
+| `Section::area` | `fn area(&self) -> f64` | [section.rs](../../crates/scx-weld/src/section.rs) | The section's area, mm². |
+| `scx_weld::Side` | `enum Side` | [symbol.rs](../../crates/scx-weld/src/symbol.rs) | Which side of the face's tangent the weld leaves it on. |
+| `scx_weld::WeldContour` | `enum WeldContour` | [symbol.rs](../../crates/scx-weld/src/symbol.rs) | The finishing contour drawn over a weld face. |
 
 ### Errors
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_weld::BeadError` | `enum BeadError` | [error.rs:16](../../crates/scx-weld/src/error.rs#L16) | Why no bead was made. |
-| `BeadError::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs:174](../../crates/scx-weld/src/error.rs#L174) | The kind. |
-| `BeadError::name` | `const fn name(&self) -> &'static str` | [error.rs:186](../../crates/scx-weld/src/error.rs#L186) | A stable name for the cause. |
-| `scx_weld::BeadsError` | `enum BeadsError` | [beads.rs:27](../../crates/scx-weld/src/beads.rs#L27) | Why no beads were made. |
-| `BeadsError::name` | `const fn name(&self) -> &'static str` | [beads.rs:53](../../crates/scx-weld/src/beads.rs#L53) | A stable name for the cause. |
-| `BeadsError::largest_sagitta` | `fn largest_sagitta(&self, floor: Length) -> Option<Length>` | [beads.rs:68](../../crates/scx-weld/src/beads.rs#L68) | The largest crown that builds on every joint that failed only for its crown: the smallest fit over the failures (above `floor`, the resolution's zone), so one retry with it clears them all. |
-| `scx_weld::SymbolError` | `enum SymbolError` | [symbol.rs:73](../../crates/scx-weld/src/symbol.rs#L73) | Why a mark was not made. |
-| `SymbolError::kind` | `const fn kind(&self) -> ErrorKind` | [symbol.rs:231](../../crates/scx-weld/src/symbol.rs#L231) | The kind: every cause is a refusal of the input. |
-| `SymbolError::name` | `const fn name(&self) -> &'static str` | [symbol.rs:237](../../crates/scx-weld/src/symbol.rs#L237) | A stable name for the cause. |
+| `scx_weld::BeadError` | `enum BeadError` | [error.rs](../../crates/scx-weld/src/error.rs) | Why no bead was made. |
+| `BeadError::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs](../../crates/scx-weld/src/error.rs) | The kind. |
+| `BeadError::name` | `const fn name(&self) -> &'static str` | [error.rs](../../crates/scx-weld/src/error.rs) | A stable name for the cause. |
+| `scx_weld::BeadsError` | `enum BeadsError` | [beads.rs](../../crates/scx-weld/src/beads.rs) | Why no beads were made. |
+| `BeadsError::name` | `const fn name(&self) -> &'static str` | [beads.rs](../../crates/scx-weld/src/beads.rs) | A stable name for the cause. |
+| `BeadsError::largest_sagitta` | `fn largest_sagitta(&self, floor: Length) -> Option<Length>` | [beads.rs](../../crates/scx-weld/src/beads.rs) | The largest crown that builds on every joint that failed only for its crown: the smallest fit over the failures (above `floor`, the resolution's zone), so one retry with it clears them all. |
+| `scx_weld::SymbolError` | `enum SymbolError` | [symbol.rs](../../crates/scx-weld/src/symbol.rs) | Why a mark was not made. |
+| `SymbolError::kind` | `const fn kind(&self) -> ErrorKind` | [symbol.rs](../../crates/scx-weld/src/symbol.rs) | The kind: every cause is a refusal of the input. |
+| `SymbolError::name` | `const fn name(&self) -> &'static str` | [symbol.rs](../../crates/scx-weld/src/symbol.rs) | A stable name for the cause. |
 
 ### Re-exports
 
@@ -72,27 +72,27 @@ Names a `pub use` makes public at a path other than where they are defined.
 
 | Public path | Defined at | Source | `use` line |
 |---|---|---|---|
-| `scx_weld::Bead` | `Bead` | [bead.rs:51](../../crates/scx-weld/src/bead.rs#L51) | [lib.rs:35](../../crates/scx-weld/src/lib.rs#L35) |
-| `scx_weld::BeadDefect` | `BeadDefect` | [error.rs:125](../../crates/scx-weld/src/error.rs#L125) | [lib.rs:37](../../crates/scx-weld/src/lib.rs#L37) |
-| `scx_weld::BeadError` | `BeadError` | [error.rs:16](../../crates/scx-weld/src/error.rs#L16) | [lib.rs:37](../../crates/scx-weld/src/lib.rs#L37) |
-| `scx_weld::BeadFaces` | `BeadFaces` | [bead.rs:40](../../crates/scx-weld/src/bead.rs#L40) | [lib.rs:35](../../crates/scx-weld/src/lib.rs#L35) |
-| `scx_weld::BeadRefusal` | `BeadRefusal` | [error.rs:32](../../crates/scx-weld/src/error.rs#L32) | [lib.rs:37](../../crates/scx-weld/src/lib.rs#L37) |
-| `scx_weld::BeadUnsupported` | `BeadUnsupported` | [error.rs:99](../../crates/scx-weld/src/error.rs#L99) | [lib.rs:37](../../crates/scx-weld/src/lib.rs#L37) |
-| `scx_weld::BeadsError` | `BeadsError` | [beads.rs:27](../../crates/scx-weld/src/beads.rs#L27) | [lib.rs:36](../../crates/scx-weld/src/lib.rs#L36) |
-| `scx_weld::Crown` | `Crown` | [section.rs:44](../../crates/scx-weld/src/section.rs#L44) | [lib.rs:38](../../crates/scx-weld/src/lib.rs#L38) |
-| `scx_weld::Facing` | `Facing` | [symbol.rs:54](../../crates/scx-weld/src/symbol.rs#L54) | [lib.rs:39](../../crates/scx-weld/src/lib.rs#L39) |
-| `scx_weld::Input` | `Input` | [symbol.rs:61](../../crates/scx-weld/src/symbol.rs#L61) | [lib.rs:39](../../crates/scx-weld/src/lib.rs#L39) |
-| `scx_weld::Joint` | `Joint` | [bead.rs:28](../../crates/scx-weld/src/bead.rs#L28) | [lib.rs:35](../../crates/scx-weld/src/lib.rs#L35) |
-| `scx_weld::JointFailure` | `JointFailure` | [error.rs:136](../../crates/scx-weld/src/error.rs#L136) | [lib.rs:37](../../crates/scx-weld/src/lib.rs#L37) |
-| `scx_weld::Legs` | `Legs` | [section.rs:26](../../crates/scx-weld/src/section.rs#L26) | [lib.rs:38](../../crates/scx-weld/src/lib.rs#L38) |
-| `scx_weld::NoItems` | `NoItems` | [bead.rs:23](../../crates/scx-weld/src/bead.rs#L23) | [lib.rs:35](../../crates/scx-weld/src/lib.rs#L35) |
-| `scx_weld::Section` | `Section` | [section.rs:55](../../crates/scx-weld/src/section.rs#L55) | [lib.rs:38](../../crates/scx-weld/src/lib.rs#L38) |
-| `scx_weld::Side` | `Side` | [symbol.rs:43](../../crates/scx-weld/src/symbol.rs#L43) | [lib.rs:39](../../crates/scx-weld/src/lib.rs#L39) |
-| `scx_weld::SymbolError` | `SymbolError` | [symbol.rs:73](../../crates/scx-weld/src/symbol.rs#L73) | [lib.rs:39](../../crates/scx-weld/src/lib.rs#L39) |
-| `scx_weld::WeldContour` | `WeldContour` | [symbol.rs:32](../../crates/scx-weld/src/symbol.rs#L32) | [lib.rs:39](../../crates/scx-weld/src/lib.rs#L39) |
-| `scx_weld::bead` | `bead` | [bead.rs:83](../../crates/scx-weld/src/bead.rs#L83) | [lib.rs:35](../../crates/scx-weld/src/lib.rs#L35) |
-| `scx_weld::beads` | `beads` | [beads.rs:124](../../crates/scx-weld/src/beads.rs#L124) | [lib.rs:36](../../crates/scx-weld/src/lib.rs#L36) |
-| `scx_weld::contour_mark` | `contour_mark` | [symbol.rs:169](../../crates/scx-weld/src/symbol.rs#L169) | [lib.rs:39](../../crates/scx-weld/src/lib.rs#L39) |
-| `scx_weld::v_groove_height` | `v_groove_height` | [symbol.rs:215](../../crates/scx-weld/src/symbol.rs#L215) | [lib.rs:39](../../crates/scx-weld/src/lib.rs#L39) |
+| `scx_weld::Bead` | `Bead` | [bead.rs](../../crates/scx-weld/src/bead.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
+| `scx_weld::BeadDefect` | `BeadDefect` | [error.rs](../../crates/scx-weld/src/error.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
+| `scx_weld::BeadError` | `BeadError` | [error.rs](../../crates/scx-weld/src/error.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
+| `scx_weld::BeadFaces` | `BeadFaces` | [bead.rs](../../crates/scx-weld/src/bead.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
+| `scx_weld::BeadRefusal` | `BeadRefusal` | [error.rs](../../crates/scx-weld/src/error.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
+| `scx_weld::BeadUnsupported` | `BeadUnsupported` | [error.rs](../../crates/scx-weld/src/error.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
+| `scx_weld::BeadsError` | `BeadsError` | [beads.rs](../../crates/scx-weld/src/beads.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
+| `scx_weld::Crown` | `Crown` | [section.rs](../../crates/scx-weld/src/section.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
+| `scx_weld::Facing` | `Facing` | [symbol.rs](../../crates/scx-weld/src/symbol.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
+| `scx_weld::Input` | `Input` | [symbol.rs](../../crates/scx-weld/src/symbol.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
+| `scx_weld::Joint` | `Joint` | [bead.rs](../../crates/scx-weld/src/bead.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
+| `scx_weld::JointFailure` | `JointFailure` | [error.rs](../../crates/scx-weld/src/error.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
+| `scx_weld::Legs` | `Legs` | [section.rs](../../crates/scx-weld/src/section.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
+| `scx_weld::NoItems` | `NoItems` | [bead.rs](../../crates/scx-weld/src/bead.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
+| `scx_weld::Section` | `Section` | [section.rs](../../crates/scx-weld/src/section.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
+| `scx_weld::Side` | `Side` | [symbol.rs](../../crates/scx-weld/src/symbol.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
+| `scx_weld::SymbolError` | `SymbolError` | [symbol.rs](../../crates/scx-weld/src/symbol.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
+| `scx_weld::WeldContour` | `WeldContour` | [symbol.rs](../../crates/scx-weld/src/symbol.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
+| `scx_weld::bead` | `bead` | [bead.rs](../../crates/scx-weld/src/bead.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
+| `scx_weld::beads` | `beads` | [beads.rs](../../crates/scx-weld/src/beads.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
+| `scx_weld::contour_mark` | `contour_mark` | [symbol.rs](../../crates/scx-weld/src/symbol.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
+| `scx_weld::v_groove_height` | `v_groove_height` | [symbol.rs](../../crates/scx-weld/src/symbol.rs) | [lib.rs](../../crates/scx-weld/src/lib.rs) |
 
 <!-- api:end -->

@@ -13,7 +13,9 @@
 //!   `<!-- api-index:begin -->` and `<!-- api-index:end -->`. Everything outside the markers is
 //!   hand-written and kept. A crate with no file gets one with the markers.
 //! - `--check` writes nothing and fails when any of those blocks differs from what it would
-//!   write.
+//!   write, or a relative link in those files resolves to nothing. Neither CI nor `cargo xtask lint` runs
+//!   it: the docs are regenerated from time to time and may lag the code. Source links name the
+//!   file, not the line, so a regeneration changes only what the public surface did.
 //! - `--snippets` compiles and runs every ```` ```rust ```` block of those files as its own
 //!   program, against the library crates by path, in `target/api-snippets/`.
 
@@ -70,7 +72,6 @@ struct Use {
     path: Vec<String>,
     name: Option<String>,
     file: String,
-    line: usize,
 }
 
 #[derive(Debug, Default)]
@@ -85,7 +86,6 @@ struct Module {
     /// Self types of `impl Error for T`.
     error_impls: Vec<Vec<String>>,
     file: String,
-    line: usize,
     doc: String,
 }
 
@@ -354,12 +354,7 @@ impl Parser<'_> {
             .replace('\\', "/")
     }
 
-    fn file_module(
-        &mut self,
-        file: &Path,
-        parent: Option<usize>,
-        line: usize,
-    ) -> Result<usize, String> {
+    fn file_module(&mut self, file: &Path, parent: Option<usize>) -> Result<usize, String> {
         let text = read(file)?;
         let ast = syn::parse_file(&text).map_err(|e| format!("{}: {e}", file.display()))?;
         let lines: Vec<Vec<char>> = text.lines().map(|l| l.chars().collect()).collect();
@@ -367,7 +362,6 @@ impl Parser<'_> {
         self.modules.push(Module {
             parent,
             file: self.rel(file),
-            line,
             doc: doc_of(&ast.attrs),
             ..Module::default()
         });
@@ -601,19 +595,12 @@ impl Parser<'_> {
                     if cfg_of(&u.attrs).is_ok() {
                         let mut flat = Vec::new();
                         flatten_use(&u.tree, &mut Vec::new(), &mut flat);
-                        let line = u.use_token.span.start().line;
-                        let line = if is_public(&u.vis) {
-                            u.vis.span().start().line
-                        } else {
-                            line
-                        };
                         for (path, name) in flat {
                             let entry = Use {
                                 public: is_public(&u.vis) && !hidden(&u.attrs),
                                 path,
                                 name,
                                 file: self.rel(file),
-                                line,
                             };
                             self.modules.get_mut(idx).ok_or("module")?.uses.push(entry);
                         }
@@ -625,13 +612,11 @@ impl Parser<'_> {
                         continue;
                     }
                     let name = m.ident.to_string();
-                    let line = m.mod_token.span.start().line;
                     let child = if let Some((_, content)) = &m.content {
                         let c = self.modules.len();
                         self.modules.push(Module {
                             parent: Some(idx),
                             file: self.rel(file),
-                            line,
                             doc: doc_of(&m.attrs),
                             ..Module::default()
                         });
@@ -664,7 +649,7 @@ impl Parser<'_> {
                                 dir.join(&name).join("mod.rs")
                             }
                         };
-                        let c = self.file_module(&path, Some(idx), 1)?;
+                        let c = self.file_module(&path, Some(idx))?;
                         let outer = doc_of(&m.attrs);
                         if let Some(md) = self.modules.get_mut(c)
                             && !outer.is_empty()
@@ -1180,7 +1165,7 @@ fn code(s: &str) -> String {
 
 fn source(it: &Item) -> String {
     let short = it.file.rsplit('/').next().unwrap_or(&it.file);
-    format!("[{short}:{}](../../{}#L{})", it.line, it.file, it.line)
+    format!("[{short}](../../{})", it.file)
 }
 
 fn row(path: &str, it: &Item) -> String {
@@ -1328,11 +1313,7 @@ fn render(world: &World, c: usize, layer: usize, deps: &[String]) -> Rendered {
                 let short = md.file.rsplit('/').next().unwrap_or(&md.file);
                 let d = summary(&md.doc);
                 let d = if d.is_empty() { "—".to_string() } else { d };
-                let _ = writeln!(
-                    b,
-                    "| `{p}` | [{short}:{}](../../{}#L{}) | {d} |",
-                    md.line, md.file, md.line
-                );
+                let _ = writeln!(b, "| `{p}` | [{short}](../../{}) | {d} |", md.file);
             }
         }
         b.push('\n');
@@ -1344,7 +1325,7 @@ fn render(world: &World, c: usize, layer: usize, deps: &[String]) -> Rendered {
         );
         for (p, t, u) in &s.reexports {
             let short = u.file.rsplit('/').next().unwrap_or(&u.file);
-            let at = format!("[{short}:{}](../../{}#L{})", u.line, u.file, u.line);
+            let at = format!("[{short}](../../{})", u.file);
             let (defined, src) = match t {
                 Target::Item(c2, m2, i) => {
                     let it = world
@@ -1370,7 +1351,7 @@ fn render(world: &World, c: usize, layer: usize, deps: &[String]) -> Rendered {
                     let md = world.module(*c2, *m2);
                     let src = md.map_or_else(String::new, |md| {
                         let short = md.file.rsplit('/').next().unwrap_or(&md.file);
-                        format!("[{short}:{}](../../{}#L{})", md.line, md.file, md.line)
+                        format!("[{short}](../../{})", md.file)
                     });
                     (format!("module of [`{name}`]({name}.md)"), src)
                 }
@@ -1406,7 +1387,6 @@ fn parse_world(root: &Path, libs: &[String]) -> Result<World, String> {
         p.file_module(
             &root.join("crates").join(name).join("src").join("lib.rs"),
             None,
-            1,
         )?;
         crates.push(Crate {
             name: name.clone(),
@@ -1551,7 +1531,7 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result<String, String> {
     }
     match (mode, shown.is_empty()) {
         ("check", false) => Err(format!(
-            "api: stale, run `cargo xtask api`:\n  {}",
+            "api: the public API reference is stale; run `cargo xtask api` to regenerate it:\n  {}",
             shown.join("\n  ")
         )),
         ("check", true) => Ok(format!(

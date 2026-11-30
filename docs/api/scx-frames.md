@@ -11,168 +11,168 @@
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_frames::axis` | `fn axis(m: &Member) -> Result<Axis, FramesError>` | [trim.rs:153](../../crates/scx-frames/src/trim.rs#L153) | The middle line of `m` and where its ends cross it (the planes of `Member::end_planes`: square at the path's ends unless cut). |
-| `scx_frames::cope` | `fn cope(tube: &Tube, mates: &[Mate]) -> Result<Cope, CopeError>` | [cope.rs:623](../../crates/scx-frames/src/cope.rs#L623) | Cope `tube`'s end to `mates`: each fitted (`fit`), the first refusal returned. |
-| `scx_frames::cope::round` | `fn round(section: &Region) -> Option<f64>` | [cope.rs:311](../../crates/scx-frames/src/cope.rs#L311) | The outside radius of a round section: one circle about the origin, or `None`. |
-| `scx_frames::corners::corners` | `fn corners(region: &Region) -> Result<Corners, CornersError>` | [corners.rs:157](../../crates/scx-frames/src/corners.rs#L157) | Measure how `region`'s outer loop turns at its corners. A joint of a whole circle (its one segment closes on itself) is smooth and has no turn. |
-| `scx_frames::ends_cross` | `fn ends_cross(depths: Ends<f64>, length: f64, clear: f64) -> bool` | [cope.rs:834](../../crates/scx-frames/src/cope.rs#L834) | Whether the cuts at a straight tube's two ends, reaching `depths` in from them, may cross within its straight `length` (mm): they must stay `clear` (mm) apart (the pin's `ends_cross`, its `CLEAR` the caller's resolution). |
-| `scx_frames::extent` | `fn extent(m: &Member) -> Result<Extent, FramesError>` | [trim.rs:177](../../crates/scx-frames/src/trim.rs#L177) | The range `m`'s section is run over for its ends, and which ends are then cut at a slant. |
-| `scx_frames::fit` | `fn fit(tube: &Tube, mate: &Mate, index: usize) -> Result<Fit, CopeError>` | [cope.rs:552](../../crates/scx-frames/src/cope.rs#L552) | Fit `mate` (by place `index`, for the refusal) to `tube`'s end (the pin's `fit`). |
-| `scx_frames::gusset::coplanar` | `fn coplanar(first: &Frame, other: &Frame, size: f64, res: Resolution) -> Result<(), GussetError>` | [gusset.rs:409](../../crates/scx-frames/src/gusset.rs#L409) | Whether the face on plane `other` lies in the plane `first`, to the resolution, over a disc of radius `size` about `other`'s origin: the offset of the origin plus the tilt times the radius (the sine of the angle between the normals, whichever way they point). |
-| `scx_frames::gusset::plan` | `fn plan(supports: [&Support; 2], dims: Dimensions, placement: Placement) -> Result<Plan, GussetError>` | [gusset.rs:678](../../crates/scx-frames/src/gusset.rs#L678) | The gusset the supports, dimensions and placement ask for, from numbers alone (module docs): the outline, the levels and the two strips. `Plan::prove` checks it against the material. |
-| `scx_frames::gusset::prepare` | `fn prepare(supports: [&Support; 2], dims: Dimensions, placement: Placement, cx: &mut Cx<'_>) -> Result<Gusset, GussetError>` | [gusset.rs:786](../../crates/scx-frames/src/gusset.rs#L786) | `plan` then `Plan::prove`: a gusset proved to rest on both supports. |
-| `scx_frames::member` | `fn member(m: &Member, cx: &mut Cx<'_>) -> Result<Framed, FramesError>` | [member.rs:366](../../crates/scx-frames/src/member.rs#L366) | The member's body: its section swept along its path, its ends cut (module docs). |
-| `scx_frames::order` | `fn order(picks: &[Piece], res: Resolution) -> Result<Path, FramesError>` | [path.rs:81](../../crates/scx-frames/src/path.rs#L81) | The member path through `picks` in the order given, each piece run the way that joins it to the one before (module docs). |
-| `scx_frames::reversed` | `fn reversed(piece: &Piece, res: Resolution) -> Result<Piece, FramesError>` | [path.rs:33](../../crates/scx-frames/src/path.rs#L33) | The piece run the other way: the same points, from its end to its start. |
-| `scx_frames::trim` | `fn trim(m: &Member, moves: Moves, targets: &[Target<'_>], gap: f64) -> Result<Ends<End>, FramesError>` | [trim.rs:336](../../crates/scx-frames/src/trim.rs#L336) | The ends of `m` after trimming it to `targets`, in order: each end a target moves is an `End::Plane` where the cut goes, `gap` short of the target; an end no target moves is the end `m` has. |
+| `scx_frames::axis` | `fn axis(m: &Member) -> Result<Axis, FramesError>` | [trim.rs](../../crates/scx-frames/src/trim.rs) | The middle line of `m` and where its ends cross it (the planes of `Member::end_planes`: square at the path's ends unless cut). |
+| `scx_frames::cope` | `fn cope(tube: &Tube, mates: &[Mate]) -> Result<Cope, CopeError>` | [cope.rs](../../crates/scx-frames/src/cope.rs) | Cope `tube`'s end to `mates`: each fitted (`fit`), the first refusal returned. |
+| `scx_frames::cope::round` | `fn round(section: &Region) -> Option<f64>` | [cope.rs](../../crates/scx-frames/src/cope.rs) | The outside radius of a round section: one circle about the origin, or `None`. |
+| `scx_frames::corners::corners` | `fn corners(region: &Region) -> Result<Corners, CornersError>` | [corners.rs](../../crates/scx-frames/src/corners.rs) | Measure how `region`'s outer loop turns at its corners. A joint of a whole circle (its one segment closes on itself) is smooth and has no turn. |
+| `scx_frames::ends_cross` | `fn ends_cross(depths: Ends<f64>, length: f64, clear: f64) -> bool` | [cope.rs](../../crates/scx-frames/src/cope.rs) | Whether the cuts at a straight tube's two ends, reaching `depths` in from them, may cross within its straight `length` (mm): they must stay `clear` (mm) apart (the pin's `ends_cross`, its `CLEAR` the caller's resolution). |
+| `scx_frames::extent` | `fn extent(m: &Member) -> Result<Extent, FramesError>` | [trim.rs](../../crates/scx-frames/src/trim.rs) | The range `m`'s section is run over for its ends, and which ends are then cut at a slant. |
+| `scx_frames::fit` | `fn fit(tube: &Tube, mate: &Mate, index: usize) -> Result<Fit, CopeError>` | [cope.rs](../../crates/scx-frames/src/cope.rs) | Fit `mate` (by place `index`, for the refusal) to `tube`'s end (the pin's `fit`). |
+| `scx_frames::gusset::coplanar` | `fn coplanar(first: &Frame, other: &Frame, size: f64, res: Resolution) -> Result<(), GussetError>` | [gusset.rs](../../crates/scx-frames/src/gusset.rs) | Whether the face on plane `other` lies in the plane `first`, to the resolution, over a disc of radius `size` about `other`'s origin: the offset of the origin plus the tilt times the radius (the sine of the angle between the normals, whichever way they point). |
+| `scx_frames::gusset::plan` | `fn plan(supports: [&Support; 2], dims: Dimensions, placement: Placement) -> Result<Plan, GussetError>` | [gusset.rs](../../crates/scx-frames/src/gusset.rs) | The gusset the supports, dimensions and placement ask for, from numbers alone (module docs): the outline, the levels and the two strips. `Plan::prove` checks it against the material. |
+| `scx_frames::gusset::prepare` | `fn prepare(supports: [&Support; 2], dims: Dimensions, placement: Placement, cx: &mut Cx<'_>) -> Result<Gusset, GussetError>` | [gusset.rs](../../crates/scx-frames/src/gusset.rs) | `plan` then `Plan::prove`: a gusset proved to rest on both supports. |
+| `scx_frames::member` | `fn member(m: &Member, cx: &mut Cx<'_>) -> Result<Framed, FramesError>` | [member.rs](../../crates/scx-frames/src/member.rs) | The member's body: its section swept along its path, its ends cut (module docs). |
+| `scx_frames::order` | `fn order(picks: &[Piece], res: Resolution) -> Result<Path, FramesError>` | [path.rs](../../crates/scx-frames/src/path.rs) | The member path through `picks` in the order given, each piece run the way that joins it to the one before (module docs). |
+| `scx_frames::reversed` | `fn reversed(piece: &Piece, res: Resolution) -> Result<Piece, FramesError>` | [path.rs](../../crates/scx-frames/src/path.rs) | The piece run the other way: the same points, from its end to its start. |
+| `scx_frames::trim` | `fn trim(m: &Member, moves: Moves, targets: &[Target<'_>], gap: f64) -> Result<Ends<End>, FramesError>` | [trim.rs](../../crates/scx-frames/src/trim.rs) | The ends of `m` after trimming it to `targets`, in order: each end a target moves is an `End::Plane` where the cut goes, `gap` short of the target; an end no target moves is the end `m` has. |
 
 ### Types
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_frames::Axes` | `struct Axes` | [member.rs:77](../../crates/scx-frames/src/member.rs#L77) | A section's axes square to a tangent: `x × y` is the tangent. |
-| `Axes::square_to` | `fn square_to(tangent: UnitVec3, turn: Turn) -> Self` | [member.rs:87](../../crates/scx-frames/src/member.rs#L87) | The axes of a section square to `tangent`, turned by `turn` (module docs). |
-| `scx_frames::Axis` | `struct Axis` | [trim.rs:33](../../crates/scx-frames/src/trim.rs#L33) | A member's middle line (through the middle of its section's box): its point at the path's start, how far along from there each end crosses it, and the length between them. |
-| `Axis::length` | `fn length(&self) -> f64` | [trim.rs:47](../../crates/scx-frames/src/trim.rs#L47) | The length between the ends' crossings. |
-| `scx_frames::Cope` | `struct Cope` | [cope.rs:613](../../crates/scx-frames/src/cope.rs#L613) | A tube's end coped to its mates: the tube and each mate's `Fit`. |
-| `Cope::tube` | `const fn tube(&self) -> &Tube` | [cope.rs:641](../../crates/scx-frames/src/cope.rs#L641) | The tube. |
-| `Cope::fits` | `fn fits(&self) -> &[Fit]` | [cope.rs:647](../../crates/scx-frames/src/cope.rs#L647) | Each mate's fit, in the order given. |
-| `Cope::depth` | `fn depth(&self) -> f64` | [cope.rs:653](../../crates/scx-frames/src/cope.rs#L653) | How far the cut can reach into the tube: the deepest mate's `Fit::depth` (mm). |
-| `Cope::slope` | `fn slope(&self) -> f64` | [cope.rs:660](../../crates/scx-frames/src/cope.rs#L660) | The bound `L` on `\|d station / d θ\|` (mm per radian): `r (1 + \|c\|) / σ`, the largest over the mates (module docs). |
-| `Cope::radial` | `fn radial(&self, theta: f64) -> Vec3` | [cope.rs:671](../../crates/scx-frames/src/cope.rs#L671) | The radial direction of the tube's outside at angle `theta` (radians from the end's `x`, right-handed about its axis). |
-| `Cope::station_at` | `fn station_at(&self, theta: f64, rho: f64) -> f64` | [cope.rs:680](../../crates/scx-frames/src/cope.rs#L680) | Where the cut leaves section point `rho` from the axis at angle `theta`: its station into the stock (mm), the largest over the mates of the closed-form root (module docs). |
-| `Cope::station` | `fn station(&self, theta: f64) -> f64` | [cope.rs:690](../../crates/scx-frames/src/cope.rs#L690) | The cut's station on the tube's outside at angle `theta` (mm into the stock). |
-| `Cope::point` | `fn point(&self, theta: f64) -> Point3` | [cope.rs:696](../../crates/scx-frames/src/cope.rs#L696) | The cut's point on the tube's outside at angle `theta`. |
-| `Cope::template` | `fn template(&self, seam: f64) -> Result<Template, CopeError>` | [cope.rs:706](../../crates/scx-frames/src/cope.rs#L706) | The cut unwrapped from `seam` (radians from the end's `x`). |
-| `scx_frames::Cut` | `struct Cut` | [member.rs:113](../../crates/scx-frames/src/member.rs#L113) | A plane an end lies in: a point of it and its unit normal. |
-| `scx_frames::Defect` | `enum Defect` | [error.rs:36](../../crates/scx-frames/src/error.rs#L36) | This crate's own fault: a frame that a valid member always has could not be laid. |
-| `scx_frames::End` | `enum End` | [member.rs:122](../../crates/scx-frames/src/member.rs#L122) | How a member ends. |
-| `scx_frames::Ends` | `struct Ends<T>` | [member.rs:140](../../crates/scx-frames/src/member.rs#L140) | A pair of values, one per end. |
-| `Ends::get` | `const fn get(&self, which: Which) -> &T` | [member.rs:150](../../crates/scx-frames/src/member.rs#L150) | The value at `which`. |
-| `scx_frames::Extent` | `struct Extent` | [trim.rs:55](../../crates/scx-frames/src/trim.rs#L55) | The range along the line a member's section is run over from the section's frame at the path's start, and which ends are then cut at a slant. A square end is the range's own end. |
-| `scx_frames::Framed` | `struct Framed` | [member.rs:331](../../crates/scx-frames/src/member.rs#L331) | A member made: the operation's result and its faces by role. |
-| `scx_frames::Mate` | `struct Mate` | [cope.rs:420](../../crates/scx-frames/src/cope.rs#L420) | A mating tube's outside cylinder: its start on its axis, the axis, its outside radius and length, and how far its own copes reach in from its start and its end (0 for an end not coped). |
-| `Mate::new` | `fn new(origin: Point3, axis: UnitVec3, radius: f64, length: f64, coped: Ends<f64>) -> Result<Self, CopeError>` | [cope.rs:436](../../crates/scx-frames/src/cope.rs#L436) | The mate from `origin` along `axis`, of outside `radius` and `length` (mm), its own copes reaching `coped` in from its two ends. |
-| `Mate::of` | `fn of(m: &Member, coped: Ends<f64>) -> Result<Self, CopeError>` | [cope.rs:474](../../crates/scx-frames/src/cope.rs#L474) | The straight round member `m` as a mate, its copes reaching `coped` in. |
-| `Mate::origin` | `const fn origin(&self) -> Point3` | [cope.rs:486](../../crates/scx-frames/src/cope.rs#L486) | The cylinder's start, on its axis. |
-| `Mate::axis` | `const fn axis(&self) -> UnitVec3` | [cope.rs:492](../../crates/scx-frames/src/cope.rs#L492) | The axis. |
-| `Mate::radius` | `const fn radius(&self) -> f64` | [cope.rs:498](../../crates/scx-frames/src/cope.rs#L498) | The outside radius (mm). |
-| `Mate::length` | `const fn length(&self) -> f64` | [cope.rs:504](../../crates/scx-frames/src/cope.rs#L504) | The length (mm). |
-| `Mate::coped` | `const fn coped(&self) -> Ends<f64>` | [cope.rs:510](../../crates/scx-frames/src/cope.rs#L510) | How far its own copes reach in from its ends (mm). |
-| `scx_frames::Member` | `struct Member` | [member.rs:161](../../crates/scx-frames/src/member.rs#L161) | A member laid out: a section swept along a tangent chain, with its ends. Built only by `Member::new`, which checks the path and ends once. |
-| `Member::new` | `fn new(path: Path, section: Region, turn: Turn, ends: Ends<End>) -> Result<Self, FramesError>` | [member.rs:180](../../crates/scx-frames/src/member.rs#L180) | The member sweeping `section` along `path`, the section drawn in its own plane with the path through its origin and turned by `turn` from `Axes::square_to`'s axes. |
-| `Member::path` | `const fn path(&self) -> &Path` | [member.rs:220](../../crates/scx-frames/src/member.rs#L220) | The path. |
-| `Member::section` | `const fn section(&self) -> &Region` | [member.rs:226](../../crates/scx-frames/src/member.rs#L226) | The section. |
-| `Member::turn` | `const fn turn(&self) -> Turn` | [member.rs:232](../../crates/scx-frames/src/member.rs#L232) | The section's turn. |
-| `Member::ends` | `const fn ends(&self) -> &Ends<End>` | [member.rs:238](../../crates/scx-frames/src/member.rs#L238) | How each end ends. |
-| `Member::cope` | `const fn cope(&self, which: Which) -> Option<&Cope>` | [member.rs:245](../../crates/scx-frames/src/member.rs#L245) | The cope at end `which`, fitted when the member was laid out; `None` for an end that is not `End::Cope`. |
-| `Member::axes` | `fn axes(&self) -> Axes` | [member.rs:251](../../crates/scx-frames/src/member.rs#L251) | The section's axes at the path's start. |
-| `Member::end_frames` | `fn end_frames(&self) -> Result<Ends<Frame>, FramesError>` | [member.rs:261](../../crates/scx-frames/src/member.rs#L261) | The section's frame at each end, `z` along travel (module docs). |
-| `Member::end_planes` | `fn end_planes(&self) -> Ends<Cut>` | [member.rs:276](../../crates/scx-frames/src/member.rs#L276) | The plane each end lies in, its normal along travel (module docs). |
-| `scx_frames::Moves` | `enum Moves` | [trim.rs:67](../../crates/scx-frames/src/trim.rs#L67) | Which end a target moves. |
-| `scx_frames::NoItems` | `enum NoItems` | [member.rs:346](../../crates/scx-frames/src/member.rs#L346) | A member has no items to skip: it is made whole or refused. |
-| `scx_frames::Side` | `enum Side` | [trim.rs:78](../../crates/scx-frames/src/trim.rs#L78) | A side of a member's section box, in the section's x and y (`Right` is +x, `Top` +y). |
-| `scx_frames::Target` | `enum Target<'a>` | [trim.rs:91](../../crates/scx-frames/src/trim.rs#L91) | What a member is trimmed to. |
-| `scx_frames::Template` | `struct Template` | [cope.rs:724](../../crates/scx-frames/src/cope.rs#L724) | A cope unwrapped onto the tube's outside: arc length `u` from the seam (mm, `0 .. |
-| `Template::seam` | `const fn seam(&self) -> f64` | [cope.rs:732](../../crates/scx-frames/src/cope.rs#L732) | The seam (radians from the end's `x`, in `[0, 2π)`). |
-| `Template::seam_direction` | `fn seam_direction(&self) -> Vec3` | [cope.rs:738](../../crates/scx-frames/src/cope.rs#L738) | The seam's radial direction. |
-| `Template::circumference` | `fn circumference(&self) -> f64` | [cope.rs:744](../../crates/scx-frames/src/cope.rs#L744) | The tube's outside circumference (mm): the template's width. |
-| `Template::diameter` | `fn diameter(&self) -> f64` | [cope.rs:750](../../crates/scx-frames/src/cope.rs#L750) | The tube's outside diameter (mm). |
-| `Template::station` | `fn station(&self, u: f64) -> f64` | [cope.rs:756](../../crates/scx-frames/src/cope.rs#L756) | The station (mm into the stock) at arc length `u` (mm) from the seam. |
-| `Template::slope` | `fn slope(&self) -> f64` | [cope.rs:762](../../crates/scx-frames/src/cope.rs#L762) | The bound on `\|d station / d u\|`: `Cope::slope` over the radius, `(1 + \|c\|) / σ`. |
-| `Template::segments` | `fn segments(&self, tolerance: f64) -> Result<u64, CopeError>` | [cope.rs:772](../../crates/scx-frames/src/cope.rs#L772) | How many segments `Template::polyline` draws for `tolerance`: the angular step `h` keeps `L h / 2 ≤ tolerance` (`L` = `Cope::slope`), and at least `MIN_SEGMENTS`. |
-| `Template::polyline` | `fn polyline(&self, tolerance: f64, budget: &mut Budget, stop: &Stop) -> Result<Vec<[f64; 2]>, CopeError>` | [cope.rs:800](../../crates/scx-frames/src/cope.rs#L800) | The template drawn for printing: `[u, station]` pairs (mm) from the seam once round to the seam again (both seam copies), every point on the cut and every segment within `tolerance` (mm) of it along the tube (`Template::segments`). |
-| `scx_frames::Terminal` | `struct Terminal` | [cope.rs:250](../../crates/scx-frames/src/cope.rs#L250) | A tube's straight end: its frame (origin the path's end point, `z` into the stock, `x` and `y = z × x` the section's axes) and the straight length from it. |
-| `Terminal::new` | `fn new(frame: Frame, length: f64) -> Result<Self, CopeError>` | [cope.rs:261](../../crates/scx-frames/src/cope.rs#L261) | The end with `frame` (`z` into the stock) and `length` (mm) of straight from it. |
-| `Terminal::of` | `fn of(m: &Member, which: Which) -> Result<Self, CopeError>` | [cope.rs:275](../../crates/scx-frames/src/cope.rs#L275) | The end `which` of `m` (the pin's `terminal_at`): the section's frame there turned to face into the stock (at the path's end `z` and `y` turn over, `x` stays), and the length of the straight piece it ends. |
-| `Terminal::frame` | `const fn frame(&self) -> &Frame` | [cope.rs:298](../../crates/scx-frames/src/cope.rs#L298) | The frame: origin the end, `z` into the stock. |
-| `Terminal::length` | `const fn length(&self) -> f64` | [cope.rs:304](../../crates/scx-frames/src/cope.rs#L304) | The straight length from the end (mm). |
-| `scx_frames::Tube` | `struct Tube` | [cope.rs:324](../../crates/scx-frames/src/cope.rs#L324) | The tube a cope cuts: its end, outside radius, the boxes of its other pieces (which no mate may meet) and its resolution. |
-| `Tube::new` | `fn new(end: Terminal, radius: f64, others: Vec<Extent3d>, res: Resolution) -> Result<Self, CopeError>` | [cope.rs:339](../../crates/scx-frames/src/cope.rs#L339) | The tube ending at `end`, of outside `radius` (mm), whose other pieces lie in `others`, at resolution `res`. |
-| `Tube::of` | `fn of(m: &Member, which: Which) -> Result<Self, CopeError>` | [cope.rs:368](../../crates/scx-frames/src/cope.rs#L368) | End `which` of member `m`: its `Terminal`, its section's outside radius, and the boxes of every piece of its path but the coped one, each padded by the radius (an arc's or a helix's as the ball about its centre through its farthest point, the pin's `arc_box`). |
-| `Tube::end` | `const fn end(&self) -> &Terminal` | [cope.rs:387](../../crates/scx-frames/src/cope.rs#L387) | The end. |
-| `Tube::radius` | `const fn radius(&self) -> f64` | [cope.rs:393](../../crates/scx-frames/src/cope.rs#L393) | The outside radius (mm). |
-| `scx_frames::Turn` | `struct Turn` | [member.rs:49](../../crates/scx-frames/src/member.rs#L49) | The section's turn about the path (radians, finite). |
-| `Turn::NONE` | `const NONE: Self` | [member.rs:53](../../crates/scx-frames/src/member.rs#L53) | No turn. |
-| `Turn::radians` | `fn radians(radians: f64) -> Result<Self, FramesError>` | [member.rs:60](../../crates/scx-frames/src/member.rs#L60) | A turn of `radians`. |
-| `Turn::get` | `const fn get(self) -> f64` | [member.rs:70](../../crates/scx-frames/src/member.rs#L70) | The turn (radians). |
-| `scx_frames::Which` | `enum Which` | [error.rs:15](../../crates/scx-frames/src/error.rs#L15) | One end of a member: where its path starts, or where it ends. |
-| `Which::name` | `const fn name(self) -> &'static str` | [error.rs:25](../../crates/scx-frames/src/error.rs#L25) | The stable name. |
-| `scx_frames::cope::Fit` | `struct Fit` | [cope.rs:518](../../crates/scx-frames/src/cope.rs#L518) | A mate fitted to a tube's end: its start moved along the line square to its axis so the axis passes through the end (removing no more than the resolution), and its cut. |
-| `scx_frames::cope::Quantity` | `enum Quantity` | [cope.rs:66](../../crates/scx-frames/src/cope.rs#L66) | A quantity a cope was given out of range. |
-| `Quantity::name` | `const fn name(self) -> &'static str` | [cope.rs:88](../../crates/scx-frames/src/cope.rs#L88) | The stable name. |
-| `scx_frames::corners::Corners` | `struct Corners` | [corners.rs:145](../../crates/scx-frames/src/corners.rs#L145) | How a section's outline turns: every joint's `Turn`, and which segments are inward arcs. |
-| `Corners::turns` | `fn turns(&self) -> &[Turn]` | [corners.rs:241](../../crates/scx-frames/src/corners.rs#L241) | Every joint's turn, in loop order (none for a lone circle). |
-| `Corners::inward_arcs` | `fn inward_arcs(&self) -> &[bool]` | [corners.rs:248](../../crates/scx-frames/src/corners.rs#L248) | For each outline segment, whether it is an inside corner's fillet: an arc turning against the loop (an angle's or a channel's root). Squaring it would cut into the material. |
-| `Corners::inside_joints` | `fn inside_joints(&self) -> impl Iterator<Item = &Turn>` | [corners.rs:253](../../crates/scx-frames/src/corners.rs#L253) | The joints that are inside corners with no fillet, in loop order. |
-| `Corners::sharpest` | `fn sharpest(&self) -> Option<&Turn>` | [corners.rs:260](../../crates/scx-frames/src/corners.rs#L260) | The turn most against the loop, if any joint turns against it at all (the pin's `sharpest_turn`, as an angle). |
-| `Corners::is_open` | `fn is_open(&self) -> bool` | [corners.rs:270](../../crates/scx-frames/src/corners.rs#L270) | Whether the section is open, like an angle, a channel or a beam: some arc is an inside fillet or some joint an inside corner. A tube's or a bar's never is. |
-| `Corners::total_turning` | `fn total_turning(&self) -> f64` | [corners.rs:279](../../crates/scx-frames/src/corners.rs#L279) | The outline's whole turning, joint turns plus the arcs' sweeps (radians). |
-| `scx_frames::corners::Passage` | `struct Passage` | [corners.rs:296](../../crates/scx-frames/src/corners.rs#L296) | The part of a line inside a `SectionBox`: its parameter (distance, for a unit direction) from `end` runs over `[enter, exit]`. |
-| `Passage::hits` | `fn hits(&self) -> bool` | [corners.rs:306](../../crates/scx-frames/src/corners.rs#L306) | Whether the line is inside the box anywhere (a touch counts). |
-| `Passage::exit` | `fn exit(&self) -> Option<f64>` | [corners.rs:313](../../crates/scx-frames/src/corners.rs#L313) | How far along the direction from `end` the line leaves the box: `None` when it never does (along both slabs) or misses the box (the pin's `exit_through_box`). |
-| `scx_frames::corners::SectionBox` | `struct SectionBox` | [corners.rs:286](../../crates/scx-frames/src/corners.rs#L286) | The rectangle round a section, extended without end along its normal: a box with two slabs. |
-| `SectionBox::new` | `fn new(rect: [Point3; 4], res: Resolution) -> Result<Self, CornersError>` | [corners.rs:327](../../crates/scx-frames/src/corners.rs#L327) | The box through the rectangle `rect` (corners in order `a, b, c, d`, sides `a -> b` and `a -> d`) at resolution `res`. |
-| `SectionBox::passage` | `fn passage(&self, end: Point3, toward: Vec3) -> Result<Passage, CornersError>` | [corners.rs:366](../../crates/scx-frames/src/corners.rs#L366) | The part of the line through `end` along `toward` inside the box. |
-| `scx_frames::corners::Turn` | `struct Turn` | [corners.rs:127](../../crates/scx-frames/src/corners.rs#L127) | How the outline turns at one joint. |
-| `scx_frames::gusset::Dim` | `enum Dim` | [gusset.rs:66](../../crates/scx-frames/src/gusset.rs#L66) | Which dimension. |
-| `Dim::name` | `const fn name(self) -> &'static str` | [gusset.rs:84](../../crates/scx-frames/src/gusset.rs#L84) | The stable name. |
-| `scx_frames::gusset::Dimensions` | `struct Dimensions` | [gusset.rs:426](../../crates/scx-frames/src/gusset.rs#L426) | The gusset's dimensions (mm). |
-| `scx_frames::gusset::Gusset` | `struct Gusset` | [gusset.rs:548](../../crates/scx-frames/src/gusset.rs#L548) | A gusset proved to rest on both supports: its outline, frame and levels. |
-| `Gusset::frame` | `const fn frame(&self) -> &Frame` | [gusset.rs:567](../../crates/scx-frames/src/gusset.rs#L567) | The outline's frame: `z` along the joint, `x` along the first leg. |
-| `Gusset::profile` | `const fn profile(&self) -> &Region` | [gusset.rs:573](../../crates/scx-frames/src/gusset.rs#L573) | The plate's outline, in `Gusset::frame`'s `x, y`. |
-| `Gusset::levels` | `const fn levels(&self) -> [f64; 2]` | [gusset.rs:579](../../crates/scx-frames/src/gusset.rs#L579) | The two heights along the joint the plate runs between (`start < end`). |
-| `Gusset::work` | `const fn work(&self) -> u64` | [gusset.rs:585](../../crates/scx-frames/src/gusset.rs#L585) | The work the proof cost. |
-| `Gusset::body` | `fn body(&self, cx: &mut Cx<'_>) -> Result<Plated, GussetError>` | [gusset.rs:596](../../crates/scx-frames/src/gusset.rs#L596) | The plate: the outline extruded along the joint between the levels. The caller runs the result contract (86 R19). |
-| `scx_frames::gusset::Placement` | `enum Placement` | [gusset.rs:445](../../crates/scx-frames/src/gusset.rs#L445) | The plate's side of the joint plane. |
-| `scx_frames::gusset::Plan` | `struct Plan` | [gusset.rs:457](../../crates/scx-frames/src/gusset.rs#L457) | A plan: the outline, the levels and the two strips, from numbers alone, not yet proved against the supports' material. |
-| `Plan::frame` | `const fn frame(&self) -> &Frame` | [gusset.rs:468](../../crates/scx-frames/src/gusset.rs#L468) | The outline's frame: `z` along the joint, `x` along the first leg. |
-| `Plan::profile` | `const fn profile(&self) -> &Region` | [gusset.rs:474](../../crates/scx-frames/src/gusset.rs#L474) | The plate's outline, in `Plan::frame`'s `x, y`. |
-| `Plan::levels` | `const fn levels(&self) -> [f64; 2]` | [gusset.rs:480](../../crates/scx-frames/src/gusset.rs#L480) | The two heights along the joint the plate runs between. |
-| `Plan::strips` | `const fn strips(&self) -> &[Region; 2]` | [gusset.rs:486](../../crates/scx-frames/src/gusset.rs#L486) | The strip each support must cover, in that support's own frame. |
-| `Plan::prove` | `fn prove(self, supports: [&Support; 2], cx: &mut Cx<'_>) -> Result<Gusset, GussetError>` | [gusset.rs:500](../../crates/scx-frames/src/gusset.rs#L500) | The proof that both strips lie on their supports' material. |
-| `scx_frames::gusset::Plated` | `struct Plated` | [gusset.rs:557](../../crates/scx-frames/src/gusset.rs#L557) | A plate made: the operation's result and its faces by role. |
-| `scx_frames::gusset::Support` | `struct Support` | [gusset.rs:277](../../crates/scx-frames/src/gusset.rs#L277) | A support: a face's plane and the material on it. |
-| `Support::new` | `fn new(frame: Frame, regions: Vec<Region>) -> Result<Self, GussetError>` | [gusset.rs:291](../../crates/scx-frames/src/gusset.rs#L291) | The support with material `regions` placed in `frame`'s `x, y` plane; the normal is the frame's `z`. |
-| `Support::frame` | `const fn frame(&self) -> &Frame` | [gusset.rs:307](../../crates/scx-frames/src/gusset.rs#L307) | The support's frame. |
-| `Support::regions` | `fn regions(&self) -> &[Region]` | [gusset.rs:313](../../crates/scx-frames/src/gusset.rs#L313) | The material. |
-| `Support::resolution` | `fn resolution(&self) -> Resolution` | [gusset.rs:319](../../crates/scx-frames/src/gusset.rs#L319) | The resolution its regions were built at. |
-| `Support::pick` | `fn pick(&self, at: Point3) -> Point3` | [gusset.rs:327](../../crates/scx-frames/src/gusset.rs#L327) | `at` moved square onto the support's plane (the pin's `support_pick`). |
+| `scx_frames::Axes` | `struct Axes` | [member.rs](../../crates/scx-frames/src/member.rs) | A section's axes square to a tangent: `x × y` is the tangent. |
+| `Axes::square_to` | `fn square_to(tangent: UnitVec3, turn: Turn) -> Self` | [member.rs](../../crates/scx-frames/src/member.rs) | The axes of a section square to `tangent`, turned by `turn` (module docs). |
+| `scx_frames::Axis` | `struct Axis` | [trim.rs](../../crates/scx-frames/src/trim.rs) | A member's middle line (through the middle of its section's box): its point at the path's start, how far along from there each end crosses it, and the length between them. |
+| `Axis::length` | `fn length(&self) -> f64` | [trim.rs](../../crates/scx-frames/src/trim.rs) | The length between the ends' crossings. |
+| `scx_frames::Cope` | `struct Cope` | [cope.rs](../../crates/scx-frames/src/cope.rs) | A tube's end coped to its mates: the tube and each mate's `Fit`. |
+| `Cope::tube` | `const fn tube(&self) -> &Tube` | [cope.rs](../../crates/scx-frames/src/cope.rs) | The tube. |
+| `Cope::fits` | `fn fits(&self) -> &[Fit]` | [cope.rs](../../crates/scx-frames/src/cope.rs) | Each mate's fit, in the order given. |
+| `Cope::depth` | `fn depth(&self) -> f64` | [cope.rs](../../crates/scx-frames/src/cope.rs) | How far the cut can reach into the tube: the deepest mate's `Fit::depth` (mm). |
+| `Cope::slope` | `fn slope(&self) -> f64` | [cope.rs](../../crates/scx-frames/src/cope.rs) | The bound `L` on `\|d station / d θ\|` (mm per radian): `r (1 + \|c\|) / σ`, the largest over the mates (module docs). |
+| `Cope::radial` | `fn radial(&self, theta: f64) -> Vec3` | [cope.rs](../../crates/scx-frames/src/cope.rs) | The radial direction of the tube's outside at angle `theta` (radians from the end's `x`, right-handed about its axis). |
+| `Cope::station_at` | `fn station_at(&self, theta: f64, rho: f64) -> f64` | [cope.rs](../../crates/scx-frames/src/cope.rs) | Where the cut leaves section point `rho` from the axis at angle `theta`: its station into the stock (mm), the largest over the mates of the closed-form root (module docs). |
+| `Cope::station` | `fn station(&self, theta: f64) -> f64` | [cope.rs](../../crates/scx-frames/src/cope.rs) | The cut's station on the tube's outside at angle `theta` (mm into the stock). |
+| `Cope::point` | `fn point(&self, theta: f64) -> Point3` | [cope.rs](../../crates/scx-frames/src/cope.rs) | The cut's point on the tube's outside at angle `theta`. |
+| `Cope::template` | `fn template(&self, seam: f64) -> Result<Template, CopeError>` | [cope.rs](../../crates/scx-frames/src/cope.rs) | The cut unwrapped from `seam` (radians from the end's `x`). |
+| `scx_frames::Cut` | `struct Cut` | [member.rs](../../crates/scx-frames/src/member.rs) | A plane an end lies in: a point of it and its unit normal. |
+| `scx_frames::Defect` | `enum Defect` | [error.rs](../../crates/scx-frames/src/error.rs) | This crate's own fault: a frame that a valid member always has could not be laid. |
+| `scx_frames::End` | `enum End` | [member.rs](../../crates/scx-frames/src/member.rs) | How a member ends. |
+| `scx_frames::Ends` | `struct Ends<T>` | [member.rs](../../crates/scx-frames/src/member.rs) | A pair of values, one per end. |
+| `Ends::get` | `const fn get(&self, which: Which) -> &T` | [member.rs](../../crates/scx-frames/src/member.rs) | The value at `which`. |
+| `scx_frames::Extent` | `struct Extent` | [trim.rs](../../crates/scx-frames/src/trim.rs) | The range along the line a member's section is run over from the section's frame at the path's start, and which ends are then cut at a slant. A square end is the range's own end. |
+| `scx_frames::Framed` | `struct Framed` | [member.rs](../../crates/scx-frames/src/member.rs) | A member made: the operation's result and its faces by role. |
+| `scx_frames::Mate` | `struct Mate` | [cope.rs](../../crates/scx-frames/src/cope.rs) | A mating tube's outside cylinder: its start on its axis, the axis, its outside radius and length, and how far its own copes reach in from its start and its end (0 for an end not coped). |
+| `Mate::new` | `fn new(origin: Point3, axis: UnitVec3, radius: f64, length: f64, coped: Ends<f64>) -> Result<Self, CopeError>` | [cope.rs](../../crates/scx-frames/src/cope.rs) | The mate from `origin` along `axis`, of outside `radius` and `length` (mm), its own copes reaching `coped` in from its two ends. |
+| `Mate::of` | `fn of(m: &Member, coped: Ends<f64>) -> Result<Self, CopeError>` | [cope.rs](../../crates/scx-frames/src/cope.rs) | The straight round member `m` as a mate, its copes reaching `coped` in. |
+| `Mate::origin` | `const fn origin(&self) -> Point3` | [cope.rs](../../crates/scx-frames/src/cope.rs) | The cylinder's start, on its axis. |
+| `Mate::axis` | `const fn axis(&self) -> UnitVec3` | [cope.rs](../../crates/scx-frames/src/cope.rs) | The axis. |
+| `Mate::radius` | `const fn radius(&self) -> f64` | [cope.rs](../../crates/scx-frames/src/cope.rs) | The outside radius (mm). |
+| `Mate::length` | `const fn length(&self) -> f64` | [cope.rs](../../crates/scx-frames/src/cope.rs) | The length (mm). |
+| `Mate::coped` | `const fn coped(&self) -> Ends<f64>` | [cope.rs](../../crates/scx-frames/src/cope.rs) | How far its own copes reach in from its ends (mm). |
+| `scx_frames::Member` | `struct Member` | [member.rs](../../crates/scx-frames/src/member.rs) | A member laid out: a section swept along a tangent chain, with its ends. Built only by `Member::new`, which checks the path and ends once. |
+| `Member::new` | `fn new(path: Path, section: Region, turn: Turn, ends: Ends<End>) -> Result<Self, FramesError>` | [member.rs](../../crates/scx-frames/src/member.rs) | The member sweeping `section` along `path`, the section drawn in its own plane with the path through its origin and turned by `turn` from `Axes::square_to`'s axes. |
+| `Member::path` | `const fn path(&self) -> &Path` | [member.rs](../../crates/scx-frames/src/member.rs) | The path. |
+| `Member::section` | `const fn section(&self) -> &Region` | [member.rs](../../crates/scx-frames/src/member.rs) | The section. |
+| `Member::turn` | `const fn turn(&self) -> Turn` | [member.rs](../../crates/scx-frames/src/member.rs) | The section's turn. |
+| `Member::ends` | `const fn ends(&self) -> &Ends<End>` | [member.rs](../../crates/scx-frames/src/member.rs) | How each end ends. |
+| `Member::cope` | `const fn cope(&self, which: Which) -> Option<&Cope>` | [member.rs](../../crates/scx-frames/src/member.rs) | The cope at end `which`, fitted when the member was laid out; `None` for an end that is not `End::Cope`. |
+| `Member::axes` | `fn axes(&self) -> Axes` | [member.rs](../../crates/scx-frames/src/member.rs) | The section's axes at the path's start. |
+| `Member::end_frames` | `fn end_frames(&self) -> Result<Ends<Frame>, FramesError>` | [member.rs](../../crates/scx-frames/src/member.rs) | The section's frame at each end, `z` along travel (module docs). |
+| `Member::end_planes` | `fn end_planes(&self) -> Ends<Cut>` | [member.rs](../../crates/scx-frames/src/member.rs) | The plane each end lies in, its normal along travel (module docs). |
+| `scx_frames::Moves` | `enum Moves` | [trim.rs](../../crates/scx-frames/src/trim.rs) | Which end a target moves. |
+| `scx_frames::NoItems` | `enum NoItems` | [member.rs](../../crates/scx-frames/src/member.rs) | A member has no items to skip: it is made whole or refused. |
+| `scx_frames::Side` | `enum Side` | [trim.rs](../../crates/scx-frames/src/trim.rs) | A side of a member's section box, in the section's x and y (`Right` is +x, `Top` +y). |
+| `scx_frames::Target` | `enum Target<'a>` | [trim.rs](../../crates/scx-frames/src/trim.rs) | What a member is trimmed to. |
+| `scx_frames::Template` | `struct Template` | [cope.rs](../../crates/scx-frames/src/cope.rs) | A cope unwrapped onto the tube's outside: arc length `u` from the seam (mm, `0 .. |
+| `Template::seam` | `const fn seam(&self) -> f64` | [cope.rs](../../crates/scx-frames/src/cope.rs) | The seam (radians from the end's `x`, in `[0, 2π)`). |
+| `Template::seam_direction` | `fn seam_direction(&self) -> Vec3` | [cope.rs](../../crates/scx-frames/src/cope.rs) | The seam's radial direction. |
+| `Template::circumference` | `fn circumference(&self) -> f64` | [cope.rs](../../crates/scx-frames/src/cope.rs) | The tube's outside circumference (mm): the template's width. |
+| `Template::diameter` | `fn diameter(&self) -> f64` | [cope.rs](../../crates/scx-frames/src/cope.rs) | The tube's outside diameter (mm). |
+| `Template::station` | `fn station(&self, u: f64) -> f64` | [cope.rs](../../crates/scx-frames/src/cope.rs) | The station (mm into the stock) at arc length `u` (mm) from the seam. |
+| `Template::slope` | `fn slope(&self) -> f64` | [cope.rs](../../crates/scx-frames/src/cope.rs) | The bound on `\|d station / d u\|`: `Cope::slope` over the radius, `(1 + \|c\|) / σ`. |
+| `Template::segments` | `fn segments(&self, tolerance: f64) -> Result<u64, CopeError>` | [cope.rs](../../crates/scx-frames/src/cope.rs) | How many segments `Template::polyline` draws for `tolerance`: the angular step `h` keeps `L h / 2 ≤ tolerance` (`L` = `Cope::slope`), and at least `MIN_SEGMENTS`. |
+| `Template::polyline` | `fn polyline(&self, tolerance: f64, budget: &mut Budget, stop: &Stop) -> Result<Vec<[f64; 2]>, CopeError>` | [cope.rs](../../crates/scx-frames/src/cope.rs) | The template drawn for printing: `[u, station]` pairs (mm) from the seam once round to the seam again (both seam copies), every point on the cut and every segment within `tolerance` (mm) of it along the tube (`Template::segments`). |
+| `scx_frames::Terminal` | `struct Terminal` | [cope.rs](../../crates/scx-frames/src/cope.rs) | A tube's straight end: its frame (origin the path's end point, `z` into the stock, `x` and `y = z × x` the section's axes) and the straight length from it. |
+| `Terminal::new` | `fn new(frame: Frame, length: f64) -> Result<Self, CopeError>` | [cope.rs](../../crates/scx-frames/src/cope.rs) | The end with `frame` (`z` into the stock) and `length` (mm) of straight from it. |
+| `Terminal::of` | `fn of(m: &Member, which: Which) -> Result<Self, CopeError>` | [cope.rs](../../crates/scx-frames/src/cope.rs) | The end `which` of `m` (the pin's `terminal_at`): the section's frame there turned to face into the stock (at the path's end `z` and `y` turn over, `x` stays), and the length of the straight piece it ends. |
+| `Terminal::frame` | `const fn frame(&self) -> &Frame` | [cope.rs](../../crates/scx-frames/src/cope.rs) | The frame: origin the end, `z` into the stock. |
+| `Terminal::length` | `const fn length(&self) -> f64` | [cope.rs](../../crates/scx-frames/src/cope.rs) | The straight length from the end (mm). |
+| `scx_frames::Tube` | `struct Tube` | [cope.rs](../../crates/scx-frames/src/cope.rs) | The tube a cope cuts: its end, outside radius, the boxes of its other pieces (which no mate may meet) and its resolution. |
+| `Tube::new` | `fn new(end: Terminal, radius: f64, others: Vec<Extent3d>, res: Resolution) -> Result<Self, CopeError>` | [cope.rs](../../crates/scx-frames/src/cope.rs) | The tube ending at `end`, of outside `radius` (mm), whose other pieces lie in `others`, at resolution `res`. |
+| `Tube::of` | `fn of(m: &Member, which: Which) -> Result<Self, CopeError>` | [cope.rs](../../crates/scx-frames/src/cope.rs) | End `which` of member `m`: its `Terminal`, its section's outside radius, and the boxes of every piece of its path but the coped one, each padded by the radius (an arc's or a helix's as the ball about its centre through its farthest point, the pin's `arc_box`). |
+| `Tube::end` | `const fn end(&self) -> &Terminal` | [cope.rs](../../crates/scx-frames/src/cope.rs) | The end. |
+| `Tube::radius` | `const fn radius(&self) -> f64` | [cope.rs](../../crates/scx-frames/src/cope.rs) | The outside radius (mm). |
+| `scx_frames::Turn` | `struct Turn` | [member.rs](../../crates/scx-frames/src/member.rs) | The section's turn about the path (radians, finite). |
+| `Turn::NONE` | `const NONE: Self` | [member.rs](../../crates/scx-frames/src/member.rs) | No turn. |
+| `Turn::radians` | `fn radians(radians: f64) -> Result<Self, FramesError>` | [member.rs](../../crates/scx-frames/src/member.rs) | A turn of `radians`. |
+| `Turn::get` | `const fn get(self) -> f64` | [member.rs](../../crates/scx-frames/src/member.rs) | The turn (radians). |
+| `scx_frames::Which` | `enum Which` | [error.rs](../../crates/scx-frames/src/error.rs) | One end of a member: where its path starts, or where it ends. |
+| `Which::name` | `const fn name(self) -> &'static str` | [error.rs](../../crates/scx-frames/src/error.rs) | The stable name. |
+| `scx_frames::cope::Fit` | `struct Fit` | [cope.rs](../../crates/scx-frames/src/cope.rs) | A mate fitted to a tube's end: its start moved along the line square to its axis so the axis passes through the end (removing no more than the resolution), and its cut. |
+| `scx_frames::cope::Quantity` | `enum Quantity` | [cope.rs](../../crates/scx-frames/src/cope.rs) | A quantity a cope was given out of range. |
+| `Quantity::name` | `const fn name(self) -> &'static str` | [cope.rs](../../crates/scx-frames/src/cope.rs) | The stable name. |
+| `scx_frames::corners::Corners` | `struct Corners` | [corners.rs](../../crates/scx-frames/src/corners.rs) | How a section's outline turns: every joint's `Turn`, and which segments are inward arcs. |
+| `Corners::turns` | `fn turns(&self) -> &[Turn]` | [corners.rs](../../crates/scx-frames/src/corners.rs) | Every joint's turn, in loop order (none for a lone circle). |
+| `Corners::inward_arcs` | `fn inward_arcs(&self) -> &[bool]` | [corners.rs](../../crates/scx-frames/src/corners.rs) | For each outline segment, whether it is an inside corner's fillet: an arc turning against the loop (an angle's or a channel's root). Squaring it would cut into the material. |
+| `Corners::inside_joints` | `fn inside_joints(&self) -> impl Iterator<Item = &Turn>` | [corners.rs](../../crates/scx-frames/src/corners.rs) | The joints that are inside corners with no fillet, in loop order. |
+| `Corners::sharpest` | `fn sharpest(&self) -> Option<&Turn>` | [corners.rs](../../crates/scx-frames/src/corners.rs) | The turn most against the loop, if any joint turns against it at all (the pin's `sharpest_turn`, as an angle). |
+| `Corners::is_open` | `fn is_open(&self) -> bool` | [corners.rs](../../crates/scx-frames/src/corners.rs) | Whether the section is open, like an angle, a channel or a beam: some arc is an inside fillet or some joint an inside corner. A tube's or a bar's never is. |
+| `Corners::total_turning` | `fn total_turning(&self) -> f64` | [corners.rs](../../crates/scx-frames/src/corners.rs) | The outline's whole turning, joint turns plus the arcs' sweeps (radians). |
+| `scx_frames::corners::Passage` | `struct Passage` | [corners.rs](../../crates/scx-frames/src/corners.rs) | The part of a line inside a `SectionBox`: its parameter (distance, for a unit direction) from `end` runs over `[enter, exit]`. |
+| `Passage::hits` | `fn hits(&self) -> bool` | [corners.rs](../../crates/scx-frames/src/corners.rs) | Whether the line is inside the box anywhere (a touch counts). |
+| `Passage::exit` | `fn exit(&self) -> Option<f64>` | [corners.rs](../../crates/scx-frames/src/corners.rs) | How far along the direction from `end` the line leaves the box: `None` when it never does (along both slabs) or misses the box (the pin's `exit_through_box`). |
+| `scx_frames::corners::SectionBox` | `struct SectionBox` | [corners.rs](../../crates/scx-frames/src/corners.rs) | The rectangle round a section, extended without end along its normal: a box with two slabs. |
+| `SectionBox::new` | `fn new(rect: [Point3; 4], res: Resolution) -> Result<Self, CornersError>` | [corners.rs](../../crates/scx-frames/src/corners.rs) | The box through the rectangle `rect` (corners in order `a, b, c, d`, sides `a -> b` and `a -> d`) at resolution `res`. |
+| `SectionBox::passage` | `fn passage(&self, end: Point3, toward: Vec3) -> Result<Passage, CornersError>` | [corners.rs](../../crates/scx-frames/src/corners.rs) | The part of the line through `end` along `toward` inside the box. |
+| `scx_frames::corners::Turn` | `struct Turn` | [corners.rs](../../crates/scx-frames/src/corners.rs) | How the outline turns at one joint. |
+| `scx_frames::gusset::Dim` | `enum Dim` | [gusset.rs](../../crates/scx-frames/src/gusset.rs) | Which dimension. |
+| `Dim::name` | `const fn name(self) -> &'static str` | [gusset.rs](../../crates/scx-frames/src/gusset.rs) | The stable name. |
+| `scx_frames::gusset::Dimensions` | `struct Dimensions` | [gusset.rs](../../crates/scx-frames/src/gusset.rs) | The gusset's dimensions (mm). |
+| `scx_frames::gusset::Gusset` | `struct Gusset` | [gusset.rs](../../crates/scx-frames/src/gusset.rs) | A gusset proved to rest on both supports: its outline, frame and levels. |
+| `Gusset::frame` | `const fn frame(&self) -> &Frame` | [gusset.rs](../../crates/scx-frames/src/gusset.rs) | The outline's frame: `z` along the joint, `x` along the first leg. |
+| `Gusset::profile` | `const fn profile(&self) -> &Region` | [gusset.rs](../../crates/scx-frames/src/gusset.rs) | The plate's outline, in `Gusset::frame`'s `x, y`. |
+| `Gusset::levels` | `const fn levels(&self) -> [f64; 2]` | [gusset.rs](../../crates/scx-frames/src/gusset.rs) | The two heights along the joint the plate runs between (`start < end`). |
+| `Gusset::work` | `const fn work(&self) -> u64` | [gusset.rs](../../crates/scx-frames/src/gusset.rs) | The work the proof cost. |
+| `Gusset::body` | `fn body(&self, cx: &mut Cx<'_>) -> Result<Plated, GussetError>` | [gusset.rs](../../crates/scx-frames/src/gusset.rs) | The plate: the outline extruded along the joint between the levels. The caller runs the result contract (86 R19). |
+| `scx_frames::gusset::Placement` | `enum Placement` | [gusset.rs](../../crates/scx-frames/src/gusset.rs) | The plate's side of the joint plane. |
+| `scx_frames::gusset::Plan` | `struct Plan` | [gusset.rs](../../crates/scx-frames/src/gusset.rs) | A plan: the outline, the levels and the two strips, from numbers alone, not yet proved against the supports' material. |
+| `Plan::frame` | `const fn frame(&self) -> &Frame` | [gusset.rs](../../crates/scx-frames/src/gusset.rs) | The outline's frame: `z` along the joint, `x` along the first leg. |
+| `Plan::profile` | `const fn profile(&self) -> &Region` | [gusset.rs](../../crates/scx-frames/src/gusset.rs) | The plate's outline, in `Plan::frame`'s `x, y`. |
+| `Plan::levels` | `const fn levels(&self) -> [f64; 2]` | [gusset.rs](../../crates/scx-frames/src/gusset.rs) | The two heights along the joint the plate runs between. |
+| `Plan::strips` | `const fn strips(&self) -> &[Region; 2]` | [gusset.rs](../../crates/scx-frames/src/gusset.rs) | The strip each support must cover, in that support's own frame. |
+| `Plan::prove` | `fn prove(self, supports: [&Support; 2], cx: &mut Cx<'_>) -> Result<Gusset, GussetError>` | [gusset.rs](../../crates/scx-frames/src/gusset.rs) | The proof that both strips lie on their supports' material. |
+| `scx_frames::gusset::Plated` | `struct Plated` | [gusset.rs](../../crates/scx-frames/src/gusset.rs) | A plate made: the operation's result and its faces by role. |
+| `scx_frames::gusset::Support` | `struct Support` | [gusset.rs](../../crates/scx-frames/src/gusset.rs) | A support: a face's plane and the material on it. |
+| `Support::new` | `fn new(frame: Frame, regions: Vec<Region>) -> Result<Self, GussetError>` | [gusset.rs](../../crates/scx-frames/src/gusset.rs) | The support with material `regions` placed in `frame`'s `x, y` plane; the normal is the frame's `z`. |
+| `Support::frame` | `const fn frame(&self) -> &Frame` | [gusset.rs](../../crates/scx-frames/src/gusset.rs) | The support's frame. |
+| `Support::regions` | `fn regions(&self) -> &[Region]` | [gusset.rs](../../crates/scx-frames/src/gusset.rs) | The material. |
+| `Support::resolution` | `fn resolution(&self) -> Resolution` | [gusset.rs](../../crates/scx-frames/src/gusset.rs) | The resolution its regions were built at. |
+| `Support::pick` | `fn pick(&self, at: Point3) -> Point3` | [gusset.rs](../../crates/scx-frames/src/gusset.rs) | `at` moved square onto the support's plane (the pin's `support_pick`). |
 
 ### Errors
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_frames::CopeError` | `enum CopeError` | [cope.rs:105](../../crates/scx-frames/src/cope.rs#L105) | Why a tube's end cannot be coped, or a cope not drawn. |
-| `CopeError::name` | `const fn name(&self) -> &'static str` | [cope.rs:178](../../crates/scx-frames/src/cope.rs#L178) | The stable name. |
-| `scx_frames::FramesError` | `enum FramesError` | [error.rs:47](../../crates/scx-frames/src/error.rs#L47) | Why a path was not ordered, or a member not laid out or made. |
-| `FramesError::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs:129](../../crates/scx-frames/src/error.rs#L129) | The kind. |
-| `FramesError::name` | `const fn name(&self) -> &'static str` | [error.rs:158](../../crates/scx-frames/src/error.rs#L158) | The stable name. |
-| `scx_frames::corners::CornersError` | `enum CornersError` | [corners.rs:55](../../crates/scx-frames/src/corners.rs#L55) | Why corners were not measured or a box not made: one typed cause. |
-| `CornersError::kind` | `const fn kind(&self) -> ErrorKind` | [corners.rs:82](../../crates/scx-frames/src/corners.rs#L82) | The kind. |
-| `CornersError::name` | `const fn name(&self) -> &'static str` | [corners.rs:91](../../crates/scx-frames/src/corners.rs#L91) | The stable name. |
-| `scx_frames::gusset::GussetError` | `enum GussetError` | [gusset.rs:99](../../crates/scx-frames/src/gusset.rs#L99) | Why a gusset was not planned, proved or made: one typed cause. |
-| `GussetError::kind` | `const fn kind(&self) -> ErrorKind` | [gusset.rs:172](../../crates/scx-frames/src/gusset.rs#L172) | The kind. |
-| `GussetError::name` | `const fn name(&self) -> &'static str` | [gusset.rs:196](../../crates/scx-frames/src/gusset.rs#L196) | The stable name. |
+| `scx_frames::CopeError` | `enum CopeError` | [cope.rs](../../crates/scx-frames/src/cope.rs) | Why a tube's end cannot be coped, or a cope not drawn. |
+| `CopeError::name` | `const fn name(&self) -> &'static str` | [cope.rs](../../crates/scx-frames/src/cope.rs) | The stable name. |
+| `scx_frames::FramesError` | `enum FramesError` | [error.rs](../../crates/scx-frames/src/error.rs) | Why a path was not ordered, or a member not laid out or made. |
+| `FramesError::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs](../../crates/scx-frames/src/error.rs) | The kind. |
+| `FramesError::name` | `const fn name(&self) -> &'static str` | [error.rs](../../crates/scx-frames/src/error.rs) | The stable name. |
+| `scx_frames::corners::CornersError` | `enum CornersError` | [corners.rs](../../crates/scx-frames/src/corners.rs) | Why corners were not measured or a box not made: one typed cause. |
+| `CornersError::kind` | `const fn kind(&self) -> ErrorKind` | [corners.rs](../../crates/scx-frames/src/corners.rs) | The kind. |
+| `CornersError::name` | `const fn name(&self) -> &'static str` | [corners.rs](../../crates/scx-frames/src/corners.rs) | The stable name. |
+| `scx_frames::gusset::GussetError` | `enum GussetError` | [gusset.rs](../../crates/scx-frames/src/gusset.rs) | Why a gusset was not planned, proved or made: one typed cause. |
+| `GussetError::kind` | `const fn kind(&self) -> ErrorKind` | [gusset.rs](../../crates/scx-frames/src/gusset.rs) | The kind. |
+| `GussetError::name` | `const fn name(&self) -> &'static str` | [gusset.rs](../../crates/scx-frames/src/gusset.rs) | The stable name. |
 
 ### Constants, statics and macros
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_frames::MAX_REACH` | `const MAX_REACH: f64` | [cut.rs:35](../../crates/scx-frames/src/cut.rs#L35) | Farthest (mm) an end's plane may be from the section it cuts. |
-| `scx_frames::MIN_CROSSING` | `const MIN_CROSSING: f64` | [cut.rs:32](../../crates/scx-frames/src/cut.rs#L32) | A plane meets a member when its normal leans at least this far (the cosine) from square to the member's path: a plane closer to running along the member does not cut it. |
-| `scx_frames::MIN_LENGTH` | `const MIN_LENGTH: f64` | [cut.rs:38](../../crates/scx-frames/src/cut.rs#L38) | Shortest (mm) a straight member may be along any line through its section. |
-| `scx_frames::VERTICAL_SINE` | `const VERTICAL_SINE: f64` | [member.rs:45](../../crates/scx-frames/src/member.rs#L45) | The sine of the angle from vertical below which a member's tangent counts as vertical for its axes: SolidCraft's frame-member convention, kept as the switch between two rules for `x` (there is no continuous choice of "nearest up" through vertical), not as a tolerance on any geometry. |
-| `scx_frames::cope::MIN_SEGMENTS` | `const MIN_SEGMENTS: usize` | [cope.rs:62](../../crates/scx-frames/src/cope.rs#L62) | The fewest segments a template's polyline has, however loose the tolerance (the pin's). |
-| `scx_frames::gusset::MAX_SIZE` | `const MAX_SIZE: f64` | [gusset.rs:62](../../crates/scx-frames/src/gusset.rs#L62) | Largest size, offset or distance (mm) a gusset's numbers may have. |
+| `scx_frames::MAX_REACH` | `const MAX_REACH: f64` | [cut.rs](../../crates/scx-frames/src/cut.rs) | Farthest (mm) an end's plane may be from the section it cuts. |
+| `scx_frames::MIN_CROSSING` | `const MIN_CROSSING: f64` | [cut.rs](../../crates/scx-frames/src/cut.rs) | A plane meets a member when its normal leans at least this far (the cosine) from square to the member's path: a plane closer to running along the member does not cut it. |
+| `scx_frames::MIN_LENGTH` | `const MIN_LENGTH: f64` | [cut.rs](../../crates/scx-frames/src/cut.rs) | Shortest (mm) a straight member may be along any line through its section. |
+| `scx_frames::VERTICAL_SINE` | `const VERTICAL_SINE: f64` | [member.rs](../../crates/scx-frames/src/member.rs) | The sine of the angle from vertical below which a member's tangent counts as vertical for its axes: SolidCraft's frame-member convention, kept as the switch between two rules for `x` (there is no continuous choice of "nearest up" through vertical), not as a tolerance on any geometry. |
+| `scx_frames::cope::MIN_SEGMENTS` | `const MIN_SEGMENTS: usize` | [cope.rs](../../crates/scx-frames/src/cope.rs) | The fewest segments a template's polyline has, however loose the tolerance (the pin's). |
+| `scx_frames::gusset::MAX_SIZE` | `const MAX_SIZE: f64` | [gusset.rs](../../crates/scx-frames/src/gusset.rs) | Largest size, offset or distance (mm) a gusset's numbers may have. |
 
 ### Public modules
 
 | Module | Source | Description |
 |---|---|---|
-| `scx_frames::cope` | [cope.rs:1](../../crates/scx-frames/src/cope.rs#L1) | Round-tube copes (research 86 §4, task FR3): a tube's straight end cut to fit the outside cylinders of mating tubes, the cut in closed form, and the cut unwrapped onto the tube as an exact 1:1 template. |
-| `scx_frames::corners` | [corners.rs:1](../../crates/scx-frames/src/corners.rs#L1) | A section's corners (research 86 §4, task FR5): how its outline turns at each joint, which of its arcs are inside corners' fillets, and how far a line leaves the box round a section. |
-| `scx_frames::gusset` | [gusset.rs:1](../../crates/scx-frames/src/gusset.rs#L1) | Gussets (research 86 §4, task FR4): a plate fixed across the joint of two support faces. |
+| `scx_frames::cope` | [cope.rs](../../crates/scx-frames/src/cope.rs) | Round-tube copes (research 86 §4, task FR3): a tube's straight end cut to fit the outside cylinders of mating tubes, the cut in closed form, and the cut unwrapped onto the tube as an exact 1:1 template. |
+| `scx_frames::corners` | [corners.rs](../../crates/scx-frames/src/corners.rs) | A section's corners (research 86 §4, task FR5): how its outline turns at each joint, which of its arcs are inside corners' fillets, and how far a line leaves the box round a section. |
+| `scx_frames::gusset` | [gusset.rs](../../crates/scx-frames/src/gusset.rs) | Gussets (research 86 §4, task FR4): a plate fixed across the joint of two support faces. |
 
 ### Re-exports
 
@@ -180,40 +180,40 @@ Names a `pub use` makes public at a path other than where they are defined.
 
 | Public path | Defined at | Source | `use` line |
 |---|---|---|---|
-| `scx_frames::Axes` | `Axes` | [member.rs:77](../../crates/scx-frames/src/member.rs#L77) | [lib.rs:42](../../crates/scx-frames/src/lib.rs#L42) |
-| `scx_frames::Axis` | `Axis` | [trim.rs:33](../../crates/scx-frames/src/trim.rs#L33) | [lib.rs:44](../../crates/scx-frames/src/lib.rs#L44) |
-| `scx_frames::Cope` | `Cope` | [cope.rs:613](../../crates/scx-frames/src/cope.rs#L613) | [lib.rs:39](../../crates/scx-frames/src/lib.rs#L39) |
-| `scx_frames::CopeError` | `CopeError` | [cope.rs:105](../../crates/scx-frames/src/cope.rs#L105) | [lib.rs:39](../../crates/scx-frames/src/lib.rs#L39) |
-| `scx_frames::Cut` | `Cut` | [member.rs:113](../../crates/scx-frames/src/member.rs#L113) | [lib.rs:42](../../crates/scx-frames/src/lib.rs#L42) |
-| `scx_frames::Defect` | `Defect` | [error.rs:36](../../crates/scx-frames/src/error.rs#L36) | [lib.rs:41](../../crates/scx-frames/src/lib.rs#L41) |
-| `scx_frames::End` | `End` | [member.rs:122](../../crates/scx-frames/src/member.rs#L122) | [lib.rs:42](../../crates/scx-frames/src/lib.rs#L42) |
-| `scx_frames::Ends` | `Ends` | [member.rs:140](../../crates/scx-frames/src/member.rs#L140) | [lib.rs:42](../../crates/scx-frames/src/lib.rs#L42) |
-| `scx_frames::Extent` | `Extent` | [trim.rs:55](../../crates/scx-frames/src/trim.rs#L55) | [lib.rs:44](../../crates/scx-frames/src/lib.rs#L44) |
-| `scx_frames::Framed` | `Framed` | [member.rs:331](../../crates/scx-frames/src/member.rs#L331) | [lib.rs:42](../../crates/scx-frames/src/lib.rs#L42) |
-| `scx_frames::FramesError` | `FramesError` | [error.rs:47](../../crates/scx-frames/src/error.rs#L47) | [lib.rs:41](../../crates/scx-frames/src/lib.rs#L41) |
-| `scx_frames::MAX_REACH` | `MAX_REACH` | [cut.rs:35](../../crates/scx-frames/src/cut.rs#L35) | [lib.rs:40](../../crates/scx-frames/src/lib.rs#L40) |
-| `scx_frames::MIN_CROSSING` | `MIN_CROSSING` | [cut.rs:32](../../crates/scx-frames/src/cut.rs#L32) | [lib.rs:40](../../crates/scx-frames/src/lib.rs#L40) |
-| `scx_frames::MIN_LENGTH` | `MIN_LENGTH` | [cut.rs:38](../../crates/scx-frames/src/cut.rs#L38) | [lib.rs:40](../../crates/scx-frames/src/lib.rs#L40) |
-| `scx_frames::Mate` | `Mate` | [cope.rs:420](../../crates/scx-frames/src/cope.rs#L420) | [lib.rs:39](../../crates/scx-frames/src/lib.rs#L39) |
-| `scx_frames::Member` | `Member` | [member.rs:161](../../crates/scx-frames/src/member.rs#L161) | [lib.rs:42](../../crates/scx-frames/src/lib.rs#L42) |
-| `scx_frames::Moves` | `Moves` | [trim.rs:67](../../crates/scx-frames/src/trim.rs#L67) | [lib.rs:44](../../crates/scx-frames/src/lib.rs#L44) |
-| `scx_frames::NoItems` | `NoItems` | [member.rs:346](../../crates/scx-frames/src/member.rs#L346) | [lib.rs:42](../../crates/scx-frames/src/lib.rs#L42) |
-| `scx_frames::Side` | `Side` | [trim.rs:78](../../crates/scx-frames/src/trim.rs#L78) | [lib.rs:44](../../crates/scx-frames/src/lib.rs#L44) |
-| `scx_frames::Target` | `Target` | [trim.rs:91](../../crates/scx-frames/src/trim.rs#L91) | [lib.rs:44](../../crates/scx-frames/src/lib.rs#L44) |
-| `scx_frames::Template` | `Template` | [cope.rs:724](../../crates/scx-frames/src/cope.rs#L724) | [lib.rs:39](../../crates/scx-frames/src/lib.rs#L39) |
-| `scx_frames::Terminal` | `Terminal` | [cope.rs:250](../../crates/scx-frames/src/cope.rs#L250) | [lib.rs:39](../../crates/scx-frames/src/lib.rs#L39) |
-| `scx_frames::Tube` | `Tube` | [cope.rs:324](../../crates/scx-frames/src/cope.rs#L324) | [lib.rs:39](../../crates/scx-frames/src/lib.rs#L39) |
-| `scx_frames::Turn` | `Turn` | [member.rs:49](../../crates/scx-frames/src/member.rs#L49) | [lib.rs:42](../../crates/scx-frames/src/lib.rs#L42) |
-| `scx_frames::VERTICAL_SINE` | `VERTICAL_SINE` | [member.rs:45](../../crates/scx-frames/src/member.rs#L45) | [lib.rs:42](../../crates/scx-frames/src/lib.rs#L42) |
-| `scx_frames::Which` | `Which` | [error.rs:15](../../crates/scx-frames/src/error.rs#L15) | [lib.rs:41](../../crates/scx-frames/src/lib.rs#L41) |
-| `scx_frames::axis` | `axis` | [trim.rs:153](../../crates/scx-frames/src/trim.rs#L153) | [lib.rs:44](../../crates/scx-frames/src/lib.rs#L44) |
-| `scx_frames::cope` | `cope` | [cope.rs:623](../../crates/scx-frames/src/cope.rs#L623) | [lib.rs:39](../../crates/scx-frames/src/lib.rs#L39) |
-| `scx_frames::ends_cross` | `ends_cross` | [cope.rs:834](../../crates/scx-frames/src/cope.rs#L834) | [lib.rs:39](../../crates/scx-frames/src/lib.rs#L39) |
-| `scx_frames::extent` | `extent` | [trim.rs:177](../../crates/scx-frames/src/trim.rs#L177) | [lib.rs:44](../../crates/scx-frames/src/lib.rs#L44) |
-| `scx_frames::fit` | `fit` | [cope.rs:552](../../crates/scx-frames/src/cope.rs#L552) | [lib.rs:39](../../crates/scx-frames/src/lib.rs#L39) |
-| `scx_frames::member` | `member` | [member.rs:366](../../crates/scx-frames/src/member.rs#L366) | [lib.rs:42](../../crates/scx-frames/src/lib.rs#L42) |
-| `scx_frames::order` | `order` | [path.rs:81](../../crates/scx-frames/src/path.rs#L81) | [lib.rs:43](../../crates/scx-frames/src/lib.rs#L43) |
-| `scx_frames::reversed` | `reversed` | [path.rs:33](../../crates/scx-frames/src/path.rs#L33) | [lib.rs:43](../../crates/scx-frames/src/lib.rs#L43) |
-| `scx_frames::trim` | `trim` | [trim.rs:336](../../crates/scx-frames/src/trim.rs#L336) | [lib.rs:44](../../crates/scx-frames/src/lib.rs#L44) |
+| `scx_frames::Axes` | `Axes` | [member.rs](../../crates/scx-frames/src/member.rs) | [lib.rs](../../crates/scx-frames/src/lib.rs) |
+| `scx_frames::Axis` | `Axis` | [trim.rs](../../crates/scx-frames/src/trim.rs) | [lib.rs](../../crates/scx-frames/src/lib.rs) |
+| `scx_frames::Cope` | `Cope` | [cope.rs](../../crates/scx-frames/src/cope.rs) | [lib.rs](../../crates/scx-frames/src/lib.rs) |
+| `scx_frames::CopeError` | `CopeError` | [cope.rs](../../crates/scx-frames/src/cope.rs) | [lib.rs](../../crates/scx-frames/src/lib.rs) |
+| `scx_frames::Cut` | `Cut` | [member.rs](../../crates/scx-frames/src/member.rs) | [lib.rs](../../crates/scx-frames/src/lib.rs) |
+| `scx_frames::Defect` | `Defect` | [error.rs](../../crates/scx-frames/src/error.rs) | [lib.rs](../../crates/scx-frames/src/lib.rs) |
+| `scx_frames::End` | `End` | [member.rs](../../crates/scx-frames/src/member.rs) | [lib.rs](../../crates/scx-frames/src/lib.rs) |
+| `scx_frames::Ends` | `Ends` | [member.rs](../../crates/scx-frames/src/member.rs) | [lib.rs](../../crates/scx-frames/src/lib.rs) |
+| `scx_frames::Extent` | `Extent` | [trim.rs](../../crates/scx-frames/src/trim.rs) | [lib.rs](../../crates/scx-frames/src/lib.rs) |
+| `scx_frames::Framed` | `Framed` | [member.rs](../../crates/scx-frames/src/member.rs) | [lib.rs](../../crates/scx-frames/src/lib.rs) |
+| `scx_frames::FramesError` | `FramesError` | [error.rs](../../crates/scx-frames/src/error.rs) | [lib.rs](../../crates/scx-frames/src/lib.rs) |
+| `scx_frames::MAX_REACH` | `MAX_REACH` | [cut.rs](../../crates/scx-frames/src/cut.rs) | [lib.rs](../../crates/scx-frames/src/lib.rs) |
+| `scx_frames::MIN_CROSSING` | `MIN_CROSSING` | [cut.rs](../../crates/scx-frames/src/cut.rs) | [lib.rs](../../crates/scx-frames/src/lib.rs) |
+| `scx_frames::MIN_LENGTH` | `MIN_LENGTH` | [cut.rs](../../crates/scx-frames/src/cut.rs) | [lib.rs](../../crates/scx-frames/src/lib.rs) |
+| `scx_frames::Mate` | `Mate` | [cope.rs](../../crates/scx-frames/src/cope.rs) | [lib.rs](../../crates/scx-frames/src/lib.rs) |
+| `scx_frames::Member` | `Member` | [member.rs](../../crates/scx-frames/src/member.rs) | [lib.rs](../../crates/scx-frames/src/lib.rs) |
+| `scx_frames::Moves` | `Moves` | [trim.rs](../../crates/scx-frames/src/trim.rs) | [lib.rs](../../crates/scx-frames/src/lib.rs) |
+| `scx_frames::NoItems` | `NoItems` | [member.rs](../../crates/scx-frames/src/member.rs) | [lib.rs](../../crates/scx-frames/src/lib.rs) |
+| `scx_frames::Side` | `Side` | [trim.rs](../../crates/scx-frames/src/trim.rs) | [lib.rs](../../crates/scx-frames/src/lib.rs) |
+| `scx_frames::Target` | `Target` | [trim.rs](../../crates/scx-frames/src/trim.rs) | [lib.rs](../../crates/scx-frames/src/lib.rs) |
+| `scx_frames::Template` | `Template` | [cope.rs](../../crates/scx-frames/src/cope.rs) | [lib.rs](../../crates/scx-frames/src/lib.rs) |
+| `scx_frames::Terminal` | `Terminal` | [cope.rs](../../crates/scx-frames/src/cope.rs) | [lib.rs](../../crates/scx-frames/src/lib.rs) |
+| `scx_frames::Tube` | `Tube` | [cope.rs](../../crates/scx-frames/src/cope.rs) | [lib.rs](../../crates/scx-frames/src/lib.rs) |
+| `scx_frames::Turn` | `Turn` | [member.rs](../../crates/scx-frames/src/member.rs) | [lib.rs](../../crates/scx-frames/src/lib.rs) |
+| `scx_frames::VERTICAL_SINE` | `VERTICAL_SINE` | [member.rs](../../crates/scx-frames/src/member.rs) | [lib.rs](../../crates/scx-frames/src/lib.rs) |
+| `scx_frames::Which` | `Which` | [error.rs](../../crates/scx-frames/src/error.rs) | [lib.rs](../../crates/scx-frames/src/lib.rs) |
+| `scx_frames::axis` | `axis` | [trim.rs](../../crates/scx-frames/src/trim.rs) | [lib.rs](../../crates/scx-frames/src/lib.rs) |
+| `scx_frames::cope` | `cope` | [cope.rs](../../crates/scx-frames/src/cope.rs) | [lib.rs](../../crates/scx-frames/src/lib.rs) |
+| `scx_frames::ends_cross` | `ends_cross` | [cope.rs](../../crates/scx-frames/src/cope.rs) | [lib.rs](../../crates/scx-frames/src/lib.rs) |
+| `scx_frames::extent` | `extent` | [trim.rs](../../crates/scx-frames/src/trim.rs) | [lib.rs](../../crates/scx-frames/src/lib.rs) |
+| `scx_frames::fit` | `fit` | [cope.rs](../../crates/scx-frames/src/cope.rs) | [lib.rs](../../crates/scx-frames/src/lib.rs) |
+| `scx_frames::member` | `member` | [member.rs](../../crates/scx-frames/src/member.rs) | [lib.rs](../../crates/scx-frames/src/lib.rs) |
+| `scx_frames::order` | `order` | [path.rs](../../crates/scx-frames/src/path.rs) | [lib.rs](../../crates/scx-frames/src/lib.rs) |
+| `scx_frames::reversed` | `reversed` | [path.rs](../../crates/scx-frames/src/path.rs) | [lib.rs](../../crates/scx-frames/src/lib.rs) |
+| `scx_frames::trim` | `trim` | [trim.rs](../../crates/scx-frames/src/trim.rs) | [lib.rs](../../crates/scx-frames/src/lib.rs) |
 
 <!-- api:end -->

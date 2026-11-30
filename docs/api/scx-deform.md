@@ -11,23 +11,23 @@
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_deform::deform` | `fn deform(body: &Brep, map: &VolumeMap, cx: &mut Cx<'_>) -> Result<Done<NoItems>>` | [lib.rs:975](../../crates/scx-deform/src/lib.rs#L975) | `body` moved by `map`, every face, edge and vertex by its exact image (module docs), in `body.edit()`; the topology and ids are kept. |
+| `scx_deform::deform` | `fn deform(body: &Brep, map: &VolumeMap, cx: &mut Cx<'_>) -> Result<Done<NoItems>>` | [lib.rs](../../crates/scx-deform/src/lib.rs) | `body` moved by `map`, every face, edge and vertex by its exact image (module docs), in `body.edit()`; the topology and ids are kept. |
 
 ### Types
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_deform::DeformDefect` | `enum DeformDefect` | [lib.rs:159](../../crates/scx-deform/src/lib.rs#L159) | The method's own failure on a valid body. |
-| `scx_deform::DeformRefusal` | `enum DeformRefusal` | [lib.rs:93](../../crates/scx-deform/src/lib.rs#L93) | Where the body leaves the map's domain. `edge` is the edge that does, `None` when the face's surface alone shows it. |
-| `scx_deform::DeformUnsupported` | `enum DeformUnsupported` | [lib.rs:120](../../crates/scx-deform/src/lib.rs#L120) | What has no exact image here. |
-| `scx_deform::NoItems` | `enum NoItems` | [lib.rs:68](../../crates/scx-deform/src/lib.rs#L68) | A deformation has no items to skip: it finishes whole or fails. |
+| `scx_deform::DeformDefect` | `enum DeformDefect` | [lib.rs](../../crates/scx-deform/src/lib.rs) | The method's own failure on a valid body. |
+| `scx_deform::DeformRefusal` | `enum DeformRefusal` | [lib.rs](../../crates/scx-deform/src/lib.rs) | Where the body leaves the map's domain. `edge` is the edge that does, `None` when the face's surface alone shows it. |
+| `scx_deform::DeformUnsupported` | `enum DeformUnsupported` | [lib.rs](../../crates/scx-deform/src/lib.rs) | What has no exact image here. |
+| `scx_deform::NoItems` | `enum NoItems` | [lib.rs](../../crates/scx-deform/src/lib.rs) | A deformation has no items to skip: it finishes whole or fails. |
 
 ### Errors
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_deform::DeformError` | `enum DeformError` | [lib.rs:73](../../crates/scx-deform/src/lib.rs#L73) | Why `deform` did not finish. |
-| `DeformError::kind` | `const fn kind(&self) -> ErrorKind` | [lib.rs:184](../../crates/scx-deform/src/lib.rs#L184) | The kind. |
-| `DeformError::name` | `const fn name(&self) -> &'static str` | [lib.rs:196](../../crates/scx-deform/src/lib.rs#L196) | A stable name. |
+| `scx_deform::DeformError` | `enum DeformError` | [lib.rs](../../crates/scx-deform/src/lib.rs) | Why `deform` did not finish. |
+| `DeformError::kind` | `const fn kind(&self) -> ErrorKind` | [lib.rs](../../crates/scx-deform/src/lib.rs) | The kind. |
+| `DeformError::name` | `const fn name(&self) -> &'static str` | [lib.rs](../../crates/scx-deform/src/lib.rs) | A stable name. |
 
 <!-- api:end -->

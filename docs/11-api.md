@@ -32,8 +32,10 @@ outside those markers is written by hand and kept. The generator has three modes
 - `cargo xtask api --snippets` compiles and runs every `rust` code block in these files as a
   program of its own.
 
-Source links name lines at the commit the docs were generated from. They move when the code does,
-so rerun the generator after a change.
+The reference is regenerated from time to time with `cargo xtask api`, so it may lag the code;
+the sources are the authority. Source links name the file, not the line, so a regeneration
+changes only what the public surface did. A merge conflict in `docs/api/` or in the index below
+is resolved by running `cargo xtask api` on the merged tree, not by hand.
 
 ## Depending on the kernel
 
@@ -246,8 +248,8 @@ Layer is the longest path of dependencies from `scx-num`, as in
 | [`scx-curve`](api/scx-curve.md) | 2 | solidcorex layer 2: the analytic curves as plain data (research 63 §3). | 230 |
 | [`scx-nurbs-surface`](api/scx-nurbs-surface.md) | 2 | solidcorex layer 2: NURBS surfaces as plain data over `scx-nurbs`. | 103 |
 | [`scx-planar`](api/scx-planar.md) | 3 | solidcorex layer 2: planar profiles of lines, circular arcs, ellipse arcs and cubics (research 72 §4, 78 `TA3b`). | 257 |
-| [`scx-surface`](api/scx-surface.md) | 3 | solidcorex layer 3: the analytic surface kinds, in closed form (research 63 §4). | 616 |
-| [`scx-brep`](api/scx-brep.md) | 4 | The boundary representation (01 §2): typed ids, records with their geometry by value, the immutable `Brep` and the editable `Draft`, and the views and iterators over both. | 346 |
+| [`scx-surface`](api/scx-surface.md) | 3 | solidcorex layer 3: the analytic surface kinds, in closed form (research 63 §4). | 624 |
+| [`scx-brep`](api/scx-brep.md) | 4 | The boundary representation (01 §2): typed ids, records with their geometry by value, the immutable `Brep` and the editable `Draft`, and the views and iterators over both. | 350 |
 | [`scx-dxf`](api/scx-dxf.md) | 4 | solidcorex layer 4: reading DXF to planar geometry (research 79 §4, DX1 and DX2). | 98 |
 | [`scx-sheetmetal`](api/scx-sheetmetal.md) | 4 | solidcorex layer 4: flat pattern and fold of sheet metal parts, from a stated `Sheet` (research 78 §4, tasks SH1-SH7). | 241 |
 | [`scx-ssi`](api/scx-ssi.md) | 4 | solidcorex layer 4: surface-surface intersection (research 63 §5, research 73). | 71 |
@@ -304,9 +306,11 @@ Decisions, proposed for coordinator review:
   `scx-sheetmetal`) are listed with their doc and line, and `#[macro_export]` macros at the crate
   root. Methods such a macro writes are not listed; nor are trait impls in general.
 - **Generated text sits between markers**, so prose and examples written by hand survive a rerun.
-- **Line links.** Every row links its source line. For: one click from the docs to the code.
-  Against: any edit above an item moves its line, so the docs go stale with most commits.
+- **Links name the file, not the line.** The first build linked each item's line, which moved
+  with any edit above it, so every regeneration churned. Linking the file costs a search within
+  it.
 
-Open: whether `cargo xtask api --check` should run in CI or `xtask lint`. It is not wired in.
-With line links it would fail on most code changes until the generator is rerun; options are to
-regenerate in CI and compare without line numbers, or to drop line anchors and link files only.
+Ruled 11-30 (coordinator, for the owner): not checked in CI, by choice. Neither CI nor
+`cargo xtask lint` runs `cargo xtask api --check`; docs that drift out of sync are acceptable and
+no merge is blocked by them. The reference is regenerated from time to time, and source links
+name the file, not the line, to keep those regenerations small.

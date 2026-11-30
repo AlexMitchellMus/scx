@@ -11,89 +11,89 @@
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_boolean::boolean` | `fn boolean(a: &Brep, b: &Brep, op: BooleanOp, cx: &mut Cx<'_>) -> Result<Done<NoItems>, BooleanError>` | [boolean.rs:65](../../crates/scx-boolean/src/boolean.rs#L65) | The Boolean `op` of `a` and `b`, built in `a.edit()`: `a` is operand 0 and `b` operand 1 in the result's lineage (72 §5.4). |
-| `scx_boolean::boolean_all` | `fn boolean_all(first: &Brep, rest: &[&Brep], op: BooleanOp, cx: &mut Cx<'_>) -> Result<Done<NoItems>, BooleanError>` | [nary.rs:67](../../crates/scx-boolean/src/nary.rs#L67) | The Boolean `op` over `first` and `rest`, in the order given. |
-| `scx_boolean::boolean_given` | `fn boolean_given(a: &Brep, b: &Brep, op: BooleanOp, facts: &Incidences, cx: &mut Cx<'_>) -> Result<Done<NoItems>, BooleanError>` | [given.rs:133](../../crates/scx-boolean/src/given.rs#L133) | The Boolean `op` of `a` and `b` as `boolean`, with `facts` stated: the same body and changes when every fact is true, in less work where they hold. |
-| `scx_boolean::combine` | `fn combine(a: &Brep, b: &Brep, rule: &Rule<'_>, cx: &mut Cx<'_>) -> Result<Done<NoItems>, BooleanError>` | [boolean.rs:128](../../crates/scx-boolean/src/boolean.rs#L128) | The selection `rule` over the cells of `a` and `b`, built in `a.edit()` as `boolean` builds: the cells `rule` makes solid, bounded by the faces between solid and void cells, and the walls, laminas and sheets its `Faces` keep (BO25). |
-| `scx_boolean::face_section` | `fn face_section(body: &Brep, face: FaceId, by: &Surface, cx: &mut Cx<'_>) -> Result<Done<NoItems>, BooleanError>` | [section.rs:123](../../crates/scx-boolean/src/section.rs#L123) | The section of `face` of `body` by the surface `by`: the wire where the plane crosses the face and the points where it touches it, built as `section`'s sheet case over that face's pairs alone. |
-| `scx_boolean::imprint` | `fn imprint(target: &Brep, tool: &Brep, what: Imprint, cx: &mut Cx<'_>) -> Result<Done<NoItems>, BooleanError>` | [imprint_op.rs:48](../../crates/scx-boolean/src/imprint_op.rs#L48) | Imprints `tool` on `target`, built in `target.edit()`: operand 0 of the result's lineage is `target`, operand 1 is `tool`. |
-| `scx_boolean::imprint_curves` | `fn imprint_curves(body: &Brep, face: FaceId, curves: &[Cut], cx: &mut Cx<'_>) -> Result<Imprinted, BooleanError>` | [imprint_curves.rs:167](../../crates/scx-boolean/src/imprint_curves.rs#L167) | Curves `curves` imprinted on `face` of `body`, built in `body.edit()`. |
-| `scx_boolean::interference` | `fn interference(a: &Brep, b: &Brep, cx: &mut Cx<'_>) -> Result<Interference, BooleanError>` | [interference.rs:147](../../crates/scx-boolean/src/interference.rs#L147) | Whether solids `a` and `b` are apart, touching or overlapping, with the gap, the contacts or the depth (see the module note for the method). |
-| `scx_boolean::intersect` | `fn intersect(a: &Brep, b: &Brep, cx: &mut Cx<'_>) -> Result<Done<NoItems>, BooleanError>` | [intersect.rs:53](../../crates/scx-boolean/src/intersect.rs#L53) | The curves and points where `a` and `b` meet, as a wire body of `cx.doc`: stages 1 to 4 of `boolean`, the sections and operand edges lying on the other body as edges, isolated touches as lone vertices. |
-| `scx_boolean::merge` | `fn merge<'a>(operands: &[&'a Brep], cx: &mut Cx<'_>) -> Result<Merged<'a>, BooleanError>` | [merge.rs:135](../../crates/scx-boolean/src/merge.rs#L135) | The cellular merge of `operands` (BO12, 75 §7): stages 1 to 6 over all of them, the cells they cut space into labelled by the operands each lies in (bit `i` of its `Membership` for `operands[i]`). |
-| `scx_boolean::planar` | `fn planar(a: &Brep, b: &Brep, op: BooleanOp, cx: &mut Cx<'_>) -> Result<Done<NoItems>, BooleanError>` | [planar.rs:80](../../crates/scx-boolean/src/planar.rs#L80) | The Boolean `op` of the coplanar sheets `a` and `b`, as one sheet of planar faces built from a new draft: its faces lie in the plane of `a`'s first face (of `b`'s when `a` has none), front along that face's normal, each with exact pcurves. |
-| `scx_boolean::section` | `fn section(body: &Brep, by: &Surface, cx: &mut Cx<'_>) -> Result<Done<NoItems>, BooleanError>` | [section.rs:100](../../crates/scx-boolean/src/section.rs#L100) | The section of `body` by the surface `by`, built in `body.edit()` (75 §2.6): for a solid, the sheet where the plane meets its material, or the wire and points where it only touches it; for a sheet, the wire where the plane crosses its faces and the points where it touches them. |
-| `scx_boolean::split` | `fn split(body: &Brep, tool: &Tool<'_>, cx: &mut Cx<'_>) -> Result<Sides, BooleanError>` | [split.rs:165](../../crates/scx-boolean/src/split.rs#L165) | `body` split by `tool`, built in `body.edit()` (75 §2.6): the regions in front of the tool and behind it, in one body, the tool's pieces inside the body walls between them. |
-| `scx_boolean::split_faces` | `fn split_faces(body: &Brep, faces: &[FaceId], tools: &[Tool<'_>], cx: &mut Cx<'_>) -> Result<Done<NoItems>, BooleanError>` | [split_faces.rs:156](../../crates/scx-boolean/src/split_faces.rs#L156) | `faces` of `body` cut where `tools` cross them, in one pass, built in `body.edit()`. |
-| `scx_boolean::trim` | `fn trim(target: &Brep, tool: &Brep, keep: &[Point3], cx: &mut Cx<'_>) -> Result<Done<NoItems>, BooleanError>` | [trim.rs:89](../../crates/scx-boolean/src/trim.rs#L89) | `target` trimmed by `tool`, built in `target.edit()`: the target cut where the tool crosses it, keeping the regions the points in `keep` pick (module docs). |
-| `scx_boolean::trim_by_dropped_curves` | `fn trim_by_dropped_curves<C: AsRef<[Cut]>>(body: &Brep, chains: &[C], keep: &[Point3], cx: &mut Cx<'_>) -> Result<Done<NoItems>, BooleanError>` | [trim_dropped.rs:131](../../crates/scx-boolean/src/trim_dropped.rs#L131) | `body` cut along `chains` dropped square onto its faces, keeping the regions the points in `keep` pick (module docs). |
+| `scx_boolean::boolean` | `fn boolean(a: &Brep, b: &Brep, op: BooleanOp, cx: &mut Cx<'_>) -> Result<Done<NoItems>, BooleanError>` | [boolean.rs](../../crates/scx-boolean/src/boolean.rs) | The Boolean `op` of `a` and `b`, built in `a.edit()`: `a` is operand 0 and `b` operand 1 in the result's lineage (72 §5.4). |
+| `scx_boolean::boolean_all` | `fn boolean_all(first: &Brep, rest: &[&Brep], op: BooleanOp, cx: &mut Cx<'_>) -> Result<Done<NoItems>, BooleanError>` | [nary.rs](../../crates/scx-boolean/src/nary.rs) | The Boolean `op` over `first` and `rest`, in the order given. |
+| `scx_boolean::boolean_given` | `fn boolean_given(a: &Brep, b: &Brep, op: BooleanOp, facts: &Incidences, cx: &mut Cx<'_>) -> Result<Done<NoItems>, BooleanError>` | [given.rs](../../crates/scx-boolean/src/given.rs) | The Boolean `op` of `a` and `b` as `boolean`, with `facts` stated: the same body and changes when every fact is true, in less work where they hold. |
+| `scx_boolean::combine` | `fn combine(a: &Brep, b: &Brep, rule: &Rule<'_>, cx: &mut Cx<'_>) -> Result<Done<NoItems>, BooleanError>` | [boolean.rs](../../crates/scx-boolean/src/boolean.rs) | The selection `rule` over the cells of `a` and `b`, built in `a.edit()` as `boolean` builds: the cells `rule` makes solid, bounded by the faces between solid and void cells, and the walls, laminas and sheets its `Faces` keep (BO25). |
+| `scx_boolean::face_section` | `fn face_section(body: &Brep, face: FaceId, by: &Surface, cx: &mut Cx<'_>) -> Result<Done<NoItems>, BooleanError>` | [section.rs](../../crates/scx-boolean/src/section.rs) | The section of `face` of `body` by the surface `by`: the wire where the plane crosses the face and the points where it touches it, built as `section`'s sheet case over that face's pairs alone. |
+| `scx_boolean::imprint` | `fn imprint(target: &Brep, tool: &Brep, what: Imprint, cx: &mut Cx<'_>) -> Result<Done<NoItems>, BooleanError>` | [imprint_op.rs](../../crates/scx-boolean/src/imprint_op.rs) | Imprints `tool` on `target`, built in `target.edit()`: operand 0 of the result's lineage is `target`, operand 1 is `tool`. |
+| `scx_boolean::imprint_curves` | `fn imprint_curves(body: &Brep, face: FaceId, curves: &[Cut], cx: &mut Cx<'_>) -> Result<Imprinted, BooleanError>` | [imprint_curves.rs](../../crates/scx-boolean/src/imprint_curves.rs) | Curves `curves` imprinted on `face` of `body`, built in `body.edit()`. |
+| `scx_boolean::interference` | `fn interference(a: &Brep, b: &Brep, cx: &mut Cx<'_>) -> Result<Interference, BooleanError>` | [interference.rs](../../crates/scx-boolean/src/interference.rs) | Whether solids `a` and `b` are apart, touching or overlapping, with the gap, the contacts or the depth (see the module note for the method). |
+| `scx_boolean::intersect` | `fn intersect(a: &Brep, b: &Brep, cx: &mut Cx<'_>) -> Result<Done<NoItems>, BooleanError>` | [intersect.rs](../../crates/scx-boolean/src/intersect.rs) | The curves and points where `a` and `b` meet, as a wire body of `cx.doc`: stages 1 to 4 of `boolean`, the sections and operand edges lying on the other body as edges, isolated touches as lone vertices. |
+| `scx_boolean::merge` | `fn merge<'a>(operands: &[&'a Brep], cx: &mut Cx<'_>) -> Result<Merged<'a>, BooleanError>` | [merge.rs](../../crates/scx-boolean/src/merge.rs) | The cellular merge of `operands` (BO12, 75 §7): stages 1 to 6 over all of them, the cells they cut space into labelled by the operands each lies in (bit `i` of its `Membership` for `operands[i]`). |
+| `scx_boolean::planar` | `fn planar(a: &Brep, b: &Brep, op: BooleanOp, cx: &mut Cx<'_>) -> Result<Done<NoItems>, BooleanError>` | [planar.rs](../../crates/scx-boolean/src/planar.rs) | The Boolean `op` of the coplanar sheets `a` and `b`, as one sheet of planar faces built from a new draft: its faces lie in the plane of `a`'s first face (of `b`'s when `a` has none), front along that face's normal, each with exact pcurves. |
+| `scx_boolean::section` | `fn section(body: &Brep, by: &Surface, cx: &mut Cx<'_>) -> Result<Done<NoItems>, BooleanError>` | [section.rs](../../crates/scx-boolean/src/section.rs) | The section of `body` by the surface `by`, built in `body.edit()` (75 §2.6): for a solid, the sheet where the plane meets its material, or the wire and points where it only touches it; for a sheet, the wire where the plane crosses its faces and the points where it touches them. |
+| `scx_boolean::split` | `fn split(body: &Brep, tool: &Tool<'_>, cx: &mut Cx<'_>) -> Result<Sides, BooleanError>` | [split.rs](../../crates/scx-boolean/src/split.rs) | `body` split by `tool`, built in `body.edit()` (75 §2.6): the regions in front of the tool and behind it, in one body, the tool's pieces inside the body walls between them. |
+| `scx_boolean::split_faces` | `fn split_faces(body: &Brep, faces: &[FaceId], tools: &[Tool<'_>], cx: &mut Cx<'_>) -> Result<Done<NoItems>, BooleanError>` | [split_faces.rs](../../crates/scx-boolean/src/split_faces.rs) | `faces` of `body` cut where `tools` cross them, in one pass, built in `body.edit()`. |
+| `scx_boolean::trim` | `fn trim(target: &Brep, tool: &Brep, keep: &[Point3], cx: &mut Cx<'_>) -> Result<Done<NoItems>, BooleanError>` | [trim.rs](../../crates/scx-boolean/src/trim.rs) | `target` trimmed by `tool`, built in `target.edit()`: the target cut where the tool crosses it, keeping the regions the points in `keep` pick (module docs). |
+| `scx_boolean::trim_by_dropped_curves` | `fn trim_by_dropped_curves<C: AsRef<[Cut]>>(body: &Brep, chains: &[C], keep: &[Point3], cx: &mut Cx<'_>) -> Result<Done<NoItems>, BooleanError>` | [trim_dropped.rs](../../crates/scx-boolean/src/trim_dropped.rs) | `body` cut along `chains` dropped square onto its faces, keeping the regions the points in `keep` pick (module docs). |
 
 ### Types
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_boolean::BooleanDefect` | `enum BooleanDefect` | [error.rs:240](../../crates/scx-boolean/src/error.rs#L240) | The method's own failure on valid operands. |
-| `scx_boolean::BooleanOp` | `enum BooleanOp` | [boolean.rs:22](../../crates/scx-boolean/src/boolean.rs#L22) | Which Boolean. |
-| `scx_boolean::BooleanRefusal` | `enum BooleanRefusal` | [error.rs:49](../../crates/scx-boolean/src/error.rs#L49) | Why the operands were refused. Each is checkable before the call. |
-| `scx_boolean::BooleanUnsupported` | `enum BooleanUnsupported` | [error.rs:127](../../crates/scx-boolean/src/error.rs#L127) | What this method does not answer yet. |
-| `scx_boolean::Cells` | `struct Cells` | [merge.rs:90](../../crates/scx-boolean/src/merge.rs#L90) | The cells of a merge as a body: every cell in an operand a region of its own, the faces between cells kept (walls between two solid cells), with each region's cell. |
-| `scx_boolean::Contact` | `enum Contact` | [interference.rs:93](../../crates/scx-boolean/src/interference.rs#L93) | One place two touching solids meet. |
-| `scx_boolean::Cut` | `struct Cut` | [imprint_curves.rs:42](../../crates/scx-boolean/src/imprint_curves.rs#L42) | A curve to imprint on a face, with the part of it that counts. |
-| `Cut::whole` | `const fn whole(curve: Curve) -> Self` | [imprint_curves.rs:51](../../crates/scx-boolean/src/imprint_curves.rs#L51) | The curve over all of it: a line is cut where the face ends, a circle is a whole circle. |
-| `Cut::over` | `const fn over(curve: Curve, interval: Extent1d) -> Self` | [imprint_curves.rs:61](../../crates/scx-boolean/src/imprint_curves.rs#L61) | The curve over `interval` of its parameter (a curve of a projection, say): each end of it inside the face must meet the face's boundary or another curve. |
-| `Cut::curve` | `const fn curve(&self) -> &Curve` | [imprint_curves.rs:70](../../crates/scx-boolean/src/imprint_curves.rs#L70) | The curve. |
-| `Cut::interval` | `const fn interval(&self) -> Option<Extent1d>` | [imprint_curves.rs:76](../../crates/scx-boolean/src/imprint_curves.rs#L76) | The part of the curve that counts, `None` for all of it. |
-| `scx_boolean::CutRefusal` | `enum CutRefusal` | [imprint_curves.rs:103](../../crates/scx-boolean/src/imprint_curves.rs#L103) | Why curves were refused for a face. |
-| `scx_boolean::CutRegion` | `struct CutRegion` | [imprint_curves.rs:83](../../crates/scx-boolean/src/imprint_curves.rs#L83) | A region the curves bound: a face of the imprinted body, and a point inside it. |
-| `scx_boolean::CutUnsupported` | `enum CutUnsupported` | [imprint_curves.rs:123](../../crates/scx-boolean/src/imprint_curves.rs#L123) | Why a curve is not imprinted yet. |
-| `scx_boolean::DroppedRefusal` | `enum DroppedRefusal` | [trim_dropped.rs:62](../../crates/scx-boolean/src/trim_dropped.rs#L62) | Why dropped curves are refused. |
-| `scx_boolean::DroppedUnsupported` | `enum DroppedUnsupported` | [trim_dropped.rs:86](../../crates/scx-boolean/src/trim_dropped.rs#L86) | What dropped curves do not answer yet. |
-| `scx_boolean::Faces` | `enum Faces<'r>` | [cells.rs:98](../../crates/scx-boolean/src/cells.rs#L98) | The faces a selection keeps beyond its boundary (the faces between a solid and a void cell, which every selection keeps). |
-| `scx_boolean::Fact` | `enum Fact` | [given.rs:60](../../crates/scx-boolean/src/given.rs#L60) | An incidence of the two operands a caller states. |
-| `scx_boolean::Imprint` | `enum Imprint` | [imprint_op.rs:23](../../crates/scx-boolean/src/imprint_op.rs#L23) | What an `imprint` writes into the target. |
-| `scx_boolean::Imprinted` | `struct Imprinted` | [imprint_curves.rs:93](../../crates/scx-boolean/src/imprint_curves.rs#L93) | The imprinted body and the regions the curves bound. |
-| `scx_boolean::Incidences` | `struct Incidences` | [given.rs:99](../../crates/scx-boolean/src/given.rs#L99) | The facts a caller states for `boolean_given`, each once, in order. |
-| `Incidences::NONE` | `const NONE: Self` | [given.rs:103](../../crates/scx-boolean/src/given.rs#L103) | No facts: `boolean_given` is then `boolean`. |
-| `Incidences::facts` | `fn facts(&self) -> &[Fact]` | [given.rs:107](../../crates/scx-boolean/src/given.rs#L107) | The facts, sorted, each once. |
-| `scx_boolean::Interference` | `enum Interference` | [interference.rs:70](../../crates/scx-boolean/src/interference.rs#L70) | How two solids meet. |
-| `scx_boolean::InterferenceRefusal` | `enum InterferenceRefusal` | [interference.rs:105](../../crates/scx-boolean/src/interference.rs#L105) | Why an interference is refused. |
-| `scx_boolean::InterferenceUnsupported` | `enum InterferenceUnsupported` | [interference.rs:114](../../crates/scx-boolean/src/interference.rs#L114) | What an interference does not answer yet. |
-| `scx_boolean::Membership` | `struct Membership` | [cells.rs:46](../../crates/scx-boolean/src/cells.rs#L46) | The operands a cell lies in: bit `i` is operand `i` (`a` is 0, `b` is 1). |
-| `Membership::NONE` | `const NONE: Self` | [cells.rs:50](../../crates/scx-boolean/src/cells.rs#L50) | In no operand: the void round them all. |
-| `Membership::A` | `const A: Self` | [cells.rs:52](../../crates/scx-boolean/src/cells.rs#L52) | In `a` only. |
-| `Membership::B` | `const B: Self` | [cells.rs:54](../../crates/scx-boolean/src/cells.rs#L54) | In `b` only. |
-| `Membership::BOTH` | `const BOTH: Self` | [cells.rs:56](../../crates/scx-boolean/src/cells.rs#L56) | In both. |
-| `Membership::of` | `const fn of(i: usize) -> Option<Self>` | [cells.rs:60](../../crates/scx-boolean/src/cells.rs#L60) | The cell of operand `i` alone, or `None` past the 64 operands a membership holds. |
-| `Membership::contains` | `const fn contains(self, i: usize) -> bool` | [cells.rs:66](../../crates/scx-boolean/src/cells.rs#L66) | Whether the cell lies in operand `i`. |
-| `Membership::union` | `const fn union(self, other: Self) -> Self` | [cells.rs:72](../../crates/scx-boolean/src/cells.rs#L72) | The cell in every operand either is in. |
-| `Membership::intersection` | `const fn intersection(self, other: Self) -> Self` | [cells.rs:78](../../crates/scx-boolean/src/cells.rs#L78) | The operands both are in. |
-| `Membership::bits` | `const fn bits(self) -> u64` | [cells.rs:84](../../crates/scx-boolean/src/cells.rs#L84) | The operands, as bits. |
-| `Membership::from_bits` | `const fn from_bits(bits: u64) -> Self` | [cells.rs:90](../../crates/scx-boolean/src/cells.rs#L90) | The membership of these bits. |
-| `scx_boolean::Merged` | `struct Merged<'a>` | [merge.rs:60](../../crates/scx-boolean/src/merge.rs#L60) | The cellular merge of a list of operands: their cells, ready for any number of selections (`select`), each of which builds its result from the merge's stages without redoing them. |
-| `Merged::operands` | `const fn operands(&self) -> usize` | [merge.rs:228](../../crates/scx-boolean/src/merge.rs#L228) | How many operands were merged. |
-| `Merged::work` | `const fn work(&self) -> u64` | [merge.rs:234](../../crates/scx-boolean/src/merge.rs#L234) | The work the merge spent (charged again to each selection). |
-| `Merged::select` | `fn select(&self, rule: &Rule<'_>, cx: &mut Cx<'_>) -> Result<Done<NoItems>, BooleanError>` | [merge.rs:248](../../crates/scx-boolean/src/merge.rs#L248) | The selection `rule` over the merge's cells, built in operand 0's edit: the cells `rule` makes solid, bounded by the faces between solid and void cells, and the faces its `Faces` keep beyond them, as `combine` builds for two operands. |
-| `Merged::cells` | `fn cells(&self, cx: &mut Cx<'_>) -> Result<Cells, BooleanError>` | [merge.rs:271](../../crates/scx-boolean/src/merge.rs#L271) | The merge's cells as a body (`Cells`): every cell in an operand its own region, labelled with its membership. |
-| `scx_boolean::NoItems` | `enum NoItems` | [boolean.rs:33](../../crates/scx-boolean/src/boolean.rs#L33) | A Boolean has no items to skip: it finishes whole or fails. |
-| `scx_boolean::Rule` | `struct Rule<'r>` | [cells.rs:125](../../crates/scx-boolean/src/cells.rs#L125) | A selection over the cells of two operands. |
-| `Rule::of` | `const fn of(op: BooleanOp) -> Self` | [cells.rs:156](../../crates/scx-boolean/src/cells.rs#L156) | The regularised Boolean: union keeps a cell in either operand, intersection one in both, subtraction one in `a` only. |
-| `Rule::with` | `const fn with(op: BooleanOp, faces: Faces<'static>) -> Self` | [cells.rs:162](../../crates/scx-boolean/src/cells.rs#L162) | The Boolean's cells with `faces` kept. |
-| `scx_boolean::SectionRefusal` | `enum SectionRefusal` | [section.rs:70](../../crates/scx-boolean/src/section.rs#L70) | Why a section is refused. |
-| `scx_boolean::SectionUnsupported` | `enum SectionUnsupported` | [section.rs:50](../../crates/scx-boolean/src/section.rs#L50) | Why a section is not answered yet. |
-| `scx_boolean::Sides` | `struct Sides` | [split.rs:58](../../crates/scx-boolean/src/split.rs#L58) | A body split in two: one body holding both sides, each side's regions listed. |
-| `scx_boolean::Source` | `struct Source` | [trim_dropped.rs:52](../../crates/scx-boolean/src/trim_dropped.rs#L52) | One curve of the input: chain `chain`, curve `curve` of it, both by index. |
-| `scx_boolean::SplitRefusal` | `enum SplitRefusal` | [split.rs:71](../../crates/scx-boolean/src/split.rs#L71) | Why a split is refused. |
-| `scx_boolean::SplitUnsupported` | `enum SplitUnsupported` | [split.rs:118](../../crates/scx-boolean/src/split.rs#L118) | Why a split is not answered yet. |
-| `scx_boolean::Tool` | `enum Tool<'a>` | [split.rs:42](../../crates/scx-boolean/src/split.rs#L42) | What a body is cut by. |
-| `scx_boolean::TrimRefusal` | `enum TrimRefusal` | [trim.rs:43](../../crates/scx-boolean/src/trim.rs#L43) | Why a trim is refused. |
+| `scx_boolean::BooleanDefect` | `enum BooleanDefect` | [error.rs](../../crates/scx-boolean/src/error.rs) | The method's own failure on valid operands. |
+| `scx_boolean::BooleanOp` | `enum BooleanOp` | [boolean.rs](../../crates/scx-boolean/src/boolean.rs) | Which Boolean. |
+| `scx_boolean::BooleanRefusal` | `enum BooleanRefusal` | [error.rs](../../crates/scx-boolean/src/error.rs) | Why the operands were refused. Each is checkable before the call. |
+| `scx_boolean::BooleanUnsupported` | `enum BooleanUnsupported` | [error.rs](../../crates/scx-boolean/src/error.rs) | What this method does not answer yet. |
+| `scx_boolean::Cells` | `struct Cells` | [merge.rs](../../crates/scx-boolean/src/merge.rs) | The cells of a merge as a body: every cell in an operand a region of its own, the faces between cells kept (walls between two solid cells), with each region's cell. |
+| `scx_boolean::Contact` | `enum Contact` | [interference.rs](../../crates/scx-boolean/src/interference.rs) | One place two touching solids meet. |
+| `scx_boolean::Cut` | `struct Cut` | [imprint_curves.rs](../../crates/scx-boolean/src/imprint_curves.rs) | A curve to imprint on a face, with the part of it that counts. |
+| `Cut::whole` | `const fn whole(curve: Curve) -> Self` | [imprint_curves.rs](../../crates/scx-boolean/src/imprint_curves.rs) | The curve over all of it: a line is cut where the face ends, a circle is a whole circle. |
+| `Cut::over` | `const fn over(curve: Curve, interval: Extent1d) -> Self` | [imprint_curves.rs](../../crates/scx-boolean/src/imprint_curves.rs) | The curve over `interval` of its parameter (a curve of a projection, say): each end of it inside the face must meet the face's boundary or another curve. |
+| `Cut::curve` | `const fn curve(&self) -> &Curve` | [imprint_curves.rs](../../crates/scx-boolean/src/imprint_curves.rs) | The curve. |
+| `Cut::interval` | `const fn interval(&self) -> Option<Extent1d>` | [imprint_curves.rs](../../crates/scx-boolean/src/imprint_curves.rs) | The part of the curve that counts, `None` for all of it. |
+| `scx_boolean::CutRefusal` | `enum CutRefusal` | [imprint_curves.rs](../../crates/scx-boolean/src/imprint_curves.rs) | Why curves were refused for a face. |
+| `scx_boolean::CutRegion` | `struct CutRegion` | [imprint_curves.rs](../../crates/scx-boolean/src/imprint_curves.rs) | A region the curves bound: a face of the imprinted body, and a point inside it. |
+| `scx_boolean::CutUnsupported` | `enum CutUnsupported` | [imprint_curves.rs](../../crates/scx-boolean/src/imprint_curves.rs) | Why a curve is not imprinted yet. |
+| `scx_boolean::DroppedRefusal` | `enum DroppedRefusal` | [trim_dropped.rs](../../crates/scx-boolean/src/trim_dropped.rs) | Why dropped curves are refused. |
+| `scx_boolean::DroppedUnsupported` | `enum DroppedUnsupported` | [trim_dropped.rs](../../crates/scx-boolean/src/trim_dropped.rs) | What dropped curves do not answer yet. |
+| `scx_boolean::Faces` | `enum Faces<'r>` | [cells.rs](../../crates/scx-boolean/src/cells.rs) | The faces a selection keeps beyond its boundary (the faces between a solid and a void cell, which every selection keeps). |
+| `scx_boolean::Fact` | `enum Fact` | [given.rs](../../crates/scx-boolean/src/given.rs) | An incidence of the two operands a caller states. |
+| `scx_boolean::Imprint` | `enum Imprint` | [imprint_op.rs](../../crates/scx-boolean/src/imprint_op.rs) | What an `imprint` writes into the target. |
+| `scx_boolean::Imprinted` | `struct Imprinted` | [imprint_curves.rs](../../crates/scx-boolean/src/imprint_curves.rs) | The imprinted body and the regions the curves bound. |
+| `scx_boolean::Incidences` | `struct Incidences` | [given.rs](../../crates/scx-boolean/src/given.rs) | The facts a caller states for `boolean_given`, each once, in order. |
+| `Incidences::NONE` | `const NONE: Self` | [given.rs](../../crates/scx-boolean/src/given.rs) | No facts: `boolean_given` is then `boolean`. |
+| `Incidences::facts` | `fn facts(&self) -> &[Fact]` | [given.rs](../../crates/scx-boolean/src/given.rs) | The facts, sorted, each once. |
+| `scx_boolean::Interference` | `enum Interference` | [interference.rs](../../crates/scx-boolean/src/interference.rs) | How two solids meet. |
+| `scx_boolean::InterferenceRefusal` | `enum InterferenceRefusal` | [interference.rs](../../crates/scx-boolean/src/interference.rs) | Why an interference is refused. |
+| `scx_boolean::InterferenceUnsupported` | `enum InterferenceUnsupported` | [interference.rs](../../crates/scx-boolean/src/interference.rs) | What an interference does not answer yet. |
+| `scx_boolean::Membership` | `struct Membership` | [cells.rs](../../crates/scx-boolean/src/cells.rs) | The operands a cell lies in: bit `i` is operand `i` (`a` is 0, `b` is 1). |
+| `Membership::NONE` | `const NONE: Self` | [cells.rs](../../crates/scx-boolean/src/cells.rs) | In no operand: the void round them all. |
+| `Membership::A` | `const A: Self` | [cells.rs](../../crates/scx-boolean/src/cells.rs) | In `a` only. |
+| `Membership::B` | `const B: Self` | [cells.rs](../../crates/scx-boolean/src/cells.rs) | In `b` only. |
+| `Membership::BOTH` | `const BOTH: Self` | [cells.rs](../../crates/scx-boolean/src/cells.rs) | In both. |
+| `Membership::of` | `const fn of(i: usize) -> Option<Self>` | [cells.rs](../../crates/scx-boolean/src/cells.rs) | The cell of operand `i` alone, or `None` past the 64 operands a membership holds. |
+| `Membership::contains` | `const fn contains(self, i: usize) -> bool` | [cells.rs](../../crates/scx-boolean/src/cells.rs) | Whether the cell lies in operand `i`. |
+| `Membership::union` | `const fn union(self, other: Self) -> Self` | [cells.rs](../../crates/scx-boolean/src/cells.rs) | The cell in every operand either is in. |
+| `Membership::intersection` | `const fn intersection(self, other: Self) -> Self` | [cells.rs](../../crates/scx-boolean/src/cells.rs) | The operands both are in. |
+| `Membership::bits` | `const fn bits(self) -> u64` | [cells.rs](../../crates/scx-boolean/src/cells.rs) | The operands, as bits. |
+| `Membership::from_bits` | `const fn from_bits(bits: u64) -> Self` | [cells.rs](../../crates/scx-boolean/src/cells.rs) | The membership of these bits. |
+| `scx_boolean::Merged` | `struct Merged<'a>` | [merge.rs](../../crates/scx-boolean/src/merge.rs) | The cellular merge of a list of operands: their cells, ready for any number of selections (`select`), each of which builds its result from the merge's stages without redoing them. |
+| `Merged::operands` | `const fn operands(&self) -> usize` | [merge.rs](../../crates/scx-boolean/src/merge.rs) | How many operands were merged. |
+| `Merged::work` | `const fn work(&self) -> u64` | [merge.rs](../../crates/scx-boolean/src/merge.rs) | The work the merge spent (charged again to each selection). |
+| `Merged::select` | `fn select(&self, rule: &Rule<'_>, cx: &mut Cx<'_>) -> Result<Done<NoItems>, BooleanError>` | [merge.rs](../../crates/scx-boolean/src/merge.rs) | The selection `rule` over the merge's cells, built in operand 0's edit: the cells `rule` makes solid, bounded by the faces between solid and void cells, and the faces its `Faces` keep beyond them, as `combine` builds for two operands. |
+| `Merged::cells` | `fn cells(&self, cx: &mut Cx<'_>) -> Result<Cells, BooleanError>` | [merge.rs](../../crates/scx-boolean/src/merge.rs) | The merge's cells as a body (`Cells`): every cell in an operand its own region, labelled with its membership. |
+| `scx_boolean::NoItems` | `enum NoItems` | [boolean.rs](../../crates/scx-boolean/src/boolean.rs) | A Boolean has no items to skip: it finishes whole or fails. |
+| `scx_boolean::Rule` | `struct Rule<'r>` | [cells.rs](../../crates/scx-boolean/src/cells.rs) | A selection over the cells of two operands. |
+| `Rule::of` | `const fn of(op: BooleanOp) -> Self` | [cells.rs](../../crates/scx-boolean/src/cells.rs) | The regularised Boolean: union keeps a cell in either operand, intersection one in both, subtraction one in `a` only. |
+| `Rule::with` | `const fn with(op: BooleanOp, faces: Faces<'static>) -> Self` | [cells.rs](../../crates/scx-boolean/src/cells.rs) | The Boolean's cells with `faces` kept. |
+| `scx_boolean::SectionRefusal` | `enum SectionRefusal` | [section.rs](../../crates/scx-boolean/src/section.rs) | Why a section is refused. |
+| `scx_boolean::SectionUnsupported` | `enum SectionUnsupported` | [section.rs](../../crates/scx-boolean/src/section.rs) | Why a section is not answered yet. |
+| `scx_boolean::Sides` | `struct Sides` | [split.rs](../../crates/scx-boolean/src/split.rs) | A body split in two: one body holding both sides, each side's regions listed. |
+| `scx_boolean::Source` | `struct Source` | [trim_dropped.rs](../../crates/scx-boolean/src/trim_dropped.rs) | One curve of the input: chain `chain`, curve `curve` of it, both by index. |
+| `scx_boolean::SplitRefusal` | `enum SplitRefusal` | [split.rs](../../crates/scx-boolean/src/split.rs) | Why a split is refused. |
+| `scx_boolean::SplitUnsupported` | `enum SplitUnsupported` | [split.rs](../../crates/scx-boolean/src/split.rs) | Why a split is not answered yet. |
+| `scx_boolean::Tool` | `enum Tool<'a>` | [split.rs](../../crates/scx-boolean/src/split.rs) | What a body is cut by. |
+| `scx_boolean::TrimRefusal` | `enum TrimRefusal` | [trim.rs](../../crates/scx-boolean/src/trim.rs) | Why a trim is refused. |
 
 ### Errors
 
 | Item | Signature | Source | Description |
 |---|---|---|---|
-| `scx_boolean::BooleanError` | `enum BooleanError` | [error.rs:30](../../crates/scx-boolean/src/error.rs#L30) | Why a Boolean did not finish. |
-| `BooleanError::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs:414](../../crates/scx-boolean/src/error.rs#L414) | The kind. |
-| `BooleanError::name` | `const fn name(&self) -> &'static str` | [error.rs:426](../../crates/scx-boolean/src/error.rs#L426) | A stable name. |
+| `scx_boolean::BooleanError` | `enum BooleanError` | [error.rs](../../crates/scx-boolean/src/error.rs) | Why a Boolean did not finish. |
+| `BooleanError::kind` | `const fn kind(&self) -> ErrorKind` | [error.rs](../../crates/scx-boolean/src/error.rs) | The kind. |
+| `BooleanError::name` | `const fn name(&self) -> &'static str` | [error.rs](../../crates/scx-boolean/src/error.rs) | A stable name. |
 
 ### Re-exports
 
@@ -101,55 +101,55 @@ Names a `pub use` makes public at a path other than where they are defined.
 
 | Public path | Defined at | Source | `use` line |
 |---|---|---|---|
-| `scx_boolean::BooleanDefect` | `BooleanDefect` | [error.rs:240](../../crates/scx-boolean/src/error.rs#L240) | [lib.rs:76](../../crates/scx-boolean/src/lib.rs#L76) |
-| `scx_boolean::BooleanError` | `BooleanError` | [error.rs:30](../../crates/scx-boolean/src/error.rs#L30) | [lib.rs:76](../../crates/scx-boolean/src/lib.rs#L76) |
-| `scx_boolean::BooleanOp` | `BooleanOp` | [boolean.rs:22](../../crates/scx-boolean/src/boolean.rs#L22) | [lib.rs:74](../../crates/scx-boolean/src/lib.rs#L74) |
-| `scx_boolean::BooleanRefusal` | `BooleanRefusal` | [error.rs:49](../../crates/scx-boolean/src/error.rs#L49) | [lib.rs:76](../../crates/scx-boolean/src/lib.rs#L76) |
-| `scx_boolean::BooleanUnsupported` | `BooleanUnsupported` | [error.rs:127](../../crates/scx-boolean/src/error.rs#L127) | [lib.rs:76](../../crates/scx-boolean/src/lib.rs#L76) |
-| `scx_boolean::Cells` | `Cells` | [merge.rs:90](../../crates/scx-boolean/src/merge.rs#L90) | [lib.rs:84](../../crates/scx-boolean/src/lib.rs#L84) |
-| `scx_boolean::Contact` | `Contact` | [interference.rs:93](../../crates/scx-boolean/src/interference.rs#L93) | [lib.rs:80](../../crates/scx-boolean/src/lib.rs#L80) |
-| `scx_boolean::Cut` | `Cut` | [imprint_curves.rs:42](../../crates/scx-boolean/src/imprint_curves.rs#L42) | [lib.rs:78](../../crates/scx-boolean/src/lib.rs#L78) |
-| `scx_boolean::CutRefusal` | `CutRefusal` | [imprint_curves.rs:103](../../crates/scx-boolean/src/imprint_curves.rs#L103) | [lib.rs:78](../../crates/scx-boolean/src/lib.rs#L78) |
-| `scx_boolean::CutRegion` | `CutRegion` | [imprint_curves.rs:83](../../crates/scx-boolean/src/imprint_curves.rs#L83) | [lib.rs:78](../../crates/scx-boolean/src/lib.rs#L78) |
-| `scx_boolean::CutUnsupported` | `CutUnsupported` | [imprint_curves.rs:123](../../crates/scx-boolean/src/imprint_curves.rs#L123) | [lib.rs:78](../../crates/scx-boolean/src/lib.rs#L78) |
-| `scx_boolean::DroppedRefusal` | `DroppedRefusal` | [trim_dropped.rs:62](../../crates/scx-boolean/src/trim_dropped.rs#L62) | [lib.rs:91](../../crates/scx-boolean/src/lib.rs#L91) |
-| `scx_boolean::DroppedUnsupported` | `DroppedUnsupported` | [trim_dropped.rs:86](../../crates/scx-boolean/src/trim_dropped.rs#L86) | [lib.rs:91](../../crates/scx-boolean/src/lib.rs#L91) |
-| `scx_boolean::Faces` | `Faces` | [cells.rs:98](../../crates/scx-boolean/src/cells.rs#L98) | [lib.rs:75](../../crates/scx-boolean/src/lib.rs#L75) |
-| `scx_boolean::Fact` | `Fact` | [given.rs:60](../../crates/scx-boolean/src/given.rs#L60) | [lib.rs:77](../../crates/scx-boolean/src/lib.rs#L77) |
-| `scx_boolean::Imprint` | `Imprint` | [imprint_op.rs:23](../../crates/scx-boolean/src/imprint_op.rs#L23) | [lib.rs:79](../../crates/scx-boolean/src/lib.rs#L79) |
-| `scx_boolean::Imprinted` | `Imprinted` | [imprint_curves.rs:93](../../crates/scx-boolean/src/imprint_curves.rs#L93) | [lib.rs:78](../../crates/scx-boolean/src/lib.rs#L78) |
-| `scx_boolean::Incidences` | `Incidences` | [given.rs:99](../../crates/scx-boolean/src/given.rs#L99) | [lib.rs:77](../../crates/scx-boolean/src/lib.rs#L77) |
-| `scx_boolean::Interference` | `Interference` | [interference.rs:70](../../crates/scx-boolean/src/interference.rs#L70) | [lib.rs:80](../../crates/scx-boolean/src/lib.rs#L80) |
-| `scx_boolean::InterferenceRefusal` | `InterferenceRefusal` | [interference.rs:105](../../crates/scx-boolean/src/interference.rs#L105) | [lib.rs:80](../../crates/scx-boolean/src/lib.rs#L80) |
-| `scx_boolean::InterferenceUnsupported` | `InterferenceUnsupported` | [interference.rs:114](../../crates/scx-boolean/src/interference.rs#L114) | [lib.rs:80](../../crates/scx-boolean/src/lib.rs#L80) |
-| `scx_boolean::Membership` | `Membership` | [cells.rs:46](../../crates/scx-boolean/src/cells.rs#L46) | [lib.rs:75](../../crates/scx-boolean/src/lib.rs#L75) |
-| `scx_boolean::Merged` | `Merged` | [merge.rs:60](../../crates/scx-boolean/src/merge.rs#L60) | [lib.rs:84](../../crates/scx-boolean/src/lib.rs#L84) |
-| `scx_boolean::NoItems` | `NoItems` | [boolean.rs:33](../../crates/scx-boolean/src/boolean.rs#L33) | [lib.rs:74](../../crates/scx-boolean/src/lib.rs#L74) |
-| `scx_boolean::Rule` | `Rule` | [cells.rs:125](../../crates/scx-boolean/src/cells.rs#L125) | [lib.rs:75](../../crates/scx-boolean/src/lib.rs#L75) |
-| `scx_boolean::SectionRefusal` | `SectionRefusal` | [section.rs:70](../../crates/scx-boolean/src/section.rs#L70) | [lib.rs:87](../../crates/scx-boolean/src/lib.rs#L87) |
-| `scx_boolean::SectionUnsupported` | `SectionUnsupported` | [section.rs:50](../../crates/scx-boolean/src/section.rs#L50) | [lib.rs:87](../../crates/scx-boolean/src/lib.rs#L87) |
-| `scx_boolean::Sides` | `Sides` | [split.rs:58](../../crates/scx-boolean/src/split.rs#L58) | [lib.rs:88](../../crates/scx-boolean/src/lib.rs#L88) |
-| `scx_boolean::Source` | `Source` | [trim_dropped.rs:52](../../crates/scx-boolean/src/trim_dropped.rs#L52) | [lib.rs:91](../../crates/scx-boolean/src/lib.rs#L91) |
-| `scx_boolean::SplitRefusal` | `SplitRefusal` | [split.rs:71](../../crates/scx-boolean/src/split.rs#L71) | [lib.rs:88](../../crates/scx-boolean/src/lib.rs#L88) |
-| `scx_boolean::SplitUnsupported` | `SplitUnsupported` | [split.rs:118](../../crates/scx-boolean/src/split.rs#L118) | [lib.rs:88](../../crates/scx-boolean/src/lib.rs#L88) |
-| `scx_boolean::Tool` | `Tool` | [split.rs:42](../../crates/scx-boolean/src/split.rs#L42) | [lib.rs:88](../../crates/scx-boolean/src/lib.rs#L88) |
-| `scx_boolean::TrimRefusal` | `TrimRefusal` | [trim.rs:43](../../crates/scx-boolean/src/trim.rs#L43) | [lib.rs:90](../../crates/scx-boolean/src/lib.rs#L90) |
-| `scx_boolean::boolean` | `boolean` | [boolean.rs:65](../../crates/scx-boolean/src/boolean.rs#L65) | [lib.rs:74](../../crates/scx-boolean/src/lib.rs#L74) |
-| `scx_boolean::boolean_all` | `boolean_all` | [nary.rs:67](../../crates/scx-boolean/src/nary.rs#L67) | [lib.rs:85](../../crates/scx-boolean/src/lib.rs#L85) |
-| `scx_boolean::boolean_given` | `boolean_given` | [given.rs:133](../../crates/scx-boolean/src/given.rs#L133) | [lib.rs:77](../../crates/scx-boolean/src/lib.rs#L77) |
-| `scx_boolean::combine` | `combine` | [boolean.rs:128](../../crates/scx-boolean/src/boolean.rs#L128) | [lib.rs:74](../../crates/scx-boolean/src/lib.rs#L74) |
-| `scx_boolean::face_section` | `face_section` | [section.rs:123](../../crates/scx-boolean/src/section.rs#L123) | [lib.rs:87](../../crates/scx-boolean/src/lib.rs#L87) |
-| `scx_boolean::imprint` | `imprint` | [imprint_op.rs:48](../../crates/scx-boolean/src/imprint_op.rs#L48) | [lib.rs:79](../../crates/scx-boolean/src/lib.rs#L79) |
-| `scx_boolean::imprint_curves` | `imprint_curves` | [imprint_curves.rs:167](../../crates/scx-boolean/src/imprint_curves.rs#L167) | [lib.rs:78](../../crates/scx-boolean/src/lib.rs#L78) |
-| `scx_boolean::interference` | `interference` | [interference.rs:147](../../crates/scx-boolean/src/interference.rs#L147) | [lib.rs:80](../../crates/scx-boolean/src/lib.rs#L80) |
-| `scx_boolean::intersect` | `intersect` | [intersect.rs:53](../../crates/scx-boolean/src/intersect.rs#L53) | [lib.rs:83](../../crates/scx-boolean/src/lib.rs#L83) |
-| `scx_boolean::merge` | `merge` | [merge.rs:135](../../crates/scx-boolean/src/merge.rs#L135) | [lib.rs:84](../../crates/scx-boolean/src/lib.rs#L84) |
-| `scx_boolean::planar` | `planar` | [planar.rs:80](../../crates/scx-boolean/src/planar.rs#L80) | [lib.rs:86](../../crates/scx-boolean/src/lib.rs#L86) |
-| `scx_boolean::section` | `section` | [section.rs:100](../../crates/scx-boolean/src/section.rs#L100) | [lib.rs:87](../../crates/scx-boolean/src/lib.rs#L87) |
-| `scx_boolean::split` | `split` | [split.rs:165](../../crates/scx-boolean/src/split.rs#L165) | [lib.rs:88](../../crates/scx-boolean/src/lib.rs#L88) |
-| `scx_boolean::split_faces` | `split_faces` | [split_faces.rs:156](../../crates/scx-boolean/src/split_faces.rs#L156) | [lib.rs:89](../../crates/scx-boolean/src/lib.rs#L89) |
-| `scx_boolean::trim` | `trim` | [trim.rs:89](../../crates/scx-boolean/src/trim.rs#L89) | [lib.rs:90](../../crates/scx-boolean/src/lib.rs#L90) |
-| `scx_boolean::trim_by_dropped_curves` | `trim_by_dropped_curves` | [trim_dropped.rs:131](../../crates/scx-boolean/src/trim_dropped.rs#L131) | [lib.rs:91](../../crates/scx-boolean/src/lib.rs#L91) |
+| `scx_boolean::BooleanDefect` | `BooleanDefect` | [error.rs](../../crates/scx-boolean/src/error.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::BooleanError` | `BooleanError` | [error.rs](../../crates/scx-boolean/src/error.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::BooleanOp` | `BooleanOp` | [boolean.rs](../../crates/scx-boolean/src/boolean.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::BooleanRefusal` | `BooleanRefusal` | [error.rs](../../crates/scx-boolean/src/error.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::BooleanUnsupported` | `BooleanUnsupported` | [error.rs](../../crates/scx-boolean/src/error.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::Cells` | `Cells` | [merge.rs](../../crates/scx-boolean/src/merge.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::Contact` | `Contact` | [interference.rs](../../crates/scx-boolean/src/interference.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::Cut` | `Cut` | [imprint_curves.rs](../../crates/scx-boolean/src/imprint_curves.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::CutRefusal` | `CutRefusal` | [imprint_curves.rs](../../crates/scx-boolean/src/imprint_curves.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::CutRegion` | `CutRegion` | [imprint_curves.rs](../../crates/scx-boolean/src/imprint_curves.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::CutUnsupported` | `CutUnsupported` | [imprint_curves.rs](../../crates/scx-boolean/src/imprint_curves.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::DroppedRefusal` | `DroppedRefusal` | [trim_dropped.rs](../../crates/scx-boolean/src/trim_dropped.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::DroppedUnsupported` | `DroppedUnsupported` | [trim_dropped.rs](../../crates/scx-boolean/src/trim_dropped.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::Faces` | `Faces` | [cells.rs](../../crates/scx-boolean/src/cells.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::Fact` | `Fact` | [given.rs](../../crates/scx-boolean/src/given.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::Imprint` | `Imprint` | [imprint_op.rs](../../crates/scx-boolean/src/imprint_op.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::Imprinted` | `Imprinted` | [imprint_curves.rs](../../crates/scx-boolean/src/imprint_curves.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::Incidences` | `Incidences` | [given.rs](../../crates/scx-boolean/src/given.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::Interference` | `Interference` | [interference.rs](../../crates/scx-boolean/src/interference.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::InterferenceRefusal` | `InterferenceRefusal` | [interference.rs](../../crates/scx-boolean/src/interference.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::InterferenceUnsupported` | `InterferenceUnsupported` | [interference.rs](../../crates/scx-boolean/src/interference.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::Membership` | `Membership` | [cells.rs](../../crates/scx-boolean/src/cells.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::Merged` | `Merged` | [merge.rs](../../crates/scx-boolean/src/merge.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::NoItems` | `NoItems` | [boolean.rs](../../crates/scx-boolean/src/boolean.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::Rule` | `Rule` | [cells.rs](../../crates/scx-boolean/src/cells.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::SectionRefusal` | `SectionRefusal` | [section.rs](../../crates/scx-boolean/src/section.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::SectionUnsupported` | `SectionUnsupported` | [section.rs](../../crates/scx-boolean/src/section.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::Sides` | `Sides` | [split.rs](../../crates/scx-boolean/src/split.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::Source` | `Source` | [trim_dropped.rs](../../crates/scx-boolean/src/trim_dropped.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::SplitRefusal` | `SplitRefusal` | [split.rs](../../crates/scx-boolean/src/split.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::SplitUnsupported` | `SplitUnsupported` | [split.rs](../../crates/scx-boolean/src/split.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::Tool` | `Tool` | [split.rs](../../crates/scx-boolean/src/split.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::TrimRefusal` | `TrimRefusal` | [trim.rs](../../crates/scx-boolean/src/trim.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::boolean` | `boolean` | [boolean.rs](../../crates/scx-boolean/src/boolean.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::boolean_all` | `boolean_all` | [nary.rs](../../crates/scx-boolean/src/nary.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::boolean_given` | `boolean_given` | [given.rs](../../crates/scx-boolean/src/given.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::combine` | `combine` | [boolean.rs](../../crates/scx-boolean/src/boolean.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::face_section` | `face_section` | [section.rs](../../crates/scx-boolean/src/section.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::imprint` | `imprint` | [imprint_op.rs](../../crates/scx-boolean/src/imprint_op.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::imprint_curves` | `imprint_curves` | [imprint_curves.rs](../../crates/scx-boolean/src/imprint_curves.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::interference` | `interference` | [interference.rs](../../crates/scx-boolean/src/interference.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::intersect` | `intersect` | [intersect.rs](../../crates/scx-boolean/src/intersect.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::merge` | `merge` | [merge.rs](../../crates/scx-boolean/src/merge.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::planar` | `planar` | [planar.rs](../../crates/scx-boolean/src/planar.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::section` | `section` | [section.rs](../../crates/scx-boolean/src/section.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::split` | `split` | [split.rs](../../crates/scx-boolean/src/split.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::split_faces` | `split_faces` | [split_faces.rs](../../crates/scx-boolean/src/split_faces.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::trim` | `trim` | [trim.rs](../../crates/scx-boolean/src/trim.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
+| `scx_boolean::trim_by_dropped_curves` | `trim_by_dropped_curves` | [trim_dropped.rs](../../crates/scx-boolean/src/trim_dropped.rs) | [lib.rs](../../crates/scx-boolean/src/lib.rs) |
 
 <!-- api:end -->
 
