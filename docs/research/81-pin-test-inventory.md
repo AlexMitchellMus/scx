@@ -2947,3 +2947,84 @@ These were not read in this task.
 `drop_and_solve` (the pin clamps to the end where scx reports an Outside foot; the solver modes are D),
 `bad_definitions_are_refused` (the cited constructors do not cover every case of the pin's list), `natural_shapes`
 (cited to the general points test, not a quarter-turn assertion), and the `wr27_*` and `wr31_*` rows (tails not read).
+
+## 24. TP-ssi-b as built (11-30)
+
+**Slice.** The G rows under `solidcore/crates/solidcore/src/intersect` that TP-ssi-local (§17) left, plus the
+three stray ssi rows (`solidcore-ssi/src/patch.rs`, `ssi/src/taylor.rs`, the `adv_surface_intersector` alignment
+row). §17 took 172 rows of the surface intersector's own files; this slice is the other 174 G rows of the
+directory: `api_intersectors` (12), `ray_tracer` (9), `topology_solver` (50), `curve_class` (93), and 10 rows
+of `surface_drop_lib`, `sphere_span` and the ssi crates. Their scx homes are not `scx-ssi` or a crate named
+`scx-intersect` (there is none): 01 §2 sends `point_class`, `curve_class`, `topology_solver` and `ray_tracer`
+to `scx-bodyq`, `api_intersectors` three ways, and the drop code to `scx-surface`; the tests landed in
+`scx-surface` and `scx-bodyq`. **This is a clean sub-slice (-a):** 112 rows sorted, 62 `curve_class` rows
+left (Open). `tp-bodyq-b`'s open list names "curves and edges" and "SSI topology solver" too; if it sorts any
+of these rows the merge keeps the newest verdict per row. Library code is unchanged, so no work is added.
+
+| class | before | after |
+|---|---:|---:|
+| G | 112 | 0 |
+| D | 0 | 64 |
+| N | 0 | 36 |
+| P | 0 | 7 |
+| C-truth | 0 | 5 |
+
+The whole inventory on this branch reads G 3,797, D 3,383, N 4,829, P 1,696, C-truth 403, X 759.
+
+**Where the rows went.**
+- **D 64.** The pin's topology solver (`TopologySolver`, `LocalSolver`, the operation enum, a scene of
+  adapters; 15 rows of `p1` and `p2`, 72 §3.2 "replaces the topology solver", 74 §2.3) and its ray tracer (grid
+  elements, polygon bodies, solver setters; 7 rows). The mutable `CurveClassification` interval list and
+  the code that fills it (set_size, insert, connect, edit, squeeze, merge, the volume and uv discontinuity
+  passes, the edge and vertex passes; 31 rows of `p1`, `p2`, `p4` to `p6`, `p8`, `p9`): scx-boolean keeps
+  certified sections over merged points in stages 3 to 5 and never mutates a classification (75 §2.1, §2.6).
+  The marcher's certificates (`sphere_span`, 4; the alignment of traced tangents, 1; the Taylor reciprocal, 1:
+  73 §2.2, 73 §4.7b) and the pin's span walk (`add_to_curve`, the drop reach box). Four `api_intersectors` rows:
+  the NaN-range helper `covers`, the #17720 touching-points refusal, the zero-normal plane (a `Frame` has unit
+  axes), and the null-pointer status.
+- **N 36.** Curve-curve crossings (2: 56 §3.5, as §19 recorded). A NURBS curve against a plane (1: refused by
+  name, step 5, 77 §7). **A face's farthest point from a point in a projected metric, with the pin's certified
+  whole-domain bound (`projected_bound`, `projected_residual`, `silhouette_accuracy_tests`; 33 rows):** scx has no
+  such query and **no plan row**. scx-algo keeps `ProjectedMaximize` for curves (04 11-27 algo-d) and the pin's own
+  `SurfaceProjectedIntersect` is "not ported, open in 05 §6". This is a planning gap; the closed forms the
+  pin tests check (a sphere face: in-plane distance plus the radius; a torus: the capsule; a rational patch
+  bounded by `4 (1 + 2u - v^2)`) are ready truths for whoever builds it.
+- **P 7.** Four new tests (below) and the two seam-touch rows (7133, 7135) to TP-surface-b's ignored
+  `drop_truth.rs::a_curve_touching_a_closed_seam_stays_on_its_side` (81 §14 bug 2; narrowed to the bounce, the
+  SeamWrap internals are the span walk).
+- **C-truth 5.** `curves_on_the_surface_overlap_it` (a line and a circle in a plane; narrowed, the spline and
+  polyline cases are N), `pick.rs::a_ray_through_a_block_meets_two_faces_at_their_depths`,
+  `scx-boolean/tests/intersect.rs::overlapping_cubes_meet_in_six_half_unit_lines`,
+  `plane_sections.rs::sphere_sections` (circle, touch, Empty) and `truth.rs::to_nurbs_is_on_the_quadric_and_keeps_uv`
+  for the patch's domain and uv (`solidcore-ssi/patch.rs`). I read both bodies of each.
+
+**Ports (4 tests, 2 files, all pass; about 0.02 s).** Closed forms only, none copies a pin number.
+- `crates/scx-surface/tests/arcs_on_planes.rs` (2): the circle `(10 cos t, 10 sin t, 0)` against the plane
+  `y = c`. A chord (c = +-6) gives two crossings at `t = asin(0.6)` and `pi - asin(0.6)`, `x = +-8`, tangent at
+  c = 10 (one `Tangent`), none at 11; an arc keeps the meetings in its extent. A semicircle ending on the plane
+  meets it at both ends for `[0, pi]`, `[pi, 2 pi]`, `[pi - 1e-15, 2 pi - 1e-15]` and the whole turn, none for
+  `[0.1, pi - 0.1]`, one for a quarter.
+- `crates/scx-bodyq/tests/ray_edges.rs` (2): a ray through the 3 by 2 by 1.5 block meets floor and roof at 3
+  and 4.5, nothing behind its start or past the roof, nothing through the planes outside their squares, only
+  the two walls when level between floor and roof; a vertex 1e-13 or 1e-11 behind the ray's start is met at
+  depth 0 and the corner 1.5 up at `1.5 - behind`, one a tenth behind is not met at its start.
+
+**Bugs.** None found by the new tests (all four passed first run). Two things to know: the NURBS seam touch
+stays an ignored bug of TP-surface-b's; and `pick` has no maximum distance, so the pin's "ray stopped before
+the first face" case is not ported.
+
+**Spot-check (15 decisions re-read).** Rows 6919, 6924, 6928, 7048, 7253, 7262, 7274, 7280, 7287, 7289,
+7296, 7133, 14412, 14419, 6976. All stood, with two looser: 6919 is C-truth only for the analytic kinds (the
+spline and polyline halves are N), and 14419 is D rather than C-truth (scx tests `1/sqrt`, not `1/f`).
+Looser class in general: the `curve_class` D rows rest on 75 §2.1 and §2.6 stating the design, not on a
+sentence that names `CurveClassification`; the rule is read from that design, and the 62 rows left include the
+ones whose behaviour (a piece along an edge within the band and vertex ball) scx-boolean may or may not check.
+
+**Open.**
+- `curve_class` `p3` (33), `p7` (12) and `witness` (17): edge-coincidence of a section piece (band, vertex ball,
+  tangential leaving, circles in crossed planes, tangent lines and arcs). These are real behaviour, to be
+  sorted against `scx-boolean` (faceface, split, imprint) and `scx-bodyq` (`curve_lies_on_face`, `cap.rs`), and
+  ported where scx does not check them. The mutable-container rows among them (find_interval, insert,
+  remove_end, squeeze, is_coincident) go D with the others.
+- The projected face maximum (33 N rows): needs a plan row or a D ruling.
+- The thin-lens rule is still pending (81 §17): none of these rows decides it.
