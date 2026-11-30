@@ -80,6 +80,7 @@ mod insert;
 mod leave;
 mod overflow;
 mod plan;
+mod query;
 mod setback;
 mod size;
 mod trace;
@@ -100,6 +101,7 @@ pub use overflow::{OverflowPlan, Roll, RollWhy, plan_overflow};
 pub use plan::{
     Bend, BlendAsk, Corner, CornerKind, EndKind, JoinKind, Overflow, Plan, Planned, plan,
 };
+pub use query::edge_faces_along;
 pub use setback::{
     HoleError, Monotone, ScaleClaim, ScaleFound, ScaleGrid, ScaleProof, ScaleSearch, ScaleWhy,
     SectionArc, SetbackHole, Spring, open_scale, scaled_options, search_scale, setback_hole,

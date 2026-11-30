@@ -4795,3 +4795,58 @@ Sources: do Carmo, *Differential Geometry of Curves and Surfaces* §3-3 (normal 
 2. The accepted path beside a curved face ends at the hole (`NotLine`/`NotPlanar`) until BL14e builds holes beside curved faces.
 3. The bounds are 10-15% over the samples at depth 8. Deeper halving or a tighter enclosure of `|n|³` would tighten them at more units.
 4. `Size::Radius` only. A chord or law size on a Gⁿ round is refused at the hole, as before.
+
+## BL18 as built (11-30)
+
+**Scope.** A sub-step of BL18, as the brief allows: the fillets corpus is in the difftest as the progress count (not the step-9 gate), with one new `&Brep` query, `scx_blend::edge_faces_along`, that the corpus needs for `chamfer_sides`. The rest of the `&Brep` front (`band_room`, `carried_faces`, `tangent_chain`, `edges_share_wedge`, `without_splits_at_picks`) and `InsertError` → `BlendError` with named sizes are Open.
+
+**Built.**
+
+- `crates/scx-difftest/tests/diff/t_fillets.rs`, test `fillets_corpus_progress` (release, about 15 min on 24 cores). Every blend call of the 326 cases of the pin's `kernel_cases/fillets` (`blend_dropping`, `chamfer_sides`, `blend_setback`, `blend_setback_open`, `fillet_variable`; 307 calls), each on the recorded body it starts from (traced through the case's `copy` and `tagged` steps). scx opens the record with `scx_import_sc` (`record::Brep::from_value`, `build`, `finish`) and maps the picks through the build's index; the pin opens it with `Body::from_record` under `UpstreamFixes::NAMES` set per worker thread, as the rig does. Each call lands as `built` (volume and the `scx_check` contract), `setback` (`ViaSetback`/`Crowded`), `unsupported` (with its row or name and the trace or corner cause), `refused`, `failed` (defect, budget, panic) or `input` (the record does not open or the call does not map). Truth is the case's hand-derived `expected.volume_mm3` within its tolerance (the rig's `within` rule), judged on a case's one blend call when it is the last step; an expected refusal takes a refusal as correct. No pin number is an expectation.
+- The gate it carries: a call landing worse than `fillets_count.txt` records (rank: built+truth > built > setback > unsupported > refused > failed > input); a built body breaking the contract or missing its truth, unless named in `KNOWN` (each a bug below; a listed call that stops failing fails the test, so the list stays current). `HANGS` names two calls that spin outside the budget; they land `failed` with the reason and are not run. `SCX_BLESS_FILLETS=1` rewrites the count; `SCX_FILLETS_ONLY=<substring>` runs a subset. The side-by-side table goes to `fillets_outcomes.txt` in the test's temporary directory.
+- `scx_blend::edge_faces_along(&Brep, EdgeId, Vec3, &mut Budget, &Stop) -> Result<[(FaceId, f64); 2], TraceError>`: the edge's two faces with the dot of each face's outward normal at the edge's middle with `dir` (the `chamfer_sides` "along" pick). A read of `&Brep`, no copy; two foot inversions. Test `tests/query.rs` on a block edge with exact expectations.
+
+**Where blends stand (307 calls, tip of this branch, after merging main with BL7n, BL14b and BL14c).**
+
+| scx lands | calls | detail |
+|---|---|---|
+| built | 92 | truth met 80, no truth to judge 9 (not a case's last step, or no volume), truth missed 3 (bugs 2, 3, 4) |
+| setback (`ViaSetback`/`Crowded`) | 18 | `Crowded` 12, `NotPlanar` 4, `Section` 2 |
+| unsupported | 160 | trace (plan) 58: `trace_rail` 40, `trace_station` 8, `trace_undecided` 6, `trace_knife_edge` 3, `trace_procedural` 1; corner (BL9-BL14e) 45: `End(RunsOut)` 34, `Join(Cliff)` 6, `Meet{Convex}` 3, `Turn` 2; unrolled (BL16) 41: `Section` 21, `Partway` 7, `Chain` 5, `NotLine` 3, `NotStrip` 3, `Blocked` 2; geometry (BL7n) 14: `geom_rib_needs_general` 13, `geom_needs_fitter` 1; swept turn (BL15) 2 |
+| refused | 2 | `trace_size` 1 (the expected refusal, met), `trace_smooth` read 1 |
+| failed | 25 | `blend_trim` 15, `blend_finish` 8, hangs 2 (bugs 5, 6) |
+| input | 10 | the record does not build at a face 9 (scx-import-sc), `finish` refuses 1 |
+
+The pin on the same calls, under every upstream fix: built 291 (truth met 214, no truth 77), refused 15 (12 are the expected refusals), unsupported 1. Of the 92 scx builds, 91 are built by the pin too, and every volume scx and the pin both judge meets the same truth except the three misses. Of the 15 calls whose truth is a refusal, scx refuses 1, sends 11 to `unsupported`, 1 to the Setback, 1 to `failed`, and builds 1 wrongly (bug 4). So scx meets 81 truths (80 volumes, 1 refusal) where the pin meets 226 (214 volumes, 12 refusals); the trace (58 calls), corners (45) and unrolled overflows (41) are the largest gaps. Merging main moved four calls against the pre-merge count: `every-chamfer-pocket-rim-two-distances-2-1` unsupported → built (truth met), two to the Setback (`14755-round-between-cone-and-plane-chamfers#0`, `4141-fillet-corner-after-wedge-cut-beside-bspline`), and `1390-chamfer-hole-rim-touching-bottom` from the Setback (`Crowded`) to `unsupported` (corner `Meet{Convex}`); its truth is a refusal, so neither landing meets it. The count is blessed after the merge.
+
+**Bugs found (named in the test's `KNOWN` and `HANGS`).**
+
+1. *Contract: `face_unbounded` on 5 built bodies* whose volumes meet their truths: `1986-chamfer-arc-edge-of-joined-sectors`, `219-pattern-of-filleted-pockets`, `2852-fillet-outer-round-concentric-with-inner`, `5300-fillet-tube-rim-as-wide-as-its-wall`, `every-l-bracket-both-bends-r3-r8-concentric`. A face's first loop is wound the wrong way (scx-check's reading); all have a round or chamfer along a closed or concentric arc, so the insert writes a loop's sense wrongly where a rail is a whole circle.
+2. *`cov-fillet-variable-box-edge-1-to-5-on-its-cone`*: scx 11955.6490 mm³ against the truth 11956.2224 (rel 4.8e-5 against a 1e-5 tolerance; the pin meets it). The case's method names the true envelope of the rolling ball; scx's law round reads as great-circle sections, which differ off a constant radius.
+3. *`cov-fillet-section-curvature-pipe-on-plate-r2`*: scx 40302.5908 against 40307.8856 (rel 1.3e-4 against 1e-7). The G2 `EqualArea` section beside a curved support is not the section the truth derives.
+4. *`2893-chamfer-two-distances-past-the-top-refused`*: the truth is a refusal (the chamfer is wider than the face); scx builds a body without a box on face 3 (contract `Undecided`), where the plan's room check should refuse with the largest size that fits.
+5. *`14283-chamfer-tangent-bore-edges#3` hangs* (over 10 min, no budget charge within 150 s at 1e9): `Tracer::march` → `Boundary::side_cell` → `Tree::side_at` → `walk` → `boundary::halve` (recursive) → `Curve2::enclose_over`. `side_at` has its own `u32` budget, but neither it nor the march charges the op's `Budget`, so the march repeats it without end.
+6. *`cov-fillet-exact-cone-cylinder-sharing-a-ball-r1#3` hangs* the same way in `Tracer::march` → `Blend::rail_knot` → `net::feet_series` → `system_series`: unbudgeted inside the march.
+7. *Contract: mass sign undecided* on `cov-junction-tee-oblique-round` (volume equals the pin's to 1e-9; no truth): `scx_mass` cannot decide shell 1's sense.
+
+**Decisions (proposed rulings).**
+
+- *The unit is the call, not the case.* For: setback and copy cases hold several blend calls, each a distinct ask, and the count must show each. Against: the truth only judges one call per case. Adversarial: a case with several calls could hide a broken early call; every call still gets the contract, so only the volume goes unjudged there (9 such builds).
+- *scx opens the recorded body itself* (`scx_import_sc`), not a body translated from the pin. For: the count measures scx end to end, and the 10 `input` calls are real import gaps. Against: import gaps hide blend results behind them. Adversarial: 10 of 307 is small and named; translating pin bodies would test a path no user takes.
+- *Known defects are listed, not gated silently.* For: the progress count must pass on today's tree and still fail on any new break; listing each case with its cause keeps every defect visible, and a listed case that starts passing fails the test until it is taken off. Against: a list is a place for defects to sit. Adversarial: the list is 9 rows, each tied to a bug above; a blanket "known failures pass" switch was rejected.
+- *Hangs are named and not run.* For: the run finishes in 110 s on 24 cores instead of never; the reason is in the outcome. Against: a fix elsewhere could make them pass unseen. Adversarial: both are bugs 5 and 6, and removing them from `HANGS` is the fix's test.
+- *`auto` turns run as the default; `swept` is `Unsupported` (BL15).* The pin's `Turn::Auto` picks per corner, which scx's corners do by construction.
+- *`chamfer_sides`' `along` pick is a library query* (`edge_faces_along`), not test code, since the row names `edge_faces_along*` as part of the front. The larger dot picks the face, ties to the first, as the pin's rig does.
+
+Sources: the pin's rig (`solidcore-ops/tests/kernel_cases.rs`: the step semantics, the `within` rule and fixes per thread), research 76's corpus census, research 61 F11 (the corner reasons), and each case's `method` text for its truth. No pin number is an expectation; the pin's column is shown beside scx's for reading only.
+
+**Work counts.** No existing path changes: `edge_faces_along` and the test are new code, and `scx-import-sc` is a new dev-dependency of scx-difftest. `edge_faces_along` costs one `chain::read` and two foot inversions per call. The corpus run: 110 s wall in release on 24 cores (the pin's side included).
+
+**Checks.** `cargo fmt --all --check` clean; `cargo clippy -p scx-blend -p scx-difftest --all-targets -- -D warnings` clean (after the last merge of main); `cargo nextest run -p scx-blend --test query` 1 passed; difftest `t_fillets::fillets_corpus_progress` (release, blessed) `test result: ok. 1 passed`; `xtask lint` passed.
+
+**Open.**
+
+1. The rest of the `&Brep` front: `band_room`, `carried_faces`, `tangent_chain`, `edges_share_wedge`, `without_splits_at_picks` as reads, and `InsertError` → `BlendError` with named sizes (the refusal carries the largest size that fits, which bug 4 also needs).
+2. The step-9 gate: waits on the corner rows BL14b (running), BL14c/d/e, BL15, BL22, BL24, and on BL7n and the plan for the 58 trace and 14 geometry `unsupported` calls; then the three conditions of the row (total `classify`, built/Setback/`Unsupported` only where the N-sided fill is missing, moved results checked against §8 truths).
+3. Bugs 1-7 above; the 15 `blend_trim` and 8 `blend_finish` failures (each a call the pin builds) are not yet diagnosed one by one.
+4. The 10 `input` calls are scx-import-sc gaps (a face that does not build), outside blends.
