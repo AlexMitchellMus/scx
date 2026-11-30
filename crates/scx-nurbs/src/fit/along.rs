@@ -56,7 +56,8 @@ pub struct Directed<const N: usize> {
 /// a degree below 2, [`FitError::Direction`] for one not finite or of no length,
 /// [`FitError::TooFewControlPoints`] when the knots give fewer control points than the held
 /// ones and one more (four with both directions, three with one), [`FitError::Reaches`] when
-/// the reaches have no unique value.
+/// the reaches have no unique value, [`FitError::Overflow`] when a solved control point (or a
+/// reach, which places one) is not finite.
 pub fn least_squares_along<const N: usize>(
     knots: &KnotVector,
     data: &[[f64; N]],
@@ -213,7 +214,7 @@ pub fn least_squares_along<const N: usize>(
     }
     points.push(qn);
     Ok(Directed {
-        spline: Spline::new(knots.clone(), points),
+        spline: Spline::solved(knots.clone(), points)?,
         start_reach: s,
         end_reach: e,
     })
@@ -234,11 +235,14 @@ struct Row<const N: usize> {
     ab: [f64; 2],
 }
 
-/// `y / d` for the one-direction system `d s = y`.
+/// `y / d` for the one-direction system `d s = y`, or [`FitError::Reaches`] for a `d` that is
+/// not positive. `d` is read from the knots and parameters alone; a `y` that overflowed on
+/// finite data gives a reach that is not finite, which puts a control point that is not finite
+/// into the fit, refused there as [`FitError::Overflow`] (04 11-30, TP-nurbs-a B2), not blamed
+/// on the system.
 fn reach(y: f64, d: f64) -> Result<f64, FitError> {
-    let s = y / d;
-    if d > 0.0 && s.is_finite() {
-        Ok(s)
+    if d > 0.0 && d.is_finite() {
+        Ok(y / d)
     } else {
         Err(FitError::Reaches)
     }
@@ -246,9 +250,10 @@ fn reach(y: f64, d: f64) -> Result<f64, FitError> {
 
 /// `v / |v|`, or [`FitError::Direction`] for a `v` not finite or of no length.
 pub(super) fn unit<const N: usize>(v: [f64; N]) -> Result<[f64; N], FitError> {
-    // Scaled by the largest coordinate first, so no square overflows or underflows.
+    // Scaled by the largest coordinate first, so no square overflows or underflows. `f64::max`
+    // skips a NaN, so finiteness is asked of every coordinate, not of the largest.
     let big = v.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
-    if !(big.is_finite() && big > 0.0) {
+    if !(v.iter().all(|x| x.is_finite()) && big > 0.0) {
         return Err(FitError::Direction);
     }
     let w = v.map(|x| x / big);

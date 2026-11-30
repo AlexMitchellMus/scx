@@ -404,3 +404,131 @@ fn a_period_is_replaced_only_where_there_are_teeth_and_a_circle_to_run_on() {
         Err(TeethError::Refused(TeethRefusal::NotAShaftAndHub))
     ));
 }
+
+// ---- pin tests of the gap's reach and the pair's checks, as truths (TP-small-a) ------------
+
+fn bar(x0: f64, y0: f64, x1: f64, y1: f64) -> Body {
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    Body::from_segments(
+        &[
+            Segment::line(p(x0, y0), p(x1, y0)),
+            Segment::line(p(x1, y0), p(x1, y1)),
+            Segment::line(p(x1, y1), p(x0, y1)),
+            Segment::line(p(x0, y1), p(x0, y0)),
+        ],
+        Material::Inside,
+    )
+}
+
+/// Two long bars crossed meet, one inside the other overlaps it, one beside the other's end touches it, and a hair apart
+/// gives that hair, however small (down to the closed forms' own rounding, a hundred and
+/// twenty eight roundings of the parts' size): the certified gap has no reach to run out of.
+#[test]
+fn a_hair_of_gap_is_found_whatever_its_size_and_crossing_and_touching_are_named() {
+    let across = bar(-50.0, -1.0, 50.0, 1.0);
+    let upright = bar(-1.0, -50.0, 1.0, 50.0);
+    assert!(matches!(
+        run(&across, &upright, AIM),
+        Gap::Meeting { within } if within <= AIM
+    ));
+    // One bar wholly inside the other overlaps, at the distance between their boundaries.
+    let Gap::Overlapping { low, high, .. } = run(&across, &bar(-10.0, -0.5, 10.0, 0.5), AIM) else {
+        panic!("not overlapping")
+    };
+    assert!(low <= 0.5 && 0.5 <= high, "{low} {high}");
+    for hair in [1e-9, 1e-7, 1e-6, 1e-4, 0.5] {
+        // Side on side: nothing between them.
+        let beside = bar(50.0, -1.0, 60.0, 1.0);
+        assert!(
+            matches!(run(&across, &beside, AIM), Gap::Meeting { within } if within <= AIM),
+            "touching"
+        );
+        // A hair apart: the hair, to the aim.
+        let aim = hair / 16.0;
+        let near = bar(50.0 + hair, -1.0, 60.0, 1.0);
+        let Gap::Apart { low, high, .. } = run(&across, &near, aim) else {
+            panic!("a hair of {hair} not apart: {:?}", run(&across, &near, aim))
+        };
+        assert!(
+            low <= hair && hair <= high && high - low <= 2.0 * aim,
+            "{hair}: {low} {high}"
+        );
+    }
+}
+
+/// A part placed where there is no number is refused whichever way the parts are asked.
+#[test]
+fn parts_not_at_a_finite_place_are_refused_by_the_measurement() {
+    let square = bar(-1.0, -1.0, 1.0, 1.0);
+    for (angle, axis) in [
+        (f64::NAN, Point2::new(0.0, 0.0)),
+        (f64::INFINITY, Point2::new(0.0, 0.0)),
+        (0.0, Point2::new(f64::NAN, 0.0)),
+        (0.0, Point2::new(0.0, f64::INFINITY)),
+        (0.0, Point2::new(f64::NEG_INFINITY, 0.0)),
+        (0.3, Point2::new(f64::MAX, f64::MAX)),
+    ] {
+        let lost = square.placed(angle, axis);
+        for aim in [0.5, 1e-9] {
+            let there = gap(&square, &lost, aim, &mut Budget::unlimited(), &Stop::new());
+            let back = gap(&lost, &square, aim, &mut Budget::unlimited(), &Stop::new());
+            assert!(
+                matches!(there, Err(TeethError::Refused(_))),
+                "{angle} {axis:?}: {there:?}"
+            );
+            assert!(
+                matches!(back, Err(TeethError::Refused(_))),
+                "{angle} {axis:?} the other way: {back:?}"
+            );
+        }
+    }
+}
+
+/// Turning a pair refuses what has no meaning (no steps, a turn that is no number, a part
+/// that starts nowhere), and a hub moved far off its shaft leaves the shaft in the hub's
+/// material: an overlap as deep as the move, which is a result and not an error.
+#[test]
+fn turning_a_pair_refuses_what_has_no_number_and_a_far_hub_overlaps_its_shaft() {
+    let pair = spline_pair(&spline(), &fit_all(0.05)).unwrap_or_else(|e| panic!("{e}"));
+    assert!(matches!(
+        pair.through(0.0, 1.0, 0, 0.5, &mut Budget::unlimited(), &Stop::new()),
+        Err(TeethError::Refused(_))
+    ));
+    assert!(matches!(
+        pair.through(
+            0.0,
+            f64::NAN,
+            3,
+            0.5,
+            &mut Budget::unlimited(),
+            &Stop::new()
+        ),
+        Err(TeethError::Refused(_))
+    ));
+    assert!(matches!(
+        pair.gap_at(f64::INFINITY, 0.5, &mut Budget::unlimited(), &Stop::new()),
+        Err(TeethError::Refused(_))
+    ));
+    assert!(matches!(
+        pair.gap_at(0.0, -1.0, &mut Budget::unlimited(), &Stop::new()),
+        Err(TeethError::Refused(_))
+    ));
+    let lost = Pair {
+        second_start: f64::NAN,
+        ..pair.clone()
+    };
+    assert!(matches!(
+        lost.gap_at(0.0, 0.5, &mut Budget::unlimited(), &Stop::new()),
+        Err(TeethError::Refused(_))
+    ));
+    let mut apart = pair;
+    apart.second.axis = Point2::new(500.0, 0.0);
+    let found = apart
+        .through_a_cycle(3, 0.5, &mut Budget::unlimited(), &Stop::new())
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        matches!(found.least, Gap::Overlapping { .. }) && found.least.low() > 400.0,
+        "{:?}",
+        found.least
+    );
+}

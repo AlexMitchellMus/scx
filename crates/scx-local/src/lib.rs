@@ -8,6 +8,8 @@
 //! - [`remove_faces`] (LO2): faces taken away with the gap left open; a solid becomes a sheet.
 //! - [`replace_faces`] (LO3): analytic faces put on new analytic surfaces, the body closed
 //!   around them with its topology kept.
+//! - [`delete_faces`] (LO5): faces taken away and the gap closed by the neighbours: a
+//!   hole loop dropped, or the neighbours extended to their closed-form meet.
 //! - [`dome`] (LO9): a planar face raised into an exact rational cap on its own edges.
 //! - [`untrim`] (LO7): a face's holes taken away and its outer loop put back on the natural
 //!   boundary of its surface.
@@ -15,12 +17,14 @@
 //! Every operation takes `&Brep`, builds one [`Draft`](scx_brep::Draft), does not run the
 //! result contract (research 78 R11) and fails with the crate's one [`LocalError`].
 
+mod delete;
 pub mod dome;
 mod error;
 mod remove;
 mod replace;
 mod untrim;
 
+pub use delete::{DeleteRefusal, DeleteUnsupported, Deleted, NoClosure, delete_faces};
 pub use dome::{DomeDefect, DomeRefusal, DomeShape, DomeUnsupported, Domed, Profile, dome};
 pub use error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 pub use remove::{NoItems, Removal, remove_faces};

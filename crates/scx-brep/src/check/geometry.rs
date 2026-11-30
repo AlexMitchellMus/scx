@@ -233,7 +233,8 @@ fn face_check(
             } else {
                 area < 0.0
             };
-            if !ok {
+            // Asked only where the area's sign refused it, so a valid body does no more work.
+            if !ok && !self_reverse(l) {
                 return Err(GeometryCause::LoopOrientation { face: id, lp });
             }
         }
@@ -362,6 +363,35 @@ fn shoelace(ring: &[Point2]) -> f64 {
         .filter_map(|i| Some((ring.get(i)?, ring.get((i + 1) % n)?)))
         .map(|(a, b)| a.x * b.y - b.x * a.y)
         .sum()
+}
+
+/// Whether `l` is its own reverse: each use is matched by another use of the loop along the
+/// same edge the other way with the same image in uv (a slit, or a tree of slits). Read
+/// backwards, such a loop is the same uses, so it has no way to turn; its area is zero in
+/// exact arithmetic and its computed sign is rounding. A seam's two uses have different
+/// pcurves, so a loop up a seam and back is not one: it encloses a period's strip.
+fn self_reverse(l: &LoopRecord) -> bool {
+    let mut paired = vec![false; l.uses.len()];
+    for (i, u) in l.uses.iter().enumerate() {
+        if paired.get(i) == Some(&true) {
+            continue;
+        }
+        let partner = l.uses.iter().enumerate().skip(i + 1).find(|(j, w)| {
+            paired.get(*j) == Some(&false)
+                && w.edge == u.edge
+                && w.sense == u.sense.reversed()
+                && w.geom == u.geom
+        });
+        let Some((j, _)) = partner else {
+            return false;
+        };
+        for k in [i, j] {
+            if let Some(p) = paired.get_mut(k) {
+                *p = true;
+            }
+        }
+    }
+    !l.uses.is_empty()
 }
 
 /// Each use ends where the next starts in uv, within the budgets of the two ends that meet
@@ -759,5 +789,51 @@ mod tests {
         let hole = vec![p(1.0, 1.0), p(1.0, 2.0), p(2.0, 2.0), p(2.0, 1.0)];
         let w = widest_row(&[outer, hole], 1);
         assert!((w - period).abs() < 1e-12 * period, "{w}");
+    }
+
+    /// A use of edge `e` along `curve` over `[0, 1]`.
+    fn use_of(e: u32, sense: Sense, curve: Curve2) -> EdgeUse {
+        let interval = Extent1d::new(0.0, 1.0).unwrap();
+        EdgeUse::new(
+            EdgeId::from_raw(e),
+            sense,
+            UseGeom::Pcurve { curve, interval },
+        )
+    }
+
+    /// A slit (one edge out and back on one pcurve) and a tree of slits are their own
+    /// reverse in either order; a seam up and back on its two pcurves, a loop of distinct
+    /// edges, an unmatched use, and an empty loop are not (81 §39).
+    #[test]
+    fn only_a_loop_of_paired_uses_on_one_pcurve_is_its_own_reverse() {
+        let (f, r) = (Sense::Forward, Sense::Reversed);
+        let slit = |a: Sense| {
+            let l = uv_line((0.3, 0.5), (0.4, 0.0));
+            LoopRecord::new(vec![use_of(0, a, l.clone()), use_of(0, a.reversed(), l)])
+        };
+        assert!(self_reverse(&slit(f)));
+        assert!(self_reverse(&slit(r)));
+        // A T: three edges from (0.5, 0.5), each out and back.
+        let arms = [(0.2, 0.0), (0.0, 0.2), (-0.2, 0.0)].map(|d| uv_line((0.5, 0.5), d));
+        let tree: Vec<EdgeUse> = (0u32..3)
+            .zip(&arms)
+            .flat_map(|(e, c)| [use_of(e, f, c.clone()), use_of(e, r, c.clone())])
+            .collect();
+        assert!(self_reverse(&LoopRecord::new(tree)));
+        let seam = LoopRecord::new(vec![
+            use_of(0, f, uv_line((1.0, 0.0), (0.0, 1.0))),
+            use_of(0, r, uv_line((0.0, 0.0), (0.0, 1.0))),
+        ]);
+        assert!(!self_reverse(&seam));
+        let triangle = LoopRecord::new(vec![
+            use_of(0, f, uv_line((0.0, 0.0), (1.0, 0.0))),
+            use_of(1, f, uv_line((1.0, 0.0), (-1.0, 1.0))),
+            use_of(2, f, uv_line((0.0, 1.0), (0.0, -1.0))),
+        ]);
+        assert!(!self_reverse(&triangle));
+        let l = uv_line((0.3, 0.5), (0.4, 0.0));
+        let same_way = LoopRecord::new(vec![use_of(0, f, l.clone()), use_of(0, f, l)]);
+        assert!(!self_reverse(&same_way));
+        assert!(!self_reverse(&LoopRecord::new(Vec::new())));
     }
 }
