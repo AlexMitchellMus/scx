@@ -14499,6 +14499,94 @@ pin's guard has no such check (pin reference only for the lens case).
   (all maps), tangent-tee `ssi_pair` (turned, mirrored, far), torus-slab far (MR1p),
   cube-turned-a-hair far `loose_span` (MR1o), small-cylinder-raised far `build`.
 
+## 109. AC10 as built (11-30)
+
+### 109.1 Cause
+
+On acid-8 every hole meets the drum along an edge the field-path SSI made (the pair is a perpendicular R50/R3 cylinder pair; the radii differ, so it is not a Miller-Goldman quadric case and goes to `general/field.rs`). Since TR-cubic (0cdf374a) such an edge is a C1 cubic Hermite B-spline whose vertex spacing is still the chord's: `zeros.rs` `arc` places `n = length sqrt(k / (8 target))` vertices with `target = bar / 2 = 2.5e-6` and a curvature bound `k`. Measured on s2 (throwaway prints, not committed): every one of the 384 arcs has `k = 49.25` (the `lead² d2` term is 46.8 of it; the curves' true curvature is about 0.33), so `n = 1570` per arc, 485,760 vertices in all. An edge curve has 9,413 to 20,775 distinct knots over a domain of 9.4 to 18.9.
+
+`scx_check::check(Import)` bounds each edge's gap to its two faces with `pcurve_edge_gap`. The pcurves are `Curve2::OnChart` (the edge's own curve through the cylinder's chart), no certificate is recorded, and the search starts from `cuts_of` with four cuts per knot span: about 40k to 80k field evaluations per use at about 9 µs each, before any refinement. The search then stops when the top piece's chord bound drops under the allowance, so its reported upper is just under `1e-5` for every edge (the bound's looseness, not the gap). That is linear in edges times spans, not quadratic; the hole count multiplies edges, and the producer's density multiplies spans. perf on s2 (server, `perf record -g`): the check's time is in `search` / `PcurveField::{at, over}` under `gaps::edge_gaps`.
+
+Bisect: by profile and code reading, not by rebuilding each commit. c2569bf5 (MR1i rework) adds a first pass for NURBS-surface rails only and does not touch this path; 840dd76f (MR1v) changes the radial kink reading, which perf shows as a small share. The cost scales with the knot count TR-cubic and the field path's vertex rule produce. The 1.06 s first run was not reproduced.
+
+### 109.2 Built
+
+`scx-surface` `gap/chart.rs` (new, private): a first pass in `pcurve_edge_gap` for an analytic surface, MR1i's `row_gap` pattern. When the pcurve is `OnChart` of the edge's own curve (same `Arc` or equal), at the edge's parameter (`ParamShift::NONE`), on the surface's own chart (`Surface::chart()` equal), and the curve is a non-rational B-spline whose domain and the pcurve's cover the range, `S(p(t))` is the surface's foot of `C(t)`: on a plane the normal projection, on a cylinder the radial one. So the gap is `|z|` or `|rho - r|` in the chart's frame. Over each Bézier span `z` is linear in the span's Bézier points and `rho² = |q|² - (q.ẑ)²` is a degree-`2p` polynomial whose Bernstein coefficients are weighted pairwise products. Their hull bounds `rho²`, and the square root bounds `rho`. The Bézier points come by blossoming (de Boor's recurrence with one argument per level), all in `Ivl`. A span whose bound is above the aim's reach is halved by de Casteljau up to three times. A pad of `64 eps (r + |P| + |O|)` covers the frame's axes being unit and square only to rounding.
+
+The pass returns `[0, upper]` only when that bracket meets the aim; otherwise the search runs as before, untouched. It runs only when `budget.remaining()` covers the curve's spans in range, and it charges one unit per span when it returns. The search would spend at least four per span plus one, so a budget the pass exhausts would have stopped the search too. Other kinds (cone, sphere, torus, rational curves, projected or NURBS pcurves) return `None` at the first match.
+
+### 109.3 Decision (proposed ruling)
+
+Check side first (this branch); the producer's density is a follow-up (AC11).
+- **For:** it fixes the check for any `OnChart` edge on a plane or cylinder, whatever made it, with no change to geometry, SSI or difftest-compared outputs. The bound is a proof (interval Bernstein enclosure), and a Clean verdict is returned only where the search's would be at least as Clean. It is MR1i's precedent: control points first, search on miss.
+- **Against:** it is one more special case in `pcurve_edge_gap`. It does not touch contract, valid or measure, which also scale with the spans (s2 contract 28 to 35 s, s3 contract 160 s, s3 valid past the limit). Reported uppers change from "just under `1e-5`" to the true bound (around `1e-6` or less); no decision reads the number.
+- **Alternatives:**
+  - (B) Tighten `k` in `zeros.rs` `arc`, or size the cubic by its own Hermite error and not the chord's sag. This fixes build, check, contract and measure together, but it changes SSI geometry (t_ssi difftests, every field-path consumer), and the bound's soundness argument (74 §53c) has to be redone. That is a task of its own, proposed as AC11.
+  - (C) Coarser first cuts in `search`: these change every search's path and decisions near the budget.
+- **Adversarial:** could the pass say Clean where the search would not?
+  - Only if `S(chart⁻¹(C(t))) ≠` the foot. The chart is the surface's own `uv_in` by construction (73 SM1), and equality of `Chart` and of the curve is required.
+  - The lift by whole periods does not move `S`.
+  - A cylinder needs `rho² > 0` on every span, else `None`.
+  - A truth gap within the search's straddle width of the allowance could now read Clean where the search might have stopped Undecided. That moves toward truth, and the corpus showed no such row.
+  - Budget: decisions can change only from Exhausted to decided, never the reverse.
+
+Sources:
+- Farin, *Curves and Surfaces for CAGD*, ch. 5 and 7 (Bernstein enclosure, product of Bernstein forms);
+- Piegl and Tiller, *The NURBS Book*, §5.4 (decomposition into Bézier segments);
+- Ramshaw, "Blossoming: a connect-the-dots approach to splines" (1987);
+- the pin: a reference only. Its edge-face check samples, so it has no counterpart to this bound.
+
+### 109.4 Measurements (server, release, `ACID_TIMES=1`, single runs on a shared host)
+
+| part | build | check before | check after | contract before | contract after |
+|---|---|---|---|---|---|
+| acid-8 s2 (24 holes) | 1.1 s | 89-104 s | 2.3 s | 28 s | 35 s (not touched; host load) |
+| acid-8 s3 (120 holes) | 9.6 s | > 300 s (timeout in check) | 11.2 s | not reached | 160 s |
+
+s3 now times out in `relations::valid` (contract 160 s, valid past the 300 s limit), so acid-8 still scores 2/7: the remaining cost is the producer's density (AC11).
+
+Added work: none on edges that miss the shape test (one match on the pcurve kind; for a NURBS edge a count of its spans, the same order as `knots3`'s copy already made). On a miss after the shape test, the pass's spans are spent and then the search runs; that never happened on the fillets corpus or acid (109.5), and no decision changed.
+
+### 109.5 Decisions on the fillets corpus
+
+The wide transformed fillets corpus (`t_fillets::wide_fillets_corpus_transformed`, in place, far and the other maps; 1,500 check calls) was run with the pass and with it switched off by a throwaway toggle, and its per-call decisions joined by case and map: identical on all 1,500, twice. The corpus report (645 held, 27 broken, 33 known) and its BROKEN list are the same both ways; that test fails at the seed already, without this change.
+
+A throwaway probe timed the pass itself (release, not committed):
+
+| run | calls stopped at the shape test | time | calls past it and met | spans | time | past it and missed |
+|---|---|---|---|---|---|---|
+| fillets corpus | 181,665 | 51 ms | 99 | 15,079 | 97 ms | 0 |
+| acid, all 11 | 2,572 | 0.2 ms | 806 (all acid-8) | 12,629,760 | 24 s | 0 |
+
+So the pass costs about 0.3 µs per edge it does not take, and no edge took the shape test and then fell back to the search. A first comparison of total check time on the corpus (850 s with, 556 s without) was the noise of a parallel run on a loaded host: the pass's own time there is 0.15 s. On acid-8 a span costs about 2 µs in the pass against at least four field evaluations of about 9 µs each in the search.
+
+### 109.6 Tests
+
+New in `gap/tests.rs` (`self_chart`):
+- `a_ruling_on_its_cylinder_is_decided_by_the_first_pass`;
+- `an_offset_ruling_bounds_its_offset_and_the_search_still_decides`;
+- `a_bowed_cubic_is_bounded_from_above_and_closely` (upper ≥ the sampled truth and ≤ 1.5 times it);
+- `a_plane_bounds_the_height`;
+- `another_curve_or_surface_is_left_to_the_search`.
+
+None removed or weakened.
+
+### 109.7 Checks
+
+On the branch before the merge of main (server, lane):
+- `cargo fmt --all -- --check`: clean.
+- `cargo clippy -p scx-surface -p scx-check --all-targets -- -D warnings`: clean.
+- `cargo nextest run -p scx-surface -p scx-check`: 671 passed, 4 skipped.
+- `cargo test -p scx-difftest --test diff t_local`: ok, 2 passed.
+- `cargo test -p scx-difftest --test diff t_fillets`: ok, 1 passed, 1 ignored (the wide corpus, run by hand in 109.5).
+- `cargo run -q -p xtask -- lint`: passed.
+- acid example, all 11: 22/72 as in 74 §107; acid-8 still fails at s3, now in `relations::valid` and not in the check. The pass ran on no other acid part (acid-2 and acid-6 took longer than in §107 under a host load of about 37 on 24 cores; the pass took no span there).
+
+### 109.8 Open
+
+- AC11 (proposed): the field path's vertex density. `k`'s `lead² d2` term is about 150 times the curves' curvature here. Bound it per arc, or size the cubic by its Hermite error, and contract, valid and measure fall with it.
+- A cone, sphere or torus chart could take the same pass with their own foot formulas.
+
 ## MR1r as built (11-30)
 
 Task (74 §94, CO13 Open): a half torus whose tube is profiled as two arcs reported

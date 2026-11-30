@@ -74,6 +74,7 @@ pub struct RailKnot {
     dxe: [Ivl; 4],
     fourth: [f64; 4],
     rate: f64,
+    probe_met_knot_line: bool,
 }
 
 impl RailKnot {
@@ -115,6 +116,18 @@ impl RailKnot {
     #[must_use]
     pub const fn rate(&self) -> f64 {
         self.rate
+    }
+
+    /// Why [`RailKnot::rate`] is infinite where its probe (a span of [`PROBE`] about the
+    /// knot) met a NURBS support's interior knot line: [`RailError::KnotLine`] over the
+    /// probe. The step rule then gives no step from this knot, and the cause is the knot
+    /// line, not an empty span (research 80, `BL45`). `None` where the probe met none.
+    #[must_use]
+    pub fn rate_knot_line(&self) -> Option<RailError> {
+        let t = self.t();
+        self.probe_met_knot_line.then_some(RailError::KnotLine {
+            t: [t - 0.5 * PROBE, t + 0.5 * PROBE],
+        })
     }
 
     /// The stored rails' points at `t` between the knots `a` and `b` (the cubic Hermite
@@ -358,12 +371,13 @@ impl Blend {
         let probe = Ivl::new(t - 0.5 * PROBE, t + 0.5 * PROBE);
         let radius: [f64; 4] =
             core::array::from_fn(|i| sweep(0.5 * PROBE * at4(dx, i).abs(), at4(x, i)));
-        let rate =
-            station::contraction_over(self, probe, x, radius).map_or(f64::INFINITY, |q| q / PROBE);
+        let contraction = station::contraction_over(self, probe, x, radius);
+        let rate = contraction.map_or(f64::INFINITY, |q| q / PROBE);
         Ok(RailKnot {
             station: *s,
             dx,
             rate,
+            probe_met_knot_line: contraction == Err(station::Miss::KnotLine),
             xe,
             dxe,
             fourth,

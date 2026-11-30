@@ -173,6 +173,14 @@ impl Aim {
         }
     }
 
+    /// The upper bound at or under which a bracket from zero meets the aim.
+    fn reach(self) -> f64 {
+        match self {
+            Self::Width(w) => w,
+            Self::Against(a) | Self::Decide { allowance: a, .. } => a,
+        }
+    }
+
     /// The width an inner search (a point's distance to a curve) aims for.
     fn inner(self, scale: f64) -> f64 {
         let floor = 1e-12 * (1.0 + scale);
@@ -1436,6 +1444,27 @@ pub fn pcurve_edge_gap(
         let field = nurbs::PcurveOnNurbs { n, pcurve, curve };
         return distance(search(&field, &cuts_of(lo, hi, &breaks), aim, budget, stop));
     }
+    // A first pass for a pcurve that is the edge's curve through the surface's own plane or
+    // cylinder chart: a Bernstein bound per span, no search (74 §109).
+    if budget.remaining() >= chart::spans_in(curve, (lo, hi))
+        && let Some(g) = chart::self_gap(surface, pcurve, curve, (lo, hi), aim.reach())
+    {
+        let b = Bracket {
+            lower: 0.0,
+            upper: g.upper,
+        };
+        if aim.met(b) {
+            // Never more than the spans the check above found remaining.
+            budget.charge(g.spans).map_err(|e| GapError::Undecided {
+                reached: Bracket {
+                    lower: 0.0,
+                    upper: f64::INFINITY,
+                },
+                why: Short::Exhausted(e),
+            })?;
+            return Ok(b);
+        }
+    }
     let field = PcurveField {
         surface,
         pcurve,
@@ -1727,6 +1756,7 @@ pub fn curve_curve_gap(
     ))
 }
 
+mod chart;
 mod nurbs;
 
 #[cfg(test)]

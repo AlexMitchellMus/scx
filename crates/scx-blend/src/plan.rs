@@ -50,7 +50,10 @@ use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::units::Length;
 use scx_surface::blend::{Section, Side};
 
-use crate::chain::runs_on;
+use scx_num::vector3d::Vec3;
+use scx_nurbs::Approach;
+
+use crate::chain::{curve_of, read, runs_on};
 use crate::{Chain, Leave, Size, Trace, TraceEnd, TraceError, leaves, sides, trace};
 
 use crate::error::PlanError;
@@ -611,6 +614,7 @@ fn end_at(
         }
         if runs_on(body, e, o, v).map_err(|cause| PlanError::Read { edge: o, cause })?
             && Some(character(body, o, size, budget, stop)?) == mine.map(Character::Sharp)
+            && !run_on_leaves(body, v, e, o, budget, stop)?
         {
             return Ok(CornerKind::End(EndKind::AtSmooth { edge: o }));
         }
@@ -693,6 +697,151 @@ fn is_closed(body: &Brep, e: EdgeId) -> Result<bool, PlanError> {
 fn other_end(body: &Brep, e: EdgeId, v: VertexId) -> Result<VertexId, PlanError> {
     let [s, t] = ends(body, e)?;
     Ok(if s == v { t } else { s })
+}
+
+/// Whether the round of `e`, run on past `v` along `o` (an edge not asked that continues `e`
+/// tangentially there, of its convexity), runs out of the part (row `BL41`): `o` turns into
+/// the face `A` the two share, away from `e` continued and toward the round's side (an
+/// earlier round's end arc does). The part then falls away from the round run on, which
+/// takes off (concave: fills) what is left of its corner and runs out of the part: the
+/// rolling ball's run-on, built as an end on the faces past `v`. Otherwise (`o` straight past
+/// a curved `e`, `o` along `e` continued, one face round `v`) the round would follow `o`, and
+/// the cap at the smooth vertex holds.
+///
+/// The two curves are compared as heights `c1 x + c2 x^2 + c3 x^3` over the distance `x`
+/// past `v` along `e`'s tangent, in `A`'s direction into itself square to `e` at `v`, from
+/// their derivatives there, over the shorter of the two edges' chords from `v`, against the
+/// resolution: first the bend (`o` leaving under `e` continued, deeper than the tolerance,
+/// keeps the part across the run-on and the cap), then the second orders where they differ
+/// more than both third orders, else `o`'s third order.
+fn run_on_leaves(
+    body: &Brep,
+    v: VertexId,
+    e: EdgeId,
+    o: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
+    let read_err = |edge: EdgeId| move |cause: TraceError| PlanError::Read { edge, cause };
+    let faces = |x: EdgeId| -> Result<Vec<FaceId>, PlanError> {
+        let edge = body.edge(x).ok_or(PlanError::Read {
+            edge: x,
+            cause: TraceError::NoEdge { edge: x },
+        })?;
+        Ok(edge.fins().map(|f| f.face).collect())
+    };
+    let (fe, fo) = (faces(e)?, faces(o)?);
+    // one face round the vertex: the round run on would follow the edge
+    if fe.iter().all(|f| fo.contains(f)) {
+        return Ok(false);
+    }
+    let shared: Vec<FaceId> = fe.iter().copied().filter(|f| fo.contains(f)).collect();
+    let [a] = shared.as_slice() else {
+        return Ok(false);
+    };
+    let (ce, [e0, e1]) = curve_of(body, e).map_err(read_err(e))?;
+    let (co, [o0, o1]) = curve_of(body, o).map_err(read_err(o))?;
+    let [es, _] = ends(body, e)?;
+    let [os, _] = ends(body, o)?;
+    let (te, e_start) = if es == v { (e0, true) } else { (e1, false) };
+    let (to, o_start) = if os == v { (o0, true) } else { (o1, false) };
+    let reading = read(body, e, te, budget, stop).map_err(read_err(e))?;
+    let Some(d) = reading
+        .faces
+        .iter()
+        .zip(reading.into)
+        .find_map(|(f, into)| (f == a).then_some(into))
+    else {
+        return Ok(false);
+    };
+    // past v along e's tangent (e continued), which o leaves v along
+    let side = |start: bool| {
+        if start {
+            Approach::Above
+        } else {
+            Approach::Below
+        }
+    };
+    let je = ce.jet::<3>(te, side(e_start));
+    let along = if e_start { -je.d[0] } else { je.d[0] };
+    let len = along.length();
+    if len.is_nan() || len <= 0.0 {
+        return Ok(false);
+    }
+    let along = along / len;
+    // (c1, c2, c3): the height over the distance past v, differentiated by the distance
+    let heights = |d1: Vec3, d2: Vec3, d3: Vec3| -> Option<[f64; 3]> {
+        let (d1, d3) = if d1.dot(along) < 0.0 {
+            (-d1, -d3)
+        } else {
+            (d1, d3)
+        };
+        let x1 = d1.dot(along);
+        if x1.is_nan() || x1 <= 0.0 {
+            return None;
+        }
+        let (x2, x3) = (d2.dot(along), d3.dot(along));
+        let (h1, h2, h3) = (d1.dot(d), d2.dot(d), d3.dot(d));
+        let turn = h2 * x1 - h1 * x2;
+        Some([
+            h1 / x1,
+            turn / (2.0 * x1 * x1 * x1),
+            ((h3 * x1 - h1 * x3) * x1 - 3.0 * x2 * turn) / (6.0 * (x1 * x1 * x1 * x1 * x1)),
+        ])
+    };
+    let jo = co.jet::<3>(to, side(o_start));
+    let (Some([e1c, e2c, e3c]), Some([o1c, o2c, o3c])) = (
+        heights(je.d[0], je.d[1], je.d[2]),
+        heights(jo.d[0], jo.d[1], jo.d[2]),
+    ) else {
+        return Ok(false);
+    };
+    // over the shorter of the two edges' chords from v
+    let at = body
+        .vertex(v)
+        .ok_or(PlanError::Read {
+            edge: e,
+            cause: TraceError::NoEdge { edge: e },
+        })?
+        .point();
+    let mut span = f64::INFINITY;
+    for x in [e, o] {
+        let far = other_end(body, x, v)?;
+        if far != v
+            && let Some(p) = body.vertex(far)
+        {
+            span = span.min((p.point() - at).length());
+        }
+    }
+    if !(span > 0.0 && span.is_finite()) {
+        return Ok(false);
+    }
+    let tol = body.resolution().approx().mm();
+    // the bend: o leaving under e continued, deeper than the tolerance, keeps the part
+    // across the round run on
+    if depth_under(o1c - e1c, o2c - e2c, span) > tol {
+        return Ok(false);
+    }
+    let second = (o2c - e2c) * span * span;
+    if second.abs() > (o3c.abs() + e3c.abs()) * span * span * span {
+        return Ok(second > tol);
+    }
+    Ok(o3c * span * span * span > tol)
+}
+
+/// How deep the bend at the vertex takes the continuing edge under the asked edge continued
+/// ([`run_on_leaves`]): it stands `first x + second x^2` over it at `x` past the vertex, over
+/// `0 < x <= span`. Zero where it leaves on the round's side or along the edge continued.
+fn depth_under(first: f64, second: f64, span: f64) -> f64 {
+    if first >= 0.0 {
+        return 0.0;
+    }
+    if second > 0.0 {
+        let x = (-first / (2.0 * second)).min(span);
+        -first * x - second * x * x
+    } else {
+        -first * span
+    }
 }
 
 /// Whether a loop of `face` passes through `v`.
