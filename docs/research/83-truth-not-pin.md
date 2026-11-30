@@ -196,3 +196,71 @@ The difftest's truth oracles, judged one by one:
   marker, which scx does not have), `point_just_outside_the_sphere_pole...` and
   `a_scaled_body_is_measured_at_its_own_zone_tolerance` (a heal run) share a name with an oracle, not
   its behaviour. Open: these three need their own truth test (TV2 and TV7's families).
+
+## 8. TV12 as built (11-30)
+
+**Scope.** The 807 C-truth rows whose citation read "nearest scx test; behaviour overlap unverified"
+(the 127 rows that name their counterpart, the 19 Stop/Budget rows citing 01 §6.3 and the 4 rows
+already marked "pin test read" were left alone). No row's counterpart is in `truth_interval_tv4.rs`,
+`truth_svd_tv4.rs` or a TV3 file, so none were skipped for TV3/TV4. Rule applied: a row stays C-truth
+only if the scx test checks what the pin test checks and is a truth test (8.5: runs without the pin,
+outside `scx-difftest`, no pin-copied numbers).
+
+**Method.**
+1. *Mechanical pass.* The pin test and the cited scx test were extracted by name (807 of 807 found).
+   Each body was reduced to its identifiers (stop words and short names removed); an identifier is
+   rare if it occurs in 40 or fewer of the 1614 bodies. A row is plausible if the two tests share at
+   least one rare identifier or at least two distinctive name words (words like body, face, plane,
+   same left out). 430 rows had neither, and went to G without a hand read (the pin and scx APIs
+   differ, so this pass can only be conservative: it cannot prove a match).
+2. *Read pass.* The other 377 rows were read in 7 batches of 53 or 54 by reviewers who saw both bodies
+   (truncated at 70 lines, files opened when needed) and gave K (kept), G, CP or P. Several reviewers
+   judged G from the names and the head of a body without a grep for another scx test, so the G calls
+   mean "the cited test does not check it", not "no scx test does".
+3. *Own check.* I re-read the 30-row sample below and every K and P row's citation line.
+
+**Outcome (807 rows).**
+
+| Area (inventory) | rows | kept C-truth | G | C-pin | P |
+|---|---:|---:|---:|---:|---:|
+| sc-src | 412 | 17 | 391 | 1 | 3 |
+| ops | 123 | 9 | 113 | 0 | 1 |
+| sc-tests | 94 | 2 | 91 | 1 | 0 |
+| kernel (app) | 89 | 2 | 87 | 0 | 0 |
+| step | 33 | 3 | 30 | 0 | 0 |
+| smlib | 26 | 2 | 24 | 0 | 0 |
+| tess | 23 | 0 | 23 | 0 | 0 |
+| ssi | 4 | 0 | 4 | 0 | 0 |
+| record | 3 | 3 | 0 | 0 | 0 |
+| **all** | **807** | **38** | **763** | **2** | **4** |
+
+So 38 of 807 guesses (4.7%) held, in line with TV2's 4 of 119 (3%). The inventory now has 165
+C-truth rows (127 named, 38 sorted), 277 C-pin, 5173 G and 1511 P. The 763 new G rows each carry a
+note naming the likely TP/TV task (the cited scx test's crate where the reviewer gave none). The two
+C-pin rows (`a_quadrature_step_is_not_accepted_on_a_blind_embedded_estimate`,
+`the_same_feet_solve_to_the_end_when_the_interval_ends_on_the_...`) have only a `t_ode` truth entry in
+the difftest. The four P rows cite their port: `scx-mass/tests/truth.rs::every_kind_holds_its_closed_form`
+(sphere mass and area), `scx-surface/src/gap/tests.rs::a_line_over_a_bilinear_plane_patch_is_its_height`,
+`scx-planar/tests/recognition.rs::what_is_not_a_circle_is_not_recognised` and
+`...::four_quarters_on_conjugate_diameters_are_their_ellipse`. The 16 rows whose guess was a difftest
+file (for example `pin_geom_truths.rs::pin_revolved_pairs_against_t5`) went to G, not C-pin: the pin
+test was not shown to be checked there either.
+
+**Spot-check (30 random decisions, seed 1130, re-read by me: 8 K, 11 reviewer G, 11 mechanical G).**
+All 30 verdicts stood.
+- K: 386 (capped fit past the aim), 298 (global-solver leaf pairs), 152 (sweep twist and scale),
+  180 (torus area), 732 (split refusals), 273 (rip along an arc), 423 (non-ellipse quarters), 214
+  (p21 parse). Two are looser than the rest: 180 relies on the torus being among `Kind::ALL`, and
+  732 covers the refusals, not the pin's "a sheet that does not cross gives none" assertion.
+- Reviewer G: 166, 381, 158, 59, 324, 642, 67, 738, 293, 147, 123 (each cited test checks another
+  thing: a refusal, a different curve family, a different blend).
+- Mechanical G: 401, 120, 48, 194, 182, 684, 803, 16, 146, 580, 658. Row 182 is the nearest miss: the
+  scx test `a_chord_across_the_seam_drops_to_an_arc_at_its_height` ports the drop of a chord over a
+  cylinder seam, which is half of the pin test (the pin also splits the face), so it is right as G
+  with that scx test as a partial counterpart (TP-surface should cite it when it ports the split).
+Zero reversals in 30 gives an upper 95% bound of about 10% on the error of the G calls, which is
+consistent with the sort being conservative: a wrong G costs a port test that already exists.
+
+**Open.** 763 new G rows are the work list for the TP tasks; a TP builder who finds a port under
+another name moves the row to P. The reviewers' shallow G calls (names plus the head of a body) are the
+main risk, and are the reason the notes say "cited test does not check it".
