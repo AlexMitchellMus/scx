@@ -1,0 +1,614 @@
+// Written for solidcorex. Apache-2.0.
+//! `scx_weld::beads` (research 86 WE2) on a tee of two plates and on a block standing on a
+//! plate. Volumes are closed forms (area times length, the circular segment), every body
+//! passes `scx_check` at import scope, and the refusals are read as typed causes.
+//!
+//! The pin's 15 `solidcore-ops` bead rows as outcomes here (every expectation derived, never
+//! the pin's printed numbers):
+//! - `a_flat_bead_is_its_triangle_along_the_edge_and_leaves_the_tee`: [`flat_bead_is_its_triangle`];
+//! - `a_convex_bead_adds_its_segment_and_a_concave_one_takes_it`: [`convex_adds_and_concave_takes_the_segment`];
+//! - `beads_come_back_in_the_order_of_their_joints`, `one_call_lays_beads_on_two_bodies_and_leaves_both`
+//!   (a body to a call, so two calls, each bead the same bytes as alone): [`beads_come_back_in_pick_order`],
+//!   [`a_bead_is_the_same_whatever_else_is_picked`];
+//! - `the_first_leg_runs_along_the_face_named`, `each_joint_s_along_orders_its_own_legs_only`:
+//!   [`the_first_leg_runs_along_the_face_named`], [`each_joints_along_orders_its_own_legs_only`];
+//! - `a_leg_past_its_face_is_refused_with_the_leg_that_fits_and_its_face`,
+//!   `a_leg_far_past_a_narrow_face_is_refused_with_the_leg_that_fits` (the room exact, no
+//!   halving): [`a_leg_past_its_face_names_the_room`], [`a_leg_far_past_a_narrow_face_names_its_room`];
+//! - `a_face_narrower_than_the_body_s_resolution_leaves_no_room`, `a_fit_of_zero_is_no_room`:
+//!   [`a_face_under_the_zone_has_no_room`], [`a_fit_is_a_size_only_above_the_zone`];
+//! - `a_sagitta_past_its_bound_is_refused_with_the_sagitta_that_builds`,
+//!   `a_sagitta_too_large_for_several_joints_is_refused_with_the_smallest_fit`:
+//!   [`a_sagitta_past_its_bound_names_the_fit`], [`one_crown_too_large_names_the_smallest_fit`];
+//! - `beads_meeting_at_a_vertex_are_refused_and_the_part_left`: [`beads_meeting_at_a_vertex_are_refused`];
+//! - `bad_arguments_are_refused`, `the_kernel_s_refusals_of_its_input_come_through_with_its_reasons`:
+//!   [`bad_arguments_are_refused`], [`the_refusals_of_the_input_come_through_typed`].
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::float_cmp
+)]
+
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_check::{Class, Scope};
+use scx_curve::Curve;
+use scx_make::{Span, extrude};
+use scx_mass::{MassSpec, RelAccuracy, mass};
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
+use scx_surface::Surface;
+use scx_weld::{Bead, BeadError, BeadRefusal, BeadsError, Crown, Joint, JointFailure, Legs, beads};
+
+const LEG: f64 = 6.0;
+const LENGTH: f64 = 100.0;
+
+fn mm(v: f64) -> Length {
+    Length::from_mm(v)
+}
+
+fn legs(a: f64, b: f64) -> Legs {
+    Legs::Distances([mm(a), mm(b)])
+}
+
+fn doc() -> Document {
+    Document::default()
+}
+
+/// A box with a corner at `o`, sized `s`.
+fn slab(o: [f64; 3], s: [f64; 3]) -> Brep {
+    let d = doc();
+    let seg = |a: [f64; 2], b: [f64; 2]| Segment::Line {
+        start: Point2::new(a[0], a[1]),
+        end: Point2::new(b[0], b[1]),
+    };
+    let r = [[0.0, 0.0], [s[0], 0.0], [s[0], s[1]], [0.0, s[1]]];
+    let outer = (0..4).map(|i| seg(r[i], r[(i + 1) % 4])).collect();
+    let region = Region::new(outer, Vec::new(), d.resolution()).unwrap();
+    let frame = Frame::new(Point3::new(o[0], o[1], o[2]), Vec3::Z, Vec3::X).unwrap();
+    extrude(&region, &frame, Span::new(Length::ZERO, mm(s[2])), &d)
+        .unwrap()
+        .body
+}
+
+fn union(a: &Brep, b: &Brep) -> Brep {
+    let d = doc();
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    boolean(a, b, BooleanOp::Union, &mut cx).unwrap().body
+}
+
+/// A web 10 thick and 50 high on a base 100 wide and 10 thick: inside corners along y at
+/// x = 45 and x = 55, z = 10.
+fn tee() -> Brep {
+    union(
+        &slab([0.0; 3], [100.0, LENGTH, 10.0]),
+        &slab([45.0, 0.0, 10.0], [10.0, LENGTH, 50.0]),
+    )
+}
+
+/// A 20 block standing on a 100 plate: inside corners meet at the block's four foot corners.
+fn block_on_plate() -> Brep {
+    union(
+        &slab([0.0; 3], [100.0, 100.0, 10.0]),
+        &slab([40.0, 40.0, 10.0], [20.0, 20.0, 20.0]),
+    )
+}
+
+/// The straight edge through `q` (its midpoint).
+fn edge_at(body: &Brep, q: [f64; 3]) -> EdgeId {
+    let q = Point3::new(q[0], q[1], q[2]);
+    let mut best = (f64::INFINITY, None);
+    for e in body.edges() {
+        if let EdgeShape::Curve {
+            curve: Curve::Line(l),
+            interval,
+        } = e.shape()
+        {
+            let d = (l.point(interval.mid()) - q).length();
+            if d < best.0 {
+                best = (d, Some(e.id()));
+            }
+        }
+    }
+    assert!(best.0 < 1e-6, "no edge at {q:?}");
+    best.1.unwrap()
+}
+
+/// The face of `edge` whose plane passes through `q`.
+fn face_on(body: &Brep, edge: EdgeId, q: [f64; 3]) -> FaceId {
+    let q = Point3::new(q[0], q[1], q[2]);
+    body.edge(edge)
+        .unwrap()
+        .uses()
+        .map(scx_brep::Use::face)
+        .find(|f| match f.surface() {
+            Surface::Plane(p) => (q - p.frame().origin()).dot(p.frame().z().as_vec()).abs() < 1e-9,
+            _ => false,
+        })
+        .map(scx_brep::Face::id)
+        .unwrap()
+}
+
+fn joint(edge: EdgeId, a: f64, b: f64) -> Joint {
+    Joint {
+        edge,
+        legs: legs(a, b),
+        along: None,
+    }
+}
+
+fn run(body: &Brep, joints: &[Joint], crown: Crown) -> Result<Vec<Bead>, BeadsError> {
+    let d = doc();
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    beads(body, joints, crown, &cx)
+}
+
+fn class(b: &Brep) -> Class {
+    let d = doc();
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    scx_check::check(b, &mut cx, Scope::Import).unwrap().class
+}
+
+fn volume(b: &Brep) -> f64 {
+    let spec = MassSpec::new(RelAccuracy::new(1e-10).unwrap());
+    mass(
+        b,
+        &spec,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .volume
+}
+
+fn solid(bs: &[Bead]) -> Vec<f64> {
+    bs.iter()
+        .map(|b| {
+            assert_eq!(class(&b.done.body), Class::Solid);
+            volume(&b.done.body)
+        })
+        .collect()
+}
+
+fn close(got: f64, want: f64) {
+    assert!(
+        (got - want).abs() <= 1e-9 * want.abs().max(1.0),
+        "got {got}, want {want}"
+    );
+}
+
+/// The circular segment between a chord `c` and its arc at height `h` over its middle.
+fn segment_area(c: f64, h: f64) -> f64 {
+    let r = (c * c / 4.0 + h * h) / (2.0 * h);
+    r * r * fmath::asin(c / (2.0 * r)) - (c / 2.0) * (r - h)
+}
+
+fn bytes(b: &Bead) -> Vec<u8> {
+    scx_record::encode(&b.done.body).unwrap()
+}
+
+fn bounds(b: &Bead) -> ([f64; 3], [f64; 3]) {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for v in b.done.body.vertices() {
+        let p = v.point();
+        for (i, c) in [p.x, p.y, p.z].into_iter().enumerate() {
+            lo[i] = lo[i].min(c);
+            hi[i] = hi[i].max(c);
+        }
+    }
+    (lo, hi)
+}
+
+#[test]
+fn flat_bead_is_its_triangle() {
+    let t = tee();
+    let before = scx_record::encode(&t).unwrap();
+    let e = edge_at(&t, [45.0, 50.0, 10.0]);
+    let got = run(&t, &[joint(e, LEG, LEG)], Crown::Flat).unwrap();
+    assert_eq!(got.len(), 1);
+    close(solid(&got)[0], LEG * LEG / 2.0 * LENGTH);
+    assert_eq!(scx_record::encode(&t).unwrap(), before);
+}
+
+#[test]
+fn convex_adds_and_concave_takes_the_segment() {
+    let t = tee();
+    let e = edge_at(&t, [45.0, 50.0, 10.0]);
+    let triangle = LEG * LEG / 2.0;
+    let segment = segment_area(LEG * 2.0_f64.sqrt(), 1.0);
+    for (crown, area) in [
+        (Crown::Convex(mm(1.0)), triangle + segment),
+        (Crown::Concave(mm(1.0)), triangle - segment),
+    ] {
+        let got = run(&t, &[joint(e, LEG, LEG)], crown).unwrap();
+        close(solid(&got)[0], area * LENGTH);
+    }
+}
+
+#[test]
+fn beads_come_back_in_pick_order() {
+    let t = tee();
+    let right = edge_at(&t, [55.0, 50.0, 10.0]);
+    let left = edge_at(&t, [45.0, 50.0, 10.0]);
+    for picks in [[right, left], [left, right]] {
+        let js = picks.map(|e| joint(e, LEG, LEG));
+        let got = run(&t, &js, Crown::Flat).unwrap();
+        for (b, e) in got.iter().zip(picks) {
+            let (lo, hi) = bounds(b);
+            if e == right {
+                close(lo[0], 55.0);
+                close(hi[0], 55.0 + LEG);
+            } else {
+                close(lo[0], 45.0 - LEG);
+                close(hi[0], 45.0);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_bead_is_the_same_whatever_else_is_picked() {
+    let t = tee();
+    let right = edge_at(&t, [55.0, 50.0, 10.0]);
+    let left = edge_at(&t, [45.0, 50.0, 10.0]);
+    let (jl, jr) = (joint(left, LEG, LEG), joint(right, 4.0, 8.0));
+    let crown = Crown::Convex(mm(1.0));
+    let alone = run(&t, &[jl], crown).unwrap();
+    let alone_r = run(&t, &[jr], crown).unwrap();
+    let ab = run(&t, &[jl, jr], crown).unwrap();
+    let ba = run(&t, &[jr, jl], crown).unwrap();
+    assert_eq!(bytes(&ab[0]), bytes(&alone[0]));
+    assert_eq!(bytes(&ba[1]), bytes(&alone[0]));
+    assert_eq!(bytes(&ab[1]), bytes(&alone_r[0]));
+    assert_eq!(bytes(&ba[0]), bytes(&alone_r[0]));
+    // a second body, picked in a call of its own, is built the same
+    let u = tee();
+    let again = run(&u, &[jr, jl], crown).unwrap();
+    assert_eq!(bytes(&again[0]), bytes(&ba[0]));
+    assert_eq!(bytes(&again[1]), bytes(&ba[1]));
+}
+
+#[test]
+fn the_first_leg_runs_along_the_face_named() {
+    let t = tee();
+    let e = edge_at(&t, [45.0, 50.0, 10.0]);
+    let base = face_on(&t, e, [0.0, 50.0, 10.0]);
+    let web = face_on(&t, e, [45.0, 50.0, 30.0]);
+    for (along, reach) in [
+        (base, [45.0 - 4.0, 10.0 + 8.0]),
+        (web, [45.0 - 8.0, 10.0 + 4.0]),
+    ] {
+        let j = Joint {
+            edge: e,
+            legs: legs(4.0, 8.0),
+            along: Some(along),
+        };
+        let got = run(&t, &[j], Crown::Flat).unwrap();
+        let (lo, hi) = bounds(&got[0]);
+        close(lo[0], reach[0]);
+        close(hi[2], reach[1]);
+    }
+}
+
+#[test]
+fn each_joints_along_orders_its_own_legs_only() {
+    let p = block_on_plate();
+    let (front, back) = (
+        edge_at(&p, [50.0, 40.0, 10.0]),
+        edge_at(&p, [50.0, 60.0, 10.0]),
+    );
+    let top = face_on(&p, front, [0.0, 0.0, 10.0]);
+    let side = face_on(&p, back, [50.0, 60.0, 20.0]);
+    let j = |edge, along| Joint {
+        edge,
+        legs: legs(4.0, 8.0),
+        along: Some(along),
+    };
+    // the two feet share no vertex: the front and the back edge of the block
+    let got = run(&p, &[j(front, top), j(back, side)], Crown::Flat).unwrap();
+    let (lo, hi) = bounds(&got[0]);
+    close(lo[1], 36.0);
+    close(hi[2], 18.0);
+    let (_, hi) = bounds(&got[1]);
+    close(hi[1], 68.0);
+    close(hi[2], 14.0);
+}
+
+#[test]
+fn a_leg_past_its_face_names_the_room() {
+    let t = tee();
+    let e = edge_at(&t, [45.0, 50.0, 10.0]);
+    let base = face_on(&t, e, [0.0, 50.0, 10.0]);
+    let j = Joint {
+        edge: e,
+        legs: legs(60.0, LEG),
+        along: Some(base),
+    };
+    let Err(BeadsError::Joints(all)) = run(&t, &[j], Crown::Flat) else {
+        panic!()
+    };
+    let [JointFailure { edge, error }] = &all[..] else {
+        panic!()
+    };
+    assert_eq!(*edge, e);
+    let BeadError::Refused(r @ BeadRefusal::LegPastFace { face, room, .. }) = error else {
+        panic!("{error:?}")
+    };
+    assert_eq!(*face, base);
+    // the base reaches 45 from the joint: exact, with no halving
+    close(room.mm(), 45.0);
+    let fit = r.largest_leg(mm(1e-5)).unwrap();
+    let ok = Joint {
+        legs: Legs::Distances([fit, mm(LEG)]),
+        ..j
+    };
+    run(&t, &[ok], Crown::Flat).unwrap();
+}
+
+/// A plate with a block standing on it whose side ends `w` short of the plate's end.
+fn narrow_top(w: f64) -> (Brep, EdgeId, FaceId) {
+    let part = union(
+        &slab([0.0; 3], [100.0, 100.0, 10.0]),
+        &slab([40.0, 0.0, 10.0], [60.0 - w, 100.0, 10.0]),
+    );
+    let e = edge_at(&part, [100.0 - w, 50.0, 10.0]);
+    let top = face_on(&part, e, [100.0, 50.0, 10.0]);
+    (part, e, top)
+}
+
+fn along_top(e: EdgeId, top: FaceId, leg: f64) -> Joint {
+    Joint {
+        edge: e,
+        legs: legs(leg, 1.0),
+        along: Some(top),
+    }
+}
+
+fn leg_room(r: Result<Vec<Bead>, BeadsError>) -> BeadRefusal {
+    let Err(BeadsError::Joints(all)) = r else {
+        panic!("{r:?}")
+    };
+    let BeadError::Refused(r) = &all[0].error else {
+        panic!("{all:?}")
+    };
+    *r
+}
+
+#[test]
+fn a_leg_far_past_a_narrow_face_names_its_room() {
+    let (part, e, top) = narrow_top(0.05);
+    let r = leg_room(run(&part, &[along_top(e, top, 1e6)], Crown::Flat));
+    let BeadRefusal::LegPastFace { room, .. } = r else {
+        panic!("{r:?}")
+    };
+    close(room.mm(), 0.05);
+    let ok = along_top(e, top, r.largest_leg(mm(1e-5)).unwrap().mm());
+    run(&part, &[ok], Crown::Flat).unwrap();
+}
+
+#[test]
+fn a_face_under_the_zone_has_no_room() {
+    // 5e-5 wide, 5 zones: the pin's eight-times floor refuses every leg; here a leg of the
+    // room itself is above the zone and builds (truth over pin: the bead is a valid body)
+    let (part, e, top) = narrow_top(5e-5);
+    for leg in [1.0, 1e6] {
+        let r = leg_room(run(&part, &[along_top(e, top, leg)], Crown::Flat));
+        let BeadRefusal::LegPastFace { room, .. } = r else {
+            panic!("{r:?}")
+        };
+        close(room.mm(), 5e-5);
+    }
+    // a leg of the room builds a body that passes the check
+    let got = run(&part, &[along_top(e, top, 5e-5)], Crown::Flat).unwrap();
+    assert_eq!(class(&got[0].done.body), Class::Solid);
+}
+
+#[test]
+fn a_fit_is_a_size_only_above_the_zone() {
+    let (floor, face) = (mm(1e-5), FaceId::from_raw(0));
+    for size in [0.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1e-5] {
+        let leg = BeadRefusal::LegPastFace {
+            face,
+            leg: mm(1.0),
+            room: mm(size),
+        };
+        let crown = BeadRefusal::BeadCutsFace {
+            asked: mm(1.0),
+            fit: mm(size),
+        };
+        assert!(leg.largest_leg(floor).is_none(), "{size}");
+        assert!(crown.largest_sagitta(floor).is_none(), "{size}");
+    }
+    let leg = BeadRefusal::LegPastFace {
+        face,
+        leg: mm(1.0),
+        room: mm(2e-5),
+    };
+    assert_eq!(leg.largest_leg(floor), Some(mm(2e-5)));
+}
+
+/// The bounds on the tee's corner of legs 6 and 6: the toes at 45 degrees, convex below
+/// `(c / 2) tan 67.5`, concave below `(c / 2) tan 22.5`.
+#[test]
+fn a_sagitta_past_its_bound_names_the_fit() {
+    let t = tee();
+    let e = edge_at(&t, [45.0, 50.0, 10.0]);
+    let half = 3.0 * 2.0_f64.sqrt();
+    for (crown, bound) in [
+        (Crown::Convex(mm(20.0)), half + 6.0),
+        (Crown::Concave(mm(5.0)), 6.0 - half),
+    ] {
+        let err = run(&t, &[joint(e, LEG, LEG)], crown).unwrap_err();
+        let fit = err.largest_sagitta(mm(1e-5)).unwrap();
+        close(fit.mm(), bound);
+        let retry = if matches!(crown, Crown::Convex(_)) {
+            Crown::Convex(fit)
+        } else {
+            Crown::Concave(fit)
+        };
+        run(&t, &[joint(e, LEG, LEG)], retry).unwrap();
+    }
+}
+
+#[test]
+fn one_crown_too_large_names_the_smallest_fit() {
+    let t = tee();
+    let left = edge_at(&t, [45.0, 50.0, 10.0]);
+    let right = edge_at(&t, [55.0, 50.0, 10.0]);
+    let big = Crown::Convex(mm(20.0));
+    let fit_of = |js: &[Joint]| {
+        run(&t, js, big)
+            .unwrap_err()
+            .largest_sagitta(mm(1e-5))
+            .unwrap()
+    };
+    let wide = fit_of(&[joint(left, LEG, LEG)]);
+    let narrow = fit_of(&[joint(right, 4.0, 8.0)]);
+    assert!(narrow.mm() < wide.mm());
+    // whichever joint is first, the refusal is the same set and the same fit
+    let a = [joint(left, LEG, LEG), joint(right, 4.0, 8.0)];
+    let b = [a[1], a[0]];
+    let (ea, eb) = (run(&t, &a, big).unwrap_err(), run(&t, &b, big).unwrap_err());
+    assert_eq!(ea, eb);
+    assert_eq!(
+        ea.largest_sagitta(mm(1e-5)).unwrap().mm().to_bits(),
+        narrow.mm().to_bits()
+    );
+    let ok = run(&t, &a, Crown::Convex(narrow)).unwrap();
+    assert_eq!(ok.len(), 2);
+}
+
+#[test]
+fn beads_meeting_at_a_vertex_are_refused() {
+    let p = block_on_plate();
+    let before = scx_record::encode(&p).unwrap();
+    let a = edge_at(&p, [50.0, 40.0, 10.0]);
+    let b = edge_at(&p, [40.0, 50.0, 10.0]);
+    let far = edge_at(&p, [50.0, 60.0, 10.0]);
+    let r = run(&p, &[joint(a, LEG, LEG), joint(b, LEG, LEG)], Crown::Flat);
+    let Err(BeadsError::MeetAtVertex { vertex, edges }) = r else {
+        panic!("{r:?}")
+    };
+    let mut want = [a, b];
+    want.sort();
+    assert_eq!(edges, want);
+    // the same pair in the other order, and with another joint, names the same corner
+    let r2 = run(
+        &p,
+        &[joint(b, LEG, LEG), joint(far, LEG, LEG), joint(a, LEG, LEG)],
+        Crown::Flat,
+    );
+    assert_eq!(r2.err(), Some(BeadsError::MeetAtVertex { vertex, edges }));
+    // each is a bead alone, and the two opposite feet share no vertex
+    run(&p, &[joint(a, LEG, LEG)], Crown::Flat).unwrap();
+    assert_eq!(
+        run(&p, &[joint(a, LEG, LEG), joint(far, LEG, LEG)], Crown::Flat)
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(scx_record::encode(&p).unwrap(), before);
+}
+
+#[test]
+fn bad_arguments_are_refused() {
+    let t = tee();
+    let e = edge_at(&t, [45.0, 50.0, 10.0]);
+    let ok = joint(e, LEG, LEG);
+    assert_eq!(run(&t, &[], Crown::Flat).err(), Some(BeadsError::NoJoints));
+    assert_eq!(
+        run(&t, &[ok, ok], Crown::Flat).err(),
+        Some(BeadsError::TwiceListed { edge: e })
+    );
+    let bad = |js: &[Joint], crown| {
+        let Err(BeadsError::Joints(all)) = run(&t, js, crown) else {
+            panic!()
+        };
+        all
+    };
+    // each as a typed cause on the joint
+    let name = |all: &[JointFailure]| all[0].error.name();
+    assert_eq!(
+        name(&bad(&[joint(e, 0.0, LEG)], Crown::Flat)),
+        "below_resolution"
+    );
+    assert_eq!(
+        name(&bad(&[joint(e, LEG, f64::INFINITY)], Crown::Flat)),
+        "size"
+    );
+    assert_eq!(name(&bad(&[ok], Crown::Convex(mm(f64::NAN)))), "crown");
+    assert_eq!(name(&bad(&[ok], Crown::Concave(mm(0.0)))), "crown");
+    let gone = EdgeId::from_raw(u32::MAX);
+    assert_eq!(name(&bad(&[joint(gone, LEG, LEG)], Crown::Flat)), "no_edge");
+    let off = Joint {
+        along: Some(FaceId::from_raw(u32::MAX)),
+        ..ok
+    };
+    assert_eq!(name(&bad(&[off], Crown::Flat)), "along_not_on_edge");
+}
+
+#[test]
+fn the_refusals_of_the_input_come_through_typed() {
+    let t = tee();
+    let e = edge_at(&t, [45.0, 50.0, 10.0]);
+    let right = edge_at(&t, [55.0, 50.0, 10.0]);
+    let top = edge_at(&t, [45.0, 50.0, 60.0]);
+    let web = face_on(&t, e, [45.0, 50.0, 30.0]);
+    let off = Joint {
+        edge: right,
+        legs: legs(LEG, LEG),
+        along: Some(web),
+    };
+    let all = |js: Vec<Joint>| {
+        let Err(BeadsError::Joints(all)) = run(&t, &js, Crown::Flat) else {
+            panic!()
+        };
+        all
+    };
+    // several at once: the set, sorted by edge, whatever the order picked
+    let picks = vec![off, joint(top, LEG, LEG), joint(e, 1e-9, LEG)];
+    let a = all(picks.clone());
+    let b = all(picks.into_iter().rev().collect());
+    assert_eq!(a, b);
+    assert_eq!(a.len(), 3);
+    assert!(a.windows(2).all(|w| w[0].edge < w[1].edge));
+    let named = |edge| a.iter().find(|f| f.edge == edge).unwrap().error.name();
+    assert_eq!(named(top), "not_inside_corner");
+    assert_eq!(named(right), "along_not_on_edge");
+    assert_eq!(named(e), "below_resolution");
+}
+
+#[test]
+fn a_stopped_call_returns_no_beads() {
+    let t = tee();
+    let e = edge_at(&t, [45.0, 50.0, 10.0]);
+    let d = doc();
+    let settings = Settings::new();
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    stop.set();
+    let cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    assert_eq!(
+        beads(&t, &[joint(e, LEG, LEG)], Crown::Flat, &cx).err(),
+        Some(BeadsError::Stopped)
+    );
+}
