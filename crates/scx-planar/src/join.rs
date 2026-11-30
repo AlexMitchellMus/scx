@@ -147,6 +147,15 @@ fn with_start(s: Segment, p: Point2) -> Segment {
         Segment::Arc {
             centre, end, sense, ..
         } => Segment::arc(centre, p, end, sense),
+        Segment::Ellipse {
+            centre,
+            major,
+            ratio,
+            end,
+            sense,
+            ..
+        } => Segment::ellipse(centre, major, ratio, [p, end], sense),
+        Segment::Cubic { c1, c2, end, .. } => Segment::cubic(p, c1, c2, end),
         other => other,
     }
 }
@@ -160,6 +169,15 @@ fn with_end(s: Segment, p: Point2) -> Segment {
             sense,
             ..
         } => Segment::arc(centre, start, p, sense),
+        Segment::Ellipse {
+            centre,
+            major,
+            ratio,
+            start,
+            sense,
+            ..
+        } => Segment::ellipse(centre, major, ratio, [start, p], sense),
+        Segment::Cubic { start, c1, c2, .. } => Segment::cubic(start, c1, c2, p),
         other => other,
     }
 }

@@ -309,6 +309,9 @@ fn check_degenerate(l: &Pending, res: f64) -> Result<(), PlanarError> {
                 return fail(Degenerate::EndOffCircle);
             }
         }
+        if let Some(why) = crate::general::degenerate(s, res) {
+            return fail(why);
+        }
         let len2 = IP::exact(s.end()).sub(IP::exact(s.start())).norm2();
         if greater(len2, res2) != Verdict::Yes {
             return fail(Degenerate::Short);
