@@ -65,10 +65,12 @@
 //!   outputs only when the test passes.
 //! - `IsPlanar`'s normal runs along the last flat interval's direction (the pin's WR-790):
 //!   upstream's is `basis[0] × basis[1]` whichever interval is flat.
-//! - `DistanceToPoint` near an edge or a vertex intersects two or three of the box's
-//!   planes; those cannot fail for a checked basis, but if rounding made them fail the
-//!   distance is the largest distance outside a single plane (a lower bound) where
-//!   upstream used the uninitialised point.
+//! - [`PseudoBox::distance_to_point`] is the exact Euclidean distance, from a least-squares
+//!   solve on each face, edge and vertex flat facing the point (`TV3b`). Upstream intersected
+//!   the planes the point is outside of, which is exact only for a square basis: on a skew
+//!   box it could exceed the distance to the nearest corner. It is 0 only inside (upstream
+//!   called a point within `SM_EFF_ZERO` outside a face plane inside), and NaN for a point
+//!   not finite (upstream answered 0 for most).
 //! - A projection takes unit vectors. `ProjectToPlane` writes into a caller's box whose
 //!   basis survives a rejected `SetBasis`; here a rejected projected basis is the axes,
 //!   which is what upstream's callers (all starting from a fresh box) got. A projection
@@ -87,8 +89,7 @@ use scx_num::math::{BIG_DOUBLE, EFF_ZERO, EFF_ZERO_SQ, Point3};
 use scx_num::tol::{ScaledZero, are_same, is_zero, is_zero_to_tol};
 use scx_num::vector3d::{Axis, UnitVec3, Vec3};
 
-use crate::geom::line::line_closest_point;
-use crate::geom::plane::{Plane, PlanesIntersection, intersect_three_planes, intersect_two_planes};
+use crate::geom::plane::Plane;
 use crate::polynomial::solve_quadratic;
 
 /// Three unit, linearly independent basis vectors (`m_aBasis` with `m_bOrthogonalBasis`).
@@ -452,47 +453,130 @@ impl PseudoBox {
         ]
     }
 
-    /// The distance from `p` to the box, 0 inside (`DistanceToPoint`): to the one face
-    /// plane `p` is outside, the line two meet at, or the vertex three meet at.
+    /// The Euclidean distance from `p` to the box, 0 inside, NaN for a `p` not finite
+    /// (`DistanceToPoint`).
+    ///
+    /// For a square basis the coordinates' gaps are the offsets. Otherwise the nearest
+    /// point lies on a face, edge or vertex of the box that faces `p`: each is
+    /// a set of coordinates held at an interval end with the others free, and the nearest
+    /// point of its flat is a 0, 1 or 2 unknown least-squares solve. The distance is the
+    /// least over the flats whose solve lands inside the box, so it is exact for a skew
+    /// basis too (upstream intersected the face planes `p` is outside, which assumes square
+    /// faces and on a skew box can exceed the distance to the nearest corner).
+    ///
+    /// A distance whose square overflows (a gap past about `1e154`) is taken on the box and
+    /// point scaled by `2^-600`, exactly, and scaled back.
     #[must_use]
     pub fn distance_to_point(&self, p: Point3) -> f64 {
-        let mut found: [(Plane, f64); 3] = [(Plane::new(Point3::ORIGIN, UnitVec3::Z), 0.0); 3];
-        let mut count = 0;
-        for plane in self.planes() {
-            let res = plane.normal.dot(p.to_vec()) - plane.point.to_vec().dot(*plane.normal);
-            // the point is outside this plane
-            if res > EFF_ZERO {
-                // A box never inverted is outside at most one of each opposite pair.
-                if let Some(slot) = found.get_mut(count) {
-                    *slot = (plane, res);
-                }
-                count += 1;
-            }
+        if !p.is_finite() {
+            return f64::NAN;
         }
-        // the largest distance outside a single plane: a lower bound, should an edge or a
-        // vertex fail to intersect
-        let outside = found
+        let d = self.distance_unscaled(p);
+        if d.is_finite() {
+            return d;
+        }
+        // 2^-600 and 2^600: powers of two, so the scaling itself rounds nothing (a value
+        // under 2^-422 goes subnormal, far below a distance past 1e154)
+        let down = f64::from_bits(0x1A70_0000_0000_0000);
+        let up = f64::from_bits(0x6570_0000_0000_0000);
+        let [i0, i1, i2] = self.intervals.map(|i| i.scaled(down));
+        match (i0, i1, i2) {
+            (Some(i0), Some(i1), Some(i2)) => {
+                Self::new(self.basis, [i0, i1, i2]).distance_unscaled(p.map(|c| c * down)) * up
+            }
+            _ => d,
+        }
+    }
+
+    /// [`PseudoBox::distance_to_point`] of a finite `p`, before any rescaling.
+    fn distance_unscaled(&self, p: Point3) -> f64 {
+        let a = self.basis.coordinates(p);
+        if self
+            .intervals
             .iter()
-            .take(count)
-            .fold(0.0_f64, |m, &(_, d)| m.max(d));
-        match (count, found) {
-            (0, _) => 0.0,
-            (1, [(_, d), ..]) => d,
-            // closest to the edge the two planes meet at
-            (2, [(a, _), (b, _), _]) => match intersect_two_planes(&a, &b) {
-                // no closest point (`p` not finite) is no distance
-                Some(PlanesIntersection::Line { point, direction }) => {
-                    line_closest_point(point, *direction, p)
-                        .map_or(f64::NAN, |t| (point + t * *direction).distance(p))
-                }
-                _ => outside,
-            },
-            // closest to the vertex
-            (3, [(a, _), (b, _), (c, _)]) => {
-                intersect_three_planes(&a, &b, &c).map_or(outside, |v| v.distance(p))
-            }
-            _ => outside,
+            .zip(a)
+            .all(|(i, c)| i.contains_value(c, 0.0))
+        {
+            return 0.0;
         }
+        // a square basis: the coordinates are distances, so the gap in each is the
+        // nearest point's offset
+        if self.basis.orthogonal {
+            let gap2 = self
+                .intervals
+                .iter()
+                .zip(a)
+                .map(|(i, c)| {
+                    let g = (i.min() - c).max(c - i.max()).max(0.0);
+                    g * g
+                })
+                .sum::<f64>();
+            return scx_num::vector3d::sqrt(gap2);
+        }
+        let [i0, i1, i2] = self.intervals;
+        let [a0, a1, a2] = a;
+        let [b0, b1, b2] = self.basis.vectors;
+        let axes = [(i0, a0, b0), (i1, a1, b1), (i2, a2, b2)];
+        // the faces p is outside of, as the end each coordinate is past (1 min, 2 max)
+        let past = axes.map(|(iv, c, _)| {
+            if c < iv.min() {
+                1
+            } else if c > iv.max() {
+                2
+            } else {
+                0
+            }
+        });
+        let mut best = f64::INFINITY;
+        // each coordinate free (0), held at its min (1) or at its max (2)
+        for code in 1_u8..27 {
+            let held = [code % 3, code / 3 % 3, code / 9];
+            // the nearest point is on a face p is outside of (its normal cone holds p)
+            if !held.iter().zip(past).any(|(&h, e)| h != 0 && h == e) {
+                continue;
+            }
+            let mut r = p.to_vec();
+            let mut free = [(i0, b0); 2];
+            let mut n_free = 0;
+            for (&h, &(iv, _, v)) in held.iter().zip(&axes) {
+                match h {
+                    1 => r -= iv.min() * v,
+                    2 => r -= iv.max() * v,
+                    _ => {
+                        if let Some(f) = free.get_mut(n_free) {
+                            *f = (iv, v);
+                        }
+                        n_free += 1;
+                    }
+                }
+            }
+            let d = match (n_free, free) {
+                (0, _) => r.length(),
+                // along the edge: the unit vector's coordinate is the projection
+                (1, [(iv, v), _]) => {
+                    let t = r.dot(v);
+                    if !iv.contains_value(t, 0.0) {
+                        continue;
+                    }
+                    (r - t * v).length()
+                }
+                // across the face: the 2x2 Gram system of two unit vectors
+                (2, [(iu, u), (iv, v)]) => {
+                    let c = u.dot(v);
+                    let (ru, rv) = (r.dot(u), r.dot(v));
+                    let det = 1.0 - c * c;
+                    let s = (ru - c * rv) / det;
+                    let t = (rv - c * ru) / det;
+                    if !iu.contains_value(s, 0.0) || !iv.contains_value(t, 0.0) {
+                        continue;
+                    }
+                    (r - s * u - t * v).length()
+                }
+                _ => continue,
+            };
+            best = best.min(d);
+        }
+        best
     }
 
     /// Where the line `p + t v` crosses the box (`IntersectLine`, slab by slab), from the
