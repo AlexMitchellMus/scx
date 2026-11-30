@@ -5160,3 +5160,117 @@ All 15 verdicts held on re-reading.
 - The 12 G rows above.
 - Bug 2.
 - The tube-circle slit variant of the pin's seam-only torus.
+
+## 39. FX1 fixes (11-30)
+
+Three bugs found by the test-porting builders (§38 bug 2, §31, §32). Branch `fx1`, 11-30.
+
+### 39.1 Slit inner loop (§38 bug 2)
+
+**Cause.** `scx-brep`'s face check judges each loop by the sign of its shoelace area in the
+parameter plane: the outer loop must turn one way, every inner loop the other. A slit (an edge
+walked out and back) or a tree of slits has area exactly 0, so it fails the inner-loop test and the
+body is refused as `LoopOrientation`, though it is a valid boundary.
+
+**Rule chosen.** A loop that is its own reverse is not judged by area. A loop is its own reverse when
+every use pairs with another use of the same edge, the opposite sense and an equal pcurve. Read
+backwards, it is the same loop, so it has no way to turn, and no orientation can be wrong. The test
+is asked only where the area's sign has already refused the loop.
+
+- For: it is a statement about topology, not a tolerance. It accepts the pin's slit cases (the
+  `step_in` slit part keeps the solid closed with volume 1; the issue-2273 and tessellation slit
+  tests) and trees of slits, and it costs nothing on valid bodies.
+- Against: a loop with zero area that is not self-reverse (a degenerate sliver, or two seams on
+  different pcurves) is still refused. That is intended: such a loop does have a way to turn, and its
+  area says it turns neither way.
+- Adversarial check: could a wrong-way hole slip through? Only if all its uses pair on equal
+  pcurves, which makes it enclose nothing. A seam loop's uses have different pcurves, so the check
+  cannot hide a seam. An empty loop is not self-reverse.
+- Alternative rejected: allowing any loop with |area| under a tolerance. That would pass slivers and
+  ties the rule to a scale this kernel does not yet have (see Open).
+
+**Tests.** `check::geometry` unit test
+`only_a_loop_of_paired_uses_on_one_pcurve_is_its_own_reverse` (slit in both orders, a T tree, a seam,
+a triangle, a same-sense pair, an empty loop); `scx-brep/tests/finish.rs::a_slit_inner_loop_has_no_way_to_turn_and_finishes`;
+`scx-step/tests/tp_kernel.rs::a_plane_face_with_a_slit_for_an_inner_bound_keeps_the_solid_closed`
+un-ignored (passes). Its inventory row moves G to P.
+
+**Work.** None added on a valid body. On a refused loop, one pass over its uses (2 uses for the
+slit).
+
+### 39.2 Loft weight overflow (§31)
+
+**Cause.** A square end's derivative is `weight * d / dv`. With weight `f64::MAX` it overflows to
+infinity, and finite weights near `1e300` give a derivative so long that rounding at that length is
+larger than the resolution. Either way the pcurve fitted later lands off the surface and the loft
+answered `Defect(Pcurve(OffSurface))`, a kernel fault, for what is bad input.
+
+**Fix.** The square end's derivative must be finite and `weight * d * EPSILON <= resolution`
+(rounding at that length stays within the resolution). Otherwise the loft refuses with
+`LoftRefusal::Weight { end, value }`. With the default resolution of 1e-5 and a chord of 5, the bound
+is about 9e9: weights 1e8 and 2e9 build, 1e10 and above are refused by name.
+
+- For: the refusal names the input at fault, and the bound is the point past which no exact answer
+  can be stored, rather than an arbitrary cap.
+- Against: the bound depends on the chord, so the largest accepted weight differs between lofts. A
+  finite weight just under it can still give a poorly conditioned surface (see Open).
+- Measured first: a finiteness check alone left 1e300, 1e305, 3e307 and MAX/8 as `Defect`, while
+  1e306 and 1e307 built by chance. So finiteness alone is not enough.
+
+**Tests.** `scx-make/tests/loft_ends.rs::an_overflowing_end_is_refused_not_made` rewritten: for
+weights MAX and MAX/4 it asserts `Weight` at `End::Start` (both ends square) and at `End::End` (start
+free). The skin_ends inventory rows note the refusal.
+
+**Work.** 2 multiplications and 2 comparisons per control point per square end.
+
+### 39.3 Tangent piece split (§32)
+
+**Cause.** `scx-bodyq`'s `tangent_all_along` proves each piece by a Taylor-model enclosure and
+brackets its midpoint. When the angle at the midpoint is inside the bracket of the threshold, the
+piece is Open and was not split further, so an edge whose angle passes the threshold elsewhere in
+that piece answered Undecided rather than NotTangent.
+
+**Fix.** A piece whose midpoint straddles the threshold is split `PROBE = 1` level deeper, looking
+for a witness that refutes. Probed pieces past that depth are dropped; that is sound because the Open
+answer has already been noted, so the result is never stronger than the proof.
+
+**Exact equality.** When the angle asked equals the edge's largest angle, and the edge attains it,
+the answer stays Undecided. Tangent needs the angle strictly below the threshold everywhere, and
+equality cannot be certified in floating point.
+
+- For splitting: 30 of 45 Undecided cases on the tilted grid become NotTangent, for 1.6% more units.
+  PROBE 2 and 3 give the same 30 at more cost, so 1 is the knee.
+- Against splitting: exact-equality edges (the box's right-angle edges asked at π/2) now spend 6
+  units instead of 2 and still answer Undecided.
+- For Undecided at equality: an answer of Tangent or NotTangent would claim a proof at a point where
+  the float result could go either way.
+- Against: a caller asking exactly at a design angle gets no verdict and must choose its own
+  margin.
+
+**Measured** (units = piece proofs; throwaway probe over the existing test bodies):
+
+| Set | Before | PROBE 1 (chosen) | PROBE 2 | PROBE 3 |
+|---|---:|---:|---:|---:|
+| Tilted grid, 714 cases | 7677 (max 146); not 459, undecided 45 | 7797 (max 150); not 489, undecided 15 | 7899 | 8053 |
+| Box, 48 cases | 72 (max 2) | 120 (max 6) | 216 | 408 |
+| Caps, 12 cases | 540 | 552 | 576 | 624 |
+| Continuity, 9 bodies × 3 angles | 5950 | 6026 | 6150 | 6388 |
+
+**Tests.** `scx-bodyq/tests/tangent_bounds.rs::an_angle_reached_at_a_middle_and_passed_elsewhere_is_refuted`
+un-ignored (passes).
+
+### 39.4 Sources
+
+The pin, as the record of the cases: its `step_in` slit test, the issue-2273 slit tests and the
+tessellation slit tests (39.1). Beyond that the rules rest on general knowledge, not on texts opened
+for this work: the B-rep view of a slit as an edge used twice in one loop (as in Mäntylä's solid
+modelling text), the usual float rounding bound `|x| * EPSILON` (39.2), and the size box of
+commercial kernels (Parasolid's 1000-unit box at 1e-8 resolution), which scx does not have. No
+commercial kernel documents or other kernels' code were read.
+
+### 39.5 Open
+
+- No document size box exists in scx, so the loft bound is set by the resolution alone, not by a
+  model size limit. A size box would give one largest-weight rule for every loft.
+- Finite weights below the bound may still give a badly conditioned surface; nothing yet checks the
+  surface's conditioning.
