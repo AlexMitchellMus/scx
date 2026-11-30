@@ -71,20 +71,10 @@ const HANGS: [(&str, &str); 0] = [];
 /// Built calls that break the contract or miss their truth today, each a named defect
 /// (research 80, BL18 as built, bugs 1 to 4). They are listed in the outcome table and
 /// do not fail the gate; a listed call that stops failing does, so the list stays current.
-const KNOWN: [(&str, &str); 3] = [
-    (
-        "5300-fillet-tube-rim-as-wide-as-its-wall#3",
-        "contract undecided: a zero-width rim face is left",
-    ),
-    (
-        "cov-fillet-variable-box-edge-1-to-5-on-its-cone#3",
-        "law round volume off by 4.8e-5",
-    ),
-    (
-        "cov-fillet-section-curvature-pipe-on-plate-r2#3",
-        "G2 section volume off by 1.3e-4",
-    ),
-];
+const KNOWN: [(&str, &str); 1] = [(
+    "5300-fillet-tube-rim-as-wide-as-its-wall#3",
+    "contract undecided: a zero-width rim face is left",
+)];
 const OPS: [&str; 5] = [
     "blend_dropping",
     "chamfer_sides",
@@ -533,6 +523,13 @@ fn asks(c: &Call, o: &Opened) -> Result<(Vec<BlendAsk>, BlendOptions), Land> {
             } else {
                 ends[1]
             };
+            // The pin's variable round is the balls' envelope (the case's method names the
+            // characteristic circle); scx's law circle is the great circle through the
+            // feet, another body (`scx_surface::blend::law` docs, research 80 "BL56 as
+            // built"). The envelope is not built.
+            if radii.iter().any(|r| radii.first() != Some(r)) {
+                return Err(Land::Unsupported("a ball-envelope radius law".into()));
+            }
             let values: Vec<Length> = radii.iter().map(|&r| mm(r)).collect();
             let law = EdgeLaw::new(Measure::Radius, &values, from)
                 .map_err(|w| Land::Refused(format!("law: {w}")))?;

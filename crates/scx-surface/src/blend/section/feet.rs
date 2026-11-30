@@ -109,8 +109,12 @@ fn finite(v: V5) -> bool {
 /// `None` where the station's Jacobian is singular.
 pub(crate) struct NoJets(pub(crate) Option<usize>);
 
-/// The coefficients `c[i][k]` of the feet's curves at `station` of `blend` (module docs).
-pub(crate) fn feet_jets(blend: &Blend, station: &Station) -> Result<[[Vec3; JETS]; 2], NoJets> {
+/// The feet's jets and the supports' unit normals at the feet.
+pub(crate) type Jets = ([[Vec3; JETS]; 2], [Vec3; 2]);
+
+/// The coefficients `c[i][k]` of the feet's curves at `station` of `blend` (module docs),
+/// and each support's unit normal at its foot.
+pub(crate) fn feet_jets(blend: &Blend, station: &Station) -> Result<Jets, NoJets> {
     let [s1, s2] = blend.supports();
     let [uv1, uv2] = station.uv();
     let (sg1, sg2) = (s1.side().sign(), s2.side().sign());
@@ -162,16 +166,19 @@ pub(crate) fn feet_jets(blend: &Blend, station: &Station) -> Result<[[Vec3; JETS
         }
     }
     let [a1, b1, a2, b2] = delta;
-    let (p1, _) = t1.offset(sg1, a1, b1);
-    let (p2, _) = t2.offset(sg2, a2, b2);
+    let (p1, m1) = t1.offset(sg1, a1, b1);
+    let (p2, m2) = t2.offset(sg2, a2, b2);
     if !finite(p1) {
         return Err(NoJets(Some(0)));
     }
     if !finite(p2) {
         return Err(NoJets(Some(1)));
     }
-    Ok([
-        core::array::from_fn(|k| coefficient(p1, k)),
-        core::array::from_fn(|k| coefficient(p2, k)),
-    ])
+    Ok((
+        [
+            core::array::from_fn(|k| coefficient(p1, k)),
+            core::array::from_fn(|k| coefficient(p2, k)),
+        ],
+        [coefficient(m1, 0), coefficient(m2, 0)],
+    ))
 }

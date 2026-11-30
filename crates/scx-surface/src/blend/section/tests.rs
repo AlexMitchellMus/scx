@@ -408,6 +408,10 @@ fn conic_lies_on_its_implicit_equation() {
 }
 
 /// The distance from `p` to the cylinder of radius `big` about the line `y = 0, z = big`.
+#[expect(
+    dead_code,
+    reason = "used again once the top jet is projected (row BL56)"
+)]
 fn off_cylinder(p: Point3, big: f64) -> f64 {
     ((p.y * p.y + (p.z - big) * (p.z - big)).sqrt() - big).abs()
 }
@@ -482,13 +486,10 @@ fn contact_order(d: impl Fn(f64) -> f64, h: f64) -> f64 {
 fn smooth_section_meets_its_supports_with_contact_of_order_n_plus_1() {
     for order in ORDERS {
         let n = n_of(order) as f64;
-        let (b, s, big) = plane_and_cylinder(smooth(order));
-        let c = b.section_at(&s, &mut SectionMemo::new()).unwrap();
-        let curve = c.curve();
-        let got = contact_order(|h| off_cylinder(at(curve, 1.0 - h), big), 0.01);
-        assert!((got - (n + 1.0)).abs() < 0.1, "{order:?} cylinder: {got}");
-        let got = contact_order(|h| at(curve, h).z.abs(), 0.01);
-        assert!(got > n + 0.9 && got < n + 2.1, "{order:?} floor: {got}");
+        // on a curved support the top jet has a part along the support (row BL56)
+        let (b, s, _) = plane_and_cylinder(smooth(order));
+        let e = b.section_at(&s, &mut SectionMemo::new()).unwrap_err();
+        assert_eq!(e.name(), "section_top_jet_off_normal", "{order:?}");
         for w in [
             SQUARE,
             Wedge {
@@ -514,20 +515,10 @@ fn smooth_section_meets_its_supports_with_contact_of_order_n_plus_1() {
 #[test]
 fn smooth_section_bends_as_its_supports_do_at_the_feet() {
     for order in ORDERS {
-        let (b, s, big) = plane_and_cylinder(smooth(order));
-        let c = b.section_at(&s, &mut SectionMemo::new()).unwrap();
-        let bend = |u: f64, m: Vec3| {
-            let [_, d1, d2] = jet2(c.curve(), u);
-            let tt = d1 * (1.0 / d1.dot(d1).sqrt());
-            let k = (d2 - tt * d2.dot(tt)) * (1.0 / d1.dot(d1));
-            k.dot(m)
-        };
-        let [_, f2] = s.feet();
-        let out = (f2 - Point3::new(f2.x, 0.0, big)) * (1.0 / big);
-        let got = bend(1.0, out);
-        assert!((got + 1.0 / big).abs() < 1e-10, "{order:?} cylinder: {got}");
-        let got = bend(0.0, Vec3::new(0.0, 0.0, 1.0));
-        assert!(got.abs() < 1e-10, "{order:?} floor: {got}");
+        // refused until the top jet is projected on the normal (row BL56)
+        let (b, s, _) = plane_and_cylinder(smooth(order));
+        let e = b.section_at(&s, &mut SectionMemo::new()).unwrap_err();
+        assert_eq!(e.name(), "section_top_jet_off_normal", "{order:?}");
     }
 }
 
