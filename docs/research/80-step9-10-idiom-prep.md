@@ -2450,3 +2450,82 @@ No difftest: the pin's `fillet_geom` builds faces into its session body and expo
 4. Decision 5 reads the end face off the corner when leaves are unsettled. Should BL8a instead record leaves per end, so that one unsettled end does not empty the other?
 
 Checks: fmt; clippy on `scx-blend` (all targets, `-D warnings`), before and after the merge; `scx-blend`'s geom tests (7/7); `xtask lint`.
+
+## BL8c as built (11-30)
+
+BL8c is the blend operation: `scx_blend::blend` plans the asked edges (BL8a), reads each chain's faces (BL8b) and inserts them in one `Draft`. It adds `scx-blend`'s `insert` module, ported from `ops/blend.rs`'s `blend_impl` and `blend_on_body`. It builds constant-size circular rounds on analytic supports whose ends are plain joins or are cut by an end face. Everything else is refused by name before the draft is written, with the row that builds it.
+
+**API.**
+- `scx_blend::blend(&Brep, &[BlendAsk], &mut Cx) -> Result<Blended, InsertError>`.
+- `Blended { done: Done<NoItems>, made: Vec<MadeFace> }`: the body, its `Changes` and `Report` (work = the plan's and faces' budget), and each face made.
+- `MadeFace`: `face()`, `edge()` (the edge it rounds), `chain()`, `ask()`, `blend() -> &Blend` (the definition: supports, `Size`, `Section`).
+- `InsertError` (non-exhaustive, names `blend_*`, `row() -> Option<&str>`):
+  - Refused: `OtherDocument`.
+  - Unsupported: `Section { ask }` (BL17), `Overflow` (BL16), `Corner { vertex, kind }` (BL9; BL10 for an end that runs out or meets a smooth edge; BL12 for a cliff join), `Crowded { vertex }` (an end vertex of more than three edges, BL9), `Unbounded { edge, face }` (a support pcurve with no certified bound).
+  - The inner kind and name: `Plan(PlanError)`, `Geom { chain, cause: GeomError }` (`NeedsFitter` names BL8n, `RibNeedsGeneral` BL7n).
+  - Defect: `Trim`, `Rib`, `Loop`, `Side`, `Finish`, `Full`, `Lineage`. `Exhausted`, `Stopped`.
+- `scx_brep::pcurve::shifted` is now `pub` (it was `pub(crate)`): the whole-period move of a pcurve of any kind, which the face loops need on the cylinder and torus.
+- `scx-blend` gains dev-dependencies `scx-check` and `scx-mass`; `scx-difftest` gains `scx-blend`.
+
+**How it inserts.** The module docs give the steps: rails as edges replacing the old edge's use in each support (same sense, the rail's support pcurve), the corner's other edges re-ended at the nearest new vertex on one of their faces with their interval trimmed, join ribs shared, cut ribs inserted where the trimmed edges leave a gap in the end face's loop, the new face's loop counter-clockwise in uv on support 0's sides, pcurves moved by whole periods to close each loop, and the old edges and vertices removed. `Draft::finish` then checks the body.
+
+**Decisions.** Each was decided by analysis followed by an adversarial pass.
+
+1. **`Blended { done, made }` stands in for `Made<BlendFace>`.**
+   - For: `Made<T>` in scx-make is a body plus named faces of a fixed shape (`BlockFaces`); a blend makes a variable list, and the op convention (`Done`, its `Changes` and `Report`) already carries the body. `made` is the face log as data, with the edge, ask and definition the pin's log lacked.
+   - Against: a second "made" shape in the family. If BL18 wants `Made<Vec<MadeFace>>`, it is a rename.
+2. **The definition is stored on the face only where the face is a net.** A net face's surface is BL3's `Definition::Blend`; an exact round stays a plain `Cylinder` or `Torus`, and its `Blend` is returned in `MadeFace`.
+   - For: an analytic surface is the exact geometry, and downstream code (mass, SSI, STEP) reads it at full speed. Storing it as a `Definition::Blend` would hide the cylinder behind a procedural face.
+   - Against: a later reblend (BL19, BL27, OF6) cannot find an exact round's size on the body alone; it needs the caller's `MadeFace` or a face attribute store. Open question 1.
+3. **Refusals name the precise row, not only BL9 or BL16.** `CornerKind::End(RunsOut | AtSmooth)` → BL10, `Join(Cliff)` → BL12, other sections → BL17, NURBS → BL8n, general ribs → BL7n.
+   - For: each refusal tells the caller which row lifts it, as BL8b's `NeedsFitter` does.
+   - Against: the row map in `row()` must follow the plan when rows are renumbered.
+4. **`Overflow::Unsettled` is accepted when the faces settle the end.** The line and arc's arc run is `Unsettled` (its seam at the start, BL8b decision 5), but its far end is a plain cut. An `Unsettled` run whose end BL8b leaves a `Corner` is refused as `Overflow` (BL16); `Leaves` and `Off` are always refused.
+   - For: the tangent chain test (the brief's) needs it, and the overflow test (a 12 mm round on a 10 mm block, `Off`) shows a real overflow is still refused.
+   - Against: it trusts BL8b's corner reading; a graze that BL8b cuts anyway would be built. `finish` and the tests' check catch a wrong loop, not a missed overflow.
+5. **The four top edges of a block are refused (`Corner` `Turn`, BL9).** This design does not build corners: a turn needs the corner patch (BL9's mitre or setback).
+6. **New vertices are merged by position within `reach` (4 tolerances plus the runs' largest bound), keyed per old vertex.**
+   - For: two rails, or a rail and a rib, that end at one point of one corner share a vertex without a topological search; keying by the old vertex stops a merge across corners.
+   - Against: a round whose rails pass within `reach` of each other at one corner would merge wrongly. Such a round is under 4 tolerances wide, far below any size the plan accepts.
+7. **The corner's other edges keep their pcurves and only trim their interval.**
+   - For: a pcurve shares its edge's parameter, so trimming the interval is exact. No refit, no new error.
+   - Against: an edge whose new end is not on its curve within `reach` is a `Trim` defect rather than a refit. None occurs on analytic supports, where the rail's end lies on the edge exactly.
+8. **The support pcurve's bound is recorded as a Krawczyk certificate when it exceeds the tolerance.** BL8b's `bound()` is a certified gap: 0 for a closed form, the trace's bound otherwise. A bound within tolerance records nothing.
+   - For: the finish check reads the record's accuracy, and the claim says where it came from.
+   - Against: none found. An uncertified bound is refused (`Unbounded`) rather than guessed.
+9. **The front takes `&mut Cx`, with no `BlendOptions`.** It follows the scx-local fronts' convention. Options (corner fill, overflow order) come with BL9 and BL16, which have choices to make.
+
+**Deviations from the plan.**
+- Decision 1's `Blended` for `Made<BlendFace>`.
+- `scx_brep::pcurve::shifted` made public (a one-word change in scx-brep).
+
+**Tests** (`scx-blend/tests/insert.rs`, 12; every expectation from closed forms; every body passes `scx_check::check` as a `Solid` and `contract`):
+- `a_block_edge_round_takes_the_corner_section_and_adds_a_cylinder`: r = 0.5, 2, 4.5 on the 10 mm block. Volume `1000 - (1 - π/4) r² 10` to 1e-9; 7 faces; the made face is a `Cylinder`; `MadeFace` records the edge, chain, ask and `Section::Circle`; the old edge is gone.
+- `a_concave_edge_round_adds_the_corner_section`: the inside edge of an L prism, r = 1.5. Volume `300 + (1 - π/4) r² 4`; one face more; a `Cylinder`.
+- `two_parallel_block_edges_round_in_one_draft`: two chains, volume `1000 - 2 (1 - π/4) 4 · 10`, 8 faces.
+- `a_cylinder_rim_round_is_a_torus_taking_the_swept_section`: r = 0.5, 1, 2 on the R 5, h 4 cylinder. Volume `100π - 2π((R - r)(1 - π/4) r² + r³/6)` (Pappus); 4 faces; a `Torus`.
+- `a_tangent_line_and_arc_round_as_one_chain_of_two_faces`: one chain, a `Cylinder` and a `Torus`, volume `V - (1 - π/4) r² 10 - (π/2)((5 - r)(1 - π/4) r² + r³/6)`.
+- Refusals by name: `the_four_top_edges_of_a_block_turn_at_corners_row_bl9`, `unequal_sizes_at_a_join_are_row_bl9`, `other_sections_are_row_bl17`, `a_body_of_another_document_is_refused`, `plan_refusals_pass_through_by_name`, `a_round_too_wide_for_its_faces_overflows_row_bl16`, `the_error_names_are_stable` (`NeedsFitter` → BL8n, `Stopped` → Cancelled).
+
+**Difftest** (`t_slice7`): `blend-box-edge-solid` had only the pin's side; it now runs `scx_blend::blend` too. Both match the closed-form volume `480 - 40 (1 - π/4)`, and scx's body passes the contract with 7 faces. `blend-cylinder-rim-solid` is new and scx-only (closed-form volume, 4 faces, contract); the pin's rim round is not set up there. Their work rows are blessed into `slice_work.txt`.
+
+**Added work.**
+- **For existing callers: none.** `blend` is new and nothing calls it. `pcurve::shifted` changed only its visibility.
+- **The new call.** A throwaway timer (not committed), 200 runs each in the test profile (optimised), against `plan` plus `faces` alone on the same body:
+
+| case | plan + faces | blend | insertion adds |
+|---|---|---|---|
+| block edge, r 2 | 6.5 ms | 8.4 ms | ~1.9 ms |
+| cylinder rim, r 1 | 190 ms | 192 ms | ~1.8 ms (1%) |
+| line + arc, r 1 | 52.7 ms | 49.8 ms | within noise |
+
+  The insertion is about 2 ms. The plan (BL8a's trace) dominates everything but the block. The machine was loaded (load 9-12), so the line and arc's difference is noise.
+
+**Pin tests.** None ported: `ops/blend.rs`'s tests drive the kernel session; their outcomes are covered by the closed-form tests above and the `t_slice7` entry.
+
+**Open questions.**
+1. Exact rounds return their definition in `MadeFace` only (decision 2). Should the body carry a face attribute store, so that reblend and offset (BL19, BL27, OF6) find a cylinder's size without the caller?
+2. Decision 4 trusts BL8b's corner reading for unsettled runs. BL8b's open question 4 (leaves per end) would let BL8c refuse by the plan alone.
+3. `blend` builds one chain at a time in one draft. Chains that share a vertex (corners) are refused today; BL9 must decide whether a corner is built inside a chain's insertion or after all chains.
+
+Checks: fmt; clippy on `scx-blend` and `scx-brep` (all targets, `-D warnings`), before and after the merge; `scx-blend`'s insert tests (12/12); `xtask lint`; `t_slice7` difftest.
