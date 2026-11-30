@@ -103,7 +103,7 @@ pub enum RuledRefusal {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum RuledUnsupported {
-    /// A side with no exact NURBS form here (an ellipse, a parabola, a hyperbola) that is
+    /// A side with no exact NURBS form here (a parabola, a hyperbola) that is
     /// not met by the planar case.
     Form(Which),
     /// The two sides meet at an end, so a ruling is a point (a collapsed edge on a NURBS

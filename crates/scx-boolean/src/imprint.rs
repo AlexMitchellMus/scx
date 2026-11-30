@@ -48,6 +48,7 @@ use scx_brep::{
     FitCause, FittedUse, Given, LoopRecord, Origin, PcurveWriteError, RegionId, ShellId,
     ShellRecord, UseGeom, VertexId, VertexRecord,
 };
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Recorded};
 use scx_num::extent1d::Extent1d;
@@ -1062,6 +1063,13 @@ impl Build<'_> {
         let (d0, d1) = (dir(s0, Approach::Above)?, dir(s1, Approach::Below)?);
         let (p0, p1) = (curve.point(s0), curve.point(s1));
         let (c0, c1) = (curve.point(s0 + step) - p0, curve.point(s1 - step) - p1);
+        // The first two derivatives at each end, in the direction of travel away from it
+        // (reversing a parameter negates `C'` and keeps `C''`).
+        let j0 = curve.jet::<2>(s0, Approach::Above).d;
+        let j1 = curve.jet::<2>(s1, Approach::Below).d;
+        let (k0, k1) = ([j0[0], j0[1]], [-j1[0], j1[1]]);
+        let zone = self.doc.resolution().zone().mm();
+        let (l0, l1) = (slack(curve, s0, s1, zone), slack(curve, s1, s0, zone));
         Some(match sense {
             Sense::Forward => Half {
                 edge: e,
@@ -1070,8 +1078,12 @@ impl Build<'_> {
                 to: g.ends[1],
                 out: d0,
                 out_chord: c0,
+                out_jet: k0,
+                out_slack: l0,
                 back: -d1,
                 back_chord: c1,
+                back_jet: k1,
+                back_slack: l1,
             },
             Sense::Reversed => Half {
                 edge: e,
@@ -1080,8 +1092,12 @@ impl Build<'_> {
                 to: g.ends[0],
                 out: -d1,
                 out_chord: c1,
+                out_jet: k1,
+                out_slack: l1,
                 back: d0,
                 back_chord: c0,
+                back_jet: k0,
+                back_slack: l0,
             },
         })
     }
@@ -1233,6 +1249,15 @@ struct Half {
     back: Vec3,
     /// From `to` to the point `CHORD` of the way back.
     back_chord: Vec3,
+    /// `C'` and `C''` at `from`, in the direction of travel.
+    out_jet: [Vec3; 2],
+    /// `C'` and `C''` at `to`, in the direction back along the half-edge.
+    back_jet: [Vec3; 2],
+    /// How far `out` may stand from the true direction, in radians, beyond rounding:
+    /// [`slack`].
+    out_slack: f64,
+    /// How far `back` may stand from the true direction: [`slack`].
+    back_slack: f64,
 }
 
 /// The clockwise angle about `n` from `r` to `x`, in `(0, 2 pi]`; `None` when either has
@@ -1250,12 +1275,83 @@ fn clockwise(n: Vec3, r: Vec3, x: Vec3) -> Option<f64> {
     Some(if ccw <= 0.0 { TAU } else { TAU - ccw })
 }
 
+/// How far, in radians, the direction of `curve` at its end `t` (the other end `toward`)
+/// may stand from the direction of the curve it approximates. An exact kind (a line, a
+/// conic) is its own truth: 0. A NURBS curve (a fit or a trace) stands within the zone
+/// of the truth, so the direction along its end span, of chord length `L` and degree `p`,
+/// is good to about `p zone / L`; a trace's end found at a grazing crossing, which
+/// converges only to about the square root of the rounding, stands that far off its end
+/// point, and a short end span turns that into a large angle (81 §34c).
+fn slack(curve: &Curve, t: f64, toward: f64, zone: f64) -> f64 {
+    let Curve::Nurbs(n) = curve else {
+        return 0.0;
+    };
+    let knots = n.knots();
+    let next = if toward > t {
+        knots
+            .iter()
+            .copied()
+            .find(|&k| k > t)
+            .unwrap_or(toward)
+            .min(toward)
+    } else {
+        knots
+            .iter()
+            .rev()
+            .copied()
+            .find(|&k| k < t)
+            .unwrap_or(toward)
+            .max(toward)
+    };
+    let span = (curve.point(next) - curve.point(t)).length();
+    if span > 0.0 {
+        n.degree() as f64 * zone / span
+    } else {
+        TAU
+    }
+}
+
+/// The signed curvature about `n` of a curve leaving a point with derivatives `jet`, as it
+/// shows in the plane normal to `n`: positive turning counter-clockwise. `None` where the
+/// first derivative has no length in that plane.
+fn turn(n: Vec3, jet: [Vec3; 2]) -> Option<f64> {
+    let [d1, d2] = jet;
+    let flat = d1 - n * d1.dot(n);
+    let speed = flat.length();
+    let k = d1.cross(d2).dot(n) / (speed * speed * speed);
+    (speed > 0.0 && k.is_finite()).then_some(k)
+}
+
+/// Two turns closer than this, relative to the larger, are one: the chords decide.
+const TURN_TIE: f64 = 1e-9;
+
+/// Whether turns `a` and `b` are one, within [`TURN_TIE`].
+fn turn_tie(a: f64, b: f64) -> bool {
+    (a - b).abs() <= TURN_TIE * a.abs().max(b.abs())
+}
+
 /// The half-edge after `h` among `cand` (leaving `h`'s end), about the normal `n` there:
 /// the first clockwise from the way back, its twin only when it is the only one.
+///
+/// Directions that tie (closer than [`TIE`] plus their [`slack`]s) are ordered by the
+/// next term of the angle at a common small distance `s` from the vertex. A curve leaving
+/// along `t` with curvature `k` about `n` runs at `s` as `t + (k s / 2) (n x t)` to second
+/// order, so the clockwise angle from the way back to a candidate is
+/// `tan + (k_back - k_out) s / 2`: the larger `k_out`, the smaller the angle, and along the
+/// way back (`tan` 0 or a full turn) the sign of `k_back - k_out` says on which side of the
+/// way back the candidate leaves. Only where the curvatures tie too, or one is not to be
+/// trusted (a cusp, a curve leaving along `n`, a NURBS curve's), do the chords decide. A
+/// chord over a fixed fraction of each half-edge cannot order two tangent arcs alone: two
+/// circles' arcs of equal sweep have chords at equal angles whatever their radii.
 fn next(halves: &[Half], h: usize, cand: &[usize], n: Vec3) -> Option<usize> {
     let at = halves.get(h)?;
     let twin = |c: &Half| c.edge == at.edge && c.sense != at.sense;
-    let mut best: Option<(usize, f64, f64)> = None;
+    // A direction with slack has no trustworthy curvature either.
+    let back_turn = (at.back_slack == 0.0)
+        .then(|| turn(n, at.back_jet))
+        .flatten();
+    // The candidate, its angle, its curvature (if defined), its chord angle and its slack.
+    let mut best: Option<(usize, f64, Option<f64>, f64, f64)> = None;
     for &c in cand {
         let x = halves.get(c)?;
         if twin(x) {
@@ -1263,22 +1359,36 @@ fn next(halves: &[Half], h: usize, cand: &[usize], n: Vec3) -> Option<usize> {
         }
         let tan = clockwise(n, at.back, x.out).unwrap_or(TAU);
         let chord = clockwise(n, at.back_chord, x.out_chord).unwrap_or(TAU);
-        // Along the way back, the tangent decides nothing: the chord does.
-        let tan = if tan < TIE || tan > TAU - TIE {
-            chord
+        let out_turn = (x.out_slack == 0.0).then(|| turn(n, x.out_jet)).flatten();
+        let tie = TIE + at.back_slack + x.out_slack;
+        // Along the way back, the tangent decides nothing: the sign of `k_back - k_out`
+        // (else the chord) says on which side of it the candidate leaves.
+        let tan = if tan < tie || tan > TAU - tie {
+            match back_turn.zip(out_turn) {
+                Some((b, o)) if !turn_tie(b, o) && b > o => 0.0,
+                Some((b, o)) if !turn_tie(b, o) => TAU,
+                _ => chord,
+            }
         } else {
             tan
         };
+        // Among tied directions, the more a candidate turns counter-clockwise, the smaller
+        // its clockwise angle.
         let better = match best {
             None => true,
-            Some((_, bt, bc)) if (tan - bt).abs() < TIE => chord < bc,
-            Some((_, bt, _)) => tan < bt,
+            Some((_, bt, bo, bc, bs)) if (tan - bt).abs() < TIE + x.out_slack + bs => {
+                match (out_turn, bo) {
+                    (Some(o), Some(bo)) if !turn_tie(o, bo) => o > bo,
+                    _ => chord < bc,
+                }
+            }
+            Some((_, bt, _, _, _)) => tan < bt,
         };
         if better {
-            best = Some((c, tan, chord));
+            best = Some((c, tan, out_turn, chord, x.out_slack));
         }
     }
-    best.map(|(c, _, _)| c).or_else(|| {
+    best.map(|(c, _, _, _, _)| c).or_else(|| {
         cand.iter()
             .copied()
             .find(|&c| halves.get(c).is_some_and(twin))

@@ -8988,3 +8988,156 @@ now fixed. Whether `exact_loops` should refuse such a loop is Open.
 - `remove_faces` moving below `scx-boolean`.
 - The pick re-finish could skip full validation of unchanged faces.
 - `exact_loops` accepting a reversed outer loop.
+### 13.91 MK8r as built (11-30): `sweep_solid` by a turn
+
+**Built.** `scx_make::sweep_solid` now takes `Motion::Turn { origin, axis, angle }`, a right-handed turn about the
+line through `origin` along `axis` (`crates/scx-make/src/sweep_turn.rs`). The covered bodies are stacks of
+extrusions along the axis: every face is a plane parallel or normal to the axis, or a cylinder parallel to it.
+- The levels are the body's vertex heights along the axis. In each slab between two levels the section at the
+  mid-plane (`scx_boolean::section`, read by `face_region`) is one set of planar regions `P`.
+- Below a whole turn the slab sweeps `P ∪ W(c)` over the leading pieces `c` of `P`'s boundary, united in the
+  plane by `scx_planar::boolean`; each region is extruded over the slab, and the slabs are united by
+  `boolean_all`. `W(c)` is bounded by `c`, the arc its end turns along, the turned `c` reversed, and the arc back
+  to its start.
+- A turn whose gap to a whole one moves no point by more than the resolution (`(2 pi - theta) reach <= zone`),
+  and any turn of `2 pi` or more, sweeps a whole turn. It gives the exact annuli `[rmin, rmax]` of each region
+  about the axis, merged where they overlap, or a disc where a region holds the axis.
+- A negative angle is the positive turn about the reversed axis.
+- `Route::Turn { whole }` records which case ran. `pieces` counts the extruded regions.
+- `Motion::Screw` exists and is refused (`Unsupported::Screw`).
+- New typed causes: `Refused::Turn` (a non-finite turn, a zero axis, or a turn that moves nothing by more than the
+  resolution); `Refused::Pinch` (see the adversarial check below); `Unsupported::Turned { face }` (a face of
+  another shape: a tilted plane, a cone, a sphere, a torus, NURBS, or a cylinder that is not parallel to the
+  axis); `Unsupported::Screw`; and `SweepSolidError::Planar(RegionBooleanError)` from the planar union. The
+  error kinds are: exhausted is `Exhausted`, stopped is `Cancelled`, undecided is `Unsupported`, and anything
+  else is `Defect`.
+
+**Why the covering is exact.** Take a point `q` of the swept solid outside `P`. It is `R_t p` for some `p` in
+`P`. Follow the arc `R_s p` for `s` in `[0, t]`; it leaves `P` for the last time across a boundary piece where
+`n . v > 0`, with `v(p) = (-p_y, p_x)` for a counter-clockwise turn. Such a piece is leading, and `q` lies in its
+`W(c)`. Conversely every `W(c)` is swept by points of `P`, so the union is exactly the swept region. The rim
+(`n . v = 0`) splits each boundary segment:
+- on a line, at the foot of the perpendicular from the axis;
+- on a circle, at the two points on the line through the axis and the circle's centre.
+`W(c)` is a simple region for any `theta < 2 pi`. A circle about the axis meets `c`'s line or circle at most
+twice, crossing it in opposite directions, so at each radius `c` gives one polar angle `alpha(rho)`. The turned
+copy sits at `alpha(rho) + theta`, and the two never meet.
+
+**Decision (proposed coordinator ruling): slabs, then an exact planar union.**
+- For:
+  - Every surface of the result is one the kernel holds exactly: planes and cylinders parallel to the axis, and
+    planes normal to it.
+  - The swept solid of an extrusion stack under a turn about the extrusion axis is itself an extrusion stack,
+    so the 3D problem is exactly a family of 2D problems.
+  - The 2D union is the exact certified planar Boolean, and the covering argument above proves the result.
+  - It is fast: 0.15 to 1.7 ms per case (table below).
+- Against:
+  - It covers only faces parallel or normal to the axis. A tilted plane sweeps a cone or a cylinder along its
+    rim line, but its skew edges sweep hyperboloids of one sheet, which no surface kind holds, so tilted faces
+    are refused (`Turned`).
+  - Each slab costs a section and a 3D union.
+- Alternatives considered:
+  - B: hand-built B-reps of the swept volume of each face, `S(f+)` in 74 §47's notation. These need the same
+    hyperboloids, and meshing them into one shell is the hard part of every swept-volume paper.
+  - C: the pin's `sweep_whole`. It cuts a silhouette along the start tangent at the box centre, then ruled
+    side faces. 74 §47.3 shows this is wrong for a turn: the silhouette changes along the arc, and a thin
+    off-axis slab's swept region is not the turn of any fixed section.
+  - D: `k` turned copies and their hulls. This is not exact for any finite `k`.
+- Adversarial check:
+  - Thin off-axis slab `[5, 5.2] x [-3, 3]`. Its rim points lie inside edges (feet `(5, 0)` and `(5.2, 0)`).
+    It gives the exact area for `theta` = 0.05, 0.3, 1.5 and 3. A fixed-silhouette sweep fails this case.
+  - Box straddling the axis. Rims sit on both sides, and the swept region holds the axis. Exact for 0.7 and 2.0.
+  - U block (non-convex, with a pocket). Exact for 0.1 and 0.8.
+  - Near a whole turn, the gap pinches. The gap left between the trailing side and the turned copy narrows to
+    `rho_min (1 - cos(2 pi - theta))` where the section comes nearest the axis. When that is within the
+    resolution the true swept solid has a feature finer than the resolution. This is refused as
+    `Refused::Pinch { angle, at }`: for the box at `r1 = 2` that is a gap of about `1e-3` rad. A turn short by
+    0.01 or 0.05 is built exactly. A turn short by less than `zone / reach` is the whole turn. Between those
+    lies a narrow band of refused angles; the honest alternative is a body carrying a sub-resolution sliver.
+
+**Sources consulted.**
+- 74 §47: the per-face `S(f+)` construction and its rotational rim open question.
+- HL5 (the lean and the rim) and MK8 (75 §13.89: the covering-by-prisms argument this extends).
+- The pin's `sweep_whole` (`TopologySweep`), as a reference and record of lessons; not followed (alternative C).
+- Abdel-Malek and Yeh, swept volumes by Jacobian rank deficiency (CAD 1998): the envelope is where the motion's
+  velocity is tangent to the boundary, which is our rim `n . v = 0`.
+- Blackmore, Leu and Wang, the sweep-envelope differential equation (CAD 1997): the swept volume's boundary is
+  the leading and trailing pieces plus the envelope; we use the leading half.
+- Martin and Stephenson, envelope theory (CAD 1990).
+- Truth: Pappus, and the polar integral `∫ m(rho) rho drho`.
+
+**Bug found and fixed: overlapping regions of one operand in `scx_planar::boolean`.**
+- The docs say regions of one operand may overlap. But `arrange` classified a boundary piece only against the
+  sides with no member there. So a piece of one region's boundary that lay inside another region of the same
+  operand was kept as boundary.
+- Seen as `Undecided` on the thin slab, where the result's loops touched themselves. The same regions given as
+  two operands worked.
+- Fix: classify against every region whose boundary does not hold the piece, on both sides.
+- To keep that from costing more, each region's box (the join of its atoms' boxes, which hold the arcs'
+  control triangles) now rejects far points before `classify`.
+- Regression test: `overlapping_regions_of_one_operand_cover_each_other` (union 7, then less a square 6.75, then
+  a nested square 4). It exercises the mechanism above; it was not run against the unfixed code. The
+  thin-slab sweep, which did fail before the fix, is the end-to-end check.
+- Callers affected: `scx_boolean::planar` (a sheet's faces, disjoint, so no change in results) and
+  `scx_bodyq::flush` (shifted copies in one operand, which may overlap, and are now united correctly).
+
+Work counts, as `classify` calls summed over the tests named (throwaway counter, not committed):
+
+| run | before | after |
+|---|---|---|
+| `scx-planar` `region_boolean` (17 tests) | 10568 | 4322 |
+| `scx-bodyq` `flush_contact` (14) | 126 | 37 |
+| `scx-boolean` `planar::` (16) | 1528 | 210 |
+| `scx-make` `sweep_turn` (13) | n/a (failed) | 126 |
+
+Without the box test, the fix alone took `region_boolean` to 649448 calls. That is why the box test is part of
+it.
+
+**Cost of the new code** (release, median of 21, server build):
+
+| case | ms |
+|---|---|
+| box `[2,5] x [0,3] x [0,4]`, turn 1.0 (Pappus) | 0.35 |
+| thin slab, turn 1.5 | 0.67 |
+| box straddling the axis, turn 2.0 | 0.95 |
+| box, turn `2 pi - 0.05` | 1.13 |
+| box, whole turn (annulus) | 0.15 |
+| cylinder r 1 at 4, turn 1.5 | 0.49 |
+| stepped body (two slabs), turn 0.9 | 1.73 |
+
+**Tests** (`crates/scx-make/tests/sweep_turn.rs`, 13; every result checked as a solid by `scx_check`, volumes by
+`scx_mass` to `1e-7` relative):
+- Pappus box about `z` (0.3, 1, 2.5, 4) and about a tilted axis; a negative turn equals the mirror turn.
+- The truth integral against Pappus. The integral uses exact circle-edge crossings with a substitution that
+  smooths the square-root ends at edge feet, and at least 1024 forced panels per knot interval. The plain
+  adaptive rule had missed the narrow band near `rho = r1` where a near-whole turn's arcs close up, and gave a
+  truth `9e-7` high. The kernel was right, as an independent midpoint integration confirmed.
+- The thin slab, the straddling box, near a whole turn (with the `Pinch` refusal), and the U block.
+- Whole turns: `2 pi`, `3 pi` and `-2 pi` equal `revolve` of the radial span; the straddling box gives the disc.
+- A cylinder beside the axis gives `h (pi r^2 + 2 theta d r)`, and its whole turn the annulus. A coaxial
+  cylinder is unchanged.
+- A stepped body gives two slabs, with the sum of two Pappus volumes.
+- Refusals: a tilted block and a sphere (`Turned`), a screw, a still turn, a non-finite turn and a zero axis.
+
+**Bugs in my own first build, fixed.** A whole circle in a section had its start angle at the rim point, so it
+was never split, and the cylinder swept nothing new. Whole circles now start at one rim point and are cut at the
+other.
+
+**Checks.**
+- fmt clean.
+- `cargo clippy -p scx-make -p scx-planar --all-targets -- -D warnings`: clean.
+- nextest over `scx-planar` (all), `sweep_turn`, `sweep_solid`, `flush_contact` and `scx-boolean` `planar::`:
+  222 passed.
+- `xtask lint`: passed.
+- Difftest was not run: no compared crate changed (`scx-planar` is not compared). The `scx_boolean::planar`
+  callers' tests pass.
+
+**Open.**
+- Tilted planar faces, cones, spheres, tori and NURBS under a turn need hyperboloids of one sheet, or a
+  general envelope surface (74 §47 open question 1). They are refused as `Turned`.
+- Screw motion (`Unsupported::Screw`): its envelope surfaces are helicoidal.
+- Surfaces of revolution about the axis itself (a coaxial cone or sphere slides along itself), which could be
+  taken as their own section.
+- The `Pinch` band near a whole turn.
+- Lineage of the result's faces.
+- A difftest entry: the pin's `sweep_whole` is private, and the difftest has no sweep harness.

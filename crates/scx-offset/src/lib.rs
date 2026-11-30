@@ -15,13 +15,20 @@
 
 mod error;
 mod faces;
+mod join;
 mod net;
+mod outline;
+mod reach;
 mod sheets;
 mod surface;
 
-pub use error::{OffsetFacesError, OffsetSurfaceError, Part};
+pub use error::{
+    JoinWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, Part,
+};
 pub use faces::{FaceOffset, offset_surfaces};
+pub use join::{Join, Offset, offset_faces};
 pub use net::{OffsetNet, OffsetNetError, certified_offset_net};
+pub use outline::{OutlineTouch, outline_touch};
 pub use sheets::{
     DefectCause, EdgeImage, OffsetSheets, OffsetSheetsError, SheetFace, offset_sheets,
 };

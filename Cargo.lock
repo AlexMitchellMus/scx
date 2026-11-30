@@ -899,12 +899,17 @@ dependencies = [
 name = "scx-offset"
 version = "0.1.0"
 dependencies = [
+ "scx-bodyq",
  "scx-brep",
+ "scx-check",
  "scx-curve",
+ "scx-local",
  "scx-make",
  "scx-mass",
  "scx-num",
  "scx-nurbs",
+ "scx-planar",
+ "scx-record",
  "scx-stitch",
  "scx-surface",
 ]
@@ -1001,6 +1006,8 @@ dependencies = [
  "scx-nurbs",
  "scx-nurbs-surface",
  "scx-p21",
+ "scx-planar",
+ "scx-stitch",
  "scx-surface",
 ]
 
