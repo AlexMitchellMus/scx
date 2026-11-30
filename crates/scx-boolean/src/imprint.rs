@@ -1332,7 +1332,7 @@ fn left_of(ring: &[Point2]) -> Option<Point2> {
 }
 
 /// Whether `q`, or `q` moved by a whole period, lies inside the closed polygon `ring`.
-fn contains(ring: &[Point2], q: Point2, periods: [Option<f64>; 2]) -> bool {
+pub(crate) fn contains(ring: &[Point2], q: Point2, periods: [Option<f64>; 2]) -> bool {
     let shifts = |p: Option<f64>| -> Vec<f64> { p.map_or_else(|| vec![0.0], |p| vec![0.0, -p, p]) };
     for du in shifts(periods[0]) {
         for dv in shifts(periods[1]) {

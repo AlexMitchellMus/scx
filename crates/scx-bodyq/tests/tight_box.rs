@@ -1152,3 +1152,384 @@ fn shells_regions_and_absent_entities() {
     });
     assert!(matches!(r, Err(BodyqError::Refused(_))), "{r:?}");
 }
+
+// ---- a crowned height field, trimmed -------------------------------------------------------
+
+/// The cubic height field over `[-20, 20]^2` (knots every 5, `x = u`, `y = v` at the Greville
+/// points) with one control point raised to 9 at the middle and one at the corner `(-20, -20)`
+/// raised to `corner`. A uniform cubic basis function is `2/3` at its middle knot, so the
+/// middle is `9 * (2/3)^2 = 4` high, and the middle function's support is `[-10, 10]` each way,
+/// so the surface is `0` on the square `[-10, 10]^2`'s sides.
+fn crowned_height_field(corner: f64) -> Surface {
+    let n = 11;
+    let mut knots = vec![-20.0; 4];
+    knots.extend((1..8).map(|k| -20.0 + 5.0 * f64::from(k)));
+    knots.extend([20.0; 4]);
+    let greville: Vec<f64> = (0..n)
+        .map(|i| (knots[i + 1] + knots[i + 2] + knots[i + 3]) / 3.0)
+        .collect();
+    let mut pts = Vec::new();
+    for i in 0..n {
+        for j in 0..n {
+            let z = match (i, j) {
+                (5, 5) => 9.0,
+                (0, 0) => corner,
+                _ => 0.0,
+            };
+            pts.push([greville[i], greville[j], z]);
+        }
+    }
+    Surface::Nurbs(Arc::new(
+        NurbsSurface::<3>::new(
+            KnotVector::new(3, knots.clone()).unwrap(),
+            KnotVector::new(3, knots).unwrap(),
+            Net::new(n, n, pts).unwrap(),
+            None,
+        )
+        .unwrap(),
+    ))
+}
+
+/// The field trimmed to the square `[-10, 10]^2`, whose sides lie on `z = 0`.
+fn crowned_trimmed_face(corner: f64) -> Brep {
+    let surface = crowned_height_field(corner);
+    let c = [[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]];
+    let mut b = B::new();
+    let v: Vec<VertexId> = c.iter().map(|p| b.vertex([p[0], p[1], 0.0])).collect();
+    let e: Vec<EdgeId> = (0..4).map(|i| b.line(v[i], v[(i + 1) % 4])).collect();
+    // The sides run round the square counter-clockwise in uv; an edge's own direction is
+    // along the next corner, so each use is forward and its pcurve a line over `0..1`.
+    let uses = (0..4)
+        .map(|i| {
+            let (p, q) = (c[i], c[(i + 1) % 4]);
+            (
+                e[i],
+                Sense::Forward,
+                line2(p, [q[0] - p[0], q[1] - p[1]]),
+                (0.0, 1.0),
+            )
+        })
+        .collect();
+    b.face(surface, uses);
+    finish(b.d)
+}
+
+/// A trimmed face's box is the box of its trims and of the surface over them, not of the
+/// surface's own extent: the middle of the field rises to exactly 4 whether or not the
+/// surface rises higher outside the trim (the pin's WR-588 case, `9 * (2/3)^2 = 4`).
+#[test]
+fn a_trimmed_faces_peak_is_found_where_the_surface_peaks_outside() {
+    for corner in [0.0, 50.0] {
+        let body = crowned_trimmed_face(corner);
+        let f = body.faces().next().unwrap();
+        let got = tight(&body, Entity::Face(f.id()));
+        assert_tight(
+            &format!("crowned face, corner {corner}"),
+            &got,
+            [-10.0, -10.0, 0.0, 10.0, 10.0, 4.0],
+            3.0 * zone(&body),
+        );
+    }
+}
+
+// ---- more closed forms (TP-bodyq-a) --------------------------------------------------------
+
+/// The faces of a block in a frame off every axis are rectangles in planes off every axis,
+/// each boxed to the hull of its four corners (the pin's `edgeless_plane_box...`: the plane's
+/// box over its uv rectangle holds the analytic points and is not wider than them).
+#[test]
+fn a_turned_blocks_planar_faces_are_boxed_to_their_corners() {
+    use scx_testkit::bodies::made::block;
+    let frame = Frame::new(
+        Point3::new(3.0, -7.0, 2.0),
+        Vec3::new(0.3, -0.5, 0.81),
+        Vec3::new(1.0, 0.2, 0.0),
+    )
+    .unwrap();
+    let size = [
+        Length::from_mm(35.2),
+        Length::from_mm(13.6),
+        Length::from_mm(4.4),
+    ];
+    let m = block(&frame, size, &Document::default()).unwrap();
+    let (x, z) = (*frame.x(), *frame.z());
+    let y = z.cross(x);
+    let corner = |i: usize, j: usize, k: usize| {
+        frame.origin()
+            + x * (size[0].mm() * i as f64)
+            + y * (size[1].mm() * j as f64)
+            + z * (size[2].mm() * k as f64)
+    };
+    let hull = |cs: &[Point3]| {
+        let mut b = [f64::MAX, f64::MAX, f64::MAX, f64::MIN, f64::MIN, f64::MIN];
+        for c in cs {
+            for (i, v) in [c.x, c.y, c.z].into_iter().enumerate() {
+                b[i] = b[i].min(v);
+                b[i + 3] = b[i + 3].max(v);
+            }
+        }
+        b
+    };
+    let faces = [
+        (
+            m.faces.top,
+            vec![
+                corner(0, 0, 1),
+                corner(1, 0, 1),
+                corner(1, 1, 1),
+                corner(0, 1, 1),
+            ],
+        ),
+        (
+            m.faces.bottom,
+            vec![
+                corner(0, 0, 0),
+                corner(1, 0, 0),
+                corner(1, 1, 0),
+                corner(0, 1, 0),
+            ],
+        ),
+        (
+            m.faces.sides[0],
+            vec![
+                corner(0, 0, 0),
+                corner(1, 0, 0),
+                corner(1, 0, 1),
+                corner(0, 0, 1),
+            ],
+        ),
+        (
+            m.faces.sides[1],
+            vec![
+                corner(1, 0, 0),
+                corner(1, 1, 0),
+                corner(1, 1, 1),
+                corner(1, 0, 1),
+            ],
+        ),
+        (
+            m.faces.sides[2],
+            vec![
+                corner(0, 1, 0),
+                corner(1, 1, 0),
+                corner(1, 1, 1),
+                corner(0, 1, 1),
+            ],
+        ),
+        (
+            m.faces.sides[3],
+            vec![
+                corner(0, 0, 0),
+                corner(0, 1, 0),
+                corner(0, 1, 1),
+                corner(0, 0, 1),
+            ],
+        ),
+    ];
+    for (f, cs) in faces {
+        let got = tight(&m.body, Entity::Face(f));
+        assert_tight(&format!("face {f:?}"), &got, hull(&cs), 2.0 * zone(&m.body));
+    }
+}
+
+/// A stop set before the call ends it as `Cancelled`, whatever the face (the pin's
+/// `a_cancelled_search_stops_at_its_next_cell`, as far as a caller can see: the search polls
+/// the stop each cell and returns the typed error, not a partial box).
+#[test]
+fn a_stop_cancels_the_search() {
+    let body = crowned_trimmed_face(0.0);
+    let f = body.faces().next().unwrap();
+    let stop = Stop::new();
+    stop.set();
+    assert_eq!(
+        tight_box_charged(
+            &body,
+            Entity::Face(f.id()),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &stop
+        ),
+        Err(BodyqError::Cancelled)
+    );
+    // And nothing is kept from the stopped call: the same call, stopped no more, is whole.
+    let mut scratch = Scratch::new();
+    let got = tight_box_charged(
+        &body,
+        Entity::Face(f.id()),
+        &mut scratch,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert_tight(
+        "after a stop",
+        &got,
+        [-10.0, -10.0, 0.0, 10.0, 10.0, 4.0],
+        3.0 * zone(&body),
+    );
+}
+
+/// A rational quadratic arc on unclamped knots `[-2, -1, 0, 1, 2, 3]`, boxed over `[0.1, 0.9]`:
+/// the pin's unclamped circle edge, whose box ended short of the curve because its
+/// refinement read the knots as clamped (the arc here is the same net and weights; its
+/// parameter is the span's own, so the box is judged against dense samples). The box holds every sample of the curve
+/// and is no wider than the samples' hull plus the search's tolerance and the growth.
+#[test]
+fn an_unclamped_arc_edge_is_boxed_to_its_curve() {
+    let s = FRAC_1_SQRT_2;
+    let pts = [
+        [2.0 * s - 1.0, -2.0 * s, 0.0],
+        [1.0, 0.0, 0.0],
+        [2.0 * s - 1.0, 2.0 * s, 0.0],
+    ];
+    let curve = nurbs_curve(
+        2,
+        &[-2.0, -1.0, 0.0, 1.0, 2.0, 3.0],
+        &pts,
+        Some(vec![2.0 - s, s, 2.0 - s]),
+    );
+    let (lo, hi) = (0.1, 0.9);
+    let mut truth = [f64::MAX, f64::MAX, f64::MAX, f64::MIN, f64::MIN, f64::MIN];
+    for i in 0..=20_000 {
+        let p = curve.point(lo + (hi - lo) * f64::from(i) / 20_000.0);
+        for (k, v) in [p.x, p.y, p.z].into_iter().enumerate() {
+            truth[k] = truth[k].min(v);
+            truth[k + 3] = truth[k + 3].max(v);
+        }
+    }
+    // a real arc: the span is wide in x and y, and not the whole of the clamped one
+    assert!(
+        truth[3] - truth[0] > 0.1 && truth[4] - truth[1] > 1.0,
+        "{truth:?}"
+    );
+    assert_wire(&curve, lo, hi, truth);
+}
+
+/// A face of a quadratic net over its whole parameter square (its four sides the net's
+/// boundary curves) has the box of its surface; where a side of it turns back in `z`, the box
+/// top is that side's own peak, not an end's. Judged by a dense grid refined at its best cell.
+#[test]
+fn a_whole_surface_face_whose_side_turns_back_is_boxed_to_its_peak() {
+    let z: [[f64; 5]; 3] = [
+        [
+            0.336_409_316_230_782_1,
+            0.448_428_932_357_200_6,
+            0.412_240_069_159_368_5,
+            -0.128_554_999_916_893,
+            -0.388_250_346_477_554_63,
+        ],
+        [
+            -0.464_284_290_957_214,
+            0.263_688_656_688_936_7,
+            0.294_186_553_657_282_3,
+            -0.419_737_902_943_591_15,
+            0.065_511_759_192_359_3,
+        ],
+        [
+            0.056_174_992_418_487_78,
+            -0.497_924_535_172_539_54,
+            0.161_691_281_757_247_23,
+            0.341_229_374_113_694_9,
+            -0.463_918_657_057_931,
+        ],
+    ];
+    // the first row is the line x = 0 on y = 0; the others run along y
+    let at = |i: usize, j: usize| [i as f64, if i == 0 { 0.0 } else { j as f64 }, z[i][j]];
+    let pts: Vec<[f64; 3]> = (0..3)
+        .flat_map(|i| (0..5).map(move |j| (i, j)))
+        .map(|(i, j)| at(i, j))
+        .collect();
+    let ku = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    let kv = vec![
+        0.0,
+        0.0,
+        0.0,
+        0.324_471_410_413_183_8,
+        0.897_412_383_425_158_5,
+        1.0,
+        1.0,
+        1.0,
+    ];
+    let surface = Surface::Nurbs(Arc::new(
+        NurbsSurface::<3>::new(
+            KnotVector::new(2, ku.clone()).unwrap(),
+            KnotVector::new(2, kv.clone()).unwrap(),
+            Net::new(3, 5, pts).unwrap(),
+            None,
+        )
+        .unwrap(),
+    ));
+    let col = |j: usize| -> Vec<[f64; 3]> { (0..3).map(|i| at(i, j)).collect() };
+    let row = |i: usize| -> Vec<[f64; 3]> { (0..5).map(|j| at(i, j)).collect() };
+    let mut b = B::new();
+    let v00 = b.vertex(at(0, 0));
+    let v10 = b.vertex(at(2, 0));
+    let v11 = b.vertex(at(2, 4));
+    let v01 = b.vertex(at(0, 4));
+    let bottom = b.edge(nurbs_curve(2, &ku, &col(0), None), 0.0, 1.0, [v00, v10]);
+    let right = b.edge(nurbs_curve(2, &kv, &row(2), None), 0.0, 1.0, [v10, v11]);
+    let upper = b.edge(nurbs_curve(2, &ku, &col(4), None), 0.0, 1.0, [v01, v11]);
+    let left = b.edge(nurbs_curve(2, &kv, &row(0), None), 0.0, 1.0, [v00, v01]);
+    b.face(
+        surface.clone(),
+        vec![
+            (
+                bottom,
+                Sense::Forward,
+                line2([0.0, 0.0], [1.0, 0.0]),
+                (0.0, 1.0),
+            ),
+            (
+                right,
+                Sense::Forward,
+                line2([1.0, 0.0], [0.0, 1.0]),
+                (0.0, 1.0),
+            ),
+            (
+                upper,
+                Sense::Reversed,
+                line2([0.0, 1.0], [1.0, 0.0]),
+                (0.0, 1.0),
+            ),
+            (
+                left,
+                Sense::Reversed,
+                line2([0.0, 0.0], [0.0, 1.0]),
+                (0.0, 1.0),
+            ),
+        ],
+    );
+    let body = finish(b.d);
+    let f = body.faces().next().unwrap();
+    let got = tight(&body, Entity::Face(f.id()));
+    let n = 600;
+    let mut best = (f64::MIN, 0.0, 0.0);
+    for i in 0..=n {
+        for j in 0..=n {
+            let (u, v) = (f64::from(i) / f64::from(n), f64::from(j) / f64::from(n));
+            let h = surface.point(Point2::new(u, v)).z;
+            if h > best.0 {
+                best = (h, u, v);
+            }
+        }
+    }
+    let mut step = 1.0 / f64::from(n);
+    let (mut u, mut v) = (best.1, best.2);
+    for _ in 0..80 {
+        let mut here = surface.point(Point2::new(u, v)).z;
+        for (du, dv) in [(step, 0.0), (-step, 0.0), (0.0, step), (0.0, -step)] {
+            let (a, c) = ((u + du).clamp(0.0, 1.0), (v + dv).clamp(0.0, 1.0));
+            let h = surface.point(Point2::new(a, c)).z;
+            if h > here {
+                (u, v, here) = (a, c, h);
+            }
+        }
+        step *= 0.7;
+    }
+    let peak = surface.point(Point2::new(u, v)).z;
+    assert!(
+        got.max().z >= peak - 1e-12 && got.max().z <= peak + 3.0 * zone(&body),
+        "box top {} against the surface's own peak {peak}",
+        got.max().z
+    );
+}
