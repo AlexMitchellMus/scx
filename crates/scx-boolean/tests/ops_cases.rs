@@ -1171,6 +1171,7 @@ fn a_notch_passing_within_a_tolerance_outside_a_balls_seam_corner_cuts_it() {
 /// radius 0.06 centred on the top rim, 9.2e-5 rad past the seam, from z = 999.5 to the top: the
 /// frustum less the notch, the notch the integral over z of the lens its disc shares with the
 /// cone's circle there, by Simpson's rule.
+/// Refused at ssi_pair until CO6's seam_cut (74 §81); it now builds, proved and on the closed form.
 #[test]
 fn a_round_notch_overlapping_a_cones_seam_backwards_is_cut() {
     let (r_base, r_top, height, r, depth) = (3.0, 0.5, 1000.0_f64, 0.06, 0.5);
@@ -1210,7 +1211,7 @@ fn a_round_notch_overlapping_a_cones_seam_backwards_is_cut() {
     ) {
         one_solid_of(&cut, frustum - removed, "notch");
     }
-    log.expect(&["notch Subtract: ssi_pair"], false);
+    log.expect(&[], false);
 }
 
 // ---------------------------------------------------------------------------------------
