@@ -646,8 +646,14 @@ fn nurbs_foot(n: &NurbsCurve<3>, span: &Extent1d, p: Point3, reach: f64) -> Opti
             }
         }
     };
-    for w in breaks.windows(2) {
-        let &[a, b] = w else { continue };
+    let order = span_order(n, &breaks, p);
+    for (lb, j) in order {
+        if lb > best.map_or(reach, |(_, e)| e.min(reach)) {
+            break;
+        }
+        let (Some(&a), Some(&b)) = (breaks.get(j), breaks.get(j + 1)) else {
+            continue;
+        };
         if n.degree() == 1 {
             let (Some(qa), Some(qb)) = (at(a), at(b)) else {
                 continue;
@@ -698,6 +704,52 @@ fn nurbs_foot(n: &NurbsCurve<3>, span: &Extent1d, p: Point3, reach: f64) -> Opti
         }
     }
     best.filter(|&(_, d)| d <= reach).map(|(t, _)| t)
+}
+
+/// The windows between `breaks` in the order of a lower bound of their distance from `p`,
+/// each with that bound: a polynomial span lies in the hull of its `degree + 1` control
+/// points, so in the ball about their centroid through the farthest of them, and no point
+/// of it is nearer `p` than that ball (less a rounding margin). A rational span has no
+/// such hull read here and gets the bound 0. Searching the nearest first lets
+/// `nurbs_foot` stop at the first window whose bound passes the best distance found:
+/// the answer is the same, as no point of that window or a later one can be nearer.
+fn span_order(n: &NurbsCurve<3>, breaks: &[f64], p: Point3) -> Vec<(f64, usize)> {
+    let knots = n.knots();
+    let points = n.points();
+    let deg = n.degree();
+    let bound = |a: f64| -> f64 {
+        if n.is_rational() {
+            return 0.0;
+        }
+        let i = knots.partition_point(|&k| k <= a).saturating_sub(1);
+        let i = i.clamp(deg, points.len().saturating_sub(1));
+        let Some(cps) = points.get(i.saturating_sub(deg)..=i) else {
+            return 0.0;
+        };
+        let mut c = [0.0; 3];
+        for q in cps {
+            for (ck, qk) in c.iter_mut().zip(q.iter()) {
+                *ck += qk;
+            }
+        }
+        let m = cps.len() as f64;
+        let c = Point3::new(c[0] / m, c[1] / m, c[2] / m);
+        let r = cps
+            .iter()
+            .map(|q| c.distance(Point3::new(q[0], q[1], q[2])))
+            .fold(0.0, f64::max);
+        let lb = c.distance(p) - r;
+        // Rounding of the centroid, radius and distance stays far inside this margin.
+        let lb = lb - 1e-12 * (c.distance(p) + r + 1.0);
+        if lb.is_finite() { lb.max(0.0) } else { 0.0 }
+    };
+    let mut order: Vec<(f64, usize)> = breaks
+        .windows(2)
+        .enumerate()
+        .map(|(j, w)| (w.first().map_or(0.0, |&a| bound(a)), j))
+        .collect();
+    order.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+    order
 }
 
 /// The oriented normal of `s` at `uv`; `None` at a cone's apex and on a NURBS surface.

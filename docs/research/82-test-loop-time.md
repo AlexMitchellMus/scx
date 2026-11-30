@@ -292,3 +292,183 @@ ignored. The algebra suite and the difftest were not run, since nothing they cov
 **Open.** Option A, as its own task: field.rs `branch` (and the rim isocurve runs), plus cubic versions of
 the downstream degree-1 fast paths, with before/after counts. Then take `tiltarea` out of `KNOWN`. A truth
 test for this body (the closed forms above, in Rust) belongs in that task, as the measure of the fix.
+
+## 10. TR-cubic as built (11-30)
+
+**Outcome: built (option A of §9). `tiltarea` is out of `KNOWN`.** Field-path SSI branches
+(`scx-ssi` `general/field.rs` `branch`, which also carries SM6b's `Contact::Tangent` branches and
+the rim runs) are cubic B-splines through the same vertices. A span is a cubic Hermite where it can be
+certified, and its chord (a triple knot) where it can't. Each order's face areas now match the closed
+forms to about 9e-16 relative or better (they were 5e-8 to 1.4e-7 low), and the two orders agree.
+
+**The curve.**
+- **Slopes.** A vertex's slopes are Bessel's: the derivatives of the parabola through it and its
+  two neighbours on the chord-length parameter (through it and the next two at a free end; across
+  the join of a closed branch). In space this gives the unit tangent; in each side's uv it gives the
+  pcurve velocity on the same parameter (de Boor ch. IV; Piegl-Tiller §9.3). Each span is scaled by
+  `march::span_length`, the march path's Hermite magnitude (73 §4.7). No surface is evaluated. The
+  first build took the tangent from the normals' cross product and the uv velocities from `J⁺ t`,
+  two surface jets per vertex; that was most of the saddle's cost (perf below) and bought nothing the
+  certificate needs.
+- **Knots.** Between two cubic spans the vertex is a double knot (C1). Next to a chord it is a triple
+  knot. The parameter stays chord-length-like and increasing.
+- **The bound.** A cubic Hermite span's distance from its chord is at most
+  `3 t (1 - t) max(|e1|, |e2|) <= 0.75 max(|e1|, |e2|)`. Here `e1`, `e2` are the inner controls'
+  offsets from the chord's third points: Bernstein form, the `t^3` and `(1-t)^3` terms are on the
+  chord. The same bound, in L1, holds for the pcurves.
+- **The certificate.** The certificate is the chord certificate as before (vertex errors plus sag)
+  plus `dev3`, the largest span's bound. The uv term adds the surface Lipschitz constant times the
+  pcurves' bound.
+- **When a span stays a chord.** A span is cubic only if:
+  - `dev3 <= min(2 (sag + e), bar - (e + sag + 4 round))`;
+  - every inner control is inside its side's extent.
+
+  Otherwise it stays a chord. If the whole branch still exceeds the bar, it is rebuilt as all
+  chords, which is exactly the former curve and bound.
+- **Slivers.** A vertex within 64 ulps of the previous one (scaled by the point's size) is dropped. If
+  it is the run's last vertex (a cut), it replaces the one before. Such a span is a few ulps long, and
+  its tangent and derivative are rounding over its length: `fitted_pcurves`
+  `equal_cylinders_with_offset_axes_meet_quadrature` met one, a 1.8e-15 first span, and its pcurve
+  derivative's sign was noise, so the mass integral's step control failed (`Defect(StepControl)`).
+
+**Downstream degree-1 fast paths.** Each keeps its fast path for true degree-1 curves and gains a
+cubic-capable one:
+- *scx-boolean `faceface.rs` foot.* Spans are now visited nearest-first, by an exact lower bound: the
+  control-hull ball about the centroid through the farthest control point, less a rounding margin.
+  `nurbs_foot` stops at the first window whose bound passes the best distance found. The answer is
+  the same, because no later window can be nearer.
+- *scx-bodyq `tight.rs`.* `hull_scan` caps each polynomial span by its control points' top. Spans
+  whose cap is within `tol` of the best known value need no search, and only the loose ones are
+  searched.
+- *scx-mass.* `patch.rs` encloses an `OnChart` pcurve over one knot span through the 3-D curve's
+  power form, by the new `scx-curve` `OnChart::jet_through`. On short traced spans the basis form's
+  derivative bound is far wider. Its knot test is a binary search (`knot_inside`), not a scan of
+  tens of thousands of knots. The first build also gave `enclose.rs` a strip cell per smooth run; it
+  was dropped, because with the hull fixes below the base strip is no slower.
+- *scx-hlr.* No change is needed. Its degree-1 curves are its own traced silhouettes (`freeform.rs`),
+  not SSI branches, and nothing in it switches on an SSI branch's degree. A grep for `degree() == 1`
+  also finds scx-make `loft/warp.rs`, which is unrelated.
+
+**Decisions** (proposed rulings):
+- *Slopes: Bessel everywhere, no surface jets.*
+  - For: the slopes are within `O(h^2)` of the curve's and the span within `O(h^3)` of it. The
+    certificate holds for any slopes, because it bounds the stored cubic against its chord. One
+    rule serves Transversal and Tangent branches, poles and nodes. The tilt areas came out at
+    9e-16 relative or better (the cross-product build gave 7e-12).
+  - Against: the true tangent is available and is first order exact at a vertex.
+  - Adversarial: a bad Bessel slope (a sharp turn between vertices) only makes `dev3` large, so the
+    span falls back to its chord and stays certified. On the saddle, 3.79M spans are cubic and
+    1.47M stay chords, where the rule above rejects the cubic.
+- *Certificate: the 0.75 Bernstein constant, not an order-4 Hermite error bound.*
+  - For: it is exact for the curve as stored, and needs no derivative bounds of the true curve.
+  - Against: it is looser than `h^4/384 |f''''|`, so it cannot justify thinning vertices.
+  - Adversarial: `dev3` is 1.3e-8 to 8.3e-8 against a bar of 5e-6, so it is never the limit here.
+    Thinning is a later step.
+- *Cubic versus chord, decided per span.*
+  - For: a node, pole, or extent edge degrades only its own span.
+  - Against: the knot vector mixes double and triple knots.
+  - Adversarial: the mass and bodyq paths split at every knot, and they are tested on both kinds.
+
+**Performance** (11-30 review; one idle host, base `dcad11dc` against the cubic branch). Budget
+units are the SSI's own work counter. They are equal on both sides on every test, because the march
+is unchanged. Time is in seconds, from throwaway timers.
+
+| test | base wall | cubic wall | base boolean | cubic boolean | ratio (wall) |
+|---|---|---|---|---|---|
+| traced_mass torus | 19.21 | 20.17 | 0.33 | 0.12 | 1.05 |
+| traced_mass sphere | 14.31 | 14.06 | 0.30 | 0.09 | 0.98 |
+| traced_mass cone | 3.05 | 2.95 | 0.23 | 0.07 | 0.97 |
+| crossed_cylinders traced_neighbours | 5.55 | 5.36 | 0.71 | 0.22 | 0.97 |
+| fitted_pcurves offset axes | 5.54 | 5.16 | 0.93 | 0.27 | 0.93 |
+| tilt_area | 16.36 | 20.29 | 14.87 | 18.37 | 1.24 |
+
+SSI `intersect` on `local`:
+- the saddle a hair off its plane: 1.75 s base against 2.08 s;
+- the isolated contact: 0.70 s against 0.82 s.
+
+The first build was 1.3-4x slower. These were the causes:
+- *The saddle (2.1 to 4.5 s).* The cost was the fit, not the certificate (`jet_bounds`, 0.03 s)
+  and not retries (none). Each of 5.26M vertices evaluated two surface jets for its cross-product
+  tangent and uv velocities. The Bessel slopes above removed them. What remains is the cubic
+  build's arithmetic and memory, about 12M control points, at about 70 ns a vertex (0.38 s of
+  `Cubic::new`). The uv boxes for the certificate are now kept as running corners, not vectors.
+- *Every traced Boolean's imprint and build.* The interval hull of a curve over a range, in
+  `scx-curve` `hull.rs` and in `scx-nurbs` `NurbsCurve::point_over` and `jet_over`, went one
+  span at a time: blossoms or interval derivatives per span. On a 10^4-span traced cubic over a
+  whole-curve box, that is 10^4 interval evaluations per call. Now a run of whole spans is bounded
+  at once:
+  - the points by the control polygon's box (convex hull property);
+  - the first derivative by the hodograph's control box, `p (P_{i+1} - P_i) / (u_{i+p+1} - u_{i+1})`
+    (Piegl-Tiller §3.3, §2.3).
+
+  Partial end spans stay exact per span. This is a change for every polynomial curve, including the
+  base's degree-1 curves, and it is why the Booleans are now faster than base. A rational run, or
+  one asking for a second derivative, keeps the per-span path.
+- *Mass.* `curve_centred`'s knot scan, a linear pass over every knot per evaluation, is now a binary
+  search.
+
+Tilt stays at 1.24x. The evaluation count rose only 7% (1.06M Taylor evaluations against
+0.99M), but each costs more: the shells' `volume_sign` evaluates torus patches through Taylor
+series (`Ser`), and `Ser`'s product skips exact zero terms. A chord pcurve's series has two nonzero
+terms, but a cubic's has four. That is the price of the true curve, and the tilt test is the only
+one where most of the time is mass enclosure over long traced curves. The traced Booleans pay
+nothing on the fit: the boolean core is about 3x faster than base on every traced test above.
+
+Sources: the march path's Hermite branches (73 §4.7, §24); de Boor, *A Practical Guide to Splines*, chs.
+IV and XII; Piegl-Tiller, *The NURBS Book*, §9.3 (local cubic interpolation, Bessel tangents) and §5.2
+(knot multiplicity and continuity); Patrikalakis-Maekawa ch. 5 (traced intersection curves); interval
+centred and power forms as in Neumaier, *Interval Methods for Systems of Equations*, ch. 2. The pin's
+traced curves are degree 1. Its approach was not kept, for the reason in §9: the chord bias.
+
+**Work counts.** Counted with throwaway instrumentation, not committed.
+- **Vertices:** unchanged.
+- **Control points:** about `2n − 1` against `n`, e.g. 5185 → 10372 and 19590 → 39182 on the
+  tiltarea branches.
+- **Deviation:** `dev3` is 1.3e-8 to 8.3e-8 against a bar of 5e-6.
+
+Release nextest times, base (dcad11dc) against cubic:
+
+| test | base | cubic |
+|---|---|---|
+| traced_mass a_post_through_a_torus | 28.7 s | 42.6 s |
+| traced_mass sphere | 23.3 s | 29.4 s |
+| traced_mass cone | 3.8 s | 16.3 s |
+| crossed_cylinders the_traced_neighbours_meet_quadrature | 7.1 s | 23.5 s |
+| tilt_area (new) | 25.1 s, fails | 41.1 s, passes |
+| ssi local saddle | 2.1 s | 4.5 s |
+| ssi an_isolated_contact | 0.88 s | 1.89 s |
+| ssi torus_tangent | 0.32 s | 0.68 s |
+
+The SSI march tests are about the same.
+
+In tilt_area, the booleans take 30.3 s against 14.5 s. Nearly all of the added time is scx-mass area
+integration over the denser control polygons:
+- strip start cells: 3.80 s against 0.28 s;
+- columns: 3.47 s against 2.40 s;
+- walks: 0.38 s against 0.05 s.
+
+The strip start cells cost about 160k per-run single-span evaluations, at about 23 µs each.
+
+**Tests.**
+- *Added:* scx-boolean `tests/tilt_area.rs` `tilt_area_faces_match_closed_form`. The §9 closed forms
+  are in Rust: chords along plane lines (torus quartic roots isolated and bisected), arcs on torus
+  circles, combinatorial breaks bisected, and tanh-sinh quadrature. Two scan resolutions must agree to
+  1e-12, and both orders must match within 1e-9 relative.
+- *Removed (on purpose):* `algebra.rs` `known_tiltarea`. It was an ignored test that ran the one KNOWN
+  case to show it still failed. The case is now in the sweep and passes, so it is not needed. The
+  `KNOWN` entry is removed too.
+- *Changed:* `scx-ssi` `general/tests/field.rs` `holds()`. It asserted that every branch is degree 1
+  and checked the vertices. It now asserts degree 3 and checks, at every distinct knot and span
+  midpoint, that the point is within the bound of both surfaces and that the pcurves are within the
+  certificate. This is stronger than before.
+
+**Difftest.** No pin row moved: t_ssi, t_mass, t_curve, t_slice and t_bodies all pass.
+
+**Open.**
+- *Mass cost on cubic traced edges.* Ideas: cache each span's power form across a strip's start
+  cells, or use one Taylor model across C1 knots.
+- *Thinning vertices.* This needs an order-4 bound, and it would repay the cost above.
+- *Accuracy limit.* The `tilt_area` test asks `RelAccuracy` 1e-10. Tighter accuracies meet scx-mass
+  step-control limits.
+- *Unchanged failure.* `march::every_branch_is_on_the_truth_and_covers_it` fails in release only
+  (cylinders_perpendicular, 1.18e-6), on base and on this branch alike.

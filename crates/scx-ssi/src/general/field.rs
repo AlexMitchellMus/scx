@@ -48,6 +48,29 @@
 //! extent (bisection on the chord: [`Rim`]) and where it crosses a periodic seam
 //! ([`NodeKind::Seam`]).
 //!
+//! # Cubic branches
+//!
+//! A branch is a cubic B-spline through the polyline's vertices, as the march builds its
+//! branches (research 82, "TR-cubic as built"): each span is the cubic Hermite arc between
+//! its two vertices. A vertex's slopes are Bessel's: those of the parabola through it and its
+//! neighbours on the chord-length parameter (through it and the next two at a free end), in
+//! space (the unit tangent) and in each side's uv (the same parameter's velocities), all
+//! scaled by the span's length. No surface is evaluated for them: the slopes are within
+//! `O(h^2)` of the curve's, the span within `O(h^3)` of it, and the certificate below holds
+//! for any slopes. A chord sits on
+//! the inner side of a convex arc, so a polyline loses about two thirds of its sag in area
+//! along every face it bounds, always the same way; the cubic follows the arc.
+//!
+//! The certificate stays the chord's: with `e1, e2` the offsets of a span's inner control
+//! points from its chord's thirds, the span is `3 t (1-t) ((1-t) e1 + t e2)` from the chord
+//! at the same parameter, so within `0.75 max(|e1|, |e2|)` of it (in space, and in L1 for
+//! each pcurve, scaled by its side's first-derivative bound). That adds to the chord's bound
+//! to the intersection and to each surface. A span is cubic only when this offset is within
+//! twice the chord's sag and the span's ends' error, and within what the bar leaves, and its
+//! pcurve controls lie in both extents; otherwise it stays a chord (a triple knot). Between
+//! two cubic spans the vertex is a double knot (the curve is C1 there). If the bounds still
+//! pass the bar, the branch is rebuilt all chords, the degree-1 bound as before.
+//!
 //! # Critical cells
 //!
 //! The depth rule (04 R73 Q3): a contact within the coincidence is a touch, a loop within
@@ -117,7 +140,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
 use scx_num::invert::Inversion;
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{About, ParamAxis};
@@ -783,8 +806,11 @@ enum Cut {
 struct Out<'a> {
     ns: &'a Surface,
     fs: &'a Surface,
+    ne: &'a Extent2d,
     fe: &'a Extent2d,
     nside: usize,
+    /// The bar every branch's certificate must meet.
+    bar: f64,
 }
 
 impl Out<'_> {
@@ -1134,9 +1160,10 @@ fn seam_cut(
     Ok((end, start, NodeKind::Seam))
 }
 
-/// The second-partial bound of the field side over the uv box of `qs`.
-fn field_d2(fs: &Surface, fe: &Extent2d, qs: &[Point2]) -> Option<f64> {
-    let b = Extent2d::hull(qs.iter().copied())?;
+/// The first- and second-partial bounds of `fs` over the uv box of `qs` (each the largest
+/// of the partials' lengths of that order).
+fn jet_bounds(fs: &Surface, fe: &Extent2d, b: Option<Extent2d>) -> Option<(f64, f64)> {
+    let b = b?;
     let n = fs.to_nurbs(fe).ok()?;
     let jet = n
         .partials_over::<2>(
@@ -1149,10 +1176,249 @@ fn field_d2(fs: &Surface, fe: &Extent2d, qs: &[Point2]) -> Option<f64> {
         )
         .ok()?;
     let norm = |v: Option<[Ivl; 3]>| v.map(|[x, y, z]| Vec3::new(x, y, z).norm().hi);
+    let j1 = norm(jet.get(1, 0))?.max(norm(jet.get(0, 1))?);
     let d2 = norm(jet.get(2, 0))?
         .max(norm(jet.get(1, 1))?)
         .max(norm(jet.get(0, 2))?);
-    d2.is_finite().then_some(up(d2))
+    (j1.is_finite() && d2.is_finite()).then_some((up(j1), up(d2)))
+}
+
+/// A running box of uv points.
+#[derive(Clone, Copy, Debug, Default)]
+struct Corners(Option<(Point2, Point2)>);
+
+impl Corners {
+    fn add(&mut self, q: Point2) {
+        self.0 = Some(match self.0 {
+            None => (q, q),
+            Some((lo, hi)) => (
+                Point2::new(lo.x.min(q.x), lo.y.min(q.y)),
+                Point2::new(hi.x.max(q.x), hi.y.max(q.y)),
+            ),
+        });
+    }
+
+    fn extent(self) -> Option<Extent2d> {
+        self.0.and_then(|(lo, hi)| Extent2d::hull([lo, hi]))
+    }
+}
+
+/// A chord within this many ulps of its ends' size is a sliver, not a span ([`branch`]).
+const SLIVER: f64 = 64.0;
+
+/// A vertex's unit tangent in space and its velocities in the two sides' uv.
+#[derive(Clone, Copy, Debug)]
+struct Tangent {
+    t: Vec3,
+    vn: Option<Vec2>,
+    vf: Option<Vec2>,
+}
+
+/// The Bessel slope at vertex `i` of a polyline whose `k`-th span is `d(k)` (its end less its
+/// start) on parameter step `h[k]`: the derivative of the parabola through the vertex and its
+/// neighbours; at an open end that of the parabola through it and the next two, twice the
+/// first span's slope less the next vertex's; across the join where `wrap` (the first and
+/// last vertices one). `None` where a step is not positive.
+fn parabola_slope<V>(d: &dyn Fn(usize) -> Option<V>, h: &[f64], i: usize, wrap: bool) -> Option<V>
+where
+    V: Copy
+        + core::ops::Add<Output = V>
+        + core::ops::Sub<Output = V>
+        + core::ops::Mul<f64, Output = V>,
+{
+    let m = h.len();
+    let slope = |k: usize| -> Option<(V, f64)> {
+        let hk = *h.get(k)?;
+        if hk > 0.0 {
+            Some((d(k)? * (1.0 / hk), hk))
+        } else {
+            None
+        }
+    };
+    let (prev, next) = if wrap && (i == 0 || i == m) {
+        (m.checked_sub(1), (m > 0).then_some(0))
+    } else {
+        (i.checked_sub(1), (i < m).then_some(i))
+    };
+    match (prev, next) {
+        (Some(a), Some(b)) => {
+            let ((s0, h0), (s1, h1)) = (slope(a)?, slope(b)?);
+            Some((s0 * h1 + s1 * h0) * (1.0 / (h0 + h1)))
+        }
+        (None, Some(b)) => {
+            let (s1, _) = slope(b)?;
+            if m >= 2 {
+                Some(s1 * 2.0 - parabola_slope(d, h, i + 1, false)?)
+            } else {
+                Some(s1)
+            }
+        }
+        (Some(a), None) => {
+            let (s0, _) = slope(a)?;
+            if m >= 2 {
+                Some(s0 * 2.0 - parabola_slope(d, h, i - 1, false)?)
+            } else {
+                Some(s0)
+            }
+        }
+        (None, None) => None,
+    }
+}
+
+/// A branch's cubic Hermite spans (module docs, "Cubic branches"): the knots and the control
+/// points of the curve in space and of its two pcurves, each span's distance from its chord
+/// (largest over the spans; uv lengths in the L1 norm), and the pcurves' control points.
+struct Cubic {
+    knots: Vec<f64>,
+    p3: Vec<[f64; 3]>,
+    pn: Vec<[f64; 2]>,
+    pf: Vec<[f64; 2]>,
+    dev3: f64,
+    dev_n: f64,
+    dev_f: f64,
+    /// The largest of each span's ends' distance bound plus its distance from its chord.
+    reach_err: f64,
+    /// The box of the near side's pcurve's control points and the run's vertices on it.
+    box_n: Corners,
+    /// The same on the field side.
+    box_f: Corners,
+}
+
+impl Cubic {
+    /// Through the vertices `vs`, each span a cubic Hermite (the march path's
+    /// [`super::march`] shape) or, where the tangents are missing, the controls would leave
+    /// a side's extent or the cubic strays from its chord more than `limit` of the span's
+    /// ends' distance bound, the chord.
+    fn new(out: &Out<'_>, vs: &[Placed], closed: bool, limit: &dyn Fn(f64) -> f64) -> Self {
+        let n = vs.len();
+        let wrap = closed && n > 3 && vs.first().map(|v| v.p) == vs.last().map(|v| v.p);
+        // Each vertex's slopes on the chord-length parameter, from the parabola through it
+        // and its neighbours (module docs): in space, the unit tangent; in uv, the same
+        // parameter's velocities. No surface is evaluated.
+        let h: Vec<f64> = vs
+            .windows(2)
+            .map(|w| match w {
+                [a, b] => (b.p - a.p).length(),
+                _ => 0.0,
+            })
+            .collect();
+        let step = |k: usize| -> Option<(&Placed, &Placed)> { Some((vs.get(k)?, vs.get(k + 1)?)) };
+        let cubic_ok = limit(0.0) >= 0.0;
+        let tangent = |i: usize| -> Option<Tangent> {
+            if !cubic_ok {
+                return None;
+            }
+            let m = parabola_slope(&|k| step(k).map(|(a, b)| b.p - a.p), &h, i, wrap)?;
+            let len = m.length();
+            if !(len > 0.0 && len.is_finite()) {
+                return None;
+            }
+            let r = 1.0 / len;
+            Some(Tangent {
+                t: m * r,
+                vn: parabola_slope(&|k| step(k).map(|(a, b)| b.uv - a.uv), &h, i, wrap)
+                    .map(|v| v * r),
+                vf: parabola_slope(&|k| step(k).map(|(a, b)| b.q - a.q), &h, i, wrap)
+                    .map(|v| v * r),
+            })
+        };
+        let mut c = Self {
+            knots: Vec::with_capacity(3 * n + 8),
+            p3: Vec::with_capacity(3 * n + 1),
+            pn: Vec::with_capacity(3 * n + 1),
+            pf: Vec::with_capacity(3 * n + 1),
+            dev3: 0.0,
+            dev_n: 0.0,
+            dev_f: 0.0,
+            reach_err: 0.0,
+            box_n: Corners::default(),
+            box_f: Corners::default(),
+        };
+        if let Some(f) = vs.first() {
+            c.p3.push(f.p.to_array());
+            c.pn.push(f.uv.to_array());
+            c.pf.push(f.q.to_array());
+            c.box_n.add(f.uv);
+            c.box_f.add(f.q);
+        }
+        // Whether each span is cubic, then the knots and controls; a vertex between two
+        // cubic spans is implied by its neighbours (C1, a double knot) and dropped.
+        c.knots.extend([0.0; 4]);
+        let mut t = 0.0_f64;
+        let mut last_cubic = false;
+        let mut next = tangent(0);
+        for (k, w) in vs.windows(2).enumerate() {
+            let (ta, tb) = (next, tangent(k + 1));
+            next = tb;
+            let [a, b] = w else { continue };
+            let chord = b.p - a.p;
+            let hermite = match (ta, tb) {
+                (Some(ta), Some(tb)) => match (ta.vn, ta.vf, tb.vn, tb.vf) {
+                    (Some(vna), Some(vfa), Some(vnb), Some(vfb)) => {
+                        let d = super::march::span_length(a.p, ta.t, b.p, tb.t);
+                        let h = d / 3.0;
+                        let s3 = [a.p + ta.t * h, b.p - tb.t * h];
+                        let sn = [a.uv + vna * h, b.uv - vnb * h];
+                        let sf = [a.q + vfa * h, b.q - vfb * h];
+                        let dev3 = 0.75
+                            * (s3[0] - (a.p + chord * (1.0 / 3.0)))
+                                .length()
+                                .max((s3[1] - (a.p + chord * (2.0 / 3.0))).length());
+                        let l1 = |s: [Point2; 2], p0: Point2, p1: Point2| {
+                            let d = p1 - p0;
+                            let e0 = s[0] - (p0 + d * (1.0 / 3.0));
+                            let e1 = s[1] - (p0 + d * (2.0 / 3.0));
+                            0.75 * (e0.x.abs() + e0.y.abs()).max(e1.x.abs() + e1.y.abs())
+                        };
+                        let inside = sn.iter().all(|&p| out.ne.contains_point(p, 0.0))
+                            && sf.iter().all(|&p| out.fe.contains_point(p, 0.0));
+                        (inside && dev3 <= limit(a.err.max(b.err)) && d.is_finite())
+                            .then(|| (d, s3, sn, sf, dev3, l1(sn, a.uv, b.uv), l1(sf, a.q, b.q)))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            let (d, s3, sn, sf) = if let Some((d, s3, sn, sf, dev3, dn, df)) = hermite {
+                c.dev3 = c.dev3.max(dev3);
+                c.reach_err = c.reach_err.max(up(a.err.max(b.err) + dev3));
+                c.dev_n = c.dev_n.max(dn);
+                c.dev_f = c.dev_f.max(df);
+                (d, s3, sn, sf)
+            } else {
+                let third = |p0: Point2, p1: Point2| {
+                    let d = p1 - p0;
+                    [p0 + d * (1.0 / 3.0), p0 + d * (2.0 / 3.0)]
+                };
+                c.reach_err = c.reach_err.max(a.err.max(b.err));
+                let s3 = [a.p + chord * (1.0 / 3.0), a.p + chord * (2.0 / 3.0)];
+                (chord.length(), s3, third(a.uv, b.uv), third(a.q, b.q))
+            };
+            let cubic = hermite.is_some();
+            if k > 0 {
+                // The vertex `a`: kept (a triple knot) unless both its spans are cubic.
+                if last_cubic && cubic {
+                    c.knots.extend([t, t]);
+                    c.p3.pop();
+                    c.pn.pop();
+                    c.pf.pop();
+                } else {
+                    c.knots.extend([t, t, t]);
+                }
+            }
+            last_cubic = cubic;
+            t += d;
+            c.p3.extend([s3[0].to_array(), s3[1].to_array(), b.p.to_array()]);
+            c.pn.extend([sn[0].to_array(), sn[1].to_array(), b.uv.to_array()]);
+            c.pf.extend([sf[0].to_array(), sf[1].to_array(), b.q.to_array()]);
+            for (q, r) in [(sn[0], sf[0]), (sn[1], sf[1]), (b.uv, b.q)] {
+                c.box_n.add(q);
+                c.box_f.add(r);
+            }
+        }
+        c.knots.extend([t; 4]);
+        c
+    }
 }
 
 /// One output branch from a run (module docs): oriented along `n_a x n_b`, on a chord-length
@@ -1167,14 +1433,27 @@ fn branch(
 ) -> Result<Option<Branch>, SsiError> {
     // A vertex is kept only where it moves the arc length, so the knots below increase:
     // a chord shorter than the running length's rounding adds no knot (and no vertex).
+    // Nor does a chord within its ends' own rounding: a span of a few ulps has a tangent
+    // and a derivative of rounding over its length, noise a cubic (or an integrand along
+    // it) cannot use. The run's last vertex (a cut) stays, in place of the one before.
     let mut vs: Vec<Placed> = Vec::with_capacity(run.len());
     let mut len = 0.0_f64;
-    for v in run {
+    let count = run.len();
+    for (i, v) in run.into_iter().enumerate() {
         match vs.last() {
             None => vs.push(v),
             Some(l) => {
-                let next = len + (v.p - l.p).length();
-                if next > len {
+                let gap = (v.p - l.p).length();
+                let size = l.p.to_array().iter().fold(1.0_f64, |m, x| m.max(x.abs()));
+                let next = len + gap;
+                if gap <= SLIVER * f64::EPSILON * size {
+                    if i + 1 == count
+                        && vs.len() > 1
+                        && let Some(slot) = vs.last_mut()
+                    {
+                        *slot = v;
+                    }
+                } else if next > len {
                     len = next;
                     vs.push(v);
                 }
@@ -1220,27 +1499,10 @@ fn branch(
     }
     let at = vs.first().map_or(Point3::new(0.0, 0.0, 0.0), |v| v.p);
     let bad = |_| unresolved_at(at, 0.0);
-    let mut knots = vec![0.0, 0.0];
-    let mut t = 0.0_f64;
-    for w in vs.windows(2) {
-        if let [a, b] = w {
-            t += (b.p - a.p).length();
-            knots.push(t);
-        }
-    }
-    knots.push(t);
-    let kv = KnotVector::new(1, knots).map_err(bad)?;
-    let p3: Vec<[f64; 3]> = vs.iter().map(|v| [v.p.x, v.p.y, v.p.z]).collect();
-    let pn: Vec<[f64; 2]> = vs.iter().map(|v| [v.uv.x, v.uv.y]).collect();
-    let pf: Vec<[f64; 2]> = vs.iter().map(|v| [v.q.x, v.q.y]).collect();
-    let curve = NurbsCurve::new(kv.clone(), p3, None).map_err(bad)?;
-    let cn = NurbsCurve::new(kv.clone(), pn, None).map_err(bad)?;
-    let cf = NurbsCurve::new(kv, pf, None).map_err(bad)?;
     let reach = vs.iter().fold(0.0_f64, |r, v| {
         r.max(v.p.x.abs()).max(v.p.y.abs()).max(v.p.z.abs())
     });
     let round = up(gamma(64) * reach);
-    let err = vs.iter().fold(0.0_f64, |e, v| e.max(v.err));
     let step = |f: &dyn Fn(&Placed) -> Point2| {
         vs.windows(2).fold(0.0_f64, |m, w| match w {
             [a, b] => {
@@ -1250,14 +1512,44 @@ fn branch(
             _ => m,
         })
     };
-    let hn = step(&|v| v.uv);
-    let on_n = up(0.125 * hn * hn * chain.d2 + round);
-    let qs: Vec<Point2> = vs.iter().map(|v| v.q).collect();
-    let d2f = field_d2(out.fs, out.fe, &qs).ok_or_else(|| unresolved_at(at, 0.0))?;
+    let (hn, hf) = (step(&|v| v.uv), step(&|v| v.q));
     let residual = vs.iter().fold(0.0_f64, |e, v| e.max(v.residual));
-    let hf = step(&|v| v.q);
-    let on_f = up(residual + 0.125 * hf * hf * d2f + round);
-    let to_intersection = up(err + chain.sag + round);
+    // Each curve is its chord's bound plus its distance from the chord (module docs,
+    // "Cubic branches"); a pcurve's distance maps to space by the side's first partials
+    // over the box of its control points. A span is cubic only where its certificate still
+    // meets the bar and the cubic strays from its chord no more than the chord may from the
+    // intersection; a branch whose pcurves' bounds would then pass the bar is all chords.
+    let cubic_limit = |e: f64| (2.0 * (chain.sag + e)).min(out.bar - (e + chain.sag + 4.0 * round));
+    let chords = |_: f64| -1.0;
+    let mut built = None;
+    for limit in [&cubic_limit as &dyn Fn(f64) -> f64, &chords] {
+        let cubic = Cubic::new(out, &vs, closed, limit);
+        let mut on_n = up(0.125 * hn * hn * chain.d2 + round);
+        let mut on_f_dev = 0.0;
+        let (j1f, d2f) = jet_bounds(out.fs, out.fe, cubic.box_f.extent())
+            .ok_or_else(|| unresolved_at(at, 0.0))?;
+        let curved = cubic.dev3 > 0.0 || cubic.dev_n > 0.0 || cubic.dev_f > 0.0;
+        if curved {
+            let (j1n, _) = jet_bounds(out.ns, out.ne, cubic.box_n.extent())
+                .ok_or_else(|| unresolved_at(at, 0.0))?;
+            on_n = up(on_n + cubic.dev3 + j1n * cubic.dev_n + round);
+            on_f_dev = up(cubic.dev3 + j1f * cubic.dev_f + round);
+        }
+        let on_f = up(residual + 0.125 * hf * hf * d2f + on_f_dev + round);
+        let to_intersection = up(cubic.reach_err + chain.sag + 2.0 * round);
+        let over = on_n.max(on_f) > out.bar;
+        built = Some((cubic, to_intersection, on_n, on_f));
+        if !(curved && over) {
+            break;
+        }
+    }
+    let Some((cubic, to_intersection, on_n, on_f)) = built else {
+        return Ok(None);
+    };
+    let kv = KnotVector::new(3, cubic.knots).map_err(bad)?;
+    let curve = NurbsCurve::new(kv.clone(), cubic.p3, None).map_err(bad)?;
+    let cn = NurbsCurve::new(kv.clone(), cubic.pn, None).map_err(bad)?;
+    let cf = NurbsCurve::new(kv, cubic.pf, None).map_err(bad)?;
     let (pa, pb, oa, ob) = if out.nside == 0 {
         (cn, cf, on_n, on_f)
     } else {
@@ -1762,7 +2054,14 @@ pub(crate) fn trace(
     } else {
         Vec::new()
     };
-    let out = Out { ns, fs, fe, nside };
+    let out = Out {
+        ns,
+        fs,
+        ne,
+        fe,
+        nside,
+        bar,
+    };
     let found = match touches(&out, &near, &arcs, tol, budget, stop) {
         Ok(t) => t,
         Err(e) => {
