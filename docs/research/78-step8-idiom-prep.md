@@ -5132,3 +5132,137 @@ Open:
 - The 1e-3 ellipse fit at 1.4 s is the cost to watch; a dedicated conic-offset net (exact
   degree in `v`, rational in the conic's angle where possible) could cut it.
 - Global self-intersection of a wall (far parts meeting) is not decided by the kind.
+
+## TA3b as built (11-30)
+
+TA3b wires TA3's `DraftWall` into `scx_taper::extrude`: a tapered extrude of a region with
+ellipse arcs and cubic Béziers among its lines, arcs and circles now builds a closed solid,
+with lines kept as exact planes and arcs and circles as exact cones.
+
+What was built:
+
+- **`scx-planar` segments.** `Segment::Ellipse { centre, major, ratio, start, end, sense }`
+  (`Segment::ellipse`) and `Segment::Cubic` (`Segment::cubic`, four control points), with
+  `point_at`, `derivative_at`, `ellipse_angles` and `reversed`. `Region::new` takes them:
+  closure, contacts and winding by certified subdivision (`general.rs`), the area by Green's
+  theorem in closed form (ellipse) and exactly for the cubic (three Gauss points on its
+  degree-5 integrand). New refusals:
+  `Degenerate::Turns` (a cubic not proved to turn less than a half turn, so not known
+  simple) and `EndOffCircle` widened to an ellipse end off its ellipse. The offset
+  (`OffsetError::GeneralCurve`) and the Boolean (`RegionBooleanError::GeneralCurve`) refuse
+  general segments by name; the join moves their ends onto a snapped point like an arc's.
+  `Segment` was already `#[non_exhaustive]`, so downstream matches keep their wildcard arms.
+- **`walls_apart(region, offset, reach) -> Clearance`** and **`smooth_joint`**. The
+  certificate that no two moved segments meet over the span: piece pairs are bisected until
+  their boxes are more than `2 reach` apart, or their *swept* boxes (each piece's box plus
+  `[0, 1] offset` times the enclosure of its unit left normals) are more than the resolution
+  apart, or the two pieces lie on one chain of smooth joints and a path between them keeps its
+  tangents within an open half turn (so no section between them can close). The swept boxes
+  are not used for lines at a line-line corner, whose meet the corner itself decides.
+  `Clearance::Undecided` names the pair.
+- **`scx_taper::extrude`** sends a region with any general segment to `extrude/general.rs`;
+  line, arc and circle regions take TA2's path unchanged. Each loop's joints are planned
+  first: at a smooth joint the top vertex is `p + d N`, with `N` the unit sum of the two left
+  normals (a tangent joint moves along its common normal); at a corner of two lines it is the
+  meet of the moved lines; any other joint is refused (`Seam`). Each line becomes TA2's plane
+  wall and each arc or circle its cone wall (a line moved to zero length, or an arc shrunk to
+  zero radius, is `WallsMeet`). Each ellipse arc or cubic becomes a `DraftWall` face. Its
+  generator is an exact `Curve::Ellipse` when the arc's ends are on the axes (whole quarter
+  turns, the conic `Profile` TA3 takes), otherwise the rational quadratic NURBS arc
+  (Piegl-Tiller), and a cubic's Bézier as a degree-3 NURBS. On a descending span the reversed
+  segment is the generator. Seams are straight lines from bottom to top vertex. A drafted
+  face's pcurves are the lines of its `(u, v)` box: bottom `v = 0` forward, right seam
+  `u = u1`, top `v = H` reversed, left seam `u = u0`. The top cap is the offset profile: the
+  plane cap bounded by the walls' top rims (the drafted wall's rim is `net.iso(V, H)`), built
+  by the `caps` helper that TA2's path now shares.
+- **Refusals.** `TaperRefusal::Folds { segment, at, radius }`: the wall's fold check
+  (`ProceduralError::SelfIntersecting`) mapped to the height `radius / |t|`.
+  `TaperUnsupported::Undecided { between }`: `walls_apart` undecided, or the fold check's
+  `Fold::Undecided`. Multi-event tapers are not searched for.
+
+Decisions (proposed coordinator rulings):
+
+1. **An exact conic generator for axis-ended ellipse arcs, NURBS otherwise.** For: the fit on
+   the conic is far faster (half ellipse at 1e-3: 0.5 s against 14 s for the rational NURBS
+   arc) and its points are exact; a profile's ellipse is almost always split at its vertices.
+   Against: two generator paths, and an arc between arbitrary angles still pays the slow fit.
+   Adversarial: could the conic path give a different surface? No: both are the same curve,
+   and `DraftWall`'s definition depends only on the curve and its normal. The NURBS path is
+   covered by the cubic and the mixed profile.
+2. **Straight seams only; non-line corners refused.** For: at a smooth joint the two walls
+   share the joint's normal line, so the seam is that ruling, exactly. At a line-line corner
+   both walls are planes and the seam is their meet. Against: a corner between a line and an
+   ellipse (or two curves) is refused (`Seam`), although its seam exists (a space curve, the
+   section of a plane and a drafted wall). Adversarial: is a smooth joint's seam really
+   straight? Both walls' rulings at the joint are `k + t n` with the same `n`, so yes.
+3. **A clearance certificate instead of an event search.** For: certified, cheap (the
+   ellipse with a hole: 5 ms), and the refusal names the pair. Against: it can refuse a
+   valid taper whose walls pass close without meeting (`Undecided`). Adversarial: can it
+   accept walls that meet? Swept boxes contain every moved point of the piece over
+   `[0, offset]`, so boxes proved apart cannot meet. The chain rule holds because a section
+   whose tangents stay within an open half turn is a graph over a line and cannot meet itself.
+4. **Folds as a refusal at the radius over the slope.** For: exact from TA3's `Phi`, and the
+   reported height is where the wall stops being regular. Against: a caller wanting the
+   largest valid height must compute it. Adversarial: the fold test refuses at 105% of
+   `1/t` and builds at 95%, for two slopes.
+5. **The default resolution for drafted faces.** For: the volume truth is met to 3e-9 at
+   1e-5. Against: a 4-face ellipse prism takes about 5 s to build at that resolution (the
+   net fit), which is the cost to cut (Open).
+
+Sources: Farouki and Neff, "Analytic properties of plane offset curves" (CAGD 1990), for
+offset cusps at a radius of curvature; Pottmann and Wallner, *Computational Line Geometry*,
+for constant-slope ruled walls; Steiner's formula for parallel sets, extended to a mitred
+corner (`tan(θ/2)` per corner of turn `θ`) and smooth turning (half the turn) for the mixed
+profile; Gauss's AGM for the ellipse perimeter; Piegl and Tiller, *The NURBS Book*, ch. 7,
+for the rational quadratic conic arc. These are from standard knowledge. The pin's general
+taper was not ported, and no other kernel's source was read.
+
+Work counts on the existing line, arc and circle path, before and after (by reading the
+changed call sites, since no float operation was added there):
+
+| step | before | after |
+|---|---|---|
+| `extrude` routing | — | one O(n) scan of segment tags (`is_general`) |
+| caps | inline | the same calls, moved into `caps` |
+| `Region::new` | degenerate checks | plus one tag match per segment |
+| winding, area | per segment | plus one `is_general` check per segment |
+| contacts | per pair | plus a tag match per pair (the `Shape::General` arm) |
+
+No intersection, fit or proof was added to that path, and TA2's tests pass unchanged.
+
+General path cost (test profile, default resolution 1e-5 unless stated): ellipse 4 x 2
+extrude 4.8 s (one half wall's fit dominates), check 0.2 s, mass 3 s. The ellipse volume's
+relative error is 2.4e-7 at 1e-3, 5e-8 at 1e-4 and 2.9e-9 at 1e-5 (truth 31.070462124050422
+at t 0.5, h 1.8). `walls_apart`: 0.007 s for the planar test's five cases.
+
+Tests (truths in closed form; every body has two fins of opposite sense on each edge and
+checks `Class::Solid`):
+
+- `scx-taper/tests/general.rs`: `a_tapered_ellipse_prism_has_steiners_volume` (4 x 2 at
+  slopes 0.5 and -0.3, on a descending span and on a tilted frame both ways, against
+  `A h - L t h^2/2 + pi t^2 h^3/3` with `L` by the AGM, to 1e-7);
+  `an_ellipse_with_a_round_hole_matches_its_integral` (minus the hole's frustum);
+  `a_mixed_line_arc_cubic_profile_matches_its_offset_integral` (8 faces, `c = 2 + pi/2`,
+  inward and outward, with the cubic's length by Simpson);
+  `past_the_fold_height_the_taper_is_refused` (least radius 1: built at `0.95/t`, refused as
+  `Folds` at `1.05/t` with radius in `[1, 1.05]`, for t = 1 and 0.5; outward to height 3
+  builds).
+- `scx-planar/tests/general_segments.rs`: ellipse area and classification, the mixed area
+  against independent quadrature, `Degenerate::Turns`, an ellipse end off its curve, a
+  touching hole, the offset's refusal, and `walls_apart_follows_the_lean`.
+
+Check tails: `cargo clippy -p scx-planar -p scx-taper --all-targets -- -D warnings` clean;
+`nextest -p scx-planar -p scx-taper` 195 passed; `scx-difftest t_slice` (it builds
+planar regions) 4 passed, 0 failed; `xtask lint` passed.
+
+Open:
+
+- Multi-event tapers with general segments (apex, ridge, walls meeting partway): no event
+  search, only the clearance certificate.
+- Corners other than two lines (line-ellipse, curve-curve): the seam is a space curve.
+  `Corner::Round` corners that open.
+- The rational NURBS fit for ellipse arcs between arbitrary angles is slow (about 14 s for
+  a half at 1e-3); a dedicated conic-offset net would cut it and the 5 s default build.
+- Offset and Boolean of general segments (refused by name); `scx-make`'s turned sweep
+  treats a general segment as a defect.
+- The general tests take 14-80 s each in the test profile (the fits).
