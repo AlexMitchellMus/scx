@@ -47,6 +47,8 @@
 //! `D`'s new surface first reaches `g`'s box (`clear`), when one is proved. The pin tested
 //! 17 points per edge of every face; the work here is one surface intersection per pair whose
 //! boxes meet plus one curve-surface intersection per edge of the two faces.
+//!
+//! [`replace_faces`]: crate::replace_faces
 
 use core::f64::consts::FRAC_PI_2;
 use std::collections::{BTreeMap, BTreeSet};
@@ -70,7 +72,7 @@ use scx_surface::{
 };
 
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
-use crate::replace::{ReplaceRefusal, Trace, Work, absent, is_analytic, replace_faces};
+use crate::replace::{ReplaceRefusal, Trace, Work, absent, is_analytic, loops_hold, replace_open};
 
 /// The largest `|n . p|` of a planar face that holds the pull.
 pub const PLANE_ACROSS_PULL: f64 = 1e-6;
@@ -226,6 +228,8 @@ pub enum DraftUnsupported {
 /// draft does not take; [`LocalCause::Draft`] ([`DraftUnsupported`]) and
 /// [`LocalCause::NoUvBox`] for faces not handled yet; every error of [`replace_faces`];
 /// [`LocalError::Stopped`] when the stop flag was set.
+///
+/// [`replace_faces`]: crate::replace_faces
 pub fn draft_faces(
     body: &Brep,
     faces: &[FaceId],
@@ -295,8 +299,11 @@ pub fn draft_faces(
             .map_err(|u| LocalDefect::Finish(u.cause))?;
         return Ok(Done::new(same, changes, Report::empty(0)));
     }
-    let replaced = replace_faces(body, &with, cx)?;
+    let (replaced, touched) = replace_open(body, &with, None, cx)?;
     let checked = break_through(body, &replaced.body, &moves, angle, cx)?;
+    // A break-through names the face and the hole; any other crossing of the faces' loops
+    // is the replacement's own refusal.
+    loops_hold(&replaced.body, &touched)?;
     Ok(Done::new(
         replaced.body,
         replaced.changes,
