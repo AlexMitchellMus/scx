@@ -42,7 +42,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::Surface;
-use scx_surface::blend::{Blend, Section, Size as DefSize};
+use scx_surface::blend::{Blend, NetFit, Section, Size as DefSize};
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
 
 fn mm(x: f64) -> Length {
@@ -603,7 +603,7 @@ fn a_chamfer_holds_its_setbacks_where_the_wedge_varies() {
     // the net over the middle span is certified, its rows' ends on the held feet
     let along = Extent1d::new(mid.t()[0], mid.t()[1]).unwrap();
     let net = blend
-        .to_nurbs(along, 1e-6, &mut Budget::new(10_000), &Stop::new())
+        .to_nurbs(along, 1e-6, NetFit::Exact, &mut Budget::new(10_000), &Stop::new())
         .unwrap();
     let bound = net.bound().unwrap();
     assert!(bound <= 1e-6, "{bound}");

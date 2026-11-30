@@ -50,7 +50,7 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::blend::{ExactRound, Measure, Section};
+use scx_surface::blend::{ExactRound, Measure, NetFit, Section};
 use scx_surface::{PcurveError, Sphere, Surface, pcurve_of};
 
 use crate::size::{Size, SizeError};
@@ -163,6 +163,12 @@ pub struct BlendOptions {
     /// Setbacks asked along single rounds, overriding the default at their corners. A corner
     /// with one goes to the vertex blend.
     pub setbacks: Vec<SetBack>,
+    /// What a net face's spans may spend (row BL26): exact, reduce or taper, the caller's
+    /// choice, with no retry. An exact round (a cylinder or a torus) has no net and is
+    /// the same under every fit. A Gⁿ section asked with reduce or taper answers
+    /// [`GeomError::Net`](crate::GeomError::Net) naming
+    /// [`NetError::ContactNeedsExact`](scx_surface::blend::NetError::ContactNeedsExact).
+    pub fit: NetFit,
 }
 
 impl BlendOptions {

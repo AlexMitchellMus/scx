@@ -4608,3 +4608,97 @@ only as the list of cases to cover.
 - A crossing check for curved faces.
 - A vertex with two or more seams.
 - Neighbours that would meet only past the work box.
+
+## LO4 as built (11-30)
+
+`scx_local::move_faces(body, faces, by: Motion, cx) -> Result<Done<Moved>, LocalError>`: each
+named face's surface is mapped, then LO3's `replace_faces` closes the body around the new
+surfaces. Nothing is rebuilt here: the operation is the surfaces, one refusal and the mapping of
+three causes.
+
+- **`Motion`.** `Translate(Vec3)`, `Rotate { point, axis: UnitVec3, angle: f64 }` and
+  `Offset(Length)`. The plan wrote `Rotate { axis: Line3, by: Angle }`; there is no `Angle` type
+  and `draft_faces` takes radians, so the point, a unit axis and radians are used (`Line3` would
+  also have pulled `scx-bodyq`'s type into the signature).
+- **Rigid motions** are `Surface::transformed(&Affine)` (`Affine::translation`, `Affine::rotation`):
+  an exact image for every analytic kind. A motion that leaves a surface equal returns the body
+  as it was with work 0 (LO3's own rule); a slide of a plane within itself or of a cylinder along
+  its axis is rebuilt without changing the volume.
+- **`Offset`** is `Surface::offset` (80 OF2a) by `out * d`, with `out` the face's material side
+  from topology (`out_side`, the one LO11 uses; its `out_sign` now wraps it). Positive grows the
+  solid at that face. A sheet's face has no side: `MoveRefusal::NoMaterialSide`. A collapse is
+  `OffsetCollapses { face, at }` (the cylinder's `at` is -5 for r 5), overflow
+  `OffsetOverflow`, a spindle torus `Unsupported(SpindleOffset)`, a NURBS or procedural face
+  `Unsupported(NurbsOffset)` before anything is fitted (LO4n, PK2).
+- **`TouchesBlend { faces }` (ruling F).** There is no blend record in step 8 (80's BL1), so a
+  blend is read from the body: an edge with exactly one of its two faces moved, a curved analytic
+  face on one side, and normals within `TANGENT_ANGLE = 1e-8` rad all along it (the proof
+  `scx_bodyq::tangent_all_along`; `Undecided` counts as tangent, as LO11's `contains_uv = None`
+  counts as on). The refusal names the curved faces. Planes alone never cost a proof. The remedy
+  is in the doc and in `Display`: remove the fillets first (LO6) or move with reblend (80's entry
+  in `scx-offset`). `scx-local` gets its `scx-bodyq` edge from 01's table (already listed).
+- **Fix in LO3 found by the port.** The pin's round moved out (`:4017`) meets the side
+  `x = 20` at `y = 15 +- w`, and the side moved in (`:4042`) meets the round at the same
+  `+- 0.995`: the old vertex is the tangent point, so the two hits are equidistant and
+  `min_by` took whichever came first. In the first case it took 13.995 and returned a body that
+  checks as `Solid` with its round sticking out past its side (V 7908.56 against 7905.88); the
+  second case passed only because the first came first. `hit_toward` now breaks a tie within the
+  resolution toward the mean of the old corners of the curved faces around the vertex ("the
+  round's side"), else of the replaced faces; with no tie it is the old nearest hit. No extra
+  intersection is made.
+
+Decisions:
+
+- **Blend by tangent edge, not by recognition.**
+  - For: it needs only the proof that exists; it covers cylinder, cone, torus and sphere rounds
+    alike; moving a blend with its tangent neighbours together is not wrongly refused.
+  - Against: a curved face tangent across one edge only (no fillet) is refused too, and LO6's
+    `identify` will say more precisely what a fillet is. LO6 can narrow the predicate.
+  - Adversarial check: the plan's "faces next to a blend" would refuse the pin's two cases; they
+    are the volume truths of the row. Here `move_faces` refuses both (`TouchesBlend`, naming the
+    round) and the same volumes are proved by putting the surface the motion gives on the face
+    through `replace_faces`, so the closed forms are still the test of the core.
+- **A blend moved with its tangent sides** (round and both sides offset together) is not torn,
+  and is refused by LO3 as `TangentMeet` (the new edges are tangent meets, SM6b). Tested by name;
+  not supported yet. An edge whose two faces move by one rigid map could be carried over without
+  a section; that is a possible LO3 improvement.
+- **Offset sign.** Along the outward normal, not the surface's natural normal, so the one rule
+  holds for both senses of a hole or a pin.
+
+Cost (throwaway `eprintln` per proof, removed): tangency proofs per `move_faces`, none for
+planes alone (all box cases), 2 for a cylinder or cone wall (the two rims; the seam has one face
+on both sides and is skipped), 1 for the side next to the round, 4 for the round itself (two
+tangent lines, two rims). `replace_faces`'s work is unchanged (its existing assertions, e.g.
+`cylinder_to_a_larger_radius` at 4, pass); the tie-break adds a mean of corner points per
+vertex.
+
+Tests (`crates/scx-local/tests/move_faces.rs`, 16; every success is held to its closed-form
+volume, `Class::Solid` and equal record bytes on a second run):
+
+- box top translated (1200, 700), side translated, slid in its own plane (1000);
+- the wedge: x = 10 turned about its bottom edge by 5, -5, 20 degrees, V = 1000 + 500 tan a;
+- the top turned about its mid line, V = 1000;
+- offsets: top, bottom with east, every face (12^3, 2^3);
+- cylinder wall offset +1, -1, 2.5 (pi r^2 h), a cap, a sideways translation, a slide along the
+  axis, collapse at -5, and the wall turned 20 degrees (pi r^2 h / cos a, an ellipse rim);
+- frustum wall offset by d is radius + d sqrt(1.04);
+- the pin's `:4017` (V = 20 (375 + A), tangent edges at (20, 15 + w) and (15 + w, 20)) and
+  `:4042` (V = 20 (19.9 * 20 - 4.9 * 5 + Q), edge at (19.9, 15 + sqrt(0.99))), each with the
+  `TouchesBlend` refusal naming the round and the volume through `replace_faces`;
+- a side far from the round moves freely; a blend with its sides waits on `TangentMeet`; zero
+  motions are no change with identical bytes; a sheet has no offset side and its rigid move is
+  LO3's `NonManifold`; bad calls; NURBS offset by name; the error text names the remedy.
+
+The pin's `:4017` and `:4042` ran under two "fix sets" (`UpstreamFixes::default` and `all`);
+there are no fix sets here, so each runs once. The pin's other `tangent_edges` and
+`a_refusal_leaves_the_input...` tests are not ported (the second is no longer a property:
+the input is `&Brep`).
+
+Open:
+
+- Offsets and rotations of a sphere or torus wall: LO3 refuses their seams and poles.
+- NURBS offsets (LO4n, PK2); tangent-meet outputs (SM6b); a rigid carry of edges between two
+  faces moved by one map.
+- LO6's recognition may narrow `TouchesBlend`'s predicate.
+- Sources: the pin (`local_operation.rs:4017, :4042`, `offset_faces.rs` for the tangent-blend
+  notion), 78 §2.6, 80 OF2a as built. No other kernel source was read.

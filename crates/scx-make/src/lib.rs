@@ -50,6 +50,7 @@ mod sheet_blend;
 mod sphere;
 mod sweep;
 mod sweep_solid;
+mod sweep_turn;
 mod torus;
 
 pub use blend::{BlendError, BlendRefusal, Blended, EndOrder, SectionFrame, section_blend};

@@ -4661,6 +4661,127 @@ machine): 14 tests in 0.50 s wall.
 - The tight-zone cone variant.
 - The `database_io` rows (TP-record).
 
+## 34b. BO-tilt as built (11-30)
+
+BO-tilt fixed three bugs that MK8 found (75 §13.89): a Boolean on a face shared in a tilted frame, HL5's lean
+judged at one rim point, and a slow refusal of a NURBS operand.
+
+**Bug 1: the tilted shared-face Boolean (`LooseSpan`, `LooseSection`). Root causes (MEASURED, by tracing the
+repros).** The world-frame runs never meet any of these three. Each is a decision that rounding makes:
+- *(a) The along-side clip.* `intersect_curve` clipped a line to the face's uv box at each side's plane. A shared
+  face's edge runs along a side, and its height above that side is 1e-16 or so, of either sign, depending on the
+  frame. So the clip cut the overlap at a parameter that the rounding chose, and half the line was dropped (`LooseSpan`).
+- *(b) Rim crossings outside the box.* A crossing at a face's rim read 1e-16 outside the uv box. Two places dropped
+  it: the uv test, and `contact::ef` before it looked at the boundary. The section then lost a point (`LooseSection`).
+- *(c) A NURBS foot taken for its axis box.* In the tilted frustum, `faceface::place` asked `edge_foot` for the foot
+  of a sample point on the traced cone-cone hyperbola, a NURBS edge. The edge was asked only because its
+  axis-aligned box holds the point. That box is fat in a tilted frame and thin in the world frame, and the point is
+  0.91 mm from the curve. NURBS curve inversion is not built, so the call answered `Unsupported(Nurbs)`. The cone
+  pair is `Closed::General` (a traced NURBS curve) in both frames, so the curve itself does not depend on the frame.
+
+**Fixes.**
+- *(a) and (b), in scx-surface.* `intersect_curve` judges `se` within `tol`.
+  - A side that the curve runs along within `tol` over the whole extent is not a cut. `SidePlane` and `side_height`
+    bound the curve's signed distance to the side's plane. `Target::in_along` places a point by the other sides
+    once it has moved onto that side.
+  - A point past a side by no more than `tol` is taken onto it, with its uv clamped there (`uv_near`).
+  - A side that has no one way in, such as a torus's tube angle, is cut as before.
+- *(b), in scx-boolean.* `contact::ef` calls `boundary_near` before it drops a hit as `Outside`, as stage 4 does when
+  it places a sample. A hit within coincidence of a boundary edge or vertex is on that boundary.
+- *(c), in scx-boolean.* `edge_foot` takes `reach`. For a NURBS edge, it first checks each span's control-point box
+  (`hull_beyond`). If every span overlapping the edge's interval is farther than `reach`, the edge cannot be within
+  `reach`: with positive weights, each span lies in the convex hull of its own control points. The answer is then
+  `Ok(None)`, and no inversion is tried. Every caller passes its coincidence as `reach`: `contact::ve`,
+  `boundary_near`, `faceface::place`, `spread_end` and `imprint_curves`.
+
+**Bug 2: HL5 lean.** A face with no silhouette inside it was judged by `lean_near` at one rim midpoint. A face that
+the motion splits can show only one side there, as the second sphere of a two-ball union does. The fix uses the
+fact that the lean `n.v` changes sign along a rim only where the rim crosses the splitting planes.
+- `outline::cuts_of` already gives those crossings in closed form; the outline uses them too.
+- `outline::rim_lean` takes one `lean_near` sample in each stretch between cuts, on every rim.
+- `along::lean_of` then decides:
+  - both signs seen: `Split`;
+  - a sample that cannot be placed: `Unknown(Unplaced)`;
+  - one sign seen: `Trailing` or `Leading`;
+  - `Along` only when every sample is within `FACING` of zero.
+- The silhouette check is kept.
+- New test: `two_balls_swept_any_way_split_both_spheres`, in `scx-hlr/tests/along.rs`, with five directions.
+- *MK8's guard goes.* sweep_solid's `slides()` guard trusted `Along` only for a plane that holds the motion or a
+  cylinder along it. It is removed, so `Lean::Along` now skips the face for any surface. MK8's ObliqueArc
+  refusal stays, because it is a separate limit, not a guard against HL5.
+
+**Bug 3: the slow refusal.**
+- *Root cause (MEASURED).* The whole cost was one `nurbs_hits::intersect` call: the world cylinder's circle edge
+  against the refit NURBS wall of the oblique prism. The circle lies within `tol` of that wall along much of its
+  length. The patch search called `feet` inline for each foot piece, which cut the lying curve down to the floor:
+  124530 turning stretches and 251062 budget units. Only after that did a later box reach the floor undecided
+  (`search`, the `reach <= floor` halt) and answer `Undecided` at t = 1.16741. The Boolean refused that answer as
+  `Unsupported(Nurbs{Operand(1), Face(0)})`.
+- *Fix.* The search records each foot piece (`Pending`, with the counts of roots and stretches when it was found).
+  `Search::all_feet` runs them after every patch is searched. An undecided box therefore halts the call before any
+  piece is cut down.
+  - When the call finishes, the work and the output bits are unchanged. Each piece's roots and stretches go back
+    where an inline call would have put them, and the same ticks are charged.
+- *Not chosen: refusing NURBS operands up front.* The BO23 path supports NURBS faces, so that would change verdicts.
+
+**Work counts (MEASURED; throwaway counters and timers, none committed).**
+
+| Path | Before | After |
+|---|---|---|
+| Bug 3 refusal (release, `sweep_solid` oblique cylinder, ObliqueArc bypassed in a scratch build) | 251062 units, 9.1-12.1 s | 2181 units, 41-46 ms; same verdict, same `t` |
+| `ef` `boundary_near` calls on `Outside` hits (sweep_solid, hlr along, boolean ops_cases suites) | 0 | 318 |
+| `edge_foot` NURBS inversions, same suites | 13 | 1 (12 skipped by `hull_beyond`, a box test per span) |
+| HL5 `lean_near` samples in `rim_lean`, same suites | 129 (one per face) | 452, plus one closed-form `cuts_of` per rim |
+| Clip `side_height` | none | one closed-form interval bound per side per clip, no polynomial isolation added |
+
+**Decisions (JUDGED, for review).**
+- *Judge the uv box within `tol` in `intersect_curve`, not by widening the Boolean's tolerances.*
+  - For: the rounding decision lives where the clip is made. Each answer depends on the surface's tolerance, not
+    on its axes. The sweep and Boolean tests now agree in both frames.
+  - Against: a line near a side is now kept up to `tol` past it, so a caller that wanted a hard clip at the box
+    edge sees hits a hair outside it, clamped onto the side.
+  - Adversarial check: could a hit `tol` outside belong to a neighbouring face? It is clamped onto the shared edge,
+    which is where both faces' hits meet. The Boolean merges those points by coincidence in stage 3.
+- *Prune NURBS edges in `edge_foot` by their control hull, rather than building NURBS inversion here.*
+  - For: the convex-hull bound is exact for positive weights (Piegl and Tiller). It costs one box per span and
+    removes the frame dependence in every caller.
+  - Against: an edge that really is within `reach` still needs inversion and still refuses.
+  - Adversarial check: are zero or negative weights possible? The scx NURBS constructor rejects non-positive
+    weights. An interval that runs past the domain falls back to inversion, as before.
+- *Certify the lean between cut points.*
+  - For: the sign of a continuous function is constant between its zeros. The zeros are the closed-form cuts that
+    the outline already trusts, so one sample per stretch is a proof, not a heuristic.
+  - Against: it adds a sample per stretch. A sample within `FACING` of zero on a split face that only grazes the
+    plane reads `Along`, as before.
+  - Adversarial check: a rim tangent to a splitting plane has a double cut and no sign change, and both stretches
+    read the same sign. That is correct.
+- *Defer `feet` rather than cap the floor tiling.*
+  - For: the verdict and `t` are identical in the measured case. A finished call is bit-identical. No new limit or
+    error variant is added.
+  - Against: when both `feet` and the search would halt, the halt that surfaces can now be the search's, at a
+    different `t`, or `Undecided` where an `Exhausted` budget came first before. Both are refusals of the same kind.
+    A curve that lies along the surface without an undecided box still pays the floor tiling. That is real work
+    toward an answer, and this change did not touch it.
+
+**Tests changed (on purpose; nothing weakened).**
+- `box_along_lines_in_a_tilted_frame_whole` (ignored, strict) is merged into `box_along_lines_in_a_tilted_frame`,
+  which is now strict: every motion is built, solid and of the Minkowski volume. The lenient arm that accepted
+  `Defect` is gone.
+- `two_tilted_blocks_sharing_a_face` is strict over dx 0.25 to 3 in both operand orders. It had accepted `Defect`
+  at dx 1.
+- The tilted half of the cylinder-sweep test is strict too.
+- MK8's `slides()` helper is removed with its guard.
+
+**Sources.** Piegl and Tiller, *The NURBS Book*, §4.2 (the strong convex hull property of rational B-spline
+spans). Moore, Kearfott and Cloud, *Introduction to Interval Analysis* (the enclosures behind `side_height`, and
+the search's floor). The intermediate value theorem, for the lean between cuts. The pin was not used for these
+decisions. It has no tilted-frame shared-face case and no rim-lean equivalent. 75 §13.89 (MK8) gave the repros.
+
+**Open.** NURBS curve inversion (`edge_foot` within `reach` of a NURBS edge still refuses). A curve lying along a NURBS
+surface without an undecided box still tiles to the floor; a coincidence proof for such a curve (an `Overlap` decided
+without the tiling) would remove that cost. No unit test pins the bug 3 timing. The case needs the oblique prism's
+refit wall, which only the ObliqueArc-guarded sweep builds today.
+
 ## 37. TP-nurbs-b as built (11-30)
 
 Second part of TP-nurbs, the curve side of §23's Open list, and the B2 ruling (04 11-30,
@@ -6579,3 +6700,183 @@ The 11 G rows above; the edge integral's box-only noise (49.1); `boolean_history
 (TP-boolean); the remaining small `kernel` files not in this slice (about 85 G rows: `boundary_network`,
 `display_plan_tests`, `drawing_centre_mark_tests` and others of §46's neighbours, the `issue_*` tests,
 `smlib_sweeps_tests`, `iges_in`).
+## §50 TP-src-a (11-30)
+
+First slice of the `sc-src` rows (the pin's own `src` tests, as opposed to `kernel`, `tests` and
+difftest). Branch `tp-src-a`, 11-30, seeded from main `8c9fcb76`. Every row touched cites
+`TP-src-a 11-30 (81 §50):`.
+
+**Slice.** 120 `sc-src` G rows, whole files, chosen by G count among files whose scx owner is built
+(891 `sc-src` G rows before, 771 after): `heal/stitch/bounds.rs` 22 (scx-surface gap brackets, scx-curve),
+`surface/surface/p2.rs` 39, `p3.rs` 17, `p5.rs` 12 (scx-surface) and `prism/tests.rs` 30 (scx-planar, scx-make,
+scx-bodyq). Left alone: `nurbs/b_spline_curve/p3.rs` (40), `b_spline_curve_n_lib.rs` (23) and `p1`/`p2` (22), because
+their operations (trim, `split_sharp_ends`, join, uv-trim, offset, `read_ascii`, `assert_valid` of a curve) have no scx
+function yet (scx-nurbs holds knots, evaluation, split, insert, elevate, extend, fit and deviation); they are for
+a task that first decides those APIs. Not touched, owned by others: `kernel` rows (TP-kernel-d), fillet and Boolean
+thread-groove files (TP-blend, TP-boolean), `intersect/curve_class` (scx-bodyq's TP), `topology/*` (scx-brep's).
+
+**Counts (MEASURED).**
+
+| file | rows | P | C-truth | D | N |
+|---|---:|---:|---:|---:|---:|
+| `heal/stitch/bounds.rs` | 22 | 8 | 1 | 7 | 6 |
+| `surface/surface/p2.rs` | 39 | 0 | 1 | 26 | 12 |
+| `surface/surface/p3.rs` | 17 | 0 | 0 | 17 | 0 |
+| `surface/surface/p5.rs` | 12 | 5 | 0 | 4 | 3 |
+| `prism/tests.rs` | 30 | 1 | 3 | 0 | 26 |
+| all | 120 | 14 | 5 | 54 | 47 |
+
+G went 120 to 0. Of the 120, 19 were behaviour gaps or already covered (P 14, C-truth 5); 101 are not gaps
+(D 54, N 47), which is the spot-check's rate for G (62% not gaps) and more: the G list over-reports for `sc-src`
+because the nearest-name match was made against difftest names.
+
+**Where rows went, with citations.**
+- D 54: the continuation fold rule of `surface/p3.rs` (12 `wr_407_*`/issue 434 rows; scx continues a NURBS by its own end
+  pieces and refuses an analytic kind past its pole, `extend.rs` header, 78 LO1; the sibling `wr_407_fold_certificate_proves_and_refuses` is D by review-leaf-split.md:44); evaluation copies,
+  contexts, memos, depth guards and status wrappers of `p2.rs` (01 §3, §11.1, §5; 62); in-place swap and reversal (63 D12, D14);
+  the pin's solution plumbing and local search replaced by `Surface::invert` (63 §4.2, 73 §2.2); Hermite and composite
+  curve kinds of `bounds.rs` (01 line 1127: they become NURBS).
+- N 47: members, gussets and placement against a plane (14 prism rows; `scx-frames` not built, 01 line 214; the closed
+  forms `plane_rise` and `plane_gap` of a plane over a profile are what to port there); the planar reading of a 3-D curve into
+  `Seg2` pieces (9 prism rows: `read`, `curve_on_frame`, `circular_boundary`, the arc sweep limits; scx has no builder or
+  reader between a frame's curves and `Seg2`); the pin's tangent-field, iso and on-surface curve kinds (6 bounds rows);
+  analytic iso curves (3 `p5.rs` rows; 81 §9 Open API list); `evaluate_geometric`, `plane_on_ellipses` and a few small
+  helpers.
+- P 14 and C-truth 5: below.
+
+**Ports (10 tests in 2 files, scx-surface; suite time 11 s optimized: 10.9 s for the concentric conics, 2.8 s for the rational arc,
+the rest under 0.05 s).** Each truth is a closed form; no pin number is an expectation.
+- `crates/scx-surface/tests/gap_curves_tp.rs` (8 tests):
+  - a rational quadratic on weights 1, 2, 1 has the crest 2/3 as its gap from its chord, and no gap from itself;
+  - a segment over a sub-range against its reversal: gap 0 one way, 1/4 the other (the two end pieces);
+  - concentric circles `r` and `r + d` are `d` apart each way, and so are the ellipses `(2, 1)` and `(2 + d, 1)`
+    (the vertex on the major axis is `d` away and no nearer, and no point moves more than `d |cos t|`);
+  - the enclosure of every conic kind (ellipse, two hyperbolas, parabola, line) on a tilted frame holds the point at 21
+    parameters of each of 37 cells;
+  - a point-curve gap at 1e-200, the least subnormal and 1e300 holds its distance and is finite; a NaN or infinite point is refused;
+  - a line of any speed over a sub-range or run backwards is the degree-1 NURBS through its two ends (gap rounding only);
+  - an unclamped quadratic is enclosed to both ends of its domain, its points equal an independent Cox-de Boor,
+    and it is no distance from its own sub-range;
+  - weights that are 0, negative, NaN or infinite, knot vectors that cannot make a curve, and a jump (degree 1 with a doubled interior
+    knot, degree 2 with a triple one) are each refused where the curve is built.
+- `crates/scx-surface/tests/plane_patch_tp.rs` (2 tests): the unit patch's foot of a point over its middle, its edge and its corner, at gaps 5e-7, 1.5e-6 and 1e-3, is the
+  clamped point and `hypot` distance from no start, from the foot, from a moved one and from a far one.
+- C-truth by reading both bodies: `bounds.rs::whole_curve_bound_catches_the_interior_bump` (`scx-stitch/tests/stitch.rs::the_gaps_hold_the_pins_bound_truths`
+  holds the hat's height 1); the three `prism` conic and ellipse recognition rows (`scx-planar/tests/recognition.rs`: the same four weights, the 2^52
+  centre, the changed apex, weight, vertex and half); `p2.rs::lift_matches_chain_rule_for_linear_curve`
+  (`scx-curve/src/chart.rs::off_axis_curves_match_the_chain_rule`, medium: the pin test is two helper calls, the scx test the general chain rule).
+
+**Library changes.** None. Work counts: none added (tests only).
+
+**Bugs found.** None. Two inventory notes: (1) the sibling prism row `an_arc_builds_exactly_within_the_limits_its_radius_sets` is P
+on `scx-planar/tests/ellipse_arc.rs::from_sweep_holds_the_sweep_as_given_and_a_turn_from_any_start`, which checks the sweep
+as stored, not the arc's ends in closed form; the limits row is more likely N like its neighbours (no `curve_on_frame`). Not changed here (not a G row of
+this slice). (2) The first draft of the rational-arc test used the pin's homogeneous control `(1, 2, 2)` as Cartesian
+points and got the gap 4/3, twice the crest, which is the right answer for that curve; a reminder that the pin's `CPoint` is weighted.
+
+**Decisions (JUDGED, for review).**
+- Whole-file sorting from names for D and N, bodies read only for the P and C-truth rows (token rule).
+  - For: the token rule; the 15 D and N re-reads below all held.
+  - Against: a D from a name can hide a gap. 15 re-reads below.
+- The fold rule is D, not N.
+  - For: scx's continuation is the end piece's own polynomial, exact; a fold in it is a property of the surface the face checker sees.
+  - Against: a continued NURBS that turns back is not refused at the continuation; the check is lost until a face check covers it. Low-confidence for the 12 rows.
+- Hausdorff gap of two near ellipses is tested at `d`, not at the pin's pointwise bound `d sqrt 2`.
+  - For: truth over pin; the bracket holds the true gap (the pointwise bound is only an upper bound of it).
+  - Against: the pin test checked a bound's tightness at its own formulation, which is not an scx concept.
+
+**Spot-check (15 decisions re-read).** Re-read the pin bodies of: `a_swap_keeps_an_inside_out_torus` (swap_uv mutation: D held),
+`merge_drops_tail`, `set_up_breaks_clamps`, `small_helpers` (helpers; N held), `inside_curve_ends_take_the_mid_classification` (N held),
+`remembered_singular_sides` (memoize flag: D held), `out_of_bounds_change_leaves_the_generator_flag` (flag state: D held),
+`unevaluated_guess_is_kept_only_as_a_zero_gap` (cone against plane solve plumbing: D held),
+`plane_has_no_singularity`, `a_plane_covers_an_identical_plane` (N held), `a_ccw_arc_starting_past_a_whole_turn` (N held),
+`directed_planar_sweep` (N held), `a_moved_input_is_refused` (N held), `sampling_and_retracing_do_not_certify` (N held),
+`discontinuous_splines_are_not_read` (read before sorting; P, both jumps are refused where the curve is built). All 15 held.
+
+**Sources.** Closed forms from the geometry (a rational quadratic's `y(t)`, concentric circles, an ellipse's vertex distance), de Boor's
+algorithm for an unclamped knot vector (Piegl and Tiller, ch. 2), and the pin's tests as the record of cases. No other kernel's code was read.
+
+**Open.**
+- `nurbs/b_spline_curve/{p1,p2,p3}.rs`, `b_spline_curve_n_lib.rs`, `nurbs_srf.rs` (about 100 G rows): need scx-nurbs functions that do not exist
+  (trim with zone tolerance, `split_sharp_ends`, join, uv-trim at a pole, radius-of-curvature spans, `assert_valid`); an API row first.
+- The rest of `surface/surface/p7.rs`, `p8.rs`, `step_window.rs`, `step_seam.rs`, `volume/*`, `from_parameters.rs` (about 130 G rows, scx-surface) and
+  `query/poly.rs`, `topology/*`, `intersect/curve_class/*` (scx-brep and scx-bodyq's).
+- `plane_rise` and `plane_gap` of a plane over a profile, the base of the 14 member and placement rows.
+- The 101 D and N rows were sorted from names; the 12 fold rows are low confidence.
+
+## 51. TP-ops-a as built (11-30)
+
+First part of TP-ops: the `ops` area's tests whose scx owner is built (`scx-bodyq`, `scx-curve`, `scx-nurbs`). Branch
+`tp-ops-a` from main `bc46fe76`. Sections 21 to 50 belong to other TP tasks; this number was fixed by the task line.
+
+**Slice.** 381 `ops` rows were G. I took 88 of them, whole files where the verdicts agreed: `tests/continuity_report.rs` (6),
+`curvature_deviation.rs` (7 of 9), `contact.rs` (4), `curve_closest_point.rs` (6), the ray rows of `tests/measure.rs` (7),
+`tests/kernel_cases.rs` (33), the extension and degree rows of `src/curve.rs` and `src/curve_knots.rs` (4), and 21 D/N rows
+by name (`src/curve.rs` record adapters, `src/tests.rs` facade, `src/surface_cvs.rs`, `face_pair.rs`, `mid_sheet.rs`,
+`profile_hook.rs`). Left alone: `sc-src` rows (TP-src-a), fillet and thread-groove Boolean files, and the rest below. Per the
+11-30 token rule the D/N rows were sorted from test names and file headers; every P and C-truth row had both bodies read.
+
+| | G | P | C-truth | D | N |
+|---|---:|---:|---:|---:|---:|
+| the 88 rows, before | 88 | 0 | 0 | 0 | 0 |
+| the 88 rows, after | 0 | 26 | 8 | 16 | 38 |
+| `ops` area G, before and after | 381 | | | | 293 |
+
+**Where the rows went.**
+- *C-truth (8).* Box edges, a round's rails, the sheet-seam refusals, two sheets apart, half a shared edge: five rows of
+  `continuity_report.rs` against `scx-bodyq` `continuity.rs` and `sheet_seams.rs`. The cylinder's curvature round and not
+  along and the saddle (`curvature.rs`; the torus inner equator stands for the pin's hyperbolic paraboloid, so the
+  sheet-reversal half of the pin test is not ported). The spline nearest point (`scx-curve` `closest_tp.rs`).
+- *P (26), by 14 new tests.* Contact (4 rows, 4 tests), curvature of a plane and a cap (3 rows), the certified distance
+  of a moved curve (2), curve feet of a line and a circle and a query that is not finite (5), six ray rows (8 rows), a tilted
+  sheet's seam (1), extension (2) and degree elevation (2).
+- *D (16).* Record adapters (`transformed_record_curves_*`, `a_motion_takes_rows_*`, a copy's record order, malformed pcurves,
+  `*_through_ops`: 01 §1.3); the panic guard, the check's text and the volume-accuracy refusal (01 §6.3, §5); the profile
+  hook's decision counts (no repo counters).
+- *N (38).* The 33 `kernel_cases.rs` rows (replays of the pin's traced corpus cases, outside the licence bar, 81 §26, and the
+  harness that replays them); CV edits of curves and nets (01 §1.3, no task row, as the 29 rows already filed there).
+- *G kept with a reason (new citation text, 32 rows touched).* `coincidence_gate_definitions.rs` (10: the WR-755 merge gate
+  is Boolean behaviour; `faces_on_one_surface` deliberately calls quadrics on another frame not one surface; for
+  TP-boolean), `curve_closest_to_ray.rs` (4) and `curve_crossings.rs` (6) (no scx owner API: the truth is closed form, the
+  function does not exist), the curve-to-sheet deviation, the trimmed-saddle foot, curve-level knot removal and the linear
+  extension mode.
+
+**Tests added (14 over four files, none ignored).** `scx-bodyq/tests/truth_ops_a.rs` (12): a body meets itself; a
+tolerance equal to the gap is undecided (`None`) and a hair either side is decided; each pair its own tolerance; an aim
+that is no tolerance is refused (seven values); a plane, a cap and a wall read their curvature; a point inside a ball reads
+the foot's curvature; and the ray tests (box faces nearest first, outside the trim, edge and corner ties, a ball's two
+sides, a tube's two walls, the edge beside a box). `scx-bodyq/tests/sheet_seams.rs` (1, appended): a sheet tilted by 0.1,
+0.5 and 1.2 rad about the shared edge is a seam proved G0 and refuted at G1 by the tilt, the bracket holding it.
+`scx-nurbs/tests/truth_ops_a.rs` (4): a curve moved by a constant is that far from itself; elevation keeps a spline and a
+rational arc on its circle; a repeated knot is removed one copy at a time (knot-vector level only; the pin's curve-level
+removal is not built, row stays G); a continued curve keeps three derivatives across its joint. `scx-curve/tests/truth_ops_a.rs`
+(3): a line's foot and end, a circle's foot in radians, a query that is not finite. All closed forms or invariants; no pin
+number is an expectation. Library code did not change; no work counts.
+
+**Decisions and cases.**
+1. *A query that is not finite.* The pin refuses it; `scx-curve` returns a foot of NaN by design (`invert.rs` docs). The new
+   test pins that (no panic, no finite lie) and the row is P with the difference noted. For: no extra error path on a hot
+   closed form. Against: a caller must test `is_finite`; `scx-bodyq` refuses with `NotFinite`, so the layers differ.
+2. *Continuity rows to C-truth, not P.* The pin measures a box round and sewn bodies; scx measures a stadium and sheets.
+   Same closed form (G1 proved, curvature jump 1/r), different bodies, so they are C-truth, and the sewn-body comparison
+   (`two_sheets_sharing_an_edge...`) is P by a new tilt test whose answer is the tilt angle, not the sewn body's number.
+3. *Extension rows P, not C-truth.* The pin extends by an arc length and a mode; scx extends to a domain. The shared truth
+   (same polynomial, derivatives agree at the joint, an arc stays on its circle) is the new test and the two in `extend.rs`.
+4. *Ray rows through analytic faces.* The pin tube is a NURBS sheet; `pick` answers `Unsupported::Nurbs` for those, so the
+   tube row is P by a cylinder. The NURBS tube waits on step 5.
+5. *`kernel_cases.rs` as N, not D.* The cases are real traced parts outside the licence bar; the harness rows test the pin's
+   replay layer. The scx fixes that replace them are the area tests of each operation, not a replay.
+
+**Spot-check (15 verdicts, both bodies read in this session before the verdict; none changed on the second look).** The five `continuity_report` C-truth/P rows, the
+two curvature C-truth rows, the four contact rows, the line and circle feet, the spline foot, the sphere ray and the box-face ray.
+
+**Sources.** Closed forms (a 3-4-5 chord, lines, planes, spheres, circles); Piegl and Tiller on elevation and
+knot insertion; the pin's tests as the record of cases. No other kernel's code was read.
+
+**Open.**
+- 293 `ops` rows remain G. Largest: `tests/boolean.rs` 17 and `tests/trim.rs` 16 (TP-boolean), `src/measure.rs` 31 (the ops
+  measure facade, partly in `scx-bodyq` and `scx-mass`), `src/curve.rs` 21, `src/curve_fit.rs` 14, `tests/extend_*.rs` 16
+  (`scx-surface` `extend.rs`), `src/split/tests.rs` 7, `tests/rebuild_within.rs` 8 and `ep_curve_ends.rs` 10 (`fit_within`,
+  `fit/ends.rs`), `tests/measure.rs` 19, `src/tests.rs` 9 (provenance), stitch 6 (`scx-stitch`), `src/bspline_tests.rs` 7.
+- The 10 gate rows to TP-boolean; the 10 ray/crossing rows need an owner API (curve-to-ray and curve-curve crossings).
+- Curve-level knot removal and the linear extension mode, if ops needs them.

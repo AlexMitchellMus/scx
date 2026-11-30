@@ -2827,6 +2827,60 @@ The `Defined` costs are PK2's own (77), not this step's.
 
 Checks: fmt; clippy on `scx-offset` and `scx-surface` (all targets, `-D warnings`), before and after the merge; `scx-offset` tests (15/15); `xtask lint`; `xtask layers`.
 
+## BL26 as built (11-30)
+
+BL26 puts the fit modes on `to_nurbs` (BL3) and through the ops front (`scx-blend`). The caller chooses; nothing retries.
+
+**What the plan left open, and what was decided.** The row says "exact, reduce and taper", and BL3's note glossed reduce as "a lower-degree or fewer-span net to a looser tolerance" and left taper undefined. The pin's `fit` is the user-level fillet fit (refuse a radius that is too large, reduce the radius, taper it along the edge), which is a size matter (BL17b), not a net matter, and which fails on G2 in both non-exact modes (61 F16). Sources read: 61 (F16 and its two known-failing cases), the pin's `fillet_fitted`, 80's BL3 and BL8c sections, Piegl-Tiller on bounded-error approximation by fewer spans. Decision: `NetFit`, a property of the net, as below.
+
+**API.**
+- `scx_surface::blend::NetFit { Exact (default), Reduce { bound }, Taper { bound } }`.
+  - `Exact`: each span within the tolerance (what BL3 built).
+  - `Reduce { bound }`: each span within `bound >= tolerance`, so fewer spans.
+  - `Taper { bound }`: allowance `tolerance` at the run's two ends, rising linearly to `bound` at its middle; a span's allowance is the least of its two ends' (the allowance is concave, so this holds over the whole span). The ends are where the net meets a neighbour's patch, an end-face rib or a corner, so they stay tight.
+- `Blend::to_nurbs(along, tolerance, fit, &mut Budget, &Stop)`; `BlendNet::fit()`; `NetFit::allowance(tolerance, along, a, b)`. `BlendNet::edited` keeps the fit, and for a taper keeps a certified span only while its bound is still within the moved allowance.
+- `NetError::ContactNeedsExact { fit, order }` (kind Refused, name `blend_net_contact_needs_exact`): a Gⁿ section with reduce or taper (F16). A bound proves a position; an order of contact with the supports is a claim about derivatives, which only the exact form held to the tolerance makes. A bound below the tolerance or not finite is `Refused`.
+- `scx-blend`: `BlendOptions::fit` (default exact), `faces(.., tolerance, fit, ..)`. An exact round (cylinder or torus) has no net and is the same under every fit. A G2 face asked with reduce or taper comes back as `GeomError::Net { cause: ContactNeedsExact }`; today `blend_with` still refuses a non-circle, non-chord section first (BL17), so the answer is reachable through `faces` and arrives at the front when BL17 lifts that.
+- `scx-record`: a blend face record now carries the fit (a `u8` code and a bound after the tolerance), so a reopened face rebuilds the net it was saved as. This changes the face record's spelling; no stored golden held one. `scx-offset` carries the net's fit to the offset round's net.
+
+**Decisions** (proposed coordinator rulings).
+1. **Fit is a net property with a stated bound, not the pin's radius fit.**
+   - For: it is testable against the definition (certified span by span and sampled); size fitting needs a room computation that belongs with BL17b's sizes; F16 reads naturally (a looser net gives up contact).
+   - Against: the name `reduce` differs from the pin's, where it reduces the radius. A caller wanting the pin's reduce needs BL17b's size fit, which this does not build.
+2. **Taper is end-tight, middle-loose.**
+   - For: gaps matter at ends (ribs, end faces, corners); the middle can be coarse; one linear rule, no new certificate.
+   - Against: a taper's end spans bisect geometrically toward the end, so it can have more spans than reduce (rim: 958 against 752). A caller who wants the fewest spans uses reduce.
+3. **`ContactNeedsExact` is raised before any work, for every Gⁿ order.**
+   - For: no wasted certificate; the refusal names order and fit.
+   - Against: a G2 net certified to a loose bound could be of use as a preview; the caller may ask exact with a looser tolerance instead, which is the same net.
+4. **The fit is stored in the face record.** For: reopen gives the same bits. Against: format change (no golden affected).
+
+**Tests.**
+- `scx-surface` `blend::net::tests` (5 new): `exact_reproduces_the_definition_to_rounding` (straight-spine round within 1e-12 of the cylinder); `reduce_and_taper_stay_within_their_stated_bound` (turning spine, tolerance 1e-9, bound 1e-4: every span's certificate within its allowance, every grid point within its span's certificate of the cylinder, fewer spans than exact, taper's end spans within the tolerance); `a_fit_bound_below_the_tolerance_is_refused`; `a_smooth_face_with_reduce_or_taper_answers_by_name` (G2, G3, G4; exact builds); `a_tapered_edit_holds_the_moved_allowance`.
+- `scx-blend` `tests/geom.rs`: `fit_modes_pass_to_the_net_and_a_smooth_round_answers_by_name` (conic net certified within the stated bound under both; G2 named under both, built under exact).
+- `scx-record` `a_blend_face_round_trips_as_its_definition` now runs the three fits.
+- No test removed or weakened. Call sites gained the fit argument (`NetFit::Exact`) and three `BlendOptions` literals gained `..default()`.
+
+**Added work on `to_nurbs`** (throwaway counters and timer, not committed; release; `certs` is the budget used, one unit per span certificate tried; before = main at the seed, after = this branch with `NetFit::Exact`):
+
+| case | spans | certs | bound |
+|---|---|---|---|
+| straight circle [0,4] 1e-6 | 8 / 8 | 15 / 15 | 5.3e-13 / same |
+| turning circle [1.2,1.9] 1e-6 | 52 / 52 | 103 / 103 | 8.9e-7 / same |
+| turning circle 1e-8 | 99 / 99 | 197 / 197 | 9.9e-9 / same |
+| turning chord 1e-8 | 60 / 60 | 119 / 119 | 9.1e-9 / same |
+| rim [0, 2pi] 1e-6 | 1024 / 1024 | 2047 / 2047 | 2.3e-7 / same |
+| turning G2 [0.2,0.7] 1e-4 | 35 / 35 | 69 / 69 | 9.9e-5 / same |
+
+Exact is identical in every count and bound (one allowance call per piece is the only addition). The timings differ by machine load between the two runs and are not evidence. The new modes, same cases at bound 1e-4 (spans / certs): turning circle 1e-8 reduce 32 / 63, taper 36 / 71 (exact 99 / 197); turning chord 1e-8 reduce 8 / 15, taper 14 / 27 (exact 60 / 119); rim reduce 752 / 1503, taper 958 / 1915 (exact 1024 / 2047). G2: named refusal, no work.
+
+**Open.**
+1. The pin-style size fit (reduce the radius to the largest that fits; taper the radius along an edge) is BL17b's, with `Size`. 
+2. Reduce's "lower degree": down `v` the sections' forms are already of least degree, so reduce changes only the spans. A degree-reduced Gⁿ form (a conic with the same end tangents, G1) would need its own certificate.
+3. The rim's whole turn gains little from reduce (752 spans against 1024 at 1e-4 against 1e-6): the cause (the bisection halving, or the rim's rail rows) is not examined here.
+
+Checks: fmt; clippy workspace all targets `-D warnings`; nextest on `scx-surface`, `scx-record`, `scx-blend`, `scx-offset` filtered to blend, fit and net tests; `xtask lint`.
+
 ## BL17b as built (11-30)
 
 The rest of row BL17: `Size::Law` (a radius or chord width varying along the edge) and the Smooth and Conic sections in `blend`. Held setbacks on a varying wedge stay Open.
@@ -2868,6 +2922,70 @@ Every existing test does the same number of spans and stations; the whole differ
 3. Corners of laws, Smooth and Conic rounds (BL14/BL15 own corners; they route to `Unsupported`).
 4. Held setbacks on edges whose wedge varies, with a certified widest-wedge bound for the fold check (from BL17).
 5. Overflow (BL16's roll) for any ask but a circular radius.
+
+## PK2fix as built (11-30)
+
+Fixes OF2's open item 1 (PK2 does not finish on some blend nets) and its open item 3 (a cone's limit read from an enclosure), and the same enclosure misuse in `scx-bodyq`'s bore extents. Crates `scx-surface` (`procedural::offset`, `approximate::box_jet`), `scx-offset`, `scx-bodyq`. No public API changes.
+
+**Why PK2 did not finish.** FT7's certificate bounds the offset's gap over a box from enclosures of its partials (`Def::jet`, a `BoxJet` over the box), and the fold check bounds the two curvature quantities over a box (`shape` on a dual over the box). Both read the base through `base_eval`, which for a NURBS base, and for a blend (whose points are its placed net), runs the net's own formulas, de Boor's recurrence and the tensor sum, on intervals. Each step of the recurrence adds the width of its inputs, so the enclosure widens by the degree at every level. For the G2 round's net (one Bézier patch, degrees 3 and 7) over a box `[0.04, 0.043] x [0, 0.01]`, the base's `x` was enclosed as `[4.38, 5.67]` (the true range is about `[4.967, 5.0]`) and `B_u`'s `x` as `±3.9` (truly 0). `|B_u x B_v|` then held zero, so the unit normal and every partial of the offset were unbounded. With the error estimates `eu`, `ev` infinite, the fit's rank split gives both directions the full rank, so it halved every cell both ways on every round (spans 16 x 16 at fit 5) and never certified; the fold check bisected about 9 700 pieces before the first fit. The rails were not singular: `|S_u| = 10` and `|S_v| = 3.3` there.
+
+**Fix.** Where the base is a net (a NURBS base, or a blend's placed net), `Def::jet` and the fold check seed their jets from the net's centred Taylor form about the box's middle, cut at its knots (NS4's `NurbsSurface::partials_over`, `About::Middle`). That form's width shrinks with the box. A flipped direction negates the box and the odd partials in that direction, matching `flipped`. `BoxJet::from_partials` builds a jet from partials (dividing by `i! j!`). Any other base, or a net whose form refuses (a weight not proved positive), keeps the old reading.
+
+**Decisions.**
+1. **Seed the box jets from the net's centred form, not a tighter interval de Boor.** A subdivided or Bernstein-form reading (convex hull of the control points of the sub-patch) was the other candidate.
+   - For: NS4's `partials_over` already exists, is certified, cuts at knots and gives every partial to the order the jet needs in one call. Its width is O(box²) for the value and O(box) for each partial (mean-value form), which is what FT7's branch and bound needs to make progress as it halves. No new enclosure code.
+   - Against: it costs a Taylor jet per box, more than one point evaluation; the measurements below show the fits' total cost falls by one to three orders, because far fewer boxes are read. A Bernstein hull would be tighter over wide boxes but needs a subdivision per box and a separate path for derivatives.
+   - Adversarial check: over a box that straddles a knot, `partials_over` cuts and unions, so the enclosure stays sound. Over a box outside the net's domain it errs and the old path answers. The new unit test checks the enclosures hold the closed form at points of a box at the net's edge, for a net raised to degrees 3 and 7, and that flips meet the point reading.
+2. **Only nets take the new path.** Analytic bases (torus, sphere) and other procedurals keep `base_eval` on box jets.
+   - For: their formulas are a handful of trig and products, which widen little; the torus band costs the same before and after (17 476 units at aim 1e-2).
+   - Against: the torus band at aim 1e-4 still takes 447 409 units (about 9 to 15 s in release, load dependent). A centred form for analytic bases would help it (Open 1).
+3. **A cone's limit reads the face's extent; the fits keep the enclosure.** `offset_surfaces` passes `Face::uv_extent` (FX2, 81 §45) for a cone and `Face::uv_box` for every other kind.
+   - For: the cone's least radius is a property of the face's region, which the extent gives within `1e-12` of scale. A fit (PK2, a spindle torus) must cover every point of the face, so it needs the enclosure, which holds every pcurve.
+   - Against: the extent may fall short of the true extreme by its tolerance, so a step within about `1e-12` of the limit can be accepted where the true face would collapse by that amount. That is below the document's resolution.
+4. **A bore's extent is its wall's reach.** `scx-bodyq`'s `bores` reads `Face::uv_extent`'s `v` span, not `uv_box`'s.
+   - For: `Bore::t` says it is the wall's extent along the axis; the enclosure is a hull of pcurve enclosures that may pass it. On a drilled plate in a turned frame the two already differ by a rounding (`-10.000000000000004` against `-10.000000000000005`), and on a curved rim they would differ by the enclosure's overshoot.
+   - Against: `uv_extent` is computed on every read (not cached): about 7 to 9 µs more per bore wall face in release (below).
+   - Adversarial check: `uv_extent` is `None` exactly where `uv_box` is (it falls back to the box where the region is not proved bounded), so the `NoUvBox` defect is unchanged. No fixture in the workspace makes a cylinder wall with a curved rim (the extrusion and testkit walls have iso-line pcurves), so the test pins the reach at a rounding, not a visible overshoot.
+
+**Sources.**
+- Moore, Kearfott and Cloud, *Introduction to Interval Analysis* (2009), ch. 6, and Neumaier, *Interval Methods for Systems of Equations* (1990), ch. 2: the mean-value (centred) form's quadratic convergence against the naive extension's linear one, and the dependency problem that widens a recurrence. From the standard results, not a re-reading.
+- Piegl and Tiller, *The NURBS Book*, ch. 2 and 3: de Boor's recurrence, whose interval form is what widened.
+- In this repo: NS4 (`partials_over`, research 77), FT7's certificate (`approximate`), FX2's `uv_extent` (81 §45).
+- No other kernel's code was read. The pin was not consulted for the fix: its offset surface is a fitted net without this certificate, so it holds no lesson for the enclosure.
+
+**Tests.**
+- `scx-surface` `procedural::offset::tests::a_nets_offset_is_read_by_its_centred_form` (new): the biquadratic base raised to degrees 3 and 7, over `[0.04, 0.043] x [0, 0.01]`. Every partial of the offset to third order holds the closed form's at four points of the box, the first partials are narrower than 0.1, and the three flips meet the point reading.
+- `scx-offset` `a_g2_round_has_no_identity_and_offsets_to_its_definition` (changed): the whole face is now `Defined` and certified. The net's bound is within the aim, and at 81 points the net is within its bound of `B + d N`. Points are moved along the normal to `1e-9`. It no longer asserts `Exhausted` with a small budget; that assertion recorded the bug.
+- `scx-offset` `a_round_scaled_by_its_placement_takes_its_definition` (changed): the round scaled by 2 is a round of radius 4 about a spine circle of radius 24 at height 4. Its whole-face offset by 0.5 is `Defined`, every point lies `4 ± 0.5` from that spine (closed form, `1e-6`, the net's build tolerance), and the net is certified as above. The rigid round is still `Identity`. It no longer asserts `Exhausted`.
+- `scx-offset` `a_cone_face_clear_of_its_apex_is_placed_again_at_its_wide_end` (tightened): 0.999 of the limit builds with points moved, and the refusal's `at` matches the closed form to `1e-12`.
+- `scx-bodyq` `a_bores_extent_is_the_span_its_wall_reaches` (new): a drilled plate in a turned frame. The bore's ends lie at heights 0 and 10 along the frame's axis, the span is 10 to `1e-12`, `t` equals the wall's `uv_extent` exactly, and the extent lies inside the box. With the old `uv_box` read, the exact-equality line fails by one rounding.
+- No test was removed.
+
+**Costs.** Before and after in one release binary, the old path switched on by a throwaway environment flag (removed), one call each. Times vary with machine load by up to about 1.5x. Budget units are exact.
+
+| case | before | after |
+|---|---|---|
+| boss round, identity (no PK2) | 1 023 units, 0.38-0.77 s | same |
+| round scaled by 2, part `[0.6, 0.62] x [0.45, 0.55]` | not finished: 300 000 units, 35 s | 104 units, 1.5 ms |
+| round scaled by 2, whole face | not finished: 300 000 units, 83 s | 101 355 units, 1.9 s |
+| torus outer band at +8, aim 1e-2 | 17 476 units, 0.4-0.5 s | same (analytic base) |
+| torus outer band at +8, aim 1e-4 | 454 107 units, 8.4 s (OF2's table) | 447 409 units, 15 s under load |
+| NURBS cylinder, whole domain, aim 1e-2 | 45 639 units, 3.2 s | 387 units, 6 ms |
+| NURBS cylinder, whole domain, aim 1e-4 | 126 192 units, 5.1 s | 1 823 units, 27 ms |
+| G2 round, part `[0, 0.05] x [0.4, 0.6]` | 11 834 units, 1.7 s | 111 units, 6 ms |
+| G2 round, strip `[0, 0.05] x [0, 1]` | not finished: 2 000 000 units, 233 s (OF2) | 22 493 units, 1.1 s |
+| G2 round, whole face | not finished (300 000 units, 94 s) | 18 193 units, 1.2-1.5 s |
+| G2 round's net as a plain NURBS, each box | as the procedural | as the procedural |
+| `bores`, one drilled plate | 0.9-1.0 µs | 7.7-10.4 µs |
+| `bores`, plate with four holes | 2.5-2.8 µs | 28-30 µs |
+
+The torus band's after figure at aim 1e-4 does not change the path it takes (no net); the budget differs from OF2's by the box (a face's enclosure there, the exact box here).
+
+**Difftest.** `t_offset` (compared code in `scx-surface` changed): see the hand-back's check lines.
+
+**Open.**
+1. Analytic bases still read the naive box jet. The torus band at aim 1e-4 is the slowest case left (447 409 units). A centred form for analytic and other procedural bases would apply the same cure.
+2. `uv_extent` is recomputed on every read. If more callers move to it, caching it with the face's cells would remove the bores cost.
 
 ## BL17c as built (11-30)
 

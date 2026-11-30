@@ -364,6 +364,7 @@ fn an_asked_setback_is_honoured_and_one_under_the_least_refused() {
             vertex: Some(corner.vertex()),
             distance: mm(2.0),
         }],
+        ..BlendOptions::default()
     };
     let got = setbacks(&body, &plan, &asks, corner, &opts).unwrap();
     for s in &got {
@@ -396,6 +397,7 @@ fn an_asked_setback_is_honoured_and_one_under_the_least_refused() {
             vertex: None,
             distance: mm(0.5),
         }],
+        ..BlendOptions::default()
     };
     let err = setbacks(&body, &plan, &asks, corner, &short).unwrap_err();
     let SetbackError::TooShort { edge, least } = err else {
@@ -410,6 +412,7 @@ fn an_asked_setback_is_honoured_and_one_under_the_least_refused() {
             vertex: Some(edge_far(&body, x, corner.vertex())),
             distance: mm(2.0),
         }],
+        ..BlendOptions::default()
     };
     assert_eq!(
         classify(&body, &plan, &asks, corner, &elsewhere),

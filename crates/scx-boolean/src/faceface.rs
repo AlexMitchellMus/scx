@@ -336,7 +336,7 @@ fn place(
             let Some(ed) = body.edge(e) else {
                 continue;
             };
-            if let Some((_, _, d)) = edge_foot(ed, of.side, p, budget)?
+            if let Some((_, _, d)) = edge_foot(ed, of.side, p, reach, budget)?
                 && d <= reach
             {
                 return Ok(Place::Boundary(e));
@@ -1789,7 +1789,7 @@ fn spread_end(
                 let EdgeShape::Curve { curve: e, .. } = ed.shape() else {
                     continue;
                 };
-                let Some((tp, _, d)) = edge_foot(ed, side, p, budget)? else {
+                let Some((tp, _, d)) = edge_foot(ed, side, p, reach, budget)? else {
                     continue;
                 };
                 if d > reach {

@@ -70,6 +70,21 @@ impl<const W: usize> BoxJet<W> {
         out
     }
 
+    /// The jet whose partial `(i, j)` is enclosed by `partial(i, j)` over the box, for every
+    /// `i + j <= W - 1`: each coefficient that enclosure over `i! j!`. A source with a tighter
+    /// enclosure of its partials than its formulas run on intervals give (a NURBS piece's
+    /// centred Taylor form) seeds the jet with it; the operations after it hold by inclusion
+    /// as from [`BoxJet::variable`].
+    pub(crate) fn from_partials(mut partial: impl FnMut(usize, usize) -> Ivl) -> Self {
+        let mut c = [[zero(); W]; W];
+        for (i, row) in c.iter_mut().enumerate() {
+            for (j, o) in row.iter_mut().enumerate().take(W - i) {
+                *o = partial(i, j) / Ivl::from(factorial(i) * factorial(j));
+            }
+        }
+        Self { c }
+    }
+
     /// The coefficient `(i, j)`: zero past the array, where `i + j > ORDER` holds too.
     fn at(&self, i: usize, j: usize) -> Ivl {
         self.c
