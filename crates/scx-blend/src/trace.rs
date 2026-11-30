@@ -18,9 +18,11 @@ use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::ParamAxis;
+use scx_surface::Surface;
 use scx_surface::blend::{
-    Blend, ExactRound, Law, Measure, RailKnot, RailSpan, Section, Side, Size as DefSize, Station,
-    Support, rail_curve,
+    Blend, ExactRound, Law, Measure, RailError, RailKnot, RailSpan, Section, Side, Size as DefSize,
+    Station, Support, rail_curve,
 };
 
 use crate::TraceError;
@@ -622,6 +624,29 @@ fn normal_turn(jet: &SurfaceJet<Vec3, 2>, duv: [f64; 2]) -> f64 {
     if w.is_nan() { f64::INFINITY } else { w }
 }
 
+/// Whether a rail on `s` from `from` to `to` crosses an interior knot line of a NURBS
+/// support: `to` lies past an end of the knot span holding `from` (taken from above, as the
+/// station's patch is) that is not the domain's end. Past the domain's end the end span's
+/// polynomial continues the surface, as the station reads it.
+fn crosses_knot(s: &Surface, from: Point2, to: Point2) -> bool {
+    let Surface::Nurbs(n) = s else {
+        return false;
+    };
+    [(ParamAxis::U, from.x, to.x), (ParamAxis::V, from.y, to.y)]
+        .into_iter()
+        .any(|(axis, a, b)| {
+            let kv = n.knot_vector(axis);
+            let (d, k) = (kv.domain(), kv.knots());
+            let Ok(span) = kv.span(a, Approach::Above) else {
+                return true;
+            };
+            match (k.get(span), k.get(span + 1)) {
+                (Some(&lo), Some(&hi)) => (b < lo && lo > d.min()) || (b > hi && hi < d.max()),
+                _ => true,
+            }
+        })
+}
+
 /// A rail standing in before the trace has built one: the line through the seed.
 fn placeholder(seed: Point2) -> Result<Curve2, TraceError> {
     Line2::new(seed, Vec2::new(1.0, 0.0))
@@ -681,7 +706,7 @@ impl Tracer<'_> {
     }
 
     /// The span between two knots, in increasing parameter.
-    fn span(&self, a: &RailKnot, b: &RailKnot) -> Result<RailSpan, scx_surface::blend::RailError> {
+    fn span(&self, a: &RailKnot, b: &RailKnot) -> Result<RailSpan, RailError> {
         if a.t() < b.t() {
             self.blend.rail_span(a, b)
         } else {
@@ -777,9 +802,14 @@ impl Tracer<'_> {
                 h = h.min(p * grow(AIM * self.tol, b));
             }
             let t1 = if h >= rem { limit } else { cur.t() + dir * h };
+            self.knot_free(&cur, t1)?;
             let next = self.knot_at(&cur, t1, budget);
             let (knot, span) = match next {
                 Ok(x) => x,
+                Err(TraceError::Rail {
+                    cause: cause @ RailError::KnotLine { .. },
+                    edge,
+                }) => return Err(TraceError::Rail { edge, cause }),
                 Err(err) if !self.inside_edge(t1) => {
                     // past the edge's end the trace runs out where it cannot continue
                     let _ = err;
@@ -845,6 +875,29 @@ impl Tracer<'_> {
             leg.reached = cur.t();
         }
         Ok(leg)
+    }
+
+    /// `Ok` unless the step from `cur` to `t1`, predicted along the rails' stored
+    /// derivatives, crosses an interior knot line of a NURBS support: one span's series is
+    /// read on one polynomial piece, so a crossing is refused by name before any proof, and
+    /// never read as the trace running out (research 80, `BL8n` decision 3).
+    fn knot_free(&self, cur: &RailKnot, t1: f64) -> Result<(), TraceError> {
+        let ahead = cur.ahead(t1 - cur.t());
+        let from = cur.station().uv();
+        let crossed = self
+            .blend
+            .supports()
+            .iter()
+            .zip(from.iter().zip(&ahead))
+            .any(|(s, (a, b))| crosses_knot(s.surface(), *a, *b));
+        if crossed {
+            let t = [cur.t().min(t1), cur.t().max(t1)];
+            return Err(TraceError::Rail {
+                edge: self.edge,
+                cause: RailError::KnotLine { t },
+            });
+        }
+        Ok(())
     }
 
     /// The certified knot at `t1` seeded from `cur`, and the span to it.

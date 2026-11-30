@@ -1,0 +1,275 @@
+// Written for solidcorex. Apache-2.0.
+//! Rounds on NURBS supports against closed forms (row `BL8n`'s truth). A face replaced by
+//! its exact NURBS image is the same point set, so a round on it removes what the round on
+//! the analytic face removes: a block's edge loses `(1 - π/4) r²` over its length, and the
+//! vertical edge where a quarter cylinder of radius `R` meets the plane tangent to its end
+//! loses the plan corner between the line, the arc and the round, over the height. Each
+//! result passes the check and its contract. An interior knot line along the rail is never
+//! crossed and changes nothing; a rail crossing one stays a named refusal
+//! (`rail_knot_line`).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+use std::sync::Arc;
+
+use scx_blend::{BlendAsk, Blended, InsertError, PlanError, Size, TraceError, blend};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_check::{Class, Contacts, Scope};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::ParamAxis;
+use scx_surface::Surface;
+use scx_surface::blend::Section;
+use scx_testkit::bodies::made::{self, Region, Segment, Span};
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn p(x: f64, y: f64, z: f64) -> Point3 {
+    Point3::new(x, y, z)
+}
+
+fn block() -> Brep {
+    let f = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    made::block(&f, [mm(10.0); 3], &Document::default())
+        .unwrap()
+        .body
+}
+
+/// A wall along `y = 0` running on into a quarter cylinder of radius 5 about `(10, 5)`,
+/// closed by two lines, `h` high.
+fn line_and_arc(h: f64) -> Brep {
+    let doc = Document::default();
+    let segs = vec![
+        Segment::line(Point2::new(0.0, 0.0), Point2::new(10.0, 0.0)),
+        Segment::arc(
+            Point2::new(10.0, 5.0),
+            Point2::new(10.0, 0.0),
+            Point2::new(15.0, 5.0),
+            Sense::Forward,
+        ),
+        Segment::line(Point2::new(15.0, 5.0), Point2::new(0.0, 5.0)),
+        Segment::line(Point2::new(0.0, 5.0), Point2::new(0.0, 0.0)),
+    ];
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    made::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(h)), &doc)
+        .unwrap()
+        .body
+}
+
+/// The edge whose curve passes nearest `q` at its middle.
+fn edge_at(body: &Brep, q: Point3) -> EdgeId {
+    let mut best = (f64::INFINITY, None);
+    for e in body.edges() {
+        if let EdgeShape::Curve { curve, interval } = e.shape() {
+            let d = (curve.point(interval.mid()) - q).length();
+            if d < best.0 {
+                best = (d, Some(e.id()));
+            }
+        }
+    }
+    assert!(best.0 < 1e-6, "no edge at {q:?}");
+    best.1.unwrap()
+}
+
+/// The face whose surface is picked by `pick`.
+fn face_where(body: &Brep, pick: impl Fn(&Surface) -> bool) -> FaceId {
+    let mut found = body
+        .faces()
+        .filter(|f| pick(f.surface()))
+        .map(scx_brep::Face::id);
+    let f = found.next().unwrap();
+    assert!(found.next().is_none());
+    f
+}
+
+/// A plane normal to `n`, either way, through the points with `n . x = at`.
+fn plane_at(s: &Surface, n: Vec3, at: f64) -> bool {
+    let Surface::Plane(pl) = s else {
+        return false;
+    };
+    let z = pl.frame().z().as_vec();
+    z.cross(n).length() < 1e-9 && ((pl.frame().origin() - Point3::ORIGIN).dot(n) - at).abs() < 1e-9
+}
+
+/// The body with face `f`'s surface replaced by its NURBS image over the face's box, with
+/// `knots` inserted (each along its axis): the same point set.
+fn as_nurbs(body: &Brep, f: FaceId, knots: &[(ParamAxis, f64)]) -> Brep {
+    let face = body.face(f).unwrap();
+    let mut image = face.surface().to_nurbs(&face.uv_box().unwrap()).unwrap();
+    for &(axis, k) in knots {
+        image = image.insert_knot(axis, k, 1).unwrap();
+    }
+    let mut draft = body.clone().into_draft();
+    draft.face_mut(f).unwrap().surface = Surface::Nurbs(Arc::new(image));
+    draft
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0
+}
+
+fn run(body: &Brep, edge: EdgeId, r: f64) -> Result<Blended, InsertError> {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let ask = BlendAsk {
+        edges: vec![edge],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    blend(body, &[ask], &mut cx)
+}
+
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// The body passes the check as a solid, and its contract.
+fn sound(b: &Brep) {
+    let d = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let report = scx_check::check(b, &mut cx, Scope::Import).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    scx_check::contract(b, &mut cx, Contacts::Refused).unwrap();
+}
+
+fn close(a: f64, b: f64, rel: f64) {
+    assert!((a - b).abs() <= rel * b.abs().max(1.0), "{a} != {b}");
+}
+
+/// The block's top face, `z = 10`.
+fn top(body: &Brep) -> FaceId {
+    face_where(body, |s| plane_at(s, Vec3::new(0.0, 0.0, 1.0), 10.0))
+}
+
+/// The block's front face, `y = 0`.
+fn front(body: &Brep) -> FaceId {
+    face_where(body, |s| plane_at(s, Vec3::new(0.0, 1.0, 0.0), 0.0))
+}
+
+/// The block's front top edge rounded at each radius: `(1 - π/4) r²` over 10 mm, one face
+/// more, sound.
+fn rounds_like_the_plane(body: &Brep) {
+    let e = edge_at(body, p(5.0, 0.0, 10.0));
+    close(vol(body), 1000.0, 1e-12);
+    for r in [0.5, 1.0, 2.0, 3.0] {
+        let got = run(body, e, r).unwrap();
+        let out = &got.done.body;
+        sound(out);
+        close(vol(out), 1000.0 - (1.0 - FRAC_PI_4) * r * r * 10.0, 1e-9);
+        assert_eq!(out.faces().len(), 7);
+        assert_eq!(got.made.len(), 1);
+    }
+}
+
+#[test]
+fn a_round_on_a_nurbs_top_takes_the_corner_section() {
+    let body = block();
+    let body = as_nurbs(&body, top(&body), &[]);
+    rounds_like_the_plane(&body);
+}
+
+#[test]
+fn a_round_on_two_nurbs_supports_takes_the_corner_section() {
+    let body = block();
+    let body = as_nurbs(&body, top(&body), &[]);
+    let body = as_nurbs(&body, front(&body), &[]);
+    rounds_like_the_plane(&body);
+}
+
+/// The plan area a round of radius `r` cuts from the corner where a quarter circle of
+/// radius `big` meets the line tangent to its end at right angles, the material inside
+/// both: the round's centre is `big - r` from the arc's centre and `r` from the line, so
+/// it sits `a = sqrt((big - r)² - r²)` along the line; the corner is the arc's sector to
+/// the round's foot, less the right triangle to the centre and the round's own sector.
+fn arc_corner(big: f64, r: f64) -> f64 {
+    let a = ((big - r) * (big - r) - r * r).sqrt();
+    let theta = scx_num::fmath::atan2(r, a);
+    big * big * theta / 2.0 - a * r / 2.0 - r * r * (FRAC_PI_2 + theta) / 2.0
+}
+
+#[test]
+fn a_round_on_a_nurbs_cylinder_takes_the_arc_corner() {
+    let h = 4.0;
+    let body = line_and_arc(h);
+    let wall = face_where(&body, |s| matches!(s, Surface::Cylinder(_)));
+    let body = as_nurbs(&body, wall, &[]);
+    let e = edge_at(&body, p(15.0, 5.0, h / 2.0));
+    let before = (50.0 + PI * 25.0 / 4.0) * h;
+    close(vol(&body), before, 1e-12);
+    for r in [0.5, 1.0, 2.0] {
+        let got = run(&body, e, r).unwrap();
+        let out = &got.done.body;
+        sound(out);
+        close(vol(out), before - arc_corner(5.0, r) * h, 1e-9);
+        assert_eq!(out.faces().len(), body.faces().len() + 1);
+    }
+}
+
+/// The top as a NURBS image with an interior knot at `share` of its box along `axis`.
+fn top_with_knot(axis: ParamAxis, share: f64) -> Brep {
+    let body = block();
+    let t = top(&body);
+    let b = body.face(t).unwrap().uv_box().unwrap();
+    let (lo, hi) = match axis {
+        ParamAxis::U => (b.min().x, b.max().x),
+        ParamAxis::V => (b.min().y, b.max().y),
+    };
+    as_nurbs(&body, t, &[(axis, lo + share * (hi - lo))])
+}
+
+#[test]
+fn a_knot_line_along_the_rail_is_not_crossed() {
+    // the top's v runs across the edge, so a v knot line runs along the rail
+    for share in [0.3, 0.5, 0.95] {
+        let body = top_with_knot(ParamAxis::V, share);
+        let e = edge_at(&body, p(5.0, 0.0, 10.0));
+        let got = run(&body, e, 1.0).unwrap();
+        sound(&got.done.body);
+        close(vol(&got.done.body), 1000.0 - (1.0 - FRAC_PI_4) * 10.0, 1e-9);
+    }
+}
+
+#[test]
+fn a_rail_crossing_a_knot_line_is_refused_by_name() {
+    for share in [0.3, 0.5, 0.95] {
+        let body = top_with_knot(ParamAxis::U, share);
+        let e = edge_at(&body, p(5.0, 0.0, 10.0));
+        let err = run(&body, e, 1.0).unwrap_err();
+        let InsertError::Plan(PlanError::Trace {
+            cause: TraceError::Rail { cause, .. },
+            ..
+        }) = err
+        else {
+            panic!("{err}");
+        };
+        assert_eq!(cause.name(), "rail_knot_line", "{cause}");
+    }
+}
