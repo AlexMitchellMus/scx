@@ -2144,3 +2144,85 @@ Looser than the rest: row 6293 (the intersection-curve arm of the pin's jet test
 kind, which the cited tests do not reach), rows 6215 and 6226 (read from the head of each body, the
 tail assertions assumed to be of the same kind), and row 6258 (an N for the NURBS form, with the circle
 half cited).
+
+## 14. TP-curve-a2 as built (11-30)
+
+Second part of TP-curve: the kernel curve kinds' own files in `scx-curve`. Branch `tp-curve-a2`, 11-30.
+The section number is provisional until merge.
+
+**Slice.** 74 G rows of `solidcore/src/curve/`, chosen by pin file: `line.rs` (12), `hyperbola.rs` (5),
+`parabola.rs` (4), `conic.rs` (8), `ellipse/p1.rs` (15), `ellipse/p2.rs` (14) and `arc.rs` (16). The kinds are
+plain data in scx (`line.rs`, `conic.rs`, `open_conic.rs`, with `edit.rs` and `invert.rs`), so most of what these pin
+files test is the object model (NURB twin, step interval, polar table, trim) that 63 X4 and the `edit.rs` table
+remove. Every pin body was read, the long `wr27_*` and `wr31_*` ones to their head only (the head fixes the
+case), and every scx counterpart named was read before its verdict. 73 rows moved; one stays G (below).
+
+**Counts (MEASURED).**
+
+| | G | P | C-truth | D | N |
+|---|---:|---:|---:|---:|---:|
+| the 73 rows, before | 73 | 0 | 0 | 0 | 0 |
+| the 73 rows, after | 0 | 9 | 15 | 29 | 20 |
+| whole inventory G, before and after (before merging main) | 5,284 | | | | 5,211 |
+
+**Where the rows went.**
+- *D (29).* The NURB twin and what hangs on it (polar tables, step to NURB parameter conversions, near-line
+  validity, class strings and type codes: 63 X4, X12); intervals on a conic or a line (`trim`,
+  `max_analytic_domain`, `step_interval_*`, `is_degenerate`: an edge holds its interval, `edit.rs` table); the
+  native-file reader (`read_ascii*`, 01 §1.3); degenerate conics (`wr27_*`: a semi-axis of 0 is refused at
+  construction, so the pin's tangent fix-up has no case); an off-square arc reference and bad arc definitions
+  (a `Frame` is orthonormal by construction).
+- *N (20).* Curve joins and curve-curve queries (6 rows: `join_with` x2, `line_line_intersection`,
+  `segments_apart`, the ellipse pair, the circle-line intersection) and the 3-D arc definition and arc-run join
+  (10 rows): 56 §3.5 puts them in `scx-curve`; they are not built and no task row asks for them. Circle offsets
+  (4 rows, with `simple_offset_and_join`): step 10, 80 OF1-OF7.
+- *C-truth (15) and P (9)* are named in the TSV row by row.
+
+**Tests added (7, all pass; `crates/scx-curve/tests/kinds_tp.rs`, about 0.01 s).**
+- points of a circle, ellipse, parabola and hyperbola, in three frames and both senses, lie on the kind's implicit
+  locus (`x^2+y^2=r^2`, `(x/a)^2+(y/b)^2=1`, `y^2=4Fx`, `(x/a)^2-(y/b)^2=1`) and in the frame's plane;
+- derivative identities: second derivative `-(p-c)` and third `-p'` for circle and ellipse, second `p-c` for the
+  hyperbola, second `2F x` constant and third zero for the parabola, a line's second derivative zero;
+- curvature `|p' x p''|/|p'|^3` against each closed form (`1/r`; `ab/(a^2 sin^2 t + b^2 cos^2 t)^(3/2)`, so `a/b^2`
+  and `b/a^2` at the axis ends; `1/(2F(1+t^2)^(3/2))`; the hyperbola's, `a/b^2` at the vertex);
+- every point of each kind inverts to its parameter inside a domain; outside points are `Outside` with their own
+  foot (periodic kinds to the period); a point a hair below the seam inverts to 0 or `2 pi`;
+- a circle closes after a turn, and its half turn is the point across the centre;
+- a line enclosure at scale 1e12 over `[0, 2^-54]` holds the exact ends and is within 4 ulps;
+- the shadow (affine projection along z) of a circle turned about any axis is the ellipse of semi-axes `r` and
+  `r |n_z|`, and of an ellipse turned about its major axis `a` and `b |cos theta|`; each image point is the shadow
+  of the point at the shifted parameter, in both senses; an edge-on circle has no shadow.
+
+**Bugs found.** None; library code is unchanged, so no work is added. One observation, not a defect: a point of a
+curve at its domain's exact end can invert to a foot one rounding past it and be classified `Outside` (a hyperbola at
+`t = 1.5` returned `1.5000000000000002`; an ellipse's start end was read a turn on). `invert` compares `at` against
+the domain with no slack, by design (`invert.rs` module doc). The test asserts the parameter at the ends and the
+classification only in the interior; a caller that needs "on the end" should use the foot's distance.
+
+**Left G, with owners (the Open list).**
+- the other `curve/curve/` files, 148 G rows: `p1` to `p9` (115), `turning` (19), `projected_pair_*` (14). Judging
+  by the names these are curve-curve queries (intersection, proximity, projection pairs) that 56 §3.5 homes in
+  `scx-curve` and that are not built; most will sort N like the rows above. The projected-pair rows are where the
+  shadow of a curve is tested (the shadow test above is the truth port for the conic half).
+- the other kind files of `curve/` (`arc_of`, `blend`, `composite_curve`, `conic_projection`, `crv_in_volume`,
+  `crv_on_surf`, `curve_cache`, `fit_projection`, `from_parameters`, `geodesic_offset`, `hermite_curve`, `iso_curve`,
+  `native_affine`, `offset_curve`, `path`, `plane_of`, `projected_curve`, `proximity`, `spline_projection`,
+  `step_edge`, `stretch`, `tangent_field`; about 180 rows); fitting and editing stay TP-curve-b.
+- `line.rs::tessellate_rejects_unallocatable_segment_counts`: scx-tess, TP-tess-mass.
+These were not read in this task.
+
+**Decisions (JUDGED, for review).**
+- *An absent curve join or curve-curve query is N, not G.* For: as 81 §13's rule for absent helpers; the list above
+  says what a caller will need. Against: 16 rows of tested behaviour are lost until it is built; the owner should
+  file the join as a task.
+- *A pin refusal that scx answers exactly is D or C-truth, not G* (a non-uniform scale on a conic, an off-square arc
+  reference), as 81 §13.
+
+**Spot-check (15 re-read after writing: `drop_and_solve`, `inside_out_reverses_nurb`, `nurb_matches_analytic_curve`,
+`transform_and_failures`, `inversion`, `natural_shapes`, `wr27_hyperbola_transformed_conic_and_curve_dispatch`,
+`circle_class_and_types`, `step_inversion_round_trips`, `wr31_perpendicular_and_edge_on_degenerate_projections`,
+`drop_point_on_circle`, `a_point_s_bound_covers_its_rounding`, `a_reference_off_square_is_projected_into_the_plane_of_the_axis`,
+`bad_definitions_are_refused`, `an_arc_starts_and_ends_at_its_angles_on_its_circle`).** Looser than the rest:
+`drop_and_solve` (the pin clamps to the end where scx reports an Outside foot; the solver modes are D),
+`bad_definitions_are_refused` (the cited constructors do not cover every case of the pin's list), `natural_shapes`
+(cited to the general points test, not a quarter-turn assertion), and the `wr27_*` and `wr31_*` rows (tails not read).
