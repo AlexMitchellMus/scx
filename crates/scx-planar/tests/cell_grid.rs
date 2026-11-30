@@ -878,3 +878,76 @@ fn planning_twice_gives_the_same_plan() {
         );
     }
 }
+
+/// The convex counter-clockwise `pts` inside the convex counter-clockwise `field`.
+fn clip_convex(pts: &[Point2], field: &[Point2]) -> Vec<Point2> {
+    let mut v = pts.to_vec();
+    for k in 0..field.len() {
+        let (a, b) = (field[k], field[(k + 1) % field.len()]);
+        let side = |q: Point2| (b.x - a.x) * (q.y - a.y) - (b.y - a.y) * (q.x - a.x);
+        let n = v.len();
+        let mut out = Vec::new();
+        for m in 0..n {
+            let (u, w) = (v[m], v[(m + 1) % n]);
+            let (fu, fw) = (side(u), side(w));
+            if fu >= 0.0 {
+                out.push(u);
+            }
+            if (fu < 0.0 && fw > 0.0) || (fu > 0.0 && fw < 0.0) {
+                let t = fu / (fu - fw);
+                out.push(p(u.x + t * (w.x - u.x), u.y + t * (w.y - u.y)));
+            }
+        }
+        v = out;
+        if v.is_empty() {
+            break;
+        }
+    }
+    v
+}
+
+#[test]
+fn free_cells_cut_by_a_slanted_edge_are_valid_regions_of_the_exact_clip_area() {
+    let tri = [p(0.3, 0.2), p(61.7, 9.1), p(20.9, 44.6)];
+    let field = region(poly(&tri), vec![]);
+    for shape in [CellShape::Hexagon, CellShape::Square, CellShape::Triangle] {
+        let l = lattice(shape);
+        for clip in [Clip::Free, Clip::Snap { inset: 0 }] {
+            let plan = run(core::slice::from_ref(&field), &l, clips(clip, clip));
+            let mut trimmed = 0;
+            for c in plan.cells.iter().filter(|c| c.kind != CellKind::Fallback) {
+                let want = shoelace(&clip_convex(&l.polygon(c.i, c.j).unwrap(), &tri));
+                if clip == Clip::Free {
+                    assert!(close(c.area, want, 1e-9), "{shape:?} {} {}", c.i, c.j);
+                }
+                if c.kind == CellKind::Free {
+                    trimmed += 1;
+                    for r in &c.regions {
+                        // Rebuilding with every check accepts it and agrees on the area.
+                        let again = Region::new(r.outer().segments().to_vec(), vec![], res());
+                        assert!(close(again.unwrap().area(), r.area(), 1e-12));
+                    }
+                }
+            }
+            if clip == Clip::Free {
+                assert!(trimmed > 20, "{shape:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_edge_a_few_resolutions_from_a_cell_corner_is_still_cut_to_the_exact_area() {
+    let l = lattice(CellShape::Hexagon);
+    let corner = l.polygon(4, 3).unwrap();
+    let left = corner.iter().map(|q| q.x).fold(f64::INFINITY, f64::min);
+    for off in [-3e-6, -3e-7, 3e-8, 3e-7, 3e-6, 3e-5] {
+        let (x0, y0, x1, y1) = (left + off, -40.0, 80.0, 90.0);
+        let plan = run(&[rect(x0, y0, x1, y1)], &l, clips(Clip::Free, Clip::Free));
+        for c in &plan.cells {
+            let want = shoelace(&clip_box(&l.polygon(c.i, c.j).unwrap(), x0, y0, x1, y1));
+            assert!((c.area - want).abs() < 1e-5, "{off} {} {}", c.i, c.j);
+        }
+        assert!(plan.cells.iter().any(|c| c.i == 4 && c.j == 3), "{off}");
+    }
+}

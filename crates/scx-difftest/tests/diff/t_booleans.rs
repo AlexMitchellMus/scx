@@ -1,0 +1,699 @@
+// Written for solidcorex. Apache-2.0.
+//! The rig's Boolean corpus (the pin's `kernel_cases/booleans`) through `scx_boolean` beside
+//! the pin's `solidcore_ops::boolean` (research 81 row `PR1`), shaped as `t_fillets`.
+//!
+//! **What runs.** Every `boolean` and `union_all` step of every case, on the recorded bodies
+//! it starts from (through the case's `copy` and `tagged` steps). scx reads a record with
+//! `scx_import_sc` (the record, then `build` and `finish`); the pin reads it with
+//! `Body::from_record`, under every upstream fix, as the rig does. A step whose operand an
+//! earlier step made (an extrusion, a revolve) has no recorded body: it lands `unsupported`
+//! and names the constructor.
+//!
+//! **How a call lands** (one line per call in `booleans_count.txt`: `key outcome detail`):
+//! - `built truth+pin` / `built truth`: scx built a result whose volume is the case's
+//!   closed-form `expected.volume_mm3` within its tolerance (the rig's rule); `+pin` where the
+//!   pin's volume and area also agree with scx's at 1e-6;
+//! - `built pin`: no closed form for the call, and scx's volume and area equal the pin's at 1e-6;
+//! - `built unchecked`: scx built, and nothing to judge it by (no closed form and the pin
+//!   refused or was not measurable);
+//! - `differs truth <rel>` / `differs pin <rel>`: scx built and the volume is off the closed
+//!   form, or (no closed form) off the pin's volume or area, by a relative error at most the
+//!   power of ten shown;
+//! - `refused <name>` / `unsupported <name>` / `failed <name>`: scx's stable error name
+//!   (`refused truth <name>` where the case expects a refusal);
+//! - `input <why>`: the record does not open, or the step does not map.
+//!
+//! The truth is `expected.volume_mm3` of a case whose one result body is the call's output
+//! (the rig's rule; a case with several results or none gets none). Where the pin disagrees
+//! with a met truth the line says `built truth` alone and the write-up (81 §59) lists it.
+//!
+//! **The gate.** This is a progress count, not the step-9 gate: the test fails when a call
+//! lands worse than `booleans_count.txt` records, or builds a volume that misses its closed
+//! form and is not listed in `KNOWN`; a listed call that stops missing fails too, so the
+//! list stays current. `SCX_BLESS_BOOLEANS=1` rewrites the file. The whole table, scx and
+//! pin side by side, goes to `booleans_outcomes.txt` in the test's temporary directory.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::io::Read as _;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use serde_json::Value as Json;
+
+use super::pin_record::tree;
+use scx_boolean::{BooleanError, BooleanOp};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document};
+use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
+
+use solidcore_ops as ops;
+
+const BLESS: &str = "SCX_BLESS_BOOLEANS";
+const COUNT: &str = include_str!("booleans_count.txt");
+const COUNT_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/diff/booleans_count.txt");
+/// The rig's relative volume tolerance where a case names none.
+const DEFAULT_REL: f64 = 1e-3;
+/// The relative accuracy both sides' volumes and areas are asked for.
+const ACCURACY: f64 = 1e-8;
+/// The relative difference of scx's volume and area from the pin's that still counts as the
+/// same result.
+const SAME: f64 = 1e-6;
+/// The work one scx Boolean may spend: deterministic, and far above what the built calls
+/// spend.
+const BUDGET: u64 = 5_000_000;
+/// The areas of the corpus replayed (every area holds `boolean` steps; the rig's `booleans`
+/// area is the operation's own).
+const AREAS: [&str; 1] = ["booleans"];
+/// Calls scx does not finish in reasonable time: the work they spend is not charged to the
+/// budget, so the run lands them as `failed` with this reason instead of running them. Each is a
+/// defect to fix, then to take off this list.
+const HANGS: [(&str, &str); 1] = [(
+    "booleans/4829-cut-from-flat-top-bounded-by-fillet-edge#6",
+    "hang: 549 s (release) before refusing ssi_pair, none of it charged to the budget",
+)];
+/// Calls that build a volume missing the closed form today, each with its cause. They are
+/// listed in the outcome table and do not fail the gate; a listed call that stops missing does.
+const KNOWN: [(&str, &str); 0] = [];
+
+fn corpus() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../sc-wt/scx-pin/solidcore/crates/solidcore/tests/kernel_cases")
+}
+
+/// One Boolean step of a case.
+struct Call {
+    key: String,
+    /// `boolean` or `union_all`.
+    op: String,
+    /// The Boolean's kind; `Union` for `union_all`.
+    kind: BooleanOp,
+    /// The operands' records and trust, or the constructor that made the first one that has none.
+    operands: Result<Vec<(Json, bool)>, String>,
+    /// The hand-derived volume and its tolerance, where the call makes the case's one result.
+    truth: Option<(f64, Json)>,
+    /// The case expects a refusal (or one or a solid).
+    refusal_expected: bool,
+}
+
+/// What one side measured of a result.
+#[derive(Clone, Debug, PartialEq)]
+struct Shape {
+    empty: bool,
+    volume: Result<f64, String>,
+    area: Result<f64, String>,
+    /// scx's work units (none for the pin): the outcome table only, never the count.
+    work: u64,
+}
+
+/// How one side lands.
+#[derive(Clone, Debug, PartialEq)]
+enum Land {
+    Built(Shape),
+    Unsupported(String),
+    Refused(String),
+    Failed(String),
+    Input(String),
+}
+
+impl Land {
+    fn category(&self) -> &'static str {
+        match self {
+            Self::Built(_) => "built",
+            Self::Unsupported(_) => "unsupported",
+            Self::Refused(_) => "refused",
+            Self::Failed(_) => "failed",
+            Self::Input(_) => "input",
+        }
+    }
+
+    fn why(&self) -> String {
+        match self {
+            Self::Built(s) => {
+                let one = |r: &Result<f64, String>| match r {
+                    Ok(v) => format!("{v:.9}"),
+                    Err(e) => format!("? {e}"),
+                };
+                if s.empty {
+                    "empty".to_owned()
+                } else {
+                    format!("w={} V={} A={}", s.work, one(&s.volume), one(&s.area))
+                }
+            }
+            Self::Unsupported(w) | Self::Refused(w) | Self::Failed(w) | Self::Input(w) => w.clone(),
+        }
+    }
+}
+
+fn within(got: f64, want: f64, tol: &Json) -> bool {
+    let d = (got - want).abs();
+    if let Some(a) = tol["abs_mm"].as_f64() {
+        return d <= a;
+    }
+    d <= tol["rel"].as_f64().unwrap_or(DEFAULT_REL) * want.abs()
+}
+
+/// `a` and `b` agree to [`SAME`], relative to the larger (equal when both are tiny).
+fn same(a: f64, b: f64) -> bool {
+    (a - b).abs() <= SAME * a.abs().max(b.abs()).max(1e-12)
+}
+
+/// A relative difference as the power of ten above it: `1e-5` for anything from `1e-6` to
+/// `1e-5`, up to `>1` (stable across last-bit changes).
+fn bucket(rel: f64) -> String {
+    const STEPS: [(f64, &str); 5] = [
+        (1e-5, "1e-5"),
+        (1e-4, "1e-4"),
+        (1e-3, "1e-3"),
+        (1e-2, "1e-2"),
+        (1e-1, "1e-1"),
+    ];
+    if !rel.is_finite() || rel > 1.0 {
+        return ">1".to_owned();
+    }
+    STEPS
+        .iter()
+        .find(|(t, _)| rel <= *t)
+        .map_or("1e0", |(_, n)| n)
+        .to_owned()
+}
+
+fn rel(a: f64, b: f64) -> f64 {
+    (a - b).abs() / a.abs().max(b.abs()).max(1e-12)
+}
+
+/// The landing as a count line's outcome and detail, and its rank (higher is further on).
+struct Line {
+    text: String,
+    rank: u8,
+    /// Built and missing a closed form.
+    missed: bool,
+}
+
+fn line(c: &Call, scx: &Land, pin: &Land) -> Line {
+    let mk = |text: String, rank: u8, missed: bool| Line { text, rank, missed };
+    match scx {
+        Land::Built(s) => {
+            let pin_same = match pin {
+                Land::Built(p) => match (&s.volume, &s.area, &p.volume, &p.area) {
+                    _ if s.empty || p.empty => Some(s.empty && p.empty),
+                    (Ok(sv), Ok(sa), Ok(pv), Ok(pa)) => Some(same(*sv, *pv) && same(*sa, *pa)),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if c.refusal_expected && c.truth.is_none() {
+                return mk("differs truth built-not-refused".into(), 2, true);
+            }
+            match (&c.truth, &s.volume) {
+                (Some((want, tol)), Ok(v)) if within(*v, *want, tol) => {
+                    if pin_same == Some(true) {
+                        mk("built truth+pin".into(), 8, false)
+                    } else {
+                        mk("built truth".into(), 7, false)
+                    }
+                }
+                (Some((want, _)), Ok(v)) => {
+                    mk(format!("differs truth {}", bucket(rel(*v, *want))), 2, true)
+                }
+                (Some(_), Err(_)) => mk("differs truth unmeasured".into(), 2, true),
+                (None, _) => match pin {
+                    Land::Built(p) if pin_same == Some(true) => {
+                        let _ = p;
+                        mk("built pin".into(), 6, false)
+                    }
+                    Land::Built(p) if !s.empty && !p.empty => {
+                        let (Ok(sv), Ok(pv)) = (&s.volume, &p.volume) else {
+                            return mk("built unchecked".into(), 5, false);
+                        };
+                        let r = match (&s.area, &p.area) {
+                            (Ok(sa), Ok(pa)) => rel(*sv, *pv).max(rel(*sa, *pa)),
+                            _ => rel(*sv, *pv),
+                        };
+                        mk(format!("differs pin {}", bucket(r)), 2, false)
+                    }
+                    Land::Built(_) => mk("differs pin empty".into(), 2, false),
+                    _ => mk("built unchecked".into(), 5, false),
+                },
+            }
+        }
+        Land::Refused(w) if c.refusal_expected => mk(format!("refused truth {w}"), 7, false),
+        Land::Refused(w) => mk(format!("refused {w}"), 3, false),
+        Land::Unsupported(w) => mk(format!("unsupported {w}"), 3, false),
+        Land::Failed(w) => mk(format!("failed {w}"), 1, false),
+        Land::Input(w) => mk(format!("input {w}"), 0, false),
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// The corpus
+
+fn case_files() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for a in AREAS {
+        let dir = corpus().join(a);
+        for e in std::fs::read_dir(&dir).unwrap() {
+            let p = e.unwrap().path();
+            let name = p.file_name().unwrap().to_string_lossy().into_owned();
+            if name.ends_with(".json") && !name.ends_with(".bodies.json") {
+                paths.push(p);
+            }
+        }
+    }
+    paths.sort();
+    paths
+}
+
+fn records(dir: &Path, case: &Json) -> serde_json::Map<String, Json> {
+    let Some(name) = case["records"].as_str() else {
+        return serde_json::Map::new();
+    };
+    let gz = std::fs::File::open(dir.join(name)).unwrap();
+    let mut text = String::new();
+    flate2::read::GzDecoder::new(gz)
+        .read_to_string(&mut text)
+        .unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+/// The calls of the cases whose names hold `SCX_BOOLEANS_ONLY`, where it is set.
+fn chosen(name: &str) -> bool {
+    std::env::var("SCX_BOOLEANS_ONLY")
+        .ok()
+        .is_none_or(|f| name.contains(f.as_str()))
+}
+
+fn calls() -> Vec<Call> {
+    let mut out = Vec::new();
+    for p in case_files() {
+        let case: Json = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        let name = case["case"].as_str().unwrap().to_owned();
+        if !chosen(&name) {
+            continue;
+        }
+        let area = case["area"].as_str().unwrap_or("").to_owned();
+        let recs = records(p.parent().unwrap(), &case);
+        // each body slot's record, and the op that made a slot that has none
+        let mut source: BTreeMap<String, String> =
+            recs.keys().map(|k| (k.clone(), k.clone())).collect();
+        let mut made: BTreeMap<String, String> = BTreeMap::new();
+        let steps = case["calls"].as_array().cloned().unwrap_or_default();
+        let e = &case["expected"];
+        let refusal_expected =
+            matches!(e["outcome"].as_str(), Some("refused" | "solid_or_refused"));
+        let results = case["result"].as_array().cloned().unwrap_or_default();
+        let one_result = match results.as_slice() {
+            [r] => r["made"].as_str().map(str::to_owned),
+            _ => None,
+        };
+        let last_boolean = (0..steps.len())
+            .rev()
+            .find(|&i| matches!(steps[i]["op"].as_str(), Some("boolean" | "union_all")));
+        for (i, s) in steps.iter().enumerate() {
+            let op = s["op"].as_str().unwrap_or("").to_owned();
+            let ins: Vec<String> = s["inputs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|x| x.as_str().map(str::to_owned))
+                .collect();
+            let outs: Vec<String> = s["outputs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|x| x.as_str().map(str::to_owned))
+                .collect();
+            if op == "copy" || op == "tagged" {
+                if let Some(r) = ins.first().and_then(|i| source.get(i)).cloned() {
+                    for o in &outs {
+                        source.insert(o.clone(), r.clone());
+                    }
+                } else if let Some(m) = ins.first().and_then(|i| made.get(i)).cloned() {
+                    for o in &outs {
+                        made.insert(o.clone(), m.clone());
+                    }
+                }
+                continue;
+            }
+            if op != "boolean" && op != "union_all" {
+                for o in &outs {
+                    made.insert(o.clone(), op.clone());
+                }
+                continue;
+            }
+            let kind = match (op.as_str(), s["params"]["op"].as_str()) {
+                ("union_all", _) | (_, Some("union")) => BooleanOp::Union,
+                (_, Some("subtract")) => BooleanOp::Subtract,
+                _ => BooleanOp::Intersect,
+            };
+            let operands = ins
+                .iter()
+                .map(|i| match source.get(i) {
+                    Some(r) => Ok((
+                        recs[r].clone(),
+                        case["bodies"][r]["trusted"].as_bool().unwrap_or(true),
+                    )),
+                    None => Err(made.get(i).map_or_else(
+                        || format!("operand {i} unknown"),
+                        |m| format!("operand made by {m}"),
+                    )),
+                })
+                .collect::<Result<Vec<_>, String>>();
+            for o in &outs {
+                made.insert(o.clone(), op.clone());
+            }
+            let truth = match (one_result.as_deref(), e["volume_mm3"].as_f64()) {
+                (Some(r), Some(v)) if outs.iter().any(|o| o == r) => {
+                    Some((v, e["tolerance"].clone()))
+                }
+                _ => None,
+            };
+            out.push(Call {
+                key: format!("{area}/{name}#{i}"),
+                op,
+                kind,
+                operands,
+                truth,
+                refusal_expected: refusal_expected && last_boolean == Some(i),
+            });
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------------
+// scx
+
+fn open(record: &Json, doc: &Document) -> Result<Brep, String> {
+    let r = scx_import_sc::record::Brep::from_value(&tree(record)?)
+        .map_err(|e| format!("record: {e}"))?;
+    let built = scx_import_sc::build::build(&r, doc, &mut Budget::unlimited(), &Stop::new())
+        .map_err(|e| format!("build: {e}"))?;
+    built
+        .draft
+        .finish(doc)
+        .map(|b| b.0)
+        .map_err(|e| format!("finish: {e:?}"))
+}
+
+fn scx_volume(b: &Brep) -> Result<f64, String> {
+    let acc = scx_mass::RelAccuracy::new(ACCURACY).map_err(|e| e.to_string())?;
+    match scx_mass::volume(
+        b,
+        acc,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    ) {
+        Ok(e) => Ok(e.value),
+        Err(_) => {
+            let enc = scx_mass::enclose_net_volume(b, 1e-3, &mut Budget::unlimited(), &Stop::new())
+                .map_err(|e| e.to_string())?;
+            Ok(0.5 * (enc.lo + enc.hi))
+        }
+    }
+}
+
+fn scx_area(b: &Brep) -> Result<f64, String> {
+    let acc = scx_mass::RelAccuracy::new(ACCURACY).map_err(|e| e.to_string())?;
+    scx_mass::area(
+        b,
+        acc,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .map(|e| e.value)
+    .map_err(|e| e.to_string())
+}
+
+fn landed(e: &BooleanError) -> Land {
+    let w = e.name().to_owned();
+    match e.kind() {
+        ErrorKind::Unsupported => Land::Unsupported(w),
+        ErrorKind::Refused => Land::Refused(w),
+        _ => Land::Failed(w),
+    }
+}
+
+fn scx_run(c: &Call) -> Land {
+    let recs = match &c.operands {
+        Ok(r) => r,
+        Err(w) => return Land::Unsupported(w.clone()),
+    };
+    let doc = Document::default();
+    let mut bodies = Vec::new();
+    for (r, _) in recs {
+        match open(r, &doc) {
+            Ok(b) => bodies.push(b),
+            Err(w) => return Land::Input(w),
+        }
+    }
+    let settings = Settings::new().with_budget(BUDGET);
+    let mut scratch = Scratch::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let r = match (c.op.as_str(), bodies.as_slice()) {
+        ("boolean", [a, b]) => scx_boolean::boolean(a, b, c.kind, &mut cx),
+        ("union_all", [first, rest @ ..]) => {
+            let rest: Vec<&Brep> = rest.iter().collect();
+            scx_boolean::boolean_all(first, &rest, c.kind, &mut cx)
+        }
+        _ => return Land::Input("operand count".into()),
+    };
+    match r {
+        Ok(d) => {
+            let empty = d.body.faces().next().is_none();
+            Land::Built(Shape {
+                empty,
+                volume: if empty { Ok(0.0) } else { scx_volume(&d.body) },
+                area: if empty { Ok(0.0) } else { scx_area(&d.body) },
+                work: d.report.work,
+            })
+        }
+        Err(e) => landed(&e),
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// The pin
+
+fn pin_run(c: &Call) -> Land {
+    let recs = match &c.operands {
+        Ok(r) => r,
+        Err(w) => return Land::Unsupported(w.clone()),
+    };
+    let mut bodies = Vec::new();
+    for (r, trusted) in recs {
+        let record: solidcore_record::brep::Brep = match serde_json::from_value(r.clone()) {
+            Ok(r) => r,
+            Err(e) => return Land::Input(format!("record: {e}")),
+        };
+        match ops::Body::from_record(&record, *trusted) {
+            Ok((b, _)) => bodies.push(b),
+            Err(e) => return Land::Input(format!("from_record: {e}")),
+        }
+    }
+    let op = match c.kind {
+        BooleanOp::Union => ops::BooleanOp::Union,
+        BooleanOp::Subtract => ops::BooleanOp::Subtract,
+        BooleanOp::Intersect => ops::BooleanOp::Intersect,
+    };
+    let r: Result<Option<ops::Body>, ops::Error> = match c.op.as_str() {
+        "boolean" => {
+            let mut it = bodies.into_iter();
+            match (it.next(), it.next()) {
+                (Some(a), Some(b)) => ops::boolean::boolean(a, b, op),
+                _ => return Land::Input("operand count".into()),
+            }
+        }
+        _ => ops::boolean::union_all(bodies).map(Some),
+    };
+    match r {
+        Ok(Some(b)) => Land::Built(Shape {
+            empty: false,
+            volume: b.volume(ACCURACY).map_err(|e| e.to_string()),
+            area: b.area(ACCURACY).map_err(|e| e.to_string()),
+            work: 0,
+        }),
+        Ok(None) => Land::Built(Shape {
+            empty: true,
+            volume: Ok(0.0),
+            area: Ok(0.0),
+            work: 0,
+        }),
+        Err(e) => {
+            let t = e.to_string();
+            if t.contains("nsupported") || t.contains("not ported") {
+                Land::Unsupported(t)
+            } else {
+                Land::Refused(t)
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// The run
+
+struct Row {
+    key: String,
+    scx: Land,
+    pin: Land,
+    line: Line,
+    /// The pin's volume against the closed form: ` truth`, ` MISSED`, or nothing (the table only).
+    pin_truth: &'static str,
+}
+
+fn guarded(f: impl FnOnce() -> Land) -> Land {
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(l) => l,
+        Err(p) => Land::Failed(format!(
+            "panicked: {}",
+            p.downcast_ref::<String>()
+                .cloned()
+                .or_else(|| p.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+                .unwrap_or_default()
+        )),
+    }
+}
+
+fn run_all(cs: &[Call]) -> Vec<Row> {
+    let next = AtomicUsize::new(0);
+    let rows: Mutex<Vec<Option<Row>>> = Mutex::new((0..cs.len()).map(|_| None).collect());
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get());
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            std::thread::Builder::new()
+                .stack_size(256 << 20)
+                .spawn_scoped(s, || {
+                    ops::session::set_thread_fixes(
+                        solidcore::kernel::UpstreamFixes::NAMES.iter().copied(),
+                    )
+                    .unwrap();
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(c) = cs.get(i) else { break };
+                        let scx = match HANGS.iter().find(|(k, _)| *k == c.key) {
+                            Some((_, why)) => Land::Failed((*why).to_owned()),
+                            None => guarded(|| scx_run(c)),
+                        };
+                        let pin = guarded(|| pin_run(c));
+                        let line = line(c, &scx, &pin);
+                        let pin_truth = match (&c.truth, &pin) {
+                            (Some((want, tol)), Land::Built(Shape { volume: Ok(v), .. })) => {
+                                if within(*v, *want, tol) {
+                                    " truth"
+                                } else {
+                                    " MISSED"
+                                }
+                            }
+                            _ => "",
+                        };
+                        rows.lock().unwrap()[i] = Some(Row {
+                            pin_truth,
+                            key: c.key.clone(),
+                            scx,
+                            pin,
+                            line,
+                        });
+                    }
+                })
+                .unwrap();
+        }
+    });
+    rows.into_inner()
+        .unwrap()
+        .into_iter()
+        .map(Option::unwrap)
+        .collect()
+}
+
+/// The first two words of a line (`built truth+pin`, `differs truth`, `refused`), for the
+/// totals.
+fn outcome(text: &str) -> String {
+    text.split(' ').take(2).collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn booleans_corpus_progress() {
+    let cs = calls();
+    let rows = run_all(&cs);
+    let mut table = String::new();
+    let mut count = String::new();
+    let mut by: BTreeMap<String, usize> = BTreeMap::new();
+    let mut fails = Vec::new();
+    for r in &rows {
+        let _ = writeln!(
+            table,
+            "{}\t{}\tscx {} {}\tpin {} {}{}",
+            r.key,
+            r.line.text,
+            r.scx.category(),
+            r.scx.why(),
+            r.pin.category(),
+            r.pin.why(),
+            r.pin_truth
+        );
+        let _ = writeln!(count, "{} {}", r.key, r.line.text);
+        *by.entry(outcome(&r.line.text)).or_default() += 1;
+        let known = KNOWN.iter().any(|(k, _)| *k == r.key);
+        if r.line.missed && !known {
+            fails.push(format!(
+                "{}: built, misses its closed form: {}",
+                r.key,
+                r.scx.why()
+            ));
+        }
+        if known && !r.line.missed {
+            fails.push(format!(
+                "{}: listed in KNOWN but lands `{}`: take it off the list",
+                r.key, r.line.text
+            ));
+        }
+    }
+    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("booleans_outcomes.txt");
+    std::fs::write(&out, &table).unwrap();
+    eprintln!("booleans: {} calls; scx {by:?}", rows.len());
+    if std::env::var_os(BLESS).is_some() {
+        std::fs::write(COUNT_FILE, &count).unwrap();
+        assert!(fails.is_empty(), "{}", fails.join("\n"));
+        return;
+    }
+    let blessed: BTreeMap<&str, &str> = COUNT.lines().filter_map(|l| l.split_once(' ')).collect();
+    for r in &rows {
+        if std::env::var_os("SCX_BOOLEANS_ONLY").is_some() {
+            break;
+        }
+        let Some(was) = blessed.get(r.key.as_str()) else {
+            fails.push(format!("{}: not in {COUNT_FILE:?}: bless the file", r.key));
+            continue;
+        };
+        let was = rank_of(was);
+        if r.line.rank < was {
+            fails.push(format!(
+                "{}: lands worse than {COUNT_FILE:?} records: {}",
+                r.key, r.line.text
+            ));
+        }
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
+
+/// The rank a recorded line holds ([`line`]'s ranks, read back from its words).
+fn rank_of(text: &str) -> u8 {
+    let mut w = text.split(' ');
+    match (w.next(), w.next()) {
+        (Some("built"), Some("truth+pin")) => 8,
+        (Some("built"), Some("truth")) | (Some("refused"), Some("truth")) => 7,
+        (Some("built"), Some("pin")) => 6,
+        (Some("built"), _) => 5,
+        (Some("refused" | "unsupported"), _) => 3,
+        (Some("differs"), _) => 2,
+        (Some("failed"), _) => 1,
+        _ => 0,
+    }
+}
