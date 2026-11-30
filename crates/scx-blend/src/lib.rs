@@ -83,6 +83,8 @@ mod leave;
 mod overflow;
 mod plan;
 mod query;
+mod room;
+mod runout;
 mod setback;
 mod size;
 mod trace;
@@ -104,6 +106,7 @@ pub use plan::{
     Bend, BlendAsk, Corner, CornerKind, EndKind, JoinKind, Overflow, Plan, Planned, plan,
 };
 pub use query::edge_faces_along;
+pub use room::{Breaker, BreaksThrough};
 pub use setback::{
     HoleError, HoleSection, Monotone, ScaleClaim, ScaleFound, ScaleGrid, ScaleProof, ScaleSearch,
     ScaleWhy, SectionForm, SetbackHole, Spring, SpringForm, open_scale, scaled_options,

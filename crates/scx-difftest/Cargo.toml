@@ -57,6 +57,11 @@ scx-local = { path = "../scx-local" }
 # The tapered-extrusion outcome difftest (`t_taper`): `scx_taper::extrude` beside the pin's drafted
 # `extrude`.
 scx-taper = { path = "../scx-taper" }
+# The shell, face-offset and thicken replay of the pin's offset tests (`t_offset_replay`).
+scx-offset = { path = "../scx-offset" }
+
+# The sketch replay (`t_sketch_replay`): the pin's sketch tests as scenes beside `scx_sketch`'s solve.
+scx-sketch = { path = "../scx-sketch" }
 
 # The sheet-metal outcome difftest (`t_sheet`): `develop` and `fold` beside the pin's.
 scx-sheetmetal = { path = "../scx-sheetmetal" }

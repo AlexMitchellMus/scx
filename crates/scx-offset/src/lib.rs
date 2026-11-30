@@ -32,6 +32,7 @@ mod sheets;
 mod shell;
 mod surface;
 mod thicken;
+mod thin;
 
 pub use error::{
     BlendWhy, JoinWhy, NetWhy, OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError,

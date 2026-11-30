@@ -1,0 +1,2487 @@
+// Written for solidcorex. Apache-2.0.
+//! The pin's sketch tests replayed against `scx-sketch` (research 81 §57 row PR4, §62).
+//!
+//! The pin's sketch crate is the application's, outside the public mirror CI builds, so the
+//! replay does not link it: each constraint-solving test of the pin's sketch files is
+//! re-expressed as a small scene (points, lines, constraints, edit steps) and the outcome
+//! the pin's own assertions state (solved or refused, degrees of freedom, redundant rows,
+//! positions at the test's tolerance, the side a point keeps). An adapter maps the scene's
+//! constraint kinds to `scx_sketch::Constraint` and solves it; the one line per case in
+//! `sketch_replay_count.txt` is the comparison:
+//!
+//! - `match-truth`: scx reaches what the test states and the test states a closed form or a
+//!   certificate (a distance met, a rectangle's corners);
+//! - `match-pin`: the same, where what the test states is the pin's behaviour (its
+//!   degrees-of-freedom count, the side a drag keeps);
+//! - `refused-by-name`: the pin refuses (a conflict) and scx refuses it naming the unmet
+//!   constraints;
+//! - `unsupported`: the case needs something `scx-sketch` has no constraint kind, curve kind
+//!   or feature for (the first missing one is named); the list is
+//!   `sketch_replay_unsupported.txt`, made from the pin's test sources by name;
+//! - `pending`: the case is expressible with what scx has and is not yet transcribed;
+//! - `skipped-D`: the test checks the pin's internals (seed, decomposition, counters);
+//! - `differs`: scx and the test disagree, with what differs.
+//!
+//! The adapter's rules, each a place where the pin's model and scx's differ and the replay
+//! chooses: a pin `DistanceX`/`DistanceY` is the magnitude of an offset along an axis, scx's
+//! is signed, so the adapter signs it by the side the points have when the constraint is
+//! first solved and keeps that sign through edits (the pin's "keeps its side"); a pin `Fix`
+//! is a fixed variable pair at the point's position when the case starts; a held (dragged)
+//! point is a fixed pair at its new position for that solve; a line's constraints are on its
+//! two points; the pin's `PointOnCurve` on a line is the infinite line, as scx's; the
+//! degrees of freedom are scx's `analyze` at the solved values.
+//!
+//! The file is the regression record: the test fails when its output differs from the
+//! committed file. `SCX_BLESS_SKETCH_REPLAY=1` rewrites it.
+
+#![allow(clippy::disallowed_methods)]
+
+use std::fmt::Write as _;
+
+use scx_num::budget::{Budget, Stop};
+use scx_num::units::Resolution;
+use scx_sketch::rank::analyze;
+use scx_sketch::{
+    CircleVar, Constraint, ConstraintId, Contact, Objective, PointVar, Prepare, Side, SolveError,
+    System, solve_for,
+};
+
+const COUNT: &str = include_str!("sketch_replay_count.txt");
+const COUNT_FILE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/diff/sketch_replay_count.txt"
+);
+const LISTED: &str = include_str!("sketch_replay_unsupported.txt");
+const BLESS: &str = "SCX_BLESS_SKETCH_REPLAY";
+/// How tightly a solved constraint is met, mm.
+const MET: f64 = 1e-6;
+
+/// A constraint of the pin's kinds that `scx-sketch` has (or composes from its own).
+#[derive(Clone, Copy, Debug)]
+#[allow(dead_code)]
+enum C {
+    Coin(usize, usize),
+    OnLine(usize, usize),
+    Hor(usize),
+    Ver(usize),
+    HPts(usize, usize),
+    VPts(usize, usize),
+    Collinear(usize, usize),
+    Mid(usize, usize),
+    Sym(usize, usize, usize),
+    Fix(usize),
+    Dist(usize, usize, f64),
+    DX(usize, usize, f64),
+    DY(usize, usize, f64),
+    Len(usize, f64),
+    /// A point on a circle (or an arc's circle), by circle index.
+    OnCirc(usize, usize),
+    Rad(usize, f64),
+    EqR(usize, usize),
+    EqLen(usize, usize),
+    /// A line and a circle tangent.
+    TanLineCirc(usize, usize),
+    /// Two circles tangent.
+    TanCircles(usize, usize),
+    /// Two circles with one centre.
+    Conc(usize, usize),
+}
+
+impl C {
+    fn with_value(self, v: f64) -> Self {
+        match self {
+            Self::Dist(p, q, _) => Self::Dist(p, q, v),
+            Self::DX(p, q, _) => Self::DX(p, q, v),
+            Self::DY(p, q, _) => Self::DY(p, q, v),
+            Self::Len(l, _) => Self::Len(l, v),
+            Self::Rad(k, _) => Self::Rad(k, v),
+            c => c,
+        }
+    }
+}
+
+/// Points (index 0 is the sketch origin, fixed), lines over points, circles (a centre point
+/// and a start radius; the radii's values follow the points' in the value vector),
+/// constraints in order. An arc is a circle and its two ends held on it (`OnCirc`).
+#[derive(Clone)]
+struct Scene {
+    pts: Vec<(f64, f64)>,
+    lines: Vec<(usize, usize)>,
+    circles: Vec<(usize, f64)>,
+    cons: Vec<C>,
+}
+
+impl Scene {
+    fn new() -> Self {
+        Self {
+            pts: vec![(0.0, 0.0)],
+            lines: Vec::new(),
+            circles: Vec::new(),
+            cons: Vec::new(),
+        }
+    }
+    fn circle(&mut self, centre: usize, r: f64) -> usize {
+        self.circles.push((centre, r));
+        self.circles.len() - 1
+    }
+    /// An arc: a circle about `c` through `a` (its radius at the start), with `a` and `b` on
+    /// it. Returns the circle.
+    fn arc(&mut self, c: usize, a: usize, b: usize) -> usize {
+        let (pc, pa) = (self.pts[c], self.pts[a]);
+        let k = self.circle(c, (pa.0 - pc.0).hypot(pa.1 - pc.1));
+        self.add(C::OnCirc(a, k));
+        self.add(C::OnCirc(b, k));
+        k
+    }
+    fn pt(&mut self, x: f64, y: f64) -> usize {
+        self.pts.push((x, y));
+        self.pts.len() - 1
+    }
+    fn line(&mut self, a: usize, b: usize) -> usize {
+        self.lines.push((a, b));
+        self.lines.len() - 1
+    }
+    fn add(&mut self, c: C) -> usize {
+        self.cons.push(c);
+        self.cons.len() - 1
+    }
+    /// Four points and the four sides joining them in a ring.
+    fn rect(&mut self, p: [(f64, f64); 4]) -> ([usize; 4], [usize; 4]) {
+        let ids = p.map(|(x, y)| self.pt(x, y));
+        let ls = [0, 1, 2, 3].map(|i| self.line(ids[i], ids[(i + 1) % 4]));
+        (ids, ls)
+    }
+    /// A rectangle's sides level and plumb with two lengths.
+    fn dimension_rect(&mut self, ls: [usize; 4], w: f64, h: f64) {
+        self.add(C::Hor(ls[0]));
+        self.add(C::Hor(ls[2]));
+        self.add(C::Ver(ls[1]));
+        self.add(C::Ver(ls[3]));
+        self.add(C::Len(ls[0], w));
+        self.add(C::Len(ls[1], h));
+    }
+    fn dists(&mut self, ids: &[usize], pairs: &[(usize, usize)], truth: &[(f64, f64)]) {
+        for &(a, b) in pairs {
+            let d = (truth[a].0 - truth[b].0).hypot(truth[a].1 - truth[b].1);
+            self.add(C::Dist(ids[a], ids[b], d));
+        }
+    }
+}
+
+/// What the case states of one step's outcome.
+#[derive(Default, Clone)]
+struct Want {
+    /// The pin refuses (a conflict); scx must refuse it by name.
+    fails: bool,
+    /// The solve is cancelled before it starts.
+    cancelled: bool,
+    dof: Option<usize>,
+    redundant: Option<usize>,
+    /// Points that are at a position, with the tolerance.
+    at: Vec<(usize, f64, f64, f64)>,
+    /// Triples whose orientation (a turn's sign) equals what it was before the step.
+    keep: Vec<(usize, usize, usize)>,
+    /// Triples whose orientation is the reverse of what it was before the step.
+    flip: Vec<(usize, usize, usize)>,
+    /// A tighter "every constraint is met" bound than `MET`, where the test states one.
+    met: Option<f64>,
+}
+
+fn want_ok(dof: usize) -> Want {
+    Want {
+        dof: Some(dof),
+        ..Want::default()
+    }
+}
+
+#[derive(Default, Clone)]
+struct Step {
+    edit: Vec<(usize, f64)>,
+    add: Vec<C>,
+    hold: Vec<(usize, f64, f64)>,
+    cancel: bool,
+    want: Want,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Basis {
+    Truth,
+    Pin,
+}
+
+struct Case {
+    key: String,
+    basis: Basis,
+    least: bool,
+    scene: Scene,
+    steps: Vec<Step>,
+}
+
+struct Row {
+    key: String,
+    outcome: &'static str,
+    detail: String,
+}
+
+fn at(p: usize, x: f64, y: f64) -> (usize, f64, f64, f64) {
+    (p, x, y, 1e-7)
+}
+
+fn at_tol(p: usize, x: f64, y: f64, tol: f64) -> (usize, f64, f64, f64) {
+    (p, x, y, tol)
+}
+
+// ---------------------------------------------------------------------------------------
+// The adapter and the comparison.
+// ---------------------------------------------------------------------------------------
+
+fn pos(v: &[f64], p: usize) -> (f64, f64) {
+    (v[2 * p], v[2 * p + 1])
+}
+
+fn turn(v: &[f64], a: usize, b: usize, c: usize) -> f64 {
+    let (pa, pb, pc) = (pos(v, a), pos(v, b), pos(v, c));
+    let cross = (pb.0 - pa.0) * (pc.1 - pa.1) - (pb.1 - pa.1) * (pc.0 - pa.0);
+    if cross > 0.0 {
+        1.0
+    } else if cross < 0.0 {
+        -1.0
+    } else {
+        0.0
+    }
+}
+
+fn line_dist(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len = dx.hypot(dy);
+    if len == 0.0 {
+        return (p.0 - a.0).hypot(p.1 - a.1);
+    }
+    (dx * (p.1 - a.1) - dy * (p.0 - a.0)) / len
+}
+
+/// The residual rows of `c` at `v`, as the pin's tests would measure them (magnitudes for
+/// the axis offsets), for the "every constraint is met" truth.
+fn residuals(s: &Scene, c: C, v: &[f64]) -> Vec<f64> {
+    let p = |i: usize| pos(v, i);
+    let ln = |l: usize| {
+        let (a, b) = s.lines[l];
+        (p(a), p(b))
+    };
+    let circ = |k: usize| (p(s.circles[k].0), v[2 * s.pts.len() + k]);
+    match c {
+        C::Coin(a, b) => vec![p(b).0 - p(a).0, p(b).1 - p(a).1],
+        C::OnLine(q, l) => {
+            let (a, b) = ln(l);
+            vec![line_dist(p(q), a, b)]
+        }
+        C::Hor(l) => {
+            let (a, b) = ln(l);
+            vec![b.1 - a.1]
+        }
+        C::Ver(l) => {
+            let (a, b) = ln(l);
+            vec![b.0 - a.0]
+        }
+        C::HPts(a, b) => vec![p(b).1 - p(a).1],
+        C::VPts(a, b) => vec![p(b).0 - p(a).0],
+        C::Collinear(a, b) => {
+            let (a0, a1) = ln(a);
+            let (b0, b1) = ln(b);
+            vec![line_dist(b0, a0, a1), line_dist(b1, a0, a1)]
+        }
+        C::Mid(q, l) => {
+            let (a, b) = ln(l);
+            vec![p(q).0 - (a.0 + b.0) / 2.0, p(q).1 - (a.1 + b.1) / 2.0]
+        }
+        C::Sym(a, b, l) => {
+            let (l0, l1) = ln(l);
+            let mid = ((p(a).0 + p(b).0) / 2.0, (p(a).1 + p(b).1) / 2.0);
+            let (dx, dy) = (l1.0 - l0.0, l1.1 - l0.1);
+            let len = dx.hypot(dy);
+            vec![
+                line_dist(mid, l0, l1),
+                ((p(b).0 - p(a).0) * dx + (p(b).1 - p(a).1) * dy) / len,
+            ]
+        }
+        C::Fix(_) => vec![],
+        C::Dist(a, b, d) => {
+            let n = (p(b).0 - p(a).0).hypot(p(b).1 - p(a).1);
+            vec![n - d]
+        }
+        C::Len(l, d) => {
+            let (a, b) = ln(l);
+            vec![(b.0 - a.0).hypot(b.1 - a.1) - d]
+        }
+        C::DX(a, b, d) => vec![(p(b).0 - p(a).0).abs() - d],
+        C::DY(a, b, d) => vec![(p(b).1 - p(a).1).abs() - d],
+        C::OnCirc(q, k) => {
+            let (c, r) = circ(k);
+            vec![(p(q).0 - c.0).hypot(p(q).1 - c.1) - r]
+        }
+        C::Rad(k, d) => vec![circ(k).1 - d],
+        C::EqR(a, b) => vec![circ(b).1 - circ(a).1],
+        C::EqLen(a, b) => {
+            let ((a0, a1), (b0, b1)) = (ln(a), ln(b));
+            vec![(b1.0 - b0.0).hypot(b1.1 - b0.1) - (a1.0 - a0.0).hypot(a1.1 - a0.1)]
+        }
+        C::TanLineCirc(l, k) => {
+            let (a, b) = ln(l);
+            let (c, r) = circ(k);
+            vec![line_dist(c, a, b).abs() - r]
+        }
+        C::TanCircles(a, b) => {
+            let ((ca, ra), (cb, rb)) = (circ(a), circ(b));
+            let d = (cb.0 - ca.0).hypot(cb.1 - ca.1);
+            vec![(d - (ra + rb)).abs().min((d - (ra - rb).abs()).abs())]
+        }
+        C::Conc(a, b) => {
+            let (ca, cb) = (circ(a).0, circ(b).0);
+            vec![cb.0 - ca.0, cb.1 - ca.1]
+        }
+    }
+}
+
+/// What scx did with one solve.
+enum Got {
+    Solved {
+        values: Vec<f64>,
+        dof: usize,
+        redundant: usize,
+    },
+    Conflict {
+        named: Vec<usize>,
+    },
+    Cancelled,
+    Refused(String),
+}
+
+struct Built {
+    sys: System,
+    /// For each scx constraint, the scene constraint it came from.
+    owner: Vec<usize>,
+}
+
+fn build(
+    s: &Scene,
+    signs: &mut Vec<Option<f64>>,
+    vals: &[f64],
+    held: &[usize],
+) -> Result<Built, String> {
+    let mut sys = System::new();
+    let mut fixed = vec![false; s.pts.len()];
+    fixed[0] = true;
+    for c in &s.cons {
+        if let C::Fix(p) = c {
+            fixed[*p] = true;
+        }
+    }
+    for &h in held {
+        fixed[h] = true;
+    }
+    let pv: Vec<PointVar> = fixed
+        .iter()
+        .map(|&f| if f { sys.fixed_point() } else { sys.point() })
+        .collect();
+    let cv: Vec<CircleVar> = s
+        .circles
+        .iter()
+        .map(|&(c, _)| CircleVar {
+            centre: pv[c],
+            radius: sys.var(),
+        })
+        .collect();
+    // Only a scene with circles has tangents to place; the others skip the bookkeeping.
+    let touch = (!s.circles.is_empty()).then(|| Touch::new(s));
+    signs.resize(s.cons.len(), None);
+    let mut owner = Vec::new();
+    for (ci, c) in s.cons.iter().enumerate() {
+        let ln = |l: usize| (pv[s.lines[l].0], pv[s.lines[l].1]);
+        let sign = |a: usize, b: usize, axis: usize, signs: &mut Vec<Option<f64>>| -> f64 {
+            *signs[ci].get_or_insert_with(|| {
+                let d = vals[2 * b + axis] - vals[2 * a + axis];
+                if d < 0.0 { -1.0 } else { 1.0 }
+            })
+        };
+        let made: Vec<Constraint> = match *c {
+            C::Coin(a, b) => vec![Constraint::Coincident { a: pv[a], b: pv[b] }],
+            C::OnLine(p, l) => {
+                let (a, b) = ln(l);
+                vec![Constraint::PointOnLine { p: pv[p], a, b }]
+            }
+            C::Hor(l) => {
+                let (a, b) = ln(l);
+                vec![Constraint::Horizontal { a, b }]
+            }
+            C::Ver(l) => {
+                let (a, b) = ln(l);
+                vec![Constraint::Vertical { a, b }]
+            }
+            C::HPts(a, b) => vec![Constraint::Horizontal { a: pv[a], b: pv[b] }],
+            C::VPts(a, b) => vec![Constraint::Vertical { a: pv[a], b: pv[b] }],
+            C::Collinear(a, b) => {
+                let (a0, a1) = ln(a);
+                let (b0, b1) = ln(b);
+                vec![
+                    Constraint::PointOnLine {
+                        p: b0,
+                        a: a0,
+                        b: a1,
+                    },
+                    Constraint::PointOnLine {
+                        p: b1,
+                        a: a0,
+                        b: a1,
+                    },
+                ]
+            }
+            C::Mid(p, l) => {
+                let (a, b) = ln(l);
+                vec![Constraint::Midpoint { m: pv[p], a, b }]
+            }
+            C::Sym(p, q, l) => {
+                let (a, b) = ln(l);
+                vec![Constraint::Symmetric {
+                    p: pv[p],
+                    q: pv[q],
+                    a,
+                    b,
+                }]
+            }
+            C::Fix(_) => vec![],
+            C::Dist(a, b, d) => vec![Constraint::Distance {
+                a: pv[a],
+                b: pv[b],
+                distance: d,
+            }],
+            C::Len(l, d) => {
+                let (a, b) = ln(l);
+                vec![Constraint::Distance { a, b, distance: d }]
+            }
+            C::DX(a, b, d) => {
+                let sg = sign(a, b, 0, signs);
+                vec![Constraint::HorizontalDistance {
+                    a: pv[a],
+                    b: pv[b],
+                    distance: sg * d,
+                }]
+            }
+            C::DY(a, b, d) => {
+                let sg = sign(a, b, 1, signs);
+                vec![Constraint::VerticalDistance {
+                    a: pv[a],
+                    b: pv[b],
+                    distance: sg * d,
+                }]
+            }
+            C::OnCirc(p, k) => vec![Constraint::OnCircle {
+                p: pv[p],
+                circle: cv[k],
+            }],
+            C::Rad(k, d) => vec![Constraint::Radius {
+                circle: cv[k],
+                radius: d,
+            }],
+            C::EqR(a, b) => vec![Constraint::EqualRadius { a: cv[a], b: cv[b] }],
+            C::EqLen(a, b) => {
+                let ((a0, b0), (a1, b1)) = (ln(a), ln(b));
+                vec![Constraint::EqualLength { a0, b0, a1, b1 }]
+            }
+            C::TanLineCirc(l, k) => {
+                let (a, b) = ln(l);
+                let circle = cv[k];
+                if let Some(p) = touch.as_ref().and_then(|t| t.line_circle(l, k)) {
+                    vec![Constraint::TangentLineAt {
+                        circle,
+                        a,
+                        b,
+                        p: pv[p],
+                    }]
+                } else {
+                    // The side the centre is on when first solved, kept (as the DX sign).
+                    let sg = *signs[ci].get_or_insert_with(|| {
+                        let (la, lb) = s.lines[l];
+                        let at = |i: usize| (vals[2 * i], vals[2 * i + 1]);
+                        if line_dist(at(s.circles[k].0), at(la), at(lb)) < 0.0 {
+                            -1.0
+                        } else {
+                            1.0
+                        }
+                    });
+                    let side = if sg > 0.0 { Side::Left } else { Side::Right };
+                    vec![Constraint::TangentLine { circle, a, b, side }]
+                }
+            }
+            C::TanCircles(ka, kb) => {
+                let (a, b) = (cv[ka], cv[kb]);
+                if let Some(p) = touch.as_ref().and_then(|t| t.circles(ka, kb)) {
+                    vec![Constraint::TangentCirclesAt { a, b, p: pv[p] }]
+                } else {
+                    // The contact nearest to holding at the start, kept.
+                    let code = *signs[ci].get_or_insert_with(|| {
+                        let n = 2 * s.pts.len();
+                        let at = |i: usize| (vals[2 * i], vals[2 * i + 1]);
+                        let (ca, cb) = (at(s.circles[ka].0), at(s.circles[kb].0));
+                        let (ra, rb) = (vals[n + ka], vals[n + kb]);
+                        let d = (cb.0 - ca.0).hypot(cb.1 - ca.1);
+                        let gaps = [
+                            (d - (ra + rb)).abs(),
+                            (d - (ra - rb)).abs(),
+                            (d - (rb - ra)).abs(),
+                        ];
+                        let best = (0..3)
+                            .min_by(|&i, &j| gaps[i].total_cmp(&gaps[j]))
+                            .unwrap_or(0);
+                        best as f64
+                    });
+                    let contact = match code as usize {
+                        0 => Contact::Outside,
+                        1 => Contact::BInsideA,
+                        _ => Contact::AInsideB,
+                    };
+                    vec![Constraint::TangentCircles { a, b, contact }]
+                }
+            }
+            C::Conc(a, b) => vec![Constraint::Coincident {
+                a: cv[a].centre,
+                b: cv[b].centre,
+            }],
+        };
+        for m in made {
+            sys.add(m).map_err(|e| format!("refused when added: {e}"))?;
+            owner.push(ci);
+        }
+    }
+    Ok(Built { sys, owner })
+}
+
+/// Where a tangency touches, as the pin finds it: a point lying on the round curve (an arc's
+/// end, a point held on it) tied by `Coincident` constraints (possibly none) to a point lying
+/// on the other curve (a line's end, a point held on it, its midpoint). With one, the tangency
+/// is read at that point; without, the touch-free form, whose touch point is a double root.
+struct Touch {
+    class: Vec<usize>,
+    on_line: Vec<Vec<usize>>,
+    on_circle: Vec<Vec<usize>>,
+}
+
+impl Touch {
+    fn new(s: &Scene) -> Self {
+        fn root(parent: &mut [usize], mut i: usize) -> usize {
+            while parent[i] != i {
+                parent[i] = parent[parent[i]];
+                i = parent[i];
+            }
+            i
+        }
+        let mut parent: Vec<usize> = (0..s.pts.len()).collect();
+        let mut on_line: Vec<Vec<usize>> = s.lines.iter().map(|&(a, b)| vec![a, b]).collect();
+        let mut on_circle: Vec<Vec<usize>> = vec![Vec::new(); s.circles.len()];
+        for c in &s.cons {
+            match *c {
+                C::Coin(a, b) => {
+                    let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
+                    parent[ra.max(rb)] = ra.min(rb);
+                }
+                C::OnLine(p, l) | C::Mid(p, l) => on_line[l].push(p),
+                C::OnCirc(p, k) => on_circle[k].push(p),
+                _ => {}
+            }
+        }
+        let class = (0..s.pts.len()).map(|i| root(&mut parent, i)).collect();
+        Self {
+            class,
+            on_line,
+            on_circle,
+        }
+    }
+    fn meet(&self, round: &[usize], other: &[usize]) -> Option<usize> {
+        round
+            .iter()
+            .copied()
+            .find(|&p| other.iter().any(|&q| self.class[q] == self.class[p]))
+    }
+    fn line_circle(&self, l: usize, k: usize) -> Option<usize> {
+        self.meet(&self.on_circle[k], &self.on_line[l])
+    }
+    fn circles(&self, a: usize, b: usize) -> Option<usize> {
+        self.meet(&self.on_circle[b], &self.on_circle[a])
+    }
+}
+
+fn scx_solve(b: &Built, start: &[f64], least: bool, stop: &Stop) -> Got {
+    let res = Resolution::DEFAULT;
+    let objective = if least {
+        Objective::LeastMotion
+    } else {
+        Objective::Feasible
+    };
+    match solve_for(
+        &b.sys,
+        start,
+        res,
+        Prepare::Construct,
+        objective,
+        &mut Budget::unlimited(),
+        stop,
+    ) {
+        Ok(solved) => {
+            let (dof, redundant) = match analyze(
+                &b.sys,
+                &solved.values,
+                res,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            ) {
+                Ok(a) => (a.dof(), a.redundant.len()),
+                Err(e) => return Got::Refused(format!("rank analysis refused: {e}")),
+            };
+            Got::Solved {
+                values: solved.values,
+                dof,
+                redundant,
+            }
+        }
+        Err(SolveError::Inconsistent { unmet, .. }) => {
+            let mut named: Vec<usize> = unmet
+                .iter()
+                .map(|u: &scx_sketch::Unmet| b.owner[u.constraint.index()])
+                .collect();
+            named.dedup();
+            Got::Conflict { named }
+        }
+        Err(SolveError::Cancelled) => Got::Cancelled,
+        Err(SolveError::Degenerate { constraint, cause }) => Got::Refused(format!(
+            "degenerate at the start: constraint {} ({cause})",
+            b.owner[constraint.index()]
+        )),
+        Err(e) => Got::Refused(short(&e)),
+    }
+}
+
+fn short(e: &SolveError) -> String {
+    match e {
+        SolveError::Start(_) => "start refused".into(),
+        SolveError::Exhausted { .. } => "budget exhausted".into(),
+        SolveError::Cancelled => "cancelled".into(),
+        SolveError::Degenerate { .. } => "degenerate".into(),
+        SolveError::Inconsistent { .. } => "inconsistent".into(),
+    }
+}
+
+fn _unused(_: ConstraintId) {}
+
+/// Runs a case; returns the outcome and its detail.
+fn run_case(c: &Case) -> Row {
+    let mut scene = c.scene.clone();
+    let mut vals: Vec<f64> = scene.pts.iter().flat_map(|&(x, y)| [x, y]).collect();
+    vals.extend(scene.circles.iter().map(|&(_, r)| r));
+    let mut signs: Vec<Option<f64>> = Vec::new();
+    let mut diffs: Vec<String> = Vec::new();
+    let mut refused_named: Option<Vec<usize>> = None;
+    let mut last_dof: Option<usize> = None;
+    for (si, st) in c.steps.iter().enumerate() {
+        for &(ci, v) in &st.edit {
+            scene.cons[ci] = scene.cons[ci].with_value(v);
+        }
+        scene.cons.extend(st.add.iter().copied());
+        let before = vals.clone();
+        let mut held = Vec::new();
+        for &(p, x, y) in &st.hold {
+            vals[2 * p] = x;
+            vals[2 * p + 1] = y;
+            held.push(p);
+        }
+        let built = match build(&scene, &mut signs, &before, &held) {
+            Ok(b) => b,
+            Err(e) => {
+                diffs.push(format!("step {si}: {e}"));
+                break;
+            }
+        };
+        let stop = Stop::new();
+        if st.cancel {
+            stop.set();
+        }
+        let got = scx_solve(&built, &vals, c.least, &stop);
+        let tag = |m: String| format!("step {si}: {m}");
+        let w = &st.want;
+        match got {
+            Got::Cancelled => {
+                if !w.cancelled {
+                    diffs.push(tag("scx cancelled".into()));
+                }
+                vals = before;
+            }
+            Got::Refused(why) => {
+                diffs.push(tag(format!("scx refused: {why}")));
+                vals = before;
+            }
+            Got::Conflict { named } => {
+                if w.fails {
+                    if named.is_empty() {
+                        diffs.push(tag("scx failed without naming a constraint".into()));
+                    } else {
+                        refused_named = Some(named);
+                    }
+                } else {
+                    diffs.push(tag(format!(
+                        "scx found a conflict, named {named:?}, where the pin solves"
+                    )));
+                }
+                vals = before;
+            }
+            Got::Solved {
+                values,
+                dof,
+                redundant,
+            } => {
+                if w.fails {
+                    diffs.push(tag("scx solved where the pin refuses".into()));
+                } else if w.cancelled {
+                    diffs.push(tag("scx solved a cancelled solve".into()));
+                } else {
+                    last_dof = Some(dof);
+                    if let Some(d) = w.dof
+                        && d != dof
+                    {
+                        diffs.push(tag(format!("dof {dof}, wanted {d}")));
+                    }
+                    if let Some(r) = w.redundant
+                        && r != redundant
+                    {
+                        diffs.push(tag(format!("{redundant} redundant, wanted {r}")));
+                    }
+                    for &(p, x, y, tol) in &w.at {
+                        let g = pos(&values, p);
+                        let e = (g.0 - x).hypot(g.1 - y);
+                        if e > tol || !e.is_finite() {
+                            diffs.push(tag(format!(
+                                "point {p} at ({:.4}, {:.4}), wanted ({x:.4}, {y:.4}) within {tol:e}",
+                                g.0, g.1
+                            )));
+                        }
+                    }
+                    for &(a, b, cc) in &w.keep {
+                        if turn(&values, a, b, cc) != turn(&before, a, b, cc) {
+                            diffs.push(tag(format!(
+                                "the turn {a}-{b}-{cc} flipped; the pin keeps it"
+                            )));
+                        }
+                    }
+                    for &(a, b, cc) in &w.flip {
+                        if turn(&values, a, b, cc) == turn(&before, a, b, cc) {
+                            diffs
+                                .push(tag(format!("the turn {a}-{b}-{cc} kept; the pin flips it")));
+                        }
+                    }
+                    let mut worst = 0.0f64;
+                    for cn in &scene.cons {
+                        for r in residuals(&scene, *cn, &values) {
+                            worst = worst.max(r.abs());
+                        }
+                    }
+                    if worst > w.met.unwrap_or(MET) || !worst.is_finite() {
+                        diffs.push(tag(format!("a constraint is off by {worst:.2e}")));
+                    }
+                    vals = values;
+                }
+            }
+        }
+    }
+    let key = c.key.clone();
+    if !diffs.is_empty() {
+        diffs.truncate(3);
+        return Row {
+            key,
+            outcome: "differs",
+            detail: diffs.join("; "),
+        };
+    }
+    if let Some(named) = refused_named {
+        return Row {
+            key,
+            outcome: "refused-by-name",
+            detail: format!("named {named:?}"),
+        };
+    }
+    let outcome = match c.basis {
+        Basis::Truth => "match-truth",
+        Basis::Pin => "match-pin",
+    };
+    let detail = last_dof.map_or_else(|| "cancelled".to_string(), |d| format!("dof {d}"));
+    Row {
+        key,
+        outcome,
+        detail,
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// The cases, from the pin's sketch tests. The key is `<file>::<test>`, `#` a variant.
+// ---------------------------------------------------------------------------------------
+
+/// The pin tests' generator: a linear congruential stream (Knuth's MMIX constants).
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> f64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (self.0 >> 11) as f64 / (1u64 << 53) as f64
+    }
+    fn range(&mut self, lo: f64, hi: f64) -> f64 {
+        lo + self.next() * (hi - lo)
+    }
+    fn sign(&mut self) -> f64 {
+        if self.next() < 0.5 { 1.0 } else { -1.0 }
+    }
+}
+
+fn step(want: Want) -> Step {
+    Step {
+        want,
+        ..Step::default()
+    }
+}
+
+fn case(key: &str, basis: Basis, scene: Scene, steps: Vec<Step>) -> Case {
+    Case {
+        key: key.to_string(),
+        basis,
+        least: false,
+        scene,
+        steps,
+    }
+}
+
+/// `n` by `n` grid of points 10 apart, jittered by an LCG, one corner fixed, every
+/// neighbouring pair level or plumb at a distance of 10.
+fn grid(n: usize) -> (Scene, usize) {
+    let mut s = Scene::new();
+    let mut rnd = Lcg(12345);
+    let mut id = vec![vec![0; n]; n];
+    for (r, row) in id.iter_mut().enumerate() {
+        for (c, slot) in row.iter_mut().enumerate() {
+            let (jx, jy) = if r == 0 && c == 0 {
+                (0.0, 0.0)
+            } else {
+                (rnd.next() * 2.0 - 1.0, rnd.next() * 2.0 - 1.0)
+            };
+            *slot = s.pt(c as f64 * 10.0 + jx, r as f64 * 10.0 + jy);
+        }
+    }
+    s.add(C::Fix(id[0][0]));
+    let rows = id
+        .iter()
+        .flat_map(|row| row.windows(2).map(|w| (w[0], w[1], true)));
+    let cols = (0..n).flat_map(|c| id.windows(2).map(move |w| (w[0][c], w[1][c], false)));
+    for (p, q, horizontal) in rows.chain(cols).collect::<Vec<_>>() {
+        let l = s.line(p, q);
+        s.add(if horizontal { C::Hor(l) } else { C::Ver(l) });
+        s.add(C::Dist(p, q, 10.0));
+    }
+    let last = id[n - 1][n - 1];
+    (s, last)
+}
+
+const BRACKET: [(f64, f64); 5] = [
+    (0.0, 0.0),
+    (60.0, 0.0),
+    (10.0, 30.0),
+    (45.0, 35.0),
+    (25.0, 55.0),
+];
+const BRACKET_PAIRS: [(usize, usize); 6] = [(2, 3), (3, 4), (2, 4), (0, 2), (0, 4), (1, 3)];
+
+fn bracket(shift: (f64, f64)) -> (Scene, Vec<usize>) {
+    let mut s = Scene::new();
+    let ids: Vec<usize> = BRACKET
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            if i < 2 {
+                s.pt(p.0, p.1)
+            } else {
+                s.pt(p.0 + shift.0, p.1 + shift.1)
+            }
+        })
+        .collect();
+    s.add(C::Fix(ids[0]));
+    s.add(C::Fix(ids[1]));
+    s.dists(&ids, &BRACKET_PAIRS, &BRACKET);
+    (s, ids)
+}
+
+fn cases() -> Vec<Case> {
+    use Basis::{Pin, Truth};
+    let mut out: Vec<Case> = Vec::new();
+
+    // tests.rs ----------------------------------------------------------------------
+    {
+        let mut s = Scene::new();
+        let (ids, l) = s.rect([(0.3, -0.2), (38.0, 1.0), (41.0, 29.0), (-1.0, 31.0)]);
+        s.add(C::Hor(l[0]));
+        s.add(C::Hor(l[2]));
+        s.add(C::Ver(l[1]));
+        s.add(C::Ver(l[3]));
+        s.add(C::Coin(ids[0], 0));
+        s.add(C::Len(l[0], 40.0));
+        s.add(C::Len(l[1], 30.0));
+        let want1 = Want {
+            dof: Some(0),
+            at: vec![
+                at(ids[0], 0.0, 0.0),
+                at(ids[1], 40.0, 0.0),
+                at(ids[2], 40.0, 30.0),
+            ],
+            ..Want::default()
+        };
+        let want2 = Want {
+            dof: Some(0),
+            at: vec![at(ids[1], 55.0, 0.0)],
+            ..Want::default()
+        };
+        out.push(case(
+            "tests.rs::fully_constrained_rectangle",
+            Truth,
+            s,
+            vec![
+                step(want1),
+                Step {
+                    edit: vec![(5, 55.0)],
+                    want: want2,
+                    ..Step::default()
+                },
+            ],
+        ));
+    }
+    for fixed in [false, true] {
+        for (vname, value) in [("0", 0.0), ("1e-12", 1e-12)] {
+            let mut s = Scene::new();
+            let (p, q) = if fixed {
+                (0, s.pt(0.0, 0.0))
+            } else {
+                let p = s.pt(2.0, 3.0);
+                (p, s.pt(2.0, 3.0))
+            };
+            s.add(C::Dist(p, q, value));
+            let (px, py) = if fixed { (0.0, 0.0) } else { (2.0, 3.0) };
+            let want = Want {
+                dof: Some(if fixed { 0 } else { 2 }),
+                redundant: Some(0),
+                at: vec![at_tol(q, px, py, 1e-8)],
+                ..Want::default()
+            };
+            out.push(case(
+                &format!("tests.rs::zero_distance_matches_coincident#fixed={fixed},value={vname}"),
+                Pin,
+                s,
+                vec![step(want)],
+            ));
+        }
+    }
+    for vertical in [false, true] {
+        let mut s = Scene::new();
+        let q = s.pt(3.0, 4.0);
+        if vertical {
+            s.add(C::DY(0, q, 4.0));
+            s.add(C::DX(0, q, 3.0));
+        } else {
+            s.add(C::DX(0, q, 3.0));
+            s.add(C::DY(0, q, 4.0));
+        }
+        let steps = [0.0, 0.5, 0.0, 3.0]
+            .iter()
+            .map(|&value| Step {
+                edit: vec![(0, value)],
+                want: Want {
+                    dof: Some(0),
+                    redundant: Some(0),
+                    at: vec![if vertical {
+                        at(q, 3.0, value)
+                    } else {
+                        at(q, value, 4.0)
+                    }],
+                    ..Want::default()
+                },
+                ..Step::default()
+            })
+            .collect();
+        out.push(case(
+            &format!(
+                "tests.rs::component_distance_edited_from_zero_opens_again#vertical={vertical}"
+            ),
+            Truth,
+            s,
+            steps,
+        ));
+    }
+    {
+        let mut s = Scene::new();
+        let a = s.pt(0.0, 0.0);
+        let b = s.pt(10.0, 0.0);
+        let l = s.line(a, b);
+        s.add(C::Fix(a));
+        s.add(C::Len(l, 0.0));
+        let want = Want {
+            dof: Some(0),
+            redundant: Some(0),
+            at: vec![at_tol(b, 0.0, 0.0, 1e-6)],
+            ..Want::default()
+        };
+        out.push(case(
+            "tests.rs::zero_length_keeps_the_line_constrained",
+            Truth,
+            s,
+            vec![step(want)],
+        ));
+    }
+    for least in [false, true] {
+        let mut s = Scene::new();
+        let a = s.pt(0.0, 0.0);
+        let b = s.pt(10.0, 1.0);
+        let l = s.line(a, b);
+        s.add(C::Hor(l));
+        let mut want = want_ok(3);
+        if least {
+            want.at = vec![at_tol(a, 0.0, 0.5, 0.05), at_tol(b, 10.0, 0.5, 0.05)];
+        }
+        let mut c = case(
+            &format!(
+                "tests.rs::under_constrained_reports_dof#{}",
+                if least { "least-motion" } else { "feasible" }
+            ),
+            Pin,
+            s,
+            vec![step(want)],
+        );
+        c.least = least;
+        out.push(c);
+    }
+    {
+        let mut s = Scene::new();
+        let a = s.pt(0.0, 0.0);
+        let b = s.pt(10.0, 0.0);
+        let l = s.line(a, b);
+        s.add(C::Hor(l));
+        s.add(C::Ver(l));
+        s.add(C::Len(l, 10.0));
+        let want = Want {
+            fails: true,
+            ..Want::default()
+        };
+        out.push(case(
+            "tests.rs::conflicting_constraints_fail_and_restore",
+            Truth,
+            s,
+            vec![step(want)],
+        ));
+    }
+    {
+        let mut s = Scene::new();
+        let (_, l) = s.rect([(0.3, -0.2), (38.0, 1.0), (41.0, 29.0), (-1.0, 31.0)]);
+        s.add(C::Hor(l[0]));
+        s.add(C::Hor(l[2]));
+        s.add(C::Ver(l[1]));
+        s.add(C::Ver(l[3]));
+        s.add(C::Len(l[0], 40.0));
+        s.add(C::Len(l[1], 30.0));
+        out.push(case(
+            "tests.rs::cancelled_solve_stops_and_restores",
+            Pin,
+            s,
+            vec![
+                Step {
+                    cancel: true,
+                    want: Want {
+                        cancelled: true,
+                        ..Want::default()
+                    },
+                    ..Step::default()
+                },
+                step(want_ok(2)),
+            ],
+        ));
+    }
+    {
+        let mut s = Scene::new();
+        for i in 0..150 {
+            let o = i as f64 * 50.0;
+            let (_, l) = s.rect([(o, 0.0), (o + 40.0, 0.5), (o + 40.5, 30.0), (o - 0.3, 30.2)]);
+            s.dimension_rect(l, 40.0, 30.0);
+        }
+        out.push(case(
+            "tests.rs::large_sketch_solves_fast",
+            Truth,
+            s,
+            vec![step(want_ok(300))],
+        ));
+    }
+    {
+        let mut s = Scene::new();
+        let mut prev = 0;
+        let mut ids = Vec::new();
+        for i in 0..300 {
+            let p = s.pt(
+                (i + 1) as f64 * 10.0 + 0.3,
+                if i % 2 == 0 { 0.4 } else { -0.2 },
+            );
+            let l = s.line(prev, p);
+            s.add(C::Hor(l));
+            s.add(C::Len(l, 10.0));
+            ids.push(p);
+            prev = p;
+        }
+        let want = Want {
+            dof: Some(0),
+            at: vec![at(ids[0], 10.0, 0.0), at(ids[299], 3000.0, 0.0)],
+            ..Want::default()
+        };
+        out.push(case(
+            "tests.rs::long_connected_chain_solves",
+            Truth,
+            s,
+            vec![step(want)],
+        ));
+    }
+    for vertical in [false, true] {
+        for value in [0.0, 0.5, 1.0] {
+            let mut s = Scene::new();
+            let q = if vertical {
+                s.pt(10.0, 3.0)
+            } else {
+                s.pt(3.0, 10.0)
+            };
+            s.add(if vertical {
+                C::DX(0, q, 10.0)
+            } else {
+                C::DY(0, q, 10.0)
+            });
+            let added = if vertical {
+                C::DY(0, q, value)
+            } else {
+                C::DX(0, q, value)
+            };
+            let want2 = Want {
+                dof: Some(0),
+                redundant: Some(0),
+                at: vec![if vertical {
+                    at(q, 10.0, value)
+                } else {
+                    at(q, value, 10.0)
+                }],
+                ..Want::default()
+            };
+            out.push(case(
+                &format!("tests.rs::zero_component_dimensions_keep_independent_rank#vertical={vertical},value={value}"),
+                Truth,
+                s,
+                vec![
+                    step(want_ok(1)),
+                    Step {
+                        add: vec![added],
+                        want: want2,
+                        ..Step::default()
+                    },
+                ],
+            ));
+        }
+    }
+
+    // construct_tests.rs --------------------------------------------------------------
+    {
+        const TRUE: [(f64, f64); 6] = [
+            (0.0, 0.0),
+            (40.0, 0.0),
+            (18.0, 30.0),
+            (8.0, 55.0),
+            (52.0, 48.0),
+            (30.0, 80.0),
+        ];
+        const PAIRS: [(usize, usize); 9] = [
+            (0, 1),
+            (1, 2),
+            (2, 0),
+            (3, 4),
+            (4, 5),
+            (5, 3),
+            (0, 3),
+            (1, 4),
+            (2, 5),
+        ];
+        let mut s = Scene::new();
+        let ids: Vec<usize> = TRUE
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let at = if i == 0 {
+                    *p
+                } else {
+                    (
+                        p.0 + 1.5 * ((i * 7 % 5) as f64 - 2.0),
+                        p.1 - 1.2 * ((i * 3 % 4) as f64 - 1.5),
+                    )
+                };
+                s.pt(at.0, at.1)
+            })
+            .collect();
+        s.add(C::Fix(ids[0]));
+        let l = s.line(ids[0], ids[1]);
+        s.add(C::Hor(l));
+        s.dists(&ids, &PAIRS, &TRUE);
+        out.push(case(
+            "construct_tests.rs::triconnected_linkage_still_solves_exactly",
+            Truth,
+            s,
+            vec![step(want_ok(0))],
+        ));
+    }
+    {
+        let (mut s, corner) = grid(8);
+        let (cx, cy) = s.pts[corner];
+        let q = s.pt(cx + 7.0, cy);
+        s.add(C::Dist(corner, q, 5.0));
+        let mut want = want_ok(1);
+        want.at = vec![at_tol(corner, 70.0, 70.0, 1e-9)];
+        out.push(case(
+            "construct_tests.rs::lm_iterates_on_what_the_construction_leaves",
+            Truth,
+            s,
+            vec![step(want)],
+        ));
+    }
+    {
+        let (mut s, corner) = grid(4);
+        let (cx, cy) = s.pts[corner];
+        let q = s.pt(cx + 7.0, cy);
+        s.add(C::Dist(corner, q, 5.0));
+        s.add(C::Dist(corner, q, 9.0));
+        out.push(case(
+            "construct_tests.rs::a_failed_pinned_solve_is_retried_once",
+            Truth,
+            s,
+            vec![step(Want {
+                fails: true,
+                ..Want::default()
+            })],
+        ));
+    }
+    {
+        let mut s = Scene::new();
+        let a = s.pt(0.0, 0.0);
+        let b = s.pt(40.0, 0.0);
+        let c = s.pt(20.0, 15.0);
+        s.add(C::Fix(a));
+        s.add(C::Dist(a, c, 25.0));
+        s.add(C::Dist(b, c, 25.0));
+        out.push(case(
+            "construct_tests.rs::dragging_a_base_across_and_back_returns_to_the_start",
+            Pin,
+            s,
+            vec![
+                Step {
+                    hold: vec![(b, -40.0, 0.0)],
+                    want: Want {
+                        dof: Some(0),
+                        keep: vec![(a, b, c)],
+                        ..Want::default()
+                    },
+                    ..Step::default()
+                },
+                Step {
+                    hold: vec![(b, 40.0, 0.0)],
+                    want: Want {
+                        dof: Some(0),
+                        at: vec![at(c, 20.0, 15.0)],
+                        ..Want::default()
+                    },
+                    ..Step::default()
+                },
+            ],
+        ));
+    }
+    {
+        let mut s = Scene::new();
+        let a = s.pt(0.0, 0.0);
+        let d = s.pt(-10.0, 25.0);
+        let b = s.pt(40.0, 0.0);
+        let c = s.pt(20.0, 15.0);
+        s.add(C::Fix(a));
+        s.add(C::Fix(b));
+        s.add(C::Dist(a, c, 26.0));
+        s.add(C::Dist(b, c, 26.0));
+        s.add(C::Dist(a, d, 28.0));
+        s.add(C::Dist(c, d, 30.0));
+        let want = Want {
+            dof: Some(0),
+            at: vec![at_tol(c, 20.0, 276.0f64.sqrt(), 1e-9)],
+            ..Want::default()
+        };
+        out.push(case(
+            "construct_tests.rs::points_out_of_dependency_order_are_seeded",
+            Truth,
+            s,
+            vec![step(want)],
+        ));
+    }
+    for (name, o, c_at, r2) in [
+        (
+            "construct_tests.rs::far_from_the_origin_a_flat_triangle_still_has_two_branches#flat",
+            (1e5, 1e5),
+            (20.0, 0.05),
+            20.0f64.hypot(0.05),
+        ),
+        (
+            "construct_tests.rs::far_from_the_origin_a_flat_triangle_still_has_two_branches#near-concentric",
+            (1e6, 1e6),
+            (0.5, -(100.0f64 - 0.25).sqrt()),
+            10.0,
+        ),
+    ] {
+        let mut s = Scene::new();
+        let flat = r2 < 20.5 && r2 > 19.0;
+        let (bx, cx, cy) = if flat {
+            (40.0, 20.0, 0.05)
+        } else {
+            (1.0, 0.4, -9.0)
+        };
+        let a = s.pt(o.0, o.1);
+        let b = s.pt(o.0 + bx, o.1);
+        let c = s.pt(o.0 + cx, o.1 + cy);
+        s.add(C::Fix(a));
+        s.add(C::Fix(b));
+        s.add(C::Dist(a, c, r2));
+        s.add(C::Dist(b, c, r2));
+        let want = Want {
+            dof: Some(0),
+            at: vec![at_tol(c, o.0 + c_at.0, o.1 + c_at.1, 1e-6)],
+            ..Want::default()
+        };
+        out.push(case(name, Truth, s, vec![step(want)]));
+    }
+    {
+        let mut s = Scene::new();
+        let a = s.pt(0.0, 0.0);
+        let b = s.pt(40.0, 0.0);
+        let c = s.pt(18.0, 3.0);
+        s.add(C::Fix(a));
+        s.add(C::Fix(b));
+        s.add(C::Dist(a, c, 15.0));
+        s.add(C::Dist(b, c, 25.0));
+        let want = Want {
+            dof: Some(0),
+            at: vec![at_tol(c, 15.0, 0.0, 1e-3)],
+            ..Want::default()
+        };
+        out.push(case(
+            "construct_tests.rs::touching_loci_are_left_to_lm",
+            Truth,
+            s,
+            vec![step(want)],
+        ));
+    }
+    for dx in [32.0, 31.0] {
+        let mut s = Scene::new();
+        let p = s.pt(10.0, 10.0);
+        let q = s.pt(0.0, -21.0);
+        let r = s.pt(31.0, -17.0);
+        s.add(C::Fix(p));
+        let truth = [(10.0, 10.0), (-2.0, -20.0), (30.0, -20.0)];
+        s.dists(&[p, q, r], &[(0, 1), (1, 2), (0, 2)], &truth);
+        s.add(C::DX(q, r, dx));
+        let mut want = want_ok(0);
+        if dx == 32.0 {
+            want.at = vec![at_tol(q, -2.0, -20.0, 1e-3), at_tol(r, 30.0, -20.0, 1e-3)];
+        }
+        out.push(case(
+            &format!("construct_tests.rs::touching_cluster_merges_are_left_to_lm#dx={dx}"),
+            Truth,
+            s,
+            vec![step(want)],
+        ));
+    }
+    for extra in [0usize, 5] {
+        let mut s = Scene::new();
+        let p1 = s.pt(0.0, 0.0);
+        let p2 = s.pt(0.0, 30.0);
+        let p3 = s.pt(20.0, 30.0);
+        s.add(C::Fix(p1));
+        s.add(C::Dist(p1, p2, 30.0));
+        s.add(C::Dist(p2, p3, 20.0));
+        let mut want = want_ok(0);
+        if extra == 0 {
+            want.keep = vec![(p1, p3, p2)];
+        } else {
+            want.flip = vec![(p1, p3, p2)];
+        }
+        want.dof = None;
+        out.push(case(
+            &format!("construct_tests.rs::short_reference_covers_its_points_and_long_one_is_ignored#extra={extra}"),
+            Pin,
+            s,
+            vec![Step {
+                hold: vec![(p3, -20.0, 30.0)],
+                want,
+                ..Step::default()
+            }],
+        ));
+    }
+    {
+        let mut s = Scene::new();
+        let a = s.pt(0.0, 0.0);
+        let b = s.pt(31.0, 39.0);
+        let c = s.pt(60.0, 0.0);
+        s.add(C::Fix(a));
+        s.add(C::DX(a, b, 30.0));
+        s.add(C::DY(a, b, 40.0));
+        s.add(C::Dist(a, b, 60.0));
+        s.add(C::Dist(a, c, 60.0));
+        s.add(C::Dist(b, c, 50.0));
+        out.push(case(
+            "construct_tests.rs::inconsistent_offsets_are_not_placed",
+            Truth,
+            s,
+            vec![step(Want {
+                fails: true,
+                ..Want::default()
+            })],
+        ));
+    }
+    {
+        let mut s = Scene::new();
+        let a = s.pt(0.0, 0.0);
+        let b = s.pt(40.0, 0.0);
+        let c = s.pt(21.0, 14.0);
+        s.add(C::Fix(a));
+        s.add(C::Fix(b));
+        s.add(C::Dist(a, c, 25.0));
+        s.add(C::Dist(b, c, 25.0));
+        let p = s.pt(100.0, 0.0);
+        let q = s.pt(130.0, 7.0);
+        s.add(C::Dist(p, q, 10.0));
+        s.add(C::Dist(p, q, 20.0));
+        out.push(case(
+            "construct_tests.rs::an_unseeded_failing_component_is_not_solved_twice",
+            Truth,
+            s,
+            vec![step(Want {
+                fails: true,
+                ..Want::default()
+            })],
+        ));
+    }
+    {
+        let mut s = Scene::new();
+        let mut prev = s.pt(0.0, 0.0);
+        s.add(C::Fix(prev));
+        for i in 1..300 {
+            let p = s.pt(i as f64 * 10.0, (i % 3) as f64);
+            s.add(C::Dist(prev, p, 10.0));
+            prev = p;
+        }
+        out.push(case(
+            "construct_tests.rs::no_graph_is_built_where_the_decomposition_can_place_nothing",
+            Truth,
+            s,
+            vec![step(want_ok(299))],
+        ));
+    }
+    {
+        let mut s = Scene::new();
+        let mut widths = Vec::new();
+        for k in 0..50 {
+            let o = (k as f64 * 30.0, 100.0);
+            let ps: Vec<usize> = [(0.0, 0.0), (20.0, 0.0), (20.0, 10.0), (0.0, 10.0)]
+                .iter()
+                .map(|d| s.pt(o.0 + d.0, o.1 + d.1))
+                .collect();
+            for i in 0..4 {
+                let l = s.line(ps[i], ps[(i + 1) % 4]);
+                s.add(if i % 2 == 0 { C::Hor(l) } else { C::Ver(l) });
+                let ci = s.add(C::Len(l, if i % 2 == 0 { 20.0 } else { 10.0 }));
+                if i % 2 == 0 {
+                    widths.push(ci);
+                }
+            }
+        }
+        out.push(case(
+            "construct_tests.rs::floating_rectangles_are_placed_by_their_reference_pose",
+            Truth,
+            s,
+            vec![
+                step(want_ok(100)),
+                Step {
+                    edit: vec![(widths[0], 26.0), (widths[1], 26.0)],
+                    want: want_ok(100),
+                    ..Step::default()
+                },
+            ],
+        ));
+    }
+
+    // decompose_tests.rs --------------------------------------------------------------
+    for (vname, shift) in [("0", (0.0, 0.0)), ("6", (6.0, -6.0))] {
+        let (s, ids) = bracket(shift);
+        let mut want = want_ok(0);
+        if shift == (0.0, 0.0) {
+            want.at = (2..5)
+                .map(|i| at_tol(ids[i], BRACKET[i].0, BRACKET[i].1, 1e-9))
+                .collect();
+        } else {
+            // Every triangle keeps its orientation: the pin's decomposition keeps them.
+            want.keep = vec![
+                (ids[2], ids[3], ids[4]),
+                (ids[0], ids[2], ids[4]),
+                (ids[0], ids[1], ids[3]),
+            ];
+        }
+        out.push(case(
+            &format!("decompose_tests.rs::canonical_bracket_is_placed_exactly#shift={vname}"),
+            Truth,
+            s,
+            vec![step(want)],
+        ));
+    }
+    for (vname, cy) in [("current", 15.0), ("reference", -15.0)] {
+        let mut s = Scene::new();
+        let a = s.pt(0.0, 0.0);
+        let b = s.pt(40.0, 0.0);
+        let c = s.pt(20.0, cy);
+        s.add(C::Fix(a));
+        s.add(C::Fix(b));
+        s.add(C::Dist(a, c, 25.0));
+        s.add(C::Dist(b, c, 25.0));
+        let want = Want {
+            dof: Some(0),
+            at: vec![at_tol(c, 20.0, cy, 1e-9)],
+            ..Want::default()
+        };
+        out.push(case(
+            &format!("decompose_tests.rs::branch_follows_the_reference_not_the_current_geometry#start={vname}"),
+            Truth,
+            s,
+            vec![step(want)],
+        ));
+    }
+    {
+        let mut s = Scene::new();
+        let p = s.pt(10.0, 10.0);
+        let q = s.pt(0.0, -21.0);
+        let r = s.pt(31.0, -19.0);
+        s.add(C::Fix(p));
+        let truth = [(10.0, 10.0), (-2.0, -20.0), (30.0, -20.0)];
+        s.dists(&[p, q, r], &[(0, 1), (1, 2), (0, 2)], &truth);
+        let l = s.line(q, r);
+        s.add(C::Hor(l));
+        let want = Want {
+            dof: Some(0),
+            at: vec![at_tol(q, -2.0, -20.0, 1e-9), at_tol(r, 30.0, -20.0, 1e-9)],
+            ..Want::default()
+        };
+        out.push(case(
+            "decompose_tests.rs::rigid_cluster_with_a_horizontal_edge_is_oriented",
+            Truth,
+            s,
+            vec![step(want)],
+        ));
+    }
+    {
+        let n = 20_000;
+        let mut s = Scene::new();
+        let mut last = 0;
+        for i in 0..n {
+            let (x, y) = ((i % 200) as f64 + 1.0, (i / 200) as f64 + 1.0);
+            let q = s.pt(x, y);
+            s.add(C::DX(0, q, x));
+            s.add(C::DY(0, q, y));
+            last = q;
+        }
+        let want = Want {
+            dof: Some(0),
+            at: vec![at_tol(last, 200.0, 100.0, 1e-9)],
+            ..Want::default()
+        };
+        out.push(case(
+            "decompose_tests.rs::work_is_bounded_on_a_star_of_oriented_pairs",
+            Truth,
+            s,
+            vec![step(want)],
+        ));
+    }
+    {
+        let truth = [(0.0, 0.0), (12.0, 0.0), (6.0, 8.0), (6.0, 8.0), (20.0, 8.0)];
+        let turned = |v: (f64, f64)| (v.0 * 0.98 - v.1 * 0.17, v.0 * 0.17 + v.1 * 0.98);
+        let mut s = Scene::new();
+        let ids: Vec<usize> = truth
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let (x, y) = turned(*t);
+                if i == 3 {
+                    s.pt(x + 0.2, y - 0.1)
+                } else {
+                    s.pt(x, y)
+                }
+            })
+            .collect();
+        s.add(C::Fix(ids[0]));
+        s.dists(
+            &ids,
+            &[(0, 1), (0, 2), (1, 2), (0, 3), (1, 3), (0, 4), (1, 4)],
+            &truth,
+        );
+        s.add(C::HPts(ids[2], ids[3]));
+        s.add(C::HPts(ids[2], ids[4]));
+        let want = Want {
+            dof: Some(0),
+            at: (0..5)
+                .map(|i| at_tol(ids[i], truth[i].0, truth[i].1, 1e-9))
+                .collect(),
+            ..Want::default()
+        };
+        out.push(case(
+            "decompose_tests.rs::orient_tries_every_bond",
+            Truth,
+            s,
+            vec![step(want)],
+        ));
+    }
+    {
+        let mut s = Scene::new();
+        let p = s.pt(0.0, 0.0);
+        let q = s.pt(20.0, 0.0);
+        let r = s.pt(10.0, 1.0);
+        s.add(C::Fix(p));
+        s.add(C::Coin(p, q));
+        s.add(C::DX(q, r, 5.0));
+        s.add(C::HPts(q, r));
+        let want = Want {
+            dof: Some(0),
+            at: vec![at_tol(q, 0.0, 0.0, 1e-9), at_tol(r, -5.0, 0.0, 1e-9)],
+            ..Want::default()
+        };
+        out.push(case(
+            "decompose_tests.rs::signs_come_from_the_constrained_point_not_its_coincident_group",
+            Pin,
+            s,
+            vec![step(want)],
+        ));
+    }
+    {
+        let mut s = Scene::new();
+        let a = s.pt(0.0, 0.0);
+        let b = s.pt(40.0, 0.0);
+        let c = s.pt(20.0, -15.0);
+        let d = s.pt(20.0, 15.0);
+        s.add(C::Fix(a));
+        s.add(C::Fix(b));
+        s.add(C::Coin(c, d));
+        s.add(C::Dist(a, d, 25.0));
+        s.add(C::Dist(b, d, 25.0));
+        let want = Want {
+            dof: Some(0),
+            at: vec![at_tol(c, 20.0, 15.0, 1e-9), at_tol(d, 20.0, 15.0, 1e-9)],
+            ..Want::default()
+        };
+        out.push(case(
+            "decompose_tests.rs::triangle_turn_comes_from_the_constrained_point",
+            Pin,
+            s,
+            vec![step(want)],
+        ));
+    }
+    {
+        let mut s = Scene::new();
+        let f = s.pt(0.0, 0.0);
+        let e = s.pt(5.0, 0.0);
+        let g = s.pt(-40.0, 0.0);
+        let p = s.pt(-30.0, 10.0);
+        let q = s.pt(-20.0, 3.0);
+        s.add(C::Fix(f));
+        s.add(C::Fix(e));
+        s.add(C::Coin(f, g));
+        let pts = [(-40.0, 0.0), (-30.0, 10.0), (-20.0, 3.0)];
+        s.dists(&[g, p, q], &[(0, 1), (0, 2), (1, 2)], &pts);
+        s.add(C::HPts(e, q));
+        let radius = 409.0f64.sqrt();
+        let want = Want {
+            dof: Some(0),
+            at: vec![at_tol(q, radius, 0.0, 1e-9)],
+            ..Want::default()
+        };
+        out.push(case(
+            "decompose_tests.rs::hinge_side_comes_from_the_constrained_pivot",
+            Pin,
+            s,
+            vec![step(want)],
+        ));
+    }
+    {
+        let mut s = Scene::new();
+        let a = s.pt(0.0, 0.0);
+        let b = s.pt(40.0, 0.0);
+        let c = s.pt(20.0, 10.0);
+        let c2 = s.pt(21.0, 11.0);
+        s.add(C::Fix(a));
+        s.add(C::Fix(b));
+        s.add(C::Dist(c, c2, 0.0));
+        s.add(C::Dist(a, c, 25.0));
+        s.add(C::Dist(b, c2, 25.0));
+        let want = Want {
+            dof: Some(0),
+            at: vec![at_tol(c, 20.0, 15.0, 1e-9), at_tol(c2, 20.0, 15.0, 1e-9)],
+            ..Want::default()
+        };
+        out.push(case(
+            "decompose_tests.rs::zero_distance_joins_points",
+            Truth,
+            s,
+            vec![step(want)],
+        ));
+    }
+    {
+        let mut s = Scene::new();
+        let a = s.pt(0.0, 0.0);
+        let b = s.pt(40.0, 0.0);
+        let c = s.pt(20.0, 10.0);
+        let c2 = s.pt(21.0, 11.0);
+        s.add(C::Fix(a));
+        s.add(C::Fix(b));
+        s.add(C::Coin(c, c2));
+        s.add(C::Dist(a, c, 25.0));
+        let id = s.add(C::Dist(b, c2, 25.0));
+        let want1 = Want {
+            dof: Some(0),
+            at: vec![at_tol(c, 20.0, 15.0, 1e-9), at_tol(c2, 20.0, 15.0, 1e-9)],
+            ..Want::default()
+        };
+        out.push(case(
+            "decompose_tests.rs::coincident_points_and_unreachable_triangles",
+            Truth,
+            s,
+            vec![
+                step(want1),
+                Step {
+                    edit: vec![(id, 5.0)],
+                    want: Want {
+                        fails: true,
+                        ..Want::default()
+                    },
+                    ..Step::default()
+                },
+            ],
+        ));
+    }
+
+    // continuation_tests.rs -----------------------------------------------------------
+    {
+        let mut s = Scene::new();
+        let o = s.pt(0.0, 0.0);
+        let p = s.pt(-10.0, -5.0);
+        s.add(C::Fix(o));
+        let dx = s.add(C::DX(o, p, 10.0));
+        let dy = s.add(C::DY(o, p, 5.0));
+        let mut steps = vec![step(want_ok(0))];
+        for (c, value, want) in [
+            (dy, 0.0, (-10.0, 0.0)),
+            (dy, 5.0, (-10.0, -5.0)),
+            (dx, 0.0, (0.0, -5.0)),
+            (dx, 4.0, (-4.0, -5.0)),
+        ] {
+            steps.push(Step {
+                edit: vec![(c, value)],
+                want: Want {
+                    dof: Some(0),
+                    at: vec![at_tol(p, want.0, want.1, 1e-6)],
+                    ..Want::default()
+                },
+                ..Step::default()
+            });
+        }
+        out.push(case(
+            "continuation_tests.rs::an_axis_distance_edited_through_zero_keeps_its_side",
+            Pin,
+            s,
+            steps,
+        ));
+    }
+    for vertical in [true, false] {
+        let mut s = Scene::new();
+        let o = s.pt(0.0, 0.0);
+        let p = if vertical {
+            s.pt(0.0, -5.0)
+        } else {
+            s.pt(-5.0, 0.0)
+        };
+        s.add(C::Fix(o));
+        s.add(if vertical {
+            C::VPts(o, p)
+        } else {
+            C::HPts(o, p)
+        });
+        let d = s.add(C::Dist(o, p, 5.0));
+        let far = if vertical { (0.0, -5.0) } else { (-5.0, 0.0) };
+        out.push(case(
+            &format!("continuation_tests.rs::an_aligned_point_distance_edited_through_zero_keeps_its_side#vertical={vertical}"),
+            Pin,
+            s,
+            vec![
+                step(want_ok(0)),
+                Step {
+                    edit: vec![(d, 0.0)],
+                    want: Want {
+                        at: vec![at_tol(p, 0.0, 0.0, 1e-6)],
+                        ..Want::default()
+                    },
+                    ..Step::default()
+                },
+                Step {
+                    edit: vec![(d, 5.0)],
+                    want: Want {
+                        at: vec![at_tol(p, far.0, far.1, 1e-6)],
+                        ..Want::default()
+                    },
+                    ..Step::default()
+                },
+            ],
+        ));
+    }
+
+    // construct_rounds_tests.rs -------------------------------------------------------
+    {
+        let (o, u) = ((5.0f64, -3.0f64), (0.4f64.cos(), 0.4f64.sin()));
+        let mut s = Scene::new();
+        let p = s.pt(o.0, o.1);
+        let z = s.pt(o.0 + u.0 * 12.0, o.1 + u.1 * 12.0);
+        s.add(C::Fix(p));
+        s.add(C::Fix(z));
+        s.add(C::Dist(p, z, 12.0));
+        let mut at_all = Vec::new();
+        for j in 0..40 {
+            let d = 20.0 + 3.0 * j as f64;
+            let q = s.pt(o.0 + u.0 * d + 0.5, o.1 + u.1 * d - 0.4);
+            let l = s.line(p, q);
+            s.add(C::Dist(p, q, d));
+            s.add(C::OnLine(z, l));
+            at_all.push(at_tol(q, o.0 + u.0 * d, o.1 + u.1 * d, 1e-9));
+        }
+        let want = Want {
+            dof: Some(0),
+            at: at_all,
+            ..Want::default()
+        };
+        out.push(case(
+            "construct_rounds_tests.rs::long_growth_chains_are_not_starved",
+            Truth,
+            s,
+            vec![step(want)],
+        ));
+    }
+
+    // least_motion_tests.rs -----------------------------------------------------------
+    {
+        let mut s = Scene::new();
+        let (c, sides) = s.rect([(0.0, 0.0), (40.0, 0.0), (40.0, 30.0), (0.0, 30.0)]);
+        let bottom = s.pt(20.0, 0.0);
+        let top = s.pt(20.0, 30.0);
+        s.line(bottom, top);
+        s.add(C::OnLine(bottom, sides[0]));
+        s.add(C::OnLine(top, sides[2]));
+        let want = Want {
+            at: vec![
+                at_tol(top, 20.0, 30.0, 0.6),
+                at_tol(c[2], 40.0, 30.0, 0.3),
+                at_tol(c[1], 40.0, 0.0, 1e-6),
+                at_tol(bottom, 20.0, 0.0, 1e-6),
+            ],
+            ..Want::default()
+        };
+        let mut cs = case(
+            "least_motion_tests.rs::a_point_held_on_a_line_slides_instead_of_swinging_the_line",
+            Pin,
+            s,
+            vec![Step {
+                hold: vec![(c[3], 1.0, 31.0)],
+                want,
+                ..Step::default()
+            }],
+        );
+        cs.least = true;
+        out.push(cs);
+    }
+    {
+        let mut s = Scene::new();
+        let (c, sides) = s.rect([(0.0, 0.0), (40.0, 0.0), (40.0, 30.0), (0.0, 30.0)]);
+        let bottom = s.pt(20.0, 0.0);
+        let top = s.pt(20.0, 30.0);
+        s.line(bottom, top);
+        s.add(C::OnLine(bottom, sides[0]));
+        s.add(C::OnLine(top, sides[2]));
+        let steps = (1..=10)
+            .map(|k| Step {
+                hold: vec![(c[2], 40.0, 30.0 - k as f64)],
+                want: if k == 10 {
+                    Want {
+                        at: vec![at_tol(c[3], 0.0, 30.0, 0.1)],
+                        ..Want::default()
+                    }
+                } else {
+                    Want::default()
+                },
+                ..Step::default()
+            })
+            .collect();
+        let mut cs = case(
+            "least_motion_tests.rs::the_far_corner_stays_when_the_side_a_point_is_held_on_turns",
+            Pin,
+            s,
+            steps,
+        );
+        cs.least = true;
+        out.push(cs);
+    }
+    round_cases(&mut out);
+    out
+}
+
+/// Circumcentre of three points.
+fn circumcentre(a: (f64, f64), t: (f64, f64), b: (f64, f64)) -> (f64, f64) {
+    let d = 2.0 * (a.0 * (t.1 - b.1) + t.0 * (b.1 - a.1) + b.0 * (a.1 - t.1));
+    let sq = |p: (f64, f64)| p.0 * p.0 + p.1 * p.1;
+    let (a2, t2, b2) = (sq(a), sq(t), sq(b));
+    (
+        (a2 * (t.1 - b.1) + t2 * (b.1 - a.1) + b2 * (a.1 - t.1)) / d,
+        (a2 * (b.0 - t.0) + t2 * (a.0 - b.0) + b2 * (t.0 - a.0)) / d,
+    )
+}
+
+/// `coincident_tangent_tests.rs`'s joint: the line (0,0)-(10,0) and the arc through (10,0),
+/// (15,5), (10,10), each coordinate moved by `j`, the line's end tied to the arc's start
+/// (unless `tie` is off) and the two tangent. Returns the scene, the line, the circle, the
+/// line's end, the arc's start and the arc's centre.
+fn joint(j: [f64; 10], tie: bool) -> (Scene, usize, usize, usize, usize, usize) {
+    let mut s = Scene::new();
+    let (l0, l1) = (s.pt(j[0], j[1]), s.pt(10.0 + j[2], j[3]));
+    let line = s.line(l0, l1);
+    let (a, t, b) = (
+        (10.0 + j[4], j[5]),
+        (15.0 + j[6], 5.0 + j[7]),
+        (10.0 + j[8], 10.0 + j[9]),
+    );
+    let cc = circumcentre(a, t, b);
+    let c = s.pt(cc.0, cc.1);
+    let (pa, pb) = (s.pt(a.0, a.1), s.pt(b.0, b.1));
+    let k = s.arc(c, pa, pb);
+    if tie {
+        s.add(C::Coin(l1, pa));
+    }
+    s.add(C::TanLineCirc(line, k));
+    (s, line, k, l1, pa, c)
+}
+
+/// The sketch-circle tests (SK10 slice 1, research 79 §41): circles and arcs with a radius,
+/// tangency, radius, equal and concentric.
+#[allow(clippy::too_many_lines)]
+fn round_cases(out: &mut Vec<Case>) {
+    use Basis::{Pin, Truth};
+    const F: &str = "coincident_tangent_tests.rs::";
+    let tight = |dof: usize| Want {
+        dof: Some(dof),
+        redundant: Some(0),
+        met: Some(1e-8),
+        ..Want::default()
+    };
+    // The pin states a tangency error under 1e-8 mm and 6 degrees of freedom from every start.
+    let mut rng = Lcg(12345);
+    for (i, amp) in [
+        0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let j: [f64; 10] = std::array::from_fn(|_| rng.range(-amp, amp));
+        let (s, ..) = joint(j, true);
+        out.push(case(
+            &format!("{F}coincident_tangent_holds_in_the_stored_points#{i}"),
+            Truth,
+            s,
+            vec![step(tight(6))],
+        ));
+    }
+    let rough = [
+        0.03, -0.04, 0.02, 0.05, -0.05, 0.04, 0.04, -0.03, -0.02, 0.05,
+    ];
+    for (name, j) in [("exact", [0.0; 10]), ("rough", rough)] {
+        let (s, ..) = joint(j, true);
+        out.push(case(
+            &format!("{F}coincident_tangent_dof_does_not_depend_on_the_start#{name}"),
+            Truth,
+            s,
+            vec![step(tight(6))],
+        ));
+    }
+    {
+        let (mut s, _, _, end, start, _) = joint(rough, false);
+        let mid = s.pt(10.0, 0.0);
+        s.add(C::Coin(end, mid));
+        s.add(C::Coin(mid, start));
+        out.push(case(
+            &format!("{F}a_coincident_chain_still_finds_the_touch_point"),
+            Truth,
+            s,
+            vec![step(Want {
+                met: Some(1e-8),
+                ..Want::default()
+            })],
+        ));
+    }
+    {
+        let (mut s, line, ..) = joint([0.0; 10], true);
+        s.add(C::Len(line, 10.0));
+        s.add(C::Len(line, 10.0));
+        out.push(case(
+            &format!("{F}a_duplicate_dimension_beside_the_tangent_joint_is_still_redundant"),
+            Pin,
+            s,
+            vec![step(Want {
+                dof: Some(5),
+                redundant: Some(1),
+                ..Want::default()
+            })],
+        ));
+    }
+    {
+        let (mut s, line, ..) = joint([0.0; 10], true);
+        s.add(C::Len(line, 10.0));
+        s.add(C::Len(line, 12.0));
+        out.push(case(
+            &format!("{F}conflicting_dimensions_beside_the_tangent_joint_still_fail"),
+            Truth,
+            s,
+            vec![step(Want {
+                fails: true,
+                ..Want::default()
+            })],
+        ));
+    }
+    {
+        // The line through the centre while tangent: only a radius of 0 holds.
+        let (mut s, line, _, _, _, c) = joint(rough, true);
+        s.add(C::OnLine(c, line));
+        out.push(case(
+            &format!("{F}a_tangent_to_a_collapsed_round_curve_fails"),
+            Truth,
+            s,
+            vec![step(Want {
+                fails: true,
+                ..Want::default()
+            })],
+        ));
+    }
+    // A line at y = 5 and a circle of radius 5 at the origin; the contact a free point tied to
+    // the line's end (4 freedoms) or held on the line (5).
+    let mut rng = Lcg(2024);
+    for tied in [true, false] {
+        for amp in [0.0, 0.01, 0.05, 0.5, 1.0] {
+            let j: [f64; 8] = std::array::from_fn(|_| {
+                if amp == 0.0 {
+                    0.0
+                } else {
+                    rng.range(-amp, amp)
+                }
+            });
+            let mut s = Scene::new();
+            let a = s.pt(-8.0 + j[0], 5.0 + j[1]);
+            let b = s.pt(if tied { 0.0 } else { 8.0 } + j[2], 5.0 + j[3]);
+            let line = s.line(a, b);
+            let c = s.pt(j[4], j[5]);
+            let k = s.circle(c, 5.0);
+            let p = s.pt(j[6], 5.0 + j[7]);
+            s.add(if tied {
+                C::Coin(p, b)
+            } else {
+                C::OnLine(p, line)
+            });
+            s.add(C::OnCirc(p, k));
+            s.add(C::TanLineCirc(line, k));
+            s.add(C::Rad(k, 5.0));
+            out.push(case(
+                &format!(
+                    "{F}a_free_point_contact_is_tangent_and_counted_the_same_from_every_start#tied={tied},amp={amp}"
+                ),
+                Truth,
+                s,
+                vec![step(tight(if tied { 4 } else { 5 }))],
+            ));
+        }
+    }
+    let mut rng = Lcg(5);
+    for amp in [0.0, 0.05, 0.5] {
+        let j: [f64; 6] = std::array::from_fn(|_| {
+            if amp == 0.0 {
+                0.0
+            } else {
+                rng.range(-amp, amp)
+            }
+        });
+        let mut s = Scene::new();
+        let (a, b) = (s.pt(-8.0 + j[0], 5.0 + j[1]), s.pt(8.0 + j[2], 5.0 + j[3]));
+        let l = s.line(a, b);
+        let c = s.pt(j[4], j[5]);
+        let k = s.circle(c, 5.0);
+        let m = s.pt(0.0, 5.0);
+        s.add(C::Mid(m, l));
+        s.add(C::OnCirc(m, k));
+        s.add(C::TanLineCirc(l, k));
+        out.push(case(
+            &format!(
+                "{F}a_midpoint_contact_is_tangent_and_counted_the_same_from_every_start#amp={amp}"
+            ),
+            Truth,
+            s,
+            vec![step(tight(5))],
+        ));
+    }
+
+    // construct_rounds_tests.rs: P, Q, R from distances to fixed O1, O2, a fourth point (the
+    // midpoint of P R, or the centre of a radius-6 circle tangent to P R on Q's side, 25 from Q)
+    // tied to O2; every point at its truth.
+    for tangent in [false, true] {
+        let truth = [
+            (0.0, 0.0),
+            (60.0, 0.0),
+            (10.0, 30.0),
+            (45.0, 35.0),
+            (25.0, 55.0),
+        ];
+        let dist = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1);
+        let mut s = Scene::new();
+        let ids: Vec<usize> = truth
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let o = if i < 2 { 0.0 } else { i as f64 };
+                s.pt(t.0 + 0.7 * o, t.1 - 0.4 * o)
+            })
+            .collect();
+        let [o1, o2, p, q, r] = [ids[0], ids[1], ids[2], ids[3], ids[4]];
+        s.add(C::Fix(o1));
+        s.add(C::Fix(o2));
+        let pr = s.line(p, r);
+        for (a, b, ta, tb) in [(p, q, 2, 3), (q, r, 3, 4), (o1, p, 0, 2), (o1, r, 0, 4)] {
+            s.add(C::Dist(a, b, dist(truth[ta], truth[tb])));
+        }
+        s.add(C::Dist(p, r, dist(truth[2], truth[4])));
+        if tangent {
+            let (a, b) = (truth[2], truth[4]);
+            let len = dist(a, b);
+            let d = ((b.0 - a.0) / len, (b.1 - a.1) / len);
+            let side = (d.0 * (truth[3].1 - a.1) - d.1 * (truth[3].0 - a.0)).signum();
+            let n = (-d.1 * side, d.0 * side);
+            let foot = (a.0 + 6.0 * (d.0 + n.0), a.1 + 6.0 * (d.1 + n.1));
+            let rel = (foot.0 - truth[3].0, foot.1 - truth[3].1);
+            let cross = rel.0 * d.1 - rel.1 * d.0;
+            let t = -(rel.0 * d.0 + rel.1 * d.1) + (625.0 - cross * cross).sqrt();
+            let k_at = (foot.0 + d.0 * t, foot.1 + d.1 * t);
+            let c = s.pt(k_at.0 + 0.5, k_at.1 + 0.3);
+            let k = s.circle(c, 6.0);
+            s.add(C::Rad(k, 6.0));
+            s.add(C::TanLineCirc(pr, k));
+            s.add(C::Dist(q, c, 25.0));
+            s.add(C::Dist(o2, c, dist(truth[1], k_at)));
+        } else {
+            let m = s.pt(17.5 + 0.4, 42.5 + 0.2);
+            s.add(C::Mid(m, pr));
+            s.add(C::Dist(o2, m, dist(truth[1], (17.5, 42.5))));
+        }
+        let want = Want {
+            dof: Some(0),
+            at: [(p, 2), (q, 3), (r, 4)]
+                .into_iter()
+                .map(|(i, t)| at_tol(i, truth[t].0, truth[t].1, 1e-9))
+                .collect(),
+            ..Want::default()
+        };
+        out.push(case(
+            &format!(
+                "construct_rounds_tests.rs::decomposition_grows_clusters_through_lines_and_tangency#tangent={tangent}"
+            ),
+            Truth,
+            s,
+            vec![step(want)],
+        ));
+    }
+
+    // construct_tests.rs: the pin carries an arc's free ends with its constructed centre.
+    {
+        let mut s = Scene::new();
+        let c = s.pt(1.0, 1.0);
+        let (a, b) = (s.pt(1.0, 7.0), s.pt(1.0, -5.0));
+        s.arc(c, a, b);
+        s.add(C::Coin(c, 0));
+        out.push(case(
+            "construct_tests.rs::an_arc_follows_its_constructed_centre",
+            Pin,
+            s,
+            vec![step(Want {
+                at: vec![
+                    at_tol(c, 0.0, 0.0, 1e-9),
+                    at_tol(a, 0.0, 6.0, 1e-9),
+                    at_tol(b, 0.0, -6.0, 1e-9),
+                ],
+                ..Want::default()
+            })],
+        ));
+    }
+
+    // line_circle_tests.rs: a circle tangent inside an angle stays inside it when an edit moves
+    // the angle's far end.
+    {
+        let mut s = Scene::new();
+        let bl = s.pt(0.0, 0.0);
+        let tl = s.pt(0.0, 200.0);
+        let tm = s.pt(35.0, 200.0);
+        let br = s.pt(71.24, 0.0);
+        s.line(bl, tl);
+        s.line(tl, tm);
+        let diagonal = s.line(tm, br);
+        let bottom = s.line(bl, br);
+        s.add(C::Fix(bl));
+        s.add(C::VPts(bl, tl));
+        s.add(C::HPts(tl, tm));
+        s.add(C::HPts(bl, br));
+        s.add(C::Dist(bl, tl, 200.0));
+        let centre = s.pt(59.27, 10.0);
+        let k = s.circle(centre, 10.0);
+        s.add(C::Rad(k, 10.0));
+        s.add(C::TanLineCirc(bottom, k));
+        s.add(C::TanLineCirc(diagonal, k));
+        let keep = Want {
+            keep: vec![(tm, br, centre)],
+            ..Want::default()
+        };
+        let mut cs = case(
+            "line_circle_tests.rs::adding_a_length_dimension_keeps_a_tangent_circle_inside_the_angle",
+            Pin,
+            s,
+            vec![
+                step(keep.clone()),
+                Step {
+                    add: vec![C::Dist(bl, br, 60.0)],
+                    want: keep,
+                    ..Step::default()
+                },
+            ],
+        );
+        cs.least = true;
+        out.push(cs);
+    }
+
+    // tests.rs ----------------------------------------------------------------------------
+    {
+        let mut s = Scene::new();
+        let c1 = s.circle(0, 5.0);
+        let p2 = s.pt(12.0, 1.0);
+        let c2 = s.circle(p2, 3.0);
+        let p3 = s.pt(3.0, 3.0);
+        let c3 = s.circle(p3, 2.0);
+        s.add(C::Rad(c1, 10.0));
+        s.add(C::EqR(c1, c2));
+        s.add(C::TanCircles(c1, c2));
+        out.push(case(
+            "tests.rs::circles_tangent_equal_concentric",
+            Truth,
+            s,
+            vec![
+                step(Want::default()),
+                Step {
+                    add: vec![C::Conc(c3, c2)],
+                    ..Step::default()
+                },
+            ],
+        ));
+    }
+    {
+        let mut s = Scene::new();
+        let (la, lb) = (s.pt(-5.0, 0.0), s.pt(5.0, 0.0));
+        let l = s.line(la, lb);
+        let p = s.pt(1.0, 1.0);
+        s.add(C::Mid(p, l));
+        let (c, a, b) = (s.pt(0.0, 0.0), s.pt(4.0, 0.0), s.pt(0.0, 4.0));
+        let k = s.arc(c, a, b);
+        s.add(C::Rad(k, 6.0));
+        let q = s.pt(3.0, 3.0);
+        s.add(C::OnCirc(q, k));
+        let (s1, s2) = (s.pt(-2.0, 1.0), s.pt(3.0, -1.5));
+        let (xa, xb) = (s.pt(0.0, -10.0), s.pt(0.0, 10.0));
+        let axis = s.line(xa, xb);
+        s.add(C::Ver(axis));
+        s.add(C::Sym(s1, s2, axis));
+        out.push(case(
+            "tests.rs::midpoint_symmetry_point_on_curve_arc",
+            Truth,
+            s,
+            vec![step(Want::default())],
+        ));
+    }
+}
+
+/// `a_cluster_pinned_at_one_point_turns_about_it`: a rigid triangle with its first vertex
+/// jumped and held; the pin keeps the triangle's turn and moves it with the pin.
+fn cluster_pinned_row() -> Row {
+    let mut rng = Lcg(41);
+    let (mut solved, mut kept_turn, mut moved_with) = (0, 0, 0);
+    let runs = 200;
+    for _ in 0..runs {
+        let pin = (rng.range(-50.0, 50.0), rng.range(-50.0, 50.0));
+        let turn_angle = rng.range(0.0, std::f64::consts::TAU);
+        let u = (turn_angle.cos(), turn_angle.sin());
+        let sg = rng.sign();
+        let n = (-u.1 * sg, u.0 * sg);
+        let h = (4.0f64 - 1.95 * 1.95).sqrt();
+        let pts = [
+            pin,
+            (pin.0 + u.0 * 3.9, pin.1 + u.1 * 3.9),
+            (pin.0 + u.0 * 1.95 + n.0 * h, pin.1 + u.1 * 1.95 + n.1 * h),
+        ];
+        let mut s = Scene::new();
+        let ids: Vec<usize> = pts.iter().map(|p| s.pt(p.0, p.1)).collect();
+        for (p, q, value) in [(0, 1, 3.9), (1, 2, 2.0), (2, 0, 2.0)] {
+            s.add(C::Dist(ids[p], ids[q], value));
+        }
+        let jump = rng.range(0.0, std::f64::consts::TAU);
+        let r = rng.range(5.0, 40.0);
+        let to = (pin.0 + jump.cos() * r, pin.1 + jump.sin() * r);
+        let before: Vec<f64> = s.pts.iter().flat_map(|&(x, y)| [x, y]).collect();
+        let mut vals = before.clone();
+        vals[2 * ids[0]] = to.0;
+        vals[2 * ids[0] + 1] = to.1;
+        let mut signs = Vec::new();
+        let Ok(b) = build(&s, &mut signs, &before, &[ids[0]]) else {
+            continue;
+        };
+        if let Got::Solved { values, dof, .. } = scx_solve(&b, &vals, false, &Stop::new()) {
+            if dof == 1 {
+                solved += 1;
+            }
+            if turn(&values, ids[0], ids[1], ids[2]) == turn(&before, ids[0], ids[1], ids[2]) {
+                kept_turn += 1;
+            }
+            let translated = (1..3).all(|i| {
+                let was = (
+                    before[2 * ids[i]] - before[2 * ids[0]],
+                    before[2 * ids[i] + 1] - before[2 * ids[0] + 1],
+                );
+                let now = (values[2 * ids[i]] - to.0, values[2 * ids[i] + 1] - to.1);
+                (was.0 - now.0).hypot(was.1 - now.1) < 1e-9
+            });
+            if translated {
+                moved_with += 1;
+            }
+        }
+    }
+    let key = "decompose_tests.rs::a_cluster_pinned_at_one_point_turns_about_it".to_string();
+    if solved == runs && kept_turn == runs && moved_with == runs {
+        Row {
+            key,
+            outcome: "match-pin",
+            detail: format!("{runs} jumps: solved, turn kept, moved with the pin"),
+        }
+    } else {
+        Row {
+            key,
+            outcome: "differs",
+            detail: format!(
+                "of {runs} jumps: dof 1 in {solved}, turn kept in {kept_turn}, moved with the pin (not turned) in {moved_with}"
+            ),
+        }
+    }
+}
+
+fn rows() -> Vec<Row> {
+    let mut rows: Vec<Row> = cases().iter().map(run_case).collect();
+    rows.push(cluster_pinned_row());
+    for l in LISTED.lines() {
+        let l = l.trim();
+        if l.is_empty() || l.starts_with('#') {
+            continue;
+        }
+        let mut it = l.splitn(3, '|');
+        let key = it.next().unwrap_or_default().to_string();
+        let class = it.next().unwrap_or_default();
+        let reason = it.next().unwrap_or_default().to_string();
+        let outcome = match class {
+            "unsupported" => "unsupported",
+            "pending" => "pending",
+            _ => "skipped-D",
+        };
+        rows.push(Row {
+            key,
+            outcome,
+            detail: reason,
+        });
+    }
+    rows.sort_by(|a, b| a.key.cmp(&b.key));
+    rows
+}
+
+fn render(rows: &[Row]) -> String {
+    let mut out = String::new();
+    for r in rows {
+        let _ = writeln!(out, "{} {} {}", r.key, r.outcome, r.detail);
+    }
+    let mut tally: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for r in rows {
+        *tally.entry(r.outcome).or_default() += 1;
+    }
+    let _ = write!(out, "# totals {}", rows.len());
+    for (k, v) in tally {
+        let _ = write!(out, ", {k} {v}");
+    }
+    out.push('\n');
+    out
+}
+
+/// The replay: the committed count file is the record; a line that changes fails the test
+/// (bless with `SCX_BLESS_SKETCH_REPLAY=1` after reading the change).
+#[test]
+fn sketch_replay() {
+    let rows = rows();
+    let now = render(&rows);
+    eprintln!("{}", now.lines().last().unwrap_or_default());
+    if std::env::var_os(BLESS).is_some() {
+        std::fs::write(COUNT_FILE, &now).unwrap();
+        return;
+    }
+    let mut fails = Vec::new();
+    let was: std::collections::BTreeMap<&str, &str> =
+        COUNT.lines().filter_map(|l| l.split_once(' ')).collect();
+    for l in now.lines() {
+        if let Some((k, rest)) = l.split_once(' ')
+            && was.get(k) != Some(&rest)
+        {
+            fails.push(format!(
+                "{k}: now `{rest}`, recorded `{}`",
+                was.get(k).copied().unwrap_or("-")
+            ));
+        }
+    }
+    for k in was.keys() {
+        if !now
+            .lines()
+            .any(|l| l.split_once(' ').is_some_and(|(n, _)| n == *k))
+        {
+            fails.push(format!("{k}: recorded, not produced"));
+        }
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
+
+/// The replay is deterministic: two runs give the same text.
+#[test]
+fn sketch_replay_is_deterministic() {
+    assert_eq!(render(&rows()), render(&rows()));
+}
