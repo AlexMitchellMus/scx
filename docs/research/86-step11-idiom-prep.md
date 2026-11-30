@@ -3301,6 +3301,54 @@ vertex merge within tolerance; Tarjan's union-find with path compression.
   decision on the same entities, against R22.
 - Angular tolerance is still absent from `Model`.
 
+## FE6c as built (11-30)
+
+Branch `fe6c`, in `scx-features` (own module `toothed`; new edge to scx-teeth, below it in layers.txt).
+
+**Built.** `gear(&Gear { teeth: Teeth::{External(&RackCut), Internal(&InternalGear)}, fill, frame, width, within }, cx)`
+returning `ToothedBody { body: Featured<NoItems>, bound, teeth, segments }`. **Unified with FE4 (after merging
+FE4):** FE4 also landed a public `spline_body(&Spline, cx)` over TE8's numbers; FE6c's own outline-level
+`spline_body`/`SplineBody` were removed, so there is one public spline-body name and signature (FE4's). The
+shared piece is the crate-private `toothed::solid(outline, Fill, frame, [width, within], cx)`: FE4's
+`spline_body` builds its shaft (`Fill::Within`) and hub (`Fill::Around`) through it and `gear` through
+`toothed`, which adds the size checks, the `CurvedPieces` refusal and the contract. FE4's cut path keeps its
+own `loop_of`/`region`/`tool` (its tool is a ring, not a body). One construction: `scx_teeth::section::outline_loop`
+(every tooth turned by the exact turn), a `Region` with the `Fill` (`Within { bore }`: the loop, a bore as a hole;
+`Around { outer }`: a circle with the loop as its hole), `scx_make::extrude` from 0 to `width`, then `exit` with
+`Contacts::Refused`. Typed `ToothedCause`: `Size { what: Measure, value }` (Params), `CurvedPieces { count }`
+(Unsupported, Params), `Teeth`, `View`, `Make`. `gear` has no pin source.
+
+**Decisions (proposed rulings).**
+1. *Fill is independent of the outline.* For: the outline says which way the teeth point, not which side is
+   material (a hub's outline filled `Within` is the broach plug; an external outline `Around` is a shaft-shaped
+   hole). Against: a caller can pass a mismatched pair; the planar layer refuses a bore or rim that meets the
+   outline (`Make`). Accepted.
+2. *Involute outlines are refused, not approximated.* `scx_make::extrude` makes lines, arcs and circles only; the
+   involute flank and root fillet are cubic spans of `Piece::draw`. On the coordinator's note (MK18 is adding
+   curved walls) the body is refused as `CurvedPieces` before anything is drawn. For: no tapers or chord
+   approximations. Against: gears are not buildable until MK18. A working cubic-wall extrusion was built and
+   measured here (a Bezier rim edge per span, a wall on `Surface::Procedural` extrusion, line pcurves in the unit
+   square; closed-form areas by Green's integral matched) and then removed, so MK18 owns the one implementation.
+3. *No `Params` record.* The outline is not a plain record; as for FE6a's profile features, a record needs the
+   outline's own record first.
+
+**Sources.** 79 §5 (TE3, TE4, TE9) and the `scx_teeth` API; 86 FE4/FE6a as built; no other kernel read.
+
+**Truths and tests** (4 unit tests in `src/toothed.rs` through `toothed`, which FE4's body shares via `solid`, and 1 integration test in `tests/toothed.rs`; FE4's own tests pass unchanged). Straight spline with root rounds and round tips, plain and
+tilted frames, with and without a bore: volume = (exact Green area - bore) x width to the mass error; faces =
+`2 + teeth x segments (+1)`, so the teeth are read back from the faces, planes and cylinders counted by the
+outline's lines and arcs. A serration filled `Within`, and a straight hub filled `Around` a rim (`pi R^2` less the
+opening). Refusals by cause and stage (width, aim, bore, rim sizes; a bore or rim meeting the outline). Involute
+external and internal gears refused as `CurvedPieces` with the tooth's curve count. Every result the same twice.
+
+**Work.** No existing path changes. New: a 6-tooth straight spline body 0.15 s in the test run (debug-optimised).
+
+**Open.** Involute gear and spline bodies **wait on MK18**: when `extrude` takes cubic spans, remove the
+`CurvedPieces` check and add the involute truth (volume against a polygon of `Outline::points` within the two
+bounds; tooth count from faces; internal gear around a rim); a first try showed two runs of the same involute body
+not `same_content`, to be checked with MK18's walls. Helical gears (a sweep of the outline) and a `Params`
+record.
+
 ## CD3 as built (11-30)
 
 `scx_cadir::write(&Brep, cx) -> Result<Written, WriteError>`: a body into the neutral `Model`, in

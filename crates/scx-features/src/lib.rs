@@ -6,7 +6,7 @@
 //! extension where they first meet other bodies; [`hole`], [`pocket`] and [`extrude_cut`]
 //! (`FE6a`) subtract a revolved or extruded tool in one Boolean; [`extrude_to_next`] (`FE6a`) extrudes
 //! a profile up to the first solid in its way; [`pattern`] (`FE6b`) lays out copies of a cut
-//! or boss and makes them in one n-ary Boolean.
+//! or boss and makes them in one n-ary Boolean; [`gear`] (`FE6c`) extrudes a wheel's outline.
 //!
 //! - [`Featured`] is what a feature returns: the body as [`scx_check::Proved`], what changed,
 //!   and the report. A feature builds one only through [`exit`], which runs
@@ -37,6 +37,7 @@ mod shaft_spline;
 mod side;
 mod spline_record;
 mod to_next;
+mod toothed;
 
 pub use cut::{CutCause, Order, Quantity};
 pub use error::{Cause, Caused, FeatureError, Stage, StepName};
@@ -55,3 +56,4 @@ pub use shaft_spline::{
 pub use side::{DEPTH, Side, TOUCH, Work, side};
 pub use spline_record::{PIN_DEDENDUM, Spline, pin_record};
 pub use to_next::{Reach, Start, ToNext, ToNextCause, to_next};
+pub use toothed::{Fill, Gear, Measure, Teeth, ToothedBody, ToothedCause, gear};
