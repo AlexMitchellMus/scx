@@ -755,6 +755,75 @@ mod tests {
         }
     }
 
+    /// A closed cubic: a hexagon of control points, the first repeated as the last, so the
+    /// curve leaves and returns to one point with a corner of its own there.
+    fn closed_cubic() -> Curve {
+        let k = vec![0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0, 4.0, 4.0];
+        let p = vec![
+            [10.0, 0.0, 0.0],
+            [5.0, 8.0, 1.0],
+            [-5.0, 8.0, 0.0],
+            [-10.0, 0.0, -1.0],
+            [-5.0, -8.0, 0.0],
+            [5.0, -8.0, 2.0],
+            [10.0, 0.0, 0.0],
+        ];
+        Curve::Nurbs(Arc::new(
+            NurbsCurve::new(KnotVector::new(3, k).unwrap(), p, None).unwrap(),
+        ))
+    }
+
+    /// The pin's closed-spline tests (`a_closed_curve_starts_from_four_segments`, a closed
+    /// curve's points close on themselves and sag within tolerance across the seam), stated on
+    /// the exact curve: the polyline of a closed edge starts and ends on one point, however
+    /// coarse the chord it still has the segments of a polygon with area, and every segment,
+    /// the first and last at the seam among them, stays within the stated chord of its arc.
+    #[test]
+    fn a_closed_spline_holds_the_chord_across_its_seam() {
+        let curve = closed_cubic();
+        assert_eq!(curve.point(0.0), curve.point(4.0));
+        // A chord past the curve's size: the floor of three segments, a polygon with area.
+        let coarse = run(&curve, 0.0, 4.0, &need(100.0, 3)).unwrap();
+        assert!(coarse.segments() >= 3, "{} segments", coarse.segments());
+        for c in [0.5, 0.05, 0.005] {
+            let s = run(&curve, 0.0, 4.0, &need(c, 3)).unwrap();
+            assert!(s.chord().mm() <= c);
+            let poly = polyline(&curve, 0.0, 4.0, &s);
+            assert_eq!(poly.first(), poly.last(), "the polyline closes on itself");
+            let gap = sampled_gap(&curve, 0.0, 4.0, &s, 64);
+            assert!(gap <= s.chord().mm() * (1.0 + 1e-9), "c {c}: {gap}");
+            // Each of the interior knots is a sample, so no segment spans a corner of the
+            // parametrisation.
+            for k in [1.0, 2.0, 3.0] {
+                assert!(s.params().contains(&k), "knot {k} missing at {c}");
+            }
+        }
+    }
+
+    /// A spline whose control points lie on one line is that line: no chord, however fine,
+    /// asks for more segments than the floor, and every sample lies on the line (the pin
+    /// samples it as one chord; the floor here is two segments, a count, not a sag).
+    #[test]
+    fn a_straight_spline_needs_no_more_however_fine_the_chord() {
+        let k = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        let p = vec![[0.0; 3], [5.0, 0.0, 0.0], [10.0, 0.0, 0.0]];
+        let line = Curve::Nurbs(Arc::new(
+            NurbsCurve::new(KnotVector::new(2, k).unwrap(), p, None).unwrap(),
+        ));
+        let counts: Vec<usize> = [0.1, 1e-3, 1e-9]
+            .iter()
+            .map(|&c| {
+                let s = run(&line, 0.0, 1.0, &need(c, 2)).unwrap();
+                assert!(sampled_gap(&line, 0.0, 1.0, &s, 16) <= 1e-12, "chord {c}");
+                s.segments()
+            })
+            .collect();
+        assert!(
+            counts.windows(2).all(|w| w[0] == w[1]) && counts[0] <= 2,
+            "{counts:?}"
+        );
+    }
+
     #[test]
     fn a_stationary_nurbs_end_bounds_the_chord_but_not_a_turn() {
         // A cubic whose speed vanishes at its start: the chord's `M2` needs no speed, and the

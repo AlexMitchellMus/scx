@@ -1115,6 +1115,18 @@ mod tests {
         assert_eq!(tris.len(), 4);
     }
 
+    /// Coordinates far below the rest are exact input, not noise: a square whose corners sit
+    /// at `1e-300` and `-1e-310` triangulates into its two triangles with no point added (the
+    /// pin snaps such values to zero before it triangulates; the exact predicates need no snap).
+    #[test]
+    fn coordinates_that_underflow_are_exact() {
+        let pts = vec![p(1e-300, 0.0), p(1.0, -1e-310), p(1.0, 1.0), p(0.0, 1.0)];
+        let segs = vec![[0, 1], [1, 2], [2, 3], [3, 0]];
+        let tris = run(&pts, &segs).unwrap();
+        check(&pts, &segs, &tris, 2);
+        assert!((area(&pts, &tris) - 1.0).abs() < 1e-12);
+    }
+
     #[test]
     fn crossings_and_duplicates_are_refused() {
         let pts = vec![p(0.0, 0.0), p(2.0, 2.0), p(0.0, 2.0), p(2.0, 0.0)];
