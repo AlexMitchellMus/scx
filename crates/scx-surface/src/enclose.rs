@@ -256,14 +256,7 @@ fn patch_normal(
         Err(NurbsSurfaceError::Enclosure(EnclosureCause::WeightsNotPositive { .. }))
             if depth > 0 =>
         {
-            let [u, v] = uv;
-            let halves = if u.hi - u.lo >= v.hi - v.lo {
-                let m = u.mid();
-                [[Ivl::new(u.lo, m), v], [Ivl::new(m, u.hi), v]]
-            } else {
-                let m = v.mid();
-                [[u, Ivl::new(v.lo, m)], [u, Ivl::new(m, v.hi)]]
-            };
+            let halves = halves(n, span, uv);
             let a = patch_normal(n, span, halves[0], depth - 1)?;
             let b = patch_normal(n, span, halves[1], depth - 1)?;
             Some(vec_hull(a, b))
@@ -479,11 +472,7 @@ fn patch_along(
         | (_, Err(NurbsSurfaceError::Enclosure(EnclosureCause::WeightsNotPositive { .. })))
             if depth > 0 =>
         {
-            let halves = if u.hi - u.lo >= v.hi - v.lo {
-                [[Ivl::new(u.lo, mu), v], [Ivl::new(mu, u.hi), v]]
-            } else {
-                [[u, Ivl::new(v.lo, mv)], [u, Ivl::new(mv, v.hi)]]
-            };
+            let halves = halves(n, span, [u, v]);
             let a = patch_along(n, d, span, halves[0], depth - 1)?;
             let b = patch_along(n, d, span, halves[1], depth - 1)?;
             Some(a.hull(b))
@@ -708,6 +697,30 @@ fn knot_parts(k: &KnotVector, lo: f64, hi: f64) -> Option<Vec<(f64, f64, usize)>
         .collect()
 }
 
+/// `uv` cut in two across the side that is wider relative to its knot span, so a net whose
+/// spans differ in length (a spine parametrised over `-5..5` against a section over `0..1`)
+/// is split where its form is coarse, not where its parameter happens to run longer. Equal
+/// spans cut exactly as by raw width.
+fn halves(n: &NurbsSurface<3>, span: [usize; 2], uv: [Ivl; 2]) -> [[Ivl; 2]; 2] {
+    let width = |axis, s: usize| {
+        let k = n.knot_vector(axis).knots();
+        match (k.get(s), k.get(s + 1)) {
+            (Some(a), Some(b)) if b > a => b - a,
+            _ => 1.0,
+        }
+    };
+    let [u, v] = uv;
+    let ru = (u.hi - u.lo) / width(ParamAxis::U, span[0]);
+    let rv = (v.hi - v.lo) / width(ParamAxis::V, span[1]);
+    if ru >= rv {
+        let m = u.mid();
+        [[Ivl::new(u.lo, m), v], [Ivl::new(m, u.hi), v]]
+    } else {
+        let m = v.mid();
+        [[u, Ivl::new(v.lo, m)], [u, Ivl::new(m, v.hi)]]
+    }
+}
+
 /// The box of the piece on `span` over `uv`, bisected (the wider side first) where the
 /// form cannot prove its weights positive, `depth` times at most.
 fn patch(n: &NurbsSurface<3>, span: [usize; 2], uv: [Ivl; 2], depth: u32) -> Option<Extent3d> {
@@ -719,14 +732,7 @@ fn patch(n: &NurbsSurface<3>, span: [usize; 2], uv: [Ivl; 2], depth: u32) -> Opt
         Err(NurbsSurfaceError::Enclosure(EnclosureCause::WeightsNotPositive { .. }))
             if depth > 0 =>
         {
-            let [u, v] = uv;
-            let halves = if u.hi - u.lo >= v.hi - v.lo {
-                let m = u.mid();
-                [[Ivl::new(u.lo, m), v], [Ivl::new(m, u.hi), v]]
-            } else {
-                let m = v.mid();
-                [[u, Ivl::new(v.lo, m)], [u, Ivl::new(m, v.hi)]]
-            };
+            let halves = halves(n, span, uv);
             let a = patch(n, span, halves[0], depth - 1)?;
             let b = patch(n, span, halves[1], depth - 1)?;
             Some(a.union(b))

@@ -833,6 +833,7 @@ dependencies = [
  "scx-sheetmetal",
  "scx-ssi",
  "scx-surface",
+ "scx-taper",
  "scx-tess",
  "scx-testkit",
  "serde_json",
