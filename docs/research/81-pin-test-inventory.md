@@ -7538,6 +7538,14 @@ chamfers (`t_fillets`, 307 calls). These rows turn the pin's own tests into pari
 |---|---|---|---|---|
 | TP-resort | difftest | Triage the N rows whose area is now built (BL1, OF1, SK1, SP3, TA2, LO5 and the rest) by pin file, not by row: per file, D (internals the plan removes) or replayable (the test builds a body from stated inputs and checks its outcome or measures); list the replayable files with case counts, ranked by count, as input to PR rows | — | Sonnet |
 | PR1 | difftest | Replay the pin's Boolean op tests in scx the way `t_fillets` replays fillets: each case's operands and op, scx outcome (built and matching the pin's volume and area at 1e-6, refused by name, or differing) in a committed count file; differences triaged against truth where one exists (truth over pin) | — | Sonnet |
+| PR2 | difftest | Replay the pin's offset and shell tests (about 150 rows, 81 §58; `offset/tests.rs` first) like PR1 | TP-resort | Sonnet |
+| PR3 | difftest | Replay the pin's blend tests beyond `t_fillets` (about 800 rows, 81 §58; `tests/blend.rs`, `kernel/blend.rs`, `tangent_rollover`, `blend_bead_section`, `wr697_ball_corner` first) like PR1 | TP-resort | Sonnet |
+| PR4 | difftest | Replay the pin's sketch tests (about 330 rows): an adapter from the pin's constraint kinds to `scx_sketch::Constraint`, then solve, degrees of freedom and conflicts compared | TP-resort | Sonnet |
+| PR5 | difftest | Taper cases `t_taper` lacks (about 46 rows) | TP-resort | Sonnet |
+| PR6 | difftest | Defeature and fillet removal (about 57 rows) | TP-resort | Sonnet |
+| PR7 | difftest | STEP write and read round trips (about 100 rows) | TP-resort | Sonnet |
+| PR8 | difftest | `scx-planar` closed forms (cell_grid, line_family, prism_fill; about 264 rows); waits on IN6 and a planar task row | TP-resort, IN6 | Sonnet |
+| PR9 | difftest | `scx-cadir` record round trips (about 61 rows; the not-built citation is stale) | TP-resort | Sonnet |
 
 ## 58. TP-resort as built (11-30)
 
