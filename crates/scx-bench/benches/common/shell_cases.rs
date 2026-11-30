@@ -56,6 +56,8 @@ pub enum Base {
     Torus(f64, f64),
     /// The base after a Boolean step with a tool.
     Cut(Box<Base>, Op, Solid),
+    /// The base after a Boolean step with a tool that is itself a base (a turned cavity).
+    Tooled(Box<Base>, Op, Box<Base>),
 }
 
 /// A shell: the base, the faces opened (a point on each), the
@@ -104,7 +106,7 @@ pub enum Lookup {
 // Names
 
 /// The variants of a Debug value, outermost first: `Unsupported/Shell/OpenFacesMeet`.
-fn deep_name(e: &dyn core::fmt::Debug) -> String {
+pub fn deep_name(e: &dyn core::fmt::Debug) -> String {
     let s = format!("{e:?}");
     let mut rest = s.as_str();
     let mut out: Vec<&str> = Vec::new();
@@ -136,14 +138,14 @@ fn shell_of(base: Base, open: &[Pt], t: f64) -> Lookup {
     }))
 }
 
-fn rev(profile: Vec<Pc>) -> Base {
+pub fn rev(profile: Vec<Pc>) -> Base {
     Base::Rev {
         profile,
         turn: None,
     }
 }
 
-fn solid(s: Solid) -> Base {
+pub fn solid(s: Solid) -> Base {
     Base::S(s)
 }
 
@@ -169,7 +171,7 @@ fn frustum(bore: f64, s: f64) -> Base {
     ]))
 }
 
-fn ball_tipped_cone() -> Base {
+pub fn ball_tipped_cone() -> Base {
     let s5 = 5.0_f64.sqrt();
     let tangent = [2.0 / s5, 12.0 - 4.0 / s5];
     let top = [0.0, 13.0 - s5];
@@ -220,7 +222,7 @@ fn ball_below(z0: f64) -> (Base, Pt) {
     )
 }
 
-fn spheroid(a: f64, c: f64) -> Base {
+pub fn spheroid(a: f64, c: f64) -> Base {
     let q = |s: Pt2, e: Pt2| Pc::Quarter {
         c: [0.0, 0.0],
         a,
@@ -287,7 +289,7 @@ fn drilled(x: f64) -> Base {
 
 impl Base {
     /// The base with a Boolean step.
-    fn with_cut(self, op: Op, tool: Solid) -> Self {
+    pub fn with_cut(self, op: Op, tool: Solid) -> Self {
         Base::Cut(Box::new(self), op, tool)
     }
 }
@@ -513,7 +515,7 @@ fn world_frame() -> Result<NFrame, String> {
     scx_frame_of([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0])
 }
 
-fn scx_base(b: &Base, doc: Document) -> Result<Brep, String> {
+pub fn scx_base(b: &Base, doc: Document) -> Result<Brep, String> {
     match b {
         Base::S(s) => scx_solid(s, doc).map_err(|e| format!("base:{e}")),
         Base::Torus(major, minor) => {
@@ -536,15 +538,24 @@ fn scx_base(b: &Base, doc: Document) -> Result<Brep, String> {
         Base::Cut(inner, op, tool) => {
             let body = scx_base(inner, doc)?;
             let tool = scx_solid(tool, doc).map_err(|e| format!("base:{e}"))?;
-            let mut scratch = Scratch::new();
-            let settings = Settings::new().with_budget(1_000_000_000);
-            let stop = Stop::new();
-            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            scx_boolean::boolean(&body, &tool, scx_op(*op), &mut cx)
-                .map(|d| d.body)
-                .map_err(|e| format!("base:{}", e.name()))
+            scx_cut(&body, &tool, *op, doc)
+        }
+        Base::Tooled(inner, op, tool) => {
+            let body = scx_base(inner, doc)?;
+            let tool = scx_base(tool, doc)?;
+            scx_cut(&body, &tool, *op, doc)
         }
     }
+}
+
+fn scx_cut(body: &Brep, tool: &Brep, op: Op, doc: Document) -> Result<Brep, String> {
+    let mut scratch = Scratch::new();
+    let settings = Settings::new().with_budget(1_000_000_000);
+    let stop = Stop::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    scx_boolean::boolean(body, tool, scx_op(op), &mut cx)
+        .map(|d| d.body)
+        .map_err(|e| format!("base:{}", e.name()))
 }
 
 fn scx_shell(sp: &Shell) -> Result<Brep, String> {
@@ -570,7 +581,7 @@ fn scx_shell(sp: &Shell) -> Result<Brep, String> {
 // ---------------------------------------------------------------------------------------
 // The pin: shell
 
-fn pin_fixes() -> Result<(), String> {
+pub fn pin_fixes() -> Result<(), String> {
     ops::session::set_thread_fixes(solidcore::kernel::UpstreamFixes::NAMES.iter().copied())
         .map_err(perr)
 }
@@ -621,7 +632,7 @@ fn pin_curves(profile: &[Pc]) -> Vec<Curve> {
         .collect()
 }
 
-fn pin_base(b: &Base) -> Result<ops::Body, String> {
+pub fn pin_base(b: &Base) -> Result<ops::Body, String> {
     match b {
         Base::S(s) => pin_solid(s),
         Base::Torus(major, minor) => ops::make_torus([0.0; 3], *major, *minor).map_err(perr),
@@ -636,16 +647,25 @@ fn pin_base(b: &Base) -> Result<ops::Body, String> {
         Base::Cut(inner, op, tool) => {
             let body = pin_base(inner)?;
             let tool = pin_solid(tool)?;
-            let o = match op {
-                Op::Union => ops::BooleanOp::Union,
-                Op::Intersection => ops::BooleanOp::Intersect,
-                Op::Difference => ops::BooleanOp::Subtract,
-            };
-            ops::boolean::boolean(body, tool, o)
-                .map_err(perr)?
-                .ok_or_else(|| "Empty".to_string())
+            pin_cut(body, tool, *op)
+        }
+        Base::Tooled(inner, op, tool) => {
+            let body = pin_base(inner)?;
+            let tool = pin_base(tool)?;
+            pin_cut(body, tool, *op)
         }
     }
+}
+
+fn pin_cut(body: ops::Body, tool: ops::Body, op: Op) -> Result<ops::Body, String> {
+    let o = match op {
+        Op::Union => ops::BooleanOp::Union,
+        Op::Intersection => ops::BooleanOp::Intersect,
+        Op::Difference => ops::BooleanOp::Subtract,
+    };
+    ops::boolean::boolean(body, tool, o)
+        .map_err(perr)?
+        .ok_or_else(|| "Empty".to_string())
 }
 
 fn pin_shell(sp: &Shell) -> Result<(f64, f64), String> {
@@ -660,7 +680,7 @@ fn pin_shell(sp: &Shell) -> Result<(f64, f64), String> {
     pin_measure(&body)
 }
 
-fn pin_measure(body: &ops::Body) -> Result<(f64, f64), String> {
+pub fn pin_measure(body: &ops::Body) -> Result<(f64, f64), String> {
     let v = body.volume(super::ACCURACY).map_err(perr)?;
     let a = body.area(super::ACCURACY).map_err(perr)?;
     Ok((v, a))
