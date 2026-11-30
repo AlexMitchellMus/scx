@@ -832,3 +832,124 @@ in bits is linear in the step's `Changes`.
 - Compaction (`IdMap` renumbering) as a step kind. It is not in `Changes` today, so a history
   across a compaction must start again.
 - `LineageError` once a path produces it (§13.3 decision 5).
+
+## 14. FA2 as built (11-30)
+
+### 14.1 What it builds
+
+In `scx-fates` (`src/role.rs`, 280 lines; `tests/roles.rs`, 400), on top of FA1:
+
+- `End { Start, Finish }`, `Part { Whole, Before, After }`.
+- `Role`: `Wall { piece, lp, segment, part }` (extrude, revolve, sweep), `Side(j)` (loft wall `j`),
+  `Cap(End)`. `Ord`, so iteration is deterministic. No position in a body appears anywhere (R21).
+- `Roles`: a map from `FaceId` to `Role`, at most one role per face and one face per role.
+  - `insert(face, role)` is the one mutation, checked (`RoleError::{FaceTwice, RoleTwice, TooMany}`,
+    kind `Refused`, stable names, Display). A refused insert adds nothing.
+  - Plain-id constructors, one per maker shape, all returning `Result`:
+    - `walls(&[Vec<FaceId>], start, end)` for extrude;
+    - `swept(&[Vec<Vec<FaceId>>], start, end)` for sweep (`[piece][loop][segment]`);
+    - `revolved(&[Vec<SegmentFaces>], start, end)`, where `SegmentFaces` is `OnAxis`, `Whole(f)` or
+      `Split { before, after }`, the plain-id image of scx-make's `Wall`;
+    - `skinned(&[FaceId], start, end)` for loft.
+    The caps are `Option<FaceId>` because a full turn and a closed path have none.
+  - `role(face)`, `face(role)`, `len`, `iter`.
+- `Step::with_roles(Roles)` and `Step::roles()`. `History::roles(step)` and `History::role(face, step)`:
+  step `i` records the roles of body `i + 1`. `push` refuses (`Conflict::NotAlive`, doc widened) a
+  step whose roles name a face the body it makes does not hold; the history is unchanged.
+- scx-brep: `Changes::made(&Brep)`, the first edit of a history (every live face, edge and vertex
+  created with no origin). `Changes` is `#[non_exhaustive]` and `Origins` has no public
+  constructor, so no outside crate could build a maker's first step without it. It is the only
+  change outside scx-fates (`changes.rs`, not `then.rs`).
+
+scx-fates has no edge to scx-make; the tests (dev-dependency) convert each maker's map. The only
+new dev-dependency is scx-planar, for the profiles.
+
+### 14.2 Tests (truth, not pin numbers)
+
+- Each maker's body: every face has exactly one role, every role names a face of the body, `face`
+  inverts `role` (partition).
+- Where the profile put it, read from the face's bounding box against the profile's own
+  coordinates:
+  - extrude (square with a hole, z 1 to 8): the cap z ranges, each outer segment's wall box equal to
+    its segment's, hole walls inside the hole;
+  - revolve: a quarter turn's caps at z = 0 and x = 0; a full turn has no caps; a segment on the
+    axis has no face and no role; an arc touching the axis is `Before` and `After`, equal to the
+    maker's two faces;
+  - sweep (two line pieces, mitred): cap ranges, piece 0 walls inside the first leg's x range, piece 1
+    walls reaching x = 4;
+  - loft (two squares, 20 apart): four sides spanning z 0 to 20, caps at both.
+- History: an extrusion recorded as step 0 (`Changes::made`, `check_head` passes), a slot cut through
+  its end cap as step 1: roles read back for step 0 only, the cap follows to two or more faces of
+  the cut body, and roles naming an id the step did not make are refused with the history equal
+  before and after.
+- Doubles: `FaceTwice`, `RoleTwice`, a repeated id in a constructor.
+
+### 14.3 Decisions (proposed for ruling)
+
+1. **`Role` is one enum with `piece`, `lp`, `segment`, `part` in `Wall`, and `Side(j)` apart.**
+   - For:
+     - Extrude, revolve and sweep share the `[loop][segment]` shape. Sweep adds a piece and revolve
+       adds a cut part, so one shape names all three.
+     - A loft's wall `j` is between segments of every section, not a profile segment, so it gets its
+       own variant instead of a made-up loop.
+   - Against: an extrude's walls carry an always-zero `piece`.
+   - Adversarial check: one variant per maker (`ExtrudeWall`, `SweepWall`, ...) would stop a
+     feature from asking "the wall of segment 3" across makers. That question is what FE2 and
+     frames need.
+2. **Plain-id constructors per shape, plus `insert`, not one `walls(&[Vec<FaceId>], &[FaceId], &[FaceId])`.**
+   - For:
+     - 86 §2.6's signature takes caps as slices. Caps are zero or one face, so `Option` says that.
+     - It covers sweep pieces, revolve's `OnAxis` and `Split`, and loft sides, which the one signature
+       cannot hold.
+   - Against: four constructors where the plan had one.
+   - Adversarial check: `insert` alone would make every caller write the loops. The constructors
+     keep the maker-to-role mapping in one place, and the tests exercise all of them.
+3. **Roles are checked at `push` against the body the step makes.**
+   - For: a role on a face that is not there is the stale name 86 §2.3 hunts. The check is one bit
+     per role.
+   - Against: a step made by an operation other than a maker may record roles for faces it only
+     kept. That is allowed (alive after the step).
+   - Adversarial check: checking only at read time moves the failure from the writer to every reader.
+4. **`Changes::made` in scx-brep.**
+   - For: the first step of every history is a maker's body from nothing. Without it a history
+     starts at a body the maker never produced.
+   - Against: a new public constructor on `Changes`.
+   - Adversarial check: adding a `Step::made` in scx-fates would need `Origins` public, a larger
+     change to brep than one constructor.
+5. **A maker's roles are not derived from its `Changes`.**
+   - For: a maker returns a map, not `Changes` (§2.2). The map is the information.
+   - Against: two things stored per step (`Changes` and `Roles`), as the plan said.
+   - Adversarial check: nothing in `Changes` says a face was a segment's wall, so no derivation exists.
+
+Sources consulted: 86 §2, §13; scx-make's own maps and their tests; the pin's `FaceOrigin::Profile`
+and `Cap` (reference only, not ported: it names by position and is stored beside the change class).
+
+### 14.4 Work and cost
+
+- Existing path changed: `History::push` now applies a step to a clone of the head's bit sets, then
+  swaps it in, so a refused roles check leaves the history untouched. Added work per push is one
+  clone of three bitsets of `ceil(max_id / 64)` words each (about 1 word each on the test chain)
+  where there was none; the step's own `apply` work is unchanged. Counted by reading the code, not
+  timed; no step is made in a loop of consequence (one push per edit, next to a boolean of hundreds of
+  microseconds, 13.5).
+- New code: `Roles` builds in time linear in the faces (a map insert per face, one `face(role)` scan
+  per insert, so quadratic in faces for the constructors: a maker's wall count, tens). `face(role)`
+  is a scan.
+- No difftest (nothing compared to the pin).
+
+### 14.5 Checks (on the build host, optimised test profile)
+
+- `cargo fmt --all --check`: clean.
+- `cargo clippy -p scx-fates -p scx-brep --all-targets -- -D warnings`: clean.
+- `cargo nextest run -p scx-fates`: 15 tests run: 15 passed (9 FA1, 6 FA2).
+- `cargo run -q -p xtask -- lint`: passed (36 crates in order, 1187 headers).
+
+### 14.6 Open
+
+- FA3's record must store `Roles` beside each step's `Changes` (format version 1 has no slot for them
+  yet).
+- `Roles::face` is a linear scan. A reverse map would cost a second copy to keep equal. A caller
+  asking many roles of a large body should read `iter` once.
+- Screw, cone, cylinder and the other primitives' face maps are not covered (86 §8 names extrude,
+  revolve, sweep and loft).
+- Sheet makers (`revolve_sheet`, `sheet`) fit `walls` and `revolved` with no caps, untested here.

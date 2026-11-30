@@ -12,6 +12,8 @@
 //!   it lives on in; [`History::origins`] walks one back to what it came from;
 //!   [`History::shared_split`] asks whether an entity is one piece of a split, as the pin's
 //!   `mark_shared_split` marked it, but as a query rather than a stored flag.
+//! - [`Roles`] are the part each face of a maker's body plays (a wall of a profile segment, a
+//!   side of a loft, a cap), built from plain ids and recorded with the [`Step`] that made them.
 //! - [`FateError`] is every refusal, typed: a stale or unknown name, a body past the end, a
 //!   walk the wrong way, a step that does not fit, a body that is not the history's head.
 //!
@@ -25,9 +27,11 @@ mod alive;
 mod error;
 mod fate;
 mod history;
+mod role;
 mod step;
 
 pub use error::{Conflict, FateError};
 pub use fate::{Fate, Source};
 pub use history::History;
+pub use role::{End, Part, Role, RoleError, Roles, SegmentFaces};
 pub use step::Step;

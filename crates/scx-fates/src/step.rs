@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{Changes, Entity, EntityChanges, Origin, Tracked};
 
-use crate::Fate;
+use crate::{Fate, Roles};
 
 /// One edit in a [`History`](crate::History): the [`Changes`] its operation returned.
 ///
@@ -19,6 +19,8 @@ pub struct Step {
     /// For each entity the edit started with whose heirs are not just itself: the entities
     /// of its own kind it lives on in, ascending. Empty for one deleted outright.
     heirs: BTreeMap<Entity, Vec<Entity>>,
+    /// The parts the faces it made play, when a maker made it.
+    roles: Option<Roles>,
 }
 
 impl Step {
@@ -29,7 +31,24 @@ impl Step {
         index(&changes.faces, &mut heirs);
         index(&changes.edges, &mut heirs);
         index(&changes.vertices, &mut heirs);
-        Self { changes, heirs }
+        Self {
+            changes,
+            heirs,
+            roles: None,
+        }
+    }
+
+    /// The step with the roles of the faces it made recorded.
+    #[must_use]
+    pub fn with_roles(mut self, roles: Roles) -> Self {
+        self.roles = Some(roles);
+        self
+    }
+
+    /// The roles recorded with the step, if any.
+    #[must_use]
+    pub const fn roles(&self) -> Option<&Roles> {
+        self.roles.as_ref()
     }
 
     /// What the edit changed.

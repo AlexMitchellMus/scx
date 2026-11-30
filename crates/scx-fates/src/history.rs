@@ -3,11 +3,11 @@
 
 use std::collections::BTreeSet;
 
-use scx_brep::{Brep, Changes, Entity, EntityChanges, Operand, Origin, Tracked};
+use scx_brep::{Brep, Changes, Entity, EntityChanges, FaceId, Operand, Origin, Tracked};
 
 use crate::alive::Alive;
 use crate::error::{Conflict, FateError};
-use crate::{Fate, Source, Step};
+use crate::{Fate, Role, Roles, Source, Step};
 
 /// A chain of edits of one body: body 0 (the start), then step `i` taking body `i` to body
 /// `i + 1`. Bodies are numbered `0..=len()`; only the start's ids and the steps' `Changes`
@@ -55,8 +55,9 @@ impl History {
     }
 
     /// `step` appended, an edit of the last body. It must fit: everything it changes,
-    /// removes, merges, splits or names as an origin is held by the last body, and
-    /// everything it creates takes an id no body of the history has used.
+    /// removes, merges, splits or names as an origin is held by the last body, everything
+    /// it creates takes an id no body of the history has used, and every face its
+    /// [`Roles`] name is a face of the body it makes.
     ///
     /// # Errors
     ///
@@ -68,9 +69,22 @@ impl History {
         fits(&c.faces, &self.head, at)?;
         fits(&c.edges, &self.head, at)?;
         fits(&c.vertices, &self.head, at)?;
-        apply(&c.faces, &mut self.head);
-        apply(&c.edges, &mut self.head);
-        apply(&c.vertices, &mut self.head);
+        let mut next = self.head.clone();
+        apply(&c.faces, &mut next);
+        apply(&c.edges, &mut next);
+        apply(&c.vertices, &mut next);
+        if let Some(roles) = step.roles() {
+            for (f, _) in roles.iter() {
+                if !next.has(f.into()) {
+                    return Err(FateError::Conflict {
+                        step: at,
+                        entity: f.into(),
+                        cause: Conflict::NotAlive,
+                    });
+                }
+            }
+        }
+        self.head = next;
         self.steps.push(step);
         Ok(())
     }
@@ -111,6 +125,26 @@ impl History {
                 }
             }
         }
+    }
+
+    /// The roles step `step` recorded for the faces of the body it made (body `step + 1`),
+    /// if it recorded any.
+    ///
+    /// # Errors
+    ///
+    /// [`FateError::StepOutOfRange`] for `step` not a step.
+    pub fn roles(&self, step: usize) -> Result<Option<&Roles>, FateError> {
+        Ok(self.step(step)?.roles())
+    }
+
+    /// The role step `step` recorded for `face`, if it recorded one. A later step may since
+    /// have changed the face; [`follow`](Self::follow) says where it went.
+    ///
+    /// # Errors
+    ///
+    /// [`FateError::StepOutOfRange`] for `step` not a step.
+    pub fn role(&self, face: FaceId, step: usize) -> Result<Option<Role>, FateError> {
+        Ok(self.roles(step)?.and_then(|r| r.role(face)))
     }
 
     /// Whether body `at` holds `id`.
