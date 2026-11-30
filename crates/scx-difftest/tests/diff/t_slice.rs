@@ -1945,7 +1945,6 @@ fn scx_lineage(run: &ScxRun, want: &recipe::Lineage) -> Verdict {
         scx_mass::edge_length(
             b.edge(e)?,
             acc,
-            &mut scx_brep::op::Scratch::new(),
             &mut scx_num::budget::Budget::unlimited(),
             &scx_num::budget::Stop::new(),
         )

@@ -1003,7 +1003,6 @@ fn edge_lengths(b: &Brep) -> Result<Vec<f64>, String> {
             scx_mass::edge_length(
                 e,
                 scx_mass::RelAccuracy::new(1e-10).unwrap(),
-                &mut Scratch::new(),
                 &mut Budget::unlimited(),
                 &Stop::new(),
             )

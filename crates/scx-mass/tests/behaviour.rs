@@ -352,7 +352,6 @@ fn edge_lengths_hold_their_accuracy() {
                     let l = edge_length(
                         edge,
                         acc(a),
-                        &mut Scratch::new(),
                         &mut Budget::unlimited(),
                         &Stop::new(),
                     )

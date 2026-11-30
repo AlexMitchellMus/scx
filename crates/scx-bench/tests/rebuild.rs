@@ -7,7 +7,11 @@
 //! Ignored by default (it searches budgets for the work, a few seconds in release):
 //! `cargo test --release -p scx-bench --test rebuild -- --ignored`.
 
-#![allow(clippy::unwrap_used, clippy::disallowed_types, clippy::disallowed_methods)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::disallowed_types,
+    clippy::disallowed_methods
+)]
 
 #[path = "../benches/common/rebuild_history.rs"]
 mod history;
@@ -20,7 +24,10 @@ fn same(name: &str, warm: &Pass, cold: &Pass) {
     assert_eq!(warm.answers, cold.answers, "{name}: answers");
     assert_eq!(warm.mass.work, cold.mass.work, "{name}: mass work");
     assert_eq!(warm.tight.work, cold.tight.work, "{name}: tight work");
-    assert_eq!(warm.contract.work, cold.contract.work, "{name}: contract work");
+    assert_eq!(
+        warm.contract.work, cold.contract.work,
+        "{name}: contract work"
+    );
 }
 
 #[test]

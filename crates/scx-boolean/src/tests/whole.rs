@@ -77,7 +77,6 @@ fn length(body: &Brep, e: EdgeId) -> f64 {
     scx_mass::edge_length(
         body.edge(e).unwrap(),
         RelAccuracy::new(1e-10).unwrap(),
-        &mut Scratch::new(),
         &mut Budget::unlimited(),
         &Stop::new(),
     )

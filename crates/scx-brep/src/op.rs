@@ -114,8 +114,18 @@ impl Default for Settings {
     }
 }
 
-/// A memo of work that outlives one call. Entries are keyed by their type and a caller's key
-/// word, held in key order, and a hit charges the work its fill recorded (01 §6.3).
+/// A memo of work that outlives one call (research 84 §3.1, RB2). Entries are keyed by their
+/// type and a caller's key word, held in key order.
+///
+/// **A hit is the recompute.** The only way in is [`Miss::keep`], which stores the full input
+/// beside the answer and the work its fill charged; the only way out is [`Scratch::memo`],
+/// which hands back the answer only when the stored input equals the new one, so the 64-bit key
+/// merely finds a candidate and a collision is a miss. A [`Hit`] yields its answer only through
+/// [`Hit::charge`], which charges the recorded work first (01 §6.3; 04, 11-27), so a budget
+/// stops at the same place warm or cold. Only a finished answer is kept.
+///
+/// The lookup and the keep are two calls, not one taking a closure, because a fill may itself
+/// read the scratch (a face's tight box asks for its edges' boxes).
 #[derive(Default)]
 pub struct Scratch {
     memo: BTreeMap<(TypeId, u64), Box<dyn Any + Send + Sync>>,
@@ -129,6 +139,85 @@ impl core::fmt::Debug for Scratch {
     }
 }
 
+/// One kept answer: the full input it was computed from, the answer and the work it charged.
+struct Entry<K, V> {
+    input: K,
+    value: V,
+    work: u64,
+}
+
+/// What [`Scratch::memo`] found.
+#[derive(Debug)]
+#[must_use]
+pub enum Memo<K, V> {
+    /// An entry with an equal input: the recompute's answer and work.
+    Hit(Hit<V>),
+    /// None: compute, then [`Miss::keep`] the answer.
+    Miss(Miss<K, V>),
+}
+
+/// A kept answer, given up only by charging its recorded work ([`Hit::charge`]).
+#[derive(Debug)]
+#[must_use]
+pub struct Hit<V> {
+    value: V,
+    work: u64,
+}
+
+impl<V> Hit<V> {
+    /// The work the entry's fill charged.
+    #[must_use]
+    pub const fn work(&self) -> u64 {
+        self.work
+    }
+
+    /// Charges the recorded work with `charge` (the caller's budget, with its stop check and
+    /// any allowance) and then gives the answer.
+    ///
+    /// # Errors
+    ///
+    /// Whatever `charge` returns: the budget or the stop, as the recompute would have met them.
+    pub fn charge<E>(self, charge: impl FnOnce(u64) -> Result<(), E>) -> Result<V, E> {
+        charge(self.work)?;
+        Ok(self.value)
+    }
+}
+
+/// A lookup that found no equal input: it holds the key and the input until the answer is
+/// kept.
+#[derive(Debug)]
+#[must_use]
+pub struct Miss<K, V> {
+    key: u64,
+    input: K,
+    value: core::marker::PhantomData<fn() -> V>,
+}
+
+impl<K, V> Miss<K, V>
+where
+    K: PartialEq + Any + Send + Sync,
+    V: Clone + Any + Send + Sync,
+{
+    /// The input looked up.
+    #[must_use]
+    pub const fn input(&self) -> &K {
+        &self.input
+    }
+
+    /// Keeps `value`, computed from the input with `work` units charged, replacing any entry
+    /// of the same type under the same key (a collision).
+    pub fn keep(self, scratch: &mut Scratch, value: V, work: u64) {
+        scratch.memo.insert(
+            (TypeId::of::<Entry<K, V>>(), self.key),
+            Box::new(Entry {
+                input: self.input,
+                value,
+                work,
+            }),
+        );
+    }
+}
+
 impl Scratch {
     /// An empty memo.
     #[must_use]
@@ -138,20 +227,31 @@ impl Scratch {
         }
     }
 
-    /// The entry of type `T` under `key`.
-    #[must_use]
-    pub fn get<T: Any + Send + Sync>(&self, key: u64) -> Option<&T> {
-        self.memo
-            .get(&(TypeId::of::<T>(), key))
-            .and_then(|b| b.downcast_ref())
-    }
-
-    /// Stores `value` under `key`, returning the entry it replaced.
-    pub fn insert<T: Any + Send + Sync>(&mut self, key: u64, value: T) -> Option<T> {
-        let old = self
+    /// The answer kept for `input` under `key`, or a [`Miss`] to keep one. `key` need only
+    /// spread inputs (a hash of some of their bits); `input` must hold everything the answer
+    /// is computed from, since equality with it is the whole hit test. An input that is not
+    /// equal to itself (a NaN) never hits.
+    pub fn memo<K, V>(&mut self, key: u64, input: K) -> Memo<K, V>
+    where
+        K: PartialEq + Any + Send + Sync,
+        V: Clone + Any + Send + Sync,
+    {
+        let found = self
             .memo
-            .insert((TypeId::of::<T>(), key), Box::new(value))?;
-        old.downcast().ok().map(|b| *b)
+            .get(&(TypeId::of::<Entry<K, V>>(), key))
+            .and_then(|b| b.downcast_ref::<Entry<K, V>>())
+            .filter(|e| e.input == input);
+        match found {
+            Some(e) => Memo::Hit(Hit {
+                value: e.value.clone(),
+                work: e.work,
+            }),
+            None => Memo::Miss(Miss {
+                key,
+                input,
+                value: core::marker::PhantomData,
+            }),
+        }
     }
 
     /// The number of entries.
@@ -344,10 +444,11 @@ mod tests {
         } = cx;
         let mut budget = settings.budget();
         assert!(stop.check().is_ok());
-        scratch.insert(3, 9_u32);
-        assert_eq!(scratch.get::<u32>(3), Some(&9));
-        assert_eq!(scratch.get::<u64>(3), None);
-        assert_eq!(scratch.insert(3, 10_u32), Some(9));
+        let Memo::Miss(miss) = scratch.memo::<u32, u32>(3, 1) else {
+            panic!("an empty scratch misses");
+        };
+        miss.keep(scratch, 9, 5);
+        assert_eq!(scratch.len(), 1);
         assert_eq!(budget.limit(), 100);
         let _ = &mut budget;
 
@@ -358,6 +459,49 @@ mod tests {
         assert_eq!(c.report.work, 1);
         assert!(c.report.is_clean());
         assert!(c.changes.is_empty());
+    }
+
+    /// A hit needs an equal input (the key only finds a candidate), charges the recorded work
+    /// before it yields the answer, and is per type; an input not equal to itself never hits.
+    #[test]
+    fn memo_hits_only_on_an_equal_input_and_charges_its_work() {
+        let mut scratch = Scratch::new();
+        let miss = |m: Memo<(u8, f64), u64>| match m {
+            Memo::Miss(m) => m,
+            Memo::Hit(_) => panic!("expected a miss"),
+        };
+        let m = miss(scratch.memo(7, (1, 0.5)));
+        assert_eq!(m.input(), &(1, 0.5));
+        m.keep(&mut scratch, 42, 9);
+        let mut budget = Budget::new(100);
+        match scratch.memo::<(u8, f64), u64>(7, (1, 0.5)) {
+            Memo::Hit(h) => {
+                assert_eq!(h.work(), 9);
+                assert_eq!(h.charge(|w| budget.charge(w)), Ok(42));
+            }
+            Memo::Miss(_) => panic!("an equal input hits"),
+        }
+        assert_eq!(budget.used(), 9);
+        // A collision: the same key, another input.
+        let m = miss(scratch.memo(7, (2, 0.5)));
+        // A hit that runs the budget out gives no answer.
+        let mut small = Budget::new(3);
+        if let Memo::Hit(h) = scratch.memo::<(u8, f64), u64>(7, (1, 0.5)) {
+            assert!(h.charge(|w| small.charge(w)).is_err());
+        }
+        // Keeping the colliding input replaces the entry.
+        m.keep(&mut scratch, 43, 1);
+        assert_eq!(scratch.len(), 1);
+        let _ = miss(scratch.memo(7, (1, 0.5)));
+        // Another value type is another entry.
+        let Memo::Miss(other) = scratch.memo::<(u8, f64), u32>(7, (2, 0.5)) else {
+            panic!("another type misses");
+        };
+        other.keep(&mut scratch, 1, 0);
+        assert_eq!(scratch.len(), 2);
+        // NaN is not equal to itself.
+        miss(scratch.memo(8, (0, f64::NAN))).keep(&mut scratch, 0, 0);
+        let _ = miss(scratch.memo(8, (0, f64::NAN)));
     }
 
     #[test]

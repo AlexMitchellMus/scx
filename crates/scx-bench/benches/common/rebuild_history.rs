@@ -49,9 +49,18 @@ pub fn passes() -> [(&'static str, Params); 5] {
     [
         ("A cold", BASE),
         ("B same history", BASE),
-        ("C hole 1 radius 4 to 5 (step 1)", Params { hole1: 5.0, ..BASE }),
-        ("D bore radius 6 to 7 (step 7)", Params { bore: 7.0, ..BASE }),
-        ("E block length 120 to 125 (step 0)", Params { len: 125.0, ..BASE }),
+        (
+            "C hole 1 radius 4 to 5 (step 1)",
+            Params { hole1: 5.0, ..BASE },
+        ),
+        (
+            "D bore radius 6 to 7 (step 7)",
+            Params { bore: 7.0, ..BASE },
+        ),
+        (
+            "E block length 120 to 125 (step 0)",
+            Params { len: 125.0, ..BASE },
+        ),
     ]
 }
 
@@ -150,9 +159,13 @@ fn steps(p: Params, doc: &Document) -> (Brep, Vec<(Brep, BooleanOp)>) {
         out.push((cyl([xy[0], xy[1], -5.0], r, 30.0), BooleanOp::Subtract));
     }
     out.push((cyl([60.0, 40.0, 10.0], 15.0, 25.0), BooleanOp::Union));
-    let pocket = scx_make::block(&frame([8.0, 28.0, 12.0]), [mm(20.0), mm(24.0), mm(10.0)], doc)
-        .unwrap()
-        .body;
+    let pocket = scx_make::block(
+        &frame([8.0, 28.0, 12.0]),
+        [mm(20.0), mm(24.0), mm(10.0)],
+        doc,
+    )
+    .unwrap()
+    .body;
     out.push((pocket, BooleanOp::Subtract));
     out.push((cyl([60.0, 40.0, -5.0], p.bore, 50.0), BooleanOp::Subtract));
     (body, out)
