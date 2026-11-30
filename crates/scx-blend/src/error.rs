@@ -105,6 +105,18 @@ pub enum TraceError {
         /// The step the rule asked for there.
         step: f64,
     },
+    /// The edge's two faces meet tangentially at its end `t` (they continue each other
+    /// there, as a bore's intersection with a revolved cut does where the two touch): the
+    /// rails' system turns singular there, its contraction rate growing as the inverse
+    /// fourth power of the faces' angle off tangency, so a march toward the end never
+    /// reaches it ([`Self::Stalled`] after 65,536 spans). Refused before the
+    /// march. The pin runs the blend out where the faces turn tangent; that run-out is not built.
+    TangentEnd {
+        /// The edge.
+        edge: EdgeId,
+        /// The end's spine parameter.
+        t: f64,
+    },
     /// A face's region is not proved, so a rail cannot be told against it.
     RegionUnproved {
         /// The face.
@@ -207,6 +219,7 @@ impl TraceError {
             | Self::NoCrossing { .. }
             | Self::Grazing { .. }
             | Self::Stalled { .. }
+            | Self::TangentEnd { .. }
             | Self::Undecided { .. } => ErrorKind::Unsupported,
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
@@ -231,6 +244,7 @@ impl TraceError {
             Self::StartsOutside { .. } => "trace_starts_outside",
             Self::TooTight { .. } => "trace_too_tight",
             Self::Stalled { .. } => "trace_stalled",
+            Self::TangentEnd { .. } => "trace_tangent_end",
             Self::RegionUnproved { .. } => "trace_region_unproved",
             Self::Station { .. } => "trace_station",
             Self::Rail { .. } => "trace_rail",
@@ -289,6 +303,11 @@ impl fmt::Display for TraceError {
                 f,
                 "along edge {edge:?} the march stalls at t = {t}: its step has shrunk to {step} \
                  and the leg takes too many spans"
+            ),
+            Self::TangentEnd { edge, t } => write!(
+                f,
+                "edge {edge:?}'s faces meet tangentially at its end t = {t}: the march cannot \
+                 reach it"
             ),
             Self::RegionUnproved { face } => write!(f, "face {face:?}'s region is not proved"),
             Self::Station { edge, cause } => write!(f, "along edge {edge:?}: {cause}"),
