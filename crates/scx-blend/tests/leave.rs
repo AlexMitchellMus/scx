@@ -1,12 +1,12 @@
 // Written for solidcorex. Apache-2.0.
-//! Where a rail leaves its face, against closed forms (row BL7a's truth). The round of the
+//! Where a rail leaves its face, against closed forms (row `BL7a`'s truth). The round of the
 //! top edge along `y = 0` of a body with a flat top `z = h` and a flat wall `y = 0` has its
 //! cap rail on the line `y = r, z = h` and its wall rail on `y = 0, z = h - r`; each rail
 //! leaves where its line meets the surface across the boundary, so the crossing is a root
 //! of one quadratic: a plane (a block's end and a slanted prism's), a cylinder (an arc in an
 //! extruded profile, and a block cut by a round bar), a cone, a sphere and a torus (a block
 //! cut by each). A cylinder support (the rim of a round bar through a block) leaves on its
-//! planes. A NURBS face across is row BL7n's, a named refusal; a closed rim leaves nowhere.
+//! planes. A NURBS face across is row `BL7n`'s, a named refusal; a closed rim leaves nowhere.
 
 #![allow(
     clippy::unwrap_used,
@@ -259,9 +259,9 @@ fn cut(tool: &Brep, rho: impl Fn(f64) -> f64) -> (Brep, Vec<Leave>) {
     let body = common(&cuboid([-5.0, 0.0, 0.0], [15.0, 10.0, 10.0]), tool);
     let (_, got) = check(&body, Point3::new(5.0, 0.0, 10.0), 1.0, |cap| {
         if cap {
-            pair(5.0, (rho(10.0).powi(2) - 16.0).sqrt(), 1.0, 10.0)
+            pair(5.0, (sq(rho(10.0)) - 16.0).sqrt(), 1.0, 10.0)
         } else {
-            pair(5.0, (rho(9.0).powi(2) - 25.0).sqrt(), 0.0, 9.0)
+            pair(5.0, (sq(rho(9.0)) - 25.0).sqrt(), 0.0, 9.0)
         }
     });
     (body, got)
@@ -313,7 +313,7 @@ fn a_sphere_is_left_on_the_nearer_root_at_each_end() {
     let ball = made::sphere(&frame([5.0, 5.0, 5.0]), mm(8.0), &Document::default())
         .unwrap()
         .body;
-    let (body, got) = cut(&ball, |z| (64.0 - (z - 5.0).powi(2)).sqrt());
+    let (body, got) = cut(&ball, |z| (64.0 - sq(z - 5.0)).sqrt());
     onto_all(&body, &got, |s| matches!(s, Surface::Sphere(_)));
 }
 
@@ -329,7 +329,7 @@ fn a_torus_is_left_on_its_outer_tube() {
     )
     .unwrap()
     .body;
-    let (body, got) = cut(&ring, |z| 4.0 + (6.25 - (z - 10.5).powi(2)).sqrt());
+    let (body, got) = cut(&ring, |z| 4.0 + (6.25 - sq(z - 10.5)).sqrt());
     onto_all(&body, &got, |s| matches!(s, Surface::Torus(_)));
 }
 
@@ -429,4 +429,8 @@ fn a_nurbs_face_across_is_row_bl7n() {
         "{err:?}"
     );
     assert!(err.to_string().contains("BL7n"), "{err}");
+}
+
+fn sq(x: f64) -> f64 {
+    x * x
 }
