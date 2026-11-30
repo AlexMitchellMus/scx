@@ -41,6 +41,11 @@
 //!    minimum below it, so only those ([`CriticalKind::Extremum`] with `crossing`, and
 //!    [`CriticalKind::Degenerate`]) are given a ray: the line of constant `v` from the point to
 //!    the piece's edge, which every loop around the point crosses. Its roots are seeds.
+//!    A contact with a definite form is a [`CriticalKind::Touch`] however wide a loop
+//!    around it (04 11-30, SS4 thin lens): a loop that stays in the pair bounds a lens no
+//!    deeper than the gap, the extreme of the offset along `e1 x e2` over it. A loop that
+//!    leaves the pair is traced from the edges' seeds, and then answered instead of the
+//!    touch it surrounds ([`Critical::lens`]): the pair's proof does not bound its depth.
 //!
 //! A pair none of these settle (a normal box spread past 90 degrees, a graph test that
 //! fails) is split: the piece whose proof failed (the larger in 3D when both or neither
@@ -176,14 +181,18 @@ pub struct Critical {
     pub ray: Vec<Seed>,
     /// The root's enclosure, `[u, v, s, t]`.
     enclosure: [Ivl; 4],
+    /// A touch that a loop of the pair proved to surround it would be (a maximum proved
+    /// above 0, a minimum proved below): its lens's depth is bounded by the gap only while
+    /// the loop stays in the pair ([`Critical::lens`]).
+    lens: bool,
 }
 
 /// The kind of a collinear-normal point (73 §4.6): by whether the gap is within the
 /// coincidence (a contact) and the relative form's definiteness.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CriticalKind {
-    /// A contact with a definite form, and no loop around it wider than the coincidence: an
-    /// isolated touch.
+    /// A contact with a definite form: an isolated touch, or a loop around it whose lens is
+    /// no deeper than the coincidence (04 11-30, SS4 thin lens; [`Critical::lens`]).
     Touch,
     /// A contact with an indefinite form: two branches cross.
     Node,
@@ -714,6 +723,7 @@ impl<'s> Survey<'s> {
             kind: CriticalKind::Valley { flat },
             ray: Vec::new(),
             enclosure,
+            lens: false,
         }))
     }
 
@@ -788,6 +798,15 @@ impl<'s> Survey<'s> {
 }
 
 impl Critical {
+    /// Whether it is a touch at the deepest point of a thin lens: a loop of the pair
+    /// surrounds it, no deeper than its gap (module docs, "Classified critical points").
+    /// When a traced loop surrounds it all the same, that loop leaves the pair, and the
+    /// loop is answered instead.
+    #[must_use]
+    pub const fn lens(&self) -> bool {
+        self.lens
+    }
+
     /// Whether a loop can surround it (it is given a ray).
     #[must_use]
     pub fn may_surround(&self) -> bool {
@@ -1145,29 +1164,24 @@ fn classify(sys: &Crit<'_>, r: &ProvedRoot<4>, tol: f64) -> Option<Critical> {
     // The height's Hessian is Q / (k . N_A): its first entry's sign is q11's times kn's.
     let h11 = q11 * kn;
     let contact = gap.lo <= tol;
+    let mut lens = false;
     let kind = if det.lo > 0.0 {
         let max = h11.hi < 0.0;
         let min = h11.lo > 0.0;
         let above = height.lo > 0.0;
         let below = height.hi < 0.0;
         let crossing = !((max && below) || (min && above));
-        // A loop proved to surround it (a maximum proved above 0, a minimum proved below)
-        // is a touch only when it is within `tol` in radius: a shallow dip can be wide. With
-        // H = Q / kn and A's first form G, the radius squared is at most 2 |height| / mu, mu
-        // the smaller eigenvalue of H against G, and mu >= det(G^-1 H) / tr(G^-1 H), which is
-        // det Q / (kn (q11 g22 + q22 g11 - 2 q12 g12)). A gap within `tol` on the other side,
-        // or of a sign not proved, is a touch (§4.6).
-        let wide = || {
-            let (g11, g12, g22) = (dot(a.su, a.su), dot(a.su, a.sv), dot(a.sv, a.sv));
-            let tr = q11 * g22 + q22 * g11 - Ivl::from(2.0) * q12 * g12;
-            let spread = Ivl::from(2.0)
-                * Ivl::from(height.mag())
-                * Ivl::from(tr.mag())
-                * Ivl::from(kn.mag());
-            spread.hi > (Ivl::from(tol) * Ivl::from(tol) * det).lo
-        };
-        let surrounded = (max && above) || (min && below);
-        if contact && !(surrounded && wide()) {
+        // A contact is a touch however wide a loop around it is (04 11-30, SS4 thin lens):
+        // a loop of the pair surrounding it (a maximum proved above 0, a minimum proved
+        // below) bounds a lens no deeper than the gap, the height's extreme over the lens.
+        // Both pieces are graphs across `k`, so the offset along `k` between them is
+        // `height / |k|`, extreme inside the loop at a point of collinear normals; the pair
+        // has only this one, and there the points differ along `k` alone, so the extreme
+        // offset is the gap. No point of the lens is farther from the other surface than
+        // its offset. A gap within `tol` on the other side, or of a sign not proved, is a
+        // touch (§4.6).
+        lens = contact && ((max && above) || (min && below));
+        if contact {
             CriticalKind::Touch
         } else {
             CriticalKind::Extremum { crossing }
@@ -1192,6 +1206,7 @@ fn classify(sys: &Crit<'_>, r: &ProvedRoot<4>, tol: f64) -> Option<Critical> {
         kind,
         ray: Vec::new(),
         enclosure: r.root,
+        lens,
     })
 }
 

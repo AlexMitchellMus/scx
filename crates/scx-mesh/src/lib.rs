@@ -22,6 +22,8 @@
 //! - [`reduce`] (task ME7): endpoint collapses under boundary, crease, seam, fold and exact
 //!   crossing guards, towards a [`Target`]; with [`Report::Deviation`] a certified upper
 //!   bound on the Hausdorff distance to the input, else none (ruling J).
+//! - [`stl`] (task ME8): STL read and write, binary and ASCII, each bad facet and a wrong
+//!   count a typed [`stl::StlError`], widening exact.
 //! - Errors are [`MeshError`] in 01 §5.1's shape.
 //!
 //! Exact orientation in space, which the later mesh tasks decide by, is
@@ -34,6 +36,7 @@ mod extrusion;
 mod faceted;
 mod mesh;
 mod reduce;
+pub mod stl;
 mod weld;
 
 pub use distance::{

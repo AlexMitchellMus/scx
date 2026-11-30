@@ -333,8 +333,8 @@ fn a_large_cylinder_resting_on_a_block_edge_unites_to_two_solids_cases(strict: b
             )
         };
         let block = || blk([0.0; 3], [5.0 * k, 7.5 * k, 5.0 * k]);
-        // The block's top edge (y = 7.5 k, z = 5 k) is the line the cylinder (axis at
-        // y = 15 k, z = 2.5 k) touches: its distance from the axis is 7.5 k exactly.
+        // The block's face y = 7.5 k is tangent to the cylinder (axis at y = 15 k,
+        // z = 2.5 k, radius 7.5 k) along the line z = 2.5 k across it.
         let want = (PI * 7.5 * 7.5 * 25.0 + 5.0 * 7.5 * 5.0) * (k * k * k);
         for (order, (a, b)) in [(cylinder(), block()), (block(), cylinder())]
             .into_iter()
@@ -355,13 +355,19 @@ fn a_large_cylinder_resting_on_a_block_edge_unites_to_two_solids_cases(strict: b
     log.expect(&REST_REFUSED, strict);
 }
 
-const REST_REFUSED: [&str; 6] = [
+/// The union is non-manifold at every size (the touch is a line, whatever the scale); the
+/// intersections are empty.
+const REST_REFUSED: [&str; 10] = [
     "k 1 order 0 Union: non_manifold",
     "k 1 order 1 Union: non_manifold",
     "k 10 order 0 Union: non_manifold",
     "k 10 order 1 Union: non_manifold",
     "k 40 order 0 Union: non_manifold",
     "k 40 order 1 Union: non_manifold",
+    "k 100 order 0 Union: non_manifold",
+    "k 100 order 1 Union: non_manifold",
+    "k 1000 order 0 Union: non_manifold",
+    "k 1000 order 1 Union: non_manifold",
 ];
 
 #[test]
@@ -483,7 +489,15 @@ fn a_block_edge_grazing_a_tiny_sphere_across_its_seam_gives_valid_solids_cases(s
     log.expect(&GRAZE_REFUSED, strict);
 }
 
-const GRAZE_REFUSED: [&str; 0] = [];
+/// The section of the sphere with the face through the grazing edge leaves the touch beside
+/// its merged point, a few coincidences from it (the sphere's radius is 68 coincidences):
+/// building that needs merged points that record a spread (60 §3.1), refused as such until
+/// then.
+const GRAZE_REFUSED: [&str; 3] = [
+    "graze Union: touch_spread",
+    "graze Intersect: touch_spread",
+    "graze Subtract: touch_spread",
+];
 
 /// The area two circles of radius `r` whose centres are `d` apart have in common.
 fn lens_area(r: f64, d: f64) -> f64 {
@@ -816,7 +830,6 @@ fn a_large_cylinder_resting_on_a_block_edge_unites_to_two_solids() {
 }
 
 #[test]
-#[ignore = "BO-defect: at 100x and 1000x the size the union and intersection end in Defect(LooseSpan) instead of the refusal or the answer the smaller sizes give"]
 fn a_large_cylinder_resting_on_a_block_edge_unites_to_two_solids_whole() {
     a_large_cylinder_resting_on_a_block_edge_unites_to_two_solids_cases(true);
 }
@@ -827,7 +840,6 @@ fn a_block_edge_grazing_a_tiny_sphere_across_its_seam_gives_valid_solids() {
 }
 
 #[test]
-#[ignore = "BO-defect: Defect(LooseSection) for a 0.68 mm sphere and a block edge grazing it across its seam"]
 fn a_block_edge_grazing_a_tiny_sphere_across_its_seam_gives_valid_solids_whole() {
     a_block_edge_grazing_a_tiny_sphere_across_its_seam_gives_valid_solids_cases(true);
 }
@@ -838,7 +850,6 @@ fn parallel_holes_a_hair_less_than_tangent_cut_as_touching() {
 }
 
 #[test]
-#[ignore = "BO-defect: the union of two cylinders a hair less than tangent ends in Defect(LooseSpan) for eps 1e-9 to 1e-7"]
 fn parallel_holes_a_hair_less_than_tangent_cut_as_touching_whole() {
     parallel_holes_a_hair_less_than_tangent_cut_as_touching_cases(true);
 }
