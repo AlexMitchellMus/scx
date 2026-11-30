@@ -345,15 +345,15 @@ fn plan_refusals_pass_through_by_name() {
 }
 
 #[test]
-fn a_round_too_wide_for_its_faces_overflows_row_bl16() {
+fn a_round_too_wide_for_both_its_faces_is_unrolled_row_bl16() {
     // a 12 mm round on a 10 mm block runs off the faces it rolls on
     let body = block();
     let e = edge_at(&body, p(5.0, 0.0, 10.0));
     let err = run(&body, &[ask(vec![e], 12.0)]).unwrap_err();
-    assert!(matches!(err, InsertError::Overflow(_)), "{err:?}");
+    assert!(matches!(err, InsertError::Unrolled { .. }), "{err:?}");
     assert_eq!(err.kind(), ErrorKind::Unsupported);
     assert_eq!(err.row(), Some("BL16"));
-    assert_eq!(err.name(), "blend_overflow");
+    assert_eq!(err.name(), "blend_unrolled");
 }
 
 #[test]

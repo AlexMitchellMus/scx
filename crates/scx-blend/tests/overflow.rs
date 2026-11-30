@@ -1,0 +1,234 @@
+// Written for solidcorex. Apache-2.0.
+//! Blend overflow against closed forms (row `BL16`'s truth). A block 3 high with its top
+//! front edge rounded at 4: the round is wider than the front face, so it rolls the front
+//! face away and meets the bottom where its circle about `(y, z) = (4, -1)` crosses `z = 0`,
+//! at `y = 4 - sqrt(15)`. The section loses `A = 12 - (4π - sqrt(15)/2 - 8 asin(1/4))` (the
+//! front strip less the circle's part over `z` in `[0, 3]`), and the faces' areas follow:
+//! top `6·10`, back `3·10`, bottom `(6 + sqrt(15))·10`, each end `30 - A`, the cylinder
+//! `4·acos(1/4)·10` (its arc from the top foot to the crossing). A concave step whose wall
+//! is lower than the round runs the top on to the round, gaining
+//! `8 - 8π/3 + 2 sqrt(3)` of section. Each result passes the check as a solid and its
+//! contract. A round too wide for both its faces, and a rail leaving partway, are refused
+//! by name.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic
+)]
+
+use core::f64::consts::PI;
+
+use scx_blend::{BlendAsk, Blended, InsertError, Overflow, RollWhy, blend};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_check::{Class, Contacts, Scope};
+use scx_mass::{RelAccuracy, area, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
+use scx_num::fmath;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
+use scx_surface::blend::Section;
+use scx_testkit::bodies::made::{self, Region, Segment, Span};
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn p(x: f64, y: f64, z: f64) -> Point3 {
+    Point3::new(x, y, z)
+}
+
+fn cuboid(hi: [f64; 3]) -> Brep {
+    let frame = Frame::new(
+        p(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    made::block(&frame, hi.map(mm), &Document::default())
+        .unwrap()
+        .body
+}
+
+fn prism(profile: &[[f64; 2]], h: f64) -> Brep {
+    let doc = Document::default();
+    let n = profile.len();
+    let segs = (0..n)
+        .map(|i| {
+            let (a, b) = (profile[i], profile[(i + 1) % n]);
+            Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
+        })
+        .collect();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    made::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(h)), &doc)
+        .unwrap()
+        .body
+}
+
+/// The edge whose curve passes nearest `q` at its middle.
+fn edge_at(body: &Brep, q: Point3) -> EdgeId {
+    let mut best = (f64::INFINITY, None);
+    for e in body.edges() {
+        if let EdgeShape::Curve { curve, interval } = e.shape() {
+            let d = (curve.point(interval.mid()) - q).length();
+            if d < best.0 {
+                best = (d, Some(e.id()));
+            }
+        }
+    }
+    assert!(best.0 < 1e-6, "no edge at {q:?}");
+    best.1.unwrap()
+}
+
+fn run(body: &Brep, e: EdgeId, r: f64) -> Result<Blended, InsertError> {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let asks = [BlendAsk {
+        edges: vec![e],
+        radius: mm(r),
+        section: Section::Circle,
+    }];
+    blend(body, &asks, &mut cx)
+}
+
+fn acc() -> RelAccuracy {
+    RelAccuracy::new(1e-12).unwrap()
+}
+
+fn vol(b: &Brep) -> f64 {
+    let (mut s, mut budget) = (Scratch::new(), Budget::unlimited());
+    volume(b, acc(), &mut s, &mut budget, &Stop::new())
+        .unwrap()
+        .value
+}
+
+fn surface_area(b: &Brep) -> f64 {
+    let (mut s, mut budget) = (Scratch::new(), Budget::unlimited());
+    area(b, acc(), &mut s, &mut budget, &Stop::new())
+        .unwrap()
+        .value
+}
+
+/// The body passes the check as a solid, and its contract.
+fn sound(b: &Brep) {
+    let d = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    let report = scx_check::check(b, &mut cx, Scope::Import).unwrap();
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    scx_check::contract(b, &cx, Contacts::Refused).unwrap();
+}
+
+fn close(a: f64, b: f64) {
+    assert!((a - b).abs() <= 1e-9 * b.abs().max(1.0), "{a} != {b}");
+}
+
+#[test]
+fn a_round_wider_than_the_front_face_rolls_onto_the_bottom() {
+    let body = cuboid([10.0, 10.0, 3.0]);
+    let e = edge_at(&body, p(5.0, 0.0, 3.0));
+    let got = run(&body, e, 4.0).unwrap();
+    let out = &got.done.body;
+    sound(out);
+    let s15 = 15.0_f64.sqrt();
+    let lost = 12.0 - (4.0 * PI - 0.5 * s15 - 8.0 * fmath::asin(0.25));
+    close(vol(out), 300.0 - 10.0 * lost);
+    let faces = [
+        60.0,
+        30.0,
+        (6.0 + s15) * 10.0,
+        30.0 - lost,
+        30.0 - lost,
+        4.0 * fmath::acos(0.25) * 10.0,
+    ];
+    close(surface_area(out), faces.iter().sum());
+    // the front face is gone: top, back, bottom, two ends and the round
+    assert_eq!(out.faces().len(), 6);
+    assert_eq!(got.made.len(), 1);
+    let m = &got.made[0];
+    assert_eq!((m.edge(), m.chain(), m.ask()), (e, 0, 0));
+    assert!(matches!(
+        out.face(m.face()).unwrap().surface(),
+        Surface::Cylinder(_)
+    ));
+    // the definition kept: the round's cylinder, radius 4 about (y, z) = (4, -1)
+    let Some(scx_surface::blend::ExactRound::Cylinder(c)) = m.blend().exact() else {
+        panic!("{:?}", m.blend().exact());
+    };
+    close(c.radius().mm(), 4.0);
+    let o = c.frame().origin();
+    close(o.y, 4.0);
+    close(o.z, -1.0);
+    // the crossing on the bottom is a vertex at y = 4 - sqrt(15)
+    let at = |q: Point3| out.vertices().any(|v| (v.point() - q).length() < 1e-9);
+    assert!(at(p(0.0, 4.0 - s15, 0.0)) && at(p(10.0, 4.0 - s15, 0.0)));
+    assert!(at(p(0.0, 4.0, 3.0)) && at(p(10.0, 4.0, 3.0)));
+}
+
+#[test]
+fn a_concave_round_taller_than_its_wall_runs_the_top_on() {
+    // a step along z: the floor y = 0 for x in [0, 10], the wall x = 0 up to y = 2, the top
+    // y = 2 back to x = -5; the inside edge at (0, 0) rounded at 4, its ball about (4, 4)
+    let body = prism(
+        &[
+            [-5.0, -5.0],
+            [10.0, -5.0],
+            [10.0, 0.0],
+            [0.0, 0.0],
+            [0.0, 2.0],
+            [-5.0, 2.0],
+        ],
+        4.0,
+    );
+    let e = edge_at(&body, p(0.0, 0.0, 2.0));
+    let got = run(&body, e, 4.0).unwrap();
+    let out = &got.done.body;
+    sound(out);
+    let s3 = 3.0_f64.sqrt();
+    let gained = 8.0 - 8.0 * PI / 3.0 + 2.0 * s3;
+    close(vol(out), 85.0 * 4.0 + 4.0 * gained);
+    // six sides and two caps; the wall is rolled away and the round takes its place
+    assert_eq!(out.faces().len(), 8);
+    // the top runs on to the crossing at x = 4 - sqrt(12)
+    let at = |q: Point3| out.vertices().any(|v| (v.point() - q).length() < 1e-9);
+    assert!(at(p(4.0 - 2.0 * s3, 2.0, 0.0)) && at(p(4.0 - 2.0 * s3, 2.0, 4.0)));
+}
+
+#[test]
+fn a_round_too_wide_for_both_its_faces_is_refused_by_name() {
+    // a 12 mm round on a 10 mm block runs off both faces it rolls on
+    let body = cuboid([10.0; 3]);
+    let e = edge_at(&body, p(5.0, 0.0, 10.0));
+    let err = run(&body, e, 12.0).unwrap_err();
+    let InsertError::Unrolled { overflow, why } = &err else {
+        panic!("{err:?}");
+    };
+    assert!(matches!(**overflow, Overflow::Off { .. }), "{overflow:?}");
+    assert!(matches!(why, RollWhy::Blocked { .. }), "{why:?}");
+    assert_eq!(err.kind(), ErrorKind::Unsupported);
+    assert_eq!(err.row(), Some("BL16"));
+    assert_eq!(err.name(), "blend_unrolled");
+}
+
+#[test]
+fn a_rail_leaving_partway_is_refused_as_partway() {
+    // the cap of a prism narrowing from 4 to 1: the rail y = 2 leaves across the slant
+    let body = prism(&[[0.0, 0.0], [10.0, 0.0], [10.0, 1.0], [0.0, 4.0]], 5.0);
+    let e = edge_at(&body, p(5.0, 0.0, 5.0));
+    let err = run(&body, e, 2.0).unwrap_err();
+    let InsertError::Unrolled { overflow, why } = &err else {
+        panic!("{err:?}");
+    };
+    assert!(
+        matches!(**overflow, Overflow::Leaves { .. }),
+        "{overflow:?}"
+    );
+    assert_eq!(*why, RollWhy::Partway);
+}

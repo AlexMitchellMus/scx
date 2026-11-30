@@ -63,6 +63,7 @@ mod error;
 mod geom;
 mod insert;
 mod leave;
+mod overflow;
 mod plan;
 mod trace;
 
@@ -75,6 +76,7 @@ pub use error::{PlanError, TraceError};
 pub use geom::{BlendFace, FaceEnd, FaceRail, GeomError, Rib, faces};
 pub use insert::{Blended, InsertError, MadeFace, NoItems, blend, blend_with};
 pub use leave::{Leave, leaves};
+pub use overflow::{OverflowPlan, Roll, RollWhy, plan_overflow};
 pub use plan::{
     Bend, BlendAsk, Corner, CornerKind, EndKind, JoinKind, Overflow, Plan, Planned, plan,
 };

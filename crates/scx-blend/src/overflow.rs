@@ -1,0 +1,974 @@
+// Written for solidcorex. Apache-2.0.
+//! Blend overflow (research 80, row `BL16`): where a rail leaves its face, the round is
+//! built across, never refused for it.
+//!
+//! **Construction.** The round keeps its definition (the same supports, size and section)
+//! and is trimmed where it meets the face across the one it overflows: the supports run on
+//! past their faces' edges and the face it rolled off is consumed. This is the pin's cliff
+//! overflow (`fillet_cliff_overflow`) as the one behaviour, with its flag retired. The
+//! blending literature (Vida, Martin and Várady's survey; Hoschek and Lasser's blending
+//! chapter) and Parasolid's documentation separate this overflow, which keeps the round's
+//! cross-section, from the one that rolls the ball along the far edge (a different
+//! definition, Open here). It keeps the round analytic, so
+//! [`MadeFace::blend`](crate::MadeFace::blend) stays the definition the face is.
+//!
+//! **Built now (analytic).** An [`Overflow::Off`] chain of one line edge `E` between two
+//! planes, where the face `F` the rail leaves is a strip of four line edges `E, s0, E2,
+//! s1` with `E2` along `E`, and each end of `E` is an end face (a plane at a vertex of three
+//! edges). The round's surface is its cylinder; its rail on the face it keeps is a line,
+//! its other rail the line where the cylinder crosses the plane across `E2` (the closed form
+//! `B ± w sqrt(r² - h²)`, the root on the ball's arc between its feet), and it is cut by the
+//! end planes. Convex and concave edges are one topology: the face across is trimmed back
+//! or run on to the crossing.
+//!
+//! **Checks.** Every refusal is decided before the draft is written, by name
+//! ([`RollWhy`]): each region the roll changes (on the kept face, the face across and each
+//! end face) is a convex quad, and no other edge of that face may cross it; each new end
+//! must lie on the edge it trims.
+//!
+//! **Open.** [`Overflow::Leaves`] (a rail leaving partway, which needs the face across cut
+//! where the rail leaves it) is refused as [`RollWhy::Partway`]; strips of curved edges and
+//! curved supports go to the NURBS rows.
+
+// `!(x <= bound)` is the test that refutes a NaN too.
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
+
+use core::fmt;
+use std::sync::Arc;
+
+use scx_brep::{Brep, Draft, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_curve::{Curve, Curve2, Line};
+use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
+use scx_num::units::{Accuracy, Resolution};
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_ssi::analytic::{self, Intersection};
+use scx_surface::blend::{Blend, ExactRound, Section, Size, Support};
+use scx_surface::{Closed, Plane, Surface, pcurve_of};
+
+use crate::chain::{decide_sides, read};
+use crate::{
+    BlendAsk, BlendFace, CornerKind, EndKind, FaceEnd, FaceRail, GeomError, InsertError, Overflow,
+    Plan, PlanError, Rib,
+};
+
+/// The share of each side an end face's box is widened by before its cut.
+const PAD: f64 = 0.25;
+
+/// Why an overflow is not built yet (every one is row `BL16`'s, named for the step that
+/// takes it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RollWhy {
+    /// A rail leaves its face partway along the edge ([`Overflow::Leaves`]): the face across
+    /// must be cut where the rail leaves it.
+    Partway,
+    /// The chain is more than one edge.
+    Chain,
+    /// A face the roll changes is not a plane.
+    NotPlane {
+        /// The face.
+        face: FaceId,
+    },
+    /// An edge the roll trims or checks against is not a line.
+    NotLine {
+        /// The edge.
+        edge: EdgeId,
+    },
+    /// The face the rail leaves is not a strip of four edges whose far edge runs along the
+    /// rounded one.
+    NotStrip {
+        /// The face.
+        face: FaceId,
+    },
+    /// A vertex the roll re-ends has more than three edges, or the chain's end there is not
+    /// on an end face.
+    Crowded {
+        /// The vertex.
+        vertex: VertexId,
+    },
+    /// The ball's arc between its feet does not cross the face across the strip once.
+    NoCrossing,
+    /// The new boundary on `face` would cross another of its edges, or a new end falls off
+    /// the edge it trims (as where both rails leave their faces).
+    Blocked {
+        /// The face.
+        face: FaceId,
+    },
+    /// Another chain's edge bounds a face the roll changes: their order is not settled.
+    Interacts {
+        /// The other chain.
+        chain: usize,
+    },
+    /// The round is not the analytic cylinder the roll is built on.
+    NotExact,
+}
+
+impl fmt::Display for RollWhy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Partway => write!(f, "a rail leaves its face partway along the edge"),
+            Self::Chain => write!(f, "the chain is more than one edge"),
+            Self::NotPlane { face } => write!(f, "face {face:?} is not a plane"),
+            Self::NotLine { edge } => write!(f, "edge {edge:?} is not a line"),
+            Self::NotStrip { face } => write!(f, "face {face:?} is not a strip along the edge"),
+            Self::Crowded { vertex } => {
+                write!(f, "the vertex {vertex:?} is not a corner of three edges")
+            }
+            Self::NoCrossing => write!(f, "the ball does not cross the face across once"),
+            Self::Blocked { face } => write!(f, "the new boundary on face {face:?} is blocked"),
+            Self::Interacts { chain } => write!(f, "chain {chain} changes the same faces"),
+            Self::NotExact => write!(f, "the round is not its cylinder"),
+        }
+    }
+}
+
+/// One overflow built across: the round of chain [`Roll::chain`]'s one edge, continued past
+/// the face [`Roll::off`] it rolled off and trimmed on the face [`Roll::onto`] across it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Roll {
+    chain: usize,
+    edge: EdgeId,
+    off: FaceId,
+    onto: FaceId,
+    far: EdgeId,
+    far_reversed: bool,
+    sides: [EdgeId; 2],
+    far_ends: [VertexId; 2],
+    trims: [EdgeId; 2],
+    ends: [FaceId; 2],
+    blend: Blend,
+    face: BlendFace,
+}
+
+impl Roll {
+    /// The chain's index in [`Plan::chains`].
+    #[must_use]
+    pub const fn chain(&self) -> usize {
+        self.chain
+    }
+
+    /// The rounded edge.
+    #[must_use]
+    pub const fn edge(&self) -> EdgeId {
+        self.edge
+    }
+
+    /// The face the rail leaves, consumed by the round.
+    #[must_use]
+    pub const fn off(&self) -> FaceId {
+        self.off
+    }
+
+    /// The face across it, trimmed back (or run on) to the round's crossing.
+    #[must_use]
+    pub const fn onto(&self) -> FaceId {
+        self.onto
+    }
+
+    /// The round's definition: between the kept face and the one it rolled off, continued.
+    #[must_use]
+    pub const fn blend(&self) -> &Blend {
+        &self.blend
+    }
+
+    /// The face: rail 0 on the kept face, rail 1 the crossing on [`Roll::onto`], cut by the
+    /// end faces.
+    #[must_use]
+    pub const fn face(&self) -> &BlendFace {
+        &self.face
+    }
+}
+
+/// The overflows of a plan, each built across in plan order ([`plan_overflow`]).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct OverflowPlan {
+    rolls: Vec<Roll>,
+}
+
+impl OverflowPlan {
+    /// The rolls, in plan order.
+    #[must_use]
+    pub fn rolls(&self) -> &[Roll] {
+        &self.rolls
+    }
+
+    /// Chain `chain`'s roll, where it overflows.
+    #[must_use]
+    pub fn roll(&self, chain: usize) -> Option<&Roll> {
+        self.rolls.iter().find(|r| r.chain == chain)
+    }
+
+    /// The edge on `face` a rail of `edge` takes the place of, and whether it runs against
+    /// the rail: the far edge on a roll's face across, else `edge` itself.
+    pub(crate) fn replaced(&self, face: FaceId, edge: EdgeId) -> (EdgeId, bool) {
+        self.rolls
+            .iter()
+            .find(|r| r.edge == edge && r.onto == face)
+            .map_or((edge, false), |r| (r.far, r.far_reversed))
+    }
+
+    /// Whether a roll removes `edge` with the face it rolled off.
+    pub(crate) fn removes(&self, edge: EdgeId) -> bool {
+        self.rolls
+            .iter()
+            .any(|r| r.sides.contains(&edge) || r.far == edge)
+    }
+
+    /// Each re-end a roll adds: the face across's edge at a far vertex, that vertex, and the
+    /// old vertex of the rounded edge its new end is made at.
+    pub(crate) fn reends(&self) -> Vec<(EdgeId, VertexId, VertexId)> {
+        let mut out = Vec::with_capacity(2 * self.rolls.len());
+        for r in &self.rolls {
+            for ((u, w), v) in r.trims.iter().zip(r.far_ends).zip(r.ends_of()) {
+                out.push((*u, w, v));
+            }
+        }
+        out
+    }
+
+    /// Clears the draft for the rolls before their rails are written: each face rolled off
+    /// goes, and each end face lets go of the strip's side edge.
+    pub(crate) fn clear(&self, draft: &mut Draft) -> Result<(), InsertError> {
+        for r in &self.rolls {
+            draft
+                .remove_face(r.off)
+                .ok_or(InsertError::Loop { face: r.off })?;
+            for (g, s) in r.ends.iter().zip(r.sides) {
+                draft
+                    .edit_face(*g, |rec| {
+                        for l in &mut rec.loops {
+                            l.uses.retain(|u| u.edge != s);
+                        }
+                    })
+                    .ok_or(InsertError::Loop { face: *g })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Removes what the rolls leave unused: the strips' far and side edges and far vertices.
+    pub(crate) fn sweep(&self, draft: &mut Draft) {
+        for r in &self.rolls {
+            draft.remove_edge(r.far);
+            for s in r.sides {
+                draft.remove_edge(s);
+            }
+            for w in r.far_ends {
+                draft.remove_vertex(w);
+            }
+        }
+    }
+}
+
+impl Roll {
+    /// The rounded edge's end vertices, read off its cut ends.
+    fn ends_of(&self) -> [VertexId; 2] {
+        self.face.ends.clone().map(|e| match e {
+            FaceEnd::Join { vertex, .. }
+            | FaceEnd::Cut { vertex, .. }
+            | FaceEnd::Rounded { vertex, .. }
+            | FaceEnd::Corner { vertex } => vertex,
+        })
+    }
+}
+
+/// The plan's overflows built across, in plan order (rows `BL16`, research 80): each
+/// [`Overflow::Off`] chain's roll, solved in closed form from the body and the plan (an off
+/// chain has no trace, so this reads the body, not the trace's leaves). An
+/// [`Overflow::Unsettled`] run is left to the faces' step, which refuses it.
+///
+/// # Errors
+///
+/// [`InsertError::Unrolled`] with its [`RollWhy`] for an overflow not built yet, and a
+/// [`InsertError::Geom`] or [`InsertError::Plan`] cause where a closed form or the reading
+/// fails.
+pub fn plan_overflow(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    tol: f64,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<OverflowPlan, InsertError> {
+    let mut rolls = Vec::new();
+    for o in plan.overflows() {
+        let refuse = |why| InsertError::Unrolled {
+            overflow: Box::new(*o),
+            why,
+        };
+        match *o {
+            Overflow::Unsettled { .. } => {}
+            Overflow::Leaves { .. } => return Err(refuse(RollWhy::Partway)),
+            Overflow::Off { chain, edge, face } => {
+                budget.charge(1)?;
+                let at = At {
+                    body,
+                    plan,
+                    chain,
+                    edge,
+                    off: face,
+                    tol,
+                    res,
+                };
+                match at.roll(asks, budget, stop)? {
+                    Ok(r) => rolls.push(r),
+                    Err(why) => return Err(refuse(why)),
+                }
+            }
+        }
+    }
+    Ok(OverflowPlan { rolls })
+}
+
+/// One off chain being rolled.
+struct At<'a> {
+    body: &'a Brep,
+    plan: &'a Plan,
+    chain: usize,
+    edge: EdgeId,
+    off: FaceId,
+    tol: f64,
+    res: Resolution,
+}
+
+/// What the roll is refused for, or the error it stops on.
+type Rolled = Result<Result<Roll, RollWhy>, InsertError>;
+
+/// `Err(why)` out of a [`Rolled`].
+macro_rules! why {
+    ($e:expr) => {
+        match $e {
+            Ok(x) => x,
+            Err(why) => return Ok(Err(why)),
+        }
+    };
+}
+
+impl At<'_> {
+    fn geom(&self, cause: GeomError) -> InsertError {
+        InsertError::Geom {
+            chain: self.chain,
+            cause,
+        }
+    }
+
+    fn pcurve(&self, c: &Curve, s: &Surface, over: Extent1d) -> Result<Curve2, InsertError> {
+        pcurve_of(c, s, over, self.res).map_err(|cause| {
+            self.geom(GeomError::Pcurve {
+                edge: self.edge,
+                cause,
+            })
+        })
+    }
+
+    fn ends(&self, e: EdgeId) -> Result<[VertexId; 2], RollWhy> {
+        self.body
+            .edge(e)
+            .map(scx_brep::Edge::ends)
+            .ok_or(RollWhy::NotLine { edge: e })
+    }
+
+    fn line(&self, e: EdgeId) -> Result<(Line, Extent1d), RollWhy> {
+        match self.body.edge(e).map(scx_brep::Edge::shape) {
+            Some(EdgeShape::Curve {
+                curve: Curve::Line(l),
+                interval,
+            }) => Ok((*l, *interval)),
+            _ => Err(RollWhy::NotLine { edge: e }),
+        }
+    }
+
+    /// The edge's two end points.
+    fn segment(&self, e: EdgeId) -> Result<[Point3; 2], RollWhy> {
+        let (l, i) = self.line(e)?;
+        Ok([l.point(i.min()), l.point(i.max())])
+    }
+
+    fn plane(&self, f: FaceId) -> Result<Plane, RollWhy> {
+        match self.body.face(f).map(scx_brep::Face::surface) {
+            Some(Surface::Plane(p)) => Ok(*p),
+            _ => Err(RollWhy::NotPlane { face: f }),
+        }
+    }
+
+    fn surface(&self, f: FaceId) -> Result<Surface, RollWhy> {
+        self.plane(f).map(Surface::Plane)
+    }
+
+    fn point(&self, v: VertexId) -> Result<Point3, RollWhy> {
+        self.body
+            .vertex(v)
+            .map(scx_brep::Vertex::point)
+            .ok_or(RollWhy::Crowded { vertex: v })
+    }
+
+    /// Every edge of `f`'s loops.
+    fn face_edges(&self, f: FaceId) -> Vec<EdgeId> {
+        let mut out: Vec<EdgeId> = self.body.face(f).map_or_else(Vec::new, |face| {
+            face.uses().map(|u| u.record().edge).collect()
+        });
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    fn faces_of(&self, e: EdgeId) -> Vec<FaceId> {
+        self.body
+            .edge(e)
+            .map_or_else(Vec::new, |x| x.fins().map(|f| f.face).collect())
+    }
+
+    /// `v`'s edges, refused unless three.
+    fn three(&self, v: VertexId) -> Result<Vec<EdgeId>, RollWhy> {
+        let mut es: Vec<EdgeId> = self
+            .body
+            .vertex(v)
+            .map_or_else(Vec::new, |x| x.edges().map(scx_brep::Edge::id).collect());
+        es.sort_unstable();
+        es.dedup();
+        if es.len() == 3 {
+            Ok(es)
+        } else {
+            Err(RollWhy::Crowded { vertex: v })
+        }
+    }
+
+    /// The one edge of `among` other than `not` that ends at `v`.
+    fn at(&self, among: &[EdgeId], not: &[EdgeId], v: VertexId) -> Result<EdgeId, RollWhy> {
+        let got: Vec<EdgeId> = among
+            .iter()
+            .copied()
+            .filter(|x| !not.contains(x) && self.ends(*x).is_ok_and(|e| e.contains(&v)))
+            .collect();
+        match got.as_slice() {
+            [x] => Ok(*x),
+            _ => Err(RollWhy::Crowded { vertex: v }),
+        }
+    }
+
+    fn roll(&self, asks: &[BlendAsk], budget: &mut Budget, stop: &Stop) -> Rolled {
+        let (body, e, off, tol) = (self.body, self.edge, self.off, self.tol);
+        let planned = self
+            .plan
+            .chains()
+            .get(self.chain)
+            .ok_or_else(|| self.geom(GeomError::NoChain { chain: self.chain }))?;
+        if planned.chain().links().len() != 1 || planned.chain().is_closed() {
+            return Ok(Err(RollWhy::Chain));
+        }
+        let r = asks
+            .get(planned.ask())
+            .map(|a| a.radius)
+            .ok_or_else(|| InsertError::Plan(PlanError::NoEdges { ask: planned.ask() }))?;
+        let rr = r.mm();
+        let (l, span) = why!(self.line(e));
+        let [v0, v1] = why!(self.ends(e));
+        // the strip: E, s0 at v0, E2, s1 at v1
+        let strip = self.face_edges(off);
+        let one_loop = body.face(off).is_some_and(|f| f.loops().len() == 1);
+        if !(one_loop && strip.len() == 4 && strip.contains(&e)) {
+            return Ok(Err(RollWhy::NotStrip { face: off }));
+        }
+        let s0 = why!(self.at(&strip, &[e], v0));
+        let s1 = why!(self.at(&strip, &[e], v1));
+        let far = strip.iter().copied().find(|x| ![e, s0, s1].contains(x));
+        let Some(far) = far else {
+            return Ok(Err(RollWhy::NotStrip { face: off }));
+        };
+        let other_end = |s: EdgeId, v: VertexId| -> Result<VertexId, RollWhy> {
+            match self.ends(s)? {
+                [a, b] if a == v && b != v => Ok(b),
+                [a, b] if b == v && a != v => Ok(a),
+                _ => Err(RollWhy::NotStrip { face: off }),
+            }
+        };
+        let w0 = why!(other_end(s0, v0));
+        let w1 = why!(other_end(s1, v1));
+        let far_ends = why!(self.ends(far));
+        let far_reversed = if far_ends == [w0, w1] {
+            false
+        } else if far_ends == [w1, w0] {
+            true
+        } else {
+            return Ok(Err(RollWhy::NotStrip { face: off }));
+        };
+        for v in [v0, v1, w0, w1] {
+            why!(self.three(v));
+        }
+        // the corners: end faces at v, with t on the kept face and u on the face across
+        let mut t = [e; 2];
+        for (k, (v, s)) in [(v0, s0), (v1, s1)].into_iter().enumerate() {
+            let c = self.plan.corner(v);
+            let ok = c.is_some_and(|c| {
+                c.kind() == CornerKind::End(EndKind::OnEndFace)
+                    && c.others().len() == 2
+                    && c.others().contains(&s)
+            });
+            let tk = c.and_then(|c| c.others().iter().copied().find(|x| *x != s));
+            let (true, Some(tk)) = (ok, tk) else {
+                return Ok(Err(RollWhy::Crowded { vertex: v }));
+            };
+            if let Some(slot) = t.get_mut(k) {
+                *slot = tk;
+            }
+        }
+        let onto = self.faces_of(far).into_iter().find(|f| *f != off);
+        let Some(onto) = onto else {
+            return Ok(Err(RollWhy::NotStrip { face: off }));
+        };
+        let w_edges = [why!(self.three(w0)), why!(self.three(w1))];
+        let mut u = [e; 2];
+        for (k, ((w, s), es)) in [(w0, s0), (w1, s1)].iter().zip(&w_edges).enumerate() {
+            let uk = why!(self.at(es, &[*s, far], *w));
+            if let Some(slot) = u.get_mut(k) {
+                *slot = uk;
+            }
+        }
+        let mut g = [off; 2];
+        for (k, s) in [s0, s1].into_iter().enumerate() {
+            let gk = self.faces_of(s).into_iter().find(|f| *f != off);
+            let Some(gk) = gk else {
+                return Ok(Err(RollWhy::NotStrip { face: off }));
+            };
+            let (tk, uk) = (t.get(k).copied(), u.get(k).copied());
+            let bounds = |x: Option<EdgeId>| x.is_some_and(|x| self.faces_of(x).contains(&gk));
+            if !(bounds(tk) && bounds(uk)) {
+                return Ok(Err(RollWhy::NotStrip { face: off }));
+            }
+            if let Some(slot) = g.get_mut(k) {
+                *slot = gk;
+            }
+        }
+        // another chain changing these faces comes first or after: not settled
+        for (c, other) in self.plan.chains().iter().enumerate() {
+            if c == self.chain {
+                continue;
+            }
+            for link in other.chain().links() {
+                let x = link.edge();
+                let fs = self.faces_of(x);
+                let ends = self.ends(x).unwrap_or([v0, v0]);
+                let touches = fs.iter().any(|f| [off, onto].contains(f) || g.contains(f))
+                    || ends.iter().any(|v| [w0, w1].contains(v));
+                if touches {
+                    return Ok(Err(RollWhy::Interacts { chain: c }));
+                }
+            }
+        }
+        // the feet: the ball's centre is `rr` off both planes on their sides
+        let tm = span.mid();
+        let reading = read(body, e, tm, budget, stop)
+            .map_err(|cause| InsertError::Plan(PlanError::trace(planned.ask(), cause)))?;
+        let (sides, _) = decide_sides(body, e, &reading, rr)
+            .map_err(|cause| InsertError::Plan(PlanError::trace(planned.ask(), cause)))?;
+        let kon = match reading.faces {
+            [a, b] if b == off && a != off => 0,
+            [a, b] if a == off && b != off => 1,
+            _ => return Ok(Err(RollWhy::NotStrip { face: off })),
+        };
+        let on = reading.faces.get(kon).copied().unwrap_or(off);
+        let [n0, n1] = reading.n;
+        let [g0s, g1s] = sides.map(scx_surface::blend::Side::sign);
+        let gram = n0.dot(n1);
+        let det = 1.0 - gram * gram;
+        if !(det.abs() > 1e-12) {
+            return Ok(Err(RollWhy::NotExact));
+        }
+        let alpha = rr * (g0s - gram * g1s) / det;
+        let beta = rr * (g1s - gram * g0s) / det;
+        let lift = n0 * alpha + n1 * beta;
+        let (f0, f1) = (lift - n0 * (g0s * rr), lift - n1 * (g1s * rr));
+        let pm = l.point(tm);
+        let axis = pm + lift;
+        let dir = l.direction();
+        let du = dir / dir.length();
+        let (lift_on, lift_off) = if kon == 0 { (f0, f1) } else { (f1, f0) };
+        let rail_on = why!(Line::new(l.origin() + lift_on, dir).map_err(|_| RollWhy::NotExact));
+        let rail_off = why!(Line::new(l.origin() + lift_off, dir).map_err(|_| RollWhy::NotExact));
+        // the crossing with the plane across: `B ± w sqrt(r² - h²)` on the arc between feet
+        let p3 = why!(self.plane(onto));
+        let n3: Vec3 = p3.frame().z().into();
+        let q3 = p3.frame().origin();
+        if !(n3.dot(du).abs() <= 1e-9) {
+            return Ok(Err(RollWhy::NotStrip { face: off }));
+        }
+        let h = (axis - q3).dot(n3);
+        let s2 = rr * rr - h * h;
+        if !(s2 > tol * rr) {
+            return Ok(Err(RollWhy::NoCrossing));
+        }
+        let base = axis - n3 * h;
+        let w = du.cross(n3);
+        let (a_on, a_off) = (lift_on - lift, lift_off - lift);
+        let on_arc = |x: Point3| {
+            let v = x - axis;
+            let (aa, ab, bb) = (a_on.dot(a_on), a_on.dot(a_off), a_off.dot(a_off));
+            let (va, vb) = (v.dot(a_on), v.dot(a_off));
+            let d = aa * bb - ab * ab;
+            let c1 = (va * bb - vb * ab) / d;
+            let c2 = (vb * aa - va * ab) / d;
+            c1 >= -1e-9 && c2 >= -1e-9
+        };
+        let roots = [base + w * s2.sqrt(), base - w * s2.sqrt()];
+        let hits: Vec<Point3> = roots.into_iter().filter(|x| on_arc(*x)).collect();
+        let [x] = hits.as_slice() else {
+            return Ok(Err(RollWhy::NoCrossing));
+        };
+        let cross = why!(Line::new(l.origin() + (*x - pm), dir).map_err(|_| RollWhy::NotExact));
+        // the new ends, where each rail meets the end planes
+        let [g0, g1] = g;
+        let gp = [why!(self.plane(g0)), why!(self.plane(g1))];
+        let meet = |line: &Line, p: &Plane| -> Result<f64, RollWhy> {
+            let n: Vec3 = p.frame().z().into();
+            let den = line.direction().dot(n);
+            let t = (p.frame().origin() - line.origin()).dot(n) / den;
+            if den.abs() > 1e-9 && t.is_finite() {
+                Ok(t)
+            } else {
+                Err(RollWhy::Blocked { face: off })
+            }
+        };
+        let [ga, gb] = gp;
+        let [t0, t1] = t;
+        let [u0, u1] = u;
+        let over = |line: &Line| -> Result<Extent1d, RollWhy> {
+            let (a, b) = (meet(line, &ga)?, meet(line, &gb)?);
+            Extent1d::new(a, b)
+                .filter(|x| x.length() > tol)
+                .ok_or(RollWhy::Blocked { face: g0 })
+        };
+        let o_on = why!(over(&rail_on));
+        let o_x = why!(over(&cross));
+        let rail_pts = [rail_on.point(o_on.min()), rail_on.point(o_on.max())];
+        let cross_pts = [cross.point(o_x.min()), cross.point(o_x.max())];
+        let [p0, p1, q0, q1] = [
+            why!(self.point(v0)),
+            why!(self.point(v1)),
+            why!(self.point(w0)),
+            why!(self.point(w1)),
+        ];
+        let [r0, r1] = rail_pts;
+        let [c0, c1] = cross_pts;
+        // the regions the roll changes, clear of every other edge of their faces
+        let n_on: Vec3 = why!(self.plane(on)).frame().z().into();
+        why!(self.clear_of(on, n_on, [p0, p1, r1, r0], &[e, t0, t1]));
+        why!(self.clear_of(onto, n3, [q0, q1, c1, c0], &[far, u0, u1]));
+        let corners = [
+            (g0, ga, [r0, p0, q0, c0], [s0, t0, u0], [v0, w0]),
+            (g1, gb, [r1, p1, q1, c1], [s1, t1, u1], [v1, w1]),
+        ];
+        for (gk, pk, quad, [sk, tk, uk], [vk, wk]) in corners {
+            let n: Vec3 = pk.frame().z().into();
+            why!(self.clear_of(gk, n, quad, &[sk, tk, uk]));
+            // each new end on the edge it trims: t from v, u from w (run on past w allowed)
+            let [rk, _, _, ck] = quad;
+            why!(self.lies_on(tk, vk, rk, false, on));
+            why!(self.lies_on(uk, wk, ck, true, onto));
+        }
+        // the definition, continued: supports in the order kept, rolled off
+        let s_on = why!(self.surface(on));
+        let s_off = why!(self.surface(off));
+        let side_on = sides
+            .get(kon)
+            .copied()
+            .unwrap_or(scx_surface::blend::Side::Front);
+        let side_off = sides
+            .get(1 - kon)
+            .copied()
+            .unwrap_or(scx_surface::blend::Side::Front);
+        let c_on = Curve::Line(rail_on);
+        let c_off = Curve::Line(rail_off);
+        let c_x = Curve::Line(cross);
+        let all = Extent1d::new(span.min().min(o_on.min()), span.max().max(o_on.max()))
+            .ok_or_else(|| self.geom(GeomError::Empty { edge: e }))?;
+        let supports = [
+            Support::new(
+                Arc::new(s_on.clone()),
+                side_on,
+                self.pcurve(&c_on, &s_on, all)?,
+            ),
+            Support::new(
+                Arc::new(s_off.clone()),
+                side_off,
+                self.pcurve(&c_off, &s_off, all)?,
+            ),
+        ];
+        let blend = why!(
+            Blend::new(supports, Curve::Line(l), Size::Constant(r), Section::Circle)
+                .map_err(|_| RollWhy::NotExact)
+        );
+        let Some(round @ ExactRound::Cylinder(cyl)) = blend.exact() else {
+            return Ok(Err(RollWhy::NotExact));
+        };
+        let za: Vec3 = cyl.frame().z().into();
+        let off_axis = axis - cyl.frame().origin();
+        let off_axis = off_axis - za * off_axis.dot(za);
+        if !(off_axis.length() <= tol && (cyl.radius().mm() - rr).abs() <= tol) {
+            return Ok(Err(RollWhy::NotExact));
+        }
+        let surface = round.surface();
+        let s_onto = why!(self.surface(onto));
+        let rails = [
+            FaceRail {
+                face: on,
+                on_blend: self.pcurve(&c_on, &surface, o_on)?,
+                on_support: self.pcurve(&c_on, &s_on, o_on)?,
+                curve: c_on,
+                over: o_on,
+                closed_form: true,
+                bound: Some(0.0),
+            },
+            FaceRail {
+                face: onto,
+                on_blend: self.pcurve(&c_x, &surface, o_x)?,
+                on_support: self.pcurve(&c_x, &s_onto, o_x)?,
+                curve: c_x,
+                over: o_x,
+                closed_form: true,
+                bound: Some(0.0),
+            },
+        ];
+        let mut ends = Vec::with_capacity(2);
+        for (v, gk, rk, ck) in [(v0, g0, r0, c0), (v1, g1, r1, c1)] {
+            budget.charge(1)?;
+            let rib = self.cut(&surface, &rails, gk, [rk, ck])?;
+            ends.push(FaceEnd::Cut {
+                vertex: v,
+                face: gk,
+                rib,
+            });
+        }
+        let ends: [FaceEnd; 2] = ends
+            .try_into()
+            .map_err(|_| self.geom(GeomError::Empty { edge: e }))?;
+        Ok(Ok(Roll {
+            chain: self.chain,
+            edge: e,
+            off,
+            onto,
+            far,
+            far_reversed,
+            sides: [s0, s1],
+            far_ends: [w0, w1],
+            trims: u,
+            ends: g,
+            blend,
+            face: BlendFace {
+                edge: e,
+                surface,
+                exact: Some(round),
+                proof: None,
+                rails,
+                ends,
+            },
+        }))
+    }
+
+    /// Refused unless the convex quad `quad` on face `f` (normal `n`) is crossed by no edge
+    /// of `f` but `skip`, which must all be lines; touching its boundary is no crossing.
+    fn clear_of(
+        &self,
+        f: FaceId,
+        n: Vec3,
+        quad: [Point3; 4],
+        skip: &[EdgeId],
+    ) -> Result<(), RollWhy> {
+        let blocked = RollWhy::Blocked { face: f };
+        let m = convex_inward(quad, n).ok_or(blocked)?;
+        for x in self.face_edges(f) {
+            if skip.contains(&x) {
+                continue;
+            }
+            let [a, b] = self.segment(x)?;
+            if crosses(&quad, &m, a, b, self.tol) {
+                return Err(blocked);
+            }
+        }
+        Ok(())
+    }
+
+    /// Refused unless `p` lies on line edge `x` from its end `v` (past its far end is not
+    /// allowed; before `v` only where `run_on`), not at `v`.
+    fn lies_on(
+        &self,
+        x: EdgeId,
+        v: VertexId,
+        p: Point3,
+        run_on: bool,
+        f: FaceId,
+    ) -> Result<(), RollWhy> {
+        let blocked = RollWhy::Blocked { face: f };
+        let [a, b] = self.segment(x)?;
+        let ends = self.ends(x)?;
+        let (from, to) = if ends.first() == Some(&v) {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        let d = to - from;
+        let len2 = d.dot(d);
+        let lam = (p - from).dot(d) / len2;
+        let off_line = (from + d * lam - p).length();
+        let eps = self.tol / len2.sqrt();
+        let along = if run_on {
+            lam.abs() > eps && lam < 1.0 - eps
+        } else {
+            lam > eps && lam < 1.0 - eps
+        };
+        if along && off_line <= 4.0 * self.tol {
+            Ok(())
+        } else {
+            Err(blocked)
+        }
+    }
+
+    /// The round cut by end face `g`: the closed-form piece through `ends`, between them.
+    fn cut(
+        &self,
+        surface: &Surface,
+        rails: &[FaceRail; 2],
+        g: FaceId,
+        ends: [Point3; 2],
+    ) -> Result<Rib, InsertError> {
+        let general = self.geom(GeomError::RibNeedsGeneral {
+            edge: self.edge,
+            face: g,
+        });
+        let face = self.body.face(g).ok_or_else(|| general.clone())?;
+        let gs = face.surface();
+        let Surface::Plane(gp) = gs else {
+            return Err(general);
+        };
+        // the end face's box and the new ends on it (a run-on end lies outside the face)
+        let fr = gp.frame();
+        let uv = |p: Point3| {
+            let d = p - fr.origin();
+            Point2::new(d.dot(fr.x().into()), d.dot(fr.y().into()))
+        };
+        let mut pts: Vec<Point2> = ends.iter().map(|p| uv(*p)).collect();
+        if let Some(b) = face.uv_box() {
+            let (x, y) = (b.x_interval(), b.y_interval());
+            pts.push(Point2::new(x.min(), y.min()));
+            pts.push(Point2::new(x.max(), y.max()));
+        }
+        let fe = bounds(&pts)
+            .and_then(|b| padded(&b))
+            .ok_or_else(|| general.clone())?;
+        let mut on = Vec::with_capacity(6);
+        for r in rails {
+            let o = r.over();
+            for t in [o.min(), o.mid(), o.max()] {
+                on.push(r.on_blend().point(t));
+            }
+        }
+        let re = bounds(&on)
+            .and_then(|b| padded(&b))
+            .ok_or_else(|| general.clone())?;
+        let reach = 4.0 * self.tol;
+        let Closed::Solved(Intersection::Pieces { curves, .. }) =
+            analytic::intersect(surface, &re, gs, &fe, [Accuracy::ZERO; 2], self.res)
+        else {
+            return Err(general);
+        };
+        for piece in curves {
+            let feet = ends.map(|q| piece.curve.invert(q, None).ok().map(|i| *i.foot()));
+            let [Some(a), Some(b)] = feet else { continue };
+            if !(a.distance <= reach && b.distance <= reach) {
+                continue;
+            }
+            let (ta, mut tb) = (a.at, b.at);
+            if matches!(piece.curve, Curve::Circle(_) | Curve::Ellipse(_)) {
+                let tau = core::f64::consts::TAU;
+                while tb - ta > 0.5 * tau {
+                    tb -= tau;
+                }
+                while ta - tb > 0.5 * tau {
+                    tb += tau;
+                }
+            }
+            let Some(over) = Extent1d::new(ta.min(tb), ta.max(tb)).filter(|x| x.length() > 0.0)
+            else {
+                continue;
+            };
+            let on_blend = self.pcurve(&piece.curve, surface, over)?;
+            let on_face = self.pcurve(&piece.curve, gs, over)?;
+            return Ok(Rib {
+                curve: piece.curve,
+                over,
+                on_blend,
+                on_face: Some(on_face),
+            });
+        }
+        Err(general)
+    }
+}
+
+/// Each side's inward normal of the convex quad `q` in the plane of normal `n`, or `None`
+/// where it is not convex (or folds to a line).
+fn convex_inward(q: [Point3; 4], n: Vec3) -> Option<[Vec3; 4]> {
+    let [a, b, c, d] = q;
+    let sides = [b - a, c - b, d - c, a - d];
+    let [s0, s1, s2, s3] = sides;
+    let turns = [s0.cross(s1), s1.cross(s2), s2.cross(s3), s3.cross(s0)].map(|t| t.dot(n));
+    let sign = if turns.iter().all(|t| *t > 0.0) {
+        1.0
+    } else if turns.iter().all(|t| *t < 0.0) {
+        -1.0
+    } else {
+        return None;
+    };
+    Some(sides.map(|s| n.cross(s) * sign))
+}
+
+/// Whether segment `a b` runs into the open quad `q` (inward normals `m`) deeper than `tol`
+/// (Cyrus-Beck clipping).
+fn crosses(q: &[Point3; 4], m: &[Vec3; 4], a: Point3, b: Point3, tol: f64) -> bool {
+    let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
+    let d = b - a;
+    for (qk, mk) in q.iter().zip(m) {
+        let margin = tol * mk.length();
+        let num = mk.dot(a - *qk) - margin;
+        let den = mk.dot(d);
+        if den == 0.0 {
+            if num <= 0.0 {
+                return false;
+            }
+            continue;
+        }
+        let at = -num / den;
+        if den > 0.0 {
+            lo = lo.max(at);
+        } else {
+            hi = hi.min(at);
+        }
+        if lo >= hi {
+            return false;
+        }
+    }
+    lo < hi
+}
+
+/// The box of `points`.
+fn bounds(points: &[Point2]) -> Option<Extent2d> {
+    let (mut lo, mut hi) = (
+        Point2::new(f64::INFINITY, f64::INFINITY),
+        Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY),
+    );
+    for p in points {
+        lo = Point2::new(lo.x.min(p.x), lo.y.min(p.y));
+        hi = Point2::new(hi.x.max(p.x), hi.y.max(p.y));
+    }
+    Extent2d::from_bounds(lo.x, lo.y, hi.x, hi.y)
+}
+
+/// `b` widened by [`PAD`] of each side (and a little where a side has no width).
+fn padded(b: &Extent2d) -> Option<Extent2d> {
+    let (x, y) = (b.x_interval(), b.y_interval());
+    let px = PAD * x.length() + 1e-6;
+    let py = PAD * y.length() + 1e-6;
+    Extent2d::from_bounds(x.min() - px, y.min() - py, x.max() + px, y.max() + py)
+}
