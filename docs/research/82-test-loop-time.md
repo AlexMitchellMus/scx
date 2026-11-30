@@ -206,3 +206,89 @@ was weakened. The one case moved to `KNOWN` is listed above.
 **Open.** Find which order of boxC/turned/torus is off and make them agree. Add a turns-once
 check at a knot for edges with three or more fins. Check the other `uv_box` uses in hlr
 `freeform.rs` and `visibility.rs`, which may hold a foot on a rim the same way.
+
+## 9. TILT as built (11-30)
+
+**Outcome: left in `KNOWN`.** The cause is found and measured against closed-form truth. The fix is a change to
+the traced curve's form, too deep for this task. No code changed. `known_tiltarea` stays ignored, and the 1e-9
+limit is untouched.
+
+**Truth.** Each face of boxC ∩ turned ∩ torus that a boxC plane or the torus bounds has an area
+computable to rounding. On a boxC plane parallel to the torus axis, a line along the plane meets the
+torus where `(y - 5)^2` lies between `(5 ∓ w)^2 - g` (with `w = sqrt(r^2 - (z - 5)^2)` and `g` the plane's
+squared offset from the axis), and it meets each block side where a linear function is 0 or 7. So the
+chord length along the line is closed form. On the torus, a circle of constant `v` meets each plane where
+`a cos u + b sin u = c`, which is also closed form. The outer integral is double-exponential (tanh-sinh)
+quadrature over the pieces between the points where the active bound changes. Those points are found by a
+scan and then bisected to rounding. Level-to-level change is at most 2e-14. The check: the two z = 4 faces,
+whose boundaries are exact circles and lines, come out 0.0068820521455 and 0.8886752604508, matching the
+kernel's areas to all 13 digits. (Plain-Python scripts, kept outside the repo.)
+
+| face | truth | (A∩B)∩C | A∩(B∩C) |
+|---|---|---|---|
+| boxC x = 3 | 0.9093935947721 | 0.9093935613092 (−3.35e-8) | 0.9093935198839 (−7.49e-8) |
+| boxC y = 4 | 2.9024763944704 | 2.9024763411528 (−5.33e-8) | 2.9024762556981 (−1.388e-7) |
+| torus (both faces) | 10.9901290792480 | 10.9901290293461 (−4.99e-8) | 10.9901290246344 (−5.46e-8) |
+| sum of errors | | −1.367e-7 | −2.684e-7 |
+
+The other six faces have the same area to 13 digits in both orders. The difference between the sums,
+1.317e-7, is the whole gap between the orders (28.329411277 against 28.329411145). **(A∩B)∩C is closer to
+truth, but neither order is right to the law's own bar:** on these faces alone, (A∩B)∩C is 4.8e-9 relative
+below truth. Every face on a traced boundary comes out below truth in both orders.
+
+**Root cause: the field path's chords.** Every traced edge here is a degree-1 NURBS: 2,479 to 19,590 vertices
+per edge. The field path places them at column roots (exact intersection points), with spacing set so the
+certified chord sag `k h^2 / 8` stays within half the bar. The actual sag is far below that bound, at 1e-8 to 7e-8.
+But a chord of a convex arc always lies on its inner side, so the error is one-signed. Each face
+bounded by such a curve loses about `(2/3) · sag · length`, and so does the torus face across it. In
+(A∩B)∩C, the boxC planes meet the untrimmed torus. In A∩(B∩C), they meet the torus face that turned has
+already trimmed, so the net pieces, cells and vertex spacing differ. The two
+boxC-plane curves have measured maximum deviations from the torus of 2.4e-8 and 2.8e-8 in the first order
+(5,185 and 7,822 vertices), and 6.6e-8 and 6.8e-8 in the second (4,409 and 5,529). The edges both orders share
+have the same deviation in both. The volume agrees to 2e-10 because moving an edge inside its two faces changes
+the enclosed volume only to second order, while the area changes to first order.
+
+It is not a tangent or near-tangent SSI, and not a trim. The area quadrature is right for the B-rep it is given:
+its errors are 1e-11 to 4e-10, and it is exact to 13 digits on the exact faces.
+
+**Options** (For / Against, adversarial check):
+
+- *A. Cubic Hermite branches on the field path (proposed).* Keep the vertices and build each branch as a C1
+  cubic, as the march path already does (73 §4.7): tangent `n_A × n_B` at each vertex, double inner knots,
+  and pcurve velocities through each surface's Jacobian. For: at today's spacing, the deviation drops to about
+  `kappa^3 h^4 / 384`, about 1e-16. Areas then match truth to rounding in either order, and the field path
+  and the march path give one form. The certificate stays honest, with no new enclosure, by the triangle
+  inequality: the chord's certified bound plus the exact `max |H - chord|` of each span's cubic, which is
+  about the actual sag, 1e-8. A tighter alternative: the order-2 Peano constant of cubic Hermite is
+  1/16 (computed here; a chord's is 1/8). So in the arc's graph parameter, the cubic lies within half the
+  chord's own bound. Against: two normal evaluations per vertex, three times the control points, and
+  degree-1 fast paths downstream that would need cubic versions or would cost much more: scx-boolean
+  `faceface.rs` foot (the `degree() == 1` branch; otherwise `SAMPLES` per span over thousands of spans),
+  scx-bodyq `tight.rs` `polyline_max`, and scx-hlr traced curves. It changes every field-path traced curve
+  in the suite and in the difftest, so it needs its own task, gate and work counts. Thinning the vertices
+  (the large perf gain) needs an order-4 bound and is a further step.
+  Adversarial: does a cubic overshoot near a node or pole, where the tangent is poorly defined? There, the
+  span falls back to its chord written as a cubic (tangents along the chord, magnitude equal to its
+  length), which is exactly today's curve.
+- *B. Tighten the bar.* For: a one-line change. Against: sag scales as `h^2`, so cutting the bias 70-fold
+  (to get under 1e-9 relative here) costs about 8.5 times the vertices, which are already in the thousands.
+  Rejected.
+- *C. Make the vertex placement canonical (independent of the extent), so the orders agree.* For: the law
+  passes. Against: both orders would still be about 5e-9 relative below truth, and it changes the
+  survey's pieces. Truth over agreement. Rejected.
+- *D. Count the boundary's sag bound in the area `Estimate`'s error.* For: honest about the model. Against:
+  the bound (about 1e-6 per edge) would swamp the 1e-9 test for every traced case, which loosens it in
+  effect. Rejected.
+
+Sources: the march path's Hermite branches and certificate (73 §4.7, §24); de Boor, *A Practical Guide to
+Splines*, on cubic Hermite interpolation error; Patrikalakis-Maekawa ch. 5 on how traced intersection curves
+are represented. The pin's tracer was not needed to find the cause.
+
+**Work counts.** None: no code path changed.
+
+**Tests.** None changed or removed. The case stays in `KNOWN` (cause `tiltarea`), and `known_tiltarea` stays
+ignored. The algebra suite and the difftest were not run, since nothing they cover changed.
+
+**Open.** Option A, as its own task: field.rs `branch` (and the rim isocurve runs), plus cubic versions of
+the downstream degree-1 fast paths, with before/after counts. Then take `tiltarea` out of `KNOWN`. A truth
+test for this body (the closed forms above, in Rust) belongs in that task, as the measure of the fix.

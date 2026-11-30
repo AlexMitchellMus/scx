@@ -10,8 +10,14 @@ publish.workspace = true
 
 [dependencies]
 scx-num = { path = "../scx-num" }
+scx-nurbs = { path = "../scx-nurbs" }
+scx-nurbs-surface = { path = "../scx-nurbs-surface" }
+scx-curve = { path = "../scx-curve" }
+scx-surface = { path = "../scx-surface" }
+scx-brep = { path = "../scx-brep" }
 
 [dev-dependencies]
+scx-mass = { path = "../scx-mass" }
 proptest = { version = "1", default-features = false, features = ["std"] }
 
 [lints]

@@ -1,0 +1,289 @@
+// Written for solidcorex. Apache-2.0.
+//! What part a face plays in the body a maker built: which wall of which profile segment, which
+//! side of a skin, which cap. Built from plain face ids, so this crate needs nothing from the
+//! makers.
+
+use core::fmt;
+use std::collections::BTreeMap;
+
+use scx_brep::FaceId;
+use scx_num::error::ErrorKind;
+
+/// A cap's end of the profile's travel: the start (extrude, revolve, sweep) or the first
+/// section (loft), or the opposite end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum End {
+    /// The start.
+    Start,
+    /// The end.
+    Finish,
+}
+
+/// Which face of a wall that one profile segment made. Most segments make one face; a revolved
+/// segment that touches the axis inside itself is cut there into two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Part {
+    /// The segment's only face.
+    Whole,
+    /// The face of the part from the segment's start to the cut.
+    Before,
+    /// The face of the part from the cut to the segment's end.
+    After,
+}
+
+/// The part a face plays. Names are by role, never by position in a body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Role {
+    /// A profile segment's wall: of an extrusion, a revolution or a sweep.
+    Wall {
+        /// The path piece (a sweep's); `0` for an extrusion or a revolution.
+        piece: u32,
+        /// The loop: `0` the outer loop, `1 + k` hole `k`.
+        lp: u32,
+        /// The segment, at its index as given to the profile.
+        segment: u32,
+        /// Which face of that segment's wall.
+        part: Part,
+    },
+    /// Wall `j` of a loft, between segment `j` of every section.
+    Side(u32),
+    /// A planar cap.
+    Cap(End),
+}
+
+/// The faces a revolved profile segment made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SegmentFaces {
+    /// None: the segment lies on the axis.
+    OnAxis,
+    /// One face.
+    Whole(FaceId),
+    /// Two, cut where the segment touches the axis.
+    Split {
+        /// The part from the segment's start to the touch.
+        before: FaceId,
+        /// The part from the touch to the segment's end.
+        after: FaceId,
+    },
+}
+
+/// Why a role could not be added.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RoleError {
+    /// The face already has a role.
+    FaceTwice {
+        /// The face.
+        face: FaceId,
+        /// The role it has.
+        had: Role,
+    },
+    /// The role is already held by a face.
+    RoleTwice {
+        /// The role.
+        role: Role,
+        /// The face that holds it.
+        had: FaceId,
+    },
+    /// A count past what a role number holds.
+    TooMany,
+}
+
+impl RoleError {
+    /// [`ErrorKind::Refused`]: the caller gave one face two roles or one role two faces.
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        ErrorKind::Refused
+    }
+
+    /// The stable name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::FaceTwice { .. } => "face_twice",
+            Self::RoleTwice { .. } => "role_twice",
+            Self::TooMany => "too_many",
+        }
+    }
+}
+
+impl fmt::Display for RoleError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::FaceTwice { face, had } => write!(f, "{face:?} already has the role {had:?}"),
+            Self::RoleTwice { role, had } => write!(f, "{role:?} is already held by {had:?}"),
+            Self::TooMany => write!(f, "more walls than a role number holds"),
+        }
+    }
+}
+
+impl core::error::Error for RoleError {}
+
+/// The roles of a maker's faces: each face at most one role, each role at most one face.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Roles {
+    by_face: BTreeMap<FaceId, Role>,
+}
+
+fn num(i: usize) -> Result<u32, RoleError> {
+    u32::try_from(i).map_err(|_| RoleError::TooMany)
+}
+
+impl Roles {
+    /// No roles.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            by_face: BTreeMap::new(),
+        }
+    }
+
+    /// `face` given `role`.
+    ///
+    /// # Errors
+    ///
+    /// [`RoleError::FaceTwice`] or [`RoleError::RoleTwice`]; nothing is added.
+    pub fn insert(&mut self, face: FaceId, role: Role) -> Result<(), RoleError> {
+        if let Some(&had) = self.by_face.get(&face) {
+            return Err(RoleError::FaceTwice { face, had });
+        }
+        if let Some(had) = self.face(role) {
+            return Err(RoleError::RoleTwice { role, had });
+        }
+        self.by_face.insert(face, role);
+        Ok(())
+    }
+
+    /// An extrusion's roles, or a revolution whose walls are whole: the wall of each segment,
+    /// `walls[loop][segment]`, and the caps (a full turn has none).
+    ///
+    /// # Errors
+    ///
+    /// [`RoleError`] if an id repeats.
+    pub fn walls(
+        walls: &[Vec<FaceId>],
+        start: Option<FaceId>,
+        end: Option<FaceId>,
+    ) -> Result<Self, RoleError> {
+        Self::swept(core::slice::from_ref(&walls.to_vec()), start, end)
+    }
+
+    /// A sweep's roles: `walls[piece][loop][segment]` and the caps (a closed path has none).
+    ///
+    /// # Errors
+    ///
+    /// [`RoleError`] if an id repeats.
+    pub fn swept(
+        walls: &[Vec<Vec<FaceId>>],
+        start: Option<FaceId>,
+        end: Option<FaceId>,
+    ) -> Result<Self, RoleError> {
+        let mut r = Self::new();
+        for (piece, lps) in walls.iter().enumerate() {
+            for (lp, segs) in lps.iter().enumerate() {
+                for (segment, &f) in segs.iter().enumerate() {
+                    r.insert(f, wall(piece, lp, segment, Part::Whole)?)?;
+                }
+            }
+        }
+        r.caps(start, end)?;
+        Ok(r)
+    }
+
+    /// A revolution's roles: `walls[loop][segment]`, where a segment on the axis has no face
+    /// and one touching it inside itself has two, and the caps (a full turn has none).
+    ///
+    /// # Errors
+    ///
+    /// [`RoleError`] if an id repeats.
+    pub fn revolved(
+        walls: &[Vec<SegmentFaces>],
+        start: Option<FaceId>,
+        end: Option<FaceId>,
+    ) -> Result<Self, RoleError> {
+        let mut r = Self::new();
+        for (lp, segs) in walls.iter().enumerate() {
+            for (segment, s) in segs.iter().enumerate() {
+                match *s {
+                    SegmentFaces::OnAxis => {}
+                    SegmentFaces::Whole(f) => r.insert(f, wall(0, lp, segment, Part::Whole)?)?,
+                    SegmentFaces::Split { before, after } => {
+                        r.insert(before, wall(0, lp, segment, Part::Before)?)?;
+                        r.insert(after, wall(0, lp, segment, Part::After)?)?;
+                    }
+                }
+            }
+        }
+        r.caps(start, end)?;
+        Ok(r)
+    }
+
+    /// A loft's roles: `sides[j]` between segment `j` of every section, and the caps on the
+    /// first and last section.
+    ///
+    /// # Errors
+    ///
+    /// [`RoleError`] if an id repeats.
+    pub fn skinned(
+        sides: &[FaceId],
+        start: Option<FaceId>,
+        end: Option<FaceId>,
+    ) -> Result<Self, RoleError> {
+        let mut r = Self::new();
+        for (j, &f) in sides.iter().enumerate() {
+            r.insert(f, Role::Side(num(j)?))?;
+        }
+        r.caps(start, end)?;
+        Ok(r)
+    }
+
+    fn caps(&mut self, start: Option<FaceId>, end: Option<FaceId>) -> Result<(), RoleError> {
+        if let Some(f) = start {
+            self.insert(f, Role::Cap(End::Start))?;
+        }
+        if let Some(f) = end {
+            self.insert(f, Role::Cap(End::Finish))?;
+        }
+        Ok(())
+    }
+
+    /// The role of `face`.
+    #[must_use]
+    pub fn role(&self, face: FaceId) -> Option<Role> {
+        self.by_face.get(&face).copied()
+    }
+
+    /// The face that has `role`.
+    #[must_use]
+    pub fn face(&self, role: Role) -> Option<FaceId> {
+        self.by_face
+            .iter()
+            .find_map(|(&f, &r)| (r == role).then_some(f))
+    }
+
+    /// How many faces have a role.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.by_face.len()
+    }
+
+    /// Whether no face has one.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.by_face.is_empty()
+    }
+
+    /// The faces and their roles, by face id.
+    pub fn iter(&self) -> impl Iterator<Item = (FaceId, Role)> + '_ {
+        self.by_face.iter().map(|(&f, &r)| (f, r))
+    }
+}
+
+fn wall(piece: usize, lp: usize, segment: usize, part: Part) -> Result<Role, RoleError> {
+    Ok(Role::Wall {
+        piece: num(piece)?,
+        lp: num(lp)?,
+        segment: num(segment)?,
+        part,
+    })
+}

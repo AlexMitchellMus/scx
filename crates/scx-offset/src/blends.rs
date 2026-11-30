@@ -45,7 +45,7 @@ use scx_surface::{Definition, Surface};
 
 use crate::error::{BlendWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported};
 use crate::faces::offset_surfaces;
-use crate::join::{Offset, extended, gate};
+use crate::join::{Offset, extend_resolved, gate};
 
 /// A blend face the offset carries, and how.
 #[derive(Debug, Clone)]
@@ -275,7 +275,7 @@ pub(crate) fn with_blends(
     let (moved, changes) = if rest.is_empty() {
         (removed.body, removed.changes)
     } else {
-        let off = extended(&removed.body, &rest, cx)?;
+        let off = extend_resolved(&removed.body, &rest, cx)?;
         work = work.saturating_add(off.report.work);
         let changes = removed.changes.then(off.changes, &off.body, |o| o);
         (off.body, changes)
