@@ -478,7 +478,7 @@ type At = (FaceId, usize, usize);
 /// the seam stays and the pieces' own pcurves are kept.
 ///
 /// Where the edges inside close round the surface (two bands of a cylinder meeting along a
-/// whole circle, their seams at different places: PR1b), removing them all leaves each
+/// whole circle, their seams at different places), removing them all leaves each
 /// band's loop winding alone. Edges inside then stay as slits, each used both ways, so the
 /// bands' seams join through them into one: one edge, else two, the first set in edge
 /// order whose loops close (at most [`SLIT_PAIRS`] edges inside are tried in pairs). The
@@ -495,9 +495,7 @@ fn splice(
     let side = kept.get(&survivor).map_or(Side::A, |k| k.side);
     let refused = |e: PcurveWriteError| loops_error(&e, side.operand(), survivor);
     let r = match spliced(m, faces, survivor, kept, doc, false, &[])? {
-        Err(PcurveWriteError::Winds { .. }) => {
-            spliced(m, faces, survivor, kept, doc, true, &[])?
-        }
+        Err(PcurveWriteError::Winds { .. }) => spliced(m, faces, survivor, kept, doc, true, &[])?,
         r => r,
     };
     let Err(PcurveWriteError::Winds { .. }) = r else {
