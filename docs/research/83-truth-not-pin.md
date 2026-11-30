@@ -287,3 +287,86 @@ consistent with the sort being conservative: a wrong G costs a port test that al
 **Open.** 763 new G rows are the work list for the TP tasks; a TP builder who finds a port under
 another name moves the row to P. The reviewers' shallow G calls (names plus the head of a body) are the
 main risk, and are the reason the notes say "cited test does not check it".
+
+## 9. TV14 as built (11-30)
+
+**Scope.** The 185 C-pin rows left after TV12: 146 kernel source (`sc-src`), 16 ops, 15 kernel
+tests, 3 smlib, 3 ssi, 1 kernel and 1 record. Each row's only check was a difftest entry (a
+similarity guess or a named entry). Same standard as TV12: a row is C-truth only if a truth test
+(closed form, invariant, exact reference; runs without the pin, outside `scx-difftest`, no
+pin-copied number) checks what the pin test checks. The difftest entries are untouched.
+
+**Method.**
+1. *Read.* I read every pin test body (up to 45 lines, longer where the head did not settle it)
+   next to its cited difftest entry. In every case the entry was a name-nearest guess that does not
+   test the pin test's behaviour (case c, which is why none of the 185 is closed by its difftest
+   entry); the rows went to the outcomes below by what scx can check.
+2. *Find the scx surface.* For each behaviour I looked for the scx function and for an existing
+   native test (scx-nurbs has 12 modules of unit tests, scx-nurbs-surface exact-reference edit
+   and jet tests, scx-algo `pbox_truth.rs`, scx-ssi `coaxial.rs`).
+3. *Write or cite.* Where an scx API held the behaviour I wrote the test from a closed form
+   (Bernstein and hat functions, the circle `x^2 + y^2 = r^2`, `S = (u, v, u v)`, a cell of
+   `floor(n x)`, the integral `1/6 + a/5`); where a native test already held it I read that test
+   and cited it (case d).
+4. *Rows that stayed open* went to G naming the TP task (the pin function has no scx counterpart,
+   or the counterpart tests another thing), to N (blend, offset, CV editing, polar boxes: the
+   task is already a later step) or to D (type-code and kind queries, cell and cache ownership,
+   allocation budgets that const-generic orders make unrepresentable).
+
+**Outcome (185 rows).**
+
+| Area | rows | C-truth, new test | C-truth, existing test | G | N | D |
+|---|---:|---:|---:|---:|---:|---:|
+| sc-src (kernel source) | 146 | 14 | 4 | 102 | 15 | 11 |
+| ops | 16 | 8 | 0 | 8 | 0 | 0 |
+| sc-tests (kernel tests) | 15 | 0 | 1 | 14 | 0 | 0 |
+| kernel (measure) | 1 | 1 | 0 | 0 | 0 | 0 |
+| smlib | 3 | 0 | 0 | 3 | 0 | 0 |
+| ssi | 3 | 0 | 0 | 3 | 0 | 0 |
+| record | 1 | 0 | 0 | 1 | 0 | 0 |
+| **all** | **185** | **23** | **5** | **131** | **15** | **11** |
+
+The 5 existing tests are `scx-nurbs` `deviation/tests.rs` and `bezier.rs`, `scx-algo`
+`pbox_truth.rs` (twice), `scx-nurbs-surface` `edit.rs` and `scx-ssi` `coaxial.rs`. The inventory now
+reads C-pin 0, C-truth 194, G 5,387, N 4,398, D 2,595, P 1,511. No row went to P: a P row needs a
+test that ports the pin test, and here each C-truth citation checks the behaviour without being
+the pin test's port.
+
+**Tests added (22: 21 run, 1 ignored).**
+- `scx-nurbs/tests/truth_tv14.rs` (12): partition of unity and derivative sums over three knot
+  vectors both sides, the degree-one hat, the cubic Bezier basis against Bernstein, the quadratic
+  end derivatives, knot insertion merging in order, a rational arc staying on its circle
+  through a split, the split pieces being the curve, refusals, Pascal's rule, a cubic and a
+  quartic interpolating their data with end derivatives.
+- `scx-nurbs-surface/tests/truth_tv14.rs` (3): the bilinear saddle's point and partials, a plane,
+  a split and a sub-patch against the surface.
+- `scx-algo/tests/truth_tv14.rs` (5): the voxel of a point and its box, the contact merge table,
+  the sorted-insertion duplicate, a quadrature step on a blind embedded estimate (closed-form
+  integral). One is ignored (below).
+- `scx-mass/tests/truth_tv14.rs` (1): cylinder and cone volumes at three distances from the origin.
+- `scx-curve/tests/truth_tv14.rs` (1): points of a very short ellipse arc invert to themselves.
+
+**Bug found (1, ignored, not fixed).** `ObjsInVoxels::map_point_to_voxel` puts a point before the
+near side of the box in the last voxel of that axis, not the first (`(-5, 2, 0.5)` in a 4-cell unit
+grid is `(3, 3, 2)`, the closed form and the doc say `(0, 3, 2)`). `ulong_from_f64` reproduces the C++
+cast of a negative double to `unsigned long` (undefined behaviour, wrapped to a huge index and then
+clamped by the caller). `a_point_before_the_box_is_in_the_first_voxel`, ignored with the reason.
+
+**Divergence noted, not tested as a bug.** Row 173: the pin (#396) types a sphere-sphere meeting as
+a touch only when the circle's radius is within the tolerance (a circle of radius 1e-3 to 1e-5 stays
+a circle, `sphere_plane_loop_above_tolerance_is_a_circle`); scx's `depth_rule` (63 SS4) types it by
+the gap `r^2 / 2` against the tolerance, so a circle of radius 1e-3 at a tolerance of 1e-6 has a gap of
+5e-7 and is a touch. Both agree below a radius of 1e-5; whether a small loop above the tolerance is a
+touch is a ruling for TP-ssi-local, not a result here.
+
+**Spot-check (20 random decisions, seed 1130, re-read by me).** Rows 4, 31, 41, 47, 48, 57, 76, 79,
+81, 91, 94, 100, 101, 110, 122, 138, 142, 144, 166, 176: 5 C-truth or D (4, 100, 101, 110, 138),
+15 G. All 20 verdicts stood. Looser than the rest: row 4 (the pin
+helper's degree-0 side convention is not ported), row 28 (the scx deviation bound is the rounding
+floor, not exactly 0, where the pin returns 0.0), rows 13 and 15 (the line and closed-curve variants
+are ops-level; scx splits at `u` as given where the pin snaps within 1e-8 of an end).
+
+**Open.** 131 G rows are for the TP tasks (TP-nurbs 39, TP-curve 30, TP-surface 21, TP-ssi-local 21,
+TP-nurbs-surface 11, TP-step 5, others 4). The largest families with no scx counterpart are the pin's curve-curve
+intersections (rows 22, 49, 176, 177), curve length (164-167) and the Hermite curve kind (42-44),
+which scx does not have. D and N rows need the owner's glance (cells, blends, offsets).
