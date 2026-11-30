@@ -93,7 +93,7 @@ pub fn volume(
         error += r.error[1];
         shells.add(f, r.value[1], r.error[1]);
     }
-    shells.check(body, budget, stop)?;
+    shells.check(body, scratch, budget, stop)?;
     Ok(Estimate {
         value: value.value(),
         error: error + value.bound(),
@@ -200,7 +200,7 @@ pub fn mass(
             *e += w.abs() * ve;
         }
     }
-    shells.check(body, budget, stop)?;
+    shells.check(body, scratch, budget, stop)?;
     let mut sum = [0.0; MAX_COMPONENTS];
     for ((v, e), s) in sum.iter_mut().zip(sum_err.iter_mut()).zip(&sums) {
         *v = s.value();

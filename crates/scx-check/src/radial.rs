@@ -41,6 +41,20 @@
 //! budget or [`MAX_PIECES`] spent is [`Why::Exhausted`]; a use without a pcurve or a curve
 //! with no tangent at the middle is [`Why::Enclosure`].
 //!
+//! **Kinks.** A NURBS curve is only `C^0` across a knot of multiplicity at least its degree:
+//! its derivative jumps there, so a piece holding such a knot encloses both sides' `T` and
+//! never narrows, however small (FIX-main, 11-30: a cubic edge with a short middle span was
+//! [`Why::Precision`] at its knot). The interval is cut at those knots first and each run
+//! certified alone (a piece ending at a knot reads its own span's derivative). At a cut the
+//! angle may jump without passing zero inside a run; a jump between two one-sided angles
+//! both within a quarter turn of zero (`C > 0`) and with opposite certified signs is the
+//! faces passing through each other at the kink, a proved swap there, as inside a piece.
+//!
+//! **A stationary piece** (the curve's derivative box no longer than [`SMALL`] of the edge's
+//! mean speed, its chord over its interval) is excused as a degenerate normal is: the edge
+//! does not move over it, so its leaving directions `N x T` order nothing there (an empty
+//! span, all its control points one point, is such a piece).
+//!
 //! **A piece whose normal cannot be enclosed** is halved too (CF2h): an exact pcurve on a
 //! chart has no finite uv box where the piece's 3-D box holds the chart's axis, as a whole
 //! turn of a circle on a cylinder does, and the halves (or their halves) do not. The halving
@@ -108,6 +122,10 @@ pub(crate) struct Edgewise<'a> {
     legs: Vec<Leg<'a>>,
     /// The consecutive pairs, each with its angle at the middle and its spread.
     pairs: Vec<Pair>,
+    /// The curve's `C^0` knots strictly inside the interval, in order (see the module doc).
+    kinks: Vec<f64>,
+    /// The edge's mean speed, its chord over its interval (`0` for a closed edge).
+    speed: f64,
 }
 
 /// Two consecutive fins and how they part at the middle.
@@ -199,12 +217,16 @@ impl<'a> Edgewise<'a> {
                 spread: legs.get(a)?.spread + legs.get(b)?.spread,
             });
         }
+        let kinks = kinks(curve, lo, hi);
+        let speed = (curve.point(hi) - curve.point(lo)).length() / (hi - lo);
         Some(Self {
             curve,
             lo,
             hi,
             legs,
             pairs,
+            kinks,
+            speed,
         })
     }
 
@@ -252,9 +274,28 @@ impl<'a> Edgewise<'a> {
         let floor = (self.hi - self.lo) * FLOOR;
         // Pieces still to prove, the last first: halves are pushed right then left.
         // Each piece carries how many of its ancestors were halved for an enclosure that failed.
-        let mut stack: Vec<(f64, f64, Vec<usize>, u8)> = vec![(self.lo, self.hi, ask, 0)];
+        // The runs between kinks go in from the last; between two runs, the kink itself as
+        // an empty piece `(k, k)`, whose one-sided angles are compared there.
+        let mut stack: Vec<(f64, f64, Vec<usize>, u8)> = Vec::new();
+        let mut ends = Vec::with_capacity(self.kinks.len() + 2);
+        ends.push(self.lo);
+        ends.extend_from_slice(&self.kinks);
+        ends.push(self.hi);
+        for (i, w) in ends.windows(2).enumerate().rev() {
+            let [a, b] = w else { continue };
+            stack.push((*a, *b, ask.clone(), 0));
+            if i > 0 {
+                stack.push((*a, *a, ask.clone(), 0));
+            }
+        }
         let mut pieces = 0usize;
         while let Some((a, b, todo, misses)) = stack.pop() {
+            if a == b {
+                if let Some(v) = self.kink(a, &todo, budget) {
+                    return v;
+                }
+                continue;
+            }
             pieces += 1;
             if pieces > MAX_PIECES {
                 return open(a, b, Why::Exhausted);
@@ -305,8 +346,69 @@ impl<'a> Edgewise<'a> {
         Verdict::Kept
     }
 
+    /// The verdict at kink `k` between two certified runs: [`Verdict::Swapped`] for a pair of
+    /// `todo` whose one-sided angles there are both within a quarter turn of zero with
+    /// opposite certified signs (see the module doc); `None` otherwise, or when a side's
+    /// leavings cannot be enclosed (each run already holds its side at `k`).
+    fn kink(&self, k: f64, todo: &[usize], budget: &mut Budget) -> Option<Verdict> {
+        let below = self.enclose_at(k, Approach::Below, todo, budget).ok()?;
+        let above = self.enclose_at(k, Approach::Above, todo, budget).ok()?;
+        for &i in todo {
+            let p = *self.pairs.get(i)?;
+            let sign = |at: &Leaves| -> Option<bool> {
+                let (pa, pb) = (*at.p.get(p.a)?, *at.p.get(p.b)?);
+                let (sine, cosine, m) = at.parts(pa, pb, p.spread);
+                if cosine.lo <= 0.0 {
+                    return None;
+                }
+                if sine.lo > m {
+                    Some(true)
+                } else if sine.hi < -m {
+                    Some(false)
+                } else {
+                    None
+                }
+            };
+            if let (Some(x), Some(y)) = (sign(&below), sign(&above))
+                && x != y
+            {
+                let fins = [self.legs.get(p.a)?.fin, self.legs.get(p.b)?.fin];
+                return Some(Verdict::Swapped {
+                    fins,
+                    at: Ivl::from(k),
+                });
+            }
+        }
+        None
+    }
+
     /// `T` and each fin's leaving over `[a, b]` for the pairs `todo`.
     fn enclose(&self, a: f64, b: f64, todo: &[usize], budget: &mut Budget) -> Result<Leaves, Miss> {
+        let t = self.curve.enclose_jet_over(a, b).d[0];
+        self.leaves(a, b, t, todo, budget)
+    }
+
+    /// [`Edgewise::enclose`] at the one parameter `s`, `T` the limit from `side`.
+    fn enclose_at(
+        &self,
+        s: f64,
+        side: Approach,
+        todo: &[usize],
+        budget: &mut Budget,
+    ) -> Result<Leaves, Miss> {
+        let t = self.curve.jet_over::<Ivl, 1>(Ivl::from(s), side).d[0];
+        self.leaves(s, s, t, todo, budget)
+    }
+
+    /// Each fin's leaving over `[a, b]` for the pairs `todo`, with `T` enclosed as `t`.
+    fn leaves(
+        &self,
+        a: f64,
+        b: f64,
+        t: Vec3<Ivl>,
+        todo: &[usize],
+        budget: &mut Budget,
+    ) -> Result<Leaves, Miss> {
         let mut need = vec![false; self.legs.len()];
         for p in todo.iter().filter_map(|&k| self.pairs.get(k)) {
             for i in [p.a, p.b] {
@@ -317,7 +419,6 @@ impl<'a> Edgewise<'a> {
         }
         let used = need.iter().filter(|&&x| x).count() as u64;
         budget.charge(used).map_err(|_| Miss::Budget)?;
-        let t = self.curve.enclose_jet_over(a, b).d[0];
         let zero = Ivl::from(0.0);
         let mut p = vec![Vec3::new(zero, zero, zero); self.legs.len()];
         let mut normals = vec![None; self.legs.len()];
@@ -388,7 +489,11 @@ impl<'a> Edgewise<'a> {
     /// that face's parameterization, where the normal orders nothing; the pieces either
     /// side still carry the certificate. A wide piece's box may hold zero by
     /// overestimation alone, so above the floor only the length counts.
+    /// A piece over which the curve is stationary is excused too (see the module doc).
     fn excused(&self, at: &Leaves, left: &[usize], floor: bool) -> bool {
+        if length_hi(at.t) <= SMALL * self.speed {
+            return true;
+        }
         let mid = 0.5 * (self.lo + self.hi);
         left.iter()
             .filter_map(|&k| self.pairs.get(k))
@@ -429,6 +534,24 @@ impl<'a> Edgewise<'a> {
         };
         simple && a.surface == b.surface && a.sense.lo * b.sense.lo < 0.0
     }
+}
+
+/// The knots strictly inside `(lo, hi)` across which `curve` is only `C^0` (a NURBS curve's
+/// knots of multiplicity at least its degree), in order; none for the analytic kinds.
+fn kinks(curve: &Curve, lo: f64, hi: f64) -> Vec<f64> {
+    let Curve::Nurbs(n) = curve else {
+        return Vec::new();
+    };
+    let p = n.degree();
+    let mut out: Vec<f64> = Vec::new();
+    let mut run = (f64::NAN, 0usize);
+    for &k in n.knots() {
+        run = if k == run.0 { (k, run.1 + 1) } else { (k, 1) };
+        if run.1 == p.max(1) && lo < k && k < hi {
+            out.push(k);
+        }
+    }
+    out
 }
 
 /// [`Verdict::Open`] over `[a, b]`.
@@ -603,5 +726,37 @@ fn one(edge: Edge<'_>, zone: f64, budget: &mut Budget, out: &mut Found) {
             out.undecided
                 .push(Undecided::RadialOrder { edge: id, at, why });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use scx_curve::Curve;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+
+    use super::kinks;
+
+    fn cubic(knots: Vec<f64>) -> Curve {
+        let n = knots.len() - 4;
+        let pts = (0..n).map(|i| [i as f64, 0.0, 0.0]).collect();
+        Curve::Nurbs(Arc::new(
+            NurbsCurve::new(KnotVector::new(3, knots).unwrap(), pts, None).unwrap(),
+        ))
+    }
+
+    /// A cubic is `C^0` across a knot of multiplicity 3 and `C^1` or smoother across one of
+    /// 2 or 1: only the first are kinks, and only those strictly inside the interval.
+    #[test]
+    fn kinks_are_the_knots_of_full_multiplicity_inside() {
+        let c = cubic(vec![
+            0., 0., 0., 0., 0.5, 1., 1., 1., 2., 2., 2.5, 3., 3., 3., 3.,
+        ]);
+        assert_eq!(kinks(&c, 0.0, 3.0), vec![1.0]);
+        assert_eq!(kinks(&c, 1.0, 3.0), Vec::<f64>::new());
+        let c = cubic(vec![0., 0., 0., 0., 1., 1., 1., 2., 2., 2., 3., 3., 3., 3.]);
+        assert_eq!(kinks(&c, 0.0, 3.0), vec![1.0, 2.0]);
+        assert_eq!(kinks(&c, 0.0, 1.5), vec![1.0]);
     }
 }

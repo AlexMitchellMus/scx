@@ -14,7 +14,6 @@ use core::f64::consts::PI;
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope};
-use scx_local::{LocalCause, LocalError, ReplaceUnsupported};
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -204,7 +203,7 @@ fn a_non_convex_prism_offset_by_d_extends_every_corner() {
 }
 
 #[test]
-fn a_sphere_past_its_radius_collapses_and_its_seam_is_typed() {
+fn a_sphere_past_its_radius_collapses_and_grows_past_its_seam() {
     let m = scx_make::sphere(&plain(), mm(10.0), &doc()).unwrap();
     match off(&m.body, &[(m.faces.face, -10.0)]) {
         Err(OffsetError::Faces(OffsetFacesError::Face {
@@ -216,13 +215,13 @@ fn a_sphere_past_its_radius_collapses_and_its_seam_is_typed() {
             other.map(|r| r.report.work)
         ),
     }
-    // The replacement does not yet move a sphere's seam and poles (78 LO3): typed, open.
-    match off(&m.body, &[(m.faces.face, 2.0)]) {
-        Err(OffsetError::Local(LocalError::Unsupported(LocalCause::Replace(
-            ReplaceUnsupported::Seam { .. },
-        )))) => {}
-        other => panic!("not the seam: {:?}", other.map(|r| r.report.work)),
-    }
+    // The replacement moves a sphere's seam and poles since 78 `LO3s`: the ball grows to
+    // radius 12.
+    offset(
+        &m.body,
+        &[(m.faces.face, 2.0)],
+        4.0 / 3.0 * PI * 12.0 * 12.0 * 12.0,
+    );
 }
 
 #[test]

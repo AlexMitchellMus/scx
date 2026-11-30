@@ -50,6 +50,7 @@
 
 mod body;
 mod breaks;
+mod closed;
 mod closure;
 mod edge;
 mod enclose;
@@ -62,6 +63,7 @@ mod kronrod;
 mod memo;
 mod patch;
 mod rounding;
+mod sign_memo;
 mod spec;
 mod tseries;
 

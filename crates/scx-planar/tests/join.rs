@@ -375,3 +375,49 @@ fn join_then_simplify_then_a_region() {
     let region = Region::new(s.segments, vec![], res(1e-6)).unwrap();
     assert!((region.area() - core::f64::consts::PI * 400.0).abs() < 400.0 * 0.01 * 6.3 + 1.0);
 }
+
+/// A closed loop of lines simplifies to the same segments, in the same order, from every
+/// vertex it can be given from: an L with a node in each straight run
+/// and one sagging 1e-4 off its side (a corner kept at 1e-6, dropped at 1e-3).
+#[test]
+fn a_closed_loop_simplifies_alike_from_every_start() {
+    let nodes = [
+        (3.0, 1.0),
+        (6.0, 1.0),
+        (6.0, 4.0),
+        (6.0, 7.0),
+        (3.0, 7.0),
+        (0.0, 7.0),
+        (0.0, 4.0),
+        (0.0, 1.0 + 1e-4),
+        (0.0, 0.0),
+        (1.5, 0.0),
+        (3.0, 0.0),
+    ];
+    let loop_of = |order: &[(f64, f64)]| -> Vec<Segment> {
+        (0..order.len())
+            .map(|i| line(order[i], order[(i + 1) % order.len()]))
+            .collect()
+    };
+    for tol in [1e-6, 1e-3] {
+        let reference = simplify(&loop_of(&nodes), Length::from_mm(tol), true);
+        assert!(reference.complete);
+        for start in 0..nodes.len() {
+            let mut rotated = nodes.to_vec();
+            rotated.rotate_left(start);
+            let s = simplify(&loop_of(&rotated), Length::from_mm(tol), true);
+            assert_eq!(s.segments, reference.segments, "tol {tol}, start {start}");
+        }
+        // Closed, and every input node within the tolerance of the result.
+        let n = reference.segments.len();
+        for w in 0..n {
+            assert_eq!(
+                reference.segments[w].end(),
+                reference.segments[(w + 1) % n].start()
+            );
+        }
+        for &(x, y) in &nodes {
+            assert!(dist_to_all(p(x, y), &reference.segments) <= tol + 1e-12);
+        }
+    }
+}

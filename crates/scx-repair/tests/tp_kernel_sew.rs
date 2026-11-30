@@ -318,7 +318,13 @@ pub fn vol(b: &Brep) -> f64 {
 /// The body is outward (MA4's certificate: each region's shells' signs agree with it) and
 /// its volume is `want` to 1e-9 relative.
 pub fn assert_solid(b: &Brep, want: f64) {
-    outward(b, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    outward(
+        b,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
     let v = vol(b);
     assert!(
         (v - want).abs() <= 1e-9 * want.abs().max(1.0),

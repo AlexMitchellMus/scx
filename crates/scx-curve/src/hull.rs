@@ -124,10 +124,19 @@ pub(crate) fn controls<const D: usize>(
     // With `about`, each point is `w (P - about)`, the difference taken before the weight:
     // the blossom is affine in the points, so its result is the blossom's `w (C - about)`,
     // accurate to the size of that difference rather than of the coordinates.
+    //
+    // A weight scale is a free factor of a rational curve, so the weights are taken as a
+    // power of two times themselves that brings the largest to `[1, 2)` (exact: every
+    // product of the recurrence keeps its relative size, so a weight of 1e-300 or 1e300
+    // neither underflows nor overflows, and the quotients and derivative are unchanged).
+    let norm = match curve.weights() {
+        Some(ws) => weight_norm(ws.get(first..=first + p)?),
+        None => 1.0,
+    };
     let control = |i: usize| -> Option<Homog<D>> {
         let k = first + i;
         let w = match curve.weights() {
-            Some(w) => *w.get(k)?,
+            Some(w) => *w.get(k)? * norm,
             None => 1.0,
         };
         let pt = curve.points().get(k)?;
@@ -140,7 +149,7 @@ pub(crate) fn controls<const D: usize>(
                 out
             }
             None => match curve.weighted_points() {
-                Some(wp) => wp.get(k)?.map(Ivl::from),
+                Some(wp) => wp.get(k)?.map(|x| Ivl::from(x * norm)),
                 None => pt.map(Ivl::from),
             },
         };
@@ -167,6 +176,18 @@ pub(crate) fn controls<const D: usize>(
         *q.get_mut(j)? = *d.get(p)?;
     }
     Some(q.get(..=p)?.to_vec())
+}
+
+/// The power of two that brings the largest of `ws` into `[1, 2)`, or 1 where that is not
+/// a finite positive normal weight (an unusable weight is left to the caller's checks).
+fn weight_norm(ws: &[f64]) -> f64 {
+    let m = ws.iter().copied().fold(0.0_f64, f64::max);
+    let biased = (m.to_bits() >> 52) & 0x7ff;
+    if m.is_finite() && (1..=2045).contains(&biased) {
+        f64::from_bits((2046 - biased) << 52)
+    } else {
+        1.0
+    }
 }
 
 /// The hull boxes of span `s`'s piece over `[a, b]`, `a < b`.
@@ -265,6 +286,39 @@ mod tests {
             let (ww, wn) = (wide.hi - wide.lo, narrow.hi - narrow.lo);
             assert!(wn < 0.2 * ww, "{wn} against {ww}");
         }
+    }
+
+    /// A uniform weight scale is a free factor: a 2-D and a 3-D rational cubic at weight
+    /// 1e-300 and 1e300 have the same hull boxes (points and derivatives) as at weight 1.
+    #[test]
+    fn a_uniform_weight_scale_leaves_the_hull_alone() {
+        fn same<const D: usize>(pts: &[[f64; D]]) {
+            let kv = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+            let base = |s: f64| {
+                let w = vec![s * 1.0, s * 2.5, s * 0.7, s * 1.0];
+                NurbsCurve::<D>::new(kv.clone(), pts.to_vec(), Some(w)).unwrap()
+            };
+            let want = hull(&base(1.0), 0.1, 0.8).unwrap();
+            for s in [1e-300, 1e300] {
+                let h = hull(&base(s), 0.1, 0.8).unwrap();
+                for k in 0..D {
+                    for (a, b) in [(h.point[k], want.point[k]), (h.d[k], want.d[k])] {
+                        let tol = 1e-9 * (1.0 + b.lo.abs().max(b.hi.abs()));
+                        assert!(
+                            (a.lo - b.lo).abs() < tol && (a.hi - b.hi).abs() < tol,
+                            "{s:e} {a:?} {b:?}"
+                        );
+                    }
+                }
+            }
+        }
+        same::<2>(&[[0.0, 0.0], [1.0, 3.0], [2.0, -1.0], [4.0, 2.0]]);
+        same::<3>(&[
+            [0.0, 0.0, 1.0],
+            [1.0, 3.0, 0.0],
+            [2.0, -1.0, 2.0],
+            [4.0, 2.0, 5.0],
+        ]);
     }
 
     /// A weight at zero has no hull; an empty or reversed range has none either.
