@@ -370,9 +370,11 @@ pub struct Built {
     /// Each `VERTEX_POINT` and its vertex, in the order first used.
     pub vertices: Vec<(u64, VertexId)>,
     /// What closing gaps joined, cut and left (SP4); `None` for a body built as the file
-    /// wrote it. A stitched body's [`edges`](Built::edges) and
-    /// [`vertices`](Built::vertices) are empty: each face was built on its own, and the
-    /// stitch identified them.
+    /// wrote it. A stitched body's [`edges`](Built::edges) and [`vertices`](Built::vertices)
+    /// list each file entity once for every entity of the body that stands for it: each
+    /// face was built on its own, so an entity two faces share has one copy per face, and
+    /// the stitch merged the copies (the survivor is listed for each file entity it took
+    /// in) or cut one (every piece is listed).
     pub stitch: Option<StitchReport>,
 }
 

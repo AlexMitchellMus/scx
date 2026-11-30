@@ -3199,6 +3199,41 @@ The before column was measured on the same loaded machine as the after; PK2fix's
 2. Faces on `Defined` or `Identity` routes need a curve on the offset surface or a certified fit of each edge's image (also the `OF3n` need); a placed or reversed offset's refit in `certified_offset_net`.
 3. The sampled check on edge images could be a certified one (the gap of the edge from the surface by `scx_surface`'s edge-gap bound, which the stitch's own join already computes between neighbours).
 
+## FX3 as built (11-30)
+
+Four small fixes left Open by merged work, one commit each. Sources: the hull code's own derivation (Bezier control hull, Piegl-Tiller ch. 1 and 4 on weights as a free homogeneous scale), the stitch's lineage records (`scx-brep` `Changes`), research 74 §68.7, 75 §13.90, and the pin's `local_operation` rows (81 §54). No other kernel was read: each fix is internal.
+
+**1. `Curve2::extent_over` on a uniformly scaled weight set (scx-curve).**
+- Cause: `hull::controls` ran de Boor's recurrence on the weights as stored. At 1e-300 the products `w * alpha` fall to subnormals or zero (so the piece hull had `w.lo <= 0`, and the interval fallback was infinite: `None`); at 1e300 the products overflow into an interval that is not finite or is hopelessly wide (box 91.8 against a true peak of 44.05).
+- Fix: each piece takes its weights times the power of two that brings the largest of its `p + 1` weights into `[1, 2)` (`weight_norm`). The scaling is exact, so the quotients and the derivative `(A' - w' C) / w` are the same numbers a unit-scale curve gives; the weighted points are scaled by the same factor. Non-rational curves skip it.
+- Shared fault check: the 3-D `Curve` shares `hull` and is fixed by the same change (new test `a_uniform_weight_scale_leaves_the_hull_alone`, 2-D and 3-D, at 1e-300 and 1e300). `nurbs_invert` reads `controls` for ratios only, so it is unaffected. Surface hulls (`scx-surface` `control_hull`) use the control points and a positivity test, never the weights' size, so they never had the fault.
+- `tp_src_d.rs::the_range_of_a_cubic_survives_extreme_weight_scales` is un-ignored and passes.
+- Work added on the existing path (rational NURBS pieces only): `p + 1` comparisons per `controls` call and one multiply by the factor per control built, `(p + 1)^2` of them (times `1 + D` for the weighted point). Counted from the code, not timed: the factor is a power of two, so no new rounding enters.
+- Difftest (`-E 'test(/curve|interval|extent|nurbs_surface_enclose|invert/)'`): 154 passed. scx-curve nextest: 120 passed. The wasm check is not needed (no scx-num, scx-algo or scx-nurbs change).
+
+**2. `exact_loops` and a reversed polygon (scx-brep).**
+- Decision: `exact_loops` stays orientation-agnostic; the refusal is a new opt-in `Draft::exact_face_loops`, `PcurveWriteError::Reversed { lp }` (Refused, `pcurve_loop_reversed`).
+- For refusing in `exact_loops`: one function, the contract (01 §2.1) says the outer loop is counter-clockwise, and the BO16 failure was silent. Against, measured: I built it first, and 3 `scx-step` tests (`faces_and_edges_written_against_their_sense...`, `an_edge_of_three_faces_waits`, and the face writer in general) and one `scx-offset` test failed. The STEP builder writes a face's loops as the file gives them, asks `FaceRecord::is_bounded_region`, and turns the face when the loops prove it inside out (`write_faces`): the writer there is also the probe, so it must write a clockwise loop. `exact_loop` (one loop alone, to sort loops into faces) likewise needs holes. Orienting instead (reversing a clockwise first loop) would change the face's region (holes in the whole domain become the face), which is a decision about the face the writer cannot make.
+- `exact_face_loops` writes as `exact_loops` does and then refuses when the first loop's polyline area in uv (8 samples per curved use, ends for a line) is negative AND the face boundary's certified sign says the region is not bounded by an outer loop. A sliver whose sign does not show is passed on to `finish`'s `LoopOrientation` check, never refused here. The certified sign is only computed when the cheap area is negative, so a correct polygon pays the polyline alone, and `exact_loops` pays nothing.
+- Adopting it: builders that wind their own polygons (the boolean section and trim helpers, scx-make assembly) can switch; that is not done here (Open). The test `a_first_loop_wound_clockwise_is_refused` covers a square on a plane both ways, the same polygon from the back (surface turned: accepted), an inner clockwise loop after an outer one (accepted), a hole alone (`exact_loop` accepts, `exact_face_loops` refuses), and `exact_loops` accepting the clockwise loop.
+- Work: existing paths add none (`exact_loops` is unchanged).
+
+**3. `Built` edge and vertex maps on a stitched body (scx-step).**
+- Filled, by `through`: the stitch's lineage names where each sheet entity went in four ways, all read. A new entity's `origins` (`Operand(_, e)` or a part-of origin), a survivor's `merged.absorbed` and `taken`, `coincident` entities (a vertex found lying on another), and a kept entity's own id. A file entity is listed for each result entity its copy ended in (a cut edge: every piece), in the file's first-used order. A file entity two faces share has two copies (one per sheet) that sew to one result entity, so the result entity is listed once per file entity that stands for it.
+- Found while building: `merged` alone is not enough (the vertex lineage lives in `coincident` and `origins`); the first version lost 8 of 24 vertices until `coincident` was read.
+- Test (added to `a_solid_with_small_edge_gaps_is_closed_by_close_gaps`): the gapped box has 24 file edges and 24 file vertices, each listed once; each of the 12 result edges is reached by 2 file entities, each of the 8 vertices by 3.
+- Work: only the stitched path (`close`), after the stitch: one pass over the result's edges and vertices into a `BTreeMap`, plus a linear search of `merged` and `coincident` per result entity. No existing path changes; a good file pays nothing, as before.
+
+**4. `replace_faces` on a whole torus (scx-local).**
+- The test `a_torus_given_a_wider_coaxial_torus_grows_to_it_with_the_same_topology` already passes at the seed: LO3s (e645b421) gave `replace_faces` its sphere and torus walls and the ring torus's lone seam vertex, after TP-src-c ignored the test. Run with `--run-ignored all`: counts unchanged, volume `2 pi^2 R r^2` (R 3, r 1.5) to 1e-9, class Solid. No code changed; the ignore is removed.
+
+**Checks.** fmt clean; clippy `-p scx-brep -p scx-step -p scx-local -p scx-curve --all-targets -D warnings` clean; nextest of scx-brep, scx-step, scx-local, scx-curve, scx-offset: 575 of 576 passed. The one failure, `scx-offset::offset_executive::a_sphere_past_its_radius_collapses_and_its_seam_is_typed` ("not the seam: Ok(0)"), fails the same with every FX3 change stashed or the hull change reverted, so it is not from this work (not run on a clean main checkout). scx-make, scx-taper, scx-bodyq and scx-boolean (all but `algebra`, 363 tests) passed with the first, refusing, version of item 2; the final version leaves `exact_loops` unchanged. `xtask lint`: passed.
+
+**Open.**
+1. `a_sphere_past_its_radius_collapses_and_its_seam_is_typed` fails at the seed (above): its owner should look.
+2. Builders that wind their own polygons could use `exact_face_loops` (boolean section, trim and split helpers; scx-make assembly) so BO16's silent no-cut becomes a typed refusal.
+3. `exact_face_loops` decides only by the first loop; a face whose loops are all holes with a sign that never shows is left to `finish`.
+
 ## OF5 as built (11-30)
 
 **Landed (the first sub-step: shell on plane, cylinder and turned bodies; thicken and sheet offset of one plane face).** Three functions in `scx-offset`, built on OF3a's `offset_faces`:
