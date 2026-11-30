@@ -23,13 +23,24 @@
 //! unique root of the neighbour's implicit form along the rail by interval Newton, and the
 //! crossing's point on both the rail and the edge within a certified bound. A NURBS or
 //! procedural support or neighbour is row `BL7n`'s, refused by name.
+//!
+//! `BL8a`, the plan: [`plan`] reads the asked edges ([`BlendAsk`]) of a `&Brep` into chains
+//! (asked edges linked where exactly two meet tangentially, of one convexity and one size and
+//! section), traces each and finds its leaves, and names the event at every vertex an asked
+//! edge ends at ([`CornerKind`]) and every rail that leaves its face before its corner
+//! ([`Overflow`]), in a fixed order. It builds nothing: which builder takes a corner is row
+//! `BL9`'s `classify`, and how an overflow is built and ordered is row `BL16`'s.
 
 mod chain;
 mod error;
 mod leave;
+mod plan;
 mod trace;
 
 pub use chain::{Chain, Link, sides};
-pub use error::TraceError;
+pub use error::{PlanError, TraceError};
 pub use leave::{Leave, leaves};
+pub use plan::{
+    Bend, BlendAsk, Corner, CornerKind, EndKind, JoinKind, Overflow, Plan, Planned, plan,
+};
 pub use trace::{Run, Trace, TraceEnd, trace};
