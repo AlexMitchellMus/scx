@@ -265,7 +265,7 @@ and Turn it must meet. It also lets the corpus gain kernel-replayed setback case
 - **Q1.** About 24 of review-61's "31 G2 cases" reach no corner code. They enter as recorded
   results (8), SolidCraft refusals (16, some G2), or the unported `blend_setback_open` (2). The
   Setback's real demand is unmeasured. Should the rig re-capture them as kernel blends, and should
-  the runner port `blend_setback_open`, before step 6 is designed?
+  the runner port `blend_setback_open`, before step 6 is designed? *Answered by BL21 (§9.1): 11 corners reach the kernel; port it with BL18's corpus.*
 - **Q2.** The End's three-edge cap reaches the old Coons `create_corner_blend_on_faces` in 5
   cases. Research 61 §0.5 does not list this as a fallback. Should it be added as F17, and what
   is the interim fill: the Setback's, or a section-family Coons patch returned `Unproven`?
@@ -277,7 +277,123 @@ and Turn it must meet. It also lets the corpus gain kernel-replayed setback case
 - **Q5.** The whole-length tangent roll-over (`roll_over_tangent_edges`) was not counted. Only the
   corner Roll-over via `MIXED_CORNER_OF_FOUR_EDGES` was seen (1 case).
 - **Q6.** The goldens view (§6) ran without the upstream test models. A rerun with them would
-  show whether any unit reaches the §4 paths through a session, before any of them is dropped.
+  show whether any unit reaches the §4 paths through a session, before any of them is dropped. *Answered by BL21 (§9.2): one unit reaches End Open, the old N x N patches, the declining classification and a marked Setback.*
+
+## 9. The G2 cases re-captured, and the goldens with the models (BL21, MEASURED 11-30)
+
+BL21 answers Q1 and Q6 and gives BL9's Setback interface its baseline (80 §5.1). The run used a
+throwaway copy of the pin (03e16c9ee7) with side-channel counters, as in §1–§6. Nothing it made
+was committed: not the counters, not the logs, not the exported entries. The counters were:
+
+- in the session: the corner dispatch, the Ball, `classify_setback`, `SETBACK_NOT_BUILT`, each
+  created corner, and `set_back_marked_corners`;
+- in `solidcore-ops`: `blend_with`'s setbacks, its `Corners` mode and the hole sizes it returned;
+- in the app's `g2_corners`: the setback check, `corner_g2::corner_patch` and the stitch.
+
+**Decision (JUDGED): "re-capture" means re-running each case through SolidCraft, not through
+the kernel runner.** Each of the 31 cases (review-61's G2 set: the fillet cases named
+`curvature` or `g2`) was run through `solidcraft-cli kernel-cases --export` with the current
+exporter, and each was graded against its `expected.json` (the grades below are the CLI's: pass, fail, unsupported).
+
+- **For:** this exporter records every kernel call in the order it ran. So the new entries hold
+  `blend_setback_open` where the old ones held only its recorded result. Running through the
+  app is also the only way to see the app's own G2 fill, which is what decides most outcomes
+  here.
+- **Against:** the corpus runner still cannot replay `blend_setback_open`, so the new entries
+  are counted here but cannot yet be replayed. That is why they are not committed (see Q1's
+  answer below).
+
+### 9.1 Where the 31 cases go
+
+| Group | Cases | What happens | Grade |
+|---|---|---|---|
+| No corner of three or more rounds (G2 sections on edges only) | 13 | `blend_dropping`; session corners End, Turn and Join only | 13 pass |
+| Refused by the app before the kernel: fit `reduce`/`taper` (F16) | 2 | no kernel call | 2 unsupported |
+| Refused by the app's setback check before the kernel | 5 | the asked setback (1.5 and 2 at r2, 3 at r3) does not reach: 3, expected refusals. The default 1.5 r = 3 is under the reach at the 4-edge (3.90) and 5-edge (3.51) apex: 2 | 3 pass, 2 fail |
+| Reach `blend_setback_open` (`Corners::Open`) | **11** | below | 4 pass, 2 fail, 5 unsupported |
+
+The 11 corners that reach the kernel all have three edges, one vertex per case. Each hole the
+kernel returned has 9 edges, and the default setback is 1.5 r throughout.
+
+| Sections | Cases | Session classification | Kernel | App fill (`corner_patch`, stitch) |
+|---|---|---|---|---|
+| Round (G2 corner only) | 4 | `classify_setback` declines (`None`, order 1), the corner is marked, and `set_back_marked_corners` takes it as the Setback of order 1 | 3 holes. 1 refused: setback 3.5 shorter than 3.5595 (an expected refusal) | 3 built and stitched, closed |
+| Curvature | 6 | the Setback of order 2 at creation (5 from `ConvexNByN`, 1 from `ConcaveNByN`: `cov-fillet-g2-mixed-corner`) | 6 holes | 1 built (`cov-fillet-g2-oblique-three-edge-corner`, but one seam is G1: a curvature jump of 0.0225/mm against 0.01). 5 refused, "filling this loop with one surface": 4 miss the neighbours' curvature only (4.0e-3 against 2.5e-3), and the mixed corner also misses position and angle |
+| Curvature | 1 (`cov-fillet-g2-corner-beside-a-cylinder`) | declines (`None`, order 1), and stays `None` when marked | fails with 1001, "a blend past its faces lies on the body's boundary away from its creases" | not reached |
+
+None of the cases reached `SETBACK_NOT_BUILT`. The Ball declined all 11 corners (`Ok(None)`).
+
+**Compared with §1:**
+
+- Before: 0 of the 31 entries replayed the corner. Now 11 re-exported entries hold
+  `blend_setback_open`.
+- 5 of those 11 were recorded results before (`tagged` + `stitch`, or a recorded boolean).
+- The other 6 were 5 known-failing entries with no calls, and the mixed corner, whose old
+  entry held only `blend_dropping`.
+
+**Answer to Q1 (MEASURED, with a JUDGED recommendation).** The demand on the Setback from the
+G2 cases is 11 three-edge corners:
+
+- order 1 through marking: 4;
+- order 2 at creation: 6;
+- declined: 1.
+
+The app's own G2 fill, not the kernel, decides 6 of the 7 outcomes that are not a pass. In every case the
+kernel's part was the sections and a 9-edge hole, and the Setback's own fill was discarded
+(`Corners::Open`).
+
+**Recommendation (JUDGED): the runner should port `blend_setback_open`, and the 11 entries
+should go in with BL18's corpus.** They should not go in now.
+
+- **For:** BL9 designs `SetBack { vertex, distance }` and the hole boundary against exactly
+  these 11 corners. Replaying them makes the Setback's demand gate-visible.
+- **Against:** porting the call now adds a runner path that BL9 is about to redesign. Until
+  BL14c, these cases also measure the app's patch, not the kernel's fill.
+
+### 9.2 The goldens with the upstream models (answers Q6)
+
+The run:
+
+- the upstream checkout at `scripts/upstream-pin.env`'s commit, in place;
+- `SOLIDCORE_REQUIRE_UPSTREAM` set;
+- every `blend.*` unit (25 registered), each with `--goldens`.
+
+All 25 passed against the pin's goldens, with 0 broken (§6 had 15 broken), and only the 5 listed
+cases of `fillet_executive_p3` were known failing. Only `blend.fillet_executive_p3` (798 cases)
+reaches the session's corner pipeline. The other 24 units call no session corner code. Its
+vertices, summed over all passes (the counters did not attribute them to cases):
+
+| Session path | Vertices | §4 says |
+|---|---|---|
+| End OnEndFace | 751 | |
+| Ball (from 344 `ConvexNByN`; 395 Ball calls, 95 declined) | 300 | |
+| Turn Mitre / Join | 128 / 71 | |
+| **Old `ConvexNByN` / `ConcaveNByN` default patch** | **46 / 51** | "drop": not reached by the fillet cases |
+| Chamfer (the N x N chamfer corner) | 34 (of 36 chamfer-flagged) | |
+| End AtSmooth / RunsOut | 32 / 21 | |
+| **Old `ThreeByTwoMixed`** | **17** | 1 fillet case |
+| **End Open (lamina edge)** | **14** | "build": not reached by the fillet cases |
+| `classify_setback` declining (`None`) | 95 | not reached |
+| `set_back_marked_corners` taking a Setback (order 1) | 1 | not reached |
+| Dispatch `None` | 2 | |
+| Setback of order 2, `SETBACK_NOT_BUILT` | 0 | |
+
+**Answer to Q6 (MEASURED).** With the models in place, one unit reaches four of the §4 paths
+through a session:
+
+- End Open;
+- the old N x N default patches (97 vertices);
+- `classify_setback` declining;
+- a marked Setback of order 1.
+
+Two of §4's proposals are affected:
+
+- **"Drop" for the old N x N patch.** It still holds by ruling 3, but these 97 vertices move to
+  the Setback. So that change re-blesses `fillet_executive_p3` and has to name its cases.
+- **"Build" for End Open.** It now has 14 vertices of demand.
+
+Still open: the counters did not record which `fillet_executive_p3` cases these vertices come
+from. A per-case attribution, from a run with `--filter`, is left for BL9 if its design needs it.
 
 ## Appendix: per case
 
