@@ -239,8 +239,8 @@ outside `scx-difftest`, no pin-copied numbers).
 | record | 3 | 3 | 0 | 0 | 0 |
 | **all** | **807** | **38** | **763** | **2** | **4** |
 
-So 38 of 807 guesses (4.7%) held, in line with TV2's 4 of 119 (3%). The inventory now has 165
-C-truth rows (127 named, 38 sorted), 277 C-pin, 5173 G and 1511 P. The 763 new G rows each carry a
+So 38 of 807 guesses (4.7%) held, in line with TV2's 4 of 119 (3%). The inventory now has 166
+C-truth rows (128 named, 38 sorted), 185 C-pin (after TV3 and TV4), 5256 G and 1511 P. The 763 new G rows each carry a
 note naming the likely TP/TV task (the cited scx test's crate where the reviewer gave none). The two
 C-pin rows (`a_quadrature_step_is_not_accepted_on_a_blind_embedded_estimate`,
 `the_same_feet_solve_to_the_end_when_the_interval_ends_on_the_...`) have only a `t_ode` truth entry in
