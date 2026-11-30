@@ -18,6 +18,9 @@
 //!
 //! The faces' leans come from HL5's [`sweep_rim`]; the union is BO12's balanced fold
 //! [`boolean_all`].
+//!
+//! A turn about an axis ([`Motion::Turn`]) is built per slab of a body stacked along the
+//! axis, from the regions its sections sweep in the plane (the `sweep_turn` module).
 
 use core::fmt;
 
@@ -33,11 +36,12 @@ use scx_num::math::Affine;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::{Region, Segment};
+use scx_planar::{Region, RegionBooleanError, Segment};
 use scx_surface::{Plane, Surface};
 
 use crate::MakeError;
 use crate::extrude::{Span, extrude};
+use crate::sweep_turn::sweep_turn;
 
 /// Two axes closer than this (the sine of the angle between them) are taken as one.
 const PARALLEL: f64 = 1e-9;
@@ -48,6 +52,29 @@ const PARALLEL: f64 = 1e-9;
 pub enum Motion {
     /// A straight move by the vector, in millimetres.
     Translate(Vec3),
+    /// A turn by `angle` radians, right-handed about the line through `origin` along `axis`
+    /// (any length); a negative angle turns the other way, and a whole turn or more sweeps
+    /// what a whole turn does.
+    Turn {
+        /// A point of the axis.
+        origin: Point3,
+        /// The axis direction.
+        axis: Vec3,
+        /// The angle, in radians.
+        angle: f64,
+    },
+    /// A screw: the turn of [`Motion::Turn`] with an advance of `pitch` millimetres along
+    /// the axis per whole turn. Not swept yet ([`SweepSolidUnsupported::Screw`]).
+    Screw {
+        /// A point of the axis.
+        origin: Point3,
+        /// The axis direction.
+        axis: Vec3,
+        /// The angle, in radians.
+        angle: f64,
+        /// The advance per whole turn, in millimetres.
+        pitch: f64,
+    },
 }
 
 /// Which covering the sweep was built from (the module docs).
@@ -58,6 +85,12 @@ pub enum Route {
     Planar,
     /// The body at both ends, the prisms of its planar faces and of its diametral section.
     Quadric,
+    /// A turn: per slab between the body's vertex heights along the axis, the extrusion of
+    /// the region its section sweeps in the plane (the annuli of a whole turn when `whole`).
+    Turn {
+        /// The turn was taken as a whole one.
+        whole: bool,
+    },
 }
 
 /// A swept body.
@@ -81,6 +114,26 @@ pub enum SweepSolidRefusal {
         vector: [f64; 3],
         /// The resolution it must exceed.
         floor: Length,
+    },
+    /// The turn's origin, axis or angle is not finite, the axis is zero, or the turn moves
+    /// no point of the body by more than the resolution.
+    Turn {
+        /// The axis point given.
+        origin: [f64; 3],
+        /// The axis direction given.
+        axis: [f64; 3],
+        /// The angle given, in radians.
+        angle: f64,
+    },
+    /// The turn falls short of a whole one by so little that the gap it leaves between the
+    /// body's trailing side and its turned copy narrows below the resolution where the
+    /// section comes nearest the axis: the swept solid has a feature finer than the
+    /// resolution there.
+    Pinch {
+        /// The angle given, in radians (a positive turn after a negative one is flipped).
+        angle: f64,
+        /// The distance from the axis where the gap is narrowest, in millimetres.
+        at: f64,
     },
     /// The face bounds no material on one side (a sheet, or a face between two solids).
     NotSolid {
@@ -121,6 +174,15 @@ pub enum SweepSolidUnsupported {
         /// The circular edge.
         edge: EdgeId,
     },
+    /// Under a turn, a face is neither a plane parallel or normal to the axis nor a
+    /// cylinder parallel to it: it would sweep surfaces of revolution of skew lines
+    /// (hyperboloids) or of curves no surface kind holds.
+    Turned {
+        /// The face.
+        face: FaceId,
+    },
+    /// A screw motion is not swept yet.
+    Screw,
     /// A planar face has an edge other than a line or a circle.
     Edge {
         /// The face.
@@ -144,6 +206,8 @@ pub enum SweepSolidError {
     Make(MakeError),
     /// The union (or the section) refused.
     Boolean(BooleanError),
+    /// The plane union of a turn's swept regions refused.
+    Planar(RegionBooleanError),
     /// A prism or the moved body was not mapped.
     Transform(TransformError),
     /// A mapped body did not finish.
@@ -161,11 +225,17 @@ impl SweepSolidError {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Refused(_) => ErrorKind::Refused,
-            Self::Unsupported(_) => ErrorKind::Unsupported,
+            Self::Unsupported(_) | Self::Planar(RegionBooleanError::Undecided) => {
+                ErrorKind::Unsupported
+            }
             Self::Rim(e) => e.kind(),
             Self::Make(e) => e.kind(),
             Self::Boolean(e) => e.kind(),
-            Self::Transform(_) | Self::Finish(_) | Self::Defect { .. } => ErrorKind::Defect,
+            Self::Planar(RegionBooleanError::Exhausted(_)) => ErrorKind::Exhausted,
+            Self::Planar(RegionBooleanError::Stopped) => ErrorKind::Cancelled,
+            Self::Planar(_) | Self::Transform(_) | Self::Finish(_) | Self::Defect { .. } => {
+                ErrorKind::Defect
+            }
         }
     }
 
@@ -174,6 +244,8 @@ impl SweepSolidError {
     pub const fn name(&self) -> &'static str {
         match self {
             Self::Refused(SweepSolidRefusal::Motion { .. }) => "sweep_solid_motion",
+            Self::Refused(SweepSolidRefusal::Turn { .. }) => "sweep_solid_turn",
+            Self::Refused(SweepSolidRefusal::Pinch { .. }) => "sweep_solid_pinch",
             Self::Refused(SweepSolidRefusal::NotSolid { .. }) => "sweep_solid_not_solid",
             Self::Unsupported(SweepSolidUnsupported::Surface { .. }) => "sweep_solid_surface",
             Self::Unsupported(SweepSolidUnsupported::Quadrics { .. }) => "sweep_solid_quadrics",
@@ -182,6 +254,9 @@ impl SweepSolidError {
                 "sweep_solid_oblique_arc"
             }
             Self::Unsupported(SweepSolidUnsupported::Edge { .. }) => "sweep_solid_edge",
+            Self::Unsupported(SweepSolidUnsupported::Turned { .. }) => "sweep_solid_turned",
+            Self::Unsupported(SweepSolidUnsupported::Screw) => "sweep_solid_screw",
+            Self::Planar(_) => "sweep_solid_planar",
             Self::Rim(e) => e.name(),
             Self::Make(e) => e.name(),
             Self::Boolean(e) => e.name(),
@@ -199,6 +274,18 @@ impl fmt::Display for SweepSolidError {
                 f,
                 "sweep_solid: the motion {vector:?} mm is not finite and longer than the resolution {} mm",
                 floor.mm()
+            ),
+            Self::Refused(SweepSolidRefusal::Turn {
+                origin,
+                axis,
+                angle,
+            }) => write!(
+                f,
+                "sweep_solid: the turn by {angle} about {origin:?} along {axis:?} is not finite, has no axis or moves nothing by more than the resolution"
+            ),
+            Self::Refused(SweepSolidRefusal::Pinch { angle, at }) => write!(
+                f,
+                "sweep_solid: the turn by {angle} leaves a gap narrower than the resolution {at} mm from the axis"
             ),
             Self::Refused(SweepSolidRefusal::NotSolid { face }) => {
                 write!(f, "sweep_solid: {face:?} bounds no material on one side")
@@ -222,6 +309,14 @@ impl fmt::Display for SweepSolidError {
                 f,
                 "sweep_solid: {edge:?} of the planar {face:?} is neither a line nor a circle"
             ),
+            Self::Unsupported(SweepSolidUnsupported::Turned { face }) => write!(
+                f,
+                "sweep_solid: {face:?} is neither parallel nor normal to the turn's axis, not swept yet"
+            ),
+            Self::Unsupported(SweepSolidUnsupported::Screw) => {
+                write!(f, "sweep_solid: a screw motion is not swept yet")
+            }
+            Self::Planar(e) => write!(f, "sweep_solid: the plane union: {e}"),
             Self::Rim(e) => write!(f, "sweep_solid: the rim: {e}"),
             Self::Make(e) => write!(f, "sweep_solid: a prism: {e}"),
             Self::Boolean(e) => write!(f, "sweep_solid: the union: {e}"),
@@ -263,7 +358,19 @@ pub fn sweep_solid(
     motion: &Motion,
     cx: &mut Cx<'_>,
 ) -> Result<Swept, SweepSolidError> {
-    let Motion::Translate(v) = *motion;
+    match *motion {
+        Motion::Translate(v) => translate(body, v, cx),
+        Motion::Turn {
+            origin,
+            axis,
+            angle,
+        } => sweep_turn(body, origin, axis, angle, cx),
+        Motion::Screw { .. } => Err(SweepSolidError::Unsupported(SweepSolidUnsupported::Screw)),
+    }
+}
+
+/// [`sweep_solid`] for [`Motion::Translate`].
+fn translate(body: &Brep, v: Vec3, cx: &mut Cx<'_>) -> Result<Swept, SweepSolidError> {
     let doc = *cx.doc;
     let floor = doc.resolution().zone();
     let dir = v
@@ -452,7 +559,11 @@ fn prism(face: Face<'_>, v: Vec3, doc: Document) -> Result<Option<Brep>, SweepSo
 
 /// A planar face's region in `frame`'s `x, y` plane: its loops, outer first, of lines and
 /// arcs (scx-boolean's planar reader, which is crate-private there).
-fn face_region(face: Face<'_>, frame: &Frame, res: Resolution) -> Result<Region, SweepSolidError> {
+pub(crate) fn face_region(
+    face: Face<'_>,
+    frame: &Frame,
+    res: Resolution,
+) -> Result<Region, SweepSolidError> {
     let id = face.id();
     let local = |p: Point3| {
         let d = p - frame.origin();

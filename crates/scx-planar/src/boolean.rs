@@ -250,6 +250,22 @@ impl Bbox {
         }
     }
 
+    /// The least box holding both.
+    fn join(&self, o: &Self) -> Self {
+        Self {
+            lo: Point2::new(self.lo.x.min(o.lo.x), self.lo.y.min(o.lo.y)),
+            hi: Point2::new(self.hi.x.max(o.hi.x), self.hi.y.max(o.hi.y)),
+        }
+    }
+
+    /// Whether `p` is more than `pad` outside the box along either axis.
+    fn misses(&self, p: Point2, pad: f64) -> bool {
+        p.x < self.lo.x - pad
+            || p.x > self.hi.x + pad
+            || p.y < self.lo.y - pad
+            || p.y > self.hi.y + pad
+    }
+
     /// Whether the boxes are more than `pad` apart along either axis.
     #[must_use]
     pub fn apart(&self, o: &Self, pad: f64) -> bool {
@@ -678,6 +694,16 @@ fn arrange(
         .iter()
         .map(|a| (verts.of(a.a), verts.of(a.b)))
         .collect();
+    // Each region's box, from its atoms': a point outside it is outside the region.
+    let mut boxes: Pair<Vec<Option<Bbox>>> = Pair {
+        a: vec![None; sides.a.len()],
+        b: vec![None; sides.b.len()],
+    };
+    for a in atoms {
+        if let Some(slot) = boxes.get_mut(a.side).get_mut(a.face) {
+            *slot = Some(slot.map_or(a.bbox, |b| b.join(&a.bbox)));
+        }
+    }
     let mut subs: Vec<Sub> = Vec::new();
     for (k, (a, &(start, end))) in atoms.iter().zip(&ends).enumerate() {
         let cuts_k = cuts.at.get(&k).map_or(&[][..], Vec::as_slice);
@@ -745,11 +771,23 @@ fn arrange(
             }
         }
         let m = rep.mid();
+        // Every region whose boundary does not hold this piece is tested, those of a side
+        // with members too: regions of one operand may overlap, and a piece of one region's
+        // boundary inside another of the same operand is inside that operand.
         for side in BOTH {
-            if members.iter().any(|s| s.side == side) {
-                continue;
-            }
             for (f, p) in sides.get(side).iter().enumerate() {
+                if members.iter().any(|s| s.side == side && s.face == f) {
+                    continue;
+                }
+                let far = boxes
+                    .get(side)
+                    .get(f)
+                    .copied()
+                    .flatten()
+                    .is_some_and(|b| b.misses(m, zone));
+                if far {
+                    continue;
+                }
                 match p.classify(m) {
                     Ok(Place::Inside) => {
                         g.left.get_mut(side).push(f);

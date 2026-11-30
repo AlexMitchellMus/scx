@@ -502,10 +502,31 @@ fn a_blend_face_round_trips_as_its_definition() {
     use scx_surface::{BlendSurface, Procedural};
 
     let rim = bore_rim();
+    // the same round with its size a law (BL17b), so a face records a law and a fit together
+    let law = Blend::new(
+        rim.supports().clone(),
+        rim.spine().clone(),
+        Size::Law(Law::new(Measure::Radius, &[0.3, 0.3], 0.0, 1.0).unwrap()),
+        Section::Circle,
+    )
+    .unwrap();
     let along = Extent1d::new(0.0, 1.2).unwrap();
-    let net = rim
-        .to_nurbs(along, 1e-6, &mut Budget::unlimited(), &Stop::new())
-        .unwrap();
+    use scx_surface::blend::NetFit;
+    // the fit travels with the face (row BL26): a reopened face is the net it was saved as
+    let nets: Vec<_> = [&rim, &law]
+        .into_iter()
+        .flat_map(|b| {
+            [
+                NetFit::Exact,
+                NetFit::Reduce { bound: 1e-3 },
+                NetFit::Taper { bound: 1e-3 },
+            ]
+            .map(|fit| {
+                b.to_nurbs(along, 1e-6, fit, &mut Budget::unlimited(), &Stop::new())
+                    .unwrap()
+            })
+        })
+        .collect();
     let turn = Affine::from_axes(
         Vec3::new(0.0, 1.0, 0.0),
         Vec3::new(-1.0, 0.0, 0.0),
@@ -517,15 +538,17 @@ fn a_blend_face_round_trips_as_its_definition() {
         (turn, [true, false]),
         (turn, [false, true]),
     ] {
-        let face = BlendSurface::placed(net.clone(), &place, flip).unwrap();
-        let s = Surface::Procedural(Arc::new(Procedural::new(face).unwrap()));
-        let b = bin(&s);
-        let back: Surface = from_bin(&b).unwrap();
-        assert!(s == back && format!("{s:?}") == format!("{back:?}"));
-        assert_eq!(bin(&back), b);
-        let t = txt(&s);
-        let back: Surface = from_txt(&t).unwrap();
-        assert!(s == back && format!("{s:?}") == format!("{back:?}"));
-        assert_eq!(txt(&back), t);
+        for net in &nets {
+            let face = BlendSurface::placed(net.clone(), &place, flip).unwrap();
+            let s = Surface::Procedural(Arc::new(Procedural::new(face).unwrap()));
+            let b = bin(&s);
+            let back: Surface = from_bin(&b).unwrap();
+            assert!(s == back && format!("{s:?}") == format!("{back:?}"));
+            assert_eq!(bin(&back), b);
+            let t = txt(&s);
+            let back: Surface = from_txt(&t).unwrap();
+            assert!(s == back && format!("{s:?}") == format!("{back:?}"));
+            assert_eq!(txt(&back), t);
+        }
     }
 }

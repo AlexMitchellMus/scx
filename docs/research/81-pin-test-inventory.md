@@ -6804,6 +6804,178 @@ algorithm for an unclamped knot vector (Piegl and Tiller, ch. 2), and the pin's 
 - `plane_rise` and `plane_gap` of a plane over a profile, the base of the 14 member and placement rows.
 - The 101 D and N rows were sorted from names; the 12 fold rows are low confidence.
 
+## 51. TP-ops-a as built (11-30)
+
+First part of TP-ops: the `ops` area's tests whose scx owner is built (`scx-bodyq`, `scx-curve`, `scx-nurbs`). Branch
+`tp-ops-a` from main `bc46fe76`. Sections 21 to 50 belong to other TP tasks; this number was fixed by the task line.
+
+**Slice.** 381 `ops` rows were G. I took 88 of them, whole files where the verdicts agreed: `tests/continuity_report.rs` (6),
+`curvature_deviation.rs` (7 of 9), `contact.rs` (4), `curve_closest_point.rs` (6), the ray rows of `tests/measure.rs` (7),
+`tests/kernel_cases.rs` (33), the extension and degree rows of `src/curve.rs` and `src/curve_knots.rs` (4), and 21 D/N rows
+by name (`src/curve.rs` record adapters, `src/tests.rs` facade, `src/surface_cvs.rs`, `face_pair.rs`, `mid_sheet.rs`,
+`profile_hook.rs`). Left alone: `sc-src` rows (TP-src-a), fillet and thread-groove Boolean files, and the rest below. Per the
+11-30 token rule the D/N rows were sorted from test names and file headers; every P and C-truth row had both bodies read.
+
+| | G | P | C-truth | D | N |
+|---|---:|---:|---:|---:|---:|
+| the 88 rows, before | 88 | 0 | 0 | 0 | 0 |
+| the 88 rows, after | 0 | 26 | 8 | 16 | 38 |
+| `ops` area G, before and after | 381 | | | | 293 |
+
+**Where the rows went.**
+- *C-truth (8).* Box edges, a round's rails, the sheet-seam refusals, two sheets apart, half a shared edge: five rows of
+  `continuity_report.rs` against `scx-bodyq` `continuity.rs` and `sheet_seams.rs`. The cylinder's curvature round and not
+  along and the saddle (`curvature.rs`; the torus inner equator stands for the pin's hyperbolic paraboloid, so the
+  sheet-reversal half of the pin test is not ported). The spline nearest point (`scx-curve` `closest_tp.rs`).
+- *P (26), by 14 new tests.* Contact (4 rows, 4 tests), curvature of a plane and a cap (3 rows), the certified distance
+  of a moved curve (2), curve feet of a line and a circle and a query that is not finite (5), six ray rows (8 rows), a tilted
+  sheet's seam (1), extension (2) and degree elevation (2).
+- *D (16).* Record adapters (`transformed_record_curves_*`, `a_motion_takes_rows_*`, a copy's record order, malformed pcurves,
+  `*_through_ops`: 01 §1.3); the panic guard, the check's text and the volume-accuracy refusal (01 §6.3, §5); the profile
+  hook's decision counts (no repo counters).
+- *N (38).* The 33 `kernel_cases.rs` rows (replays of the pin's traced corpus cases, outside the licence bar, 81 §26, and the
+  harness that replays them); CV edits of curves and nets (01 §1.3, no task row, as the 29 rows already filed there).
+- *G kept with a reason (new citation text, 32 rows touched).* `coincidence_gate_definitions.rs` (10: the WR-755 merge gate
+  is Boolean behaviour; `faces_on_one_surface` deliberately calls quadrics on another frame not one surface; for
+  TP-boolean), `curve_closest_to_ray.rs` (4) and `curve_crossings.rs` (6) (no scx owner API: the truth is closed form, the
+  function does not exist), the curve-to-sheet deviation, the trimmed-saddle foot, curve-level knot removal and the linear
+  extension mode.
+
+**Tests added (14 over four files, none ignored).** `scx-bodyq/tests/truth_ops_a.rs` (12): a body meets itself; a
+tolerance equal to the gap is undecided (`None`) and a hair either side is decided; each pair its own tolerance; an aim
+that is no tolerance is refused (seven values); a plane, a cap and a wall read their curvature; a point inside a ball reads
+the foot's curvature; and the ray tests (box faces nearest first, outside the trim, edge and corner ties, a ball's two
+sides, a tube's two walls, the edge beside a box). `scx-bodyq/tests/sheet_seams.rs` (1, appended): a sheet tilted by 0.1,
+0.5 and 1.2 rad about the shared edge is a seam proved G0 and refuted at G1 by the tilt, the bracket holding it.
+`scx-nurbs/tests/truth_ops_a.rs` (4): a curve moved by a constant is that far from itself; elevation keeps a spline and a
+rational arc on its circle; a repeated knot is removed one copy at a time (knot-vector level only; the pin's curve-level
+removal is not built, row stays G); a continued curve keeps three derivatives across its joint. `scx-curve/tests/truth_ops_a.rs`
+(3): a line's foot and end, a circle's foot in radians, a query that is not finite. All closed forms or invariants; no pin
+number is an expectation. Library code did not change; no work counts.
+
+**Decisions and cases.**
+1. *A query that is not finite.* The pin refuses it; `scx-curve` returns a foot of NaN by design (`invert.rs` docs). The new
+   test pins that (no panic, no finite lie) and the row is P with the difference noted. For: no extra error path on a hot
+   closed form. Against: a caller must test `is_finite`; `scx-bodyq` refuses with `NotFinite`, so the layers differ.
+2. *Continuity rows to C-truth, not P.* The pin measures a box round and sewn bodies; scx measures a stadium and sheets.
+   Same closed form (G1 proved, curvature jump 1/r), different bodies, so they are C-truth, and the sewn-body comparison
+   (`two_sheets_sharing_an_edge...`) is P by a new tilt test whose answer is the tilt angle, not the sewn body's number.
+3. *Extension rows P, not C-truth.* The pin extends by an arc length and a mode; scx extends to a domain. The shared truth
+   (same polynomial, derivatives agree at the joint, an arc stays on its circle) is the new test and the two in `extend.rs`.
+4. *Ray rows through analytic faces.* The pin tube is a NURBS sheet; `pick` answers `Unsupported::Nurbs` for those, so the
+   tube row is P by a cylinder. The NURBS tube waits on step 5.
+5. *`kernel_cases.rs` as N, not D.* The cases are real traced parts outside the licence bar; the harness rows test the pin's
+   replay layer. The scx fixes that replace them are the area tests of each operation, not a replay.
+
+**Spot-check (15 verdicts, both bodies read in this session before the verdict; none changed on the second look).** The five `continuity_report` C-truth/P rows, the
+two curvature C-truth rows, the four contact rows, the line and circle feet, the spline foot, the sphere ray and the box-face ray.
+
+**Sources.** Closed forms (a 3-4-5 chord, lines, planes, spheres, circles); Piegl and Tiller on elevation and
+knot insertion; the pin's tests as the record of cases. No other kernel's code was read.
+
+**Open.**
+- 293 `ops` rows remain G. Largest: `tests/boolean.rs` 17 and `tests/trim.rs` 16 (TP-boolean), `src/measure.rs` 31 (the ops
+  measure facade, partly in `scx-bodyq` and `scx-mass`), `src/curve.rs` 21, `src/curve_fit.rs` 14, `tests/extend_*.rs` 16
+  (`scx-surface` `extend.rs`), `src/split/tests.rs` 7, `tests/rebuild_within.rs` 8 and `ep_curve_ends.rs` 10 (`fit_within`,
+  `fit/ends.rs`), `tests/measure.rs` 19, `src/tests.rs` 9 (provenance), stitch 6 (`scx-stitch`), `src/bspline_tests.rs` 7.
+- The 10 gate rows to TP-boolean; the 10 ray/crossing rows need an owner API (curve-to-ray and curve-curve crossings).
+- Curve-level knot removal and the linear extension mode, if ops needs them.
+
+## 52. NC1 as built (11-30)
+
+**Why.** §50 and §51 left the NURBS curve operation rows of `b_spline_curve/p1`–`p3` and `b_spline_curve_n_lib` (and some
+`ops` rows) waiting: solidcore's tests trim, split at corners, join within a gap, remove knots within a bound and extend
+linearly, and `scx-nurbs` had none of these on a curve (knot removal existed only at the knot-vector level; `scx-curve`
+trimmed through two private splits). NC1 adds them to `NurbsCurve` as methods that return new values, every refusal typed.
+
+**Built** (`scx-nurbs`, new modules `trim.rs` and `removal.rs`; `NurbsError` gains `EndsApart { distance, gap }`,
+`Tolerance { value }` and `ZeroTangent { parameter }`, all Refused):
+- `trimmed(range)`: the curve on `range`, by at most two `split`s; refuses a range past the domain, not finite, or of one value.
+  `scx-curve`'s `restrict` now calls it (same splits, see work counts).
+- `clamped()`: an unclamped end continued by its end piece (`extended`) and cut at the old end; a clamped curve is cloned.
+- `c0_knots()`, `split_at_c0()`: interior breakpoints of multiplicity at least `p`, and the pieces between them.
+- `split_at_corners(min_turn)`: the pieces between C0 breakpoints whose turn (angle between the one-sided tangents, Kahan's
+  `2 atan2(|a - b|, |a + b|)` on unit vectors) passes `min_turn`, or where a one-sided tangent is zero.
+- `joined(next, gap)`: this curve's end to `next`'s start, refused with `EndsApart` past `gap` (NaN included); the lower degree
+  is elevated, the joint is the ends' midpoint (exact when they are equal), `next`'s knots are shifted to follow, and a rational
+  `next` has its weights rescaled so the joint weight is continuous (the curve unchanged). Each end moves at most `gap / 2`.
+- `remove_knot(u, times, tolerance) -> KnotRemoval { curve, removed, bound }`: up to `times` copies of `u` removed one at a
+  time by A5.8's equations (forward and backward solve, middle equation dropped), kept while `deviation::distance` from the
+  original curve is within `tolerance`; rational curves are removed on homogeneous points and certified by the same bound.
+- `extended_linearly(to)`: each end continued along its end tangent at the end's speed (C1), built as a degree-`p` line joined
+  with gap 0; a zero end tangent is refused with `ZeroTangent`.
+
+**Decisions** (proposed rulings).
+1. *No snapping or short-span removal in `trimmed`.* For: a trim that is the curve on the asked range, bit for bit at C0 knots,
+   is a primitive every caller can reason about; the pin's snapping within 100 scaled zeros and zone-tolerance span removal is a
+   modelling policy that depends on a tolerance and a surface (UV vs model curves, #1529, #2090, #2424) and belongs with the
+   caller that owns the tolerance. Against: callers that want the pin's tidying must ask for it (a later `without_short_spans`
+   if a caller needs one). Adversarial check: can a trim ever leave a span that later code chokes on? A span of length `ε` is a
+   valid curve; the evaluator and `deviation` handle tiny spans (§37 tests); the only consumers that cared were the pin's
+   check tests 11–15, which scx does not have. Kept.
+2. *Join: midpoint joint, weights rescaled, degree elevated.* For: symmetric (each end moves at most `gap / 2`, tested), the
+   curves are kept exactly elsewhere, rational pieces join without changing their geometry (two quarter circles with different
+   weight scales join on the circle to 4e-16). Against: the pin's `CreateByJoining` refuses a corner already inside the caller's
+   gap (`JoinNotBuilt`) and merges collinear lines into one; here the join succeeds and a caller removes the knot with
+   `remove_knot` (tested). Adversarial check: is moving the ends silently worse than refusing? The caller chose the gap; the
+   move is bounded by it and reported by `EndsApart` when exceeded. Alternative considered: move only `next`'s start (Piegl and
+   Tiller's curve-joining sketch); rejected as asymmetric.
+3. *Removal certified against the original, not per removal.* For: `deviation::distance` bounds the whole move with every
+   rounding counted, so `bound` is a true bound against the curve the caller had; it works for rational curves (the pin
+   refuses those); A5.8's own test (an estimate) is not trusted. Against: one `deviation::distance` per removed copy, more work
+   than A5.8's per-step test; a zero tolerance keeps even an exactly removable knot, because the certificate counts rounding
+   (tested and documented). Adversarial check: can the bound miss a move? The pin case moves the curve by more than 0.1 and the
+   bound covers the 400-sample maximum; a tighter tolerance keeps the knot.
+4. *Linear extension as a join.* For: reuses `joined` (exact joint, C1 by construction since the line's first leg is
+   `d (e - b) / p`), no new evaluator. Against: the extension adds a span of degree `p` for a straight piece (p - 1 more points
+   than needed). Adversarial check: is it on the tangent line at the end's speed? Tested on both ends to 1e-13, and the curve is
+   unchanged on its domain.
+5. *`split_sharp_ends` not ported.* The pin cuts off ends that fail `assert_valid` test 14 (radius of curvature against a growth
+   line), a check scx does not have. `split_at_c0` and `split_at_corners` are the geometric splits callers need now; the
+   radius test is Open.
+6. *`assert_valid`.* Its structural tests (knots, counts, weights, finite points) are construction refusals of
+   `NurbsCurve::new` (tested); its geometric tests 3–15 (radius, zero speed, property analyses) are Open.
+
+**Work counts.** One existing path changed: `scx-curve` `restrict` of a NURBS curve. Before: one or two `NurbsCurve::split`
+calls (none when the range is the domain). After: `trimmed`, which makes the same calls on the same inputs (a `match` on which
+ends are inside; no clone before a single cut). Added work: 0. New code costs (counted by construction): `trimmed` is at most two
+splits; `joined` is two `elevate`s (none at equal degree) and one copy of the points; `remove_knot` is per copy one solve of
+`p - s` points and one `deviation::distance` over all spans; `extended_linearly` is one `derivs::<2>` per end and one join.
+
+**Tests.** `crates/scx-nurbs/tests/nc1_truth.rs` (new, all truth): trim against the curve and bit-identical at a C0 knot; trim
+refusals; split pieces joined back within a certified 1e-12; join refusal with the distance, half-gap moves, a line joined to a
+quadratic, rational quarter circles on the circle, collinear lines joined and reduced to one segment; insert-then-remove
+(polynomial and rational) within rounding; the removal bound covers the sampled move, a nudged control point is seen, a tighter
+tolerance keeps the knot; linear extension on the tangent at the end speed, C1, curve unchanged; zero tangent refused; C0 and
+corner splits on a polyline; a single span splits into itself; an unclamped curve clamps to itself; a trim beside a knot of a radius-16 half circle keeps its
+short span on the circle; construction refusals.
+No pin number is an expectation. No test removed or weakened; no difftest entry added (the pin's trim, join and removal are not
+in the difftest bridge; Open).
+
+**Rows.** 18 rows read and re-cited (`inventory.tsv`, "NC1 11-30 (81 §52)"): G 18 to P 8, D 6, G 4 (the four
+`split_sharp_ends` rows, re-cited to this section's Open).
+
+**Bugs.** None found in existing code.
+
+**Checks.** fmt clean; `cargo clippy -p scx-nurbs -p scx-curve --all-targets -- -D warnings` clean; nextest (nc1_truth and the
+edited modules' tests) all pass; difftest `t_nurbs` 37 passed, `t_curve` 26 passed, `t_pcurve` 2 passed; wasm32-wasip1
+`scx-num scx-algo scx-nurbs --lib` exit 0 (162, 243 with 4 ignored, 93 passed); `xtask lint` passed. nc1_truth 17 passed.
+
+**Sources.** Piegl and Tiller, *The NURBS Book*, A5.8 (knot removal), A5.9 (degree elevation) and §5.4 (knot insertion); Tiller,
+"Knot-removal algorithms for NURBS curves and surfaces" (CAD 24, 1992); Kahan, "How futile are mindless assessments of roundoff"
+(the angle formula); Lyche and Mørken on knot removal by least squares (considered for the bound, not used: the certificate
+already bounds the move); the pin's `trim`, `join_with`, `create_by_joining`, `remove_knot_certified`, `split_sharp_ends`,
+`create_extended_curve` and `assert_valid` as reference and record of cases. No other kernel's code was read for this task.
+
+**Open.**
+- `split_sharp_ends` and the geometric `assert_valid` tests (radius of curvature, zero speed): no scx counterpart; the four p3
+  rows stay G.
+- Curve closest-to-ray and curve-curve crossings (certified, all crossings, typed Undecided): not built this sitting; the ops ray
+  and crossing rows of §51 still wait for them.
+- Difftest entries for trim, join and removal need the bridge to expose those pin functions.
+- The rest of `b_spline_curve/p1`–`p3` and `b_spline_curve_n_lib` G rows (offsets, weights matching, pole and sphere radius
+  rows, `dampen_knot_spacing`) were not sorted this sitting.
+
 ## 34c. BO-contact as built (11-30)
 
 Bug fixes for TP-kernel-c's (§46) contact and fill findings and TP-sctests-b's (§48) loft findings. Truth: closed-form

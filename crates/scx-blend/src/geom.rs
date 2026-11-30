@@ -64,7 +64,7 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use scx_ssi::analytic::{self, Intersection};
 use scx_ssi::general::Implicit;
-use scx_surface::blend::{Blend, ExactRound, NetError, Section, StationError, Support};
+use scx_surface::blend::{Blend, ExactRound, NetError, NetFit, Section, StationError, Support};
 use scx_surface::{
     BlendSurface, Closed, Definition, NetProof, PcurveError, Procedural, ProceduralError, Surface,
     SurfaceError, pcurve_of,
@@ -445,6 +445,7 @@ pub fn faces(
     plan: &Plan,
     chain: usize,
     tolerance: Length,
+    fit: NetFit,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<BlendFace>, GeomError> {
@@ -460,7 +461,7 @@ pub fn faces(
         stop.check()?;
         budget.charge(1)?;
         let leaves = planned.leaves().get(i).map_or(&[][..], Vec::as_slice);
-        out.push(face(body, plan, run, leaves, tol, res, budget, stop)?);
+        out.push(face(body, plan, run, leaves, tol, fit, res, budget, stop)?);
     }
     Ok(out)
 }
@@ -479,6 +480,7 @@ fn face(
     run: &Run,
     leaves: &[Leave],
     tol: f64,
+    fit: NetFit,
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
@@ -560,6 +562,7 @@ fn face(
         run,
         blend,
         tol,
+        fit,
         res,
     };
     match exact {
@@ -573,6 +576,7 @@ struct Ctx<'a> {
     run: &'a Run,
     blend: &'a Blend,
     tol: f64,
+    fit: NetFit,
     res: Resolution,
 }
 
@@ -792,7 +796,7 @@ impl Ctx<'_> {
         let orient = GeomError::Orient { edge: e };
         let net = self
             .blend
-            .to_nurbs(along, self.tol, budget, stop)
+            .to_nurbs(along, self.tol, self.fit, budget, stop)
             .map_err(|cause| GeomError::Net { edge: e, cause })?;
         let net_bound = net.bound();
         let procedural = |s: BlendSurface| {

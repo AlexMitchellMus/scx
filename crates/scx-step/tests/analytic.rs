@@ -18,9 +18,10 @@
 use std::f64::consts::PI;
 use std::fmt::Write as _;
 
-use scx_brep::Document;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_check::Class;
+use scx_brep::{Document, EdgeShape, UseGeom};
+use scx_check::{Class, Undecided, Why};
+use scx_curve::Curve;
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
@@ -981,9 +982,10 @@ fn building_twice_gives_the_same_body() {
     assert_eq!(vol(&a).to_bits(), vol(&b).to_bits());
 }
 
-/// A unit square sheet whose edge from (1, 0) to (1, 1) is a B-spline: SP5's kind, by name.
+/// A unit square sheet whose edge from (1, 0) to (1, 1) is a degree-1 B-spline: built
+/// (SP5), the edge its written spline.
 #[test]
-fn a_spline_edge_waits_for_its_task() {
+fn a_spline_edge_is_built_as_its_spline() {
     let mut w = W::default();
     let p = [
         [0.0, 0.0, 0.0],
@@ -1009,15 +1011,17 @@ fn a_spline_edge_waits_for_its_task() {
     let face = w.face(&[bound], plane, true);
     let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
     let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
-    let e = try_built(&w.file(&[model])).unwrap_err();
-    assert_eq!(
-        e,
-        BuildError::Pending {
-            entity: spline,
-            waits: Waits::BSplineCurve
-        }
-    );
-    assert_eq!(e.name(), "step_waits_bspline_curve");
+    let b = built(&w.file(&[model]));
+    assert_eq!(counts(&b)[2..], [1, 4, 4]);
+    let e = b.edges.iter().find(|&&(ec, _)| ec == edges[1]).unwrap().1;
+    match b.body.edge(e).unwrap().shape() {
+        EdgeShape::Curve {
+            curve: Curve::Nurbs(n),
+            ..
+        } => assert_eq!(n.degree(), 1),
+        other => panic!("{other:?}"),
+    }
+    assert!(b.raised.is_empty(), "{:?}", b.raised);
 }
 
 /// `import` builds each body once and leaves the placing to the product tree; a body that
@@ -1197,23 +1201,237 @@ fn a_cylinder_written_as_a_bspline_is_built_as_the_cylinder() {
     assert!(b.raised.is_empty());
 }
 
+/// A B-spline moved off the cylinder past the stated uncertainty is built as its own net
+/// (SP5; the net itself is checked in geom.rs's unit tests), never the cylinder. Its edges,
+/// the cylinder's circles, then lie off it past the zone: no fit of an off-surface edge is
+/// certified yet, so the build waits for the fitter by name (74 §67) rather than run it.
 #[test]
-fn a_bspline_beyond_coincidence_with_a_cylinder_is_pending_not_approximated() {
+fn a_bspline_beyond_coincidence_with_a_cylinder_is_its_net_not_the_cylinder() {
     // The control point moved 0.05 mm against a stated uncertainty of 1e-7.
-    let (ex, surface) = bspline_cylinder_body(0.05);
+    let (ex, _) = bspline_cylinder_body(0.05);
     let e = try_built(&ex).unwrap_err();
-    assert_eq!(
-        e,
-        BuildError::Pending {
-            entity: surface,
-            waits: Waits::BSplineSurface
-        }
+    assert!(
+        matches!(
+            e,
+            BuildError::Pending {
+                waits: Waits::PcurveFit,
+                ..
+            }
+        ),
+        "{e:?}"
     );
     // Moved 1e-9 it is the cylinder, within the stated uncertainty.
     let (ex, _) = bspline_cylinder_body(1e-9);
     let b = built(&ex);
     assert_eq!(b.recognized.len(), 1);
     assert!(b.recognized[0].deviation.mm() <= 1e-7);
+}
+
+/// SP5 (74 §67): the cylinder of `cylinder` (radius 5 about (1, 2), 0 to 10 high) with each
+/// circle written as the rational quadratic B-spline of the circle (nine points, closed,
+/// from the seam's corner counter-clockwise): each circle edge is its written spline, whole
+/// from its one vertex. The cylinder and the caps have charts, so its pcurves are the
+/// closed forms through them and nothing is fitted. Truths: the volume `pi r^2 h`, and each
+/// spline's pcurve image within the zone of its circle, sampled.
+#[test]
+fn a_cylinder_with_spline_circles_is_built_on_its_charts() {
+    let (o, r, h) = ([1.0, 2.0], 5.0, 10.0);
+    let mut w = W::default();
+    let s = std::f64::consts::FRAC_1_SQRT_2;
+    let corners = [
+        (1.0, 0.0),
+        (1.0, 1.0),
+        (0.0, 1.0),
+        (-1.0, 1.0),
+        (-1.0, 0.0),
+        (-1.0, -1.0),
+        (0.0, -1.0),
+        (1.0, -1.0),
+        (1.0, 0.0),
+    ];
+    let spline_circle = |w: &mut W, z: f64| {
+        let pts: Vec<String> = corners
+            .iter()
+            .map(|&(x, y)| format!("#{}", w.pt([o[0] + r * x, o[1] + r * y, z])))
+            .collect();
+        let ws: Vec<String> = (0..9)
+            .map(|i| real(if i % 2 == 0 { 1.0 } else { s }))
+            .collect();
+        w.add(format!(
+            "(BOUNDED_CURVE()B_SPLINE_CURVE(2,({}),.CIRCULAR_ARC.,.T.,.F.)\
+             B_SPLINE_CURVE_WITH_KNOTS((3,2,2,2,3),(0.,0.25,0.5,0.75,1.),.UNSPECIFIED.)\
+             CURVE()GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE(({}))\
+             REPRESENTATION_ITEM(''))",
+            pts.join(","),
+            ws.join(",")
+        ))
+    };
+    let p = |z: f64| [o[0] + r, o[1], z];
+    let (v0, v1) = (w.vertex(p(0.0)), w.vertex(p(h)));
+    let (k0, k1) = (spline_circle(&mut w, 0.0), spline_circle(&mut w, h));
+    let circles = [
+        w.add(format!("EDGE_CURVE('',#{v0},#{v0},#{k0},.T.)")),
+        w.add(format!("EDGE_CURVE('',#{v1},#{v1},#{k1},.T.)")),
+    ];
+    let seam = w.line_edge((v0, p(0.0)), (v1, p(h)), true);
+    let a = w.axis([o[0], o[1], 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let surface = w.add(format!("CYLINDRICAL_SURFACE('',#{a},{})", real(r)));
+    let c = Cyl {
+        circles,
+        seam,
+        surface,
+    };
+    let side_face = side(&mut w, &c, true);
+    let ob = w.oe(c.circles[0], false);
+    let bottom_bound = w.bound(&[ob], true, true);
+    let bottom_plane = w.plane([o[0], o[1], 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let bottom = w.face(&[bottom_bound], bottom_plane, false);
+    let ot = w.oe(c.circles[1], true);
+    let top_bound = w.bound(&[ot], true, true);
+    let top_plane = w.plane([o[0], o[1], h], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let top = w.face(&[top_bound], top_plane, true);
+    let shell = closed_shell(&mut w, &[bottom, side_face, top]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+    let b = try_built(&w.file(&[solid])).unwrap();
+    assert!(b.findings.list.is_empty(), "{:?}", b.findings.list);
+    // The radial-order pass (CF2c) leaves each circle undecided: its exact pcurve on the
+    // cylinder (on the chart) has no finite uv box over the whole turn, and the pass does not
+    // halve a piece it cannot enclose (74 §67.6). Nothing else is undecided.
+    assert!(
+        b.findings.undecided.iter().all(|u| matches!(
+            u,
+            Undecided::RadialOrder {
+                why: Why::Enclosure,
+                ..
+            }
+        )),
+        "{:?}",
+        b.findings.undecided
+    );
+    assert_eq!(counts(&b), [2, 2, 3, 3, 2]);
+    near(vol(&b), PI * r * r * h);
+    assert!(b.raised.is_empty(), "{:?}", b.raised);
+    let zone = Document::default().resolution().zone().mm();
+    let mut uses = 0;
+    for face in b.body.faces() {
+        let sf = face.surface();
+        for u in face.uses() {
+            let UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
+                continue;
+            };
+            let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
+                continue;
+            };
+            if !matches!(curve, Curve::Nurbs(_)) {
+                continue;
+            }
+            uses += 1;
+            for k in 0..=64 {
+                let t = interval.min() + (interval.max() - interval.min()) * f64::from(k) / 64.0;
+                let d = (sf.point(pc.point(t)) - curve.point(t)).length();
+                assert!(d <= zone, "{d} past {zone}");
+            }
+        }
+    }
+    // Each circle in its cap and in the side.
+    assert_eq!(uses, 4);
+    assert!(
+        !b.notes.iter().any(|n| matches!(n, Note::Fitted { .. })),
+        "{:?}",
+        b.notes
+    );
+}
+
+/// SP5 (74 §67): a sheet on the saddle `z = x y` over the unit square, written as the
+/// bilinear B-spline of its corners (no quadric), bounded by its four sides. The side at
+/// `x = 1` is written as a quadratic B-spline of that line whose parameter runs unevenly
+/// (its middle point a tenth of the way along), so its pcurve is no uv line and the step-5
+/// fitter fits it. Truths: the fitted pcurve's image within the zone of the edge, sampled
+/// apart from the fitter's certificate, noted once and proved; the area of the saddle over
+/// the square, by the closed form's quadrature.
+#[test]
+fn an_unevenly_written_side_of_a_saddle_is_fitted_within_the_zone() {
+    let mut w = W::default();
+    let p: [V; 4] = [
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 1.0, 1.0],
+        [0.0, 1.0, 0.0],
+    ];
+    let vs: Vec<(u64, V)> = p.iter().map(|&q| (w.vertex(q), q)).collect();
+    let net = [p[0], p[3], p[1], p[2]].map(|q| w.pt(q));
+    let surface = w.add(format!(
+        "B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#{},#{}),(#{},#{})),.UNSPECIFIED.,.F.,.F.,.F.,\
+         (2,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.)",
+        net[0], net[1], net[2], net[3]
+    ));
+    let (c0, c1, c2) = (w.pt(p[1]), w.pt([1.0, 0.1, 0.1]), w.pt(p[2]));
+    let spline = w.add(format!(
+        "B_SPLINE_CURVE_WITH_KNOTS('',2,(#{c0},#{c1},#{c2}),.UNSPECIFIED.,.F.,.F.,(3,3),(0.,1.),.UNSPECIFIED.)"
+    ));
+    let (v1, v2) = (vs[1].0, vs[2].0);
+    let uneven = w.add(format!("EDGE_CURVE('',#{v1},#{v2},#{spline},.T.)"));
+    let edges = [
+        w.line_edge(vs[0], vs[1], true),
+        uneven,
+        w.line_edge(vs[2], vs[3], true),
+        w.line_edge(vs[3], vs[0], true),
+    ];
+    let oes: Vec<u64> = edges.iter().map(|&e| w.oe(e, true)).collect();
+    let bound = w.bound(&oes, true, true);
+    let face = w.face(&[bound], surface, true);
+    let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
+    let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
+    let b = built(&w.file(&[model]));
+    assert_eq!(counts(&b)[2..], [1, 4, 4]);
+    assert!(b.raised.is_empty(), "{:?}", b.raised);
+    let fitted: Vec<_> = b
+        .notes
+        .iter()
+        .filter_map(|n| match n {
+            Note::Fitted {
+                edge,
+                bound,
+                proved,
+                ..
+            } => Some((*edge, *bound, *proved)),
+            _ => None,
+        })
+        .collect();
+    let zone = Document::default().resolution().zone().mm();
+    let [(e, bound, true)] = fitted.as_slice() else {
+        panic!("{fitted:?}")
+    };
+    assert_eq!(*e, uneven);
+    assert!(*bound <= zone, "{bound}");
+    let id = b.edges.iter().find(|&&(ec, _)| ec == uneven).unwrap().1;
+    let f = b.body.faces().next().unwrap();
+    let u = f.uses().find(|u| u.edge().id() == id).unwrap();
+    let (UseGeom::Pcurve { curve: pc, .. }, EdgeShape::Curve { curve, interval }) =
+        (u.geom(), u.edge().shape())
+    else {
+        panic!()
+    };
+    for k in 0..=256 {
+        let t = interval.min() + (interval.max() - interval.min()) * f64::from(k) / 256.0;
+        let d = (f.surface().point(pc.point(t)) - curve.point(t)).length();
+        assert!(d <= zone, "{d} past {zone} at {t}");
+    }
+    // The saddle's area over the unit square: the integral of sqrt(1 + x^2 + y^2).
+    let want = {
+        let n = 400;
+        let h = 1.0 / f64::from(n);
+        let mut sum = 0.0;
+        for i in 0..n {
+            for j in 0..n {
+                let (x, y) = ((f64::from(i) + 0.5) * h, (f64::from(j) + 0.5) * h);
+                sum += (1.0 + x * x + y * y).sqrt() * h * h;
+            }
+        }
+        sum
+    };
+    let got = sheet_area(&b);
+    assert!((got - want).abs() <= 1e-5, "{got} against {want}");
 }
 
 /// SP6 (74 §63): the cylinder of `cylinder`, its side written as `SURFACE_OF_REVOLUTION` of

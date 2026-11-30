@@ -8842,3 +8842,302 @@ never pin output, and each result is checked as a `Solid`.
 - A difftest entry: the pin's `sweep_whole` is private behind `TopologySweep`, and difftest has no sweep harness
   yet.
 - Bugs 1 to 3 above.
+
+### 13.90 BO16 as built (11-30)
+
+**Built.** `scx_boolean::trim(target, tool, keep, cx) -> Result<Done<NoItems>, BooleanError>`. It trims the sheet
+`target` along the lines where the sheet `tool` crosses it, and keeps every region that one of the points in `keep`
+lies nearest to. The tool's faces are not kept. Refusals are typed as `BooleanRefusal::Trim(TrimRefusal)`:
+- `NotSheet(operand)`: either operand bounds a volume or has no faces;
+- `NoPicks`;
+- `NotFinite(i)`;
+- `DoesNotCut`: there are no cut lines, no cut line separates two regions, or the tool ends inside a face (BO15b's
+  `ToolStopsShort`);
+- `AmbiguousPick(i)`: pick `i` lies as near two regions as the resolution can tell apart, for example on a cut or level
+  with one.
+
+Steps:
+1. `split_faces` (BO15b) cuts every target face by the whole tool sheet in one pass (stages 1-5).
+2. The cut lines are the edges whose lineage names a tool face (`Origin::Operand(1, Face)`).
+3. Regions are the faces joined across non-cut edges, by union-find in face-id order.
+4. Each pick takes its nearest faces through `scx_bodyq::pick_at`: exact distances to the trimmed faces, with an
+   aperture that reaches the whole body. The pick is ambiguous when the second-nearest distinct region is within
+   `coincident(res, acc_f, acc_g)` of the nearest one. There is no id tie-break.
+5. The unpicked regions' faces are removed, along with edges and vertices left unused. The remaining faces are
+   re-shelled with one outside shell per vertex-connected piece, and the draft is finished.
+6. Lineage is the split's composed with the removal's (`Changes::then`). The budget is charged the split's work
+   first, as `Merged::select` does.
+
+Files:
+- new `crates/scx-boolean/src/trim.rs`;
+- `error.rs`, which gets the `Trim` variant, its name `trim_refused` and its Display arms;
+- `lib.rs`, which exports `trim` and `TrimRefusal`;
+- new `tests/trim.rs`.
+
+No existing code path changed.
+
+**Decisions (proposed coordinator rulings, 11-30).**
+1. **Built on `split_faces` and regions, not on BO12's `merge`/`select` (deviation from the row's dependency).**
+   - For:
+     - Two sheets bound no volume, so every cell of a merge is the outside. A cell selection cannot tell the
+       target's pieces from the tool's, nor one side of a cut from the other. The split already drops the tool's
+       faces and names the cut lines in its lineage.
+     - One pass of stages 1-5 is all that is needed.
+     - This matches the shape of the pin's `trim_sheet` (`solidcore-ops/src/trim.rs:276`: imprint, regions by
+       common edges, exact distances, `remove_faces`).
+   - Against:
+     - The row says "build on BO12". If `select` later learns faces-by-operand rules for laminas, trim could become
+       one selection.
+     - It is a second region-forming code path beside the cells.
+   - Adversarial check: could a `Rule { faces: Where(..) }` over the merge do it? It still needs regions across non-cut
+     edges and a nearest-point pick, which cells do not give. The merge would also intersect the tool with itself
+     and keep its pieces only to drop them. Not worth it now.
+2. **Ambiguity is a resolution test, not a tie-break.** A pick within `coincident` of two regions is refused rather
+   than given to the lower id.
+   - For: an id choice depends on build order, and a pick on the cut has no geometric answer. This is what the brief
+     asks for.
+   - Against: a caller with a pick at 1e-9 off the cut gets a refusal rather than the side it leans to.
+   - Adversarial check: is the test too tight? Off-sheet picks nearer one side work (a test keeps 30 from (2, 2, 7)).
+     A pick level with the cut at height 5 is refused, as it should be.
+3. **A tool that only touches does not cut.** This covers:
+   - a wall standing on the sheet with its edge on it;
+   - a tilted square meeting it along one edge or at one point;
+   - a tube's rim resting on it;
+   - a far sheet;
+   - a slit ending inside.
+
+   All of these give `DoesNotCut`. A touching edge produces no edge that separates regions, so no region can be
+   dropped.
+   - Against: the pin's error for a slit is `CurveDoesNotCut` as well, so this agrees. A caller who wants the
+     touching line imprinted uses `imprint`.
+4. **Removal is written here, not borrowed from `scx-local::remove_faces`.** `scx-local` depends on `scx-boolean`, so
+   using it would make a cycle. The removal is about 60 lines: drop faces, orphan edges and vertices, then re-shell
+   by vertex-connected pieces.
+   - Against: two removal paths. If `remove_faces` moves down to `scx-brep`, trim should call it.
+
+C++/SMLib shapes checked:
+- no out-params: the pin's `(Body, bool)`-like returns become `Done` plus typed refusals;
+- no setters or failing defaults;
+- picks are a slice, refused when empty.
+
+**Sources.**
+- The pin: `trim_sheet` and its tests (`tests/trim.rs:147`, `:185`, `:250`, `:371`, `:627`).
+- BO15b's `split_faces` and lineage.
+- `scx-local/src/remove.rs` (the re-shelling pattern).
+- `scx-bodyq::pick_at`.
+- No outside kernel was consulted: the design space is small (cut, group, pick, remove), and the pin's shape held
+  up against the merge alternative in decision 1.
+
+**Truth tests** (`crates/scx-boolean/tests/trim.rs`, 8 tests, areas by `scx_mass::face_area` to 1e-9 relative):
+- **Port of `:627`.** On the square [0, 20]^2, the line y = 10 and a line x = 10 that ends on it are cut by a T-shaped
+  tool of three faces. The kept areas are 200, 100 and 100, and the two quarters together are 200 in 2 faces.
+- **Port of `:371`, adapted.** A half cylinder (r 10, height 40, 400 pi) is cut by a wedge sheet whose half-planes at
+  pi/2 -+ atan(3/20) are the slot sides' rulings, closed by z = 12 and z = 28. The kept areas are:
+  - inside: `32 r atan(a/d)`;
+  - outside: `400 pi` minus that;
+  - both picked: `400 pi` in 2 faces.
+
+  The pin's slot also has round ends, whose term `2 pi r (sqrt(a^2+d^2) - d)` needs dropped curves. That term is
+  BO16b's (Open).
+- **Pin `:147`, the bent cutter.** The kept areas are 35, 65 and 100.
+- **Plane trimmed by a cylinder sheet.** A tube of r 4 through the square [-10, 10]^2 keeps:
+  - `16 pi` (the disk);
+  - `400 - 16 pi` (the rest);
+  - `400` in 2 faces (both, picked off the sheet).
+- **AmbiguousPick.** Refused for:
+  - a pick on the cut (2, 3, 0);
+  - a pick level with the cut at height 5;
+  - a pick 1e-9 off the cut;
+  - the second of two picks (reported as index 1).
+
+  Not refused: a pick off the sheet but nearer one side keeps 30, and two picks in one region keep it once.
+- **DoesNotCut.** Six tools: standing wall, edge contact, point contact, rim, far sheet and slit.
+- **Refusals.** `NoPicks`, `NotFinite(1)`, and `NotSheet` for a solid block as tool (operand 1) and as target
+  (operand 0).
+- **Lineage and repeatability.** A cut line names the tool face (operand 1); the kept face comes from the target's;
+  the same ask gives the same work and faces; the target is unchanged.
+
+**Work counts** (`report.work`; time per call in the optimized test profile on the 24-core build machine, 200 calls
+each, throwaway timer not committed):
+
+| case | trim work | trim time | `split_faces` alone work | `split_faces` time |
+|---|---|---|---|---|
+| square / wall (2 regions) | 22 | 186 us | 16 | 78 us |
+| square / T tool (3 regions) | 44 | 189 us | 32 | 94 us |
+| square / tube (disk) | 19 | 143 us | 12 | 43 us |
+| half cylinder / wedge | 75 | 317 us | 65 | 145 us |
+
+The pick's exact distances and the re-finish add 6-12 units of work and about 100-170 us over the split. Nothing is
+added to any existing Boolean path: no shared code changed, so there is no before/after to give.
+
+**Note from building the tests.** A test polygon wound clockwise about the normal it was given was accepted by
+`Draft::exact_loops`, and `split_faces` then cut nothing on it, silently. That was a helper bug in my first wedge,
+now fixed. Whether `exact_loops` should refuse such a loop is Open.
+
+**Checks.**
+- `cargo fmt`: clean.
+- `cargo clippy -p scx-boolean --all-targets -- -D warnings`: clean.
+- `cargo nextest run -p scx-boolean -E 'binary(trim)'`: 8 passed.
+- `xtask lint`: clean.
+- No difftest entry: the pin's `trim_sheet` takes dropped curves and a different tool shape, and difftest has no
+  trim harness. Compared code is unchanged.
+
+**Open.**
+- BO16b (dropped curves) and the slot's round-end term.
+- Whether `select` should grow lamina rules so that trim becomes a selection (decision 1).
+- `remove_faces` moving below `scx-boolean`.
+- The pick re-finish could skip full validation of unchanged faces.
+- `exact_loops` accepting a reversed outer loop.
+### 13.91 MK8r as built (11-30): `sweep_solid` by a turn
+
+**Built.** `scx_make::sweep_solid` now takes `Motion::Turn { origin, axis, angle }`, a right-handed turn about the
+line through `origin` along `axis` (`crates/scx-make/src/sweep_turn.rs`). The covered bodies are stacks of
+extrusions along the axis: every face is a plane parallel or normal to the axis, or a cylinder parallel to it.
+- The levels are the body's vertex heights along the axis. In each slab between two levels the section at the
+  mid-plane (`scx_boolean::section`, read by `face_region`) is one set of planar regions `P`.
+- Below a whole turn the slab sweeps `P ∪ W(c)` over the leading pieces `c` of `P`'s boundary, united in the
+  plane by `scx_planar::boolean`; each region is extruded over the slab, and the slabs are united by
+  `boolean_all`. `W(c)` is bounded by `c`, the arc its end turns along, the turned `c` reversed, and the arc back
+  to its start.
+- A turn whose gap to a whole one moves no point by more than the resolution (`(2 pi - theta) reach <= zone`),
+  and any turn of `2 pi` or more, sweeps a whole turn. It gives the exact annuli `[rmin, rmax]` of each region
+  about the axis, merged where they overlap, or a disc where a region holds the axis.
+- A negative angle is the positive turn about the reversed axis.
+- `Route::Turn { whole }` records which case ran. `pieces` counts the extruded regions.
+- `Motion::Screw` exists and is refused (`Unsupported::Screw`).
+- New typed causes: `Refused::Turn` (a non-finite turn, a zero axis, or a turn that moves nothing by more than the
+  resolution); `Refused::Pinch` (see the adversarial check below); `Unsupported::Turned { face }` (a face of
+  another shape: a tilted plane, a cone, a sphere, a torus, NURBS, or a cylinder that is not parallel to the
+  axis); `Unsupported::Screw`; and `SweepSolidError::Planar(RegionBooleanError)` from the planar union. The
+  error kinds are: exhausted is `Exhausted`, stopped is `Cancelled`, undecided is `Unsupported`, and anything
+  else is `Defect`.
+
+**Why the covering is exact.** Take a point `q` of the swept solid outside `P`. It is `R_t p` for some `p` in
+`P`. Follow the arc `R_s p` for `s` in `[0, t]`; it leaves `P` for the last time across a boundary piece where
+`n . v > 0`, with `v(p) = (-p_y, p_x)` for a counter-clockwise turn. Such a piece is leading, and `q` lies in its
+`W(c)`. Conversely every `W(c)` is swept by points of `P`, so the union is exactly the swept region. The rim
+(`n . v = 0`) splits each boundary segment:
+- on a line, at the foot of the perpendicular from the axis;
+- on a circle, at the two points on the line through the axis and the circle's centre.
+`W(c)` is a simple region for any `theta < 2 pi`. A circle about the axis meets `c`'s line or circle at most
+twice, crossing it in opposite directions, so at each radius `c` gives one polar angle `alpha(rho)`. The turned
+copy sits at `alpha(rho) + theta`, and the two never meet.
+
+**Decision (proposed coordinator ruling): slabs, then an exact planar union.**
+- For:
+  - Every surface of the result is one the kernel holds exactly: planes and cylinders parallel to the axis, and
+    planes normal to it.
+  - The swept solid of an extrusion stack under a turn about the extrusion axis is itself an extrusion stack,
+    so the 3D problem is exactly a family of 2D problems.
+  - The 2D union is the exact certified planar Boolean, and the covering argument above proves the result.
+  - It is fast: 0.15 to 1.7 ms per case (table below).
+- Against:
+  - It covers only faces parallel or normal to the axis. A tilted plane sweeps a cone or a cylinder along its
+    rim line, but its skew edges sweep hyperboloids of one sheet, which no surface kind holds, so tilted faces
+    are refused (`Turned`).
+  - Each slab costs a section and a 3D union.
+- Alternatives considered:
+  - B: hand-built B-reps of the swept volume of each face, `S(f+)` in 74 §47's notation. These need the same
+    hyperboloids, and meshing them into one shell is the hard part of every swept-volume paper.
+  - C: the pin's `sweep_whole`. It cuts a silhouette along the start tangent at the box centre, then ruled
+    side faces. 74 §47.3 shows this is wrong for a turn: the silhouette changes along the arc, and a thin
+    off-axis slab's swept region is not the turn of any fixed section.
+  - D: `k` turned copies and their hulls. This is not exact for any finite `k`.
+- Adversarial check:
+  - Thin off-axis slab `[5, 5.2] x [-3, 3]`. Its rim points lie inside edges (feet `(5, 0)` and `(5.2, 0)`).
+    It gives the exact area for `theta` = 0.05, 0.3, 1.5 and 3. A fixed-silhouette sweep fails this case.
+  - Box straddling the axis. Rims sit on both sides, and the swept region holds the axis. Exact for 0.7 and 2.0.
+  - U block (non-convex, with a pocket). Exact for 0.1 and 0.8.
+  - Near a whole turn, the gap pinches. The gap left between the trailing side and the turned copy narrows to
+    `rho_min (1 - cos(2 pi - theta))` where the section comes nearest the axis. When that is within the
+    resolution the true swept solid has a feature finer than the resolution. This is refused as
+    `Refused::Pinch { angle, at }`: for the box at `r1 = 2` that is a gap of about `1e-3` rad. A turn short by
+    0.01 or 0.05 is built exactly. A turn short by less than `zone / reach` is the whole turn. Between those
+    lies a narrow band of refused angles; the honest alternative is a body carrying a sub-resolution sliver.
+
+**Sources consulted.**
+- 74 §47: the per-face `S(f+)` construction and its rotational rim open question.
+- HL5 (the lean and the rim) and MK8 (75 §13.89: the covering-by-prisms argument this extends).
+- The pin's `sweep_whole` (`TopologySweep`), as a reference and record of lessons; not followed (alternative C).
+- Abdel-Malek and Yeh, swept volumes by Jacobian rank deficiency (CAD 1998): the envelope is where the motion's
+  velocity is tangent to the boundary, which is our rim `n . v = 0`.
+- Blackmore, Leu and Wang, the sweep-envelope differential equation (CAD 1997): the swept volume's boundary is
+  the leading and trailing pieces plus the envelope; we use the leading half.
+- Martin and Stephenson, envelope theory (CAD 1990).
+- Truth: Pappus, and the polar integral `∫ m(rho) rho drho`.
+
+**Bug found and fixed: overlapping regions of one operand in `scx_planar::boolean`.**
+- The docs say regions of one operand may overlap. But `arrange` classified a boundary piece only against the
+  sides with no member there. So a piece of one region's boundary that lay inside another region of the same
+  operand was kept as boundary.
+- Seen as `Undecided` on the thin slab, where the result's loops touched themselves. The same regions given as
+  two operands worked.
+- Fix: classify against every region whose boundary does not hold the piece, on both sides.
+- To keep that from costing more, each region's box (the join of its atoms' boxes, which hold the arcs'
+  control triangles) now rejects far points before `classify`.
+- Regression test: `overlapping_regions_of_one_operand_cover_each_other` (union 7, then less a square 6.75, then
+  a nested square 4). It exercises the mechanism above; it was not run against the unfixed code. The
+  thin-slab sweep, which did fail before the fix, is the end-to-end check.
+- Callers affected: `scx_boolean::planar` (a sheet's faces, disjoint, so no change in results) and
+  `scx_bodyq::flush` (shifted copies in one operand, which may overlap, and are now united correctly).
+
+Work counts, as `classify` calls summed over the tests named (throwaway counter, not committed):
+
+| run | before | after |
+|---|---|---|
+| `scx-planar` `region_boolean` (17 tests) | 10568 | 4322 |
+| `scx-bodyq` `flush_contact` (14) | 126 | 37 |
+| `scx-boolean` `planar::` (16) | 1528 | 210 |
+| `scx-make` `sweep_turn` (13) | n/a (failed) | 126 |
+
+Without the box test, the fix alone took `region_boolean` to 649448 calls. That is why the box test is part of
+it.
+
+**Cost of the new code** (release, median of 21, server build):
+
+| case | ms |
+|---|---|
+| box `[2,5] x [0,3] x [0,4]`, turn 1.0 (Pappus) | 0.35 |
+| thin slab, turn 1.5 | 0.67 |
+| box straddling the axis, turn 2.0 | 0.95 |
+| box, turn `2 pi - 0.05` | 1.13 |
+| box, whole turn (annulus) | 0.15 |
+| cylinder r 1 at 4, turn 1.5 | 0.49 |
+| stepped body (two slabs), turn 0.9 | 1.73 |
+
+**Tests** (`crates/scx-make/tests/sweep_turn.rs`, 13; every result checked as a solid by `scx_check`, volumes by
+`scx_mass` to `1e-7` relative):
+- Pappus box about `z` (0.3, 1, 2.5, 4) and about a tilted axis; a negative turn equals the mirror turn.
+- The truth integral against Pappus. The integral uses exact circle-edge crossings with a substitution that
+  smooths the square-root ends at edge feet, and at least 1024 forced panels per knot interval. The plain
+  adaptive rule had missed the narrow band near `rho = r1` where a near-whole turn's arcs close up, and gave a
+  truth `9e-7` high. The kernel was right, as an independent midpoint integration confirmed.
+- The thin slab, the straddling box, near a whole turn (with the `Pinch` refusal), and the U block.
+- Whole turns: `2 pi`, `3 pi` and `-2 pi` equal `revolve` of the radial span; the straddling box gives the disc.
+- A cylinder beside the axis gives `h (pi r^2 + 2 theta d r)`, and its whole turn the annulus. A coaxial
+  cylinder is unchanged.
+- A stepped body gives two slabs, with the sum of two Pappus volumes.
+- Refusals: a tilted block and a sphere (`Turned`), a screw, a still turn, a non-finite turn and a zero axis.
+
+**Bugs in my own first build, fixed.** A whole circle in a section had its start angle at the rim point, so it
+was never split, and the cylinder swept nothing new. Whole circles now start at one rim point and are cut at the
+other.
+
+**Checks.**
+- fmt clean.
+- `cargo clippy -p scx-make -p scx-planar --all-targets -- -D warnings`: clean.
+- nextest over `scx-planar` (all), `sweep_turn`, `sweep_solid`, `flush_contact` and `scx-boolean` `planar::`:
+  222 passed.
+- `xtask lint`: passed.
+- Difftest was not run: no compared crate changed (`scx-planar` is not compared). The `scx_boolean::planar`
+  callers' tests pass.
+
+**Open.**
+- Tilted planar faces, cones, spheres, tori and NURBS under a turn need hyperboloids of one sheet, or a
+  general envelope surface (74 §47 open question 1). They are refused as `Turned`.
+- Screw motion (`Unsupported::Screw`): its envelope surfaces are helicoidal.
+- Surfaces of revolution about the axis itself (a coaxial cone or sphere slides along itself), which could be
+  taken as their own section.
+- The `Pinch` band near a whole turn.
+- Lineage of the result's faces.
+- A difftest entry: the pin's `sweep_whole` is private, and the difftest has no sweep harness.
