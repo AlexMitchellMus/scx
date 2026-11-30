@@ -38,8 +38,7 @@ use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Contacts, Scope};
 use scx_local::{
-    DomeShape, Holes, Motion, Profile, Untrim, delete_faces, dome, move_faces, remove_faces,
-    untrim,
+    DomeShape, Holes, Motion, Profile, Untrim, delete_faces, dome, move_faces, remove_faces, untrim,
 };
 use scx_make::Span;
 use scx_num::budget::{Budget, Stop};
@@ -320,8 +319,8 @@ fn bossed() -> (Brep, Vec<FaceId>) {
         .expect("a union")
         .body;
     // the faces of the boss above the block's top
-    let within = Extent3d::hull([Point3::new(3.0, 3.0, 10.0), Point3::new(7.0, 7.0, 13.0)])
-        .expect("a box");
+    let within =
+        Extent3d::hull([Point3::new(3.0, 3.0, 10.0), Point3::new(7.0, 7.0, 13.0)]).expect("a box");
     let gone = body
         .faces()
         .filter(|f| {
@@ -642,7 +641,11 @@ fn run_case(c: &Case) -> Out {
             let text = match got.iter().find(|(k, _)| *k == w.what) {
                 Some((_, Ok(v))) if w.holds(*v) => continue,
                 Some((_, Ok(v))) => {
-                    format!("truth {}, pin {v} (difference {:.2e})", w.value, v - w.value)
+                    format!(
+                        "truth {}, pin {v} (difference {:.2e})",
+                        w.value,
+                        v - w.value
+                    )
                 }
                 Some((_, Err(e))) => format!("pin fails: {e}"),
                 None => format!(
@@ -752,7 +755,10 @@ fn t_local() {
     );
     for (c, _) in &pairs {
         if let Err(why) = c.pin {
-            println!("difftest t_local no pin entry: {} [{}]: {why}", c.name, c.entry);
+            println!(
+                "difftest t_local no pin entry: {} [{}]: {why}",
+                c.name, c.entry
+            );
         }
     }
     assert!(
