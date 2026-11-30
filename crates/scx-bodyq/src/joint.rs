@@ -1,7 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! At a vertex where edges meet (research 74 §34, BW11): the direction an edge leaves it
 //! in ([`leaving`]), how far one edge turns from running straight on into another there
-//! ([`turn_at`]), whether an edge is convex there ([`convex_at`]), and the angle between two
+//! ([`turn_at`]), whether an edge is convex there ([`convex_at`], or at its middle,
+//! [`convex_mid`]), and the angle between two
 //! planar directions where two curves of a path meet ([`joint_turn`]).
 //!
 //! | pin (`query::edge_turn`) | here |
@@ -258,6 +259,49 @@ pub fn convex_at(
         Err(Ok(why)) => return Ok(Convexity::NoEnd(why)),
         Err(Err(e)) => return Err(e),
     };
+    let side = if at_start {
+        Approach::Above
+    } else {
+        Approach::Below
+    };
+    convex_on(body, edge, curve, t, side, smooth)
+}
+
+/// Whether edge `edge` is convex at the middle of its interval: [`convex_at`]'s reading
+/// there, for an edge with no end to name (a closed circle) or a caller that wants one
+/// answer along a line or circle between analytic faces, whose convexity does not change
+/// along it.
+///
+/// # Errors
+///
+/// As [`convex_at`], less the vertex: a collapsed edge is
+/// [`Convexity::NoEnd`]`(`[`Missing::Collapsed`]`)`.
+pub fn convex_mid(body: &Brep, edge: EdgeId, smooth: f64) -> Result<Convexity, BodyqError> {
+    if !(smooth > 0.0 && smooth < core::f64::consts::FRAC_PI_2) {
+        return Err(BodyqError::Refused(BodyqRefusal::Tolerance));
+    }
+    let e = body
+        .edge(edge)
+        .ok_or(BodyqError::Refused(BodyqRefusal::NoEntity {
+            entity: Entity::Edge(edge),
+        }))?;
+    let EdgeShape::Curve { curve, interval } = e.shape() else {
+        return Ok(Convexity::NoEnd(Missing::Collapsed));
+    };
+    let t = 0.5 * (interval.min() + interval.max());
+    convex_on(body, edge, curve, t, Approach::Above, smooth)
+}
+
+/// [`convex_at`]'s reading of `edge` at parameter `t` of its curve, the jet taken from
+/// `side`.
+fn convex_on(
+    body: &Brep,
+    edge: EdgeId,
+    curve: &Curve,
+    t: f64,
+    side: Approach,
+    smooth: f64,
+) -> Result<Convexity, BodyqError> {
     let at = Entity::Edge(edge);
     let e = body
         .edge(edge)
@@ -271,11 +315,6 @@ pub fn convex_at(
                 at,
             }));
         }
-    };
-    let side = if at_start {
-        Approach::Above
-    } else {
-        Approach::Below
     };
     let jet = curve.jet_over::<Ivl, 1>(Ivl::from(t), side);
     let p = Vec3::new(jet.point.x, jet.point.y, jet.point.z);

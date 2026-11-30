@@ -110,7 +110,7 @@ use scx_num::vector3d::Vec3;
 use scx_nurbs::Approach;
 
 pub use error::{Breach, CheckError, ContractError};
-pub use findings::{Finding, Findings, Scope, Spent, Undecided, Why, check};
+pub use findings::{Finding, Findings, Scope, Spent, Undecided, Why, check, faces_cross};
 pub use scx_surface::Bracket;
 pub use structure::{Class, Pinch};
 

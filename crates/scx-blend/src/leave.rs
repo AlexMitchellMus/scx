@@ -63,17 +63,17 @@ const NEWTON: u32 = 40;
 /// Where one rail of a run leaves its face.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Leave {
-    rail: usize,
-    end: usize,
-    t: [f64; 2],
-    point: Point3,
-    bound: f64,
-    edge: EdgeId,
-    at: f64,
-    on_edge: Point3,
-    gap: f64,
-    onto: FaceId,
-    vertex: Option<VertexId>,
+    pub(crate) rail: usize,
+    pub(crate) end: usize,
+    pub(crate) t: [f64; 2],
+    pub(crate) point: Point3,
+    pub(crate) bound: f64,
+    pub(crate) edge: EdgeId,
+    pub(crate) at: f64,
+    pub(crate) on_edge: Point3,
+    pub(crate) gap: f64,
+    pub(crate) onto: FaceId,
+    pub(crate) vertex: Option<VertexId>,
 }
 
 impl Leave {
@@ -165,6 +165,10 @@ pub fn leaves(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Leave>, TraceError> {
+    if let Some(closed) = run.closed() {
+        // a closed-form run made its leaves with its rails (`crate::closed`)
+        return Ok(closed.leaves.clone());
+    }
     let mut out = Vec::new();
     for (j, ends) in run.ends().iter().enumerate() {
         for (end, e) in ends.iter().enumerate() {
@@ -178,14 +182,14 @@ pub fn leaves(
 }
 
 /// A boundary edge of the rail's face and the form of the surface across it.
-struct Candidate<'a> {
-    edge: EdgeId,
-    onto: FaceId,
-    form: Implicit,
-    curve: &'a scx_curve::Curve,
-    interval: [f64; 2],
-    accuracy: f64,
-    ends: [(VertexId, Point3); 2],
+pub(crate) struct Candidate<'a> {
+    pub(crate) edge: EdgeId,
+    pub(crate) onto: FaceId,
+    pub(crate) form: Implicit,
+    pub(crate) curve: &'a scx_curve::Curve,
+    pub(crate) interval: [f64; 2],
+    pub(crate) accuracy: f64,
+    pub(crate) ends: [(VertexId, Point3); 2],
 }
 
 /// One candidate's certified crossing: its window, the station at the window's middle, and
@@ -337,7 +341,11 @@ fn leave(
 }
 
 /// The boundary edges of face `face` other than `own`, with the analytic form across each.
-fn candidates(body: &Brep, own: EdgeId, face: FaceId) -> Result<Vec<Candidate<'_>>, TraceError> {
+pub(crate) fn candidates(
+    body: &Brep,
+    own: EdgeId,
+    face: FaceId,
+) -> Result<Vec<Candidate<'_>>, TraceError> {
     let f = body.face(face).ok_or(TraceError::RegionUnproved { face })?;
     let zone = body.resolution().zone().mm();
     let mut out: Vec<Candidate<'_>> = Vec::new();

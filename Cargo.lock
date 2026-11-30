@@ -968,6 +968,7 @@ dependencies = [
 name = "scx-offset"
 version = "0.1.0"
 dependencies = [
+ "scx-blend",
  "scx-bodyq",
  "scx-brep",
  "scx-check",
