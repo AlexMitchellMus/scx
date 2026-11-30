@@ -1,89 +1,245 @@
-# solidcorex
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
+    <img src="docs/assets/logo-light.svg" alt="scx" width="360">
+  </picture>
+</p>
 
-solidcore, the Rust B-rep kernel, rearranged into layered libraries. Code is moved
-from solidcore at one pinned commit (`03e16c9ee766de5b9b1ced845e5149d62ff493b8`),
-bottom layer first, without changing a result: every moved function is checked bit
-for bit against the pinned solidcore. Apache-2.0 (`LICENSE`, `NOTICE`).
+<p align="center">
+  <b>A layered B-rep solid-modelling kernel in Rust.</b><br>
+  Exact geometry, typed errors, deterministic results, checked against closed-form truth.
+</p>
 
-## Layers
+<p align="center">
+  <img alt="licence Apache-2.0" src="https://img.shields.io/badge/licence-Apache--2.0-2f63c9">
+  <img alt="Rust 1.100.0, edition 2024" src="https://img.shields.io/badge/rust-1.100.0%20%C2%B7%202024-1f428f">
+  <img alt="37 library crates in 11 layers" src="https://img.shields.io/badge/crates-37%20in%2011%20layers-7aa6f0">
+  <img alt="status: in development" src="https://img.shields.io/badge/status-in%20development-f2a33a">
+</p>
 
-`layers.txt` lists the libraries bottom to top; a crate may depend only on crates
-listed above it (`cargo xtask layers` checks it, dev-dependencies included).
+---
 
-| Crate | Layer | Holds |
+scx is a boundary-representation (B-rep) kernel. It builds solid bodies from exact
+planes, cylinders, cones, spheres, tori and NURBS, and runs the operations a CAD program
+needs on them: Booleans, fillets and chamfers, offsets and shells, local edits, STEP and
+DXF exchange, tessellation, mass properties and hidden-line views.
+
+It began as solidcore, a Rust B-rep kernel, taken at one pinned
+commit (`03e16c9ee766de5b9b1ced845e5149d62ff493b8`, "the pin"). Since then it has been
+rebuilt as separate crates with one-way dependencies. The pin is now a reference to compare
+against and a record of past lessons, not the definition of a correct answer. The README
+below describes the code at 2026-11-30.
+
+<table>
+  <tr>
+    <td align="center" width="33%"><img src="docs/assets/render-rounded-block.svg" alt="A block with every edge rounded" width="100%"></td>
+    <td align="center" width="33%"><img src="docs/assets/render-bracket.svg" alt="A plate with a bored boss and four holes" width="100%"></td>
+    <td align="center" width="33%"><img src="docs/assets/render-tray.svg" alt="A shelled tray with rounded corners" width="100%"></td>
+  </tr>
+  <tr>
+    <td valign="top"><sub><b>Rounded block.</b> <code>scx_make::block</code> 60 × 40 × 25 mm, then <code>scx_blend::blend</code> on all 12 edges at radius 6: 26 faces, with the spherical corner patches where three rounds meet.</sub></td>
+    <td valign="top"><sub><b>Bracket.</b> A 90 × 60 × 12 mm plate united with a radius-16 boss, then a radius-9 bore and four radius-5 corner holes subtracted, each by <code>scx_boolean::boolean</code>: 13 faces.</sub></td>
+    <td valign="top"><sub><b>Tray.</b> A 60 × 40 × 30 mm block, its four upright edges rounded at radius 8, then <code>scx_offset::shell</code> 2.5 mm inward with the top face removed: 19 faces.</sub></td>
+  </tr>
+</table>
+
+<sub>Each picture is the body as scx builds it, tessellated by <code>scx-tess</code> and drawn
+flat-shaded with its edges. Make them again with
+<code>cargo run --release -p scx-bench --example render_svg</code>
+(<a href="crates/scx-bench/examples/render_svg.rs">source</a>).</sub>
+
+## Contents
+
+- [Goals](#goals)
+- [Status](#status)
+- [Known gaps](#known-gaps)
+- [How correctness is checked](#how-correctness-is-checked)
+- [Crates](#crates)
+- [Build and test](#build-and-test)
+- [Documentation](#documentation)
+- [Licence](#licence)
+
+## Goals
+
+These are the standing rules in [docs/04-decisions.md §1](docs/04-decisions.md).
+
+- **Idiomatic crates that expose every mechanism.** Each capability is a crate with an
+  honest signature. Reads take `&Brep`. An operation returns a new, finished body. Errors
+  are typed causes, not status numbers. There are no failing defaults, setters or
+  out-parameters.
+- **Truth over the pin.** A result may differ from the pin when it is equally or more
+  correct. Correctness is judged against closed forms, certificates and invariants. A
+  result is never matched to the pin's output just because the pin produced it.
+- **Deterministic.** The same input gives bit-identical output on every run. CI checks this on x86_64 Linux, with hash legs on aarch64 and
+  wasm32-wasip1.
+- **The fastest correct kernel.** Slow-downs are fixed first, then gaps against the pin,
+  then work beyond the pin. Each approach is chosen from papers, permissively licensed
+  kernels and public documentation, not copied from the pin by default.
+
+## Status
+
+All figures are at commit `fafc7caa` (2026-11-30). Each row links to the file it comes
+from. **Built right** means the result matched its closed-form truth, or refused where the
+truth is a refusal. **Wrong** means scx built a body that is off from its truth.
+
+| Check | Cases | scx built right | scx refused or unsupported | scx wrong | Source |
+|---|---:|---:|---:|---:|---|
+| Fillet and chamfer corpus (the pin's `kernel_cases`) | 307 calls | 129 truth · 14 built, no truth on that call | 24 setback · 127 unsupported · 5 input | **2** (known) · 6 failed | [fillets_count.txt][fillets] |
+| Boolean corpus | 363 calls | 176 truth (175 with the pin) · 40 pin agrees, no closed form · 17 built, nothing to judge by | 111 unsupported · 2 input | 0 differ · 17 failed | [booleans_count.txt][booleans] |
+| Replay of the pin's blend tests | 239 | 144 | 10 refused by name · 55 unsupported | 30 differ | [blend_replay_count.txt][blend] |
+| Replay of the pin's offset tests | 98 | 72 (pin: 86) | 4 refused · 12 unsupported · 5 input | **5** (pin: 9) | [offset_replay_count.txt][offset] |
+| Replay of the pin's defeature tests | 82 | 32 truth · 1 pin | 7 refused by name · 40 unsupported | 2 differ | [defeature_replay_count.txt][defeature] |
+| Replay of the pin's STEP tests | 154 | 60 | 94 not replayed | 0 | [step_replay_count.txt][step] |
+| Replay of the pin's sketch tests | 381 | 62 truth · 18 pin | 6 refused by name · 234 unsupported · 55 skipped (they test the pin's internals) | 6 differ | [sketch_replay_count.txt][sketch] |
+| CAD acid tests (11 multi-stage parts) | 72 stages | **22** (pin: 49) | every first failure is a named refusal or a timeout | 0 | [05-status.md][status], AC1 |
+
+In the B-rep bench (596 cases in 23 groups, [corpus/brep-bench.tsv][bbench]), the latest
+recorded results, as built right / refused / wrong, are:
+
+| Group | scx | Recorded in |
 |---|---|---|
-| `scx-num` | 0 | constants, vectors, small matrices, the two transforms, extents, scalar tolerances |
-| `scx-difftest` | outside the order | differential tests against the pinned solidcore |
-| `xtask` | tool | the repository checks |
+| offset | 46 / 16 / 0 (the pin's last recorded figure: 5 / 37 / 20) | [05-status.md][status] |
+| shell | 50 / 1 / 0 | [05-status.md][status] |
+| fillet | 32 / 6 / 0 | [05-status.md][status] |
+| chamfer | 27 / 0 / 0 | [05-status.md][status] |
 
-The plan for the layers above is `docs/01-architecture.md`.
+The bench data is fetched separately (`SCX_BBENCH_DIR`), so these figures are as recorded,
+not re-run for this page. The pin has 14,842 tests in all, each sorted by what it proves
+([docs/research/81-pin-test-inventory.md](docs/research/81-pin-test-inventory.md)). The
+replays above cover the families ported so far.
+
+[fillets]: crates/scx-difftest/tests/diff/fillets_count.txt
+[booleans]: crates/scx-difftest/tests/diff/booleans_count.txt
+[blend]: crates/scx-difftest/tests/diff/blend_replay_count.txt
+[offset]: crates/scx-difftest/tests/diff/offset_replay_count.txt
+[defeature]: crates/scx-difftest/tests/diff/defeature_replay_count.txt
+[step]: crates/scx-difftest/tests/diff/step_replay_count.txt
+[sketch]: crates/scx-difftest/tests/diff/sketch_replay_count.txt
+[status]: docs/05-status.md
+[bbench]: corpus/brep-bench.tsv
+
+## Known gaps
+
+What scx cannot do yet, or does wrong, as of 2026-11-30:
+
+- **Wrong bodies.** These are open defects, each recorded:
+  - **Hostile offset inputs.** For five inputs whose truth is a refusal (zero or
+    2 × 10⁶-scale offsets of faces, sheets and shells), scx builds a body where it should
+    refuse; the pin refuses them.
+  - **Fillets that miss their truth.** A variable-radius law round on a box edge is off by
+    4.8 × 10⁻⁵ in volume. A G2-section round of a pipe on a plate is off by 1.3 × 10⁻⁴.
+    Both are listed as known in [t_fillets.rs](crates/scx-difftest/tests/diff/t_fillets.rs).
+- **Slant-cut cylinder offset.** Growing a slant-cut cylinder by 1.5 or 2 makes a blend
+  face fold: its u-parametrisation reverses near the major end of the ellipse. scx now
+  refuses these two by name (`OffsetError::Fold`, row OF14a in
+  [04-decisions.md](docs/04-decisions.md)) instead of building wrong bodies; building them
+  needs blend stations that cannot fold, which is still to do.
+- **NURBS operands in Booleans.** 98 of the 111 unsupported Boolean calls have a NURBS
+  face. `scx-tess` also refuses NURBS faces for now, so scx cannot yet draw them.
+- **Blend coverage.** In the blend replay, the largest unsupported groups are unrolled
+  blends of shapes the unroller does not take yet (33 cases) and blend corners where
+  rounds meet or turn (8). Of the 30 cases that differ, 17 fail in the blend trim, rib
+  or corner solve, and 13 build a body whose volume is off by 2.6 × 10⁻⁷ to 1.1 × 10⁻⁴
+  relative.
+- **Sketch.** 3-D wire sketches, profile detection, spline and arc curve kinds, and links
+  to outside geometry are not built yet.
+- **CAD acid tests.** scx completes 22 of 72 stages, against the pin's 49. Every scx stop
+  is a named refusal or a timeout, never a wrong body.
+
+## How correctness is checked
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/checks-dark.svg">
+    <img src="docs/assets/checks-light.svg" alt="Inputs (pinned solidcore, closed-form truth, external benches) feed differential tests, replays of the pin's tests and bench groups, which write committed count files" width="100%">
+  </picture>
+</p>
+
+- **Differential tests** (`scx-difftest`). Each test runs the same input through scx and
+  the pin. Results must agree within tolerance (1e-12 relative by default). Where they
+  disagree, the test must show from a closed form that the pin is the wrong one. Every
+  case runs twice and must be bit-identical.
+- **Replays of the pin's own tests.** The pin's fillet, Boolean, offset, defeature, STEP
+  and sketch tests are run against scx and graded against truth, not against the pin.
+  Each case is recorded as built truth, refused by name, unsupported, differs or failed.
+- **Committed count files.** Each replay writes one line per case to a `*_count.txt` file
+  in the repository. A run that lands worse than its file fails the test, as does a
+  built body that breaks the body contract or misses its truth (apart from listed known
+  cases). Gains are recorded by re-blessing the file in the same change.
+- **Bench groups** (`scx-bench`). External benches score each case as built right,
+  refused or wrong at 1e-6: the B-rep bench corpus and the CAD acid tests
+  (`examples/acid.rs`).
+- **Truth tests in every crate.** These cover volumes, areas and exact sections,
+  certified bounds, Euler and contract checks on built bodies, and round trips through
+  STEP and the record format.
+
+## Crates
+
+Thirty-seven library crates, each in a layer. A crate may depend only on crates in lower
+layers. `cargo xtask layers` checks this against [layers.txt](layers.txt), dev-dependencies
+included.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/layers-dark.svg">
+    <img src="docs/assets/layers-light.svg" alt="The 37 library crates arranged in layers L0 to L10" width="100%">
+  </picture>
+</p>
+
+<sub>The layer is the longest dependency path from `scx-num`, read from each `Cargo.toml`.</sub>
+
+| Area | Crates |
+|---|---|
+| **Numbers and geometry** | `scx-num` (scalars, vectors, transforms, intervals) · `scx-algo` (roots, local solvers) · `scx-nurbs`, `scx-nurbs-surface` (NURBS as plain data) · `scx-curve` (analytic curves) · `scx-surface` (plane, cylinder, cone, sphere, torus in closed form) · `scx-planar` (validated planar profiles) · `scx-ssi` (surface–surface intersection) |
+| **2-D and sketch** | `scx-sketch` (constraint residuals and solve) · `scx-teeth` (involute spline teeth) · `scx-dxf` (DXF to exact planar geometry) · `scx-sheetmetal` (flat pattern and fold) |
+| **The body** | `scx-brep` (ids, the finished `Brep`, the editable `Draft`) · `scx-record` (the body record format) · `scx-check` (the body contract, proved) · `scx-bodyq` (point and pick queries) · `scx-mass` (volume, area, moments) · `scx-tess` (watertight tessellation with a proved chord bound) · `scx-hlr` (hidden-line views) · `scx-fates` (what became of each entity) |
+| **Operations** | `scx-make` (primitives) · `scx-boolean` · `scx-blend` (fillet and chamfer) · `scx-offset` (offset, shell, thicken) · `scx-local` (move, replace and delete faces, draft) · `scx-deform` (bend, twist, unbend) · `scx-taper` · `scx-stitch` · `scx-repair` · `scx-mesh` (weld and distance proof) |
+| **Exchange** | `scx-p21` (STEP Part 21 and Part 42) · `scx-step` (STEP solids and sheets) · `scx-cadir` (neutral CAD model) · `scx-import-sc` (solidcore saved bodies) |
+| **Features** | `scx-features` · `scx-frames` (structural members) · `scx-weld` (weld beads) |
+| **Tools** | `scx-difftest` (against the pin) · `scx-testkit` (exact references for tests) · `scx-bench` (benches and examples) · `xtask` (repository checks) |
 
 ## Build and test
 
-Toolchain: `rust-toolchain.toml` (Rust 1.99.1, as solidcore).
+The toolchain is pinned in [rust-toolchain.toml](rust-toolchain.toml) (Rust 1.100.0,
+edition 2024).
 
-- **Tier 1**, one crate, seconds: `cargo test -p scx-num`.
-- **Tier 2**, every library, minutes: `cargo test` (the default members).
-- **Differential** (needs the pinned solidcore as a clean worktree at
-  `../sc-wt/scx-pin`, beside this repository; its build script refuses anything else):
-  `cargo test -p scx-difftest`, in the dev profile, without `--release`: dev keeps the
-  overflow checks and debug assertions on both sides, and builds faster than it runs.
-- **Before a commit**: `cargo xtask fast` (format check, clippy with warnings denied on
-  the default members and on `scx-difftest`, `layers`, `headers`, tier 1, the xtask's own
-  tests).
-- **Before a move is reviewed**: `cargo xtask movecheck`, the standing steps below.
-- Wasm: `cargo build --target wasm32-unknown-unknown -p scx-num`.
+```sh
+cargo build --release                 # every library crate
+cargo xtask fast                      # lint, then tier-1 tests (fast; before every commit)
+cargo xtask lint                      # conflict markers, fmt, clippy -D warnings, layers, headers
+cargo xtask tests scx-blend scx-tess  # the full tests of named crates (CI runs these in shards)
+cargo xtask tests --except scx-boolean
+cargo xtask bench                     # build the benches (none run)
+```
 
-Every `.rs` file opens with a header: either where it was moved from (the solidcore
-file and commit, that file's own record of its upstream SMLib source, and what changed)
-or that it was written for solidcorex. `cargo xtask headers` checks it against the pin.
+**Differential tests** need the pin as a clean checkout at `../sc-wt/scx-pin`, beside this
+repository; the difftest build script refuses anything else.
 
-## Standing steps for a move
+```sh
+cargo xtask diff                      # the difftest suite, slow groups only when due
+cargo xtask diff --changed-since main # only the groups your change can reach
+cargo test -p scx-difftest --test diff t_fillets   # one group
+```
 
-`cargo xtask movecheck [crate...]` runs them in order and stops at the first failure:
+To record gains in a count file, re-bless it, for example
+`SCX_BLESS_FILLETS=1 cargo test -p scx-difftest --test diff t_fillets`. Commit the new file
+with the change.
 
-1. `cargo xtask pin`: the pinned checkout is at the pin commit and clean.
-2. `cargo xtask layers`: the layer order of `layers.txt`, and no library depends on a
-   crate outside the workspace unless `[external]` lists it (solidcore never: only
-   `[difftest]` crates may link the pin).
-3. `cargo xtask headers`: every header names pin files that exist, and quotes each
-   file's upstream record as the pin file has it.
-4. `cargo xtask bodydiff` (`xtask/bodydiff.py`): every fn body, tests included, against
-   the same-named fn at the pin after normalising the mechanical renames; each one that
-   differs, or is on one side only, must be named in the header's `Changes:`. A file
-   written for solidcorex may hold no fn body of the pin's solidcore crate.
-5. `cargo xtask cov` (`xtask/cov.sh`): the differential tests under coverage
-   instrumentation; `target/cov/branchy.txt` lists the 30 most branchy functions and every
-   unexecuted region. Each unexecuted region is either reached by a new input or
-   explained in the move's report (unreachable, and why).
+**Other checks:** `cargo xtask layers` (the dependency order), `cargo xtask headers` (every
+`.rs` file says where it came from or that it was written for scx), `cargo xtask pin` (the pin checkout is clean and at the pinned commit), and
+`cargo xtask corpus fetch|verify` (the STEP corpus, cached under `SCX_CORPUS_CACHE`).
 
-Rules for the differential tests (`crates/scx-difftest/tests/diff/harness.rs`):
+## Documentation
 
-- Every public function has a `diff!` test; an error is compared by class, operation,
-  reason or typed fields (floats by bits), text and cause.
-- **Thresholds**: every tolerance or numerical zero a moved function compares with is in
-  `thresholds()`, and the pools hold it and one ulp either side; branches random draws
-  miss get a fixed case list indexed by a `usize`.
+| Document | What it holds |
+|---|---|
+| [docs/01-architecture.md](docs/01-architecture.md) | The design: principles, crates, the body model, tolerances as data, errors, determinism |
+| [docs/02-testing.md](docs/02-testing.md) | How results are proved: pin comparison, properties, determinism, tiers |
+| [docs/04-decisions.md](docs/04-decisions.md) | Every decision, with its date and evidence, and what is still open |
+| [docs/05-status.md](docs/05-status.md) | What is built, by plan row, with the figures behind it |
+| [docs/research/](docs/research/README.md) | Numbered investigation reports and plans |
 
-## Review checklist
+## Licence
 
-1. The header names the pin files and commit, quotes their upstream records, and lists
-   the changes (`headers`).
-2. The crate sits in `layers.txt` and depends only on crates above it (`layers`).
-3. Every moved fn is bit-identical to the pin, or named in `Changes:` (`bodydiff`).
-4. Every public function has a differential test, with 0 mismatches.
-5. The threshold pools hold the crate's thresholds; coverage gaps are reached or
-   explained (`cov`).
-6. Errors map one for one, and every variant's text is the pin's.
-7. No `unwrap`, `expect`, `panic` or indexing outside tests (clippy).
-8. `cargo xtask fast` and the wasm32 build pass.
-9. Files written for solidcorex are diffed against the pin (`bodydiff`): none holds a
-   pin body under a "written for" header.
-10. The report records what moved, the cuts, the mappings, test counts and timings,
-    the differential results and what was found and not changed.
-
-## Docs
-
-`docs/README.md` indexes the plan, decisions (`docs/04-decisions.md`), status
-(`docs/05-status.md`) and research; `docs/research/52-num-move.md` records the move of
-layer 0.
+Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Code that came from solidcore
+keeps its header naming the source file and commit; code written for scx says so.
