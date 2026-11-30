@@ -170,6 +170,21 @@ pub fn analyze(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Analysis, RankError> {
+    let sel = vec![true; system.constraints().len()];
+    analyze_selected(system, &sel, values, resolution, budget, stop)
+}
+
+/// [`analyze`] over the constraints `sel` selects, which are whole parts ([`System::parts`]):
+/// the other parts are not read or charged (04, SK-arch). Its `unknowns` stay the system's.
+pub(crate) fn analyze_selected(
+    system: &System,
+    sel: &[bool],
+    values: &[f64],
+    resolution: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Analysis, RankError> {
+    let selected = |ci: usize| sel.get(ci) == Some(&true);
     if values.len() != system.len_vars() {
         return Err(RankError::Start(StartError::Length {
             expected: system.len_vars(),
@@ -187,13 +202,21 @@ pub fn analyze(
     let unknowns = (0..system.len_vars())
         .filter(|&v| !system.is_fixed(Var::new(u32::try_from(v).unwrap_or(u32::MAX))))
         .count();
-    let rows_total: usize = cs.iter().map(crate::system::Constraint::rows).sum();
+    let rows_total: usize = cs
+        .iter()
+        .enumerate()
+        .filter(|(ci, _)| selected(*ci))
+        .map(|(_, c)| c.rows())
+        .sum();
     let mut in_component = vec![false; cs.len()];
     let mut comps = Vec::new();
     let mut redundant = Vec::new();
     let mut conflicting = Vec::new();
     let mut col: Vec<Option<usize>> = vec![None; system.len_vars()];
     for (cons, vars) in components(system) {
+        if !cons.first().is_some_and(|&ci| selected(ci)) {
+            continue;
+        }
         stop.check().map_err(|_| RankError::Cancelled)?;
         for &ci in &cons {
             if let Some(e) = in_component.get_mut(ci) {
@@ -283,7 +306,7 @@ pub fn analyze(
     }
     // A constraint on fixed variables only has a zero row: dependent on nothing.
     for (ci, c) in cs.iter().enumerate() {
-        if in_component.get(ci) == Some(&true) {
+        if in_component.get(ci) == Some(&true) || !selected(ci) {
             continue;
         }
         let w = worst(c, values).unwrap_or(f64::INFINITY);

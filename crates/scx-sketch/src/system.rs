@@ -13,11 +13,11 @@
 
 use core::fmt;
 
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 
 use crate::Grad;
 use crate::error::ResidualError;
-use crate::residual::{point_on_circle, point_on_line};
+use crate::residual::{point_on_circle, point_on_line, unit};
 use crate::scalar::Scalar;
 
 /// A variable of a [`System`]: its index in the values.
@@ -118,9 +118,51 @@ pub enum Constraint {
         /// A third point of the circle.
         c: PointVar,
     },
+    /// `b` lies `distance` to the right of `a` (signed): one row, `b.x - a.x - distance`.
+    /// Linear, so the solve eliminates it exactly.
+    HorizontalDistance {
+        /// The first point.
+        a: PointVar,
+        /// The second point.
+        b: PointVar,
+        /// The signed offset along x, finite (mm).
+        distance: f64,
+    },
+    /// `b` lies `distance` above `a` (signed): one row, `b.y - a.y - distance`. Linear, so
+    /// the solve eliminates it exactly.
+    VerticalDistance {
+        /// The first point.
+        a: PointVar,
+        /// The second point.
+        b: PointVar,
+        /// The signed offset along y, finite (mm).
+        distance: f64,
+    },
+    /// `m` is the midpoint of `a` and `b`: two rows, `m - (a + b) / 2`.
+    Midpoint {
+        /// The midpoint.
+        m: PointVar,
+        /// One end.
+        a: PointVar,
+        /// The other end.
+        b: PointVar,
+    },
+    /// `q` is `p` mirrored across the line through `a` and `b`: two rows, the signed distance
+    /// of `(p + q) / 2` from the line (SK1's [`point_on_line`]) and `(q - p) . (b - a) / |b - a|`.
+    Symmetric {
+        /// The point mirrored.
+        p: PointVar,
+        /// Its image.
+        q: PointVar,
+        /// A point of the axis.
+        a: PointVar,
+        /// Another point of the axis.
+        b: PointVar,
+    },
 }
 
-/// The most variables one constraint reads ([`Constraint::PointOnCircle`]'s four points).
+/// The most variables one constraint reads ([`Constraint::PointOnCircle`]'s and
+/// [`Constraint::Symmetric`]'s four points).
 pub(crate) const MAX_LOCAL: usize = 8;
 /// The most rows one constraint gives.
 pub(crate) const MAX_ROWS: usize = 2;
@@ -158,16 +200,27 @@ impl Constraint {
             Self::Coincident { a, b }
             | Self::Distance { a, b, .. }
             | Self::Horizontal { a, b }
-            | Self::Vertical { a, b } => flat(&[a, b]),
-            Self::PointOnLine { p, a, b } => flat(&[p, a, b]),
-            Self::PointOnCircle { p, a, b, c } => flat(&[p, a, b, c]),
+            | Self::Vertical { a, b }
+            | Self::HorizontalDistance { a, b, .. }
+            | Self::VerticalDistance { a, b, .. } => flat(&[a, b]),
+            Self::PointOnLine { p, a, b } | Self::Midpoint { m: p, a, b } => flat(&[p, a, b]),
+            Self::PointOnCircle { p, a, b, c }
+            | Self::Symmetric {
+                p,
+                q: a,
+                a: b,
+                b: c,
+            } => flat(&[p, a, b, c]),
         }
     }
 
     /// The number of rows.
     pub(crate) fn rows(&self) -> usize {
         match *self {
-            Self::Coincident { .. } | Self::Distance { distance: 0.0, .. } => 2,
+            Self::Coincident { .. }
+            | Self::Distance { distance: 0.0, .. }
+            | Self::Midpoint { .. }
+            | Self::Symmetric { .. } => 2,
             _ => 1,
         }
     }
@@ -176,6 +229,9 @@ impl Constraint {
     pub(crate) fn target(&self) -> f64 {
         match *self {
             Self::Distance { distance, .. } => distance,
+            Self::HorizontalDistance { distance, .. } | Self::VerticalDistance { distance, .. } => {
+                distance.abs()
+            }
             _ => 0.0,
         }
     }
@@ -214,6 +270,25 @@ impl Constraint {
             Self::PointOnCircle { .. } => {
                 let [_, radial] = point_on_circle(p3(x0, y0), p3(x1, y1), p3(x2, y2), p3(x3, y3))?;
                 one(radial)
+            }
+            Self::HorizontalDistance { distance, .. } => one(x1 - x0 - T::lift(distance)),
+            Self::VerticalDistance { distance, .. } => one(y1 - y0 - T::lift(distance)),
+            Self::Midpoint { .. } => {
+                let half = T::lift(0.5);
+                Rows {
+                    r: [x0 - (x1 + x2) * half, y0 - (y1 + y2) * half],
+                    len: 2,
+                }
+            }
+            Self::Symmetric { .. } => {
+                let half = T::lift(0.5);
+                let mid = p3((x0 + x1) * half, (y0 + y1) * half);
+                let [_, _, off] = point_on_line(mid, p3(x2, y2), p3(x3, y3))?;
+                let u = unit(Vec3::new(x3 - x2, y3 - y2, zero))?;
+                Rows {
+                    r: [off, (x1 - x0) * u.x + (y1 - y0) * u.y],
+                    len: 2,
+                }
             }
         };
         if rows.r.iter().take(rows.len).all(|t| t.representable()) {
@@ -281,11 +356,30 @@ impl Constraint {
             Self::Coincident { a, b }
             | Self::Distance { a, b, .. }
             | Self::Horizontal { a, b }
-            | Self::Vertical { a, b } => (a, b, None, None),
-            Self::PointOnLine { p, a, b } => (p, a, Some(b), None),
-            Self::PointOnCircle { p, a, b, c } => (p, a, Some(b), Some(c)),
+            | Self::Vertical { a, b }
+            | Self::HorizontalDistance { a, b, .. }
+            | Self::VerticalDistance { a, b, .. } => (a, b, None, None),
+            Self::PointOnLine { p, a, b } | Self::Midpoint { m: p, a, b } => (p, a, Some(b), None),
+            Self::PointOnCircle { p, a, b, c }
+            | Self::Symmetric {
+                p,
+                q: a,
+                a: b,
+                b: c,
+            } => (p, a, Some(b), Some(c)),
         };
         [Some(a), Some(b), c, d].into_iter().flatten()
+    }
+
+    /// The points the constraint reads, in its residual's order.
+    pub(crate) fn point_list(&self) -> ([Option<PointVar>; 4], usize) {
+        let mut out = [None; 4];
+        let mut k = 0;
+        for (o, p) in out.iter_mut().zip(self.points()) {
+            *o = Some(p);
+            k += 1;
+        }
+        (out, k)
     }
 }
 
@@ -297,7 +391,7 @@ pub enum SystemError {
         /// The variable's index.
         index: usize,
     },
-    /// A distance that is negative or not finite.
+    /// A distance that is negative or not finite (a signed offset that is not finite).
     BadDistance {
         /// The distance given.
         distance: f64,
@@ -371,7 +465,8 @@ impl System {
     ///
     /// # Errors
     /// [`SystemError::UnknownVar`] when it names a variable not in the system;
-    /// [`SystemError::BadDistance`] for a negative or non-finite distance.
+    /// [`SystemError::BadDistance`] for a negative or non-finite distance, or a non-finite
+    /// signed offset.
     pub fn add(&mut self, c: Constraint) -> Result<ConstraintId, SystemError> {
         for p in c.points() {
             for v in [p.x, p.y] {
@@ -380,10 +475,17 @@ impl System {
                 }
             }
         }
-        if let Constraint::Distance { distance, .. } = c
-            && !(distance.is_finite() && distance >= 0.0)
-        {
-            return Err(SystemError::BadDistance { distance });
+        match c {
+            Constraint::Distance { distance, .. } if !(distance.is_finite() && distance >= 0.0) => {
+                return Err(SystemError::BadDistance { distance });
+            }
+            Constraint::HorizontalDistance { distance, .. }
+            | Constraint::VerticalDistance { distance, .. }
+                if !distance.is_finite() =>
+            {
+                return Err(SystemError::BadDistance { distance });
+            }
+            _ => {}
         }
         let id = ConstraintId(u32::try_from(self.constraints.len()).unwrap_or(u32::MAX));
         self.constraints.push(c);
@@ -406,5 +508,106 @@ impl System {
     #[must_use]
     pub fn constraints(&self) -> &[Constraint] {
         &self.constraints
+    }
+
+    /// The independent parts: union-find joins the free variables each constraint reads
+    /// (the lower root wins). Each part holds its constraints and free variables, both
+    /// ascending; parts are ordered by first constraint. A constraint on fixed variables
+    /// only is in none. Ids are indices and never renumbered (a system only grows), so an
+    /// edit that adds to one part leaves the others' ids and contents as they were.
+    ///
+    /// Each part solves alone ([`solve_part`](crate::solve_part)); a whole solve equals its
+    /// parts solved in any order and merged, to the bit (04, SK-arch).
+    #[must_use]
+    pub fn parts(&self) -> Vec<Part> {
+        let n = self.len_vars();
+        let mut parent: Vec<usize> = (0..n).collect();
+        let find = |parent: &mut Vec<usize>, mut i: usize| {
+            while let Some(&p) = parent.get(i) {
+                if p == i {
+                    break;
+                }
+                let gp = parent.get(p).copied().unwrap_or(p);
+                if let Some(e) = parent.get_mut(i) {
+                    *e = gp;
+                }
+                i = gp;
+            }
+            i
+        };
+        for c in &self.constraints {
+            let (vars, k) = c.vars();
+            let mut first: Option<usize> = None;
+            for v in vars.iter().take(k).filter(|v| !self.is_fixed(**v)) {
+                let rv = find(&mut parent, v.index());
+                match first {
+                    None => first = Some(rv),
+                    Some(r0) if r0 != rv => {
+                        if let Some(e) = parent.get_mut(r0.max(rv)) {
+                            *e = r0.min(rv);
+                        }
+                        first = Some(r0.min(rv));
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+        let mut index_of_root: Vec<Option<usize>> = vec![None; n];
+        let mut out: Vec<Part> = Vec::new();
+        for (ci, c) in self.constraints.iter().enumerate() {
+            let (vars, k) = c.vars();
+            let Some(v) = vars.iter().take(k).find(|v| !self.is_fixed(**v)) else {
+                continue;
+            };
+            let root = find(&mut parent, v.index());
+            let at = match index_of_root.get_mut(root) {
+                Some(Some(at)) => *at,
+                Some(slot) => {
+                    *slot = Some(out.len());
+                    out.push(Part::default());
+                    out.len() - 1
+                }
+                None => continue,
+            };
+            if let Some(part) = out.get_mut(at) {
+                part.constraints
+                    .push(ConstraintId(u32::try_from(ci).unwrap_or(u32::MAX)));
+            }
+        }
+        for v in 0..n {
+            let var = Var(u32::try_from(v).unwrap_or(u32::MAX));
+            if self.is_fixed(var) {
+                continue;
+            }
+            let root = find(&mut parent, v);
+            if let Some(Some(at)) = index_of_root.get(root)
+                && let Some(part) = out.get_mut(*at)
+            {
+                part.vars.push(var);
+            }
+        }
+        out
+    }
+}
+
+/// An independent part of a [`System`] ([`System::parts`]): constraints that share free
+/// variables, directly or through each other, and those variables.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct Part {
+    constraints: Vec<ConstraintId>,
+    vars: Vec<Var>,
+}
+
+impl Part {
+    /// Its constraints, ascending.
+    #[must_use]
+    pub fn constraints(&self) -> &[ConstraintId] {
+        &self.constraints
+    }
+
+    /// Its free variables, ascending.
+    #[must_use]
+    pub fn vars(&self) -> &[Var] {
+        &self.vars
     }
 }

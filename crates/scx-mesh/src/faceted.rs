@@ -107,7 +107,9 @@ pub struct FacetedFaces {
 pub struct FaceSource {
     /// The face.
     pub face: FaceId,
-    /// Its triangles, in mesh order; the first is the seed whose plane the face takes.
+    /// Its triangles, in mesh order. From [`faceted`] the first is the seed whose plane the
+    /// face takes; from [`crate::reconstruct`]'s other forms they are the triangles whose
+    /// nearest face, by normal and distance, this is.
     pub triangles: Vec<TriangleId>,
 }
 
@@ -140,11 +142,23 @@ pub fn faceted(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>) -> Result<Faceted, Mes
         return Err(MeshError::Refused(MeshRefusal::Empty));
     }
     let mut budget = cx.budget();
+    faceted_on(mesh, fit, cx, &mut budget)
+}
+
+/// [`faceted`] of a closed, non-empty mesh and a checked fit, charged to `budget`
+/// ([`crate::reconstruct`] shares one budget over every form).
+pub(crate) fn faceted_on(
+    mesh: &TriMesh,
+    fit: Fit,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Faceted, MeshError> {
+    let zone = cx.doc.resolution().zone().mm();
     let near = neighbours(mesh);
-    let faces = grow(mesh, &near, zone, &mut budget, cx.stop)?;
-    let shells = shells(mesh, &near, &mut budget, cx.stop)?;
+    let faces = grow(mesh, &near, zone, budget, cx.stop)?;
+    let shells = shells(mesh, &near, budget, cx.stop)?;
     let made = build(mesh, &near, &faces, &shells, zone, cx)?;
-    let proof = prove_fit(mesh, &made.body, fit, cx.doc, &mut budget, cx.stop)?;
+    let proof = prove_fit(mesh, &made.body, fit, cx.doc, budget, cx.stop)?;
     if let Proof::Exceeds { at_least } = proof {
         return Err(MeshError::Defect(MeshDefect::FitExceeded { at_least }));
     }

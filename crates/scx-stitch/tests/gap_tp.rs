@@ -41,9 +41,6 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_stitch::{Left, Stitched, Want, stitch};
 use scx_surface::{Plane, Surface};
 
-/// The coincidence the default document allows (the stitch's reach).
-const ZONE: f64 = 1.0e-5;
-
 fn mm(v: f64) -> Length {
     Length::from_mm(v)
 }
@@ -131,7 +128,7 @@ fn run(a: &Brep, b: &Brep) -> Stitched {
 }
 
 /// `a` on `z = 0` and its copy on `z = gap` stitch into one edge pair whose gaps hold `gap`.
-fn check(kind: &str, arc: &dyn Fn(f64) -> Curve, lo: f64, hi: f64, tight: bool) {
+fn check(kind: &str, arc: &dyn Fn(f64) -> Curve, lo: f64, hi: f64) {
     for gap in [0.0, 1e-6, 4e-6] {
         let a = sheet(&arc(0.0), lo, hi, 0.0, true);
         let b = sheet(&arc(gap), lo, hi, gap, false);
@@ -149,14 +146,10 @@ fn check(kind: &str, arc: &dyn Fn(f64) -> Curve, lo: f64, hi: f64, tight: bool) 
         assert_eq!(out.report.joined.len(), 2, "{what}: {:?}", out.report);
         for j in &out.report.joined {
             let g = j.gap.mm();
-            // a certified upper bound: it holds the true gap and stays within coincidence
-            // (the join was decided there); it is not the tight distance
-            if tight {
-                // the parabola's (and every line's) bound is within the search's width
-                assert!(g <= gap + 1e-9, "{what}: joined gap {g:e} is not tight");
-            }
+            // a certified bracket's upper bound: it holds the true gap and is within the
+            // search's width of it, for a curved edge as for a line
             assert!(
-                (gap - 1e-12..=ZONE).contains(&g),
+                (gap - 1e-12..=gap + 1e-9).contains(&g),
                 "{what}: joined gap {g:e}"
             );
         }
@@ -168,15 +161,12 @@ fn check(kind: &str, arc: &dyn Fn(f64) -> Curve, lo: f64, hi: f64, tight: bool) 
                 .any(|l| matches!(l, Left::Undecided { .. }))
         );
         if gap == 0.0 {
-            // the chord (a line) is proved exact; the arc's bound is only within coincidence
-            // (a looser certificate than the pin's 1e-12 for the same net: see 81 §47)
-            let tight = out
-                .report
-                .joined
-                .iter()
-                .filter(|j| j.gap.mm() <= 1e-12)
-                .count();
-            assert!(tight >= 1, "{what}: the chord's gap");
+            // the chord and the arc both close to zero within the search's width
+            assert!(
+                out.report.joined.iter().all(|j| j.gap.mm() <= 1e-9),
+                "{what}: {:?}",
+                out.report.joined
+            );
             assert!(
                 out.done.report.raised.is_empty(),
                 "{what}: an exact match raises {:?}",
@@ -199,7 +189,6 @@ fn faces_split_by_an_ellipse_report_its_gap() {
         },
         -PI / 3.0,
         PI / 3.0,
-        false,
     );
 }
 
@@ -210,7 +199,6 @@ fn faces_split_by_a_parabola_report_its_gap() {
         &|z| Curve::Parabola(Parabola::new(frame(z, true), mm(0.5), Sense::Forward).unwrap()),
         -1.0,
         1.0,
-        true,
     );
 }
 
@@ -225,7 +213,6 @@ fn faces_split_by_a_hyperbola_report_its_gap() {
         },
         -1.0,
         1.0,
-        false,
     );
 }
 
@@ -239,7 +226,6 @@ fn stacked_circles_report_the_circle_gap() {
         &|z| Curve::Circle(Circle::new(frame(z, true), mm(1.5), Sense::Forward).unwrap()),
         0.0,
         PI,
-        false,
     );
 }
 

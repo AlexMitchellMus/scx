@@ -167,6 +167,47 @@ fn share(budget: &Budget, n: usize) -> u64 {
     budget.remaining() / (n.max(1) as u64)
 }
 
+/// The width a joined pair's gap is bracketed to: the join was decided against the
+/// coincidence, which leaves a curved pair's bracket as wide as the allowance.
+const GAP_WIDTH: f64 = 1.0e-9;
+
+/// A joined curved pair's gap tightened from the `bound` its join was decided by: both
+/// directed gaps searched to [`GAP_WIDTH`], the larger upper bound. Where either search
+/// ends short, its bracket's upper bound still holds, and the result is never above `bound`.
+fn tightened(
+    bound: f64,
+    (ei, pi): (&SheetEdge<'_>, &Piece),
+    (ej, pj): (&SheetEdge<'_>, &Piece),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, StitchError> {
+    let mut mine = Budget::new(share(budget, 2));
+    let mut upper = 0.0_f64;
+    for (a, ia, b, ib) in [(ei, pi, ej, pj), (ej, pj, ei, pi)] {
+        let r = on_share(&mut mine, budget, |m| {
+            curve_curve_gap(
+                a.curve,
+                &ia.interval,
+                b.curve,
+                &ib.interval,
+                Aim::Width(GAP_WIDTH),
+                m,
+                stop,
+            )
+        })?;
+        upper = upper.max(match r {
+            Ok(b) => b.upper(),
+            Err(GapError::Undecided {
+                why: Short::Stopped,
+                ..
+            }) => return Err(StitchError::Cancelled),
+            Err(GapError::Undecided { reached, .. }) => reached.upper(),
+            Err(_) => return Ok(bound),
+        });
+    }
+    Ok(upper.min(bound))
+}
+
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
 }
@@ -787,6 +828,12 @@ impl Build<'_> {
             } else {
                 ((ei, pi), (ej, pj))
             };
+            let mut bound = f64::from_bits(key);
+            if bound > GAP_WIDTH
+                && !matches!((ei.curve, ej.curve), (Curve::Line(_), Curve::Line(_)))
+            {
+                bound = tightened(bound, (ei, pi), (ej, pj), budget, stop)?;
+            }
             let near = f64::from_bits(allowance) + gone.0.reach;
             let (s, sides) = self.glue(keep, gone, near, doc, budget, stop, warnings, raised)?;
             shells.join(sides);
@@ -796,7 +843,7 @@ impl Build<'_> {
             });
             joined.push(Joined {
                 edge: s,
-                gap: mm(f64::from_bits(key)),
+                gap: mm(bound),
             });
         }
         self.merge_shells(&shells)?;
