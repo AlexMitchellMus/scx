@@ -34,6 +34,8 @@
 //! The file is the regression record: the test fails when its output differs from the
 //! committed file. `SCX_BLESS_SKETCH_REPLAY=1` rewrites it.
 
+#![allow(clippy::disallowed_methods)]
+
 use std::fmt::Write as _;
 
 use scx_num::budget::{Budget, Stop};
