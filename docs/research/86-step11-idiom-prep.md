@@ -638,3 +638,101 @@ record, check, make, boolean, planar).
 - It did not plan `scx-rebuild` (85) or RB6 itself (84).
 - It did not read the application beyond the files 01 and the inventory name.
 - It moves the two offset-ribbon inventory rows to 80's OF rows without editing 81-data.
+
+## FR1 as built (11-30)
+
+**Built.** New crate `scx-frames` (layer edge frames → make; `layers.txt` after `scx-step`;
+deps scx-brep, scx-make, scx-num, scx-planar; std only, R20). It has:
+
+- `order(&[Piece], Resolution) -> Result<Path, FramesError>`, the pin's `orient` as a function
+  to scx-make's ordered `Path`. It keeps the order the user picked and reverses pieces by the
+  pin's nearest-end rule. `reversed(&Piece)`: a line swaps its ends; an arc or helix runs from
+  its end about the reversed axis, and a helix keeps its rise.
+- `Axes::square_to(UnitVec3, Turn) -> Axes`: `y` nearest `+Z`, `x = y × t`, then the turn.
+- `Member::new(path, section, Turn, Ends<End>)` is the only constructor. It checks the path
+  once: no corner (`NotTangent{index, angle}`, by scx-make's G1 rule) and not closed.
+- `End { Square, Plane(Cut), Mitre { other } }`. `Member::end_planes()` gives typed end
+  planes, each normal along travel. `Member::end_frames()` gives the start axes and the end
+  frame carried by the path's rotation-minimising frame.
+- `member(&Member, &Cx) -> Result<Framed, FramesError>`, where `Framed { done: Done<NoItems>,
+  faces: SweepFaces }`. It is scx-make's plain sweep with the start end frame, returned as
+  `Done` (R19). The caller runs the contract.
+- `FramesError` is one typed cause, with `kind()` and `name()`.
+
+**Decisions** (each For / Against; the adversarial check is in the Against):
+
+1. *Bend clearance is the sweep's `Refusal::TightArc`*, not a second check.
+   - For: one rule, exact against the section's real extent, so it cannot disagree with the
+     body that gets built.
+   - Against: there is no pre-check without a sweep. Answered: `TightArc` is refused before
+     any geometry is built.
+2. *Axes are total on a `UnitVec3`, and the turn is validated in `Turn::radians`*, instead of
+   §4.5's "Result with Degenerate". A unit tangent always has axes.
+   - For: the only degenerate inputs were a zero tangent or a NaN turn, and both are now
+     unrepresentable.
+   - Against: a fallback branch inside is unreachable. It is documented as such.
+3. *`VERTICAL_SINE = 1e-6` stays as a convention switch*, not a tolerance.
+   - Under the switch, `x` is world X projected square to the tangent. The pin uses raw X,
+     which is not quite square.
+   - Against: "nearest up = +Z" is an application convention (R23?). Answered: it is the
+     member's documented default orientation, and `Turn` overrides it. It goes to Open.
+4. *The anchor offset is not ported.* The section is drawn with the path through its origin,
+   because `Region` has no translate.
+   - Against: callers must offset their own section. That is cheap at the call site.
+5. *`Done` carries `Changes::default()` for a new body*, as for other makers (72 S6).
+   `Changes` cannot be built outside scx-brep.
+6. *Cut and mitre ends are only validated here* (`CutAlong`, `MitreFolds`). `member` returns
+   `Unsupported::CutEnd` until FR2's Boolean.
+   - Against: a half-supported enum. Answered: the planes are FR2's input and are tested now
+     against closed forms.
+7. *`End::Plane` takes a local `Cut`* (point and unit normal), avoiding a frames → surface
+   edge. `Mitre` takes the mate's direction away from the joint. The bisector normal is
+   `unit(t + other)` at the end and `unit(t - other)` at the start.
+8. *`member` returns `Framed` rather than a bare `Done`.* FR2 cuts the caps by role, so it
+   needs the `SweepFaces`.
+
+**Work** (throwaway timer, square section, line + quarter bend + line, mean of 300,
+optimized build): `Path::new` 245 ns; `order` 930 ns (one 1-piece path per pick plus the final
+path); `Member::new` 240-270 ns; `sweep` alone 70.2-72.4 µs; `member` 71.5-75.0 µs, a
+difference of about 1-3 µs (2-4 %). No existing path changed, so nothing added work elsewhere.
+`member` charges `pieces × section segments + 2` units before sweeping.
+
+**Tests** (`crates/scx-frames/tests/member.rs`, 8, all truths in closed form):
+
+- The inventory row's port (the pin's `a_pieces_data_makes_it_again_and_other_data_is_refused`):
+  back-to-front picks are reversed; the path rebuilds from its own pieces and `order` is
+  idempotent; a moved piece is a `Gap`; a turned one is `NotTangent{1, π/2}`.
+- Pick order is kept; closed paths and empty picks are refused.
+- `reversed`, for a line, an arc and a helix: the same points and opposite tangents along it,
+  and twice gives the piece back.
+- Axes are orthonormal with `x × y = t`; `y = Z` for a horizontal tangent; `y` is nearest up
+  for a leaning one; the turn is cos/sin; vertical gives `x = X`; under the switch the axes are
+  still square; a NaN or infinite turn is refused.
+- End frames: straight is a translation; a quarter bend about `+y` is the closed-form rotation;
+  the pin's compound path matches the rotations composed by hand.
+- End planes: square; a caller's plane flipped along travel; a right-angle mitre with normal
+  `(1,1,0)/√2`; a mate running on gives the square plane; `CutAlong`; `MitreFolds` at both ends.
+- Volume: straight and turned is `A·L`; a bent rectangle and a bent tube are `A·(l + rπ/2 + l2)`
+  (Pappus), at 1e-9 relative, each through `scx_check::contract`.
+- Refusals: `TightArc{piece: 1}`, `CutEnd`, `Exhausted` at budget 13 (work exactly 14),
+  `NotTangent`.
+
+**Sources.** The pin's `frame_member`, `sweep::member` (`orient`, `member_axes`,
+`terminal_planes`, `check_bend_clearance`) and `prism::member` (FR2's scope only). Bishop
+1975, "There is more than one way to frame a curve" (parallel transport), and Wang, Jüttler,
+Zheng and Liu 2008, "Computation of rotation minimizing frames" (the basis of scx-make's
+frames, reused here, not reimplemented). Pappus's centroid theorem for the bent volumes; the
+mitre bisector is elementary geometry.
+
+**Checks.** `cargo fmt`; `cargo clippy -p scx-frames --all-targets -- -D warnings` (clean);
+`cargo nextest run -p scx-frames`: "8 tests run: 8 passed, 0 skipped"; `xtask lint`:
+"layers: 36 crates in order … lint: passed"; `xtask layers`: "layers: 36 crates in order". No
+compared crate and no scx-num/algo/nurbs change, so no difftest or wasm run.
+
+**Open.**
+
+- Is "nearest up = +Z" an R23 application policy, so that it should become a caller's `up`
+  argument? FR1 keeps the pin's convention behind `Turn`.
+- Should a new body's `Done` list its entities as created? This affects every maker (72 S6).
+- The anchor offset: add a `Region` translate if callers need it.
+- Helix pieces order and reverse, but the sweep refuses them (`Unsupported::HelixPiece`).

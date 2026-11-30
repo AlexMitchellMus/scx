@@ -33,6 +33,7 @@ members = [
     "crates/scx-hlr",
     "crates/scx-deform",
     "crates/scx-step",
+    "crates/scx-frames",
     "crates/scx-testkit",
     "crates/scx-difftest",
     "crates/scx-bench",
@@ -72,6 +73,7 @@ default-members = [
     "crates/scx-hlr",
     "crates/scx-deform",
     "crates/scx-step",
+    "crates/scx-frames",
     "crates/scx-testkit",
     "xtask",
 ]

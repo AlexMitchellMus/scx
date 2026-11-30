@@ -1,0 +1,24 @@
+# Written for solidcorex.
+[package]
+name = "scx-frames"
+description = "solidcorex: structural frame members (a section swept along a tangent chain of lines and arcs), their axes and end planes; trims, copes, gussets and corners follow"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# FR1 (research 86 §4): the sweep and its path are scx-make's; Done, Cx and the bodies are
+# scx-brep's; the section is an scx-planar region. All are below this crate in layers.txt.
+[dependencies]
+scx-brep = { path = "../scx-brep" }
+scx-make = { path = "../scx-make" }
+scx-num = { path = "../scx-num" }
+scx-planar = { path = "../scx-planar" }
+
+[dev-dependencies]
+scx-check = { path = "../scx-check" }
+scx-mass = { path = "../scx-mass" }
+
+[lints]
+workspace = true
