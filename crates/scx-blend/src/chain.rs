@@ -189,6 +189,30 @@ pub(crate) fn runs_on(body: &Brep, a: EdgeId, b: EdgeId, v: VertexId) -> Result<
     continues(body, prev, next)
 }
 
+/// Whether edges `a` and `b` touch at their shared vertex `v`: their tangents there are
+/// parallel, by [`Chain::new`]'s joint test, whether `b` runs on from `a` or turns back.
+pub(crate) fn touch(body: &Brep, a: EdgeId, b: EdgeId, v: VertexId) -> Result<bool, TraceError> {
+    let ea = body.edge(a).ok_or(TraceError::NoEdge { edge: a })?;
+    let eb = body.edge(b).ok_or(TraceError::NoEdge { edge: b })?;
+    let ta = chain_tangent(
+        body,
+        Link {
+            edge: a,
+            forward: ea.end().id() == v,
+        },
+        true,
+    )?;
+    let tb = chain_tangent(
+        body,
+        Link {
+            edge: b,
+            forward: eb.start().id() == v,
+        },
+        false,
+    )?;
+    Ok(ta.cross(tb).length() <= ROUNDING)
+}
+
 /// The edge read at one of its points: the faces in fin order, each one's foot of the
 /// point, unit natural normal and unit direction from the edge into the face.
 #[derive(Debug, Clone, Copy)]
