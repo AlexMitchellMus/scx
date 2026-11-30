@@ -4781,7 +4781,7 @@ sc-src	solidcore/crates/solidcore/src/blend/fillet_geom/p4.rs::rail_int_extended
 sc-src	solidcore/crates/solidcore/src/blend/fillet_geom/p4.rs::seam_on_open_surface_fails	N	step 9 (01 §10.2), research 80 BL1-BL27	high
 sc-src	solidcore/crates/solidcore/src/blend/fillet_geom/p4.rs::uv_curve_diagonal_without_vertexuse_falls_back_to_line	N	step 9 (01 §10.2), research 80 BL1-BL27	high
 sc-src	solidcore/crates/solidcore/src/blend/fillet_geom/p4.rs::uv_curve_from_a_pole_is_the_iso_curve_through_its_other_end	N	step 9 (01 §10.2), research 80 BL1-BL27	high
-sc-src	solidcore/crates/solidcore/src/blend/fillet_geom/p4.rs::uv_curve_on_plane_is_a_line	N	step 9 (01 §10.2), research 80 BL1-BL27	high
+sc-src	solidcore/crates/solidcore/src/blend/fillet_geom/p4.rs::uv_curve_on_plane_is_a_line	P	crates/scx-blend/tests/geom.rs::a_block_edge_round_is_a_cylinder_about_the_offset_edge (a rail on a plane support has the closed-form line pcurve, lifting within 1e-9)	med
 sc-src	solidcore/crates/solidcore/src/blend/fillet_geom/p5.rs::a_split_end_on_a_curved_support_is_refused_at_the_face	N	step 9 (01 §10.2), research 80 BL1-BL27	high
 sc-src	solidcore/crates/solidcore/src/blend/fillet_geom/p5.rs::a_tangent_seam_of_a_kind_without_b_spline_is_an_unsupported_kind	N	step 9 (01 §10.2), research 80 BL1-BL27	high
 sc-src	solidcore/crates/solidcore/src/blend/fillet_geom/p5.rs::a_turned_back_cap_edge_continues_the_foot_edge_whatever_angle_it_sweeps	N	step 9 (01 §10.2), research 80 BL1-BL27	high

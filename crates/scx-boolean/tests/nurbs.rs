@@ -158,13 +158,7 @@ fn cases(doc: Document) -> Vec<Case> {
                 b: b.clone(),
                 which,
                 want,
-                // The lens kept on the NURBS sphere, whose seam (+x) the circle crosses:
-                // the kept seam's uses and the circle's lie a whole `u` range apart.
-                now: if tag == "nurbs/analytic" && which == BooleanOp::Intersect {
-                    Some("build")
-                } else {
-                    now
-                },
+                now,
             });
         }
     }
@@ -188,7 +182,7 @@ fn cases(doc: Document) -> Vec<Case> {
         b: cuboid([0.5, -2.0, -2.0], [3.0, 2.0, 2.0], doc),
         which: BooleanOp::Intersect,
         want: cap,
-        now: Some("build"),
+        now: None,
     });
     out.push(Case {
         name: "sphere cap, nurbs block",
@@ -209,7 +203,7 @@ fn cases(doc: Document) -> Vec<Case> {
         b: branch.clone(),
         which: BooleanOp::Intersect,
         want: bi,
-        now: Some("build"),
+        now: None,
     });
     out.push(Case {
         name: "bicylinder nurbs both",
@@ -237,9 +231,9 @@ fn cases(doc: Document) -> Vec<Case> {
 /// Each case runs all three operations and either closes on the closed-form volume (`now` is
 /// `None`, within 1e-6 relative) or stops at the named stage. A NURBS face against an analytic
 /// one takes the general intersector's certified branch pcurves as given (75 §13.85c), not
-/// fitted, and a bounded-`u` NURBS face keeps its seam when its pieces are spliced. Where a
-/// kept piece of a closed NURBS face is crossed by that seam, the result's draft does not
-/// close (`build`: the loop is open in uv by the whole `u` range). Two NURBS faces still
+/// fitted, and a bounded-`u` NURBS face keeps its seam when its pieces are spliced. A kept
+/// piece of a closed NURBS face crossed by that seam is two faces, one at each end of the
+/// `u` range (75 §13.85d; before, its draft did not close, `build`). Two NURBS faces still
 /// stop in the general intersector at a seam (`ssi_pair`). Before BO23 every case
 /// was refused at stage 4 as `nurbs`; before 75 §13.85c the mixed cases failed at stage 5.
 #[test]
