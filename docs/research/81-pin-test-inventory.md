@@ -4653,3 +4653,105 @@ machine): 14 tests in 0.50 s wall.
 - `tessellate_boundaries_of_a_box` (TP-tess).
 - The tight-zone cone variant.
 - The `database_io` rows (TP-record).
+
+## §40 TP-geom-a (11-30)
+
+**Slice.** The numeric value types of the pin's `src/geom`, 26 of its 121 G rows: `polar_box` 6, `transform` 4,
+`pseudo_box` 3, `point_set` 8, `expansion` 2, `extent2d` 1, `axis2_placement` 1, `step_matrix` 1. Each was sorted with the
+§6 procedure by reading the pin test body, and for a C-truth row the scx body too. Owning crates `scx-num`, `scx-algo`
+and `scx-step`. No library code changed (added work: none). The other 95 G rows were not started (a clean sub-slice, as
+04 §1 11-30 asks) and are in Open.
+
+**Counts (MEASURED from the TSV diff, `src/geom` rows).**
+
+| class | before | after |
+|---|---:|---:|
+| P | 191 | 201 |
+| C-truth | 17 | 20 |
+| D | 77 | 80 |
+| N | 18 | 28 |
+| G | 121 | 95 |
+
+**Where the 26 rows went.**
+- N 10. The 6 `polar_box` rows: scx has no `PolarBox` (a `ParamDomain`, and `scx-algo`'s `pseudo_box` is the pin's
+  `pseudo_box`, not its `polar_box`); their siblings `expand_absolute_unbounds` and `optional_basis` were already N (TV14).
+  The 4 `transform` `wr8_*` rows: all four test `EvaluateBoundingBoxSimple` (the box image under an affine map, with
+  unbounded ends and a volume dispatch), which `crates/scx-num/src/transform.rs` leaves "in solidcore" and the fndiff lists
+  as PIN-ONLY. Scx has no Transform-over-Extent3d box, so the rows wait for it. The truth to test then is that the image
+  box of an affine map is the min and max of the mapped corners (the pin's expected boxes are that closed form).
+- P 10, by the new tests (below). `point_set`: negative tolerance, collinear axes, default
+  centroid, empty and non-multiple block sizes, multiples of 50, non-finite. `pseudo_box`: planar normal, the disjoint
+  pair of different bases. `step_matrix` (the pin's `frame_matrix` is scx-step's placement frame) and `expansion` (the
+  exact determinant).
+- D 3. `wr15_call_order_before_and_after_normal_and_bbox` and `given_pbox_z_is_unitized_in_place`: an scx `PointSet` is an
+  immutable value with no lazy cache and no call order, a given normal or box z is a `UnitVec3` and is not written back
+  (the `point_set.rs` header, Deviations). The centroid and normal parts of the first are ported. `a_product_that_could_underflow_is_out_of_range`:
+  scx expansions carry an exponent of their own, so no product underflows or overflows (the `expansion.rs` header);
+  `range_is_unbounded` checks that instead.
+- C-truth 3. `axis_aligned_box_queries` (volume, area, max dimension, distance, line hit, miss and refusal, corners: five
+  `pbox_truth.rs` tests, named in the TSV; its flat projection is the new test), `set_min_max_rejects_inverted`
+  (`extent2d.rs::inverted_bounds_are_refused`; the unchanged-after-error half is moot for a value), and
+  `mirror_point_and_vector_reflect_in_the_xy_plane` (`truth_vectors.rs::rotations_mirrors_and_scales_are_what_they_are`,
+  which holds `p - 2((p - o).n)n`, plane points fixed, twice is the identity).
+
+**Tests added (11 tests: 3 new files and 1 test in `scx-step`'s `geom_truth.rs`).**
+
+| File | Test | Closed form or invariant |
+|---|---|---|
+| `scx-algo/tests/point_set_truth.rs` | `the_centroid_is_the_mean_at_every_block_count` | mean of a ramp of n points is (n-1)/2 for 0, 1, 2, 49 to 51, 99 to 101, 149 to 151, 300; a repeated point is its own centroid; also through a given normal |
+| | `a_symmetric_planar_set_has_its_centre_and_its_plane` | points paired about a centre have it for centroid and bbox middle; normal is z; the same with a given normal |
+| | `collinear_points_on_an_axis_are_a_line_with_its_frame_along_it` | x along the line, frame orthonormal and right handed, zero plane gap, flat boxes; a given normal makes it Planar; the loop has area 0 and its line is its boundary |
+| | `a_negative_tolerance_is_its_magnitude` | a point 0.05 from an edge is on the boundary at tolerance 0.1 either sign and inside at 0.01 |
+| | `a_coordinate_that_is_not_finite_is_refused_or_carried_never_a_panic` | a given-normal set carries an infinite x as the mean's x; the fitted path may refuse |
+| `scx-algo/tests/pbox_planar_truth.rs` | `the_normal_of_a_flat_box_is_square_to_every_direction_it_extends_along` | for all 8 flat sets: planar exactly when one is flat, the normal square to each unflat basis vector and along one flat one |
+| | `a_box_projected_in_parallel_is_flat_in_the_plane_and_holds_the_feet_of_its_corners` | feet `c - ((c - p).n) n` inside the projected box, whose corners lie in the plane |
+| | `boxes_of_different_bases_apart_along_a_face_normal_are_disjoint` | disjoint from both sides along each of the six face normals, and not when they share the centre or a corner |
+| | `a_cycled_basis_puts_each_interval_on_its_own_axis` | the 3-cycle and sign-flip bases (the pin's WR-5 case, re-read from a C-truth row) |
+| `scx-num/tests/exact_determinant_truth.rs` | `a_determinant_is_zero_exactly_only_for_dependent_vectors` | a repeated vector is exactly 0; one ulp off in z or x has the sign of d times a cross component, at scales 2^-300 to 2^300 |
+| `scx-step/src/geom_truth.rs` | `an_omitted_placement_axis_is_z_and_an_omitted_reference_is_square_to_it` | omitted axis is +Z; an omitted reference is a unit square to the axis; y = z cross x |
+
+**Bugs.** None found. Every truth test passed on the first run.
+
+**Looser than the rest.**
+- The non-finite row: scx refuses a fitted set with an infinite coordinate (the eigen solve), so the test accepts a
+  refusal there and checks the arithmetic only on the given-normal path. It does not pin which of the two the fitted path
+  does.
+- The planar normal row checks the invariant (square to the unflat directions, along a flat one), not the pin's exact
+  pick among flat directions when two are flat; the pin's pick is a convention, and the scx doc (WR-790) states it.
+
+**Decisions (JUDGED, for review).**
+- *A pin test of lazy-cache behaviour or in-place write-back is D, with the observable value kept as a test.*
+  - For: scx made a set an immutable value on purpose (the Deviations list), so call order cannot matter, and the
+    centroid values the pin protected are still tested.
+  - Against: a bug in the plain-mean arithmetic at a block count is no longer a "call order" bug, so the 50-block count
+    test is the only guard; it is kept.
+- *`polar_box` and the box image of a transform are N, not G.*
+  - For: the area is not built in scx, and a G row asks for a test of existing code.
+  - Against: the box-image truth is a few lines once the function exists; the N row must be picked up by whoever builds it.
+- *The exact determinant is tested through `orient3d` against the origin.*
+  - For: it is the scx exact sign test, and the signs follow from the cross product by hand.
+  - Against: it does not test a general `det3` that returns an expansion (scx has none; `math::det3` is the float one).
+
+**Spot-check (15 re-read after writing).** `negative_tolerance_is_its_magnitude` (pin: the tolerance behaves as its
+magnitude; scx: `tol_3d()` and both signs of containment), `wr10_point_set_collinear_axes` (both bodies; the pin's
+"pinned v1.0.1: Planar" is the reason the type is asserted Linear), `wr15_empty_and_non_multiple_block_sizes`,
+`wr15_multiples_of_50`, `planar_normal_is_the_flat_direction`, `my_test_pseudobox`, `axis_aligned_box_queries`,
+`circumscribe_axis_cycle_by_basis` (C-truth, re-read: held only partly, so the 3-cycle case was added),
+`singular_basis_rejected` (C-truth, held), `square_area_and_containment` (C-truth, held), `set_min_max_rejects_inverted`,
+`a_determinant_is_zero_exactly_only_for_dependent_vectors`, `a_product_that_could_underflow_is_out_of_range`,
+`an_omitted_frame_axis_is_z_and_omitted_x_is_chosen`, and `mirror_point_and_vector_reflect_in_the_xy_plane`.
+
+**Sources.** Closed forms from the geometry itself: the arithmetic mean, the foot of a point on a plane
+(`c - ((c - p).n) n`), the determinant's multilinearity and the cross product's components, ISO 10303-42 for the
+placement defaults, and separating-axis reasoning for convex boxes. Shewchuk (1997) for the exactness of the
+determinant sign. The pin read for its placements and lessons only, never for its numbers.
+
+**Open.**
+- The other 95 `src/geom` G rows: `assert_array` 8, `geom_utility/p1` 16, `p2` 4, `global_solver` 12, `grid` 8,
+  `paper_gaps` 6, `plane_height` 4, `solution_array` 9, `tol` 4, `tools` 8, `tree` 16. Their homes are `scx-algo`,
+  `scx-planar` and `scx-brep`; the `geom_utility` and `tol` rows carry TV5 and TV6 notes that the nearest tests are
+  guesses.
+- The 10 `src/geom` C-truth rows outside this slice that were not re-read: `from_to_maps_frames`, the four
+  `geom_utility` rows, two `global_solver` rows, `voxel_address_and_box`, `merged_contacts`, and
+  `a_translation_inverse_moves_back`.
+- `PolarBox` and `EvaluateBoundingBoxSimple` (the 10 N rows above) when their areas are built.
