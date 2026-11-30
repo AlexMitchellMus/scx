@@ -1114,6 +1114,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "scx-weld"
+version = "0.1.0"
+dependencies = [
+ "scx-boolean",
+ "scx-brep",
+ "scx-check",
+ "scx-curve",
+ "scx-make",
+ "scx-mass",
+ "scx-num",
+ "scx-planar",
+ "scx-record",
+ "scx-surface",
+]
+
+[[package]]
 name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"

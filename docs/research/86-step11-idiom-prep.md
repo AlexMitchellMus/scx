@@ -1252,3 +1252,153 @@ choices above are judged on the real file and the truths.
   with serde, so a comparison needs a pin build (as IS1a's optional `t_native`).
 - `FaceSource::BoxFace::axis` is kept as written (0 to 2 expected); the pin's checks do not
   range it, so neither does the mapping.
+## WE1 as built (11-30)
+
+`scx-weld` (layer 9, after `scx-step`; edge weld → make, plus brep, curve, num, planar,
+surface). One bead per call; the list is WE2.
+
+- API. `bead(&Brep, Joint { edge, legs, along }, Crown, &Cx) -> Result<Bead, BeadError>`.
+  `Legs::{Distances, DistanceAngle, Chord}`; `Crown::{Flat, Convex(h), Concave(h)}`. `Bead`
+  holds `done: Done<NoItems>` (a new body, empty `Changes`, R19), `faces: BeadFaces { crown,
+  sides, ends }` and the checked `Section` (legs, wedge, chord, toe angles, bound, arc, area in
+  closed form). `BeadError::{Refused, Unsupported, Exhausted, Stopped, Defect}`, each cause typed
+  with the numbers that decided it.
+- Build. The section (edge point, two toes, line or arc crown) goes to `scx_planar::Region` and
+  `scx_make::extrude` along the whole edge: the crown is an exact plane or cylinder through both
+  toe lines.
+- Toe and room check. Each face's trims are read once in closed form in the joint's frame
+  (line: linear; circle and ellipse: `k + a cos t + b sin t`). The slab ends are cut at exact
+  roots and `w`'s least value is taken at piece ends and its turns. `LegPastFace` names the exact
+  room. Other trim kinds are `Unsupported::TrimKind`.
+
+### Decisions
+
+1. **Typed `Crown` instead of a signed sagitta (86 §5.4).** For: the sign stops carrying
+   meaning, and a sagitta at or below the zone is refused as `Crown` instead of quietly becoming
+   flat. Against: one more type than the pin. Adversarial: is a tiny sagitta a valid ask that
+   should round to flat? No. Rounding would return a different face kind than the one asked for.
+2. **`ObtuseToe` kept, typed `Unsupported`, not `Refused`.** For: the pin refuses it because its
+   ball blend folds. That is a limit of the construction, not of the geometry; the extrude build
+   could make this bead. Against: the caller gets no bead where one exists. Open: lift it once
+   a truth for the obtuse crown is agreed.
+3. **Room over the whole strip, stricter than the pin's toe line.** For: a hole or notch between
+   the edge and the toe also leaves the bead off the face, and the pin's 33 toe stations miss it.
+   Against: some beads the pin makes are refused here. Adversarial: those beads hang over a hole,
+   so they are wrong per truth over pin.
+4. **`&Cx`, not `&mut Cx`.** Nothing in `Cx` is mutated; the budget is a local copy.
+5. **Throat and overhang bound left out.** Both are informational, with no refusal depending on
+   them; they go to WE2 or later if a caller asks.
+6. **Tangent and outside edges** are refused by `EFF_ZERO_RAD` on `out1 · into2`.
+
+Sources: the pin's `weld_bead.rs`, `bead.rs` and `chamfer.rs` (refusal set and closed forms
+read, not ported); laws of sines and cosines and circle segment geometry for the section;
+Piegl and Tiller, *The NURBS Book*, ch. 7, for the conic parametrization the room reads.
+
+### Cost (release build, measured outside the repo)
+
+- Square corner, legs 5: 8 work units (2 edge uses, 3 + 3 trim reads).
+- Flat bead built: 18.2 µs. Convex: 21.1 µs. `LegPastFace` refusal: 0.2-0.3 µs.
+- The pin: 2 × 33 point-on-face classifications per bead, plus up to 64 halvings × 33 on a
+  refusal. Here: 6 trim reads, one pass, no halvings.
+
+### Tests (14 in `tests/bead.rs`, 1 unit test in `room`)
+
+Volumes are checked against the closed-form area × length at 1e-9 relative (`scx_mass`), and
+each body passes `scx_check` at import scope. Pin rows covered: square flat bead (right
+triangle), 60° chord bead (equilateral), convex crown (cylinder through both toes), concave
+crown, distance-angle legs (law of sines), unequal legs along the picked face, sagitta past its
+bound (`BeadCutsFace` names the fit), leg past the face (room exactly 40), outside and tangent
+edges, curved joint, obtuse toe, leg below resolution, hostile sizes, `along` off the edge. Unit:
+the room reaches a dipping arc at its turn (`9 - √50`, 3 units).
+
+Checks: clippy `-D warnings`, nextest 15/15, fmt, `xtask layers` (36 crates), `xtask headers`,
+rustdoc `-D warnings`.
+
+Open: lift `ObtuseToe`; throat; WE2 bead lists and `BeadsMeetAtVertex`.
+
+## WE2 as built (11-30)
+
+`scx_weld::beads(&Brep, &[Joint], Crown, &Cx) -> Result<Vec<Bead>, BeadsError>`, in
+`crates/scx-weld/src/beads.rs`. The 15 inventory rows (81-data, `step 11 helper scx-weld`, ops
+`bead.rs` unit test and 14 of `tests/bead.rs`) are covered as outcomes in `tests/beads.rs`
+(its header maps each pin test to ours); 17 tests in all.
+
+- API. One body, one crown for the call (a weld has one profile), the beads in the order of the
+  picks. Each bead is exactly `bead(body, joint, crown, cx)`: its record bytes do not depend on the
+  order or on the other picks (tested by encoding). `BeadsError::{NoJoints, TwiceListed,
+  Joints(Vec<JointFailure>), MeetAtVertex, Stopped}`. The helpers `BeadRefusal::largest_leg` and
+  `largest_sagitta(floor)` return the retry size only when it is finite and above the zone;
+  `BeadsError::largest_sagitta` is the smallest fit over all failures, so one retry clears them.
+- Order. Failures are sorted by edge id and all reported, not the first met; a duplicate or
+  a vertex is named by its smallest id. Only `Stopped` depends on timing.
+- Not carried over from the pin: a list of bodies (the signature takes one `&Brep`, the caller
+  loops), a body listed twice, an `Argument` catch-all (each cause is typed on its joint), the
+  halving that found the fit (the room and the bound are closed forms).
+
+### Decisions (proposed coordinator rulings)
+
+1. **Joints sharing a vertex: refuse, typed `MeetAtVertex { vertex, edges }`.**
+   Options: (A) refuse; (B) build each prism with square ends; (C) mitre the ends in the bisector
+   plane; (D) union the beads.
+   For (A): the straight prisms on two inside edges at a foot corner leave a void of
+   about `leg1 · leg2` at the corner (or overlap where three planes meet), so (B) returns
+   bodies that are wrong for a weld; (D) changes the contract of one body per joint, adds a
+   weld → boolean edge, and still has the void. (A) is what the pin does and loses nothing a
+   caller can have now, since each joint alone still builds.
+   Against (A): the block-foot corner, the common real case, is refused. (C) is right for
+   equal legs on a shared face but is a new construction (a mitre between two sections, then
+   non-planar ends when legs or crowns differ), not an S task.
+   Adversarial: could a pair be wrongly refused? Edges that continue each other in a line on
+   the same faces (an edge split by a vertex) share a vertex and their beads would meet end to
+   end with no corner. I tried to make such a body (a union merges the seam; `scx-brep` has no
+   edge split call) and could not, so a carve-out would be untested code. Not built: they are
+   refused too, and the case is Open. Could a pair be wrongly accepted? Yes: two parallel
+   joints closer than the legs (a narrow groove) overlap with no shared vertex. Beads are
+   separate bodies, so that is a union the caller can take; Open.
+2. **Build every joint, then look at corners.** For: a joint that cannot have a bead alone
+   (outside edge, leg past the face) is reported as that, not hidden behind a corner. Against:
+   a refused corner call wastes up to n bead builds (about 20 µs each, WE1). Accepted: it is
+   the refused path.
+3. **All failures as a set, not the first.** For: the answer cannot depend on the pick order,
+   and one report shows every joint to fix. Against: one more type (`JointFailure`). The pin
+   returned the first error, and found "the smallest fit over several joints" by a special
+   case for sagitta only.
+4. **A shared `Crown` per call.** For: the pin's one weld one profile; the fit across joints
+   is then one number. Against: no mixed crowns in one call; a caller makes two calls. Per-joint
+   crowns are the same call shape with a field added if a caller asks.
+5. **A fit is a size only above the zone.** The pin's `fit = 0` is "no room". Here the fit is
+   `Option<Length>`, absent for 0, NaN, infinity or a size not above the zone, since a retry at
+   it would be a different refusal. Truth over pin: a face 5e-5 wide with zone 1e-5 gets a
+   bead of leg 5e-5 (a valid solid, tested); the pin's eight-times floor refused every leg
+   there. The pin's floor is a tolerance rule, not geometry.
+
+Sources: the pin's `solidcore-ops/src/bead.rs` and its 15 tests (shape and refusals read, not
+ported: its call took a list of bodies, one `f64` sagitta, a status-number refusal); WE1's
+`bead` (the only bead builder here); no other kernel has an equivalent list (checked
+docs/research/60 and 66's index: none lays weld beads).
+
+### Cost
+
+No work is added to an existing path. `beads` is n calls of `bead` (WE1: 8 work units and
+about 18-21 µs each) plus an id sort and a map of 2n entries (nanoseconds; not timed). The pin
+did one kernel call per body and one halving search per refusal; here none.
+
+### Tests (17 in `tests/beads.rs`)
+
+Flat bead (triangle area × length), convex and concave (circular segment), pick order and
+order independence by record bytes (also across a second body), `along` for each joint, the
+leg past a face (room exactly 45, retry at it builds), a 1e6 leg past a 0.05 face, a 5e-5
+face, the fit helper's bounds, sagitta bounds (`(c/2) tan 67.5` and `(c/2) tan 22.5`) with a
+retry at the fit, the smallest fit across two joints in both orders (equal errors), vertex
+refusal (same corner named for any order and any extra pick; each bead alone builds; opposite
+feet build), bad arguments, the input's refusals as a sorted set, and `Stopped`. Every body
+passes `scx_check` at import scope. None removed or weakened.
+
+Checks: clippy `-D warnings` on `scx-weld --all-targets`, nextest 31/31, rustdoc
+`-D warnings`, `xtask lint`, `layers`, `headers`, fmt. The wasm check and difftest are not
+needed (no scx-num/algo/nurbs or compared code touched).
+
+Open: edges that continue each other in a line (a mitre-free meeting); overlapping beads on
+close parallel joints; the corner itself (mitre, #17916); per-joint crowns; `ObtuseToe`, throat
+(WE1).
+
