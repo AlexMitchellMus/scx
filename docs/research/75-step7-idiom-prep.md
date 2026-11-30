@@ -9419,7 +9419,9 @@ the existing cases' answers are unchanged (below) apart from one improvement.
 
 **Checks.** `cargo fmt --all -- --check` clean. Booleans difftest (`t_booleans`, blessed): one line
 changed, an improvement: `17167-cylinder-touching-a-torus-seam-r2-5#8` from `failed loose_section` to
-`built truth+pin` (the same unclosed-loop shape on a torus seam); nothing worse.
+`built truth+pin` (the same unclosed-loop shape on a torus seam); nothing worse. Clippy
+(`scx-boolean`, `scx-difftest`, all targets, `-D warnings`) clean; `xtask lint` passed; nextest
+`scx-boolean`: 471 run, 471 passed, 12 skipped (987 s).
 
 **Tests.** New `scx-boolean/tests/drum.rs`: `a_drum_with_radial_through_holes_is_its_closed_form`
 (30/20/8/3 seam 90; 26/17/7/2.5 phase 10 seam 137), `a_drum_with_blind_radial_holes_is_its_closed_form`
