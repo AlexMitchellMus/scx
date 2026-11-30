@@ -3336,6 +3336,62 @@ No test was removed or weakened.
 - A narrower result gate.
 - Non-analytic faces, as `offset_faces` refuses them.
 
+## FX4 as built (11-30)
+
+Two items TP-src-e (81 §56) left open: `scx_planar::simplify` of a closed loop, and `split_faces` with a quadric tool. Both ignored tests are on and pass (`scx-planar/tests/tp_src_e.rs::a_square_of_nodes_is_its_four_corners_whichever_node_it_starts_at`, `scx-boolean/tests/tp_src_e_split.rs::a_cylinder_tool_splits_the_faces_it_crosses`); the two test files are copied from branch `tp-src-e`.
+
+Sources: the pin's `simplify_lines` and `split_faces` (`O/split.rs:282`, tool set below), the pin's `split/tests.rs::faces_by_a_cylinder`, Douglas-Peucker (Ramer 1972, Douglas and Peucker 1973), the sheet recipes of scx-make's cylinder, cone and sphere, and Patrikalakis-Maekawa on quadric sections. No code from a non-permissive source.
+
+### 1. `simplify` of a closed loop
+
+**Bug.** A closed loop of lines was thinned from its first vertex and the vertex farthest from it, both kept as run ends. A seam inside a straight run therefore stayed as a collinear vertex: the five-node square started at node 1 gave 5 segments, not 4.
+
+**Fix.** `loop_start` chooses the cut: a loop with a non-line starts at the first non-line (as before); a loop of lines only that chains end to start starts at its lexicographically least vertex (x, then y; the first such vertex if repeated); anything else is left as given. That vertex is an extreme point of the loop, so it cannot lie inside a straight run and is a corner of every simplification. The existing farthest-vertex split then runs from it. The farthest vertex from an extreme point is itself extreme, so both split points are corners. The output is the same segments in the same order whichever vertex the loop is given from.
+
+Decision (proposed ruling): the cut is the least vertex, not the sharpest corner.
+- For least vertex: it is always a true corner, with no tolerance reading; it is one `min_by` pass, and a rotation-invariant total order (`total_cmp`) fixes it.
+- Against: it is arbitrary, so the output starts at the lower left, not where the drawing started. The first vertex of the input is no longer kept as a run end unless it is a corner.
+- Adversarial check: ties between equal least vertices (a loop touching itself) break by the input order, so a self-touching loop is invariant only up to which touch comes first; that loop is invalid as a region anyway. A coarse `dist` that makes the loop touch itself is `Region::new`'s to say, as before.
+- Sharpest corner was rejected: it needs a turn-angle compare and ties for a regular polygon, and at a coarse tolerance the sharpest vertex can still be dropped by Douglas-Peucker.
+
+**Callers.** `simplify` has no caller outside `scx-planar`'s own tests (greps over crates and difftest; scx-difftest does not compare it). So no other output changes, and difftest was not needed.
+
+**Counts.** The 20 starts of the five-node square at 1e-6: before 4 starts gave 4 segments and 16 gave 5; after all 20 give 4. A 20 000-node loop at 1e-3: 1024 segments before and after; the added work is one chained check and one min scan, O(n), against Douglas-Peucker's n log n or worse (3.6 ms after, 8.6 ms before in release, noise; no regression). The mixed-loop path is unchanged.
+
+**Tests.** The two TP-src-e tests (the corner starts, then every start), the node moved 1e-3 off its side, and new `a_closed_loop_simplifies_alike_from_every_start` (an L of 11 nodes, a node 1e-4 off its side kept at 1e-6 and dropped at 1e-3, all 11 starts equal to the same segments, closed, every node within the tolerance).
+
+### 2. `split_faces` with a cylinder, cone or sphere tool
+
+**Pin's tool set.** The pin's `Tool` is any record surface over a domain (plane, cylinder, cone, sphere, torus, spline); each tool cuts every face it has left, in turn, and a plane gets its own exact section. Ours takes a `&Surface`, unbounded, so the quadric tools are the three kinds the task names; a torus and NURBS stay refused.
+
+**Design.** A quadric tool becomes one sheet face on its surface, cut down to reach past the body's box, and then goes down the same stages as a sheet tool (`quadric.rs`, `Held::Made`). Stages 1 to 5, the crossing step and the lineage are unchanged.
+- A cylinder is the wall from twice the box's reach below the box's middle along the axis to twice above it, with the seam ruling and two rim circles.
+- A cone is the nappe the surface's domain holds (`Cone::domain`, from the apex along the nappe of the circle of radius r): apex with its collapsed edge, the seam, and a rim twice the box's reach past the box's middle. The other nappe is not met; `a_cone_meets_only_its_own_nappe` fixes that.
+- A sphere is the whole surface: seam meridian and two poles.
+- The surface is re-framed with the sense folded in (z along the points' axis), so a reversed cylinder is the same cut (`a_reversed_cylinder_cuts_as_the_forward_one`). The loops are scx-make's, counter-clockwise in uv, which `Draft::exact_loops` pcurves exactly.
+
+Decision (proposed ruling): the tool is a bounded sheet from the existing `Tool::Surface`, not an infinite-surface mode in stage 1.
+- For: no change to stages 1 to 5 for any existing tool; the same code path as a user sheet; closed forms only; the reach is a function of the box, so a miss costs one pair test on boxes.
+- Against: a sheet's rim circles are real edges that stage 1 reads, and the reach is a number chosen twice the box radius, so a tool is never exactly infinite; if a caller asks for faces far larger than the body's box the choice is the box of the body, not of the asked faces (they are the body's, so the same).
+- Adversarial check: rims and apex lie outside the body's box by at least the reach, so no face pair, and no point, can touch them; and the cone's nappe edge case was tested (apex inside the body's height).
+
+**Bug found and fixed in the same path: a tool's seam lying in a face.** A quadric's seam ruling lies in a plane of the body when that plane contains the axis (a cylinder on the cube's edge) or is tangent to it (radius 5 on a cube of side 10). Stage 4 keeps that stretch as an edge lying in the face (`Lying`), not as a section, and `split_faces` ignored lying pieces, so those faces were not cut: the corner cylinder gave 9 faces not 10, and the tangent cylinder 17 not 18, with the top's vertices placed for a cut the side never got. `split_faces` now turns a lying piece of a surface tool's own edge (side B, `along` none, asked face) into a cut with the edge's curve over the piece. This applies to any `Tool::Surface`; sheets are not changed.
+
+**Counts of added work on existing paths.** Over the 84 tool passes of the split-face tests (`split_faces`, `tp_kernel_split`, `tp_kernel_contact`, `tp_src_e_split`): 67 are plane tools, each seeing one loop over `ff.lying` with 0 pieces in 65 passes and 1 in 2, none converted; the other 17 are sheets and quadrics, and the only 2 conversions are the corner and tangent tests' tool. Sheets are untouched. So no added work for plane or sheet tools beyond an empty-list loop. New cost: the tool sheet is 3 to 6 edges and one face, built in microseconds; each test above runs in under 50 ms in the dev profile.
+
+**Tests (all closed forms, each also through `scx_check::contract`).** The cylinder through the cube (discs of 9 pi, 100 - 9 pi, 8 faces); reversed sense; tilted 30 degrees (ellipses of pi r^2 / cos 30); a miss (body unchanged); a sphere of radius 6 about the cube's middle (11 pi on all six faces); cones narrowing and widening (discs of 16 pi and 4 pi / 9 by their radii at z = 0 and 10); one nappe only; a plane and a cylinder together (halves of 4.5 pi and 50 - 4.5 pi, four pieces on each end); the corner cylinder (quarter discs of 9 pi / 4 and sides 30 and 70, 10 faces); the tangent cylinder (four corners of 25 - 25 pi / 4, a disc of 25 pi, sides in halves of 50, 18 faces); a sphere cutting a bar (discs 11 pi, annuli 5 pi, wall caps and the band, 7 faces, volume 160 pi).
+
+**Test changed.** `scx-boolean/tests/split_faces.rs::refusals` read a sphere tool as its example of an unsupported surface; a sphere is now a tool, so the same case reads a torus (still `Unsupported(Split(Surface(Torus)))`). The test proves a surface that is not a tool is refused by kind; its power is the same. `scx-boolean/tests/split.rs` is unchanged: `split` (one tool, two sides) still takes a plane only.
+
+**NURBS tools.** Not contained, so Open: a NURBS face is `BooleanUnsupported::Nurbs` at stage 4 for every pair, and a bounded NURBS sheet needs the general intersector's certified curves through stages 5 and the crossing step. Torus is a contained change (4 edges, the periodic-both-ways face) but it was not asked and its sections with planes are quartics that stage 4 does not have in closed form; Open.
+
+**Checks.** fmt clean; `cargo clippy -p scx-boolean -p scx-planar --all-targets -D warnings` clean; nextest `binary(tp_src_e_split) | binary(split_faces) | binary(tp_kernel_split) | binary(tp_kernel_contact) | binary(split) | binary(join) | binary(tp_src_e)` 77 passed (1 skipped, an unrelated ignore; the two ignores this branch set out to lift are on); scx-make `split_by_sheets` and scx-local `tp_kernel_untrim` (callers) 6 passed; `xtask lint` passed. Difftest not run: neither `simplify` nor `split_faces` is compared, and no compared crate's code changed. The wasm check was not needed (scx-num, scx-algo, scx-nurbs untouched).
+
+**Open.**
+- NURBS and torus tools (above).
+- A sheet tool's own edge lying in an asked face is still ignored (the new cut covers surface tools only).
+- Two quadric tools whose cuts cross on a face are answered only where the existing crossing code answers (a plane with a cylinder is; two curved cuts on a curved face are `Crossing`).
+- The cone's other nappe is not a tool; a caller who wants a double cone passes two cones.
 ## BL-ins as built (11-30)
 
 Picks up BL17c Open 6. Part (a), blends on a closed single-vertex rim, is built. Part (b), an arc whose ends meet curved boundary edges (`Unrolled NotLine`), is still open (below).
