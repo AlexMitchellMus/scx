@@ -5713,3 +5713,110 @@ Seven of these first went from `unsupported` to `failed blend_finish` once poles
 1. A pole run where the other rail leaves its face, and a cut or capped end beside a pole (`GeomError::PoleEnd`). No case has one yet.
 2. Two poles on one run (a ball touching both supports on the axis) is refused to the general trace.
 3. BL31 Open 3 and 4 stand: the dense-spine stall and 4332's chain-end trim.
+
+## BL31c as built (11-30): the march on dense traced spines
+
+**Task.** BL31 Open 3: the march stalls on dense traced spines. Three bbench cases hit it: fillet and chamfer `elliptic-hole-rim`, and fillet `tee-of-two-cylinders`. The row offers two remedies: (a) an exact iso-line cut in ssi/boolean, so the edge is no longer a trace; (b) a span-sized contraction test. Neither was built. Measuring both showed the cause is a third thing: the loose enclosure of the spine over a step. That enclosure is what got fixed.
+
+**What the measurements showed.** Throwaway prints (not committed) gave the Krawczyk contraction `q(w) = ||I - C F'||` over a run of width `w` about a knot of `elliptic-hole-rim` edge 36. The spine is a cubic of 8838 control points, with knot spacing about 8e-4.
+
+| w | 1e-4 | 4e-4 | 2e-3 | 1e-2 | 5e-2 | 2e-1 |
+|---|---|---|---|---|---|---|
+| q before | 0.45 | 1.8 | 3.5 | about 4 | about 4.5 | 4.7 |
+| q after | 3.8e-4 | 1.5e-3 | 7.6e-3 | 3.8e-2 | 0.19 | 0.83 |
+
+Before, `q` has a floor of about 4 from the width of one knot spacing up. So a run longer than about 3e-4 never contracts, and remedy (b) as stated would still cap the step there: about 2.4e4 spans, under `MAX_SPANS` but no real fix. The floor does not come from the geometry: the rim is a smooth ellipse-like curve.
+
+It comes from `station::system_over`, which enclosed the spine's point and derivative with `Curve::jet_over`, the interval B-spline evaluator. Over a range that meets a knot span only in part, the evaluator's basis-function form suffers the dependency effect: its width grows with the control points' size divided by the knot spacing. On a trace whose spacing is 8e-4, that is thousands of times the derivative's real variation. The second derivative over one step came out as ±7333, against a true value of order 1.
+
+After the fix, `q` is linear in `w`, as a contraction should be. The contraction rate drops from 3713 to 3.8, and the step cap it sets rises from 4e-5 to 3.9e-2. Fillet `tee-of-two-cylinders` (edge 7, a quartic cylinder-cylinder intersection with no iso cut) had the same signature: rate 2.56 after, step cap 5.9e-2.
+
+**Decision (proposed ruling): tight spine enclosures, not (a) or (b).**
+- For:
+  - It removes the cause, so every dense traced spine benefits: iso cuts, quartic intersections, imported splines.
+  - (a) fixes only the plane-square-to-extrusion case. The tee is a genuine quartic, and (a) leaves it stalled.
+  - (b) still meets the floor, as measured above.
+  - The fix is small and sits where the enclosure lives (scx-curve, next to the existing control hull). It does not touch scx-ssi or scx-boolean, which MR1i owns.
+  - It only narrows enclosures, so every certificate that held before still holds.
+- Against:
+  - A dense spine still costs work per step that grows with the spans the step covers (see the work counts below).
+  - (a) would also make the elliptic edge exact, and an exact edge is better geometry. It is still worth doing for its own sake (Open 1).
+- Adversarial check:
+  - *Could the meet with the hulls lose the true value?* No. Each hull is a rigorous enclosure (rounding enclosed), and the meet of two enclosures holds the true value. If rounding leaves an empty meet, the code falls back to the evaluator's enclosure.
+  - *Is the second-derivative hull valid at knots and at ends?* `the_derivative_boxes_hold_the_derivatives` samples both sides of every knot, including a double one, on a cubic of uneven spans, and samples past both ends. A hodograph point whose basis has no support (a gap of no length at a multiple knot) is left out, because it weighs nothing in any span.
+  - *The run's margin reaches past the domain's end.* At the end of `elliptic-hole-rim`'s march the run overshot the domain (7.26634 against 7.266336), and the first cut of the hodograph boxes refused it. The end piece's continuation is enclosed by the mean value theorem, from the degree down: order `k` = order `k`'s box at the end + overshoot × order `k+1`'s box. The test covers it.
+
+**Built.**
+- `scx-curve`:
+  - `hull::derivatives` (crate-private): the boxes of a polynomial NURBS curve's derivatives of orders 1..K over `[a, b]`. They are built from the k-th hodograph control points (Piegl-Tiller §3.3 eq. 3.8), differenced in place over the spans the range meets, with each step enclosed. Orders above the degree are zero. The end pieces are continued past the domain. Rational curves get `None`.
+  - Public `Curve::enclose_derivs_over::<K>(t: Ivl) -> CurveJet<K, Ivl>`: `jet_over` from above, met with the control hull (`hull`, point and first derivative) and with `derivatives` (orders 2 and up) when the curve is NURBS and `t` is wider than a point. Other curves get `jet_over` unchanged.
+- `scx-surface` blend:
+  - `station::system_over` reads the spine through `enclose_derivs_over::<1>`.
+  - `net::spine_series` reads it through `enclose_derivs_over::<K>`. This is the span's series: the rail and the net certify over the same series. With the first fix alone, every span failed `NoSeries`, because the series' second derivative was still the evaluator's ±7333.
+
+**Truth.**
+- New `crates/scx-blend/tests/hole_rim.rs` (3 tests): a 30 x 20 x 4 plate less an elliptic prism (6 x 3) run through it. The Boolean makes the rim a traced cubic. The tests:
+  - the cut's volume;
+  - a round r 1 on the rim, removing the Pappus volume `A (L + 2 pi c)` for the spandrel;
+  - an equal chamfer 1 on the rim, removing the Pappus volume for the triangle.
+  
+  The centroid's path lies outside the hole, hence `+`. Both blends must be solids that pass the contract, with volumes to 1e-6 relative.
+- New unit test in `hull.rs`: `the_derivative_boxes_hold_the_derivatives`.
+- The bbench grading (manifest volume and area) is the second truth.
+
+**Results.**
+
+bbench (`--no-pin fillet chamfer`, graded against the manifest):
+
+| group | before scx built/refused/wrong | after |
+|---|---|---|
+| chamfer | 24/3/0 | 25/2/0 |
+| fillet | 24/13/1 | 26/11/1 |
+
+The three stalled cases (fillet and chamfer `elliptic-hole-rim`, fillet `tee-of-two-cylinders`) now build and grade correct. No other case changes outcome.
+
+t_fillets (`fillets_corpus_progress`), re-blessed because outcomes improved; nothing lands worse:
+
+| scx outcome | before | after |
+|---|---|---|
+| built truth | 104 | 105 |
+| built (no truth in the corpus) | 9 | 11 |
+| failed | 19 | 20 |
+| unsupported | 142 | 138 |
+
+The 4 changes:
+- `cov-fillet-tee-pipe-r8-into-pipe-r20-r3`: unsupported to built truth.
+- `cov-junction-tee-unequal-round` and `cov-junction-tee-oblique-unequal-round`: unsupported to built. No truth is recorded for them, and their volumes match the pin's to the printed digits.
+- `cov-fillet-exact-cone-cylinder-sharing-a-ball-r1`: unsupported (`plan_trace`) to failed (`blend_trim`). The march now completes, and the case refuses later, at the trim. That is still a refusal, not a worse outcome, and the gate passes.
+
+**Work on existing paths.** Side-channel counters (not committed) over every bbench fillet and chamfer case, before and after: `Tracer::step` calls (one per span marched), the trace's wall time, the `enclose_derivs_over` calls, and the control points `derivatives` read.
+
+| cases | steps before | after | trace time before | after | new hull calls | points read |
+|---|---|---|---|---|---|---|
+| the 3 stalled cases | 3 × 65537 (cap) | 1080, 1080, 340 | 145 s | 2.3 s | 34157 | 225128 |
+| `elliptic-cylinder-rim` ×2 (rational spine) | 2 × 4416 | 2 × 3296 | 7.5 s | 5.6 s | 26600 | 0 |
+| the other 58 | 252006 | 252006 | 136.2 s | 135.2 s | 102024 | 204048 |
+
+- On the other 58 cases the steps are identical. Each `system_over` and span series on a NURBS spine now adds one control hull and one hodograph pass. That is about 2 points per call on these spines, and no measurable time (136.2 s against 135.2 s, within noise).
+- Non-NURBS spines pay nothing: a `match` that returns the evaluator's jet.
+- On the rational elliptic rims, the first-derivative hull alone gives a tighter contraction: 25% fewer spans.
+- On a dense spine, a pass reads the control points of the spans the step covers (about 50 knot spans per 3.9e-2 step on `elliptic-hole-rim`): 79808 points over its whole march. That is far less than the 65537 capped steps it replaces.
+
+**Sources.**
+- The pin's `fillet_solver` `trace_reach`: an uncertified march, with no contraction term, so there is no lesson on enclosure width.
+- Moore, Kearfott and Cloud, *Introduction to Interval Analysis*, ch. 5 and 8: the dependency problem, and Krawczyk's operator whose contraction needs a tight enclosure of `F'` over the box.
+- Piegl and Tiller, *The NURBS Book*, §3.3: B-spline derivative control points (hodographs) and their convex-hull property.
+- Certified path-tracking with interval step control in general: the step is bounded by the contraction over the step's box, which only works when the box's enclosure is tight. This is background (Kearfott's interval continuation; certified curve-tracing work in the constraint-programming literature) and was not reread for this row.
+- The permissive kernels in research 60/66 (truck, Fornjot) trace intersections without interval certificates, so they offer nothing to compare.
+
+**Checks** (last lines):
+- `cargo fmt --all --check`: clean.
+- `cargo clippy -p scx-curve -p scx-surface -p scx-blend --all-targets -- -D warnings`: clean.
+- nextest (scx-curve `hull`, the scx-surface `blend::{net,station,rail}` tests, scx-blend `hole_rim`, `ellipse_rim`, `trace`, `pole_rim`): all passed.
+- `t_fillets`: "test result: ok. 1 passed; 0 failed; 1 ignored".
+- `xtask lint`: "lint: passed".
+
+**Open.**
+1. Remedy (a), the exact iso-line cut, is still worth doing for exact geometry: it would make `elliptic-hole-rim`'s edge an ellipse. It belongs to scx-ssi/scx-boolean.
+2. Rational NURBS spines keep the evaluator's higher derivatives. A dense rational trace would need the quotient rule over the homogeneous hodographs. None is in the corpus.
+3. `cov-fillet-exact-cone-cylinder-sharing-a-ball-r1` now refuses at `blend_trim`, which is a separate cause.

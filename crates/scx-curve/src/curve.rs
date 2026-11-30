@@ -31,7 +31,7 @@ use scx_nurbs::{Approach, NurbsCurve};
 use crate::angle_line::{AngleLine2, AngleWave2};
 use crate::chart::OnChart;
 use crate::conic::{Circle, Circle2, Ellipse, Ellipse2};
-use crate::hull::hull;
+use crate::hull::{derivatives, hull};
 use crate::line::{Line, Line2};
 use crate::open_conic::{Hyperbola, Hyperbola2, Parabola, Parabola2};
 
@@ -130,6 +130,12 @@ fn nurbs_jet<const N: usize, const D: usize>(
 ) -> ([f64; N], [[f64; N]; D]) {
     c.jet::<D>(t, side)
         .unwrap_or(([f64::NAN; N], [[f64::NAN; N]; D]))
+}
+
+/// The common part of two enclosures of one value, or `a` where rounding leaves none.
+fn meet(a: Ivl, b: Ivl) -> Ivl {
+    let (lo, hi) = (a.lo.max(b.lo), a.hi.min(b.hi));
+    if lo <= hi { Ivl::new(lo, hi) } else { a }
 }
 
 fn point3<T>([x, y, z]: [T; 3]) -> Point3<T> {
@@ -250,6 +256,44 @@ impl Curve {
             };
         }
         self.jet_over::<Ivl, 1>(Ivl::new(a, b), Approach::Above)
+    }
+
+    /// [`Curve::jet_over`] from above over `t`, met, where `t` is wider than a point and the
+    /// curve is a NURBS curve, with the control hulls: the point and first derivative with
+    /// [`Curve::enclose_jet_over`]'s, and each higher derivative with the hull of that
+    /// order's hodograph control points over the spans `t` meets (crate `hull`, polynomial
+    /// curves inside their domain). Each enclosure is never wider than `jet_over`'s. On a
+    /// traced curve of many short spans the interval evaluator's derivatives over a run that
+    /// meets a span in part are many times their true variation, which a box test over
+    /// the run sees as an ill-conditioned system (research 80, `BL31c`); the hulls are not.
+    #[must_use]
+    pub fn enclose_derivs_over<const K: usize>(&self, t: Ivl) -> CurveJet<K, Ivl> {
+        let mut j = self.jet_over::<Ivl, K>(t, Approach::Above);
+        let Self::Nurbs(n) = self else {
+            return j;
+        };
+        if t.lo.is_nan() || t.hi.is_nan() || t.lo >= t.hi {
+            return j;
+        }
+        let meet3 = |v: &mut Vec3<Ivl>, h: [Ivl; 3]| {
+            let [x, y, z] = h;
+            *v = Vec3::new(meet(v.x, x), meet(v.y, y), meet(v.z, z));
+        };
+        if let Some(h) = hull(n, t.lo, t.hi) {
+            let [x, y, z] = h.point;
+            j.point = Point3::new(meet(j.point.x, x), meet(j.point.y, y), meet(j.point.z, z));
+            if let Some(d) = j.d.first_mut() {
+                meet3(d, h.d);
+            }
+        }
+        if K > 1
+            && let Some(hd) = derivatives::<3, K>(n, t.lo, t.hi)
+        {
+            for (d, h) in j.d.iter_mut().zip(hd).skip(1) {
+                meet3(d, h);
+            }
+        }
+        j
     }
 
     /// The point at each of `ts`, into `out`: `out[i]` is [`Curve::point`]`(ts[i])`, bit
