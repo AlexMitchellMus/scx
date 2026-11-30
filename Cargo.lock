@@ -821,6 +821,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "scx-frames"
+version = "0.1.0"
+dependencies = [
+ "scx-boolean",
+ "scx-brep",
+ "scx-check",
+ "scx-make",
+ "scx-mass",
+ "scx-num",
+ "scx-planar",
+ "scx-surface",
+]
+
+[[package]]
 name = "scx-hlr"
 version = "0.1.0"
 dependencies = [
@@ -843,7 +857,13 @@ name = "scx-import-sc"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "scx-brep",
+ "scx-curve",
+ "scx-mass",
  "scx-num",
+ "scx-nurbs",
+ "scx-nurbs-surface",
+ "scx-surface",
 ]
 
 [[package]]
