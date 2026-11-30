@@ -190,11 +190,24 @@ pub fn extrusion(
     }
     mesh.check_closed()?;
     let mut budget = cx.budget();
-    let axes = axes(mesh, &mut budget, cx.stop)?;
+    extrusion_on(mesh, fit, cx, &mut budget)
+}
+
+/// [`extrusion`] of a closed mesh and a checked fit, charged to `budget` (shoulder parts
+/// share one budget over every piece).
+pub(crate) fn extrusion_on(
+    mesh: &TriMesh,
+    fit: Fit,
+    cx: &Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Recognised<Extruded, NotExtrusion>, MeshError> {
+    let zone = cx.doc.resolution().zone().mm();
+    let deviation = fit.deviation.mm();
+    let axes = axes(mesh, budget, cx.stop)?;
     let mut first = None;
     for axis in &axes {
         let tol = Tol { zone, deviation };
-        match along(mesh, axis, tol, fit, cx, &mut budget)? {
+        match along(mesh, axis, tol, fit, cx, budget)? {
             Recognised::Found(e) => return Ok(Recognised::Found(e)),
             Recognised::NotRecognised { why } => {
                 first.get_or_insert(why);
@@ -302,7 +315,7 @@ fn axes(mesh: &TriMesh, budget: &mut Budget, stop: &Stop) -> Result<Vec<Axis>, M
 }
 
 /// A hint for the frame's x axis: the world axis least along `n`.
-fn hint(n: Vec3) -> Vec3 {
+pub(crate) fn hint(n: Vec3) -> Vec3 {
     let (x, y, z) = (n.x.abs(), n.y.abs(), n.z.abs());
     if x <= y && x <= z {
         Vec3::X

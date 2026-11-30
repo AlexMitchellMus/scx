@@ -9,6 +9,7 @@ use scx_num::budget::{Exhausted, Stopped};
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
 
+use scx_boolean::BooleanError;
 use scx_brep::{EdgeId, FaceId};
 use scx_make::MakeError;
 
@@ -31,6 +32,8 @@ pub enum MeshError {
     Stopped,
     /// The caller's budget ran out.
     Exhausted(Exhausted),
+    /// The union of recognised pieces did not finish (research 78 ME5).
+    Boolean(BooleanError),
 }
 
 /// What an operation does not handle yet.
@@ -78,6 +81,9 @@ pub enum MeshDefect {
         /// The certified lower bound.
         at_least: Length,
     },
+    /// A cut's section has an edge whose ends do not both lie on the cutting plane, or no
+    /// frame for the plane.
+    SectionOffPlane,
 }
 
 /// One corner of a triangle of a soup: the triangle and which of its three corners.
@@ -187,6 +193,11 @@ pub enum MeshRefusal {
         /// The shell's least triangle.
         triangle: TriangleId,
     },
+    /// More triangles than the shoulder-parts search takes (its recursion's bound).
+    TooManyTriangles {
+        /// The mesh's triangle count.
+        triangles: usize,
+    },
 }
 
 impl MeshError {
@@ -200,6 +211,7 @@ impl MeshError {
             Self::Defect(_) => ErrorKind::Defect,
             Self::Stopped => ErrorKind::Cancelled,
             Self::Exhausted(e) => e.kind(),
+            Self::Boolean(e) => e.kind(),
         }
     }
 
@@ -225,9 +237,12 @@ impl MeshError {
             Self::Refused(MeshRefusal::NoVolume { .. }) => "no_volume",
             Self::Refused(MeshRefusal::ShellsMeet { .. }) => "shells_meet",
             Self::Refused(MeshRefusal::InsideOut { .. }) => "inside_out",
+            Self::Refused(MeshRefusal::TooManyTriangles { .. }) => "too_many_triangles",
             Self::Unsupported(MeshCause::FlatTriangle { .. }) => "flat_triangle",
             Self::Unsupported(MeshCause::FoldedFace { .. }) => "folded_face",
             Self::Defect(MeshDefect::FitExceeded { .. }) => "fit_exceeded",
+            Self::Defect(MeshDefect::SectionOffPlane) => "section_off_plane",
+            Self::Boolean(_) => "boolean",
             Self::Unsupported(MeshCause::FaceKind { .. }) => "unsupported_face_kind",
             Self::Unsupported(MeshCause::EdgeKind { .. }) => "unsupported_edge_kind",
             Self::Unsupported(MeshCause::Unbounded { .. }) => "unbounded_face",
@@ -313,6 +328,15 @@ impl fmt::Display for MeshError {
                     "the shell of {triangle}: faces the wrong way for its nesting"
                 )
             }
+            Self::Refused(MeshRefusal::TooManyTriangles { triangles }) => {
+                write!(
+                    f,
+                    "{triangles} triangles: more than the shoulder-parts search takes"
+                )
+            }
+            Self::Defect(MeshDefect::SectionOffPlane) => {
+                write!(f, "a cut's section leaves its plane")
+            }
             Self::Unsupported(MeshCause::FlatTriangle { triangle }) => {
                 write!(f, "{triangle}: no area in its own plane")
             }
@@ -341,6 +365,7 @@ impl fmt::Display for MeshError {
             Self::Make(ref e) => write!(f, "the rebuilt body: {e}"),
             Self::Stopped => write!(f, "stopped"),
             Self::Exhausted(e) => e.fmt(f),
+            Self::Boolean(e) => write!(f, "the union of the pieces: {e}"),
         }
     }
 }

@@ -118,6 +118,24 @@ pub struct Solved {
     pub components: Vec<Component>,
 }
 
+/// What the Jacobian's rank says about the point an inconsistent solve ended at (research 79
+/// SK4, [`crate::rank`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Stationarity {
+    /// The rank is certified and some rows are dependent: a first-order conflict, a point no
+    /// direction improves. Whether it is a conflict of the constraints or a saddle or local
+    /// minimum of a feasible system, rank cannot show; [`crate::rank::analyze`] names the
+    /// conflicting rows.
+    Dependent,
+    /// The rank is certified and every row is independent: `Jᵀr = 0` cannot hold with
+    /// `r != 0`, so the point is not stationary and the iteration stopped at rounding (an
+    /// ill-conditioned step), not at a conflict or a minimum.
+    Stalled,
+    /// The rank is not a certified count, or the analysis was refused (no derivative, the
+    /// budget or the stop).
+    Undecided,
+}
+
 /// A constraint left unmet.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Unmet {
@@ -157,8 +175,8 @@ pub enum SolveError {
         cause: ResidualError,
     },
     /// The iteration reached a stationary point at which some residuals are outside the
-    /// zone: the constraints conflict there (or the start lies in a local minimum's basin;
-    /// SK4 tells the two apart by rank).
+    /// zone: the constraints conflict there, or the start lies in a local minimum's basin
+    /// (`stationarity` says what rank can show of which).
     Inconsistent {
         /// The values reached (the least-squares point).
         best: Vec<f64>,
@@ -166,6 +184,8 @@ pub enum SolveError {
         residual: f64,
         /// The constraints left outside the zone, in constraint order.
         unmet: Vec<Unmet>,
+        /// What the Jacobian's rank at `best` says about the stationary point (SK4).
+        stationarity: Stationarity,
     },
     /// The budget ran out.
     Exhausted {
@@ -215,12 +235,12 @@ impl fmt::Display for SolveError {
 impl core::error::Error for SolveError {}
 
 /// The values of constraint `c`'s variables in `x`.
-fn local(c: &Constraint, x: &[f64]) -> [f64; MAX_LOCAL] {
+pub(crate) fn local(c: &Constraint, x: &[f64]) -> [f64; MAX_LOCAL] {
     c.gather(|v| x.get(v.index()).copied().unwrap_or(f64::NAN), 0.0)
 }
 
 /// The largest `|residual|` of constraint `c` at `x`.
-fn worst(c: &Constraint, x: &[f64]) -> Result<f64, ResidualError> {
+pub(crate) fn worst(c: &Constraint, x: &[f64]) -> Result<f64, ResidualError> {
     let rows = c.value(local(c, x))?;
     Ok(rows
         .r
@@ -245,7 +265,7 @@ fn find(parent: &mut [usize], mut i: usize) -> usize {
 
 /// The components: each a list of constraints (ascending) and its free variables
 /// (ascending), ordered by first constraint.
-fn components(system: &System) -> Vec<(Vec<usize>, Vec<usize>)> {
+pub(crate) fn components(system: &System) -> Vec<(Vec<usize>, Vec<usize>)> {
     let n = system.len_vars();
     let mut parent: Vec<usize> = (0..n).collect();
     for c in system.constraints() {
@@ -720,10 +740,18 @@ pub fn solve(
         }
     }
     if !unmet.is_empty() {
+        let stationarity = match crate::rank::analyze(system, &x, resolution, budget, stop) {
+            Ok(a) if a.certified() && a.rank < a.components.iter().map(|c| c.rows).sum() => {
+                Stationarity::Dependent
+            }
+            Ok(a) if a.certified() => Stationarity::Stalled,
+            _ => Stationarity::Undecided,
+        };
         return Err(SolveError::Inconsistent {
             best: x,
             residual,
             unmet,
+            stationarity,
         });
     }
     let bound = certify(system, &x, zone);
