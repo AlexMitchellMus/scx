@@ -765,6 +765,26 @@ impl System {
         self.fixed.get(v.index()).copied().unwrap_or(true)
     }
 
+    /// The system with every [`Constraint::Distance`] of `0 < d <= zone` made the zero
+    /// distance (coincidence), or `None` when it has none (research 79 SK9): a distance the
+    /// resolution cannot tell from zero is coincidence, with coincidence's two linear rows,
+    /// in the solve and in the rank analysis alike. The constraints keep their ids.
+    pub(crate) fn snapped(&self, zone: f64) -> Option<Self> {
+        let near = |c: &Constraint| matches!(*c, Constraint::Distance { distance, .. } if distance > 0.0 && distance <= zone);
+        if !self.constraints.iter().any(near) {
+            return None;
+        }
+        let mut out = self.clone();
+        for c in &mut out.constraints {
+            if near(c)
+                && let Constraint::Distance { distance, .. } = c
+            {
+                *distance = 0.0;
+            }
+        }
+        Some(out)
+    }
+
     /// The constraints, in the order added.
     #[must_use]
     pub fn constraints(&self) -> &[Constraint] {

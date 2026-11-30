@@ -21,19 +21,33 @@
 //! point in it the ray straight out from the axis, along which the base plane does not
 //! change, leaves the pin within `r` through the side or a cap, both on the body's boundary.
 //!
+//! **Bosses of planes** (research 80 `OF9`). A boss whose top `cap` is a plane bounded by
+//! plane sides alone, each side square to the cap and bounded by the cap, its neighbour
+//! sides and one base plane parallel to the cap (the same for every side), is taken off
+//! the same way when:
+//!
+//! - the section is convex (every corner of the cap lies on the material side of every
+//!   side's plane), and the cap lies on the far side of the base from the material below;
+//! - two sides face opposite ways at most twice the wall apart.
+//!
+//! Then from any point of the boss the nearer of those two sides is at most the wall
+//! away along a line square to it, at the same height, through the convex section: the
+//! foot lies on that side's face, which runs from the base to the cap. No cavity is lost.
+//!
 //! The pin's lesson (`thin_features.rs`, solidcore#3353): every pin whose inset collapses is
 //! taken off together, before one offset of what is left, never one shell per pin. Not
-//! built (Open in research 80 `OF8 as built`): bosses that are not cylinders, pins on curved
+//! built (Open in research 80 `OF8 as built`): bosses of other faces, pins on curved
 //! faces or across a tilted base, pins on an open face, outward shells (an outward wall never
 //! collapses a convex pin).
 
 use std::collections::BTreeSet;
 
 use scx_brep::op::{Cx, Done};
-use scx_brep::{Brep, FaceId};
+use scx_brep::{Brep, Face, FaceId, FaceSide};
 use scx_local::LocalError;
 use scx_num::budget::Budget;
 use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
 use crate::error::{OffsetError, OffsetFacesError, OffsetSurfaceError};
@@ -56,6 +70,9 @@ pub(crate) fn thin_pins(
     for face in body.faces() {
         if let Some(pin) = pin(body, face.id(), opened, t, cx) {
             out.extend(pin);
+        }
+        if let Some(boss) = boss(body, face.id(), opened, t) {
+            out.extend(boss);
         }
     }
     out.into_iter().collect()
@@ -159,7 +176,7 @@ pub(crate) fn shell_without_pins(
     let asks: Vec<(FaceId, Length)> = base
         .body
         .faces()
-        .map(scx_brep::Face::id)
+        .map(Face::id)
         .filter(|f| !opened.contains(f))
         .map(|f| (f, thickness))
         .collect();
@@ -172,4 +189,94 @@ pub(crate) fn shell_without_pins(
         Ok(done) => Ok(Some(done)),
         Err(e) => kept(e),
     }
+}
+
+/// A face's plane with its unit normal pointing away from the material, or `None` for a
+/// face not on a plane or with material on neither or both sides.
+fn outward_plane(face: Face<'_>) -> Option<(Point3, Vec3)> {
+    let Surface::Plane(pl) = face.surface() else {
+        return None;
+    };
+    let solid = |side| face.shell(side).region().is_solid();
+    let z = pl.frame().z().as_vec();
+    let n = match (solid(FaceSide::Front), solid(FaceSide::Back)) {
+        (false, true) => z,
+        (true, false) => -z,
+        _ => return None,
+    };
+    Some((pl.frame().origin(), n))
+}
+
+/// The boss of planes whose top is `cap` (its sides and the cap), when the inward wall `t`
+/// reaches every point of it (module docs, `OF9`).
+fn boss(body: &Brep, cap: FaceId, opened: &BTreeSet<FaceId>, t: Length) -> Option<Vec<FaceId>> {
+    let half = -t.mm();
+    if half <= 0.0 || opened.contains(&cap) {
+        return None;
+    }
+    let tol = body.resolution().zone().mm();
+    let top = body.face(cap)?;
+    let (c0, axis) = outward_plane(top)?;
+    let other = |fins: Vec<FaceId>, me: FaceId| -> Option<FaceId> {
+        let fins: Vec<FaceId> = fins.into_iter().filter(|&f| f != me).collect();
+        match fins.as_slice() {
+            [one] => Some(*one),
+            _ => None,
+        }
+    };
+    let mut sides: BTreeSet<FaceId> = BTreeSet::new();
+    for u in top.uses() {
+        sides.insert(other(u.edge().fins().map(|f| f.face).collect(), cap)?);
+    }
+    if sides.len() < 3 {
+        return None;
+    }
+    let corners: Vec<Point3> = top.uses().map(|u| u.start().point()).collect();
+    let mut walls: Vec<(Point3, Vec3)> = Vec::with_capacity(sides.len());
+    let mut base: Option<FaceId> = None;
+    for &s in &sides {
+        let face = body.face(s)?;
+        if opened.contains(&s) {
+            return None;
+        }
+        let (p, n) = outward_plane(face)?;
+        if n.dot(axis).abs() > AXIAL {
+            return None;
+        }
+        // Convex: every corner of the cap on the material side of this side.
+        if corners.iter().any(|&q| (q - p).dot(n) > tol) {
+            return None;
+        }
+        for w in face.uses() {
+            let o = other(w.edge().fins().map(|f| f.face).collect(), s)?;
+            if o == cap || sides.contains(&o) {
+                continue;
+            }
+            match base {
+                None => base = Some(o),
+                Some(b) if b == o => {}
+                Some(_) => return None,
+            }
+        }
+        walls.push((p, n));
+    }
+    let base = base?;
+    if opened.contains(&base) {
+        return None;
+    }
+    let (b0, bn) = outward_plane(body.face(base)?)?;
+    // The base faces the cap's way and lies below it.
+    if bn.cross(axis).length() > AXIAL || bn.dot(axis) <= 0.0 || (c0 - b0).dot(axis) <= tol {
+        return None;
+    }
+    let thin = walls.iter().enumerate().any(|(i, &(p, n))| {
+        walls
+            .iter()
+            .skip(i + 1)
+            .any(|&(q, m)| (n + m).length() <= AXIAL && (q - p).dot(-n) <= 2.0 * half + tol)
+    });
+    if !thin {
+        return None;
+    }
+    Some(core::iter::once(cap).chain(sides).collect())
 }
