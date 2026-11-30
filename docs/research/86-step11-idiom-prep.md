@@ -914,3 +914,184 @@ choices above are judged on the real file and the truths.
   with serde, so a comparison needs a pin build (as IS1a's optional `t_native`).
 - `FaceSource::BoxFace::axis` is kept as written (0 to 2 expected); the pin's checks do not
   range it, so neither does the mapping.
+
+## IS2 as built (11-30)
+
+**What was built.** Two things in `scx-import-sc`, with the crate's edges to `scx-brep`,
+`scx-curve`, `scx-surface`, `scx-nurbs`, `scx-nurbs-surface` (Cargo, all below it in
+`layers.txt`) and a dev edge to `scx-mass`.
+
+- *The structure check*, `record::Brep::validate` (and `validate_within(items)`, `Curve::validate`,
+  `Surface::validate`): the pin's `Brep::validate` and every blend definition's `validate`, in
+  the pin's order, so a record with several defects is refused for the same first one. Files
+  `record/validate.rs` (the error), `validate/geometry.rs` (numbers, radii, knots, weights,
+  nesting to 16, forms, intervals, the 4,000,000-item budget), `validate/blend.rs` (curves,
+  surfaces, supports nested to 3, chamfer and exact-round rules), `validate/topology.rs`
+  (references, loops, regions and shells, face uses, closed shells, per-edge use lists, canonical
+  order). `StructureError { site: Site, cause: StructureCause }`: the site is a position in the
+  record (`Edge(3)`, `Use { face, loop, position }`), the cause one of 47 typed variants (blend
+  causes `BlendWhy`, 24 more) with computed `kind()` (`Depth` and `Budget` are Exhausted, the rest
+  Refused) and a stable `name()`.
+- *The builder*, `scx_import_sc::build`: `build(&Brep, &Document, &mut Budget, &Stop) -> Result<Built,
+  BuildError>` and the two constructors it is made of, `build::curve(&Edge, allowance)` and
+  `build::surface(&Face, allowance)`. `Built { draft, index, forms, stored, fitted }`: the
+  `Draft` unfinished (finishing it, the kernel's structure and geometry checks, is IS3's
+  `Trust` decision); `Index` (the id at each record position: vertices, edges, then regions,
+  shells, faces, so a record position is the entity's id); `forms` (faces whose geometry is
+  their form, with the reason); `stored` (definitions kept as data); `fitted` (each use the
+  fitter wrote).
+
+**What a record becomes** (module docs of `build` and `build/geom.rs` say the same).
+
+- Line `start + t (end - start)` is `Line::through`, polyline the degree-1 spline with segment `i` on
+  `[i, i + 1]`, splines their own knots and points (homogeneous points copied through
+  `from_homogeneous`, not divided and multiplied again).
+- A circle or ellipse (and a line that has one) carries its NURBS form: the curve SMLib holds the edge
+  as, with the interval and every pcurve in the form's parameter. The label is built exactly as
+  `Circle` or `Ellipse` on the record's frame, in radians; the form is proved on it by sampling (16
+  samples per knot span, at most 4,096), and the interval is the angle of the form at the start
+  and the turn it makes to the end, refused unless counter-clockwise and at most once round.
+- A plane is the frame with `z` the unit cross of its axes; a cylinder, cone, sphere, torus its exact
+  kind on the record's frame (normals checked against the record's `dS/du x dS/dv`); a form on
+  one is proved on it by sampling and dropped. A cone of no angle or a torus whose tube reaches its
+  axis (the kernel's constructor refuses) keeps its form as the geometry.
+- A ball patch, placed revolution or blend keeps its form as the geometry, and its record
+  surface is returned in `Built::stored`. An intersection curve (a leader only) is refused.
+- A closed shell is two kernel shells, one in the region it encloses and one in the region
+  around it; a face's normal side is the one that is not material (the pin's `to_kernel` rule),
+  turned by `forward`. A vertex loop is a loop of one collapsed edge at the vertex's uv.
+- Pcurves: on a face the kernel holds as an analytic kind, the record's are in a uv the kernel's
+  surface does not use, so each use gets the exact pcurve from its edge (as scx-step does for a
+  file's `PCURVE`s). A use with no exact pcurve is fitted under the caller's budget; on a face whose
+  geometry is a spline, the record's own pcurve is handed to the fitter for each use whose edge
+  has no form (there the record's uv is the kernel's and the edge's parameter the record's).
+
+**Decisions** (proposed coordinator rulings; each with For, Against and an adversarial check).
+
+1. *A label is the geometry; its form is a checked witness.*
+   - For: the label is the exact object (a circle, a cylinder), the kernel's constructors give
+     it exact queries, and `scx-step` and the pin (rule 13564) both make the exact kind where
+     the numbers are one. The form, a rational spline, is only the producer's route to the
+     same numbers.
+   - Against: sampling is not a proof (16 samples per span can miss a form that dips between
+     them); the pin's check is certified (`curve_on_quadrics_with_constants`).
+   - Check: a form 1e-3 off its circle is refused at an allowance of 1e-6; sampling error on the
+     exact rational circle is at rounding (1e-16 of the radius). The certificate is Open.
+2. *Pcurves of analytic faces are written, not read.*
+   - For: the record's pcurve is in the form's uv (here `[0, 4]` over a turn, in the pin's files
+     the SMLib quarter-arc uv), a mapping the kernel's analytic kinds do not have; one source of
+     pcurves (the exact writer) is the one `finish` was built to check.
+   - Against: the stored pcurves carry information (a seam's period choice, a pole's line) that
+     the writer re-derives; a producer that stored something odd is not noticed.
+   - Check: the cylinder with its seam builds and finishes with the volume `pi r^2 h` to 1e-9,
+     and the pin's real body (16 faces: 12 splines, 4 planes) builds and finishes with its
+     record pcurves given to the fitter, no fit needed.
+3. *Q13 (proposed): definitions are kept, not rebuilt.* A ball patch, placed revolution or
+   blend face keeps its form (a certified net of its definition, per the record's own doc) as
+   its geometry and returns its definition in `stored`. Rebuilding a kernel kind from a definition
+   (`Procedural` revolution, a blend) is a later row.
+   - For: nothing is lost and nothing is guessed; the face is as exact as the record made it.
+   - Against: a blend face opens as a plain spline and cannot be re-filleted or offset exactly
+     until the definition is rebuilt.
+   - Check: the cylinder wall relabelled as a placed revolution keeps its net and returns its
+     record.
+4. *The record's redundant lists are checked, not trusted.* The canonical order and each edge's
+   use list follow from the loops; they are checked (the pin does) because a record whose lists
+   disagree with its loops is corrupt, and `scx` ids are positions.
+   - Against: two sources of truth in the record; a stricter reader than a record needs.
+   - Check: the real body and all the pin's valid fixtures pass; the 28 one-defect fixtures
+     each give their own cause.
+5. *The draft is returned unfinished, and `build` takes a budget.* Whether a heal is allowed is
+   IS3's `Trust`; fitting is work (research 74), so it is charged.
+6. *Typed Unsupported refusals, not guesses:* `BackwardSheetFace` (a sheet's face used backward
+   would need its surface turned and its loops reversed), `SharedFace` (a face two shells use),
+   `IntersectionCurve`.
+
+**The pin's rows.**
+
+- `brep/tests.rs` (the structural half): `one_defect_fixtures_are_refused` (29 cases) is
+  `validate::one_defect_fixtures_are_refused_each_for_its_cause`, each with its own `Site` and
+  cause (the `version` case is the reader's: IS1b refuses it at the root);
+  `every_structure_validates_and_round_trips` is `every_valid_shape_is_accepted` (the round trip is
+  IS1b's); `the_item_budget_bounds_input_records_and_not_the_kernels_own`,
+  `spline_domains_weights_and_nesting_are_bounded`,
+  `degenerate_cone_and_torus_labels_are_valid_only_with_their_form` and the
+  blend rows are `validate.rs` tests of the same names or near; `a_reversed_face_is_walked_backwards`
+  is `build::backward_sheet` (a valid record the builder refuses as Unsupported).
+- The 19 TP-curve-c curve-record rows (81 §33): the 11 that go record to curve are
+  `build.rs` tests:
+
+  | pin row | here |
+  |---|---|
+  | `a_circle_is_its_closed_form_in_degrees` | `a_conic_edge_is_its_label_over_the_angles_its_form_turns` (radians) |
+  | `a_circle_on_its_form_keeps_it_and_a_moved_form_is_refused` | `a_form_off_its_label_or_turning_the_wrong_way_is_refused` |
+  | `a_flat_arc_about_a_far_centre_is_proved_on_its_circle_and_no_further` | `a_flat_arc_about_a_far_centre_is_on_its_circle_and_no_further` |
+  | `a_form_past_a_whole_turn_is_refused`, `a_form_that_turns_back_between_samples_is_refused` | `a_form_past_a_whole_turn_or_turning_back_is_refused` |
+  | `a_polyline_has_a_segment_per_unit`, `a_polynomial_spline_and_polyline_are_non_rational`, `a_rational_spline_keeps_its_homogeneous_points` | `polylines_and_splines_are_their_numbers_as_written` |
+  | `a_trim_runs_over_its_edges_kernel_interval` | the interval checks of the conic and line tests |
+  | `an_arc_that_needs_five_quarters_of_its_grid_is_taken_on_its_form`, `an_unevenly_parameterised_closed_form_is_the_whole_turn` | `an_arc_of_three_hundred_and_fifteen_degrees_and_an_uneven_whole_turn` |
+  | `arc_of::bad_circles_and_intervals_are_refused` | `validate::bad_circles_and_intervals_are_refused` |
+  | `a_skew_frame_or_no_radius_is_refused` (P) | `a_frame_that_is_not_right_handed_or_not_square_is_refused` |
+
+  The 8 that go the other way or are solver details have no counterpart, on purpose: this library
+  writes no record (R23): `a_circle_goes_back_as_its_label_on_its_form`,
+  `a_line_goes_back_as_the_kernel_holds_it`, `a_reversed_line_goes_back_with_its_vector_turned`,
+  `a_trim_goes_back_onto_its_edges_record_interval`, `arc_of::a_circle_is_the_arc_about_x_cross_y_from_x`,
+  `the_record_parameter_inverts_the_kernel_parameter` (the record's parameter of a kernel
+  parameter is only needed to write); `a_parameter_rounded_past_an_end_is_on_it` (the kernel's
+  solves classify against intervals themselves); `an_arc_past_a_turn_moves_back_by_whole_turns`
+  (scx intervals are radians over any range; the structure check refuses more than a turn).
+  `a_line_runs_through_its_two_points` stays P (`t_curve`'s `curve_line_through`).
+
+**Tests.** 31 new (80 in the crate): `tests/validate.rs` 9, `tests/build.rs` 21 (closed forms: a
+tetrahedron's volume `1/6` and area `3/2 + sqrt(3)/2`, a body with a tetrahedral void
+`(1 - 1e-3)/6`, a sheet's area, a cylinder with its seam `pi r^2 h` and `2 pi r (r + h)`; each
+surface's normal against the record's `dS/du x dS/dv`, on the identity and a turned frame, for
+cylinder, cones of both signs, sphere, torus, plane and plane through three points; conic
+intervals, form off label, direction; labels the kernel refuses; kept definitions; positions are
+ids; the real body), and `tests/build_fuzz.rs` 1 proptest of 400 cases (about one in ten
+edits leaves a record that validates, one in twelve builds, one in twenty finishes: no panic).
+
+**Work counts.** No existing code path changed: `record.rs` gained two lines (the module and its
+re-exports). New code on the pin's real body (88,108 bytes, 16 faces, 39 edges), optimised test
+profile, throwaway timer not committed: `validate` 23 us; `validate` + `build` 1.44 ms (0 fitted
+uses: each spline face's record pcurves were given); finishing the draft adds about 18 us;
+decoding and mapping the file is 0.52 ms. So opening a body costs about 2 ms of which the build is
+3/4, mostly the sampled form checks (16 samples per span over every spline face and conic
+form). Against the pin's `to_kernel` for the same body: IS3's row.
+
+**Bugs found.** None in the pin. Differences from the kernel's constructors worth a line:
+`Cone::new` accepts a half angle of 1e-13 (the pin refuses under 1e-12 without a form) and
+`Frame::from_axes` allows 8 epsilon of non-unit axes where the pin's kernel check is looser, so
+a hand-made record with a rounded frame is refused as `Frame` where the pin would take it.
+Neither affects what solidcore writes (the real body passes).
+
+**Checks.** `cargo fmt` clean; `cargo clippy -p scx-import-sc --all-targets -- -D warnings`
+clean; `cargo nextest run -p scx-import-sc`: 80 passed; `xtask lint`: passed (headers 1223
+files); `xtask layers`: 36 crates in order. Difftest not run (no compared code changed); wasm
+check not run (`scx-num`, `scx-algo`, `scx-nurbs` untouched).
+
+**Sources.** The pin's `solidcore-record` (`brep.rs`, `brep/topology.rs`, `brep/blend.rs`,
+`brep/tests.rs`) for the checks and the fixtures; `solidcore-convert/src/brep.rs` (`to_kernel`)
+for the region, shell and side rules; `curve/from_parameters.rs` for the conic, spline and form
+rules; `scx-step`'s `geom.rs` and `build.rs` for the kernel's own way of building a face
+(frames, exact pcurves, the fitter's `Given`, collapsed edges); `docs/native-brep.md`. No other
+kernel stores this record. Piegl-Tiller for the rational circle's form.
+
+**Open.**
+
+- The form-on-label proof is sampled; a certificate (the pin's `curve_on_quadrics`, or
+  `scx_surface::recognize` with a bound) would make it a proof.
+- Vertex loops at poles: the record puts a pole as an inner vertex loop; the kernel wants a
+  collapsed edge in the outer loop (`scx-step` inserts it by a distance test). IS3 decides
+  (heal or refuse). A vertex loop inside a plane is built (a collapsed use at its uv).
+- Sheet faces used backward and faces two shells use (Unsupported above); intersection curves
+  (no scx traced-curve kind).
+- Edge, vertex and body tolerances are not carried; the draft is checked at the `Document`'s
+  resolution, so a body with a tolerance past it needs a resolution chosen from the record
+  (IS3's `Trust`).
+- The record's pcurves on analytic faces are not used even as a check; comparing them to the
+  writer's (in the form's uv) would need the form-to-kernel uv map per kind.
+- Rebuilding blend, revolution and ball-patch kinds from `stored` (Q13).
+- `Saved::check` against the pin's `native::check` and this validate against the pin's
+  `Brep::validate` have no difftest (a pin build); the one-defect fixtures are the net.
