@@ -25,6 +25,7 @@
 // Comparisons written `!(x >= limit)` are meant to refuse a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+pub mod corners;
 mod cut;
 mod error;
 pub mod gusset;
