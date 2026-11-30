@@ -10,7 +10,7 @@ least twice and alternated between options. Trust: MEASURED unless marked; ranki
 
 | Rank | Change | Saves | Cost and risk | State |
 |---|---|---|---|---|
-| 1 | Shard the `scx-boolean` algebra laws by case range (XT2's pattern) | gate test wall about 520 s to about 150-200 s (INFERRED) | one file, test names change | proposed |
+| 1 | Shard the `scx-boolean` algebra laws by case range (XT2's pattern) | gate test wall about 520 s to about 150-200 s (INFERRED; corrected in §7: at best the longest case, 397 s) | one file, test names change | **built** (XT6) |
 | 2 | Link with mold when installed, else the default | half the CPU of every relink (wide edit 144 to 69 CPU s); no wall change under load | two small files, falls back by itself | **built** |
 | 3 | Gate selection by reverse dependencies; docs-only changes skip tests | 19% of merges skip `scx-boolean` (about 500 s each, 95 s per gate on average); 5% skip all tests | xtask code; a missed edge means a missed failure | proposed |
 | 4 | One integration-test binary per crate | CPU of a crate-local edit down about 7x; wall a little | 216 files moved; conflicts with every open branch | later, crate by crate |
@@ -134,3 +134,17 @@ after the algebra laws are sharded (otherwise every non-skipped gate still waits
 
 Profiles (codegen units, debug info, opt levels) were set by XT3 and are left alone.
 `split-debuginfo` has no effect with line tables only on Linux; not measured further.
+
+## 7. XT6 as built (11-30)
+
+Item 1 is built as strided parts (`docs/02-testing.md` 8.4), with the case set and verdicts
+unchanged. Before and after, the same two distributivity cases fail on the base (`torus/sphere/turned`
+`Defect(Build)` and `sphere/cyl/cone` `Defect(LooseSection)`), so they are not from this change; main has since listed both in `KNOWN` (`nurbsreach`, BO23c).
+
+The estimate in §5 was wrong. Its 2368 s of `scx-boolean` test time summed wall times of tests
+that each run eight threads. Measured alone on the 32-core box, the algebra binary takes 14,714
+user CPU s (wall 1013 s), and its cases take about 11,300 s on their own threads. A case is
+the unit of work, and 67 of 1,171 cases exceed 60 s, the longest 397 s. With parts, the binary's
+wall is 566 s at the same CPU (14,232 s) and the longest test 526 s against 1013 s. A gate stage
+below about 400 s needs cheaper cases, not more splitting.
+

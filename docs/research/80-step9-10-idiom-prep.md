@@ -2093,6 +2093,117 @@ Open questions:
 2. A Gⁿ section on a NURBS support (the feet's series over a knot span's polynomial in two variables) stays `NoSeries`.
 3. The 1e-9 floor could come down with a finer grid, at the price of fewer shared integrals.
 
+## BL7a as built (11-30)
+
+BL7a finds where each rail of a traced run leaves its face, on analytic supports and analytic faces across. It adds `scx-blend`'s `leave` module and builds on BL6's `trace`. NURBS and procedural supports or faces across are BL7n's: they are refused with a cause that names that row.
+
+**API** (all reads of `&Brep`):
+
+- `scx_blend::leaves(&Brep, &Run, &mut Budget, &Stop) -> Result<Vec<Leave>, TraceError>`. It gives one `Leave` per rail end that BL6 ended at `TraceEnd::Boundary`, in rail order and then start before end. A rail end at `Join` or `RunsOut` gives none.
+- Each `Leave` holds:
+  - `rail()`, `end()`;
+  - `t()`, the spine window that holds the one crossing;
+  - `point()`, the rail's certified point there, and `bound()`, its certified distance to the exact crossing;
+  - `edge()`, the boundary edge crossed; `at()` and `on_edge()`, the edge's nearest point; `gap()`, the distance to it;
+  - `onto()`, the face across (the face the section meets at the rail's end, and the one an overflow rolls onto);
+  - `vertex()`, the edge's end vertex where the crossing is within the bound of one.
+- `TraceError` gains three causes, all `Unsupported`:
+  - `NeedsGeneral { face }` (`trace_needs_general`): the support or the face across is NURBS or procedural, row BL7n's;
+  - `NoCrossing { edge, face }` (`trace_no_crossing`): no boundary edge is certified in the window;
+  - `Grazing { edge, boundary }` (`trace_grazing`): the rail is tangent to the surface across, so the root is not simple.
+- `scx-ssi`: `general::Implicit` is now public, with `of`, `shift` and `reach`, and two new reads over a box in space: `value` (the form `f_used`) and `grad` (its gradient, `Mᵀ ∇f0`). The private `gradient` reuses the same local-coordinate helpers and does the same arithmetic.
+- `scx-surface`: `Blend::rail_sweep(a, b, sub) -> Option<[RailSweep; 2]>` encloses each rail's `(u, v)` and their derivatives in `t` over a sub-window of a span. It is `rail_cells`' box (the Hermite middle, the sweep radius, `station::over_box`) followed by the feet's first two Taylor coefficients.
+
+**How a crossing is certified.** `g(t) = f_N(x_j(t))`, where `f_N` is the implicit form of the surface across a candidate edge and `x_j(t)` is rail `j`'s exact foot.
+
+1. **Candidates.** Every edge of the face's loops except the traced edge, seams and collapsed edges.
+2. **Window.** It starts from BL6's bracket. The inside end is widened back by the bracket's width, doubling up to 6 times, until some candidate's `g` has proved signs that differ at the two ends. The outside end widens outwards too, while a sign there is unproved (decision 5).
+3. **Root.** `g'(T)` is enclosed over the window from `rail_sweep` and `Patch::jet1` and `Implicit::grad`.
+   - While `0 ∈ g'(T)`, the window is halved by the sign at its middle, at most 24 times. If that fails, the cause is `Grazing`.
+   - Otherwise interval Newton `N(T) = m − g(m)/g'(T)` narrows `T`, at most 40 steps. Each `g(m)` is evaluated over the certified station's proved uv box at `m`, widened by `|∇f|·shift(reach)` so that it holds the exact surface's root too.
+4. **Boundary.** The point is inverted onto the edge's curve inside its interval. It is accepted when the foot is inside and `gap ≤ bound + accuracy`, or outside the interval but near an edge end. Otherwise the candidate's surface is crossed away from this edge, and the candidate is passed over.
+5. **First.** Of the accepted candidates, the first along the march is taken.
+
+**Decisions.** Each was decided by analysis followed by an adversarial pass.
+
+1. **`leaves` is its own function, not a field of `Trace`.**
+   - For: BL6's trace stays usable on a body that has NURBS faces next to its supports. Only callers that need `Leave` records (BL8a's plan, BL16's overflow) pay for them. The trace's signature and tests are unchanged.
+   - Against: 80 §3.6 sketches `Trace.leaves`, so `plan_overflow` must call `leaves` itself, and a caller could pair a run with the wrong body. That costs one call in the plan. The run comes from the same `&Brep`, and a wrong body fails as `NoCrossing` or `RegionUnproved`; it does not return a wrong point.
+2. **"Where the section meets neighbours" is the `Leave`'s `onto`.** At the root, the section's end lies on the face across, so the section meets that face there, and only there along this rail's end.
+   - For: this is the record BL16's overflow needs: which face, at which spine parameter, at which point. One record answers both halves of the row.
+   - Against: a section that cuts through a neighbour's interior while both rails stay on their faces (a ball wider than a groove's far wall) is not a rail leaving its face, so no `Leave` sees it. That is the blend surface against a face, the general intersection that BL9 and BL16 run. It is open question 1.
+3. **A crossing is certified by a proved sign change together with `0 ∉ g'(T)`.** Together they prove exactly one root in the window. Newton only narrows the window. It is never the proof.
+   - For: no tolerance enters the proof. It is the pin's interval rule (`fillet_intersector`'s clipped step that lands on the boundary) without its retry ladder. A second root in the window cannot pass, because `g'` would then have to vanish (the wr503 lesson, kept as a proof, not as a landing distance).
+   - Against: a rail that meets the neighbour tangentially (a fillet whose rail grazes a cylinder) is refused as `Grazing` and not solved. That is the right answer at this row. A double root needs the higher-order test that BL9 owns.
+4. **"Through `scx-ssi`" means `scx-ssi`'s implicit forms, not `scx_ssi::intersect`.** The plan's row says "through `scx-ssi`'s built analytic pairs".
+   - For: the question is where one curve (the rail) crosses a surface, not where two surfaces meet. Intersecting the blend's support with the neighbour, then matching that curve against the rail, would be a second root-find on top of the first, and it would need the blend surface, which is BL3's spline, not a pair. `Implicit` is the analytic kinds' form that `scx-ssi`'s field path already proves (`shift`, the 73 §4.5 bound), so the certified sign comes from the same proof.
+   - Against: `Implicit` was crate-private. Making it public widens `scx-ssi`'s API by one type and five methods. It is a read-only value type with no setters. The existing field path is unchanged (the shared helpers do the same arithmetic, and difftest `t_ssi` still passes).
+5. **The outside end of the window widens too, while a sign there is unproved.**
+   - Why: on a block edge, the end face is square to the spine, and the rail meets it exactly at the spine's end. BL6's outside parameter is then `-2.8e-17`, and the foot's proved box straddles the plane, so no candidate had a proved sign there. The first build refused the block and the arc profile as `NoCrossing`.
+   - For: the outside end is BL6's "proved off the face", which is a region test, not a sign of `f_N`. Moving out by the same doubling restores a proved sign. The certificate (decision 3) still decides the root.
+   - Against: station solves past the spine's end. The spine curves are analytic and evaluate there, and the reach is at most 64 times the bracket's width (6e-6 here).
+6. **Errors stay in `TraceError`; there is no new `LeaveError`.**
+   - For: a `leaves` failure is either a station or knot failure the trace already names (`Station`, `Rail`), or one of three new causes about the same run. Callers (BL8a) match one enum. The stable names follow the `trace_*` prefix.
+   - Against: `TraceError` grows to 21 variants, and a trace caller sees variants that `trace` never returns. The docs of each name the function that returns it.
+
+**Tests** (`scx-blend/tests/leave.rs`, 10; one in `scx-ssi`):
+- **plane:**
+  - `a_block_edge_leaves_onto_its_end_faces`: the cap rail leaves at `(0|10, 1, 10)` and the wall rail at `(0|10, 0, 9)`, with no vertex;
+  - `a_slanted_end_face_is_left_at_the_lean`: the cap rail leaves half a radius in.
+- **cylinder:**
+  - `an_arc_in_the_profile_is_a_cylinder_left_on_its_circle`: `x = 8 + √7`;
+  - `a_round_bar_is_left_on_its_cylinder`: a block cut by a bar, `(x − 5)² + 16 = 36`.
+- **cone:** `a_cone_is_left_where_its_radius_meets_the_rail`.
+- **sphere:** `a_sphere_is_left_on_the_nearer_root_at_each_end`. Each rail's line crosses the ball twice, and each end takes its own root.
+- **torus:** `a_torus_is_left_on_its_outer_tube`.
+- **cylinder support:** `a_cylinder_support_leaves_on_its_planes`, the rim of a bar through a block leaving on the walls `y = 0` and `x = 10`.
+- **no crossing:** `a_closed_rim_leaves_nowhere`.
+- **refusal:** `a_nurbs_face_across_is_row_bl7n`. The end face is rewritten as its NURBS image, and the refusal names that face and BL7n.
+- **What every closed form checks:**
+  - the point lies within its certified bound of the truth (each bound at most 1e-4; measured 1.5e-13 to 7.1e-13);
+  - the edge foot lies within the bound plus the edge accuracy;
+  - the window is at most 1e-6 wide;
+  - each rail leaves at both of its truths.
+- **`scx-ssi`:** `general::tests::field::the_value_and_gradient_over_a_box_hold_the_point_forms`.
+  - At a surface point of every kind (tilted, both senses), the value is a rounding off zero.
+  - Over a box about the point, the value holds every corner's value, and the gradient holds a central difference.
+
+**Added work.**
+
+- **For existing callers: none.**
+  - `trace` is unchanged.
+  - `rail_sweep` is new and reached only from `leaves`.
+  - `Implicit::gradient` (the field path) does the same operations through the shared helpers.
+- **The new work.** Counted with a throwaway test (not committed), one `leaves` call after one trace, release build, averaged over 200 runs. The trace's count is shown for scale. Budget units are those of `leaves`' docs: a station, knot or inversion is 1, a sweep is 2.
+
+| case (4 leaves each) | trace units | trace time | `leaves` units | `leaves` time | worst bound |
+|---|---|---|---|---|---|
+| block | 114 | 4.6 ms | 46 | 2.3 ms | 1.9e-13 |
+| slanted prism | 171 | 7.2 ms | 42 | 2.1 ms | 1.6e-13 |
+| bar (cylinder across) | 168 | 7.6 ms | 80 | 4.1 ms | 3.8e-13 |
+| cone across | 170 | 8.0 ms | 80 | 4.1 ms | 4.9e-13 |
+| sphere across | 116 | 5.3 ms | 80 | 4.1 ms | 3.3e-13 |
+| torus across | 176 | 350 ms | 140 | 37 ms | 7.1e-13 |
+
+  Each leave costs 10 to 35 units, mostly certified stations: Newton's steps, plus the window's widening when the inside end is only near the face. The torus's time per unit is its station solve, the same cost that makes its trace 350 ms. That is BL6's cost, not this row's.
+
+**Pin tests.**
+- **Ported (3 of 31 `fillet_intersector` rows, now P in 81's inventory):**
+  - `next_point_uses_the_step_size_step_solve_returns`: a clipped step lands exactly on the boundary. Ported as the block's leaves on the edge.
+  - `wr503_next_point_rejects_unclipped_short_step`: a landing on another root is refused. Ported as the sphere's nearer root at each end.
+  - `next_point_needs_a_crossing`: ported as the closed rim.
+- **Not ported (28 rows, still N):**
+  - the skin-bound and span-accuracy rows belong to the fillet surface's certification (BL3/BL3b and BL8b);
+  - the plumbing rows (construction, flags, solver delegation, flush lists) have no counterpart;
+  - `next_point_aliased_non_crossing_is_no_point` tests aliasing two point handles, which `&Run` reads cannot express.
+
+**Open questions.**
+1. A section that cuts a neighbour while both rails stay on their faces (decision 2) is not a `Leave`. BL9/BL16's blend-against-face intersection must cover it. Should BL8a's plan ask for it explicitly?
+2. BL6's `RunsOut` still carries no cause (BL6 Q1). `leaves` skips it. An undecided boundary that ran to the reach is not examined.
+3. A `Grazing` rail (a tangent crossing) is refused. A double-root test (`g = g' = 0` with `g''` signed) could certify it if BL8a's plan meets one in practice.
+
+Checks: fmt; clippy on `scx-blend`, `scx-ssi` and `scx-surface` (all targets, `-D warnings`), before and after the merge; scx-blend's tests, scx-ssi's field tests and scx-surface's blend tests; difftest `t_ssi` and `t_surface`.
+
 ## BL21 as measured (11-30)
 
 BL21 re-ran the 31 G2 cases through SolidCraft with the current exporter, and the 25 `blend.*`

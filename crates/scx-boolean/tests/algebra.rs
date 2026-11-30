@@ -498,7 +498,7 @@ fn run_cause(cause: &'static str) {
         .flat_map(|cases| cases())
         .filter(|c| known_cause(c) == Some(cause))
         .collect();
-    sweep_all(cause, &cases);
+    sweep_all(cause, &cases, "");
 }
 
 struct Case {
@@ -526,11 +526,90 @@ fn sweep(law: &str, cases: Vec<Case>) {
         .into_iter()
         .filter(|c| known_cause(c).is_none())
         .collect();
-    sweep_all(law, &cases);
+    let (cases, note) = match sample_size() {
+        None => (cases, String::new()),
+        Some(per) => {
+            let total = cases.len();
+            let cases = sample_of(cases, per);
+            let note = format!(" [SAMPLE {} of {total} cases]", cases.len());
+            (cases, note)
+        }
+    };
+    sweep_all(law, &cases, &note);
 }
 
-/// [`sweep`] over exactly `cases`.
-fn sweep_all(law: &str, cases: &[Case]) {
+/// The sample size from `SCX_ALGEBRA_SAMPLE` (XT7): unset runs the full sweep; `1` or `2` runs that
+/// many cases of every (law, shape family) the law has. Any other value is an error, so a
+/// misspelt setting cannot quietly run the full sweep or nothing.
+fn sample_size() -> Option<usize> {
+    let v = std::env::var("SCX_ALGEBRA_SAMPLE").ok()?;
+    match v.trim().parse::<usize>() {
+        Ok(n @ 1..=2) => Some(n),
+        _ => panic!("SCX_ALGEBRA_SAMPLE must be 1 or 2 (or unset), got {v:?}"),
+    }
+}
+
+/// The pool pieces by name: `(name, solid kind, rank)`. The kind is what a family is made of
+/// (the boxes with flush and abut, their contact variants, are one kind; so are the quadrics
+/// cylinder, cone and sphere with sphereOnFace; turned and torus, the NURBS-bound solid, stand
+/// alone). The rank is the cost, from a one-off timing of a sample (cone, sphere and torus
+/// operands made the slowest cases): the cheapest case of a family is the lowest total rank.
+const PIECES: &[(&str, &str, u32)] = &[
+    ("boxA", "box", 0),
+    ("boxB", "box", 0),
+    ("boxC", "box", 0),
+    ("flush", "box", 0),
+    ("abut", "box", 0),
+    ("turned", "turned", 1),
+    ("cyl", "quadric", 1),
+    ("sphere", "quadric", 2),
+    ("sphereOnFace", "quadric", 2),
+    ("cone", "quadric", 3),
+    ("torus", "torus", 3),
+];
+
+/// A case's family and its rank: its law, the leading word of its label when the label is
+/// `<word> a/b/..` (rigid-motion, determinism), and the set of solid kinds of the operands. A
+/// label that is no list of pool names (the collar cases) is its own family.
+fn family(c: &Case) -> ((&'static str, String), u32) {
+    let (head, names) = c.label.rsplit_once(' ').unwrap_or(("", &c.label));
+    let pieces: Option<Vec<&(&str, &str, u32)>> = names
+        .split('/')
+        .map(|n| PIECES.iter().find(|p| p.0 == n))
+        .collect();
+    match pieces {
+        Some(ps) => {
+            let kinds: std::collections::BTreeSet<&str> = ps.iter().map(|p| p.1).collect();
+            let key = format!("{head} {}", kinds.into_iter().collect::<Vec<_>>().join("+"));
+            ((c.law, key), ps.iter().map(|p| p.2).sum())
+        }
+        None => ((c.law, c.label.clone()), 0),
+    }
+}
+
+/// The `per` cheapest cases (by rank, then list order) of each family (see [`family`]), in
+/// list order.
+fn sample_of(cases: Vec<Case>, per: usize) -> Vec<Case> {
+    let mut by = BTreeMap::<(&'static str, String), Vec<(u32, usize)>>::new();
+    for (k, c) in cases.iter().enumerate() {
+        let (key, rank) = family(c);
+        by.entry(key).or_default().push((rank, k));
+    }
+    let mut keep = std::collections::BTreeSet::new();
+    for mut v in by.into_values() {
+        v.sort_unstable();
+        keep.extend(v.into_iter().take(per).map(|(_, k)| k));
+    }
+    cases
+        .into_iter()
+        .enumerate()
+        .filter(|(k, _)| keep.contains(k))
+        .map(|(_, c)| c)
+        .collect()
+}
+
+/// [`sweep`] over exactly `cases`; `note` is appended to the coverage line.
+fn sweep_all(law: &str, cases: &[Case], note: &str) {
     let next = Mutex::new(0usize);
     let out: Mutex<Vec<(usize, Verdict)>> = Mutex::new(Vec::new());
     let threads = std::thread::available_parallelism()
@@ -564,7 +643,7 @@ fn sweep_all(law: &str, cases: &[Case]) {
         }
     }
     println!(
-        "coverage {law}: {pass} asserted, {} unsupported {skips:?}, {} failed",
+        "coverage {law}: {pass} asserted, {} unsupported {skips:?}, {} failed{note}",
         skips.values().sum::<usize>(),
         fails.len()
     );
@@ -574,6 +653,63 @@ fn sweep_all(law: &str, cases: &[Case]) {
         fails.len(),
         fails.join("\n")
     );
+}
+
+/// [`sweep`] over shard `part` of `parts`: every `parts`-th case from `part` (known failures
+/// excepted), so the shards of a law together run its whole list once, each case in one shard.
+fn sweep_part(law: &str, cases: Vec<Case>, part: usize, parts: usize) {
+    let (cases, note) = if let Some(per) = sample_size() {
+        // The sample is chosen from the whole law, then dealt out to the shards in turn.
+        let all: Vec<Case> = cases
+            .into_iter()
+            .filter(|c| known_cause(c).is_none())
+            .collect();
+        let total = all.len();
+        let sample = sample_of(all, per);
+        let note = format!(" [SAMPLE {} of the law's {total} cases]", sample.len());
+        let mine = sample
+            .into_iter()
+            .enumerate()
+            .filter(|&(k, _)| k % parts == part)
+            .map(|(_, c)| c)
+            .collect::<Vec<_>>();
+        (mine, note)
+    } else {
+        let mine = cases
+            .into_iter()
+            .enumerate()
+            .filter(|&(k, ref c)| k % parts == part && known_cause(c).is_none())
+            .map(|(_, c)| c)
+            .collect::<Vec<_>>();
+        (mine, String::new())
+    };
+    sweep_all(&format!("{law} {part}/{parts}"), &cases, &note);
+}
+
+/// A law too long for one test (XT6): a module of tests `part_0` .. that each sweep every
+/// `parts`-th case, so the runner spreads the law over its pool. The parts must be listed
+/// `0 ..` in order; the module's `PARTS` is their count.
+macro_rules! shards {
+    ($name:ident, $law:literal, $cases:ident, [$($k:literal => $part:ident),+ $(,)?]) => {
+        mod $name {
+            use super::{$cases, sweep_part};
+            const PARTS: usize = [$($k),+].len();
+            const _: () = {
+                let ks = [$($k),+];
+                let mut i = 0;
+                while i < PARTS {
+                    assert!(ks[i] == i, "parts must be listed 0, 1, .. in order");
+                    i += 1;
+                }
+            };
+            $(
+                #[test]
+                fn $part() {
+                    sweep_part($law, $cases(), $k, PARTS);
+                }
+            )+
+        }
+    };
 }
 
 fn pairs(n: usize) -> Vec<(usize, usize)> {
@@ -667,10 +803,17 @@ fn cases_commutativity_of_union() -> Vec<Case> {
     })
 }
 
-#[test]
-fn commutativity_of_union() {
-    sweep("commutativity-union", cases_commutativity_of_union());
-}
+shards!(
+    commutativity_of_union,
+    "commutativity-union",
+    cases_commutativity_of_union,
+    [
+        0 => part_0,
+        1 => part_1,
+        2 => part_2,
+        3 => part_3,
+    ]
+);
 
 fn cases_commutativity_of_intersection() -> Vec<Case> {
     pair_law("commutativity-intersection", false, |a, b| {
@@ -678,13 +821,18 @@ fn cases_commutativity_of_intersection() -> Vec<Case> {
     })
 }
 
-#[test]
-fn commutativity_of_intersection() {
-    sweep(
-        "commutativity-intersection",
-        cases_commutativity_of_intersection(),
-    );
-}
+shards!(
+    commutativity_of_intersection,
+    "commutativity-intersection",
+    cases_commutativity_of_intersection,
+    [
+        0 => part_0,
+        1 => part_1,
+        2 => part_2,
+        3 => part_3,
+        4 => part_4,
+    ]
+);
 
 fn cases_idempotence_of_union_and_intersection() -> Vec<Case> {
     let (pool, _) = pool();
@@ -821,13 +969,25 @@ fn cases_partition_and_inclusion_exclusion_in_volume() -> Vec<Case> {
     cases
 }
 
-#[test]
-fn partition_and_inclusion_exclusion_in_volume() {
-    sweep(
-        "volume-relations",
-        cases_partition_and_inclusion_exclusion_in_volume(),
-    );
-}
+shards!(
+    partition_and_inclusion_exclusion_in_volume,
+    "volume-relations",
+    cases_partition_and_inclusion_exclusion_in_volume,
+    [
+        0 => part_0,
+        1 => part_1,
+        2 => part_2,
+        3 => part_3,
+        4 => part_4,
+        5 => part_5,
+        6 => part_6,
+        7 => part_7,
+        8 => part_8,
+        9 => part_9,
+        10 => part_10,
+        11 => part_11,
+    ]
+);
 
 /// A box about every pool member: a body to take complements in.
 fn with_box(mut parts: Vec<Part>) -> (Vec<Part>, usize) {
@@ -867,10 +1027,18 @@ fn cases_de_morgan_in_a_box() -> Vec<Case> {
     cases
 }
 
-#[test]
-fn de_morgan_in_a_box() {
-    sweep("de-morgan", cases_de_morgan_in_a_box());
-}
+shards!(
+    de_morgan_in_a_box,
+    "de-morgan",
+    cases_de_morgan_in_a_box,
+    [
+        0 => part_0,
+        1 => part_1,
+        2 => part_2,
+        3 => part_3,
+        4 => part_4,
+    ]
+);
 
 fn cases_associativity_of_union() -> Vec<Case> {
     triple_law(
@@ -880,10 +1048,17 @@ fn cases_associativity_of_union() -> Vec<Case> {
     )
 }
 
-#[test]
-fn associativity_of_union() {
-    sweep("associativity-union", cases_associativity_of_union());
-}
+shards!(
+    associativity_of_union,
+    "associativity-union",
+    cases_associativity_of_union,
+    [
+        0 => part_0,
+        1 => part_1,
+        2 => part_2,
+        3 => part_3,
+    ]
+);
 
 fn cases_associativity_of_intersection() -> Vec<Case> {
     triple_law(
@@ -893,13 +1068,22 @@ fn cases_associativity_of_intersection() -> Vec<Case> {
     )
 }
 
-#[test]
-fn associativity_of_intersection() {
-    sweep(
-        "associativity-intersection",
-        cases_associativity_of_intersection(),
-    );
-}
+shards!(
+    associativity_of_intersection,
+    "associativity-intersection",
+    cases_associativity_of_intersection,
+    [
+        0 => part_0,
+        1 => part_1,
+        2 => part_2,
+        3 => part_3,
+        4 => part_4,
+        5 => part_5,
+        6 => part_6,
+        7 => part_7,
+        8 => part_8,
+    ]
+);
 
 fn cases_distributivity_of_intersection_over_union() -> Vec<Case> {
     triple_law(
@@ -909,13 +1093,19 @@ fn cases_distributivity_of_intersection_over_union() -> Vec<Case> {
     )
 }
 
-#[test]
-fn distributivity_of_intersection_over_union() {
-    sweep(
-        "distributivity",
-        cases_distributivity_of_intersection_over_union(),
-    );
-}
+shards!(
+    distributivity_of_intersection_over_union,
+    "distributivity",
+    cases_distributivity_of_intersection_over_union,
+    [
+        0 => part_0,
+        1 => part_1,
+        2 => part_2,
+        3 => part_3,
+        4 => part_4,
+        5 => part_5,
+    ]
+);
 
 // ---------------------------------------------------------------------------------------
 // Coaxial collars (the radial order at a shared circular edge, R2; solidcraft#20408)
@@ -1133,10 +1323,18 @@ fn cases_rigid_motion() -> Vec<Case> {
     cases
 }
 
-#[test]
-fn rigid_motion() {
-    sweep("rigid-motion", cases_rigid_motion());
-}
+shards!(
+    rigid_motion,
+    "rigid-motion",
+    cases_rigid_motion,
+    [
+        0 => part_0,
+        1 => part_1,
+        2 => part_2,
+        3 => part_3,
+        4 => part_4,
+    ]
+);
 
 fn cases_determinism_of_encodings() -> Vec<Case> {
     let (pool, _) = pool();
@@ -1172,10 +1370,15 @@ fn cases_determinism_of_encodings() -> Vec<Case> {
     cases
 }
 
-#[test]
-fn determinism_of_encodings() {
-    sweep("determinism", cases_determinism_of_encodings());
-}
+shards!(
+    determinism_of_encodings,
+    "determinism",
+    cases_determinism_of_encodings,
+    [
+        0 => part_0,
+        1 => part_1,
+    ]
+);
 
 // ---------------------------------------------------------------------------------------
 // Known failures, for BO10b

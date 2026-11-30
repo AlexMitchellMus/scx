@@ -103,6 +103,31 @@ pub enum TraceError {
         /// The cause.
         cause: BlendError,
     },
+    /// A rail's support or the face across its boundary is a NURBS or procedural surface
+    /// (or its boundary curve has no inversion): where such a rail leaves its face is the
+    /// general intersector's, row `BL7n`, not built yet. Returned by [`crate::leaves`].
+    NeedsGeneral {
+        /// The face.
+        face: FaceId,
+    },
+    /// A rail ends on its face's boundary, but no boundary edge of the face is certified to
+    /// cross it there (no sign change of a neighbour's form across the exit, or none whose
+    /// crossing lies on its edge). Returned by [`crate::leaves`].
+    NoCrossing {
+        /// The traced edge.
+        edge: EdgeId,
+        /// The rail's face.
+        face: FaceId,
+    },
+    /// A rail grazes a boundary edge: the neighbour's form along the rail has a derivative
+    /// that is not proved away from zero over the exit, so the root is not certified.
+    /// Returned by [`crate::leaves`].
+    Grazing {
+        /// The traced edge.
+        edge: EdgeId,
+        /// The boundary edge.
+        boundary: EdgeId,
+    },
     /// The budget ran out.
     Exhausted(Exhausted),
     /// The caller stopped the trace.
@@ -129,7 +154,10 @@ impl TraceError {
             | Self::NoFoot { .. }
             | Self::RegionUnproved { .. }
             | Self::Station { .. }
-            | Self::Rail { .. } => ErrorKind::Unsupported,
+            | Self::Rail { .. }
+            | Self::NeedsGeneral { .. }
+            | Self::NoCrossing { .. }
+            | Self::Grazing { .. } => ErrorKind::Unsupported,
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
         }
@@ -155,6 +183,9 @@ impl TraceError {
             Self::Station { .. } => "trace_station",
             Self::Rail { .. } => "trace_rail",
             Self::Blend { .. } => "trace_blend",
+            Self::NeedsGeneral { .. } => "trace_needs_general",
+            Self::NoCrossing { .. } => "trace_no_crossing",
+            Self::Grazing { .. } => "trace_grazing",
             Self::Exhausted(_) => "trace_exhausted",
             Self::Stopped => "trace_stopped",
         }
@@ -194,6 +225,19 @@ impl fmt::Display for TraceError {
             Self::Station { edge, cause } => write!(f, "along edge {edge:?}: {cause}"),
             Self::Rail { edge, cause } => write!(f, "along edge {edge:?}: {cause}"),
             Self::Blend { cause } => write!(f, "{cause}"),
+            Self::NeedsGeneral { face } => write!(
+                f,
+                "face {face:?} or its boundary is NURBS or procedural: row BL7n's intersector"
+            ),
+            Self::NoCrossing { edge, face } => write!(
+                f,
+                "no boundary edge of face {face:?} is certified where the rail along edge \
+                 {edge:?} leaves it"
+            ),
+            Self::Grazing { edge, boundary } => write!(
+                f,
+                "the rail along edge {edge:?} grazes boundary edge {boundary:?}"
+            ),
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "the trace was stopped"),
         }
