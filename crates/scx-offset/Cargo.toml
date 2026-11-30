@@ -32,6 +32,8 @@ scx-boolean = { path = "../scx-boolean" }
 scx-make = { path = "../scx-make" }
 scx-mass = { path = "../scx-mass" }
 scx-record = { path = "../scx-record" }
+# The result relations (research 74 MR1).
+scx-testkit = { path = "../scx-testkit", features = ["relations"] }
 
 [lints]
 workspace = true

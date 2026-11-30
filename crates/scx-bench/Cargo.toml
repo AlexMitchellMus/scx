@@ -52,7 +52,8 @@ sha2 = { version = "0.10.9", default-features = false }
 scx-stitch = { path = "../scx-stitch" }
 scx-hlr = { path = "../scx-hlr" }
 # The recipes of the step-4 slice (T12): the parts and Boolean steps both sides build.
-scx-testkit = { path = "../scx-testkit" }
+# `relations` for bbench --variants (research 74 MR1).
+scx-testkit = { path = "../scx-testkit", features = ["relations"] }
 
 # One bench target per library crate: `cargo bench -p scx-bench --bench num`.
 [[bench]]
