@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! The 2-D solve's truths (research 79 §6 and §32, SK3a): closed-form triangles and circle
+//! The 2-D solve's truths (research 79 §6 and §33, SK3a): closed-form triangles and circle
 //! points, rigid-motion invariance, the same bits twice, inconsistent distances reported with
 //! their rows at the least-squares point, and the budget and stop ending the solve cleanly.
 #![allow(

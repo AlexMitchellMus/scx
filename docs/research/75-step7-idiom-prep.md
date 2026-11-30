@@ -8716,3 +8716,129 @@ the answer.
   also open. `algebra.rs::known_loosespan` (BO10b, the torus against a moved box) is a
   different `LooseSpan`, on a torus edge, and is unchanged by this work: it still gives 4
   `Defect(LooseSpan)` rows.
+
+### 13.89 MK8 as built (11-30): `sweep_solid` by a covering of prisms
+
+`scx_make::sweep_solid(body, &Motion::Translate(v), cx) -> Result<Swept, SweepSolidError>`
+(`crates/scx-make/src/sweep_solid.rs`). It returns the solid that `body` fills as it moves by `t v` for `t` in
+`[0, 1]`, which is the Minkowski sum `B + [0, v]`. `Swept { body, route, pieces }` names the covering used
+(`Route::Planar` or `Route::Quadric`) and how many solids were united with the body. It adds the edges make → hlr
+(`sweep_rim`, HL5) and make → boolean (`section` and `boolean_all`, BO12). Translation is built. Rotation and screw
+motions are Open (below).
+
+Sources:
+- The pin's `sweep_whole` (topology_sweep/engine.rs:1171), as the reference. It takes the silhouette along the
+  start tangent, copies the faces, sweeps the silhouette edges into faces and runs the piecewise merge.
+- HL5 (74 §47) for the faces' leans.
+- The sweep-envelope work of Blackmore, Leu and Wang: the boundary of a swept volume lies in the sweep of the body's
+  boundary.
+- The Cauchy/Cavalieri shadow formula for a convex body plus a segment, `V + |v| A(shadow)`, used as the truth.
+- The classical diametral-plane property of quadrics: the midpoints of parallel chords lie in one plane.
+- The 81 §34 bug list and BO-defects (§13.88), so that Boolean failures could be told apart.
+
+**Construction.**
+- **Planar route.** This route applies when every face that the motion does not slide along itself is planar. The
+  result is `B` united with the oblique prism `f + [0, v]` of each leading face `f`.
+  - Soundness: take a point `b + t v` outside `B`. The segment from `b` last leaves `B` on a leading face, so the
+    point is in that face's prism. This holds for any polyhedron, convex or not.
+- **Quadric route.** This route applies when the other faces lie on one sphere, cylinder or cone. The result is the
+  union of:
+  - `B` and `B + v`;
+  - the prism of every planar face that is not along `v`;
+  - the prisms of `B`'s section by the quadric's diametral plane conjugate to `v`. That plane passes through the
+    centre, the apex or the axis, with normal `M v` for the quadric `(p - c)^T M (p - c) = k`.
+
+  Soundness: every chord of `B` along `v` either ends on a planar face or has both ends on the quadric, and then its
+  midpoint is in `B` on that plane. A point of the sum outside `B` and `B + v` is the crossing moved forward by less
+  than `v`.
+- **Building a prism.** The face's region is read in a frame whose `z` leans with `v`, using scx-boolean's planar
+  reader, which is crate-private there. It is extruded to the height `v · z` and sheared by
+  `p -> p + ((p - o)·z / h) w`, where `w = v - h z`, through `Draft::transform`. When `v` is normal to the face, no
+  shear is applied.
+
+**Decisions (proposed rulings).**
+- **A covering by exact prisms and a union, not the pin's swept silhouette edges and a merge.**
+  - For: every piece is an exact body from existing constructors (`extrude`, `transform`), and the union is BO12's.
+    Non-convex polyhedra need no silhouette curves on faces and no face splitting. A sphere's capsule comes out with
+    3 faces.
+  - Against: the Boolean does more work (one prism per leading face), and the coplanar contacts expose a Boolean
+    defect in tilted frames (Bugs). Curved bodies are limited to one quadric. Face lineage is not carried.
+  - Adversarial check, three probes:
+    1. A lens of two balls: chords run between two spheres and no single plane holds their midpoints. It is refused
+       (`Quadrics`), and the test `two_spheres_are_not_swept_yet` covers it.
+    2. A hollow shell of two concentric spheres has the same diametral plane but a different radius. It is refused,
+       because `same` compares the whole quadric, not the plane.
+    3. A concave quadric face, such as a bore, is accepted. That is sound: a line meets a cylinder or sphere at most
+       twice, so no chord of material has both ends on a concave face.
+- **A separate `SweepSolidError` rather than new `MakeError` variants**, as `BlendError` and `RuledError` do.
+  - For: it carries the HL5, Boolean, transform and finish causes typed, without touching every `MakeError` match.
+  - Against: one more error type to learn.
+- **`Swept` rather than `Done<NoItems>`.**
+  - For: `boolean_all`'s changes describe its final fold step only, against an intermediate body, so passing them on
+    would mislead.
+  - Against: the result has no lineage. That is Open, via `merge` and `select` (BO12) over the pieces, at 1.4 to 2.3
+    times the work (§13.64).
+- **Refuse an oblique prism of a face with a circular edge before any work (`ObliqueArc`).**
+  - For: its wall is an elliptic cylinder, which is a refit NURBS, and the Boolean refuses that operand anyway, but
+    only after 6.5 s (release) on the angled cylinder. The refusal now takes 0.02 ms.
+  - Against: it will need lifting when the Boolean takes NURBS faces.
+- **Trust HL5's `Along` only for a plane holding `v` or a cylinder along it.** Any other face it calls `Along`
+  counts as across the motion.
+  - For: HL5 judges a face that has no silhouette inside it at one rim point. In a union of two balls swept along
+    `z`, it called the second sphere's face `Along` (Bugs).
+  - Against: none found. These are the only surfaces a translation slides along themselves.
+
+**Measured** (release, nextest, 5 runs each, throwaway timer, removed). No existing path changed: the work is a new
+module, a dependency and re-exports, so the only added work is the function's own cost.
+
+| case | pieces | ms |
+|---|---|---|
+| box 2x3x4, along z | 1 | 0.68 |
+| box, generic `v` (3 leading faces) | 3 | 3.48 |
+| sphere r 3 (capsule) | 2 | 2.03 |
+| cylinder, across its axis | 2 | 4.27 |
+| cylinder, along its axis | 1 | 0.33 |
+| cylinder at an angle (refused `ObliqueArc`) | - | 0.02 |
+| frustum, along its axis | 3 | 1.43 |
+| frustum, across its axis | 2 | 289 |
+| U block, d = 2 | 2 | 1.66 |
+
+The frustum across its axis is slow because the diametral section's prism has walls tangent to the cone along a
+generator, which is the Boolean's tangent plane-cone contact.
+
+**Tests** (`crates/scx-make/tests/sweep_solid.rs`, 12, one ignored). Each volume is checked against a closed form,
+never pin output, and each result is checked as a `Solid`.
+- The box along 5 lines gives the Minkowski box `abc + |v_x|bc + |v_y|ac + |v_z|ab`. A tilted-frame version is
+  lenient about the Boolean defect, and its `*_whole` twin is ignored.
+- The sphere along 4 lines gives the capsule `4/3 pi r^3 + pi r^2 |v|`.
+- The cylinder along its axis gives `pi r^2 (h + d)`.
+- The cylinder across its axis gives its shadow `pi r^2 |cos g| + 2 r h sin g`, and at an angle it is refused.
+- The frustum along and across its axis, in the world frame and (lenient) tilted.
+- The U block along its opening gives `(7 + 5d) h` and `15 h`. It is not convex.
+- `two_tilted_blocks_sharing_a_face` records the Boolean defect with no sweep at all.
+- Refusals: still, tiny and non-finite motions, a torus, and two spheres.
+
+**Bugs found (not fixed here).**
+1. **Boolean, shared face in a tilted frame.**
+   - What: a union of two tilted blocks that share a face exactly gives `Defect(LooseSpan)` for 2x3x4 against
+     1x3x4, but works for 1.5x3x4. The same happens for the tilted box's and frustum's prisms (`LooseSpan`,
+     `LooseSection`). In the world frame everything works.
+   - It is none of 81 §34's open bugs 2, 3, 4, 5 and 7: those are sphere poles, a cylinder rim, a bore, a pointed
+     cone and a grazing arc. It remains on main after BO-defects.
+2. **HL5 lean.** A face whose silhouette pieces have their midpoints off the face is judged at its first rim's
+   midpoint. That point can lie on the silhouette, giving `Along`; for example, face 3 of two unioned r 2 balls
+   2.5 apart, along `z`. MK8 guards against it.
+3. **Boolean cost.** It takes 6.5 s to refuse a NURBS operand face that it could reject on sight.
+
+**Open.**
+- Rotation and screw motions: the brief's box along an arc. The Pappus truth for the box `[r1, r2] x [0, b] x [0, h]`
+  turned by `theta` about `z` is `V = b (r2 - r1) h + theta h (R^2 - r1^2) / 2`, with `R^2 = r2^2 + b^2`.
+  - Why it is not built: it needs HL5's rotational rim (74 §47 open question 1). A finite set of planar sections
+    does not cover a turn in general; a thin off-axis slab is a counterexample.
+- Curved faces on more than one quadric, on a torus or on NURBS.
+- Oblique prisms with circular edges, which wait for NURBS operands in the Boolean.
+- Merging coplanar faces in the result.
+- Lineage through `merge`/`select`.
+- A difftest entry: the pin's `sweep_whole` is private behind `TopologySweep`, and difftest has no sweep harness
+  yet.
+- Bugs 1 to 3 above.

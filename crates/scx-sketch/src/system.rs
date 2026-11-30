@@ -9,7 +9,7 @@
 //! A fixed variable takes its value from the start and is never moved.
 //!
 //! Every residual is a length (mm), and every variable a coordinate: the Jacobian is
-//! unitless, which the solve's damping relies on (research 79 §32).
+//! unitless, which the solve's damping relies on (research 79 §33).
 
 use core::fmt;
 

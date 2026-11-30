@@ -12,7 +12,7 @@
 //!   constraints leave free moves least). `μ` starts at `τ trace(JᵀJ)/n` with `τ = 1e-3`
 //!   and follows the gain ratio `ρ` of Madsen, Nielsen and Tingleff (2004, §3.2; Nielsen
 //!   1999): a step is taken when it lowers `F = ½|r|²`; then `μ ← μ max(⅓, 1 - (2ρ - 1)³)`,
-//!   else `μ ← μν`, `ν ← 2ν` (research 79 §32.2).
+//!   else `μ ← μν`, `ν ← 2ν` (research 79 §33.2).
 //! - **The end.** The solve stops when `F` is exactly zero, when `Jᵀr` is exactly zero, or
 //!   when a step no longer moves the variables beyond rounding (`|h| <= 2^-50 (|x| + s)`,
 //!   `s` the component's size). It then judges the residuals against the caller's
@@ -50,7 +50,7 @@ const TAU: f64 = 1e-3;
 /// them beyond rounding: about 8 units in the last place.
 const STEP_FLOOR: f64 = 1.0 / (1u64 << 50) as f64;
 /// A component with fewer unknowns than this is solved densely without working out a sparse
-/// structure (research 79 §32.4: on rigid lattices the dense solve is as fast at 70 unknowns
+/// structure (research 79 §33.4: on rigid lattices the dense solve is as fast at 70 unknowns
 /// and 1.6 times slower at 126).
 const SPARSE_MIN: usize = 96;
 /// The sparse factorisation is chosen when its multiply-adds, times this factor (its

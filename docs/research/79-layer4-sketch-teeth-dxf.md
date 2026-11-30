@@ -2089,11 +2089,36 @@ These are throwaway timers on an unloaded 20-core build host, release build, bes
 - The exact-bits contract of `FRAC_PI_2` (31.2.5).
 - `Ivl` operands with nonzero width never give `Degenerate`. A range whose box holds a degenerate configuration gives a whole or wide enclosure instead. This is sound, but SK3a's certificates must read wide as "not proved".
 
-## 32. SK3a as built (11-30)
+## 32. TE9 as built (11-30)
+
+TE9 adds `scx_teeth::gear`: external and internal spur gears from the one `InvoluteRack`, and the mesh of a pinion with either kind of wheel in closed form. Sources: textbook gear geometry as general knowledge (the involute function, the working pressure angle from the tooth thicknesses, the contact ratio from the line of action, `z_min = 2/sin^2 a`, the trochoid condition for internal pairs, in the form found in Litvin's *Gear Geometry and Applied Theory* and the usual gear handbooks); none of these texts was opened for this work, and every formula is checked by a construction in the plane or by certified gaps, not by the texts. The pin was not used (it has no gear mesh).
+
+API.
+- `InvoluteRack::spur(module, teeth)`: the ISO 53 profile A rack (20°, addendum 1, dedendum 1.25, tip round 0.38).
+- `InvoluteRack::internal() -> Result<InternalGear, TeethError>`: the internal gear cut by the same rack. Its tooth is the rack's space: `pitch/2 + 2 x m tan a - thinning` on the pitch circle; tips an addendum (plus shift) inside it, roots a dedendum (less shift) outside it, the root fillet the rack's tip round. It is built as a `HubSpaces`/`HubForm` (the hub already is an internal involute outline), so `outline()` gives the same `Outline` and `Piece`s and `turn(k)` places it. A positive shift thickens the internal gear's teeth and moves its tips toward the axis (texts differ on this sign; it is stated in the module docs).
+- `Wheel::{External(&RackCut), Internal(&InternalGear)}` and `mesh(pinion, wheel, centre_distance) -> Result<GearMesh, TeethError>`: working pressure angle and pitch radii, backlash on the pitch circle and normal to the flanks, path of contact on the line of action, base pitch, contact ratio.
+- `tight_centre_distance(pinion, wheel)`: the centre distance with no backlash, from `inv a_w = (z1 c1 ± z2 c2 ∓ π)/(z2 ± z1)` (`c` half the tooth, or for an internal gear half the space, as an angle on the base circle) through `inv_inverse`, the involute function inverted to the nearest double by bisection on the bit pattern.
+- Refusals (`TeethRefusal`): `BasePitchesDiffer`, `InternalNotLarger`, `TeethJam`, `NoTightCentre`, `NoContact`, `InvoluteInterference { of }`, `TipReachesFillet { of }`, `TipReachesRoot { of }`, `TrochoidInterference`, with `Member::{Pinion, Wheel}`; `Quantity::CentreDistance`.
+
+Decisions.
+- One rack for both kinds (Q4). For: the internal gear's tooth is exactly the rack's space read inside out, so one set of numbers, one shift and one thinning describe both members; the hub outline already existed. Against: an internal gear "cut by the rack" is a fiction (it is shaped by a pinion cutter), so a real shaper-cut ring's root differs from this one's; the fillet here is the rack's tip round on the hub, stated as such.
+- `JAM_SLACK = 64 ε` relative to `R1 + R2`. A standard pair at exactly `m (z1 + z2)/2` computes a backlash of a few roundings below zero. For: refusing it as `TeethJam` would refuse the textbook pair; the slack only accepts pairs whose backlash is zero to rounding, and the backlash is then reported as 0. Against: a pair jammed by less than 64 ε is accepted as touching; the certified gap check (`Pair`) is the place to see it.
+- Order of checks: argument ranges, then the members (same rack, ring larger), then the working angle, jam, contact, involute interference and tip on fillet (pinion, then wheel), tip on root, and last, for internal pairs, the trochoid. For: each later check assumes what the earlier ones proved (a working angle exists, the path is real), so the first refusal is the cause and is named. Against: a pair failing two ways reports only the first.
+- Trochoid interference by the textbook closed form `(z1/z2) θ1 + inv a_w - inv a_a2 >= θ2`, with `θ` the half angles where the tip circles cross. For: a closed form costs nothing and the boundary it gives agrees with certified gaps through a cycle (tested: refused pairs' parts meet or overlap as placed, the first accepted pair runs clear). Against: it is a tip-corner check; a tip round or a cutter-made tip is not modelled, so near the boundary it may refuse a pair a rounded tip would clear.
+- An internal pair jams farther out, not nearer in. The backlash of an internal pair falls as the centre distance grows (`dj/da_w = -2 a tan^2 a_w`), the opposite of an external pair; nearer in it loses contact (`NoContact` below `rb2 - rb1`). Tested both ways.
+- Finding: ISO 53 profile A's form circle (where the tip round meets the straight flank) is exactly where a standard external mate's tip meets the involute, but an internal mate of addendum 1 reaches deeper, so every standard ISO internal pair is refused as `TipReachesFillet { of: Pinion }` or `InvoluteInterference { of: Pinion }`. This is the theory, not a defect: internal pairs in practice use a shorter ring addendum or a pinion with a smaller tip round. The tests run internal pairs with a pinion of tip round 0.1 and a ring of addendum 0.8, and assert the ISO refusals by name.
+
+Truths tested (`tests/gear.rs`, 9 tests): base radius `r cos a` for both kinds at 14.5° to 30°; contact ratio equal to a construction of the line of action cut by the tip discs in the plane, for external and internal pairs, shifted and thinned; the tight centre distance has zero backlash and is the textbook one; backlash equals the thinning on the pitch circle, and moving the centre by `da` changes the normal backlash by `2 da sin a` (sign reversed for internal); undercut exactly below `z_min = 2/sin^2 a` for a sharp rack at several angles, and below `2 (h - x)/sin^2 a` for the ISO rack with its tip round; accepted external and internal pairs placed as `Pair`s run clear through a cycle with the certified least gap equal to half the normal backlash per side to the aim; a pinion of 30 in a ring of 32 to 37 is refused by `TrochoidInterference` and the 32 pair's parts meet as placed, a ring of 38 is accepted and the 40 pair runs clear; every other refusal by name; `inv_inverse` within rounding of the true inverse.
+
+Work (new code only; throwaway timers, the optimized dev profile on the 24-core build machine, means over 200,000 calls): `mesh` is a closed form of a few trigonometric calls, 165 ns for an external pair and 289 ns for an internal one (the trochoid check); `internal()` 135 ns; `tight_centre_distance` 1.4 µs and `inv_inverse` 1.8 µs (at most 64 halvings on the bit pattern, each an `inv`). For scale, cutting a 40-tooth `RackCut` costs 15.5 µs. Existing paths are unchanged: the only edit outside the new module makes `HubForm::base` crate-visible, which adds no work.
+
+Open. Profile shift for internal pairs is given by the sign convention above; a ring made by a pinion cutter (its own trochoid root and tip) is not modelled. Helical gears are left to `scx-features` sweeps.
+
+## 33. SK3a as built (11-30)
 
 The 2-D solve core in `scx-sketch` (`system`, `solve`, and a private `chol`). It still depends on `scx-num` only: the plan's edge `sketch → algo` is not needed, because nothing in the solve uses `scx-algo`. Rulings asked: the SK3a rows of §5 and §6, and §31.6's last Open item.
 
-### 32.1 What exists
+### 33.1 What exists
 
 - **`System`** holds variables (`var`, `fixed_var`, `point`, `fixed_point` give `Var` and `PointVar`) and constraints (`add(Constraint) -> Result<ConstraintId, SystemError>`). A fixed variable keeps its start value. `SystemError::{UnknownVar, BadDistance}` refuses a variable from another system and a negative or non-finite distance when the constraint is added, not during the solve.
 - **`Constraint`**: `Coincident`, `Distance`, `Horizontal`, `Vertical`, `PointOnLine` (SK1's `point_on_line`, its in-plane component) and `PointOnCircle` (SK1's `point_on_circle`, the radial error). Each constraint's rows are evaluated by one generic body over `Scalar`: in `f64` for the values, in `Grad<4|6|8>` for the exact Jacobian row (one forward pass per constraint, the width its variables need), and in `Ivl` for the certificate. A distance of 0 has the two rows of `Coincident`, because `|b - a|` has no derivative where the constraint is met.
@@ -2114,7 +2139,7 @@ The 2-D solve core in `scx-sketch` (`system`, `solve`, and a private `chol`). It
   - Sparse: the structure is found once per component, by greedy minimum degree on the normal matrix's graph. The candidates sit in a `BTreeSet` of `(degree, index)`, so ties go to the lower index (deterministic). Each new `μ` then gets a left-looking numeric factorisation with permuted solves.
   - A pivot that is not positive or not finite rejects the trial, and `μ` grows.
 
-### 32.2 Decisions
+### 33.2 Decisions
 
 1. **Levenberg's damping `μI`, not Marquardt's `μ diag(JᵀJ)`.**
    - For:
@@ -2123,7 +2148,7 @@ The 2-D solve core in `scx-sketch` (`system`, `solve`, and a private `chol`). It
      - A zero column (a variable whose rows were all dropped) makes no singular system.
      - `μI` commutes with rotations, which the rigid-motion test needs.
    - Against: Marquardt's scaling is invariant to per-variable units. Angle or parameter unknowns (SK3b) will need a per-variable scale `D`, and `μDᵀD` is the general form.
-   - Adversarial check: the triangle, lattice and circle cases converge in 5 to 16 steps without it (32.4).
+   - Adversarial check: the triangle, lattice and circle cases converge in 5 to 16 steps without it (33.4).
    - Proposed ruling: accept. Add `D` when a non-length unknown arrives.
 2. **`μ` update by the gain ratio (Madsen, Nielsen and Tingleff 2004 §3.2; Nielsen 1999), not the pin's fixed ÷3 / ×4.**
    - The rule:
@@ -2177,7 +2202,7 @@ The 2-D solve core in `scx-sketch` (`system`, `solve`, and a private `chol`). It
    - A refusing, non-finite or wider enclosure is `None`, "not proved". It is never `Degenerate`, and it never turns a solution into an error.
    - Proposed ruling: accept.
 
-### 32.3 Tests
+### 33.3 Tests
 
 `tests/solve.rs` (13) and two `chol` unit tests:
 - The 3-4-5 triangle from three distances and a horizontal: `B = (5, 0)`, `C = (3.2, ±2.4)` within `1e-12`, on the side of the start. It is certified, dense, 4 × 4.
@@ -2202,7 +2227,7 @@ The 2-D solve core in `scx-sketch` (`system`, `solve`, and a private `chol`). It
 
 No difftest group was added. The pin's solver has no difftest entry, and its outputs are not truths for these cases.
 
-### 32.4 Cost
+### 33.4 Cost
 
 These are throwaway timers on the main build box, release build, best of 20, never committed.
 - "Rigid" is an m × m lattice with every edge and both cell diagonals, start offsets up to 0.8 on a spacing of 10.
@@ -2224,7 +2249,7 @@ These are throwaway timers on the main build box, release build, best of 20, nev
 - Steps grow by about one each time the lattice doubles, and every case converges quadratically once close.
 - On these systems no trial was rejected (trials = Jacobians) and no row dropped.
 
-### 32.5 Sources
+### 33.5 Sources
 
 - Madsen, Nielsen and Tingleff, "Methods for Non-Linear Least Squares Problems" (2004), §3.2 (the damping update, the gain ratio and the stopping tests).
 - Nielsen, "Damping Parameter in Marquardt's Method" (1999).
@@ -2233,10 +2258,10 @@ These are throwaway timers on the main build box, release build, best of 20, nev
 - The pin's `sketch/src/solver.rs` and `sparse.rs`, as reference and lessons: the identity damping, union-find components and the minimum-degree tie rule. Its damping schedule, `TOL`, `MAX_ITERS` and dense fallback were not kept.
 - No other kernel's code was read.
 
-### 32.6 Open
+### 33.6 Open
 
 - No `rank` in `Solved`. Telling a conflict from a local minimum, and naming redundant rows, is SK4.
-- A per-variable scale `D` for non-length unknowns (32.2.1).
-- The slow final convergence on inconsistent systems (32.2.4). An inconsistent `best` is the least-squares point to about `1e-10` relative.
+- A per-variable scale `D` for non-length unknowns (33.2.1).
+- The slow final convergence on inconsistent systems (33.2.4). An inconsistent `best` is the least-squares point to about `1e-10` relative.
 - Rescaling of very large or small sketches for the circle's `1e±70` range (§31.6). The solve does not rescale yet.
 - More constraint kinds (angle, tangency, the plane residuals) arrive with SK3b and the features that need them.
