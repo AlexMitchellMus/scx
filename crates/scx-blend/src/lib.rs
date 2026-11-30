@@ -79,8 +79,8 @@ mod trace;
 
 pub use chain::{Chain, Link, sides};
 pub use corner::{
-    BlendOptions, CornerError, CornerEvent, CornerRoute, EdgeSetback, Fallback, SetBack,
-    SetbackError, SetbackWhy, TurnKind, classify, setbacks,
+    BlendOptions, ChamferCorner, CornerError, CornerEvent, CornerRoute, EdgeSetback, Fallback,
+    SetBack, SetbackError, SetbackWhy, TurnKind, classify, setbacks,
 };
 pub use error::{PlanError, TraceError};
 pub use geom::{BlendFace, FaceEnd, FaceRail, GeomError, Rib, faces};

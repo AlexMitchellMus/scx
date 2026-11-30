@@ -597,6 +597,10 @@ fn once(
                 budget.charge(1)?;
                 extra.push(corner::ball(body, &mut all, *v, reach, res).map_err(solve)?);
             }
+            CornerRoute::Built(CornerEvent::Facet) => {
+                budget.charge(1)?;
+                extra.push(corner::facet(body, &mut all, *v, reach, res).map_err(solve)?);
+            }
             _ => {}
         }
     }
@@ -681,7 +685,9 @@ fn refuse_ends(
                         return Err(InsertError::Overflow(Box::new(o)));
                     }
                     match route(*vertex) {
-                        Some(CornerRoute::Built(CornerEvent::Turn(_) | CornerEvent::Ball)) => {}
+                        Some(CornerRoute::Built(
+                            CornerEvent::Turn(_) | CornerEvent::Ball | CornerEvent::Facet,
+                        )) => {}
                         Some(CornerRoute::Built(event @ CornerEvent::End(_))) => {
                             return Err(InsertError::ViaSetback {
                                 vertex: *vertex,

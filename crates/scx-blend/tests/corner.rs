@@ -764,7 +764,10 @@ fn chord_width_and_chamfer_rails_set_the_setbacks_per_face() {
     let corner = three(&plan);
     assert!(matches!(
         classify(&body, &plan, &asks, corner, &BlendOptions::default()),
-        CornerRoute::Unsupported { row: "BL15", .. }
+        CornerRoute::ViaSetback {
+            why: SetbackWhy::Section,
+            ..
+        }
     ));
     let got = setbacks(&body, &plan, &asks, corner, &BlendOptions::default()).unwrap();
     // y shares the top with x (rail 1), z the side (rail 2); x's radius at the corner is its
