@@ -361,9 +361,14 @@ impl<const D: usize> NurbsCurve<D> {
             for (&b, q) in n0.iter().zip(points) {
                 c0 = blend_about(c0, b, q, 1.0, o);
             }
+            // The derivatives' basis functions sum to zero, so at a point they are taken
+            // about [`derivative_origin`]: each term is then of the points' spread over the
+            // knot gaps, not of their distance from the origin over the gaps, whose
+            // rounding would swamp a short span's derivative far from the origin.
+            let od = o.or_else(|| derivative_origin(points));
             for (ck, row) in c.iter_mut().zip(&nd) {
                 for (&b, q) in row.iter().zip(points) {
-                    *ck = blend_about(*ck, b, q, 1.0, o);
+                    *ck = blend_about(*ck, b, q, 1.0, od);
                 }
             }
             return Some((moved(c0, o), c));
@@ -458,6 +463,27 @@ fn origin<T: Ranged, const D: usize>(u: T, points: &[[f64; D]]) -> Option<[f64; 
     } else {
         None
     }
+}
+
+/// Per coordinate, the first of `points` where the points spread less from it than they
+/// reach from zero, else zero: the origin a point's derivatives `Σ N^(k)_i P_i` are taken
+/// about (their basis functions sum to zero, so any origin gives the same value in exact
+/// arithmetic), the one whose terms, and so roundings, are the smaller.
+pub(crate) fn derivative_origin<const D: usize>(points: &[[f64; D]]) -> Option<[f64; D]> {
+    let first = *points.first()?;
+    let mut o = [0.0; D];
+    for (c, (oc, &f)) in o.iter_mut().zip(&first).enumerate() {
+        let (mut spread, mut reach) = (0.0_f64, 0.0_f64);
+        for q in points {
+            let x = q.get(c).copied().unwrap_or(0.0);
+            spread = spread.max((x - f).abs());
+            reach = reach.max(x.abs());
+        }
+        if spread < reach {
+            *oc = f;
+        }
+    }
+    Some(o)
 }
 
 /// [`blend`] of the point `q` (weighted by `w` when it is a weighted point, else `w = 1`)
