@@ -3818,6 +3818,135 @@ four runs meeting at one point; five or more runs (a slot end), two runs (a ring
 repeated neighbours and mixed cycles; spheres and tori as collapsing neighbours; NURBS
 neighbours in a collapse (`LO3n`); §7.2's merge-branch count waits for that branch.
 
+## LO11 as built (11-30)
+
+`scx_local::draft_faces(body, faces, neutral, pull, angle, cx) -> Result<Done<Drafted>,
+LocalError>`: each face's surface is turned by `angle` toward the pull about its line or circle
+on the neutral plane. The result is rebuilt through LO3's `replace_faces` with the new
+surfaces, then checked for break-through. Angle 0 returns the body unchanged with work 0. The
+types already rule out a non-unit, NaN or zero pull (`UnitVec3`). Angles that are not finite,
+or reach a quarter turn, are `AngleOutOfRange`.
+
+- **Plane.** The pin's interval hinge proof is ported in `Ivl`.
+  - `n . p` beyond `PLANE_ACROSS_PULL` is `PlaneAcrossPull`, and `p . N` under
+    `PULL_ACROSS_PLANE` is `PullInNeutralPlane`.
+  - `m = N - n (n . N)` must have `m . N` proved positive and conditioned (width within
+    `2^-20` of its value). Otherwise the result is `PlaneParallelToNeutral`, or
+    `HingeAlongPull` when the lean's sign is unproved.
+  - The hinge is the face plane's trace on the neutral plane. The new outward normal is
+    `n cos phi + l sin phi`, with `sin phi = sin theta / sin alpha`, so it meets the pull at
+    exactly `sin theta`.
+  - `sin theta > sin alpha` is `AngleTooSteep { face, clear }`. Here `clear` is `asin(sin alpha)`
+    rounded down, a certified lower bound (Q12). The test checks that the bound itself is
+    not refused.
+- **Cylinder and cone.**
+  - The axis must lie along the pull (`AXIS_ALONG_PULL`, else `AxisNotAlongPull`) and cross
+    the neutral plane (else `AxisInNeutralPlane`).
+  - The new half-angle is `half - s_p s theta`. Here `s_p` is the sign of the effective axis
+    (frame z times sense) along the pull, and `s` is +1 for a pin and -1 for a hole. The
+    surface turns about the circle where the old one meets the neutral plane.
+  - The frame's axes and sense are kept to the bit. A half-angle of exactly 0 is a
+    `Cylinder`, and a quarter turn is `ConeCloses`.
+  - A neutral plane at the apex, within the resolution, or past it is
+    `NeutralPlanePastApex`. The apex's height `-r/k` differs from the stored slope by a
+    rounding, so the exact apex plane computed a 1.8e-15 circle until the resolution was
+    used.
+- **Break-through.** `replace_faces` judges every face sharing a vertex with a drafted face.
+  Each other face `g` is then checked against each drafted `D'` on the result in two ways:
+  - where the boxes meet, by the closed-form `analytic::intersect` of the two surfaces over
+    their uv boxes. Each section is cut where it crosses an edge, found by a curve-surface
+    hit against the edge's other face and kept when it lies on the edge's interval
+    (period-aware). Each piece's middle, each cut and each isolated point is then tested
+    with `contains_uv` on both faces.
+  - by a vertex band test: one of `g`'s vertices lies strictly between `D`'s old and new
+    surfaces, with its foot on `D'`.
+  - Either one is `BreaksThrough { face, hole, clear }`, which names both faces. `clear` is
+    a certified lower bound on the angle at which `D'` first reaches `g`'s box: corner
+    ratios in `Ivl` with directed rounding for planes, and the `(h, rho)` rectangle for
+    cones.
+
+Decisions:
+
+- **Break-through by exact section, not points.**
+  - For: no sample count to tune, and a thin face between samples cannot hide.
+  - Against: it needs both surfaces analytic. Non-analytic `g` is
+    `Unsupported(NotAnalytic)`, and non-coaxial pairs with no closed form are
+    `Unsupported(NoClosedForm)`, where the pin would silently skip.
+  - Adversarial check: the pocket case. The section of the side and the floor runs only
+    through the pocket's opening, so no `contains_uv` midpoint is on the side, and it is not
+    refused (the pin's own test 19).
+- **`contains_uv` returning `None` counts as on.**
+  - For: an unknown is refused, never passed silently.
+  - Against: it may over-refuse at tangencies. Counts belong to LO10's corpus.
+- **`clear` also on `BreaksThrough`.** This is an addition to the plan row. The caller can
+  retry at an angle proved clear of that face's box.
+- **`LocalRefusal` lost `Eq`**, because `DraftRefusal` carries `Option<f64>`. No crate
+  outside scx-local matches on it.
+- **Material side from topology** (`out_sign`: which side's shell is solid), not from
+  proving the evaluated normals. The pin's `the_proved_sense_is_the_evaluated_normals` and
+  `a_sign_within_its_rounding_is_not_proved` have nothing to test, and were dropped on
+  purpose.
+
+Cost (work = SSI calls + curve-surface hits, from throwaway counters; the pin counts point
+evaluations, each followed by a face classification):
+
+| case | replace work | break-through work | pin's `drafted_through` |
+|---|---|---|---|
+| cube side, 5 degrees | 8 | 0 (boxes miss) | 17 x 4 = 68 points |
+| oblique hinge | 8 | 0 | 68 |
+| pin or hole wall, 5 degrees | 4 | 0 | skipped (not two planes) |
+| side near a hole, 5 degrees | 8 | 0 (side box to 38.25, hole to 38) | 17 x 7 = 119 |
+| side near a hole, 30 degrees (refused) | 8 | 7 | 119 |
+| pocketed side, 5 degrees | 16 | 0 | 17 x 8 = 136 |
+
+LO3's existing paths are unchanged. Its helpers were already crate-visible (LO5), and none was
+duplicated.
+
+Tests (`crates/scx-local/tests/draft.rs`, 14). Every success is held to its closed-form
+volume, `Class::Solid` and equal record bytes on a second run.
+
+- Truth cases:
+  - the cube side becomes the wedge plane through (10, 0, 0) with normal (cos 5, 0, sin 5),
+    V = 1000 - 500 tan 5, with work equal to `replace_faces`';
+  - an oblique hinge, V = 1000 - 700 tan phi;
+  - a pin narrows to the frustum (5, 5 - 10 tan 5) and a hole widens;
+  - a pin pulled against its axis;
+  - a drafted cylinder keeps its source axis;
+  - a cone's generators turn, cancelling to a cylinder at theta = half.
+- Refusals:
+  - cone neutral planes past or at the apex are refused, and the 15 frustum is not;
+  - a cylinder off the pull;
+  - steeper than the hinge, with `clear` within 1e-12 below `asin(sin alpha)`;
+  - an ill-conditioned hinge;
+  - a face that is no side (four plane causes plus the sphere);
+  - bad calls (angles, no faces, a repeated face, angle 0).
+- Break-through:
+  - a side 3 from a hole at 30 degrees is refused, naming the side and the hole wall, with
+    `clear` in `(atan 0.1 - 1e-6, atan 0.1]`; at 5 degrees V = 32000 - 20 pi - 8000 tan 5;
+  - the pocket: 5 degrees gives 31500 - 7000 tan 5, and 30 degrees is no break-through.
+- 13 of the pin's 19 `draft.rs` tests are ported. Dropped on purpose:
+  - `hostile_directions_are_refused`, which the types prevent; its angle cases live in
+    `bad_calls_are_refused`;
+  - `a_moved_input_is_refused_and_a_moved_draft_certifies`,
+    `a_drafted_face_refuses_a_scale_that_is_not_uniform` and
+    `a_draft_goes_through_its_record_and_certifies_again`, because `DraftDefinition` is not
+    ported (R4: a drafted plane is a plane);
+  - the two proved-sense tests above.
+  - The cone-apex test is new.
+
+Open:
+
+- NURBS hole faces (LO11n, waiting on FT5).
+- Non-coaxial cone or cylinder pairs in break-through (`NoClosedForm`).
+- Over-refusal counts at tangent sections (LO10 corpus).
+- The pin's `drafted_through` point (`at`, `depth`) is not reported. The refusal names the
+  faces and the bound instead.
+
+Sources: the pin (`crates/solidcore/src/offset/draft.rs`, as reference: the interval hinge
+proof, `THROUGH_POINTS = 17`, and its tests); standard draft-angle geometry (a plane turned
+about its parting-line trace, and a cone's half-angle shifted by the draft); LO3 and LO5 as
+built. No kernel source beyond the pin was read.
+
 ## ME2 as built (11-30)
 
 `scx_mesh::faceted(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>) -> Result<Faceted, MeshError>`,
@@ -4071,6 +4200,157 @@ Existing paths:
   a request, not a tolerance).
 - Shoulders on non-planar steps (cones, fillets) and NURBS pieces wait on Q6.
 - ME6 wires `parts` into `reconstruct` after `extrusion` (R14).
+
+## ME6 as built (11-30)
+
+**Built.** `scx_mesh::reconstruct(mesh, fit, cx) -> Result<Reconstructed, MeshError>` tries the
+forms in R14's order: `extrusion` (ME4), then `parts` (ME5), then `faceted` (ME2). Each is
+accepted by ME11's `prove_fit`. A form that is not recognised passes to the next; any error
+stops the whole.
+
+- `Reconstructed { body, form: Form, faces: Vec<FaceSource>, proof: Proof }`.
+- `Form` is `#[non_exhaustive]`:
+  - `Extrusion { frame, span }`;
+  - `Parts { pieces: Vec<Piece>, cuts: Vec<Cut>, extrusion: NotExtrusion }`;
+  - `Faceted { extrusion: NotExtrusion, parts: NotParts }`.
+  Each later form carries the typed reasons the earlier ones were declined.
+- Checks up front, in this order: the fit (finite and at least the resolution, else
+  `DeviationBelowResolution`); closedness (the mesh's own refusals); no triangles (`Empty`);
+  more than `MAX_TRIANGLES` (`TooManyTriangles`, a refusal, 78 §3.6). Faceted's `Exceeds` stays
+  `MeshDefect::FitExceeded`.
+- One budget from `cx` covers every form, every proof and the sources. To share it,
+  `parts_on` and `faceted_on` are now crate-visible, next to ME5's `extrusion_on`.
+- Per-face sources (`sources.rs`, crate-private):
+  - The faceted body keeps its exact build sources.
+  - For a fitted body, each triangle goes to one face: the smallest by the key (normal line
+    more than 60° off, centroid's foot outside the face, centroid distance from the surface,
+    face id). Candidates are the faces whose box meets the triangle's box widened by the
+    deviation. When none meet, the widening is ×4 more, then all faces.
+  - The `FaceSource` doc now says which meaning applies.
+- ME5's first Open item (decision 3 below):
+  - `parts` searches with no per-piece proof and proves the union once.
+  - `extrusion.rs`: recognition is split from proof. `first_axis` is generic over the
+    acceptance step; `extrusion_unproven` returns the crate-private `Swept`.
+  - `Parted.pieces` is now `Vec<Piece { made, frame, span }>`, public. It was `Vec<Extruded>`,
+    which carried a proof that is no longer computed.
+- `TooManyTriangles`'s wording now names reconstruction.
+- No dependencies added. The row's "mesh → mass" was not needed; the volumes are the tests'.
+
+**Decisions (proposed rulings).**
+1. *Result shape: `Reconstructed { body, form, faces, proof }`, with the declined forms' reasons
+   in `Form`.* This replaces the plan's `Made<Reconstructed>` and
+   `Form { Extrusion { axis }, Parts { pieces: usize }, Faceted }`.
+   - For: a caller learns why the mesh was not an extrusion or parts without re-running them.
+     The extrusion keeps its frame and span, and parts keeps its pieces and cuts. `faces` is
+     the per-face table the row asks for, with one shape for every form.
+   - Against: the result is larger. `Made`'s `faces` slot would have held the same table.
+   - Adversarial check: `Made<R>` pairs a body with a recipe's face map. Here the map is the
+     same type for all three forms, so a plain field states it with no generic.
+2. *Sources for a fitted body by normal line, then foot side, then distance.*
+   - For: a triangle at a rim is within the deviation of both a cap and a wall, but only one
+     of them faces its way. The order is total (face id last), so the result is deterministic.
+     The cost is 1–6% of a form's time (counts below).
+   - Against: the normal test uses the line, not the sense, so on a plate thinner than the
+     deviation both caps qualify and the distance decides. A 60° cone is a parameter.
+   - Adversarial check: R6 forbids tuned caps that change the answer. Here 60° only orders
+     candidates and never refuses, and every triangle is placed. The round-trip tests check
+     the partition against the tessellator's own `face_of`: every recognised face holds
+     triangles of one tessellated face, and no tessellated face is split.
+   - Alternative weighed: the efficient-RANSAC assignment rule (Schnabel, Wahl and Klein 2007:
+     distance ε and normal angle α thresholds; recalled, not re-read). That rule leaves points
+     unassigned, so it was rejected: every triangle must have a face.
+3. *Drop per-piece proofs; prove the union once; rerun with per-piece proofs only if the union
+   exceeds* (ME5 Open item 1).
+   - For: the union is the returned body, and its two-sided proof covers every point the
+     piece proofs covered (a point inside another piece is not on the result).
+     Serial parts tests, before → after:
+     | Test | Before | After |
+     |---|---|---|
+     | 896π | 0.672 s | 0.348 s |
+     | 1068π | 1.065 s | 0.512 s |
+     | turned pair | 1.514 s | 0.724 s |
+   - Against: when ME4's fit accepts a piece that the proof would reject, the old search moved
+     on to the next cut and the new one only finds out at the union. The rerun restores the
+     old outcome, so nothing is recognised less often. That case pays for the search twice.
+   - Adversarial check: every existing parts test still finds the same pieces, cuts and face
+     counts. No test makes the rerun happen (Open).
+4. *`MAX_TRIANGLES` refused before any form, not just parts.* Otherwise a mesh over the bound
+   would skip parts and go to faceted, so the form would depend on the triangle count. One
+   refusal keeps R14's order the same for every mesh.
+5. *The fit is a request (04 Q5).* It is passed to the proof only. Faceted keeps its
+   resolution-wide coincidence test. Cones, spheres and tori are left to ME6q (04 Q6).
+
+**Work counts** (optimized test profile, tests run serially, throwaway `Instant` timers
+in `reconstruct`, not committed):
+
+| Case | Triangles | Form | Recognise + prove | Sources |
+|---|---|---|---|---|
+| tessellated box | 12 | extrusion | 1.1–2.5 ms | 0.09–0.34 ms |
+| disc | 216 | extrusion | 112–140 ms | 0.9–3.4 ms |
+| plate with hole | 196 | extrusion | 153–164 ms | 0.7–4.4 ms |
+| field of 4 regions | 480 | extrusion | 243–263 ms | 2.0–10.6 ms |
+| stepped 896π (plain, turned) | 768 | parts | 268–323 ms | 3.0–16.8 ms |
+| stepped 1068π (plain, turned) | 1152 | parts | 423–461 ms | 5.2–27.8 ms |
+| radial damage (faceted) | 768 | faceted | extrusion 0.06 ms, parts 0.8 ms, faceted 317 ms | exact |
+
+- Within each pair, the first sources call is the slower one.
+- The proof still dominates every case.
+- No work was added on existing paths: `extrusion` and `faceted` charge the same, and `parts`
+  does fewer proofs (above).
+
+**Tests** (`tests/reconstruct.rs`, 10; parts 7 and extrusion 10 still pass unchanged).
+- The truth row (§7.1 ME6): MK14 prisms are tessellated at chord 0.01, welded and
+  reconstructed, in a plain frame and a frame tilted about (1, 2, 3) at (125, −212.5, 60). The
+  prisms are:
+  - a box;
+  - a disc;
+  - a plate with a hole;
+  - a field of four regions, including a disc island in a hole.
+- For each round trip:
+  - the form is `Extrusion`;
+  - the volume is within 2·area·(proven deviation + chord) of `solid::extrusion`'s `Σ A·h`;
+  - the sources cover every triangle once;
+  - the partition matches the tessellator's `face_of`.
+- Pin cases, each truth derived in closed form here:
+  - Stepped cylinders, plain and turned (`MR/tests.rs:505`, `:515`, `:981`): `Parts` with 2
+    and 3 pieces, 896π and 1068π within Σ2π·r·h·5e-5.
+  - Radial damage of 0.4 (`:525`): `Faceted`, at the mesh's own exact signed volume, with both
+    declined reasons typed.
+  - Octahedron 4000/3 with 8 faces, and chamfered cube 4000 with 7 faces (`:628`, `:640`).
+  - Cavity and disjoint shell (`:770`): 4/3·(1000 − 8 + 27), 24 faces.
+  - Box at 1e9 (`:932`): `Extrusion` with a span of 10, 6 faces of 2 triangles each.
+- Refusals and endings: a fit below the resolution, a NaN fit, an open mesh, no triangles,
+  `TooManyTriangles`, `Exhausted`, `Stopped`.
+- Dropped from the pin's file, on purpose:
+  - the collinear sliver (`:721`): ME1's weld refuses a zero-area triangle;
+  - cap triangulation (`:540`, `:581`): this belongs to scx-tess's `cdt`;
+  - the budget and refusal cases tied to the pin's analytic caps (`:358`, `:815`, `:839`,
+    `:860`, `:896`): those caps are budget here (R6);
+  - the cases already ported in `extrusion.rs`, `parts.rs` and `faceted.rs`, which were not
+    repeated.
+
+**Bugs.** None found.
+
+**Checks.**
+- `cargo clippy -p scx-mesh --all-targets -- -D warnings`: clean.
+- nextest `--test reconstruct --test parts --test extrusion`: 27 passed.
+- fmt and `xtask lint`: clean.
+- Difftest not run: scx-mesh is not compared.
+
+**Sources.**
+- The pin's `mesh_reconstruction/mod.rs` (order, tolerance range, kinds) and `tests.rs`
+  (shapes).
+- 78 §3.6, R6, R13, R14, §7.1, and ME5's as-built Open.
+- Schnabel, Wahl and Klein, "Efficient RANSAC for Point-Cloud Shape Detection" (2007),
+  recalled, for the assignment rule weighed in decision 2.
+- No other kernel's code was read.
+
+**Open.**
+- No test reaches the parts rerun (union exceeds while every piece passes ME4's fit). A mesh
+  that triggers it is wanted.
+- Sources for cones, spheres and tori come with ME6q (04 Q6). `score` returns none for those
+  surfaces today, so they never win a triangle.
+- ME5's other Open items stand, including the Manifold split-by-plane comparison.
 
 ## LO8 as built (11-30)
 

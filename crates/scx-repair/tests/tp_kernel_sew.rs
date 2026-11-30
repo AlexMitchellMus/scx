@@ -4,8 +4,9 @@
 //!
 //! - a frustum shell revolved 100, 200 and 359 degrees, exploded to its six faces and stitched
 //!   in either order, closes with Pappus's volume (area x centroid radius x sweep);
-//! - a slab far from the origin whose one side bows by a hair stitches back to six faces (its
-//!   volume, slab plus segment, is an ignored test: the mass of the flat arc wall fails);
+//! - a slab far from the origin whose one side bows by a hair stitches back to six faces and
+//!   has the volume of the slab plus the circular segment (the mass of a flat arc wall once
+//!   failed with `StepControl` there; fixed in 81 §49);
 //! - two blocks that touch at one corner stay two regions that share the vertex.
 #![allow(
     dead_code,
@@ -129,10 +130,11 @@ fn bowed_slab(o: Vec3, bow: f64) -> (Brep, f64) {
     (slab, (360.0 + segment) * 2.0)
 }
 
-const BOWS: [([f64; 3], f64); 3] = [
+const BOWS: [([f64; 3], f64); 4] = [
     ([1000.0, 500.0, 0.0], 8e-5),
     ([-1238.4, 4.0, 14.0], 8e-5),
     ([0.0, 0.0, 0.0], 0.5),
+    ([0.0, 0.0, 0.0], 8e-5),
 ];
 
 #[test]
@@ -156,7 +158,6 @@ fn a_hair_of_bow_far_from_the_origin_stitches_to_the_same_six_faces() {
 }
 
 #[test]
-#[ignore = "bug: scx-mass volume of a slab with a flat arc wall (225 m radius, 1000 mm out) fails with StepControl on the wall (81 §46)"]
 fn a_hair_of_bow_far_from_the_origin_has_the_slab_plus_segment_volume() {
     for (o, bow) in BOWS {
         let (slab, want) = bowed_slab(Vec3::new(o[0], o[1], o[2]), bow);

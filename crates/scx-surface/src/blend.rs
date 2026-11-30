@@ -54,11 +54,13 @@ use scx_num::vector3d::Point3;
 use crate::Surface;
 
 pub use exact::ExactRound;
+pub use law::{LAW_VALUES, Law, LawError, Measure};
 pub use net::{BlendNet, NetError, SpanBound, SpanProof, Undecided};
 pub use offset::{NoIdentityCause, OffsetBlendError};
 pub use rail::{RailError, RailKnot, RailSpan, RailSweep, rail_curve};
 
 mod exact;
+mod law;
 mod net;
 mod offset;
 mod rail;
@@ -148,12 +150,16 @@ pub enum Size {
     /// every station: a chamfer of unequal setbacks (research 80 row BL17). Only a
     /// [`Section::Chord`] takes it: no ball touches both supports.
     Offsets([Length; 2]),
+    /// A radius or chord width that varies along the spine ([`Law`], research 80 row
+    /// BL17).
+    Law(Law),
 }
 
 impl Size {
-    /// The length the size states (the larger offset for [`Size::Offsets`]).
+    /// The length the size states (the larger offset for [`Size::Offsets`], a law's
+    /// largest value for [`Size::Law`]).
     #[must_use]
-    pub const fn length(self) -> Length {
+    pub fn length(self) -> Length {
         match self {
             Self::Constant(l) | Self::ChordWidth(l) => l,
             Self::Offsets([a, b]) => {
@@ -163,15 +169,17 @@ impl Size {
                     b
                 }
             }
+            Self::Law(law) => Length::from_mm(law.largest()),
         }
     }
 
     /// The lengths the size states: the length twice, or the two offsets.
     #[must_use]
-    pub const fn lengths(self) -> [Length; 2] {
+    pub fn lengths(self) -> [Length; 2] {
         match self {
             Self::Constant(l) | Self::ChordWidth(l) => [l, l],
             Self::Offsets(o) => o,
+            Self::Law(law) => [Length::from_mm(law.largest()); 2],
         }
     }
 }

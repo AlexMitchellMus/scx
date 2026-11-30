@@ -227,3 +227,66 @@ fn a_huge_bilinear_sheet_extends_as_its_closed_form() {
         assert_eq!(e.surface.point(uv), s.point(uv), "{uv:?}");
     }
 }
+
+/// A short arc of a far cylinder (radius 80, 9 degrees, 94 high), as its rational form, extended
+/// 500 down and 1500 up along its rulings and 0.4 rad round its axis: every point of the
+/// extension stays on the cylinder, at its radius to rounding at that size (the pin's
+/// `extend_short_arc_long_rulings`: its iso was interpolated between rulings 3 m long).
+#[test]
+fn a_short_far_cylinder_arc_extends_along_long_rulings_on_its_cylinder() {
+    let f = Frame::new(
+        Point3::new(1.0e3, -2.0e3, 5.0e2),
+        Vec3::new(0.2, 0.3, 1.0),
+        Vec3::new(1.0, 0.0, -0.2),
+    )
+    .unwrap();
+    let r = 80.0;
+    let cyl = Cylinder::new(f, mm(r), Sense::Forward).unwrap();
+    let (a0, a1) = (90f64.to_radians(), 99f64.to_radians());
+    let old = boxed(a0, 0.0, a1, 94.0);
+    let n = Arc::new(cyl.to_nurbs(&old).unwrap());
+    let s = Surface::Nurbs(Arc::clone(&n));
+    let to = boxed(a0 - 0.4, -500.0, a1 + 0.4, 94.0 + 1500.0);
+    let e = extend(&s, to).unwrap();
+    let Surface::Nurbs(m) = &e.surface else {
+        panic!("a NURBS surface stays one");
+    };
+    assert_eq!(m.domain(), to);
+    let mut worst = 0.0_f64;
+    for uv in grid(&to) {
+        let l = local(&f, e.surface.point(uv));
+        worst = worst.max((hypot(l[0], l[1]) - r).abs());
+    }
+    assert!(worst <= 1e-9, "farthest off the cylinder: {worst:e}");
+    // and the old patch is untouched, bit for bit
+    for uv in grid(&old) {
+        let p = n.point([uv.x, uv.y], [Approach::Above; 2]).unwrap();
+        let q = m.point([uv.x, uv.y], [Approach::Above; 2]).unwrap();
+        assert_eq!(p, q, "{uv:?}");
+    }
+}
+
+/// A small cylinder arc (radius 1, 60 degrees, 1 high) extended along its rulings and round its
+/// axis by far more than its own size (1e5 along, 1e3 rad round): every point of the extension
+/// is on the cylinder (the pin's `a_small_arc_extends_far_beyond_its_size_on_its_cylinder`).
+#[test]
+fn a_small_cylinder_arc_extends_far_beyond_its_size_on_its_cylinder() {
+    let f = frame();
+    let cyl = Cylinder::new(f, mm(1.0), Sense::Forward).unwrap();
+    let old = boxed(0.0, 0.0, 60f64.to_radians(), 1.0);
+    let n = Arc::new(cyl.to_nurbs(&old).unwrap());
+    let s = Surface::Nurbs(n);
+    for (du, dv) in [(1.0, 1e2), (1e2, 1e5), (1e3, 1e5)] {
+        let to = boxed(-du, -dv, 60f64.to_radians() + du, 1.0 + dv);
+        let e = extend(&s, to).unwrap();
+        let mut worst = 0.0_f64;
+        for uv in grid(&to) {
+            let l = local(&f, e.surface.point(uv));
+            worst = worst.max((hypot(l[0], l[1]) - 1.0).abs());
+        }
+        assert!(
+            worst <= 1e-9,
+            "by ({du}, {dv}): off the cylinder by {worst:e}"
+        );
+    }
+}
