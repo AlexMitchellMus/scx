@@ -6255,4 +6255,4 @@ No test was removed or weakened.
 **Open.**
 - **OF14** (new): the slotted frustum at t = 1 (a vanishing face on a body with a concave notch) and the ledge frustum at 0.5, 1 and 2 (planes tangent to the cone and the cylinder). Both keep `TopologyChanges`. A CSG-of-sides reading, or a vanishing-face event in the join, would build them.
 - OF13 is narrowed: convex prism bosses of planes on a plane base are built here. Cones, non-convex bosses, and bosses on curved or open bases remain.
-- `a_dumbbell_whose_neck_the_wall_fills` fails on 087c7737 (see Counts); it is not touched here.
+- `a_dumbbell_whose_neck_the_wall_fills` fails on 087c7737 (see Counts) and passes after the merge of main; it is not touched here. After that merge: fmt and clippy clean, nextest offset_reshaped, offset_shell, offset_thin "49 tests run: 49 passed".
