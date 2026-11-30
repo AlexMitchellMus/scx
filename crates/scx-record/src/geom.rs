@@ -44,7 +44,8 @@ use scx_nurbs_surface::{Net, NurbsSurface, NurbsSurfaceError, ParamAxis};
 use scx_surface::{Cone, Cylinder, Definition, Plane, Sphere, Surface, SurfaceError, Torus};
 
 use crate::error::{ReadCause, ReadError, WriteCause, WriteError};
-use crate::tag::{Tag, tags};
+use crate::tag::Tag;
+use crate::tags;
 use crate::wire::{Sink, Source};
 
 /// A value that writes itself to a [`Sink`] and reads itself back from a [`Source`], to the

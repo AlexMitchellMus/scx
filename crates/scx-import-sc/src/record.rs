@@ -27,6 +27,7 @@ mod meta;
 mod part;
 mod read;
 mod topology;
+mod validate;
 
 pub use error::{OpenError, RecordCause, RecordError, Shape, Step, Want};
 pub use geom::{Curve, Curve2, Frame, Surface};
@@ -37,6 +38,10 @@ pub use meta::{
 pub use part::{Contact, Part, RegionContact};
 pub use topology::{
     Brep, Edge, EdgeUseRef, Face, Loop, OrientedEdge, OrientedFace, Region, Shell, VERSION, Vertex,
+};
+pub use validate::{
+    BlendWhy, MAX_BLEND_DEPTH, MAX_DEPTH, MAX_ITEMS, MAX_SHELLS, MAX_SPLINE_DEGREE, Site,
+    StructureCause, StructureError, Table,
 };
 
 use crate::{Limits, Value, decode_value};

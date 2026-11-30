@@ -800,7 +800,7 @@ fn twist_image(t: &Twist, s: &Surface) -> Image {
 mod curve;
 mod stretch;
 
-pub use curve::{CurveImage, CurveNot, CurveParam, Fit};
+pub use curve::{CurveImage, CurveNot, CurveParam, Fit, HelixImage};
 
 #[cfg(test)]
 mod tests;

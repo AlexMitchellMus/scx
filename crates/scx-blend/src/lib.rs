@@ -59,6 +59,7 @@
 //! and inserts every face, the balls' included, in the one draft.
 
 mod chain;
+mod closed;
 mod corner;
 mod error;
 mod geom;

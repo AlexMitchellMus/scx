@@ -8,6 +8,11 @@
 //! shape. A section that shrinks to a point or a segment there closes the solid (an apex or
 //! a ridge); any other change before the span's end is refused where it happens.
 //!
+//! A region with ellipse arcs or cubics (`TA3b`) gives each of those a drafted wall
+//! (`scx_surface::DraftWall`, its fold checked), keeps lines' planes and arcs' cones, and
+//! joins them by straight seams at smooth joints and line meets; it is built only when its
+//! walls are proved apart up to the end, with no apex, ridge or other event.
+//!
 //! | solidcore at the pin | here |
 //! |---|---|
 //! | `create_taper_extrude(.., draft_deg, end_caps: i32, normal: &mut Vec3)`, `OffsetCornerType` | [`extrude`]`(region, frame, span, `[`Taper`]`, doc)`, [`Corner`] |
