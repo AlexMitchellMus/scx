@@ -73,7 +73,7 @@ const TIE: f64 = 1e-7;
 const CHORD: f64 = 1.0 / 64.0;
 
 /// Samples per use when a loop is measured in uv.
-const SAMPLES: usize = 16;
+pub(crate) const SAMPLES: usize = 16;
 
 /// What the imprint built: the draft, and where each operand face went.
 #[derive(Debug, Clone)]
@@ -1404,12 +1404,17 @@ fn next(halves: &[Half], h: usize, cand: &[usize], n: Vec3) -> Option<usize> {
 
 /// A loop's samples in uv, in its own direction.
 pub(crate) fn ring(lp: &LoopRecord) -> Vec<Point2> {
-    let mut out = Vec::with_capacity(lp.uses.len() * SAMPLES);
+    ring_of(lp, SAMPLES)
+}
+
+/// A loop's `samples` per use in uv, in its own direction.
+pub(crate) fn ring_of(lp: &LoopRecord, samples: usize) -> Vec<Point2> {
+    let mut out = Vec::with_capacity(lp.uses.len() * samples);
     for u in &lp.uses {
         match &u.geom {
             UseGeom::Pcurve { curve, interval } => {
-                for k in 0..SAMPLES {
-                    let f = k as f64 / SAMPLES as f64;
+                for k in 0..samples {
+                    let f = k as f64 / samples as f64;
                     let t = match u.sense {
                         Sense::Forward => interval.min() + f * interval.length(),
                         Sense::Reversed => interval.max() - f * interval.length(),

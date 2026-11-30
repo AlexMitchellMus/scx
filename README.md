@@ -37,14 +37,27 @@ below describes the code at 2026-11-30.
     <td align="center" width="33%"><img src="docs/assets/render-tray.svg" alt="A shelled tray with rounded corners" width="100%"></td>
   </tr>
   <tr>
-    <td valign="top"><sub><b>Rounded block.</b> <code>scx_make::block</code> 60 × 40 × 25 mm, then <code>scx_blend::blend</code> on all 12 edges at radius 6: 26 faces, with the spherical corner patches where three rounds meet.</sub></td>
-    <td valign="top"><sub><b>Bracket.</b> A 90 × 60 × 12 mm plate united with a radius-16 boss, then a radius-9 bore and four radius-5 corner holes subtracted, each by <code>scx_boolean::boolean</code>: 13 faces.</sub></td>
-    <td valign="top"><sub><b>Tray.</b> A 60 × 40 × 30 mm block, its four upright edges rounded at radius 8, then <code>scx_offset::shell</code> 2.5 mm inward with the top face removed: 19 faces.</sub></td>
+    <td valign="top"><sub><b>Rounded block.</b> <code>scx_make::block</code> 60 × 40 × 25 mm, then <code>scx_blend::blend</code> on all 12 edges at radius 6: 26 faces, with the spherical corner patches where three rounds meet. Built in 1.4 ms.</sub></td>
+    <td valign="top"><sub><b>Bracket.</b> A 90 × 60 × 12 mm plate united with a radius-16 boss, then a radius-9 bore and four radius-5 corner holes subtracted, each by <code>scx_boolean::boolean</code>: 13 faces. Built in 1.2 ms.</sub></td>
+    <td valign="top"><sub><b>Tray.</b> A 60 × 40 × 30 mm block, its four upright edges rounded at radius 8, then <code>scx_offset::shell</code> 2.5 mm inward with the top face removed: 19 faces. Built in 1.5 ms.</sub></td>
+  </tr>
+  <tr>
+    <td align="center" width="33%"><img src="docs/assets/render-housing.svg" alt="A rounded housing with a filleted pocket, a bore and four counterbored holes" width="100%"></td>
+    <td align="center" width="33%"><img src="docs/assets/render-pulley.svg" alt="A revolved V-groove pulley with a hub, a web and six bolt holes" width="100%"></td>
+    <td align="center" width="33%"><img src="docs/assets/render-enclosure.svg" alt="A shelled enclosure with four screw bosses and a rib" width="100%"></td>
+  </tr>
+  <tr>
+    <td valign="top"><sub><b>Housing.</b> An 80 × 60 × 30 mm block rounded on its upright edges by <code>scx_blend::blend</code>, a pocket cut by <code>scx_boolean::boolean</code> and its inside corners rounded by <code>blend</code>, then a bore and four counterbored holes by <code>boolean</code>: 32 faces. Built in 3.7 ms.</sub></td>
+    <td valign="top"><sub><b>Pulley.</b> A hub, web and V-groove rim turned by <code>scx_make::revolve</code>, the four web edges chamfered by <code>scx_blend::blend</code>, then six bolt holes by <code>scx_boolean::boolean</code>: 25 faces. Built in 517 ms.</sub></td>
+    <td valign="top"><sub><b>Enclosure.</b> A rounded block hollowed by <code>scx_offset::shell</code>, four bosses and a rib united by <code>scx_boolean::boolean</code>, the bosses&#39; feet chamfered by <code>scx_blend::blend</code> and drilled by <code>boolean</code>: 43 faces. Built in 520 ms.</sub></td>
   </tr>
 </table>
 
+<sub>Build times are for the modelling ops only (not the contract check, the volume checks, tessellation or drawing), in a release build on one thread on a desktop CPU: the median of at least 5 runs after a warm-up (501 for the fast scenes).</sub>
+
 <sub>Each picture is the body as scx builds it, tessellated by <code>scx-tess</code> and drawn
-flat-shaded with its edges. Make them again with
+flat-shaded with its edges, after it passes <code>scx_check::contract</code> and its volume
+agrees with a fine mesh (and a closed form where the part has one). Make them again with
 <code>cargo run --release -p scx-bench --example render_svg</code>
 (<a href="crates/scx-bench/examples/render_svg.rs">source</a>).</sub>
 
@@ -244,6 +257,7 @@ with the change.
 | [docs/02-testing.md](docs/02-testing.md) | How results are proved: pin comparison, properties, determinism, tiers |
 | [docs/04-decisions.md](docs/04-decisions.md) | Every decision, with its date and evidence, and what is still open |
 | [docs/05-status.md](docs/05-status.md) | What is built, by plan row, with the figures behind it |
+| [docs/11-api.md](docs/11-api.md) | The public API reference: an overview, then one page per crate |
 | [docs/research/](docs/research/README.md) | Numbered investigation reports and plans |
 
 ## Licence
