@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! Truth checks the pin's mesher tests asked for, stated against the exact body (research 81
-//! §13, TP-tess-mass): the Euler characteristic of a closed mesh is `2 - 2g` per shell of the
+//! §15, TP-tess-mass): the Euler characteristic of a closed mesh is `2 - 2g` per shell of the
 //! body it meshes; the mesh area converges to the closed form at the rate the chord sets; the
 //! turning bound holds at the corners of every curved triangle, against the closed-form surface
 //! normal; planar faces with awkward outlines (a vertex under a reflex corner, a hole far below
