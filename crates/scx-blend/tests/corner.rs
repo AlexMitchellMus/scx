@@ -565,7 +565,9 @@ fn a_mixed_corner_is_built_concave_first() {
 #[test]
 fn a_concave_edge_between_two_asked_convex_edges_is_built_concave_first() {
     // both top edges at the inside corner and the inside edge: one concave and two convex
-    // rounds at (5, 5, h); each round ends on the fillet's tangent line
+    // rounds at (5, 5, h); the convex round runs on around the fillet's tangent arc on the
+    // top face from one top edge to the other (row BL32): a quarter torus about the fillet's
+    // axis, removing the section at its centroid's radius r + d (Pappus)
     let h = 4.0;
     let body = l_prism(h);
     let before = vol(&body);
@@ -574,13 +576,16 @@ fn a_concave_edge_between_two_asked_convex_edges_is_built_concave_first() {
     for r in [0.5, 1.0] {
         let asks = [ask(vec![inside], r), ask(tops.to_vec(), r)];
         let got = twice(&body, &asks);
+        let d = r * (10.0 - 3.0 * PI) / (12.0 - 3.0 * PI);
         close(
             vol(&got.done.body),
-            before + section(r) * h - 2.0 * section(r) * (5.0 - r),
+            before + section(r) * h
+                - 2.0 * section(r) * (5.0 - r)
+                - PI / 2.0 * (r + d) * section(r),
         );
         let mut asked: Vec<usize> = got.made.iter().map(scx_blend::MadeFace::ask).collect();
         asked.sort_unstable();
-        assert_eq!(asked, [0, 1, 1]);
+        assert_eq!(asked, [0, 1, 1, 1]);
     }
 }
 
