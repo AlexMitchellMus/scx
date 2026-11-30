@@ -139,6 +139,21 @@ impl Region {
         })
     }
 
+    /// A hole-free region whose outer loop the caller has proved valid without
+    /// [`Region::new`]'s checks: closed exactly (each segment ends at the next one's start, a
+    /// whole circle alone), counter-clockwise, no segment degenerate and no two touching at
+    /// `res`. The cell planner's cells are copies of one checked outline moved by a lattice
+    /// vector.
+    pub(crate) const fn proved(outer: Vec<Segment>, res: Resolution) -> Self {
+        Self {
+            outer: Loop { segments: outer },
+            holes: Vec::new(),
+            resolution: res,
+            outer_reversed: false,
+            holes_reversed: Vec::new(),
+        }
+    }
+
     /// The outer loop, counter-clockwise.
     #[must_use]
     pub const fn outer(&self) -> &Loop {
