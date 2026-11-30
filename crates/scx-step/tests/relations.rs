@@ -68,14 +68,9 @@ fn bodies() -> Vec<(&'static str, Brep)> {
 }
 
 /// Known failures of the relation, each with its cause and the row proposed to fix it
-/// (research 74 MR1).
-const KNOWN: &[Known] = &[Known {
-    case: "sphere far",
-    cause: "a sphere a million millimetres out, written and read: the reader's pcurve for \
-            the seam crosses a pole (`Pcurve { cause: CrossesPole }`), as the offset's does \
-            on the same sphere (scx-offset's relations)",
-    row: "MR1c",
-}];
+/// (research 74 MR1). Empty: the far sphere's seam holds since its pole test takes
+/// the far points' rounding (74 §83).
+const KNOWN: &[Known] = &[];
 
 fn trips(maps: &[Map], sweep: &mut Sweep) {
     for (name, body) in bodies() {
