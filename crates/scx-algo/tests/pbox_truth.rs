@@ -276,7 +276,6 @@ fn distance_to_a_box_is_the_length_of_the_gap_in_each_coordinate() {
 }
 
 #[test]
-#[ignore = "distance_to_point on a non-orthogonal box can exceed the distance to its nearest corner (12.08 against 9.55 in one case): the plane, edge-line and vertex cases assume square faces; kept as upstream until the owner rules"]
 fn distance_to_a_skew_box_is_no_more_than_the_distance_to_its_nearest_corner() {
     let mut rng = Rng::new(0xb6);
     for _ in 0..CASES {
@@ -295,6 +294,85 @@ fn distance_to_a_skew_box_is_no_more_than_the_distance_to_its_nearest_corner() {
             .map(|&c| (c - p).length())
             .fold(f64::INFINITY, f64::min);
         assert!(d <= near + 1e-9, "{b:?} {p:?} {d} {near}");
+    }
+}
+
+/// A distance whose square overflows is still the distance: a point `1e300` below a unit
+/// box is `1e300` from it, square basis or skew.
+#[test]
+fn a_distance_past_the_square_root_of_the_largest_float_does_not_overflow() {
+    for basis in bases() {
+        let b = box_of(basis, [0.0; 3], [1.0; 3]);
+        let p = pt(1e-6, 0.0, -1e300);
+        let d = b.distance_to_point(p);
+        let lo = b
+            .corners()
+            .iter()
+            .map(|c| (c.z - p.z).abs())
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            d.is_finite() && d >= 0.99 * lo && d <= 1.01 * lo,
+            "{d} vs {lo}"
+        );
+    }
+}
+
+/// The distance to a skew box is sandwiched by samples of its surface: no sample is nearer
+/// than the distance, and the nearest sample is within half a grid cell's diagonal of it.
+#[test]
+fn distance_to_a_skew_box_is_the_nearest_of_its_surface_to_the_grid_spacing() {
+    const N: usize = 24;
+    let mut rng = Rng::new(0xb8);
+    for _ in 0..CASES / 4 {
+        let b = random_box(&mut rng, skew());
+        let p = pt(
+            ri(&mut rng, -14, 14),
+            ri(&mut rng, -14, 14),
+            ri(&mut rng, -14, 14),
+        );
+        let d = b.distance_to_point(p);
+        // the nearest sample of each face (one coordinate held at 0 or 1, two on a grid)
+        let mut near = f64::INFINITY;
+        for held in 0..3 {
+            for end in [0.0, 1.0] {
+                for i in 0..=N {
+                    for j in 0..=N {
+                        let (s, t) = (i as f64 / N as f64, j as f64 / N as f64);
+                        let n = match held {
+                            0 => (end, s, t),
+                            1 => (s, end, t),
+                            _ => (s, t, end),
+                        };
+                        let q = b.evaluate(n.0, n.1, n.2);
+                        near = near.min((q - p).length());
+                    }
+                }
+            }
+        }
+        // the widest grid cell's half diagonal bounds how far the nearest sample can be
+        // from the nearest point
+        let [b0, b1, b2] = b.basis().vectors();
+        let l = b.intervals().map(|i| i.length() / N as f64);
+        let cell = [
+            (b0 * l[0] + b1 * l[1]).length(),
+            (b0 * l[0] - b1 * l[1]).length(),
+        ]
+        .into_iter()
+        .chain([
+            (b1 * l[1] + b2 * l[2]).length(),
+            (b1 * l[1] - b2 * l[2]).length(),
+        ])
+        .chain([
+            (b0 * l[0] + b2 * l[2]).length(),
+            (b0 * l[0] - b2 * l[2]).length(),
+        ])
+        .fold(0.0_f64, f64::max);
+        if b.contains_point(p, 0.0) {
+            assert_eq!(d, 0.0, "{b:?} {p:?}");
+        } else {
+            assert!(d <= near + 1e-9, "{b:?} {p:?} {d} {near}");
+            assert!(near <= d + cell / 2.0 + 1e-9, "{b:?} {p:?} {d} {near}");
+        }
     }
 }
 
@@ -593,18 +671,70 @@ fn the_boxes_of_a_point_set_hold_every_point_and_the_tight_one_is_no_looser() {
     }
 }
 
-#[test]
-fn a_planar_rectangle_turned_in_its_plane_is_held_by_a_tight_box_no_looser_than_the_axes() {
-    turned_rectangle(false);
+/// The least base area over turns about `z`: the least-area rectangle has a side along a
+/// hull edge, and every hull edge is the direction of some pair of points.
+fn least_base_area(pts: &[Point3], z: Vec3) -> f64 {
+    let [_, u, v] = z.make_unit_ortho_vectors(None).unwrap();
+    let flat: Vec<(f64, f64)> = pts
+        .iter()
+        .map(|p| (p.to_vec().dot(*u), p.to_vec().dot(*v)))
+        .collect();
+    let mut best = f64::INFINITY;
+    for a in &flat {
+        for b in &flat {
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let len = dx.hypot(dy);
+            if len == 0.0 {
+                continue;
+            }
+            let (ex, ey) = (dx / len, dy / len);
+            let along = flat.iter().map(|q| q.0 * ex + q.1 * ey);
+            let across = flat.iter().map(|q| q.1 * ex - q.0 * ey);
+            let span = |it: &mut dyn Iterator<Item = f64>| {
+                let (lo, hi) = it.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
+                    (lo.min(x), hi.max(x))
+                });
+                hi - lo
+            };
+            best = best.min(span(&mut along.clone()) * span(&mut across.clone()));
+        }
+    }
+    best
 }
 
 #[test]
-#[ignore = "tight_pbox of a turned planar rectangle has a base 13.44 against 10: the hull-edge alignment does not lay the rectangle's edge on the box; kept as upstream until the owner rules"]
+fn a_tight_box_has_the_least_base_area_of_any_turn_about_its_normal() {
+    let mut rng = Rng::new(0xc2);
+    for case in 0..CASES {
+        let n = 3 + (rng.next_u64() % 10) as usize;
+        // half the sets planar in a tilted plane, half scattered
+        let planar = case % 2 == 0;
+        let pts: Vec<Point3> = (0..n)
+            .map(|_| {
+                let (a, b) = (ri(&mut rng, -9, 9), ri(&mut rng, -9, 9));
+                let c = if planar { 0.0 } else { ri(&mut rng, -9, 9) };
+                pt(a + 0.5 * b, b - 0.25 * c, 2.0 * a + c)
+            })
+            .collect();
+        let s = PointSet::new(pts.clone(), 1e-6).unwrap();
+        let tight = s.tight_pbox().unwrap();
+        assert!(pts.iter().all(|&p| tight.contains_point(p, 1e-9)));
+        let want = least_base_area(&pts, tight.basis().vectors()[2]);
+        let got = tight.xy_area();
+        assert!(
+            (got - want).abs() <= 1e-9 * (1.0 + want),
+            "{:?}: tight {got}, least {want}",
+            s.set_type()
+        );
+    }
+}
+
+#[test]
 fn a_planar_rectangle_turned_in_its_plane_has_the_rectangle_as_its_tight_box() {
-    turned_rectangle(true);
+    turned_rectangle();
 }
 
-fn turned_rectangle(exact: bool) {
+fn turned_rectangle() {
     // a w by h rectangle laid in the plane z = 3, its sides along (0.6, 0.8) and (-0.8, 0.6)
     let (w, h) = (5.0, 2.0);
     let (u, v) = ((0.6, 0.8), (-0.8, 0.6));
@@ -624,13 +754,11 @@ fn turned_rectangle(exact: bool) {
     let bb = s.bbox().unwrap();
     assert!(area >= w * h - 1e-9);
     assert!(area <= bb.x_length() * bb.y_length() + 1e-9);
-    if exact {
-        assert!(
-            (area - w * h).abs() <= 1e-9,
-            "tight base area {area}, rectangle {}",
-            w * h
-        );
-    }
+    assert!(
+        (area - w * h).abs() <= 1e-9,
+        "tight base area {area}, rectangle {}",
+        w * h
+    );
     // a box about a given normal holds the points and is as thick as the set is along it
     let about = s.tight_pbox_about(UnitVec3::Z).unwrap();
     assert!(pts.iter().all(|&p| about.contains_point(p, 1e-9)));
