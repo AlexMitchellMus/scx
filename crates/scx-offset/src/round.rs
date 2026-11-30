@@ -49,7 +49,7 @@
 
 use std::collections::BTreeMap;
 
-use scx_blend::{BlendAsk, Size};
+use scx_blend::{BlendAsk, Breaker, InsertError, Size};
 use scx_bodyq::{BodyqError, ConvexAlong, convex_along};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeId, FaceId, FaceSide};
@@ -104,7 +104,19 @@ pub(crate) fn round(
             section: Section::Circle,
         })
         .collect();
-    let blended = scx_blend::blend(&ext.body, &blend_asks, cx).map_err(OffsetError::Round)?;
+    // A tube that runs through a face it does not meet (two tubes crossing where the walls
+    // pinch, research 80 `BL40`) is the self-crossing body the gate below refuses: the same
+    // refusal, so a shell takes its erosion route as before the blend refused it itself.
+    let blended = scx_blend::blend(&ext.body, &blend_asks, cx).map_err(|e| match e {
+        InsertError::BreaksThrough(b) => {
+            let faces = match b.by() {
+                Breaker::Round { edge, .. } => fins(body, edge).map_or_else(Vec::new, Vec::from),
+                Breaker::Fill { .. } => Vec::new(),
+            };
+            OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces })
+        }
+        e => OffsetError::Round(e),
+    })?;
     let done = blended.done;
     gate(&done.body, cx)?;
     let work = ext.report.work.saturating_add(done.report.work);
