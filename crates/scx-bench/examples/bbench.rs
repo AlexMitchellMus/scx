@@ -46,6 +46,8 @@ mod offset_cases;
 mod shell_cases;
 #[path = "../benches/common/slice_cases.rs"]
 mod slice_cases;
+#[path = "../benches/common/swept_cases.rs"]
+mod swept_cases;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -916,6 +918,12 @@ fn run() -> Result<(), String> {
                     continue;
                 }
             }
+        } else if let Some(swept_cases::Lookup::Case(case)) = swept_cases::lookup(&row.id) {
+            // the pin has no whole-body sweep: its side is not run
+            eprintln!("running {}", row.id);
+            let case = std::sync::Arc::new(case);
+            let got = timed(move || swept_cases::scx_run(&case).and_then(|b| scx_measure(&b)));
+            (grade(got, vol, area), None)
         } else if let Some(look) = shell_cases::lookup(&row.id) {
             match look {
                 shell_cases::Lookup::Case(case) => {
