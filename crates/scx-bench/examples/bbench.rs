@@ -28,7 +28,7 @@
     clippy::missing_docs_in_private_items,
     clippy::too_many_lines,
     clippy::unnested_or_patterns,
-    clippy::redundant_guard,
+    clippy::redundant_guards,
     clippy::field_reassign_with_default,
     missing_docs
 )]
