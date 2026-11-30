@@ -232,13 +232,18 @@ fn a_frustums_wall_refuses_only_past_its_narrow_rims_apex() {
 }
 
 #[test]
-fn a_cone_to_its_apex_refuses_any_inward_offset() {
+fn a_cone_to_its_apex_moves_its_apex_inward() {
+    // Until research 74 §93 (CO12) this asserted a refusal (`Collapses` at the apex): a face
+    // that reaches its apex has no radius to lose, and its inward offset is the cone whose
+    // apex moved d / sin h along the axis (sin h = 3/5 here), the face running to it.
     let made = scx_make::cone(&world(), [mm(0.0), mm(6.0)], mm(8.0), &doc()).unwrap();
     let (body, wall) = (&made.body, made.faces.wall);
-    let OffsetSurfaceError::Collapses { part, at, .. } = refusal(body, wall, -0.01) else {
-        panic!()
+    let off = one(body, wall, -0.01).unwrap();
+    let Surface::Cone(c) = &off.offset.surface else {
+        panic!("{off:?}")
     };
-    assert_eq!((part, at), (Part::Apex, 0.0));
+    let apex = c.frame().origin().z - c.radius().mm() / c.slope();
+    assert!((apex - 0.01 / 0.6).abs() < 1e-12, "{apex}");
     assert!(one(body, wall, 0.5).is_ok());
 }
 

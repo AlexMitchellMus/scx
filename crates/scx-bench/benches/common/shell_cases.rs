@@ -344,7 +344,9 @@ fn shell_lookup(id: &str) -> Lookup {
         ),
         "drilled-block-open-at-its-bore" => shell_of(drilled(10.0), &[on_bore(10.0)], -1.0),
         "drilled-block-open-top" => shell_of(drilled(10.0), &[[2.0, 2.0, 10.0]], -1.0),
-        "dumbbell-neck-filled" => shell_of(
+        // The truth is the set within the thickness of the walls: arcs about the neck's
+        // corners, the rounded join's wall, not the extended join's mitred one.
+        "dumbbell-neck-filled" => round_shell(
             solid(prism(
                 poly(&[
                     [0.0, 0.0],

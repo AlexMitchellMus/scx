@@ -13,6 +13,8 @@ publish.workspace = true
 scx-blend = { path = "../scx-blend" }
 # outline_touch's exact distances from a vertex to an edge (OF3a).
 scx-bodyq = { path = "../scx-bodyq" }
+# The shell's Boolean route, where the rim is not one face gaining one hole (CO14).
+scx-boolean = { path = "../scx-boolean" }
 scx-brep = { path = "../scx-brep" }
 # The executive's gate: no two faces of the result pass through each other (OF3a).
 scx-check = { path = "../scx-check" }
@@ -28,7 +30,6 @@ scx-stitch = { path = "../scx-stitch" }
 scx-surface = { path = "../scx-surface" }
 
 [dev-dependencies]
-scx-boolean = { path = "../scx-boolean" }
 scx-make = { path = "../scx-make" }
 scx-mass = { path = "../scx-mass" }
 scx-record = { path = "../scx-record" }

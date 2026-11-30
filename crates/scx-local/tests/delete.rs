@@ -255,3 +255,37 @@ fn bad_input_is_refused() {
         LocalError::Refused(LocalRefusal::EveryFace)
     );
 }
+
+/// The rounded rectangle `l x h` with corners of radius `r`, counter-clockwise.
+fn rounded(l: f64, h: f64, r: f64) -> Vec<Segment> {
+    let p = Point2::new;
+    let ccw = Sense::Forward;
+    vec![
+        Segment::line(p(r, 0.0), p(l - r, 0.0)),
+        Segment::arc(p(l - r, r), p(l - r, 0.0), p(l, r), ccw),
+        Segment::line(p(l, r), p(l, h - r)),
+        Segment::arc(p(l - r, h - r), p(l, h - r), p(l - r, h), ccw),
+        Segment::line(p(l - r, h), p(r, h)),
+        Segment::arc(p(r, h - r), p(r, h), p(0.0, h - r), ccw),
+        Segment::line(p(0.0, h - r), p(0.0, r)),
+        Segment::arc(p(r, r), p(0.0, r), p(r, 0.0), ccw),
+    ]
+}
+
+#[test]
+fn every_corner_round_deleted_gives_the_box() {
+    // Research 74 §93 (CO14): each side is a spoke of the two gaps at its ends, each claimed
+    // at its other end; the four corners close to the 20 x 14 x 10 box.
+    let m = extrude(rounded(20.0, 14.0, 2.0), vec![], 10.0);
+    let rounds: Vec<FaceId> = m.faces.walls[0]
+        .iter()
+        .copied()
+        .skip(1)
+        .step_by(2)
+        .collect();
+    assert_eq!(rounds.len(), 4);
+    let done = healed(&m.body, &rounds, 2800.0);
+    assert_eq!(counts(&done.body), [6, 12, 8]);
+    // One round alone still closes, as before.
+    healed(&m.body, &rounds[..1], 2680.0 + 30.0 * std::f64::consts::PI);
+}

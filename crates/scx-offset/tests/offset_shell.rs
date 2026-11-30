@@ -23,7 +23,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{
-    Join, JoinWhy, OffsetError, OffsetFacesError, OffsetUnsupported, SheetWhy, ShellWhy, Thicken,
+    Join, JoinWhy, OffsetError, OffsetFacesError, OffsetUnsupported, SheetWhy, Thicken,
     offset_sheet, shell, thicken,
 };
 use scx_planar::{Region, Segment};
@@ -375,13 +375,6 @@ fn shell_refusals_are_typed() {
         shelled(&m.body, &[m.faces.top, m.faces.top], -1.0),
         Err(OffsetError::Faces(OffsetFacesError::Repeated { .. }))
     ));
-    // Two open faces sharing an edge are not built.
-    assert!(matches!(
-        shelled(&m.body, &[m.faces.top, m.faces.sides[0]], -1.0),
-        Err(OffsetError::Unsupported(OffsetUnsupported::Shell(
-            ShellWhy::OpenFacesMeet { .. }
-        )))
-    ));
     assert!(matches!(
         with_cx(|cx| shell(&m.body, &[], mm(-1.0), Join::Round, cx)),
         Err(OffsetError::Unsupported(OffsetUnsupported::Join {
@@ -634,4 +627,102 @@ fn offset_sheet_grows_a_solid_and_moves_a_sheet() {
     close(lo, -1.5);
     close(hi, -1.5);
     assert_eq!(counts(&moved.body), counts(&s));
+}
+
+// ---- open faces whose rim is not one face gaining one hole (research 74 §93, CO14) ----
+
+#[test]
+fn a_cube_open_at_two_faces_that_meet() {
+    // Replaces the `OpenFacesMeet` refusal this file asserted before CO14 (on purpose): the
+    // cavity runs 9 through each open face and 8 across: 1000 - 9 * 8 * 9.
+    let m = block(10.0, 10.0, 10.0);
+    held(
+        || {
+            shelled(&m.body, &[m.faces.top, m.faces.sides[0]], -1.0)
+                .unwrap()
+                .body
+        },
+        352.0,
+    );
+}
+
+#[test]
+fn a_cylinder_open_at_its_side() {
+    // The open side is a closed face with a seam: the cavity is the whole disc between the
+    // moved ends, pi 25 (10 - 2); the shell is the two end walls.
+    let m = cylinder(5.0, 10.0);
+    held(
+        || shelled(&m.body, &[m.faces.wall], -1.0).unwrap().body,
+        50.0 * PI,
+    );
+}
+
+#[test]
+fn a_rounded_tray_shells_round_its_corners() {
+    // 20 x 14 x 10 with corners of radius 2, open at the top, wall 1: the outside
+    // 10 (280 - 16 + 4 pi) less the cavity 9 (216 - 4 + pi), corners of radius 1.
+    let region = Region::new(rounded(20.0, 14.0, 2.0), vec![], doc().resolution()).unwrap();
+    let span = scx_make::Span::new(mm(0.0), mm(10.0));
+    let m = scx_make::extrude(&region, &plain(), span, &doc()).unwrap();
+    held(
+        || shelled(&m.body, &[m.faces.end], -1.0).unwrap().body,
+        732.0 + 31.0 * PI,
+    );
+}
+
+/// A full turn of `profile` about the frame's y axis.
+fn revolved(profile: Vec<Segment>) -> Brep {
+    let region = Region::new(profile, vec![], doc().resolution()).unwrap();
+    scx_make::revolve(&region, &plain(), Turn::Full, &doc())
+        .unwrap()
+        .body
+}
+
+#[test]
+fn a_cone_open_at_its_base_runs_to_its_moved_apex() {
+    // Radius 6, height 8 (sin of the half angle 3/5): the side moved 1 in is the cone whose
+    // apex is 5/3 lower, radius 19/4 at the base, 19/3 high; 96 pi less 6859 pi / 144.
+    let b = revolved(polygon(&[[0.0, 0.0], [6.0, 0.0], [0.0, 8.0]]));
+    let base: Vec<FaceId> = b
+        .faces()
+        .filter(|f| matches!(f.surface(), scx_surface::Surface::Plane(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(base.len(), 1);
+    held(
+        || shelled(&b, &base, -1.0).unwrap().body,
+        6965.0 * PI / 144.0,
+    );
+}
+
+#[test]
+fn a_capsule_open_at_its_dome() {
+    // A cylinder of radius 5 and height 10 under a half ball: the dome open, wall 1. The
+    // cavity is radius 4 from 1 up to 10 and the dome's ball, radius 5, above it, which the
+    // cylinder of radius 4 meets at 13: 250 pi + 250 pi / 3 less the cavity.
+    let ccw = Sense::Forward;
+    let b = revolved(vec![
+        Segment::line(p(0.0, 0.0), p(5.0, 0.0)),
+        Segment::line(p(5.0, 0.0), p(5.0, 10.0)),
+        Segment::arc(p(0.0, 10.0), p(5.0, 10.0), p(0.0, 15.0), ccw),
+        Segment::line(p(0.0, 15.0), p(0.0, 0.0)),
+    ]);
+    let dome: Vec<FaceId> = b
+        .faces()
+        .filter(|f| matches!(f.surface(), scx_surface::Surface::Sphere(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    held(|| shelled(&b, &dome, -1.0).unwrap().body, 124.0 * PI);
+}
+
+#[test]
+fn walls_that_just_meet_leave_the_body() {
+    // 10 x 8 x 6 open at the top, wall 4: the walls at y = 0 and 8 meet in y = 4, the cavity
+    // is flat and the body less it is the body.
+    let m = block(10.0, 8.0, 6.0);
+    let b = held(
+        || shelled(&m.body, &[m.faces.top], -4.0).unwrap().body,
+        480.0,
+    );
+    assert_eq!(counts(&b), [6, 12, 8]);
 }

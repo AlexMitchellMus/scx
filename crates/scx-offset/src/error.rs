@@ -5,6 +5,7 @@
 use core::fmt;
 
 use scx_blend::InsertError;
+use scx_boolean::BooleanError;
 use scx_brep::{
     EdgeId, FaceId, FinishCause, LineageError, PcurveWriteError, TableFull, TransformError,
     VertexId,
@@ -314,11 +315,6 @@ pub enum BlendWhy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ShellWhy {
-    /// Two open faces share an edge: the rim is not one face with a hole.
-    OpenFacesMeet {
-        /// The edge they share.
-        edge: EdgeId,
-    },
     /// The open face's rim is not one face with one new hole: the offset of the open face
     /// keeps several loops (the open face had a hole, so the rim splits), or the face that
     /// takes the rim's outer loop has more than one.
@@ -477,6 +473,10 @@ pub enum OffsetError {
     /// its recorded size and section (research 80 `OF6`). A context frame: the cause through
     /// [`std::error::Error::source`].
     Reblend(InsertError),
+    /// The shell's Boolean of the body and its offset (where the rim is not one face gaining
+    /// one hole: open faces that meet, an open face of several loops or with a pole) is
+    /// refused. A context frame: the cause through [`std::error::Error::source`].
+    Boolean(BooleanError),
 }
 
 impl OffsetError {
@@ -500,6 +500,7 @@ impl OffsetError {
             Self::Exhausted => ErrorKind::Exhausted,
             Self::Local(e) => e.kind(),
             Self::Round(e) | Self::Reblend(e) => e.kind(),
+            Self::Boolean(e) => e.kind(),
             Self::Stopped => ErrorKind::Cancelled,
         }
     }
@@ -533,6 +534,7 @@ impl OffsetError {
             Self::Local(_) => "offset_local",
             Self::Round(_) => "offset_round",
             Self::Reblend(_) => "offset_reblend",
+            Self::Boolean(_) => "offset_boolean",
             Self::Stopped => "offset_stopped",
         }
     }
@@ -569,6 +571,7 @@ impl fmt::Display for OffsetError {
             Self::Defect(d) => write!(f, "the result could not be built: {d:?}"),
             Self::Round(_) => f.write_str("the round join's tubes and balls could not be built"),
             Self::Reblend(_) => f.write_str("a blend could not be made again on the offset"),
+            Self::Boolean(_) => f.write_str("the shell's Boolean with the offset was refused"),
         }
     }
 }
@@ -579,6 +582,7 @@ impl std::error::Error for OffsetError {
             Self::Faces(e) => Some(e),
             Self::Local(e) => Some(e),
             Self::Round(e) | Self::Reblend(e) => Some(e),
+            Self::Boolean(e) => Some(e),
             _ => None,
         }
     }
