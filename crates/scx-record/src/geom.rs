@@ -905,9 +905,7 @@ impl Record for Surface {
                 } else {
                     Torus::new(frame, major, minor, sense)
                 };
-                torus
-                    .map(Self::Torus)
-                    .map_err(surface_at(at))
+                torus.map(Self::Torus).map_err(surface_at(at))
             }
             SurfaceKind::Nurbs => {
                 r.line();

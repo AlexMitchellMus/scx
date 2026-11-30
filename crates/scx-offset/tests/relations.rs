@@ -234,15 +234,13 @@ fn cases(d: f64) -> Vec<Case> {
 
 /// Known failures of the relations, each with its cause and the row proposed to fix it
 /// (research 74 MR1).
-const KNOWN: &[Known] = &[
-    Known {
-        case: "ell 1 + 2",
-        cause: "the L rounded by 1 has a concave crease where its two rim tubes cross (a \
+const KNOWN: &[Known] = &[Known {
+    case: "ell 1 + 2",
+    cause: "the L rounded by 1 has a concave crease where its two rim tubes cross (a \
                 Steinmetz ellipse, the tubes tangent at its ends); `Join::Round` reads that \
                 edge's convexity as undecided and refuses, though the offset by 3 builds",
-        row: "MR1b",
-    },
-];
+    row: "MR1b",
+}];
 
 fn equivariance(cases: &[Case], maps: &[Map], sweep: &mut Sweep, tag: &str) {
     for c in cases {

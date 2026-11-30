@@ -942,26 +942,6 @@ fn scaled(c: &Call, s: f64) -> Call {
 /// MR1).
 const VARIANTS_KNOWN: &[relations::Known] = &[
     relations::Known {
-        case: "1986-chamfer-arc-edge-of-joined-sectors#3 *",
-        cause: "the untransformed result fails `contract` with radial contacts (`FaceUnbounded`), which the progress gate's refused-contacts contract passes",
-        row: "MR1h",
-    },
-    relations::Known {
-        case: "219-pattern-of-filleted-pockets#3 *",
-        cause: "the untransformed result fails `contract` with radial contacts (`FaceUnbounded`), which the progress gate's refused-contacts contract passes",
-        row: "MR1h",
-    },
-    relations::Known {
-        case: "2852-fillet-outer-round-concentric-with-inner#3 *",
-        cause: "the untransformed result fails `contract` with radial contacts (`FaceUnbounded`), which the progress gate's refused-contacts contract passes",
-        row: "MR1h",
-    },
-    relations::Known {
-        case: "every-l-bracket-both-bends-r3-r8-concentric#3 *",
-        cause: "the untransformed result fails `contract` with radial contacts (`FaceUnbounded`), which the progress gate's refused-contacts contract passes",
-        row: "MR1h",
-    },
-    relations::Known {
         case: "2893-chamfer-two-distances-past-the-top-refused#3 *",
         cause: "the untransformed result's check leaves faces undecided (smooth, variable or oblique-cone sections), so neither side is proved valid",
         row: "MR1i",
