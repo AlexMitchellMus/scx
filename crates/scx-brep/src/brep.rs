@@ -223,6 +223,36 @@ impl Brep {
         self.cells.boxes(&self.t, self.resolution).face_tree()
     }
 
+    /// The proof of kind `T` a checker kept about this body with [`Brep::keep_proof`], if
+    /// one was kept and is of that kind.
+    ///
+    /// A proof lives in the body cells: made empty by `finish` and `compact`, shared by the
+    /// body's clones (which share its tables, so it holds for them), emptied by
+    /// [`Brep::shed_cells`], and never read by a content compare or written to a file. It is
+    /// kept beside the body, not derived from it, so two bodies with the same content may
+    /// hold different proofs; a checker that keeps one makes its type's fields private to
+    /// itself, so no other crate can build a false one.
+    #[must_use]
+    pub fn proof<T: core::any::Any>(&self) -> Option<&T> {
+        self.cells.proof().get()?.downcast_ref()
+    }
+
+    /// Keeps `proof` about this body ([`Brep::proof`]); gives it back when a proof is
+    /// already kept (the first stays).
+    ///
+    /// # Errors
+    ///
+    /// The proof, when one is already kept.
+    pub fn keep_proof<T: core::any::Any + Send + Sync>(&self, proof: T) -> Result<(), T> {
+        let mut slot = Some(proof);
+        let cell = self.cells.proof();
+        cell.get_or_init(|| match slot.take() {
+            Some(p) => Box::new(p),
+            None => Box::new(()),
+        });
+        slot.map_or(Ok(()), Err)
+    }
+
     /// Empties every cell: the body cells, and the cells of each record this body alone
     /// holds. What is shed is filled again on the next read that needs it.
     pub fn shed_cells(&mut self) {

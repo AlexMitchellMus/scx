@@ -3780,3 +3780,116 @@ only, nothing committed).
 - Name IS3's sixth `LoopOpen` refusal and confirm it is not one the IS2 baseline opened.
 - `Index` lookups are linear scans, which is fine for the 1–2 lookups an error needs. A map
   would be needed if callers walk a whole body through it.
+
+## IS3b as built (11-30)
+
+IS3's bug: seven fillet G2-corner records took 60-100 s each to open, against the pin's
+1.1 s for the whole corpus, and the budget charge did not track that time (about 140k units
+for 90 s).
+
+**Cause (callgrind, one record).** 95 % of the time was in `nurbs_invert::invert`, called
+by the pcurve fit's `InverseSource::foot` and by `seen_off`. Each call cut the face's Bezier
+patches (`patches`, 22 %) and built a piece per patch (`Piece::new`, 70 %) before the tree
+search began. The G2-corner face has about 123 x 125 cubic spans, so each call did about
+15k patch setups and charged none of them. The fit asks once per sample, and `seen_off`
+asks 64 times per call. The circle edges on these faces carry a `nurbs` form, so IS2's
+`givens` passes them over and they are fitted with no given pcurve.
+
+**Built.**
+
+- `nurbs_invert`: `invert_in` takes the patches already cut, and `invert` cuts them and
+  calls it. The search (`nearest`) and `farther_than` charge one unit per patch for the
+  pieces they build, so the charge now grows with the face.
+- `InverseSource::foot` tries Newton from the walk's warm start first (`local_foot`) and
+  takes its foot when the foot is within `tol` of the curve's point. Elsewhere, and at the
+  first sample, it runs the global search, with the face's patches cut once per source
+  (`OnceLock`).
+- `seen_off` does the same along its 65 points: Newton from the last point's foot, and the
+  global search only for a point Newton does not settle within `within`.
+- `open_count --records` prints one line per record (outcome, time, work, content hash).
+  This is a measuring aid in an example; it adds no counter.
+
+**Decisions.**
+
+1. Local first, then global. For: it is the idiom the span certificate already uses
+   (`certificate::span`: `local_foot`, then `farther_than`, then `invert`). Newton from a
+   nearby start is the standard point inversion (Piegl-Tiller §6.1; Ma and Hewitt 2003 use
+   subdivision only to find the start). The fit's uv only seeds the fit, and every fitted
+   pcurve is certified against its edge span by span (`EdgeGap`). In `seen_off`, a point of
+   the face within `within` proves the nearest is within `within`, so the answer is the same
+   by construction. Against: a Newton foot within `tol` need not be the global nearest
+   where the face comes back within `tol` of itself, so the seed uv can be on the other
+   sheet. Adversarial check: such a seed is a point of the face on the curve to the
+   resolution. If it jumps sheets, the walk's continuity or the certificate refuses the fit,
+   and no record changed outcome (1232/1/15 before and after). The only change is in the
+   last bits of the uv seeds, because Newton's foot replaces the global search's polish.
+2. One unit per patch, not per Bernstein product. For: it counts the work that dominated,
+   it uses the existing unit, and it is deterministic. Against: a patch's cost grows with
+   its degree, and the unit ignores that. Adversarial check: the corpus is cubic. A
+   finer unit would only rescale the charge. It can be added if higher-degree faces show
+   the same gap.
+3. The patches are cached per source and per `seen_off` call, not on the surface. For: no
+   shared state on `Surface`, and no change to its API. Against: two sources on one face
+   cut it twice. Adversarial check: after the fix, the cut runs once or a few times per
+   edge, and the G2 records spend under 3 s in all.
+
+**Work counts (corpus, `open_count --records`, release, the main box).**
+
+| | before | after |
+|---|---|---|
+| outcomes | 1232 exact, 1 heal (851 b27, raised), 15 refused | same |
+| scx open, total | 502.7 s | 20.6 s |
+| pin `to_kernel`, total | 1.1 s | 1.7 s (load noise) |
+| scx work charged | 21,432,001 | 8,246,201 |
+| records under 2 s, summed | 12.76 s | 8.50 s |
+
+The seven slow records: time before -> after (work before -> after).
+
+| record | before | after |
+|---|---|---|
+| 9-fillet-corner b8 | 88.0 s (138,848) | 2.68 s (279,288) |
+| every-box-corner b8 | 86.4 s (148,999) | 3.07 s (298,202) |
+| report-g2 outside-setback b21 | 63.8 s (96,589) | 2.20 s (206,673) |
+| report-g2 b18 | 62.8 s (96,071) | 1.43 s (206,408) |
+| ladder 07/015 b8 | 83.0 s (139,174) | 1.16 s (278,640) |
+| ladder 07/019 b18 | 95.8 s (135,590) | 1.21 s (294,361) |
+| 4879 thickened revolve b9 | 2.86 s (569,829) | 0.40 s (209,733) |
+
+Other records also fell: the torus saddle g1 patch went from 5.24 s to 0.10 s, and the g1
+patch g3 from 2.20 s to 0.09 s. The G2 records' work rose, because the patch setups are now
+charged. The charge now runs at about 100-250k units a second on these records, close to
+the corpus mean of 400k a second, where before it was 1.6k a second. A caller's finite
+budget now ends a runaway fit in proportion to its time. `open`'s default budget is still
+unlimited.
+
+**Hashes.** 39 bodies changed content hash: 38 opened records, plus the 851 b27 heal. Every
+one has uv fitted on a NURBS face. The cause is decision 1: different last bits in the uv
+seeds give different fitted pcurve poles. All 39 open with the same outcome, and every other
+body is unchanged. A few small records got slower in time while their work fell to about a
+third: 11991 chamfer went from 13.8 to 31.7 ms, and 1207 from 25 to 53 ms. The summed time
+of the records under 2 s fell, and the before run shared the machine with a lane build, so
+this is not settled (Open).
+
+**Tests.** A new truth test in `tests/nurbs_invert.rs`,
+`the_charge_counts_every_patch_of_the_face`. On a bicubic of 30 x 30 spans, warm-started at
+its foot, the work charged is at least the 900 patches, and a budget one short of the work
+used refuses. The existing budget, stop and determinism tests pass unchanged. No tests were
+removed.
+
+**Bugs.** The bug fixed here. None found beyond it.
+
+**Sources.** Callgrind profiles of every-box-corner b8 before and after each step.
+`certificate::span`'s local-then-global idiom. Piegl and Tiller, *The NURBS Book*, §6.1
+(point inversion by Newton from a start). Ma and Hewitt, "Point inversion and projection
+for NURBS curve and surface" (CAGD 2003), for subdivision as the start finder. The pin was
+used only for the corpus timing comparison. It has no comparable split.
+
+**Open.**
+
+- The per-record gap left: 20.6 s over 1232 records is about 17 ms a record, against the
+  pin's 1.4 ms. Most of it is in the vase (2.6 s, work 0, not in the fit) and the G2
+  records. The rest was not profiled this round.
+- Some fast records are slower in time (above). Re-time them on a quiet machine.
+- `gap::nurbs::PcurveOnNurbs::over` is uncharged. It was not hot here.
+- The vase record (`shell/4567` b2) takes 2.6 s with no work charged, so its time is spent
+  outside every budgeted search.

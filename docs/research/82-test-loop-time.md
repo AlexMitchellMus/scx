@@ -472,3 +472,25 @@ The strip start cells cost about 160k per-run single-span evaluations, at about 
   step-control limits.
 - *Unchanged failure.* `march::every_branch_is_on_the_truth_and_covers_it` fails in release only
   (cylinders_perpendicular, 1.18e-6), on base and on this branch alike.
+
+**Fix after the merge (11-30, branch `tr-cubic-fix`).** Two `scx-frames` cope tests failed on main
+with `StepControl` in `scx-mass` (`a_coped_tube_loses_the_stock_inside_its_mate`,
+`both_ends_coped_or_a_cope_and_a_mitre_are_one_boolean`). The cause was the cubic branch itself
+(the run hulls and `patch.rs` were ruled out by reverting each), through `NurbsCurve::jet` and
+`derivs`:
+- A point's derivative was `Σ N'_i P_i` about the origin. On a traced span 1.3e-3 long, 60 mm from
+  the origin, each term is about 1.4e5, so the derivative carried about 1e-11 of rounding noise.
+- A chord's noise is the same at every point of its span, so the integration rules agreed. A
+  cubic's noise varies from point to point, so the 1e-12 cope volume's step control halved to its
+  piece limit on an `OnChart` pcurve.
+- Now a polynomial point's derivatives are taken about the span's first control point, per
+  coordinate, wherever the points spread less from it than they reach from zero. An interval of
+  nonzero width already took them about that point. The basis derivatives sum to zero, so the value
+  is unchanged in exact arithmetic, and each term is the points' spread over the gaps.
+- The difftest's `curve_nurbs_jet` moved on 4 cases: a degree-2 curve just past a double knot,
+  at two knot values, from each side. There the three local points share x = 1, so x' is exactly 0.
+  We now give 0 where the pin gives -1.4e-16 and -2.0e-16. These are recorded as a pin defect, whose
+  check holds every order to within 4 rounding units of the exact derivative. The 2-of-3206 tangent
+  cases that the first version (always the first point) moved match the pin again under the
+  per-coordinate rule.
+- The point is unchanged bit for bit, and so is a rational curve.

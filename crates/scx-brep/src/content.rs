@@ -60,7 +60,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
 use crate::brep::Brep;
-use crate::record::{EdgeGeom, EdgeShape, FaceRecord, UseGeom};
+use crate::record::{EdgeGeom, EdgeShape, FaceRecord, UseGeom, VertexRecord};
 use crate::table::{Id, Table};
 use crate::tables::Tables;
 use crate::view::{Edge, Face, Finished};
@@ -555,7 +555,7 @@ fn face_ids(w: &mut dyn Words, rec: &FaceRecord) {
 }
 
 /// Whether two faces hold the same ids: sides, and their uses' edges loop by loop.
-fn same_ids(a: &FaceRecord, b: &FaceRecord) -> bool {
+pub(crate) fn same_ids(a: &FaceRecord, b: &FaceRecord) -> bool {
     a.sides == b.sides
         && a.loops.len() == b.loops.len()
         && a.loops.iter().zip(&b.loops).all(|(p, q)| {
@@ -647,13 +647,16 @@ pub(crate) fn same_body(a: &Brep, b: &Brep) -> bool {
             x.ends == y.ends && same_edge(x, y)
         })
         && same_table(&s.adjacency, &t.adjacency, |x, y| x.fins == y.fins)
-        && same_table(&s.vertices, &t.vertices, |x, y| {
-            [x.point.x, x.point.y, x.point.z]
-                .iter()
-                .zip([y.point.x, y.point.y, y.point.z])
-                .all(|(p, q)| p.to_bits() == q.to_bits())
-                && same_words(x, y, |w, v| recorded(w, v.accuracy.as_deref()))
-        })
+        && same_table(&s.vertices, &t.vertices, same_vertex)
+}
+
+/// Whether two vertices have the same point and accuracy, to the bit.
+pub(crate) fn same_vertex(x: &VertexRecord, y: &VertexRecord) -> bool {
+    [x.point.x, x.point.y, x.point.z]
+        .iter()
+        .zip([y.point.x, y.point.y, y.point.z])
+        .all(|(p, q)| p.to_bits() == q.to_bits())
+        && same_words(x, y, |w, v| recorded(w, v.accuracy.as_deref()))
 }
 
 // ---- the public reads ---------------------------------------------------------------------
