@@ -6609,7 +6609,14 @@ jets). **Against.** It changes `BL10`'s cap at a wall running on into a tangent 
 **Adversarial check.** The wall case is the box case turned on its side (the face continuing
 tangentially, the arc turning into the shared face, convex); a rule telling them apart would
 be arbitrary, so both run on. At r = 2 the wall case builds and meets its closed form to
-1e-9; below it the trace runs out and it is refused as `End(RunsOut)`. Both mirror sides of
+1e-9; at r = 0.5 and r = 1 the trace runs out and it is refused as `End(RunsOut)`.
+Neither body is wrong geometry: the cap body (removed volume `(1 − π/4) r² · 10`, sound) and
+the run-on body (that, less the run-on's closed form) are both valid solids, and the rolling
+ball alone does not fix where a round stops at a tangent continuation: they differ by the end
+convention. The corpus's truths for this turn use the run-on (the pin's #2656 regression rows
+and `round_runs_out_past_its_side_edge`, as SMLib did before smlib#124); no corpus row holds
+the cap where the continuing edge turns into the shared face toward the round, and the cap
+rows that remain (continuing edge straight, or turning away) are unchanged. Both mirror sides of
 the box case meet the closed form to 1e-9.
 
 **Counts.** t_blend_replay built/differs/refused/unsupported 159/16/10/54 → 160/4/10/65:
