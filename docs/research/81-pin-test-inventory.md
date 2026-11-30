@@ -6700,3 +6700,106 @@ The 11 G rows above; the edge integral's box-only noise (49.1); `boolean_history
 (TP-boolean); the remaining small `kernel` files not in this slice (about 85 G rows: `boundary_network`,
 `display_plan_tests`, `drawing_centre_mark_tests` and others of §46's neighbours, the `issue_*` tests,
 `smlib_sweeps_tests`, `iges_in`).
+## §50 TP-src-a (11-30)
+
+First slice of the `sc-src` rows (the pin's own `src` tests, as opposed to `kernel`, `tests` and
+difftest). Branch `tp-src-a`, 11-30, seeded from main `8c9fcb76`. Every row touched cites
+`TP-src-a 11-30 (81 §50):`.
+
+**Slice.** 120 `sc-src` G rows, whole files, chosen by G count among files whose scx owner is built
+(891 `sc-src` G rows before, 771 after): `heal/stitch/bounds.rs` 22 (scx-surface gap brackets, scx-curve),
+`surface/surface/p2.rs` 39, `p3.rs` 17, `p5.rs` 12 (scx-surface) and `prism/tests.rs` 30 (scx-planar, scx-make,
+scx-bodyq). Left alone: `nurbs/b_spline_curve/p3.rs` (40), `b_spline_curve_n_lib.rs` (23) and `p1`/`p2` (22), because
+their operations (trim, `split_sharp_ends`, join, uv-trim, offset, `read_ascii`, `assert_valid` of a curve) have no scx
+function yet (scx-nurbs holds knots, evaluation, split, insert, elevate, extend, fit and deviation); they are for
+a task that first decides those APIs. Not touched, owned by others: `kernel` rows (TP-kernel-d), fillet and Boolean
+thread-groove files (TP-blend, TP-boolean), `intersect/curve_class` (scx-bodyq's TP), `topology/*` (scx-brep's).
+
+**Counts (MEASURED).**
+
+| file | rows | P | C-truth | D | N |
+|---|---:|---:|---:|---:|---:|
+| `heal/stitch/bounds.rs` | 22 | 8 | 1 | 7 | 6 |
+| `surface/surface/p2.rs` | 39 | 0 | 1 | 26 | 12 |
+| `surface/surface/p3.rs` | 17 | 0 | 0 | 17 | 0 |
+| `surface/surface/p5.rs` | 12 | 5 | 0 | 4 | 3 |
+| `prism/tests.rs` | 30 | 1 | 3 | 0 | 26 |
+| all | 120 | 14 | 5 | 54 | 47 |
+
+G went 120 to 0. Of the 120, 19 were behaviour gaps or already covered (P 14, C-truth 5); 101 are not gaps
+(D 54, N 47), which is the spot-check's rate for G (62% not gaps) and more: the G list over-reports for `sc-src`
+because the nearest-name match was made against difftest names.
+
+**Where rows went, with citations.**
+- D 54: the continuation fold rule of `surface/p3.rs` (12 `wr_407_*`/issue 434 rows; scx continues a NURBS by its own end
+  pieces and refuses an analytic kind past its pole, `extend.rs` header, 78 LO1; the sibling `wr_407_fold_certificate_proves_and_refuses` is D by review-leaf-split.md:44); evaluation copies,
+  contexts, memos, depth guards and status wrappers of `p2.rs` (01 §3, §11.1, §5; 62); in-place swap and reversal (63 D12, D14);
+  the pin's solution plumbing and local search replaced by `Surface::invert` (63 §4.2, 73 §2.2); Hermite and composite
+  curve kinds of `bounds.rs` (01 line 1127: they become NURBS).
+- N 47: members, gussets and placement against a plane (14 prism rows; `scx-frames` not built, 01 line 214; the closed
+  forms `plane_rise` and `plane_gap` of a plane over a profile are what to port there); the planar reading of a 3-D curve into
+  `Seg2` pieces (9 prism rows: `read`, `curve_on_frame`, `circular_boundary`, the arc sweep limits; scx has no builder or
+  reader between a frame's curves and `Seg2`); the pin's tangent-field, iso and on-surface curve kinds (6 bounds rows);
+  analytic iso curves (3 `p5.rs` rows; 81 §9 Open API list); `evaluate_geometric`, `plane_on_ellipses` and a few small
+  helpers.
+- P 14 and C-truth 5: below.
+
+**Ports (10 tests in 2 files, scx-surface; suite time 11 s optimized: 10.9 s for the concentric conics, 2.8 s for the rational arc,
+the rest under 0.05 s).** Each truth is a closed form; no pin number is an expectation.
+- `crates/scx-surface/tests/gap_curves_tp.rs` (8 tests):
+  - a rational quadratic on weights 1, 2, 1 has the crest 2/3 as its gap from its chord, and no gap from itself;
+  - a segment over a sub-range against its reversal: gap 0 one way, 1/4 the other (the two end pieces);
+  - concentric circles `r` and `r + d` are `d` apart each way, and so are the ellipses `(2, 1)` and `(2 + d, 1)`
+    (the vertex on the major axis is `d` away and no nearer, and no point moves more than `d |cos t|`);
+  - the enclosure of every conic kind (ellipse, two hyperbolas, parabola, line) on a tilted frame holds the point at 21
+    parameters of each of 37 cells;
+  - a point-curve gap at 1e-200, the least subnormal and 1e300 holds its distance and is finite; a NaN or infinite point is refused;
+  - a line of any speed over a sub-range or run backwards is the degree-1 NURBS through its two ends (gap rounding only);
+  - an unclamped quadratic is enclosed to both ends of its domain, its points equal an independent Cox-de Boor,
+    and it is no distance from its own sub-range;
+  - weights that are 0, negative, NaN or infinite, knot vectors that cannot make a curve, and a jump (degree 1 with a doubled interior
+    knot, degree 2 with a triple one) are each refused where the curve is built.
+- `crates/scx-surface/tests/plane_patch_tp.rs` (2 tests): the unit patch's foot of a point over its middle, its edge and its corner, at gaps 5e-7, 1.5e-6 and 1e-3, is the
+  clamped point and `hypot` distance from no start, from the foot, from a moved one and from a far one.
+- C-truth by reading both bodies: `bounds.rs::whole_curve_bound_catches_the_interior_bump` (`scx-stitch/tests/stitch.rs::the_gaps_hold_the_pins_bound_truths`
+  holds the hat's height 1); the three `prism` conic and ellipse recognition rows (`scx-planar/tests/recognition.rs`: the same four weights, the 2^52
+  centre, the changed apex, weight, vertex and half); `p2.rs::lift_matches_chain_rule_for_linear_curve`
+  (`scx-curve/src/chart.rs::off_axis_curves_match_the_chain_rule`, medium: the pin test is two helper calls, the scx test the general chain rule).
+
+**Library changes.** None. Work counts: none added (tests only).
+
+**Bugs found.** None. Two inventory notes: (1) the sibling prism row `an_arc_builds_exactly_within_the_limits_its_radius_sets` is P
+on `scx-planar/tests/ellipse_arc.rs::from_sweep_holds_the_sweep_as_given_and_a_turn_from_any_start`, which checks the sweep
+as stored, not the arc's ends in closed form; the limits row is more likely N like its neighbours (no `curve_on_frame`). Not changed here (not a G row of
+this slice). (2) The first draft of the rational-arc test used the pin's homogeneous control `(1, 2, 2)` as Cartesian
+points and got the gap 4/3, twice the crest, which is the right answer for that curve; a reminder that the pin's `CPoint` is weighted.
+
+**Decisions (JUDGED, for review).**
+- Whole-file sorting from names for D and N, bodies read only for the P and C-truth rows (token rule).
+  - For: the token rule; the 15 D and N re-reads below all held.
+  - Against: a D from a name can hide a gap. 15 re-reads below.
+- The fold rule is D, not N.
+  - For: scx's continuation is the end piece's own polynomial, exact; a fold in it is a property of the surface the face checker sees.
+  - Against: a continued NURBS that turns back is not refused at the continuation; the check is lost until a face check covers it. Low-confidence for the 12 rows.
+- Hausdorff gap of two near ellipses is tested at `d`, not at the pin's pointwise bound `d sqrt 2`.
+  - For: truth over pin; the bracket holds the true gap (the pointwise bound is only an upper bound of it).
+  - Against: the pin test checked a bound's tightness at its own formulation, which is not an scx concept.
+
+**Spot-check (15 decisions re-read).** Re-read the pin bodies of: `a_swap_keeps_an_inside_out_torus` (swap_uv mutation: D held),
+`merge_drops_tail`, `set_up_breaks_clamps`, `small_helpers` (helpers; N held), `inside_curve_ends_take_the_mid_classification` (N held),
+`remembered_singular_sides` (memoize flag: D held), `out_of_bounds_change_leaves_the_generator_flag` (flag state: D held),
+`unevaluated_guess_is_kept_only_as_a_zero_gap` (cone against plane solve plumbing: D held),
+`plane_has_no_singularity`, `a_plane_covers_an_identical_plane` (N held), `a_ccw_arc_starting_past_a_whole_turn` (N held),
+`directed_planar_sweep` (N held), `a_moved_input_is_refused` (N held), `sampling_and_retracing_do_not_certify` (N held),
+`discontinuous_splines_are_not_read` (read before sorting; P, both jumps are refused where the curve is built). All 15 held.
+
+**Sources.** Closed forms from the geometry (a rational quadratic's `y(t)`, concentric circles, an ellipse's vertex distance), de Boor's
+algorithm for an unclamped knot vector (Piegl and Tiller, ch. 2), and the pin's tests as the record of cases. No other kernel's code was read.
+
+**Open.**
+- `nurbs/b_spline_curve/{p1,p2,p3}.rs`, `b_spline_curve_n_lib.rs`, `nurbs_srf.rs` (about 100 G rows): need scx-nurbs functions that do not exist
+  (trim with zone tolerance, `split_sharp_ends`, join, uv-trim at a pole, radius-of-curvature spans, `assert_valid`); an API row first.
+- The rest of `surface/surface/p7.rs`, `p8.rs`, `step_window.rs`, `step_seam.rs`, `volume/*`, `from_parameters.rs` (about 130 G rows, scx-surface) and
+  `query/poly.rs`, `topology/*`, `intersect/curve_class/*` (scx-brep and scx-bodyq's).
+- `plane_rise` and `plane_gap` of a plane over a profile, the base of the 14 member and placement rows.
+- The 101 D and N rows were sorted from names; the 12 fold rows are low confidence.
