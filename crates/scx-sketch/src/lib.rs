@@ -30,6 +30,7 @@ pub mod arc {
 mod chol;
 mod error;
 mod grad;
+mod motion;
 pub mod operand;
 pub mod rank;
 mod reduce;
@@ -40,9 +41,10 @@ pub mod system;
 
 pub use error::{Degenerate, ResidualError, SeedOutOfRange};
 pub use grad::Grad;
+pub use motion::{MotionEnd, Refinement};
 pub use scalar::Scalar;
 pub use solve::{
-    Component, Construction, End, Path, Prepare, SolveError, Solved, StartError, Stationarity,
-    Unmet, solve, solve_part, solve_with,
+    Component, Construction, End, Objective, Path, Prepare, SolveError, Solved, StartError,
+    Stationarity, Unmet, solve, solve_for, solve_part, solve_part_for, solve_with,
 };
 pub use system::{Constraint, ConstraintId, Part, PointVar, System, SystemError, Var};
