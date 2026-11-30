@@ -96,6 +96,7 @@ mod dual;
 mod in_volume;
 mod offset;
 mod path;
+mod revolved;
 mod screw;
 mod series;
 
@@ -105,6 +106,10 @@ pub use draft::{DraftWall, MAX_DRAFT_PIECES};
 pub use in_volume::InVolume;
 pub use offset::{Fold, MAX_FOLD_PIECES, Offset, OffsetProof};
 pub use path::PathMotion;
+pub use revolved::{
+    MAX_PIECES as MAX_REVOLVED_PIECES, PLANE as REVOLVED_PLANE, RECOGNISED as REVOLVED_RECOGNISED,
+    RevolvedError, RevolvedOffset, offset_revolved, revolution_axis,
+};
 pub use screw::{RadialLaw, Screw};
 
 /// The turn about a revolution's axis, and a conic generator's angle: four quarter arcs over
