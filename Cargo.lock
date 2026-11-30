@@ -952,6 +952,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "scx-sketch"
+version = "0.1.0"
+dependencies = [
+ "scx-num",
+]
+
+[[package]]
 name = "scx-ssi"
 version = "0.1.0"
 dependencies = [
