@@ -247,11 +247,7 @@ fn swept_lookup(id: &str) -> Lookup {
                 height: 8.0,
             };
             let k = 0.91_f64.sqrt();
-            slide(
-                Some(slab()),
-                plain(solid(bar)),
-                [2.4, 0.0, 8.0 * k],
-            )
+            slide(Some(slab()), plain(solid(bar)), [2.4, 0.0, 8.0 * k])
         }
         "box-slid-along-its-face" => slide(
             None,
@@ -335,7 +331,12 @@ fn swept_lookup(id: &str) -> Lookup {
             };
             slide(
                 Some(plate([-8.0, -8.0, -8.0], [16.0, 16.0, 8.0])),
-                plain(solid(torus_on([0.0, 0.0, 4.0], [s(d), 0.0, c(d)], 3.0, 1.0))),
+                plain(solid(torus_on(
+                    [0.0, 0.0, 4.0],
+                    [s(d), 0.0, c(d)],
+                    3.0,
+                    1.0,
+                ))),
                 [0.0, 0.0, -8.0],
             )
         }
@@ -410,11 +411,7 @@ fn swept_lookup(id: &str) -> Lookup {
         "bar-end-turned-into-a-floor" => {
             let u = [c(20.0), 0.0, -s(20.0)];
             let n = [s(20.0), 0.0, c(20.0)];
-            let ep = [
-                c(5.0) * u[0],
-                s(5.0),
-                c(5.0) * u[2],
-            ];
+            let ep = [c(5.0) * u[0], s(5.0), c(5.0) * u[2]];
             let eq = [-s(5.0) * u[0], c(5.0), -s(5.0) * u[2]];
             let o = at([10.0, 0.0, 0.0], -2.0, eq);
             let bar = Solid::Part(Part {
@@ -430,10 +427,9 @@ fn swept_lookup(id: &str) -> Lookup {
                 140.0,
             )
         }
-        "bar-swung-partway-into-ring-sector" => partway(plain(solid(blk(
-            [10.0, -0.5, -0.6],
-            [1.0, 1.0, 1.2],
-        )))),
+        "bar-swung-partway-into-ring-sector" => {
+            partway(plain(solid(blk([10.0, -0.5, -0.6], [1.0, 1.0, 1.2]))))
+        }
         "bar-turned-facing-the-axis" => {
             let w = [c(20.0), 0.0, -s(20.0)];
             let l = [s(20.0), 0.0, c(20.0)];
@@ -561,12 +557,12 @@ fn swept_lookup(id: &str) -> Lookup {
             partway(plain(solid(torus_on([10.0, 0.0, 0.0], up, 1.0, 0.4))))
         }
         "half-drum-swung-partway-into-ring-sector" => partway(plain(
-            solid(cyl([10.0, 0.0, -0.5], 1.0, 1.0)).with_cut(
-                Op::Intersection,
-                blk([9.0, -1.0, -0.5], [2.0, 1.0, 1.0]),
-            ),
+            solid(cyl([10.0, 0.0, -0.5], 1.0, 1.0))
+                .with_cut(Op::Intersection, blk([9.0, -1.0, -0.5], [2.0, 1.0, 1.0])),
         )),
-        "pin-swung-through-ring-sector" => across(plain(solid(cylz([6.0, 0.0, 0.0], ex, 0.5, 5.0)))),
+        "pin-swung-through-ring-sector" => {
+            across(plain(solid(cylz([6.0, 0.0, 0.0], ex, 0.5, 5.0))))
+        }
         "ring-lying-flat-turned-whole" => turn(
             None,
             plain(solid(torus_on([8.0, 0.0, 0.0], up, 3.0, 1.0))),
